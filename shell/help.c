@@ -277,13 +277,13 @@ static const page_t PAGES[] = {
       "translated yet shows in English; commands stay in English. Settings > Language does the same; apps built "
       "with the SDK read it with banana_language().",
       NULL, "language fr\nlanguage en", "keyboardctl" },
-    { "theme", "desktop", "theme [list | set NAME | show [NAME] | install FILE | new NAME [FILE] | check FILE | taskmgr STYLE]",
+    { "theme", "desktop", "theme [list | set NAME | show [NAME] | install FILE | new NAME [FILE] | check FILE]",
       "the desktop's colours",
       "A theme colours windows, the taskbar, the Start menu, menus and the built-in apps, and may bring a wallpaper. "
       "Built in: Banana Dark, Light, Midnight, Ocean, Forest, Banana, Sakura, High Contrast. theme new writes a copy "
       "of the theme in use to change in Notepad; theme check finds mistakes and hard-to-read colours; theme install "
       "takes a .theme or a .btheme (a ZIP with its picture). Settings > Themes does the same with the mouse. On Linux, "
-      "sdk/tools/bananatheme makes, checks, previews and packs themes (sdk/themes/README.md). A theme also picks Task Manager's look - Banana OS, Windows classic, Windows 10 or Windows 11; theme taskmgr STYLE (or Settings > Themes) chooses another, theme taskmgr theme goes back to the theme's.",
+      "sdk/tools/bananatheme makes, checks, previews and packs themes (sdk/themes/README.md). A theme colours every window, Task Manager included.",
       NULL, "theme set Ocean\ntheme new Mine\ntheme install Mine.theme\ntheme taskmgr classic", "settings" },
     { "cal", "system", "cal [month [year]] | cal year", "a month as a calendar",
       "A month as a calendar, weeks from Monday, today marked: this month with nothing, another with its "
@@ -498,8 +498,8 @@ static const page_t PAGES[] = {
       "Show a native toast; Win+N opens the last 16 notifications. Use quoted text for multi-word titles and bodies. "
       "The shell is limited to three alerts per two seconds.", "", "notify Test \"Hello world\"", "startx" },
     { "taskmgr", "desktop", "taskmgr [cpu | cores | gpu]", "open the Task Manager",
-      "Opens the Task Manager; with cpu, cores or gpu, at that graph of Performance (cores: a graph per core, "
-      "each with its number and %; the CPU page's Show each core / Show overall button switches).",
+      "Opens the Task Manager; with cpu, cores or gpu, at that device in Overview (cores: a graph per core, "
+      "each with its number and %; the Overall / Per core switch above the graph changes it).",
       NULL, "taskmgr cores", "htop, gpu load" },
     { "settings", "desktop", "settings [apps [name] | time | keyboard | about]", "open Settings (or its Apps, Date & time or Keyboard page)",
       "Opens Settings. `settings apps` opens its Apps page: every installed app with its version, size and "

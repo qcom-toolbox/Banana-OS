@@ -3334,6 +3334,7 @@ static void gui_poll_body(void) {
                         if (code == KB_ESC) c = 27;
                         if (g_front_app == APP_SETTINGS) settings_key(c);
                         else if (g_front_app == APP_DISKMGR) diskmgr_key(c);      /* (its dialog's fields) */
+                        else if (g_front_app == APP_TASKMGR) taskmgr_key(c);      /* (its filter; Esc) */
                         else if (c == 27) g_apps[g_front_app].close();
                     }
                     g_force_redraw = 1;

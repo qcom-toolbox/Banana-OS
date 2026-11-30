@@ -142,8 +142,8 @@ static int prop_base(int y, int scale, int px) {
     return y + (8 * scale - (a + d)) / 2 + a + scale;
 }
 
-/* proportional text: the background under it is filled as wide as its cells
- * would have been (what the callers made room for), the glyphs at their own
+/* proportional text: the background under it is filled as wide as the text,
+ * the glyphs at their own
  * advance */
 static void prop_text(int x, int y, int scale, const char* s, uint32_t fg, uint32_t bg) {
     int stride, tw, th;
@@ -154,10 +154,8 @@ static void prop_text(int x, int y, int scale, const char* s, uint32_t fg, uint3
     while (s < e) {
         const char* line_end = s;
         while (line_end < e && *line_end != '\n') line_end++;
-        int n = 0;
-        for (const char* q = s; q < line_end; ) n += gfx_char_cols(utf8_next(&q, line_end));
         int w = font_text_width(FONT_UI, px, s, (uint32_t)(line_end - s));
-        fb_fill_rect(x, y, (w > n * cell ? w : n * cell), cell, bg);
+        fb_fill_rect(x, y, w + 1, cell, bg);           /* (just the text: not the cells it would have had) */
         if (line_end > s) font_draw(t, stride, 0, 0, tw, th, FONT_UI, px, x, prop_base(y, scale, px), s, (uint32_t)(line_end - s), fg, 0);
         s = line_end;
         if (s < e && *s == '\n') { s++; y += cell; }

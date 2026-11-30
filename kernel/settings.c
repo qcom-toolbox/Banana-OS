@@ -55,22 +55,104 @@
 
 void shell_power(int reboot);
 
+/*
+ * The window: a sidebar (a search box, then the pages in groups), and the
+ * page - its title and what it is for at the top, its settings, and a
+ * footer (the last message; where the settings live, to edit them as text).
+ * Search finds a page by its name or by what is on it ("dns", "volume",
+ * "azerty"...): Ctrl+K or / goes there, typing anywhere starts it, Up / Down
+ * choose, Enter opens, Esc clears.
+ */
 #define TITLE_H  20
-#define SIDE_W   132
-#define BODY_Y   (TITLE_H + 8)
+#define SIDE_W   186
+#define BODY_Y   (TITLE_H + 4)
 #define ITEM_H   26
+#define HEAD_H   54                          /* the page's title and description */
+#define FOOT_H   26
+#define SEARCH_Y (BODY_Y + 8)                /* the search box, in the sidebar */
+#define SEARCH_H 28
+#define NAV_Y    (SEARCH_Y + SEARCH_H + 8)   /* the pages, under it */
 
 #define C_PANEL  TC(0x1D232C)
 #define C_TITLE  TC(0x384562)
-#define C_SIDE   TC(0x161B22)
+#define C_SIDE   TC(0x171B22)
 #define C_TEXT   TC(0xE8EEF6)
-#define C_DIM    TC(0xAAB6C6)
+#define C_DIM    TC(0x9AA6B6)
 #define C_HEAD   TC(0xFFFFFF)
 #define C_ACCENT TC(0x3A7BD5)
-#define C_SEL    TC(0x2C3E5C)
+#define C_SEL    TC(0x283142)
+#define C_LINE   TC(0x2A313C)
+#define C_FIELD  TC(0x141920)
 
 enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_COUNT };
 static const char* const PAGE_NAMES[PG_COUNT] = { "Wallpaper", "Themes", "Fonts", "Screen", "Taskbar", "Sound", "Keyboard", "Language", "Mouse", "Network", "Date & time", "Startup", "Apps", "About", "Wi-Fi", "Power & USB-C", "System update", "Users" };
+/* what each page is for: the line under its title */
+static const char* const PAGE_DESC[PG_COUNT] = {
+    "The picture behind your desktop - a preset, or one of your own",
+    "Colours for the whole desktop, light or dark",
+    "The interface's typeface, the documents' and the text size",
+    "Resolution, and how the screen starts",
+    "What the taskbar shows",
+    "Output device and volume",
+    "The layout your keys type in",
+    "The language of the desktop",
+    "Pointer speed and touchpad gestures",
+    "Wired network, address, firewall and IPv6",
+    "Clock, date and time zone",
+    "What starts with the system, servers and your password",
+    "Installed apps: open, stop, update, remove",
+    "This computer, its name and its hardware",
+    "Wireless networks",
+    "Battery, brightness, sleep and USB-C",
+    "Check for and install a new Banana OS",
+    "Accounts, administrators and passwords",
+};
+
+/* the sidebar: groups of pages (a group: -1 then its name's index) */
+enum { GR_PERSONAL = 0, GR_SYSTEM, GR_DEVICES, GR_NETWORK, GR_ACCOUNTS, GR_COMPUTER, GR_COUNT };
+static const char* const GROUP_NAMES[GR_COUNT] = { "Personalize", "System", "Devices", "Network", "Accounts & apps", "This computer" };
+static const uint32_t GROUP_COLORS[GR_COUNT] = { 0x00E0679Bu, 0x004C8DF6u, 0x0045B87Au, 0x0030B8C8u, 0x00E8A23Au, 0x008E9AAEu };
+static const struct { int group; int page; } NAV[] = {
+    { GR_PERSONAL, -1 }, { GR_PERSONAL, PG_DISPLAY }, { GR_PERSONAL, PG_THEMES }, { GR_PERSONAL, PG_FONTS }, { GR_PERSONAL, PG_TASKBAR },
+    { GR_SYSTEM, -1 }, { GR_SYSTEM, PG_SCREEN }, { GR_SYSTEM, PG_SOUND }, { GR_SYSTEM, PG_POWER }, { GR_SYSTEM, PG_STARTUP },
+    { GR_SYSTEM, PG_TIME }, { GR_SYSTEM, PG_LANGUAGE },
+    { GR_DEVICES, -1 }, { GR_DEVICES, PG_KEYBOARD }, { GR_DEVICES, PG_MOUSE },
+    { GR_NETWORK, -1 }, { GR_NETWORK, PG_NETWORK }, { GR_NETWORK, PG_WIFI },
+    { GR_ACCOUNTS, -1 }, { GR_ACCOUNTS, PG_USERS }, { GR_ACCOUNTS, PG_APPS },
+    { GR_COMPUTER, -1 }, { GR_COMPUTER, PG_UPDATE }, { GR_COMPUTER, PG_ABOUT },
+};
+#define NAV_N (int)(sizeof(NAV) / sizeof(NAV[0]))
+static int page_group(int page) {
+    for (int i = 0; i < NAV_N; i++) if (NAV[i].page == page) return NAV[i].group;
+    return GR_COMPUTER;
+}
+
+/* search: the words each page answers to (besides its name) */
+static const struct { int page; const char* words; } SEARCH_WORDS[] = {
+    { PG_DISPLAY,  "wallpaper background picture desktop image photo fill fit stretch center" },
+    { PG_THEMES,   "theme dark light colour color accent mode task manager look" },
+    { PG_FONTS,    "font typeface text size bigger smaller interface documents install ttf" },
+    { PG_SCREEN,   "screen display resolution monitor boot splash gpu video size" },
+    { PG_TASKBAR,  "taskbar bar icons titles desktops virtual workspaces" },
+    { PG_SOUND,    "sound volume audio speaker mute output test" },
+    { PG_KEYBOARD, "keyboard layout azerty qwerty qwertz keys typing" },
+    { PG_LANGUAGE, "language translation locale francais deutsch espanol" },
+    { PG_MOUSE,    "mouse pointer cursor speed touchpad trackpad tap scroll natural" },
+    { PG_NETWORK,  "network ethernet ip address dhcp dns gateway subnet mask static firewall ipv6 internet" },
+    { PG_TIME,     "date time clock timezone zone ntp utc hour" },
+    { PG_STARTUP,  "startup boot autostart ssh sshd httpd web server rdp remote password login autologin" },
+    { PG_APPS,     "apps applications programs packages install uninstall update remove" },
+    { PG_ABOUT,    "about computer pc name hostname hardware cpu memory ram version build" },
+    { PG_WIFI,     "wifi wi-fi wireless wlan ssid hotspot" },
+    { PG_POWER,    "power battery brightness backlight sleep suspend usb-c charging laptop" },
+    { PG_UPDATE,   "update upgrade new version release download system" },
+    { PG_USERS,    "users accounts administrator admin password doas su" },
+};
+#define SEARCH_MAX 8
+static char g_q[32];                        /* what is being searched */
+static int  g_q_focus;                      /* the search box has the keyboard */
+static int  g_q_sel;                        /* the result Enter opens */
+static int  g_q_hits[PG_COUNT], g_q_n;
 
 static void draw_users(void);
 static int  users_key(char c);
@@ -81,7 +163,7 @@ static const char* me_name(void) { const user_t* u = session_user(); return u ? 
 
 static int        g_open;
 static kbnav_t    g_nav;              /* keyboard focus: what the page drew */
-static win_geom_t g_win = { .x = 100, .y = 40, .w = 640, .h = 490, .min_w = 580, .min_h = 470 };
+static win_geom_t g_win = { .x = 100, .y = 40, .w = 780, .h = 548, .min_w = 680, .min_h = 500 };
 static int        g_page;
 static uint32_t   g_gen;
 static char       g_status[96];
@@ -103,10 +185,6 @@ static int        g_muted, g_vol_before_mute = 80;
 static int        g_dragging_vol, g_dragging_speed;
 static uint32_t   g_tick_s;
 
-static int sidebar_item_h(void) {
-    int h=(g_win.h-BODY_Y-34)/PG_COUNT;
-    return h<26?h:26;
-}
 static unsigned g_power_battery,g_power_port;
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 
@@ -114,15 +192,22 @@ static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32
     gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
 }
 
+/* a button: a soft rounded pill, the accent when it is the choice in effect */
 static void button(int x, int y, int w, const char* label, int on) {
     kbnav_add(&g_nav, x, y, w, 20);
-    uint32_t base = on ? C_ACCENT : TC(0x303740);
-    bevel(x, y, w, 20, base, TC(0x535D6E), TC(0x15191F));
+    uint32_t base = on ? C_ACCENT : TC(0x2B323E);
+    gfx_round_rect(x, y - 1, w, 22, 6, base);
+    if (!on) gfx_round_rect_ex(x, y + 19, w, 2, 1, TC(0x232932), 256, 4 | 8);   /* (a hint of depth underneath) */
     int tw = gfx_text_width(label);
-    gfx_draw_text(x + (w - tw) / 2, y + 6, label, C_TEXT, base);
+    gfx_draw_text(x + (w - tw) / 2, y + 6, label, on ? 0x00FFFFFFu : C_TEXT, base);
 }
 
-static void label(int x, int y, const char* s, uint32_t c) { gfx_draw_text(x, y, s, c, C_PANEL); }
+static int cy0(void);
+static void label(int x, int y, const char* s, uint32_t c) {
+    if (y == cy0() && c == C_HEAD && (!strcmp(s, _(PAGE_NAMES[g_page])) || !strcmp(s, PAGE_NAMES[g_page])))
+        return;                                  /* the page's own title: the header shows it */
+    gfx_draw_text(x, y, s, c, C_PANEL);
+}
 static int  ipf_key(char c);
 
 static void save_setting(const char* key, const char* value) {
@@ -138,9 +223,11 @@ int  settings_get(const char* key, char* out, int cap) { return cfg_get(CFG_SETT
 
 /* ── layout of the content area ───────────────────────────────────── */
 
-static int cx0(void) { return g_win.x + SIDE_W + 16; }
-static int cy0(void) { return g_win.y + BODY_Y + 6; }
-static int cw(void) { return g_win.w - SIDE_W - 28; }
+/* the pages start under the header, at cy0(); a page's own title line there is
+ * not drawn (the header has it: label() below) */
+static int cx0(void) { return g_win.x + SIDE_W + 22; }
+static int cy0(void) { return g_win.y + BODY_Y + HEAD_H + 10; }
+static int cw(void) { return g_win.w - SIDE_W - 36; }
 
 /* The gallery pages within the content area; preset IDs stay stable. */
 #define THUMB_W WP_THUMB_W
@@ -304,10 +391,19 @@ static int doc_col(void) { return cx0() + cw() - 110; }
 static int font_rows_total(void) { return 3 + font_user_count(); }
 static int row_face(int r) { return r == 0 ? -2 : r == 1 ? FONT_MONO : r == 2 ? FONT_SANS : font_user_face(r - 3); }
 
+/* the round mark of a choice among several (no keyboard place: the caller's row has one) */
+static void radio_mark(int x, int y, int on) {
+    if (on) {                                   /* an accent disc, a white dot */
+        gfx_round_rect(x - 1, y - 1, 16, 16, 8, C_ACCENT);
+        gfx_round_rect(x + 4, y + 4, 6, 6, 3, 0x00FFFFFFu);
+    } else {
+        gfx_round_rect(x - 1, y - 1, 16, 16, 8, TC(0x5A6578));
+        gfx_round_rect(x + 1, y + 1, 12, 12, 6, C_FIELD);
+    }
+}
 static void radio(int x, int y, int on) {
     kbnav_add(&g_nav, x, y, 14, 14);
-    bevel(x, y, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-    if (on) gfx_fill_rect(x + 4, y + 4, 6, 6, C_ACCENT);
+    radio_mark(x, y, on);
 }
 
 static void draw_fonts(void) {
@@ -484,16 +580,19 @@ static void draw_sound(void) {
     label(x, y + 44, line, C_TEXT);
     int sx, sy, sw;
     slider_rect(&sx, &sy, &sw);
-    bevel(sx, sy + 6, sw, 8, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-    gfx_fill_rect(sx + 1, sy + 7, (sw - 2) * vol / 100, 6, g_muted ? TC(0x606A78) : C_ACCENT);
+    /* a thin track, the part set in the accent, a round knob */
+    gfx_round_rect(sx, sy + 8, sw, 4, 2, TC(0x343C49));
+    gfx_round_rect(sx, sy + 8, 4 + (sw - 4) * vol / 100, 4, 2, g_muted ? TC(0x606A78) : C_ACCENT);
     int kx = sx + (sw - 10) * vol / 100;
-    bevel(kx, sy, 10, 20, TC(0xC8D2E0), TC(0xFFFFFF), TC(0x606A78));
+    gfx_round_rect(kx - 3, sy + 2, 16, 16, 8, 0x00F2F5FAu);
+    gfx_round_rect(kx + 1, sy + 6, 8, 8, 4, g_muted ? TC(0x606A78) : C_ACCENT);
     button(sx + sw + 12, sy, 40, _("Max"), 0);
     button(x, sy + 36, 100, g_muted ? "Unmute" : "Mute", g_muted);
     button(x + 112, sy + 36, 120, _("Test sound"), 0);
 }
 
 static void checkbox(int x, int y, int on);
+static void check_mark(int x, int y, int on);
 
 /* Mouse: the pointer speed, 1..10 on the same kind of slider */
 static void speed_rect(int* x, int* y, int* w) { *x = cx0(); *y = cy0() + 64; *w = cw() - 60; }
@@ -521,11 +620,12 @@ static void draw_mouse(void) {
     label(x, y + 44, line, C_TEXT);
     int sx, sy, sw;
     speed_rect(&sx, &sy, &sw);
-    bevel(sx, sy + 6, sw, 8, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-    gfx_fill_rect(sx + 1, sy + 7, (sw - 2) * (sp - 1) / 9, 6, C_ACCENT);
-    for (int i = 0; i < 10; i++) gfx_fill_rect(sx + 4 + (sw - 10) * i / 9, sy + 22, 2, 4, C_DIM);
+    gfx_round_rect(sx, sy + 8, sw, 4, 2, TC(0x343C49));
+    gfx_round_rect(sx, sy + 8, 4 + (sw - 4) * (sp - 1) / 9, 4, 2, C_ACCENT);
+    for (int i = 0; i < 10; i++) gfx_round_rect(sx + 4 + (sw - 10) * i / 9, sy + 22, 2, 4, 1, TC(0x4A5466));
     int kx = sx + (sw - 10) * (sp - 1) / 9;
-    bevel(kx, sy, 10, 20, TC(0xC8D2E0), TC(0xFFFFFF), TC(0x606A78));
+    gfx_round_rect(kx - 3, sy + 2, 16, 16, 8, 0x00F2F5FAu);
+    gfx_round_rect(kx + 1, sy + 6, 8, 8, 4, C_ACCENT);
     label(sx, sy + 32, _("Slow"), C_DIM);
     label(sx + sw - 32, sy + 32, _("Fast"), C_DIM);
     button(x, sy + 56, 70, _("Slower"), 0);
@@ -552,8 +652,7 @@ static void draw_language(void) {
     for (int i = 0; i < i18n_count(); i++) {
         int ry = y + 44 + i * 26, on = i == i18n_current();
         kbnav_add(&g_nav, x, ry - 2, 260, 20);
-        bevel(x, ry, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-        if (on) gfx_fill_rect(x + 4, ry + 4, 6, 6, C_ACCENT);
+        radio_mark(x, ry, on);
         label(x + 24, ry + 3, i18n_name(i), on ? C_HEAD : C_TEXT);
     }
     int ny = y + 44 + i18n_count() * 26 + 14;
@@ -583,8 +682,7 @@ static void draw_keyboard(void) {
         const char* name = keyboard_layout_at(i, &what);
         int on = cur && strcmp(cur, name) == 0;
         kbnav_add(&g_nav, rx, ry - 2, colw - 8, 18);
-        bevel(rx, ry, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-        if (on) gfx_fill_rect(rx + 4, ry + 4, 6, 6, C_ACCENT);
+        radio_mark(rx, ry, on);
         char lb[34];
         kstrlcpy(lb, what, sizeof(lb));
         int maxc = (colw - 34) / 8;
@@ -697,12 +795,9 @@ static void theme_preview(int x, int y, int w, int h, const theme_t* t) {
     gfx_fill_rect(x + 1, y + h - 10, w - 2, 1, s[TH_LINE]);
 }
 
-static const char* const TM_SHORT[TM_STYLES] = { "Banana", "Classic", "Win 10", "Win 11" };
-
 static void draw_themes(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Themes"), C_HEAD);
-    label(x + 64, y, _("(the colours of windows, the taskbar and menus)"), C_DIM);
     int n = theme_count(), cur = theme_current();
     for (int i = 0; i < n; i++) {
         int tx, ty;
@@ -710,24 +805,14 @@ static void draw_themes(void) {
         if (ty + TCARD_H > g_win.y + g_win.h - 60) break;
         const theme_t* t = theme_get(i);
         kbnav_add(&g_nav, tx, ty, TCARD_W, TCARD_H);
-        if (i == cur) gfx_fill_rect(tx - 2, ty - 2, TCARD_W + 4, TCARD_H - 14, C_ACCENT);
         theme_preview(tx, ty, TCARD_W, TCARD_H - 18, t);
+        if (i == cur) {                             /* the one in use: an accent ring */
+            gfx_round_frame(tx - 3, ty - 3, TCARD_W + 6, TCARD_H - 12, 6, C_ACCENT, C_ACCENT);
+            theme_preview(tx, ty, TCARD_W, TCARD_H - 18, t);
+        }
         char nm[20];
         kstrlcpy(nm, t->name, sizeof(nm));
         label(tx + (TCARD_W - gfx_text_width(nm)) / 2, ty + TCARD_H - 12, nm, i == cur ? C_HEAD : C_TEXT);
-    }
-    /* Task Manager's look: the theme's, or one chosen */
-    int ty = g_win.y + g_win.h - 80, ov = theme_taskmgr_override();
-    label(x, ty + 6, _("Task Manager:"), C_TEXT);
-    char auto_lbl[32];
-    ksnprintf(auto_lbl, sizeof(auto_lbl), "Theme's: %s", _(TM_SHORT[theme_get(cur) ? theme_get(cur)->taskmgr : 0]));
-    button(x + 112, ty, 8 + gfx_text_width(auto_lbl), auto_lbl, ov < 0);
-    int bx2 = x + 112 + 16 + gfx_text_width(auto_lbl);
-    for (int s = 0; s < TM_STYLES; s++) {
-        static const char* const SHORT[TM_STYLES] = { "Banana", "Classic", "Win 10", "Win 11" };
-        int bw = gfx_text_width(_(SHORT[s])) + 12;
-        button(bx2, ty, bw, _(SHORT[s]), ov == s);
-        bx2 += bw + 6;
     }
     int by = g_win.y + g_win.h - 50;
     button(x, by, 128, _("Install theme..."), 0);
@@ -760,22 +845,7 @@ static void click_themes(int mx, int my) {
             return;
         }
     }
-    int x = cx0(), by = g_win.y + g_win.h - 50, ty = g_win.y + g_win.h - 80;
-    if (my >= ty && my < ty + 20) {
-        char auto_lbl[32];
-        const theme_t* ct = theme_get(theme_current());
-        ksnprintf(auto_lbl, sizeof(auto_lbl), "Theme's: %s", _(TM_SHORT[ct ? ct->taskmgr : 0]));
-        int ax = x + 112, aw = 8 + gfx_text_width(auto_lbl);
-        if (mx >= ax && mx < ax + aw) { theme_set_taskmgr_override(-1); ksnprintf(g_status, sizeof(g_status), "Task Manager: the theme's look"); return; }
-        int bx2 = ax + aw + 8;
-        for (int s = 0; s < TM_STYLES; s++) {
-            static const char* const SHORT[TM_STYLES] = { "Banana", "Classic", "Win 10", "Win 11" };
-            int bw = gfx_text_width(_(SHORT[s])) + 12;
-            if (mx >= bx2 && mx < bx2 + bw) { theme_set_taskmgr_override(s); ksnprintf(g_status, sizeof(g_status), "Task Manager: %s", _(TM_STYLE_NAMES[s])); return; }
-            bx2 += bw + 6;
-        }
-        return;
-    }
+    int x = cx0(), by = g_win.y + g_win.h - 50;
     if (inside(mx, my, x, by, 128, 20)) {
         fc_open(_("Choose a theme to install (.theme, .btheme)"), fs_home_join("/Downloads"), is_theme_file, theme_chosen);
         return;
@@ -801,8 +871,7 @@ static void draw_taskbar_page(void) {
     for (int i = 0; i < 3; i++) {
         int ry = y + 44 + i * ITEM_H;
         kbnav_add(&g_nav, x, ry - 2, 260, 18);
-        bevel(x, ry, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-        if (i == cur) gfx_fill_rect(x + 4, ry + 4, 6, 6, C_ACCENT);
+        radio_mark(x, ry, i == cur);
         label(x + 24, ry + 3, _(TB_STYLES[i]), i == cur ? C_HEAD : C_TEXT);
         /* a small preview */
         int px = x + 200, py = ry - 2;
@@ -813,8 +882,7 @@ static void draw_taskbar_page(void) {
     /* the virtual desktops' buttons */
     int dy = y + 44 + 3 * ITEM_H + 16, on = gui_taskbar_desks();
     kbnav_add(&g_nav, x, dy - 2, 300, 18);
-    bevel(x, dy, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-    if (on) { gfx_fill_rect(x + 3, dy + 6, 3, 3, C_ACCENT); gfx_fill_rect(x + 5, dy + 8, 3, 3, C_ACCENT); gfx_fill_rect(x + 7, dy + 6, 2, 2, C_ACCENT); gfx_fill_rect(x + 9, dy + 4, 2, 2, C_ACCENT); }
+    check_mark(x, dy, on);
     label(x + 24, dy + 3, _("Show the virtual desktop buttons (1 2 3 4)"), on ? C_HEAD : C_TEXT);
     label(x + 24, dy + 19, _("Hidden, Win+Ctrl+Left / Right still switch desktops"), C_DIM);
     int py = dy + 46;
@@ -841,8 +909,7 @@ static void draw_screen(void) {
         kbnav_add(&g_nav, x, ry - 2, 200, 18);
         char nm[32];
         ksnprintf(nm, sizeof(nm), "%d x %d", modes[i].w, modes[i].h);
-        bevel(x, ry, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-        if (on) gfx_fill_rect(x + 4, ry + 4, 6, 6, C_ACCENT);
+        radio_mark(x, ry, on);
         label(x + 24, ry + 3, nm, on ? C_HEAD : C_TEXT);
     }
 }
@@ -875,10 +942,21 @@ static void rc_set(const char* name, int on, uint16_t port) {
     cfg_persist();
 }
 
+static void check_mark(int x, int y, int on) {
+    if (on) {                                   /* the accent, a white tick */
+        gfx_round_rect(x - 1, y - 1, 16, 16, 4, C_ACCENT);
+        int bx = x * 16, by = y * 16;
+        gfx_line_aa16(bx + 3 * 16, by + 7 * 16 + 8, bx + 6 * 16, by + 10 * 16 + 8, 0x00FFFFFFu);
+        gfx_line_aa16(bx + 3 * 16, by + 8 * 16, bx + 6 * 16, by + 11 * 16, 0x00FFFFFFu);
+        gfx_line_aa16(bx + 6 * 16, by + 10 * 16 + 8, bx + 11 * 16, by + 3 * 16 + 8, 0x00FFFFFFu);
+        gfx_line_aa16(bx + 6 * 16, by + 11 * 16, bx + 11 * 16 + 8, by + 4 * 16, 0x00FFFFFFu);
+    } else {
+        gfx_round_frame(x - 1, y - 1, 16, 16, 4, C_FIELD, TC(0x5A6578));
+    }
+}
 static void checkbox(int x, int y, int on) {
     kbnav_add(&g_nav, x, y, 14, 14);
-    bevel(x, y, 14, 14, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-    if (on) { gfx_fill_rect(x + 3, y + 3, 8, 8, C_ACCENT); }
+    check_mark(x, y, on);
 }
 
 #define SU_ROWS 5
@@ -1222,7 +1300,12 @@ static void click_wifi(int mx,int my) {
     }
 }
 
+static int  search_key(char c);
+static void search_focus(char first);
+
 void settings_key(char c) {
+    if (g_open && g_q_focus) { search_key(c); return; }     /* the search box has the keys */
+    if (g_open && c == 11 && !fc_active()) { search_focus(0); return; }   /* Ctrl+K: search */
     if (settings_wifi_key(c)) return;
     if (!g_open) return;
     if (fc_active()) { fc_key(c); g_gen++; return; }
@@ -1240,6 +1323,8 @@ void settings_key(char c) {
     if (ipf_key(c)) return;                          /* the manual address fields (Network) */
     if (g_page != PG_STARTUP || g_pw_focus < 0) {
         if (c == 27) settings_close();              /* Esc closes, as in the other windows */
+        else if (c == '/') search_focus(0);        /* /: search, as in many tools */
+        else if ((unsigned char)c > 32 && (unsigned char)c < 127) search_focus(c);   /* typing: a search for it */
         return;
     }
     char* s = g_pw[g_pw_focus];
@@ -1389,7 +1474,7 @@ static void draw_time(void) {
     if (ok) {
         static const char* const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
         ksnprintf(line, sizeof(line), "%02u:%02u:%02u", t.hour, t.minute, t.second);
-        gfx_draw_text_scaled(x, y + 22, 3, line, C_HEAD, C_PANEL);
+        gfx_draw_text_scaled(x, y + 20, 2, line, C_HEAD, C_PANEL);   /* (the time, large) */
         ksnprintf(line, sizeof(line), "%s %u %s %u", _(WD[(rtc_now() / 86400u + 4u) % 7u]), t.day, _(MON[t.month - 1]), t.year);
         label(x, y + 52, line, C_TEXT);
     } else {
@@ -1657,7 +1742,6 @@ static void draw_update(void) {
     int x = cx0(), y = cy0();
     if (g_up_found < 0) up_scan();
     char line[200];
-    gfx_draw_text_scaled(x, y, 2, _("System update"), C_HEAD, C_PANEL);
     ksnprintf(line, sizeof(line), "This system: build %s (commit %s)", banana_build(), banana_commit());
     label(x, y + 32, line, C_TEXT);
     int installed = fsdisk_find_install(NULL);
@@ -1966,6 +2050,11 @@ void settings_show_app(const char* name) {
 
 /* ── window ───────────────────────────────────────────────────────── */
 
+static void draw_sidebar(void);
+static void draw_header(void);
+static void draw_footer(void);
+static void draw_search_results(void);
+
 void settings_draw(const fb_info_t* fi) {
     (void)fi;
     if (!g_open) return;
@@ -1975,52 +2064,48 @@ void settings_draw(const fb_info_t* fi) {
     win_draw_title(x + 12, y + 8, _("Settings"), W - 100, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
 
-    /* the pages, on the left */
-    gfx_round_rect(x + 6, y + BODY_Y, SIDE_W, H - BODY_Y - 26, 8, C_SIDE);
-    for (int i = 0; i < PG_COUNT; i++) {
-        int row=sidebar_item_h();
-        int iy = y + BODY_Y + 4 + i * row;
-        uint32_t bg = i == g_page ? C_SEL : C_SIDE;
-        if (i == g_page) gfx_round_rect(x + 10, iy, SIDE_W - 8, row - 4, 6, bg);
-        kbnav_add(&g_nav, x + 8, iy, SIDE_W - 4, row - 4);
-        if (i == g_page) gfx_round_rect(x + 10, iy + (row - 4) / 2 - 6, 3, 12, 1, C_ACCENT);
-        gfx_draw_text(x + 18, iy + 7, _(PAGE_NAMES[i]), i == g_page ? C_HEAD : C_DIM, bg);
-    }
-
+    draw_sidebar();
+    draw_header();
     if (fc_active()) {
-        fc_draw(cx0(), cy0(), cw(), g_win.y + g_win.h - 26 - cy0());
-        if (g_status[0]) gfx_draw_text(x + 10, y + H - 18, g_status, C_DIM, C_PANEL);
-        gfx_draw_grip(x + W, y + H);
-        return;
+        fc_draw(cx0(), cy0() + 18, cw(), g_win.y + g_win.h - FOOT_H - 6 - cy0() - 18);
+    } else {
+        switch (g_page) {
+        case PG_DISPLAY:  draw_display(); break;
+        case PG_THEMES:   draw_themes(); break;
+        case PG_FONTS:    draw_fonts(); break;
+        case PG_SCREEN:   draw_screen(); break;
+        case PG_TASKBAR:  draw_taskbar_page(); break;
+        case PG_SOUND:    draw_sound(); break;
+        case PG_KEYBOARD: draw_keyboard(); break;
+        case PG_LANGUAGE: draw_language(); break;
+        case PG_MOUSE:    draw_mouse(); break;
+        case PG_NETWORK:  draw_network(); break;
+        case PG_WIFI:     draw_wifi(); break;
+        case PG_POWER:    draw_power(); break;
+        case PG_TIME:     draw_time(); break;
+        case PG_STARTUP:  draw_startup(); break;
+        case PG_APPS:     draw_apps(); break;
+        case PG_UPDATE:   draw_update(); break;
+        case PG_USERS:    draw_users(); break;
+        default:          draw_about(); break;
+        }
     }
-    switch (g_page) {
-    case PG_DISPLAY:  draw_display(); break;
-    case PG_THEMES:   draw_themes(); break;
-    case PG_FONTS:    draw_fonts(); break;
-    case PG_SCREEN:   draw_screen(); break;
-    case PG_TASKBAR:  draw_taskbar_page(); break;
-    case PG_SOUND:    draw_sound(); break;
-    case PG_KEYBOARD: draw_keyboard(); break;
-    case PG_LANGUAGE: draw_language(); break;
-    case PG_MOUSE:    draw_mouse(); break;
-    case PG_NETWORK:  draw_network(); break;
-    case PG_WIFI: draw_wifi(); break;
-    case PG_POWER: draw_power(); break;
-    case PG_TIME:     draw_time(); break;
-    case PG_STARTUP:  draw_startup(); break;
-    case PG_APPS:     draw_apps(); break;
-    case PG_UPDATE:   draw_update(); break;
-    case PG_USERS:    draw_users(); break;
-    default:         draw_about(); break;
-    }
-    if (g_status[0]) gfx_draw_text(x + 10, y + H - 18, g_status, C_DIM, C_PANEL);
+    draw_footer();
     gfx_draw_grip(x + W, y + H);
+    draw_search_results();                           /* (over the page) */
     kbnav_draw(&g_nav, TC(0xFFD34E));
 }
 
 /* the keyboard (kbnav.h codes): Tab / arrows move between the controls,
  * Enter / Space click; 0 if it is not for the focus (typing, Esc) */
 int settings_navkey(int code) {
+    if (g_open && g_q_focus) {                     /* the search results: Up / Down choose */
+        if (code == KB_UP) { if (g_q_sel > 0) g_q_sel--; }
+        else if (code == KB_DOWN) { if (g_q_sel < g_q_n - 1) g_q_sel++; }
+        else return 0;                             /* (Enter, Esc, Tab: search_key) */
+        g_gen++;
+        return 1;
+    }
     if (g_page == PG_WIFI && g_wifi_focus) return 0;
     if (!g_open) return 0;
     g_gen++;
@@ -2259,6 +2344,284 @@ static int users_key(char c) {
     return 1;
 }
 
+/* ── the window's frame around the pages: sidebar, header, footer, search ── */
+
+/* the sidebar's rows: how tall a page's row and a group's heading are */
+static void nav_metrics(int* item_h, int* hdr_h) {
+    int avail = g_win.h - NAV_Y - 10, nh = GR_COUNT, np = NAV_N - GR_COUNT;
+    int h = 22, it = (avail - nh * h) / np;
+    if (it < 20) { h = 16; it = (avail - nh * h) / np; }
+    if (it > 26) it = 26;
+    if (it < 16) it = 16;
+    *item_h = it;
+    *hdr_h = h;
+}
+
+/* the sidebar row at (mx, my): its index in NAV, or -1 */
+static int nav_at(int mx, int my) {
+    int ih, hh, yy = g_win.y + NAV_Y;
+    nav_metrics(&ih, &hh);
+    if (mx < g_win.x + 6 || mx >= g_win.x + SIDE_W - 4) return -1;
+    for (int i = 0; i < NAV_N; i++) {
+        int h = NAV[i].page < 0 ? hh : ih;
+        if (my >= yy && my < yy + h) return NAV[i].page < 0 ? -1 : i;
+        yy += h;
+    }
+    return -1;
+}
+
+static int ci_has(const char* hay, const char* needle) {
+    if (!needle[0]) return 1;
+    for (; *hay; hay++) {
+        const char* a = hay;
+        const char* b = needle;
+        while (*a && *b) {
+            char ca = *a, cb = *b;
+            if (ca >= 'A' && ca <= 'Z') ca += 32;
+            if (cb >= 'A' && cb <= 'Z') cb += 32;
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+/* the pages the search finds: by name first (a page whose name matches
+ * comes before one that only has the word on it) */
+static void search_run(void) {
+    g_q_n = 0;
+    if (!g_q[0]) return;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < NAV_N && g_q_n < SEARCH_MAX; i++) {
+            int p = NAV[i].page;
+            if (p < 0) continue;
+            int by_name = ci_has(_(PAGE_NAMES[p]), g_q) || ci_has(PAGE_NAMES[p], g_q);
+            int by_word = ci_has(PAGE_DESC[p], g_q);
+            for (int k = 0; k < (int)(sizeof(SEARCH_WORDS) / sizeof(SEARCH_WORDS[0])); k++)
+                if (SEARCH_WORDS[k].page == p && ci_has(SEARCH_WORDS[k].words, g_q)) by_word = 1;
+            if ((pass == 0 && by_name) || (pass == 1 && !by_name && by_word)) g_q_hits[g_q_n++] = p;
+        }
+    if (g_q_sel >= g_q_n) g_q_sel = g_q_n ? g_q_n - 1 : 0;
+}
+
+static void go_page(int p) {
+    if (p < 0 || p >= PG_COUNT) return;
+    wifi_clear_password();
+    g_page = p;
+    g_pc_focus = 0;
+    fc_close();
+    g_unlocked = -1;
+    g_replay_page = -1;
+    u_clear();
+    g_gen++;
+}
+
+/* the pages' fields stop taking the keys: the search box has them */
+static void blur_fields(void) {
+    g_pc_focus = 0;
+    g_wifi_focus = 0;
+    if (g_pw_focus >= 0) { memset(g_pw, 0, sizeof(g_pw)); g_pw_focus = -1; }
+    g_ipf_focus = -1;
+    g_u_focus = -1;
+}
+
+static void search_focus(char first) {
+    blur_fields();
+    g_q_focus = 1;
+    g_q_sel = 0;
+    if (first) { g_q[0] = first; g_q[1] = 0; }
+    search_run();
+    g_gen++;
+}
+
+static void search_clear(void) { g_q[0] = 0; g_q_focus = 0; g_q_n = 0; g_q_sel = 0; g_gen++; }
+
+static void search_open(int i) {
+    if (i < 0 || i >= g_q_n) return;
+    int p = g_q_hits[i];
+    search_clear();
+    go_page(p);
+}
+
+/* a key while the search box has the keyboard: 1 if it took it */
+static int search_key(char c) {
+    int n = (int)strlen(g_q);
+    if (c == '\n') { if (g_q_n) search_open(g_q_sel); else g_q_focus = 0; }
+    else if (c == 27) { if (g_q[0]) { g_q[0] = 0; search_run(); } else g_q_focus = 0; }
+    else if (c == '\t') g_q_focus = 0;
+    else if (c == '\b') { if (n) g_q[n - 1] = 0; search_run(); }
+    else if ((unsigned char)c >= 32 && (unsigned char)c < 127 && n < (int)sizeof(g_q) - 1) { g_q[n] = c; g_q[n + 1] = 0; g_q_sel = 0; search_run(); }
+    else return 0;
+    g_gen++;
+    return 1;
+}
+
+/* the search box */
+static void search_rect(int* x, int* y, int* w, int* h) { *x = g_win.x + 10; *y = g_win.y + SEARCH_Y; *w = SIDE_W - 20; *h = SEARCH_H; }
+
+/* the results, under it: a row each */
+#define RES_ROW 40
+#define RES_W   330
+static int results_shown(void) { return g_q_focus && g_q[0]; }
+static void results_rect(int* x, int* y, int* w, int* h) {
+    int sx, sy, sw, sh;
+    search_rect(&sx, &sy, &sw, &sh);
+    *x = sx; *y = sy + sh + 4; *w = RES_W;
+    *h = (g_q_n ? g_q_n : 1) * RES_ROW + 8;
+}
+
+static void draw_sidebar(void) {
+    int x = g_win.x, y = g_win.y, H = g_win.h;
+    int rr = g_win.maxed ? 0 : 7;
+    gfx_round_rect_ex(x + 1, y + BODY_Y, SIDE_W, H - BODY_Y - 1, rr, C_SIDE, 256, 4);
+    gfx_fill_rect(x + 1 + SIDE_W, y + BODY_Y, 1, H - BODY_Y - 1, C_LINE);
+
+    /* the search box */
+    int sx, sy, sw, sh;
+    search_rect(&sx, &sy, &sw, &sh);
+    gfx_round_frame(sx, sy, sw, sh, 7, C_FIELD, g_q_focus ? C_ACCENT : TC(0x2E3542));
+    {   /* a magnifying glass */
+        int gx = sx + 10, gy = sy + 8;
+        gfx_round_frame(gx, gy, 10, 10, 5, C_FIELD, C_DIM);
+        gfx_round_rect(gx + 2, gy + 2, 6, 6, 3, C_FIELD);
+        gfx_line_aa16((gx + 8) * 16, (gy + 8) * 16, (gx + 12) * 16, (gy + 12) * 16, C_DIM);
+        gfx_line_aa16((gx + 8) * 16 + 8, (gy + 8) * 16, (gx + 12) * 16 + 8, (gy + 12) * 16, C_DIM);
+    }
+    int tx = sx + 28, tw = sw - 36;
+    if (g_q[0]) {
+        const char* s = g_q;
+        while (*s && gfx_text_width(s) > tw - 4) s++;
+        gfx_draw_text(tx, sy + 10, s, C_TEXT, C_FIELD);
+        if (g_q_focus && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(tx + gfx_text_width(s) + 1, sy + 7, 1, 15, C_TEXT);
+    } else {
+        gfx_draw_text(tx, sy + 10, _("Search"), TC(0x6E7A8C), C_FIELD);
+        if (g_q_focus) { if ((timer_ms() / 500) % 2 == 0) gfx_fill_rect(tx, sy + 7, 1, 15, C_TEXT); }
+        else {
+            const char* hint = "Ctrl+K";
+            int hw = gfx_text_width(hint);
+            gfx_round_rect(sx + sw - hw - 14, sy + 6, hw + 8, sh - 12, 4, TC(0x232A35));
+            gfx_draw_text(sx + sw - hw - 10, sy + 10, hint, TC(0x6E7A8C), TC(0x232A35));
+        }
+    }
+
+    /* the pages, in their groups */
+    int ih, hh, yy = y + NAV_Y;
+    nav_metrics(&ih, &hh);
+    for (int i = 0; i < NAV_N; i++) {
+        int p = NAV[i].page;
+        if (p < 0) {
+            gfx_draw_text(x + 16, yy + hh - 12, _(GROUP_NAMES[NAV[i].group]), TC(0x6E7A8C), C_SIDE);
+            yy += hh;
+            continue;
+        }
+        int on = p == g_page;
+        uint32_t bg = on ? C_SEL : C_SIDE;
+        if (yy + ih <= y + H - 4) {
+            if (on) {
+                gfx_round_rect(x + 8, yy + 1, SIDE_W - 16, ih - 2, 6, bg);
+                gfx_round_rect(x + 8, yy + ih / 2 - 6, 3, 12, 1, C_ACCENT);
+            }
+            gfx_round_rect(x + 18, yy + ih / 2 - 3, 7, 7, 3, GROUP_COLORS[NAV[i].group]);
+            gfx_draw_text_clip(x + 32, yy + (ih - 8) / 2, _(PAGE_NAMES[p]), SIDE_W - 46, on ? C_HEAD : TC(0xC4CCD8), bg);
+        }
+        kbnav_add(&g_nav, x + 8, yy + 1, SIDE_W - 16, ih - 2);
+        yy += ih;
+    }
+}
+
+static void draw_header(void) {
+    int x = cx0(), y = g_win.y + BODY_Y;
+    int stride, tw, th;
+    uint32_t* t = fb_target(&stride, &tw, &th);
+    const char* title = _(PAGE_NAMES[g_page]);
+    if (t && font_available(FONT_SANS_BOLD)) {
+        font_draw(t, stride, x, y, x + cw(), y + HEAD_H, FONT_SANS_BOLD, 21, x, y + 30, title, (uint32_t)strlen(title), C_HEAD, 0);
+    } else {
+        gfx_draw_text_scaled(x, y + 12, 2, title, C_HEAD, C_PANEL);
+    }
+    gfx_draw_text_clip(x, y + 38, _(PAGE_DESC[g_page]), cw() - 150, C_DIM, C_PANEL);
+    /* where it is: its group, small, at the right */
+    const char* gname = _(GROUP_NAMES[page_group(g_page)]);
+    int gw = gfx_text_width(gname);
+    gfx_round_rect(x + cw() - gw - 26, y + 14, gw + 26, 20, 10, TC(0x252C37));
+    gfx_round_rect(x + cw() - gw - 17, y + 21, 7, 7, 3, GROUP_COLORS[page_group(g_page)]);
+    gfx_draw_text(x + cw() - gw - 6, y + 20, gname, C_DIM, TC(0x252C37));
+    gfx_fill_rect(x, y + HEAD_H - 2, cw(), 1, C_LINE);
+}
+
+/* the footer: the last message (or the keys), and the settings file */
+#define FOOT_LINK "Edit as text"
+static void footer_link_rect(int* lx, int* ly, int* lw) {
+    *lw = gfx_text_width(FOOT_LINK) + 16;
+    *lx = g_win.x + g_win.w - 22 - *lw;
+    *ly = g_win.y + g_win.h - FOOT_H + 3;
+}
+static void draw_footer(void) {
+    int x = g_win.x + SIDE_W + 2, y = g_win.y + g_win.h - FOOT_H - 1, w = g_win.w - SIDE_W - 3;
+    int rr = g_win.maxed ? 0 : 7;
+    gfx_fill_rect(x, y, w, 1, C_LINE);
+    gfx_round_rect_ex(x, y + 1, w, FOOT_H, rr, TC(0x1A1F27), 256, 8);
+    int lx, ly, lw;
+    footer_link_rect(&lx, &ly, &lw);
+    const char* file = CFG_SETTINGS;
+    int fw = gfx_text_width(file);
+    gfx_draw_text(lx - fw - 8, y + 10, file, TC(0x6E7A8C), TC(0x1A1F27));
+    gfx_round_rect(lx, ly, lw, FOOT_H - 8, 5, TC(0x252C37));
+    gfx_draw_text(lx + 8, y + 10, FOOT_LINK, TC(0x8FB4E8), TC(0x252C37));
+    int room = lx - fw - 24 - (x + 12);
+    if (g_status[0]) gfx_draw_text_clip(x + 12, y + 10, g_status, room, C_TEXT, TC(0x1A1F27));
+    else gfx_draw_text_clip(x + 12, y + 10, "Ctrl+K search   Tab move   Esc close", room, TC(0x6E7A8C), TC(0x1A1F27));
+}
+
+static void draw_search_results(void) {
+    if (!results_shown()) return;
+    int rx, ry, rw, rh;
+    results_rect(&rx, &ry, &rw, &rh);
+    gfx_soft_shadow(rx, ry, rw, rh, 10, 14, 4, 130);
+    gfx_round_frame(rx, ry, rw, rh, 10, TC(0x222833), TC(0x3E4757));
+    if (!g_q_n) {
+        gfx_draw_text(rx + 14, ry + 18, _("No settings match"), C_DIM, TC(0x222833));
+        return;
+    }
+    for (int i = 0; i < g_q_n; i++) {
+        int p = g_q_hits[i], yy = ry + 4 + i * RES_ROW;
+        uint32_t bg = i == g_q_sel ? TC(0x2F3846) : TC(0x222833);
+        if (i == g_q_sel) gfx_round_rect(rx + 4, yy, rw - 8, RES_ROW - 2, 7, bg);
+        gfx_round_rect(rx + 14, yy + 9, 7, 7, 3, GROUP_COLORS[page_group(p)]);
+        gfx_draw_text(rx + 28, yy + 8, _(PAGE_NAMES[p]), C_HEAD, bg);
+        gfx_draw_text_clip(rx + 28, yy + 23, _(PAGE_DESC[p]), rw - 44, C_DIM, bg);
+        if (i == g_q_sel) gfx_draw_text(rx + rw - 22, yy + 15, ">", C_DIM, bg);
+    }
+}
+
+/* a click on the frame (search, its results, the sidebar, the footer): 1 if it was one */
+static int frame_click(int mx, int my) {
+    if (results_shown()) {
+        int rx, ry, rw, rh;
+        results_rect(&rx, &ry, &rw, &rh);
+        if (inside(mx, my, rx, ry, rw, rh)) {
+            int i = (my - ry - 4) / RES_ROW;
+            if (i >= 0 && i < g_q_n) search_open(i);
+            return 1;
+        }
+    }
+    int sx, sy, sw, sh;
+    search_rect(&sx, &sy, &sw, &sh);
+    if (inside(mx, my, sx, sy, sw, sh)) { search_focus(0); return 1; }
+    if (g_q_focus) { g_q_focus = 0; if (!g_q[0]) g_q_n = 0; }
+    int n = nav_at(mx, my);
+    if (n >= 0) { go_page(NAV[n].page); return 1; }
+    if (mx < g_win.x + SIDE_W + 2) return 1;           /* (the rest of the sidebar) */
+    int lx, ly, lw;
+    footer_link_rect(&lx, &ly, &lw);
+    if (inside(mx, my, lx, ly, lw, FOOT_H - 8)) {
+        if (!gui_open_notepad(CFG_SETTINGS)) kstrlcpy(g_status, "Notepad could not open the settings file", sizeof(g_status));
+        return 1;
+    }
+    return 0;
+}
+
 void settings_click(int mx, int my) {
     if (!settings_contains(mx, my)) return;
     int lx = mx - g_win.x, ly = my - g_win.y;
@@ -2274,12 +2637,9 @@ void settings_click(int mx, int my) {
     g_status[0] = 0;
     kbnav_mouse(&g_nav);
 
-    /* sidebar */
-    if (lx >= 8 && lx < 8 + SIDE_W - 4) {
-        int i = (ly - BODY_Y - 4) / sidebar_item_h();
-        if (ly >= BODY_Y + 4 && i >= 0 && i < PG_COUNT) { wifi_clear_password(); g_page = i; g_pc_focus = 0; fc_close(); g_unlocked = -1; g_replay_page = -1; u_clear(); }
-        return;
-    }
+    /* the frame: search, the sidebar, the footer */
+    if (frame_click(mx, my)) return;
+    (void)lx;
     if (fc_active()) { fc_click(mx, my); return; }
     if (g_page == PG_USERS) { click_users(mx, my); g_gen++; return; }
     /* a page that changes the system: an administrator's (asked once, then unlocked while it is shown) -
@@ -2537,6 +2897,7 @@ void settings_open(void) {
 
 void settings_close(void) {
     wifi_clear_password();
+    g_q[0] = 0; g_q_focus = 0; g_q_n = 0;
     g_unlocked = -1;
     g_replay_page = -1;
     u_clear();
@@ -2564,7 +2925,7 @@ uint32_t settings_signature(void) {
     }
     return g_gen * 2654435761u ^ (uint32_t)((uint32_t)g_win.x << 16 | g_win.y) ^ (uint32_t)(g_win.w << 20 | g_win.h << 4) ^
            (uint32_t)g_page << 28 ^ (uint32_t)audio_get_volume() << 8 ^ (uint32_t)mouse_get_speed() << 15 ^ wallpaper_generation() ^ (uint32_t)gfx_smooth_text() << 27 ^
-           (fc_active() ? fc_generation() * 40503u : 0);
+           (fc_active() ? fc_generation() * 40503u : 0) ^ (g_q_focus ? ((timer_ms() / 500) & 1) * 0x5BD1E995u : 0);
 }
 
 void settings_boot(void) {
