@@ -570,11 +570,7 @@ static void set_status(const char* s, int err) {
 }
 
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+    gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
 }
 
 static int inside(int mx, int my, int x, int y, int w, int h) {
@@ -2213,7 +2209,7 @@ void browser_open(const char* url) {
     }
     if (url && *url) { kstrlcpy(g_go_url, url, sizeof(g_go_url)); push_cmd(g_open && g_ntabs ? CMD_NEWTAB : CMD_GO, 0, 0); }
     g_open = 1;
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -2254,7 +2250,7 @@ void browser_rclick(int mx, int my) {
 static void tool_button(int x, int y, int w, const char* label, int enabled) {
     uint32_t base = enabled ? 0x00303740u : 0x00262B33u;
     bevel(x, y, w, TOOL_H - 2, base, 0x00535D6Eu, 0x0015191Fu);
-    int tw = (int)strlen(label) * 8;
+    int tw = gfx_text_width(label);
     gfx_draw_text(x + (w - tw) / 2, y + 6, label, enabled ? C_TEXT : 0x00707A88u, base);
 }
 
@@ -2461,7 +2457,7 @@ static void draw_addr_bar(tab_t* t, int x0, int ty, int aw) {
             addr_part(x0 + 5, ty + 6, a, len, maxc, 0x00101010u, 0x00B4D5FEu);
         } else {
             addr_part(x0 + 5, ty + 6, a + from, len - from, maxc, 0x00101010u, abg);
-            gfx_fill_rect(x0 + 5 + u8_width(a + g_addr_view, g_addr_cur - g_addr_view) * 8, ty + 4, 1, 12, 0x00202020u);
+            gfx_fill_rect(x0 + 5 + gfx_text_width_n(a + g_addr_view, g_addr_cur - g_addr_view), ty + 4, 1, 12, 0x00202020u);
         }
         return;
     }
@@ -2552,12 +2548,10 @@ void browser_draw(const fb_info_t* fi) {
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
     int focused = gui_browser_focused();
     tab_t* t = cur_tab();
-    bevel(x, y, W, H, C_PANEL, 0x00505D72u, 0x0010141Cu);
-    uint32_t tbg = focused ? C_TITLE : 0x002A3240u;
-    bevel(x + 3, y + 3, W - 6, TITLE_H - 2, tbg, 0x00647692u, 0x00111923u);
+    win_draw_frame(x, y, W, H, TITLE_H - 2, focused, g_win.maxed);
     char title[160];
     ksnprintf(title, sizeof(title), "%s - Banana Browser", t && t->title[0] ? t->title : "New tab");
-    draw_clipped(x + 10, y + 8, title, (W - 60) / 8, 0x00FFFFFFu, tbg, 0);
+    win_draw_title(x + 12, y + 8, title, W - 100, focused, win_title_bg(focused));
     win_draw_buttons(&g_win, 5, 14);
 
     /* tabs */

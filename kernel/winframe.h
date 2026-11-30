@@ -23,7 +23,13 @@ typedef struct {
     int snapped;                    /* put in a half / quarter of the screen (sx.. restore it) */
     int px, py;                     /* where a drag started */
     int fullscreen, fx, fy, fw, fh; /* separate from maximize/snap restore geometry */
+    int placed;                     /* given its first place on the screen (win_place_new) */
 } win_geom_t;
+
+/* the first time a window opens: centred in the work area (each new one a
+ * step down and right of the last, so they do not hide each other), sized
+ * to fit a small screen; after that its place is its own. Kept on screen. */
+void win_place_new(win_geom_t* g);
 
 /* ── snapping, like Windows' Aero Snap ─────────────────────────────────
  * A window dragged by its title bar to the left or right edge of the
@@ -87,5 +93,20 @@ int  win_mouse(win_geom_t* g, int mx, int my, int left);
 /* keeps the window on screen and at least its minimum size */
 void win_clamp(win_geom_t* g);
 void win_toggle_fullscreen(win_geom_t* g);
+
+/* ── the look every window shares ──
+ * the desktop says where the pointer is before drawing a frame (the
+ * buttons under it are lit), and asks which one it is over after (a change:
+ * draw again) */
+void     winframe_begin_frame(int mx, int my);
+uint32_t winframe_hover_key(int mx, int my);
+/* a window's frame: rounded (square when maxed), a hairline edge, the title
+ * bar title_h tall under its top 3 px, the body below; _ex with its colours */
+void win_draw_frame(int x, int y, int w, int h, int title_h, int active, int maxed);
+void win_draw_frame_ex(int x, int y, int w, int h, int title_h, int active, int maxed,
+                       uint32_t body, uint32_t title_bg, uint32_t line);
+uint32_t win_title_bg(int active);
+/* the title text, cut to max_w with ".." */
+void win_draw_title(int x, int y, const char* title, int max_w, int active, uint32_t bg);
 
 #endif

@@ -82,17 +82,13 @@ static volatile const char* g_phase;
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+    gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
 }
 static void label(int x, int y, const char* s, uint32_t c) { gfx_draw_text(x, y, s, c, C_PANEL); }
 static void button(int x, int y, int w, const char* text, int primary, int enabled) {
     uint32_t base = !enabled ? 0x00262B33u : primary ? C_ACCENT : 0x00303740u;
     bevel(x, y, w, 22, base, 0x00535D6Eu, 0x0015191Fu);
-    int tw = u8_width(text, (int)strlen(text)) * 8;
+    int tw = gfx_text_width(text);
     gfx_draw_text(x + (w - tw) / 2, y + 7, text, enabled ? C_TEXT : 0x00687384u, base);
 }
 static void checkbox(int x, int y, int on, const char* text) {
@@ -294,7 +290,7 @@ static int pw_dx(void) {
     int w = 90;
     for (int f = 0; f < 2; f++) {
         const char* t = _(PW_NAMES[f]);
-        int tw = u8_width(t, (int)strlen(t)) * 8 + 12;
+        int tw = gfx_text_width(t) + 12;
         if (tw > w) w = tw;
     }
     return w;
@@ -434,9 +430,8 @@ void installer_draw(const fb_info_t* fi) {
     (void)fi;
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    bevel(x, y, W, H, C_PANEL, 0x00505D72u, 0x0010141Cu);
-    bevel(x + 3, y + 3, W - 6, TITLE_H - 1, C_TITLE, 0x00647692u, 0x00111923u);
-    gfx_draw_text(x + 10, y + 7, _("Install Banana OS"), 0x00FFFFFFu, C_TITLE);
+    win_draw_frame(x, y, W, H, TITLE_H - 1, 1, g_win.maxed);
+    win_draw_title(x + 12, y + 8, _("Install Banana OS"), W - 100, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
     if (g_running) g_page = P_WORKING;
     else if (g_page == P_WORKING) g_page = P_DONE;

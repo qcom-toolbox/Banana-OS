@@ -28,6 +28,8 @@ uint32_t notepad_signature(void);
 void notepad_key(char c);           /* a keystroke (ESC sequences come byte by byte) */
 void notepad_fkey(int k);          /* F3: find the next one (KEYF_*) */
 void notepad_paste(void);
+/* the right-click menu over its text (Undo, Cut, Copy, Paste...) */
+void notepad_context_menu(int mx, int my);
 
 void notepad_wheel(int mx, int my, int dz);   /* scrolls the text (+ = down) */
 

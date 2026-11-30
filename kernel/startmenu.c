@@ -42,19 +42,23 @@
 #define R_ROW    26
 #define BAR_H    28                 /* (kernel/gui.c's taskbar) */
 
-#define C_GLASS1  TCL(0x284F80)
-#define C_GLASS2  TCL(0x163659)
-#define C_EDGE    TCL(0x0B2340)
-#define C_EDGE_HI TCL(0x6E9FD3)
-#define C_WHITE   TCL(0xFFFFFF)
-#define C_TEXT    TCL(0x1E1E1E)
-#define C_DIM     TCL(0x6D6D6D)
-#define C_HEAD    TCL(0x1E395B)
-#define C_HL      TCL(0xDCEBFC)
-#define C_HL_B    TCL(0x7DA2CE)
-#define C_SEPL    TCL(0xD5DFE9)
-#define C_RHL     TCL(0x3C6EA7)
-#define C_RHL_B   TCL(0x8DB8E8)
+/* one dark, flat panel like the windows: the programs on a slightly
+ * lighter card, the places beside it on the panel itself */
+#define C_GLASS1  TC(0x1B2029)
+#define C_GLASS2  TC(0x1B2029)
+#define C_EDGE    TC(0x3A4250)
+#define C_EDGE_HI TC(0x1B2029)
+#define C_WHITE   0x00FFFFFFu
+#define C_PANE    TC(0x222832)
+#define C_TEXT    TC(0xE8EEF6)
+#define C_DIM     TC(0x9AA6B6)
+#define C_HEAD    TC(0x8FB4E8)
+#define C_HL      TC(0x2F3846)
+#define C_HL_B    TC(0x2F3846)
+#define C_SEPL    TC(0x2E3541)
+#define C_RHL     TC(0x2F3846)
+#define C_RHL_B   TC(0x2F3846)
+#define C_FIELD   TC(0x161A21)
 
 static startmenu_host_t g_host;
 static uint32_t g_gen;
@@ -264,7 +268,7 @@ static int places_w(void) {
     for (int i = 0; i < NPLACES; i++) {
         if (!PLACES[i].label) continue;
         const char* t = place_label(i);
-        int tw = u8_width(t, (int)strlen(t)) * 8 + 24;
+        int tw = gfx_text_width(t) + 24;
         if (tw > w) w = tw;
     }
     return w;
@@ -296,9 +300,7 @@ static int inside(int px, int py, int x, int y, int w, int h) { return px >= x &
 /* ── drawing helpers ─────────────────────────────────────────────── */
 
 static void frame(int x, int y, int w, int h, uint32_t fill, uint32_t border) {
-    gfx_fill_rect(x + 1, y, w - 2, h, border);
-    gfx_fill_rect(x, y + 1, w, h - 2, border);
-    gfx_fill_rect(x + 1, y + 1, w - 2, h - 2, fill);
+    gfx_round_frame(x, y, w, h, 6, fill, border);
 }
 
 static void gradient(int x, int y, int w, int h, uint32_t top, uint32_t bot) {
@@ -312,15 +314,8 @@ static void gradient(int x, int y, int w, int h, uint32_t top, uint32_t bot) {
     }
 }
 
-static void clip_text(int x, int y, const char* s, int max, uint32_t fg, uint32_t bg) {
-    char buf[64];
-    int n = (int)strlen(s);
-    if (max < 1) return;
-    if (max > (int)sizeof(buf) - 1) max = (int)sizeof(buf) - 1;
-    if (n <= max) { gfx_draw_text(x, y, s, fg, bg); return; }
-    memcpy(buf, s, (size_t)(max - 2));
-    memcpy(buf + max - 2, "..", 3);
-    gfx_draw_text(x, y, buf, fg, bg);
+static void clip_text(int x, int y, const char* s, int max_w, uint32_t fg, uint32_t bg) {
+    gfx_draw_text_clip(x, y, s, max_w, fg, bg);       /* (max_w: pixels) */
 }
 
 static int isqrt(int v) { int r = 0; while ((r + 1) * (r + 1) <= v) r++; return r; }
@@ -430,29 +425,31 @@ void startmenu_draw_orb(int x, int y, int h, int pressed, int hover) {
 
 static void draw_left(const fb_info_t* fi) {
     int x = menu_x() + 8, y = menu_y(fi) + 6, ph = pane_h(fi);
-    frame(x, y, LW, ph, C_WHITE, TCL(0xA9BFD6));
+    gfx_round_rect(x, y, LW, ph, 8, C_PANE);
     int lh = list_h(fi);
     for (int i = g_scroll; i < g_ne; i++) {
         int ey = entry_y(fi, i);
         if (ey < 0) break;
         entry_t* e = &g_e[i];
         int ry = y + ey, rh = row_h(e);
-        if (e->kind == E_SEP) { gfx_fill_rect(x + 10, ry + 4, LW - 20, 1, C_SEPL); continue; }
+        if (e->kind == E_SEP) { gfx_fill_rect(x + 12, ry + 4, LW - 24, 1, C_SEPL); continue; }
         if (e->kind == E_HEAD) {
-            gfx_draw_text(x + 10, ry + 8, _(e->label), C_HEAD, C_WHITE);
-            gfx_fill_rect(x + 18 + (int)strlen(e->label) * 8, ry + 11, LW - 30 - (int)strlen(e->label) * 8, 1, C_SEPL);
+            const char* hd = _(e->label);
+            int hw = gfx_text_width(hd);
+            gfx_draw_text(x + 12, ry + 8, hd, C_HEAD, C_PANE);
+            gfx_fill_rect(x + 20 + hw, ry + 12, LW - 32 - hw, 1, C_SEPL);
             continue;
         }
-        if (e->kind == E_NONE) { gfx_draw_text(x + 14, ry + 10, _(e->label), C_DIM, C_WHITE); continue; }
-        uint32_t bg = C_WHITE;
-        if (i == g_hl || i == g_sel) { frame(x + 4, ry, LW - 8, rh - 2, C_HL, C_HL_B); bg = C_HL; }
+        if (e->kind == E_NONE) { gfx_draw_text(x + 14, ry + 10, _(e->label), C_DIM, C_PANE); continue; }
+        uint32_t bg = C_PANE;
+        if (i == g_hl || i == g_sel) { gfx_round_rect(x + 4, ry, LW - 8, rh - 2, 6, C_HL); bg = C_HL; }
         int big = g_mode == 0;
         int isz = big ? 28 : 16;
         int ix = x + 10, iy = ry + (rh - 2 - isz) / 2;
         if (e->kind == E_FILE) fileicon_draw(e->sm ? FI_FOLDER : fileicon_for_name(e->label), ix, iy, 16);
         else if (g_host.program_icon) g_host.program_icon(e->sm, e->app, ix + (big ? 0 : 1), iy + (big ? 0 : 1), big, bg);
         int tx = ix + isz + 10;
-        clip_text(tx, ry + (rh - 2) / 2 - 3, e->label, (LW - (tx - x) - 12) / 8, C_TEXT, bg);
+        clip_text(tx, ry + (rh - 2) / 2 - 4, e->label, LW - (tx - x) - 12, C_TEXT, bg);
     }
     /* more than fits (All Programs, search): the scroll position */
     if (g_mode != 0 && (g_scroll > 0 || last_visible(fi) < g_ne - 1)) {
@@ -460,93 +457,79 @@ static void draw_left(const fb_info_t* fi) {
         if (th < 12) th = 12;
         int span = g_ne - (last_visible(fi) - g_scroll + 1);
         int ty = y + 6 + (span > 0 ? (track - th) * g_scroll / span : 0);
-        gfx_fill_rect(x + LW - 7, ty, 4, th, TCL(0xB8C7D8));
+        gfx_round_rect(x + LW - 7, ty, 4, th, 2, TC(0x4A5466));
     }
     if (g_mode == 2) return;
     /* All Programs / Back */
     int bx, by, bw, bh;
     button_rect(fi, B_ALL, &bx, &by, &bw, &bh);
-    gfx_fill_rect(x + 10, by - 5, LW - 20, 1, C_SEPL);
-    uint32_t bg = C_WHITE;
-    if (g_hbtn == B_ALL) { frame(bx, by, bw, bh, C_HL, C_HL_B); bg = C_HL; }
-    tri(bx + 12, by + 10, g_mode == 1 ? -1 : 1, TCL(0x346A2B));
+    gfx_fill_rect(x + 12, by - 5, LW - 24, 1, C_SEPL);
+    uint32_t bg = C_PANE;
+    if (g_hbtn == B_ALL) { gfx_round_rect(bx, by, bw, bh, 6, C_HL); bg = C_HL; }
+    tri(bx + 12, by + 10, g_mode == 1 ? -1 : 1, C_DIM);
     gfx_draw_text(bx + 26, by + 10, g_mode == 1 ? _("Back") : _("All Programs"), C_TEXT, bg);
 }
 
 static void draw_right(const fb_info_t* fi) {
     int x = menu_x() + LW + 14, y = menu_y(fi);
-    /* the picture: the user's, or the hovered place's icon (like Windows 7) */
+    /* the picture: the user's, or the hovered place's icon */
     int px = x + (RW - 60) / 2, py = y + 10;
-    frame(px, py, 60, 60, TCL(0xF4F7FB), TCL(0xA9C7EA));
-    gfx_fill_rect(px + 3, py + 3, 54, 54, TCL(0xE9C35A));
+    gfx_round_rect(px, py, 60, 60, 12, TC(0x2A313C));
     if (g_hr >= 0 && PLACES[g_hr].label) {
-        gfx_fill_rect(px + 3, py + 3, 54, 54, TCL(0xEEF4FB));
-        if (PLACES[g_hr].sm && g_host.program_icon) g_host.program_icon(PLACES[g_hr].sm, NULL, px + 16, py + 16, 1, TCL(0xEEF4FB));
+        if (PLACES[g_hr].sm && g_host.program_icon) g_host.program_icon(PLACES[g_hr].sm, NULL, px + 16, py + 16, 1, TC(0x2A313C));
         else fileicon_draw(PLACES[g_hr].icon, px + 6, py + 6, 48);
     } else {
-        /* a user: head and shoulders */
-        for (int dy = -9; dy <= 9; dy++) { int w = isqrt(81 - dy * dy); gfx_fill_rect(px + 30 - w, py + 24 + dy, 2 * w, 1, TCL(0xF8F1E0)); }
-        for (int dy = 0; dy < 16; dy++) { int w = 12 + dy / 2; gfx_fill_rect(px + 30 - w, py + 40 + dy, 2 * w, 1, TCL(0x3C6FB5)); }
+        /* a user: head and shoulders, on a soft round badge */
+        for (int dy = -9; dy <= 9; dy++) { int w = isqrt(81 - dy * dy); gfx_fill_rect(px + 30 - w, py + 24 + dy, 2 * w, 1, TC(0xB8C2D0)); }
+        for (int dy = 0; dy < 14; dy++) { int w = 12 + dy / 2; gfx_fill_rect(px + 30 - w, py + 38 + dy, 2 * w, 1, TC(0x6E7A8C)); }
     }
     for (int i = 0; i < NPLACES; i++) {
         if (!place_shown(i)) continue;
         int ry = y + place_y(i);
-        if (!PLACES[i].label) { gfx_fill_rect(x + 8, ry + 4, RW - 16, 1, TCL(0x3F6A99)); continue; }
-        uint32_t bg = 0;
+        if (!PLACES[i].label) { gfx_fill_rect(x + 8, ry + 4, RW - 16, 1, C_SEPL); continue; }
         int hl = i == g_hr;
-        /* (the glass behind is a gradient: text on it without a box) */
-        if (hl) { frame(x + 2, ry, RW - 4, R_ROW - 2, C_RHL, C_RHL_B); bg = C_RHL; }
-        int ty = ry + 8;
-        if (hl) gfx_draw_text(x + 12, ty, place_label(i), C_WHITE, bg);
-        else {
-            /* transparent text: draw it on the gradient's colour at that height */
-            int t = (ry - y) * 255 / (menu_h(fi) > 1 ? menu_h(fi) : 1);
-            uint32_t c = 0;
-            for (int s = 0; s < 24; s += 8) {
-                int a = (int)((C_GLASS1 >> s) & 255), b = (int)((C_GLASS2 >> s) & 255);
-                c |= (uint32_t)(a + (b - a) * t / 255) << s;
-            }
-            gfx_fill_rect(x + 10, ty - 2, (int)strlen(place_label(i)) * 8 + 4, 12, c);
-            gfx_draw_text(x + 12, ty, place_label(i), C_WHITE, c);
-        }
+        uint32_t bg = hl ? C_RHL : C_GLASS1;
+        if (hl) gfx_round_rect(x + 2, ry, RW - 4, R_ROW - 2, 6, C_RHL);
+        gfx_draw_text_clip(x + 12, ry + 8, place_label(i), RW - 20, hl ? C_WHITE : C_TEXT, bg);
     }
 }
 
 static void draw_bottom(const fb_info_t* fi) {
     int bx, by, bw, bh;
-    /* the search box */
+    /* the search box: a dark field, its edge the accent while typing */
     button_rect(fi, B_SEARCH, &bx, &by, &bw, &bh);
-    frame(bx, by, bw, bh, C_WHITE, g_query[0] ? TCL(0x3C7FB1) : TCL(0x8FA9C6));
+    frame(bx, by, bw, bh, C_FIELD, g_query[0] ? TC(0x3A78D8) : TC(0x343B47));
     fileicon_draw(FI_SEARCH, bx + bw - 22, by + 5, 16);
     if (g_query[0]) {
-        clip_text(bx + 8, by + 9, g_query, (bw - 36) / 8, C_TEXT, C_WHITE);
+        clip_text(bx + 10, by + 9, g_query, bw - 40, C_TEXT, C_FIELD);
         if ((timer_ms() / 500) % 2 == 0) {
-            int n = (int)strlen(g_query);
-            if (n > (bw - 36) / 8) n = (bw - 36) / 8;
-            gfx_fill_rect(bx + 8 + n * 8, by + 5, 1, 16, C_TEXT);
+            int cw = gfx_text_width(g_query);
+            if (cw > bw - 40) cw = bw - 40;
+            gfx_fill_rect(bx + 11 + cw, by + 5, 1, 16, C_TEXT);
         }
     } else {
-        gfx_draw_text(bx + 8, by + 9, _("Search programs and files"), TCL(0x8C99A8), C_WHITE);
+        clip_text(bx + 10, by + 9, _("Search programs and files"), bw - 40, TC(0x7C8898), C_FIELD);
     }
-    /* Shut down and its arrow */
+    /* Shut down and its arrow: one accent pill, split */
     button_rect(fi, B_SHUTDOWN, &bx, &by, &bw, &bh);
-    uint32_t f1 = g_hbtn == B_SHUTDOWN ? TCL(0x4F86C4) : TCL(0x315F95);
-    frame(bx, by, bw, bh, f1, TCL(0x91B6DE));
-    gfx_draw_text(bx + (bw - 9 * 8) / 2, by + 9, _("Shut down"), C_WHITE, f1);
+    uint32_t f1 = g_hbtn == B_SHUTDOWN ? TC(0x4A88E8) : TC(0x3A78D8);
+    gfx_round_rect_ex(bx, by, bw, bh, 6, f1, 256, 1 | 4);
+    const char* sd = _("Shut down");
+    gfx_draw_text(bx + (bw - gfx_text_width(sd)) / 2, by + 9, sd, C_WHITE, f1);
     button_rect(fi, B_ARROW, &bx, &by, &bw, &bh);
-    uint32_t f2 = g_hbtn == B_ARROW ? TCL(0x4F86C4) : TCL(0x315F95);
-    frame(bx - 1, by, bw + 1, bh, f2, TCL(0x91B6DE));
+    uint32_t f2 = g_hbtn == B_ARROW ? TC(0x4A88E8) : TC(0x3A78D8);
+    gfx_round_rect_ex(bx, by, bw, bh, 6, f2, 256, 2 | 8);
+    gfx_fill_rect(bx, by + 5, 1, bh - 10, TC(0x2A5CAA));
     tri(bx + 10, by + 9, 1, C_WHITE);
 }
 
 void startmenu_draw(const fb_info_t* fi) {
     if (!g_ne) build();
     int x = menu_x(), y = menu_y(fi), h = menu_h(fi);
-    /* the glass frame */
-    gfx_fill_rect(x, y, W, h, C_EDGE);
-    gradient(x + 1, y + 1, W - 2, h - 2, C_GLASS1, C_GLASS2);
-    gfx_fill_rect(x + 1, y + 1, W - 2, 1, C_EDGE_HI);
-    gfx_fill_rect(x + 1, y + 1, 1, h - 2, TCL(0x406C9E));
+    /* a floating dark panel: soft shadow, rounded, a hairline edge */
+    gfx_soft_shadow(x, y, W, h, 10, 16, 4, 130);
+    gfx_round_frame(x, y, W, h, 10, C_GLASS1, C_EDGE);
+    (void)gradient;
     draw_left(fi);
     draw_right(fi);
     draw_bottom(fi);

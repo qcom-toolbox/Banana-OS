@@ -66,6 +66,7 @@ static int   g_nrows;
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 
 static void frame(int x, int y, int w, int h, uint32_t bg, uint32_t line) {
+    if (w >= 16 && h >= 14) { gfx_round_frame(x, y, w, h, 4, bg, line); return; }
     gfx_fill_rect(x, y, w, h, bg);
     gfx_fill_rect(x, y, w, 1, line);
     gfx_fill_rect(x, y + h - 1, w, 1, line);
@@ -90,10 +91,10 @@ static void button(int x, int y, int w, const char* label, int enabled) {
     kbnav_add(&g_nav, x, y, w, 22);
     uint32_t bg = enabled ? TCL(0xE1E1E1) : TCL(0xEFEFEF);
     frame(x, y, w, 22, bg, enabled ? TCL(0xADADAD) : TCL(0xD5D5D5));
-    int tw = u8_width(label, (int)strlen(label)) * 8;
+    int tw = gfx_text_width(label);
     gfx_draw_text(x + (w - tw) / 2, y + 7, label, enabled ? C_TEXT : TCL(0xA0A0A0), bg);
 }
-static int text_w(const char* s) { return u8_width(s, (int)strlen(s)) * 8; }
+static int text_w(const char* s) { return gfx_text_width(s); }
 
 /* ── the devices ── */
 
@@ -491,7 +492,7 @@ void devmgr_open(void) {
     /* the devices without a driver: shown at once (as Windows does) */
     for (int i = 0; i < g_n; i++) if (g_dev[i].status == DS_NODRIVER) g_cat_open[DC_OTHER] = 1;
     build_rows();
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -520,8 +521,7 @@ void devmgr_draw(const fb_info_t* fi) {
     if (!g_open) return;
     kbnav_begin(&g_nav);
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    frame(x, y, W, H, C_CHROME, C_FRAME);
-    gfx_fill_rect(x + 1, y + 1, W - 2, TITLE_H + 1, C_WHITE);
+    win_draw_frame_ex(x, y, W, H, TITLE_H - 2, 1, g_win.maxed, C_CHROME, C_WHITE, C_FRAME);
     icon(DC_SYSTEM, x + 6, y + 3);
     gfx_draw_text(x + 28, y + 8, _("Device Manager"), C_TEXT, C_WHITE);
     win_draw_buttons(&g_win, 4, 12);

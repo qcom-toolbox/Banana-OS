@@ -16,30 +16,42 @@
 #include "gui.h"
 #include "filechooser.h"
 #include "kbnav.h"
+#include "ctxmenu.h"
+#include "rtc.h"
+#include "i18n.h"
 
 /*
- * Notepad: a textbuf_t (kernel/textbuf.c) in a window. Click to place the
+ * Notepad: a textbuf_t (kernel/textbuf.c) in a window, laid out like
+ * Windows' Notepad - a menu bar (File, Edit, View), the page edge to edge,
+ * a status bar (Ln / Col, line endings, encoding). Click to place the
  * cursor, drag to select, double-click selects a word; Ctrl+A/C/X/V,
- * Ctrl+S/O/N, Ctrl+F (find) and F3-like Ctrl+G (find next); scrollbars.
+ * Ctrl+Z/Y (undo / redo), Ctrl+S/O/N, Ctrl+F (find), F3 / Ctrl+G (find
+ * next), F5 (time and date); scrollbars. Its colours follow the theme.
  */
 
 #define TITLE_H  20
-#define TOOL_Y   23
-#define TOOL_H   20
-#define TEXT_Y   (TOOL_Y + TOOL_H + 4)
+#define MENU_Y   23                     /* the menu bar, under the title bar */
+#define MENU_H   22
+#define TEXT_Y   (MENU_Y + MENU_H + 1)
 #define LINE_H   (gfx_cell_h() + 3)     /* the text size's cells (Settings > Fonts) */
 #define CHAR_W   gfx_cell_w()
+#define PAD_X    8                      /* the page's margins */
+#define PAD_Y    5
 #define SB       12
-#define STATUS_H 16
+#define STATUS_H (g_statusbar ? 24 : 0)
 
 #define C_PANEL  TC(0x1D232C)
 #define C_TITLE  TC(0x384562)
 #define C_TEXT   TC(0xE8EEF6)
-#define C_DIM    TC(0xAAB6C6)
-#define C_PAGE   0x00FCFCF8u
-#define C_INK    0x00181818u
-#define C_SELBG  0x00A8C8F0u
+#define C_DIM    TC(0x9AA6B6)
+#define C_PAGE   TC(0x181C22)           /* (a light theme: white) */
+#define C_INK    TC(0xE8EEF6)
+#define C_SELBG  TC(0x2B5A9A)
+#define C_BAR    TC(0x1F252E)           /* the status bar */
+#define C_LINE   TC(0x2E3541)
 #define C_ERR    TC(0xF08070)
+
+static int g_statusbar = 1;             /* View > Status bar */
 
 enum { P_NONE = 0, P_OPEN, P_SAVEAS, P_FIND, P_CLOSE };
 
@@ -79,25 +91,96 @@ static void cmd_new(void) {
     new_text();
 }
 
-static const struct { int x, w; const char* label; } TOOLS[] = {
-    { 4, 36, "New" }, { 42, 44, "Open" }, { 88, 44, "Save" }, { 134, 64, "Save as" },
-    { 204, 36, "Cut" }, { 242, 44, "Copy" }, { 288, 48, "Paste" }, { 342, 44, "Find" },
-};
-#define TOOL_COUNT (int)(sizeof(TOOLS) / sizeof(TOOLS[0]))
+/* the menu bar's menus */
+enum { M_FILE = 0, M_EDIT, M_VIEW, M_COUNT };
+static const char* const MENUS[M_COUNT] = { "File", "Edit", "View" };
+static int g_menu_open = -1;            /* the menu pulled down (-1 none) */
+
+/* the menus' commands (ids above any key) */
+enum { CMD_NEW = 256, CMD_OPEN, CMD_SAVE, CMD_SAVEAS, CMD_EXIT,
+       CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_DELETE,
+       CMD_FIND, CMD_FINDNEXT, CMD_SELALL, CMD_TIMEDATE, CMD_STATUSBAR };
 
 /* ── geometry ─────────────────────────────────────────────────────── */
 
-static int text_w(void) { return g_win.w - 8 - SB; }
-static int text_h(void) { return g_win.h - TEXT_Y - STATUS_H - 4 - SB; }
-static int vis_rows(void) { int r = text_h() / LINE_H; return r < 1 ? 1 : r; }
-static int vis_cols(void) { int c = (text_w() - 6) / CHAR_W; return c < 1 ? 1 : c; }
+static int text_w(void) { return g_win.w - 2 - SB; }
+static int text_h(void) { return g_win.h - TEXT_Y - STATUS_H - 1 - SB; }
+static int vis_rows(void) { int r = (text_h() - PAD_Y) / LINE_H; return r < 1 ? 1 : r; }
+static int vis_cols(void) { int c = (text_w() - 2 * PAD_X) / CHAR_W; return c < 1 ? 1 : c; }
 
-static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+/* a menu's place on the menu bar (from the window's left) */
+static int menu_x(int m) {
+    int x = 6;
+    for (int i = 0; i < m; i++) x += gfx_text_width(_(MENUS[i])) + 20;
+    return x;
+}
+static int menu_w(int m) { return gfx_text_width(_(MENUS[m])) + 20; }
+
+/* ── undo / redo: snapshots of the text, one per burst of typing ───── */
+#define UNDO_MAX   24
+#define UNDO_LIMIT (1u << 20)           /* texts bigger than this: no undo (memory) */
+typedef struct { char* s; uint32_t n; int cx, cy; } snap_t;
+static snap_t   g_undo[UNDO_MAX], g_redo[UNDO_MAX];
+static int      g_nundo, g_nredo;
+static int      g_last_kind;            /* what the last edit was: 1 typing, 2 deleting, 3 other */
+static uint32_t g_last_edit_ms;
+
+static void snap_free(snap_t* s) { if (s->s) kfree(s->s); s->s = NULL; }
+static void undo_clear(void) {
+    for (int i = 0; i < g_nundo; i++) snap_free(&g_undo[i]);
+    for (int i = 0; i < g_nredo; i++) snap_free(&g_redo[i]);
+    g_nundo = g_nredo = 0;
+    g_last_kind = 0;
+}
+static int snap_take(snap_t* s) {
+    s->s = tb_text(&g_tb, &s->n);
+    s->cx = g_tb.cx; s->cy = g_tb.cy;
+    return s->s ? 0 : -1;
+}
+static void snap_push(snap_t* stack, int* n, snap_t* s) {
+    if (*n == UNDO_MAX) {                       /* full: the oldest goes */
+        snap_free(&stack[0]);
+        memmove(stack, stack + 1, sizeof(snap_t) * (UNDO_MAX - 1));
+        (*n)--;
+    }
+    stack[(*n)++] = *s;
+}
+/* before an edit: a new undo step, unless it goes on the same burst of typing */
+static void undo_mark(int kind) {
+    uint32_t now = timer_ms();
+    int same = kind != 3 && kind == g_last_kind && now - g_last_edit_ms < 1500;
+    g_last_kind = kind;
+    g_last_edit_ms = now;
+    if (same) return;
+    uint32_t total = 0;
+    for (int i = 0; i < g_tb.n; i++) total += g_tb.lines[i].len + 1;
+    if (total > UNDO_LIMIT) return;
+    snap_t s;
+    if (snap_take(&s) != 0) return;
+    snap_push(g_undo, &g_nundo, &s);
+    for (int i = 0; i < g_nredo; i++) snap_free(&g_redo[i]);   /* a new edit: no redo */
+    g_nredo = 0;
+}
+static void snap_restore(snap_t* s) {
+    if (tb_load(&g_tb, s->s, s->n) == 0) {
+        tb_goto(&g_tb, s->cx, s->cy < g_tb.n ? s->cy : g_tb.n - 1, 0);
+        g_tb.dirty = 1;
+    }
+}
+static void status(const char* s, int err);
+static void follow_cursor(void);
+static void undo_redo(int redo) {
+    snap_t* from = redo ? g_redo : g_undo;
+    int* nf = redo ? &g_nredo : &g_nundo;
+    if (!*nf) { status(redo ? "Nothing to redo" : "Nothing to undo", 0); return; }
+    snap_t cur;
+    if (snap_take(&cur) != 0) { status("Out of memory", 1); return; }
+    snap_t s = from[--*nf];
+    snap_restore(&s);
+    snap_free(&s);
+    snap_push(redo ? g_undo : g_redo, redo ? &g_nundo : &g_nredo, &cur);
+    g_last_kind = 0;
+    follow_cursor();
 }
 
 static int inside(int mx, int my, int x, int y, int w, int h) {
@@ -158,6 +241,7 @@ static void full_path(const char* in, char* out, int cap) {
 
 static void new_text(void) {
     if (tb_load(&g_tb, "", 0) != 0) { status("Out of memory - text unchanged", 1); return; }
+    undo_clear();
     g_tb_ready = 1;
     g_path[0] = 0;
     g_top = g_left = 0;
@@ -172,6 +256,7 @@ static int load(const char* path) {
         /* a new file: it is created by the first save */
         if (tb_load(&g_tb, "", 0) != 0) { status("Out of memory - text unchanged", 1); return -1; }
         g_tb_ready = 1;
+        undo_clear();
         kstrlcpy(g_path, path, sizeof(g_path));
         g_top = g_left = 0;
         status("New file (saved on Ctrl+S)", 0);
@@ -189,6 +274,7 @@ static int load(const char* path) {
     int rc = tb_load(&g_tb, f->content, size);
     fs_unpin(idx);
     if (rc != 0) { status("Out of memory or too many lines - text unchanged", 1); return -1; }
+    undo_clear();
     g_tb_ready = 1;
     kstrlcpy(g_path, path, sizeof(g_path));
     g_top = g_left = 0;
@@ -289,6 +375,7 @@ static void copy(void) {
 }
 
 static void cut(void) {
+    undo_mark(3);
     uint32_t n;
     char* s = tb_sel_text(&g_tb, &n);
     if (s) {
@@ -313,6 +400,7 @@ static void notepad_paste_inner(void) {
             if ((unsigned char)clip[i] >= 32) g_input[l++] = clip[i];
         g_input[l] = 0;
     } else {
+        undo_mark(3);
         tb_insert(&g_tb, clip, n);
         follow_cursor();
     }
@@ -368,23 +456,19 @@ static void close_choose(int k) {
 static void draw_close_box(void) {
     int bx, by, bw;
     close_box(&bx, &by, &bw);
-    gfx_fill_rect(bx + 4, by + 4, bw, CB_H, TC(0x080A0E));
-    gfx_fill_rect(bx, by, bw, CB_H, TC(0x262C36));
-    gfx_fill_rect(bx, by, bw, 20, TC(0x304868));
-    gfx_draw_text(bx + 8, by + 6, _("Notepad"), TC(0xFFFFFF), TC(0x304868));
+    gfx_soft_shadow(bx, by, bw, CB_H, 10, 16, 4, 130);
+    gfx_round_frame(bx, by, bw, CB_H, 10, TC(0x262C36), TC(0x434D5E));
+    gfx_draw_text(bx + 14, by + 10, _("Notepad"), TC(0x9AA6B6), TC(0x262C36));
     char line[96];
     const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled";
     ksnprintf(line, sizeof(line), "Do you want to save changes to %s?", name);
-    int ml = (bw - 24) / 8;
-    if (ml > 0 && ml < (int)sizeof(line) && (int)strlen(line) > ml) { line[ml - 1] = '?'; line[ml] = 0; }
-    gfx_draw_text(bx + 12, by + 36, line, TC(0xE8EEF6), TC(0x262C36));
+    gfx_draw_text_clip(bx + 14, by + 38, line, bw - 28, TC(0xE8EEF6), TC(0x262C36));
     static const char* const B[3] = { "Cancel", "Don't Save", "Save" };
     for (int i = 0; i < 3; i++) {
         int x = bx + bw - 12 - (i + 1) * 100 + 8, y = by + CB_H - 32;
         uint32_t base = i == 2 ? TC(0x3A7BD5) : TC(0x303740);
-        gfx_fill_rect(x, y, 92, 22, base);
-        gfx_fill_rect(x, y, 92, 1, TC(0x535D6E));
-        gfx_draw_text(x + (92 - (int)strlen(B[i]) * 8) / 2, y + 7, B[i], TC(0xFFFFFF), base);
+        gfx_round_rect(x, y, 92, 24, 6, base);
+        gfx_draw_text(x + (92 - gfx_text_width(B[i])) / 2, y + 8, B[i], TC(0xFFFFFF), base);
     }
 }
 
@@ -432,7 +516,7 @@ static void notepad_open_inner(const char* path) {
         status("Ctrl+O open, Ctrl+S save, Ctrl+F find, Ctrl+A/C/X/V, right-click pastes", 0);
     }
     g_open = 1;
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -443,6 +527,7 @@ void notepad_close(void) {
     g_win.dragging = g_win.resizing = 0;
     if (g_tb_ready && !g_tb.dirty) {          /* nothing to lose: free the memory */
         tb_free(&g_tb);
+        undo_clear();
         g_tb_ready = 0;
         g_path[0] = 0;
     }
@@ -465,9 +550,10 @@ uint32_t notepad_signature(void) {
 
 /* text position under the mouse */
 static void pos_at(int mx, int my, int* x, int* y) {
-    int row = (my - (g_win.y + TEXT_Y + 2)) / LINE_H;
-    int col = (mx - (g_win.x + 4 + 3) + CHAR_W / 2) / CHAR_W;
-    if (my < g_win.y + TEXT_Y + 2) row = -1;
+    int top = g_win.y + TEXT_Y + PAD_Y;
+    int row = (my - top) / LINE_H;
+    int col = (mx - (g_win.x + 1 + PAD_X) + CHAR_W / 2) / CHAR_W;
+    if (my < top) row = -1;
     *y = g_top + row;
     *x = g_left + (col < 0 ? 0 : col);
     if (*y < 0) { *y = 0; *x = 0; }
@@ -483,9 +569,112 @@ static void sb_geom(int* ty, int* th) {
     int track = text_h();
     int total = g_tb.n > vis_rows() ? g_tb.n : vis_rows();
     *th = track * vis_rows() / total;
-    if (*th < 16) *th = 16;
+    if (*th < 20) *th = 20;
     int range = g_tb.n - vis_rows();
     *ty = range > 0 ? (track - *th) * g_top / range : 0;
+}
+
+/* ── the menus' commands ──────────────────────────────────────────── */
+
+static int has_selection(void) { int a, b, c, d; return tb_sel_bounds(&g_tb, &a, &b, &c, &d); }
+
+static void insert_time_date(void) {
+    rtc_datetime_t dt;
+    if (rtc_read_datetime(&dt) != 0) { status("No clock", 1); return; }
+    char s[32];
+    ksnprintf(s, sizeof(s), "%02u:%02u %02u/%02u/%04u", dt.hour, dt.minute, dt.day, dt.month, dt.year);
+    undo_mark(3);
+    tb_insert(&g_tb, s, (uint32_t)strlen(s));
+    follow_cursor();
+}
+
+static void command(int id) {
+    g_gen++;
+    g_status[0] = 0;
+    switch (id) {
+    case CMD_NEW:       cmd_new(); break;
+    case CMD_OPEN:      open_dialog(); break;
+    case CMD_SAVE:      save(); break;
+    case CMD_SAVEAS:    save_dialog(); break;
+    case CMD_EXIT:      request_close(); break;
+    case CMD_UNDO:      undo_redo(0); break;
+    case CMD_REDO:      undo_redo(1); break;
+    case CMD_CUT:       cut(); break;
+    case CMD_COPY:      copy(); break;
+    case CMD_PASTE:     notepad_paste_inner(); break;
+    case CMD_DELETE:
+        if (has_selection()) { undo_mark(3); tb_sel_delete(&g_tb); }
+        else { undo_mark(2); tb_delete(&g_tb); }
+        follow_cursor();
+        break;
+    case CMD_FIND:      start_prompt(P_FIND, g_find); break;
+    case CMD_FINDNEXT:  find_next(); break;
+    case CMD_SELALL:    tb_select_all(&g_tb); break;
+    case CMD_TIMEDATE:  insert_time_date(); break;
+    case CMD_STATUSBAR: g_statusbar = !g_statusbar; clamp_scroll(); break;
+    }
+}
+
+static void menu_cb(int id, void* arg) {
+    (void)arg;
+    g_menu_open = -1;
+    const fs_cred_t* oc = fs_cred_swap((const fs_cred_t*)session_cred());
+    command(id);
+    fs_cred_swap(oc);
+}
+
+/* pulls menu m down from the menu bar */
+static void open_menu(int m) {
+    uint32_t clip_n = 0;
+    clipboard_get(&clip_n);
+    int has_sel = has_selection();
+    ctx_item_t it[12];
+    int n = 0;
+#define ADD(l, i, d) do { it[n].label = (l); it[n].id = (i); it[n].disabled = (d); n++; } while (0)
+    if (m == M_FILE) {
+        ADD(_("New            Ctrl+N"), CMD_NEW, 0);
+        ADD(_("Open...        Ctrl+O"), CMD_OPEN, 0);
+        ADD(_("Save           Ctrl+S"), CMD_SAVE, 0);
+        ADD(_("Save as..."), CMD_SAVEAS, 0);
+        ADD(CTX_SEP, 0, 0);
+        ADD(_("Exit"), CMD_EXIT, 0);
+    } else if (m == M_EDIT) {
+        ADD(_("Undo           Ctrl+Z"), CMD_UNDO, !g_nundo);
+        ADD(_("Redo           Ctrl+Y"), CMD_REDO, !g_nredo);
+        ADD(CTX_SEP, 0, 0);
+        ADD(_("Cut            Ctrl+X"), CMD_CUT, !has_sel);
+        ADD(_("Copy           Ctrl+C"), CMD_COPY, !has_sel);
+        ADD(_("Paste          Ctrl+V"), CMD_PASTE, !clip_n);
+        ADD(_("Delete         Del"), CMD_DELETE, 0);
+        ADD(CTX_SEP, 0, 0);
+        ADD(_("Find...        Ctrl+F"), CMD_FIND, 0);
+        ADD(_("Find next      F3"), CMD_FINDNEXT, 0);
+        ADD(_("Select all     Ctrl+A"), CMD_SELALL, 0);
+        ADD(_("Time/Date      F5"), CMD_TIMEDATE, 0);
+    } else {
+        ADD(g_statusbar ? _("Status bar  (shown)") : _("Status bar  (hidden)"), CMD_STATUSBAR, 0);
+    }
+#undef ADD
+    g_menu_open = m;
+    ctxmenu_open(g_win.x + menu_x(m), g_win.y + MENU_Y + MENU_H, it, n, menu_cb, NULL);
+}
+
+/* the right-click menu over the text (kernel/gui.c asks for it) */
+void notepad_context_menu(int mx, int my) {
+    uint32_t clip_n = 0;
+    clipboard_get(&clip_n);
+    int has_sel = has_selection();
+    ctx_item_t it[] = {
+        { _("Undo"), CMD_UNDO, !g_nundo },
+        { CTX_SEP, 0, 0 },
+        { _("Cut"), CMD_CUT, !has_sel },
+        { _("Copy"), CMD_COPY, !has_sel },
+        { _("Paste"), CMD_PASTE, !clip_n },
+        { _("Delete"), CMD_DELETE, 0 },
+        { CTX_SEP, 0, 0 },
+        { _("Select all"), CMD_SELALL, 0 },
+    };
+    ctxmenu_open(mx, my, it, (int)(sizeof(it) / sizeof(it[0])), menu_cb, NULL);
 }
 
 static void notepad_click_inner(int mx, int my) {
@@ -502,25 +691,13 @@ static void notepad_click_inner(int mx, int my) {
     if (win_grip_press(&g_win, mx, my)) return;
     if (chooser_on()) { fc_click(mx, my); return; }     /* Open / Save As */
     if (g_prompt == P_CLOSE) { int k = close_box_hit(mx, my); if (k == 0) { g_prompt = P_NONE; g_gen++; } else if (k > 0) close_choose(k); return; }
-    if (ly >= TOOL_Y && ly < TOOL_Y + TOOL_H) {
-        for (int i = 0; i < TOOL_COUNT; i++) {
-            if (lx < TOOLS[i].x || lx >= TOOLS[i].x + TOOLS[i].w) continue;
-            switch (i) {
-            case 0: cmd_new(); break;
-            case 1: open_dialog(); break;
-            case 2: save(); break;
-            case 3: save_dialog(); break;
-            case 4: cut(); break;
-            case 5: copy(); break;
-            case 6: notepad_paste(); break;
-            case 7: start_prompt(P_FIND, g_find); break;
-            }
-            return;
-        }
+    if (ly >= MENU_Y && ly < MENU_Y + MENU_H) {         /* the menu bar */
+        for (int m = 0; m < M_COUNT; m++)
+            if (lx >= menu_x(m) && lx < menu_x(m) + menu_w(m)) { open_menu(m); return; }
         return;
     }
     /* vertical scrollbar */
-    int sbx = 4 + text_w();
+    int sbx = 1 + text_w();
     if (inside(lx, ly, sbx, TEXT_Y, SB, text_h())) {
         int ty, th;
         sb_geom(&ty, &th);
@@ -531,13 +708,13 @@ static void notepad_click_inner(int mx, int my) {
         return;
     }
     /* horizontal scrollbar */
-    if (inside(lx, ly, 4, TEXT_Y + text_h(), text_w(), SB)) {
-        g_left += lx < 4 + text_w() / 2 ? -(vis_cols() / 2) : vis_cols() / 2;
+    if (inside(lx, ly, 1, TEXT_Y + text_h(), text_w(), SB)) {
+        g_left += lx < 1 + text_w() / 2 ? -(vis_cols() / 2) : vis_cols() / 2;
         clamp_scroll();
         return;
     }
     /* text */
-    if (inside(lx, ly, 4, TEXT_Y, text_w(), text_h())) {
+    if (inside(lx, ly, 1, TEXT_Y, text_w(), text_h())) {
         if (g_prompt && g_prompt != P_CLOSE) { g_prompt = P_NONE; }
         int x, y;
         pos_at(mx, my, &x, &y);
@@ -603,7 +780,7 @@ static void key_motion(char k) {
     case 'F': tb_end(&g_tb, 0); break;
     case 'I': tb_move(&g_tb, 0, -page, 0); g_top -= page; break;
     case 'G': tb_move(&g_tb, 0, page, 0); g_top += page; break;
-    case 'P': tb_delete(&g_tb); break;
+    case 'P': undo_mark(2); tb_delete(&g_tb); break;
     }
     clamp_scroll();
     follow_cursor();
@@ -681,11 +858,14 @@ static void notepad_key_inner(char c) {
     case 6:  start_prompt(P_FIND, g_find); return;                 /* Ctrl+F */
     case 7:  find_next(); return;                                  /* Ctrl+G */
     case 23: request_close(); return;                              /* Ctrl+W */
-    case '\t': tb_insert(&g_tb, "    ", 4); break;
-    case '\b': tb_backspace(&g_tb); break;
-    case '\n': tb_insert(&g_tb, "\n", 1); break;
+    case 26: undo_redo(0); return;                                 /* Ctrl+Z */
+    case 25: undo_redo(1); return;                                 /* Ctrl+Y */
+    case '\t': undo_mark(1); tb_insert(&g_tb, "    ", 4); break;
+    case '\b': undo_mark(2); tb_backspace(&g_tb); break;
+    case '\n': undo_mark(1); tb_insert(&g_tb, "\n", 1); break;
     default:
         if ((unsigned char)c < 32) return;
+        undo_mark(1);
         tb_insert(&g_tb, &c, 1);
     }
     follow_cursor();
@@ -693,13 +873,23 @@ static void notepad_key_inner(char c) {
 
 /* ── drawing ──────────────────────────────────────────────────────── */
 
-static void draw_clip(int x, int y, const char* s, int max, uint32_t fg, uint32_t bg) {
-    char buf[128];
-    if (max > (int)sizeof(buf) - 1) max = (int)sizeof(buf) - 1;
-    if (max < 1) return;
-    int n = (int)strlen(s);
-    if (n > max) { memcpy(buf, s, (size_t)max); buf[max] = 0; buf[max - 1] = '>'; s = buf; }
-    gfx_draw_text(x, y, s, fg, bg);
+/* the find (and file name) bar: a card at the top right of the page, like
+ * Windows 11 Notepad's */
+static void draw_find_bar(int px, int py, int pw) {
+    const char* label = g_prompt == P_OPEN ? _("Open:") : g_prompt == P_SAVEAS ? _("Save as:") : _("Find:");
+    int bw = pw - 24 < 340 ? pw - 24 : 340, bh = 40;
+    int bx = px + pw - bw - 12, by = py + 8;
+    gfx_soft_shadow(bx, by, bw, bh, 8, 10, 3, 100);
+    gfx_round_frame(bx, by, bw, bh, 8, TC(0x232A35), TC(0x3E4757));
+    int lw = gfx_text_width(label);
+    gfx_draw_text(bx + 12, by + 16, label, C_DIM, TC(0x232A35));
+    int fx = bx + 20 + lw, fw = bw - (fx - bx) - 12;
+    gfx_round_frame(fx, by + 8, fw, 24, 5, TC(0x161A21), TC(0x3A78D8));
+    int tw = gfx_text_width(g_input);
+    const char* shown = g_input;
+    while (*shown && tw > fw - 16) { shown++; tw = gfx_text_width(shown); }   /* (the end of a long one) */
+    gfx_draw_text(fx + 8, by + 16, shown, C_INK, TC(0x161A21));
+    if ((timer_ms() / 500) % 2 == 0) gfx_fill_rect(fx + 9 + tw, by + 12, 1, 16, C_INK);
 }
 
 void notepad_draw(const fb_info_t* fi) {
@@ -707,25 +897,30 @@ void notepad_draw(const fb_info_t* fi) {
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, w = g_win.w, h = g_win.h;
     int focused = gui_notepad_focused();
-    bevel(x, y, w, h, C_PANEL, TC(0x505D72), TC(0x10141C));
-    uint32_t tbg = focused ? C_TITLE : TC(0x2A3240);
-    bevel(x + 3, y + 3, w - 6, TITLE_H - 1, tbg, TC(0x647692), TC(0x111923));
+    uint32_t tbg = win_title_bg(focused);
+    win_draw_frame_ex(x, y, w, h, TITLE_H - 1, focused, g_win.maxed, C_PAGE, tbg, focused ? TC(0x434D5E) : TC(0x343B47));
     char title[128];
     const char* name = g_path[0] ? strrchr(g_path, '/') + 1 : "Untitled";
     ksnprintf(title, sizeof(title), "%s%s - Notepad", g_tb.dirty ? "*" : "", name);
-    draw_clip(x + 10, y + 7, title, (w - 50) / 8, TC(0xFFFFFF), tbg);
+    win_draw_title(x + 12, y + 8, title, w - 100, focused, tbg);
     win_draw_buttons(&g_win, 4, 12);
 
-    for (int i = 0; i < TOOL_COUNT; i++) {
-        if (TOOLS[i].x + TOOLS[i].w > w - 6) break;
-        bevel(x + TOOLS[i].x, y + TOOL_Y, TOOLS[i].w, TOOL_H - 2, TC(0x303740), TC(0x535D6E), TC(0x15191F));
-        gfx_draw_text(x + TOOLS[i].x + (TOOLS[i].w - (int)strlen(_(TOOLS[i].label)) * 8) / 2, y + TOOL_Y + 5,
-                      _(TOOLS[i].label), C_TEXT, TC(0x303740));
+    /* the menu bar: on the title bar's colour, the pulled-down menu lit */
+    if (g_menu_open >= 0 && !ctxmenu_is_open()) g_menu_open = -1;
+    gfx_fill_rect(x + 1, y + MENU_Y, w - 2, MENU_H, tbg);
+    for (int m = 0; m < M_COUNT; m++) {
+        int mx0 = x + menu_x(m), mw = menu_w(m);
+        if (mx0 + mw > x + w - 6) break;
+        uint32_t bg = tbg;
+        if (m == g_menu_open) { bg = TC(0x343D4C); gfx_round_rect(mx0, y + MENU_Y + 2, mw, MENU_H - 4, 5, bg); }
+        gfx_draw_text(mx0 + 10, y + MENU_Y + 7, _(MENUS[m]), C_TEXT, bg);
     }
+    gfx_fill_rect(x + 1, y + TEXT_Y - 1, w - 2, 1, C_LINE);
 
     /* the page */
-    int px = x + 4, py = y + TEXT_Y, pw = text_w(), ph = text_h();
+    int px = x + 1, py = y + TEXT_Y, pw = text_w(), ph = text_h();
     gfx_fill_rect(px, py, pw, ph, C_PAGE);
+    int tx0 = px + PAD_X, ty0 = py + PAD_Y;
     int rows = vis_rows(), cols = vis_cols();
     int sx0, sy0, sx1, sy1;
     int has_sel = tb_sel_bounds(&g_tb, &sx0, &sy0, &sx1, &sy1);
@@ -733,7 +928,7 @@ void notepad_draw(const fb_info_t* fi) {
         int li = g_top + r;
         if (li >= g_tb.n) break;
         tb_line_t* l = &g_tb.lines[li];
-        int ty = py + 2 + r * LINE_H;
+        int ty = ty0 + r * LINE_H;
         int xi = u8_byte_at_col(l->s, (int)l->len, g_left);
         int cidx = u8_width(l->s, xi) - g_left;
         if (cidx < 0) { xi = u8_next(l->s, (int)l->len, xi); cidx = 1; }  /* (half a wide character scrolled off) */
@@ -741,7 +936,7 @@ void notepad_draw(const fb_info_t* fi) {
             int in = has_sel && (li > sy0 || (li == sy0 && xi >= sx0)) && (li < sy1 || (li == sy1 && xi < sx1));
             /* the selection covers the line break too */
             if (xi >= (int)l->len) {
-                if (in && xi == (int)l->len && li < sy1) gfx_fill_rect(px + 3 + cidx * CHAR_W, ty - 1, CHAR_W / 2, LINE_H, C_SELBG);
+                if (in && xi == (int)l->len && li < sy1) gfx_fill_rect(tx0 + cidx * CHAR_W, ty - 1, CHAR_W / 2, LINE_H, C_SELBG);
                 break;
             }
             uint32_t cp = u8_decode(l->s, (int)l->len, &xi);    /* (xi moves to the next one) */
@@ -749,55 +944,63 @@ void notepad_draw(const fb_info_t* fi) {
             int cw = gfx_char_cols(ch);                          /* (an emoji or CJK character: two cells) */
             if (!cw) continue;
             uint32_t bg = in ? C_SELBG : C_PAGE;
-            if (in) gfx_fill_rect(px + 3 + cidx * CHAR_W, ty - 1, CHAR_W * cw, LINE_H, bg);
-            if (ch != ' ') gfx_draw_cell_cp(px + 3 + cidx * CHAR_W, ty, ch, C_INK, bg);   /* (any character: kernel/gfx.c) */
+            if (in) gfx_fill_rect(tx0 + cidx * CHAR_W, ty - 1, CHAR_W * cw, LINE_H, bg);
+            if (ch != ' ') gfx_draw_cell_cp(tx0 + cidx * CHAR_W, ty, ch, C_INK, bg);   /* (any character: kernel/gfx.c) */
             cidx += cw;
         }
     }
-    /* caret */
+    /* caret: a thin line */
     if (focused && !g_prompt && (timer_ms() / 500) % 2 == 0) {
         int cr = g_tb.cy - g_top, cc = tb_col(&g_tb, g_tb.cy, g_tb.cx) - g_left;
         if (cr >= 0 && cr < rows && cc >= 0 && cc <= cols)
-            gfx_fill_rect(px + 3 + cc * CHAR_W - 1, py + 1 + cr * LINE_H, 2, LINE_H, TC(0x202060));
+            gfx_fill_rect(tx0 + cc * CHAR_W, ty0 - 1 + cr * LINE_H, 1, LINE_H, C_INK);
     }
 
-    /* scrollbars */
-    gfx_fill_rect(px + pw, py, SB, ph, TC(0x2A3038));
+    /* scrollbars: a quiet track, a rounded thumb */
+    gfx_fill_rect(px + pw, py, SB, ph, C_PAGE);
     int ty, th;
     sb_geom(&ty, &th);
-    bevel(px + pw + 1, py + ty, SB - 2, th, TC(0x596678), TC(0x7A889C), TC(0x303844));
-    gfx_fill_rect(px, py + ph, pw, SB, TC(0x2A3038));
+    if (g_tb.n > vis_rows()) gfx_round_rect(px + pw + 3, py + ty + 2, SB - 6, th - 4, 3, TC(0x4A5466));
+    int last = !g_statusbar;                      /* the bottom row: its corners round with the window */
+    int rr = g_win.maxed ? 0 : 7;
+    if (last) gfx_round_rect_ex(px, py + ph, pw + SB, SB, rr, C_PAGE, 256, 4 | 8);
+    else gfx_fill_rect(px, py + ph, pw + SB, SB, C_PAGE);
     int maxw = longest_line() + 1;
     if (maxw > cols) {
         int tw = pw * cols / maxw;
-        if (tw < 16) tw = 16;
+        if (tw < 20) tw = 20;
         int tx = (pw - tw) * g_left / (maxw - cols);
-        bevel(px + tx, py + ph + 1, tw, SB - 2, TC(0x596678), TC(0x7A889C), TC(0x303844));
+        gfx_round_rect(px + tx + 2, py + ph + 3, tw - 4, SB - 6, 3, TC(0x4A5466));
     }
 
-    /* status line, or the prompt */
-    int sy = y + h - STATUS_H - 2;
-    gfx_fill_rect(x + 3, sy, w - 6, STATUS_H, TC(0x161B22));
-    char line[160];
-    if (g_prompt == P_OPEN || g_prompt == P_SAVEAS || g_prompt == P_FIND) {
-        const char* label = g_prompt == P_OPEN ? "Open: " : g_prompt == P_SAVEAS ? "Save as: " : "Find: ";
-        ksnprintf(line, sizeof(line), "%s%s_   (Enter = OK, Esc = cancel)", label, g_input);
-        draw_clip(x + 8, sy + 4, line, (w - 24) / 8, TC(0xFFE08A), TC(0x161B22));
-    } else if (g_status[0]) {
-        draw_clip(x + 8, sy + 4, g_status, (w - 24) / 8, g_status_err ? C_ERR : C_DIM, TC(0x161B22));
-    } else {
-        ksnprintf(line, sizeof(line), "Ln %d, Col %d   %d lines   %s", g_tb.cy + 1, tb_col(&g_tb, g_tb.cy, g_tb.cx) + 1, g_tb.n,
-                  g_path[0] ? g_path : "(not saved yet)");
-        draw_clip(x + 8, sy + 4, line, (w - 24) / 8, C_DIM, TC(0x161B22));
+    /* the status bar: a message on the left, where the cursor is on the right */
+    if (g_statusbar) {
+        int sy = y + h - 1 - STATUS_H;
+        gfx_fill_rect(x + 1, sy, w - 2, 1, C_LINE);
+        gfx_round_rect_ex(x + 1, sy + 1, w - 2, STATUS_H - 1, rr, C_BAR, 256, 4 | 8);
+        char pos[48];
+        ksnprintf(pos, sizeof(pos), "Ln %d, Col %d", g_tb.cy + 1, tb_col(&g_tb, g_tb.cy, g_tb.cx) + 1);
+        const char* seg[3] = { pos, "Unix (LF)", "UTF-8" };
+        int sx = x + w - 18;
+        for (int i = 2; i >= 0; i--) {
+            int sw = gfx_text_width(seg[i]);
+            if (i == 0 && sw < 90) sw = 90;               /* (it does not jump as the numbers grow) */
+            sx -= sw;
+            gfx_draw_text(sx, sy + 8, seg[i], C_DIM, C_BAR);
+            if (i) { sx -= 14; gfx_fill_rect(sx + 6, sy + 6, 1, STATUS_H - 12, C_LINE); }
+        }
+        if (g_status[0]) gfx_draw_text_clip(x + 12, sy + 8, g_status, sx - x - 24, g_status_err ? C_ERR : C_DIM, C_BAR);
     }
     gfx_draw_grip(x + w, y + h);
-    /* the dialogs, over the text */
-    if (chooser_on()) fc_draw(x + 6, y + TOOL_Y, w - 12, h - TOOL_Y - STATUS_H - 10);   /* (the status line stays) */
+    /* the find bar, and the dialogs, over the text */
+    if (g_prompt == P_OPEN || g_prompt == P_SAVEAS || g_prompt == P_FIND) draw_find_bar(px, py, pw);
+    if (chooser_on()) fc_draw(x + 6, y + MENU_Y, w - 12, h - MENU_Y - STATUS_H - 10);
     if (g_prompt == P_CLOSE) draw_close_box();
 }
 
 static void notepad_fkey_inner(int k) {
     if (k == KEYF_F1 + 2) find_next();                    /* F3, like Ctrl+G */
+    else if (k == KEYF_F1 + 4) { insert_time_date(); g_gen++; }   /* F5: the time and date */
 }
 
 /* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */

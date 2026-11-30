@@ -111,18 +111,14 @@ static unsigned g_power_battery,g_power_port;
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+    gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
 }
 
 static void button(int x, int y, int w, const char* label, int on) {
     kbnav_add(&g_nav, x, y, w, 20);
     uint32_t base = on ? C_ACCENT : TC(0x303740);
     bevel(x, y, w, 20, base, TC(0x535D6E), TC(0x15191F));
-    int tw = (int)strlen(label) * 8;
+    int tw = gfx_text_width(label);
     gfx_draw_text(x + (w - tw) / 2, y + 6, label, C_TEXT, base);
 }
 
@@ -220,7 +216,7 @@ static void draw_display(void) {
     if (file && *file) {
         const char* b = strrchr(file, '/');
         ksnprintf(line, sizeof(line), "%s %s (%s)", _("Now: your picture"), b ? b + 1 : file, _(MODE_NAMES[wallpaper_current_mode() < 4 ? wallpaper_current_mode() : 0]));
-        if ((int)strlen(line) * 8 > cw()) line[cw() / 8] = 0;
+        if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
     }
     else {
         const wallpaper_preset_t* p = wallpaper_preset(wallpaper_current_preset());
@@ -246,9 +242,7 @@ static void draw_display(void) {
         } else {
             gfx_fill_rect(tx, ty, THUMB_W, THUMB_H, p ? p->base : 0);
         }
-        char nm[11];
-        kstrlcpy(nm, p ? p->name : "?", sizeof(nm));
-        label(tx, ty + THUMB_H + 5, nm, i == cur ? C_HEAD : C_DIM);
+        gfx_draw_text_clip(tx, ty + THUMB_H + 5, p ? p->name : "?", THUMB_W + 4, i == cur ? C_HEAD : C_DIM, C_PANEL);
     }
 
     wp_gallery_t layout=gallery();
@@ -281,9 +275,7 @@ static void draw_display(void) {
         gfx_fill_rect(tx + THUMB_W - 12, ty, 12, 12, TC(0x202630));
         gfx_draw_text(tx + THUMB_W - 10, ty + 2, "x", C_TEXT, TC(0x202630));
         const char* b = strrchr(wallpaper_recent(i), '/');
-        char nm[11];
-        kstrlcpy(nm, b ? b + 1 : wallpaper_recent(i), sizeof(nm));
-        label(tx, ty + THUMB_H + 5, nm, on ? C_HEAD : C_DIM);
+        gfx_draw_text_clip(tx, ty + THUMB_H + 5, b ? b + 1 : wallpaper_recent(i), THUMB_W + 4, on ? C_HEAD : C_DIM, C_PANEL);
     }
 
     /* Browse..., and how a picture covers the screen */
@@ -346,7 +338,7 @@ static void draw_fonts(void) {
                                       "The quick brown fox 0123", 24, TC(0xC8D4E4), 0);
         else if (face == -2) gfx_draw_text(x + 6, ry + 18, _("The quick brown fox 0123"), TC(0xC8D4E4), (i & 1) ? TC(0x222932) : TC(0x1F252E));
         int ui_on = face == -2 ? !gfx_smooth_text() : gfx_smooth_text() && font_ui() == face;
-        if (face != FONT_SANS) radio(ui_col(), ry + 9, ui_on);
+        radio(ui_col(), ry + 9, ui_on);
         if (face != -2 && face != FONT_MONO) radio(doc_col() + 20, ry + 9, face == FONT_SANS ? font_doc() < 0 : font_doc() == face);
         if (r >= 3) button(x + cw() - 30, ry + 6, 26, "X", 0);       /* uninstall */
     }
@@ -443,7 +435,7 @@ static void click_fonts(int mx, int my) {
             apply_text_change();
             return;
         }
-        if (mx >= ui_col() - 6 && mx < ui_col() + 40 && face != FONT_SANS) {
+        if (mx >= ui_col() - 6 && mx < ui_col() + 40) {
             if (face == -2) {
                 gfx_set_smooth_text(0);
                 save_setting("ui_font", "classic");
@@ -451,9 +443,10 @@ static void click_fonts(int mx, int my) {
                 gfx_set_smooth_text(1);
                 font_set_ui(face);
                 save_setting("ui_font", "smooth");
-                save_setting("ui_face", face == FONT_MONO ? "" : font_user_path(face));
+                /* "" is the default (DejaVu Sans), "mono" DejaVu Sans Mono */
+                save_setting("ui_face", face == FONT_SANS ? "" : face == FONT_MONO ? "mono" : font_user_path(face));
             }
-            ksnprintf(g_status, sizeof(g_status), "Interface font: %s", face == -2 ? "classic" : face == FONT_MONO ? "DejaVu Sans Mono" : font_user_name(face));
+            ksnprintf(g_status, sizeof(g_status), "Interface font: %s", face == -2 ? "classic" : face == FONT_MONO ? "DejaVu Sans Mono" : face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
             apply_text_change();
             return;
         }
@@ -721,18 +714,18 @@ static void draw_themes(void) {
         theme_preview(tx, ty, TCARD_W, TCARD_H - 18, t);
         char nm[20];
         kstrlcpy(nm, t->name, sizeof(nm));
-        label(tx + (TCARD_W - (int)strlen(nm) * 8) / 2, ty + TCARD_H - 12, nm, i == cur ? C_HEAD : C_TEXT);
+        label(tx + (TCARD_W - gfx_text_width(nm)) / 2, ty + TCARD_H - 12, nm, i == cur ? C_HEAD : C_TEXT);
     }
     /* Task Manager's look: the theme's, or one chosen */
     int ty = g_win.y + g_win.h - 80, ov = theme_taskmgr_override();
     label(x, ty + 6, _("Task Manager:"), C_TEXT);
     char auto_lbl[32];
     ksnprintf(auto_lbl, sizeof(auto_lbl), "Theme's: %s", _(TM_SHORT[theme_get(cur) ? theme_get(cur)->taskmgr : 0]));
-    button(x + 112, ty, 8 + (int)strlen(auto_lbl) * 8, auto_lbl, ov < 0);
-    int bx2 = x + 112 + 16 + (int)strlen(auto_lbl) * 8;
+    button(x + 112, ty, 8 + gfx_text_width(auto_lbl), auto_lbl, ov < 0);
+    int bx2 = x + 112 + 16 + gfx_text_width(auto_lbl);
     for (int s = 0; s < TM_STYLES; s++) {
         static const char* const SHORT[TM_STYLES] = { "Banana", "Classic", "Win 10", "Win 11" };
-        int bw = (int)strlen(_(SHORT[s])) * 8 + 12;
+        int bw = gfx_text_width(_(SHORT[s])) + 12;
         button(bx2, ty, bw, _(SHORT[s]), ov == s);
         bx2 += bw + 6;
     }
@@ -772,12 +765,12 @@ static void click_themes(int mx, int my) {
         char auto_lbl[32];
         const theme_t* ct = theme_get(theme_current());
         ksnprintf(auto_lbl, sizeof(auto_lbl), "Theme's: %s", _(TM_SHORT[ct ? ct->taskmgr : 0]));
-        int ax = x + 112, aw = 8 + (int)strlen(auto_lbl) * 8;
+        int ax = x + 112, aw = 8 + gfx_text_width(auto_lbl);
         if (mx >= ax && mx < ax + aw) { theme_set_taskmgr_override(-1); ksnprintf(g_status, sizeof(g_status), "Task Manager: the theme's look"); return; }
         int bx2 = ax + aw + 8;
         for (int s = 0; s < TM_STYLES; s++) {
             static const char* const SHORT[TM_STYLES] = { "Banana", "Classic", "Win 10", "Win 11" };
-            int bw = (int)strlen(_(SHORT[s])) * 8 + 12;
+            int bw = gfx_text_width(_(SHORT[s])) + 12;
             if (mx >= bx2 && mx < bx2 + bw) { theme_set_taskmgr_override(s); ksnprintf(g_status, sizeof(g_status), "Task Manager: %s", _(TM_STYLE_NAMES[s])); return; }
             bx2 += bw + 6;
         }
@@ -1324,7 +1317,7 @@ static void draw_network(void) {
             bevel(x + NET_FX, fy, 160, 20, TC(0x141920), TC(0x10141C), g_ipf_focus == f ? C_ACCENT : TC(0x404B5C));
             gfx_draw_text(x + NET_FX + 6, fy + 6, g_ipf[f], C_TEXT, TC(0x141920));
             if (g_ipf_focus == f && (timer_ms() / 500) % 2 == 0)
-                gfx_fill_rect(x + NET_FX + 6 + (int)strlen(g_ipf[f]) * 8, fy + 4, 2, 12, C_TEXT);
+                gfx_fill_rect(x + NET_FX + 6 + gfx_text_width(g_ipf[f]), fy + 4, 2, 12, C_TEXT);
         }
         label(x + NET_FX + 170, y + 128, _("(gateway and DNS"), C_DIM);
         label(x + NET_FX + 170, y + 144, _(" may stay empty)"), C_DIM);
@@ -1534,7 +1527,7 @@ static void draw_about(void) {
         ksnprintf(line, sizeof(line), "Firmware: %s", si->uefi ? "UEFI" : "BIOS");
         label(x, ly, line, C_TEXT); ly += 18;
         ksnprintf(line, sizeof(line), "Processor: %s", si->cpu_brand[0] ? si->cpu_brand : si->cpu_vendor);
-        if ((int)strlen(line) * 8 > cw()) line[cw() / 8] = 0;
+        if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
         label(x, ly, line, C_TEXT); ly += 18;
         ksnprintf(line, sizeof(line), "Memory: %u MB", si->mem_kb / 1024);
         label(x, ly, line, C_TEXT); ly += 18;
@@ -1550,7 +1543,7 @@ static void draw_about(void) {
     gpu_t* gp = gpu_active();
     if (gp) {
         ksnprintf(line, sizeof(line), "Graphics: %s (%s)", gp->name, strcmp(gp->driver, "firmware") ? gp->driver : "firmware screen");
-        if ((int)strlen(line) * 8 > cw()) line[cw() / 8] = 0;
+        if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
         label(x, ly, line, C_TEXT);
     }
     ly += 26;
@@ -1674,7 +1667,7 @@ static void draw_update(void) {
     label(x, y + 80, _("The new version"), C_HEAD);
     if (g_up_found == 1) {
         ksnprintf(line, sizeof(line), "%s", g_up_where);
-        if ((int)strlen(line) * 8 > cw()) line[cw() / 8] = 0;
+        if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
         label(x, y + 100, line, C_TEXT);
         char num[24];
         int k = 0;
@@ -1862,11 +1855,11 @@ static void draw_apps(void) {
         if (maxc > 0 && (int)strlen(line) > maxc) line[maxc] = 0;
         gfx_draw_text(x + 10, ry + 19, line, C_DIM, bg);
         fmt_size(p->bytes, sz, sizeof(sz));
-        gfx_draw_text(x + w - 10 - (int)strlen(sz) * 8, ry + 5, sz, C_DIM, bg);
+        gfx_draw_text(x + w - 10 - gfx_text_width(sz), ry + 5, sz, C_DIM, bg);
         const char* tag = g_al_busy && !strcmp(g_al_job, p->name) ? "updating..."
                         : apps_running(p->name, NULL, 0) ? "running" : g_al_newer[i][0] ? "update" : "";
         uint32_t tc = !strcmp(tag, "running") ? TC(0x80E080) : TC(0xFFC060);
-        if (tag[0]) gfx_draw_text(x + w - 10 - (int)strlen(tag) * 8, ry + 19, tag, tc, bg);
+        if (tag[0]) gfx_draw_text(x + w - 10 - gfx_text_width(tag), ry + 19, tag, tc, bg);
     }
     if (g_nal > rows) {                          /* where the list is scrolled to */
         int th = rows * APP_ROW_H, kh = th * rows / g_nal, ky = ly + (th - kh) * g_al_top / (g_nal - rows);
@@ -1880,19 +1873,19 @@ static void draw_apps(void) {
     ksnprintf(line, sizeof(line), "%s %s", p->title[0] ? p->title : p->name, p->version);
     label(x, iy, line, C_HEAD);
     kstrlcpy(line, p->description[0] ? p->description : "No description.", sizeof(line));
-    if ((int)strlen(line) * 8 > w) line[w / 8] = 0;
+    if (gfx_text_width(line) > w) line[w / 8] = 0;
     label(x, iy + 18, line, C_TEXT);
     fmt_size(p->bytes, sz, sizeof(sz));
     ksnprintf(line, sizeof(line), "%s app, %u files, %s%s%s", !strcmp(p->type, "gui") ? "Desktop" : "Terminal", p->files, sz,
               p->author[0] ? " - by " : "", p->author);
-    if ((int)strlen(line) * 8 > w) line[w / 8] = 0;
+    if (gfx_text_width(line) > w) line[w / 8] = 0;
     label(x, iy + 34, line, C_DIM);
     int by = iy + 58, bx = x, running = apps_running(p->name, NULL, 0);
     button(bx, by, 80, _("Open"), 0); bx += 90;
     if (running) { button(bx, by, 80, _("Stop"), 0); bx += 90; }
     if (g_al_newer[sel][0] && !g_al_busy) {
         ksnprintf(line, sizeof(line), "Update to %s", g_al_newer[sel]);
-        int bw = (int)strlen(line) * 8 + 20;
+        int bw = gfx_text_width(line) + 20;
         button(bx, by, bw, line, 1);
     }
     button(x + w - 170, by, 170, g_al_confirm ? "Really uninstall?" : "Uninstall", g_al_confirm);
@@ -1938,7 +1931,7 @@ static void click_apps(int mx, int my) {
     if (g_al_newer[sel][0] && !g_al_busy) {
         char l[48];
         ksnprintf(l, sizeof(l), "Update to %s", g_al_newer[sel]);
-        if (inside(mx, my, bx, by, (int)strlen(l) * 8 + 20, 20)) {
+        if (inside(mx, my, bx, by, gfx_text_width(l) + 20, 20)) {
             if (g_al_worker < 0) g_al_worker = task_create_stack("apps-update", apps_worker, 256u << 10);
             if (g_al_worker < 0) { kstrlcpy(g_status, "Could not start the update (too many tasks)", sizeof(g_status)); return; }
             ksnprintf(g_status, sizeof(g_status), "Updating %s to %s...", title, g_al_newer[sel]);
@@ -1978,20 +1971,19 @@ void settings_draw(const fb_info_t* fi) {
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
     kbnav_begin(&g_nav);
-    bevel(x, y, W, H, C_PANEL, TC(0x505D72), TC(0x10141C));
-    bevel(x + 3, y + 3, W - 6, TITLE_H - 1, C_TITLE, TC(0x647692), TC(0x111923));
-    gfx_draw_text(x + 10, y + 7, _("Settings"), TC(0xFFFFFF), C_TITLE);
+    win_draw_frame(x, y, W, H, TITLE_H - 1, 1, g_win.maxed);
+    win_draw_title(x + 12, y + 8, _("Settings"), W - 100, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
 
     /* the pages, on the left */
-    gfx_fill_rect(x + 6, y + BODY_Y, SIDE_W, H - BODY_Y - 26, C_SIDE);
+    gfx_round_rect(x + 6, y + BODY_Y, SIDE_W, H - BODY_Y - 26, 8, C_SIDE);
     for (int i = 0; i < PG_COUNT; i++) {
         int row=sidebar_item_h();
         int iy = y + BODY_Y + 4 + i * row;
         uint32_t bg = i == g_page ? C_SEL : C_SIDE;
-        gfx_fill_rect(x + 8, iy, SIDE_W - 4, row - 4, bg);
+        if (i == g_page) gfx_round_rect(x + 10, iy, SIDE_W - 8, row - 4, 6, bg);
         kbnav_add(&g_nav, x + 8, iy, SIDE_W - 4, row - 4);
-        if (i == g_page) gfx_fill_rect(x + 8, iy, 3, row - 4, C_ACCENT);
+        if (i == g_page) gfx_round_rect(x + 10, iy + (row - 4) / 2 - 6, 3, 12, 1, C_ACCENT);
         gfx_draw_text(x + 18, iy + 7, _(PAGE_NAMES[i]), i == g_page ? C_HEAD : C_DIM, bg);
     }
 
@@ -2539,7 +2531,7 @@ void settings_open(void) {
     g_pc_focus = g_pc_dirty = 0;
     kstrlcpy(g_pc_name, hostname_get(), sizeof(g_pc_name));
     g_status[0] = 0;
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -2605,7 +2597,8 @@ void settings_boot(void) {
             if (font_user_load(p, err, sizeof(err)) < 0) klog("fonts: %s: %s\n", p, err);
         }
         char p[FS_PATH_LEN];
-        if (cfg_get(CFG_SETTINGS, "ui_face", p, sizeof(p)) && p[0]) font_set_ui(font_user_find(p));
+        if (cfg_get(CFG_SETTINGS, "ui_face", p, sizeof(p)) && p[0])
+            font_set_ui(!strcmp(p, "mono") ? FONT_MONO : font_user_find(p));
         if (cfg_get(CFG_SETTINGS, "doc_font", p, sizeof(p)) && p[0]) font_set_doc(font_user_find(p));
     }
     if (cfg_get(CFG_SETTINGS, "text_size", v, sizeof(v))) {

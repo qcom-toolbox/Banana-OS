@@ -162,7 +162,7 @@ void cal_draw(void) {
             char n[4];
             ksnprintf(n, sizeof(n), "%d", cd);
             uint32_t fg = is_today ? TC(0xFFFFFF) : cm == g_month ? C_TEXT : C_FAINT;
-            gfx_draw_text(bx + (CELL_W - (int)strlen(n) * 8) / 2, by + 10, n, fg, bg);
+            gfx_draw_text(bx + (CELL_W - gfx_text_width(n)) / 2, by + 10, n, fg, bg);
             next_day(&cy, &cm, &cd);
         }
 

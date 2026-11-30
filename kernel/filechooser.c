@@ -65,7 +65,7 @@ static void button(int x, int y, int w, const char* label, int on) {
     gfx_fill_rect(x, y, w, 20, base);
     gfx_fill_rect(x, y, w, 1, TC(0x535D6E));
     gfx_fill_rect(x, y + 19, w, 1, TC(0x15191F));
-    gfx_draw_text(x + (w - (int)strlen(label) * 8) / 2, y + 6, label, C_TEXT, base);
+    gfx_draw_text(x + (w - gfx_text_width(label)) / 2, y + 6, label, C_TEXT, base);
 }
 
 /* the folders first, then the files; each by name */
@@ -274,7 +274,7 @@ void fc_draw(int x, int y, int w, int h) {
         int fmax = (x + w - fx - 12) / 8, fl = (int)strlen(g_fname);
         const char* fs = g_fname + (fl > fmax - 1 ? fl - (fmax - 1) : 0);
         gfx_draw_text(fx + 4, fy + 7, fs, TC(0x101010), TC(0xFFFFFF));
-        if (!g_confirm) gfx_fill_rect(fx + 4 + (int)strlen(fs) * 8, fy + 5, 1, 13, TC(0x202020));
+        if (!g_confirm) gfx_fill_rect(fx + 4 + gfx_text_width(fs), fy + 5, 1, 13, TC(0x202020));
         gfx_draw_text(x + 4, fy + 34, _("Save as type:"), C_TEXT, C_BG);
         gfx_fill_rect(fx, fy + 28, TYPE_W, 22, C_LIST);
         gfx_draw_text(fx + 6, fy + 35, type_name(), C_TEXT, C_LIST);

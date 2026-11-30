@@ -52,6 +52,8 @@
 #include "rtc.h"
 #include "zip.h"
 #include "shortcut.h"
+#include "fsdisk.h"
+#include "meminfo.h"
 
 #define HOME      fs_home_path()
 #define TITLE_H   20
@@ -70,26 +72,26 @@
 #define MAX_ITEMS 320
 #define THUMB     52
 
-/* Windows 7 colours */
+/* light and flat (it was Windows 7 blue gradients) */
 #define C_FRAME    TC(0x1D232C)               /* (the frame is the dark windows' one) */
 #define C_TITLE    TC(0x384562)
-#define C_NAVBAR   TCL(0xD6E3F3)
-#define C_NAVBAR2  TCL(0xC3D5ED)
-#define C_CMD      TCL(0xEEF3FA)
-#define C_CMD2     TCL(0xDDE7F3)
-#define C_LINE     TCL(0xC9D6E6)
+#define C_NAVBAR   TCL(0xF3F4F6)
+#define C_NAVBAR2  TCL(0xF3F4F6)
+#define C_CMD      TCL(0xFBFBFC)
+#define C_CMD2     TCL(0xFBFBFC)
+#define C_LINE     TCL(0xE3E5E9)
 #define C_WHITE    TCL(0xFFFFFF)
-#define C_PANE     TCL(0xF6F9FD)
+#define C_PANE     TCL(0xF6F7F9)
 #define C_TEXT     TCL(0x1E1E1E)
 #define C_DIM      TCL(0x5B6B7F)
-#define C_NAVTEXT  TCL(0x1E395B)
-#define C_HOVER    TCL(0xE5F3FF)
-#define C_HOVER_B  TCL(0xCCE8FF)
-#define C_SEL      TCL(0xCCE8FF)
-#define C_SEL_B    TCL(0x99D1FF)
-#define C_BOX_B    TCL(0x8AA0BB)
+#define C_NAVTEXT  TCL(0x1E1E1E)
+#define C_HOVER    TCL(0xEEF3F9)
+#define C_HOVER_B  TCL(0xEEF3F9)
+#define C_SEL      TCL(0xDDEAFB)
+#define C_SEL_B    TCL(0xC2DAF7)
+#define C_BOX_B    TCL(0xC9CED6)
 #define C_WARN     TCL(0xB5452F)
-#define C_DET      TCL(0xE8EFF8)
+#define C_DET      TCL(0xF6F7F9)
 
 typedef struct {
     int is_dir;
@@ -155,6 +157,7 @@ static int inside(int mx, int my, int x, int y, int w, int h) {
 }
 
 static void frame(int x, int y, int w, int h, uint32_t fill, uint32_t border) {
+    if (w >= 16 && h >= 14) { gfx_round_frame(x, y, w, h, 4, fill, border); return; }
     gfx_fill_rect(x, y, w, h, border);
     gfx_fill_rect(x + 1, y + 1, w - 2, h - 2, fill);
 }
@@ -358,7 +361,14 @@ static int marked_paths(char (*out)[FS_PATH_LEN], int max) {
 }
 
 /* to path; `record`: the folder left goes into the back history */
+static int  g_thispc;                     /* This PC is shown (g_path stays "/"): further down */
+static int  g_npc;                        /* its drives */
+static void thispc_enter(void);
+static void thispc_click(int mx, int my);
+static void draw_thispc(void);
+
 static void go_to(const char* path, int record) {
+    g_thispc = 0;
     if (record && strcmp(path, g_path) != 0) {
         if (g_nback == HIST) { memmove(g_back[0], g_back[1], sizeof(g_back[0]) * (HIST - 1)); g_nback--; }
         kstrlcpy(g_back[g_nback++], g_path, FS_PATH_LEN);
@@ -396,7 +406,7 @@ static void go_forward(void) {
 }
 
 static void go_up(void) {
-    if (strcmp(g_path, "/") == 0) return;
+    if (strcmp(g_path, "/") == 0) { if (!g_thispc) thispc_enter(); return; }
     char p[FS_PATH_LEN];
     kstrlcpy(p, g_path, sizeof(p));
     char* slash = strrchr(p, '/');
@@ -418,7 +428,8 @@ static void go_library(const char* name) {
 static void explorer_open_inner(const char* path) {
     g_open = 1;
     g_win.dragging = g_win.resizing = 0;
-    win_clamp(&g_win);
+    win_place_new(&g_win);
+    if (path && !strcmp(path, "::thispc")) { if (!g_path[0]) kstrlcpy(g_path, HOME, sizeof(g_path)); thispc_enter(); return; }
     go_to(path && path[0] ? path : HOME, g_path[0] && path && path[0]);
 }
 
@@ -1210,7 +1221,7 @@ static const place_t BASE_PLACES[] = {
     { "Music", FI_MUSIC, "~/Music", 0 },
     { "Pictures", FI_PICTURES, "~/Pictures", 0 },
     { "Videos", FI_VIDEOS, "~/Videos", 0 },
-    { "Computer", FI_COMPUTER, "/", 1 },
+    { "This PC", FI_COMPUTER, "/", 1 },
     { "Local Disk (/)", FI_DISK, "/", 0 },
     { "Recycle Bin", FI_TRASH, "~/.Trash/files", 1 },
 };
@@ -1333,6 +1344,7 @@ static int place_at(int mx, int my) {
 static void open_place(int i) {
     const place_t* p = &PLACES[i];
     if (!p->path) return;
+    if (p->icon == FI_COMPUTER) { thispc_enter(); return; }   /* Computer: This PC, the drives */
     if (!strcmp(p->path, TRASH_FILES)) { fs_mkdir_p(TRASH_FILES); fs_mkdir_p(TRASH_INFO); go(TRASH_FILES); return; }
     if (strncmp(p->path, HOME, strlen(HOME)) == 0 && p->path[strlen(HOME)] == '/') go_library(p->path + strlen(HOME) + 1);
     else go(p->path);
@@ -1376,7 +1388,7 @@ static void build_crumbs(int x_start, int x_end) {
     char acc[FS_PATH_LEN] = "";
     const char* p = g_path;
     kstrlcpy(g_crumb[0].path, "/", FS_PATH_LEN);
-    kstrlcpy(g_crumb[0].label, "Computer", sizeof(g_crumb[0].label));
+    kstrlcpy(g_crumb[0].label, "This PC", sizeof(g_crumb[0].label));
     g_ncrumb = 1;
     if (!strcmp(g_path, TRASH_FILES)) {
         kstrlcpy(g_crumb[1].path, TRASH_FILES, FS_PATH_LEN);
@@ -1404,7 +1416,7 @@ static void build_crumbs(int x_start, int x_end) {
     int first = 0;
     for (;;) {
         int w = 0;
-        for (int i = first; i < g_ncrumb; i++) w += (int)strlen(g_crumb[i].label) * 8 + 22;
+        for (int i = first; i < g_ncrumb; i++) w += gfx_text_width(g_crumb[i].label) + 22;
         if (x_start + w <= x_end || first == g_ncrumb - 1) break;
         first++;
     }
@@ -1412,7 +1424,7 @@ static void build_crumbs(int x_start, int x_end) {
     for (int i = 0; i < g_ncrumb; i++) {
         if (i < first) { g_crumb[i].x0 = g_crumb[i].x1 = -1; continue; }
         g_crumb[i].x0 = x;
-        x += (int)strlen(g_crumb[i].label) * 8 + 8;
+        x += gfx_text_width(g_crumb[i].label) + 8;
         g_crumb[i].x1 = x;
         x += 14;
     }
@@ -1598,7 +1610,7 @@ static void explorer_click_inner(int mx, int my) {
         case T_ADDR:
             if (!g_addr_edit) {
                 for (int i = 0; i < g_ncrumb; i++)
-                    if (g_crumb[i].x0 >= 0 && lx >= g_crumb[i].x0 && lx < g_crumb[i].x1) { go(g_crumb[i].path); return; }
+                    if (g_crumb[i].x0 >= 0 && lx >= g_crumb[i].x0 && lx < g_crumb[i].x1) { if (i == 0) thispc_enter(); else go(g_crumb[i].path); return; }
                 g_addr_edit = 1;                  /* beside the parts: type a path */
                 kstrlcpy(g_addr, g_path, sizeof(g_addr));
             }
@@ -1619,6 +1631,9 @@ static void explorer_click_inner(int mx, int my) {
     /* navigation pane */
     int pl = place_at(mx, my);
     if (pl >= 0) { g_confirm_delete = 0; open_place(pl); return; }
+
+    /* This PC: its drives */
+    if (g_thispc) { if (lx >= content_x()) thispc_click(mx, my); return; }
 
     /* column headers: sort */
     int cx = content_x();
@@ -1810,11 +1825,11 @@ static void cmd_button(int t, const char* label, int pressed) {
     else if (g_hover_tool == t) frame(x, y, w, h, TCL(0xE3EFFC), TCL(0xA9C6EA));
     /* a menu button: its label, then a small drop-down arrow */
     int arrow = t == T_ORGANIZE;
-    int tw = (int)strlen(label) * 8 + (arrow ? 10 : 0);
+    int tw = gfx_text_width(label) + (arrow ? 10 : 0);
     int tx = x + (w - tw) / 2;
     gfx_draw_text(tx, y + 7, label, C_TEXT, pressed ? TCL(0xC4DDF6) : g_hover_tool == t ? TCL(0xE3EFFC) : C_CMD);
     if (arrow) {
-        int ax = tx + (int)strlen(label) * 8 + 4, ay = y + 10;
+        int ax = tx + gfx_text_width(label) + 4, ay = y + 10;
         for (int r = 0; r < 3; r++) gfx_fill_rect(ax + r, ay + r, 5 - 2 * r, 1, C_TEXT);
     }
 }
@@ -1837,7 +1852,7 @@ static void draw_toolbars(void) {
         int n = (int)strlen(s);
         if (n > cols - 1) s += n - (cols - 1);            /* the end shows */
         gfx_draw_text(ax + 26, ay + 7, s, C_TEXT, C_WHITE);
-        if ((timer_ms() / 500) % 2 == 0) gfx_fill_rect(ax + 26 + (int)strlen(s) * 8, ay + 4, 1, 14, C_TEXT);
+        if ((timer_ms() / 500) % 2 == 0) gfx_fill_rect(ax + 26 + gfx_text_width(s), ay + 4, 1, 14, C_TEXT);
     } else {
         build_crumbs(ax + 26 - x, ax + aw - 8 - x);
         for (int i = 0; i < g_ncrumb; i++) {
@@ -1870,7 +1885,7 @@ static void draw_toolbars(void) {
         }
     } else {
         char ph[64];
-        ksnprintf(ph, sizeof(ph), "Search %s", strcmp(g_path, "/") == 0 ? "Computer" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
+        ksnprintf(ph, sizeof(ph), "Search %s", g_thispc ? "This PC" : strcmp(g_path, "/") == 0 ? "Local Disk" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
         draw_clip(sx + 6, sy + 7, ph, cols, TCL(0x8C99A8), C_WHITE);
     }
 
@@ -1902,7 +1917,7 @@ static void draw_nav_pane(void) {
         if (py < 0 || py + NAV_ROW > BODY_Y + h) continue;
         py += g_y;
         const place_t* p = &PLACES[i];
-        int here = p->path && !p->head && strcmp(p->path, g_path) == 0;
+        int here = g_thispc ? p->icon == FI_COMPUTER : p->path && !p->head && strcmp(p->path, g_path) == 0;
         if (p->head && p->path && strcmp(p->path, g_path) == 0 && strcmp(g_path, "/") != 0) here = 1;
         uint32_t bg = C_PANE;
         int ix = p->head ? x + 6 : x + 22;
@@ -1920,7 +1935,7 @@ static void draw_rename_box(int x, int y, int w) {
     int n = (int)strlen(s);
     if (n > cols - 1) s += n - (cols - 1);
     gfx_draw_text(x + 4, y + 5, s, C_TEXT, C_WHITE);
-    gfx_fill_rect(x + 4 + (int)strlen(s) * 8, y + 2, 1, 14, C_TEXT);
+    gfx_fill_rect(x + 4 + gfx_text_width(s), y + 2, 1, 14, C_TEXT);
 }
 
 static void draw_details_view(void) {
@@ -1938,7 +1953,7 @@ static void draw_details_view(void) {
         gfx_draw_text(x + hx[c] + 8, y + 7, hdr[c], TCL(0x4C607A), C_WHITE);
         if (c) gfx_fill_rect(x + hx[c], y + 3, 1, HDR_H - 6, TCL(0xE5E5E5));
         if (g_sort == c) {                                  /* the sort arrow */
-            int ax = x + hx[c] + 8 + (int)strlen(hdr[c]) * 8 + 8;
+            int ax = x + hx[c] + 8 + gfx_text_width(hdr[c]) + 8;
             for (int k = 0; k < 4; k++) {
                 int yy = g_sort_desc ? y + 9 + k : y + 12 - k;
                 gfx_fill_rect(ax + k, yy, 7 - 2 * k, 1, TCL(0x869BB4));
@@ -1971,7 +1986,7 @@ static void draw_details_view(void) {
         if (!it->is_dir) {
             char s[24];
             human_size(item_size(it), s, sizeof(s));
-            int sw = (int)strlen(s) * 8;
+            int sw = gfx_text_width(s);
             gfx_draw_text(x + w - 10 - sw, ry + 6, s, TCL(0x6D6D6D), bg);
         }
     }
@@ -2031,13 +2046,21 @@ static void draw_scrollbar(void) {
 
 static void draw_details_pane(void) {
     int x = g_x + 3, y = g_y + WIN_H - DET_H - 3, w = WIN_W - 6;
-    gradient(x, y, w, DET_H, TCL(0xF1F5FB), TCL(0xDCE6F3));
+    gradient(x, y, w, DET_H, C_DET, C_DET);
     gfx_fill_rect(x, y, w, 1, C_LINE);
     int ix = x + 12, iy = y + 5;
     int tx = ix + THUMB + 14;
     int cols = (w - (tx - x) - 12) / 8;
     char l1[112], l2[112], size[24], type[40];
-    uint32_t bg = TCL(0xE8EFF8);
+    uint32_t bg = C_DET;
+    if (g_thispc) {                                      /* This PC: how many drives */
+        fileicon_draw(FI_COMPUTER, ix + 2, iy + 2, 48);
+        char l[48];
+        ksnprintf(l, sizeof(l), "%d drive%s", g_npc, g_npc == 1 ? "" : "s");
+        gfx_draw_text(tx, y + 14, "This PC", C_TEXT, bg);
+        gfx_draw_text(tx, y + 30, l, TCL(0x5E6F86), bg);
+        return;
+    }
     if (g_sel >= 0 && g_sel < g_count) {
         const item_t* it = &g_items[g_sel];
         type_of(it, type, sizeof(type));
@@ -2066,7 +2089,7 @@ static void draw_details_pane(void) {
             char l3[112];
             if (dc[0]) ksnprintf(l3, sizeof(l3), "Date modified: %s    Date created: %s", dm, dc);
             else ksnprintf(l3, sizeof(l3), "Date modified: %s", dm);
-            draw_clip(tx, y + 46, l3, cols, TCL(0x5E6F86), TCL(0xDFE8F4));
+            draw_clip(tx, y + 46, l3, cols, TCL(0x5E6F86), C_DET);
         }
     } else {
         fileicon_draw(strcmp(g_path, "/") == 0 ? FI_COMPUTER : FI_FOLDER_OPEN, ix + 2, iy + 2, 48);
@@ -2079,8 +2102,159 @@ static void draw_details_pane(void) {
         ksnprintf(l2, sizeof(l2), "%s    %d file%s, %s", g_path, nf, nf == 1 ? "" : "s", size);
     }
     draw_clip(tx, y + 14, l1, cols, C_TEXT, bg);
-    draw_clip(tx, y + 30, l2, cols, TCL(0x5E6F86), TCL(0xE3EBF6));
-    if (g_status[0]) draw_clip(tx, y + 46, g_status, cols, g_status_warn ? C_WARN : TCL(0x2A6F2F), TCL(0xDFE8F4));
+    draw_clip(tx, y + 30, l2, cols, TCL(0x5E6F86), C_DET);
+    if (g_status[0]) draw_clip(tx, y + 46, g_status, cols, g_status_warn ? C_WARN : TCL(0x2A6F2F), C_DET);
+}
+
+/* ── This PC: every mounted volume, as Windows shows its drives ─────────
+ * The system disk ("/": the installed ext4 disk, or the live CD's RAM)
+ * and each volume mounted under /mnt (USB sticks, SD cards, other disks
+ * and partitions), each a tile with its icon, name, a bar of the space
+ * used, and what is free of its size. A double click opens it. */
+#define PC_MAX   (FS_MAX_MOUNTS + 1)
+#define PC_TILE_W 264
+#define PC_TILE_H 70
+typedef struct {
+    char       name[48];
+    char       fs[16];
+    char       path[FS_PATH_LEN];
+    uint64_t   size, avail;
+    fileicon_t icon;
+} pcvol_t;
+static pcvol_t g_pc[PC_MAX];
+static int     g_pc_sel = -1, g_pc_last = -1;
+static uint32_t g_pc_click_ms;
+
+static void pc_scan(void) {
+    int n = 0;
+    meminfo_t m;
+    meminfo_get(&m);
+    pcvol_t* v = &g_pc[n++];
+    memset(v, 0, sizeof(*v));
+    if (fsdisk_is_installed()) {
+        uint64_t used = 0;
+        fsdisk_space(&used, &v->size);
+        v->avail = v->size > used ? v->size - used : 0;
+        kstrlcpy(v->fs, fsdisk_fs_type(), sizeof(v->fs));
+        kstrlcpy(v->name, "Local Disk (/)", sizeof(v->name));
+    } else {
+        v->size = (uint64_t)m.total_kb << 10;           /* the live CD: the files live in RAM */
+        v->avail = (uint64_t)m.free_kb << 10;
+        kstrlcpy(v->fs, "ramfs", sizeof(v->fs));
+        kstrlcpy(v->name, "System (/, in memory)", sizeof(v->name));
+    }
+    kstrlcpy(v->path, "/", sizeof(v->path));
+    v->icon = FI_DISK;
+    for (int mnt = 1; mnt <= FS_MAX_MOUNTS && n < PC_MAX; mnt++) {
+        const char* point = fs_mount_point(mnt);
+        if (!point[0]) continue;
+        v = &g_pc[n++];
+        memset(v, 0, sizeof(*v));
+        drive_label(mnt, v->name, sizeof(v->name), &v->icon);
+        kstrlcpy(v->path, point, sizeof(v->path));
+        kstrlcpy(v->fs, volume_fs_name(mnt), sizeof(v->fs));
+        if (!volume_space(mnt, &v->size, &v->avail)) v->size = v->avail = 0;
+    }
+    g_npc = n;
+    if (g_pc_sel >= g_npc) g_pc_sel = -1;
+}
+
+static void bytes64(uint64_t b, char* out, int cap) {
+    static const char* const U[] = { "B", "KB", "MB", "GB", "TB" };
+    int u = 0;
+    uint64_t whole = b, frac = 0;
+    while (whole >= 1024 && u < 4) { frac = (whole % 1024) * 10 / 1024; whole /= 1024; u++; }
+    if (u && whole < 100) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)whole, (uint32_t)frac, U[u]);
+    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)whole, U[u]);
+}
+
+static void thispc_enter(void) {
+    if (!g_thispc) {
+        if (g_nback == HIST) { memmove(g_back[0], g_back[1], sizeof(g_back[0]) * (HIST - 1)); g_nback--; }
+        kstrlcpy(g_back[g_nback++], g_path, FS_PATH_LEN);
+        g_nfwd = 0;
+    }
+    kstrlcpy(g_path, "/", sizeof(g_path));
+    g_thispc = 1;
+    g_sel = g_hover = -1;
+    g_pc_sel = -1;
+    g_search[0] = 0;
+    g_status[0] = 0;
+    pc_scan();
+    g_gen++;
+}
+
+/* tile i's rectangle (relative to the window) */
+static void pc_tile(int i, int* tx, int* ty) {
+    int per = (content_w() - 24) / (PC_TILE_W + 10);
+    if (per < 1) per = 1;
+    *tx = content_x() + 14 + (i % per) * (PC_TILE_W + 10);
+    *ty = BODY_Y + 40 + (i / per) * (PC_TILE_H + 10);
+}
+
+static int pc_at(int mx, int my) {
+    for (int i = 0; i < g_npc; i++) {
+        int tx, ty;
+        pc_tile(i, &tx, &ty);
+        if (mx >= g_x + tx && mx < g_x + tx + PC_TILE_W && my >= g_y + ty && my < g_y + ty + PC_TILE_H) return i;
+    }
+    return -1;
+}
+
+static void draw_thispc(void) {
+    pc_scan();
+    int x = g_x + content_x(), y = g_y + BODY_Y, w = content_w(), h = body_h();
+    gfx_fill_rect(x, y, w, h, C_WHITE);
+    const char* head = _("Devices and drives");
+    char cnt[16];
+    ksnprintf(cnt, sizeof(cnt), "(%d)", g_npc);
+    gfx_draw_text(x + 14, y + 14, head, C_TEXT, C_WHITE);
+    gfx_draw_text(x + 20 + gfx_text_width(head), y + 14, cnt, C_DIM, C_WHITE);
+    gfx_fill_rect(x + 28 + gfx_text_width(head) + gfx_text_width(cnt), y + 18, w - 60 - gfx_text_width(head) - gfx_text_width(cnt), 1, C_LINE);
+    for (int i = 0; i < g_npc; i++) {
+        int tx, ty;
+        pc_tile(i, &tx, &ty);
+        tx += g_x; ty += g_y;
+        if (ty + PC_TILE_H > y + h) break;
+        const pcvol_t* v = &g_pc[i];
+        uint32_t bg = i == g_pc_sel ? C_SEL : C_WHITE;
+        if (i == g_pc_sel) gfx_round_frame(tx, ty, PC_TILE_W, PC_TILE_H, 6, C_SEL, C_SEL_B);
+        fileicon_draw(v->icon, tx + 8, ty + (PC_TILE_H - 48) / 2, 48);
+        int ix = tx + 66, iw = PC_TILE_W - 66 - 12;
+        /* the name, its filesystem small after it */
+        int nw = gfx_text_width(v->name);
+        gfx_draw_text_clip(ix, ty + 9, v->name, iw, C_TEXT, bg);
+        if (v->fs[0] && nw + 12 + gfx_text_width(v->fs) <= iw) gfx_draw_text(ix + nw + 8, ty + 9, v->fs, C_DIM, bg);
+        /* the space used: a rounded bar, red when nearly full */
+        uint32_t pct = v->size ? (uint32_t)((v->size - v->avail) * 100u / v->size) : 0;
+        gfx_round_rect(ix, ty + 28, iw, 12, 4, TCL(0xE3E6EA));
+        int fw = (int)((uint64_t)iw * pct / 100u);
+        if (fw > 0) gfx_round_rect(ix, ty + 28, fw < 8 ? 8 : fw, 12, 4, pct >= 90 ? 0x00D9443Au : TCL(0x2B7DE0));
+        char a[24], b[24], line[96];
+        bytes64(v->avail, a, sizeof(a));
+        bytes64(v->size, b, sizeof(b));
+        if (v->size) ksnprintf(line, sizeof(line), "%s free of %s", a, b);
+        else ksnprintf(line, sizeof(line), "%s", v->fs[0] ? v->fs : "");
+        gfx_draw_text_clip(ix, ty + 48, line, iw, C_DIM, bg);
+    }
+}
+
+/* a click on This PC: selects a drive; a double click opens it */
+static void thispc_click(int mx, int my) {
+    int i = pc_at(mx, my);
+    uint32_t now = timer_ms();
+    if (i >= 0 && i == g_pc_last && now - g_pc_click_ms < 500) {
+        g_pc_last = -1;
+        char p[FS_PATH_LEN];
+        kstrlcpy(p, g_pc[i].path, sizeof(p));
+        g_thispc = 0;
+        go_to(p, 0);
+        return;
+    }
+    g_pc_last = i;
+    g_pc_click_ms = now;
+    g_pc_sel = i;
+    g_gen++;
 }
 
 void explorer_draw(const fb_info_t* fi) {
@@ -2089,22 +2263,23 @@ void explorer_draw(const fb_info_t* fi) {
     scan();
     int x = g_x, y = g_y;
     /* the frame and title bar, like the other windows */
-    gfx_fill_rect(x, y, WIN_W, WIN_H, TCL(0x505D72));
-    gfx_fill_rect(x + 1, y + 1, WIN_W - 2, WIN_H - 2, C_FRAME);
-    gfx_fill_rect(x + 3, y + 3, WIN_W - 6, TITLE_H - 1, C_TITLE);
-    fileicon_draw(FI_FOLDER, x + 7, y + 4, 16);
+    win_draw_frame_ex(x, y, WIN_W, WIN_H, TITLE_H - 1, 1, g_win.maxed, C_PANE, win_title_bg(1), TC(0x434D5E));
+    fileicon_draw(FI_FOLDER, x + 9, y + 4, 16);
     char title[64];
-    ksnprintf(title, sizeof(title), "%s", strcmp(g_path, "/") == 0 ? "Computer" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
-    draw_clip(x + 28, y + 8, title, (WIN_W - 120) / 8, TC(0xFFFFFF), C_TITLE);
+    ksnprintf(title, sizeof(title), "%s", g_thispc ? "This PC" : strcmp(g_path, "/") == 0 ? "Local Disk (/)" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
+    win_draw_title(x + 31, y + 8, title, WIN_W - 130, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
 
     draw_toolbars();
     draw_nav_pane();
     /* the content */
     gfx_fill_rect(x + content_x(), y + BODY_Y, content_w(), body_h(), C_WHITE);
-    if (g_view_icons) draw_icons_view();
-    else draw_details_view();
-    draw_scrollbar();
+    if (g_thispc) draw_thispc();
+    else {
+        if (g_view_icons) draw_icons_view();
+        else draw_details_view();
+        draw_scrollbar();
+    }
     draw_details_pane();
     gfx_draw_grip(x + WIN_W, y + WIN_H);
     /* the selection box: a blue outline over a light blue tint */

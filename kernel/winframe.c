@@ -27,6 +27,27 @@ void win_clamp(win_geom_t* g) {
     if (g->y < 0) g->y = 0;
 }
 
+void win_place_new(win_geom_t* g) {
+    static int cascade;
+    if (!g->placed && !g->maxed && !g->snapped && !g->fullscreen) {
+        win_rect_t a;
+        winframe_work_area(&a);
+        int w = g->w, h = g->h;
+        if (w > a.w - 16) w = a.w - 16;              /* a small screen: it fits, with a margin */
+        if (h > a.h - 16) h = a.h - 16;
+        if (w < g->min_w) w = g->min_w;
+        if (h < g->min_h) h = g->min_h;
+        static const int STEP[5] = { 0, 28, 56, -28, -56 };   /* the first one in the middle */
+        int step = STEP[cascade % 5];
+        cascade++;
+        g->w = w; g->h = h;
+        g->x = a.x + (a.w - w) / 2 + step;
+        g->y = a.y + (a.h - h) / 2 + step - 8;       /* (a little above the middle: it reads better) */
+        g->placed = 1;
+    }
+    win_clamp(g);
+}
+
 void win_toggle_fullscreen(win_geom_t* g) {
     if(!g)return;
     if(!g->fullscreen){g->fx=g->x;g->fy=g->y;g->fw=g->w;g->fh=g->h;g->fullscreen=1;}
@@ -134,12 +155,8 @@ void winframe_shade(int x, int y, int w, int h, int alpha) {
 }
 
 void winframe_shadow(int x, int y, int w, int h) {
-    /* a soft edge to the right and below, fading over 6 pixels */
-    for (int d = 1; d <= 6; d++) {
-        int a = 70 - d * 11;
-        winframe_shade(x + w + d - 1, y + d + 2, 1, h - 2, a);
-        winframe_shade(x + d + 2, y + h + d - 1, w - 2 + d - 1, 1, a);
-    }
+    /* soft all around, a little more below: the window floats over the desktop */
+    gfx_soft_shadow(x, y, w, h, 8, 16, 4, 120);
 }
 
 int win_title_press(win_geom_t* g, int mx, int my) {
@@ -226,41 +243,120 @@ int win_mouse(win_geom_t* g, int mx, int my, int left) {
 
 static int g_min_request;
 
-static void btn_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+/* the pointer, and the button rows drawn in this frame: which button the
+ * pointer is over, so it can be lit (and the desktop draws again when that
+ * changes: winframe_hover_key) */
+#define ROWS_MAX 48
+static int g_ptr_x = -1, g_ptr_y = -1;
+static struct { int right, y, h, has_max; } g_rows[ROWS_MAX];
+static int g_nrows;
+/* the title bar of the frame drawn last (win_draw_frame_ex) */
+static int g_fr_set, g_fr_right, g_fr_top, g_fr_bar;
+
+void winframe_begin_frame(int mx, int my) { g_ptr_x = mx; g_ptr_y = my; g_nrows = 0; }
+
+uint32_t winframe_hover_key(int mx, int my) {
+    for (int i = g_nrows - 1; i >= 0; i--) {
+        int b = win_button_hit(g_rows[i].right, g_rows[i].y, g_rows[i].h, g_rows[i].has_max, mx, my);
+        if (b) return (uint32_t)(i * 4 + b);
+    }
+    return 0;
 }
 
-static void outline(int x, int y, int w, int h, uint32_t c) {
-    gfx_fill_rect(x, y, w, 2, c);              /* a thicker top edge, like a window's title bar */
-    gfx_fill_rect(x, y + h - 1, w, 1, c);
-    gfx_fill_rect(x, y, 1, h, c);
-    gfx_fill_rect(x + w - 1, y, 1, h, c);
+/* a square outline 1 px wide, its corners softened */
+static void soft_square(int x, int y, int w, int h, uint32_t c) {
+    gfx_fill_rect(x + 1, y, w - 2, 1, c);
+    gfx_fill_rect(x + 1, y + h - 1, w - 2, 1, c);
+    gfx_fill_rect(x, y + 1, 1, h - 2, c);
+    gfx_fill_rect(x + w - 1, y + 1, 1, h - 2, c);
+    gfx_blend_px(x, y, c, 110); gfx_blend_px(x + w - 1, y, c, 110);
+    gfx_blend_px(x, y + h - 1, c, 110); gfx_blend_px(x + w - 1, y + h - 1, c, 110);
 }
 
+/* Flat buttons, the way current desktops draw them: just a thin glyph on
+ * the title bar; under the pointer a soft rounded highlight (red for close).
+ * They keep their old places (20 px wide, 4 px apart), so every window's
+ * clicks still land where they did. */
 void win_draw_button_row(int right, int y, int h, int has_max, int maxed) {
-    const uint32_t gb = TC(0x303740), ghi = TC(0x535D6E), glo = TC(0x15191F), fg = TC(0xFFFFFF);
+    if (g_nrows < ROWS_MAX) {
+        g_rows[g_nrows].right = right; g_rows[g_nrows].y = y; g_rows[g_nrows].h = h; g_rows[g_nrows].has_max = has_max;
+        g_nrows++;
+    }
+    int hover = win_button_hit(right, y, h, has_max, g_ptr_x, g_ptr_y);
+    /* glyphs that read on the title bar under them: light on a dark one, dark on a light one */
+    uint32_t under = 0;
+    {
+        int stride, tw, th;
+        uint32_t* t = fb_target(&stride, &tw, &th);
+        int sx = right - 30, sy = y + 1;
+        if (t && sx >= 0 && sy >= 0 && sx < tw && sy < th) under = t[sy * stride + sx];
+    }
+    int light_bar = (((under >> 16) & 255) * 3 + ((under >> 8) & 255) * 6 + (under & 255)) / 10 > 150;
+    const uint32_t fg = light_bar ? 0x00303640u : TC(0xD8DEE8), fg_hot = light_bar ? 0x00101418u : TC(0xFFFFFF);
+    const uint32_t hot_bg = light_bar ? 0x00DDE1E7u : TC(0x3A4250);
+    /* the glyphs' centre line: the middle of the title bar drawn just before
+     * (win_draw_frame_ex) when these buttons are on it - the callers' rows
+     * sit a pixel or two high of it - else the middle of the row */
+    int cy = y + h / 2, bh = h + 6;
+    if (g_fr_set && right >= g_fr_right - 1 && right <= g_fr_right + 1 && y >= g_fr_top && y < g_fr_top + g_fr_bar) {
+        cy = g_fr_top + g_fr_bar / 2;
+        bh = g_fr_bar - 4;
+    }
+    int by = cy - bh / 2;                                /* the highlight: centred on the glyphs */
+
     int cx = right - 28;
-    btn_box(cx, y, 20, h, TC(0x6D2F2F), TC(0xA14747), TC(0x301717));
-    gfx_draw_text(cx + 6, y + (h - 8) / 2, "x", fg, TC(0x6D2F2F));
+    if (hover == WIN_BTN_CLOSE) gfx_round_rect(cx - 2, by, 24, bh, 5, 0x00D23F3Fu);
+    {   /* x: two anti-aliased strokes, 8 px */
+        uint32_t c = hover == WIN_BTN_CLOSE ? 0x00FFFFFFu : fg;
+        int x0 = (cx + 6) * 16, y0 = (cy - 4) * 16, d = 8 * 16;
+        gfx_line_aa16(x0, y0, x0 + d, y0 + d, c);
+        gfx_line_aa16(x0, y0 + d, x0 + d, y0, c);
+    }
     int mx = cx - 24;
     if (has_max) {
-        btn_box(mx, y, 20, h, gb, ghi, glo);
-        int iy = y + (h - 8) / 2;
-        if (maxed) {                            /* restore: two windows */
-            outline(mx + 8, iy, 7, 6, fg);
-            gfx_fill_rect(mx + 5, iy + 3, 7, 6, gb);
-            outline(mx + 5, iy + 3, 7, 6, fg);
+        if (hover == WIN_BTN_MAX) gfx_round_rect(mx - 2, by, 24, bh, 5, hot_bg);
+        uint32_t c = hover == WIN_BTN_MAX ? fg_hot : fg;
+        if (maxed) {                                     /* restore: two squares */
+            soft_square(mx + 8, cy - 5, 8, 8, c);
+            gfx_fill_rect(mx + 5, cy - 2, 8, 8, hover == WIN_BTN_MAX ? hot_bg : under);
+            soft_square(mx + 5, cy - 2, 8, 8, c);
         } else {
-            outline(mx + 5, iy, 10, 8, fg);
+            soft_square(mx + 5, cy - 5, 10, 10, c);
         }
         mx -= 24;
     }
-    btn_box(mx, y, 20, h, gb, ghi, glo);
-    gfx_fill_rect(mx + 6, y + h - 5, 8, 2, fg);  /* _ */
+    if (hover == WIN_BTN_MIN) gfx_round_rect(mx - 2, by, 24, bh, 5, hot_bg);
+    gfx_fill_rect(mx + 5, cy, 10, 1, hover == WIN_BTN_MIN ? fg_hot : fg);   /* _ */
+}
+
+/* ── the window itself ───────────────────────────────────────────────
+ * One look for every window: a rounded frame with a hairline edge, the
+ * title bar a shade lighter than the body and run into it without a bevel,
+ * the title in the interface font. Square when maximized. */
+#define WIN_RADIUS 8
+
+void win_draw_frame_ex(int x, int y, int w, int h, int title_h, int active, int maxed,
+                       uint32_t body, uint32_t title_bg, uint32_t line) {
+    int r = maxed ? 0 : WIN_RADIUS;
+    gfx_round_frame(x, y, w, h, r, body, line);
+    /* the title bar: the top of the window, rounded with it */
+    gfx_round_rect_ex(x + 1, y + 1, w - 2, title_h + 2, r ? r - 1 : 0, title_bg, 256, 3);
+    gfx_fill_rect(x + 1, y + title_h + 3, w - 2, 1, gfx_mix(title_bg, line, active ? 140 : 90));
+    /* where its title bar is: its buttons are centred on it */
+    g_fr_set = 1; g_fr_right = x + w; g_fr_top = y + 1; g_fr_bar = title_h + 2;
+}
+
+void win_draw_frame(int x, int y, int w, int h, int title_h, int active, int maxed) {
+    uint32_t body = TC(0x1D232C);
+    uint32_t tbg = active ? TC(0x252C37) : TC(0x1F252E);
+    uint32_t line = active ? TC(0x434D5E) : TC(0x343B47);
+    win_draw_frame_ex(x, y, w, h, title_h, active, maxed, body, tbg, line);
+}
+
+uint32_t win_title_bg(int active) { return active ? TC(0x252C37) : TC(0x1F252E); }
+
+void win_draw_title(int x, int y, const char* title, int max_w, int active, uint32_t bg) {
+    gfx_draw_text_clip(x, y, title, max_w, active ? TC(0xF2F5FA) : TC(0x9AA6B6), bg);
 }
 
 int win_button_hit(int right, int y, int h, int has_max, int mx, int my) {

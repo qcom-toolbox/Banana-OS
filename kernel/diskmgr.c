@@ -62,13 +62,14 @@ static char g_dlg_size[12], g_dlg_label[12];
 
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 static void frame(int x, int y, int w, int h, uint32_t bg, uint32_t line) {
+    if (w >= 16 && h >= 14) { gfx_round_frame(x, y, w, h, 4, bg, line); return; }
     gfx_fill_rect(x, y, w, h, bg);
     gfx_fill_rect(x, y, w, 1, line);
     gfx_fill_rect(x, y + h - 1, w, 1, line);
     gfx_fill_rect(x, y, 1, h, line);
     gfx_fill_rect(x + w - 1, y, 1, h, line);
 }
-static int text_w(const char* s) { return u8_width(s, (int)strlen(s)) * 8; }
+static int text_w(const char* s) { return gfx_text_width(s); }
 static void text_cut(int x, int y, const char* s, int cols, uint32_t fg, uint32_t bg) {
     if (cols <= 0) return;
     int len = (int)strlen(s);
@@ -518,7 +519,7 @@ void diskmgr_open(void) {
     if (!g_open) { g_sd = g_sp = g_sg = -1; g_status[0] = 0; g_dlg = 0; g_scroll_list = g_scroll_disks = 0; }
     g_open = 1;
     rescan();
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -549,8 +550,7 @@ void diskmgr_draw(const fb_info_t* fi) {
     if (!g_open) return;
     kbnav_begin(&g_nav);
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    frame(x, y, W, H, C_CHROME, C_FRAME);
-    gfx_fill_rect(x + 1, y + 1, W - 2, TITLE_H + 1, C_WHITE);
+    win_draw_frame_ex(x, y, W, H, TITLE_H - 2, 1, g_win.maxed, C_CHROME, C_WHITE, C_FRAME);
     /* a disk with a pie of its space */
     frame(x + 7, y + 6, 14, 10, TCL(0xC8D2E0), TCL(0x3B4A5E));
     gfx_fill_rect(x + 9, y + 8, 6, 3, C_PRIM);

@@ -47,5 +47,33 @@ int  gfx_label_px(void);
  * returns its height */
 int  gfx_draw_label(int cx, int y, int max_w, const char* s, uint32_t fg, uint32_t highlight);
 
+/* the interface text's width in pixels (the proportional interface font, or
+ * 8 a cell), how many bytes of s fit in max_w, and s drawn cut to max_w
+ * with ".." */
+int  gfx_text_width(const char* s);
+int  gfx_text_width_n(const char* s, int n);
+int  gfx_text_fit(const char* s, int max_w);
+void gfx_draw_text_clip(int x, int y, const char* s, int max_w, uint32_t fg, uint32_t bg);
+/* text a glyph per 8 * scale cell, in a fixed-width face (what icons with a
+ * letter on them use, so they look the same whatever the interface font) */
+void gfx_draw_text_cells(int x, int y, int scale, const char* s, uint32_t fg, uint32_t bg);
+
+/* ── modern drawing ── colours mixed (t 0..256 from a to b), pixels and
+ * rectangles blended (alpha 0..256) into what is drawn */
+uint32_t gfx_mix(uint32_t a, uint32_t b, int t);
+void gfx_blend_px(int x, int y, uint32_t rgb, int alpha);
+void gfx_blend_rect(int x, int y, int w, int h, uint32_t rgb, int alpha);
+/* anti-aliased rounded rectangles; which: the corners rounded (bit 0
+ * top-left, 1 top-right, 2 bottom-left, 3 bottom-right) */
+void gfx_round_rect_ex(int x, int y, int w, int h, int r, uint32_t c, int alpha, int which);
+void gfx_round_rect(int x, int y, int w, int h, int r, uint32_t c);
+void gfx_round_frame(int x, int y, int w, int h, int r, uint32_t fill, uint32_t line);
+/* the old 3D bevel's arguments, drawn as a flat rounded box with a quiet line */
+void gfx_bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo);
+/* an anti-aliased line, its ends in 1/16 pixel */
+void gfx_line_aa16(int x0, int y0, int x1, int y1, uint32_t c);
+/* a soft shadow around a rounded rectangle */
+void gfx_soft_shadow(int x, int y, int w, int h, int r, int spread, int dy, int alpha);
+
 #endif
 

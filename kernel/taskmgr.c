@@ -173,6 +173,7 @@ static void tm_heading(int x,int y,const char* text,uint32_t fg,uint32_t bg) {
 
 /* ── drawing helpers ── */
 static void frame(int x, int y, int w, int h, uint32_t bg, uint32_t line) {
+    if (w >= 16 && h >= 14) { gfx_round_frame(x, y, w, h, 4, bg, line); return; }
     gfx_fill_rect(x, y, w, h, bg);
     gfx_fill_rect(x, y, w, 1, line);
     gfx_fill_rect(x, y + h - 1, w, 1, line);
@@ -410,7 +411,7 @@ void taskmgr_open(void) {
     g_status[0] = 0;
     if (!g_hist_n) sample();
     build_rows();
-    win_clamp(&g_win);
+    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -1253,7 +1254,7 @@ static void k_group(int x, int y, int w, int h, const char* title) {
     gfx_fill_rect(x, y + 4, 1, h - 4, K_SHADOW);
     gfx_fill_rect(x, y + h - 1, w, 1, K_HI);
     gfx_fill_rect(x + w - 1, y + 4, 1, h - 4, K_HI);
-    gfx_fill_rect(x + 6, y, (int)strlen(title) * 8 + 6, 9, K_FACE);
+    gfx_fill_rect(x + 6, y, gfx_text_width(title) + 6, 9, K_FACE);
     tm_text(x + 9, y, title, K_TEXT, K_FACE);
 }
 
@@ -1265,8 +1266,8 @@ static int k_page_h(void) { return g_win.h - TITLE_H - 44 - 30; }
 static int k_list_bottom(void) { return k_page_y() + k_page_h() - 40; }
 static int k_tab_x(int i, int* w) {
     int x = g_win.x + 10;
-    for (int k = 0; k < i; k++) x += (int)strlen(_(K_TAB_NAMES[k])) * 8 + 16;
-    *w = (int)strlen(_(K_TAB_NAMES[i])) * 8 + 16;
+    for (int k = 0; k < i; k++) x += gfx_text_width(_(K_TAB_NAMES[k])) + 16;
+    *w = gfx_text_width(_(K_TAB_NAMES[i])) + 16;
     return x;
 }
 
@@ -1329,7 +1330,7 @@ static void classic_draw(void) {
     tm_text(x + 8, y + 8, _("Windows Task Manager"), 0x00FFFFFFu, 0x000A246Au);
     win_draw_buttons(&g_win, 4, 12);
     static const char* const MENU[5] = { "File", "Options", "View", "Windows", "Help" };
-    for (int i = 0, mx = x + 8; i < 5; mx += (int)strlen(_(MENU[i])) * 8 + 16, i++) tm_text(mx, y + TITLE_H + 6, _(MENU[i]), K_TEXT, K_FACE);
+    for (int i = 0, mx = x + 8; i < 5; mx += gfx_text_width(_(MENU[i])) + 16, i++) tm_text(mx, y + TITLE_H + 6, _(MENU[i]), K_TEXT, K_FACE);
     /* the tabs, the page under them */
     int px = k_page_x(), py = k_page_y(), pw = k_page_w(), ph = k_page_h();
     k_raised(px, py, pw, ph);
@@ -1541,11 +1542,7 @@ static const char* const B_TAB_NAMES[3] = { "Apps & windows", "Processes", "Perf
 static int g_btab, g_bsel = -1;
 
 static void b_bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+    gfx_bevel(x, y, w, h, base, hi, lo);
 }
 static void b_button(int x, int y, int w, const char* label, int enabled) {
     kbnav_add(&g_nav, x, y, w, 18);
@@ -1574,13 +1571,12 @@ static void b_graph(int x, int y, int w, int h, const uint8_t* hist, uint32_t co
 
 static void banana_draw(void) {
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    b_bevel(x, y, W, H, B_PANEL, TC(0x505D72), TC(0x10141C));
-    b_bevel(x + 3, y + 3, W - 6, TITLE_H - 1, B_TITLE, TC(0x647692), TC(0x111923));
-    tm_text(x + 10, y + 7, _("Task Manager"), TC(0xFFFFFF), B_TITLE);
+    win_draw_frame_ex(x, y, W, H, TITLE_H - 1, 1, g_win.maxed, B_PANEL, win_title_bg(1), TC(0x434D5E));
+    win_draw_title(x + 12, y + 8, _("Task Manager"), W - 100, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
     int tx = x + 6;
     for (int t = 0; t < 3; t++) {
-        int w = (int)strlen(_(B_TAB_NAMES[t])) * 8 + 20;
+        int w = gfx_text_width(_(B_TAB_NAMES[t])) + 20;
         uint32_t bg = t == g_btab ? TC(0xF2F2F2) : TC(0x3A4250);
         b_bevel(tx, y + B_TABS_Y, w, B_TAB_H, bg, TC(0x808A9A), TC(0x202630));
         kbnav_add(&g_nav, tx, y + B_TABS_Y, w, B_TAB_H);
@@ -1685,7 +1681,7 @@ static void banana_click(int mx, int my) {
     if (ly >= B_TABS_Y && ly < B_TABS_Y + B_TAB_H) {
         int x = 6;
         for (int t = 0; t < 3; t++) {
-            int w = (int)strlen(_(B_TAB_NAMES[t])) * 8 + 20;
+            int w = gfx_text_width(_(B_TAB_NAMES[t])) + 20;
             if (lx >= x && lx < x + w) { g_btab = t; g_bsel = -1; g_status[0] = 0; }
             x += w + 4;
         }
@@ -1734,7 +1730,7 @@ static void draw_w10_bars(void) {
     int x = g_win.x, y = g_win.y, W = g_win.w;
     gfx_fill_rect(x + 1, y + W10_MENU_Y, W - 2, 19, C_BG);
     static const char* const MENU[3] = { "File", "Options", "View" };
-    for (int i = 0, mx = x + 8; i < 3; mx += (int)strlen(_(MENU[i])) * 8 + 16, i++) tm_text(mx, y + W10_MENU_Y + 6, _(MENU[i]), C_TEXT, C_BG);
+    for (int i = 0, mx = x + 8; i < 3; mx += gfx_text_width(_(MENU[i])) + 16, i++) tm_text(mx, y + W10_MENU_Y + 6, _(MENU[i]), C_TEXT, C_BG);
     gfx_fill_rect(x + 1, y + W10_TABS_Y + W10_TAB_H - 1, W - 2, 1, C_LINE);
     int sel_tab = 0;
     for (int i = 0; i < 4; i++) if (W10_PAGE[i] == g_page) sel_tab = i;

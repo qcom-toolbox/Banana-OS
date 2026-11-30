@@ -282,14 +282,16 @@ void notify_draw_toast(const fb_info_t* fi) {
     int tx, ty, tw, th;
     if (!get_toast_rect(fi, &tx, &ty, &tw, &th)) return;
 
-    /* Card background with bevel */
-    draw_bevel_box(tx, ty, tw, th, TC(0x00222A36u), TC(0x005E708Au), TC(0x0010141Bu));
+    /* the card: floating, rounded, a hairline edge */
+    gfx_soft_shadow(tx, ty, tw, th, 10, 14, 4, 120);
+    gfx_round_frame(tx, ty, tw, th, 10, TC(0x00222A36u), TC(0x003E4757u));
+    (void)draw_bevel_box;
 
     /* Progress/timer bar at top */
     int prog_w = (int)((uint64_t)(tw - 4) * rem / NOTIFY_TOAST_DURATION_MS);
     if (prog_w > tw - 4) prog_w = tw - 4;
     if (prog_w < 0) prog_w = 0;
-    gfx_fill_rect(tx + 2, ty + 2, prog_w, 2, TC(0x0068A8F0u));
+    gfx_fill_rect(tx + 10, ty + th - 4, prog_w * (tw - 20) / (tw > 4 ? tw - 4 : 1), 2, TC(0x0068A8F0u));
 
     /* Close 'x' icon at top right */
     gfx_draw_text(tx + tw - 16, ty + 6, "x", TC(0x009AA6B6u), TC(0x00222A36u));

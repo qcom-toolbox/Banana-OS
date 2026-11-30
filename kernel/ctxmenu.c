@@ -35,10 +35,10 @@ void ctxmenu_open(int x, int y, const ctx_item_t* items, int n, ctx_cb_t cb, voi
         kstrlcpy(g_label[i], items[i].label, sizeof(g_label[i]));
         g_id[i] = items[i].id;
         g_dis[i] = items[i].disabled;
-        int l = (int)strlen(g_label[i]);
+        int l = gfx_text_width(g_label[i]);
         if (l > maxl) maxl = l;
     }
-    g_w = maxl * 8 + 32;
+    g_w = maxl + 40;
     if (g_w < 140) g_w = 140;
     g_h = PAD * 2;
     for (int i = 0; i < n; i++) g_h += is_sep(i) ? SEP_H : ITEM_H;
@@ -95,22 +95,18 @@ void ctxmenu_hover(int mx, int my) {
 
 void ctxmenu_draw(void) {
     if (!g_open) return;
-    /* a shadow, then a bevelled panel */
-    gfx_fill_rect(g_x + 4, g_y + 4, g_w, g_h, TC(0x080A0E));
-    gfx_fill_rect(g_x, g_y, g_w, g_h, TC(0x232A35));
-    gfx_fill_rect(g_x, g_y, g_w, 1, TC(0x627089));
-    gfx_fill_rect(g_x, g_y, 1, g_h, TC(0x627089));
-    gfx_fill_rect(g_x, g_y + g_h - 1, g_w, 1, TC(0x0E1117));
-    gfx_fill_rect(g_x + g_w - 1, g_y, 1, g_h, TC(0x0E1117));
+    /* a soft shadow, a rounded panel with a hairline edge */
+    gfx_soft_shadow(g_x, g_y, g_w, g_h, 8, 12, 3, 110);
+    gfx_round_frame(g_x, g_y, g_w, g_h, 8, TC(0x232A35), TC(0x3E4757));
     for (int i = 0; i < g_n; i++) {
         int y = item_y(i);
         if (is_sep(i)) {
-            gfx_fill_rect(g_x + 8, y + 3, g_w - 16, 1, TC(0x475266));
+            gfx_fill_rect(g_x + 10, y + 3, g_w - 20, 1, TC(0x353D4A));
             continue;
         }
-        uint32_t bg = (i == g_hover) ? TC(0x3A5A8A) : TC(0x232A35);
-        if (i == g_hover) gfx_fill_rect(g_x + 2, y, g_w - 4, ITEM_H, bg);
-        gfx_draw_text(g_x + 14, y + 6, g_label[i], g_dis[i] ? TC(0x707A88) : TC(0xE8EEF6), bg);
+        uint32_t bg = (i == g_hover) ? TC(0x34405A) : TC(0x232A35);
+        if (i == g_hover) gfx_round_rect(g_x + 4, y, g_w - 8, ITEM_H, 5, bg);
+        gfx_draw_text(g_x + 16, y + 6, g_label[i], g_dis[i] ? TC(0x707A88) : TC(0xE8EEF6), bg);
     }
 }
 

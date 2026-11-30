@@ -421,14 +421,6 @@ uint32_t appwin_signature(void) {
     return s;
 }
 
-static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
-}
-
 static void blit(const awin_t* w, int x0, int y0) {
     int stride, tw, th;
     uint32_t* dst = fb_target(&stride, &tw, &th);
@@ -472,15 +464,8 @@ void appwin_draw(const fb_info_t* fi) {
         if(w->fullscreen){gfx_fill_rect(0,0,scr_w(),scr_h(),0);blit(w,client_x(w),client_y(w));continue;}
         int active = g_focused && w == front();
         int W = outer_w(w), H = outer_h(w);
-        bevel(w->x, w->y, W, H, C_PANEL, TC(0x505D72), TC(0x10141C));
-        uint32_t tbg = active ? C_TITLE : TC(0x2A3240);
-        bevel(w->x + 3, w->y + 3, W - 6, TITLE_H - 2, tbg, TC(0x647692), TC(0x111923));
-        char t[64];
-        kstrlcpy(t, w->title, sizeof(t));
-        int maxc = (W - 50) / 8;
-        if (maxc < 1) maxc = 1;
-        if ((int)strlen(t) > maxc) t[maxc] = 0;
-        gfx_draw_text(w->x + 10, w->y + 8, t, TC(0xFFFFFF), tbg);
+        win_draw_frame(w->x, w->y, W, H, TITLE_H - 2, active, w->maxed);
+        win_draw_title(w->x + 12, w->y + 8, w->title, W - (w->resizable ? 100 : 76), active, win_title_bg(active));
         win_draw_button_row(w->x + W, w->y + 5, 14, w->resizable, w->maxed);
         blit(w, w->x + BORDER, w->y + TITLE_H + BORDER);
         if (w->resizable) gfx_draw_grip(w->x + W, w->y + H);

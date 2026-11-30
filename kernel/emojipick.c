@@ -467,7 +467,7 @@ void ep_draw(const fb_info_t* fi, int bar_h) {
     frame(sx, sy, sw, sh, TC(0x262D38), g_query[0] ? TC(0x90B8F0) : TC(0x384252));
     if (g_query[0]) {
         gfx_draw_text(sx + 8, sy + 7, g_query, C_TEXT, TC(0x262D38));
-        gfx_fill_rect(sx + 8 + (int)strlen(g_query) * 8, sy + 4, 1, 14, C_TEXT);
+        gfx_fill_rect(sx + 8 + gfx_text_width(g_query), sy + 4, 1, 14, C_TEXT);
     } else {
         gfx_draw_text(sx + 8, sy + 7, _("Type to search emoji"), C_DIM, TC(0x262D38));
     }

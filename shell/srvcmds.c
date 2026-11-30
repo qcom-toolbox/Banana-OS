@@ -322,6 +322,10 @@ int srvcmd_dispatch(const char* line) {
         /* the desktop's file explorer, opened at a folder */
         char path[FS_PATH_LEN];
         const char* p = argc >= 2 ? argv[1] : NULL;
+        if (p && !strcmp(p, "--thispc")) {               /* This PC: the drives */
+            if (!gui_open_files("::thispc")) terminal_writeln("files: the file explorer is part of the desktop - run `startx` first");
+            return 1;
+        }
         if (p && p[0] != '/' && p[0] != '~') {
             char cwd[FS_PATH_LEN];
             fs_cwd_path(cwd, sizeof(cwd));

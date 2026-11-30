@@ -18,7 +18,7 @@
 
 static ttf_t g_face[MAX_FACES];
 static int   g_ok[MAX_FACES];
-static int   g_ui = FONT_MONO, g_doc = -1;
+static int   g_ui = FONT_SANS, g_doc = -1;
 
 void font_register(int face, const uint8_t* data, uint32_t len) {
     if (face < 0 || face >= FONT_FACES) return;
@@ -321,7 +321,7 @@ int font_user_face(int i) {
 const char* font_user_name(int face) { return face >= FONT_FACES && face < MAX_FACES && g_ok[face] ? g_uname[face] : ""; }
 const char* font_user_path(int face) { return face >= FONT_FACES && face < MAX_FACES && g_ok[face] ? g_upath[face] : ""; }
 
-void font_set_ui(int face) { g_ui = face >= 0 && face < MAX_FACES && g_ok[face] ? face : FONT_MONO; }
+void font_set_ui(int face) { g_ui = face >= 0 && face < MAX_FACES && g_ok[face] ? face : FONT_SANS; }
 int  font_ui(void) { return g_ui; }
 void font_set_doc(int face) { g_doc = face >= 0 && face < MAX_FACES && g_ok[face] ? face : -1; }
 int  font_doc(void) { return g_doc; }

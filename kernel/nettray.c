@@ -331,7 +331,7 @@ void nettray_draw(void) {
                     : k->state == ST_NO_LINK ? C_BAD : C_DIM;
         wifi_radio_t* radio=wifi_from_device(d);
         const char* st = radio?wifi_state_name(radio):state_name(k->state);
-        gfx_draw_text(g_x + PW - PAD - (int)strlen(st) * 8, y + LH, st, sc, C_BG);
+        gfx_draw_text(g_x + PW - PAD - gfx_text_width(st), y + LH, st, sc, C_BG);
         y += LH;
         kstrlcpy(t, d->model ? d->model : d->name, sizeof(t));
         if ((int)strlen(t) > 22) { t[21] = '.'; t[22] = 0; }

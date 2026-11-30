@@ -37,11 +37,7 @@ static uint32_t   g_gen;
 static int        g_menu_app = -1;
 
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
+    gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
 }
 
 static int inside(int mx, int my, int x, int y, int w, int h) {
@@ -104,7 +100,7 @@ void launcher_open(void) {
     g_scroll = 0;
     g_status[0] = 0;
     rescan();
-    win_clamp(&g_win);
+    win_place_new(&g_win);
 }
 
 void launcher_close(void) {
@@ -208,9 +204,8 @@ void launcher_draw(const fb_info_t* fi) {
     (void)fi;
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    bevel(x, y, W, H, C_PANEL, TC(0x505D72), TC(0x10141C));
-    bevel(x + 3, y + 3, W - 6, TITLE_H - 1, C_TITLE, TC(0x647692), TC(0x111923));
-    gfx_draw_text(x + 10, y + 7, _("Apps"), TC(0xFFFFFF), C_TITLE);
+    win_draw_frame(x, y, W, H, TITLE_H - 1, 1, g_win.maxed);
+    win_draw_title(x + 12, y + 8, _("Apps"), W - 100, 1, win_title_bg(1));
     win_draw_buttons(&g_win, 4, 12);
     kbnav_begin(&g_nav);
     kbnav_add(&g_nav, x + 8, y + TOOL_Y, 112, 18);
@@ -235,16 +230,21 @@ void launcher_draw(const fb_info_t* fi) {
         kbnav_add(&g_nav, tx, ty, TILE_W, TILE_H);
         uint32_t ic = name_color(g_apps[i].name);
         int ix = tx + (TILE_W - 32) / 2;
-        bevel(ix, ty + 8, 32, 32, ic, 0x00FFFFFFu & (ic + TC(0x303030)), TC(0x101010));
+        {   /* the app's icon keeps its own 3D edge */
+            uint32_t hi = 0x00FFFFFFu & (ic + TC(0x303030)), lo = TC(0x101010);
+            gfx_fill_rect(ix, ty + 8, 32, 32, ic);
+            gfx_fill_rect(ix, ty + 8, 32, 1, hi); gfx_fill_rect(ix, ty + 8, 1, 32, hi);
+            gfx_fill_rect(ix, ty + 39, 32, 1, lo); gfx_fill_rect(ix + 31, ty + 8, 1, 32, lo);
+        }
         char letter[2] = { g_apps[i].title[0], 0 };
         if (letter[0] >= 'a' && letter[0] <= 'z') letter[0] -= 32;
-        gfx_draw_text_scaled(ix + 8, ty + 16, 2, letter, TC(0xFFFFFF), ic);
+        gfx_draw_text_cells(ix + 8, ty + 16, 2, letter, TC(0xFFFFFF), ic);   /* (the icon: drawn as it always was) */
         char t[15];                       /* 14 characters fit a tile */
         kstrlcpy(t, g_apps[i].title, sizeof(t));
         int tl = (int)strlen(t);
         gfx_draw_text(tx + (TILE_W - tl * 8) / 2, ty + 48, t, C_TEXT, C_TILE);
         const char* kind = strcmp(g_apps[i].type, "gui") == 0 ? "desktop" : "terminal";
-        gfx_draw_text(tx + (TILE_W - (int)strlen(kind) * 8) / 2, ty + 60, kind, C_DIM, C_TILE);
+        gfx_draw_text(tx + (TILE_W - gfx_text_width(kind)) / 2, ty + 60, kind, C_DIM, C_TILE);
     }
     int total_rows = (g_napps + cols() - 1) / cols();
     if (total_rows > rows_visible()) {

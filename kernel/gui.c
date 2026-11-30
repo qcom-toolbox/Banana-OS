@@ -264,7 +264,8 @@ static uint32_t vga_color_rgb(uint8_t c) {
     return pal[c & 0x0F];
 }
 
-static void draw_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
+/* the icons' own 3D edge (the icons keep their drawing) */
+static void icon_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
     if (w <= 2 || h <= 2) return;
     gfx_fill_rect(x, y, w, h, base);
     gfx_fill_rect(x, y, w, 1, hi);
@@ -273,19 +274,25 @@ static void draw_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t h
     gfx_fill_rect(x + w - 1, y, 1, h, lo);
 }
 
+/* the rest of the interface: flat and rounded (gfx.c) */
+static void draw_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
+    if (w <= 2 || h <= 2) return;
+    gfx_bevel(x, y, w, h, base, hi, lo);
+}
+
 
 /* The icons: 14x14 drawings, at g_is times their size (1 in the menus,
  * 2 on the desktop). IR: a rectangle in the icon's own coordinates. */
 static int g_is = 1;
 #define IR(dx, dy, w, h, c) gfx_fill_rect(x + (dx) * g_is, y + (dy) * g_is, (w) * g_is, (h) * g_is, (c))
 static void icon_bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    draw_bevel_box(x, y, w * g_is, h * g_is, base, hi, lo);
+    icon_bevel_box(x, y, w * g_is, h * g_is, base, hi, lo);
 }
 
 static void draw_icon_terminal(int x, int y, uint32_t bg) {
     (void)bg;
     icon_bevel(x, y, 14, 12, 0x00161D28u, 0x00475A78u, 0x000E1118u);
-    gfx_draw_text_scaled(x + 2 * g_is, y + 2 * g_is, g_is, ">", 0x00E8EEF6u, 0x00161D28u);
+    gfx_draw_text_cells(x + 2 * g_is, y + 2 * g_is, g_is, ">", 0x00E8EEF6u, 0x00161D28u);
 }
 
 static void draw_icon_files(int x, int y, uint32_t bg) {
@@ -380,7 +387,7 @@ static void draw_icon_install(int x, int y, uint32_t bg) {
 static __attribute__((unused)) void draw_icon_power(int x, int y, uint32_t bg) {
     (void)bg;
     icon_bevel(x, y, 12, 12, TC(0x412A2A), TC(0x764A4A), TC(0x170D0D));
-    gfx_draw_text_scaled(x + 3 * g_is, y + 2 * g_is, g_is, "o", TC(0xFFFFFF), TC(0x412A2A));
+    gfx_draw_text_cells(x + 3 * g_is, y + 2 * g_is, g_is, "o", TC(0xFFFFFF), TC(0x412A2A));
 }
 
 /* Programs: a folder with app tiles in it */
@@ -489,7 +496,7 @@ static void draw_icon_app(int x, int y, uint32_t bg) {
     IR(0, 0, 14, 3, c);
     char ini[2] = { g_app_icon_name[0] ? g_app_icon_name[0] : '?', 0 };
     if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] = (char)(ini[0] - 32);
-    gfx_draw_text_scaled(x + 3 * g_is, y + 4 * g_is, g_is, ini, c, 0x00E8ECF2u);
+    gfx_draw_text_cells(x + 3 * g_is, y + 4 * g_is, g_is, ini, c, 0x00E8ECF2u);
 }
 
 /* a tiny "photo" glyph: sky, sun, hill */
@@ -614,17 +621,11 @@ static void draw_terminal_window(const fb_info_t* fi, const term_win_t* win) {
     int pad = 6;
 
     int active = (g_term_order[TERM_WIN_MAX - 1] >= 0) && (&g_terms[g_term_order[TERM_WIN_MAX - 1]] == win);
-    uint32_t frame = active ? TC(0x1A1E24) : TC(0x13151A);
-    uint32_t body = active ? TC(0x262A31) : TC(0x202429);
-    uint32_t title = active ? TC(0x3C4B66) : TC(0x273140);
-    uint32_t title_hi = active ? TC(0x6B7892) : TC(0x4B5568);
-    uint32_t title_lo = active ? TC(0x111824) : TC(0x10151F);
-
-    /* frame + title (stronger Fluxbox-like bevel) */
-    draw_bevel_box(w.x, w.y, w.w, w.h, frame, TC(0x4A5466), TC(0x0E1116));
-    gfx_fill_rect(w.x + 2, w.y + 2, w.w - 4, w.h - 4, body);
-    draw_bevel_box(w.x + 3, w.y + 3, w.w - 6, title_h - 1, title, title_hi, title_lo);
-    gfx_draw_text(w.x + 10, w.y + 7, _("Terminal"), active ? TC(0xF2F7FF) : TC(0xCED8E6), title);
+    /* the frame every window shares (kernel/winframe.c), its body the terminal's black */
+    uint32_t title = win_title_bg(active);
+    win_draw_frame_ex(w.x, w.y, w.w, w.h, title_h, active, w.maxed, 0x00000000u, title,
+                      active ? TC(0x434D5E) : TC(0x343B47));
+    win_draw_title(w.x + 12, w.y + 8, _("Terminal"), w.w - 110, active, title);
 
     /* minimize, maximize / restore, close */
     win_draw_button_row(w.x + w.w, w.y + 4, 12, 1, w.maxed);
@@ -1612,10 +1613,10 @@ static void draw_desk_switcher(const fb_info_t* fi) {
     int bar_y = (int)fi->height - BAR_H, x0 = dsw_x(fi);
     for (int d = 0; d < NDESK; d++) {
         int x = x0 + d * (DSW_BOX + 2), y = bar_y + 5, cur = d == g_cur_desk;
-        uint32_t base = cur ? TC(0x405478) : TC(0x262D38);
-        draw_bevel_box(x, y, DSW_BOX, BAR_H - 10, base, cur ? TC(0x222A36) : TC(0x434D5E), cur ? TC(0x6B7892) : TC(0x15191F));
+        uint32_t base = cur ? TC(0x3A78D8) : TC(0x232A34);
+        gfx_round_rect(x, y, DSW_BOX, BAR_H - 10, 4, base);
         char t[2] = { (char)('1' + d), 0 };
-        gfx_draw_text(x + 5, y + 5, t, cur ? TC(0xFFFFFF) : TC(0x9AA6B6), base);
+        gfx_draw_text(x + (DSW_BOX - gfx_text_width(t)) / 2, y + 5, t, cur ? TC(0xFFFFFF) : TC(0x9AA6B6), base);
         if (desk_count(d)) gfx_fill_rect(x + DSW_BOX / 2 - 2, y + BAR_H - 13, 4, 2, cur ? TC(0x68A8F0) : TC(0x808C9C));
     }
 }
@@ -1657,12 +1658,14 @@ static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
         draw_icon_terminal(x, y, bg);
         return;
     }
-    draw_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);
+    icon_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);
 }
 
 static void draw_taskbar_fb(const fb_info_t* fi) {
     int bar_y = (int)fi->height - BAR_H;
-    draw_bevel_box(0, bar_y, (int)fi->width, BAR_H, TC(0x192026), TC(0x4F5A6E), TC(0x10141B));
+    /* flat, with a hairline along its top */
+    gfx_fill_rect(0, bar_y, (int)fi->width, BAR_H, TC(0x192026));
+    gfx_fill_rect(0, bar_y, (int)fi->width, 1, TC(0x2E3540));
     /* Start: the orb */
     startmenu_draw_orb(START_X, bar_y, BAR_H, g_menu_open, g_start_hover);
     /* the pinned apps */
@@ -1673,22 +1676,23 @@ static void draw_taskbar_fb(const fb_info_t* fi) {
         int h = g_tb[j];
         int x = TB_X + j * bw;
         int active = h == front, min = win_minimized(h);
-        uint32_t base = active ? TC(0x405478) : min ? TC(0x222831) : TC(0x303740);
-        uint32_t hi = active ? TC(0x222A36) : TC(0x535D6E), lo = active ? TC(0x6B7892) : TC(0x15191F);
-        draw_bevel_box(x, bar_y + 3, bw - 4, BAR_H - 6, base, hi, lo);
+        /* flat: the window in front on a soft lighter pill with an accent
+         * line under it, the others a quieter one, minimized ones none */
+        uint32_t bar = TC(0x192026);
+        uint32_t base = active ? TC(0x2E3644) : min ? bar : TC(0x222833);
+        if (base != bar) gfx_round_rect(x, bar_y + 3, bw - 4, BAR_H - 6, 5, base);
+        if (active) gfx_round_rect(x + (bw - 4) / 2 - 8, bar_y + BAR_H - 5, 16, 2, 1, TC(0x68A8F0));
+        else if (!min) gfx_round_rect(x + (bw - 4) / 2 - 3, bar_y + BAR_H - 5, 6, 2, 1, TC(0x6E7A8C));
         if (g_tb_style == 1) {                         /* icons only */
             draw_win_glyph(h, x + (bw - 4 - 14) / 2, bar_y + 8, base);
             continue;
         }
-        int tx = x + 26;
-        if (g_tb_style == 2) tx = x + 8;               /* titles only */
-        else if (bw >= 40) draw_win_glyph(h, x + 6, bar_y + 8, base);
+        int tx = x + 27;
+        if (g_tb_style == 2) tx = x + 10;              /* titles only */
+        else if (bw >= 40) draw_win_glyph(h, x + 7, bar_y + 8, base);
         char t[48];
         win_title(h, t, sizeof(t));
-        int maxc = (x + bw - 8 - tx) / 8;
-        if (maxc < 1) continue;
-        if ((int)strlen(t) > maxc) { t[maxc] = 0; if (maxc > 1) t[maxc - 1] = '.'; }
-        gfx_draw_text(tx, bar_y + 10, t, min ? TC(0x9AA6B6) : TC(0xE8EEF6), base);
+        gfx_draw_text_clip(tx, bar_y + 9, t, x + bw - 10 - tx, min ? TC(0x8A96A6) : TC(0xE8EEF6), base);
     }
     draw_desk_switcher(fi);
     /* tray: network, clock */
@@ -1726,16 +1730,16 @@ static void draw_taskbar_fb(const fb_info_t* fi) {
     if (g_net_hover && !nettray_is_open()) {          /* its tooltip: the state in words */
         char tip[64];
         nettray_summary(tip, sizeof(tip));
-        int tw = (int)strlen(tip) * 8 + 12, tx = net_x + NETTRAY_ICON_W - tw;
+        int tw = gfx_text_width(tip) + 16, tx = net_x + NETTRAY_ICON_W - tw;
         if (tx < 4) tx = 4;
         draw_bevel_box(tx, bar_y - 26, tw, 22, TC(0x1D232C), TC(0x505E74), TC(0x10151D));
-        gfx_draw_text(tx + 6, bar_y - 22, tip, TC(0xE8EEF6), TC(0x1D232C));
+        gfx_draw_text(tx + 8, bar_y - 20, tip, TC(0xE8EEF6), TC(0x1D232C));
     }
     /* started from the CD: say so (nothing is kept unless installed) */
     if (sysinfo_live_boot()) {
         int bx = net_x - 14 - 7 * 8 - 8;
-        gfx_fill_rect(bx, bar_y + 5, 7 * 8 + 8, BAR_H - 10, TC(0xD9822B));
-        gfx_draw_text(bx + 4, bar_y + 10, _("LIVE CD"), TC(0xFFFFFF), TC(0xD9822B));
+        gfx_round_rect(bx, bar_y + 5, 7 * 8 + 8, BAR_H - 10, 4, TC(0xD9822B));
+        gfx_draw_text(bx + (7 * 8 + 8 - gfx_text_width(_("LIVE CD"))) / 2, bar_y + 9, _("LIVE CD"), TC(0xFFFFFF), TC(0xD9822B));
     }
 }
 
@@ -1750,7 +1754,7 @@ typedef struct {
     int term_w[TERM_WIN_MAX], term_h[TERM_WIN_MAX], term_sel[TERM_WIN_MAX], term_min[TERM_WIN_MAX];
     int front_app, app_order[APP_COUNT], app_min[APP_COUNT];
     uint32_t sec, term_gen, wp_gen, net_state, app_sig[APP_COUNT], ctx_sig, tb_gen;
-    uint32_t desk_sig, wm_sig;
+    uint32_t desk_sig, wm_sig, btn_hover;
     int desk_sel, sub_slot;
 } gui_view_t;
 
@@ -2575,6 +2579,7 @@ static void draw_volume_osd(const fb_info_t* fi) {
 
 static void render_overlays(const fb_info_t* fi, int mx, int my);
 static void render_desktop(const fb_info_t* fi, int mx, int my) {
+    winframe_begin_frame(mx, my);
     refresh_wallpaper_cache(fi);
     blit_wallpaper_cache();
 
@@ -2847,7 +2852,7 @@ static void ask_draw(const fb_info_t* fi) {
     int maxc = (w - 40) / 8, n = (int)strlen(g_ask.text);
     const char* shown = g_ask.text + (n > maxc - 1 ? n - (maxc - 1) : 0);  /* (its end, while typing) */
     gfx_draw_text(x + 20, y + 63, shown, TC(0x101010), TC(0xFFFFFF));
-    gfx_fill_rect(x + 20 + (int)strlen(shown) * 8, y + 62, 1, 14, TC(0x202020));
+    gfx_fill_rect(x + 20 + gfx_text_width(shown), y + 62, 1, 14, TC(0x202020));
     gfx_draw_text(x + 14, y + 90, g_ask.hint, TC(0x9AA6B6), TC(0x1D232C));
     if (g_ask.err[0]) gfx_draw_text(x + 14, y + 112, g_ask.err, TC(0xF08070), TC(0x1D232C));
     draw_bevel_box(x + w - 186, y + h - 36, 80, 24, TC(0x405478), TC(0x6B7892), TC(0x222A36));
@@ -3126,23 +3131,8 @@ static void open_term_menu(int wi, int mx, int my) {
 }
 
 /* Notepad: its own Ctrl keys */
-static void notepad_menu_cb(int id, void* arg) { (void)arg; notepad_key((char)id); }
 
-static void notepad_rclick_menu(int mx, int my) {
-    uint32_t n;
-    clipboard_get(&n);
-    ctx_item_t items[] = {
-        { _("Cut"), 24, 0 },
-        { _("Copy"), 3, 0 },
-        { _("Paste"), 22, n == 0 },
-        { _("Select all"), 1, 0 },
-        { CTX_SEP, 0, 0 },
-        { _("Find..."), 6, 0 },
-        { _("Open..."), 15, 0 },
-        { _("Save"), 19, 0 },
-    };
-    ctxmenu_open(mx, my, items, 8, notepad_menu_cb, NULL);
-}
+static void notepad_rclick_menu(int mx, int my) { notepad_context_menu(mx, my); }   /* (its own: kernel/notepad.c) */
 
 static void explorer_rclick_menu(int mx, int my) {
     explorer_rclick(mx, my);
@@ -3756,6 +3746,7 @@ static void gui_poll_body(void) {
         desk_refresh(0);
         gui_view_t view;
         capture_view(&view, sec);
+        view.btn_hover = winframe_hover_key(mx, my);   /* (a title-bar button lit) */
         int changed = g_force_redraw || memcmp(&view, &g_last_view, sizeof(view)) != 0;
 
         if (!changed) {
@@ -4498,7 +4489,7 @@ static void kb_card(int x, int y, int w, int h, int handle, int sel, int big) {
     win_title(handle, t, sizeof(t));
     int maxc = (w - 12) / 8;
     if (maxc > 0 && (int)strlen(t) > maxc) { t[maxc] = 0; if (maxc > 1) t[maxc - 1] = '.'; }
-    gfx_draw_text(x + (w - (int)strlen(t) * 8) / 2, y + h - (big ? 22 : 16), t, TC(0xE8EEF6), bg);
+    gfx_draw_text(x + (w - gfx_text_width(t)) / 2, y + h - (big ? 22 : 16), t, TC(0xE8EEF6), bg);
     if (win_minimized(handle)) gfx_draw_text(x + (w - 9 * 8) / 2, y + h - 10, _("minimized"), TC(0x9AA6B6), bg);
 }
 
@@ -4630,7 +4621,7 @@ static void cb_draw(const fb_info_t* fi) {
     if (n > rows) {
         char m[32];
         ksnprintf(m, sizeof(m), "%d-%d of %d", g_cb_top + 1, g_cb_top + rows, n);
-        gfx_draw_text(px + pw - 12 - (int)strlen(m) * 8, py + ph - 15, m, TC(0x9AA6B6), CB_BG);
+        gfx_draw_text(px + pw - 12 - gfx_text_width(m), py + ph - 15, m, TC(0x9AA6B6), CB_BG);
     }
     gfx_draw_text(px + 14, py + ph - 15, _("Enter: paste  Del: delete  P: pin"), TC(0x9AA6B6), CB_BG);
 }
@@ -4827,7 +4818,7 @@ static void kb_draw_overlays(const fb_info_t* fi) {
         draw_bevel_box(px, py, pw, ph, TC(0x1B212B), TC(0x505E74), TC(0x0C0F14));
         char t[64];
         win_title(g_list[g_sw_sel], t, sizeof(t));
-        gfx_draw_text(px + (pw - (int)strlen(t) * 8) / 2, py + 12, t, TC(0xFFFFFF), TC(0x1B212B));
+        gfx_draw_text(px + (pw - gfx_text_width(t)) / 2, py + 12, t, TC(0xFFFFFF), TC(0x1B212B));
         for (int i = 0; i < n; i++)
             kb_card(px + 20 + i * (cw + gap), py + 36, cw, ch, g_list[first + i], first + i == g_sw_sel, 1);
     }
@@ -5226,7 +5217,7 @@ static void dnd_draw(const fb_info_t* fi, int mx, int my) {
     else if (n == 1) ksnprintf(t, sizeof(t), "%s%s", copy ? "+ " : "", g_ndnd ? fileops_base(g_dnd[0]) : g_desk[g_dnd_icons[0]].label);
     else ksnprintf(t, sizeof(t), "%s%d items", copy ? "+ " : "", n);
     if (strlen(t) > 22) { t[20] = '.'; t[21] = '.'; t[22] = 0; }
-    int w = 44 + (int)strlen(t) * 8;
+    int w = 44 + gfx_text_width(t);
     gfx_fill_rect(x, y, w, 38, TC(0x2A3A52));
     gfx_fill_rect(x, y, w, 1, TC(0x6B8AB8));
     gfx_fill_rect(x, y + 37, w, 1, TC(0x101820));
