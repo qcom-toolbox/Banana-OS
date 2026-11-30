@@ -438,6 +438,8 @@ jobs:
         run: bash tools/tests/radeon_kms.sh
       - name: Test the Radeon HD 7450 3D engine bring-up on a model command processor
         run: sh tools/tests/radeon_gfx.sh
+      - name: Test the Radeon RX 580 (Polaris) memory controller and GART on a model
+        run: sh tools/tests/polaris_gmc.sh
       - name: Test both Mesa drivers on Intel models
         env:
           MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600/ref

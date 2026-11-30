@@ -318,6 +318,18 @@ checked against a model first.
 - `tools/tests/radeon_kms.sh` checks it on a model: the families, the BIOS
   found and parsed for an RX 580's id, the MC window refused, the ROM turned
   on through the SMC with the old ROM_CNTL untouched.
+- **The memory controller and the GART** (`kernel/polaris_gmc.c`, after
+  gmc_v8_0.c, the fields from AMD's headers in `third_party/amdgpu`):
+  `gpu radeon 3d` on Polaris programs the memory controller - the video
+  memory left where the BIOS put it, the system aperture over it, no AGP -
+  and turns on VM context 0: a 256 MiB GART at the top of the 40-bit space
+  (on a 4 GiB boundary, as amdgpu_gmc_gart_location), its one-level page
+  table 512 KiB past the display's video memory, every page the dummy one
+  until bound. Contexts 1-15 stay off. `tools/tests/polaris_gmc.sh` checks
+  it on a model (32- and 64-bit, ASan): every register field, the table,
+  the GPU's view of bound and unbound pages, and the refusals - a memory
+  controller that stays busy (100 ms, not a hang), one that reads back
+  nothing, no room for the table.
 
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
@@ -325,10 +337,9 @@ real card first):
 1. **Mode setting on DCE 11.2** - SetPixelClock v7 / DCE 11.2's PLLs,
    SetCRTC_UsingDTDTiming, DIG encoders and UNIPHY transmitters for HDMI and
    DVI; DisplayPort link training (most RX 580s have three DP outputs).
-2. **The memory controller and the GART** (gmc_v8_0): video memory and its
-   location, VMID 0's page table for the kernel's own buffers, the system
-   memory window; the memory controller's microcode where the BIOS did not
-   load it.
+2. ~~The memory controller and the GART~~ (done, above - not yet run on a
+   card; the memory controller's microcode is loaded by the video BIOS on
+   these boards, to be checked on one).
 3. **The graphics engine** (gfx_v8_0): golden registers, RLC, the CP's PFP /
    ME / CE / MEC microcode loaded directly (linux-firmware's polaris10_*.bin,
    AMD's redistribution licence), the gfx ring, fences written back, and the
