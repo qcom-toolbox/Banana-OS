@@ -32,6 +32,7 @@
 #include "settings.h"
 #include "radeon.h"
 #include "polaris_gmc.h"
+#include "polaris_gfx.h"
 #include "../third_party/radeon/evergreen_wm.h"
 #include "edid.h"
 #include "fs.h"
@@ -283,7 +284,7 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "  %s\n", g_kms_why);
         if (g_dce >= 11 && n < cap) n += polaris_info(buf + n, cap - n);
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
-                                    g_dce >= 11 ? pol_gmc_status() : rad_gfx_status());
+                                    g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
         if (g_rad.atom && n < cap) { rad_atom_info(&g_rad, buf + n, cap - n); n += (int)strlen(buf + n); }
     }
     if (n < cap) ksnprintf(buf + n, (size_t)(cap - n), "a report: gpu radeon dump; turn off: gpu experimental off (and restart)");
@@ -366,9 +367,7 @@ int gpu_radeon_3d(char* msg, int cap) {
         /* Polaris: so far its memory controller and GART (GPU.md, section 9, step 2) - the
          * page table past the display's video memory; the graphics engine is step 3 */
         if (pol_gmc_init(&g_rad, g_vb, g_vbar, gpu_radeon_display_end(), msg, cap) != 0) return -1;
-        int n = (int)strlen(msg);
-        if (n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; the graphics engine: not yet (GPU.md, section 9, step 3)");
-        return 0;
+        return pol_gfx_init(&g_rad, msg, cap);           /* (step 3: the graphics engine runs commands) */
     }
     if (!g_reg || g_dce > 5) { kstrlcpy(msg, "no Radeon HD 5000-7000 or RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
     rad_display_watermarks();                 /* (before the engine competes for the memory) */
@@ -408,7 +407,7 @@ int gpu_radeon_dump(const char* dir, char* msg, int cap) {
     if (info) {
         int k = ksnprintf(info, 4096, "device %04x:%04x family %s, DCE %d, CRTC %d\nmode setting: %s (%s)\n3D engine: %s\n",
                           g_gpu.pci.vendor, g_gpu.pci.device, rad_family_name(g_rad.family), g_dce, g_crtc_n,
-                          g_kms ? "yes" : "no", g_kms_why, g_dce >= 11 ? pol_gmc_status() : rad_gfx_status());
+                          g_kms ? "yes" : "no", g_kms_why, g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
         if (g_dce >= 11) k += polaris_info(info + k, 4096 - k);
         if (g_rad.atom) { rad_atom_info(&g_rad, info + k, 4096 - k); k += (int)strlen(info + k); }
         for (int i = 0; i < g_nmodes && k < 4000; i++)
@@ -452,7 +451,10 @@ static int try_card(const pci_dev_t* d) {
     int io = 0;
     uintptr_t rb = pci_bar(d, f->dce == 11 ? 5 : 2, &io);
     if (!rb || io) { kstrlcpy(g_why, "no register BAR", sizeof(g_why)); return -1; }
-    g_reg_size = 128u << 10;                       /* (what every CRTC's registers need) */
+    /* (what every CRTC's registers need; Polaris: its whole 256 KiB BAR - the
+     *  graphics engine's registers reach 0x3E000) */
+    g_reg_size = f->dce >= 11 ? 256u << 10 : 128u << 10;
+    if (f->dce >= 11 && pci_bar_size(d, 5) < g_reg_size) { kstrlcpy(g_why, "the register BAR is smaller than 256 KiB", sizeof(g_why)); return -1; }
     if (!mmio_map(rb, g_reg_size)) { kstrlcpy(g_why, "the registers could not be mapped", sizeof(g_why)); return -1; }
     g_reg = (volatile uint8_t*)rb;
     g_dce = f->dce;

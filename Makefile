@@ -461,6 +461,7 @@ kernel/aml_host.o kernel/aml_host.o64: third_party/uacpi/LICENSE
 net/igc.o net/igc.o64: third_party/igc/NOTICES
 kernel/radeon_atom.o kernel/radeon_atom.o64: third_party/radeon/NOTICES
 kernel/radeon_gfx.o kernel/radeon_gfx.o64: $(wildcard firmware/amd/*.bin) firmware/amd/LICENSE.radeon
+kernel/polaris_gfx.o kernel/polaris_gfx.o64: $(wildcard firmware/amd/polaris10_*.bin) firmware/amd/LICENSE.amdgpu
 
 net/mt7601u.o net/mt7601u.o64: firmware/mediatek/mt7601u.bin firmware/mediatek/NOTICES
 

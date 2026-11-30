@@ -26,8 +26,13 @@ third_party/amdgpu/ holds, from Linux's drivers/gpu/drm/amd/include/asic_reg
 (v6.12), AMD's register headers for Polaris (RX 400 / 500): gmc_8_1_d.h,
 gmc_8_1_sh_mask.h (the memory controller), bif_5_0_d.h, bif_5_0_sh_mask.h
 (the bus interface), oss_3_0_d.h, oss_3_0_sh_mask.h (Copyright 2014-2016
-Advanced Micro Devices, Inc.), unchanged. kernel/polaris_gmc.c follows
-gmc_v8_0.c (Copyright 2014 Advanced Micro Devices, Inc.), the same terms.
+Advanced Micro Devices, Inc.), unchanged; gfx_8_0_d.h, gfx_8_0_sh_mask.h
+(the graphics engine), and from drivers/gpu/drm/amd/amdgpu vid.h,
+clearstate_vi.h and clearstate_defs.h (Copyright 2014 Advanced Micro
+Devices, Inc.), unchanged. kernel/polaris_gmc.c follows gmc_v8_0.c and
+kernel/polaris_gfx.c follows Linux 4.19's gfx_v8_0.c (Copyright 2014
+Advanced Micro Devices, Inc.), the same terms. The Polaris microcode is
+firmware/amd/polaris10_*.bin under firmware/amd/LICENSE.amdgpu.
 
 kernel/radeon_atom.c and kernel/radeon_kms.c follow Linux's radeon_bios.c,
 radeon_device.c, radeon_atombios.c, atombios_i2c.c, atombios_crtc.c,

@@ -23,3 +23,18 @@ TURKS_me.bin, TURKS_mc.bin, BARTS_me.bin and BARTS_mc.bin are the same bytes
 (SHA-256 37fa5fb7cdb13df94c9a64d7ba752b63119f063f64326b67ec54656cd184363b
 for the ME, f88017d12951e68b8db2695350108f43b2bbac46fd4de525a1e2612540156a3d
 for the MC), so they are not carried twice.
+
+## Polaris 10 (RX 470 / 480 / 570 / 580)
+
+From linux-firmware (`amdgpu/`), unmodified, under AMD's redistribution
+licence (`LICENSE.amdgpu`: binary form only, notice reproduced, no reverse
+engineering). Loaded by `kernel/polaris_gfx.c` straight into the graphics
+engine's run-list controller and command processor, as Linux 4.19's
+gfx_v8_0.c did with `amdgpu.fw_load_type=0`.
+
+| file | what | dwords |
+|------|------|--------|
+| polaris10_pfp.bin | command processor prefetch parser | 4197 |
+| polaris10_me.bin  | command processor micro engine    | 4197 |
+| polaris10_ce.bin  | command processor constant engine | 2149 |
+| polaris10_rlc.bin | run-list controller               | 4101 |

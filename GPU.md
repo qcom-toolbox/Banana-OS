@@ -330,6 +330,26 @@ checked against a model first.
   the GPU's view of bound and unbound pages, and the refusals - a memory
   controller that stays busy (100 ms, not a hang), one that reads back
   nothing, no room for the table.
+- **The graphics engine runs commands** (`kernel/polaris_gfx.c`, after
+  Linux 4.19's gfx_v8_0.c - the direct firmware loading amdgpu offered for
+  Polaris then, `amdgpu.fw_load_type=0`; 6.12 loads it through the SMU
+  only): `gpu radeon 3d` stops the RLC, turns clock and power gating off,
+  resets it, loads its microcode and starts it; halts the command processor
+  and loads its PFP, CE and ME microcode (firmware/amd/polaris10_*.bin,
+  every header checked first); starts a 64 KiB gfx ring in system memory
+  through the GART with its read pointer written back, no doorbell; sends
+  the clear state (clearstate_vi.h, the raster configuration, the CE's
+  partitions). Then three proofs: a scratch register set from the ring, a
+  fence written back at the end of the pipe (EVENT_WRITE_EOP), and an
+  indirect buffer in system memory fetched through the GART whose
+  WRITE_DATA lands. Any of them failing halts the engine again, stops the
+  RLC and unbinds the pages, and says which (lsgpu, `gpu radeon dump`).
+  The register window is the whole 256 KiB BAR. `tools/tests/polaris_gfx.sh`
+  checks it on a model command processor (32- and 64-bit, ASan and UBSan
+  fatal): the real firmware taken word for word with its versions, the
+  ring's registers, 887 context registers of clear state, every GPU address
+  walked through the real GART table, the proofs - and an engine that never
+  runs: refused at the first proof, halted, nothing waited on forever.
 
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
@@ -340,12 +360,11 @@ real card first):
 2. ~~The memory controller and the GART~~ (done, above - not yet run on a
    card; the memory controller's microcode is loaded by the video BIOS on
    these boards, to be checked on one).
-3. **The graphics engine** (gfx_v8_0): golden registers, RLC, the CP's PFP /
-   ME / CE / MEC microcode loaded directly (linux-firmware's polaris10_*.bin,
-   AMD's redistribution licence), the gfx ring, fences written back, and the
-   same proofs as section 8: a scratch register, a fence, an indirect buffer
-   through the GART. SDMA after it. Clocks stay where the BIOS left them
-   (no SMU power management yet: slower, but working).
+3. ~~The graphics engine starts and runs commands~~ (done, below - not yet
+   run on a card). Still to come for drawing: golden registers, the tiling
+   tables and render-backend setup (the raster configuration of harvested
+   RX 570 / 580 2048SP chips), compute queues (MEC), SDMA. Clocks stay where
+   the BIOS left them (no SMU power management yet: slower, but working).
 4. **Per-process GPU address spaces** (VMIDs 1-15): what replaces section 8's
    command checker - an app's commands only reach its own buffers.
 5. **Linux's amdgpu interface on /dev/dri/card0** - GEM buffers, VA mapping,
