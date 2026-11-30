@@ -44,6 +44,8 @@ static volatile uint64_t* g_table;               /* the page table, through the 
 static uint64_t g_table_mc;                      /* ... as the memory controller sees it */
 static uint8_t* g_dummy;                         /* where unbound pages read and write */
 static uint64_t g_vram_start, g_vram_end, g_gart_start;
+static uintptr_t g_vram_cpu;                     /* the video memory BAR, as the CPU writes it */
+static uint64_t g_visible;
 static uint32_t g_vram_mb;
 static int g_up;
 static char g_status[96] = "not started (gpu radeon 3d)";
@@ -182,6 +184,8 @@ int pol_gmc_init(radeon_t* r, uintptr_t vram_cpu, uint64_t visible, uint64_t tab
     /* the page table: 8 bytes a page, in the CPU-visible video memory */
     uint64_t table_bytes = (uint64_t)GART_PAGES * 8u;
     if (table_off + table_bytes > visible) return fail("no room for the page table in the visible video memory", why, cap);
+    g_vram_cpu = vram_cpu;
+    g_visible = visible;
     g_table = (volatile uint64_t*)(vram_cpu + (uintptr_t)table_off);
     g_table_mc = g_vram_start + table_off;
     if (!vram_reads_back()) return fail("video memory does not read back through the BAR", why, cap);
@@ -238,3 +242,12 @@ uint64_t pol_gart_translate(uint64_t gpu) {
     if (!(pte & PTE_VALID)) return ~0ull;
     return (pte & PTE_ADDR) | (gpu & 0xFFF);
 }
+
+/* for the VM contexts (kernel/polaris_vm.c): the card, the video memory as the
+ * CPU and as the memory controller see it, the dummy page, the flushes */
+radeon_t* pol_gmc_card(void) { return g_up ? g_r : NULL; }
+uintptr_t pol_gmc_vram_cpu(void) { return g_vram_cpu; }
+uint64_t pol_gmc_vram_start(void) { return g_vram_start; }
+uint64_t pol_gmc_visible(void) { return g_visible; }
+uint64_t pol_gmc_dummy(void) { return (uint64_t)(uintptr_t)g_dummy & PTE_ADDR; }
+void pol_gmc_hdp_flush(void) { hdp_flush(); }

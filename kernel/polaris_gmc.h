@@ -19,4 +19,12 @@ void     pol_gart_unbind(uint32_t first, uint32_t n);
 /* the physical address a GART address leads to, ~0 if none (a check) */
 uint64_t pol_gart_translate(uint64_t gpu);
 
+/* for the VM contexts (kernel/polaris_vm.c) */
+radeon_t* pol_gmc_card(void);                    /* NULL until the GART is on */
+uintptr_t pol_gmc_vram_cpu(void);
+uint64_t pol_gmc_vram_start(void);
+uint64_t pol_gmc_visible(void);
+uint64_t pol_gmc_dummy(void);                     /* the dummy page (physical) */
+void     pol_gmc_hdp_flush(void);                 /* the CPU's writes to video memory seen by the GPU */
+
 #endif

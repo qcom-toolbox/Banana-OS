@@ -30,6 +30,7 @@ Advanced Micro Devices, Inc.), unchanged; gfx_8_0_d.h, gfx_8_0_sh_mask.h
 (the graphics engine), and from drivers/gpu/drm/amd/amdgpu vid.h,
 clearstate_vi.h and clearstate_defs.h (Copyright 2014 Advanced Micro
 Devices, Inc.), unchanged. kernel/polaris_gmc.c follows gmc_v8_0.c and
+kernel/polaris_vm.c follows gmc_v8_0.c and amdgpu_vm.c, and
 kernel/polaris_gfx.c follows Linux 4.19's gfx_v8_0.c (Copyright 2014
 Advanced Micro Devices, Inc.), the same terms. The Polaris microcode is
 firmware/amd/polaris10_*.bin under firmware/amd/LICENSE.amdgpu.

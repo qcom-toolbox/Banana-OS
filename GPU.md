@@ -350,6 +350,25 @@ checked against a model first.
   ring's registers, 887 context registers of clear state, every GPU address
   walked through the real GART table, the proofs - and an engine that never
   runs: refused at the first proof, halted, nothing waited on forever.
+- **The apps' own address spaces** (`kernel/polaris_vm.c`, after Linux's
+  gmc_v8_0.c and amdgpu_vm): `gpu radeon 3d` then sets up VM contexts 1-15 -
+  64 GiB each from address 0, two levels (a 256 KiB page directory, page
+  tables of 512 entries covering 2 MiB), the entries in GMC 8's format, every
+  fault sent to the dummy page and reported (VM_CONTEXT1_PROTECTION_FAULT_*,
+  the context and the address); idle contexts point at an empty directory.
+  The directories and tables live in a 16 MiB pool of video memory past the
+  GART's table. An address space takes a context while it lives; mapping
+  system pages fills its tables (read-only or writable), flushes the HDP and
+  that context's TLB. Jobs run in a context (`pol_gfx_submit`: the IB fetched
+  and run there, the fence written back by the ring). The proof: two address
+  spaces, the same address in each backed by different memory, a job in each
+  writing there - each write lands in its own memory only; a third job
+  writing where nothing is mapped is reported as a fault (its context and
+  address) and lands nowhere. On the model (`tools/tests/polaris_gfx.sh`, its
+  MMU walking the driver's own tables in model video memory): that proof,
+  the contexts' registers, all fifteen at once then none, the refusals
+  (unaligned, past 64 GiB, across its end), each space's mappings its own,
+  and everything given back.
 
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
@@ -365,8 +384,9 @@ real card first):
    tables and render-backend setup (the raster configuration of harvested
    RX 570 / 580 2048SP chips), compute queues (MEC), SDMA. Clocks stay where
    the BIOS left them (no SMU power management yet: slower, but working).
-4. **Per-process GPU address spaces** (VMIDs 1-15): what replaces section 8's
-   command checker - an app's commands only reach its own buffers.
+4. ~~Per-process GPU address spaces~~ (done, below - not yet run on a card).
+   Contexts are kept by an address space while it lives (15 at most at
+   once); sharing them out per job as amdgpu does is a later refinement.
 5. **Linux's amdgpu interface on /dev/dri/card0** - GEM buffers, VA mapping,
    contexts, BO lists, CS submission, fences, INFO queries (device, IP
    blocks, firmware versions, memory) - as kernel/radeon_drm.c does for r600.

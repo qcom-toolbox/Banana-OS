@@ -73,6 +73,10 @@ int pol_gmc_ready(void) { return 0; }
 int pol_gfx_init(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "model", (size_t)cap); return -1; }
 int pol_gfx_ready(void) { return 0; }
 const char* pol_gfx_status(void) { return "model"; }
+int pol_vm_init(uint64_t o, uint64_t b, char* why, int cap) { (void)o; (void)b; kstrlcpy(why, "model", (size_t)cap); return -1; }
+int pol_vm_selftest(char* why, int cap) { kstrlcpy(why, "model", (size_t)cap); return -1; }
+int pol_vm_ready(void) { return 0; }
+const char* pol_vm_status(void) { return "model"; }
 int rad_atom_read_edid(radeon_t* r, uint8_t id, uint8_t* e) { (void)r; (void)id; (void)e; return -1; }
 void rad_atom_info(radeon_t* r, char* b, int cap) { (void)r; if (cap) b[0] = 0; }
 int rad_kms_path_kind(const rad_path_t* p, int d) { (void)p; (void)d; return 0; }

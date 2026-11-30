@@ -14,6 +14,10 @@
 int  pol_gfx_init(radeon_t* r, char* why, int cap);
 int  pol_gfx_ready(void);
 const char* pol_gfx_status(void);
+/* a job: ndw dwords at ib_va run in VM context vmid (0 the GART, 1-15 an app's);
+ * its fence (0: not up) - and the wait for one (0, or -1 after ms) */
+uint32_t pol_gfx_submit(uint32_t vmid, uint64_t ib_va, uint32_t ndw);
+int      pol_gfx_wait(uint32_t seq, uint32_t ms);
 /* the microcode's licence (firmware/amd/LICENSE.amdgpu) */
 const char* pol_fw_notice(uint32_t* len);
 

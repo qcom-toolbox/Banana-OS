@@ -33,6 +33,7 @@
 #include "radeon.h"
 #include "polaris_gmc.h"
 #include "polaris_gfx.h"
+#include "polaris_vm.h"
 #include "../third_party/radeon/evergreen_wm.h"
 #include "edid.h"
 #include "fs.h"
@@ -285,6 +286,7 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
         if (g_dce >= 11 && n < cap) n += polaris_info(buf + n, cap - n);
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
                                     g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
+        if (g_dce >= 11 && pol_vm_ready() && n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "apps' address spaces: %s\n", pol_vm_status());
         if (g_rad.atom && n < cap) { rad_atom_info(&g_rad, buf + n, cap - n); n += (int)strlen(buf + n); }
     }
     if (n < cap) ksnprintf(buf + n, (size_t)(cap - n), "a report: gpu radeon dump; turn off: gpu experimental off (and restart)");
@@ -367,7 +369,18 @@ int gpu_radeon_3d(char* msg, int cap) {
         /* Polaris: so far its memory controller and GART (GPU.md, section 9, step 2) - the
          * page table past the display's video memory; the graphics engine is step 3 */
         if (pol_gmc_init(&g_rad, g_vb, g_vbar, gpu_radeon_display_end(), msg, cap) != 0) return -1;
-        return pol_gfx_init(&g_rad, msg, cap);           /* (step 3: the graphics engine runs commands) */
+        if (pol_gfx_init(&g_rad, msg, cap) != 0) return -1;      /* (step 3: the graphics engine runs commands) */
+        /* step 4: the apps' address spaces - their page tables in 16 MiB past the GART's */
+        char v[200];
+        if (pol_vm_init(gpu_radeon_display_end() + (512u << 10), 16u << 20, v, sizeof(v)) != 0 ||
+            pol_vm_selftest(v, sizeof(v)) != 0) {
+            int n = (int)strlen(msg);
+            if (n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; the apps' address spaces: %s", v);
+            return -1;
+        }
+        int n = (int)strlen(msg);
+        if (n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; %s", v);
+        return 0;
     }
     if (!g_reg || g_dce > 5) { kstrlcpy(msg, "no Radeon HD 5000-7000 or RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
     rad_display_watermarks();                 /* (before the engine competes for the memory) */

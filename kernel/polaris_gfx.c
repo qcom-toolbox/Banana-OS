@@ -351,3 +351,30 @@ int pol_gfx_init(radeon_t* r, char* why, int cap) {
 
 int pol_gfx_ready(void) { return g_up; }
 const char* pol_gfx_status(void) { return g_status; }
+
+/* ── jobs (step 4: an app's address space) ──
+ * An indirect buffer of ndw dwords at ib_va, run in VM context vmid (0: the
+ * kernel's GART; 1-15: an app's, kernel/polaris_vm.c), then a fence written
+ * back (by the ring, in context 0). The context's page directory and TLB are
+ * kept current by polaris_vm.c when it changes them. Its fence, 0 if not up. */
+uint32_t pol_gfx_submit(uint32_t vmid, uint64_t ib_va, uint32_t ndw) {
+    if (!g_up || vmid > 15 || !ndw || ndw > 0xFFFFF) return 0;
+    ring_put(PKT3(PACKET3_INDIRECT_BUFFER, 2));
+    ring_put((uint32_t)ib_va & 0xFFFFFFFCu);
+    ring_put((uint32_t)(ib_va >> 32) & 0xFFFF);
+    ring_put(ndw | (vmid << 24));
+    emit_fence(++g_seq);
+    ring_commit();
+    return g_seq;
+}
+
+/* fence seq written back within ms: 0, or -1 */
+int pol_gfx_wait(uint32_t seq, uint32_t ms) {
+    if (!g_up || !seq) return -1;
+    uint32_t t0 = timer_ms();
+    while ((int32_t)(g_wb[WB_FENCE] - seq) < 0) {
+        if (timer_ms() - t0 > ms) return -1;
+        timer_sleep_ms(1);
+    }
+    return 0;
+}
