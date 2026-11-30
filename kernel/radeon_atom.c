@@ -72,6 +72,9 @@ static void cail_ioreg_write(struct card_info* c, uint32_t reg, uint32_t v) {
 static spinlock_t g_mc_lock = SPINLOCK_INIT;
 static uint32_t cail_mc_read(struct card_info* c, uint32_t reg) {
     radeon_t* r = card_of(c);
+    /* (Polaris has no such window - its memory controller's registers are
+     *  plain ones; amdgpu gives its BIOS none either: amdgpu_invalid_rreg) */
+    if (RAD_IS_POLARIS(r->family)) { klog("radeon: the BIOS read MC register %x (none on Polaris)\n", reg); return 0; }
     uintptr_t f = spin_lock_irq(&g_mc_lock);
     rad_wr(r, MC_IND_INDEX, 0x7f0000u | (reg & 0xffffu));
     uint32_t v = rad_rd(r, MC_IND_DATA);
@@ -81,6 +84,7 @@ static uint32_t cail_mc_read(struct card_info* c, uint32_t reg) {
 }
 static void cail_mc_write(struct card_info* c, uint32_t reg, uint32_t v) {
     radeon_t* r = card_of(c);
+    if (RAD_IS_POLARIS(r->family)) { (void)v; klog("radeon: the BIOS wrote MC register %x (none on Polaris)\n", reg); return; }
     uintptr_t f = spin_lock_irq(&g_mc_lock);
     rad_wr(r, MC_IND_INDEX, 0xff0000u | (reg & 0xffffu));
     rad_wr(r, MC_IND_DATA, v);
@@ -99,6 +103,10 @@ static const struct { uint16_t lo, hi; int family; } FAMILIES[] = {
     { 0x6760, 0x677F, CHIP_CAICOS }, { 0x6880, 0x689B, CHIP_CYPRESS }, { 0x689C, 0x689D, CHIP_HEMLOCK },
     { 0x689E, 0x689F, CHIP_CYPRESS }, { 0x68A0, 0x68BF, CHIP_JUNIPER }, { 0x68C0, 0x68DF, CHIP_REDWOOD },
     { 0x68E0, 0x68FF, CHIP_CEDAR },
+    /* Polaris (amdgpu_drv.c's ids; a few 0x67FF revisions are Polaris 10 -
+     * nothing here depends on which) */
+    { 0x67C0, 0x67DF, CHIP_POLARIS10 }, { 0x6FDF, 0x6FDF, CHIP_POLARIS10 },
+    { 0x67E0, 0x67FF, CHIP_POLARIS11 }, { 0x6980, 0x699F, CHIP_POLARIS12 },
 };
 
 int rad_family(uint16_t device) {
@@ -112,6 +120,7 @@ const char* rad_family_name(int f) {
     case CHIP_CEDAR: return "Cedar"; case CHIP_REDWOOD: return "Redwood"; case CHIP_JUNIPER: return "Juniper";
     case CHIP_CYPRESS: return "Cypress"; case CHIP_HEMLOCK: return "Hemlock"; case CHIP_BARTS: return "Barts";
     case CHIP_TURKS: return "Turks"; case CHIP_CAICOS: return "Caicos"; case CHIP_CAYMAN: return "Cayman";
+    case CHIP_POLARIS10: return "Polaris 10"; case CHIP_POLARIS11: return "Polaris 11"; case CHIP_POLARIS12: return "Polaris 12";
     default: return "?";
     }
 }
@@ -203,21 +212,73 @@ static int from_rom_bar(radeon_t* r) {
 #define DVGA_MODE_ENABLE        (1u << 0)
 #define DVGA_TIMING_SELECT      (1u << 8)
 #define VGA_VSTATUS_CNTL_MASK   (3u << 16)
+/* Polaris: its ROM control is one of the SMC's registers, reached through
+ * an index / data pair (vi_smc_rreg: mmSMC_IND_INDEX_11 / _DATA_11) */
+#define SMC_IND_INDEX_11 0x06B0
+#define SMC_IND_DATA_11  0x06B4
+#define IX_ROM_CNTL      0xC0600000u
+#define IX_ROM_INDEX     0xC0600010u
+#define IX_ROM_DATA      0xC0600014u
+static spinlock_t g_smc_lock = SPINLOCK_INIT;
+static uint32_t smc_rd(radeon_t* r, uint32_t ix) {
+    spin_lock(&g_smc_lock);                    /* (task context only: nothing in interrupts uses the SMC) */
+    rad_wr(r, SMC_IND_INDEX_11, ix);
+    uint32_t v = rad_rd(r, SMC_IND_DATA_11);
+    spin_unlock(&g_smc_lock);
+    return v;
+}
+static void smc_wr(radeon_t* r, uint32_t ix, uint32_t v) {
+    spin_lock(&g_smc_lock);
+    rad_wr(r, SMC_IND_INDEX_11, ix);
+    rad_wr(r, SMC_IND_DATA_11, v);
+    spin_unlock(&g_smc_lock);
+}
+static uint32_t rom_cntl_rd(radeon_t* r) { return RAD_IS_POLARIS(r->family) ? smc_rd(r, IX_ROM_CNTL) : rad_rd(r, R600_ROM_CNTL); }
+static void rom_cntl_wr(radeon_t* r, uint32_t v) { if (RAD_IS_POLARIS(r->family)) smc_wr(r, IX_ROM_CNTL, v); else rad_wr(r, R600_ROM_CNTL, v); }
+
+/* (the same registers and bits on Polaris - vi_read_disabled_bios - but its ROM_CNTL) */
 static int from_disabled_rom(radeon_t* r) {
     uint32_t bus = rad_rd(r, R600_BUS_CNTL), d1 = rad_rd(r, AVIVO_D1VGA_CONTROL), d2 = rad_rd(r, AVIVO_D2VGA_CONTROL);
-    uint32_t vga = rad_rd(r, AVIVO_VGA_RENDER_CONTROL), rom = rad_rd(r, R600_ROM_CNTL);
+    uint32_t vga = rad_rd(r, AVIVO_VGA_RENDER_CONTROL), rom = rom_cntl_rd(r);
     rad_wr(r, R600_BUS_CNTL, bus & ~R600_BIOS_ROM_DIS);
     rad_wr(r, AVIVO_D1VGA_CONTROL, d1 & ~(DVGA_MODE_ENABLE | DVGA_TIMING_SELECT));
     rad_wr(r, AVIVO_D2VGA_CONTROL, d2 & ~(DVGA_MODE_ENABLE | DVGA_TIMING_SELECT));
     rad_wr(r, AVIVO_VGA_RENDER_CONTROL, vga & ~VGA_VSTATUS_CNTL_MASK);
-    rad_wr(r, R600_ROM_CNTL, rom | R600_SCK_OVERWRITE);
+    rom_cntl_wr(r, rom | R600_SCK_OVERWRITE);
     int ok = from_rom_bar(r);
     rad_wr(r, R600_BUS_CNTL, bus);
     rad_wr(r, AVIVO_D1VGA_CONTROL, d1);
     rad_wr(r, AVIVO_D2VGA_CONTROL, d2);
     rad_wr(r, AVIVO_VGA_RENDER_CONTROL, vga);
-    rad_wr(r, R600_ROM_CNTL, rom);
+    rom_cntl_wr(r, rom);
     if (ok) r->bios_from = "PCI ROM (enabled for it)";
+    return ok;
+}
+
+/* Polaris: the ROM chip itself, read through the SMC (vi_read_bios_from_rom) -
+ * when the firmware gave the ROM BAR no address. Its length from its header. */
+static int from_smc_rom(radeon_t* r) {
+    if (!RAD_IS_POLARIS(r->family)) return 0;
+    uint8_t* b = kmalloc(BIOS_MAX);
+    if (!b) return 0;
+    spin_lock(&g_smc_lock);
+    rad_wr(r, SMC_IND_INDEX_11, IX_ROM_INDEX);
+    rad_wr(r, SMC_IND_DATA_11, 0);
+    rad_wr(r, SMC_IND_INDEX_11, IX_ROM_DATA);                /* (each read: the next dword) */
+    uint32_t got = 0, want = 512;
+    while (got < want) {
+        uint32_t v = rad_rd(r, SMC_IND_DATA_11);
+        b[got] = (uint8_t)v; b[got + 1] = (uint8_t)(v >> 8); b[got + 2] = (uint8_t)(v >> 16); b[got + 3] = (uint8_t)(v >> 24);
+        got += 4;
+        if (got == 4) {                                      /* the header: 55 AA, then its length in 512-byte blocks */
+            if (b[0] != 0x55 || b[1] != 0xAA || !b[2]) break;
+            want = (uint32_t)b[2] * 512u;
+            if (want > BIOS_MAX) want = BIOS_MAX;
+        }
+    }
+    spin_unlock(&g_smc_lock);
+    int ok = got >= want && keep(r, b, want, "ROM through the SMC");
+    kfree(b);
     return ok;
 }
 
@@ -345,8 +406,9 @@ static void read_paths(radeon_t* r) {
 }
 
 int rad_atom_init(radeon_t* r, char* why, int cap) {
-    if (!from_vfct(r) && !from_rom_bar(r) && !from_disabled_rom(r) && !from_shadow(r)) {
-        kstrlcpy(why, "no video BIOS found (ACPI VFCT, PCI ROM, 0xC0000)", (size_t)cap);
+    if (!from_vfct(r) && !from_rom_bar(r) && !from_disabled_rom(r) && !from_smc_rom(r) && !from_shadow(r)) {
+        kstrlcpy(why, RAD_IS_POLARIS(r->family) ? "no video BIOS found (ACPI VFCT, PCI ROM, the ROM through the SMC, 0xC0000)"
+                                                : "no video BIOS found (ACPI VFCT, PCI ROM, 0xC0000)", (size_t)cap);
         return -1;
     }
     static struct card_info card;                    /* (one card) */

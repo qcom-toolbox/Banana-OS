@@ -290,6 +290,60 @@ Minecraft too - draw on the Radeon:
   pixels are not checked). `tools/tests/radeon_gfx.sh drm` checks the
   interface itself, refusals included.
 
+## 9. AMD Radeon RX 400 / 500 (Polaris): toward OpenGL - the RX 580
+
+Experimental, `gpu experimental on`, written without the card at hand. Polaris
+(GCN 4, DCE 11.2: the RX 460 ... 590) is Linux's **amdgpu**, not radeon: a
+different 3D engine (GFX 8), memory controller (GMC 8, per-process GPU page
+tables) and Mesa driver (radeonsi). The path follows section 8's: Linux's
+kernel interface given to apps, Mesa's own driver above it, each step
+checked against a model first.
+
+**Done.**
+
+- The display: the CRTC scanning out the firmware's framebuffer is taken
+  (BAR 5 registers, DCE 11's CRTC blocks), with the hardware pointer
+  (128-pixel rows) and vsync.
+- The video BIOS: from the ACPI VFCT table, the PCI ROM (turned on as
+  `vi_read_disabled_bios` does - its ROM_CNTL is an SMC register, through
+  SMC_IND_INDEX_11 / DATA_11), the ROM chip itself through the SMC
+  (`vi_read_bios_from_rom`), or 0xC0000. AtomBIOS runs as on TeraScale; the
+  memory controller's indirect window the older parts' BIOS uses does not
+  exist on Polaris and is refused. The outputs, PLL limits and the monitor's
+  EDID are read (lsgpu); the memory's size and type (CONFIG_MEMSIZE,
+  MC_SEQ_MISC0) and the graphics engine's state are shown.
+- `gpu radeon dump` on Polaris saves the video BIOS, the memory controller's,
+  the bus interface's and the display engine's registers, and the graphics
+  engine's status - not the blocks whose data ports a read would advance.
+- `tools/tests/radeon_kms.sh` checks it on a model: the families, the BIOS
+  found and parsed for an RX 580's id, the MC window refused, the ROM turned
+  on through the SMC with the old ROM_CNTL untouched.
+
+**Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
+real card first):
+
+1. **Mode setting on DCE 11.2** - SetPixelClock v7 / DCE 11.2's PLLs,
+   SetCRTC_UsingDTDTiming, DIG encoders and UNIPHY transmitters for HDMI and
+   DVI; DisplayPort link training (most RX 580s have three DP outputs).
+2. **The memory controller and the GART** (gmc_v8_0): video memory and its
+   location, VMID 0's page table for the kernel's own buffers, the system
+   memory window; the memory controller's microcode where the BIOS did not
+   load it.
+3. **The graphics engine** (gfx_v8_0): golden registers, RLC, the CP's PFP /
+   ME / CE / MEC microcode loaded directly (linux-firmware's polaris10_*.bin,
+   AMD's redistribution licence), the gfx ring, fences written back, and the
+   same proofs as section 8: a scratch register, a fence, an indirect buffer
+   through the GART. SDMA after it. Clocks stay where the BIOS left them
+   (no SMU power management yet: slower, but working).
+4. **Per-process GPU address spaces** (VMIDs 1-15): what replaces section 8's
+   command checker - an app's commands only reach its own buffers.
+5. **Linux's amdgpu interface on /dev/dri/card0** - GEM buffers, VA mapping,
+   contexts, BO lists, CS submission, fences, INFO queries (device, IP
+   blocks, firmware versions, memory) - as kernel/radeon_drm.c does for r600.
+6. **Mesa's radeonsi** with the amdgpu winsys and addrlib, built into the Mesa
+   port; shaders by ACO where this Mesa allows it (no LLVM at run time),
+   checked on the model card first (as `tools/tests/radeon_host`).
+
 ## Java and LWJGL
 
 Minecraft's F3 screen names the processor ("CPU: 8x Intel(R) Core(TM) ...")

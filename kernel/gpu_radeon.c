@@ -123,7 +123,7 @@ static int rad_modes(gpu_t* g, display_mode_t* out, int max) {
     (void)g;
     int n = 0;
     if (max > 0 && g_cur_w) out[n++] = (display_mode_t){ g_cur_w, g_cur_h };
-    for (int i = 0; i < g_nmodes && n < max; i++) {
+    for (int i = 0; g_kms && i < g_nmodes && n < max; i++) {     /* (only sizes this driver can set) */
         int dup = 0;
         for (int k = 0; k < n; k++) if (out[k].w == g_modes[i].hdisplay && out[k].h == g_modes[i].vdisplay) dup = 1;
         if (!dup) out[n++] = (display_mode_t){ g_modes[i].hdisplay, g_modes[i].vdisplay };
@@ -180,7 +180,7 @@ static void kms_init(const pci_dev_t* d) {
         uintptr_t a = pci_bar(d, b, &io);
         if (io && a) { g_rad.io_base = (uint16_t)a; break; }
     }
-    if (g_rad.family < 0) { kstrlcpy(g_kms_why, "not a TeraScale 2 part", sizeof(g_kms_why)); return; }
+    if (g_rad.family < 0) { kstrlcpy(g_kms_why, "not a TeraScale 2 or Polaris part", sizeof(g_kms_why)); return; }
     if (rad_atom_init(&g_rad, g_kms_why, sizeof(g_kms_why)) != 0) return;
     /* the monitor: the first output whose DDC answers (a digital one first) */
     uint8_t edid[128];
@@ -202,6 +202,13 @@ static void kms_init(const pci_dev_t* d) {
     int n = edid_modes(edid, all, 32);
     g_nmodes = 0;
     for (int i = 0; i < n; i++) if (all[i].clock <= max && all[i].hdisplay <= 4096 && all[i].vdisplay <= 4096) g_modes[g_nmodes++] = all[i];
+    if (RAD_IS_POLARIS(g_rad.family)) {
+        /* Polaris: the BIOS, its outputs and the monitor's modes are read; setting a
+         * mode on DCE 11.2 is not written yet - the firmware's one is kept */
+        g_kms = 0;
+        ksnprintf(g_kms_why, sizeof(g_kms_why), "%s, %d modes read; setting them: not yet on DCE 11.2", g_monitor, g_nmodes);
+        return;
+    }
     g_kms = g_nmodes > 0;
     ksnprintf(g_kms_why, sizeof(g_kms_why), "%s, %d modes", g_monitor, g_nmodes);
 }
@@ -242,6 +249,26 @@ static void rad_cursor_move(gpu_t* g, int x, int y, int visible) {
     wr(CUR_UPDATE + g_crtc, rd(CUR_UPDATE + g_crtc) & ~CUR_UPDATE_LOCK);
 }
 
+/* Polaris: its memory and whether its engines are busy - read from the
+ * registers (gmc_v8_0_mc_init, gmc_v8_0_get_vram_type), nothing set */
+#define P_CONFIG_MEMSIZE 0x5428          /* (mmCONFIG_MEMSIZE 0x150a: MiB of video memory) */
+#define P_MC_SEQ_MISC0   0x2A00          /* (0xa80: the memory type, bits 31:28) */
+#define P_GB_ADDR_CONFIG 0x98F8          /* (0x263e) */
+#define P_GRBM_STATUS    0x8010          /* (0x2004: bit 31 the graphics engine busy) */
+static const char* polaris_mem_type(uint32_t misc0) {
+    switch (misc0 >> 28) {
+    case 0x1: return "GDDR1"; case 0x2: return "DDR2"; case 0x3: return "GDDR3"; case 0x4: return "GDDR4";
+    case 0x5: return "GDDR5"; case 0x6: return "HBM"; case 0xB: return "DDR3"; default: return "unknown";
+    }
+}
+static int polaris_info(char* buf, int cap) {
+    uint32_t loc = rd(MC_VM_FB_LOCATION);
+    return ksnprintf(buf, (size_t)cap, "video memory: %u MiB %s at MC 0x%llx; the CPU reaches %u MiB of it\n"
+                     "GB_ADDR_CONFIG %08x, GRBM_STATUS %08x (graphics engine %s)\n",
+                     rd(P_CONFIG_MEMSIZE), polaris_mem_type(rd(P_MC_SEQ_MISC0)), (unsigned long long)((uint64_t)(loc & 0xFFFF) << 24),
+                     (unsigned)(g_vbar >> 20), rd(P_GB_ADDR_CONFIG), rd(P_GRBM_STATUS), rd(P_GRBM_STATUS) >> 31 ? "busy" : "idle");
+}
+
 static void rad_info(gpu_t* g, char* buf, int cap) {
     (void)g;
     const fb_info_t* fi = fb_info();
@@ -249,11 +276,13 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
                       "framebuffer %ux%u, write-combining; cursor at 0x%llx\n",
                       g_dce, g_crtc_n, rd(CRTC_STATUS_FRAME_COUNT + g_crtc), fi ? fi->width : 0, fi ? fi->height : 0,
                       (unsigned long long)g_cur_mc);
-    if (g_dce <= 5 && n < cap) {
+    if (n < cap) {
         n += ksnprintf(buf + n, (size_t)(cap - n), "mode setting: %s; video memory the CPU reaches: %u MiB\n",
                        g_kms ? "yes" : "no", (unsigned)(g_vbar >> 20));
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "  %s\n", g_kms_why);
-        if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n", rad_gfx_status());
+        if (g_dce >= 11 && n < cap) n += polaris_info(buf + n, cap - n);
+        if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
+                                    g_dce >= 11 ? "not yet on Polaris (GPU.md: the plan)" : rad_gfx_status());
         if (g_rad.atom && n < cap) { rad_atom_info(&g_rad, buf + n, cap - n); n += (int)strlen(buf + n); }
     }
     if (n < cap) ksnprintf(buf + n, (size_t)(cap - n), "a report: gpu radeon dump; turn off: gpu experimental off (and restart)");
@@ -347,11 +376,21 @@ int gpu_radeon_dump(const char* dir, char* msg, int cap) {
         ksnprintf(path, sizeof(path), "%s/radeon-vbios.rom", dir);
         if (fs_write_path(path, g_rad.bios, g_rad.bios_size) >= 0) saved++;
     }
-    /* the display engine's registers (0x6000 - 0x10000) and a few of the memory controller's */
-    uint32_t n = 0x10000 / 4;
+    /* the display engine's registers (0x6000 - 0x10000) and a few of the memory controller's;
+     * Polaris: its memory controller (0x2000 - 0x2C00), the bus interface's configuration
+     * (0x5400 - 0x5500), the display engine (CRTCs 0-2: 0x6000 - 0x8000, 3-5: 0xF800 - 0x13000),
+     * the graphics engine's status (0x8000 - 0x8040) and GB_ADDR_CONFIG - not its other
+     * blocks, whose data ports reading would move */
+    uint32_t n = (g_dce >= 11 ? 0x13000u : 0x10000u) / 4;
     uint32_t* regs = kmalloc(n * 4);
     if (regs) {
-        for (uint32_t i = 0; i < n; i++) regs[i] = i * 4 >= 0x6000 || i * 4 < 0x3000 ? rd(i * 4) : 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t b = i * 4;
+            int want = g_dce >= 11 ? (b >= 0x2000 && b < 0x2C00) || (b >= 0x5400 && b < 0x5500) || (b >= 0x6000 && b < 0x8040) ||
+                                     b == P_GB_ADDR_CONFIG || b >= 0xF800
+                                   : b >= 0x6000 || b < 0x3000;
+            regs[i] = want ? rd(b) : 0;
+        }
         ksnprintf(path, sizeof(path), "%s/radeon-regs.bin", dir);
         if (fs_write_path(path, regs, n * 4) >= 0) saved++;
         kfree(regs);
@@ -360,7 +399,8 @@ int gpu_radeon_dump(const char* dir, char* msg, int cap) {
     if (info) {
         int k = ksnprintf(info, 4096, "device %04x:%04x family %s, DCE %d, CRTC %d\nmode setting: %s (%s)\n3D engine: %s\n",
                           g_gpu.pci.vendor, g_gpu.pci.device, rad_family_name(g_rad.family), g_dce, g_crtc_n,
-                          g_kms ? "yes" : "no", g_kms_why, rad_gfx_status());
+                          g_kms ? "yes" : "no", g_kms_why, g_dce >= 11 ? "not yet on Polaris" : rad_gfx_status());
+        if (g_dce >= 11) k += polaris_info(info + k, 4096 - k);
         if (g_rad.atom) { rad_atom_info(&g_rad, info + k, 4096 - k); k += (int)strlen(info + k); }
         for (int i = 0; i < g_nmodes && k < 4000; i++)
             k += ksnprintf(info + k, (size_t)(4096 - k), "mode %dx%d@%u %u kHz\n", g_modes[i].hdisplay, g_modes[i].vdisplay,
@@ -453,7 +493,7 @@ static int try_card(const pci_dev_t* d) {
     g_vram_mc = vram_mc;
     g_cur_w = (int)fi->width;
     g_cur_h = (int)fi->height;
-    if (f->dce <= 5) kms_init(d);
+    kms_init(d);                                   /* (Polaris: the BIOS and the monitor, no mode setting yet) */
 
     memset(&g_gpu, 0, sizeof(g_gpu));
     kstrlcpy(g_gpu.name, f->name, sizeof(g_gpu.name));
@@ -469,7 +509,7 @@ static int try_card(const pci_dev_t* d) {
     if (gpu_register(&g_gpu) < 0) { kstrlcpy(g_why, "no room for another display driver", sizeof(g_why)); return -1; }
     ksnprintf(g_why, sizeof(g_why), "on: CRTC %d, DCE %d", found, f->dce);
     klog("radeon: %s - EXPERIMENTAL hardware cursor and vsync on CRTC %d; mode setting: %s\n", f->name, found,
-         f->dce <= 5 ? g_kms_why : "not on this generation");
+         g_kms_why);
     return 0;
 }
 

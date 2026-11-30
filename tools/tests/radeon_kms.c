@@ -131,12 +131,13 @@ static void copy_table(int index, uint8_t frev, uint8_t crev) {
     cmd_entry(index, t);
 }
 
+static uint16_t g_did = 0x6779;                       /* the card the image and VFCT are for */
 static void make_bios(int dp) {
     memset(B, 0, sizeof(B));
     B[0] = 0x55; B[1] = 0xAA; B[2] = 64;              /* (32 KiB) */
     p16(0x18, 0x80);                                   /* PCIR */
     memcpy(B + 0x80, "PCIR", 4);
-    p16(0x84, 0x1002); p16(0x86, 0x6779);
+    p16(0x84, 0x1002); p16(0x86, g_did);
     B[0x80 + 0x14] = 0;                                /* x86 code */
     memcpy(B + 0x30, " 761295520", 10);
     p16(0x48, 0x100);                                  /* the ATOM ROM header */
@@ -240,7 +241,7 @@ static void make_bios(int dp) {
     g_vfct[0x34] = 0x4C;
     uint8_t* vh = g_vfct + 0x4C;
     vh[0] = 1; vh[4] = 0; vh[8] = 0;
-    vh[12] = 0x02; vh[13] = 0x10; vh[14] = 0x79; vh[15] = 0x67;
+    vh[12] = 0x02; vh[13] = 0x10; vh[14] = (uint8_t)g_did; vh[15] = (uint8_t)(g_did >> 8);
     vh[24] = 0x00; vh[25] = 0x80;                      /* 32768 */
     memcpy(vh + 0x1C, B, 32768);
 }
@@ -396,6 +397,32 @@ int main(int argc, char** argv) {
     g_ncalls = 0;
     CHECK(rad_kms_set(&r2, 0, 2, 1, &modes[0], fb, 1920, 1080, 1920, why, sizeof(why)) == -1 && strstr(why, "DisplayPort"));
     CHECK(g_ncalls == 0);
+
+    /* Polaris (an RX 580): its family, its video BIOS found and read the same way, the
+     * memory controller's window (none on it) left alone, its ROM turned on through the SMC */
+    CHECK(rad_family(0x67DF) == CHIP_POLARIS10 && rad_family(0x6FDF) == CHIP_POLARIS10);
+    CHECK(rad_family(0x67EF) == CHIP_POLARIS11 && rad_family(0x699F) == CHIP_POLARIS12 && RAD_IS_POLARIS(rad_family(0x67C7)));
+    CHECK(!RAD_IS_POLARIS(rad_family(0x6779)) && !strcmp(rad_family_name(CHIP_POLARIS10), "Polaris 10"));
+    g_did = 0x67DF;
+    make_bios(0);
+    radeon_t rp;
+    card(&rp);
+    rp.pci.device = 0x67DF;
+    rp.family = rad_family(0x67DF);
+    CHECK(rad_atom_init(&rp, why, sizeof(why)) == 0 && !strcmp(rp.bios_from, "ACPI VFCT"));
+    CHECK(rp.npaths == 3 && rp.paths[2].i2c_id == 0x91 && rp.clk.ref_freq == 2700);
+    CHECK(rad_atom_read_edid(&rp, rp.paths[0].i2c_id, edid) == 0);
+    struct card_info pci_card;
+    memset(&pci_card, 0, sizeof(pci_card));
+    pci_card.dev = &rp;
+    g_regs[MC_IND_INDEX / 4] = 0xDEAD; g_regs[MC_IND_DATA / 4] = 0xBEEF;
+    cail_mc_write(&pci_card, 0x55, 7);
+    CHECK(cail_mc_read(&pci_card, 0x55) == 0 && g_regs[MC_IND_INDEX / 4] == 0xDEAD && g_regs[MC_IND_DATA / 4] == 0xBEEF);
+    g_regs[R600_ROM_CNTL / 4] = 0x1234;
+    g_regs[SMC_IND_INDEX_11 / 4] = 0;
+    CHECK(from_disabled_rom(&rp) == 0);                       /* (no ROM BAR in the model) */
+    CHECK(g_regs[R600_ROM_CNTL / 4] == 0x1234 && g_regs[SMC_IND_INDEX_11 / 4] == IX_ROM_CNTL);
+    printf("PASS: Polaris video BIOS model (%d paths)\n", rp.npaths);
     printf("PASS: radeon TeraScale 2 mode setting model (%d paths, %d EDID modes, PLL %u.%u/%u/%u)\n",
            r.npaths, n, fbd, frd, rfd, psd);
     return 0;

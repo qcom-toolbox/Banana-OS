@@ -39,11 +39,19 @@ typedef struct {
 
 #define RAD_PATHS 8
 
+/* Polaris (RX 400 / 500, GCN 4, DCE 11.2): Linux's amdgpu, not radeon, so
+ * not in radeon_family.h - numbered after it. Only the video BIOS and the
+ * display engine are driven so far (GPU.md, "Polaris"). */
+#define CHIP_POLARIS10 (CHIP_LAST + 1)
+#define CHIP_POLARIS11 (CHIP_LAST + 2)
+#define CHIP_POLARIS12 (CHIP_LAST + 3)
+#define RAD_IS_POLARIS(f) ((f) >= CHIP_POLARIS10 && (f) <= CHIP_POLARIS12)
+
 typedef struct radeon {
     pci_dev_t pci;
-    int       family;          /* CHIP_* (third_party/radeon/radeon_family.h) */
+    int       family;          /* CHIP_* (third_party/radeon/radeon_family.h), or CHIP_POLARIS* */
     const char* name;
-    volatile uint8_t* mmio;    /* the registers (BAR 2) */
+    volatile uint8_t* mmio;    /* the registers (BAR 2; BAR 5 on Polaris) */
     uint32_t  mmio_size;
     uint16_t  io_base;         /* the I/O BAR: the BIOS's indirect register access (0: none) */
     uint8_t*  bios;            /* the video BIOS image (kmalloc'd) */
