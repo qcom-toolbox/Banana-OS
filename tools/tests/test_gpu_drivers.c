@@ -77,6 +77,7 @@ int pol_vm_init(uint64_t o, uint64_t b, char* why, int cap) { (void)o; (void)b; 
 int pol_vm_selftest(char* why, int cap) { kstrlcpy(why, "model", (size_t)cap); return -1; }
 int pol_vm_ready(void) { return 0; }
 const char* pol_vm_status(void) { return "model"; }
+void amd_drm_stats(char* buf, int cap) { if (cap > 0) buf[0] = 0; }
 int rad_atom_read_edid(radeon_t* r, uint8_t id, uint8_t* e) { (void)r; (void)id; (void)e; return -1; }
 void rad_atom_info(radeon_t* r, char* b, int cap) { (void)r; if (cap) b[0] = 0; }
 int rad_kms_path_kind(const rad_path_t* p, int d) { (void)p; (void)d; return 0; }

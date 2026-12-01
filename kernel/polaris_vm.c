@@ -122,6 +122,7 @@ int pol_vm_init(uint64_t pool_off, uint64_t pool_bytes, char* why, int cap) {
 }
 
 int pol_vm_ready(void) { return g_up; }
+uint64_t pol_vm_pool_end(void) { return g_pool_off + (uint64_t)g_pool_pages * 4096u; }
 const char* pol_vm_status(void) { return g_status; }
 uint32_t pol_vm_id(const pol_vm_t* vm) { return vm ? vm->vmid : 0; }
 
@@ -152,7 +153,8 @@ void pol_vm_destroy(pol_vm_t* vm) {
     vm->used = 0;
 }
 
-int pol_vm_map(pol_vm_t* vm, uint64_t va, const uint64_t* phys, uint32_t n, int writable) {
+/* n entries from va: system pages (phys) or video memory from vram_off */
+static int map_pages(pol_vm_t* vm, uint64_t va, const uint64_t* phys, uint64_t vram_off, uint32_t n, int writable) {
     if (!g_up || !vm || !vm->used || !vm->vmid || va % 4096u || !n || va >= POL_VM_SIZE || n > (POL_VM_SIZE - va) / 4096u) return -1;
     volatile uint64_t* pd = at(vm->pd_off);
     for (uint32_t k = 0; k < n; k++) {
@@ -164,11 +166,21 @@ int pol_vm_map(pol_vm_t* vm, uint64_t va, const uint64_t* phys, uint32_t n, int 
             pd[di] = (mc(pt) & PTE_ADDR) | PDE_VALID;
         }
         volatile uint64_t* t = at(off_of(pd[di] & PTE_ADDR));
-        t[ti] = (phys[k] & PTE_ADDR) | PTE_VALID | PTE_SYSTEM | PTE_SNOOPED | PTE_READABLE | PTE_EXECUTABLE |
-                (writable ? PTE_WRITEABLE : 0);
+        uint64_t e = phys ? (phys[k] & PTE_ADDR) | PTE_SYSTEM | PTE_SNOOPED
+                          : (mc(vram_off + (uint64_t)k * 4096u) & PTE_ADDR);       /* (video memory: its MC address) */
+        t[ti] = e | PTE_VALID | PTE_READABLE | PTE_EXECUTABLE | (writable ? PTE_WRITEABLE : 0);
     }
     flush(vm->vmid);
     return 0;
+}
+
+int pol_vm_map(pol_vm_t* vm, uint64_t va, const uint64_t* phys, uint32_t n, int writable) {
+    return phys ? map_pages(vm, va, phys, 0, n, writable) : -1;
+}
+
+int pol_vm_map_vram(pol_vm_t* vm, uint64_t va, uint64_t vram_off, uint32_t n, int writable) {
+    if (vram_off % 4096u) return -1;
+    return map_pages(vm, va, NULL, vram_off, n, writable);
 }
 
 void pol_vm_unmap(pol_vm_t* vm, uint64_t va, uint32_t n) {

@@ -17,7 +17,39 @@ const char* pol_gfx_status(void);
 /* a job: ndw dwords at ib_va run in VM context vmid (0 the GART, 1-15 an app's);
  * its fence (0: not up) - and the wait for one (0, or -1 after ms) */
 uint32_t pol_gfx_submit(uint32_t vmid, uint64_t ib_va, uint32_t ndw);
+/* an app's job (step 5): up to POL_MAX_IBS IBs in context vmid; ctx tells
+ * apps' contexts apart (a switch flushes and reloads the state, preambles run
+ * only then); user_fence, a GPU address in context 0 (0: none), gets uf_value
+ * (64-bit) when it is done. Its fence, 0 (not up, a bad IB, the ring stuck) */
+#define POL_MAX_IBS 4
+typedef struct { uint64_t va; uint32_t ndw; uint32_t preamble; } pol_ib_t;
+uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n, uint64_t user_fence, uint64_t uf_value);
+/* bytes of video memory from MC address mc set to value by the GPU: its fence, 0 */
+uint32_t pol_gfx_fill(uint64_t mc, uint64_t bytes, uint32_t value);
+uint32_t pol_gfx_ring_full(void);              /* (times the ring had no room for 2 s) */
 int      pol_gfx_wait(uint32_t seq, uint32_t ms);
+int      pol_gfx_done(uint32_t seq);           /* 1 once fence seq is written back */
+uint32_t pol_gfx_last(void);                   /* the last fence handed out */
+
+/* what gpu_setup set up for drawing (Linux's adev->gfx.config and cu_info):
+ * NULL until the engine is up */
+typedef struct {
+    uint32_t num_se, sh_per_se, cu_per_sh, rb_per_se, tile_pipes, tcc;
+    uint32_t gb_addr_config, mc_arb_ramcfg;
+    uint32_t tile_mode[32], macrotile_mode[16];
+    uint32_t rb_mask, num_rbs;                           /* the render backends working */
+    uint32_t rb_disable[4][2], user_rb_disable[4][2], raster[4][2], raster_1[4][2];
+    uint32_t cu_bitmap[4][4], ao_bitmap[4][4], cu_active, ao_mask;
+} pol_gfx_cfg_t;
+const pol_gfx_cfg_t* pol_gfx_config(void);
+/* the microcode's versions (0 ME, 1 PFP, 2 CE, 3 RLC): 0, or -1 */
+typedef struct { uint32_t version, feature; } pol_fw_t;
+int pol_gfx_fw(int which, pol_fw_t* f);
+uint64_t pol_gfx_clock(void);                  /* the GPU's clock counter (timestamps) */
+/* a register an app may read (Linux's vi_read_register; se / sh 0xFFFFFFFF:
+ * any): 0, or -1 (not one of them) */
+int pol_gfx_read_reg(uint32_t reg, uint32_t se, uint32_t sh, uint32_t* v);
+
 /* the microcode's licence (firmware/amd/LICENSE.amdgpu) */
 const char* pol_fw_notice(uint32_t* len);
 

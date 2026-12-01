@@ -440,7 +440,7 @@ jobs:
         run: sh tools/tests/radeon_gfx.sh
       - name: Test the Radeon RX 580 (Polaris) memory controller and GART on a model
         run: sh tools/tests/polaris_gmc.sh
-      - name: Test the Radeon RX 580 (Polaris) graphics engine and the apps' address spaces on a model
+      - name: Test the Radeon RX 580 (Polaris) graphics engine, the apps' address spaces and the amdgpu interface on a model
         run: sh tools/tests/polaris_gfx.sh
       - name: Test both Mesa drivers on Intel models
         env:

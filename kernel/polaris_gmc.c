@@ -249,5 +249,6 @@ radeon_t* pol_gmc_card(void) { return g_up ? g_r : NULL; }
 uintptr_t pol_gmc_vram_cpu(void) { return g_vram_cpu; }
 uint64_t pol_gmc_vram_start(void) { return g_vram_start; }
 uint64_t pol_gmc_visible(void) { return g_visible; }
+uint64_t pol_gmc_vram_size(void) { return (uint64_t)g_vram_mb << 20; }
 uint64_t pol_gmc_dummy(void) { return (uint64_t)(uintptr_t)g_dummy & PTE_ADDR; }
 void pol_gmc_hdp_flush(void) { hdp_flush(); }

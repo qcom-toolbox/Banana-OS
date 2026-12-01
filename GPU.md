@@ -369,6 +369,73 @@ checked against a model first.
   the contexts' registers, all fifteen at once then none, the refusals
   (unaligned, past 64 GiB, across its end), each space's mappings its own,
   and everything given back.
+- **Set up for drawing** (step 5's first part, `kernel/polaris_gfx.c`
+  `gpu_setup`, after gfx_v8_0.c's init_golden_registers, gpu_early_init and
+  gpu_init - before the RLC and the CP start, as Linux): AMD's golden
+  register settings for Polaris 10 and 11 / 12, GB_ADDR_CONFIG (its row size
+  from the memory's MC_ARB_RAMCFG), the 32 tiling and 16 macro-tiling modes,
+  the render backends and the raster configuration of a card with some fused
+  off (an RX 570 or 580 2048SP: `write_harvested_raster_configs`), the
+  compute units, each context's shader memory (SH_MEM_CONFIG / BASES: the
+  apps' contexts 1-15 non-coherent, unaligned access), the SC FIFO sizes.
+  Jobs are framed as Linux's amdgpu_ib_schedule: the HDP flushed, the
+  context's TLB invalidated and waited for, CONTEXT_CONTROL (on a switch
+  between apps' contexts the VGT flushed and the state reloaded), the IBs,
+  the HDP invalidated, the app's own fence (64-bit) if it asked, the ring's
+  fence; the ring is never overrun (its read pointer checked). Video memory
+  the CPU cannot reach is cleared by the CP (DMA_DATA).
+- **Linux's amdgpu interface on /dev/dri/card0** (`kernel/amdgpu_drm.c`,
+  Linux's numbers and structures: `third_party/amdgpu/amdgpu_drm.h`, MIT,
+  unchanged): what Mesa's radeonsi asks through libdrm_amdgpu, answered as
+  DRM 3.27 (Linux 4.20's - the oldest radeonsi takes), with syncobjs.
+  - Buffers: video memory the CPU reaches (past the display, the GART's table
+    and the page tables; cleared by the CPU), video memory past that window
+    for buffers the CPU never maps (cleared by the GPU; used first for them),
+    or RAM (GTT). GEM_MMAP maps one into the app and returns its address
+    (Linux returns an offset to mmap; Banana OS's libdrm takes the address).
+    Metadata, create info, wait idle.
+  - Each app its own address space (step 4's contexts, 64 GiB from 2 MiB):
+    GEM_VA maps, unmaps, clears (a range taken out of a mapping, the pieces
+    kept) and replaces, read-only or writable, system pages or video memory;
+    refused on top of another mapping, below 2 MiB, past a buffer's end.
+    Taking mappings away waits for the app's jobs first; a closed buffer's
+    memory is freed only once every job the app had sent is done, whatever
+    lists it gave - a job can never reach memory handed to someone else.
+    Sparse (PRT) ranges are allowed and left unmapped.
+  - Contexts, BO lists, CS: up to four IBs on the 3D ring in the app's
+    context (preambles only on a switch), the BO list (a chunk or a list
+    handle) marking what it uses, the app's own fence written by the ring
+    (its buffer bound in the GART, or video memory by address), syncobjs in
+    and out; dependencies are always met (one ring, in order). WAIT_CS,
+    WAIT_FENCES, FENCE_TO_HANDLE (a syncobj), the syncobj requests.
+  - INFO: the device (Linux's dev_info: family VI, external revision for
+    radeonsi to tell Polaris 10 / 11 / 12 apart, shader engines, compute
+    units and their masks, render backends, clocks, the address space, the
+    memory's bus width), the IP blocks (GFX 8.0 only), firmware versions
+    with feature levels, memory (VRAM_GTT, MEMORY), timestamps (the RLC's
+    GPU clock counter), the registers Linux lets apps read
+    (`vi_read_register`'s list: the configuration as it was set up, status
+    registers live), GDS.
+  - Not there: compute rings, SDMA, UVD / VCE, sharing buffers between
+    processes (PRIME, flink), timeline syncobjs, user pointers, priorities;
+    no GPU reset recovery yet. An app's fault (a job reaching outside its
+    space) is counted and logged (lsgpu: "apps (amdgpu interface)").
+
+  `tools/tests/polaris_gfx.sh` drives it as an app's libdrm would, on the
+  model card (32- and 64-bit, ASan and UBSan fatal): VERSION and the syncobj
+  capability, DEV_INFO and the other queries, a refused register; buffers in
+  RAM, visible and invisible video memory (the GPU's fill seen), the refusals;
+  an address space with five mappings and the overlapping / too low / too far
+  / another app's ones refused; a job writing into RAM and video memory
+  through it, a third write faulting, its fence (64-bit) and syncobj, the
+  waits, the state reloaded only on a switch; CE IBs, compute, another
+  context, an unaligned IB, an unknown buffer refused; a second app whose
+  same address leads nowhere; a mapping cut in the middle and replaced;
+  metadata; a buffer closed and gone from the space; both apps ended and
+  everything back (every context on the empty directory). The drawing setup
+  is checked too: Linux's table entries, golden values, a harvested RX 570
+  (32 compute units, 4 render backends, the raster configuration steered
+  round them).
 
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
@@ -379,20 +446,21 @@ real card first):
 2. ~~The memory controller and the GART~~ (done, above - not yet run on a
    card; the memory controller's microcode is loaded by the video BIOS on
    these boards, to be checked on one).
-3. ~~The graphics engine starts and runs commands~~ (done, below - not yet
-   run on a card). Still to come for drawing: golden registers, the tiling
-   tables and render-backend setup (the raster configuration of harvested
-   RX 570 / 580 2048SP chips), compute queues (MEC), SDMA. Clocks stay where
-   the BIOS left them (no SMU power management yet: slower, but working).
-4. ~~Per-process GPU address spaces~~ (done, below - not yet run on a card).
+3. ~~The graphics engine starts and runs commands~~ (done, above - not yet
+   run on a card), with the drawing setup (golden registers, tiling tables,
+   render backends). Still to come: compute queues (MEC), SDMA. Clocks stay
+   where the BIOS left them (no SMU power management yet: slower, but
+   working).
+4. ~~Per-process GPU address spaces~~ (done, above - not yet run on a card).
    Contexts are kept by an address space while it lives (15 at most at
    once); sharing them out per job as amdgpu does is a later refinement.
-5. **Linux's amdgpu interface on /dev/dri/card0** - GEM buffers, VA mapping,
-   contexts, BO lists, CS submission, fences, INFO queries (device, IP
-   blocks, firmware versions, memory) - as kernel/radeon_drm.c does for r600.
+5. ~~Linux's amdgpu interface on /dev/dri/card0~~ (done, above - not yet
+   run on a card). Later: buffers moved between video memory and RAM under
+   pressure (they stay where they were made), GPU hang recovery.
 6. **Mesa's radeonsi** with the amdgpu winsys and addrlib, built into the Mesa
-   port; shaders by ACO where this Mesa allows it (no LLVM at run time),
-   checked on the model card first (as `tools/tests/radeon_host`).
+   port with libdrm_amdgpu's part of `ports/mesa/banana/drm_shim.c` (GEM_MMAP
+   returning the address); shaders by ACO where this Mesa allows it (no LLVM
+   at run time), checked on the model card first (as `tools/tests/radeon_host`).
 
 ## Java and LWJGL
 

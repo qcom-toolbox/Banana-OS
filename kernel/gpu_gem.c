@@ -39,6 +39,10 @@
 __attribute__((weak)) int rad_drm_active(void) { return 0; }
 __attribute__((weak)) int rad_drm_ioctl(int owner, unsigned long req, void* arg) { (void)owner; (void)req; (void)arg; return -22;   /* (EINVAL) */ }
 __attribute__((weak)) void rad_drm_release(int owner) { (void)owner; }
+/* (the amdgpu interface: kernel/amdgpu_drm.c - not linked in the i915 host tests) */
+__attribute__((weak)) int amd_drm_active(void) { return 0; }
+__attribute__((weak)) int amd_drm_ioctl(int owner, unsigned long req, void* arg) { (void)owner; (void)req; (void)arg; return -22; }
+__attribute__((weak)) void amd_drm_release(int owner) { (void)owner; }
 
 #ifdef __x86_64__
 
@@ -796,6 +800,8 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
 }
 
 int gem_ioctl(int owner, unsigned long req, void* arg) {
+    if (amd_drm_active())                                           /* (an RX 400 / 500: kernel/amdgpu_drm.c) */
+        return gem_enabled() ? amd_drm_ioctl(owner, req, arg) : -19;
     if (rad_drm_active())                                           /* (a Radeon: kernel/radeon_drm.c; gpu3d off: none) */
         return gem_enabled() ? rad_drm_ioctl(owner, req, arg) : -19;  /* (ENODEV: apps draw on the processor) */
     if (DRM_TYPE(req) != 'd') return -E_NOTTY;
@@ -816,6 +822,7 @@ int gem_ioctl(int owner, unsigned long req, void* arg) {
 
 void gem_release(int owner) {
     rad_drm_release(owner);
+    amd_drm_release(owner);
     if (!g_obj) return;
     for (uint32_t i = 0; i < g_nobj; i++)
         if (g_obj[i].owner == owner) {

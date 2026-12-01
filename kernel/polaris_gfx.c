@@ -5,9 +5,10 @@
  * rlc_load_microcode, cp_gfx_load_microcode, cp_gfx_resume, cp_gfx_start,
  * ring_test_ring, ring_test_ib, ring_emit_fence_gfx and ring_emit_ib_gfx.
  * Register fields from AMD's headers (third_party/amdgpu), the clear state
- * from clearstate_vi.h. Polled, no interrupts; no compute queues, SDMA,
- * golden registers or tiling tables yet - those are drawing's, not needed
- * to prove the engine runs commands. Experimental (gpu experimental on). */
+ * from clearstate_vi.h. Polled, no interrupts; no compute queues or SDMA.
+ * Step 5 adds what drawing needs set up first (gpu_setup: golden registers,
+ * tiling tables, render backends, compute units) - what apps read back
+ * through kernel/amdgpu_drm.c. Experimental (gpu experimental on). */
 #include "polaris_gfx.h"
 #include "polaris_gmc.h"
 #include "kheap.h"
@@ -69,13 +70,15 @@ static uint64_t g_ring_gpu, g_wb_gpu, g_ib_gpu;
 static uint32_t g_wptr;                         /* in dwords */
 static uint32_t g_seq;
 static uint32_t g_ring_us, g_fence_us, g_ib_us;
+static pol_gfx_cfg_t g_cfg;                     /* (gpu_setup's) */
+static pol_fw_t g_fw[4];                        /* ME, PFP, CE, RLC */
 
 static uint32_t R(uint32_t reg) { return rad_rd(g_r, reg * 4); }
 static void W(uint32_t reg, uint32_t v) { rad_wr(g_r, reg * 4, v); }
 static void udelay_ish(uint32_t us) { timer_sleep_ms(us >= 1000 ? us / 1000 : 1); }
 
 /* ── the firmware's header (amdgpu_ucode.h: common_firmware_header) ── */
-typedef struct { const uint32_t* words; uint32_t n, version; } ucode_t;
+typedef struct { const uint32_t* words; uint32_t n, version, feature; } ucode_t;
 static uint32_t le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static int ucode(const uint8_t* b, const uint8_t* end, ucode_t* u) {
     uint32_t len = (uint32_t)(end - b);
@@ -86,6 +89,7 @@ static int ucode(const uint8_t* b, const uint8_t* end, ucode_t* u) {
     u->words = (const uint32_t*)(b + uoff);
     u->n = usize / 4;
     u->version = ver;
+    u->feature = size >= 36 ? le32(b + 32) : 0;   /* (gfx / rlc_firmware_header: ucode_feature_version) */
     return 0;
 }
 
@@ -182,14 +186,11 @@ static void cp_gfx_start(void) {
             ring_put(e->reg_index - PACKET3_SET_CONTEXT_REG_START);
             for (uint32_t i = 0; i < e->reg_count; i++) ring_put(e->extent[i]);
         }
-    /* (Polaris 10 with all its render backends: gfx_v8_0_raster_config - a
-     *  harvested RX 570 / 580 2048SP adjusts it, drawing's concern) */
-    uint32_t rc = RB_MAP_PKR0(2) | RB_XSEL2(1) | SE_MAP(2) | SE_XSEL(1) | SE_YSEL(1);
-    uint32_t rc1 = RAD_IS_POLARIS(g_r->family) && g_r->family == CHIP_POLARIS10 ? (SE_PAIR_MAP(2) | SE_PAIR_XSEL(2) | SE_PAIR_YSEL(2)) : 0;
+    /* (the raster configuration gpu_setup worked out: shader engine 0's) */
     ring_put(PKT3(PACKET3_SET_CONTEXT_REG, 2));
     ring_put(mmPA_SC_RASTER_CONFIG - PACKET3_SET_CONTEXT_REG_START);
-    ring_put(rc);
-    ring_put(rc1);
+    ring_put(g_cfg.raster[0][0]);
+    ring_put(g_cfg.raster_1[0][0]);
     ring_put(PKT3(PACKET3_PREAMBLE_CNTL, 0));
     ring_put(PACKET3_PREAMBLE_END_CLEAR_STATE);
     ring_put(PKT3(PACKET3_CLEAR_STATE, 0));
@@ -296,6 +297,232 @@ static int test_ib(void) {
     return g_wb[WB_IB_TEST] == 0xDEADBEEF ? 0 : -2;
 }
 
+/* ── the engine set up for drawing (step 5) ──
+ * gfx_v8_0_init_golden_registers, gpu_early_init and gpu_init: AMD's
+ * recommended settings, the address configuration, the tiling tables, the
+ * render backends (and the raster configuration of a card with some of them
+ * fused off), the compute units, each VM context's shader memory. Done before
+ * the RLC and the CP start, as Linux. Its values are what apps read back
+ * (kernel/amdgpu_drm.c: AMDGPU_INFO). */
+#define mmMC_ARB_RAMCFG_    0x9d8               /* (gmc_8_1_d.h) */
+#define MC_ARB_RAMCFG__NOOFCOLS_MASK_ 0xc0
+#define mmSRBM_GFX_CNTL_    0x391               /* (oss_3_0_d.h) */
+#define SRBM_GFX_CNTL__VMID__SHIFT_ 4
+#define mmHDP_ADDR_CONFIG_  0xbd2
+#define mmDMIF_ADDR_CALC_   0x303               /* (dce_11_2_d.h) */
+#define MTYPE_NC_ 1                             /* (vid.h's MTYPE: 0 CC... as gfx_v8_0.c uses them) */
+#define MTYPE_UC_ 3
+#define SH_MEM_BASES_SHARED 0x2000u             /* (gmc_v8_0: the shared aperture at 0x2000'0000'0000'0000, >> 48) */
+
+/* Linux's tables for Polaris 10 and for Polaris 11 / 12 - gfx_v8_0.c's,
+ * evaluated (tools/tests/polaris_gfx.c checks entries against the macros) */
+static const uint32_t P10_TILE[32] = {
+    0x00800310, 0x00800b10, 0x00801310, 0x00801b10, 0x00802b10, 0x00802b08,
+    0x00802b14, 0x00802954, 0x00000304, 0x02000308, 0x02000310, 0x06000314,
+    0x06000154, 0x02400308, 0x02400310, 0x02400330, 0x06400314, 0x06400154,
+    0x0040030c, 0x0100030c, 0x0100031c, 0x01000334, 0x01000324, 0x01000164,
+    0x0040031c, 0x01000320, 0x01000338, 0x02c00308, 0x02c00310, 0x06c00314,
+    0x06c00154, 0x00000000,
+};
+static const uint32_t P10_MACRO[16] = {
+    0x000000e8, 0x000000e8, 0x000000e8, 0x000000e8, 0x000000d4, 0x000000c0,
+    0x000000c0, 0x00000000, 0x000000ec, 0x000000e8, 0x000000d4, 0x000000d0,
+    0x00000080, 0x00000040, 0x00000040, 0x00000000,
+};
+static const uint32_t P11_TILE[32] = {
+    0x00800150, 0x00800950, 0x00801150, 0x00801950, 0x00802950, 0x00802948,
+    0x00802954, 0x00802954, 0x00000144, 0x02000148, 0x02000150, 0x06000154,
+    0x06000154, 0x02400148, 0x02400150, 0x02400170, 0x06400154, 0x06400154,
+    0x0040014c, 0x0100014c, 0x0100015c, 0x01000174, 0x01000164, 0x01000164,
+    0x0040015c, 0x01000160, 0x01000178, 0x02c00148, 0x02c00150, 0x06c00154,
+    0x06c00154, 0x00000000,
+};
+static const uint32_t P11_MACRO[16] = {
+    0x000000e8, 0x000000e8, 0x000000e8, 0x000000e4, 0x000000d0, 0x000000d0,
+    0x000000d0, 0x00000000, 0x000000ed, 0x000000e9, 0x000000e8, 0x000000e4,
+    0x000000d0, 0x00000090, 0x00000040, 0x00000000,
+};
+/* golden_settings_polaris{10,11}_a11 and polaris{10,11}_golden_common_all: register, mask, value */
+static const uint32_t P10_GOLDEN[] = {
+    0x0cd4, 0x000c0fc0, 0x000c0200,   0x2684, 0x0001f3cf, 0x00007208,   0x2686, 0x0f000000, 0x0f000000,
+    0x2683, 0x000001ff, 0x00000040,   0x260d, 0xf00fffff, 0x00000400,   0x22fc, 0xffffffff, 0x20000001,
+    0xc281, 0x0000ff0f, 0x00000000,   0xa0d4, 0x3f3fffff, 0x16000012,   0xa0d5, 0x0000003f, 0x0000002a,
+    0xec49, 0x00000003, 0x0001003c,   0xec9d, 0xffffffff, 0x0001003c,   0x2300, 0x07f80000, 0x07180000,
+    0x2542, 0x000f000f, 0x000b0000,   0x2b80, 0x00100000, 0xf31fff7f,   0x2b05, 0x000003ff, 0x000000f7,
+    0x2b04, 0xffffffff, 0x00000000,   0x2232, 0x00000004, 0x00000004,
+    /* (common) */
+    0xc200, 0xffffffff, 0xe0000000,   0xa0d4, 0xffffffff, 0x16000012,   0xa0d5, 0xffffffff, 0x0000002a,
+    0x263e, 0xffffffff, 0x22011003,   0x31dc, 0xffffffff, 0x00000800,   0x31dd, 0xffffffff, 0x00000800,
+    0x31e6, 0xffffffff, 0x00ff7fbf,   0x31e7, 0xffffffff, 0x00ff7faf,
+};
+static const uint32_t P11_GOLDEN[] = {
+    0x2684, 0x0000f3cf, 0x00007208,   0x2686, 0x0f000000, 0x0f000000,   0x2683, 0x000001ff, 0x00000040,
+    0x260d, 0xf00fffff, 0x00000400,   0x22fc, 0xffffffff, 0x20000001,   0xc281, 0x0000ff0f, 0x00000000,
+    0xa0d4, 0x3f3fffff, 0x16000012,   0xa0d5, 0x0000003f, 0x00000000,   0xec49, 0x00000003, 0x0001003c,
+    0xec9d, 0xffffffff, 0x0001003c,   0x2300, 0x07f80000, 0x01180000,   0x2542, 0x000f000f, 0x000b0000,
+    0x2b80, 0x00100000, 0xf31fff7f,   0x2b05, 0x000003ff, 0x000000f3,   0x2b04, 0xffffffff, 0x00000000,
+    0x2b03, 0xffffffff, 0x00003210,   0x2232, 0x00000004, 0x00000004,
+    /* (common) */
+    0xc200, 0xffffffff, 0xe0000000,   0x263e, 0xffffffff, 0x22011002,   0x31dc, 0xffffffff, 0x00000800,
+    0x31dd, 0xffffffff, 0x00000800,   0x31e6, 0xffffffff, 0x00ff7fbf,   0x31e7, 0xffffffff, 0x00ff7faf,
+};
+
+/* amdgpu_device_program_register_sequence */
+static void golden(const uint32_t* t, uint32_t n) {
+    for (uint32_t i = 0; i + 2 < n; i += 3) {
+        uint32_t v = t[i + 1] == 0xFFFFFFFFu ? t[i + 2] : ((R(t[i]) & ~t[i + 1]) | (t[i + 2] & t[i + 1]));
+        W(t[i], v);
+    }
+}
+static void select_se_sh(uint32_t se, uint32_t sh) {      /* (0xFFFFFFFF: all) */
+    uint32_t d = GRBM_GFX_INDEX__INSTANCE_BROADCAST_WRITES_MASK;
+    d |= se == 0xFFFFFFFFu ? GRBM_GFX_INDEX__SE_BROADCAST_WRITES_MASK : se << GRBM_GFX_INDEX__SE_INDEX__SHIFT;
+    d |= sh == 0xFFFFFFFFu ? GRBM_GFX_INDEX__SH_BROADCAST_WRITES_MASK : sh << GRBM_GFX_INDEX__SH_INDEX__SHIFT;
+    W(mmGRBM_GFX_INDEX, d);
+}
+static uint32_t popcount(uint32_t v) { uint32_t n = 0; while (v) { n += v & 1; v >>= 1; } return n; }
+
+/* gfx_v8_0_write_harvested_raster_configs */
+static void harvested_raster(uint32_t rc, uint32_t rc1, uint32_t rb_mask, uint32_t num_rb) {
+    uint32_t sh_per_se = g_cfg.sh_per_se ? g_cfg.sh_per_se : 1, num_se = g_cfg.num_se ? g_cfg.num_se : 1;
+    uint32_t rb_per_pkr = num_rb / num_se / sh_per_se < 2 ? num_rb / num_se / sh_per_se : 2;
+    uint32_t rb_per_se = num_rb / num_se;
+    uint32_t se_mask[4];
+    se_mask[0] = ((1u << rb_per_se) - 1) & rb_mask;
+    se_mask[1] = (se_mask[0] << rb_per_se) & rb_mask;
+    se_mask[2] = (se_mask[1] << rb_per_se) & rb_mask;
+    se_mask[3] = (se_mask[2] << rb_per_se) & rb_mask;
+    if (num_se > 2 && ((!se_mask[0] && !se_mask[1]) || (!se_mask[2] && !se_mask[3]))) {
+        rc1 &= ~(uint32_t)SE_PAIR_MAP_MASK;
+        rc1 |= SE_PAIR_MAP(!se_mask[0] && !se_mask[1] ? 3 : 0);
+    }
+    for (uint32_t se = 0; se < num_se; se++) {
+        uint32_t r = rc;
+        uint32_t pkr0 = ((1u << rb_per_pkr) - 1) << (se * rb_per_se), pkr1 = pkr0 << rb_per_pkr;
+        uint32_t idx = (se / 2) * 2;
+        if (num_se > 1 && (!se_mask[idx] || !se_mask[idx + 1])) {
+            r &= ~(uint32_t)SE_MAP_MASK;
+            r |= SE_MAP(!se_mask[idx] ? 3 : 0);
+        }
+        pkr0 &= rb_mask; pkr1 &= rb_mask;
+        if (rb_per_se > 2 && (!pkr0 || !pkr1)) {
+            r &= ~(uint32_t)PKR_MAP_MASK;
+            r |= PKR_MAP(!pkr0 ? 3 : 0);
+        }
+        if (rb_per_se >= 2) {
+            uint32_t rb0 = (1u << (se * rb_per_se)) & rb_mask, rb1 = (1u << (se * rb_per_se + 1)) & rb_mask;
+            if (!rb0 || !rb1) { r &= ~(uint32_t)RB_MAP_PKR0_MASK; r |= RB_MAP_PKR0(!rb0 ? 3 : 0); }
+            if (rb_per_se > 2) {
+                rb0 = (1u << (se * rb_per_se + rb_per_pkr)) & rb_mask;
+                rb1 = (1u << (se * rb_per_se + rb_per_pkr + 1)) & rb_mask;
+                if (!rb0 || !rb1) { r &= ~(uint32_t)RB_MAP_PKR1_MASK; r |= RB_MAP_PKR1(!rb0 ? 3 : 0); }
+            }
+        }
+        select_se_sh(se, 0xFFFFFFFFu);
+        W(mmPA_SC_RASTER_CONFIG, r);
+        W(mmPA_SC_RASTER_CONFIG_1, rc1);
+    }
+    select_se_sh(0xFFFFFFFFu, 0xFFFFFFFFu);
+}
+
+static void gpu_setup(void) {
+    int p10 = g_r->family == CHIP_POLARIS10;
+    memset(&g_cfg, 0, sizeof(g_cfg));
+    /* (Linux reads these from the video BIOS's GFX_Info table; the whole
+     *  chips' - what is fused off is read from the registers below) */
+    g_cfg.num_se = p10 ? 4 : 2;
+    g_cfg.sh_per_se = 1;
+    g_cfg.cu_per_sh = p10 ? 9 : g_r->family == CHIP_POLARIS11 ? 8 : 5;
+    g_cfg.rb_per_se = 2;
+    g_cfg.tile_pipes = p10 ? 8 : 4;
+    g_cfg.tcc = p10 ? 8 : 4;
+    if (p10) golden(P10_GOLDEN, sizeof(P10_GOLDEN) / 4);
+    else golden(P11_GOLDEN, sizeof(P11_GOLDEN) / 4);
+    /* the address configuration: the golden one, its row size the memory's */
+    uint32_t gb = p10 ? 0x22011003u : 0x22011002u;     /* (TONGA_ / POLARIS11_GB_ADDR_CONFIG_GOLDEN) */
+    g_cfg.mc_arb_ramcfg = R(mmMC_ARB_RAMCFG_);
+    uint32_t kb = (4u * (1u << (8 + ((g_cfg.mc_arb_ramcfg & MC_ARB_RAMCFG__NOOFCOLS_MASK_) >> 6)))) / 1024;
+    if (kb > 4) kb = 4;
+    gb = SETF(gb, GB_ADDR_CONFIG, ROW_SIZE, kb == 4 ? 2 : kb == 2 ? 1 : 0);
+    g_cfg.gb_addr_config = gb;
+    W(mmGRBM_CNTL, SETF(R(mmGRBM_CNTL), GRBM_CNTL, READ_TIMEOUT, 0xFF));
+    W(mmGB_ADDR_CONFIG, gb);
+    W(mmHDP_ADDR_CONFIG_, gb);
+    W(mmDMIF_ADDR_CALC_, gb);
+    /* the tiling tables (the macro table's entry 7 is never written) */
+    for (int i = 0; i < 32; i++) { g_cfg.tile_mode[i] = p10 ? P10_TILE[i] : P11_TILE[i]; W(mmGB_TILE_MODE0 + i, g_cfg.tile_mode[i]); }
+    for (int i = 0; i < 16; i++) {
+        g_cfg.macrotile_mode[i] = p10 ? P10_MACRO[i] : P11_MACRO[i];
+        if (i != 7) W(mmGB_MACROTILE_MODE0 + i, g_cfg.macrotile_mode[i]);
+    }
+    /* the render backends (gfx_v8_0_setup_rb) */
+    uint32_t per_sh = g_cfg.rb_per_se / g_cfg.sh_per_se, active = 0;
+    for (uint32_t se = 0; se < g_cfg.num_se; se++)
+        for (uint32_t sh = 0; sh < g_cfg.sh_per_se; sh++) {
+            select_se_sh(se, sh);
+            uint32_t d = (R(mmCC_RB_BACKEND_DISABLE) | R(mmGC_USER_RB_BACKEND_DISABLE)) & GC_USER_RB_BACKEND_DISABLE__BACKEND_DISABLE_MASK;
+            d >>= GC_USER_RB_BACKEND_DISABLE__BACKEND_DISABLE__SHIFT;
+            active |= (~d & ((1u << per_sh) - 1)) << ((se * g_cfg.sh_per_se + sh) * per_sh);
+        }
+    select_se_sh(0xFFFFFFFFu, 0xFFFFFFFFu);
+    g_cfg.rb_mask = active;
+    g_cfg.num_rbs = popcount(active);
+    uint32_t num_rb_pipes = g_cfg.rb_per_se * g_cfg.num_se < 16 ? g_cfg.rb_per_se * g_cfg.num_se : 16;
+    uint32_t rc = RB_MAP_PKR0(2) | RB_XSEL2(1) | SE_MAP(2) | SE_XSEL(1) | SE_YSEL(1);
+    uint32_t rc1 = p10 ? (SE_PAIR_MAP(2) | SE_PAIR_XSEL(2) | SE_PAIR_YSEL(2)) : 0;
+    if (!active || g_cfg.num_rbs >= num_rb_pipes) { W(mmPA_SC_RASTER_CONFIG, rc); W(mmPA_SC_RASTER_CONFIG_1, rc1); }
+    else harvested_raster(rc, rc1, active, num_rb_pipes);
+    for (uint32_t se = 0; se < g_cfg.num_se; se++)          /* (kept for apps: AMDGPU_INFO_READ_MMR_REG) */
+        for (uint32_t sh = 0; sh < g_cfg.sh_per_se; sh++) {
+            select_se_sh(se, sh);
+            g_cfg.rb_disable[se][sh] = R(mmCC_RB_BACKEND_DISABLE);
+            g_cfg.user_rb_disable[se][sh] = R(mmGC_USER_RB_BACKEND_DISABLE);
+            g_cfg.raster[se][sh] = R(mmPA_SC_RASTER_CONFIG);
+            g_cfg.raster_1[se][sh] = R(mmPA_SC_RASTER_CONFIG_1);
+        }
+    select_se_sh(0xFFFFFFFFu, 0xFFFFFFFFu);
+    /* the compute units (gfx_v8_0_get_cu_info: every one "always on" on a discrete card) */
+    for (uint32_t se = 0; se < g_cfg.num_se; se++)
+        for (uint32_t sh = 0; sh < g_cfg.sh_per_se; sh++) {
+            select_se_sh(se, sh);
+            uint32_t d = (R(mmCC_GC_SHADER_ARRAY_CONFIG) | R(mmGC_USER_SHADER_ARRAY_CONFIG)) & GC_USER_SHADER_ARRAY_CONFIG__INACTIVE_CUS_MASK;
+            uint32_t bm = ~(d >> GC_USER_SHADER_ARRAY_CONFIG__INACTIVE_CUS__SHIFT) & ((1u << g_cfg.cu_per_sh) - 1);
+            g_cfg.cu_bitmap[se][sh] = bm;
+            g_cfg.ao_bitmap[se][sh] = bm;
+            g_cfg.cu_active += popcount(bm);
+            if (se < 2) g_cfg.ao_mask |= bm << (se * 16 + sh * 8);
+        }
+    select_se_sh(0xFFFFFFFFu, 0xFFFFFFFFu);
+    /* each context's shader memory: the kernel's uncached, the apps' (1-15:
+     * Banana OS has no compute-only contexts) non-coherent - unaligned access */
+    W(mmSH_STATIC_MEM_CONFIG, (1u << SH_STATIC_MEM_CONFIG__SWIZZLE_ENABLE__SHIFT) | (1u << SH_STATIC_MEM_CONFIG__ELEMENT_SIZE__SHIFT) |
+                              (3u << SH_STATIC_MEM_CONFIG__INDEX_STRIDE__SHIFT));
+    for (uint32_t v = 0; v < 16; v++) {
+        W(mmSRBM_GFX_CNTL_, v << SRBM_GFX_CNTL__VMID__SHIFT_);
+        uint32_t t = SETF(0, SH_MEM_CONFIG, DEFAULT_MTYPE, v ? MTYPE_NC_ : MTYPE_UC_);
+        t = SETF(t, SH_MEM_CONFIG, APE1_MTYPE, MTYPE_UC_);
+        t = SETF(t, SH_MEM_CONFIG, ALIGNMENT_MODE, 3);       /* (SH_MEM_ALIGNMENT_MODE_UNALIGNED) */
+        W(mmSH_MEM_CONFIG, t);
+        W(mmSH_MEM_BASES, v ? SH_MEM_BASES_SHARED : 0);
+        W(mmSH_MEM_APE1_BASE, 1);
+        W(mmSH_MEM_APE1_LIMIT, 0);
+    }
+    W(mmSRBM_GFX_CNTL_, 0);
+    select_se_sh(0xFFFFFFFFu, 0xFFFFFFFFu);
+    W(mmPA_SC_FIFO_SIZE, (0x20u << PA_SC_FIFO_SIZE__SC_FRONTEND_PRIM_FIFO_SIZE__SHIFT) |
+                         (0x100u << PA_SC_FIFO_SIZE__SC_BACKEND_PRIM_FIFO_SIZE__SHIFT) |
+                         (0x30u << PA_SC_FIFO_SIZE__SC_HIZ_TILE_FIFO_SIZE__SHIFT) |
+                         (0x130u << PA_SC_FIFO_SIZE__SC_EARLYZ_TILE_FIFO_SIZE__SHIFT));
+    uint32_t t = R(mmSPI_ARB_PRIORITY);
+    t = SETF(t, SPI_ARB_PRIORITY, PIPE_ORDER_TS0, 2);
+    t = SETF(t, SPI_ARB_PRIORITY, PIPE_ORDER_TS1, 2);
+    t = SETF(t, SPI_ARB_PRIORITY, PIPE_ORDER_TS2, 2);
+    t = SETF(t, SPI_ARB_PRIORITY, PIPE_ORDER_TS3, 2);
+    W(mmSPI_ARB_PRIORITY, t);
+}
+
+const pol_gfx_cfg_t* pol_gfx_config(void) { return g_up ? &g_cfg : NULL; }
+
 static int fail(const char* what, char* why, int cap) {
     cp_halt(1);
     W(mmRLC_CNTL, SETF(R(mmRLC_CNTL), RLC_CNTL, RLC_ENABLE_F32, 0));
@@ -333,6 +560,11 @@ int pol_gfx_init(radeon_t* r, char* why, int cap) {
     g_ib_gpu = base + RING_BYTES + 4096u;
     g_seq = 0;
 
+    g_fw[0] = (pol_fw_t){ me.version, me.feature };
+    g_fw[1] = (pol_fw_t){ pfp.version, pfp.feature };
+    g_fw[2] = (pol_fw_t){ ce.version, ce.feature };
+    g_fw[3] = (pol_fw_t){ rlc.version, rlc.feature };
+    gpu_setup();
     rlc_resume(&rlc);
     cp_load(&pfp, &ce, &me);
     cp_gfx_resume();
@@ -352,21 +584,131 @@ int pol_gfx_init(radeon_t* r, char* why, int cap) {
 int pol_gfx_ready(void) { return g_up; }
 const char* pol_gfx_status(void) { return g_status; }
 
-/* ── jobs (step 4: an app's address space) ──
- * An indirect buffer of ndw dwords at ib_va, run in VM context vmid (0: the
- * kernel's GART; 1-15: an app's, kernel/polaris_vm.c), then a fence written
- * back (by the ring, in context 0). The context's page directory and TLB are
- * kept current by polaris_vm.c when it changes them. Its fence, 0 if not up. */
+/* ── jobs (steps 4 and 5) ──
+ * As Linux's amdgpu_ib_schedule on GFX 8: the HDP flushed (the CPU's writes
+ * to video memory seen), the context's TLB invalidated and waited for,
+ * CONTEXT_CONTROL (on a switch between apps' contexts: the VGT flushed and
+ * the state reloaded), the IBs in that context, the HDP invalidated (the
+ * GPU's writes seen by the CPU), the app's own fence (64-bit) if it asked,
+ * the ring's fence. The context's page directory is set by polaris_vm.c. */
+#define VS_PARTIAL_FLUSH_EV 0x0f              /* (gfx_8_0_enum.h, VGT_EVENT_TYPE) */
+#define VGT_FLUSH_EV        0x07
+#define mmVM_INVALIDATE_REQUEST_ 0x51e         /* (gmc_8_1_d.h) */
+#define mmHDP_DEBUG0_       0xbcc              /* (oss_3_0_d.h) */
+#define mmGPU_HDP_FLUSH_REQ_  0x1537           /* (bif_5_0_d.h) */
+#define mmGPU_HDP_FLUSH_DONE_ 0x1538
+static uint64_t g_ctx_last;                    /* (the last job's context: a switch reloads the state) */
+static uint32_t g_ring_full;
+
+/* room for n dwords: the CP past what is overwritten (its read pointer written back) - 0, or -1 */
+static int ring_room(uint32_t n) {
+    uint32_t t0 = timer_ms();
+    for (;;) {
+        uint32_t used = (g_wptr - g_wb[WB_RPTR]) & (RING_DW - 1);
+        if (RING_DW - 1 - used >= n) return 0;
+        if (timer_ms() - t0 > 2000) { g_ring_full++; return -1; }
+        timer_sleep_ms(1);
+    }
+}
+static void emit_wreg(uint32_t reg, uint32_t v) {
+    ring_put(PKT3(PACKET3_WRITE_DATA, 3));
+    ring_put(WRITE_DATA_ENGINE_SEL(1) | WR_CONFIRM);   /* (to a register) */
+    ring_put(reg);
+    ring_put(0);
+    ring_put(v);
+}
+static void emit_wait_reg(uint32_t op_fn_eng, uint32_t reg0, uint32_t reg1, uint32_t ref, uint32_t mask) {
+    ring_put(PKT3(PACKET3_WAIT_REG_MEM, 5));
+    ring_put(op_fn_eng);
+    ring_put(reg0);
+    ring_put(reg1);
+    ring_put(ref);
+    ring_put(mask);
+    ring_put(0x20);
+}
+static void emit_eop(uint64_t a, uint64_t v, int wide) {
+    ring_put(PKT3(PACKET3_EVENT_WRITE_EOP, 4));
+    ring_put(EOP_TCL1_ACTION_EN | EOP_TC_ACTION_EN | EOP_TC_WB_ACTION_EN |
+             EVENT_TYPE(CACHE_FLUSH_AND_INV_TS_EVENT) | EVENT_INDEX(5));
+    ring_put((uint32_t)a & 0xFFFFFFFCu);
+    ring_put(((uint32_t)(a >> 32) & 0xFFFF) | DATA_SEL(wide ? 2 : 1) | INT_SEL(0));
+    ring_put((uint32_t)v);
+    ring_put((uint32_t)(v >> 32));
+}
+
+uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n, uint64_t user_fence, uint64_t uf_value) {
+    if (!g_up || vmid > 15 || !n || n > POL_MAX_IBS) return 0;
+    for (uint32_t i = 0; i < n; i++) if (!ib[i].ndw || ib[i].ndw > 0xFFFFF || (ib[i].va & 3)) return 0;
+    if (ring_room(64 + 4 * n) != 0) return 0;
+    int sw = ctx != g_ctx_last;
+    /* gfx_v8_0_ring_emit_hdp_flush: the PFP asks the HDP to flush and waits for it */
+    emit_wait_reg(WAIT_REG_MEM_OPERATION(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(1),
+                  mmGPU_HDP_FLUSH_REQ_, mmGPU_HDP_FLUSH_DONE_, 1, 1);
+    if (vmid) {                                   /* (gfx_v8_0_ring_emit_vm_flush) */
+        emit_wreg(mmVM_INVALIDATE_REQUEST_, 1u << vmid);
+        emit_wait_reg(WAIT_REG_MEM_OPERATION(0) | WAIT_REG_MEM_FUNCTION(0) | WAIT_REG_MEM_ENGINE(0),
+                      mmVM_INVALIDATE_REQUEST_, 0, 0, 0);
+        ring_put(PKT3(PACKET3_PFP_SYNC_ME, 0));
+        ring_put(0);
+    }
+    uint32_t dw2 = 0x80000000u;                   /* (gfx_v8_ring_emit_cntxcntl) */
+    if (sw) {
+        ring_put(PKT3(PACKET3_EVENT_WRITE, 0));
+        ring_put(EVENT_TYPE(VS_PARTIAL_FLUSH_EV) | EVENT_INDEX(4));
+        ring_put(PKT3(PACKET3_EVENT_WRITE, 0));
+        ring_put(EVENT_TYPE(VGT_FLUSH_EV) | EVENT_INDEX(0));
+        dw2 |= 0x8001u | 0x01000000u | 0x10002u;
+    }
+    ring_put(PKT3(PACKET3_CONTEXT_CONTROL, 1));
+    ring_put(dw2);
+    ring_put(0);
+    for (uint32_t i = 0; i < n; i++) {
+        if (ib[i].preamble && !sw) continue;      /* (a preamble only on a switch, as Linux) */
+        ring_put(PKT3(PACKET3_INDIRECT_BUFFER, 2));
+        ring_put((uint32_t)ib[i].va & 0xFFFFFFFCu);
+        ring_put((uint32_t)(ib[i].va >> 32) & 0xFFFF);
+        ring_put(ib[i].ndw | (vmid << 24));
+    }
+    emit_wreg(mmHDP_DEBUG0_, 1);                  /* (vi_invalidate_hdp) */
+    if (user_fence) emit_eop(user_fence, uf_value, 1);
+    emit_fence(++g_seq);
+    ring_commit();
+    g_ctx_last = ctx;
+    return g_seq;
+}
+
 uint32_t pol_gfx_submit(uint32_t vmid, uint64_t ib_va, uint32_t ndw) {
-    if (!g_up || vmid > 15 || !ndw || ndw > 0xFFFFF) return 0;
-    ring_put(PKT3(PACKET3_INDIRECT_BUFFER, 2));
-    ring_put((uint32_t)ib_va & 0xFFFFFFFCu);
-    ring_put((uint32_t)(ib_va >> 32) & 0xFFFF);
-    ring_put(ndw | (vmid << 24));
+    pol_ib_t ib = { ib_va, ndw, 0 };
+    return pol_gfx_run(vmid, 0, &ib, 1, 0, 0);
+}
+
+/* video memory filled by the CP (DMA_DATA, its data the value) from context 0,
+ * where the MC addresses of video memory are reachable: what the CPU cannot clear */
+uint32_t pol_gfx_fill(uint64_t mc, uint64_t bytes, uint32_t value) {
+    if (!g_up || !bytes || (mc & 3) || (bytes & 3)) return 0;
+    const uint64_t step = 1u << 20;              /* (well below the 2 MiB a packet counts) */
+    uint32_t packets = (uint32_t)((bytes + step - 1) / step);
+    for (uint32_t i = 0; i < packets; i++) {
+        if (ring_room(16) != 0) return 0;
+        uint64_t a = mc + (uint64_t)i * step, left = bytes - (uint64_t)i * step;
+        uint32_t c = (uint32_t)(left < step ? left : step);
+        ring_put(PKT3(PACKET3_DMA_DATA, 5));
+        ring_put(PACKET3_DMA_DATA_ENGINE(0) | PACKET3_DMA_DATA_DST_SEL(0) | PACKET3_DMA_DATA_SRC_SEL(2) |
+                 (i + 1 == packets ? 0x80000000u : 0));      /* (CP_SYNC: vid.h's 1 << 31 overflows int) */
+        ring_put(value);
+        ring_put(0);
+        ring_put((uint32_t)a);
+        ring_put((uint32_t)(a >> 32));
+        ring_put(c);
+        ring_commit();
+    }
+    if (ring_room(8) != 0) return 0;
     emit_fence(++g_seq);
     ring_commit();
     return g_seq;
 }
+
+uint32_t pol_gfx_ring_full(void) { return g_ring_full; }
 
 /* fence seq written back within ms: 0, or -1 */
 int pol_gfx_wait(uint32_t seq, uint32_t ms) {
@@ -377,4 +719,48 @@ int pol_gfx_wait(uint32_t seq, uint32_t ms) {
         timer_sleep_ms(1);
     }
     return 0;
+}
+
+int pol_gfx_done(uint32_t seq) { return g_up && (int32_t)(g_wb[WB_FENCE] - seq) >= 0; }
+uint32_t pol_gfx_last(void) { return g_seq; }
+
+int pol_gfx_fw(int which, pol_fw_t* f) {
+    if (!g_up || which < 0 || which > 3) return -1;
+    *f = g_fw[which];
+    return 0;
+}
+
+/* gfx_v8_0_get_gpu_clock_counter */
+uint64_t pol_gfx_clock(void) {
+    if (!g_up) return 0;
+    W(mmRLC_CAPTURE_GPU_CLOCK_COUNT, 1);
+    return (uint64_t)R(mmRLC_GPU_CLOCK_COUNT_LSB) | (uint64_t)R(mmRLC_GPU_CLOCK_COUNT_MSB) << 32;
+}
+
+/* vi_read_register: the registers apps may read (vi_allowed_read_registers) -
+ * the configuration as gpu_setup left it, the status ones as they are now */
+int pol_gfx_read_reg(uint32_t reg, uint32_t se, uint32_t sh, uint32_t* v) {
+    if (!g_up) return -1;
+    uint32_t si = se == 0xFFFFFFFFu ? 0 : se, hi = sh == 0xFFFFFFFFu ? 0 : sh;
+    if (si > 3 || hi > 1) return -1;
+    switch (reg) {
+    case mmCC_RB_BACKEND_DISABLE: *v = g_cfg.rb_disable[si][hi]; return 0;      /* (per shader engine) */
+    case mmGC_USER_RB_BACKEND_DISABLE: *v = g_cfg.user_rb_disable[si][hi]; return 0;
+    case mmPA_SC_RASTER_CONFIG: *v = g_cfg.raster[si][hi]; return 0;
+    case mmPA_SC_RASTER_CONFIG_1: *v = g_cfg.raster_1[si][hi]; return 0;
+    case mmGB_ADDR_CONFIG: *v = g_cfg.gb_addr_config; return 0;
+    case mmMC_ARB_RAMCFG_: *v = g_cfg.mc_arb_ramcfg; return 0;
+    }
+    if (reg >= mmGB_TILE_MODE0 && reg < mmGB_TILE_MODE0 + 32) { *v = g_cfg.tile_mode[reg - mmGB_TILE_MODE0]; return 0; }
+    if (reg >= mmGB_MACROTILE_MODE0 && reg < mmGB_MACROTILE_MODE0 + 16) { *v = g_cfg.macrotile_mode[reg - mmGB_MACROTILE_MODE0]; return 0; }
+    static const uint32_t live[] = {
+        mmGRBM_STATUS, mmGRBM_STATUS2, mmGRBM_STATUS_SE0, mmGRBM_STATUS_SE1, mmGRBM_STATUS_SE2, mmGRBM_STATUS_SE3,
+        0x394, 0x393, 0x395,                       /* (SRBM_STATUS, _2, _3: oss_3_0_d.h) */
+        0x340d, 0x360d,                            /* (SDMA0_STATUS_REG, SDMA1's) */
+        mmCP_STAT, mmCP_STALLED_STAT1, mmCP_STALLED_STAT2, mmCP_STALLED_STAT3, mmCP_CPF_BUSY_STAT,
+        mmCP_CPF_STALLED_STAT1, mmCP_CPF_STATUS, mmCP_CPC_BUSY_STAT, mmCP_CPC_STALLED_STAT1, mmCP_CPC_STATUS, mmGB_BACKEND_MAP,
+    };
+    for (uint32_t i = 0; i < sizeof(live) / sizeof(live[0]); i++)
+        if (live[i] == reg) { *v = R(reg); return 0; }
+    return -1;
 }

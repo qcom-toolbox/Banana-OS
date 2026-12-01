@@ -652,7 +652,10 @@ int rad_drm_ioctl(int owner, unsigned long req, void* arg) {
     return r;
 }
 
-int rad_drm_active(void) { return gpu_radeon_card() != NULL; }
+int rad_drm_active(void) {                      /* (TeraScale 2: Polaris is kernel/amdgpu_drm.c's) */
+    radeon_t* c = gpu_radeon_card();
+    return c && !RAD_IS_POLARIS(c->family);
+}
 
 void rad_drm_release(int owner) {
     if (!g_obj) return;
