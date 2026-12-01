@@ -28,6 +28,10 @@ static int      hang_after = -1;          /* the transmit engine stops after thi
 static int      resets_seen;
 static uint32_t now_ms = 1000;
 uint32_t timer_ms(void) { return now_ms; }
+/* the shared nanosecond clock: each look at it costs 1 us (a register read on a real card) */
+static uint64_t now_ns;
+uint64_t timer_counter(void) { return now_ns += 1000; }
+uint64_t timer_counter_per_ms(void) { return 1000000; }
 
 /* PCI configuration space: the card (bus 1) and the bridge above it (bus 0, device 28) */
 static uint8_t cfg_card[256], cfg_bridge[256];
@@ -204,8 +208,14 @@ static void run(const char* name, uint32_t xid, int firmware_left) {
     hang_after = 3;
     for (int k = 0; k < 20; k++) nd->send(nd, f, sizeof(f));          /* 3 go out, then it is stuck */
     now_ms += 1000; nd->poll(nd);
+    uint64_t ns0 = now_ns;
     now_ms += 4000; nd->poll(nd);                                      /* 5 s later */
     int resets = resets_seen;
+    /* the reset's waits are bounded in time (a hung card never empties its
+     * transmit FIFO): a few ms, not the ~2.3 s a real board took */
+    uint64_t took_us = (now_ns - ns0) / 1000;
+    if (took_us > 50000) { printf("    FAIL: the reset took %llu us\n", (unsigned long long)took_us); ok = 0; }
+    else printf("    the reset waited %llu us\n", (unsigned long long)took_us);
     for (int k = 0; k < 10; k++) nd->send(nd, f, sizeof(f));
     in[20] = 0x99;
     int took2 = inject_rx(in, sizeof(in));

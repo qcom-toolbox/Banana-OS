@@ -156,7 +156,12 @@ static int gpio_pin(radeon_t* r, uint8_t id) {
     return -1;
 }
 
-/* GetVoltageInfo's EVV voltage for a leakage ID at an engine clock (atomctrl_get_voltage_evv_on_sclk_ai): mV, or 0 if it failed */
+/* GetVoltageInfo's EVV voltage for a leakage ID at an engine clock
+ * (atomctrl_get_voltage_evv_on_sclk_ai): mV - ulVoltageLevel as it is, as
+ * Linux (the header's "0.01 mV" is not what Polaris BIOSes give: divided by
+ * 100, a real 1150 mV became 11 mV and passed the checks), or 0 if it failed;
+ * *ok 2: the table ran but left its parameters as they were (no result -
+ * seen on a real RX 580: the input read back, "42783234 mV") */
 static uint32_t evv(radeon_t* r, uint16_t id, uint32_t sclk, int* ok) {
     union { GET_VOLTAGE_INFO_INPUT_PARAMETER_V1_3 in; GET_EVV_VOLTAGE_INFO_OUTPUT_PARAMETER_V1_3 out; } p;
     memset(&p, 0, sizeof(p));
@@ -164,8 +169,11 @@ static uint32_t evv(radeon_t* r, uint16_t id, uint32_t sclk, int* ok) {
     p.in.ucVoltageMode = ATOM_GET_VOLTAGE_EVV_VOLTAGE;
     p.in.usVoltageLevel = id;
     p.in.ulSCLKFreq = sclk;
+    uint32_t in0;
+    memcpy(&in0, &p, 4);
     *ok = rad_atom_exec(r, GetIndexIntoMasterTable(COMMAND, GetVoltageInfo), &p, sizeof(p)) == 0;
-    return *ok ? p.out.ulVoltageLevel / 100 : 0;         /* (0.01 mV) */
+    if (*ok && p.out.ulVoltageLevel == in0) { *ok = 2; return 0; }
+    return *ok ? p.out.ulVoltageLevel : 0;
 }
 
 /* the engine PLL's settings for a clock (polaris10_calculate_sclk_params), in host order */
@@ -347,6 +355,11 @@ static int leakage(radeon_t* r, char* why, int cap) {
         int ok;
         uint32_t mv = evv(r, id, sclk, &ok);
         if (!ok) continue;
+        if (ok == 2) {
+            ksnprintf(g_why, sizeof(g_why), "EVV: the video BIOS gave no voltage for leakage ID %x (GetVoltageInfo wrote nothing)", id);
+            kstrlcpy(why, g_why, (size_t)cap);
+            return -1;
+        }
         if (mv >= 2000 || mv == 0) {
             ksnprintf(g_why, sizeof(g_why), "EVV gave %u mV for leakage ID %x", mv, id);
             kstrlcpy(why, g_why, (size_t)cap);

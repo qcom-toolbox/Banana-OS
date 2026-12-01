@@ -442,9 +442,45 @@ static int lapic_on(uint32_t madt_addr) {
     lapic_wr(LAPIC_LVT_LINT0, g_extint_ioapic ? LVT_MASKED : 0x700);
     lapic_wr(LAPIC_LVT_LINT1, 0x400);                     /* NMI */
     lapic_wr(LAPIC_SVR, 0x100u | SMP_VEC_SPURIOUS);
+    /* "lint0off" on the command line: as if LINT0 did not carry the 8259
+     * (to test the I/O APIC way below in a virtual machine) */
+    if (!g_extint_ioapic && strstr(sysinfo_get()->cmdline, "lint0off")) lapic_wr(LAPIC_LVT_LINT0, LVT_MASKED);
     __asm__ volatile("sti");
     /* does the timer still tick? (bounded: no hlt, it may not) */
     int ok = ticks_arrive(3, 100);
+    /* Not through LINT0: on boards whose firmware leaves the I/O APIC's pin
+     * 0 masked the 8259 is wired only there (an i5 2500 / H61 board here:
+     * "the local APIC would stop the timer - using one core"). Pin 0 as
+     * ExtINT to this core - Linux's "virtual wire through the IO-APIC"
+     * (check_timer) - and LINT0 off. */
+    /* (what the local APIC took: for the log, if neither way ticks) */
+    uint32_t svr_rb = lapic_rd(LAPIC_SVR), lint0_rb = lapic_rd(LAPIC_LVT_LINT0), ticks_lint0 = timer_irq_count();
+    uint32_t pin0_fw = g_nioa > 0 && g_ioa[0].pins > 0 ? g_ioa[0].lo[0] : 0xFFFFFFFFu;
+    int tried_pin0 = 0;
+    if (!ok && !g_extint_ioapic && g_nioa > 0 && g_ioa[0].pins > 0) {
+        tried_pin0 = 1;
+        __asm__ volatile("cli");
+        uint32_t fw0 = g_ioa[0].lo[0], fw0hi = ioa_rd(&g_ioa[0], 0x11);
+        lapic_wr(LAPIC_LVT_LINT0, LVT_MASKED);
+        ioa_wr(&g_ioa[0], 0x11, lapic_id() << 24);       /* to this core (physical) */
+        g_ioa[0].lo[0] = 0x700;                            /* ExtINT, edge, active high, on */
+        ioa_wr(&g_ioa[0], 0x10, g_ioa[0].lo[0]);
+        g_extint_ioapic = 1;
+        __asm__ volatile("sti");
+        ok = ticks_arrive(3, 100);
+        if (ok) klog("smp: the 8259 reaches the processor through the I/O APIC (pin 0, ExtINT), not LINT0\n");
+        else {
+            __asm__ volatile("cli");
+            g_ioa[0].lo[0] = fw0;
+            ioa_wr(&g_ioa[0], 0x10, fw0);
+            ioa_wr(&g_ioa[0], 0x11, fw0hi);
+            g_extint_ioapic = 0;
+        }
+    }
+    if (!ok)
+        klog("smp: no timer ticks with the local APIC on: base %x%s, APIC id %u, SVR %x, LINT0 %x, I/O APICs %d (pin 0 as the firmware left it %x%s), PIT ticks %u\n",
+             base, g_x2 ? " (x2APIC)" : "", lapic_id(), svr_rb, lint0_rb, g_nioa, pin0_fw,
+             tried_pin0 ? "; ExtINT through it tried too" : "", ticks_lint0);
     if (!ok) {
         __asm__ volatile("cli");
         if (!lapic_x2apic_locked()) wrmsr(0x1B, lo & ~((1u << 11) | (1u << 10)), hi);

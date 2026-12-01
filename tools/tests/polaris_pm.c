@@ -286,8 +286,9 @@ int model_exec(radeon_t* r, int index, void* params, int size) {
         uint8_t* q = (uint8_t*)params;
         CHECK(size >= 20 && q[0] == VOLTAGE_TYPE_VDDC && q[1] == ATOM_GET_VOLTAGE_EVV_VOLTAGE);
         g_evv_calls++; g_evv_id = (uint32_t)(q[2] | q[3] << 8); memcpy(&g_evv_sclk, q + 4, 4);
+        if (g_evv_mv == -2) return 0;              /* (ran, wrote nothing: as a real RX 580's did) */
         if (g_evv_mv < 0) return -1;
-        uint32_t v = (uint32_t)g_evv_mv * 100u;   /* (0.01 mV) */
+        uint32_t v = (uint32_t)g_evv_mv;           /* (mV, as Linux reads it) */
         memcpy(q, &v, 4);
         return 0;
     }
@@ -752,6 +753,8 @@ int main(int argc, char** argv) {
     /* EVV going wrong: a voltage of 2 V or more refused, and a leakage ID left as one */
     g_evv_mv = 2100;
     CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == -1 && strstr(why, "EVV gave 2100 mV for leakage ID ff07") && !pol_dpm_table());
+    g_evv_mv = -2;
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == -1 && strstr(why, "gave no voltage for leakage ID ff07") && !pol_dpm_table());
     g_evv_mv = -1;
     CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == -1 && strstr(why, "leakage ID ff07 not worked out"));
     pol_dpm_info(info, sizeof(info));

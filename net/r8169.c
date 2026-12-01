@@ -100,10 +100,18 @@ static void w8(uint32_t r, uint8_t v)   { if (g_mmio) g_mmio[r] = v; else outb((
 static void w16(uint32_t r, uint16_t v) { if (g_mmio) *(volatile uint16_t*)(g_mmio + r) = v; else outw((uint16_t)(g_io + r), v); }
 static void w32(uint32_t r, uint32_t v) { if (g_mmio) *(volatile uint32_t*)(g_mmio + r) = v; else outl((uint16_t)(g_io + r), v); }
 
+/* The waits are bounded in time, as Linux's (rtl_loop_wait: 42 x 100 us for
+ * the FIFOs, 100 x 100 us for the reset), not in port 0x80 writes: on a real
+ * board those loops ran out only after ~2.3 s on a hung card - every reset
+ * after a stuck transmit froze a single-core system that long. */
+static uint64_t deadline_us(uint32_t us) { return timer_counter() + (uint64_t)us * 1000u; }
+static int past(uint64_t t) { return timer_counter() >= t; }
+
 /* a PHY register (MII): written through PHYAR, which clears its top bit when done */
 static void phy_write(int reg, uint16_t v) {
     w32(R_PHYAR, 0x80000000u | ((uint32_t)(reg & 0x1F) << 16) | v);
-    for (int i = 0; i < 2000 && (r32(R_PHYAR) & 0x80000000u); i++) io_wait();
+    uint64_t t = deadline_us(2000);
+    while ((r32(R_PHYAR) & 0x80000000u) && !past(t)) io_wait();
 }
 
 /* (8168g+) the MAC's OCP registers, through OCPDR */
@@ -115,28 +123,31 @@ static void mac_ocp_write(uint32_t reg, uint16_t v) {
     w32(R_OCPDR, 0x80000000u | (reg << 15) | v);
 }
 
-/* up to ms milliseconds for the 32-bit register reg to have all of bits (or none, want 0) */
+/* up to 5 ms for the 32-bit register reg to have all of bits (or none, want 0) */
 static int wait_bits32(uint32_t reg, uint32_t bits, int want) {
-    for (int i = 0; i < 100000; i++) {
+    uint64_t t = deadline_us(5000);
+    for (;;) {
         uint32_t v = r32(reg) & bits;
         if (want ? v == bits : v == 0) return 1;
+        if (past(t)) return 0;
         io_wait();
     }
-    return 0;
 }
 static int wait_bits8(uint32_t reg, uint8_t bits) {
-    for (int i = 0; i < 100000; i++) {
+    uint64_t t = deadline_us(5000);
+    for (;;) {
         if ((r8(reg) & bits) == bits) return 1;
+        if (past(t)) return 0;
         io_wait();
     }
-    return 0;
 }
 static int wait_ll_fifo(void) {               /* the link-list share FIFO */
-    for (int i = 0; i < 100000; i++) {
+    uint64_t t = deadline_us(5000);
+    for (;;) {
         if (mac_ocp_read(0xE00E) & 0x2000) return 1;
+        if (past(t)) return 0;
         io_wait();
     }
-    return 0;
 }
 
 /* (8168g+) the chip back from its own controller, its receive path quiet */
@@ -145,7 +156,7 @@ static void take_over_8168g(void) {
     wait_bits32(R_TCR, TCR_TXCFG_EMPTY, 1);
     wait_bits8(R_MCU, MCU_RXTX_EMPTY);
     w8(R_CMD, (uint8_t)(r8(R_CMD) & ~(CMD_TE | CMD_RE)));
-    for (int i = 0; i < 1000; i++) io_wait();
+    { uint64_t t = deadline_us(1000); while (!past(t)) io_wait(); }
     w8(R_MCU, (uint8_t)(r8(R_MCU) & ~MCU_NOW_IS_OOB));   /* ours now, not the firmware's */
     mac_ocp_write(0xE8DE, (uint16_t)(mac_ocp_read(0xE8DE) & ~0x4000));
     wait_ll_fifo();
@@ -344,7 +355,10 @@ static int hw_init(void) {
     /* reset: the command register's RST bit clears itself when done */
     w8(R_CMD, CMD_RST);
     int ok = 0;
-    for (int i = 0; i < 100000; i++) if (!(r8(R_CMD) & CMD_RST)) { ok = 1; break; }
+    for (uint64_t t = deadline_us(10000);;) {
+        if (!(r8(R_CMD) & CMD_RST)) { ok = 1; break; }
+        if (past(t)) break;
+    }
     if (!ok) return -1;
     /* (the MAC address register keeps what we read; a reset after a hang must not lose it) */
     w8(R_9346CR, 0xC0);
