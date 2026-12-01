@@ -122,6 +122,8 @@ static int g_cur_w, g_cur_h;
 static edid_mode_t g_cur_mode;                 /* the mode set here (its clock 0: the firmware's) */
 static uint32_t g_mode_khz;                   /* the pixel clock of a mode set here; 0: the firmware's */
 static void rad_display_watermarks(void);
+static int mode_timing(uint32_t* hz, uint32_t* vblank_us);
+static void power_display(void);
 
 static uint32_t rd(uint32_t r) { return r + 4 <= g_reg_size ? *(volatile uint32_t*)(g_reg + r) : 0; }
 static void wr(uint32_t r, uint32_t v) { if (r + 4 <= g_reg_size) *(volatile uint32_t*)(g_reg + r) = v; }
@@ -163,6 +165,11 @@ static int rad_set_mode(gpu_t* g, int w, int h) {
     paging_set_wc(va, bytes);
     for (uint64_t i = 0; i < bytes / 4; i++) ((volatile uint32_t*)va)[i] = 0;
     char why[96];
+    if (pol_power_state()) {                          /* (power management on: the memory at its top level while the mode changes) */
+        uint32_t hz, vb;
+        mode_timing(&hz, &vb);
+        pol_power_display(hz, vb, 0);
+    }
     int rc = RAD_IS_POLARIS(g_rad.family)
            ? pol_kms_set(&g_rad, g_crtc_n, g_path, g_digital, best, g_vram_mc + NEW_FB_OFF, w, h, pitch, why, sizeof(why))
            : rad_kms_set(&g_rad, g_crtc_n, g_path, g_digital, best, g_vram_mc + NEW_FB_OFF, w, h, pitch, why, sizeof(why));
@@ -176,6 +183,7 @@ static int rad_set_mode(gpu_t* g, int w, int h) {
     g_mode_khz = best->clock;
     g_cur_mode = *best;
     rad_display_watermarks();
+    power_display();
     gpu_set_framebuffer(va, w, h, pitch * 4);
     return 0;
 }
@@ -405,17 +413,63 @@ static void rad_display_watermarks(void) {
          w.latency, w.line_time, w.priority_mark, before, w.linux_forces_high ? "; Linux would force it high too" : "");
 }
 
-/* `gpu radeon power on`: Polaris power management stage 2b - the SMC's
- * firmware loaded and DPM started (kernel/polaris_power.c); the display
- * gap from the mode set here (the firmware's: not known, 60 Hz taken) */
-int gpu_radeon_power(char* msg, int cap) {
-    if (!g_reg || g_dce < 11) { kstrlcpy(msg, "no Radeon RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
-    uint32_t hz = 0, vblank_us = 0;
-    if (g_cur_mode.clock && g_cur_mode.vtotal > g_cur_mode.vdisplay) {
-        hz = g_cur_mode.refresh;
-        vblank_us = (uint32_t)(g_cur_mode.vtotal - g_cur_mode.vdisplay) * g_cur_mode.htotal * 1000u / g_cur_mode.clock;
+/* the mode set here: its refresh and vblank (amdgpu_dpm_get_vblank_time); 0 if the firmware's */
+static int mode_timing(uint32_t* hz, uint32_t* vblank_us) {
+    *hz = *vblank_us = 0;
+    if (!g_cur_mode.clock || g_cur_mode.vtotal <= g_cur_mode.vdisplay) return 0;
+    *hz = g_cur_mode.refresh;
+    *vblank_us = (uint32_t)(g_cur_mode.vtotal - g_cur_mode.vdisplay) * g_cur_mode.htotal * 1000u / g_cur_mode.clock;
+    return 1;
+}
+/* Polaris power management, stage 3: the screen told to the SMC - the memory clock switched in
+ * vblank when Linux would (one screen, a mode set here, a vblank long enough), its watermarks
+ * first made for the lowest clocks; else the memory kept at its top level */
+static void power_display(void) {
+    const pol_dpm_t* d = pol_dpm_state();
+    if (!pol_power_state() || !d) return;
+    uint32_t hz, vb;
+    int known = mode_timing(&hz, &vb);
+    uint32_t top_m = d->mclk[d->nmclk - 1], top_s = d->sclk[d->nsclk - 1];
+    if (known && pol_power_mclk_switch_ok(vb) && pol_kms_dpm_clocks(&g_rad, d->mclk[0], d->sclk[0], top_m, top_s) == 1) {
+        pol_power_display(hz, vb, 1);
+    } else {
+        pol_power_display(hz, vb, 0);
+        pol_kms_dpm_clocks(&g_rad, top_m, d->sclk[0], top_m, top_s);
     }
-    int rc = pol_power_start(&g_rad, hz, vblank_us, msg, cap);
+}
+
+/* `gpu radeon power on | limit W | fan-target C | level auto|low|high`: Polaris power management
+ * (stage 2b: the SMC's firmware and DPM, kernel/polaris_power.c; stage 3: the screen, the limits) */
+int gpu_radeon_power(const char* what, const char* arg, char* msg, int cap) {
+    if (!g_reg || g_dce < 11) { kstrlcpy(msg, "no Radeon RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
+    int rc;
+    uint32_t v = 0;                                   /* (limit / fan-target: a number, or default) */
+    if ((!strcmp(what, "limit") || !strcmp(what, "fan-target")) && arg && strcmp(arg, "default") &&
+        (k_parse_u32(arg, &v) != (int)strlen(arg) || !v)) {
+        kstrlcpy(msg, !strcmp(what, "limit") ? "limit takes watts, or default" : "fan-target takes degrees C, or default", (size_t)cap);
+        return -1;
+    }
+    if (!strcmp(what, "on")) {
+        uint32_t hz, vb;
+        mode_timing(&hz, &vb);
+        rc = pol_power_start(&g_rad, hz, vb, msg, cap);
+        if (rc == 0) {
+            power_display();
+            const pol_power_t* s = pol_power_state();
+            int n = (int)strlen(msg);
+            if (s && n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; the memory clock %s", s->mclk_switching ? "switched in vblank" : "kept at its top level");
+        }
+    } else if (!strcmp(what, "limit")) {
+        rc = pol_power_set_limit(v, msg, cap);
+    } else if (!strcmp(what, "fan-target")) {
+        rc = pol_power_set_fan_target(v, msg, cap);
+    } else if (!strcmp(what, "level")) {
+        int l = !arg ? -1 : !strcmp(arg, "auto") ? POL_LEVEL_AUTO : !strcmp(arg, "low") ? POL_LEVEL_LOW : !strcmp(arg, "high") ? POL_LEVEL_HIGH : -1;
+        rc = pol_power_set_level(l, msg, cap);
+    } else {
+        kstrlcpy(msg, "on, limit, fan-target or level", (size_t)cap);
+        return -1;
+    }
     klog("radeon: Polaris power: %s\n", msg);
     return rc;
 }

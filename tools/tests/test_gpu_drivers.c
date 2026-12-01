@@ -24,6 +24,7 @@ void* kmalloc(size_t n) { void* p = g_arena + g_arena_used; g_arena_used += (n +
 void* kzalloc(size_t n) { void* p = kmalloc(n); memset(p, 0, n); return p; }
 void  kfree(void* p) { (void)p; }
 int ksnprintf(char* b, size_t n, const char* f, ...) { __builtin_va_list a; __builtin_va_start(a, f); int r = vsnprintf(b, n, f, a); __builtin_va_end(a); return r; }
+int k_parse_u32(const char* s, uint32_t* out) { int n = 0; uint32_t v = 0; while (s[n] >= '0' && s[n] <= '9') v = v * 10 + (uint32_t)(s[n++] - '0'); *out = v; return n; }
 size_t kstrlcpy(char* d, const char* s, size_t n) { size_t l = strlen(s); if (n) { size_t k = l < n - 1 ? l : n - 1; memcpy(d, s, k); d[k] = 0; } return l; }
 void klog(const char* f, ...) { char b[256]; __builtin_va_list a; __builtin_va_start(a, f); vsnprintf(b, sizeof(b), f, a); __builtin_va_end(a); printf("    klog: %s", b); }
 static uint64_t g_ns;
@@ -90,6 +91,14 @@ int pol_dpm_build(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "mod
 void pol_dpm_info(char* b, int cap) { if (cap) b[0] = 0; }
 int pol_power_start(radeon_t* r, uint32_t hz, uint32_t vb, char* why, int cap) { (void)r; (void)hz; (void)vb; kstrlcpy(why, "model", (size_t)cap); return -1; }
 void pol_power_info(char* b, int cap) { if (cap) b[0] = 0; }
+const pol_power_t* pol_power_state(void) { return NULL; }
+const pol_dpm_t* pol_dpm_state(void) { return NULL; }
+int pol_power_display(uint32_t hz, uint32_t vb, int sw) { (void)hz; (void)vb; (void)sw; return -1; }
+int pol_power_mclk_switch_ok(uint32_t vb) { (void)vb; return 0; }
+int pol_power_set_limit(uint32_t w, char* why, int cap) { (void)w; kstrlcpy(why, "model", (size_t)cap); return -1; }
+int pol_power_set_fan_target(uint32_t c, char* why, int cap) { (void)c; kstrlcpy(why, "model", (size_t)cap); return -1; }
+int pol_power_set_level(int l, char* why, int cap) { (void)l; kstrlcpy(why, "model", (size_t)cap); return -1; }
+int pol_kms_dpm_clocks(radeon_t* r, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { (void)r; (void)a; (void)b; (void)c; (void)d; return 0; }
 int pol_kms_probe(radeon_t* r, int path, uint8_t* e) { (void)r; (void)path; (void)e; return -1; }
 int pol_kms_path_kind(radeon_t* r, int path, int d) { (void)r; (void)path; (void)d; return RAD_OUT_NONE; }
 uint32_t pol_kms_max_clock(radeon_t* r, int path, int k) { (void)r; (void)path; (void)k; return 0; }

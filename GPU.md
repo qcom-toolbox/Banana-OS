@@ -392,6 +392,27 @@ checked against a model first.
   the soft registers and registers, all 24 messages in Linux's order with
   their arguments - then protected mode, the kicker and SK images, a refused
   message, the firmware not starting, the SMC going silent, AVFS.
+- **Power management, stage 3: the screen and the limits** (after Linux
+  4.19's smu7_hwmgr.c state adjustment and display configuration,
+  dce_v11_0.c's watermarks, the hwmon and sysfs controls). The memory clock
+  switches in the screen's vblank when Linux would let it - one screen, a
+  vblank of at least 190 us (GDDR5; 150 otherwise) - and when the mode was
+  set here, so that its watermarks can be made for the clocks DPM uses:
+  `kernel/polaris_kms.c` now programs set A for the highest engine and
+  memory levels and set B for the lowest (with an RX 580's 8 memory
+  channels Linux's sums give the same marks; on 2-channel boards B's is
+  longer); else the memory stays at its top level. While a mode changes the
+  memory is held at its top level, then the rule is applied again for the
+  new one. `gpu radeon power limit W | default` sets the package power
+  limit (at most the board's, as Linux), `fan-target C | default` the
+  temperature the SMC's fan control aims for (from 40 C up to the video
+  BIOS's), `level low | high | auto` holds the levels at their lowest or
+  highest (Linux's power_dpm_force_performance_level). lsgpu shows the
+  SMC's sensors - the engine and memory clocks, the load, the power drawn
+  (GetCurrPkgPwr, else the PM status log), VDDC - and the limits, the
+  levels, the memory clock's mode. All the SMC's users take one lock (as
+  Linux's smu_lock). `tools/tests/polaris_pm.sh` and `polaris_kms.sh`
+  check it on the models.
 - **A compute queue and the two SDMA (copy) engines**
   (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
   the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
@@ -642,10 +663,11 @@ real card first):
      `gpu radeon power on`, off by default) - the memory's timings, the
      fuses, the clock stretcher, AVFS, DIDT, the power limits, the fan and
      the thermal controller; the memory kept at its top level;
-   - stage 3: the display's needs told to the SMC (the memory clock
-     switched in vblank, its clock for the fastest modes), the UVD / VCE
-     levels, the power and temperature limits shown and settable, DPM on
-     at start once it has run on a card.
+   - ~~stage 3: the display's needs told to the SMC~~ (done, above: the
+     memory clock switched in vblank, both watermark sets; the power limit,
+     the fan's target, the levels settable; the sensors shown);
+   - later: DPM on at start once it has run on a card, the UVD / VCE
+     levels (with a video decoder), more than one screen.
 
 ## Java and LWJGL
 

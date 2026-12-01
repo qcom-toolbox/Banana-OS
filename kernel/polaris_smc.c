@@ -16,6 +16,7 @@
 #include "polaris_smc.h"
 #include "kstring.h"
 #include "timer.h"
+#include "spinlock.h"
 #include "../third_party/amdgpu/smu74_discrete.h"
 #include "../third_party/amdgpu/smu7_ppsmc.h"
 #ifndef offsetof
@@ -61,21 +62,29 @@ extern const uint8_t pol_fw_smc[], pol_fw_smc_end[], pol_fw_smc_k[], pol_fw_smc_
 
 static radeon_t* g_r;
 static uint32_t g_msgs;
+/* (SMC_IND_INDEX_11 / _DATA_11 and the message registers: one user at a time - lsgpu, a mode
+ *  change and a command may all reach the SMC; as Linux's smu_lock) */
+static spinlock_t g_lock = SPINLOCK_INIT;
 
 void pol_smc_bind(radeon_t* r) { g_r = r; }
 
 static uint32_t le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
-static void auto_inc(int on) {
+static void auto_inc(int on) {   /* (callers hold g_lock, or have the SMC to themselves: the image's upload) */
     uint32_t v = rad_rd(g_r, mmSMC_IND_ACCESS_CNTL);
     rad_wr(g_r, mmSMC_IND_ACCESS_CNTL, on ? v | AUTO_INCREMENT_IND_11 : v & ~AUTO_INCREMENT_IND_11);
 }
 uint32_t pol_smc_rd(uint32_t ix) {
+    spin_lock(&g_lock);
     rad_wr(g_r, mmSMC_IND_INDEX_11, ix);
-    return rad_rd(g_r, mmSMC_IND_DATA_11);
+    uint32_t v = rad_rd(g_r, mmSMC_IND_DATA_11);
+    spin_unlock(&g_lock);
+    return v;
 }
 void pol_smc_wr(uint32_t ix, uint32_t v) {
+    spin_lock(&g_lock);
     rad_wr(g_r, mmSMC_IND_INDEX_11, ix);
     rad_wr(g_r, mmSMC_IND_DATA_11, v);
+    spin_unlock(&g_lock);
 }
 void pol_smc_field(uint32_t ix, uint32_t mask, uint32_t v) { pol_smc_wr(ix, (pol_smc_rd(ix) & ~mask) | (v & mask)); }
 
@@ -88,14 +97,18 @@ static int ram_at(uint32_t addr) {
 }
 int pol_smc_ram_rd(uint32_t addr, uint32_t* v) {
     *v = 0;
-    if (ram_at(addr) != 0) return -1;
-    *v = rad_rd(g_r, mmSMC_IND_DATA_11);
-    return 0;
+    spin_lock(&g_lock);
+    int rc = ram_at(addr);
+    if (rc == 0) *v = rad_rd(g_r, mmSMC_IND_DATA_11);
+    spin_unlock(&g_lock);
+    return rc;
 }
 int pol_smc_ram_wr(uint32_t addr, uint32_t v) {
-    if (ram_at(addr) != 0) return -1;
-    rad_wr(g_r, mmSMC_IND_DATA_11, v);
-    return 0;
+    spin_lock(&g_lock);
+    int rc = ram_at(addr);
+    if (rc == 0) rad_wr(g_r, mmSMC_IND_DATA_11, v);
+    spin_unlock(&g_lock);
+    return rc;
 }
 /* smu7_copy_bytes_to_smc: the SMC is big-endian - a dword's first byte its most significant */
 int pol_smc_copy(uint32_t addr, const void* src, uint32_t n) {
@@ -138,19 +151,34 @@ int pol_smc_wait(uint32_t ix, uint32_t mask, uint32_t want, int unequal) {
 }
 
 /* smu7_send_msg_to_smc: the last answer awaited, then this one */
-int pol_smc_msg(uint16_t msg) {
+static int send(uint16_t msg, int with_arg, uint32_t arg, uint32_t* out) {
     if (wait_mmio(mmSMC_RESP_0, 0xFFFF, 0, 1) != 0) return -1;
+    if (with_arg) rad_wr(g_r, mmSMC_MSG_ARG_0, arg);
     rad_wr(g_r, mmSMC_RESP_0, 0);
     rad_wr(g_r, mmSMC_MESSAGE_0, msg);
     g_msgs++;
     if (wait_mmio(mmSMC_RESP_0, 0xFFFF, 0, 1) != 0) return -1;
     uint32_t resp = rad_rd(g_r, mmSMC_RESP_0) & 0xFFFF;
+    if (out) *out = rad_rd(g_r, mmSMC_MSG_ARG_0);
     return resp == 1 ? 0 : (int)resp;
 }
+int pol_smc_msg(uint16_t msg) {
+    spin_lock(&g_lock);
+    int r = send(msg, 0, 0, NULL);
+    spin_unlock(&g_lock);
+    return r;
+}
 int pol_smc_msg_arg(uint16_t msg, uint32_t arg) {
-    if (wait_mmio(mmSMC_RESP_0, 0xFFFF, 0, 1) != 0) return -1;
-    rad_wr(g_r, mmSMC_MSG_ARG_0, arg);
-    return pol_smc_msg(msg);
+    spin_lock(&g_lock);
+    int r = send(msg, 1, arg, NULL);
+    spin_unlock(&g_lock);
+    return r;
+}
+int pol_smc_query(uint16_t msg, int with_arg, uint32_t arg, uint32_t* out) {
+    spin_lock(&g_lock);
+    int r = send(msg, with_arg, arg, out);
+    spin_unlock(&g_lock);
+    return r;
 }
 uint32_t pol_smc_msgs(void) { return g_msgs; }
 

@@ -28,9 +28,16 @@
  *     with the PowerPlay table's fan curve);
  *   - the display gap from the screen's timing, the SMC told a display is
  *     on, and the levels it may use: every engine level, the memory's top
- *     one only - switching the memory clock under a lit screen needs the
- *     display's timing told exactly (stage 3), so the memory stays at its
- *     fastest, as Linux keeps it when it cannot switch in vblank.
+ *     one only until stage 3 says more (pol_power_display).
+ * Stage 3 (smu7_hwmgr.c's display configuration and state adjustment, the
+ * hwmon controls): the memory clock switched in the screen's vblank when
+ * Linux would - one screen, a mode set here (its watermarks then made for
+ * the lowest clocks too: polaris_kms.c), a vblank of at least 190 us (GDDR5;
+ * 150 otherwise) - else kept at its top level; the package power limit
+ * (up to the board's, as Linux), the fan's target temperature (down from
+ * the table's only), the levels forced low or high (Linux's
+ * power_dpm_force_performance_level), and the SMC's sensors in lsgpu: the
+ * clocks, the load, the power drawn, VDDC.
  * If the SMC stops answering after its firmware was loaded, the fan is set
  * to its full speed (the BIOS's control is gone by then). Not done (Linux's
  * defaults leave them off or this driver has no use for them): the UVD /
@@ -81,6 +88,8 @@
 #define ixCG_MULT_THERMAL_CTRL     0xc0300010u
 #define ixCG_MULT_THERMAL_STATUS   0xc0300014u
 #define ixCG_FDO_CTRL0             0xc0300064u
+#define ixSMU_PM_STATUS_94         0x3ff78u
+#define ixPWR_SVI2_STATUS          0xC0200294u
 #define ixCG_FDO_CTRL1             0xc0300068u
 #define ixCG_FDO_CTRL2             0xc030006cu
 #define ixCG_TACH_CTRL             0xc0300070u
@@ -139,6 +148,8 @@ static pol_power_t g_s;
 static pol_smc_t g_smc;
 static SMU74_Discrete_DpmTable g_t;
 static uint32_t g_vdroop;
+static uint32_t g_hz, g_vblank, g_limit, g_fan_target;   /* (the screen; the limits set: 0 the table's) */
+static int g_switch, g_level;                             /* (the memory clock switched in vblank; POL_LEVEL_*) */
 static char g_why[160] = "off (gpu radeon power on)";
 
 static uint16_t be16(uint32_t v) { return (uint16_t)((v & 0xff) << 8 | (v >> 8 & 0xff)); }
@@ -408,6 +419,85 @@ static int thermal(const pol_pp_t* p, const pol_dpm_t* d) {
     return 0;
 }
 
+/* smu7_program_display_gap + smu7_notify_smc_display: the screen's timing (0 Hz: 60 taken) */
+static int display_gap(const pol_dpm_t* d) {
+    uint32_t hz = g_hz ? g_hz : 60, frame = 1000000 / hz;
+    uint32_t pre = frame > 200 + g_vblank ? frame - 200 - g_vblank : 0;
+    pol_smc_field(ixCG_DISPLAY_GAP_CNTL, 0x3, DISPLAY_GAP_VBLANK_OR_WM);
+    pol_smc_wr(ixCG_DISPLAY_GAP_CNTL2, pre * (d->xclk / 100));
+    pol_smc_wr(g_smc.soft_regs + offsetof(SMU74_SoftRegisters, PreVBlankGap), 0x64);
+    pol_smc_wr(g_smc.soft_regs + offsetof(SMU74_SoftRegisters, VBlankTimeout), frame - pre);
+    int lost = msg_arg(PPSMC_MSG_SetVBITimeout, frame * 2 / 100);
+    lost |= msg(PPSMC_HasDisplay);
+    return lost;
+}
+/* the levels the SMC may use (smu7_upload_dpm_level_enable_mask; forced: smu7_force_dpm_highest / _lowest) */
+static int masks(const pol_dpm_t* d) {
+    uint32_t all_s = (1u << d->nsclk) - 1, top_s = 1u << (d->nsclk - 1);
+    uint32_t all_m = (1u << d->nmclk) - 1, top_m = 1u << (d->nmclk - 1);
+    g_s.sclk_mask = g_level == POL_LEVEL_LOW ? 1u : g_level == POL_LEVEL_HIGH ? top_s : all_s;
+    g_s.mclk_mask = !g_switch ? top_m : g_level == POL_LEVEL_LOW ? 1u : g_level == POL_LEVEL_HIGH ? top_m : all_m;
+    int lost = msg_arg(PPSMC_MSG_SCLKDPM_SetEnabledMask, g_s.sclk_mask);
+    lost |= msg_arg(PPSMC_MSG_MCLKDPM_SetEnabledMask, g_s.mclk_mask);
+    g_s.mclk_switching = g_switch;
+    return lost;
+}
+
+int pol_power_mclk_switch_ok(uint32_t vblank_us) {          /* (smu7_vblank_too_short, Polaris) */
+    const pol_dpm_t* d = pol_dpm_state();
+    return d && vblank_us >= (d->gddr5 ? 190u : 150u);
+}
+
+int pol_power_display(uint32_t refresh, uint32_t vblank_us, int mclk_switch) {
+    const pol_dpm_t* d = pol_dpm_state();
+    if (!g_s.on || !d) return -1;
+    g_hz = refresh; g_vblank = vblank_us;
+    g_switch = mclk_switch && pol_power_mclk_switch_ok(vblank_us);
+    if (display_gap(d) != 0 || masks(d) != 0) return -1;
+    return g_switch;
+}
+
+static int need_on(char* why, int cap) {
+    if (g_s.on) return 0;
+    kstrlcpy(why, "power management is off (gpu radeon power on)", (size_t)cap);
+    return -1;
+}
+int pol_power_set_limit(uint32_t watts, char* why, int cap) {
+    const pol_pp_t* p = pol_pm_table();
+    if (need_on(why, cap) != 0) return -1;
+    if (watts > p->max_power) { ksnprintf(why, (size_t)cap, "%u W is more than the board's %u W", watts, p->max_power); return -1; }
+    uint32_t w = watts ? watts : p->max_power;                 /* (pp_set_power_limit: 0 the default) */
+    if (msg_arg(PPSMC_MSG_PkgPwrSetLimit, w << 8) != 0) { kstrlcpy(why, "the SMC did not answer", (size_t)cap); return -1; }
+    g_limit = watts ? watts : 0;
+    ksnprintf(why, (size_t)cap, "power limit %u W%s", w, watts ? "" : " (the board's)");
+    return 0;
+}
+int pol_power_set_fan_target(uint32_t c, char* why, int cap) {
+    const pol_pp_t* p = pol_pm_table();
+    if (need_on(why, cap) != 0) return -1;
+    if (!g_s.fan_smc) { kstrlcpy(why, "the SMC does not run the fan", (size_t)cap); return -1; }
+    uint32_t t = c ? c : p->fan.target_temp;
+    if (c && (c < 40 || c > p->fan.target_temp)) {
+        ksnprintf(why, (size_t)cap, "the fan's target goes from 40 C up to the video BIOS's %u C", p->fan.target_temp);
+        return -1;
+    }
+    if (msg_arg(PPSMC_MSG_SetFanTemperatureTarget, t) != 0) { kstrlcpy(why, "the SMC did not answer", (size_t)cap); return -1; }
+    g_fan_target = c;
+    ksnprintf(why, (size_t)cap, "the fan's target %u C%s", t, c ? "" : " (the video BIOS's)");
+    return 0;
+}
+int pol_power_set_level(int level, char* why, int cap) {
+    const pol_dpm_t* d = pol_dpm_state();
+    if (need_on(why, cap) != 0 || !d) return -1;
+    if (level < POL_LEVEL_AUTO || level > POL_LEVEL_HIGH) { kstrlcpy(why, "auto, low or high", (size_t)cap); return -1; }
+    g_level = level;
+    if (masks(d) != 0) { kstrlcpy(why, "the SMC did not answer", (size_t)cap); return -1; }
+    static const char* N[3] = { "auto", "low", "high" };
+    ksnprintf(why, (size_t)cap, "levels %s: engine mask %x, memory mask %x%s", N[level], g_s.sclk_mask, g_s.mclk_mask,
+              g_switch ? "" : " (the memory kept at its top level: the screen)");
+    return 0;
+}
+
 int pol_power_start(radeon_t* r, uint32_t refresh, uint32_t vblank_us, char* why, int cap) {
     const pol_pp_t* p = pol_pm_table();
     const pol_dpm_t* d = pol_dpm_state();
@@ -495,20 +585,9 @@ int pol_power_start(radeon_t* r, uint32_t refresh, uint32_t vblank_us, char* why
     pol_smc_field(ixCG_THERMAL_CTRL, 0x7, DPM_EVENT_SRC_DIGITAL);
     pol_smc_field(ixGENERAL_PWRMGT, THERMAL_PROTECTION_DIS, thermal_ctl ? 0 : THERMAL_PROTECTION_DIS);
     if (thermal_ctl && thermal(p, d) != 0) return fail(p, 1, why, cap, "the SMC stopped answering (thermal control)");
-    /* the first power state: the display gap, a display on, the levels allowed */
-    uint32_t hz = refresh ? refresh : 60, frame = 1000000 / hz;
-    uint32_t pre = frame > 200 + vblank_us ? frame - 200 - vblank_us : 0;
-    pol_smc_field(ixCG_DISPLAY_GAP_CNTL, 0x3, DISPLAY_GAP_VBLANK_OR_WM);
-    pol_smc_wr(ixCG_DISPLAY_GAP_CNTL2, pre * (d->xclk / 100));
-    pol_smc_wr(g_smc.soft_regs + offsetof(SMU74_SoftRegisters, PreVBlankGap), 0x64);
-    pol_smc_wr(g_smc.soft_regs + offsetof(SMU74_SoftRegisters, VBlankTimeout), frame - pre);
-    lost |= msg_arg(PPSMC_MSG_SetVBITimeout, frame * 2 / 100);
-    lost |= msg(PPSMC_HasDisplay);
-    g_s.sclk_mask = (1u << d->nsclk) - 1;
-    g_s.mclk_mask = 1u << (d->nmclk - 1);
-    lost |= msg_arg(PPSMC_MSG_SCLKDPM_SetEnabledMask, g_s.sclk_mask);
-    lost |= msg_arg(PPSMC_MSG_MCLKDPM_SetEnabledMask, g_s.mclk_mask);
-    if (lost) return fail(p, 1, why, cap, "the SMC stopped answering (the first power state)");
+    /* the first power state: the display gap, a display on, every engine level, the memory's top one */
+    g_hz = refresh; g_vblank = vblank_us; g_switch = 0; g_level = POL_LEVEL_AUTO; g_limit = g_fan_target = 0;
+    if (display_gap(d) != 0 || masks(d) != 0) return fail(p, 1, why, cap, "the SMC stopped answering (the first power state)");
     g_s.on = 1;
     ksnprintf(g_why, sizeof(g_why), "DPM on: SMC firmware %x (%s, %s mode), %u engine levels, memory at its top level%s%s%s",
               g_smc.version, g_smc.file ? g_smc.file : "already running", g_smc.protected_mode ? "protected" : "non-protected", d->nsclk,
@@ -526,15 +605,40 @@ void pol_power_info(char* buf, int cap) {
     if (cap <= 0) return;
     if (!g_s.on) { ksnprintf(buf, (size_t)cap, "  power management: %s\n", g_why); return; }
     const pol_dpm_t* d = pol_dpm_state();
+    const pol_pp_t* p = pol_pm_table();
     uint32_t temp = (pol_smc_rd(ixCG_MULT_THERMAL_STATUS) & 0x3fe00) >> 9;
     uint32_t idx = pol_smc_rd(ixTARGET_AND_CURRENT_PROFILE_INDEX);
     uint32_t si = (idx & 0x1f0000) >> 16, mi = (idx & 0xf00) >> 8;
     uint32_t duty = (pol_smc_rd(ixCG_THERMAL_STATUS) & 0x1fe00) >> 9, duty100 = pol_smc_rd(ixCG_FDO_CTRL1) & 0xff;
+    /* the SMC's sensors (smu7_read_sensor): the clocks, the load, the power, VDDC */
+    uint32_t sclk = 0, mclk = 0, pwr = 0;
+    pol_smc_query(PPSMC_MSG_API_GetSclkFrequency, 0, 0, &sclk);
+    pol_smc_query(PPSMC_MSG_API_GetMclkFrequency, 0, 0, &mclk);
+    uint32_t act = pol_smc_rd(g_smc.soft_regs + offsetof(SMU74_SoftRegisters, AverageGraphicsActivity));
+    act = (act + 0x80) >> 8;
+    if (act > 100) act = 100;
+    pol_smc_query(PPSMC_MSG_GetCurrPkgPwr, 1, 0, &pwr);
+    if (!pwr) {                                                  /* (smu7_get_gpu_power: the PM status log) */
+        pol_smc_msg(PPSMC_MSG_PmStatusLogStart);
+        pol_smc_wr(ixSMU_PM_STATUS_94, 0);
+        for (int i = 0; i < 10 && !pwr; i++) {
+            udelay(1000);
+            pol_smc_msg(PPSMC_MSG_PmStatusLogSample);
+            pwr = pol_smc_rd(ixSMU_PM_STATUS_94);
+        }
+    }
+    uint32_t vid = pol_smc_rd(ixPWR_SVI2_STATUS) & 0xff;
     int n = ksnprintf(buf, (size_t)cap, "  power management: %s\n", g_why);
     if (n < cap)
-        n += ksnprintf(buf + n, (size_t)(cap - n), "    now: engine %u MHz (level %u), memory %u MHz (level %u), %s%u C, fan %u %%\n",
-                       d && si < d->nsclk ? d->sclk[si] / 100 : 0, si, d && mi < d->nmclk ? d->mclk[mi] / 100 : 0, mi,
+        n += ksnprintf(buf + n, (size_t)(cap - n), "    now: engine %u MHz (level %u), memory %u MHz (level %u), load %u %%, %u.%02u W, VDDC %u mV, %s%u C, fan %u %%\n",
+                       sclk / 100, si, mclk / 100, mi, act, pwr >> 8, (pwr & 0xff) * 100 / 256, vid <= 248 ? (6200 - vid * 25) / 4 : 0,
                        (temp & 0x200) ? "below " : "", temp & 0x1ff, duty100 ? duty * 100 / duty100 : 0);
+    static const char* N[3] = { "auto", "forced low", "forced high" };
+    if (n < cap && p)
+        n += ksnprintf(buf + n, (size_t)(cap - n), "    limits: power %u W (the board's %u W), the fan's target %u C; levels %s; the memory clock %s\n",
+                       g_limit ? g_limit : p->max_power, p->max_power, g_fan_target ? g_fan_target : p->fan.target_temp, N[g_level],
+                       g_switch ? "switched in vblank" : "kept at its top level");
+    (void)d;
     if (n < cap && g_s.failed_msgs)
         ksnprintf(buf + n, (size_t)(cap - n), "    %u of %u messages refused by the SMC (the last %x)\n", g_s.failed_msgs, g_s.msgs, g_s.last_failed);
 }

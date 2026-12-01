@@ -24,7 +24,10 @@
  * registers, the registers, every message and argument in Linux's order),
  * then protected mode, a kicker part's image, the SK image, a refused
  * message, the firmware not starting and the SMC going silent (the fan to
- * full speed), AVFS, a part without an image.
+ * full speed), AVFS, a part without an image. Stage 3: the memory clock
+ * switched in vblank or not (the vblank's length, the watermarks), the
+ * power limit, the fan's target, the levels forced, the SMC's sensors in
+ * lsgpu (the clocks, load, power - also through the PM status log - VDDC).
  *   sh tools/tests/polaris_pm.sh */
 #define RADEON_MODEL
 #include "../../third_party/radeon/atom.c"
@@ -353,6 +356,7 @@ static struct { uint32_t ix, v; } IND[512];
 static int g_nind, g_autoinc, g_started, g_rom_up, g_no_start, g_dead_at, g_ac_calls;
 static uint32_t g_ix, g_resp, g_arg, g_fw_mode, g_efuse49, g_efuse67, g_nmsg;
 static uint16_t g_refuse;
+static uint32_t g_pkg_pwr = 97u << 8 | 128;
 static struct { uint16_t m; uint32_t a; } LOG[256];
 static uint32_t ind_get(uint32_t ix) { for (int i = 0; i < g_nind; i++) if (IND[i].ix == ix) return IND[i].v; return 0; }
 static void ind_put(uint32_t ix, uint32_t v) {
@@ -387,6 +391,7 @@ uint32_t model_rd(radeon_t* r, uint32_t reg) {
         return ind_get(ix);
     }
     if (reg == M_RESP) return g_resp;
+    if (reg == M_ARG) return g_arg;
     return rad_rd(r, reg);
 }
 void model_wr(radeon_t* r, uint32_t reg, uint32_t v) {
@@ -399,6 +404,10 @@ void model_wr(radeon_t* r, uint32_t reg, uint32_t v) {
         LOG[g_nmsg].m = (uint16_t)v; LOG[g_nmsg].a = g_arg; g_nmsg++;
         if (g_dead_at && (int)g_nmsg >= g_dead_at) return;          /* (no answer: SMC_RESP_0 stays 0) */
         if (v == 0x100 && g_rom_up) ind_put(IX_SMU_STATUS, 3);       /* (PPSMC_MSG_Test: the boot ROM checked the image - done, passed) */
+        if (v == 0x200) g_arg = 125700;                              /* (API_GetSclkFrequency, 10 kHz) */
+        if (v == 0x201) g_arg = 200000;                              /* (API_GetMclkFrequency) */
+        if (v == 0x282) g_arg = g_pkg_pwr;                           /* (GetCurrPkgPwr: W, 8.8) */
+        if (v == 0x171) S[0x3ff78 / 4] = 80u << 8;                   /* (PmStatusLogSample: SMU_PM_STATUS_94) */
         g_resp = (uint16_t)v == g_refuse ? 0xFE : 1;
         return;
     }
@@ -524,13 +533,56 @@ static void stage2b(void) {
     for (uint32_t i = 0; i < g_nmsg; i++) if (LOG[i].m != MSGS[i]) { printf("message %u: %x, not %x\n", i, LOG[i].m, MSGS[i]); CHECK(0); }
     CHECK(LOG[5].a == 0x1050303 && LOG[12].a == 185u << 8 && LOG[13].a == 145u * 256 && LOG[15].a == 30 && LOG[16].a == 300);
     CHECK(LOG[17].a == 0 /* FAN_CONTROL_FUZZY */ && LOG[18].a == 3200 && LOG[19].a == 75 && LOG[20].a == 333 && LOG[22].a == 0xff && LOG[23].a == 4);
-    /* lsgpu */
+    /* lsgpu (the SMC's sensors: the load in a soft register, VDDC's VID) */
+    S[(SOFT + offsetof(SMU74_SoftRegisters, AverageGraphicsActivity)) / 4] = 0x3A00;
+    ind_put(0xC0200294u, (6200 - 1150 * 4) / 25);
     pol_power_info(info, sizeof(info));
     if (g_verbose) printf("%s", info);
-    CHECK(strstr(info, "now: engine 1257 MHz (level 5), memory 2000 MHz (level 2), 47 C, fan 50 %"));
+    CHECK(strstr(info, "now: engine 1257 MHz (level 5), memory 2000 MHz (level 2), load 58 %, 97.50 W, VDDC 1150 mV, 47 C, fan 50 %"));
+    CHECK(strstr(info, "limits: power 185 W (the board's 185 W), the fan's target 75 C; levels auto; the memory clock kept at its top level"));
     /* started already: nothing again */
     uint32_t n = g_nmsg;
     CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == 0 && g_nmsg == n);
+
+    /* ── stage 3: the screen - a vblank long enough: the memory clock switched (every memory level) ── */
+    CHECK(pol_power_display(60, 600, 1) == 1 && pol_power_state()->mclk_switching);
+    CHECK(LOG[g_nmsg - 4].m == 0x306 && LOG[g_nmsg - 4].a == 333 && LOG[g_nmsg - 3].m == 0x5E);
+    CHECK(LOG[g_nmsg - 2].m == 0x145 && LOG[g_nmsg - 2].a == 0xff && LOG[g_nmsg - 1].m == 0x146 && LOG[g_nmsg - 1].a == 7);
+    CHECK(S[(SOFT + offsetof(SMU74_SoftRegisters, VBlankTimeout)) / 4] == 800 && ind_get(0xc0200230u) == (16666u - 800) * 100);
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "the memory clock switched in vblank"));
+    /* too short for GDDR5 (190 us), or no watermarks made for it: kept at the top */
+    CHECK(pol_power_mclk_switch_ok(190) && !pol_power_mclk_switch_ok(189));
+    CHECK(pol_power_display(60, 150, 1) == 0 && LOG[g_nmsg - 1].a == 4 && !pol_power_state()->mclk_switching);
+    CHECK(pol_power_display(60, 600, 0) == 0 && LOG[g_nmsg - 1].a == 4);
+    CHECK(pol_power_display(60, 600, 1) == 1);
+    /* the power limit: up to the board's, default back */
+    CHECK(pol_power_set_limit(150, why, sizeof(why)) == 0 && LOG[g_nmsg - 1].m == 0x187 && LOG[g_nmsg - 1].a == 150u << 8 && strstr(why, "power limit 150 W"));
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "limits: power 150 W (the board's 185 W)"));
+    n = g_nmsg;
+    CHECK(pol_power_set_limit(200, why, sizeof(why)) == -1 && strstr(why, "more than the board's 185 W") && g_nmsg == n);
+    CHECK(pol_power_set_limit(0, why, sizeof(why)) == 0 && LOG[g_nmsg - 1].a == 185u << 8 && strstr(why, "(the board's)"));
+    /* the fan's target: 40 C up to the table's */
+    CHECK(pol_power_set_fan_target(65, why, sizeof(why)) == 0 && LOG[g_nmsg - 1].m == 0x20A && LOG[g_nmsg - 1].a == 65);
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "the fan's target 65 C"));
+    n = g_nmsg;
+    CHECK(pol_power_set_fan_target(80, why, sizeof(why)) == -1 && pol_power_set_fan_target(30, why, sizeof(why)) == -1 && g_nmsg == n);
+    CHECK(strstr(why, "from 40 C up to the video BIOS's 75 C"));
+    CHECK(pol_power_set_fan_target(0, why, sizeof(why)) == 0 && LOG[g_nmsg - 1].a == 75);
+    /* the levels forced: low (the memory's lowest too - it switches), high, auto */
+    CHECK(pol_power_set_level(POL_LEVEL_LOW, why, sizeof(why)) == 0 && LOG[g_nmsg - 2].a == 1 && LOG[g_nmsg - 1].a == 1);
+    CHECK(pol_power_set_level(POL_LEVEL_HIGH, why, sizeof(why)) == 0 && LOG[g_nmsg - 2].a == 0x80 && LOG[g_nmsg - 1].a == 4);
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "levels forced high"));
+    CHECK(pol_power_display(60, 150, 1) == 0 && pol_power_set_level(POL_LEVEL_LOW, why, sizeof(why)) == 0 && LOG[g_nmsg - 1].a == 4 && strstr(why, "kept at its top level"));
+    CHECK(pol_power_set_level(POL_LEVEL_AUTO, why, sizeof(why)) == 0 && LOG[g_nmsg - 2].a == 0xff && pol_power_set_level(7, why, sizeof(why)) == -1);
+    /* the power through the PM status log when GetCurrPkgPwr says 0 */
+    g_pkg_pwr = 0;
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "80.00 W"));
+    g_pkg_pwr = 97u << 8 | 128;
 
     /* ── protected mode: the boot ROM checks the image (PPSMC_MSG_Test at 0x20000), then it is restarted; a kicker part's image ── */
     CHECK(power_on(&r, 0x30000, 0xe7, why, sizeof(why)) == 0 && strstr(why, "SMC firmware 2171100 (polaris10_k_smc.bin, protected mode)"));
@@ -573,6 +625,9 @@ static void stage2b(void) {
     smc_bytes(0x3fb6c, b, 12);                                            /* (AvfsMeanNSigma: Aconstant[0]) */
     CHECK(b[0] == 0x12 && b[1] == 0x34 && b[2] == 0x56 && b[3] == 0x78);
     g_avfs_table = 0;
+    /* off: the controls refuse */
+    pol_power_model_reset();
+    CHECK(pol_power_set_limit(100, why, sizeof(why)) == -1 && strstr(why, "power management is off") && pol_power_display(60, 600, 1) == -1);
     /* not Polaris 10: no image for it */
     CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
     pol_power_model_reset(); smc_model(0x20000);
@@ -725,6 +780,6 @@ int main(int argc, char** argv) {
     pol_pm_info(info, sizeof(info));
     CHECK(strstr(info, "power: ") == info);
     CHECK(pol_dpm_build(&r, why, sizeof(why)) == -1 && strstr(why, "no PowerPlay table read"));
-    printf("PASS: Polaris power management model, stages 1, 2a and 2b (PowerPlay table %d engine / %d memory levels, voltages, limits, fan; broken tables refused; the DPM table built - EVV, PLLs, levels, rails; the SMC's firmware loaded and DPM started - %d messages, its tables, the fan; failures)\n", 8, 3, (int)(sizeof(MSGS) / sizeof(MSGS[0])));
+    printf("PASS: Polaris power management model, stages 1, 2a, 2b and 3 (PowerPlay table %d engine / %d memory levels, voltages, limits, fan; broken tables refused; the DPM table built - EVV, PLLs, levels, rails; the SMC's firmware loaded and DPM started - %d messages, its tables, the fan; failures; the memory clock in vblank, the limits, the levels, the sensors)\n", 8, 3, (int)(sizeof(MSGS) / sizeof(MSGS[0])));
     return 0;
 }

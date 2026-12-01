@@ -27,6 +27,7 @@ int      pol_smc_running(void);                           /* smu7_is_smc_ram_run
 /* a message (and its argument): 0, or what SMC_RESP_0 said (0xFE: not supported), -1: no answer */
 int      pol_smc_msg(uint16_t msg);
 int      pol_smc_msg_arg(uint16_t msg, uint32_t arg);
+int      pol_smc_query(uint16_t msg, int with_arg, uint32_t arg, uint32_t* out);   /* the same; *out: SMC_MSG_ARG_0 after (its answer) */
 uint32_t pol_smc_msgs(void);                              /* sent so far */
 /* the firmware: loaded and started if the SMC is not running from its RAM
  * (polaris10_start_smu), its header read (_process_firmware_header) */

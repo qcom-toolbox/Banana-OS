@@ -544,7 +544,7 @@ static const page_t PAGES[] = {
       "devmgr\ndevmgr -c\ndevmgr show e1000\ndevmgr gui", "lspci, lsusb, lsblk, drivers" },
     { "lsdev", "hardware", "lsdev", "the same as devmgr", NULL, NULL, NULL, "devmgr" },
     { "devmgmt.msc", "hardware", "devmgmt.msc", "the Device Manager window", NULL, NULL, NULL, "devmgr" },
-    { "gpu", "hardware", "gpu experimental [on | off] | gpu radeon dump [folder] | gpu radeon 3d | gpu radeon power on", "experimental graphics drivers",
+    { "gpu", "hardware", "gpu experimental [on | off] | gpu radeon dump [folder] | gpu radeon 3d | gpu radeon power on|limit|fan-target|level", "experimental graphics drivers",
       "Turns on (or off) the graphics drivers written without the hardware to try them on: for AMD Radeon HD 5000 / 6000 / "
       "7000 TeraScale 2 cards (the HD 7450...) and RX 400 / 500 Polaris cards (the RX 580...), a hardware mouse pointer and "
       "vsync over the firmware's screen; on TeraScale 2 also the monitor's resolutions (Settings > Screen), set through the "
@@ -556,9 +556,13 @@ static const page_t PAGES[] = {
       "8450, Caicos, or HD 5450 / 6350 / 7350, Cedar: AMD's microcode is built in) - its memory mapping (GART), its command processor and ring - and proves "
       "it runs: the command processor answers, writes a fence back and runs a command buffer from system memory; lsgpu "
       "shows the result. `gpu radeon power on` (RX 470 / 480 / 570 / 580, UNTESTED on a real card) loads the card's SMC "
-      "firmware and starts its power management: the engine's clock follows the load, the memory stays at its fastest, "
-      "the SMC runs the fan from the video BIOS's fan curve and keeps the power and temperature limits; lsgpu shows the "
-      "clocks, the temperature and the fan. Only a restart undoes it - watch the fan and the temperature. "
+      "firmware and starts its power management: the clocks follow the load (the memory's too, switched in the screen's "
+      "vblank, when the mode was set here and its vblank is long enough; else the memory stays at its fastest), the SMC runs "
+      "the fan from the video BIOS's fan curve and keeps the power and temperature limits; lsgpu shows the clocks, the "
+      "load, the power drawn, VDDC, the temperature and the fan. Then `gpu radeon power limit 120` lowers the power limit "
+      "(at most the board's; default puts it back), `fan-target 65` the temperature the fan aims for (down from the video "
+      "BIOS's), `level low | high | auto` holds the clocks at their lowest or highest levels. Only a restart undoes "
+      "power management - watch the fan and the temperature. "
       "Intel HD / UHD / Iris Graphics (1st to 10th generation Core) need no switch: their "
       "driver is always on. NVIDIA cards keep the firmware's screen.",
       NULL, "gpu experimental on\ngpu experimental", "lsgpu, devmgr" },

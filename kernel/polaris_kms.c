@@ -336,7 +336,44 @@ static void set_base(job_t* j, uint64_t fb, int w, int h, int pitch_px, int hdis
 }
 
 /* the line buffer and the watermarks (dce_v11_0_bandwidth_update, for this CRTC alone) */
-static uint32_t g_wm_line_time, g_wm_latency;
+static uint32_t g_wm_line_time, g_wm_latency, g_wm_latency_b;
+/* the clocks the marks are for (dce_v11_0_program_watermarks): set A the DPM's highest, set B its lowest -
+ * 0 until power management runs (both sets then for the clocks the BIOS left), 10 kHz */
+static struct { uint32_t lo_mclk, lo_sclk, hi_mclk, hi_sclk; } g_dpm;
+static struct { int valid, crtc; edid_mode_t mode; uint32_t lb, channels; } g_wm_for;   /* (the mode set here) */
+
+static void watermarks(radeon_t* r, int crtc, const edid_mode_t* m, uint32_t lb, uint32_t channels) {
+    uint32_t o = CRTC[crtc];
+    uint32_t hi_m = g_dpm.hi_mclk ? g_dpm.hi_mclk : r->clk.default_mclk, hi_s = g_dpm.hi_mclk ? g_dpm.hi_sclk : r->clk.default_sclk;
+    uint32_t lo_m = g_dpm.hi_mclk ? g_dpm.lo_mclk : hi_m, lo_s = g_dpm.hi_mclk ? g_dpm.lo_sclk : hi_s;
+    struct dce11_wm_in a = { m->clock, m->htotal, m->hdisplay, hi_m * 10, hi_s * 10, channels, lb, 1 };
+    struct dce11_wm_in b = { m->clock, m->htotal, m->hdisplay, lo_m * 10, lo_s * 10, channels, lb, 1 };
+    struct dce11_wm_out oa, ob;
+    dce11_wm_compute(&a, &oa);
+    dce11_wm_compute(&b, &ob);
+    uint32_t mask = rd(r, mmDPG_WATERMARK_MASK_CONTROL + o);
+    for (uint32_t set = 1; set <= 2; set++) {
+        wr(r, mmDPG_WATERMARK_MASK_CONTROL + o, SET(mask, DPG_WATERMARK_MASK_CONTROL, URGENCY_WATERMARK_MASK, set));
+        uint32_t t = rd(r, mmDPG_PIPE_URGENCY_CONTROL + o);
+        t = SET(t, DPG_PIPE_URGENCY_CONTROL, URGENCY_LOW_WATERMARK, set == 1 ? oa.latency : ob.latency);
+        t = SET(t, DPG_PIPE_URGENCY_CONTROL, URGENCY_HIGH_WATERMARK, oa.line_time);
+        wr(r, mmDPG_PIPE_URGENCY_CONTROL + o, t);
+    }
+    wr(r, mmDPG_WATERMARK_MASK_CONTROL + o, mask);
+    g_wm_line_time = oa.line_time;
+    g_wm_latency = oa.latency;
+    g_wm_latency_b = ob.latency;
+}
+
+/* power management's clocks (10 kHz): the marks again for the mode set here; 1 if they were, 0 (none set here) */
+int pol_kms_dpm_clocks(radeon_t* r, uint32_t lo_mclk, uint32_t lo_sclk, uint32_t hi_mclk, uint32_t hi_sclk) {
+    g_dpm.lo_mclk = lo_mclk; g_dpm.lo_sclk = lo_sclk; g_dpm.hi_mclk = hi_mclk; g_dpm.hi_sclk = hi_sclk;
+    if (!g_wm_for.valid) return 0;
+    watermarks(r, g_wm_for.crtc, &g_wm_for.mode, g_wm_for.lb, g_wm_for.channels);
+    return 1;
+}
+void pol_kms_watermarks(uint32_t* line_ns, uint32_t* a_ns, uint32_t* b_ns) { *line_ns = g_wm_line_time; *a_ns = g_wm_latency; *b_ns = g_wm_latency_b; }
+
 static void bandwidth(job_t* j, const edid_mode_t* m) {
     radeon_t* r = j->r;
     uint32_t o = CRTC[j->crtc];
@@ -350,22 +387,9 @@ static void bandwidth(job_t* j, const edid_mode_t* m) {
     for (int i = 0; i < 100000 && !(rd(r, p) & PIPE0_DMIF_BUFFER_CONTROL__DMIF_BUFFERS_ALLOCATION_COMPLETED_MASK); i++) udelay(1);
     static const uint32_t CHANNELS[9] = { 1, 2, 4, 8, 3, 6, 10, 12, 16 };
     uint32_t nc = (rd(r, MC_SHARED_CHMAP) >> 12) & 0xF;
-    struct dce11_wm_in in = { m->clock, m->htotal, m->hdisplay, r->clk.default_mclk * 10, r->clk.default_sclk * 10,
-                              nc < 9 ? CHANNELS[nc] : 1, lb, 1 };
-    struct dce11_wm_out out;
-    dce11_wm_compute(&in, &out);
-    /* the same marks for both sets (the clocks stay where the BIOS left them) */
-    uint32_t mask = rd(r, mmDPG_WATERMARK_MASK_CONTROL + o);
-    for (uint32_t set = 1; set <= 2; set++) {
-        wr(r, mmDPG_WATERMARK_MASK_CONTROL + o, SET(mask, DPG_WATERMARK_MASK_CONTROL, URGENCY_WATERMARK_MASK, set));
-        uint32_t t = rd(r, mmDPG_PIPE_URGENCY_CONTROL + o);
-        t = SET(t, DPG_PIPE_URGENCY_CONTROL, URGENCY_LOW_WATERMARK, out.latency);
-        t = SET(t, DPG_PIPE_URGENCY_CONTROL, URGENCY_HIGH_WATERMARK, out.line_time);
-        wr(r, mmDPG_PIPE_URGENCY_CONTROL + o, t);
-    }
-    wr(r, mmDPG_WATERMARK_MASK_CONTROL + o, mask);
-    g_wm_line_time = out.line_time;
-    g_wm_latency = out.latency;
+    uint32_t channels = nc < 9 ? CHANNELS[nc] : 1;
+    watermarks(r, j->crtc, m, lb, channels);
+    g_wm_for.crtc = j->crtc; g_wm_for.mode = *m; g_wm_for.lb = lb; g_wm_for.channels = channels; g_wm_for.valid = 1;
 }
 
 static void set_timing(job_t* j, const edid_mode_t* m) {

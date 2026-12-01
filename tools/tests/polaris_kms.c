@@ -12,7 +12,7 @@
  * sets are checked: the order Linux's helpers call them in, the PLL picked,
  * the encoders' and transmitters' parameters, the link's lanes and rate,
  * the sink's registers after training, the scanout surface, line buffer,
- * watermarks and LUT; a DP++ adaptor driven as DVI, a training that fails,
+ * watermarks (both sets, for power management's clocks too) and LUT; a DP++ adaptor driven as DVI, a training that fails,
  * a link too slow, a mode too fast.
  *   sh tools/tests/polaris_kms.sh */
 #define RADEON_MODEL
@@ -436,6 +436,15 @@ int main(int argc, char** argv) {
      *  clocks in kHz above 1 GHz, so the bandwidths come out lower than they are: the same marks
      *  amdgpu programs, on the safe side) */
     CHECK((urg >> 16) == 2720u * 1000000u / 241500u && (urg & 0xFFFF) == 16939);
+    /* power management's clocks (stage 3): set A for the highest, set B for the lowest - with this
+     * board's 8 channels Linux's sums give both the same mark; both again for the BIOS's clocks after */
+    uint32_t lt, la, lb;
+    pol_kms_watermarks(&lt, &la, &lb);
+    CHECK(lt == 2720u * 1000000u / 241500u && la == 16939 && lb == la);
+    CHECK(pol_kms_dpm_clocks(&r, 30000, 30000, 200000, 134000) == 1);
+    pol_kms_watermarks(&lt, &la, &lb);
+    CHECK(lt == 2720u * 1000000u / 241500u && la == 14170 && lb == 14170 && (R(mmDPG_PIPE_URGENCY_CONTROL) & 0xFFFF) == lb);
+    CHECK(pol_kms_dpm_clocks(&r, 0, 0, 0, 0) == 1 && (R(mmDPG_PIPE_URGENCY_CONTROL) & 0xFFFF) == 16939);
     CHECK(R(mmDC_LUT_30_COLOR) == 0x3FFFFFFF && R(mmDC_LUT_WRITE_EN_MASK) == 7 && (R(mmPRESCALE_GRPH_CONTROL) & 0x10));
     CHECK(R(mmFMT_BIT_DEPTH_CONTROL) == 0x11 && R(mmD1VGA_CONTROL) == 0);
     char info[160];
@@ -473,6 +482,14 @@ int main(int argc, char** argv) {
     tx = (const t_tx6*)g_calls[tx_pos(ATOM_TRANSMITTER_ACTION_ENABLE, 0)].ps;
     CHECK(tx->lanes == 8 && tx->phy == ATOM_PHY_ID_UNIPHYE && tx->hpd == 3);
     CHECK(((const t_dig5*)g_calls[dig_pos(A[L_STREAM_SETUP], 0)].ps)->lanes == 8);
+    /* ... and on a 2-channel board (an RX 460's 128 bits) the lowest clocks need set B's longer mark */
+    R(0x801) = 1u << 12;
+    CHECK(pol_kms_set(&r, 2, 2, 1, &big, fb, 2560, 1600, 2560, why, sizeof(why)) == 0);
+    CHECK(pol_kms_dpm_clocks(&r, 30000, 30000, 200000, 134000) == 1);
+    pol_kms_watermarks(&lt, &la, &lb);
+    CHECK(lb > la);                                               /* (CRTC 2's registers: the marks the code worked out) */
+    CHECK(pol_kms_dpm_clocks(&r, 0, 0, 0, 0) == 1);
+    R(0x801) = 3u << 12;
 
     /* a DP++ adaptor on the DisplayPort connector: an HDMI sink, driven as DVI (EDID by the DDC line) */
     g_sink = CONNECTOR_OBJECT_ID_HDMI_TYPE_A;

@@ -7,7 +7,8 @@
 # test's model of the BIOS's GetVoltageInfo and ComputeMemoryEnginePLL), and
 # stage 2b - the SMC's firmware and DPM started (kernel/polaris_smc.c,
 # polaris_power.c; rad_rd / rad_wr renamed model_rd / model_wr: the test's
-# SMC) with the real firmware images
+# SMC) with the real firmware images, and stage 3 (the screen, the limits, the
+# levels, the sensors)
 set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)

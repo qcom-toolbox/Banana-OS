@@ -110,6 +110,10 @@ uint32_t pol_kms_max_clock(radeon_t* r, int path, int kind);              /* kHz
 int      pol_kms_set(radeon_t* r, int crtc, int path, int digital, const edid_mode_t* m,
                      uint64_t fb_mc, int w, int h, int pitch_px, char* why, int cap);
 void     pol_kms_info(radeon_t* r, char* buf, int cap);                    /* (lsgpu: the last mode set, its link) */
+/* power management's clocks (10 kHz; 0: the BIOS's): the watermarks again for the mode set
+ * here - set A for the highest, set B for the lowest (1), or 0 if no mode was set here */
+int      pol_kms_dpm_clocks(radeon_t* r, uint32_t lo_mclk, uint32_t lo_sclk, uint32_t hi_mclk, uint32_t hi_sclk);
+void     pol_kms_watermarks(uint32_t* line_ns, uint32_t* a_ns, uint32_t* b_ns);
 /* mode m on CRTC crtc through output path, scanning out the w x h XRGB
  * surface at fb_mc (the memory controller's address), pitch_px pixels a
  * row: 0, or -1 (why) */
