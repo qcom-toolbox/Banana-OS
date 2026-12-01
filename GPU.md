@@ -318,6 +318,42 @@ checked against a model first.
 - `tools/tests/radeon_kms.sh` checks it on a model: the families, the BIOS
   found and parsed for an RX 580's id, the MC window refused, the ROM turned
   on through the SMC with the old ROM_CNTL untouched.
+- **Mode setting on DCE 11.2** (`kernel/polaris_kms.c`, after Linux 4.19's
+  dce_v11_0.c, atombios_crtc.c, atombios_encoders.c and atombios_dp.c; the
+  newer table layouts from amdgpu's `third_party/amdgpu/atombios.h`): the
+  monitor's sizes are set as on TeraScale, in the order Linux's helpers
+  call the BIOS's tables - the CRTC routed to the output's DIG, power
+  gating off, locked and blanked; SetPixelClock 1.7 (the BIOS works the
+  PLL out: a PHY's combo PLL for DVI / HDMI, the DTO for DisplayPort), the
+  timing, the scanout surface, the line buffer and the display's
+  watermarks (dce_v11_0's, `third_party/amdgpu/dce_v11_0_wm.c`), no
+  overscan or scaler; the CRTC on with its colour pipeline bypassed and a
+  linear LUT; the DIG's stream (DIGxEncoderControl 1.5) and the
+  transmitter (UNIPHYTransmitterControl 1.6, its hot-plug pin from the
+  BIOS's HPD record and GPIO table).
+  - DisplayPort: the AUX channel through ProcessAuxChannelTransaction
+    (`rad_atom_aux`): the sink's DPCD, its EDID by I2C over AUX, the lanes
+    and rate a mode needs (1.62 / 2.7 GHz, 5.4 GHz on DP 1.2 sinks), and
+    link training - clock recovery, then channel equalisation (TPS3 where
+    the sink has it), the voltage swing and pre-emphasis the sink asks for.
+    A DP++ adaptor (the BIOS says the sink is HDMI / DVI) is driven as DVI.
+  - HDMI and DVI get DVI signalling, as on TeraScale: 165 MHz (1080p60) a
+    link, 330 MHz on dual-link DVI-D. Not there: HDMI's own signalling and
+    audio, deep colour, spread spectrum, MST, eDP, two monitors. The display
+    clock stays where the BIOS left it (no SMU power management): modes
+    faster than it, or than the BIOS's pixel clock limit, are not offered.
+  - lsgpu shows the mode set and, on DisplayPort, the link trained.
+
+  `tools/tests/polaris_kms.sh` (in CI) checks it on a model RX 580's video
+  BIOS (DCE 11.2's table revisions, run by the real interpreter) with a
+  model DisplayPort sink behind the AUX table, 32- and 64-bit with ASan
+  and UBSan: 2560x1440 on DisplayPort - the sink's EDID over AUX, 4 lanes at
+  2.7 GHz, training raising the levels the sink asks for, its registers
+  after it; the order of every table call and their parameters; the
+  scanout, line buffer, watermarks (Linux's own figures), LUT and FMT;
+  1080p on HDMI through UNIPHY1's link B; 2560x1600 on dual-link DVI-D; a
+  DP++ adaptor; a sink that never recovers the clock, a link too slow, a
+  mode too fast.
 - **The memory controller and the GART** (`kernel/polaris_gmc.c`, after
   gmc_v8_0.c, the fields from AMD's headers in `third_party/amdgpu`):
   `gpu radeon 3d` on Polaris programs the memory controller - the video
@@ -467,9 +503,9 @@ checked against a model first.
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
 
-1. **Mode setting on DCE 11.2** - SetPixelClock v7 / DCE 11.2's PLLs,
-   SetCRTC_UsingDTDTiming, DIG encoders and UNIPHY transmitters for HDMI and
-   DVI; DisplayPort link training (most RX 580s have three DP outputs).
+1. ~~Mode setting on DCE 11.2~~ (done, above - not yet run on a card).
+   Later: HDMI signalling above 165 MHz (and its audio), the display clock
+   raised for faster modes.
 2. ~~The memory controller and the GART~~ (done, above - not yet run on a
    card; the memory controller's microcode is loaded by the video BIOS on
    these boards, to be checked on one).

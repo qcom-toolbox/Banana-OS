@@ -78,6 +78,11 @@ int pol_vm_selftest(char* why, int cap) { kstrlcpy(why, "model", (size_t)cap); r
 int pol_vm_ready(void) { return 0; }
 const char* pol_vm_status(void) { return "model"; }
 void amd_drm_stats(char* buf, int cap) { if (cap > 0) buf[0] = 0; }
+int pol_kms_probe(radeon_t* r, int path, uint8_t* e) { (void)r; (void)path; (void)e; return -1; }
+int pol_kms_path_kind(radeon_t* r, int path, int d) { (void)r; (void)path; (void)d; return RAD_OUT_NONE; }
+uint32_t pol_kms_max_clock(radeon_t* r, int path, int k) { (void)r; (void)path; (void)k; return 0; }
+int pol_kms_set(radeon_t* r, int c, int p, int d, const edid_mode_t* m, uint64_t fb, int w, int h, int pp, char* why, int cap) { (void)r; (void)c; (void)p; (void)d; (void)m; (void)fb; (void)w; (void)h; (void)pp; kstrlcpy(why, "model", (size_t)cap); return -1; }
+void pol_kms_info(radeon_t* r, char* b, int cap) { (void)r; if (cap) b[0] = 0; }
 int rad_atom_read_edid(radeon_t* r, uint8_t id, uint8_t* e) { (void)r; (void)id; (void)e; return -1; }
 void rad_atom_info(radeon_t* r, char* b, int cap) { (void)r; if (cap) b[0] = 0; }
 int rad_kms_path_kind(const rad_path_t* p, int d) { (void)p; (void)d; return 0; }

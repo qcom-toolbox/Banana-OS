@@ -440,6 +440,8 @@ jobs:
         run: sh tools/tests/radeon_gfx.sh
       - name: Test the Radeon RX 580 (Polaris) memory controller and GART on a model
         run: sh tools/tests/polaris_gmc.sh
+      - name: Test Radeon RX 580 (Polaris, DCE 11.2) mode setting and DisplayPort link training on a model video BIOS and sink
+        run: sh tools/tests/polaris_kms.sh
       - name: Test the Radeon RX 580 (Polaris) graphics engine, the apps' address spaces and the amdgpu interface on a model
         run: sh tools/tests/polaris_gfx.sh
       - name: Test both Mesa drivers on Intel models

@@ -39,7 +39,18 @@ Precision Insight, Inc., 2000 VA Linux Systems, Inc., 2002 Tungsten
 Graphics, Inc., 2014 Advanced Micro Devices, Inc.; MIT), unchanged;
 third_party/amdgpu/drm.h is Banana OS's own stand-in for the drm.h it
 includes. kernel/amdgpu_drm.c follows Linux 4.19's amdgpu_kms.c,
-amdgpu_cs.c, amdgpu_gem.c, amdgpu_ib.c and vi.c, the same terms. The Polaris
+amdgpu_cs.c, amdgpu_gem.c, amdgpu_ib.c and vi.c, the same terms.
+third_party/amdgpu/atombios.h and pptable.h are Linux 4.19's
+drivers/gpu/drm/amd/include/atombios.h and pptable.h (Copyright 2006-2007,
+2013 Advanced Micro Devices, Inc.; MIT), unchanged - the newer table
+layouts DCE 11.2's video BIOS uses; third_party/amdgpu/dce_11_2_kms.h is the
+part of Linux 4.19's dce_11_2_d.h and dce_11_2_sh_mask.h (Copyright 2016
+Advanced Micro Devices, Inc.) mode setting uses, the definitions unchanged;
+third_party/amdgpu/dce_v11_0_wm.c holds Linux 4.19's dce_v11_0.c display
+watermark functions (Copyright 2014 Advanced Micro Devices, Inc.),
+unchanged. kernel/polaris_kms.c follows dce_v11_0.c, atombios_crtc.c,
+atombios_encoders.c and atombios_dp.c (Copyright 2007-2011 Advanced Micro
+Devices, Inc., 2008 Red Hat Inc.), the same terms. The Polaris
 microcode is firmware/amd/polaris10_*.bin under firmware/amd/LICENSE.amdgpu.
 
 kernel/radeon_atom.c and kernel/radeon_kms.c follow Linux's radeon_bios.c,

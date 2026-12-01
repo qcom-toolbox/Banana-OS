@@ -299,6 +299,7 @@ static int from_shadow(radeon_t* r) {
 /* ── the interpreter ────────────────────────────────────────────────── */
 
 static spinlock_t g_atom_lock = SPINLOCK_INIT;   /* (one table at a time, as Linux's mutex) */
+static spinlock_t g_scratch_lock = SPINLOCK_INIT;   /* (what goes through the BIOS's scratch: EDID, AUX) */
 
 int rad_atom_cmd_rev(radeon_t* r, int index, uint8_t* frev, uint8_t* crev) {
     return r->atom && atom_parse_cmd_header(r->atom, index, frev, crev) ? 0 : -1;
@@ -351,6 +352,25 @@ static void read_clocks(radeon_t* r) {
     if (!c->default_dispclk) c->default_dispclk = 54000;            /* (540 MHz, DCE 5's default) */
 }
 
+/* a hot-plug pin's GPIO (GPIO_Pin_LUT, as amdgpu_atombios_lookup_gpio) */
+static void hpd_gpio(radeon_t* r, rad_path_t* rp, uint8_t id) {
+    uint16_t off, size;
+    uint8_t frev, crev;
+    if (!atom_parse_data_header(r->atom, GetIndexIntoMasterTable(DATA, GPIO_Pin_LUT), &size, &frev, &crev, &off)) return;
+    if (size < sizeof(ATOM_COMMON_TABLE_HEADER)) return;
+    uint32_t n = (size - sizeof(ATOM_COMMON_TABLE_HEADER)) / sizeof(ATOM_GPIO_PIN_ASSIGNMENT);
+    for (uint32_t i = 0; i < n && i < 64; i++) {
+        const uint8_t* p = bios_at(r, off + (uint32_t)sizeof(ATOM_COMMON_TABLE_HEADER) + i * (uint32_t)sizeof(ATOM_GPIO_PIN_ASSIGNMENT),
+                                   sizeof(ATOM_GPIO_PIN_ASSIGNMENT));
+        if (!p) return;
+        const ATOM_GPIO_PIN_ASSIGNMENT* a = (const ATOM_GPIO_PIN_ASSIGNMENT*)p;
+        if (a->ucGPIO_ID != id) continue;
+        rp->hpd_reg = a->usGpioPin_AIndex;
+        rp->hpd_mask = a->ucGpioPinBitShift < 32 ? 1u << a->ucGpioPinBitShift : 0;
+        return;
+    }
+}
+
 /* Object_Header: the display paths, each with its connector's DDC line
  * (radeon_get_atom_connector_info_from_object_table, without routers,
  * TV and the IGP's lane tables) */
@@ -385,7 +405,7 @@ static void read_paths(radeon_t* r) {
             if (((g & OBJECT_TYPE_MASK) >> OBJECT_TYPE_SHIFT) == GRAPH_OBJECT_TYPE_ENCODER && rp->nenc < 2)
                 rp->enc_obj[rp->nenc++] = g;
         }
-        /* the connector's records: its I2C one */
+        /* the connector's records: its I2C one, its hot-plug one */
         for (int j = 0; j < ct[0]; j++) {
             /* (ATOM_OBJECT_TABLE: the count, 3 padding, then 8-byte objects) */
             const uint8_t* o = bios_at(r, off + oh->usConnectorObjectTableOffset + offsetof(ATOM_OBJECT_TABLE, asObjects) +
@@ -397,6 +417,8 @@ static void read_paths(radeon_t* r) {
                 if (!rh || !rh[0] || !rh[1] || rh[0] > ATOM_MAX_OBJECT_RECORD_NUMBER) break;
                 if (rh[0] == ATOM_I2C_RECORD_TYPE && bios_at(r, rec, sizeof(ATOM_I2C_RECORD)))
                     rp->i2c_id = ((const ATOM_I2C_ID_CONFIG_ACCESS*)&((const ATOM_I2C_RECORD*)rh)->sucI2cId)->ucAccess;
+                if (rh[0] == ATOM_HPD_INT_RECORD_TYPE && bios_at(r, rec, sizeof(ATOM_HPD_INT_RECORD)))
+                    hpd_gpio(r, rp, ((const ATOM_HPD_INT_RECORD*)rh)->ucHPDIntGPIOID);
                 rec += rh[1];
             }
             break;
@@ -447,13 +469,54 @@ int rad_atom_read_edid(radeon_t* r, uint8_t i2c_id, uint8_t* edid) {
     args.ucLineNumber = i2c_id;
     args.ucRegIndex = 0;
     if (!r->atom->scratch || r->atom->scratch_size_bytes < 128) return -1;
-    if (rad_atom_exec(r, index, &args, sizeof(args)) != 0 || args.ucStatus != HW_ASSISTED_I2C_STATUS_SUCCESS) return -1;
-    memcpy(edid, r->atom->scratch, 128);
+    spin_lock(&g_scratch_lock);
+    int ok = rad_atom_exec(r, index, &args, sizeof(args)) == 0 && args.ucStatus == HW_ASSISTED_I2C_STATUS_SUCCESS;
+    if (ok) memcpy(edid, r->atom->scratch, 128);
+    spin_unlock(&g_scratch_lock);
+    if (!ok) return -1;
     static const uint8_t HDR[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
     if (memcmp(edid, HDR, 8)) return -1;
     uint8_t sum = 0;
     for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + edid[i]);
     return sum ? -1 : 0;
+}
+
+/* ── DisplayPort: one AUX transaction (amdgpu_atombios_dp_process_aux_ch) ── */
+
+
+
+int rad_atom_aux(radeon_t* r, uint8_t i2c_id, uint8_t hpd, const uint8_t* send, int n, uint8_t* recv, int cap, uint8_t* ack) {
+    *ack = 0;
+    if (!r->atom || !r->atom->scratch || r->atom->scratch_size_bytes < 4 + 32 || n < 4 || n > 20) return -2;
+    PROCESS_AUX_CHANNEL_TRANSACTION_PARAMETERS_V2 args;
+    memset(&args, 0, sizeof(args));
+    spin_lock(&g_scratch_lock);
+    uint8_t* base = (uint8_t*)(r->atom->scratch + 1);   /* (the request at 0, the reply at 16) */
+    memcpy(base, send, (size_t)n);
+    args.lpAuxRequest = 0 + 4;
+    args.lpDataOut = 16 + 4;
+    args.ucDataOutLen = 0;
+    args.ucChannelID = i2c_id;
+    args.ucDelay = 0;
+    args.ucHPD_ID = hpd;
+#ifdef POLARIS_KMS_MODEL       /* (tools/tests/polaris_kms.c: a DisplayPort sink answers) */
+    int rad_atom_aux_model(radeon_t* r, void* args, uint8_t* scratch);
+    int rc = rad_atom_aux_model(r, &args, base);
+#else
+    int rc = rad_atom_exec(r, GetIndexIntoMasterTable(COMMAND, ProcessAuxChannelTransaction), &args, sizeof(args));
+#endif
+    *ack = args.ucReplyStatus;
+    int got;
+    if (rc != 0 || args.ucReplyStatus == 3 || args.ucReplyStatus == 2) got = -2;   /* (2: flags not zero, 3: an error) */
+    else if (args.ucReplyStatus == 1) got = -1;                                      /* (a timeout) */
+    else {
+        got = args.ucDataOutLen;
+        if (got > cap) got = cap;
+        if (got > 16) got = 16;
+        if (recv && got > 0) memcpy(recv, base + 16, (size_t)got);
+    }
+    spin_unlock(&g_scratch_lock);
+    return got;
 }
 
 static const char* conn_name(uint8_t t) {

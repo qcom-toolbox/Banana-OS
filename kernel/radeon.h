@@ -28,6 +28,8 @@ typedef struct {
     uint8_t  i2c_id;          /* the DDC line (ProcessI2cChannelTransaction's line number); 0: none */
     uint8_t  nenc;
     uint16_t enc_obj[2];      /* its encoders' object ids (DVI-I: the DAC and the UNIPHY) */
+    uint16_t hpd_reg;         /* its hot-plug pin (HPD record -> GPIO_Pin_LUT): the GPIO register, 0: none */
+    uint32_t hpd_mask;        /* ... and its bit */
 } rad_path_t;
 
 /* the pixel clock PLLs' limits (FirmwareInfo), in 10 kHz units */
@@ -81,12 +83,27 @@ int  rad_atom_cmd_rev(radeon_t* r, int index, uint8_t* frev, uint8_t* crev);
 int  rad_atom_read_edid(radeon_t* r, uint8_t i2c_id, uint8_t* edid);
 /* the video BIOS's own description, for lsgpu */
 void rad_atom_info(radeon_t* r, char* buf, int cap);
+/* a DisplayPort AUX transaction through ProcessAuxChannelTransaction (Linux's
+ * amdgpu_atombios_dp_process_aux_ch): send[0..n) (its 4-byte header first)
+ * on the DDC/AUX line i2c_id; up to cap reply bytes into recv. The bytes
+ * received (>= 0), -1 a timeout, -2 an error; *ack the reply status byte */
+int  rad_atom_aux(radeon_t* r, uint8_t i2c_id, uint8_t hpd, const uint8_t* send, int n, uint8_t* recv, int cap, uint8_t* ack);
 
 /* radeon_kms.c: what an output is driven as (digital: the monitor's EDID
  * says it is a digital one - DVI-I carries both) */
 enum { RAD_OUT_NONE = 0, RAD_OUT_TMDS, RAD_OUT_VGA, RAD_OUT_DP };
 int      rad_kms_path_kind(const rad_path_t* p, int digital);
 uint32_t rad_kms_max_clock(radeon_t* r, const rad_path_t* p, int kind);   /* kHz */
+/* polaris_kms.c: the same on DCE 11.2 (Polaris), DisplayPort included -
+ * pol_kms_probe() first: the output's monitor (EDID through the DDC line,
+ * or I2C over AUX on DisplayPort: 0, or -1) and, on DisplayPort, what its
+ * link takes; then pol_kms_max_clock() and pol_kms_set() */
+int      pol_kms_probe(radeon_t* r, int path, uint8_t* edid);
+int      pol_kms_path_kind(radeon_t* r, int path, int digital);
+uint32_t pol_kms_max_clock(radeon_t* r, int path, int kind);              /* kHz */
+int      pol_kms_set(radeon_t* r, int crtc, int path, int digital, const edid_mode_t* m,
+                     uint64_t fb_mc, int w, int h, int pitch_px, char* why, int cap);
+void     pol_kms_info(radeon_t* r, char* buf, int cap);                    /* (lsgpu: the last mode set, its link) */
 /* mode m on CRTC crtc through output path, scanning out the w x h XRGB
  * surface at fb_mc (the memory controller's address), pitch_px pixels a
  * row: 0, or -1 (why) */
