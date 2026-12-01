@@ -39,6 +39,15 @@ void gfx_draw_text(int x, int y, const char* s, uint32_t fg, uint32_t bg) {
     g_draw_text_calls++;
 }
 
+/* (the toast's rounded frame and its shadow: drawn rectangles too) */
+void gfx_round_frame(int x, int y, int w, int h, int r, uint32_t fill, uint32_t line) {
+    (void)x; (void)y; (void)w; (void)h; (void)r; (void)fill; (void)line;
+    g_fill_rect_calls++;
+}
+void gfx_soft_shadow(int x, int y, int w, int h, int r, int spread, int dy, int alpha) {
+    (void)x; (void)y; (void)w; (void)h; (void)r; (void)spread; (void)dy; (void)alpha;
+}
+
 #include "../../kernel/notification.c"
 
 static int g_last_action = -1;

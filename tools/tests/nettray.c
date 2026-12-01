@@ -31,6 +31,7 @@ void gfx_draw_text(int x,int y,const char* t,uint32_t f,uint32_t b) {
     (void)f;(void)b;CHECK(x>=0 && y>=0 && x+(int)strlen(t)*8<=640 && y+8<=480);
     kstrlcat(frame,t,sizeof(frame));kstrlcat(frame,"\n",sizeof(frame));
 }
+int gfx_text_width(const char* s) { return (int)strlen(s) * 8; }   /* (the 8x8 font's, as gfx_draw_text above) */
 wifi_radio_t* wifi_from_device(netdev_t* d) { return d && d->is_wifi?d->priv:NULL; }
 const char* wifi_state_name(const wifi_radio_t* r) {
     static const char* n[]={"disconnected","scanning","authenticating","associating","WPA2 handshake","connected"};
