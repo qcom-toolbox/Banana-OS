@@ -525,11 +525,23 @@ static void gpu_setup(void) {
 const pol_gfx_cfg_t* pol_gfx_config(void) { return g_up ? &g_cfg : NULL; }
 
 static int fail(const char* what, char* why, int cap) {
+    /* the state as it stopped, before anything is halted: which unit waits
+     * (Linux's gfx_v8_0 status dump) and whether the CP's fetch faulted in
+     * the GART (VM context 0) - the first real RX 580 stopped mid-ring */
+    uint32_t grbm = R(mmGRBM_STATUS), rptr = R(mmCP_RB0_RPTR);
+    klog("radeon: Polaris CP stopped: GRBM_STATUS %08x STATUS2 %08x, SRBM_STATUS %08x STATUS2 %08x, CP_STAT %08x BUSY %08x "
+         "STALLED %08x %08x %08x, CPF_STATUS %08x STALLED %08x, ME_CNTL %08x, ME_HEADER %08x PFP_HEADER %08x, RLC_STAT %08x RLC_CNTL %08x, "
+         "VM0 fault status %08x addr %08x, RB0 rptr %u wptr %u (ours %u) base %08x cntl %08x\n",
+         grbm, R(mmGRBM_STATUS2), R(0x394), R(0x393), R(mmCP_STAT), R(mmCP_BUSY_STAT),
+         R(mmCP_STALLED_STAT1), R(mmCP_STALLED_STAT2), R(mmCP_STALLED_STAT3), R(mmCP_CPF_STATUS), R(mmCP_CPF_STALLED_STAT1),
+         R(mmCP_ME_CNTL), R(mmCP_ME_HEADER_DUMP), R(mmCP_PFP_HEADER_DUMP), R(mmRLC_STAT), R(mmRLC_CNTL),
+         R(0x536), R(0x53e), rptr, R(mmCP_RB0_WPTR), g_wptr, R(mmCP_RB0_BASE), R(mmCP_RB0_CNTL));
     cp_halt(1);
+    W(mmCP_INT_CNTL_RING0, 0);                  /* (no interrupt of its own after this) */
     W(mmRLC_CNTL, SETF(R(mmRLC_CNTL), RLC_CNTL, RLC_ENABLE_F32, 0));
     if (g_mem) pol_gart_unbind(GART_FIRST, NPAGES);
-    ksnprintf(g_status, sizeof(g_status), "failed: %s (GRBM_STATUS %08x, CP_RB0_RPTR %u, wptr %u)",
-              what, R(mmGRBM_STATUS), R(mmCP_RB0_RPTR), g_wptr);
+    ksnprintf(g_status, sizeof(g_status), "failed: %s (GRBM_STATUS %08x, CP_RB0_RPTR %u, wptr %u; the details: dmesg | grep CP)",
+              what, grbm, rptr, g_wptr);
     kstrlcpy(why, g_status, (size_t)cap);
     klog("radeon: Polaris graphics engine %s\n", g_status);
     return -1;
@@ -561,6 +573,19 @@ int pol_gfx_init(radeon_t* r, char* why, int cap) {
     g_ib_gpu = base + RING_BYTES + 4096u;
     g_seq = 0;
 
+    /* a CP left busy (an earlier try that stopped mid-ring): reset as
+     * Linux's gfx_v8_0_soft_reset, or the next try never gets a read */
+    if (R(mmGRBM_STATUS) & GRBM_STATUS__GUI_ACTIVE_MASK) {
+        cp_halt(1);
+        uint32_t t = R(mmGRBM_SOFT_RESET) | GRBM_SOFT_RESET__SOFT_RESET_CP_MASK | GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK;
+        W(mmGRBM_SOFT_RESET, t);
+        (void)R(mmGRBM_SOFT_RESET);
+        udelay_ish(50);
+        W(mmGRBM_SOFT_RESET, t & ~(GRBM_SOFT_RESET__SOFT_RESET_CP_MASK | GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK));
+        (void)R(mmGRBM_SOFT_RESET);
+        udelay_ish(50);
+        klog("radeon: Polaris graphics engine was busy (GRBM_STATUS %08x) - CP and GFX reset\n", R(mmGRBM_STATUS));
+    }
     g_fw[0] = (pol_fw_t){ me.version, me.feature };
     g_fw[1] = (pol_fw_t){ pfp.version, pfp.feature };
     g_fw[2] = (pol_fw_t){ ce.version, ce.feature };

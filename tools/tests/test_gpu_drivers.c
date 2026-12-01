@@ -38,11 +38,13 @@ const fb_info_t* fb_info(void) { return &g_fb; }
 int fb_available(void) { return 1; }
 static uintptr_t g_bar[6];
 uintptr_t pci_bar(const pci_dev_t* d, int bar, int* is_io) { (void)d; if (is_io) *is_io = 0; return bar >= 0 && bar < 6 ? g_bar[bar] : 0; }
-static uint16_t g_ggc, g_pch;
+static uint16_t g_ggc, g_pch, g_gpu_cmd = 0x0007;     /* (the card's command register: I/O, memory, bus master) */
+void pci_write16(uint8_t b, uint8_t dv, uint8_t fn, uint8_t off, uint16_t v) { (void)dv; (void)fn; if (b == 1 && off == 4) g_gpu_cmd = v; }
 uint16_t pci_read16(uint8_t b, uint8_t dv, uint8_t fn, uint8_t off) {
     (void)fn;
     if (b == 0 && dv == 0 && (off == 0x50 || off == 0x52)) return g_ggc;
     if (b == 0 && dv == 0x1F && off == 2) return g_pch;
+    if (b == 1 && off == 4) return g_gpu_cmd;
     return 0;
 }
 /* Record the display-to-render handoff without starting a render engine. */
@@ -289,6 +291,7 @@ static void radeon_case(const rcase_t* c) {
     }
     EQ("probe", r, 0);
     if (!g_reg_gpu) { g_fail = 1; return; }
+    EQ("the card's INTx off (it is never used), the rest kept", g_gpu_cmd, 0x0407);
     gpu_t* g = g_reg_gpu;
     uint32_t o = c->crtc_off;
     uint64_t off = ((uint64_t)fboff + 5120u * 1024u + 0x10000 + 0xFFF) & ~0xFFFull;

@@ -688,6 +688,11 @@ static int try_card(const pci_dev_t* d) {
     g_gpu.cursor_irq_safe = 1;
     g_gpu.info = rad_info;
     if (gpu_register(&g_gpu) < 0) { kstrlcpy(g_why, "no room for another display driver", sizeof(g_why)); return -1; }
+    /* this driver never uses the card's interrupt (it polls): its INTx line
+     * off at the card (PCI command bit 10) - a real RX 580 after a failed
+     * graphics engine start raised it with no one to answer, and the line
+     * (shared with the network card) was masked as a storm */
+    pci_write16(d->bus, d->dev, d->fn, 0x04, (uint16_t)(pci_read16(d->bus, d->dev, d->fn, 0x04) | 0x0400));
     ksnprintf(g_why, sizeof(g_why), "on: CRTC %d, DCE %d", found, f->dce);
     klog("radeon: %s - EXPERIMENTAL hardware cursor and vsync on CRTC %d; mode setting: %s\n", f->name, found,
          g_kms_why);
