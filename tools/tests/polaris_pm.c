@@ -15,7 +15,16 @@
  * (polaris_dpm.c is built with rad_atom_exec renamed model_exec), SMU_Info,
  * a GPIO pin table, FirmwareInfo's boot voltages - and every field that
  * matters checked in the SMC's byte order; then Linux's own PLL sums over
- * its range table, a kicker part's VDDC phases, EVV going wrong.
+ * its range table, a kicker part's VDDC phases, EVV going wrong. Stage 2b
+ * (kernel/polaris_smc.c, polaris_power.c, built with rad_rd / rad_wr renamed
+ * model_rd / model_wr): an SMC modelled - its RAM, indirect registers,
+ * messages, boot ROM - takes the real firmware images; what it holds after
+ * `gpu radeon power on` is checked (the image, the DPM / arbiter / fan
+ * tables and PM fuses where the firmware's own header puts them, the soft
+ * registers, the registers, every message and argument in Linux's order),
+ * then protected mode, a kicker part's image, the SK image, a refused
+ * message, the firmware not starting and the SMC going silent (the fan to
+ * full speed), AVFS, a part without an image.
  *   sh tools/tests/polaris_pm.sh */
 #define RADEON_MODEL
 #include "../../third_party/radeon/atom.c"
@@ -23,6 +32,8 @@
 #include "../../third_party/amdgpu/pptable_v1_0.h"
 #include "../../kernel/polaris_pm.h"
 #include "../../kernel/polaris_dpm.h"
+#include "../../kernel/polaris_power.h"
+#include "avfs_off.h"
 #include "../../third_party/amdgpu/smu74_discrete.h"
 #include "../../third_party/amdgpu/smu7_ppsmc.h"
 
@@ -70,7 +81,8 @@ static const uint32_t SCLK[8] = { 30000, 60000, 90000, 114500, 121500, 125700, 1
 static const uint16_t VDD[8] = { 750, 800, 900, 1000, 1050, 1100, 1150, 0xff07 };
 static uint16_t be16(uint32_t v) { return (uint16_t)((v & 0xff) << 8 | (v >> 8 & 0xff)); }   /* (the SMC's byte order) */
 static uint32_t be32(uint32_t v) { return (v & 0xff) << 24 | (v & 0xff00) << 8 | (v >> 8 & 0xff00) | v >> 24; }
-static int g_smu_info = 1;                   /* (stage 2a: the BIOS has an SMU_Info table) */
+static int g_smu_info = 1;
+static int g_avfs_table;                   /* (stage 2a: the BIOS has an SMU_Info table) */
 static const uint32_t MCLK[3] = { 30000, 100000, 200000 };
 
 typedef struct { int format, sclk_rev, sclk_n, pcie_n, short_by; } pp_shape_t;
@@ -142,6 +154,7 @@ static uint32_t make_pp(uint32_t off, pp_shape_t s) {
     pt->ucRevId = 4; pt->usTDP = 145; pt->usTDC = 132; pt->usMaximumPowerDeliveryLimit = 185;
     pt->usTjMax = 90; pt->usSoftwareShutdownTemp = 104; pt->usTemperatureLimitHotspot = 105;
     pt->usPowerTuneDataSetID = 1; pt->usClockStretchAmount = 1;
+    pt->usLowCACLeakage = 10000; pt->usHighCACLeakage = 20000;
     at += sizeof(*pt);
     /* the thermal controller and the fan (Fiji's table, revision 9) */
     h->usThermalControllerOffset = (uint16_t)(at - off);
@@ -156,6 +169,7 @@ static uint32_t make_pp(uint32_t off, pp_shape_t s) {
     ft->usPWMMin = 2000; ft->usPWMMed = 3500; ft->usPWMHigh = 10000; ft->usTMax = 10900;
     ft->ucFanControlMode = 1; ft->usFanPWMMax = 100; ft->usFanRPMMax = 3200; ft->ucTargetTemperature = 75;
     ft->usFanGainEdge = 100; ft->usFanGainHotspot = 200;
+    ft->ucTHyst = 2; ft->usFanOutputSensitivity = 0x9000; ft->ucMinimumPWMLimit = 30; ft->ulMinFanSCLKAcousticLimit = 30000;
     at += sizeof(*ft);
     uint32_t size = at - off - (uint32_t)s.short_by;
     h->sHeader.usStructureSize = (uint16_t)size;
@@ -225,6 +239,15 @@ static void make_bios(pp_shape_t s) {
     p16(gl, 4 + 2 * 4); B[gl + 2] = 1; B[gl + 3] = 1;
     p16(gl + 4, 0x1234); B[gl + 6] = 5; B[gl + 7] = VDDC_VRHOT_GPIO_PINID;
     p16(gl + 8, 0x1235); B[gl + 10] = 9; B[gl + 11] = 65;   /* (THERMAL_INT_OUTPUT_GPIO_PINID) */
+    /* ASIC_ProfilingInfo 3.6 (AVFS; amdgpu's layout: the offsets from tools/tests/polaris_pm.sh) */
+    if (g_avfs_table) {
+        uint32_t ap = 0x3000;
+        data_entry(GetIndexIntoMasterTable(DATA, ASIC_ProfilingInfo), ap);
+        p16(ap, AVFS_SIZE); B[ap + 2] = 3; B[ap + 3] = 6;
+        p32(ap + AVFS_ACONST0, 0x12345678);
+        p16(ap + AVFS_MAXV, 5600);
+        B[ap + AVFS_EN_CKSON] = 1; B[ap + AVFS_EN_FUSE_CKSON] = 1;
+    }
     /* the PowerPlay table */
     uint32_t pp = 0x1000;
     data_entry(GetIndexIntoMasterTable(DATA, PowerPlayInfo), pp);
@@ -253,6 +276,7 @@ static radeon_t* card(radeon_t* r) {
 /* the BIOS's two command tables stage 2a runs, modelled */
 static int g_evv_mv = 1120, g_evv_calls, g_pll_ok = 1;
 static uint32_t g_evv_sclk, g_evv_id;
+static int g_ac_calls;                       /* (stage 2b: the memory levels' MC settings asked for) */
 int model_exec(radeon_t* r, int index, void* params, int size) {
     if (index == GetIndexIntoMasterTable(COMMAND, GetVoltageInfo)) {
         /* (GET_VOLTAGE_INFO_INPUT_PARAMETER_V1_3: type, mode, the level, the engine clock; out: ulVoltageLevel) */
@@ -284,6 +308,21 @@ int model_exec(radeon_t* r, int index, void* params, int size) {
         #undef W16
         return 0;
     }
+    if (index == GetIndexIntoMasterTable(COMMAND, DynamicMemorySettings)) {
+        /* (the arbiter's F0 timings for an engine / memory clock pair - a pattern from the clocks; or a level's MC settings) */
+        uint32_t* q = (uint32_t*)params;
+        CHECK(size >= 8);
+        uint32_t flag = q[0] >> 24, clk = q[0] & 0xffffff;
+        if (flag == 2) {                                      /* (COMPUTE_ENGINE_PLL_PARAM) */
+            rad_wr(r, 0x9dd * 4, (clk / 100) << 16 | (q[1] / 100));
+            rad_wr(r, 0x9de * 4, (q[1] / 100) ^ 0x5000);
+            rad_wr(r, 0xa02 * 4, (rad_rd(r, 0xa02 * 4) & ~0x1fu) | ((clk / 10000) & 0x1f));
+            return 0;
+        }
+        CHECK(flag == 3 && q[1] < 3);                         /* (ADJUST_MC_SETTING_PARAM, the memory level) */
+        g_ac_calls++;
+        return 0;
+    }
     return rad_atom_exec(r, index, params, size);
 }
 
@@ -292,6 +331,253 @@ static int load(radeon_t* r, pp_shape_t s, char* why, int cap) {
     card(r);
     CHECK(rad_atom_init(r, why, cap) == 0);
     return pol_pm_init(r, why, cap);
+}
+
+/* ── stage 2b: the SMC modelled - its RAM, its indirect registers, its messages, its boot ROM ── */
+#define M_IDX  0x06B0u
+#define M_DATA 0x06B4u
+#define M_ACC  (0x92u * 4)
+#define M_MSG  (0x94u * 4)
+#define M_RESP (0x95u * 4)
+#define M_ARG  (0xa4u * 4)
+#define IX_RESET 0x80000000u
+#define IX_CLOCK 0x80000004u
+#define IX_PC    0x80000370u
+#define IX_RCU   0xc0000004u
+#define IX_SMU_STATUS 0xe0003088u
+#define IX_SMU_FW     0xe00030a4u
+#define IX_FDO_CTRL0  0xc0300064u
+#define IX_FDO_CTRL2  0xc030006cu
+static uint32_t S[0x40000 / 4];
+static struct { uint32_t ix, v; } IND[512];
+static int g_nind, g_autoinc, g_started, g_rom_up, g_no_start, g_dead_at, g_ac_calls;
+static uint32_t g_ix, g_resp, g_arg, g_fw_mode, g_efuse49, g_efuse67, g_nmsg;
+static uint16_t g_refuse;
+static struct { uint16_t m; uint32_t a; } LOG[256];
+static uint32_t ind_get(uint32_t ix) { for (int i = 0; i < g_nind; i++) if (IND[i].ix == ix) return IND[i].v; return 0; }
+static void ind_put(uint32_t ix, uint32_t v) {
+    for (int i = 0; i < g_nind; i++) if (IND[i].ix == ix) { IND[i].v = v; return; }
+    CHECK(g_nind < 512);
+    IND[g_nind].ix = ix; IND[g_nind].v = v; g_nind++;
+}
+static void smc_model(uint32_t fw_mode) {
+    memset(S, 0, sizeof(S)); memset(IND, 0, sizeof(IND)); memset(LOG, 0, sizeof(LOG));
+    g_nind = g_autoinc = g_started = g_rom_up = g_no_start = g_dead_at = g_ac_calls = 0;
+    g_ix = g_arg = g_nmsg = g_efuse49 = 0; g_refuse = 0;
+    g_resp = 1;                                         /* (the boot ROM's last answer) */
+    g_fw_mode = fw_mode;
+    g_efuse67 = 0xC8000000u;                            /* (the ring oscillator's fuse: 200 -> 2019 MHz) */
+    ind_put(IX_CLOCK, 1);                               /* (the SMC's clock off: no firmware running) */
+}
+uint32_t model_rd(radeon_t* r, uint32_t reg) {
+    if (reg == M_DATA) {
+        uint32_t ix = g_ix;
+        if (ix < 0x40000) { uint32_t v = S[ix / 4]; if (g_autoinc) g_ix += 4; return v; }
+        switch (ix) {
+        case IX_PC: return g_started ? 0x20200 : 0;
+        case IX_RCU: return 0x80u | (g_rom_up ? 0x10000u : 0);
+        case IX_SMU_FW: return g_fw_mode;
+        case 0xc0100000u + 49 * 4: return g_efuse49;
+        case 0xc0100000u + 67 * 4: return g_efuse67;
+        case 0xc0300068u: return 255;                   /* (CG_FDO_CTRL1: FMAX_DUTY100) */
+        case 0xc0300014u: return 47u << 9;              /* (CG_MULT_THERMAL_STATUS: 47 C) */
+        case 0xc0200014u: return 5u << 16 | 2u << 8;    /* (the current levels: engine 5, memory 2) */
+        case 0xc0300008u: return 128u << 9;             /* (CG_THERMAL_STATUS: the fan's duty) */
+        }
+        return ind_get(ix);
+    }
+    if (reg == M_RESP) return g_resp;
+    return rad_rd(r, reg);
+}
+void model_wr(radeon_t* r, uint32_t reg, uint32_t v) {
+    if (reg == M_IDX) { g_ix = v; return; }
+    if (reg == M_ACC) { g_autoinc = (v & 0x800) != 0; rad_wr(r, reg, v); return; }
+    if (reg == M_ARG) { g_arg = v; return; }
+    if (reg == M_RESP) { g_resp = v; return; }
+    if (reg == M_MSG) {
+        CHECK(g_nmsg < 256);
+        LOG[g_nmsg].m = (uint16_t)v; LOG[g_nmsg].a = g_arg; g_nmsg++;
+        if (g_dead_at && (int)g_nmsg >= g_dead_at) return;          /* (no answer: SMC_RESP_0 stays 0) */
+        if (v == 0x100 && g_rom_up) ind_put(IX_SMU_STATUS, 3);       /* (PPSMC_MSG_Test: the boot ROM checked the image - done, passed) */
+        g_resp = (uint16_t)v == g_refuse ? 0xFE : 1;
+        return;
+    }
+    if (reg == M_DATA) {
+        uint32_t ix = g_ix;
+        if (ix < 0x40000) { S[ix / 4] = v; if (g_autoinc) g_ix += 4; return; }
+        uint32_t old = ind_get(ix);
+        ind_put(ix, v);
+        if (ix == IX_RESET && (old & 1) && !(v & 1) && !g_no_start) {          /* (the reset let go) */
+            int clock_on = !(ind_get(IX_CLOCK) & 1);
+            if (!(g_fw_mode & 0x10000)) { if (clock_on) { g_started = 1; S[0x3f000 / 4] |= 1; } }
+            else if (!g_rom_up) g_rom_up = 1;
+            else if (ind_get(IX_SMU_STATUS) & 2) { g_started = 1; S[0x3f000 / 4] |= 1; }
+        }
+        return;
+    }
+    rad_wr(r, reg, v);
+}
+/* an SMC RAM range as the bytes the driver copied (each dword's most significant byte first) */
+static void smc_bytes(uint32_t addr, uint8_t* out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = (uint8_t)(S[(addr + i) / 4] >> (24 - 8 * ((addr + i) & 3)));
+}
+
+extern const uint8_t pol_fw_smc[], pol_fw_smc_k[], pol_fw_smc_sk[];
+void pol_power_model_reset(void);
+static const uint16_t MSGS[] = { 0x14A /* EnableVRHotGPIOInterrupt */, 0x5D /* NoDisplay */, 0x109 /* Voltage_Cntl_Enable */,
+    0x62 /* EnableULV */, 0x18F /* MASTER_DeepSleep_ON */, 0x301 /* Didt_Block_Function */, 0x14E /* DPM_Enable */,
+    0x150 /* MCLKDPM_Enable */, 0x136 /* PCIeDPM_Enable */, 0x53 /* EnableCac */, 0x169 /* TDCLimitEnable */,
+    0x185 /* PkgPwrLimitEnable */, 0x187 /* PkgPwrSetLimit */, 0x188 /* OverDriveSetTargetTdp */, 0x10A /* Thermal_Cntl_Enable */,
+    0x209 /* SetFanMinPwm */, 0x206 /* SetFanSclkTarget */, 0x5B /* StartFanControl */, 0x205 /* SetFanRpmMax */,
+    0x20A /* SetFanTemperatureTarget */, 0x306 /* SetVBITimeout */, 0x5E /* HasDisplay */, 0x145 /* SCLKDPM_SetEnabledMask */,
+    0x146 /* MCLKDPM_SetEnabledMask */ };
+
+/* one try of `gpu radeon power on` on the model card: the SMC's mode word, the PCI revision */
+static int power_on(radeon_t* r, uint32_t fw_mode, uint32_t rev, char* why, int cap) {
+    pp_shape_t rx580 = { 7, 1, 8, 2, 0 };
+    g_pci_rev = rev;
+    CHECK(load(r, rx580, why, cap) == 0 && pol_dpm_build(r, why, cap) == 0);
+    g_pci_rev = 0xc7;
+    pol_power_model_reset();
+    smc_model(fw_mode);
+    memset(g_regs + (0x9dd * 4) / 4, 0, 4);
+    g_regs[(0x9dd * 4) / 4] = 0xAAAA0001; g_regs[(0x9de * 4) / 4] = 0xBBBB0002; g_regs[(0xa02 * 4) / 4] = 0xC;
+    g_regs[(0xc200 * 4) / 4] = 0xE0000000;              /* (GRBM_GFX_INDEX: broadcast - put back after DIDT) */
+    return pol_power_start(r, 0, 0, why, cap);
+}
+
+static void stage2b(void) {
+    radeon_t r;
+    char why[200], info[2048];
+    uint8_t b[64];
+    /* ── non-protected mode, the hard key: polaris10_smc.bin ── */
+    CHECK(power_on(&r, 0x20000, 0xc7, why, sizeof(why)) == 0);
+    if (g_verbose) printf("%s\n", why);
+    CHECK(strstr(why, "DPM on: SMC firmware 171a00 (polaris10_smc.bin, non-protected mode), 8 engine levels, memory at its top level, the fan under the SMC"));
+    const pol_power_t* ps = pol_power_state();
+    CHECK(ps && ps->on && !ps->avfs && ps->didt && ps->fan_smc && ps->fuzzy_fan && ps->failed_msgs == 0 && ps->sclk_mask == 0xff && ps->mclk_mask == 4);
+    /* the image at 0x20000 as Linux writes it (its dwords as they are), the jump at 0 */
+    const uint8_t* img = pol_fw_smc + 256;
+    for (uint32_t i = 0; i < 129960 / 4; i++) {
+        uint32_t w = (uint32_t)img[4 * i] | (uint32_t)img[4 * i + 1] << 8 | (uint32_t)img[4 * i + 2] << 16 | (uint32_t)img[4 * i + 3] << 24;
+        uint32_t a = 0x20000 + 4 * i;
+        /* (but where the driver wrote since: the DPM, arbiter, fan tables, fuses, soft registers - checked below) */
+        if (a >= 0x3f000) break;
+        if (a >= 0x3f114 && a < 0x3f294) continue;
+        if (S[a / 4] != w) { printf("image dword at %x: %x, not %x\n", a, S[a / 4], w); CHECK(0); }
+    }
+    CHECK(S[0] == 0xE0008040u && !g_autoinc);
+    /* the firmware's own header said where its tables are */
+    const uint32_t DPM = 0x3f294, SOFT = 0x3fa28, FAN = 0x3fa04, ARB = 0x3f114, FUSES = 0x3faa0;
+    /* the DPM table: stage 2a's, its 4-byte fields as the SMC reads them */
+    const SMU74_Discrete_DpmTable* t = pol_dpm_table();
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, GraphicsLevel[0].MinVoltage)) / 4] == (750 * 4 | 800u * 4 << 15 | 1u << 30));
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, GraphicsLevel[7].MinVoltage)) / 4] == (1120 * 4 | 950u * 4 << 15 | 1u << 30));
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, MemoryLevel[2].MclkFrequency)) / 4] == 200000);
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, SystemFlags)) / 4] == 5 && S[(DPM + offsetof(SMU74_Discrete_DpmTable, VRConfig)) / 4] == 0x05030001);
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, SclkStepSize)) / 4] == 0x4000);
+    smc_bytes(DPM + offsetof(SMU74_Discrete_DpmTable, GraphicsLevel), b, 64);
+    CHECK(!memcmp(b, &t->GraphicsLevel[0], 64));
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, GraphicsPIDController)) / 4] == 0);   /* (the PID controllers: not sent) */
+    /* the clock stretcher: levels 1 - 6 on; the voltage offsets from the ring oscillator */
+    smc_bytes(DPM + offsetof(SMU74_Discrete_DpmTable, Sclk_CKS_masterEn0_7), b, 1);
+    CHECK(b[0] == 0x7E);
+    smc_bytes(DPM + offsetof(SMU74_Discrete_DpmTable, Sclk_voltageOffset), b, 8);
+    CHECK(b[0] == 3 && b[1] == 8);
+    smc_bytes(DPM + offsetof(SMU74_Discrete_DpmTable, LdoRefSel), b, 1);
+    CHECK(b[0] == 6);
+    /* the arbiter: F0's timings copied to F1, F1 in use; each pair's timings from the BIOS, the index F1 */
+    CHECK(g_regs[(0x9fc * 4) / 4] == 0xAAAA0001 && g_regs[(0x9ff * 4) / 4] == 0xBBBB0002 && (g_regs[(0xa02 * 4) / 4] & 0x3e0) == 0xC << 5);
+    CHECK((g_regs[(0x9fa * 4) / 4] & 0xff) == 0x0b && (g_regs[(0x96f * 4) / 4] & 0xf) == 0xf);
+    CHECK(S[ARB / 4] >> 24 == 0x0b && (S[ARB / 4] & 0xFFFFFF) == ((300u << 16 | 300) & 0xFFFFFF));
+    CHECK(S[(ARB + (7 * 4 + 2) * 12) / 4] == (1340u << 16 | 2000) && S[(ARB + (7 * 4 + 2) * 12 + 4) / 4] == (2000u ^ 0x5000));
+    CHECK(g_ac_calls == 8 * 3);
+    /* the PM fuses: TDC, the fuzzy fan's step (the default: the table's has bit 15), the leakage; LPML from the firmware's own */
+    smc_bytes(FUSES, b, 48);
+    const SMU74_Discrete_PmFuses* f = (const SMU74_Discrete_PmFuses*)b;
+    CHECK(f->SviLoadLineEn == 1 && f->SviLoadLineVddC == 0xF && f->SviLoadLineTrimVddC == 3 && f->TDC_VDDC_PkgLimit == be16(132 * 128));
+    CHECK(f->TDC_VDDC_ThrottleReleaseLimitPerc == 0xFD && f->TDC_MAWt == 0x19 && f->TdcWaterfallCtl == 5);
+    uint32_t lpml = (uint32_t)img[FUSES - 0x20000 + 32] | (uint32_t)img[FUSES - 0x20000 + 33] << 8 | (uint32_t)img[FUSES - 0x20000 + 34] << 16 | (uint32_t)img[FUSES - 0x20000 + 35] << 24;
+    CHECK(f->LPMLTemperatureMin == (uint8_t)(lpml >> 16) && f->LPMLTemperatureMax == (uint8_t)(lpml >> 8));
+    smc_bytes(FUSES + offsetof(SMU74_Discrete_PmFuses, FuzzyFan_PwmSetDelta), b, 2);
+    CHECK(b[0] == 4836 >> 8 && b[1] == (4836 & 0xff));
+    smc_bytes(FUSES + offsetof(SMU74_Discrete_PmFuses, BapmVddCBaseLeakageHiSidd), b, 4);
+    CHECK(b[0] == 51200 >> 8 && b[1] == 0 && b[2] == 25600 >> 8 && b[3] == 0);
+    /* the fan table: the PowerPlay table's curve in the SMC's terms */
+    CHECK(S[FAN / 4] == 45 && S[FAN / 4 + 1] == (65u << 16 | 109) && S[FAN / 4 + 2] == (31u << 16 | 133) && S[FAN / 4 + 3] == (51u << 16 | 1));
+    CHECK(S[FAN / 4 + 4] == (2u << 16 | 1) && S[FAN / 4 + 5] >> 16 == 5 && S[FAN / 4 + 7] == 625000 && S[FAN / 4 + 8] >> 16 == 255);
+    /* the soft registers, the registers */
+    CHECK(S[(SOFT + offsetof(SMU74_SoftRegisters, VoltageChangeTimeout)) / 4] == 0x1000);
+    CHECK(S[(SOFT + offsetof(SMU74_SoftRegisters, PreVBlankGap)) / 4] == 0x64 && S[(SOFT + offsetof(SMU74_SoftRegisters, VBlankTimeout)) / 4] == 200);
+    CHECK((ind_get(0xc0200000u) & 0x405) == 0x401);                      /* (GENERAL_PWRMGT: on, voltage control, thermal protection) */
+    CHECK((ind_get(0xc0200008u) & 0x200031) == 0x200000);                 /* (SCLK_PWRMGT_CNTL: dynamic PM, not off) */
+    CHECK(ind_get(0xc02001a8u) == 0x3FFFC102 && ind_get(0xc02001a8u + 28) == 0x3FFFC000 && (ind_get(0xc0200044u) & 0xfffff) == 0xC8);
+    CHECK((ind_get(0xc0200060u) & 0x3000003) == 0x1000000 && ind_get(0xc0200230u) == 16466u * 100);
+    CHECK(ind_get(0xc020015cu) == 0x00040035 && ind_get(0xc0400160u) == 0x500005 && ind_get(0xc0400130u) == 0x400005);
+    CHECK((ind_get(0xc0300004u) & 0x3fc007) == (104u << 14 | 2) && (ind_get(0xc030000cu) & 0xf00ff00) == 104u << 8);
+    CHECK((ind_get(IX_FDO_CTRL2) & 0xfe003800u) == (0x28u << 25 | 1u << 11) && (ind_get(0xc0200350u) & 1) == 0);
+    CHECK(g_regs[(0xd80 * 4) / 4] & 0x80000000u);
+    CHECK(g_regs[(0xc200 * 4) / 4] == 0xE0000000);                     /* (GRBM_GFX_INDEX put back) */
+    /* the messages, in Linux's order, with their arguments */
+    if (g_verbose) for (uint32_t i = 0; i < g_nmsg; i++) printf("msg %2u: %03x %x\n", i, LOG[i].m, LOG[i].a);
+    CHECK(g_nmsg == sizeof(MSGS) / sizeof(MSGS[0]));
+    for (uint32_t i = 0; i < g_nmsg; i++) if (LOG[i].m != MSGS[i]) { printf("message %u: %x, not %x\n", i, LOG[i].m, MSGS[i]); CHECK(0); }
+    CHECK(LOG[5].a == 0x1050303 && LOG[12].a == 185u << 8 && LOG[13].a == 145u * 256 && LOG[15].a == 30 && LOG[16].a == 300);
+    CHECK(LOG[17].a == 0 /* FAN_CONTROL_FUZZY */ && LOG[18].a == 3200 && LOG[19].a == 75 && LOG[20].a == 333 && LOG[22].a == 0xff && LOG[23].a == 4);
+    /* lsgpu */
+    pol_power_info(info, sizeof(info));
+    if (g_verbose) printf("%s", info);
+    CHECK(strstr(info, "now: engine 1257 MHz (level 5), memory 2000 MHz (level 2), 47 C, fan 50 %"));
+    /* started already: nothing again */
+    uint32_t n = g_nmsg;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == 0 && g_nmsg == n);
+
+    /* ── protected mode: the boot ROM checks the image (PPSMC_MSG_Test at 0x20000), then it is restarted; a kicker part's image ── */
+    CHECK(power_on(&r, 0x30000, 0xe7, why, sizeof(why)) == 0 && strstr(why, "SMC firmware 2171100 (polaris10_k_smc.bin, protected mode)"));
+    CHECK(LOG[0].m == 0x100 && LOG[0].a == 0x20000 && LOG[1].m == 0x14A);
+    /* no hard key: the SK image (a kicker part run as not one: ULV's phases recomputed) */
+    CHECK(power_on(&r, 0x10000, 0xe7, why, sizeof(why)) == 0 && strstr(why, "SMC firmware 171100 (polaris10_smc_sk.bin, protected mode)"));
+    smc_bytes(DPM + offsetof(SMU74_Discrete_DpmTable, Ulv.VddcPhase), b, 1);
+    CHECK(b[0] == 0);
+    /* a message the SMC refuses: counted, the rest goes on */
+    pp_shape_t rx580 = { 7, 1, 8, 2, 0 };
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000); g_refuse = 0x136;
+    CHECK(pol_power_start(&r, 75, 500, why, sizeof(why)) == 0 && strstr(why, "some messages refused"));
+    CHECK(pol_power_state()->failed_msgs == 1 && pol_power_state()->last_failed == 0x136);
+    CHECK(LOG[20].a == 266 && S[(SOFT + offsetof(SMU74_SoftRegisters, VBlankTimeout)) / 4] == 700);   /* (75 Hz, 500 us of vblank) */
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "1 of 24 messages refused by the SMC (the last 136)"));
+
+    /* ── going wrong: the firmware never starts - the fan to full speed ── */
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000); g_no_start = 1;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == -1 && strstr(why, "the SMC firmware did not start (non-protected mode)") && strstr(why, "full speed"));
+    CHECK((ind_get(IX_FDO_CTRL0) & 0xff) == 255 && (ind_get(IX_FDO_CTRL2) & 0x38ff) == 1u << 11 && !pol_power_state());
+    pol_power_info(info, sizeof(info));
+    CHECK(strstr(info, "power management: failed: the SMC firmware did not start"));
+    /* the SMC stops answering at DPM_Enable */
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000); g_dead_at = 7;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == -1 && strstr(why, "stopped answering (DPM)") && (ind_get(IX_FDO_CTRL0) & 0xff) == 255);
+    /* AVFS fused on: ASIC_ProfilingInfo 3.6 needed */
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000); g_efuse49 = 1;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == -1 && strstr(why, "AVFS is fused on but the BIOS has no ASIC_ProfilingInfo 3.6"));
+    g_avfs_table = 1;
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000); g_efuse49 = 1;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == 0 && pol_power_state()->avfs && strstr(why, ", AVFS"));
+    CHECK(LOG[14].m == 0x10A && LOG[15].m == 0x305 && LOG[15].a == 0x5 && LOG[16].m == 0x26A);   /* (Thermal_Cntl_Enable, SetGBDroopSettings, EnableAvfs) */
+    CHECK(S[(DPM + offsetof(SMU74_Discrete_DpmTable, MaxVoltage)) / 4] >> 16 == 5600);
+    smc_bytes(0x3fb6c, b, 12);                                            /* (AvfsMeanNSigma: Aconstant[0]) */
+    CHECK(b[0] == 0x12 && b[1] == 0x34 && b[2] == 0x56 && b[3] == 0x78);
+    g_avfs_table = 0;
+    /* not Polaris 10: no image for it */
+    CHECK(load(&r, rx580, why, sizeof(why)) == 0 && pol_dpm_build(&r, why, sizeof(why)) == 0);
+    pol_power_model_reset(); smc_model(0x20000);
+    r.family = CHIP_POLARIS11;
+    CHECK(pol_power_start(&r, 0, 0, why, sizeof(why)) == -1 && strstr(why, "only Polaris 10") && g_nmsg == 0 && S[0x20000 / 4] == 0);
 }
 
 int main(int argc, char** argv) {
@@ -416,6 +702,7 @@ int main(int argc, char** argv) {
     pol_dpm_info(info, sizeof(info));
     CHECK(strstr(info, "DPM table: leakage ID ff07 not worked out"));
     g_evv_mv = 1120;
+    stage2b();
     /* the SMC running firmware from its RAM, in protected mode (the data register: clocks on, PC >= 0x20100, SMU_MODE) */
     g_regs[SMC_IND_DATA_11 / 4] = 0x30000;
     CHECK(load(&r, rx580, why, sizeof(why)) == 0);
@@ -438,6 +725,6 @@ int main(int argc, char** argv) {
     pol_pm_info(info, sizeof(info));
     CHECK(strstr(info, "power: ") == info);
     CHECK(pol_dpm_build(&r, why, sizeof(why)) == -1 && strstr(why, "no PowerPlay table read"));
-    printf("PASS: Polaris power management model, stages 1 and 2a (PowerPlay table %d engine / %d memory levels, voltages, limits, fan; broken tables refused; the DPM table built - EVV, PLLs, levels, rails)\n", 8, 3);
+    printf("PASS: Polaris power management model, stages 1, 2a and 2b (PowerPlay table %d engine / %d memory levels, voltages, limits, fan; broken tables refused; the DPM table built - EVV, PLLs, levels, rails; the SMC's firmware loaded and DPM started - %d messages, its tables, the fan; failures)\n", 8, 3, (int)(sizeof(MSGS) / sizeof(MSGS[0])));
     return 0;
 }

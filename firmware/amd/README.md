@@ -44,3 +44,12 @@ gfx_v8_0.c did with `amdgpu.fw_load_type=0`.
 
 The compute and SDMA microcode is loaded by `kernel/polaris_rings.c`, as
 Linux 4.19's gfx_v8_0.c and sdma_v3_0.c did with `amdgpu.fw_load_type=0`.
+
+| file | what | bytes |
+|------|------|-------|
+| polaris10_smc.bin    | the SMC (power management controller), parts with the hard key | 130216 |
+| polaris10_k_smc.bin  | the SMC, "kicker" parts (67DF revisions E0 / E3 / E4 / E5 / E7 / EF, 6FDF EF) | 130244 |
+| polaris10_smc_sk.bin | the SMC, parts without the hard key | 130196 |
+
+The SMC's firmware is loaded by `kernel/polaris_smc.c` only on
+`gpu radeon power on`, as Linux 4.19's polaris10_smumgr.c loads it.

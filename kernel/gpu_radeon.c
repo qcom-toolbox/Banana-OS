@@ -37,6 +37,7 @@
 #include "polaris_vm.h"
 #include "polaris_pm.h"
 #include "polaris_dpm.h"
+#include "polaris_power.h"
 #include "../third_party/radeon/evergreen_wm.h"
 #include "edid.h"
 #include "fs.h"
@@ -118,6 +119,7 @@ static uint64_t g_cur_off;                 /* the cursor image's offset in video
 static uint64_t g_vram_mc;                 /* ... where the memory controller puts it */
 static int g_cur_w, g_cur_h;
 #define NEW_FB_OFF (64ull << 20)
+static edid_mode_t g_cur_mode;                 /* the mode set here (its clock 0: the firmware's) */
 static uint32_t g_mode_khz;                   /* the pixel clock of a mode set here; 0: the firmware's */
 static void rad_display_watermarks(void);
 
@@ -172,6 +174,7 @@ static int rad_set_mode(gpu_t* g, int w, int h) {
     g_cur_w = w;
     g_cur_h = h;
     g_mode_khz = best->clock;
+    g_cur_mode = *best;
     rad_display_watermarks();
     gpu_set_framebuffer(va, w, h, pitch * 4);
     return 0;
@@ -316,6 +319,7 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
         if (g_dce >= 11 && n < cap) n += polaris_info(buf + n, cap - n);
         if (g_dce >= 11 && n < cap) { pol_pm_info(buf + n, cap - n); n += (int)strlen(buf + n); }
         if (g_dce >= 11 && n < cap && pol_pm_table()) { pol_dpm_info(buf + n, cap - n); n += (int)strlen(buf + n); }
+        if (g_dce >= 11 && n < cap && pol_pm_table()) { pol_power_info(buf + n, cap - n); n += (int)strlen(buf + n); }
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
                                     g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
         if (g_dce >= 11 && pol_vm_ready() && n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "apps' address spaces: %s\n", pol_vm_status());
@@ -399,6 +403,21 @@ static void rad_display_watermarks(void) {
          "latency %u ns, line %u ns, priority mark %u, always on (was %08x)%s\n",
          g_crtc_n, khz, hdisp, vtotal, htotal, in.mclk_khz / 1000, in.dram_channels, in.sclk_khz / 1000, lb,
          w.latency, w.line_time, w.priority_mark, before, w.linux_forces_high ? "; Linux would force it high too" : "");
+}
+
+/* `gpu radeon power on`: Polaris power management stage 2b - the SMC's
+ * firmware loaded and DPM started (kernel/polaris_power.c); the display
+ * gap from the mode set here (the firmware's: not known, 60 Hz taken) */
+int gpu_radeon_power(char* msg, int cap) {
+    if (!g_reg || g_dce < 11) { kstrlcpy(msg, "no Radeon RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
+    uint32_t hz = 0, vblank_us = 0;
+    if (g_cur_mode.clock && g_cur_mode.vtotal > g_cur_mode.vdisplay) {
+        hz = g_cur_mode.refresh;
+        vblank_us = (uint32_t)(g_cur_mode.vtotal - g_cur_mode.vdisplay) * g_cur_mode.htotal * 1000u / g_cur_mode.clock;
+    }
+    int rc = pol_power_start(&g_rad, hz, vblank_us, msg, cap);
+    klog("radeon: Polaris power: %s\n", msg);
+    return rc;
 }
 
 /* `gpu radeon 3d`: the 3D engine started (and tested) */

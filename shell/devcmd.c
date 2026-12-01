@@ -185,6 +185,21 @@ int devcmd_dispatch(int argc, char** argv) {
             say(msg);
             return 1;
         }
+        if (argc >= 3 && !strcmp(argv[1], "radeon") && !strcmp(argv[2], "power")) {
+            /* Polaris power management (stage 2b): only when asked for by name - the fan and the
+             * temperature limits go to the SMC's firmware, and only a restart gives them back */
+            if (argc < 4 || strcmp(argv[3], "on")) {
+                say("usage: gpu radeon power on   (RX 470 / 480 / 570 / 580: loads the card's SMC firmware and starts "
+                    "its power management - the clocks move with the load, the SMC runs the fan; UNTESTED on a real "
+                    "card: watch the fan and the temperature in lsgpu, and restart to undo)");
+                return 1;
+            }
+            char msg[240];
+            int r = gpu_radeon_power(msg, sizeof(msg));
+            terminal_write(r == 0 ? "gpu radeon power: " : "gpu radeon power: not started: ");
+            say(msg);
+            return 1;
+        }
         if (argc >= 2 && !strcmp(argv[1], "load")) {
             /* the 3D engine's load over a second (as Task Manager shows it) and the video memory apps hold */
             if (gpu_load() < 0) { say("gpu load: not measured with this driver (the Radeon HD 5000-7000 3D driver measures it)"); return 1; }
@@ -195,7 +210,7 @@ int devcmd_dispatch(int argc, char** argv) {
             say(b);
             return 1;
         }
-        if (argc < 2 || strcmp(argv[1], "experimental")) { say("usage: gpu experimental [on | off] | gpu load | gpu radeon dump [folder] | gpu radeon 3d   (lsgpu: the graphics card)"); return 1; }
+        if (argc < 2 || strcmp(argv[1], "experimental")) { say("usage: gpu experimental [on | off] | gpu load | gpu radeon dump [folder] | gpu radeon 3d | gpu radeon power on   (lsgpu: the graphics card)"); return 1; }
         if (!strcmp(w, "on")) {
             gpu_set_experimental(1);
             say("gpu: experimental drivers on (AMD Radeon HD 5000-7000: resolutions, hardware cursor, vsync; RX 400/500: cursor and vsync)");

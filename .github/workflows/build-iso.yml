@@ -442,7 +442,7 @@ jobs:
         run: sh tools/tests/polaris_gmc.sh
       - name: Test Radeon RX 580 (Polaris, DCE 11.2) mode setting and DisplayPort link training on a model video BIOS and sink
         run: sh tools/tests/polaris_kms.sh
-      - name: Test the Radeon RX 580 (Polaris) PowerPlay table read and the SMC's DPM table built from a model video BIOS
+      - name: Test the Radeon RX 580 (Polaris) PowerPlay table read, the SMC's DPM table built and DPM started on a model video BIOS and SMC
         run: sh tools/tests/polaris_pm.sh
       - name: Test the Radeon RX 580 (Polaris) graphics engine, compute queue and SDMA, the apps' address spaces and the amdgpu interface on a model
         run: sh tools/tests/polaris_gfx.sh

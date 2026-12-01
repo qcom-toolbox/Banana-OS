@@ -65,6 +65,7 @@ int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*f)(void)) { (void)c; (void
 #include "radeon.h"
 #include "polaris_pm.h"
 #include "polaris_dpm.h"
+#include "polaris_power.h"
 int rad_family(uint16_t d) { (void)d; return -1; }
 const char* rad_family_name(int f) { (void)f; return "?"; }
 int rad_atom_init(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "model: no video BIOS", (size_t)cap); return -1; }
@@ -87,6 +88,8 @@ void pol_pm_info(char* b, int cap) { if (cap) b[0] = 0; }
 const pol_pp_t* pol_pm_table(void) { return NULL; }
 int pol_dpm_build(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "model", (size_t)cap); return -1; }
 void pol_dpm_info(char* b, int cap) { if (cap) b[0] = 0; }
+int pol_power_start(radeon_t* r, uint32_t hz, uint32_t vb, char* why, int cap) { (void)r; (void)hz; (void)vb; kstrlcpy(why, "model", (size_t)cap); return -1; }
+void pol_power_info(char* b, int cap) { if (cap) b[0] = 0; }
 int pol_kms_probe(radeon_t* r, int path, uint8_t* e) { (void)r; (void)path; (void)e; return -1; }
 int pol_kms_path_kind(radeon_t* r, int path, int d) { (void)r; (void)path; (void)d; return RAD_OUT_NONE; }
 uint32_t pol_kms_max_clock(radeon_t* r, int path, int k) { (void)r; (void)path; (void)k; return 0; }

@@ -356,6 +356,42 @@ checked against a model first.
   the model RX 580's BIOS (the two BIOS tables modelled) and checks the
   fields in the SMC's byte order, Linux's own PLL sums, a kicker part, EVV
   going wrong.
+- **Power management, stage 2b: DPM started** - only on `gpu radeon power
+  on` (Polaris 10: RX 470 / 480 / 570 / 580), never by itself: once the
+  SMC's firmware is loaded the fan and the temperature limits are its, and
+  only a restart gives them back to the BIOS. `kernel/polaris_smc.c` (after
+  Linux 4.19's smu7_smumgr.c and polaris10_smumgr.c) reaches the SMC's RAM,
+  registers and messages and loads its firmware (`firmware/amd/
+  polaris10_smc.bin`, `polaris10_k_smc.bin` for kicker parts,
+  `polaris10_smc_sk.bin` without the hard key) in the mode SMU_FIRMWARE
+  says - protected: the boot ROM checks it - then reads its header for where
+  its tables are. The engines' microcode stays loaded by this driver, so the
+  SMC is not asked to load it. `kernel/polaris_power.c` (after smu7_hwmgr.c's
+  smu7_enable_dpm_tasks, smu7_powertune.c, smu7_thermal.c) then does what
+  Linux does: voltage control, the static screen and display gap settings,
+  the voting clients, the memory arbiter moved to its F1 set; the memory's
+  timings for every engine / memory level pair (the BIOS's
+  DynamicMemorySettings, read back), the clock stretcher from the chip's
+  fuses, AVFS's parameters (ASIC_ProfilingInfo 3.6) when fused on, stage
+  2a's table uploaded, the PM fuses; VRHot, the voltage controller, ULV,
+  deep sleep, DIDT (Linux's Polaris 10 register tables,
+  `third_party/amdgpu/polaris10_didt.h`), DPM for the engine, memory and
+  PCIe, CAC, the TDC and package power limits, the TDP target, thermal
+  throttling; the thermal controller (alerts to the shutdown temperature),
+  AVFS on, the fan table from the PowerPlay table's curve and the SMC's
+  (fuzzy) fan control; the display gap from the mode set, and the levels it
+  may use - every engine level, the memory's top one only (switching the
+  memory clock under a lit screen needs the display's timing told exactly:
+  stage 3). If the firmware does not start or the SMC stops answering, the
+  fan goes to full speed. Left out: the UVD / VCE levels, the ACPI PCIe
+  performance request. lsgpu shows the state, the clocks' current levels,
+  the temperature and the fan. `tools/tests/polaris_pm.sh` runs it on a
+  modelled SMC (its RAM, indirect registers, messages, boot ROM) with the
+  real firmware images and checks what the SMC holds - the image, the DPM,
+  arbiter and fan tables and fuses where the firmware's header puts them,
+  the soft registers and registers, all 24 messages in Linux's order with
+  their arguments - then protected mode, the kicker and SK images, a refused
+  message, the firmware not starting, the SMC going silent, AVFS.
 - **A compute queue and the two SDMA (copy) engines**
   (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
   the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
@@ -602,14 +638,14 @@ real card first):
    - ~~stage 2a: the SMC's DPM table built~~ (done, above: not sent) - the
      clock levels' voltages (EVV for leakage IDs), the engine PLL's
      settings, the PCIe, ACPI, boot and ULV levels, BAPM's limits;
-   - stage 2b: the SMC's firmware loaded (polaris10_smc.bin, or the
-     kicker parts' polaris10_k_smc.bin), the table uploaded with what needs
-     the SMC or more registers - the memory's timings (the ARB sets), the
-     fuses, the clock stretcher's and AVFS's tables, UVD / VCE levels, the
-     fan's and the thermal tables - and DPM started, as one piece, behind a
-     command of its own, off by default;
-   - stage 3: the display's needs told to the SMC (its clock for the
-     fastest modes), the power and temperature limits shown and settable.
+   - ~~stage 2b: the SMC's firmware loaded and DPM started~~ (done, above:
+     `gpu radeon power on`, off by default) - the memory's timings, the
+     fuses, the clock stretcher, AVFS, DIDT, the power limits, the fan and
+     the thermal controller; the memory kept at its top level;
+   - stage 3: the display's needs told to the SMC (the memory clock
+     switched in vblank, its clock for the fastest modes), the UVD / VCE
+     levels, the power and temperature limits shown and settable, DPM on
+     at start once it has run on a card.
 
 ## Java and LWJGL
 

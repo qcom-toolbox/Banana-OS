@@ -64,7 +64,13 @@ smu74_discrete.h and smu7_ppsmc.h are Linux 4.19's
 drivers/gpu/drm/amd/powerplay/inc/ files of those names (Copyright 2015
 Advanced Micro Devices, Inc.; MIT), unchanged; kernel/polaris_dpm.c follows
 Linux 4.19's smu7_hwmgr.c, polaris10_smumgr.c, smu_helper.c, ppatomctrl.c
-and amdgpu_cgs.c, the same terms. The Polaris microcode is
+and amdgpu_cgs.c, the same terms. third_party/amdgpu/polaris10_didt.h holds
+Linux 4.19's drivers/gpu/drm/amd/powerplay/hwmgr/smu7_powertune.c Polaris 10
+GC CAC and DIDT register tables with their types from smu7_hwmgr.h and the
+registers smu7_powertune.h adds (Copyright 2015 Advanced Micro Devices, Inc.;
+MIT), unchanged; kernel/polaris_smc.c and kernel/polaris_power.c follow
+Linux 4.19's smu7_smumgr.c, polaris10_smumgr.c, smu7_hwmgr.c,
+smu7_powertune.c, smu7_thermal.c and ppatomctrl.c, the same terms. The Polaris microcode is
 firmware/amd/polaris10_*.bin under firmware/amd/LICENSE.amdgpu.
 
 kernel/radeon_atom.c and kernel/radeon_kms.c follow Linux's radeon_bios.c,

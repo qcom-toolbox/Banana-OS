@@ -89,6 +89,8 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
         p->sclk[i].vdd_ind = e[0];
         p->sclk[i].vddc = e[0] < nvdd ? vdd[e[0]] : 0;
         p->sclk[i].enabled = (e[10] & 0x80) == 0;              /* (ucCKSVOffsetandDisable's bit 7: CKS off) */
+        p->sclk[i].cks_voffset = e[10] & 0x7f;
+        p->sclk[i].offset = sc[0] < 1 ? 0 : le32(e + 11);     /* (ulSclkOffset) */
     }
     /* MCLK levels (get_mclk_voltage_dependency_table) */
     const uint8_t* mc = sub(t, size, h->usMclkDependencyTableOffset, 2);
@@ -139,6 +141,7 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
             p->tdp = q->usTDP; p->tdc = q->usTDC; p->max_power = q->usMaximumPowerDeliveryLimit;
             p->tjmax = q->usTjMax; p->shutdown_temp = q->usSoftwareShutdownTemp;
             p->tune_set = q->usPowerTuneDataSetID; p->cks_amount = q->usClockStretchAmount;
+            p->low_leakage = q->usLowCACLeakage; p->high_leakage = q->usHighCACLeakage;
             p->have_power_tune = 1;
         } else if (pt[0] >= 3 && sub(t, size, h->usPowerTuneTableOffset, sizeof(ATOM_Fiji_PowerTune_Table))) {
             const ATOM_Fiji_PowerTune_Table* q = (const ATOM_Fiji_PowerTune_Table*)pt;
@@ -146,6 +149,7 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
             p->tjmax = q->usTjMax; p->shutdown_temp = q->usSoftwareShutdownTemp;
             p->hotspot_limit = q->usTemperatureLimitHotspot;
             p->tune_set = q->usPowerTuneDataSetID; p->cks_amount = q->usClockStretchAmount;
+            p->low_leakage = q->usLowCACLeakage; p->high_leakage = q->usHighCACLeakage;
             p->have_power_tune = 1;
         }
     }
@@ -155,6 +159,7 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
         const ATOM_Tonga_Thermal_Controller* q = (const ATOM_Tonga_Thermal_Controller*)tc;
         p->thermal_type = q->ucType;
         p->no_fan = (q->ucFanParameters & ATOM_TONGA_PP_FANPARAMETERS_NOFAN) != 0;
+        p->tach_pulses = q->ucFanParameters & ATOM_TONGA_PP_FANPARAMETERS_TACHOMETER_PULSES_PER_REVOLUTION_MASK;
         p->fan_min_rpm = q->ucFanMinRPM * 100u;
         p->fan_max_rpm = q->ucFanMaxRPM * 100u;
         p->have_thermal = 1;
@@ -167,6 +172,8 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
         p->fan.pwm_min = q->usPWMMin; p->fan.pwm_med = q->usPWMMed; p->fan.pwm_high = q->usPWMHigh;
         p->fan.pwm_max = q->usFanPWMMax; p->fan.rpm_max = q->usFanRPMMax;
         p->fan.target_temp = q->ucTargetTemperature; p->fan.mode = q->ucFanControlMode;
+        p->fan.t_hyst = q->ucTHyst; p->fan.sensitivity = q->usFanOutputSensitivity;
+        p->fan.acoustic_mhz = q->ulMinFanSCLKAcousticLimit / 100; p->fan.min_pwm = q->ucMinimumPWMLimit;
         p->fan.rev = ft[0];
         if (ft[0] >= 8 && sub(t, size, h->usFanTableOffset, sizeof(ATOM_Fiji_Fan_Table))) {   /* (Fiji's, revision 8 on) */
             const ATOM_Fiji_Fan_Table* f = (const ATOM_Fiji_Fan_Table*)ft;

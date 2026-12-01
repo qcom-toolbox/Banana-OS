@@ -138,6 +138,7 @@ int  gpu_radeon_dump(const char* dir, char* msg, int cap);
 const char* gpu_radeon_status(void);
 /* `gpu radeon 3d`: the 3D engine brought up and tested (Caicos): 0, or -1 (msg) */
 int  gpu_radeon_3d(char* msg, int cap);
+int  gpu_radeon_power(char* msg, int cap);   /* (Polaris: the SMC's firmware and DPM - off until asked) */
 /* the Radeon the DRM interface drives (kernel/radeon_drm.c): its card
  * (radeon_t, kernel/radeon.h) or NULL; where the display's video memory ends */
 struct radeon* gpu_radeon_card(void);
