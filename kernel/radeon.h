@@ -83,6 +83,12 @@ int  rad_atom_cmd_rev(radeon_t* r, int index, uint8_t* frev, uint8_t* crev);
 int  rad_atom_read_edid(radeon_t* r, uint8_t i2c_id, uint8_t* edid);
 /* the video BIOS's own description, for lsgpu */
 void rad_atom_info(radeon_t* r, char* buf, int cap);
+/* a data table of the video BIOS (GetIndexIntoMasterTable(DATA, ...)): its
+ * bytes (size of them, its revisions), NULL if it has none */
+const uint8_t* rad_atom_data(radeon_t* r, int index, uint16_t* size, uint8_t* frev, uint8_t* crev);
+/* Polaris: the SMC's indirect registers (SMC_IND_INDEX_11 / _DATA_11) */
+uint32_t rad_smc_rd(radeon_t* r, uint32_t ix);
+void     rad_smc_wr(radeon_t* r, uint32_t ix, uint32_t v);
 /* a DisplayPort AUX transaction through ProcessAuxChannelTransaction (Linux's
  * amdgpu_atombios_dp_process_aux_ch): send[0..n) (its 4-byte header first)
  * on the DDC/AUX line i2c_id; up to cap reply bytes into recv. The bytes

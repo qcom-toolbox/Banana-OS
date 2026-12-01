@@ -318,6 +318,20 @@ checked against a model first.
 - `tools/tests/radeon_kms.sh` checks it on a model: the families, the BIOS
   found and parsed for an RX 580's id, the MC window refused, the ROM turned
   on through the SMC with the old ROM_CNTL untouched.
+- **Power management, stage 1: the PowerPlay table read**
+  (`kernel/polaris_pm.c`, after Linux 4.19's process_pptables_v1_0.c, its
+  layouts `third_party/amdgpu/pptable_v1_0.h`): read when the video BIOS is,
+  nothing on the card changed. lsgpu shows the engine's and the memory's
+  clock levels with their voltages (millivolts, or the leakage ID a chip's
+  own voltage is worked out from - stage 2), the PCIe levels, the hard and
+  overdrive limits, the power tune limits (TDP, TDC, the board's most, the
+  temperature limits), the thermal controller and the fan's curve, how VDDC
+  / VDDCI / MVDD are controlled (VoltageObjectInfo: SVI2, a GPIO table...),
+  and whether the SMC runs firmware loaded into its RAM and in which mode.
+  `tools/tests/polaris_pm.sh` (in CI) reads a model RX 580's BIOS - a
+  PowerPlay table laid out with Linux's structures - and checks every value
+  and the report, Tonga's records, PCIe levels past the engine's, broken
+  tables refused, the SMC's two states.
 - **A compute queue and the two SDMA (copy) engines**
   (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
   the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
@@ -556,6 +570,17 @@ real card first):
 7. ~~The compute queue and the SDMA engines~~ (done, above - not yet run on
    a card). Later: more compute queues (a KIQ handing them out), SDMA's
    RLC queues, interrupts instead of polling.
+8. **Power management** (the clocks raised from where the BIOS left them),
+   after Linux 4.19's powerplay (smu7_hwmgr.c, polaris10_smumgr.c, about
+   15,000 lines), in stages - because once the driver loads the SMC's
+   firmware, the fan and the thermal limits are the tables it gives it:
+   - ~~stage 1: the PowerPlay table read~~ (done, above: read only);
+   - stage 2: the SMC's firmware loaded and DPM started - the clock levels'
+     voltages (EVV for leakage IDs), the engine and memory PLLs' settings,
+     the memory's timings, the fan's and the thermal tables - as one piece,
+     behind a command of its own, off by default;
+   - stage 3: the display's needs told to the SMC (its clock for the
+     fastest modes), the power and temperature limits shown and settable.
 
 ## Java and LWJGL
 

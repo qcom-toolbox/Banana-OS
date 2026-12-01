@@ -233,6 +233,8 @@ static void smc_wr(radeon_t* r, uint32_t ix, uint32_t v) {
     rad_wr(r, SMC_IND_DATA_11, v);
     spin_unlock(&g_smc_lock);
 }
+uint32_t rad_smc_rd(radeon_t* r, uint32_t ix) { return smc_rd(r, ix); }
+void rad_smc_wr(radeon_t* r, uint32_t ix, uint32_t v) { smc_wr(r, ix, v); }
 static uint32_t rom_cntl_rd(radeon_t* r) { return RAD_IS_POLARIS(r->family) ? smc_rd(r, IX_ROM_CNTL) : rad_rd(r, R600_ROM_CNTL); }
 static void rom_cntl_wr(radeon_t* r, uint32_t v) { if (RAD_IS_POLARIS(r->family)) smc_wr(r, IX_ROM_CNTL, v); else rad_wr(r, R600_ROM_CNTL, v); }
 
@@ -321,6 +323,15 @@ static const uint8_t* bios_at(radeon_t* r, uint32_t off, uint32_t n) {
     return off + n <= r->bios_size ? r->bios + off : NULL;
 }
 static uint16_t b16(const uint8_t* p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+const uint8_t* rad_atom_data(radeon_t* r, int index, uint16_t* size, uint8_t* frev, uint8_t* crev) {
+    uint16_t off, sz = 0;
+    if (!r->atom || !atom_parse_data_header(r->atom, index, &sz, frev, crev, &off)) return NULL;
+    if (sz < 4) return NULL;
+    const uint8_t* p = bios_at(r, off, sz);
+    if (p && size) *size = sz;
+    return p;
+}
 
 /* FirmwareInfo: the pixel PLLs' limits (radeon_atom_get_clock_info) */
 static void read_clocks(radeon_t* r) {
