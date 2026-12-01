@@ -67,6 +67,7 @@ int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*f)(void)) { (void)c; (void
 #include "polaris_pm.h"
 #include "polaris_dpm.h"
 #include "polaris_power.h"
+#include "fs.h"
 int rad_family(uint16_t d) { (void)d; return -1; }
 const char* rad_family_name(int f) { (void)f; return "?"; }
 int rad_atom_init(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "model: no video BIOS", (size_t)cap); return -1; }
@@ -116,8 +117,32 @@ int rad_gfx_init(radeon_t* r, uintptr_t vc, uint64_t vm, uint64_t vis, char* why
 const char* rad_gfx_status(void) { return "model"; }
 int edid_modes(const uint8_t* e, edid_mode_t* o, int max) { (void)e; (void)o; (void)max; return 0; }
 void edid_name(const uint8_t* e, char* o, int cap) { (void)e; if (cap) o[0] = 0; }
-int fs_mkdir_p(const char* p) { (void)p; return 0; }
-int fs_write_path(const char* p, const void* d, uint32_t n) { (void)p; (void)d; (void)n; return 0; }
+/* the report's folder: /home/banana (uid 1000) above it, the folder's owner,
+ * the current user (-1: the kernel's credential, NULL) */
+static int g_fs_uid = -1, g_dir_uid = -1, g_files_uid[8], g_nfiles;
+static fs_cred_t g_cred;
+const fs_cred_t* fs_cred_current(void) { if (g_fs_uid < 0) return NULL; g_cred.uid = g_cred.gid = (uint32_t)g_fs_uid; return &g_cred; }
+static int fs_uid(void) { return g_fs_uid < 0 ? 0 : g_fs_uid; }
+int fs_mkdir_p(const char* p) { (void)p; if (g_dir_uid < 0) g_dir_uid = fs_uid(); return 0; }
+int fs_write_path(const char* p, const void* d, uint32_t n) {
+    (void)p; (void)d; (void)n;
+    if (fs_uid() != 0 && fs_uid() != g_dir_uid) return -1;          /* the folder is not theirs */
+    if (g_nfiles < 8) g_files_uid[g_nfiles++] = fs_uid();
+    return 0;
+}
+int fs_find_file(const char* p) { (void)p; return 0; }
+int fs_stat(const char* p, int follow, fs_stat_t* st) {
+    (void)follow; memset(st, 0, sizeof(*st));
+    st->uid = st->gid = strstr(p, "radeon-report") ? (uint32_t)g_dir_uid : 1000u;
+    return 0;
+}
+static int g_chowned;
+int fs_chown(const char* p, int uid, int gid) {
+    (void)gid;
+    if (strstr(p, "/radeon-report/")) { for (int i = 0; i < g_nfiles; i++) g_files_uid[i] = uid; g_chowned++; }
+    else if (strstr(p, "radeon-report")) g_dir_uid = uid;
+    return 0;
+}
 void gpu_set_framebuffer(uintptr_t a, int w, int h, int pitch) { (void)a; (void)w; (void)h; (void)pitch; }
 int settings_get(const char* k, char* v, int cap) { (void)k; kstrlcpy(v, "on", (size_t)cap); return 1; }
 void settings_set(const char* k, const char* v) { (void)k; (void)v; }
@@ -286,6 +311,21 @@ static void radeon_case(const rcase_t* c) {
     EQ("CUR_HOT_SPOT at the edge", R(0x69AC + o), 5u << 16 | 3u);
     EQ("CRTC 0 untouched", R(0x6998), 0);
     g->wait_vblank(g);
+    /* `gpu radeon dump`: run as root (doas) in the user's home, the report
+     * is the user's; a folder an older build left as root's, run as the
+     * user: refused, and the message says why */
+    char msg[256];
+    g_fs_uid = 0; g_dir_uid = -1; g_nfiles = 0; g_chowned = 0;
+    EQ("dump as root", gpu_radeon_dump("/home/banana/radeon-report", msg, sizeof(msg)), 0);
+    EQ("the folder given to the user", g_dir_uid, 1000);
+    EQ("its files given to the user", g_nfiles >= 3 && g_chowned >= g_nfiles && g_files_uid[0] == 1000 && g_files_uid[g_nfiles - 1] == 1000, 1);
+    g_fs_uid = 1000; g_nfiles = 0;
+    EQ("dump as the user, again", gpu_radeon_dump("/home/banana/radeon-report", msg, sizeof(msg)), 0);
+    g_fs_uid = 1000; g_dir_uid = 0; g_nfiles = 0;                   /* (left as root's by an older build) */
+    EQ("dump as the user in root's folder", gpu_radeon_dump("/home/banana/radeon-report", msg, sizeof(msg)), -1);
+    EQ("the message says whose it is", strstr(msg, "belongs to root") != NULL && strstr(msg, "doas rm -r") != NULL, 1);
+    printf("    dump: %s\n", msg);
+    g_fs_uid = -1; g_dir_uid = -1;
 }
 
 static const rcase_t RCASES[] = {

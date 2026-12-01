@@ -569,8 +569,34 @@ int gpu_radeon_dump(const char* dir_in, char* msg, int cap) {
         if (fs_write_path(path, log, len) >= 0) saved++;
         kfree(log);
     }
+    /* run as root (doas) in someone's folder: the report is theirs, as the
+     * folder above it - else a later run as that user could not write it */
+    static const char* const names[] = { "radeon-vbios.rom", "radeon-regs.bin", "radeon-info.txt", "radeon-dmesg.txt" };
+    const fs_cred_t* c = fs_cred_current();
+    char parent[FS_PATH_LEN];
+    kstrlcpy(parent, dir, sizeof(parent));
+    char* slash = strrchr(parent, '/');
+    if (slash && slash != parent) *slash = 0; else kstrlcpy(parent, "/", sizeof(parent));
+    fs_stat_t ps;
+    if ((!c || c->uid == 0) && fs_stat(parent, 1, &ps) == 0 && ps.uid != 0) {
+        fs_chown(dir, (int)ps.uid, (int)ps.gid);
+        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            ksnprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+            if (fs_find_file(path) >= 0) fs_chown(path, (int)ps.uid, (int)ps.gid);
+        }
+    }
+    if (!saved) {
+        /* why: most often a folder left by a run as root (before the above) */
+        fs_stat_t ds;
+        if (fs_stat(dir, 1, &ds) == 0 && c && c->uid != ds.uid)
+            ksnprintf(msg, (size_t)cap, "cannot write in %s: it belongs to %s (uid %u) - doas rm -r %s, or another folder: gpu radeon dump <folder>",
+                      dir, ds.uid == 0 ? "root" : "another user", ds.uid, dir);
+        else
+            ksnprintf(msg, (size_t)cap, "cannot write in %s (permission denied or disk full) - another folder: gpu radeon dump <folder>", dir);
+        return -1;
+    }
     ksnprintf(msg, (size_t)cap, "%d files in %s (radeon-vbios.rom, radeon-regs.bin, radeon-info.txt, radeon-dmesg.txt)", saved, dir);
-    return saved ? 0 : -1;
+    return 0;
 }
 
 /* the memory BAR the framebuffer is in: its base, or 0 */
