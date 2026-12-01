@@ -205,7 +205,13 @@ static int hw_init(void);
  * saving on, the 810x and 8168 do now and then) - reset it and start the
  * rings over, as Linux's rtl8169_tx_timeout does. Without this nothing more
  * went in or out until a restart. */
+static int rtl_link_up(netdev_t* nd);
 static void check_hang(netdev_t* nd) {
+    /* no link (no cable): the card holds its frames until there is one -
+     * not a hang. Resetting it then busy-waited on a transmit path that
+     * cannot empty, every DHCP retry: the whole system froze for a moment
+     * every 16 s on a single core. */
+    if (!rtl_link_up(nd)) { g_tx_since = 0; return; }
     int busy = 0;
     for (int i = 0; i < TX_COUNT; i++) if (g_tx[i].opts1 & D_OWN) busy = 1;
     if (!busy) { g_tx_since = 0; return; }
@@ -220,6 +226,7 @@ static void check_hang(netdev_t* nd) {
 
 static int rtl_send(netdev_t* nd, const void* frame, uint32_t len) {
     if (len > ETH_FRAME_MAX) { nd->tx_errors++; return -1; }
+    if (!rtl_link_up(nd)) { nd->tx_errors++; return -1; }   /* no carrier: dropped, as Linux */
     rtl_desc_t* d = &g_tx[g_tx_cur];
     /* the card still owns this slot: wait (a little) for it to finish the frame before */
     for (int i = 0; d->opts1 & D_OWN; i++) {

@@ -216,6 +216,16 @@ static void run(const char* name, uint32_t xid, int firmware_left) {
         printf("    FAIL: after the reset: %d sent, %d received\n", sent - sent0 - 3, got_rx - before); ok = 0;
     } else if (memcmp(R, nd->mac, 6)) { printf("    FAIL: the MAC address was lost in the reset\n"); ok = 0; }
     else printf("    a hung transmit: reset, then %d frames out and one in\n", sent - sent0 - 3);
+    /* the cable pulled: frames dropped, never a reset (DHCP retries every 16 s
+     * froze a single-core system while the driver reset the card) */
+    R[0x6C] &= (uint8_t)~0x02;
+    int r0 = resets_seen, s1 = sent;
+    for (int k = 0; k < 6; k++) { nd->send(nd, f, sizeof(f)); now_ms += 16000; nd->poll(nd); }
+    if (resets_seen != r0 || sent != s1) { printf("    FAIL: no link: %d resets, %d frames sent\n", resets_seen - r0, sent - s1); ok = 0; }
+    R[0x6C] |= 0x02;
+    nd->send(nd, f, sizeof(f));
+    if (sent != s1 + 1) { printf("    FAIL: the link back: the frame did not go out\n"); ok = 0; }
+    else printf("    no cable: frames dropped, no reset; back: sent\n");
     printf("  %s\n", ok ? "ok" : "FAIL");
     failed += !ok;
 }

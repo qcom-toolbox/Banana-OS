@@ -237,6 +237,14 @@ void dhcp_timer(void) {
     switch (g_state) {
     case D_SELECTING:
     case D_REQUESTING:
+        /* no link (no cable): nothing is sent, a look again each second -
+         * so a cable plugged in gets an address at once */
+        if (nif->dev && nif->dev->link_up && !nif->dev->link_up(nif->dev)) {
+            g_backoff_ms = 1000;
+            g_next_ms = now + g_backoff_ms;
+            if (g_state == D_REQUESTING) g_state = D_SELECTING;
+            break;
+        }
         /* exponential backoff, 1s .. 16s; a lost REQUEST restarts cleanly */
         if (g_backoff_ms < 16000) g_backoff_ms *= 2;
         g_next_ms = now + g_backoff_ms;

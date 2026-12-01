@@ -76,6 +76,9 @@ int main(void) {
     tick(2000); CHECK(sends == 3); tick(4000); CHECK(sends == 4);
     tick(8000); CHECK(sends == 5); tick(16000); CHECK(sends == 6);
     tick(16000); CHECK(sends == 7); state("discovering");
+    /* no cable: nothing sent; plugged in: a DISCOVER within a second */
+    carrier = 0; { uint32_t s0 = sends; tick(16000); tick(60000); CHECK(sends == s0);
+    carrier = 1; tick(1000); CHECK(sends == s0 + 1); } state("discovering");
     puts("PASS discovery retries at 0, 1, 3, 7, 15, 31, 47 seconds; no acquisition deadline");
 
     reset(100); reply(2, 120); state("requesting");
