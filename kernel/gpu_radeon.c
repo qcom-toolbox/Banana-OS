@@ -306,6 +306,7 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
                                     g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
         if (g_dce >= 11 && pol_vm_ready() && n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "apps' address spaces: %s\n", pol_vm_status());
+        if (g_dce >= 11 && pol_gfx_ready() && n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "other engines: %s\n", pol_rings_status());
         if (g_dce >= 11 && pol_vm_ready() && n < cap) {
             char st[200];
             amd_drm_stats(st, sizeof(st));
@@ -409,6 +410,16 @@ int gpu_radeon_3d(char* msg, int cap) {
         }
         int n = (int)strlen(msg);
         if (n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; %s", v);
+        /* the compute queue and the SDMA engines (kernel/polaris_rings.c): the
+         * compute queue's write pointer goes through a doorbell, in BAR 2.
+         * (If they do not come up, the graphics ring still runs.) */
+        int dio = 0;
+        uintptr_t db = pci_bar(&g_rad.pci, 2, &dio);
+        volatile uint32_t* dbp = (db && !dio && mmio_map(db, 4096)) ? (volatile uint32_t*)db : NULL;
+        char rw[240];
+        pol_rings_init(&g_rad, dbp, dbp ? 4096u : 0u, rw, sizeof(rw));
+        n = (int)strlen(msg);
+        if (n < cap) ksnprintf(msg + n, (size_t)(cap - n), "; %s", rw);
         return 0;
     }
     if (!g_reg || g_dce > 5) { kstrlcpy(msg, "no Radeon HD 5000-7000 or RX 400 / 500 driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }

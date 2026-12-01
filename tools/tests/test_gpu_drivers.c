@@ -78,6 +78,8 @@ int pol_vm_selftest(char* why, int cap) { kstrlcpy(why, "model", (size_t)cap); r
 int pol_vm_ready(void) { return 0; }
 const char* pol_vm_status(void) { return "model"; }
 void amd_drm_stats(char* buf, int cap) { if (cap > 0) buf[0] = 0; }
+int pol_rings_init(radeon_t* r, volatile uint32_t* d, uint32_t n, char* why, int cap) { (void)r; (void)d; (void)n; kstrlcpy(why, "model", (size_t)cap); return -1; }
+const char* pol_rings_status(void) { return "model"; }
 int pol_kms_probe(radeon_t* r, int path, uint8_t* e) { (void)r; (void)path; (void)e; return -1; }
 int pol_kms_path_kind(radeon_t* r, int path, int d) { (void)r; (void)path; (void)d; return RAD_OUT_NONE; }
 uint32_t pol_kms_max_clock(radeon_t* r, int path, int k) { (void)r; (void)path; (void)k; return 0; }

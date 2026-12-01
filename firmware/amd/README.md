@@ -38,3 +38,9 @@ gfx_v8_0.c did with `amdgpu.fw_load_type=0`.
 | polaris10_me.bin  | command processor micro engine    | 4197 |
 | polaris10_ce.bin  | command processor constant engine | 2149 |
 | polaris10_rlc.bin | run-list controller               | 4101 |
+| polaris10_mec.bin | compute micro engine (MEC 1; MEC 2 runs the same: linux-firmware's polaris10_mec2.bin is the same bytes) | 65642 |
+| polaris10_sdma.bin  | SDMA engine 0 (copies)          | 3109 |
+| polaris10_sdma1.bin | SDMA engine 1                   | 3109 |
+
+The compute and SDMA microcode is loaded by `kernel/polaris_rings.c`, as
+Linux 4.19's gfx_v8_0.c and sdma_v3_0.c did with `amdgpu.fw_load_type=0`.

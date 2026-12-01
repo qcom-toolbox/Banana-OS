@@ -80,6 +80,10 @@ uspace_t* app_user_space(void);
 #define WAIT_FOREVER_MS 0xFFFFFFFFu
 
 /* ── state ─────────────────────────────────────────────────────────── */
+/* the jobs something waits on: the last one on each ring (POL_RING_*: the
+ * graphics ring, the compute queue, SDMA 0 and 1 - each its own sequence) */
+typedef struct { uint32_t s[POL_RINGS]; } fset_t;
+
 typedef struct {
     int       owner;                    /* 0: a free slot; -1: closed, freed once free_after is done */
     uint32_t  domain;                   /* AMDGPU_GEM_DOMAIN_VRAM or _GTT: where it is */
@@ -87,8 +91,8 @@ typedef struct {
     uint64_t  vram_off;
     uint64_t* phys;                     /* GTT: its pages; VRAM the CPU reaches: the BAR's frames; else NULL */
     struct drm_amdgpu_gem_create_in made;   /* (what was asked: GEM_OP's GET_GEM_CREATE_INFO) */
-    uint32_t  last;                     /* the last job naming it */
-    uint32_t  free_after;
+    fset_t    last;                     /* the last job naming it, on each ring */
+    fset_t    free_after;
     uintptr_t map;                      /* mapped in its app (GEM_MMAP), 0: not */
     int32_t   uf_page;                  /* bound in the GART for the app's fence: its first page, -1: not */
     uint64_t  tiling;
@@ -97,10 +101,10 @@ typedef struct {
 } obj_t;
 
 typedef struct { int owner; uint32_t handle; uint32_t flags; uint64_t va, off; uint32_t pages; } va_t;
-typedef struct { int owner; pol_vm_t* vm; uint32_t last; } space_t;
-typedef struct { int owner; uint32_t last; uint64_t id; } ctx_t;
+typedef struct { int owner; pol_vm_t* vm; fset_t last; } space_t;
+typedef struct { int owner; fset_t last; uint64_t id; } ctx_t;
 typedef struct { int owner; uint32_t n; uint32_t* h; } list_t;
-typedef struct { int owner; uint32_t seq; int signaled; } sync_t;
+typedef struct { int owner; int ring; uint32_t seq; int signaled; } sync_t;
 
 static obj_t*   g_obj;
 static uint32_t g_nobj;
@@ -140,8 +144,23 @@ static int64_t find_run(const uint8_t* m, uint32_t lo, uint32_t hi, uint32_t n, 
     }
     return -1;
 }
-static int done(uint32_t seq) { return !seq || pol_gfx_done(seq); }
+static int done(int ring, uint32_t seq) { return !seq || pol_ring_done(ring, seq); }
 static uint32_t later(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0 ? a : b; }
+static int fset_done(const fset_t* f) {
+    for (int r = 0; r < POL_RINGS; r++) if (!done(r, f->s[r])) return 0;
+    return 1;
+}
+static void fset_merge(fset_t* a, const fset_t* b) { for (int r = 0; r < POL_RINGS; r++) a->s[r] = later(a->s[r], b->s[r]); }
+static void fset_put(fset_t* f, int ring, uint32_t seq) { f->s[ring] = later(f->s[ring], seq); }
+/* the ring an app names (ip type, instance, ring), or -1 (not one that runs) */
+static int ring_of(uint32_t ip, uint32_t inst, uint32_t ring) {
+    int r = -1;
+    if (inst) return -1;
+    if (ip == AMDGPU_HW_IP_GFX && ring == 0) r = POL_RING_GFX;
+    else if (ip == AMDGPU_HW_IP_COMPUTE && ring == 0) r = POL_RING_COMPUTE;
+    else if (ip == AMDGPU_HW_IP_DMA && ring < 2) r = POL_RING_SDMA0 + (int)ring;
+    return r >= 0 && pol_ring_ready(r) ? r : -1;
+}
 
 /* an absolute CLOCK_MONOTONIC deadline (ns; the top bit: none) as milliseconds from now */
 static uint32_t ms_until(uint64_t deadline) {
@@ -151,16 +170,23 @@ static uint32_t ms_until(uint64_t deadline) {
     uint64_t ms = (deadline - now + 999999) / 1000000;
     return ms > 0xFFFFFFF0u ? WAIT_FOREVER_MS : (uint32_t)ms;
 }
-/* fence seq done within ms: 0, or -1. (The lock is let go while waiting: other apps go on) */
-static int wait_seq(uint32_t seq, uint32_t ms) {
+/* the fences done within ms: 0, or -1. (The lock is let go while waiting: other apps go on) */
+static int wait_fset(const fset_t* f, uint32_t ms) {
     uint32_t t0 = timer_ms();
-    while (!done(seq)) {
+    fset_t w = *f;                                   /* (f may be the app's, changing meanwhile) */
+    while (!fset_done(&w)) {
         if (ms != WAIT_FOREVER_MS && timer_ms() - t0 >= ms) return -1;
         unlock();
         task_sleep_ms(1);
         lock();
     }
     return 0;
+}
+static int wait_one(int ring, uint32_t seq, uint32_t ms) {
+    fset_t f;
+    memset(&f, 0, sizeof(f));
+    f.s[ring] = seq;
+    return wait_fset(&f, ms);
 }
 
 static int ready(void) {
@@ -202,7 +228,7 @@ static space_t* space_of(int owner, int make) {
         if (!g_space[i].owner) {
             pol_vm_t* vm = pol_vm_create();
             if (!vm) return NULL;
-            g_space[i] = (space_t){ owner, vm, 0 };
+            g_space[i] = (space_t){ owner, vm, { { 0 } } };
             return &g_space[i];
         }
     return NULL;
@@ -240,7 +266,7 @@ static void obj_free(obj_t* o) {
 
 static void retire(void) {
     for (uint32_t i = 0; i < g_nobj; i++)
-        if (g_obj[i].owner == -1 && done(g_obj[i].free_after)) obj_free(&g_obj[i]);
+        if (g_obj[i].owner == -1 && fset_done(&g_obj[i].free_after)) obj_free(&g_obj[i]);
     while (g_nobj && !g_obj[g_nobj - 1].owner) g_nobj--;
 }
 
@@ -260,10 +286,12 @@ static int place_vram(obj_t* o, uint32_t n, uint32_t al, int cpu) {
         memset((void*)(g_vram_cpu + (uintptr_t)o->vram_off), 0, (size_t)n * PAGE);
         g_vis_used += (uint64_t)n * PAGE;
     } else {
-        /* what the CPU cannot reach, the GPU clears - before any job of the app's (one ring, in order) */
+        /* what the CPU cannot reach, the GPU clears - before any job of the app's using it
+         * (the graphics ring's in order; the other rings wait for it: the buffer's last job) */
         uint32_t seq = pol_gfx_fill(pol_gmc_vram_start() + o->vram_off, (uint64_t)n * PAGE, 0);
         if (!seq) return -1;
-        o->last = seq;
+        memset(&o->last, 0, sizeof(o->last));
+        o->last.s[POL_RING_GFX] = seq;
     }
     set_bits(g_vmap, (uint32_t)at, n, 1);
     o->domain = AMDGPU_GEM_DOMAIN_VRAM;
@@ -383,7 +411,7 @@ static int gem_va(int owner, struct drm_amdgpu_gem_va* a) {
     if (!s) return -E_NOSPC;                                    /* (all 15 contexts taken) */
     if (op != AMDGPU_VA_OP_MAP) {                               /* (taking mappings away: the app's jobs done first) */
         uint32_t had = o ? a->handle : 0;
-        if (wait_seq(s->last, 10000) != 0) return -E_BUSY;
+        if (wait_fset(&s->last, 10000) != 0) return -E_BUSY;
         if (had && !(o = lookup(owner, had))) return -E_NOENT;
         if (!(s = space_of(owner, 0))) return -E_NOENT;
     }
@@ -430,8 +458,9 @@ static void obj_close(int owner, obj_t* o, uspace_t* us) {
     while (g_nva && !g_va[g_nva - 1].owner) g_nva--;
     if (o->map && us) uvm_unmap_frames(us, o->map, o->pages, o->phys[0]);
     o->map = 0;
-    o->free_after = later(o->last, s ? s->last : 0);
-    if (done(o->free_after)) obj_free(o);
+    o->free_after = o->last;
+    if (s) fset_merge(&o->free_after, &s->last);
+    if (fset_done(&o->free_after)) obj_free(o);
     else o->owner = -1;
 }
 
@@ -444,12 +473,12 @@ static sync_t* sync_get(int owner, uint32_t h) {
     if (!h || h > SYNC_MAX || g_sync[h - 1].owner != owner) return NULL;
     return &g_sync[h - 1];
 }
-static int sync_new(int owner, uint32_t seq, int signaled, uint32_t* h) {
+static int sync_new(int owner, int ring, uint32_t seq, int signaled, uint32_t* h) {
     for (int i = 0; i < SYNC_MAX; i++)
-        if (!g_sync[i].owner) { g_sync[i] = (sync_t){ owner, seq, signaled }; *h = (uint32_t)i + 1; return 0; }
+        if (!g_sync[i].owner) { g_sync[i] = (sync_t){ owner, ring, seq, signaled }; *h = (uint32_t)i + 1; return 0; }
     return -E_NOMEM;
 }
-static int sync_done(const sync_t* y) { return y->signaled || (y->seq && done(y->seq)); }
+static int sync_done(const sync_t* y) { return y->signaled || (y->seq && done(y->ring, y->seq)); }
 
 /* n handles read from an app's array of entries (size bytes each, the handle first) */
 static int read_handles(int owner, uint64_t ptr, uint32_t n, uint32_t size, uint32_t* out) {
@@ -494,7 +523,10 @@ static int bo_list(int owner, union drm_amdgpu_bo_list* l) {
 
 /* ── submissions ───────────────────────────────────────────────────── */
 #define CHUNKS_MAX 16
-static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
+/* a job: 0 (sent), < 0 (refused), or 1 - it must wait for *need first (jobs
+ * on the other rings it depends on: its dependencies, its syncobjs, the last
+ * jobs on the buffers it names - as amdgpu's implicit sync), nothing done */
+static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
     struct drm_amdgpu_cs_in in = cs->in;
     ctx_t* ctx = ctx_get(owner, in.ctx_id);
     if (!ctx) return -E_INVAL;
@@ -507,7 +539,8 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
     uint32_t sout[64];
     obj_t* uf = NULL;
     uint64_t uf_off = 0;
-    int have_list = 0, r = 0;
+    int have_list = 0, r = 0, ring = -1;
+    memset(need, 0, sizeof(*need));
     for (uint32_t i = 0; i < in.num_chunks && !r; i++) {
         struct drm_amdgpu_cs_chunk ch;
         if (!u_ok(ptrs[i], sizeof(ch))) { r = -E_FAULT; break; }
@@ -520,9 +553,12 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
             struct drm_amdgpu_cs_chunk_ib c;
             if (bytes < sizeof(c) || nib == POL_MAX_IBS) { r = -E_INVAL; break; }
             memcpy(&c, d, sizeof(c));
-            if (c.ip_type != AMDGPU_HW_IP_GFX || c.ip_instance || c.ring || (c.flags & AMDGPU_IB_FLAG_CE) ||
-                !c.ib_bytes || (c.ib_bytes & 3) || c.ib_bytes / 4 > 0xFFFFF || (c.va_start & 3)) { r = -E_INVAL; break; }
-            ib[nib++] = (pol_ib_t){ c.va_start, c.ib_bytes / 4, (c.flags & AMDGPU_IB_FLAG_PREAMBLE) != 0 };
+            int rg = ring_of(c.ip_type, c.ip_instance, c.ring);
+            if (rg < 0 || (ring >= 0 && rg != ring) || (c.flags & AMDGPU_IB_FLAG_CE) ||
+                !c.ib_bytes || (c.ib_bytes & 3) || c.ib_bytes / 4 > 0xFFFFF || (c.va_start & 3) ||
+                (rg >= POL_RING_SDMA0 && (c.va_start & 31))) { r = -E_INVAL; break; }   /* (SDMA: 32-byte aligned) */
+            ring = rg;
+            ib[nib++] = (pol_ib_t){ c.va_start, c.ib_bytes / 4, rg == POL_RING_GFX && (c.flags & AMDGPU_IB_FLAG_PREAMBLE) != 0 };
             break; }
         case AMDGPU_CHUNK_ID_FENCE: {
             struct drm_amdgpu_cs_chunk_fence f;
@@ -544,8 +580,15 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
             nbo = l.bo_number;
             have_list = 1;
             break; }
-        case AMDGPU_CHUNK_ID_DEPENDENCIES: case AMDGPU_CHUNK_ID_SCHEDULED_DEPENDENCIES:
-            break;                                          /* (one ring, in order: always met) */
+        case AMDGPU_CHUNK_ID_DEPENDENCIES: case AMDGPU_CHUNK_ID_SCHEDULED_DEPENDENCIES: {
+            uint32_t n = (uint32_t)(bytes / sizeof(struct drm_amdgpu_cs_chunk_dep));
+            for (uint32_t k = 0; k < n && !r; k++) {
+                const struct drm_amdgpu_cs_chunk_dep* dp = (const struct drm_amdgpu_cs_chunk_dep*)d + k;
+                int rg = ring_of(dp->ip_type, dp->ip_instance, dp->ring);
+                if (rg < 0 || !ctx_get(owner, dp->ctx_id)) { r = -E_INVAL; break; }
+                fset_put(need, rg, (uint32_t)dp->handle);
+            }
+            break; }
         case AMDGPU_CHUNK_ID_SYNCOBJ_IN: case AMDGPU_CHUNK_ID_SYNCOBJ_OUT: {
             uint32_t n = (uint32_t)(bytes / sizeof(struct drm_amdgpu_cs_chunk_sem));
             int out = ch.chunk_id == AMDGPU_CHUNK_ID_SYNCOBJ_OUT;
@@ -554,7 +597,8 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
                 sync_t* y = sync_get(owner, h);
                 if (!y || (out ? nsout : nsin) >= 64) { r = -E_INVAL; break; }
                 if (!out && !y->signaled && !y->seq) { r = -E_INVAL; break; }   /* (nothing will ever signal it) */
-                if (out) sout[nsout++] = h; else nsin++;
+                if (out) sout[nsout++] = h;
+                else { nsin++; if (!y->signaled) fset_put(need, y->ring, y->seq); }
             }
             break; }
         default:
@@ -576,6 +620,15 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
     }
     space_t* s = r ? NULL : space_of(owner, 1);
     if (!r && !s) r = -E_NOSPC;
+    /* what it waits for on the other rings (the same ring runs in order) */
+    if (!r) {
+        for (uint32_t k = 0; k < nbo; k++) fset_merge(need, &g_obj[bos[k] - 1].last);
+        if (!have_list)
+            for (uint32_t k = 0; k < g_nobj; k++) if (g_obj[k].owner == owner) fset_merge(need, &g_obj[k].last);
+        if (uf) fset_merge(need, &uf->last);
+        need->s[ring] = 0;
+        if (!fset_done(need)) { kfree(bos); return 1; }
+    }
     uint64_t uf_gpu = 0;
     if (!r && uf) {
         if (uf->domain == AMDGPU_GEM_DOMAIN_VRAM) uf_gpu = pol_gmc_vram_start() + uf->vram_off + uf_off;
@@ -594,22 +647,32 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
     }
     if (!r) {
         pol_gmc_hdp_flush();                                /* (the CPU's writes to video memory, for the GPU) */
-        uint32_t next = pol_gfx_last() + 1;
-        uint32_t seq = pol_gfx_run(pol_vm_id(s->vm), ctx->id, ib, nib, uf_gpu, next);
+        uint32_t next = pol_ring_last(ring) + 1;
+        uint32_t seq = pol_ring_run(ring, pol_vm_id(s->vm), ctx->id, ib, nib, uf_gpu, next);
         if (!seq) { r = -E_IO; g_rejected++; }
         else {
-            for (uint32_t k = 0; k < nbo; k++) g_obj[bos[k] - 1].last = seq;
+            for (uint32_t k = 0; k < nbo; k++) fset_put(&g_obj[bos[k] - 1].last, ring, seq);
             if (!have_list)                                  /* (no list: everything it has) */
-                for (uint32_t k = 0; k < g_nobj; k++) if (g_obj[k].owner == owner) g_obj[k].last = seq;
-            if (uf) uf->last = seq;
-            for (uint32_t k = 0; k < nsout; k++) { g_sync[sout[k] - 1].seq = seq; g_sync[sout[k] - 1].signaled = 0; }
-            s->last = ctx->last = seq;
+                for (uint32_t k = 0; k < g_nobj; k++) if (g_obj[k].owner == owner) fset_put(&g_obj[k].last, ring, seq);
+            if (uf) fset_put(&uf->last, ring, seq);
+            for (uint32_t k = 0; k < nsout; k++) { g_sync[sout[k] - 1].ring = ring; g_sync[sout[k] - 1].seq = seq; g_sync[sout[k] - 1].signaled = 0; }
+            fset_put(&s->last, ring, seq);
+            fset_put(&ctx->last, ring, seq);
             cs->out.handle = seq;
             g_submits++;
         }
     }
     kfree(bos);
     return r;
+}
+static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
+    for (int pass = 0; pass < 8; pass++) {           /* (the request read again after each wait: the app may have changed things) */
+        fset_t need;
+        int r = cs_try(owner, cs, &need);
+        if (r != 1) return r;
+        if (wait_fset(&need, 10000) != 0) return -E_BUSY;
+    }
+    return -E_BUSY;
 }
 
 /* ── INFO ──────────────────────────────────────────────────────────── */
@@ -669,18 +732,27 @@ static int info(struct drm_amdgpu_info* q) {
         if (q->query_hw_ip.type >= AMDGPU_HW_IP_NUM || q->query_hw_ip.ip_instance) return -E_INVAL;
         struct drm_amdgpu_info_hw_ip ip;
         memset(&ip, 0, sizeof(ip));
-        if (q->query_hw_ip.type == AMDGPU_HW_IP_GFX) {
-            ip.hw_ip_version_major = 8;
+        if (q->query_hw_ip.type == AMDGPU_HW_IP_GFX || q->query_hw_ip.type == AMDGPU_HW_IP_COMPUTE) {
+            ip.hw_ip_version_major = 8;                      /* (gfx_v8_0's) */
             ip.hw_ip_version_minor = 0;
             ip.ib_start_alignment = 32;
             ip.ib_size_alignment = 32;
-            ip.available_rings = 1;
+            ip.available_rings = pol_ring_ready(q->query_hw_ip.type == AMDGPU_HW_IP_GFX ? POL_RING_GFX : POL_RING_COMPUTE);
+        } else if (q->query_hw_ip.type == AMDGPU_HW_IP_DMA) {
+            ip.hw_ip_version_major = 3;                      /* (sdma_v3_0's) */
+            ip.hw_ip_version_minor = 0;
+            ip.ib_start_alignment = 256;
+            ip.ib_size_alignment = 4;
+            ip.available_rings = (uint32_t)pol_ring_ready(POL_RING_SDMA0) | (uint32_t)pol_ring_ready(POL_RING_SDMA1) << 1;
         }
         return put(q, &ip, sizeof(ip));
     }
     case AMDGPU_INFO_HW_IP_COUNT: {
         if (q->query_hw_ip.type >= AMDGPU_HW_IP_NUM) return -E_INVAL;
-        uint32_t v = q->query_hw_ip.type == AMDGPU_HW_IP_GFX;
+        uint32_t t = q->query_hw_ip.type;
+        uint32_t v = t == AMDGPU_HW_IP_GFX ? (uint32_t)pol_ring_ready(POL_RING_GFX) :
+                     t == AMDGPU_HW_IP_COMPUTE ? (uint32_t)pol_ring_ready(POL_RING_COMPUTE) :
+                     t == AMDGPU_HW_IP_DMA ? (uint32_t)(pol_ring_ready(POL_RING_SDMA0) || pol_ring_ready(POL_RING_SDMA1)) : 0;
         return put(q, &v, 4);
     }
     case AMDGPU_INFO_TIMESTAMP: { uint64_t v = pol_gfx_clock(); return put(q, &v, 8); }
@@ -691,6 +763,11 @@ static int info(struct drm_amdgpu_info* q) {
                     q->query_fw.fw_type == AMDGPU_INFO_FW_GFX_CE ? 2 : q->query_fw.fw_type == AMDGPU_INFO_FW_GFX_RLC ? 3 : -1;
         if (q->query_fw.fw_type > AMDGPU_INFO_FW_VPE) return -E_INVAL;
         if (which >= 0 && pol_gfx_fw(which, &w) == 0) { f.ver = w.version; f.feature = w.feature; }
+        if ((q->query_fw.fw_type == AMDGPU_INFO_FW_GFX_MEC && q->query_fw.index <= 1 && pol_ring_fw(0, &w) == 0) ||
+            (q->query_fw.fw_type == AMDGPU_INFO_FW_SDMA && q->query_fw.index <= 1 && pol_ring_fw(1 + (int)q->query_fw.index, &w) == 0)) {
+            f.ver = w.version;                               /* (MEC 2 runs MEC 1's microcode) */
+            f.feature = w.feature;
+        }
         return put(q, &f, sizeof(f));                        /* (the rest: not loaded - 0) */
     }
     case AMDGPU_INFO_NUM_BYTES_MOVED: case AMDGPU_INFO_NUM_EVICTIONS: case AMDGPU_INFO_NUM_VRAM_CPU_PAGE_FAULTS: {
@@ -748,12 +825,12 @@ static int wait_fences(int owner, union drm_amdgpu_wait_fences* w) {
     if (!u_ok(in.fences, (uint64_t)in.fence_count * sizeof(struct drm_amdgpu_fence))) return -E_FAULT;
     const struct drm_amdgpu_fence* f = (const struct drm_amdgpu_fence*)(uintptr_t)in.fences;
     for (uint32_t i = 0; i < in.fence_count; i++)
-        if (!ctx_get(owner, f[i].ctx_id) || f[i].ip_type != AMDGPU_HW_IP_GFX || f[i].ip_instance || f[i].ring) return -E_INVAL;
+        if (!ctx_get(owner, f[i].ctx_id) || ring_of(f[i].ip_type, f[i].ip_instance, f[i].ring) < 0) return -E_INVAL;
     uint32_t ms = ms_until(in.timeout_ns), t0 = timer_ms();
     for (;;) {
         uint32_t ready_n = 0, first = 0xFFFFFFFFu;
         for (uint32_t i = 0; i < in.fence_count; i++)
-            if (done((uint32_t)f[i].seq_no)) { ready_n++; if (first == 0xFFFFFFFFu) first = i; }
+            if (done(ring_of(f[i].ip_type, f[i].ip_instance, f[i].ring), (uint32_t)f[i].seq_no)) { ready_n++; if (first == 0xFFFFFFFFu) first = i; }
         int ok = in.wait_all ? ready_n == in.fence_count : ready_n > 0;
         if (ok || (ms != WAIT_FOREVER_MS && timer_ms() - t0 >= ms)) {
             w->out.status = (uint32_t)ok;                    /* (1: signaled - as Linux) */
@@ -822,7 +899,7 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
         switch (in.op) {
         case AMDGPU_CTX_OP_ALLOC_CTX:
             for (int i = 0; i < CTX_MAX; i++)
-                if (!g_ctx[i].owner) { g_ctx[i] = (ctx_t){ owner, 0, ++g_ctx_ids }; c->out.alloc.ctx_id = (uint32_t)i + 1; return 0; }
+                if (!g_ctx[i].owner) { g_ctx[i] = (ctx_t){ owner, { { 0 } }, ++g_ctx_ids }; c->out.alloc.ctx_id = (uint32_t)i + 1; return 0; }
             return -E_NOMEM;
         case AMDGPU_CTX_OP_FREE_CTX: {
             ctx_t* x = ctx_get(owner, in.ctx_id);
@@ -870,7 +947,7 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
         obj_t* o = lookup(owner, w->in.handle);
         if (!o) return -E_NOENT;
         uint32_t ms = ms_until(w->in.timeout);
-        int busy = wait_seq(o->last, ms) != 0;
+        int busy = wait_fset(&o->last, ms) != 0;
         o = &g_obj[w->in.handle - 1];
         uint32_t dom = o->domain;
         w->out.status = (uint32_t)busy;                     /* (1: still busy - as Linux) */
@@ -882,9 +959,10 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
         union drm_amdgpu_wait_cs* w = (union drm_amdgpu_wait_cs*)arg;
         struct drm_amdgpu_wait_cs_in in = w->in;
         ctx_t* x = ctx_get(owner, in.ctx_id);
-        if (!x || in.ip_type != AMDGPU_HW_IP_GFX || in.ip_instance || in.ring) return -E_INVAL;
-        uint32_t seq = in.handle == ~0ull ? x->last : (uint32_t)in.handle;
-        int busy = wait_seq(seq, ms_until(in.timeout)) != 0;
+        int rg = ring_of(in.ip_type, in.ip_instance, in.ring);
+        if (!x || rg < 0) return -E_INVAL;
+        uint32_t seq = in.handle == ~0ull ? x->last.s[rg] : (uint32_t)in.handle;
+        int busy = wait_one(rg, seq, ms_until(in.timeout)) != 0;
         w->out.status = (uint64_t)busy;                     /* (1: not yet) */
         return 0;
     }
@@ -915,10 +993,11 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
     }
     case DRM_AMDGPU_FENCE_TO_HANDLE: {
         union drm_amdgpu_fence_to_handle* f = (union drm_amdgpu_fence_to_handle*)arg;
-        if (!ctx_get(owner, f->in.fence.ctx_id) || f->in.fence.ip_type != AMDGPU_HW_IP_GFX) return -E_INVAL;
+        int rg = ring_of(f->in.fence.ip_type, f->in.fence.ip_instance, f->in.fence.ring);
+        if (!ctx_get(owner, f->in.fence.ctx_id) || rg < 0) return -E_INVAL;
         if (f->in.what != AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ) return -E_OPNOTSUPP;   /* (no file descriptors for them) */
         uint32_t seq = (uint32_t)f->in.fence.seq_no, h;
-        int r = sync_new(owner, seq, seq == 0, &h);
+        int r = sync_new(owner, rg, seq, seq == 0, &h);
         if (r) return r;
         memset(f, 0, sizeof(*f));
         f->out.handle = h;
@@ -945,7 +1024,7 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
         uint32_t h = ((struct drm_gem_close*)arg)->handle;
         obj_t* o = lookup(owner, h);
         if (!o) return -E_NOENT;
-        if (wait_seq(o->last, 10000) != 0) return -E_BUSY;      /* (its mappings go: its jobs done first) */
+        if (wait_fset(&o->last, 10000) != 0) return -E_BUSY;    /* (its mappings go: its jobs done first) */
         if (!(o = lookup(owner, h))) return -E_NOENT;           /* (another thread of the app's closed it meanwhile) */
         obj_close(owner, o, us);
         return 0;
@@ -958,7 +1037,7 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
     case DRM_NR_SET_CLIENT_CAP: return 0;
     case DRM_NR_SYNCOBJ_CREATE: {
         struct drm_syncobj_create* c = (struct drm_syncobj_create*)arg;
-        return sync_new(owner, 0, (c->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0, &c->handle);
+        return sync_new(owner, POL_RING_GFX, 0, (c->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0, &c->handle);
     }
     case DRM_NR_SYNCOBJ_DESTROY: {
         sync_t* y = sync_get(owner, ((struct drm_syncobj_destroy*)arg)->handle);
@@ -1015,7 +1094,7 @@ void amd_drm_release(int owner) {
     if (!g_up) return;
     lock();
     space_t* s = space_of(owner, 0);
-    if (s) wait_seq(s->last, 10000);                        /* (its jobs done before its space goes) */
+    if (s) wait_fset(&s->last, 10000);                      /* (its jobs done before its space goes) */
     for (uint32_t i = 0; i < g_nobj; i++)
         if (g_obj[i].owner == owner) { g_obj[i].map = 0; obj_close(owner, &g_obj[i], NULL); }   /* (its address space is going away) */
     for (int i = 0; i < CTX_MAX; i++) if (g_ctx[i].owner == owner) memset(&g_ctx[i], 0, sizeof(ctx_t));

@@ -318,6 +318,38 @@ checked against a model first.
 - `tools/tests/radeon_kms.sh` checks it on a model: the families, the BIOS
   found and parsed for an RX 580's id, the MC window refused, the ROM turned
   on through the SMC with the old ROM_CNTL untouched.
+- **A compute queue and the two SDMA (copy) engines**
+  (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
+  the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
+  `firmware/amd/polaris10_mec.bin`, `polaris10_sdma.bin`, `_sdma1.bin`),
+  started by `gpu radeon 3d` after the graphics ring:
+  - the compute queue: the MEC's microcode loaded (MEC 1; MEC 2 runs the
+    same), the doorbell aperture opened (BAR 2: a compute queue's write
+    pointer goes through a doorbell), ME 1 / pipe 0 / queue 0's MQD filled
+    and its registers committed through SRBM_GFX_CNTL - as Linux does for
+    its KIQ (Banana OS hands no queues out, so there is no KIQ to map them);
+  - the SDMA engines: AMD's golden settings, the microcode loaded halted,
+    each ring's read pointer written back, its write pointer through its
+    register (no doorbell), context switching on;
+  - each proved with a ring test and an IB test; if one does not come up,
+    the others (and the graphics ring) still run.
+  Jobs are framed on each as amdgpu_ib_schedule does there (the HDP flushed,
+  the context's TLB invalidated, the IBs, the HDP invalidated, the app's
+  fence: RELEASE_MEM on the compute queue, FENCE on SDMA). The amdgpu
+  interface offers them (HW_IP_COMPUTE ring 0, HW_IP_DMA rings 0 and 1;
+  their firmware versions); each ring has its own fences, and a job on one
+  ring waits for what it depends on from the others - its dependencies,
+  its syncobjs, the last jobs on the buffers it names (amdgpu's implicit
+  sync) - on the processor, the lock let go meanwhile.
+
+  `tools/tests/polaris_gfx.sh` checks it on the model card: every word of
+  the microcode, the queue's registers written only while it is selected,
+  its doorbell; a compute job and an SDMA job in an app's space with their
+  fences, an SDMA IB not 32-byte aligned refused, a syncobj from the
+  compute queue waited for on SDMA, a compute job waiting (and giving up
+  after 10 s) while the graphics ring is stalled on a buffer it names, then
+  running once it moves. radeonsi's helper contexts run on the compute queue
+  in `tools/tests/amdgpu_host`.
 - **Mode setting on DCE 11.2** (`kernel/polaris_kms.c`, after Linux 4.19's
   dce_v11_0.c, atombios_crtc.c, atombios_encoders.c and atombios_dp.c; the
   newer table layouts from amdgpu's `third_party/amdgpu/atombios.h`): the
@@ -452,7 +484,7 @@ checked against a model first.
     GPU clock counter), the registers Linux lets apps read
     (`vi_read_register`'s list: the configuration as it was set up, status
     registers live), GDS.
-  - Not there: compute rings, SDMA, UVD / VCE, sharing buffers between
+  - Not there: UVD / VCE, sharing buffers between
     processes (PRIME, flink), timeline syncobjs, user pointers, priorities;
     no GPU reset recovery yet. An app's fault (a job reaching outside its
     space) is counted and logged (lsgpu: "apps (amdgpu interface)").
@@ -486,10 +518,10 @@ checked against a model first.
   - `ports/mesa/banana/radeonsi_screen.c` opens `/dev/dri/card0` and takes
     it only if the interface is "amdgpu". Order: radeonsi, then r600, iris,
     crocus, VirGL, softpipe.
-  - No compute queue yet (no MEC): radeonsi's helper contexts (shader
-    uploads, resources set up by compute) are graphics contexts instead
-    (patched), whose ring runs compute dispatches too. Nor SDMA: copies are
-    CP DMA or shaders.
+  - radeonsi's helper contexts (shader uploads, resources set up by
+    compute) use the compute queue; where it did not come up they are
+    graphics contexts instead (patched), whose ring runs compute dispatches
+    too. (radeonsi 24.3 does not use SDMA for OpenGL.)
 
   `tools/tests/amdgpu_host/run.sh` (in CI) runs the Linux build of radeonsi
   on the hosted kernel interface (`kernel/amdgpu_drm.c`, the ring, the apps'
@@ -511,7 +543,7 @@ real card first):
    these boards, to be checked on one).
 3. ~~The graphics engine starts and runs commands~~ (done, above - not yet
    run on a card), with the drawing setup (golden registers, tiling tables,
-   render backends). Still to come: compute queues (MEC), SDMA. Clocks stay
+   render backends), a compute queue and the SDMA engines. Clocks stay
    where the BIOS left them (no SMU power management yet: slower, but
    working).
 4. ~~Per-process GPU address spaces~~ (done, above - not yet run on a card).
@@ -520,9 +552,10 @@ real card first):
 5. ~~Linux's amdgpu interface on /dev/dri/card0~~ (done, above - not yet
    run on a card). Later: buffers moved between video memory and RAM under
    pressure (they stay where they were made), GPU hang recovery.
-6. ~~Mesa's radeonsi~~ (done, above - run on the model card only). Later:
-   compute queues (MEC) and SDMA, which radeonsi would use for its helper
-   contexts and copies.
+6. ~~Mesa's radeonsi~~ (done, above - run on the model card only).
+7. ~~The compute queue and the SDMA engines~~ (done, above - not yet run on
+   a card). Later: more compute queues (a KIQ handing them out), SDMA's
+   RLC queues, interrupts instead of polling.
 
 ## Java and LWJGL
 

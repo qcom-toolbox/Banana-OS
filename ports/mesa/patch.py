@@ -470,9 +470,9 @@ if 'banana_strchrnul' not in s:
  assert 'banana_strchrnul' in s, 'ac_parse_ib.c: strchrnul not patched'
 write(p, s)
 # radeonsi's helper contexts (shader uploads, resources set up by compute)
-# go to the compute queue - which Banana OS's Polaris interface does not have
-# yet (no MEC: kernel/amdgpu_drm.c reports none): with no compute queue they
-# are graphics contexts, whose ring runs compute dispatches as well
+# go to the compute queue - which Banana OS's Polaris interface has only once
+# the MEC came up (kernel/polaris_rings.c): with no compute queue they are
+# graphics contexts, whose ring runs compute dispatches as well
 p=root/'src/gallium/drivers/radeonsi/si_pipe.c';s=p.read_text()
 if 'Banana: no compute queue' not in s:
  s=s.replace("""      bool compute = !sscreen->info.has_graphics ||

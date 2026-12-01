@@ -12,7 +12,7 @@ OUT=${TMPDIR:-/tmp}/amdgpu_host
 mkdir -p "$OUT"
 cd "$ROOT"                                   # (the model's firmware: firmware/amd)
 cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel -DAMDGPU_MODEL tools/tests/amdgpu_host/preload.c \
-   kernel/polaris_gmc.c kernel/polaris_vm.c kernel/amdgpu_drm.c kernel/kstring.c \
+   kernel/polaris_gmc.c kernel/polaris_vm.c kernel/polaris_rings.c kernel/amdgpu_drm.c kernel/kstring.c \
    -o "$OUT/preload.so" -ldl -lpthread
 cc -O1 -w -I "$SRC/include" tools/tests/crocus_host/gltri.c -L "$REF/src/gallium/targets/osmesa" -lOSMesa \
    -Wl,-rpath,"$REF/src/gallium/targets/osmesa" -o "$OUT/gltri"
@@ -23,4 +23,5 @@ grep -q '(0 refused), [0-9]* jobs (0 refused)' "$OUT/log" || { echo "radeonsi on
 grep -q ' 0 bad addresses, 0 faults in the apps. spaces, 0 unknown packets' "$OUT/log" ||
     { echo "radeonsi on the model: the GPU was sent to bad addresses"; exit 1; }
 grep -q ' [1-9][0-9]* draws' "$OUT/log" || { echo "radeonsi on the model: nothing was drawn"; exit 1; }
+grep -q 'compute queue [1-9][0-9]* runs' "$OUT/log" || { echo "radeonsi on the model: nothing ran on the compute queue"; exit 1; }
 echo "radeonsi on the model: ran"

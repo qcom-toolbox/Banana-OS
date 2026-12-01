@@ -61,7 +61,9 @@ static void boot(void) {
     g_lenient = 1;
     char why[200] = "";
     int ok = ucode(pol_fw_pfp, pol_fw_pfp_end, &M_PFP) == 0 && ucode(pol_fw_me, pol_fw_me_end, &M_ME) == 0 &&
-             ucode(pol_fw_ce, pol_fw_ce_end, &M_CE) == 0 && ucode(pol_fw_rlc, pol_fw_rlc_end, &M_RLC) == 0;
+             ucode(pol_fw_ce, pol_fw_ce_end, &M_CE) == 0 && ucode(pol_fw_rlc, pol_fw_rlc_end, &M_RLC) == 0 &&
+             ucode(pol_fw_mec, pol_fw_mec_end, &M_MEC) == 0 && ucode_sdma(pol_fw_sdma0, pol_fw_sdma0_end, &M_SDMA[0]) == 0 &&
+             ucode_sdma(pol_fw_sdma1, pol_fw_sdma1_end, &M_SDMA[1]) == 0;
     g_card.family = CHIP_POLARIS10;
     g_card.mmio = (volatile uint8_t*)g_regs;
     g_card.mmio_size = sizeof(g_regs);
@@ -75,6 +77,9 @@ static void boot(void) {
     if (ok) ok = g_vram && pol_gmc_init(&g_card, (uintptr_t)g_vram, M_VRAM_BYTES, 1u << 20, why, sizeof(why)) == 0;
     if (ok) ok = pol_gfx_init(&g_card, why, sizeof(why)) == 0;
     if (ok) ok = pol_vm_init(1536u << 10, 6u << 20, why, sizeof(why)) == 0;
+    char rw[240] = "";
+    if (ok) ok = pol_rings_init(&g_card, NULL, 0, rw, sizeof(rw)) == 0;      /* (the compute queue and the SDMA engines) */
+    if (ok) printf("preload: %s\n", rw);
     g_card_p = &g_card;
     printf("preload: a Polaris model (RX 580, %u MiB) on /dev/dri/card0: %s\n", M_VRAM_BYTES >> 20, why);
     if (!ok || !amd_drm_active()) exit(2);
@@ -193,7 +198,7 @@ __attribute__((destructor)) static void bye(void) {
     uint32_t other = 0;
     for (int i = 0; i < 256; i++) other += g_ops[i];
     printf("preload: %lu requests (%lu refused), %lu jobs (%lu refused); %s; the CP: %u packets, %u draws, %u fences, "
-           "%u CP DMA (%u KiB), %u waits, %u other; %u bad addresses, %u faults in the apps' spaces, %u unknown packets\n",
+           "%u CP DMA (%u KiB), %u waits, %u other; compute queue %u runs, SDMA %u runs; %u bad addresses, %u faults in the apps' spaces, %u unknown packets\n",
            g_ioctls, g_refused, g_cs, g_cs_refused, b, g_packets, g_draws, g_eops, g_cp_dma, g_cp_dma_bytes >> 10, g_ib_waits,
-           other, g_fault, g_vm_faults, g_unknown);
+           other, g_cp_runs, g_dma_runs, g_fault, g_vm_faults, g_unknown);
 }

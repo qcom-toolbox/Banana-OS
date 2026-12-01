@@ -50,11 +50,29 @@ uint64_t pol_gfx_clock(void);                  /* the GPU's clock counter (times
  * any): 0, or -1 (not one of them) */
 int pol_gfx_read_reg(uint32_t reg, uint32_t se, uint32_t sh, uint32_t* v);
 
+/* the other engines (kernel/polaris_rings.c, GPU.md section 9): a compute
+ * queue on the MEC and the two SDMA engines, started after the graphics
+ * ring (doorbells: BAR 2, the compute queue's write pointer). 0 (why: what
+ * runs), or -1 (why: what failed - what does run stays up) */
+enum { POL_RING_GFX, POL_RING_COMPUTE, POL_RING_SDMA0, POL_RING_SDMA1, POL_RINGS };
+int  pol_rings_init(radeon_t* r, volatile uint32_t* doorbells, uint32_t doorbell_bytes, char* why, int cap);
+const char* pol_rings_status(void);
+/* any ring by number (POL_RING_GFX: pol_gfx_run's, ctx only there): a job's
+ * fence, 0 (not up, a bad IB - SDMA's 32-byte aligned -, the ring stuck) */
+int      pol_ring_ready(int ring);
+uint32_t pol_ring_run(int ring, uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n, uint64_t user_fence, uint64_t uf_value);
+int      pol_ring_done(int ring, uint32_t seq);
+uint32_t pol_ring_last(int ring);
+int      pol_ring_wait(int ring, uint32_t seq, uint32_t ms);
+uint32_t pol_ring_full(int ring);
+int      pol_ring_fw(int which, pol_fw_t* f);  /* (0 MEC, 1 SDMA 0, 2 SDMA 1) */
+
 /* the microcode's licence (firmware/amd/LICENSE.amdgpu) */
 const char* pol_fw_notice(uint32_t* len);
 
 /* the firmware images (firmware/amd/polaris10_*.bin, linux-firmware's amdgpu/) */
 extern const uint8_t pol_fw_pfp[], pol_fw_pfp_end[], pol_fw_me[], pol_fw_me_end[];
 extern const uint8_t pol_fw_ce[], pol_fw_ce_end[], pol_fw_rlc[], pol_fw_rlc_end[];
+extern const uint8_t pol_fw_mec[], pol_fw_mec_end[], pol_fw_sdma0[], pol_fw_sdma0_end[], pol_fw_sdma1[], pol_fw_sdma1_end[];
 
 #endif

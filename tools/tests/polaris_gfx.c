@@ -54,6 +54,9 @@ FW(pol_fw_pfp, "polaris10_pfp.bin")
 FW(pol_fw_me,  "polaris10_me.bin")
 FW(pol_fw_ce,  "polaris10_ce.bin")
 FW(pol_fw_rlc, "polaris10_rlc.bin")
+FW(pol_fw_mec, "polaris10_mec.bin")
+FW(pol_fw_sdma0, "polaris10_sdma.bin")
+FW(pol_fw_sdma1, "polaris10_sdma1.bin")
 FW(pol_fw_licence, "LICENSE.amdgpu")
 #define POLARIS_MODEL
 
@@ -69,7 +72,8 @@ void rad_wr(radeon_t* r, uint32_t reg, uint32_t v);
 #define VM_CONTEXT1_CNTL__ENABLE_CONTEXT_MASK 0x1
 #define VM_CONTEXT1_CNTL__PAGE_TABLE_DEPTH_MASK 0x6
 #include "../../kernel/polaris_vm.h"             /* (polaris_vm.c: its own object, linked) */
-#define mmSRBM_GFX_CNTL 0x391
+#include "../../third_party/amdgpu/oss_3_0_d.h"
+#include "../../third_party/amdgpu/oss_3_0_sh_mask.h"
 /* gfx_v8_0.c's tiling macros and gfx_8_0_enum.h's values, to check the tables */
 #define ARRAY_MODE(x) ((x) << GB_TILE_MODE0__ARRAY_MODE__SHIFT)
 #define PIPE_CONFIG(x) ((x) << GB_TILE_MODE0__PIPE_CONFIG__SHIFT)
@@ -105,6 +109,8 @@ static uint32_t g_hdp_flush, g_hdp_inval, g_tlb_inval, g_vgt_flush, g_ctx_reload
 /* amdgpu_host: a driver's own jobs - draws (skipped), CP DMA, fences and
  * waits from inside an IB, chained IBs - taken, not checked as the kernel's */
 static int g_lenient;
+static int g_on_compute;                  /* (running the compute queue: its NOP padding, RELEASE_MEM) */
+static uint32_t g_releases;
 static uint32_t g_eops, g_cp_dma, g_cp_dma_bytes, g_ib_waits, g_draws, g_ops[256];
 static uint32_t fw_word(const ucode_t* u, uint32_t i) { return i < u->n ? u->words[i] : 0xFFFFFFFFu; }
 
@@ -165,7 +171,7 @@ static void cp_dma(uint32_t vmid, const uint32_t* b) {
 static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) {
     uint32_t h = p[0];
     if (h == CP_PACKET2) { *used = 1; return; }
-    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { if (!g_lenient || !depth) g_unknown++; *used = 1; return; }   /* (the ring's filler: never reached; a driver's IB padding) */
+    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { if ((!g_lenient || !depth) && !g_on_compute) g_unknown++; *used = 1; return; }   /* (the ring's filler: never reached; a driver's IB padding) */
     if ((h >> 30) != 3) { g_unknown++; *used = 1; return; }
     uint32_t op = (h >> 8) & 0xFF, n = ((h >> 16) & 0x3FFF) + 1;
     const uint32_t* b = p + 1;
@@ -211,7 +217,15 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
         if (b[1] == mmGPU_HDP_FLUSH_REQ) g_hdp_flush++;
         else CHECK(b[1] == mmVM_INVALIDATE_REQUEST);
         break;
-    case PACKET3_PFP_SYNC_ME: g_pfp_sync++; break;
+    case PACKET3_PFP_SYNC_ME: CHECK(!g_on_compute); g_pfp_sync++; break;   /* (the MEC has no PFP) */
+    case PACKET3_RELEASE_MEM: {                         /* (the compute queue's fences) */
+        CHECK(n == 6 && (g_on_compute || g_lenient));
+        uint32_t sel = (b[1] >> 29) & 7;
+        uint64_t a = (uint64_t)b[2] | (uint64_t)b[3] << 32;
+        uint32_t* d = sel == 0 ? 0 : depth ? vm_host(vmid, a, 1) : host0(a);
+        if (d) { d[0] = b[4]; if (sel == 2) d[1] = b[5]; }
+        g_releases++;
+        break; }
     case PACKET3_EVENT_WRITE: if (((b[0]) & 0x3F) == 0x07) g_vgt_flush++; break;
     case PACKET3_DMA_DATA: {                            /* (a fill: data to video memory, context 0) */
         if (g_lenient && depth) { cp_dma(vmid, b); break; }
@@ -245,7 +259,137 @@ static void run(uint64_t gpu, uint32_t ndw, int depth, uint32_t vmid) {
     for (uint32_t i = 0; p && i < ndw; ) { uint32_t u; packet(p + i, &u, depth, vmid); i += u; }
 }
 
-static ucode_t M_PFP, M_ME, M_CE, M_RLC;
+static ucode_t M_PFP, M_ME, M_CE, M_RLC, M_MEC, M_SDMA[2];
+/* (SDMA's microcode: IP version 3, not GFX 8 - the same header otherwise) */
+static int ucode_sdma(const uint8_t* b, const uint8_t* end, ucode_t* u) {
+    uint32_t size = le32(b), usize = le32(b + 20), uoff = le32(b + 24);
+    if ((uint32_t)(end - b) < 36 || size > (uint32_t)(end - b) || (b[12] | b[13] << 8) != 3 || uoff + usize > size) return -1;
+    u->words = (const uint32_t*)(b + uoff); u->n = usize / 4; u->version = le32(b + 16); u->feature = le32(b + 32);
+    return 0;
+}
+
+/* ── the compute queue and the SDMA engines (kernel/polaris_rings.c) ──
+ * the MEC runs its queue once its microcode is all in, the queue active,
+ * its doorbell on and rung, the doorbell aperture open - every queue
+ * register written while SRBM_GFX_CNTL selects ME 1, pipe 0, queue 0. An
+ * SDMA engine runs its ring once its microcode is in, it is unhalted and
+ * the ring on (its write pointer register, in bytes). */
+static uint32_t g_n_mec, g_n_sdma[2], g_hqd_sel_bad, g_cp_rptr, g_dma_rptr[2];
+static uint32_t g_cp_runs, g_dma_runs, g_dma_writes, g_dma_fences, g_doorbells;
+static const uint32_t DMA_OFF_[2] = { 0, 0x200 };
+static void dma_run(int e, uint64_t gpu, uint32_t ndw, int depth, uint32_t vmid);
+static uint32_t* dma_host(uint32_t vmid, uint64_t a, int depth, int write) { return depth ? vm_host(vmid, a, write) : host(a); }
+static void dma_copy(uint32_t vmid, int depth, uint64_t dst, uint64_t src, uint32_t bytes, int fill, uint32_t value) {
+    for (uint32_t i = 0; i < bytes; ) {
+        uint32_t k = 4096 - (uint32_t)((dst + i) & 0xFFF);
+        if (!fill && 4096 - (uint32_t)((src + i) & 0xFFF) < k) k = 4096 - (uint32_t)((src + i) & 0xFFF);
+        if (k > bytes - i) k = bytes - i;
+        uint8_t* d = (uint8_t*)dma_host(vmid, dst + i, depth, 1);
+        if (fill) { for (uint32_t j = 0; d && j + 4 <= k; j += 4) memcpy(d + j, &value, 4); }
+        else { const uint8_t* q = (const uint8_t*)dma_host(vmid, src + i, depth, 0); if (d && q) memmove(d, q, k); }
+        i += k;
+    }
+}
+static void dma_packet(int e, const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) {
+    uint32_t h = p[0], op = h & 0xFF, sub = (h >> 8) & 0xFF;
+    const uint32_t* b = p + 1;
+    g_packets++;
+    switch (op) {
+    case 0: *used = 1 + ((h >> 16) & 0x3FFF); break;                      /* NOP (and its count) */
+    case 2: {                                                             /* WRITE linear */
+        CHECK(sub == 0);
+        uint32_t c = b[2] & 0x3FFFFF;
+        uint32_t* d = dma_host(vmid, (uint64_t)b[0] | (uint64_t)b[1] << 32, depth, 1);
+        for (uint32_t k = 0; d && k < c; k++) d[k] = b[3 + k];
+        g_dma_writes++;
+        *used = 4 + c;
+        break; }
+    case 1:                                                               /* COPY linear */
+        CHECK(sub == 0);
+        dma_copy(vmid, depth, (uint64_t)b[4] | (uint64_t)b[5] << 32, (uint64_t)b[2] | (uint64_t)b[3] << 32, b[0] & 0x3FFFFF, 0, 0);
+        *used = 7;
+        break;
+    case 11:                                                              /* CONST_FILL */
+        dma_copy(vmid, depth, (uint64_t)b[0] | (uint64_t)b[1] << 32, 0, b[3] & 0x3FFFFF, 1, b[2]);
+        *used = 5;
+        break;
+    case 5: {                                                             /* FENCE */
+        uint32_t* d = dma_host(vmid, (uint64_t)b[0] | (uint64_t)b[1] << 32, depth, 1);
+        if (d) d[0] = b[2];
+        g_dma_fences++;
+        *used = 4;
+        break; }
+    case 6: *used = 2; break;                                             /* TRAP */
+    case 4:                                                               /* INDIRECT */
+        CHECK(depth == 0 && (b[0] & 0x1F) == 0);
+        dma_run(e, (uint64_t)b[0] | (uint64_t)b[1] << 32, b[2] & 0xFFFFF, 1, (h >> 16) & 0xF);
+        *used = 6;
+        break;
+    case 8:                                                               /* POLL_REGMEM */
+        if ((h >> 26) & 1) { CHECK(b[0] == (uint32_t)mmGPU_HDP_FLUSH_DONE << 2 && b[2] == (e ? 0x800u : 0x400u)); g_hdp_flush++; }
+        else CHECK(b[0] == (uint32_t)mmVM_INVALIDATE_REQUEST << 2 || ((h >> 31) & 1));
+        *used = 6;
+        break;
+    case 14:                                                              /* SRBM_WRITE: only the ring's */
+        CHECK(depth == 0);
+        if (b[0] == mmVM_INVALIDATE_REQUEST) g_tlb_inval++;
+        else if (b[0] == 0xbcc) g_hdp_inval++;
+        else CHECK(0);
+        *used = 3;
+        break;
+    default:
+        g_unknown++;
+        *used = 1;
+    }
+}
+static void dma_run(int e, uint64_t gpu, uint32_t ndw, int depth, uint32_t vmid) {
+    uint32_t* p = vm_host(vmid, gpu, 0);
+    for (uint32_t i = 0; p && i < ndw; ) { uint32_t u; dma_packet(e, p + i, &u, depth, vmid); i += u; }
+}
+static void dma_ring(int e, uint32_t wptr_bytes) {
+    uint32_t o = DMA_OFF_[e];
+    int on = !(g_regs[mmSDMA0_F32_CNTL + o] & 1) && (g_regs[mmSDMA0_GFX_RB_CNTL + o] & SDMA0_GFX_RB_CNTL__RB_ENABLE_MASK) &&
+             g_n_sdma[e] == M_SDMA[e].n && g_regs[mmSDMA0_UCODE_ADDR + o] == M_SDMA[e].version;
+    if (!g_alive || !on) return;
+    uint64_t base = ((uint64_t)g_regs[mmSDMA0_GFX_RB_BASE + o] | (uint64_t)g_regs[mmSDMA0_GFX_RB_BASE_HI + o] << 32) << 8;
+    uint32_t size = 1u << ((g_regs[mmSDMA0_GFX_RB_CNTL + o] & SDMA0_GFX_RB_CNTL__RB_SIZE_MASK) >> SDMA0_GFX_RB_CNTL__RB_SIZE__SHIFT);
+    uint32_t* ring = host(base);
+    g_dma_runs++;
+    while (ring && g_dma_rptr[e] != wptr_bytes / 4) {
+        uint32_t u;
+        dma_packet(e, ring + g_dma_rptr[e], &u, 0, 0);
+        g_dma_rptr[e] = (g_dma_rptr[e] + u) & (size - 1);
+    }
+    uint32_t* wb = host((uint64_t)g_regs[mmSDMA0_GFX_RB_RPTR_ADDR_LO + o] | (uint64_t)g_regs[mmSDMA0_GFX_RB_RPTR_ADDR_HI + o] << 32);
+    if (wb) *wb = g_dma_rptr[e] << 2;
+}
+/* the doorbell (polaris_rings.c's hook): the compute queue's, if it is that one */
+void pol_model_doorbell(uint32_t index, uint32_t v) {
+    g_doorbells++;
+    uint32_t dc = g_regs[mmCP_HQD_PQ_DOORBELL_CONTROL];
+    int ours = ((dc & CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET_MASK) >> CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET__SHIFT) == index &&
+               (dc & CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_EN_MASK);
+    int on = g_alive && ours && (g_regs[mmCP_HQD_ACTIVE] & 1) && g_regs[mmCP_MEC_CNTL] == 0 && g_n_mec == M_MEC.n &&
+             g_regs[mmCP_MEC_ME1_UCODE_ADDR] == M_MEC.version && (g_regs[mmCP_PQ_STATUS] & CP_PQ_STATUS__DOORBELL_ENABLE_MASK) &&
+             (g_regs[mmBIF_DOORBELL_APER_EN] & 1) && index >= (g_regs[mmCP_MEC_DOORBELL_RANGE_LOWER] >> 2) &&
+             index <= (g_regs[mmCP_MEC_DOORBELL_RANGE_UPPER] >> 2);
+    if (!on) return;
+    uint64_t base = ((uint64_t)g_regs[mmCP_HQD_PQ_BASE] | (uint64_t)g_regs[mmCP_HQD_PQ_BASE_HI] << 32) << 8;
+    uint32_t size = 2u << (g_regs[mmCP_HQD_PQ_CONTROL] & CP_HQD_PQ_CONTROL__QUEUE_SIZE_MASK);
+    uint32_t* ring = host(base);
+    g_cp_runs++;
+    g_on_compute = 1;
+    while (ring && g_cp_rptr != (v & (size - 1))) {
+        uint32_t u;
+        packet(ring + g_cp_rptr, &u, 0, 0);
+        g_cp_rptr = (g_cp_rptr + u) & (size - 1);
+    }
+    g_on_compute = 0;
+    g_regs[mmCP_HQD_PQ_RPTR] = g_cp_rptr;
+    uint32_t* wb = host((uint64_t)g_regs[mmCP_HQD_PQ_RPTR_REPORT_ADDR] | (uint64_t)(g_regs[mmCP_HQD_PQ_RPTR_REPORT_ADDR_HI] & 0xFFFF) << 32);
+    if (wb) *wb = g_cp_rptr;
+}
+
 void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) {
     if (reg + 4 > r->mmio_size) return;
     uint32_t i = reg / 4;
@@ -254,6 +398,14 @@ void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) {
     if (i == mmCP_CE_UCODE_DATA)  { if (v != fw_word(&M_CE, g_n_ce)) g_bad_word++; g_n_ce++; return; }
     if (i == mmCP_ME_RAM_DATA)    { if (v != fw_word(&M_ME, g_n_me)) g_bad_word++; g_n_me++; return; }
     if (i == mmRLC_GPM_UCODE_DATA){ if (v != fw_word(&M_RLC, g_n_rlc)) g_bad_word++; g_n_rlc++; return; }
+    if (i == mmCP_MEC_ME1_UCODE_DATA) { if (v != fw_word(&M_MEC, g_n_mec)) g_bad_word++; g_n_mec++; return; }
+    for (int e = 0; e < 2; e++)
+        if (i == mmSDMA0_UCODE_DATA + DMA_OFF_[e]) { if (v != fw_word(&M_SDMA[e], g_n_sdma[e])) g_bad_word++; g_n_sdma[e]++; return; }
+    if (i == mmCP_MEC_ME1_UCODE_ADDR && v == 0) g_n_mec = 0;
+    for (int e = 0; e < 2; e++) if (i == mmSDMA0_UCODE_ADDR + DMA_OFF_[e] && v == 0) g_n_sdma[e] = 0;
+    if (i >= mmCP_MQD_BASE_ADDR && i <= mmCP_HQD_ERROR && g_regs[mmSRBM_GFX_CNTL] != (1u << SRBM_GFX_CNTL__MEID__SHIFT))
+        g_hqd_sel_bad++;                                /* (a queue register while another queue is selected) */
+    if (i == mmCP_HQD_DEQUEUE_REQUEST && (v & 1)) { g_regs[mmCP_HQD_ACTIVE] = 0; }   /* (drained at once) */
     if (i == mmCP_PFP_UCODE_ADDR && v == 0) g_n_pfp = 0;
     if (i == mmCP_CE_UCODE_ADDR && v == 0) g_n_ce = 0;
     if (i == mmCP_ME_RAM_WADDR && v == 0) g_n_me = 0;
@@ -264,6 +416,11 @@ void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) {
         g_regs[i] = v & ~1u;
     }
     if (i == mmCP_RB0_CNTL && (v & CP_RB0_CNTL__RB_RPTR_WR_ENA_MASK)) g_rptr = 0;
+    if (i == mmCP_HQD_PQ_RPTR) g_cp_rptr = v;
+    for (int e = 0; e < 2; e++) {
+        if (i == mmSDMA0_GFX_RB_RPTR + DMA_OFF_[e]) g_dma_rptr[e] = v / 4;
+        if (i == mmSDMA0_GFX_RB_WPTR + DMA_OFF_[e]) dma_ring(e, v);
+    }
     if (i != mmCP_RB0_WPTR) return;
     /* the CP runs the ring - if it can */
     int halted = g_regs[mmCP_ME_CNTL] & (CP_ME_CNTL__ME_HALT_MASK | CP_ME_CNTL__PFP_HALT_MASK | CP_ME_CNTL__CE_HALT_MASK);
@@ -312,7 +469,8 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, 
 int uvm_unmap_frames(uspace_t* us, uintptr_t a, uint32_t n, uint64_t f0) { (void)us; (void)a; (void)n; (void)f0; g_unmaps++; return 0; }
 void task_yield(void) {}
 void task_sleep_ms(uint32_t ms) { g_ms += ms; }
-uint64_t timer_counter(void) { return (uint64_t)g_ms * 1000000; }
+static uint64_t g_tick;                     /* (a counter that moves on each read: busy-wait delays end) */
+uint64_t timer_counter(void) { g_tick += 1000; return (uint64_t)g_ms * 1000000 + g_tick; }
 int mmio_map(uint64_t p, uint64_t n) { (void)p; (void)n; return 1; }
 radeon_t* gpu_radeon_card(void) { return g_card_p; }
 int gpu_radeon_3d(char* m, int c) { (void)m; (void)c; return 0; }
@@ -348,21 +506,23 @@ static int query(int owner, uint32_t what, void* out, uint32_t size, uint32_t a,
     return io(owner, DRM_IOCTL_AMDGPU_INFO, &q);
 }
 /* a job: one IB (va, ndw), the buffers it names, optionally its own fence and a syncobj */
+static uint32_t g_sub_ring, g_sub_in;              /* (the next submit's ring and syncobj in) */
 static int submit(int owner, uint32_t ctx, uint64_t ib_va, uint32_t ndw, uint32_t ib_flags, uint32_t ip,
                   const uint32_t* bos, uint32_t nbo, uint32_t fence_bo, uint32_t sync_out, uint64_t* seq) {
-    struct drm_amdgpu_cs_chunk_ib ib = { 0, ib_flags, ib_va, ndw * 4, ip, 0, 0 };
+    struct drm_amdgpu_cs_chunk_ib ib = { 0, ib_flags, ib_va, ndw * 4, ip, 0, g_sub_ring };
     struct drm_amdgpu_bo_list_entry ent[8];
     for (uint32_t i = 0; i < nbo; i++) ent[i] = (struct drm_amdgpu_bo_list_entry){ bos[i], 0 };
     struct drm_amdgpu_bo_list_in bl = { 0, 0, nbo, sizeof(ent[0]), (uint64_t)(uintptr_t)ent };
     struct drm_amdgpu_cs_chunk_fence fc = { fence_bo, 8 };
-    struct drm_amdgpu_cs_chunk_sem so = { sync_out };
-    struct drm_amdgpu_cs_chunk ch[4];
-    uint64_t ptr[4];
+    struct drm_amdgpu_cs_chunk_sem so = { sync_out }, si = { g_sub_in };
+    struct drm_amdgpu_cs_chunk ch[5];
+    uint64_t ptr[5];
     uint32_t n = 0;
     ch[n++] = (struct drm_amdgpu_cs_chunk){ AMDGPU_CHUNK_ID_IB, sizeof(ib) / 4, (uint64_t)(uintptr_t)&ib };
     if (nbo) ch[n++] = (struct drm_amdgpu_cs_chunk){ AMDGPU_CHUNK_ID_BO_HANDLES, sizeof(bl) / 4, (uint64_t)(uintptr_t)&bl };
     if (fence_bo) ch[n++] = (struct drm_amdgpu_cs_chunk){ AMDGPU_CHUNK_ID_FENCE, sizeof(fc) / 4, (uint64_t)(uintptr_t)&fc };
     if (sync_out) ch[n++] = (struct drm_amdgpu_cs_chunk){ AMDGPU_CHUNK_ID_SYNCOBJ_OUT, 1, (uint64_t)(uintptr_t)&so };
+    if (g_sub_in) ch[n++] = (struct drm_amdgpu_cs_chunk){ AMDGPU_CHUNK_ID_SYNCOBJ_IN, 1, (uint64_t)(uintptr_t)&si };
     for (uint32_t i = 0; i < n; i++) ptr[i] = (uint64_t)(uintptr_t)&ch[i];
     union drm_amdgpu_cs cs;
     memset(&cs, 0, sizeof(cs));
@@ -385,6 +545,9 @@ int main(void) {
     CHECK(ucode(pol_fw_pfp, pol_fw_pfp_end, &M_PFP) == 0 && ucode(pol_fw_me, pol_fw_me_end, &M_ME) == 0);
     CHECK(ucode(pol_fw_ce, pol_fw_ce_end, &M_CE) == 0 && ucode(pol_fw_rlc, pol_fw_rlc_end, &M_RLC) == 0);
     CHECK(M_PFP.n == 16788 / 4 && M_CE.n == 8596 / 4 && M_RLC.n == 16404 / 4);
+    CHECK(ucode(pol_fw_mec, pol_fw_mec_end, &M_MEC) == 0 && ucode_sdma(pol_fw_sdma0, pol_fw_sdma0_end, &M_SDMA[0]) == 0 &&
+          ucode_sdma(pol_fw_sdma1, pol_fw_sdma1_end, &M_SDMA[1]) == 0);
+    CHECK(M_MEC.n == 262568 / 4 && M_SDMA[0].n == 12436 / 4 && M_MEC.version == 705 && M_SDMA[0].version == 58);
     uint32_t lic;
     CHECK(pol_fw_notice(&lic) && lic > 100);
     /* a header that is not GFX 8's: refused */
@@ -652,6 +815,81 @@ int main(void) {
     struct drm_amdgpu_gem_op op = { inv, AMDGPU_GEM_OP_GET_GEM_CREATE_INFO, (uint64_t)(uintptr_t)&made };
     CHECK(io(1, DRM_IOCTL_AMDGPU_GEM_OP, &op) == 0 && made.bo_size == (1u << 20) && made.domain_flags == AMDGPU_GEM_CREATE_NO_CPU_ACCESS);
 
+    /* ── the compute queue and the SDMA engines (kernel/polaris_rings.c) ── */
+    uint32_t bad0 = g_bad_word;
+    CHECK(pol_rings_init(&r, NULL, 0, why, sizeof(why)) == 0);
+    CHECK(strstr(why, "compute queue running (MEC 705") && strstr(why, "SDMA 0 and 1 running (firmware 58"));
+    /* the microcode: every word, in order; the queue's registers through ME 1 / pipe 0 / queue 0, then deselected */
+    CHECK(g_bad_word == bad0 && g_n_mec == M_MEC.n && g_n_sdma[0] == M_SDMA[0].n && g_n_sdma[1] == M_SDMA[1].n);
+    CHECK(g_regs[mmCP_MEC_ME1_UCODE_ADDR] == M_MEC.version && g_regs[mmSDMA0_UCODE_ADDR + 0x200] == M_SDMA[1].version);
+    CHECK(g_hqd_sel_bad == 0 && g_regs[mmSRBM_GFX_CNTL] == 0 && g_regs[mmCP_HQD_ACTIVE] == 1 && g_regs[mmCP_MEC_CNTL] == 0);
+    CHECK(((g_regs[mmCP_HQD_PQ_DOORBELL_CONTROL] & CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET_MASK) >>
+           CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET__SHIFT) == 0x10 && (g_regs[mmBIF_DOORBELL_APER_EN] & 1));
+    CHECK(g_regs[mmCP_MEC_DOORBELL_RANGE_LOWER] == 0 && g_regs[mmCP_MEC_DOORBELL_RANGE_UPPER] == 0x17u << 2);
+    CHECK((g_regs[mmCP_HQD_PQ_CONTROL] & CP_HQD_PQ_CONTROL__QUEUE_SIZE_MASK) == 11 && (g_regs[mmCP_HQD_PQ_CONTROL] & CP_HQD_PQ_CONTROL__KMD_QUEUE_MASK));
+    CHECK(g_regs[mmCP_HQD_EOP_CONTROL] == 8 && g_regs[mmCP_MQD_BASE_ADDR] == (uint32_t)pol_gart_start() + 22u * 4096u);
+    for (int e = 0; e < 2; e++) {
+        uint32_t o = DMA_OFF_[e];
+        CHECK((g_regs[mmSDMA0_GFX_RB_CNTL + o] & SDMA0_GFX_RB_CNTL__RB_ENABLE_MASK) && (g_regs[mmSDMA0_GFX_IB_CNTL + o] & 1));
+        CHECK(((g_regs[mmSDMA0_GFX_RB_CNTL + o] & SDMA0_GFX_RB_CNTL__RB_SIZE_MASK) >> 1) == 12 && !(g_regs[mmSDMA0_F32_CNTL + o] & 1));
+        CHECK(g_regs[mmSDMA0_TILING_CONFIG + o] == (pol_gfx_config()->gb_addr_config & 0x70) && !(g_regs[mmSDMA0_GFX_DOORBELL + o] >> 28 & 1));
+        CHECK((g_regs[mmSDMA0_CNTL + o] & SDMA0_CNTL__AUTO_CTXSW_ENABLE_MASK) && g_regs[mmSDMA0_PHASE0_QUANTUM + o] == 32u << 8);
+        CHECK((g_regs[mmSDMA0_CHICKEN_BITS + o] & 0xfc910007) == 0x00810007);   /* (the golden settings) */
+    }
+    CHECK(g_cp_runs >= 2 && g_dma_runs >= 4 && g_unknown == 0 && g_fault == 0);   /* (each ring's two proofs) */
+    CHECK(query(1, AMDGPU_INFO_HW_IP_INFO, &ip, sizeof(ip), AMDGPU_HW_IP_COMPUTE, 0) == 0 && ip.available_rings == 1 && ip.hw_ip_version_major == 8);
+    CHECK(query(1, AMDGPU_INFO_HW_IP_INFO, &ip, sizeof(ip), AMDGPU_HW_IP_DMA, 0) == 0 && ip.available_rings == 3 && ip.hw_ip_version_major == 3);
+    CHECK(query(1, AMDGPU_INFO_FW_VERSION, &fw, sizeof(fw), AMDGPU_INFO_FW_GFX_MEC, 0) == 0 && fw.ver == 705 && fw.feature == 46);
+    struct drm_amdgpu_info q2;
+    memset(&q2, 0, sizeof(q2)); q2.return_pointer = (uint64_t)(uintptr_t)&fw; q2.return_size = sizeof(fw);
+    q2.query = AMDGPU_INFO_FW_VERSION; q2.query_fw.fw_type = AMDGPU_INFO_FW_SDMA; q2.query_fw.index = 1;
+    CHECK(io(1, DRM_IOCTL_AMDGPU_INFO, &q2) == 0 && fw.ver == 58 && fw.feature == 0);
+    /* a compute job in the app's space: its write, its own 64-bit fence (RELEASE_MEM), its wait */
+    struct drm_syncobj_create sc2 = { 0, 0 };
+    CHECK(io(1, IOC(3, 0xBF, struct drm_syncobj_create), &sc2) == 0);
+    uint32_t list2[4] = { gtt, vis, ibo, fbo };
+    n = write_ib(pib, 0x400020, 0xC0DE0001);
+    uint32_t rel0 = g_releases, tlb1 = g_tlb_inval;
+    g_sub_ring = 0;
+    CHECK(submit(1, c1, 0x1000000, n, 0, AMDGPU_HW_IP_COMPUTE, list2, 4, fbo, sc2.handle, &seq) == 0 && seq == 2);
+    CHECK(pg[8] == 0xC0DE0001 && pf[2] == 2 && pf[3] == 0 && g_releases == rel0 + 2 && g_tlb_inval == tlb1 + 1);
+    memset(&wc, 0, sizeof(wc)); wc.in.handle = seq; wc.in.ctx_id = c1; wc.in.timeout = ~0ull; wc.in.ip_type = AMDGPU_HW_IP_COMPUTE;
+    CHECK(io(1, DRM_IOCTL_AMDGPU_WAIT_CS, &wc) == 0 && wc.out.status == 0);
+    wc.in.ring = 1;
+    CHECK(io(1, DRM_IOCTL_AMDGPU_WAIT_CS, &wc) == -22);                       /* (one compute ring) */
+    /* an SDMA job on engine 1, waiting for the compute job's syncobj: a WRITE into video memory */
+    uint32_t* dib = pib + 64;                                                  /* (va 0x1000100: 32-byte aligned) */
+    dib[0] = 2; dib[1] = 0x800040; dib[2] = 0; dib[3] = 1; dib[4] = 0x5D3A0001; dib[5] = dib[6] = dib[7] = 0;
+    g_sub_ring = 1; g_sub_in = sc2.handle;
+    uint32_t dw0 = g_dma_writes;
+    CHECK(submit(1, c1, 0x1000100, 8, 0, AMDGPU_HW_IP_DMA, list2, 4, 0, 0, &seq) == 0 && seq == 2);
+    CHECK(pv[16] == 0x5D3A0001 && g_dma_writes == dw0 + 1 && g_unknown == 0);
+    g_sub_in = 0;
+    CHECK(submit(1, c1, 0x1000104, 8, 0, AMDGPU_HW_IP_DMA, list2, 4, 0, 0, NULL) == -22);   /* (not 32-byte aligned) */
+    g_sub_ring = 2;
+    CHECK(submit(1, c1, 0x1000100, 8, 0, AMDGPU_HW_IP_DMA, list2, 4, 0, 0, NULL) == -22);   /* (two engines) */
+    union drm_amdgpu_fence_to_handle fth;
+    memset(&fth, 0, sizeof(fth));
+    fth.in.fence = (struct drm_amdgpu_fence){ c1, AMDGPU_HW_IP_DMA, 0, 1, seq }; fth.in.what = AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ;
+    CHECK(io(1, DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE, &fth) == 0 && fth.out.handle);
+    memset(&sw, 0, sizeof(sw)); sw.handles = (uint64_t)(uintptr_t)&fth.out.handle; sw.count_handles = 1;
+    CHECK(io(1, IOC(3, 0xC3, struct drm_syncobj_wait), &sw) == 0);
+    /* across rings: a compute job naming a buffer the graphics ring has not finished with waits for it */
+    g_sub_ring = 0;
+    g_alive = 0;                                                              /* (the graphics ring stalls) */
+    n = write_ib(pib, 0x400024, 0x6F780001);
+    uint64_t gseq;
+    CHECK(submit(1, c1, 0x1000000, n, 0, AMDGPU_HW_IP_GFX, list2, 4, 0, 0, &gseq) == 0 && pg[9] != 0x6F780001);
+    n = write_ib(pib + 32, 0x400028, 0xC0DE0002);
+    uint32_t ms0 = g_ms;
+    CHECK(submit(1, c1, 0x1000080, n, 0, AMDGPU_HW_IP_COMPUTE, list2, 4, 0, 0, NULL) == -16 && pg[10] != 0xC0DE0002);
+    CHECK(g_ms - ms0 >= 10000);                                               /* (it waited, 10 s) */
+    g_alive = 1;
+    rad_wr(&r, mmCP_RB0_WPTR * 4, g_regs[mmCP_RB0_WPTR]);                    /* (it moves on) */
+    CHECK(pg[9] == 0x6F780001);
+    CHECK(submit(1, c1, 0x1000080, n, 0, AMDGPU_HW_IP_COMPUTE, list2, 4, 0, 0, &seq) == 0 && pg[10] == 0xC0DE0002);
+    g_sub_ring = 0;
+
     /* a buffer closed: out of the app's space; an app gone: everything back */
     struct drm_gem_close gc = { gtt, 0 };
     CHECK(io(1, IOC(1, 0x09, struct drm_gem_close), &gc) == 0);
@@ -665,6 +903,8 @@ int main(void) {
     for (uint32_t v = 1; v < 16; v++)                                       /* (every context back on the empty directory) */
         CHECK(g_regs[v < 8 ? mmVM_CONTEXT0_PAGE_TABLE_BASE_ADDR + v : mmVM_CONTEXT8_PAGE_TABLE_BASE_ADDR + v - 8] == empty);
     printf("PASS: amdgpu interface model (INFO, buffers in RAM / video memory, an app's space, a job with its fence, two apps apart)\n");
+    printf("PASS: Polaris compute queue and SDMA model (MEC %u words, SDMA %u + %u; compute and copy jobs in an app's space, across-ring waits)\n",
+           M_MEC.n, M_SDMA[0].n, M_SDMA[1].n);
     printf("PASS: Polaris VM contexts model (two address spaces apart, a stray write faulted, 15 contexts)\n");
     printf("PASS: Polaris graphics engine model (%u packets, %u context registers of clear state; PFP %u ME %u CE %u RLC %u words)\n",
            g_packets, g_ctx_regs, M_PFP.n, M_ME.n, M_CE.n, M_RLC.n);

@@ -5,7 +5,8 @@
  * rlc_load_microcode, cp_gfx_load_microcode, cp_gfx_resume, cp_gfx_start,
  * ring_test_ring, ring_test_ib, ring_emit_fence_gfx and ring_emit_ib_gfx.
  * Register fields from AMD's headers (third_party/amdgpu), the clear state
- * from clearstate_vi.h. Polled, no interrupts; no compute queues or SDMA.
+ * from clearstate_vi.h. Polled, no interrupts. (The compute queue and the
+ * SDMA engines: kernel/polaris_rings.c.)
  * Step 5 adds what drawing needs set up first (gpu_setup: golden registers,
  * tiling tables, render backends, compute units) - what apps read back
  * through kernel/amdgpu_drm.c. Experimental (gpu experimental on). */
