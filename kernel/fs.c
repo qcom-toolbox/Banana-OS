@@ -119,9 +119,9 @@ static char g_home_path[64] = FS_HOME_PATH;
 void fs_set_home(const char* path) { k_strcpy(g_home_path, path && path[0] ? path : FS_HOME_PATH, sizeof(g_home_path)); }
 const char* fs_home_path(void) { return g_home_path; }
 const char* fs_home_join(const char* rel) {
-    static char buf[8][FS_PATH_LEN];
+    static char buf[32][FS_PATH_LEN];      /* (shared by every task: a caller keeping the pointer across a long job got it overwritten with 8) */
     static unsigned k;
-    char* o = buf[k++ & 7];
+    char* o = buf[k++ & 31];
     k_strcpy(o, g_home_path, FS_PATH_LEN);
     int n = k_strlen(o);
     k_strcpy(o + n, rel ? rel : "", FS_PATH_LEN - n);

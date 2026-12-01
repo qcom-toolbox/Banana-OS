@@ -514,7 +514,12 @@ int gpu_radeon_3d(char* msg, int cap) {
 }
 
 /* `gpu radeon dump`: the video BIOS and the display registers, saved (a report) */
-int gpu_radeon_dump(const char* dir, char* msg, int cap) {
+int gpu_radeon_dump(const char* dir_in, char* msg, int cap) {
+    /* the folder copied first: fs_home_join() gives one of 8 shared buffers,
+     * which other tasks reuse meanwhile (the desktop's Recycle Bin, ~/.Trash)
+     * - the report went there */
+    char dir[FS_PATH_LEN];
+    kstrlcpy(dir, dir_in ? dir_in : "", sizeof(dir));
     if (!g_reg) { kstrlcpy(msg, "no Radeon driven (gpu experimental on, lsgpu)", (size_t)cap); return -1; }
     char path[FS_PATH_LEN];
     fs_mkdir_p(dir);
