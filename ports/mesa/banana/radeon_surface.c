@@ -1,9 +1,10 @@
 /* Banana OS: libdrm 2.4.125's radeon/radeon_surface.c, unchanged - the
  * layout of textures and surfaces in video memory that Mesa's radeon winsys
- * asks libdrm_radeon for (r600 driver: Radeon HD 2000 - 6000, HD 7450).
+ * asks libdrm_radeon for (r600: Radeon HD 2000 - 6000, HD 7450; and radeonsi,
+ * which brings the radeon winsys too).
  * Linked into libOSMesa.so on Banana OS only; Linux's reference build uses
  * the system's libdrm_radeon. MIT licence: below. */
-#if defined(__BANANA_OS__) && defined(GALLIUM_R600)
+#if defined(__BANANA_OS__) && (defined(GALLIUM_R600) || defined(GALLIUM_RADEONSI))   /* (radeonsi: the radeon winsys comes with it) */
 /*
  * Copyright © 2011 Red Hat All Rights Reserved.
  *

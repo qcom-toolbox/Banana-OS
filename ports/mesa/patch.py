@@ -381,3 +381,105 @@ static void *banana_memmem(const void *h, size_t hl, const void *n, size_t nl)
 #endif
 """, 1)
 write(p, s)
+
+# ── radeonsi (AMD GCN and later: here the Radeon RX 400 / 500, Polaris) ──
+# Built without LLVM: every shader by ACO (-Damd-use-llvm=false), yet Mesa
+# 24.3's configure still asks for LLVM and libelf whenever radeonsi is on.
+# libelf only loads LLVM's ELF binaries (src/amd/common/ac_rtld.c): without
+# it, banana/ac_rtld_stub.c turns them down.
+p=root/'meson.build';s=p.read_text()
+if 'Banana: radeonsi without LLVM' not in s:
+ s=s.replace("""      with_amd_vk or with_gallium_radeonsi or with_gallium_clover or with_clc
+      or _llvm.enabled()""", """      with_amd_vk or (with_gallium_radeonsi and amd_with_llvm) or with_gallium_clover or with_clc
+      or _llvm.enabled()  # Banana: radeonsi without LLVM (ACO)""")
+ s=s.replace("""elif with_gallium_radeonsi
+  error('Gallium driver radeonsi requires libelf')""", """elif with_gallium_radeonsi and amd_with_llvm  # Banana: ACO's binaries are not ELF
+  error('Gallium driver radeonsi requires libelf')""")
+ assert s.count('# Banana: ') >= 2, 'meson.build: radeonsi without LLVM not patched'
+write(p, s)
+p=root/'src/amd/common/meson.build';s=p.read_text()
+if 'banana_ac_rtld.c' not in s:
+ s=s.replace("""    'ac_rgp_elf_object_pack.c',
+  )
+endif""", """    'ac_rgp_elf_object_pack.c',
+  )
+else
+  amd_common_files += files('banana_ac_rtld.c')  # Banana: no libelf
+endif""")
+ assert 'banana_ac_rtld.c' in s, 'src/amd/common/meson.build: not patched'
+write(p, s)
+dst=root/'src/amd/common/banana_ac_rtld.c'; source=(here/'banana/ac_rtld_stub.c').read_text()
+if not dst.exists() or dst.read_text() != source: dst.write_text(source)
+
+# OSMesa: radeonsi's screen, and libdrm_amdgpu (libdrm 2.4.124's, its maps
+# the addresses GEM_MMAP gives: banana/libdrm_amdgpu) linked into it - the
+# Linux reference build too, so that the host test runs the same code
+p=root/'src/gallium/targets/osmesa/meson.build';s=p.read_text()
+if "'banana_radeonsi.c'" not in s: s=s.replace("'banana_crocus.c',", "'banana_crocus.c', 'banana_radeonsi.c',", 1)
+if 'driver_radeonsi' not in s: s=s.replace('dep_ws2_32,', 'driver_radeonsi, dep_libdrm_amdgpu, dep_ws2_32,', 1)
+if 'libbanana_drm_amdgpu' not in s:
+ s=s.replace('libosmesa = shared_library(', """# Banana: libdrm_amdgpu for radeonsi (banana/libdrm_amdgpu)
+libbanana_drm_amdgpu = []
+if with_gallium_radeonsi
+  libbanana_drm_amdgpu = static_library(
+    'banana_drm_amdgpu',
+    files('banana_amdgpu/amdgpu_asic_id.c', 'banana_amdgpu/amdgpu_bo.c', 'banana_amdgpu/amdgpu_cs.c',
+          'banana_amdgpu/amdgpu_device.c', 'banana_amdgpu/amdgpu_gpu_info.c', 'banana_amdgpu/amdgpu_vamgr.c',
+          'banana_amdgpu/amdgpu_vm.c', 'banana_amdgpu/handle_table.c'),
+    c_args : ['-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1', '-DHAVE_ALLOCA_H=1', '-DAMDGPU_ASIC_ID_TABLE="/usr/share/libdrm/amdgpu.ids"', '-w'],
+    gnu_symbol_visibility : 'hidden',
+    include_directories : inc_include,
+    dependencies : dep_libdrm_amdgpu,
+  )
+endif
+
+libosmesa = shared_library(""", 1)
+ s=s.replace('link_whole : [libosmesa_st, libglapi_static],', 'link_whole : [libosmesa_st, libglapi_static, libbanana_drm_amdgpu],', 1)
+assert all(x in s for x in ("'banana_radeonsi.c'", 'driver_radeonsi, dep_libdrm_amdgpu,', 'libglapi_static, libbanana_drm_amdgpu],')), \
+ 'osmesa/meson.build: radeonsi not patched'
+write(p, s)
+dst=p.parent/'banana_radeonsi.c'; source=(here/'banana/radeonsi_screen.c').read_text()
+if not dst.exists() or dst.read_text() != source: dst.write_text(source)
+(p.parent/'banana_amdgpu').mkdir(exist_ok=True)
+for f in sorted((here/'banana/libdrm_amdgpu').iterdir()):
+ dst=p.parent/'banana_amdgpu'/f.name; source=f.read_text()
+ if not dst.exists() or dst.read_text() != source: dst.write_text(source)
+# radeonsi first: it asks the kernel's interface its name, taking only "amdgpu"
+p=root/'src/gallium/targets/osmesa/osmesa_target.c';s=p.read_text()
+if 'banana_radeonsi_create_screen' not in s:
+ s=s.replace('struct pipe_screen *banana_r600_create_screen(int asked);', 'struct pipe_screen *banana_r600_create_screen(int asked);\nstruct pipe_screen *banana_radeonsi_create_screen(int asked);')
+ s=s.replace("""   if (!driver || !strcmp(driver, "r600")) {""", """   if (!driver || !strcmp(driver, "radeonsi")) {
+      screen = banana_radeonsi_create_screen(driver != NULL);
+      if (screen) return debug_screen_wrap(screen);
+      if (driver) return NULL;
+   }
+   if (!driver || !strcmp(driver, "r600")) {""", 1)
+ assert s.count('banana_radeonsi_create_screen') == 2, 'osmesa_target.c: radeonsi not patched'
+write(p, s)
+# radeonsi's fences: Mesa's own copy of libsync.h (as virgl's, above); and
+# ac_parse_ib.c's strchrnul, which the SDK's C library lacks
+p=root/'src/gallium/drivers/radeonsi/si_fence.c';s=p.read_text().replace('#include <libsync.h>', '#include "util/libsync.h"');write(p, s)
+p=root/'src/amd/common/ac_parse_ib.c';s=p.read_text()
+if 'banana_strchrnul' not in s:
+ s=s.replace("      char *end = strchrnul(out, '\\n');", """#ifdef __BANANA_OS__ /* Banana: no strchrnul */
+      char *end = strchr(out, '\\n');
+      if (!end) end = out + strlen(out);
+#else
+      char *end = strchrnul(out, '\\n');
+#endif /* (banana_strchrnul) */""")
+ assert 'banana_strchrnul' in s, 'ac_parse_ib.c: strchrnul not patched'
+write(p, s)
+# radeonsi's helper contexts (shader uploads, resources set up by compute)
+# go to the compute queue - which Banana OS's Polaris interface does not have
+# yet (no MEC: kernel/amdgpu_drm.c reports none): with no compute queue they
+# are graphics contexts, whose ring runs compute dispatches as well
+p=root/'src/gallium/drivers/radeonsi/si_pipe.c';s=p.read_text()
+if 'Banana: no compute queue' not in s:
+ s=s.replace("""      bool compute = !sscreen->info.has_graphics ||
+                     &sscreen->aux_contexts[i] == &sscreen->aux_context.compute_resource_init ||
+                     &sscreen->aux_contexts[i] == &sscreen->aux_context.shader_upload;""", """      bool compute = !sscreen->info.has_graphics ||
+                     ((&sscreen->aux_contexts[i] == &sscreen->aux_context.compute_resource_init ||
+                       &sscreen->aux_contexts[i] == &sscreen->aux_context.shader_upload) &&
+                      sscreen->info.ip[AMD_IP_COMPUTE].num_queues);   /* Banana: no compute queue - graphics */""")
+ assert 'Banana: no compute queue' in s, 'si_pipe.c: aux contexts not patched'
+write(p, s)

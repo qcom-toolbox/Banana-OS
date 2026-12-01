@@ -43,12 +43,14 @@ POST_CXX = ["-fno-exceptions"]               # (nor a C++ unwinder)
 # kernel's i915 interface. Without HAVE_LIBDRM, util/libdrm.h gives them
 # stubs that always fail ("Failed to query drm device"): crocus and iris
 # then turned every real GPU down and apps drew on the processor. (r600 and
-# the radeon winsys likewise: drmGetVersion, drmCommandWriteRead.)
-LIBDRM_USERS = re.compile(r"(^|/)src/(intel/|gallium/drivers/(crocus|iris|r600)/|gallium/winsys/(crocus|iris|radeon)/)")
+# the radeon winsys likewise: drmGetVersion, drmCommandWriteRead; radeonsi,
+# the amdgpu winsys and Mesa's AMD code: libdrm_amdgpu, drmGetDevice2.)
+LIBDRM_USERS = re.compile(r"(^|/)src/(intel/|amd/|gallium/drivers/(crocus|iris|r600|radeonsi)/|gallium/winsys/(crocus|iris|radeon|amdgpu)/)")
 # r600's shader compiler (sfn) is C++ with iostreams: libstdc++'s headers with
 # the LLVM port's compatibility (glibc's C-locale layout, what the SDK's C
-# library lacks), and libstdc++.a linked in as ports/llvm/link.py links it
-CXX_STREAMS = re.compile(r"(^|/)src/gallium/drivers/r600/")
+# library lacks), and libstdc++.a linked in as ports/llvm/link.py links it.
+# So for radeonsi's C++ - ACO, addrlib, its draw code - and the rest of it.
+CXX_STREAMS = re.compile(r"(^|/)src/(gallium/drivers/(r600|radeonsi)/|amd/)")
 LLVM_INC = os.path.normpath(HERE + "/../llvm/include")
 STREAMS_CXX = ["-isystem", LLVM_INC, "-include", LLVM_INC + "/cxx_compat.h"]
 EXTRA = os.environ.get("EXTRA", "").split()

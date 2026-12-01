@@ -136,6 +136,14 @@ ports/mesa/include/radeon_*.h, r600_pci_ids.h): Copyright 2011 Red Hat,
 2000 Precision Insight and VA Linux Systems, MIT licence (the notice is in
 each file); and parts of GNU libstdc++ for its shader compiler's C++
 streams, under the GCC Runtime Library Exception.
+The radeonsi driver (AMD Radeon RX 400 / 500) links in libdrm 2.4.124's
+libdrm_amdgpu (ports/mesa/banana/libdrm_amdgpu: amdgpu_*.c, handle_table.c,
+xf86atomic.h, util_math.h, util_double_list.h, unchanged; its
+libdrm_macros.h is Banana OS's) and headers (ports/mesa/include/amdgpu.h,
+amdgpu_drm.h): Copyright 2014-2018 Advanced Micro Devices, Inc., 2009 Intel
+Corporation, 2006 Tungsten Graphics, 2000 Precision Insight and VA Linux Systems,
+MIT licence (the notice is in each file); and parts of GNU libstdc++ as
+r600's, under the GCC Runtime Library Exception.
 
 Khronos OpenGL headers (sdk/include/GL/glcorearb.h, sdk/include/KHR/khrplatform.h)
 Copyright (c) 2008-2020 The Khronos Group Inc. MIT licence (the same text as

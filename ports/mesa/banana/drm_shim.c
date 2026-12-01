@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: MIT
  * Banana OS: the part of libdrm (xf86drm.h) Mesa's GPU drivers call, on the
- * system's i915 interface (Intel: crocus, iris) or its radeon one (r600) -
+ * system's i915 interface (Intel: crocus, iris), its radeon one (r600) or its
+ * amdgpu one (radeonsi, with libdrm_amdgpu: banana/libdrm_amdgpu) -
  * /dev/dri/card0 opened through the SDK, its ioctl() going to the kernel
- * (kernel/gpu_gem.c, kernel/radeon_drm.c). There is one GPU; an Intel one
- * is on the PCI bus at 00:02.0, its IDs from I915_GETPARAM. Sharing buffers
- * between processes (PRIME, flink) is not there.
+ * (kernel/gpu_gem.c, kernel/radeon_drm.c, kernel/amdgpu_drm.c). There is one
+ * GPU; an Intel one is on the PCI bus at 00:02.0, its IDs from I915_GETPARAM,
+ * a Radeon's from the radeon or amdgpu interface. Sharing buffers between
+ * processes (PRIME, flink) is not there, nor timeline syncobjs.
  */
-#if defined(__BANANA_OS__) && (defined(GALLIUM_CROCUS) || defined(GALLIUM_R600))
+#if defined(__BANANA_OS__) && (defined(GALLIUM_CROCUS) || defined(GALLIUM_R600) || defined(GALLIUM_RADEONSI))
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -14,7 +16,11 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <xf86drm.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include "drm-uapi/i915_drm.h"
+#include <radeon_drm.h>
+#include "drm-uapi/amdgpu_drm.h"
 
 int drmIoctl(int fd, unsigned long request, void* arg) {
     int r;
@@ -77,11 +83,42 @@ static int param(int fd, int which) {
     return drmIoctl(fd, DRM_IOCTL_I915_GETPARAM, &gp) ? -1 : value;
 }
 
-/* one device: the GPU at 00:02.0, its nodes /dev/dri/card0 and renderD128 */
+/* the interface's name: "i915", "radeon" or "amdgpu" */
+static void drm_name(int fd, char* name, unsigned size) {
+    struct drm_version v;
+    memset(&v, 0, sizeof(v));
+    name[0] = 0;
+    v.name = name; v.name_len = size - 1;
+    if (drmIoctl(fd, DRM_IOCTL_VERSION, &v)) name[0] = 0;
+    else name[size - 1] = 0;
+}
+
+/* one device: an Intel GPU at 00:02.0, a Radeon at 01:00.0 (where a card in
+ * the first slot is), its nodes /dev/dri/card0 and renderD128 */
 static drmDevicePtr make_device(int fd) {
-    int id = param(fd, I915_PARAM_CHIPSET_ID);
+    char name[16];
+    drm_name(fd, name, sizeof(name));
+    int id = -1, rev = -1, vendor = 0x8086, bus = 0, dev = 2;
+    if (!strcmp(name, "amdgpu")) {
+        struct drm_amdgpu_info_device di;
+        struct drm_amdgpu_info q;
+        memset(&di, 0, sizeof(di));
+        memset(&q, 0, sizeof(q));
+        q.return_pointer = (uint64_t)(uintptr_t)&di;
+        q.return_size = sizeof(di);
+        q.query = AMDGPU_INFO_DEV_INFO;
+        if (!drmCommandWrite(fd, DRM_AMDGPU_INFO, &q, sizeof(q))) { id = (int)di.device_id; rev = (int)di.pci_rev; }
+        vendor = 0x1002; bus = 1; dev = 0;
+    } else if (!strcmp(name, "radeon")) {
+        uint32_t value = 0;
+        struct drm_radeon_info ri = { .request = RADEON_INFO_DEVICE_ID, .value = (uint64_t)(uintptr_t)&value };
+        if (!drmCommandWriteRead(fd, DRM_RADEON_INFO, &ri, sizeof(ri))) { id = (int)value; rev = 0; }
+        vendor = 0x1002; bus = 1; dev = 0;
+    } else {
+        id = param(fd, I915_PARAM_CHIPSET_ID);
+        rev = param(fd, I915_PARAM_REVISION);
+    }
     if (id < 0) return NULL;
-    int rev = param(fd, I915_PARAM_REVISION);
     struct whole {
         drmDevice dev;
         char* nodes[DRM_NODE_MAX];
@@ -97,10 +134,10 @@ static drmDevicePtr make_device(int fd) {
     w->dev.nodes = w->nodes;
     w->dev.available_nodes = (1 << DRM_NODE_PRIMARY) | (1 << DRM_NODE_RENDER);
     w->dev.bustype = DRM_BUS_PCI;
-    w->bus.domain = 0; w->bus.bus = 0; w->bus.dev = 2; w->bus.func = 0;
-    w->info.vendor_id = 0x8086;
+    w->bus.domain = 0; w->bus.bus = (uint8_t)bus; w->bus.dev = (uint8_t)dev; w->bus.func = 0;
+    w->info.vendor_id = (uint16_t)vendor;
     w->info.device_id = (uint16_t)id;
-    w->info.subvendor_id = 0x8086;
+    w->info.subvendor_id = (uint16_t)vendor;
     w->info.subdevice_id = 0;
     w->info.revision_id = (uint8_t)(rev < 0 ? 0 : rev);
     w->dev.businfo.pci = &w->bus;
@@ -182,6 +219,48 @@ int drmSyncobjWait(int fd, uint32_t* handles, unsigned n, int64_t timeout_nsec, 
     int r = drmIoctl(fd, DRM_IOCTL_SYNCOBJ_WAIT, &w);
     if (!r && first) *first = w.first_signaled;
     return r ? -errno : 0;
+}
+int drmSyncobjReset(int fd, const uint32_t* handles, uint32_t n) {
+    struct drm_syncobj_array a = { .handles = (uint64_t)(uintptr_t)handles, .count_handles = n };
+    return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_RESET, &a) ? -errno : 0;
+}
+int drmSyncobjSignal(int fd, const uint32_t* handles, uint32_t n) {
+    struct drm_syncobj_array a = { .handles = (uint64_t)(uintptr_t)handles, .count_handles = n };
+    return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_SIGNAL, &a) ? -errno : 0;
+}
+/* (no timeline syncobjs: the kernel does not report DRM_CAP_SYNCOBJ_TIMELINE) */
+int drmSyncobjTimelineSignal(int fd, const uint32_t* handles, uint64_t* points, uint32_t n) {
+    (void)fd; (void)handles; (void)points; (void)n; return -EOPNOTSUPP;
+}
+int drmSyncobjTimelineWait(int fd, uint32_t* handles, uint64_t* points, unsigned n, int64_t timeout_nsec, unsigned flags,
+                           uint32_t* first) {
+    (void)fd; (void)handles; (void)points; (void)n; (void)timeout_nsec; (void)flags; (void)first; return -EOPNOTSUPP;
+}
+int drmSyncobjQuery(int fd, uint32_t* handles, uint64_t* points, uint32_t n) {
+    (void)fd; (void)handles; (void)points; (void)n; return -EOPNOTSUPP;
+}
+int drmSyncobjQuery2(int fd, uint32_t* handles, uint64_t* points, uint32_t n, uint32_t flags) {
+    (void)fd; (void)handles; (void)points; (void)n; (void)flags; return -EOPNOTSUPP;
+}
+int drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dst_point, uint32_t src, uint64_t src_point, uint32_t flags) {
+    (void)fd; (void)dst; (void)dst_point; (void)src; (void)src_point; (void)flags; return -EOPNOTSUPP;
+}
+int drmCloseBufferHandle(int fd, uint32_t handle) {
+    struct drm_gem_close c = { .handle = handle };
+    return drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &c) ? -errno : 0;
+}
+void drmMsg(const char* format, ...) {
+    if (!getenv("LIBGL_DEBUG")) return;
+    va_list ap;
+    va_start(ap, format);
+    vfprintf(stderr, format, ap);
+    va_end(ap);
+}
+/* (for AMD_DEBUG=info's list of modifiers: the number) */
+char* drmGetFormatModifierName(uint64_t modifier) {
+    char b[24];
+    snprintf(b, sizeof b, "0x%llx", (unsigned long long)modifier);
+    return strdup(b);
 }
 int drmSyncobjHandleToFD(int fd, uint32_t handle, int* obj_fd) { (void)fd; (void)handle; *obj_fd = -1; return -EOPNOTSUPP; }
 int drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t* handle) { (void)fd; (void)obj_fd; *handle = 0; return -EOPNOTSUPP; }

@@ -436,6 +436,33 @@ checked against a model first.
   is checked too: Linux's table entries, golden values, a harvested RX 570
   (32 compute units, 4 render backends, the raster configuration steered
   round them).
+- **Mesa's radeonsi** (`RADEONSI=1 ports/mesa/build.sh`): radeonsi, Mesa's
+  amdgpu winsys and addrlib in `libOSMesa.so`, OpenGL 4.6 core.
+  - Built without LLVM: every shader is compiled by ACO (`-Damd-use-llvm=false`;
+    `ports/mesa/patch.py` lets Mesa 24.3 configure radeonsi without LLVM and
+    libelf, whose ELF loader only LLVM's binaries need:
+    `ports/mesa/banana/ac_rtld_stub.c` turns them down).
+  - libdrm_amdgpu is libdrm 2.4.124's (`ports/mesa/banana/libdrm_amdgpu`,
+    MIT, unchanged) linked in, with Banana OS's `libdrm_macros.h`: a buffer's
+    map is the address GEM_MMAP gives. `ports/mesa/banana/drm_shim.c` gains
+    the rest of libdrm it calls (the device's PCI ids from DEV_INFO, the
+    syncobj requests).
+  - `ports/mesa/banana/radeonsi_screen.c` opens `/dev/dri/card0` and takes
+    it only if the interface is "amdgpu". Order: radeonsi, then r600, iris,
+    crocus, VirGL, softpipe.
+  - No compute queue yet (no MEC): radeonsi's helper contexts (shader
+    uploads, resources set up by compute) are graphics contexts instead
+    (patched), whose ring runs compute dispatches too. Nor SDMA: copies are
+    CP DMA or shaders.
+
+  `tools/tests/amdgpu_host/run.sh` (in CI) runs the Linux build of radeonsi
+  on the hosted kernel interface (`kernel/amdgpu_drm.c`, the ring, the apps'
+  address spaces) and the model RX 580 of `tools/tests/polaris_gfx.c`: an
+  OpenGL 3.3 program (shaders through ACO, a texture, an FBO, 30 frames,
+  glReadPixels) gets radeonsi's context, every job is accepted, and the
+  model's command processor runs them through the app's own page tables -
+  fences, CP DMA copies and fills, memory writes - with no access outside
+  the app's space (the model does not draw, so the pixels are not checked).
 
 **Next, in order** (each a milestone; each needs a `gpu radeon dump` from a
 real card first):
@@ -457,10 +484,9 @@ real card first):
 5. ~~Linux's amdgpu interface on /dev/dri/card0~~ (done, above - not yet
    run on a card). Later: buffers moved between video memory and RAM under
    pressure (they stay where they were made), GPU hang recovery.
-6. **Mesa's radeonsi** with the amdgpu winsys and addrlib, built into the Mesa
-   port with libdrm_amdgpu's part of `ports/mesa/banana/drm_shim.c` (GEM_MMAP
-   returning the address); shaders by ACO where this Mesa allows it (no LLVM
-   at run time), checked on the model card first (as `tools/tests/radeon_host`).
+6. ~~Mesa's radeonsi~~ (done, above - run on the model card only). Later:
+   compute queues (MEC) and SDMA, which radeonsi would use for its helper
+   contexts and copies.
 
 ## Java and LWJGL
 
@@ -474,8 +500,9 @@ Run Java with `-Dos.name=Linux`, as LWJGL needs anyway.
 `java.bpk` carries the Mesa runtime's `libOSMesa.so` in `/usr/java/lib`
 (CI copies it from the `mesa` job), so Java apps that draw through LWJGL,
 such as Minecraft, use the same drivers as the Mesa ISO.
-Mesa tries r600 (a Radeon HD 5450 - 7450 with `gpu experimental on`), then
-Iris, then Crocus, then VirGL, then softpipe. On a 2nd
+Mesa tries radeonsi (a Radeon RX 400 / 500 with `gpu experimental on`), then
+r600 (a Radeon HD 5450 - 7450, the same), then Iris, then Crocus, then VirGL,
+then softpipe. On a 2nd
 generation Core (Sandy Bridge, gen6) Crocus gives OpenGL 3.3 core and
 compatibility, enough for Minecraft 1.7 to 1.20. If the Mesa runtime is also installed,
 `/lib/libOSMesa.so` is found first; it is the same build.

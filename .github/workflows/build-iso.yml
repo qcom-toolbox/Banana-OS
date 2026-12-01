@@ -386,7 +386,7 @@ jobs:
       sdk: true
 
   mesa:
-    name: Mesa GPU runtime (Intel Crocus and Iris, AMD r600)
+    name: Mesa GPU runtime (Intel Crocus and Iris, AMD r600 and radeonsi)
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 150
@@ -405,16 +405,16 @@ jobs:
         with:
           path: |
             ports/mesa/src
-            ports/mesa/build-crocus-iris-r600
-          key: mesa-intel-trixie-v1-${{ hashFiles('ports/mesa/**', '!ports/mesa/src/**', '!ports/mesa/build*/**', 'sdk/lib/**', 'sdk/include/**', 'sdk/banana.mk', 'sdk/tools/**') }}
+            ports/mesa/build-crocus-iris-r600-radeonsi
+          key: mesa-intel-trixie-v2-${{ hashFiles('ports/mesa/**', '!ports/mesa/src/**', '!ports/mesa/build*/**', 'sdk/lib/**', 'sdk/include/**', 'sdk/banana.mk', 'sdk/tools/**') }}
       - name: Build the GPU drivers and runtime package
         run: |
-          CROCUS=1 IRIS=1 R600=1 JOBS=4 sh ports/mesa/build.sh
+          CROCUS=1 IRIS=1 R600=1 RADEONSI=1 JOBS=4 sh ports/mesa/build.sh
           make -C ports/mesa/runtime mesa-x86_64.bpk
           mkdir -p mesa-packages
           cp ports/mesa/runtime/mesa-x86_64.bpk mesa-packages/
           # (the same library goes into java.bpk: Java's OpenGL on the GPU)
-          cp ports/mesa/build-crocus-iris-r600/libOSMesa.so mesa-packages/
+          cp ports/mesa/build-crocus-iris-r600-radeonsi/libOSMesa.so mesa-packages/
           (cd mesa-packages && sha256sum mesa-x86_64.bpk libOSMesa.so > MESA-SHA256SUMS)
           # Mesa's source archive, for the release's corresponding source
           SOURCES_JOB=mesa python3 tools/collect_sources.py sources-mesa mesa:archives
@@ -444,18 +444,22 @@ jobs:
         run: sh tools/tests/polaris_gfx.sh
       - name: Test both Mesa drivers on Intel models
         env:
-          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600/ref
+          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600-radeonsi/ref
         run: |
           sh tools/tests/crocus_host/run.sh 30
           sh tools/tests/iris_host/run.sh 30
       - name: Test Mesa's r600 on the Radeon HD 7450 model (Linux's command checker on every stream)
         env:
-          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600/ref
+          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600-radeonsi/ref
           MODEL_QUIET: 1
         run: sh tools/tests/radeon_host/run.sh 30
+      - name: Test Mesa's radeonsi (ACO) on the Radeon RX 580 model through the kernel's amdgpu interface
+        env:
+          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600-radeonsi/ref
+        run: sh tools/tests/amdgpu_host/run.sh 30
       - name: Test pipelined OpenGL window swaps (softpipe, and r600 on the model)
         env:
-          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600/ref
+          MESA_REF: ${{ github.workspace }}/ports/mesa/build-crocus-iris-r600-radeonsi/ref
           MODEL_QUIET: 1
         run: sh tools/tests/gl3_host/run.sh
       - uses: actions/upload-artifact@v4

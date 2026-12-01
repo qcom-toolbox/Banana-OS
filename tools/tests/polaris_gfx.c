@@ -5,19 +5,34 @@
  * on, the CP unhalted and its firmware all there, and then execute the ring's
  * PM4 packets - every GPU address walked through the real GART page table
  * (kernel/polaris_gmc.c). The real firmware files are used.
- *   sh tools/tests/polaris_gfx.sh */
+ *   sh tools/tests/polaris_gfx.sh
+ * tools/tests/amdgpu_host includes it with POLARIS_PRELOAD (its own arena,
+ * a bigger card, no main) to run Mesa's radeonsi on the same model. */
 #include "../../kernel/types.h"
 #include "../../kernel/kstring.h"
 extern int printf(const char*, ...);
 extern void exit(int);
+#ifdef POLARIS_PRELOAD               /* (inside a driver: no exit handlers - they would call back in) */
+extern int fflush(void*);
+extern void _exit(int);
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fflush(0); _exit(1); } } while (0)
+#else
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+#endif
 
-/* memory below 2^40 (the page table's addresses): a static arena, the test built -no-pie */
-static uint8_t g_arena[48u << 20] __attribute__((aligned(4096)));
+/* memory below 2^40 (the page table's addresses): a static arena, the test built -no-pie
+ * (amdgpu_host: one the preload maps low) */
+#ifdef POLARIS_PRELOAD
+#define ARENA_BYTES POLARIS_PRELOAD_ARENA
+static uint8_t* g_arena;
+#else
+#define ARENA_BYTES (48u << 20)
+static uint8_t g_arena[ARENA_BYTES] __attribute__((aligned(4096)));
+#endif
 static size_t g_used;
 void* kmalloc_aligned(size_t n, size_t a) {
     g_used = (g_used + a - 1) / a * a;
-    if (g_used + n > sizeof(g_arena)) return 0;
+    if (g_used + n > ARENA_BYTES) return 0;
     void* p = g_arena + g_used;
     g_used += n;
     memset(p, 0, n);
@@ -78,13 +93,19 @@ static uint32_t* host(uint64_t gpu) {      /* a GPU address, as the card would r
     if (p == ~0ull) { g_fault++; return 0; }
     return (uint32_t*)(uintptr_t)p;
 }
+#ifndef M_VRAM_BYTES
 #define M_VRAM_BYTES (16u << 20)
+#endif
 static uint8_t* g_vram;
 static uint32_t* host0(uint64_t gpu) {     /* context 0: video memory (MC from 0 in the model), else the GART */
     return gpu < M_VRAM_BYTES ? (uint32_t*)(g_vram + gpu) : host(gpu);
 }
 static uint64_t g_fill_far;
 static uint32_t g_hdp_flush, g_hdp_inval, g_tlb_inval, g_vgt_flush, g_ctx_reload, g_pfp_sync, g_fills;
+/* amdgpu_host: a driver's own jobs - draws (skipped), CP DMA, fences and
+ * waits from inside an IB, chained IBs - taken, not checked as the kernel's */
+static int g_lenient;
+static uint32_t g_eops, g_cp_dma, g_cp_dma_bytes, g_ib_waits, g_draws, g_ops[256];
 static uint32_t fw_word(const ucode_t* u, uint32_t i) { return i < u->n ? u->words[i] : 0xFFFFFFFFu; }
 
 /* contexts 1-15: the card's MMU - the page directory and table in video memory
@@ -104,8 +125,13 @@ static uint32_t* vm_host(uint32_t vmid, uint64_t va, int write) {
         if (pde & 1) {
             uint64_t pte = ((const uint64_t*)(g_vram + (pde & M_PTE_ADDR)))[pfn & 511];
             if ((pte & 1) && (!write || (pte & (1u << 6))))         /* (system memory, or video memory: its MC address) */
-                return pte & 2 ? (uint32_t*)(uintptr_t)((pte & M_PTE_ADDR) | (va & 0xFFF))
-                               : (uint32_t*)(g_vram + ((pte & M_PTE_ADDR) - pol_gmc_vram_start()) + (va & 0xFFF));
+            {
+                if (pte & 2) return (uint32_t*)(uintptr_t)((pte & M_PTE_ADDR) | (va & 0xFFF));
+                uint64_t off = (pte & M_PTE_ADDR) - pol_gmc_vram_start();
+                if (off < M_VRAM_BYTES || !g_lenient) return (uint32_t*)(g_vram + off + (va & 0xFFF));
+                g_fault++;                                  /* (amdgpu_host: past the model's backing) */
+                return 0;
+            }
         }
     }
     g_regs[mmVM_CONTEXT1_PROTECTION_FAULT_STATUS] = vmid << VM_CONTEXT1_PROTECTION_FAULT_STATUS__VMID__SHIFT | 1u;
@@ -115,10 +141,31 @@ static uint32_t* vm_host(uint32_t vmid, uint64_t va, int write) {
 }
 
 static void run(uint64_t gpu, uint32_t ndw, int depth, uint32_t vmid);
+/* CP DMA (DMA_DATA from a job, radeonsi's buffer clears and copies): through the
+ * job's context, page by page; SRC_SEL 0 / 3 memory, 2 the data; DST_SEL 0 / 3 */
+static void cp_dma(uint32_t vmid, const uint32_t* b) {
+    uint32_t ss = (b[0] >> 29) & 3, ds = (b[0] >> 20) & 3, c = b[5] & 0x1FFFFF;
+    uint64_t src = (uint64_t)b[1] | (uint64_t)b[2] << 32, dst = (uint64_t)b[3] | (uint64_t)b[4] << 32;
+    g_cp_dma++;
+    if ((ds != 0 && ds != 3) || ss == 1) return;           /* (GDS: not modelled) */
+    for (uint32_t i = 0; i < c; ) {
+        uint32_t k = 4096 - (uint32_t)((dst + i) & 0xFFF);
+        if (ss != 2 && 4096 - (uint32_t)((src + i) & 0xFFF) < k) k = 4096 - (uint32_t)((src + i) & 0xFFF);
+        if (k > c - i) k = c - i;
+        uint8_t* d = (uint8_t*)vm_host(vmid, dst + i, 1);
+        if (ss == 2) { for (uint32_t j = 0; d && j + 4 <= k; j += 4) memcpy(d + j, &b[1], 4); }
+        else {
+            const uint8_t* q = (const uint8_t*)vm_host(vmid, src + i, 0);
+            if (d && q) memmove(d, q, k);
+        }
+        i += k;
+    }
+    g_cp_dma_bytes += c;
+}
 static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) {
     uint32_t h = p[0];
     if (h == CP_PACKET2) { *used = 1; return; }
-    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { g_unknown++; *used = 1; return; }   /* (the ring's filler: never reached) */
+    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { if (!g_lenient || !depth) g_unknown++; *used = 1; return; }   /* (the ring's filler: never reached; a driver's IB padding) */
     if ((h >> 30) != 3) { g_unknown++; *used = 1; return; }
     uint32_t op = (h >> 8) & 0xFF, n = ((h >> 16) & 0x3FFF) + 1;
     const uint32_t* b = p + 1;
@@ -126,22 +173,27 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
     g_packets++;
     switch (op) {
     case PACKET3_SET_UCONFIG_REG:
-        for (uint32_t i = 1; i < n; i++) g_regs[PACKET3_SET_UCONFIG_REG_START + b[0] + i - 1] = b[i];
+        for (uint32_t i = 1; i < n; i++) g_regs[PACKET3_SET_UCONFIG_REG_START + (b[0] & 0xFFFF) + i - 1] = b[i];   /* (bits 28-31: an index) */
         break;
     case PACKET3_SET_CONTEXT_REG:
-        CHECK(PACKET3_SET_CONTEXT_REG_START + b[0] + n - 1 <= PACKET3_SET_CONTEXT_REG_END + 1);
+        CHECK(PACKET3_SET_CONTEXT_REG_START + (b[0] & 0xFFFF) + n - 1 <= PACKET3_SET_CONTEXT_REG_END + 1);
         g_ctx_regs += n - 1;
-        for (uint32_t i = 1; i < n; i++) g_regs[PACKET3_SET_CONTEXT_REG_START + b[0] + i - 1] = b[i];
+        for (uint32_t i = 1; i < n; i++) g_regs[PACKET3_SET_CONTEXT_REG_START + (b[0] & 0xFFFF) + i - 1] = b[i];
         break;
     case PACKET3_EVENT_WRITE_EOP: {
-        CHECK(n == 5 && depth == 0);
-        uint32_t sel = (b[2] >> 29) & 7;                /* (DATA_SEL: 1 32-bit, 2 64-bit) */
-        CHECK(sel == 1 || sel == 2);
-        uint32_t* d = host0((uint64_t)b[1] | (uint64_t)(b[2] & 0xFFFF) << 32);
-        if (d) { d[0] = b[3]; if (sel == 2) d[1] = b[4]; }
+        CHECK(n == 5 && (depth == 0 || g_lenient));
+        uint32_t sel = (b[2] >> 29) & 7;                /* (DATA_SEL: 1 32-bit, 2 64-bit; a driver's: 0 none, 3 the clock) */
+        CHECK(sel == 1 || sel == 2 || (g_lenient && (sel == 0 || sel == 3)));
+        uint64_t a = (uint64_t)b[1] | (uint64_t)(b[2] & 0xFFFF) << 32;
+        uint32_t* d = sel == 0 ? 0 : depth ? vm_host(vmid, a, 1) : host0(a);
+        if (d && sel == 3) { uint64_t t = (uint64_t)g_ms * 100000; d[0] = (uint32_t)t; d[1] = (uint32_t)(t >> 32); }
+        else if (d) { d[0] = b[3]; if (sel == 2) d[1] = b[4]; }
+        g_eops++;
         break; }
     case PACKET3_WRITE_DATA: {
         uint32_t dst = (b[0] >> 8) & 0xF;
+        if (g_lenient && dst == 2) dst = 5;              /* (TC L2: memory too) */
+        if (g_lenient && depth && dst != 5) break;      /* (a driver's register writes: not modelled) */
         CHECK(dst == 5 || dst == 0);                    /* (memory, or a register: only the ring's) */
         if (dst == 0) {
             CHECK(depth == 0 && n == 4);
@@ -154,6 +206,7 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
         for (uint32_t i = 3; d && i < n; i++) d[i - 3] = b[i];
         break; }
     case PACKET3_WAIT_REG_MEM:
+        if (g_lenient && depth) { g_ib_waits++; break; }   /* (everything before it is done: one CP, in order) */
         CHECK(depth == 0 && n == 6);
         if (b[1] == mmGPU_HDP_FLUSH_REQ) g_hdp_flush++;
         else CHECK(b[1] == mmVM_INVALIDATE_REQUEST);
@@ -161,6 +214,7 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
     case PACKET3_PFP_SYNC_ME: g_pfp_sync++; break;
     case PACKET3_EVENT_WRITE: if (((b[0]) & 0x3F) == 0x07) g_vgt_flush++; break;
     case PACKET3_DMA_DATA: {                            /* (a fill: data to video memory, context 0) */
+        if (g_lenient && depth) { cp_dma(vmid, b); break; }
         CHECK(depth == 0 && n == 6 && ((b[0] >> 29) & 3) == 2 && ((b[0] >> 20) & 3) == 0);
         uint64_t a = (uint64_t)b[3] | (uint64_t)b[4] << 32;        /* (control, data, -, destination, count) */
         uint32_t c = b[5] & 0x1FFFFF;
@@ -169,16 +223,21 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
         g_fills++;
         break; }
     case PACKET3_INDIRECT_BUFFER:
-        CHECK(depth == 0);                              /* (no chaining) */
-        run((uint64_t)b[0] | (uint64_t)(b[1] & 0xFFFF) << 32, b[2] & 0xFFFFF, depth + 1, (b[2] >> 24) & 0xF);
+        CHECK(depth == 0 || (g_lenient && depth < 64));   /* (no chaining - but a driver's IBs chain) */
+        run((uint64_t)b[0] | (uint64_t)(b[1] & 0xFFFF) << 32, b[2] & 0xFFFFF, depth + 1, depth ? vmid : (b[2] >> 24) & 0xF);
         break;
     case PACKET3_CONTEXT_CONTROL:
         if (b[0] & 0x8001) g_ctx_reload++;
         break;
     case PACKET3_PREAMBLE_CNTL: case PACKET3_CLEAR_STATE: case PACKET3_SET_BASE:
         break;
+    case 0x24: case 0x25: case 0x27: case 0x2C: case 0x2D: case 0x2E: case 0x30: case 0x35: case 0x38:   /* (the DRAW_ packets) */
+        if (!g_lenient) { g_unknown++; break; }
+        g_draws++;
+        break;
     default:
-        g_unknown++;
+        if (g_lenient) g_ops[op]++;                     /* (state, syncs, the rest of drawing: kept count of) */
+        else g_unknown++;
     }
 }
 static void run(uint64_t gpu, uint32_t ndw, int depth, uint32_t vmid) {
@@ -234,7 +293,10 @@ static radeon_t* g_card_p;
 static int g_app;                          /* (the app making the request: its space below) */
 static uint8_t g_fake_us[2];
 void* kzalloc(size_t n) { return kmalloc(n); }
-uint32_t kheap_total_bytes(void) { return 64u << 20; }
+#ifndef MODEL_KHEAP
+#define MODEL_KHEAP (64u << 20)
+#endif
+uint32_t kheap_total_bytes(void) { return MODEL_KHEAP; }
 uint64_t hmem_total_bytes(void) { return 0; }
 void* upage_alloc(void) { return kmalloc_aligned(4096, 4096); }
 void upage_free(void* p) { (void)p; }
@@ -318,6 +380,7 @@ static uint32_t write_ib(uint32_t* ib, uint64_t dst, uint32_t value) {
     return 5;
 }
 
+#ifndef POLARIS_PRELOAD
 int main(void) {
     CHECK(ucode(pol_fw_pfp, pol_fw_pfp_end, &M_PFP) == 0 && ucode(pol_fw_me, pol_fw_me_end, &M_ME) == 0);
     CHECK(ucode(pol_fw_ce, pol_fw_ce_end, &M_CE) == 0 && ucode(pol_fw_rlc, pol_fw_rlc_end, &M_RLC) == 0);
@@ -607,3 +670,4 @@ int main(void) {
            g_packets, g_ctx_regs, M_PFP.n, M_ME.n, M_CE.n, M_RLC.n);
     return 0;
 }
+#endif
