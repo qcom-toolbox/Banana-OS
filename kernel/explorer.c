@@ -472,11 +472,12 @@ static void select_name(const char* name) {
  * Only the refused steps are kept (a paste that did half its items does
  * not copy the other half twice; a refused copy left nothing behind, a
  * move that copied but could not delete its source only deletes it). */
-enum { RT_MKDIR, RT_MKFILE, RT_TRASH, RT_DELETE, RT_RENAME, RT_XFER, RT_DELSRC };
+enum { RT_MKDIR, RT_MKFILE, RT_TRASH, RT_DELETE, RT_RENAME, RT_XFER, RT_DELSRC, RT_INSTALL };
 typedef struct { int kind, copy; char a[FS_PATH_LEN], b[FS_PATH_LEN]; } rt_step_t;
 #define RT_MAX 16
 static rt_step_t g_rt[RT_MAX];
 static int g_rt_n, g_rt_asking;
+static char g_rt_msg[160];                 /* an install's own message (RT_INSTALL) */
 
 static void rt_add(int kind, const char* a, const char* b, int copy) {
     if (g_rt_asking || g_rt_n >= RT_MAX) return;
@@ -515,6 +516,7 @@ static void rt_done(void* ctx, int allowed) {
         case RT_DELSRC: ok = fs_find_dir(t->a) < 0 && fs_find_file(t->a) < 0 ? 1 : fileops_delete(t->a) == 0; break;
         case RT_RENAME: ok = fs_find_file(t->b) < 0 && fs_find_dir(t->b) < 0 && fs_move(t->a, t->b) >= 0; break;
         case RT_XFER:   ok = fileops_transfer(t->a, t->b, t->copy, NULL, 0, err, sizeof(err)) == 0; break;
+        case RT_INSTALL: ok = pkg_install(t->a, g_rt_msg, sizeof(g_rt_msg)) == 0; break;
         }
         done += ok;
     }
@@ -523,7 +525,10 @@ static void rt_done(void* ctx, int allowed) {
     g_rt_n = 0;
     drop_thumb();
     scan();
-    if (done == n) ksnprintf(msg, sizeof(msg), "Done as administrator (%d item%s)", n, n == 1 ? "" : "s");
+    if (n == 1 && g_rt[0].kind == RT_INSTALL) {           /* the package manager's own words */
+        if (done) kstrlcpy(msg, g_rt_msg, sizeof(msg));
+        else ksnprintf(msg, sizeof(msg), "Not installed: %s", g_rt_msg);
+    } else if (done == n) ksnprintf(msg, sizeof(msg), "Done as administrator (%d item%s)", n, n == 1 ? "" : "s");
     else ksnprintf(msg, sizeof(msg), "%d of %d could not be done, even as administrator", n - done, n);
     set_status_c(msg, done < n);
 }
@@ -639,8 +644,18 @@ static void delete_for_good(void) {
 static void install_package(const char* path) {
     char msg[160], m2[112];
     set_status(_("Installing..."));
-    if (pkg_install(path, msg, sizeof(msg)) == 0) { kstrlcpy(m2, msg, sizeof(m2)); set_status(m2); }
-    else { ksnprintf(m2, sizeof(m2), "Not installed: %s", msg); set_status_c(m2, 1); }
+    if (pkg_install(path, msg, sizeof(msg)) == 0) { kstrlcpy(m2, msg, sizeof(m2)); set_status(m2); return; }
+    /* /apps and /usr are the system's: an administrator's yes, then the
+     * install again with the system's rights - only for a package this
+     * user can read (as the app API's pkg_install) */
+    int perm = fs_perm_error() &&                      /* (before anything else resets it; a write refused, not a bad package) */
+               (strstr(msg, "cannot create") || strstr(msg, "cannot write") || strstr(msg, "cannot unpack"));
+    int fi = fs_find_file(path);
+    if (perm && fi >= 0 && fs_access_entry(0, fi, 4)) {
+        rt_add(RT_INSTALL, path, NULL, 0);
+        if (rt_ask("install an app")) return;
+    }
+    ksnprintf(m2, sizeof(m2), "Not installed: %s", msg); set_status_c(m2, 1);
 }
 
 static void play_sound(const char* path) {
