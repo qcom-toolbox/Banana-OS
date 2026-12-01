@@ -36,6 +36,7 @@
 #include "polaris_gfx.h"
 #include "polaris_vm.h"
 #include "polaris_pm.h"
+#include "polaris_dpm.h"
 #include "../third_party/radeon/evergreen_wm.h"
 #include "edid.h"
 #include "fs.h"
@@ -190,10 +191,14 @@ static void kms_init(const pci_dev_t* d) {
     }
     if (g_rad.family < 0) { kstrlcpy(g_kms_why, "not a TeraScale 2 or Polaris part", sizeof(g_kms_why)); return; }
     if (rad_atom_init(&g_rad, g_kms_why, sizeof(g_kms_why)) != 0) return;
-    if (RAD_IS_POLARIS(g_rad.family)) {             /* (power: the BIOS's PowerPlay table, read only) */
+    if (RAD_IS_POLARIS(g_rad.family)) {             /* (power: the BIOS's PowerPlay table read, the SMC's DPM table built - not sent) */
         char pw[120];
-        pol_pm_init(&g_rad, pw, sizeof(pw));
+        int ok = pol_pm_init(&g_rad, pw, sizeof(pw)) == 0;
         klog("radeon: Polaris power: %s\n", pw);
+        if (ok) {
+            pol_dpm_build(&g_rad, pw, sizeof(pw));
+            klog("radeon: Polaris power: %s\n", pw);
+        }
     }
     /* the monitor: the first output whose DDC answers (a digital one first;
      * Polaris: DisplayPort's through I2C over AUX, its link's DPCD read too) */
@@ -310,6 +315,7 @@ static void rad_info(gpu_t* g, char* buf, int cap) {
         }
         if (g_dce >= 11 && n < cap) n += polaris_info(buf + n, cap - n);
         if (g_dce >= 11 && n < cap) { pol_pm_info(buf + n, cap - n); n += (int)strlen(buf + n); }
+        if (g_dce >= 11 && n < cap && pol_pm_table()) { pol_dpm_info(buf + n, cap - n); n += (int)strlen(buf + n); }
         if (n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "3D engine: %s\n",
                                     g_dce >= 11 ? (pol_gfx_ready() || pol_gmc_ready() ? pol_gfx_status() : pol_gmc_status()) : rad_gfx_status());
         if (g_dce >= 11 && pol_vm_ready() && n < cap) n += ksnprintf(buf + n, (size_t)(cap - n), "apps' address spaces: %s\n", pol_vm_status());

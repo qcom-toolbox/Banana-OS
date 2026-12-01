@@ -59,7 +59,12 @@ vi.c, the same terms. third_party/amdgpu/pptable_v1_0.h is Linux 4.19's
 drivers/gpu/drm/amd/powerplay/hwmgr/pptable_v1_0.h (Copyright 2015 Advanced
 Micro Devices, Inc.; MIT) with its include of hwmgr.h taken out;
 kernel/polaris_pm.c follows Linux 4.19's process_pptables_v1_0.c,
-ppatomctrl.c and smu7_smumgr.c, the same terms. The Polaris microcode is
+ppatomctrl.c and smu7_smumgr.c, the same terms. third_party/amdgpu/smu74.h,
+smu74_discrete.h and smu7_ppsmc.h are Linux 4.19's
+drivers/gpu/drm/amd/powerplay/inc/ files of those names (Copyright 2015
+Advanced Micro Devices, Inc.; MIT), unchanged; kernel/polaris_dpm.c follows
+Linux 4.19's smu7_hwmgr.c, polaris10_smumgr.c, smu_helper.c, ppatomctrl.c
+and amdgpu_cgs.c, the same terms. The Polaris microcode is
 firmware/amd/polaris10_*.bin under firmware/amd/LICENSE.amdgpu.
 
 kernel/radeon_atom.c and kernel/radeon_kms.c follow Linux's radeon_bios.c,

@@ -65,8 +65,13 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
         if (nvdd > POL_PP_MAX_VDD || !sub(t, size, h->usVddcLookupTableOffset, 2 + nvdd * (uint32_t)sizeof(ATOM_Tonga_Voltage_Lookup_Record))) {
             kstrlcpy(why, "the VDDC lookup table runs past the PowerPlay table", (size_t)cap); return -1;
         }
-        for (uint32_t i = 0; i < nvdd; i++) vdd[i] = le16(vl + 2 + i * sizeof(ATOM_Tonga_Voltage_Lookup_Record));
+        for (uint32_t i = 0; i < nvdd; i++) {
+            const uint8_t* e = vl + 2 + i * sizeof(ATOM_Tonga_Voltage_Lookup_Record);
+            vdd[i] = le16(e);
+            for (int k = 0; k < 3; k++) p->vdd_cac[i][k] = le16(e + 2 + 2 * k);   /* (usCACLow / Mid / High) */
+        }
     }
+    p->ulv_offset = h->usUlvVoltageOffset;
     p->nvdd = nvdd;
     for (uint32_t i = 0; i < nvdd; i++) p->vdd[i] = vdd[i];
     /* SCLK levels (get_sclk_voltage_dependency_table: Tonga's records, or Polaris's from revision 1) */
@@ -133,12 +138,14 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
             const ATOM_Tonga_PowerTune_Table* q = (const ATOM_Tonga_PowerTune_Table*)pt;
             p->tdp = q->usTDP; p->tdc = q->usTDC; p->max_power = q->usMaximumPowerDeliveryLimit;
             p->tjmax = q->usTjMax; p->shutdown_temp = q->usSoftwareShutdownTemp;
+            p->tune_set = q->usPowerTuneDataSetID; p->cks_amount = q->usClockStretchAmount;
             p->have_power_tune = 1;
         } else if (pt[0] >= 3 && sub(t, size, h->usPowerTuneTableOffset, sizeof(ATOM_Fiji_PowerTune_Table))) {
             const ATOM_Fiji_PowerTune_Table* q = (const ATOM_Fiji_PowerTune_Table*)pt;
             p->tdp = q->usTDP; p->tdc = q->usTDC; p->max_power = q->usMaximumPowerDeliveryLimit;
             p->tjmax = q->usTjMax; p->shutdown_temp = q->usSoftwareShutdownTemp;
             p->hotspot_limit = q->usTemperatureLimitHotspot;
+            p->tune_set = q->usPowerTuneDataSetID; p->cks_amount = q->usClockStretchAmount;
             p->have_power_tune = 1;
         }
     }
@@ -161,6 +168,10 @@ static int parse(const uint8_t* t, uint16_t size, char* why, int cap) {
         p->fan.pwm_max = q->usFanPWMMax; p->fan.rpm_max = q->usFanRPMMax;
         p->fan.target_temp = q->ucTargetTemperature; p->fan.mode = q->ucFanControlMode;
         p->fan.rev = ft[0];
+        if (ft[0] >= 8 && sub(t, size, h->usFanTableOffset, sizeof(ATOM_Fiji_Fan_Table))) {   /* (Fiji's, revision 8 on) */
+            const ATOM_Fiji_Fan_Table* f = (const ATOM_Fiji_Fan_Table*)ft;
+            p->fan.gain_edge = f->usFanGainEdge; p->fan.gain_hotspot = f->usFanGainHotspot;
+        }
         p->have_fan = 1;
     }
     return 0;

@@ -332,6 +332,30 @@ checked against a model first.
   PowerPlay table laid out with Linux's structures - and checks every value
   and the report, Tonga's records, PCIe levels past the engine's, broken
   tables refused, the SMC's two states.
+- **Power management, stage 2a: the SMC's DPM table built** (not sent)
+  (`kernel/polaris_dpm.c`, after Linux 4.19's smu7_hwmgr.c,
+  polaris10_smumgr.c, smu_helper.c and ppatomctrl.c; the table's layout
+  `third_party/amdgpu/smu74_discrete.h`): right after the PowerPlay table is
+  read, the table the SMC's firmware runs DPM from (SMU74_Discrete_DpmTable)
+  is filled in memory, in the SMC's byte order, as Linux fills it with its
+  default features (deep sleep, ULV, the clock stretcher; no overdrive).
+  The leakage IDs among the voltages are worked out for this chip with the
+  BIOS's GetVoltageInfo (EVV; 2 V or more, or one left unknown, refuses the
+  table), the dependency tables patched, the lookup table sorted; the
+  rails' tables (VDDCI's GPIO patterns, the CAC voltages' VIDs); the
+  engine, memory and PCIe levels - each engine level's PLL settings from the
+  BIOS's ComputeMemoryEnginePLL (or Linux's own sums over the SMU_Info
+  ranges), its voltage word, deep sleep divider, PCIe level; the memory's
+  stutter and watermarks; the ACPI and boot levels, ULV (and a "kicker"
+  part's VDDC phases from the SVI2 object), BAPM's limits, the regulator's
+  configuration, the VRHot / AC-DC / thermal output pins, the BIF clock
+  dividers. lsgpu shows the levels with their voltages, the boot state and
+  the leakage voltages worked out. The card runs those two BIOS tables (as
+  Linux does when it loads) and has a few registers read; nothing is
+  written of this driver's own. `tools/tests/polaris_pm.sh` builds it from
+  the model RX 580's BIOS (the two BIOS tables modelled) and checks the
+  fields in the SMC's byte order, Linux's own PLL sums, a kicker part, EVV
+  going wrong.
 - **A compute queue and the two SDMA (copy) engines**
   (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
   the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
@@ -575,10 +599,15 @@ real card first):
    15,000 lines), in stages - because once the driver loads the SMC's
    firmware, the fan and the thermal limits are the tables it gives it:
    - ~~stage 1: the PowerPlay table read~~ (done, above: read only);
-   - stage 2: the SMC's firmware loaded and DPM started - the clock levels'
-     voltages (EVV for leakage IDs), the engine and memory PLLs' settings,
-     the memory's timings, the fan's and the thermal tables - as one piece,
-     behind a command of its own, off by default;
+   - ~~stage 2a: the SMC's DPM table built~~ (done, above: not sent) - the
+     clock levels' voltages (EVV for leakage IDs), the engine PLL's
+     settings, the PCIe, ACPI, boot and ULV levels, BAPM's limits;
+   - stage 2b: the SMC's firmware loaded (polaris10_smc.bin, or the
+     kicker parts' polaris10_k_smc.bin), the table uploaded with what needs
+     the SMC or more registers - the memory's timings (the ARB sets), the
+     fuses, the clock stretcher's and AVFS's tables, UVD / VCE levels, the
+     fan's and the thermal tables - and DPM started, as one piece, behind a
+     command of its own, off by default;
    - stage 3: the display's needs told to the SMC (its clock for the
      fastest modes), the power and temperature limits shown and settable.
 
