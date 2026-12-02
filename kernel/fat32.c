@@ -10,7 +10,13 @@
 #include "task.h"
 
 /*
- * FAT32, read and write, with long file names (VFAT).
+ * FAT12, FAT16 and FAT32, read and write, with long file names (VFAT).
+ *
+ * FAT12/16 differ in two places: the FAT's entries are 12 or 16 bits
+ * (fat_get/fat_set give and take them as FAT32 values), and the root
+ * folder is a fixed area before the data, not a cluster chain - it is
+ * "cluster" ROOT_FIXED here (1, never a data cluster), which only
+ * dir_entry, dir_load and add_entries look at.
  *
  * The directory tree is read once at mount time and mirrored into the
  * filesystem tree (fs_mount_add_dir/file); every node (file or folder)
@@ -24,6 +30,8 @@
 #define SEC        512u
 #define FAT_EOC    0x0FFFFFF8u
 #define FAT_MASK   0x0FFFFFFFu
+#define FAT_BAD    0x0FFFFFF7u
+#define ROOT_FIXED 1u              /* the FAT12/16 root folder's "cluster" */
 #define FATC       8               /* cached FAT sectors */
 #define MAX_DEPTH  10
 
@@ -46,6 +54,8 @@ typedef struct {
 
 typedef struct {
     blockdev_t* bd;
+    int      bits;                 /* 12, 16 or 32 */
+    uint32_t root_lba, root_secs;  /* FAT12/16: the fixed root folder */
     uint32_t base;                 /* first sector of the volume */
     uint32_t spc, clus_bytes;
     uint32_t fat_lba, fat_sectors, nfats;
@@ -126,20 +136,74 @@ static uint8_t* fat_sector(fvol_t* v, uint32_t idx, int* slot) {
     return v->cache[s];
 }
 
+/* byte off of the FAT (FAT12's entries straddle sectors: one byte at a time) */
+static uint8_t* fat_bytep(fvol_t* v, uint32_t off, int* slot) {
+    uint8_t* s = fat_sector(v, off / SEC, slot);
+    return s ? s + off % SEC : NULL;
+}
+
+/* a FAT12/16 entry as FAT32 would have it: end of chain and bad cluster mapped */
+static uint32_t widen(fvol_t* v, uint32_t raw) {
+    uint32_t top = v->bits == 12 ? 0xFFFu : 0xFFFFu;
+    if (raw >= top - 7) return FAT_MASK;
+    if (raw == top - 8) return FAT_BAD;
+    return raw;
+}
+
 static uint32_t fat_get(fvol_t* v, uint32_t c) {
-    uint8_t* s = fat_sector(v, c * 4 / SEC, NULL);
-    if (!s) return FAT_MASK;            /* reads as end of chain */
-    return rd32(s + (c * 4) % SEC) & FAT_MASK;
+    if (v->bits == 32) {
+        uint8_t* s = fat_sector(v, c * 4 / SEC, NULL);
+        if (!s) return FAT_MASK;            /* reads as end of chain */
+        return rd32(s + (c * 4) % SEC) & FAT_MASK;
+    }
+    if (v->bits == 16) {
+        uint8_t* p = fat_bytep(v, c * 2, NULL);
+        return p ? widen(v, rd16(p)) : FAT_MASK;
+    }
+    uint32_t off = c + c / 2;
+    uint8_t* p0 = fat_bytep(v, off, NULL);
+    if (!p0) return FAT_MASK;
+    uint32_t lo = *p0;
+    uint8_t* p1 = fat_bytep(v, off + 1, NULL);
+    if (!p1) return FAT_MASK;
+    uint32_t w = lo | ((uint32_t)*p1 << 8);
+    return widen(v, (c & 1) ? w >> 4 : w & 0xFFFu);
 }
 
 static int fat_set(fvol_t* v, uint32_t c, uint32_t val) {
     int slot;
-    uint8_t* s = fat_sector(v, c * 4 / SEC, &slot);
-    if (!s) return -1;
-    uint8_t* p = s + (c * 4) % SEC;
-    uint32_t old = rd32(p) & FAT_MASK;
-    wr32(p, (rd32(p) & ~FAT_MASK) | (val & FAT_MASK));
-    v->cache_dirty[slot] = 1;
+    uint32_t old;
+    if (v->bits == 32) {
+        uint8_t* s = fat_sector(v, c * 4 / SEC, &slot);
+        if (!s) return -1;
+        uint8_t* p = s + (c * 4) % SEC;
+        old = rd32(p) & FAT_MASK;
+        wr32(p, (rd32(p) & ~FAT_MASK) | (val & FAT_MASK));
+        v->cache_dirty[slot] = 1;
+    } else {
+        old = fat_get(v, c);
+        uint32_t top = v->bits == 12 ? 0xFFFu : 0xFFFFu;
+        uint32_t raw = (val & FAT_MASK) >= FAT_EOC ? top : (val & FAT_MASK) == FAT_BAD ? top - 8 : (val & top);
+        if (v->bits == 16) {
+            uint8_t* p = fat_bytep(v, c * 2, &slot);
+            if (!p) return -1;
+            wr16(p, (uint16_t)raw);
+            v->cache_dirty[slot] = 1;
+        } else {
+            uint32_t off = c + c / 2;
+            int s1;
+            uint8_t* p0 = fat_bytep(v, off, &slot);
+            if (!p0) return -1;
+            if (c & 1) *p0 = (uint8_t)((*p0 & 0x0F) | ((raw & 0x0F) << 4));
+            else *p0 = (uint8_t)raw;
+            v->cache_dirty[slot] = 1;
+            uint8_t* p1 = fat_bytep(v, off + 1, &s1);
+            if (!p1) return -1;
+            if (c & 1) *p1 = (uint8_t)(raw >> 4);
+            else *p1 = (uint8_t)((*p1 & 0xF0) | ((raw >> 8) & 0x0F));
+            v->cache_dirty[s1] = 1;
+        }
+    }
     if (v->nfree_ok) {                   /* the free count follows (df) */
         if (!old && (val & FAT_MASK) && v->nfree) v->nfree--;
         else if (old && !(val & FAT_MASK)) v->nfree++;
@@ -293,6 +357,14 @@ static uint32_t node_first(fvol_t* v, uint32_t node) {
 /* the 32-byte entry at byte offset pos of the folder chain starting at
  * dirc: read into ent, or (write) replaced by ent */
 static int dir_entry(fvol_t* v, uint32_t dirc, uint32_t pos, uint8_t* ent, int write) {
+    if (dirc == ROOT_FIXED && v->bits != 32) {
+        if (pos / SEC >= v->root_secs) return -1;
+        uint32_t lba = v->root_lba + pos / SEC;
+        if (dev_read(v, lba, 1, v->sec) != 0) return -1;
+        if (!write) { memcpy(ent, v->sec + pos % SEC, 32); return 0; }
+        memcpy(v->sec + pos % SEC, ent, 32);
+        return dev_write(v, lba, 1, v->sec);
+    }
     uint32_t c = dirc;
     for (uint32_t i = pos / v->clus_bytes; i > 0; i--) {
         c = next_clus(v, c);
@@ -309,6 +381,13 @@ static int dir_entry(fvol_t* v, uint32_t dirc, uint32_t pos, uint8_t* ent, int w
 
 /* a whole folder (kmalloc'd), *len bytes */
 static uint8_t* dir_load(fvol_t* v, uint32_t dirc, uint32_t* len) {
+    if (dirc == ROOT_FIXED && v->bits != 32) {
+        uint8_t* buf = (uint8_t*)kmalloc(v->root_secs * SEC);
+        if (!buf) return NULL;
+        if (dev_read(v, v->root_lba, v->root_secs, buf) != 0) { kfree(buf); return NULL; }
+        *len = v->root_secs * SEC;
+        return buf;
+    }
     uint32_t n;
     chain_last(v, dirc, &n);
     if (n > 65536 / (v->clus_bytes / 32) + 1) n = 65536 / (v->clus_bytes / 32) + 1;   /* 65536 entries max */
@@ -452,6 +531,10 @@ static int add_entries(fvol_t* v, uint32_t parent, const char* name, const uint8
         if (run >= need) break;
     }
     uint32_t end_slots = len / 32;
+    if (run < need && dirc == ROOT_FIXED && v->bits != 32) {
+        kfree(dir);                       /* a FAT12/16 root is full: it cannot grow */
+        return -1;
+    }
     if (run < need) {
         /* grow the folder by a zeroed cluster */
         if (run == 0) slot = end_slots;
@@ -893,14 +976,10 @@ static int mount_at(blockdev_t* bd, uint32_t base, const char* where, char* err,
     if (v) v->ra_node = ~0u;                    /* (no read_at yet) */
     if (!v) { kstrlcpy(err, "out of memory", (size_t)errcap); return -1; }
     v->bd = bd;
-    if (dev_read(v, base, 1, v->sec) != 0 || !is_fat32_vbr(v->sec)) {
-        /* (a FAT12/16 boot sector starts with a jump, as FAT32's does) */
-        int fat1x = is_fat1x_vbr(v->sec) && (v->sec[0] == 0xEB || v->sec[0] == 0xE9);
-        kfree(v);
-        if (!fat1x) return -2;
-        kstrlcpy(err, "FAT12/FAT16 volume - only FAT32 is supported", (size_t)errcap);
-        return -1;
-    }
+    if (dev_read(v, base, 1, v->sec) != 0) { kfree(v); return -2; }
+    /* (a FAT12/16 boot sector starts with a jump, as FAT32's does) */
+    int fat32 = is_fat32_vbr(v->sec);
+    if (!fat32 && !(is_fat1x_vbr(v->sec) && (v->sec[0] == 0xEB || v->sec[0] == 0xE9))) { kfree(v); return -2; }
     const uint8_t* b = v->sec;
     uint32_t reserved = rd16(b + 14);
     uint32_t total = rd16(b + 19) ? rd16(b + 19) : rd32(b + 32);
@@ -908,22 +987,28 @@ static int mount_at(blockdev_t* bd, uint32_t base, const char* where, char* err,
     v->spc = b[13];
     v->clus_bytes = v->spc * SEC;
     v->nfats = b[16];
-    v->fat_sectors = rd32(b + 36);
+    v->fat_sectors = fat32 ? rd32(b + 36) : rd16(b + 22);
     v->fat_lba = base + reserved;
-    v->data_lba = v->fat_lba + v->nfats * v->fat_sectors;
-    uint32_t meta = reserved + v->nfats * v->fat_sectors;
-    v->nclusters = total > meta ? (total - meta) / v->spc : 0;
-    if (v->nclusters > v->fat_sectors * (SEC / 4) - 2) v->nclusters = v->fat_sectors * (SEC / 4) - 2;
-    v->root = rd32(b + 44);
-    v->fsinfo = rd16(b + 48) ? base + rd16(b + 48) : 0;
+    v->root_secs = fat32 ? 0 : (rd16(b + 17) * 32u + SEC - 1) / SEC;
+    v->root_lba = v->fat_lba + v->nfats * v->fat_sectors;
+    v->data_lba = v->root_lba + v->root_secs;
+    uint32_t meta = reserved + v->nfats * v->fat_sectors + v->root_secs;
+    v->nclusters = total > meta && v->spc ? (total - meta) / v->spc : 0;
+    /* the type comes from the cluster count (Microsoft's rule), not the label */
+    v->bits = fat32 ? 32 : v->nclusters < 4085 ? 12 : 16;
+    if (!fat32 && v->nclusters >= 65525) v->nclusters = 0;          /* (no sense: refused below) */
+    uint32_t entries = (uint32_t)((uint64_t)v->fat_sectors * SEC * 8 / (uint32_t)v->bits);
+    if (v->nclusters > entries - 2) v->nclusters = entries > 2 ? entries - 2 : 0;
+    v->root = fat32 ? rd32(b + 44) : ROOT_FIXED;
+    v->fsinfo = fat32 && rd16(b + 48) ? base + rd16(b + 48) : 0;
     v->hint = 2;
-    memcpy(v->label, b + 71, 11);
+    memcpy(v->label, b + (fat32 ? 71 : 43), 11);
     v->label[11] = 0;
     for (int i = 10; i >= 0 && v->label[i] == ' '; i--) v->label[i] = 0;
     if (strcmp(v->label, "NO NAME") == 0) v->label[0] = 0;
-    if (!v->nclusters || !valid_clus(v, v->root) || v->clus_bytes > 65536 ||
-        base + total > bd->sectors + 1) {
-        kstrlcpy(err, "the FAT32 boot sector does not make sense", (size_t)errcap);
+    if (!v->nclusters || (fat32 && !valid_clus(v, v->root)) || (!fat32 && !v->root_secs) || v->clus_bytes > 65536 ||
+        !v->nfats || base + total > bd->sectors + 1) {
+        ksnprintf(err, (size_t)errcap, "the FAT%d boot sector does not make sense", v->bits);
         kfree(v);
         return -1;
     }
@@ -952,8 +1037,8 @@ static int mount_at(blockdev_t* bd, uint32_t base, const char* where, char* err,
     v->mnt = mnt;
     g_vols[mnt] = v;
     scan_dir(v, 0, fs_mount_root(mnt), 0);
-    klog("fat32: %s (%s) mounted at %s - %u clusters of %u bytes%s\n", bd->name, v->label[0] ? v->label : "no label",
-         where, v->nclusters, v->clus_bytes, v->skipped ? " (some entries did not fit)" : "");
+    klog("fat: %s (%s) FAT%d mounted at %s - %u clusters of %u bytes%s\n", bd->name, v->label[0] ? v->label : "no label",
+         v->bits, where, v->nclusters, v->clus_bytes, v->skipped ? " (some entries did not fit)" : "");
     return mnt;
 }
 
@@ -961,6 +1046,16 @@ static int fat32_space_l(fvol_t* v, uint64_t* total, uint64_t* free_bytes) {
     if (!v->nfree_ok) {
         /* count the free clusters once, 32 KiB of FAT at a time; kept up to date after that */
         if (fat_flush(v) != 0) return 0;
+        if (v->bits != 32) {                 /* (small FATs: through the cache) */
+            uint32_t n = 0;
+            v->io_err = 0;
+            for (uint32_t c = 2; c <= v->nclusters + 1; c++) if (fat_get(v, c) == 0) n++;
+            v->nfree = n;
+            v->nfree_ok = !v->io_err;
+            *total = (uint64_t)v->nclusters * v->clus_bytes;
+            *free_bytes = (uint64_t)n * v->clus_bytes;
+            return 1;
+        }
         uint8_t* buf = (uint8_t*)kmalloc(64 * SEC);
         if (!buf) return 0;
         uint32_t n = 0, last = v->nclusters + 1;
@@ -996,10 +1091,10 @@ static int fat32_describe(int mnt, char* out, int cap) {
     if (mnt <= 0 || mnt > FS_MAX_MOUNTS || !g_vols[mnt]) return 0;
     fvol_t* v = g_vols[mnt];
     uint32_t mib = (uint32_t)(((uint64_t)v->nclusters * v->clus_bytes) >> 20);
-    ksnprintf(out, (size_t)cap, "%-12s FAT32  %s%s%s on %s (%s), %u MiB%s", fs_mount_point(mnt),
+    ksnprintf(out, (size_t)cap, "%-12s FAT%-2d  %s%s%s on %s (%s), %u MiB%s", fs_mount_point(mnt), v->bits,
               v->label[0] ? "\"" : "", v->label[0] ? v->label : "(no label)", v->label[0] ? "\"" : "",
               v->bd->name, v->bd->model, mib, v->skipped ? " - partly shown (too many files)" : "");
     return 1;
 }
 
-const volfs_t fat32_volfs = { "FAT32", "fat32", mount_at, fat32_describe, fat32_space };
+const volfs_t fat32_volfs = { "FAT", "vfat", mount_at, fat32_describe, fat32_space };

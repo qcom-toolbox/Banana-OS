@@ -124,7 +124,7 @@ static dp_part_t* sel_part(void) { dp_disk_t* d = sel_disk(); return d && g_sp >
 static int can_new(void)    { dp_disk_t* d = sel_disk(); return d && d->writable && g_sg >= 0; }
 static int can_format(void) { dp_disk_t* d = sel_disk(); return d && d->writable && g_sp >= 0; }
 static int can_delete(void) { dp_disk_t* d = sel_disk(); dp_part_t* p = sel_part(); return d && d->writable && p && (p->number <= 4 || d->scheme == DP_GPT); }
-static int can_mount(void)  { dp_disk_t* d = sel_disk(); dp_part_t* p = sel_part(); return d && d->writable && p && !p->mnt && (!strcmp(p->fs, "FAT32") || !strcmp(p->fs, "exFAT")); }
+static int can_mount(void)  { dp_disk_t* d = sel_disk(); dp_part_t* p = sel_part(); return d && d->writable && p && !p->mnt && (!strcmp(p->fs, "FAT32") || !strcmp(p->fs, "FAT16") || !strcmp(p->fs, "FAT12") || !strcmp(p->fs, "exFAT")); }
 static int can_unmount(void){ dp_disk_t* d = sel_disk(); dp_part_t* p = sel_part(); return d && !d->system && p && p->mnt; }
 static int can_init(void)   { dp_disk_t* d = sel_disk(); return d && d->writable && g_sp < 0 && g_sg < 0; }
 
