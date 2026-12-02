@@ -738,6 +738,49 @@ int uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n) {
     return 0;
 }
 
+/* A system call on another core, interrupts off, may not fault: these
+ * reach an app's mapped region only through its tables, under vm_lock (what
+ * unmapping and compressing change them under), pages present now or not
+ * at all - and a page taken out is not reused before every core forgot it
+ * (shootdown: this one answers only after the call). 0, or -1: not all
+ * there (or not writable): the boot core does the call */
+static int vm_span(uspace_t* us, uintptr_t va, uint32_t n, int write, uint8_t* io, int out) {
+    uint64_t need = P_PRESENT | P_USER | (write ? P_WRITE : 0);
+    while (n) {
+        uint64_t e = walk(us, va);
+        if ((e & need) != need || (e & P_LARGE)) return -1;
+        uint64_t base = e & ADDR_MASK;
+        uint32_t in = (uint32_t)(va & 4095u), k = 4096u - in < n ? 4096u - in : n;
+        uint8_t* ph = (uint8_t*)(uintptr_t)(base + in);
+        if (io) { if (out) memcpy(ph, io, k); else memcpy(io, ph, k); io += k; }
+        va += k; n -= k;
+    }
+    return 0;
+}
+int uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write) {
+    if (!us) return -1;
+    uintptr_t f = spin_lock_irq(&us->vm_lock);
+    int rc = vm_span(us, va, n, need_write, (uint8_t*)dst, 0);
+    spin_unlock_irq(&us->vm_lock, f);
+    return rc;
+}
+int uvm_copy_out_now(uspace_t* us, uintptr_t va, const void* src, uint32_t n) {
+    if (!us) return -1;
+    uintptr_t f = spin_lock_irq(&us->vm_lock);
+    int rc = vm_span(us, va, n, 1, (uint8_t*)(uintptr_t)src, 1);
+    spin_unlock_irq(&us->vm_lock, f);
+    return rc;
+}
+volatile int* uvm_int_now(uspace_t* us, uintptr_t va) {
+    if (!us || (va & 3)) return NULL;
+    uintptr_t f = spin_lock_irq(&us->vm_lock);
+    uint64_t e = walk(us, va);
+    volatile int* k = (e & (P_PRESENT | P_USER)) == (P_PRESENT | P_USER) && !(e & P_LARGE)
+                    ? (volatile int*)(uintptr_t)((e & ADDR_MASK) + (va & 4095u)) : NULL;
+    spin_unlock_irq(&us->vm_lock, f);
+    return k;
+}
+
 int uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n) {
     if (!us || !n) return 0;
     const uint64_t need = P_PRESENT | P_USER | P_WRITE;
@@ -982,6 +1025,9 @@ int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t fr
 uint32_t  uvm_page_out_all(int force, uint32_t max) { (void)force; (void)max; return 0; }
 uint64_t  uvm_compressed(uspace_t* us) { (void)us; return 0; }
 int       uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n) { (void)us; (void)m; (void)a; (void)n; return 1; }
+int       uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write) { (void)us; (void)va; (void)dst; (void)n; (void)need_write; return -1; }
+int       uvm_copy_out_now(uspace_t* us, uintptr_t va, const void* src, uint32_t n) { (void)us; (void)va; (void)src; (void)n; return -1; }
+volatile int* uvm_int_now(uspace_t* us, uintptr_t va) { (void)us; (void)va; return NULL; }
 int       uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) { (void)from; (void)to; (void)zsw; return -1; }
 int       uvm_write(uspace_t* us, uintptr_t va, const void* src, uint64_t n) { (void)us; (void)va; (void)src; (void)n; return -1; }
 

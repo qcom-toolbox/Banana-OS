@@ -25,6 +25,7 @@ int rtc_read_hardware(rtc_datetime_t* out); /* CMOS value, without cached elapse
  * no clock. The clock chip is read once, then counted with the timer. */
 uint32_t rtc_now(void);
 uint32_t rtc_now_utc(void);
+int      rtc_now_utc_cached(uint32_t* out);   /* any core: 0 = the boot core must read the clock */
 uint32_t rtc_make_time(int year, int month, int day, int hour, int minute, int second);
 void     rtc_split_time(uint32_t t, rtc_datetime_t* out);
 /* sets the clock to t - local time (rtc_set_time) or UTC (rtc_set_utc),

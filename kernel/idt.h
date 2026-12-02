@@ -17,6 +17,14 @@ void kernel_panic(const char* what) __attribute__((noreturn));
  * until the kernel executes `sti` (kernel_main, after timer_init). */
 void irq_install(int irq, void (*handler)(void));
 
+/* interrupts taken per core (/proc/interrupts): lines 0-15, the local
+ * timer, the KICK IPI; count and nanoseconds in their handlers */
+#define IRQ_STAT_LOC 16
+#define IRQ_STAT_IPI 17
+#define IRQ_STAT_N   18
+void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns);
+int  irq_line_used(int line);            /* a driver installed a handler on it */
+
 /* another processor core, starting (kernel/smp.c, 64-bit): the kernel's
  * GDT with that core's own TSS, and the IDT */
 void idt_ap_init(int cpu);

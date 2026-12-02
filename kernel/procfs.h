@@ -20,6 +20,8 @@ typedef struct {
     char     exe[128];
 } procfs_proc_t;
 int  app_proc_snapshot(procfs_proc_t* out, int max);   /* how many */
+/* app system calls counted by where they ran: a table as text (/proc/syscalls, kernel/app.c) */
+int app_syscall_stats(char* out, int cap);
 int  app_current_pid(void);                            /* the calling process's (0: none) */
 
 /* path (absolute or from the current folder) is in /proc: its absolute,

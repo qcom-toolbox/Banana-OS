@@ -22,6 +22,7 @@
 #include "hostname.h"
 #include "rtc.h"
 #include "io.h"
+#include "idt.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -189,8 +190,31 @@ static void gen_stat(sb_t* s, const procfs_proc_t* ps, int np) {
     }
     int running = 0, last = 0;
     for (int k = 0; k < np; k++) { if (ps[k].i.state == 'R') running++; if (ps[k].i.pid > last) last = ps[k].i.pid; }
-    sb_printf(s, "intr 0\nctxt 0\nbtime %u\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
+    uint64_t intr = 0;
+    for (int c = 0; c < ncpu(); c++)
+        for (int l = 0; l < IRQ_STAT_N; l++) { uint32_t n; uint64_t ns; irq_stat(c, l, &n, &ns); intr += n; }
+    sb_printf(s, "intr %llu\nctxt %llu\nbtime %u\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
+              (unsigned long long)intr, (unsigned long long)task_ctxt_switches(),
               rtc_now() - timer_ms() / 1000u, last, running ? running : 1);
+}
+
+/* as Linux's: a column per core; the time in handlers (us) after the name */
+static void gen_interrupts(sb_t* s) {
+    sb_printf(s, "    ");
+    for (int c = 0; c < ncpu(); c++) sb_printf(s, "       CPU%-3d", c);
+    sb_printf(s, "\n");
+    for (int l = 0; l < IRQ_STAT_N; l++) {
+        uint32_t n[SMP_MAX_CPUS];
+        uint64_t ns = 0, any = 0;
+        for (int c = 0; c < ncpu(); c++) { uint64_t x; irq_stat(c, l, &n[c], &x); ns += x; any += n[c]; }
+        if (l < 16 && !any && !irq_line_used(l)) continue;
+        if (l < 16) sb_printf(s, "%3d:", l);
+        else sb_printf(s, "%s:", l == IRQ_STAT_LOC ? "LOC" : "RES");
+        for (int c = 0; c < ncpu(); c++) sb_printf(s, " %13u", n[c]);
+        sb_printf(s, "   %s  (%llu us in handlers)\n",
+                  l < 16 ? "XT-PIC" : l == IRQ_STAT_LOC ? "Local timer interrupts" : "Rescheduling interrupts",
+                  (unsigned long long)(ns / 1000u));
+    }
 }
 
 static void gen_uptime(sb_t* s) {
@@ -304,7 +328,7 @@ int procfs_path(const char* path, char* out, int cap) {
     return 1;
 }
 
-static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version",
+static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
                                             "mounts", "filesystems", "cmdline", "swaps", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
@@ -386,6 +410,14 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else if (!strcmp(name, "meminfo")) gen_meminfo(&s);
         else if (!strcmp(name, "stat")) gen_stat(&s, ps, np);
         else if (!strcmp(name, "uptime")) gen_uptime(&s);
+        else if (!strcmp(name, "interrupts")) gen_interrupts(&s);
+        else if (!strcmp(name, "syscalls")) {          /* (Banana OS's own: where apps' calls ran) */
+            char* t = (char*)kmalloc(32768);
+#ifdef __x86_64__
+            if (t) { app_syscall_stats(t, 32768); sb_puts(&s, t); }
+#endif
+            kfree(t);
+        }
         else if (!strcmp(name, "loadavg")) gen_loadavg(&s, ps, np);
         else if (!strcmp(name, "version"))
             sb_printf(&s, "Banana OS version 0.6 (banana@banana-os) (build %s, %s) #1 SMP %s\n", BANANA_BUILD, BANANA_COMMIT,

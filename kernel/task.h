@@ -146,6 +146,7 @@ const char* task_state_str(task_state_t s);
 uint32_t task_core_pct(int cpu);
 /* ... and the milliseconds it ran tasks since boot (the rest: idle - /proc/stat) */
 uint64_t task_core_busy_ms(int cpu);
+uint64_t task_ctxt_switches(void);      /* task switches on every core since boot (/proc/stat) */
 
 /* ── other processor cores (kernel/smp.c starts them) ───────────────
  * Kernel code only ever runs on the boot core: the kernel is written for
@@ -187,9 +188,10 @@ void task_smp_tick(void);
 /* An app thread's wait on another core sleeps there (kernel/app.c a_wait,
  * from a system call made there, interrupts off): while *addr == expected,
  * until task_unpark(addr) - from any core - or the timeout (-1: none).
- * 0 woken (or let go: every wait may wake early), 1 the timeout passed,
- * -1 not here (the boot core sleeps it instead). */
-int  task_park(volatile int* addr, int expected, int timeout_ms);
+ * 0 woken, 1 the timeout passed, 2 only let go (every PARK_SLICE_MS: the
+ * caller looks at the word again and parks again), -1 not here (the boot
+ * core sleeps it instead). */
+int  task_park(volatile int* addr, volatile int* word, int expected, int timeout_ms);   /* (word: addr as the kernel reaches it) */
 int  task_unpark(volatile int* addr, int count);   /* how many it woke */
 int  task_parked(int pid);
 /* Park app cores with their task contexts saved before platform suspend. */

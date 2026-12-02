@@ -148,14 +148,21 @@ static void cmos_write(uint8_t reg, uint8_t v) {
     outb(CMOS_DATA, v);
 }
 
+/* base / base_ms change together: readers on other cores (rtc_now_utc_cached)
+ * read them between two equal, even values of this */
+static volatile uint32_t g_base_seq;
+
 static uint32_t raw_now(void) {
     uint32_t ms = timer_ms();
     if (!have || ms - base_ms > 600000u) {
         rtc_datetime_t dt;
         if (cmos_datetime(&dt) == 0 && dt.year >= 1970) {
-            base = rtc_make_time(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+            uint32_t nb = rtc_make_time(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+            __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
+            base = nb;
             base_ms = ms;
             have = 1;
+            __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
         } else if (!have) {
             return 0;
         }
@@ -198,6 +205,25 @@ uint32_t rtc_now_utc(void) {
     uint32_t r = raw_now();
     if (!r) return 0;
     return g_utc ? r : tz_to_utc(r);
+}
+
+/* the same from the cached reading only (any core: no CMOS access); 0 if
+ * the boot core must read the clock first */
+int rtc_now_utc_cached(uint32_t* out) {
+    for (int tries = 0; tries < 4; tries++) {
+        uint32_t s = __atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE);
+        if (s & 1) continue;
+        int h = have;
+        uint32_t b = base, bm = base_ms;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE) != s) continue;
+        uint32_t ms = timer_ms();
+        if (!h || ms - bm > 600000u) return 0;
+        uint32_t r = b + (ms - bm) / 1000u;
+        *out = g_utc ? r : tz_to_utc(r);
+        return 1;
+    }
+    return 0;
 }
 
 uint32_t rtc_now(void) {

@@ -57,6 +57,7 @@ kernel/app.c,apps,g_env_home,80,shared,"static char g_env_home[80] = ""HOME=/hom
 kernel/app.c,apps,g_env_logname,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
 kernel/app.c,apps,g_env_user,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
 kernel/app.c,apps,g_held,8192,task,static kfile_t* g_held[TASK_MAX][HELD_MAX];
+kernel/app.c,apps,g_here_buf,65536,cpu,static uint8_t g_here_buf[SMP_MAX_CPUS][HERE_BUF] __attribute__((aligned(64)));
 kernel/app.c,apps,g_insys,512,task,static uint16_t g_insys[TASK_MAX];
 kernel/app.c,apps,g_kjob,2048,task,static kjob_t* g_kjob[TASK_MAX];
 kernel/app.c,apps,g_lastip,2048,task,static uintptr_t g_lastip[TASK_MAX];
@@ -68,8 +69,10 @@ kernel/app.c,apps,g_pid_thr,256,task,static int8_t  g_pid_thr[TASK_MAX];
 kernel/app.c,apps,g_pr,26624,shared,static prof_range_t g_pr[PROF_RANGES];
 kernel/app.c,apps,g_pr_next,4,shared,"static int g_npr, g_pr_next;"
 kernel/app.c,apps,g_procs,1079040,task,static app_proc_t g_procs[APP_MAX];
+kernel/app.c,apps,g_scstat,491520,stats,
 kernel/app.c,apps,g_seq,4,shared,static int g_seq = 100;
 kernel/app.c,apps,g_spec,4056,shared,static sysspec_t g_spec[API_SLOTS];
+kernel/app.c,apps,g_sysexit_at,2048,task,static uint64_t g_sysexit_at[TASK_MAX];
 kernel/app.c,apps,g_sysframe,2048,task,static void* g_sysframe[TASK_MAX];
 kernel/app.c,apps,g_vm_exit_at,512,cpu,static uint64_t g_vm_exit_at[SMP_MAX_CPUS];
 kernel/app.c,apps,g_vm_exits,4,shared,static int      g_vm_exits = -1;
@@ -1013,6 +1016,7 @@ kernel/idt.c,irq-time,cnt.1,64,shared,"static uint32_t win[16], cnt[16];"
 kernel/idt.c,irq-time,g_boot_x2apic,4,shared,"static int g_boot_x2apic, g_x2apic_locked;"
 kernel/idt.c,irq-time,g_fault_stack0,16384,shared,static uint8_t g_fault_stack0[FAULT_STACK] __attribute__((aligned(16)));
 kernel/idt.c,irq-time,g_gdt,1072,shared,static uint64_t g_gdt[GDT_KSYS + 2];
+kernel/idt.c,irq-time,g_irqstat,16384,stats,g_irqstat[c].n[line]++;
 kernel/idt.c,irq-time,g_percpu,4096,cpu,static percpu_t g_percpu[SMP_MAX_CPUS] __attribute__((aligned(64)));
 kernel/idt.c,irq-time,g_tss,6656,cpu,static struct tss64 g_tss[SMP_MAX_CPUS];
 kernel/idt.c,irq-time,g_user_cs,8,shared,uint64_t g_user_cs = ((GDT_USER + 1) * 8) | 3;
@@ -1425,6 +1429,7 @@ kernel/repo.c,kernel-misc,src.7,3840,shared,static repo_source_t src[MAX_SOURCES
 kernel/repo.c,kernel-misc,src.8,3840,shared,static repo_source_t src[MAX_SOURCES];
 kernel/rtc.c,kernel-misc,base,4,shared,"static uint32_t base, base_ms;"
 kernel/rtc.c,kernel-misc,base_ms,4,stats,"static uint32_t base, base_ms;"
+kernel/rtc.c,kernel-misc,g_base_seq,4,shared,static volatile uint32_t g_base_seq;
 kernel/rtc.c,kernel-misc,g_utc,4,shared,"static int have, g_utc;"
 kernel/rtc.c,kernel-misc,have,4,shared,"static int have, g_utc;"
 kernel/screenshot.c,kernel-misc,g_capture_busy,4,stats,static volatile int g_capture_busy;
@@ -1573,6 +1578,7 @@ kernel/task.c,sched,g_core_busy,512,cpu,static uint64_t g_core_busy[SMP_MAX_CPUS
 kernel/task.c,sched,g_core_pct,256,cpu,static uint32_t g_core_pct[SMP_MAX_CPUS];
 kernel/task.c,sched,g_count,4,stats,static int              g_count = 0;
 kernel/task.c,sched,g_counter_per_ms,8,stats,static uint64_t         g_counter_per_ms = 1000000;
+kernel/task.c,sched,g_ctxt,4096,shared,g_ctxt[0].n++;
 kernel/task.c,sched,g_current,8,cpu,static task_t* volatile g_current = NULL;
 kernel/task.c,sched,g_have_sleeper,4,boot,"static volatile int      g_have_sleeper, g_wake_pending;"
 kernel/task.c,sched,g_idle,3584,cpu,static task_t           g_idle;

@@ -3075,6 +3075,8 @@ static void a_exit(int code) {
  * fails the check stops the app, like a bad memory access would. */
 
 #define API_SLOTS  (sizeof(banana_api_t) / sizeof(void*))
+#define API_SLOTS_MAX 640                   /* (/proc/syscalls' table: _Static_assert below) */
+_Static_assert(API_SLOTS <= API_SLOTS_MAX, "API_SLOTS_MAX too small");
 #define SYS_RETURN API_SLOTS            /* the entry or a thread's function returned (ret_stub) */
 #define SYS_ARGS   12                   /* the most a call takes (http_request: 11) */
 
@@ -3342,7 +3344,8 @@ static void spec_init(void) {
     LOCAL(sig_mask, LOCAL_YES);           /* (the calling thread's own state) */
     LOCAL(sig_pending, LOCAL_YES);
     LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under appwin.c's lock) */
-    LOCAL(win_event, LOCAL_YES);          /* (syscall_here: the queue under that lock; a resize: the boot core) */
+    LOCAL(win_event, LOCAL_YES);
+    LOCAL(time_utc, LOCAL_YES);           /* (syscall_here: the cached reading; a CMOS read: the boot core) */          /* (syscall_here: the queue under that lock; a resize: the boot core) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3620,6 +3623,78 @@ static int web_syscall_allowed(uint64_t slot) {
 }
 static int in_uvm(uint64_t v) { return v >= UVM_BASE && v - UVM_BASE < UVM_SIZE; }
 
+/* ── a call's typed pointers into the mapped region, on another core ──
+ * copied into this core's buffer before the call (only if every page is
+ * there and writable - the call may write any of them), the call given
+ * the buffer, copied back after. Interrupts are off for the whole call:
+ * the buffer is this core's alone. */
+#define HERE_BUF 1024
+#define HERE_MAX 4
+typedef struct { int n; uint64_t va[HERE_MAX]; uint32_t len[HERE_MAX]; uint8_t* k[HERE_MAX]; } here_buf_t;
+static uint8_t g_here_buf[SMP_MAX_CPUS][HERE_BUF] __attribute__((aligned(64)));
+
+static int here_typed(char c) { return c == 'I' || c == 'L' || c == 'o' || c == 'b' || c == 'B'; }
+
+static int here_in(app_proc_t* p, const sysspec_t* sp, uint64_t* a, here_buf_t* hb) {
+    hb->n = 0;
+    uint32_t off = 0;
+    int c = cpu_id();
+    if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
+    for (int i = 0; sp->args[i] && i < SYS_ARGS; i++) {
+        if (!a[i] || !in_uvm(a[i]) || !here_typed(sp->args[i])) continue;
+        uint64_t n;
+        switch (sp->args[i]) {
+        case 'b': n = (int32_t)a[i + 1] > 0 ? (uint64_t)(int32_t)a[i + 1] : 1; break;
+        case 'B': n = a[i + 1] ? a[i + 1] : 1; break;
+        case 'I': n = 4; break;
+        case 'L': n = 8; break;
+        default:  n = sp->osize; break;
+        }
+        if (hb->n == HERE_MAX || n > HERE_BUF - off) return 0;
+        uint8_t* k = g_here_buf[c] + off;
+        if (uvm_copy_in_now(p->us, (uintptr_t)a[i], k, (uint32_t)n, 1) != 0) return 0;
+        hb->va[hb->n] = a[i]; hb->len[hb->n] = (uint32_t)n; hb->k[hb->n] = k; hb->n++;
+        a[i] = (uint64_t)(uintptr_t)k;
+        off += ((uint32_t)n + 15u) & ~15u;
+    }
+    return 1;
+}
+static void here_out(app_proc_t* p, here_buf_t* hb) {
+    for (int i = 0; i < hb->n; i++) uvm_copy_out_now(p->us, (uintptr_t)hb->va[i], hb->k[i], hb->len[i]);
+}
+
+/* a wait on another core: it sleeps there (task_park). The word is read
+ * through the kernel's address of it (a page of the mapped region: by the
+ * tables - not there now, the boot core waits) */
+static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
+    if (!a[0]) return 0;
+    int to = (int)a[2];
+    uint32_t start = timer_ms();
+    for (;;) {
+        /* what is left of its timeout: also what the boot core waits, if it
+         * goes there (its third argument, rdx) */
+        int left = to < 0 ? -1 : to - (int)(timer_ms() - start);
+        if (to >= 0 && left < 0) left = 0;
+        r->rdx = (uint64_t)(int64_t)left;
+        if (p->exit_req || p->kill_req) return 0;
+        /* (looked up each time: while it was parked the page may have gone) */
+        volatile int* w = in_uvm(a[0]) ? uvm_int_now(p->us, (uintptr_t)a[0]) : (volatile int*)(uintptr_t)a[0];
+        if (!w) return 0;
+        /* the value changed already: nothing to wait for */
+        if (*w != (int)a[1]) { r->rax = 0; return 1; }
+        if (to >= 0 && left == 0 && to != 0) { r->rax = 1; return 1; }
+        /* it sleeps here, on this core (a signal for it: the boot core
+         * delivers that first) */
+        if (sig_waiting(p)) return 0;
+        int rc = task_park((volatile int*)(uintptr_t)a[0], w, (int)a[1], left);
+        if (rc < 0) return 0;
+        if (rc != 2) { r->rax = (uint64_t)rc; return 1; }
+        /* only let go: look again (a wake lost in between shows in the word) */
+    }
+}
+
+static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
+
 /* a call on another core, interrupts off: 1 if it was done here, 0 if it
  * must go to the boot core (where everything is checked again) */
 static int syscall_here(sysframe_t* r) {
@@ -3628,17 +3703,34 @@ static int syscall_here(sysframe_t* r) {
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
     uint64_t a[SYS_ARGS];
-    /* app memory in its mmap region may be in the swap area on the disk: a
-     * call that would read it goes to the boot core, where a fault may wait
-     * (interrupts are off here) - the vm_* calls only take its addresses.
-     * Checked before the arguments are (that reads strings, the stack) */
-    int vm = slot == API_SLOT(vm_map) || slot == API_SLOT(vm_unmap) || slot == API_SLOT(vm_protect);
-    if (strlen(g_spec[slot].args) > 6 && in_uvm(r->rsp)) return 0;
+    /* App memory in its mmap region (thread stacks, big mallocs) may be in
+     * the swap area on the disk, and a fault may not happen here (interrupts
+     * off). Numbers: never looked at (the vm_* calls' addresses, wake's and
+     * wait's). Typed pointers (I L o b B): through this core's buffer,
+     * copied in and out by the tables (here_in / here_out). Anything else
+     * there - strings, pointers a call checks itself - goes to the boot
+     * core, where a fault may wait. Checked before the arguments are read
+     * (that reads strings, the stack) */
+    const char* sp = g_spec[slot].args;
+    int numbers = slot == API_SLOT(vm_map) || slot == API_SLOT(vm_unmap) || slot == API_SLOT(vm_protect) ||
+                  slot == API_SLOT(wake) || slot == API_SLOT(wait);
+    uint32_t nargs = (uint32_t)strlen(sp);
+    if (nargs > 6 && in_uvm(r->rsp)) return 0;
     uint64_t reg[6] = { r->rdi, r->rsi, r->rdx, r->rcx, r->r8, r->r9 };
-    uint32_t nargs = (uint32_t)strlen(g_spec[slot].args);
-    if (!vm) for (uint32_t i = 0; i < nargs && i < 6; i++) if (in_uvm(reg[i])) return 0;   /* (the others hold what was there) */
+    for (uint32_t i = 0; i < nargs && i < 6; i++)
+        if (in_uvm(reg[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
     if (!gather_args(p, &g_spec[slot], r, a)) return 0;
-    if (!vm) for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++) if (in_uvm(a[i])) return 0;
+    for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++)
+        if (in_uvm(a[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
+    if (g_local[slot] == LOCAL_WAIT) return wait_here(p, r, a);
+    here_buf_t hb;
+    if (!here_in(p, &g_spec[slot], a, &hb)) return 0;
+    int done = call_here(p, slot, r, a);
+    if (done) here_out(p, &hb);
+    return done;
+}
+
+static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
     if (slot == API_SLOT(win_update)) {
         /* the frame copied into what the desktop shows, here (kernel/appwin.c
          * keeps it apart from the desktop drawing it); the desktop draws it
@@ -3648,21 +3740,15 @@ static int syscall_here(sysframe_t* r) {
         r->rax = 0;
         return 1;
     }
+    if (slot == API_SLOT(time_utc)) {
+        uint32_t t;
+        if (!rtc_now_utc_cached(&t)) return 0;
+        r->rax = t;
+        return 1;
+    }
     if (slot == API_SLOT(win_event)) {
         /* (a game polls it every frame: it need not visit the boot core) */
         int rc = appwin_event_here((int)a[0], p->id, (banana_event_t*)(uintptr_t)a[1]);
-        if (rc < 0) return 0;
-        r->rax = (uint64_t)rc;
-        return 1;
-    }
-    if (g_local[slot] == LOCAL_WAIT) {
-        if (!a[0]) return 0;
-        /* the value changed already: nothing to wait for */
-        if (*(volatile int*)(uintptr_t)a[0] != (int)a[1]) { r->rax = 0; return 1; }
-        /* it sleeps here, on this core (a signal for it: the boot core
-         * delivers that first) */
-        if (sig_waiting(p)) return 0;
-        int rc = task_park((volatile int*)(uintptr_t)a[0], (int)a[1], (int)a[2]);
         if (rc < 0) return 0;
         r->rax = (uint64_t)rc;
         return 1;
@@ -3708,16 +3794,48 @@ static void vm_exit_now_and_then(int cpu) {
     __asm__ volatile("outb %%al, $0x80" : : "a"(0));
 }
 
+/* app system calls by where they ran (/proc/syscalls): done on the core
+ * the app was on, sent home to the boot core from another core, made on
+ * the boot core. Per core, each writes only its own row */
+#define SC_LOCAL 0
+#define SC_HOME  1
+#define SC_BOOT  2
+static struct { uint32_t n[3][API_SLOTS_MAX]; } __attribute__((aligned(64))) g_scstat[SMP_MAX_CPUS];
+static inline void sc_count(int c, int how, uint64_t slot) {
+    if (c >= 0 && c < SMP_MAX_CPUS && slot < API_SLOTS_MAX) g_scstat[c].n[how][slot]++;
+}
+int app_syscall_stats(char* out, int cap) {
+    int len = 0;
+    len += ksnprintf(out + len, (size_t)(cap - len), "%-24s %12s %12s %12s\n", "call", "local", "sent-home", "boot-core");
+    for (uint64_t s = 0; s < API_SLOTS && s < API_SLOTS_MAX && len < cap - 80; s++) {
+        uint64_t t[3] = { 0, 0, 0 };
+        for (int c = 0; c < cpu_count() && c < SMP_MAX_CPUS; c++)
+            for (int h = 0; h < 3; h++) t[h] += g_scstat[c].n[h][s];
+        if (!t[0] && !t[1] && !t[2]) continue;
+        len += ksnprintf(out + len, (size_t)(cap - len), "%-24s %12llu %12llu %12llu\n",
+                         g_spec[s].name ? g_spec[s].name : "?", (unsigned long long)t[0],
+                         (unsigned long long)t[1], (unsigned long long)t[2]);
+    }
+    return len;
+}
+
+/* when each task last left a call on the boot core (timer_counter, ns) */
+static uint64_t g_sysexit_at[TASK_MAX];
+#define SYSCALL_OFFLOAD_NS 200000ull       /* 0.2 ms of app code between calls */
+
 /* kernel/isr64.asm: int 0x80 (or syscall) from an app, on its thread's kernel stack */
 void app_syscall(sysframe_t* r) {
     /* the kernel runs on the boot core: a call made elsewhere moves there,
      * unless it may run where it was made (interrupts are still off, as the
      * gate left them - and stay off for those) */
-    if (cpu_id() != 0) {
-        vm_exit_now_and_then(cpu_id());
-        if ((r->cs & 3) == 3 && syscall_here(r)) return;
+    int here = cpu_id();
+    if (here != 0) {
+        vm_exit_now_and_then(here);
+        uint64_t slot0 = r->rax;
+        if ((r->cs & 3) == 3 && syscall_here(r)) { sc_count(here, SC_LOCAL, slot0); return; }
+        sc_count(here, SC_HOME, r->rax);
         task_ap_go_home();
-    }
+    } else sc_count(0, SC_BOOT, r->rax);
     __asm__ volatile("sti");
     app_proc_t* p = cur();
     uint64_t slot = r->rax;
@@ -3750,6 +3868,8 @@ void app_syscall(sysframe_t* r) {
     int me = task_current_pid();
     int mine = me >= 0 && me < TASK_MAX;
     if (mine) g_sysframe[me] = r;                   /* (fork copies it) */
+    /* the app code it ran since its last call here (ns): see the end */
+    uint64_t ran_user = mine ? timer_counter() - g_sysexit_at[me] : 0;
     uint64_t a[SYS_ARGS];
     if (!gather_args(p, &g_spec[slot], r, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
     if(p->web_restricted && slot==API_SLOT(localtime) &&
@@ -3770,6 +3890,17 @@ void app_syscall(sysframe_t* r) {
     for (int k = 0; k < nmoved; k++) kfree(moved[k]);
     if (mine) g_insys[me] = 0;
     sig_check(p, r);                            /* signals sent to it go to their handlers now */
+    /* Back to a free core now if it ran app code for a while before this
+     * call: the timer only moves app code it catches in user mode (app_preempt),
+     * and a thread that makes many calls is mostly caught in the kernel - it
+     * stayed on the boot core while the others sat idle (/proc/syscalls showed
+     * nearly every call made there). So does a call that runs on any core
+     * anyway (g_local): the next one runs where it lands. One making other
+     * calls back to back stays: it would only bounce between the cores. */
+    if (mine) {
+        if (ran_user >= SYSCALL_OFFLOAD_NS || g_local[slot]) task_offload();
+        g_sysexit_at[me] = timer_counter();
+    }
     __asm__ volatile("cli");
 }
 

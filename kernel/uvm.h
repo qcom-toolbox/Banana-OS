@@ -72,6 +72,13 @@ uint32_t  uvm_page_out_all(int force, uint32_t max);
  * what the kernel checks before it writes there from a fault handler,
  * where a fault of its own must not happen (a signal frame) */
 int       uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n);
+/* for a system call on another core (interrupts off, no fault allowed):
+ * n bytes at va in or out through the tables, only if every page is there
+ * now (and writable: need_write / out) - 0, or -1; and the kernel's address
+ * of an int there (a wait's word), or NULL (kernel/uspace.c) */
+int       uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write);
+int       uvm_copy_out_now(uspace_t* us, uintptr_t va, const void* src, uint32_t n);
+volatile int* uvm_int_now(uspace_t* us, uintptr_t va);
 
 /* fork: to (a new space, nothing mapped) gets from's ranges, every page of
  * them shared copy-on-write (read-only in both until written: uvm_fault

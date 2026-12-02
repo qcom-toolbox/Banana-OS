@@ -37,6 +37,8 @@ local, and every wait (semaphore, mutex, condition variable) slept on core 0.
    This is the largest remaining item, and it is mostly blocked on item 5.
 4. **Device interrupts** all land on core 0, and the drivers' bottom halves
    run there in kernel tasks: network RX/TX, storage, USB input, audio.
+   Measured (step 4): the handlers themselves are small - ~3% of core 0
+   during a 17-20 MB/s download; the bottom halves (`netd`) are the cost.
 5. **The kernel itself is single-threaded by design**: the desktop, drivers,
    network and file systems share state with no locks (section 3). Until
    that state is locked or partitioned, none of it can run elsewhere.
@@ -110,10 +112,31 @@ message.
    tests) and `selftest heap` measuring every core at once. Still to do:
    per-CPU statistics counters (each converted with the subsystem that owns
    it).
-4. **Interrupts off core 0**: route MSI and I/O APIC interrupts to other
-   cores (round-robin or by device), with per-CPU tick bookkeeping. Network
-   RX/TX first, because it is self-contained and is what stalled during the
-   Minecraft download.
+4. *Done, re-planned after measuring.* **Where core 0's time goes, and app
+   threads off it.** New counters: `/proc/interrupts` (per core, with the
+   time in handlers), `/proc/stat` `intr` and `ctxt`, and `/proc/syscalls`
+   (each app call: done on the app's core, sent home, or made on core 0).
+   - A 30 MB download at 4 CPUs (e1000): the card's interrupt handlers took
+     33 ms of the ~1.2 s core 0 was busy (~3%), the timer's 98 ms; the rest
+     was `netd` and the calls of `curl`, made on core 0. So moving device
+     interrupts (I/O APIC routing through ACPI, or MSI per driver - the kind
+     of change that already failed on real boards) would gain ~3%: put off.
+   - `/proc/syscalls` showed almost every app call made *on* core 0: a thread
+     was moved back to a free core only when the timer caught it in app code
+     (`app_preempt`), and one that makes many calls is mostly caught in the
+     kernel. Now a call on core 0 sends the thread back to a free core when
+     it ran app code for 0.2 ms or more before the call, or the call could
+     have run anywhere (a thread making other calls back to back stays).
+   - Calls that may run anywhere sent everything home when any argument
+     pointed into the mapped region (thread stacks, big allocations - it
+     may be compressed away). Now plain numbers are never looked at (`wake`,
+     `wait`, `vm_*`), and typed pointers go through a per-core buffer,
+     copied in and out through the page tables under the space's `vm_lock`
+     (a page there now stays until this core answers the shootdown, after
+     the call); a wait reads its word the same way and parks again after
+     each 50 ms let-go (`task_park` returns 2) instead of returning early.
+   - `time_utc` runs anywhere from the cached clock (a sequence counter; the
+     CMOS is read on core 0).
 5. **Kernel work queues on all cores**: driver bottom halves and deferred
    work as work items on per-CPU queues with stealing, instead of kernel
    tasks pinned to core 0.
@@ -160,6 +183,19 @@ Two runs each:
 | step 3 (per-core caches) | 168-243 ns a pair | 5.07-9.82 M pairs/s (61-97% of 2x) | 4.91-6.81 M pairs/s (20-30% of 4x: the 2-core host) |
 
 With one lock, two cores together did fewer allocations than one core alone.
+
+`systest pool` after step 4 (step 3 and step 4 booted in turn, 2 runs of 2
+pools each):
+
+| Build | 2 CPUs | 4 CPUs |
+|---|---|---|
+| step 3 | 879-959 rounds/s, 59-67% on core 0 | 435-512 rounds/s, 2 cores used, 54-63% on core 0 |
+| step 4 | 896-1320 rounds/s, 44-46% on core 0 | 516-725 rounds/s, all 4 cores used, 3-5% on core 0 |
+
+`/proc/syscalls` for the same workload (download, `selftest cores`, `selftest
+posix`): before step 4 `ticks_ms` 283,839 / `uptime_ns` 275,270 calls made on
+core 0, none on another core; after, 250,255 / 237,282 done on the app's core
+and 628 / 4 on core 0; `wait` 7,421 and `wake` 13,531 on the app's core.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

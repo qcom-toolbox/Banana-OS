@@ -412,16 +412,16 @@ static void park_queue(task_t* t) {
     q_push(t);
 }
 
-int task_park(volatile int* addr, int expected, int timeout_ms) {
+int task_park(volatile int* addr, volatile int* word, int expected, int timeout_ms) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS || g_sleep_pause) return -1;
     ap_t* a = &g_ap[c];
     task_t* t = a->task;
     if (!t) return -1;
-    if (timeout_ms == 0) return *addr != expected ? 0 : 1;
+    if (timeout_ms == 0) return *word != expected ? 0 : 1;
     uint32_t now = timer_ms();
     park_lock();
-    if (*addr != expected) { park_unlock(); return 0; }   /* (changed meanwhile: no sleep) */
+    if (*word != expected) { park_unlock(); return 0; }   /* (changed meanwhile: no sleep) */
     t->park_addr = addr;
     t->park_timed = timeout_ms > 0;
     t->park_timeout_at = now + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
@@ -480,7 +480,8 @@ static void park_tick(void) {
         task_t* t = &g_tasks[i];
         if (t->park_state != PARK_GOING && t->park_state != PARK_PARKED) continue;
         if ((int32_t)(now - t->park_until) >= 0) {
-            if (park_release(t, t->park_timed && (int32_t)(now - t->park_timeout_at) >= 0)) go[q++] = t;
+            /* 1 its timeout passed; 2 only let go (its waiter looks again) */
+            if (park_release(t, t->park_timed && (int32_t)(now - t->park_timeout_at) >= 0 ? 1 : 2)) go[q++] = t;
         } else if ((int32_t)(t->park_until - next) < 0) next = t->park_until;
     }
     g_park_next = next;
@@ -637,7 +638,16 @@ void task_set_fs(uintptr_t base) {
     enter_space(t, 0);
 }
 
+/* task switches per core (/proc/stat ctxt): each core counts its own */
+static struct { uint64_t n; } __attribute__((aligned(64))) g_ctxt[SMP_MAX_CPUS];
+uint64_t task_ctxt_switches(void) {
+    uint64_t s = 0;
+    for (int c = 0; c < cpu_count() && c < SMP_MAX_CPUS; c++) s += g_ctxt[c].n;
+    return s;
+}
+
 static void switch_to(task_t* cur, task_t* nxt) {
+    g_ctxt[0].n++;
     uint64_t now = timer_counter();
     int invol = g_involuntary;
     g_involuntary = 0;
@@ -1198,6 +1208,7 @@ void task_ap_loop(int cpu) {
         /* its page tables (forgotten first if the boot core changed them
          * since - guard pages: kernel/tlb.c) */
         enter_space(t, cpu);
+        g_ctxt[cpu].n++;
         task_switch(&a->idle_sp, t->sp);
         enter_space(&g_idle, cpu);          /* the kernel's tables again: t's may go away */
         /* t stopped: a system call, its turn ended, or a fault */

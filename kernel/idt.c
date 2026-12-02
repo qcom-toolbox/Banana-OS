@@ -255,6 +255,27 @@ static void (*const irq_stubs[16])(void) = {
  * device and returns quietly when it was not the source. */
 #define IRQ_CHAIN 4
 static void (*irq_handlers[16][IRQ_CHAIN])(void);
+
+/* how many interrupts each core took, and the time in their handlers (ns):
+ * /proc/interrupts. Per core (each writes only its own row: no shared
+ * cache line). Lines 0-15, then the local timer and the KICK IPI. */
+static struct {
+    uint32_t n[IRQ_STAT_N];
+    uint64_t ns[IRQ_STAT_N];
+} __attribute__((aligned(64))) g_irqstat[SMP_MAX_CPUS];
+static inline void irq_count(int line, uint64_t t0) {
+    int c = cpu_id();
+    if (c < 0 || c >= SMP_MAX_CPUS) return;
+    g_irqstat[c].n[line]++;
+    g_irqstat[c].ns[line] += timer_counter() - t0;
+}
+void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns) {
+    *count = 0; *ns = 0;
+    if (cpu < 0 || cpu >= SMP_MAX_CPUS || line < 0 || line >= IRQ_STAT_N) return;
+    *count = g_irqstat[cpu].n[line];
+    *ns = g_irqstat[cpu].ns[line];
+}
+int irq_line_used(int line) { return line >= 0 && line < 16 && irq_handlers[line][0] != NULL; }
 static uint16_t irq_mask = 0xFFFF;
 
 static void pic_apply_mask(void) {
@@ -305,7 +326,9 @@ void irq_handler(registers_t* regs) {
 
     if (irq == 0) prof_hit((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3);   /* (prof: the PIT's tick) */
     uint64_t service_start = latency_stamp();
+    uint64_t t0 = timer_counter();
     for (int i = 0; i < IRQ_CHAIN && irq_handlers[irq][i]; i++) irq_handlers[irq][i]();
+    irq_count(irq, t0);
 
     /* An interrupt storm: a line that fires without end (a device on a
      * shared line that no driver here quiets - the BIOS's USB 1.1
@@ -556,8 +579,10 @@ void ipi_handler(registers_t* regs) {
         prof_hit((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3);          /* (prof: where this core was) */
     if (regs->int_no == SMP_VEC_TIMER) {
         uint64_t service_start = latency_stamp();
+        uint64_t t0 = timer_counter();
         /* the boot core's local APIC timer, standing in for the PIT (IRQ 0) */
         for (int i = 0; i < IRQ_CHAIN && irq_handlers[0][i]; i++) irq_handlers[0][i]();
+        irq_count(IRQ_STAT_LOC, t0);
         smp_eoi();
         latency_service(service_start);
         app_preempt((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3, regs);
@@ -565,7 +590,13 @@ void ipi_handler(registers_t* regs) {
         return;
     }
     smp_eoi();
-    if (regs->int_no == SMP_VEC_KICK) { smp_tlb_service(); smp_call_service(); task_ipi(); }
+    if (regs->int_no == SMP_VEC_KICK) {
+        uint64_t t0 = timer_counter();
+        smp_tlb_service();
+        smp_call_service();
+        irq_count(IRQ_STAT_IPI, t0);           /* (before task_ipi: it may switch tasks) */
+        task_ipi();
+    }
 }
 
 /* kernel/smp.c: the timer's handlers (IRQ 0) run from the local APIC
