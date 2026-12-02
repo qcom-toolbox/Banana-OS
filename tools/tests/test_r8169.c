@@ -144,9 +144,11 @@ int pci_find(uint16_t v, uint16_t d, pci_dev_t* out) {
 }
 uintptr_t pci_bar(const pci_dev_t* d, int bar, int* is_io) { (void)d; if (bar == 0) { *is_io = 1; return 0xC000; } *is_io = 0; return 0; }
 void pci_enable_from(const pci_dev_t* d, const char* f) { (void)d; (void)f; }
-void irq_install(int irq, void (*h)(void)) { (void)irq; (void)h; }
+static void (*g_handler)(void);
+static int notified;
+void irq_install(int irq, void (*h)(void)) { (void)irq; g_handler = h; }
 void klog(const char* f, ...) { printf("    klog: %s", f); }
-void net_irq_notify(void) {}
+void net_irq_notify(void) { notified++; }
 static int got_rx; static uint8_t got[2048]; static uint32_t got_len;
 void net_rx(netdev_t* nd, const uint8_t* f, uint32_t len) { (void)nd; got_rx++; memcpy(got, f, len); got_len = len; }
 
@@ -226,6 +228,19 @@ static void run(const char* name, uint32_t xid, int firmware_left) {
         printf("    FAIL: after the reset: %d sent, %d received\n", sent - sent0 - 3, got_rx - before); ok = 0;
     } else if (memcmp(R, nd->mac, 6)) { printf("    FAIL: the MAC address was lost in the reset\n"); ok = 0; }
     else printf("    a hung transmit: reset, then %d frames out and one in\n", sent - sent0 - 3);
+    /* an interrupt masks the card's interrupts until the poll has drained
+     * the ring (one per frame was most of the processor at 10 MB/s) */
+    int n0 = notified, rx0 = got_rx;
+    inject_rx(f, sizeof(f));
+    if (g_handler) g_handler();
+    uint16_t imr_in = (uint16_t)(R[0x3C] | R[0x3D] << 8);
+    inject_rx(f, sizeof(f));
+    nd->poll(nd);
+    uint16_t imr_after = (uint16_t)(R[0x3C] | R[0x3D] << 8);
+    if (!g_handler || notified != n0 + 1 || imr_in != 0 || imr_after != 0x3F || got_rx != rx0 + 2 || (R[0x3E] & 1)) {
+        printf("    FAIL: interrupts: %d notified, IMR %04x in the handler, %04x after the poll, %d frames, ISR %02x\n",
+               notified - n0, imr_in, imr_after, got_rx - rx0, R[0x3E]); ok = 0;
+    } else printf("    an interrupt: masked until the poll, 2 frames, unmasked\n");
     /* the cable pulled: frames dropped, never a reset (DHCP retries every 16 s
      * froze a single-core system while the driver reset the card) */
     R[0x6C] &= (uint8_t)~0x02;

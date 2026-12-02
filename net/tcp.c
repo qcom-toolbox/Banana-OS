@@ -6,6 +6,7 @@
 #include "random.h"
 #include "terminal.h"
 #include "serial.h"
+#include "task.h"
 
 #define TCP_MAX_CONN  64
 #define TCP_MAX_LISTEN 16
@@ -966,6 +967,7 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
             c->sb_len += n;
             done += n;
             tcp_output(c);
+            task_maybe_yield();          /* (a big upload: the others get their turn) */
             continue;
         }
         if (timer_ms() - start >= timeout_ms) return NET_ERR_TIMEOUT;
@@ -991,6 +993,11 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
             if (c->state != TCP_CLOSED && wnd > c->last_adv_wnd &&
                 (wnd - c->last_adv_wnd >= 2 * TCP_MSS || (c->last_adv_wnd < TCP_MSS && wnd >= TCP_MSS)))
                 send_seg(c, c->snd_nxt, F_ACK, NULL, 0);
+            /* data waiting returns at once, with no net_wait - so a big
+             * download (read, write to disk, read...) kept the processor
+             * for hundreds of ms: on one core the desktop, the clock and the
+             * mouse stood still. Kernel code switches only where it says so. */
+            task_maybe_yield();
             return (int)n;
         }
         if (c->fin_rcvd) return 0;

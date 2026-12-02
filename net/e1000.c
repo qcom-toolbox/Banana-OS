@@ -457,6 +457,9 @@ netdev_t* e1000_probe(void) {
 
     if (pd.irq_line > 0 && pd.irq_line < 16) {
         irq_install(pd.irq_line, e1000_irq);
+        /* at most ~20000 interrupts a second (in 256 ns steps), the ceiling
+         * of Linux's e1000: one per frame was most of the processor at 10 MB/s */
+        wr(0x00C4 /* ITR */, 195);
         wr(REG_IMS, ICR_RXT0 | ICR_RXO | ICR_RXDMT0 | ICR_LSC);
     } else {
         g_nd.irq = 0xFF;

@@ -203,9 +203,15 @@ static void give_rx(int i) {
     g_rx[i].opts1 = D_OWN | (i == RX_COUNT - 1 ? D_EOR : 0) | BUF_SIZE;
 }
 
+#define IMR_ALL     0x003F                      /* receive/transmit OK and errors, link change, no buffer */
+
 static void rtl_irq(void) {
     uint16_t s = r16(R_ISR);
     if (!s || s == 0xFFFF) return;              /* not ours (the line is shared) */
+    /* no more interrupts until the poll has drained the ring (as Linux's
+     * NAPI): one per frame and per ACK sent was ~10000 a second at 10 MB/s,
+     * each waking netd for a frame or two - most of the processor */
+    w16(R_IMR, 0);
     w16(R_ISR, s);                              /* write-1-to-clear */
     net_irq_notify();
 }
@@ -260,6 +266,14 @@ static int rtl_send(netdev_t* nd, const void* frame, uint32_t len) {
 
 static int rtl_poll(netdev_t* nd) {
     int count = 0;
+    /* the status cleared before the ring is read: a frame that comes while
+     * it is read sets it again, and its interrupt comes once unmasked below.
+     * (Cleared here too for when the interrupt does not reach us - an APIC
+     * routing the PCI line elsewhere: "no descriptor" and "FIFO overflow"
+     * must not stay pending.) */
+    uint16_t s = r16(R_ISR);
+    if (s == 0xFFFF) return 0;                  /* (the card is gone) */
+    if (s) w16(R_ISR, s);
     while (!(g_rx[g_rx_cur].opts1 & D_OWN)) {
         uint32_t f = g_rx[g_rx_cur].opts1;
         uint32_t len = f & 0x3FFFu;             /* with the 4-byte CRC */
@@ -274,12 +288,8 @@ static int rtl_poll(netdev_t* nd) {
         g_rx_cur = (g_rx_cur + 1) % RX_COUNT;
         if (++count >= RX_COUNT) break;
     }
-    /* the status, cleared here too: when the interrupt does not reach us
-     * (an APIC routing the PCI line elsewhere) "no descriptor" and "FIFO
-     * overflow" must not stay pending */
-    uint16_t s = r16(R_ISR);
-    if (s && s != 0xFFFF) w16(R_ISR, s);
     check_hang(nd);
+    w16(R_IMR, IMR_ALL);                        /* drained: interrupts back on */
     return count;
 }
 
@@ -387,7 +397,7 @@ static int hw_init(void) {
     w32(R_MAR0, 0xFFFFFFFFu);                    /* every multicast (mDNS, IPv6 ND...) */
     w32(R_MAR0 + 4, 0xFFFFFFFFu);
     w16(R_ISR, 0xFFFF);
-    w16(R_IMR, 0x003F);                          /* receive/transmit OK and errors, link change, no buffer */
+    w16(R_IMR, IMR_ALL);
     /* the chip's own PCIe power saving off: ASPM (Config5 bit 0) and CLKREQ (Config2 bit 7) */
     w8(R_CONFIG5, (uint8_t)(r8(R_CONFIG5) & ~0x01));
     w8(R_CONFIG2, (uint8_t)(r8(R_CONFIG2) & ~0x80));

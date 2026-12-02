@@ -605,9 +605,12 @@ static int remove_file(int i) {
 static int reserve(fs_file_t* f, uint32_t size) {
     if (size > FS_MAX_FILE_SIZE) return -1;
     if (size + 1 <= f->cap) return 0;
-    /* grow geometrically so appends (downloads) stay linear overall */
+    /* grow geometrically so appends (downloads) stay linear overall: past
+     * 1 MiB by a quarter (it was 1 MiB at a time - a 200 MB download into
+     * /tmp copied the whole file ~200 times, each a stall of the system) */
     uint32_t cap = f->cap ? f->cap : 16;
-    while (cap < size + 1) cap = (cap < (1u << 20)) ? cap * 2 : cap + (1u << 20);
+    while (cap < size + 1) cap = (cap < (1u << 20)) ? cap * 2 : cap + (cap >> 2);
+    if (cap > FS_MAX_FILE_SIZE + 1u) cap = FS_MAX_FILE_SIZE + 1u;   /* (size <= FS_MAX_FILE_SIZE: still room) */
     char* p = (char*)krealloc(f->content, cap);
     if (!p) return -1;
     f->content = p;

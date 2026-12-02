@@ -16,6 +16,7 @@ uint32_t timer_ms(void) {return clock_ms++;}
 void task_sleep_ms(uint32_t n) {clock_ms+=n;}
 int task_current_pid(void) {return 1;}
 void task_wake(int pid) {(void)pid;}
+void task_maybe_yield(void) {}
 void gui_poll(void) {}
 int gui_focused_vt(void) {return -1;}
 int terminal_vt_get_active(void) {return 0;}
