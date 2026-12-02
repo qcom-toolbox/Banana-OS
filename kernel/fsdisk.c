@@ -2538,6 +2538,39 @@ int fsdisk_is_installed(void) {
 /* ── autosave: a change is on disk a few seconds after it was made ── */
 #define AUTOSAVE_QUIET_MS 2000u
 
+/* The kernel log on the disk, at most 2 s behind: a system that froze hard
+ * (only the power button left) took its log with it, and with it the one
+ * clue to what happened. The boot before's is kept as kernel.prev.log. */
+#define KLOG_FILE      "/var/log/kernel.log"
+#define KLOG_PREV_FILE "/var/log/kernel.prev.log"
+static void klog_persist(void) {
+    static int started;
+    static uint32_t saved_len, saved_at;
+    if (!started) {
+        started = 1;
+        fs_mkdir_p("/var/log");
+        int old = fs_find_file(KLOG_FILE);
+        fs_file_t* of = old >= 0 ? fs_file_info(old) : NULL;
+        if (of && of->size) {
+            uint32_t n = of->size > 65536u ? 65536u : of->size;
+            char* b = (char*)kmalloc(n);
+            int prev = b ? fs_create(KLOG_PREV_FILE) : -1;
+            if (prev >= 0 && fs_read(old, of->size - n, b, n) == (int)n && fs_write(prev, b, n) == 0)
+                klog("fsdisk: the kernel log of the boot before: " KLOG_PREV_FILE "\n");
+            kfree(b);
+        }
+    }
+    uint32_t len = klog_total();
+    if (len == saved_len || (saved_at && timer_ms() - saved_at < 2000u)) return;
+    char* b = (char*)kmalloc(65536u);
+    if (!b) return;
+    uint32_t n = klog_read(b, 65536u);
+    int idx = fs_create(KLOG_FILE);
+    if (idx >= 0 && fs_write(idx, b, n) == 0) { saved_len = len; saved_at = timer_ms() | 1; }
+    else saved_at = timer_ms() | 1;           /* (not again at once) */
+    kfree(b);
+}
+
 static void autosave_task(void) {
     task_set_background();
     uint32_t seen = 0, changed_at = 0, retry_at = 0;
@@ -2564,6 +2597,7 @@ static void autosave_task(void) {
                 uint32_t n = fs_unload_idle(low ? 60000u : 600000u);
                 if (n) klog("fsdisk: %u entries of folders not used lately given back\n", n);
             }
+            klog_persist();
             if (!ext4_dirty_blocks()) { warned = 0; continue; }
             if (ext4_flush() != 0 && !warned) { klog("fsdisk: could not write to the disk\n"); warned = 1; }
             continue;

@@ -31,6 +31,10 @@ void smp_send_ipi(int cpu, int vector);
 void smp_panic_stop_others(void);
 /* end of a local-APIC interrupt (IPIs) */
 void smp_eoi(void);
+/* the PIT's IRQ 0 comes through an I/O APIC input, ended at the local APIC
+ * (boards where the 8259 does not reach the processor: kernel/smp.c) */
+int  smp_irq0_routed(void);
+void smp_irq0_mask(int masked);
 /* TLB shootdown (kernel/zswap.c): the page tables each core runs on (set
  * before it loads them), and every other core on cr3 told to reload them -
  * 0 once they all did, -1 if one did not within timeout_ms */

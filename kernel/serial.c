@@ -135,6 +135,8 @@ static void ring_put(const char* s) {
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
+uint32_t klog_total(void) { return g_klog_len; }
+
 uint32_t klog_read(char* out, uint32_t cap) {
     uintptr_t f;
     __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");

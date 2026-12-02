@@ -135,6 +135,8 @@ void smp_init(void) {}
 void smp_send_ipi(int cpu, int vector) { (void)cpu; (void)vector; }
 void smp_panic_stop_others(void) {}
 void smp_eoi(void) {}
+int smp_irq0_routed(void) { return 0; }
+void smp_irq0_mask(int masked) { (void)masked; }
 void smp_s3_save(void) {}
 int smp_s3_resume(void) { return 0; }
 
@@ -336,12 +338,20 @@ typedef struct {
 static ioapic_t g_ioa[4];
 static int      g_nioa;
 static int      g_extint_ioapic;     /* the 8259 reaches the core through an I/O APIC input */
+static uint32_t g_ioa_gsi[4];        /* each I/O APIC's first global system interrupt */
+/* the PIT's IRQ 0 straight through its own I/O APIC input (MADT: usually
+ * GSI 2), a fixed vector ended at the local APIC - when the 8259 reaches
+ * the processor neither through LINT0 nor I/O APIC pin 0 */
+static uint32_t g_irq0_gsi, g_irq0_flags;
+static int      g_r0_ioa = -1;       /* that input: I/O APIC, pin (-1: not used) */
+static uint32_t g_r0_pin, g_r0_lo;
 
 static uint32_t ioa_rd(ioapic_t* a, uint32_t reg) { a->io[0] = reg; return a->io[4]; }
 static void     ioa_wr(ioapic_t* a, uint32_t reg, uint32_t v) { a->io[0] = reg; a->io[4] = v; }
 
-static void ioapic_save(uint32_t base) {
+static void ioapic_save(uint32_t base, uint32_t gsi_base) {
     if (!base || g_nioa >= 4) return;
+    g_ioa_gsi[g_nioa] = gsi_base;
     ioapic_t* a = &g_ioa[g_nioa++];
     a->io = (volatile uint32_t*)(uintptr_t)base;
     a->pins = ((ioa_rd(a, 1) >> 16) & 0xFF) + 1;
@@ -355,7 +365,16 @@ static void ioapic_save(uint32_t base) {
 static void ioapic_mask_devices(void) {
     for (int k = 0; k < g_nioa; k++)
         for (uint32_t i = 0; i < g_ioa[k].pins; i++)
-            if (((g_ioa[k].lo[i] >> 8) & 7) != 7) ioa_wr(&g_ioa[k], 0x10 + 2 * i, g_ioa[k].lo[i] | LVT_MASKED);
+            if (((g_ioa[k].lo[i] >> 8) & 7) != 7 && !(k == g_r0_ioa && i == g_r0_pin))
+                ioa_wr(&g_ioa[k], 0x10 + 2 * i, g_ioa[k].lo[i] | LVT_MASKED);
+}
+
+int smp_irq0_routed(void) { return g_r0_ioa >= 0; }
+
+/* (the local APIC timer took over the tick: the PIT's input masked, and back) */
+void smp_irq0_mask(int masked) {
+    if (g_r0_ioa < 0) return;
+    ioa_wr(&g_ioa[g_r0_ioa], 0x10 + 2 * g_r0_pin, g_r0_lo | (masked ? LVT_MASKED : 0));
 }
 
 static void ioapic_restore(void) {
@@ -477,10 +496,45 @@ static int lapic_on(uint32_t madt_addr) {
             g_extint_ioapic = 0;
         }
     }
+    /* Neither: on some boards the 8259 does not reach the processor at all
+     * once the local APIC is on (an i5 2500 / H61 desktop and a Celeron
+     * N4000 laptop here). The PIT's IRQ 0 then goes through its own I/O
+     * APIC input as an ordinary interrupt - as Linux and Windows always
+     * do. Device interrupts stay with the 8259 and so are not delivered:
+     * every driver here polls too (the NIC, USB, input). */
+    int tried_direct = 0;
+    if (!ok && !g_extint_ioapic) {
+        int k = -1;
+        for (int j = 0; j < g_nioa; j++)
+            if (g_irq0_gsi >= g_ioa_gsi[j] && g_irq0_gsi - g_ioa_gsi[j] < g_ioa[j].pins) k = j;
+        if (k >= 0) {
+            tried_direct = 1;
+            __asm__ volatile("cli");
+            uint32_t pin = g_irq0_gsi - g_ioa_gsi[k];
+            uint32_t fwhi = ioa_rd(&g_ioa[k], 0x11 + 2 * pin);
+            /* MADT flags: polarity 3 = active low, trigger 3 = level (ISA's: high, edge) */
+            uint32_t lo = 32u | ((g_irq0_flags & 3) == 3 ? 1u << 13 : 0) | (((g_irq0_flags >> 2) & 3) == 3 ? 1u << 15 : 0);
+            lapic_wr(LAPIC_LVT_LINT0, LVT_MASKED);
+            ioa_wr(&g_ioa[k], 0x11 + 2 * pin, lapic_id() << 24);   /* to this core (physical) */
+            ioa_wr(&g_ioa[k], 0x10 + 2 * pin, lo);
+            g_r0_ioa = k; g_r0_pin = pin; g_r0_lo = lo;
+            __asm__ volatile("sti");
+            ok = ticks_arrive(3, 100);
+            if (ok) klog("smp: the 8259 does not reach the processor with the local APIC on - the timer comes through I/O APIC input %u (GSI %u), device interrupts are polled\n",
+                         pin, g_irq0_gsi);
+            else {
+                __asm__ volatile("cli");
+                g_r0_ioa = -1;
+                ioa_wr(&g_ioa[k], 0x10 + 2 * pin, g_ioa[k].lo[pin]);
+                ioa_wr(&g_ioa[k], 0x11 + 2 * pin, fwhi);
+            }
+        }
+    }
     if (!ok)
         klog("smp: no timer ticks with the local APIC on: base %x%s, APIC id %u, SVR %x, LINT0 %x, I/O APICs %d (pin 0 as the firmware left it %x%s), PIT ticks %u\n",
              base, g_x2 ? " (x2APIC)" : "", lapic_id(), svr_rb, lint0_rb, g_nioa, pin0_fw,
              tried_pin0 ? "; ExtINT through it tried too" : "", ticks_lint0);
+    if (!ok && tried_direct) klog("smp: IRQ 0 through I/O APIC GSI %u (flags %x) did not tick either\n", g_irq0_gsi, g_irq0_flags);
     if (!ok) {
         __asm__ volatile("cli");
         if (!lapic_x2apic_locked()) wrmsr(0x1B, lo & ~((1u << 11) | (1u << 10)), hi);
@@ -557,6 +611,7 @@ static void lapic_revert(void) {
     lapic_wr(LAPIC_TIMER_INIT, 0);
     irq_timer_from_lapic(0);
     ioapic_restore();
+    g_r0_ioa = -1;
     uint32_t lo, hi;
     rdmsr(0x1B, &lo, &hi);
     if (!lapic_x2apic_locked()) wrmsr(0x1B, lo & ~((1u << 11) | (1u << 10)), hi);
@@ -581,7 +636,8 @@ void smp_init(void) {
     static uint32_t ids[256];
     int n = 0, big = 0;
     topo_self(&g_topo[0]);
-    uint32_t ioapic[4] = { 0, 0, 0, 0 };
+    uint32_t ioapic[4] = { 0, 0, 0, 0 }, ioapic_gsi[4] = { 0, 0, 0, 0 };
+    g_irq0_gsi = 0; g_irq0_flags = 0;
     int nio = 0;
     uint32_t lapic_addr = *(const uint32_t*)((const uint8_t*)madt + 36);
     for (uint32_t o = 44; o + 2 <= madt->len;) {
@@ -601,7 +657,13 @@ void smp_init(void) {
             for (int k = 0; k < n; k++) if (ids[k] == id) dup = 1;
             if ((flags & 1) && n < 256 && !dup && id != 0xFFFFFFFFu) { ids[n++] = id; if (id > 254) big = 1; }
         } else if (e[0] == 1 && e[1] >= 12 && nio < 4) {  /* an I/O APIC */
+            memcpy(&ioapic_gsi[nio], e + 8, 4);
             memcpy(&ioapic[nio++], e + 4, 4);
+        } else if (e[0] == 2 && e[1] >= 10 && e[2] == 0 && e[3] == 0) {   /* ISA IRQ 0's override */
+            uint16_t fl;
+            memcpy(&g_irq0_gsi, e + 4, 4);
+            memcpy(&fl, e + 8, 2);
+            g_irq0_flags = fl;
         }
         o += e[1];
     }
@@ -613,7 +675,7 @@ void smp_init(void) {
     int x2_ok = (c >> 21) & 1;
     g_x2 = x2_ok && (lapic_boot_x2apic() || lapic_x2apic_locked() || big);
     if (lapic_x2apic_locked()) g_x2 = 1;
-    for (int i = 0; i < nio; i++) ioapic_save(ioapic[i]);
+    for (int i = 0; i < nio; i++) ioapic_save(ioapic[i], ioapic_gsi[i]);
     if (!lapic_on(lapic_addr)) {
         klog("smp: the local APIC would stop the timer - using one core\n");
         return;

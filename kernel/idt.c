@@ -324,8 +324,11 @@ void irq_handler(registers_t* regs) {
         }
     }
 
-    if (irq >= 8) pic_outb(PIC2_CMD, 0x20);
-    pic_outb(PIC1_CMD, 0x20);
+    if (irq == 0 && smp_irq0_routed()) smp_eoi();      /* (from the I/O APIC, not the 8259) */
+    else {
+        if (irq >= 8) pic_outb(PIC2_CMD, 0x20);
+        pic_outb(PIC1_CMD, 0x20);
+    }
     latency_service(service_start);
     /* app code is safe to switch away from (kernel code is not) */
     app_preempt((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3, regs);
@@ -571,6 +574,7 @@ void irq_timer_from_lapic(int on) {
     if (on) irq_mask |= 1u;
     else irq_mask &= (uint16_t)~1u;
     pic_apply_mask();
+    smp_irq0_mask(on);
 }
 #else
 void tss_set_rsp0(int cpu, uintptr_t rsp0) { (void)cpu; (void)rsp0; }   /* (apps stay in ring 0) */
