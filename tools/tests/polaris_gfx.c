@@ -41,6 +41,7 @@ void* kmalloc_aligned(size_t n, size_t a) {
 void* kmalloc(size_t n) { return kmalloc_aligned(n, 16); }
 void kfree(void* p) { (void)p; }
 void klog(const char* fmt, ...) { (void)fmt; }
+uint16_t pci_read16(uint8_t b, uint8_t d, uint8_t f, uint8_t off) { (void)b; (void)d; (void)f; (void)off; return 0; }
 #define SERIAL_H
 static uint32_t g_ms;
 uint32_t timer_ms(void) { return g_ms; }

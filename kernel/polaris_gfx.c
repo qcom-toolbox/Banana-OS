@@ -16,6 +16,7 @@
 #include "kstring.h"
 #include "timer.h"
 #include "serial.h"
+#include "pci.h"
 #include "../third_party/amdgpu/gfx_8_0_d.h"
 #include "../third_party/amdgpu/gfx_8_0_sh_mask.h"
 #include "../third_party/amdgpu/vid.h"
@@ -529,13 +530,19 @@ static int fail(const char* what, char* why, int cap) {
      * (Linux's gfx_v8_0 status dump) and whether the CP's fetch faulted in
      * the GART (VM context 0) - the first real RX 580 stopped mid-ring */
     uint32_t grbm = R(mmGRBM_STATUS), rptr = R(mmCP_RB0_RPTR);
+    /* (in pieces: a log line holds 256 bytes) */
     klog("radeon: Polaris CP stopped: GRBM_STATUS %08x STATUS2 %08x, SRBM_STATUS %08x STATUS2 %08x, CP_STAT %08x BUSY %08x "
-         "STALLED %08x %08x %08x, CPF_STATUS %08x STALLED %08x, ME_CNTL %08x, ME_HEADER %08x PFP_HEADER %08x, RLC_STAT %08x RLC_CNTL %08x, "
-         "VM0 fault status %08x addr %08x, RB0 rptr %u wptr %u (ours %u) base %08x cntl %08x\n",
+         "STALLED %08x %08x %08x\n",
          grbm, R(mmGRBM_STATUS2), R(0x394), R(0x393), R(mmCP_STAT), R(mmCP_BUSY_STAT),
-         R(mmCP_STALLED_STAT1), R(mmCP_STALLED_STAT2), R(mmCP_STALLED_STAT3), R(mmCP_CPF_STATUS), R(mmCP_CPF_STALLED_STAT1),
-         R(mmCP_ME_CNTL), R(mmCP_ME_HEADER_DUMP), R(mmCP_PFP_HEADER_DUMP), R(mmRLC_STAT), R(mmRLC_CNTL),
-         R(0x536), R(0x53e), rptr, R(mmCP_RB0_WPTR), g_wptr, R(mmCP_RB0_BASE), R(mmCP_RB0_CNTL));
+         R(mmCP_STALLED_STAT1), R(mmCP_STALLED_STAT2), R(mmCP_STALLED_STAT3));
+    klog("radeon: Polaris CP stopped: CPF_STATUS %08x STALLED %08x, ME_CNTL %08x, ME_HEADER %08x PFP_HEADER %08x CE_HEADER %08x, "
+         "RLC_STAT %08x RLC_CNTL %08x\n",
+         R(mmCP_CPF_STATUS), R(mmCP_CPF_STALLED_STAT1), R(mmCP_ME_CNTL), R(mmCP_ME_HEADER_DUMP), R(mmCP_PFP_HEADER_DUMP),
+         R(mmCP_CE_HEADER_DUMP), R(mmRLC_STAT), R(mmRLC_CNTL));
+    klog("radeon: Polaris CP stopped: VM0 fault status %08x addr %08x, RB0 rptr %u wptr %u (ours %u) base %08x cntl %08x, "
+         "PCI command %04x status %04x\n",
+         R(0x536), R(0x53e), rptr, R(mmCP_RB0_WPTR), g_wptr, R(mmCP_RB0_BASE), R(mmCP_RB0_CNTL),
+         pci_read16(g_r->pci.bus, g_r->pci.dev, g_r->pci.fn, 0x04), pci_read16(g_r->pci.bus, g_r->pci.dev, g_r->pci.fn, 0x06));
     cp_halt(1);
     W(mmCP_INT_CNTL_RING0, 0);                  /* (no interrupt of its own after this) */
     W(mmRLC_CNTL, SETF(R(mmRLC_CNTL), RLC_CNTL, RLC_ENABLE_F32, 0));

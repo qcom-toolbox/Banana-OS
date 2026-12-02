@@ -282,6 +282,7 @@ static void radeon_case(const rcase_t* c) {
     W(0x6E70 + c->crtc_off, 1); W(0x6800 + c->crtc_off, 1);
     W(0x6810 + c->crtc_off, c->match ? (uint32_t)(mc + fboff) : (uint32_t)(mc + 0x1000));
     g_reg_gpu = NULL;
+    g_gpu_cmd = 0x0003;                         /* (the firmware left bus mastering off) */
     int r = gpu_radeon_try();
     printf("    %s\n", gpu_radeon_status());
     if (!c->match) {
@@ -291,7 +292,7 @@ static void radeon_case(const rcase_t* c) {
     }
     EQ("probe", r, 0);
     if (!g_reg_gpu) { g_fail = 1; return; }
-    EQ("the card's INTx off (it is never used), the rest kept", g_gpu_cmd, 0x0407);
+    EQ("bus master on (the CP reads its ring in system memory), INTx off, the rest kept", g_gpu_cmd, 0x0407);
     gpu_t* g = g_reg_gpu;
     uint32_t o = c->crtc_off;
     uint64_t off = ((uint64_t)fboff + 5120u * 1024u + 0x10000 + 0xFFF) & ~0xFFFull;
