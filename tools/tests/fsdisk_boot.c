@@ -56,6 +56,14 @@ int main(void) {
     CHECK(boot_image_fits(BOOT_MAX_LBA,image_max));
     CHECK(!boot_image_fits(BOOT_MAX_LBA,image_max+1));
     CHECK(!boot_image_fits(0,0));
+    /* the FAT32 ESP: the boot area's last 256 MiB before the table, past the image */
+    uint32_t esp=esp_lba_for(BOOT_INSTALL_LBA,117794816u);
+    CHECK(esp && esp%2048u==0 && esp+ESP_SECT<=boot_table_lba(BOOT_INSTALL_LBA));
+    CHECK(esp>=(117794816u+511u)/512u);
+    CHECK(esp_lba_for(BOOT_INSTALL_LBA,esp*512u)==esp);
+    CHECK(!esp_lba_for(BOOT_INSTALL_LBA,esp*512u+1u));
+    CHECK(!esp_lba_for(BOOT_LEGACY_LBA,70u*1024*1024));
+    CHECK(esp_lba_for(BOOT_MAX_LBA,image_max));
     /* Sweep image sizes: every accepted installation has both margins,
      * including its checksum reservation, rather than just an exact fit. */
     for (uint64_t bytes=0;bytes<=image_max;bytes+=65536u) {
@@ -104,6 +112,6 @@ int main(void) {
     g_new.n=1200; CHECK(!htab_save(&d,70u*1024*1024));
     htab_load(&d); CHECK(g_old.valid && g_old.n==1200);
     g_new.n=2506; uint32_t before=written; CHECK(htab_save(&d,164177920u)==-1 && written==before);
-    printf("PASS: boot geometry, boundaries, partition validation, new/legacy checksum tables\n");
+    printf("PASS: boot geometry, boundaries, partition validation, new/legacy checksum tables, FAT32 ESP place\n");
     return 0;
 }

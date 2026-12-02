@@ -17,6 +17,7 @@
 #include "deflate.h"
 #include "meminfo.h"
 #include "sysinfo.h"
+#include "espfat.h"
 
 #define FSDISK_MAGIC   0x414E4142u /* "BANA" */
 #define FSDISK_VERSION 3u   /* = FS_SNAPSHOT_V3; version 1 and 2 disks (Banana OS 0.4, 0.5) still load */
@@ -630,13 +631,12 @@ static int boot_image_fits(uint32_t base, uint32_t bytes) {
     return base && (uint64_t)bytes <= (uint64_t)HTAB_MAX * HASH_BLOCKS * 2048u &&
            (uint64_t)bytes <= (uint64_t)boot_table_lba(base) * FSDISK_SECTOR;
 }
-static uint32_t boot_install_base(uint32_t bytes) {
-    /* Keep the checksum table's image limit independent of reserved space.
-     * Use 64-bit arithmetic before rounding so oversized input cannot wrap. */
-    if ((uint64_t)bytes > (uint64_t)HTAB_MAX * HASH_BLOCKS * 2048u) return 0;
-    uint64_t spare = ((uint64_t)bytes + 1u) / 2u;
-    if (spare < BOOT_HEADROOM) spare = BOOT_HEADROOM;
-    uint64_t required = (uint64_t)bytes + spare;
+/* The FAT32 EFI system partition: the last 256 MiB of the boot area,
+ * before the checksum table (MBR entry 1 - the image's FAT16 ESP until it
+ * is made; see esp_sync). */
+#define ESP_SECT  (256u * 1024u * 1024u / FSDISK_SECTOR)
+
+static uint32_t boot_base_for(uint64_t required) {
     uint32_t base = BOOT_INSTALL_LBA;
     while (required > (uint64_t)boot_table_lba(base) * FSDISK_SECTOR) {
         if (base == BOOT_MAX_LBA) return 0;
@@ -644,6 +644,26 @@ static uint32_t boot_install_base(uint32_t bytes) {
     }
     return base;
 }
+static uint32_t boot_install_base(uint32_t bytes) {
+    /* Keep the checksum table's image limit independent of reserved space.
+     * Use 64-bit arithmetic before rounding so oversized input cannot wrap. */
+    if ((uint64_t)bytes > (uint64_t)HTAB_MAX * HASH_BLOCKS * 2048u) return 0;
+    uint64_t spare = ((uint64_t)bytes + 1u) / 2u;
+    if (spare < BOOT_HEADROOM) spare = BOOT_HEADROOM;
+    /* (the FAT32 ESP takes the area's end when the image leaves room - in
+     * 1 GiB up to ~760 MB images; the area is not made bigger for it) */
+    return boot_base_for((uint64_t)bytes + spare);
+}
+/* where the FAT32 ESP goes in this boot area; 0: no room after an image of iso_bytes */
+static uint32_t esp_lba_for(uint32_t base, uint32_t iso_bytes) {
+    uint32_t end = boot_table_lba(base) & ~2047u;
+    uint32_t img = (bytes_to_sectors(iso_bytes) + 2047u) & ~2047u;
+    if (end < ESP_SECT || end - ESP_SECT < img) return 0;
+    return end - ESP_SECT;
+}
+/* the MBR's entry 1 (the ESP) while the image streams: the FAT32 one if the
+ * disk has it (else the image's own) - what the checksum table holds */
+static uint8_t g_esp_entry[16];
 
 /* need(first block, blocks): 0 skips that chunk (NULL: every chunk) */
 typedef int (*chunk_need_t)(uint32_t blk, uint32_t nblk);
@@ -682,6 +702,7 @@ static int stream_image(const img_src_t* src, uint32_t iso_bytes, image_sink_t s
         memcpy(prev, buf + CARRY + (n - 1u) * 2048u, CARRY);      /* (as read: the next chunk's "before") */
         patch_marker(buf, CARRY + (n + after) * 2048u);
         if (!done && partition) memcpy(buf + CARRY + 462, partition, 16);
+        if (!done && partition && g_esp_entry[4]) memcpy(buf + CARRY + 446, g_esp_entry, 16);
         t0 = timer_ms();
         rc = sink(done, n, buf + CARRY, ctx);
         g_tm.disk_ms += timer_ms() - t0;
@@ -2376,6 +2397,78 @@ int fsdisk_install(void) {
 static int htab_save(const ata_disk_t* d, uint32_t iso_bytes);
 static int htab_drop(const ata_disk_t* d);
 
+/* the disk's MBR entry 1 (the ESP) */
+static int mbr_esp_entry(const ata_disk_t* d, uint8_t* e) {
+    uint8_t mbr[FSDISK_SECTOR];
+    if (disk_read(d, 0, 1, mbr) != 0 || mbr[510] != 0x55 || mbr[511] != 0xaa) return -1;
+    memcpy(e, mbr + 446, 16);
+    return 0;
+}
+static int set_mbr_esp_entry(const ata_disk_t* d, const uint8_t* e) {
+    uint8_t mbr[FSDISK_SECTOR];
+    if (disk_read(d, 0, 1, mbr) != 0) return -1;
+    if (!memcmp(mbr + 446, e, 16)) return 0;
+    memcpy(mbr + 446, e, 16);
+    return disk_write(d, 0, 1, mbr) != 0 || disk_flush(d) != 0 ? -1 : 0;
+}
+
+/* before streaming the image onto a disk with this boot area: g_esp_entry
+ * says whether its MBR keeps pointing at a FAT32 ESP made earlier (one in
+ * the right place, past the new image); 1 if the area has room for one
+ * but the disk has none yet */
+static int esp_plan(const ata_disk_t* d, uint32_t base, uint32_t iso_bytes) {
+    memset(g_esp_entry, 0, sizeof(g_esp_entry));
+    uint32_t at = esp_lba_for(base, iso_bytes);
+    uint8_t e[16], sec[FSDISK_SECTOR];
+    if (!at || mbr_esp_entry(d, e) != 0) return 0;
+    if (e[4] == 0xEF && boot_u32(e + 8) == at && boot_u32(e + 12) == ESP_SECT &&
+        disk_read(d, at, 1, sec) == 0 && sec[510] == 0x55 && sec[511] == 0xaa && !memcmp(sec + 82, "FAT32   ", 8)) {
+        memcpy(g_esp_entry, e, 16);
+        return 0;
+    }
+    return 1;
+}
+
+/* After the image is written (install, update): its ESP's files go into a
+ * FAT32 ESP at the end of the boot area, and MBR entry 1 moves there. The
+ * image's own ESP (FAT16: too small for FAT32) stays in the image, the
+ * fallback - entry 1 points at it while the FAT32 one is being made, so a
+ * power cut leaves a disk that boots. No room (a 128 MB boot area): the
+ * image's ESP stays the disk's. The checksum table's first piece is
+ * computed again from the disk (sector 0 changed). */
+static void esp_sync(const img_src_t* src, const ata_disk_t* d, uint32_t base, uint32_t iso_bytes) {
+    uint8_t* b = (uint8_t*)kmalloc(HASH_BLOCKS * 2048u);
+    if (!b) return;
+    uint8_t img[16], cur[16];
+    uint32_t at = esp_lba_for(base, iso_bytes);
+    if (src_read(src, 0, 1, b) != 0 || b[510] != 0x55 || b[511] != 0xaa || b[446 + 4] != 0xEF) {
+        klog("fsdisk: the image has no EFI partition entry - no FAT32 one made\n");
+        kfree(b);
+        return;
+    }
+    memcpy(img, b + 446, 16);
+    if (!at) {
+        klog("fsdisk: no room for a FAT32 EFI partition in the %u MB boot area - the image's FAT16 one stays\n", base / 2048u);
+        if (set_mbr_esp_entry(d, img) != 0) klog("fsdisk: writing the MBR failed\n");
+    } else if (set_mbr_esp_entry(d, img) != 0) {
+        klog("fsdisk: writing the MBR failed - the FAT32 EFI partition is not made\n");
+    } else {
+        char err[96];
+        uint32_t t0 = timer_ms();
+        if (esp_build(d, boot_u32(img + 8), at, ESP_SECT, err, sizeof(err)) != 0) {
+            klog("fsdisk: the FAT32 EFI partition could not be made (%s) - the image's FAT16 one stays\n", err);
+        } else {
+            memcpy(cur, img, 16);
+            boot_put32(cur + 8, at);
+            boot_put32(cur + 12, ESP_SECT);
+            if (set_mbr_esp_entry(d, cur) != 0) klog("fsdisk: writing the MBR failed - the image's FAT16 EFI partition stays\n");
+            else klog("fsdisk: EFI partition: FAT32, %u MB at %u MB (%u ms)\n", ESP_SECT / 2048u, at / 2048u, timer_ms() - t0);
+        }
+    }
+    if (g_new.n && disk_read(d, 0, HASH_BLOCKS * 4u, b) == 0) hash_chunks(0, HASH_BLOCKS, b);
+    kfree(b);
+}
+
 int fsdisk_install_to(const ata_disk_t* tp) {
     ata_disk_t target = *tp;
     memset(&g_tm, 0, sizeof(g_tm));
@@ -2409,6 +2502,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     if (!layout_v4(&target, &l)) return FSDISK_ERR_TOO_SMALL;
     if (bytes_to_sectors(fs_snapshot_size()) > end - base) return FSDISK_ERR_FULL;
 
+    memset(g_esp_entry, 0, sizeof(g_esp_entry));
     if (htab_drop(&target) != 0) { klog("install: the disk's first write failed\n"); return FSDISK_ERR_IO; }
     if (copy_boot_image(&source, &target, iso_bytes, partition) != 0) { klog("install: copying the boot image failed\n"); return FSDISK_ERR_IO; }
     if (verify_and_fix(&source, &target, iso_bytes, partition) != FSDISK_OK) { klog("install: the copy does not read back the same\n"); return FSDISK_ERR_IO; }
@@ -2421,6 +2515,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     int rc = e4_format(&target);
     g_tm.files_ms = timer_ms() - t_files;
     if (rc != FSDISK_OK) klog("install: writing the files (ext4) failed (%d)\n", rc);
+    if (rc == FSDISK_OK) esp_sync(&source, &target, base, iso_bytes);
     if (rc == FSDISK_OK) htab_save(&target, iso_bytes);     /* (the next update: only what changed) */
     g_tm.total_ms = timer_ms() - t_start;
     if (rc != FSDISK_OK) return rc;
@@ -2836,6 +2931,7 @@ int fsdisk_compare_boot(void) {
     }
     int lay = fsdisk_install_layout();
     if (lay != (int)LAYOUT_V4 && lay != 5 && lay != 6) return 0;            /* an old layout: always worth updating */
+    if (esp_plan(&dst, base, iso_bytes)) return 0;                          /* no FAT32 ESP yet: the update makes it */
     htab_load(&dst);
     memset(&g_new, 0, sizeof(g_new));
     int rc, same;
@@ -3113,6 +3209,7 @@ static int update_from(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, 
     }
     int rc = migrate_to_v4(&dst);
     if (rc != FSDISK_OK) return rc;
+    esp_plan(&dst, base, iso_bytes);
     /* the boot area only: the files after it stay as they are. With the
      * table, only the 64 KB pieces that changed are written */
     htab_load(&dst);
@@ -3130,6 +3227,7 @@ static int update_from(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, 
     /* what the disk really holds now, not what the table says it should */
     rc = verify_and_fix(&src, &dst, iso_bytes, partition);
     if (rc != FSDISK_OK) return rc;           /* (no table saved: the next update writes everything) */
+    esp_sync(&src, &dst, base, iso_bytes);
     htab_save(&dst, iso_bytes);              /* (without it the next update writes everything: no harm) */
     g_fi_state = -1;
     g_prog_done = g_prog_total;
@@ -3163,6 +3261,25 @@ int fsdisk_set_boot_video(const char* value) {
             hits += h;
         }
         if ((s / CH) % 16 == 0) task_yield();
+    }
+    /* the FAT32 ESP's copy of the line: in the first 2 MB of its data area
+     * (its folders and small files come first - kernel/espfat.c) */
+    uint8_t ee[16];
+    if (rc == 0 && mbr_esp_entry(&g_target, ee) == 0 && ee[4] == 0xEF && boot_u32(ee + 8) >= sectors &&
+        disk_read(&g_target, boot_u32(ee + 8), 1, buf) == 0 && !memcmp(buf + 82, "FAT32   ", 8)) {
+        uint32_t data = (uint32_t)(buf[14] | buf[15] << 8) + buf[16] * boot_u32(buf + 36);
+        uint32_t n_all = boot_u32(ee + 12), from = boot_u32(ee + 8) + data;
+        uint32_t cnt = data >= n_all ? 0 : n_all - data < 4096u ? n_all - data : 4096u;
+        for (uint32_t s = 0; s < cnt && rc == 0; s += CH) {
+            uint32_t n = cnt - s < CH ? cnt - s : CH;
+            uint32_t rd = s + n < cnt ? n + 1 : n;
+            if (disk_read(&g_target, from + s, rd, buf) != 0) { rc = -1; break; }
+            int h = patch_video(buf, n * FSDISK_SECTOR + (rd > n ? 29u : 0u), value);
+            if (h) {
+                if (disk_write(&g_target, from + s, rd, buf) != 0) rc = -1;
+                hits += h;
+            }
+        }
     }
     /* the image is not the one its checksum table describes any more */
     if (hits && (htab_drop(&g_target) != 0 || disk_flush(&g_target) != 0)) rc = -1;

@@ -441,6 +441,10 @@ static int mkfs_fat32(blockdev_t* bd, uint32_t base, uint32_t sectors, const cha
     return r ? -1 : 0;
 }
 
+int dp_mkfs_fat32(blockdev_t* bd, uint32_t base, uint32_t sectors, const char* label, char* err, int ecap) {
+    return mkfs_fat32(bd, base, sectors, label, err, ecap);
+}
+
 /* ── exFAT ── */
 
 static uint32_t boot_sum(uint32_t s, const uint8_t* p, uint32_t n, int first) {

@@ -71,5 +71,7 @@ int  dp_unmount(dp_disk_t* d, int number, char* err, int ecap);
 dp_part_t* dp_part(dp_disk_t* d, int number);
 /* "usb0p2" / "usb0" -> the disk and part number (-1 if no part given) */
 dp_disk_t* dp_find(dp_disk_t* disks, int n, const char* name, int* number);
+/* an empty FAT32 volume at base (33 MB at least): 0, or -1 with err */
+int  dp_mkfs_fat32(blockdev_t* bd, uint32_t base, uint32_t sectors, const char* label, char* err, int ecap);
 
 #endif
