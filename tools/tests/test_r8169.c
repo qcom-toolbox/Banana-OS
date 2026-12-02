@@ -26,6 +26,7 @@ static uint32_t last_tx_len;
 static uint32_t rx_slot, tx_slot;
 static int      hang_after = -1;          /* the transmit engine stops after this many frames, until a reset */
 static int      resets_seen;
+static int      tx_one;                   /* a slow card: each transmit poll sends one frame (the oldest) */
 static uint32_t now_ms = 1000;
 uint32_t timer_ms(void) { return now_ms; }
 /* the shared nanosecond clock: each look at it costs 1 us (a register read on a real card) */
@@ -73,6 +74,7 @@ static void tx_poll(void) {
         if (!(d->opts1 & 0x80000000u)) break;
         if (!(R[0x37] & 0x04)) break;                                /* CMD TE */
         if (hang_after == 0) break;                                  /* hung: the frame stays the card's */
+        if (tx_one && n > 0) break;
         if (hang_after > 0) hang_after--;
         uint32_t len = d->opts1 & 0xFFFF;
         memcpy(last_tx, (void*)(uintptr_t)d->lo, len < sizeof(last_tx) ? len : sizeof(last_tx));
@@ -228,6 +230,21 @@ static void run(const char* name, uint32_t xid, int firmware_left) {
         printf("    FAIL: after the reset: %d sent, %d received\n", sent - sent0 - 3, got_rx - before); ok = 0;
     } else if (memcmp(R, nd->mac, 6)) { printf("    FAIL: the MAC address was lost in the reset\n"); ok = 0; }
     else printf("    a hung transmit: reset, then %d frames out and one in\n", sent - sent0 - 3);
+    /* a long download: ACKs go out all the time and the card is a frame or
+     * two behind - some slot is always the card's, but it keeps sending:
+     * never a reset (a real RTL8168h was reset hundreds of times) */
+    {
+        int r1 = resets_seen, s2 = sent;
+        hang_after = 0;
+        nd->send(nd, f, sizeof(f)); nd->send(nd, f, sizeof(f));       /* two waiting */
+        hang_after = -1; tx_one = 1;
+        for (int k = 0; k < 100; k++) { nd->send(nd, f, sizeof(f)); now_ms += 100; nd->poll(nd); }
+        tx_one = 0;
+        nd->send(nd, f, sizeof(f));                                    /* (the rest goes) */
+        if (resets_seen != r1 || sent - s2 != 103) {
+            printf("    FAIL: a busy but working card: %d resets, %d of 103 sent\n", resets_seen - r1, sent - s2); ok = 0;
+        } else printf("    10 s of a card a frame behind: no reset\n");
+    }
     /* an interrupt masks the card's interrupts until the poll has drained
      * the ring (one per frame was most of the processor at 10 MB/s) */
     int n0 = notified, rx0 = got_rx;

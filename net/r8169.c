@@ -90,8 +90,10 @@ static int               g_rx_cur, g_tx_cur;
 static netdev_t          g_nd;
 static pci_dev_t         g_pd;
 static int               g_plus;            /* an 8168g or later */
-static uint32_t          g_tx_since;        /* since when a frame waits for the card (0: none) */
-static uint32_t          g_resets;
+static int               g_tx_dirty;        /* the oldest frame given to the card, not yet seen sent */
+static int               g_tx_pending;      /* frames given to the card, not yet seen sent */
+static uint32_t          g_tx_since;        /* since when that oldest frame waits (0: not timed) */
+static uint32_t          g_resets, g_reset_at;
 
 static uint8_t  r8(uint32_t r)  { return g_mmio ? g_mmio[r] : inb((uint16_t)(g_io + r)); }
 static uint16_t r16(uint32_t r) { return g_mmio ? *(volatile uint16_t*)(g_mmio + r) : inw((uint16_t)(g_io + r)); }
@@ -218,26 +220,42 @@ static void rtl_irq(void) {
 
 static int hw_init(void);
 
-/* A transmit the card has not finished after 3 s: it hung (with PCIe power
- * saving on, the 810x and 8168 do now and then) - reset it and start the
- * rings over, as Linux's rtl8169_tx_timeout does. Without this nothing more
- * went in or out until a restart. */
+/* The same frame not sent after 3 s: the card hung (with PCIe power saving
+ * on, the 810x and 8168 do now and then) - reset it and start the rings
+ * over, as Linux's rtl8169_tx_timeout does. Without this nothing more went
+ * in or out until a restart.
+ * What counts is the oldest frame given to the card, not "some frame is the
+ * card's": in a long download ACKs go out all the time, so some slot is
+ * nearly always the card's while it works fine - that read as a hang after
+ * 3 s, and the reset (the receive ring thrown away, TCP retransmitting) made
+ * the next one come sooner: a real RTL8168h reset hundreds of times. */
 static int rtl_link_up(netdev_t* nd);
 static void check_hang(netdev_t* nd) {
+    /* the frames the card has sent since the last look */
+    while (g_tx_pending && !(g_tx[g_tx_dirty].opts1 & D_OWN)) {
+        g_tx_dirty = (g_tx_dirty + 1) % TX_COUNT;
+        g_tx_pending--;
+        g_tx_since = 0;                         /* it moves: the next frame's clock starts */
+    }
     /* no link (no cable): the card holds its frames until there is one -
      * not a hang. Resetting it then busy-waited on a transmit path that
      * cannot empty, every DHCP retry: the whole system froze for a moment
      * every 16 s on a single core. */
-    if (!rtl_link_up(nd)) { g_tx_since = 0; return; }
-    int busy = 0;
-    for (int i = 0; i < TX_COUNT; i++) if (g_tx[i].opts1 & D_OWN) busy = 1;
-    if (!busy) { g_tx_since = 0; return; }
-    if (!g_tx_since) { g_tx_since = timer_ms() | 1; return; }
-    if ((uint32_t)(timer_ms() - g_tx_since) < 3000) return;
+    if (!rtl_link_up(nd) || !g_tx_pending) { g_tx_since = 0; return; }
+    uint32_t now = timer_ms();
+    if (!g_tx_since) { g_tx_since = now | 1; return; }
+    if ((int32_t)(now - g_tx_since) < 3000) return;
+    /* (and at most one reset in 10 s: if the card keeps stopping, a reset
+     * storm only makes it worse) */
+    if (g_reset_at && (int32_t)(now - g_reset_at) < 10000) return;
+    const rtl_desc_t* d = &g_tx[g_tx_dirty];
     g_tx_since = 0;
+    g_reset_at = now | 1;
     g_resets++;
     nd->tx_errors++;
-    klog("r8169: the card stopped sending - reset (%u so far)\n", g_resets);
+    if (g_resets <= 5 || g_resets % 50 == 0)
+        klog("r8169: the card stopped sending - reset (%u so far; slot %d of %d waiting, opts1 %08x, ISR %04x, CMD %02x, TPPOLL %02x)\n",
+             g_resets, g_tx_dirty, g_tx_pending, d->opts1, r16(R_ISR), r8(R_CMD), r8(R_TPPOLL));
     hw_init();
 }
 
@@ -258,6 +276,7 @@ static int rtl_send(netdev_t* nd, const void* frame, uint32_t len) {
     __asm__ volatile("" ::: "memory");
     d->opts1 = D_OWN | D_FS | D_LS | (g_tx_cur == TX_COUNT - 1 ? D_EOR : 0) | n;   /* the card adds the CRC */
     g_tx_cur = (g_tx_cur + 1) % TX_COUNT;
+    g_tx_pending++;
     w8(R_TPPOLL, 0x40);                         /* "look at the normal-priority ring now" */
     nd->tx_packets++;
     nd->tx_bytes += n;
@@ -381,7 +400,8 @@ static int hw_init(void) {
         give_rx(i);
     }
     for (int i = 0; i < TX_COUNT; i++) memset(&g_tx[i], 0, sizeof(g_tx[i]));
-    g_rx_cur = g_tx_cur = 0;
+    g_rx_cur = g_tx_cur = g_tx_dirty = g_tx_pending = 0;
+    g_tx_since = 0;
 
     w8(R_9346CR, 0xC0);                          /* configuration registers writable */
     w16(R_CPCR, (uint16_t)(r16(R_CPCR) | 0x0008));   /* C+ mode: PCI multiple read/write */
