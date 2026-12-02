@@ -17,7 +17,7 @@ tuning are out of scope.
 | All kernel tasks: desktop (`gui.c`), drivers, network stack, file systems, shell | core 0, cooperative (`task_yield`) | implicit: one core, plus `cli`/`irq_save` against interrupts |
 | Device interrupts (8259 / I/O APIC virtual wire, MSI) | core 0 | interrupts off |
 | The 1 kHz tick (LAPIC timer), sleepers, sysmon | core 0 | - |
-| App user code (every thread of every app) | any core: a global queue (`q_push`/`q_pop`) feeds the other cores (`task_ap_loop`) | `g_qlock` |
+| App user code (every thread of every app) | any core: a queue per core (`g_rq`, `q_push`/`q_pop`) feeds the other cores (`task_ap_loop`), idle ones steal | one lock per queue |
 | App system calls | core 0 (`task_ap_go_home`), except those in `g_local[]` (`kernel/app.c`), which run on the caller's core | the subsystem's own spinlock (heap, VM, window buffers, parking) |
 | An app thread on another core | sent back to core 0 at least every `AP_HOME_MS` (100 ms) so core 0 sees Ctrl+C, End task and painting | - |
 
@@ -40,9 +40,7 @@ local, and every wait (semaphore, mutex, condition variable) slept on core 0.
 5. **The kernel itself is single-threaded by design**: the desktop, drivers,
    network and file systems share state with no locks (section 3). Until
    that state is locked or partitioned, none of it can run elsewhere.
-6. **Scheduling decisions**: one global queue and lock (`g_qlock`) for app
-   threads. The tick, sleeper wakeups and `AP_HOME_MS` recalls all come from
-   core 0.
+6. **Scheduling decisions**: app threads had one global queue and lock (`g_qlock`); **step 2 split it per core**. The tick, sleeper wakeups and `AP_HOME_MS` recalls still come from core 0.
 7. **The heap**: one spinlock (`kheap.c g_lock`) for every `kmalloc`/`kfree`
    from every core.
 
@@ -98,10 +96,12 @@ message.
    `win_update` and `win_event` run locally under `appwin.c`'s lock. Core time
    is accounted in microseconds. Test: `systest pool` (a semaphore-driven
    thread pool, like the GL renderer) plus timed waits.
-2. **Per-CPU run queues with stealing** for app threads, replacing the global
+2. *Done.* **Per-CPU run queues with stealing** for app threads, replacing the global
    `g_q`. Each core has its own queue and lock; an idle core steals from the
-   busiest. Wakeups go to the waker's core or the thread's last core (cache
-   affinity), with an affinity mask per thread.
+   busiest. A woken or queued thread goes to its last core if that one is
+   idle (warm cache), else an idle core, else the shortest queue; a thread
+   whose turn ends goes behind the others in the longest queue. Still to do:
+   an affinity mask per thread (needs an app interface).
 3. **Per-CPU heap caches** (small size classes) in front of `kheap.c`'s
    global lock, and per-CPU statistics counters.
 4. **Interrupts off core 0**: route MSI and I/O APIC interrupts to other
@@ -132,10 +132,17 @@ cores used and the share of work on core 0. Also 10 timed waits of 20 ms
 so numbers for more than 2 vCPUs are only indicative. Real-hardware runs
 are needed before claiming anything about 8 or 16 cores.
 
-| Build | 2 CPUs | 4 CPUs |
-|---|---|---|
-| before step 1 | 606-647 rounds/s (3 runs) | 216 rounds/s, 52% on core 0 |
-| step 1 | 411-769 rounds/s (3 runs: noise) | 261-372 rounds/s, 59% on core 0 (3 cores used) |
+| Build | 2 CPUs | 4 CPUs | 8 CPUs |
+|---|---|---|---|
+| before step 1 | 606-647 rounds/s (3 runs) | 216 rounds/s | - |
+| step 1 | 377-769 rounds/s (7 runs) | 261-448 rounds/s | 159-213 rounds/s |
+| step 2 | 785-907 rounds/s (4 runs) | 276-442 rounds/s | 181-213 rounds/s |
+
+Steps 1 and 2 were measured alternately, booting each image in turn, 4 runs
+each. At 4 and 8 CPUs the 2-core host is the limit (at most 3-4 cores ever
+seen busy), so those columns show no regression and nothing more. About
+55-60% of the bands run on core 0 in every build: core 0 runs app code when
+every other core is busy, as it should.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, allocator

@@ -1580,10 +1580,7 @@ kernel/task.c,sched,g_nr_ready,4,boot,static int               g_nr_ready = 1;
 kernel/task.c,sched,g_park_lock,4,sync,static volatile int      g_park_lock;
 kernel/task.c,sched,g_park_next,4,shared,static volatile uint32_t g_park_next;
 kernel/task.c,sched,g_prev,8,cpu,static task_t*          g_prev;
-kernel/task.c,sched,g_q,2048,task,static task_t*      g_q[TASK_MAX];
-kernel/task.c,sched,g_qhead,4,shared,"static volatile int g_qhead, g_qlen;"
-kernel/task.c,sched,g_qlen,4,shared,"static volatile int g_qhead, g_qlen;"
-kernel/task.c,sched,g_qlock,4,sync,static volatile int g_qlock;
+kernel/task.c,sched,g_rq,135168,cpu,static rq_t g_rq[SMP_MAX_CPUS];
 kernel/task.c,sched,g_sleep_parked,256,cpu,static volatile int g_sleep_parked[SMP_MAX_CPUS];
 kernel/task.c,sched,g_sleep_pause,4,shared,static volatile int g_sleep_pause;
 kernel/task.c,sched,g_tasks,917504,task,static task_t           g_tasks[TASK_MAX];
