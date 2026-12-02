@@ -3,6 +3,7 @@
 /* (the host test is one thread: the kernel's lock would run cli, which a
  * Linux program may not) */
 #include <stdint.h>
+#define KHEAP_HOST_TEST 1
 typedef struct { volatile int v; } spinlock_t;
 #define SPINLOCK_INIT { 0 }
 static inline void spin_lock(spinlock_t* l) { (void)l; }

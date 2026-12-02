@@ -798,6 +798,50 @@ int smp_s3_resume(void) {
 volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
 static volatile uint32_t g_tlb_req[SMP_MAX_CPUS], g_tlb_done[SMP_MAX_CPUS];
 
+/* ── a function run on every core at once (tests, benchmarks) ── */
+static void (*volatile g_call_fn)(void*);
+static void* volatile g_call_arg;
+static volatile uint32_t g_call_req[SMP_MAX_CPUS], g_call_done[SMP_MAX_CPUS];
+static volatile int g_call_busy;
+
+void smp_call_service(void) {
+    int c = cpu_id();
+    if (c < 0 || c >= SMP_MAX_CPUS) return;
+    uint32_t want = __atomic_load_n(&g_call_req[c], __ATOMIC_ACQUIRE);
+    if (g_call_done[c] == want) return;
+    g_call_fn(g_call_arg);
+    __atomic_store_n(&g_call_done[c], want, __ATOMIC_RELEASE);
+}
+
+int smp_call_all(void (*fn)(void*), void* arg, uint32_t timeout_ms) {
+    if (__sync_lock_test_and_set(&g_call_busy, 1)) return -1;
+    int self = cpu_id(), n = cpu_count(), rc = 0;
+    uint32_t want[SMP_MAX_CPUS];
+    g_call_fn = fn;
+    g_call_arg = arg;
+    __sync_synchronize();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) {
+        if (c == self) continue;
+        want[c] = __atomic_add_fetch(&g_call_req[c], 1, __ATOMIC_ACQ_REL);
+        smp_send_ipi(c, SMP_VEC_KICK);
+    }
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    fn(arg);
+    uint32_t t0 = timer_ms();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) {
+        if (c == self) continue;
+        while ((int32_t)(__atomic_load_n(&g_call_done[c], __ATOMIC_ACQUIRE) - want[c]) < 0) {
+            if (timer_ms() - t0 > timeout_ms) { rc = -1; break; }
+            smp_tlb_service();
+            __asm__ volatile("pause");
+        }
+    }
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+    __sync_lock_release(&g_call_busy);
+    return rc;
+}
+
 void smp_tlb_service(void) {
     int c = cpu_id();
     if (c < 0 || c >= SMP_MAX_CPUS || g_tlb_done[c] == g_tlb_req[c]) return;

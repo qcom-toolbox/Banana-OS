@@ -42,7 +42,8 @@ local, and every wait (semaphore, mutex, condition variable) slept on core 0.
    that state is locked or partitioned, none of it can run elsewhere.
 6. **Scheduling decisions**: app threads had one global queue and lock (`g_qlock`); **step 2 split it per core**. The tick, sleeper wakeups and `AP_HOME_MS` recalls still come from core 0.
 7. **The heap**: one spinlock (`kheap.c g_lock`) for every `kmalloc`/`kfree`
-   from every core.
+   from every core. **Step 3** put a per-core cache of small blocks in front
+   of it (larger blocks still take the lock).
 
 ## 3. Global state audit
 
@@ -102,8 +103,13 @@ message.
    idle (warm cache), else an idle core, else the shortest queue; a thread
    whose turn ends goes behind the others in the longest queue. Still to do:
    an affinity mask per thread (needs an app interface).
-3. **Per-CPU heap caches** (small size classes) in front of `kheap.c`'s
-   global lock, and per-CPU statistics counters.
+3. *Done (the heap).* **Per-CPU heap caches**: 8 size classes (16-256
+   bytes), up to 32 blocks each per core, refilled and given back 16 at a
+   time under the heap lock; a block freed on another core goes into that
+   core's cache. Also `smp_call_all` (a function on every core at once, for
+   tests) and `selftest heap` measuring every core at once. Still to do:
+   per-CPU statistics counters (each converted with the subsystem that owns
+   it).
 4. **Interrupts off core 0**: route MSI and I/O APIC interrupts to other
    cores (round-robin or by device), with per-CPU tick bookkeeping. Network
    RX/TX first, because it is self-contained and is what stalled during the
@@ -144,6 +150,17 @@ seen busy), so those columns show no regression and nothing more. About
 55-60% of the bands run on core 0 in every build: core 0 runs app code when
 every other core is busy, as it should.
 
+`selftest heap` (step 3): every core does 20,000 `kmalloc`+`kfree` pairs of
+16-256 bytes at the same time, then frees blocks another core allocated.
+Two runs each:
+
+| Build | 1 core alone | 2 CPUs together | 4 CPUs together |
+|---|---|---|---|
+| step 2 (one lock) | 365-424 ns a pair | 0.79-1.22 M pairs/s (14-23% of 2x one core) | 0.60-0.78 M pairs/s (6-8% of 4x) |
+| step 3 (per-core caches) | 168-243 ns a pair | 5.07-9.82 M pairs/s (61-97% of 2x) | 4.91-6.81 M pairs/s (20-30% of 4x: the 2-core host) |
+
+With one lock, two cores together did fewer allocations than one core alone.
+
 Not measured yet (later steps add each with the change that needs it): lock
-contention counters, context-switch cost, scheduler latency, allocator
-contention, IRQ distribution, cache-line contention.
+contention counters, context-switch cost, scheduler latency, IRQ
+distribution, cache-line contention.

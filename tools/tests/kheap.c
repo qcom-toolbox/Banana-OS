@@ -22,6 +22,7 @@ void* kmalloc_aligned(size_t n, size_t align);
 uint32_t kheap_used_bytes(void);
 int   kheap_check(char* err, int cap);
 uint32_t kheap_free_blocks(void);
+void  kheap_drain_cpu(void);
 
 void  old_kheap_init(uint32_t mb2);
 void* old_kmalloc(size_t n);
@@ -122,6 +123,8 @@ int main(void) {
     }
     printf("ok    300000 random kmalloc / kfree / krealloc / kmalloc_aligned (64 B - 2 MiB), every byte checked\n");
     for (int i = 0; i < LIVE; i++) if (b[i].p) { kfree(b[i].p); b[i].p = NULL; }
+    check_heap("with small blocks in the core's cache");
+    kheap_drain_cpu();
     check_heap("after freeing everything");
     CHECK(kheap_used_bytes() == 0, "%u bytes still counted used", kheap_used_bytes());
     CHECK(kheap_free_blocks() == 1, "%u free blocks left (want 1: everything merged)", kheap_free_blocks());

@@ -352,6 +352,66 @@ static void t_heap(void) {
            fail ? "out of memory" : bad ? err : note);
 }
 
+/* the heap from every core at once: each does HB_PAIRS kmalloc + kfree of
+ * 16-256 bytes (what the kernel mostly asks for), started together; then
+ * each frees blocks another core allocated */
+#define HB_PAIRS 20000
+#define HB_KEEP 256
+static volatile int g_hb_ready, g_hb_n, g_hb_fail;
+static volatile uint64_t g_hb_ns[SMP_MAX_CPUS];
+static void* g_hb_keep[SMP_MAX_CPUS][HB_KEEP];
+static void hb_barrier(void) {
+    __sync_fetch_and_add(&g_hb_ready, 1);
+    while (g_hb_ready < g_hb_n) __asm__ volatile("pause");
+}
+static void hb_run(void* arg) {
+    (void)arg;
+    int c = cpu_id();
+    hb_barrier();
+    uint64_t t0 = timer_counter();
+    for (int i = 0; i < HB_PAIRS; i++) {
+        volatile uint8_t* p = (volatile uint8_t*)kmalloc(16 + (uint32_t)((i * 7) & 15) * 16);
+        if (!p) { g_hb_fail = 1; continue; }
+        p[0] = (uint8_t)i;
+        kfree((void*)p);
+    }
+    g_hb_ns[c] = timer_counter() - t0;
+    for (int k = 0; k < HB_KEEP; k++) if (!(g_hb_keep[c][k] = kmalloc(64))) g_hb_fail = 1;
+}
+static void hb_cross(void* arg) {
+    (void)arg;
+    int c = cpu_id(), from = (c + 1) % g_hb_n;
+    hb_barrier();
+    for (int k = 0; k < HB_KEEP; k++) { kfree(g_hb_keep[from][k]); g_hb_keep[from][k] = NULL; }
+}
+static void t_heap_cores(void) {
+    char err[128] = "", note[160];
+    int n = cpu_count();
+    /* one core alone first */
+    g_hb_n = 1; g_hb_ready = 0; g_hb_fail = 0;
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    hb_run(NULL);
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+    uint64_t one = g_hb_ns[cpu_id()];
+    g_hb_ready = 0; hb_cross(NULL);
+    if (n < 2) { skip("the heap from every core at once", "one core here"); return; }
+    g_hb_n = n; g_hb_ready = 0;
+    int rc = smp_call_all(hb_run, NULL, 20000);
+    g_hb_ready = 0;
+    int rc2 = rc ? rc : smp_call_all(hb_cross, NULL, 20000);
+    uint64_t worst = 0;
+    for (int c = 0; c < n; c++) if (g_hb_ns[c] > worst) worst = g_hb_ns[c];
+    int bad = kheap_check(err, sizeof(err));
+    uint32_t ns1 = (uint32_t)(one / HB_PAIRS), nsn = (uint32_t)(worst / HB_PAIRS);
+    ksnprintf(note, sizeof(note), "kmalloc+kfree: %u ns a pair on one core; %d cores at once %u ns each (%u k pairs/s in all, %u%% of %dx one core)",
+              ns1, n, nsn, worst ? (uint32_t)((uint64_t)HB_PAIRS * (uint64_t)n * 1000000ull / worst) : 0,
+              worst ? (uint32_t)(one * 100u / worst) : 0, n);
+    terminal_writeln(note);
+    report("the heap from every core at once, blocks freed on another core", rc == 0 && rc2 == 0 && !g_hb_fail && !bad,
+           rc || rc2 ? "a core did not answer" : g_hb_fail ? "out of memory" : bad ? err : note);
+}
+
 /* ── the TLB: global kernel pages, PCIDs (build 195) ── */
 static void t_tlb(void) {
     section("fewer TLB flushes: global kernel pages, PCIDs (build 195)");
@@ -1218,7 +1278,7 @@ int selftest_cmd(int argc, char** argv) {
         if (!only || !strcmp(only, "avx")) t_avx();
         if (!only || !strcmp(only, "syscall")) t_syscall();
         if (!only || !strcmp(only, "disk")) t_disk();
-        if (!only || !strcmp(only, "heap")) t_heap();
+        if (!only || !strcmp(only, "heap")) { t_heap(); t_heap_cores(); }
         if (!only || !strcmp(only, "tlb")) t_tlb();
         if (!only) t_net();
         if (!only) t_boottime();

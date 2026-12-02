@@ -40,7 +40,13 @@ void smp_irq0_mask(int masked);
  * 0 once they all did, -1 if one did not within timeout_ms */
 extern volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
 int  smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms);
-void smp_tlb_service(void);              /* (the KICK interrupt: kernel/idt.c) */
+void smp_tlb_service(void);
+/* fn(arg) on every running core at once - this one too - with interrupts
+ * off (on the others from the KICK interrupt); 0 once all returned, -1 if
+ * one did not within timeout_ms (it may still run fn later: arg must stay
+ * valid). For tests and benchmarks: fn must not sleep or switch tasks. */
+int  smp_call_all(void (*fn)(void*), void* arg, uint32_t timeout_ms);
+void smp_call_service(void);             /* (the KICK interrupt: kernel/idt.c) */              /* (the KICK interrupt: kernel/idt.c) */
 /* the cores found in the ACPI tables (including ones not started) */
 int  smp_cores_found(void);
 

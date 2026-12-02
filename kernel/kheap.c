@@ -24,6 +24,7 @@ typedef struct block {
 } __attribute__((aligned(16))) block_t;   /* 16 or 32 bytes: payloads stay 16-aligned */
 
 #define HEAP_MAGIC 0xB16B00B5u
+#define HEAP_CACHED 0xCAC4EB10u  /* freed, kept in a core's cache (pc_t): used for the heap */
 #define HDR        ((uint32_t)sizeof(block_t))
 #define ALIGN      16u
 #define MIN_SPLIT  64u   /* don't leave slivers smaller than this */
@@ -251,12 +252,22 @@ static int may_reclaim(void) {
     return g_reclaim && !g_reclaiming && (fl & 0x200) && cpu_id() == 0;
 }
 
+static void* pc_alloc(uint32_t need);
+void kheap_drain_cpu(void);
 void* kmalloc(size_t size) {
     if (!g_head || size == 0 || size > 0xF0000000u) return NULL;
     uint32_t need = align_up((uint32_t)size, ALIGN);
+    void* p = need <= 256 ? pc_alloc(need) : NULL;
+    if (p) return p;
     uintptr_t f = spin_lock_irq(&g_lock);
-    void* p = find_fit(need);
+    p = find_fit(need);
     spin_unlock_irq(&g_lock, f);
+    if (!p) {
+        kheap_drain_cpu();
+        f = spin_lock_irq(&g_lock);
+        p = find_fit(need);
+        spin_unlock_irq(&g_lock, f);
+    }
     if (!p && may_reclaim()) {
         /* (unlocked: dropping cached files frees heap blocks) */
         g_reclaiming = 1;
@@ -353,11 +364,8 @@ static block_t* hdr_of(void* p) {
     return (b->used == HEAP_MAGIC) ? b : NULL;
 }
 
-void kfree(void* ptr) {
-    if (!ptr) return;
-    uintptr_t f = spin_lock_irq(&g_lock);
-    block_t* b = hdr_of(ptr);
-    if (b) {                    /* (else a double free or a garbage pointer: ignored) */
+/* (heap lock held) b, a used block, back to the heap */
+static void free_locked(block_t* b) {
         g_used -= b->size;
         b->used = 0;
         merge_next(b);                          /* (a free block after it) */
@@ -371,7 +379,122 @@ void kfree(void* ptr) {
         } else {
             bin_insert(b);
         }
+}
+
+/* ── each core's cache of small blocks ──
+ * Most of what the kernel allocates is small (16-256 bytes). A block freed
+ * goes into the freeing core's cache for its size class, and a kmalloc of
+ * that class takes one from there: no lock (interrupts off, so the core's
+ * cache is its own), no shared cache line. A cache that runs dry takes
+ * PC_BATCH blocks from the heap under one lock; a full one gives back
+ * PC_BATCH, the oldest. A block may be freed on another core than the one
+ * that allocated it: it goes into that core's cache. Cached blocks are
+ * marked HEAP_CACHED (a second kfree of one is ignored, as a double free of
+ * any block); kheap_used_bytes does not count them. */
+#define PC_CLASSES 8
+#define PC_MAX     32
+#define PC_BATCH   16
+static const uint16_t g_class_size[PC_CLASSES] = { 16, 32, 48, 64, 96, 128, 192, 256 };
+static const uint8_t  g_class_of[17] = { 0, 0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7 };  /* by size / 16 */
+typedef struct {
+    uint32_t n[PC_CLASSES];
+    uint32_t bytes;                       /* in the cache */
+    void*    b[PC_CLASSES][PC_MAX];
+} __attribute__((aligned(64))) pc_t;
+static pc_t g_pc[SMP_MAX_CPUS];
+
+#ifdef KHEAP_HOST_TEST               /* (tools/test_kheap.py: one thread, and cli is not allowed) */
+static uintptr_t irq_off(void) { return 0; }
+static void irq_back(uintptr_t f) { (void)f; }
+#else
+static uintptr_t irq_off(void) { uintptr_t f; __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory"); return f; }
+static void irq_back(uintptr_t f) { if (f & 0x200) __asm__ volatile("sti" ::: "memory"); }
+#endif
+
+static pc_t* my_pc(void) {
+    int c = cpu_id();
+    return c >= 0 && c < SMP_MAX_CPUS ? &g_pc[c] : NULL;
+}
+
+/* (interrupts off) k's first `cnt` blocks back to the heap */
+static void pc_give_back(pc_t* pc, unsigned k, uint32_t cnt) {
+    if (cnt > pc->n[k]) cnt = pc->n[k];
+    if (!cnt) return;
+    spin_lock(&g_lock);
+    for (uint32_t i = 0; i < cnt; i++) {
+        block_t* b = (block_t*)((uint8_t*)pc->b[k][i] - HDR);
+        pc->bytes -= b->size;
+        b->used = HEAP_MAGIC;
+        free_locked(b);
     }
+    spin_unlock(&g_lock);
+    for (uint32_t i = cnt; i < pc->n[k]; i++) pc->b[k][i - cnt] = pc->b[k][i];
+    pc->n[k] -= cnt;
+}
+
+/* (interrupts off) PC_BATCH blocks of class k from the heap */
+static void pc_refill(pc_t* pc, unsigned k) {
+    spin_lock(&g_lock);
+    while (pc->n[k] < PC_BATCH) {
+        void* p = find_fit(g_class_size[k]);
+        if (!p) break;
+        block_t* b = (block_t*)((uint8_t*)p - HDR);
+        b->used = HEAP_CACHED;
+        pc->bytes += b->size;
+        pc->b[k][pc->n[k]++] = p;
+    }
+    spin_unlock(&g_lock);
+}
+
+static void* pc_alloc(uint32_t need) {
+    unsigned k = g_class_of[need >> 4];
+    uintptr_t f = irq_off();
+    pc_t* pc = my_pc();
+    void* p = NULL;
+    if (pc) {
+        if (!pc->n[k]) pc_refill(pc, k);
+        if (pc->n[k]) {
+            p = pc->b[k][--pc->n[k]];
+            block_t* b = (block_t*)((uint8_t*)p - HDR);
+            pc->bytes -= b->size;
+            b->used = HEAP_MAGIC;
+        }
+    }
+    irq_back(f);
+    return p;
+}
+
+/* 1 if b went into this core's cache */
+static int pc_free(block_t* b) {
+    uint32_t s = b->size;
+    if (s > 256 || (s & 15) || !s || b->used != HEAP_MAGIC) return 0;
+    unsigned k = g_class_of[s >> 4];
+    if (g_class_size[k] != s) return 0;   /* (a block the cache did not size: the heap's) */
+    uintptr_t f = irq_off();
+    pc_t* pc = my_pc();
+    if (!pc) { irq_back(f); return 0; }
+    if (pc->n[k] >= PC_MAX) pc_give_back(pc, k, PC_BATCH);
+    b->used = HEAP_CACHED;
+    pc->bytes += s;
+    pc->b[k][pc->n[k]++] = (uint8_t*)b + HDR;
+    irq_back(f);
+    return 1;
+}
+
+/* this core's cache back to the heap (out of memory; tests) */
+void kheap_drain_cpu(void) {
+    uintptr_t f = irq_off();
+    pc_t* pc = my_pc();
+    if (pc) for (unsigned k = 0; k < PC_CLASSES; k++) pc_give_back(pc, k, pc->n[k]);
+    irq_back(f);
+}
+
+void kfree(void* ptr) {
+    if (!ptr) return;
+    if (pc_free((block_t*)((uint8_t*)ptr - HDR))) return;
+    uintptr_t f = spin_lock_irq(&g_lock);
+    block_t* b = hdr_of(ptr);
+    if (b) free_locked(b);      /* (else a double free or a garbage pointer: ignored) */
     spin_unlock_irq(&g_lock, f);
 }
 
@@ -414,7 +537,7 @@ int kheap_check(char* err, int cap) {
     block_t* prev = NULL;
     for (block_t* b = g_head; b; prev = b, b = b->next) {
         const char* why = NULL;
-        if (b->used != 0 && b->used != HEAP_MAGIC) why = "a block header was overwritten";
+        if (b->used != 0 && b->used != HEAP_MAGIC && b->used != HEAP_CACHED) why = "a block header was overwritten";
         else if (b->prev != prev) why = "the list's back links are wrong";
         /* (in address order, but for a region added later - kheap_add_region,
          *  the given-back packages: it starts with a size-0 used block and may lie below) */
@@ -459,7 +582,12 @@ uint32_t kheap_free_blocks(void) {
 }
 
 uint32_t kheap_total_bytes(void) { return g_total; }
-uint32_t kheap_used_bytes(void)  { return g_used; }
+uint32_t kheap_used_bytes(void) {
+    uint32_t cached = 0;
+    int n = cpu_count();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) cached += g_pc[c].bytes;
+    return g_used > cached ? g_used - cached : 0;
+}
 
 uint32_t kheap_largest_free(void) {
     uint32_t best = 0;

@@ -1114,6 +1114,7 @@ kernel/kheap.c,mm,g_bin,3200,shared,static block_t* g_bin[FL_N][SL_N];
 kernel/kheap.c,mm,g_flmap,4,shared,"static uint32_t g_flmap, g_slmap[FL_N];"
 kernel/kheap.c,mm,g_head,8,shared,static block_t* g_head = NULL;
 kernel/kheap.c,mm,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/kheap.c,mm,g_pc,135168,cpu,static pc_t g_pc[SMP_MAX_CPUS];
 kernel/kheap.c,mm,g_reclaim,8,shared,return g_reclaim && !g_reclaiming && (fl & 0x200) && cpu_id() == 0;
 kernel/kheap.c,mm,g_reclaiming,4,shared,static int g_reclaiming;
 kernel/kheap.c,mm,g_slmap,100,shared,"static uint32_t g_flmap, g_slmap[FL_N];"
@@ -1511,6 +1512,11 @@ kernel/smp.c,sched,g_ap_stack,512,cpu,static uint64_t          g_ap_stack[SMP_MA
 kernel/smp.c,sched,g_ap_up,4,shared,static volatile int       g_ap_up;
 kernel/smp.c,sched,g_apic_id,256,cpu,static uint32_t           g_apic_id[SMP_MAX_CPUS];
 kernel/smp.c,sched,g_apic_on,4,boot,static volatile int       g_apic_on;
+kernel/smp.c,sched,g_call_arg,8,shared,static void* volatile g_call_arg;
+kernel/smp.c,sched,g_call_busy,4,stats,static volatile int g_call_busy;
+kernel/smp.c,sched,g_call_done,256,cpu,"static volatile uint32_t g_call_req[SMP_MAX_CPUS], g_call_done[SMP_MAX_CPUS];"
+kernel/smp.c,sched,g_call_fn,8,shared,g_call_fn(g_call_arg);
+kernel/smp.c,sched,g_call_req,256,cpu,"static volatile uint32_t g_call_req[SMP_MAX_CPUS], g_call_done[SMP_MAX_CPUS];"
 kernel/smp.c,sched,g_cpus,4,shared,static volatile int g_cpus = 1;
 kernel/smp.c,sched,g_extint_ioapic,4,shared,static int      g_extint_ioapic;
 kernel/smp.c,sched,g_firmware_tramp,4096,shared,static uint8_t           g_firmware_tramp[4096];
@@ -2142,6 +2148,11 @@ shell/selftest.c,shell,buf.5,4096,shared,uint8_t* buf = (uint8_t*)kmalloc(CH * 5
 shell/selftest.c,shell,d.8,672,shared,char* d;
 shell/selftest.c,shell,done.9,4,shared,static int done;
 shell/selftest.c,shell,g_fail,4,shared,"static int g_fail, g_ok;"
+shell/selftest.c,shell,g_hb_fail,4,shared,"static volatile int g_hb_ready, g_hb_n, g_hb_fail;"
+shell/selftest.c,shell,g_hb_keep,131072,cpu,static void* g_hb_keep[SMP_MAX_CPUS][HB_KEEP];
+shell/selftest.c,shell,g_hb_n,4,stats,"static volatile int g_hb_ready, g_hb_n, g_hb_fail;"
+shell/selftest.c,shell,g_hb_ns,512,cpu,static volatile uint64_t g_hb_ns[SMP_MAX_CPUS];
+shell/selftest.c,shell,g_hb_ready,4,boot,"static volatile int g_hb_ready, g_hb_n, g_hb_fail;"
 shell/selftest.c,shell,g_ok,4,boot,"static int g_fail, g_ok;"
 shell/selftest.c,shell,g_sw_after,8,shared,"static volatile uint64_t g_sw_before, g_sw_after;"
 shell/selftest.c,shell,g_sw_before,8,shared,"static volatile uint64_t g_sw_before, g_sw_after;"

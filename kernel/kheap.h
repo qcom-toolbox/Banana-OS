@@ -30,6 +30,8 @@ void kheap_set_reclaim(uint32_t (*reclaim)(uint32_t need));
  * first one in err; and how many free blocks it has */
 int      kheap_check(char* err, int cap);
 uint32_t kheap_free_blocks(void);
+/* this core's cache of small freed blocks back to the heap (kheap.c) */
+void     kheap_drain_cpu(void);
 
 /* [lo, hi) becomes heap too (memory the kernel image no longer needs) */
 void kheap_add_region(uintptr_t lo, uintptr_t hi);
