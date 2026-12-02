@@ -98,6 +98,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     timer_init();
     boottime_clock_started();
     __asm__ volatile("sti");  /* timer IRQ from here on */
+    timer_check_tick(strstr(sysinfo_get()->cmdline, "hpettick") != NULL);   /* (a clock-gated PIT: the HPET's) */
     if (!verbose) splash_start();   /* the boot screen until the system is ready */
     STEP("clock");
     rtc_init();

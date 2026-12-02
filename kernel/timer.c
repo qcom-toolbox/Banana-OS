@@ -149,11 +149,56 @@ uint32_t timer_ms(void) {
     return (uint32_t)(timer_counter()/1000000ull);
 }
 
+/* The 1 kHz IRQ 0 from the HPET instead of the PIT ("legacy replacement":
+ * its timer 0 on IRQ 0, the PIT's line cut off) - for boards whose PIT is
+ * clock-gated (Intel's "8254 clock gating", the default on many boards since
+ * ~2019): no PIT tick ever came and the first sleep (sti; hlt) never woke.
+ * Linux does the same (hpet_enable, the HPET as the boot clockevent). The
+ * counter is stopped for a moment while timer 0 is set (as hpet_set_periodic);
+ * the clock loses those microseconds. */
+static int g_hpet_tick;
+static int hpet_tick_on(void) {
+    if (!g_hpet || !(g_hpet[0] & (1u << 15))) return 0;       /* (no legacy replacement route) */
+    uint32_t t0 = g_hpet[0x100/4];
+    if (!(t0 & (1u << 4))) return 0;                           /* (timer 0 not periodic-capable) */
+    uint32_t delta = 1000000000u / (g_period_fs / 1000u);      /* (one ms in counter ticks) */
+    if (!delta) return 0;
+    uint32_t cfg = g_hpet[0x10/4];
+    g_hpet[0x10/4] = cfg & ~1u;                                /* counter stopped */
+    uint32_t now = g_hpet[0xf0/4];
+    g_hpet[0x100/4] = (t0 & ~((1u << 1) | (0x1Fu << 9) | (1u << 14))) |
+                      (1u << 2) | (1u << 3) | (1u << 6) | (1u << 8);   /* edge, on, periodic, set value, 32-bit */
+    g_hpet[0x108/4] = now + delta;
+    g_hpet[0x108/4] = delta;
+    g_hpet[0x10/4] = cfg | 1u | 2u;                            /* running, legacy replacement */
+    g_hpet_tick = 1;
+    return 1;
+}
+
+/* after sti: does IRQ 0 tick? if not (or "hpettick" asked), the HPET drives it */
+void timer_check_tick(int force) {
+    if (!force) {
+        if (!g_hpet && !g_pm_port) return;                     /* (no other clock to tell) */
+        uint32_t c0 = g_ms;
+        uint64_t t0 = timer_counter();
+        while (g_ms == c0 && timer_counter() - t0 < 50ull * 1000000ull) __asm__ volatile("pause");
+        if (g_ms != c0) return;
+    }
+    if (hpet_tick_on()) {
+        uint32_t c0 = g_ms;
+        uint64_t t0 = timer_counter();
+        while (g_ms - c0 < 3 && timer_counter() - t0 < 50ull * 1000000ull) __asm__ volatile("pause");
+        klog("clock: %s - IRQ 0 from the HPET (legacy replacement): %s\n",
+             force ? "asked for" : "no PIT tick in 50 ms (clock-gated)", g_ms - c0 >= 3 ? "ticks" : "no ticks either");
+    } else klog("clock: no PIT tick in 50 ms, and no HPET timer able to replace it\n");
+}
+
 void timer_s3_resume(uint64_t before_ns) {
     if(g_hpet)g_hpet[0x10/4]|=1;
     clock_reset(before_ns);
     uint32_t divisor=PIT_BASE/PIT_HZ;
     outb(PIT_CMD,0x34);outb(PIT_CH0,(uint8_t)divisor);outb(PIT_CH0,(uint8_t)(divisor>>8));
+    if(g_hpet_tick){g_hpet_tick=0;hpet_tick_on();}
 }
 
 uint32_t timer_ticks(void) {

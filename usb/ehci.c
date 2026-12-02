@@ -625,6 +625,13 @@ static void bios_handoff(ehci_t* e, const pci_dev_t* pd) {
             while ((pci_read32(pd->bus, pd->dev, pd->fn, (uint8_t)eecp) & (1u << 16)) &&
                    timer_ms() - start < 1000)
                 timer_idle();
+            /* a BIOS that never lets go (some boards of ~2010): taken anyway,
+             * as Linux's ehci_bios_handoff (its BIOS-owned byte cleared) */
+            if (pci_read32(pd->bus, pd->dev, pd->fn, (uint8_t)eecp) & (1u << 16)) {
+                klog("ehci: the BIOS did not hand the controller over in 1 s - taken anyway\n");
+                pci_write32(pd->bus, pd->dev, pd->fn, (uint8_t)eecp,
+                            (pci_read32(pd->bus, pd->dev, pd->fn, (uint8_t)eecp) & ~(1u << 16)) | (1u << 24));
+            }
             pci_write32(pd->bus, pd->dev, pd->fn, (uint8_t)(eecp + 4), 0);   /* no SMIs */
         }
         eecp = (v >> 8) & 0xFF;
