@@ -21,7 +21,9 @@ CFLAGS  = -m32 -mstackrealign $(COMMON) -MMD -MP
 LDFLAGS = -m elf_i386 -nostdlib -T boot/linker.ld
 # 64-bit: no red zone (interrupts run on the same stack), small code model
 # (everything below 2 GiB), no SSE (so interrupt handlers need not save it)
-CFLAGS64  = -m64 -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP
+# x86-64-v1 baseline (any 64-bit x86): newer features only through CPUID
+# checks at run time (kernel/fpu.c XSAVE/AVX with OSXSAVE+XGETBV, RDRAND, PCID)
+CFLAGS64  = -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP
 LDFLAGS64 = -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T boot/linker64.ld
 AS      = nasm
 

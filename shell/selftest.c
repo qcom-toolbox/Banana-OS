@@ -171,6 +171,9 @@ static void t_cores(void) {
     report("threads calling malloc / free / a lock", 1, note);
     if (n < 2) skip("they spread over the cores", "one core here (QEMU: SMP=4)");
     else report("they spread over the cores", cores >= 2, cores >= 2 ? "" : "all stayed on one core");
+    /* a pool handed work through semaphores every round (sdk/lib/gl.c's
+     * frames): the waits sleep on their own cores (task_park) */
+    report("a thread pool: every band of 400 rounds done, timed waits on time", run("pool", NULL, NULL) == 0, "");
 }
 
 static void t_clock(void) {

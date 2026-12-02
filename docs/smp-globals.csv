@@ -1,0 +1,2257 @@
+file,subsystem,symbol,bytes,class,declaration
+kernel/acpi.c,irq-time,g_evt_a,2,shared,"static uint16_t g_evt_a, g_evt_b;"
+kernel/acpi.c,irq-time,g_evt_b,2,shared,"static uint16_t g_evt_a, g_evt_b;"
+kernel/acpi.c,irq-time,g_evt_len,1,shared,static uint8_t  g_evt_len;
+kernel/acpi_sleep.c,irq-time,alarm_saved,4,shared,static uint8_t alarm_saved[4];
+kernel/acpi_sleep.c,irq-time,busy,4,stats,"static int ndevices,busy;"
+kernel/acpi_sleep.c,irq-time,devices,8576,shared,static saved_pci devices[32];
+kernel/acpi_sleep.c,irq-time,ndevices,4,shared,"static int ndevices,busy;"
+kernel/acpi_sleep.c,irq-time,pm,24,shared,static platform pm;
+kernel/acpi_sleep.c,irq-time,resumes,4,shared,static unsigned resumes;
+kernel/acpi_sleep.c,irq-time,s3_context,8,shared,uintptr_t s3_context;
+kernel/ahci.c,storage-drv,g_hba,96,object,static hba_t  g_hba[MAX_HBA];
+kernel/ahci.c,storage-drv,g_nhba,4,object,static int    g_nhba;
+kernel/ahci.c,storage-drv,g_nports,4,object,static int    g_nports;
+kernel/ahci.c,storage-drv,g_ports,896,object,static port_t g_ports[MAX_DEV];
+kernel/ahci.c,storage-drv,g_probed,4,object,static int    g_probed;
+kernel/ahci.c,storage-drv,g_status,512,stats,static char   g_status[512];
+kernel/ahci.c,storage-drv,id.0,512,object,static uint16_t id[256] __attribute__((aligned(16)));
+kernel/amdgpu_drm.c,gpu,g_card,8,object,static radeon_t* g_card;
+kernel/amdgpu_drm.c,gpu,g_ctx,8192,object,static ctx_t    g_ctx[CTX_MAX];
+kernel/amdgpu_drm.c,gpu,g_ctx_ids,8,object,static uint64_t g_ctx_ids;
+kernel/amdgpu_drm.c,gpu,g_faults,4,object,"static uint32_t g_submits, g_rejected, g_faults;"
+kernel/amdgpu_drm.c,gpu,g_gtt_size,8,object,"static uint64_t g_vram_used, g_vis_used, g_gtt_used, g_gtt_size;"
+kernel/amdgpu_drm.c,gpu,g_gtt_used,8,object,"static uint64_t g_vram_used, g_vis_used, g_gtt_used, g_gtt_size;"
+kernel/amdgpu_drm.c,gpu,g_inv_hi,8,object,"static uint64_t g_vis_lo, g_vis_hi, g_inv_lo, g_inv_hi;"
+kernel/amdgpu_drm.c,gpu,g_inv_lo,8,object,"static uint64_t g_vis_lo, g_vis_hi, g_inv_lo, g_inv_hi;"
+kernel/amdgpu_drm.c,gpu,g_list,16384,object,static list_t   g_list[LIST_MAX];
+kernel/amdgpu_drm.c,gpu,g_lock,4,sync,static volatile int g_lock;
+kernel/amdgpu_drm.c,gpu,g_nobj,4,object,static uint32_t g_nobj;
+kernel/amdgpu_drm.c,gpu,g_nva,4,object,static uint32_t g_nva;
+kernel/amdgpu_drm.c,gpu,g_obj,8,object,static obj_t*   g_obj;
+kernel/amdgpu_drm.c,gpu,g_rejected,4,object,"static uint32_t g_submits, g_rejected, g_faults;"
+kernel/amdgpu_drm.c,gpu,g_space,480,object,static space_t  g_space[SPACES];
+kernel/amdgpu_drm.c,gpu,g_submits,4,object,"static uint32_t g_submits, g_rejected, g_faults;"
+kernel/amdgpu_drm.c,gpu,g_sync,65536,object,static sync_t   g_sync[SYNC_MAX];
+kernel/amdgpu_drm.c,gpu,g_ufmap,512,object,static uint8_t  g_ufmap[UF_GART_PAGES / 8];
+kernel/amdgpu_drm.c,gpu,g_up,4,object,static int g_up;
+kernel/amdgpu_drm.c,gpu,g_va,8,object,static va_t*    g_va;
+kernel/amdgpu_drm.c,gpu,g_vis_hi,8,object,"static uint64_t g_vis_lo, g_vis_hi, g_inv_lo, g_inv_hi;"
+kernel/amdgpu_drm.c,gpu,g_vis_lo,8,object,"static uint64_t g_vis_lo, g_vis_hi, g_inv_lo, g_inv_hi;"
+kernel/amdgpu_drm.c,gpu,g_vis_used,8,object,"static uint64_t g_vram_used, g_vis_used, g_gtt_used, g_gtt_size;"
+kernel/amdgpu_drm.c,gpu,g_vmap,8,object,static uint8_t* g_vmap;
+kernel/amdgpu_drm.c,gpu,g_vram_cpu,8,object,static uintptr_t g_vram_cpu;
+kernel/amdgpu_drm.c,gpu,g_vram_used,8,object,"static uint64_t g_vram_used, g_vis_used, g_gtt_used, g_gtt_size;"
+kernel/aml_host.c,irq-time,active_work,4,shared,static unsigned active_work;
+kernel/aml_host.c,irq-time,aml_bytes,4,stats,static uint32_t aml_bytes;
+kernel/aml_host.c,irq-time,sci,24,shared,static aml_irq_t sci;
+kernel/aml_host.c,irq-time,work_head,8,shared,"static work_t *work_head,*work_tail;"
+kernel/aml_host.c,irq-time,work_tail,8,shared,"static work_t *work_head,*work_tail;"
+kernel/app.c,apps,g_alarm_task,4,shared,static int g_alarm_task = -1;
+kernel/app.c,apps,g_api,1352,shared,static banana_api_t g_api;
+kernel/app.c,apps,g_elf_page,8,shared,static uintptr_t g_elf_page;
+kernel/app.c,apps,g_elf_span,8,shared,static uint64_t g_elf_span;
+kernel/app.c,apps,g_ended,128,shared,static ended_t g_ended[16];
+kernel/app.c,apps,g_ended_at,4,shared,static int g_ended_at;
+kernel/app.c,apps,g_env_home,80,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/app.c,apps,g_env_logname,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/app.c,apps,g_env_user,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/app.c,apps,g_held,8192,task,static kfile_t* g_held[TASK_MAX][HELD_MAX];
+kernel/app.c,apps,g_insys,512,task,static uint16_t g_insys[TASK_MAX];
+kernel/app.c,apps,g_kjob,2048,task,static kjob_t* g_kjob[TASK_MAX];
+kernel/app.c,apps,g_lastip,2048,task,static uintptr_t g_lastip[TASK_MAX];
+kernel/app.c,apps,g_local,169,shared,static uint8_t g_local[API_SLOTS];
+kernel/app.c,apps,g_nheld,256,task,static uint8_t  g_nheld[TASK_MAX];
+kernel/app.c,apps,g_npr,4,shared,"static int g_npr, g_pr_next;"
+kernel/app.c,apps,g_pid_app,512,task,static int16_t g_pid_app[TASK_MAX];
+kernel/app.c,apps,g_pid_thr,256,task,static int8_t  g_pid_thr[TASK_MAX];
+kernel/app.c,apps,g_pr,26624,shared,static prof_range_t g_pr[PROF_RANGES];
+kernel/app.c,apps,g_pr_next,4,shared,"static int g_npr, g_pr_next;"
+kernel/app.c,apps,g_procs,1079040,task,static app_proc_t g_procs[APP_MAX];
+kernel/app.c,apps,g_seq,4,shared,static int g_seq = 100;
+kernel/app.c,apps,g_spec,4056,shared,static sysspec_t g_spec[API_SLOTS];
+kernel/app.c,apps,g_sysframe,2048,task,static void* g_sysframe[TASK_MAX];
+kernel/app.c,apps,g_vm_exit_at,512,cpu,static uint64_t g_vm_exit_at[SMP_MAX_CPUS];
+kernel/app.c,apps,g_vm_exits,4,shared,static int      g_vm_exits = -1;
+kernel/app.c,apps,g_vm_probe_at,512,cpu,static uint64_t g_vm_probe_at[SMP_MAX_CPUS];
+kernel/app.c,apps,g_vm_probe_calls,256,cpu,static unsigned g_vm_probe_calls[SMP_MAX_CPUS];
+kernel/app.c,apps,g_waiters,4096,shared,static struct { volatile int* addr; int pid; } g_waiters[WAITERS];
+kernel/app.c,apps,src.3,3840,shared,static repo_source_t src[16];
+kernel/applesmc.c,apps,g_smc,4,shared,static int g_smc;
+kernel/appmem.c,apps,g_fault_base,8,boot,
+kernel/appmem.c,apps,g_fault_size,4,shared,
+kernel/appmem.c,apps,g_kernel_cr3,8,shared,
+kernel/appwin.c,desktop,g_awlock,4,sync,static volatile int g_awlock;
+kernel/appwin.c,desktop,g_capture,32,shared,"static mouse_capture_t g_capture = {.win=-1,.owner=-1};"
+kernel/appwin.c,desktop,g_capture_escape,4,shared,static uint32_t g_capture_escape;
+kernel/appwin.c,desktop,g_drawn_focused,4,shared,static int      g_drawn_focused;
+kernel/appwin.c,desktop,g_drawn_gen,4,shared,static uint32_t g_drawn_gen;
+kernel/appwin.c,desktop,g_esc,4,shared,static int      g_esc;
+kernel/appwin.c,desktop,g_focused,4,shared,static int      g_focused;
+kernel/appwin.c,desktop,g_gen,4,shared,static uint32_t g_gen;
+kernel/appwin.c,desktop,g_killed,256,shared,static int      g_killed[64];
+kernel/appwin.c,desktop,g_media_owner,4,shared,"static int g_media_win = -1, g_media_owner = -1;"
+kernel/appwin.c,desktop,g_media_win,4,shared,"static int g_media_win = -1, g_media_owner = -1;"
+kernel/appwin.c,desktop,g_new_window,4,shared,static int      g_new_window;
+kernel/appwin.c,desktop,g_norder,4,shared,static int      g_norder;
+kernel/appwin.c,desktop,g_order,128,shared,static int      g_order[APPWIN_MAX];
+kernel/appwin.c,desktop,g_w,58112,shared,static awin_t   g_w[APPWIN_MAX];
+kernel/ata.c,storage-drv,g_bm,2,object,static uint16_t g_bm;
+kernel/ata.c,storage-drv,g_chan_lock,16,sync,"static iowait_t g_chan_lock[2] = { IOWAIT_INIT, IOWAIT_INIT };"
+kernel/ata.c,storage-drv,g_dma_off,4,object,static int      g_dma_off;
+kernel/ata.c,storage-drv,g_dma_probed,4,object,static int  g_dma_probed;
+kernel/ata.c,storage-drv,g_has48,4,object,static uint8_t g_has48[2][2];
+kernel/ata.c,storage-drv,g_irq_done,8,object,static volatile int g_irq_done[2];
+kernel/ata.c,storage-drv,g_lba48,4,object,static uint8_t g_lba48[2][2];
+kernel/ata.c,storage-drv,g_prd,512,object,static uint32_t g_prd[2][PRD_N * 2] __attribute__((aligned(256)));
+kernel/audio.c,audio-video,g_ac_bdl,8,object,static uint32_t* g_ac_bdl;
+kernel/audio.c,audio-video,g_ac_in_bdl,8,object,static uint32_t* g_ac_in_bdl;
+kernel/audio.c,audio-video,g_afg,4,object,static int       g_afg;
+kernel/audio.c,audio-video,g_builtin_name,112,object,static char          g_builtin_name[112];
+kernel/audio.c,audio-video,g_cad,4,object,static int       g_cad;
+kernel/audio.c,audio-video,g_card_irqs,4,object,"static uint32_t g_late, g_gap_max, g_card_irqs;"
+kernel/audio.c,audio-video,g_card_name,112,object,"static char          g_card_name[112] = ""none"";"
+kernel/audio.c,audio-video,g_clflush,4,object,static int g_clflush = -1;
+kernel/audio.c,audio-video,g_codec_name,40,object,static char g_codec_name[40];
+kernel/audio.c,audio-video,g_corb,8,object,static uint32_t* g_corb;
+kernel/audio.c,audio-video,g_corb_mask,2,object,"static uint16_t  g_corb_mask = 0xFF, g_rirb_mask = 0xFF;"
+kernel/audio.c,audio-video,g_corb_wp,2,object,"static uint16_t  g_corb_wp, g_rirb_rp;"
+kernel/audio.c,audio-video,g_data_end,8,object,"static uint64_t      g_hw_abs, g_wr_abs, g_data_end;"
+kernel/audio.c,audio-video,g_gap_max,4,object,"static uint32_t g_late, g_gap_max, g_card_irqs;"
+kernel/audio.c,audio-video,g_hda,8,object,static volatile uint8_t* g_hda;
+kernel/audio.c,audio-video,g_hda_bdl,8,object,static uint64_t* g_hda_bdl;
+kernel/audio.c,audio-video,g_hda_in_bdl,8,object,static uint64_t* g_hda_in_bdl;
+kernel/audio.c,audio-video,g_hda_irq,4,object,static int       g_hda_irq;
+kernel/audio.c,audio-video,g_hw_abs,8,object,"static uint64_t      g_hw_abs, g_wr_abs, g_data_end;"
+kernel/audio.c,audio-video,g_icmd,4,object,static int       g_icmd;
+kernel/audio.c,audio-video,g_in_cad,4,object,static int       g_in_cad = -1;
+kernel/audio.c,audio-video,g_in_role,16,object,static char      g_in_role[16];
+kernel/audio.c,audio-video,g_last_feed_ms,4,stats,"static uint32_t g_win_ms, g_last_feed_ms;"
+kernel/audio.c,audio-video,g_last_hw,4,object,static uint32_t      g_last_hw;
+kernel/audio.c,audio-video,g_late,4,object,"static uint32_t g_late, g_gap_max, g_card_irqs;"
+kernel/audio.c,audio-video,g_nabm,2,object,"static uint16_t g_nam, g_nabm;"
+kernel/audio.c,audio-video,g_nam,2,object,"static uint16_t g_nam, g_nabm;"
+kernel/audio.c,audio-video,g_outputs,40,object,static char g_outputs[40];
+kernel/audio.c,audio-video,g_qcount,4,stats,"static volatile uint32_t g_qhead, g_qtail, g_qcount;"
+kernel/audio.c,audio-video,g_qhead,4,object,"static volatile uint32_t g_qhead, g_qtail, g_qcount;"
+kernel/audio.c,audio-video,g_qtail,4,object,* g_qtail;
+kernel/audio.c,audio-video,g_queue,8,object,static uint8_t*      g_queue;
+kernel/audio.c,audio-video,g_rate,4,object,static uint32_t g_rate;
+kernel/audio.c,audio-video,g_ring,8,object,static uint8_t*      g_ring;
+kernel/audio.c,audio-video,g_rirb,8,object,static uint64_t* g_rirb;
+kernel/audio.c,audio-video,g_rirb_mask,2,object,"static uint16_t  g_corb_mask = 0xFF, g_rirb_mask = 0xFF;"
+kernel/audio.c,audio-video,g_rirb_rp,2,object,"static uint16_t  g_corb_wp, g_rirb_rp;"
+kernel/audio.c,audio-video,g_running,4,object,static volatile int  g_running;
+kernel/audio.c,audio-video,g_sd,4,object,static uint32_t  g_sd;
+kernel/audio.c,audio-video,g_sd_in,4,object,static uint32_t  g_sd_in;
+kernel/audio.c,audio-video,g_sidx,4,object,static int       g_sidx;
+kernel/audio.c,audio-video,g_volume,4,object,static int           g_volume = 80;
+kernel/audio.c,audio-video,g_win_hw,8,object,static uint64_t g_win_hw;
+kernel/audio.c,audio-video,g_win_ms,4,stats,"static uint32_t g_win_ms, g_last_feed_ms;"
+kernel/audio.c,audio-video,g_wp,4,object,static uint32_t      g_wp;
+kernel/audio.c,audio-video,g_wr_abs,8,object,"static uint64_t      g_hw_abs, g_wr_abs, g_data_end;"
+kernel/audio.c,audio-video,g_zero_abs,8,object,static uint64_t      g_zero_abs;
+kernel/audio.c,audio-video,n.2,4,object,uint32_t n = RING - zp;
+kernel/audioin.c,audio-video,g_abs,8,object,static volatile uint64_t g_abs;
+kernel/audioin.c,audio-video,g_builtin_name,112,object,static char              g_builtin_name[112];
+kernel/audioin.c,audio-video,g_clflush,4,object,static int               g_clflush = -1;
+kernel/audioin.c,audio-video,g_last,4,object,static uint32_t          g_last;
+kernel/audioin.c,audio-video,g_name,112,object,"static char              g_name[112] = ""none"";"
+kernel/audioin.c,audio-video,g_off,8,object,static uint64_t          g_off;
+kernel/audioin.c,audio-video,g_on,4,object,static volatile int      g_on;
+kernel/audioin.c,audio-video,g_overruns,4,object,static uint32_t          g_overruns;
+kernel/audioin.c,audio-video,g_peak,4,object,"static int               g_peak, g_peak_shown;"
+kernel/audioin.c,audio-video,g_peak_ms,4,stats,static uint32_t          g_peak_ms;
+kernel/audioin.c,audio-video,g_peak_shown,4,object,"static int               g_peak, g_peak_shown;"
+kernel/audioin.c,audio-video,g_ring,8,object,static uint8_t*          g_ring;
+kernel/audioin.c,audio-video,g_users,4,object,static volatile int      g_users;
+kernel/audioin.c,audio-video,n.0,4,object,static uint32_t n;
+kernel/bhistory.c,kernel-misc,g_loaded,4,shared,"static int g_n, g_loaded;"
+kernel/bhistory.c,kernel-misc,g_n,4,stats,"static int g_n, g_loaded;"
+kernel/bhistory.c,kernel-misc,g_seq,4,shared,static uint32_t g_seq;
+kernel/bhistory.c,kernel-misc,g_v,73920,shared,static visit_t g_v[BH_MAX];
+kernel/blockdev.c,fs,g_bd,2944,shared,static blockdev_t g_bd[BLOCKDEV_MAX];
+kernel/blockdev.c,fs,g_go,4,shared,static volatile int g_go;
+kernel/boottime.c,kernel-misc,g_clock,4,sync,static int    g_clock;
+kernel/boottime.c,kernel-misc,g_marks,2048,shared,static mark_t g_marks[MAX_STEPS];
+kernel/boottime.c,kernel-misc,g_n,4,stats,static int    g_n;
+kernel/browser.c,desktop,again.3,64,shared,static kjmp_buf_t again;
+kernel/browser.c,desktop,done.7,4,shared,static int done;
+kernel/browser.c,desktop,g_addr_all,4,shared,"static int        g_addr_focus, g_addr_all;"
+kernel/browser.c,desktop,g_addr_cur,4,shared,static int g_addr_cur;
+kernel/browser.c,desktop,g_addr_focus,4,shared,"static int        g_addr_focus, g_addr_all;"
+kernel/browser.c,desktop,g_addr_view,4,shared,static int g_addr_view;
+kernel/browser.c,desktop,g_alert,256,shared,static char       g_alert[256];
+kernel/browser.c,desktop,g_cmd_head,4,shared,"static int        g_cmd_head, g_cmd_tail;"
+kernel/browser.c,desktop,g_cmd_tail,4,shared,"static int        g_cmd_head, g_cmd_tail;"
+kernel/browser.c,desktop,g_cmds,384,shared,static cmd_t      g_cmds[32];
+kernel/browser.c,desktop,g_cookie_hdr,8192,shared,static char g_cookie_hdr[8192];
+kernel/browser.c,desktop,g_cookies,152576,shared,static cookie_t g_cookies[COOKIES];
+kernel/browser.c,desktop,g_cookies_dirty,4,shared,"static int g_cookies_dirty, g_cookies_loaded;"
+kernel/browser.c,desktop,g_cookies_loaded,4,shared,"static int g_cookies_dirty, g_cookies_loaded;"
+kernel/browser.c,desktop,g_cur,4,shared,"static int        g_ntabs, g_cur;"
+kernel/browser.c,desktop,g_dl_announced,4,shared,static int        g_dl_announced;
+kernel/browser.c,desktop,g_dl_follow,4,shared,static int        g_dl_follow;
+kernel/browser.c,desktop,g_dl_follow_msg,200,shared,static char       g_dl_follow_msg[200];
+kernel/browser.c,desktop,g_dl_follow_tab,8,shared,static void*      g_dl_follow_tab;
+kernel/browser.c,desktop,g_dl_new,4,shared,static int        g_dl_new;
+kernel/browser.c,desktop,g_dl_url,8192,shared,static char g_dl_url[URL_MAX];
+kernel/browser.c,desktop,g_env,144,shared,static page_env_t g_env;
+kernel/browser.c,desktop,g_gen,4,shared,static uint32_t   g_gen;
+kernel/browser.c,desktop,g_go_url,8192,shared,static char       g_go_url[URL_MAX];
+kernel/browser.c,desktop,g_live_down,80,shared,static uint8_t g_live_down[NLIVE];
+kernel/browser.c,desktop,g_live_page,8,shared,static page_t* g_live_page;
+kernel/browser.c,desktop,g_live_prev,80,shared,static uint8_t g_live_prev[NLIVE];
+kernel/browser.c,desktop,g_load_btype,128,shared,static char g_load_btype[128];
+kernel/browser.c,desktop,g_menu_link,8192,shared,static char g_menu_link[URL_MAX];
+kernel/browser.c,desktop,g_ncookies,4,shared,static int g_ncookies;
+kernel/browser.c,desktop,g_ntabs,4,shared,"static int        g_ntabs, g_cur;"
+kernel/browser.c,desktop,g_open,4,shared,static int        g_open;
+kernel/browser.c,desktop,g_page_mem,4,shared,static uint32_t   g_page_mem = 48u << 20;
+kernel/browser.c,desktop,g_pick_done,4,shared,"static volatile int g_pick_on, g_pick_done;"
+kernel/browser.c,desktop,g_pick_node,8,shared,static dom_node_t*  g_pick_node;
+kernel/browser.c,desktop,g_pick_on,4,boot,"static volatile int g_pick_on, g_pick_done;"
+kernel/browser.c,desktop,g_pick_page,8,shared,static page_t*      g_pick_page;
+kernel/browser.c,desktop,g_pick_path,512,shared,static char         g_pick_path[FS_PATH_LEN];
+kernel/browser.c,desktop,g_press,4,shared,"static int        g_press, g_selecting, g_sel_on;"
+kernel/browser.c,desktop,g_px,4,shared,"static int        g_px, g_py, g_sx, g_sy;"
+kernel/browser.c,desktop,g_py,4,shared,"static int        g_px, g_py, g_sx, g_sy;"
+kernel/browser.c,desktop,g_quiet_lock,4,sync,static spinlock_t g_quiet_lock;
+kernel/browser.c,desktop,g_quiet_n,32,stats,"static int g_quiet_pid[QUIET_MAX], g_quiet_n[QUIET_MAX];"
+kernel/browser.c,desktop,g_quiet_pid,32,shared,"static int g_quiet_pid[QUIET_MAX], g_quiet_n[QUIET_MAX];"
+kernel/browser.c,desktop,g_rc_mx,4,shared,"static int  g_rc_mx, g_rc_my;"
+kernel/browser.c,desktop,g_rc_my,4,shared,"static int  g_rc_mx, g_rc_my;"
+kernel/browser.c,desktop,g_render_req,4,shared,static int        g_render_req;
+kernel/browser.c,desktop,g_sb_drag,4,shared,"static int        g_sb_drag, g_sb_drag_dy;"
+kernel/browser.c,desktop,g_sb_drag_dy,4,shared,"static int        g_sb_drag, g_sb_drag_dy;"
+kernel/browser.c,desktop,g_sel_on,4,boot,"static int        g_press, g_selecting, g_sel_on;"
+kernel/browser.c,desktop,g_selecting,4,shared,"static int        g_press, g_selecting, g_sel_on;"
+kernel/browser.c,desktop,g_status_tab,8,stats,static tab_t*     g_status_tab;
+kernel/browser.c,desktop,g_sug,24,shared,"static int g_sug[SUG_MAX], g_sug_n, g_sug_sel = -1;"
+kernel/browser.c,desktop,g_sug_n,4,stats,"static int g_sug[SUG_MAX], g_sug_n, g_sug_sel = -1;"
+kernel/browser.c,desktop,g_sug_sel,4,shared,"static int g_sug[SUG_MAX], g_sug_n, g_sug_sel = -1;"
+kernel/browser.c,desktop,g_sx,4,shared,"static int        g_px, g_py, g_sx, g_sy;"
+kernel/browser.c,desktop,g_sy,4,shared,"static int        g_px, g_py, g_sx, g_sy;"
+kernel/browser.c,desktop,g_tabs,64,shared,static tab_t*     g_tabs[MAX_TABS];
+kernel/browser.c,desktop,g_task,4,shared,static int        g_task = -1;
+kernel/browser.c,desktop,g_use_libjs,4,shared,static int g_use_libjs=1;
+kernel/browser.c,desktop,g_vh,4,shared,"static int        g_vw, g_vh;"
+kernel/browser.c,desktop,g_view,8,shared,static uint32_t*  g_view;
+kernel/browser.c,desktop,g_vw,4,shared,"static int        g_vw, g_vh;"
+kernel/browser.c,desktop,g_win,100,shared,"static win_geom_t g_win = { .x = 30, .y = 14, .w = 740, .h = 540, .min_w = 360, .min_h = 240 };"
+kernel/browser.c,desktop,g_work_tab,8,shared,static tab_t* g_work_tab;
+kernel/browser.c,desktop,last_gen.0,4,shared,"static uint32_t last_gen, last_tick;"
+kernel/browser.c,desktop,last_tick.1,4,shared,"static uint32_t last_gen, last_tick;"
+kernel/browser.c,desktop,recover.4,64,shared,static kjmp_buf_t recover;
+kernel/browser.c,desktop,started.2,4,shared,static int started;
+kernel/browser_test.c,desktop,done,4,shared,"static int running,done,nrows,overflow;"
+kernel/browser_test.c,desktop,live_site,4,shared,static int live_site;
+kernel/browser_test.c,desktop,nrows,4,shared,"static int running,done,nrows,overflow;"
+kernel/browser_test.c,desktop,overflow,4,shared,"static int running,done,nrows,overflow;"
+kernel/browser_test.c,desktop,recovery,64,shared,static kjmp_buf_t recovery;
+kernel/browser_test.c,desktop,rows,29184,shared,"static struct { char name[100],note[200];int ok; } rows[96];"
+kernel/browser_test.c,desktop,running,4,shared,"static int running,done,nrows,overflow;"
+kernel/builtin_apps.c,kernel-misc,g_cd_crc,8,shared,static uint32_t* g_cd_crc;
+kernel/builtin_apps.c,kernel-misc,g_cd_payload,8,shared,static uint64_t  g_cd_payload;
+kernel/builtin_apps.c,kernel-misc,g_fresh,2048,shared,static char g_fresh[64][32];
+kernel/builtin_apps.c,kernel-misc,g_nfresh,4,shared,static int  g_nfresh;
+kernel/builtin_apps.c,kernel-misc,g_released,4,shared,static int g_released;
+kernel/builtin_apps.c,kernel-misc,g_released_bytes,4,stats,static uint32_t g_released_bytes;
+kernel/calpanel.c,kernel-misc,g_month,4,shared,"static int g_year, g_month;"
+kernel/calpanel.c,kernel-misc,g_open,4,shared,"static int g_open, g_px, g_py;"
+kernel/calpanel.c,kernel-misc,g_px,4,shared,"static int g_open, g_px, g_py;"
+kernel/calpanel.c,kernel-misc,g_py,4,shared,"static int g_open, g_px, g_py;"
+kernel/calpanel.c,kernel-misc,g_sd,4,shared,"static int g_sy, g_sm, g_sd;"
+kernel/calpanel.c,kernel-misc,g_sm,4,shared,"static int g_sy, g_sm, g_sd;"
+kernel/calpanel.c,kernel-misc,g_sy,4,shared,"static int g_sy, g_sm, g_sd;"
+kernel/calpanel.c,kernel-misc,g_year,4,shared,"static int g_year, g_month;"
+kernel/clipboard.c,desktop,done.0,4,shared,static int done;
+kernel/clipboard.c,desktop,g_gen,4,shared,static uint32_t g_gen;
+kernel/clipboard.c,desktop,g_hgen,4,shared,static uint32_t    g_hgen;
+kernel/clipboard.c,desktop,g_hist,400,shared,static clip_item_t g_hist[CLIP_HIST_MAX];
+kernel/clipboard.c,desktop,g_len,4,shared,static uint32_t g_len;
+kernel/clipboard.c,desktop,g_lock,4,sync,static spinlock_t  g_lock = SPINLOCK_INIT;
+kernel/clipboard.c,desktop,g_nhist,4,shared,static int         g_nhist;
+kernel/clipboard.c,desktop,g_text,8,shared,static char*    g_text;
+kernel/crash.c,kernel-misc,entered.0,4,shared,static volatile int entered;
+kernel/crash.c,kernel-misc,g_owner,4,shared,static volatile int g_owner = -1;
+kernel/crash.c,kernel-misc,g_preview,4,shared,static volatile int g_preview;
+kernel/crc32c.c,kernel-misc,g_made,4,shared,static int      g_made;
+kernel/crc32c.c,kernel-misc,g_tab,1024,shared,static uint32_t g_tab[256];
+kernel/ctxmenu.c,kernel-misc,g_arg,8,shared,static void*    g_arg;
+kernel/ctxmenu.c,kernel-misc,g_cb,8,shared,static ctx_cb_t g_cb;
+kernel/ctxmenu.c,kernel-misc,g_dis,96,shared,"static int      g_id[CTX_MAX_ITEMS], g_dis[CTX_MAX_ITEMS];"
+kernel/ctxmenu.c,kernel-misc,g_gen,4,shared,static uint32_t g_gen;
+kernel/ctxmenu.c,kernel-misc,g_h,4,shared,"static int      g_x, g_y, g_w, g_h;"
+kernel/ctxmenu.c,kernel-misc,g_hover,4,shared,"static int      g_n, g_hover = -1;"
+kernel/ctxmenu.c,kernel-misc,g_id,96,shared,"static int      g_id[CTX_MAX_ITEMS], g_dis[CTX_MAX_ITEMS];"
+kernel/ctxmenu.c,kernel-misc,g_label,960,shared,static char     g_label[CTX_MAX_ITEMS][40];
+kernel/ctxmenu.c,kernel-misc,g_n,4,stats,"static int      g_n, g_hover = -1;"
+kernel/ctxmenu.c,kernel-misc,g_open,4,shared,static int      g_open;
+kernel/ctxmenu.c,kernel-misc,g_w,4,shared,"static int      g_x, g_y, g_w, g_h;"
+kernel/ctxmenu.c,kernel-misc,g_x,4,shared,"static int      g_x, g_y, g_w, g_h;"
+kernel/ctxmenu.c,kernel-misc,g_y,4,shared,"static int      g_x, g_y, g_w, g_h;"
+kernel/deflate.c,kernel-misc,g_crc_table,1024,shared,static uint32_t g_crc_table[256];
+kernel/devmgr.c,kernel-misc,g_act,64,shared,"static struct { int x, y, w, id; } g_act[4];"
+kernel/devmgr.c,kernel-misc,g_act_n,4,stats,static int g_act_n;
+kernel/devmgr.c,kernel-misc,g_by_conn,4,shared,static int        g_by_conn;
+kernel/devmgr.c,kernel-misc,g_cat_open,18,shared,static uint8_t    g_cat_open[DC_COUNT];
+kernel/devmgr.c,kernel-misc,g_check_ms,4,stats,"static uint32_t   g_check_ms, g_hw_sig;"
+kernel/devmgr.c,kernel-misc,g_dev,8,shared,static device_t*  g_dev;
+kernel/devmgr.c,kernel-misc,g_dev_closed,128,shared,static uint8_t    g_dev_closed[DEV_MAX];
+kernel/devmgr.c,kernel-misc,g_gen,4,shared,static uint32_t   g_gen = 1;
+kernel/devmgr.c,kernel-misc,g_hw_sig,4,shared,"static uint32_t   g_check_ms, g_hw_sig;"
+kernel/devmgr.c,kernel-misc,g_n,4,stats,static int        g_n;
+kernel/devmgr.c,kernel-misc,g_nav,1292,shared,static kbnav_t    g_nav;
+kernel/devmgr.c,kernel-misc,g_nrows,4,shared,static int   g_nrows;
+kernel/devmgr.c,kernel-misc,g_open,4,shared,static int        g_open;
+kernel/devmgr.c,kernel-misc,g_rows,588,shared,static row_t g_rows[MAX_ROWS];
+kernel/devmgr.c,kernel-misc,g_scroll,4,shared,static int        g_scroll;
+kernel/devmgr.c,kernel-misc,g_sel_idx,4,shared,"static int        g_sel_kind, g_sel_idx;"
+kernel/devmgr.c,kernel-misc,g_sel_kind,4,shared,"static int        g_sel_kind, g_sel_idx;"
+kernel/devmgr.c,kernel-misc,g_status,96,stats,static char       g_status[96];
+kernel/devmgr.c,kernel-misc,g_tb_w,12,shared,"static int g_tb_x[3], g_tb_w[3];"
+kernel/devmgr.c,kernel-misc,g_tb_x,12,shared,"static int g_tb_x[3], g_tb_w[3];"
+kernel/devmgr.c,kernel-misc,g_win,100,shared,"static win_geom_t g_win = { .x = 70, .y = 40, .w = 720, .h = 500, .min_w = 520, .min_h = 340 };"
+kernel/devmgr.c,kernel-misc,last_ms.0,4,stats,static uint32_t last_ms;
+kernel/devmgr.c,kernel-misc,last_r.1,4,shared,static int last_r = -1;
+kernel/disk.c,fs,g_bounce,262144,shared,static uint8_t      g_bounce[BOUNCE] __attribute__((aligned(4096)));
+kernel/disk.c,fs,g_bounce_lock,8,sync,static iowait_t g_bounce_lock = IOWAIT_INIT;
+kernel/disk.c,fs,g_extra,1680,shared,static ata_disk_t g_extra[DISK_MAX];
+kernel/disk.c,fs,g_io_busy_ns,8,stats,"static uint64_t g_io_rd, g_io_wr, g_io_busy_ns;"
+kernel/disk.c,fs,g_io_rd,8,shared,"static uint64_t g_io_rd, g_io_wr, g_io_busy_ns;"
+kernel/disk.c,fs,g_io_wr,8,shared,"static uint64_t g_io_rd, g_io_wr, g_io_busy_ns;"
+kernel/disk.c,fs,g_nextra,4,shared,static int        g_nextra;
+kernel/disk.c,fs,pvd.0,2048,shared,static uint8_t pvd[2048] __attribute__((aligned(16)));
+kernel/diskmgr.c,fs,g_check_ms,4,stats,"static uint32_t   g_check_ms, g_hw_sig;"
+kernel/diskmgr.c,fs,g_disks,8,shared,static dp_disk_t* g_disks;
+kernel/diskmgr.c,fs,g_dlg,4,shared,static int  g_dlg;
+kernel/diskmgr.c,fs,g_dlg_focus,4,shared,"static int  g_dlg_fs = DP_FAT32, g_dlg_scheme = DP_MBR, g_dlg_focus;"
+kernel/diskmgr.c,fs,g_dlg_fs,4,shared,"static int  g_dlg_fs = DP_FAT32, g_dlg_scheme = DP_MBR, g_dlg_focus;"
+kernel/diskmgr.c,fs,g_dlg_label,12,shared,"static char g_dlg_size[12], g_dlg_label[12];"
+kernel/diskmgr.c,fs,g_dlg_scheme,4,shared,"static int  g_dlg_fs = DP_FAT32, g_dlg_scheme = DP_MBR, g_dlg_focus;"
+kernel/diskmgr.c,fs,g_dlg_size,12,shared,"static char g_dlg_size[12], g_dlg_label[12];"
+kernel/diskmgr.c,fs,g_gen,4,shared,static uint32_t   g_gen = 1;
+kernel/diskmgr.c,fs,g_hw_sig,4,shared,"static uint32_t   g_check_ms, g_hw_sig;"
+kernel/diskmgr.c,fs,g_n,4,stats,static int        g_n;
+kernel/diskmgr.c,fs,g_nav,1292,shared,static kbnav_t    g_nav;
+kernel/diskmgr.c,fs,g_open,4,shared,static int        g_open;
+kernel/diskmgr.c,fs,g_scroll_disks,4,shared,"static int        g_scroll_list, g_scroll_disks;"
+kernel/diskmgr.c,fs,g_scroll_list,4,shared,"static int        g_scroll_list, g_scroll_disks;"
+kernel/diskmgr.c,fs,g_sd,4,shared,"static int        g_sd = -1, g_sp = -1, g_sg = -1;"
+kernel/diskmgr.c,fs,g_sg,4,shared,"static int        g_sd = -1, g_sp = -1, g_sg = -1;"
+kernel/diskmgr.c,fs,g_sp,4,shared,"static int        g_sd = -1, g_sp = -1, g_sg = -1;"
+kernel/diskmgr.c,fs,g_status,112,stats,static char       g_status[112];
+kernel/diskmgr.c,fs,g_tb_w,28,shared,"static int g_tb_x[T_COUNT], g_tb_w[T_COUNT];"
+kernel/diskmgr.c,fs,g_tb_x,28,shared,"static int g_tb_x[T_COUNT], g_tb_w[T_COUNT];"
+kernel/diskmgr.c,fs,g_win,100,shared,"static win_geom_t g_win = { .x = 20, .y = 24, .w = 760, .h = 530, .min_w = 560, .min_h = 380 };"
+kernel/dlmgr.c,apps,g_cookies,8,shared,static dlm_cookies_fn g_cookies;
+kernel/dlmgr.c,apps,g_e,46720,shared,static entry_t g_e[DLM_MAX];
+kernel/dlmgr.c,apps,g_gen,4,shared,static volatile uint32_t g_gen;
+kernel/dlmgr.c,apps,g_hdr,16384,shared,static char g_hdr[DLM_WORKERS][8192];
+kernel/dlmgr.c,apps,g_loaded,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
+kernel/dlmgr.c,apps,g_next_id,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
+kernel/dlmgr.c,apps,g_session_base,4,boot,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
+kernel/dlmgr.c,apps,g_worker_no,4,shared,static int g_worker_no;
+kernel/dlmgr.c,apps,g_workers,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
+kernel/driver.c,kernel-misc,g_api,200,shared,static banana_driver_api_t g_api;
+kernel/driver.c,kernel-misc,g_irq,1024,boot,g_irq[line][i].ctx = ctx;
+kernel/driver.c,kernel-misc,g_loading,4,shared,static int      g_loading = -1;
+kernel/driver.c,kernel-misc,g_mgpu,704,shared,static mod_gpu_t g_mgpu[MOD_GPUS];
+kernel/driver.c,kernel-misc,g_mods,8960,shared,static module_t g_mods[MOD_MAX];
+kernel/driver.c,kernel-misc,g_nmgpu,4,shared,static int g_nmgpu;
+kernel/driver.c,kernel-misc,g_nmods,4,shared,static int      g_nmods;
+kernel/driver.c,kernel-misc,g_npdrv,4,shared,static int    g_npdrv;
+kernel/driver.c,kernel-misc,g_pdrv,4608,shared,static pdrv_t g_pdrv[PDRV_MAX];
+kernel/driver.c,kernel-misc,g_tasks,128,shared,g_tasks[i].arg = arg;
+kernel/driver_ext.c,kernel-misc,networks,128,shared,static module_net_t* networks[MODULE_NICS];
+kernel/driver_ext.c,kernel-misc,next_cookie,4,shared,static bdrv_handle_t next_cookie;
+kernel/driver_ext.c,kernel-misc,nnet,4,shared,"static unsigned nnet,nradio;"
+kernel/driver_ext.c,kernel-misc,npower,4,shared,static unsigned npower;
+kernel/driver_ext.c,kernel-misc,nradio,4,shared,"static unsigned nnet,nradio;"
+kernel/driver_ext.c,kernel-misc,nusbdrivers,4,shared,static unsigned nusbdrivers;
+kernel/driver_ext.c,kernel-misc,power_request,4,shared,"static int power_worker_started,power_request=-1;"
+kernel/driver_ext.c,kernel-misc,power_request_provider,4,shared,static bdrv_handle_t power_request_provider;
+kernel/driver_ext.c,kernel-misc,power_worker_started,4,shared,"static int power_worker_started,power_request=-1;"
+kernel/driver_ext.c,kernel-misc,powers,2688,shared,static module_power_t powers[POWER_PROVIDERS];
+kernel/driver_ext.c,kernel-misc,radios,128,shared,static module_wifi_t* radios[MODULE_NICS];
+kernel/driver_ext.c,kernel-misc,transfers,8192,shared,static module_xfer_t transfers[MODULE_XFERS];
+kernel/driver_ext.c,kernel-misc,usb_devices,768,shared,static module_usb_t usb_devices[USB_MAX_DEVICES];
+kernel/driver_ext.c,kernel-misc,usb_drivers,1152,shared,static bdrv_usb_driver_t usb_drivers[MODULE_USB];
+kernel/elevate.c,kernel-misc,g_cur,4,shared,static int              g_cur = -1;
+kernel/elevate.c,kernel-misc,g_focus,4,shared,static int              g_focus;
+kernel/elevate.c,kernel-misc,g_p,216,shared,static elevate_prompt_t g_p;
+kernel/elevate.c,kernel-misc,g_q,1216,shared,static req_t            g_q[QUEUE];
+kernel/elevate.c,kernel-misc,g_stamps,256,shared,"static struct { uint32_t uid, session, until; int used; } g_stamps[STAMPS];"
+kernel/emojipick.c,kernel-misc,g_items,1992,shared,"static int  g_items[sizeof(EMOJI) / sizeof(EMOJI[0])], g_nitems;"
+kernel/emojipick.c,kernel-misc,g_loaded,4,shared,"static int  g_recent[RECENT_MAX], g_nrecent, g_loaded;"
+kernel/emojipick.c,kernel-misc,g_nitems,4,shared,g_nitems = 0;
+kernel/emojipick.c,kernel-misc,g_nrecent,4,shared,"static int  g_recent[RECENT_MAX], g_nrecent, g_loaded;"
+kernel/emojipick.c,kernel-misc,g_open,4,shared,"static int  g_open, g_tab = 1, g_sel, g_top;"
+kernel/emojipick.c,kernel-misc,g_query,32,shared,static char g_query[32];
+kernel/emojipick.c,kernel-misc,g_recent,96,shared,"static int  g_recent[RECENT_MAX], g_nrecent, g_loaded;"
+kernel/emojipick.c,kernel-misc,g_sel,4,shared,"static int  g_open, g_tab = 1, g_sel, g_top;"
+kernel/emojipick.c,kernel-misc,g_tab,4,shared,"static int  g_open, g_tab = 1, g_sel, g_top;"
+kernel/emojipick.c,kernel-misc,g_top,4,shared,"static int  g_open, g_tab = 1, g_sel, g_top;"
+kernel/espfat.c,fs,g_bd,184,shared,static blockdev_t        g_bd;
+kernel/espfat.c,fs,g_ro,4,shared,static int               g_ro;
+kernel/exfat.c,fs,g_vols,136,shared,static xvol_t* g_vols[FS_MAX_MOUNTS + 1];
+kernel/explorer.c,desktop,esc.1,4,shared,static int esc;
+kernel/explorer.c,desktop,g_addr,512,shared,static char     g_addr[FS_PATH_LEN];
+kernel/explorer.c,desktop,g_addr_edit,4,shared,static int      g_addr_edit;
+kernel/explorer.c,desktop,g_anchor,4,shared,static int      g_anchor = -1;
+kernel/explorer.c,desktop,g_back,12288,shared,"static char     g_back[HIST][FS_PATH_LEN], g_fwd[HIST][FS_PATH_LEN];"
+kernel/explorer.c,desktop,g_band,4,shared,"static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;"
+kernel/explorer.c,desktop,g_band_x0,4,shared,"static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;"
+kernel/explorer.c,desktop,g_band_x1,4,shared,"static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;"
+kernel/explorer.c,desktop,g_band_y0,4,shared,"static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;"
+kernel/explorer.c,desktop,g_band_y1,4,shared,"static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;"
+kernel/explorer.c,desktop,g_clip,512,shared,static char g_clip[FS_PATH_LEN];
+kernel/explorer.c,desktop,g_confirm_delete,4,shared,static int      g_confirm_delete;
+kernel/explorer.c,desktop,g_count,4,stats,static int      g_count;
+kernel/explorer.c,desktop,g_crumb,6720,shared,"static struct { int x0, x1; char path[FS_PATH_LEN]; char label[40]; } g_crumb[CRUMBS];"
+kernel/explorer.c,desktop,g_drive_label,768,shared,static char    g_drive_label[FS_MAX_MOUNTS][48];
+kernel/explorer.c,desktop,g_drive_path,8192,shared,static char    g_drive_path[FS_MAX_MOUNTS][FS_PATH_LEN];
+kernel/explorer.c,desktop,g_drop_place,4,shared,"static int      g_drop_row = -1, g_drop_place = -1;"
+kernel/explorer.c,desktop,g_drop_row,4,shared,"static int      g_drop_row = -1, g_drop_place = -1;"
+kernel/explorer.c,desktop,g_fwd,12288,shared,"static char     g_back[HIST][FS_PATH_LEN], g_fwd[HIST][FS_PATH_LEN];"
+kernel/explorer.c,desktop,g_gen,4,shared,static uint32_t g_gen;
+kernel/explorer.c,desktop,g_home_label,40,shared,static char g_home_label[40];
+kernel/explorer.c,desktop,g_hover,4,shared,"static int      g_sel = -1, g_hover = -1;"
+kernel/explorer.c,desktop,g_hover_nav,4,shared,"static int      g_hover_nav = -1, g_hover_tool = -1;"
+kernel/explorer.c,desktop,g_hover_tool,4,shared,"static int      g_hover_nav = -1, g_hover_tool = -1;"
+kernel/explorer.c,desktop,g_items,2560,shared,static item_t   g_items[MAX_ITEMS];
+kernel/explorer.c,desktop,g_last_click_ms,4,stats,static uint32_t g_last_click_ms;
+kernel/explorer.c,desktop,g_last_click_row,4,shared,static int      g_last_click_row = -1;
+kernel/explorer.c,desktop,g_mark,320,shared,static uint8_t  g_mark[MAX_ITEMS];
+kernel/explorer.c,desktop,g_nav_scroll,4,shared,static int g_nav_scroll;
+kernel/explorer.c,desktop,g_nback,4,shared,"static int      g_nback, g_nfwd;"
+kernel/explorer.c,desktop,g_ncrumb,4,shared,static int g_ncrumb;
+kernel/explorer.c,desktop,g_nfwd,4,shared,"static int      g_nback, g_nfwd;"
+kernel/explorer.c,desktop,g_npc,4,shared,static int  g_npc;
+kernel/explorer.c,desktop,g_nplaces,4,shared,static int     g_nplaces;
+kernel/explorer.c,desktop,g_open,4,shared,static int      g_open;
+kernel/explorer.c,desktop,g_path,512,shared,"static char     g_path[FS_PATH_LEN] = ""/home/banana"";"
+kernel/explorer.c,desktop,g_pc,10200,shared,static pcvol_t g_pc[PC_MAX];
+kernel/explorer.c,desktop,g_pc_click_ms,4,stats,static uint32_t g_pc_click_ms;
+kernel/explorer.c,desktop,g_pc_last,4,shared,"static int     g_pc_sel = -1, g_pc_last = -1;"
+kernel/explorer.c,desktop,g_pc_sel,4,shared,"static int     g_pc_sel = -1, g_pc_last = -1;"
+kernel/explorer.c,desktop,g_place_path,5632,shared,static char g_place_path[NBASE][FS_PATH_LEN];
+kernel/explorer.c,desktop,g_places,864,shared,static place_t g_places[NBASE + FS_MAX_MOUNTS];
+kernel/explorer.c,desktop,g_press,4,shared,"static int      g_press = -1, g_press_x, g_press_y, g_press_collapse;"
+kernel/explorer.c,desktop,g_press_collapse,4,shared,"static int      g_press = -1, g_press_x, g_press_y, g_press_collapse;"
+kernel/explorer.c,desktop,g_press_x,4,shared,"static int      g_press = -1, g_press_x, g_press_y, g_press_collapse;"
+kernel/explorer.c,desktop,g_press_y,4,shared,"static int      g_press = -1, g_press_x, g_press_y, g_press_collapse;"
+kernel/explorer.c,desktop,g_rename,256,shared,static char g_rename[FS_NAME_LEN];
+kernel/explorer.c,desktop,g_renaming,4,shared,static int  g_renaming = -1;
+kernel/explorer.c,desktop,g_rt,16512,shared,static rt_step_t g_rt[RT_MAX];
+kernel/explorer.c,desktop,g_rt_asking,4,shared,"static int g_rt_n, g_rt_asking;"
+kernel/explorer.c,desktop,g_rt_msg,160,shared,static char g_rt_msg[160];
+kernel/explorer.c,desktop,g_rt_n,4,stats,"static int g_rt_n, g_rt_asking;"
+kernel/explorer.c,desktop,g_scroll,4,shared,static int      g_scroll;
+kernel/explorer.c,desktop,g_search,48,shared,static char     g_search[48];
+kernel/explorer.c,desktop,g_search_focus,4,shared,static int      g_search_focus;
+kernel/explorer.c,desktop,g_sel,4,shared,"static int      g_sel = -1, g_hover = -1;"
+kernel/explorer.c,desktop,g_show_hidden,4,shared,static int      g_show_hidden;
+kernel/explorer.c,desktop,g_sort,4,shared,"static int      g_sort = 0, g_sort_desc;"
+kernel/explorer.c,desktop,g_sort_desc,4,shared,"static int      g_sort = 0, g_sort_desc;"
+kernel/explorer.c,desktop,g_status,112,stats,static char     g_status[112];
+kernel/explorer.c,desktop,g_status_warn,4,stats,static int      g_status_warn;
+kernel/explorer.c,desktop,g_thispc,4,shared,static int  g_thispc;
+kernel/explorer.c,desktop,g_thumb,8,shared,static uint32_t* g_thumb;
+kernel/explorer.c,desktop,g_thumb_for,4,shared,static int      g_thumb_for = -1;
+kernel/explorer.c,desktop,g_view_icons,4,shared,static int      g_view_icons;
+kernel/explorer.c,desktop,g_win,100,shared,"static win_geom_t g_win = { .x = 24, .y = 24, .w = 760, .h = 500, .min_w = 560, .min_h = 330 };"
+kernel/explorer.c,desktop,paths.0,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/explorer.c,desktop,paths.3,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/explorer.c,desktop,paths.5,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/explorer.c,desktop,paths.6,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/explorer.c,desktop,paths.7,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/explorer.c,desktop,paths.8,32768,shared,static char paths[64][FS_PATH_LEN];
+kernel/ext4.c,fs,bits.2,4096,shared,static uint8_t bits[BS];
+kernel/ext4.c,fs,g_ahi,4,shared,"static uint32_t g_alo, g_ahi;"
+kernel/ext4.c,fs,g_alo,4,shared,"static uint32_t g_alo, g_ahi;"
+kernel/ext4.c,fs,g_dev,40,shared,static ext4_dev_t g_dev;
+kernel/ext4.c,fs,g_gdt,8,shared,static uint8_t*   g_gdt;
+kernel/ext4.c,fs,g_gdt_blocks,4,shared,"static uint32_t   g_groups, g_gdt_blocks, g_ipg, g_itb, g_nblocks;"
+kernel/ext4.c,fs,g_gdt_dirty,8,shared,static uint8_t*   g_gdt_dirty;
+kernel/ext4.c,fs,g_groups,4,shared,"static uint32_t   g_groups, g_gdt_blocks, g_ipg, g_itb, g_nblocks;"
+kernel/ext4.c,fs,g_hash,32768,shared,static cblk_t*  g_hash[HBUCKETS];
+kernel/ext4.c,fs,g_head,8,shared,"static cblk_t*  g_head, *g_tail;"
+kernel/ext4.c,fs,g_hidden,4,shared,static int        g_hidden;
+kernel/ext4.c,fs,g_ipg,4,shared,"static uint32_t   g_groups, g_gdt_blocks, g_ipg, g_itb, g_nblocks;"
+kernel/ext4.c,fs,g_itb,4,shared,"static uint32_t   g_groups, g_gdt_blocks, g_ipg, g_itb, g_nblocks;"
+kernel/ext4.c,fs,g_jfirst,4,shared,"static uint32_t g_jlen, g_jfirst, g_jseq;"
+kernel/ext4.c,fs,g_jlen,4,shared,"static uint32_t g_jlen, g_jfirst, g_jseq;"
+kernel/ext4.c,fs,g_jmap,32,shared,static emap_t   g_jmap;
+kernel/ext4.c,fs,g_journal,4,shared,static int      g_journal;
+kernel/ext4.c,fs,g_jsb,4096,shared,static uint8_t  g_jsb[BS];
+kernel/ext4.c,fs,g_jseq,4,shared,"static uint32_t g_jlen, g_jfirst, g_jseq;"
+kernel/ext4.c,fs,g_jw_first,4,shared,"static uint32_t g_jw_first, g_jw_n;"
+kernel/ext4.c,fs,g_jw_n,4,stats,"static uint32_t g_jw_first, g_jw_n;"
+kernel/ext4.c,fs,g_label,17,shared,static char       g_label[17];
+kernel/ext4.c,fs,g_lock,4,sync,static volatile int g_lock;
+kernel/ext4.c,fs,g_mounted,4,shared,static int        g_mounted;
+kernel/ext4.c,fs,g_nblocks,4,shared,"static uint32_t   g_groups, g_gdt_blocks, g_ipg, g_itb, g_nblocks;"
+kernel/ext4.c,fs,g_ncache,4,shared,"static uint32_t g_ncache, g_ndirty;"
+kernel/ext4.c,fs,g_ndirty,4,shared,"static uint32_t g_ncache, g_ndirty;"
+kernel/ext4.c,fs,g_nruns,4,shared,"static uint32_t g_nruns, g_runcap;"
+kernel/ext4.c,fs,g_ra,192,shared,static ra_t     g_ra[8];
+kernel/ext4.c,fs,g_ra_buf,1048576,shared,static uint8_t  g_ra_buf[RA_MAX * BS];
+kernel/ext4.c,fs,g_ra_turn,4,shared,static uint32_t g_ra_turn;
+kernel/ext4.c,fs,g_run,65536,shared,static uint8_t g_run[RUN_MAX * BS];
+kernel/ext4.c,fs,g_runcap,4,shared,"static uint32_t g_nruns, g_runcap;"
+kernel/ext4.c,fs,g_runs,8,shared,static run_t*   g_runs;
+kernel/ext4.c,fs,g_sb,1024,shared,static uint8_t    g_sb[1024];
+kernel/ext4.c,fs,g_sb_dirty,4,shared,static int        g_sb_dirty;
+kernel/ext4.c,fs,g_tail,8,shared,"static cblk_t*  g_head, *g_tail;"
+kernel/ext4.c,fs,ibits.0,4096,shared,static uint8_t ibits[BS];
+kernel/ext4.c,fs,ibits.1,4096,shared,static uint8_t ibits[BS];
+kernel/fat32.c,fs,g_vols,136,shared,static fvol_t* g_vols[FS_MAX_MOUNTS + 1];
+kernel/fb.c,gpu,g_bb,8,object,static uint32_t* g_bb = NULL;
+kernel/fb.c,gpu,g_bb_h,4,object,"static uint32_t g_bb_w = 0, g_bb_h = 0;"
+kernel/fb.c,gpu,g_bb_w,4,object,"static uint32_t g_bb_w = 0, g_bb_h = 0;"
+kernel/fb.c,gpu,g_boot_h,96,object,"static uint16_t g_boot_w[BOOT_MODES_MAX], g_boot_h[BOOT_MODES_MAX];"
+kernel/fb.c,gpu,g_boot_n,4,stats,static int      g_boot_n;
+kernel/fb.c,gpu,g_boot_w,96,object,"static uint16_t g_boot_w[BOOT_MODES_MAX], g_boot_h[BOOT_MODES_MAX];"
+kernel/fb.c,gpu,g_fb,24,object,static fb_info_t g_fb;
+kernel/fb.c,gpu,g_fb_ok,4,object,static int g_fb_ok = 0;
+kernel/fb.c,gpu,g_previous,8,object,static uint32_t* g_previous;
+kernel/fb.c,gpu,g_previous_h,4,object,"static uint32_t g_previous_w, g_previous_h;"
+kernel/fb.c,gpu,g_previous_valid,4,object,static int g_previous_valid;
+kernel/fb.c,gpu,g_previous_w,4,object,"static uint32_t g_previous_w, g_previous_h;"
+kernel/filechooser.c,kernel-misc,g_confirm,4,shared,static int         g_confirm;
+kernel/filechooser.c,kernel-misc,g_cpath,512,shared,static char        g_cpath[FS_PATH_LEN];
+kernel/filechooser.c,kernel-misc,g_dir,512,shared,static char        g_dir[FS_PATH_LEN];
+kernel/filechooser.c,kernel-misc,g_done,8,shared,static fc_done_t   g_done;
+kernel/filechooser.c,kernel-misc,g_ent,104000,shared,static ent_t       g_ent[MAX_ENT];
+kernel/filechooser.c,kernel-misc,g_filter,8,shared,static fc_filter_t g_filter;
+kernel/filechooser.c,kernel-misc,g_fname,256,shared,static char        g_fname[FS_NAME_LEN];
+kernel/filechooser.c,kernel-misc,g_gen,4,shared,static uint32_t    g_gen = 1;
+kernel/filechooser.c,kernel-misc,g_h,4,shared,"static int         g_x, g_y, g_w, g_h;"
+kernel/filechooser.c,kernel-misc,g_last_ms,4,stats,static uint32_t    g_last_ms;
+kernel/filechooser.c,kernel-misc,g_last_row,4,shared,static int         g_last_row = -1;
+kernel/filechooser.c,kernel-misc,g_n,4,stats,"static int         g_n, g_sel = -1, g_top;"
+kernel/filechooser.c,kernel-misc,g_on,4,boot,static int         g_on;
+kernel/filechooser.c,kernel-misc,g_save,4,shared,static int         g_save;
+kernel/filechooser.c,kernel-misc,g_sel,4,shared,"static int         g_n, g_sel = -1, g_top;"
+kernel/filechooser.c,kernel-misc,g_title,48,shared,static char        g_title[48];
+kernel/filechooser.c,kernel-misc,g_top,4,shared,"static int         g_n, g_sel = -1, g_top;"
+kernel/filechooser.c,kernel-misc,g_type,4,shared,static int         g_type;
+kernel/filechooser.c,kernel-misc,g_w,4,shared,"static int         g_x, g_y, g_w, g_h;"
+kernel/filechooser.c,kernel-misc,g_x,4,shared,"static int         g_x, g_y, g_w, g_h;"
+kernel/filechooser.c,kernel-misc,g_y,4,shared,"static int         g_x, g_y, g_w, g_h;"
+kernel/filechooser.c,kernel-misc,idx.1,1600,shared,static int idx[MAX_ENT];
+kernel/filechooser.c,kernel-misc,place.0,4,shared,static int place;
+kernel/fileicons.c,desktop,g_u,4,shared,"static int g_x, g_y, g_u;"
+kernel/fileicons.c,desktop,g_x,4,shared,"static int g_x, g_y, g_u;"
+kernel/fileicons.c,desktop,g_y,4,shared,"static int g_x, g_y, g_u;"
+kernel/fileops.c,kernel-misc,g_admin,4,shared,static int g_admin;
+kernel/fileops.c,kernel-misc,g_clip,32768,shared,static char g_clip[CLIP_MAX][FS_PATH_LEN];
+kernel/fileops.c,kernel-misc,g_clip_cut,4,shared,"static int  g_nclip, g_clip_cut;"
+kernel/fileops.c,kernel-misc,g_fail,8,shared,static fileops_fail_fn g_fail;
+kernel/fileops.c,kernel-misc,g_nclip,4,shared,"static int  g_nclip, g_clip_cut;"
+kernel/fileops.c,kernel-misc,g_perm,4,shared,"static int g_stage, g_perm;"
+kernel/fileops.c,kernel-misc,g_stage,4,shared,"static int g_stage, g_perm;"
+kernel/font.c,desktop,g_cache,98304,shared,static cglyph_t g_cache[CACHE];
+kernel/font.c,desktop,g_doc,4,shared,"static int   g_ui = FONT_SANS, g_doc = -1;"
+kernel/font.c,desktop,g_face,1080,shared,static ttf_t g_face[MAX_FACES];
+kernel/font.c,desktop,g_ok,60,boot,static int   g_ok[MAX_FACES];
+kernel/font.c,desktop,g_udata,120,shared,static uint8_t* g_udata[MAX_FACES];
+kernel/font.c,desktop,g_ui,4,shared,"static int   g_ui = FONT_SANS, g_doc = -1;"
+kernel/font.c,desktop,g_uname,720,shared,static char     g_uname[MAX_FACES][48];
+kernel/font.c,desktop,g_upath,7680,shared,static char     g_upath[MAX_FACES][FS_PATH_LEN];
+kernel/fpu.c,kernel-misc,g_clean,3072,shared,static uint8_t  g_clean[FPU_AREA] __attribute__((aligned(64)));
+kernel/fpu.c,kernel-misc,g_mode,4,shared,static int      g_mode;
+kernel/fpu.c,kernel-misc,g_size,4,shared,static uint32_t g_size;
+kernel/fpu.c,kernel-misc,g_xcr0,8,shared,static uint64_t g_xcr0;
+kernel/fs.c,fs,buf.4,16384,shared,static char buf[32][FS_PATH_LEN];
+kernel/fs.c,fs,g_dch,8192,shared,static fs_dir_t*  g_dch[FS_MAX_DIRS / CHUNK];
+kernel/fs.c,fs,g_dfree,4,shared,"static int        g_dfree = 1, g_ffree;"
+kernel/fs.c,fs,g_dhash,65536,shared,"static int32_t g_dhash[DHASH], g_fhash[FHASH];"
+kernel/fs.c,fs,g_dir_loader,8,shared,
+kernel/fs.c,fs,g_disk_clean,8,shared,g_disk_clean = clean;
+kernel/fs.c,fs,g_disk_read,8,shared,g_disk_read = read;
+kernel/fs.c,fs,g_disk_read_range,8,shared,g_disk_read_range = read_range;
+kernel/fs.c,fs,g_dslots,4,shared,"static int        g_dslots, g_fslots;"
+kernel/fs.c,fs,g_fch,32768,shared,static fs_file_t* g_fch[FS_MAX_FILES / CHUNK];
+kernel/fs.c,fs,g_ffree,4,shared,"static int        g_dfree = 1, g_ffree;"
+kernel/fs.c,fs,g_fhash,262144,shared,"static int32_t g_dhash[DHASH], g_fhash[FHASH];"
+kernel/fs.c,fs,g_fs_gen,4,shared,static uint32_t g_fs_gen = 1;
+kernel/fs.c,fs,g_fslots,4,shared,"static int        g_dslots, g_fslots;"
+kernel/fs.c,fs,g_home_path,64,shared,static char g_home_path[64] = FS_HOME_PATH;
+kernel/fs.c,fs,g_io_err,4,shared,static int     g_io_err;
+kernel/fs.c,fs,g_perm_err,4,shared,static int     g_perm_err;
+kernel/fs.c,fs,g_ready,4,boot,static int     g_ready;
+kernel/fs.c,fs,g_sys,536,shared,static mount_t g_sys;
+kernel/fs.c,fs,home_dir,4,shared,static int       home_dir = 0;
+kernel/fs.c,fs,hooked.1,4,shared,static int hooked;
+kernel/fs.c,fs,k.5,4,shared,static unsigned k;
+kernel/fs.c,fs,last_scan.0,4,shared,static uint32_t last_scan;
+kernel/fs.c,fs,mounts,9112,shared,static mount_t mounts[FS_MAX_MOUNTS + 1];
+kernel/fsdisk.c,fs,g_bad,16384,shared,static uint8_t g_bad[HTAB_MAX];
+kernel/fsdisk.c,fs,g_body_lba,4,shared,"static uint32_t  g_body_lba, g_body_sect;"
+kernel/fsdisk.c,fs,g_body_sect,4,shared,"static uint32_t  g_body_lba, g_body_sect;"
+kernel/fsdisk.c,fs,g_boot_src,120,shared,static img_src_t g_boot_src;
+kernel/fsdisk.c,fs,g_boot_src_ok,4,boot,static int       g_boot_src_ok = -1;
+kernel/fsdisk.c,fs,g_buf,65536,shared,static uint8_t g_buf[FSDISK_COPY_BUF_BYTES];
+kernel/fsdisk.c,fs,g_busy,4,stats,static int      g_busy = 0;
+kernel/fsdisk.c,fs,g_cmp,65544,shared,static htab_t     g_cmp;
+kernel/fsdisk.c,fs,g_cmp_disk,84,shared,static ata_disk_t g_cmp_disk;
+kernel/fsdisk.c,fs,g_cmp_iso,4,shared,"static uint32_t   g_cmp_iso, g_cmp_src;"
+kernel/fsdisk.c,fs,g_cmp_ok,4,boot,static int  g_cmp_ok;
+kernel/fsdisk.c,fs,g_cmp_src,4,shared,"static uint32_t   g_cmp_iso, g_cmp_src;"
+kernel/fsdisk.c,fs,g_cur_slot,4,shared,static int      g_cur_slot = 0;
+kernel/fsdisk.c,fs,g_dlock,4,sync,static volatile int g_dlock;
+kernel/fsdisk.c,fs,g_e4,4,shared,static int       g_e4;
+kernel/fsdisk.c,fs,g_e4_base,4,boot,static uint32_t  g_e4_base;
+kernel/fsdisk.c,fs,g_e4dev,40,shared,static ext4_dev_t g_e4dev;
+kernel/fsdisk.c,fs,g_esp_entry,16,shared,static uint8_t g_esp_entry[16];
+kernel/fsdisk.c,fs,g_ext,8,shared,static v5_ext_t* g_ext;
+kernel/fsdisk.c,fs,g_ext_cap,4,shared,"static int       g_next, g_ext_cap;"
+kernel/fsdisk.c,fs,g_extra_fn,8,shared,static fsdisk_extra_fn g_extra_fn;
+kernel/fsdisk.c,fs,g_fi_disk,84,shared,static ata_disk_t g_fi_disk;
+kernel/fsdisk.c,fs,g_fi_state,4,stats,static int        g_fi_state = -1;
+kernel/fsdisk.c,fs,g_frozen,4,shared,static volatile int g_frozen;
+kernel/fsdisk.c,fs,g_frozen_at,4,shared,static uint32_t     g_frozen_at;
+kernel/fsdisk.c,fs,g_gnew,88,shared,"static gdev_t g_gold, g_gnew;"
+kernel/fsdisk.c,fs,g_gold,88,shared,"static gdev_t g_gold, g_gnew;"
+kernel/fsdisk.c,fs,g_grows,4,shared,static int g_grows;
+kernel/fsdisk.c,fs,g_have_target,4,boot,static int        g_have_target = 0;
+kernel/fsdisk.c,fs,g_last_err,4,shared,static int      g_last_err = 0;
+kernel/fsdisk.c,fs,g_layout,16,shared,static layout_t g_layout;
+kernel/fsdisk.c,fs,g_mark,32,shared,static v5_mark_t g_mark;
+kernel/fsdisk.c,fs,g_mark_len,4,shared,static uint32_t g_mark_len;
+kernel/fsdisk.c,fs,g_mark_new,64,shared,"static char     g_mark_old[64], g_mark_new[64];"
+kernel/fsdisk.c,fs,g_mark_old,64,shared,"static char     g_mark_old[64], g_mark_new[64];"
+kernel/fsdisk.c,fs,g_medium_why,160,shared,static char      g_medium_why[160];
+kernel/fsdisk.c,fs,g_new,65544,shared,"static htab_t g_old, g_new;"
+kernel/fsdisk.c,fs,g_next,4,shared,"static int       g_next, g_ext_cap;"
+kernel/fsdisk.c,fs,g_nrecs,4,shared,static int       g_nrecs;
+kernel/fsdisk.c,fs,g_old,65544,shared,"static htab_t g_old, g_new;"
+kernel/fsdisk.c,fs,g_prog_done,4,shared,"static volatile uint32_t g_prog_done, g_prog_total;"
+kernel/fsdisk.c,fs,g_prog_total,4,stats,"static volatile uint32_t g_prog_done, g_prog_total;"
+kernel/fsdisk.c,fs,g_ra,8,shared,static uint8_t* g_ra;
+kernel/fsdisk.c,fs,g_ra_idx,4,shared,static int      g_ra_idx = -1;
+kernel/fsdisk.c,fs,g_ra_lba,4,shared,"static uint32_t g_ra_lba, g_ra_off, g_ra_len;"
+kernel/fsdisk.c,fs,g_ra_len,4,shared,"static uint32_t g_ra_lba, g_ra_off, g_ra_len;"
+kernel/fsdisk.c,fs,g_ra_off,4,shared,"static uint32_t g_ra_lba, g_ra_off, g_ra_len;"
+kernel/fsdisk.c,fs,g_rec,8,shared,static v5_rec_t* g_rec;
+kernel/fsdisk.c,fs,g_scrub_freed,4,shared,"static uint32_t g_scrub_xlinks, g_scrub_freed;"
+kernel/fsdisk.c,fs,g_scrub_xlinks,4,shared,"static uint32_t g_scrub_xlinks, g_scrub_freed;"
+kernel/fsdisk.c,fs,g_seq,4,shared,static uint32_t g_seq = 0;
+kernel/fsdisk.c,fs,g_src_path,256,shared,static char g_src_path[256];
+kernel/fsdisk.c,fs,g_swap_ino,4,shared,static uint32_t  g_swap_ino;
+kernel/fsdisk.c,fs,g_swap_lba,4,shared,"static uint32_t  g_swap_lba, g_swap_sect;"
+kernel/fsdisk.c,fs,g_swap_sect,4,shared,"static uint32_t  g_swap_lba, g_swap_sect;"
+kernel/fsdisk.c,fs,g_synced_gen,4,shared,static uint32_t g_synced_gen = 0;
+kernel/fsdisk.c,fs,g_target,84,shared,static ata_disk_t g_target;
+kernel/fsdisk.c,fs,g_tm,24,shared,static fsdisk_timing_t g_tm;
+kernel/fsdisk.c,fs,g_v5,4,shared,static int       g_v5;
+kernel/fsdisk.c,fs,g_video_new,13,shared,static char g_video_new[VIDEO_FIELD + 1];
+kernel/fsdisk.c,fs,last_unload.3,4,shared,static uint32_t last_unload;
+kernel/fsdisk.c,fs,saved_at.0,4,shared,"static uint32_t saved_len, saved_at;"
+kernel/fsdisk.c,fs,saved_len.1,4,shared,"static uint32_t saved_len, saved_at;"
+kernel/fsdisk.c,fs,started.2,4,shared,static int started;
+kernel/fsdisk.c,fs,started.4,4,shared,static int started;
+kernel/gamepad.c,kernel-misc,g_pad,288,shared,static gamepad_t g_pad[GP_MAX];
+kernel/gfx.c,gpu,g_cov,4352,object,static uint8_t g_cov[COV_RMAX + 1][COV_RMAX][COV_RMAX];
+kernel/gfx.c,gpu,g_cov_done,17,object,static uint8_t g_cov_done[COV_RMAX + 1];
+kernel/gfx.c,gpu,g_ok,4,object,static int g_ok = 0;
+kernel/gfx.c,gpu,g_smooth,4,object,static int g_smooth = 1;
+kernel/gfx.c,gpu,g_tsize,4,object,static int g_tsize = 1;
+kernel/gpu.c,gpu,g_active,8,object,static gpu_t* g_active;
+kernel/gpu.c,gpu,g_booting,4,object,static int g_booting;
+kernel/gpu.c,gpu,g_dirty,512,object,static gpu_rect_t g_dirty[DIRTY_MAX];
+kernel/gpu.c,gpu,g_flusher,4,object,static int g_flusher;
+kernel/gpu.c,gpu,g_gpus,32,object,static gpu_t* g_gpus[GPU_MAX];
+kernel/gpu.c,gpu,g_load_all,4,object,"static volatile uint32_t g_load_hits, g_load_all, g_load_wanted;"
+kernel/gpu.c,gpu,g_load_busy,8,stats,g_load_busy = busy_now;
+kernel/gpu.c,gpu,g_load_hits,4,stats,"static volatile uint32_t g_load_hits, g_load_all, g_load_wanted;"
+kernel/gpu.c,gpu,g_load_vram,8,object,g_load_vram = vram_used;
+kernel/gpu.c,gpu,g_load_wanted,4,object,"static volatile uint32_t g_load_hits, g_load_all, g_load_wanted;"
+kernel/gpu.c,gpu,g_ndirty,4,object,static int g_ndirty;
+kernel/gpu.c,gpu,g_ngpus,4,object,static int    g_ngpus;
+kernel/gpu.c,gpu,g_panic,32,object,g_panic[i]();
+kernel/gpu.c,gpu,g_raw_dirty,4,object,static volatile int g_raw_dirty;
+kernel/gpu.c,gpu,g_service,32,object,
+kernel/gpu.c,gpu,g_stats,120,stats,static gpu_stats_t g_stats;
+kernel/gpu.c,gpu,g_stats_lock,4,sync,static spinlock_t g_stats_lock = SPINLOCK_INIT;
+kernel/gpu.c,gpu,g_tests,32,object,
+kernel/gpu_bga.c,gpu,g_bga,24,object,static bga_t g_bga;
+kernel/gpu_bga.c,gpu,g_flip_active,4,object,"static int g_flip_active, g_front, g_flip_stride, g_flip_w, g_flip_h;"
+kernel/gpu_bga.c,gpu,g_flip_h,4,object,"static int g_flip_active, g_front, g_flip_stride, g_flip_w, g_flip_h;"
+kernel/gpu_bga.c,gpu,g_flip_stride,4,object,"static int g_flip_active, g_front, g_flip_stride, g_flip_w, g_flip_h;"
+kernel/gpu_bga.c,gpu,g_flip_w,4,object,"static int g_flip_active, g_front, g_flip_stride, g_flip_w, g_flip_h;"
+kernel/gpu_bga.c,gpu,g_front,4,object,"static int g_flip_active, g_front, g_flip_stride, g_flip_w, g_flip_h;"
+kernel/gpu_bga.c,gpu,g_gpu,168,object,static gpu_t g_gpu;
+kernel/gpu_bga.c,gpu,g_page_bytes,8,stats,static uintptr_t g_page_bytes;
+kernel/gpu_fw.c,gpu,g_fw,8,object,static gpu_t* g_fw;
+kernel/gpu_gem.c,gpu,g_bytes,8,stats,static uint64_t g_bytes;
+kernel/gpu_gem.c,gpu,g_ctx,16384,object,static ctx_t   g_ctx[CTX_MAX];
+kernel/gpu_gem.c,gpu,g_nobj,4,object,static uint32_t g_nobj;
+kernel/gpu_gem.c,gpu,g_obj,8,object,static obj_t*  g_obj;
+kernel/gpu_gem.c,gpu,g_submits,4,object,static uint32_t g_submits;
+kernel/gpu_gem.c,gpu,g_sync,8,object,static sync_t* g_sync;
+kernel/gpu_gem.c,gpu,g_vms,1024,object,"static struct { int owner, vm; } g_vms[VMS_MAX];"
+kernel/gpu_i915.c,gpu,H,40,object,static i915_hw_t H;
+kernel/gpu_i915.c,gpu,g_ctx_bytes,4,stats,static uint32_t  g_ctx_bytes;
+kernel/gpu_i915.c,gpu,g_cur,4,object,static int       g_cur = -1;
+kernel/gpu_i915.c,gpu,g_emit_start,4,object,static uint32_t g_emit_start;
+kernel/gpu_i915.c,gpu,g_free,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915.c,gpu,g_fw_legacy,4,object,static int g_fw_legacy;
+kernel/gpu_i915.c,gpu,g_golden,8,object,static uint8_t*  g_golden;
+kernel/gpu_i915.c,gpu,g_gsm,8,object,static volatile uint32_t* g_gsm;
+kernel/gpu_i915.c,gpu,g_gt1,4,object,static int g_gt1;
+kernel/gpu_i915.c,gpu,g_hc,8,object,static hwctx_t*  g_hc;
+kernel/gpu_i915.c,gpu,g_hi,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915.c,gpu,g_hint,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915.c,gpu,g_hws,8,object,static volatile uint32_t* g_hws;
+kernel/gpu_i915.c,gpu,g_hws_gtt,4,object,"static uint32_t  g_hws_gtt, g_scratch_gtt;"
+kernel/gpu_i915.c,gpu,g_lo,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915.c,gpu,g_lrc,4,object,static int g_lrc;
+kernel/gpu_i915.c,gpu,g_pd_first,4,object,static uint32_t g_pd_first;
+kernel/gpu_i915.c,gpu,g_pt,8,object,static uint32_t* g_pt;
+kernel/gpu_i915.c,gpu,g_reset_cb,8,object,
+kernel/gpu_i915.c,gpu,g_resets,4,stats,static uint32_t  g_resets;
+kernel/gpu_i915.c,gpu,g_ring,8,object,static uint32_t* g_ring;
+kernel/gpu_i915.c,gpu,g_ring_gtt,4,object,"static uint32_t  g_ring_gtt, g_tail;"
+kernel/gpu_i915.c,gpu,g_scratch_gtt,4,object,"static uint32_t  g_hws_gtt, g_scratch_gtt;"
+kernel/gpu_i915.c,gpu,g_scratch_pte,4,object,static uint32_t g_scratch_pte;
+kernel/gpu_i915.c,gpu,g_seen_acthd,4,object,"static uint32_t g_seen_seq, g_seen_acthd, g_seen_ms;"
+kernel/gpu_i915.c,gpu,g_seen_ms,4,stats,"static uint32_t g_seen_seq, g_seen_acthd, g_seen_ms;"
+kernel/gpu_i915.c,gpu,g_seen_seq,4,object,"static uint32_t g_seen_seq, g_seen_acthd, g_seen_ms;"
+kernel/gpu_i915.c,gpu,g_seqno,4,object,static uint32_t  g_seqno;
+kernel/gpu_i915.c,gpu,g_state,4,stats,static int g_state;
+kernel/gpu_i915.c,gpu,g_swizzle,4,object,static uint32_t g_swizzle;
+kernel/gpu_i915.c,gpu,g_tail,4,object,"static uint32_t  g_ring_gtt, g_tail;"
+kernel/gpu_i915.c,gpu,g_used,8,object,static uint8_t* g_used;
+kernel/gpu_i915.c,gpu,g_why,160,object,"static char g_why[160] = ""no Intel GPU of gen 5 - 11"";"
+kernel/gpu_i915_lrc.c,gpu,H,40,object,static i915_hw_t H;
+kernel/gpu_i915_lrc.c,gpu,g_csb_head,4,object,"static uint32_t g_csb_head, g_csb_n, g_csb_wr;"
+kernel/gpu_i915_lrc.c,gpu,g_csb_n,4,stats,"static uint32_t g_csb_head, g_csb_n, g_csb_wr;"
+kernel/gpu_i915_lrc.c,gpu,g_csb_wr,4,object,"static uint32_t g_csb_head, g_csb_n, g_csb_wr;"
+kernel/gpu_i915_lrc.c,gpu,g_free,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915_lrc.c,gpu,g_golden,8,object,static uint32_t* g_golden;
+kernel/gpu_i915_lrc.c,gpu,g_gsm,8,object,static volatile uint64_t* g_gsm;
+kernel/gpu_i915_lrc.c,gpu,g_hi,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915_lrc.c,gpu,g_hint,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915_lrc.c,gpu,g_hws,8,object,static volatile uint32_t* g_hws;
+kernel/gpu_i915_lrc.c,gpu,g_hws_gtt,4,object,"static uint32_t g_hws_gtt, g_scratch_gtt;"
+kernel/gpu_i915_lrc.c,gpu,g_inflight,4,object,static int     g_inflight = -1;
+kernel/gpu_i915_lrc.c,gpu,g_lo,4,object,"static uint32_t g_lo, g_hi, g_free, g_hint;"
+kernel/gpu_i915_lrc.c,gpu,g_lrc,8,object,static lrc_t*  g_lrc;
+kernel/gpu_i915_lrc.c,gpu,g_out,8,object,static uint32_t* g_out;
+kernel/gpu_i915_lrc.c,gpu,g_qh,4,object,"static int     g_qh, g_qn;"
+kernel/gpu_i915_lrc.c,gpu,g_qn,4,object,"static int     g_qh, g_qn;"
+kernel/gpu_i915_lrc.c,gpu,g_queue,2048,object,static int16_t g_queue[LRC_MAX];
+kernel/gpu_i915_lrc.c,gpu,g_reset_cb,8,object,
+kernel/gpu_i915_lrc.c,gpu,g_resets,4,stats,"static uint32_t g_resets, g_submits;"
+kernel/gpu_i915_lrc.c,gpu,g_scratch_gtt,4,object,"static uint32_t g_hws_gtt, g_scratch_gtt;"
+kernel/gpu_i915_lrc.c,gpu,g_scratch_pte,8,object,static uint64_t g_scratch_pte;
+kernel/gpu_i915_lrc.c,gpu,g_seen_acthd,8,object,static uint64_t g_seen_acthd;
+kernel/gpu_i915_lrc.c,gpu,g_seen_ms,4,stats,"static uint32_t g_seen_seq, g_seen_ms;"
+kernel/gpu_i915_lrc.c,gpu,g_seen_seq,4,object,"static uint32_t g_seen_seq, g_seen_ms;"
+kernel/gpu_i915_lrc.c,gpu,g_seqno,4,object,static uint32_t g_seqno;
+kernel/gpu_i915_lrc.c,gpu,g_state,4,stats,static int g_state;
+kernel/gpu_i915_lrc.c,gpu,g_submits,4,object,"static uint32_t g_resets, g_submits;"
+kernel/gpu_i915_lrc.c,gpu,g_used,8,object,static uint8_t* g_used;
+kernel/gpu_i915_lrc.c,gpu,g_vm,4096,object,static vm_t g_vm[VM_MAX];
+kernel/gpu_i915_lrc.c,gpu,g_why,160,object,"static char g_why[160] = ""no Intel GPU of gen 8 - 11"";"
+kernel/gpu_intel.c,gpu,g_blc,4,object,static int g_blc;
+kernel/gpu_intel.c,gpu,g_blc_max,4,object,static uint32_t g_blc_max;
+kernel/gpu_intel.c,gpu,g_cur,8,object,static uint32_t* g_cur;
+kernel/gpu_intel.c,gpu,g_cur_addr,4,object,static uint32_t g_cur_addr;
+kernel/gpu_intel.c,gpu,g_cur_ok,4,object,"static int g_cur_ok, g_cur_on;"
+kernel/gpu_intel.c,gpu,g_cur_on,4,object,"static int g_cur_ok, g_cur_on;"
+kernel/gpu_intel.c,gpu,g_gen,4,object,"static int g_gen, g_hsw, g_pipe, g_npipes;"
+kernel/gpu_intel.c,gpu,g_gpu,168,object,static gpu_t g_gpu;
+kernel/gpu_intel.c,gpu,g_gtt_entries,4,object,"static uint32_t g_stolen, g_gtt_entries;"
+kernel/gpu_intel.c,gpu,g_h,4,object,"static int g_w, g_h;"
+kernel/gpu_intel.c,gpu,g_hot_x,4,object,"static int g_hot_x, g_hot_y;"
+kernel/gpu_intel.c,gpu,g_hot_y,4,object,"static int g_hot_x, g_hot_y;"
+kernel/gpu_intel.c,gpu,g_hsw,4,object,"static int g_gen, g_hsw, g_pipe, g_npipes;"
+kernel/gpu_intel.c,gpu,g_mmio,8,object,static volatile uint8_t* g_mmio;
+kernel/gpu_intel.c,gpu,g_mmio_size,4,object,static uint32_t g_mmio_size;
+kernel/gpu_intel.c,gpu,g_npipes,4,object,"static int g_gen, g_hsw, g_pipe, g_npipes;"
+kernel/gpu_intel.c,gpu,g_pipe,4,object,"static int g_gen, g_hsw, g_pipe, g_npipes;"
+kernel/gpu_intel.c,gpu,g_stolen,4,object,"static uint32_t g_stolen, g_gtt_entries;"
+kernel/gpu_intel.c,gpu,g_vclock,32,sync,static gpu_vblank_clock_t g_vclock;
+kernel/gpu_intel.c,gpu,g_w,4,object,"static int g_w, g_h;"
+kernel/gpu_radeon.c,gpu,g_active,4,object,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_crtc,4,object,static uint32_t g_crtc;
+kernel/gpu_radeon.c,gpu,g_crtc_n,4,stats,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_cur,8,object,static volatile uint32_t* g_cur;
+kernel/gpu_radeon.c,gpu,g_cur_h,4,object,"static int g_cur_w, g_cur_h;"
+kernel/gpu_radeon.c,gpu,g_cur_mc,8,object,static uint64_t g_cur_mc;
+kernel/gpu_radeon.c,gpu,g_cur_mode,24,object,static edid_mode_t g_cur_mode;
+kernel/gpu_radeon.c,gpu,g_cur_off,8,object,static uint64_t g_cur_off;
+kernel/gpu_radeon.c,gpu,g_cur_w,4,object,"static int g_cur_w, g_cur_h;"
+kernel/gpu_radeon.c,gpu,g_dce,4,object,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_digital,4,object,"static int g_path = -1, g_digital;"
+kernel/gpu_radeon.c,gpu,g_gpu,168,object,static gpu_t g_gpu;
+kernel/gpu_radeon.c,gpu,g_hot_x,4,object,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_hot_y,4,object,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_kms,4,object,static int g_kms;
+kernel/gpu_radeon.c,gpu,g_kms_why,96,object,"static char g_kms_why[96] = """";"
+kernel/gpu_radeon.c,gpu,g_mode_khz,4,object,static uint32_t g_mode_khz;
+kernel/gpu_radeon.c,gpu,g_modes,768,object,static edid_mode_t g_modes[32];
+kernel/gpu_radeon.c,gpu,g_monitor,24,object,static char g_monitor[24];
+kernel/gpu_radeon.c,gpu,g_nmodes,4,object,static int g_nmodes;
+kernel/gpu_radeon.c,gpu,g_on,4,object,"static int g_crtc_n, g_dce, g_on, g_hot_x, g_hot_y, g_active;"
+kernel/gpu_radeon.c,gpu,g_path,4,object,"static int g_path = -1, g_digital;"
+kernel/gpu_radeon.c,gpu,g_pitch,4,object,static int g_pitch = 64;
+kernel/gpu_radeon.c,gpu,g_rad,280,object,static radeon_t g_rad;
+kernel/gpu_radeon.c,gpu,g_reg,8,object,static volatile uint8_t* g_reg;
+kernel/gpu_radeon.c,gpu,g_reg_size,4,object,static uint32_t g_reg_size;
+kernel/gpu_radeon.c,gpu,g_vb,8,object,static uintptr_t g_vb;
+kernel/gpu_radeon.c,gpu,g_vbar,8,object,static uint64_t g_vbar;
+kernel/gpu_radeon.c,gpu,g_vclock,32,sync,static gpu_vblank_clock_t g_vclock;
+kernel/gpu_radeon.c,gpu,g_vram_mc,8,object,static uint64_t g_vram_mc;
+kernel/gpu_radeon.c,gpu,g_why,96,object,"static char g_why[96] = ""not tried (gpu experimental on)"";"
+kernel/gpu_virgl.c,gpu,caps,4096,object,static uint8_t caps[4096];
+kernel/gpu_virgl.c,gpu,contexts,256,object,static context_t contexts[CONTEXTS];
+kernel/gpu_virgl.c,gpu,has_context_init,4,object,static int has_context_init;
+kernel/gpu_virgl.c,gpu,info,32,object,static banana_gpu_info_t info;
+kernel/gpu_virgl.c,gpu,memory_used,4,object,"static uint32_t next_context = 1, next_resource = 16, memory_used;"
+kernel/gpu_virgl.c,gpu,next_context,4,object,"static uint32_t next_context = 1, next_resource = 16, memory_used;"
+kernel/gpu_virgl.c,gpu,next_resource,4,object,"static uint32_t next_context = 1, next_resource = 16, memory_used;"
+kernel/gpu_virgl.c,gpu,resources,10240,object,static resource_t resources[RESOURCES];
+kernel/gpu_virtio.c,gpu,g_common,8,object,static volatile uint8_t* g_common;
+kernel/gpu_virtio.c,gpu,g_cq,88,object,"static vq_t g_cq, g_curq;"
+kernel/gpu_virtio.c,gpu,g_curimg,8,object,static uint32_t* g_curimg;
+kernel/gpu_virtio.c,gpu,g_curq,88,object,"static vq_t g_cq, g_curq;"
+kernel/gpu_virtio.c,gpu,g_curreq,8,object,static uint8_t* g_curreq;
+kernel/gpu_virtio.c,gpu,g_cursor_latest,64,object,static uint8_t g_cursor_latest[64];
+kernel/gpu_virtio.c,gpu,g_cursor_pending,4,object,"static int g_failed, g_cursor_pending, g_reset_ack;"
+kernel/gpu_virtio.c,gpu,g_device,8,object,static volatile uint8_t* g_device;
+kernel/gpu_virtio.c,gpu,g_failed,4,object,"static int g_failed, g_cursor_pending, g_reset_ack;"
+kernel/gpu_virtio.c,gpu,g_fbmem,8,object,static uint32_t* g_fbmem;
+kernel/gpu_virtio.c,gpu,g_fbraw,8,object,static void*     g_fbraw;
+kernel/gpu_virtio.c,gpu,g_fence,8,object,static uint64_t g_fence;
+kernel/gpu_virtio.c,gpu,g_gpu,168,object,static gpu_t g_gpu;
+kernel/gpu_virtio.c,gpu,g_h,4,object,"static int g_w, g_h, g_res = 1;"
+kernel/gpu_virtio.c,gpu,g_notify_base,8,object,static volatile uint8_t* g_notify_base;
+kernel/gpu_virtio.c,gpu,g_notify_mul,4,object,static uint32_t g_notify_mul;
+kernel/gpu_virtio.c,gpu,g_pref_h,4,object,"static int g_pref_w, g_pref_h;"
+kernel/gpu_virtio.c,gpu,g_pref_w,4,object,"static int g_pref_w, g_pref_h;"
+kernel/gpu_virtio.c,gpu,g_req,8,object,static uint8_t* g_req;
+kernel/gpu_virtio.c,gpu,g_res,4,object,"static int g_w, g_h, g_res = 1;"
+kernel/gpu_virtio.c,gpu,g_reset_ack,4,object,"static int g_failed, g_cursor_pending, g_reset_ack;"
+kernel/gpu_virtio.c,gpu,g_resp,8,object,static uint8_t* g_resp;
+kernel/gpu_virtio.c,gpu,g_w,4,object,"static int g_w, g_h, g_res = 1;"
+kernel/gpu_vmsvga.c,gpu,cmd.0,33304,object,static uint32_t cmd[6 + 64 * 64 * 2 + 64 * 2];
+kernel/gpu_vmsvga.c,gpu,g_caps,4,object,"static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;"
+kernel/gpu_vmsvga.c,gpu,g_cursor_ok,4,object,static int g_cursor_ok;
+kernel/gpu_vmsvga.c,gpu,g_fb,8,object,static uintptr_t g_fb;
+kernel/gpu_vmsvga.c,gpu,g_fifo,8,object,static volatile uint32_t* g_fifo;
+kernel/gpu_vmsvga.c,gpu,g_fifo_size,4,object,"static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;"
+kernel/gpu_vmsvga.c,gpu,g_gpu,168,object,static gpu_t g_gpu;
+kernel/gpu_vmsvga.c,gpu,g_io,2,object,static uint16_t g_io;
+kernel/gpu_vmsvga.c,gpu,g_max_h,4,object,"static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;"
+kernel/gpu_vmsvga.c,gpu,g_max_w,4,object,"static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;"
+kernel/gpu_vmsvga.c,gpu,g_vram,4,object,"static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;"
+kernel/gui.c,desktop,buf.17,2736,shared,static char buf[LAYOUT_MAX * 72];
+kernel/gui.c,desktop,buf.18,9216,shared,static char buf[LAYOUT_MAX * 72];
+kernel/gui.c,desktop,cached.34,8,shared,"static rtc_datetime_t cached = {0, 0, 0, 0, 0, 0};"
+kernel/gui.c,desktop,cbg.33,4,shared,uint32_t cbg = cal_is_open() ? TC(0x303A48) : TC(0x192026);
+kernel/gui.c,desktop,di.9,512,shared,"static int di[DESK_MAX], fi2[DESK_MAX];"
+kernel/gui.c,desktop,downed.24,96,shared,"static int downed[TB_MAX], ndowned;"
+kernel/gui.c,desktop,fi2.5,512,shared,static int fi2[DESK_MAX];
+kernel/gui.c,desktop,fi2.8,512,shared,static int fi2[DESK_MAX];
+kernel/gui.c,desktop,g_app_desk,10,shared,"static uint8_t g_app_desk[APP_COUNT], g_app_top[APP_COUNT];"
+kernel/gui.c,desktop,g_app_min,40,shared,static int g_app_min[APP_COUNT];
+kernel/gui.c,desktop,g_app_order,40,shared,"static int g_app_order[APP_COUNT] = { APP_FILES, APP_BROWSER, APP_NOTEPAD, APP_LAUNCHER, APP_TASKMGR, APP_SETTINGS, APP_INSTALLER, APP_DEVMGR, APP_DISKMGR, APP_"
+kernel/gui.c,desktop,g_app_top,10,shared,"static uint8_t g_app_desk[APP_COUNT], g_app_top[APP_COUNT];"
+kernel/gui.c,desktop,g_app_was_open,10,shared,static uint8_t  g_app_was_open[APP_COUNT];
+kernel/gui.c,desktop,g_ask,952,shared,} g_ask;
+kernel/gui.c,desktop,g_awin_desk,32,shared,"static uint8_t  g_awin_desk[APPWIN_MAX], g_awin_seen[APPWIN_MAX];"
+kernel/gui.c,desktop,g_awin_seen,32,shared,"static uint8_t  g_awin_desk[APPWIN_MAX], g_awin_seen[APPWIN_MAX];"
+kernel/gui.c,desktop,g_backbuf_active,4,shared,static int       g_backbuf_active = 0;
+kernel/gui.c,desktop,g_bar_kb,4,boot,"static int  g_bar_kb, g_bar_sel = -1;"
+kernel/gui.c,desktop,g_bar_sel,4,boot,"static int  g_bar_kb, g_bar_sel = -1;"
+kernel/gui.c,desktop,g_cb_open,4,shared,"static int  g_cb_open, g_cb_sel, g_cb_top;"
+kernel/gui.c,desktop,g_cb_sel,4,shared,"static int  g_cb_open, g_cb_sel, g_cb_top;"
+kernel/gui.c,desktop,g_cb_top,4,shared,"static int  g_cb_open, g_cb_sel, g_cb_top;"
+kernel/gui.c,desktop,g_cur_desk,4,shared,static int     g_cur_desk;
+kernel/gui.c,desktop,g_cur_mx,4,shared,"static int g_cur_mx = 100, g_cur_my = 100;"
+kernel/gui.c,desktop,g_cur_my,4,shared,"static int g_cur_mx = 100, g_cur_my = 100;"
+kernel/gui.c,desktop,g_dband,4,shared,"static int  g_dband, g_dband_x0, g_dband_y0, g_dband_x1, g_dband_y1;"
+kernel/gui.c,desktop,g_dband_x0,4,shared,"static int  g_dband, g_dband_x0, g_dband_y0, g_dband_x1, g_dband_y1;"
+kernel/gui.c,desktop,g_dband_x1,4,shared,"static int  g_dband, g_dband_x0, g_dband_y0, g_dband_x1, g_dband_y1;"
+kernel/gui.c,desktop,g_dband_y0,4,shared,"static int  g_dband, g_dband_x0, g_dband_y0, g_dband_x1, g_dband_y1;"
+kernel/gui.c,desktop,g_dband_y1,4,shared,"static int  g_dband, g_dband_x0, g_dband_y0, g_dband_x1, g_dband_y1;"
+kernel/gui.c,desktop,g_desk,143360,shared,static desk_item_t g_desk[DESK_MAX];
+kernel/gui.c,desktop,g_desk_checked,4,shared,"static uint32_t    g_desk_sig, g_desk_checked, g_last_click_ms;"
+kernel/gui.c,desktop,g_desk_drop,4,shared,static int         g_desk_drop = -1;
+kernel/gui.c,desktop,g_desk_h,4,shared,"static uint32_t  g_desk_w, g_desk_h;"
+kernel/gui.c,desktop,g_desk_mark,128,shared,static uint8_t     g_desk_mark[DESK_MAX];
+kernel/gui.c,desktop,g_desk_osd,4,shared,static int      g_desk_osd;
+kernel/gui.c,desktop,g_desk_osd_until,4,shared,static uint32_t g_desk_osd_until;
+kernel/gui.c,desktop,g_desk_sel,4,shared,"static int         g_ndesk, g_desk_sel = -1, g_last_click_i = -1;"
+kernel/gui.c,desktop,g_desk_sig,4,shared,"static uint32_t    g_desk_sig, g_desk_checked, g_last_click_ms;"
+kernel/gui.c,desktop,g_desk_w,4,shared,"static uint32_t  g_desk_w, g_desk_h;"
+kernel/gui.c,desktop,g_desktop_backbuf,8,shared,static uint32_t* g_desktop_backbuf;
+kernel/gui.c,desktop,g_dnd,32768,shared,static char g_dnd[64][FS_PATH_LEN];
+kernel/gui.c,desktop,g_dnd_from_col,4,shared,"static int  g_dnd_from_col, g_dnd_from_row;"
+kernel/gui.c,desktop,g_dnd_from_row,4,shared,"static int  g_dnd_from_col, g_dnd_from_row;"
+kernel/gui.c,desktop,g_dnd_icons,512,shared,"static int  g_dnd_icons[DESK_MAX], g_ndnd_icons;"
+kernel/gui.c,desktop,g_dnd_on,4,boot,"static int  g_ndnd, g_dnd_src, g_dnd_on;"
+kernel/gui.c,desktop,g_dnd_src,4,shared,"static int  g_ndnd, g_dnd_src, g_dnd_on;"
+kernel/gui.c,desktop,g_dpress,4,shared,"static int  g_dpress = -1, g_dpress_x, g_dpress_y, g_dpress_collapse;"
+kernel/gui.c,desktop,g_dpress_collapse,4,shared,"static int  g_dpress = -1, g_dpress_x, g_dpress_y, g_dpress_collapse;"
+kernel/gui.c,desktop,g_dpress_x,4,shared,"static int  g_dpress = -1, g_dpress_x, g_dpress_y, g_dpress_collapse;"
+kernel/gui.c,desktop,g_dpress_y,4,shared,"static int  g_dpress = -1, g_dpress_x, g_dpress_y, g_dpress_collapse;"
+kernel/gui.c,desktop,g_drawn_shape,4,shared,static int g_drawn_shape;
+kernel/gui.c,desktop,g_force_redraw,4,shared,static int     g_force_redraw;
+kernel/gui.c,desktop,g_front_app,4,shared,static int g_front_app = -1;
+kernel/gui.c,desktop,g_gui_busy,4,stats,static volatile int g_gui_busy;
+kernel/gui.c,desktop,g_gui_enabled,4,boot,static int g_gui_enabled = 0;
+kernel/gui.c,desktop,g_hidden,2688,shared,static char g_hidden[HIDDEN_MAX][56];
+kernel/gui.c,desktop,g_hw_failed,4,shared,static int g_hw_failed;
+kernel/gui.c,desktop,g_hw_shape,4,shared,static int g_hw_shape = -1;
+kernel/gui.c,desktop,g_icon_menu_i,4,shared,static int g_icon_menu_i;
+kernel/gui.c,desktop,g_in_lock,4,sync,static int g_in_lock = 0;
+kernel/gui.c,desktop,g_is,4,shared,static int g_is = 1;
+kernel/gui.c,desktop,g_last_click_i,4,shared,"static int         g_ndesk, g_desk_sel = -1, g_last_click_i = -1;"
+kernel/gui.c,desktop,g_last_click_ms,4,stats,"static uint32_t    g_desk_sig, g_desk_checked, g_last_click_ms;"
+kernel/gui.c,desktop,g_last_clock_sec,4,shared,static uint32_t g_last_clock_sec = (uint32_t)-1;
+kernel/gui.c,desktop,g_last_view,304,shared,static gui_view_t g_last_view;
+kernel/gui.c,desktop,g_lay,8192,shared,"static struct { char key[56]; int col, row; } g_lay[LAYOUT_MAX];"
+kernel/gui.c,desktop,g_list,96,shared,"static int g_list[TB_MAX], g_nlist;"
+kernel/gui.c,desktop,g_lock_pending,4,shared,static int g_lock_pending = 0;
+kernel/gui.c,desktop,g_menu_open,4,shared,static int g_menu_open = 0;
+kernel/gui.c,desktop,g_menu_sel,4,shared,static int g_menu_sel = 0;
+kernel/gui.c,desktop,g_mru,96,shared,"static int g_mru[TB_MAX], g_nmru;"
+kernel/gui.c,desktop,g_ndesk,4,shared,"static int         g_ndesk, g_desk_sel = -1, g_last_click_i = -1;"
+kernel/gui.c,desktop,g_ndnd,4,shared,"static int  g_ndnd, g_dnd_src, g_dnd_on;"
+kernel/gui.c,desktop,g_ndnd_icons,4,shared,"static int  g_dnd_icons[DESK_MAX], g_ndnd_icons;"
+kernel/gui.c,desktop,g_net_hover,4,shared,static int g_net_hover;
+kernel/gui.c,desktop,g_nhidden,4,shared,static int  g_nhidden = -1;
+kernel/gui.c,desktop,g_nlay,4,shared,static int g_nlay = -1;
+kernel/gui.c,desktop,g_nlist,4,shared,"static int g_list[TB_MAX], g_nlist;"
+kernel/gui.c,desktop,g_nmru,4,shared,"static int g_mru[TB_MAX], g_nmru;"
+kernel/gui.c,desktop,g_np_open,4,shared,"static int g_np_open, g_np_sel;"
+kernel/gui.c,desktop,g_np_sel,4,shared,"static int g_np_open, g_np_sel;"
+kernel/gui.c,desktop,g_npins,4,shared,static int   g_npins = -1;
+kernel/gui.c,desktop,g_ntb,4,shared,static int      g_ntb;
+kernel/gui.c,desktop,g_nz,4,shared,"static int      g_z[ZMAX], g_nz;"
+kernel/gui.c,desktop,g_osd_shown,4,shared,static int      g_osd_shown;
+kernel/gui.c,desktop,g_osd_text,40,shared,static char     g_osd_text[40];
+kernel/gui.c,desktop,g_osd_until,4,shared,static uint32_t g_osd_until;
+kernel/gui.c,desktop,g_pic_next,4,shared,static int        g_pic_next;
+kernel/gui.c,desktop,g_pics,8,shared,static app_pic_t* g_pics;
+kernel/gui.c,desktop,g_pins,384,shared,static pin_t g_pins[PIN_MAX];
+kernel/gui.c,desktop,g_pkgs,52736,shared,static pkg_info_t g_pkgs[DESK_MAX];
+kernel/gui.c,desktop,g_prog_names,600,shared,static char g_prog_names[CTX_MAX_ITEMS][PKG_NAME_MAX];
+kernel/gui.c,desktop,g_ptr_drawn_x,4,shared,"static volatile int g_ptr_drawn_x = -1, g_ptr_drawn_y = -1;"
+kernel/gui.c,desktop,g_ptr_drawn_y,4,shared,"static volatile int g_ptr_drawn_x = -1, g_ptr_drawn_y = -1;"
+kernel/gui.c,desktop,g_scr_h,4,shared,"static volatile int g_scr_w, g_scr_h;"
+kernel/gui.c,desktop,g_scr_w,4,shared,"static volatile int g_scr_w, g_scr_h;"
+kernel/gui.c,desktop,g_screenshot_requested,4,shared,static int g_screenshot_requested;
+kernel/gui.c,desktop,g_smm,84,shared,"static struct { int sm, act; char app[PKG_NAME_MAX], label[48]; } g_smm;"
+kernel/gui.c,desktop,g_start_hover,4,shared,static int g_start_hover;
+kernel/gui.c,desktop,g_sub_slot,4,shared,static int         g_sub_slot = -1;
+kernel/gui.c,desktop,g_sw_open,4,shared,"static int  g_sw_open, g_sw_sel;"
+kernel/gui.c,desktop,g_sw_sel,4,shared,"static int  g_sw_open, g_sw_sel;"
+kernel/gui.c,desktop,g_switch_pending,4,shared,static int g_switch_pending = 0;
+kernel/gui.c,desktop,g_tb,96,shared,static int      g_tb[TB_MAX];
+kernel/gui.c,desktop,g_tb_desks,4,shared,static int   g_tb_desks = 1;
+kernel/gui.c,desktop,g_tb_gen,4,shared,static uint32_t g_tb_gen;
+kernel/gui.c,desktop,g_tb_style,4,shared,static int   g_tb_style;
+kernel/gui.c,desktop,g_tbmenu_pin,4,shared,"static int g_tbmenu_win, g_tbmenu_pin = -1;"
+kernel/gui.c,desktop,g_tbmenu_win,4,shared,"static int g_tbmenu_win, g_tbmenu_pin = -1;"
+kernel/gui.c,desktop,g_term_order,16,shared,"static int g_term_order[TERM_WIN_MAX] = {0, 1, 2, 3};"
+kernel/gui.c,desktop,g_terms,448,shared,static term_win_t g_terms[TERM_WIN_MAX] =
+kernel/gui.c,desktop,g_tmenu_term,4,shared,static int g_tmenu_term;
+kernel/gui.c,desktop,g_tv_open,4,shared,"static int  g_tv_open, g_tv_sel;"
+kernel/gui.c,desktop,g_tv_sel,4,shared,"static int  g_tv_open, g_tv_sel;"
+kernel/gui.c,desktop,g_wallpaper_cache,8,shared,static uint32_t* g_wallpaper_cache;
+kernel/gui.c,desktop,g_wallpaper_cache_gen,4,shared,static uint32_t g_wallpaper_cache_gen = 0;
+kernel/gui.c,desktop,g_wmenu_desk,96,shared,static char g_wmenu_desk[NDESK][24];
+kernel/gui.c,desktop,g_wmenu_h,4,shared,static int  g_wmenu_h;
+kernel/gui.c,desktop,g_z,56,shared,"static int      g_z[ZMAX], g_nz;"
+kernel/gui.c,desktop,img.3,4096,shared,image_t img;
+kernel/gui.c,desktop,last.31,4,shared,static uint32_t last;
+kernel/gui.c,desktop,last.7,4,shared,static uint32_t last;
+kernel/gui.c,desktop,last_frame_ms.27,4,stats,static uint32_t last_frame_ms = 0;
+kernel/gui.c,desktop,last_read_sec.35,4,shared,static uint32_t last_read_sec = (uint32_t)-1;
+kernel/gui.c,desktop,ndowned.25,4,shared,"static int downed[TB_MAX], ndowned;"
+kernel/gui.c,desktop,out.13,30400,shared,static char out[100 * 76 * 4];
+kernel/gui.c,desktop,p.10,32768,shared,uint32_t* p = &img[(y + 1) * 32 + (x + 1)];
+kernel/gui.c,desktop,p.19,32768,shared,uint32_t* p = &img[(y + 1) * 32 + (x + 1)];
+kernel/gui.c,desktop,p.20,32768,shared,uint32_t* p = &img[(y + 1) * 32 + (x + 1)];
+kernel/gui.c,desktop,prev_left.29,4,shared,static int prev_left = 0;
+kernel/gui.c,desktop,prev_right.28,4,shared,static int prev_right = 0;
+kernel/gui.c,desktop,ready.15,4,shared,static int ready;
+kernel/gui.c,desktop,shown.2,4,shared,static int shown;
+kernel/gui.c,desktop,shown.26,4,shared,static int shown;
+kernel/gui.c,desktop,since.11,4,shared,* each desktop app installed since;
+kernel/gui.c,desktop,store.22,412,shared,static pkg_info_t store;
+kernel/gui.c,desktop,tb.12,4,shared,static int tb = -1;
+kernel/gui.c,desktop,told_live.0,4,shared,static int told_live;
+kernel/gui.c,desktop,used.4,2048,shared,"int used = appwin_info(id, NULL, 0, NULL);"
+kernel/gui.c,desktop,was_active.32,4,shared,{ static int was_active;
+kernel/gui.c,desktop,was_captured.30,4,shared,static int was_captured;
+kernel/hmem.c,mm,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/hmem.c,mm,g_n,4,stats,static int      g_n;
+kernel/hmem.c,mm,g_r,768,shared,static hrange_t g_r[RANGES];
+kernel/hmem.c,mm,g_total,8,stats,"static uint64_t g_total, g_used;"
+kernel/hmem.c,mm,g_used,8,shared,"static uint64_t g_total, g_used;"
+kernel/hostname.c,kernel-misc,g_hostname,64,shared,static char g_hostname[HOSTNAME_MAX + 1] = HOSTNAME_DEFAULT;
+kernel/i18n.c,kernel-misc,g_cur,4,shared,static int      g_cur;
+kernel/i18n.c,kernel-misc,g_gen,4,shared,static uint32_t g_gen = 1;
+kernel/i2chid.c,kernel-misc,g_acpi_hid,4,shared,static int      g_acpi_hid;
+kernel/i2chid.c,kernel-misc,g_addrs,24,shared,static uint8_t  g_addrs[24];
+kernel/i2chid.c,kernel-misc,g_dev,32,shared,static ihid_t* g_dev[4];
+kernel/i2chid.c,kernel-misc,g_dw,192,shared,static dw_t g_dw[8];
+kernel/i2chid.c,kernel-misc,g_naddr,4,shared,static int      g_naddr;
+kernel/i2chid.c,kernel-misc,g_ndev,4,shared,static int     g_ndev;
+kernel/i2chid.c,kernel-misc,g_ndw,4,shared,static int  g_ndw;
+kernel/i2chid.c,kernel-misc,g_speed,4,shared,static uint32_t g_speed;
+kernel/idt.c,irq-time,cnt.1,64,shared,"static uint32_t win[16], cnt[16];"
+kernel/idt.c,irq-time,g_boot_x2apic,4,shared,"static int g_boot_x2apic, g_x2apic_locked;"
+kernel/idt.c,irq-time,g_fault_stack0,16384,shared,static uint8_t g_fault_stack0[FAULT_STACK] __attribute__((aligned(16)));
+kernel/idt.c,irq-time,g_gdt,1072,shared,static uint64_t g_gdt[GDT_KSYS + 2];
+kernel/idt.c,irq-time,g_percpu,4096,cpu,static percpu_t g_percpu[SMP_MAX_CPUS] __attribute__((aligned(64)));
+kernel/idt.c,irq-time,g_tss,6656,cpu,static struct tss64 g_tss[SMP_MAX_CPUS];
+kernel/idt.c,irq-time,g_user_cs,8,shared,uint64_t g_user_cs = ((GDT_USER + 1) * 8) | 3;
+kernel/idt.c,irq-time,g_user_ss,8,shared,uint64_t g_user_ss = (GDT_USER * 8) | 3;
+kernel/idt.c,irq-time,g_x2apic_locked,4,shared,"static int g_boot_x2apic, g_x2apic_locked;"
+kernel/idt.c,irq-time,has.0,4,shared,static int has = -1;
+kernel/idt.c,irq-time,idt,4096,shared,static struct idt_entry idt[256];
+kernel/idt.c,irq-time,idtp,10,shared,static struct idt_ptr   idtp;
+kernel/idt.c,irq-time,irq_handlers,512,shared,
+kernel/idt.c,irq-time,irq_mask,2,boot,static uint16_t irq_mask = 0xFFFF;
+kernel/idt.c,irq-time,reports.3,32256,cpu,static crash_report_t reports[SMP_MAX_CPUS];
+kernel/idt.c,irq-time,win.2,64,shared,"static uint32_t win[16], cnt[16];"
+kernel/installer.c,kernel-misc,g_desktop,4,shared,"static int  g_desktop = 1, g_login = 1, g_httpd = 0, g_sshd = 0;"
+kernel/installer.c,kernel-misc,g_disk,84,shared,static ata_disk_t g_disk;
+kernel/installer.c,kernel-misc,g_disk_desc,96,shared,static char       g_disk_desc[96];
+kernel/installer.c,kernel-misc,g_disks,4,shared,static int        g_disks;
+kernel/installer.c,kernel-misc,g_focus,4,shared,static int  g_focus = -1;
+kernel/installer.c,kernel-misc,g_gen,4,shared,"static uint32_t   g_gen, g_tick;"
+kernel/installer.c,kernel-misc,g_has_install,4,boot,static int        g_has_install;
+kernel/installer.c,kernel-misc,g_httpd,4,shared,"static int  g_desktop = 1, g_login = 1, g_httpd = 0, g_sshd = 0;"
+kernel/installer.c,kernel-misc,g_kb_picked,4,shared,static int g_kb_picked;
+kernel/installer.c,kernel-misc,g_layout,4,shared,static int  g_layout;
+kernel/installer.c,kernel-misc,g_list,504,shared,static ata_disk_t g_list[MAX_LIST];
+kernel/installer.c,kernel-misc,g_list_banana,24,shared,static int        g_list_banana[MAX_LIST];
+kernel/installer.c,kernel-misc,g_list_desc,576,shared,static char       g_list_desc[MAX_LIST][96];
+kernel/installer.c,kernel-misc,g_list_note,480,shared,static char       g_list_note[MAX_LIST][80];
+kernel/installer.c,kernel-misc,g_list_warn,24,shared,static int        g_list_warn[MAX_LIST];
+kernel/installer.c,kernel-misc,g_login,4,shared,"static int  g_desktop = 1, g_login = 1, g_httpd = 0, g_sshd = 0;"
+kernel/installer.c,kernel-misc,g_mode,4,shared,"static int        g_page, g_mode;"
+kernel/installer.c,kernel-misc,g_nlist,4,shared,static int        g_nlist;
+kernel/installer.c,kernel-misc,g_open,4,shared,static int        g_open;
+kernel/installer.c,kernel-misc,g_page,4,shared,"static int        g_page, g_mode;"
+kernel/installer.c,kernel-misc,g_phase,8,shared,static volatile const char* g_phase;
+kernel/installer.c,kernel-misc,g_profile,4,shared,static int  g_profile = PROFILE_FULL;
+kernel/installer.c,kernel-misc,g_pw,128,shared,static char g_pw[2][64];
+kernel/installer.c,kernel-misc,g_result,4,shared,"static volatile int g_running, g_result;"
+kernel/installer.c,kernel-misc,g_running,4,shared,"static volatile int g_running, g_result;"
+kernel/installer.c,kernel-misc,g_sel,4,shared,static int        g_sel = -1;
+kernel/installer.c,kernel-misc,g_sshd,4,shared,"static int  g_desktop = 1, g_login = 1, g_httpd = 0, g_sshd = 0;"
+kernel/installer.c,kernel-misc,g_status,112,stats,static char       g_status[112];
+kernel/installer.c,kernel-misc,g_tick,4,shared,"static uint32_t   g_gen, g_tick;"
+kernel/installer.c,kernel-misc,g_win,100,shared,"static win_geom_t g_win = { .x = 130, .y = 30, .w = 580, .h = 480, .min_w = 540, .min_h = 460 };"
+kernel/iowait.c,kernel-misc,g_irq_wakes,4,shared,"static volatile uint32_t g_sleeps, g_irq_wakes;"
+kernel/iowait.c,kernel-misc,g_sleeps,4,shared,"static volatile uint32_t g_sleeps, g_irq_wakes;"
+kernel/keyboard.c,input-console,alt_held,4,shared,static int alt_held   = 0;
+kernel/keyboard.c,input-console,alt_tab,4,shared,static int alt_tab = 0;
+kernel/keyboard.c,input-console,altgr_held,4,shared,static int altgr_held = 0;
+kernel/keyboard.c,input-console,caps_down,4,shared,static int caps_down  = 0;
+kernel/keyboard.c,input-console,caps_lock,4,sync,static int caps_lock  = 0;
+kernel/keyboard.c,input-console,ctrl_alt_del_pending,4,shared,static int ctrl_alt_del_pending = 0;
+kernel/keyboard.c,input-console,ctrl_held,4,shared,static int ctrl_held  = 0;
+kernel/keyboard.c,input-console,g_dead,4,shared,static uint32_t g_dead;
+kernel/keyboard.c,input-console,g_escape_sequence,4,shared,static uint32_t g_escape_sequence;
+kernel/keyboard.c,input-console,g_fk,64,shared,static int g_fk[16];
+kernel/keyboard.c,input-console,g_fk_head,4,shared,"static int g_fk_head, g_fk_tail;"
+kernel/keyboard.c,input-console,g_fk_stamp,128,shared,static uint64_t g_fk_stamp[16];
+kernel/keyboard.c,input-console,g_fk_tail,4,shared,"static int g_fk_head, g_fk_tail;"
+kernel/keyboard.c,input-console,g_from_usb,4,shared,static int g_from_usb = 0;
+kernel/keyboard.c,input-console,g_held,32,shared,static uint8_t g_held[32];
+kernel/keyboard.c,input-console,g_held_break,4,shared,"static int     g_held_e0, g_held_break;"
+kernel/keyboard.c,input-console,g_held_e0,4,shared,"static int     g_held_e0, g_held_break;"
+kernel/keyboard.c,input-console,g_key_owner,4,shared,static int g_key_owner = -1;
+kernel/keyboard.c,input-console,g_kin,1536,shared,static kin_t g_kin[KIN_MAX];
+kernel/keyboard.c,input-console,g_layout,4,shared,static int g_layout;
+kernel/keyboard.c,input-console,g_layout_back,4,shared,static int g_layout_back = -1;
+kernel/keyboard.c,input-console,g_nkin,4,shared,static int g_nkin;
+kernel/keyboard.c,input-console,g_pressed,32,shared,static uint8_t g_pressed[32];
+kernel/keyboard.c,input-console,g_raw_e0,4,shared,static int      g_raw_e0;
+kernel/keyboard.c,input-console,g_raw_h,4,shared,"static int      g_raw_h, g_raw_t;"
+kernel/keyboard.c,input-console,g_raw_on,4,boot,static int      g_raw_on;
+kernel/keyboard.c,input-console,g_raw_q,128,shared,static uint16_t g_raw_q[64];
+kernel/keyboard.c,input-console,g_raw_stamp,512,shared,static uint64_t g_raw_stamp[64];
+kernel/keyboard.c,input-console,g_raw_t,4,shared,"static int      g_raw_h, g_raw_t;"
+kernel/keyboard.c,input-console,g_rest,12,shared,static char g_rest[12];
+kernel/keyboard.c,input-console,g_rest_n,4,stats,static int  g_rest_n;
+kernel/keyboard.c,input-console,g_serial_keys,4,shared,static int g_serial_keys = 1;
+kernel/keyboard.c,input-console,keep.0,256,shared,static char keep[QUEUE_SIZE];
+kernel/keyboard.c,input-console,last_cr.1,4,shared,static int last_cr = 0;
+kernel/keyboard.c,input-console,muted_from.2,4,shared,static int muted_from = -1;
+kernel/keyboard.c,input-console,q_buf,256,shared,static char  q_buf[QUEUE_SIZE];
+kernel/keyboard.c,input-console,q_head,4,shared,static int   q_head = 0;
+kernel/keyboard.c,input-console,q_stamp,2048,shared,static uint64_t q_stamp[QUEUE_SIZE];
+kernel/keyboard.c,input-console,q_tail,4,shared,static int   q_tail = 0;
+kernel/keyboard.c,input-console,s.7,256,shared,"'a','s','d','f','g','h','j','k','l',';"
+kernel/keyboard.c,input-console,set1_e0,4,shared,static int set1_e0 = 0;
+kernel/keyboard.c,input-console,set2_break,4,shared,static int set2_break = 0;
+kernel/keyboard.c,input-console,set2_e0,4,shared,static int set2_e0 = 0;
+kernel/keyboard.c,input-console,shift_held,4,shared,static int shift_held = 0;
+kernel/keyboard.c,input-console,use_set2,4,shared,static int use_set2 = 0;
+kernel/keyboard.c,input-console,win_held,4,shared,static int win_held = 0;
+kernel/keyboard.c,input-console,win_used,4,shared,static int win_used = 0;
+kernel/kfile.c,fs,big.0,65536,shared,static uint8_t big[KPIPE_SIZE];
+kernel/kfile.c,fs,g_gen,4,shared,static volatile uint32_t g_gen;
+kernel/kfile.c,fs,g_lock,4,sync,static spinlock_t g_lock;
+kernel/kfile.c,fs,g_open,4,shared,static volatile int g_open;
+kernel/kfile.c,fs,g_pty_hook,8,shared,
+kernel/kfile.c,fs,g_waiter,256,shared,static volatile int g_waiter[WAITERS];
+kernel/kheap.c,mm,g_bin,3200,shared,static block_t* g_bin[FL_N][SL_N];
+kernel/kheap.c,mm,g_flmap,4,shared,"static uint32_t g_flmap, g_slmap[FL_N];"
+kernel/kheap.c,mm,g_head,8,shared,static block_t* g_head = NULL;
+kernel/kheap.c,mm,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/kheap.c,mm,g_reclaim,8,shared,return g_reclaim && !g_reclaiming && (fl & 0x200) && cpu_id() == 0;
+kernel/kheap.c,mm,g_reclaiming,4,shared,static int g_reclaiming;
+kernel/kheap.c,mm,g_slmap,100,shared,"static uint32_t g_flmap, g_slmap[FL_N];"
+kernel/kheap.c,mm,g_total,4,stats,static uint32_t g_total = 0;
+kernel/kheap.c,mm,g_used,4,shared,static uint32_t g_used = 0;
+kernel/kptest.c,kernel-misc,g_t,176,shared,} g_t;
+kernel/kptest.c,kernel-misc,t.0,20480,task,static task_info_t t[TASK_MAX];
+kernel/laptop.c,kernel-misc,adapter,32,shared,"static uacpi_namespace_node *adapter[4],*lid,*panel,*ec_node,*ucsi_node;"
+kernel/laptop.c,kernel-misc,batteries,32,shared,static uacpi_namespace_node* batteries[LAPTOP_BATTERIES];
+kernel/laptop.c,kernel-misc,brightness_request,4,shared,"static int brightness_request=-1,role_request=-1,role_source;"
+kernel/laptop.c,kernel-misc,ec_command,2,shared,"static uint16_t ec_data,ec_command;"
+kernel/laptop.c,kernel-misc,ec_data,2,shared,"static uint16_t ec_data,ec_command;"
+kernel/laptop.c,kernel-misc,ec_glk,4,shared,"static int ec_glk,ec_gpe=-1,ec_gpe_pending;"
+kernel/laptop.c,kernel-misc,ec_gpe,4,shared,"static int ec_glk,ec_gpe=-1,ec_gpe_pending;"
+kernel/laptop.c,kernel-misc,ec_gpe_pending,4,shared,"static int ec_glk,ec_gpe=-1,ec_gpe_pending;"
+kernel/laptop.c,kernel-misc,ec_mutex,8,shared,static uacpi_handle ec_mutex;
+kernel/laptop.c,kernel-misc,ec_node,8,shared,"static uacpi_namespace_node *adapter[4],*lid,*panel,*ec_node,*ucsi_node;"
+kernel/laptop.c,kernel-misc,info,1992,shared,"static laptop_info_t info={.lid=-1,.brightness=-1};"
+kernel/laptop.c,kernel-misc,lid,8,shared,"static laptop_info_t info={.lid=-1,.brightness=-1};"
+kernel/laptop.c,kernel-misc,nadapter,4,shared,static unsigned nadapter;
+kernel/laptop.c,kernel-misc,panel,8,shared,"static uacpi_namespace_node *adapter[4],*lid,*panel,*ec_node,*ucsi_node;"
+kernel/laptop.c,kernel-misc,panel_levels,256,shared,static uint32_t panel_levels[64];
+kernel/laptop.c,kernel-misc,panel_nlevels,4,shared,static unsigned panel_nlevels;
+kernel/laptop.c,kernel-misc,role_request,4,shared,"static int brightness_request=-1,role_request=-1,role_source;"
+kernel/laptop.c,kernel-misc,role_source,4,shared,"static int brightness_request=-1,role_request=-1,role_source;"
+kernel/laptop.c,kernel-misc,ucsi_mailbox,8,shared,static volatile uint8_t* ucsi_mailbox;
+kernel/laptop.c,kernel-misc,ucsi_mailbox_len,4,shared,static unsigned ucsi_mailbox_len;
+kernel/laptop.c,kernel-misc,ucsi_node,8,shared,"static uacpi_namespace_node *adapter[4],*lid,*panel,*ec_node,*ucsi_node;"
+kernel/latency.c,sched,g,360,shared,} g;
+kernel/latency.c,sched,g_last_report,4,shared,static uint32_t g_last_report;
+kernel/latency.c,sched,latency_enabled,4,boot,volatile int latency_enabled;
+kernel/launcher.c,kernel-misc,g_apps,19776,shared,static pkg_info_t g_apps[MAX_APPS];
+kernel/launcher.c,kernel-misc,g_gen,4,shared,static uint32_t   g_gen;
+kernel/launcher.c,kernel-misc,g_menu_app,4,shared,static int        g_menu_app = -1;
+kernel/launcher.c,kernel-misc,g_napps,4,shared,static int        g_napps;
+kernel/launcher.c,kernel-misc,g_nav,1292,shared,static kbnav_t g_nav;
+kernel/launcher.c,kernel-misc,g_open,4,shared,static int        g_open;
+kernel/launcher.c,kernel-misc,g_scan_ms,4,stats,static uint32_t   g_scan_ms;
+kernel/launcher.c,kernel-misc,g_scroll,4,shared,static int        g_scroll;
+kernel/launcher.c,kernel-misc,g_status,120,stats,static char       g_status[120];
+kernel/launcher.c,kernel-misc,g_win,100,shared,"static win_geom_t g_win = { .x = 150, .y = 70, .w = 520, .h = 380, .min_w = 280, .min_h = 200 };"
+kernel/login.c,desktop,g_h,4,shared,"static int g_w, g_h, g_stride;"
+kernel/login.c,desktop,g_locked,4,shared,static int g_locked;
+kernel/login.c,desktop,g_stride,4,shared,"static int g_w, g_h, g_stride;"
+kernel/login.c,desktop,g_target,8,shared,static uint32_t* g_target;
+kernel/login.c,desktop,g_w,4,shared,"static int g_w, g_h, g_stride;"
+kernel/media.c,kernel-misc,g_current,4,cpu,static int      g_current = -1;
+kernel/media.c,kernel-misc,g_s,20352,shared,static stream_t g_s[MEDIA_MAX];
+kernel/media.c,kernel-misc,g_task,4,shared,static int      g_task = -1;
+kernel/nettray.c,desktop,g_adapter_page,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_ap_page,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_bar_y,4,boot,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/nettray.c,desktop,g_btn,1024,shared,"static struct { int x,y,w,h,action,value;netdev_t* dev; } g_btn[32];"
+kernel/nettray.c,desktop,g_connecting,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_h,4,shared,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/nettray.c,desktop,g_hover,4,shared,static int g_hover = -1;
+kernel/nettray.c,desktop,g_message,80,shared,"static char g_password[65],g_message[80];"
+kernel/nettray.c,desktop,g_nav,1292,shared,static kbnav_t g_nav;
+kernel/nettray.c,desktop,g_nbtn,4,shared,static int g_nbtn;
+kernel/nettray.c,desktop,g_open,4,shared,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/nettray.c,desktop,g_password,65,shared,"static char g_password[65],g_message[80];"
+kernel/nettray.c,desktop,g_password_focus,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_radio,8,shared,static wifi_radio_t* g_radio;
+kernel/nettray.c,desktop,g_radio_index,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_right,4,shared,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/nettray.c,desktop,g_scanning,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_selected,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_selected_ap,336,shared,static wifi_ap_t g_selected_ap;
+kernel/nettray.c,desktop,g_wifi_mode,4,shared,"static int g_wifi_mode,g_adapter_page,g_radio_index,g_ap_page,g_selected=-1,g_password_focus,g_connecting,g_scanning;"
+kernel/nettray.c,desktop,g_x,4,shared,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/nettray.c,desktop,g_y,4,shared,"static int g_open, g_right, g_bar_y, g_x, g_y, g_h;"
+kernel/notepad.c,desktop,g_after_save,4,shared,static int        g_after_save;
+kernel/notepad.c,desktop,g_click_ms,4,stats,static uint32_t   g_click_ms;
+kernel/notepad.c,desktop,g_click_x,4,shared,"static int        g_click_x = -1, g_click_y = -1;"
+kernel/notepad.c,desktop,g_click_y,4,shared,"static int        g_click_x = -1, g_click_y = -1;"
+kernel/notepad.c,desktop,g_confirm_new,4,shared,static int        g_confirm_new;
+kernel/notepad.c,desktop,g_esc,4,shared,static int        g_esc;
+kernel/notepad.c,desktop,g_esc_digit,1,shared,static char       g_esc_digit;
+kernel/notepad.c,desktop,g_fc,4,shared,static int g_fc;
+kernel/notepad.c,desktop,g_find,64,shared,static char       g_find[64];
+kernel/notepad.c,desktop,g_gen,4,shared,static uint32_t   g_gen;
+kernel/notepad.c,desktop,g_input,512,shared,static char       g_input[FS_PATH_LEN];
+kernel/notepad.c,desktop,g_last_edit_ms,4,stats,static uint32_t g_last_edit_ms;
+kernel/notepad.c,desktop,g_last_kind,4,shared,static int      g_last_kind;
+kernel/notepad.c,desktop,g_left,4,shared,"static int        g_top, g_left;"
+kernel/notepad.c,desktop,g_menu_open,4,shared,static int g_menu_open = -1;
+kernel/notepad.c,desktop,g_nredo,4,shared,"static int      g_nundo, g_nredo;"
+kernel/notepad.c,desktop,g_nundo,4,shared,"static int      g_nundo, g_nredo;"
+kernel/notepad.c,desktop,g_open,4,shared,static int        g_open;
+kernel/notepad.c,desktop,g_path,512,shared,static char       g_path[FS_PATH_LEN];
+kernel/notepad.c,desktop,g_prompt,4,shared,static int        g_prompt;
+kernel/notepad.c,desktop,g_redo,576,shared,"static snap_t   g_undo[UNDO_MAX], g_redo[UNDO_MAX];"
+kernel/notepad.c,desktop,g_sb_drag,4,shared,"static int        g_sb_drag, g_sb_dy;"
+kernel/notepad.c,desktop,g_sb_dy,4,shared,"static int        g_sb_drag, g_sb_dy;"
+kernel/notepad.c,desktop,g_selecting,4,shared,static int        g_selecting;
+kernel/notepad.c,desktop,g_status,96,stats,static char       g_status[96];
+kernel/notepad.c,desktop,g_status_err,4,stats,static int        g_status_err;
+kernel/notepad.c,desktop,g_statusbar,4,stats,static int g_statusbar = 1;
+kernel/notepad.c,desktop,g_tb,48,shared,static textbuf_t  g_tb;
+kernel/notepad.c,desktop,g_tb_ready,4,boot,static int        g_tb_ready;
+kernel/notepad.c,desktop,g_top,4,shared,"static int        g_top, g_left;"
+kernel/notepad.c,desktop,g_undo,576,shared,"static snap_t   g_undo[UNDO_MAX], g_redo[UNDO_MAX];"
+kernel/notepad.c,desktop,g_win,100,shared,"static win_geom_t g_win = { .x = 120, .y = 40, .w = 560, .h = 420, .min_w = 300, .min_h = 180 };"
+kernel/notification.c,kernel-misc,g_action_cb,8,shared,static notify_action_fn g_action_cb = NULL;
+kernel/notification.c,kernel-misc,g_action_data,8,shared,static void*            g_action_data = NULL;
+kernel/notification.c,kernel-misc,g_active_toast,216,shared,static notify_item_t g_active_toast;
+kernel/notification.c,kernel-misc,g_has_toast,4,boot,static int           g_has_toast = 0;
+kernel/notification.c,kernel-misc,g_hist_count,4,stats,static int           g_hist_count = 0;
+kernel/notification.c,kernel-misc,g_hist_head,4,shared,static int           g_hist_head  = 0;
+kernel/notification.c,kernel-misc,g_history,3456,shared,static notify_item_t g_history[NOTIFY_HIST_MAX];
+kernel/notification.c,kernel-misc,g_next_id,4,shared,static uint32_t      g_next_id    = 1;
+kernel/notification.c,kernel-misc,g_notify_lock,4,sync,static spinlock_t    g_notify_lock = SPINLOCK_INIT;
+kernel/notification.c,kernel-misc,g_rate_count,4,stats,static int        g_rate_count = 0;
+kernel/notification.c,kernel-misc,g_rates,320,shared,static app_rate_t g_rates[NOTIFY_RATE_TRACK_MAX];
+kernel/notification.c,kernel-misc,g_toast_expires_ms,4,stats,static uint32_t      g_toast_expires_ms = 0;
+kernel/nvme.c,storage-drv,g_count,4,stats,static int    g_count;
+kernel/nvme.c,storage-drv,g_nv,640,object,static nvme_t g_nv[NVME_MAX];
+kernel/paging.c,mm,g_kernel_cr3,8,shared,static uintptr_t g_kernel_cr3;
+kernel/paging.c,mm,g_low_pt,4096,shared,static uint64_t g_low_pt[512] __attribute__((aligned(4096)));
+kernel/paging.c,mm,g_pat,4,shared,static int g_pat;
+kernel/pci.c,kernel-misc,g_claims,1280,shared,"static struct { uint8_t bus, dev, fn, used; char name[16]; } g_claims[PCI_CLAIMS];"
+kernel/pci.c,kernel-misc,g_fns,3072,shared,static pci_fn_t g_fns[CACHE_MAX];
+kernel/pci.c,kernel-misc,g_nfns,4,shared,static int      g_nfns = -1;
+kernel/pci.c,kernel-misc,g_scans,4,shared,static uint32_t g_scans;
+kernel/polaris_dpm.c,gpu,g,2864,object,} g;
+kernel/polaris_dpm.c,gpu,g_why,120,object,"static char g_why[120] = ""not built"";"
+kernel/polaris_gfx.c,gpu,g_cfg,496,object,static pol_gfx_cfg_t g_cfg;
+kernel/polaris_gfx.c,gpu,g_ctx_last,8,object,static uint64_t g_ctx_last;
+kernel/polaris_gfx.c,gpu,g_fence_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/polaris_gfx.c,gpu,g_fw,32,object,static pol_fw_t g_fw[4];
+kernel/polaris_gfx.c,gpu,g_ib,8,object,static volatile uint32_t* g_ib;
+kernel/polaris_gfx.c,gpu,g_ib_gpu,8,object,"static uint64_t g_ring_gpu, g_wb_gpu, g_ib_gpu;"
+kernel/polaris_gfx.c,gpu,g_ib_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/polaris_gfx.c,gpu,g_mem,8,object,static uint8_t* g_mem;
+kernel/polaris_gfx.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_gfx.c,gpu,g_ring,8,object,static volatile uint32_t* g_ring;
+kernel/polaris_gfx.c,gpu,g_ring_full,4,object,static uint32_t g_ring_full;
+kernel/polaris_gfx.c,gpu,g_ring_gpu,8,object,"static uint64_t g_ring_gpu, g_wb_gpu, g_ib_gpu;"
+kernel/polaris_gfx.c,gpu,g_ring_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/polaris_gfx.c,gpu,g_seq,4,object,static uint32_t g_seq;
+kernel/polaris_gfx.c,gpu,g_status,200,stats,"static char g_status[200] = ""not started (gpu radeon 3d)"";"
+kernel/polaris_gfx.c,gpu,g_up,4,object,static int g_up;
+kernel/polaris_gfx.c,gpu,g_wb,8,object,static volatile uint32_t* g_wb;
+kernel/polaris_gfx.c,gpu,g_wb_gpu,8,object,"static uint64_t g_ring_gpu, g_wb_gpu, g_ib_gpu;"
+kernel/polaris_gfx.c,gpu,g_wptr,4,object,static uint32_t g_wptr;
+kernel/polaris_gmc.c,gpu,g_dummy,8,object,static uint8_t* g_dummy;
+kernel/polaris_gmc.c,gpu,g_gart_start,8,object,"static uint64_t g_vram_start, g_vram_end, g_gart_start;"
+kernel/polaris_gmc.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_gmc.c,gpu,g_status,96,stats,"static char g_status[96] = ""not started (gpu radeon 3d)"";"
+kernel/polaris_gmc.c,gpu,g_table,8,object,static volatile uint64_t* g_table;
+kernel/polaris_gmc.c,gpu,g_table_mc,8,object,static uint64_t g_table_mc;
+kernel/polaris_gmc.c,gpu,g_up,4,object,static int g_up;
+kernel/polaris_gmc.c,gpu,g_visible,8,object,static uint64_t g_visible;
+kernel/polaris_gmc.c,gpu,g_vram_cpu,8,object,static uintptr_t g_vram_cpu;
+kernel/polaris_gmc.c,gpu,g_vram_end,8,object,"static uint64_t g_vram_start, g_vram_end, g_gart_start;"
+kernel/polaris_gmc.c,gpu,g_vram_mb,4,object,static uint32_t g_vram_mb;
+kernel/polaris_gmc.c,gpu,g_vram_start,8,object,"static uint64_t g_vram_start, g_vram_end, g_gart_start;"
+kernel/polaris_kms.c,gpu,g_dpm,16,object,"static struct { uint32_t lo_mclk, lo_sclk, hi_mclk, hi_sclk; } g_dpm;"
+kernel/polaris_kms.c,gpu,g_last,160,object,static char g_last[160];
+kernel/polaris_kms.c,gpu,g_out,224,object,static out_t g_out[RAD_PATHS];
+kernel/polaris_kms.c,gpu,g_wm_for,40,object,"static struct { int valid, crtc; edid_mode_t mode; uint32_t lb, channels; } g_wm_for;"
+kernel/polaris_kms.c,gpu,g_wm_latency,4,object,"static uint32_t g_wm_line_time, g_wm_latency, g_wm_latency_b;"
+kernel/polaris_kms.c,gpu,g_wm_latency_b,4,object,"static uint32_t g_wm_line_time, g_wm_latency, g_wm_latency_b;"
+kernel/polaris_kms.c,gpu,g_wm_line_time,4,object,"static uint32_t g_wm_line_time, g_wm_latency, g_wm_latency_b;"
+kernel/polaris_pm.c,gpu,g_pp,580,object,static pol_pp_t g_pp;
+kernel/polaris_pm.c,gpu,g_why,120,object,"static char g_why[120] = ""not read"";"
+kernel/polaris_power.c,gpu,arb.2,384,object,static SMU74_Discrete_MCArbDramTimingTable arb;
+kernel/polaris_power.c,gpu,g_fan_target,4,object,"static uint32_t g_hz, g_vblank, g_limit, g_fan_target;"
+kernel/polaris_power.c,gpu,g_hz,4,object,"static uint32_t g_hz, g_vblank, g_limit, g_fan_target;"
+kernel/polaris_power.c,gpu,g_level,4,object,"static int g_switch, g_level;"
+kernel/polaris_power.c,gpu,g_limit,4,object,"static uint32_t g_hz, g_vblank, g_limit, g_fan_target;"
+kernel/polaris_power.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_power.c,gpu,g_s,44,object,static pol_power_t g_s;
+kernel/polaris_power.c,gpu,g_smc,56,object,static pol_smc_t g_smc;
+kernel/polaris_power.c,gpu,g_switch,4,object,"static int g_switch, g_level;"
+kernel/polaris_power.c,gpu,g_t,1884,object,static SMU74_Discrete_DpmTable g_t;
+kernel/polaris_power.c,gpu,g_vblank,4,object,"static uint32_t g_hz, g_vblank, g_limit, g_fan_target;"
+kernel/polaris_power.c,gpu,g_vdroop,4,object,static uint32_t g_vdroop;
+kernel/polaris_power.c,gpu,g_why,160,object,"static char g_why[160] = ""off (gpu radeon power on)"";"
+kernel/polaris_rings.c,gpu,g_cp,56,object,"static ring_t g_cp, g_dma[2];"
+kernel/polaris_rings.c,gpu,g_db,8,object,static volatile uint32_t* g_db;
+kernel/polaris_rings.c,gpu,g_db_n,4,stats,static uint32_t g_db_n;
+kernel/polaris_rings.c,gpu,g_dma,112,object,"static ring_t g_cp, g_dma[2];"
+kernel/polaris_rings.c,gpu,g_eop_gpu,8,object,"static uint64_t g_wb_gpu, g_mqd_gpu, g_eop_gpu, g_ib_gpu;"
+kernel/polaris_rings.c,gpu,g_fw_dma,16,object,"static pol_fw_t g_fw_mec, g_fw_dma[2];"
+kernel/polaris_rings.c,gpu,g_fw_mec,8,object,"static pol_fw_t g_fw_mec, g_fw_dma[2];"
+kernel/polaris_rings.c,gpu,g_ib_gpu,8,object,"static uint64_t g_wb_gpu, g_mqd_gpu, g_eop_gpu, g_ib_gpu;"
+kernel/polaris_rings.c,gpu,g_mem,8,object,static uint8_t* g_mem;
+kernel/polaris_rings.c,gpu,g_mqd,8,object,static struct vi_mqd_allocation* g_mqd;
+kernel/polaris_rings.c,gpu,g_mqd_gpu,8,object,"static uint64_t g_wb_gpu, g_mqd_gpu, g_eop_gpu, g_ib_gpu;"
+kernel/polaris_rings.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_rings.c,gpu,g_status,240,stats,"static char g_status[240] = ""not started (gpu radeon 3d)"";"
+kernel/polaris_rings.c,gpu,g_wb,8,object,static volatile uint32_t* g_wb;
+kernel/polaris_rings.c,gpu,g_wb_gpu,8,object,"static uint64_t g_wb_gpu, g_mqd_gpu, g_eop_gpu, g_ib_gpu;"
+kernel/polaris_smc.c,gpu,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/polaris_smc.c,gpu,g_msgs,4,object,static uint32_t g_msgs;
+kernel/polaris_smc.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_vm.c,gpu,g_empty_pd,8,object,static uint64_t g_empty_pd;
+kernel/polaris_vm.c,gpu,g_pool_off,8,object,static uint64_t g_pool_off;
+kernel/polaris_vm.c,gpu,g_pool_pages,4,object,static uint32_t g_pool_pages;
+kernel/polaris_vm.c,gpu,g_pool_used,8,object,static uint8_t* g_pool_used;
+kernel/polaris_vm.c,gpu,g_r,8,object,static radeon_t* g_r;
+kernel/polaris_vm.c,gpu,g_status,160,stats,"static char g_status[160] = ""not started (gpu radeon 3d)"";"
+kernel/polaris_vm.c,gpu,g_up,4,object,static int g_up;
+kernel/polaris_vm.c,gpu,g_vm,384,object,static pol_vm_t g_vm[16];
+kernel/polaris_vm.c,gpu,mem.0,8,object,static uint8_t* mem;
+kernel/procfs.c,fs,g_cpu_flags,900,shared,static char g_cpu_flags[900];
+kernel/procfs.c,fs,g_max_basic,4,shared,"static uint32_t g_max_basic, g_mhz;"
+kernel/procfs.c,fs,g_mhz,4,shared,"static uint32_t g_max_basic, g_mhz;"
+kernel/prof.c,sched,g_acc,524,shared,"static struct { uint32_t per_cpu[64], busy_cpu[64], idle, user, kern; } g_acc;"
+kernel/prof.c,sched,g_b,8,shared,static bucket_t* g_b;
+kernel/prof.c,sched,g_cap,4,shared,"static volatile uint32_t g_n, g_cap;"
+kernel/prof.c,sched,g_lib,3840,shared,static libsyms_t g_lib[NLIB];
+kernel/prof.c,sched,g_n,4,stats,"static volatile uint32_t g_n, g_cap;"
+kernel/prof.c,sched,g_nt,4,shared,static int g_nt;
+kernel/prof.c,sched,g_on,4,boot,static volatile int g_on;
+kernel/prof.c,sched,g_s,8,shared,static psample_t* g_s;
+kernel/prof.c,sched,g_ti,20480,task,static task_info_t g_ti[TASK_MAX];
+kernel/prof.c,sched,g_until,4,shared,static volatile uint32_t g_until;
+kernel/prof.c,sched,idx.1,1024,shared,static int idx[256];
+kernel/prof.c,sched,v.0,16384,shared,bucket_t* x = v[i];
+kernel/pty.c,kernel-misc,g_cap,4,shared,"static int        g_nptys, g_cap;"
+kernel/pty.c,kernel-misc,g_lock,4,sync,static spinlock_t g_lock;
+kernel/pty.c,kernel-misc,g_nptys,4,shared,"static int        g_nptys, g_cap;"
+kernel/pty.c,kernel-misc,g_ptys,8,shared,static pty_t**    g_ptys;
+kernel/pty.c,kernel-misc,tmp.0,8192,shared,static uint8_t tmp[INQ];
+kernel/qga.c,kernel-misc,g_cmds,4,shared,static uint32_t  g_cmds;
+kernel/qga.c,kernel-misc,g_in,8,shared,static char*     g_in;
+kernel/qga.c,kernel-misc,g_in_len,4,shared,static uint32_t  g_in_len;
+kernel/qga.c,kernel-misc,g_last,48,shared,static char      g_last[48];
+kernel/qga.c,kernel-misc,g_out,8,shared,static char*     g_out;
+kernel/qga.c,kernel-misc,g_out_len,4,shared,static uint32_t  g_out_len;
+kernel/qga.c,kernel-misc,g_port,4,shared,static int       g_port = -1;
+kernel/qga.c,kernel-misc,g_power_mode,4,shared,static int       g_power_mode;
+kernel/radeon_atom.c,gpu,card.1,80,object,static struct card_info card;
+kernel/radeon_atom.c,gpu,g_atom_lock,4,sync,static spinlock_t g_atom_lock = SPINLOCK_INIT;
+kernel/radeon_atom.c,gpu,g_mc_lock,4,sync,static spinlock_t g_mc_lock = SPINLOCK_INIT;
+kernel/radeon_atom.c,gpu,g_scratch_lock,4,sync,static spinlock_t g_scratch_lock = SPINLOCK_INIT;
+kernel/radeon_atom.c,gpu,g_smc_lock,4,sync,static spinlock_t g_smc_lock = SPINLOCK_INIT;
+kernel/radeon_drm.c,gpu,g_card,8,object,static radeon_t* g_card;
+kernel/radeon_drm.c,gpu,g_gtt_first,4,object,"static uint32_t  g_gtt_first, g_gtt_pages;"
+kernel/radeon_drm.c,gpu,g_gtt_map,8,object,static uint8_t*  g_gtt_map;
+kernel/radeon_drm.c,gpu,g_gtt_pages,4,object,"static uint32_t  g_gtt_first, g_gtt_pages;"
+kernel/radeon_drm.c,gpu,g_gtt_used,8,object,"static uint64_t  g_vram_used, g_gtt_used;"
+kernel/radeon_drm.c,gpu,g_ib_gpu,8,object,static uint64_t  g_ib_gpu;
+kernel/radeon_drm.c,gpu,g_ib_head,4,object,static uint32_t  g_ib_head;
+kernel/radeon_drm.c,gpu,g_ib_live,768,object,"static struct { uint32_t page, pages, seq; } g_ib_live[64];"
+kernel/radeon_drm.c,gpu,g_ib_n,4,stats,static int g_ib_n;
+kernel/radeon_drm.c,gpu,g_ib_pool,8,object,static uint8_t*  g_ib_pool;
+kernel/radeon_drm.c,gpu,g_inv_hi,8,object,"static uint64_t  g_inv_lo, g_inv_hi;"
+kernel/radeon_drm.c,gpu,g_inv_lo,8,object,"static uint64_t  g_inv_lo, g_inv_hi;"
+kernel/radeon_drm.c,gpu,g_lock,4,sync,static volatile int g_lock;
+kernel/radeon_drm.c,gpu,g_nobj,4,object,static uint32_t  g_nobj;
+kernel/radeon_drm.c,gpu,g_obj,8,object,static obj_t*    g_obj;
+kernel/radeon_drm.c,gpu,g_rd,8,object,static struct radeon_device* g_rd;
+kernel/radeon_drm.c,gpu,g_rejected,4,object,"static uint32_t  g_submits, g_rejected;"
+kernel/radeon_drm.c,gpu,g_submits,4,object,"static uint32_t  g_submits, g_rejected;"
+kernel/radeon_drm.c,gpu,g_vbar_cpu,8,object,static uintptr_t g_vbar_cpu;
+kernel/radeon_drm.c,gpu,g_vis_hi,8,object,"static uint64_t  g_vis_lo, g_vis_hi;"
+kernel/radeon_drm.c,gpu,g_vis_lo,8,object,"static uint64_t  g_vis_lo, g_vis_hi;"
+kernel/radeon_drm.c,gpu,g_vram_map,8,object,static uint8_t*  g_vram_map;
+kernel/radeon_drm.c,gpu,g_vram_used,8,object,"static uint64_t  g_vram_used, g_gtt_used;"
+kernel/radeon_gfx.c,gpu,g_bios_mb,4,object,"static uint32_t g_bios_mb, g_real_mb;"
+kernel/radeon_gfx.c,gpu,g_dev,1176,object,static struct radeon_device g_dev;
+kernel/radeon_gfx.c,gpu,g_dummy,8,object,static uint8_t* g_dummy;
+kernel/radeon_gfx.c,gpu,g_fence_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/radeon_gfx.c,gpu,g_gart,8,object,static uint64_t* g_gart;
+kernel/radeon_gfx.c,gpu,g_gfx_off,8,object,static uint64_t g_gfx_off = 128ull << 20;
+kernel/radeon_gfx.c,gpu,g_ib_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/radeon_gfx.c,gpu,g_mc,16,object,"static struct firmware g_pfp, g_me, g_rlc, g_mc;"
+kernel/radeon_gfx.c,gpu,g_me,16,object,"static struct firmware g_pfp, g_me, g_rlc, g_mc;"
+kernel/radeon_gfx.c,gpu,g_pfp,16,object,"static struct firmware g_pfp, g_me, g_rlc, g_mc;"
+kernel/radeon_gfx.c,gpu,g_real_mb,4,object,"static uint32_t g_bios_mb, g_real_mb;"
+kernel/radeon_gfx.c,gpu,g_ring_lock,4,sync,static spinlock_t g_ring_lock = SPINLOCK_INIT;
+kernel/radeon_gfx.c,gpu,g_ring_us,4,stats,"static uint32_t g_ring_us, g_fence_us, g_ib_us;"
+kernel/radeon_gfx.c,gpu,g_rlc,16,object,"static struct firmware g_pfp, g_me, g_rlc, g_mc;"
+kernel/radeon_gfx.c,gpu,g_seq,4,object,static uint32_t g_seq;
+kernel/radeon_gfx.c,gpu,g_state,4,stats,static int g_state;
+kernel/radeon_gfx.c,gpu,g_status,200,stats,"static char g_status[200] = ""not started (gpu radeon 3d)"";"
+kernel/radeon_gfx.c,gpu,g_sys,8,object,static uint8_t* g_sys;
+kernel/radeon_gfx.c,gpu,g_vram,8,object,static uint8_t* g_vram;
+kernel/radeon_gfx.c,gpu,told.0,4,object,static uint32_t told;
+kernel/random.c,kernel-misc,g_have_rdrand,4,boot,static int      g_have_rdrand;
+kernel/random.c,kernel-misc,g_jitter,4,shared,static uint32_t g_jitter;
+kernel/random.c,kernel-misc,g_jitter_count,4,stats,static uint32_t g_jitter_count;
+kernel/random.c,kernel-misc,g_key,32,shared,static uint8_t  g_key[32];
+kernel/random.c,kernel-misc,g_pool,32,shared,static uint8_t  g_pool[32];
+kernel/rdpclient.c,kernel-misc,g_pending,1568,shared,static rdp_params_t g_pending[4];
+kernel/rdpclient.c,kernel-misc,g_pq_head,4,shared,"static volatile int g_pq_head, g_pq_tail;"
+kernel/rdpclient.c,kernel-misc,g_pq_tail,4,shared,"static volatile int g_pq_head, g_pq_tail;"
+kernel/remote_page.c,kernel-misc,g_gl,384,shared,static glctx_t g_gl[GL_CONTEXTS];
+kernel/remote_page.c,kernel-misc,workers,128,shared,static remote_page_t* workers[WORKERS];
+kernel/repo.c,kernel-misc,g_busy,4,stats,static volatile int g_busy;
+kernel/repo.c,kernel-misc,g_inst,26368,shared,static pkg_info_t g_inst[64];
+kernel/repo.c,kernel-misc,g_lists_gen,4,shared,static uint32_t    g_lists_gen;
+kernel/repo.c,kernel-misc,g_loaded,4,shared,static int         g_loaded;
+kernel/repo.c,kernel-misc,g_npkgs,4,shared,static int         g_npkgs;
+kernel/repo.c,kernel-misc,g_pct,4,stats,static volatile int g_pct = -1;
+kernel/repo.c,kernel-misc,g_pkgs,8,shared,static repo_pkg_t* g_pkgs;
+kernel/repo.c,kernel-misc,g_stat,160,stats,static char         g_stat[160];
+kernel/repo.c,kernel-misc,inst.3,26368,shared,pkg_info_t inst;
+kernel/repo.c,kernel-misc,plan.6,39936,shared,plan[*n].p = *p;
+kernel/repo.c,kernel-misc,src.0,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/repo.c,kernel-misc,src.1,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/repo.c,kernel-misc,src.2,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/repo.c,kernel-misc,src.5,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/repo.c,kernel-misc,src.7,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/repo.c,kernel-misc,src.8,3840,shared,static repo_source_t src[MAX_SOURCES];
+kernel/rtc.c,kernel-misc,base,4,shared,"static uint32_t base, base_ms;"
+kernel/rtc.c,kernel-misc,base_ms,4,stats,"static uint32_t base, base_ms;"
+kernel/rtc.c,kernel-misc,g_utc,4,shared,"static int have, g_utc;"
+kernel/rtc.c,kernel-misc,have,4,shared,"static int have, g_utc;"
+kernel/screenshot.c,kernel-misc,g_capture_busy,4,stats,static volatile int g_capture_busy;
+kernel/screenshot.c,kernel-misc,g_screenshot_dir,512,shared,static char g_screenshot_dir[FS_PATH_LEN] = SCREENSHOT_DIR_DEFAULT;
+kernel/sdhci.c,storage-drv,g_count,4,stats,static int    g_count;
+kernel/sdhci.c,storage-drv,g_slot,448,object,static slot_t g_slot[SDHCI_MAX];
+kernel/sensors.c,kernel-misc,g_kind,4,shared,static int g_kind = -1;
+kernel/sensors.c,kernel-misc,g_pkg,4,shared,static int g_pkg;
+kernel/sensors.c,kernel-misc,g_tjmax,4,shared,static int g_tjmax = 100;
+kernel/serial.c,input-console,g_klog_bol,4,shared,static int g_klog_bol = 1;
+kernel/serial.c,input-console,g_klog_len,4,shared,static uint32_t g_klog_len;
+kernel/serial.c,input-console,g_klog_ring,65536,shared,static char g_klog_ring[KLOG_RING];
+kernel/serial.c,input-console,g_klog_screen,4,shared,static int g_klog_screen;
+kernel/serial.c,input-console,g_present,4,boot,static int g_present = 0;
+kernel/serial.c,input-console,g_tx,65536,shared,static char              g_tx[TX_SIZE];
+kernel/serial.c,input-console,g_tx_head,4,shared,static volatile uint32_t g_tx_head;
+kernel/serial.c,input-console,g_tx_tail,4,shared,static volatile uint32_t g_tx_tail;
+kernel/settings.c,desktop,a.6,4992,shared,": ""Live session: run `install` to keep these after a reboot."", C_DIM);"
+kernel/settings.c,desktop,g_al,26368,shared,static pkg_info_t g_al[APPS_MAX];
+kernel/settings.c,desktop,g_al_busy,4,stats,static volatile int g_al_busy;
+kernel/settings.c,desktop,g_al_confirm,4,shared,"static int        g_nal, g_al_top, g_al_confirm;"
+kernel/settings.c,desktop,g_al_job,25,shared,static char       g_al_job[PKG_NAME_MAX];
+kernel/settings.c,desktop,g_al_newer,1536,shared,static char       g_al_newer[APPS_MAX][24];
+kernel/settings.c,desktop,g_al_scanned,4,shared,static uint32_t   g_al_scanned;
+kernel/settings.c,desktop,g_al_sel,25,shared,static char       g_al_sel[PKG_NAME_MAX];
+kernel/settings.c,desktop,g_al_top,4,shared,"static int        g_nal, g_al_top, g_al_confirm;"
+kernel/settings.c,desktop,g_al_worker,4,shared,static int        g_al_worker = -1;
+kernel/settings.c,desktop,g_dragging_speed,4,shared,"static int        g_dragging_vol, g_dragging_speed;"
+kernel/settings.c,desktop,g_dragging_vol,4,shared,"static int        g_dragging_vol, g_dragging_speed;"
+kernel/settings.c,desktop,g_font_top,4,shared,static int g_font_top;
+kernel/settings.c,desktop,g_gen,4,shared,static uint32_t   g_gen;
+kernel/settings.c,desktop,g_ipf,64,shared,static char g_ipf[4][16];
+kernel/settings.c,desktop,g_ipf_focus,4,shared,static int  g_ipf_focus = -1;
+kernel/settings.c,desktop,g_muted,4,shared,"static int        g_muted, g_vol_before_mute = 80;"
+kernel/settings.c,desktop,g_nal,4,shared,"static int        g_nal, g_al_top, g_al_confirm;"
+kernel/settings.c,desktop,g_nav,1292,shared,static kbnav_t    g_nav;
+kernel/settings.c,desktop,g_net_manual,4,shared,static int  g_net_manual = -1;
+kernel/settings.c,desktop,g_open,4,shared,static int        g_open;
+kernel/settings.c,desktop,g_page,4,shared,static int        g_page;
+kernel/settings.c,desktop,g_pc_dirty,4,shared,"static int g_pc_focus, g_pc_dirty;"
+kernel/settings.c,desktop,g_pc_focus,4,shared,"static int g_pc_focus, g_pc_dirty;"
+kernel/settings.c,desktop,g_pc_name,64,shared,static char g_pc_name[HOSTNAME_MAX + 1];
+kernel/settings.c,desktop,g_power_battery,4,shared,"static unsigned g_power_battery,g_power_port;"
+kernel/settings.c,desktop,g_power_port,4,shared,"static unsigned g_power_battery,g_power_port;"
+kernel/settings.c,desktop,g_pw,128,shared,static char g_pw[2][64];
+kernel/settings.c,desktop,g_pw_focus,4,shared,static int  g_pw_focus = -1;
+kernel/settings.c,desktop,g_q,32,shared,static char g_q[32];
+kernel/settings.c,desktop,g_q_focus,4,shared,static int  g_q_focus;
+kernel/settings.c,desktop,g_q_hits,72,stats,"static int  g_q_hits[PG_COUNT], g_q_n;"
+kernel/settings.c,desktop,g_q_n,4,stats,"static int  g_q_hits[PG_COUNT], g_q_n;"
+kernel/settings.c,desktop,g_q_sel,4,shared,static int  g_q_sel;
+kernel/settings.c,desktop,g_replay_page,4,shared,"static int  g_replay_x, g_replay_y, g_replay_page = -1;"
+kernel/settings.c,desktop,g_replay_x,4,shared,"static int  g_replay_x, g_replay_y, g_replay_page = -1;"
+kernel/settings.c,desktop,g_replay_y,4,shared,"static int  g_replay_x, g_replay_y, g_replay_page = -1;"
+kernel/settings.c,desktop,g_restart_pending,4,shared,static int  g_restart_pending;
+kernel/settings.c,desktop,g_sleep_available,4,shared,static int g_sleep_available;
+kernel/settings.c,desktop,g_status,96,stats,static char       g_status[96];
+kernel/settings.c,desktop,g_tick_s,4,shared,static uint32_t   g_tick_s;
+kernel/settings.c,desktop,g_tz_top,4,shared,static int g_tz_top = -1;
+kernel/settings.c,desktop,g_u_admin,4,shared,static int  g_u_admin;
+kernel/settings.c,desktop,g_u_focus,4,shared,static int  g_u_focus = -1;
+kernel/settings.c,desktop,g_u_sel,4,shared,static int  g_u_sel;
+kernel/settings.c,desktop,g_u_text,256,shared,static char g_u_text[4][64];
+kernel/settings.c,desktop,g_unlocked,4,shared,static int  g_unlocked = -1;
+kernel/settings.c,desktop,g_up_build,48,shared,"static char         g_up_where[120], g_up_build[48], g_up_msg[160];"
+kernel/settings.c,desktop,g_up_busy,4,stats,static volatile int g_up_busy;
+kernel/settings.c,desktop,g_up_found,4,boot,static int          g_up_found = -1;
+kernel/settings.c,desktop,g_up_msg,160,shared,"static char         g_up_where[120], g_up_build[48], g_up_msg[160];"
+kernel/settings.c,desktop,g_up_msg_color,4,shared,static uint32_t     g_up_msg_color;
+kernel/settings.c,desktop,g_up_result,4,shared,static volatile int g_up_result = 1;
+kernel/settings.c,desktop,g_up_where,120,shared,"static char         g_up_where[120], g_up_build[48], g_up_msg[160];"
+kernel/settings.c,desktop,g_vol_before_mute,4,shared,"static int        g_muted, g_vol_before_mute = 80;"
+kernel/settings.c,desktop,g_wifi_ap,4,shared,"static int g_wifi_index,g_wifi_page,g_wifi_ap=-1,g_wifi_focus;"
+kernel/settings.c,desktop,g_wifi_focus,4,shared,"static int g_wifi_index,g_wifi_page,g_wifi_ap=-1,g_wifi_focus;"
+kernel/settings.c,desktop,g_wifi_index,4,shared,"static int g_wifi_index,g_wifi_page,g_wifi_ap=-1,g_wifi_focus;"
+kernel/settings.c,desktop,g_wifi_last,8,shared,static wifi_radio_t* g_wifi_last;
+kernel/settings.c,desktop,g_wifi_page,4,shared,"static int g_wifi_index,g_wifi_page,g_wifi_ap=-1,g_wifi_focus;"
+kernel/settings.c,desktop,g_wifi_password,65,shared,static char g_wifi_password[65];
+kernel/settings.c,desktop,g_wifi_selected,336,shared,static wifi_ap_t g_wifi_selected;
+kernel/settings.c,desktop,g_win,100,shared,"static win_geom_t g_win = { .x = 100, .y = 40, .w = 780, .h = 548, .min_w = 680, .min_h = 500 };"
+kernel/settings.c,desktop,g_wp_page,4,shared,static int g_wp_page;
+kernel/settings.c,desktop,idx.0,256,shared,static int idx[64];
+kernel/shortcut.c,kernel-misc,pk.0,26368,shared,static pkg_info_t pk[64];
+kernel/smp.c,sched,g_ap_stack,512,cpu,static uint64_t          g_ap_stack[SMP_MAX_CPUS];
+kernel/smp.c,sched,g_ap_up,4,shared,static volatile int       g_ap_up;
+kernel/smp.c,sched,g_apic_id,256,cpu,static uint32_t           g_apic_id[SMP_MAX_CPUS];
+kernel/smp.c,sched,g_apic_on,4,boot,static volatile int       g_apic_on;
+kernel/smp.c,sched,g_cpus,4,shared,static volatile int g_cpus = 1;
+kernel/smp.c,sched,g_extint_ioapic,4,shared,static int      g_extint_ioapic;
+kernel/smp.c,sched,g_firmware_tramp,4096,shared,static uint8_t           g_firmware_tramp[4096];
+kernel/smp.c,sched,g_found,4,boot,static int          g_found = 1;
+kernel/smp.c,sched,g_ioa,1984,shared,static ioapic_t g_ioa[4];
+kernel/smp.c,sched,g_ioa_gsi,16,shared,static uint32_t g_ioa_gsi[4];
+kernel/smp.c,sched,g_irq0_flags,4,shared,"static uint32_t g_irq0_gsi, g_irq0_flags;"
+kernel/smp.c,sched,g_irq0_gsi,4,shared,"static uint32_t g_irq0_gsi, g_irq0_flags;"
+kernel/smp.c,sched,g_lapic,8,shared,static volatile uint32_t* g_lapic;
+kernel/smp.c,sched,g_nioa,4,shared,static int      g_nioa;
+kernel/smp.c,sched,g_nphys,4,shared,"static int        g_nphys = 1, g_tpc = 1;"
+kernel/smp.c,sched,g_r0_ioa,4,shared,static int      g_r0_ioa = -1;
+kernel/smp.c,sched,g_r0_lo,4,shared,"static uint32_t g_r0_pin, g_r0_lo;"
+kernel/smp.c,sched,g_r0_pin,4,shared,"static uint32_t g_r0_pin, g_r0_lo;"
+kernel/smp.c,sched,g_tlb_done,256,cpu,"static volatile uint32_t g_tlb_req[SMP_MAX_CPUS], g_tlb_done[SMP_MAX_CPUS];"
+kernel/smp.c,sched,g_tlb_req,256,cpu,"static volatile uint32_t g_tlb_req[SMP_MAX_CPUS], g_tlb_done[SMP_MAX_CPUS];"
+kernel/smp.c,sched,g_topo,1024,cpu,static cpu_topo_t g_topo[SMP_MAX_CPUS];
+kernel/smp.c,sched,g_tpc,4,shared,"static int        g_nphys = 1, g_tpc = 1;"
+kernel/smp.c,sched,g_x2,4,shared,static int                g_x2;
+kernel/smp.c,sched,ids.0,1024,shared,static uint32_t ids[256];
+kernel/smp.c,sched,sleep_ioa,3840,shared,"static uint32_t sleep_lapic[8],sleep_ioa[4][IOAPIC_PINS][2];"
+kernel/smp.c,sched,sleep_lapic,32,shared,"static uint32_t sleep_lapic[8],sleep_ioa[4][IOAPIC_PINS][2];"
+kernel/smp.c,sched,smp_cur_cr3,512,cpu,volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
+kernel/splash.c,desktop,g_active,4,shared,static volatile int g_active;
+kernel/splash.c,desktop,g_busy,4,stats,static volatile int g_busy;
+kernel/splash.c,desktop,g_dot_r,4,shared,"static int g_dot_y, g_dot_x0, g_dot_step, g_dot_r;"
+kernel/splash.c,desktop,g_dot_step,4,shared,"static int g_dot_y, g_dot_x0, g_dot_step, g_dot_r;"
+kernel/splash.c,desktop,g_dot_x0,4,shared,"static int g_dot_y, g_dot_x0, g_dot_step, g_dot_r;"
+kernel/splash.c,desktop,g_dot_y,4,shared,"static int g_dot_y, g_dot_x0, g_dot_step, g_dot_r;"
+kernel/splash.c,desktop,g_fb,8,shared,static uint8_t* g_fb;
+kernel/splash.c,desktop,g_h,4,shared,"static int g_w, g_h;"
+kernel/splash.c,desktop,g_phase,4,shared,static volatile int g_phase = -1;
+kernel/splash.c,desktop,g_pitch,4,shared,static uint32_t g_pitch;
+kernel/splash.c,desktop,g_w,4,shared,"static int g_w, g_h;"
+kernel/startmenu.c,desktop,g_e,38144,shared,static entry_t g_e[MAX_ENTRIES];
+kernel/startmenu.c,desktop,g_gen,4,shared,static uint32_t g_gen;
+kernel/startmenu.c,desktop,g_hbtn,4,shared,"static int     g_hl = -1, g_hr = -1, g_hbtn;"
+kernel/startmenu.c,desktop,g_hl,4,shared,"static int     g_hl = -1, g_hr = -1, g_hbtn;"
+kernel/startmenu.c,desktop,g_host,48,shared,static startmenu_host_t g_host;
+kernel/startmenu.c,desktop,g_hr,4,shared,"static int     g_hl = -1, g_hr = -1, g_hbtn;"
+kernel/startmenu.c,desktop,g_mode,4,shared,static int     g_mode;
+kernel/startmenu.c,desktop,g_ne,4,shared,static int     g_ne;
+kernel/startmenu.c,desktop,g_pkgs,19776,shared,static pkg_info_t g_pkgs[48];
+kernel/startmenu.c,desktop,g_query,40,shared,static char    g_query[40];
+kernel/startmenu.c,desktop,g_scroll,4,shared,static int     g_scroll;
+kernel/startmenu.c,desktop,g_sel,4,shared,static int     g_sel = -1;
+kernel/startmenu.c,desktop,queue.0,24576,shared,static char queue[48][FS_PATH_LEN];
+kernel/sysinfo.c,kernel-misc,info,404,shared,static sysinfo_t info;
+kernel/task.c,sched,g_ap,3584,cpu,static ap_t g_ap[SMP_MAX_CPUS];
+kernel/task.c,sched,g_ap_min_vr,4,shared,static uint32_t g_ap_min_vr;
+kernel/task.c,sched,g_boot_cwd,4,shared,static int g_boot_cwd;
+kernel/task.c,sched,g_boot_idle,4,shared,static volatile int g_boot_idle;
+kernel/task.c,sched,g_core_busy,512,cpu,static uint64_t g_core_busy[SMP_MAX_CPUS];
+kernel/task.c,sched,g_core_pct,256,cpu,static uint32_t g_core_pct[SMP_MAX_CPUS];
+kernel/task.c,sched,g_count,4,stats,static int              g_count = 0;
+kernel/task.c,sched,g_counter_per_ms,8,stats,static uint64_t         g_counter_per_ms = 1000000;
+kernel/task.c,sched,g_current,8,cpu,static task_t* volatile g_current = NULL;
+kernel/task.c,sched,g_have_sleeper,4,boot,"static volatile int      g_have_sleeper, g_wake_pending;"
+kernel/task.c,sched,g_idle,3584,cpu,static task_t           g_idle;
+kernel/task.c,sched,g_idle_stack,32768,shared,static uintptr_t        g_idle_stack[TASK_STACK_WORDS] __attribute__((aligned(16)));
+kernel/task.c,sched,g_involuntary,4,shared,static int               g_involuntary;
+kernel/task.c,sched,g_load,12,shared,static uint32_t g_load[3];
+kernel/task.c,sched,g_min_vr,8,shared,static uint64_t         g_min_vr;
+kernel/task.c,sched,g_next_wake,4,shared,static volatile uint32_t g_next_wake;
+kernel/task.c,sched,g_nparked,4,shared,static volatile int      g_nparked;
+kernel/task.c,sched,g_nr_ready,4,boot,static int               g_nr_ready = 1;
+kernel/task.c,sched,g_park_lock,4,sync,static volatile int      g_park_lock;
+kernel/task.c,sched,g_park_next,4,shared,static volatile uint32_t g_park_next;
+kernel/task.c,sched,g_prev,8,cpu,static task_t*          g_prev;
+kernel/task.c,sched,g_q,2048,task,static task_t*      g_q[TASK_MAX];
+kernel/task.c,sched,g_qhead,4,shared,"static volatile int g_qhead, g_qlen;"
+kernel/task.c,sched,g_qlen,4,shared,"static volatile int g_qhead, g_qlen;"
+kernel/task.c,sched,g_qlock,4,sync,static volatile int g_qlock;
+kernel/task.c,sched,g_sleep_parked,256,cpu,static volatile int g_sleep_parked[SMP_MAX_CPUS];
+kernel/task.c,sched,g_sleep_pause,4,shared,static volatile int g_sleep_pause;
+kernel/task.c,sched,g_tasks,917504,task,static task_t           g_tasks[TASK_MAX];
+kernel/task.c,sched,g_wake_pending,4,shared,"static volatile int      g_have_sleeper, g_wake_pending;"
+kernel/task.c,sched,last_sample_ms.6,4,stats,static uint32_t last_sample_ms = 0;
+kernel/task.c,sched,msg.7,80,shared,static char msg[80];
+kernel/task.c,sched,n.1,4,shared,"int best = -1, best_score = -1, n = cpu_count();"
+kernel/task.c,sched,n.4,4,shared,"int best = -1, best_score = -1, n = cpu_count();"
+kernel/task.c,sched,reported.2,1024,task,static uint32_t reported[TASK_MAX];
+kernel/task.c,sched,sum.5,4,shared,"static uint32_t sum, n;"
+kernel/taskmgr.c,desktop,a.4,4992,task,static app_info_t a[APP_MAX];
+kernel/taskmgr.c,desktop,g_core_hist,960,shared,static uint8_t  g_core_hist[MAX_CORE][HIST];
+kernel/taskmgr.c,desktop,g_cores_view,4,shared,static int        g_cores_view;
+kernel/taskmgr.c,desktop,g_cpu_hist,60,shared,"static uint8_t  g_cpu_hist[HIST], g_mem_hist[HIST], g_disk_hist[HIST], g_gpu_hist[HIST];"
+kernel/taskmgr.c,desktop,g_dev,4,shared,"static int        g_page, g_dev;"
+kernel/taskmgr.c,desktop,g_disk_hist,60,shared,"static uint8_t  g_cpu_hist[HIST], g_mem_hist[HIST], g_disk_hist[HIST], g_gpu_hist[HIST];"
+kernel/taskmgr.c,desktop,g_filter,32,shared,static char g_filter[32];
+kernel/taskmgr.c,desktop,g_filter_focus,4,shared,static int  g_filter_focus;
+kernel/taskmgr.c,desktop,g_gen,4,shared,"static uint32_t   g_gen, g_sample_ms;"
+kernel/taskmgr.c,desktop,g_gpu_hist,60,shared,"static uint8_t  g_cpu_hist[HIST], g_mem_hist[HIST], g_disk_hist[HIST], g_gpu_hist[HIST];"
+kernel/taskmgr.c,desktop,g_gpu_measured,4,shared,static int      g_gpu_measured;
+kernel/taskmgr.c,desktop,g_hist_n,4,stats,static int      g_hist_n;
+kernel/taskmgr.c,desktop,g_kk,448,shared,"static char g_kk[KV_MAX][28], g_kv[KV_MAX][48];"
+kernel/taskmgr.c,desktop,g_kv,768,shared,"static char g_kk[KV_MAX][28], g_kv[KV_MAX][48];"
+kernel/taskmgr.c,desktop,g_last_busy,8,stats,"static uint64_t g_last_rd, g_last_wr, g_last_busy;"
+kernel/taskmgr.c,desktop,g_last_ms,4,stats,"static uint32_t g_last_rx, g_last_tx, g_last_ms;"
+kernel/taskmgr.c,desktop,g_last_rd,8,shared,"static uint64_t g_last_rd, g_last_wr, g_last_busy;"
+kernel/taskmgr.c,desktop,g_last_rx,4,shared,"static uint32_t g_last_rx, g_last_tx, g_last_ms;"
+kernel/taskmgr.c,desktop,g_last_tx,4,shared,"static uint32_t g_last_rx, g_last_tx, g_last_ms;"
+kernel/taskmgr.c,desktop,g_last_wr,8,shared,"static uint64_t g_last_rd, g_last_wr, g_last_busy;"
+kernel/taskmgr.c,desktop,g_mem_hist,60,shared,"static uint8_t  g_cpu_hist[HIST], g_mem_hist[HIST], g_disk_hist[HIST], g_gpu_hist[HIST];"
+kernel/taskmgr.c,desktop,g_menu_pid,4,shared,"static int      g_menu_row = -1, g_menu_pid = -1;"
+kernel/taskmgr.c,desktop,g_menu_row,4,shared,"static int      g_menu_row = -1, g_menu_pid = -1;"
+kernel/taskmgr.c,desktop,g_napps,4,shared,"static int      g_nrows, g_napps, g_nbg;"
+kernel/taskmgr.c,desktop,g_nav,1292,shared,static kbnav_t    g_nav;
+kernel/taskmgr.c,desktop,g_nbg,4,shared,"static int      g_nrows, g_napps, g_nbg;"
+kernel/taskmgr.c,desktop,g_net_hist,240,shared,static uint32_t g_net_hist[HIST];
+kernel/taskmgr.c,desktop,g_nkv,4,shared,static int  g_nkv;
+kernel/taskmgr.c,desktop,g_nrows,4,shared,"static int      g_nrows, g_napps, g_nbg;"
+kernel/taskmgr.c,desktop,g_ntasks,4,shared,static int         g_ntasks;
+kernel/taskmgr.c,desktop,g_ntvis,4,task,"static int  g_tvis[TASK_MAX], g_ntvis;"
+kernel/taskmgr.c,desktop,g_nvis,4,shared,"static int  g_vis[MAX_ROWS], g_nvis;"
+kernel/taskmgr.c,desktop,g_open,4,shared,static int        g_open;
+kernel/taskmgr.c,desktop,g_page,4,shared,"static int        g_page, g_dev;"
+kernel/taskmgr.c,desktop,g_rd_rate,4,shared,"static uint32_t g_rd_rate, g_wr_rate, g_rx_rate, g_tx_rate;"
+kernel/taskmgr.c,desktop,g_rows,8448,shared,static row_t    g_rows[MAX_ROWS];
+kernel/taskmgr.c,desktop,g_rx_rate,4,shared,"static uint32_t g_rd_rate, g_wr_rate, g_rx_rate, g_tx_rate;"
+kernel/taskmgr.c,desktop,g_sample_ms,4,stats,"static uint32_t   g_gen, g_sample_ms;"
+kernel/taskmgr.c,desktop,g_scroll,4,shared,"static int        g_sel = -1, g_scroll;"
+kernel/taskmgr.c,desktop,g_sel,4,shared,"static int        g_sel = -1, g_scroll;"
+kernel/taskmgr.c,desktop,g_sort,4,shared,static int  g_sort;
+kernel/taskmgr.c,desktop,g_status,96,stats,static char       g_status[96];
+kernel/taskmgr.c,desktop,g_tasks,20480,task,static task_info_t g_tasks[TASK_MAX];
+kernel/taskmgr.c,desktop,g_tvis,1024,task,"static int  g_tvis[TASK_MAX], g_ntvis;"
+kernel/taskmgr.c,desktop,g_tx_rate,4,shared,"static uint32_t g_rd_rate, g_wr_rate, g_rx_rate, g_tx_rate;"
+kernel/taskmgr.c,desktop,g_vis,384,shared,"static int  g_vis[MAX_ROWS], g_nvis;"
+kernel/taskmgr.c,desktop,g_win,100,shared,"static win_geom_t g_win = { .x = 20, .y = 20, .w = 760, .h = 520, .min_w = 600, .min_h = 400 };"
+kernel/taskmgr.c,desktop,g_wr_rate,4,shared,"static uint32_t g_rd_rate, g_wr_rate, g_rx_rate, g_tx_rate;"
+kernel/taskmgr.c,desktop,labels.2,160,shared,static char labels[5][32];
+kernel/taskmgr.c,desktop,last_ms.0,4,stats,static uint32_t last_ms;
+kernel/taskmgr.c,desktop,last_row.1,4,shared,static int last_row = -1;
+kernel/taskmgr.c,desktop,w.5,3840,shared,"static win_geom_t g_win = { .x = 20, .y = 20, .w = 760, .h = 520, .min_w = 600, .min_h = 400 };"
+kernel/terminal.c,desktop,g_any_dirty,4,shared,static int      g_any_dirty = 1;
+kernel/terminal.c,desktop,g_cap,24,shared,"static struct { int active, pid; char* buf; uint32_t len, cap; } g_cap;"
+kernel/terminal.c,desktop,g_cursor_hidden,4,shared,static int g_cursor_hidden;
+kernel/terminal.c,desktop,g_dirty,75,shared,static uint8_t  g_dirty[FB_MAX_ROWS];
+kernel/terminal.c,desktop,g_last_flush_ms,4,stats,static uint32_t g_last_flush_ms = 0;
+kernel/terminal.c,desktop,g_nredir,4,shared,static int g_nredir;
+kernel/terminal.c,desktop,g_ov_col,8,shared,"static size_t g_ov_row, g_ov_col;"
+kernel/terminal.c,desktop,g_ov_row,8,shared,"static size_t g_ov_row, g_ov_col;"
+kernel/terminal.c,desktop,g_ov_valid,4,shared,static int    g_ov_valid = 0;
+kernel/terminal.c,desktop,g_pending_scroll,4,shared,static uint32_t g_pending_scroll = 0;
+kernel/terminal.c,desktop,g_redir,17920,shared,static redir_t g_redir[REDIR_MAX];
+kernel/terminal.c,desktop,g_serial_mirror,4,shared,static int g_serial_mirror = 1;
+kernel/terminal.c,desktop,g_sink,560,shared,static redir_t g_sink;
+kernel/terminal.c,desktop,g_sink_on,4,boot,static int g_sink_on;
+kernel/terminal.c,desktop,g_term_gen,4,shared,static volatile uint32_t g_term_gen = 1;
+kernel/terminal.c,desktop,term_buf,8,shared,static uint16_t *term_buf;
+kernel/terminal.c,desktop,term_col,8,shared,static size_t   term_col;
+kernel/terminal.c,desktop,term_color,1,shared,static uint8_t  term_color;
+kernel/terminal.c,desktop,term_fb_cols,8,shared,static size_t term_fb_cols = VGA_WIDTH;
+kernel/terminal.c,desktop,term_fb_rows,8,shared,static size_t term_fb_rows = VGA_HEIGHT;
+kernel/terminal.c,desktop,term_fb_scale,4,shared,static int term_fb_scale = 1;
+kernel/terminal.c,desktop,term_mode,4,shared,static terminal_mode_t term_mode = TERMINAL_MODE_VGA_TEXT;
+kernel/terminal.c,desktop,term_reserved_bottom,8,shared,static size_t   term_reserved_bottom = 0;
+kernel/terminal.c,desktop,term_row,8,shared,static size_t   term_row;
+kernel/terminal.c,desktop,vt_active,4,shared,static int     vt_active = 0;
+kernel/terminal.c,desktop,vt_chars,210000,shared,static uint32_t vt_chars[VT_MAX][FB_MAX_ROWS][FB_MAX_COLS];
+kernel/terminal.c,desktop,vt_col,56,shared,static size_t  vt_col[VT_MAX];
+kernel/terminal.c,desktop,vt_color,7,shared,static uint8_t vt_color[VT_MAX];
+kernel/terminal.c,desktop,vt_colors,52500,shared,static uint8_t vt_colors[VT_MAX][FB_MAX_ROWS][FB_MAX_COLS];
+kernel/terminal.c,desktop,vt_cols,56,shared,static size_t  vt_cols[VT_MAX];
+kernel/terminal.c,desktop,vt_row,56,shared,static size_t  vt_row[VT_MAX];
+kernel/terminal.c,desktop,vt_rows,56,shared,static size_t  vt_rows[VT_MAX];
+kernel/terminal.c,desktop,vt_u8_cp,28,shared,static uint32_t vt_u8_cp[VT_MAX];
+kernel/terminal.c,desktop,vt_u8_need,7,shared,static uint8_t  vt_u8_need[VT_MAX];
+kernel/terminal.c,desktop,vt_used,7,shared,"static uint8_t vt_used[VT_MAX] = {1, 0, 0, 0};"
+kernel/theme.c,desktop,found_name,512,shared,static char found_name[FS_PATH_LEN];
+kernel/theme.c,desktop,found_theme,4,shared,static int found_theme;
+kernel/theme.c,desktop,g_acc_l,4,shared,static int g_acc_l;
+kernel/theme.c,desktop,g_anchor_l,32,shared,static int g_anchor_l[TH_SHADES];
+kernel/theme.c,desktop,g_ck,8192,shared,"static uint32_t g_ck[CACHE], g_cv[CACHE];"
+kernel/theme.c,desktop,g_cu,2048,shared,static uint8_t  g_cu[CACHE];
+kernel/theme.c,desktop,g_cur,4,shared,"static int      g_n, g_cur, g_on;"
+kernel/theme.c,desktop,g_cv,8192,shared,"static uint32_t g_ck[CACHE], g_cv[CACHE];"
+kernel/theme.c,desktop,g_gen,4,shared,static uint32_t g_gen = 1;
+kernel/theme.c,desktop,g_n,4,stats,"static int      g_n, g_cur, g_on;"
+kernel/theme.c,desktop,g_on,4,boot,"static int      g_n, g_cur, g_on;"
+kernel/theme.c,desktop,g_themes,9472,shared,static theme_t  g_themes[THEME_MAX];
+kernel/theme.c,desktop,idx.0,256,shared,static int idx[64];
+kernel/timer.c,irq-time,g_elapsed,8,shared,"static volatile uint64_t g_elapsed, g_irq_ns;"
+kernel/timer.c,irq-time,g_hpet,8,shared,static volatile uint32_t* g_hpet;
+kernel/timer.c,irq-time,g_hpet64,4,shared,static int g_hpet64;
+kernel/timer.c,irq-time,g_hpet_tick,4,shared,static int g_hpet_tick;
+kernel/timer.c,irq-time,g_irq_ns,8,shared,"static volatile uint64_t g_elapsed, g_irq_ns;"
+kernel/timer.c,irq-time,g_last,4,shared,"static volatile uint32_t g_seq, g_last;"
+kernel/timer.c,irq-time,g_mask,4,boot,"static uint32_t g_period_fs, g_mask;"
+kernel/timer.c,irq-time,g_ms,4,stats,static volatile uint32_t g_ms;
+kernel/timer.c,irq-time,g_ns_base,8,boot,"static uint64_t g_origin, g_ns_base;"
+kernel/timer.c,irq-time,g_origin,8,shared,"static uint64_t g_origin, g_ns_base;"
+kernel/timer.c,irq-time,g_period_fs,4,boot,"static uint32_t g_period_fs, g_mask;"
+kernel/timer.c,irq-time,g_pm_port,2,shared,static uint16_t g_pm_port;
+kernel/timer.c,irq-time,g_seq,4,shared,"static volatile uint32_t g_seq, g_last;"
+kernel/tlb.c,sched,g_core,69632,cpu,static core_t g_core[SMP_MAX_CPUS];
+kernel/tlb.c,sched,g_global,4,shared,"static int g_global, g_pcid = -1;"
+kernel/tlb.c,sched,g_kgen,4,shared,static volatile uint32_t g_kgen;
+kernel/tlb.c,sched,g_next_id,8,shared,static volatile uint64_t g_next_id = 1;
+kernel/tlb.c,sched,g_pcid,4,shared,"static int g_global, g_pcid = -1;"
+kernel/touchpad.c,kernel-misc,tp_natural_scroll,4,shared,int tp_natural_scroll = 1;
+kernel/touchpad.c,kernel-misc,tp_tap_to_click,4,shared,int tp_tap_to_click = 1;
+kernel/tty.c,input-console,g_tty,68280,shared,static tty_t g_tty[TTY_MAX];
+kernel/tty.c,input-console,g_vt_map_init,4,boot,static int g_vt_map_init = 0;
+kernel/tty.c,input-console,g_vt_tty,7,shared,static signed char g_vt_tty[TERMINAL_VT_MAX];
+kernel/tz.c,kernel-misc,g_zone,4,shared,static int g_zone;
+kernel/umem.c,mm,g_dir,4096,shared,static uchunk_t** g_dir[FRAMES / 512];
+kernel/umem.c,mm,g_dir_lock,4,sync,static spinlock_t  g_dir_lock = SPINLOCK_INIT;
+kernel/umem.c,mm,g_pool_limit,4,shared,"static uint32_t g_pool_limit, g_pool_used;"
+kernel/umem.c,mm,g_pool_lock,4,sync,static spinlock_t g_pool_lock = SPINLOCK_INIT;
+kernel/umem.c,mm,g_pool_used,4,shared,"static uint32_t g_pool_limit, g_pool_used;"
+kernel/upage.c,kernel-misc,g_chunks,8,shared,static pchunk_t*  g_chunks;
+kernel/upage.c,kernel-misc,g_held,8,shared,"static uint64_t   g_used, g_held;"
+kernel/upage.c,kernel-misc,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/upage.c,kernel-misc,g_used,8,shared,"static uint64_t   g_used, g_held;"
+kernel/usb.c,kernel-misc,down.0,4,shared,static int down;
+kernel/usb.c,kernel-misc,g_abs_new,4,shared,"static int g_abs_x, g_abs_y, g_abs_new;"
+kernel/usb.c,kernel-misc,g_abs_x,4,shared,"static int g_abs_x, g_abs_y, g_abs_new;"
+kernel/usb.c,kernel-misc,g_abs_y,4,shared,"static int g_abs_x, g_abs_y, g_abs_new;"
+kernel/usb.c,kernel-misc,g_frac_x,4,shared,"static int g_mouse_speed = 5, g_frac_x, g_frac_y;"
+kernel/usb.c,kernel-misc,g_frac_y,4,shared,"static int g_mouse_speed = 5, g_frac_x, g_frac_y;"
+kernel/usb.c,kernel-misc,g_mouse_speed,4,shared,"static int g_mouse_speed = 5, g_frac_x, g_frac_y;"
+kernel/usb.c,kernel-misc,g_ps2_ff,4,shared,"static int g_ps2_present = -1, g_ps2_ff;"
+kernel/usb.c,kernel-misc,g_ps2_muted,4,shared,static volatile int g_ps2_muted;
+kernel/usb.c,kernel-misc,g_ps2_present,4,boot,"static int g_ps2_present = -1, g_ps2_ff;"
+kernel/usb.c,kernel-misc,g_src_abs_seen,4,shared,static uint32_t g_src_abs_seen;
+kernel/usb.c,kernel-misc,g_src_ax,128,shared,"static int g_src_ax[MSRC_MAX], g_src_ay[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_src_ay,128,shared,"static int g_src_ax[MSRC_MAX], g_src_ay[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_src_btn,128,shared,static int      g_src_btn[MSRC_MAX];
+kernel/usb.c,kernel-misc,g_src_used,4,shared,static uint32_t g_src_used = 1;
+kernel/usb.c,kernel-misc,g_st_abs_same,128,shared,"static uint32_t g_st_rel_n[MSRC_MAX], g_st_abs_used[MSRC_MAX], g_st_abs_same[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_st_abs_used,128,shared,"static uint32_t g_st_rel_n[MSRC_MAX], g_st_abs_used[MSRC_MAX], g_st_abs_same[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_st_ps2_bytes,4,stats,"static uint32_t g_st_ps2_bytes, g_st_ps2_pkts, g_st_setabs;"
+kernel/usb.c,kernel-misc,g_st_ps2_pkts,4,shared,"static uint32_t g_st_ps2_bytes, g_st_ps2_pkts, g_st_setabs;"
+kernel/usb.c,kernel-misc,g_st_ps2_sx,8,shared,"static int64_t  g_st_ps2_sx, g_st_ps2_sy;"
+kernel/usb.c,kernel-misc,g_st_ps2_sy,8,shared,"static int64_t  g_st_ps2_sx, g_st_ps2_sy;"
+kernel/usb.c,kernel-misc,g_st_rel_n,128,stats,"static uint32_t g_st_rel_n[MSRC_MAX], g_st_abs_used[MSRC_MAX], g_st_abs_same[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_st_rel_sx,256,shared,"static int64_t  g_st_rel_sx[MSRC_MAX], g_st_rel_sy[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_st_rel_sy,256,shared,"static int64_t  g_st_rel_sx[MSRC_MAX], g_st_rel_sy[MSRC_MAX];"
+kernel/usb.c,kernel-misc,g_st_setabs,4,shared,"static uint32_t g_st_ps2_bytes, g_st_ps2_pkts, g_st_setabs;"
+kernel/usb.c,kernel-misc,g_syn_tp,108,shared,static touchpad_t g_syn_tp;
+kernel/usb.c,kernel-misc,g_usb_btn_last,4,shared,"static int g_usb_btnq[USB_BTNQ], g_usb_btnq_n, g_usb_btn_last = -1;"
+kernel/usb.c,kernel-misc,g_usb_btnq,64,shared,"static int g_usb_btnq[USB_BTNQ], g_usb_btnq_n, g_usb_btn_last = -1;"
+kernel/usb.c,kernel-misc,g_usb_btnq_n,4,stats,"static int g_usb_btnq[USB_BTNQ], g_usb_btnq_n, g_usb_btn_last = -1;"
+kernel/usb.c,kernel-misc,g_usb_dx,4,shared,"static int g_usb_dx, g_usb_dy, g_usb_dz;"
+kernel/usb.c,kernel-misc,g_usb_dy,4,shared,"static int g_usb_dx, g_usb_dy, g_usb_dz;"
+kernel/usb.c,kernel-misc,g_usb_dz,4,shared,"static int g_usb_dx, g_usb_dy, g_usb_dz;"
+kernel/usb.c,kernel-misc,last_mouse,36,shared,"static mouse_state_t last_mouse = {0,0,0,0,0,0,0,0,0};"
+kernel/usb.c,kernel-misc,mouse_asm,6,shared,static uint8_t mouse_asm[6];
+kernel/usb.c,kernel-misc,mouse_asm_i,4,shared,static int     mouse_asm_i = 0;
+kernel/usb.c,kernel-misc,mouse_enabled,4,boot,static int mouse_enabled = 0;
+kernel/usb.c,kernel-misc,mouse_pkt,6,shared,static uint8_t mouse_pkt[6];
+kernel/usb.c,kernel-misc,mouse_pkt_size,4,shared,static int mouse_pkt_size = 3;
+kernel/usb.c,kernel-misc,mouse_ring,192,shared,static uint8_t mouse_ring[MPKT_RING][6];
+kernel/usb.c,kernel-misc,mouse_ring_head,4,shared,"static int     mouse_ring_head = 0, mouse_ring_len = 0;"
+kernel/usb.c,kernel-misc,mouse_ring_len,4,shared,"static int     mouse_ring_head = 0, mouse_ring_len = 0;"
+kernel/usb.c,kernel-misc,syn_caps,4,shared,"static uint32_t syn_caps, syn_ext, syn_ext0c;"
+kernel/usb.c,kernel-misc,syn_detected,4,shared,static int syn_detected = 0;
+kernel/usb.c,kernel-misc,syn_ext,4,shared,"static uint32_t syn_caps, syn_ext, syn_ext0c;"
+kernel/usb.c,kernel-misc,syn_ext0c,4,shared,"static uint32_t syn_caps, syn_ext, syn_ext0c;"
+kernel/usb.c,kernel-misc,syn_fw_major,4,shared,"static int      syn_fw_major, syn_fw_minor;"
+kernel/usb.c,kernel-misc,syn_fw_minor,4,shared,"static int      syn_fw_major, syn_fw_minor;"
+kernel/usb.c,kernel-misc,usb_ehci_found,4,boot,"static int usb_ehci_found = 0, usb_ehci_handoff_ok = 0;"
+kernel/usb.c,kernel-misc,usb_ehci_handoff_ok,4,boot,"static int usb_ehci_found = 0, usb_ehci_handoff_ok = 0;"
+kernel/usb.c,kernel-misc,usb_ohci_found,4,boot,"static int usb_uhci_found = 0, usb_ohci_found = 0;"
+kernel/usb.c,kernel-misc,usb_status_buf,160,stats,static char usb_status_buf[160];
+kernel/usb.c,kernel-misc,usb_uhci_found,4,boot,"static int usb_uhci_found = 0, usb_ohci_found = 0;"
+kernel/usb.c,kernel-misc,usb_xhci_found,4,boot,"static int usb_xhci_found = 0, usb_xhci_handoff_ok = 0;"
+kernel/usb.c,kernel-misc,usb_xhci_handoff_ok,4,boot,"static int usb_xhci_found = 0, usb_xhci_handoff_ok = 0;"
+kernel/users.c,kernel-misc,c.2,76,shared,int c = n < cap - 1 ? n : cap - 1;
+kernel/users.c,kernel-misc,g_gr_key,4,shared,"static uint32_t g_pw_key, g_gr_key;"
+kernel/users.c,kernel-misc,g_groups,14016,shared,static group_t g_groups[GROUPS_MAX];
+kernel/users.c,kernel-misc,g_ngroups,4,shared,static int     g_ngroups;
+kernel/users.c,kernel-misc,g_nusers,4,shared,static int     g_nusers;
+kernel/users.c,kernel-misc,g_parsed,4,shared,static int     g_parsed;
+kernel/users.c,kernel-misc,g_pw_key,4,shared,"static uint32_t g_pw_key, g_gr_key;"
+kernel/users.c,kernel-misc,g_session,4,shared,static uint32_t g_session = UID_FIRST;
+kernel/users.c,kernel-misc,g_session_home,64,shared,"static char     g_session_home[64] = ""/home/banana"";"
+kernel/users.c,kernel-misc,g_users,6912,shared,static user_t  g_users[USERS_MAX];
+kernel/users.c,kernel-misc,v.1,256,shared,uint32_t v = 0;
+kernel/usock.c,kernel-misc,g_wait,8,shared,
+kernel/uspace.c,mm,g_all,8,shared,static uspace_t* g_all;
+kernel/uspace.c,mm,g_lock,4,sync,static spinlock_t g_lock = SPINLOCK_INIT;
+kernel/uspace.c,mm,g_po_buf,4160,shared,static uint8_t      g_po_buf[4096 + 64];
+kernel/uspace.c,mm,g_po_busy,4,stats,static volatile int g_po_busy;
+kernel/uspace.c,mm,g_po_ht,8192,shared,static uint16_t     g_po_ht[4096];
+kernel/uspace.c,mm,g_stale,4,shared,static volatile uint32_t g_stale;
+kernel/uspace.c,mm,rr.0,4,shared,static uint32_t rr;
+kernel/vcons.c,kernel-misc,buf.3,4096,shared,char buf[64];
+kernel/vcons.c,kernel-misc,cache.5,256,shared,static uint8_t cache[256];
+kernel/vcons.c,kernel-misc,g_broken,4,shared,static int  g_broken;
+kernel/vcons.c,kernel-misc,g_broken_why,96,shared,static char g_broken_why[96];
+kernel/vcons.c,kernel-misc,g_cols,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_cur,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_env,80,shared,static char* g_env[] =
+kernel/vcons.c,kernel-misc,g_env_home,80,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/vcons.c,kernel-misc,g_env_logname,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/vcons.c,kernel-misc,g_env_user,48,shared,"static char g_env_home[80] = ""HOME=/home/banana"", g_env_user[48] = ""USER=banana"", g_env_logname[48] = ""LOGNAME=banana"";"
+kernel/vcons.c,kernel-misc,g_gui,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_kh,4,shared,"static uint32_t g_kh, g_kt;"
+kernel/vcons.c,kernel-misc,g_kring,16384,shared,static char g_kring[KRING];
+kernel/vcons.c,kernel-misc,g_kt,4,shared,"static uint32_t g_kh, g_kt;"
+kernel/vcons.c,kernel-misc,g_on,4,boot,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_redraw,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_rows,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,g_termcap,877,shared,static char g_termcap[] =
+kernel/vcons.c,kernel-misc,g_vc,280,shared,static vc_t g_vc[VC_ALL];
+kernel/vcons.c,kernel-misc,g_view,4,shared,"static int g_on, g_cur, g_view, g_redraw = 1, g_cols, g_rows, g_gui;"
+kernel/vcons.c,kernel-misc,have.6,256,shared,static uint8_t have[256];
+kernel/vcons.c,kernel-misc,lv.0,4,shared,"static int ly = -1, lx = -1, lv = -1;"
+kernel/vcons.c,kernel-misc,lx.1,4,shared,"static int ly = -1, lx = -1, lv = -1;"
+kernel/vcons.c,kernel-misc,ly.2,4,shared,"static int ly = -1, lx = -1, lv = -1;"
+kernel/virtio_blk.c,storage-drv,g_count,4,stats,static int    g_count;
+kernel/virtio_blk.c,storage-drv,g_vb,1088,object,static vblk_t g_vb[VBLK_MAX];
+kernel/virtio_scsi.c,kernel-misc,g_count,4,stats,static int      g_count;
+kernel/virtio_scsi.c,kernel-misc,g_ctl,736,shared,static vsc_t    g_ctl[VSCSI_CTL_MAX];
+kernel/virtio_scsi.c,kernel-misc,g_disk,512,shared,static vsdisk_t g_disk[VSCSI_MAX];
+kernel/virtio_scsi.c,kernel-misc,g_nctl,4,shared,static int      g_nctl;
+kernel/virtio_serial.c,kernel-misc,g_ctl_lock,4,sync,static volatile int g_ctl_lock;
+kernel/virtio_serial.c,kernel-misc,g_nports,4,shared,static uint32_t g_nports;
+kernel/virtio_serial.c,kernel-misc,g_port,832,shared,static port_t   g_port[SETUP_PORTS];
+kernel/virtio_serial.c,kernel-misc,g_present,4,boot,"static int      g_present, g_multiport;"
+kernel/virtio_serial.c,kernel-misc,g_q,1008,shared,static vq_t     g_q[2 * SETUP_PORTS + 2];
+kernel/virtio_serial.c,kernel-misc,g_vio,112,shared,static vio_t    g_vio;
+kernel/vmtools.c,kernel-misc,g_bd,4,shared,static int      g_bd;
+kernel/vmtools.c,kernel-misc,g_bd_version,4,shared,static uint32_t g_bd_version;
+kernel/vmtools.c,kernel-misc,g_hv,16,shared,static char g_hv[16];
+kernel/vmtools.c,kernel-misc,g_off,4,shared,static int  g_off;
+kernel/vmtools.c,kernel-misc,g_pointer_captured,4,shared,static int g_pointer_captured;
+kernel/vmtools.c,kernel-misc,g_tclo,4,shared,static int      g_tclo;
+kernel/vmtools.c,kernel-misc,g_tclo_cmds,4,shared,static uint32_t g_tclo_cmds;
+kernel/vmtools.c,kernel-misc,g_tclo_last,40,shared,static char     g_tclo_last[40];
+kernel/vmtools.c,kernel-misc,g_vbox,4,shared,"static int      g_vbox, g_vbox_abs;"
+kernel/vmtools.c,kernel-misc,g_vbox_abs,4,shared,"static int      g_vbox, g_vbox_abs;"
+kernel/vmtools.c,kernel-misc,g_vbox_last_ms,4,stats,static uint32_t g_vbox_last_ms;
+kernel/vmtools.c,kernel-misc,g_vbox_port,2,shared,static uint16_t g_vbox_port;
+kernel/vmtools.c,kernel-misc,g_vmm_events,4,shared,static uint32_t g_vmm_events;
+kernel/vmtools.c,kernel-misc,g_vmmouse,4,shared,static int      g_vmmouse;
+kernel/vmtools.c,kernel-misc,g_vreq,8,shared,static uint8_t* g_vreq;
+kernel/vmtools.c,kernel-misc,src.1,4,shared,static int src;
+kernel/wallpaper.c,desktop,g_config_loaded,4,boot,static int          g_config_loaded;
+kernel/wallpaper.c,desktop,g_custom,8,shared,static uint32_t*    g_custom;
+kernel/wallpaper.c,desktop,g_custom_h,4,shared,"static int          g_custom_w, g_custom_h;"
+kernel/wallpaper.c,desktop,g_custom_w,4,shared,"static int          g_custom_w, g_custom_h;"
+kernel/wallpaper.c,desktop,g_file,512,shared,static char         g_file[FS_PATH_LEN];
+kernel/wallpaper.c,desktop,g_gen,4,shared,static uint32_t     g_gen = 1;
+kernel/wallpaper.c,desktop,g_mode,4,shared,static image_mode_t g_mode = IMAGE_FILL;
+kernel/wallpaper.c,desktop,g_nrecent,4,shared,static int       g_nrecent;
+kernel/wallpaper.c,desktop,g_photo,16,shared,static image_t      g_photo;
+kernel/wallpaper.c,desktop,g_photo_failed,4,shared,"static int          g_photo_preset = -1, g_photo_failed = -1, g_photo_loading;"
+kernel/wallpaper.c,desktop,g_photo_loading,4,shared,"static int          g_photo_preset = -1, g_photo_failed = -1, g_photo_loading;"
+kernel/wallpaper.c,desktop,g_photo_preset,4,shared,"static int          g_photo_preset = -1, g_photo_failed = -1, g_photo_loading;"
+kernel/wallpaper.c,desktop,g_preset,4,shared,static int          g_preset = WALLPAPER_DEFAULT_PRESET;
+kernel/wallpaper.c,desktop,g_recent,2560,shared,static char      g_recent[WALLPAPER_RECENT_MAX][FS_PATH_LEN];
+kernel/wallpaper.c,desktop,g_thumb,40,shared,static uint32_t* g_thumb[WALLPAPER_RECENT_MAX];
+kernel/wallpaper.c,desktop,g_thumb_bad,20,shared,static int       g_thumb_bad[WALLPAPER_RECENT_MAX];
+kernel/wallpaper.c,desktop,g_thumb_h,20,shared,"static int       g_thumb_w[WALLPAPER_RECENT_MAX], g_thumb_h[WALLPAPER_RECENT_MAX];"
+kernel/wallpaper.c,desktop,g_thumb_w,20,shared,"static int       g_thumb_w[WALLPAPER_RECENT_MAX], g_thumb_h[WALLPAPER_RECENT_MAX];"
+kernel/webview.c,apps,again.0,64,shared,static kjmp_buf_t again;
+kernel/webview.c,apps,g_task,4,shared,static int   g_task = -1;
+kernel/webview.c,apps,g_work,4,shared,static int g_work = -1;
+kernel/webview.c,apps,g_wv,256,shared,static wv_t* g_wv[WV_MAX];
+kernel/webview.c,apps,recover.1,64,shared,static kjmp_buf_t recover;
+kernel/winframe.c,desktop,cascade.1,4,shared,static int cascade;
+kernel/winframe.c,desktop,g_fr_bar,4,boot,"static int g_fr_set, g_fr_right, g_fr_top, g_fr_bar;"
+kernel/winframe.c,desktop,g_fr_right,4,shared,"static int g_fr_set, g_fr_right, g_fr_top, g_fr_bar;"
+kernel/winframe.c,desktop,g_fr_set,4,shared,"static int g_fr_set, g_fr_right, g_fr_top, g_fr_bar;"
+kernel/winframe.c,desktop,g_fr_top,4,shared,"static int g_fr_set, g_fr_right, g_fr_top, g_fr_bar;"
+kernel/winframe.c,desktop,g_have_preview,4,boot,static int        g_have_preview;
+kernel/winframe.c,desktop,g_min_request,4,shared,static int g_min_request;
+kernel/winframe.c,desktop,g_nrows,4,shared,static int g_nrows;
+kernel/winframe.c,desktop,g_preview,16,shared,static win_rect_t g_preview;
+kernel/winframe.c,desktop,g_ptr_x,4,shared,"static int g_ptr_x = -1, g_ptr_y = -1;"
+kernel/winframe.c,desktop,g_ptr_y,4,shared,"static int g_ptr_x = -1, g_ptr_y = -1;"
+kernel/winframe.c,desktop,g_rows,768,shared,"static struct { int right, y, h, has_max; } g_rows[ROWS_MAX];"
+kernel/zswap.c,mm,g_blk,65536,shared,static zent_t*    g_blk[NBLK];
+kernel/zswap.c,mm,g_free_head,4,shared,static uint32_t   g_free_head;
+kernel/zswap.c,mm,g_lru_head,4,shared,"static uint32_t   g_lru_head, g_lru_tail;"
+kernel/zswap.c,mm,g_lru_tail,4,shared,"static uint32_t   g_lru_head, g_lru_tail;"
+kernel/zswap.c,mm,g_nblk,4,shared,static uint32_t   g_nblk;
+kernel/zswap.c,mm,g_nslots,4,shared,"static uint32_t   g_sw_lba, g_nslots, g_slots_used, g_sw_hint;"
+kernel/zswap.c,mm,g_on,4,boot,static int        g_on = 1;
+kernel/zswap.c,mm,g_put_buf,4096,shared,static uint8_t g_put_buf[4096];
+kernel/zswap.c,mm,g_slot_map,8,shared,static uint8_t*   g_slot_map;
+kernel/zswap.c,mm,g_slots_used,4,shared,"static uint32_t   g_sw_lba, g_nslots, g_slots_used, g_sw_hint;"
+kernel/zswap.c,mm,g_st,72,shared,static zswap_stats_t g_st;
+kernel/zswap.c,mm,g_sw_hint,4,shared,"static uint32_t   g_sw_lba, g_nslots, g_slots_used, g_sw_hint;"
+kernel/zswap.c,mm,g_sw_lba,4,shared,"static uint32_t   g_sw_lba, g_nslots, g_slots_used, g_sw_hint;"
+kernel/zswap.c,mm,g_wb_buf,4096,shared,static uint8_t      g_wb_buf[4096];
+kernel/zswap.c,mm,g_wb_busy,4,stats,static volatile int g_wb_busy;
+kernel/zswap.c,mm,g_zlock,4,sync,static spinlock_t g_zlock = SPINLOCK_INIT;
+kernel/zswap.c,mm,said.0,4,shared,"static uint32_t said, since_said, since_wb;"
+kernel/zswap.c,mm,since_said.2,4,shared,"static uint32_t said, since_said, since_wb;"
+kernel/zswap.c,mm,since_wb.1,4,shared,"static uint32_t said, since_said, since_wb;"
+net/aqc107.c,net-drv,aq_cards,64,object,static aq_native_t* aq_cards[8];
+net/aqc107.c,net-drv,aq_count,4,stats,static unsigned aq_count;
+net/ar9280.c,net-drv,ath_cards,64,object,static ath_native_t*ath_cards[8];
+net/ar9280.c,net-drv,ath_count,4,stats,static unsigned ath_count;
+net/ar9380.c,net-drv,ath_cards,64,object,static ath_native_t*ath_cards[8];
+net/ar9380.c,net-drv,ath_count,4,stats,static unsigned ath_count;
+net/arp.c,net-stack,g_cache,320,shared,static arp_entry_t   g_cache[ARP_CACHE];
+net/arp.c,net-stack,g_pending,512,shared,static arp_pending_t g_pending[ARP_PENDING];
+net/bcm5720.c,net-drv,bc_cards,64,object,static bcm5720_t* bc_cards[8];
+net/bcm5720.c,net-drv,bc_count,4,stats,static unsigned bc_count;
+net/dhcp.c,net-stack,g_backoff_ms,4,stats,static uint32_t g_backoff_ms;
+net/dhcp.c,net-stack,g_bound_once,4,shared,static int      g_bound_once;
+net/dhcp.c,net-stack,g_elapsed_ms,8,stats,"static uint64_t g_elapsed_ms, g_t1_ms, g_t2_ms, g_expire_ms;"
+net/dhcp.c,net-stack,g_expire_ms,8,stats,"static uint64_t g_elapsed_ms, g_t1_ms, g_t2_ms, g_expire_ms;"
+net/dhcp.c,net-stack,g_is_infinite,4,shared,static int      g_is_infinite;
+net/dhcp.c,net-stack,g_lease_tick_ms,4,stats,static uint32_t g_lease_tick_ms;
+net/dhcp.c,net-stack,g_next_ms,4,stats,static uint32_t g_next_ms;
+net/dhcp.c,net-stack,g_offer_ip,4,shared,"static ip4_t    g_offer_ip, g_offer_server;"
+net/dhcp.c,net-stack,g_offer_server,4,shared,"static ip4_t    g_offer_ip, g_offer_server;"
+net/dhcp.c,net-stack,g_state,4,stats,static dhcp_state_t g_state = D_IDLE;
+net/dhcp.c,net-stack,g_t1_ms,8,stats,"static uint64_t g_elapsed_ms, g_t1_ms, g_t2_ms, g_expire_ms;"
+net/dhcp.c,net-stack,g_t2_ms,8,stats,"static uint64_t g_elapsed_ms, g_t1_ms, g_t2_ms, g_expire_ms;"
+net/dhcp.c,net-stack,g_xid,4,shared,static uint32_t g_xid;
+net/dns.c,net-stack,g_cache,1472,shared,static dns_cache_t g_cache[DNS_CACHE];
+net/e1000.c,net-drv,g_kind,4,object,static int g_kind;
+net/e1000.c,net-drv,g_mmio,8,object,static volatile uint8_t* g_mmio;
+net/e1000.c,net-drv,g_nd,120,object,static netdev_t g_nd;
+net/e1000.c,net-drv,g_rdbah,4,object,"static uint32_t g_rdbal = REG_RDBAL, g_rdbah = REG_RDBAH, g_rdlen = REG_RDLEN, g_rdh = REG_RDH, g_rdt = REG_RDT;"
+net/e1000.c,net-drv,g_rdbal,4,object,"static uint32_t g_rdbal = REG_RDBAL, g_rdbah = REG_RDBAH, g_rdlen = REG_RDLEN, g_rdh = REG_RDH, g_rdt = REG_RDT;"
+net/e1000.c,net-drv,g_rdh,4,object,"static uint32_t g_rdbal = REG_RDBAL, g_rdbah = REG_RDBAH, g_rdlen = REG_RDLEN, g_rdh = REG_RDH, g_rdt = REG_RDT;"
+net/e1000.c,net-drv,g_rdlen,4,object,"static uint32_t g_rdbal = REG_RDBAL, g_rdbah = REG_RDBAH, g_rdlen = REG_RDLEN, g_rdh = REG_RDH, g_rdt = REG_RDT;"
+net/e1000.c,net-drv,g_rdt,4,object,"static uint32_t g_rdbal = REG_RDBAL, g_rdbah = REG_RDBAH, g_rdlen = REG_RDLEN, g_rdh = REG_RDH, g_rdt = REG_RDT;"
+net/e1000.c,net-drv,g_rx,1024,object,static volatile rx_desc_t g_rx[RX_DESC] __attribute__((aligned(128)));
+net/e1000.c,net-drv,g_rx_cur,4,object,"static uint32_t g_rx_cur, g_tx_cur;"
+net/e1000.c,net-drv,g_rxbuf,131072,object,static uint8_t   g_rxbuf[RX_DESC][BUF_SIZE] __attribute__((aligned(16)));
+net/e1000.c,net-drv,g_tdbah,4,object,"static uint32_t g_tdbal = REG_TDBAL, g_tdbah = REG_TDBAH, g_tdlen = REG_TDLEN, g_tdh = REG_TDH, g_tdt = REG_TDT;"
+net/e1000.c,net-drv,g_tdbal,4,object,"static uint32_t g_tdbal = REG_TDBAL, g_tdbah = REG_TDBAH, g_tdlen = REG_TDLEN, g_tdh = REG_TDH, g_tdt = REG_TDT;"
+net/e1000.c,net-drv,g_tdh,4,object,"static uint32_t g_tdbal = REG_TDBAL, g_tdbah = REG_TDBAH, g_tdlen = REG_TDLEN, g_tdh = REG_TDH, g_tdt = REG_TDT;"
+net/e1000.c,net-drv,g_tdlen,4,object,"static uint32_t g_tdbal = REG_TDBAL, g_tdbah = REG_TDBAH, g_tdlen = REG_TDLEN, g_tdh = REG_TDH, g_tdt = REG_TDT;"
+net/e1000.c,net-drv,g_tdt,4,object,"static uint32_t g_tdbal = REG_TDBAL, g_tdbah = REG_TDBAH, g_tdlen = REG_TDLEN, g_tdh = REG_TDH, g_tdt = REG_TDT;"
+net/e1000.c,net-drv,g_tx,512,object,static volatile tx_desc_t g_tx[TX_DESC] __attribute__((aligned(128)));
+net/e1000.c,net-drv,g_tx_cur,4,object,"static uint32_t g_rx_cur, g_tx_cur;"
+net/e1000.c,net-drv,g_txbuf,65536,object,static uint8_t   g_txbuf[TX_DESC][BUF_SIZE] __attribute__((aligned(16)));
+net/firewall.c,net-drv,g_blocked,4,object,static uint32_t g_blocked;
+net/firewall.c,net-drv,g_log,1024,object,static char     g_log[LOG_N][64];
+net/firewall.c,net-drv,g_log_at,4,object,"static int      g_log_at, g_log_n;"
+net/firewall.c,net-drv,g_log_n,4,stats,"static int      g_log_at, g_log_n;"
+net/firewall.c,net-drv,g_ntcp,4,object,"static int      g_ntcp, g_nudp;"
+net/firewall.c,net-drv,g_nudp,4,object,"static int      g_ntcp, g_nudp;"
+net/firewall.c,net-drv,g_on,4,object,"static int      g_on, g_ping;"
+net/firewall.c,net-drv,g_out,256,object,static struct { uint16_t port; uint32_t ms; } g_out[UDP_OUT];
+net/firewall.c,net-drv,g_ping,4,object,"static int      g_on, g_ping;"
+net/firewall.c,net-drv,g_tcp,64,object,"static uint16_t g_tcp[MAX_PORTS], g_udp[MAX_PORTS];"
+net/firewall.c,net-drv,g_udp,64,object,"static uint16_t g_tcp[MAX_PORTS], g_udp[MAX_PORTS];"
+net/http.c,net-stack,dir.0,8192,shared,static char dir[HTTP_URL_MAX];
+net/http.c,net-stack,g_pool,1152,shared,} g_pool[POOL_MAX];
+net/httpd.c,net-stack,g_listener,8,shared,static tcp_listener_t* g_listener;
+net/httpd.c,net-stack,g_log,768,shared,static char     g_log[LOG_LINES][96];
+net/httpd.c,net-stack,g_log_next,4,shared,static int      g_log_next;
+net/httpd.c,net-stack,g_port,2,shared,static uint16_t g_port;
+net/httpd.c,net-stack,g_requests,4,shared,static uint32_t g_requests;
+net/httpd.c,net-stack,g_running,4,shared,static volatile int g_running;
+net/httpd.c,net-stack,g_task_started,4,shared,static int      g_task_started;
+net/icmp.c,net-stack,g_ev,320,shared,static icmp_event_t g_ev[EV_MAX];
+net/icmp.c,net-stack,g_ev_count,4,stats,"static int g_ev_head, g_ev_count;"
+net/icmp.c,net-stack,g_ev_head,4,shared,"static int g_ev_head, g_ev_count;"
+net/igc.c,net-drv,igc_cards,64,object,static igc_card_t* igc_cards[IGC_CARDS];
+net/igc.c,net-drv,igc_ncards,4,object,static unsigned igc_ncards;
+net/ip.c,net-stack,g_ip_id,2,shared,static uint16_t g_ip_id = 1;
+net/ip.c,net-stack,g_ip_rx_dropped,4,shared,uint32_t g_ip_rx_dropped;
+net/ip.c,net-stack,g_loop,2048,shared,static struct { uint8_t* pkt; uint32_t len; } g_loop[LOOP_MAX];
+net/ip.c,net-stack,pkt.0,1500,shared,static struct { uint8_t* pkt;
+net/ipv6.c,net-stack,g_dns,16,shared,"static ip6_t    g_ll, g_global, g_router, g_dns;"
+net/ipv6.c,net-stack,g_echo,576,shared,static struct { uint16_t id; ip6_echo_t e; } g_echo[ECHO_Q];
+net/ipv6.c,net-stack,g_echo_n,4,stats,static int g_echo_n;
+net/ipv6.c,net-stack,g_global,16,shared,"static ip6_t    g_ll, g_global, g_router, g_dns;"
+net/ipv6.c,net-stack,g_have_dns,4,boot,"static int      g_have_global, g_have_router, g_have_dns, g_plen;"
+net/ipv6.c,net-stack,g_have_global,4,boot,"static int      g_have_global, g_have_router, g_have_dns, g_plen;"
+net/ipv6.c,net-stack,g_have_router,4,boot,"static int      g_have_global, g_have_router, g_have_dns, g_plen;"
+net/ipv6.c,net-stack,g_ll,16,shared,"static ip6_t    g_ll, g_global, g_router, g_dns;"
+net/ipv6.c,net-stack,g_loop,256,shared,static struct { uint8_t* pkt; uint32_t len; } g_loop[IP6_QUEUE];
+net/ipv6.c,net-stack,g_mac,6,shared,static uint8_t  g_mac[6];
+net/ipv6.c,net-stack,g_nc,512,shared,static nc_t g_nc[NC_MAX];
+net/ipv6.c,net-stack,g_on,4,boot,static int      g_on;
+net/ipv6.c,net-stack,g_pending,512,shared,"static struct { uint8_t* pkt; uint32_t len, since; ip6_t hop; } g_pending[IP6_QUEUE];"
+net/ipv6.c,net-stack,g_plen,4,shared,"static int      g_have_global, g_have_router, g_have_dns, g_plen;"
+net/ipv6.c,net-stack,g_router,16,shared,"static ip6_t    g_ll, g_global, g_router, g_dns;"
+net/ipv6.c,net-stack,g_rs_left,4,shared,"static uint32_t g_rs_ms, g_rs_left;"
+net/ipv6.c,net-stack,g_rs_ms,4,stats,"static uint32_t g_rs_ms, g_rs_left;"
+net/ipv6.c,net-stack,m.0,1240,shared,uint8_t m[32];
+net/ipv6.c,net-stack,r.2,1500,shared,static uint8_t r[1500];
+net/net.c,net-stack,frame.0,1514,shared,static uint8_t frame[ETH_FRAME_MAX];
+net/net.c,net-stack,g_candidate,8,shared,static netdev_t* g_candidate;
+net/net.c,net-stack,g_candidate_since,4,shared,static uint32_t g_candidate_since;
+net/net.c,net-stack,g_devs,128,shared,static netdev_t* g_devs[NET_MAX_DEVS];
+net/net.c,net-stack,g_if,48,shared,static netif_t  g_if;
+net/net.c,net-stack,g_in_poll,4,shared,static int      g_in_poll;
+net/net.c,net-stack,g_last_timer_ms,4,stats,static uint32_t g_last_timer_ms;
+net/net.c,net-stack,g_ndevs,4,shared,static int       g_ndevs;
+net/net.c,net-stack,g_netd_pid,4,shared,static int      g_netd_pid = -1;
+net/net.c,net-stack,g_waiters,4,shared,static uint32_t g_waiters;
+net/netconf.c,net-stack,g_cfg,36,boot,} g_cfg;
+net/pcnet.c,net-drv,g_init,28,object,static pcnet_init_t g_init __attribute__((aligned(16)));
+net/pcnet.c,net-drv,g_io,2,object,static uint16_t g_io;
+net/pcnet.c,net-drv,g_nd,120,object,static netdev_t g_nd;
+net/pcnet.c,net-drv,g_rx,256,object,static pcnet_desc_t g_rx[RX_COUNT] __attribute__((aligned(16)));
+net/pcnet.c,net-drv,g_rx_cur,4,object,"static int      g_rx_cur, g_tx_cur;"
+net/pcnet.c,net-drv,g_rxbuf,24576,object,static uint8_t      g_rxbuf[RX_COUNT][BUF_SIZE] __attribute__((aligned(16)));
+net/pcnet.c,net-drv,g_tx,128,object,static pcnet_desc_t g_tx[TX_COUNT] __attribute__((aligned(16)));
+net/pcnet.c,net-drv,g_tx_cur,4,object,"static int      g_rx_cur, g_tx_cur;"
+net/pcnet.c,net-drv,g_txbuf,12288,object,static uint8_t      g_txbuf[TX_COUNT][BUF_SIZE] __attribute__((aligned(16)));
+net/r8125.c,net-drv,r8125_cards,64,object,static r8125_t* r8125_cards[R8125_MAX];
+net/r8125.c,net-drv,r8125_count,4,stats,static unsigned r8125_count;
+net/r8169.c,net-drv,g_io,2,object,static uint16_t          g_io;
+net/r8169.c,net-drv,g_mmio,8,object,static volatile uint8_t* g_mmio;
+net/r8169.c,net-drv,g_nd,120,object,static netdev_t          g_nd;
+net/r8169.c,net-drv,g_plus,4,object,static int               g_plus;
+net/r8169.c,net-drv,g_reset_at,4,object,"static uint32_t          g_resets, g_reset_at;"
+net/r8169.c,net-drv,g_resets,4,stats,"static uint32_t          g_resets, g_reset_at;"
+net/r8169.c,net-drv,g_rx,4096,object,static rtl_desc_t g_rx[RX_COUNT] __attribute__((aligned(256)));
+net/r8169.c,net-drv,g_rx_cur,4,object,"static int               g_rx_cur, g_tx_cur;"
+net/r8169.c,net-drv,g_rxbuf,524288,object,static uint8_t    g_rxbuf[RX_COUNT][BUF_SIZE] __attribute__((aligned(16)));
+net/r8169.c,net-drv,g_tx,256,object,static rtl_desc_t g_tx[TX_COUNT] __attribute__((aligned(256)));
+net/r8169.c,net-drv,g_tx_cur,4,object,"static int               g_rx_cur, g_tx_cur;"
+net/r8169.c,net-drv,g_tx_dirty,4,object,static int               g_tx_dirty;
+net/r8169.c,net-drv,g_tx_pending,4,object,static int               g_tx_pending;
+net/r8169.c,net-drv,g_tx_since,4,object,static uint32_t          g_tx_since;
+net/r8169.c,net-drv,g_txbuf,32768,object,static uint8_t    g_txbuf[TX_COUNT][BUF_SIZE] __attribute__((aligned(16)));
+net/rdpd.c,net-drv,g_cert,2048,object,static uint8_t         g_cert[2048];
+net/rdpd.c,net-drv,g_cert_len,4,object,static uint32_t        g_cert_len;
+net/rdpd.c,net-drv,g_have_key,4,object,static int             g_have_key;
+net/rdpd.c,net-drv,g_key,516,object,static rsa_key_t       g_key;
+net/rdpd.c,net-drv,g_listener,8,object,static tcp_listener_t* g_listener;
+net/rdpd.c,net-drv,g_lock,256,sync,"static struct { ip4_t ip; uint32_t first_ms, until_ms; int fails; } g_lock[LOCK_SLOTS];"
+net/rdpd.c,net-drv,g_mouse_buttons,4,object,static int g_mouse_buttons;
+net/rdpd.c,net-drv,g_port,2,object,static uint16_t        g_port;
+net/rdpd.c,net-drv,g_running,4,object,static volatile int    g_running;
+net/rdpd.c,net-drv,g_sess,64,object,"static struct { int active; char peer[16]; char user[32]; uint32_t since; int w, h; } g_sess;"
+net/rdpd.c,net-drv,g_task_started,4,object,static int             g_task_started;
+net/rtl8139.c,net-drv,g_io,2,object,static uint16_t g_io;
+net/rtl8139.c,net-drv,g_nd,120,object,static netdev_t g_nd;
+net/rtl8139.c,net-drv,g_rx_off,4,object,static uint32_t g_rx_off;
+net/rtl8139.c,net-drv,g_rxbuf,9744,object,static uint8_t g_rxbuf[RX_RING + 16 + 1536] __attribute__((aligned(16)));
+net/rtl8139.c,net-drv,g_tx_cur,4,object,static int      g_tx_cur;
+net/rtl8139.c,net-drv,g_txbuf,6144,object,static uint8_t g_txbuf[4][1536] __attribute__((aligned(16)));
+net/rtl8811cu.c,net-drv,card_disable_flow_8821c,24,object,
+net/rtl8811cu.c,net-drv,card_enable_flow_8821c,24,object,
+net/rtl8811cu.c,net-drv,cu_count,4,stats,static unsigned cu_count;
+net/rtl8811cu.c,net-drv,page_table_8821c,50,object,
+net/rtl8811cu.c,net-drv,rqpn_table_8821c,120,object,
+net/rtl8811cu.c,net-drv,trans_act_to_cardemu_8821c,88,object,
+net/rtl8811cu.c,net-drv,trans_carddis_to_cardemu_8821c,56,object,
+net/rtl8811cu.c,net-drv,trans_cardemu_to_act_8821c,160,object,
+net/rtl8811cu.c,net-drv,trans_cardemu_to_carddis_8821c,176,object,
+net/sshd.c,net-drv,g_have_key,4,object,static int             g_have_key;
+net/sshd.c,net-drv,g_info,112,object,static struct { int active; char user[32]; char peer[16]; uint32_t since; } g_info[TTY_MAX];
+net/sshd.c,net-drv,g_listener,8,object,static tcp_listener_t* g_listener;
+net/sshd.c,net-drv,g_lock,512,sync,"static struct { ip4_t ip; uint32_t first_ms, until_ms; int fails; } g_lock[LOCK_SLOTS];"
+net/sshd.c,net-drv,g_pk,32,object,"static uint8_t         g_seed[32], g_pk[32];"
+net/sshd.c,net-drv,g_port,2,object,static uint16_t        g_port;
+net/sshd.c,net-drv,g_running,4,object,static volatile int    g_running;
+net/sshd.c,net-drv,g_seed,32,object,"static uint8_t         g_seed[32], g_pk[32];"
+net/sshd.c,net-drv,g_tasks_started,4,object,static int             g_tasks_started;
+net/sshd.c,net-drv,g_ttys,8,object,static int             g_ttys[TTY_MAX];
+net/tcp.c,net-stack,g_conns,22528,shared,static tcp_conn_t g_conns[TCP_MAX_CONN];
+net/tcp.c,net-stack,g_listeners,192,shared,static tcp_listener_t g_listeners[TCP_MAX_LISTEN];
+net/tcp.c,net-stack,g_loss_every,4,shared,"static uint32_t g_loss_every, g_loss_n;"
+net/tcp.c,net-stack,g_loss_n,4,stats,"static uint32_t g_loss_every, g_loss_n;"
+net/tcp.c,net-stack,g_stats,20,stats,static tcp_stats_t g_stats;
+net/tcp.c,net-stack,seg.0,1520,shared,static uint8_t seg[20 + MAX_OPT + TCP_MSS];
+net/udp.c,net-stack,g_bind,768,shared,static udp_binding_t g_bind[UDP_BINDINGS];
+net/udp.c,net-stack,g_bind6,768,shared,static struct { uint16_t port; udp6_handler_t handler; void* ctx; } g_bind6[UDP_BINDINGS];
+net/upnp.c,net-drv,g_control,512,object,static char g_control[512];
+net/upnp.c,net-drv,g_found,4,object,static volatile int g_found;
+net/upnp.c,net-drv,g_location,512,object,static char g_location[512];
+net/upnp.c,net-drv,g_service,96,object,static char g_service[96];
+net/virtio_net.c,net-drv,HDR,4,object,static uint32_t HDR = 10;
+net/virtio_net.c,net-drv,g_nd,120,object,static netdev_t g_nd;
+net/virtio_net.c,net-drv,g_q,64,object,static vq_t     g_q[2];
+net/virtio_net.c,net-drv,g_ring,65536,object,static uint8_t g_ring[2][VIO_QBYTES] __attribute__((aligned(4096)));
+net/virtio_net.c,net-drv,g_rxbuf,97792,object,static uint8_t g_rxbuf[RX_BUFS][BUF_SIZE] __attribute__((aligned(16)));
+net/virtio_net.c,net-drv,g_tx_next,4,object,static int      g_tx_next;
+net/virtio_net.c,net-drv,g_txbuf,24448,object,static uint8_t g_txbuf[TX_BUFS][BUF_SIZE] __attribute__((aligned(16)));
+net/virtio_net.c,net-drv,g_vio,112,object,static vio_t    g_vio;
+usb/adbdev.c,usb,g_dev,1248,object,static adev_t g_dev[ADBDEV_MAX];
+usb/ehci.c,usb,g_ehci,16,object,static ehci_t* g_ehci[MAX_EHCI];
+usb/ehci.c,usb,g_ehci_count,4,stats,static int     g_ehci_count;
+usb/ohci.c,usb,g_ohci_count,4,stats,static int     g_ohci_count;
+usb/uaudio.c,usb,g_ua,8,object,static ua_t*   g_ua;
+usb/uaudio.c,usb,g_uin,8,object,static uain_t* g_uin;
+usb/uhci.c,usb,g_uhci_count,4,stats,static int     g_uhci_count;
+usb/usbcore.c,usb,g_device_generation,4,object,static uint32_t g_device_generation;
+usb/usbcore.c,usb,g_devs,3584,object,static usb_device_t g_devs[USB_MAX_DEVICES];
+usb/usbcore.c,usb,g_hc_count,4,stats,static int          g_hc_count;
+usb/usbcore.c,usb,g_hcs,96,object,static usb_hc_t*    g_hcs[MAX_HC];
+usb/usbcore.c,usb,g_in_poll,4,object,static int          g_in_poll;
+usb/usbcore.c,usb,g_module_count,4,stats,"static int g_module_count,g_reprobe;"
+usb/usbcore.c,usb,g_reprobe,4,object,"static int g_module_count,g_reprobe;"
+usb/usbcore.c,usb,g_usbd_pid,4,object,static int g_usbd_pid = -1;
+usb/uvc.c,usb,g_cam,8,object,static cam_t* g_cam;
+usb/xhci.c,usb,g_xhci,16,object,static xhci_t* g_xhci[MAX_XHCI];
+usb/xhci.c,usb,g_xhci_count,4,stats,static int     g_xhci_count;
+shell/adbcmd.c,shell,buf.2,512,shared,char buf[400];
+shell/adbcmd.c,shell,cmd.9,1024,shared,"typedef struct { uint32_t cmd, arg0, arg1, len, check, magic;"
+shell/adbcmd.c,shell,g_banner,512,shared,static char     g_banner[512];
+shell/adbcmd.c,shell,g_fh,4,shared,static int g_fh = -1;
+shell/adbcmd.c,shell,g_h,4,shared,static int      g_h = -1;
+shell/adbcmd.c,shell,g_have_key,4,boot,static int       g_have_key;
+shell/adbcmd.c,shell,g_key,516,shared,static rsa_key_t g_key;
+shell/adbcmd.c,shell,g_maxdata,4,shared,static uint32_t g_maxdata = 4096;
+shell/adbcmd.c,shell,g_next_local,4,shared,static uint32_t g_next_local = 1;
+shell/adbcmd.c,shell,g_pay,8,shared,static uint8_t* g_pay;
+shell/adbcmd.c,shell,pub.1,524,shared,static uint8_t pub[RSA_ANDROID_PUB_LEN];
+shell/adbcmd.c,shell,pub.4,524,shared,static uint8_t pub[RSA_ANDROID_PUB_LEN];
+shell/adbcmd.c,shell,sig.5,256,shared,static uint8_t sig[RSA_BYTES];
+shell/adbcmd.c,shell,svc.7,1100,shared,static char svc[1100];
+shell/adbcmd.c,shell,svc.8,1100,shared,static char svc[1100];
+shell/adbcmd.c,shell,text.0,760,shared,static char text[760];
+shell/adbcmd.c,shell,text.3,760,shared,static char text[760];
+shell/aptcmd.c,shell,l.1,26368,shared,static pkg_info_t l[64];
+shell/aptcmd.c,shell,src.0,3840,shared,static repo_source_t src[16];
+shell/aptcmd.c,shell,src.2,3840,shared,static repo_source_t src[16];
+shell/crashtest.c,shell,vga_saved.0,4000,shared,static uint16_t vga_saved[80 * 25];
+shell/devcmd.c,shell,g_tests_n,4,stats,"static int g_tests_ok, g_tests_n;"
+shell/devcmd.c,shell,g_tests_ok,4,boot,"static int g_tests_ok, g_tests_n;"
+shell/editor.c,shell,g_ed,4648,shared,static editor_t g_ed[TERMINAL_VT_MAX];
+shell/editor.c,shell,needle.1,64,shared,static char needle[64];
+shell/fscmds.c,shell,paths.0,15360,shared,static char paths[30][FS_PATH_LEN];
+shell/fstest.c,shell,g_fail,4,shared,"static int g_fail, g_ok;"
+shell/fstest.c,shell,g_ok,4,boot,"static int g_fail, g_ok;"
+shell/ipv6test.c,shell,g_running,4,shared,static int g_running;
+shell/moncmds.c,shell,t.2,20480,shared,"char t[16], u[16], f[16], fi[16], a[16], line[128];"
+shell/moncmds.c,shell,t.4,20480,shared,"char t[16], u[16], f[16], fi[16], a[16], line[128];"
+shell/netcmds.c,shell,u.0,8456,shared,static url_t u;
+shell/selftest.c,shell,buf.3,4096,shared,uint8_t* buf = (uint8_t*)kmalloc(CH * 512);
+shell/selftest.c,shell,buf.5,4096,shared,uint8_t* buf = (uint8_t*)kmalloc(CH * 512);
+shell/selftest.c,shell,d.8,672,shared,char* d;
+shell/selftest.c,shell,done.9,4,shared,static int done;
+shell/selftest.c,shell,g_fail,4,shared,"static int g_fail, g_ok;"
+shell/selftest.c,shell,g_ok,4,boot,"static int g_fail, g_ok;"
+shell/selftest.c,shell,g_sw_after,8,shared,"static volatile uint64_t g_sw_before, g_sw_after;"
+shell/selftest.c,shell,g_sw_before,8,shared,"static volatile uint64_t g_sw_before, g_sw_after;"
+shell/selftest.c,shell,g_sw_disk,4,shared,"static volatile uint32_t g_sw_pages, g_sw_done, g_sw_disk;"
+shell/selftest.c,shell,g_sw_done,4,shared,"static volatile uint32_t g_sw_pages, g_sw_done, g_sw_disk;"
+shell/selftest.c,shell,g_sw_pages,4,shared,"static volatile uint32_t g_sw_pages, g_sw_done, g_sw_disk;"
+shell/selftest.c,shell,g_tick_run,4,shared,"static volatile int g_tick_run, g_ticks;"
+shell/selftest.c,shell,g_ticks,4,stats,"static volatile int g_tick_run, g_ticks;"
+shell/selftest.c,shell,st.7,1024,shared,tlb_stats_t st;
+shell/shell.c,shell,alias_count,4,stats,static int  alias_count = 0;
+shell/shell.c,shell,alias_name,512,shared,static char alias_name[ALIAS_MAX][ALIAS_NAME_LEN];
+shell/shell.c,shell,alias_val,2048,shared,static char alias_val[ALIAS_MAX][ALIAS_VAL_LEN];
+shell/shell.c,shell,env_count,4,stats,static int  env_count = 0;
+shell/shell.c,shell,env_name,512,shared,static char env_name[ENV_MAX][ENV_NAME_LEN];
+shell/shell.c,shell,env_val,2048,shared,static char env_val[ENV_MAX][ENV_VAL_LEN];
+shell/shell.c,shell,g_caller,4,shared,static uint32_t g_caller = UID_FIRST;
+shell/shell.c,shell,g_command_status,4,stats,static int g_command_status;
+shell/shell.c,shell,g_default_shell_kind,4,shared,static int g_default_shell_kind = SHELL_KIND_SH;
+shell/shell.c,shell,g_no_path,4,shared,static int g_no_path;
+shell/shell.c,shell,g_not_found,4,boot,static int g_not_found;
+shell/shell.c,shell,pk.2,105472,shared,static pkg_info_t pk[256];
+shell/shell.c,shell,sh_hist_count,4,stats,static int  sh_hist_count = 0;
+shell/shell.c,shell,sh_history,16384,shared,static char sh_history[SH_HISTORY_MAX][SH_LINE_MAX];
+shell/shell.c,shell,shutdown_deadline_tick,4,shared,static uint32_t shutdown_deadline_tick = 0;
+shell/shell.c,shell,shutdown_pending,4,shared,static int      shutdown_pending = 0;
+shell/shell.c,shell,st.1,1024,shared,static boot_step_t st[64];
+shell/srvcmds.c,shell,g_exposed,2,shared,static uint16_t g_exposed;
+shell/syscmds.c,shell,list.0,105472,shared,static pkg_info_t list[64];
+shell/syscmds.c,shell,list.1,26368,shared,static pkg_info_t list[64];
+shell/wpcmd.c,shell,u.0,8456,shared,static url_t u;
+web/arena.c,web,g_scratch,4096,shared,static uint8_t g_scratch[4096] __attribute__((aligned(16)));
+web/arena.c,web,g_spill,8,shared,static uint8_t* g_spill;
+web/arena.c,web,g_spill_size,4,shared,static uint32_t g_spill_size;
+web/arena.c,web,web_yield_hook,8,shared,
+web/css.c,web,css_anim_now,4,shared,
+web/css.c,web,css_anim_running,4,shared,
+web/css.c,web,css_viewport_h,4,shared,int css_viewport_h = 600;
+web/css.c,web,css_viewport_w,4,shared,int css_viewport_w = 800;
+web/css.c,web,level.5,4,shared,static int level;
+web/css.c,web,tmp_storage.4,7744,shared,static sel_tmp_t tmp_storage[4];
+web/framework_test.c,web,clock_ms,4,stats,static uint32_t clock_ms;
+web/html.c,web,empty.9,1,shared,static char empty[1];
+web/jsdom.c,web,jar.0,4096,shared,static char jar[4096];
+web/layout.c,web,dummy.0,136,shared,static dl_item_t dummy;
+web/layout.c,web,g_dry_buf,8,shared,static char*    g_dry_buf;
+web/layout.c,web,g_dry_cap,4,shared,static uint32_t g_dry_cap;
+web/layout.c,web,g_layout_gen,4,shared,static uint32_t g_layout_gen = 1;
+web/page.c,web,b.5,8192,shared,static char b[PAGE_URL_MAX];
+web/regex.c,web,endmark.0,1008,shared,static rnode_t endmark[RX_MAX_GROUPS + 1];
+web/script.c,web,g_default_ctor_body,80,shared,static node_t g_default_ctor_body;
+web/script.c,web,msg.0,48,shared,P->err = msg;
+web/script.c,web,script_clock,8,sync,
+web/script_es.c,web,g_old_replace,8,shared,"static native_fn g_old_replace, g_old_replaceAll, g_old_split;"
+web/script_es.c,web,g_old_replaceAll,8,shared,"static native_fn g_old_replace, g_old_replaceAll, g_old_split;"
+web/script_es.c,web,g_old_split,8,shared,"static native_fn g_old_replace, g_old_replaceAll, g_old_split;"
+web/script_es.c,web,serial.0,4,shared,static uint32_t serial;
+web/script_typed.c,web,g_buf_proto,8,shared,static obj_t* g_buf_proto;
+web/script_typed.c,web,g_typed_proto,72,shared,static obj_t* g_typed_proto[T_COUNT];
+web/script_typed.c,web,g_view_proto,8,shared,static obj_t* g_view_proto;
+web/site_test.c,web,site_clock,4,sync,static uint32_t site_clock;
+crypto/aead.c,crypto,Te0,1024,shared,"/* T-tables: Te0[x] = column (2s, s, s, 3s) for s = SBOX[x];"
+crypto/aead.c,crypto,Te1,1024,shared,"static uint32_t Te0[256], Te1[256], Te2[256], Te3[256];"
+crypto/aead.c,crypto,Te2,1024,shared,"static uint32_t Te0[256], Te1[256], Te2[256], Te3[256];"
+crypto/aead.c,crypto,Te3,1024,shared,"static uint32_t Te0[256], Te1[256], Te2[256], Te3[256];"
+crypto/aead.c,crypto,g_tables_ready,4,boot,static int g_tables_ready;
+crypto/p256.c,crypto,B_m,32,shared,static fe B_m;
+crypto/p256.c,crypto,G_m,96,shared,static jac G_m;
+crypto/p256.c,crypto,g_ready,4,boot,static int g_ready;
+crypto/rsa.c,crypto,M.0,520,shared,M->nw = nw;
+crypto/rsa.c,crypto,M.2,520,shared,M->nw = nw;
+crypto/rsa.c,crypto,M.22,520,shared,M->nw = nw;
+crypto/rsa.c,crypto,M.6,520,shared,M->nw = nw;
+crypto/rsa.c,crypto,a.18,256,shared,"static uint32_t a[MAXW], x[MAXW];"
+crypto/rsa.c,crypto,acc.11,256,shared,"static uint32_t x[MAXW], acc[MAXW], one[MAXW], bb[MAXW];"
+crypto/rsa.c,crypto,bb.13,256,shared,"static uint32_t x[MAXW], acc[MAXW], one[MAXW], bb[MAXW];"
+crypto/rsa.c,crypto,d.19,256,shared,"static uint32_t d[MAXW], pm1[MAXW], one[MAXW];"
+crypto/rsa.c,crypto,em.8,256,shared,static uint8_t em[RSA_BYTES];
+crypto/rsa.c,crypto,m.3,256,shared,* modulo m go through Montgomery multiplication (CIOS);
+crypto/rsa.c,crypto,m.7,256,shared,* modulo m go through Montgomery multiplication (CIOS);
+crypto/rsa.c,crypto,one.14,256,shared,"static uint32_t x[MAXW], acc[MAXW], one[MAXW], bb[MAXW];"
+crypto/rsa.c,crypto,one.21,256,shared,"static uint32_t x[MAXW], acc[MAXW], one[MAXW], bb[MAXW];"
+crypto/rsa.c,crypto,one.27,256,shared,"static uint32_t x[MAXW], acc[MAXW], one[MAXW], bb[MAXW];"
+crypto/rsa.c,crypto,p.29,256,shared,* p mod e !=
+crypto/rsa.c,crypto,phi.24,260,shared,/* phi = (p - 1)(q - 1);
+crypto/rsa.c,crypto,pm1.20,256,shared,"static uint32_t d[MAXW], pm1[MAXW], one[MAXW];"
+crypto/rsa.c,crypto,pm1.26,256,shared,"static uint32_t d[MAXW], pm1[MAXW], one[MAXW];"
+crypto/rsa.c,crypto,q.28,256,shared,"int64_t q = r / nr, tmp;"
+crypto/rsa.c,crypto,qm1.25,256,shared,"static uint32_t one[MAXW], pm1[MAXW], qm1[MAXW], phi[MAXW + 1];"
+crypto/rsa.c,crypto,r.15,260,shared,r[i] = (uint32_t)t;
+crypto/rsa.c,crypto,s.1,256,shared,uint64_t s = (uint64_t)a[j] * b[i] + t[j] + c;
+crypto/rsa.c,crypto,s.5,256,shared,uint64_t s = (uint64_t)a[j] * b[i] + t[j] + c;
+crypto/rsa.c,crypto,t.10,264,shared,uint64_t t = (uint64_t)a[i] - b[i] - borrow;
+crypto/rsa.c,crypto,t.23,260,shared,uint64_t t = (uint64_t)a[i] - b[i] - borrow;
+crypto/rsa.c,crypto,x.12,256,shared,uint32_t x = 1;
+crypto/rsa.c,crypto,x.17,256,shared,uint32_t x = 1;
+crypto/rsa.c,crypto,xm.16,256,shared,static uint32_t xm[MAXW];
+crypto/selftest.c,crypto,n.0,1540,shared,uint32_t n = 0;
+media/mp3.c,media,g_D,8192,shared,static real g_D[512];
+media/mp3.c,media,g_N,32768,stats,static real g_N[64][32];
+media/mp3.c,media,g_ca,128,shared,"static real g_cs[8], g_ca[8];"
+media/mp3.c,media,g_cos12,1152,shared,"static real g_cos36[36][18], g_cos12[12][6];"
+media/mp3.c,media,g_cos36,10368,shared,"static real g_cos36[36][18], g_cos12[12][6];"
+media/mp3.c,media,g_cs,128,shared,"static real g_cs[8], g_ca[8];"
+media/mp3.c,media,g_pow43,131312,shared,static real g_pow43[8207];
+media/mp3.c,media,g_q4,64,shared,static real g_q4[4];
+media/mp3.c,media,g_ready,4,boot,static int  g_ready;
+media/mp3.c,media,g_tan_l,112,shared,"static real g_tan_l[7], g_tan_r[7];"
+media/mp3.c,media,g_tan_r,112,shared,"static real g_tan_l[7], g_tan_r[7];"
+media/mp3.c,media,g_win,2304,shared,static real g_win[4][36];
+media/mp3.c,media,mp3_gapless,4,shared,int mp3_gapless = 1;

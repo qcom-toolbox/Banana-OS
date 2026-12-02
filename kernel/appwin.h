@@ -25,6 +25,7 @@ int       appwin_open(int owner, const char* title, int w, int h);   /* id, or -
 int       appwin_open_app(int app, const char* title, int w, int h);
 uint32_t* appwin_pixels(int id, int owner);
 void      appwin_update(int id, int owner);
+int       appwin_event_here(int id, int owner, banana_event_t* ev);   /* (another core: -1 = the boot core does it) */
 int       appwin_event(int id, int owner, banana_event_t* ev);
 void      appwin_close(int id, int owner);
 void      appwin_close_owner(int owner);        /* every window of an app that ends */

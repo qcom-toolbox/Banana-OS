@@ -237,6 +237,84 @@ static int t_cores(void) {
     return 100 + cores;
 }
 
+/* pool: what sdk/lib/gl.c does every frame - each worker is handed its
+ * band through a semaphore of its own and the main thread waits until all
+ * are done, POOL_ROUNDS times; every band must be done once per round.
+ * Then timed waits by a thread on another core: each must time out, not
+ * early and not much late. Prints the rounds a second and where the bands
+ * ran (a wait sleeps on its own core: few on the first one). */
+#define POOL_ROUNDS 400
+#define POOL_MAX 16
+static banana_sem_t g_pstart[POOL_MAX], g_pdone, g_pnever;
+static volatile int g_pstop, g_pcore0, g_pbands;
+static volatile unsigned g_pwork[POOL_MAX];
+static volatile unsigned g_psink;
+
+static int pool_worker(void* arg) {
+    long k = (long)arg;
+    for (;;) {
+        banana_sem_wait(&g_pstart[k]);
+        if (g_pstop) { banana_sem_post(&g_pdone); return 0; }
+        unsigned x = (unsigned)k;
+        for (int i = 0; i < 100000; i++) x = x * 1103515245u + 12345u;     /* (a band's work) */
+        g_psink += x;
+        g_pwork[k]++;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_seen, 1ull << c);
+        if (c == 0) __sync_fetch_and_add(&g_pcore0, 1);
+        __sync_fetch_and_add(&g_pbands, 1);
+        banana_sem_post(&g_pdone);
+    }
+}
+
+static volatile unsigned g_tw_worst, g_tw_early;
+static int timed_waiter(void* arg) {
+    (void)arg;
+    unsigned t = banana_ticks();
+    while (banana_ticks() - t < 30) g_psink++;            /* (busy: a free core takes it) */
+    for (int i = 0; i < 10; i++) {
+        unsigned a = banana_ticks();
+        int r = banana_sem_timedwait(&g_pnever, 20);
+        unsigned took = banana_ticks() - a;
+        if (r != 1 || took < 19) g_tw_early++;
+        if (took > g_tw_worst) g_tw_worst = took;
+    }
+    return 0;
+}
+
+static int t_pool(void) {
+    int n = banana_cpus();
+    if (n < 2) n = 2;
+    if (n > POOL_MAX) n = POOL_MAX;
+    g_seen = 0;
+    banana_sem_init(&g_pdone, 0);
+    banana_sem_init(&g_pnever, 0);
+    for (int k = 0; k < n; k++) { banana_sem_init(&g_pstart[k], 0); g_pwork[k] = 0; }
+    for (int k = 0; k < n; k++) if (banana_thread(pool_worker, (void*)(long)k) < 0) { printf("pool: no thread\n"); return 1; }
+    unsigned t0 = banana_ticks();
+    for (int r = 0; r < POOL_ROUNDS; r++) {
+        for (int k = 0; k < n; k++) banana_sem_post(&g_pstart[k]);
+        for (int k = 0; k < n; k++) banana_sem_wait(&g_pdone);
+    }
+    unsigned ms = banana_ticks() - t0;
+    g_pstop = 1;
+    for (int k = 0; k < n; k++) banana_sem_post(&g_pstart[k]);
+    for (int k = 0; k < n; k++) banana_sem_wait(&g_pdone);
+    int bad = 0;
+    for (int k = 0; k < n; k++)
+        if (g_pwork[k] != POOL_ROUNDS) { printf("pool: worker %d did %u bands (want %d)\n", k, g_pwork[k], POOL_ROUNDS); bad = 1; }
+    int cores = 0;
+    for (int k = 0; k < 64; k++) if (g_seen & (1ull << k)) cores++;
+    printf("pool: %d workers x %d rounds in %u ms (%u rounds/s), on %d core%s, %d%% of the bands on the first core\n",
+           n, POOL_ROUNDS, ms, ms ? POOL_ROUNDS * 1000u / ms : 0, cores, cores == 1 ? "" : "s",
+           g_pbands ? g_pcore0 * 100 / g_pbands : 0);
+    int id = banana_thread(timed_waiter, NULL);
+    if (id <= 0 || banana_join(id) != 0) { printf("pool: the timed-wait thread failed\n"); return 1; }
+    printf("pool: 10 timed waits of 20 ms: %u ended early or not by the timeout, the longest %u ms\n", g_tw_early, g_tw_worst);
+    if (g_tw_early || g_tw_worst > 120) bad = 1;
+    return bad;
+}
+
 /* tlb: each thread has two pages at addresses of its own, mapped again
  * (MAP_FIXED, or after munmap) every round - fresh pages, which must read
  * zero - marked, made read-only and writable again; now and then it sleeps
@@ -663,6 +741,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "threads")) return t_threads(a > 0 ? a : 8);
     if (!strcmp(m, "files")) return t_files(a > 0 ? a : 8);
     if (!strcmp(m, "cores")) return t_cores();
+    if (!strcmp(m, "pool")) return t_pool();
     if (!strcmp(m, "clock")) return t_clock();
     if (!strcmp(m, "suspend") && argc>2) return t_suspend(argv[2]);
     if (!strcmp(m, "idle")) { banana_sleep(a > 0 ? (unsigned)a : 1000); return 0; }
@@ -671,7 +750,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "avx")) return t_avx();
     if (!strcmp(m, "syscall")) return t_syscall();
     if (!strcmp(m, "tlb")) return t_tlb();
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

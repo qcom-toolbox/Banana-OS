@@ -184,6 +184,14 @@ void task_recover_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t a
 const char* task_crash_msg(void);
 /* the boot core's timer, every millisecond */
 void task_smp_tick(void);
+/* An app thread's wait on another core sleeps there (kernel/app.c a_wait,
+ * from a system call made there, interrupts off): while *addr == expected,
+ * until task_unpark(addr) - from any core - or the timeout (-1: none).
+ * 0 woken (or let go: every wait may wake early), 1 the timeout passed,
+ * -1 not here (the boot core sleeps it instead). */
+int  task_park(volatile int* addr, int expected, int timeout_ms);
+int  task_unpark(volatile int* addr, int count);   /* how many it woke */
+int  task_parked(int pid);
 /* Park app cores with their task contexts saved before platform suspend. */
 int task_smp_pause(void);
 void task_smp_unpause(void);

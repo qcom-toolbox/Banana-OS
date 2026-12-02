@@ -70,12 +70,35 @@ static int client_y(const awin_t* w){return w->fullscreen?(scr_h()-w->ch)/2:w->y
 static int outer_w(const awin_t* w) { return w->fullscreen ? scr_w() : w->cw + 2 * BORDER; }
 static int outer_h(const awin_t* w) { return w->fullscreen ? scr_h() : w->ch + TITLE_H + 2 * BORDER; }
 
+/* An app's win_update runs on the core the app is on (kernel/app.c
+ * syscall_here): its frame copied into `shown` there, not on the boot core.
+ * This lock keeps that copy apart from what the boot core does to a
+ * window's buffers - drawing `shown`, a new size, closing it (interrupts
+ * off while held: the copy runs with them off anyway). */
+static volatile int g_awlock;
+static uintptr_t aw_lock(void) {
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    while (__sync_lock_test_and_set(&g_awlock, 1)) while (g_awlock) __asm__ volatile("pause");
+    return f;
+}
+static void aw_unlock(uintptr_t f) {
+    __sync_lock_release(&g_awlock);
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+
 static awin_t* get(int id, int owner) {
     if (id < 0 || id >= APPWIN_MAX || !g_w[id].used || g_w[id].owner != owner) return NULL;
     return &g_w[id];
 }
 
+static void push_locked(awin_t* w, const banana_event_t* ev);
 static void push(awin_t* w, const banana_event_t* ev) {
+    uintptr_t f = aw_lock();                /* (the app may take events on another core: appwin_event_here) */
+    push_locked(w, ev);
+    aw_unlock(f);
+}
+static void push_locked(awin_t* w, const banana_event_t* ev) {
     /* mouse moves coalesce: only the latest position matters */
     if (ev->type == BANANA_EV_MOUSE_MOVE && w->qh != w->qt) {
         int last = (w->qh + EVQ - 1) % EVQ;
@@ -219,16 +242,18 @@ static int open_win(int owner, const char* title, int w, int h, int app) {
         uint32_t* px = px_alloc(app, owner, (size_t)w * (size_t)h * 4);
         uint32_t* shown = (uint32_t*)kmalloc((uint32_t)w * (uint32_t)h * 4);
         if (!px || !shown) { if (px) px_free(app, owner, px); kfree(shown); return -1; }
-        memset(a, 0, sizeof(*a));
-        a->app_mem = app;
         memset32(px, TC(0xFFFFFF), (size_t)w * (size_t)h);
         memset32(shown, TC(0xFFFFFF), (size_t)w * (size_t)h);
-        a->used = 1;
+        uintptr_t f = aw_lock();
+        memset(a, 0, sizeof(*a));
+        a->app_mem = app;
         a->owner = owner;
         a->px = px;
         a->shown = shown;
         a->cw = w;
         a->ch = h;
+        a->used = 1;
+        aw_unlock(f);
         kstrlcpy(a->title, title && *title ? title : "App", sizeof(a->title));
         /* cascade new windows */
         a->x = 120 + (i % 4) * 28;
@@ -255,10 +280,13 @@ uint32_t* appwin_pixels(int id, int owner) {
 /* the frame the app finished becomes the one shown: the desktop never
  * shows a picture the app is still drawing (no flashing while it redraws) */
 void appwin_update(int id, int owner) {
+    uintptr_t f = aw_lock();
     awin_t* w = get(id, owner);
-    if (!w) return;
-    if (w->shown) memcpy(w->shown, w->px, (size_t)w->cw * (size_t)w->ch * 4);
-    w->gen++;                       /* (its pixels only: g_gen is the layout - appwin_fast_frame) */
+    if (w) {
+        if (w->shown) memcpy(w->shown, w->px, (size_t)w->cw * (size_t)w->ch * 4);
+        w->gen++;                   /* (its pixels only: g_gen is the layout - appwin_fast_frame) */
+    }
+    aw_unlock(f);
 }
 
 /* the pending size takes effect: a new pixel buffer, the old picture
@@ -274,21 +302,27 @@ static void apply_resize(awin_t* w) {
     int cw = w->cw < w->pw ? w->cw : w->pw, ch = w->ch < w->ph ? w->ch : w->ph;
     for (int y = 0; y < ch; y++) memcpy(np + (size_t)y * (size_t)w->pw, w->shown + (size_t)y * (size_t)w->cw, (size_t)cw * 4);
     memcpy(ns, np, (size_t)w->pw * (size_t)w->ph * 4);
-    px_free(w->app_mem, w->owner, w->px);
-    kfree(w->shown);
+    uintptr_t f = aw_lock();
+    uint32_t* op = w->px;
+    uint32_t* os = w->shown;
     w->px = np;
     w->shown = ns;
     w->cw = w->pw;
     w->ch = w->ph;
     w->gen++;
+    aw_unlock(f);
+    px_free(w->app_mem, w->owner, op);
+    kfree(os);
     g_gen++;
 }
 
 int appwin_event(int id, int owner, banana_event_t* ev) {
+    uintptr_t f = aw_lock();
     awin_t* w = get(id, owner);
-    if (!w || w->qh == w->qt) return 0;
+    if (!w || w->qh == w->qt) { aw_unlock(f); return 0; }
     *ev = w->q[w->qt];
     w->qt = (w->qt + 1) % EVQ;
+    aw_unlock(f);
     /* only now, with the app inside this call, can its buffer change */
     if (ev->type == BANANA_EV_RESIZE) {
         apply_resize(w);
@@ -296,6 +330,20 @@ int appwin_event(int id, int owner, banana_event_t* ev) {
         ev->y = w->ch;
     }
     return 1;
+}
+
+/* the same on the core the app is on: 1 an event, 0 none, -1 the boot
+ * core must do it (a new size: buffers allocated - or no such window) */
+int appwin_event_here(int id, int owner, banana_event_t* ev) {
+    uintptr_t f = aw_lock();
+    awin_t* w = get(id, owner);
+    int rc = !w ? -1 : w->qh == w->qt ? 0 : w->q[w->qt].type == BANANA_EV_RESIZE ? -1 : 1;
+    if (rc == 1) {
+        *ev = w->q[w->qt];
+        w->qt = (w->qt + 1) % EVQ;
+    }
+    aw_unlock(f);
+    return rc;
 }
 
 /* asks the app to take a new client size */
@@ -327,12 +375,16 @@ static void destroy(int id) {
     awin_t* w = &g_w[id];
     if (!w->used) return;
     if(g_capture.win==id)appwin_release_mouse();
-    if (w->px) px_free(w->app_mem, w->owner, w->px);
-    kfree(w->shown);
+    uintptr_t f = aw_lock();
+    uint32_t* op = w->px;
+    uint32_t* os = w->shown;
     w->px = w->shown = NULL;
+    w->used = 0;
+    aw_unlock(f);
+    if (op) px_free(w->app_mem, w->owner, op);
+    kfree(os);
     if (w->drop) { kfree(w->drop); w->drop = NULL; }
     w->ndrop = 0;
-    w->used = 0;
     unlink_order(id);
     g_gen++;
 }
@@ -425,6 +477,8 @@ static void blit(const awin_t* w, int x0, int y0) {
     int stride, tw, th;
     uint32_t* dst = fb_target(&stride, &tw, &th);
     if (!dst) return;
+    uintptr_t f = aw_lock();                /* (a frame copied on another core meanwhile: whole) */
+    if (!w->shown) { aw_unlock(f); return; }
     for (int y = 0; y < w->ch; y++) {
         int ty = y0 + y;
         if (ty < 0 || ty >= th) continue;
@@ -433,6 +487,7 @@ static void blit(const awin_t* w, int x0, int y0) {
         if (xe > xs) memcpy(dst + (size_t)ty * (size_t)stride + x0 + xs, w->shown + (size_t)y * (size_t)w->cw + xs,
                             (size_t)(xe - xs) * 4);
     }
+    aw_unlock(f);
 }
 
 /* A game's frame on its own: when only the front window's pixels changed

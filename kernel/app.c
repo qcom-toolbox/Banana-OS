@@ -3002,9 +3002,10 @@ static int a_wake(volatile int* addr, int count) {
     for (int i = 0; i < WAITERS; i++) {
         if (g_waiters[i].addr != addr) continue;
         task_wake(g_waiters[i].pid);
-        if (++n >= count && count > 0) break;
+        if (++n >= count && count > 0) return n;
     }
-    return n;
+    /* and the ones parked on other cores (task_park) */
+    return n + task_unpark(addr, count > 0 ? count - n : 0);
 }
 
 /* kernel/idt.c, on every hardware interrupt: if it came while an app's
@@ -3340,6 +3341,8 @@ static void spec_init(void) {
     LOCAL(app_id, LOCAL_YES);
     LOCAL(sig_mask, LOCAL_YES);           /* (the calling thread's own state) */
     LOCAL(sig_pending, LOCAL_YES);
+    LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under appwin.c's lock) */
+    LOCAL(win_event, LOCAL_YES);          /* (syscall_here: the queue under that lock; a resize: the boot core) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3636,10 +3639,32 @@ static int syscall_here(sysframe_t* r) {
     if (!vm) for (uint32_t i = 0; i < nargs && i < 6; i++) if (in_uvm(reg[i])) return 0;   /* (the others hold what was there) */
     if (!gather_args(p, &g_spec[slot], r, a)) return 0;
     if (!vm) for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++) if (in_uvm(a[i])) return 0;
-    if (g_local[slot] == LOCAL_WAIT) {
-        /* the value changed already: nothing to wait for */
-        if (!a[0] || *(volatile int*)(uintptr_t)a[0] == (int)a[1]) return 0;
+    if (slot == API_SLOT(win_update)) {
+        /* the frame copied into what the desktop shows, here (kernel/appwin.c
+         * keeps it apart from the desktop drawing it); the desktop draws it
+         * on its next frame. Ctrl+C and End task: the boot core still sees
+         * every thread every AP_HOME_MS (kernel/task.c) */
+        appwin_update((int)a[0], p->id);
         r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(win_event)) {
+        /* (a game polls it every frame: it need not visit the boot core) */
+        int rc = appwin_event_here((int)a[0], p->id, (banana_event_t*)(uintptr_t)a[1]);
+        if (rc < 0) return 0;
+        r->rax = (uint64_t)rc;
+        return 1;
+    }
+    if (g_local[slot] == LOCAL_WAIT) {
+        if (!a[0]) return 0;
+        /* the value changed already: nothing to wait for */
+        if (*(volatile int*)(uintptr_t)a[0] != (int)a[1]) { r->rax = 0; return 1; }
+        /* it sleeps here, on this core (a signal for it: the boot core
+         * delivers that first) */
+        if (sig_waiting(p)) return 0;
+        int rc = task_park((volatile int*)(uintptr_t)a[0], (int)a[1], (int)a[2]);
+        if (rc < 0) return 0;
+        r->rax = (uint64_t)rc;
         return 1;
     }
     sysfn_t fn = (sysfn_t)((void* const*)&g_api)[slot];

@@ -60,8 +60,16 @@ typedef struct task {
     uint64_t     run_start;               /* counter when it got the boot core */
     uint64_t     window_cyc;              /* boot-core time since the last cpu_pct sample */
     uint64_t     life_cyc;                /* ... for the task's life */
-    volatile uint32_t away_window_ms;     /* time on other cores (added by them) */
-    uint32_t     away_life_ms;
+    volatile uint32_t away_window_us;     /* time on other cores (added by them), in microseconds */
+    uint32_t     away_life_ms, away_life_us;  /* (_us: what is not yet a whole ms) */
+    /* parked on another core: a wait (kernel/app.c, the SDK's semaphores and
+     * condition variables) that sleeps there - no trip to the boot core */
+    volatile int park_state;              /* PARK_* */
+    volatile int* park_addr;              /* what it waits on */
+    uint32_t     park_until;              /* when it is let go anyway (timer_ms) */
+    uint32_t     park_timeout_at;         /* ... and when its own timeout is (if park_timed) */
+    int          park_timed;
+    volatile int park_result;             /* 0 woken, 1 its timeout passed */
     uint32_t     cpu_pct;
     uint64_t     vruntime;                /* weighted cycles: who runs next */
     uint32_t     weight;                  /* from nice: 1024 at 0 */
@@ -168,6 +176,9 @@ static void task_exit_stub(void) {
 
 /* ── tasks waiting for another core ──────────────────────────────── */
 
+struct ap;
+static void ap_switch_out_park(struct ap* a, task_t* t);
+static volatile int g_boot_idle;   /* the boot core is halted with nothing of its own to run */
 static volatile int g_qlock;
 static task_t*      g_q[TASK_MAX];
 static volatile int g_qhead, g_qlen;
@@ -175,7 +186,7 @@ static volatile int g_qhead, g_qlen;
 static void q_lock(void)   { while (__sync_lock_test_and_set(&g_qlock, 1)) while (g_qlock) __asm__ volatile("pause"); }
 static void q_unlock(void) { __sync_lock_release(&g_qlock); }
 
-typedef struct {
+typedef struct ap {
     uintptr_t*       idle_sp;     /* its loop's stack while a task runs */
     task_t* volatile task;
     volatile int     idle;        /* halted, waiting for work */
@@ -183,12 +194,17 @@ typedef struct {
     volatile uint32_t since;      /* timer_ms() when the task got it */
     volatile int     used;        /* has run app code: 1, logged: 2 */
     struct task*     first;       /* the first task it ran */
-    volatile uint32_t busy_ms;    /* time running tasks since the last sysmon sample */
-    volatile uint32_t counted;    /* the running task's time is in busy_ms up to here */
+    volatile uint32_t busy_us;    /* time running tasks since the last sysmon sample (us) */
+    volatile uint32_t counted_us; /* the running task's time is in busy_us up to here */
+    volatile uint32_t since_us;   /* when the task got it, in us (the time counted) */
 } ap_t;
 
 #define AP_REQUEUE 1              /* others are waiting: back into the queue */
 #define AP_HOME    2              /* back to the boot core */
+#define AP_PARK    3              /* waiting (task_park): parked until woken */
+
+/* the shared counter in microseconds (32 bits: differences only) */
+static uint32_t now_us(void) { return (uint32_t)(timer_counter() / 1000u); }
 #define AP_SLICE_MS 20            /* a core's turn when more tasks than cores want one */
 #define AP_HOME_MS  100           /* the boot core sees each task this often (Ctrl+C, End task, painting) */
 
@@ -232,6 +248,9 @@ static void q_push(task_t* t) {
     q_unlock();
     int c = pick_idle_core();
     if (c > 0) smp_send_ipi(c, SMP_VEC_KICK);
+    /* no other core free, but the boot core halted with nothing to do: it
+     * takes the task (task_yield) - woken now, not at its next tick */
+    else if (g_boot_idle && cpu_id() != 0) smp_send_ipi(0, SMP_VEC_KICK);
     irq_restore(f);
 }
 
@@ -271,6 +290,124 @@ static int idle_cores(void) {
     int n = 0;
     for (int c = 1; c < cpu_count(); c++) if (g_ap[c].idle) n++;
     return n;
+}
+
+/* ── waits that sleep on the core they were made on ──────────────────
+ * An app thread that waits (kernel/app.c a_wait: the SDK's semaphores,
+ * mutexes, condition variables, Java's park) used to go to the boot core
+ * to sleep there; woken, it ran there until a free core took it again.
+ * A renderer handing each core its rows every frame went through the boot
+ * core twice per core per frame - the other cores sat at nearly 0%.
+ * Now the thread parks: its core goes on with other work (or halts), and
+ * task_unpark (wake, from any core) or task_wake (a kill, a signal) puts it
+ * in the queue for a free core. A parked thread is let go every
+ * PARK_SLICE_MS anyway (a spurious wakeup, which every waiter allows): it
+ * comes back through the system call, which sends it to the boot core if
+ * its app is being stopped or has a signal - nothing waits on it longer.
+ * States: GOING (on its core still, switching out), PARKED (off its stack),
+ * WOKEN (woken while GOING: its core queues it once it is off its stack). */
+enum { PARK_NONE = 0, PARK_GOING, PARK_PARKED, PARK_WOKEN };
+#define PARK_SLICE_MS 50
+
+static volatile int      g_park_lock;
+static volatile int      g_nparked;          /* GOING + PARKED */
+static volatile uint32_t g_park_next;        /* the earliest park_until (may be early: a scan finds none) */
+static void park_lock(void)   { while (__sync_lock_test_and_set(&g_park_lock, 1)) while (g_park_lock) __asm__ volatile("pause"); }
+static void park_unlock(void) { __sync_lock_release(&g_park_lock); }
+
+/* (park lock held) t woken: 1 if the caller must queue it now */
+static int park_release(task_t* t, int result) {
+    t->park_result = result;
+    g_nparked--;
+    if (t->park_state == PARK_PARKED) { t->park_state = PARK_NONE; return 1; }
+    t->park_state = PARK_WOKEN;             /* its core queues it once it is off its stack */
+    return 0;
+}
+
+static void park_queue(task_t* t) {
+    t->cpu = -1;
+    q_push(t);
+}
+
+int task_park(volatile int* addr, int expected, int timeout_ms) {
+    int c = cpu_id();
+    if (c <= 0 || c >= SMP_MAX_CPUS || g_sleep_pause) return -1;
+    ap_t* a = &g_ap[c];
+    task_t* t = a->task;
+    if (!t) return -1;
+    if (timeout_ms == 0) return *addr != expected ? 0 : 1;
+    uint32_t now = timer_ms();
+    park_lock();
+    if (*addr != expected) { park_unlock(); return 0; }   /* (changed meanwhile: no sleep) */
+    t->park_addr = addr;
+    t->park_timed = timeout_ms > 0;
+    t->park_timeout_at = now + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
+    t->park_until = now + (t->park_timed && (uint32_t)timeout_ms < PARK_SLICE_MS ? (uint32_t)timeout_ms : PARK_SLICE_MS);
+    t->park_result = 0;
+    if (!g_nparked || (int32_t)(t->park_until - g_park_next) < 0) g_park_next = t->park_until;
+    g_nparked++;
+    t->park_state = PARK_GOING;
+    park_unlock();
+    ap_switch_out_park(a, t);
+    /* woken (here, or on another core - or the boot core, which runs queued
+     * app threads when every core is busy) */
+    return t->park_result;
+}
+
+int task_unpark(volatile int* addr, int count) {
+    if (!g_nparked || !addr) return 0;
+    task_t* go[TASK_MAX];
+    int n = 0, q = 0;
+    uintptr_t f = irq_save();
+    park_lock();
+    for (int i = 0; i < g_count && g_nparked; i++) {
+        task_t* t = &g_tasks[i];
+        if ((t->park_state != PARK_GOING && t->park_state != PARK_PARKED) || t->park_addr != addr) continue;
+        if (park_release(t, 0)) go[q++] = t;
+        if (++n >= count && count > 0) break;
+    }
+    park_unlock();
+    for (int k = 0; k < q; k++) park_queue(go[k]);
+    irq_restore(f);
+    return n;
+}
+
+/* (task_wake: a kill, a signal - the thread comes back through its system call) */
+static void unpark_task(task_t* t) {
+    if (!g_nparked) return;
+    uintptr_t f = irq_save();
+    park_lock();
+    int go = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && park_release(t, 0);
+    park_unlock();
+    if (go) park_queue(t);
+    irq_restore(f);
+}
+
+/* the boot core's tick: timeouts and the PARK_SLICE_MS turns */
+static void park_tick(void) {
+    if (!g_nparked) return;
+    uint32_t now = timer_ms();
+    if ((int32_t)(now - g_park_next) < 0) return;
+    task_t* go[TASK_MAX];
+    int q = 0;
+    uintptr_t f = irq_save();
+    park_lock();
+    uint32_t next = now + PARK_SLICE_MS;
+    for (int i = 0; i < g_count; i++) {
+        task_t* t = &g_tasks[i];
+        if (t->park_state != PARK_GOING && t->park_state != PARK_PARKED) continue;
+        if ((int32_t)(now - t->park_until) >= 0) {
+            if (park_release(t, t->park_timed && (int32_t)(now - t->park_timeout_at) >= 0)) go[q++] = t;
+        } else if ((int32_t)(t->park_until - next) < 0) next = t->park_until;
+    }
+    g_park_next = next;
+    park_unlock();
+    for (int k = 0; k < q; k++) park_queue(go[k]);
+    irq_restore(f);
+}
+
+int task_parked(int pid) {
+    return pid >= 0 && pid < g_count && (g_tasks[pid].park_state == PARK_GOING || g_tasks[pid].park_state == PARK_PARKED);
 }
 
 /* ── the boot core's scheduler ───────────────────────────────────── */
@@ -550,8 +687,9 @@ int task_create_stack(const char* name, void (*entry)(void), uint32_t stack_byte
     t->sleep_until_tick = 0;
     t->window_cyc = 0;
     t->life_cyc = 0;
-    t->away_window_ms = 0;
-    t->away_life_ms = 0;
+    t->away_window_us = 0;
+    t->away_life_ms = t->away_life_us = 0;
+    t->park_state = PARK_NONE;
     t->cpu_pct = 0;
     t->vt = 0;
     t->background = 0;
@@ -617,8 +755,15 @@ void task_yield(void) {
         }
         /* Every task is asleep: halt until the next interrupt (timer, a
          * device that task_wake()s a sleeper, or a core sending a task
-         * back) instead of spinning. Halted time is charged to no task. */
-        timer_idle();
+         * back - or queuing one no other core is free for: q_push kicks
+         * us while g_boot_idle) instead of spinning. Halted time is
+         * charged to no task. */
+        __asm__ volatile("cli" ::: "memory");
+        g_boot_idle = 1;
+        __sync_synchronize();
+        if (g_qlen && !idle_cores()) { g_boot_idle = 0; __asm__ volatile("sti" ::: "memory"); continue; }
+        timer_idle();                       /* (sti; hlt: a kick after the check still wakes us) */
+        g_boot_idle = 0;
     }
     switch_to(cur, nxt);
 }
@@ -668,6 +813,7 @@ void task_wake(int pid) {
     /* Safe from IRQ context: only moves the deadline, and the scheduler
      * re-checks deadlines after every hlt. */
     if (pid < 0 || pid >= g_count) return;
+    unpark_task(&g_tasks[pid]);
     if (g_tasks[pid].state == TASK_SLEEPING) {
         g_tasks[pid].sleep_until_tick = timer_ms();
         g_wake_pending = 1;                 /* (task_should_yield: someone woke) */
@@ -685,7 +831,7 @@ void task_snapshot(task_info_t* out, int max_count) {
         task_t* t = &g_tasks[i];
         out[i].pid = t->pid;
         set_name(out[i].name, t->name, TASK_NAME_MAX);
-        out[i].state = t->state;
+        out[i].state = t->state == TASK_AWAY && t->park_state == PARK_PARKED ? TASK_SLEEPING : t->state;
         out[i].cpu_pct = t->cpu_pct;
         out[i].ticks_total = (uint32_t)(t->life_cyc / per_tick) + t->away_life_ms / 10u;
         out[i].cpu = t->state == TASK_AWAY ? t->cpu : 0;
@@ -742,24 +888,27 @@ static void recompute_cpu_window(void) {
     uint32_t boot_ms = 0;
     for (int i = 0; i < g_count; i++) {
         task_t* t = &g_tasks[i];
-        uint32_t away = __sync_fetch_and_and(&t->away_window_ms, 0);
-        t->away_life_ms += away;
-        uint32_t here = (uint32_t)(t->window_cyc / g_counter_per_ms);
-        boot_ms += here;
-        uint32_t ms = here + away;
+        uint32_t away_us = __sync_fetch_and_and(&t->away_window_us, 0);
+        t->away_life_us += away_us;
+        t->away_life_ms += t->away_life_us / 1000u;
+        t->away_life_us %= 1000u;
+        uint64_t per_us = g_counter_per_ms / 1000u ? g_counter_per_ms / 1000u : 1;
+        uint32_t here_us = (uint32_t)(t->window_cyc / per_us);
+        boot_ms += here_us / 1000u;
         t->window_cyc = 0;
-        uint32_t pct = ms * 100u / total;
+        uint32_t pct = (uint32_t)(((uint64_t)here_us + away_us) / 10u / total);   /* (us * 100 / (total ms * 1000)) */
         t->cpu_pct = pct > 100 ? 100 : pct;
     }
     /* each core: the time it ran tasks (the boot core's idle loop and halts count as idle) */
     g_core_pct[0] = boot_ms * 100u / total > 100 ? 100 : boot_ms * 100u / total;
     g_core_busy[0] += boot_ms > total ? total : boot_ms;
     for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++) {
-        uint32_t ms = __sync_fetch_and_and(&g_ap[c].busy_ms, 0);
+        uint32_t us = __sync_fetch_and_and(&g_ap[c].busy_us, 0);
         if (g_ap[c].task) {                                    /* (still running one) */
-            uint32_t from = g_ap[c].counted;
-            if ((int32_t)(now - from) > 0) { ms += now - from; g_ap[c].counted = now; }
+            uint32_t to = now_us(), from = g_ap[c].counted_us;
+            if ((int32_t)(to - from) > 0) { us += to - from; g_ap[c].counted_us = to; }
         }
+        uint32_t ms = us / 1000u;
         g_core_pct[c] = ms * 100u / total > 100 ? 100 : ms * 100u / total;
         g_core_busy[c] += ms > total ? total : ms;
     }
@@ -783,7 +932,7 @@ static void sample_load(void) {
     for (int i = 0; i < g_count; i++) {
         task_t* t = &g_tasks[i];
         if (t == g_current) continue;       /* (sysmon itself) */
-        if (t->state == TASK_READY || t->state == TASK_RUNNING || t->state == TASK_AWAY) run++;
+        if (t->state == TASK_READY || t->state == TASK_RUNNING || (t->state == TASK_AWAY && t->park_state != PARK_PARKED)) run++;
     }
     sum += (uint32_t)run;
     if (++n < 25) return;
@@ -941,6 +1090,7 @@ static void ap_switch_out(ap_t* a, task_t* t, int reason) {
     task_switch(&t->sp, a->idle_sp);
     after_switch(t);
 }
+static void ap_switch_out_park(struct ap* a, task_t* t) { ap_switch_out(a, t, AP_PARK); }
 
 void task_ap_loop(int cpu) {
     ap_t* a = &g_ap[cpu];
@@ -961,7 +1111,8 @@ void task_ap_loop(int cpu) {
         }
         a->idle = 0;
         a->since = timer_ms();
-        a->counted = a->since;
+        a->since_us = now_us();
+        a->counted_us = a->since_us;
         t->cpu = cpu;
         a->task = t;
         if (!a->used) { a->first = t; a->used = 1; }   /* sysmon logs it (the kernel is not ours here) */
@@ -972,12 +1123,21 @@ void task_ap_loop(int cpu) {
         enter_space(&g_idle, cpu);          /* the kernel's tables again: t's may go away */
         /* t stopped: a system call, its turn ended, or a fault */
         a->task = NULL;
-        t->ap_vr += (timer_ms() - a->since) * 1000u * 1024u / t->weight + 1;
-        __sync_fetch_and_add(&t->away_window_ms, timer_ms() - a->since);
-        __sync_fetch_and_add(&a->busy_ms, timer_ms() - a->counted);
+        uint32_t end = now_us();
+        t->ap_vr += (end - a->since_us) * 1024u / t->weight + 1;
+        __sync_fetch_and_add(&t->away_window_us, end - a->since_us);
+        __sync_fetch_and_add(&a->busy_us, end - a->counted_us);
         if (a->reason == AP_REQUEUE) {
             t->cpu = -1;
             q_push(t);
+        } else if (a->reason == AP_PARK) {
+            /* off its stack now: queued if a wake came meanwhile, else parked */
+            t->cpu = -1;
+            park_lock();
+            int go = t->park_state == PARK_WOKEN;
+            t->park_state = go ? PARK_NONE : PARK_PARKED;
+            park_unlock();
+            if (go) q_push(t);
         } else {
             t->cpu = 0;
             t->came_home = 1;
@@ -1008,7 +1168,9 @@ void task_ipi(void) {
 
 void task_smp_tick(void) {
     static uint32_t n;
-    if (cpu_count() < 2 || ++n % 5) return;
+    if (cpu_count() < 2) return;
+    park_tick();
+    if (++n % 5) return;
     uint32_t now = timer_ms();
     if (g_qlen) {
         int c = pick_idle_core();

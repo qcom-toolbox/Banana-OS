@@ -1,0 +1,142 @@
+# SMP: where Banana OS stands and the plan to scale
+
+This is the audit and the migration plan for making Banana OS a symmetric
+multiprocessing kernel: no global kernel lock and no core that everything
+has to pass through. The kernel isn't there yet. This document says what is
+true today, what has been measured and what order the work goes in. Each step
+is a separate, tested commit.
+
+Target: any x86-64 (x86-64-v1 baseline, `-march=x86-64 -mtune=generic`), with
+newer instructions only behind CPUID checks. Hybrid P/E-core and 3D V-Cache
+tuning are out of scope.
+
+## 1. How it works today
+
+| What | Where it runs | Mutual exclusion |
+|---|---|---|
+| All kernel tasks: desktop (`gui.c`), drivers, network stack, file systems, shell | core 0, cooperative (`task_yield`) | implicit: one core, plus `cli`/`irq_save` against interrupts |
+| Device interrupts (8259 / I/O APIC virtual wire, MSI) | core 0 | interrupts off |
+| The 1 kHz tick (LAPIC timer), sleepers, sysmon | core 0 | - |
+| App user code (every thread of every app) | any core: a global queue (`q_push`/`q_pop`) feeds the other cores (`task_ap_loop`) | `g_qlock` |
+| App system calls | core 0 (`task_ap_go_home`), except those in `g_local[]` (`kernel/app.c`), which run on the caller's core | the subsystem's own spinlock (heap, VM, window buffers, parking) |
+| An app thread on another core | sent back to core 0 at least every `AP_HOME_MS` (100 ms) so core 0 sees Ctrl+C, End task and painting | - |
+
+So "4 cores seen, 1 used" was accurate for everything except app user code.
+Even app threads were pulled back to core 0 on every system call that wasn't
+local, and every wait (semaphore, mutex, condition variable) slept on core 0.
+
+## 2. CPU 0 bottlenecks, by impact
+
+1. **App waits** (`a_wait`): every semaphore, mutex or condvar wait went to
+   core 0, and the woken thread ran there until a free core took it. The
+   software GL hands each core its rows twice per frame, so a multi-threaded
+   renderer ran mostly on core 0. **Fixed in step 1** (`task_park`).
+2. **Window frames** (`win_update`) and **window events** (`win_event`): one
+   trip to core 0 per frame, or per poll, for every app. **Fixed in step 1.**
+3. **All other system calls** (files, sockets, time, process control): core 0.
+   This is the largest remaining item, and it is mostly blocked on item 5.
+4. **Device interrupts** all land on core 0, and the drivers' bottom halves
+   run there in kernel tasks: network RX/TX, storage, USB input, audio.
+5. **The kernel itself is single-threaded by design**: the desktop, drivers,
+   network and file systems share state with no locks (section 3). Until
+   that state is locked or partitioned, none of it can run elsewhere.
+6. **Scheduling decisions**: one global queue and lock (`g_qlock`) for app
+   threads. The tick, sleeper wakeups and `AP_HOME_MS` recalls all come from
+   core 0.
+7. **The heap**: one spinlock (`kheap.c g_lock`) for every `kmalloc`/`kfree`
+   from every core.
+
+## 3. Global state audit
+
+`tools/smp/globals_audit.py` lists every writable global (`.data` and `.bss`)
+in the 64-bit kernel objects. It gives the declaration and a first,
+heuristic owner class. The full table is `docs/smp-globals.csv`. Totals
+(2,256 symbols, 8.4 MiB, 204 files):
+
+| Class | Count | Meaning, and what it needs |
+|---|---|---|
+| shared | 1,447 | mutable, shared within a subsystem: a lock, a partition, or a single owner task |
+| object | 514 | one device or window. Driver state kept as globals: becomes per-device structs, each with its own lock |
+| stats | 154 | counters: per-CPU counters summed on read, not atomics |
+| boot | 64 | set once, read after: read-mostly, no lock needed after boot |
+| sync | 38 | locks and sequence words |
+| cpu | 21 | already per CPU (`g_ap[]`, `g_sleep_parked[]`...) |
+| task | 18 | per task or app (`g_tasks[]`...) |
+
+By subsystem: desktop 602 (`gui.c` alone 142), kernel misc 405, GPU 364,
+file systems 173, network drivers 114, scheduler 82, network stack 70,
+shell 67, audio/video 62, input 58, apps 48, memory 48, IRQ/time 44.
+
+What this means: about 1,450 of the globals assume one core. Making them
+atomic one by one would be wrong (torn multi-field updates) and slow, so the
+plan doesn't do that. It moves whole subsystems: each gets one owner, either
+a lock around its state or a single task that owns it and that other cores
+message.
+
+## 4. Critical synchronization problems
+
+- **Implicit exclusion by "only core 0"**: any code moved to another core
+  without its subsystem's lock races with everything on core 0. This is why
+  every new local syscall needs its own lock (`g_awlock` in `appwin.c`,
+  `g_park_lock` in `task.c`).
+- **`cli` as a lock**: much kernel code protects data against interrupt
+  handlers with `cli` alone. On SMP that excludes nothing from other cores.
+- **Interrupt context on core 0 only**: drivers assume their handler and
+  their task run on the same core.
+- **Wait/wake races** across cores: a wake between "check the value" and
+  "sleep" is lost unless both sides use one lock. `task_park` checks the value
+  under `g_park_lock`, and the waker takes the same lock. Every future
+  sleep/wake primitive needs that pattern.
+- **TLB**: page-table changes for an app running on several cores need
+  shootdowns (`kernel/tlb.c` does it for app spaces today; it has to stay
+  correct as more paths go local).
+
+## 5. Migration plan (in order, each step tested and benchmarked)
+
+1. **App waits and window I/O off core 0.** *Done.* Waits park on their own
+   core (`task_park`/`task_unpark`, at most 50 ms per park, timeouts honoured).
+   `win_update` and `win_event` run locally under `appwin.c`'s lock. Core time
+   is accounted in microseconds. Test: `systest pool` (a semaphore-driven
+   thread pool, like the GL renderer) plus timed waits.
+2. **Per-CPU run queues with stealing** for app threads, replacing the global
+   `g_q`. Each core has its own queue and lock; an idle core steals from the
+   busiest. Wakeups go to the waker's core or the thread's last core (cache
+   affinity), with an affinity mask per thread.
+3. **Per-CPU heap caches** (small size classes) in front of `kheap.c`'s
+   global lock, and per-CPU statistics counters.
+4. **Interrupts off core 0**: route MSI and I/O APIC interrupts to other
+   cores (round-robin or by device), with per-CPU tick bookkeeping. Network
+   RX/TX first, because it is self-contained and is what stalled during the
+   Minecraft download.
+5. **Kernel work queues on all cores**: driver bottom halves and deferred
+   work as work items on per-CPU queues with stealing, instead of kernel
+   tasks pinned to core 0.
+6. **Subsystem locks, one subsystem at a time** (network stack, then VFS and
+   file systems, then the rest), each followed by moving its system calls to
+   `g_local`. The desktop compositor stays one owner task, with apps
+   messaging it (already true for window buffers).
+7. **Read-mostly data**: RCU-style (copy, publish, free after a grace
+   period) for the task table lookups, the mount table and network routes.
+8. **The scheduler tick and `AP_HOME_MS`**: per-CPU timers, and signals
+   delivered by IPI instead of recalling every thread to core 0 every 100 ms.
+9. **NUMA**: node-local allocation once the topology code reports nodes.
+   Single-socket targets don't need it first.
+
+## 6. Benchmarks
+
+`systest pool`: N workers (N = cores, 2 to 16) × 400 rounds, each round
+started and finished through semaphores. It reports rounds per second, the
+cores used and the share of work on core 0. Also 10 timed waits of 20 ms
+(none may end early; the slowest must be ≤ 120 ms). Run it in QEMU with
+`-accel tcg,thread=multi -smp N`. The build VM has 2 host cores and no KVM,
+so numbers for more than 2 vCPUs are only indicative. Real-hardware runs
+are needed before claiming anything about 8 or 16 cores.
+
+| Build | 2 CPUs | 4 CPUs |
+|---|---|---|
+| before step 1 | 606-647 rounds/s (3 runs) | 216 rounds/s, 52% on core 0 |
+| step 1 | 411-769 rounds/s (3 runs: noise) | 261-372 rounds/s, 59% on core 0 (3 cores used) |
+
+Not measured yet (later steps add each with the change that needs it): lock
+contention counters, context-switch cost, scheduler latency, allocator
+contention, IRQ distribution, cache-line contention.
