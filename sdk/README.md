@@ -479,6 +479,18 @@ are made of (`BANANA_AUTH_DOAS_CHECK`, `_DOAS`, `_SU`, `_CHECK`, `_PASSWD`,
 installed ask the user's permission on the desktop (an administrator's) and
 fail with -13 when refused. On an older system everything runs as banana (1000).
 
+### CPU affinity (API version 36)
+
+`sched_setaffinity(0, size, &set)` (the calling thread; `getpid()`: the main
+thread), `sched_getaffinity` and `pthread_setaffinity_np` /
+`pthread_getaffinity_np` keep a thread on the cores in `set` (`CPU_SET(c,
+&set)`, c from 0 to `sysconf(_SC_NPROCESSORS_ONLN) - 1`). Underneath:
+`__banana->sched_affinity(id, set, &mask)` - id -1 the calling thread, 0 the
+main one, else `thread_create`'s; bit c of the 64-bit mask is core c; -3 no
+such thread, -22 no core of those there are. A new thread starts with its
+creator's mask. The thread still visits core 0 for system calls that run
+there. On an older system the calls succeed and change nothing.
+
 ### Drag and drop (API version 13)
 
 Files dragged from Files or the desktop and let go over an app's window

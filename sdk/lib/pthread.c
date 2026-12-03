@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include "banana_api.h"
 
 extern const banana_api_t* __banana;
@@ -769,17 +770,52 @@ int __sched_cpucount(size_t size, const cpu_set_t* s) {
     return n;
 }
 
-int sched_getaffinity(pid_t pid, size_t size, cpu_set_t* s) {
-    (void)pid;
+/* affinity (kernel's sched_affinity, version 36): thread id -1 the calling
+ * one, 0 the main one; a pid is a thread id as on Linux - 0 the caller,
+ * getpid() the main thread, another process: ESRCH */
+static int aff_id(pid_t pid) { return pid == 0 ? -1 : pid == getpid() ? 0 : -2; }
+
+static int aff_get(int id, size_t size, cpu_set_t* s) {
     memset(s, 0, size);
-    int n = __banana->version >= 3 ? __banana->cpu_count() : 1;
-    for (int c = 0; c < n && (size_t)c < size * 8; c++) ((unsigned char*)s)[c / 8] |= (unsigned char)(1u << (c % 8));
+    unsigned long long m = 0;
+    if (BANANA_HAS(__banana, sched_affinity)) {
+        int r = __banana->sched_affinity(id, 0, &m);
+        if (r < 0) return -r;
+    } else {
+        int n = __banana->version >= 3 ? __banana->cpu_count() : 1;
+        m = n >= 64 ? ~0ull : (1ull << n) - 1;
+    }
+    for (int c = 0; c < 64 && (size_t)c < size * 8; c++)
+        if ((m >> c) & 1) ((unsigned char*)s)[c / 8] |= (unsigned char)(1u << (c % 8));
     return 0;
 }
 
-int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* s) { (void)pid; (void)size; (void)s; return 0; }
-int pthread_getaffinity_np(pthread_t t, size_t size, cpu_set_t* s) { (void)t; return sched_getaffinity(0, size, s); }
-int pthread_setaffinity_np(pthread_t t, size_t size, const cpu_set_t* s) { (void)t; (void)size; (void)s; return 0; }
+static int aff_set(int id, size_t size, const cpu_set_t* s) {
+    unsigned long long m = 0;
+    for (int c = 0; c < 64 && (size_t)c < size * 8; c++)
+        if ((((const unsigned char*)s)[c / 8] >> (c % 8)) & 1) m |= 1ull << c;
+    if (!BANANA_HAS(__banana, sched_affinity)) return m ? 0 : EINVAL;   /* (an older kernel: any core) */
+    int r = __banana->sched_affinity(id, 1, &m);
+    return r < 0 ? -r : 0;
+}
+
+int sched_getaffinity(pid_t pid, size_t size, cpu_set_t* s) {
+    int id = aff_id(pid);
+    int r = id < -1 ? ESRCH : aff_get(id, size, s);
+    if (r) { errno = r; return -1; }
+    return 0;
+}
+
+int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* s) {
+    int id = aff_id(pid);
+    int r = id < -1 ? ESRCH : aff_set(id, size, s);
+    if (r) { errno = r; return -1; }
+    return 0;
+}
+
+/* (these return the error, as pthread functions do) */
+int pthread_getaffinity_np(pthread_t t, size_t size, cpu_set_t* s) { return aff_get(t ? t->id : -1, size, s); }
+int pthread_setaffinity_np(pthread_t t, size_t size, const cpu_set_t* s) { return aff_set(t ? t->id : -1, size, s); }
 
 /* a deadline on clock `from` as one on clock `to` */
 static struct timespec clock_convert(clockid_t from, clockid_t to, const struct timespec* t) {

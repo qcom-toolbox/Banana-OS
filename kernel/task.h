@@ -54,6 +54,11 @@ typedef struct {
 #define TASK_NICE_MAX 19
 /* nice value of task pid (`renice`, Task Manager): 0, or -1 (no such task) */
 int  task_set_nice(int pid, int nice);
+/* the cores task pid may run app code on (bit c: core c): 0, -3 no such
+ * task, -22 none of the cores there are; get: the mask (every core: all set) */
+int  task_set_affinity(int pid, uint64_t mask);
+uint64_t task_get_affinity(int pid);
+int  task_boot_barred(void);            /* the calling task is kept off the boot core */
 int  task_get_nice(int pid);
 /* load averages over 1, 5 and 15 minutes (tasks wanting a processor), x100 */
 void task_loadavg(uint32_t out[3]);

@@ -25,6 +25,7 @@
  *                          the work done, task switches and trips to the
  *                          first core per second (/proc/stat); with "join"
  *                          the main thread waits for them for ever (Ctrl+C)
+ *   systest affinity       a thread allowed one core at a time: it stays there
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -917,6 +918,69 @@ static int t_spin(int ms, int join) {
     return bad;
 }
 
+/* affinity: a thread allowed one core at a time (sched_affinity): the
+ * mask reads back as set, and while it holds, every sample of the core
+ * running its code (cpuid's APIC id) is the same one - a different one
+ * for each core; then every core again. (The thread keeps what it saw;
+ * the main thread prints it) */
+#define AFF_MAX 64
+static volatile int g_aff_bad, g_aff_done;
+static char g_aff_err[160];
+static unsigned long g_aff_samples[AFF_MAX], g_aff_off[AFF_MAX];
+static int g_aff_seen[AFF_MAX];
+
+static int aff_worker(void* arg) {
+    int n = (int)(long)arg;
+    unsigned long long all = n >= 64 ? ~0ull : (1ull << n) - 1;
+    for (int c = 0; c < n; c++) {
+        unsigned long long m = 1ull << c, got = 0;
+        if (__banana->sched_affinity(-1, 1, &m) != 0) { snprintf(g_aff_err, sizeof g_aff_err, "core %d: setting it failed", c); g_aff_bad = 1; return 1; }
+        if (__banana->sched_affinity(-1, 0, &got) != 0 || got != m) {
+            snprintf(g_aff_err, sizeof g_aff_err, "core %d: reads back %llx", c, got); g_aff_bad = 1; return 1;
+        }
+        unsigned t0 = banana_ticks();
+        while (banana_ticks() - t0 < 60) for (volatile int i = 0; i < 20000; i++) {}   /* (its next turn takes it there) */
+        unsigned long samples = 0, off = 0;
+        int id = core_id();
+        t0 = banana_ticks();
+        while (banana_ticks() - t0 < 200) {
+            for (volatile int i = 0; i < 20000; i++) {}
+            samples++;
+            if (core_id() != id) off++;
+        }
+        g_aff_seen[c] = id; g_aff_samples[c] = samples; g_aff_off[c] = off;
+        g_aff_done = c + 1;
+    }
+    unsigned long long m = all, got = 0;
+    if (__banana->sched_affinity(-1, 1, &m) != 0 || __banana->sched_affinity(-1, 0, &got) != 0 || got != all) {
+        snprintf(g_aff_err, sizeof g_aff_err, "every core again: reads back %llx", got); g_aff_bad = 1;
+    }
+    unsigned long long none = 0;
+    if (__banana->sched_affinity(-1, 1, &none) != -22) { snprintf(g_aff_err, sizeof g_aff_err, "an empty mask was taken"); g_aff_bad = 1; }
+    return 0;
+}
+
+static int t_affinity(void) {
+    if (!BANANA_HAS(__banana, sched_affinity)) { printf("affinity: the kernel has no sched_affinity\n"); return 1; }
+    int n = banana_cpus();
+    if (n > AFF_MAX) n = AFF_MAX;
+    g_aff_bad = 0; g_aff_done = 0; g_aff_err[0] = 0;
+    int id = banana_thread(aff_worker, (void*)(long)n);
+    if (id <= 0) { printf("affinity: no thread\n"); return 1; }
+    if (banana_join(id) != 0) g_aff_bad = 1;
+    int bad = g_aff_bad;
+    for (int c = 0; c < g_aff_done; c++) {
+        printf("affinity: core %d only: %lu samples, %lu on another core\n", c, g_aff_samples[c], g_aff_off[c]);
+        if (g_aff_off[c] || !g_aff_samples[c]) bad = 1;
+        for (int k = 0; k < c; k++)
+            if (g_aff_seen[k] == g_aff_seen[c]) { printf("affinity: cores %d and %d ran on the same one\n", k, c); bad = 1; }
+    }
+    if (g_aff_done < n) bad = 1;
+    if (g_aff_err[0]) printf("affinity: %s\n", g_aff_err);
+    printf("affinity: %d of %d cores, %s\n", g_aff_done, n, bad ? "FAILED" : "each one kept its thread");
+    return bad;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -942,8 +1006,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "syscall")) return t_syscall();
     if (!strcmp(m, "tlb")) return t_tlb();
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
+    if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

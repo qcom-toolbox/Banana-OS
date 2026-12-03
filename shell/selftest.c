@@ -179,6 +179,8 @@ static void t_cores(void) {
     report("a pipe between two threads: every byte in order", run("pipe", "8", NULL) == 0, "");
     /* busy threads making no calls: the first core leaves them be (spin) */
     report("busy threads on every core: each one gets work done", run("spin", "1000", NULL) == 0, "");
+    /* sched_setaffinity: a thread kept on each core in turn */
+    report("a thread kept on one core at a time (affinity)", run("affinity", NULL, NULL) == 0, "");
 }
 
 static void t_clock(void) {

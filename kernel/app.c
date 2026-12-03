@@ -2967,6 +2967,21 @@ static int a_thread_join(int id) {
     return r;
 }
 
+static int a_sched_affinity(int id, int set, unsigned long long* mask) {
+    app_proc_t* p = cur();
+    if (!p || !mask) return -22;
+    int pid;
+    if (id < 0) pid = task_current_pid();
+    else if (id == 0) pid = p->pid;
+    else {
+        if (id > APP_THREADS || !p->threads[id - 1].used || p->threads[id - 1].done) return -3;
+        pid = p->threads[id - 1].pid;
+    }
+    if (set) return task_set_affinity(pid, (uint64_t)*mask);
+    *mask = task_get_affinity(pid);
+    return 0;
+}
+
 static int a_thread_id(void) {
     app_proc_t* p = cur();
     athread_t* t = cur_thread(p);
@@ -3329,6 +3344,7 @@ static void spec_init(void) {
     SPEC(mic, "iBi", 0);
     SPEC(proc_cred, "iB", 0);
     SPEC(auth, "isss", 0);
+    SPEC(sched_affinity, "iiL", 0);
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -4055,7 +4071,8 @@ void app_syscall(sysframe_t* r) {
             kfile_t* ff = get_fd(p, fd0);
             anywhere = ff && ff->type == KF_PIPE;       /* (a terminal's, a file's: home again) */
         }
-        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere) task_offload();
+        /* (a thread kept off this core - sched_setaffinity - always goes) */
+        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere || task_boot_barred()) task_offload();
         g_sysexit_at[me] = timer_counter();
     }
     __asm__ volatile("cli");
@@ -5170,6 +5187,7 @@ static void api_init(void) {
     g_api.mic = G(a_mic);
     g_api.proc_cred = G(a_proc_cred);
     g_api.auth = G(a_auth);
+    g_api.sched_affinity = G(a_sched_affinity);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */

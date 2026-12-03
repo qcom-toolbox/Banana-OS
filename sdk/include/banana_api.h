@@ -18,7 +18,7 @@
  */
 
 #define BANANA_API_MAGIC   0x414E4142u     /* "BANA" */
-#define BANANA_API_VERSION 35u
+#define BANANA_API_VERSION 36u
 
 /* open() flags */
 #define BANANA_O_READ    0x01
@@ -701,6 +701,12 @@ typedef struct banana_api {
      * than banana, its paths in /home/banana are that user's home instead
      * (Settings > Users: on by default, off, or not for some apps). */
     int (*auth)(int op, const char* user, const char* secret, const char* cmd);
+    /* version 36: the cores thread id may run on (sched_setaffinity): id -1
+     * the calling thread, 0 the main one, else thread_create's; set 1 sets
+     * *mask (bit c: core c - 0 to cpu_count() - 1), 0 reads it. 0, -3 no
+     * such thread, -22 no core of those there are (BANANA_HAS(api,
+     * sched_affinity)) */
+    int (*sched_affinity)(int id, int set, unsigned long long* mask);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0

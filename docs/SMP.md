@@ -103,8 +103,18 @@ message.
    `g_q`. Each core has its own queue and lock; an idle core steals from the
    busiest. A woken or queued thread goes to its last core if that one is
    idle (warm cache), else an idle core, else the shortest queue; a thread
-   whose turn ends goes behind the others in the longest queue. Still to do:
-   an affinity mask per thread (needs an app interface).
+   whose turn ends goes behind the others in the longest queue.
+   - *Done: affinity.* Each thread has a mask of cores it may run app code
+     on (`sched_setaffinity`, `pthread_setaffinity_np`; the app interface's
+     `sched_affinity`, version 36; a new thread gets its creator's). Queueing,
+     stealing, waking an idle core and the end of a turn only use cores in
+     it; a thread allowed only on core 0 goes there instead of a queue; one
+     kept off core 0 is sent on after every call made there (it still visits
+     core 0 for calls that run there - kernel work, not its own code); a
+     thread on a core it may no longer use is moved by that core's tick.
+     Core 0 only takes queued threads it may run. Test: `systest affinity`
+     (in `selftest cores`): a thread allowed one core at a time keeps the
+     same APIC id throughout and a different one for each core.
 3. *Done (the heap).* **Per-CPU heap caches**: 8 size classes (16-256
    bytes), up to 32 blocks each per core, refilled and given back 16 at a
    time under the heap lock; a block freed on another core goes into that

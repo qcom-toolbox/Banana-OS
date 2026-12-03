@@ -83,6 +83,7 @@ typedef struct task {
     uint64_t     here_cyc;                /* boot-core time since it last came there */
     uint32_t     ap_vr;                   /* weighted us of processor time, any core: whose turn for one */
     int          pinned;                  /* never runs on another core */
+    uint64_t     aff;                     /* cores it may run app code on (bit c: core c); 0 any */
     int          no_kpreempt;             /* never preempted in kernel code (the desktop's task) */
     volatile int cpu;                     /* 0 boot core, n another core, -1 waiting for one */
     int          last_ap;                 /* the other core it last ran on (0 none): queued there first */
@@ -250,11 +251,18 @@ static uint64_t g_core_busy[SMP_MAX_CPUS];  /* per core: milliseconds it ran tas
  * than on two), and on hybrid processors a performance core before an
  * efficient one. The boot core counts as busy (it runs the kernel). */
 static int core_busy(int c) { return c == 0 || !g_ap[c].idle; }
-static int pick_idle_core(void) {
+
+/* may t run app code on core c (its affinity, sched_setaffinity)? */
+static inline int aff_ok(const task_t* t, int c) { return !t->aff || ((t->aff >> c) & 1); }
+/* t may run only on the boot core */
+static inline int aff_boot_only(const task_t* t) { return t->aff == 1; }
+
+/* (t NULL: for any task) */
+static int pick_idle_core_for(const task_t* t) {
     if(g_sleep_pause)return -1;
     int best = -1, best_score = -1, n = cpu_count();
     for (int c = 1; c < n; c++) {
-        if (!g_ap[c].idle) continue;
+        if (!g_ap[c].idle || (t && !aff_ok(t, c))) continue;
         const cpu_topo_t* tc = cpu_topo(c);
         int alone = 1;
         for (int s = 0; s < n; s++)
@@ -264,6 +272,7 @@ static int pick_idle_core(void) {
     }
     return best;
 }
+static int pick_idle_core(void) { return pick_idle_core_for(NULL); }
 
 /* threads waiting in all the queues (a snapshot: each length on its own) */
 static int q_waiting(void) {
@@ -293,17 +302,29 @@ static void rq_add(int c, task_t* t) {
 static int q_target(const task_t* t) {
     int nc = cpu_count();
     int last = t->last_ap;
-    if (last > 0 && last < nc && g_ap[last].idle) return last;
-    int c = pick_idle_core();
+    if (last > 0 && last < nc && g_ap[last].idle && aff_ok(t, last)) return last;
+    int c = pick_idle_core_for(t);
     if (c > 0) return c;
-    int best = last > 0 && last < nc ? last : 1, bl = g_rq[best].len;
+    /* the shortest queue of a core it may use (its last one if as short) */
+    int best = -1, bl = 0x7fffffff;
+    if (last > 0 && last < nc && aff_ok(t, last)) { best = last; bl = g_rq[last].len; }
     for (int k = 1; k < nc; k++)
-        if (g_rq[k].len < bl) { bl = g_rq[k].len; best = k; }
-    return best;
+        if (aff_ok(t, k) && g_rq[k].len < bl) { bl = g_rq[k].len; best = k; }
+    return best > 0 ? best : 1;
 }
 
 /* queued on core c, which is woken if idle (any core may call it) */
 static void q_push_on(task_t* t, int c) {
+    /* allowed only on the boot core: it goes there (as AP_HOME), never into
+     * a queue no other core may take it from */
+    if (aff_boot_only(t)) {
+        t->cpu = 0;
+        t->came_home = 1;
+        __sync_synchronize();
+        t->state = TASK_READY;
+        smp_send_ipi(0, SMP_VEC_KICK);
+        return;
+    }
     /* one that was away a long time starts just behind the others, not
      * with all that time as credit */
     if ((int32_t)(g_ap_min_vr - 40000u - t->ap_vr) > 0) t->ap_vr = g_ap_min_vr - 40000u;
@@ -312,11 +333,11 @@ static void q_push_on(task_t* t, int c) {
     if (g_ap[c].idle) { if (c != cpu_id()) smp_send_ipi(c, SMP_VEC_KICK); }
     else {
         /* its core is busy: another idle one steals it */
-        int i = pick_idle_core();
+        int i = pick_idle_core_for(t);
         if (i > 0 && i != cpu_id()) smp_send_ipi(i, SMP_VEC_KICK);
         /* no other core free, but the boot core halted with nothing to do: it
          * takes the task (task_yield) - woken now, not at its next tick */
-        else if (i <= 0 && g_boot_idle && cpu_id() != 0) smp_send_ipi(0, SMP_VEC_KICK);
+        else if (i <= 0 && g_boot_idle && cpu_id() != 0 && aff_ok(t, 0)) smp_send_ipi(0, SMP_VEC_KICK);
     }
     irq_restore(f);
 }
@@ -324,19 +345,20 @@ static void q_push(task_t* t) { q_push_on(t, q_target(t)); }
 
 /* the task in core c's queue that has had the least (weighted) time on
  * the other cores - a heavy number cruncher does not keep a light thread
- * waiting */
-static task_t* rq_take(int c) {
+ * waiting - of those core `for` may run (affinity) */
+static task_t* rq_take(int c, int for_cpu) {
     rq_t* r = &g_rq[c];
     if (!r->len) return NULL;
     rq_lock(r);
     task_t* t = NULL;
     if (r->len) {
-        int best = 0;
-        for (int k = 1; k < r->len; k++) {
+        int best = -1;
+        for (int k = 0; k < r->len; k++) {
             task_t* x = r->q[(r->head + k) % TASK_MAX];
-            task_t* b = r->q[(r->head + best) % TASK_MAX];
-            if ((int32_t)(x->ap_vr - b->ap_vr) < 0) best = k;
+            if (!aff_ok(x, for_cpu)) continue;
+            if (best < 0 || (int32_t)(x->ap_vr - r->q[(r->head + best) % TASK_MAX]->ap_vr) < 0) best = k;
         }
+        if (best < 0) { rq_unlock(r); return NULL; }
         t = r->q[(r->head + best) % TASK_MAX];
         for (int k = best; k > 0; k--)                     /* close the gap: the others keep their order */
             r->q[(r->head + k) % TASK_MAX] = r->q[(r->head + k - 1) % TASK_MAX];
@@ -351,12 +373,13 @@ static task_t* rq_take(int c) {
  * longest other queue (one lock held at a time) */
 static task_t* q_pop(int cpu) {
     uintptr_t f = irq_save();
-    task_t* t = cpu > 0 ? rq_take(cpu) : NULL;
-    for (int tries = 0; !t && tries < 4; tries++) {
-        int v = rq_longest(cpu);
-        if (v < 0) break;
-        t = rq_take(v);
-    }
+    task_t* t = cpu > 0 ? rq_take(cpu, cpu) : NULL;
+    /* the longest other queue first; then any (its threads may all be kept
+     * off this core) */
+    int v = t ? -1 : rq_longest(cpu);
+    if (v > 0) t = rq_take(v, cpu);
+    for (int k = 1; !t && v >= 0 && k < cpu_count(); k++)
+        if (k != cpu && k != v && g_rq[k].len) t = rq_take(k, cpu);
     if (t && (int32_t)(t->ap_vr - g_ap_min_vr) > 0) g_ap_min_vr = t->ap_vr;
     irq_restore(f);
     return t;
@@ -384,6 +407,19 @@ static int q_any_less(uint32_t vr) {
 static uint32_t ap_slice(const task_t* t) {
     uint32_t s = AP_SLICE_MS * t->weight / 1024u;
     return s < 10 ? 10 : s > 60 ? 60 : s;
+}
+
+/* queued threads the boot core may run (affinity: not every one) */
+static int q_waiting_boot(void) {
+    int n = 0, nc = cpu_count();
+    for (int c = 1; c < nc; c++) {
+        rq_t* r = &g_rq[c];
+        for (int k = 0; k < r->len; k++) {        /* (a snapshot, unlocked: a hint) */
+            task_t* x = r->q[(r->head + k) % TASK_MAX];
+            if (x && aff_ok(x, 0)) n++;
+        }
+    }
+    return n;
 }
 
 static int idle_cores(void) {
@@ -818,6 +854,7 @@ int task_create_stack(const char* name, void (*entry)(void), uint32_t stack_byte
     t->lat_n = t->vcsw = t->icsw = t->kpreempts = 0;
     t->ap_vr = 0;
     t->pinned = 0;
+    t->aff = g_current && g_current != &g_idle ? g_current->aff : 0;   /* (an app's threads: its creator's) */
     t->no_kpreempt = 0;
     t->cpu = 0;
     t->came_home = 0;
@@ -860,7 +897,7 @@ void task_yield(void) {
         nxt = pick_next(cur);
         if (nxt) break;
         /* every core busy and app code waiting for one: run it here meanwhile */
-        if (q_waiting() && !idle_cores()) {
+        if (q_waiting_boot() && !idle_cores()) {
             task_t* s = q_pop(0);
             if (s) { s->cpu = 0; s->came_home = 1; s->state = TASK_READY; continue; }
         }
@@ -872,7 +909,7 @@ void task_yield(void) {
         __asm__ volatile("cli" ::: "memory");
         g_boot_idle = 1;
         __sync_synchronize();
-        if (q_waiting() && !idle_cores()) { g_boot_idle = 0; __asm__ volatile("sti" ::: "memory"); continue; }
+        if (q_waiting_boot() && !idle_cores()) { g_boot_idle = 0; __asm__ volatile("sti" ::: "memory"); continue; }
         timer_idle();                       /* (sti; hlt: a kick after the check still wakes us) */
         g_boot_idle = 0;
     }
@@ -1106,6 +1143,36 @@ void task_set_priority(int prio) {
     set_nice(t, nice_of(prio));
 }
 
+/* the cores task pid may run app code on (sched_setaffinity): bit c is core
+ * c; outside the cores there are: dropped; none left: -22. A thread on a
+ * core it may no longer use is moved by that core's tick (kicked now) */
+int task_set_affinity(int pid, uint64_t mask) {
+    if (pid < 0 || pid >= g_count || g_tasks[pid].state == TASK_UNUSED) return -3;
+    int nc = cpu_count();
+    uint64_t all = nc >= 64 ? ~0ull : (1ull << nc) - 1;
+    mask &= all;
+    if (!mask) return -22;
+    task_t* t = &g_tasks[pid];
+    t->aff = mask == all ? 0 : mask;
+    int c = t->cpu;
+    if (c > 0 && c < nc && !aff_ok(t, c)) smp_send_ipi(c, SMP_VEC_KICK);
+    return 0;
+}
+
+uint64_t task_get_affinity(int pid) {
+    int nc = cpu_count();
+    uint64_t all = nc >= 64 ? ~0ull : (1ull << nc) - 1;
+    if (pid < 0 || pid >= g_count) return 0;
+    return g_tasks[pid].aff ? g_tasks[pid].aff & all : all;
+}
+
+/* the calling task may not run app code on the boot core (app_syscall
+ * sends it to another core after a call made here) */
+int task_boot_barred(void) {
+    task_t* t = g_current;
+    return t && t != &g_idle && cpu_count() > 1 && !aff_ok(t, 0);
+}
+
 int task_set_nice(int pid, int nice) {
     if (pid < 0 || pid >= g_count) return -1;
     task_t* t = &g_tasks[pid];
@@ -1168,7 +1235,8 @@ void task_pin(void) {
 int task_offload(void) {
     task_t* cur = g_current;
     if (cpu_count() < 2 || cur == &g_idle || cur->pinned || cur->state != TASK_RUNNING) return 0;
-    if (idle_cores() <= q_waiting()) {
+    if (aff_boot_only(cur)) return 0;               /* (sched_setaffinity: this core only) */
+    if (aff_ok(cur, 0) && idle_cores() <= q_waiting()) {
         /* no core free: the boot core takes turns with the other cores -
          * after its slice, it goes into the queue if a waiting task has
          * had less processor time (else the busy threads stuck here would
@@ -1240,7 +1308,7 @@ void task_ap_loop(int cpu) {
              * longest for time (its own queue, or stolen) */
             t->cpu = -1;
             int v = rq_longest(-1);
-            q_push_on(t, v > 0 ? v : cpu);
+            q_push_on(t, v > 0 && aff_ok(t, v) ? v : aff_ok(t, cpu) ? cpu : q_target(t));
         } else if (a->reason == AP_PARK) {
             /* off its stack now: queued if a wake came meanwhile, else parked */
             t->cpu = -1;
@@ -1284,6 +1352,7 @@ void task_ipi(void) {
     if(g_sleep_pause){ap_switch_out(a,t,AP_HOME);return;}
     uint32_t ran = timer_ms() - a->since;
     if (ap_due_home(t, ran)) { __sync_fetch_and_add(&g_ap_home_n, 1); ap_switch_out(a, t, AP_HOME); }
+    else if (!aff_ok(t, c)) ap_switch_out(a, t, AP_REQUEUE);   /* (its affinity changed: q_push finds it a core) */
     else if (q_waiting() && ran >= ap_slice(t)) ap_switch_out(a, t, AP_REQUEUE);
 }
 
@@ -1303,7 +1372,7 @@ void task_smp_tick(void) {
         uint32_t ran = now - a->since;
         task_t* t = a->task;
         if (!t) continue;
-        if (ap_due_home(t, ran) || (q_waiting() && ran >= ap_slice(t))) smp_send_ipi(c, SMP_VEC_KICK);
+        if (ap_due_home(t, ran) || !aff_ok(t, c) || (q_waiting() && ran >= ap_slice(t))) smp_send_ipi(c, SMP_VEC_KICK);
     }
 }
 
