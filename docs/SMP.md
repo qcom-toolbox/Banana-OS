@@ -707,6 +707,41 @@ turns at it (`/proc/lockstat`: `fd_lock`). A round trip through a pipe is
 faster on one core (no wake of another core). Scaling past 2 cores needs
 hardware with more of them to measure.
 
+### A lock per pipe
+
+Every pipe and socket pair in the system shared one spinlock
+(`kernel/kfile.c` `g_lock`): two unrelated pipes on two cores waited for
+each other. Now each pipe (or socket pair) has its own lock, shared by
+its two ends and both directions, in one allocation with the directions
+themselves (`struct kpair`: making a pipe takes one `kmalloc` instead of
+three). The waiters still share one generation word (`g_gen`).
+
+New `systest pipes N [MIB]`: N pipes at once, a writer and a reader
+thread each, every byte checked. QEMU TCG, 2-core host, the build before
+against this one, alternating boots, three each:
+
+| | before (one lock) | a lock per pipe |
+|---|---|---|
+| 4 CPUs, 2 pipes | 41.8-63.3 MB/s | 42.9-64.3 |
+| 4 CPUs, 4 pipes | 51.6-57.9 MB/s | 44.3-57.6 |
+| 2 CPUs, 2 pipes | 42.5-68.9 MB/s | 60.1-70.9 |
+| 2 CPUs, 4 pipes | 57.4-63.8 MB/s | 51.7-66.4 |
+| `fdcalls`, 4 CPUs | 48-70 k calls/s | 70-89 k |
+| `fdcalls`, 2 CPUs | 56-77 k calls/s | 68-80 k |
+| ping-pong, 2 CPUs (12 runs) | median ~215 us | ~227 us |
+
+Within the spread: on this host two pipes rarely took the lock at the
+same moment. What changed is that no pipe waits for another's lock any
+more (`/proc/lockstat` shows each pipe's lock separately).
+
+Tried as well and held back: threads waiting on another core parked on
+their own pipe's generation instead of the shared one (woken only by
+their pipe). Several pipes at once went faster (4 CPUs, 4 pipes
+56.6-70.6 MB/s), but the one-byte ping-pong slowed from ~245 to ~305 us
+at 2 CPUs (12 runs each; the same lock with the shared word: ~250) -
+with the shared word a thread is woken by its partner's read already,
+just before the byte it waits for arrives.
+
 ### Device interrupts: MSI and affinity (`irqaffinity`)
 
 Device interrupts came through the 8259 (in the 64-bit kernel through the

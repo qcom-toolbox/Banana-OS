@@ -21,6 +21,10 @@
  *                          reads it, every byte checked; then 1 MiB in odd
  *                          small writes; then a ping-pong of one byte; prints
  *                          MB/s, the cores they used, the round trip
+ *   systest pipes [N [MIB]]  N pipes at once (2), MIB MiB (16) through each,
+ *                          a writer and a reader thread per pipe, every byte
+ *                          checked: KB/s over all of them (one pipe's lock
+ *                          against the others: kernel/kfile.c)
  *   systest spin [MS]      a busy thread per core for MS ms (2000), no calls:
  *                          the work done, task switches and trips to the
  *                          first core per second (/proc/stat); with "join"
@@ -1459,6 +1463,81 @@ static int t_wakelat(int n, int busy) {
     return 0;
 }
 
+/* pipes: N pipes at once, a writer and a reader each */
+#define PP_MAX 8
+static int g_ppfd[PP_MAX][2];
+static volatile unsigned g_ppbad;
+static unsigned long g_pptotal;
+static unsigned long long g_ppseen;
+
+static int pp_writer(void* arg) {
+    int k = (int)(long)arg;
+    unsigned char* b = (unsigned char*)malloc(PIPE_CHUNK);
+    if (!b) { g_ppbad = 1; return 1; }
+    for (unsigned long at = 0; at < g_pptotal;) {
+        unsigned long n = g_pptotal - at < PIPE_CHUNK ? g_pptotal - at : PIPE_CHUNK;
+        for (unsigned long i = 0; i < n; i++) b[i] = pipe_byte(at + i + (unsigned long)k);
+        for (unsigned long put = 0; put < n;) {
+            long r = __banana->write(g_ppfd[k][1], b + put, n - put);
+            if (r <= 0) { g_ppbad = 1; free(b); return 1; }
+            put += (unsigned long)r;
+        }
+        at += n;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_ppseen, 1ull << c);
+    }
+    free(b);
+    __banana->close(g_ppfd[k][1]);
+    return 0;
+}
+
+static int pp_reader(void* arg) {
+    int k = (int)(long)arg;
+    unsigned char* b = (unsigned char*)malloc(PIPE_CHUNK);
+    if (!b) { g_ppbad = 1; return 1; }
+    unsigned long got = 0;
+    for (;;) {
+        long r = __banana->read(g_ppfd[k][0], b, PIPE_CHUNK);
+        if (r < 0) { g_ppbad = 1; break; }
+        if (r == 0) break;
+        for (long i = 0; i < r; i++)
+            if (b[i] != pipe_byte(got + (unsigned long)i + (unsigned long)k)) { g_ppbad = 1; break; }
+        got += (unsigned long)r;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_ppseen, 1ull << c);
+    }
+    free(b);
+    __banana->close(g_ppfd[k][0]);
+    if (got != g_pptotal) g_ppbad = 1;
+    return 0;
+}
+
+static int t_pipes(int n, int mib) {
+    if (n > PP_MAX) n = PP_MAX;
+    g_pptotal = (unsigned long)mib << 20; g_ppbad = 0; g_ppseen = 0;
+    for (int k = 0; k < n; k++)
+        if (__banana->fd_pipe(g_ppfd[k], 0) != 0) { printf("pipes: no pipe\n"); return 1; }
+    int ids[2 * PP_MAX];
+    unsigned t0 = banana_ticks();
+    for (int k = 0; k < n; k++) {
+        ids[2 * k] = banana_thread(pp_writer, (void*)(long)k);
+        ids[2 * k + 1] = banana_thread(pp_reader, (void*)(long)k);
+    }
+    int bad = 0;
+    for (int k = 0; k < 2 * n; k++) {
+        if (ids[k] <= 0) { bad = 1; continue; }
+        if (banana_join(ids[k]) != 0) bad = 1;
+    }
+    unsigned ms = banana_ticks() - t0;
+    if (g_ppbad) { printf("pipes: a byte went wrong or missing\n"); bad = 1; }
+    int cores = 0;
+    for (int k = 0; k < 64; k++) cores += (g_ppseen >> k) & 1;
+    unsigned long long all = (unsigned long long)g_pptotal * (unsigned)n;
+    printf("pipes: %d pipes, %lu KiB each in %u ms: %lu KB/s in all, on %d core%s\n", n, g_pptotal >> 10, ms,
+           ms ? (unsigned long)(all / ms) : 0ul, cores, cores == 1 ? "" : "s");
+    return bad;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1516,6 +1595,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "syscall")) return t_syscall();
     if (!strcmp(m, "tlb")) return t_tlb();
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
+    if (!strcmp(m, "pipes")) return t_pipes(a > 0 ? a : 2, argc > 3 && atoi(argv[3]) > 0 ? atoi(argv[3]) : 16);
     if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
@@ -1524,7 +1604,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

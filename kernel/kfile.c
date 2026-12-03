@@ -15,7 +15,19 @@ struct kpipe {
     int      readers, writers;     /* descriptions reading / writing it */
 };
 
-static spinlock_t g_lock;
+/* a pipe's (or socket pair's) lock, shared by its two ends and both
+ * directions: one pipe's reads and writes never wait for another's. (The
+ * waiters still share g_gen below: a park on the pair's own generation
+ * was tried - ping-pong round trips 245 -> 305 us at 2 CPUs, docs/SMP.md.)
+ * It holds both directions too (one allocation for a pipe: kfile_pipe
+ * is a call apps make often) and goes with the last of its two ends. */
+struct kpair {
+    spinlock_t        lock;
+    volatile int      ends;
+    int               pad[2];
+    struct kpipe      dir[2];      /* [0]: the pipe; [1]: a socket pair's other way */
+};                                 /* (64 bytes on x86-64: two pairs' locks rarely share a line) */
+
 static volatile uint32_t g_gen;    /* bumped by every change: waiters look again */
 static volatile int g_open;
 
@@ -45,6 +57,8 @@ int kpipe_park(uint32_t gen, int timeout_ms) {
 }
 
 uint32_t kpipe_generation(void) { return g_gen; }
+
+
 void kfile_changed(void) { changed(); }
 
 static void (*g_pty_hook)(struct pty* t);
@@ -69,24 +83,19 @@ kfile_t* kfile_ref(kfile_t* f) {
 
 int kfile_count(void) { return g_open; }
 
-static kpipe_t* pipe_new(void) {
-    kpipe_t* p = (kpipe_t*)kmalloc(sizeof(kpipe_t));
-    if (p) memset(p, 0, sizeof(*p));
-    return p;
-}
-
-/* an end lets go of its directions (lock held); a direction nobody holds goes */
+/* an end lets go of its directions (lock held); a direction nobody holds
+ * gives its ring back (the direction itself is the pair's) */
 static void drop_in(kfile_t* f) {
     kpipe_t* p = f->in;
     if (!p) return;
     f->in = NULL;
-    if (--p->readers <= 0 && p->writers <= 0) { kfree(p->buf); kfree(p); }
+    if (--p->readers <= 0 && p->writers <= 0) { kfree(p->buf); p->buf = NULL; }
 }
 static void drop_out(kfile_t* f) {
     kpipe_t* p = f->out;
     if (!p) return;
     f->out = NULL;
-    if (--p->writers <= 0 && p->readers <= 0) { kfree(p->buf); kfree(p); }
+    if (--p->writers <= 0 && p->readers <= 0) { kfree(p->buf); p->buf = NULL; }
 }
 
 void kfile_put(kfile_t* f) {
@@ -112,11 +121,13 @@ void kfile_put(kfile_t* f) {
         kfree(f->mem);
         break;
     case KF_PIPE: {
-        uintptr_t fl = spin_lock_irq(&g_lock);
+        kpair_t* q = f->pair;
+        uintptr_t fl = spin_lock_irq(&q->lock);
         drop_in(f);
         drop_out(f);
-        spin_unlock_irq(&g_lock, fl);
+        spin_unlock_irq(&q->lock, fl);
         changed();
+        if (__sync_sub_and_fetch(&q->ends, 1) == 0) kfree(q);
         break;
     }
     }
@@ -128,14 +139,17 @@ static int make_pair(kfile_t** a, kfile_t** b, int sock, int flags) {
     int nb = flags & KF_NONBLOCK;
     kfile_t* x = kfile_new(KF_PIPE, (sock ? KF_READ | KF_WRITE : KF_READ) | nb);
     kfile_t* y = kfile_new(KF_PIPE, (sock ? KF_READ | KF_WRITE : KF_WRITE) | nb);
-    kpipe_t* p = pipe_new();
-    kpipe_t* q = sock ? pipe_new() : NULL;
-    if (!x || !y || !p || (sock && !q)) {
-        kfree(x); kfree(y); kfree(p); kfree(q);
+    kpair_t* pr = (kpair_t*)kmalloc(sizeof(kpair_t));
+    if (!x || !y || !pr) {
+        kfree(x); kfree(y); kfree(pr);
         if (x) __sync_fetch_and_sub(&g_open, 1);
         if (y) __sync_fetch_and_sub(&g_open, 1);
         return -12;                                 /* ENOMEM */
     }
+    memset(pr, 0, sizeof(*pr));
+    pr->ends = 2;
+    kpipe_t* p = &pr->dir[0], * q = sock ? &pr->dir[1] : NULL;
+    x->pair = y->pair = pr;
     x->is_sock = y->is_sock = sock;
     x->in = p;  y->out = p;                         /* pipe: y writes, x reads */
     p->readers = p->writers = 1;
@@ -150,12 +164,12 @@ int kfile_socketpair(kfile_t** a, kfile_t** b, int flags) { return make_pair(a, 
 
 long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
     if (!f || f->type != KF_PIPE) return -9;           /* EBADF */
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* p = f->in;
-    if (!p) { spin_unlock_irq(&g_lock, fl); return f->is_sock ? 0 : -9; }   /* (shut down: the end) */
+    if (!p) { spin_unlock_irq(&f->pair->lock, fl); return f->is_sock ? 0 : -9; }   /* (shut down: the end) */
     if (!p->len) {
         int writers = p->writers;
-        spin_unlock_irq(&g_lock, fl);
+        spin_unlock_irq(&f->pair->lock, fl);
         return writers ? (n ? -11 : 0) : 0;
     }
     uint32_t take = p->len < n ? p->len : (uint32_t)n;
@@ -165,7 +179,7 @@ long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
     if (take > first) memcpy((uint8_t*)buf + first, p->buf, take - first);
     p->head = (p->head + take) % KPIPE_SIZE;
     p->len -= take;
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return (long)take;
 }
@@ -173,21 +187,21 @@ long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
 long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!n) return 0;
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* p = f->out;
-    if (!p) { spin_unlock_irq(&g_lock, fl); return f->is_sock ? -32 : -9; }
-    if (p->readers <= 0) { spin_unlock_irq(&g_lock, fl); return -32; }     /* EPIPE */
+    if (!p) { spin_unlock_irq(&f->pair->lock, fl); return f->is_sock ? -32 : -9; }
+    if (p->readers <= 0) { spin_unlock_irq(&f->pair->lock, fl); return -32; }     /* EPIPE */
     if (!p->buf) {
-        spin_unlock_irq(&g_lock, fl);
+        spin_unlock_irq(&f->pair->lock, fl);
         uint8_t* b = (uint8_t*)kmalloc(KPIPE_SIZE);
         if (!b) return -12;
-        fl = spin_lock_irq(&g_lock);
-        if (f->out != p) { spin_unlock_irq(&g_lock, fl); kfree(b); return -32; }
+        fl = spin_lock_irq(&f->pair->lock);
+        if (f->out != p) { spin_unlock_irq(&f->pair->lock, fl); kfree(b); return -32; }
         if (!p->buf) p->buf = b;
         else kfree(b);
     }
     uint32_t room = KPIPE_SIZE - p->len;
-    if (!room || (n <= KPIPE_ATOMIC && room < n)) { spin_unlock_irq(&g_lock, fl); return -11; }
+    if (!room || (n <= KPIPE_ATOMIC && room < n)) { spin_unlock_irq(&f->pair->lock, fl); return -11; }
     uint32_t put = room < n ? room : (uint32_t)n;
     uint32_t at = (p->head + p->len) % KPIPE_SIZE;
     uint32_t first = KPIPE_SIZE - at;
@@ -195,7 +209,7 @@ long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
     memcpy(p->buf + at, buf, first);
     if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
     p->len += put;
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return (long)put;
 }
@@ -207,13 +221,13 @@ long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
 long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!n) return 0;
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* p = f->out;
-    if (!p) { spin_unlock_irq(&g_lock, fl); return f->is_sock ? -32 : -9; }
-    if (p->readers <= 0) { spin_unlock_irq(&g_lock, fl); return -32; }
+    if (!p) { spin_unlock_irq(&f->pair->lock, fl); return f->is_sock ? -32 : -9; }
+    if (p->readers <= 0) { spin_unlock_irq(&f->pair->lock, fl); return -32; }
     /* (no buffer yet: kpipe_write makes it - the caller goes there) */
-    if (!p->buf) { spin_unlock_irq(&g_lock, fl); return -12; }
-    if (KPIPE_SIZE - p->len < n) { spin_unlock_irq(&g_lock, fl); return -11; }
+    if (!p->buf) { spin_unlock_irq(&f->pair->lock, fl); return -12; }
+    if (KPIPE_SIZE - p->len < n) { spin_unlock_irq(&f->pair->lock, fl); return -11; }
     uint32_t put = (uint32_t)n;
     uint32_t at = (p->head + p->len) % KPIPE_SIZE;
     uint32_t first = KPIPE_SIZE - at;
@@ -221,7 +235,7 @@ long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
     memcpy(p->buf + at, buf, first);
     if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
     p->len += put;
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return (long)put;
 }
@@ -229,7 +243,7 @@ long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
 int kpipe_poll(kfile_t* f, int events) {
     if (!f || f->type != KF_PIPE) return KF_POLLNVAL;
     int r = 0;
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* in = f->in, * out = f->out;
     if (in) {
         if (in->len) r |= KF_POLLIN;
@@ -239,15 +253,15 @@ int kpipe_poll(kfile_t* f, int events) {
         if (out->readers <= 0) r |= KF_POLLERR | (f->is_sock ? KF_POLLHUP : 0);
         else if (KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;
     } else if (f->is_sock) r |= KF_POLLOUT;      /* (shut down: a write fails at once) */
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     return r & (events | KF_POLLERR | KF_POLLHUP | KF_POLLNVAL);
 }
 
 int kpipe_nread(kfile_t* f) {
     if (!f || f->type != KF_PIPE) return -9;
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     int n = f->in ? (int)f->in->len : 0;
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     return n;
 }
 
@@ -255,10 +269,10 @@ int kpipe_shutdown(kfile_t* f, int how) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!f->is_sock) return -88;                         /* ENOTSOCK */
     if (how < 0 || how > 2) return -22;
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
     if (how != 1) drop_in(f);
     if (how != 0) drop_out(f);
-    spin_unlock_irq(&g_lock, fl);
+    spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return 0;
 }

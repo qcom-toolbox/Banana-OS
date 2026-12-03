@@ -3804,7 +3804,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
  * write with no reader (SIGPIPE), a pipe not written yet (its buffer is
  * made there), a signal waiting - goes home before
  * anything changed. The
- * pipe has its own lock (kernel/kfile.c); the descriptor is taken under the
+ * pipe has its own lock, shared by its two ends (kernel/kfile.c); the descriptor is taken under the
  * process's fd_lock, so a close by another thread cannot free it under us.
  * Memory in the mapped region goes through this core's buffer, by the page
  * tables (it may be swapped out: then home too). */

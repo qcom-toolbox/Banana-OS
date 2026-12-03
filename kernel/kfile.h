@@ -51,6 +51,7 @@
 struct usock;
 struct pty;
 typedef struct kpipe kpipe_t;
+typedef struct kpair kpair_t;
 
 typedef struct kfile {
     int           type;
@@ -62,6 +63,7 @@ typedef struct kfile {
     kpipe_t*      in;              /* KF_PIPE: what reads take from */
     kpipe_t*      out;             /* ... and writes put in (NULL: a pipe's read end) */
     int           is_sock;         /* KF_PIPE: a socket pair's end (shutdown, S_IFSOCK) */
+    kpair_t*      pair;            /* KF_PIPE: the lock both ends share (kernel/kfile.c) */
     struct pty*   pty;             /* KF_PTM, KF_PTS */
     int           dev;             /* KF_DEV: KF_DEV_* */
     char*         path;            /* KF_DIR: its absolute path (kmalloc'd) */
