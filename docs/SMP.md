@@ -610,6 +610,63 @@ spin`'s slowest thread 18.0 k -> 22.3 k rounds/s at 4 CPUs, 7.0 k -> 6.4 k
 at 8. A 2 ms threshold was tried too: the 2N-busy median 0.7-0.9 ms at
 4 CPUs, but `pool` there 476-621 rounds/s - a fifth less at worst.
 
+### Is core 0 still needed? (`systest hogN`)
+
+`systest hogN TEST...` runs TEST while a thread kept on core N
+(`sched_affinity`) spins the whole time. With `hog0`, app work that still
+had to pass through core 0 would stall behind it; `hog1` is the control:
+the same lost core (on a 2-core host every spinning thread takes host
+time wherever it is), not the boot one. One run each, QEMU TCG, 2-core
+host:
+
+| 4 CPUs | nothing | core 1 busy | core 0 busy |
+|---|---|---|---|
+| `pool` (rounds/s) | 608-624 | 271-279 | 412-516 |
+| `fdcalls` (calls/s) | 54.7 k | 38.4 k | 52.1-65.8 k |
+| `fsstat` (lookups/s) | 47.3 k | 36.2 k | 37.8-47.0 k |
+| `pipe` 4 KiB writes | 64.5 MB/s | 28.1 | 37.2-44.7 |
+| `pipe` round trip | 247 us | 390 | 216-221 |
+| `tcp` (loopback) | 15.4-15.6 MB/s | 10.1-10.6 | 8.3-11.4 |
+| `spin` (all threads) | 89.5 k/s | 69.4 k | 75.2-86.7 k |
+
+| 8 CPUs | nothing | core 1 busy | core 0 busy |
+|---|---|---|---|
+| `pool` | 303-317 | 194-197 | 212-269 |
+| `fdcalls` | 59.3 k | 40.3 k | 66.2-80.0 k |
+| `fsstat` | 47.2 k | 36.8 k | 43.4-46.7 k |
+| `pipe` 4 KiB writes | 67.1 MB/s | 32.0 | 41.2-50.7 |
+| `tcp` | 12.1-15.0 MB/s | 8.3-9.5 | 9.3-11.1 |
+
+(core 0 busy: two boots, the ranges cover both.) Losing core 0 to a busy thread costs app work no
+more than losing core 1 - mostly less: the thread kept on core 0 gets
+less of it (100 k rounds/s against 160 k on core 1; 9-19 k during
+`fdcalls`, whose descriptor creation and closes of files still go there).
+App threads no longer need core 0. Loopback TCP drops either way (its
+protocol work is `netd`'s, on core 0, but no more with core 0 busy than
+with core 1): the network, the desktop, drivers and file I/O that misses
+the cache are still core 0's.
+
+### Scaling, 1 to 8 CPUs
+
+The same benchmarks, nothing else running (one run each):
+
+| CPUs | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `fdcalls` (N threads, calls/s) | 186 k (1 thread) | 72 k | 55 k | 59 k |
+| `fsstat` (lookups/s) | 44.9 k | 51.4 k | 47.3 k | 47.2 k |
+| `pipe` 4 KiB writes | 48 MB/s | 89 | 65 | 67 |
+| `pipe` round trip | 131 us | 253 | 247 | 241 |
+| `tcp` (recv) | 10.6 MB/s | 10.8 | 15.4 | 12.1 |
+| `spin` (all threads) | 51.6 k/s | 94.9 k | 89.5 k | 88.8 k |
+
+`spin`: 1 -> 2 CPUs x1.84; past 2 the host's 2 cores are the limit, so
+4 and 8 CPUs show the cost of more virtual CPUs than host cores, not the
+kernel's scaling. `fdcalls` at 1 CPU is one thread with nobody to share
+its process's descriptor lock; from 2 on, N threads of one process take
+turns at it (`/proc/lockstat`: `fd_lock`). A round trip through a pipe is
+faster on one core (no wake of another core). Scaling past 2 cores needs
+hardware with more of them to measure.
+
 ### x86-64-v1 (the baseline every 64-bit x86 has)
 
 *Booted on a v1 processor.* QEMU's `-cpu Opteron_G1,-pni` (the first

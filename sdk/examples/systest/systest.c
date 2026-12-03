@@ -36,6 +36,8 @@
  *                          recv() then read(): MB/s
  *   systest wakelat [N [BUSY]]  how long a woken thread takes to run (N wakes,
  *                          BUSY spinning threads): median, 99%, longest
+ *   systest hogN TEST...   TEST while a thread kept on core N spins (hog0:
+ *                          does the work need core 0? hog1: the control)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1387,9 +1389,41 @@ static int t_pipe(int mib) {
     return bad;
 }
 
+/* hogN: TEST (any of the others) while a thread kept on core N
+ * (sched_affinity) spins the whole time. hog0: does app work on the other
+ * cores still need core 0? hog1 is the control - the same lost core, not
+ * the boot one. Then the hog's rounds a second: it ran there. */
+static volatile int g_hog_stop, g_hog_on, g_hog_core;
+static volatile unsigned long g_hog_n;
+static int hog_worker(void* arg) {
+    (void)arg;
+    unsigned long long m = 1ull << g_hog_core;
+    if (__banana->sched_affinity(-1, 1, &m) != 0) { g_hog_on = -1; return 1; }
+    g_hog_on = 1;
+    while (!g_hog_stop) { for (volatile int k = 0; k < 1000; k++) {} g_hog_n++; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* m = argc > 1 ? argv[1] : "";
     int a = argc > 2 ? atoi(argv[2]) : 0;
+    if (!strncmp(m, "hog", 3) && m[3] >= '0' && m[3] <= '9' && argc > 2) {
+        g_hog_core = atoi(m + 3) & 63;
+        if (!BANANA_HAS(__banana, sched_affinity) || !BANANA_HAS(__banana, uptime_ns)) { printf("hog: the kernel has no sched_affinity\n"); return 1; }
+        g_hog_stop = 0; g_hog_on = 0; g_hog_n = 0;
+        int h = banana_thread(hog_worker, 0);
+        while (!g_hog_on) banana_sleep(1);
+        if (g_hog_on < 0) { banana_join(h); printf("hog%d: no such core\n", g_hog_core); return 1; }
+        unsigned long long t0 = wl_now();
+        unsigned long n0 = g_hog_n;
+        int rc = main(argc - 1, argv + 1);
+        unsigned long n = g_hog_n - n0;
+        unsigned long long ms = (wl_now() - t0) / 1000000ull;
+        g_hog_stop = 1;
+        banana_join(h);
+        printf("hog%d: a thread kept on core %d spun meanwhile: %lu rounds/s for %llu ms\n", g_hog_core, g_hog_core, ms ? (unsigned long)(n * 1000ull / ms) : 0ul, ms);
+        return rc;
+    }
     if (!strcmp(m, "ring")) return t_ring();
     if (!strcmp(m, "mem")) return t_mem(a > 0 ? a : 64, argc > 3 && !strcmp(argv[3], "high"));
     if (!strcmp(m, "threads")) return t_threads(a > 0 ? a : 8);
@@ -1412,7 +1446,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | wakelat [N [BUSY]]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }
