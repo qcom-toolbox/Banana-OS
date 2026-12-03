@@ -139,6 +139,8 @@ message.
      CMOS is read on core 0).
    - `sched_yield` runs anywhere: behind the threads waiting for a core, if
      any (`task_ap_yield`).
+   - `sigprocmask` (`sig_mask`) runs anywhere; one that unblocks a waiting
+     signal goes home, so the signal arrives before the call returns.
 5. **Kernel work queues on all cores**: driver bottom halves and deferred
    work as work items on per-CPU queues with stealing, instead of kernel
    tasks pinned to core 0.
@@ -146,6 +148,19 @@ message.
    file systems, then the rest), each followed by moving its system calls to
    `g_local`. The desktop compositor stays one owner task, with apps
    messaging it (already true for window buffers).
+   - *Done: pipes.* Each process's descriptor table has a lock (`fd_lock`)
+     for its writers (install, close, `dup2`); a call on another core takes
+     its reference under it, so a close on core 0 cannot free the
+     description under it. `read`/`write` on a pipe run on the app's core
+     when they can finish at once: something to read (or the end), or room
+     for the whole write (up to 16 KiB, all or nothing:
+     `kpipe_write_all_now`). Anything else - files, terminals, sockets, a
+     read or write that would wait, a write with no reader (SIGPIPE) - goes
+     home before anything changed. Waiting for a pipe still happens on core 0.
+   - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
+     held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
+     all time in its own code, 13% in the kernel; its idle time is its main
+     thread (20%) holding back its three render threads (12% each).
 7. **Read-mostly data**: RCU-style (copy, publish, free after a grace
    period) for the task table lookups, the mount table and network routes.
 8. **The scheduler tick and `AP_HOME_MS`**: per-CPU timers, and signals
@@ -193,6 +208,16 @@ pools each):
 |---|---|---|
 | step 3 | 879-959 rounds/s, 59-67% on core 0 | 435-512 rounds/s, 2 cores used, 54-63% on core 0 |
 | step 4 | 896-1320 rounds/s, 44-46% on core 0 | 516-725 rounds/s, all 4 cores used, 3-5% on core 0 |
+
+`systest pipe 32` (step 6, pipes): one thread writes 32 MiB into a pipe in
+4 KiB writes, another reads and checks every byte; then 1 MiB in 100-byte
+writes. Both images booted in turn, 2 rounds of 3 runs (the 4 KiB columns: the
+second round only):
+
+| Build | 4 KiB writes, 2 CPUs | 4 KiB writes, 4 CPUs | 100-byte writes, 2 CPUs | 100-byte writes, 4 CPUs |
+|---|---|---|---|---|
+| before | 28-36 MB/s | 32-37 MB/s | 6.7-8.1 MB/s | 5.8-7.4 MB/s |
+| pipes on the app's core | 73-92 MB/s | 53-74 MB/s | 27-29 MB/s | 13.8-17.5 MB/s, none on core 0 |
 
 `/proc/syscalls` for the same workload (download, `selftest cores`, `selftest
 posix`): before step 4 `ticks_ms` 283,839 / `uptime_ns` 275,270 calls made on

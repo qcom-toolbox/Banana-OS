@@ -174,6 +174,9 @@ static void t_cores(void) {
     /* a pool handed work through semaphores every round (sdk/lib/gl.c's
      * frames): the waits sleep on their own cores (task_park) */
     report("a thread pool: every band of 400 rounds done, timed waits on time", run("pool", NULL, NULL) == 0, "");
+    /* a pipe between two threads: on other cores read / write run there
+     * (kernel/app.c pipe_here), every byte checked */
+    report("a pipe between two threads: every byte in order", run("pipe", "8", NULL) == 0, "");
 }
 
 static void t_clock(void) {

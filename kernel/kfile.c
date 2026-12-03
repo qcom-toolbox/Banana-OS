@@ -186,6 +186,30 @@ long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
     return (long)put;
 }
 
+/* all n bytes, or nothing (-11: not that much room now; -32 no reader;
+ * -9 not a write end) - for a write on another core, which must either be
+ * done or leave everything as it was for the boot core. The ring must be
+ * there already (no allocation). */
+long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
+    if (!f || f->type != KF_PIPE) return -9;
+    if (!n) return 0;
+    uintptr_t fl = spin_lock_irq(&g_lock);
+    kpipe_t* p = f->out;
+    if (!p) { spin_unlock_irq(&g_lock, fl); return f->is_sock ? -32 : -9; }
+    if (p->readers <= 0) { spin_unlock_irq(&g_lock, fl); return -32; }
+    if (!p->buf || KPIPE_SIZE - p->len < n) { spin_unlock_irq(&g_lock, fl); return -11; }
+    uint32_t put = (uint32_t)n;
+    uint32_t at = (p->head + p->len) % KPIPE_SIZE;
+    uint32_t first = KPIPE_SIZE - at;
+    if (first > put) first = put;
+    memcpy(p->buf + at, buf, first);
+    if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
+    p->len += put;
+    spin_unlock_irq(&g_lock, fl);
+    changed();
+    return (long)put;
+}
+
 int kpipe_poll(kfile_t* f, int events) {
     if (!f || f->type != KF_PIPE) return KF_POLLNVAL;
     int r = 0;

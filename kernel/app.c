@@ -32,6 +32,7 @@
 #include "../sdk/include/banana_api.h"
 #include "procfs.h"
 #include "smp.h"
+#include "spinlock.h"
 #include "zswap.h"
 #include "webview.h"
 #include "font.h"
@@ -122,6 +123,7 @@ typedef struct {
     /* its file descriptors: open file descriptions (kernel/kfile.c),
      * shared with the other descriptors dup made for them */
     kfile_t*  fdt[APP_FDS];
+    spinlock_t fd_lock;          /* fdt's entries changing (a call on another core takes a reference under it) */
     uint8_t   cloexec[APP_FDS];
     uintptr_t saved_sp;        /* the kernel stack app_enter() left: exit() returns there */
     int       exit_code;
@@ -748,7 +750,9 @@ static void held_drop(void) {
 static int fd_install(app_proc_t* p, kfile_t* f, int min, int cloexec) {
     for (int i = min < 0 ? 0 : min; i < APP_FDS; i++) {
         if (p->fdt[i]) continue;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
         p->fdt[i] = f;
+        spin_unlock_irq(&p->fd_lock, fl);
         p->cloexec[i] = (uint8_t)(cloexec != 0);
         return i;
     }
@@ -759,8 +763,10 @@ static int fd_install(app_proc_t* p, kfile_t* f, int min, int cloexec) {
 /* descriptor fd goes (its description when it was the last one): 0, -9 */
 static int fd_close(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS || !p->fdt[fd]) return -9;
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
     kfile_t* f = p->fdt[fd];
     p->fdt[fd] = NULL;
+    spin_unlock_irq(&p->fd_lock, fl);
     p->cloexec[fd] = 0;
     kfile_put(f);
     return 0;
@@ -1063,7 +1069,9 @@ static int a_fd_dup(int fd, int to, int flags) {
     if (to == fd) { p->cloexec[to] = (uint8_t)cx; return to; }
     kfile_ref(f);
     fd_close(p, to);
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
     p->fdt[to] = f;
+    spin_unlock_irq(&p->fd_lock, fl);
     p->cloexec[to] = (uint8_t)cx;
     return to;
 }
@@ -2465,17 +2473,25 @@ static int a_sig_action(int sig, int disp, int onstack) {
     return 0;
 }
 
+/* the mask `how` makes of the thread's (0 block, 1 unblock, 2 set); -1 bad how */
+static int sig_mask_new(uint64_t blocked, int how, uint64_t set, uint64_t* out) {
+    uint64_t s = set & ~((1ull << 8) | (1ull << 18));          /* (SIGKILL, SIGSTOP) */
+    if (how == 0) *out = blocked | s;
+    else if (how == 1) *out = blocked & ~s;
+    else if (how == 2) *out = s;
+    else return -1;
+    return 0;
+}
+
 static int a_sig_mask(int how, const unsigned long long* set, unsigned long long* old) {
     app_proc_t* p = cur();
     if (!p || (set && !uok(set, 8)) || (old && !uok(old, 8))) return -1;
     sigstate_t* st = sig_state(p);
     if (old) *old = st->blocked;
     if (!set) return 0;
-    uint64_t s = *set & ~((1ull << 8) | (1ull << 18));         /* (SIGKILL, SIGSTOP) */
-    if (how == 0) st->blocked |= s;
-    else if (how == 1) st->blocked &= ~s;
-    else if (how == 2) st->blocked = s;
-    else return -1;
+    uint64_t nb;
+    if (sig_mask_new(st->blocked, how, *set, &nb) != 0) return -1;
+    st->blocked = nb;
     return 0;
 }
 
@@ -3321,7 +3337,7 @@ static void spec_init(void) {
     SPEC(resolve, "si", 0);               /* ip: checked in it */
     SPEC(sig_entry, "i", 0);              /* checked in it */
     SPEC(sig_action, "iii", 0);
-    SPEC(sig_mask, "iii", 0);             /* checked in it */
+    SPEC(sig_mask, "iLL", 0);             /* (also checked in it) */
     SPEC(sig_send, "ii", 0);
     SPEC(sig_altstack, "ii", 0);          /* checked in it */
     SPEC(sig_pending, "", 0);
@@ -3344,9 +3360,11 @@ static void spec_init(void) {
     LOCAL(sig_mask, LOCAL_YES);           /* (the calling thread's own state) */
     LOCAL(sig_pending, LOCAL_YES);
     LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under appwin.c's lock) */
-    LOCAL(win_event, LOCAL_YES);
-    LOCAL(time_utc, LOCAL_YES);
-    LOCAL(yield, LOCAL_YES);              /* (call_here: behind the threads waiting for a core, if any) */           /* (syscall_here: the cached reading; a CMOS read: the boot core) */          /* (syscall_here: the queue under that lock; a resize: the boot core) */
+    LOCAL(win_event, LOCAL_YES);        /* (syscall_here: the queue under that lock; a resize: the boot core) */
+    LOCAL(time_utc, LOCAL_YES);         /* (syscall_here: the cached reading; a CMOS read: the boot core) */
+    LOCAL(read, LOCAL_YES);               /* (pipe_here: a pipe, at once; anything else: home) */
+    LOCAL(write, LOCAL_YES);
+    LOCAL(yield, LOCAL_YES);              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3696,6 +3714,63 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
 
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
 
+/* ── read / write of a pipe, on another core ──────────────────────────
+ * Done here when it can be done at once: a read with something waiting
+ * (or the end), a write with room for all of it (up to PIPE_HERE bytes).
+ * Anything else - another kind of file, a read or write that would wait, a
+ * write with no reader (SIGPIPE) - goes home before anything changed. The
+ * pipe has its own lock (kernel/kfile.c); the descriptor is taken under the
+ * process's fd_lock, so a close by another thread cannot free it under us.
+ * Memory in the mapped region goes through this core's buffer, by the page
+ * tables (it may be swapped out: then home too). */
+#define PIPE_HERE (16u << 10)
+static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
+static uint64_t g_pipe_here[SMP_MAX_CPUS][2] __attribute__((aligned(64)));   /* reads, writes done here */
+
+static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
+    int c = cpu_id();
+    if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
+    int fd = (int)r->rdi;
+    uintptr_t buf = (uintptr_t)r->rsi;
+    uint64_t len = r->rdx;
+    if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
+    kfile_t* f = NULL;
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
+    if (p->fdt[fd] && p->fdt[fd]->type == KF_PIPE) f = kfile_ref(p->fdt[fd]);
+    spin_unlock_irq(&p->fd_lock, fl);
+    if (!f) return 0;
+    int done = 0;
+    long rc = 0;
+    uint32_t n = (uint32_t)len;
+    int mapped = in_uvm(buf);
+    if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
+    if (!mapped && !own(p, (const void*)buf, n)) goto out;
+    uint8_t* k = (uint8_t*)buf;
+    if (mapped) {
+        if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+        if (!g_pipe_buf[c]) goto out;
+        k = g_pipe_buf[c];
+        /* (a read: every page there and writable first - what is taken from
+         * the pipe must reach the app) */
+        if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
+    }
+    if (wr) {
+        rc = kpipe_write_all_now(f, k, n);
+        if (rc == -11 && (f->flags & KF_NONBLOCK)) { done = 1; goto out; }
+        if (rc < 0) goto out;                        /* (no room, or SIGPIPE: home) */
+    } else {
+        rc = kpipe_read(f, k, n);
+        if (rc == -11 && !(f->flags & KF_NONBLOCK)) goto out;
+        if (rc > 0 && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+    }
+    done = 1;
+    g_pipe_here[c][wr]++;
+out:
+    kfile_put(f);
+    if (done) r->rax = (uint64_t)rc;
+    return done;
+}
+
 /* a call on another core, interrupts off: 1 if it was done here, 0 if it
  * must go to the boot core (where everything is checked again) */
 static int syscall_here(sysframe_t* r) {
@@ -3703,6 +3778,7 @@ static int syscall_here(sysframe_t* r) {
     if (slot >= API_SLOTS || !g_local[slot] || !g_spec[slot].args) return 0;
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
+    if (slot == API_SLOT(read) || slot == API_SLOT(write)) return pipe_here(p, r, slot == API_SLOT(write));
     uint64_t a[SYS_ARGS];
     /* App memory in its mmap region (thread stacks, big mallocs) may be in
      * the swap area on the disk, and a fault may not happen here (interrupts
@@ -3745,6 +3821,28 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         /* (on the boot core it also paints and looks for Ctrl+C - here the
          * boot core does that every AP_HOME_MS anyway) */
         task_ap_yield();
+        r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(sig_mask)) {
+        /* the thread's own mask (a[1] a[2]: the app's, checked, or this
+         * core's copy of them). One that lets a waiting signal through goes
+         * home: it is delivered before the call returns */
+        const uint64_t* set = (const uint64_t*)(uintptr_t)a[1];
+        uint64_t* old = (uint64_t*)(uintptr_t)a[2];
+        int c = cpu_id();
+        const uint8_t* hb0 = (c > 0 && c < SMP_MAX_CPUS) ? g_here_buf[c] : NULL;
+        #define HERE_PTR(x) (hb0 && (const uint8_t*)(x) >= hb0 && (const uint8_t*)(x) < hb0 + HERE_BUF)
+        if ((set && !HERE_PTR(set) && !own(p, set, 8)) || (old && !HERE_PTR(old) && !own(p, old, 8))) return 0;
+        #undef HERE_PTR
+        sigstate_t* st = sig_state(p);
+        uint64_t nb = st->blocked;
+        if (set) {
+            if (sig_mask_new(st->blocked, (int)a[0], *set, &nb) != 0) return 0;
+            if ((st->pending | p->sig_pending) & ~nb) return 0;
+        }
+        if (old) *old = st->blocked;
+        st->blocked = nb;
         r->rax = 0;
         return 1;
     }
@@ -3847,6 +3945,7 @@ void app_syscall(sysframe_t* r) {
     __asm__ volatile("sti");
     app_proc_t* p = cur();
     uint64_t slot = r->rax;
+    int fd0 = (int)r->rdi;                      /* (read / write: runs elsewhere only on a pipe) */
     if (!p || (r->cs & 3) != 3) {               /* (only apps get here: a kernel bug otherwise) */
         r->rax = (uint64_t)-1;
         __asm__ volatile("cli");
@@ -3906,7 +4005,12 @@ void app_syscall(sysframe_t* r) {
      * anyway (g_local): the next one runs where it lands. One making other
      * calls back to back stays: it would only bounce between the cores. */
     if (mine) {
-        if (ran_user >= SYSCALL_OFFLOAD_NS || g_local[slot]) task_offload();
+        int anywhere = slot < API_SLOTS && g_local[slot];
+        if (anywhere && (slot == API_SLOT(read) || slot == API_SLOT(write))) {
+            kfile_t* ff = get_fd(p, fd0);
+            anywhere = ff && ff->type == KF_PIPE;       /* (a terminal's, a file's: home again) */
+        }
+        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere) task_offload();
         g_sysexit_at[me] = timer_counter();
     }
     __asm__ volatile("cli");

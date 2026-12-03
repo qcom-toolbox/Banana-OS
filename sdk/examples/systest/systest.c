@@ -17,6 +17,9 @@
  *   systest tlb            a thread per core maps, marks, write-protects and
  *                          unmaps pages of its own over and over: a fresh
  *                          page must read zero; exit code 100 + the cores seen
+ *   systest pipe [MIB]     a thread writes MIB MiB (32) into a pipe, another
+ *                          reads it, every byte checked; then 1 MiB in odd
+ *                          small writes; prints MB/s and the cores they used
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -733,6 +736,78 @@ static int t_syscall(void) {
 static int t_syscall(void) { printf("syscall: the 32-bit build has no system call entry to check\n"); return 2; }
 #endif
 
+/* pipe: one thread writes, one reads, through a pipe (kernel/kfile.c; on
+ * another core, kernel/app.c pipe_here) */
+#define PIPE_CHUNK 4096
+static int g_pfd[2];
+static volatile unsigned long long g_pseen_w, g_pseen_r;
+static volatile unsigned g_pbad;
+static unsigned long g_ptotal, g_pstep;
+
+static unsigned char pipe_byte(unsigned long i) { return (unsigned char)(i * 7u + (i >> 12)); }
+
+static int pipe_writer(void* arg) {
+    (void)arg;
+    unsigned char* b = (unsigned char*)malloc(PIPE_CHUNK);     /* (a thread's malloc: maybe the mapped region) */
+    if (!b) return 1;
+    unsigned long at = 0;
+    while (at < g_ptotal) {
+        unsigned long n = g_ptotal - at < g_pstep ? g_ptotal - at : g_pstep;
+        for (unsigned long i = 0; i < n; i++) b[i] = pipe_byte(at + i);
+        unsigned long put = 0;
+        while (put < n) {
+            long r = __banana->write(g_pfd[1], b + put, n - put);
+            if (r <= 0) { g_pbad = 1; free(b); return 1; }
+            put += (unsigned long)r;
+        }
+        at += n;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_pseen_w, 1ull << c);
+    }
+    free(b);
+    __banana->close(g_pfd[1]);
+    return 0;
+}
+
+static int pipe_pass(unsigned long total, unsigned long step, const char* what) {
+    g_ptotal = total; g_pstep = step; g_pseen_w = g_pseen_r = 0; g_pbad = 0;
+    if (__banana->fd_pipe(g_pfd, 0) != 0) { printf("pipe: no pipe\n"); return 1; }
+    unsigned char rb[PIPE_CHUNK];                                /* (this thread's stack) */
+    unsigned t0 = banana_ticks();
+    int id = banana_thread(pipe_writer, NULL);
+    if (id <= 0) { printf("pipe: no thread\n"); return 1; }
+    unsigned long got = 0, reads = 0;
+    int bad = 0;
+    for (;;) {
+        long r = __banana->read(g_pfd[0], rb, sizeof(rb));
+        if (r < 0) { printf("pipe: read failed (%ld) after %lu bytes\n", r, got); bad = 1; break; }
+        if (r == 0) break;
+        for (long i = 0; i < r; i++)
+            if (rb[i] != pipe_byte(got + (unsigned long)i)) { if (!bad) printf("pipe: byte %lu wrong\n", got + (unsigned long)i); bad = 1; break; }
+        got += (unsigned long)r;
+        reads++;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_pseen_r, 1ull << c);
+    }
+    unsigned ms = banana_ticks() - t0;
+    if (banana_join(id) != 0 || g_pbad) { printf("pipe: the writer failed\n"); bad = 1; }
+    __banana->close(g_pfd[0]);
+    if (got != total) { printf("pipe: %lu of %lu bytes arrived\n", got, total); bad = 1; }
+    int cw = 0, cr = 0;
+    for (int k = 0; k < 64; k++) { cw += (g_pseen_w >> k) & 1; cr += (g_pseen_r >> k) & 1; }
+    printf("pipe: %s: %lu KiB in %u ms (%lu KB/s), %lu reads; writer on %d core%s, reader on %d core%s%s\n",
+           what, total >> 10, ms, ms ? (unsigned long)((unsigned long long)total / ms) : 0, reads,
+           cw, cw == 1 ? "" : "s", cr, cr == 1 ? "" : "s",
+           ((g_pseen_w | g_pseen_r) & 1ull) ? "" : " (none on the first)");
+    return bad;
+}
+
+static int t_pipe(int mib) {
+    int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
+    bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
+    return bad;
+}
+
 int main(int argc, char** argv) {
     const char* m = argc > 1 ? argv[1] : "";
     int a = argc > 2 ? atoi(argv[2]) : 0;
@@ -750,7 +825,8 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "avx")) return t_avx();
     if (!strcmp(m, "syscall")) return t_syscall();
     if (!strcmp(m, "tlb")) return t_tlb();
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool\n"
+    if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }
