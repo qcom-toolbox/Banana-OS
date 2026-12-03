@@ -485,6 +485,44 @@ returns to its last core when that core is idle, even if the core's
 other hardware thread is busy; the measured case does not hit it.
 Packages are not used for placement yet (no NUMA, step 9).
 
-Not measured yet (later steps add each with the change that needs it): lock
-contention counters, context-switch cost, scheduler latency, IRQ
+### Lock contention (`/proc/lockstat`)
+
+`spin_lock` takes a free lock in one instruction, as before; a lock found
+taken goes to `spin_lock_slow` (`kernel/lockstat.c`), which waits, times
+the wait (TSC) and counts it in the core's own table - plain stores, the
+lock being held then (shared atomics there made the waits longer). The
+file adds the cores up: each lock's address, the place of its longest
+wait, the times found taken, total and longest wait. Addresses of global
+locks resolve with `nm kernel64.bin`; others are in the heap (per process,
+per address space).
+
+Cost: the free path is unchanged; `systest fdcalls`, `pool`, `spin`,
+`fsstat` and `selftest heap` within run-to-run noise of the build before
+(3 runs each at 4 and 8 CPUs; the heap check 450-750 ns a pair before,
+510-670 after).
+
+All workloads (`systest fdcalls`, `fsstat`, `pool`, `spin`, `pipe`, `tcp`,
+`selftest heap`, `swap`), 8 CPUs, ~35 s:
+
+| Lock | Waited at | Times taken | Total wait |
+|---|---|---|---|
+| an address space's `vm_lock` (several) | `uvm_copy_out_now`, `uvm_owns`, `uvm_copy_in_now` | ~130,000 | ~3.4 s |
+| the test process's `fd_lock` (in `g_procs`) | `fd_install`, `app_syscall` | 22,700 | 1.57 s |
+| the heap, `kheap.c g_lock` | `kmalloc`, `kfree` | 7,000 | 1.14 s |
+| pipes, `kfile.c g_lock` | `kpipe_nread` | 7,200 | 0.42 s |
+
+Read with care here: the longest waits are 10-30 ms, a host scheduling
+slice - 8 virtual CPUs on 2 host cores, a lock's holder is often a
+virtual CPU the host stopped. The table says which locks are held most
+often, not how they would contend on 8 real cores.
+
+*Tried with it and held back:* `uvm_owns` (every pointer an app passes)
+reading the address space's ranges without `vm_lock` - a sequence count
+per space, bumped around `vma_add`/`vma_cut`, outgrown arrays kept until
+the space goes. Its waits left the table; `fdcalls`, `fsstat`, `pool` and
+`pipe` stayed within noise at 4 and 8 CPUs (the waiting moved to
+`fd_lock` and the heap). Back when it can be measured paying off.
+
+Not measured yet (later steps add each with the change that needs it):
+context-switch cost, scheduler latency, IRQ
 distribution, cache-line contention.

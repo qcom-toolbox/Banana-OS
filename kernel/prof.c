@@ -52,6 +52,8 @@ static const char* ksym(uintptr_t ip, uint32_t* off) {
     return names + noff[lo];
 }
 
+const char* prof_ksym(uintptr_t ip, uint32_t* off) { return ksym(ip, off); }
+
 int app_prof_insys(int pid);
 const char* app_prof_sysname(int code);
 

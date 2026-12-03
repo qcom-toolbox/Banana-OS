@@ -20,9 +20,12 @@
 typedef struct { volatile int v; } spinlock_t;
 #define SPINLOCK_INIT { 0 }
 
+/* (kernel/lockstat.c: a lock found taken - waited for there, the wait
+ * counted for /proc/lockstat; the free path stays one instruction) */
+void spin_lock_slow(spinlock_t* l);
+
 static inline void spin_lock(spinlock_t* l) {
-    while (__sync_lock_test_and_set(&l->v, 1))
-        while (l->v) __asm__ volatile("pause");
+    if (__builtin_expect(__sync_lock_test_and_set(&l->v, 1), 0)) spin_lock_slow(l);
 }
 
 static inline void spin_unlock(spinlock_t* l) { __sync_lock_release(&l->v); }

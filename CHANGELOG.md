@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`/proc/lockstat`** - which kernel locks were found taken, from where, how often and for how long, added up over every processor core. A free lock costs what it did; only a wait is counted (no measurable slowdown in the benchmarks). Not measured on real hardware yet.
 - **Memory compression on all cores** - when memory runs low, apps' idle pages are now compressed on every idle processor core at once instead of only the first: 32 MiB took 507-589 ms instead of 685-871 ms at 2 and 4 CPUs (QEMU, TCG, 2-core host). This is the kernel's first work shared out to all cores (`kernel/kwork.c`); `/proc/stat` counts it. Not measured on real hardware yet.
 - **Loopback TCP 25-35 times faster** - a connection to 127.0.0.1 moved one round trip per 20 ms (0.47 MB/s): packets to the machine itself waited for the network task's next poll. They are now delivered at once: 12-18 MB/s at 4 CPUs, 10-11 MB/s at 2 (new `systest tcp`, QEMU, TCG, 2-core host). Not measured on real hardware yet.
 - **Hyperthread placement measured** - new `systest smt` keeps one busy thread on each physical core and counts how often two end up sharing one core's two hardware threads while another core sits empty: 0 of about 700 samples on 4 cores x 2 threads, 4 of about 640 on 2 sockets x 4 cores x 2 threads (QEMU, TCG, 2-core host). The scheduler already prefers a whole idle core, so nothing in it changed. Not measured on real hardware yet.

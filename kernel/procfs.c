@@ -24,6 +24,7 @@
 #include "io.h"
 #include "idt.h"
 #include "kwork.h"
+#include "lockstat.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -336,7 +337,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -423,6 +424,11 @@ char* procfs_read(const char* apath, uint32_t* len) {
 #ifdef __x86_64__
             if (t) { app_syscall_stats(t, 32768); sb_puts(&s, t); }
 #endif
+            kfree(t);
+        }
+        else if (!strcmp(name, "lockstat")) {          /* (Banana OS's own: lock contention, kernel/lockstat.c) */
+            char* t = (char*)kmalloc(8192);
+            if (t) { lockstat_print(t, 8192); sb_puts(&s, t); }
             kfree(t);
         }
         else if (!strcmp(name, "loadavg")) gen_loadavg(&s, ps, np);
