@@ -748,14 +748,15 @@ static void held_drop(void) {
 /* f (a reference the caller gives) at the lowest free descriptor >= min:
  * its number, or -24 (EMFILE: f let go) */
 static int fd_install(app_proc_t* p, kfile_t* f, int min, int cloexec) {
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
     for (int i = min < 0 ? 0 : min; i < APP_FDS; i++) {
         if (p->fdt[i]) continue;
-        uintptr_t fl = spin_lock_irq(&p->fd_lock);
         p->fdt[i] = f;
-        spin_unlock_irq(&p->fd_lock, fl);
         p->cloexec[i] = (uint8_t)(cloexec != 0);
+        spin_unlock_irq(&p->fd_lock, fl);
         return i;
     }
+    spin_unlock_irq(&p->fd_lock, fl);
     kfile_put(f);
     return -24;
 }
@@ -1068,11 +1069,12 @@ static int a_fd_dup(int fd, int to, int flags) {
     if (!(flags & BANANA_DUP_TO)) return fd_install(p, kfile_ref(f), to, cx);
     if (to == fd) { p->cloexec[to] = (uint8_t)cx; return to; }
     kfile_ref(f);
-    fd_close(p, to);
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
+    kfile_t* old = p->fdt[to];
     p->fdt[to] = f;
-    spin_unlock_irq(&p->fd_lock, fl);
     p->cloexec[to] = (uint8_t)cx;
+    spin_unlock_irq(&p->fd_lock, fl);
+    kfile_put(old);
     return to;
 }
 
@@ -3417,7 +3419,10 @@ static void spec_init(void) {
     LOCAL(sig_action, LOCAL_YES);         /* (the process's dispositions: a byte and a bit) */
     LOCAL(tls_set, LOCAL_YES);            /* (the thread's FS base, loaded on its core) */
     LOCAL(close, LOCAL_YES);              /* (call_here: a pipe's end; anything else: home) */
-    LOCAL(fd_info, LOCAL_YES);            /* (call_here: a pipe or a file, under fd_lock) */              /* (call_here: behind the threads waiting for a core, if any) */
+    LOCAL(fd_info, LOCAL_YES);            /* (call_here: a pipe or a file, under fd_lock) */
+    LOCAL(fd_pipe, LOCAL_YES);            /* (call_here: the new ends; fds through this core's copy) */
+    LOCAL(fd_dup, LOCAL_YES);             /* (call_here: under fd_lock; replacing only a pipe's end) */
+    LOCAL(fd_fcntl, LOCAL_YES);           /* (call_here: anything but a socket) */              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3877,7 +3882,8 @@ static int syscall_here(sysframe_t* r) {
      * (that reads strings, the stack) */
     const char* sp = g_spec[slot].args;
     int numbers = slot == API_SLOT(vm_map) || slot == API_SLOT(vm_unmap) || slot == API_SLOT(vm_protect) ||
-                  slot == API_SLOT(wake) || slot == API_SLOT(wait) || slot == API_SLOT(tls_set);
+                  slot == API_SLOT(wake) || slot == API_SLOT(wait) || slot == API_SLOT(tls_set) ||
+                  slot == API_SLOT(fd_pipe);   /* (its fds: call_here writes them, through the copy) */
     uint32_t nargs = (uint32_t)strlen(sp);
     if (nargs > 6 && in_uvm(r->rsp)) return 0;
     uint64_t reg[6] = { r->rdi, r->rsi, r->rdx, r->rcx, r->r8, r->r9 };
@@ -4014,6 +4020,82 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         }
         spin_unlock_irq(&p->fd_lock, fl);
         if (done) r->rax = 0;
+        return done;
+    }
+    if (slot == API_SLOT(fd_pipe)) {
+        /* a pipe's two new ends: made and installed here (the release of
+         * one, if the second does not fit, takes the pipe lock too) */
+        uintptr_t fds = (uintptr_t)a[0];
+        int flags = (int)a[1];
+        if (!fds || (flags & ~(L_O_NONBLOCK | L_O_CLOEXEC))) return 0;
+        int mapped = in_uvm(fds);
+        if (mapped ? uvm_copy_in_now(p->us, fds, NULL, 2 * sizeof(int), 1) != 0 : !own(p, (const void*)fds, 2 * sizeof(int))) return 0;
+        kfile_t* rd, * wr;
+        if (kfile_pipe(&rd, &wr, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0) != 0) return 0;
+        int v[2];
+        v[0] = fd_install(p, rd, 0, flags & L_O_CLOEXEC);
+        if (v[0] < 0) { kfile_put(wr); r->rax = (uint64_t)(int64_t)v[0]; return 1; }
+        v[1] = fd_install(p, wr, 0, flags & L_O_CLOEXEC);
+        if (v[1] < 0) { fd_close(p, v[0]); r->rax = (uint64_t)(int64_t)v[1]; return 1; }
+        if (mapped) uvm_copy_out_now(p->us, fds, v, sizeof(v));
+        else memcpy((void*)fds, v, sizeof(v));
+        r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(fd_dup)) {
+        /* another descriptor for a description, all under fd_lock: the
+         * reference taken only when a slot is had (none to let go here).
+         * Replacing (BANANA_DUP_TO) only an empty slot or a pipe's end - a
+         * file's or a terminal's last release is the boot core's */
+        int fd = (int)a[0], to = (int)a[1], flags = (int)a[2];
+        if (fd < 0 || fd >= APP_FDS || to < 0 || to >= APP_FDS || to == fd) return 0;
+        int cx = (flags & BANANA_DUP_CLOEXEC) != 0;
+        int rc = -1;
+        kfile_t* old = NULL;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        fs_file_t* ff = f && f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
+        if (f && (f->type != KF_FILE || (ff && ff->used))) {
+            if (flags & BANANA_DUP_TO) {
+                old = p->fdt[to];
+                if (!old || old->type == KF_PIPE) { p->fdt[to] = kfile_ref(f); p->cloexec[to] = (uint8_t)cx; rc = to; }
+                else old = NULL;
+            } else {
+                rc = -24;
+                for (int i = to; i < APP_FDS; i++)
+                    if (!p->fdt[i]) { p->fdt[i] = kfile_ref(f); p->cloexec[i] = (uint8_t)cx; rc = i; break; }
+            }
+        }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (rc == -1) return 0;
+        kfile_put(old);
+        r->rax = (uint64_t)(int64_t)rc;
+        return 1;
+    }
+    if (slot == API_SLOT(fd_fcntl)) {
+        /* the close-on-exec flag and the description's flags, under fd_lock
+         * (a socket's non-blocking flag is the socket's: home) */
+        int fd = (int)a[0], cmd = (int)a[1];
+        long arg = (long)a[2];
+        if (fd < 0 || fd >= APP_FDS || cmd < 1 || cmd > 4) return 0;
+        int done = 0;
+        long rc = 0;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        fs_file_t* ff = f && f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
+        if (f && f->type != KF_SOCK && (f->type != KF_FILE || (ff && ff->used))) {
+            done = 1;
+            if (cmd == 1) rc = p->cloexec[fd] ? 1 : 0;
+            else if (cmd == 2) p->cloexec[fd] = (uint8_t)(arg & 1);
+            else if (cmd == 3) {
+                int rw = f->flags & KF_READ ? (f->flags & (KF_WRITE | KF_APPEND) ? 2 : 0) : 1;
+                rc = rw | (f->flags & KF_APPEND ? L_O_APPEND : 0) | (f->flags & KF_NONBLOCK ? L_O_NONBLOCK : 0);
+            } else
+                f->flags = (f->flags & ~(KF_NONBLOCK | KF_APPEND)) | (arg & L_O_NONBLOCK ? KF_NONBLOCK : 0)
+                         | (f->type == KF_FILE && (arg & L_O_APPEND) ? KF_APPEND : 0);
+        }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (done) r->rax = (uint64_t)rc;
         return done;
     }
     if (slot == API_SLOT(time_utc)) {

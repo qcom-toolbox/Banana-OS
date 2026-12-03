@@ -195,6 +195,13 @@ message.
      its own), `fd_info` of a pipe or a file (read under `fd_lock`, no
      reference taken - a file's last one is let go on core 0). `fd_close`
      now clears close-on-exec with the slot, under the lock.
+   - *Done: pipe, dup, dup2, fcntl.* `fd_pipe` makes and installs both
+     ends on the app's core; `fd_dup` takes its reference under `fd_lock`
+     only once a slot is had, and replaces (dup2) only an empty slot or a
+     pipe's end; `fd_fcntl` on anything but a socket. `fd_install` now
+     finds and takes the free slot under the lock (two cores installing at
+     once could take the same one), and dup2 on core 0 replaces the slot in
+     one step instead of closing it first (POSIX: atomic).
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main
@@ -336,6 +343,20 @@ the four calls during fdcalls, `pool`, `spin` and `selftest posix` from
 `pipe` and `dup` in the loop still go home, so the loop's rate moves
 little. `systest pool` at 4 CPUs: 505-653 rounds/s against 649-663 (this
 host's spread for it has been 274-661); `spin` the same within noise.
+
+`systest fdcalls 3000` with dup2 and fcntl added (19 calls a round), the
+committed build and the one with pipe/dup/dup2/fcntl on the app's core,
+booted in turn, 2 rounds; `fd_pipe` + `fd_dup` + `fd_fcntl` from
+`/proc/syscalls` (on the app's core / sent home):
+
+| Build | calls/s, 4 CPUs | calls/s, 2 CPUs | the three, 4 CPUs | the three, 2 CPUs |
+|---|---|---|---|---|
+| sent home | 37-42 k | 47-51 k | 0 / 16-18 k | 0 / 11-13 k |
+| on the app's core | 86-93 k | 75-83 k | 81-84 k / ~60 | 41-47 k / ~25 |
+
+`systest pool` at 4 CPUs, run twice before and twice after fdcalls, 2
+boots each: 655-715 rounds/s committed, 614-716 new - no change after
+fdcalls; the new build's mean is ~5% lower, inside the spread.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

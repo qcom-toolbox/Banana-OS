@@ -29,7 +29,7 @@
  *   systest fsstat [MS]    a thread per core lists a folder and looks up its
  *                          files for MS ms (2000): lookups a second
  *   systest fdcalls [MS]   a thread per core: sigaction, pipe, write, fd_info,
- *                          dup, close for MS ms (2000): calls a second
+ *                          dup, dup2, fcntl, close for MS ms (2000): calls a second
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1073,8 +1073,18 @@ static int fc_worker(void* arg) {
         if (__banana->fd_info(fds[1], &in) != 0 || in.type != BANANA_FD_PIPE || in.flags != 1 || in.id == rid) g_fcbad = 5;
         int d = __banana->fd_dup(fds[0], 0, 0);
         if (d < 0 || __banana->fd_info(d, &in) != 0 || in.id != rid) g_fcbad = 6;
+        /* fcntl: non-blocking on the write end, close-on-exec on the copy */
+        if (__banana->fd_fcntl(fds[1], 4, 0x800) != 0 || __banana->fd_fcntl(fds[1], 3, 0) != (1 | 0x800)) g_fcbad = 9;
+        if (d >= 0 && (__banana->fd_fcntl(d, 2, 1) != 0 || __banana->fd_fcntl(d, 1, 0) != 1)) g_fcbad = 10;
+        /* dup2 onto a number of its own, twice: the second replaces the first */
+        int t = 200 + (int)id;
+        if (__banana->fd_dup(fds[0], t, BANANA_DUP_TO) != t || __banana->fd_dup(fds[1], t, BANANA_DUP_TO) != t) g_fcbad = 11;
+        unsigned long long wid = 0;
+        if (__banana->fd_info(fds[1], &in) == 0) wid = in.id;
+        if (__banana->fd_info(t, &in) != 0 || in.id != wid || in.cloexec) g_fcbad = 12;
+        if (__banana->close(t) != 0) g_fcbad = 13;
         if (__banana->close(fds[1]) != 0 || __banana->close(fds[0]) != 0 || (d >= 0 && __banana->close(d) != 0)) g_fcbad = 7;
-        g_fcn[id] += 9;
+        g_fcn[id] += 19;
         int c = core_id();
         if (c < 64) __sync_fetch_and_or(&g_fcseen, 1ull << c);
     }
@@ -1106,7 +1116,7 @@ static int t_fdcalls(int ms) {
     int cores = 0;
     for (int k = 0; k < 64; k++) if (g_fcseen & (1ull << k)) cores++;
     if (!t) t = 1;
-    printf("fdcalls: %d threads for %u ms: %lu calls/s (sigaction, pipe, write, fd_info, dup, close), on %d core%s%s%s\n",
+    printf("fdcalls: %d threads for %u ms: %lu calls/s (sigaction, pipe, write, fd_info, dup, dup2, fcntl, close), on %d core%s%s%s\n",
            n, t, (unsigned long)(total * 1000ull / t), cores, cores == 1 ? "" : "s",
            g_fcbad ? " - WRONG ANSWERS" : "", leak ? " - DESCRIPTORS LEFT OVER" : "");
     if (g_fcbad) printf("fdcalls: a call gave a wrong answer (%d)\n", g_fcbad);
