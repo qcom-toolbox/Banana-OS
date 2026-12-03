@@ -378,6 +378,30 @@ The 41 k run at 2 CPUs was a slow one for the host (`spin` 78 k against
 twice after fdcalls, 2 boots each: 1114-1600 rounds/s committed, 1294-1509
 new - the same.
 
+### Other CPU counts and layouts
+
+The build after the fstat step, every selftest group (cores, limits,
+posix, clock, malloc, tlb, heap, syscall, boot, swap, memory) and the
+benchmarks, at each count (QEMU TCG on a 2-core host, one package of N
+cores unless said):
+
+| CPUs | Selftest groups | Notes |
+|---|---|---|
+| 1 | all pass | the checks that need a second core skip themselves |
+| 2, 4 | all pass | (every step) |
+| 8 | all pass | |
+| 16 | all pass | |
+| 32 | all pass | `selftest swap` failed once: its helper compressed after a fixed 2.5 s, while the app was still writing its 32 MiB (32 virtual cores on 2 host cores boot and run slower). It now waits until the app's pages stop growing; passed on 2 boots since |
+| 16 as 2 packages x 4 cores x 2 threads | all pass | topology read right: 8 physical cores, 2 threads each, packages 0 and 1 |
+
+Throughput does not grow past 2 CPUs here: the host has 2 cores, so
+these runs check correctness, not scaling (`systest fdcalls` 180-209 k
+calls/s at 1 CPU, 90-108 k at 4-32: more virtual CPUs than host cores
+cost). Threads off core 0 still go back to it once a second (step 8):
+6 trips a second at 8 CPUs, 12-14 at 16 and 32. The scheduler does not
+use the topology yet (a thread may share a core's two threads while
+another core is idle).
+
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ
 distribution, cache-line contention.

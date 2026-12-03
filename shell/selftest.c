@@ -914,7 +914,17 @@ static uint64_t ram_used(void) { return (uint64_t)kheap_used_bytes() + hmem_used
 
 /* while systest waits: its pages compressed, and how much RAM that gave back */
 static void swap_helper(void) {
+    /* the app writes its pages, then waits 5 s: compressed once they stop
+     * growing (a fixed 2.5 s was too short with many cores on a slow host -
+     * pages still being written as others were compressed) */
     task_sleep_ms(2500);
+    uint64_t last = upage_used_bytes();
+    for (int t = 0, still = 0; t < 40 && still < 2; t++) {
+        task_sleep_ms(250);
+        uint64_t now = upage_used_bytes();
+        still = now == last ? still + 1 : 0;
+        last = now;
+    }
     g_sw_before = ram_used();
     g_sw_pages = zswap_compress_now();
     g_sw_after = ram_used();
