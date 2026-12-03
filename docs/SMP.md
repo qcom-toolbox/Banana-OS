@@ -280,7 +280,19 @@ message.
      `AP_HOME_MAX_MS` (1 s). `/proc/stat` `ap_home` counts the trips. A
      first try kept every thread of the focused app on 100 ms: the trips did
      not change at all (a command run in a terminal is that app).
-   - Still to do: per-CPU timers (the tick is still core 0's).
+   - *Per-CPU timers: tried, measured, held back.* Each other core ran its
+     own local APIC timer (core 0's calibration, every 5 ms) while it ran
+     an app thread, off while idle, and decided its thread's turn itself;
+     core 0's tick stopped looking at them. Against the build before it
+     (QEMU TCG, 2-core host): `systest spin`, `pool` and `fdcalls` within
+     run-to-run noise at 2, 4 and 8 CPUs; the kicks the other cores
+     received (`/proc/interrupts` RES) about the same at 8 CPUs (3,155,
+     2,744, 1,959... before; 3,032, 3,104, 1,981... after) - most come from
+     wakes (`q_push`), not from the tick's scan; core 0's busy time the
+     same (`/proc/stat` cpu0 2,502 and 2,498); and each busy core took
+     ~1,000 more timer interrupts a run. Core 0's scan of the cores every
+     5 ms is not a cost it can be seen paying here. Worth trying again on
+     many cores (32+) on real hardware, where it could be.
 9. **NUMA**: node-local allocation once the topology code reports nodes.
    Single-socket targets don't need it first.
 
