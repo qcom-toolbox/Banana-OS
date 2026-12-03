@@ -268,6 +268,35 @@ message.
      thread (20%) holding back its three render threads (12% each).
 7. **Read-mostly data**: RCU-style (copy, publish, free after a grace
    period) for the task table lookups, the mount table and network routes.
+   - *Audited: nothing to convert there.* The task table is a fixed array
+     indexed by pid (`kernel/task.c g_tasks`), the mount table a fixed
+     array (`kernel/fs.c mounts`), both read without a lock already; routes
+     are read only by `netd` on core 0. `/proc/lockstat` shows no wait on
+     any of them. The read-mostly locks it does show are an address
+     space's `vm_lock` (`uvm_owns`) and a process's `fd_lock`.
+   - *Tried and held back: `vm_lock`.* See "Lock contention" below: a
+     sequence count, outgrown arrays kept until the space goes - its waits
+     left the table, throughput did not move.
+   - *Tried and held back: descriptor lookups for pipe I/O.* A small RCU
+     (`kernel/rcu.c`): a reader bumps a count on its own cache line (odd
+     while inside, interrupts off, a fence), a writer's `rcu_synchronize`
+     waits only for cores seen inside. `pipe_here` took its pipe's
+     reference without `fd_lock` (only while one is left), `kfile_put`
+     waited for readers before freeing. Against the build before (QEMU
+     TCG, 2-core host, 3 runs of `systest pipe`, 2 of `fdcalls` and
+     `pool`):
+
+     | | 4 CPUs before | 4 CPUs after | 8 CPUs before | 8 CPUs after |
+     |---|---|---|---|---|
+     | pipe, 4 KiB writes | 74-79 MB/s | 66-77 | 48-72 | 64-77 |
+     | pipe, round trip | 189-206 us | 187-219 | 189-215 | 179-225 |
+     | `fdcalls` | 70-76 k/s | 79-84 k | 82-96 k | 88-93 k |
+     | `fd_lock` waits | 8,595 | 8,082 | 18,384 | 18,314 |
+
+     All within run-to-run noise; frees waited for a reader 35 and 70
+     times. `fd_lock`'s waits come from its writers (`fd_install`, `dup`,
+     `fcntl`), not from pipe lookups. Back with a workload where readers
+     of one table on many cores are measured waiting.
 8. **The scheduler tick and `AP_HOME_MS`**: per-CPU timers, and signals
    delivered by IPI instead of recalling every thread to core 0 every 100 ms.
    - *Done: the recall.* A thread on another core goes back to core 0 only
