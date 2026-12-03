@@ -137,6 +137,8 @@ message.
      each 50 ms let-go (`task_park` returns 2) instead of returning early.
    - `time_utc` runs anywhere from the cached clock (a sequence counter; the
      CMOS is read on core 0).
+   - `sched_yield` runs anywhere: behind the threads waiting for a core, if
+     any (`task_ap_yield`).
 5. **Kernel work queues on all cores**: driver bottom halves and deferred
    work as work items on per-CPU queues with stealing, instead of kernel
    tasks pinned to core 0.

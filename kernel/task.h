@@ -194,6 +194,7 @@ void task_smp_tick(void);
 int  task_park(volatile int* addr, volatile int* word, int expected, int timeout_ms);   /* (word: addr as the kernel reaches it) */
 int  task_unpark(volatile int* addr, int count);   /* how many it woke */
 int  task_parked(int pid);
+int  task_ap_yield(void);   /* sched_yield on another core: behind the waiting threads, if any (1) */
 /* Park app cores with their task contexts saved before platform suspend. */
 int task_smp_pause(void);
 void task_smp_unpause(void);

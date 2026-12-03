@@ -3345,7 +3345,8 @@ static void spec_init(void) {
     LOCAL(sig_pending, LOCAL_YES);
     LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under appwin.c's lock) */
     LOCAL(win_event, LOCAL_YES);
-    LOCAL(time_utc, LOCAL_YES);           /* (syscall_here: the cached reading; a CMOS read: the boot core) */          /* (syscall_here: the queue under that lock; a resize: the boot core) */
+    LOCAL(time_utc, LOCAL_YES);
+    LOCAL(yield, LOCAL_YES);              /* (call_here: behind the threads waiting for a core, if any) */           /* (syscall_here: the cached reading; a CMOS read: the boot core) */          /* (syscall_here: the queue under that lock; a resize: the boot core) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3737,6 +3738,13 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
          * on its next frame. Ctrl+C and End task: the boot core still sees
          * every thread every AP_HOME_MS (kernel/task.c) */
         appwin_update((int)a[0], p->id);
+        r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(yield)) {
+        /* (on the boot core it also paints and looks for Ctrl+C - here the
+         * boot core does that every AP_HOME_MS anyway) */
+        task_ap_yield();
         r->rax = 0;
         return 1;
     }

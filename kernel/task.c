@@ -1242,6 +1242,16 @@ void task_ap_loop(int cpu) {
     }
 }
 
+/* sched_yield on another core (interrupts off): if threads wait for a
+ * core, this one goes behind them (as at the end of its turn); 1 if it
+ * gave the core away (it runs again later, maybe elsewhere) */
+int task_ap_yield(void) {
+    int c = cpu_id();
+    if (c <= 0 || c >= SMP_MAX_CPUS || !g_ap[c].task || g_sleep_pause || !q_waiting()) return 0;
+    ap_switch_out(&g_ap[c], g_ap[c].task, AP_REQUEUE);
+    return 1;
+}
+
 void task_ap_go_home(void) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS || !g_ap[c].task) return;
