@@ -523,6 +523,40 @@ the space goes. Its waits left the table; `fdcalls`, `fsstat`, `pool` and
 `pipe` stayed within noise at 4 and 8 CPUs (the waiting moved to
 `fd_lock` and the heap). Back when it can be measured paying off.
 
+### Wake-up latency (`systest wakelat`)
+
+`systest wakelat [N [BUSY]]`: a thread stamps the time and wakes another
+(`wait`/`wake`), which reads the clock as soon as it runs; N wakes, with
+BUSY threads spinning meanwhile. Median, 99th percentile and longest.
+
+Before: a thread woken while every core was busy waited for one running
+thread's turn to end (10-60 ms by weight). Now a running thread gives
+way once it has run 4 ms and has had more weighted run time than a
+waiting thread by 4 ms (`wake_preempt`, `kernel/task.c`), and a wake that
+finds every core busy kicks the core it is queued on to look at once.
+
+2000 wakes, QEMU (TCG, 2-core host), microseconds, median / 99%:
+
+| CPUs | busy threads | before | after |
+|---|---|---|---|
+| 2 | 0 | 8-10 / 1,150-2,540 | 13 / 1,620 |
+| 2 | 1 | 1,700-1,740 / 3,100-22,700 | 1,930 / 5,580 |
+| 2 | 4 | 17,400-18,700 / 24,600-24,800 | 200-1,850 / 2,560-8,840 |
+| 4 | 0 | 44-58 / 450-2,370 | 47 / 830 |
+| 4 | 3 | 1,740-1,840 / 9,600-16,400 | 1,750 / 7,010 |
+| 4 | 8 | 1,820-4,150 / 6,700-17,800 | 970-1,160 / 9,200-9,620 |
+| 8 | 0 | 47-51 / 425-1,050 | 48 / 330 |
+| 8 | 7 | 2,270-2,680 / 17,400-29,000 | 2,610 / 15,500 |
+| 8 | 16 | 5,580-6,930 / 36,800-42,500 | 2,040-2,230 / 14,800-16,700 |
+
+With fewer busy threads than cores the wait is the host's (a virtual CPU
+waking from `hlt` on 2 host cores), not the scheduler's; nothing changed
+there. Throughput: `systest pool` at 4 CPUs 593-676 rounds/s before,
+585-673 after (one slow run of the host 428); 8 CPUs 257-338 before,
+351-352 after (one 248); 2 CPUs 772 before, 1,223-1,333 after. `systest
+spin`'s slowest thread 18.0 k -> 22.3 k rounds/s at 4 CPUs, 7.0 k -> 6.4 k
+at 8. A 2 ms threshold was tried too: the 2N-busy median 0.7-0.9 ms at
+4 CPUs, but `pool` there 476-621 rounds/s - a fifth less at worst.
+
 Not measured yet (later steps add each with the change that needs it):
-context-switch cost, scheduler latency, IRQ
-distribution, cache-line contention.
+context-switch cost, IRQ distribution, cache-line contention.

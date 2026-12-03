@@ -346,6 +346,9 @@ static void q_push_on(task_t* t, int c) {
         /* no other core free, but the boot core halted with nothing to do: it
          * takes the task (task_yield) - woken now, not at its next tick */
         else if (i <= 0 && g_boot_idle && cpu_id() != 0 && aff_ok(t, 0)) smp_send_ipi(0, SMP_VEC_KICK);
+        /* every core busy: the one it is queued on looks now whether its
+         * thread gives way (wake_preempt), not at the boot core's next scan */
+        else if (i <= 0 && c != cpu_id()) smp_send_ipi(c, SMP_VEC_KICK);
     }
     irq_restore(f);
 }
@@ -415,6 +418,20 @@ static int q_any_less(uint32_t vr) {
 static uint32_t ap_slice(const task_t* t) {
     uint32_t s = AP_SLICE_MS * t->weight / 1024u;
     return s < 10 ? 10 : s > 60 ? 60 : s;
+}
+
+/* Wake-up preemption: a thread woken while every core is busy waited for
+ * a running one's turn to end (10-60 ms; systest wakelat: ~2 ms median,
+ * 20+ ms at the 99th percentile). Now a running thread gives way once it
+ * has run AP_WAKE_GRAN_MS and has had more (weighted) time than a waiting
+ * one by as much again. 4 ms: 2 ms cut latency a little more but cost
+ * systest pool up to a fifth at 4 cores; 4 ms kept pool at its old rate. */
+#define AP_WAKE_GRAN_MS 4
+static uint32_t now_us(void);
+static int wake_preempt(const ap_t* a, const task_t* t, uint32_t ran) {
+    if (ran < AP_WAKE_GRAN_MS) return 0;
+    uint32_t cur = t->ap_vr + (now_us() - a->since_us) * 1024u / (t->weight ? t->weight : 1024u);
+    return q_any_less(cur - AP_WAKE_GRAN_MS * 1000u);
 }
 
 /* queued threads the boot core may run (affinity: not every one) */
@@ -1371,7 +1388,7 @@ void task_ipi(void) {
     uint32_t ran = timer_ms() - a->since;
     if (ap_due_home(t, ran)) { __sync_fetch_and_add(&g_ap_home_n, 1); ap_switch_out(a, t, AP_HOME); }
     else if (!aff_ok(t, c)) ap_switch_out(a, t, AP_REQUEUE);   /* (its affinity changed: q_push finds it a core) */
-    else if (q_waiting() && ran >= ap_slice(t)) ap_switch_out(a, t, AP_REQUEUE);
+    else if (q_waiting() && (ran >= ap_slice(t) || wake_preempt(a, t, ran))) ap_switch_out(a, t, AP_REQUEUE);
 }
 
 void task_smp_tick(void) {
@@ -1390,7 +1407,7 @@ void task_smp_tick(void) {
         uint32_t ran = now - a->since;
         task_t* t = a->task;
         if (!t) continue;
-        if (ap_due_home(t, ran) || !aff_ok(t, c) || (q_waiting() && ran >= ap_slice(t))) smp_send_ipi(c, SMP_VEC_KICK);
+        if (ap_due_home(t, ran) || !aff_ok(t, c) || (q_waiting() && (ran >= ap_slice(t) || wake_preempt(a, t, ran)))) smp_send_ipi(c, SMP_VEC_KICK);
     }
 }
 

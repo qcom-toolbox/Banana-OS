@@ -34,6 +34,8 @@
  *                          one core's hyperthreads while another core is empty
  *   systest tcp [MIB]      MIB MiB through a loopback TCP connection, read with
  *                          recv() then read(): MB/s
+ *   systest wakelat [N [BUSY]]  how long a woken thread takes to run (N wakes,
+ *                          BUSY spinning threads): median, 99%, longest
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1313,6 +1315,71 @@ static int t_tcp(int mib) {
     return bad;
 }
 
+/* wakelat: how long a woken thread takes to run. A waker stamps the time
+ * (uptime_ns) and wakes a sleeper (wait/wake), which reads the clock as
+ * soon as it runs; N rounds, a short pause between, while BUSY threads
+ * spin on the other cores (0: idle cores). Median, 99th percentile and
+ * longest, microseconds. */
+#define WL_MAX 4000
+static volatile int g_wlword, g_wlstop, g_wlready;
+static volatile unsigned long long g_wlstamp;
+static unsigned g_wlus[WL_MAX];
+static int g_wln;
+
+static unsigned long long wl_now(void) { unsigned long long t = 0; __banana->uptime_ns(&t); return t; }
+
+static int wl_sleeper(void* arg) {
+    (void)arg;
+    for (int i = 0; i < g_wln; i++) {
+        int seen = g_wlword;
+        g_wlready = 1;
+        while (g_wlword == seen) __banana->wait(&g_wlword, seen, 1000);
+        unsigned long long d = wl_now() - g_wlstamp;
+        g_wlus[i] = (unsigned)(d / 1000ull);
+    }
+    return 0;
+}
+
+static int wl_busy(void* arg) {
+    (void)arg;
+    while (!g_wlstop) for (volatile int k = 0; k < 1000; k++) {}
+    return 0;
+}
+
+static int wl_cmp(const void* a, const void* b) {
+    unsigned x = *(const unsigned*)a, y = *(const unsigned*)b;
+    return x < y ? -1 : x > y;
+}
+
+static int t_wakelat(int n, int busy) {
+    if (!BANANA_HAS(__banana, uptime_ns)) { printf("wakelat: no uptime_ns\n"); return 1; }
+    if (n <= 0 || n > WL_MAX) n = 2000;
+    if (busy < 0) busy = 0;
+    if (busy > 64) busy = 64;
+    g_wln = n;
+    g_wlstop = 0;
+    int ids[64];
+    for (int k = 0; k < busy; k++) ids[k] = banana_thread(wl_busy, 0);
+    banana_sleep(100);
+    int sl = banana_thread(wl_sleeper, 0);
+    for (int i = 0; i < n; i++) {
+        while (!g_wlready) for (volatile int k = 0; k < 50; k++) {}
+        g_wlready = 0;
+        for (volatile int k = 0; k < 2000; k++) {}       /* (asleep by now, mostly) */
+        g_wlstamp = wl_now();
+        __sync_fetch_and_add(&g_wlword, 1);
+        __banana->wake(&g_wlword, 1);
+        if (i % 64 == 63) banana_sleep(1);
+    }
+    banana_join(sl);
+    g_wlstop = 1;
+    for (int k = 0; k < busy; k++) if (ids[k] > 0) banana_join(ids[k]);
+    qsort(g_wlus, (size_t)n, sizeof g_wlus[0], wl_cmp);
+    printf("wakelat: %d wakes, %d busy threads: median %u us, 99%% under %u us, longest %u us\n",
+           n, busy, g_wlus[n / 2], g_wlus[n * 99 / 100], g_wlus[n - 1]);
+    return 0;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1343,8 +1410,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
     if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
     if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
+    if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | wakelat [N [BUSY]]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }
