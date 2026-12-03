@@ -172,6 +172,17 @@ message.
    period) for the task table lookups, the mount table and network routes.
 8. **The scheduler tick and `AP_HOME_MS`**: per-CPU timers, and signals
    delivered by IPI instead of recalling every thread to core 0 every 100 ms.
+   - *Done: the recall.* A thread on another core goes back to core 0 only
+     when core 0 has something for it (`app_wants_home`, flags only): a
+     signal it does not block, a kill, End task or an exit - at once (core
+     0's SMP tick looks every 5 ms and kicks that core); the focused
+     terminal app's main thread and a web page's app every `AP_HOME_MS`
+     (100 ms) as before - keys are polled on core 0 (`breathe`), and the
+     page's CPU budget is checked there; any other thread every
+     `AP_HOME_MAX_MS` (1 s). `/proc/stat` `ap_home` counts the trips. A
+     first try kept every thread of the focused app on 100 ms: the trips did
+     not change at all (a command run in a terminal is that app).
+   - Still to do: per-CPU timers (the tick is still core 0's).
 9. **NUMA**: node-local allocation once the topology code reports nodes.
    Single-socket targets don't need it first.
 
@@ -245,6 +256,21 @@ back later to more bytes.
 posix`): before step 4 `ticks_ms` 283,839 / `uptime_ns` 275,270 calls made on
 core 0, none on another core; after, 250,255 / 237,282 done on the app's core
 and 628 / 4 on core 0; `wait` 7,421 and `wake` 13,531 on the app's core.
+
+`systest spin 3000` (step 8): a busy thread per core for 3 s, no calls at
+all, run in the foreground of the serial console; the work done and the
+trips to core 0 (`/proc/stat` `ap_home`). Both images have the counter;
+booted in turn, 2 rounds of 3 runs:
+
+| Build | trips/s, 4 CPUs | trips/s, 2 CPUs | rounds/s, 4 CPUs | rounds/s, 2 CPUs |
+|---|---|---|---|---|
+| every thread every 100 ms | 26-27 | 9 | 89-103 k | 52-91 k |
+| only when core 0 has something | 2-3 | 0-1 | 92-100 k | 88-94 k |
+
+Ctrl+C on `systest spin 60000` (main thread sleeping on core 0) and on
+`systest spin 60000 join` (main thread waiting on another core): stopped
+every time in both builds; the prompt back after 0.4-2.9 s before and
+0.8-2.0 s after (the serial console's own pace), 0.08-0.15 s with `join`.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

@@ -2890,9 +2890,20 @@ static unsigned long long a_sig_pending(void) {
 }
 
 /* 1 if the calling thread has a signal to take now (a wait should end) */
+static int sig_ready(app_proc_t* p, sigstate_t* st);
+
 static int sig_waiting(app_proc_t* p) {
 #ifdef __x86_64__
-    sigstate_t* st = sig_state(p);
+    return sig_ready(p, sig_state(p));
+#else
+    (void)p;
+    return 0;                                   /* (32-bit: nothing is delivered) */
+#endif
+}
+
+/* (64-bit) a signal for the thread with state st that would do something */
+__attribute__((unused)) static int sig_ready(app_proc_t* p, sigstate_t* st) {
+#ifdef __x86_64__
     uint64_t ready = (st->pending | p->sig_pending) & ~st->blocked;
     /* (one that would be dropped - ignored, or CHLD CONT URG WINCH left as
      * they are - wakes nothing: a sleep goes on after a ^Z and fg) */
@@ -2904,9 +2915,29 @@ static int sig_waiting(app_proc_t* p) {
     }
     return ready != 0;
 #else
-    (void)p;
-    return 0;                                   /* (32-bit: nothing is delivered) */
+    (void)p; (void)st;
+    return 0;
 #endif
+}
+
+/* (any core, the tick's interrupt too: flags only) what the boot core has
+ * for task pid's app thread, running on another core (kernel/task.h) */
+int app_wants_home(int pid) {
+    if (pid < 0 || pid >= TASK_MAX || !g_pid_app[pid]) return 1;
+    app_proc_t* p = &g_procs[g_pid_app[pid] - 1];
+    if (!p->used) return 1;
+    if (p->exit_req || p->kill_req || appwin_kill_requested(p->id)) return 2;
+#ifdef __x86_64__
+    int ti = g_pid_thr[pid] - 1;
+    sigstate_t* st = ti >= 0 && ti < APP_THREADS ? &p->threads[ti].sig : &p->msig;
+    if (sig_ready(p, st)) return 2;
+#endif
+    /* a web page's app has its CPU budget checked on the boot core; keys
+     * for the focused terminal app (Ctrl+C) are read there too (breathe:
+     * the keyboard is polled) - by any of its threads, so its main thread
+     * goes now and then (and often is there already, waiting) */
+    if (p->web_restricted || (focused(p) && !g_pid_thr[pid])) return 1;
+    return 0;
 }
 
 /* the computer's memory for apps, in bytes: what there is and what is free
@@ -3824,15 +3855,16 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
     if (slot == API_SLOT(win_update)) {
         /* the frame copied into what the desktop shows, here (kernel/appwin.c
          * keeps it apart from the desktop drawing it); the desktop draws it
-         * on its next frame. Ctrl+C and End task: the boot core still sees
-         * every thread every AP_HOME_MS (kernel/task.c) */
+         * on its next frame. End task: the tick sends the thread home at
+         * once (app_wants_home) */
         appwin_update((int)a[0], p->id);
         r->rax = 0;
         return 1;
     }
     if (slot == API_SLOT(yield)) {
         /* (on the boot core it also paints and looks for Ctrl+C - here the
-         * boot core does that every AP_HOME_MS anyway) */
+         * tick sends a focused terminal app's thread home every AP_HOME_MS
+         * for that) */
         task_ap_yield();
         r->rax = 0;
         return 1;

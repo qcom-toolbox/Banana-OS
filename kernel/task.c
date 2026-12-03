@@ -219,7 +219,24 @@ typedef struct ap {
 /* the shared counter in microseconds (32 bits: differences only) */
 static uint32_t now_us(void) { return (uint32_t)(timer_counter() / 1000u); }
 #define AP_SLICE_MS 20            /* a core's turn when more tasks than cores want one */
-#define AP_HOME_MS  100           /* the boot core sees each task this often (Ctrl+C, End task, painting) */
+#define AP_HOME_MS  100           /* a thread the boot core may have work for (app_wants_home 1) goes home this often */
+#define AP_HOME_MAX_MS 1000       /* ... and any thread at least this often, even with nothing for it */
+
+/* Sent home by the tick (task_ipi), not by its own call: /proc/stat ap_home */
+static volatile uint64_t g_ap_home_n;
+uint64_t task_ap_home_count(void) { return g_ap_home_n; }
+
+/* the thread on a core, running for ran ms: due back on the boot core? A
+ * signal, a kill, End task: at once (app_wants_home 2 - the boot core's
+ * tick looks every 5 ms and kicks the core). The focused terminal app's
+ * main thread and a web page's app's threads: every AP_HOME_MS, as before
+ * (Ctrl+C is read from the keyboard there; the page's CPU budget). Any
+ * other: every AP_HOME_MAX_MS - the boot core has nothing for it */
+static int ap_due_home(task_t* t, uint32_t ran) {
+    if (ran >= AP_HOME_MAX_MS) return 1;
+    int w = app_wants_home((int)t->pid);
+    return w >= 2 || (w == 1 && ran >= AP_HOME_MS);
+}
 
 static ap_t g_ap[SMP_MAX_CPUS];
 static volatile int g_sleep_pause;
@@ -1266,7 +1283,7 @@ void task_ipi(void) {
     if (!t) return;                         /* the idle loop looks at the queue itself */
     if(g_sleep_pause){ap_switch_out(a,t,AP_HOME);return;}
     uint32_t ran = timer_ms() - a->since;
-    if (ran >= AP_HOME_MS) ap_switch_out(a, t, AP_HOME);
+    if (ap_due_home(t, ran)) { __sync_fetch_and_add(&g_ap_home_n, 1); ap_switch_out(a, t, AP_HOME); }
     else if (q_waiting() && ran >= ap_slice(t)) ap_switch_out(a, t, AP_REQUEUE);
 }
 
@@ -1286,7 +1303,7 @@ void task_smp_tick(void) {
         uint32_t ran = now - a->since;
         task_t* t = a->task;
         if (!t) continue;
-        if (ran >= AP_HOME_MS || (q_waiting() && ran >= ap_slice(t))) smp_send_ipi(c, SMP_VEC_KICK);
+        if (ap_due_home(t, ran) || (q_waiting() && ran >= ap_slice(t))) smp_send_ipi(c, SMP_VEC_KICK);
     }
 }
 

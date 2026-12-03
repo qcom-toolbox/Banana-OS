@@ -21,6 +21,10 @@
  *                          reads it, every byte checked; then 1 MiB in odd
  *                          small writes; then a ping-pong of one byte; prints
  *                          MB/s, the cores they used, the round trip
+ *   systest spin [MS]      a busy thread per core for MS ms (2000), no calls:
+ *                          the work done, task switches and trips to the
+ *                          first core per second (/proc/stat); with "join"
+ *                          the main thread waits for them for ever (Ctrl+C)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -843,6 +847,76 @@ static int pipe_pong(void) {
     return bad;
 }
 
+/* spin: one busy thread per core for MS ms, making no system calls at all:
+ * the work done, and how often those threads were taken off their cores
+ * (/proc/stat: ctxt, every task switch; ap_home, sent to the first core by
+ * its tick - for nothing, unless it had a signal or a kill for them) */
+#define SPIN_MAX 16
+static volatile int g_spin_stop;
+static volatile unsigned long g_spin_work[SPIN_MAX];
+static volatile unsigned g_spin_sink;
+
+static int spin_worker(void* arg) {
+    long id = (long)arg;
+    unsigned x = (unsigned)id + 1;
+    while (!g_spin_stop) {
+        for (int i = 0; i < 4096; i++) x = x * 1103515245u + 12345u;
+        g_spin_work[id]++;
+    }
+    g_spin_sink += x;
+    return 0;
+}
+
+static unsigned long long proc_stat(const char* key) {
+    FILE* f = fopen("/proc/stat", "r");
+    if (!f) return 0;
+    char line[256];
+    size_t kl = strlen(key);
+    unsigned long long v = 0;
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, key, kl) && line[kl] == ' ') { v = strtoull(line + kl + 1, NULL, 10); break; }
+    fclose(f);
+    return v;
+}
+
+static int t_spin(int ms, int join) {
+    int n = banana_cpus();
+    if (n < 1) n = 1;
+    if (n > SPIN_MAX) n = SPIN_MAX;
+    int ids[SPIN_MAX];
+    g_spin_stop = 0;
+    for (int k = 0; k < n; k++) {
+        g_spin_work[k] = 0;
+        ids[k] = banana_thread(spin_worker, (void*)(long)k);
+        if (ids[k] <= 0) { printf("spin: no thread\n"); g_spin_stop = 1; return 1; }
+    }
+    /* "join": the main thread waits for a thread that never ends - only
+     * Ctrl+C (or a kill) stops it (a Ctrl+C test: nothing of the app sleeps
+     * on the first core then) */
+    if (join) { banana_join(ids[0]); return 1; }
+    banana_sleep(200);                      /* (they spread over the cores) */
+    unsigned long w0[SPIN_MAX], w1[SPIN_MAX];
+    unsigned long long c0 = proc_stat("ctxt"), h0 = proc_stat("ap_home");
+    unsigned t0 = banana_ticks();
+    for (int k = 0; k < n; k++) w0[k] = g_spin_work[k];
+    banana_sleep((unsigned)ms);
+    for (int k = 0; k < n; k++) w1[k] = g_spin_work[k];
+    unsigned t = banana_ticks() - t0;
+    unsigned long long c1 = proc_stat("ctxt"), h1 = proc_stat("ap_home");
+    g_spin_stop = 1;
+    int bad = 0;
+    for (int k = 0; k < n; k++) if (banana_join(ids[k]) != 0) bad = 1;
+    unsigned long long work = 0;
+    unsigned long least = ~0ul;
+    for (int k = 0; k < n; k++) { unsigned long d = w1[k] - w0[k]; work += d; if (d < least) least = d; }
+    if (!t) t = 1;
+    printf("spin: %d threads for %u ms: %llu rounds/s (the slowest thread %lu/s), %llu task switches/s, %llu sent to the first core/s\n",
+           n, t, work * 1000ull / t, (unsigned long)(least * 1000ull / t),
+           (c1 - c0) * 1000ull / t, (h1 - h0) * 1000ull / t);
+    if (!least) { printf("spin: a thread did nothing\n"); bad = 1; }
+    return bad;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -868,7 +942,8 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "syscall")) return t_syscall();
     if (!strcmp(m, "tlb")) return t_tlb();
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB]\n"
+    if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

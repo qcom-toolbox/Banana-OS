@@ -177,6 +177,8 @@ static void t_cores(void) {
     /* a pipe between two threads: on other cores read / write run there
      * (kernel/app.c pipe_here), every byte checked */
     report("a pipe between two threads: every byte in order", run("pipe", "8", NULL) == 0, "");
+    /* busy threads making no calls: the first core leaves them be (spin) */
+    report("busy threads on every core: each one gets work done", run("spin", "1000", NULL) == 0, "");
 }
 
 static void t_clock(void) {

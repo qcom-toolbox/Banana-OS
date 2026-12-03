@@ -147,6 +147,12 @@ uint32_t task_core_pct(int cpu);
 /* ... and the milliseconds it ran tasks since boot (the rest: idle - /proc/stat) */
 uint64_t task_core_busy_ms(int cpu);
 uint64_t task_ctxt_switches(void);      /* task switches on every core since boot (/proc/stat) */
+uint64_t task_ap_home_count(void);      /* app threads the tick sent back to the boot core (/proc/stat ap_home) */
+/* kernel/app.c, from any core (the tick's interrupt too): what the boot
+ * core has for task pid's app thread - 0 nothing, 1 a look now and then
+ * (focused terminal app's main thread, web page app, not an app), 2 now
+ * (signal, kill) */
+int app_wants_home(int pid);
 
 /* ── other processor cores (kernel/smp.c starts them) ───────────────
  * Kernel code only ever runs on the boot core: the kernel is written for
