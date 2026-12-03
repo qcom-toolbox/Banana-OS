@@ -22,12 +22,26 @@ static volatile int g_open;
 #define WAITERS 64
 static volatile int g_waiter[WAITERS];   /* tasks in kpipe_wait (pid + 1) */
 
+static volatile int g_parked;      /* app threads parked on g_gen, on other cores (kpipe_park) */
+
 static void changed(void) {
-    g_gen++;
+    /* (a locked add: the read of g_parked below cannot pass it - a thread
+     * parking now either sees the new number or is seen) */
+    __sync_fetch_and_add(&g_gen, 1);
     for (int i = 0; i < WAITERS; i++) {
         int w = g_waiter[i];
         if (w) task_wake(w - 1);
     }
+    if (g_parked) task_unpark((volatile int*)&g_gen, 0);
+}
+
+/* an app thread on another core waits for the next change (gen: what
+ * kpipe_generation said before it looked): task_park's result, -1 not here */
+int kpipe_park(uint32_t gen, int timeout_ms) {
+    __sync_fetch_and_add(&g_parked, 1);
+    int rc = task_park((volatile int*)&g_gen, (volatile int*)&g_gen, (int)gen, timeout_ms);
+    __sync_fetch_and_sub(&g_parked, 1);
+    return rc;
 }
 
 uint32_t kpipe_generation(void) { return g_gen; }
@@ -197,7 +211,9 @@ long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
     kpipe_t* p = f->out;
     if (!p) { spin_unlock_irq(&g_lock, fl); return f->is_sock ? -32 : -9; }
     if (p->readers <= 0) { spin_unlock_irq(&g_lock, fl); return -32; }
-    if (!p->buf || KPIPE_SIZE - p->len < n) { spin_unlock_irq(&g_lock, fl); return -11; }
+    /* (no buffer yet: kpipe_write makes it - the caller goes there) */
+    if (!p->buf) { spin_unlock_irq(&g_lock, fl); return -12; }
+    if (KPIPE_SIZE - p->len < n) { spin_unlock_irq(&g_lock, fl); return -11; }
     uint32_t put = (uint32_t)n;
     uint32_t at = (p->head + p->len) % KPIPE_SIZE;
     uint32_t first = KPIPE_SIZE - at;

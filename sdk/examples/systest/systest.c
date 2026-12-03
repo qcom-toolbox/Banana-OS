@@ -19,7 +19,8 @@
  *                          page must read zero; exit code 100 + the cores seen
  *   systest pipe [MIB]     a thread writes MIB MiB (32) into a pipe, another
  *                          reads it, every byte checked; then 1 MiB in odd
- *                          small writes; prints MB/s and the cores they used
+ *                          small writes; then a ping-pong of one byte; prints
+ *                          MB/s, the cores they used, the round trip
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -802,9 +803,50 @@ static int pipe_pass(unsigned long total, unsigned long step, const char* what) 
     return bad;
 }
 
+/* ping-pong: one byte there and back through two pipes, PONG_ROUNDS times -
+ * each side waits for the other every time (a wake each, not a stream) */
+#define PONG_ROUNDS 2000
+static int g_pa[2], g_pb[2];
+
+static int pong_thread(void* arg) {
+    (void)arg;
+    unsigned char c;
+    for (int i = 0; i < PONG_ROUNDS; i++) {
+        if (__banana->read(g_pa[0], &c, 1) != 1) return 1;
+        c++;
+        if (__banana->write(g_pb[1], &c, 1) != 1) return 1;
+    }
+    return 0;
+}
+
+static int pipe_pong(void) {
+    if (__banana->fd_pipe(g_pa, 0) != 0) { printf("pipe: no pipe\n"); return 1; }
+    if (__banana->fd_pipe(g_pb, 0) != 0) { printf("pipe: no pipe\n"); return 1; }
+    int id = banana_thread(pong_thread, NULL);
+    if (id <= 0) { printf("pipe: no thread\n"); return 1; }
+    unsigned char c = 0;
+    int bad = 0;
+    unsigned t0 = banana_ticks();
+    for (int i = 0; i < PONG_ROUNDS; i++) {
+        unsigned char want = (unsigned char)(c + 1);
+        if (__banana->write(g_pa[1], &c, 1) != 1 || __banana->read(g_pb[0], &c, 1) != 1 || c != want) {
+            printf("pipe: ping-pong round %d went wrong\n", i);
+            bad = 1;
+            break;
+        }
+    }
+    unsigned ms = banana_ticks() - t0;
+    __banana->close(g_pa[1]);
+    if (banana_join(id) != 0 && !bad) { printf("pipe: the ping-pong thread failed\n"); bad = 1; }
+    __banana->close(g_pa[0]); __banana->close(g_pb[0]); __banana->close(g_pb[1]);
+    printf("pipe: ping-pong: %d round trips of one byte in %u ms (%u us each)\n", PONG_ROUNDS, ms, ms * 1000u / PONG_ROUNDS);
+    return bad;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
+    bad |= pipe_pong();
     return bad;
 }
 

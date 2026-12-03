@@ -156,7 +156,14 @@ message.
      for the whole write (up to 16 KiB, all or nothing:
      `kpipe_write_all_now`). Anything else - files, terminals, sockets, a
      read or write that would wait, a write with no reader (SIGPIPE) - goes
-     home before anything changed. Waiting for a pipe still happens on core 0.
+     home before anything changed.
+   - *Done: waiting for a pipe on the app's core.* A read with nothing there
+     or a write without room parks on its own core (`kpipe_park`: any pipe
+     change wakes it, it tries again - maybe on another core); a signal, a
+     kill or an exit sends it home first. A pipe not written yet goes home
+     (`kpipe_write_all_now` -12: its buffer is made there - the first try
+     parked on -11 for it, and both ends slept for ever). A spin of 20 us
+     before parking was tried and measured: no difference, dropped.
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main
@@ -218,6 +225,21 @@ second round only):
 |---|---|---|---|---|
 | before | 28-36 MB/s | 32-37 MB/s | 6.7-8.1 MB/s | 5.8-7.4 MB/s |
 | pipes on the app's core | 73-92 MB/s | 53-74 MB/s | 27-29 MB/s | 13.8-17.5 MB/s, none on core 0 |
+
+Waiting on the app's core too (`systest pipe` adds a ping-pong: one byte
+there and back through two pipes, 2000 times - a wake each way). The
+committed build and the new one with the same systest, booted in turn, 2
+rounds of 3 runs:
+
+| Build | 4 KiB, 2 CPUs | 4 KiB, 4 CPUs | 100-byte, 2 CPUs | 100-byte, 4 CPUs | ping-pong, 2 CPUs | ping-pong, 4 CPUs |
+|---|---|---|---|---|---|---|
+| pipes on the app's core | 86-99 MB/s | 42-78 MB/s | 22-32 MB/s | 13-17 MB/s | 429-530 us | 484-674 us |
+| waits there too | 74-100 MB/s | 67-78 MB/s | 22-29 MB/s | 10.5-12.9 MB/s | 210-375 us | 172-204 us |
+
+The round trip is 2.5-3x faster at 4 CPUs; 100-byte writes at 4 CPUs are
+slower: the reader, woken at once, reads about twice as often (~7000 reads
+for the MiB instead of ~3400) - a reader that went to core 0 to wait came
+back later to more bytes.
 
 `/proc/syscalls` for the same workload (download, `selftest cores`, `selftest
 posix`): before step 4 `ticks_ms` 283,839 / `uptime_ns` 275,270 calls made on

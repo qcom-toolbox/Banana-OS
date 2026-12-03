@@ -3715,10 +3715,13 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
 
 /* ── read / write of a pipe, on another core ──────────────────────────
- * Done here when it can be done at once: a read with something waiting
- * (or the end), a write with room for all of it (up to PIPE_HERE bytes).
- * Anything else - another kind of file, a read or write that would wait, a
- * write with no reader (SIGPIPE) - goes home before anything changed. The
+ * Done here: a read with something waiting (or the end), a write with room
+ * for all of it (up to PIPE_HERE bytes); one that must wait sleeps here
+ * (kpipe_park: any change to a pipe wakes it, and it tries again - maybe on
+ * another core, so from the start). Anything else - another kind of file, a
+ * write with no reader (SIGPIPE), a pipe not written yet (its buffer is
+ * made there), a signal waiting - goes home before
+ * anything changed. The
  * pipe has its own lock (kernel/kfile.c); the descriptor is taken under the
  * process's fd_lock, so a close by another thread cannot free it under us.
  * Memory in the mapped region goes through this core's buffer, by the page
@@ -3745,23 +3748,33 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     int mapped = in_uvm(buf);
     if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
     if (!mapped && !own(p, (const void*)buf, n)) goto out;
-    uint8_t* k = (uint8_t*)buf;
-    if (mapped) {
-        if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
-        if (!g_pipe_buf[c]) goto out;
-        k = g_pipe_buf[c];
-        /* (a read: every page there and writable first - what is taken from
-         * the pipe must reach the app) */
-        if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
-    }
-    if (wr) {
-        rc = kpipe_write_all_now(f, k, n);
-        if (rc == -11 && (f->flags & KF_NONBLOCK)) { done = 1; goto out; }
-        if (rc < 0) goto out;                        /* (no room, or SIGPIPE: home) */
-    } else {
-        rc = kpipe_read(f, k, n);
-        if (rc == -11 && !(f->flags & KF_NONBLOCK)) goto out;
-        if (rc > 0 && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+    for (;;) {
+        c = cpu_id();                                /* (after a sleep: maybe another core) */
+        if (c <= 0 || c >= SMP_MAX_CPUS) goto out;
+        uint32_t gen = kpipe_generation();
+        uint8_t* k = (uint8_t*)buf;
+        if (mapped) {
+            if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+            if (!g_pipe_buf[c]) goto out;
+            k = g_pipe_buf[c];
+            /* (a read: every page there and writable first - what is taken
+             * from the pipe must reach the app) */
+            if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
+        }
+        if (wr) rc = kpipe_write_all_now(f, k, n);
+        else {
+            rc = kpipe_read(f, k, n);
+            if (rc > 0 && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+        }
+        if (rc != -11 || (f->flags & KF_NONBLOCK)) {
+            if (rc == -32 || (rc < 0 && rc != -11 && wr)) goto out;     /* (SIGPIPE and the like: home) */
+            break;
+        }
+        /* it must wait: here, unless something is for the boot core */
+        if (p->exit_req || p->kill_req || sig_waiting(p)) goto out;
+        int pr = kpipe_park(gen, -1);
+        if (pr < 0) goto out;
+        /* (woken or only let go, every PARK_SLICE_MS: look again) */
     }
     done = 1;
     g_pipe_here[c][wr]++;

@@ -87,7 +87,8 @@ int  kfile_socketpair(kfile_t** a, kfile_t** b, int flags);
  * (n <= KPIPE_ATOMIC and room for it) or moves what fits. */
 long kpipe_read(kfile_t* f, void* buf, unsigned long n);
 long kpipe_write(kfile_t* f, const void* buf, unsigned long n);
-long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n);   /* all or nothing (-11) */
+long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n);   /* all or nothing (-11; -12: no buffer yet, kpipe_write makes it) */
+int  kpipe_park(uint32_t gen, int timeout_ms);   /* another core: sleep there until a pipe changes (task_park) */
 int  kpipe_poll(kfile_t* f, int events);       /* KF_POLL* ready now */
 int  kpipe_nread(kfile_t* f);                  /* FIONREAD */
 int  kpipe_shutdown(kfile_t* f, int how);      /* socket pair: SHUT_RD 0, WR 1, RDWR 2 */
