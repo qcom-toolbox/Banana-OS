@@ -8,6 +8,7 @@
 #include "serial.h"
 #include "blockdev.h"
 #include "idt.h"
+#include "msi.h"
 
 /*
  * NVMe: one admin queue pair and one I/O queue pair per controller, both
@@ -32,7 +33,8 @@ typedef struct {
     uint64_t* prps;               /* the PRP list for the bounce buffer */
     uint32_t sectors;             /* namespace 1, 512-byte sectors (28-bit API) */
     uint32_t max_sect;            /* sectors a command takes (MDTS; 2 MiB at most: one PRP list page) */
-    uint8_t  irq;                 /* its INTx line (0: none - polled) */
+    uint8_t  irq;                 /* its INTx line or MSI IRQ (0: none - polled) */
+    uint8_t  msix;                /* MSI-X: INTMS / INTMC not used (the table masks) */
     char     model[41];
     blockdev_t* bd;
     iowait_t w;                   /* one command at a time (one bounce buffer, one PRP list); who waits */
@@ -78,7 +80,7 @@ static int submit(nvme_t* n, int qid, uint32_t* cmd) {
     memcpy(sq + (uint32_t)*tail * sqe, cmd, 64);
     if (sqe > 64) memset(sq + (uint32_t)*tail * sqe + 64, 0, sqe - 64);
     *tail = (uint16_t)((*tail + 1) % QDEPTH);
-    if (n->irq) w32(n, 0x10, 1u);                                   /* INTMC: vector 0 on (the handler masks it) */
+    if (n->irq && !n->msix) w32(n, 0x10, 1u);                       /* INTMC: vector 0 on (the handler masks it) */
     w32(n, 0x1000 + (uint32_t)(2 * qid) * n->dstrd, *tail);          /* SQ tail doorbell */
     cqwait_t cw = { cq, head, phase };
     for (;;) {
@@ -147,7 +149,10 @@ static int start_controller(nvme_t* n, const pci_dev_t* pd) {
     /* INTx on when there is a line (the handler masks the vector: no storm on a
      * shared level-triggered line), off - polled - when there is none */
     pci_write16(pd->bus, pd->dev, pd->fn, 0x04, (uint16_t)(n->irq ? pcmd & ~(1u << 10) : pcmd | (1u << 10)));
-    if (n->irq) irq_install(n->irq, nvme_irq);
+    int mirq = msi_install(pd, nvme_irq, "nvme");      /* (MSI-X on QEMU's and most real ones) */
+    n->msix = 0;
+    if (mirq >= 0) { n->irq = (uint8_t)mirq; n->msix = (uint8_t)msi_is_msix(mirq); }
+    else if (n->irq) irq_install(n->irq, nvme_irq);
     w32(n, 0x14, (4u << 20) | ((n->io_sqe == 128 ? 7u : 6u) << 16) | 1u);   /* CQ entry 16 B, SQ entry 64 (128) B, 4 KiB pages, enable */
     t0 = timer_ms();
     while (!(r32(n, 0x1C) & 1)) {
@@ -245,7 +250,7 @@ int nvme_write(int idx, uint32_t lba, uint32_t count, const void* buf) { return 
 static void nvme_irq(void) {
     for (int i = 0; i < NVME_MAX; i++)
         if (g_nv[i].irq && g_nv[i].regs) {
-            w32(&g_nv[i], 0x0C, 1u);                    /* (one being started too) */
+            if (!g_nv[i].msix) w32(&g_nv[i], 0x0C, 1u);   /* INTMS (one being started too) */
             io_wake(&g_nv[i].w);
         }
 }

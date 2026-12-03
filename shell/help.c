@@ -582,8 +582,8 @@ static const page_t PAGES[] = {
       "its memory and I/O regions and the Banana OS driver in use; -n prints the numbers only.",
       "-v|interrupt, regions, driver\n-n|numeric IDs", "lspci\nlspci -v", "devmgr, lsusb" },
     { "irqaffinity", "hardware", "irqaffinity [IRQ|all CPU]", "which processor core takes each device interrupt",
-      "Lists the devices whose interrupts come as MSI (message-signalled: the network card, the SATA and USB 3 "
-      "controllers, when they have it) and the core each goes to; with IRQ and CPU, sends that one (or all) to "
+      "Lists the devices whose interrupts come as MSI or MSI-X (message-signalled: network cards, SATA, NVMe, "
+      "virtio and USB 3 controllers, when they have it) and the core each goes to; with IRQ and CPU, sends that one (or all) to "
       "that core. They start on core 0. Interrupts through the 8259 (lines 0-15) reach core 0 only. "
       "\"nomsi\" on the kernel command line turns MSI off. Counts per core: /proc/interrupts.",
       "IRQ CPU|send IRQ to core CPU\nall CPU|every MSI interrupt", "irqaffinity\nirqaffinity 16 1\nirqaffinity all 0", "lspci, cat /proc/interrupts" },

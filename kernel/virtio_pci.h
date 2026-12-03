@@ -25,6 +25,7 @@
 
 typedef struct {
     int      modern;
+    int      msix;                      /* its MSI-X is on: every interrupt is vector 0 (vio_msix) */
     uint16_t io;                        /* legacy: the port block */
     volatile uint8_t* common;           /* modern: the configuration structures */
     volatile uint8_t* notify;
@@ -50,6 +51,13 @@ void     vio_driver_ok(vio_t* v);
 void     vio_failed(vio_t* v);
 void     vio_notify(vio_t* v, int qi);
 uint8_t  vio_isr(vio_t* v);             /* reading it acknowledges the interrupt */
+/* after msi_install gave MSI-X (kernel/msi.h), before the device
+ * configuration and the queues: the configuration change and every queue
+ * on vector 0 (the legacy device configuration moves 4 bytes on); 0 = ok */
+int      vio_msix(vio_t* v);
+/* the interrupt was this device's: MSI-X - yes (the ISR is not used then);
+ * else the ISR's queue bit, which reading clears */
+int      vio_irq_pending(vio_t* v);
 /* the device-specific configuration */
 uint8_t  vio_cfg8(vio_t* v, int off);
 uint32_t vio_cfg32(vio_t* v, int off);

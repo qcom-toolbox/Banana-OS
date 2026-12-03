@@ -714,10 +714,14 @@ local APIC's LINT0 or an I/O APIC input in ExtINT mode), which reaches
 core 0 only. Now a PCI device with the MSI capability is told to write its
 interrupt straight to one core's local APIC (`kernel/msi.c`: one vector
 from 0x50-0x6F, physical destination, INTx off). The network cards of the
-e1000 driver (e1000e, igb: not the 82540EM, which has no MSI), AHCI and
-xHCI ask for it; a device without MSI (or MSI-X only: QEMU's xHCI, virtio,
-NVMe - not done yet), with the local APIC off, or "nomsi" on the command
-line keeps its line. The handler runs on the core the interrupt arrives
+e1000 driver (e1000e, igb: not the 82540EM, which has no MSI), AHCI,
+xHCI, virtio-net, virtio-blk and NVMe ask for it; one with MSI-X and no
+MSI gets entry 0 of its MSI-X table (in one of its BARs), every other
+entry masked. virtio then points its configuration changes and every
+queue at vector 0 (and, legacy, finds its device configuration 4 bytes
+on; its ISR is not used), NVMe stops using its INTMS/INTMC masks. A
+device with neither, the local APIC off, or "nomsi" on the command line
+keeps its line. The handler runs on the core the interrupt arrives
 at (`msi_irq_handler`): these handlers only read and acknowledge their
 device and wake a task (`net_irq_notify`, `io_wake`); AHCI's bits for its
 task are set atomically. A wake from another core kicks core 0 when it is
@@ -755,6 +759,31 @@ its "other tasks run while it reads" check fails there, as it does on the
 build before (every command finishes within its short spin). Real
 hardware not tried: MSI is what Linux and Windows use on every PCIe
 device, but this kernel never asked a real one for it before.
+
+MSI-X, the same way (QEMU q35, TCG, 2-core host): virtio-net (modern),
+`systest fetch` 16 MiB, two runs per setting, the settings in the order
+core 1, 0, 1, 0 in one boot (the build before, INTx: eight runs in one
+boot):
+
+| virtio-net | INTx (before) | MSI-X, core 0 | MSI-X, core 1 |
+|---|---|---|---|
+| 4 CPUs down | 13.8-19.0 MB/s | 15.9-18.4 | 19.6-21.6 |
+| 4 CPUs up | 7.0-8.1 MB/s | 7.8-8.2 | 7.3-7.8 |
+| 2 CPUs down | 15.9-17.8 MB/s | 14.5-16.4 | 16.5-21.2 |
+| 2 CPUs up | 7.1-8.1 MB/s | 7.0-8.0 | 7.4-7.7 |
+
+Legacy virtio (i440fx, `disable-modern=on`), one run each: down 13.7 ->
+21.7 MB/s at 4 CPUs and 14.6 -> 21.4 at 2 with the card's interrupt on core
+1. Here moving it pays: downloads a fifth to a half faster, uploads the
+same - unlike the e1000e above. Why this card and not that one is not
+known yet (each interrupt costs core 1 more than core 0, 13-19 us against
+5); it stays on core 0 by default until it is understood and seen on real
+hardware. virtio-blk and NVMe read the same data correctly with their
+interrupts on either core, xHCI enumerates a USB tablet. `selftest disk`'s
+"other tasks run while it reads" check fails now and then on these QEMU
+disks (1 of 3 runs on the build before, 1 of 3 on this one): not this
+change. All selftest groups pass at 2 and 4 CPUs on the usual machine,
+POSIX three times in a row, network, IPv6 and pipes.
 
 ### x86-64-v1 (the baseline every 64-bit x86 has)
 

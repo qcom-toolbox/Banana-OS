@@ -10,7 +10,9 @@
  * to one core's local APIC - not through the 8259, which reaches core 0
  * only - so which core runs its handler can be chosen and changed.
  *
- * msi_install: the device's interrupt as MSI (one vector, INTx off),
+ * msi_install: the device's interrupt as MSI (one vector, INTx off) - or,
+ * with no MSI capability, MSI-X: entry 0 of its table, every other entry
+ * masked (a driver points all its sources at entry 0: msi_is_msix) -
  * handled by `handler` on core 0 at first; its IRQ number (MSI_IRQ_BASE
  * and up: /proc/interrupts, `irqaffinity`), or -1 when it has no MSI, the
  * local APIC is off, all MSI_MAX are taken or the command line says
@@ -20,6 +22,7 @@
 #define MSI_IRQ_BASE 16
 #define MSI_MAX      32
 int  msi_install(const pci_dev_t* d, void (*handler)(void), const char* name);
+int  msi_is_msix(int irq);              /* (virtio and NVMe set their vectors / masks for it) */
 int  msi_count(void);                    /* installed so far: IRQs MSI_IRQ_BASE .. + n - 1 */
 /* the device of an MSI IRQ: its driver's name, NULL if there is none */
 const char* msi_info(int irq, uint8_t* bus, uint8_t* dev, uint8_t* fn);

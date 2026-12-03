@@ -2,6 +2,7 @@
 #include "netdev.h"
 #include "pci.h"
 #include "idt.h"
+#include "msi.h"
 #include "../kernel/virtio_pci.h"
 #include "kstring.h"
 #include "serial.h"
@@ -70,8 +71,7 @@ static void offer(vq_t* q, uint16_t d) {
 }
 
 static void vio_irq(void) {
-    uint8_t isr = vio_isr(&g_vio);                      /* reading it clears it */
-    if (isr & 1) net_irq_notify();
+    if (vio_irq_pending(&g_vio)) net_irq_notify();     /* (reading the ISR clears it) */
 }
 
 static int vio_send(netdev_t* nd, const void* frame, uint32_t len) {
@@ -124,6 +124,8 @@ netdev_t* virtio_net_probe(void) {
     pci_dev_t pd;
     if (!pci_find(0x1AF4, 0x1000, &pd) && !pci_find(0x1AF4, 0x1041, &pd)) return NULL;
     if (vio_open(&g_vio, &pd) != 0) return NULL;
+    int mirq = msi_install(&pd, vio_irq, "virtio-net");
+    if (mirq >= 0 && msi_is_msix(mirq) && vio_msix(&g_vio) != 0) klog("virtio-net: no MSI-X vector for its configuration\n");
     uint32_t feat = vio_features(&g_vio);
     if (vio_set_features(&g_vio, feat & F_NET_MAC) != 0) { vio_failed(&g_vio); return NULL; }
     HDR = g_vio.modern ? 12 : 10;
@@ -160,11 +162,12 @@ netdev_t* virtio_net_probe(void) {
     g_nd.poll = vio_poll;
     g_nd.link_up = vio_link_up;
     g_nd.irq = pd.irq_line;
-    if (pd.irq_line > 0 && pd.irq_line < 16) irq_install(pd.irq_line, vio_irq);
+    if (mirq >= 0) g_nd.irq = (uint8_t)mirq;
+    else if (pd.irq_line > 0 && pd.irq_line < 16) irq_install(pd.irq_line, vio_irq);
     else g_nd.irq = 0xFF;
 
     klog("virtio-net: %s irq %u queues %u/%u mac %02x:%02x:%02x:%02x:%02x:%02x\n",
-         g_vio.modern ? "modern" : "legacy", pd.irq_line, g_q[0].size, g_q[1].size, g_nd.mac[0], g_nd.mac[1], g_nd.mac[2],
+         g_vio.modern ? "modern" : "legacy", g_nd.irq, g_q[0].size, g_q[1].size, g_nd.mac[0], g_nd.mac[1], g_nd.mac[2],
          g_nd.mac[3], g_nd.mac[4], g_nd.mac[5]);
     return &g_nd;
 }

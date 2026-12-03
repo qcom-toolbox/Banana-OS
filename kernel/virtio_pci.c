@@ -2,6 +2,7 @@
 #include "virtio_pci.h"
 #include "io.h"
 #include "kstring.h"
+#include "serial.h"
 
 /* legacy registers (I/O space) */
 #define L_DEV_FEATURES   0x00
@@ -13,6 +14,9 @@
 #define L_STATUS         0x12
 #define L_ISR            0x13
 #define L_DEVICE         0x14           /* the device configuration (MSI-X off) */
+#define L_CONFIG_VECTOR  0x14           /* MSI-X on: these two, then the device configuration at 0x18 */
+#define L_QUEUE_VECTOR   0x16
+#define L_DEVICE_MSIX    0x18
 
 /* modern: the capabilities, and the common configuration */
 #define CAP_VENDOR   0x09
@@ -26,9 +30,11 @@
 #define C_GFSELECT   0x08
 #define C_GF         0x0C
 #define C_STATUS     0x14
+#define C_MSIX_CONFIG 0x10
 #define C_QSELECT    0x16
 #define C_QSIZE      0x18
 #define C_QENABLE    0x1C
+#define C_QMSIX      0x1A
 #define C_QNOTIFYOFF 0x1E
 #define C_QDESC      0x20
 #define C_QDRIVER    0x28
@@ -133,6 +139,12 @@ uint16_t vio_queue(vio_t* v, int qi, uint8_t* mem, uint16_t max,
     *desc = (vio_desc_t*)mem;
     *avail = (volatile uint16_t*)(mem + 16u * size);
     *used = mem + ((16u * size + 6u + 2u * size + 4095u) & ~4095u);
+    if (v->msix) {                                                 /* (its interrupts: vector 0) */
+        uint16_t got;
+        if (v->modern) { w16(v, C_QMSIX, 0); got = c16(v, C_QMSIX); }
+        else { outw((uint16_t)(v->io + L_QUEUE_VECTOR), 0); got = inw((uint16_t)(v->io + L_QUEUE_VECTOR)); }
+        if (got != 0) klog("virtio: queue %d took no MSI-X vector\n", qi);
+    }
     if (v->modern) {
         w64(v, C_QDESC, (uintptr_t)*desc);
         w64(v, C_QDRIVER, (uintptr_t)*avail);
@@ -159,12 +171,22 @@ void vio_notify(vio_t* v, int qi) {
 
 uint8_t vio_isr(vio_t* v) { return v->modern ? *v->isr : inb((uint16_t)(v->io + L_ISR)); }
 
+int vio_msix(vio_t* v) {
+    v->msix = 1;
+    uint16_t got;
+    if (v->modern) { w16(v, C_MSIX_CONFIG, 0); got = c16(v, C_MSIX_CONFIG); }
+    else { outw((uint16_t)(v->io + L_CONFIG_VECTOR), 0); got = inw((uint16_t)(v->io + L_CONFIG_VECTOR)); }
+    return got == 0 ? 0 : -1;
+}
+
+int vio_irq_pending(vio_t* v) { return v->msix ? 1 : (vio_isr(v) & 1); }
+
 uint8_t vio_cfg8(vio_t* v, int off) {
     if (v->modern) return v->device ? v->device[off] : 0;
-    return inb((uint16_t)(v->io + L_DEVICE + off));
+    return inb((uint16_t)(v->io + (v->msix ? L_DEVICE_MSIX : L_DEVICE) + off));
 }
 
 uint32_t vio_cfg32(vio_t* v, int off) {
     if (v->modern) return v->device ? *(volatile uint32_t*)(v->device + off) : 0;
-    return inl((uint16_t)(v->io + L_DEVICE + off));
+    return inl((uint16_t)(v->io + (v->msix ? L_DEVICE_MSIX : L_DEVICE) + off));
 }

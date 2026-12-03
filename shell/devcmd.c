@@ -161,7 +161,7 @@ static void irqaffinity_cmd(int argc, char** argv) {
     for (int s = 0; s < n; s++) {
         uint8_t bu, de, fu;
         const char* nm = msi_info(MSI_IRQ_BASE + s, &bu, &de, &fu);
-        ksnprintf(b, sizeof b, "irq %d: %s (%02x:%02x.%x), MSI, core %d", MSI_IRQ_BASE + s, nm ? nm : "?", bu, de, fu,
+        ksnprintf(b, sizeof b, "irq %d: %s (%02x:%02x.%x), %s, core %d", MSI_IRQ_BASE + s, nm ? nm : "?", bu, de, fu, msi_is_msix(MSI_IRQ_BASE + s) ? "MSI-X" : "MSI",
                   irq_get_affinity(MSI_IRQ_BASE + s));
         say(b);
     }

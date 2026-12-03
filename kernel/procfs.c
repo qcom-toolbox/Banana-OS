@@ -242,7 +242,8 @@ static void gen_interrupts(sb_t* s) {
             if (!nm) continue;
             sb_printf(s, "%3d:", MSI_IRQ_BASE + l - IRQ_STAT_MSI);
             for (int c = 0; c < ncpu(); c++) sb_printf(s, " %13u", n[c]);
-            sb_printf(s, "   PCI-MSI %02x:%02x.%x %s, to core %d  (%llu us in handlers)\n", b, d, f, nm,
+            sb_printf(s, "   %s %02x:%02x.%x %s, to core %d  (%llu us in handlers)\n",
+                      msi_is_msix(MSI_IRQ_BASE + l - IRQ_STAT_MSI) ? "PCI-MSIX" : "PCI-MSI", b, d, f, nm,
                       irq_get_affinity(MSI_IRQ_BASE + l - IRQ_STAT_MSI), (unsigned long long)(ns / 1000u));
             continue;
         }

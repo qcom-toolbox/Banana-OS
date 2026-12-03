@@ -4,6 +4,7 @@
 #include "idt.h"
 #include "pci.h"
 #include "virtio_pci.h"
+#include "msi.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "timer.h"
@@ -76,7 +77,7 @@ static int req_done(void* ctx) { vblk_t* v = (vblk_t*)ctx; return used_idx(v) !=
 static void vblk_irq(void) {
     for (int i = 0; i < g_count; i++) {
         vblk_t* v = &g_vb[i];
-        if (v->irq && (vio_isr(&v->vio) & 1)) io_wake(&v->w);
+        if (v->irq && vio_irq_pending(&v->vio)) io_wake(&v->w);
     }
 }
 
@@ -187,6 +188,8 @@ static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* bu
 static int start(vblk_t* v, const pci_dev_t* pd) {
     v->pci=*pd;
     if (vio_open(&v->vio, pd) != 0) return -1;
+    int mirq = msi_install(pd, vblk_irq, "virtio-blk");
+    if (mirq >= 0 && msi_is_msix(mirq) && vio_msix(&v->vio) != 0) klog("virtio-blk: no MSI-X vector for its configuration\n");
     uint32_t feat = vio_features(&v->vio);
     if (vio_set_features(&v->vio, feat & (F_RO | F_FLUSH)) != 0) { vio_failed(&v->vio); return -1; }
     v->ro = (feat & F_RO) != 0;
@@ -205,9 +208,9 @@ static int start(vblk_t* v, const pci_dev_t* pd) {
     v->size = size;
     v->last_used=0;v->avail_idx=0;
     /* interrupts when its interrupt line is one we can use; else polled */
-    v->irq = pd->irq_line > 0 && pd->irq_line < 16;
+    v->irq = mirq >= 0 || (pd->irq_line > 0 && pd->irq_line < 16);
     v->avail[0] = v->irq ? 0 : 1;                     /* (1: VRING_AVAIL_F_NO_INTERRUPT) */
-    if (v->irq) irq_install(pd->irq_line, vblk_irq);
+    if (v->irq && mirq < 0) irq_install(pd->irq_line, vblk_irq);
     vio_driver_ok(&v->vio);
     uint32_t mb = v->sectors / 2048;
     ksnprintf(v->model, sizeof(v->model), "virtio disk, %u %s%s", mb >= 10240 ? mb / 1024 : mb,
