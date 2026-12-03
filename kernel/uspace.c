@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "kwork.h"
 #include "uspace.h"
 #include "uvm.h"
 #include "paging.h"
@@ -875,6 +876,38 @@ int uvm_write(uspace_t* us, uintptr_t va, const void* src, uint64_t n) {
 
 typedef struct { uint64_t va; uint32_t idx; uintptr_t frame; } outpg_t;
 
+/* a batch's pages compressed at once on the idle cores (kernel/kwork.c):
+ * each page its own output buffer, each core its own hash table */
+typedef struct {
+    const outpg_t* b;
+    uint8_t*  out;                               /* OUT_BATCH x OUT_MAX */
+    uint16_t* ht;                                /* a core's: 4096 each */
+    uint32_t  len[OUT_BATCH];
+    uint8_t   zero[OUT_BATCH];
+} packjob_t;
+static uint8_t*  g_pk_out;
+static uint16_t* g_pk_ht;
+static int       g_pk_cpus;
+
+static void pack_one(void* arg, int k) {
+    packjob_t* j = (packjob_t*)arg;
+    int c = cpu_id();
+    if (c < 0 || c >= g_pk_cpus) c = 0;          /* (never: one per core) */
+    int zero = 0;
+    j->len[k] = zswap_pack((const uint8_t*)j->b[k].frame, j->out + (uint32_t)k * OUT_MAX, OUT_MAX, &zero, j->ht + (uint32_t)c * 4096u);
+    j->zero[k] = (uint8_t)zero;
+}
+
+/* (boot, kernel/zswap.c: before memory runs short) */
+void uvm_pack_init(void) {
+    int n = cpu_count();
+    if (n < 2 || g_pk_out) return;
+    g_pk_out = (uint8_t*)kmalloc((size_t)OUT_BATCH * OUT_MAX);
+    g_pk_ht = (uint16_t*)kmalloc((size_t)n * 4096u * sizeof(uint16_t));
+    if (!g_pk_out || !g_pk_ht) { kfree(g_pk_out); kfree(g_pk_ht); g_pk_out = NULL; g_pk_ht = NULL; return; }
+    g_pk_cpus = n;
+}
+
 static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, uint16_t* ht) {
     uint32_t done = 0;
     int cleared = 0;
@@ -905,13 +938,27 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
             }
             spin_unlock_irq(&us->vm_lock, f);
             if (n) shootdown(us);
+            /* every page of the batch compressed first - on the idle cores
+             * too, where there are some (the pages are out of the tables
+             * and no core remembers them: nobody writes them meanwhile) */
+            static packjob_t pj;
+            int par = g_pk_out && n > 1;
+            if (par) {
+                pj.b = b;
+                pj.out = g_pk_out;
+                pj.ht = g_pk_ht;
+                kwork_for(pack_one, &pj, n);
+            }
             for (int k = 0; k < n; k++) {
                 int zero = 0;
-                uint32_t len = zswap_pack((const uint8_t*)b[k].frame, buf, OUT_MAX, &zero, ht);
+                uint32_t len;
+                uint8_t* packed = buf;
+                if (par) { len = pj.len[k]; zero = pj.zero[k]; packed = g_pk_out + (uint32_t)k * OUT_MAX; }
+                else len = zswap_pack((const uint8_t*)b[k].frame, buf, OUT_MAX, &zero, ht);
                 uint8_t* data = NULL;
                 if (len) {
                     data = (uint8_t*)kmalloc(len);
-                    if (data) memcpy(data, buf, len);
+                    if (data) memcpy(data, packed, len);
                     else len = 0;
                 } else if (!zero) {
                     /* does not compress: a copy as it is (4096 bytes) - no smaller, but its
@@ -927,7 +974,7 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
                 uintptr_t fl;
                 __asm__ volatile("pushf; pop %0" : "=r"(fl));
                 if (!keep && cpu_id() == 0 && (fl & 0x200))
-                    slot = zswap_disk_put(len ? buf : (const uint8_t*)b[k].frame, slen);
+                    slot = zswap_disk_put(len ? packed : (const uint8_t*)b[k].frame, slen);
                 f = spin_lock_irq(&us->vm_lock);
                 uint64_t nx;
                 uint64_t* pte = vm_pte(us, b[k].va, 0, &nx);
@@ -1023,6 +1070,7 @@ uint64_t  uvm_resident(uspace_t* us) { (void)us; return 0; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc) { (void)us; (void)frames; (void)n; (void)prot; (void)wc; return 0; }
 int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) { (void)us; (void)addr; (void)n; (void)frame0; return -1; }
 uint32_t  uvm_page_out_all(int force, uint32_t max) { (void)force; (void)max; return 0; }
+void      uvm_pack_init(void) {}
 uint64_t  uvm_compressed(uspace_t* us) { (void)us; return 0; }
 int       uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n) { (void)us; (void)m; (void)a; (void)n; return 1; }
 int       uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write) { (void)us; (void)va; (void)dst; (void)n; (void)need_write; return -1; }

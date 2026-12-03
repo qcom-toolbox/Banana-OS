@@ -558,9 +558,12 @@ static void zswap_task(void) {
 static void reserve_entries(void);
 #endif
 
+void uvm_pack_init(void);   /* kernel/uspace.c */
+
 void zswap_start(void) {
 #ifdef __x86_64__
     reserve_entries();
+    uvm_pack_init();
     task_create("zswap", zswap_task);
 #endif
 }

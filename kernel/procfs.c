@@ -23,6 +23,7 @@
 #include "rtc.h"
 #include "io.h"
 #include "idt.h"
+#include "kwork.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -197,6 +198,11 @@ static void gen_stat(sb_t* s, const procfs_proc_t* ps, int np) {
               (unsigned long long)intr, (unsigned long long)task_ctxt_switches(),
               rtc_now() - timer_ms() / 1000u, last, running ? running : 1,
               (unsigned long long)task_ap_home_count());
+    /* kernel work shared out (kernel/kwork.c): jobs, items on the caller's
+     * core, items on the others */
+    uint64_t kj, kh, ka;
+    kwork_counts(&kj, &kh, &ka);
+    sb_printf(s, "kwork %llu %llu %llu\n", (unsigned long long)kj, (unsigned long long)kh, (unsigned long long)ka);
 }
 
 /* as Linux's: a column per core; the time in handlers (us) after the name */

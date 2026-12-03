@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "task.h"
+#include "kwork.h"
 #include "latency.h"
 #include "idt.h"
 #include "kstring.h"
@@ -273,6 +274,13 @@ static int pick_idle_core_for(const task_t* t) {
     return best;
 }
 static int pick_idle_core(void) { return pick_idle_core_for(NULL); }
+
+/* kernel work was shared out (kernel/kwork.c): up to max idle cores woken */
+void task_kick_idle(int max) {
+    int n = cpu_count(), me = cpu_id();
+    for (int c = 1; c < n && max > 0; c++)
+        if (c != me && g_ap[c].idle && !g_sleep_pause) { smp_send_ipi(c, SMP_VEC_KICK); max--; }
+}
 
 /* threads waiting in all the queues (a snapshot: each length on its own) */
 static int q_waiting(void) {
@@ -1278,10 +1286,18 @@ void task_ap_loop(int cpu) {
         g_sleep_parked[cpu]=0;
         task_t* t = q_pop(cpu);
         if (!t) {
+            /* nothing of the apps': the kernel's work, if it shared some
+             * out (kernel/kwork.c) - not idle meanwhile, or app threads
+             * would be sent here */
+            if (kwork_pending()) {
+                a->idle = 0;
+                __sync_synchronize();
+                kwork_run();
+            }
             a->idle = 1;
             __sync_synchronize();
             /* "sti; hlt" is atomic: a kick sent after the queue check still wakes us */
-            if (!q_waiting()) __asm__ volatile("sti; hlt; cli" ::: "memory");
+            if (!q_waiting() && !kwork_pending()) __asm__ volatile("sti; hlt; cli" ::: "memory");
             continue;
         }
         a->idle = 0;

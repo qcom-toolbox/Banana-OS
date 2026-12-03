@@ -212,4 +212,7 @@ void task_smp_unpause(void);
 /* another core's loop (kernel/smp.c), interrupts off: never returns */
 void task_ap_loop(int cpu) __attribute__((noreturn));
 
+/* kernel/kwork.c: up to max idle cores woken for kernel work */
+void task_kick_idle(int max);
+
 #endif

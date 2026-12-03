@@ -154,6 +154,36 @@ message.
 5. **Kernel work queues on all cores**: driver bottom halves and deferred
    work as work items on per-CPU queues with stealing, instead of kernel
    tasks pinned to core 0.
+   - *Done, first part: `kernel/kwork.c`.* `kwork_for(fn, arg, n)` runs
+     `fn(arg, i)` for every i on the caller's core and on the idle ones:
+     the caller posts the job and wakes up to n-1 idle cores
+     (`task_kick_idle`); an idle core, with no app thread to run, takes
+     items (`task_ap_loop`, marked busy meanwhile so app threads go
+     elsewhere); items are claimed one at a time from one counter, so a
+     slow core takes fewer - the stealing, without a queue per core. One
+     job at a time (a second caller runs its items itself); the job lives
+     in one global place, and the caller waits until no core is inside it
+     before returning. Only work touching nothing but its own item may go
+     there: the rest of the kernel is still core 0's. `/proc/stat` line
+     `kwork`: jobs, items on the caller's core, items on the others.
+   - *First user: compressing app pages* (`kernel/uspace.c page_out`).
+     Each batch of up to 64 pages, already out of the app's tables and
+     forgotten by every core, is compressed on all of them at once, each
+     page into its own buffer and each core with its own hash table
+     (allocated at boot); the stores and table updates stay one at a
+     time. `selftest swap` (32 MiB, 8,307 pages, forced), 3 runs (QEMU
+     TCG, 2-core host):
+
+     | CPUs | Before | After |
+     |---|---|---|
+     | 4 | 685-871 ms | 523-589 ms |
+     | 2 | 696-727 ms | 507-546 ms |
+
+     At 4 CPUs, `/proc/stat` showed 4,966 of 8,834 pages packed on the
+     other cores (56%); 1 CPU: 952 ms (no other core: the caller alone);
+     8 CPUs: 618 ms. 4 CPUs gain no more than 2: the host has 2 cores. Driver bottom
+     halves (`netd`, storage, USB, audio) are not moved: they share
+     their subsystem's state (step 6 first).
 6. **Subsystem locks, one subsystem at a time** (network stack, then VFS and
    file systems, then the rest), each followed by moving its system calls to
    `g_local`. The desktop compositor stays one owner task, with apps

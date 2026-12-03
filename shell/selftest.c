@@ -907,7 +907,7 @@ static int clip_find(const char* s) {
 /* ── compressed memory: swap in RAM (kernel/zswap.c) ───────────────── */
 
 #ifdef __x86_64__
-static volatile uint32_t g_sw_pages, g_sw_done, g_sw_disk;
+static volatile uint32_t g_sw_pages, g_sw_done, g_sw_disk, g_sw_ms;
 static volatile uint64_t g_sw_before, g_sw_after;
 
 static uint64_t ram_used(void) { return (uint64_t)kheap_used_bytes() + hmem_used_bytes(); }
@@ -926,7 +926,9 @@ static void swap_helper(void) {
         last = now;
     }
     g_sw_before = ram_used();
+    uint32_t t0 = timer_ms();
     g_sw_pages = zswap_compress_now();
+    g_sw_ms = timer_ms() - t0;
     g_sw_after = ram_used();
     g_sw_disk = zswap_disk_bytes() ? zswap_writeback(0xFFFFFFFFu) : 0;   /* (installed: on to the disk) */
     g_sw_done = 1;
@@ -1103,7 +1105,7 @@ static void t_swap(void) {
     while (!g_sw_done) task_sleep_ms(50);
     zswap_stats(&b);
     char note[128];
-    ksnprintf(note, sizeof(note), "%u pages of 8192 compressed", g_sw_pages);
+    ksnprintf(note, sizeof(note), "%u pages of 8192 compressed in %u ms", g_sw_pages, g_sw_ms);
     report("an app's idle pages compressed", g_sw_pages >= 6000, note);
     uint64_t back = g_sw_before > g_sw_after ? g_sw_before - g_sw_after : 0;
     ksnprintf(note, sizeof(note), "%u KiB of RAM given back", (uint32_t)(back >> 10));
