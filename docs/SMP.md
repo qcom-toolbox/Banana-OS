@@ -610,5 +610,39 @@ spin`'s slowest thread 18.0 k -> 22.3 k rounds/s at 4 CPUs, 7.0 k -> 6.4 k
 at 8. A 2 ms threshold was tried too: the 2N-busy median 0.7-0.9 ms at
 4 CPUs, but `pool` there 476-621 rounds/s - a fifth less at worst.
 
+### x86-64-v1 (the baseline every 64-bit x86 has)
+
+*Booted on a v1 processor.* QEMU's `-cpu Opteron_G1,-pni` (the first
+AMD64, SSE3 taken off: `/proc/cpuinfo` lists `fpu ... cmov ... mmx fxsr
+sse sse2 ... lm` and nothing newer - no SSE3, SSSE3, SSE4, POPCNT,
+CMPXCHG16B, AVX). TCG raises #UD for an instruction whose CPUID bit is
+off, so anything unguarded would crash. Passed: every group of
+`selftest` at 4 and 2 CPUs, `selftest posix` three times in a row at
+both, `selftest browser` (76), `browser libjsdom` (30: the LibJS worker,
+whose UTF-8 code picks SIMD by CPUID), `net`, `ipv6`, `pipes`, `utf8`,
+`zip`; `selftest avx` skips ("no AVX on this processor"). Not run: `browser
+libjs` and `llvmpipe` (optional packages, not in the image).
+
+*Scanned:* `tools/check_isa.py` disassembles ELF files and packages
+(`.bpk`, `.bpk.z`: every 64-bit ELF in them) and lists instructions above
+v1 by function. Of 66 shipped binaries, 52 have none; the kernel's are
+`rdrand` (after CPUID, `kernel/random.c`) and `tzcnt` - GCC's `rep bsf`
+for `__builtin_ctz`, which an older processor runs as `bsf`, the same
+result. The others:
+
+| Binary | Instructions | Why it is safe |
+|---|---|---|
+| `systest` | AVX (49) | `systest avx`, after CPUID and XGETBV |
+| `gawk`, `git`, `neovim` | `tzcnt` only | `rep bsf`, as above |
+| `coreutils` | AVX2, PCLMUL (87) | `cksum`'s CRC, chosen by CPUID at run time (upstream) |
+| `git-remote-https` | AES-NI, PCLMUL | the TLS library's, chosen by CPUID |
+| `libjsworker`, `libjsprobe` | SSSE3 to AVX2, POPCNT, LZCNT | simdutf, chosen by CPUID; libjsdom passed on v1 |
+| `amethyst`, `music`, `mediaplayer`, `webmedia` | SSE3 to AVX2 | the codec library's, chosen by CPUID (not run on v1 here) |
+| Mesa (`libOSMesa.so`, optional) | SSE4.1 to AVX2 in 1,042 functions | its own CPU detection (not run: not in the image) |
+
+The stripped apps cannot be checked function by function; the media apps
+and Mesa rest on their libraries' detection, not on a run here. Real
+hardware (a pre-2008 64-bit processor) not tried.
+
 Not measured yet (later steps add each with the change that needs it):
 context-switch cost, IRQ distribution, cache-line contention.
