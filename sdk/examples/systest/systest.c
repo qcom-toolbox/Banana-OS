@@ -29,7 +29,7 @@
  *   systest fsstat [MS]    a thread per core lists a folder and looks up its
  *                          files for MS ms (2000): lookups a second
  *   systest fdcalls [MS]   a thread per core: sigaction, pipe, write, fd_info,
- *                          dup, dup2, fcntl, close for MS ms (2000): calls a second
+ *                          dup, dup2, fcntl, fstat, close for MS ms (2000): calls a second
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1056,7 +1056,7 @@ static int t_fsstat(int ms) {
  * on, every answer checked and no descriptor left over (kernel/app.c
  * call_here: on the app's core; before, every one on the first core) */
 #define FC_THR 16
-static volatile int g_fcstop, g_fcbad;
+static volatile int g_fcstop, g_fcbad, g_fcfile = -1;
 static volatile unsigned long g_fcn[FC_THR];
 static volatile unsigned long long g_fcseen;
 
@@ -1083,8 +1083,11 @@ static int fc_worker(void* arg) {
         if (__banana->fd_info(fds[1], &in) == 0) wid = in.id;
         if (__banana->fd_info(t, &in) != 0 || in.id != wid || in.cloexec) g_fcbad = 12;
         if (__banana->close(t) != 0) g_fcbad = 13;
+        /* fstat of a file every thread has open (5 bytes, a regular file) */
+        banana_ustat_t us;
+        if (__banana->fs_fdstat(g_fcfile, &us) != 0 || us.size != 5 || (us.mode & 0170000) != 0100000) g_fcbad = 14;
         if (__banana->close(fds[1]) != 0 || __banana->close(fds[0]) != 0 || (d >= 0 && __banana->close(d) != 0)) g_fcbad = 7;
-        g_fcn[id] += 19;
+        g_fcn[id] += 20;
         int c = core_id();
         if (c < 64) __sync_fetch_and_or(&g_fcseen, 1ull << c);
     }
@@ -1095,6 +1098,13 @@ static int t_fdcalls(int ms) {
     int probe[2];
     if (__banana->fd_pipe(probe, 0) != 0) { printf("fdcalls: no pipe\n"); return 1; }
     __banana->close(probe[0]); __banana->close(probe[1]);
+    const char* fpath = "/tmp/systest-fdcalls";
+    FILE* ff = fopen(fpath, "w");
+    if (!ff) { printf("fdcalls: cannot make %s\n", fpath); return 1; }
+    fputs("hello", ff);
+    fclose(ff);
+    g_fcfile = __banana->open(fpath, BANANA_O_READ);
+    if (g_fcfile < 0) { printf("fdcalls: cannot open %s\n", fpath); return 1; }
     int n = banana_cpus();
     if (n < 1) n = 1;
     if (n > FC_THR) n = FC_THR;
@@ -1109,6 +1119,8 @@ static int t_fdcalls(int ms) {
     g_fcstop = 1;
     for (int k = 0; k < n; k++) if (ids[k] > 0) banana_join(ids[k]);
     __banana->sig_action(10, 0, 0);
+    __banana->close(g_fcfile);
+    __banana->remove(fpath);
     /* every descriptor given back: the next pipe gets the same numbers */
     int again[2];
     int leak = __banana->fd_pipe(again, 0) != 0 || again[0] != probe[0] || again[1] != probe[1];
@@ -1116,7 +1128,7 @@ static int t_fdcalls(int ms) {
     int cores = 0;
     for (int k = 0; k < 64; k++) if (g_fcseen & (1ull << k)) cores++;
     if (!t) t = 1;
-    printf("fdcalls: %d threads for %u ms: %lu calls/s (sigaction, pipe, write, fd_info, dup, dup2, fcntl, close), on %d core%s%s%s\n",
+    printf("fdcalls: %d threads for %u ms: %lu calls/s (sigaction, pipe, write, fd_info, dup, dup2, fcntl, fstat, close), on %d core%s%s%s\n",
            n, t, (unsigned long)(total * 1000ull / t), cores, cores == 1 ? "" : "s",
            g_fcbad ? " - WRONG ANSWERS" : "", leak ? " - DESCRIPTORS LEFT OVER" : "");
     if (g_fcbad) printf("fdcalls: a call gave a wrong answer (%d)\n", g_fcbad);

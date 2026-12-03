@@ -3422,7 +3422,8 @@ static void spec_init(void) {
     LOCAL(fd_info, LOCAL_YES);            /* (call_here: a pipe or a file, under fd_lock) */
     LOCAL(fd_pipe, LOCAL_YES);            /* (call_here: the new ends; fds through this core's copy) */
     LOCAL(fd_dup, LOCAL_YES);             /* (call_here: under fd_lock; replacing only a pipe's end) */
-    LOCAL(fd_fcntl, LOCAL_YES);           /* (call_here: anything but a socket) */              /* (call_here: behind the threads waiting for a core, if any) */
+    LOCAL(fd_fcntl, LOCAL_YES);           /* (call_here: anything but a socket) */
+    LOCAL(fs_fdstat, LOCAL_YES);          /* (call_here: a file's, read under fd_lock) */              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -4097,6 +4098,25 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         spin_unlock_irq(&p->fd_lock, fl);
         if (done) r->rax = (uint64_t)rc;
         return done;
+    }
+    if (slot == API_SLOT(fs_fdstat)) {
+        /* a file's (fs_fdstat_now; fd_lock held: the table's reference
+         * keeps it). /proc, folders, memory files...: home */
+        int fd = (int)a[0];
+        banana_ustat_t* u = (banana_ustat_t*)(uintptr_t)a[1];
+        if (fd < 0 || fd >= APP_FDS || !u) return 0;
+        fs_stat_t st;
+        int ok = 0;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        if (f && f->type == KF_FILE) ok = fs_fdstat_now(f->fidx, &st);
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (!ok) return 0;
+        const fs_cred_t* oc = fs_cred_swap(&p->cred);    /* (ustat_fill: a FAT stick's owner is the caller) */
+        ustat_fill(u, &st);
+        fs_cred_swap(oc);
+        r->rax = 0;
+        return 1;
     }
     if (slot == API_SLOT(time_utc)) {
         uint32_t t;

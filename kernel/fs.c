@@ -411,11 +411,13 @@ static void links_sync(int i) {
 /* takes name i out of its ring (the others keep the data) */
 static void ring_leave(int i) {
     if (!in_ring(i)) { F(i).lnext = -1; return; }
+    tree_begin();
     int p = F(i).lnext;
     while (F(p).lnext != i) p = F(p).lnext;
     F(p).lnext = F(i).lnext;
     if (F(p).lnext == p) F(p).lnext = -1;
     F(i).lnext = -1;
+    tree_end();
 }
 
 static int same_file(int a, int b) {
@@ -2493,8 +2495,10 @@ int fs_link(const char* oldpath, const char* newpath) {
     f->parent_dir = parent;
     f->mnt = 0;
     f->pins = 0;
+    tree_begin();
     f->lnext = in_ring(src) ? F(src).lnext : src;
     F(src).lnext = i;
+    tree_end();
     F(src).ctime = rtc_now();
     links_sync(src);                                     /* (the data and the rest: the file's) */
     link_file(i);
@@ -2506,8 +2510,10 @@ void fs_join_links(int idx) {
     if (idx < 0 || idx >= g_fslots || !F(idx).used || F(idx).mnt || !F(idx).node || in_ring(idx)) return;
     for (int j = 0; j < g_fslots; j++) {
         if (j == idx || !F(j).used || F(j).mnt || F(j).node != F(idx).node) continue;
+        tree_begin();
         F(idx).lnext = in_ring(j) ? F(j).lnext : j;
         F(j).lnext = idx;
+        tree_end();
         links_sync(j);                                   /* (its data may be read in already) */
         return;
     }
@@ -2750,4 +2756,30 @@ int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir
     }
     kfree(idx);
     return rc;
+}
+
+/* an open file's stat (its descriptor's: kernel/app.c, under the
+ * descriptor table's lock - the file stays) on another core: 1 done, 0 the
+ * tree changed meanwhile - the boot core does it */
+int fs_fdstat_now(int idx, fs_stat_t* st) {
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t s0 = g_tree_seq;
+        if (s0 & 1) return 0;
+        __sync_synchronize();
+        if (idx < 0 || idx >= g_fslots || !F(idx).used) return 0;
+        memset(st, 0, sizeof(*st));
+        st->index = idx;
+        st->nlink = fs_nlink(idx);
+        st->ino = idx;
+        int n = 0;
+        for (int j = F(idx).lnext; j >= 0 && j != idx && n++ < g_fslots; j = F(j).lnext) if (j < st->ino) st->ino = j;
+        st->mode = fmode(idx);
+        st->uid = F(idx).uid; st->gid = F(idx).gid;
+        st->size = F(idx).size;
+        st->atime = F(idx).atime; st->mtime = F(idx).mtime; st->ctime = F(idx).ctime;
+        st->mnt = F(idx).mnt;
+        __sync_synchronize();
+        if (g_tree_seq == s0) return 1;
+    }
+    return 0;
 }

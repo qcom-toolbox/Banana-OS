@@ -202,6 +202,12 @@ message.
      finds and takes the free slot under the lock (two cores installing at
      once could take the same one), and dup2 on core 0 replaces the slot in
      one step instead of closing it first (POSIX: atomic).
+   - *Done: fstat of an open file.* `fs_fdstat` of a file runs on the
+     app's core under `fd_lock` (the table's reference keeps the file),
+     read like a lookup (`fs_fdstat_now`: redone on core 0 if the tree
+     changed). The hard-link rings now change inside the tree's count too
+     (`ring_leave`, `fs_link`, `fs_join_links`): a walk on another core
+     never sees half a ring.
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main
@@ -357,6 +363,20 @@ booted in turn, 2 rounds; `fd_pipe` + `fd_dup` + `fd_fcntl` from
 `systest pool` at 4 CPUs, run twice before and twice after fdcalls, 2
 boots each: 655-715 rounds/s committed, 614-716 new - no change after
 fdcalls; the new build's mean is ~5% lower, inside the spread.
+
+`systest fdcalls 3000` with an fstat of an open file added (20 calls a
+round), the committed build and the one with fstat on the app's core,
+booted in turn: 2 rounds at 4 CPUs, 4 boots at 2 CPUs:
+
+| Build | calls/s, 4 CPUs | calls/s, 2 CPUs | fstat on the app's core / sent home, 4 CPUs |
+|---|---|---|---|
+| fstat sent home | 60-61 k | 55-60 k | 0 / ~8,000 |
+| on the app's core | 90 k | 41-78 k | ~10,800 / 2-3 |
+
+The 41 k run at 2 CPUs was a slow one for the host (`spin` 78 k against
+94-101 k); the others 62-78 k. `systest pool` at 2 CPUs, twice before and
+twice after fdcalls, 2 boots each: 1114-1600 rounds/s committed, 1294-1509
+new - the same.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ
