@@ -1332,7 +1332,7 @@ static const char* const known_cmds[] = {
     /* kernel/vmtools.c */
     "vmtools",
     /* shell/help.c */
-    "man", "apropos", "lsblk", "devmgr", "lsdev", "lspci", "devmgmt.msc", "diskmgr", "diskmgmt.msc", "diskpart", "mkfs.fat", "mkfs.vfat", "mkfs.exfat", "gpu", "gpu3d", (void*)0
+    "man", "apropos", "lsblk", "devmgr", "lsdev", "lspci", "irqaffinity", "devmgmt.msc", "diskmgr", "diskmgmt.msc", "diskpart", "mkfs.fat", "mkfs.vfat", "mkfs.exfat", "gpu", "gpu3d", (void*)0
 };
 
 /* ── $PATH: where commands that are not built in are looked for ───── */

@@ -2,6 +2,7 @@
 #include "usbcore.h"
 #include "pci.h"
 #include "idt.h"
+#include "msi.h"
 #include "kstring.h"
 #include "kheap.h"
 #include "timer.h"
@@ -759,7 +760,7 @@ int xhci_init_controller(const pci_dev_t* pd) {
     g_xhci[g_xhci_count++] = x;
     usb_register_hc(&x->hc);
 
-    if (pd->irq_line > 0 && pd->irq_line < 16) irq_install(pd->irq_line, xhci_irq);
+    if (msi_install(pd, xhci_irq, "xhci") < 0 && pd->irq_line > 0 && pd->irq_line < 16) irq_install(pd->irq_line, xhci_irq);
     wr(x->op, OP_USBCMD, CMD_RS | CMD_INTE);
     if (wait_reg(x->op, OP_USBSTS, STS_HCH, 0, 100) != 0) klog("xhci: controller didn't start\n");
     klog("xhci: %s\n", x->hc.desc);

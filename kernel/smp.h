@@ -21,6 +21,8 @@ int smp_s3_resume(void);
 int  cpu_count(void);
 /* a core's local APIC id (kernel/numa.c) */
 uint32_t smp_apic_id(int cpu);
+/* the local APICs are on (device interrupts may come as MSI: kernel/msi.c) */
+int  smp_apic_on(void);
 /* the core this runs on: 0 = the boot core */
 static inline int cpu_id(void) {
     uint16_t tr;

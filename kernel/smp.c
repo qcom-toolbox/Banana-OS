@@ -141,6 +141,7 @@ void smp_s3_save(void) {}
 int smp_s3_resume(void) { return 0; }
 
 uint32_t smp_apic_id(int cpu) { (void)cpu; return 0; }
+int smp_apic_on(void) { return 0; }
 #else
 
 #define LAPIC_ID        0x020
@@ -165,6 +166,7 @@ static volatile int       g_apic_on;
 static int                g_x2;
 static uint32_t           g_apic_id[SMP_MAX_CPUS];
 uint32_t smp_apic_id(int cpu) { return cpu >= 0 && cpu < SMP_MAX_CPUS ? g_apic_id[cpu] : 0; }
+int smp_apic_on(void) { return g_apic_on; }
 static volatile int       g_ap_up;
 static uint64_t          g_ap_stack[SMP_MAX_CPUS];
 static uint8_t           g_firmware_tramp[4096];

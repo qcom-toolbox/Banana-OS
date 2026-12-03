@@ -2,6 +2,7 @@
 #include "netdev.h"
 #include "pci.h"
 #include "idt.h"
+#include "msi.h"
 #include "kstring.h"
 #include "serial.h"
 #include "timer.h"
@@ -455,8 +456,10 @@ netdev_t* e1000_probe(void) {
     g_nd.set_multicast = e1000_multicast;
     g_nd.irq = pd.irq_line;
 
-    if (pd.irq_line > 0 && pd.irq_line < 16) {
-        irq_install(pd.irq_line, e1000_irq);
+    int mirq = msi_install(&pd, e1000_irq, g_nd.name);     /* (82540EM has none: its line) */
+    if (mirq >= 0 || (pd.irq_line > 0 && pd.irq_line < 16)) {
+        if (mirq >= 0) g_nd.irq = (uint8_t)mirq;
+        else irq_install(pd.irq_line, e1000_irq);
         /* at most ~20000 interrupts a second (in 256 ns steps), the ceiling
          * of Linux's e1000: one per frame was most of the processor at 10 MB/s */
         wr(0x00C4 /* ITR */, 195);
@@ -466,7 +469,7 @@ netdev_t* e1000_probe(void) {
     }
 
     klog("%s: %s at mmio 0x%lx irq %u mac %02x:%02x:%02x:%02x:%02x:%02x\n",
-         g_nd.name, model, (unsigned long)bar0, pd.irq_line, g_nd.mac[0], g_nd.mac[1], g_nd.mac[2],
+         g_nd.name, model, (unsigned long)bar0, g_nd.irq, g_nd.mac[0], g_nd.mac[1], g_nd.mac[2],
          g_nd.mac[3], g_nd.mac[4], g_nd.mac[5]);
     return &g_nd;
 }

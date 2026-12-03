@@ -992,6 +992,8 @@ void task_wake(int pid) {
     if (g_tasks[pid].state == TASK_SLEEPING) {
         g_tasks[pid].sleep_until_tick = timer_ms();
         g_wake_pending = 1;                 /* (task_should_yield: someone woke) */
+        /* (from another core - an MSI there: kernel/msi.c - core 0 may be halted) */
+        if (cpu_id() != 0 && g_boot_idle) smp_send_ipi(0, SMP_VEC_KICK);
     }
 }
 

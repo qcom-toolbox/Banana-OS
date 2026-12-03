@@ -707,6 +707,55 @@ turns at it (`/proc/lockstat`: `fd_lock`). A round trip through a pipe is
 faster on one core (no wake of another core). Scaling past 2 cores needs
 hardware with more of them to measure.
 
+### Device interrupts: MSI and affinity (`irqaffinity`)
+
+Device interrupts came through the 8259 (in the 64-bit kernel through the
+local APIC's LINT0 or an I/O APIC input in ExtINT mode), which reaches
+core 0 only. Now a PCI device with the MSI capability is told to write its
+interrupt straight to one core's local APIC (`kernel/msi.c`: one vector
+from 0x50-0x6F, physical destination, INTx off). The network cards of the
+e1000 driver (e1000e, igb: not the 82540EM, which has no MSI), AHCI and
+xHCI ask for it; a device without MSI (or MSI-X only: QEMU's xHCI, virtio,
+NVMe - not done yet), with the local APIC off, or "nomsi" on the command
+line keeps its line. The handler runs on the core the interrupt arrives
+at (`msi_irq_handler`): these handlers only read and acknowledge their
+device and wake a task (`net_irq_notify`, `io_wake`); AHCI's bits for its
+task are set atomically. A wake from another core kicks core 0 when it is
+halted, instead of leaving it until its next tick.
+
+`irqaffinity` lists them and moves one (`irqaffinity 16 1`) or all
+(`irqaffinity all 1`) to another core: one 32-bit write of the message
+address (masked around it where the device can mask). They start on core
+0. `/proc/interrupts` shows them as `PCI-MSI`, with their core.
+
+QEMU q35 (AHCI), e1000e, TCG on a 2-core host; `systest fetch` (16 MiB
+down and up, three runs per boot), the build before (8259) against this
+one with the card's interrupt on core 0 and on core 1:
+
+| | 8259 (before) | MSI, core 0 | MSI, core 1 |
+|---|---|---|---|
+| 4 CPUs down | 19.7-27.9 MB/s | 24.6-27.5 | 19.4-27.2 |
+| 4 CPUs up | 7.7-8.3 MB/s | 7.2-8.4 | 7.6-8.4 |
+| 2 CPUs down | 26.6-28.2 MB/s | 19.7-27.7 | 21.5-27.5 |
+| 2 CPUs up | 7.8-8.2 MB/s | 7.5-8.4 | 8.0-8.3 |
+| the card's interrupts, time in handlers (4 CPUs) | 30,597, 261 ms on core 0 | 25,337, 127 ms on core 0 | 16,572, 184 ms on core 1 |
+| (2 CPUs) | 30,919, 251 ms | 24,416, 127 ms | 17,086, 154 ms |
+
+Throughput is the same within the spread either way: the protocol work
+is `netd`'s on core 0, and the card's handlers were ~3% of core 0's time
+(step 4). What changed is that time: an MSI on core 0 costs 5.0 us
+instead of 8.5 (no 8259 to acknowledge), so core 0 spends half as long in
+the card's interrupts; on core 1 it spends none, and core 1 9-11 us each
+(the kick to core 0 included). So they stay on core 0 by default.
+All selftest groups pass at 2 and 4 CPUs on the usual machine (no MSI
+device there), and network, IPv6, pipes, cores and POSIX on q35 with both
+devices' interrupts on core 1. `selftest disk` with a blank SATA disk on
+q35 reads the same data twice correctly with the interrupt on either core;
+its "other tasks run while it reads" check fails there, as it does on the
+build before (every command finishes within its short spin). Real
+hardware not tried: MSI is what Linux and Windows use on every PCIe
+device, but this kernel never asked a real one for it before.
+
 ### x86-64-v1 (the baseline every 64-bit x86 has)
 
 *Booted on a v1 processor.* QEMU's `-cpu Opteron_G1,-pni` (the first
@@ -742,4 +791,4 @@ and Mesa rest on their libraries' detection, not on a run here. Real
 hardware (a pre-2008 64-bit processor) not tried.
 
 Not measured yet (later steps add each with the change that needs it):
-context-switch cost, IRQ distribution, cache-line contention.
+context-switch cost, cache-line contention.

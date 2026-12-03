@@ -2,6 +2,8 @@
 #include "devcmd.h"
 #include "../kernel/devices.h"
 #include "../kernel/pci.h"
+#include "../kernel/msi.h"
+#include "../kernel/smp.h"
 #include "../kernel/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
@@ -127,8 +129,47 @@ static void report_test(const char* name, int ok, const char* detail) {
     g_tests_ok += ok != 0;
 }
 
+static int num_arg(const char* s, int* v) {
+    int n = 0;
+    if (!s || !*s) return 0;
+    for (; *s; s++) { if (*s < '0' || *s > '9' || n > 100000) return 0; n = n * 10 + (*s - '0'); }
+    *v = n;
+    return 1;
+}
+
+/* irqaffinity [IRQ|all CPU]: which core takes each device interrupt */
+static void irqaffinity_cmd(int argc, char** argv) {
+    char b[160];
+    int n = msi_count();
+    if (argc == 3) {
+        int cpu, irq = -1, all = !strcmp(argv[1], "all"), done = 0;
+        if ((!all && !num_arg(argv[1], &irq)) || !num_arg(argv[2], &cpu)) { say("usage: irqaffinity [IRQ|all CPU]"); return; }
+        if (cpu >= cpu_count()) { ksnprintf(b, sizeof b, "irqaffinity: no core %d (0-%d)", cpu, cpu_count() - 1); say(b); return; }
+        if (!all && irq < MSI_IRQ_BASE) {
+            say(irq_set_affinity(irq, cpu) == 0 ? "irqaffinity: lines 0-15 go to core 0" :
+                "irqaffinity: lines 0-15 come through the 8259: core 0 only");
+            return;
+        }
+        for (int s = 0; s < n; s++) {
+            if (!all && MSI_IRQ_BASE + s != irq) continue;
+            if (irq_set_affinity(MSI_IRQ_BASE + s, cpu) == 0) done++;
+        }
+        if (!done) { say(all ? "irqaffinity: no MSI interrupts" : "irqaffinity: no such interrupt"); return; }
+    }
+    if (argc != 1 && argc != 3) { say("usage: irqaffinity [IRQ|all CPU]"); return; }
+    if (!n) say("irqaffinity: no MSI interrupts (the 8259's lines 0-15 go to core 0)");
+    for (int s = 0; s < n; s++) {
+        uint8_t bu, de, fu;
+        const char* nm = msi_info(MSI_IRQ_BASE + s, &bu, &de, &fu);
+        ksnprintf(b, sizeof b, "irq %d: %s (%02x:%02x.%x), MSI, core %d", MSI_IRQ_BASE + s, nm ? nm : "?", bu, de, fu,
+                  irq_get_affinity(MSI_IRQ_BASE + s));
+        say(b);
+    }
+}
+
 int devcmd_dispatch(int argc, char** argv) {
     if (argc < 1) return 0;
+    if (!strcmp(argv[0], "irqaffinity")) { irqaffinity_cmd(argc, argv); return 1; }
     if (!strcmp(argv[0], "lspci")) {
         int flags = 0;
         for (int i = 1; i < argc; i++) {

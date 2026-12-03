@@ -28,6 +28,7 @@
 #include "../net/net.h"
 void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "numa.h"
+#include "msi.h"
 #include "lockstat.h"
 #include "../build/build_info.h"
 
@@ -235,6 +236,16 @@ static void gen_interrupts(sb_t* s) {
         uint64_t ns = 0, any = 0;
         for (int c = 0; c < ncpu(); c++) { uint64_t x; irq_stat(c, l, &n[c], &x); ns += x; any += n[c]; }
         if (l < 16 && !any && !irq_line_used(l)) continue;
+        if (l >= IRQ_STAT_MSI) {
+            uint8_t b, d, f;
+            const char* nm = msi_info(MSI_IRQ_BASE + l - IRQ_STAT_MSI, &b, &d, &f);
+            if (!nm) continue;
+            sb_printf(s, "%3d:", MSI_IRQ_BASE + l - IRQ_STAT_MSI);
+            for (int c = 0; c < ncpu(); c++) sb_printf(s, " %13u", n[c]);
+            sb_printf(s, "   PCI-MSI %02x:%02x.%x %s, to core %d  (%llu us in handlers)\n", b, d, f, nm,
+                      irq_get_affinity(MSI_IRQ_BASE + l - IRQ_STAT_MSI), (unsigned long long)(ns / 1000u));
+            continue;
+        }
         if (l < 16) sb_printf(s, "%3d:", l);
         else sb_printf(s, "%s:", l == IRQ_STAT_LOC ? "LOC" : "RES");
         for (int c = 0; c < ncpu(); c++) sb_printf(s, " %13u", n[c]);

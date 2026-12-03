@@ -2,6 +2,7 @@
 #include "ahci.h"
 #include "iowait.h"
 #include "idt.h"
+#include "msi.h"
 #include "pci.h"
 #include "kheap.h"
 #include "kstring.h"
@@ -307,6 +308,8 @@ static void handoff(volatile uint8_t* abar) {
     t0 = timer_ms();
     while ((rd(abar, HBA_BOHC) & (1u << 4)) && (uint32_t)(timer_ms() - t0) < 2000) { }   /* BB */
 }
+static void ahci_irq(void);
+
 
 static int find_hba(const pci_dev_t* d, void* ctx) {
     (void)ctx;
@@ -321,7 +324,8 @@ static int find_hba(const pci_dev_t* d, void* ctx) {
     h->bus = d->bus;
     h->dev = d->dev;
     h->fn = d->fn;
-    h->irq = d->irq_line > 0 && d->irq_line < 16 ? d->irq_line : 0;
+    int mirq = msi_install(d, ahci_irq, "ahci");
+    h->irq = mirq >= 0 ? mirq : d->irq_line > 0 && d->irq_line < 16 ? d->irq_line : 0;
     h->s64 = (rd(h->abar, HBA_CAP) >> 31) & 1;
     return 0;
 }
@@ -341,7 +345,7 @@ static void ahci_irq(void) {
             uint32_t pis = rd(r, PX_IS);
             wr(r, PX_IS, pis);
             for (int k = 0; k < g_nports; k++)
-                if (g_ports[k].hba == h && g_ports[k].port == pn) { g_ports[k].is_seen |= pis; io_wake(&g_ports[k].w); }
+                if (g_ports[k].hba == h && g_ports[k].port == pn) { __atomic_fetch_or(&g_ports[k].is_seen, pis, __ATOMIC_SEQ_CST); io_wake(&g_ports[k].w); }
         }
         wr(h->abar, HBA_IS, is);
     }
@@ -412,7 +416,7 @@ static void init_all(void) {
         }
         /* completion and error interrupts (polling stays as the fallback) */
         if (h->irq) {
-            irq_install(h->irq, ahci_irq);
+            if (h->irq < 16) irq_install(h->irq, ahci_irq);
             for (int k = 0; k < g_nports; k++) {
                 if (g_ports[k].hba != h) continue;
                 volatile uint8_t* r = port_regs(&g_ports[k]);

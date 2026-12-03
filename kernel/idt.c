@@ -10,6 +10,7 @@
 #include "app.h"
 #include "kstring.h"
 #include "smp.h"
+#include "msi.h"
 #include "task.h"
 #include "timer.h"
 #include "uspace.h"
@@ -572,6 +573,31 @@ extern void stray_stub(void);
 extern void spurious_stub(void);
 extern void lapic_timer_stub(void);
 
+extern void msi0(void); extern void msi1(void); extern void msi2(void); extern void msi3(void); extern void msi4(void); extern void msi5(void); extern void msi6(void); extern void msi7(void);
+extern void msi8(void); extern void msi9(void); extern void msi10(void); extern void msi11(void); extern void msi12(void); extern void msi13(void); extern void msi14(void); extern void msi15(void);
+extern void msi16(void); extern void msi17(void); extern void msi18(void); extern void msi19(void); extern void msi20(void); extern void msi21(void); extern void msi22(void); extern void msi23(void);
+extern void msi24(void); extern void msi25(void); extern void msi26(void); extern void msi27(void); extern void msi28(void); extern void msi29(void); extern void msi30(void); extern void msi31(void);
+static void (*const msi_stubs[32])(void) = {
+    msi0, msi1, msi2, msi3, msi4, msi5, msi6, msi7,
+    msi8, msi9, msi10, msi11, msi12, msi13, msi14, msi15,
+    msi16, msi17, msi18, msi19, msi20, msi21, msi22, msi23,
+    msi24, msi25, msi26, msi27, msi28, msi29, msi30, msi31,
+};
+
+/* an MSI (kernel/msi.c): on whichever core the device was told to send it to */
+void msi_irq_handler(registers_t* regs) {
+    crash_stop_secondary();
+    int slot = (int)regs->int_no - IRQ_VEC_MSI;
+    uint64_t t0 = timer_counter();
+    msi_run(slot);
+    if (slot >= 0 && slot < 32) irq_count(IRQ_STAT_MSI + slot, t0);
+    smp_eoi();
+    if (cpu_id() == 0) {
+        app_preempt((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3, regs);
+        task_kpreempt((uintptr_t)REG_IP(regs));
+    }
+}
+
 /* local-APIC interrupts: kernel/isr64.asm */
 void ipi_handler(registers_t* regs) {
     crash_stop_secondary();
@@ -618,6 +644,7 @@ void idt_s3_resume(void) {
 #endif
     __asm__ volatile("lidt %0" :: "m"(idtp));
     pic_remap();
+    msi_resume();
 }
 
 void idt_init(void) {
@@ -644,6 +671,7 @@ void idt_init(void) {
     }
 #ifdef __x86_64__
     for (int i = 48; i < 256; i++) idt_set_gate((uint8_t)i, (uintptr_t)stray_stub, code_sel, 0x8E);
+    for (int i = 0; i < 32; i++) idt_set_gate((uint8_t)(IRQ_VEC_MSI + i), (uintptr_t)msi_stubs[i], code_sel, 0x8E);
     idt_set_gate(SMP_VEC_KICK, (uintptr_t)ipi_stub, code_sel, 0x8E);
     idt_set_gate(SMP_VEC_TIMER, (uintptr_t)lapic_timer_stub, code_sel, 0x8E);
     idt_set_gate(SMP_VEC_SPURIOUS, (uintptr_t)spurious_stub, code_sel, 0x8E);

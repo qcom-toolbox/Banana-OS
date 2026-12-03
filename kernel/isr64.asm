@@ -181,6 +181,58 @@ ipi_common_stub:
     add rsp, 16
     iretq
 
+; ── MSI (kernel/msi.c): vectors 0x50-0x6F, any core ───────────────────
+%macro MSI 1
+global msi%1
+msi%1:
+    push qword 0
+    push qword (0x50 + %1)
+    jmp msi_common_stub
+%endmacro
+
+MSI 0
+MSI 1
+MSI 2
+MSI 3
+MSI 4
+MSI 5
+MSI 6
+MSI 7
+MSI 8
+MSI 9
+MSI 10
+MSI 11
+MSI 12
+MSI 13
+MSI 14
+MSI 15
+MSI 16
+MSI 17
+MSI 18
+MSI 19
+MSI 20
+MSI 21
+MSI 22
+MSI 23
+MSI 24
+MSI 25
+MSI 26
+MSI 27
+MSI 28
+MSI 29
+MSI 30
+MSI 31
+
+extern msi_irq_handler
+msi_common_stub:
+    PUSH_ALL
+    cld
+    mov rdi, rsp
+    call msi_irq_handler
+    POP_ALL
+    add rsp, 16
+    iretq
+
 ; ── system calls from apps (ring 3): int 0x80 ─────────────────────────
 ; The app's call table points at stubs "mov eax, slot; int 0x80; ret"
 ; (kernel/app.c): rax is the slot, the arguments are where the System V
