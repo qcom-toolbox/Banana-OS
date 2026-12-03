@@ -742,6 +742,32 @@ at 2 CPUs (12 runs each; the same lock with the shared word: ~250) -
 with the shared word a thread is woken by its partner's read already,
 just before the byte it waits for arrives.
 
+### Cache lines two cores write
+
+Per-core data kept as packed arrays (`x[SMP_MAX_CPUS]`) puts four to
+sixteen cores' entries on one 64-byte line: each core writes only its
+own, yet every write takes the line from the others. The per-core
+arrays were gone through for ones written on a hot path:
+
+| Array | Written | Now |
+|---|---|---|
+| `app.c` `g_vm_probe_at`, `g_vm_probe_calls`, `g_vm_exit_at` | every system call on a core other than 0 (the hypervisor-exit check) | `g_vmx[]`, a line per core |
+| `app.c` `g_pipe_here`, `g_sock_here` (16 bytes a core) | every pipe / socket read or write done on its core | a line per core |
+| `msi.c` `g_bh_here` (a byte a core) | every MSI interrupt with a bottom half | a line per core |
+| `task.c` `g_rq`, `g_ap`; `kheap.c` `g_pc`; `idt.c` `g_percpu`; `app.c` `g_scstat` | every switch, allocation, call | already a line (or more) each |
+| `idt.c` `g_tss` (104 bytes each) | `rsp0` when a core switches to an app thread | left: its size is the TSS limit; one store per switch |
+| the rest (`g_core_busy`, `g_io_err_c`, `g_ap_miss`, `g_tlb_req`...) | by core 0's sampling, on errors, or written by one core for another (an IPI's request: shared by design) | left |
+
+New `systest calls [MS]`: a thread per core makes the cheapest call
+(`cpu_count`, answered on its own core) for 2 s. Before and after,
+alternating boots, 3 each, two runs per boot (QEMU TCG, 2-core host):
+
+| | before | after |
+|---|---|---|
+| 4 CPUs | 817-901 k calls/s | 890-993 k |
+| 2 CPUs | 678-810 k calls/s | 738-869 k |
+| `fdcalls`, pipe, ping-pong | | within the spread |
+
 ### Device interrupts: MSI and affinity (`irqaffinity`)
 
 Device interrupts came through the 8259 (in the 64-bit kernel through the

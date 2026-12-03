@@ -25,6 +25,10 @@
  *                          a writer and a reader thread per pipe, every byte
  *                          checked: KB/s over all of them (one pipe's lock
  *                          against the others: kernel/kfile.c)
+ *   systest calls [MS]     a thread per core makes the cheapest system call
+ *                          (cpu_count) for MS ms (2000): calls a second in
+ *                          all - what every call costs every core (kernel
+ *                          data two cores write on one cache line)
  *   systest spin [MS]      a busy thread per core for MS ms (2000), no calls:
  *                          the work done, task switches and trips to the
  *                          first core per second (/proc/stat); with "join"
@@ -1153,6 +1157,50 @@ static int t_fdcalls(int ms) {
     return g_fcbad || leak || !total;
 }
 
+/* calls: a thread per core, the cheapest call over and over (each
+ * thread's count on a cache line of its own) */
+static volatile int g_clstop;
+static struct { volatile unsigned long n; char pad[56]; } g_cln[FC_THR] __attribute__((aligned(64)));
+static volatile unsigned long long g_clseen;
+
+static int cl_worker(void* arg) {
+    long id = (long)arg;
+    unsigned long n = 0;
+    while (!g_clstop) {
+        for (int i = 0; i < 64; i++) (void)__banana->cpu_count();
+        n += 64;
+        g_cln[id].n = n;
+        int c = core_id();
+        if (c < 64 && !(g_clseen & (1ull << c))) __sync_fetch_and_or(&g_clseen, 1ull << c);
+    }
+    return 0;
+}
+
+static int t_calls(int ms) {
+    int n = banana_cpus();
+    if (n < 1) n = 1;
+    if (n > FC_THR) n = FC_THR;
+    int ids[FC_THR];
+    g_clstop = 0; g_clseen = 0;
+    for (int k = 0; k < n; k++) { g_cln[k].n = 0; ids[k] = banana_thread(cl_worker, (void*)(long)k); }
+    banana_sleep(50);                                     /* (all of them started) */
+    unsigned long n0[FC_THR];
+    for (int k = 0; k < n; k++) n0[k] = g_cln[k].n;
+    unsigned t0 = banana_ticks();
+    banana_sleep((unsigned)ms);
+    unsigned t = banana_ticks() - t0;
+    unsigned long total = 0;
+    for (int k = 0; k < n; k++) total += g_cln[k].n - n0[k];
+    g_clstop = 1;
+    for (int k = 0; k < n; k++) if (ids[k] > 0) banana_join(ids[k]);
+    int cores = 0;
+    for (int k = 0; k < 64; k++) if (g_clseen & (1ull << k)) cores++;
+    if (!t) t = 1;
+    printf("calls: %d threads for %u ms: %lu calls/s (cpu_count), on %d core%s\n",
+           n, t, (unsigned long)(total * 1000ull / t), cores, cores == 1 ? "" : "s");
+    return !total;
+}
+
 /* smt: one busy thread per whole physical core (not the first one's: the
  * kernel's), for MS ms; every 20 ms, where they are: a sample is "doubled"
  * when two share a physical core (its two hyperthreads) while another one
@@ -1599,12 +1647,13 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
+    if (!strcmp(m, "calls")) return t_calls(a > 0 ? a : 2000);
     if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
     if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

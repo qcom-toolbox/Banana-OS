@@ -156,7 +156,7 @@ void msi_run(int slot) {
     if (slot >= 0 && slot < g_nmsi && g_msi[slot].handler) g_msi[slot].handler();
 }
 
-static volatile uint8_t g_bh_here[SMP_MAX_CPUS];
+static struct { volatile uint8_t on; } __attribute__((aligned(64))) g_bh_here[SMP_MAX_CPUS];   /* (every interrupt: a line per core) */
 static volatile int g_bh_on = 1;
 
 void msi_set_bh(int irq, void (*fn)(void)) {
@@ -169,20 +169,20 @@ int  msi_bh_enabled(void) { return g_bh_on; }
 
 int msi_bh_here(void) {
     int c = cpu_id();
-    return c > 0 && c < SMP_MAX_CPUS && g_bh_here[c];
+    return c > 0 && c < SMP_MAX_CPUS && g_bh_here[c].on;
 }
 
 int msi_bh_begin(int slot, int from_user) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS || !g_bh_on || slot < 0 || slot >= g_nmsi || !g_msi[slot].bh) return 0;
     if (!from_user && !task_ap_idle(c)) return 0;       /* (kernel code there may hold a lock) */
-    g_bh_here[c] = 1;
+    g_bh_here[c].on = 1;
     return 1;
 }
 
 void msi_bh_end(int slot) {
     g_msi[slot].bh();
-    g_bh_here[cpu_id()] = 0;
+    g_bh_here[cpu_id()].on = 0;
 }
 
 int irq_set_affinity(int irq, int cpu) {

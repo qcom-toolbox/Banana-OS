@@ -3810,12 +3810,13 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
  * tables (it may be swapped out: then home too). */
 #define PIPE_HERE (16u << 10)
 static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
-static uint64_t g_pipe_here[SMP_MAX_CPUS][2] __attribute__((aligned(64)));   /* reads, writes done here */
+typedef struct { uint64_t n[2]; } __attribute__((aligned(64))) here_n_t;   /* (a core's own cache line) */
+static here_n_t g_pipe_here[SMP_MAX_CPUS];   /* reads, writes done here */
 
-static uint64_t g_sock_here[SMP_MAX_CPUS][2] __attribute__((aligned(64)));   /* socket reads, writes done here */
+static here_n_t g_sock_here[SMP_MAX_CPUS];   /* socket reads, writes done here */
 void app_sock_here(uint64_t* rd, uint64_t* wrn) {
     *rd = *wrn = 0;
-    for (int c = 0; c < SMP_MAX_CPUS; c++) { *rd += g_sock_here[c][0]; *wrn += g_sock_here[c][1]; }
+    for (int c = 0; c < SMP_MAX_CPUS; c++) { *rd += g_sock_here[c].n[0]; *wrn += g_sock_here[c].n[1]; }
 }
 
 static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
@@ -3847,7 +3848,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
         rc = wr ? usock_send_now(f->sock, k, n, usock_nonblock(f->sock) || (f->flags & KF_NONBLOCK)) : usock_recv_now(f->sock, k, n);
         if (rc < 0) goto out;
         if (!wr && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
-        g_sock_here[c][wr]++;
+        g_sock_here[c].n[wr]++;
         done = 1;
         goto out;
     }
@@ -3882,7 +3883,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
         /* (woken or only let go, every PARK_SLICE_MS: look again) */
     }
     done = 1;
-    g_pipe_here[c][wr]++;
+    g_pipe_here[c].n[wr]++;
 out:
     kfile_put(f);
     if (done) r->rax = (uint64_t)rc;
@@ -4176,9 +4177,12 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
  * So a core running app code exits to the hypervisor at least once a
  * millisecond, by a write to port 0x80 (the classic I/O delay: no device). */
 static int      g_vm_exits = -1;                 /* -1: not known yet */
-static uint64_t g_vm_exit_at[SMP_MAX_CPUS];
-static uint64_t g_vm_probe_at[SMP_MAX_CPUS];
-static unsigned g_vm_probe_calls[SMP_MAX_CPUS];
+/* (written by every call on its core: each core's on a cache line of its
+ * own - packed, four to eight cores wrote one line on every call) */
+static struct {
+    uint64_t exit_at, probe_at;
+    unsigned probe_calls;
+} __attribute__((aligned(64))) g_vmx[SMP_MAX_CPUS];
 
 static void vm_exit_now_and_then(int cpu) {
     if (g_vm_exits < 0) {
@@ -4195,11 +4199,11 @@ static void vm_exit_now_and_then(int cpu) {
     uint32_t lo,hi;
     __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
     uint64_t stamp=(uint64_t)hi<<32 | lo;
-    if(stamp-g_vm_probe_at[cpu]<100000 && ++g_vm_probe_calls[cpu]<32)return;
-    g_vm_probe_at[cpu]=stamp;g_vm_probe_calls[cpu]=0;
+    if(stamp-g_vmx[cpu].probe_at<100000 && ++g_vmx[cpu].probe_calls<32)return;
+    g_vmx[cpu].probe_at=stamp;g_vmx[cpu].probe_calls=0;
     uint64_t now = timer_counter();
-    if (now - g_vm_exit_at[cpu] < per) return;
-    g_vm_exit_at[cpu] = now;
+    if (now - g_vmx[cpu].exit_at < per) return;
+    g_vmx[cpu].exit_at = now;
     __asm__ volatile("outb %%al, $0x80" : : "a"(0));
 }
 
