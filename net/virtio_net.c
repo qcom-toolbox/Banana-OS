@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netdev.h"
+#include "net.h"
 #include "pci.h"
 #include "idt.h"
 #include "msi.h"
@@ -161,8 +162,9 @@ netdev_t* virtio_net_probe(void) {
     g_nd.send = vio_send;
     g_nd.poll = vio_poll;
     g_nd.link_up = vio_link_up;
+    g_nd.any_core = 1;                     /* (its rings and notify register only: netdev.h) */
     g_nd.irq = pd.irq_line;
-    if (mirq >= 0) g_nd.irq = (uint8_t)mirq;
+    if (mirq >= 0) { g_nd.irq = (uint8_t)mirq; msi_set_bh(mirq, net_rx_here); }
     else if (pd.irq_line > 0 && pd.irq_line < 16) irq_install(pd.irq_line, vio_irq);
     else g_nd.irq = 0xFF;
 

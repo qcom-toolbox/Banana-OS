@@ -5,11 +5,13 @@
 #include "sysinfo.h"
 #include "kstring.h"
 #include "serial.h"
+#include "task.h"
 
 #ifdef __x86_64__
 
 typedef struct {
     void (*handler)(void);
+    void (*bh)(void);                    /* the bottom half (msi_set_bh), or NULL */
     const char* name;
     uint8_t bus, dev, fn;
     uint8_t cap;                         /* the MSI (or MSI-X) capability's offset */
@@ -76,6 +78,17 @@ static void program(msi_t* m, int slot) {
     pci_write16(m->bus, m->dev, m->fn, (uint8_t)(m->cap + 2), (uint16_t)((ctl & ~0x70u) | 1u));
 }
 
+/* where a new MSI goes: spread over the cores other than 0 (the boot core
+ * runs the desktop and every kernel task; with a bottom half the receive
+ * work moves with the interrupt - docs/SMP.md), "irqcore0" on the command
+ * line keeps them all on core 0 */
+static int default_cpu(int slot) {
+    int n = cpu_count();
+    if (n < 2 || strstr(sysinfo_get()->cmdline, "irqcore0")) return 0;
+    int c = 1 + slot % (n - 1);
+    return cpu_ok(c) ? c : 0;
+}
+
 int msi_install(const pci_dev_t* d, void (*handler)(void), const char* name) {
     if (!d || !handler || !smp_apic_on() || g_nmsi >= MSI_MAX) return -1;
     if (strstr(sysinfo_get()->cmdline, "nomsi")) return -1;
@@ -112,14 +125,14 @@ int msi_install(const pci_dev_t* d, void (*handler)(void), const char* name) {
         m->is64 = (ctl >> 7) & 1;
         m->maskable = (ctl >> 8) & 1;
     }
-    m->cpu = 0;
+    m->cpu = default_cpu(slot);
     m->handler = handler;
     m->name = name ? name : "?";
     __sync_synchronize();
     g_nmsi = slot + 1;
     program(m, slot);
-    klog("msi: %s (%02x:%02x.%x) irq %d, %s, vector 0x%x, core 0\n", m->name, m->bus, m->dev, m->fn,
-         MSI_IRQ_BASE + slot, m->msix ? "MSI-X" : "MSI", IRQ_VEC_MSI + slot);
+    klog("msi: %s (%02x:%02x.%x) irq %d, %s, vector 0x%x, core %d\n", m->name, m->bus, m->dev, m->fn,
+         MSI_IRQ_BASE + slot, m->msix ? "MSI-X" : "MSI", IRQ_VEC_MSI + slot, m->cpu);
     return MSI_IRQ_BASE + slot;
 }
 
@@ -141,6 +154,35 @@ const char* msi_info(int irq, uint8_t* bus, uint8_t* dev, uint8_t* fn) {
 
 void msi_run(int slot) {
     if (slot >= 0 && slot < g_nmsi && g_msi[slot].handler) g_msi[slot].handler();
+}
+
+static volatile uint8_t g_bh_here[SMP_MAX_CPUS];
+static volatile int g_bh_on = 1;
+
+void msi_set_bh(int irq, void (*fn)(void)) {
+    int s = irq - MSI_IRQ_BASE;
+    if (s >= 0 && s < g_nmsi) g_msi[s].bh = fn;
+}
+
+void msi_bh_enable(int on) { g_bh_on = on; }
+int  msi_bh_enabled(void) { return g_bh_on; }
+
+int msi_bh_here(void) {
+    int c = cpu_id();
+    return c > 0 && c < SMP_MAX_CPUS && g_bh_here[c];
+}
+
+int msi_bh_begin(int slot, int from_user) {
+    int c = cpu_id();
+    if (c <= 0 || c >= SMP_MAX_CPUS || !g_bh_on || slot < 0 || slot >= g_nmsi || !g_msi[slot].bh) return 0;
+    if (!from_user && !task_ap_idle(c)) return 0;       /* (kernel code there may hold a lock) */
+    g_bh_here[c] = 1;
+    return 1;
+}
+
+void msi_bh_end(int slot) {
+    g_msi[slot].bh();
+    g_bh_here[cpu_id()] = 0;
 }
 
 int irq_set_affinity(int irq, int cpu) {
@@ -180,6 +222,12 @@ int msi_count(void) { return 0; }
 int msi_is_msix(int irq) { (void)irq; return 0; }
 const char* msi_info(int irq, uint8_t* bus, uint8_t* dev, uint8_t* fn) { (void)irq; (void)bus; (void)dev; (void)fn; return NULL; }
 void msi_run(int slot) { (void)slot; }
+void msi_set_bh(int irq, void (*fn)(void)) { (void)irq; (void)fn; }
+int  msi_bh_here(void) { return 0; }
+void msi_bh_enable(int on) { (void)on; }
+int  msi_bh_enabled(void) { return 0; }
+int  msi_bh_begin(int slot, int from_user) { (void)slot; (void)from_user; return 0; }
+void msi_bh_end(int slot) { (void)slot; }
 int irq_set_affinity(int irq, int cpu) { return irq >= 0 && irq < 16 && cpu == 0 ? 0 : -1; }
 int irq_get_affinity(int irq) { (void)irq; return 0; }
 void msi_resume(void) {}

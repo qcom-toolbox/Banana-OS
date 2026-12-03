@@ -584,9 +584,11 @@ static const page_t PAGES[] = {
     { "irqaffinity", "hardware", "irqaffinity [IRQ|all CPU]", "which processor core takes each device interrupt",
       "Lists the devices whose interrupts come as MSI or MSI-X (message-signalled: network cards, SATA, NVMe, "
       "virtio and USB 3 controllers, when they have it) and the core each goes to; with IRQ and CPU, sends that one (or all) to "
-      "that core. They start on core 0. Interrupts through the 8259 (lines 0-15) reach core 0 only. "
+      "that core. They start spread over the cores other than 0 (\"irqcore0\" on the kernel command line: all on "
+      "core 0); a network card's received frames are then handled on its interrupt's core too (irqaffinity bh "
+      "off: by netd on core 0). Interrupts through the 8259 (lines 0-15) reach core 0 only. "
       "\"nomsi\" on the kernel command line turns MSI off. Counts per core: /proc/interrupts.",
-      "IRQ CPU|send IRQ to core CPU\nall CPU|every MSI interrupt", "irqaffinity\nirqaffinity 16 1\nirqaffinity all 0", "lspci, cat /proc/interrupts" },
+      "IRQ CPU|send IRQ to core CPU\nall CPU|every MSI interrupt\nbh on|off|received frames handled on the interrupt's core (on) or by netd", "irqaffinity\nirqaffinity 16 1\nirqaffinity all 0", "lspci, cat /proc/interrupts" },
     { "lsusb", "hardware", "lsusb", "USB controllers and devices", NULL, NULL, NULL, "usb" },
     { "dmesg", "system", "dmesg", "the kernel's log (the last 64 KiB)",
       "What the kernel has reported since it started - drivers, devices found or lost (USB connects and disconnects), "

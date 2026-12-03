@@ -13,7 +13,8 @@
  * msi_install: the device's interrupt as MSI (one vector, INTx off) - or,
  * with no MSI capability, MSI-X: entry 0 of its table, every other entry
  * masked (a driver points all its sources at entry 0: msi_is_msix) -
- * handled by `handler` on core 0 at first; its IRQ number (MSI_IRQ_BASE
+ * handled by `handler` on one of the cores other than 0 (spread; core 0
+ * with one core or "irqcore0" on the command line); its IRQ number (MSI_IRQ_BASE
  * and up: /proc/interrupts, `irqaffinity`), or -1 when it has no MSI, the
  * local APIC is off, all MSI_MAX are taken or the command line says
  * "nomsi" - the caller then uses its INTx line (irq_install).
@@ -33,6 +34,18 @@ const char* msi_info(int irq, uint8_t* bus, uint8_t* dev, uint8_t* fn);
 int  irq_set_affinity(int irq, int cpu);
 int  irq_get_affinity(int irq);
 
+/* A bottom half: fn runs right after the handler, on the core the
+ * interrupt came to, when that is not core 0 and the interrupt came from
+ * app code or the idle loop (no kernel lock held there) - with interrupts
+ * off. Else the handler wakes its task as before. msi_bh_here: called
+ * from a handler, its bottom half runs next (no task to wake). */
+void msi_set_bh(int irq, void (*fn)(void));
+int  msi_bh_here(void);
+void msi_bh_enable(int on);              /* (irqaffinity bh on|off: for measuring) */
+int  msi_bh_enabled(void);
+
+int  msi_bh_begin(int slot, int from_user);   /* (kernel/idt.c) */
+void msi_bh_end(int slot);
 void msi_run(int slot);                  /* (the interrupt: kernel/idt.c) */
 void msi_resume(void);                   /* after S3: every device's MSI set again */
 

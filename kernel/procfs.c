@@ -221,6 +221,13 @@ static void gen_stat(sb_t* s, const procfs_proc_t* ps, int np) {
 #else
         sr = sw = 0;
 #endif
+        {
+            uint64_t hr = 0, hf = 0, hb = 0, hs = 0;
+            net_here_stats(&hr, &hf, &hb, &hs);
+            /* the network's bottom halves on other cores: runs, frames, lock busy (netd did it), frames sent there */
+            sb_printf(s, "netrx %llu %llu %llu %llu\n", (unsigned long long)hr, (unsigned long long)hf,
+                      (unsigned long long)hb, (unsigned long long)hs);
+        }
         sb_printf(s, "netlock %llu %llu %llu %llu %llu %llu %llu\n", (unsigned long long)w0, (unsigned long long)busy, (unsigned long long)yl,
                   (unsigned long long)sr, (unsigned long long)sw, (unsigned long long)tq, (unsigned long long)td);
     }

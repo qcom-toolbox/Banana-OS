@@ -29,6 +29,10 @@ typedef struct netdev {
      * card takes them anyway */
     void (*set_multicast)(struct netdev* nd, int all);
     int is_wifi; /* link_up requires successful association and authentication */
+    /* send and poll only touch the card's registers and rings: any core may
+     * call them under the network lock (net/netlock.h) - not USB adapters,
+     * whose transfers are the boot core's */
+    int any_core;
 } netdev_t;
 
 /* Drivers: each returns a ready-to-use device, or NULL if its hardware

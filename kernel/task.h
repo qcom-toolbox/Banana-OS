@@ -215,4 +215,8 @@ void task_ap_loop(int cpu) __attribute__((noreturn));
 /* kernel/kwork.c: up to max idle cores woken for kernel work */
 void task_kick_idle(int max);
 
+/* another core halted in its idle loop (an interrupt there came from hlt:
+ * no kernel lock held - kernel/msi.c runs bottom halves then) */
+int task_ap_idle(int cpu);
+
 #endif

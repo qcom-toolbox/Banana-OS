@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netdev.h"
+#include "net.h"
 #include "pci.h"
 #include "idt.h"
 #include "msi.h"
@@ -454,11 +455,12 @@ netdev_t* e1000_probe(void) {
     g_nd.poll = e1000_poll;
     g_nd.link_up = e1000_link_up;
     g_nd.set_multicast = e1000_multicast;
+    g_nd.any_core = 1;                     /* (registers and rings only: netdev.h) */
     g_nd.irq = pd.irq_line;
 
     int mirq = msi_install(&pd, e1000_irq, g_nd.name);     /* (82540EM has none: its line) */
     if (mirq >= 0 || (pd.irq_line > 0 && pd.irq_line < 16)) {
-        if (mirq >= 0) g_nd.irq = (uint8_t)mirq;
+        if (mirq >= 0) { g_nd.irq = (uint8_t)mirq; msi_set_bh(mirq, net_rx_here); }
         else irq_install(pd.irq_line, e1000_irq);
         /* at most ~20000 interrupts a second (in 256 ns steps), the ceiling
          * of Linux's e1000: one per frame was most of the processor at 10 MB/s */

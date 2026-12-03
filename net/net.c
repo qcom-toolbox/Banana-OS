@@ -12,6 +12,7 @@
 #include "gui.h"
 #include "random.h"
 #include "netlock.h"
+#include "msi.h"
 #include "smp.h"
 #include "kheap.h"
 #include "../kernel/usock.h"
@@ -103,6 +104,7 @@ static uint16_t g_txq_len[TXQ_N];
 static netdev_t* g_txq_dev[TXQ_N];
 static uint32_t g_txq_head, g_txq_n;
 static uint64_t g_txq_total, g_txq_dropped;
+static uint64_t g_tx_here, g_rx_here_runs, g_rx_here_frames, g_rx_here_busy;
 
 static void txq_drain(void) {
     while (g_txq_n) {
@@ -119,7 +121,10 @@ int eth_send(const uint8_t dst[6], uint16_t type, const void* payload, uint32_t 
     if (len > ETH_FRAME_MAX - 14) return NET_ERR_PROTO;
     static uint8_t frame[ETH_FRAME_MAX];   /* stack is non-reentrant: see net.h */
     uint8_t* f = frame;
-    int here = cpu_id() == 0;
+    /* the boot core sends; so does another one when the card allows it and
+     * nothing queued is waiting to go first */
+    int here = cpu_id() == 0 || (g_if.dev->any_core && !g_txq_n);
+    if (here && cpu_id() != 0) g_tx_here++;
     if (!here) {
         if (g_txq_n >= TXQ_N) { g_txq_dropped++; return NET_ERR_NOMEM; }
         uint32_t i = (g_txq_head + g_txq_n) % TXQ_N;
@@ -144,6 +149,9 @@ int eth_send(const uint8_t dst[6], uint16_t type, const void* payload, uint32_t 
 }
 
 void net_txq_stats(uint64_t* queued, uint64_t* dropped) { *queued = g_txq_total; *dropped = g_txq_dropped; }
+void net_here_stats(uint64_t* runs, uint64_t* frames, uint64_t* busy, uint64_t* sent) {
+    *runs = g_rx_here_runs; *frames = g_rx_here_frames; *busy = g_rx_here_busy; *sent = g_tx_here;
+}
 
 void net_rx(netdev_t* nd, const uint8_t* frame, uint32_t len) {
     NET_GUARD;
@@ -169,6 +177,7 @@ void net_rx(netdev_t* nd, const uint8_t* frame, uint32_t len) {
 /* ── polling / waiting ──────────────────────────────────────────── */
 
 void net_irq_notify(void) {
+    if (msi_bh_here()) return;     /* (net_rx_here runs next, on this core) */
     /* IRQ context: just make sure someone runs net_poll() soon */
     if (g_netd_pid >= 0) task_wake(g_netd_pid);
     net_wake_waiters();
@@ -202,6 +211,36 @@ void net_local_deliver(void) {
 /* any core: netd runs net_poll soon */
 void net_kick(void) {
     if (g_netd_pid >= 0) task_wake(g_netd_pid);
+}
+
+/* An MSI's bottom half on another core (kernel/msi.c, interrupts off):
+ * the cards that allow it (any_core) drained here, the stack's work for
+ * what they bring done here too - if the lock is had within 20 us; else,
+ * and for the other cards, timers and the rest, netd. */
+void net_rx_here(void) {
+    if (cpu_id() == 0 || !net_trylock()) { g_rx_here_busy++; net_kick(); return; }
+    if (g_in_poll) { net_unlock(); net_kick(); return; }
+    g_in_poll = 1;
+    int frames = 0, other = 0;
+    for (int round = 0; round < 4; round++) {
+        int got = 0;
+        for (int i = 0; i < g_ndevs; i++) {
+            if (!g_devs[i]->present) continue;
+            if (g_devs[i]->any_core) got += g_devs[i]->poll(g_devs[i]);
+            else other = 1;
+        }
+        frames += got;
+        if (!got) break;
+    }
+    tcp_flush();
+    for (int k = 0; k < 16 && ip_loopback_pending(); k++) { ip_loopback_drain(); tcp_flush(); }
+    g_in_poll = 0;
+    int queued = g_txq_n != 0;
+    net_unlock();
+    g_rx_here_runs++;
+    g_rx_here_frames += (uint64_t)frames;
+    if (frames) net_wake_waiters();
+    if (other || queued) net_kick();
 }
 
 void net_poll(void) {

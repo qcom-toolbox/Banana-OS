@@ -56,6 +56,8 @@ typedef struct {
 netif_t* net_if(void);
 
 void net_init(void);          /* probe NICs, start netd + DHCP */
+void net_rx_here(void);       /* an MSI's bottom half on another core (kernel/msi.c) */
+void net_here_stats(uint64_t* runs, uint64_t* frames, uint64_t* busy, uint64_t* sent);
 void net_kick(void);          /* any core: netd soon */
 int  ip_loopback_pending(void); /* packets to ourselves not delivered yet */
 void net_poll(void);          /* drain RX, run protocol timers */

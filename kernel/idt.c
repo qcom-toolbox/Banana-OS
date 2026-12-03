@@ -588,10 +588,12 @@ static void (*const msi_stubs[32])(void) = {
 void msi_irq_handler(registers_t* regs) {
     crash_stop_secondary();
     int slot = (int)regs->int_no - IRQ_VEC_MSI;
+    int bh = msi_bh_begin(slot, (regs->cs & 3) == 3);
     uint64_t t0 = timer_counter();
     msi_run(slot);
     if (slot >= 0 && slot < 32) irq_count(IRQ_STAT_MSI + slot, t0);
     smp_eoi();
+    if (bh) msi_bh_end(slot);               /* (interrupts still off) */
     if (cpu_id() == 0) {
         app_preempt((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3, regs);
         task_kpreempt((uintptr_t)REG_IP(regs));

@@ -141,6 +141,12 @@ static int num_arg(const char* s, int* v) {
 static void irqaffinity_cmd(int argc, char** argv) {
     char b[160];
     int n = msi_count();
+    if (argc == 3 && !strcmp(argv[1], "bh")) {
+        msi_bh_enable(!strcmp(argv[2], "on"));
+        say(msi_bh_enabled() ? "irqaffinity: bottom halves on the interrupt's core (network receive)" :
+                               "irqaffinity: bottom halves off - their tasks on core 0 do the work");
+        return;
+    }
     if (argc == 3) {
         int cpu, irq = -1, all = !strcmp(argv[1], "all"), done = 0;
         if ((!all && !num_arg(argv[1], &irq)) || !num_arg(argv[2], &cpu)) { say("usage: irqaffinity [IRQ|all CPU]"); return; }

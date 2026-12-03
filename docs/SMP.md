@@ -729,8 +729,9 @@ halted, instead of leaving it until its next tick.
 
 `irqaffinity` lists them and moves one (`irqaffinity 16 1`) or all
 (`irqaffinity all 1`) to another core: one 32-bit write of the message
-address (masked around it where the device can mask). They start on core
-0. `/proc/interrupts` shows them as `PCI-MSI`, with their core.
+address (masked around it where the device can mask). They start spread
+over the cores other than 0 (below; "irqcore0" on the command line keeps
+them on core 0). `/proc/interrupts` shows them as `PCI-MSI`, with their core.
 
 QEMU q35 (AHCI), e1000e, TCG on a 2-core host; `systest fetch` (16 MiB
 down and up, three runs per boot), the build before (8259) against this
@@ -750,7 +751,8 @@ is `netd`'s on core 0, and the card's handlers were ~3% of core 0's time
 (step 4). What changed is that time: an MSI on core 0 costs 5.0 us
 instead of 8.5 (no 8259 to acknowledge), so core 0 spends half as long in
 the card's interrupts; on core 1 it spends none, and core 1 9-11 us each
-(the kick to core 0 included). So they stay on core 0 by default.
+(the kick to core 0 included). So, as long as the protocol work stayed
+netd's, they stayed on core 0 by default (now: below).
 All selftest groups pass at 2 and 4 CPUs on the usual machine (no MSI
 device there), and network, IPv6, pipes, cores and POSIX on q35 with both
 devices' interrupts on core 1. `selftest disk` with a blank SATA disk on
@@ -784,6 +786,57 @@ interrupts on either core, xHCI enumerates a USB tablet. `selftest disk`'s
 disks (1 of 3 runs on the build before, 1 of 3 on this one): not this
 change. All selftest groups pass at 2 and 4 CPUs on the usual machine,
 POSIX three times in a row, network, IPv6 and pipes.
+
+### Received frames on the interrupt's core (bottom half), spread by default
+
+With the interrupt on core 1, its handler only woke `netd` on core 0,
+which then read the card's ring and ran IP and TCP: moving the interrupt
+moved almost nothing. Now a network card whose rings and doorbell need no
+other lock (`netdev_t.any_core`: e1000/e1000e/igb and virtio-net) gets a
+bottom half (`msi_set_bh`): after the handler acknowledged the interrupt,
+still on that core with interrupts off, `net_rx_here` takes the network
+stack's lock if it is free (`net_trylock`), polls that card (up to 4
+rounds), runs the protocol work and the TCP flush, and wakes the waiting
+socket readers. It runs only when the core was interrupted in user mode or
+while idle - never inside kernel code that may hold a lock it needs - and
+a busy lock falls back to waking `netd` as before. A frame sent from
+another core with nothing queued goes out there too (`eth_send`). `irqaffinity
+bh off` turns it off; `/proc/stat`'s `netrx` line counts its runs, the
+frames it handled, the busy-lock fallbacks and the frames sent off core 0.
+
+Bottom half on against off, interrupt on core 1, alternating in one boot
+(QEMU q35, TCG, 2-core host, `systest fetch` 16 MiB):
+
+| | down, off | down, on | core 0 busy per pair of runs, off -> on |
+|---|---|---|---|
+| e1000e, 4 CPUs | 20.7-28.0 MB/s | 33.2-36.1 | ~300-370 -> 140-200 ticks |
+| e1000e, 2 CPUs | 19.1-29.0 MB/s | 31.8-36.0 | 172-350 -> 173-183 |
+| virtio-net, 4 CPUs | 18.8-22.1 MB/s | 19.1-24.7 | ~510-530 -> ~320-340 |
+| virtio-net, 2 CPUs | 18.0-21.1 MB/s | 23.3-26.6 | 307-498 -> 318-326 |
+
+Uploads the same either way (the sender's TCP work runs where the app
+calls). The lock was busy for 10-37% of the runs (netd or another core in
+the stack): those frames went to netd.
+
+So MSI interrupts now start spread over the cores other than 0
+(`1 + slot % (cores - 1)`; one core: core 0). The default against
+everything on core 0 (`irqaffinity all 0`, which is the old behaviour:
+no bottom half on core 0), 2 CPUs, three runs per boot, two boots each:
+
+| | spread (new default) | all on core 0 |
+|---|---|---|
+| e1000e down | 27.5-34.2 MB/s | 19.8-27.9 |
+| e1000e up | 6.9-8.4 MB/s | 7.2-8.3 |
+| virtio-net down | 19.7-27.5 MB/s | 16.8-20.8 |
+| virtio-net up | 6.7-7.6 MB/s | 6.3-8.1 |
+| core 0 busy ticks per boot | 2,009-2,263 | 2,271-2,494 |
+| frames handled off core 0 | 65,739-69,796 | 3 |
+
+At 4 and 8 CPUs the card, the disk (NVMe, virtio-blk, AHCI) and xHCI land
+on different cores; every selftest group, POSIX (x3), network, IPv6,
+pipes and cores pass at 4 and 2 CPUs, the device groups also at 1 and 8
+CPUs on q35 with e1000e + NVMe + xHCI and with virtio-net + virtio-blk
+(`selftest disk`'s timing check fails as on the build before).
 
 ### x86-64-v1 (the baseline every 64-bit x86 has)
 

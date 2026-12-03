@@ -252,6 +252,7 @@ static uint64_t g_core_busy[SMP_MAX_CPUS];  /* per core: milliseconds it ran tas
  * than on two), and on hybrid processors a performance core before an
  * efficient one. The boot core counts as busy (it runs the kernel). */
 static int core_busy(int c) { return c == 0 || !g_ap[c].idle; }
+int task_ap_idle(int cpu) { return cpu > 0 && cpu < SMP_MAX_CPUS && g_ap[cpu].idle; }
 
 /* may t run app code on core c (its affinity, sched_setaffinity)? */
 static inline int aff_ok(const task_t* t, int c) { return !t->aff || ((t->aff >> c) & 1); }
