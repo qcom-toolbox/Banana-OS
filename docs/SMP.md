@@ -398,9 +398,26 @@ Throughput does not grow past 2 CPUs here: the host has 2 cores, so
 these runs check correctness, not scaling (`systest fdcalls` 180-209 k
 calls/s at 1 CPU, 90-108 k at 4-32: more virtual CPUs than host cores
 cost). Threads off core 0 still go back to it once a second (step 8):
-6 trips a second at 8 CPUs, 12-14 at 16 and 32. The scheduler does not
-use the topology yet (a thread may share a core's two threads while
-another core is idle).
+6 trips a second at 8 CPUs, 12-14 at 16 and 32.
+
+### Hyperthreads
+
+The core picked for a woken or queued thread is an idle one whose other
+hardware threads are idle too (a whole physical core), and on hybrid
+processors a performance core first. `systest smt [MS]` checks it: one
+busy thread per physical core (less the boot core's), and every 20 ms,
+whether two of them share one physical core while another physical core
+has none. 5 s runs, 3 each (QEMU TCG, 2-core host):
+
+| Layout | Threads | Samples with two on one core, another empty |
+|---|---|---|
+| 1 package x 4 cores x 2 threads (8 CPUs) | 3 | 0 of 229, 0 of 234, 0 of 234 |
+| 2 packages x 4 cores x 2 threads (16 CPUs) | 7 | 2 of 207, 1 of 214, 1 of 219 |
+
+Under 1% of samples, so the queue choice was left as it is: a thread
+returns to its last core when that core is idle, even if the core's
+other hardware thread is busy; the measured case does not hit it.
+Packages are not used for placement yet (no NUMA, step 9).
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

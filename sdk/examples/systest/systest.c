@@ -30,6 +30,8 @@
  *                          files for MS ms (2000): lookups a second
  *   systest fdcalls [MS]   a thread per core: sigaction, pipe, write, fd_info,
  *                          dup, dup2, fcntl, fstat, close for MS ms (2000): calls a second
+ *   systest smt [MS]       a busy thread per physical core: how often two share
+ *                          one core's hyperthreads while another core is empty
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1135,6 +1137,93 @@ static int t_fdcalls(int ms) {
     return g_fcbad || leak || !total;
 }
 
+/* smt: one busy thread per whole physical core (not the first one's: the
+ * kernel's), for MS ms; every 20 ms, where they are: a sample is "doubled"
+ * when two share a physical core (its two hyperthreads) while another one
+ * has none. /proc/cpuinfo gives each APIC id's package and core. */
+#define SMT_MAX 64
+static volatile int g_smtstop;
+static volatile int g_smtat[SMT_MAX];
+static volatile unsigned long g_smtn[SMT_MAX];
+
+static int smt_worker(void* arg) {
+    long id = (long)arg;
+    while (!g_smtstop) {
+        g_smtat[id] = core_id();
+        for (volatile int k = 0; k < 2000; k++) {}
+        g_smtn[id]++;
+    }
+    return 0;
+}
+
+static int t_smt(int ms) {
+    /* APIC id -> physical core number (package, core) */
+    static int phys_of[256];
+    int pkg[SMT_MAX], cor[SMT_MAX], nphys = 0, first_phys = -1;
+    for (int i = 0; i < 256; i++) phys_of[i] = -1;
+    FILE* f = fopen("/proc/cpuinfo", "r");
+    if (!f) { printf("smt: no /proc/cpuinfo\n"); return 1; }
+    char line[256];
+    int cp = -1, cc = -1, ca = -1, proc = -1, threads = 0;
+    while (fgets(line, sizeof line, f)) {
+        int v;
+        if (sscanf(line, "processor : %d", &v) == 1) { proc = v; cp = cc = ca = -1; }
+        else if (sscanf(line, "physical id : %d", &v) == 1) cp = v;
+        else if (sscanf(line, "core id : %d", &v) == 1) cc = v;
+        else if (sscanf(line, "apicid : %d", &v) == 1) ca = v;
+        if (proc >= 0 && cp >= 0 && cc >= 0 && ca >= 0 && ca < 256) {
+            int k;
+            for (k = 0; k < nphys; k++) if (pkg[k] == cp && cor[k] == cc) break;
+            if (k == nphys && nphys < SMT_MAX) { pkg[k] = cp; cor[k] = cc; nphys++; }
+            phys_of[ca] = k;
+            if (proc == 0) first_phys = k;
+            threads++;
+            proc = -1;
+        }
+    }
+    fclose(f);
+    int want = nphys - 1;                       /* (the first core's physical core: the kernel's) */
+    if (threads <= nphys || want < 2) {
+        printf("smt: %d processors on %d physical cores - no hyperthreads to share, nothing to check\n", threads, nphys);
+        return 0;
+    }
+    if (want > SMT_MAX) want = SMT_MAX;
+    int ids[SMT_MAX];
+    g_smtstop = 0;
+    for (int k = 0; k < want; k++) { g_smtat[k] = -1; g_smtn[k] = 0; ids[k] = banana_thread(smt_worker, (void*)(long)k); }
+    banana_sleep(300);                          /* (placed first) */
+    int samples = 0, doubled = 0;
+    unsigned t0 = banana_ticks();
+    while ((int)(banana_ticks() - t0) < ms) {
+        int on[SMT_MAX] = { 0 };
+        int ok = 1;
+        for (int k = 0; k < want; k++) {
+            int a = g_smtat[k];
+            int p = a >= 0 && a < 256 ? phys_of[a] : -1;
+            if (p < 0) { ok = 0; break; }
+            on[p]++;
+        }
+        if (ok) {
+            int two = 0, none = 0;
+            for (int p = 0; p < nphys; p++) {
+                if (p == first_phys) continue;
+                if (on[p] >= 2) two = 1;
+                if (!on[p]) none = 1;
+            }
+            samples++;
+            if (two && none) doubled++;
+        }
+        banana_sleep(20);
+    }
+    g_smtstop = 1;
+    unsigned long total = 0;
+    for (int k = 0; k < want; k++) { if (ids[k] > 0) banana_join(ids[k]); total += g_smtn[k]; }
+    printf("smt: %d threads on %d physical cores of 2+ threads (%d processors): %d of %d samples with two on one core and another core empty (%d%%), %lu rounds/s\n",
+           want, nphys, threads, doubled, samples, samples ? doubled * 100 / samples : 0,
+           (unsigned long)(total * 1000ull / (unsigned)(ms > 0 ? ms + 300 : 1)));
+    return 0;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1163,8 +1252,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
+    if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }
