@@ -174,6 +174,18 @@ message.
      (`kpipe_write_all_now` -12: its buffer is made there - the first try
      parked on -11 for it, and both ends slept for ever). A spin of 20 us
      before parking was tried and measured: no difference, dropped.
+   - *Done: file lookups on the app's core.* `stat` (`fs_ustat`) and
+     `readdir` on what the file tree already has in memory run there with
+     the app's rights (`fs_stat_now`, `fs_readdir_now`), without a lock:
+     the boot core makes `g_tree_seq` odd while it links or unlinks an
+     entry or reloads the tree, and a lookup that saw it change (or odd)
+     goes home. The tables are chunks that are never moved or freed, so a
+     stale index reads an old entry, not freed memory. A folder not read
+     from the disk yet, a symbolic link to follow, `/proc`, no right, not
+     there, an older program (its `/home/banana`) - home, which gives the
+     error. Path strings in the app's mapped memory (its image, a thread's
+     stack) are copied to the core's own buffer when their pages are
+     there; before, any such string sent the call home.
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main
@@ -281,6 +293,24 @@ Ctrl+C on `systest spin 60000` (main thread sleeping on core 0) and on
 `systest spin 60000 join` (main thread waiting on another core): stopped
 every time in both builds; the prompt back after 0.4-2.9 s before and
 0.8-2.0 s after (the serial console's own pace), 0.08-0.15 s with `join`.
+
+`systest fsstat 3000` (step 6, the file tree): a thread per core lists a
+folder of 40 files and stats each one, for 3 s. The committed build with
+the same systest and the new one, booted in turn, 2 rounds; the calls from
+`/proc/syscalls` (made on the app's core / on core 0):
+
+| Build | lookups/s, 4 CPUs | lookups/s, 2 CPUs | on the app's core, 4 CPUs | on the app's core, 2 CPUs |
+|---|---|---|---|---|
+| every lookup on core 0 | 45-47 k | 40-48 k | none (~144-149 k on core 0) | none (~124-155 k on core 0) |
+| on the app's core | 48-50 k | 49-51 k | ~117 k (~34 k on core 0) | ~75 k (~78 k on core 0) |
+
+The calls left on core 0 are the thread that runs there. The gain is small
+here: QEMU runs the 4 CPUs on a 2-core host, and a lookup on core 0 was
+already cheap - what changed is that core 0 no longer does the others'.
+`systest pool` and `systest spin` the same within noise. A first build
+found every lookup sent home (the strings were in mapped memory) and was
+3-4x slower than before: a call tried here and sent home costs more than
+one made on core 0.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

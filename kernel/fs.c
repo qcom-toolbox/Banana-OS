@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "smp.h"
 #include "hostname.h"
 #include "fs.h"
 #include "rtc.h"
@@ -42,8 +43,12 @@ typedef struct {
     char                  point[FS_PATH_LEN];
 } mount_t;
 static mount_t mounts[FS_MAX_MOUNTS + 1];
-static int     g_io_err;
-static int     g_perm_err;    /* the last failure was a permission check (EACCES) */
+/* the last failure was the disk's / a permission check (EACCES) - one of
+ * each per core: lookups run on other cores too (fs_stat_now) */
+static int     g_io_err_c[SMP_MAX_CPUS];
+static int     g_perm_err_c[SMP_MAX_CPUS];
+#define g_io_err   (g_io_err_c[cpu_id()])
+#define g_perm_err (g_perm_err_c[cpu_id()])
 static int     g_ready;       /* the tree is set up (fs_init / a loaded disk) */
 
 static void dir_abs_path(int idx, char* buf, int buflen);
@@ -155,6 +160,7 @@ static int grow_dirs(int n) {
             c[k].sib = c[k].kid_dir = c[k].last_dir = c[k].kid_file = c[k].last_file = -1;
         }
         g_dch[g_dslots / CHUNK] = c;
+        __sync_synchronize();               /* (another core may look: the chunk first) */
         g_dslots += CHUNK;
     }
     return 0;
@@ -167,6 +173,7 @@ static int grow_files(int n) {
         if (!c) return -1;
         for (int k = 0; k < CHUNK; k++) { c[k].hnext = -2; c[k].sib = -1; c[k].lnext = -1; }
         g_fch[g_fslots / CHUNK] = c;
+        __sync_synchronize();
         g_fslots += CHUNK;
     }
     return 0;
@@ -199,9 +206,25 @@ static uint32_t name_hash(int parent, const char* s) {
     return h;
 }
 
+/* ── lookups on other cores (fs_stat_now, fs_readdir_now) ─────────
+ * The tables change only on the boot core. Another core looks things up
+ * meanwhile, optimistically: g_tree_seq is odd while an entry is linked
+ * into or out of the tree (or many are, a snapshot loaded), and moves on
+ * after; such a lookup is good only if the number was even and is the same
+ * after it. It loads nothing: a folder not read from the disk yet, or a
+ * link's target, sets this core's g_ap_miss - the boot core does those.
+ * The tables are chunks that never move or go away, names are inside the
+ * entries: a lookup racing a change reads stale entries, never freed memory */
+static volatile uint32_t g_tree_seq;
+static int g_tree_depth;
+static volatile uint8_t g_ap_miss[SMP_MAX_CPUS];
+static void tree_begin(void) { if (g_tree_depth++ == 0) { g_tree_seq++; __sync_synchronize(); } }
+static void tree_end(void)   { if (--g_tree_depth == 0) { __sync_synchronize(); g_tree_seq++; } }
+static inline int on_ap(void) { return cpu_id() != 0; }
+
 /* Adds an entry (used, its name and parent set) to its bucket and to its
  * folder's list (at the end: listings keep the creation order). */
-static void link_dir(int i) {
+static void link_dir_(int i) {
     fs_dir_t* d = &D(i);
     if (d->hnext != -2 || d->parent_dir < 0) return;
     uint32_t b = name_hash(d->parent_dir, d->name) & (DHASH - 1);
@@ -215,7 +238,7 @@ static void link_dir(int i) {
     }
 }
 
-static void link_file(int i) {
+static void link_file_(int i) {
     fs_file_t* f = &F(i);
     if (f->hnext != -2 || f->parent_dir < 0) return;
     uint32_t b = name_hash(f->parent_dir, f->name) & (FHASH - 1);
@@ -230,7 +253,7 @@ static void link_file(int i) {
 }
 
 /* takes an entry out of both again (before its name or parent change) */
-static void unlink_dir(int i) {
+static void unlink_dir_(int i) {
     fs_dir_t* d = &D(i);
     if (d->hnext == -2) return;
     int32_t* pp = &g_dhash[name_hash(d->parent_dir, d->name) & (DHASH - 1)];
@@ -249,7 +272,7 @@ static void unlink_dir(int i) {
     d->sib = -1;
 }
 
-static void unlink_file(int i) {
+static void unlink_file_(int i) {
     fs_file_t* f = &F(i);
     if (f->hnext == -2) return;
     int32_t* pp = &g_fhash[name_hash(f->parent_dir, f->name) & (FHASH - 1)];
@@ -268,6 +291,11 @@ static void unlink_file(int i) {
     f->sib = -1;
 }
 
+static void link_dir(int i)    { tree_begin(); link_dir_(i); tree_end(); }
+static void link_file(int i)   { tree_begin(); link_file_(i); tree_end(); }
+static void unlink_dir(int i)  { tree_begin(); unlink_dir_(i); tree_end(); }
+static void unlink_file(int i) { tree_begin(); unlink_file_(i); tree_end(); }
+
 /* empty buckets and lists, nothing linked */
 static void reset_links(void) {
     memset(g_dhash, 0xFF, sizeof(g_dhash));
@@ -282,9 +310,11 @@ static void reset_links(void) {
 
 /* after a whole tree was put in the tables directly (loading a disk) */
 static void relink_all(void) {
+    tree_begin();
     reset_links();
     for (int i = 1; i < g_dslots; i++) if (D(i).used) link_dir(i);
     for (int i = 0; i < g_fslots; i++) if (F(i).used) link_file(i);
+    tree_end();
 }
 
 /* ── folders read when used (the ext4 disk) ─────────────────────── */
@@ -301,6 +331,7 @@ void fs_set_unread(int dir) {
 static void populate(int d) {
     if (d < 0 || d >= g_dslots) return;
     D(d).last_use = timer_ms();
+    if (on_ap()) { if (D(d).unread && g_dir_loader) g_ap_miss[cpu_id()] = 1; return; }
     if (!D(d).unread || !g_dir_loader) return;
     D(d).unread = 0;                                 /* (first: the loader's own lookups must not come back here) */
     if (g_dir_loader(d, D(d).node) != 0) g_io_err = 1;
@@ -312,7 +343,8 @@ static int find_dir_in(int parent, const char* name_in) {
     populate(parent);
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
-    for (int i = g_dhash[name_hash(parent, name) & (DHASH - 1)]; i >= 0; i = D(i).hnext)
+    int n = 0;
+    for (int i = g_dhash[name_hash(parent, name) & (DHASH - 1)]; i >= 0 && n++ <= g_dslots; i = D(i).hnext)
         if (D(i).used && D(i).parent_dir == parent && k_strcmp(D(i).name, name) == 0)
             return i;
     return -1;
@@ -322,7 +354,8 @@ static int find_file_in(int parent, const char* name_in) {
     populate(parent);
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
-    for (int i = g_fhash[name_hash(parent, name) & (FHASH - 1)]; i >= 0; i = F(i).hnext)
+    int n = 0;
+    for (int i = g_fhash[name_hash(parent, name) & (FHASH - 1)]; i >= 0 && n++ <= g_fslots; i = F(i).hnext)
         if (F(i).used && F(i).parent_dir == parent && k_strcmp(F(i).name, name) == 0)
             return i;
     return -1;
@@ -930,6 +963,7 @@ int fs_is_binary(int idx) {
 
 /* a symbolic link's target, in a fresh buffer (kfree it), or NULL */
 static char* link_target(int i) {
+    if (on_ap()) { g_ap_miss[cpu_id()] = 1; return NULL; }
     fs_file_t* f = &F(i);
     if (ensure_loaded(f) != 0) return NULL;
     uint32_t n = f->size < FS_PATH_LEN - 1 ? f->size : FS_PATH_LEN - 1;
@@ -1832,12 +1866,14 @@ void fs_snapshot_save(uint8_t* buf) {
 
 /* drops every mount and file, and marks every dir unused */
 static void clear_tree(void) {
+    tree_begin();
     for (int m = 1; m <= FS_MAX_MOUNTS; m++) if (mounts[m].used) fs_unmount(m);
     reset_links();
     for (int i = 0; i < g_fslots; i++) free_file(i);
     for (int i = 0; i < g_dslots; i++) { D(i).used = 0; D(i).mnt = 0; D(i).node = 0; D(i).mode = D(i).uid = D(i).gid = D(i).atime = 0; }
     g_dfree = 1;
     g_ffree = 0;
+    tree_end();
 }
 
 /* nd dir records from p */
@@ -1944,6 +1980,7 @@ static void finish_load(void);
 
 int fs_snapshot_load(const uint8_t* buf, uint32_t len, uint32_t version) {
     int rc = -1;
+    tree_begin();
     if (version == FS_SNAPSHOT_V1) rc = load_v1(buf, len);
     else if (version == FS_SNAPSHOT_V2) rc = load_tree(buf, len, 0, V2_DIRS);
     else if (version == FS_SNAPSHOT_V3 && len >= 4) {
@@ -1951,9 +1988,9 @@ int fs_snapshot_load(const uint8_t* buf, uint32_t len, uint32_t version) {
         memcpy(&nd, buf, 4);
         rc = load_tree(buf, len, 4, nd);
     }
-    if (rc != 0) return rc;
-    finish_load();
-    return 0;
+    if (rc == 0) finish_load();
+    tree_end();
+    return rc;
 }
 
 /* ── layout-5 restore (kernel/fsdisk.c) ─────────────────────────── */
@@ -1961,6 +1998,7 @@ int fs_snapshot_load(const uint8_t* buf, uint32_t len, uint32_t version) {
 int fs_home_dir(void) { return home_dir; }
 
 void fs_restore_begin(void) {
+    tree_begin();                       /* (until fs_restore_end) */
     clear_tree();
     grow_dirs(1);
     D(0).used = 1;
@@ -2009,6 +2047,7 @@ int fs_restore_file_lazy(int idx, const char* name, int parent, uint32_t size) {
 void fs_restore_end(int home) {
     home_dir = (home > 0 && home < g_dslots && D(home).used) ? home : 0;
     finish_load();
+    tree_end();
 }
 
 /* 1 if folder d is the home folder or inside it */
@@ -2299,7 +2338,8 @@ int fs_stat(const char* path, int follow, fs_stat_t* st) {
         st->mnt = F(idx).mnt;
         st->nlink = fs_nlink(idx);
         st->ino = idx;
-        for (int j = F(idx).lnext; j >= 0 && j != idx; j = F(j).lnext) if (j < st->ino) st->ino = j;
+        int n = 0;
+        for (int j = F(idx).lnext; j >= 0 && j != idx && n++ < g_fslots; j = F(j).lnext) if (j < st->ino) st->ino = j;
     }
     return 0;
 }
@@ -2653,4 +2693,61 @@ void fs_delete_sys(const char* path) {
     const fs_cred_t* o = fs_cred_swap(NULL);
     fs_delete(path, 0);
     fs_cred_swap(o);
+}
+
+/* fs_stat (and the caller's right to see it) on another core: 1 done, 0
+ * not here - not found, no right, a folder or link not read yet, or the
+ * tree changed meanwhile: the boot core does it (and gives the error) */
+int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
+    int c = cpu_id();
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t s0 = g_tree_seq;
+        if (s0 & 1) return 0;
+        __sync_synchronize();
+        g_ap_miss[c] = 0;
+        int ok = fs_stat(path, follow, st) == 0 && fs_access_entry(st->is_dir, st->index, 0);
+        __sync_synchronize();
+        if (g_ap_miss[c]) return 0;
+        if (g_tree_seq == s0) return ok;
+    }
+    return 0;
+}
+
+/* entry `index` of folder path (its folders, then its files) on another
+ * core: 1 found (name, is_dir, size), 2 past the last, 0 not here (as
+ * fs_stat_now: the boot core) */
+int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size) {
+    int c = cpu_id();
+    if (index < 0) return 0;
+    int* idx = (int*)kmalloc(FS_LIST_MAX * sizeof(int));
+    if (!idx) return 0;
+    int rc = 0;
+    for (int tries = 0; tries < 3 && !rc; tries++) {
+        uint32_t s0 = g_tree_seq;
+        if (s0 & 1) break;
+        __sync_synchronize();
+        g_ap_miss[c] = 0;
+        int r = 0, at = index;
+        int d = fs_find_dir(path);
+        if (d >= 0 && fs_access_entry(1, d, 5)) {
+            int nd = fs_list_dirs(path, idx, FS_LIST_MAX);
+            if (nd >= 0 && at < nd && at < FS_LIST_MAX) {
+                k_strcpy(name, D(idx[at]).name, cap);
+                *is_dir = 1; *size = 0; r = 1;
+            } else if (nd >= 0) {
+                at -= nd;
+                int nf = fs_list_files(path, idx, FS_LIST_MAX);
+                if (nf >= 0 && at < nf && at < FS_LIST_MAX) {
+                    k_strcpy(name, F(idx[at]).name, cap);
+                    *is_dir = 0; *size = F(idx[at]).size; r = 1;
+                } else if (nf >= 0) r = 2;
+            }
+        }
+        __sync_synchronize();
+        if (g_ap_miss[c]) break;
+        if (g_tree_seq == s0) rc = r;
+        if (!r) break;
+    }
+    kfree(idx);
+    return rc;
 }

@@ -26,6 +26,8 @@
  *                          first core per second (/proc/stat); with "join"
  *                          the main thread waits for them for ever (Ctrl+C)
  *   systest affinity       a thread allowed one core at a time: it stays there
+ *   systest fsstat [MS]    a thread per core lists a folder and looks up its
+ *                          files for MS ms (2000): lookups a second
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -981,6 +983,72 @@ static int t_affinity(void) {
     return bad;
 }
 
+/* fsstat: a thread per core lists a folder of FS_FILES files and looks up
+ * each one (readdir and stat), over and over for MS ms: lookups a second
+ * and the cores they ran on (kernel/fs.c fs_stat_now: on the app's core;
+ * before, every one on the first core) */
+#define FS_FILES 40
+#define FS_THR 16
+static const char* g_fsdir = "/tmp/systest-fsstat";
+static volatile int g_fsstop, g_fsbad;
+static volatile unsigned long g_fsn[FS_THR];
+static volatile unsigned long long g_fsseen;
+
+static int fs_worker(void* arg) {
+    long id = (long)arg;
+    char path[160];
+    banana_dirent_t e;
+    banana_ustat_t u;
+    while (!g_fsstop) {
+        int k;
+        for (k = 0; !g_fsstop; k++) {
+            if (__banana->readdir(g_fsdir, k, &e) != 0) break;
+            snprintf(path, sizeof path, "%s/%s", g_fsdir, e.name);
+            if (__banana->fs_ustat(path, 1, &u) != 0 || u.size != 5) g_fsbad = 1;
+            g_fsn[id] += 2;
+        }
+        if (!g_fsstop && k != FS_FILES) g_fsbad = 2;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_fsseen, 1ull << c);
+    }
+    return 0;
+}
+
+static int t_fsstat(int ms) {
+    char path[160];
+    __banana->mkdir(g_fsdir);
+    for (int i = 0; i < FS_FILES; i++) {
+        snprintf(path, sizeof path, "%s/file%02d", g_fsdir, i);
+        FILE* f = fopen(path, "w");
+        if (!f) { printf("fsstat: cannot make %s\n", path); return 1; }
+        fputs("hello", f);
+        fclose(f);
+    }
+    int n = banana_cpus();
+    if (n < 1) n = 1;
+    if (n > FS_THR) n = FS_THR;
+    int ids[FS_THR];
+    g_fsstop = 0; g_fsbad = 0; g_fsseen = 0;
+    for (int k = 0; k < n; k++) { g_fsn[k] = 0; ids[k] = banana_thread(fs_worker, (void*)(long)k); }
+    unsigned t0 = banana_ticks();
+    banana_sleep((unsigned)ms);
+    unsigned long total = 0;
+    for (int k = 0; k < n; k++) total += g_fsn[k];
+    unsigned t = banana_ticks() - t0;
+    g_fsstop = 1;
+    for (int k = 0; k < n; k++) if (ids[k] > 0) banana_join(ids[k]);
+    for (int i = 0; i < FS_FILES; i++) { snprintf(path, sizeof path, "%s/file%02d", g_fsdir, i); __banana->remove(path); }
+    __banana->remove(g_fsdir);
+    int cores = 0;
+    for (int k = 0; k < 64; k++) if (g_fsseen & (1ull << k)) cores++;
+    if (!t) t = 1;
+    printf("fsstat: %d threads for %u ms: %lu lookups/s (readdir + stat of %d files), on %d core%s%s\n",
+           n, t, (unsigned long)(total * 1000ull / t), FS_FILES, cores, cores == 1 ? "" : "s",
+           g_fsbad ? " - WRONG ANSWERS" : "");
+    if (g_fsbad) printf("fsstat: a lookup gave a wrong answer (%d)\n", g_fsbad);
+    return g_fsbad || !total;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1007,8 +1075,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "tlb")) return t_tlb();
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
     if (!strcmp(m, "affinity")) return t_affinity();
+    if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

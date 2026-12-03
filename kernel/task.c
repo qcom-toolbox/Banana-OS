@@ -1450,15 +1450,25 @@ void task_recover_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t a
 
 /* the calling task's current folder (kernel/fs.c): each task has its own - a
  * shell's cd does not move the others; before the scheduler runs, one for all */
+/* the task calling: on another core, the app thread running there (a
+ * call made there, kernel/app.c) - g_current is the boot core's */
+static task_t* calling_task(void) {
+    int c = cpu_id();
+    if (c > 0 && c < SMP_MAX_CPUS && g_ap[c].task) return g_ap[c].task;
+    return g_current;
+}
+
 int* task_cwd_slot(void) {
-    return g_current ? &g_current->cwd : &g_boot_cwd;
+    task_t* t = calling_task();
+    return t ? &t->cwd : &g_boot_cwd;
 }
 
 /* the calling task's file rights (kernel/fs.c, fs_cred_t*): set by an app's
  * file system calls for their duration, NULL - the kernel's - otherwise */
 const void** task_cred_slot(void) {
     static const void* boot;
-    return g_current ? &g_current->fs_cred : &boot;
+    task_t* t = calling_task();
+    return t ? &t->fs_cred : &boot;
 }
 
 uintptr_t task_get_fs(void) { return g_current ? g_current->fs_base : 0; }

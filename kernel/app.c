@@ -3411,6 +3411,8 @@ static void spec_init(void) {
     LOCAL(time_utc, LOCAL_YES);         /* (syscall_here: the cached reading; a CMOS read: the boot core) */
     LOCAL(read, LOCAL_YES);               /* (pipe_here: a pipe, at once; anything else: home) */
     LOCAL(write, LOCAL_YES);
+    LOCAL(fs_ustat, LOCAL_YES);           /* (fs_here: what the file tree has in memory; anything else: home) */
+    LOCAL(readdir, LOCAL_YES);
     LOCAL(yield, LOCAL_YES);              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
@@ -3701,6 +3703,27 @@ static uint8_t g_here_buf[SMP_MAX_CPUS][HERE_BUF] __attribute__((aligned(64)));
 
 static int here_typed(char c) { return c == 'I' || c == 'L' || c == 'o' || c == 'b' || c == 'B'; }
 
+/* a string argument (a path) in the mapped region - the app's image, a
+ * thread's stack: copied into this core's string buffer k, a page at a
+ * time up to its end, if every page is there; NULL: the boot core reads it
+ * (not there, too long, a third string) */
+#define HERE_STRS 2
+static char g_here_str[SMP_MAX_CPUS][HERE_STRS][FS_PATH_LEN] __attribute__((aligned(64)));
+
+static char* here_str(app_proc_t* p, int c, int k, uint64_t va) {
+    if (k >= HERE_STRS || c <= 0 || c >= SMP_MAX_CPUS) return NULL;
+    char* d = g_here_str[c][k];
+    uint32_t got = 0;
+    while (got < FS_PATH_LEN) {
+        uint32_t n = 4096u - (uint32_t)((va + got) & 4095u);
+        if (n > FS_PATH_LEN - got) n = FS_PATH_LEN - got;
+        if (uvm_copy_in_now(p->us, (uintptr_t)(va + got), d + got, n, 0) != 0) return NULL;
+        for (uint32_t i = got; i < got + n; i++) if (!d[i]) return d;
+        got += n;
+    }
+    return NULL;
+}
+
 static int here_in(app_proc_t* p, const sysspec_t* sp, uint64_t* a, here_buf_t* hb) {
     hb->n = 0;
     uint32_t off = 0;
@@ -3854,9 +3877,21 @@ static int syscall_here(sysframe_t* r) {
     uint32_t nargs = (uint32_t)strlen(sp);
     if (nargs > 6 && in_uvm(r->rsp)) return 0;
     uint64_t reg[6] = { r->rdi, r->rsi, r->rdx, r->rcx, r->r8, r->r9 };
-    for (uint32_t i = 0; i < nargs && i < 6; i++)
+    char* str[6] = { 0 };
+    int nstr = 0;
+    for (uint32_t i = 0; i < nargs && i < 6; i++) {
+        if (in_uvm(reg[i]) && sp[i] == 's') {
+            if (!(str[i] = here_str(p, cpu_id(), nstr++, reg[i]))) return 0;
+            continue;
+        }
         if (in_uvm(reg[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
-    if (!gather_args(p, &g_spec[slot], r, a)) return 0;
+    }
+    /* the copied strings: not checked again (no app memory is read for them) */
+    sysframe_t rr = *r;
+    uint64_t* rp[6] = { &rr.rdi, &rr.rsi, &rr.rdx, &rr.rcx, &rr.r8, &rr.r9 };
+    for (int i = 0; i < 6; i++) if (str[i]) *rp[i] = 0;
+    if (!gather_args(p, &g_spec[slot], &rr, a)) return 0;
+    for (int i = 0; i < 6; i++) if (str[i]) a[i] = (uint64_t)(uintptr_t)str[i];
     for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++)
         if (in_uvm(a[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
     if (g_local[slot] == LOCAL_WAIT) return wait_here(p, r, a);
@@ -3868,6 +3903,34 @@ static int syscall_here(sysframe_t* r) {
 }
 
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
+    if (slot == API_SLOT(fs_ustat) || slot == API_SLOT(readdir)) {
+        /* the file tree, looked up here (kernel/fs.c fs_stat_now): what it
+         * already has in memory, with the app's rights. Anything else -
+         * /proc, a folder not read from the disk yet, a link, no right, not
+         * there, an older program's /home/banana - goes home first */
+        const char* path = (const char*)(uintptr_t)a[0];
+        char pp[FS_PATH_LEN];
+        if (!path || !p->modern || procfs_path(path, pp, sizeof(pp))) return 0;
+        const fs_cred_t* oc = fs_cred_swap(&p->cred);
+        int done = 0;
+        if (slot == API_SLOT(fs_ustat)) {
+            fs_stat_t st;
+            if (fs_stat_now(path, (int)a[1], &st)) {
+                ustat_fill((banana_ustat_t*)(uintptr_t)a[2], &st);
+                r->rax = 0;
+                done = 1;
+            }
+        } else {
+            banana_dirent_t* ent = (banana_dirent_t*)(uintptr_t)a[2];
+            int is_dir = 0;
+            uint64_t size = 0;
+            int k = fs_readdir_now(path, (int)a[1], ent->name, (int)sizeof(ent->name), &is_dir, &size);
+            if (k == 1) { ent->size = (unsigned int)size; ent->is_dir = is_dir; r->rax = 0; done = 1; }
+            else if (k == 2) { r->rax = (uint64_t)-1; done = 1; }
+        }
+        fs_cred_swap(oc);
+        return done;
+    }
     if (slot == API_SLOT(win_update)) {
         /* the frame copied into what the desktop shows, here (kernel/appwin.c
          * keeps it apart from the desktop drawing it); the desktop draws it

@@ -181,6 +181,8 @@ static void t_cores(void) {
     report("busy threads on every core: each one gets work done", run("spin", "1000", NULL) == 0, "");
     /* sched_setaffinity: a thread kept on each core in turn */
     report("a thread kept on one core at a time (affinity)", run("affinity", NULL, NULL) == 0, "");
+    /* the file tree looked up from every core at once (kernel/fs.c fs_stat_now) */
+    report("file lookups from every core: every answer right", run("fsstat", "1000", NULL) == 0, "");
 }
 
 static void t_clock(void) {

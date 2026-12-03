@@ -339,6 +339,10 @@ void fs_delete_sys(const char* path);
  * (fs_perm_error then) */
 int  fs_access_entry(int is_dir, int idx, uint32_t want);
 int  fs_stat(const char* path, int follow, fs_stat_t* st);
+/* on another core (kernel/app.c): fs_stat with the caller's right to see it,
+ * and a folder's entry - 0 when it must be done on the boot core instead */
+int fs_stat_now(const char* path, int follow, fs_stat_t* st);
+int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size);
 int  fs_chmod(const char* path, uint32_t perms);          /* the low 12 bits; 0 or -1 */
 int  fs_chown(const char* path, int uid, int gid);        /* -1 keeps that one; 0 or -1 */
 /* makes linkpath, pointing at target (stored as given): file index, or -1 */
