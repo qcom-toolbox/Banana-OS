@@ -4,6 +4,7 @@
 #include "kheap.h"
 #include "timer.h"
 #include "terminal.h"
+#include "netlock.h"
 
 /* ARP (RFC 826) for IPv4 over Ethernet. */
 
@@ -47,6 +48,7 @@ static void arp_send(uint16_t op, const uint8_t dst_mac[6], const uint8_t target
 }
 
 void arp_request(ip4_t ip) {
+    NET_GUARD;
     static const uint8_t zero[6] = { 0 };
     if (!net_if()->dev) return;
     arp_send(1, ETH_BROADCAST, zero, ip);
@@ -71,6 +73,7 @@ static void cache_put(ip4_t ip, const uint8_t mac[6]) {
 }
 
 int arp_lookup(ip4_t ip, uint8_t mac_out[6]) {
+    NET_GUARD;
     for (int i = 0; i < ARP_CACHE; i++) {
         if (g_cache[i].valid && g_cache[i].ip == ip) {
             memcpy(mac_out, g_cache[i].mac, 6);
@@ -92,6 +95,7 @@ static void flush_pending(ip4_t ip, const uint8_t mac[6]) {
 }
 
 void arp_queue_packet(ip4_t next_hop, const uint8_t* ip_pkt, uint32_t len) {
+    NET_GUARD;
     int slot = -1;
     int already_asking = 0;
     for (int i = 0; i < ARP_PENDING; i++) {
@@ -151,6 +155,7 @@ void arp_timer(void) {
 }
 
 void arp_dump(void) {
+    NET_GUARD;
     int any = 0;
     terminal_writeln("Address          HWaddress           Age(s)");
     for (int i = 0; i < ARP_CACHE; i++) {
@@ -168,6 +173,7 @@ void arp_dump(void) {
 }
 
 void arp_flush(void) {
+    NET_GUARD;
     for (int i = 0; i < ARP_CACHE; i++) g_cache[i].valid = 0;
     for (int i = 0; i < ARP_PENDING; i++) {
         kfree(g_pending[i].pkt);

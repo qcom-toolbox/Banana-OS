@@ -262,6 +262,46 @@ message.
      changed). The hard-link rings now change inside the tree's count too
      (`ring_leave`, `fs_link`, `fs_join_links`): a walk on another core
      never sees half a ring.
+   - *Done: the network stack's lock.* The stack (`net/*.c`, the socket
+     layer `kernel/usock.c`) is under one recursive lock (`net/netlock.c`,
+     `NET_GUARD` at each entry point). Its owner is the task, so a call
+     that sleeps (`net_wait`, a TCP send waiting for window) lets it go
+     around the sleep (`net_lock_drop`/`net_lock_take`, `NET_YIELD`). On
+     core 0 a waiter spins, but yields when the owner is another core-0
+     task (it could not run otherwise). With it, `send`/`recv` and
+     `read`/`write` on a TCP or UDP socket run on the app's core
+     (`usock_send_now`, `usock_recv_now`) when they can finish at once:
+     the lock taken within 20 us (`net_trylock`), bytes or room there.
+     Anything else - a connect, a wait, flags, an address - goes home
+     first. A frame sent on another core waits in a 64-slot queue for
+     `netd` (`eth_send`: drivers stay on core 0), which is kicked; core 0
+     drains it before sending its own. A socket's last close from another
+     core is handed to `netd` (`usock_reap`). `net_wait`'s waiters are a
+     bitmap of every task, all woken by `netd`'s deliveries. `/proc/stat`
+     line `netlock`: waits on core 0, trylocks that gave up, yields,
+     socket reads and writes done on the app's core, frames queued and
+     dropped.
+
+     New `systest fetch IP PORT [MIB]`: MIB MiB down from and up to
+     `tools/tcp_pattern_server.py` on the host (10.0.2.2, QEMU user
+     network, e1000), each byte checked here and by the server. Loopback
+     with `systest tcp 32`, 2 runs each of `recv()` and `read()`; against
+     the build before (QEMU TCG, 2-core host):
+
+     | CPUs | loopback before | loopback after | down before | down after | up before | up after |
+     |---|---|---|---|---|---|---|
+     | 2 | 9.6-11.0 MB/s | 15.0-16.7 MB/s | 22.4-23.0 MB/s | 20.7-27.9 MB/s | 7.4-8.1 MB/s | 7.1-8.2 MB/s |
+     | 4 | 14.3-18.6 MB/s | 15.2-17.9 MB/s | 18.4-25.0 MB/s | 26.0-29.2 MB/s | 7.7-8.3 MB/s | 7.1-8.3 MB/s |
+     | 8 | 13.6-18.3 MB/s | 15.7-19.0 MB/s | | | | |
+
+     Loopback at 2 CPUs gains the most (the reader and writer no longer
+     take turns on core 0); at 4 and 8 the host's two cores are the limit.
+     Down at 4 CPUs is faster, the rest within the spread: the card's
+     driver and the protocol work are still `netd`'s on core 0. In a fetch
+     run 4,890-6,074 frames were queued, none dropped; core 0 waited for
+     the lock 78-131 times and yielded 0 times. The thread pool, pipe and
+     descriptor benchmarks the same within noise. All selftest groups pass
+     at 2 and 4 CPUs, POSIX three times in a row, network, IPv6 and pipes.
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main

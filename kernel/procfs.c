@@ -24,6 +24,9 @@
 #include "io.h"
 #include "idt.h"
 #include "kwork.h"
+#include "../net/netlock.h"
+#include "../net/net.h"
+void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "numa.h"
 #include "lockstat.h"
 #include "../build/build_info.h"
@@ -205,6 +208,21 @@ static void gen_stat(sb_t* s, const procfs_proc_t* ps, int np) {
     uint64_t kj, kh, ka;
     kwork_counts(&kj, &kh, &ka);
     sb_printf(s, "kwork %llu %llu %llu\n", (unsigned long long)kj, (unsigned long long)kh, (unsigned long long)ka);
+    /* the network stack off the boot core (net/netlock.h): the boot core
+     * waited for its lock, another core found it taken (went home); socket
+     * reads and writes done on the app's core; frames queued for netd */
+    {
+        uint64_t w0, busy, yl, sr, sw, tq, td;
+        net_lock_stats(&w0, &busy, &yl);
+        net_txq_stats(&tq, &td);
+#ifdef __x86_64__
+        app_sock_here(&sr, &sw);
+#else
+        sr = sw = 0;
+#endif
+        sb_printf(s, "netlock %llu %llu %llu %llu %llu %llu %llu\n", (unsigned long long)w0, (unsigned long long)busy, (unsigned long long)yl,
+                  (unsigned long long)sr, (unsigned long long)sw, (unsigned long long)tq, (unsigned long long)td);
+    }
 }
 
 /* as Linux's: a column per core; the time in handlers (us) after the name */

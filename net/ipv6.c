@@ -9,6 +9,7 @@
 #include "settings.h"
 #include "tcp.h"
 #include "kheap.h"
+#include "netlock.h"
 
 /*
  * IPv6, the basics a network needs from a host: addresses (fe80:: from the
@@ -168,6 +169,7 @@ static void make_packet(uint8_t* p, const ip6_t* src, const ip6_t* dst,
 }
 
 int ipv6_source(const ip6_t* dst, ip6_t* src) {
+    NET_GUARD;
     if (!g_on) return NET_ERR_NOTREADY;
     if (!dst || !src || is_zero(dst)) return NET_ERR_NOROUTE;
     if (ip6_is_loopback(dst)) { *src = *dst; return NET_OK; }
@@ -183,6 +185,7 @@ int ipv6_source(const ip6_t* dst, ip6_t* src) {
 }
 
 int ipv6_send(const ip6_t* src, const ip6_t* dst, uint8_t proto, const void* data, uint32_t len) {
+    NET_GUARD;
     if (!g_on) return NET_ERR_NOTREADY;
     if (!src || !dst || (len && !data) || len > IP6_MAX_PAYLOAD) return NET_ERR_PROTO;
     int local = ip6_is_loopback(dst) || eq(dst, &g_ll) || (g_have_global && eq(dst, &g_global));
@@ -443,6 +446,7 @@ void ipv6_timer(void) {
 int ipv6_enabled(void) { return g_on; }
 
 void ipv6_set_runtime(int on) {
+    NET_GUARD;
     on = on ? 1 : 0;
     if (on == g_on) return;
     g_on = on;
@@ -459,11 +463,13 @@ void ipv6_set_runtime(int on) {
 }
 
 void ipv6_enable(int on) {
+    NET_GUARD;
     settings_set("ipv6", on ? "on" : "off");
     ipv6_set_runtime(on);
 }
 
 void ipv6_boot(void) {
+    NET_GUARD;
     char v[8];
     if (settings_get("ipv6", v, sizeof(v)) > 0 && !strcmp(v, "on")) g_on = 1;
 }
@@ -474,6 +480,7 @@ int ipv6_router(ip6_t* out) { if (!g_on || !g_have_router) return 0; *out = g_ro
 int ipv6_dns(ip6_t* out) { if (!g_on || !g_have_dns) return 0; *out = g_dns; return 1; }
 
 int ipv6_echo_send(const ip6_t* dst, uint16_t id, uint16_t seq, uint32_t data_len) {
+    NET_GUARD;
     static uint8_t m[IP6_MAX_PAYLOAD];
     if (data_len > sizeof(m) - 8) data_len = sizeof(m) - 8;
     m[0] = 128; m[1] = 0;
@@ -484,6 +491,7 @@ int ipv6_echo_send(const ip6_t* dst, uint16_t id, uint16_t seq, uint32_t data_le
 }
 
 int ipv6_echo_poll(uint16_t id, ip6_echo_t* out) {
+    NET_GUARD;
     for (int i = 0; i < g_echo_n; i++)
         if (g_echo[i].id == id) {
             *out = g_echo[i].e;
@@ -551,6 +559,7 @@ void ip6_format(const ip6_t* a, char* out, int cap) {
 void ipv6_rx(const uint8_t* p, uint32_t len) { ipv6_input(p, len, 0); }
 
 void ipv6_network_changed(void) {
+    NET_GUARD;
     memset(g_mac, 0, sizeof(g_mac));
     memset(&g_ll, 0, sizeof(g_ll));
     g_have_global = g_have_router = g_have_dns = 0;

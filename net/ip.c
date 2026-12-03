@@ -3,6 +3,7 @@
 #include "net.h"
 #include "kstring.h"
 #include "kheap.h"
+#include "netlock.h"
 
 /* IPv4 (RFC 791): one interface, a default gateway, no fragmentation
  * (we send with Don't Fragment set and drop incoming fragments - TCP's
@@ -63,6 +64,7 @@ void ip_loopback_drain(void) {
 }
 
 int ip_send(ip4_t dst, uint8_t proto, const void* payload, uint32_t len) {
+    NET_GUARD;
     netif_t* nif = net_if();
     if (len > IP_MAX_PAYLOAD) return NET_ERR_PROTO;
     if (is_local(dst)) return loopback_send(dst, proto, payload, len);

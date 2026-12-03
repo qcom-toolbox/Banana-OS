@@ -41,4 +41,12 @@ int      usock_nread(usock_t* s);                  /* FIONREAD: bytes there to r
 /* POLLIN / POLLOUT / POLLERR / POLLHUP of events that are true now */
 int      usock_poll(usock_t* s, int events);
 
+/* another core (kernel/app.c): a stream socket's send or receive that
+ * finishes now, under the network lock - bytes, or -11 (the boot core does
+ * it); a last close from any core; netd closes the ones left to it */
+long usock_send_now(usock_t* s, const void* buf, uint32_t len, int nb);
+long usock_recv_now(usock_t* s, void* buf, uint32_t len);
+void usock_close_any(usock_t* s);
+void usock_reap(void);
+
 #endif

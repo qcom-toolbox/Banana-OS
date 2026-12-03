@@ -3423,6 +3423,8 @@ static void spec_init(void) {
     LOCAL(fd_pipe, LOCAL_YES);            /* (call_here: the new ends; fds through this core's copy) */
     LOCAL(fd_dup, LOCAL_YES);             /* (call_here: under fd_lock; replacing only a pipe's end) */
     LOCAL(fd_fcntl, LOCAL_YES);           /* (call_here: anything but a socket) */
+    LOCAL(sock_send, LOCAL_YES);          /* (sock_here: a connected TCP socket's, finishing now; else home) */
+    LOCAL(sock_recv, LOCAL_YES);
     LOCAL(fs_fdstat, LOCAL_YES);          /* (call_here: a file's, read under fd_lock) */              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
@@ -3810,6 +3812,12 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
 static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
 static uint64_t g_pipe_here[SMP_MAX_CPUS][2] __attribute__((aligned(64)));   /* reads, writes done here */
 
+static uint64_t g_sock_here[SMP_MAX_CPUS][2] __attribute__((aligned(64)));   /* socket reads, writes done here */
+void app_sock_here(uint64_t* rd, uint64_t* wrn) {
+    *rd = *wrn = 0;
+    for (int c = 0; c < SMP_MAX_CPUS; c++) { *rd += g_sock_here[c][0]; *wrn += g_sock_here[c][1]; }
+}
+
 static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
@@ -3819,13 +3827,30 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
     kfile_t* f = NULL;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
-    if (p->fdt[fd] && p->fdt[fd]->type == KF_PIPE) f = kfile_ref(p->fdt[fd]);
+    if (p->fdt[fd] && (p->fdt[fd]->type == KF_PIPE || (p->fdt[fd]->type == KF_SOCK && p->fdt[fd]->sock))) f = kfile_ref(p->fdt[fd]);
     spin_unlock_irq(&p->fd_lock, fl);
     if (!f) return 0;
     int done = 0;
     long rc = 0;
     uint32_t n = (uint32_t)len;
     int mapped = in_uvm(buf);
+    if (f->type == KF_SOCK) {
+        /* a socket: what finishes now (kernel/usock.c), else home */
+        uint8_t* k = (uint8_t*)buf;
+        if (!mapped && !own(p, (const void*)buf, n)) goto out;
+        if (mapped) {
+            if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+            if (!g_pipe_buf[c]) goto out;
+            k = g_pipe_buf[c];
+            if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
+        }
+        rc = wr ? usock_send_now(f->sock, k, n, usock_nonblock(f->sock) || (f->flags & KF_NONBLOCK)) : usock_recv_now(f->sock, k, n);
+        if (rc < 0) goto out;
+        if (!wr && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+        g_sock_here[c][wr]++;
+        done = 1;
+        goto out;
+    }
     if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
     if (!mapped && !own(p, (const void*)buf, n)) goto out;
     for (;;) {
@@ -3872,6 +3897,12 @@ static int syscall_here(sysframe_t* r) {
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
     if (slot == API_SLOT(read) || slot == API_SLOT(write)) return pipe_here(p, r, slot == API_SLOT(write));
+    /* send()/recv() with no flags but MSG_DONTWAIT and no address: a
+     * connected TCP socket's, as read/write (pipe_here) */
+    if (slot == API_SLOT(sock_send) || slot == API_SLOT(sock_recv)) {
+        if ((r->rcx & ~0x40ull) || r->r8 || r->r9) return 0;
+        return pipe_here(p, r, slot == API_SLOT(sock_send));
+    }
     uint64_t a[SYS_ARGS];
     /* App memory in its mmap region (thread stacks, big mallocs) may be in
      * the swap area on the disk, and a fault may not happen here (interrupts

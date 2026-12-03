@@ -2,6 +2,7 @@
 #include "net.h"
 #include "kstring.h"
 #include "timer.h"
+#include "netlock.h"
 
 /* ICMP (RFC 792): answers echo requests, and records echo replies (plus
  * unreachable / time-exceeded errors about our own echoes) for `ping`. */
@@ -21,6 +22,7 @@ static void push_event(const icmp_event_t* e) {
 }
 
 int icmp_poll_event(uint16_t id, icmp_event_t* out) {
+    NET_GUARD;
     for (int i = 0; i < g_ev_count; i++) {
         int idx = (g_ev_head + i) % EV_MAX;
         if (g_ev[idx].id != id) continue;
@@ -35,6 +37,7 @@ int icmp_poll_event(uint16_t id, icmp_event_t* out) {
 }
 
 int icmp_echo_send(ip4_t dst, uint16_t id, uint16_t seq, uint32_t data_len) {
+    NET_GUARD;
     uint8_t msg[8 + 1472];
     if (data_len > 1472) data_len = 1472;
     msg[0] = 8;                            /* echo request */

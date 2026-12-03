@@ -7,6 +7,7 @@
 #include "terminal.h"
 #include "serial.h"
 #include "task.h"
+#include "netlock.h"
 
 #define TCP_MAX_CONN  64
 #define TCP_MAX_LISTEN 16
@@ -943,14 +944,17 @@ static tcp_conn_t* connect_to(ip4_t ip, const ip6_t* ip6, uint16_t port, uint32_
 }
 
 tcp_conn_t* tcp_connect(ip4_t ip, uint16_t port, uint32_t timeout_ms, int* err) {
+    NET_GUARD;
     return connect_to(ip, NULL, port, timeout_ms, err);
 }
 tcp_conn_t* tcp_connect6(const ip6_t* ip, uint16_t port, uint32_t timeout_ms, int* err) {
+    NET_GUARD;
     if (!ip) { if (err) *err = NET_ERR_PROTO; return NULL; }
     return connect_to(0, ip, port, timeout_ms, err);
 }
 
 int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms) {
+    NET_GUARD;
     const uint8_t* p = (const uint8_t*)data;
     uint32_t done = 0, start = timer_ms();
     while (done < len) {
@@ -967,7 +971,7 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
             c->sb_len += n;
             done += n;
             tcp_output(c);
-            task_maybe_yield();          /* (a big upload: the others get their turn) */
+            NET_YIELD();                 /* (a big upload: the others get their turn) */
             continue;
         }
         if (timer_ms() - start >= timeout_ms) return NET_ERR_TIMEOUT;
@@ -977,10 +981,8 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
     return (int)len;
 }
 
-int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
-    uint32_t start = timer_ms();
-    for (;;) {
-        if (c->rb_len) {
+/* what has arrived, up to max (rb_len > 0): taken, and the window update */
+static int take_rx(tcp_conn_t* c, void* buf, uint32_t max) {
             uint32_t n = min_u32(max, c->rb_len);
             uint32_t first = min_u32(n, c->rb_size - c->rb_head);
             memcpy(buf, c->rbuf + c->rb_head, first);
@@ -993,12 +995,21 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
             if (c->state != TCP_CLOSED && wnd > c->last_adv_wnd &&
                 (wnd - c->last_adv_wnd >= 2 * TCP_MSS || (c->last_adv_wnd < TCP_MSS && wnd >= TCP_MSS)))
                 send_seg(c, c->snd_nxt, F_ACK, NULL, 0);
+            return (int)n;
+}
+
+int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
+    NET_GUARD;
+    uint32_t start = timer_ms();
+    for (;;) {
+        if (c->rb_len) {
+            int n = take_rx(c, buf, max);
             /* data waiting returns at once, with no net_wait - so a big
              * download (read, write to disk, read...) kept the processor
              * for hundreds of ms: on one core the desktop, the clock and the
              * mouse stood still. Kernel code switches only where it says so. */
-            task_maybe_yield();
-            return (int)n;
+            NET_YIELD();
+            return n;
         }
         if (c->fin_rcvd) return 0;
         if (c->err) return c->err;
@@ -1009,7 +1020,30 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
     }
 }
 
+/* another core (kernel/usock.c): never waits. A send all of which fits now
+ * (else -1), and what has arrived (0: nothing) */
+int tcp_send_now(tcp_conn_t* c, const void* data, uint32_t len) {
+    NET_GUARD;
+    if (c->err || (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT)) return -1;
+    if (c->sb_size - c->sb_len < len) return -1;
+    if (c->sb_off + c->sb_len + len > c->sb_size) {
+        memmove(c->sbuf, SB(c), c->sb_len);
+        c->sb_off = 0;
+    }
+    memcpy(SB(c) + c->sb_len, data, len);
+    c->sb_len += len;
+    tcp_output(c);
+    return (int)len;
+}
+
+int tcp_recv_now(tcp_conn_t* c, void* buf, uint32_t max) {
+    NET_GUARD;
+    if (!c->rb_len || !max) return 0;
+    return take_rx(c, buf, max);
+}
+
 void tcp_close(tcp_conn_t* c) {
+    NET_GUARD;
     if (!c || !c->used) return;
     c->user_closed = 1;
     if (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT) {
@@ -1022,6 +1056,7 @@ void tcp_close(tcp_conn_t* c) {
 }
 
 void tcp_abort(tcp_conn_t* c) {
+    NET_GUARD;
     if (!c || !c->used) return;
     if (c->state != TCP_CLOSED && c->state != TCP_SYN_SENT && c->state != TCP_TIME_WAIT)
         send_seg(c, c->snd_nxt, F_RST | F_ACK, NULL, 0);
@@ -1029,6 +1064,7 @@ void tcp_abort(tcp_conn_t* c) {
 }
 
 void tcp_dump(void) {
+    NET_GUARD;
     terminal_writeln("Proto Local                 Foreign               State        Recv-Q Send-Q");
     int any = 0;
     netif_t* nif = net_if();
@@ -1076,10 +1112,11 @@ static tcp_listener_t* listen_on(uint16_t port, int ipv6, int* err) {
     return NULL;
 }
 
-tcp_listener_t* tcp_listen(uint16_t port, int* err) { return listen_on(port, 0, err); }
-tcp_listener_t* tcp_listen6(uint16_t port, int* err) { return listen_on(port, 1, err); }
+tcp_listener_t* tcp_listen(uint16_t port, int* err) { NET_GUARD; return listen_on(port, 0, err); }
+tcp_listener_t* tcp_listen6(uint16_t port, int* err) { NET_GUARD; return listen_on(port, 1, err); }
 
 tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) {
+    NET_GUARD;
     if (!l || !l->used) return NULL;
     uint32_t start = timer_ms();
     for (;;) {
@@ -1098,6 +1135,7 @@ tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) {
 }
 
 void tcp_unlisten(tcp_listener_t* l) {
+    NET_GUARD;
     if (!l || !l->used) return;
     for (int i = 0; i < TCP_MAX_CONN; i++) {
         tcp_conn_t* c = &g_conns[i];
@@ -1122,6 +1160,7 @@ int tcp_peer6(const tcp_conn_t* c, ip6_t* ip, uint16_t* port) {
 }
 
 void tcp6_disable(void) {
+    NET_GUARD;
     for (int i = 0; i < TCP_MAX_CONN; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used || !c->ipv6) continue;
@@ -1145,6 +1184,7 @@ uint32_t tcp_send_space(const tcp_conn_t* c) {
 
 /* up to max received bytes copied without taking them: how many */
 int tcp_peek(const tcp_conn_t* c, void* buf, uint32_t max) {
+    NET_GUARD;
     uint32_t n = min_u32(max, c->rb_len);
     uint32_t first = min_u32(n, c->rb_size - c->rb_head);
     memcpy(buf, c->rbuf + c->rb_head, first);
@@ -1154,6 +1194,7 @@ int tcp_peek(const tcp_conn_t* c, void* buf, uint32_t max) {
 
 /* connections that completed the handshake and wait for tcp_accept() */
 int tcp_pending(const tcp_listener_t* l) {
+    NET_GUARD;
     int n = 0;
     if (!l || !l->used) return 0;
     for (int i = 0; i < TCP_MAX_CONN; i++) {
@@ -1166,6 +1207,7 @@ int tcp_pending(const tcp_listener_t* l) {
 uint16_t tcp_local_port(const tcp_conn_t* c) { return c->lport; }
 
 void tcp_info(const tcp_conn_t* c, tcp_info_t* i) {
+    NET_GUARD;
     i->wscale = c->ws_ok;
     i->sack = c->sack_ok;
     i->snd_ws = c->snd_ws;
@@ -1182,6 +1224,7 @@ void tcp_test_loss(uint32_t every) { g_loss_every = every; g_loss_n = 0; }
  * promptly instead of retransmitting old sessions on an unrelated network.
  * Never free a connection still held by its application. */
 void tcp_network_changed(void) {
+    NET_GUARD;
     for (int i = 0; i < TCP_MAX_CONN; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used || (c->ipv6 ? ip6_is_loopback(&c->rip6) : (c->rip >> 24) == 127)) continue;

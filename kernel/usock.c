@@ -6,6 +6,9 @@
 #include "random.h"
 #include "../net/net.h"
 #include "../net/tcp.h"
+#include "../net/netlock.h"
+#include "smp.h"
+#include "spinlock.h"
 
 /* Linux's values (the SDK's <sys/socket.h> has the same) */
 #define AF_INET      2
@@ -85,11 +88,12 @@ struct usock {
     dgram_t*        qh;
     dgram_t*        qt;
     int             qn;
+    struct usock*   later;                /* usock_close_later's list */
 };
 
 static void (*g_wait)(void);
 void usock_set_wait(void (*fn)(void)) { g_wait = fn; }
-static void step(void) { if (g_wait) g_wait(); }
+static void step(void) { int d = net_lock_drop(); if (g_wait) g_wait(); net_lock_take(d); }
 
 static int net_errno(int e) {
     switch (e) {
@@ -134,6 +138,7 @@ static ip4_t local_ip(ip4_t rip) {
 }
 
 usock_t* usock_new(int family, int type, int* err) {
+    NET_GUARD;
     if (family != AF_INET) { *err = -EAFNOSUPPORT; return NULL; }
     if (type != SOCK_STREAM && type != SOCK_DGRAM) { *err = -EPROTONOSUPPORT; return NULL; }
     usock_t* s = (usock_t*)kzalloc(sizeof(usock_t));
@@ -174,6 +179,7 @@ static int udp_bind_port(usock_t* s, uint16_t port) {
 }
 
 void usock_close(usock_t* s) {
+    NET_GUARD;
     if (!s) return;
     if (s->c) tcp_close(s->c);                       /* (graceful: the stack finishes it) */
     if (s->l) tcp_unlisten(s->l);
@@ -183,6 +189,7 @@ void usock_close(usock_t* s) {
 }
 
 int usock_bind(usock_t* s, const void* sa, int len) {
+    NET_GUARD;
     ip4_t ip;
     uint16_t port;
     int rc = sa_get(sa, len, &ip, &port);
@@ -196,6 +203,7 @@ int usock_bind(usock_t* s, const void* sa, int len) {
 }
 
 int usock_listen(usock_t* s, int backlog) {
+    NET_GUARD;
     (void)backlog;
     if (s->type != SOCK_STREAM) return -EOPNOTSUPP;
     if (s->state == S_LISTEN) return 0;
@@ -211,6 +219,7 @@ int usock_listen(usock_t* s, int backlog) {
 }
 
 usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
+    NET_GUARD;
     if (s->state != S_LISTEN) { *err = -EINVAL; return NULL; }
     uint32_t start = timer_ms();
     for (;;) {
@@ -233,6 +242,7 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
 }
 
 int usock_connect(usock_t* s, const void* sa, int len) {
+    NET_GUARD;
     ip4_t ip;
     uint16_t port;
     int rc = sa_get(sa, len, &ip, &port);
@@ -259,6 +269,7 @@ int usock_connect(usock_t* s, const void* sa, int len) {
 }
 
 long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void* sa, int salen) {
+    NET_GUARD;
     if (s->shut_wr) return -EPIPE;
     if (s->type == SOCK_DGRAM) {
         ip4_t ip = s->rip;
@@ -283,6 +294,7 @@ long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void
 }
 
 long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* salen) {
+    NET_GUARD;
     int nb = s->nonblock || (flags & MSG_DONTWAIT);
     uint32_t start = timer_ms();
     if (s->type == SOCK_DGRAM) {
@@ -329,6 +341,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
 }
 
 int usock_shutdown(usock_t* s, int how) {
+    NET_GUARD;
     if (s->state != S_CONN && s->type == SOCK_STREAM) return -ENOTCONN;
     if (how == SHUT_RD || how == SHUT_RDWR) s->shut_rd = 1;
     if (how == SHUT_WR || how == SHUT_RDWR) s->shut_wr = 1;
@@ -344,6 +357,7 @@ static int opt_int(void* val, int* len, int v) {
 }
 
 int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
+    NET_GUARD;
     if (!len) return -EINVAL;
     int iv = set && val && *len >= 4 ? *(int*)val : 0;
     if (level == SOL_SOCKET) {
@@ -393,6 +407,7 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
 }
 
 int usock_name(usock_t* s, int peer, void* sa, int* len) {
+    NET_GUARD;
     if (peer) {
         if (!s->has_peer) return -ENOTCONN;
         sa_put(sa, len, s->rip, s->rport);
@@ -406,6 +421,7 @@ void usock_set_nonblock(usock_t* s, int on) { s->nonblock = on != 0; }
 int  usock_nonblock(usock_t* s) { return s->nonblock; }
 
 int usock_nread(usock_t* s) {
+    NET_GUARD;
     if (s->type == SOCK_DGRAM) return s->qh ? (int)s->qh->len : 0;
     if (s->state != S_CONN) return 0;
     int r = tcp_readable(s->c);
@@ -413,6 +429,7 @@ int usock_nread(usock_t* s) {
 }
 
 int usock_poll(usock_t* s, int events) {
+    NET_GUARD;
     int r = 0;
     if (s->type == SOCK_DGRAM) {
         if (s->qh) r |= POLLIN;
@@ -429,4 +446,58 @@ int usock_poll(usock_t* s, int events) {
         r |= POLLOUT;
     }
     return r & (events | POLLERR | POLLHUP);
+}
+
+/* ── another core (kernel/app.c): calls that finish at once ───────── */
+
+/* A connected stream socket's send that fits whole now (nb: what fits), or
+ * a receive of what has arrived - under the network lock, then what that
+ * sent to this machine delivered. -11: not here (the lock taken, nothing
+ * there, no room, closed, an error...: the boot core does it, and waits) */
+long usock_send_now(usock_t* s, const void* buf, uint32_t len, int nb) {
+    if (!net_trylock()) return -11;
+    long rc = -11;
+    if (s->type == SOCK_STREAM && s->state == S_CONN && s->c && !s->shut_wr && len) {
+        uint32_t room = tcp_send_space(s->c);
+        if (room < len && nb && room) len = room;
+        if (room >= len) rc = tcp_send_now(s->c, buf, len) == (int)len ? (long)len : -11;
+        if (rc > 0) net_local_deliver();
+    }
+    net_unlock();
+    return rc;
+}
+
+long usock_recv_now(usock_t* s, void* buf, uint32_t len) {
+    if (!net_trylock()) return -11;
+    long rc = -11;
+    if (s->type == SOCK_STREAM && s->state == S_CONN && s->c && !s->shut_rd && len && tcp_readable(s->c) > 0) {
+        int n = tcp_recv_now(s->c, buf, len);
+        if (n > 0) { rc = n; net_local_deliver(); }
+    }
+    net_unlock();
+    return rc;
+}
+
+/* a socket's last reference let go on another core: closed there if the
+ * lock is free, else by netd (usock_reap) */
+static spinlock_t g_later_lock;
+static usock_t* g_later;
+void usock_close_any(usock_t* s) {
+    if (!s) return;
+    if (cpu_id() == 0) { usock_close(s); return; }
+    if (net_trylock()) { usock_close(s); net_unlock(); return; }
+    uintptr_t f = spin_lock_irq(&g_later_lock);
+    s->later = g_later;
+    g_later = s;
+    spin_unlock_irq(&g_later_lock, f);
+    net_kick();
+}
+
+void usock_reap(void) {
+    if (!g_later) return;
+    uintptr_t f = spin_lock_irq(&g_later_lock);
+    usock_t* l = g_later;
+    g_later = NULL;
+    spin_unlock_irq(&g_later_lock, f);
+    while (l) { usock_t* n = l->later; usock_close(l); l = n; }
 }

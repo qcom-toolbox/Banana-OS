@@ -162,4 +162,10 @@ void tcp_flush(void);
 /* ── loopback (ip.c) ──────────────────────────────────────────── */
 void ip_loopback_drain(void);
 
+/* (net.c) another core's socket call: deliver what it sent to this machine
+ * now; wake the tasks in net_wait; frames queued for netd from other cores */
+void net_local_deliver(void);
+void net_wake_waiters(void);
+void net_txq_stats(uint64_t* queued, uint64_t* dropped);
+
 #endif

@@ -40,6 +40,9 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
 /* Receives up to `max` bytes. Returns >0 bytes, 0 at end of stream
  * (peer closed), or a NET_ERR_* code (timeout, reset, interrupted). */
 int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms);
+/* never wait (another core, kernel/usock.c): all of len now or -1; what has arrived (0: none) */
+int tcp_send_now(tcp_conn_t* c, const void* data, uint32_t len);
+int tcp_recv_now(tcp_conn_t* c, void* buf, uint32_t max);
 
 /* Graceful close (FIN after queued data). The connection object belongs
  * to the stack afterwards and is freed once the close completes. */

@@ -97,7 +97,7 @@ void kfile_put(kfile_t* f) {
         if (f->fidx >= 0) fs_unpin(f->fidx);
         break;
     case KF_SOCK:
-        if (f->sock) usock_close(f->sock);
+        if (f->sock) usock_close_any(f->sock);      /* (another core: there, or netd) */
         break;
     case KF_PTM:
         if (!pty_master_ref(f->pty, -1) && g_pty_hook) g_pty_hook(f->pty);   /* (the last one: a hangup) */

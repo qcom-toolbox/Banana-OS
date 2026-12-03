@@ -6,6 +6,7 @@
 #include "kstring.h"
 #include "timer.h"
 #include "random.h"
+#include "netlock.h"
 
 /* Stub DNS resolver (RFC 1035): recursive A/AAAA-record queries over UDP to
  * the DHCP-provided server, following CNAMEs inside the answer, with a
@@ -291,8 +292,10 @@ out:
 }
 
 int dns_resolve(const char* name, ip4_t* out, uint32_t timeout_ms) {
+    NET_GUARD;
     return resolve(name, out, timeout_ms, 1);
 }
 int dns_resolve6(const char* name, ip6_t* out, uint32_t timeout_ms) {
+    NET_GUARD;
     return resolve(name, out, timeout_ms, 28);
 }

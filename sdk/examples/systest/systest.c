@@ -34,6 +34,8 @@
  *                          one core's hyperthreads while another core is empty
  *   systest tcp [MIB]      MIB MiB through a loopback TCP connection, read with
  *                          recv() then read(): MB/s
+ *   systest fetch IP PORT [MIB]  MIB MiB down from and up to a pattern server
+ *                          (tools/tcp_pattern_server.py) through the network card
  *   systest wakelat [N [BUSY]]  how long a woken thread takes to run (N wakes,
  *                          BUSY spinning threads): median, 99%, longest
  *   systest hogN TEST...   TEST while a thread kept on core N spins (hog0:
@@ -1269,6 +1271,81 @@ static int tcp_writer(void* arg) {
     return 0;
 }
 
+/* fetch: TCP through the network card, both ways. A server (IP PORT, e.g.
+ * tools/tcp_pattern_server.py on the host: 10.0.2.2 in QEMU) is asked for
+ * MIB MiB ("GET n": bytes (i * 7) & 255) and sent as much ("PUT n": it
+ * checks them and answers "OK n"). The bytes are checked here too. From
+ * another core the socket calls run there (net/netlock.h) and their frames
+ * wait for netd: this is the test of that way out. */
+static int fetch_conn(const char* ip, int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((unsigned short)port);
+    a.sin_addr.s_addr = inet_addr(ip);
+    if (fd < 0 || connect(fd, (struct sockaddr*)&a, sizeof a) < 0) { if (fd >= 0) close(fd); return -1; }
+    return fd;
+}
+
+static int t_fetch(const char* ip, int port, int mib) {
+    unsigned long n = (unsigned long)mib << 20;
+    static unsigned char b[TCP_PIECE];
+    char req[64];
+    int bad = 0;
+    /* down */
+    int fd = fetch_conn(ip, port);
+    if (fd < 0) { printf("fetch: cannot connect to %s:%d\n", ip, port); return 1; }
+    int k = snprintf(req, sizeof req, "GET %lu\n", n);
+    if (write(fd, req, (size_t)k) != k) { printf("fetch: request not sent\n"); close(fd); return 1; }
+    unsigned long got = 0;
+    unsigned t0 = banana_ticks();
+    for (;;) {
+        long r = read(fd, b, TCP_PIECE);
+        if (r <= 0) break;
+        for (long i = 0; i < r && !bad; i++) if (b[i] != (unsigned char)((got + (unsigned long)i) * 7)) bad = 1;
+        got += (unsigned long)r;
+    }
+    unsigned ms = banana_ticks() - t0;
+    close(fd);
+    printf("fetch: down %lu of %lu bytes in %u ms: %lu.%02lu MB/s%s\n", got, n, ms,
+           ms ? got / 1000 / ms : 0, ms ? (got * 100 / 1000 / ms) % 100 : 0, bad ? ", WRONG BYTES" : "");
+    if (got != n) bad = 1;
+    /* up */
+    fd = fetch_conn(ip, port);
+    if (fd < 0) { printf("fetch: cannot connect to %s:%d\n", ip, port); return 1; }
+    k = snprintf(req, sizeof req, "PUT %lu\n", n);
+    if (write(fd, req, (size_t)k) != k) { printf("fetch: request not sent\n"); close(fd); return 1; }
+    unsigned long off = 0;
+    t0 = banana_ticks();
+    while (off < n) {
+        unsigned long m = n - off < TCP_PIECE ? n - off : TCP_PIECE;
+        for (unsigned long i = 0; i < m; i++) b[i] = (unsigned char)((off + i) * 7);
+        unsigned long put = 0;
+        while (put < m) {
+            long w = write(fd, b + put, m - put);
+            if (w <= 0) break;
+            put += (unsigned long)w;
+        }
+        if (put < m) break;
+        off += m;
+    }
+    char ans[64] = { 0 };
+    long r = read(fd, ans, sizeof ans - 1);
+    ms = banana_ticks() - t0;
+    close(fd);
+    if (r < 0) r = 0;
+    ans[r] = 0;
+    char* nl = strchr(ans, '\n');
+    if (nl) *nl = 0;
+    char want[64];
+    snprintf(want, sizeof want, "OK %lu", n);
+    int ok = off == n && !strcmp(ans, want);
+    printf("fetch: up %lu of %lu bytes in %u ms: %lu.%02lu MB/s, the server: %s\n", off, n, ms,
+           ms ? off / 1000 / ms : 0, ms ? (off * 100 / 1000 / ms) % 100 : 0, ans[0] ? ans : "(nothing)");
+    return bad || !ok;
+}
+
 static int tcp_pass(int mib, int use_read) {
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
@@ -1444,9 +1521,10 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
     if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
     if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
+    if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

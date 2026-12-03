@@ -3,6 +3,7 @@
 #include "net.h"
 #include "kstring.h"
 #include "random.h"
+#include "netlock.h"
 
 /* UDP (RFC 768): a small table of bound ports with receive callbacks. */
 
@@ -17,6 +18,7 @@ typedef struct {
 static udp_binding_t g_bind[UDP_BINDINGS];
 
 int udp_bind(uint16_t port, udp_handler_t h, void* ctx) {
+    NET_GUARD;
     int slot = -1;
     for (int i = 0; i < UDP_BINDINGS; i++) {
         if (g_bind[i].handler && g_bind[i].port == port) return -1;
@@ -30,11 +32,13 @@ int udp_bind(uint16_t port, udp_handler_t h, void* ctx) {
 }
 
 void udp_unbind(uint16_t port) {
+    NET_GUARD;
     for (int i = 0; i < UDP_BINDINGS; i++)
         if (g_bind[i].handler && g_bind[i].port == port) g_bind[i].handler = NULL;
 }
 
 uint16_t udp_ephemeral_port(void) {
+    NET_GUARD;
     for (;;) {
         uint16_t p = (uint16_t)(49152u + random_u32() % 16384u);
         int used = 0;
@@ -45,6 +49,7 @@ uint16_t udp_ephemeral_port(void) {
 }
 
 int udp_send(ip4_t dst, uint16_t sport, uint16_t dport, const void* data, uint32_t len) {
+    NET_GUARD;
     fw_out_udp(sport);                     /* (answers to it may come in through the firewall) */
     netif_t* nif = net_if();
     if (len > IP_MAX_PAYLOAD - 8) return NET_ERR_PROTO;
@@ -94,6 +99,7 @@ void udp_rx(ip4_t src, ip4_t dst, const uint8_t* d, uint32_t len) {
 static struct { uint16_t port; udp6_handler_t handler; void* ctx; } g_bind6[UDP_BINDINGS];
 
 int udp6_bind(uint16_t port, udp6_handler_t handler, void* ctx) {
+    NET_GUARD;
     if (!port || !handler) return NET_ERR_PROTO;
     int slot = -1;
     for (int i = 0; i < UDP_BINDINGS; i++) {
@@ -106,11 +112,13 @@ int udp6_bind(uint16_t port, udp6_handler_t handler, void* ctx) {
 }
 
 void udp6_unbind(uint16_t port) {
+    NET_GUARD;
     for (int i = 0; i < UDP_BINDINGS; i++)
         if (g_bind6[i].handler && g_bind6[i].port == port) g_bind6[i].handler = NULL;
 }
 
 uint16_t udp6_ephemeral_port(void) {
+    NET_GUARD;
     for (int attempt = 0; attempt < 16384; attempt++) {
         uint16_t port = (uint16_t)(49152 + random_u32() % 16384);
         int used = 0;
@@ -122,6 +130,7 @@ uint16_t udp6_ephemeral_port(void) {
 }
 
 int udp6_send(const ip6_t* dst, uint16_t sport, uint16_t dport, const void* data, uint32_t len) {
+    NET_GUARD;
     if (!sport || !dport || len > IP6_MAX_PAYLOAD - 8 || (len && !data)) return NET_ERR_PROTO;
     ip6_t src;
     int rc = ipv6_source(dst, &src);

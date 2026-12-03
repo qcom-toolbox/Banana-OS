@@ -11,12 +11,16 @@
 #include "keyboard.h"
 #include "gui.h"
 #include "random.h"
+#include "netlock.h"
+#include "smp.h"
+#include "kheap.h"
+#include "../kernel/usock.h"
 
 const uint8_t ETH_BROADCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static netif_t  g_if;
 static int      g_netd_pid = -1;
-static uint32_t g_waiters;          /* bitmask of pids sleeping in net_wait() */
+static volatile uint64_t g_waiters[TASK_MAX / 64];   /* the tasks sleeping in net_wait() */
 static uint32_t g_last_timer_ms;
 static int      g_in_poll;
 
@@ -90,18 +94,59 @@ int str_to_ip4(const char* s, ip4_t* out) {
 
 /* ── Ethernet ───────────────────────────────────────────────────── */
 
+/* Frames sent on another core (a socket call there, netlock.h): the card
+ * is the boot core's, so they wait here for netd (in order: a frame sent on
+ * the boot core goes after them). Full: dropped, as a busy card would. */
+#define TXQ_N 64
+static uint8_t* g_txq[TXQ_N];
+static uint16_t g_txq_len[TXQ_N];
+static netdev_t* g_txq_dev[TXQ_N];
+static uint32_t g_txq_head, g_txq_n;
+static uint64_t g_txq_total, g_txq_dropped;
+
+static void txq_drain(void) {
+    while (g_txq_n) {
+        uint32_t i = g_txq_head;
+        if (g_txq_dev[i] == g_if.dev && g_if.dev) g_if.dev->send(g_if.dev, g_txq[i], g_txq_len[i]);
+        g_txq_head = (i + 1) % TXQ_N;
+        g_txq_n--;
+    }
+}
+
 int eth_send(const uint8_t dst[6], uint16_t type, const void* payload, uint32_t len) {
+    NET_GUARD;
     if (!g_if.dev) return NET_ERR_NODEV;
     if (len > ETH_FRAME_MAX - 14) return NET_ERR_PROTO;
     static uint8_t frame[ETH_FRAME_MAX];   /* stack is non-reentrant: see net.h */
-    memcpy(frame, dst, 6);
-    memcpy(frame + 6, g_if.dev->mac, 6);
-    wr16(frame + 12, type);
-    memcpy(frame + 14, payload, len);
-    return g_if.dev->send(g_if.dev, frame, len + 14) == 0 ? NET_OK : NET_ERR_NOMEM;
+    uint8_t* f = frame;
+    int here = cpu_id() == 0;
+    if (!here) {
+        if (g_txq_n >= TXQ_N) { g_txq_dropped++; return NET_ERR_NOMEM; }
+        uint32_t i = (g_txq_head + g_txq_n) % TXQ_N;
+        if (!g_txq[i]) g_txq[i] = (uint8_t*)kmalloc(ETH_FRAME_MAX);
+        if (!g_txq[i]) { g_txq_dropped++; return NET_ERR_NOMEM; }
+        f = g_txq[i];
+    } else txq_drain();
+    memcpy(f, dst, 6);
+    memcpy(f + 6, g_if.dev->mac, 6);
+    wr16(f + 12, type);
+    memcpy(f + 14, payload, len);
+    if (!here) {
+        uint32_t i = (g_txq_head + g_txq_n) % TXQ_N;
+        g_txq_len[i] = (uint16_t)(len + 14);
+        g_txq_dev[i] = g_if.dev;
+        g_txq_n++;
+        g_txq_total++;
+        net_kick();
+        return NET_OK;
+    }
+    return g_if.dev->send(g_if.dev, f, len + 14) == 0 ? NET_OK : NET_ERR_NOMEM;
 }
 
+void net_txq_stats(uint64_t* queued, uint64_t* dropped) { *queued = g_txq_total; *dropped = g_txq_dropped; }
+
 void net_rx(netdev_t* nd, const uint8_t* frame, uint32_t len) {
+    NET_GUARD;
     random_add_jitter();
     if (nd != g_if.dev) return;       /* only the active interface talks IP */
     if (len < 14) return;
@@ -126,9 +171,32 @@ void net_rx(netdev_t* nd, const uint8_t* frame, uint32_t len) {
 void net_irq_notify(void) {
     /* IRQ context: just make sure someone runs net_poll() soon */
     if (g_netd_pid >= 0) task_wake(g_netd_pid);
-    uint32_t w = g_waiters;
-    for (int pid = 0; w; pid++, w >>= 1)
-        if (w & 1) task_wake(pid);
+    net_wake_waiters();
+}
+
+/* the tasks sleeping in net_wait look again now (any core) */
+void net_wake_waiters(void) {
+    for (int k = 0; k < TASK_MAX / 64; k++) {
+        uint64_t w = g_waiters[k];
+        for (int b = 0; w; b++, w >>= 1)
+            if (w & 1) task_wake(k * 64 + b);
+    }
+}
+
+/* another core, after a socket call there (kernel/usock.c): what it sent to
+ * this machine is delivered now (the peer's ACKs, window updates and data
+ * too, up to 16 rounds), and whoever waits for it looks again */
+void net_local_deliver(void) {
+    NET_GUARD;
+    tcp_flush();
+    int any = 0;
+    for (int k = 0; k < 16 && ip_loopback_pending(); k++) {
+        ip_loopback_drain();
+        tcp_flush();
+        any = 1;
+    }
+    if (ip_loopback_pending()) net_kick();
+    if (any) net_wake_waiters();
 }
 
 /* any core: netd runs net_poll soon */
@@ -137,8 +205,11 @@ void net_kick(void) {
 }
 
 void net_poll(void) {
+    NET_GUARD;
     if (g_in_poll) return;
     g_in_poll = 1;
+    txq_drain();                   /* (frames other cores sent) */
+    usock_reap();                  /* (sockets other cores let go) */
     /* every card is drained (inactive ones just drop their frames) */
     for (int i = 0; i < g_ndevs; i++)
         if (g_devs[i]->present) g_devs[i]->poll(g_devs[i]);
@@ -158,26 +229,31 @@ void net_poll(void) {
     tcp_flush();   /* delayed ACKs / window updates owed after this batch */
     /* what that sent to ourselves (ACKs, more data), at once: a loopback
      * round trip in one poll (bounded: the rest at the next) */
+    int any = 0;
     for (int k = 0; k < 16 && ip_loopback_pending(); k++) {
         ip_loopback_drain();
         tcp_flush();
+        any = 1;
     }
+    if (any) net_wake_waiters();
     g_in_poll = 0;
 }
 
 void net_wait(uint32_t max_ms) {
     int vt = terminal_vt_get_active();
     net_poll();
+    int held = net_lock_drop();        /* (no one else can have it while this sleeps) */
     /* keep the desktop alive while a network command blocks a window's shell */
     gui_poll();
     terminal_vt_set_active(vt);
     if (max_ms) {
         int pid = task_current_pid();
-        if (pid >= 0 && pid < 32) g_waiters |= (1u << pid);
+        if (pid >= 0 && pid < TASK_MAX) __sync_fetch_and_or(&g_waiters[pid / 64], 1ull << (pid % 64));
         task_sleep_ms(max_ms);
-        if (pid >= 0 && pid < 32) g_waiters &= ~(1u << pid);
+        if (pid >= 0 && pid < TASK_MAX) __sync_fetch_and_and(&g_waiters[pid / 64], ~(1ull << (pid % 64)));
         terminal_vt_set_active(vt);
     }
+    net_lock_take(held);
     net_poll();
 }
 
@@ -234,6 +310,7 @@ static void netd_entry(void) {
 }
 
 void net_set_static(ip4_t ip, ip4_t mask, ip4_t gw, ip4_t dns) {
+    NET_GUARD;
     dhcp_stop();   /* or the next lease renewal would overwrite this */
     g_if.ip = ip;
     g_if.netmask = mask;
@@ -250,6 +327,7 @@ int net_device_count(void) { return g_ndevs; }
 netdev_t* net_device_at(int i) { return (i >= 0 && i < g_ndevs) ? g_devs[i] : NULL; }
 
 void net_select_device(netdev_t* nd) {
+    NET_GUARD;
     int changed = g_if.dev != nd;
     if (changed) tcp_network_changed();
     g_if.dev = nd;
@@ -264,6 +342,7 @@ void net_select_device(netdev_t* nd) {
 }
 
 void net_register_device(netdev_t* nd) {
+    NET_GUARD;
     if (g_ndevs >= NET_MAX_DEVS) return;
     /* Pick an unused name, including after a USB unplug/replug hole. */
     const char* prefix = nd->is_wifi ? "wlan" : nd->is_usb ? "usb" : "eth";
@@ -293,6 +372,7 @@ void net_register_device(netdev_t* nd) {
 }
 
 void net_unregister_device(netdev_t* nd) {
+    NET_GUARD;
     int k = 0;
     for (int i = 0; i < g_ndevs; i++) if (g_devs[i] != nd) g_devs[k++] = g_devs[i];
     g_ndevs = k;
