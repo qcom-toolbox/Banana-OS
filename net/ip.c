@@ -16,6 +16,8 @@ uint32_t g_ip_rx_dropped;
  * the receive path itself sends (e.g. an echo reply). */
 #define LOOP_MAX 128                    /* (a TCP window's worth: net/tcp.c offers 512 KiB) */
 static struct { uint8_t* pkt; uint32_t len; } g_loop[LOOP_MAX];
+static int g_loop_n;                    /* packets queued */
+int ip_loopback_pending(void) { return g_loop_n; }
 
 static int is_local(ip4_t dst) {
     netif_t* nif = net_if();
@@ -39,6 +41,10 @@ static int loopback_send(ip4_t dst, uint8_t proto, const void* payload, uint32_t
         memcpy(p + 20, payload, len);
         g_loop[i].pkt = p;
         g_loop[i].len = 20 + len;
+        g_loop_n++;
+        /* delivered by netd now, not at its next 20 ms poll (one round
+         * trip per poll held loopback TCP at ~0.5 MB/s) */
+        net_kick();
         return NET_OK;
     }
     return NET_ERR_NOMEM;
@@ -50,6 +56,7 @@ void ip_loopback_drain(void) {
         uint8_t* p = g_loop[i].pkt;
         uint32_t len = g_loop[i].len;
         g_loop[i].pkt = NULL;       /* free the slot first: ip_rx may send again */
+        g_loop_n--;
         ip_rx(p, len);
         kfree(p);
     }

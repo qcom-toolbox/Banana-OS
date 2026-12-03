@@ -131,6 +131,11 @@ void net_irq_notify(void) {
         if (w & 1) task_wake(pid);
 }
 
+/* any core: netd runs net_poll soon */
+void net_kick(void) {
+    if (g_netd_pid >= 0) task_wake(g_netd_pid);
+}
+
 void net_poll(void) {
     if (g_in_poll) return;
     g_in_poll = 1;
@@ -151,6 +156,12 @@ void net_poll(void) {
         tcp_timer();
     }
     tcp_flush();   /* delayed ACKs / window updates owed after this batch */
+    /* what that sent to ourselves (ACKs, more data), at once: a loopback
+     * round trip in one poll (bounded: the rest at the next) */
+    for (int k = 0; k < 16 && ip_loopback_pending(); k++) {
+        ip_loopback_drain();
+        tcp_flush();
+    }
     g_in_poll = 0;
 }
 

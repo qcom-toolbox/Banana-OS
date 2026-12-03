@@ -32,6 +32,8 @@
  *                          dup, dup2, fcntl, fstat, close for MS ms (2000): calls a second
  *   systest smt [MS]       a busy thread per physical core: how often two share
  *                          one core's hyperthreads while another core is empty
+ *   systest tcp [MIB]      MIB MiB through a loopback TCP connection, read with
+ *                          recv() then read(): MB/s
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +42,10 @@
 #include <sys/mman.h>
 #include <stdint.h>
 #include "banana_api.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
 
 static unsigned xs(unsigned* x) {
     *x ^= *x << 13; *x ^= *x >> 17; *x ^= *x << 5;
@@ -1224,6 +1230,89 @@ static int t_smt(int ms) {
     return 0;
 }
 
+/* tcp: MIB MiB through a loopback TCP connection (127.0.0.1), written in
+ * 16 KiB pieces by one thread, read by another with recv() (or read());
+ * MB/s. The bytes are checked: byte i is (i * 7) & 255. */
+#define TCP_PORT 47391
+#define TCP_PIECE 16384
+static volatile unsigned long g_tcpn;
+static volatile int g_tcpgo, g_tcperr;
+
+static int tcp_writer(void* arg) {
+    (void)arg;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(TCP_PORT);
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    if (fd < 0 || connect(fd, (struct sockaddr*)&a, sizeof a) < 0) { g_tcperr = 1; g_tcpgo = 1; if (fd >= 0) close(fd); return 1; }
+    g_tcpgo = 1;
+    static unsigned char b[TCP_PIECE];
+    unsigned long off = 0;
+    while (off < g_tcpn) {
+        unsigned long n = g_tcpn - off < TCP_PIECE ? g_tcpn - off : TCP_PIECE;
+        for (unsigned long i = 0; i < n; i++) b[i] = (unsigned char)((off + i) * 7);
+        unsigned long put = 0;
+        while (put < n) {
+            long w = write(fd, b + put, n - put);
+            if (w <= 0) { g_tcperr = 2; close(fd); return 1; }
+            put += (unsigned long)w;
+        }
+        off += n;
+    }
+    close(fd);
+    return 0;
+}
+
+static int tcp_pass(int mib, int use_read) {
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(TCP_PORT);
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    if (ls < 0 || bind(ls, (struct sockaddr*)&a, sizeof a) < 0 || listen(ls, 1) < 0) {
+        printf("tcp: cannot listen on 127.0.0.1:%d\n", TCP_PORT);
+        if (ls >= 0) close(ls);
+        return 1;
+    }
+    g_tcpn = (unsigned long)mib << 20;
+    g_tcpgo = g_tcperr = 0;
+    int th = banana_thread(tcp_writer, 0);
+    int fd = accept(ls, NULL, NULL);
+    close(ls);
+    if (fd < 0) { printf("tcp: accept failed\n"); if (th > 0) banana_join(th); return 1; }
+    static unsigned char b[TCP_PIECE];
+    unsigned long got = 0, calls = 0;
+    int bad = 0;
+    unsigned t0 = banana_ticks();
+    while (got < g_tcpn) {
+        long r = use_read ? read(fd, b, TCP_PIECE) : recv(fd, b, TCP_PIECE, 0);
+        if (r <= 0) break;
+        for (long i = 0; i < r; i++) if (b[i] != (unsigned char)((got + (unsigned long)i) * 7)) { bad = 1; break; }
+        got += (unsigned long)r;
+        calls++;
+        if (bad) break;
+    }
+    unsigned ms = banana_ticks() - t0;
+    close(fd);
+    if (th > 0) banana_join(th);
+    if (ms == 0) ms = 1;
+    printf("tcp: %d MiB through 127.0.0.1 with %s in %u ms: %lu.%02lu MB/s, %lu calls (%lu bytes each)%s%s\n",
+           mib, use_read ? "read()" : "recv()", ms, got / 1000ul / ms, got / 10ul / ms % 100, calls, calls ? got / calls : 0,
+           bad ? " - WRONG BYTES" : "", got < g_tcpn || g_tcperr ? " - SHORT" : "");
+    return bad || got < g_tcpn || g_tcperr;
+}
+
+static int t_tcp(int mib) {
+    int bad = tcp_pass(mib, 0);
+    bad |= tcp_pass(mib, 1);
+    return bad;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1253,8 +1342,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
     if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
+    if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | smt [MS] | tcp [MIB]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

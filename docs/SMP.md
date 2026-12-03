@@ -158,6 +158,30 @@ message.
    file systems, then the rest), each followed by moving its system calls to
    `g_local`. The desktop compositor stays one owner task, with apps
    messaging it (already true for window buffers).
+   - *Network, measured first.* New `systest tcp [MIB]`: MIB MiB through a
+     loopback TCP connection (127.0.0.1), one thread writing 16 KiB pieces,
+     another reading them with `recv()` then `read()`, the bytes checked.
+     It ran at 0.47 MB/s at 2 and 4 CPUs: a packet to ourselves waited in
+     `net/ip.c`'s loopback queue until `netd`'s next poll, every 20 ms, so
+     each round trip (data, then its ACK) took one. Now queueing one wakes
+     `netd` (`net_kick`, any core), and `net_poll` keeps delivering what
+     its own replies queue, up to 16 rounds. 64 MiB, 3 runs of each call
+     (QEMU TCG, 2-core host):
+
+     | CPUs | Before | After |
+     |---|---|---|
+     | 4 | 0.47 MB/s | 12.3-17.7 MB/s |
+     | 2 | 0.47 MB/s | 10.4-11.0 MB/s |
+
+     *Tried and held back:* a TCP read on the app's core when bytes have
+     arrived (a lock per connection's receive ring shared with `netd`, a
+     number per slot so a freed and reused connection is never read, the
+     window update sent by `netd`, a socket's last close handed to `netd`).
+     90% of the reads ran on the app's core, and throughput did not move
+     (13.4-15.0 MB/s at 4 CPUs, 10.5-11.1 at 2): the protocol work, the
+     writer's sends and the copies into the ring are all still on core 0.
+     It comes back with the rest of the stack's locking, when it can be
+     measured paying off.
    - *Done: pipes.* Each process's descriptor table has a lock (`fd_lock`)
      for its writers (install, close, `dup2`); a call on another core takes
      its reference under it, so a close on core 0 cannot free the
