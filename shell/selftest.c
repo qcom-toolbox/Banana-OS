@@ -183,6 +183,8 @@ static void t_cores(void) {
     report("a thread kept on one core at a time (affinity)", run("affinity", NULL, NULL) == 0, "");
     /* the file tree looked up from every core at once (kernel/fs.c fs_stat_now) */
     report("file lookups from every core: every answer right", run("fsstat", "1000", NULL) == 0, "");
+    /* descriptors and signal actions from every core at once (kernel/app.c call_here) */
+    report("pipes, fd_info, dup, close, sigaction from every core: right, none left over", run("fdcalls", "1000", NULL) == 0, "");
 }
 
 static void t_clock(void) {

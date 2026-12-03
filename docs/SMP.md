@@ -186,6 +186,15 @@ message.
      error. Path strings in the app's mapped memory (its image, a thread's
      stack) are copied to the core's own buffer when their pages are
      there; before, any such string sent the call home.
+   - *Done: descriptors and signal actions.* The calls most often still
+     sent home (a mixed workload's `/proc/syscalls`: `close` 1636,
+     `fd_info` 1186, `sig_action` 1128, `tls_set` 664) run on the app's
+     core: `sig_action` (a byte and an atomic bit), `tls_set` (the thread's
+     FS base, loaded on its core), `close` of a pipe's end (its release
+     takes the pipe lock; a call on core 0 using it holds a reference of
+     its own), `fd_info` of a pipe or a file (read under `fd_lock`, no
+     reference taken - a file's last one is let go on core 0). `fd_close`
+     now clears close-on-exec with the slot, under the lock.
    - Measured first: gears (4 threads, software GL) at 4 CPUs is no longer
      held by the kernel. `prof` over 15 s: every core 65-70% busy, 54.5% of
      all time in its own code, 13% in the kernel; its idle time is its main
@@ -311,6 +320,22 @@ already cheap - what changed is that core 0 no longer does the others'.
 found every lookup sent home (the strings were in mapped memory) and was
 3-4x slower than before: a call tried here and sent home costs more than
 one made on core 0.
+
+`systest fdcalls 3000` (descriptors and signal actions): a thread per
+core does sigaction, pipe, write, fd_info on both ends, dup and three
+closes, for 3 s, checking every answer. The committed build with the same
+systest and the new one, booted in turn, 2 rounds (the new one: 3 runs);
+the four calls during fdcalls, `pool`, `spin` and `selftest posix` from
+`/proc/syscalls` (on the app's core / sent home):
+
+| Build | calls/s, 4 CPUs | calls/s, 2 CPUs | the four, 4 CPUs | the four, 2 CPUs |
+|---|---|---|---|---|
+| on core 0 | 28-31 k | 33-35 k | 0 / 16-18 k | 0 / 11-14 k |
+| on the app's core | 30-32 k | 36-37 k | 41-50 k / 190 | 32-34 k / 140 |
+
+`pipe` and `dup` in the loop still go home, so the loop's rate moves
+little. `systest pool` at 4 CPUs: 505-653 rounds/s against 649-663 (this
+host's spread for it has been 274-661); `spin` the same within noise.
 
 Not measured yet (later steps add each with the change that needs it): lock
 contention counters, context-switch cost, scheduler latency, IRQ

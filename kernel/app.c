@@ -766,8 +766,8 @@ static int fd_close(app_proc_t* p, int fd) {
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     kfile_t* f = p->fdt[fd];
     p->fdt[fd] = NULL;
-    spin_unlock_irq(&p->fd_lock, fl);
     p->cloexec[fd] = 0;
+    spin_unlock_irq(&p->fd_lock, fl);
     kfile_put(f);
     return 0;
 }
@@ -2468,8 +2468,8 @@ static int a_sig_action(int sig, int disp, int onstack) {
     if (!p || sig < 1 || sig > 64 || disp < 0 || disp > 2) return -1;
     if ((sig == 9 || sig == 19) && disp) return -1;             /* SIGKILL, SIGSTOP: never */
     p->sig_disp[sig] = (uint8_t)disp;
-    if (onstack) p->sig_onstack |= 1ull << (sig - 1);
-    else p->sig_onstack &= ~(1ull << (sig - 1));
+    if (onstack) __sync_fetch_and_or(&p->sig_onstack, 1ull << (sig - 1));
+    else __sync_fetch_and_and(&p->sig_onstack, ~(1ull << (sig - 1)));
     return 0;
 }
 
@@ -3413,7 +3413,11 @@ static void spec_init(void) {
     LOCAL(write, LOCAL_YES);
     LOCAL(fs_ustat, LOCAL_YES);           /* (fs_here: what the file tree has in memory; anything else: home) */
     LOCAL(readdir, LOCAL_YES);
-    LOCAL(yield, LOCAL_YES);              /* (call_here: behind the threads waiting for a core, if any) */
+    LOCAL(yield, LOCAL_YES);
+    LOCAL(sig_action, LOCAL_YES);         /* (the process's dispositions: a byte and a bit) */
+    LOCAL(tls_set, LOCAL_YES);            /* (the thread's FS base, loaded on its core) */
+    LOCAL(close, LOCAL_YES);              /* (call_here: a pipe's end; anything else: home) */
+    LOCAL(fd_info, LOCAL_YES);            /* (call_here: a pipe or a file, under fd_lock) */              /* (call_here: behind the threads waiting for a core, if any) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -3865,7 +3869,7 @@ static int syscall_here(sysframe_t* r) {
     uint64_t a[SYS_ARGS];
     /* App memory in its mmap region (thread stacks, big mallocs) may be in
      * the swap area on the disk, and a fault may not happen here (interrupts
-     * off). Numbers: never looked at (the vm_* calls' addresses, wake's and
+     * off). Numbers: never looked at (the vm_* calls' addresses, tls_set's, wake's and
      * wait's). Typed pointers (I L o b B): through this core's buffer,
      * copied in and out by the tables (here_in / here_out). Anything else
      * there - strings, pointers a call checks itself - goes to the boot
@@ -3873,7 +3877,7 @@ static int syscall_here(sysframe_t* r) {
      * (that reads strings, the stack) */
     const char* sp = g_spec[slot].args;
     int numbers = slot == API_SLOT(vm_map) || slot == API_SLOT(vm_unmap) || slot == API_SLOT(vm_protect) ||
-                  slot == API_SLOT(wake) || slot == API_SLOT(wait);
+                  slot == API_SLOT(wake) || slot == API_SLOT(wait) || slot == API_SLOT(tls_set);
     uint32_t nargs = (uint32_t)strlen(sp);
     if (nargs > 6 && in_uvm(r->rsp)) return 0;
     uint64_t reg[6] = { r->rdi, r->rsi, r->rdx, r->rcx, r->r8, r->r9 };
@@ -3969,6 +3973,48 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         st->blocked = nb;
         r->rax = 0;
         return 1;
+    }
+    if (slot == API_SLOT(close)) {
+        /* a pipe's end: its release takes the pipe lock (any core). A call
+         * on the boot core using it holds a reference of its own (HOLD).
+         * Files, terminals, sockets...: home (their release is the boot
+         * core's) */
+        int fd = (int)a[0];
+        if (fd < 0 || fd >= APP_FDS) return 0;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        int ok = f && f->type == KF_PIPE;
+        if (ok) { p->fdt[fd] = NULL; p->cloexec[fd] = 0; }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (!ok) return 0;
+        kfile_put(f);
+        r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(fd_info)) {
+        /* a pipe or a file: read under fd_lock (no reference taken - none
+         * to let go here, which for a file would be the boot core's) */
+        int fd = (int)a[0];
+        banana_fdinfo_t* o = (banana_fdinfo_t*)(uintptr_t)a[1];
+        if (fd < 0 || fd >= APP_FDS || !o) return 0;
+        int done = 0;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        fs_file_t* ff = f && f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
+        if (f && (f->type == KF_PIPE || (ff && ff->used))) {
+            memset(o, 0, sizeof(*o));
+            o->type = f->type;
+            int rw = f->flags & KF_READ ? (f->flags & (KF_WRITE | KF_APPEND) ? 2 : 0) : 1;
+            o->flags = rw | (f->flags & KF_APPEND ? L_O_APPEND : 0) | (f->flags & KF_NONBLOCK ? L_O_NONBLOCK : 0);
+            o->is_sock = f->type == KF_PIPE && f->is_sock;
+            o->cloexec = p->cloexec[fd];
+            o->size = ff ? ff->size : (unsigned)kpipe_nread(f);
+            o->id = (uintptr_t)f;
+            done = 1;
+        }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (done) r->rax = 0;
+        return done;
     }
     if (slot == API_SLOT(time_utc)) {
         uint32_t t;

@@ -684,11 +684,13 @@ void task_set_user(uintptr_t cr3, const struct tlb_tag* tag, uintptr_t rsp0) {
     enter_space(t, 0);
 }
 
+static task_t* calling_task(void);
 void task_set_fs(uintptr_t base) {
-    task_t* t = g_current;
+    task_t* t = calling_task();             /* (on another core: the thread there) */
     if (!t) return;
     t->fs_base = base;
-    enter_space(t, 0);
+    if (cpu_id() == 0) { enter_space(t, 0); return; }
+    __asm__ volatile("wrmsr" :: "a"((uint32_t)base), "d"((uint32_t)((uint64_t)base >> 32)), "c"(0xC0000100u));
 }
 
 /* task switches per core (/proc/stat ctxt): each core counts its own */

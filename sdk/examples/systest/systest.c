@@ -28,6 +28,8 @@
  *   systest affinity       a thread allowed one core at a time: it stays there
  *   systest fsstat [MS]    a thread per core lists a folder and looks up its
  *                          files for MS ms (2000): lookups a second
+ *   systest fdcalls [MS]   a thread per core: sigaction, pipe, write, fd_info,
+ *                          dup, close for MS ms (2000): calls a second
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1049,6 +1051,68 @@ static int t_fsstat(int ms) {
     return g_fsbad || !total;
 }
 
+/* fdcalls: a thread per core, for MS ms: sigaction, a pipe, a write, the
+ * ends' fd_info, a dup and the closes - calls a second, the cores they ran
+ * on, every answer checked and no descriptor left over (kernel/app.c
+ * call_here: on the app's core; before, every one on the first core) */
+#define FC_THR 16
+static volatile int g_fcstop, g_fcbad;
+static volatile unsigned long g_fcn[FC_THR];
+static volatile unsigned long long g_fcseen;
+
+static int fc_worker(void* arg) {
+    long id = (long)arg;
+    banana_fdinfo_t in;
+    while (!g_fcstop) {
+        int fds[2];
+        if (__banana->sig_action(10, (int)(g_fcn[id] & 1), 0) != 0) { g_fcbad = 1; break; }   /* SIGUSR1: ignored, default */
+        if (__banana->fd_pipe(fds, 0) != 0) { g_fcbad = 2; break; }
+        if (__banana->write(fds[1], "hello", 5) != 5) g_fcbad = 3;
+        if (__banana->fd_info(fds[0], &in) != 0 || in.type != BANANA_FD_PIPE || in.size != 5 || in.flags != 0) g_fcbad = 4;
+        unsigned long long rid = in.id;
+        if (__banana->fd_info(fds[1], &in) != 0 || in.type != BANANA_FD_PIPE || in.flags != 1 || in.id == rid) g_fcbad = 5;
+        int d = __banana->fd_dup(fds[0], 0, 0);
+        if (d < 0 || __banana->fd_info(d, &in) != 0 || in.id != rid) g_fcbad = 6;
+        if (__banana->close(fds[1]) != 0 || __banana->close(fds[0]) != 0 || (d >= 0 && __banana->close(d) != 0)) g_fcbad = 7;
+        g_fcn[id] += 9;
+        int c = core_id();
+        if (c < 64) __sync_fetch_and_or(&g_fcseen, 1ull << c);
+    }
+    return 0;
+}
+
+static int t_fdcalls(int ms) {
+    int probe[2];
+    if (__banana->fd_pipe(probe, 0) != 0) { printf("fdcalls: no pipe\n"); return 1; }
+    __banana->close(probe[0]); __banana->close(probe[1]);
+    int n = banana_cpus();
+    if (n < 1) n = 1;
+    if (n > FC_THR) n = FC_THR;
+    int ids[FC_THR];
+    g_fcstop = 0; g_fcbad = 0; g_fcseen = 0;
+    for (int k = 0; k < n; k++) { g_fcn[k] = 0; ids[k] = banana_thread(fc_worker, (void*)(long)k); }
+    unsigned t0 = banana_ticks();
+    banana_sleep((unsigned)ms);
+    unsigned long total = 0;
+    for (int k = 0; k < n; k++) total += g_fcn[k];
+    unsigned t = banana_ticks() - t0;
+    g_fcstop = 1;
+    for (int k = 0; k < n; k++) if (ids[k] > 0) banana_join(ids[k]);
+    __banana->sig_action(10, 0, 0);
+    /* every descriptor given back: the next pipe gets the same numbers */
+    int again[2];
+    int leak = __banana->fd_pipe(again, 0) != 0 || again[0] != probe[0] || again[1] != probe[1];
+    if (!leak) { __banana->close(again[0]); __banana->close(again[1]); }
+    int cores = 0;
+    for (int k = 0; k < 64; k++) if (g_fcseen & (1ull << k)) cores++;
+    if (!t) t = 1;
+    printf("fdcalls: %d threads for %u ms: %lu calls/s (sigaction, pipe, write, fd_info, dup, close), on %d core%s%s%s\n",
+           n, t, (unsigned long)(total * 1000ull / t), cores, cores == 1 ? "" : "s",
+           g_fcbad ? " - WRONG ANSWERS" : "", leak ? " - DESCRIPTORS LEFT OVER" : "");
+    if (g_fcbad) printf("fdcalls: a call gave a wrong answer (%d)\n", g_fcbad);
+    return g_fcbad || leak || !total;
+}
+
 static int t_pipe(int mib) {
     int bad = pipe_pass((unsigned long)mib << 20, PIPE_CHUNK, "4 KiB writes");
     bad |= pipe_pass(1ul << 20, 100, "100-byte writes");
@@ -1076,8 +1140,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
     if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
+    if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS]\n"
+    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS]\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }
