@@ -324,6 +324,29 @@ message.
      many cores (32+) on real hardware, where it could be.
 9. **NUMA**: node-local allocation once the topology code reports nodes.
    Single-socket targets don't need it first.
+   - *Done: the nodes.* `kernel/numa.c` reads the ACPI SRAT at boot: each
+     core's node (local APIC and x2APIC entries) and each memory range's.
+     No SRAT: one node with everything. `/proc/numa` lists the nodes, their
+     cores, their memory and how much of the kernel heap lies in each.
+     Booted in QEMU (TCG, 2-core host), `selftest cores` passing in each:
+
+     | Layout | `/proc/numa` |
+     |---|---|
+     | 4 CPUs, 2 GiB, no SRAT | 1 node: cores 0-3, heap 2,022 MiB |
+     | 2 nodes x 1 GiB, 2 cores each | node 0: heap 998 MiB; node 1: 1,023 MiB |
+     | 2 sockets x 4 cores, 3 GiB each | node 0: heap 3,046 MiB; node 1: **0** |
+     | 4 nodes x 512 MiB, 2 cores each | 486, 512, 512, 511 MiB |
+
+   - *Not done: node-local allocation, and why.* All kernel and app memory
+     comes from the kernel heap, which lies below 4 GiB (its blocks have
+     32-bit sizes and addresses). On a two-socket machine the firmware puts
+     the first node's memory first, so with 4 GiB or more per node the
+     whole heap is node 0's - the third layout above: node 1's 3 GiB are
+     not used at all. Placing memory by node needs the heap (or a page
+     allocator beside it) to reach memory above 4 GiB first; until then
+     every core already allocates from the same node, and there is nothing
+     to choose. A two-socket machine to measure the difference on is
+     needed as well (QEMU gives every node the same speed).
 
 ## 6. Benchmarks
 

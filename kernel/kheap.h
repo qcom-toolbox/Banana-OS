@@ -36,4 +36,7 @@ void     kheap_drain_cpu(void);
 /* [lo, hi) becomes heap too (memory the kernel image no longer needs) */
 void kheap_add_region(uintptr_t lo, uintptr_t hi);
 
+/* the heap's address ranges, up to max: how many (kernel/numa.c) */
+int kheap_regions(uintptr_t* lo, uintptr_t* hi, int max);
+
 #endif

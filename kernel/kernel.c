@@ -35,6 +35,7 @@
 #include "tlb.h"
 #include "boottime.h"
 #include "hmem.h"
+#include "numa.h"
 #include "smp.h"
 #include "splash.h"
 #include "../shell/shell.h"
@@ -111,6 +112,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     gpu_start();              /* (virtual GPUs: what is drawn is pushed to the screen) */
     STEP("processor cores");
     smp_init();               /* the other processor cores: they run app code (64-bit) */
+    numa_init();              /* their NUMA nodes, if the firmware lists any (ACPI SRAT) */
     STEP("usb (legacy handoff)");
     usb_init();       /* xHCI legacy handoff → USB keyboards work via PS/2 */
     STEP("mouse, keyboard");

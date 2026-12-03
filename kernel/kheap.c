@@ -108,6 +108,14 @@ static block_t* bin_take(uint32_t need) {
  * kernel/app.c) and from interrupt handlers: held with interrupts off */
 static spinlock_t g_lock = SPINLOCK_INIT;
 static uint32_t g_total = 0;
+/* the heap's address ranges (the first, then kheap_add_region's): /proc/numa */
+static uintptr_t g_rlo[8], g_rhi[8];
+static int g_nreg;
+int kheap_regions(uintptr_t* lo, uintptr_t* hi, int max) {
+    int n = g_nreg < max ? g_nreg : max;
+    for (int i = 0; i < n; i++) { lo[i] = g_rlo[i]; hi[i] = g_rhi[i]; }
+    return n;
+}
 static uint32_t g_used = 0;
 
 typedef struct { uint32_t type, size; } __attribute__((packed)) mb2_tag_t;
@@ -194,6 +202,7 @@ void kheap_init(uint32_t mb2_info_addr) {
     g_head->next = NULL;
     g_total = g_head->size;
     g_used = 0;
+    g_rlo[0] = start; g_rhi[0] = end; g_nreg = 1;
     bin_insert(g_head);
 }
 
@@ -626,6 +635,7 @@ void kheap_add_region(uintptr_t lo, uintptr_t hi) {
     tail->prev = b;
     tail->next = NULL;
     g_total += b->size;
+    if (g_nreg < 8) { g_rlo[g_nreg] = lo; g_rhi[g_nreg] = hi; g_nreg++; }
     bin_insert(b);
     spin_unlock_irq(&g_lock, f);
 }
