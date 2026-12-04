@@ -26,7 +26,10 @@ void irq_install(int irq, void (*handler)(void));
 /* 64-bit: the vectors of MSI IRQs (kernel/msi.c: 32 of them) */
 #define IRQ_VEC_MSI  0x50
 void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns);
-int  irq_line_used(int line);            /* a driver installed a handler on it */
+int  irq_line_used(int line);
+/* a line masked (hold 1) from an interrupt until the ring-3 driver that
+ * has it ran its handlers (hold 0): kernel/drvhost.c */
+void irq_hold(int line, int hold);            /* a driver installed a handler on it */
 
 /* another processor core, starting (kernel/smp.c, 64-bit): the kernel's
  * GDT with that core's own TSS, and the IDT */

@@ -47,7 +47,16 @@ See [banana_driver_ext.h](banana_driver_ext.h) for full declarations.
 Descriptors are copied; callback code, contexts, name strings and PCI/USB ID
 arrays must remain valid for the registration's lifetime. Driver modules remain
 loaded until reboot, including when their entry returns an error. There is no
-hot-unload or ring-0 crash isolation. No floating point/SIMD, and no sleeping,
+hot-unload.
+
+On the 64-bit kernel each driver runs in ring 3, in a driver host process of
+its own (see [docs/RING3.md](../docs/RING3.md)): a driver that faults, runs
+`cli`/`hlt` or stops answering for 3 s is ended, bus mastering is turned
+off on its devices, and `drivers` says why; the kernel goes on. It may only
+reach the PCI functions it was given, their BARs and I/O ports, and DMA memory
+it allocated. A device can still DMA anywhere (no IOMMU yet). On the 32-bit
+kernel drivers still run in ring 0. The source and the binary ABI are the same
+for both. No floating point/SIMD (ring 0 on 32-bit), and no sleeping,
 allocation, filesystem, USB or network-extension calls from an IRQ handler.
 Use the base API's task/IRQ facilities to defer work to task context.
 

@@ -56,6 +56,9 @@ int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint3
  * compressed or swapped, and an unmap (or the app's end) only takes them
  * out of its tables; wc: write-combining. uvm_protect refuses them. */
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc);
+#define UVM_UNCACHED 2                       /* uvm_map_frames' wc: device registers (a ring-3 driver's) */
+/* the physical address of va in us (0: not mapped) */
+uint64_t  uvm_phys(uspace_t* us, uintptr_t va);
 /* unmaps such a range if addr still shows frame0 there (the app may have
  * unmapped it and put something else there): 0, -1 */
 int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0);

@@ -18,7 +18,7 @@
  */
 
 #define BANANA_API_MAGIC   0x414E4142u     /* "BANA" */
-#define BANANA_API_VERSION 36u
+#define BANANA_API_VERSION 37u
 
 /* open() flags */
 #define BANANA_O_READ    0x01
@@ -707,6 +707,10 @@ typedef struct banana_api {
      * such thread, -22 no core of those there are (BANANA_HAS(api,
      * sched_affinity)) */
     int (*sched_affinity)(int id, int set, unsigned long long* mask);
+    /* version 37: a Driver Kit driver's host (apps/drvhost, banana_drvhost.h):
+     * only the process the 64-bit kernel started for a driver module may
+     * call it - -1 for any other */
+    long (*drv_call)(int op, long a, long b, long c, long d, long e);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0

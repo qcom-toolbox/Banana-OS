@@ -253,7 +253,7 @@ clean:
 	for e in $(EXAMPLES); do $(MAKE) -s -C sdk/examples/$$e clean; done
 	rm -f $(EXAMPLE_BPKZ)
 	rm -rf build/fonts
-	for a in $(APPS) $(APPS64) terminal webworker webmedia webgl; do $(MAKE) -s -C apps/$$a clean; done
+	for a in $(APPS) $(APPS64) terminal webworker webmedia webgl drvhost; do $(MAKE) -s -C apps/$$a clean; done
 	for d in $(DRIVER_EXAMPLES); do $(MAKE) -s -C driver-sdk/examples/$$d clean; done
 	rm -f banana-sdk.tar.gz
 	rm -f $(OBJS) $(OBJS64) $(DEPS) kernel.bin kernel64.bin Banana_OS.iso Banana_OS-32.iso build/builtin-meta-*.bin build/libjsworker-x86_64.bpk.z
@@ -396,6 +396,11 @@ WEBGL_BPKZ = apps/webgl/webgl-x86_64.bpk.z
 $(WEBGL_BPKZ): $(wildcard apps/webgl/*.c) apps/webgl/Makefile web/webgl_ops.h $(SDK_DEPS)
 	$(MAKE) -C apps/webgl webgl-x86_64.bpk.z
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBGL_BPKZ)
+# a Driver Kit driver runs in ring 3 in a process of its own: the driver host
+DRVHOST_BPKZ = apps/drvhost/drvhost-x86_64.bpk.z
+$(DRVHOST_BPKZ): $(wildcard apps/drvhost/*.c) apps/drvhost/Makefile driver-sdk/banana_driver.h driver-sdk/banana_driver_ext.h $(SDK_DEPS)
+	$(MAKE) -C apps/drvhost drvhost-x86_64.bpk.z
+kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(DRVHOST_BPKZ)
 # LibJS stays a user-space renderer; only its compressed install package is
 # embedded. CI supplies the audited BPK from the same commit's Debian SDK job.
 # Local builds compile it with the pinned Debian 13/GCC 14 toolchain.
@@ -426,7 +431,7 @@ kernel/appbin.o64: $(TERMINAL_BPKZ)
 build/builtin-meta-%.bin: tools/mkbuiltinmeta.py $(foreach a,$(APPS),apps/$(a)/$(a)-%.bpk.z) $(EXAMPLE_BPKZ)
 	mkdir -p build
 	python3 tools/mkbuiltinmeta.py $@ $(foreach a,$(APPS),$(a).bpk=apps/$(a)/$(a)-$*.bpk.z) \
-	    $(if $(filter x86_64,$*),webworker.bpk=$(WEBWORKER_BPKZ) webmedia.bpk=$(WEBMEDIA_BPKZ) webgl.bpk=$(WEBGL_BPKZ) libjsworker.bpk=$(LIBJS_WORKER_BPKZ) terminal.bpk=$(TERMINAL_BPKZ) $(foreach p,$(PORTS64) $(OPTPORTS64),$(p).bpk=ports/$(p)/build/$(p)-x86_64.bpk.z) \
+	    $(if $(filter x86_64,$*),webworker.bpk=$(WEBWORKER_BPKZ) webmedia.bpk=$(WEBMEDIA_BPKZ) webgl.bpk=$(WEBGL_BPKZ) drvhost.bpk=$(DRVHOST_BPKZ) libjsworker.bpk=$(LIBJS_WORKER_BPKZ) terminal.bpk=$(TERMINAL_BPKZ) $(foreach p,$(PORTS64) $(OPTPORTS64),$(p).bpk=ports/$(p)/build/$(p)-x86_64.bpk.z) \
 	      $(foreach a,$(APPS64),$(a).bpk=apps/$(a)/$(a)-x86_64.bpk.z)) \
 	    $(foreach e,$(EXAMPLES),$(e).bpk=sdk/examples/$(e)/$(e).bpk.z)
 

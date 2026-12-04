@@ -46,6 +46,17 @@ void app_pty_close(struct pty* t);
 /* Kernel-only restricted browser workers. Return app ID, never a capability
  * accepted from user space. Unsupported on the unprotected 32-bit kernel. */
 int app_spawn_web_worker(const char* path, char* err, int cap);
+/* a Driver Kit module's host (kernel/drvhost.c, 64-bit): the app's id */
+int app_spawn_driver(const char* host, const char* path, const char* name, int mod, char* err, int ecap);
+/* (in the host's system call) its memory: a buffer of its own, pages at their
+ * physical address, a device range mapped uncached, an address's physical
+ * one, the driver's image loaded */
+int       app_driver_user_ok(const void* p, size_t n, int write);
+void*     app_driver_pages(size_t size);
+int       app_driver_dma_ok(const void* p, size_t n);
+uintptr_t app_driver_map_phys(uint64_t phys, uint64_t size);
+uint64_t  app_driver_va_phys(uintptr_t va);
+int       app_driver_load_image(const char* path, uintptr_t* entry, char* err, int ecap);
 int app_spawn_gpu_worker(const char* path, char* err, int cap);   /* + Mesa's files and the GPU */
 uint32_t app_web_generation(int id);
 uint32_t app_web_memory(int id, uint32_t generation);

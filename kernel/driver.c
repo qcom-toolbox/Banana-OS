@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Driver modules: hardware drivers made outside Banana OS (the Driver
- * Kit, driver-sdk/), loaded into the kernel. See driver-sdk/banana_driver.h
- * for what a driver sees; this is the kernel's side: the loader, the
- * table of calls, the PCI drivers they register and the displays. */
+ * Kit, driver-sdk/). See driver-sdk/banana_driver.h for what a driver
+ * sees; this is the kernel's side: the loader, the table of calls, the PCI
+ * drivers they register and the displays. On the 64-bit kernel a module
+ * runs in ring 3, in a driver host process of its own (kernel/drvhost.c,
+ * apps/drvhost); on the 32-bit kernel it is still loaded into the kernel. */
 #define BANANA_KERNEL
 #include "../driver-sdk/banana_driver.h"
 #include "driver.h"
@@ -22,6 +24,10 @@
 #include "task.h"
 #include "terminal.h"
 #include "timer.h"
+#ifdef __x86_64__
+#include "../sdk/include/banana_drvhost.h"
+#include "drvhost.h"
+#endif
 
 #define MOD_MAX  16
 #define PDRV_MAX 32
@@ -31,6 +37,8 @@ typedef struct {
     char     path[FS_PATH_LEN];
     uint8_t* image;
     int      status;                       /* what banana_driver_main returned */
+    int      ring3;                        /* in its driver host (64-bit) */
+    char     devices[96];                  /* (ring 3) the PCI functions its probes took */
 } module_t;
 static module_t g_mods[MOD_MAX];
 static int      g_nmods;
@@ -234,17 +242,46 @@ static int d_register_pci_driver(const bdrv_pci_driver_t* drv) {
 }
 
 /* ── displays: a module's display seen as the kernel's gpu_t ──────── */
-typedef struct { gpu_t g; bdrv_display_t* d; } mod_gpu_t;
+typedef struct {
+    gpu_t g; bdrv_display_t* d;
+    int mod;                               /* ring 3: its module, else -1 */
+    uintptr_t ud;                          /* (ring 3) its bdrv_display_t, in the host */
+    bdrv_display_t copy;                   /* (ring 3) what that said when it registered */
+    int gone;                              /* (ring 3) its host ended */
+} mod_gpu_t;
 #define MOD_GPUS 4
 static mod_gpu_t g_mgpu[MOD_GPUS];
 static int g_nmgpu;
 
 static bdrv_display_t* disp(gpu_t* g) { return ((mod_gpu_t*)g)->d; }
+#ifdef __x86_64__
+/* a call of a ring-3 display's: fn(ud, a1..a5); data in / out through its slot */
+static int r3(mod_gpu_t* m, uintptr_t fn, int async, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+              const void* in, uint32_t in_len, void* out, uint32_t out_len, int parg, int parg2, uint32_t off2, uint32_t ms) {
+    if (m->gone || !fn) return -1;
+    dh_req_t r;
+    memset(&r, 0, sizeof(r));
+    r.fn = fn; r.a[0] = m->ud; r.a[1] = a1; r.a[2] = a2; r.a[3] = a3; r.a[4] = a4; r.a[5] = a5;
+    r.async = async; r.in = in; r.in_len = in_len; r.out = out; r.out_len = out_len; r.timeout_ms = ms;
+    if (parg >= 0) { r.ptr[0].arg = parg; r.ptr[0].off = 0; r.nptr = 1; }
+    if (parg2 >= 0) { r.ptr[1].arg = parg2; r.ptr[1].off = off2; r.nptr = 2; }
+    return drvhost_call(m->mod, &r);
+}
+#define R3(g) (((mod_gpu_t*)(g))->mod >= 0)
+#else
+#define R3(g) 0
+#endif
 static int mg_modes(gpu_t* g, display_mode_t* out, int max) {
     bdrv_display_t* d = disp(g);
     if (!d->modes || max <= 0) return 0;
     bdrv_mode_t m[32];
-    int n = d->modes(d, m, max < 32 ? max : 32);
+    int k = max < 32 ? max : 32, n;
+#ifdef __x86_64__
+    if (R3(g)) n = r3((mod_gpu_t*)g, (uintptr_t)d->modes, 0, 0, (uint64_t)k, 0, 0, 0, NULL, 0, m, sizeof(m), 1, -1, 0, 0);
+    else
+#endif
+    n = d->modes(d, m, k);
+    if (n > k) n = k;
     for (int i = 0; i < n; i++) { out[i].w = m[i].w; out[i].h = m[i].h; }
     return n < 0 ? 0 : n;
 }
@@ -252,6 +289,17 @@ static int mg_set_mode(gpu_t* g, int w, int h) {
     bdrv_display_t* d = disp(g);
     uint64_t fb = 0;
     int pitch = 0;
+#ifdef __x86_64__
+    if (R3(g)) {
+        mod_gpu_t* m = (mod_gpu_t*)g;
+        struct { uint64_t fb; int32_t pitch; int32_t pad; } o = { 0, 0, 0 };
+        if (r3(m, (uintptr_t)d->set_mode, 0, (uint64_t)w, (uint64_t)h, 0, 0, 0, NULL, 0, &o, sizeof(o), 3, 4, 8, 10000) != 0) return -1;
+        /* (its framebuffer: the host's mapping of its card's memory - the screen needs the physical address) */
+        fb = drvhost_fb_phys(m->mod, o.fb);
+        pitch = o.pitch;
+        if (!fb || pitch < w * 4 || (uint64_t)pitch * (uint64_t)h > (512ull << 20) || !mmio_map(fb, (uint64_t)pitch * (uint64_t)h)) return -1;
+    } else
+#endif
     if (d->set_mode(d, w, h, &fb, &pitch) != 0 || !fb || pitch < w * 4) return -1;
 #ifndef __x86_64__
     if (fb >> 32) return -1;
@@ -259,23 +307,58 @@ static int mg_set_mode(gpu_t* g, int w, int h) {
     gpu_set_framebuffer((uintptr_t)fb, w, h, pitch);
     return 0;
 }
-static void mg_flush(gpu_t* g, int x, int y, int w, int h) { bdrv_display_t* d = disp(g); d->flush(d, x, y, w, h); }
-static int mg_cursor_image(gpu_t* g, const uint32_t* a, int w, int h, int hx, int hy) { bdrv_display_t* d = disp(g); return d->cursor_image(d, a, w, h, hx, hy); }
-static void mg_cursor_move(gpu_t* g, int x, int y, int v) { bdrv_display_t* d = disp(g); d->cursor_move(d, x, y, v); }
-static void mg_vblank(gpu_t* g) { bdrv_display_t* d = disp(g); d->wait_vblank(d); }
-static int mg_backlight(gpu_t* g, int p) { bdrv_display_t* d = disp(g); return d->backlight(d, p); }
+static void mg_flush(gpu_t* g, int x, int y, int w, int h) {
+    bdrv_display_t* d = disp(g);
+#ifdef __x86_64__
+    if (R3(g)) { r3((mod_gpu_t*)g, (uintptr_t)d->flush, 1, (uint64_t)x, (uint64_t)y, (uint64_t)w, (uint64_t)h, 0, NULL, 0, NULL, 0, -1, -1, 0, 0); return; }
+#endif
+    d->flush(d, x, y, w, h);
+}
+static int mg_cursor_image(gpu_t* g, const uint32_t* a, int w, int h, int hx, int hy) {
+    bdrv_display_t* d = disp(g);
+#ifdef __x86_64__
+    if (R3(g)) {
+        uint32_t n = (uint32_t)w * (uint32_t)h * 4u;
+        if (w <= 0 || h <= 0 || n > DH_SLOT_BYTES) return -1;
+        return r3((mod_gpu_t*)g, (uintptr_t)d->cursor_image, 0, 0, (uint64_t)w, (uint64_t)h, (uint64_t)hx, (uint64_t)hy, a, n, NULL, 0, 1, -1, 0, 0);
+    }
+#endif
+    return d->cursor_image(d, a, w, h, hx, hy);
+}
+static void mg_cursor_move(gpu_t* g, int x, int y, int v) {
+    bdrv_display_t* d = disp(g);
+#ifdef __x86_64__
+    if (R3(g)) { r3((mod_gpu_t*)g, (uintptr_t)d->cursor_move, 1, (uint64_t)x, (uint64_t)y, (uint64_t)v, 0, 0, NULL, 0, NULL, 0, -1, -1, 0, 0); return; }
+#endif
+    d->cursor_move(d, x, y, v);
+}
+static void mg_vblank(gpu_t* g) {
+    bdrv_display_t* d = disp(g);
+#ifdef __x86_64__
+    if (R3(g)) { r3((mod_gpu_t*)g, (uintptr_t)d->wait_vblank, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, -1, -1, 0, 100); return; }
+#endif
+    d->wait_vblank(d);
+}
+static int mg_backlight(gpu_t* g, int p) {
+    bdrv_display_t* d = disp(g);
+#ifdef __x86_64__
+    if (R3(g)) return r3((mod_gpu_t*)g, (uintptr_t)d->backlight, 0, (uint64_t)p, 0, 0, 0, 0, NULL, 0, NULL, 0, -1, -1, 0, 0);
+#endif
+    return d->backlight(d, p);
+}
 static void mg_info(gpu_t* g, char* buf, int cap) {
-    (void)g;
-    ksnprintf(buf, (size_t)cap, "a driver module (Banana OS Driver Kit)");
+    ksnprintf(buf, (size_t)cap, "a driver module (Banana OS Driver Kit)%s", R3(g) ? ", in ring 3" : "");
 }
 
-static int d_register_display(bdrv_display_t* d, const bdrv_pci_t* dev) {
+static int register_display(bdrv_display_t* d, const bdrv_pci_t* dev, int mod, uintptr_t ud, const char* name) {
     if (!d || !d->set_mode || g_nmgpu == MOD_GPUS) return -1;
     mod_gpu_t* m = &g_mgpu[g_nmgpu];
     memset(m, 0, sizeof(*m));
-    m->d = d;
-    kstrlcpy(m->g.name, d->name ? d->name : "display", sizeof(m->g.name));
-    m->g.driver = g_loading >= 0 ? g_mods[g_loading].name : "module";
+    m->mod = mod;
+    if (mod >= 0) { m->copy = *d; m->d = &m->copy; m->ud = ud; } else m->d = d;
+    d = m->d;
+    kstrlcpy(m->g.name, name ? name : d->name ? d->name : "display", sizeof(m->g.name));
+    m->g.driver = mod >= 0 ? g_mods[mod].name : g_loading >= 0 ? g_mods[g_loading].name : "module";
     if (dev) to_pci(dev, &m->g.pci);
     m->g.vram = d->vram;
     m->g.modes = mg_modes;
@@ -295,6 +378,27 @@ static int d_register_display(bdrv_display_t* d, const bdrv_pci_t* dev) {
     gpu_flush(0, 0, (int)fb_info()->width, (int)fb_info()->height);
     return 0;
 }
+
+static int d_register_display(bdrv_display_t* d, const bdrv_pci_t* dev) { return register_display(d, dev, -1, 0, NULL); }
+
+#ifdef __x86_64__
+/* ── ring 3 (kernel/drvhost.c) ────────────────────────────────────── */
+int driver_r3_display(int mod, uintptr_t ud, const bdrv_display_t* copy, const char* name, const bdrv_pci_t* dev) {
+    if (mod < 0 || mod >= g_nmods) return -1;
+    return register_display((bdrv_display_t*)copy, dev, mod, ud, name);
+}
+void driver_r3_bound(int mod, const pci_dev_t* d) {
+    if (mod < 0 || mod >= g_nmods) return;
+    char* s = g_mods[mod].devices;
+    size_t n = strlen(s);
+    if (n < sizeof(g_mods[mod].devices) - 24)
+        ksnprintf(s + n, sizeof(g_mods[mod].devices) - n, "%s%04x:%04x@%02x:%02x.%u", n ? ", " : "", d->vendor, d->device, d->bus, d->dev, d->fn);
+}
+void driver_r3_gone(int mod) {
+    for (int k = 0; k < g_nmgpu; k++) if (g_mgpu[k].mod == mod) g_mgpu[k].gone = 1;
+    driver_ext_module_gone(mod);
+}
+#endif
 
 static banana_driver_api_t g_api;
 
@@ -338,6 +442,23 @@ int driver_load(const char* path, const char* name, char* err, int ecap) {
         if (!strcmp(g_mods[i].name, name)) { ksnprintf(err, (size_t)ecap, "%s is loaded already (restart to load a new version)", name); return -1; }
     int fi = fs_find_file(path);
     if (fi < 0) { kstrlcpy(err, "no such file", (size_t)ecap); return -1; }
+#ifdef __x86_64__
+    {
+        /* its own process: the driver host (apps/drvhost) runs it in ring 3 */
+        module_t* m = &g_mods[g_nmods];
+        memset(m, 0, sizeof(*m));
+        kstrlcpy(m->name, name, sizeof(m->name));
+        kstrlcpy(m->path, path, sizeof(m->path));
+        m->ring3 = 1;
+        int k = g_nmods++;
+        klog("driver: loading %s (%s) in ring 3\n", name, path);
+        int status = -1;
+        if (drvhost_start(k, path, name, &status, err, ecap) < 0) { m->status = -1; return -1; }
+        m->status = status;
+        if (status != 0) klog("driver: %s returned %d\n", name, status);
+        return 0;
+    }
+#endif
     fs_file_t* f = fs_get_file(fi);
     if (!f) { kstrlcpy(err, "cannot read it", (size_t)ecap); return -1; }
     fs_pin(fi);
@@ -386,6 +507,14 @@ void drivers_list(void) {
         ksnprintf(line, sizeof(line), "  %-14s %s%s", g_mods[i].name, g_mods[i].status == 0 ? "loaded" : "failed to start",
                   g_mods[i].status == 0 ? "" : " (see the kernel log)");
         terminal_writeln(line);
+#ifdef __x86_64__
+        if (g_mods[i].ring3) {
+            char st[96];
+            drvhost_describe(i, st, sizeof(st));
+            ksnprintf(line, sizeof(line), "      %s; devices: %s", st, g_mods[i].devices[0] ? g_mods[i].devices : "none");
+            terminal_writeln(line);
+        }
+#endif
         for (int k = 0; k < g_npdrv; k++) {
             if (g_pdrv[k].module != i) continue;
             ksnprintf(line, sizeof(line), "      %s: %s", g_pdrv[k].drv.description ? g_pdrv[k].drv.description : g_pdrv[k].drv.name,

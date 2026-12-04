@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
+#include "drvhost.h"
+static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "web_worker.h"
 #include "i18n.h"
 #include "gpu_virgl.h"
@@ -184,6 +186,7 @@ typedef struct {
     char      cmdline[160];
     uint32_t  start_ms;
     int       web_restricted;
+    int       drv_mod1;        /* a Driver Kit module's host (kernel/drvhost.c): its module + 1 */
     uint32_t  web_deadline, web_cpu_start, web_cpu_limit;
     uint32_t  web_stop_reason, web_stop_cpu;
     uint32_t  web_window, web_window_cpu;
@@ -3347,6 +3350,7 @@ static void spec_init(void) {
     SPEC(proc_cred, "iB", 0);
     SPEC(auth, "isss", 0);
     SPEC(sched_affinity, "iiL", 0);
+    SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in kernel/drvhost.c) */
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -5434,6 +5438,7 @@ static void api_init(void) {
     g_api.proc_cred = G(a_proc_cred);
     g_api.auth = G(a_auth);
     g_api.sched_affinity = G(a_sched_affinity);
+    g_api.drv_call = G(a_drv_call);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */
@@ -6135,6 +6140,9 @@ static void spawned_entry(void) {
     if (!p) return;
     task_set_background();             /* no terminal: it talks through its windows */
     run(p);
+#ifdef __x86_64__
+    if (p->drv_mod1) drvhost_exited(p->drv_mod1 - 1, p->exit_code, p->crash_msg);
+#endif
     if(!p->web_restricted)klog("app %s exited (%d)\n", p->name, p->exit_code);
     else if(p->web_stop_reason==1)
         klog("browser quota: CPU %u ms exceeded %u ms (app %d)\n",p->web_stop_cpu,p->web_cpu_limit,p->id);
@@ -6144,6 +6152,83 @@ static void spawned_entry(void) {
         klog("browser worker exited with code %d (app %d)\n",p->exit_code,p->id);
     proc_finish(p);
 }
+
+/* ── Driver Kit modules in ring 3 (kernel/drvhost.c) ──────────────────
+ * A module runs in a driver host: an app the kernel starts (apps/drvhost),
+ * which alone may make the drv_call system call - for its module only. */
+#ifdef __x86_64__
+static long a_drv_call(int op, long a, long b, long c, long d, long e) {
+    app_proc_t* p = cur();
+    if (!p || !p->drv_mod1) return -1;
+    return drvhost_syscall(p->drv_mod1 - 1, op, a, b, c, d, e);
+}
+static app_proc_t* drv_host(void) { app_proc_t* p = cur(); return p && p->drv_mod1 ? p : NULL; }
+int app_driver_user_ok(const void* ptr, size_t n, int write) {
+    app_proc_t* p = drv_host();
+    if (!p || !n || !own(p, ptr, n)) return 0;
+    return !write || umem_owns(p->mem, ptr, n) || uvm_user_writable(p->us, p->mem, (uintptr_t)ptr, n);
+}
+void* app_driver_pages(size_t size) {
+    app_proc_t* p = drv_host();
+    return p ? umem_alloc_pages(p->mem, (size + 4095) & ~(size_t)4095, 0) : NULL;
+}
+int app_driver_dma_ok(const void* ptr, size_t n) {
+    app_proc_t* p = drv_host();
+    return p && umem_owns(p->mem, ptr, n);
+}
+uintptr_t app_driver_map_phys(uint64_t phys, uint64_t size) {
+    app_proc_t* p = drv_host();
+    if (!p || (phys & 4095) || !size || (size & 4095) || size > (512ull << 20)) return 0;
+    uint32_t n = (uint32_t)(size / 4096);
+    uint64_t* fr = kmalloc((size_t)n * sizeof(uint64_t));
+    if (!fr) return 0;
+    for (uint32_t i = 0; i < n; i++) fr[i] = phys + (uint64_t)i * 4096u;
+    uintptr_t va = uvm_map_frames(p->us, fr, n, UVM_READ | UVM_WRITE, UVM_UNCACHED);
+    kfree(fr);
+    return va;
+}
+uint64_t app_driver_va_phys(uintptr_t va) {
+    app_proc_t* p = drv_host();
+    if (!p) return 0;
+    if (umem_owns(p->mem, (const void*)va, 1)) return (uint64_t)va;      /* (its blocks: at their physical address) */
+    return uvm_phys(p->us, va);
+}
+int app_driver_load_image(const char* path, uintptr_t* entry, char* err, int ecap) {
+    app_proc_t* p = drv_host();
+    if (!p) return -1;
+    int fi = fs_find_file(path);
+    if (fi < 0) { kstrlcpy(err, "no such file", (size_t)ecap); return -1; }
+    fs_pin(fi);
+    fs_file_t* f = fs_get_file(fi);
+    if (!f || !f->content) { fs_unpin(fi); kstrlcpy(err, "cannot read it", (size_t)ecap); return -1; }
+    uint8_t* image = NULL;
+    banana_entry_t e;
+    uintptr_t base, lo, hi;
+    int r = load_elf(p->mem, (const uint8_t*)f->content, f->size, &image, &e, &base, &lo, &hi, 0, err, ecap);
+    fs_unpin(fi);
+    if (r < 0) return -1;
+    *entry = (uintptr_t)e;
+    return 0;
+}
+/* the host for module mod: the driver file path and its name are its arguments */
+int app_spawn_driver(const char* host, const char* path, const char* name, int mod, char* err, int ecap) {
+    char label[48];
+    ksnprintf(label, sizeof(label), "driver:%s", name);
+    char* argv[] = { label, (char*)path, (char*)name };
+    app_proc_t* p = prepare(host, 3, argv, NULL, err, ecap);
+    if (!p) return -1;
+    p->drv_mod1 = mod + 1;
+    kstrlcpy(p->name, label, sizeof(p->name));
+    p->pid = -1; p->own_task = 1; p->has_term = 0; p->vt = 0;
+    int pid = task_create(p->name, spawned_entry);
+    if (pid < 0) { release(p); kstrlcpy(err, "too many tasks", (size_t)ecap); return -1; }
+    p->pid = pid;
+    pid_set(pid, p->id, -1);
+    return p->id;
+}
+#else
+static long a_drv_call(int op, long a, long b, long c, long d, long e) { (void)op; (void)a; (void)b; (void)c; (void)d; (void)e; return -1; }
+#endif
 
 int app_spawn(const char* path, int argc, char** argv, char* err, int ecap) {
     app_proc_t* p = prepare(path, argc, argv, NULL, err, ecap);

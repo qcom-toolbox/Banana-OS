@@ -678,7 +678,8 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int p
     if (!us || !n || n > (1u << 20)) return 0;
     uint64_t len = (uint64_t)n * 4096u;
     prot = (prot & (UVM_READ | UVM_WRITE)) | UVM_DEV;
-    uint64_t bits = P_PRESENT | P_USER | P_DEV | ((prot & UVM_WRITE) ? P_WRITE : 0) | (wc ? paging_user_wc_bits() : 0);
+    uint64_t bits = P_PRESENT | P_USER | P_DEV | ((prot & UVM_WRITE) ? P_WRITE : 0) |
+                    (wc == UVM_UNCACHED ? 0x18ull : wc ? paging_user_wc_bits() : 0);     /* (0x18: PCD | PWT) */
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
     uint64_t a = vm_find(us, len, 0);
     if (a && vma_add(us, a, a + len, prot)) a = 0;
@@ -724,6 +725,16 @@ static uint64_t walk(uspace_t* us, uint64_t va) {
 /* n bytes of us's memory at va into out, through its page tables, from
  * another task (prof): only pages that are there - nothing is faulted in;
  * 0, or -1 */
+uint64_t uvm_phys(uspace_t* us, uintptr_t va) {
+    if (!us) return 0;
+    uintptr_t f = rw_read_lock_irq(&us->vm_lock);
+    uint64_t e = walk(us, va);
+    rw_read_unlock_irq(&us->vm_lock, f);
+    if (!(e & P_PRESENT) || !(e & P_USER)) return 0;
+    uint64_t page = (e & P_LARGE) ? 0x200000ull : 4096ull;
+    return ((e & ADDR_MASK) & ~(page - 1)) + ((uint64_t)va & (page - 1));
+}
+
 int uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n) {
     if (!us) return -1;
     uint8_t* o = (uint8_t*)out;

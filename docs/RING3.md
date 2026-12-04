@@ -1,0 +1,127 @@
+# Out of ring 0: built-in apps, Driver Kit drivers, 32-bit apps
+
+Goal: only the kernel runs in ring 0. Everything else runs in ring 3, in an
+address space of its own, with only what it was given:
+
+1. **Driver Kit drivers** (`.bpk` of type `driver`): today trusted ring-0
+   code that is called straight from the kernel.
+2. **Built-in apps** compiled into the kernel: Task Manager, Notepad,
+   Device Manager, Disk Manager, Files (Explorer), Settings and the
+   browser's window. Terminal, Store, Photos, Code, Media Player and the
+   web worker already are ring-3 apps.
+3. **Apps on the 32-bit kernel**: it has no paging, so its apps run in
+   ring 0 and can write anywhere.
+
+Decisions (2026-12-04): all three, all to ring 3. Rings 1 and 2 are not
+used: on x86 the page tables only know supervisor (rings 0-2) and user
+(ring 3), so a ring-1 driver could still write over the kernel.
+
+## 1. Driver Kit drivers in ring 3 (done on 64-bit)
+
+Each driver module runs in a driver host: a process of its own
+(`apps/drvhost`, built into the image), started by the kernel when the
+module loads (at boot or by `pkg install`). The kernel loads the driver's
+ELF into the host's address space; the host hands it a
+`banana_driver_api_t` whose entries are one system call, `drv_call`
+(API version 37), allowed only for driver hosts. The driver's source and
+binary are unchanged (`driver-sdk`, frozen ABI v1 included).
+
+What the kernel checks on each call (`kernel/drvhost.c`):
+- PCI: the host offers a function before its probe; it must match an ID
+  the driver registered. Configuration reads and writes are only for its
+  own functions;
+- BARs: mapped uncached (PCD|PWT) at their physical address, for its own
+  functions only;
+- ports: checked `drv_call`s, only inside its device's I/O BARs (a display
+  driver also gets the VGA ports 0x3B0-0x3DF and the Bochs ports
+  0x1CE-0x1D0). Not a TSS I/O bitmap: that would make every task switch
+  longer, and these drivers rarely touch ports;
+- DMA: from the host's own memory, identity-mapped, so its pointer is its
+  physical address as before;
+- firmware reads: only under /apps/, /lib/firmware/ and /usr/lib/firmware/.
+
+Calls into the driver (probe, display `set_mode` / `flush`, network `send`
+/ `poll`, USB `attach` / `poll`, power `sample`, ...) are slots in a
+shared area (32 slots of 16 KiB) that the host's 4 worker threads take
+(`DH_CALL_WAIT`) and answer (`DH_CALL_DONE`). Where the kernel caller may
+not sleep (network send / poll, Wi-Fi, USB poll and detach, display flush
+and cursor) the call is queued and the kernel does not wait. A poll is not
+queued again while the last one is waiting or running, as in ring 0 where
+it never overlapped itself. A call the kernel waits for that is not
+answered in 3 s ends the host.
+
+Interrupts: the kernel's handler holds the line masked (`irq_hold`) and
+wakes the host's interrupt thread; the driver's handler runs in ring 3,
+then `DH_IRQ_DONE` unmasks the line.
+
+When a host ends (a fault, `cli` / `hlt`, a time-out): bus mastering is
+turned off on its devices, its network, Wi-Fi, USB and power registrations
+are dropped, and `drivers` says why it stopped. The kernel goes on. A
+display it drove stops changing until a restart: there is no hand-back to
+the built-in display driver yet.
+
+Limits: without an IOMMU a device can still DMA anywhere. The 32-bit
+kernel still loads drivers in ring 0 (step 3).
+
+Tests: `tools/test_driver_ring3_vm.py` (edu with its interrupt and task,
+bochsfb as the display with a mode set, and three drivers that misbehave:
+a write over kernel memory, `cli` / `hlt`, the keyboard controller's reset
+port plus another device's configuration) and `tools/test_driver_sdk_vm.py`
+(ABI v1 probe, sdk-probe, usb-serial-demo).
+
+Benchmark (`test_driver_ring3_vm.py --bench`, QEMU TCG, 2 CPUs, edu):
+
+| | ring 0 | ring 3 |
+|---|---|---|
+| 20000 `pci_read` calls | 6-7 ms | 169-223 ms |
+| 200000 register reads (MMIO) | 45-66 ms | 67-79 ms |
+| 500 interrupts (edu, start to handler) | 12-16 ms | 53 ms |
+
+A call into the kernel costs about 10 us instead of 0.3 us: `drv_call` is
+a system call, and it runs on the boot core (PCI configuration access,
+ports 0xCF8/0xCFC, has no lock between cores yet), so a host thread on
+another core is sent there and back. An interrupt round trip costs about
+0.1 ms instead of 0.03 ms (a task switch to the host's interrupt thread and
+the system call that unmasks the line). Register reads use the same
+mapping; the two ranges nearly meet. Drivers that do their work through
+their registers and DMA (all four examples) pay this only per call and
+per interrupt.
+
+## 2. Built-in apps in ring 3 (64-bit kernel)
+
+Each one moves to `apps/<name>` as a normal app (as Terminal did in the
+terminal remaster), built into the image and started from the same menu
+entries, file associations and commands. The kernel copy is deleted.
+
+What they reach into the kernel for becomes system calls, each checked
+(the user's rights, or an elevation prompt for system settings) instead of
+being trusted because the code is in the kernel:
+- Task Manager: the process list, CPU / memory figures, end a process
+  (`/proc` already has most of it);
+- Notepad: files only - the existing API;
+- Device Manager / Disk Manager: PCI and disk lists, partition and format
+  operations (elevated);
+- Files: files, mounts, trash, thumbnails, open-with;
+- Settings: display modes, wallpaper, theme, network / Wi-Fi, users,
+  updates, sound, power - one `sysconf` call family with a key and value,
+  elevated where it changes the system;
+- browser window: the page already renders in the ring-3 web worker; the
+  window, tabs, downloads and history move out.
+
+Order: Task Manager, Notepad, Device Manager, Disk Manager, Files,
+Settings, browser - smallest kernel coupling first.
+
+Test: each app's selftest group and screenshots against the ring-0 version;
+start time and memory measured for both.
+
+## 3. Apps on the 32-bit kernel in ring 3
+
+The 32-bit kernel gets paging: the first 4 GiB identity-mapped for the
+kernel (supervisor), and per app a page directory with its own user pages
+- the same `uspace` design as the 64-bit kernel, with 32-bit page tables
+(PAE not needed). System calls through `int 0x80` with a TSS ring-0
+stack; app pointers checked like on 64-bit. The built-in apps from step 2
+then run in ring 3 there too.
+
+Test: `test_os_vm.py --32`, `selftest ring3` (no longer skipped on 32-bit),
+the 32-bit apps (store, terminal tools) unchanged.

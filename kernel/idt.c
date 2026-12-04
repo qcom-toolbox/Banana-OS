@@ -278,9 +278,10 @@ void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns) {
 }
 int irq_line_used(int line) { return line >= 0 && line < 16 && irq_handlers[line][0] != NULL; }
 static uint16_t irq_mask = 0xFFFF;
+static uint16_t irq_held;                   /* (irq_hold) masked until a ring-3 driver handled it */
 
 static void pic_apply_mask(void) {
-    uint16_t m = irq_mask;
+    uint16_t m = irq_mask | irq_held;
     /* the cascade line (IRQ2) must be open for anything on the slave */
     if ((m & 0xFF00) != 0xFF00) m &= (uint16_t)~(1u << 2);
     pic_outb(PIC1_DATA, (uint8_t)(m & 0xFF));
@@ -307,6 +308,16 @@ void irq_install(int irq, void (*handler)(void)) {
     }
     irq_mask &= (uint16_t)~(1u << irq);
     pic_apply_mask();
+}
+
+void irq_hold(int line, int hold) {
+    if (line < 1 || line > 15 || line == 2) return;
+    uintptr_t f;
+    __asm__ volatile("pushf\n\tpop %0\n\tcli" : "=r"(f) :: "memory");
+    if (hold) irq_held |= (uint16_t)(1u << line);
+    else irq_held &= (uint16_t)~(1u << line);
+    pic_apply_mask();
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
 void irq_handler(registers_t* regs) {
