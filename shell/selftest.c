@@ -752,6 +752,18 @@ static void t_ram(void) {
     report("live firmware total covers the managed RAM",kb>0 && kb>=managed,note);
 }
 static void sleep_unlink(const char* path) { if(fs_find_file(path)>=0)fs_delete(path,0); }
+/* waits up to ms for the app to write a word into path: the file appears
+ * (fopen "w") before its text does (fputs, fclose) - and with the app on
+ * another core the look can fall in between. The bytes read, 0 if none. */
+static int sleep_word(const char* path, char* text, int cap, uint32_t ms) {
+    uint32_t t = timer_ms();
+    for (;;) {
+        int f = fs_find_file(path), n = f >= 0 ? fs_read(f, 0, text, (uint32_t)cap) : 0;
+        if (n > 0) return n;
+        if (timer_ms() - t >= ms) return 0;
+        task_sleep_ms(10);
+    }
+}
 static void t_sleep(int cycle) {
     section("ACPI S3 sleep (QEMU PC)");acpi_sleep_tests(report);
     char reason[160];int available=!acpi_s3_status(reason,sizeof(reason));
@@ -767,10 +779,10 @@ static void t_sleep(int cycle) {
         if(!install()) {
             char* argv[]={"systest","suspend",worker};
             if(app_spawn("/apps/systest/app-" BANANA_ARCH,3,argv,err,sizeof(err))>=0) {
-                uint32_t t=timer_ms();
-                while(fs_find_file(ready)<0 && timer_ms()-t<3000)task_sleep_ms(10);
-                int f=fs_find_file(ready);char text[8]={0};
-                started=f>=0 && fs_read(f,0,text,5)==5 && !memcmp(text,"ready",5);
+                char text[8]={0};
+                int n=sleep_word(ready,text,6,5000);
+                started=n==5 && !memcmp(text,"ready",5);
+                if(!started)kstrlcpy(err,n?"the test app could not start its threads":"test app did not become ready",sizeof(err));
             }
         }
         report("user threads are live before suspend",started,started?"":err);
@@ -786,10 +798,10 @@ static void t_sleep(int cycle) {
         uint32_t ticks=timer_irq_count(),ms=timer_ms();timer_sleep_ms(20);
         report("timer interrupts and monotonic time resume",timer_irq_count()!=ticks && timer_ms()-ms>=20,"");
         if(nic)report("network interface stays registered after resume",net_if()->dev==nic && nic->present && !memcmp(ifname,nic->ifname,sizeof(ifname)),nic->ifname);
-        fs_write_path(stop,"stop",4);uint32_t until=timer_ms();
-        while(fs_find_file(worker)<0 && timer_ms()-until<5000)task_sleep_ms(10);
-        int f=fs_find_file(worker);char text[8]={0};
-        report("user threads retain their stacks and floating-point state",started && f>=0 && fs_read(f,0,text,2)==2 && !memcmp(text,"ok",2),"");
+        fs_write_path(stop,"stop",4);
+        char text[8]={0};
+        int n=started?sleep_word(worker,text,6,5000):0;
+        report("user threads retain their stacks and floating-point state",n==2 && !memcmp(text,"ok",2),"");
         sleep_unlink(worker);sleep_unlink(ready);sleep_unlink(stop);
     }
 }
