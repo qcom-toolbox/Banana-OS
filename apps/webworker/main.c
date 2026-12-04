@@ -206,7 +206,11 @@ static void execute(void) {
         if(cmd.a[11]&32)page->dirty=1;
     }
     switch(cmd.op) {
-    case WW_INIT: fonts();page=page_new(&env,64u<<20);if(!page)result=-1;break;
+    /* a page's document memory: soft limit 192 MiB (scripts stop past it,
+     * nothing past 288), grown in chunks as the page needs it - with the two
+     * 48 MiB layout arenas inside the worker's 512 MiB quota. 64 MiB was too
+     * little for today's sites (SuperWebManager's Astro page: 110 MiB). */
+    case WW_INIT: fonts();page=page_new(&env,192u<<20);if(!page)result=-1;break;
     case WW_LOAD:
         if(page){
             uint32_t length=0;

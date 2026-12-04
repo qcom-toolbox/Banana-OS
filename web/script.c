@@ -4346,16 +4346,18 @@ static int is_exit(interp_t* I) {
 
 static void set_uncaught(interp_t* I) {
     if (is_exit(I)) { I->err[0] = 0; return; }
-    str_t* s = v_tostr(I, I->ret);
+    /* out of memory, a string cannot be made any more: v_tostr would give "" */
+    int oom = I->A->oom || (I->ret.t == V_OBJ && I->ret.o == I->oom_err);
+    const char* text = oom ? "InternalError: out of memory" : v_tostr(I, I->ret)->s;
     const char* where = I->throw_src ? I->throw_src : I->src_name ? I->src_name : "script";
     if (I->lang == LANG_PHP)
-        ksnprintf(I->err, sizeof(I->err), "Fatal error: Uncaught %s in %s on line %d", s->s,
+        ksnprintf(I->err, sizeof(I->err), "Fatal error: Uncaught %s in %s on line %d", text,
                   I->src_name ? I->src_name : "script", I->line);
     else if (I->throw_col > 1)                             /* minified code: where on the line */
-        ksnprintf(I->err, sizeof(I->err), "Uncaught %s (%s, line %d:%d)", s->s,
+        ksnprintf(I->err, sizeof(I->err), "Uncaught %s (%s, line %d:%d)", text,
                   where, I->throw_line, I->throw_col);
     else
-        ksnprintf(I->err, sizeof(I->err), "Uncaught %s (%s, line %d)", s->s,
+        ksnprintf(I->err, sizeof(I->err), "Uncaught %s (%s, line %d)", text,
                   where, I->throw_line);
 }
 
