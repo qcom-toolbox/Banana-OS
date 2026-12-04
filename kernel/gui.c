@@ -27,7 +27,7 @@
 #include "tty.h"
 #include "browser.h"
 #include "clipboard.h"
-#include "installer.h"
+#include "sysinstall.h"
 #include "passwd.h"
 #include "login.h"
 #include "utf8.h"
@@ -164,7 +164,7 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom, g_st_geom, g_br_geom, g_ln_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom, g_st_geom, g_br_geom, g_ln_geom, g_in_geom;
 static const app_t g_apps[APP_COUNT] = {
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Files" },           /* (an app now: apps/files) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Browser" },        /* (an app now: apps/browser) */
@@ -172,7 +172,7 @@ static const app_t g_apps[APP_COUNT] = {
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Apps" },           /* (an app now: apps/launcher) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Settings" },       /* (an app now: apps/settings) */
-    { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Install Banana OS" },   /* (an app now: apps/installer) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Device Manager" },   /* (an app now: apps/devmgr) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Disk Management" },   /* (an app now: apps/diskmgr) */
     { appwin_is_open, appwin_draw, appwin_contains, appwin_click, appwin_mouse, appwin_signature, appwin_close_all, appwin_rclick, "App" },
@@ -1304,7 +1304,7 @@ static win_geom_t* app_geom(int a) {
     case APP_LAUNCHER:  return &g_ln_geom;
     case APP_TASKMGR:   return &g_tm_geom;
     case APP_SETTINGS:  return &g_st_geom;
-    case APP_INSTALLER: return installer_geom();
+    case APP_INSTALLER: return &g_in_geom;
     case APP_DEVMGR: return &g_dm_geom;
     case APP_DISKMGR: return &g_dk_geom;
     default:            return NULL;
@@ -3350,7 +3350,6 @@ static void gui_poll_body(void) {
                     }
                 }
                 else if (g_front_app == APP_APPWIN) appwin_key(c);
-                else if (g_front_app == APP_INSTALLER) installer_key(c);
                 else if (c == 27) g_apps[g_front_app].close();
             }
         }
@@ -3978,7 +3977,7 @@ static void do_action(int act) {
     case ACT_SETTINGS: settings_run(-1, NULL, NULL); break;
     case ACT_WALLPAPER: settings_run(SETTINGS_PAGE_DISPLAY, NULL, NULL); break;
     case ACT_QUIT: gui_set_enabled(0); break;
-    case ACT_INSTALL: installer_open(); g_app_min[APP_INSTALLER] = 0; raise_app(APP_INSTALLER); break;
+    case ACT_INSTALL: if (installer_available()) open_app_once("installer"); break;
     case ACT_RESTART: shell_power(1); break;          /* (saves the files first) */
     case ACT_SHUTDOWN: shell_power(0); break;
     case ACT_SLEEP: shell_sleep();g_force_redraw=1;break;

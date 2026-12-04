@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -298,6 +298,32 @@ as Banana Code's) still opens. The window is up 429-796 ms after
 open: one window, Tab + Enter starts the first tile's app, Esc closes it);
 the window is up 148 ms after `apps`, the app uses 1.5 MB, 1% of a core
 while open. The kernel (browser window and launcher together) is 862 lines
+shorter.
+
+### Installer (done)
+
+- **What it is**: `apps/installer`, the live CD's installer - its pages
+  (welcome, disk and settings, apps, confirm, working, done) as they were
+  in the kernel, with the keyboard: Tab / arrows, End to the Next or
+  Install button, Enter.
+- **What it reads**: `/proc/sysinstall` (`kernel/sysinstall.c`): the
+  disks it may go on (whether Banana OS is on one, big enough, a warning
+  for one with partitions), the one chosen, the keyboard layout, and while
+  it works how far it is and the result; once a second, five times a
+  second while it works.
+- **What it asks for**: `sysinstall scan | install DISK LAYOUT DESKTOP
+  LOGIN HTTPD SSHD PROFILE [PASSWORD-FILE] | update DISK | restart`. The
+  kernel checks each value (a known layout, a disk on the list and big
+  enough, a password for the SSH server, its length) and does the disk work
+  in a task of its own, as before; only on the live CD. The password goes
+  through a file of the user's (mode 0600) the kernel reads, wipes and
+  deletes, as with Settings.
+
+`tools/test_installer_vm.py` (a blank 2 GB disk): 9 checks (its window, an
+app, the disk listed and chosen, three refusals, the whole install driven
+by keys only, Banana OS on the disk afterwards, Esc); the window is up
+124-149 ms after `installer`, the app uses 1.7 MB, 0% of a core while
+open; the install took 29.4 s (QEMU, TCG). The kernel is 363 lines
 shorter.
 
 ## 3. Apps on the 32-bit kernel in ring 3

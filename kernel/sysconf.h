@@ -10,4 +10,7 @@ void sysconf_apps_print(char* buf, uint32_t cap);    /* /proc/sysapps */
 int  sysconf_command(int argc, char** argv);         /* sysconf, sysadm */
 /* the open window: show this page (SETTINGS_PAGE_*, -1 none), message, app */
 void sysconf_request(int page, const char* status, const char* app);
+/* a secret in a file (a password: on no command line), read with the caller's
+ * rights, then wiped and deleted; its lines into out[], how many (-1: unreadable) */
+int  sysconf_read_secret(const char* path, char out[][72], int max);
 #endif

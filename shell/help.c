@@ -512,6 +512,12 @@ static const page_t PAGES[] = {
       "(mode W H, boot W H), the brightness (backlight +N|-N), Wi-Fi (scan R, disconnect R, connect R BSSID FILE), one's own password "
       "(passwd FILE: the current one and the new one, a line each; the file is deleted). What it shows: /proc/sysconf. Only the desktop's user or root.",
       NULL, NULL, "sysadm" },
+    { "sysinstall", "system", "sysinstall scan | install DISK LAYOUT DESKTOP LOGIN HTTPD SSHD PROFILE [FILE] | update DISK | restart", "what the installer window does",
+      "The live CD's installer (an app of its own) installs with this: the disks to choose from and the work's progress are in /proc/sysinstall; "
+      "install erases disk DISK (its number there) and puts Banana OS on it with the keyboard LAYOUT, what starts at boot (DESKTOP LOGIN HTTPD SSHD, "
+      "0 or 1 each), the apps (PROFILE 0 full, 1 standard, 2 minimal) and the password in FILE (read, wiped and deleted); update replaces the "
+      "system on a disk that has one and keeps its files. Only on the live CD.",
+      NULL, NULL, "installer" },
     { "sysadm", "desktop", "sysadm net|time|service|login|user|passwd|elevate|homeredirect|hostname|app|update ...", "what Settings changes for everyone",
       "Settings' changes to the whole system, an administrator's: the network (priority 0-2, static IP MASK [GW|-] [DNS|-], dhcp, firewall on|off, "
       "ipv6 on|off), the clock (time set LOCAL-SECONDS, time utc 0|1, time zone I), what starts at boot (service desktop|httpd|sshd|rdpd "

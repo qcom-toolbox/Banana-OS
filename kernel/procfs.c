@@ -35,6 +35,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "diskpart.h"
 #include "filesinfo.h"
 #include "sysconf.h"
+#include "sysinstall.h"
 #include "browser.h"
 #include "../build/build_info.h"
 
@@ -381,7 +382,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "browserreq", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "browserreq", "sysinstall", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -510,6 +511,11 @@ char* procfs_read(const char* apath, uint32_t* len) {
                 else sysconf_thumbs_print(t, cap);
                 sb_puts(&s, t);
             }
+            kfree(t);
+        }
+        else if (!strcmp(name, "sysinstall")) {        /* (the installer's, kernel/sysinstall.c) */
+            char* t = (char*)kmalloc(8192);
+            if (t) { sysinstall_print(t, 8192); sb_puts(&s, t); }
             kfree(t);
         }
         else if (!strcmp(name, "browserreq")) {        /* (the Browser's, kernel/browser.c) */

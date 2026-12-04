@@ -36,6 +36,7 @@
 #include "../kernel/ext4.h"
 #include "../kernel/notification.h"
 #include "../kernel/sysconf.h"
+#include "../kernel/sysinstall.h"
 #include "../kernel/fileops.h"
 #include "../kernel/shortcut.h"
 
@@ -540,6 +541,7 @@ int syscmd_dispatch(const char* line) {
         if (!gui_open_apps()) cmd_pkg(2, (char*[]){ "pkg", "list" });
         return 1;
     }
+    if (sysinstall_command(argc, argv)) return 1;      /* the installer's (apps/installer): kernel/sysinstall.c */
     if (sysconf_command(argc, argv)) return 1;          /* Settings' (apps/settings): kernel/sysconf.c */
     if (strcmp(argv[0], "settings") == 0) {
         int apps = argc > 1 && strcmp(argv[1], "apps") == 0;           /* `settings apps [name]` */

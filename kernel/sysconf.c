@@ -506,7 +506,7 @@ static int may_read(const char* path) {
 
 /* a secret in a file (a password, so it is on no command line): read with
  * the caller's rights, then wiped and deleted; lines into out[] */
-static int read_secret(const char* path, char out[][72], int max) {
+int sysconf_read_secret(const char* path, char out[][72], int max) {
     for (int i = 0; i < max; i++) out[i][0] = 0;
     int fi = fs_find_file(path);
     if (fi < 0 || !fs_access_entry(0, fi, 4)) return -1;
@@ -686,7 +686,7 @@ static void cmd_sysconf(int argc, char** argv) {
                 if (!strcmp(hx, argv[4])) k = i;
             }
             char pw[1][72];
-            if (read_secret(argv[5], pw, 1) < 0) { say("sysconf: cannot read the password"); return; }
+            if (sysconf_read_secret(argv[5], pw, 1) < 0) { say("sysconf: cannot read the password"); return; }
             if (k < 0) { wipe(pw, 1); say("sysconf: network changed; select it again"); return; }
             wifi_ap_t ap = rd->aps[k];
             int rc = wifi_connect(rd, ap.ssid, ap.ssid_len, pw[0], !ap.privacy);
@@ -698,7 +698,7 @@ static void cmd_sysconf(int argc, char** argv) {
         char pw[2][72];
         const user_t* me = session_user();
         const char* name = me ? me->name : PASSWD_USER;
-        if (read_secret(x, pw, 2) < 0) { say("sysconf: cannot read the password"); return; }
+        if (sysconf_read_secret(x, pw, 2) < 0) { say("sysconf: cannot read the password"); return; }
         if ((int)strlen(pw[1]) < PASSWD_MIN) say("sysconf: the password needs at least %d characters", PASSWD_MIN);
         else if (passwd_is_set(name) && !passwd_check(name, pw[0])) say("sysconf: that is not your current password");
         else if (passwd_set(name, pw[1]) != 0) say("sysconf: could not save the password");
@@ -788,7 +788,7 @@ static void cmd_sysadm(int argc, char** argv) {
         }
     } else if (!strcmp(w, "passwd") && argc == 4) {    /* USER FILE: another user's password (the new one) */
         char pw[2][72];
-        if (read_secret(argv[3], pw, 2) < 0) { say("sysadm: cannot read the password"); return; }
+        if (sysconf_read_secret(argv[3], pw, 2) < 0) { say("sysadm: cannot read the password"); return; }
         if ((int)strlen(pw[1]) < PASSWD_MIN) say("sysadm: the password needs at least %d characters", PASSWD_MIN);
         else if (passwd_set(x, pw[1]) != 0) say("sysadm: could not save the password");
         else say("ok");
