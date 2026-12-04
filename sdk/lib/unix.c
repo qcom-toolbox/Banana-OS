@@ -206,19 +206,49 @@ char* mkdtemp(char* tmpl) {
     return NULL;
 }
 
+/* pread / pwrite (and a file's mmap, mman.c) are a seek, a read and a seek
+ * back on the descriptor's one position: two threads doing it at once on
+ * two cores would read at each other's offsets (the JVM's class files came
+ * back as other bytes). One lock for all of them; a plain read() or lseek()
+ * by another thread on the same descriptor meanwhile can still move it. */
+static volatile int g_pos_lk;            /* 0 free, 1 taken, 2 taken and waited for */
+void __banana_pos_lock(void) {
+    int c = __sync_val_compare_and_swap(&g_pos_lk, 0, 1);
+    if (!c) return;
+    if (c != 2) c = __sync_lock_test_and_set(&g_pos_lk, 2);
+    while (c) {
+        __banana->wait(&g_pos_lk, 2, -1);
+        c = __sync_lock_test_and_set(&g_pos_lk, 2);
+    }
+}
+void __banana_pos_unlock(void) {
+    if (__sync_fetch_and_sub(&g_pos_lk, 1) != 1) {
+        g_pos_lk = 0;
+        __banana->wake(&g_pos_lk, 1);
+    }
+}
+
 ssize_t pread(int fd, void* buf, size_t n, off_t off) {
+    __banana_pos_lock();
     off_t cur = lseek(fd, 0, SEEK_CUR);
-    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return -1;
+    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) { __banana_pos_unlock(); return -1; }
     ssize_t r = read(fd, buf, n);
+    int e = errno;
     lseek(fd, cur, SEEK_SET);
+    __banana_pos_unlock();
+    errno = e;
     return r;
 }
 
 ssize_t pwrite(int fd, const void* buf, size_t n, off_t off) {
+    __banana_pos_lock();
     off_t cur = lseek(fd, 0, SEEK_CUR);
-    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return -1;
+    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) { __banana_pos_unlock(); return -1; }
     ssize_t r = write(fd, buf, n);
+    int e = errno;
     lseek(fd, cur, SEEK_SET);
+    __banana_pos_unlock();
+    errno = e;
     return r;
 }
 

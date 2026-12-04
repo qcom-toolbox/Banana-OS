@@ -17,6 +17,9 @@ static int has_vm(void) {
 
 #define PAGE 4096ul
 
+void __banana_pos_lock(void);
+void __banana_pos_unlock(void);
+
 void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
     int anon = flags & MAP_ANONYMOUS;
     if (!len || (off & (PAGE - 1)) || (!anon && fd < 0) || !(flags & (MAP_SHARED | MAP_PRIVATE))) {
@@ -36,8 +39,10 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
         return MAP_FAILED;
     }
     if (!anon) {
+        __banana_pos_lock();                      /* (as pread: unix.c) */
         long was = __banana->seek(fd, 0, BANANA_SEEK_CUR);
         if (was < 0 || __banana->seek(fd, off, BANANA_SEEK_SET) < 0) {
+            __banana_pos_unlock();
             __banana->vm_unmap(p, len);
             errno = EBADF;
             return MAP_FAILED;
@@ -49,6 +54,7 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
             got += (size_t)n;
         }
         __banana->seek(fd, was, BANANA_SEEK_SET);
+        __banana_pos_unlock();
         if (first != bprot) __banana->vm_protect(p, len, bprot);
     }
     return p;
