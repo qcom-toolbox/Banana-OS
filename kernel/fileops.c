@@ -162,6 +162,7 @@ void fileops_clip_set(const char* const* paths, int n, int cut) {
     g_clip_cut = cut;
 }
 int fileops_clip_count(void) { return g_nclip; }
+const char* fileops_clip_path(int i) { return i >= 0 && i < g_nclip ? g_clip[i] : ""; }
 int fileops_clip_cut(void) { return g_clip_cut; }
 
 static int fileops_paste_inner(const char* dir, char* status, int cap) {

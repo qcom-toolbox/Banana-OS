@@ -35,6 +35,8 @@
 #include "diskbench.h"
 #include "../kernel/ext4.h"
 #include "../kernel/notification.h"
+#include "../kernel/fileops.h"
+#include "../kernel/shortcut.h"
 
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char* fmt, ...) {
@@ -472,6 +474,24 @@ int syscmd_try_app(const char* line) {
     if (rc < 0 && err[0]) fail(argv[0], err);
     return 1;
 }
+/* deskctl's LIST: paths a line each, read with the caller's rights; how many, -1 */
+static int deskctl_read_list(const char* path, char (*out)[FS_PATH_LEN], int max) {
+    int fi = fs_find_file(path);
+    if (fi < 0 || !fs_access_entry(0, fi, 4)) return -1;
+    fs_file_t* f = fs_get_file(fi);
+    if (!f) return -1;
+    int n = 0;
+    const char* p = f->content ? f->content : "";
+    const char* end = p + f->size;
+    while (p < end && n < max) {
+        const char* e = p;
+        while (e < end && *e != '\n') e++;
+        int len = (int)(e - p);
+        if (len > 0 && len < FS_PATH_LEN) { memcpy(out[n], p, (size_t)len); out[n][len] = 0; n++; }
+        p = e + 1;
+    }
+    return n;
+}
 int syscmd_dispatch(const char* line) {
     char buf[1024];
     kstrlcpy(buf, line, sizeof(buf));
@@ -609,6 +629,110 @@ int syscmd_dispatch(const char* line) {
         }
         if (!strcmp(argv[1], "close")) gui_window_close(id);
         else gui_window_activate(id);
+        return 1;
+    }
+    /* deskctl: what Files (apps/files, in ring 3) asks of the desktop, as the
+     * user who runs it - the desktop's user or root */
+    if (strcmp(argv[0], "deskctl") == 0) {
+        const fs_cred_t* c = fs_cred_current();
+        if (c && c->uid != UID_ROOT && c->uid != session_uid()) { terminal_writeln("deskctl: only the desktop's user or root"); return 1; }
+        const char* sub = argc > 1 ? argv[1] : "";
+        if (!strcmp(sub, "terminal") && argc == 3) {          /* a terminal window in that folder */
+            char cmd[FS_PATH_LEN + 16];
+            ksnprintf(cmd, sizeof(cmd), "cd \"%s\"\n", argv[2]);
+            gui_terminal_run(cmd);
+            return 1;
+        }
+        if (!strcmp(sub, "open") && argc == 3) {              /* a shortcut (.link: what it points to), a folder, a file */
+            char t[FS_PATH_LEN];
+            const char* target = argv[2];
+            if (shortcut_is(argv[2])) {
+                int fi = fs_find_file(argv[2]);
+                if (fi < 0 || !fs_access_entry(0, fi, 4) || !shortcut_read(argv[2], t, sizeof(t))) {
+                    terminal_writeln("deskctl: this shortcut points to something that is not there any more");
+                    return 1;
+                }
+                target = t;
+            }
+            if (!gui_open_target(target)) terminal_writeln("deskctl: this shortcut points to something that is not there any more");
+            return 1;
+        }
+        if (!strcmp(sub, "shortcut") && argc == 4) {          /* NAME TARGET: a shortcut on the desktop */
+            if (gui_desktop_shortcut(argv[2], argv[3]) != 0) { terminal_writeln("deskctl: no shortcut made"); }
+            return 1;
+        }
+        if (!strcmp(sub, "font") && argc == 3) {
+            char msg[112];
+            int rc = settings_install_font(argv[2], msg, sizeof(msg));
+            terminal_writeln(msg);
+            if (rc != 0)
+            return 1;
+        }
+        /* drag LIST / clip copy|cut LIST / clip clear: the paths in the file
+         * LIST (read with the caller's rights), a line each */
+        int drag = !strcmp(sub, "drag") && argc == 3;
+        int clip = !strcmp(sub, "clip") && argc == 4 && (!strcmp(argv[2], "copy") || !strcmp(argv[2], "cut"));
+        if (!strcmp(sub, "clip") && argc == 3 && !strcmp(argv[2], "clear")) { fileops_clip_set(NULL, 0, 0); return 1; }
+        if (drag || clip) {
+            static char paths[CLIP_MAX][FS_PATH_LEN];
+            int n = deskctl_read_list(argv[argc - 1], paths, CLIP_MAX);
+            if (n < 0) { terminal_writeln("deskctl: cannot read that list"); return 1; }
+            if (drag) { if (n) gui_drag_begin((const char (*)[FS_PATH_LEN])paths, n, GUI_DRAG_FILES); return 1; }
+            const char* ptrs[CLIP_MAX];
+            for (int i = 0; i < n; i++) ptrs[i] = paths[i];
+            fileops_clip_set(ptrs, n, !strcmp(argv[2], "cut"));
+            return 1;
+        }
+        terminal_writeln("usage: deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear");
+       
+        return 1;
+    }
+    /* fileop LIST: Files' steps the user's rights refused, done with the
+     * system's once an administrator allowed it (kernel/elevate.c). A step a
+     * line: mkdir P, mkfile P, trash P, delete P, delsrc P, rename A<TAB>B,
+     * copy A<TAB>DIR, move A<TAB>DIR. Prints "done N of M". */
+    if (strcmp(argv[0], "fileop") == 0) {
+        if (argc != 2) { terminal_writeln("usage: fileop LIST"); return 1; }
+        int fi = fs_find_file(argv[1]);
+        fs_file_t* f = fi >= 0 ? fs_get_file(fi) : NULL;
+        if (!f || !f->content) { terminal_writeln("fileop: cannot read that list"); return 1; }
+        uint32_t len = f->size < 16384 ? f->size : 16384;
+        char* buf = (char*)kmalloc(len + 1);
+        if (!buf) return 1;
+        memcpy(buf, f->content, len);
+        buf[len] = 0;
+        int done = 0, total = 0;
+        char err[64];
+        fileops_as_admin(1);
+        for (char* line = buf; line && *line; ) {
+            char* nl = strchr(line, '\n');
+            if (nl) *nl = 0;
+            char* sp = strchr(line, ' ');
+            if (sp) {
+                *sp = 0;
+                char* a = sp + 1;
+                char* b = strchr(a, '\t');
+                if (b) *b++ = 0;
+                int ok = 0;
+                total++;
+                if (!strcmp(line, "mkdir")) ok = fs_find_dir(a) >= 0 || fs_mkdir(a) >= 0;
+                else if (!strcmp(line, "mkfile")) ok = fs_find_file(a) >= 0 || fs_write_path(a, "", 0) >= 0;
+                else if (!strcmp(line, "trash")) ok = trash_put(a) == 0;
+                else if (!strcmp(line, "delete")) ok = fileops_delete(a) == 0;
+                else if (!strcmp(line, "delsrc")) ok = (fs_find_dir(a) < 0 && fs_find_file(a) < 0) || fileops_delete(a) == 0;
+                else if (!strcmp(line, "rename") && b) ok = fs_find_file(b) < 0 && fs_find_dir(b) < 0 && fs_move(a, b) >= 0;
+                else if ((!strcmp(line, "copy") || !strcmp(line, "move")) && b)
+                    ok = fileops_transfer(a, b, line[0] == 'c', NULL, 0, err, sizeof(err)) == 0;
+                done += ok;
+            }
+            line = nl ? nl + 1 : NULL;
+        }
+        fileops_as_admin(0);
+        kfree(buf);
+        char msg[48];
+        ksnprintf(msg, sizeof(msg), "done %d of %d", done, total);
+        terminal_writeln(msg);
+        if (done < total)
         return 1;
     }
     return 0;

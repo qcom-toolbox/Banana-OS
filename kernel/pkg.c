@@ -6,7 +6,6 @@
 #include "gui.h"
 #include "kheap.h"
 #include "kstring.h"
-#include "explorer.h"
 #include "zip.h"
 #include "serial.h"
 #include "crc32c.h"

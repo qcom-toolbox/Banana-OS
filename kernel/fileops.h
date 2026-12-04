@@ -47,6 +47,7 @@ void fileops_on_fail(fileops_fail_fn fn);
 #define CLIP_MAX 64
 void fileops_clip_set(const char* const* paths, int n, int cut);
 int  fileops_clip_count(void);
+const char* fileops_clip_path(int i);
 int  fileops_clip_cut(void);
 /* the clipboard's files into dir: how many went; status says what happened */
 int  fileops_paste(const char* dir, char* status, int cap);

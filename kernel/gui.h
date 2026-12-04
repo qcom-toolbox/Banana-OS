@@ -35,6 +35,12 @@ int gui_close_terminal_by_vt(int vt);
 
 /* opens the Files window at `path` (NULL: home); 0 if the desktop is not running */
 int gui_open_files(const char* path);
+/* ... with the item `select` of it selected */
+int gui_open_files_at(const char* dir, const char* select);
+/* a file opened as a double click in Files would (its app, Notepad...; a folder: Files there) */
+int gui_launch_file(const char* path);
+/* a terminal window running `cmd` */
+void gui_terminal_run(const char* cmd);
 /* opens the Browser window (url NULL: its current page); 0 if the desktop is not running */
 int gui_open_browser(const char* url);
 /* opens a shortcut's target (kernel/shortcut.h): app:NAME, a web address, a folder, a file; 0 if it cannot */
@@ -55,7 +61,6 @@ int gui_open_diskmgr(void);
 int gui_open_settings_page(int page);   /* SETTINGS_PAGE_* */
 int gui_open_settings(void);   /* the Settings window (0 without the desktop) */
 int gui_open_settings_app(const char* name);   /* Settings > Apps (name selected, or NULL) */
-void gui_raise_files(void);
 int  gui_open_installer(void);       /* the live CD's installer window; 0 if not here */
 void gui_text_changed(void);
 /* drag and drop: Files (and the desktop) hand the desktop what is dragged;

@@ -5,7 +5,7 @@
 
 global builtin_meta, builtin_meta_end
 global app_terminal, app_terminal_end
-global app_mediaplayer, app_mediaplayer_end, app_music, app_music_end, app_amethyst, app_amethyst_end, app_photos, app_photos_end, app_camera, app_camera_end, app_code, app_code_end, app_store, app_store_end, app_taskmgr, app_taskmgr_end, app_notepad, app_notepad_end, app_devmgr, app_devmgr_end, app_diskmgr, app_diskmgr_end
+global app_mediaplayer, app_mediaplayer_end, app_music, app_music_end, app_amethyst, app_amethyst_end, app_photos, app_photos_end, app_camera, app_camera_end, app_code, app_code_end, app_store, app_store_end, app_taskmgr, app_taskmgr_end, app_notepad, app_notepad_end, app_devmgr, app_devmgr_end, app_diskmgr, app_diskmgr_end, app_files, app_files_end
 
 section .payload progbits alloc noexec nowrite align=16
 align 16
@@ -42,6 +42,8 @@ app_devmgr_end:
 align 16
 app_diskmgr: incbin "apps/diskmgr/diskmgr-x86_64.bpk.z"
 app_diskmgr_end:
+app_files: incbin "apps/files/files-x86_64.bpk.z"
+app_files_end:
 align 16
 %include "build/ports64.inc"               ; (the ports: the Makefile's PORTS64)
 align 16
@@ -105,6 +107,8 @@ app_devmgr_end:
 align 16
 app_diskmgr: incbin "apps/diskmgr/diskmgr-i686.bpk.z"
 app_diskmgr_end:
+app_files: incbin "apps/files/files-i686.bpk.z"
+app_files_end:
 global app_webworker, app_webworker_end
 app_webworker:
 app_webworker_end:

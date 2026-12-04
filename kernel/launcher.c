@@ -9,7 +9,6 @@
 #include "winframe.h"
 #include "pkg.h"
 #include "ctxmenu.h"
-#include "explorer.h"
 #include "gui.h"
 
 #define TITLE_H  20
@@ -180,7 +179,7 @@ void launcher_click(int mx, int my) {
         if (lx >= 8 && lx < 120) {
             char err[96];
             if (pkg_run("store", 0, NULL, 1, err, sizeof(err)) >= 0) set_status(_("Opening the App Store..."));
-            else { explorer_open(EXAMPLES_DIR); gui_raise_files(); set_status(_("Double-click a .bpk to install it")); }
+            else { gui_open_files(EXAMPLES_DIR); set_status(_("Double-click a .bpk to install it")); }
         }
         else if (lx >= 126 && lx < 206) { rescan(); set_status(_("Refreshed")); }
         return;

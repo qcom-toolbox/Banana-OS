@@ -505,6 +505,16 @@ static const page_t PAGES[] = {
       "Ends an app, closes a window or brings it to the front - what the Task Manager (an app) asks of the desktop. "
       "The ids are those in /proc/sysload (app and win lines). Another user's app or window: root only.",
       NULL, "taskctl activate 770", "taskmgr" },
+    { "deskctl", "desktop", "deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear", "what Files asks of the desktop",
+      "Files (an app of its own) asks the desktop for these: a terminal window in a folder, a file or shortcut opened, "
+      "a shortcut on the desktop, a font installed, a drag of the files listed in LIST (a path a line) to follow the mouse, "
+      "and the files copied or cut for pasting elsewhere. Only the desktop's user or root.",
+      NULL, NULL, "files" },
+    { "fileop", "desktop", "fileop LIST", "Files' steps done as an administrator",
+      "What Files could not do with the user's rights (a folder made, files deleted, moved or copied in the system's folders), "
+      "done with the system's once an administrator allows it. LIST: a step a line - mkdir P, mkfile P, trash P, delete P, "
+      "delsrc P, rename A<TAB>B, copy A<TAB>DIR, move A<TAB>DIR.",
+      NULL, NULL, "deskctl" },
     { "guikeys", "desktop", "guikeys TEXT", "type keys into the desktop's front window",
       "Types TEXT into the window in front, as if from the keyboard - for testing the desktop's apps. "
       "\\n is Enter, \\e Esc, \\t Tab, \\b Backspace, \\xNN any byte (\\x13 is Ctrl+S). The desktop's user or root only.",

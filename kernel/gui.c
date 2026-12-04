@@ -25,7 +25,6 @@
 #include "kstring.h"
 #include "wallpaper.h"
 #include "tty.h"
-#include "explorer.h"
 #include "browser.h"
 #include "clipboard.h"
 #include "installer.h"
@@ -153,7 +152,7 @@ typedef struct {
     void     (*rclick)(int mx, int my);
     const char* title;
 } app_t;
-static void explorer_rclick_menu(int mx, int my);
+static void files_run(const char* path, const char* sel, int rename, int launch);
 /* the old places of the Task Manager and Notepad: never open (apps now:
  * apps/taskmgr, apps/notepad) */
 static int  tm_none(void) { return 0; }
@@ -163,9 +162,9 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom;
 static const app_t g_apps[APP_COUNT] = {
-    { explorer_is_open, explorer_draw, explorer_contains, explorer_click, explorer_mouse, explorer_signature, explorer_close, explorer_rclick_menu, "Files" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Files" },           /* (an app now: apps/files) */
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Notepad" },        /* (an app now: apps/notepad) */
     { launcher_is_open, launcher_draw, launcher_contains, launcher_click, launcher_mouse, launcher_signature, launcher_close, launcher_rclick, "Apps" },
@@ -208,7 +207,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, NULL, appwin_wheel,
+    NULL, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, NULL, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1298,7 +1297,7 @@ static int z_at(int mx, int my) {
 /* the built-in apps' geometry (their own modules keep it) */
 static win_geom_t* app_geom(int a) {
     switch (a) {
-    case APP_FILES:     return explorer_geom();
+    case APP_FILES:     return &g_fl_geom;
     case APP_BROWSER:   return browser_geom();
     case APP_NOTEPAD:   return &g_np_geom;
     case APP_LAUNCHER:  return launcher_geom();
@@ -2359,18 +2358,15 @@ static void sm_open_path(const char* path) {
     g_menu_open = 0;
     g_force_redraw = 1;
     if (strcmp(path, "/") == 0 || fs_find_dir(path) >= 0) {
-        explorer_open(path);
+        files_run(path, NULL, 0, 0);
     } else {
         char dir[FS_PATH_LEN];
         kstrlcpy(dir, path, sizeof(dir));
         char* sl = strrchr(dir, '/');
         if (!sl) return;
         if (sl == dir) sl[1] = 0; else *sl = 0;
-        explorer_open(dir);
-        explorer_select(strrchr(path, '/') + 1);
+        files_run(dir, strrchr(path, '/') + 1, 0, 0);
     }
-    g_app_min[APP_FILES] = 0;
-    raise_app(APP_FILES);
 }
 
 static void sm_close(void) { g_menu_open = 0; g_force_redraw = 1; }
@@ -2555,7 +2551,6 @@ static void gui_fkeys(const fb_info_t* fi) {
         if (c == KEYF_F1 + 10 && !(k & (KEYF_ALT|KEYF_CTRL|KEYF_SHIFT))) { fullscreen_toggle();continue; }
         if (g_front_app >= 0 && app_visible(g_front_app)) {
             switch (g_front_app) {
-            case APP_FILES:   explorer_fkey(k); break;
             case APP_BROWSER: browser_fkey(k); break;
             case APP_APPWIN:  appwin_fkey(k); break;
             default: break;
@@ -2898,8 +2893,8 @@ static void desktop_menu_cb(int id, void* arg) {
         ask_open(_("Create shortcut"), "What should the shortcut open?",
                  "e.g. Notepad, example.com or ~/Music", new_shortcut_done);
         break;
-    case DM_PASTE: fileops_paste(DESKTOP_DIR, msg, sizeof(msg)); desk_refresh(1); explorer_refresh(); break;
-    case DM_OPENDIR: explorer_open(DESKTOP_DIR); gui_raise_files(); break;
+    case DM_PASTE: fileops_paste(DESKTOP_DIR, msg, sizeof(msg)); desk_refresh(1); break;
+    case DM_OPENDIR: files_run(DESKTOP_DIR, NULL, 0, 0); break;
     case DM_REFRESH: desk_refresh(1); break;
     case DM_ARRANGE: g_nlay = 0; layout_save(); desk_refresh(1); break;
     default: do_action(id); break;
@@ -2960,20 +2955,19 @@ static void icon_menu_cb(int id, void* arg) {
         if (id == ICM_PIN) pin_add(act, app);
         else { int p = pin_find(act, app); if (p >= 0) pin_remove(p); }
     }
-    else if (id == ICM_SHOW) { explorer_open(DESKTOP_DIR); explorer_select(fname); gui_raise_files(); }
+    else if (id == ICM_SHOW) files_run(DESKTOP_DIR, fname, 0, 0);
     else if (id == ICM_COPY || id == ICM_CUT) desk_clip_marked(id == ICM_CUT);
     else if (id == ICM_DELETE) desk_trash_marked();
-    else if (id == ICM_RENAME) { explorer_open(DESKTOP_DIR); explorer_select(fname); gui_raise_files(); explorer_start_rename(); }
+    else if (id == ICM_RENAME) files_run(DESKTOP_DIR, fname, 1, 0);
     else if (id == ICM_HIDE) desk_hide(i);
     else if (id == ICM_TARGET) {                     /* a shortcut to a file or folder: where that is */
         char dir[FS_PATH_LEN];
         kstrlcpy(dir, d->target, sizeof(dir));
         char* sl = strrchr(dir, '/');
-        if (d->link == SC_FILE && sl) { *sl = 0; explorer_open(dir[0] ? dir : "/"); explorer_select(sl + 1); }
-        else explorer_open(d->target);
-        gui_raise_files();
+        if (d->link == SC_FILE && sl) { *sl = 0; files_run(dir[0] ? dir : "/", sl + 1, 0, 0); }
+        else files_run(d->target, NULL, 0, 0);
     }
-    else if (id == ICM_EMPTY) { trash_empty(); explorer_refresh(); desk_refresh(1); }
+    else if (id == ICM_EMPTY) { trash_empty(); desk_refresh(1); }
 }
 
 static void open_icon_menu(int i, int mx, int my) {
@@ -3134,10 +3128,6 @@ static void open_term_menu(int wi, int mx, int my) {
     ctxmenu_open(mx, my, items, 7, term_menu_cb, NULL);
 }
 
-static void explorer_rclick_menu(int mx, int my) {
-    explorer_rclick(mx, my);
-}
-
 /* Network flyout owns its input, including over a terminal/app window. */
 static void nettray_action(int action) {
     if(action!=NETTRAY_SETTINGS && action!=NETTRAY_WIFI_SETTINGS) return;
@@ -3182,7 +3172,7 @@ static void gui_poll_body(void) {
         vmtools_capture_pointer(0);
         g_in_lock = 1;
         g_menu_open = 0; nettray_close();
-        explorer_close(); settings_close();
+        settings_close();
         app_end_user(before);
         login_switch(&g_cur_mx, &g_cur_my);
         g_nlay = -1;                       /* (the desktop's icons: the new user's layout) */
@@ -3366,7 +3356,6 @@ static void gui_poll_body(void) {
                     }
                 }
                 else if (g_front_app == APP_APPWIN) appwin_key(c);
-                else if (g_front_app == APP_FILES) explorer_key(c);
                 else if (g_front_app == APP_SETTINGS) settings_key(c);
                 else if (g_front_app == APP_INSTALLER) installer_key(c);
                 else if (c == 27) g_apps[g_front_app].close();
@@ -3929,12 +3918,27 @@ static void open_app_once(const char* name) {
     if (pkg_run(name, 1, argv, 1, err, sizeof(err)) < 0) klog("gui: %s: %s\n", name, err);
 }
 
+/* Files (apps/files): a window of its own at a folder (NULL: the home;
+ * "::thispc": the drives), with an item selected (sel) or its name to type
+ * over (rename); launch: path opened as a double click in Files would (a
+ * folder: a window there) - as the user who is logged in */
+static void files_run(const char* path, const char* sel, int rename, int launch) {
+    char* argv[6];
+    int n = 0;
+    argv[n++] = (char*)"files";
+    if (launch) argv[n++] = (char*)"--launch";
+    if (sel && *sel) { argv[n++] = (char*)(rename ? "--rename" : "--select"); argv[n++] = (char*)sel; }
+    if (path && *path) argv[n++] = (char*)path;
+    char err[96];
+    if (pkg_run("files", n, argv, 1, err, sizeof(err)) < 0) klog("gui: files: %s\n", err);
+}
+
 static void do_action(int act) {
     g_menu_open = 0;
     switch (act) {
     case ACT_ABOUT: settings_open_page(SETTINGS_PAGE_ABOUT); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
     case ACT_TERMINAL: bash_terminal(NULL); break;
-    case ACT_FILES: explorer_open(NULL); g_app_min[APP_FILES] = 0; raise_app(APP_FILES); break;
+    case ACT_FILES: open_app_once("files"); break;
     case ACT_BROWSER: browser_open(NULL); g_app_min[APP_BROWSER] = 0; raise_app(APP_BROWSER); break;
     case ACT_NOTEPAD: open_notepad(NULL); break;
     case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
@@ -4007,7 +4011,6 @@ void gui_window_close(int handle) { if (win_exists(handle)) win_close(handle); }
 int  gui_window_owner(int handle) { return handle >> 8 == WK_APPWIN && win_exists(handle) ? appwin_owner_of(handle & 0xFF) : -1; }
 void gui_window_activate(int handle) { if (win_exists(handle)) win_activate(handle); }
 
-void gui_raise_files(void) { g_app_min[APP_FILES] = 0; raise_app(APP_FILES); }
 
 /* `installer`: only on the live CD, with the desktop running */
 int gui_open_installer(void) {
@@ -4113,8 +4116,19 @@ void gui_terminal_run(const char* cmd) {
 
 int gui_open_files(const char* path) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    explorer_open(path);
-    raise_app(APP_FILES);
+    files_run(path, NULL, 0, 0);
+    return 1;
+}
+
+int gui_open_files_at(const char* dir, const char* select) {
+    if (!gfx_available() || !g_gui_enabled) return 0;
+    files_run(dir, select, 0, 0);
+    return 1;
+}
+
+int gui_launch_file(const char* path) {
+    if (!gfx_available() || !g_gui_enabled) return 0;
+    files_run(path, NULL, 0, 1);
     return 1;
 }
 
@@ -4134,10 +4148,10 @@ int gui_open_target(const char* target) {
         return 1;
     }
     case SC_WEB: return gui_open_browser(target);
-    case SC_DIR: explorer_open(target); gui_raise_files(); return 1;
+    case SC_DIR: files_run(target, NULL, 0, 0); return 1;
     case SC_FILE:
         if (fs_find_file(target) < 0 || shortcut_is(target)) return 0;   /* (moved or deleted; not a shortcut again) */
-        explorer_launch(target);
+        files_run(target, NULL, 0, 1);
         return 1;
     }
     return 0;
@@ -4233,7 +4247,7 @@ int gui_handle_key(char c) {
     if (!g_menu_open && g_front_app < 0 && front_term() < 0 && gfx_available()) {
         if (c == 1) { for (int i = 0; i < g_ndesk; i++) g_desk_mark[i] = 1; if (g_desk_sel < 0 && g_ndesk) g_desk_sel = 0; g_force_redraw = 1; return 1; }   /* Ctrl+A */
         if (c == 3 || c == 24) { desk_clip_marked(c == 24); return 1; }                              /* Ctrl+C / X */
-        if (c == 22) { char m[112]; fileops_paste(DESKTOP_DIR, m, sizeof(m)); desk_refresh(1); explorer_refresh(); return 1; }   /* Ctrl+V */
+        if (c == 22) { char m[112]; fileops_paste(DESKTOP_DIR, m, sizeof(m)); desk_refresh(1); return 1; }   /* Ctrl+V */
     }
     if (!g_menu_open) return 0;
     if (gfx_available()) {                      /* the Windows 7 menu: typing searches */
@@ -4416,8 +4430,6 @@ static int kb_global(int k) {
                 desk_cell(fi, g_desk_sel, &x, &y);
                 open_icon_menu(g_desk_sel, x + CELL_W / 2, y + CELL_H / 2);
             } else open_desktop_menu((int)fi->width / 3, (int)fi->height / 3);
-        } else if (g_front_app == APP_FILES) {
-            explorer_menu_key();
         }
         if (ctxmenu_is_open()) ctxmenu_select_first();
         g_force_redraw = 1;
@@ -4900,9 +4912,9 @@ static int desk_nmarked(void) { int n = 0; for (int i = 0; i < g_ndesk; i++) n +
 static void desk_open(int i) {
     if (i < 0 || i >= g_ndesk) return;
     desk_item_t* d = &g_desk[i];
-    if (d->kind == DK_TRASH) { fs_mkdir_p(TRASH_FILES); fs_mkdir_p(TRASH_INFO); explorer_open(TRASH_FILES); gui_raise_files(); return; }
+    if (d->kind == DK_TRASH) { fs_mkdir_p(TRASH_FILES); fs_mkdir_p(TRASH_INFO); files_run(TRASH_FILES, NULL, 0, 0); return; }
     if (d->link) { gui_open_target(d->target); return; }        /* a shortcut: what it points to */
-    if (d->kind == DK_FILE || d->kind == DK_DIR) { explorer_launch(d->path); return; }
+    if (d->kind == DK_FILE || d->kind == DK_DIR) { files_run(d->path, NULL, 0, 1); return; }
     if (d->act == ACT_RUN_APP) run_app(d->app);
     else do_action(d->act);
 }
@@ -4930,7 +4942,7 @@ static void desk_trash_marked(void) {
         kstrlcpy(g_hidden[g_nhidden++], keys[k], sizeof(g_hidden[0]));
     }
     if (nk) { layout_pin_all(); hidden_save(); }
-    if (n || nk) { g_desk_marks_clear(); g_desk_sel = -1; desk_refresh(1); explorer_refresh(); }
+    if (n || nk) { g_desk_marks_clear(); g_desk_sel = -1; desk_refresh(1); }
 }
 
 static void desk_clip_marked(int cut) {
@@ -5001,17 +5013,6 @@ static int over_window(int mx, int my) {
     return app_at(mx, my, 0) >= 0;
 }
 
-static int over_files(int mx, int my) {
-    if (!explorer_is_open() || !app_visible(APP_FILES) || !explorer_contains(mx, my)) return 0;
-    /* Files in front there (not covered by another window) */
-    if (g_front_app == APP_FILES) return 1;
-    if (g_front_app >= 0 && app_visible(g_front_app) && g_apps[g_front_app].contains(mx, my)) return 0;
-    for (int oi = 0; oi < TERM_WIN_MAX; oi++) {
-        term_win_t* w = &g_terms[oi];
-        if (w->open && !w->minimized && mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) return 0;
-    }
-    return app_at(mx, my, 0) == APP_FILES;
-}
 
 /* the window a drop at (mx, my) lands on: the app in front, else a
  * terminal (*term = its index + 1), else another app window */
@@ -5062,9 +5063,6 @@ static void dnd_drop(const fb_info_t* fi, int mx, int my) {
     g_desk_drop = -1;
     if (my < bar_y && drop_on_window(mx, my)) {
         /* (a terminal, Notepad, the Browser or an app took it) */
-    } else if (over_files(mx, my)) {
-        if (g_ndnd) explorer_drop((const char (*)[FS_PATH_LEN])g_dnd, g_ndnd, mx, my, copy);
-        raise_app(APP_FILES);
     } else if (my < bar_y && !over_window(mx, my)) {
         int i = icon_at(mx, my);
         int self = 0;
@@ -5137,7 +5135,6 @@ static void dnd_drop(const fb_info_t* fi, int mx, int my) {
     g_dnd_on = 0;
     g_ndnd_icons = 0;
     desk_refresh(1);
-    explorer_refresh();
     g_force_redraw = 1;
 }
 
@@ -5151,7 +5148,6 @@ static void desk_mouse(const fb_info_t* fi, int mx, int my, int left) {
             if (j != tb) { tb = j; since = timer_ms(); }
             else if (j >= 0 && since && timer_ms() - since > 600) { win_activate(g_tb[j]); since = 0; }
         }
-        if (over_files(mx, my)) explorer_drag_over(mx, my);
         int d = -1;
         if (!over_window(mx, my)) {
             int i = icon_at(mx, my);

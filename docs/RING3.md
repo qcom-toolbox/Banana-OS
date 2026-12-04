@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -195,6 +195,35 @@ open. The kernel loses 691 lines.
 volume with the keys, make it again from the command line, a user who is no
 administrator refused); the window is up 131-158 ms after `diskmgr gui`,
 the app uses 2.3 MB, 0% of a core while open. The kernel loses 708 lines.
+
+### Files (done)
+
+- **What it reads**: the files themselves, through the C library as the
+  user who runs it (`apps/files/fsx.c`: listing, copying, moving, the
+  Recycle Bin in `~/.Trash`); `/proc/volumes` (the system disk and mounted
+  drives, their size, free space, label), `/proc/fsgen` (changes with the
+  files: it reads the folder again when that or the folder's date changes,
+  once a second) and `/proc/fileclip` (the clipboard shared with the
+  desktop's icons). Thumbnails come from the image API (`image_load`).
+- **What it asks for**: `deskctl` for what only the desktop can do - a
+  terminal in a folder, a file or shortcut opened, a shortcut on the
+  desktop, a font installed, a drag following the mouse, the shared
+  clipboard (only the desktop's user or root); `fileop LIST` for what the
+  user's rights refused (a folder made, a file deleted or moved in the
+  system's folders), done after an administrator allows it
+  (`kernel/elevate.c`); `zip` / `unzip`, `umount`, `pkg_install`.
+- Each `files DIR` (the desktop's Files, a folder opened anywhere) is a
+  window of its own; `files --launch PATH` opens a file as a double click
+  would, with no window unless it is a folder.
+- Not kept: while a drag passes over Files its target folder is no longer
+  highlighted (the app sees the drop, not the drag).
+
+`tools/test_files_vm.py`: 12 checks (new folder, Delete to the Recycle Bin,
+a file made from a terminal showing up, Ctrl+C / Ctrl+V through the shared
+clipboard, Enter into a folder, Ctrl+W; a user who is no administrator
+refused by fileop, deskctl refused to another user); the window is up
+276-277 ms after `files DIR`, the app uses 3.4 MB, 0% of a core while open.
+The kernel loses 2209 lines.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

@@ -27,7 +27,6 @@
 #include "dlmgr.h"
 #include "bhistory.h"
 #include "shortcut.h"
-#include "explorer.h"
 #include "remote_page.h"
 #include "web_policy.h"
 
@@ -730,14 +729,13 @@ static void downloads_action(const char* q) {
     else if (!strncmp(q, "remove=", 7)) dlm_remove((int)id);
     else if (!strncmp(q, "clear=", 6)) dlm_clear();
     else if (!strncmp(q, "folder=", 7)) { fs_mkdir_p(DOWNLOAD_DIR); gui_open_files(DOWNLOAD_DIR); }
-    else if (!strncmp(q, "open=", 5) && dlm_find((int)id, &d) && d.state == DLM_DONE) explorer_launch(d.path);
+    else if (!strncmp(q, "open=", 5) && dlm_find((int)id, &d) && d.state == DLM_DONE) gui_launch_file(d.path);
     else if (!strncmp(q, "show=", 5) && dlm_find((int)id, &d)) {
         char dir[FS_PATH_LEN];
         kstrlcpy(dir, d.path, sizeof(dir));
         char* sl = strrchr(dir, '/');
         if (sl) *sl = 0;
-        gui_open_files(dir);
-        explorer_select(d.name);
+        gui_open_files_at(dir, d.name);
     }
 }
 
