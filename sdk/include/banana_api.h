@@ -18,7 +18,7 @@
  */
 
 #define BANANA_API_MAGIC   0x414E4142u     /* "BANA" */
-#define BANANA_API_VERSION 37u
+#define BANANA_API_VERSION 38u
 
 /* open() flags */
 #define BANANA_O_READ    0x01
@@ -131,6 +131,62 @@ typedef struct {
 #define BANANA_WEB_LOADING  2    /* a page is loading */
 #define BANANA_WEB_TITLE    4    /* the title or the address changed: web_info() */
 #define BANANA_WEB_MESSAGE  8    /* the page called banana.postMessage(): web_message() */
+
+/* web_ctl() (version 38): a browser's tab - the system browser's engine
+ * with its downloads, alerts, uploads, new tabs, selection and game keys
+ * (apps/browser). BANANA_WEBCTL_OPEN (view -1, in: int w, h) opens one: a
+ * view id the other web_* calls take too (web_load, web_draw, web_event:
+ * a click or a typed key, web_scroll, web_go, web_info, web_poll,
+ * web_resize, web_close). It reads and writes files as the app's user. */
+#define BANANA_WEBCTL_OPEN       1   /* view -1, in int[2] w, h: the view id, -1 */
+#define BANANA_WEBCTL_STATE      2   /* out banana_webstate_t */
+#define BANANA_WEBCTL_SHOW       3   /* in "1" / "0": laid out and drawn (the tab shown) or not */
+#define BANANA_WEBCTL_ALERT      4   /* out: the page's alert() text, taken: its length, -1 none */
+#define BANANA_WEBCTL_NEWTAB     5   /* out: an address the page opened in a new tab, taken: length, -1 */
+#define BANANA_WEBCTL_PICK       6   /* in: the file chosen for the page's <input type=file> ("": none) */
+#define BANANA_WEBCTL_SELECT     7   /* in int[5] on, x0, y0, x1, y1: the text selected (page coordinates: y + scroll) */
+#define BANANA_WEBCTL_COPY       8   /* out: the selected text: its length, -1 none */
+#define BANANA_WEBCTL_LINK       9   /* in int[2] x, y: out the link's address there: length, -1 none */
+#define BANANA_WEBCTL_KEY       10   /* in banana_webkey_t: a key down / up for the page (games) */
+#define BANANA_WEBCTL_PASTE     11   /* in: text typed into the page's focused field */
+#define BANANA_WEBCTL_DOWNLOAD  12   /* in: an address saved to ~/Downloads */
+#define BANANA_WEBCTL_DOWNLOADS 13   /* view -1, in int: an id to find; out banana_webdls_t: how many */
+#define BANANA_WEBCTL_STATUS    14   /* in "0text" / "1text" (an error): the tab's status line */
+#define BANANA_WEBCTL_SCROLLTO  15   /* in int: the page's y at the top */
+
+typedef struct {
+    int  loading, status_err;
+    int  scroll, page_h;            /* the page's y at the top, its height */
+    int  can_back, can_fwd;
+    int  alert, pick, newtab;       /* the page asks: BANANA_WEBCTL_ALERT / PICK / NEWTAB */
+    int  sel_on;
+    int  live;                      /* scripts and no text field focused: keys as BANANA_WEBCTL_KEY */
+    int  field;                     /* a text field is focused */
+    int  dl_follow;                 /* the download its status line follows (BANANA_WEBCTL_DOWNLOADS) */
+    unsigned int gen;               /* changes with the rest */
+    char status[160];
+} banana_webstate_t;
+
+typedef struct {
+    int  down, keycode, mods;       /* keycode: the DOM's (65 'A', 37 ArrowLeft...); mods: 1 Shift, 2 Ctrl, 4 Alt */
+    char key[16], code[24];         /* KeyboardEvent.key and .code */
+} banana_webkey_t;
+
+#define BANANA_WEBDL_MAX 8
+typedef struct {
+    int  id, state;                 /* 0 queued, 1 running, 2 done, 3 failed, 4 cancelled */
+    unsigned int got, total, rate;  /* total 0: not known; rate: bytes a second */
+    char name[64], err[80];
+} banana_webdl_t;
+typedef struct {
+    unsigned int gen;               /* changes with the list */
+    int  running;                   /* downloads running: got of total (0: not known) */
+    unsigned int got, total;
+    int  session_base;              /* the first id of this boot's */
+    int  n;
+    banana_webdl_t d[BANANA_WEBDL_MAX];   /* the newest first */
+    banana_webdl_t follow;          /* the id asked for (id 0: gone) */
+} banana_webdls_t;
 
 /* the system fonts (font_draw / font_width / font_metrics) */
 #define BANANA_FONT_SANS       0    /* DejaVu Sans */
@@ -711,6 +767,9 @@ typedef struct banana_api {
      * only the process the 64-bit kernel started for a driver module may
      * call it - -1 for any other */
     long (*drv_call)(int op, long a, long b, long c, long d, long e);
+    /* version 38: a browser's tab (BANANA_WEBCTL_*, above): view's (-1:
+     * none), op's in (len bytes) and out (cap bytes); what the op says, -1 */
+    int (*web_ctl)(int view, int op, const void* in, unsigned int len, void* out, unsigned int cap);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0

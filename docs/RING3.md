@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -257,6 +257,48 @@ the pictures; root adds a user; a user who is no administrator refused by
 sysadm, another user by sysconf; Ctrl+W); the window is up 148-151 ms
 after `settings`, the app uses 2.9 MB, 0% of a core while open. The
 kernel loses 2097 lines.
+
+### Browser window (done)
+
+- **What it is**: `apps/browser` is the window - tabs, the address bar and
+  what it suggests (its history, `bhist.c`), the toolbar, menus, the status
+  line, the downloads button - drawn with the kernel's own drawing code as
+  before. Each tab is a view of the system's web engine (`kernel/browser.c`,
+  now only the engine): the page is fetched, run and drawn there, as before
+  in its own restricted process; the app shows its picture and passes it
+  the mouse and the keys.
+- **What it asks for**: `web_ctl` (API 38), a call per thing a tab can do
+  or ask (open, state, shown or not, an alert, a new tab, a file for an
+  upload, the selection, the link under the mouse, a key for a game,
+  paste, save as, the status line, scrolling). The engine reads and writes
+  files as the app's user. `browser ADDRESS` while it is open asks it
+  through `/proc/browserreq` (a new tab) and raises it: one window.
+- Not moved yet: the download list and `about:downloads` (kernel tasks).
+
+`tools/test_browser_window_vm.py`: its window at a page, an app; `browser
+B` while open: a new tab in it; keys (Ctrl+L, an address, Enter;
+Backspace back); a script makes the title; a binary file saved to
+~/Downloads as the user; a file the user may not read not shown; Ctrl+W
+closes the tabs and the window; an SDK app's web view (kernel/webview.c,
+as Banana Code's) still opens. The window is up 429-796 ms after
+`browser`, the app uses 2.7 MB, 0-1% of a core while open.
+
+### Apps launcher (done)
+
+- **What it reads**: the installed packages (`repo_list`), again every
+  1.5 s; it shows the desktop apps that are not parts of the system
+  (`banana_components.h`), each a tile.
+- **What it asks for**: `app_run` to start one, `repo_remove` to
+  uninstall (the kernel checks who may), `settings apps NAME` for its
+  details, the App Store (or the extras folder) for more.
+- The desktop's Apps button and `apps` start it, or raise the open one.
+  Keys: Tab / arrows between the tiles, Enter, Esc or Ctrl+W.
+
+`tools/test_launcher_vm.py`: 5 checks (its window, an app, `apps` while
+open: one window, Tab + Enter starts the first tile's app, Esc closes it);
+the window is up 148 ms after `apps`, the app uses 1.5 MB, 1% of a core
+while open. The kernel (browser window and launcher together) is 862 lines
+shorter.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

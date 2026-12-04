@@ -3,36 +3,32 @@
 #define BROWSER_H
 
 #include "types.h"
-#include "winframe.h"
-#include "fb.h"
+#include "../sdk/include/banana_api.h"
 
 /*
- * "Browser": the desktop's web browser window (kernel/gui.c draws it and
- * routes the mouse to it). Pages are loaded, laid out and scripted by
- * the web engine (web/) in the browser's own task, which has a big stack;
- * the GUI only ever paints the last rendered frame.
+ * The web browser's engine (kernel/browser.c). Pages are loaded, laid out
+ * and scripted by restricted user processes; the "browser" task brokers
+ * their network, cookies and downloads and keeps each tab's picture. The
+ * window is an app (apps/browser): its tabs are views BV_BASE.. of the
+ * web_* calls, plus web_ctl (BANANA_WEBCTL_* in banana_api.h).
  */
-
-/* the keyboard focus value gui_focused_vt() returns while the browser is in front */
-#define BROWSER_VT 1000
 
 int browser_use_libjs(int enabled); /* select LibJS or the legacy renderer */
 int browser_uses_libjs(void);
-void browser_open(const char* url);     /* NULL: keep the current page (or the home page) */
-void browser_close(void);
-int  browser_is_open(void);
 
-void browser_draw(const fb_info_t* fi);
-int  browser_contains(int mx, int my);
-/* the current tab is loading (the desktop shows a busy cursor over it) */
-int  browser_busy(void);
-void browser_wheel(int mx, int my, int dz);   /* scrolls the page (+ = down) */
-void browser_click(int mx, int my);
-void browser_mouse(int mx, int my, int left);
-uint32_t browser_signature(void);
-/* Ctrl+V / right-click: the clipboard into the focused field or the address bar */
-void browser_paste(void);
-void browser_fkey(int k);          /* F5 reload (KEYF_*) */
+/* a browser's tabs, for kernel/app.c's web_* calls (owner: the app) */
+int  bview_is(int view);
+void bview_event(int owner, int view, const banana_event_t* ev);
+int  bview_ctl(int owner, int view, int op, const void* in, unsigned int len, void* out, unsigned int cap);
+void bview_close(int owner, int view);
+void bview_close_owner(int owner);                 /* the app exited */
+int  bview_load(int owner, int view, const char* url);
+void bview_resize(int owner, int view, int w, int h);
+int  bview_poll(int owner, int view);
+void bview_draw(int owner, int view, unsigned int* px, int stride, int x, int y, int w, int h);
+void bview_scroll(int owner, int view, int dy);
+void bview_go(int owner, int view, int delta);
+int  bview_info(int owner, int view, char* title, int tcap, char* url, int ucap);
 
 /* for web views (webview.c): the browser's network, cookies and image decoding */
 struct page_env;
@@ -42,17 +38,14 @@ void     browser_cookies_save(void);
 int      browser_fetch_media(const char* url, char** data, uint32_t* len, char* err, int ecap);
 int      browser_fetch_document(const char* url, const char* post, uint32_t post_len,
                                 char** data, uint32_t* len, char* final_url, int fcap);
-/* right-click: the menu (open / save a link, back, reload, copy, paste, save page...) */
-void browser_rclick(int mx, int my);
 
-/* provided by gui.c: 1 while the browser window is the front window */
-int  gui_browser_focused(void);
+/* the desktop's requests to the open browser window: /proc/browserreq */
+uint32_t browser_request(const char* url);         /* its number */
+uint32_t browser_request_seq(void);                /* the last one's */
+void     browser_req_print(char* buf, uint32_t cap);
 
 /* sets up the script engine's clock (kernel_main) */
 void web_init(void);
-
-/* its window's geometry, for the window manager (kernel/gui.c) */
-win_geom_t* browser_geom(void);
 
 /* Network broker for restricted workers; scoped credentials and redirects. */
 int browser_worker_fetch(const char* principal,int xhr,const char* url,const char* method,

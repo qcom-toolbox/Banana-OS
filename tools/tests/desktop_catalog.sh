@@ -10,5 +10,5 @@ flags="-O2 -ffunction-sections -fdata-sections -I kernel -I shell -I net -I cryp
 gcc $flags -Dpkg_list=catalog_real_pkg_list -c kernel/pkg.c -o "$out/pkg.o"
 gcc $flags -Wl,--gc-sections -DTEST_STARTMENU tools/tests/desktop_catalog.c kernel/kstring.c "$out/pkg.o" -o "$out/start"
 "$out/start"
-gcc $flags -Wl,--gc-sections tools/tests/desktop_catalog.c kernel/kstring.c "$out/pkg.o" -o "$out/apps"
+gcc $flags -I sdk/include -Wl,--gc-sections tools/tests/desktop_catalog.c kernel/kstring.c "$out/pkg.o" -o "$out/apps"
 "$out/apps"

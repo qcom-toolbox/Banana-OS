@@ -37,6 +37,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "spinlock.h"
 #include "zswap.h"
 #include "webview.h"
+#include "browser.h"
 #include "font.h"
 #include "pkg.h"
 #include "repo.h"
@@ -1750,19 +1751,24 @@ static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur()
 /* web views (webview.c): each belongs to the app that opened it */
 static int  owner_id(void) { app_proc_t* p = cur(); return p ? p->id : -1; }
 static int  a_web_open(int w, int h) { int o = owner_id(); return o < 0 ? -1 : webview_open(o, w, h); }
-static void a_web_close(int v) { webview_close(owner_id(), v); }
-static int  a_web_load(int v, const char* url) { return webview_load(owner_id(), v, url); }
+static void a_web_close(int v) { if (bview_is(v)) bview_close(owner_id(), v); else webview_close(owner_id(), v); }
+static int  a_web_load(int v, const char* url) { return bview_is(v) ? bview_load(owner_id(), v, url) : webview_load(owner_id(), v, url); }
 static int  a_web_load_html(int v, const char* h, const char* base) { return webview_load_html(owner_id(), v, h, base); }
-static void a_web_resize(int v, int w, int h) { webview_resize(owner_id(), v, w, h); }
-static int  a_web_poll(int v) { return webview_poll(owner_id(), v); }
+static void a_web_resize(int v, int w, int h) { if (bview_is(v)) bview_resize(owner_id(), v, w, h); else webview_resize(owner_id(), v, w, h); }
+static int  a_web_poll(int v) { return bview_is(v) ? bview_poll(owner_id(), v) : webview_poll(owner_id(), v); }
 static void a_web_draw(int v, unsigned int* px, int stride, int x, int y, int w, int h) {
     if (!px || w <= 0 || h <= 0 || stride < w || !uok(px, (size_t)stride * (size_t)h * 4)) return;
-    webview_draw(owner_id(), v, px, stride, x, y, w, h);
+    if (bview_is(v)) bview_draw(owner_id(), v, px, stride, x, y, w, h); else webview_draw(owner_id(), v, px, stride, x, y, w, h);
 }
-static void a_web_event(int v, const banana_event_t* ev) { webview_event(owner_id(), v, ev); }
-static void a_web_scroll(int v, int dy) { webview_scroll(owner_id(), v, dy); }
-static void a_web_go(int v, int d) { webview_go(owner_id(), v, d); }
-static int  a_web_info(int v, char* t, int tc, char* u, int uc) { return webview_info(owner_id(), v, t, tc, u, uc); }
+static void a_web_event(int v, const banana_event_t* ev) { if (bview_is(v)) bview_event(owner_id(), v, ev); else webview_event(owner_id(), v, ev); }
+static void a_web_scroll(int v, int dy) { if (bview_is(v)) bview_scroll(owner_id(), v, dy); else webview_scroll(owner_id(), v, dy); }
+static void a_web_go(int v, int d) { if (bview_is(v)) bview_go(owner_id(), v, d); else webview_go(owner_id(), v, d); }
+static int  a_web_info(int v, char* t, int tc, char* u, int uc) { return bview_is(v) ? bview_info(owner_id(), v, t, tc, u, uc) : webview_info(owner_id(), v, t, tc, u, uc); }
+/* a browser's tab (kernel/browser.c): in and out checked by the call's spec */
+static int  a_web_ctl(int v, int op, const void* in, unsigned int len, void* out, unsigned int cap) {
+    int o = owner_id();
+    return o < 0 ? -1 : bview_ctl(o, v, op, in, len, out, cap);
+}
 static int  a_web_eval(int v, const char* js, char* out, int cap) { return webview_eval(owner_id(), v, js, out, cap); }
 static int  a_web_message(int v, char* out, int cap) { return webview_message(owner_id(), v, out, cap); }
 static int  a_web_post(int v, const char* m) { return webview_post(owner_id(), v, m); }
@@ -3351,6 +3357,7 @@ static void spec_init(void) {
     SPEC(auth, "isss", 0);
     SPEC(sched_affinity, "iiL", 0);
     SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in kernel/drvhost.c) */
+    SPEC(web_ctl, "iiBiBi", 0);
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -4559,6 +4566,7 @@ static void exec_switch(app_proc_t* p) {
     gem_release(p->id + 1);
     appwin_close_owner(p->id);              /* (their pictures were the old program's memory) */
     webview_close_owner(p->id);
+    bview_close_owner(p->id);
     umem_destroy(p->old_mem);
     uspace_destroy(p->old_us);
     p->old_mem = NULL;
@@ -5439,6 +5447,7 @@ static void api_init(void) {
     g_api.auth = G(a_auth);
     g_api.sched_affinity = G(a_sched_affinity);
     g_api.drv_call = G(a_drv_call);
+    g_api.web_ctl = G(a_web_ctl);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */
@@ -5831,6 +5840,7 @@ static void teardown(app_proc_t* p) {
     av_release(p);                          /* (its microphone and camera: they stop when nobody records) */
     appwin_close_owner(p->id);              /* (their pictures are its memory: before it goes) */
     webview_close_owner(p->id);
+    bview_close_owner(p->id);
     discard(p);
     pid_clear(p->pid, p->id);
 #ifdef __x86_64__
@@ -6452,6 +6462,13 @@ int app_kill(int id) {
 int app_uid(int id) {
     if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
     return (int)g_procs[id].cred.uid;
+}
+
+/* the rights app id's file calls have (a browser tab's files: kernel/browser.c); 0, -1 */
+int app_fs_cred(int id, fs_cred_t* out) {
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
+    *out = g_procs[id].cred;
+    return 0;
 }
 
 int app_console_focused(void) {

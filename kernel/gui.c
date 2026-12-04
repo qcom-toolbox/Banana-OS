@@ -44,7 +44,6 @@ static int g_screenshot_requested;
 #include "sysconf.h"
 #include "nettray.h"
 #include "shortcut.h"
-#include "launcher.h"
 #include "settings.h"
 #include "pkg.h"
 #include "image.h"
@@ -155,6 +154,7 @@ typedef struct {
 } app_t;
 static void files_run(const char* path, const char* sel, int rename, int launch);
 static void settings_run(int page, const char* status, const char* app);
+static void browser_run(const char* url);
 /* the old places of the Task Manager and Notepad: never open (apps now:
  * apps/taskmgr, apps/notepad) */
 static int  tm_none(void) { return 0; }
@@ -164,12 +164,12 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom, g_st_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom, g_st_geom, g_br_geom, g_ln_geom;
 static const app_t g_apps[APP_COUNT] = {
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Files" },           /* (an app now: apps/files) */
-    { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Browser" },        /* (an app now: apps/browser) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Notepad" },        /* (an app now: apps/notepad) */
-    { launcher_is_open, launcher_draw, launcher_contains, launcher_click, launcher_mouse, launcher_signature, launcher_close, launcher_rclick, "Apps" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Apps" },           /* (an app now: apps/launcher) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Settings" },       /* (an app now: apps/settings) */
     { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
@@ -209,7 +209,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    NULL, browser_wheel, NULL, NULL, NULL, NULL, NULL, NULL, NULL, appwin_wheel,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1057,7 +1057,6 @@ static int cursor_shape(int mx, int my) {
             return CUR_RESIZE;
     }
     if (appwin_resize_cursor(mx, my)) return CUR_RESIZE;
-    if (browser_busy() && browser_contains(mx, my)) return CUR_BUSY;
     return CUR_ARROW;
 }
 
@@ -1300,9 +1299,9 @@ static int z_at(int mx, int my) {
 static win_geom_t* app_geom(int a) {
     switch (a) {
     case APP_FILES:     return &g_fl_geom;
-    case APP_BROWSER:   return browser_geom();
+    case APP_BROWSER:   return &g_br_geom;
     case APP_NOTEPAD:   return &g_np_geom;
-    case APP_LAUNCHER:  return launcher_geom();
+    case APP_LAUNCHER:  return &g_ln_geom;
     case APP_TASKMGR:   return &g_tm_geom;
     case APP_SETTINGS:  return &g_st_geom;
     case APP_INSTALLER: return installer_geom();
@@ -2553,7 +2552,6 @@ static void gui_fkeys(const fb_info_t* fi) {
         if (c == KEYF_F1 + 10 && !(k & (KEYF_ALT|KEYF_CTRL|KEYF_SHIFT))) { fullscreen_toggle();continue; }
         if (g_front_app >= 0 && app_visible(g_front_app)) {
             switch (g_front_app) {
-            case APP_BROWSER: browser_fkey(k); break;
             case APP_APPWIN:  appwin_fkey(k); break;
             default: break;
             }
@@ -3313,7 +3311,7 @@ static void gui_poll_body(void) {
                     else if (c == '\n') code = KB_ENTER;
                     else if (c == ' ') code = KB_SPACE;
                     int took = 0;
-                    if (code) took = launcher_navkey(code);
+                    (void)code;
                     if (!took) {
                         if (code == KB_ESC) c = 27;
                         if (c == 27) g_apps[g_front_app].close();
@@ -3849,8 +3847,6 @@ int gui_focused_vt(void) {
 
     if (!gfx_available() || !g_gui_enabled) return 0; /* plain console owns input */
 
-    /* the browser in front reads the keyboard itself (its own task) */
-    if (g_front_app == APP_BROWSER && browser_is_open() && !g_app_min[APP_BROWSER]) return BROWSER_VT;
     if (g_front_app == APP_APPWIN && appwin_any_visible()) return APPWIN_VT;
     if ((g_front_app == APP_LAUNCHER || g_front_app == APP_TASKMGR || g_front_app == APP_FILES || g_front_app == APP_SETTINGS || g_front_app == APP_INSTALLER || g_front_app == APP_DEVMGR || g_front_app == APP_DISKMGR) && app_visible(g_front_app))
         return APPWIN_VT + 1;          /* keys handed out by gui_poll() */
@@ -3936,6 +3932,22 @@ static void settings_run(int page, const char* status, const char* app) {
     else started = timer_ms() | 1;
 }
 
+/* the Browser (apps/browser): the open one raised and asked to open url in
+ * a new tab (/proc/browserreq; NULL: just raised), or it starts there - as
+ * the user who is logged in. One started a moment ago and not yet up is
+ * asked too. */
+static void browser_run(const char* url) {
+    int id = appwin_of_app("browser");
+    if (id >= 0) { browser_request(url); win_activate(WK_APPWIN << 8 | id); return; }
+    static uint32_t started;
+    if (started && timer_ms() - started < 10000) { browser_request(url); return; }
+    char seq[16], err[96];
+    ksnprintf(seq, sizeof(seq), "%u", browser_request_seq());
+    char* argv[4] = { (char*)"browser", (char*)"--seq", seq, (char*)url };
+    if (pkg_run("browser", url && *url ? 4 : 3, argv, 1, err, sizeof(err)) < 0) klog("gui: browser: %s\n", err);
+    else started = timer_ms() | 1;
+}
+
 /* Files (apps/files): a window of its own at a folder (NULL: the home;
  * "::thispc": the drives), with an item selected (sel) or its name to type
  * over (rename); launch: path opened as a double click in Files would (a
@@ -3957,9 +3969,9 @@ static void do_action(int act) {
     case ACT_ABOUT: settings_run(SETTINGS_PAGE_ABOUT, NULL, NULL); break;
     case ACT_TERMINAL: bash_terminal(NULL); break;
     case ACT_FILES: open_app_once("files"); break;
-    case ACT_BROWSER: browser_open(NULL); g_app_min[APP_BROWSER] = 0; raise_app(APP_BROWSER); break;
+    case ACT_BROWSER: browser_run(NULL); break;
     case ACT_NOTEPAD: open_notepad(NULL); break;
-    case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
+    case ACT_APPS: open_app_once("launcher"); break;
     case ACT_TASKMGR: open_taskmgr(NULL); break;
     case ACT_DEVMGR: open_app_once("devmgr"); break;
     case ACT_DISKMGR: open_app_once("diskmgr"); break;
@@ -4146,8 +4158,7 @@ int gui_launch_file(const char* path) {
 
 int gui_open_browser(const char* url) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    browser_open(url);
-    raise_app(APP_BROWSER);
+    browser_run(url);
     return 1;
 }
 
@@ -4180,9 +4191,6 @@ int gui_desktop_shortcut(const char* name, const char* target) {
     return 0;
 }
 
-int gui_browser_focused(void) {
-    return gfx_available() && g_gui_enabled && g_front_app == APP_BROWSER && browser_is_open() && tty_current() < 0;
-}
 
 static int desk_arrow(char code);
 

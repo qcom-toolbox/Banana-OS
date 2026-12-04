@@ -11,68 +11,52 @@
 #include "task.h"
 #include "spinlock.h"
 #include "image.h"
-#include "keyboard.h"
 #include "rtc.h"
 #include "serial.h"
+#include "app.h"
 #include "gui.h"
-#include "clipboard.h"
-#include "winframe.h"
-#include "ctxmenu.h"
 #include "../net/http.h"
 #include "../web/page.h"
 #include "../web/render.h"
 #include "media.h"
-#include "filechooser.h"
-#include "kbnav.h"
 #include "dlmgr.h"
-#include "bhistory.h"
-#include "shortcut.h"
 #include "remote_page.h"
 #include "web_policy.h"
+#include "../sdk/include/banana_api.h"
 
 /*
- * The web browser window. Everything that touches a page (loading,
+ * The web browser's engine. Everything that touches a page (loading,
  * scripts, layout, rendering) happens in restricted user processes; the
- * "browser" task brokers requests and keeps validated pixels. The GUI
- * (any task calling gui_poll()) only paints the frame that task left in
- * g_view and queues clicks/commands for it.
+ * "browser" task brokers their requests (the network, cookies, downloads)
+ * and keeps the validated pixels of each tab. The window - tabs, address
+ * bar, menus, history - is an app (apps/browser): it opens tabs here
+ * (web_ctl BANANA_WEBCTL_OPEN), shows their pictures (web_draw) and passes
+ * them the mouse and keys (web_event, web_ctl). A tab reads and writes
+ * files (file://, uploads, downloads) as the user its app runs as.
  *
  * Tabs: each holds its own page, history, scroll position and status;
- * only the current one is rendered, but every tab's timers keep running.
+ * the ones shown are laid out and drawn, every tab's timers keep running.
  */
 
-#define TITLE_H   20
-#define TABS_Y    (TITLE_H + 3)
-#define TAB_H     20
-#define TOOL_Y    (TABS_Y + TAB_H + 2)
-#define TOOL_H    22
-#define VIEW_X    4
-#define VIEW_Y    (TOOL_Y + TOOL_H + 4)
-#define STATUS_H  16
-#define SB_W      12                    /* scrollbar */
-#define ADDR_X    124
-#define TAB_W     150
-#define MAX_TABS  8
+#define MAX_TABS  16                    /* (all apps' tabs together) */
+#define BV_BASE   64                    /* tab n is view BV_BASE + n (web_* calls; webview.c's are below) */
 
 #define HOME_URL  "about:home"
 #define HIST_MAX  24
 #define URL_MAX   HTTP_URL_MAX        /* addresses can carry kilobytes (challenge tokens) */
 #define MAX_DOC   (8u << 20)
 
-#define C_PANEL   0x001D232Cu
-#define C_TITLE   0x00384562u
-#define C_TEXT    0x00E8EEF6u
-#define C_DIM     0x00AAB6C6u
-#define C_ERR     0x00F08070u
+enum { CMD_NONE = 0, CMD_CLICK, CMD_GO, CMD_BACK, CMD_FWD, CMD_RELOAD, CMD_KEY, CMD_DOWNLOAD,
+       CMD_PICK, CMD_PASTE, CMD_LIVE };
 
-enum { CMD_NONE = 0, CMD_CLICK, CMD_RCLICK, CMD_GO, CMD_BACK, CMD_FWD, CMD_RELOAD, CMD_HOME,
-       CMD_NEWTAB, CMD_CLOSETAB, CMD_PASTE, CMD_DOWNLOAD, CMD_SOURCE, CMD_COPY, CMD_DOWNLOADS };
-
-typedef struct { int kind, x, y; } cmd_t;
+typedef struct { int kind, x, y; char* str; } cmd_t;
+#define TAB_CMDS 32
 
 typedef struct {
+    int      used, owner, closing;
+    fs_cred_t cred;                       /* its app's user: files read and written as that one */
     page_t*  page;
-    char     addr[URL_MAX];               /* the address bar's text for this tab */
+    char     addr[URL_MAX];               /* where it is (or is going) */
     char     title[128];
     char     status[160];
     int      status_err;
@@ -80,39 +64,32 @@ typedef struct {
     int      scroll, page_h;
     char     hist[HIST_MAX][URL_MAX];
     int      hist_n, hist_pos;
+    /* its picture: w x h asked for, pw x ph made; laid out and drawn while shown */
+    int      w, h, shown;
+    uint32_t* px;
+    int      pw, ph, render_req;
+    int      flags;                       /* BANANA_WEB_* for web_poll */
+    cmd_t    cmds[TAB_CMDS];
+    int      chead, ctail;
+    /* what the page asks of the window */
+    char     alert[256];
+    char     newtab[URL_MAX];
+    int      newtab_on;
+    int      pick_on;                     /* an <input type=file> wants a file: BANANA_WEBCTL_PICK */
+    dom_node_t* pick_node;
+    /* text selection, in page coordinates */
+    int      sel_on, sx0, sy0, sx1, sy1;
+    /* keydown / keyup for games: the page was told it is down, and its keydown prevented the default */
+    uint8_t  live_down[256], live_prev[256];
+    int      dl_follow;                   /* the download its status line follows */
+    uint32_t gen;                         /* changes with what web_ctl STATE says */
 } tab_t;
 
-static int        g_open;
-static win_geom_t g_win = { .x = 30, .y = 14, .w = 740, .h = 540, .min_w = 360, .min_h = 240 };
-static int        g_sb_drag, g_sb_drag_dy;
-static uint32_t   g_gen;
-
 static int        g_task = -1;
-static uint32_t*  g_view;               /* the current tab's rendered page */
-static int        g_vw, g_vh;           /* its size */
-static int        g_render_req;
-
 static tab_t*     g_tabs[MAX_TABS];
-static int        g_ntabs, g_cur;
+static spinlock_t g_tabs_lock;           /* (opening and closing: the apps' calls and the task) */
 static tab_t*     g_status_tab;          /* the tab a load reports to */
-
-static int        g_addr_focus, g_addr_all;  /* address bar focused; its text all selected */
-static uint32_t   g_dl_seen;                 /* dlm_gen() when the downloads page was last opened */
-static int        g_dl_new;                  /* a download finished since: a dot on the button */
-static int        g_dl_announced;            /* the newest finished download told in the status line */
-/* the download the status line follows (its progress, then its end) */
-static int        g_dl_follow;
-static void*      g_dl_follow_tab;
-static char       g_dl_follow_msg[200];       /* what it last said: another message replaces it, and it stops */
-static char       g_go_url[URL_MAX];        /* CMD_GO / CMD_NEWTAB target */
-static char       g_alert[256];
-
-/* page text selection, in page coordinates (the task maps it to text) */
-static int        g_press, g_selecting, g_sel_on;
-static int        g_px, g_py, g_sx, g_sy;
-
-static cmd_t      g_cmds[32];
-static int        g_cmd_head, g_cmd_tail;
+static tab_t*     g_work_tab;            /* whose page the engine works on (engine_crashed, set_status) */
 
 static page_env_t g_env;
 static uint32_t   g_page_mem = 48u << 20;
@@ -130,12 +107,6 @@ static page_t* browser_new_page(void){
     return g_use_libjs?remote_page_new_libjs(&g_env,g_page_mem):remote_page_new(&g_env,g_page_mem);
 }
 
-static int view_w(void) { return g_win.w - 2 * VIEW_X - SB_W; }
-static int view_h(void) { return g_win.h - VIEW_Y - STATUS_H - 4; }
-#define DLBTN_W   30                 /* the downloads button, right of Go */
-static int addr_w(void) { return g_win.w - ADDR_X - 52 - DLBTN_W - 4; }
-
-static tab_t* cur_tab(void) { return g_ntabs ? g_tabs[g_cur] : NULL; }
 
 /* ══ cookies ══════════════════════════════════════════════════════════
  * A jar of name=value per host (or per Domain=), sent back to that host
@@ -381,7 +352,6 @@ static void set_status(const char* s, int err);
 static void download_name(const char* url, const char* hint, const char* ctype, char* out, int cap);
 static void download_path(const char* name, char* path, int cap);
 static void download_done(const char* path, uint32_t len);
-static void watch_downloads(void);
 
 /* the download's file, made when the answer turns out to be one */
 static void dl_open(dl_t* dl) {
@@ -523,15 +493,6 @@ void web_init(void) {
 
 /* ══ small helpers ════════════════════════════════════════════════════ */
 
-static void push_cmd(int kind, int x, int y) {
-    int next = (g_cmd_head + 1) % 32;
-    if (next == g_cmd_tail) return;           /* full: drop */
-    g_cmds[g_cmd_head].kind = kind;
-    g_cmds[g_cmd_head].x = x;
-    g_cmds[g_cmd_head].y = y;
-    g_cmd_head = next;
-}
-
 /* a web view or a media stream is fetching: not the browser's business - its
  * own task stays quiet (the browser's task, loading a page meanwhile, not) */
 #define QUIET_MAX 8
@@ -561,19 +522,11 @@ static int quiet(void) {
 
 static void set_status(const char* s, int err) {
     if (quiet()) return;
-    tab_t* t = g_status_tab ? g_status_tab : cur_tab();
+    tab_t* t = g_status_tab ? g_status_tab : g_work_tab;
     if (!t) return;
     kstrlcpy(t->status, s, sizeof(t->status));
     t->status_err = err;
-    g_gen++;
-}
-
-static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    gfx_bevel(x, y, w, h, base, hi, lo);          /* flat and rounded (gfx.c) */
-}
-
-static int inside(int mx, int my, int x, int y, int w, int h) {
-    return mx >= x && mx < x + w && my >= y && my < y + h;
+    t->gen++;
 }
 
 /* growable text buffer for generated pages */
@@ -817,6 +770,8 @@ static int fetch_file(const char* path, char** data, uint32_t* len, char* ctype,
     size_t pl = strlen(p);
     while (pl > 1 && p[pl - 1] == '/') p[--pl] = 0;
     int fi = fs_find_file(p);
+    /* (a tab's: with its app's user's rights - another user's private file is not shown) */
+    if (fi >= 0 && !fs_access_entry(0, fi, 4)) { kstrlcpy(err, "permission denied", (size_t)ecap); return -1; }
     if (fi >= 0) {
         fs_file_t* f = fs_get_file(fi);
         if(!f || f->size>MAX_DOC){kstrlcpy(err,"file exceeds the 8 MiB page quota",ecap);return -1;}
@@ -834,7 +789,9 @@ static int fetch_file(const char* path, char** data, uint32_t* len, char* ctype,
         else kstrlcpy(ctype, fs_is_binary(fi) ? "application/octet-stream" : "text/plain", (size_t)ccap);
         return 0;
     }
-    if (fs_find_dir(p) < 0) { kstrlcpy(err, "no such file or folder", (size_t)ecap); return -1; }
+    int di = fs_find_dir(p);
+    if (di < 0) { kstrlcpy(err, "no such file or folder", (size_t)ecap); return -1; }
+    if (!fs_access_entry(1, di, 4)) { kstrlcpy(err, "permission denied", (size_t)ecap); return -1; }
     sbuf_t b = { 0, 0, 0 };
     sb_str(&b, "<html><head><title>");
     sb_esc(&b, p, (uint32_t)strlen(p));
@@ -1075,7 +1032,7 @@ static int env_request(void* ctx, const char* url, const char* method, const cha
 static int env_read_file(void* ctx, const char* path, char** data, uint32_t* len) {
     (void)ctx;
     int fi = fs_find_file(path);
-    if (fi < 0) return -1;
+    if (fi < 0 || !fs_access_entry(0, fi, 4)) return -1;   /* (a tab's: as its app's user) */
     fs_pin(fi);
     fs_file_t* f = fs_get_file(fi);
     if (!f || f->size>MAX_DOC || (!f->content && f->size)) { fs_unpin(fi); return -1; }
@@ -1094,69 +1051,8 @@ static void env_log(void* ctx, const char* line) {
     klog("browser: %s\n", line);
 }
 
-/* ══ the browser task ═════════════════════════════════════════════════ */
 
-
-/* ══ the browser task ═════════════════════════════════════════════════ */
-
-/* the frame buffer follows the window's size */
-static void ensure_view(void) {
-    int w = view_w(), h = view_h();
-    if (w == g_vw && h == g_vh && g_view) return;
-    uint32_t* nv = (uint32_t*)kmalloc((uint32_t)w * (uint32_t)h * 4);
-    if (!nv) return;
-    memset32(nv, 0xFFFFFF, (size_t)w * (size_t)h);
-    uint32_t* old = g_view;
-    g_view = nv;                        /* pointer and size change together (no yield here) */
-    g_vw = w;
-    g_vh = h;
-    if (old) kfree(old);
-    g_render_req = 1;
-}
-
-/* the current text selection, mapped onto the layout's text runs */
-static int map_selection(layout_t* L) {
-    L->sel_on = 0;
-    if (!g_sel_on) return 0;
-    int i0, o0, i1, o1;
-    if (!layout_text_pos(L, g_px, g_py, &i0, &o0) || !layout_text_pos(L, g_sx, g_sy, &i1, &o1)) return 0;
-    if (i0 == i1 && o0 == o1) return 0;
-    L->sel_on = 1;
-    L->sel_i0 = i0; L->sel_o0 = o0; L->sel_i1 = i1; L->sel_o1 = o1;
-    return 1;
-}
-
-static void render_view(void) {
-    ensure_view();
-    if (!g_view) return;
-    tab_t* t = cur_tab();
-    page_t* p = t ? t->page : NULL;
-    if (p && !t->loading) page_update(p, g_vw);
-    layout_t* L = p && !t->loading ? p->layout : NULL;
-    if (t) {
-        t->page_h = L ? L->height : 0;
-        int max = t->page_h - g_vh;
-        if (t->scroll > max) t->scroll = max;
-        if (t->scroll < 0) t->scroll = 0;
-    }
-    if (L) map_selection(L);
-    render_page(L, g_view, g_vw, g_vw, g_vh, 0, 0, g_vw, g_vh, t ? t->scroll : 0);
-    g_render_req = 0;
-    g_gen++;
-}
-
-static void copy_selection(void) {
-    tab_t* t = cur_tab();
-    if (!t || !t->page || !t->page->layout) return;
-    layout_t* L = t->page->layout;
-    if (!map_selection(L)) return;
-    char* buf = (char*)kmalloc(CLIPBOARD_MAX);
-    if (!buf) return;
-    uint32_t n = layout_text_range(L, L->sel_i0, L->sel_o0, L->sel_i1, L->sel_o1, buf, CLIPBOARD_MAX);
-    clipboard_set(buf, n);
-    kfree(buf);
-    set_status("Copied", 0);
-}
+/* ══ the engine: each tab ══════════════════════════════════════════════ */
 
 /* Keep the existing search provider until Google challenge compatibility passes. */
 #define SEARCH_URL "https://duckduckgo.com/html/?q="
@@ -1345,12 +1241,10 @@ static void hand_to_manager(tab_t* t, const char* url, const char* fname) {
     else {
         ksnprintf(msg, sizeof(msg), "Downloading %s - the arrow (or Ctrl+J) shows your downloads", strrchr(path, '/') + 1);
         set_status(msg, 0);
-        g_dl_follow = id;
-        g_dl_follow_tab = t;
-        kstrlcpy(g_dl_follow_msg, t->status, sizeof(g_dl_follow_msg));
+        t->dl_follow = id;                       /* (the window follows its progress) */
     }
     g_status_tab = NULL;
-    g_gen++;
+    t->gen++;
 }
 
 static void download(tab_t* t, const char* url_in) {
@@ -1381,22 +1275,54 @@ static void download(tab_t* t, const char* url_in) {
     g_status_tab = NULL;
 }
 
+static void env_setup(void);
+int app_fs_cred(int id, fs_cred_t* out);       /* (kernel/app.c) */
+
 /* the next load's POST body type (a multipart form: uploads) */
 static char g_load_btype[128];
 
-/* "Choose a file" for an <input type=file>: opened from the page's task,
- * drawn and clicked in the desktop's, the answer handed to the page here */
-static volatile int g_pick_on, g_pick_done;
-static page_t*      g_pick_page;
-static dom_node_t*  g_pick_node;
-static char         g_pick_path[FS_PATH_LEN];
-
-static void pick_chosen(const char* path) {
-    kstrlcpy(g_pick_path, path, sizeof(g_pick_path));
-    g_pick_done = 1;
+/* its picture follows the size asked for */
+static void ensure_picture(tab_t* t) {
+    if (t->px && t->pw == t->w && t->ph == t->h) return;
+    uint32_t* np = (uint32_t*)kmalloc((uint32_t)t->w * (uint32_t)t->h * 4);
+    if (!np) return;
+    memset32(np, 0xFFFFFF, (size_t)t->w * (size_t)t->h);
+    uint32_t* old = t->px;
+    t->px = np;                         /* pointer and size change together (no yield here) */
+    t->pw = t->w;
+    t->ph = t->h;
+    if (old) kfree(old);
+    t->render_req = 1;
 }
 
-static tab_t* g_work_tab;               /* whose page the engine works on (engine_crashed) */
+/* the text selection, mapped onto the layout's text runs */
+static int map_selection(tab_t* t, layout_t* L) {
+    L->sel_on = 0;
+    if (!t->sel_on) return 0;
+    int i0, o0, i1, o1;
+    if (!layout_text_pos(L, t->sx0, t->sy0, &i0, &o0) || !layout_text_pos(L, t->sx1, t->sy1, &i1, &o1)) return 0;
+    if (i0 == i1 && o0 == o1) return 0;
+    L->sel_on = 1;
+    L->sel_i0 = i0; L->sel_o0 = o0; L->sel_i1 = i1; L->sel_o1 = o1;
+    return 1;
+}
+
+static void render(tab_t* t) {
+    ensure_picture(t);
+    if (!t->px) return;
+    page_t* p = t->page;
+    if (p && !t->loading) { p->view_h = t->ph; page_update(p, t->pw); }
+    layout_t* L = p && !t->loading ? p->layout : NULL;
+    t->page_h = L ? L->height : 0;
+    int max = t->page_h - t->ph;
+    if (t->scroll > max) t->scroll = max;
+    if (t->scroll < 0) t->scroll = 0;
+    if (L) map_selection(t, L);
+    render_page(L, t->px, t->pw, t->pw, t->ph, 0, 0, t->pw, t->ph, t->scroll);
+    t->render_req = 0;
+    t->flags |= BANANA_WEB_DIRTY;
+    t->gen++;
+}
 
 static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_len, int add_history) {
     char url[URL_MAX], final_url[URL_MAX], ctype[96], err[200];
@@ -1411,8 +1337,9 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     char prev_addr[URL_MAX];
     kstrlcpy(prev_addr, t->page ? t->page->url : "", sizeof(prev_addr));
     kstrlcpy(t->addr, url, sizeof(t->addr));
-    if (t == cur_tab()) { g_addr_focus = 0; g_sel_on = 0; }
+    t->sel_on = 0;
     t->loading = 1;
+    t->flags |= BANANA_WEB_TITLE;
     g_status_tab = t;
     set_status("Loading...", 0);
 
@@ -1433,8 +1360,9 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
         hand_to_manager(t, final_url, dl.fname);
         if (prev_addr[0]) kstrlcpy(t->addr, prev_addr, sizeof(t->addr));
         t->loading = 0;
-        g_render_req = 1;
-        g_gen++;
+        t->render_req = 1;
+        g_status_tab = NULL;
+        t->gen++;
         return;
     }
     if (frc == 0 && vsrc) {
@@ -1455,8 +1383,8 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
         if (prev_addr[0]) kstrlcpy(t->addr, prev_addr, sizeof(t->addr));
         t->loading = 0;
         g_status_tab = NULL;
-        g_render_req = 1;
-        g_gen++;
+        t->render_req = 1;
+        t->gen++;
         return;
     }
     if (frc != 0) {
@@ -1469,12 +1397,12 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     if (!data) { set_status("out of memory", 1); t->loading = 0; g_status_tab = NULL; return; }
 
     if (t->page) { page_free(t->page); t->page = NULL; }
-    if (t == cur_tab()) render_view();      /* blank while the new page loads */
+    if (t->shown) render(t);                     /* blank while the new page loads */
     page_t* p = browser_new_page();
     if (!p) { kfree(data); set_status("Isolated renderer unavailable (quota or 64-bit kernel required)", 1); t->loading = 0; g_status_tab = NULL; return; }
-    p->view_h = g_vh;
+    p->view_h = t->h;
     uint32_t t0 = timer_ms();
-    page_load(p, final_url, data, len, g_vw);
+    page_load(p, final_url, data, len, t->w);
     kfree(data);
     t->page = p;
     t->scroll = p->scroll_req > 0 ? p->scroll_req : 0;
@@ -1494,7 +1422,6 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
         kstrlcpy(t->hist[t->hist_pos], final_url, sizeof(t->hist[0]));
     }
 
-    if (!t->status_err) bh_visit(final_url, t->title);        /* (what the address bar suggests later) */
     if (!t->status_err) {
         char msg[160];
         if (p->status[0]) ksnprintf(msg, sizeof(msg), "Script error: %s", p->status);
@@ -1504,37 +1431,9 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     p->status[0] = 0;
     t->loading = 0;
     g_status_tab = NULL;
-    if (t == cur_tab()) render_view();
-    g_gen++;
-}
-
-static void new_tab(const char* url) {
-    if (g_ntabs == MAX_TABS) { set_status("Too many tabs (8 at most)", 1); return; }
-    tab_t* t = (tab_t*)kzalloc(sizeof(tab_t));
-    if (!t) return;
-    t->hist_pos = -1;
-    int at = g_ntabs ? g_cur + 1 : 0;
-    for (int i = g_ntabs; i > at; i--) g_tabs[i] = g_tabs[i - 1];
-    g_tabs[at] = t;
-    g_ntabs++;
-    g_cur = at;
-    g_sel_on = 0;
-    load(t, url && *url ? url : HOME_URL, NULL, 0, 1);
-}
-
-static void close_tab(int i) {
-    if (i < 0 || i >= g_ntabs) return;
-    tab_t* t = g_tabs[i];
-    if (t->page) page_free(t->page);
-    kfree(t);
-    for (int k = i; k < g_ntabs - 1; k++) g_tabs[k] = g_tabs[k + 1];
-    g_ntabs--;
-    if (g_cur >= g_ntabs) g_cur = g_ntabs - 1;
-    if (g_cur < 0) g_cur = 0;
-    g_sel_on = 0;
-    g_render_req = 1;
-    g_gen++;
-    if (!g_ntabs) g_open = 0;                 /* the last tab closes the window */
+    t->flags |= BANANA_WEB_TITLE;
+    if (t->shown) render(t);
+    t->gen++;
 }
 
 /* after scripts or a click: navigation, alerts, titles, relayout */
@@ -1542,19 +1441,16 @@ static void after_page_event(tab_t* t) {
     page_t* p = t->page;
     if (!p) return;
     if (p->alert_pending) {
-        if (t == cur_tab()) kstrlcpy(g_alert, p->alert, sizeof(g_alert));
+        kstrlcpy(t->alert, p->alert, sizeof(t->alert));     /* (the window shows it) */
         p->alert_pending = 0;
-        g_gen++;
+        t->gen++;
     }
     if (p->file_pick_pending) {
         p->file_pick_pending = 0;
-        if (t == cur_tab() && !g_pick_on && p->file_pick) {
-            g_pick_page = p;
-            g_pick_node = p->file_pick;
-            g_pick_done = 0;
-            g_pick_on = 1;
-            fc_open("Choose a file to upload", fs_home_path(), NULL, pick_chosen);
-            g_gen++;
+        if (!t->pick_on && p->file_pick) {                    /* the window asks for a file */
+            t->pick_node = p->file_pick;
+            t->pick_on = 1;
+            t->gen++;
         }
     }
     if (p->status[0]) {
@@ -1567,13 +1463,20 @@ static void after_page_event(tab_t* t) {
     }
     if (p->title[0] && strcmp(p->title, t->title) != 0) {
         kstrlcpy(t->title, p->title, sizeof(t->title));
-        g_gen++;
+        t->flags |= BANANA_WEB_TITLE;
+        t->gen++;
     }
     if (p->nav_pending) {
         p->nav_pending = 0;
         char nav[URL_MAX];
         kstrlcpy(nav, p->nav, sizeof(nav));
-        if (p->nav_newtab) { p->nav_newtab = 0; new_tab(nav); return; }
+        if (p->nav_newtab) {                                  /* target=_blank: the window opens a tab */
+            p->nav_newtab = 0;
+            kstrlcpy(t->newtab, nav, sizeof(t->newtab));
+            t->newtab_on = 1;
+            t->gen++;
+            return;
+        }
         if (p->nav_post) {
             /* the body lives in the page's arena, which the load frees */
             uint32_t n = p->nav_post_len;
@@ -1590,27 +1493,24 @@ static void after_page_event(tab_t* t) {
         load(t, nav, NULL, 0, 1);
         return;
     }
-    if (t != cur_tab()) return;               /* hidden tabs lay out when shown */
+    if (!t->shown) return;                    /* hidden tabs lay out when shown */
     int changed = p->dirty;
-    page_update(p, g_vw);
+    page_update(p, t->pw ? t->pw : t->w);
     if (p->scroll_req >= 0) {
         t->scroll = p->scroll_req;
         p->scroll_req = -1;
         changed = 1;
     }
-    if (changed) g_render_req = 1;
+    if (changed) t->render_req = 1;
 }
 
-static void scroll_by(int dy) {
-    tab_t* t = cur_tab();
-    if (!t) return;
-    t->scroll += dy;
-    g_render_req = 1;
-}
-
-static void history_go(int delta) {
-    tab_t* t = cur_tab();
-    if (!t) return;
+static void history_go(tab_t* t, int delta) {
+    if (delta == 0) {                         /* reload */
+        char url[URL_MAX];
+        if (t->hist_pos >= 0) { kstrlcpy(url, t->hist[t->hist_pos], sizeof(url)); load(t, url, NULL, 0, 0); }
+        else load(t, HOME_URL, NULL, 0, 1);
+        return;
+    }
     int np = t->hist_pos + delta;
     if (np < 0 || np >= t->hist_n) return;
     t->hist_pos = np;
@@ -1619,422 +1519,532 @@ static void history_go(int delta) {
     load(t, url, NULL, 0, 0);
 }
 
-/* ── the address bar: a caret, and what it suggests (Chrome's omnibox) ──
- * The text is edited where the caret is (Left / Right / Home / End,
- * Delete, Backspace), and scrolls to keep it in sight; while typing, the
- * pages visited before whose address or title holds the text are offered
- * under it (kernel/bhistory.c): Up / Down choose, Enter or a click goes. */
-
-#define SUG_MAX 6
-#define SUG_H   36
-static int g_addr_cur;                   /* the caret: a byte of the address */
-static int g_addr_view;                  /* the first byte shown (focused) */
-static int g_sug[SUG_MAX], g_sug_n, g_sug_sel = -1;
-
-static void addr_suggest(tab_t* t) {
-    g_sug_n = g_addr_focus && t->addr[0] ? bh_match(t->addr, g_sug, SUG_MAX) : 0;
-    g_sug_sel = -1;
-}
-
-static void addr_focus_all(tab_t* t) {
-    g_addr_focus = 1;
-    g_addr_all = 1;
-    g_addr_cur = (int)strlen(t->addr);
-    g_addr_view = 0;
-    g_sug_n = 0;
-    g_sug_sel = -1;
-    g_gen++;
-}
-
-static void addr_go(tab_t* t) {
-    kstrlcpy(g_go_url, g_sug_sel >= 0 && g_sug_sel < g_sug_n ? bh_url(g_sug[g_sug_sel]) : t->addr, sizeof(g_go_url));
-    g_sug_n = 0;
-    g_sug_sel = -1;
-    push_cmd(CMD_GO, 0, 0);
-}
-
-static void addr_insert(tab_t* t, const char* s, int n) {
-    if (g_addr_all) { t->addr[0] = 0; g_addr_cur = 0; g_addr_view = 0; g_addr_all = 0; }
-    int len = (int)strlen(t->addr);
-    if (g_addr_cur > len) g_addr_cur = len;
-    if (len + n > (int)sizeof(t->addr) - 1) n = (int)sizeof(t->addr) - 1 - len;
-    if (n <= 0) return;
-    memmove(t->addr + g_addr_cur + n, t->addr + g_addr_cur, (size_t)(len - g_addr_cur + 1));
-    memcpy(t->addr + g_addr_cur, s, (size_t)n);
-    g_addr_cur += n;
-}
-
-/* Backspace (back) or Delete: the character before / after the caret */
-static void addr_delete(tab_t* t, int back) {
-    int len = (int)strlen(t->addr);
-    if (g_addr_all) { t->addr[0] = 0; g_addr_cur = g_addr_view = 0; g_addr_all = 0; return; }
-    if (g_addr_cur > len) g_addr_cur = len;
-    int a = back ? u8_prev(t->addr, g_addr_cur) : g_addr_cur;
-    int b = back ? g_addr_cur : u8_next(t->addr, len, g_addr_cur);
-    if (a == b) return;
-    memmove(t->addr + a, t->addr + b, (size_t)(len - b + 1));
-    g_addr_cur = a;
-}
-
-/* a typed character while the address bar has the keys */
-static void addr_key(tab_t* t, char c) {
-    if (c == 1) { g_addr_all = 1; g_gen++; return; }                       /* Ctrl+A */
-    if (c == '\n') { addr_go(t); return; }
-    if (c == 27) {                                                          /* Esc: the list, then the edit */
-        if (g_sug_n) g_sug_n = 0;
-        else {
-            g_addr_focus = 0;
-            if (t->page) kstrlcpy(t->addr, t->page->url, sizeof(t->addr));
-        }
-        g_gen++;
-        return;
+/* keys the page did not take: scrolling, Backspace back - unless a game's
+ * keydown for that key prevented it (key code kc) */
+static void key_default(tab_t* t, int k) {
+    int kc = k == BANANA_KEY_UP ? 38 : k == BANANA_KEY_DOWN ? 40 : k == BANANA_KEY_PGUP ? 33 : k == BANANA_KEY_PGDN ? 34 :
+             k == BANANA_KEY_HOME ? 36 : k == BANANA_KEY_END ? 35 : k == ' ' ? 32 : k == '\b' ? 8 : 0;
+    if (kc && t->live_prev[kc]) return;
+    int page = t->ph - 40;
+    switch (k) {
+    case BANANA_KEY_UP:   t->scroll -= 40; break;
+    case BANANA_KEY_DOWN: t->scroll += 40; break;
+    case BANANA_KEY_PGUP: t->scroll -= page; break;
+    case BANANA_KEY_PGDN: case ' ': t->scroll += page; break;
+    case BANANA_KEY_HOME: t->scroll = 0; break;
+    case BANANA_KEY_END:  t->scroll = 1 << 28; break;
+    case '\b': history_go(t, -1); return;
+    default: return;
     }
-    if (c == '\b') addr_delete(t, 1);
-    else if ((unsigned char)c >= 32) addr_insert(t, &c, 1);
-    else return;
-    g_addr_all = 0;
-    addr_suggest(t);
-    g_gen++;
+    t->render_req = 1;
 }
 
-/* the arrows (and Delete: ESC [3~) in the address bar */
-static void addr_arrow(tab_t* t, char a) {
-    int len = (int)strlen(t->addr);
-    if (g_addr_cur > len) g_addr_cur = len;
-    if (a == 'A' || a == 'B') {                                             /* through the suggestions */
-        if (!g_sug_n) return;
-        if (a == 'B') g_sug_sel = g_sug_sel + 1 < g_sug_n ? g_sug_sel + 1 : g_sug_n - 1;
-        else g_sug_sel = g_sug_sel >= 0 ? g_sug_sel - 1 : -1;
-        g_gen++;
-        return;
-    }
-    if (a == '3') { addr_delete(t, 0); addr_suggest(t); }
-    else if (a == 'D') g_addr_cur = g_addr_all ? 0 : u8_prev(t->addr, g_addr_cur);
-    else if (a == 'C') g_addr_cur = g_addr_all ? len : u8_next(t->addr, len, g_addr_cur);
-    else if (a == 'H') g_addr_cur = 0;
-    else if (a == 'F') g_addr_cur = len;
-    else return;
-    g_addr_all = 0;
-    g_gen++;
-}
+/* ── the commands an app's calls leave for the task ─────────────────── */
 
-static void paste_now(void) {
-    uint32_t n;
-    const char* clip = clipboard_get(&n);
-    tab_t* t = cur_tab();
-    if (!n || !t) return;
-    if (g_addr_focus) {
-        for (uint32_t i = 0; i < n; i++)
-            if ((unsigned char)clip[i] >= 32) addr_insert(t, clip + i, 1);
-        g_addr_all = 0;
-        addr_suggest(t);
-        g_gen++;
-        return;
-    }
-    if (t->page && t->page->focus) {
-        for (uint32_t i = 0; i < n; i++) {
-            char c = clip[i];
-            if (c == '\r') continue;
-            if (c == '\n' && strcmp(t->page->focus->tag, "textarea") != 0) c = ' ';
-            page_key(t->page, c);
-        }
+typedef struct {                       /* a command whose caller waits for its answer */
+    volatile int done;
+    char* out;
+    int   cap, rc;
+} wait_t;
+
+static void run_cmd(tab_t* t, cmd_t* c) {
+    page_t* p = t->page;
+    switch (c->kind) {
+    case CMD_GO: load(t, c->str ? c->str : HOME_URL, NULL, 0, 1); break;
+    case CMD_BACK: history_go(t, -1); break;
+    case CMD_FWD: history_go(t, 1); break;
+    case CMD_RELOAD: history_go(t, 0); break;
+    case CMD_CLICK:
+        if (p && !t->loading) { page_click(p, c->x, c->y + t->scroll); after_page_event(t); t->render_req = 1; }
+        break;
+    case CMD_KEY:
+        if (p && !t->loading && c->x > 0 && c->x < 0x100 && page_key(p, (char)c->x)) { after_page_event(t); break; }
+        key_default(t, c->x);
+        break;
+    case CMD_LIVE: {                   /* keydown / keyup: x = key code | down << 8 | mods << 9, str "key\tcode" */
+        int kc = c->x & 0xFF, down = (c->x >> 8) & 1, mods = c->x >> 9;
+        if (!p || t->loading || !c->str) break;
+        char* tab = strchr(c->str, '\t');
+        if (!tab) break;
+        *tab = 0;
+        p->live_keys = 1;
+        int pr = page_key_live(p, down, c->str, tab + 1, kc, mods);
+        if (down) t->live_prev[kc] = (uint8_t)pr;
+        t->live_down[kc] = (uint8_t)down;
         after_page_event(t);
-        return;
+        break;
     }
-    set_status("Click a text field first, then paste", 0);
-}
-
-/* ── keys for games: keydown / keyup as each key goes down and up ──
- * Typing repeats only the last key held; a game wants every key down at
- * once. While the page has no text field focused its document gets these
- * (with event.code) instead of the typed keys. */
-typedef struct { uint8_t sc; uint8_t kc; const char* key; const char* code; } live_key_t;
-static const live_key_t LIVE[] = {     /* key NULL: what the key types */
-    {0x01,27,"Escape","Escape"}, {0x02,49,0,"Digit1"}, {0x03,50,0,"Digit2"}, {0x04,51,0,"Digit3"},
-    {0x05,52,0,"Digit4"}, {0x06,53,0,"Digit5"}, {0x07,54,0,"Digit6"}, {0x08,55,0,"Digit7"},
-    {0x09,56,0,"Digit8"}, {0x0A,57,0,"Digit9"}, {0x0B,48,0,"Digit0"}, {0x0C,189,0,"Minus"},
-    {0x0D,187,0,"Equal"}, {0x0E,8,"Backspace","Backspace"}, {0x0F,9,"Tab","Tab"},
-    {0x10,81,0,"KeyQ"}, {0x11,87,0,"KeyW"}, {0x12,69,0,"KeyE"}, {0x13,82,0,"KeyR"}, {0x14,84,0,"KeyT"},
-    {0x15,89,0,"KeyY"}, {0x16,85,0,"KeyU"}, {0x17,73,0,"KeyI"}, {0x18,79,0,"KeyO"}, {0x19,80,0,"KeyP"},
-    {0x1A,219,0,"BracketLeft"}, {0x1B,221,0,"BracketRight"}, {0x1C,13,"Enter","Enter"},
-    {0x1D,17,"Control","ControlLeft"},
-    {0x1E,65,0,"KeyA"}, {0x1F,83,0,"KeyS"}, {0x20,68,0,"KeyD"}, {0x21,70,0,"KeyF"}, {0x22,71,0,"KeyG"},
-    {0x23,72,0,"KeyH"}, {0x24,74,0,"KeyJ"}, {0x25,75,0,"KeyK"}, {0x26,76,0,"KeyL"},
-    {0x27,186,0,"Semicolon"}, {0x28,222,0,"Quote"}, {0x29,192,0,"Backquote"},
-    {0x2A,16,"Shift","ShiftLeft"}, {0x2B,220,0,"Backslash"},
-    {0x2C,90,0,"KeyZ"}, {0x2D,88,0,"KeyX"}, {0x2E,67,0,"KeyC"}, {0x2F,86,0,"KeyV"}, {0x30,66,0,"KeyB"},
-    {0x31,78,0,"KeyN"}, {0x32,77,0,"KeyM"}, {0x33,188,0,"Comma"}, {0x34,190,0,"Period"},
-    {0x35,191,0,"Slash"}, {0x36,16,"Shift","ShiftRight"}, {0x38,18,"Alt","AltLeft"},
-    {0x39,32," ","Space"},
-    {0x3B,112,"F1","F1"}, {0x3C,113,"F2","F2"}, {0x3D,114,"F3","F3"}, {0x3E,115,"F4","F4"},
-    {0x3F,116,"F5","F5"}, {0x40,117,"F6","F6"}, {0x41,118,"F7","F7"}, {0x42,119,"F8","F8"},
-    {0x43,120,"F9","F9"}, {0x44,121,"F10","F10"}, {0x57,122,"F11","F11"}, {0x58,123,"F12","F12"},
-    {0x9C,13,"Enter","NumpadEnter"}, {0x9D,17,"Control","ControlRight"}, {0xB8,18,"Alt","AltRight"},
-    {0xC7,36,"Home","Home"}, {0xC8,38,"ArrowUp","ArrowUp"}, {0xC9,33,"PageUp","PageUp"},
-    {0xCB,37,"ArrowLeft","ArrowLeft"}, {0xCD,39,"ArrowRight","ArrowRight"}, {0xCF,35,"End","End"},
-    {0xD0,40,"ArrowDown","ArrowDown"}, {0xD1,34,"PageDown","PageDown"}, {0xD3,46,"Delete","Delete"},
-};
-#define NLIVE ((int)(sizeof(LIVE) / sizeof(LIVE[0])))
-static uint8_t g_live_down[NLIVE];     /* the page was told it is down */
-static uint8_t g_live_prev[NLIVE];     /* ... and its keydown prevented the default */
-static page_t* g_live_page;
-
-static int live_send(tab_t* t, int i, int down, int mods) {
-    char kb[2];
-    const char* key = LIVE[i].key;
-    if (!key) { kb[0] = keyboard_us_char(LIVE[i].sc, mods & 1); kb[1] = 0; key = kb; }
-    return page_key_live(t->page, down, key, LIVE[i].code, LIVE[i].kc, mods);
-}
-
-/* tells the page which keys went down or up since the last look */
-static void live_keys(void) {
-    tab_t* t = cur_tab();
-    page_t* p = t && !t->loading ? t->page : NULL;
-    if (p != g_live_page) {             /* another page: it knows of no key */
-        memset(g_live_down, 0, sizeof(g_live_down));
-        memset(g_live_prev, 0, sizeof(g_live_prev));
-        for (int i = 0; i < NLIVE; i++) keyboard_take_pressed(LIVE[i].sc);   /* old taps: not its */
-        g_live_page = p;
-    }
-    int on = p && p->js && !p->focus && !g_addr_focus && !g_alert[0] && !g_pick_on && gui_browser_focused();
-    if (on) p->live_keys = 1;
-    int mods = keyboard_mods(), any = 0;
-    for (int i = 0; i < NLIVE; i++) {
-        int tap = keyboard_take_pressed(LIVE[i].sc);
-        if (!p) continue;
-        int d = on && keyboard_held(LIVE[i].sc);
-        if (on && tap && !d && !g_live_down[i]) {       /* down and up again between two looks */
-            g_live_prev[i] = (uint8_t)live_send(t, i, 1, mods);
-            live_send(t, i, 0, mods);
-            any = 1;
-            continue;
+    case CMD_PASTE:
+        if (p && !t->loading && p->focus && c->str) {
+            for (const char* s = c->str; *s; s++) {
+                char ch = *s;
+                if (ch == '\r') continue;
+                if (ch == '\n' && strcmp(p->focus->tag, "textarea") != 0) ch = ' ';
+                page_key(p, ch);
+            }
+            after_page_event(t);
+        } else {
+            g_status_tab = t;
+            set_status("Click a text field first, then paste", 0);
+            g_status_tab = NULL;
         }
-        if (d == g_live_down[i]) continue;
-        g_live_down[i] = (uint8_t)d;                    /* (off: what was down goes up) */
-        int pr = live_send(t, i, d, mods);
-        if (d) g_live_prev[i] = (uint8_t)pr;
-        any = 1;
+        break;
+    case CMD_DOWNLOAD: if (c->str) download(t, c->str); break;
+    case CMD_PICK:                     /* the file the window's chooser gave ("": none) */
+        if (t->pick_on && p && !t->loading) {
+            page_set_files(p, t->pick_node, c->str && c->str[0] ? c->str : NULL);
+            after_page_event(t);
+            t->render_req = 1;
+        }
+        t->pick_on = 0;
+        t->gen++;
+        break;
     }
-    if (any) after_page_event(t);
 }
 
-/* the page's keydown for set-1 key `sc` called preventDefault(): no scrolling */
-static int live_prevented(int sc) {
-    tab_t* t = cur_tab();
-    if (!t || !g_live_page || t->page != g_live_page) return 0;
-    for (int i = 0; i < NLIVE; i++) if (LIVE[i].sc == sc) return g_live_prev[i];
+/* ── the API's side: views BV_BASE.. are tabs (kernel/app.c) ───────── */
+
+static tab_t* get_tab(int owner, int id) {
+    id -= BV_BASE;
+    if (id < 0 || id >= MAX_TABS) return NULL;
+    tab_t* t = g_tabs[id];
+    if (!t || !t->used || t->closing || t->owner != owner) return NULL;
+    return t;
+}
+
+static char* dup_str(const char* s) {
+    if (!s) s = "";
+    uint32_t n = (uint32_t)strlen(s);
+    char* d = (char*)kmalloc(n + 1);
+    if (d) memcpy(d, s, n + 1);
+    return d;
+}
+
+static int push(tab_t* t, int kind, int x, int y, const char* str) {
+    spin_lock(&g_tabs_lock);
+    int next = (t->chead + 1) % TAB_CMDS;
+    if (next == t->ctail) { spin_unlock(&g_tabs_lock); return -1; }   /* full: dropped */
+    char* s = str ? dup_str(str) : NULL;
+    if (str && !s) { spin_unlock(&g_tabs_lock); return -1; }
+    t->cmds[t->chead] = (cmd_t){ kind, x, y, s };
+    t->chead = next;
+    spin_unlock(&g_tabs_lock);
     return 0;
 }
 
-static void handle_key(char c) {
-    tab_t* t = cur_tab();
-    if (!t) return;
-    if (c == 12) { addr_focus_all(t); return; }                             /* Ctrl+L */
-    if (c == 18) { push_cmd(CMD_RELOAD, 0, 0); return; }                    /* Ctrl+R */
-    if (c == 14) { g_go_url[0] = 0; push_cmd(CMD_NEWTAB, 0, 0); return; }  /* Ctrl+N: new tab */
-    if (c == 10 && (keyboard_mods() & 2)) { push_cmd(CMD_DOWNLOADS, 0, 0); return; }   /* Ctrl+J: the downloads */
-    if (c == 23) { push_cmd(CMD_CLOSETAB, g_cur, 0); return; }              /* Ctrl+W */
-    if (c == 22) { paste_now(); return; }                                    /* Ctrl+V */
-    if (c == 3) {                                                            /* Ctrl+C */
-        if (g_addr_focus) { clipboard_set(t->addr, (uint32_t)strlen(t->addr)); set_status("Address copied", 0); }
-        else copy_selection();
-        return;
+static void free_tab(tab_t* t) {
+    while (t->ctail != t->chead) {
+        if (t->cmds[t->ctail].str) kfree(t->cmds[t->ctail].str);
+        t->ctail = (t->ctail + 1) % TAB_CMDS;
     }
-    if (g_alert[0]) {
-        if (c == '\n' || c == 27 || c == ' ') { g_alert[0] = 0; g_gen++; }
-        return;
-    }
-    if (g_addr_focus) { addr_key(t, c); return; }
-    if (t->page && !t->loading && page_key(t->page, c)) { after_page_event(t); return; }
-    if (c == ' ' && !live_prevented(0x39)) scroll_by(g_vh - 40);
-    else if (c == '\b' && !live_prevented(0x0E)) history_go(-1);
+    if (t->page) page_free(t->page);
+    if (t->px) kfree(t->px);
+    kfree(t);
 }
 
-static void handle_arrow(char a) {
-    if (g_addr_focus) { if (cur_tab()) addr_arrow(cur_tab(), a); return; }
-    int sc = a == 'A' ? 0xC8 : a == 'B' ? 0xD0 : (a == 'I' || a == '5') ? 0xC9 :
-             (a == 'G' || a == '6') ? 0xD1 : a == 'H' ? 0xC7 : a == 'F' ? 0xCF : 0;
-    if (sc && live_prevented(sc)) return;            /* a game has the arrows */
-    if (a == 'A') scroll_by(-40);
-    else if (a == 'B') scroll_by(40);
-    else if (a == 'I' || a == '5') scroll_by(-(g_vh - 40));   /* PgUp: ESC [ I (ESC [ 5 ~) */
-    else if (a == 'G' || a == '6') scroll_by(g_vh - 40);
-    else if (a == 'H') { if (cur_tab()) cur_tab()->scroll = 0; g_render_req = 1; }
-    else if (a == 'F') { if (cur_tab()) cur_tab()->scroll = 1 << 28; g_render_req = 1; }
+static void browser_task(void);
+
+/* a tab for app `owner`, w x h: its view id, or -1 */
+static int bview_open(int owner, int w, int h) {
+    if (w < 16 || h < 16 || w > 4096 || h > 4096) return -1;
+    tab_t* t = (tab_t*)kzalloc(sizeof(tab_t));
+    if (!t) return -1;
+    t->used = 1;
+    t->owner = owner;
+    t->w = w;
+    t->h = h;
+    t->hist_pos = -1;
+    t->render_req = 1;
+    if (app_fs_cred(owner, &t->cred) != 0) { kfree(t); return -1; }
+    kstrlcpy(t->addr, "about:blank", sizeof(t->addr));
+    if (g_task < 0) {
+        env_setup();
+        g_task = task_create_stack("browser", browser_task, 8u << 20);
+        if (g_task < 0) { kfree(t); return -1; }
+    }
+    spin_lock(&g_tabs_lock);
+    int id = -1;
+    for (int i = 0; i < MAX_TABS; i++) if (!g_tabs[i]) { id = i; break; }
+    if (id >= 0) g_tabs[id] = t;
+    spin_unlock(&g_tabs_lock);
+    if (id < 0) { kfree(t); return -1; }
+    return BV_BASE + id;
 }
 
-static void read_keys(void) {
-    live_keys();                        /* (also when unfocused: what was down goes up) */
-    if (!gui_browser_focused()) return;
-    for (int k = 0; k < 64; k++) {
-        char c = keyboard_try_getchar();
-        live_keys();                    /* the keydown before the typing it caused */
-        if (!c) return;
-        if (g_pick_on && fc_active()) {                /* the file chooser has the keys */
-            if (c == 27) {
-                char c2 = keyboard_try_getchar();
-                if (c2 == '[') {
-                    char c3 = keyboard_try_getchar();
-                    if (c3 >= '0' && c3 <= '9') keyboard_try_getchar();
-                    int code = c3 == 'A' ? KB_UP : c3 == 'B' ? KB_DOWN : c3 == 'C' ? KB_RIGHT : c3 == 'D' ? KB_LEFT :
-                               c3 == 'H' ? KB_HOME : c3 == 'F' ? KB_END : (c3 == '5' || c3 == 'I') ? KB_PGUP :
-                               (c3 == '6' || c3 == 'G') ? KB_PGDN : 0;
-                    if (code) fc_nav(code);
-                } else fc_key(27);
-            } else if (c == '\t') fc_nav(KB_TAB);
-            else fc_key(c);
-            g_gen++;
-            continue;
+int bview_is(int id) { return id >= BV_BASE && id < BV_BASE + MAX_TABS; }
+
+void bview_close(int owner, int id) {
+    tab_t* t = get_tab(owner, id);
+    if (t) t->closing = 1;                    /* the task frees it */
+}
+
+void bview_close_owner(int owner) {
+    for (int i = 0; i < MAX_TABS; i++) {
+        tab_t* t = g_tabs[i];
+        if (t && t->owner == owner) t->closing = 1;
+    }
+}
+
+int bview_load(int owner, int id, const char* url) {
+    tab_t* t = get_tab(owner, id);
+    if (!t || !url) return -1;
+    t->loading = 1;
+    return push(t, CMD_GO, 0, 0, url);
+}
+
+void bview_resize(int owner, int id, int w, int h) {
+    tab_t* t = get_tab(owner, id);
+    if (!t || w < 16 || h < 16 || w > 4096 || h > 4096) return;
+    t->w = w;
+    t->h = h;
+    if (t->page) t->page->dirty = 1;
+    t->render_req = 1;
+}
+
+int bview_poll(int owner, int id) {
+    tab_t* t = get_tab(owner, id);
+    if (!t) return 0;
+    int f = t->flags & ~BANANA_WEB_LOADING;
+    t->flags = 0;
+    if (t->loading) f |= BANANA_WEB_LOADING;
+    return f;
+}
+
+void bview_draw(int owner, int id, unsigned int* px, int stride, int x, int y, int w, int h) {
+    tab_t* t = get_tab(owner, id);
+    if (!t || !t->px || !px) return;
+    uint32_t* src = t->px;
+    int pw = t->pw, ph = t->ph;
+    for (int r = 0; r < ph; r++) {
+        int dy = y + r;
+        if (dy < 0 || dy >= h) continue;
+        int x0 = x < 0 ? -x : 0, x1 = pw;
+        if (x + x1 > w) x1 = w - x;
+        if (x1 <= x0) continue;
+        memcpy(px + (size_t)dy * (size_t)stride + x + x0, src + (size_t)r * (size_t)pw + x0, (size_t)(x1 - x0) * 4);
+    }
+}
+
+/* a click: the button went down and up without moving (a drag selects:
+ * BANANA_WEBCTL_SELECT); a key: typed into the page, else scrolls */
+static int g_press_id = -1, g_press_x, g_press_y;
+void bview_event(int owner, int id, const banana_event_t* ev) {
+    tab_t* t = get_tab(owner, id);
+    if (!t || !ev) return;
+    switch (ev->type) {
+    case BANANA_EV_MOUSE_DOWN:
+        if (ev->button == 1) { g_press_id = id; g_press_x = ev->x; g_press_y = ev->y; }
+        break;
+    case BANANA_EV_MOUSE_UP:
+        if (ev->button == 1 && g_press_id == id) {
+            g_press_id = -1;
+            int dx = ev->x - g_press_x, dy = ev->y - g_press_y;
+            if (dx * dx + dy * dy <= 25) push(t, CMD_CLICK, ev->x, ev->y, NULL);
         }
-        if (c == 27) {
-            char c2 = keyboard_try_getchar();
-            if (c2 == '[') {
-                char c3 = keyboard_try_getchar();
-                if (c3 >= '0' && c3 <= '9') keyboard_try_getchar();   /* '~' */
-                if (!gui_handle_arrow(c3)) handle_arrow(c3);
+        break;
+    case BANANA_EV_KEY:
+        push(t, CMD_KEY, ev->key, 0, NULL);
+        break;
+    }
+}
+
+void bview_scroll(int owner, int id, int dy) {
+    tab_t* t = get_tab(owner, id);
+    if (!t) return;
+    t->scroll += dy;
+    t->render_req = 1;
+}
+
+void bview_go(int owner, int id, int delta) {
+    tab_t* t = get_tab(owner, id);
+    if (t) push(t, delta < 0 ? CMD_BACK : delta > 0 ? CMD_FWD : CMD_RELOAD, 0, 0, NULL);
+}
+
+int bview_info(int owner, int id, char* title, int tcap, char* url, int ucap) {
+    tab_t* t = get_tab(owner, id);
+    if (!t) return -1;
+    if (title && tcap > 0) kstrlcpy(title, t->title, (size_t)tcap);
+    if (url && ucap > 0) kstrlcpy(url, t->addr, (size_t)ucap);
+    return t->loading;
+}
+
+/* the selected text into out (the task maps the selection onto the text) */
+static int copy_text(tab_t* t, char* out, int cap) {
+    page_t* p = t->page;
+    if (!p || t->loading || !p->layout || cap <= 0) return -1;
+    layout_t* L = p->layout;
+    if (!map_selection(t, L)) return -1;
+    uint32_t n = layout_text_range(L, L->sel_i0, L->sel_o0, L->sel_i1, L->sel_o1, out, (uint32_t)cap);
+    if (n >= (uint32_t)cap) n = (uint32_t)cap - 1;
+    out[n] = 0;
+    return (int)n;
+}
+
+/* waits for the task to run fn on the tab (the page belongs to it) */
+static spinlock_t g_sync_lock;
+static volatile int g_sync_kind;       /* 1 copy, 2 link at */
+static tab_t* volatile g_sync_tab;
+static int g_sync_x, g_sync_y;
+static wait_t* volatile g_sync;
+static int sync_call(tab_t* t, int kind, int x, int y, char* out, int cap) {
+    wait_t w = { 0, out, cap, -1 };
+    spin_lock(&g_sync_lock);
+    while (g_sync) { spin_unlock(&g_sync_lock); task_sleep_ms(2); spin_lock(&g_sync_lock); }
+    g_sync_tab = t; g_sync_kind = kind; g_sync_x = x; g_sync_y = y;
+    g_sync = &w;
+    spin_unlock(&g_sync_lock);
+    for (int i = 0; !w.done && i < 2500; i++) task_sleep_ms(2);   /* (the task answers within a pass) */
+    spin_lock(&g_sync_lock);
+    int done = w.done;
+    if (!done) g_sync = NULL;          /* (gave up: the task no longer writes to w) */
+    spin_unlock(&g_sync_lock);
+    return done ? w.rc : -1;
+}
+static void run_sync(void) {
+    spin_lock(&g_sync_lock);
+    wait_t* w = g_sync;
+    tab_t* t = g_sync_tab;
+    spin_unlock(&g_sync_lock);
+    if (!w) return;
+    int rc = -1;
+    char* buf = (char*)kmalloc((uint32_t)w->cap + 1);
+    if (buf) {
+        int ok = 0;
+        for (int i = 0; i < MAX_TABS; i++) if (g_tabs[i] == t && !t->closing) ok = 1;
+        if (ok && g_sync_kind == 1) rc = copy_text(t, buf, w->cap);
+        else if (ok && g_sync_kind == 2 && t->page && !t->loading &&
+                 page_link_at(t->page, g_sync_x, g_sync_y + t->scroll, buf, w->cap)) rc = (int)strlen(buf);
+    }
+    spin_lock(&g_sync_lock);
+    if (g_sync == w) {                 /* (still waited for) */
+        if (rc >= 0 && w->out) memcpy(w->out, buf, (size_t)rc + 1);
+        w->rc = rc;
+        w->done = 1;
+        g_sync = NULL;
+    }
+    spin_unlock(&g_sync_lock);
+    if (buf) kfree(buf);
+}
+
+/* web_ctl: what an app's browser window asks of a tab (BANANA_WEBCTL_*).
+ * in / out are the caller's (checked by app.c), copied here. */
+int bview_ctl(int owner, int id, int op, const void* in, unsigned int len, void* out, unsigned int cap) {
+    if (op == BANANA_WEBCTL_OPEN) {
+        if (len < 2 * sizeof(int) || !in) return -1;
+        const int* wh = (const int*)in;
+        return bview_open(owner, wh[0], wh[1]);
+    }
+    if (op == BANANA_WEBCTL_DOWNLOADS) {        /* (no tab) */
+        if (!out || cap < sizeof(banana_webdls_t)) return -1;
+        banana_webdls_t* d = (banana_webdls_t*)out;
+        memset(d, 0, sizeof(*d));
+        d->gen = dlm_gen();
+        d->running = dlm_running(&d->got, &d->total);
+        d->session_base = dlm_session_base();
+        dlm_info_t f;
+        for (int i = 0; i < BANANA_WEBDL_MAX && dlm_get(i, &f); i++) {
+            banana_webdl_t* e = &d->d[d->n++];
+            e->id = f.id; e->state = f.state;
+            e->got = f.got; e->total = f.total; e->rate = f.rate;
+            kstrlcpy(e->name, f.name, sizeof(e->name));
+            kstrlcpy(e->err, f.err, sizeof(e->err));
+        }
+        if (len >= sizeof(int) && in) {          /* in: one more id to find (the one a status line follows) */
+            int want = *(const int*)in;
+            if (want > 0 && dlm_find(want, &f)) {
+                banana_webdl_t* e = &d->follow;
+                e->id = f.id; e->state = f.state;
+                e->got = f.got; e->total = f.total; e->rate = f.rate;
+                kstrlcpy(e->name, f.name, sizeof(e->name));
+                kstrlcpy(e->err, f.err, sizeof(e->err));
+            }
+        }
+        return d->n;
+    }
+    tab_t* t = get_tab(owner, id);
+    if (!t) return -1;
+    char* s = NULL;                              /* in as a string */
+    if (in && len) {
+        s = (char*)kmalloc(len + 1);
+        if (!s) return -1;
+        memcpy(s, in, len);
+        s[len] = 0;
+    }
+    int rc = 0;
+    switch (op) {
+    case BANANA_WEBCTL_STATE: {
+        if (!out || cap < sizeof(banana_webstate_t)) { rc = -1; break; }
+        banana_webstate_t* st = (banana_webstate_t*)out;
+        memset(st, 0, sizeof(*st));
+        page_t* p = t->page;
+        st->loading = t->loading;
+        st->status_err = t->status_err;
+        st->scroll = t->scroll;
+        st->page_h = t->page_h;
+        st->can_back = t->hist_pos > 0;
+        st->can_fwd = t->hist_pos < t->hist_n - 1;
+        st->alert = t->alert[0] != 0;
+        st->pick = t->pick_on;
+        st->newtab = t->newtab_on;
+        st->sel_on = t->sel_on;
+        st->live = p && !t->loading && p->js && !p->focus;
+        st->field = p && !t->loading && p->focus;
+        st->dl_follow = t->dl_follow;
+        st->gen = t->gen;
+        kstrlcpy(st->status, t->status, sizeof(st->status));
+        break;
+    }
+    case BANANA_WEBCTL_SHOW:
+        t->shown = s && s[0] == '1';
+        if (t->shown) { if (t->page) t->page->dirty = 1; t->render_req = 1; }
+        break;
+    case BANANA_WEBCTL_ALERT:
+        if (!t->alert[0]) { rc = -1; break; }
+        if (out && cap) kstrlcpy((char*)out, t->alert, cap);
+        rc = (int)strlen(t->alert);
+        t->alert[0] = 0;
+        break;
+    case BANANA_WEBCTL_NEWTAB:
+        if (!t->newtab_on) { rc = -1; break; }
+        if (out && cap) kstrlcpy((char*)out, t->newtab, cap);
+        rc = (int)strlen(t->newtab);
+        t->newtab_on = 0;
+        break;
+    case BANANA_WEBCTL_PICK: rc = push(t, CMD_PICK, 0, 0, s ? s : ""); break;
+    case BANANA_WEBCTL_SELECT: {
+        if (len < 5 * sizeof(int) || !in) { rc = -1; break; }
+        const int* v = (const int*)in;
+        t->sel_on = v[0];
+        t->sx0 = v[1]; t->sy0 = v[2];             /* (page coordinates: it stays where it was as the page scrolls) */
+        t->sx1 = v[3]; t->sy1 = v[4];
+        t->render_req = 1;
+        t->gen++;
+        break;
+    }
+    case BANANA_WEBCTL_COPY: rc = out && cap ? sync_call(t, 1, 0, 0, (char*)out, (int)cap) : -1; break;
+    case BANANA_WEBCTL_LINK:
+        if (len < 2 * sizeof(int) || !in || !out || !cap) { rc = -1; break; }
+        rc = sync_call(t, 2, ((const int*)in)[0], ((const int*)in)[1], (char*)out, (int)cap);
+        break;
+    case BANANA_WEBCTL_KEY: {
+        if (len < sizeof(banana_webkey_t) || !in) { rc = -1; break; }
+        banana_webkey_t k;
+        memcpy(&k, in, sizeof(k));
+        k.key[sizeof(k.key) - 1] = 0;
+        k.code[sizeof(k.code) - 1] = 0;
+        if (k.keycode <= 0 || k.keycode > 255) { rc = -1; break; }
+        char kc[64];
+        ksnprintf(kc, sizeof(kc), "%s\t%s", k.key, k.code);
+        rc = push(t, CMD_LIVE, (k.keycode & 0xFF) | (k.down ? 0x100 : 0) | ((k.mods & 0xFF) << 9), 0, kc);
+        break;
+    }
+    case BANANA_WEBCTL_PASTE: rc = push(t, CMD_PASTE, 0, 0, s ? s : ""); break;
+    case BANANA_WEBCTL_DOWNLOAD: rc = s && s[0] ? push(t, CMD_DOWNLOAD, 0, 0, s) : -1; break;
+    case BANANA_WEBCTL_STATUS:                   /* in: "0text" / "1text" (an error) */
+        if (!s || !s[0]) { rc = -1; break; }
+        kstrlcpy(t->status, s + 1, sizeof(t->status));
+        t->status_err = s[0] == '1';
+        t->gen++;
+        break;
+    case BANANA_WEBCTL_SCROLLTO:
+        if (len < sizeof(int) || !in) { rc = -1; break; }
+        t->scroll = *(const int*)in;
+        t->render_req = 1;
+        break;
+    default: rc = -1; break;
+    }
+    if (s) kfree(s);
+    return rc;
+}
+
+/* The web engine crashed - a CPU exception in this task, on something a
+ * page did - while working on g_work_tab's page. That page goes (its memory
+ * freed if that works too) and the tab says what happened; the other tabs,
+ * and the system, go on. */
+static void engine_crashed(void) {
+    static kjmp_buf_t again;
+    tab_t* volatile t = NULL;
+    for (int i = 0; i < MAX_TABS; i++) if (g_tabs[i] && g_tabs[i] == g_work_tab) t = g_tabs[i];
+    g_work_tab = NULL;
+    g_status_tab = NULL;
+    fs_cred_swap(NULL);
+    if (!t) return;
+    page_t* p = t->page;
+    t->page = NULL;
+    t->loading = 0;
+    t->pick_on = 0;
+    t->alert[0] = 0;
+    if (p && !kjmp_set(&again)) {
+        task_set_recover(&again);
+        page_free(p);
+    }
+    task_set_recover(NULL);
+    char why[200];
+    ksnprintf(why, sizeof(why), "This page crashed the browser's engine, so it was closed - the rest of "
+              "Banana OS was not touched. (%s)", task_crash_msg());
+    uint32_t len = 0;
+    char* data = error_page(t->addr, why, &len);
+    page_t* np = data ? browser_new_page() : NULL;
+    if (np) {
+        np->view_h = t->h;
+        page_load(np, "about:crashed", data, len, t->w);
+        t->page = np;
+        t->scroll = 0;
+        kstrlcpy(t->title, "Page crashed", sizeof(t->title));
+        t->flags |= BANANA_WEB_TITLE;
+    }
+    if (data) kfree(data);
+    g_work_tab = t;
+    set_status("The page crashed and was closed", 1);
+    g_work_tab = NULL;
+    t->render_req = 1;
+    t->gen++;
+}
+
+static void browser_task(void) {
+    env_setup();
+    static kjmp_buf_t recover;
+    while (kjmp_set(&recover)) engine_crashed();      /* (and armed again) */
+    for (;;) {
+        int busy = 0;
+        task_set_recover(&recover);         /* (engine_crashed used it) */
+        run_sync();
+        for (int i = 0; i < MAX_TABS; i++) {
+            tab_t* t = g_tabs[i];
+            if (!t) continue;
+            if (t->closing) {
+                spin_lock(&g_tabs_lock);
+                g_tabs[i] = NULL;
+                spin_unlock(&g_tabs_lock);
+                free_tab(t);
                 continue;
             }
-            if (!gui_handle_key(27)) handle_key(27);
-            if (c2) handle_key(c2);
-            continue;
-        }
-        if (gui_handle_key(c)) continue;                  /* Ctrl+T: Start menu */
-        handle_key(c);
-    }
-}
-
-/* the right-click menu: chosen in the desktop's task, carried out here */
-enum { BM_OPEN = 1, BM_NEWTAB, BM_SAVELINK, BM_COPYLINK, BM_BACK, BM_FWD, BM_RELOAD, BM_COPY, BM_PASTE,
-       BM_SAVEPAGE, BM_SOURCE, BM_DOWNLOADS, BM_LINKDESK, BM_PAGEDESK };
-static char g_menu_link[URL_MAX];
-static char g_dl_url[URL_MAX];
-static int  g_rc_mx, g_rc_my;
-
-static void bmenu_cb(int id, void* arg) {
-    (void)arg;
-    tab_t* t = cur_tab();
-    switch (id) {
-    case BM_OPEN: kstrlcpy(g_go_url, g_menu_link, sizeof(g_go_url)); push_cmd(CMD_GO, 0, 0); break;
-    case BM_NEWTAB: kstrlcpy(g_go_url, g_menu_link, sizeof(g_go_url)); push_cmd(CMD_NEWTAB, 0, 0); break;
-    case BM_SAVELINK: kstrlcpy(g_dl_url, g_menu_link, sizeof(g_dl_url)); push_cmd(CMD_DOWNLOAD, 0, 0); break;
-    case BM_COPYLINK: clipboard_set(g_menu_link, (uint32_t)strlen(g_menu_link)); set_status("Link copied", 0); break;
-    case BM_BACK: push_cmd(CMD_BACK, 0, 0); break;
-    case BM_FWD: push_cmd(CMD_FWD, 0, 0); break;
-    case BM_RELOAD: push_cmd(CMD_RELOAD, 0, 0); break;
-    case BM_COPY: push_cmd(CMD_COPY, 0, 0); break;
-    case BM_PASTE: push_cmd(CMD_PASTE, 0, 0); break;
-    case BM_SAVEPAGE:
-        if (t && t->page) { kstrlcpy(g_dl_url, t->page->url, sizeof(g_dl_url)); push_cmd(CMD_DOWNLOAD, 0, 0); }
-        break;
-    case BM_SOURCE: push_cmd(CMD_SOURCE, 0, 0); break;
-    case BM_DOWNLOADS: fs_mkdir_p(DOWNLOAD_DIR); gui_open_files(DOWNLOAD_DIR); break;
-    case BM_LINKDESK: case BM_PAGEDESK: {          /* a web shortcut on the desktop: the link, or this page */
-        const char* url = id == BM_LINKDESK ? g_menu_link : (t && t->page ? t->page->url : "");
-        char target[FS_PATH_LEN], name[FS_NAME_LEN];
-        if (!url[0] || shortcut_resolve(url, target, sizeof(target), name, sizeof(name)) != SC_WEB) break;
-        if (id == BM_PAGEDESK && t && t->title[0]) kstrlcpy(name, t->title, sizeof(name));
-        if (gui_desktop_shortcut(name, target) == 0) set_status("A shortcut to it is on the desktop", 0);
-        break;
-    }
-    }
-    g_gen++;
-}
-
-static void run_commands(void) {
-    while (g_cmd_tail != g_cmd_head) {
-        cmd_t c = g_cmds[g_cmd_tail];
-        g_cmd_tail = (g_cmd_tail + 1) % 32;
-        tab_t* t = cur_tab();
-        switch (c.kind) {
-        case CMD_CLICK:
-            if (t && t->page && !t->loading) {
-                g_addr_focus = 0;
-                page_click(t->page, c.x, c.y);
-                after_page_event(t);
-                g_render_req = 1;
+            busy = 1;
+            g_work_tab = t;
+            const fs_cred_t* oc = fs_cred_swap(&t->cred);   /* (its files: as its app's user) */
+            while (t->ctail != t->chead && !t->closing) {
+                spin_lock(&g_tabs_lock);
+                cmd_t c = t->cmds[t->ctail];
+                t->ctail = (t->ctail + 1) % TAB_CMDS;
+                spin_unlock(&g_tabs_lock);
+                run_cmd(t, &c);
+                if (c.str) kfree(c.str);
+                run_sync();                 /* (a copy waits for the clicks before it) */
             }
-            break;
-        case CMD_RCLICK: {
-            /* the right-click menu: a link's, or the page's */
-            int link = t && t->page && !t->loading && page_link_at(t->page, c.x, c.y, g_menu_link, sizeof(g_menu_link));
-            if (!link) g_menu_link[0] = 0;
-            uint32_t clip;
-            clipboard_get(&clip);
-            ctx_item_t items[CTX_MAX_ITEMS];
-            int n = 0;
-            if (link) {
-                items[n++] = (ctx_item_t){ "Open link", BM_OPEN, 0 };
-                items[n++] = (ctx_item_t){ "Open link in new tab", BM_NEWTAB, 0 };
-                items[n++] = (ctx_item_t){ "Save link as (download)", BM_SAVELINK, 0 };
-                items[n++] = (ctx_item_t){ "Copy link address", BM_COPYLINK, 0 };
-                items[n++] = (ctx_item_t){ "Create desktop shortcut", BM_LINKDESK, 0 };
-                items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
+            if (t->page && !t->loading && !t->closing) {   /* every tab's timers run */
+                if (page_tick(t->page)) t->page->dirty = 1;
+                if (t->page->dirty || t->page->nav_pending || t->page->alert_pending || t->page->status[0] ||
+                    t->page->file_pick_pending)
+                    after_page_event(t);
             }
-            items[n++] = (ctx_item_t){ "Back", BM_BACK, !t || t->hist_pos <= 0 };
-            items[n++] = (ctx_item_t){ "Forward", BM_FWD, !t || t->hist_pos >= t->hist_n - 1 };
-            items[n++] = (ctx_item_t){ "Reload", BM_RELOAD, 0 };
-            items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-            items[n++] = (ctx_item_t){ "Copy", BM_COPY, !g_sel_on };
-            items[n++] = (ctx_item_t){ "Paste", BM_PASTE, clip == 0 };
-            items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-            items[n++] = (ctx_item_t){ "Save page as (download)", BM_SAVEPAGE, !t };
-            items[n++] = (ctx_item_t){ "View page source", BM_SOURCE, !t };
-            items[n++] = (ctx_item_t){ "Create desktop shortcut", BM_PAGEDESK, !t || !t->page || strncasecmp(t->page->url, "http", 4) != 0 };
-            if (n < CTX_MAX_ITEMS) items[n++] = (ctx_item_t){ "Open Downloads folder", BM_DOWNLOADS, 0 };
-            ctxmenu_open(g_rc_mx, g_rc_my, items, n, bmenu_cb, NULL);
-            break;
+            if (t->shown && !t->closing && (t->render_req || t->pw != t->w || t->ph != t->h)) render(t);
+            fs_cred_swap(oc);
+            g_work_tab = NULL;
         }
-        case CMD_DOWNLOAD: {
-            char url[URL_MAX];
-            kstrlcpy(url, g_dl_url, sizeof(url));
-            if (t && url[0]) download(t, url);
-            break;
-        }
-        case CMD_SOURCE: {
-            char url[URL_MAX + 16];
-            if (!t || !t->page) break;
-            ksnprintf(url, sizeof(url), "view-source:%s", t->page->url);
-            new_tab(url);
-            break;
-        }
-        case CMD_COPY: copy_selection(); break;
-        case CMD_GO: {
-            char url[URL_MAX];
-            kstrlcpy(url, g_go_url, sizeof(url));
-            if (t) load(t, url, NULL, 0, 1);
-            else new_tab(url);
-            break;
-        }
-        case CMD_NEWTAB: {
-            char url[URL_MAX];
-            kstrlcpy(url, g_go_url, sizeof(url));
-            g_go_url[0] = 0;
-            new_tab(url);
-            break;
-        }
-        case CMD_CLOSETAB: close_tab(c.x); break;
-        case CMD_BACK: history_go(-1); break;
-        case CMD_FWD: history_go(1); break;
-        case CMD_RELOAD:
-            if (t && t->hist_pos >= 0) { char url[URL_MAX]; kstrlcpy(url, t->hist[t->hist_pos], sizeof(url)); load(t, url, NULL, 0, 0); }
-            else if (t) load(t, HOME_URL, NULL, 0, 1);
-            break;
-        case CMD_HOME: if (t) load(t, HOME_URL, NULL, 0, 1); break;
-        case CMD_DOWNLOADS: {                    /* the downloads page: its tab, or a new one */
-            int k = 0;
-            for (; k < g_ntabs; k++) if (g_tabs[k]->page && !strcmp(g_tabs[k]->page->url, "about:downloads")) break;
-            if (k < g_ntabs) { g_cur = k; load(g_tabs[k], "about:downloads", NULL, 0, 0); }
-            else new_tab("about:downloads");
-            g_dl_seen = dlm_gen();
-            g_dl_new = 0;
-            break;
-        }
-        case CMD_PASTE: paste_now(); break;
-        }
+        cookies_save();                 /* new long-lived cookies (no-op otherwise) */
+        task_sleep_ms(busy ? 10 : 100);
     }
 }
-
-
 
 static void env_setup(void) {
     static int done;
@@ -2068,9 +2078,6 @@ struct page_env* browser_env(void) { env_setup(); return &g_env; }
 uint32_t    browser_page_mem(void) { env_setup(); return g_page_mem; }
 void        browser_cookies_save(void) { cookies_save(); }
 
-/* url (or a search) as a document page_load can take: the page, an
- * error page, or a text / image / listing wrapped as HTML. *data is
- * kmalloc'd; final_url is where it ended up after redirects */
 /* a sound file (in RAM: as big as the memory allows), with the browser's cookies; 0, or -1 with err */
 int browser_fetch_media(const char* url_in, char** data, uint32_t* len, char* err, int ecap) {
     env_setup();
@@ -2086,9 +2093,9 @@ int browser_fetch_media(const char* url_in, char** data, uint32_t* len, char* er
     return rc;
 }
 
-/* <audio> in pages: the media streams (media.c) */
-
-
+/* url (or a search) as a document page_load can take: the page, an
+ * error page, or a text / image / listing wrapped as HTML. *data is
+ * kmalloc'd; final_url is where it ended up after redirects */
 int browser_fetch_document(const char* url_in, const char* post, uint32_t post_len,
                            char** data, uint32_t* len, char* final_url, int fcap) {
     env_setup();
@@ -2107,641 +2114,35 @@ int browser_fetch_document(const char* url_in, const char* post, uint32_t post_l
     return *data ? rc : -1;
 }
 
-/* The web engine crashed - a CPU exception in this task, on something a
- * page did - while working on g_work_tab's page. That page goes (its memory
- * freed if that works too) and the tab says what happened; the other tabs,
- * and the system, go on. */
-static void engine_crashed(void) {
-    static kjmp_buf_t again;
-    tab_t* volatile t = NULL;
-    for (int i = 0; i < g_ntabs; i++) if (g_tabs[i] == (g_work_tab ? g_work_tab : cur_tab())) t = g_tabs[i];
-    g_work_tab = NULL;
-    g_status_tab = NULL;
-    g_live_page = NULL;
-    g_pick_on = 0;
-    g_alert[0] = 0;
-    if (!t) return;
-    page_t* p = t->page;
-    t->page = NULL;
-    t->loading = 0;
-    if (p && !kjmp_set(&again)) {
-        task_set_recover(&again);
-        page_free(p);
-    }
-    task_set_recover(NULL);
-    char why[200];
-    ksnprintf(why, sizeof(why), "This page crashed the browser's engine, so it was closed - the rest of "
-              "Banana OS was not touched. (%s)", task_crash_msg());
-    uint32_t len = 0;
-    char* data = error_page(t->addr, why, &len);
-    page_t* np = data ? browser_new_page() : NULL;
-    if (np) {
-        np->view_h = g_vh;
-        page_load(np, "about:crashed", data, len, g_vw);
-        t->page = np;
-        t->scroll = 0;
-        kstrlcpy(t->title, "Page crashed", sizeof(t->title));
-    }
-    if (data) kfree(data);
-    set_status("The page crashed and was closed", 1);
-    g_render_req = 1;
-    g_gen++;
+/* ── the desktop's requests to the open browser (apps/browser) ─────────
+ * `browser URL`, a web shortcut, a link from another app: the window that
+ * is open takes them from /proc/browserreq ("req N\tURL", the last 8; N
+ * counts up, URL "" just brings it up) */
+#define REQ_MAX 8
+static char       g_req_url[REQ_MAX][URL_MAX];
+static uint32_t   g_req_n;
+static spinlock_t g_req_lock;
+
+uint32_t browser_request(const char* url) {
+    spin_lock(&g_req_lock);
+    uint32_t n = ++g_req_n;
+    kstrlcpy(g_req_url[n % REQ_MAX], url ? url : "", sizeof(g_req_url[0]));
+    spin_unlock(&g_req_lock);
+    return n;
 }
 
-static void browser_task(void) {
-    env_setup();
-    static kjmp_buf_t recover;
-    while (kjmp_set(&recover)) engine_crashed();      /* (and armed again) */
-    task_set_recover(&recover);
-    for (;;) {
-        if (!g_open) {
-            /* closed: drop the tabs (frees their pages), wait */
-            while (g_ntabs) close_tab(g_ntabs - 1);
-            g_open = 0;
-            task_sleep_ms(100);
-            continue;
-        }
-        ensure_view();
-        task_set_recover(&recover);         /* (engine_crashed used it) */
-        g_work_tab = cur_tab();
-        read_keys();
-        run_commands();
-        if (!g_ntabs) { g_go_url[0] = 0; new_tab(NULL); }
-        if (g_pick_on && (g_pick_done || !fc_active())) {
-            int done = g_pick_done;
-            g_pick_on = 0;
-            g_pick_done = 0;
-            for (int i = 0; i < g_ntabs; i++) {
-                tab_t* pt = g_tabs[i];
-                if (pt->page != g_pick_page || pt->loading) continue;
-                page_set_files(pt->page, g_pick_node, done ? g_pick_path : NULL);
-                after_page_event(pt);
-                g_render_req = 1;
-            }
-            if (done) fc_close();
-            g_gen++;
-        }
-        /* every tab's timers run; the current one is drawn */
-        for (int i = 0; i < g_ntabs; i++) {
-            tab_t* t = g_tabs[i];
-            if (!t->page || t->loading) continue;
-            g_work_tab = t;
-            if (page_tick(t->page)) t->page->dirty = 1;
-            if (t->page->dirty || t->page->nav_pending || t->page->alert_pending || t->page->status[0])
-                after_page_event(t);
-        }
-        cookies_save();                 /* new long-lived cookies (no-op otherwise) */
-        watch_downloads();
-        g_work_tab = cur_tab();
-        if (g_render_req) render_view();
-        task_sleep_ms(10);
+uint32_t browser_request_seq(void) { return g_req_n; }
+
+void browser_req_print(char* buf, uint32_t cap) {
+    uint32_t at = 0;
+    buf[0] = 0;
+    spin_lock(&g_req_lock);
+    uint32_t last = g_req_n;
+    for (uint32_t n = last >= REQ_MAX ? last - REQ_MAX + 1 : 1; n <= last && n; n++) {
+        int k = ksnprintf(buf + at, cap - at, "req %u\t%s\n", n, g_req_url[n % REQ_MAX]);
+        if (k < 0 || at + (uint32_t)k >= cap) break;
+        at += (uint32_t)k;
     }
+    if (!last) ksnprintf(buf, cap, "req 0\t\n");
+    spin_unlock(&g_req_lock);
 }
-
-/* ══ window (GUI side) ════════════════════════════════════════════════ */
-
-void browser_open(const char* url) {
-    if (g_task < 0) {
-        g_task = task_create_stack("browser", browser_task, 8u << 20);
-        if (g_task < 0) return;
-    }
-    if (url && *url) { kstrlcpy(g_go_url, url, sizeof(g_go_url)); push_cmd(g_open && g_ntabs ? CMD_NEWTAB : CMD_GO, 0, 0); }
-    g_open = 1;
-    win_place_new(&g_win);
-    g_gen++;
-}
-
-void browser_close(void) {
-    g_open = 0;
-    g_win.dragging = g_win.resizing = 0;
-    g_alert[0] = 0;
-    g_gen++;
-}
-
-int browser_is_open(void) { return g_open; }
-void browser_wheel(int mx, int my, int dz) { (void)mx; (void)my; scroll_by(dz * 48); }
-int browser_busy(void) { tab_t* t = cur_tab(); return g_open && t && t->loading; }
-
-int browser_contains(int mx, int my) {
-    return g_open && inside(mx, my, g_win.x, g_win.y, g_win.w, g_win.h);
-}
-
-uint32_t browser_signature(void) {
-    if (!g_open) return 0;
-    return g_gen * 2654435761u ^ (uint32_t)((uint32_t)g_win.x << 16 | g_win.y) ^ (uint32_t)(g_win.w << 20 | g_win.h << 4) ^
-           (uint32_t)gui_browser_focused() * 977u ^ (uint32_t)g_cur * 131u;
-}
-
-void browser_paste(void) { push_cmd(CMD_PASTE, 0, 0); }
-
-void browser_rclick(int mx, int my) {
-    tab_t* t = cur_tab();
-    int lx = mx - g_win.x, ly = my - g_win.y;
-    g_rc_mx = mx;
-    g_rc_my = my;
-    if (t && inside(lx, ly, VIEW_X, VIEW_Y, view_w(), view_h()))
-        push_cmd(CMD_RCLICK, lx - VIEW_X, ly - VIEW_Y + t->scroll);
-    else
-        push_cmd(CMD_RCLICK, -100000, -100000);     /* outside the page: no link */
-}
-
-static void tool_button(int x, int y, int w, const char* label, int enabled) {
-    uint32_t base = enabled ? 0x00303740u : 0x00262B33u;
-    bevel(x, y, w, TOOL_H - 2, base, 0x00535D6Eu, 0x0015191Fu);
-    int tw = gfx_text_width(label);
-    gfx_draw_text(x + (w - tw) / 2, y + 6, label, enabled ? C_TEXT : 0x00707A88u, base);
-}
-
-/* the downloads button: an arrow into a tray; blue with a bar under it
- * while downloads run (how far, or a moving piece when the size is not
- * known), a dot when one finished since the downloads page was looked at */
-static void draw_dl_button(int x, int y) {
-    uint32_t got, total;
-    int run = dlm_running(&got, &total);
-    tool_button(x, y, DLBTN_W, "", 1);
-    uint32_t c = run ? 0x0068A8F0u : C_TEXT;
-    int cx = x + DLBTN_W / 2;
-    gfx_fill_rect(cx - 1, y + 3, 3, 6, c);                        /* the shaft */
-    for (int i = 0; i < 4; i++) gfx_fill_rect(cx - 4 + i, y + 9 + i, 9 - 2 * i, 1, c);   /* its head */
-    gfx_fill_rect(cx - 6, y + 14, 2, 3, c);                       /* the tray */
-    gfx_fill_rect(cx + 5, y + 14, 2, 3, c);
-    gfx_fill_rect(cx - 6, y + 16, 13, 1, c);
-    if (run) {
-        int w = DLBTN_W - 6;
-        gfx_fill_rect(x + 3, y + TOOL_H - 4, w, 2, 0x00202630u);
-        if (total) gfx_fill_rect(x + 3, y + TOOL_H - 4, (int)((uint64_t)w * (got > total ? total : got) / total), 2, 0x0068A8F0u);
-        else gfx_fill_rect(x + 3 + (int)(timer_ms() / 60 % (uint32_t)(w - 8)), y + TOOL_H - 4, 8, 2, 0x0068A8F0u);
-    } else if (g_dl_new) gfx_fill_rect(x + DLBTN_W - 8, y + 3, 4, 4, 0x0068A8F0u);
-}
-
-/* the browser's loop: a download that finished is told in the status line
- * (and the button redrawn while they run) */
-static void watch_downloads(void) {
-    static uint32_t last_gen, last_tick;
-    static int started;
-    if (!started) {                              /* the list from earlier starts: nothing to tell */
-        started = 1;                             /* (this start's are told, even one begun before this first look) */
-        g_dl_announced = dlm_session_base() - 1;
-    }
-    uint32_t gen = dlm_gen();
-    if (dlm_running(NULL, NULL) && timer_ms() - last_tick >= 250) {
-        last_tick = timer_ms();
-        g_gen++;                                 /* (the bar moves) */
-        /* the status line follows the download it announced: how far it is */
-        tab_t* ft = NULL;
-        for (int i = 0; i < g_ntabs; i++) if ((void*)g_tabs[i] == g_dl_follow_tab) ft = g_tabs[i];
-        dlm_info_t f;
-        if (g_dl_follow && ft && !strcmp(ft->status, g_dl_follow_msg) && dlm_find(g_dl_follow, &f) &&
-            (f.state == DLM_RUNNING || f.state == DLM_QUEUED)) {
-            char msg[200], got[24], tot[24], rate[24];
-            fmt_bytes(f.got, got, sizeof(got));
-            if (f.state == DLM_QUEUED) ksnprintf(msg, sizeof(msg), "Waiting to download %s (another one runs) - Ctrl+J shows your downloads", f.name);
-            else if (f.total) {
-                fmt_bytes(f.total, tot, sizeof(tot));
-                fmt_bytes(f.rate, rate, sizeof(rate));
-                ksnprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%)%s%s/s - Ctrl+J shows your downloads", f.name, got, tot,
-                          (uint32_t)((uint64_t)f.got * 100u / f.total), f.rate ? ", " : "", f.rate ? rate : "");
-                if (!f.rate) { char* s = strstr(msg, "/s - "); if (s) memmove(s, s + 2, strlen(s + 2) + 1); }
-            } else ksnprintf(msg, sizeof(msg), "Downloading %s - %s so far - Ctrl+J shows your downloads", f.name, got);
-            if (strcmp(msg, g_dl_follow_msg)) {
-                g_status_tab = ft;
-                set_status(msg, 0);
-                g_status_tab = NULL;
-                kstrlcpy(g_dl_follow_msg, ft->status, sizeof(g_dl_follow_msg));
-            }
-        }
-    }
-    if (gen == last_gen) return;
-    last_gen = gen;
-    dlm_info_t d;
-    for (int i = 0; i < 8 && dlm_get(i, &d); i++) {
-        if (d.id <= g_dl_announced) break;
-        if (d.state != DLM_DONE && d.state != DLM_FAILED) continue;
-        g_dl_announced = d.id;
-        char msg[200];
-        if (d.state == DLM_DONE) {
-            char sz[24];
-            fmt_bytes(d.got, sz, sizeof(sz));
-            ksnprintf(msg, sizeof(msg), "Downloaded %s (%s) - the arrow (or Ctrl+J) shows your downloads", d.name, sz);
-            g_dl_new = 1;
-        } else ksnprintf(msg, sizeof(msg), "Download failed: %s - %s", d.name, d.err);
-        /* told where it was started (if that tab is still there), else in the one shown */
-        tab_t* where = cur_tab();
-        for (int k = 0; k < g_ntabs; k++) if (d.id == g_dl_follow && (void*)g_tabs[k] == g_dl_follow_tab) where = g_tabs[k];
-        if (d.id == g_dl_follow) g_dl_follow = 0;
-        g_status_tab = where;
-        set_status(msg, d.state != DLM_DONE);
-        g_status_tab = NULL;
-        break;
-    }
-    g_gen++;
-}
-
-static void draw_clipped(int x, int y, const char* s, int max_chars, uint32_t fg, uint32_t bg, int tail) {
-    char buf[160];
-    int n = (int)strlen(s);
-    if (max_chars > (int)sizeof(buf) - 1) max_chars = (int)sizeof(buf) - 1;
-    if (max_chars < 1) return;
-    if (n <= max_chars) { gfx_draw_text(x, y, s, fg, bg); return; }
-    if (tail) {                                     /* keep the end visible (typing) */
-        kstrlcpy(buf, s + n - max_chars, sizeof(buf));
-        buf[0] = '<';
-    } else {
-        memcpy(buf, s, (size_t)max_chars);
-        buf[max_chars] = 0;
-        buf[max_chars - 1] = '>';
-    }
-    gfx_draw_text(x, y, buf, fg, bg);
-}
-
-/* ── the toolbar's icons, drawn: 13x13 or so around cx, cy ─────────── */
-
-/* back (dir -1) / forward (+1): a shaft and a head */
-static void ic_arrow(int cx, int cy, int dir, uint32_t c) {
-    gfx_fill_rect(cx - 5, cy - 1, 11, 2, c);
-    int tip = cx + dir * 5;
-    for (int i = 0; i < 5; i++) {
-        int x = tip - dir * i - (dir > 0 ? 1 : 0);
-        gfx_fill_rect(x, cy - 1 - i, 2, 2, c);
-        gfx_fill_rect(x, cy - 1 + i, 2, 2, c);
-    }
-}
-
-/* reload: a ring open at the top right, its end an arrowhead */
-static void ic_reload(int cx, int cy, uint32_t c) {
-    for (int dy = -6; dy <= 6; dy++)
-        for (int dx = -6; dx <= 6; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 < 20 || d2 > 38) continue;
-            if (dx > 0 && dy < 0 && -dy > dx / 2) continue;           /* the opening */
-            gfx_fill_rect(cx + dx, cy + dy, 1, 1, c);
-        }
-    for (int i = 0; i < 4; i++) gfx_fill_rect(cx + 1 + i, cy - 9 + i, 1, 2 * (3 - i) + 1, c);
-}
-
-/* stop (while a page loads): an X */
-static void ic_stop(int cx, int cy, uint32_t c) {
-    for (int i = -4; i <= 4; i++) {
-        gfx_fill_rect(cx + i, cy + i, 2, 1, c);
-        gfx_fill_rect(cx + i, cy - i, 2, 1, c);
-    }
-}
-
-/* home: a house - roof, walls, a door */
-static void ic_home(int cx, int cy, uint32_t c, uint32_t bg) {
-    for (int i = 0; i < 7; i++) gfx_fill_rect(cx - i, cy - 7 + i, 2 * i + 1, 1, c);
-    gfx_fill_rect(cx - 5, cy, 11, 6, c);
-    gfx_fill_rect(cx - 1, cy + 2, 3, 4, bg);
-}
-
-enum { IC_BACK, IC_FWD, IC_RELOAD, IC_STOP, IC_HOME };
-
-static void icon_button(int x, int y, int w, int kind, int enabled) {
-    uint32_t base = enabled ? 0x00303740u : 0x00262B33u, c = enabled ? C_TEXT : 0x00707A88u;
-    tool_button(x, y, w, "", enabled);
-    int cx = x + w / 2, cy = y + (TOOL_H - 2) / 2;
-    switch (kind) {
-    case IC_BACK:   ic_arrow(cx, cy, -1, c); break;
-    case IC_FWD:    ic_arrow(cx, cy, 1, c); break;
-    case IC_RELOAD: ic_reload(cx, cy + 1, c); break;
-    case IC_STOP:   ic_stop(cx - 1, cy, c); break;
-    case IC_HOME:   ic_home(cx, cy + 1, c, base); break;
-    }
-}
-
-/* a padlock: https */
-static void ic_lock(int x, int y, uint32_t c, uint32_t bg) {
-    gfx_fill_rect(x + 2, y, 5, 5, c);                /* the shackle */
-    gfx_fill_rect(x + 3, y + 1, 3, 4, bg);
-    gfx_fill_rect(x, y + 4, 9, 7, c);                /* the body */
-}
-
-/* the part of an address in its colour; how many columns it took */
-static int addr_part(int x, int y, const char* s, int n, int maxc, uint32_t fg, uint32_t bg) {
-    char buf[200];
-    if (n <= 0 || maxc <= 0) return 0;
-    int nb = u8_byte_at_col(s, n, maxc);
-    if (nb > (int)sizeof(buf) - 1) nb = (int)sizeof(buf) - 1;
-    memcpy(buf, s, (size_t)nb);
-    buf[nb] = 0;
-    gfx_draw_text(x, y, buf, fg, bg);
-    return u8_width(buf, nb);
-}
-
-/* the address bar: focused, the text being edited with its caret (all of
- * it selected right after the click); else the address as Chrome shows
- * it - a padlock and no "https://", the host dark and the rest grey */
-static void draw_addr_bar(tab_t* t, int x0, int ty, int aw) {
-    uint32_t abg = g_addr_focus ? 0x00FFFFFFu : 0x00E8EAEDu;
-    gfx_fill_rect(x0 + 1, ty, aw - 2, TOOL_H - 2, abg);              /* (rounded a little) */
-    gfx_fill_rect(x0, ty + 1, aw, TOOL_H - 4, abg);
-    if (g_addr_focus) {
-        gfx_fill_rect(x0 + 1, ty, aw - 2, 1, 0x001A73E8u);
-        gfx_fill_rect(x0 + 1, ty + TOOL_H - 3, aw - 2, 1, 0x001A73E8u);
-        gfx_fill_rect(x0, ty + 1, 1, TOOL_H - 4, 0x001A73E8u);
-        gfx_fill_rect(x0 + aw - 1, ty + 1, 1, TOOL_H - 4, 0x001A73E8u);
-    }
-    const char* a = t ? t->addr : "";
-    int len = (int)strlen(a);
-    if (g_addr_focus) {
-        int maxc = (aw - 12) / 8;
-        if (g_addr_cur > len) g_addr_cur = len;
-        if (g_addr_view > g_addr_cur) g_addr_view = g_addr_cur;
-        while (u8_width(a + g_addr_view, g_addr_cur - g_addr_view) > maxc - 1) g_addr_view = u8_next(a, len, g_addr_view);
-        int from = g_addr_all ? 0 : g_addr_view;
-        if (g_addr_all && len) {
-            int cols = u8_width(a, u8_byte_at_col(a, len, maxc));
-            gfx_fill_rect(x0 + 4, ty + 4, cols * 8 + 2, 12, 0x00B4D5FEu);
-            addr_part(x0 + 5, ty + 6, a, len, maxc, 0x00101010u, 0x00B4D5FEu);
-        } else {
-            addr_part(x0 + 5, ty + 6, a + from, len - from, maxc, 0x00101010u, abg);
-            gfx_fill_rect(x0 + 5 + gfx_text_width_n(a + g_addr_view, g_addr_cur - g_addr_view), ty + 4, 1, 12, 0x00202020u);
-        }
-        return;
-    }
-    int tx = x0 + 6;
-    const char* host = a;
-    const char* sep = strstr(a, "://");
-    if (!strncasecmp(a, "https://", 8)) {
-        ic_lock(tx, ty + 4, 0x005F6368u, abg);
-        tx += 15;
-        host = a + 8;
-    } else if (sep) host = sep + 3;
-    int maxc = (x0 + aw - 6 - tx) / 8, col = 0;
-    if (host != a && strncasecmp(a, "https://", 8))                   /* http://, file://: grey */
-        col += addr_part(tx, ty + 6, a, (int)(host - a), maxc, 0x005F6368u, abg);
-    int hn = 0;
-    while (host[hn] && host[hn] != '/' && host[hn] != '?' && host[hn] != '#') hn++;
-    col += addr_part(tx + col * 8, ty + 6, host, hn, maxc - col, 0x00202124u, abg);
-    addr_part(tx + col * 8, ty + 6, host + hn, (int)strlen(host + hn), maxc - col, 0x005F6368u, abg);
-}
-
-/* the suggestions under the address bar: each a title and an address */
-static void draw_suggestions(int x0, int y0, int aw) {
-    if (!g_addr_focus || !g_sug_n) return;
-    int h = g_sug_n * SUG_H + 4;
-    gfx_fill_rect(x0 + 3, y0 + 3, aw, h, 0x00101318u);               /* a shadow */
-    gfx_fill_rect(x0, y0, aw, h, 0x00FFFFFFu);
-    gfx_fill_rect(x0, y0 + h - 1, aw, 1, 0x00C0C4CCu);
-    int maxc = (aw - 40) / 8;
-    for (int i = 0; i < g_sug_n; i++) {
-        int ry = y0 + 2 + i * SUG_H;
-        uint32_t bg = i == g_sug_sel ? 0x00E8F0FEu : 0x00FFFFFFu;
-        gfx_fill_rect(x0 + 1, ry, aw - 2, SUG_H, bg);
-        /* a small globe: a page visited before */
-        for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if ((d2 >= 18 && d2 <= 30) || (dx == 0 && d2 <= 30) || (dy == 0 && d2 <= 30))
-                gfx_fill_rect(x0 + 16 + dx, ry + SUG_H / 2 + dy, 1, 1, 0x005F6368u);
-        }
-        const char* title = bh_title(g_sug[i]);
-        const char* url = bh_url(g_sug[i]);
-        const char* shown = !strncasecmp(url, "https://", 8) ? url + 8 : url;
-        const char* top = title[0] ? title : shown;
-        addr_part(x0 + 32, ry + 4, top, (int)strlen(top), maxc, 0x00202124u, bg);
-        addr_part(x0 + 32, ry + 19, shown, (int)strlen(shown), maxc, 0x001A73E8u, bg);
-    }
-}
-
-static void blit_view(int x0, int y0, int w, int h) {
-    int stride, tw, th;
-    uint32_t* dst = fb_target(&stride, &tw, &th);
-    if (!dst) return;
-    uint32_t* src = g_view;
-    int sw = g_vw, sh = g_vh;
-    if (!src) { gfx_fill_rect(x0, y0, w, h, 0x00FFFFFFu); return; }
-    for (int y = 0; y < h; y++) {
-        int ty = y0 + y;
-        if (ty < 0 || ty >= th) continue;
-        if (y >= sh) { gfx_fill_rect(x0, ty, w, 1, 0x00E0E0E0u); continue; }
-        int cw = w < sw ? w : sw;
-        int xs = x0 < 0 ? -x0 : 0;
-        int xe = x0 + cw > tw ? tw - x0 : cw;
-        if (xe > xs) memcpy(dst + (size_t)ty * (size_t)stride + x0 + xs, src + (size_t)y * (size_t)sw + xs, (size_t)(xe - xs) * 4);
-        if (cw < w) gfx_fill_rect(x0 + cw, ty, w - cw, 1, 0x00E0E0E0u);   /* resizing: until re-rendered */
-    }
-}
-
-static void sb_geometry(tab_t* t, int* thumb_y, int* thumb_h) {
-    int track = view_h();
-    int ph = t ? t->page_h : 0;
-    if (ph <= track) { *thumb_y = 0; *thumb_h = track; return; }
-    int h = track * track / ph;
-    if (h < 20) h = 20;
-    int range = ph - track;
-    *thumb_h = h;
-    *thumb_y = (track - h) * (t->scroll > range ? range : t->scroll) / range;
-}
-
-/* tab i's rectangle in the tab bar (window coordinates); width shrinks with many tabs */
-static int tab_width(void) {
-    int avail = g_win.w - 8 - 28;
-    int w = g_ntabs ? avail / g_ntabs : TAB_W;
-    return w > TAB_W ? TAB_W : w;
-}
-
-void browser_draw(const fb_info_t* fi) {
-    (void)fi;
-    if (!g_open) return;
-    int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    int focused = gui_browser_focused();
-    tab_t* t = cur_tab();
-    win_draw_frame(x, y, W, H, TITLE_H - 2, focused, g_win.maxed);
-    char title[160];
-    ksnprintf(title, sizeof(title), "%s - Banana Browser", t && t->title[0] ? t->title : "New tab");
-    win_draw_title(x + 12, y + 8, title, W - 100, focused, win_title_bg(focused));
-    win_draw_buttons(&g_win, 5, 14);
-
-    /* tabs */
-    int tw = tab_width();
-    for (int i = 0; i < g_ntabs; i++) {
-        int tx = x + 4 + i * tw;
-        uint32_t bg = i == g_cur ? 0x00F2F2F2u : 0x003A4250u;
-        uint32_t fg = i == g_cur ? 0x00101010u : C_TEXT;
-        bevel(tx, y + TABS_Y, tw - 2, TAB_H, bg, 0x00808A9Au, 0x00202630u);
-        tab_t* ti = g_tabs[i];
-        const char* label = ti->loading ? "Loading..." : ti->title[0] ? ti->title : "New tab";
-        draw_clipped(tx + 5, y + TABS_Y + 6, label, (tw - 26) / 8, fg, bg, 0);
-        gfx_draw_text(tx + tw - 13, y + TABS_Y + 6, "x", i == g_cur ? 0x00804040u : 0x00C08080u, bg);
-    }
-    int px = x + 4 + g_ntabs * tw;
-    bevel(px, y + TABS_Y, 22, TAB_H, 0x00303740u, 0x00535D6Eu, 0x0015191Fu);
-    gfx_draw_text(px + 7, y + TABS_Y + 6, "+", C_TEXT, 0x00303740u);
-
-    /* toolbar: < > R Hm [address] Go */
-    int ty = y + TOOL_Y;
-    icon_button(x + 4, ty, 26, IC_BACK, t && t->hist_pos > 0);
-    icon_button(x + 32, ty, 26, IC_FWD, t && t->hist_pos < t->hist_n - 1);
-    icon_button(x + 60, ty, 26, t && t->loading ? IC_STOP : IC_RELOAD, 1);
-    icon_button(x + 88, ty, 32, IC_HOME, 1);
-    int aw = addr_w();
-    draw_addr_bar(t, x + ADDR_X, ty, aw);
-    icon_button(x + ADDR_X + aw + 4, ty, 40, IC_FWD, 1);      /* Go */
-    draw_dl_button(x + ADDR_X + aw + 48, ty);
-
-    /* page */
-    int vw = view_w(), vh = view_h();
-    blit_view(x + VIEW_X, y + VIEW_Y, vw, vh);
-    int sx = x + VIEW_X + vw;
-    gfx_fill_rect(sx, y + VIEW_Y, SB_W, vh, 0x002A3038u);
-    int th, tyy;
-    sb_geometry(t, &tyy, &th);
-    bevel(sx + 1, y + VIEW_Y + tyy, SB_W - 2, th, 0x00596678u, 0x007A889Cu, 0x00303844u);
-
-    /* status bar */
-    int sy = y + H - STATUS_H - 2;
-    gfx_fill_rect(x + 3, sy, W - 6, STATUS_H, 0x00161B22u);
-    if (t) draw_clipped(x + 8, sy + 4, t->status, (W - 30) / 8, t->status_err ? C_ERR : C_DIM, 0x00161B22u, 0);
-    gfx_draw_grip(x + W, y + H);
-    draw_suggestions(x + ADDR_X, ty + TOOL_H, aw);     /* over the page, under the address bar */
-
-    /* "Choose a file to upload" */
-    if (g_pick_on && fc_active()) {
-        int fw = W - 40 < 640 ? W - 40 : 640, fh = H - VIEW_Y - 40 < 420 ? H - VIEW_Y - 40 : 420;
-        fc_draw(x + (W - fw) / 2, y + VIEW_Y + 10, fw, fh);
-    }
-
-    /* alert() */
-    if (g_alert[0]) {
-        int aw2 = 420, lines = 1;
-        for (const char* s = g_alert; *s; s++) lines += *s == '\n';
-        if (lines > 8) lines = 8;
-        int ah = 60 + lines * 12;
-        int ax = x + (W - aw2) / 2, ay = y + 120;
-        bevel(ax, ay, aw2, ah, 0x00262C36u, 0x00707C90u, 0x000C0F14u);
-        gfx_fill_rect(ax + 3, ay + 3, aw2 - 6, 16, C_TITLE);
-        gfx_draw_text(ax + 8, ay + 7, "Message from the page", 0x00FFFFFFu, C_TITLE);
-        const char* s = g_alert;
-        for (int l = 0; l < lines && *s; l++) {
-            char line[64];
-            int n = 0;
-            while (*s && *s != '\n' && n < 50) line[n++] = *s++;
-            line[n] = 0;
-            while (*s && *s != '\n') s++;
-            if (*s == '\n') s++;
-            gfx_draw_text(ax + 12, ay + 28 + l * 12, line, C_TEXT, 0x00262C36u);
-        }
-        tool_button(ax + aw2 / 2 - 30, ay + ah - 26, 60, "OK", 1);
-    }
-}
-
-void browser_click(int mx, int my) {
-    if (!browser_contains(mx, my)) return;
-    int lx = mx - g_win.x, ly = my - g_win.y;
-    tab_t* t = cur_tab();
-    g_gen++;
-    if (g_alert[0]) { g_alert[0] = 0; return; }
-    if (g_pick_on && fc_active() && ly >= VIEW_Y) { fc_click(mx, my); return; }
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 5, 14, mx, my);
-        if (b == WIN_BTN_CLOSE) { browser_close(); return; }
-        if (b) { g_render_req = 1; return; }
-        if (win_title_press(&g_win, mx, my)) g_render_req = 1;
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
-    if (ly >= TABS_Y && ly < TABS_Y + TAB_H) {
-        int tw = tab_width();
-        int i = (lx - 4) / tw;
-        if (lx >= 4 && i < g_ntabs) {
-            if (lx - 4 - i * tw >= tw - 16) { push_cmd(CMD_CLOSETAB, i, 0); return; }
-            if (i != g_cur) { g_cur = i; g_sel_on = 0; g_addr_focus = 0; g_render_req = 1; }
-            return;
-        }
-        if (lx >= 4 + g_ntabs * tw && lx < 4 + g_ntabs * tw + 22) { g_go_url[0] = 0; push_cmd(CMD_NEWTAB, 0, 0); }
-        return;
-    }
-    if (ly >= TOOL_Y && ly < TOOL_Y + TOOL_H) {
-        int was = g_addr_focus;
-        g_addr_focus = 0;
-        int aw = addr_w();
-        if (lx >= 4 && lx < 30) push_cmd(CMD_BACK, 0, 0);
-        else if (lx >= 32 && lx < 58) push_cmd(CMD_FWD, 0, 0);
-        else if (lx >= 60 && lx < 86) push_cmd(CMD_RELOAD, 0, 0);
-        else if (lx >= 88 && lx < 120) push_cmd(CMD_HOME, 0, 0);
-        else if (lx >= ADDR_X && lx < ADDR_X + aw && t) {
-            if (!was) addr_focus_all(t);                 /* the first click takes it all (Chrome) */
-            else {                                       /* the next ones put the caret there */
-                int len = (int)strlen(t->addr), col = (lx - ADDR_X - 5 + 4) / 8;
-                g_addr_focus = 1;
-                g_addr_all = 0;
-                if (g_addr_view > len) g_addr_view = len;
-                g_addr_cur = g_addr_view + u8_byte_at_col(t->addr + g_addr_view, len - g_addr_view, col < 0 ? 0 : col);
-            }
-        }
-        else if (lx >= ADDR_X + aw + 48 && lx < ADDR_X + aw + 48 + DLBTN_W) push_cmd(CMD_DOWNLOADS, 0, 0);
-        else if (lx >= ADDR_X + aw + 4 && lx < ADDR_X + aw + 44 && t) addr_go(t);
-        return;
-    }
-    /* a suggestion under the address bar */
-    if (g_addr_focus && g_sug_n && t && lx >= ADDR_X && lx < ADDR_X + addr_w() &&
-        ly >= TOOL_Y + TOOL_H && ly < TOOL_Y + TOOL_H + 2 + g_sug_n * SUG_H) {
-        int i = (ly - TOOL_Y - TOOL_H - 2) / SUG_H;
-        if (i >= 0 && i < g_sug_n) { g_sug_sel = i; addr_go(t); }
-        return;
-    }
-    int vw = view_w(), vh = view_h();
-    if (inside(lx, ly, VIEW_X + vw, VIEW_Y, SB_W, vh)) {
-        int th, tyy;
-        sb_geometry(t, &tyy, &th);
-        int rel = ly - VIEW_Y;
-        if (rel >= tyy && rel < tyy + th) { g_sb_drag = 1; g_sb_drag_dy = rel - tyy; }
-        else if (rel < tyy) scroll_by(-(vh - 40));
-        else scroll_by(vh - 40);
-        return;
-    }
-    if (inside(lx, ly, VIEW_X, VIEW_Y, vw, vh) && t) {
-        /* a click, or the start of a text selection: decided when the button goes up */
-        g_addr_focus = 0;
-        g_press = 1;
-        g_selecting = 0;
-        g_px = lx - VIEW_X;
-        g_py = ly - VIEW_Y + t->scroll;
-        if (g_sel_on) { g_sel_on = 0; g_render_req = 1; }
-    }
-}
-
-void browser_mouse(int mx, int my, int left) {
-    if (!g_open) return;
-    if (win_mouse(&g_win, mx, my, left)) { g_render_req = 1; g_gen++; }
-    tab_t* t = cur_tab();
-    if (!left) {
-        if (g_press && !g_selecting && t) push_cmd(CMD_CLICK, g_px, g_py);
-        g_press = 0;
-        g_selecting = 0;
-        g_sb_drag = 0;
-        return;
-    }
-    if (g_sb_drag && t) {
-        int th, tyy;
-        sb_geometry(t, &tyy, &th);
-        int track = view_h() - th;
-        if (track > 0 && t->page_h > view_h()) {
-            int pos = my - g_win.y - VIEW_Y - g_sb_drag_dy;
-            int ns = pos * (t->page_h - view_h()) / track;
-            if (ns != t->scroll) { t->scroll = ns; g_render_req = 1; }
-        }
-        return;
-    }
-    if (g_press && t) {
-        int lx = mx - g_win.x - VIEW_X, ly = my - g_win.y - VIEW_Y;
-        /* dragging past the top or bottom scrolls */
-        if (ly < 0 && t->scroll > 0) { t->scroll -= 16; g_render_req = 1; }
-        if (ly > view_h() && t->scroll < t->page_h - view_h()) { t->scroll += 16; g_render_req = 1; }
-        int px = lx, py = ly + t->scroll;
-        if (!g_selecting && (px - g_px) * (px - g_px) + (py - g_py) * (py - g_py) > 16) g_selecting = 1;
-        if (g_selecting && (px != g_sx || py != g_sy)) {
-            g_sx = px;
-            g_sy = py;
-            g_sel_on = 1;
-            g_render_req = 1;
-        }
-    }
-}
-
-void browser_fkey(int k) {
-    if (KEYF_CODE(k) == KEYF_F1 + 4) push_cmd(CMD_RELOAD, 0, 0);   /* F5 */
-}
-
-/* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */
-win_geom_t* browser_geom(void) { return &g_win; }
