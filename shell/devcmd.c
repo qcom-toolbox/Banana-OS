@@ -8,6 +8,7 @@
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/gui.h"
+#include "../kernel/blockdev.h"
 #include "../kernel/gpu.h"
 #include "../kernel/timer.h"
 #include "../kernel/gpu_i915.h"
@@ -282,6 +283,14 @@ int devcmd_dispatch(int argc, char** argv) {
         return 1;
     }
     if (!strcmp(sub, "rescan")) { usb_rescan(); sub = ""; }
+    if (!strcmp(sub, "eject")) {                   /* (Device Manager's Eject: every volume of the drive) */
+        blockdev_t* bd = argc > 2 ? blockdev_find(argv[2]) : NULL;
+        if (!bd) { say("usage: devmgr eject DRIVE   (usb0, sd0... - lsblk)"); return 1; }
+        blockdev_eject_all(bd);
+        terminal_write(bd->name);
+        say(": safe to remove");
+        return 1;
+    }
     int n;
     device_t* d = scan(&n);
     if (!d) return 1;
@@ -300,7 +309,7 @@ int devcmd_dispatch(int argc, char** argv) {
             for (int i = 0; i < n && idx < 0; i++) if (has_text(d[i].name, q) || !strcasecmp(d[i].driver, q)) idx = i;
         if (idx < 0 || idx >= n) say("devmgr: no such device (devmgr lists them with their numbers)");
         else show(&d[idx], idx);
-    } else say("usage: devmgr [-c | show N|NAME | problems | rescan | gui]   lspci [-v] [-n]");
+    } else say("usage: devmgr [-c | show N|NAME | problems | rescan | eject DRIVE | gui]   lspci [-v] [-n]");
     kfree(d);
     return 1;
 }

@@ -545,3 +545,40 @@ int devices_scan(device_t* out, int max) {
     }
     return s.n;
 }
+
+/* /proc/devscan: devices_scan() for Device Manager (apps/devmgr), a line
+ * each. First "gen HEX" - it changes when a USB device or a drive comes or
+ * goes - then per device
+ *   dev CAT STATUS KIND PARENT BUS DEV FN SECONDARY SLOT<TAB>NAME<TAB>DRIVER
+ *       <TAB>MAKER<TAB>LOC<TAB>HWID<TAB>KEY[<TAB>RESOURCE...]
+ * full 0: only the gen line (/proc/devgen, cheap). The bytes written. */
+uint32_t devices_print(char* out, uint32_t cap, int full) {
+    if (!out || cap < 24) return 0;
+    uint32_t n = 0, s = (uint32_t)usb_device_count() * 31u;
+    for (int i = 0; i < BLOCKDEV_MAX; i++) {
+        blockdev_t* bd = blockdev_get(i);
+        if (bd && bd->present) s = s * 16777619u ^ (uint32_t)(i + 1) ^ (uint32_t)bd->nvol << 8;
+    }
+    n += (uint32_t)ksnprintf(out, cap, "gen %x\n", s);
+    if (!full) return n;
+    device_t* d = (device_t*)kmalloc(sizeof(device_t) * DEV_MAX);
+    if (!d) return n;
+    int k = devices_scan(d, DEV_MAX);
+    for (int i = 0; i < k && n < cap; i++) {
+        const device_t* v = &d[i];
+        int w = ksnprintf(out + n, cap - n, "dev %d %d %d %d %u %u %u %u %d\t%s\t%s\t%s\t%s\t%s\t%s",
+                          v->cat, v->status, v->kind, v->parent, v->bus, v->dev, v->fn, v->secondary, v->slot,
+                          v->name, v->driver, v->maker, v->loc, v->hwid, v->key);
+        if (w < 0 || (uint32_t)w >= cap - n) break;
+        n += (uint32_t)w;
+        for (int r = 0; r < v->nres && r < DEV_RES && n < cap; r++) {
+            w = ksnprintf(out + n, cap - n, "\t%s", v->res[r]);
+            if (w < 0 || (uint32_t)w >= cap - n) { w = 0; break; }
+            n += (uint32_t)w;
+        }
+        if (n + 1 < cap) out[n++] = '\n';
+    }
+    if (n < cap) out[n] = 0; else out[cap - 1] = 0;
+    kfree(d);
+    return n;
+}

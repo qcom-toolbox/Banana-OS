@@ -7,7 +7,7 @@
 #include "fb.h"
 
 /*
- * "Device Manager", like Windows: the computer's devices by type or by
+ * "Device Manager" (apps/devmgr, in ring 3), like Windows: the computer's devices by type or by
  * connection, each one's driver, status and resources (kernel/devices.c).
  * Open it from the Start menu (All Programs), the desktop's right-click
  * menu, or `devmgr gui` (devmgmt.msc) in a terminal; `devmgr` lists the
@@ -25,6 +25,9 @@ void devmgr_rclick(int mx, int my);
 void devmgr_wheel(int mx, int my, int dz);
 uint32_t devmgr_signature(void);
 int  devmgr_navkey(int code);       /* kbnav.h keys */
-win_geom_t* devmgr_geom(void);
+void devmgr_resize(int w, int h);  /* the app window's client area (apps/devmgr) */
+
+/* devdata.c: what /proc/devscan last said changed (a USB device, a drive) */
+uint32_t devices_generation(void);
 
 #endif

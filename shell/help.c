@@ -541,7 +541,7 @@ static const page_t PAGES[] = {
     { "mkfs.exfat", "disks", "mkfs.exfat [-n LABEL] DISK[pN]", "format as exFAT",
       "Formats a partition or a whole disk without a partition table as exFAT (files bigger than 4 GB; read by Windows, "
       "macOS and Linux).", "-n LABEL|the volume's name (11 letters)", "mkfs.exfat -n BIG usb0p1", "mkfs.fat, diskmgr" },
-    { "devmgr", "hardware", "devmgr [-c | show N|NAME | problems | rescan | gui]", "Device Manager: every device and its driver",
+    { "devmgr", "hardware", "devmgr [-c | show N|NAME | problems | rescan | eject DRIVE | gui]", "Device Manager: every device and its driver",
       "Lists the computer's devices by type, as Windows' Device Manager does - disk drives, display adapters, keyboards, "
       "network adapters, processors, USB controllers... - with the driver that runs each one; ! marks a device with no driver "
       "(under Other devices). -c shows them by connection: each under the bridge, controller or hub it is plugged into. "

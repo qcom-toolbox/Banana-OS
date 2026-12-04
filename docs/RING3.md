@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager and Notepad done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -164,6 +164,20 @@ keys typed into the front window, so the apps can be driven from the
 serial line. `tools/test_notepad_vm.py`: 7 checks; the window is up
 154 ms after `notepad FILE`, the app uses 2.8 MB, 0% of a core while
 open. The kernel loses 1080 lines.
+
+### Device Manager (done)
+
+- **What it reads**: `/proc/devscan`, the kernel's device scan
+  (`devices_scan()`, the same list `devmgr` prints) as text, a device a
+  line; `/proc/devgen`, one line that changes when a USB device or a drive
+  comes or goes - read once a second, the whole list only then.
+- **What it asks for**: `devmgr rescan`, the new `devmgr eject DRIVE`
+  (every volume of the drive), `beep`, and `settings screen | keyboard |
+  mouse | network` (new pages for the command).
+
+`tools/test_devmgr_vm.py`: 9 checks with a USB stick; the window is up
+137-145 ms after `devmgr gui`, the app uses 2.1 MB, 0-1% of a core while
+open. The kernel loses 691 lines.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

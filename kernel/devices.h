@@ -43,6 +43,9 @@ typedef struct {
 
 /* fills out (up to max) and returns how many */
 int         devices_scan(device_t* out, int max);
+/* /proc/devscan: the same as text, for Device Manager in ring 3 (the bytes written) */
+/* (full 0: only its first line, /proc/devgen - a cheap look for plugged devices) */
+uint32_t    devices_print(char* out, uint32_t cap, int full);
 const char* device_category_name(int cat);   /* English: wrap in _() to show */
 const char* device_status_text(const device_t* d);
 /* "Intel Corporation", NULL */

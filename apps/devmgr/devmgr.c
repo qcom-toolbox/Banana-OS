@@ -12,9 +12,7 @@
 #include "utf8.h"
 #include "gui.h"
 #include "audio.h"
-#include "blockdev.h"
-#include "settings.h"
-#include "../usb/usbcore.h"
+#include "kport.h"
 
 /*
  * Device Manager, like Windows': every device of the computer in a tree -
@@ -44,7 +42,10 @@
 #define C_ACCENT TCL(0x0067C0)
 #define C_WARN   0x00F2C230u
 
-static win_geom_t g_win = { .x = 70, .y = 40, .w = 720, .h = 500, .min_w = 520, .min_h = 340 };
+/* the app's window (apps/devmgr): its client area is the window below the
+ * title bar the kernel's copy drew itself */
+#define TOP (TITLE_H + 2)
+static win_geom_t g_win = { .x = 0, .y = -TOP, .w = 720, .h = 500 + TOP, .min_w = 520, .min_h = 340, .maxed = 1 };
 static int        g_open;
 static uint32_t   g_gen = 1;
 static device_t*  g_dev;
@@ -99,14 +100,7 @@ static int text_w(const char* s) { return gfx_text_width(s); }
 /* ── the devices ── */
 
 /* the USB devices and the drives there are: a new scan when it changes */
-static uint32_t hw_signature(void) {
-    uint32_t s = (uint32_t)usb_device_count() * 31u;
-    for (int i = 0; i < BLOCKDEV_MAX; i++) {
-        blockdev_t* bd = blockdev_get(i);
-        if (bd && bd->present) s = s * 16777619u ^ (uint32_t)(i + 1) ^ (uint32_t)bd->nvol << 8;
-    }
-    return s;
-}
+static uint32_t hw_signature(void) { return devices_generation(); }   /* (/proc/devscan: devdata.c) */
 
 static void build_rows(void);
 
@@ -437,25 +431,24 @@ static void do_action(int id) {
     g_gen++;
     switch (id) {
     case A_SCAN:
-        usb_rescan();
+        kport_cmd("devmgr rescan");
         rescan();
         ksnprintf(g_status, sizeof(g_status), "%s", _("Looked for hardware changes"));
         break;
     case A_EJECT: {
         if (g_sel_kind != R_DEV || g_sel_idx >= g_n) break;
-        blockdev_t* bd = blockdev_find(g_dev[g_sel_idx].key);
-        if (bd) {
-            blockdev_eject_all(bd);
-            ksnprintf(g_status, sizeof(g_status), "%s: %s", bd->name, _("safe to remove"));
-        }
+        const char* key = g_dev[g_sel_idx].key;
+        if (key[0] && kport_cmd("devmgr eject %s", key) == 0)
+            ksnprintf(g_status, sizeof(g_status), "%s: %s", key, _("safe to remove"));
         rescan();
         break;
     }
-    case A_SOUND: audio_beep(660, 250); break;
-    case A_SETTINGS_SCREEN:   gui_open_settings_page(SETTINGS_PAGE_SCREEN); break;
-    case A_SETTINGS_KEYBOARD: gui_open_settings_page(SETTINGS_PAGE_KEYBOARD); break;
-    case A_SETTINGS_MOUSE:    gui_open_settings_page(SETTINGS_PAGE_MOUSE); break;
-    case A_SETTINGS_NETWORK:  gui_open_settings_page(SETTINGS_PAGE_NETWORK); break;
+    /* (what the kernel's copy called: the shell's commands, as this app's user) */
+    case A_SOUND: kport_cmd("beep 660 250"); break;
+    case A_SETTINGS_SCREEN:   kport_cmd("settings screen"); break;
+    case A_SETTINGS_KEYBOARD: kport_cmd("settings keyboard"); break;
+    case A_SETTINGS_MOUSE:    kport_cmd("settings mouse"); break;
+    case A_SETTINGS_NETWORK:  kport_cmd("settings network"); break;
     }
 }
 
@@ -492,7 +485,6 @@ void devmgr_open(void) {
     /* the devices without a driver: shown at once (as Windows does) */
     for (int i = 0; i < g_n; i++) if (g_dev[i].status == DS_NODRIVER) g_cat_open[DC_OTHER] = 1;
     build_rows();
-    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -505,7 +497,12 @@ void devmgr_close(void) {
 
 int devmgr_is_open(void) { return g_open; }
 int devmgr_contains(int mx, int my) { return g_open && inside(mx, my, g_win.x, g_win.y, g_win.w, g_win.h); }
-win_geom_t* devmgr_geom(void) { return &g_win; }
+/* the app's window: its client area w x h (apps/devmgr/main.c) */
+void devmgr_resize(int w, int h) {
+    g_win.w = w;
+    g_win.h = h + TOP;
+    g_gen++;
+}
 
 uint32_t devmgr_signature(void) {
     if (!g_open) return 0;
@@ -521,11 +518,7 @@ void devmgr_draw(const fb_info_t* fi) {
     if (!g_open) return;
     kbnav_begin(&g_nav);
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    win_draw_frame_ex(x, y, W, H, TITLE_H - 2, 1, g_win.maxed, C_CHROME, C_WHITE, C_FRAME);
-    icon(DC_SYSTEM, x + 6, y + 3);
-    gfx_draw_text(x + 28, y + 8, _("Device Manager"), C_TEXT, C_WHITE);
-    win_draw_buttons(&g_win, 4, 12);
-    gfx_fill_rect(x + 1, y + TITLE_H + 1, W - 2, 1, C_LINE);
+    gfx_fill_rect(0, 0, W, H + y, C_CHROME);          /* (the desktop draws the frame and title) */
     draw_toolbar();
     if (!g_dev) { gfx_draw_text(x + 10, y + 60, "out of memory", C_TEXT, C_CHROME); return; }
     keep_visible();
@@ -543,7 +536,6 @@ void devmgr_draw(const fb_info_t* fi) {
         if (probs) ksnprintf(b + strlen(b), sizeof(b) - strlen(b), ", %d %s", probs, _("without a driver"));
     }
     text_cut(x + 8, sy + 6, b, (W - 30) / 8, C_DIM, C_CHROME);
-    gfx_draw_grip(x + W, y + H);
     kbnav_draw(&g_nav, C_ACCENT);
 }
 
@@ -562,16 +554,7 @@ static void choose_row(int r) {
 
 void devmgr_click(int mx, int my) {
     if (!devmgr_contains(mx, my)) return;
-    int ly = my - g_win.y;
     g_gen++;
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 4, 12, mx, my);
-        if (b == WIN_BTN_CLOSE) { devmgr_close(); return; }
-        if (b) return;
-        win_title_press(&g_win, mx, my);
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
     kbnav_mouse(&g_nav);
     int ty = g_win.y + TITLE_H + 4;
     for (int i = 0; i < 3; i++)
@@ -610,9 +593,7 @@ void devmgr_rclick(int mx, int my) {
     ctxmenu_open(mx, my, items, n, menu_cb, NULL);
 }
 
-void devmgr_mouse(int mx, int my, int left) {
-    if (win_mouse(&g_win, mx, my, left)) g_gen++;
-}
+void devmgr_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 
 void devmgr_wheel(int mx, int my, int dz) {
     (void)mx; (void)my;

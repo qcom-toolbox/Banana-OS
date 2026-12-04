@@ -45,7 +45,6 @@ static int g_screenshot_requested;
 #include "nettray.h"
 #include "shortcut.h"
 #include "launcher.h"
-#include "devmgr.h"
 #include "diskmgr.h"
 #include "settings.h"
 #include "pkg.h"
@@ -165,7 +164,7 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom;
 static const app_t g_apps[APP_COUNT] = {
     { explorer_is_open, explorer_draw, explorer_contains, explorer_click, explorer_mouse, explorer_signature, explorer_close, explorer_rclick_menu, "Files" },
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
@@ -174,7 +173,7 @@ static const app_t g_apps[APP_COUNT] = {
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
     { settings_is_open, settings_draw, settings_contains, settings_click, settings_mouse, settings_signature, settings_close, settings_rclick, "Settings" },
     { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
-    { devmgr_is_open, devmgr_draw, devmgr_contains, devmgr_click, devmgr_mouse, devmgr_signature, devmgr_close, devmgr_rclick, "Device Manager" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Device Manager" },   /* (an app now: apps/devmgr) */
     { diskmgr_is_open, diskmgr_draw, diskmgr_contains, diskmgr_click, diskmgr_mouse, diskmgr_signature, diskmgr_close, diskmgr_rclick, "Disk Management" },
     { appwin_is_open, appwin_draw, appwin_contains, appwin_click, appwin_mouse, appwin_signature, appwin_close_all, appwin_rclick, "App" },
 };
@@ -210,7 +209,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, devmgr_wheel, diskmgr_wheel, appwin_wheel,
+    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, diskmgr_wheel, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1307,7 +1306,7 @@ static win_geom_t* app_geom(int a) {
     case APP_TASKMGR:   return &g_tm_geom;
     case APP_SETTINGS:  return settings_geom();
     case APP_INSTALLER: return installer_geom();
-    case APP_DEVMGR: return devmgr_geom();
+    case APP_DEVMGR: return &g_dm_geom;
     case APP_DISKMGR: return diskmgr_geom();
     default:            return NULL;
     }
@@ -3327,7 +3326,6 @@ static void gui_poll_body(void) {
                     int took = 0;
                     if (code) {
                         if (g_front_app == APP_SETTINGS) took = settings_navkey(code);
-                        else if (g_front_app == APP_DEVMGR) took = devmgr_navkey(code);
                         else if (g_front_app == APP_DISKMGR) took = diskmgr_navkey(code);
                         else took = launcher_navkey(code);
                     }
@@ -3924,6 +3922,16 @@ static void open_notepad(const char* path) {
     if (pkg_run("notepad", path && *path ? 2 : 1, argv, 1, err, sizeof(err)) < 0) klog("gui: notepad: %s\n", err);
 }
 
+/* an app of the desktop's that runs once (Device Manager): its window to the
+ * front if it runs, else started */
+static void open_app_once(const char* name) {
+    int id = appwin_of_app(name);
+    if (id >= 0) { win_activate(WK_APPWIN << 8 | id); return; }
+    char err[96];
+    char* argv[1] = { (char*)name };
+    if (pkg_run(name, 1, argv, 1, err, sizeof(err)) < 0) klog("gui: %s: %s\n", name, err);
+}
+
 static void do_action(int act) {
     g_menu_open = 0;
     switch (act) {
@@ -3934,7 +3942,7 @@ static void do_action(int act) {
     case ACT_NOTEPAD: open_notepad(NULL); break;
     case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
     case ACT_TASKMGR: open_taskmgr(NULL); break;
-    case ACT_DEVMGR: devmgr_open(); g_app_min[APP_DEVMGR] = 0; raise_app(APP_DEVMGR); break;
+    case ACT_DEVMGR: open_app_once("devmgr"); break;
     case ACT_DISKMGR: diskmgr_open(); g_app_min[APP_DISKMGR] = 0; raise_app(APP_DISKMGR); break;
     case ACT_SETTINGS: settings_open(); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
     case ACT_WALLPAPER: settings_open_page(SETTINGS_PAGE_DISPLAY); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;

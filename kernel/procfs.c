@@ -31,6 +31,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "msi.h"
 #include "lockstat.h"
 #include "sysload.h"
+#include "devices.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -376,7 +377,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -474,6 +475,16 @@ char* procfs_read(const char* apath, uint32_t* len) {
             char* t = (char*)kmalloc(2048);
             if (t) { numa_print(t, 2048); sb_puts(&s, t); }
             kfree(t);
+        }
+        else if (!strcmp(name, "devscan")) {           /* (Banana OS's own: Device Manager's list, kernel/devices.c) */
+            char* t = (char*)kmalloc(131072);
+            if (t) { devices_print(t, 131072, 1); sb_puts(&s, t); }
+            kfree(t);
+        }
+        else if (!strcmp(name, "devgen")) {
+            char t[32];
+            devices_print(t, sizeof(t), 0);
+            sb_puts(&s, t);
         }
         else if (!strcmp(name, "sysload")) {           /* (Banana OS's own: the Task Manager's numbers, kernel/sysload.c) */
             char* t = (char*)kmalloc(65536);
