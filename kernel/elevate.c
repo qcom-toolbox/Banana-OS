@@ -177,6 +177,7 @@ const char* elevate_cmd_privileged(int argc, char** argv) {
     if (is(c, "install")) return sysinfo_live_boot() ? NULL : "install Banana OS on a disk";   /* (the live system: anyone) */
     if (is(c, "update") || is(c, "repair")) return "update the system";
     if (is(c, "diskpart") || is(c, "mkfs.fat") || is(c, "mkfs.vfat") || is(c, "mkfs.exfat")) return "change the disks";
+    if (is(c, "diskmgr")) return s && (is(s, "init") || is(s, "create") || is(s, "format") || is(s, "delete")) ? "change the disks" : NULL;
     if (is(c, "fsck") || is(c, "e2fsck")) return "check and repair the disk";
     if (is(c, "hostname")) return s ? "change the computer's name" : NULL;
     if (is(c, "timezone")) return s ? "change the time zone" : NULL;

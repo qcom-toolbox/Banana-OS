@@ -45,7 +45,6 @@ static int g_screenshot_requested;
 #include "nettray.h"
 #include "shortcut.h"
 #include "launcher.h"
-#include "diskmgr.h"
 #include "settings.h"
 #include "pkg.h"
 #include "image.h"
@@ -164,7 +163,7 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom, g_dm_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom;
 static const app_t g_apps[APP_COUNT] = {
     { explorer_is_open, explorer_draw, explorer_contains, explorer_click, explorer_mouse, explorer_signature, explorer_close, explorer_rclick_menu, "Files" },
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
@@ -174,7 +173,7 @@ static const app_t g_apps[APP_COUNT] = {
     { settings_is_open, settings_draw, settings_contains, settings_click, settings_mouse, settings_signature, settings_close, settings_rclick, "Settings" },
     { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Device Manager" },   /* (an app now: apps/devmgr) */
-    { diskmgr_is_open, diskmgr_draw, diskmgr_contains, diskmgr_click, diskmgr_mouse, diskmgr_signature, diskmgr_close, diskmgr_rclick, "Disk Management" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Disk Management" },   /* (an app now: apps/diskmgr) */
     { appwin_is_open, appwin_draw, appwin_contains, appwin_click, appwin_mouse, appwin_signature, appwin_close_all, appwin_rclick, "App" },
 };
 static int g_front_app = -1;                        /* -1: a terminal window is in front */
@@ -209,7 +208,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, diskmgr_wheel, appwin_wheel,
+    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, NULL, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1307,7 +1306,7 @@ static win_geom_t* app_geom(int a) {
     case APP_SETTINGS:  return settings_geom();
     case APP_INSTALLER: return installer_geom();
     case APP_DEVMGR: return &g_dm_geom;
-    case APP_DISKMGR: return diskmgr_geom();
+    case APP_DISKMGR: return &g_dk_geom;
     default:            return NULL;
     }
 }
@@ -3326,13 +3325,11 @@ static void gui_poll_body(void) {
                     int took = 0;
                     if (code) {
                         if (g_front_app == APP_SETTINGS) took = settings_navkey(code);
-                        else if (g_front_app == APP_DISKMGR) took = diskmgr_navkey(code);
                         else took = launcher_navkey(code);
                     }
                     if (!took) {
                         if (code == KB_ESC) c = 27;
                         if (g_front_app == APP_SETTINGS) settings_key(c);
-                        else if (g_front_app == APP_DISKMGR) diskmgr_key(c);      /* (its dialog's fields) */
                         else if (c == 27) g_apps[g_front_app].close();
                     }
                     g_force_redraw = 1;
@@ -3943,7 +3940,7 @@ static void do_action(int act) {
     case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
     case ACT_TASKMGR: open_taskmgr(NULL); break;
     case ACT_DEVMGR: open_app_once("devmgr"); break;
-    case ACT_DISKMGR: diskmgr_open(); g_app_min[APP_DISKMGR] = 0; raise_app(APP_DISKMGR); break;
+    case ACT_DISKMGR: open_app_once("diskmgr"); break;
     case ACT_SETTINGS: settings_open(); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
     case ACT_WALLPAPER: settings_open_page(SETTINGS_PAGE_DISPLAY); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
     case ACT_QUIT: gui_set_enabled(0); break;

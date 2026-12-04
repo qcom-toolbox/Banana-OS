@@ -23,5 +23,7 @@ const char* kport_find(const char* kind, int i);
 
 /* a system command (banana_api_t's kcmd), its output thrown away: its status */
 int  kport_cmd(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+/* ... with what it printed in out (cap bytes, NUL-ended) */
+int  kport_cmd_out(char* out, int cap, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 
 #endif

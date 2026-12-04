@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -178,6 +178,23 @@ open. The kernel loses 1080 lines.
 `tools/test_devmgr_vm.py`: 9 checks with a USB stick; the window is up
 137-145 ms after `devmgr gui`, the app uses 2.1 MB, 0-1% of a core while
 open. The kernel loses 691 lines.
+
+### Disk Management (done)
+
+- **What it reads**: `/proc/diskscan`, the kernel's disk and partition
+  list (`dp_print()` in `kernel/diskpart.c`), a disk, a free gap or a
+  partition a line; `/proc/devgen` once a second, the whole list only when
+  it changes.
+- **What it asks for**: `diskmgr init | create | format | delete | mount |
+  unmount ... -y`, the commands the shell already had, run as the user who
+  is logged in. Changing a disk (init, create, format, delete) now needs an
+  administrator, checked in `kernel/elevate.c` - before, the code being in
+  the kernel was the check.
+
+`tools/test_diskmgr_vm.py`: 8 checks with a 64 MiB USB stick (delete a
+volume with the keys, make it again from the command line, a user who is no
+administrator refused); the window is up 131-158 ms after `diskmgr gui`,
+the app uses 2.3 MB, 0% of a core while open. The kernel loses 708 lines.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

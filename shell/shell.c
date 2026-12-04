@@ -2788,7 +2788,12 @@ static void dispatch_plain(const char* line, int persona) {
     int argc = shell_split_args(buf, argv, 12);
     const char* what = elevate_cmd_privileged(argc, argv);
     if (!what) { dispatch_checked(line, persona); return; }
-    if (!elevate_silent(c->uid, UID_ROOT, app_kcmd_session(), argv[0])) {
+    /* (a desktop app's command - no terminal to type doas in: the desktop asks, as for the app API) */
+    uint32_t sess = app_kcmd_session();
+    int ok = sess == ELEVATE_DESKTOP && task_current_pid() > 0
+           ? elevate_request(c->uid, sess, argc ? argv[0] : "", what)
+           : elevate_silent(c->uid, UID_ROOT, sess, argv[0]);
+    if (!ok) {
         terminal_write_color(argc ? argv[0] : "", VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         terminal_write_color(": an administrator's rights are needed to ", VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         terminal_write_color(what, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);

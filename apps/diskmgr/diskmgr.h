@@ -25,6 +25,9 @@ void diskmgr_wheel(int mx, int my, int dz);
 void diskmgr_key(char c);            /* typed characters (its dialog) */
 uint32_t diskmgr_signature(void);
 int  diskmgr_navkey(int code);       /* kbnav.h keys */
-win_geom_t* diskmgr_geom(void);
+void diskmgr_resize(int w, int h);  /* the app window's client area (apps/diskmgr) */
+
+/* dpcmd.c: changes when a drive or a USB device comes or goes */
+uint32_t dp_generation(void);
 
 #endif

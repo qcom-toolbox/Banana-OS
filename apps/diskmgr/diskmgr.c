@@ -11,8 +11,7 @@
 #include "kbnav.h"
 #include "utf8.h"
 #include "gui.h"
-#include "blockdev.h"
-#include "../usb/usbcore.h"
+#include "kport.h"
 
 /*
  * "Disk Management", like Windows': the volumes in a list at the top, and
@@ -43,7 +42,10 @@
 #define C_SYS    0x00406080u
 #define C_UNALLOC 0x00101010u
 
-static win_geom_t g_win = { .x = 20, .y = 24, .w = 760, .h = 530, .min_w = 560, .min_h = 380 };
+/* the app's window (apps/diskmgr): its client area is the window below the
+ * title bar the kernel's copy drew itself */
+#define TOP (TITLE_H + 2)
+static win_geom_t g_win = { .x = 0, .y = -TOP, .w = 760, .h = 530 + TOP, .min_w = 560, .min_h = 380, .maxed = 1 };
 static int        g_open;
 static uint32_t   g_gen = 1;
 static dp_disk_t* g_disks;
@@ -90,14 +92,7 @@ static void button(int x, int y, int w, const char* label, int enabled) {
 
 /* ── the disks ── */
 
-static uint32_t hw_signature(void) {
-    uint32_t s = (uint32_t)usb_device_count() * 31u;
-    for (int i = 0; i < BLOCKDEV_MAX; i++) {
-        blockdev_t* bd = blockdev_get(i);
-        if (bd && bd->present) s = s * 16777619u ^ (uint32_t)(i + 1) ^ (uint32_t)bd->nvol << 8;
-    }
-    return s;
-}
+static uint32_t hw_signature(void) { return dp_generation(); }   /* (/proc/devgen: dpcmd.c) */
 
 static void rescan(void) {
     char keep[16] = "";
@@ -382,7 +377,7 @@ static void draw_dialog(void) {
     dp_disk_t* d = sel_disk();
     if (!d) { g_dlg = 0; return; }
     int x = dlg_x(), y = dlg_y(), w = dlg_w(), h = dlg_h();
-    winframe_shade(g_win.x + 1, g_win.y + TITLE_H + 2, g_win.w - 2, g_win.h - TITLE_H - 3, 70);
+    gfx_blend_rect(g_win.x + 1, g_win.y + TITLE_H + 2, g_win.w - 2, g_win.h - TITLE_H - 3, 0, 70);   /* (winframe_shade) */
     frame(x, y, w, h, C_CHROME, C_FRAME);
     gfx_fill_rect(x + 1, y + 1, w - 2, 22, C_WHITE);
     const char* title = g_dlg == DLG_NEW ? _("New volume") : g_dlg == DLG_FORMAT ? _("Format") :
@@ -519,7 +514,6 @@ void diskmgr_open(void) {
     if (!g_open) { g_sd = g_sp = g_sg = -1; g_status[0] = 0; g_dlg = 0; g_scroll_list = g_scroll_disks = 0; }
     g_open = 1;
     rescan();
-    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -533,7 +527,12 @@ void diskmgr_close(void) {
 
 int diskmgr_is_open(void) { return g_open; }
 int diskmgr_contains(int mx, int my) { return g_open && inside(mx, my, g_win.x, g_win.y, g_win.w, g_win.h); }
-win_geom_t* diskmgr_geom(void) { return &g_win; }
+/* the app's window: its client area w x h (apps/diskmgr/main.c) */
+void diskmgr_resize(int w, int h) {
+    g_win.w = w;
+    g_win.h = h + TOP;
+    g_gen++;
+}
 
 uint32_t diskmgr_signature(void) {
     if (!g_open) return 0;
@@ -550,14 +549,7 @@ void diskmgr_draw(const fb_info_t* fi) {
     if (!g_open) return;
     kbnav_begin(&g_nav);
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    win_draw_frame_ex(x, y, W, H, TITLE_H - 2, 1, g_win.maxed, C_CHROME, C_WHITE, C_FRAME);
-    /* a disk with a pie of its space */
-    frame(x + 7, y + 6, 14, 10, TCL(0xC8D2E0), TCL(0x3B4A5E));
-    gfx_fill_rect(x + 9, y + 8, 6, 3, C_PRIM);
-    gfx_fill_rect(x + 9, y + 12, 3, 2, 0x003CC35Au);
-    gfx_draw_text(x + 28, y + 8, _("Disk Management"), C_TEXT, C_WHITE);
-    win_draw_buttons(&g_win, 4, 12);
-    gfx_fill_rect(x + 1, y + TITLE_H + 1, W - 2, 1, C_LINE);
+    gfx_fill_rect(0, 0, W, H + y, C_CHROME);          /* (the desktop draws the frame and title) */
     if (!g_disks) { gfx_draw_text(x + 10, y + 60, "out of memory", C_TEXT, C_CHROME); return; }
     draw_toolbar();
     draw_list();
@@ -573,7 +565,6 @@ void diskmgr_draw(const fb_info_t* fi) {
         gfx_draw_text(lx + 14, sy + 7, _("Primary partition"), C_DIM, C_CHROME);
     }
     draw_dialog();
-    gfx_draw_grip(x + W, y + H);
     kbnav_draw(&g_nav, C_ACCENT);
 }
 
@@ -608,16 +599,7 @@ static int pick(int mx, int my) {
 
 void diskmgr_click(int mx, int my) {
     if (!diskmgr_contains(mx, my)) return;
-    int ly = my - g_win.y;
     g_gen++;
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 4, 12, mx, my);
-        if (b == WIN_BTN_CLOSE) { diskmgr_close(); return; }
-        if (b) return;
-        win_title_press(&g_win, mx, my);
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
     kbnav_mouse(&g_nav);
     if (g_dlg) { dialog_click(mx, my); return; }
     int ty = g_win.y + TITLE_H + 4;
@@ -648,9 +630,7 @@ void diskmgr_rclick(int mx, int my) {
     ctxmenu_open(mx, my, items, n, menu_cb, NULL);
 }
 
-void diskmgr_mouse(int mx, int my, int left) {
-    if (win_mouse(&g_win, mx, my, left)) g_gen++;
-}
+void diskmgr_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 
 void diskmgr_wheel(int mx, int my, int dz) {
     (void)mx;

@@ -51,6 +51,8 @@ typedef struct {
 
 /* every disk: how many */
 int  dp_scan(dp_disk_t* out, int max);
+/* /proc/diskscan: the same as text, for Disk Management in ring 3 (the bytes written) */
+uint32_t dp_print(char* out, uint32_t cap);
 /* the same disk read again (after a change) */
 int  dp_rescan(dp_disk_t* d);
 /* "300 MB", "1.5 GB" */

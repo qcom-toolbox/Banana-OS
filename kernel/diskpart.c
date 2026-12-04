@@ -738,3 +738,33 @@ int dp_unmount(dp_disk_t* d, int number, char* err, int ecap) {
     fill(d, d->bd);
     return 0;
 }
+
+/* /proc/diskscan: dp_scan() for Disk Management (apps/diskmgr) - per disk
+ *   disk SECTORS SYSTEM CDROM REMOVABLE WRITABLE SCHEME<TAB>NAME<TAB>MODEL<TAB>KIND
+ * then its free spaces and partitions
+ *   gap BASE SECTORS
+ *   part NUMBER BASE SECTORS MNT SYSTEM TOTAL FREE<TAB>TYPE<TAB>FS<TAB>LABEL<TAB>WHERE
+ * The bytes written. */
+uint32_t dp_print(char* out, uint32_t cap) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    dp_disk_t* d = (dp_disk_t*)kmalloc(sizeof(dp_disk_t) * DP_MAX_DISKS);
+    if (!d) return 0;
+    int n = dp_scan(d, DP_MAX_DISKS);
+    uint32_t o = 0;
+#define DPP(...) do { if (o < cap) { int _k = ksnprintf(out + o, cap - o, __VA_ARGS__); if (_k > 0) o += (uint32_t)_k; if (o >= cap) o = cap - 1; } } while (0)
+    for (int i = 0; i < n; i++) {
+        const dp_disk_t* k = &d[i];
+        DPP("disk %u %d %d %d %d %d\t%s\t%s\t%s\n", k->sectors, k->system, k->cdrom, k->removable, k->writable, k->scheme,
+            k->name, k->model, k->kind);
+        for (int g = 0; g < k->ngaps && g < DP_MAX_GAPS; g++) DPP("gap %u %u\n", k->gap_base[g], k->gap_sectors[g]);
+        for (int p = 0; p < k->nparts && p < DP_MAX_PARTS; p++) {
+            const dp_part_t* q = &k->parts[p];
+            DPP("part %d %u %u %d %d %llu %llu\t%s\t%s\t%s\t%s\n", q->number, q->base, q->sectors, q->mnt, q->system,
+                (unsigned long long)q->total, (unsigned long long)q->free_bytes, q->type, q->fs, q->label, q->where);
+        }
+    }
+#undef DPP
+    kfree(d);
+    return o;
+}

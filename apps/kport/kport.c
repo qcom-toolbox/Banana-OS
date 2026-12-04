@@ -318,3 +318,33 @@ int kport_cmd(const char* fmt, ...) {
     va_end(ap);
     return __banana->kcmd ? __banana->kcmd(line) : -1;
 }
+
+/* the same, its output kept (at most cap - 1 bytes, NUL-ended): the
+ * command writes to this app's standard output, so for its length that is
+ * a pipe read here (a command's report is a few lines: the pipe holds it) */
+int kport_cmd_out(char* out, int cap, const char* fmt, ...) {
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (out && cap) out[0] = 0;
+    if (!__banana->kcmd) return -1;
+    int p[2];
+    if (pipe(p) != 0) return __banana->kcmd(line);
+    fflush(stdout);
+    int saved = dup(1);
+    dup2(p[1], 1);
+    int st = __banana->kcmd(line);
+    dup2(saved, 1);
+    close(saved);
+    close(p[1]);
+    int n = 0;
+    if (out && cap > 1) {
+        ssize_t r;
+        while (n < cap - 1 && (r = read(p[0], out + n, (size_t)(cap - 1 - n))) > 0) n += (int)r;
+        out[n] = 0;
+    }
+    close(p[0]);
+    return st;
+}
