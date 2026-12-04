@@ -501,6 +501,10 @@ static const page_t PAGES[] = {
       "Opens the Task Manager; with cpu, cores or gpu, at that device in Overview (cores: a graph per core, "
       "each with its number and %; the Overall / Per core switch above the graph changes it).",
       NULL, "taskmgr cores", "htop, gpu load" },
+    { "taskctl", "desktop", "taskctl end APP | close WINDOW | activate WINDOW", "the Task Manager's actions",
+      "Ends an app, closes a window or brings it to the front - what the Task Manager (an app) asks of the desktop. "
+      "The ids are those in /proc/sysload (app and win lines). Another user's app or window: root only.",
+      NULL, "taskctl activate 770", "taskmgr" },
     { "settings", "desktop", "settings [apps [name] | time | keyboard | about]", "open Settings (or its Apps, Date & time or Keyboard page)",
       "Opens Settings. `settings apps` opens its Apps page: every installed app with its version, size and "
       "whether it is running or has an update; select one to open it, stop it, update it or uninstall it "

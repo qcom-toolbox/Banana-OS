@@ -851,6 +851,19 @@ int appwin_info(int id, char* title, int cap, int* minimized) {
     return 1;
 }
 
+int appwin_owner_of(int id) { return id >= 0 && id < APPWIN_MAX && g_w[id].used ? g_w[id].owner : -1; }
+
+int appwin_of_app(const char* name) {
+    app_info_t apps[APP_MAX];
+    int n = app_snapshot(apps, APP_MAX);
+    for (int id = 0; id < APPWIN_MAX; id++) {
+        if (!g_w[id].used) continue;
+        for (int i = 0; i < n && i < APP_MAX; i++)
+            if (apps[i].id == g_w[id].owner && !strcmp(apps[i].name, name)) return id;
+    }
+    return -1;
+}
+
 int appwin_is_terminal(int id) {
     if (id < 0 || id >= APPWIN_MAX || !g_w[id].used) return 0;
     app_info_t apps[APP_MAX];

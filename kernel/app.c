@@ -6449,6 +6449,11 @@ int app_kill(int id) {
     return 0;
 }
 
+int app_uid(int id) {
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
+    return (int)g_procs[id].cred.uid;
+}
+
 int app_console_focused(void) {
     for (int i = 0; i < APP_MAX; i++)
         if (g_procs[i].used && !g_procs[i].zombie && focused(&g_procs[i])) return 1;

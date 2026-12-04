@@ -46,7 +46,6 @@ static int g_screenshot_requested;
 #include "nettray.h"
 #include "shortcut.h"
 #include "launcher.h"
-#include "taskmgr.h"
 #include "devmgr.h"
 #include "diskmgr.h"
 #include "settings.h"
@@ -159,12 +158,21 @@ typedef struct {
 } app_t;
 static void explorer_rclick_menu(int mx, int my);
 static void notepad_rclick_menu(int mx, int my);
+/* the Task Manager's old place: never open (it is an app, apps/taskmgr) */
+static int  tm_none(void) { return 0; }
+static void tm_draw(const fb_info_t* fi) { (void)fi; }
+static int  tm_contains(int mx, int my) { (void)mx; (void)my; return 0; }
+static void tm_click(int mx, int my) { (void)mx; (void)my; }
+static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
+static uint32_t tm_sig(void) { return 0; }
+static void tm_close(void) {}
+static win_geom_t g_tm_geom;
 static const app_t g_apps[APP_COUNT] = {
     { explorer_is_open, explorer_draw, explorer_contains, explorer_click, explorer_mouse, explorer_signature, explorer_close, explorer_rclick_menu, "Files" },
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
     { notepad_is_open, notepad_draw, notepad_contains, notepad_click, notepad_mouse, notepad_signature, notepad_close, notepad_rclick_menu, "Notepad" },
     { launcher_is_open, launcher_draw, launcher_contains, launcher_click, launcher_mouse, launcher_signature, launcher_close, launcher_rclick, "Apps" },
-    { taskmgr_is_open, taskmgr_draw, taskmgr_contains, taskmgr_click, taskmgr_mouse, taskmgr_signature, taskmgr_close, taskmgr_rclick, "Task Manager" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
     { settings_is_open, settings_draw, settings_contains, settings_click, settings_mouse, settings_signature, settings_close, settings_rclick, "Settings" },
     { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
     { devmgr_is_open, devmgr_draw, devmgr_contains, devmgr_click, devmgr_mouse, devmgr_signature, devmgr_close, devmgr_rclick, "Device Manager" },
@@ -203,7 +211,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    explorer_wheel, browser_wheel, notepad_wheel, NULL, taskmgr_wheel, settings_wheel, NULL, devmgr_wheel, diskmgr_wheel, appwin_wheel,
+    explorer_wheel, browser_wheel, notepad_wheel, NULL, NULL, settings_wheel, NULL, devmgr_wheel, diskmgr_wheel, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1297,7 +1305,7 @@ static win_geom_t* app_geom(int a) {
     case APP_BROWSER:   return browser_geom();
     case APP_NOTEPAD:   return notepad_geom();
     case APP_LAUNCHER:  return launcher_geom();
-    case APP_TASKMGR:   return taskmgr_geom();
+    case APP_TASKMGR:   return &g_tm_geom;
     case APP_SETTINGS:  return settings_geom();
     case APP_INSTALLER: return installer_geom();
     case APP_DEVMGR: return devmgr_geom();
@@ -3325,7 +3333,6 @@ static void gui_poll_body(void) {
                     int took = 0;
                     if (code) {
                         if (g_front_app == APP_SETTINGS) took = settings_navkey(code);
-                        else if (g_front_app == APP_TASKMGR) took = taskmgr_navkey(code);
                         else if (g_front_app == APP_DEVMGR) took = devmgr_navkey(code);
                         else if (g_front_app == APP_DISKMGR) took = diskmgr_navkey(code);
                         else took = launcher_navkey(code);
@@ -3334,7 +3341,6 @@ static void gui_poll_body(void) {
                         if (code == KB_ESC) c = 27;
                         if (g_front_app == APP_SETTINGS) settings_key(c);
                         else if (g_front_app == APP_DISKMGR) diskmgr_key(c);      /* (its dialog's fields) */
-                        else if (g_front_app == APP_TASKMGR) taskmgr_key(c);      /* (its filter; Esc) */
                         else if (c == 27) g_apps[g_front_app].close();
                     }
                     g_force_redraw = 1;
@@ -3903,6 +3909,18 @@ int gui_close_terminal_by_vt(int vt) {
 }
 
 /* a Start menu entry / desktop shortcut / desktop menu item */
+/* the Task Manager (apps/taskmgr): its window to the front if it runs,
+ * else started (what: "cpu", "cores", "gpu" or NULL - its first view) */
+static void win_activate(int h);
+static void open_taskmgr(const char* what) {
+    int id = appwin_of_app("taskmgr");
+    if (id >= 0 && !what) { win_activate(WK_APPWIN << 8 | id); return; }
+    if (id >= 0) app_kill(appwin_owner_of(id));     /* (another first view: the running one makes way) */
+    char err[96];
+    char* argv[2] = { (char*)"taskmgr", (char*)what };
+    if (pkg_run("taskmgr", what ? 2 : 1, argv, 1, err, sizeof(err)) < 0) klog("gui: taskmgr: %s\n", err);
+}
+
 static void do_action(int act) {
     g_menu_open = 0;
     switch (act) {
@@ -3912,7 +3930,7 @@ static void do_action(int act) {
     case ACT_BROWSER: browser_open(NULL); g_app_min[APP_BROWSER] = 0; raise_app(APP_BROWSER); break;
     case ACT_NOTEPAD: notepad_open(NULL); g_app_min[APP_NOTEPAD] = 0; raise_app(APP_NOTEPAD); break;
     case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
-    case ACT_TASKMGR: taskmgr_open(); g_app_min[APP_TASKMGR] = 0; raise_app(APP_TASKMGR); break;
+    case ACT_TASKMGR: open_taskmgr(NULL); break;
     case ACT_DEVMGR: devmgr_open(); g_app_min[APP_DEVMGR] = 0; raise_app(APP_DEVMGR); break;
     case ACT_DISKMGR: diskmgr_open(); g_app_min[APP_DISKMGR] = 0; raise_app(APP_DISKMGR); break;
     case ACT_SETTINGS: settings_open(); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
@@ -3978,6 +3996,7 @@ int gui_windows(gui_win_info_t* out, int max) {
 }
 
 void gui_window_close(int handle) { if (win_exists(handle)) win_close(handle); }
+int  gui_window_owner(int handle) { return handle >> 8 == WK_APPWIN && win_exists(handle) ? appwin_owner_of(handle & 0xFF) : -1; }
 void gui_window_activate(int handle) { if (win_exists(handle)) win_activate(handle); }
 
 void gui_raise_files(void) { g_app_min[APP_FILES] = 0; raise_app(APP_FILES); }
@@ -4039,9 +4058,9 @@ int gui_open_devmgr(void) {
     return 1;
 }
 
-int gui_open_taskmgr(void) {
+int gui_open_taskmgr(const char* what) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    do_action(ACT_TASKMGR);
+    open_taskmgr(what);
     return 1;
 }
 

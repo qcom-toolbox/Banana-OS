@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -113,6 +113,36 @@ Settings, browser - smallest kernel coupling first.
 
 Test: each app's selftest group and screenshots against the ring-0 version;
 start time and memory measured for both.
+
+### How a built-in app moves out (Task Manager, done)
+
+No change to the app API (`banana_api.h`), so no app has to be rebuilt:
+
+- **What it reads**: `/proc/sysload`, one text file with everything the
+  desktop's apps used to read from kernel variables - cores and their load,
+  memory, compressed swap, disk and network counters, the GPU, the screen,
+  the apps, the desktop's windows, the tasks, the theme's colours, the
+  language and the interface font, each with a generation number so a
+  change is seen on the next read (`kernel/sysload.c`).
+- **What it asks for**: a shell command through the existing `kcmd` call,
+  run as the app's user and checked there: `taskctl end APP`,
+  `taskctl close WINDOW` (another user's app or window only for root),
+  `taskctl activate WINDOW`, `renice`.
+- **Its drawing code**: the kernel's own (`gfx.c`, `kbnav.c`, `ctxmenu.c`,
+  `i18n.c` and the languages) compiled into the app unchanged, on
+  `apps/kport`: the framebuffer calls drawn into the app's window, the
+  fonts through the app API, the theme's colours from `/proc/sysload`.
+  The look stays the same, translations included; the desktop draws the
+  window's frame and title.
+- **Starting it**: the menu entry, the `taskmgr [cpu|cores|gpu]` command and
+  the desktop's shortcuts start the app (or bring its window forward); the
+  kernel keeps the built-in copy of the package (`kernel/appbin.asm`).
+
+Measured (QEMU, TCG, 2 CPUs, `tools/test_taskmgr_vm.py`): the window is up
+170-190 ms after `taskmgr`; the app uses 2.2 MB; while open it takes about
+1% of a core; reading `/proc/sysload` costs no more than reading
+`/proc/version` (100 reads with `cat`: 4.4 s against 5.0 s). The kernel
+loses 1161 lines of code.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

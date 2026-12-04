@@ -347,6 +347,7 @@ static int mg_backlight(gpu_t* g, int p) {
     return d->backlight(d, p);
 }
 static void mg_info(gpu_t* g, char* buf, int cap) {
+    (void)g;
     ksnprintf(buf, (size_t)cap, "a driver module (Banana OS Driver Kit)%s", R3(g) ? ", in ring 3" : "");
 }
 

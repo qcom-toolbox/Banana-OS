@@ -77,6 +77,8 @@ typedef struct {
 int  app_snapshot(app_info_t* out, int max);
 /* stops app id the next time it calls the system (its windows close) */
 int  app_kill(int id);
+/* the user an app runs as (its effective uid), -1 if there is no such app */
+int  app_uid(int id);
 
 /* kernel/idt.c: CPU exception `vector` in the current task; if an app is
  * running there it is stopped (this does not return), else it returns */

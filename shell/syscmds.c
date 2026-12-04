@@ -18,7 +18,7 @@
 #include "../kernel/builtin_apps.h"
 #include "../kernel/app.h"
 #include "../kernel/gui.h"
-#include "../kernel/taskmgr.h"
+#include "../kernel/users.h"
 #include "../kernel/audio.h"
 #include "../kernel/audioin.h"
 #include "../usb/uvc.h"
@@ -542,8 +542,36 @@ int syscmd_dispatch(const char* line) {
     if (strcmp(argv[0], "taskmgr") == 0) {
         int what = argc > 1 && !strcmp(argv[1], "cores") ? 1 : argc > 1 && !strcmp(argv[1], "gpu") ? 2 : argc > 1 && !strcmp(argv[1], "cpu") ? 0 : -1;
         if (argc > 1 && what < 0) { terminal_writeln("usage: taskmgr [cpu | cores | gpu]"); return 1; }
-        if (!gui_open_taskmgr()) terminal_writeln("taskmgr: the Task Manager is part of the desktop (startx) - try `top` here");
-        else if (what >= 0) taskmgr_show_perf(what);
+        if (!gui_open_taskmgr(what >= 0 ? argv[1] : NULL)) terminal_writeln("taskmgr: the Task Manager is part of the desktop (startx) - try `top` here");
+        return 1;
+    }
+    /* taskctl: what the Task Manager (apps/taskmgr, in ring 3) asks of the
+     * desktop, as the user who runs it - an app or a window of another
+     * user's only for root; the desktop's own windows only for its user */
+    if (strcmp(argv[0], "taskctl") == 0) {
+        uint32_t v;
+        const fs_cred_t* c = fs_cred_current();
+        uint32_t me = c ? c->uid : UID_ROOT;
+        if (argc != 3 || !k_parse_u32(argv[2], &v) || (strcmp(argv[1], "end") && strcmp(argv[1], "close") && strcmp(argv[1], "activate"))) {
+            terminal_writeln("usage: taskctl end APP | close WINDOW | activate WINDOW   (the ids in /proc/sysload)");
+            return 1;
+        }
+        int id = (int)v;
+        if (!strcmp(argv[1], "end")) {
+            int u = app_uid(id);
+            if (u < 0) { terminal_writeln("taskctl: no such app"); return 1; }
+            if (me != UID_ROOT && (uint32_t)u != me) { terminal_writeln("taskctl: that app is another user's"); return 1; }
+            app_kill(id);
+            return 1;
+        }
+        int owner = gui_window_owner(id);
+        int u = owner >= 0 ? app_uid(owner) : (int)session_uid();
+        if (!strcmp(argv[1], "close") && me != UID_ROOT && u >= 0 && (uint32_t)u != me) {
+            terminal_writeln("taskctl: that window is another user's");
+            return 1;
+        }
+        if (!strcmp(argv[1], "close")) gui_window_close(id);
+        else gui_window_activate(id);
         return 1;
     }
     return 0;

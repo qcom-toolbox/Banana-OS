@@ -283,7 +283,7 @@ kernel/exbin.o kernel/exbin.o64: $(EXAMPLE_BPKZ)
 # ── the apps that come with Banana OS (apps/): FFmpeg-based, built into the
 # kernel compressed and installed at boot (kernel/builtin_apps.c). FFmpeg
 # itself is built once by ports/ffmpeg/build.sh (the first build takes a while).
-APPS     = mediaplayer music amethyst photos camera code store
+APPS     = mediaplayer music amethyst photos camera code store taskmgr
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 define APP_RULE
 # (&: one make of the app makes both - two at once raced in its folder)
@@ -291,6 +291,9 @@ apps/$(1)/$(1)-i686.bpk.z apps/$(1)/$(1)-x86_64.bpk.z &: $$(wildcard apps/$(1)/*
 	$$(MAKE) -C apps/$(1) bundle
 endef
 $(foreach a,$(APPS),$(eval $(call APP_RULE,$(a))))
+# (the desktop's own drawing code and languages, compiled into it: apps/kport)
+apps/taskmgr/taskmgr-i686.bpk.z apps/taskmgr/taskmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/taskmgr/taskmgr.h \
+    kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/ctxmenu.c kernel/i18n.c kernel/font8x8.c $(wildcard kernel/lang_*.c)
 kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-meta-i686.bin
 kernel/appbin.o64: $(foreach a,$(APPS),apps/$(a)/$(a)-x86_64.bpk.z) build/builtin-meta-x86_64.bin $(PORT_BPKZ) build/ports64.inc
 

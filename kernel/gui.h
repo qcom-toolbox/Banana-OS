@@ -50,7 +50,7 @@ int gui_appwin_focused(void);
 
 /* opens Apps / the Task Manager; 0 if the desktop is not running */
 int gui_open_apps(void);
-int gui_open_taskmgr(void);
+int gui_open_taskmgr(const char* what);   /* apps/taskmgr; what: "cpu", "cores", "gpu" or NULL */
 int gui_open_devmgr(void);
 int gui_open_diskmgr(void);
 int gui_open_settings_page(int page);   /* SETTINGS_PAGE_* */
@@ -83,6 +83,7 @@ typedef struct {
 int  gui_windows(gui_win_info_t* out, int max);
 void gui_window_close(int handle);
 void gui_window_activate(int handle);   /* restore + bring to front */
+int  gui_window_owner(int handle);      /* an app's window: its app id; the desktop's own: -1 */
 
 #endif
 

@@ -1,30 +1,173 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The Task Manager as an app (ring 3): it was kernel/taskmgr.c. It draws
+ * with the desktop's own code (kernel/gfx.c, kbnav.c, ctxmenu.c through
+ * ../kport), reads what it shows from /proc/sysload, and acts through the
+ * system's commands (taskctl, renice) - with the rights of the user who
+ * runs it. */
+#include <banana.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "kport.h"
 #include "taskmgr.h"
 #include "i18n.h"
 #include "theme.h"
 #include "gfx.h"
 #include "kstring.h"
-#include "kheap.h"
-#include "meminfo.h"
-#include "zswap.h"
-#include "timer.h"
-#include "task.h"
-#include "smp.h"
-#include "fs.h"
 #include "winframe.h"
 #include "ctxmenu.h"
-#include "app.h"
-#include "gui.h"
-#include "audio.h"
-#include "sensors.h"
-#include "sysinfo.h"
-#include "disk.h"
-#include "blockdev.h"
-#include "gpu.h"
 #include "fb.h"
 #include "font.h"
 #include "kbnav.h"
-#include "../net/net.h"
+
+uint32_t timer_ms(void);                      /* (../kport: the app's ticks_ms) */
+
+/* ── what the kernel told (/proc/sysload, read once a second) ── */
+#define TASK_MAX      512
+#define TASK_NAME_MAX 32
+#define APP_MAX       64
+#define SENSOR_NONE   (-1000)
+typedef enum { TASK_UNUSED = 0, TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_AWAY } task_state_t;
+typedef struct {
+    uint32_t     pid;
+    char         name[TASK_NAME_MAX];
+    task_state_t state;
+    char         st[12];                  /* its state as the kernel says it */
+    uint32_t     cpu_pct, ticks_total;
+    int          cpu, nice;
+} task_info_t;
+typedef struct { uint32_t total_kb, used_kb, cached_kb, free_kb, avail_kb, kernel_kb, files_kb, largest_kb, installed_kb; } meminfo_t;
+typedef struct { uint32_t pages; uint64_t bytes; uint32_t disk_pages; } zswap_stats_t;
+typedef struct { int id, pid, threads; uint32_t mem; char name[32]; } app_info_t;
+typedef struct { int handle, minimized, focused; char title[48]; } gui_win_info_t;
+typedef struct {
+    uint32_t rx_bytes, tx_bytes, errors, rx_dropped;
+    int      configured;
+    char     ip[16], mac[18], ifname[16], model[64];
+} netdev_t;
+typedef struct { char name[64], driver[48]; uint64_t vram; } gpu_t;
+
+static const char* line_of(const char* kind, int i) { return kport_find(kind, i); }
+/* the rest of a line after n space-separated fields */
+static const char* after_fields(const char* s, int n) {
+    while (n-- > 0 && s) { s = strchr(s, ' '); if (s) s++; }
+    return s ? s : "";
+}
+static int cpu_count(void) { int n = 1; const char* l = line_of("cores", 0); if (l) sscanf(l, "%d", &n); return n < 1 ? 1 : n; }
+static int smp_phys_cores(void) { int n = 0, p = 0; const char* l = line_of("cores", 0); if (l) sscanf(l, "%d %d", &n, &p); return p; }
+static uint32_t task_core_pct(int c) {
+    for (int i = 0; ; i++) {
+        const char* l = line_of("core", i);
+        if (!l) return 0;
+        int k; unsigned pct;
+        if (sscanf(l, "%d %u", &k, &pct) == 2 && k == c) return pct;
+    }
+}
+static void meminfo_get(meminfo_t* m) {
+    memset(m, 0, sizeof(*m));
+    const char* l = line_of("mem", 0);
+    if (l) sscanf(l, "%u %u %u %u %u %u %u %u %u", &m->total_kb, &m->used_kb, &m->cached_kb, &m->free_kb, &m->avail_kb,
+                  &m->kernel_kb, &m->files_kb, &m->largest_kb, &m->installed_kb);
+}
+static uint64_t g_swap_bytes;
+static void zswap_stats(zswap_stats_t* z) {
+    memset(z, 0, sizeof(*z));
+    unsigned long long b = 0, sw = 0;
+    const char* l = line_of("zswap", 0);
+    if (l) sscanf(l, "%u %llu %u %llu", &z->pages, &b, &z->disk_pages, &sw);
+    z->bytes = b;
+    g_swap_bytes = sw;
+}
+static uint64_t zswap_disk_bytes(void) { return g_swap_bytes; }
+static void disk_io_stats(uint64_t* rd, uint64_t* wr, uint64_t* busy) {
+    unsigned long long a = 0, b = 0, c = 0;
+    const char* l = line_of("disk", 0);
+    if (l) sscanf(l, "%llu %llu %llu", &a, &b, &c);
+    if (rd) *rd = a;
+    if (wr) *wr = b;
+    if (busy) *busy = c;
+}
+static netdev_t g_nd;
+static netdev_t* net_dev(void) {
+    const char* l = line_of("net", 0);
+    if (!l) return NULL;
+    memset(&g_nd, 0, sizeof(g_nd));
+    if (sscanf(l, "%u %u %u %u %d %15s %17s %15s", &g_nd.rx_bytes, &g_nd.tx_bytes, &g_nd.errors, &g_nd.rx_dropped,
+               &g_nd.configured, g_nd.ip, g_nd.mac, g_nd.ifname) != 8) return NULL;
+    kstrlcpy(g_nd.model, after_fields(l, 8), sizeof(g_nd.model));
+    return &g_nd;
+}
+static gpu_t g_gpu;
+static int g_gpu_load = -1;
+static uint64_t g_vram_used;
+static gpu_t* gpu_active(void) {
+    const char* l = line_of("gpu", 0);
+    if (!l) return NULL;
+    unsigned long long vu = 0, v = 0;
+    sscanf(l, "%d %llu %llu", &g_gpu_load, &vu, &v);
+    g_vram_used = vu;
+    g_gpu.vram = v;
+    const char* n = after_fields(l, 3);
+    const char* bar = strchr(n, '|');
+    size_t nl = bar ? (size_t)(bar - n) : strlen(n);
+    if (nl >= sizeof(g_gpu.name)) nl = sizeof(g_gpu.name) - 1;
+    memcpy(g_gpu.name, n, nl); g_gpu.name[nl] = 0;
+    kstrlcpy(g_gpu.driver, bar ? bar + 1 : "", sizeof(g_gpu.driver));
+    if (!strcmp(g_gpu.driver, "-")) return NULL;           /* (no driver: the firmware's framebuffer) */
+    return &g_gpu;
+}
+static int gpu_load(void) { gpu_active(); return g_gpu_load; }
+static uint64_t gpu_vram_used(void) { gpu_active(); return g_vram_used; }
+/* the screen (fb_info() is the window here) */
+typedef struct { uint32_t width, height, bpp, pitch; } scr_info_t;
+static const scr_info_t* scr_info(void) {
+    static scr_info_t s;
+    const char* l = line_of("fb", 0);
+    return l && sscanf(l, "%u %u %u %u", &s.width, &s.height, &s.bpp, &s.pitch) == 4 ? &s : NULL;
+}
+static const char* audio_device_name(void) { const char* l = line_of("sound", 0); return l ? l : "none"; }
+static int sensors_cpu_temp(void) { int t; const char* l = line_of("temp", 0); return l && sscanf(l, "%d", &t) == 1 ? t : SENSOR_NONE; }
+static const char* cpu_brand(void) { const char* l = line_of("brand", 0); return l && strcmp(l, "-") ? l : "Processor"; }
+static uint32_t uptime_ms(void) { unsigned u = 0; const char* l = line_of("up", 0); if (l) sscanf(l, "%u", &u); return u; }
+static int app_snapshot(app_info_t* a, int max) {
+    int n = 0;
+    for (const char* l; n < max && (l = line_of("app", n)); n++) {
+        memset(&a[n], 0, sizeof(a[n]));
+        sscanf(l, "%d %d %d %u", &a[n].id, &a[n].pid, &a[n].threads, &a[n].mem);
+        kstrlcpy(a[n].name, after_fields(l, 4), sizeof(a[n].name));
+    }
+    return n;
+}
+static int app_count(void) { int n = 0; while (line_of("app", n)) n++; return n; }
+static int gui_windows(gui_win_info_t* w, int max) {
+    int n = 0;
+    for (const char* l; n < max && (l = line_of("win", n)); n++) {
+        memset(&w[n], 0, sizeof(w[n]));
+        sscanf(l, "%d %d %d", &w[n].handle, &w[n].minimized, &w[n].focused);
+        kstrlcpy(w[n].title, after_fields(l, 3), sizeof(w[n].title));
+    }
+    return n;
+}
+static int task_count(void) { int n = 0; while (line_of("task", n)) n++; return n; }
+static void task_snapshot(task_info_t* t, int max) {
+    for (int i = 0; i < max; i++) {
+        const char* l = line_of("task", i);
+        memset(&t[i], 0, sizeof(t[i]));
+        if (!l) continue;
+        sscanf(l, "%u %11s %d %d %u %u", &t[i].pid, t[i].st, &t[i].cpu, &t[i].nice, &t[i].cpu_pct, &t[i].ticks_total);
+        kstrlcpy(t[i].name, after_fields(l, 6), sizeof(t[i].name));
+        t[i].state = !strcmp(t[i].st, "running") ? TASK_RUNNING : !strcmp(t[i].st, "ready") ? TASK_READY :
+                     !strcmp(t[i].st, "core") ? TASK_AWAY : TASK_SLEEPING;
+    }
+}
+static const char* task_state_str(task_state_t s) {
+    return s == TASK_RUNNING ? "running" : s == TASK_READY ? "ready" : s == TASK_SLEEPING ? "sleep" : s == TASK_AWAY ? "core" : "unused";
+}
+/* what it does: the system's commands, as the user who runs it */
+static int app_kill(int id) { return kport_cmd("taskctl end %d", id); }
+static void gui_window_close(int h) { kport_cmd("taskctl close %d", h); }
+static void gui_window_activate(int h) { kport_cmd("taskctl activate %d", h); }
+static int task_set_nice(int pid, int nice) { return kport_cmd("renice %d %d", nice, pid) == 0 ? 0 : -1; }
 
 /*
  * Task Manager, Banana OS's own: three views behind one switch -
@@ -134,7 +277,6 @@ static uint32_t mem_pct(void) {
     return m.total_kb ? (uint32_t)((uint64_t)(m.used_kb - m.cached_kb) * 100 / m.total_kb) : 0;
 }
 
-static netdev_t* net_dev(void) { netif_t* n = net_if(); return n ? n->dev : NULL; }
 
 static void push(uint8_t* h, uint32_t v) {
     if (g_hist_n == HIST) memmove(h, h + 1, HIST - 1);
@@ -288,7 +430,16 @@ void taskmgr_open(void) {
     g_status[0] = 0;
     if (!g_hist_n) sample();
     build_rows();
-    win_place_new(&g_win);
+    g_gen++;
+}
+
+/* the window's client area is w x h: the layout keeps its old origin (the
+ * kernel's window drew its own TITLE_H title bar; the desktop does now) */
+void taskmgr_resize(int w, int h) {
+    g_win.x = 0;
+    g_win.y = -TITLE_H;
+    g_win.w = w;
+    g_win.h = h + TITLE_H;
     g_gen++;
 }
 
@@ -497,13 +648,12 @@ static void dev_details(int d, char* title_sub, int cap) {
     char a[32], b[32], line[64];
     meminfo_t m;
     meminfo_get(&m);
-    const sysinfo_t* si = sysinfo_get();
     g_nkv = 0;
     title_sub[0] = 0;
-    uint32_t up = timer_ms() / 1000;
+    uint32_t up = uptime_ms() / 1000;
     if (d == D_CPU) {
         int cores = cpu_count() < 1 ? 1 : cpu_count(), threads = 0;
-        kstrlcpy(title_sub, si && si->cpu_brand[0] ? si->cpu_brand : "Processor", (size_t)cap);
+        kstrlcpy(title_sub, cpu_brand(), (size_t)cap);
         snap_tasks();
         for (int i = 0; i < g_ntasks; i++) if (g_tasks[i].state != TASK_UNUSED) threads++;
         ksnprintf(a, sizeof(a), "%d%%", last(g_cpu_hist)); kv("Utilization", a);
@@ -545,39 +695,38 @@ static void dev_details(int d, char* title_sub, int cap) {
         disk_io_stats(&rd, &wr, NULL);
         human_bytes64(rd, a, sizeof(a)); kv("Read since start", a);
         human_bytes64(wr, a, sizeof(a)); kv("Written", a);
-        for (int i = 0; i < BLOCKDEV_MAX && g_nkv < KV_MAX; i++) {
-            blockdev_t* bd = blockdev_get(i);
-            if (!bd || !bd->present) continue;
-            human_bytes64((uint64_t)bd->sectors * (bd->sector_size ? bd->sector_size : 512u), a, sizeof(a));
-            ksnprintf(line, sizeof(line), "%s%s", a, bd->system ? ", system" : "");
-            kv(bd->name, line);
+        for (int i = 0; g_nkv < KV_MAX; i++) {
+            const char* l = line_of("blk", i);
+            if (!l) break;
+            unsigned long long bytes = 0;
+            int sys = 0;
+            if (sscanf(l, "%llu %d", &bytes, &sys) != 2) continue;
+            human_bytes64(bytes, a, sizeof(a));
+            ksnprintf(line, sizeof(line), "%s%s", a, sys ? ", system" : "");
+            kv(after_fields(l, 2), line);
         }
     } else if (d == D_NET) {
         netdev_t* nd = net_dev();
-        netif_t* nif = net_if();
         kstrlcpy(title_sub, nd ? nd->model : "No adapter", (size_t)cap);
         bits(g_tx_rate, a, sizeof(a)); kv("Send", a);
         bits(g_rx_rate, a, sizeof(a)); kv("Receive", a);
         kv("Adapter", nd ? nd->ifname : "none");
-        char ip[16] = "-";
-        if (nd && nif->configured) ip4_to_str(nif->ip, ip);
-        kv("IPv4 address", ip);
+        kv("IPv4 address", nd && nd->configured ? nd->ip : "-");
         if (nd) {
-            ksnprintf(a, sizeof(a), "%02x:%02x:%02x:%02x:%02x:%02x", nd->mac[0], nd->mac[1], nd->mac[2], nd->mac[3], nd->mac[4], nd->mac[5]);
-            kv("MAC address", a);
+            kv("MAC address", nd->mac);
             human_kb(nd->tx_bytes / 1024, a, sizeof(a)); kv("Sent", a);
             human_kb(nd->rx_bytes / 1024, a, sizeof(a)); kv("Received", a);
-            ksnprintf(a, sizeof(a), "%u errors, %u dropped", nd->rx_errors + nd->tx_errors, nd->rx_dropped); kv("Problems", a);
+            ksnprintf(a, sizeof(a), "%u errors, %u dropped", nd->errors, nd->rx_dropped); kv("Problems", a);
         }
     } else {
         gpu_t* g = gpu_active();
-        const fb_info_t* fi = fb_info();
+        const scr_info_t* fi = scr_info();
         kstrlcpy(title_sub, g ? g->name : "VBE / UEFI framebuffer", (size_t)cap);
         if (g_gpu_measured) { ksnprintf(a, sizeof(a), "%d%%", last(g_gpu_hist)); kv("Utilization", a); }
         uint64_t vu = gpu_vram_used();
         if (vu || (g && g->vram)) {
             human_kb((uint32_t)(vu >> 10), a, sizeof(a));
-            if (g && g->vram) { human_kb(g->vram >> 10, b, sizeof(b)); ksnprintf(line, sizeof(line), "%s / %s", a, b); }
+            if (g && g->vram) { human_kb((uint32_t)(g->vram >> 10), b, sizeof(b)); ksnprintf(line, sizeof(line), "%s / %s", a, b); }
             else kstrlcpy(line, a, sizeof(line));
             kv("Video memory", line);
         }
@@ -947,14 +1096,10 @@ static void draw_actions(void) {
     pill_button(ex, ey, ew, _("End task"), can, C_DANGER);
 }
 
-void taskmgr_draw(const fb_info_t* fi) {
-    (void)fi;
+void taskmgr_draw(void) {
     if (!g_open) return;
     kbnav_begin(&g_nav);
-    int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
-    win_draw_frame(x, y, W, H, TITLE_H - 1, 1, g_win.maxed);
-    win_draw_title(x + 12, y + 8, _("Task Manager"), W - 100, 1, win_title_bg(1));
-    win_draw_buttons(&g_win, 4, 12);
+    gfx_fill_rect(0, 0, g_win.w, g_win.h, C_BG);
     draw_bar();
     if (g_page == P_OVERVIEW) draw_overview();
     else {
@@ -962,7 +1107,7 @@ void taskmgr_draw(const fb_info_t* fi) {
         else draw_tasks();
         draw_actions();
     }
-    gfx_draw_grip(x + W, y + H);
+    if (ctxmenu_is_open()) ctxmenu_draw();
     kbnav_draw(&g_nav, TC(0xFFD34E));
 }
 
@@ -986,7 +1131,8 @@ static void menu_cb(int id, void* arg) {
 
 static void prio_menu(int mx, int my, int pid) {
     g_menu_pid = pid;
-    int cur = task_get_nice(pid);
+    int cur = 0;
+    for (int i = 0; i < g_ntasks; i++) if ((int)g_tasks[i].pid == pid) cur = g_tasks[i].nice;
     static char labels[5][32];
     ctx_item_t items[5];
     for (int k = 0; k < 5; k++) {
@@ -1045,14 +1191,7 @@ void taskmgr_click(int mx, int my) {
     if (!taskmgr_contains(mx, my)) return;
     int ly = my - g_win.y;
     g_gen++;
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 4, 12, mx, my);
-        if (b == WIN_BTN_CLOSE) { taskmgr_close(); return; }
-        if (b) return;
-        win_title_press(&g_win, mx, my);
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
+    if (ctxmenu_is_open()) { ctxmenu_click(mx, my); return; }
     kbnav_mouse(&g_nav);
     g_filter_focus = 0;
     /* the view switch */
@@ -1147,7 +1286,8 @@ int taskmgr_navkey(int code) {
 }
 
 void taskmgr_mouse(int mx, int my, int left) {
-    if (win_mouse(&g_win, mx, my, left)) g_gen++;
+    (void)left;
+    if (ctxmenu_is_open()) { ctxmenu_hover(mx, my); g_gen++; }
 }
 
 void taskmgr_wheel(int mx, int my, int dz) {

@@ -30,6 +30,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "numa.h"
 #include "msi.h"
 #include "lockstat.h"
+#include "sysload.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -375,7 +376,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -472,6 +473,11 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else if (!strcmp(name, "numa")) {              /* (Banana OS's own: nodes, kernel/numa.c) */
             char* t = (char*)kmalloc(2048);
             if (t) { numa_print(t, 2048); sb_puts(&s, t); }
+            kfree(t);
+        }
+        else if (!strcmp(name, "sysload")) {           /* (Banana OS's own: the Task Manager's numbers, kernel/sysload.c) */
+            char* t = (char*)kmalloc(65536);
+            if (t) { sysload_print(t, 65536); sb_puts(&s, t); }
             kfree(t);
         }
         else if (!strcmp(name, "loadavg")) gen_loadavg(&s, ps, np);

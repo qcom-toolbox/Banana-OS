@@ -16,7 +16,7 @@
 #include "notification.h"
 
 extern const uint8_t app_webworker[],app_webworker_end[];
-extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_terminal[], app_terminal_end[];
+extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_taskmgr[], app_taskmgr_end[], app_terminal[], app_terminal_end[];
 #ifdef __x86_64__
 extern const uint8_t app_libjsworker[], app_libjsworker_end[];
 extern const uint8_t app_webmedia[], app_webmedia_end[];
@@ -43,6 +43,7 @@ static const struct { const char* name; const uint8_t* start; const uint8_t* end
     { "camera", app_camera, app_camera_end, 0 },
     { "code", app_code, app_code_end, 0 },
     { "store", app_store, app_store_end, 0 },
+    { "taskmgr", app_taskmgr, app_taskmgr_end, 0 },   /* (the Task Manager, in ring 3) */
 #ifdef __x86_64__
     { "webworker", app_webworker, app_webworker_end, 0 },
     { "libjsworker", app_libjsworker, app_libjsworker_end, 0 },
