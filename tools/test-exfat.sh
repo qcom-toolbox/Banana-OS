@@ -54,7 +54,9 @@ CHK=(python3 -I "$ROOT/tools/exfat_check.py" "$IMG")
 "${CHK[@]}" list | grep -v '/many/f' || rc=1
 n=$("${CHK[@]}" list | grep -c '/fstest/many/f')
 echo "files in /fstest/many: $n (want 150)"; [ "$n" = 150 ] || rc=1
-[ "$("${CHK[@]}" cat '/fstest/héllo wörld.txt')" = "hello world" ] && echo "héllo wörld.txt: hello world" || { echo "héllo wörld.txt: wrong"; rc=1; }
+# (fstest's Unicode name: Latin-1, the euro, Greek and one past U+FFFF - shell/fstest.c)
+UNAME='héllo wörld € Ω 🍌.txt'
+[ "$("${CHK[@]}" cat "/fstest/$UNAME")" = "hello world" ] && echo "$UNAME: hello world" || { echo "$UNAME: wrong"; rc=1; }
 # fstest's 400 KiB: the same xorshift bytes, made here
 python3 -I - "$OUT/expected.bin" <<'PY'
 import sys

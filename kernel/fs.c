@@ -1720,7 +1720,15 @@ int fs_mount(const char* path, const fs_mount_ops_t* ops, void* ctx, uint32_t ro
     int id = 0;
     for (int m = 1; m <= FS_MAX_MOUNTS; m++) if (!mounts[m].used) { id = m; break; }
     if (!id) return -1;
+    /* A drive's own folder right in /mnt (/mnt/usb, /mnt/nvme...) is the
+     * kernel's to make, whoever asks for the mount: /mnt is root's, so a
+     * user's `mount usb0` or a remount from their shell could not make it
+     * again once an unmount had taken it away. Anywhere else the caller's
+     * own rights apply. */
+    int in_mnt = !strncmp(path, "/mnt/", 5) && path[5] && !strchr(path + 5, '/');
+    const fs_cred_t* was = in_mnt ? fs_cred_swap(NULL) : NULL;
     int dir = fs_mkdir_p(path);
+    if (in_mnt) fs_cred_swap(was);
     if (dir <= 0 || D(dir).mnt) return -1;
     populate(dir);
     if (D(dir).kid_dir >= 0 || D(dir).kid_file >= 0) return -1;     /* not empty */

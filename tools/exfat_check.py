@@ -65,7 +65,8 @@ class Vol:
                 flags, namelen = st[1], st[3]
                 valid, = struct.unpack_from("<Q", st, 8)
                 first_c, size_c = struct.unpack_from("<IQ", st, 20)
-                name = b"".join(s[64 + k * 32 + 2:64 + k * 32 + 32] for k in range(n - 1)).decode("utf-16-le")[:namelen]
+                # (namelen counts UTF-16 units: cut before decoding, a surrogate pair is 2)
+                name = b"".join(s[64 + k * 32 + 2:64 + k * 32 + 32] for k in range(n - 1))[:namelen * 2].decode("utf-16-le")
                 yield name, bool(attr & 0x10), first_c, bool(flags & 2), size_c, valid
                 p += (n + 1) * 32
             else:

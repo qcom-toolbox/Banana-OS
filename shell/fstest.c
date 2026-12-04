@@ -74,13 +74,14 @@ static int same(const char* path, const void* data, uint32_t len, char* why, int
 
 /* unmounts the volume behind mount mnt and mounts it again at the same
  * place (its drive's other volumes stay): the new mount id, or 0 */
-static int remount(int mnt) {
+static int remount(int mnt, char* err, int errcap) {
     uint32_t base = 0;
     blockdev_t* bd = blockdev_of_mount(mnt, &base);
-    char point[FS_PATH_LEN], err[96];
+    char point[FS_PATH_LEN];
     kstrlcpy(point, fs_mount_point(mnt), sizeof(point));
-    if (!bd || !blockdev_eject(mnt)) return 0;
-    int m = volume_mount_at(bd, base, point, err, sizeof(err));
+    if (!bd) { kstrlcpy(err, "no disk behind the mount", (size_t)errcap); return 0; }
+    if (!blockdev_eject(mnt)) { kstrlcpy(err, "unmount refused", (size_t)errcap); return 0; }
+    int m = volume_mount_at(bd, base, point, err, errcap);
     return m > 0 ? m : 0;
 }
 
@@ -170,8 +171,9 @@ int fstest_cmd(int argc, char** argv) {
 
     /* ── everything again, from the drive ── */
     busy("unmounting and mounting again...");
-    int m2 = remount(mnt);
-    report("unmount and mount again", m2 > 0, "");
+    char rerr[96] = "";
+    int m2 = remount(mnt, rerr, sizeof(rerr));
+    report("unmount and mount again", m2 > 0, rerr);
     if (m2 > 0) {
         kstrlcpy(point, fs_mount_point(m2), sizeof(point));
         ksnprintf(d, sizeof(d), "%s/fstest", point);
