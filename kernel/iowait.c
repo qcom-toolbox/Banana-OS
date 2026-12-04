@@ -7,6 +7,11 @@
 #define SPIN 4000                       /* pauses before sleeping (tens of microseconds) */
 
 static volatile uint32_t g_sleeps, g_irq_wakes;
+/* when a waiter last let the others run (CPU 0's kernel tasks are cooperative:
+ * a fast disk finishes every command inside the spin below, so a long run of
+ * reads would never yield - a task asleep for 1 ms waited for all of them) */
+static uint32_t g_last_yield;
+#define YIELD_MS 2
 
 void io_stats(uint32_t* sleeps, uint32_t* irq_wakes) {
     if (sleeps) *sleeps = g_sleeps;
@@ -24,6 +29,10 @@ int io_can_sleep(void) {
 }
 
 int io_wait(iowait_t* w, int (*done)(void*), void* ctx, uint32_t timeout_ms, int irq) {
+    if (timer_ms() - g_last_yield >= YIELD_MS && io_can_sleep()) {
+        g_last_yield = timer_ms();
+        task_yield();
+    }
     for (int i = 0; i < SPIN; i++) {
         if (done(ctx)) return 0;
         __asm__ volatile("pause");
