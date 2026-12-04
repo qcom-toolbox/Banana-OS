@@ -44,4 +44,50 @@ static inline void spin_unlock_irq(spinlock_t* l, uintptr_t flags) {
     if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
+/*
+ * A reader/writer spinlock: any number of readers at once, or one writer.
+ * A writer waiting keeps new readers out (writers do not starve); a reader
+ * never takes it twice (it would wait for a writer that waits for it).
+ * v: readers holding it, or -1 a writer. Interrupts off while held, as
+ * spin_lock_irq.
+ */
+typedef struct { volatile int v; volatile int wwait; } rwspin_t;
+#define RWSPIN_INIT { 0, 0 }
+
+static inline uintptr_t rw_read_lock_irq(rwspin_t* l) {
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    if (latency_enabled) latency_irq_begin(f);
+    for (;;) {
+        int v = l->v;
+        if (v >= 0 && !l->wwait && __sync_bool_compare_and_swap(&l->v, v, v + 1)) break;
+        __asm__ volatile("pause");
+    }
+    return f;
+}
+
+static inline void rw_read_unlock_irq(rwspin_t* l, uintptr_t flags) {
+    __sync_fetch_and_sub(&l->v, 1);
+    if (latency_enabled) latency_irq_end(flags);
+    if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+
+static inline uintptr_t rw_write_lock_irq(rwspin_t* l) {
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    if (latency_enabled) latency_irq_begin(f);
+    if (!__sync_bool_compare_and_swap(&l->v, 0, -1)) {
+        __sync_fetch_and_add(&l->wwait, 1);
+        while (!__sync_bool_compare_and_swap(&l->v, 0, -1)) __asm__ volatile("pause");
+        __sync_fetch_and_sub(&l->wwait, 1);
+    }
+    return f;
+}
+
+static inline void rw_write_unlock_irq(rwspin_t* l, uintptr_t flags) {
+    __sync_lock_release(&l->v);                        /* (-1 -> 0) */
+    if (latency_enabled) latency_irq_end(flags);
+    if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+
 #endif

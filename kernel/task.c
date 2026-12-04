@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "task.h"
+#include "spinlock.h"
 #include "kwork.h"
 #include "latency.h"
 #include "idt.h"
@@ -471,11 +472,11 @@ static int idle_cores(void) {
 enum { PARK_NONE = 0, PARK_GOING, PARK_PARKED, PARK_WOKEN };
 #define PARK_SLICE_MS 50
 
-static volatile int      g_park_lock;
+static spinlock_t        g_park_lock;       /* (a spinlock_t: /proc/lockstat counts its waits) */
 static volatile int      g_nparked;          /* GOING + PARKED */
 static volatile uint32_t g_park_next;        /* the earliest park_until (may be early: a scan finds none) */
-static void park_lock(void)   { while (__sync_lock_test_and_set(&g_park_lock, 1)) while (g_park_lock) __asm__ volatile("pause"); }
-static void park_unlock(void) { __sync_lock_release(&g_park_lock); }
+static void park_lock(void)   { spin_lock(&g_park_lock); }
+static void park_unlock(void) { spin_unlock(&g_park_lock); }
 
 /* (park lock held) t woken: 1 if the caller must queue it now */
 static int park_release(task_t* t, int result) {

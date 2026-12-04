@@ -615,6 +615,31 @@ the space goes. Its waits left the table; `fdcalls`, `fsstat`, `pool` and
 `pipe` stayed within noise at 4 and 8 CPUs (the waiting moved to
 `fd_lock` and the heap). Back when it can be measured paying off.
 
+*Then done another way (reader/writer lock):* an address space's
+`vm_lock` is now a reader/writer spinlock (`rwspin_t`, `kernel/spinlock.h`).
+Copying to or from an app's mapped region on another core
+(`uvm_copy_in_now`, `uvm_copy_out_now`, up to 16 KiB each), `uvm_owns` and
+`uvm_int_now` only read its ranges and page tables: they take it shared,
+any number of cores at once. Faults, mapping, unmapping, protection, fork
+and compression take it alone; a writer waiting keeps new readers out.
+The scheduler's park lock became a `spinlock_t`, so `/proc/lockstat`
+counts it too.
+
+Before and after, alternating boots, 3 each (`systest pipes 4`, `pipe`,
+`fdcalls`, `fsstat`, `pool`; QEMU TCG, 2-core host):
+
+| | before | after |
+|---|---|---|
+| `vm_lock` waits per run, 4 CPUs | 0.35-0.48 s | none in the table |
+| `vm_lock` waits per run, 8 CPUs | 1.2-2.1 s | none in the table |
+| `fdcalls`, 8 CPUs | 92-102 k calls/s | 100-105 k |
+| `pool`, 8 CPUs | 244-340 rounds/s | 333-351 |
+| `pipes 4`, `pipe`, `fsstat`, 4 and 8 CPUs | | within the spread |
+
+The longest waits left: the heap's lock (`kmalloc`/`kfree` of blocks
+too big for the per-core caches), one process's `fd_lock`, the park lock
+(~0.1 s per run at 8 CPUs).
+
 ### Wake-up latency (`systest wakelat`)
 
 `systest wakelat [N [BUSY]]`: a thread stamps the time and wakes another
