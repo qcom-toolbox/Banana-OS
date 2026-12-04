@@ -505,6 +505,20 @@ static const page_t PAGES[] = {
       "Ends an app, closes a window or brings it to the front - what the Task Manager (an app) asks of the desktop. "
       "The ids are those in /proc/sysload (app and win lines). Another user's app or window: root only.",
       NULL, "taskctl activate 770", "taskmgr" },
+    { "sysconf", "desktop", "sysconf wallpaper|theme|font|taskbar|volume|beep|mouse|keyboard|language|screen|backlight|wifi|passwd|update|sleep|restart ...", "what Settings changes for you",
+      "Settings (an app of its own) changes the desktop user's own preferences with this: the wallpaper (preset I, file PATH, mode 0-3, forget I), "
+      "the theme (apply I, install FILE, export I FILE), fonts (size N, ui classic|FACE, doc FACE, remove FACE, install FILE), the taskbar "
+      "(style 0-2, desks 0|1), the volume (0-100), the mouse (speed N, tap 0|1, natural 0|1), the keyboard layout, the language, the screen "
+      "(mode W H, boot W H), the brightness (backlight +N|-N), Wi-Fi (scan R, disconnect R, connect R BSSID FILE), one's own password "
+      "(passwd FILE: the current one and the new one, a line each; the file is deleted). What it shows: /proc/sysconf. Only the desktop's user or root.",
+      NULL, NULL, "sysadm" },
+    { "sysadm", "desktop", "sysadm net|time|service|login|user|passwd|elevate|homeredirect|hostname|app|update ...", "what Settings changes for everyone",
+      "Settings' changes to the whole system, an administrator's: the network (priority 0-2, static IP MASK [GW|-] [DNS|-], dhcp, firewall on|off, "
+      "ipv6 on|off), the clock (time set LOCAL-SECONDS, time utc 0|1, time zone I), what starts at boot (service desktop|httpd|sshd|rdpd "
+      "boot-on|boot-off|start|stop, login on|off), users (user add NAME 0|1, user del NAME, user admin NAME 0|1, passwd USER FILE), the administrator "
+      "prompt (elevate password 0|1, elevate minutes N, homeredirect 0|1), the PC's name (hostname NAME), apps (app update|remove NAME) and the "
+      "system update (update start).",
+      NULL, NULL, "sysconf" },
     { "deskctl", "desktop", "deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear", "what Files asks of the desktop",
       "Files (an app of its own) asks the desktop for these: a terminal window in a folder, a file or shortcut opened, "
       "a shortcut on the desktop, a font installed, a drag of the files listed in LIST (a path a line) to follow the mouse, "

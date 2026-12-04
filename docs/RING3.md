@@ -225,6 +225,39 @@ refused by fileop, deskctl refused to another user); the window is up
 276-277 ms after `files DIR`, the app uses 3.4 MB, 0% of a core while open.
 The kernel loses 2209 lines.
 
+### Settings (done)
+
+- **What it reads**: `/proc/sysconf` (`kernel/sysconf.c`), a line per
+  setting - wallpaper, theme and the themes, taskbar, screen modes, volume
+  and the audio devices, mouse, keyboard, language, time zone and the time,
+  network and Wi-Fi, users, remote access, power, updates, installed apps,
+  fonts - and `req` (a page, a message, an app the desktop asked for);
+  `/proc/wpthumbs`, the wallpapers' pictures already made small by the
+  kernel (the app decodes no images). It reads them again once a second,
+  and draws again only when what it shows changed (`apps/settings/sx.c`
+  gives the kernel's own function names over these lines, so `settings.c`
+  is the kernel's Settings with its window frame removed).
+- **What it asks for**: `sysconf` for the desktop's user's settings (only
+  the desktop's user or root), `sysadm` for the system's (hostname, users,
+  network, time, remote access, updates: an administrator, asked on the
+  desktop when the account has a password). Passwords and Wi-Fi keys go
+  through a file of the user's (mode 0600) the kernel reads and wipes, not
+  the command line. Volume and mouse-speed sliders send at most every
+  100 ms; app updates run in a thread of the app.
+- `settings PAGE` (the desktop's menus, `settings about`, a Device
+  Manager button) while it is open asks that one through `req` and raises
+  it: one Settings window. One started less than 10 s ago and not yet up
+  is asked too (the process list cannot tell: `settings` typed in a shell
+  is a program of that name, `kcmd`).
+
+`tools/test_settings_vm.py`: 13 checks (its window, an app; `settings
+about` asks the open one; keys: Ctrl+K, a search, Enter, End, Enter switch
+the desktop buttons; wallpaper, volume, theme and taskbar through sysconf;
+the pictures; root adds a user; a user who is no administrator refused by
+sysadm, another user by sysconf; Ctrl+W); the window is up 148-151 ms
+after `settings`, the app uses 2.9 MB, 0% of a core while open. The
+kernel loses 2097 lines.
+
 ## 3. Apps on the 32-bit kernel in ring 3
 
 The 32-bit kernel gets paging: the first 4 GiB identity-mapped for the

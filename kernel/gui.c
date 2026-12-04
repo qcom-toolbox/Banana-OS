@@ -41,6 +41,7 @@
 #include "screenshot.h"
 static int g_screenshot_requested;
 #include "settings.h"
+#include "sysconf.h"
 #include "nettray.h"
 #include "shortcut.h"
 #include "launcher.h"
@@ -153,6 +154,7 @@ typedef struct {
     const char* title;
 } app_t;
 static void files_run(const char* path, const char* sel, int rename, int launch);
+static void settings_run(int page, const char* status, const char* app);
 /* the old places of the Task Manager and Notepad: never open (apps now:
  * apps/taskmgr, apps/notepad) */
 static int  tm_none(void) { return 0; }
@@ -162,14 +164,14 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom;
+static win_geom_t g_tm_geom, g_np_geom, g_dm_geom, g_dk_geom, g_fl_geom, g_st_geom;
 static const app_t g_apps[APP_COUNT] = {
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Files" },           /* (an app now: apps/files) */
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Notepad" },        /* (an app now: apps/notepad) */
     { launcher_is_open, launcher_draw, launcher_contains, launcher_click, launcher_mouse, launcher_signature, launcher_close, launcher_rclick, "Apps" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
-    { settings_is_open, settings_draw, settings_contains, settings_click, settings_mouse, settings_signature, settings_close, settings_rclick, "Settings" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Settings" },       /* (an app now: apps/settings) */
     { installer_is_open, installer_draw, installer_contains, installer_click, installer_mouse, installer_signature, installer_close, installer_rclick, "Install Banana OS" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Device Manager" },   /* (an app now: apps/devmgr) */
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Disk Management" },   /* (an app now: apps/diskmgr) */
@@ -207,7 +209,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    NULL, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, NULL, NULL, appwin_wheel,
+    NULL, browser_wheel, NULL, NULL, NULL, NULL, NULL, NULL, NULL, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1302,7 +1304,7 @@ static win_geom_t* app_geom(int a) {
     case APP_NOTEPAD:   return &g_np_geom;
     case APP_LAUNCHER:  return launcher_geom();
     case APP_TASKMGR:   return &g_tm_geom;
-    case APP_SETTINGS:  return settings_geom();
+    case APP_SETTINGS:  return &g_st_geom;
     case APP_INSTALLER: return installer_geom();
     case APP_DEVMGR: return &g_dm_geom;
     case APP_DISKMGR: return &g_dk_geom;
@@ -3041,7 +3043,7 @@ static void taskbar_menu_cb(int id, void* arg) {
     case TBM_UNPIN: if (g_tbmenu_pin >= 0) pin_remove(g_tbmenu_pin); break;
     case TBM_PIN_OPEN: if (g_tbmenu_pin >= 0) pin_open(g_tbmenu_pin); break;
     case TBM_DESKS: gui_set_taskbar_desks(!g_tb_desks); break;
-    case TBM_SETTINGS: settings_open_page(SETTINGS_PAGE_TASKBAR); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
+    case TBM_SETTINGS: settings_run(SETTINGS_PAGE_TASKBAR, NULL, NULL); break;
     }
 }
 
@@ -3131,8 +3133,7 @@ static void open_term_menu(int wi, int mx, int my) {
 /* Network flyout owns its input, including over a terminal/app window. */
 static void nettray_action(int action) {
     if(action!=NETTRAY_SETTINGS && action!=NETTRAY_WIFI_SETTINGS) return;
-    settings_open_page(action==NETTRAY_WIFI_SETTINGS?SETTINGS_PAGE_WIFI:SETTINGS_PAGE_NETWORK);
-    g_app_min[APP_SETTINGS]=0;raise_app(APP_SETTINGS);
+    settings_run(action==NETTRAY_WIFI_SETTINGS?SETTINGS_PAGE_WIFI:SETTINGS_PAGE_NETWORK, NULL, NULL);
 }
 static int nettray_arrow_code(char c) {
     return c=='A'?KB_UP:c=='B'?KB_DOWN:c=='C'?KB_RIGHT:c=='D'?KB_LEFT:
@@ -3172,7 +3173,6 @@ static void gui_poll_body(void) {
         vmtools_capture_pointer(0);
         g_in_lock = 1;
         g_menu_open = 0; nettray_close();
-        settings_close();
         app_end_user(before);
         login_switch(&g_cur_mx, &g_cur_my);
         g_nlay = -1;                       /* (the desktop's icons: the new user's layout) */
@@ -3313,14 +3313,10 @@ static void gui_poll_body(void) {
                     else if (c == '\n') code = KB_ENTER;
                     else if (c == ' ') code = KB_SPACE;
                     int took = 0;
-                    if (code) {
-                        if (g_front_app == APP_SETTINGS) took = settings_navkey(code);
-                        else took = launcher_navkey(code);
-                    }
+                    if (code) took = launcher_navkey(code);
                     if (!took) {
                         if (code == KB_ESC) c = 27;
-                        if (g_front_app == APP_SETTINGS) settings_key(c);
-                        else if (c == 27) g_apps[g_front_app].close();
+                        if (c == 27) g_apps[g_front_app].close();
                     }
                     g_force_redraw = 1;
                     continue;
@@ -3356,7 +3352,6 @@ static void gui_poll_body(void) {
                     }
                 }
                 else if (g_front_app == APP_APPWIN) appwin_key(c);
-                else if (g_front_app == APP_SETTINGS) settings_key(c);
                 else if (g_front_app == APP_INSTALLER) installer_key(c);
                 else if (c == 27) g_apps[g_front_app].close();
             }
@@ -3918,6 +3913,29 @@ static void open_app_once(const char* name) {
     if (pkg_run(name, 1, argv, 1, err, sizeof(err)) < 0) klog("gui: %s: %s\n", name, err);
 }
 
+/* Settings (apps/settings): its window, at a page (SETTINGS_PAGE_*, -1 the
+ * last one), with a message, an installed app selected - the open one is
+ * raised and asked (/proc/sysconf's request), or it starts, as the user
+ * who is logged in */
+static void settings_run(int page, const char* status, const char* app) {
+    int id = appwin_of_app("settings");
+    if (id >= 0) { sysconf_request(page, status, app); win_activate(WK_APPWIN << 8 | id); return; }
+    /* started a moment ago, no window yet: asked, not a second one (the
+     * process list cannot tell: `settings` in a shell runs as a program of
+     * that name too) */
+    static uint32_t started;
+    if (started && timer_ms() - started < 10000) { sysconf_request(page, status, app); return; }
+    char* argv[8];
+    char pg[8], err[96];
+    int n = 0;
+    argv[n++] = (char*)"settings";
+    if (page >= 0) { ksnprintf(pg, sizeof(pg), "%d", page); argv[n++] = (char*)"--page"; argv[n++] = pg; }
+    if (status && *status) { argv[n++] = (char*)"--status"; argv[n++] = (char*)status; }
+    if (app) { argv[n++] = (char*)"--app"; argv[n++] = (char*)app; }
+    if (pkg_run("settings", n, argv, 1, err, sizeof(err)) < 0) klog("gui: settings: %s\n", err);
+    else started = timer_ms() | 1;
+}
+
 /* Files (apps/files): a window of its own at a folder (NULL: the home;
  * "::thispc": the drives), with an item selected (sel) or its name to type
  * over (rename); launch: path opened as a double click in Files would (a
@@ -3936,7 +3954,7 @@ static void files_run(const char* path, const char* sel, int rename, int launch)
 static void do_action(int act) {
     g_menu_open = 0;
     switch (act) {
-    case ACT_ABOUT: settings_open_page(SETTINGS_PAGE_ABOUT); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
+    case ACT_ABOUT: settings_run(SETTINGS_PAGE_ABOUT, NULL, NULL); break;
     case ACT_TERMINAL: bash_terminal(NULL); break;
     case ACT_FILES: open_app_once("files"); break;
     case ACT_BROWSER: browser_open(NULL); g_app_min[APP_BROWSER] = 0; raise_app(APP_BROWSER); break;
@@ -3945,8 +3963,8 @@ static void do_action(int act) {
     case ACT_TASKMGR: open_taskmgr(NULL); break;
     case ACT_DEVMGR: open_app_once("devmgr"); break;
     case ACT_DISKMGR: open_app_once("diskmgr"); break;
-    case ACT_SETTINGS: settings_open(); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
-    case ACT_WALLPAPER: settings_open_page(SETTINGS_PAGE_DISPLAY); g_app_min[APP_SETTINGS] = 0; raise_app(APP_SETTINGS); break;
+    case ACT_SETTINGS: settings_run(-1, NULL, NULL); break;
+    case ACT_WALLPAPER: settings_run(SETTINGS_PAGE_DISPLAY, NULL, NULL); break;
     case ACT_QUIT: gui_set_enabled(0); break;
     case ACT_INSTALL: installer_open(); g_app_min[APP_INSTALLER] = 0; raise_app(APP_INSTALLER); break;
     case ACT_RESTART: shell_power(1); break;          /* (saves the files first) */
@@ -3959,10 +3977,7 @@ static void do_action(int act) {
         if (session_user() && passwd_is_set(session_user()->name)) {
             g_lock_pending = 1;            /* gui_poll() shows it, outside any menu */
         } else {
-            settings_open_page(SETTINGS_PAGE_STARTUP);
-            settings_show_status("Set a password first to lock the screen");
-            g_app_min[APP_SETTINGS] = 0;
-            raise_app(APP_SETTINGS);
+            settings_run(SETTINGS_PAGE_STARTUP, "Set a password first to lock the screen", NULL);
         }
         break;
     }
@@ -4043,17 +4058,14 @@ int gui_open_settings(void) {
 
 int gui_open_settings_app(const char* name) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    settings_show_app(name);
-    do_action(ACT_SETTINGS);
+    settings_run(SETTINGS_PAGE_APPS, NULL, name ? name : "");
     return 1;
 }
 
 /* Settings at one of its pages (SETTINGS_PAGE_*) */
 int gui_open_settings_page(int page) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    settings_open_page(page);
-    g_app_min[APP_SETTINGS] = 0;
-    raise_app(APP_SETTINGS);
+    settings_run(page, NULL, NULL);
     return 1;
 }
 

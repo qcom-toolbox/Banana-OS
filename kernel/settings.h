@@ -3,11 +3,10 @@
 #define SETTINGS_H
 
 #include "types.h"
-#include "winframe.h"
-#include "fb.h"
 
 /*
- * "Settings": the system's preferences in one window - wallpaper, sound
+ * The system's settings (their window: apps/settings, in ring 3; what it
+ * reads and changes: kernel/sysconf.c) - the preferences in one window - wallpaper, sound
  * volume, keyboard layout, network, date & time, the installed apps
  * (open, stop, update, uninstall) and information about the computer. Open it from the desktop, the Start menu or `settings`
  * in a terminal.
@@ -19,7 +18,6 @@
 
 #define CFG_SETTINGS "/etc/settings.conf"
 
-void settings_open(void);
 #define SETTINGS_PAGE_DISPLAY 0
 #define SETTINGS_PAGE_THEMES  1
 #define SETTINGS_PAGE_FONTS   2
@@ -38,22 +36,6 @@ void settings_open(void);
 #define SETTINGS_PAGE_POWER   15
 #define SETTINGS_PAGE_UPDATE  16
 #define SETTINGS_PAGE_USERS   17
-/* the Apps page, with this installed app selected (the launcher's Details) */
-void settings_show_app(const char* name);
-void settings_show_status(const char* msg);
-void settings_open_page(int page);
-void settings_close(void);
-void settings_key(char c);
-int  settings_navkey(int code);     /* kbnav.h keys: the focus moves / clicks */          /* typing (the password fields) */
-int  settings_is_open(void);
-void settings_draw(const fb_info_t* fi);
-int  settings_contains(int mx, int my);
-void settings_click(int mx, int my);
-void settings_mouse(int mx, int my, int left);
-void settings_rclick(int mx, int my);
-uint32_t settings_signature(void);
-void settings_wheel(int mx, int my, int dz);
-
 /* a .ttf file becomes an installed font (copied to FONT_DIR); 0, or -1 -
  * msg says what happened either way */
 int  settings_install_font(const char* path, char* msg, int cap);
@@ -64,8 +46,5 @@ void settings_boot(void);
 /* saves one setting in /etc/settings.conf (and on the installed disk) */
 void settings_set(const char* key, const char* value);
 int  settings_get(const char* key, char* out, int cap);
-
-/* its window's geometry, for the window manager (kernel/gui.c) */
-win_geom_t* settings_geom(void);
 
 #endif

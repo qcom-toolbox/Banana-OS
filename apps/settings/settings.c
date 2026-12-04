@@ -1,4 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Settings (apps/settings): the desktop's settings window, out of the
+ * kernel. Drawn as it was (kernel/gfx.c through ../kport); what it shows
+ * comes from /proc/sysconf and what it changes goes through the sysconf /
+ * sysadm commands (sx.c, kernel/sysconf.c). */
+#include <banana.h>
+#include "sx.h"
+#include "stapp.h"
 #include "../net/firewall.h"
 #include "i18n.h"
 #include "theme.h"
@@ -210,16 +217,8 @@ static void label(int x, int y, const char* s, uint32_t c) {
 }
 static int  ipf_key(char c);
 
-static void save_setting(const char* key, const char* value) {
-    if (cfg_set(CFG_SETTINGS, key, value, "# Banana OS settings (the Settings app writes this)\n") != 0) {
-        kstrlcpy(g_status, "could not save the setting", sizeof(g_status));
-        return;
-    }
-    cfg_persist();
-}
+static void save_setting(const char* key, const char* value) { (void)key; (void)value; }   /* (the commands save it) */
 
-void settings_set(const char* key, const char* value) { save_setting(key, value); }
-int  settings_get(const char* key, char* out, int cap) { return cfg_get(CFG_SETTINGS, key, out, cap); }
 
 /* ── layout of the content area ───────────────────────────────────── */
 
@@ -287,9 +286,7 @@ static void set_volume_at(int mx) {
 }
 
 static void save_volume(void) {
-    char v[8];
-    ksnprintf(v, sizeof(v), "%d", audio_get_volume());
-    save_setting("volume", v);
+    sx_volume_done();
 }
 
 /* ── pages ────────────────────────────────────────────────────────── */
@@ -318,14 +315,12 @@ static void draw_display(void) {
         const wallpaper_preset_t* p = wallpaper_preset(i);
         gfx_fill_rect(tx - 2, ty - 2, THUMB_W + 4, THUMB_H + 4, i == cur ? C_ACCENT : TC(0x10141C));
         kbnav_add(&g_nav, tx, ty, THUMB_W, THUMB_H);
-        if (p && p->pixels) {
-            /* a scaled-down copy of the picture */
-            for (int yy = 0; yy < THUMB_H; yy += 2)
-                for (int xx = 0; xx < THUMB_W; xx += 2) {
-                    int sx = xx * WALLPAPER_IMG_W / THUMB_W, sy = yy * WALLPAPER_IMG_H / THUMB_H;
-                    const uint8_t* px = p->pixels + (sy * WALLPAPER_IMG_W + sx) * 3;
-                    gfx_fill_rect(tx + xx, ty + yy, 2, 2, (uint32_t)px[0] << 16 | (uint32_t)px[1] << 8 | px[2]);
-                }
+        int pw_ = 0, ph_ = 0;
+        const uint32_t* pp_ = p && p->pixels ? sx_thumb(i, &pw_, &ph_) : NULL;
+        if (pp_) {
+            /* a scaled-down copy of the picture (/proc/wpthumbs: half the size) */
+            for (int yy = 0; yy < ph_; yy++)
+                for (int xx = 0; xx < pw_; xx++) gfx_fill_rect(tx + xx * 2, ty + yy * 2, 2, 2, pp_[yy * pw_ + xx]);
         } else {
             gfx_fill_rect(tx, ty, THUMB_W, THUMB_H, p ? p->base : 0);
         }
@@ -410,7 +405,7 @@ static void draw_fonts(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Text size"), C_HEAD);
     label(x + 88, y, _("(terminal windows, Notepad, desktop icon names)"), C_DIM);
-    for (int s = 0; s < GFX_TEXT_SIZES; s++) button(x + s * 92, y + 18, 86, gfx_text_size_name(s), gfx_text_size() == s);
+    for (int s = 0; s < GFX_TEXT_SIZES; s++) button(x + s * 92, y + 18, 86, gfx_text_size_name(s), sx_text_size() == s);
 
     label(x, y + 56, _("Fonts"), C_HEAD);
     label(ui_col() - 20, y + 56, _("Interface"), C_DIM);
@@ -433,9 +428,9 @@ static void draw_fonts(void) {
         if (face >= 0 && t) font_draw(t, stride, x, ry, ui_col() - 30, ry + FROW_H - 2, face, 15, x + 6, ry + 28,
                                       "The quick brown fox 0123", 24, TC(0xC8D4E4), 0);
         else if (face == -2) gfx_draw_text(x + 6, ry + 18, _("The quick brown fox 0123"), TC(0xC8D4E4), (i & 1) ? TC(0x222932) : TC(0x1F252E));
-        int ui_on = face == -2 ? !gfx_smooth_text() : gfx_smooth_text() && font_ui() == face;
+        int ui_on = face == -2 ? !sx_smooth_text() : sx_smooth_text() && sx_font_ui() == face;
         radio(ui_col(), ry + 9, ui_on);
-        if (face != -2 && face != FONT_MONO) radio(doc_col() + 20, ry + 9, face == FONT_SANS ? font_doc() < 0 : font_doc() == face);
+        if (face != -2 && face != FONT_MONO) radio(doc_col() + 20, ry + 9, face == FONT_SANS ? sx_font_doc() < 0 : sx_font_doc() == face);
         if (r >= 3) button(x + cw() - 30, ry + 6, 26, "X", 0);       /* uninstall */
     }
     if (n > rows) label(x + cw() - 120, ly + rows * FROW_H + 2, _("(wheel: more)"), C_DIM);
@@ -444,32 +439,6 @@ static void draw_fonts(void) {
     label(x + 132, by + 6, _("a .ttf file (or right-click one in Files)"), C_DIM);
 }
 
-/* ── installing a font ── */
-int settings_install_font(const char* path, char* msg, int cap) {
-    const char* b = strrchr(path, '/');
-    b = b ? b + 1 : path;
-    char dst[FS_PATH_LEN], err[96];
-    ksnprintf(dst, sizeof(dst), "%s/%s", FONT_DIR, b);
-    int copied = 0;
-    if (strcmp(dst, path) != 0) {
-        if (fs_find_file(dst) >= 0) {
-            int have = font_user_find(dst);
-            if (have >= 0) { ksnprintf(msg, (uint32_t)cap, "%s is installed already", font_user_name(have)); return -1; }
-        }
-        fs_mkdir_p(FONT_DIR);
-        if (fs_copy(path, dst) < 0) { ksnprintf(msg, (uint32_t)cap, "could not copy it to %s", FONT_DIR); return -1; }
-        copied = 1;
-    }
-    int face = font_user_load(dst, err, sizeof(err));
-    if (face < 0) {
-        if (copied) fs_delete(dst, 0);
-        ksnprintf(msg, (uint32_t)cap, "%s: %s", b, err);
-        return -1;
-    }
-    ksnprintf(msg, (uint32_t)cap, "Installed %s - choose where it is used in Settings > Fonts", font_user_name(face));
-    g_gen++;
-    return 0;
-}
 
 static int is_ttf(const char* n) {
     uint32_t l = (uint32_t)strlen(n);
@@ -478,7 +447,9 @@ static int is_ttf(const char* n) {
 static int is_picture(const char* n) { return wallpaper_is_image_name(n); }
 
 static void font_chosen(const char* path) {
-    settings_install_font(path, g_status, sizeof(g_status));
+    char qp[300];
+    ksnprintf(qp, sizeof(qp), strchr(path, '"') ? "'%s'" : "\"%s\"", path);
+    sx_cmd(g_status, sizeof(g_status), "sysconf font install %s", qp);
     g_gen++;
 }
 
@@ -500,10 +471,7 @@ static void click_fonts(int mx, int my) {
     int x = cx0(), y = cy0();
     for (int s = 0; s < GFX_TEXT_SIZES; s++)
         if (inside(mx, my, x + s * 92, y + 18, 86, 20)) {
-            gfx_set_text_size(s);
-            char v[4];
-            ksnprintf(v, sizeof(v), "%d", s);
-            save_setting("text_size", v);
+            sx_cmd(NULL, 0, "sysconf font size %d", s);
             ksnprintf(g_status, sizeof(g_status), "Text size: %s", gfx_text_size_name(s));
             apply_text_change();
             return;
@@ -522,33 +490,24 @@ static void click_fonts(int mx, int my) {
             char path[FS_PATH_LEN], nm[48];
             kstrlcpy(path, font_user_path(face), sizeof(path));
             kstrlcpy(nm, font_user_name(face), sizeof(nm));
-            int was_ui = font_ui() == face, was_doc = font_doc() == face;
-            font_user_unload(face);
-            fs_delete(path, 0);
-            if (was_ui) save_setting("ui_face", "");
-            if (was_doc) save_setting("doc_font", "");
+            (void)path;
+            sx_cmd(NULL, 0, "sysconf font remove %d", face);
             ksnprintf(g_status, sizeof(g_status), "Removed %s", nm);
             apply_text_change();
             return;
         }
         if (mx >= ui_col() - 6 && mx < ui_col() + 40) {
             if (face == -2) {
-                gfx_set_smooth_text(0);
-                save_setting("ui_font", "classic");
+                sx_cmd(NULL, 0, "sysconf font ui classic");
             } else {
-                gfx_set_smooth_text(1);
-                font_set_ui(face);
-                save_setting("ui_font", "smooth");
-                /* "" is the default (DejaVu Sans), "mono" DejaVu Sans Mono */
-                save_setting("ui_face", face == FONT_SANS ? "" : face == FONT_MONO ? "mono" : font_user_path(face));
+                sx_cmd(NULL, 0, "sysconf font ui %d", face);
             }
             ksnprintf(g_status, sizeof(g_status), "Interface font: %s", face == -2 ? "classic" : face == FONT_MONO ? "DejaVu Sans Mono" : face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
             apply_text_change();
             return;
         }
         if (mx >= doc_col() && mx < doc_col() + 70 && face != -2 && face != FONT_MONO) {
-            font_set_doc(face == FONT_SANS ? -1 : face);
-            save_setting("doc_font", face == FONT_SANS ? "" : font_user_path(face));
+            sx_cmd(NULL, 0, "sysconf font doc %d", face);
             ksnprintf(g_status, sizeof(g_status), "Documents font: %s", face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
             apply_text_change();
             return;
@@ -605,9 +564,7 @@ static void set_speed_at(int mx) {
 }
 
 static void save_speed(void) {
-    char v[8];
-    ksnprintf(v, sizeof(v), "%d", mouse_get_speed());
-    save_setting("mouse_speed", v);
+    sx_speed_done();
 }
 
 static void draw_mouse(void) {
@@ -664,7 +621,7 @@ static void click_language(int mx, int my) {
     int x = cx0(), y = cy0();
     for (int i = 0; i < i18n_count(); i++)
         if (inside(mx, my, x, y + 44 + i * 26 - 4, 300, 24)) {
-            i18n_set(i18n_code(i));
+            sx_cmd(NULL, 0, "sysconf language %s", i18n_code(i));
             ksnprintf(g_status, sizeof(g_status), "%s: %s", _("Language"), i18n_name(i));
             return;
         }
@@ -706,7 +663,7 @@ static void bm_rect(int i, int* x, int* y) {     /* i = 0: automatic, then the m
 static void draw_screen_boot(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Screen resolution"), C_HEAD);
-    const fb_info_t* fi = fb_info();
+    const fb_info_t* fi = sx_screen();
     char line[112], saved[24] = "";
     ksnprintf(line, sizeof(line), "Now: %u x %u", fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, y + 18, line, C_DIM);
@@ -897,7 +854,7 @@ static void draw_screen(void) {
     if (!display_can_change()) { draw_screen_boot(); return; }
     int x = cx0(), y = cy0();
     label(x, y, _("Screen resolution"), C_HEAD);
-    const fb_info_t* fi = fb_info();
+    const fb_info_t* fi = sx_screen();
     char line[96];
     ksnprintf(line, sizeof(line), "Now: %u x %u", fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, y + 18, line, C_DIM);
@@ -919,28 +876,10 @@ static void draw_screen(void) {
 static char g_pw[2][64];
 static int  g_pw_focus = -1;        /* the password field being typed in, or -1 */
 
-static int rc_on(const char* name) {
-    char v[8];
-    return cfg_get(CFG_SERVICES, name, v, sizeof(v)) && strcmp(v, "yes") == 0;
-}
-static uint16_t rc_port(const char* name, uint16_t def) {
-    char key[32], v[8];
-    uint32_t n;
-    ksnprintf(key, sizeof(key), "%s_port", name);
-    if (cfg_get(CFG_SERVICES, key, v, sizeof(v)) && k_parse_u32(v, &n) && n > 0 && n < 65536) return (uint16_t)n;
-    return def;
-}
-/* the same keys `httpd boot on` / `sshd boot on` write */
-static void rc_set(const char* name, int on, uint16_t port) {
-    cfg_set(CFG_SERVICES, name, on ? "yes" : NULL, RC_CONF_HEADER);
-    if (port) {
-        char key[32], v[8];
-        ksnprintf(key, sizeof(key), "%s_port", name);
-        ksnprintf(v, sizeof(v), "%u", port);
-        cfg_set(CFG_SERVICES, key, on ? v : NULL, RC_CONF_HEADER);
-    }
-    cfg_persist();
-}
+static int rc_on(const char* name) { int port, run; return sx_svc(name, &port, &run); }
+static uint16_t rc_port(const char* name, uint16_t def) { int port = 0, run; sx_svc(name, &port, &run); return port ? (uint16_t)port : def; }
+/* the same keys `httpd boot on` / `sshd boot on` write (sysadm service) */
+static void rc_set(const char* name, int on, uint16_t port) { (void)port; sx_svc_boot(name, on); }
 
 static void check_mark(int x, int y, int on) {
     if (on) {                                   /* the accent, a white tick */
@@ -1030,8 +969,7 @@ static void su_submit_password(void) {
         kstrlcpy(g_status, "The two passwords are not the same", sizeof(g_status));
     } else if (passwd_is_set(me_name())) {
         kstrlcpy(g_status, "Change it on the Users page (your current password is asked there)", sizeof(g_status));
-    } else if (passwd_set(me_name(), g_pw[0]) != 0) {
-        kstrlcpy(g_status, "Could not save the password", sizeof(g_status));
+    } else if (sx_passwd_self("", g_pw[0], g_status, sizeof(g_status)) != 0) {
     } else {
         kstrlcpy(g_status, fsdisk_is_installed() ? "Password saved" : "Password saved (until reboot: not installed)",
                  sizeof(g_status));
@@ -1169,7 +1107,7 @@ static void draw_power(void) {
         label(x,y+338,c->charging==1?_("Battery charging normally"):c->charging==2?_("Slow charging"):c->charging==3?_("Trickle charging"):_("Battery not charging"),C_DIM);
     }
     if(u->last_error) {
-        const char* reason=u->last_error==UCSI_ERROR_FIRMWARE?ucsi_ppm_error_text(u->ppm_error):ucsi_error_text(u->last_error);
+        const char* reason=sx_usbc_error();
         ksnprintf(line,sizeof(line),"Last USB-C error: %s",reason);
         label(x,y+364,line,C_DIM);
     } else label(x,y+364,_("Power negotiation is managed by the controller."),C_DIM);
@@ -1193,16 +1131,8 @@ static wifi_radio_t* settings_use_radio(wifi_radio_t* r) {
     return r;
 }
 static wifi_radio_t* settings_radio(void) {
-    int at=0;
-    for(int i=0;i<net_device_count();i++) {
-        wifi_radio_t* r=wifi_from_device(net_device_at(i));
-        if(r && at++==g_wifi_index) return settings_use_radio(r);
-    }
-    g_wifi_index=0;
-    for(int i=0;i<net_device_count();i++) {
-        wifi_radio_t* r=wifi_from_device(net_device_at(i));if(r) return settings_use_radio(r);
-    }
-    return settings_use_radio(NULL);
+    if (g_wifi_index >= sx_radios()) g_wifi_index = 0;
+    return settings_use_radio(sx_radio(g_wifi_index));
 }
 static void wifi_display_name(const wifi_ap_t* ap,char name[33]) {
     for(unsigned i=0;i<ap->ssid_len;i++) name[i]=ap->ssid[i]>=32 && ap->ssid[i]<127?(char)ap->ssid[i]:'?';
@@ -1219,7 +1149,7 @@ static void settings_wifi_connect(void) {
         wifi_clear_password();g_wifi_ap=-1;
         kstrlcpy(g_status,"Network changed; select it again",sizeof(g_status));return;
     }
-    int rc=wifi_connect(r,ap.ssid,ap.ssid_len,g_wifi_password,!ap.privacy);
+    int rc=sx_wifi_connect(r,&ap,g_wifi_password);
     wifi_clear_password();
     kstrlcpy(g_status,rc?"Cannot join: disconnect first, check password/security, or scan again":
              "Joining the selected network...",sizeof(g_status));
@@ -1433,8 +1363,8 @@ static void ipf_apply(void) {
         }
     }
     if (!nf || !nf->dev) return;
-    net_set_static(v[0], v[1], v[2], v[3]);
-    int disk = netconf_save_static(nf->dev, v[0], v[1], v[2], v[3]);
+    int disk = sx_net_static(v[0], v[1], v[2], v[3], g_status, sizeof(g_status));
+    if (disk < 0) return;
     g_ipf_focus = -1;
     kstrlcpy(g_status, disk ? "Address set, and kept for the next boots" : "Address set (kept until the computer restarts)", sizeof(g_status));
 }
@@ -1470,7 +1400,7 @@ static void draw_time(void) {
     rtc_datetime_t t;
     char line[128];
     uint32_t utc = rtc_now_utc();
-    int ok = rtc_read_datetime(&t) == 0 && t.month >= 1 && t.month <= 12;
+    int ok = sx_read_datetime(&t) == 0 && t.month >= 1 && t.month <= 12;
     if (ok) {
         static const char* const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
         ksnprintf(line, sizeof(line), "%02u:%02u:%02u", t.hour, t.minute, t.second);
@@ -1482,7 +1412,7 @@ static void draw_time(void) {
     }
     const tz_zone_t* z = tz_get(tz_current());
     char off[16];
-    tz_format_offset(tz_offset_at(tz_current(), utc), off, sizeof(off));
+    kstrlcpy(off, sx_tz_offset(tz_current()), sizeof(off));
     ksnprintf(line, sizeof(line), "%s - %s%s", z ? z->label : "UTC", off, tz_is_summer(tz_current(), utc) ? ", summer time" : "");
     label(x, y + 70, line, C_DIM);
 
@@ -1521,7 +1451,7 @@ static void draw_time(void) {
         const tz_zone_t* zz = tz_get(i);
         int on = i == tz_current();
         radio(x, ry, on);
-        tz_format_offset(tz_offset_at(i, utc), off, sizeof(off));
+        kstrlcpy(off, sx_tz_offset(i), sizeof(off));
         label(x + 22, ry + 3, off, on ? C_HEAD : C_DIM);
         kstrlcpy(line, zz->label, sizeof(line));
         int room = (cw() - 112) / 8;
@@ -1622,7 +1552,7 @@ static void draw_about(void) {
     ksnprintf(line, sizeof(line), "Files: %u of %u, folders %u of %u", fs_used_files(), fs_max_files(), fs_used_dirs(), fs_max_dirs());
     label(x, ly, line, C_TEXT); ly += 18;
     char res[32];
-    const fb_info_t* fi = fb_info();
+    const fb_info_t* fi = sx_screen();
     ksnprintf(res, sizeof(res), "Screen: %ux%u", fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, ly, res, C_TEXT); ly += 18;
     gpu_t* gp = gpu_active();
@@ -1654,23 +1584,24 @@ static void draw_about(void) {
  * written, checked as it goes; the files, settings and password stay.
  * The new system starts at the next restart, which updates the apps. */
 
-static char         g_up_where[120], g_up_build[48], g_up_msg[160];
-static int          g_up_found = -1;                /* -1: not looked yet */
-static volatile int g_up_busy;                      /* the worker task: 1 comparing / writing */
-static volatile int g_up_result = 1;                /* 1 none yet, 2 already the same, else an FSDISK_ code */
-static uint32_t     g_up_msg_color;
+static char     g_up_where[120], g_up_build[48], g_up_msg[160];
+static int      g_up_found = -1;                /* -1: not looked yet */
+static int      g_up_busy;                      /* the kernel's update task: comparing / writing */
+static int      g_up_result = 1;                /* 1 none yet, 2 already the same, else an FSDISK_ code */
+static uint32_t g_up_msg_color;
 
-static const char* const UP_FILES[] = { "/home/banana/Downloads/Banana_OS.iso", "/home/banana/Banana_OS.iso",
-                                        "/mnt/usb/Banana_OS.iso", "/mnt/usb1/Banana_OS.iso" };
+/* what the kernel's update says (kernel/sysconf.c) */
+static void up_sync(void) {
+    g_up_found = sx_up_found();
+    g_up_busy = sx_up_busy();
+    g_up_result = sx_up_result();
+    kstrlcpy(g_up_where, sx_up_where(), sizeof(g_up_where));
+    kstrlcpy(g_up_build, sx_up_build(), sizeof(g_up_build));
+}
 
 static void up_scan(void) {
-    if (g_up_busy) return;
-    g_up_found = fsdisk_source_info(g_up_where, sizeof(g_up_where), g_up_build, sizeof(g_up_build));
-    /* no stick / CD: a Banana_OS.iso where downloads go */
-    for (unsigned i = 0; !g_up_found && !fsdisk_update_file()[0] && i < sizeof(UP_FILES) / sizeof(UP_FILES[0]); i++)
-        if (fs_find_file(UP_FILES[i]) >= 0 && fsdisk_set_update_file(UP_FILES[i]) == FSDISK_OK)
-            g_up_found = fsdisk_source_info(g_up_where, sizeof(g_up_where), g_up_build, sizeof(g_up_build));
-    g_up_result = 1;
+    sx_cmd(NULL, 0, "sysconf update scan");
+    up_sync();
     g_up_msg[0] = 0;
     g_gen++;
 }
@@ -1680,38 +1611,22 @@ static int is_iso(const char* n) {
     return l > 4 && (!strcmp(n + l - 4, ".iso") || !strcmp(n + l - 4, ".ISO"));
 }
 static void iso_chosen(const char* path) {
-    if (fsdisk_set_update_file(path) != FSDISK_OK) {
+    char qp[300];
+    ksnprintf(qp, sizeof(qp), strchr(path, '"') ? "'%s'" : "\"%s\"", path);
+    if (sx_cmd(NULL, 0, "sysconf update file %s", qp)) {
         kstrlcpy(g_up_msg, "That file is not a Banana OS ISO (Banana_OS.iso).", sizeof(g_up_msg));
         g_up_msg_color = TC(0xFF8A80);
-        g_up_found = 0;
-        g_gen++;
-        return;
-    }
-    g_up_found = fsdisk_source_info(g_up_where, sizeof(g_up_where), g_up_build, sizeof(g_up_build));
-    g_up_result = 1;
-    g_up_msg[0] = 0;
-    g_gen++;
-}
-
-static void up_task(void) {
-    ata_disk_t d;
-    int rc;
-    if (!fsdisk_find_install(&d)) rc = FSDISK_ERR_NO_INSTALL;
-    else {
-        int same = fsdisk_compare_boot();
-        rc = same == 1 ? 2 : same < 0 ? same : fsdisk_update_on(&d);
-    }
-    g_up_result = rc;
-    g_up_busy = 0;
+    } else g_up_msg[0] = 0;
+    up_sync();
     g_gen++;
 }
 
 static void up_start(void) {
     if (g_up_busy || g_up_found != 1) return;
-    g_up_busy = 1;
-    g_up_result = 1;
-    g_up_msg[0] = 0;
-    if (task_create("sysupdate", up_task) < 0) { g_up_busy = 0; g_up_result = FSDISK_ERR_IO; }
+    char m[160];
+    if (sx_cmd(m, sizeof(m), "sysadm update start")) { kstrlcpy(g_up_msg, m, sizeof(g_up_msg)); g_up_msg_color = TC(0xFF8A80); }
+    else g_up_msg[0] = 0;
+    up_sync();
     g_gen++;
 }
 
@@ -1740,6 +1655,7 @@ static const char* up_result_text(int rc, uint32_t* color) {
 
 static void draw_update(void) {
     int x = cx0(), y = cy0();
+    up_sync();
     if (g_up_found < 0) up_scan();
     char line[200];
     ksnprintf(line, sizeof(line), "This system: build %s (commit %s)", banana_build(), banana_commit());
@@ -1799,7 +1715,7 @@ static void draw_update(void) {
 
 static void click_update(int mx, int my) {
     int x = cx0(), y = cy0();
-    if (inside(mx, my, x, y + 144, 110, 20)) { fsdisk_set_update_file(NULL); up_scan(); return; }
+    if (inside(mx, my, x, y + 144, 110, 20)) { sx_cmd(NULL, 0, "sysconf update scan again"); up_sync(); g_up_msg[0] = 0; g_gen++; return; }
     if (inside(mx, my, x + 120, y + 144, 150, 20) && !g_up_busy) {
         fc_open(_("Choose the Banana OS ISO file (Banana_OS.iso)"), fs_home_join("/Downloads"), is_iso, iso_chosen);
         return;
@@ -1821,43 +1737,28 @@ static char       g_al_sel[PKG_NAME_MAX];        /* the selected app, by name (s
 static uint32_t   g_al_scanned;
 static char       g_al_job[PKG_NAME_MAX];        /* the app being updated (by the worker task) */
 static volatile int g_al_busy;
-static int        g_al_worker = -1;
-
-/* what an installed app takes: its folder's files, counted down to 4 levels */
-static void dir_usage(const char* path, int depth, uint32_t* files, uint32_t* bytes) {
-    static int fi[256];
-    int n = fs_list_files(path, fi, 256);
-    for (int i = 0; i < n && i < 256; i++) {
-        fs_file_t* f = fs_file_info(fi[i]);
-        if (f) { (*files)++; *bytes += f->size; }
-    }
-    if (depth >= 4) return;
-    int di[32];
-    int nd = fs_list_dirs(path, di, 32);
-    for (int i = 0; i < nd && i < 32; i++) {
-        const fs_dir_t* d = fs_get_dir(di[i]);
-        char p[FS_PATH_LEN];
-        if (!d) continue;
-        ksnprintf(p, sizeof(p), "%s/%s", path, d->name);
-        dir_usage(p, depth + 1, files, bytes);
-    }
-}
 
 static void apps_scan(void) {
     g_al_scanned = timer_ms() | 1;
     if (g_al_busy) return;                       /* (the package lists are being rewritten) */
-    int n = pkg_list(g_al, APPS_MAX);
+    static sx_app_t a[APPS_MAX];
+    int busy = 0, n = sx_apps(a, APPS_MAX, &busy);
+    if (busy) return;
     g_nal = 0;
-    for (int i = 0; i < n && i < APPS_MAX; i++)
-        if (!banana_system_component(g_al[i].name)) g_al[g_nal++] = g_al[i];
-    for (int i = 0; i < g_nal; i++) {
-        char p[FS_PATH_LEN];
-        ksnprintf(p, sizeof(p), "%s/%s", PKG_DIR, g_al[i].name);
-        g_al[i].files = g_al[i].bytes = 0;
-        dir_usage(p, 0, &g_al[i].files, &g_al[i].bytes);
-        const repo_pkg_t* c = repo_candidate(g_al[i].name);
-        g_al_newer[i][0] = 0;
-        if (c && repo_vercmp(c->version, g_al[i].version) > 0) kstrlcpy(g_al_newer[i], c->version, sizeof(g_al_newer[i]));
+    for (int i = 0; i < n && g_nal < APPS_MAX; i++) {
+        pkg_info_t* p = &g_al[g_nal];
+        memset(p, 0, sizeof(*p));
+        kstrlcpy(p->name, a[i].name, sizeof(p->name));
+        kstrlcpy(p->title, a[i].title, sizeof(p->title));
+        kstrlcpy(p->version, a[i].version, sizeof(p->version));
+        kstrlcpy(p->type, a[i].type, sizeof(p->type));
+        kstrlcpy(p->category, a[i].category, sizeof(p->category));
+        kstrlcpy(p->author, a[i].author, sizeof(p->author));
+        kstrlcpy(p->description, a[i].description, sizeof(p->description));
+        p->files = a[i].files;
+        p->bytes = a[i].bytes;
+        kstrlcpy(g_al_newer[g_nal], a[i].newer, sizeof(g_al_newer[0]));
+        g_nal++;
     }
     g_gen++;
 }
@@ -1868,13 +1769,7 @@ static int apps_sel(void) {
 }
 
 /* the running copies of an app (pkg_run names them after it) */
-static int apps_running(const char* name, int* ids, int max) {
-    static app_info_t a[APP_MAX];
-    int n = app_snapshot(a, APP_MAX), k = 0;
-    for (int i = 0; i < n && i < APP_MAX; i++)
-        if (!strcmp(a[i].name, name)) { if (ids && k < max) ids[k] = a[i].id; k++; }
-    return k;
-}
+static int apps_running(const char* name, int* ids, int max) { return sx_app_running(name, ids, max); }
 
 static void fmt_size(uint32_t b, char* out, int cap) {
     if (b < 1024) ksnprintf(out, (size_t)cap, "%u B", b);
@@ -1894,18 +1789,17 @@ static void al_clamp(void) {
 static void apps_wheel(int dz) { g_al_top += dz; al_clamp(); }
 
 /* the worker: updates run here, the window keeps drawing meanwhile */
-static void apps_worker(void) {
-    for (;;) {
-        if (!g_al_job[0]) { task_sleep_ms(100); continue; }
-        char m[96], st[96];
-        if (repo_install(g_al_job, 0, NULL, NULL, m, sizeof(m)) == 0) ksnprintf(st, sizeof(st), "%s updated", g_al_job);
-        else ksnprintf(st, sizeof(st), "%s: %s", g_al_job, m);
-        kstrlcpy(g_status, st, sizeof(g_status));
-        g_al_job[0] = 0;
-        g_al_busy = 0;
-        g_al_scanned = 0;                        /* rescan, with the new version */
-        g_gen++;
-    }
+static int apps_worker(void* arg) {
+    (void)arg;
+    char m[96], st[160];
+    if (sx_cmd(m, sizeof(m), "sysadm app update %s", g_al_job) == 0) ksnprintf(st, sizeof(st), "%s updated", g_al_job);
+    else ksnprintf(st, sizeof(st), "%s: %s", g_al_job, m);
+    kstrlcpy(g_status, st, sizeof(g_status));
+    g_al_job[0] = 0;
+    g_al_busy = 0;
+    g_al_scanned = 0;                            /* rescan, with the new version */
+    g_gen++;
+    return 0;
 }
 
 static void draw_apps(void) {
@@ -2016,11 +1910,10 @@ static void click_apps(int mx, int my) {
         char l[48];
         ksnprintf(l, sizeof(l), "Update to %s", g_al_newer[sel]);
         if (inside(mx, my, bx, by, gfx_text_width(l) + 20, 20)) {
-            if (g_al_worker < 0) g_al_worker = task_create_stack("apps-update", apps_worker, 256u << 10);
-            if (g_al_worker < 0) { kstrlcpy(g_status, "Could not start the update (too many tasks)", sizeof(g_status)); return; }
             ksnprintf(g_status, sizeof(g_status), "Updating %s to %s...", title, g_al_newer[sel]);
             g_al_busy = 1;
             kstrlcpy(g_al_job, p->name, sizeof(g_al_job));
+            if (banana_thread(apps_worker, NULL) < 0) { g_al_busy = 0; g_al_job[0] = 0; kstrlcpy(g_status, "Could not start the update", sizeof(g_status)); }
             return;
         }
     }
@@ -2060,9 +1953,7 @@ void settings_draw(const fb_info_t* fi) {
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, W = g_win.w, H = g_win.h;
     kbnav_begin(&g_nav);
-    win_draw_frame(x, y, W, H, TITLE_H - 1, 1, g_win.maxed);
-    win_draw_title(x + 12, y + 8, _("Settings"), W - 100, 1, win_title_bg(1));
-    win_draw_buttons(&g_win, 4, 12);
+    gfx_fill_rect(x, y + TITLE_H, W, H - TITLE_H, C_PANEL);
 
     draw_sidebar();
     draw_header();
@@ -2091,7 +1982,6 @@ void settings_draw(const fb_info_t* fi) {
         }
     }
     draw_footer();
-    gfx_draw_grip(x + W, y + H);
     draw_search_results();                           /* (over the page) */
     kbnav_draw(&g_nav, TC(0xFFD34E));
 }
@@ -2152,17 +2042,7 @@ static void unlocked_cb(void* ctx, int allowed) {
 }
 
 /* 1 if the click may change the system now; else the prompt is asked (and the click replayed once allowed) */
-static int admin_ok(int mx, int my) {
-    if (g_unlocked == g_page) return 1;
-    if (elevate_silent(session_uid(), UID_ROOT, ELEVATE_DESKTOP, NULL)) { g_unlocked = g_page; return 1; }
-    if (g_replay_page >= 0) return 0;                      /* (asked already) */
-    g_replay_x = mx; g_replay_y = my; g_replay_page = g_page;
-    static const char* const what[PG_COUNT] = { [PG_NETWORK] = "change the network settings", [PG_TIME] = "change the date and time",
-        [PG_STARTUP] = "change what starts with the computer", [PG_APPS] = "install or remove apps", [PG_UPDATE] = "update the system",
-        [PG_USERS] = "change the users", [PG_ABOUT] = "rename the computer" };
-    elevate_ask_async(session_uid(), "Settings", what[g_page] ? what[g_page] : "change the system", unlocked_cb, NULL);
-    return 0;
-}
+static int admin_ok(int mx, int my) { (void)mx; (void)my; return 1; }   /* (sysadm: the kernel asks for an administrator) */
 
 #define U_ROW 22
 static int u_people(const user_t** p) { return users_people(p, USERS_MAX); }
@@ -2236,8 +2116,8 @@ static void u_set_password(const user_t* u) {
     int self = u->uid == session_uid();
     if ((int)strlen(g_u_text[2]) < PASSWD_MIN) ksnprintf(g_status, sizeof(g_status), "The password needs at least %d characters", PASSWD_MIN);
     else if (strcmp(g_u_text[2], g_u_text[3])) kstrlcpy(g_status, "The two passwords are not the same", sizeof(g_status));
-    else if (self && passwd_is_set(u->name) && !passwd_check(u->name, g_u_text[1])) kstrlcpy(g_status, "That is not your current password", sizeof(g_status));
-    else if (passwd_set(u->name, g_u_text[2]) != 0) kstrlcpy(g_status, "Could not save the password", sizeof(g_status));
+    else if (self ? sx_passwd_self(g_u_text[1], g_u_text[2], g_status, sizeof(g_status))
+                  : sx_passwd_user(u->name, g_u_text[2], g_status, sizeof(g_status))) { /* (g_status: why) */ }
     else ksnprintf(g_status, sizeof(g_status), "The password of %s is set", u->name);
     u_clear();
 }
@@ -2327,7 +2207,7 @@ static int users_key(char c) {
         if (g_u_focus < 3) { g_u_focus++; return 1; }
         const user_t* p[USERS_MAX];
         int m = u_people(p);
-        if (g_u_sel < m && (p[g_u_sel]->uid == session_uid() || g_unlocked == PG_USERS)) u_set_password(p[g_u_sel]);
+        if (g_u_sel < m) u_set_password(p[g_u_sel]);
         else kstrlcpy(g_status, "Click Set (an administrator's permission is asked)", sizeof(g_status));
         return 1;
     }
@@ -2626,14 +2506,7 @@ void settings_click(int mx, int my) {
     if (!settings_contains(mx, my)) return;
     int lx = mx - g_win.x, ly = my - g_win.y;
     g_gen++;
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 4, 12, mx, my);
-        if (b == WIN_BTN_CLOSE) { settings_close(); return; }
-        if (b) return;
-        win_title_press(&g_win, mx, my);
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
+    (void)ly;
     g_status[0] = 0;
     kbnav_mouse(&g_nav);
 
@@ -2665,13 +2538,6 @@ void settings_click(int mx, int my) {
         }
         if (inside(mx, my, x + fw + 10, y + 53, 90, 20)) {
             if (!g_pc_dirty) kstrlcpy(g_pc_name, hostname_get(), sizeof(g_pc_name));
-            if (g_unlocked != PG_ABOUT && !elevate_silent(session_uid(), UID_ROOT, ELEVATE_DESKTOP, NULL)) {
-                if (g_replay_page < 0) {
-                    g_replay_x = mx; g_replay_y = my; g_replay_page = g_page;
-                    elevate_ask_async(session_uid(), "Settings", "rename the computer", unlocked_cb, NULL);
-                }
-                return;
-            }
             pc_submit();
             return;
         }
@@ -2743,7 +2609,6 @@ void settings_click(int mx, int my) {
                 ksnprintf(v, sizeof(v), "%dx%d", modes[i].w, modes[i].h);
                 if (display_set_mode(modes[i].w, modes[i].h) == 0) {
                     save_setting("resolution", v);
-                    win_clamp(&g_win);
                     ksnprintf(g_status, sizeof(g_status), "Resolution: %d x %d", modes[i].w, modes[i].h);
                 } else {
                     ksnprintf(g_status, sizeof(g_status), "%d x %d: this display cannot show it", modes[i].w, modes[i].h);
@@ -2789,12 +2654,12 @@ void settings_click(int mx, int my) {
         else if (inside(mx, my, x + 160, sy + 56, 70, 20)) mouse_set_speed(5);
         else if (inside(mx, my, x, sy + 120, cw(), 22)) {
             tp_tap_to_click = !tp_tap_to_click;
-            save_setting("tp_tap", tp_tap_to_click ? "1" : "0");
+            sx_cmd(NULL, 0, "sysconf mouse tap %d", tp_tap_to_click);
             ksnprintf(g_status, sizeof(g_status), "Tap to click: %s", tp_tap_to_click ? "on" : "off");
             return;
         } else if (inside(mx, my, x, sy + 146, cw(), 22)) {
             tp_natural_scroll = !tp_natural_scroll;
-            save_setting("tp_natural", tp_natural_scroll ? "1" : "0");
+            sx_cmd(NULL, 0, "sysconf mouse natural %d", tp_natural_scroll);
             ksnprintf(g_status, sizeof(g_status), "Natural scrolling: %s", tp_natural_scroll ? "on" : "off");
             return;
         }
@@ -2835,9 +2700,7 @@ void settings_click(int mx, int my) {
                 if (inside(mx, my, x + NET_FX, y + 98 + f * 26, 160, 20)) { g_ipf_focus = f; return; }
             if (inside(mx, my, x + NET_FX, y + 204, 100, 20)) { ipf_apply(); return; }
         } else if (inside(mx, my, x, y + 176, 200, 20)) {                                         /* renew / back to DHCP */
-            if (!nf->dhcp) netconf_use_dhcp();
-            nf->configured = 0;
-            dhcp_start();
+            sx_cmd(NULL, 0, "sysadm net dhcp");
             kstrlcpy(g_status, "Asking the network for an address...", sizeof(g_status));
             return;
         }
@@ -2871,7 +2734,7 @@ void settings_mouse(int mx, int my, int left) {
         }
         return;
     }
-    if (win_mouse(&g_win, mx, my, left)) g_gen++;
+    (void)left;
 }
 
 void settings_rclick(int mx, int my) { (void)mx; (void)my; }
@@ -2891,7 +2754,6 @@ void settings_open(void) {
     g_pc_focus = g_pc_dirty = 0;
     kstrlcpy(g_pc_name, hostname_get(), sizeof(g_pc_name));
     g_status[0] = 0;
-    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -2924,54 +2786,20 @@ uint32_t settings_signature(void) {
         if (s != g_tick_s) { g_tick_s = s; g_gen++; }
     }
     return g_gen * 2654435761u ^ (uint32_t)((uint32_t)g_win.x << 16 | g_win.y) ^ (uint32_t)(g_win.w << 20 | g_win.h << 4) ^
-           (uint32_t)g_page << 28 ^ (uint32_t)audio_get_volume() << 8 ^ (uint32_t)mouse_get_speed() << 15 ^ wallpaper_generation() ^ (uint32_t)gfx_smooth_text() << 27 ^
+           (uint32_t)g_page << 28 ^ (uint32_t)audio_get_volume() << 8 ^ (uint32_t)mouse_get_speed() << 15 ^ wallpaper_generation() ^ sx_generation() * 0x9E3779B9u ^
            (fc_active() ? fc_generation() * 40503u : 0) ^ (g_q_focus ? ((timer_ms() / 500) & 1) * 0x5BD1E995u : 0);
 }
 
-void settings_boot(void) {
-    char v[32];
-    i18n_boot();                        /* the language (English unless chosen) */
-    gpu_radeon_boot();                  /* the experimental Radeon driver, when asked for */
-    if (cfg_get(CFG_SETTINGS, "volume", v, sizeof(v))) {
-        uint32_t n = 0;
-        if (k_parse_u32(v, &n) && n <= 100) audio_set_volume((int)n);
-    }
-    if (cfg_get(CFG_SETTINGS, "keyboard", v, sizeof(v))) keyboard_set_layout(v);
-    rtc_boot();                         /* whether the clock chip keeps UTC */
-    tz_boot();                          /* the time zone */
-    if (cfg_get(CFG_SETTINGS, "tp_tap", v, sizeof(v))) tp_tap_to_click = strcmp(v, "0") != 0;
-    if (cfg_get(CFG_SETTINGS, "tp_natural", v, sizeof(v))) tp_natural_scroll = strcmp(v, "0") != 0;
-    if (cfg_get(CFG_SETTINGS, "mouse_speed", v, sizeof(v))) {
-        uint32_t n = 0;
-        if (k_parse_u32(v, &n)) mouse_set_speed((int)n);
-    }
-    if (cfg_get(CFG_SETTINGS, "ui_font", v, sizeof(v))) gfx_set_smooth_text(strcmp(v, "classic") != 0);
-    /* the installed fonts, and which ones are used */
-    {
-        static int idx[64];
-        int n = fs_list_files(FONT_DIR, idx, 64);
-        for (int i = 0; i < n && i < 64; i++) {
-            fs_file_t* f = fs_file_info(idx[i]);
-            char p[FS_PATH_LEN], err[96];
-            if (!f || !is_ttf(f->name)) continue;
-            ksnprintf(p, sizeof(p), "%s/%s", FONT_DIR, f->name);
-            if (font_user_load(p, err, sizeof(err)) < 0) klog("fonts: %s: %s\n", p, err);
-        }
-        char p[FS_PATH_LEN];
-        if (cfg_get(CFG_SETTINGS, "ui_face", p, sizeof(p)) && p[0])
-            font_set_ui(!strcmp(p, "mono") ? FONT_MONO : font_user_find(p));
-        if (cfg_get(CFG_SETTINGS, "doc_font", p, sizeof(p)) && p[0]) font_set_doc(font_user_find(p));
-    }
-    if (cfg_get(CFG_SETTINGS, "text_size", v, sizeof(v))) {
-        uint32_t n = 0;
-        if (k_parse_u32(v, &n)) gfx_set_text_size((int)n);
-    }
-    if (cfg_get(CFG_SETTINGS, "resolution", v, sizeof(v))) {       /* "1024x768" */
-        uint32_t w = 0, h = 0;
-        const char* xp = strchr(v, 'x');
-        if (xp && k_parse_u32(v, &w) && k_parse_u32(xp + 1, &h)) display_set_mode((int)w, (int)h);
-    }
-}
 
 /* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */
 win_geom_t* settings_geom(void) { return &g_win; }
+
+/* the window's size (the app's main.c): the frame's title bar is the desktop's */
+void settings_size(int w, int h) {
+    g_win.x = 0;
+    g_win.y = -TITLE_H;
+    g_win.w = w;
+    g_win.h = h + TITLE_H;
+    g_win.maxed = 1;                             /* (square corners: the frame has them) */
+    g_gen++;
+}

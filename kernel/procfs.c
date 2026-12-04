@@ -34,6 +34,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "devices.h"
 #include "diskpart.h"
 #include "filesinfo.h"
+#include "sysconf.h"
 #include "../build/build_info.h"
 
 #define USER_HZ 100                 /* (Linux's clock ticks in /proc: 1/100 s) */
@@ -379,7 +380,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -495,6 +496,17 @@ char* procfs_read(const char* apath, uint32_t* len) {
                 if (name[0] == 'v') files_volumes_print(t, cap);
                 else if (name[1] == 's') files_gen_print(t, cap);
                 else files_clip_print(t, cap);
+                sb_puts(&s, t);
+            }
+            kfree(t);
+        }
+        else if (!strcmp(name, "sysconf") || !strcmp(name, "sysapps") || !strcmp(name, "wpthumbs")) {   /* (Settings', kernel/sysconf.c) */
+            uint32_t cap = name[1] == 'p' ? 1048576 : 65536;
+            char* t = (char*)kmalloc(cap);
+            if (t) {
+                if (name[3] == 'c') sysconf_print(t, cap);
+                else if (name[3] == 'a') sysconf_apps_print(t, cap);
+                else sysconf_thumbs_print(t, cap);
                 sb_puts(&s, t);
             }
             kfree(t);

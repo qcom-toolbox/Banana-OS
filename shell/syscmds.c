@@ -35,6 +35,7 @@
 #include "diskbench.h"
 #include "../kernel/ext4.h"
 #include "../kernel/notification.h"
+#include "../kernel/sysconf.h"
 #include "../kernel/fileops.h"
 #include "../kernel/shortcut.h"
 
@@ -539,6 +540,7 @@ int syscmd_dispatch(const char* line) {
         if (!gui_open_apps()) cmd_pkg(2, (char*[]){ "pkg", "list" });
         return 1;
     }
+    if (sysconf_command(argc, argv)) return 1;          /* Settings' (apps/settings): kernel/sysconf.c */
     if (strcmp(argv[0], "settings") == 0) {
         int apps = argc > 1 && strcmp(argv[1], "apps") == 0;           /* `settings apps [name]` */
         /* `settings time` / `settings keyboard`: that page */
@@ -553,8 +555,8 @@ int syscmd_dispatch(const char* line) {
                    argc > 1 && !strcmp(argv[1], "mouse") ? SETTINGS_PAGE_MOUSE :
                    argc > 1 && !strcmp(argv[1], "network") ? SETTINGS_PAGE_NETWORK : -1;
         if (argc > 1 && !apps && page < 0) { terminal_writeln("usage: settings [apps [name] | time | keyboard | themes | about | wifi | power | update | screen | mouse | network]"); return 1; }
-        if (!(apps ? gui_open_settings_app(argc > 2 ? argv[2] : NULL) : gui_open_settings())) terminal_writeln("settings: Settings is part of the desktop - run `startx` first");
-        else if (page >= 0) settings_open_page(page);
+        if (!(apps ? gui_open_settings_app(argc > 2 ? argv[2] : NULL) : page >= 0 ? gui_open_settings_page(page) : gui_open_settings()))
+            terminal_writeln("settings: Settings is part of the desktop - run `startx` first");
         return 1;
     }
     if (strcmp(argv[0], "notify") == 0) {
