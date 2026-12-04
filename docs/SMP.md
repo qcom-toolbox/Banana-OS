@@ -640,6 +640,25 @@ The longest waits left: the heap's lock (`kmalloc`/`kfree` of blocks
 too big for the per-core caches), one process's `fd_lock`, the park lock
 (~0.1 s per run at 8 CPUs).
 
+*The park lock, per task:* every park and every wake on every core took
+one lock (`g_park_lock`, 82-101 ms of waits per run at 8 CPUs once
+lockstat could see it). Each task's park state now has its own lock
+(`task_t.park_lk`); `task_unpark` looks over the tasks without a lock and
+takes only a candidate's. The lost-wake race the one lock closed is closed
+by order: a parker marks itself GOING, then (full barrier) reads the word
+for the last time; a waker changes the word, then (full barrier) looks for
+parkers - one of them sees the other. `park_tick` (the timeouts, still
+core 0's) takes each parked task's lock in turn. Before and after,
+alternating boots, 3 each:
+
+| | before | after |
+|---|---|---|
+| park lock waits per run, 8 CPUs | 82-101 ms | none (no task's lock in the table) |
+| ping-pong, 8 CPUs | 254-288 us | 222-258 |
+| `pipes 4`, 8 CPUs | 50.1-60.0 MB/s | 53.5-60.7 |
+| `wakelat` median, 4 / 8 CPUs | 1.6-1.8 ms / 66-79 us | 1.7-3.0 ms / 84-91 us |
+| `fdcalls`, `pool`, 4 and 8 CPUs | | within the spread |
+
 ### Wake-up latency (`systest wakelat`)
 
 `systest wakelat [N [BUSY]]`: a thread stamps the time and wakes another

@@ -66,7 +66,8 @@ typedef struct task {
     uint32_t     away_life_ms, away_life_us;  /* (_us: what is not yet a whole ms) */
     /* parked on another core: a wait (kernel/app.c, the SDK's semaphores and
      * condition variables) that sleeps there - no trip to the boot core */
-    volatile int park_state;              /* PARK_* */
+    volatile int park_state;              /* PARK_* (under park_lk) */
+    spinlock_t   park_lk;                 /* its park state: the parker, wakers, its core */
     volatile int* park_addr;              /* what it waits on */
     uint32_t     park_until;              /* when it is let go anyway (timer_ms) */
     uint32_t     park_timeout_at;         /* ... and when its own timeout is (if park_timed) */
@@ -472,16 +473,21 @@ static int idle_cores(void) {
 enum { PARK_NONE = 0, PARK_GOING, PARK_PARKED, PARK_WOKEN };
 #define PARK_SLICE_MS 50
 
-static spinlock_t        g_park_lock;       /* (a spinlock_t: /proc/lockstat counts its waits) */
-static volatile int      g_nparked;          /* GOING + PARKED */
+/* Each task's park state has its own lock (task_t.park_lk): a wake for one
+ * address never waits for another's. (It was one lock for all, which every
+ * park and wake on every core took.) A parker shows it is GOING before it
+ * looks at the word for the last time, and a waker changes the word before
+ * it looks for parkers - both with a full barrier between - so one of them
+ * sees the other. */
+static volatile int      g_nparked;          /* GOING + PARKED (atomic) */
 static volatile uint32_t g_park_next;        /* the earliest park_until (may be early: a scan finds none) */
-static void park_lock(void)   { spin_lock(&g_park_lock); }
-static void park_unlock(void) { spin_unlock(&g_park_lock); }
+static void park_lock(task_t* t)   { spin_lock(&t->park_lk); }
+static void park_unlock(task_t* t) { spin_unlock(&t->park_lk); }
 
 /* (park lock held) t woken: 1 if the caller must queue it now */
 static int park_release(task_t* t, int result) {
     t->park_result = result;
-    g_nparked--;
+    __sync_fetch_and_sub(&g_nparked, 1);
     if (t->park_state == PARK_PARKED) { t->park_state = PARK_NONE; return 1; }
     t->park_state = PARK_WOKEN;             /* its core queues it once it is off its stack */
     return 0;
@@ -500,17 +506,24 @@ int task_park(volatile int* addr, volatile int* word, int expected, int timeout_
     if (!t) return -1;
     if (timeout_ms == 0) return *word != expected ? 0 : 1;
     uint32_t now = timer_ms();
-    park_lock();
-    if (*word != expected) { park_unlock(); return 0; }   /* (changed meanwhile: no sleep) */
+    park_lock(t);
     t->park_addr = addr;
     t->park_timed = timeout_ms > 0;
     t->park_timeout_at = now + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
     t->park_until = now + (t->park_timed && (uint32_t)timeout_ms < PARK_SLICE_MS ? (uint32_t)timeout_ms : PARK_SLICE_MS);
     t->park_result = 0;
-    if (!g_nparked || (int32_t)(t->park_until - g_park_next) < 0) g_park_next = t->park_until;
-    g_nparked++;
+    int was = __sync_fetch_and_add(&g_nparked, 1);
     t->park_state = PARK_GOING;
-    park_unlock();
+    /* (after GOING: park_tick either sees it, or this lands after its reset) */
+    if (!was || (int32_t)(t->park_until - g_park_next) < 0) g_park_next = t->park_until;
+    __sync_synchronize();                  /* (GOING seen before the word is read: a waker's change is seen, or it sees GOING) */
+    if (*word != expected) {                /* (changed meanwhile: no sleep) */
+        t->park_state = PARK_NONE;
+        __sync_fetch_and_sub(&g_nparked, 1);
+        park_unlock(t);
+        return 0;
+    }
+    park_unlock(t);
     ap_switch_out_park(a, t);
     /* woken (here, or on another core - or the boot core, which runs queued
      * app threads when every core is busy) */
@@ -518,18 +531,20 @@ int task_park(volatile int* addr, volatile int* word, int expected, int timeout_
 }
 
 int task_unpark(volatile int* addr, int count) {
+    __sync_synchronize();                   /* (the caller's change to the word first: task_park) */
     if (!g_nparked || !addr) return 0;
     task_t* go[TASK_MAX];
     int n = 0, q = 0;
     uintptr_t f = irq_save();
-    park_lock();
     for (int i = 0; i < g_count && g_nparked; i++) {
         task_t* t = &g_tasks[i];
         if ((t->park_state != PARK_GOING && t->park_state != PARK_PARKED) || t->park_addr != addr) continue;
-        if (park_release(t, 0)) go[q++] = t;
-        if (++n >= count && count > 0) break;
+        park_lock(t);
+        int hit = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && t->park_addr == addr;
+        if (hit && park_release(t, 0)) go[q++] = t;
+        park_unlock(t);
+        if (hit && ++n >= count && count > 0) break;
     }
-    park_unlock();
     for (int k = 0; k < q; k++) park_queue(go[k]);
     irq_restore(f);
     return n;
@@ -539,9 +554,9 @@ int task_unpark(volatile int* addr, int count) {
 static void unpark_task(task_t* t) {
     if (!g_nparked) return;
     uintptr_t f = irq_save();
-    park_lock();
+    park_lock(t);
     int go = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && park_release(t, 0);
-    park_unlock();
+    park_unlock(t);
     if (go) park_queue(t);
     irq_restore(f);
 }
@@ -554,18 +569,22 @@ static void park_tick(void) {
     task_t* go[TASK_MAX];
     int q = 0;
     uintptr_t f = irq_save();
-    park_lock();
     uint32_t next = now + PARK_SLICE_MS;
+    g_park_next = next;                     /* (a park meanwhile may set it earlier) */
+    __sync_synchronize();                   /* (then the states: a park whose time this overwrote is GOING by now) */
     for (int i = 0; i < g_count; i++) {
         task_t* t = &g_tasks[i];
         if (t->park_state != PARK_GOING && t->park_state != PARK_PARKED) continue;
-        if ((int32_t)(now - t->park_until) >= 0) {
-            /* 1 its timeout passed; 2 only let go (its waiter looks again) */
-            if (park_release(t, t->park_timed && (int32_t)(now - t->park_timeout_at) >= 0 ? 1 : 2)) go[q++] = t;
-        } else if ((int32_t)(t->park_until - next) < 0) next = t->park_until;
+        park_lock(t);
+        if (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) {
+            if ((int32_t)(now - t->park_until) >= 0) {
+                /* 1 its timeout passed; 2 only let go (its waiter looks again) */
+                if (park_release(t, t->park_timed && (int32_t)(now - t->park_timeout_at) >= 0 ? 1 : 2)) go[q++] = t;
+            } else if ((int32_t)(t->park_until - next) < 0) next = t->park_until;
+        }
+        park_unlock(t);
     }
-    g_park_next = next;
-    park_unlock();
+    if ((int32_t)(next - g_park_next) < 0) g_park_next = next;
     for (int k = 0; k < q; k++) park_queue(go[k]);
     irq_restore(f);
 }
@@ -1351,10 +1370,10 @@ void task_ap_loop(int cpu) {
         } else if (a->reason == AP_PARK) {
             /* off its stack now: queued if a wake came meanwhile, else parked */
             t->cpu = -1;
-            park_lock();
+            park_lock(t);
             int go = t->park_state == PARK_WOKEN;
             t->park_state = go ? PARK_NONE : PARK_PARKED;
-            park_unlock();
+            park_unlock(t);
             if (go) q_push(t);
         } else {
             t->cpu = 0;
