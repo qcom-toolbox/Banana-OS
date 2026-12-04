@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 cd "$ROOT"                                   # (the model's firmware: firmware/amd)
 cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel tools/tests/radeon_host/preload.c \
    third_party/radeon/evergreen_gfx.c third_party/radeon/r600_gfx.c third_party/radeon/ni_gfx.c \
-   third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c kernel/kstring.c \
+   third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c tools/tests/host_locks.c kernel/kstring.c \
    -o "$OUT/preload.so" -ldl -lpthread
 cc -O1 -w -I "$SRC/include" tools/tests/crocus_host/gltri.c -L "$REF/src/gallium/targets/osmesa" -lOSMesa \
    -Wl,-rpath,"$REF/src/gallium/targets/osmesa" -o "$OUT/gltri"

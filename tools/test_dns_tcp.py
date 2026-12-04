@@ -21,5 +21,5 @@ if a.sanitize:
     flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie', '-no-pie']
 binary = out / ('test.exe' if os.name == 'nt' else 'test')
 subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), *flags,
-                'tools/tests/dns_tcp.c', '-o', str(binary)], cwd=root, check=True)
+                'tools/tests/dns_tcp.c', 'tools/tests/host_locks.c', '-o', str(binary)], cwd=root, check=True)
 subprocess.run([str(binary)], cwd=root, check=True)

@@ -23,6 +23,6 @@ if args.sanitize:
 for name in ['net_selection', 'net_connections', 'usb_ethernet']:
     binary = out / name
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), *flags,
-                    f'tools/tests/{name}.c', '-Wl,--gc-sections', '-o', str(binary)],
+                    f'tools/tests/{name}.c', 'tools/tests/host_locks.c', '-Wl,--gc-sections', '-o', str(binary)],
                    cwd=root, check=True)
     subprocess.run([str(binary)], cwd=root, check=True)

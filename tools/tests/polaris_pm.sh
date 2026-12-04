@@ -36,6 +36,6 @@ EOF
     gcc $flags -Drad_atom_exec=model_exec -c kernel/polaris_dpm.c -o "$out/dpm$bits.o"
     gcc $flags -Drad_rd=model_rd -Drad_wr=model_wr -Drad_atom_exec=model_exec -c kernel/polaris_smc.c -o "$out/smc$bits.o"
     gcc $flags -Drad_rd=model_rd -Drad_wr=model_wr -Drad_atom_exec=model_exec -DPOL_POWER_MODEL -c kernel/polaris_power.c -o "$out/power$bits.o"
-    gcc $flags -I "$out" tools/tests/polaris_pm.c kernel/polaris_pm.c kernel/kstring.c "$out/dpm$bits.o" "$out/smc$bits.o" "$out/power$bits.o" -o "$out/test$bits"
+    gcc $flags -I "$out" tools/tests/polaris_pm.c kernel/polaris_pm.c tools/tests/host_locks.c kernel/kstring.c "$out/dpm$bits.o" "$out/smc$bits.o" "$out/power$bits.o" -o "$out/test$bits"
     ASAN_OPTIONS=detect_leaks=0 "$out/test$bits" "$@"
 done

@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "../../kernel/textbuf.c"
-#include "../../kernel/notepad.c"
+#include "../../apps/notepad/notepad.c"
 static fs_file_t file;
 static unsigned checks,live;
 static int fail_at=-1,allocations,evict,io,binary;

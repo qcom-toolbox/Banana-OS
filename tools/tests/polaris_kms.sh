@@ -11,7 +11,7 @@ for bits in 64 32; do
         -fsanitize=address,undefined -fno-sanitize-recover=undefined --param asan-globals=0 -fno-omit-frame-pointer \
         -I kernel -I shell -I net -I crypto -I usb -I web -I media \
         tools/tests/polaris_kms.c tools/tests/polaris_kms_layout.c kernel/polaris_kms.c \
-        third_party/amdgpu/dce_v11_0_wm.c kernel/kstring.c -o "$out/test$bits"
+        third_party/amdgpu/dce_v11_0_wm.c tools/tests/host_locks.c kernel/kstring.c -o "$out/test$bits"
     # (the driver keeps the video BIOS and the interpreter for the life of the system)
     ASAN_OPTIONS=detect_leaks=0 "$out/test$bits" "$@"
 done

@@ -13,5 +13,5 @@ flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections'
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 exe=out/'test'
-subprocess.run([*shlex.split(os.environ.get('CC','cc')),*flags,'tools/tests/loopback.c','net/net.c','net/ip.c','net/tcp.c','net/udp.c','-Wl,--gc-sections','-o',str(exe)],cwd=root,check=True)
+subprocess.run([*shlex.split(os.environ.get('CC','cc')),*flags,'tools/tests/loopback.c','net/net.c','net/ip.c','net/tcp.c','net/udp.c','tools/tests/host_locks.c','-Wl,--gc-sections','-o',str(exe)],cwd=root,check=True)
 subprocess.run([str(exe)],cwd=root,check=True)

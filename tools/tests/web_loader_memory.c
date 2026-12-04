@@ -7,6 +7,12 @@ static uintptr_t spin_lock_irq(spinlock_t* l){(void)l;return 0;}
 static void spin_unlock_irq(spinlock_t* l,uintptr_t f){(void)l;(void)f;}
 static void spin_lock(spinlock_t* l){(void)l;}
 static void spin_unlock(spinlock_t* l){(void)l;}
+typedef struct { int v,wwait; } rwspin_t;
+#define RWSPIN_INIT {0,0}
+static uintptr_t rw_read_lock_irq(rwspin_t* l){(void)l;return 0;}
+static void rw_read_unlock_irq(rwspin_t* l,uintptr_t f){(void)l;(void)f;}
+static uintptr_t rw_write_lock_irq(rwspin_t* l){(void)l;return 0;}
+static void rw_write_unlock_irq(rwspin_t* l,uintptr_t f){(void)l;(void)f;}
 #include "../../kernel/uspace.c"
 extern int printf(const char*,...);
 extern void exit(int);

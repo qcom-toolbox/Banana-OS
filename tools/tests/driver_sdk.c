@@ -33,6 +33,13 @@ static uint32_t inl(uint16_t p) { (void)p;return 0; }
 #include "../../kernel/driver.c"
 #include "../../usb/usbcore.c"
 #include "../../kernel/driver_ext.c"
+#ifdef __x86_64__
+/* (the kernel's driver host: every driver here runs in this process, mod -1) */
+int drvhost_call(int mod,dh_req_t* r){(void)mod;(void)r;CHECK(0);return -1;}
+int drvhost_running(int mod,const void* tag){(void)mod;(void)tag;return 0;}
+int drvhost_alive(int mod){(void)mod;return 0;}
+int io_can_sleep(void){return 1;}
+#endif
 static uint32_t clock_ms;
 static unsigned allocs,native_rx,wifi_rx_count,submits,binds,detaches,task_calls,firmware_pins;
 static int fail_task,power_fail,light,usb_finish,live_nics;
@@ -164,12 +171,12 @@ int main(void) {
     bdrv_wifi_radio_t wifi={.size=sizeof(wifi),.name="sdk-wifi",.model="SDK radio",.ctx=(void*)2,
         .mac={2,4,3,2,1,0},.poll=receive_wifi,.send=send_wifi,.set_channel=channel_wifi,.set_station=station_wifi};
     wifi_handle=wifi_add(&wifi);CHECK(wifi_handle);
-    module_wifi_t* w=radio(wifi_handle);CHECK(w && w->native.state==WIFI_DOWN);
+    module_wifi_t* w=radio(-1,wifi_handle);CHECK(w && w->native.state==WIFI_DOWN);
     CHECK(wifi_receive(wifi_handle,frame,32,-60)<0);
     CHECK(w->native.ops->poll(&w->native)==1 && wifi_rx_count==1);
     CHECK(!w->native.ops->channel(&w->native,6));
     CHECK(!w->native.ops->send(&w->native,frame,32));
-    wifi_remove(wifi_handle);CHECK(!radio(wifi_handle) && wifi_receive(wifi_handle,frame,32,-60)<0);
+    wifi_remove(wifi_handle);CHECK(!radio(-1,wifi_handle) && wifi_receive(wifi_handle,frame,32,-60)<0);
     /* Register after enumeration: native usbd rebinds the unclaimed device. */
     g_usbd_pid=7;CHECK(!usb_register_hc(&hc));
     usb_device_t* d=usb_new_device(&hc,1,USB_SPEED_HIGH,1,64,NULL);
@@ -216,7 +223,7 @@ int main(void) {
     power_poll_once();laptop_info_t result;laptop_get_info(&result);
     CHECK(result.battery_count==1 && result.batteries[0].percent==72 && result.ac_online && result.lid==1 && result.brightness==60);
     CHECK(driver_power_backlight(85)==85 && light==60);power_poll_once();CHECK(light==85);
-    bdrv_power_sample_t snap={.size=sizeof(snap)};CHECK(!power_snapshot(&snap) && snap.brightness==85);
+    bdrv_power_sample_t snap={.size=sizeof(snap)};CHECK(!driver_power_snapshot(&snap) && snap.brightness==85);
     native_power.battery_count=1;native_power.batteries[0].percent=40;native_power.brightness=20;
     native_power.ac_present=1;native_power.ac_online=0;native_power.lid=0;
     laptop_get_info(&result);CHECK(result.batteries[0].percent==40 && result.brightness==20 && !result.ac_online && !result.lid);
@@ -225,14 +232,14 @@ int main(void) {
     power_fail=0;power_poll_once();power_remove(ph);CHECK(driver_power_backlight(-1)<0);
     native_power.usbc.ready=1;native_power.usbc.num_ports=1;native_power.usbc.version=0x120;
     native_power.usbc.ports[0].valid=native_power.usbc.ports[0].connected=1;
-    bdrv_usbc_status_t us={.size=sizeof(us)};CHECK(!usbc_snapshot(1,&us) && us.valid && us.connected && us.ucsi_version==0x120);
-    CHECK(usbc_snapshot(0,&us)<0);
+    bdrv_usbc_status_t us={.size=sizeof(us)};CHECK(!driver_usbc_status(1,&us) && us.valid && us.connected && us.ucsi_version==0x120);
+    CHECK(driver_usbc_status(0,&us)<0);
     firmware.content="FIRMWARE";firmware.size=8;
-    CHECK(firmware_read("/apps/test/fw.bin",0,NULL,0)==8);
-    CHECK(firmware_read("/apps/test/fw.bin",2,frame,64)==6 && !memcmp(frame,"RMWARE",6));
-    CHECK(firmware_read("/apps/test/fw.bin",9,frame,1)<0);
-    CHECK(firmware_read("relative",0,frame,1)<0 && !firmware_pins);
-    CHECK(firmware_read("/apps/test/fw.bin",8,frame,1)==0);
+    CHECK(driver_firmware_read("/apps/test/fw.bin",0,NULL,0)==8);
+    CHECK(driver_firmware_read("/apps/test/fw.bin",2,frame,64)==6 && !memcmp(frame,"RMWARE",6));
+    CHECK(driver_firmware_read("/apps/test/fw.bin",9,frame,1)<0);
+    CHECK(driver_firmware_read("relative",0,frame,1)<0 && !firmware_pins);
+    CHECK(driver_firmware_read("/apps/test/fw.bin",8,frame,1)==0);
     for(unsigned i=0;i<nnet;i++) free(networks[i]);
     for(unsigned i=0;i<nradio;i++) free(radios[i]);
     printf("Driver SDK bridges: %u checks passed\n",checks);return 0;

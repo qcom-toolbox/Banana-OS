@@ -77,14 +77,20 @@ static int outer_h(const awin_t* w) { return w->fullscreen ? scr_h() : w->ch + T
  * off while held: the copy runs with them off anyway). */
 static volatile int g_awlock;
 static uintptr_t aw_lock(void) {
-    uintptr_t f;
+    uintptr_t f = 0;
+#ifndef APPWIN_HOST_TEST   /* (a host test is a Linux program: no cli there) */
     __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+#endif
     while (__sync_lock_test_and_set(&g_awlock, 1)) while (g_awlock) __asm__ volatile("pause");
     return f;
 }
 static void aw_unlock(uintptr_t f) {
     __sync_lock_release(&g_awlock);
+#ifndef APPWIN_HOST_TEST
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+#else
+    (void)f;
+#endif
 }
 
 static awin_t* get(int id, int owner) {

@@ -31,6 +31,7 @@ int arp_lookup(ip4_t ip,uint8_t mac[6]) {(void)ip;(void)mac;return 0;}
 void arp_queue_packet(ip4_t ip,const uint8_t* p,uint32_t n) {(void)ip;(void)p;(void)n;}
 void arp_timer(void) {physical_timers++;}
 void arp_rx(const uint8_t* p,uint32_t n) {(void)p;(void)n;}
+void usock_reap(void) {}
 void dhcp_timer(void) {physical_timers++;}
 void ipv6_timer(void) {physical_timers++;}
 void ipv6_loopback_drain(void) {}
