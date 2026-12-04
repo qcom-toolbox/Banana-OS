@@ -44,7 +44,6 @@ int gui_desktop_shortcut(const char* name, const char* target);
 /* opens Notepad (path NULL: what it has open, or a new text); 0 if the desktop is not running */
 int gui_open_notepad(const char* path);
 /* 1 while Notepad is the front window (it gets the keyboard) */
-int gui_notepad_focused(void);
 /* 1 while an installed app's window is in front (it gets the keyboard) */
 int gui_appwin_focused(void);
 

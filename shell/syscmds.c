@@ -19,6 +19,7 @@
 #include "../kernel/app.h"
 #include "../kernel/gui.h"
 #include "../kernel/users.h"
+#include "../kernel/keyboard.h"
 #include "../kernel/audio.h"
 #include "../kernel/audioin.h"
 #include "../usb/uvc.h"
@@ -543,6 +544,39 @@ int syscmd_dispatch(const char* line) {
         int what = argc > 1 && !strcmp(argv[1], "cores") ? 1 : argc > 1 && !strcmp(argv[1], "gpu") ? 2 : argc > 1 && !strcmp(argv[1], "cpu") ? 0 : -1;
         if (argc > 1 && what < 0) { terminal_writeln("usage: taskmgr [cpu | cores | gpu]"); return 1; }
         if (!gui_open_taskmgr(what >= 0 ? argv[1] : NULL)) terminal_writeln("taskmgr: the Task Manager is part of the desktop (startx) - try `top` here");
+        return 1;
+    }
+    /* guikeys TEXT: keys typed into the desktop's front window, as if from
+     * the keyboard (the tests of the desktop's apps; its user or root). In TEXT
+     * \n Enter, \e Esc, \t Tab, \b Backspace, \xNN any byte (\x13 Ctrl+S) */
+    if (strcmp(argv[0], "guikeys") == 0) {
+        const fs_cred_t* c = fs_cred_current();
+        if (c && c->uid != UID_ROOT && c->uid != session_uid()) { terminal_writeln("guikeys: only the desktop's user or root"); return 1; }
+        if (argc != 2) { terminal_writeln("usage: guikeys TEXT   (\\n \\e \\t \\b \\xNN)"); return 1; }
+        char out[256];
+        int n = 0;
+        for (const char* s = argv[1]; *s && n < (int)sizeof(out) - 1; s++) {
+            char ch = *s;
+            if (ch == '\\' && s[1]) {
+                s++;
+                if (*s == 'n') ch = '\n';
+                else if (*s == 'e') ch = 27;
+                else if (*s == 't') ch = '\t';
+                else if (*s == 'b') ch = '\b';
+                else if (*s == 'x' && s[1] && s[2]) {
+                    int v = 0;
+                    for (int d = 1; d <= 2; d++) {
+                        char x = s[d];
+                        v = v * 16 + (x >= 'a' ? x - 'a' + 10 : x >= 'A' ? x - 'A' + 10 : x - '0');
+                    }
+                    ch = (char)v;
+                    s += 2;
+                } else ch = *s;
+            }
+            out[n++] = ch;
+        }
+        out[n] = 0;
+        keyboard_inject(out);
         return 1;
     }
     /* taskctl: what the Task Manager (apps/taskmgr, in ring 3) asks of the

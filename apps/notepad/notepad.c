@@ -56,7 +56,9 @@ static int g_statusbar = 1;             /* View > Status bar */
 enum { P_NONE = 0, P_OPEN, P_SAVEAS, P_FIND, P_CLOSE };
 
 static int        g_open;
-static win_geom_t g_win = { .x = 120, .y = 40, .w = 560, .h = 420, .min_w = 300, .min_h = 180 };
+/* the app's window (apps/notepad): its client area is the window below the
+ * title bar the kernel's copy drew itself - the menu bar at its top */
+static win_geom_t g_win = { .x = 0, .y = -MENU_Y, .w = 560, .h = 420 + MENU_Y, .min_w = 300, .min_h = 180, .maxed = 1 };
 static textbuf_t  g_tb;
 static int        g_tb_ready;
 static char       g_path[FS_PATH_LEN];
@@ -516,7 +518,6 @@ static void notepad_open_inner(const char* path) {
         status("Ctrl+O open, Ctrl+S save, Ctrl+F find, Ctrl+A/C/X/V, right-click pastes", 0);
     }
     g_open = 1;
-    win_place_new(&g_win);
     g_gen++;
 }
 
@@ -681,14 +682,6 @@ static void notepad_click_inner(int mx, int my) {
     if (!notepad_contains(mx, my)) return;
     int lx = mx - g_win.x, ly = my - g_win.y;
     g_gen++;
-    if (ly < TITLE_H + 2) {
-        int b = win_button_press(&g_win, 4, 12, mx, my);
-        if (b == WIN_BTN_CLOSE) { request_close(); return; }
-        if (b) { clamp_scroll(); return; }
-        win_title_press(&g_win, mx, my);
-        return;
-    }
-    if (win_grip_press(&g_win, mx, my)) return;
     if (chooser_on()) { fc_click(mx, my); return; }     /* Open / Save As */
     if (g_prompt == P_CLOSE) { int k = close_box_hit(mx, my); if (k == 0) { g_prompt = P_NONE; g_gen++; } else if (k > 0) close_choose(k); return; }
     if (ly >= MENU_Y && ly < MENU_Y + MENU_H) {         /* the menu bar */
@@ -743,7 +736,6 @@ static void notepad_click_inner(int mx, int my) {
 
 void notepad_mouse(int mx, int my, int left) {
     if (!g_open) return;
-    if (win_mouse(&g_win, mx, my, left)) { clamp_scroll(); g_gen++; }
     if (!left) { g_selecting = 0; g_sb_drag = 0; return; }
     if (g_sb_drag) {
         int ty, th;
@@ -897,13 +889,8 @@ void notepad_draw(const fb_info_t* fi) {
     if (!g_open) return;
     int x = g_win.x, y = g_win.y, w = g_win.w, h = g_win.h;
     int focused = gui_notepad_focused();
-    uint32_t tbg = win_title_bg(focused);
-    win_draw_frame_ex(x, y, w, h, TITLE_H - 1, focused, g_win.maxed, C_PAGE, tbg, focused ? TC(0x434D5E) : TC(0x343B47));
-    char title[128];
-    const char* name = g_path[0] ? strrchr(g_path, '/') + 1 : "Untitled";
-    ksnprintf(title, sizeof(title), "%s%s - Notepad", g_tb.dirty ? "*" : "", name);
-    win_draw_title(x + 12, y + 8, title, w - 100, focused, tbg);
-    win_draw_buttons(&g_win, 4, 12);
+    uint32_t tbg = TC(0x1F252E);                  /* (the menu bar: the desktop draws the frame and title) */
+    gfx_fill_rect(0, 0, w, h + y, C_PAGE);
 
     /* the menu bar: on the title bar's colour, the pulled-down menu lit */
     if (g_menu_open >= 0 && !ctxmenu_is_open()) g_menu_open = -1;
@@ -991,7 +978,6 @@ void notepad_draw(const fb_info_t* fi) {
         }
         if (g_status[0]) gfx_draw_text_clip(x + 12, sy + 8, g_status, sx - x - 24, g_status_err ? C_ERR : C_DIM, C_BAR);
     }
-    gfx_draw_grip(x + w, y + h);
     /* the find bar, and the dialogs, over the text */
     if (g_prompt == P_OPEN || g_prompt == P_SAVEAS || g_prompt == P_FIND) draw_find_bar(px, py, pw);
     if (chooser_on()) fc_draw(x + 6, y + MENU_Y, w - 12, h - MENU_Y - STATUS_H - 10);
@@ -1003,8 +989,22 @@ static void notepad_fkey_inner(int k) {
     else if (k == KEYF_F1 + 4) { insert_time_date(); g_gen++; }   /* F5: the time and date */
 }
 
-/* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */
-win_geom_t* notepad_geom(void) { return &g_win; }
+/* the app's window: its client area w x h (apps/notepad/main.c) */
+void notepad_resize(int w, int h) {
+    g_win.w = w;
+    g_win.h = h + MENU_Y;
+    clamp_scroll();
+    g_gen++;
+}
+
+/* its title, as the kernel's copy drew it: "*name - Notepad" */
+void notepad_title(char* out, int cap) {
+    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled";
+    ksnprintf(out, (size_t)cap, "%s%s - Notepad", g_tb.dirty ? "*" : "", name);
+}
+
+/* the close button: asks first when there are unsaved changes */
+void notepad_request_close(void) { request_close(); }
 
 /* What a user does in this window has that user's rights (kernel/fs.c):
  * the logged-in one's - a system file is not theirs to change */

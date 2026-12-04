@@ -505,6 +505,10 @@ static const page_t PAGES[] = {
       "Ends an app, closes a window or brings it to the front - what the Task Manager (an app) asks of the desktop. "
       "The ids are those in /proc/sysload (app and win lines). Another user's app or window: root only.",
       NULL, "taskctl activate 770", "taskmgr" },
+    { "guikeys", "desktop", "guikeys TEXT", "type keys into the desktop's front window",
+      "Types TEXT into the window in front, as if from the keyboard - for testing the desktop's apps. "
+      "\\n is Enter, \\e Esc, \\t Tab, \\b Backspace, \\xNN any byte (\\x13 is Ctrl+S). The desktop's user or root only.",
+      NULL, "guikeys 'hello\\n'", "taskctl" },
     { "settings", "desktop", "settings [apps [name] | time | keyboard | about]", "open Settings (or its Apps, Date & time or Keyboard page)",
       "Opens Settings. `settings apps` opens its Apps page: every installed app with its version, size and "
       "whether it is running or has an update; select one to open it, stop it, update it or uninstall it "

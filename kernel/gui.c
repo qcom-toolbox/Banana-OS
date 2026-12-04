@@ -27,7 +27,6 @@
 #include "tty.h"
 #include "explorer.h"
 #include "browser.h"
-#include "notepad.h"
 #include "clipboard.h"
 #include "installer.h"
 #include "passwd.h"
@@ -157,8 +156,8 @@ typedef struct {
     const char* title;
 } app_t;
 static void explorer_rclick_menu(int mx, int my);
-static void notepad_rclick_menu(int mx, int my);
-/* the Task Manager's old place: never open (it is an app, apps/taskmgr) */
+/* the old places of the Task Manager and Notepad: never open (apps now:
+ * apps/taskmgr, apps/notepad) */
 static int  tm_none(void) { return 0; }
 static void tm_draw(const fb_info_t* fi) { (void)fi; }
 static int  tm_contains(int mx, int my) { (void)mx; (void)my; return 0; }
@@ -166,11 +165,11 @@ static void tm_click(int mx, int my) { (void)mx; (void)my; }
 static void tm_mouse(int mx, int my, int left) { (void)mx; (void)my; (void)left; }
 static uint32_t tm_sig(void) { return 0; }
 static void tm_close(void) {}
-static win_geom_t g_tm_geom;
+static win_geom_t g_tm_geom, g_np_geom;
 static const app_t g_apps[APP_COUNT] = {
     { explorer_is_open, explorer_draw, explorer_contains, explorer_click, explorer_mouse, explorer_signature, explorer_close, explorer_rclick_menu, "Files" },
     { browser_is_open, browser_draw, browser_contains, browser_click, browser_mouse, browser_signature, browser_close, browser_rclick, "Browser" },
-    { notepad_is_open, notepad_draw, notepad_contains, notepad_click, notepad_mouse, notepad_signature, notepad_close, notepad_rclick_menu, "Notepad" },
+    { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Notepad" },        /* (an app now: apps/notepad) */
     { launcher_is_open, launcher_draw, launcher_contains, launcher_click, launcher_mouse, launcher_signature, launcher_close, launcher_rclick, "Apps" },
     { tm_none, tm_draw, tm_contains, tm_click, tm_mouse, tm_sig, tm_close, tm_click, "Task Manager" },   /* (an app now: apps/taskmgr) */
     { settings_is_open, settings_draw, settings_contains, settings_click, settings_mouse, settings_signature, settings_close, settings_rclick, "Settings" },
@@ -211,7 +210,7 @@ static void raise_app(int a) {
 /* the topmost app window at a point, -1 if none (with_front: also the one above the terminals) */
 /* the mouse wheel, per app window (NULL: it does not scroll) */
 static void (*const g_app_wheel[APP_COUNT])(int mx, int my, int dz) = {
-    explorer_wheel, browser_wheel, notepad_wheel, NULL, NULL, settings_wheel, NULL, devmgr_wheel, diskmgr_wheel, appwin_wheel,
+    explorer_wheel, browser_wheel, NULL, NULL, NULL, settings_wheel, NULL, devmgr_wheel, diskmgr_wheel, appwin_wheel,
 };
 
 static int app_at(int mx, int my, int with_front) {
@@ -1303,7 +1302,7 @@ static win_geom_t* app_geom(int a) {
     switch (a) {
     case APP_FILES:     return explorer_geom();
     case APP_BROWSER:   return browser_geom();
-    case APP_NOTEPAD:   return notepad_geom();
+    case APP_NOTEPAD:   return &g_np_geom;
     case APP_LAUNCHER:  return launcher_geom();
     case APP_TASKMGR:   return &g_tm_geom;
     case APP_SETTINGS:  return settings_geom();
@@ -2560,7 +2559,6 @@ static void gui_fkeys(const fb_info_t* fi) {
             switch (g_front_app) {
             case APP_FILES:   explorer_fkey(k); break;
             case APP_BROWSER: browser_fkey(k); break;
-            case APP_NOTEPAD: notepad_fkey(k); break;
             case APP_APPWIN:  appwin_fkey(k); break;
             default: break;
             }
@@ -3138,10 +3136,6 @@ static void open_term_menu(int wi, int mx, int my) {
     ctxmenu_open(mx, my, items, 7, term_menu_cb, NULL);
 }
 
-/* Notepad: its own Ctrl keys */
-
-static void notepad_rclick_menu(int mx, int my) { notepad_context_menu(mx, my); }   /* (its own: kernel/notepad.c) */
-
 static void explorer_rclick_menu(int mx, int my) {
     explorer_rclick(mx, my);
 }
@@ -3190,7 +3184,7 @@ static void gui_poll_body(void) {
         vmtools_capture_pointer(0);
         g_in_lock = 1;
         g_menu_open = 0; nettray_close();
-        explorer_close(); notepad_close(); settings_close();
+        explorer_close(); settings_close();
         app_end_user(before);
         login_switch(&g_cur_mx, &g_cur_my);
         g_nlay = -1;                       /* (the desktop's icons: the new user's layout) */
@@ -3248,14 +3242,14 @@ static void gui_poll_body(void) {
         appwin_focus(g_front_app == APP_APPWIN);
         if (g_desk_osd && (int32_t)(timer_ms() - g_desk_osd_until) >= 0) { g_desk_osd = 0; g_osd_text[0] = 0; g_force_redraw = 1; }
 
-        /* Notepad and app windows have no keyboard task of their own:
+        /* App windows have no keyboard task of their own:
          * while one is in front, keys are handed to it from here (Ctrl+T
          * and the Start menu first). Apps and Task Manager read no keys
          * (Esc closes them). */
         /* (a command run for a program - kcmd: its keys are that program's
          * stdin, never the front window's: passwd from SSH or the serial line) */
         if (!keyboard_redirected() &&
-            (elevate_prompt_focused() || nettray_is_open() || g_ask.open || gui_notepad_focused() || gui_appwin_focused() || (kb_modal() && g_front_app >= 0) ||
+            (elevate_prompt_focused() || nettray_is_open() || g_ask.open || gui_appwin_focused() || (kb_modal() && g_front_app >= 0) ||
             ((g_front_app == APP_LAUNCHER || g_front_app == APP_TASKMGR || g_front_app == APP_FILES || g_front_app == APP_SETTINGS || g_front_app == APP_INSTALLER || g_front_app == APP_DEVMGR || g_front_app == APP_DISKMGR) &&
              app_visible(g_front_app) && tty_current() < 0))) {
             for (int k = 0; k < 64; k++) {
@@ -3360,8 +3354,7 @@ static void gui_poll_body(void) {
                 }
                 /* (Ctrl+T: the Start menu - but Ctrl+Shift+T goes to an app's window: Terminal's new tab) */
                 if (g_menu_open || (c == 20 && !(g_front_app == APP_APPWIN && (keyboard_mods() & 1)))) { gui_handle_key(c); continue; }
-                if (g_front_app == APP_NOTEPAD) notepad_key(c);
-                else if (g_front_app == APP_APPWIN && c == 27) {
+                if (g_front_app == APP_APPWIN && c == 27) {
                     /* Esc alone, or the start of an arrow key's ESC [ X (queued
                      * together by the keyboard): Esc pressed alone reaches the
                      * app now, not with the next key */
@@ -3879,7 +3872,6 @@ int gui_focused_vt(void) {
 
     /* the browser in front reads the keyboard itself (its own task) */
     if (g_front_app == APP_BROWSER && browser_is_open() && !g_app_min[APP_BROWSER]) return BROWSER_VT;
-    if (g_front_app == APP_NOTEPAD && notepad_is_open() && !g_app_min[APP_NOTEPAD]) return NOTEPAD_VT;
     if (g_front_app == APP_APPWIN && appwin_any_visible()) return APPWIN_VT;
     if ((g_front_app == APP_LAUNCHER || g_front_app == APP_TASKMGR || g_front_app == APP_FILES || g_front_app == APP_SETTINGS || g_front_app == APP_INSTALLER || g_front_app == APP_DEVMGR || g_front_app == APP_DISKMGR) && app_visible(g_front_app))
         return APPWIN_VT + 1;          /* keys handed out by gui_poll() */
@@ -3921,6 +3913,17 @@ static void open_taskmgr(const char* what) {
     if (pkg_run("taskmgr", what ? 2 : 1, argv, 1, err, sizeof(err)) < 0) klog("gui: taskmgr: %s\n", err);
 }
 
+/* Notepad (apps/notepad): a file in a window of its own (as the user who
+ * is logged in); no file: its window to the front if it runs, else a new
+ * text */
+static void open_notepad(const char* path) {
+    int id = appwin_of_app("notepad");
+    if (id >= 0 && !(path && *path)) { win_activate(WK_APPWIN << 8 | id); return; }
+    char err[96];
+    char* argv[2] = { (char*)"notepad", (char*)path };
+    if (pkg_run("notepad", path && *path ? 2 : 1, argv, 1, err, sizeof(err)) < 0) klog("gui: notepad: %s\n", err);
+}
+
 static void do_action(int act) {
     g_menu_open = 0;
     switch (act) {
@@ -3928,7 +3931,7 @@ static void do_action(int act) {
     case ACT_TERMINAL: bash_terminal(NULL); break;
     case ACT_FILES: explorer_open(NULL); g_app_min[APP_FILES] = 0; raise_app(APP_FILES); break;
     case ACT_BROWSER: browser_open(NULL); g_app_min[APP_BROWSER] = 0; raise_app(APP_BROWSER); break;
-    case ACT_NOTEPAD: notepad_open(NULL); g_app_min[APP_NOTEPAD] = 0; raise_app(APP_NOTEPAD); break;
+    case ACT_NOTEPAD: open_notepad(NULL); break;
     case ACT_APPS: launcher_open(); g_app_min[APP_LAUNCHER] = 0; raise_app(APP_LAUNCHER); break;
     case ACT_TASKMGR: open_taskmgr(NULL); break;
     case ACT_DEVMGR: devmgr_open(); g_app_min[APP_DEVMGR] = 0; raise_app(APP_DEVMGR); break;
@@ -4066,13 +4069,8 @@ int gui_open_taskmgr(const char* what) {
 
 int gui_open_notepad(const char* path) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    notepad_open(path);
-    raise_app(APP_NOTEPAD);
+    open_notepad(path);
     return 1;
-}
-
-int gui_notepad_focused(void) {
-    return gfx_available() && g_gui_enabled && g_front_app == APP_NOTEPAD && notepad_is_open() && tty_current() < 0;
 }
 
 /* 64-bit: the original Terminal entry opens the tabbed emulator with the

@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager and Notepad done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -143,6 +143,27 @@ Measured (QEMU, TCG, 2 CPUs, `tools/test_taskmgr_vm.py`): the window is up
 1% of a core; reading `/proc/sysload` costs no more than reading
 `/proc/version` (100 reads with `cat`: 4.4 s against 5.0 s). The kernel
 loses 1161 lines of code.
+
+### Notepad (done)
+
+The same way, with two more pieces:
+
+- **Files**: `apps/kport/kfs.c` gives the kernel's file calls (files and
+  folders by index, a file's content in memory) on the C library's, so
+  the editor and the kernel's file chooser (`filechooser.c`, Open / Save
+  As) compile unchanged. The files are the app's: it runs as the user who
+  is logged in, and the kernel checks each open - as before, when the
+  kernel's copy took that user's rights for each action.
+- **Keys**: the app gets arrows and the like as `BANANA_KEY_*` and hands
+  them to the editor as the ESC sequences the kernel's keyboard gave it.
+  `notepad FILE` opens a window of its own per file; `notepad` alone
+  brings the open one forward; a file dropped on it is opened.
+
+For the tests the shell has `guikeys TEXT` (the desktop's user or root):
+keys typed into the front window, so the apps can be driven from the
+serial line. `tools/test_notepad_vm.py`: 7 checks; the window is up
+154 ms after `notepad FILE`, the app uses 2.8 MB, 0% of a core while
+open. The kernel loses 1080 lines.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 
