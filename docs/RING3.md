@@ -401,6 +401,46 @@ typing and Enter until the app's window is up (QEMU TCG, 3 runs each):
 
 The app uses 2.7 MB; the kernel is 416 lines shorter.
 
+### Remote Desktop client (done, 64-bit)
+
+`rdp` is now a program (`apps/rdp`), so what an RDP server sends (TLS 1.2,
+CredSSP/NTLM, the bitmap codecs) is parsed in ring 3 as the user, not in
+the kernel. It compiles the kernel's own client (`kernel/rdpclient.c`,
+`rdpclient_rle.c`) and `net/tls12.c`, `credssp.c`, `ntlm.c` and their
+crypto as they are; `shim.c` gives them the window, sockets (`sock.c`),
+DNS and the log. It asks for the password without showing it, then forks
+into the background while its window is open, as the kernel's command did.
+On the 64-bit kernel the client and CredSSP are no longer built (TLS and
+NTLM stay, for rdpd and the crypto self-test); the 32-bit kernel keeps
+its `rdp` until step 3.
+
+The keyboard goes to the server as scancodes. API 38 gains
+`win_raw_keys(win, on)` and `BANANA_EV_SCANCODE`: while that window has
+the focus, the desktop's task captures the keyboard raw (as it did for the
+kernel's client) and hands each press and release to the window.
+
+The client now shows its window only when something was drawn; before, it
+pushed a frame every pass (about 6 ms) even with nothing new.
+
+`tools/test_rdp_vm.py`: 9 checks against the system's own rdpd
+(loopback, no password) and FreeRDP's shadow server on the host
+(`tools/rdpsrv.py`: Xvfb, an xterm, NLA with a SAM user): the password not
+shown, the remote screen in the window (QEMU screendumps), keys by QEMU's
+`sendkey` reaching the xterm, closing ending the session, no window left
+for an address nobody answers on. From `rdp` to the window (QEMU TCG, one
+run each):
+
+| | own rdpd | shadow server, NLA |
+|---|---|---|
+| kernel's client | 5220 ms | 7643 ms |
+| app | 5184 ms | 5165 ms |
+
+The app uses 2.4 MB. Neither server lets it be idle: the loopback session
+shows its own window, and the shadow server sends about 1 MB/s of bitmaps
+to a client without the graphics pipeline even while its screen is still
+(FreeRDP's own client gets 695 KiB/s too). Decoding that stream takes 61%
+of a core in the app and 48% in the kernel.
+
 ## 3. Apps on the 32-bit kernel in ring 3
 
 The 32-bit kernel gets paging: the first 4 GiB identity-mapped for the

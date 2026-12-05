@@ -103,6 +103,9 @@ typedef struct {
 #define BANANA_EV_CAPTURE     11   /* v20: x = 1 captured / 0 released; buttons = held mask */
 #define BANANA_EV_SHOW        12   /* (win_popup) the desktop shows it: x, y = the screen's size */
 #define BANANA_EV_HIDE        13   /* (win_popup) the desktop hid it (a click elsewhere, the Start button) */
+#define BANANA_EV_SCANCODE    14   /* (after win_raw_keys) key = the key's set-1 scancode
+                                      (0x00-0x7F), | 0x100 if it came after 0xE0;
+                                      x = 1 pressed / 0 released */
 /* (win_popup) a pixel the desktop does not draw: what is under it shows */
 #define BANANA_CLEAR          0xFF000000u
 
@@ -809,6 +812,11 @@ typedef struct banana_api {
      * win_update, win_event, win_close as any window), or -1. */
     int  (*win_popup)(int w, int h);
     void (*win_popup_done)(int win);
+    /* on: while this window has the focus, every key comes as
+     * BANANA_EV_SCANCODE (presses and releases, the modifiers too) and none
+     * as BANANA_EV_KEY, and the desktop's own keys (Alt+Tab, Ctrl+T...)
+     * go to it as well - for remote desktop and emulators. 0, -1 */
+    int  (*win_raw_keys)(int win, int on);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0

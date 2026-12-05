@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 64-bit system: the rdp app's own, apps/rdp - not in the kernel) */
+#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
 #include "rdpclient.h"
 #include "appwin.h"
 #include "keyboard.h"
@@ -20,6 +22,11 @@
  * The window is an appwin owned by this task; the remote screen is drawn
  * into it, the keyboard (raw set-1 scancodes while the window has focus)
  * and the mouse are sent as slow-path input events.
+ *
+ * On the 64-bit system this file is compiled into the rdp app instead
+ * (apps/rdp, -DBANANA_USER_WORKER): its shim gives the window, the keys,
+ * TCP and DNS calls below from the app API, and rdpclient_run() runs one
+ * connection in the app.
  */
 
 #define IN_CAP   (1u << 18)
@@ -51,6 +58,8 @@ typedef struct {
     int           fb_w, fb_h;
     int           focused;
     int           active;
+    int           connected;       /* the session was up (rdpclient_run's result) */
+    int           dirty;           /* drawn into since the window was last shown */
     int           buttons;
 
     char          err[160];
@@ -498,6 +507,7 @@ static void blit(rdpc_t* s, int dx, int dy, int w, int h, const uint32_t* tile) 
             if (px >= 0 && px < s->fb_w) drow[px] = srow[x];
         }
     }
+    s->dirty = 1;
 }
 
 int rdp_rle_decompress(const uint8_t* in, uint32_t in_len, int bpp, int w, int h, uint32_t* out);   /* rdpclient_rle.c */
@@ -684,6 +694,7 @@ static int connect_sequence(rdpc_t* s) {
     send_control(s, CTRLACTION_REQUEST_CONTROL);
     send_font_list(s);
     s->active = 1;
+    s->connected = 1;
     return 0;
 }
 
@@ -750,8 +761,9 @@ static void session(rdpc_t* s) {
         }
         pump_input(s);
         uint32_t now = timer_ms();
-        if (busy && now - last_draw >= 30) { appwin_update(s->win, s->owner); last_draw = now; }
-        if (!busy) { appwin_update(s->win, s->owner); net_wait(5); }
+        /* (only when something was drawn: an idle session shows nothing new) */
+        if (s->dirty && (!busy || now - last_draw >= 30)) { appwin_update(s->win, s->owner); last_draw = now; s->dirty = 0; }
+        if (!busy) net_wait(5);
         if (appwin_kill_requested(s->owner)) break;
     }
     kfree(frag);
@@ -760,17 +772,13 @@ static void session(rdpc_t* s) {
 
 /* ── task entry + launch ──────────────────────────────────────────── */
 
-static rdp_params_t g_pending[4];
-static volatile int g_pq_head, g_pq_tail;
-
-static void client_task(void) {
-    int slot = g_pq_tail % 4;
-    g_pq_tail++;
+/* one connection, start to end, in the calling task: 0 if the session was up */
+static int client_run(const rdp_params_t* p, int owner) {
     rdpc_t* s = (rdpc_t*)kzalloc(sizeof(rdpc_t));
-    if (!s) return;
-    s->p = g_pending[slot];
-    memset(&g_pending[slot], 0, sizeof(rdp_params_t));
-    s->owner = task_current_pid();
+    if (!s) return -1;
+    s->p = *p;
+    if (!s->p.port) s->p.port = 3389;
+    s->owner = owner;
     s->in = (uint8_t*)kmalloc(IN_CAP);
     s->out = (uint8_t*)kmalloc(OUT_CAP);
     s->pdu = (uint8_t*)kmalloc(IN_CAP);
@@ -795,10 +803,28 @@ static void client_task(void) {
         if (s->tcp) tcp_close(s->tcp);
         appwin_close(s->win, s->owner);
     }
+    int up = s->connected;
     kfree(s->in); kfree(s->out); kfree(s->pdu);
     memset(s, 0, sizeof(*s));
     kfree(s);
+    return up ? 0 : -1;
 }
+
+#ifdef BANANA_USER_WORKER
+int rdpclient_run(const rdp_params_t* p) { return client_run(p, 0); }
+#else
+static rdp_params_t g_pending[4];
+static volatile int g_pq_head, g_pq_tail;
+
+static void client_task(void) {
+    int slot = g_pq_tail % 4;
+    g_pq_tail++;
+    rdp_params_t p = g_pending[slot];
+    memset(&g_pending[slot], 0, sizeof(rdp_params_t));
+    client_run(&p, task_current_pid());
+    memset(&p, 0, sizeof(p));
+}
+#endif
 
 #ifdef RDPCLIENT_HOST_TEST
 uint32_t* rdpc_test_fb; int rdpc_test_w, rdpc_test_h, rdpc_test_ok;
@@ -831,6 +857,7 @@ int rdpclient_host_run(const char* host, int port, const char* user, const char*
 }
 #endif
 
+#ifndef BANANA_USER_WORKER
 int rdpclient_launch(const rdp_params_t* p) {
     int slot = g_pq_head % 4;
     if (g_pq_head - g_pq_tail >= 4) return -1;
@@ -840,3 +867,5 @@ int rdpclient_launch(const rdp_params_t* p) {
     if (task_create("rdp", client_task) < 0) { g_pq_head--; return -1; }
     return 0;
 }
+#endif
+#endif

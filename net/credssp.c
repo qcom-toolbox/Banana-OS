@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 64-bit system: the rdp app's own, apps/rdp - not in the kernel) */
+#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
 #include "credssp.h"
 #include "ntlm.h"
 #include "sha256.h"
@@ -301,3 +303,4 @@ out:
     if (tok) { memset(tok, 0, NTLM_MSG_MAX + 1100); kfree(tok); }
     return rc;
 }
+#endif

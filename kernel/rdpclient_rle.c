@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 64-bit system: the rdp app's own, apps/rdp - not in the kernel) */
+#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
 #include "types.h"
 
 /*
@@ -216,3 +218,4 @@ int rdp_rle_decompress(const uint8_t* in, uint32_t in_len, int bpp, int w, int h
     kfree(raw);
     return ok ? 0 : -1;
 }
+#endif

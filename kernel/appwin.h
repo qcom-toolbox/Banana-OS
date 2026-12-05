@@ -92,6 +92,10 @@ int      appwin_popup_shown(void);
 void     appwin_popup_show(int x, int bottom, int max_h);
 void     appwin_popup_hide(void);                    /* by the desktop: BANANA_EV_HIDE */
 void     appwin_popup_done(int id, int owner);       /* by the app (win_popup_done) */
+int      appwin_set_raw_keys(int id, int owner, int on);   /* (win_raw_keys) */
+/* (the desktop's task) the keys as scancodes to the focused window that
+ * wants them: 1 if it has the keyboard now */
+int      appwin_raw_pump(void);
 int      appwin_popup_contains(int mx, int my);
 void     appwin_popup_mouse(int mx, int my, int button);   /* 0 a move, 1 / 2 a click */
 void     appwin_popup_wheel(int dz);

@@ -43,6 +43,7 @@ typedef struct {
     int       snapped;             /* in a half or quarter of the screen (sx.. restore it) */
     int       hidden;              /* on another virtual desktop (kernel/gui.c): not shown */
     int       popup;               /* the desktop's popup (appwin_open_popup): no frame, not in g_order */
+    int       raw_keys;            /* (win_raw_keys) the keys as scancodes while it has the focus */
     uint32_t  title_ms;
     int       wheel;               /* wants BANANA_EV_WHEEL (win_wheel) */
     char    (*drop)[FS_PATH_LEN];  /* the last files dropped on it */
@@ -785,6 +786,28 @@ void appwin_close_all(void) {
     appwin_release_mouse();
     for (int i = 0; i < APPWIN_MAX; i++)
         if (g_w[i].used) push_simple(&g_w[i], BANANA_EV_CLOSE, 0, 0, 0, 0);
+}
+
+/* (win_raw_keys) the keyboard as scancodes for this window */
+int appwin_set_raw_keys(int id, int owner, int on) {
+    awin_t* w = get(id, owner);
+    if (!w) return -1;
+    w->raw_keys = on ? 1 : 0;
+    return 0;
+}
+
+/* (the desktop's task, each pass) while the focused window wants raw keys
+ * the keyboard is captured as scancodes, and they go to it as events */
+static int g_raw_on;
+int appwin_raw_pump(void) {
+    awin_t* w = g_focused ? front() : NULL;
+    int want = w && w->raw_keys && !w->min;
+    if (want != g_raw_on) { keyboard_capture_raw(want); g_raw_on = want; }
+    if (!want) return 0;
+    uint8_t code; int down, e0;
+    while (keyboard_poll_raw(&code, &down, &e0))
+        push_simple(w, BANANA_EV_SCANCODE, down, 0, 0, code | (e0 ? 0x100 : 0));
+    return 1;
 }
 
 void appwin_focus(int focused) {

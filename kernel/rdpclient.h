@@ -25,5 +25,7 @@ typedef struct {
 
 /* spawns the client task (copies *p); 0 if started, -1 if busy / no task */
 int rdpclient_launch(const rdp_params_t* p);
+/* (the rdp app, apps/rdp) one connection in the calling app: 0 if it was up */
+int rdpclient_run(const rdp_params_t* p);
 
 #endif

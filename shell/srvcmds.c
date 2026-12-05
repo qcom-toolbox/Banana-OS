@@ -226,6 +226,9 @@ int shell_read_secret(const char* prompt, char* buf, int cap) {
 
 /* ── rdp (the client) ─────────────────────────────────────────────── */
 
+/* (the 64-bit system: /bin/rdp, apps/rdp) */
+#ifndef __x86_64__
+
 static void cmd_rdp(int argc, char** argv) {
     rdp_params_t p;
     memset(&p, 0, sizeof(p));
@@ -263,6 +266,7 @@ static void cmd_rdp(int argc, char** argv) {
         fail("rdp", "could not start (is the desktop running? `startx`)");
     memset(&p, 0, sizeof(p));
 }
+#endif
 
 /* ── dispatch / boot ──────────────────────────────────────────────── */
 
@@ -275,7 +279,9 @@ int srvcmd_dispatch(const char* line) {
     if (strcmp(argv[0], "httpd") == 0)  { cmd_httpd(argc, argv); return 1; }
     if (strcmp(argv[0], "sshd") == 0)   { cmd_sshd(argc, argv); return 1; }
     if (strcmp(argv[0], "rdpd") == 0)   { cmd_rdpd(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(argv[0], "rdp") == 0)    { cmd_rdp(argc, argv); return 1; }
+#endif
     if (strcmp(argv[0], "notepad") == 0) {
         /* the desktop's text editor, optionally with a file (relative: to the current folder) */
         char path[FS_PATH_LEN];

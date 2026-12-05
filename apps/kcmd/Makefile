@@ -10,10 +10,10 @@ SRCS        = main.c
 
 # every command of the system's help (shell/help.c), less those bash, GNU
 # coreutils and the other ports give, and Banana OS's own programs (procps,
-# netget: curl and wget) - theirs are the ones in /bin
+# netget: curl and wget, rdp) - theirs are the ones in /bin
 NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink stat cat grep wc head tail \
               echo uname whoami date sleep nice time clear history type alias unalias export unset \
-              env exit run which kill nano vim vi nvim neofetch curl wget free uptime
+              env exit run which kill nano vim vi nvim neofetch curl wget free uptime rdp
 COMMANDS   := $(filter-out $(NOT_THESE),$(shell awk '/^static const page_t PAGES\[\] = \{/{f=1;next} f&&/^};/{f=0} f' \
               ../../shell/help.c | sed -n 's/^    { "\([^"]*\)", "[a-z]*".*/\1/p'))
 comma      := ,

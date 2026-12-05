@@ -3167,7 +3167,7 @@ static void gui_poll_body(void) {
             theme_init();                   /* the built-in and installed themes, the one chosen */
         }
 
-        if (!task_is_background()) menu_sync(fi);
+        if (!task_is_background()) { menu_sync(fi); appwin_raw_pump(); }
 
         /* (the timer interrupt moves the pointer too: interrupts off while it changes here) */
         g_scr_w = (int)fi->width;

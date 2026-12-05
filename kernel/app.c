@@ -1757,6 +1757,7 @@ static int a_win_popup(int w, int h) {
     return appwin_open_popup(p->id, w, h);
 }
 static void a_win_popup_done(int win) { app_proc_t* p = cur(); if (p) appwin_popup_done(win, p->id); }
+static int a_win_raw_keys(int win, int on) { app_proc_t* p = cur(); return p ? appwin_set_raw_keys(win, p->id, on) : -1; }
 static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur(); if (p) appwin_set_resizable(win, p->id, mw, mh); }
 
 /* web views (webview.c): each belongs to the app that opened it */
@@ -3546,6 +3547,7 @@ static void spec_init(void) {
     SPEC(http_save, "iiii", 0);         /* checked in it (the request and prog) */
     SPEC(win_popup, "ii", 0);
     SPEC(win_popup_done, "i", 0);
+    SPEC(win_raw_keys, "ii", 0);
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -5639,6 +5641,7 @@ static void api_init(void) {
     g_api.http_save = G(a_http_save);
     g_api.win_popup = G(a_win_popup);
     g_api.win_popup_done = G(a_win_popup_done);
+    g_api.win_raw_keys = G(a_win_raw_keys);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */

@@ -184,4 +184,6 @@ rdp -u admin -d WORK host:3390
 
 `rdp` opens a window showing the other computer's desktop; while it has the focus your keyboard (exact scancodes) and mouse go to it. It connects to Windows, **xrdp**, **FreeRDP** or another Banana OS. When a password is given it uses **NLA** (CredSSP with NTLMv2); otherwise the login travels inside the TLS connection. Bitmaps arrive uncompressed, as RDP 6.0 planar, or interleaved-RLE. Run it from the desktop (`startx`), since it opens a window.
 
+On the 64-bit system `rdp` is a program (`apps/rdp`) running as the user in ring 3: what the server sends is decoded there, not in the kernel. It asks for the password, then goes on in the background while its window is open.
+
 Over QEMU's NAT, the host is `10.0.2.2` from inside Banana OS, so `rdp 10.0.2.2` reaches an RDP server on your computer.
