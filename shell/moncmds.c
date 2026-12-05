@@ -44,6 +44,8 @@ static void amount(uint64_t bytes, int shift, char* out, int cap) {
     else ksnprintf(out, (size_t)cap, "%llu", (unsigned long long)(bytes >> shift));
 }
 
+/* free: on the 64-bit system a program in ring 3 (apps/procps, /proc/meminfo) */
+#ifndef __x86_64__
 /* ── free: where the RAM is ───────────────────────────────────────── */
 
 static void cmd_free(int argc, char** argv) {
@@ -88,6 +90,8 @@ static void cmd_free(int argc, char** argv) {
     terminal_write_color(line, VGA_COLOR_DARK_GREY, VGA_COLOR_BLACK);
     terminal_putchar('\n');
 }
+
+#endif /* !__x86_64__ */
 
 /* ── swap: compressed memory (kernel/zswap.c) ───────────────────── */
 
@@ -592,7 +596,9 @@ int moncmd_dispatch(const char* line) {
         terminal_writeln("latency: sample written to serial log");
         return 1;
     }
+#ifndef __x86_64__
     if (strcmp(argv[0], "free") == 0) { cmd_free(argc, argv); return 1; }
+#endif
     if (strcmp(argv[0], "swap") == 0) { cmd_swap(argc, argv); return 1; }
     if (strcmp(argv[0], "df") == 0) { cmd_df(argc, argv); return 1; }
     if (strcmp(argv[0], "htop") == 0) { cmd_htop(); return 1; }

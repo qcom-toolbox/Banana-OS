@@ -91,7 +91,9 @@ static const char* k_skip_spaces(const char* s) {
     return s;
 }
 
+#ifndef __x86_64__
 static void print_uptime(void);
+#endif
 static const char* path_value(void);
 static void dispatch(const char* line, int persona);
 static void run_script_text(const char* content, int persona);
@@ -535,6 +537,8 @@ static void cmd_sysinfo(void) {
     terminal_writeln(gui_is_enabled() ? "desktop: on" : "desktop: off");
 }
 
+/* uptime: on the 64-bit system a program in ring 3 (apps/procps) */
+#ifndef __x86_64__
 static void cmd_uptime(void) {
     terminal_write_color("Uptime: ", VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
     print_uptime();
@@ -546,6 +550,8 @@ static void cmd_uptime(void) {
     terminal_write(b);
     terminal_putchar('\n');
 }
+
+#endif
 
 /* the boot, step by step (kernel/boottime.c): when each started, how long
  * it took, the longest ones marked */
@@ -835,6 +841,7 @@ static void fmt_u32(char* dst, int dstlen, uint32_t v) {
     dst[i] = '\0';
 }
 
+#ifndef __x86_64__
 static void print_uptime(void) {
     uint32_t sec = timer_ticks() / 100;
     uint32_t h = sec / 3600;
@@ -848,6 +855,8 @@ static void print_uptime(void) {
     terminal_write(b2); terminal_write("m ");
     terminal_write(b3); terminal_write("s");
 }
+
+#endif
 
 static void draw_bar(uint32_t val, uint32_t max) {
     int bars = (max == 0) ? 0 : (val * 10) / max;
@@ -2857,7 +2866,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (!strcmp(line, "hostname") || !strncmp(line, "hostname ", 9)) { g_command_status = cmd_hostname(line + 8); return; }
     if (k_strcmp(line, "history")  == 0) { cmd_history();    return; }
     if (k_strcmp(line, "find")     == 0) { cmd_find("");     return; }
+#ifndef __x86_64__
     if (k_strcmp(line, "uptime")   == 0) { cmd_uptime();     return; }
+#endif
     if (k_strcmp(line, "boottime") == 0) { cmd_boottime();   return; }
     if (k_strcmp(line, "top")      == 0) { cmd_top();        return; }
     if (k_strcmp(line, "exit")     == 0) { cmd_exit();       return; }

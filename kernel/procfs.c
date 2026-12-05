@@ -19,6 +19,7 @@
 #include "timer.h"
 #include "task.h"
 #include "meminfo.h"
+#include "zswap.h"
 #include "hostname.h"
 #include "rtc.h"
 #include "io.h"
@@ -182,6 +183,15 @@ static void gen_meminfo(sb_t* s) {
     sb_printf(s, "SwapTotal:      %8u kB\nSwapFree:       %8u kB\nShmem:          %8u kB\n", 0u, 0u, 0u);
     sb_printf(s, "Slab:           %8u kB\nSReclaimable:   %8u kB\nKernelStack:    %8u kB\n", m.kernel_kb, 0u, 0u);
     sb_printf(s, "CommitLimit:    %8u kB\nCommitted_AS:   %8u kB\n", m.total_kb, m.used_kb);
+    /* Banana OS's own, for free (apps/procps): the file data, the machine's
+     * RAM, the largest free block, and the compressed swap (kernel/zswap.c) */
+    sb_printf(s, "Files:          %8u kB\nInstalled:      %8u kB\nLargestFree:    %8u kB\n",
+              m.files_kb, m.installed_kb, m.largest_kb);
+    zswap_stats_t z;
+    zswap_stats(&z);
+    sb_printf(s, "Zswapped:       %8llu kB\nZswap:          %8llu kB\nSwapDisk:       %8llu kB\nSwapDiskTotal:  %8llu kB\nZswapOn:        %8d\n",
+              (unsigned long long)z.pages * 4u, (unsigned long long)(z.bytes >> 10),
+              (unsigned long long)z.disk_pages * 4u, (unsigned long long)(zswap_disk_bytes() >> 10), zswap_enabled() ? 1 : 0);
 }
 
 /* processor time in ticks: each core's busy time, the rest idle */

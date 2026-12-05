@@ -352,6 +352,19 @@ The 32-bit kernel keeps its own curl and wget until its apps run in ring 3
 A 6 MB file: curl -o 416 ms, wget 545 ms (the kernel's own: 824 ms and 656 ms,
 one run each, QEMU TCG). The browser's download of the same file: 1223 ms.
 
+### free and uptime (done, 64-bit)
+
+`apps/procps` gives `/bin/free` and `/bin/uptime` too (they were the
+kernel's commands through `kcmd`), with the same output and options. They
+read `/proc/meminfo`, `/proc/uptime` and `/proc/loadavg`; `/proc/meminfo`
+gained Banana OS's own lines for it (Files, Installed, LargestFree, and the
+compressed swap: Zswapped, Zswap, SwapDisk, SwapDiskTotal, ZswapOn). The
+32-bit kernel keeps its own until step 3.
+
+`tools/test_free_uptime_vm.py`: 5 checks. 20 runs: free 499 ms, uptime
+433 ms (the kernel's: 404 ms and 342 ms; one run each, QEMU TCG) - about
+5 ms more a call, the cost of starting a program.
+
 ## 3. Apps on the 32-bit kernel in ring 3
 
 The 32-bit kernel gets paging: the first 4 GiB identity-mapped for the

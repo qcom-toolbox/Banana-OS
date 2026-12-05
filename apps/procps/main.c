@@ -371,11 +371,121 @@ static int pidof_main(int argc, char** argv) {
     return any ? 0 : 1;
 }
 
+/* ── free and uptime: from /proc (they were the kernel's commands) ── */
+
+static int slurp(const char* path, char* buf, int cap) {
+    FILE* f = fopen(path, "r");
+    if (!f) return -1;
+    int n = (int)fread(buf, 1, (size_t)cap - 1, f);
+    fclose(f);
+    if (n < 0) n = 0;
+    buf[n] = 0;
+    return n;
+}
+
+/* a "Key:   123 kB" line of /proc/meminfo, in kB (0 if it is not there) */
+static unsigned long long mi(const char* text, const char* key) {
+    size_t kl = strlen(key);
+    for (const char* l = text; l && *l; ) {
+        if (!strncmp(l, key, kl) && l[kl] == ':') return strtoull(l + kl + 1, NULL, 10);
+        l = strchr(l, '\n');
+        if (l) l++;
+    }
+    return 0;
+}
+
+/* 1.2G, 340M, 12K, 512B - like `df -h` */
+static void human(unsigned long long b, char* out, size_t cap) {
+    static const char unit[] = "BKMGTP";
+    int i = 0;
+    unsigned long long rem = 0;
+    while (b >= 1024 && i < 5) { rem = b & 1023u; b >>= 10; i++; }
+    if (i == 0) snprintf(out, cap, "%lluB", b);
+    else if (b < 10) snprintf(out, cap, "%llu.%llu%c", b, rem * 10u / 1024u, unit[i]);
+    else snprintf(out, cap, "%llu%c", b, unit[i]);
+}
+
+/* kB in the unit asked for: shift 10 (KiB), 20 (MiB), 30 (GiB), 0 (bytes), -1 (human) */
+static void amount(unsigned long long kb, int shift, char* out, size_t cap) {
+    unsigned long long bytes = kb << 10;
+    if (shift < 0) human(bytes, out, cap);
+    else snprintf(out, cap, "%llu", bytes >> shift);
+}
+
+static int free_main(int argc, char** argv) {
+    int shift = -1;                                    /* -h: the default */
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-b")) shift = 0;
+        else if (!strcmp(argv[i], "-k")) shift = 10;
+        else if (!strcmp(argv[i], "-m")) shift = 20;
+        else if (!strcmp(argv[i], "-g")) shift = 30;
+        else if (!strcmp(argv[i], "-h")) shift = -1;
+        else if (!strcmp(argv[i], "--help")) {
+            printf("Usage: free [-h|-b|-k|-m|-g]   RAM in use and free (-h: 1.2G style, the default)\n");
+            return 0;
+        } else {
+            fprintf(stderr, "free: unknown option %s (free --help)\n", argv[i]);
+            return 1;
+        }
+    }
+    static char m[4096];
+    if (slurp("/proc/meminfo", m, sizeof m) <= 0) { fprintf(stderr, "free: cannot read /proc/meminfo\n"); return 1; }
+    unsigned long long total = mi(m, "MemTotal"), fr = mi(m, "MemFree"), av = mi(m, "MemAvailable");
+    unsigned long long used = mi(m, "Committed_AS"), files = mi(m, "Files");
+    char t[24], u[24], f[24], fi[24], a[24];
+    amount(total, shift, t, sizeof t);
+    amount(used, shift, u, sizeof u);
+    amount(fr, shift, f, sizeof f);
+    amount(files, shift, fi, sizeof fi);
+    amount(av, shift, a, sizeof a);
+    printf("               total        used        free       files   available\n");
+    printf("Mem:    %12s%12s%12s%12s%12s\n", t, u, f, fi, a);
+    /* the swap: app memory compressed in RAM (kernel/zswap.c) */
+    int on = (int)mi(m, "ZswapOn");
+    unsigned long long dtot = mi(m, "SwapDiskTotal");
+    amount(mi(m, "Zswapped"), shift, t, sizeof t);
+    amount(mi(m, "Zswap"), shift, u, sizeof u);
+    if (dtot) {
+        char d[24], dt[24];
+        amount(mi(m, "SwapDisk"), shift, d, sizeof d);
+        amount(dtot, shift, dt, sizeof dt);
+        printf("Swap:   %12s compressed in %s of RAM, %s on the disk (of %s)%s\n", t, u, d, dt, on ? "" : " (off)");
+    } else {
+        printf("Swap:   %12s compressed in %s of RAM%s\n", t, u, on ? "" : " (off)");
+    }
+    /* what the numbers mean, when the machine has RAM Banana OS leaves alone */
+    char inst[24], tot[24], big[24];
+    human(mi(m, "Installed") << 10, inst, sizeof inst);
+    human(total << 10, tot, sizeof tot);
+    human(mi(m, "LargestFree") << 10, big, sizeof big);
+    printf("Installed: %s - Banana OS runs in %s of it (largest free block %s)\n", inst, tot, big);
+    return 0;
+}
+
+static int uptime_main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "--help") == 0) {
+        printf("Usage: uptime   how long it has been running, the load average\n");
+        return 0;
+    }
+    char up[128], la[128];
+    if (slurp("/proc/uptime", up, sizeof up) <= 0 || slurp("/proc/loadavg", la, sizeof la) <= 0) {
+        fprintf(stderr, "uptime: cannot read /proc\n");
+        return 1;
+    }
+    unsigned long sec = strtoul(up, NULL, 10);
+    char a[16] = "0.00", b[16] = "0.00", c[16] = "0.00";
+    sscanf(la, "%15s %15s %15s", a, b, c);
+    printf("Uptime: %luh %lum %lus,  load average: %s, %s, %s\n", sec / 3600, sec % 3600 / 60, sec % 60, a, b, c);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* me = strrchr(argv[0], '/');
     me = me ? me + 1 : argv[0];
     if (!strcmp(me, "pgrep")) return pgrep_main(argc, argv, 0);
     if (!strcmp(me, "pkill")) return pgrep_main(argc, argv, 1);
     if (!strcmp(me, "pidof")) return pidof_main(argc, argv);
+    if (!strcmp(me, "free")) return free_main(argc, argv);
+    if (!strcmp(me, "uptime")) return uptime_main(argc, argv);
     return ps_main(argc, argv);
 }
