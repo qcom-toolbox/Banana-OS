@@ -37,6 +37,7 @@ on:
       - 'firmware/mediatek/**'
       - 'kernel/*.h'
       - 'kernel/nettray.c'
+      - 'apps/nettray/panel.c'
       - 'kernel/gui.c'
       - 'tools/test_nettray.py'
       - 'tools/tests/nettray.c'

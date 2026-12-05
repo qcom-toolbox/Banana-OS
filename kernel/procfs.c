@@ -392,7 +392,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "browserreq", "sysinstall", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -510,6 +510,11 @@ char* procfs_read(const char* apath, uint32_t* len) {
                 else files_clip_print(t, cap);
                 sb_puts(&s, t);
             }
+            kfree(t);
+        }
+        else if (!strcmp(name, "nettray")) {                  /* (the network panel's, kernel/sysconf.c) */
+            char* t = (char*)kmalloc(16384);
+            if (t) { sysconf_net_print(t, 16384); sb_puts(&s, t); }
             kfree(t);
         }
         else if (!strcmp(name, "sysconf") || !strcmp(name, "sysapps") || !strcmp(name, "wpthumbs")) {   /* (Settings', kernel/sysconf.c) */

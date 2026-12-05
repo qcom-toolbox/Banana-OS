@@ -84,18 +84,24 @@ int      appwin_any_visible(void);
 /* 1 once after a window opened (the desktop brings it to the front) */
 int      appwin_take_new(void);
 
-/* the desktop's popup, the Start menu (apps/startmenu, win_popup): a window
- * with no frame, hidden until shown, not in the order or on the taskbar */
-int      appwin_open_popup(int app, int w, int h);   /* id, -1 (there is one already) */
-int      appwin_popup_owner(void);                   /* its app's id, -1 if there is none */
-int      appwin_popup_shown(void);
-void     appwin_popup_show(int x, int bottom, int max_h);
-void     appwin_popup_hide(void);                    /* by the desktop: BANANA_EV_HIDE */
+/* the desktop's popups (win_popup): the Start menu (apps/startmenu), the
+ * network panel (apps/nettray) - windows with no frame, hidden until shown,
+ * not in the order or on the taskbar; one of each kind, one shown at a time */
+#define APPWIN_POPUP_START 0
+#define APPWIN_POPUP_NET   1
+#define APPWIN_POPUPS      2
+int      appwin_open_popup(int kind, int app, int w, int h);   /* id, -1 (there is one already) */
+int      appwin_popup_owner(int kind);               /* its app's id, -1 if there is none */
+int      appwin_popup_shown(int kind);
+void     appwin_popup_size(int kind, int* w, int* h);
+void     appwin_popup_show(int kind, int x, int bottom, int max_h);   /* (hides another one shown) */
+void     appwin_popup_hide(int kind);                /* by the desktop: BANANA_EV_HIDE */
 void     appwin_popup_done(int id, int owner);       /* by the app (win_popup_done) */
 int      appwin_set_raw_keys(int id, int owner, int on);   /* (win_raw_keys) */
 /* (the desktop's task) the keys as scancodes to the focused window that
  * wants them: 1 if it has the keyboard now */
 int      appwin_raw_pump(void);
+/* the one shown: */
 int      appwin_popup_contains(int mx, int my);
 void     appwin_popup_mouse(int mx, int my, int button);   /* 0 a move, 1 / 2 a click */
 void     appwin_popup_wheel(int dz);

@@ -12,6 +12,11 @@
  * is one entry with its kind - wired, USB, and Wi-Fi with its signal -
  * so more adapters and kinds only add entries. The Wi-Fi page scans, selects
  * SSIDs and accepts a masked password through the native station core.
+ *
+ * The panel is an app (apps/nettray/panel.c, a popup window in ring 3);
+ * in the kernel these functions show it, hide it and pass it the pointer
+ * and the keys. The icon and the connections are kernel/nettray.c's, in
+ * both.
  */
 
 #define NETTRAY_ICON_W 20
@@ -38,5 +43,8 @@ void nettray_hover(int mx, int my);
 
 /* changes when what the icon or the panel shows changes (the desktop redraws) */
 uint32_t nettray_sig(void);
+/* (the desktop's own task, each pass) the panel's app (apps/nettray) kept
+ * running, and shown once it is there */
+void nettray_sync(void);
 
 #endif

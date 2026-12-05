@@ -251,6 +251,40 @@ static wifi_radio_t* radio_at(int want) {
     return NULL;
 }
 
+/* /proc/nettray: what the network panel (apps/nettray) shows - the active
+ * network, every adapter, the Wi-Fi radios and the networks they found */
+void sysconf_net_print(char* buf, uint32_t cap) {
+    out_t o = { buf, 0, cap };
+    char a[128];
+    buf[0] = 0;
+    netif_t* nf = net_if();
+    if (nf && nf->dev) {
+        char ip[16], mk[16], gw[16], dn[16];
+        ip4_to_str(nf->ip, ip); ip4_to_str(nf->netmask, mk); ip4_to_str(nf->gateway, gw); ip4_to_str(nf->dns, dn);
+        put(&o, "net %d %d %s %s %s %s %u\t%s\n", nf->configured, nf->dhcp, ip, mk, gw, dn, nf->lease_s, nf->dev->ifname);
+    } else put(&o, "net 0 0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0\t\n");
+    for (int i = 0; i < net_device_count(); i++) {
+        netdev_t* d = net_device_at(i);
+        if (!d || !d->present) continue;
+        int link = d->link_up ? d->link_up(d) != 0 : -1;
+        put(&o, "nd %d %d %d %d %d %u %u %02x%02x%02x%02x%02x%02x\t%s\t%s\n", i, nf && d == nf->dev, d->is_wifi != 0, d->is_usb != 0, link,
+            d->rx_bytes, d->tx_bytes, d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5], d->ifname,
+            clean(d->model ? d->model : d->name ? d->name : "", a, sizeof(a)));
+    }
+    for (int r = 0; ; r++) {
+        wifi_radio_t* w = radio_at(r);
+        if (!w) break;
+        put(&o, "wr %d %d %d %d\t%s\t%s\n", r, w->state, w->ap.rssi, w->nap, w->nd.ifname, wifi_state_name(w));
+        for (int k = 0; k < w->nap; k++) {
+            wifi_ap_t* ap = &w->aps[k];
+            put(&o, "wap %d %d %d %d %d %02x%02x%02x%02x%02x%02x ", r, k, ap->rssi, ap->wpa2, ap->privacy,
+                ap->bssid[0], ap->bssid[1], ap->bssid[2], ap->bssid[3], ap->bssid[4], ap->bssid[5]);
+            for (unsigned q = 0; q < ap->ssid_len && q < 32; q++) put(&o, "%02x", ap->ssid[q]);
+            put(&o, ap->ssid_len ? "\n" : "-\n");
+        }
+    }
+}
+
 /* /proc/sysconf: a line each, `kind fields...` with text last after tabs */
 void sysconf_print(char* buf, uint32_t cap) {
     out_t o = { buf, 0, cap };
@@ -670,6 +704,18 @@ static void cmd_sysconf(int argc, char** argv) {
         if (gpu_backlight(-1) < 0) { say("sysconf: no brightness control"); return; }
         gpu_backlight_step(v);
         say("ok");
+        return;
+    } else if (!strcmp(w, "net") && !strcmp(x, "use") && argc == 4) {
+        /* (the network panel's "Use this one": the adapter the system uses) */
+        for (int i = 0; i < net_device_count(); i++) {
+            netdev_t* d = net_device_at(i);
+            if (d && d->present && !strcmp(d->ifname, argv[3])) {
+                if (net_if()->dev != d) net_select_device(d);
+                say("ok");
+                return;
+            }
+        }
+        say("sysconf: no network adapter %s", argv[3]);
         return;
     } else if (!strcmp(w, "wifi")) {
         int r = 0;

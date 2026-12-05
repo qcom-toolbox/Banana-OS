@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Actual native flyout and keyboard navigation, simulated registered radios.
  * The station/radio drivers are covered separately; this validates UI actions. */
-#include "../../kernel/nettray.c"
+#define BANANA_USER_WORKER          /* (the panel as the nettray app has it, not the kernel's host) */
+#include "../../apps/nettray/panel.c"
 extern int printf(const char*,...);
 extern int fflush(void*);
 extern void abort(void);

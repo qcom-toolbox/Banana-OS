@@ -70,6 +70,8 @@ int  gui_desktop_action(const char* what);
 int  gui_show_path(const char* path);          /* a folder in Files; a file: selected in its folder */
 int  gui_pin_target(const char* target, int on);   /* app:NAME on / off the taskbar */
 int  gui_menu_info(char* out, int cap);        /* installer, sleep, users, pinned lines */
+/* a desktop popup's app running as the desktop's user (kernel/appwin.h's kind) */
+void gui_popup_ensure(int kind, const char* pkg, uint32_t* started, int* warned);
 void gui_text_changed(void);
 /* drag and drop: Files (and the desktop) hand the desktop what is dragged;
  * it follows the mouse and lands where the button comes up */

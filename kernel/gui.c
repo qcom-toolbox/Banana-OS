@@ -2058,21 +2058,28 @@ static uint32_t g_menu_wait;                 /* asked for while its app starts: 
 static int      g_pend_act = -1;             /* asked for by the menu: done by the desktop's loop */
 static char     g_pend_app[PKG_NAME_MAX];
 static char     g_pend_path[FS_PATH_LEN];
+static int      g_pend_net;                  /* deskctl action network: the network panel opened or closed */
 
 static void startmenu_ensure(void) {
     static uint32_t started;
     static int warned;
-    int o = appwin_popup_owner();
+    gui_popup_ensure(APPWIN_POPUP_START, "startmenu", &started, &warned);
+}
+
+/* a desktop popup's app (the Start menu, the network panel): running as
+ * the desktop's user - started (again) if it is not, at most every 3 s */
+void gui_popup_ensure(int kind, const char* pkg, uint32_t* started, int* warned) {
+    int o = appwin_popup_owner(kind);
     if (o >= 0 && app_uid(o) >= 0 && (uint32_t)app_uid(o) != session_uid()) { app_kill(o); return; }   /* another user's */
-    if (o >= 0 || (started && timer_ms() - started < 3000)) return;
-    started = timer_ms() | 1;
+    if (o >= 0 || (*started && timer_ms() - *started < 3000)) return;
+    *started = timer_ms() | 1;
     char err[96];
-    if (pkg_run("startmenu", 0, NULL, 1, err, sizeof(err)) < 0 && !warned) { klog("gui: the Start menu: %s\n", err); warned = 1; }
+    if (pkg_run(pkg, 0, NULL, 1, err, sizeof(err)) < 0 && !*warned) { klog("gui: %s: %s\n", pkg, err); *warned = 1; }
 }
 
 static void menu_show(const fb_info_t* fi) {
     int bottom = (int)fi->height - BAR_H;
-    appwin_popup_show(0, bottom, bottom - 2);
+    appwin_popup_show(APPWIN_POPUP_START, 0, bottom, bottom - 2);
 }
 
 /* the Start menu opens (graphics mode) */
@@ -2083,7 +2090,7 @@ static void start_open(void) {
     g_menu_open = 1;
     g_force_redraw = 1;
     const fb_info_t* fi = fb_info();
-    if (appwin_popup_owner() >= 0 && fi) { menu_show(fi); g_menu_wait = 0; }
+    if (appwin_popup_owner(APPWIN_POPUP_START) >= 0 && fi) { menu_show(fi); g_menu_wait = 0; }
     else { g_menu_wait = timer_ms() | 1; startmenu_ensure(); }
 }
 
@@ -2104,13 +2111,13 @@ static void show_path(const char* path) {
 /* each pass of the desktop's loop: the menu shown while it is open, hidden
  * when not; what it asked for done; its app kept running */
 static void menu_sync(const fb_info_t* fi) {
-    int shown = appwin_popup_shown();
+    int shown = appwin_popup_shown(APPWIN_POPUP_START);
     if (g_menu_open && !shown) {
-        if (g_menu_wait && appwin_popup_owner() >= 0) { menu_show(fi); g_menu_wait = 0; }
+        if (g_menu_wait && appwin_popup_owner(APPWIN_POPUP_START) >= 0) { menu_show(fi); g_menu_wait = 0; }
         else if (!g_menu_wait || timer_ms() - g_menu_wait > 5000) { g_menu_open = 0; g_menu_wait = 0; }
         g_force_redraw = 1;
     } else if (!g_menu_open && shown) {
-        appwin_popup_hide();
+        appwin_popup_hide(APPWIN_POPUP_START);
         g_force_redraw = 1;
     }
     if (!g_menu_open) g_menu_wait = 0;
@@ -2128,6 +2135,13 @@ static void menu_sync(const fb_info_t* fi) {
         if (act >= 0) do_action(act);
     }
     if (!g_menu_open) startmenu_ensure();
+    if (g_pend_net && fi) {
+        g_pend_net = 0;
+        g_menu_open = 0;
+        cal_close();
+        nettray_toggle(net_icon_x(fi) + NETTRAY_ICON_W + 4, (int)fi->height - BAR_H);
+        g_force_redraw = 1;
+    }
 }
 
 /* "app:NAME": a built-in program (Terminal, Files, ...) or an installed app */
@@ -2143,6 +2157,7 @@ int gui_desktop_action(const char* what) {
         { "shutdown", ACT_SHUTDOWN }, { "restart", ACT_RESTART }, { "lock", ACT_LOCK }, { "switch", ACT_SWITCH },
         { "quit", ACT_QUIT }, { "sleep", ACT_SLEEP }, { "install", ACT_INSTALL },
     };
+    if (!strcmp(what, "network")) { g_pend_net = 1; return 0; }    /* (the tray's network panel, opened or closed) */
     for (int i = 0; i < (int)(sizeof(P) / sizeof(P[0])); i++)
         if (!strcmp(what, P[i].n)) {
             if (P[i].act == ACT_INSTALL && !installer_available()) return -1;
@@ -3167,7 +3182,7 @@ static void gui_poll_body(void) {
             theme_init();                   /* the built-in and installed themes, the one chosen */
         }
 
-        if (!task_is_background()) { menu_sync(fi); appwin_raw_pump(); }
+        if (!task_is_background()) { menu_sync(fi); nettray_sync(); appwin_raw_pump(); }
 
         /* (the timer interrupt moves the pointer too: interrupts off while it changes here) */
         g_scr_w = (int)fi->width;
@@ -3251,7 +3266,7 @@ static void gui_poll_body(void) {
         if (!ctxmenu_is_open()) g_sub_slot = -1;
         {
             static int lmx = -1, lmy = -1, was;        /* (just shown: where the pointer is, for its highlight) */
-            int sh = g_menu_open && appwin_popup_shown();
+            int sh = g_menu_open && appwin_popup_shown(APPWIN_POPUP_START);
             if (sh && (mx != lmx || my != lmy || !was)) appwin_popup_mouse(mx, my, 0);
             lmx = mx; lmy = my; was = sh;
         }

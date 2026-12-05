@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -440,6 +440,40 @@ shows its own window, and the shadow server sends about 1 MB/s of bitmaps
 to a client without the graphics pipeline even while its screen is still
 (FreeRDP's own client gets 695 KiB/s too). Decoding that stream takes 61%
 of a core in the app and 48% in the kernel.
+
+### Network panel (done, 64-bit)
+
+The taskbar's network panel (the tray icon's flyout: the adapters, the one
+in use, address, gateway, DNS, traffic, Wi-Fi networks and connecting) is
+now an app of its own (`apps/nettray`), the second popup window after the
+Start menu. Its panel code moved from `kernel/nettray.c` to
+`apps/nettray/panel.c`; the kernel keeps the tray icon and shows, hides and
+feeds the popup. Popups are now of a kind (`APPWIN_POPUP_START`,
+`APPWIN_POPUP_NET`): one window of each, one shown at a time, and only the
+installed `startmenu` or `nettray` package, as root or the desktop's user,
+may open its kind.
+
+The app reads the network from the new `/proc/nettray` (a line per
+interface, card, radio and access point, `netshim.c`) and changes it with
+`sysconf`: the new `sysconf net use IF` (the adapter in use) and the Wi-Fi
+scan, connect and disconnect it had; a Wi-Fi password goes in a private
+file, not on a command line. Its Settings buttons run `settings network`
+and `settings wifi`. `deskctl action network` opens it, as a click on the
+icon does.
+
+While it is open the desktop hands it the pointer only when it moves: each
+move is a redraw, and sent on every pass of the desktop it kept the panel
+drawing about 35 times a second (21-58% of a core; 1-2% now).
+
+`tools/test_nettray_vm.py`: 10 checks with two cards (e1000 and RTL8139):
+in ring 3, not on the taskbar, `deskctl action network` shows it and Esc
+hides it (QEMU screendumps), Tab and Enter on "Use this one" puts the other
+card in use (189 ms), "Network settings..." opens Settings (217 ms), 0% of a
+core while hidden, started again after it is ended, a copy elsewhere gets
+no popup. `tools/test_nettray.py` (2406 checks on the host) now runs on the
+app's panel code.
+
+The app uses 1.4 MB; the kernel is 175 lines shorter.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

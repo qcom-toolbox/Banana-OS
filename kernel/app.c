@@ -1746,15 +1746,18 @@ static void a_win_media_keys(int win) { app_proc_t* p = cur(); if (p) appwin_set
 static int a_win_capture_mouse(int win,int capture) { app_proc_t* p=cur();return p?appwin_capture_mouse(win,p->id,capture):-1; }
 static int a_win_mouse_captured(int win) { app_proc_t* p=cur();return p?appwin_mouse_captured(win,p->id):-1; }
 static void a_win_wheel(int win) { app_proc_t* p = cur(); if (p) appwin_set_wheel(win, p->id); }
-/* the desktop's Start menu (apps/startmenu): only the system's program
- * (its file in /apps/startmenu/, which only the package manager writes),
- * as the desktop's user or root */
+/* the desktop's popups: the Start menu (apps/startmenu) and the network
+ * panel (apps/nettray), only the system's programs (their files in
+ * /apps/NAME/, which only the package manager writes), as the desktop's
+ * user or root */
 static int a_win_popup(int w, int h) {
+    static const char* const WHO[APPWIN_POPUPS] = { PKG_DIR "/startmenu/", PKG_DIR "/nettray/" };
     app_proc_t* p = cur();
     if (!p || !gui_is_enabled()) return -1;
-    if (strncmp(p->exe, PKG_DIR "/startmenu/", sizeof(PKG_DIR "/startmenu/") - 1) != 0) return -1;
     if (p->cred.uid != 0 && p->cred.uid != session_uid()) return -1;
-    return appwin_open_popup(p->id, w, h);
+    for (int k = 0; k < APPWIN_POPUPS; k++)
+        if (!strncmp(p->exe, WHO[k], strlen(WHO[k]))) return appwin_open_popup(k, p->id, w, h);
+    return -1;
 }
 static void a_win_popup_done(int win) { app_proc_t* p = cur(); if (p) appwin_popup_done(win, p->id); }
 static int a_win_raw_keys(int win, int on) { app_proc_t* p = cur(); return p ? appwin_set_raw_keys(win, p->id, on) : -1; }
