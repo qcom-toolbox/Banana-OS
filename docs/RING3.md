@@ -273,7 +273,16 @@ kernel loses 2097 lines.
   paste, save as, the status line, scrolling). The engine reads and writes
   files as the app's user. `browser ADDRESS` while it is open asks it
   through `/proc/browserreq` (a new tab) and raises it: one window.
-- Not moved yet: the download list and `about:downloads` (kernel tasks).
+- **Downloads** (moved after it): the engine no longer fetches a download
+  itself. It hands the window the address and a file name
+  (`BANANA_WEBCTL_DLREQ`); the window streams it into ~/Downloads with
+  `http_save` on a thread of its own, as the user, two at a time, and keeps
+  the list in ~/.config/downloads. `about:downloads` is the window's page:
+  the engine passes it the address (`BANANA_WEBCTL_APPNAV`, its buttons
+  too) and shows the HTML the window makes (`BANANA_WEBCTL_HTML`). The
+  tab's cookies go with a download only to the address that tab handed
+  over, and stay in the kernel. Downloads still running when the window
+  closes finish without it. `kernel/dlmgr.c` (its kernel tasks) is gone.
 
 `tools/test_browser_window_vm.py`: its window at a page, an app; `browser
 B` while open: a new tab in it; keys (Ctrl+L, an address, Enter;
@@ -325,6 +334,23 @@ by keys only, Banana OS on the disk afterwards, Esc); the window is up
 124-149 ms after `installer`, the app uses 1.7 MB, 0% of a core while
 open; the install took 29.4 s (QEMU, TCG). The kernel is 363 lines
 shorter.
+
+### curl and wget (done, 64-bit)
+
+`apps/netget` gives `/bin/curl` and `/bin/wget` (they were the kernel's
+commands through `kcmd`). The request is still the kernel's network
+stack's, through the new `http_save` call (API 38): the answer's body goes
+straight to a descriptor of the program's (a file, a pipe, the terminal)
+as it comes, with the options curl needs (method, body, headers, user
+agent, redirects or not, IPv4 / IPv6, TLS ciphers, `-v` trace lines, `-i`
+headers in the output, binary refused on a terminal) and curl's exit codes
+(6, 7, 22, 23, 28, 35, 42, 56). A thread of the program draws the progress.
+The 32-bit kernel keeps its own curl and wget until its apps run in ring 3
+(step 3).
+
+`tools/test_netget_vm.py` (against the machine's own httpd): 10 checks.
+A 6 MB file: curl -o 416 ms, wget 545 ms (the kernel's own: 824 ms and 656 ms,
+one run each, QEMU TCG). The browser's download of the same file: 1223 ms.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

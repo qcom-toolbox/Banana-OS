@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""curl and wget in ring 3 (apps/netget, http_save), in QEMU, against this
+machine's own web server (httpd on 127.0.0.1:8080):
+  - /bin/curl and /bin/wget are netget's (no longer the kernel's kcmd);
+  - curl: a page to the terminal, -o a file (whole, as the user), -I the
+    headers, a pipe (binary is fine there), -f on a 404 (exit 22), a
+    refused port (exit 7), binary to a terminal refused;
+  - wget: the file by its name, then name.1 (never over another); a 404:
+    exit 8 and no file left;
+  - numbers: the time a 6 MB file takes with curl -o and with wget (run
+    with --iso of an older build for the kernel's own curl and wget)."""
+import argparse, re, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument('--iso', default='Banana_OS.iso')
+ap.add_argument('--smp', default='2')
+a = ap.parse_args()
+out = root / 'build/logs/netget'
+out.mkdir(parents=True, exist_ok=True)
+
+US = '${EPOCHREALTIME/./}'
+U = 'http://127.0.0.1:8080'
+D = '/home/banana/ng'
+cmds = [
+    'doas sh -c "mkdir -p /var/www; printf hello-netget > /var/www/t.txt; printf \'a\\000b\' > /var/www/nul.bin; '
+    'yes 0123456789abcdef | head -c 6000000 > /var/www/big.bin"',
+    'doas httpd start 8080 | tail -1',
+    f'mkdir -p {D}; cd {D}',
+    'ls -l /bin/curl /bin/wget | sed "s/^/bin /"',
+    f'curl -s {U}/t.txt; echo',
+    f's={US}; curl -s -o {D}/c.bin {U}/big.bin; echo "curl-us $(( {US} - s )) rc $?"',
+    f'cmp -s /var/www/big.bin {D}/c.bin && echo c-same', f'ls -ln {D}/c.bin | cut -d" " -f3 | sed "s/^/c-uid /"',
+    f'curl -I {U}/t.txt | head -1 | sed "s/^/head /"',
+    f'curl -s {U}/big.bin | wc -c | sed "s/^/pipe /"',
+    f'curl -sf {U}/nope; echo "f-rc $?"',
+    'curl -s http://127.0.0.1:9/x; echo "refused-rc $?"',
+    f'curl {U}/nul.bin 2> {D}/err.txt; grep -c "Binary output" {D}/err.txt | sed "s/^/bin-warn /"',
+    f's={US}; wget -q {U}/big.bin; echo "wget-us $(( {US} - s )) rc $?"',
+    f'wget -q {U}/big.bin; ls {D} | grep -c "^big.bin" | sed "s/^/w-files /"',
+    f'cmp -s /var/www/big.bin {D}/big.bin.1 && echo w-same',
+    f'wget -q {U}/nope; echo "w404-rc $?"; ls {D}/nope 2>/dev/null | wc -l | sed "s/^/w404-file /"',
+]
+qemu = ['-accel', 'tcg,thread=multi', '-smp', a.smp, '-m', '2G', '-vga', 'std', '-cdrom', a.iso, '-boot', 'd']
+log = out / (Path(a.iso).stem + "-serial.log")
+args = [sys.executable, 'tools/serialtest.py', '--log', str(log), '--boot-timeout', '900', '--timeout', '300']
+for c in cmds: args += ['--cmd', c]
+subprocess.run(args + ['--'] + qemu, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(errors='replace')).replace('\r', '')
+
+def has(rx): return re.search(rx, text) is not None
+checks = [
+    ('/bin/curl and /bin/wget are netget\'s', has(r'bin .*/bin/curl.*netget') and has(r'bin .*/bin/wget.*netget')),
+    ('curl: a page to the terminal', 'hello-netget' in text),
+    ('curl -o: the whole file, as the user', 'c-same' in text and has(r'c-uid 1000\n')),
+    ('curl -I: the headers', has(r'head HTTP/1\.[01] 200')),
+    ('curl into a pipe', has(r'pipe 6000000\n')),
+    ('curl -f on a 404: exit 22', has(r'f-rc 22\n')),
+    ('curl on a refused port: exit 7', has(r'refused-rc 7\n')),
+    ('curl: binary to a terminal refused', has(r'bin-warn 1\n')),
+    ('wget: by its name, then name.1', has(r'w-files 2\n') and 'w-same' in text),
+    ('wget on a 404: exit 8, no file', has(r'w404-rc 8\n') and has(r'w404-file 0\n')),
+]
+bad = 0
+for name, ok in checks:
+    bad += not ok
+    print(('PASS ' if ok else 'FAIL ') + name)
+for rx in [r'curl-us \d+', r'wget-us \d+', r'bin .*/bin/curl.*']:
+    mm = re.search(rx, text)
+    if mm: print('  ' + mm.group(0))
+print(f'log: {log}')
+sys.exit(1 if bad else 0)

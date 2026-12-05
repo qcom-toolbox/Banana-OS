@@ -19,7 +19,6 @@
 #include "../web/page.h"
 #include "../web/render.h"
 #include "media.h"
-#include "dlmgr.h"
 #include "remote_page.h"
 #include "web_policy.h"
 #include "../sdk/include/banana_api.h"
@@ -47,7 +46,7 @@
 #define MAX_DOC   (8u << 20)
 
 enum { CMD_NONE = 0, CMD_CLICK, CMD_GO, CMD_BACK, CMD_FWD, CMD_RELOAD, CMD_KEY, CMD_DOWNLOAD,
-       CMD_PICK, CMD_PASTE, CMD_LIVE };
+       CMD_PICK, CMD_PASTE, CMD_LIVE, CMD_APPPAGE };
 
 typedef struct { int kind, x, y; char* str; } cmd_t;
 #define TAB_CMDS 32
@@ -81,7 +80,16 @@ typedef struct {
     int      sel_on, sx0, sy0, sx1, sy1;
     /* keydown / keyup for games: the page was told it is down, and its keydown prevented the default */
     uint8_t  live_down[256], live_prev[256];
-    int      dl_follow;                   /* the download its status line follows */
+    /* what the window does for it (apps/browser, in ring 3): downloads
+     * (http_save) and the about:downloads page */
+    char     dlreq[FS_NAME_LEN + 1 + URL_MAX];   /* "name\turl", for BANANA_WEBCTL_DLREQ */
+    int      dlreq_on;
+    char     dl_url[URL_MAX];             /* the last one handed: http_save may send its cookies */
+    char     appnav[URL_MAX];             /* an about:downloads address, for BANANA_WEBCTL_APPNAV */
+    int      appnav_on, appnav_hist;      /* (the load it stands for adds to the history) */
+    int      app_page_go;                 /* this load is the window's page: not handed back */
+    char*    app_html;                   /* the page the window made (BANANA_WEBCTL_HTML), next load */
+    uint32_t app_html_len;
     uint32_t gen;                         /* changes with what web_ctl STATE says */
 } tab_t;
 
@@ -330,7 +338,7 @@ static void cookies_load(void) {
 typedef struct {
     int      force;          /* save whatever comes */
     int      ram;            /* wanted in RAM (a sound for a page), not saved */
-    int      handoff;        /* a page load: a download goes to the download manager (dlmgr.c) */
+    int      handoff;        /* a page load: a download goes to the window (hand_to_window) */
     int      handed;         /* ... and did: this fetch was stopped at its first bytes */
     int      active;         /* the answer turned out to be a download */
     char     name[96];       /* from Content-Disposition */
@@ -559,138 +567,6 @@ static void sb_esc(sbuf_t* b, const char* s, uint32_t n) {
     }
 }
 
-/* ── about:downloads: the downloads, like Chrome's page ──────────────── */
-
-static void fmt_bytes(uint32_t b, char* o, int cap) {
-    if (b >= (1u << 30)) ksnprintf(o, (size_t)cap, "%u.%u GB", b >> 30, ((b >> 20) & 1023) * 10 / 1024);
-    else if (b >= (10u << 20)) ksnprintf(o, (size_t)cap, "%u MB", (b + (1u << 19)) >> 20);
-    else if (b >= (1u << 20)) ksnprintf(o, (size_t)cap, "%u.%u MB", b >> 20, ((b >> 10) & 1023) * 10 / 1024);
-    else if (b >= 1024) ksnprintf(o, (size_t)cap, "%u KB", (b + 512) >> 10);
-    else ksnprintf(o, (size_t)cap, "%u B", b);
-}
-
-static const char DL_CSS[] =
-    "body{margin:0;background:#f1f3f4;font-family:sans-serif;color:#202124}"
-    ".bar{background:#fff;padding:14px 24px;border-bottom:1px solid #dadce0;display:flex;align-items:center}"
-    ".bar h1{font-size:20px;font-weight:normal;margin:0;flex:1}"
-    ".bar a,.acts a{color:#1a73e8;text-decoration:none}"
-    ".list{max-width:680px;margin:24px auto;padding:0 16px}"
-    ".card{background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(60,64,67,.3);padding:14px 16px;margin-bottom:12px;display:flex}"
-    ".icon{width:40px;height:40px;margin-right:16px;background:#e8f0fe;border-radius:6px;text-align:center;line-height:40px;color:#1a73e8;font-weight:bold;font-size:12px}"
-    ".main{flex:1;min-width:0}"
-    ".name{font-weight:bold;color:#1a73e8;text-decoration:none}"
-    ".gone{color:#80868b;text-decoration:line-through;font-weight:bold}"
-    ".url{color:#5f6368;font-size:13px;margin:2px 0 6px;overflow:hidden;white-space:nowrap}"
-    ".st{font-size:13px;color:#5f6368;margin-bottom:6px}"
-    ".err{color:#d93025}"
-    ".prog{height:4px;background:#e8eaed;border-radius:2px;margin:8px 0}"
-    ".prog div{height:4px;background:#1a73e8;border-radius:2px}"
-    ".acts a{margin-right:18px;font-size:14px}"
-    ".x{color:#5f6368;text-decoration:none;font-size:16px;margin-left:12px}"
-    ".empty{text-align:center;color:#5f6368;margin-top:90px}";
-
-static char* downloads_html(uint32_t* len) {
-    sbuf_t b = { 0, 0, 0 };
-    char t[160], s1[24], s2[24], s3[24];
-    sb_str(&b, "<html><head><title>Downloads</title><style>");
-    sb_str(&b, DL_CSS);
-    sb_str(&b, "</style></head><body><div class=bar><h1>Downloads</h1>"
-               "<a href=\"about:downloads?folder=1\">Open Downloads folder</a>&nbsp;&nbsp;&nbsp;"
-               "<a href=\"about:downloads?clear=1\">Clear all</a></div><div class=list>");
-    dlm_info_t d;
-    int n = 0, running = 0;
-    for (int i = 0; dlm_get(i, &d); i++, n++) {
-        int live = d.state == DLM_RUNNING || d.state == DLM_QUEUED;
-        running |= live;
-        int gone = d.state == DLM_DONE && fs_find_file(d.path) < 0;
-        /* the file's kind, as Chrome's icon */
-        const char* dot = strrchr(d.name, '.');
-        char ext[6] = "FILE";
-        if (dot && dot[1] && strlen(dot + 1) <= 4) { kstrlcpy(ext, dot + 1, sizeof(ext)); for (char* p = ext; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; }
-        sb_str(&b, "<div class=card><div class=icon>");
-        sb_esc(&b, ext, (uint32_t)strlen(ext));
-        sb_str(&b, "</div><div class=main>");
-        if (d.state == DLM_DONE && !gone) {
-            ksnprintf(t, sizeof(t), "<a class=name href=\"about:downloads?open=%d\">", d.id);
-            sb_str(&b, t);
-            sb_esc(&b, d.name, (uint32_t)strlen(d.name));
-            sb_str(&b, "</a>");
-        } else {
-            sb_str(&b, gone || d.state == DLM_CANCELLED || d.state == DLM_FAILED ? "<span class=gone>" : "<span class=name>");
-            sb_esc(&b, d.name, (uint32_t)strlen(d.name));
-            sb_str(&b, "</span>");
-        }
-        sb_str(&b, "<div class=url>");
-        sb_esc(&b, d.url, (uint32_t)strlen(d.url));
-        sb_str(&b, "</div>");
-        if (d.state == DLM_RUNNING) {
-            fmt_bytes(d.got, s1, sizeof(s1));
-            if (d.total) {
-                fmt_bytes(d.total, s2, sizeof(s2));
-                ksnprintf(t, sizeof(t), "<div class=prog><div style=\"width:%u%%\"></div></div>", (uint32_t)((uint64_t)d.got * 100 / d.total));
-                sb_str(&b, t);
-            }
-            fmt_bytes(d.rate, s3, sizeof(s3));
-            if (d.total && d.rate) {
-                uint32_t left = (d.total - d.got) / d.rate;
-                char eta[32];
-                if (left >= 3600) ksnprintf(eta, sizeof(eta), "%u h %u min left", left / 3600, left / 60 % 60);
-                else if (left >= 60) ksnprintf(eta, sizeof(eta), "%u min left", (left + 30) / 60);
-                else ksnprintf(eta, sizeof(eta), "%u s left", left);
-                ksnprintf(t, sizeof(t), "<div class=st>%s/s - %s of %s, %s</div>", s3, s1, s2, eta);
-            } else if (d.total) ksnprintf(t, sizeof(t), "<div class=st>%s of %s</div>", s1, s2);
-            else ksnprintf(t, sizeof(t), "<div class=st>%s%s%s</div>", s1, d.rate ? ", " : "", d.rate ? s3 : "");
-            sb_str(&b, t);
-        } else if (d.state == DLM_QUEUED) sb_str(&b, "<div class=st>Waiting for another download to finish...</div>");
-        else if (d.state == DLM_DONE) {
-            fmt_bytes(d.got, s1, sizeof(s1));
-            ksnprintf(t, sizeof(t), "<div class=st>%s%s</div>", s1, gone ? " - Deleted" : "");
-            sb_str(&b, t);
-        } else if (d.state == DLM_FAILED) {
-            sb_str(&b, "<div class=\"st err\">Failed - ");
-            sb_esc(&b, d.err, (uint32_t)strlen(d.err));
-            sb_str(&b, "</div>");
-        } else sb_str(&b, "<div class=st>Cancelled</div>");
-        sb_str(&b, "<div class=acts>");
-        if (live) ksnprintf(t, sizeof(t), "<a href=\"about:downloads?cancel=%d\">Cancel</a>", d.id);
-        else if (d.state == DLM_DONE && !gone) ksnprintf(t, sizeof(t), "<a href=\"about:downloads?show=%d\">Show in folder</a>", d.id);
-        else ksnprintf(t, sizeof(t), "<a href=\"about:downloads?retry=%d\">Retry</a>", d.id);
-        sb_str(&b, t);
-        sb_str(&b, "</div></div>");
-        if (!live) {
-            ksnprintf(t, sizeof(t), "<a class=x href=\"about:downloads?remove=%d\" title=\"Remove from list\">X</a>", d.id);
-            sb_str(&b, t);
-        }
-        sb_str(&b, "</div>");
-    }
-    if (!n) sb_str(&b, "<div class=empty>Files you download appear here</div>");
-    sb_str(&b, "</div>");
-    if (running) sb_str(&b, "<script>setTimeout(function(){location.reload()},1000)</script>");
-    sb_str(&b, "</body></html>");
-    *len = b.n;
-    return b.s;
-}
-
-/* a button of about:downloads: "cancel=3", "open=3", "clear=1"... */
-static void downloads_action(const char* q) {
-    const char* eq = strchr(q, '=');
-    uint32_t id = 0;
-    if (eq) k_parse_u32(eq + 1, &id);
-    dlm_info_t d;
-    if (!strncmp(q, "cancel=", 7)) dlm_cancel((int)id);
-    else if (!strncmp(q, "retry=", 6)) dlm_retry((int)id);
-    else if (!strncmp(q, "remove=", 7)) dlm_remove((int)id);
-    else if (!strncmp(q, "clear=", 6)) dlm_clear();
-    else if (!strncmp(q, "folder=", 7)) { fs_mkdir_p(DOWNLOAD_DIR); gui_open_files(DOWNLOAD_DIR); }
-    else if (!strncmp(q, "open=", 5) && dlm_find((int)id, &d) && d.state == DLM_DONE) gui_launch_file(d.path);
-    else if (!strncmp(q, "show=", 5) && dlm_find((int)id, &d)) {
-        char dir[FS_PATH_LEN];
-        kstrlcpy(dir, d.path, sizeof(dir));
-        char* sl = strrchr(dir, '/');
-        if (sl) *sl = 0;
-        gui_open_files_at(dir, d.name);
-    }
-}
 
 /* ══ built-in pages ═══════════════════════════════════════════════════ */
 
@@ -845,7 +721,7 @@ static int on_body(void* ctx, const uint8_t* d, uint32_t n) {
         uint32_t k = n < 1024 ? n : 1024;
         for (uint32_t i = 0; i < k; i++) if (!d[i]) { dl->active = 1; b->limit = FS_MAX_FILE_SIZE; break; }
     }
-    if (dl && dl->active && dl->handoff && !dl->force) { dl->handed = 1; return -1; }   /* (the manager fetches it again) */
+    if (dl && dl->active && dl->handoff && !dl->force) { dl->handed = 1; return -1; }   /* (the window fetches it again) */
     if (dl && dl->active && !dl->open && !dl->ram && b->n == 0) dl_open(dl);
     uint32_t total = (dl && dl->open ? dl->got : b->n) + n;
     if (dl && dl->active && total - dl->reported >= (256u << 10)) {
@@ -885,8 +761,12 @@ static int fetch_url(const char* url, const char* method, const char* post, uint
     ctype[0] = 0;
     err[0] = 0;
     kstrlcpy(final_url, url, (size_t)fcap);
-    if (strcasecmp(url, "about:downloads") == 0) {
-        *data = downloads_html(len);
+    if (strcasecmp(url, "about:downloads") == 0 && g_work_tab && g_work_tab->app_html) {
+        spin_lock(&g_tabs_lock);
+        *data = g_work_tab->app_html;           /* the window's page (BANANA_WEBCTL_HTML), taken */
+        *len = g_work_tab->app_html_len;
+        g_work_tab->app_html = NULL;
+        spin_unlock(&g_tabs_lock);
         if (!*data) return -1;
         kstrlcpy(ctype, "text/html", (size_t)ccap);
         return 0;
@@ -931,7 +811,7 @@ static int fetch_url(const char* url, const char* method, const char* post, uint
     http_response_t* resp = (http_response_t*)kmalloc(sizeof(http_response_t));
     if (!resp) return -1;
     int rc = http_fetch(url, &req, resp, err, (uint32_t)ecap);
-    if (dl && dl->handed) {                     /* a download: the manager's now (2) */
+    if (dl && dl->handed) {                     /* a download: the window's now (2) */
         if (resp->final_url[0]) kstrlcpy(final_url, resp->final_url, (size_t)fcap);
         kstrlcpy(ctype, resp->content_type, (size_t)ccap);
         if (b.buf) kfree(b.buf);
@@ -1230,20 +1110,14 @@ static void finish_download(dl_t* dl, const char* url, const char* ctype, const 
 }
 
 /* "Save link as" / "Save page as": always a download, the page stays */
-/* a download for the manager (kernel/dlmgr.c): its file in ~/Downloads, its
- * entry on about:downloads; the tab goes on */
-static void hand_to_manager(tab_t* t, const char* url, const char* fname) {
-    char path[FS_PATH_LEN], msg[200];
-    download_path(fname && fname[0] ? fname : "download", path, sizeof(path));
-    g_status_tab = t;
-    int id = dlm_start(url, path);
-    if (id < 0) set_status("Cannot start the download (too many at once)", 1);
-    else {
-        ksnprintf(msg, sizeof(msg), "Downloading %s - the arrow (or Ctrl+J) shows your downloads", strrchr(path, '/') + 1);
-        set_status(msg, 0);
-        t->dl_follow = id;                       /* (the window follows its progress) */
-    }
-    g_status_tab = NULL;
+/* an http(s) download is the window's (apps/browser: its file in ~/Downloads,
+ * fetched with http_save on its own thread, its entry on about:downloads);
+ * the tab goes on */
+static void hand_to_window(tab_t* t, const char* url, const char* fname) {
+    kstrlcpy(t->dl_url, url, sizeof(t->dl_url));
+    ksnprintf(t->dlreq, sizeof(t->dlreq), "%s\t%s", fname && fname[0] ? fname : "download", url);
+    __sync_synchronize();
+    t->dlreq_on = 1;
     t->gen++;
 }
 
@@ -1253,7 +1127,7 @@ static void download(tab_t* t, const char* url_in) {
     if (!strncasecmp(url, "http://", 7) || !strncasecmp(url, "https://", 8)) {
         char name[FS_NAME_LEN];
         download_name(url, NULL, "", name, sizeof(name));
-        hand_to_manager(t, url, name);
+        hand_to_window(t, url, name);
         return;
     }
     g_status_tab = t;
@@ -1328,11 +1202,17 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     char url[URL_MAX], final_url[URL_MAX], ctype[96], err[200];
     g_work_tab = t;
     normalize_url(url_in, url, sizeof(url));
-    /* about:downloads?cancel=3 and the like: the page's buttons; then the list again */
-    if (!strncasecmp(url, "about:downloads?", 16)) {
-        downloads_action(url + 16);
-        kstrlcpy(url, "about:downloads", sizeof(url));
-        if (t->page && !strcmp(t->page->url, "about:downloads")) add_history = 0;
+    /* about:downloads (and its buttons, about:downloads?cancel=3...): the
+     * window's page - it has the downloads; it gives the page back
+     * (BANANA_WEBCTL_HTML), loaded then as any other */
+    if (!t->app_page_go && !strncasecmp(url, "about:downloads", 15) && (!url[15] || url[15] == '?')) {
+        kstrlcpy(t->appnav, url, sizeof(t->appnav));
+        t->appnav_hist = add_history && !(t->page && !strcmp(t->page->url, "about:downloads"));
+        __sync_synchronize();
+        t->appnav_on = 1;
+        t->gen++;
+        g_work_tab = NULL;
+        return;
     }
     char prev_addr[URL_MAX];
     kstrlcpy(prev_addr, t->page ? t->page->url : "", sizeof(prev_addr));
@@ -1356,8 +1236,8 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     int frc = fetch_url(vsrc ? url + 12 : url, NULL, post, post_len, post && g_load_btype[0] ? g_load_btype : NULL,
                         &data, &len, ctype, sizeof(ctype), final_url, sizeof(final_url), err, sizeof(err), vsrc ? NULL : &dl);
     g_load_btype[0] = 0;
-    if (frc == 2) {                               /* a download: the manager has it, the page stays */
-        hand_to_manager(t, final_url, dl.fname);
+    if (frc == 2) {                               /* a download: the window's now, the page stays */
+        hand_to_window(t, final_url, dl.fname);
         if (prev_addr[0]) kstrlcpy(t->addr, prev_addr, sizeof(t->addr));
         t->loading = 0;
         t->render_req = 1;
@@ -1590,6 +1470,11 @@ static void run_cmd(tab_t* t, cmd_t* c) {
         }
         break;
     case CMD_DOWNLOAD: if (c->str) download(t, c->str); break;
+    case CMD_APPPAGE:                  /* the window's about:downloads page: x 1 adds to the history */
+        t->app_page_go = 1;
+        load(t, c->str ? c->str : "about:downloads", NULL, 0, c->x);
+        t->app_page_go = 0;
+        break;
     case CMD_PICK:                     /* the file the window's chooser gave ("": none) */
         if (t->pick_on && p && !t->loading) {
             page_set_files(p, t->pick_node, c->str && c->str[0] ? c->str : NULL);
@@ -1639,6 +1524,7 @@ static void free_tab(tab_t* t) {
     }
     if (t->page) page_free(t->page);
     if (t->px) kfree(t->px);
+    if (t->app_html) kfree(t->app_html);
     kfree(t);
 }
 
@@ -1834,33 +1720,6 @@ int bview_ctl(int owner, int id, int op, const void* in, unsigned int len, void*
         const int* wh = (const int*)in;
         return bview_open(owner, wh[0], wh[1]);
     }
-    if (op == BANANA_WEBCTL_DOWNLOADS) {        /* (no tab) */
-        if (!out || cap < sizeof(banana_webdls_t)) return -1;
-        banana_webdls_t* d = (banana_webdls_t*)out;
-        memset(d, 0, sizeof(*d));
-        d->gen = dlm_gen();
-        d->running = dlm_running(&d->got, &d->total);
-        d->session_base = dlm_session_base();
-        dlm_info_t f;
-        for (int i = 0; i < BANANA_WEBDL_MAX && dlm_get(i, &f); i++) {
-            banana_webdl_t* e = &d->d[d->n++];
-            e->id = f.id; e->state = f.state;
-            e->got = f.got; e->total = f.total; e->rate = f.rate;
-            kstrlcpy(e->name, f.name, sizeof(e->name));
-            kstrlcpy(e->err, f.err, sizeof(e->err));
-        }
-        if (len >= sizeof(int) && in) {          /* in: one more id to find (the one a status line follows) */
-            int want = *(const int*)in;
-            if (want > 0 && dlm_find(want, &f)) {
-                banana_webdl_t* e = &d->follow;
-                e->id = f.id; e->state = f.state;
-                e->got = f.got; e->total = f.total; e->rate = f.rate;
-                kstrlcpy(e->name, f.name, sizeof(e->name));
-                kstrlcpy(e->err, f.err, sizeof(e->err));
-            }
-        }
-        return d->n;
-    }
     tab_t* t = get_tab(owner, id);
     if (!t) return -1;
     char* s = NULL;                              /* in as a string */
@@ -1889,7 +1748,8 @@ int bview_ctl(int owner, int id, int op, const void* in, unsigned int len, void*
         st->sel_on = t->sel_on;
         st->live = p && !t->loading && p->js && !p->focus;
         st->field = p && !t->loading && p->focus;
-        st->dl_follow = t->dl_follow;
+        st->dlreq = t->dlreq_on;
+        st->appnav = t->appnav_on;
         st->gen = t->gen;
         kstrlcpy(st->status, t->status, sizeof(st->status));
         break;
@@ -1951,10 +1811,54 @@ int bview_ctl(int owner, int id, int op, const void* in, unsigned int len, void*
         t->scroll = *(const int*)in;
         t->render_req = 1;
         break;
+    case BANANA_WEBCTL_DLREQ:                    /* out "name\turl", taken */
+        if (!t->dlreq_on) { rc = -1; break; }
+        if (out && cap) kstrlcpy((char*)out, t->dlreq, cap);
+        rc = (int)strlen(t->dlreq);
+        t->dlreq_on = 0;
+        break;
+    case BANANA_WEBCTL_APPNAV:                   /* out: the about:downloads address, taken */
+        if (!t->appnav_on) { rc = -1; break; }
+        if (out && cap) kstrlcpy((char*)out, t->appnav, cap);
+        rc = (int)strlen(t->appnav);
+        t->appnav_on = 0;
+        break;
+    case BANANA_WEBCTL_HTML: {                   /* in "about:downloads\nHTML": the window's page */
+        char* nl = s ? strchr(s, '\n') : NULL;
+        if (!nl || strncasecmp(s, "about:downloads", 15) != 0) { rc = -1; break; }
+        *nl = 0;
+        uint32_t n = len - (uint32_t)(nl + 1 - s);
+        char* html = (char*)kmalloc(n + 1);
+        if (!html) { rc = -1; break; }
+        memcpy(html, nl + 1, n);
+        html[n] = 0;
+        spin_lock(&g_tabs_lock);
+        char* old = t->app_html;
+        t->app_html = html;
+        t->app_html_len = n;
+        spin_unlock(&g_tabs_lock);
+        if (old) kfree(old);
+        rc = push(t, CMD_APPPAGE, t->appnav_hist, 0, "about:downloads");
+        t->appnav_hist = 0;
+        break;
+    }
     default: rc = -1; break;
     }
     if (s) kfree(s);
     return rc;
+}
+
+/* http_save (kernel/app.c) for the window: the tab's cookies go with a
+ * download only to the address that tab handed it (BANANA_WEBCTL_DLREQ) -
+ * no more than the tab could load itself */
+int bview_dl_allowed(int owner, int id, const char* url) {
+    tab_t* t = get_tab(owner, id);
+    return t && t->dl_url[0] && url && !strcmp(t->dl_url, url);
+}
+
+void bview_cookie_header(const char* url, char* out, int cap) {
+    if (!out || cap <= 0) return;
+    cookie_header(url, out, cap);
 }
 
 /* The web engine crashed - a CPU exception in this task, on something a
@@ -2051,7 +1955,6 @@ static void env_setup(void) {
     if (done) return;
     done = 1;
     cookies_load();                 /* the cookies kept from earlier sessions */
-    dlm_set_cookies(cookie_header);     /* the download manager sends them too */
     g_env.fetch = env_fetch;
     g_env.request = env_request;
     g_env.decode_image = NULL;                 /* decoding belongs to the worker */

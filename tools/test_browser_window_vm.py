@@ -6,6 +6,9 @@
   - `browser OTHER` while it is open: the same window, a new tab;
   - keys (guikeys): Ctrl+L, an address, Enter go there; Backspace back;
   - scripts run (a title made by JavaScript);
+  - an http(s) download is the window's (apps/browser: http_save on its
+    own thread, from this machine's httpd): the whole file, as the user,
+    in its list; no kernel download task; about:downloads is its page;
   - a file that is no page (binary) is downloaded to ~/Downloads, as the
     user (its owner); a file the user may not read is not shown;
   - Ctrl+W closes the tabs, the last one the window;
@@ -52,7 +55,16 @@ cmds = [
     f'cmp -s {D}/x.bin /home/banana/Downloads/x.bin && echo dl-same',
     'browser file:///root/only-root.html', 'sleep 4', f'{T} | sed "s/^/root /"',
     'id -u | sed "s/^/me /"',
-] + [r"guikeys '\x17'", 'sleep 2'] * 6 + ['sleep 2', f'echo "after-close $({A})"',
+    # an http download: the window's own (http_save on its thread), from this
+    # machine's web server; no kernel download tasks
+    'doas sh -c "mkdir -p /var/www; yes 0123456789abcdef | head -c 6000000 > /var/www/big.bin"', 'doas httpd start 8080 | tail -1',
+    f's={US}; browser http://127.0.0.1:8080/big.bin; until cmp -s /var/www/big.bin /home/banana/Downloads/big.bin || [ $(( {US} - s )) -gt 180000000 ]; do sleep 1; done; echo "hd-us $(( {US} - s ))"',
+    'cmp -s /var/www/big.bin /home/banana/Downloads/big.bin && echo hd-same',
+    'ls -ln /home/banana/Downloads/big.bin | cut -d" " -f3 | sed "s/^/hd-uid /"',
+    'sleep 2', 'grep -c "big.bin" /home/banana/.config/downloads | sed "s/^/hd-list /"',
+    'grep -c "^task .* download$" /proc/sysload | sed "s/^/ktasks /"',
+    'browser about:downloads', 'sleep 5', f'{T} | sed "s/^/dlpage /"',
+] + [r"guikeys '\x17'", 'sleep 2'] * 9 + ['sleep 2', f'echo "after-close $({A})"',
     # an SDK app's web view (kernel/webview.c, as Banana Code's): still there
     'doas apt install -y webview 2>&1 | tail -2 | sed "s/^/wv-inst /"',
     'pkg run webview < /dev/null > /dev/null 2>&1 &', 'sleep 10', 'grep "^win .* Web view" /proc/sysload | sed "s/^/wv /"',
@@ -75,6 +87,10 @@ checks = [
     ('scripts run', has(r'\ntitle JS 5 - Banana Browser\n')),
     ('a binary file: downloaded, as the user', has(r'dl-uid 1000\n') and 'dl-same' in text),
     ('a file the user may not read: not shown', has(r'root title Problem loading page - Banana Browser\n')),
+    ('an http download: the window\'s, whole, as the user', 'hd-same' in text and has(r'hd-uid 1000\n')),
+    ('the download list (~/.config/downloads) has it', has(r'hd-list 1\n')),
+    ('no kernel download tasks', has(r'ktasks 0\n')),
+    ('about:downloads: the window\'s page', has(r'dlpage title Downloads - Banana Browser\n')),
     ('Ctrl+W closes the tabs and the window', 'after-close 0' in text),
     ('an SDK app\'s web view still opens (webview example)', has(r'\nwv win \d+ \d+ \d+ Web view') and has(r'wv-apps 1\n')),
 ]
@@ -82,7 +98,7 @@ bad = 0
 for name, ok in checks:
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
-for rx in [r'bw-start-us \d+', r'app \d+ \d+ \d+ \d+ browser', r'idle task .*', r'me \d+']:
+for rx in [r'bw-start-us \d+', r'hd-us \d+', r'app \d+ \d+ \d+ \d+ browser', r'idle task .*', r'me \d+']:
     mm = re.search(rx, text)
     if mm: print('  ' + mm.group(0))
 print(f'log: {log}')

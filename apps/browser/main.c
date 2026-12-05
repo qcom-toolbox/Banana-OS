@@ -6,12 +6,16 @@
  * page is loaded, run and drawn there (pages in their own restricted
  * processes, as before); this app shows its picture and passes it the mouse
  * and the keys. The desktop's `browser ADDRESS` while it is open comes
- * through /proc/browserreq (a new tab). */
+ * through /proc/browserreq (a new tab). The downloads are this app's too:
+ * the engine hands it the address (BANANA_WEBCTL_DLREQ), a thread of its own
+ * streams it into ~/Downloads (http_save, as the user), and it makes the
+ * about:downloads page (BANANA_WEBCTL_APPNAV / _HTML). */
 #include <banana.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include "kport.h"
 #include "gfx.h"
 #include "fb.h"
@@ -47,7 +51,8 @@ typedef struct {
     char addr[URLN];                    /* where it is */
     banana_webstate_t st;
     int  was_loading;
-    char follow_msg[160];               /* what its status line last said of the download it follows */
+    int  follow;                        /* the download its status line follows (its id) */
+    char follow_msg[160];               /* what its status line last said of it */
 } tab_t;
 
 static int    g_win, W = 780, H = 560, g_focused = 1, g_quit;
@@ -72,10 +77,25 @@ static int  g_pick_on, g_pick_tab = -1;
 static char g_pick_path[1024];
 static int  g_pick_done;
 
-/* downloads (web_ctl BANANA_WEBCTL_DOWNLOADS) */
-static banana_webdls_t g_dls;
-static int  g_dl_new, g_dl_announced = -1;
-static unsigned g_dl_gen, g_dl_seen;
+/* downloads: this window's own (the engine hands it an address,
+ * BANANA_WEBCTL_DLREQ; http_save streams it into the file on a thread) */
+#define DL_MAX   40                     /* entries kept in the list */
+#define DL_RUN   2                      /* downloads at once (more wait their turn) */
+enum { DL_QUEUED, DL_RUNNING, DL_DONE, DL_FAILED, DL_CANCELLED };
+typedef struct {
+    int  used, id, state;
+    unsigned long long got, total;      /* (what it ended with; running: prog's) */
+    unsigned when;
+    int  view;                          /* the tab that handed it (its cookies), -1 */
+    int  fd, thread;
+    volatile int finished;
+    int  rc;
+    banana_http_prog_t prog;
+    char name[256], path[1024], url[URLN], err[128];
+} dl_t;
+static dl_t g_dl[DL_MAX];
+static int  g_dl_next = 1, g_dl_new;
+static unsigned g_dl_gen;              /* the list changed */
 
 static int view_w(void) { return W - 2 * VIEW_X - SB_W; }
 static int view_h(void) { int h = H - VIEW_Y - STATUS_H - 4; return h < 16 ? 16 : h; }
@@ -155,7 +175,6 @@ static void downloads_page(void) {
     for (; k < g_n; k++) if (!strcmp(g_t[k].addr, "about:downloads")) break;
     if (k < g_n) { show(k); go(&g_t[k], "about:downloads"); }
     else new_tab("about:downloads");
-    g_dl_seen = g_dls.gen;
     g_dl_new = 0;
 }
 
@@ -453,40 +472,460 @@ static void context_menu(int x, int y) {
     g_gen++;
 }
 
-/* ── downloads: the button, and what the status line says of them ── */
+/* ── downloads: the list, the threads, about:downloads, the status line ── */
 
-static void fmt_bytes(unsigned b, char* o, int cap) {
-    if (b >= (1u << 30)) snprintf(o, (size_t)cap, "%u.%u GB", b >> 30, ((b >> 20) & 1023) * 10 / 1024);
-    else if (b >= (10u << 20)) snprintf(o, (size_t)cap, "%u MB", (b + (1u << 19)) >> 20);
-    else if (b >= (1u << 20)) snprintf(o, (size_t)cap, "%u.%u MB", b >> 20, ((b >> 10) & 1023) * 10 / 1024);
-    else if (b >= 1024) snprintf(o, (size_t)cap, "%u KB", (b + 512) >> 10);
-    else snprintf(o, (size_t)cap, "%u B", b);
+static void fmt_bytes(unsigned long long b, char* o, int cap) {
+    if (b >= (1ull << 30)) snprintf(o, (size_t)cap, "%u.%u GB", (unsigned)(b >> 30), (unsigned)(((b >> 20) & 1023) * 10 / 1024));
+    else if (b >= (10ull << 20)) snprintf(o, (size_t)cap, "%u MB", (unsigned)((b + (1u << 19)) >> 20));
+    else if (b >= (1ull << 20)) snprintf(o, (size_t)cap, "%u.%u MB", (unsigned)(b >> 20), (unsigned)(((b >> 10) & 1023) * 10 / 1024));
+    else if (b >= 1024) snprintf(o, (size_t)cap, "%u KB", (unsigned)((b + 512) >> 10));
+    else snprintf(o, (size_t)cap, "%u B", (unsigned)b);
 }
 
+static const char* home_dir(void) {
+    const char* h = getenv("HOME");
+    return h && h[0] ? h : "/home/banana";
+}
+
+static int exists(const char* path) {
+    banana_stat_t st;
+    return __banana->stat(path, &st) == 0;
+}
+
+/* the list on the disk (~/.config/downloads): the finished ones, oldest first,
+ * "state\tgot\ttotal\twhen\tpath\turl" a line */
+static void dl_save(void) {
+    char p[1100];
+    snprintf(p, sizeof(p), "%s/.config", home_dir());
+    __banana->mkdir(p);
+    snprintf(p, sizeof(p), "%s/.config/downloads", home_dir());
+    FILE* f = fopen(p, "w");
+    if (!f) return;
+    for (int id = 1; id < g_dl_next; id++)
+        for (int k = 0; k < DL_MAX; k++) {
+            dl_t* d = &g_dl[k];
+            if (!d->used || d->id != id || d->state == DL_QUEUED || d->state == DL_RUNNING) continue;
+            fprintf(f, "%d\t%llu\t%llu\t%u\t%s\t%s\n", d->state, d->got, d->total, d->when, d->path, d->url);
+        }
+    fclose(f);
+}
+
+static dl_t* dl_by_id(int id) {
+    for (int k = 0; k < DL_MAX; k++) if (g_dl[k].used && g_dl[k].id == id) return &g_dl[k];
+    return NULL;
+}
+
+static dl_t* dl_new(void) {
+    dl_t* e = NULL;
+    for (int k = 0; k < DL_MAX && !e; k++) if (!g_dl[k].used) e = &g_dl[k];
+    if (!e) {                                            /* full: the oldest finished one goes */
+        for (int k = 0; k < DL_MAX; k++) {
+            dl_t* d = &g_dl[k];
+            if (d->state != DL_QUEUED && d->state != DL_RUNNING && (!e || d->id < e->id)) e = d;
+        }
+        if (!e) return NULL;
+    }
+    memset(e, 0, sizeof(*e));
+    e->used = 1;
+    e->id = g_dl_next++;
+    e->view = -1;
+    e->fd = -1;
+    return e;
+}
+
+static void dl_set_path(dl_t* d, const char* path) {
+    snprintf(d->path, sizeof(d->path), "%s", path);
+    const char* s = strrchr(path, '/');
+    snprintf(d->name, sizeof(d->name), "%s", s ? s + 1 : path);
+}
+
+static void dl_load(void) {
+    char p[1100];
+    snprintf(p, sizeof(p), "%s/.config/downloads", home_dir());
+    FILE* f = fopen(p, "r");
+    if (!f) return;
+    static char line[URLN + 1200];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char* fld[6];
+        int k = 0;
+        for (char* s = line; k < 6; ) {
+            fld[k++] = s;
+            char* t = k < 6 ? strchr(s, '\t') : NULL;
+            if (!t) break;
+            *t = 0;
+            s = t + 1;
+        }
+        if (k != 6) continue;
+        dl_t* d = dl_new();
+        if (!d) break;
+        d->state = atoi(fld[0]);
+        if (d->state != DL_DONE && d->state != DL_FAILED) d->state = DL_CANCELLED;
+        d->got = strtoull(fld[1], NULL, 10);
+        d->total = strtoull(fld[2], NULL, 10);
+        d->when = (unsigned)strtoul(fld[3], NULL, 10);
+        dl_set_path(d, fld[4]);
+        snprintf(d->url, sizeof(d->url), "%s", fld[5]);
+        if (d->state == DL_FAILED) snprintf(d->err, sizeof(d->err), "Failed");
+    }
+    fclose(f);
+}
+
+/* ~/Downloads/name, or "name (2).ext"... when it is taken (or about to be) */
+static void dl_pick_path(const char* name, char* path, int cap) {
+    char dir[1100];
+    snprintf(dir, sizeof(dir), "%s/Downloads", home_dir());
+    __banana->mkdir(dir);
+    char base[256], ext[16] = "";
+    snprintf(base, sizeof(base), "%s", name && name[0] ? name : "download");
+    for (char* c = base; *c; c++) if (*c == '/') *c = '_';
+    char* dot = strrchr(base, '.');
+    if (dot && dot != base && strlen(dot) < sizeof(ext)) { snprintf(ext, sizeof(ext), "%s", dot); *dot = 0; }
+    for (int n = 1; n < 1000; n++) {
+        if (n == 1) snprintf(path, (size_t)cap, "%s/%s%s", dir, base, ext);
+        else snprintf(path, (size_t)cap, "%s/%s (%d)%s", dir, base, n, ext);
+        int taken = exists(path);
+        for (int k = 0; k < DL_MAX && !taken; k++)
+            if (g_dl[k].used && (g_dl[k].state == DL_QUEUED || g_dl[k].state == DL_RUNNING) && !strcmp(g_dl[k].path, path)) taken = 1;
+        if (!taken) return;
+    }
+}
+
+static int dl_thread(void* arg) {
+    dl_t* d = (dl_t*)arg;
+    banana_http_req_t rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.url = d->url;
+    rq.timeout_ms = 30000;
+    d->rc = __banana->http_save(&rq, d->fd, &d->prog, d->view);
+    __sync_synchronize();
+    d->finished = 1;
+    return 0;
+}
+
+static int dl_running(unsigned long long* got, unsigned long long* total) {
+    int n = 0, unknown = 0;
+    unsigned long long g = 0, t = 0;
+    for (int k = 0; k < DL_MAX; k++) {
+        dl_t* d = &g_dl[k];
+        if (!d->used || (d->state != DL_RUNNING && d->state != DL_QUEUED)) continue;
+        n++;
+        g += d->state == DL_RUNNING ? d->prog.got : 0;
+        unsigned long long tt = d->state == DL_RUNNING ? d->prog.total : 0;
+        if (tt) t += tt; else unknown = 1;
+    }
+    if (got) *got = g;
+    if (total) *total = unknown ? 0 : t;
+    return n;
+}
+
+static int dl_start(const char* url, const char* name, int view) {
+    dl_t* d = dl_new();
+    if (!d) return -1;
+    char path[1024];
+    dl_pick_path(name, path, sizeof(path));
+    dl_set_path(d, path);
+    snprintf(d->url, sizeof(d->url), "%s", url);
+    d->view = view;
+    d->when = (unsigned)time(NULL);
+    d->state = DL_QUEUED;
+    g_dl_gen++;
+    return d->id;
+}
+
+static void dl_retry(dl_t* d) {
+    if (d->state == DL_QUEUED || d->state == DL_RUNNING) return;
+    d->state = DL_QUEUED;
+    d->err[0] = 0;
+    d->got = d->total = 0;
+    d->view = -1;                                        /* (no cookies: the tab's hand-over is gone) */
+    d->when = (unsigned)time(NULL);
+    g_dl_gen++;
+}
+
+static void dl_finish(dl_t* d) {
+    __banana->thread_join(d->thread);
+    __banana->close(d->fd);
+    d->fd = -1;
+    d->got = d->prog.got;
+    if (d->rc == 0) {
+        d->state = DL_DONE;
+        d->total = d->got;
+    } else {
+        d->state = d->prog.cancel ? DL_CANCELLED : DL_FAILED;
+        snprintf(d->err, sizeof(d->err), "%s", d->prog.err[0] ? d->prog.err : "Network error");
+        __banana->remove(d->path);                       /* no half file left */
+    }
+    fprintf(stderr, "download: %s %s (%llu bytes)\n", d->name, d->state == DL_DONE ? "done" : d->state == DL_CANCELLED ? "cancelled" : d->err, d->got);
+    dl_save();
+    g_dl_gen++;
+    /* told where it was started (if that tab is still there), else in the one shown */
+    if (d->state == DL_CANCELLED) return;
+    tab_t* where = cur();
+    for (int k = 0; k < g_n; k++) if (g_t[k].follow == d->id) { where = &g_t[k]; where->follow = 0; where->follow_msg[0] = 0; }
+    char msg[200], sz[24];
+    if (d->state == DL_DONE) {
+        fmt_bytes(d->got, sz, sizeof(sz));
+        snprintf(msg, sizeof(msg), "Downloaded %s (%s) - the arrow (or Ctrl+J) shows your downloads", d->name, sz);
+        g_dl_new = 1;
+    } else snprintf(msg, sizeof(msg), "Download failed: %s - %s", d->name, d->err);
+    status(where, msg, d->state != DL_DONE);
+}
+
+/* the threads: finished ones reaped, waiting ones started */
+static void dl_pump(void) {
+    int running = 0;
+    for (int k = 0; k < DL_MAX; k++) {
+        dl_t* d = &g_dl[k];
+        if (!d->used || d->state != DL_RUNNING) continue;
+        if (d->finished) dl_finish(d);
+        else running++;
+    }
+    while (running < DL_RUN) {
+        dl_t* job = NULL;
+        for (int k = 0; k < DL_MAX; k++)                 /* the oldest waiting one */
+            if (g_dl[k].used && g_dl[k].state == DL_QUEUED && (!job || g_dl[k].id < job->id)) job = &g_dl[k];
+        if (!job) break;
+        memset(&job->prog, 0, sizeof(job->prog));
+        job->finished = 0;
+        job->fd = __banana->open(job->path, BANANA_O_WRITE | BANANA_O_CREATE | BANANA_O_TRUNC);
+        if (job->fd < 0) {
+            job->state = DL_FAILED;
+            snprintf(job->err, sizeof(job->err), "Cannot create the file");
+            dl_save();
+            g_dl_gen++;
+            continue;
+        }
+        job->state = DL_RUNNING;
+        job->thread = __banana->thread_create(dl_thread, job);
+        if (job->thread < 0) {
+            __banana->close(job->fd);
+            __banana->remove(job->path);
+            job->state = DL_FAILED;
+            snprintf(job->err, sizeof(job->err), "Cannot start its thread");
+            dl_save();
+        } else running++;
+        g_dl_gen++;
+    }
+}
+
+/* ── about:downloads: the downloads, like Chrome's page (made here, shown
+ * by the engine: BANANA_WEBCTL_APPNAV / _HTML) ── */
+
+static const char DL_CSS[] =
+    "body{margin:0;background:#f1f3f4;font-family:sans-serif;color:#202124}"
+    ".bar{background:#fff;padding:14px 24px;border-bottom:1px solid #dadce0;display:flex;align-items:center}"
+    ".bar h1{font-size:20px;font-weight:normal;margin:0;flex:1}"
+    ".bar a,.acts a{color:#1a73e8;text-decoration:none}"
+    ".list{max-width:680px;margin:24px auto;padding:0 16px}"
+    ".card{background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(60,64,67,.3);padding:14px 16px;margin-bottom:12px;display:flex}"
+    ".icon{width:40px;height:40px;margin-right:16px;background:#e8f0fe;border-radius:6px;text-align:center;line-height:40px;color:#1a73e8;font-weight:bold;font-size:12px}"
+    ".main{flex:1;min-width:0}"
+    ".name{font-weight:bold;color:#1a73e8;text-decoration:none}"
+    ".gone{color:#80868b;text-decoration:line-through;font-weight:bold}"
+    ".url{color:#5f6368;font-size:13px;margin:2px 0 6px;overflow:hidden;white-space:nowrap}"
+    ".st{font-size:13px;color:#5f6368;margin-bottom:6px}"
+    ".err{color:#d93025}"
+    ".prog{height:4px;background:#e8eaed;border-radius:2px;margin:8px 0}"
+    ".prog div{height:4px;background:#1a73e8;border-radius:2px}"
+    ".acts a{margin-right:18px;font-size:14px}"
+    ".x{color:#5f6368;text-decoration:none;font-size:16px;margin-left:12px}"
+    ".empty{text-align:center;color:#5f6368;margin-top:90px}";
+
+typedef struct { char* s; size_t n, cap; } sbuf_t;
+
+static void sb_add(sbuf_t* b, const char* s, size_t n) {
+    if (b->n + n + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 8192;
+        while (nc < b->n + n + 1) nc *= 2;
+        char* ns = (char*)realloc(b->s, nc);
+        if (!ns) return;
+        b->s = ns;
+        b->cap = nc;
+    }
+    memcpy(b->s + b->n, s, n);
+    b->n += n;
+    b->s[b->n] = 0;
+}
+static void sb_str(sbuf_t* b, const char* s) { sb_add(b, s, strlen(s)); }
+static void sb_esc(sbuf_t* b, const char* s) {
+    for (; *s; s++) {
+        if (*s == '<') sb_str(b, "&lt;");
+        else if (*s == '>') sb_str(b, "&gt;");
+        else if (*s == '&') sb_str(b, "&amp;");
+        else if (*s == '"') sb_str(b, "&quot;");
+        else sb_add(b, s, 1);
+    }
+}
+
+static void downloads_html(sbuf_t* b) {
+    char t[200], s1[24], s2[24], s3[24];
+    sb_str(b, "about:downloads\n<html><head><title>Downloads</title><style>");
+    sb_str(b, DL_CSS);
+    sb_str(b, "</style></head><body><div class=bar><h1>Downloads</h1>"
+              "<a href=\"about:downloads?folder=1\">Open Downloads folder</a>&nbsp;&nbsp;&nbsp;"
+              "<a href=\"about:downloads?clear=1\">Clear all</a></div><div class=list>");
+    int n = 0, running = 0;
+    for (int id = g_dl_next - 1; id > 0; id--) {        /* the newest first */
+        dl_t* d = dl_by_id(id);
+        if (!d) continue;
+        n++;
+        int live = d->state == DL_RUNNING || d->state == DL_QUEUED;
+        running |= live;
+        int gone = d->state == DL_DONE && !exists(d->path);
+        unsigned long long got = d->state == DL_RUNNING ? d->prog.got : d->got;
+        unsigned long long total = d->state == DL_RUNNING ? d->prog.total : d->total;
+        unsigned rate = d->state == DL_RUNNING ? d->prog.rate : 0;
+        const char* dot = strrchr(d->name, '.');          /* the file's kind, as Chrome's icon */
+        char ext[6] = "FILE";
+        if (dot && dot[1] && strlen(dot + 1) <= 4) { snprintf(ext, sizeof(ext), "%s", dot + 1); for (char* p = ext; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; }
+        sb_str(b, "<div class=card><div class=icon>");
+        sb_esc(b, ext);
+        sb_str(b, "</div><div class=main>");
+        if (d->state == DL_DONE && !gone) {
+            snprintf(t, sizeof(t), "<a class=name href=\"about:downloads?open=%d\">", d->id);
+            sb_str(b, t);
+            sb_esc(b, d->name);
+            sb_str(b, "</a>");
+        } else {
+            sb_str(b, gone || d->state == DL_CANCELLED || d->state == DL_FAILED ? "<span class=gone>" : "<span class=name>");
+            sb_esc(b, d->name);
+            sb_str(b, "</span>");
+        }
+        sb_str(b, "<div class=url>");
+        sb_esc(b, d->url);
+        sb_str(b, "</div>");
+        if (d->state == DL_RUNNING) {
+            fmt_bytes(got, s1, sizeof(s1));
+            if (total) {
+                fmt_bytes(total, s2, sizeof(s2));
+                snprintf(t, sizeof(t), "<div class=prog><div style=\"width:%u%%\"></div></div>", (unsigned)(got * 100 / total));
+                sb_str(b, t);
+            }
+            fmt_bytes(rate, s3, sizeof(s3));
+            if (total && rate) {
+                unsigned left = (unsigned)((total > got ? total - got : 0) / rate);
+                char eta[32];
+                if (left >= 3600) snprintf(eta, sizeof(eta), "%u h %u min left", left / 3600, left / 60 % 60);
+                else if (left >= 60) snprintf(eta, sizeof(eta), "%u min left", (left + 30) / 60);
+                else snprintf(eta, sizeof(eta), "%u s left", left);
+                snprintf(t, sizeof(t), "<div class=st>%s/s - %s of %s, %s</div>", s3, s1, s2, eta);
+            } else if (total) snprintf(t, sizeof(t), "<div class=st>%s of %s</div>", s1, s2);
+            else snprintf(t, sizeof(t), "<div class=st>%s%s%s</div>", s1, rate ? ", " : "", rate ? s3 : "");
+            sb_str(b, t);
+        } else if (d->state == DL_QUEUED) sb_str(b, "<div class=st>Waiting for another download to finish...</div>");
+        else if (d->state == DL_DONE) {
+            fmt_bytes(got, s1, sizeof(s1));
+            snprintf(t, sizeof(t), "<div class=st>%s%s</div>", s1, gone ? " - Deleted" : "");
+            sb_str(b, t);
+        } else if (d->state == DL_FAILED) {
+            sb_str(b, "<div class=\"st err\">Failed - ");
+            sb_esc(b, d->err);
+            sb_str(b, "</div>");
+        } else sb_str(b, "<div class=st>Cancelled</div>");
+        sb_str(b, "<div class=acts>");
+        if (live) snprintf(t, sizeof(t), "<a href=\"about:downloads?cancel=%d\">Cancel</a>", d->id);
+        else if (d->state == DL_DONE && !gone) snprintf(t, sizeof(t), "<a href=\"about:downloads?show=%d\">Show in folder</a>", d->id);
+        else snprintf(t, sizeof(t), "<a href=\"about:downloads?retry=%d\">Retry</a>", d->id);
+        sb_str(b, t);
+        sb_str(b, "</div></div>");
+        if (!live) {
+            snprintf(t, sizeof(t), "<a class=x href=\"about:downloads?remove=%d\" title=\"Remove from list\">X</a>", d->id);
+            sb_str(b, t);
+        }
+        sb_str(b, "</div>");
+    }
+    if (!n) sb_str(b, "<div class=empty>Files you download appear here</div>");
+    sb_str(b, "</div>");
+    if (running) sb_str(b, "<script>setTimeout(function(){location.reload()},1000)</script>");
+    sb_str(b, "</body></html>");
+}
+
+/* a button of about:downloads: "cancel=3", "open=3", "clear=1"... */
+static void downloads_action(const char* q) {
+    const char* eq = strchr(q, '=');
+    dl_t* d = eq ? dl_by_id(atoi(eq + 1)) : NULL;
+    if (!strncmp(q, "cancel=", 7) && d) {
+        if (d->state == DL_QUEUED) { d->state = DL_CANCELLED; dl_save(); }
+        else if (d->state == DL_RUNNING) d->prog.cancel = 1;   /* (its thread stops at the next piece) */
+    } else if (!strncmp(q, "retry=", 6) && d) dl_retry(d);
+    else if (!strncmp(q, "remove=", 7) && d && d->state != DL_QUEUED && d->state != DL_RUNNING) { d->used = 0; dl_save(); }
+    else if (!strncmp(q, "clear=", 6)) {
+        for (int k = 0; k < DL_MAX; k++)
+            if (g_dl[k].used && g_dl[k].state != DL_QUEUED && g_dl[k].state != DL_RUNNING) g_dl[k].used = 0;
+        dl_save();
+    } else if (!strncmp(q, "folder=", 7)) {
+        char dir[1100];
+        snprintf(dir, sizeof(dir), "%s/Downloads", home_dir());
+        __banana->mkdir(dir);
+        kport_cmd("deskctl open '%s'", dir);
+    } else if (!strncmp(q, "open=", 5) && d && d->state == DL_DONE && !strchr(d->path, '\'')) kport_cmd("deskctl open '%s'", d->path);
+    else if (!strncmp(q, "show=", 5) && d && !strchr(d->path, '\'')) {
+        char dir[1024];
+        snprintf(dir, sizeof(dir), "%s", d->path);
+        char* sl = strrchr(dir, '/');
+        if (sl) *sl = 0;
+        kport_cmd("deskctl open '%s'", dir);
+    }
+    g_dl_gen++;
+}
+
+/* what the tabs hand the window: downloads, about:downloads; the status line
+ * of the tab that follows one */
 static void watch_downloads(void) {
+    for (int i = 0; i < g_n; i++) {
+        tab_t* t = &g_t[i];
+        static char buf[URLN + 300];
+        if (t->st.dlreq && ctl(t, BANANA_WEBCTL_DLREQ, NULL, 0, buf, sizeof(buf)) >= 0) {
+            t->st.dlreq = 0;
+            char* url = strchr(buf, '\t');
+            if (url) {
+                *url++ = 0;
+                int id = dl_start(url, buf, t->v);
+                if (id < 0) status(t, "Cannot start the download (too many at once)", 1);
+                else {
+                    char msg[200];
+                    snprintf(msg, sizeof(msg), "Downloading %s - the arrow (or Ctrl+J) shows your downloads", dl_by_id(id)->name);
+                    status(t, msg, 0);
+                    t->follow = id;
+                    snprintf(t->follow_msg, sizeof(t->follow_msg), "%s", msg);
+                    snprintf(t->st.status, sizeof(t->st.status), "%s", msg);
+                }
+            }
+        }
+        if (t->st.appnav && ctl(t, BANANA_WEBCTL_APPNAV, NULL, 0, buf, sizeof(buf)) >= 0) {
+            t->st.appnav = 0;
+            if (!strncmp(buf, "about:downloads?", 16)) downloads_action(buf + 16);
+            dl_pump();
+            sbuf_t b = { 0, 0, 0 };
+            downloads_html(&b);
+            if (b.s) ctl(t, BANANA_WEBCTL_HTML, b.s, (unsigned)b.n, NULL, 0);
+            free(b.s);
+            g_dl_new = 0;
+        }
+    }
+    dl_pump();
     static unsigned last_tick;
     unsigned now = __banana->ticks_ms();
     if (now - last_tick < 250) return;
     last_tick = now;
-    int follow = 0;
-    tab_t* ft = NULL;
-    for (int i = 0; i < g_n; i++) if (g_t[i].st.dl_follow) { follow = g_t[i].st.dl_follow; ft = &g_t[i]; }
-    __banana->web_ctl(-1, BANANA_WEBCTL_DOWNLOADS, &follow, sizeof(follow), &g_dls, sizeof(g_dls));
-    if (g_dl_announced < 0) g_dl_announced = g_dls.session_base - 1;   /* (earlier starts' list: nothing to tell) */
-    if (g_dls.running) g_gen++;                       /* (the bar moves) */
+    if (dl_running(NULL, NULL)) g_gen++;                 /* (the bar moves) */
     /* the status line follows the download it announced: how far it is */
-    banana_webdl_t* f = &g_dls.follow;
-    if (ft && f->id && (f->state == 0 || f->state == 1) && !strcmp(ft->st.status, ft->follow_msg[0] ? ft->follow_msg : ft->st.status)) {
+    for (int i = 0; i < g_n; i++) {
+        tab_t* ft = &g_t[i];
+        dl_t* f = ft->follow ? dl_by_id(ft->follow) : NULL;
+        if (!f || (f->state != DL_QUEUED && f->state != DL_RUNNING)) continue;
+        if (strcmp(ft->st.status, ft->follow_msg)) { ft->follow = 0; continue; }   /* (the line says something else now) */
         char msg[160], got[24], tot[24], rate[24];
-        fmt_bytes(f->got, got, sizeof(got));
-        if (f->state == 0) snprintf(msg, sizeof(msg), "Waiting to download %s (another one runs) - Ctrl+J shows your downloads", f->name);
-        else if (f->total) {
-            fmt_bytes(f->total, tot, sizeof(tot));
-            fmt_bytes(f->rate, rate, sizeof(rate));
-            if (f->rate) snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%), %s/s - Ctrl+J shows your downloads", f->name, got, tot,
-                                  (unsigned)((unsigned long long)f->got * 100u / f->total), rate);
-            else snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%) - Ctrl+J shows your downloads", f->name, got, tot,
-                          (unsigned)((unsigned long long)f->got * 100u / f->total));
+        unsigned long long g = f->prog.got, tt = f->prog.total;
+        fmt_bytes(g, got, sizeof(got));
+        if (f->state == DL_QUEUED) snprintf(msg, sizeof(msg), "Waiting to download %s (another one runs) - Ctrl+J shows your downloads", f->name);
+        else if (tt) {
+            fmt_bytes(tt, tot, sizeof(tot));
+            fmt_bytes(f->prog.rate, rate, sizeof(rate));
+            unsigned pct = (unsigned)(g * 100u / tt);
+            if (f->prog.rate) snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%), %s/s - Ctrl+J shows your downloads", f->name, got, tot, pct, rate);
+            else snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%) - Ctrl+J shows your downloads", f->name, got, tot, pct);
         } else snprintf(msg, sizeof(msg), "Downloading %s - %s so far - Ctrl+J shows your downloads", f->name, got);
         if (strcmp(msg, ft->follow_msg)) {
             status(ft, msg, 0);
@@ -494,26 +933,6 @@ static void watch_downloads(void) {
             snprintf(ft->st.status, sizeof(ft->st.status), "%s", msg);
         }
     }
-    if (g_dls.gen == g_dl_gen) return;
-    g_dl_gen = g_dls.gen;
-    for (int i = 0; i < g_dls.n; i++) {
-        banana_webdl_t* d = &g_dls.d[i];
-        if (d->id <= g_dl_announced) break;
-        if (d->state != 2 && d->state != 3) continue;
-        g_dl_announced = d->id;
-        char msg[200], sz[24];
-        if (d->state == 2) {
-            fmt_bytes(d->got, sz, sizeof(sz));
-            snprintf(msg, sizeof(msg), "Downloaded %s (%s) - the arrow (or Ctrl+J) shows your downloads", d->name, sz);
-            g_dl_new = 1;
-        } else snprintf(msg, sizeof(msg), "Download failed: %s - %s", d->name, d->err);
-        /* told where it was started (if that tab is still there), else in the one shown */
-        tab_t* where = cur();
-        for (int k = 0; k < g_n; k++) if (g_t[k].st.dl_follow == d->id) { where = &g_t[k]; where->follow_msg[0] = 0; }
-        status(where, msg, d->state != 2);
-        break;
-    }
-    g_gen++;
 }
 
 /* ── drawing ───────────────────────────────────────────────────────── */
@@ -530,7 +949,8 @@ static void tool_button(int x, int y, int w, const char* label, int enabled) {
 /* the downloads button: an arrow into a tray; blue with a bar under it
  * while downloads run, a dot when one finished since the page was looked at */
 static void draw_dl_button(int x, int y) {
-    int run = g_dls.running;
+    unsigned long long got, total;
+    int run = dl_running(&got, &total);
     tool_button(x, y, DLBTN_W, "", 1);
     uint32_t c = run ? 0x0068A8F0u : C_TEXT;
     int cx = x + DLBTN_W / 2;
@@ -541,7 +961,6 @@ static void draw_dl_button(int x, int y) {
     gfx_fill_rect(cx - 6, y + 16, 13, 1, c);
     if (run) {
         int w = DLBTN_W - 6;
-        unsigned got = g_dls.got, total = g_dls.total;
         gfx_fill_rect(x + 3, y + TOOL_H - 4, w, 2, 0x00202630u);
         if (total) gfx_fill_rect(x + 3, y + TOOL_H - 4, (int)((unsigned long long)w * (got > total ? total : got) / total), 2, 0x0068A8F0u);
         else gfx_fill_rect(x + 3 + (int)(__banana->ticks_ms() / 60 % (unsigned)(w - 8)), y + TOOL_H - 4, 8, 2, 0x0068A8F0u);
@@ -1048,7 +1467,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--seq") && i + 1 < argc) g_seq = (unsigned)strtoul(argv[++i], NULL, 10);
         else url = argv[i];
     }
-    if (!BANANA_HAS(__banana, web_ctl)) { fputs("browser: this system's kernel has no browser tabs (web_ctl)\n", stderr); return 1; }
+    if (!BANANA_HAS(__banana, http_save)) { fputs("browser: this system's kernel has no browser tabs (web_ctl)\n", stderr); return 1; }
     g_win = __banana->win_open("Banana Browser", W, H);
     if (g_win < 0) { fputs("browser: the browser is part of the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 360, 240);
@@ -1056,6 +1475,7 @@ int main(int argc, char** argv) {
     kport_refresh();
     gfx_init();
     target();
+    dl_load();
     new_tab(url);
     if (!g_n) return 1;
     uint32_t shown = 0, refreshed = __banana->ticks_ms(), reqs = 0;
@@ -1110,6 +1530,13 @@ int main(int argc, char** argv) {
         } else if (!any) __banana->sleep_ms(15);
     }
     for (int i = 0; i < g_n; i++) __banana->web_close(g_t[i].v);
+    g_n = 0;
     __banana->win_close(g_win);
+    /* downloads still running: they finish (or the waiting ones run), with
+     * no window - as they did when they were the kernel's */
+    while (dl_running(NULL, NULL)) {
+        dl_pump();
+        __banana->sleep_ms(200);
+    }
     return 0;
 }

@@ -547,6 +547,9 @@ static void cmd_nslookup(int argc, char** argv) {
     printf_line("Name:    %s\nAddress: %s\n", argv[1], a);
 }
 
+/* curl and wget: on the 64-bit system they are programs in ring 3 (apps/netget,
+ * http_save); the 32-bit one, whose apps still run in ring 0, keeps these */
+#ifndef __x86_64__
 /* ── shared transfer helpers ────────────────────────────────────── */
 
 static void fmt_size(uint32_t bytes, char* out, uint32_t cap) {
@@ -980,6 +983,7 @@ static void cmd_wget(int argc, char** argv) {
     }
     kfree(resp);
 }
+#endif /* !__x86_64__ */
 
 /* ── cryptotest ─────────────────────────────────────────────────── */
 
@@ -1035,8 +1039,10 @@ int netcmd_dispatch(const char* line) {
     if (strcmp(c, "nslookup") == 0 || strcmp(c, "host") == 0) { cmd_nslookup(argc, argv); return 1; }
     if (strcmp(c, "netstat") == 0)                   { tcp_dump(); return 1; }
     if (strcmp(c, "arp") == 0)                       { arp_dump(); return 1; }
+#ifndef __x86_64__
     if (strcmp(c, "curl") == 0)                      { cmd_curl(argc, argv); return 1; }
     if (strcmp(c, "wget") == 0)                      { cmd_wget(argc, argv); return 1; }
+#endif
     if (strcmp(c, "cryptotest") == 0)                { cmd_cryptotest(); return 1; }
     if (strcmp(c, "wallpaper") == 0)                 { cmd_wallpaper(argc, argv); return 1; }
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }

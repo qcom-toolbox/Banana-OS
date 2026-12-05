@@ -348,15 +348,6 @@ kernel/diskmgr.c,fs,g_status,112,stats,static char       g_status[112];
 kernel/diskmgr.c,fs,g_tb_w,28,shared,"static int g_tb_x[T_COUNT], g_tb_w[T_COUNT];"
 kernel/diskmgr.c,fs,g_tb_x,28,shared,"static int g_tb_x[T_COUNT], g_tb_w[T_COUNT];"
 kernel/diskmgr.c,fs,g_win,100,shared,"static win_geom_t g_win = { .x = 20, .y = 24, .w = 760, .h = 530, .min_w = 560, .min_h = 380 };"
-kernel/dlmgr.c,apps,g_cookies,8,shared,static dlm_cookies_fn g_cookies;
-kernel/dlmgr.c,apps,g_e,46720,shared,static entry_t g_e[DLM_MAX];
-kernel/dlmgr.c,apps,g_gen,4,shared,static volatile uint32_t g_gen;
-kernel/dlmgr.c,apps,g_hdr,16384,shared,static char g_hdr[DLM_WORKERS][8192];
-kernel/dlmgr.c,apps,g_loaded,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
-kernel/dlmgr.c,apps,g_next_id,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
-kernel/dlmgr.c,apps,g_session_base,4,boot,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
-kernel/dlmgr.c,apps,g_worker_no,4,shared,static int g_worker_no;
-kernel/dlmgr.c,apps,g_workers,4,shared,"static int g_next_id = 1, g_loaded, g_workers, g_session_base = 1;"
 kernel/driver.c,kernel-misc,g_api,200,shared,static banana_driver_api_t g_api;
 kernel/driver.c,kernel-misc,g_irq,1024,boot,g_irq[line][i].ctx = ctx;
 kernel/driver.c,kernel-misc,g_loading,4,shared,static int      g_loading = -1;

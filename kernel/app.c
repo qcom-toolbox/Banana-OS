@@ -1956,6 +1956,180 @@ static int a_http_fetch(const banana_http_req_t* rq, banana_http_resp_t* out) {
     return 0;
 }
 
+/* a request whose answer's body goes to one of the app's descriptors as it
+ * comes (version 38: the browser window's downloads, curl, wget - all in
+ * ring 3): the app's thread waits in here; its other threads read prog as
+ * it fills and set prog->cancel */
+typedef struct {
+    app_proc_t* p;
+    int fd, flags, trace_fd, werr, binary, cookies, final_ok, follow;
+    banana_http_prog_t* pg;                              /* the app's (NULL: none) */
+    uint32_t t0;
+    uint64_t b0, got;
+    char ua[128];
+    char extra[2048];                                    /* the app's own header lines */
+    char hdr[8192 + 2048];
+} hsave_t;
+
+static void hs_out(hsave_t* h, int fd, const char* s, uint32_t n) {
+    if (fd >= 0 && n) fd_write(h->p, fd, s, n);
+}
+
+/* each line of text, prefixed ("> ", "< "), to the trace descriptor */
+static void hs_trace_lines(hsave_t* h, const char* prefix, const char* text) {
+    if (h->trace_fd < 0) return;
+    for (const char* l = text; l && *l; ) {
+        const char* e = strchr(l, '\n');
+        uint32_t n = e ? (uint32_t)(e - l) : (uint32_t)strlen(l);
+        if (n && l[n - 1] == '\r') n--;
+        if (n || e) {
+            hs_out(h, h->trace_fd, prefix, (uint32_t)strlen(prefix));
+            hs_out(h, h->trace_fd, l, n);
+            hs_out(h, h->trace_fd, "\n", 1);
+        }
+        if (!e) break;
+        l = e + 1;
+    }
+}
+
+static void hs_info(void* ctx, const char* msg) { hs_trace_lines((hsave_t*)ctx, "* ", msg); }
+static void hs_request(void* ctx, const char* raw) { hs_trace_lines((hsave_t*)ctx, "> ", raw); }
+
+static const char* hs_headers(void* ctx, const char* url) {
+    hsave_t* h = (hsave_t*)ctx;
+    bview_cookie_header(url, h->hdr, 8192);
+    kstrlcat(h->hdr, h->extra, sizeof(h->hdr));
+    return h->hdr[0] ? h->hdr : NULL;
+}
+
+static void hs_head(void* ctx, const http_response_t* r, const char* raw) {
+    hsave_t* h = (hsave_t*)ctx;
+    hs_trace_lines(h, "< ", raw);
+    if (h->follow && r->status >= 300 && r->status < 400 && r->location[0]) return;   /* (followed: the next answer counts) */
+    h->final_ok = r->status >= 200 && r->status < 300;
+    if (h->flags & BANANA_XFER_INCLUDE) {
+        hs_out(h, h->fd, raw, (uint32_t)strlen(raw));
+        hs_out(h, h->fd, "\n", 1);
+    }
+    if (!h->pg) return;
+    h->pg->status = r->status;
+    h->pg->total = r->content_length > 0 ? (unsigned long long)r->content_length : 0;
+    kstrlcpy(h->pg->reason, r->reason, sizeof(h->pg->reason));
+    kstrlcpy(h->pg->content_type, r->content_type, sizeof(h->pg->content_type));
+    kstrlcpy(h->pg->location, r->location, sizeof(h->pg->location));
+}
+
+static int hs_body(void* ctx, const uint8_t* d, uint32_t n) {
+    hsave_t* h = (hsave_t*)ctx;
+    if ((h->pg && h->pg->cancel) || h->p->kill_req) return -1;
+    if (!h->final_ok && !(h->flags & BANANA_XFER_ANY)) return 0;    /* (an error's page: not wanted - read to its end, not written) */
+    if (h->flags & BANANA_XFER_TEXT)
+        for (uint32_t i = 0; i < n; i++) if (!d[i]) { h->binary = 1; return -1; }
+    if (fd_write(h->p, h->fd, d, n) != (long)n) { h->werr = 1; return -1; }
+    h->got += n;
+    if (!h->pg) return 0;
+    h->pg->got = h->got;
+    uint32_t now = timer_ms();
+    if (now - h->t0 >= 1000) {                           /* the speed: over the last second or so */
+        uint32_t r = (uint32_t)((h->got - h->b0) * 1000u / (now - h->t0));
+        h->pg->rate = h->pg->rate ? (h->pg->rate + r) / 2 : r;
+        h->t0 = now;
+        h->b0 = h->got;
+    }
+    return 0;
+}
+
+static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* pg, int cookie_view) {
+    app_proc_t* p = cur();
+    if (!p || p->web_restricted || !rq || !uok(rq, sizeof(*rq)) || !rq->url || !ustr(rq->url) ||
+        (rq->method && !ustr(rq->method)) || (rq->headers && !ustr(rq->headers)) ||
+        (rq->content_type && !ustr(rq->content_type)) || (rq->body && !uok(rq->body, rq->body_len ? rq->body_len : 1)))
+        return -1;
+    if (pg) {
+        if (!uok(pg, sizeof(*pg)) || (pg->user_agent && !ustr(pg->user_agent))) return -1;
+#ifdef __x86_64__
+        if (!uvm_user_writable(p->us, p->mem, (uintptr_t)pg, sizeof(*pg))) return -1;
+#endif
+        pg->status = 0;
+        pg->code = 0;
+        pg->got = 0;
+        pg->total = 0;
+        pg->rate = 0;
+        pg->reason[0] = 0;
+        pg->content_type[0] = 0;
+        pg->location[0] = 0;
+        pg->err[0] = 0;
+    }
+#define HS_FAIL(c, m) do { if (pg) { pg->code = (c); kstrlcpy(pg->err, (m), sizeof(pg->err)); } } while (0)
+    kfile_t* f = get_fd(p, fd);
+    if (!f || f->type == KF_DIR || f->type == KF_MEM || (f->type == KF_FILE && !(f->flags & (KF_WRITE | KF_APPEND)))) {
+        HS_FAIL(23, "not open for writing");
+        return -1;
+    }
+    hsave_t* h = (hsave_t*)kmalloc(sizeof(hsave_t));
+    http_response_t* resp = (http_response_t*)kmalloc(sizeof(http_response_t));
+    if (!h || !resp) {
+        kfree(h);
+        kfree(resp);
+        HS_FAIL(56, "out of memory");
+        return -1;
+    }
+    memset(h, 0, sizeof(*h));
+    h->p = p;
+    h->fd = fd;
+    h->pg = pg;
+    h->t0 = timer_ms();
+    h->flags = pg ? pg->flags : 0;
+    h->trace_fd = pg && pg->trace_fd > 0 ? pg->trace_fd : -1;
+    h->follow = !(h->flags & BANANA_XFER_NOFOLLOW);
+    kstrlcpy(h->ua, pg && pg->user_agent ? pg->user_agent : "Mozilla/5.0 (Banana OS) BananaBrowser/1.0", sizeof(h->ua));
+    /* the tab's cookies, only for the address its engine handed this app */
+    h->cookies = cookie_view >= 0 && bview_dl_allowed(p->id, cookie_view, rq->url);
+    http_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.method = rq->method && rq->method[0] ? rq->method : "GET";
+    if (rq->body) {
+        req.body = rq->body;
+        req.body_len = (uint32_t)rq->body_len;
+        req.content_type = rq->content_type && rq->content_type[0] ? rq->content_type : "application/x-www-form-urlencoded";
+    }
+    req.follow_redirects = h->follow;
+    req.max_redirects = pg && pg->max_redirects > 0 ? (pg->max_redirects > 50 ? 50 : pg->max_redirects) : 10;
+    req.timeout_ms = rq->timeout_ms > 0 ? (uint32_t)rq->timeout_ms : 30000;
+    req.user_agent = h->ua;
+    req.address_family = pg && (pg->family == 4 || pg->family == 6) ? pg->family : 0;
+    req.tls_ciphers = pg && pg->ciphers >= 0 && pg->ciphers <= 2 ? pg->ciphers : 0;
+    if (rq->headers) kstrlcpy(h->extra, rq->headers, sizeof(h->extra));
+    if (h->cookies) req.headers_for = hs_headers;      /* (replaces extra_headers: both in it) */
+    else req.extra_headers = h->extra[0] ? h->extra : NULL;
+    req.ctx = h;
+    req.on_headers = hs_head;
+    req.on_body = hs_body;
+    if (h->trace_fd >= 0) { req.on_info = hs_info; req.on_request = hs_request; }
+    char e[160] = "";
+    int rc = http_fetch(rq->url, &req, resp, e, sizeof(e));
+    int cancelled = (pg && pg->cancel) || p->kill_req;
+    int ok = rc == NET_OK && !h->werr && !h->binary && !cancelled && (h->final_ok || (h->flags & BANANA_XFER_ANY));
+    if (!ok && pg) {
+        if (cancelled) HS_FAIL(42, "cancelled");
+        else if (h->binary) HS_FAIL(23, "binary");
+        else if (h->werr) HS_FAIL(23, "the output could not be written (is the disk full?)");
+        else if (rc == NET_OK) {
+            pg->code = 22;
+            ksnprintf(pg->err, sizeof(pg->err), "HTTP %d %s", resp->status, resp->reason);
+        } else {
+            pg->code = strstr(e, "TLS") ? 35 : rc == NET_ERR_DNS ? 6 : rc == NET_ERR_TIMEOUT ? 28 : rc == NET_ERR_INTR ? 42 :
+                       rc == NET_ERR_REFUSED || rc == NET_ERR_NOROUTE || rc == NET_ERR_NOTREADY || rc == NET_ERR_NODEV ? 7 : 56;
+            kstrlcpy(pg->err, e[0] ? e : "network error", sizeof(pg->err));
+        }
+    }
+#undef HS_FAIL
+    if (pg) pg->rate = ok ? 0 : pg->rate;
+    kfree(resp);
+    kfree(h);
+    return ok ? 0 : -1;
+}
+
 static int a_key_mods(void) { return keyboard_mods(); }
 
 /* ── an administrator's: the system changed on an app's behalf ── */
@@ -3358,6 +3532,7 @@ static void spec_init(void) {
     SPEC(sched_affinity, "iiL", 0);
     SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in kernel/drvhost.c) */
     SPEC(web_ctl, "iiBiBi", 0);
+    SPEC(http_save, "iiii", 0);         /* checked in it (the request and prog) */
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -5448,6 +5623,7 @@ static void api_init(void) {
     g_api.sched_affinity = G(a_sched_affinity);
     g_api.drv_call = G(a_drv_call);
     g_api.web_ctl = G(a_web_ctl);
+    g_api.http_save = G(a_http_save);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */

@@ -29,6 +29,10 @@ void bview_draw(int owner, int view, unsigned int* px, int stride, int x, int y,
 void bview_scroll(int owner, int view, int dy);
 void bview_go(int owner, int view, int delta);
 int  bview_info(int owner, int view, char* title, int tcap, char* url, int ucap);
+/* a download the engine handed the window (BANANA_WEBCTL_DLREQ): 1 if url is
+ * the one view of owner gave it - http_save then sends the tab cookies */
+int  bview_dl_allowed(int owner, int view, const char* url);
+void bview_cookie_header(const char* url, char* out, int cap);
 
 /* for web views (webview.c): the browser's network, cookies and image decoding */
 struct page_env;

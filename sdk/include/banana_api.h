@@ -149,10 +149,12 @@ typedef struct {
 #define BANANA_WEBCTL_LINK       9   /* in int[2] x, y: out the link's address there: length, -1 none */
 #define BANANA_WEBCTL_KEY       10   /* in banana_webkey_t: a key down / up for the page (games) */
 #define BANANA_WEBCTL_PASTE     11   /* in: text typed into the page's focused field */
-#define BANANA_WEBCTL_DOWNLOAD  12   /* in: an address saved to ~/Downloads */
-#define BANANA_WEBCTL_DOWNLOADS 13   /* view -1, in int: an id to find; out banana_webdls_t: how many */
+#define BANANA_WEBCTL_DOWNLOAD  12   /* in: an address saved to ~/Downloads (http(s): a DLREQ for the window) */
+#define BANANA_WEBCTL_DLREQ     13   /* out "name\turl": a download for the window to run (http_save), taken: length, -1 */
 #define BANANA_WEBCTL_STATUS    14   /* in "0text" / "1text" (an error): the tab's status line */
 #define BANANA_WEBCTL_SCROLLTO  15   /* in int: the page's y at the top */
+#define BANANA_WEBCTL_APPNAV    16   /* out: an about:downloads address the window makes the page of, taken: length, -1 */
+#define BANANA_WEBCTL_HTML      17   /* in "address\nHTML": that page shown in the tab at that address (about:downloads) */
 
 typedef struct {
     int  loading, status_err;
@@ -162,7 +164,8 @@ typedef struct {
     int  sel_on;
     int  live;                      /* scripts and no text field focused: keys as BANANA_WEBCTL_KEY */
     int  field;                     /* a text field is focused */
-    int  dl_follow;                 /* the download its status line follows (BANANA_WEBCTL_DOWNLOADS) */
+    int  dlreq;                     /* a download for the window: BANANA_WEBCTL_DLREQ */
+    int  appnav;                    /* an about:downloads address for the window: BANANA_WEBCTL_APPNAV */
     unsigned int gen;               /* changes with the rest */
     char status[160];
 } banana_webstate_t;
@@ -172,21 +175,6 @@ typedef struct {
     char key[16], code[24];         /* KeyboardEvent.key and .code */
 } banana_webkey_t;
 
-#define BANANA_WEBDL_MAX 8
-typedef struct {
-    int  id, state;                 /* 0 queued, 1 running, 2 done, 3 failed, 4 cancelled */
-    unsigned int got, total, rate;  /* total 0: not known; rate: bytes a second */
-    char name[64], err[80];
-} banana_webdl_t;
-typedef struct {
-    unsigned int gen;               /* changes with the list */
-    int  running;                   /* downloads running: got of total (0: not known) */
-    unsigned int got, total;
-    int  session_base;              /* the first id of this boot's */
-    int  n;
-    banana_webdl_t d[BANANA_WEBDL_MAX];   /* the newest first */
-    banana_webdl_t follow;          /* the id asked for (id 0: gone) */
-} banana_webdls_t;
 
 /* the system fonts (font_draw / font_width / font_metrics) */
 #define BANANA_FONT_SANS       0    /* DejaVu Sans */
@@ -269,6 +257,37 @@ typedef struct {
     char          content_type[96];
     char          err[128];      /* why it failed (-1) */
 } banana_http_resp_t;
+
+/* http_save(): a request whose answer's body goes to a file descriptor as
+ * it comes (version 38) - the browser's downloads, curl, wget. The caller
+ * sets the "in" fields first (zero: the defaults); the "out" ones fill as it
+ * goes - the caller's other threads may read them, and set cancel. */
+#define BANANA_XFER_ANY      1   /* the body whatever the status (else a 2xx's only) */
+#define BANANA_XFER_NOFOLLOW 2   /* redirects not followed (location says where) */
+#define BANANA_XFER_TEXT     4   /* stops at a NUL byte (binary to a terminal): code 23, err "binary" */
+#define BANANA_XFER_INCLUDE  8   /* the answer's status line and headers go to fd first (curl -i / -I) */
+typedef struct {
+    /* in */
+    volatile int cancel;                  /* set: it stops at the next piece (code 42) */
+    int          flags;                   /* BANANA_XFER_* */
+    int          family;                  /* 0: IPv4, then IPv6 if on; 4 or 6: only that */
+    int          ciphers;                 /* TLS 1.3: 0 all, 1 AES-128-GCM only, 2 ChaCha20 only */
+    int          trace_fd;                /* curl -v: "* " notes, "> " the request, "< " the answers' headers (0: none) */
+    int          max_redirects;           /* 0: 10 */
+    const char*  user_agent;              /* NULL: the browser's */
+    /* out */
+    int          status;                  /* the HTTP status (after redirects) */
+    int          code;                    /* 0, or curl's exit code for what failed: 6 resolve, 7 connect,
+                                           * 23 write, 28 timeout, 35 TLS, 42 cancelled, 56 receive */
+    volatile unsigned long long got;      /* body bytes written */
+    volatile unsigned long long total;    /* the body's length (0: not known) */
+    volatile unsigned int rate;           /* bytes a second, lately */
+    unsigned int __pad;
+    char         reason[64];              /* "OK", "Not Found"... */
+    char         content_type[96];
+    char         location[512];           /* a redirect not followed: where it points */
+    char         err[160];                /* why it failed (-1) */
+} banana_http_prog_t;
 
 /* a camera picture (version 34: camera) */
 typedef struct {
@@ -770,6 +789,14 @@ typedef struct banana_api {
     /* version 38: a browser's tab (BANANA_WEBCTL_*, above): view's (-1:
      * none), op's in (len bytes) and out (cap bytes); what the op says, -1 */
     int (*web_ctl)(int view, int op, const void* in, unsigned int len, void* out, unsigned int cap);
+    /* version 38: req (method, url, headers, body, timeout_ms) with its
+     * answer's body written to fd as it comes (a file, a pipe, the
+     * terminal), prog (may be NULL: the defaults, a 2xx's body) its options
+     * and how far it is; cookie_view: a browser tab of the app's whose
+     * BANANA_WEBCTL_DLREQ gave this url - its cookies are sent (they stay in
+     * the kernel), -1 none. 0: the whole answer came (and what was wanted of
+     * it written); -1: prog->code, prog->err */
+    int (*http_save)(const banana_http_req_t* req, int fd, banana_http_prog_t* prog, int cookie_view);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0
