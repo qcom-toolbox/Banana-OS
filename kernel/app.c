@@ -1746,6 +1746,17 @@ static void a_win_media_keys(int win) { app_proc_t* p = cur(); if (p) appwin_set
 static int a_win_capture_mouse(int win,int capture) { app_proc_t* p=cur();return p?appwin_capture_mouse(win,p->id,capture):-1; }
 static int a_win_mouse_captured(int win) { app_proc_t* p=cur();return p?appwin_mouse_captured(win,p->id):-1; }
 static void a_win_wheel(int win) { app_proc_t* p = cur(); if (p) appwin_set_wheel(win, p->id); }
+/* the desktop's Start menu (apps/startmenu): only the system's program
+ * (its file in /apps/startmenu/, which only the package manager writes),
+ * as the desktop's user or root */
+static int a_win_popup(int w, int h) {
+    app_proc_t* p = cur();
+    if (!p || !gui_is_enabled()) return -1;
+    if (strncmp(p->exe, PKG_DIR "/startmenu/", sizeof(PKG_DIR "/startmenu/") - 1) != 0) return -1;
+    if (p->cred.uid != 0 && p->cred.uid != session_uid()) return -1;
+    return appwin_open_popup(p->id, w, h);
+}
+static void a_win_popup_done(int win) { app_proc_t* p = cur(); if (p) appwin_popup_done(win, p->id); }
 static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur(); if (p) appwin_set_resizable(win, p->id, mw, mh); }
 
 /* web views (webview.c): each belongs to the app that opened it */
@@ -3533,6 +3544,8 @@ static void spec_init(void) {
     SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in kernel/drvhost.c) */
     SPEC(web_ctl, "iiBiBi", 0);
     SPEC(http_save, "iiii", 0);         /* checked in it (the request and prog) */
+    SPEC(win_popup, "ii", 0);
+    SPEC(win_popup_done, "i", 0);
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -5624,6 +5637,8 @@ static void api_init(void) {
     g_api.drv_call = G(a_drv_call);
     g_api.web_ctl = G(a_web_ctl);
     g_api.http_save = G(a_http_save);
+    g_api.win_popup = G(a_win_popup);
+    g_api.win_popup_done = G(a_win_popup_done);
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */

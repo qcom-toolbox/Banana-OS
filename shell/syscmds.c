@@ -687,7 +687,26 @@ int syscmd_dispatch(const char* line) {
             fileops_clip_set(ptrs, n, !strcmp(argv[2], "cut"));
             return 1;
         }
-        terminal_writeln("usage: deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear");
+        /* the Start menu's (apps/startmenu) */
+        if (!strcmp(sub, "action") && argc == 3) {
+            if (gui_desktop_action(argv[2]) != 0) terminal_writeln("deskctl: no such action or app");
+            return 1;
+        }
+        if (!strcmp(sub, "show") && argc == 3) {
+            if (gui_show_path(argv[2]) != 0) terminal_writeln("deskctl: not a path");
+            return 1;
+        }
+        if ((!strcmp(sub, "pin") || !strcmp(sub, "unpin")) && argc == 3) {
+            if (gui_pin_target(argv[2], !strcmp(sub, "pin")) != 0) terminal_writeln("deskctl: not app:NAME");
+            return 1;
+        }
+        if (!strcmp(sub, "menu") && argc == 2) {
+            char out[1024];
+            gui_menu_info(out, sizeof(out));
+            terminal_write(out);
+            return 1;
+        }
+        terminal_writeln("usage: deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear | action WHAT | show PATH | pin|unpin app:NAME | menu");
        
         return 1;
     }

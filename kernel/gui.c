@@ -53,6 +53,7 @@ static int g_screenshot_requested;
 #include "../net/net.h"
 #include "../shell/shell.h"
 #include "startmenu.h"
+#include "progicons.h"
 #include "emojipick.h"
 #include "calpanel.h"
 #include "font.h"
@@ -270,240 +271,12 @@ static uint32_t vga_color_rgb(uint8_t c) {
     return pal[c & 0x0F];
 }
 
-/* the icons' own 3D edge (the icons keep their drawing) */
-static void icon_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    if (w <= 2 || h <= 2) return;
-    gfx_fill_rect(x, y, w, h, base);
-    gfx_fill_rect(x, y, w, 1, hi);
-    gfx_fill_rect(x, y, 1, h, hi);
-    gfx_fill_rect(x, y + h - 1, w, 1, lo);
-    gfx_fill_rect(x + w - 1, y, 1, h, lo);
-}
-
 /* the rest of the interface: flat and rounded (gfx.c) */
 static void draw_bevel_box(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
     if (w <= 2 || h <= 2) return;
     gfx_bevel(x, y, w, h, base, hi, lo);
 }
 
-
-/* The icons: 14x14 drawings, at g_is times their size (1 in the menus,
- * 2 on the desktop). IR: a rectangle in the icon's own coordinates. */
-static int g_is = 1;
-#define IR(dx, dy, w, h, c) gfx_fill_rect(x + (dx) * g_is, y + (dy) * g_is, (w) * g_is, (h) * g_is, (c))
-static void icon_bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) {
-    icon_bevel_box(x, y, w * g_is, h * g_is, base, hi, lo);
-}
-
-static void draw_icon_terminal(int x, int y, uint32_t bg) {
-    (void)bg;
-    icon_bevel(x, y, 14, 12, 0x00161D28u, 0x00475A78u, 0x000E1118u);
-    gfx_draw_text_cells(x + 2 * g_is, y + 2 * g_is, g_is, ">", 0x00E8EEF6u, 0x00161D28u);
-}
-
-static void draw_icon_files(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(0, 1, 6, 2, 0x00F4D35Eu);
-    IR(0, 3, 14, 9, 0x00F4D35Eu);
-    IR(1, 4, 12, 1, 0x00FFF1A8u);
-}
-
-/* a sheet of paper with lines */
-static void draw_icon_notepad(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(1, 0, 11, 12, 0x00F2F2EAu);
-    IR(1, 0, 11, 2, 0x005A86C8u);
-    for (int i = 0; i < 3; i++) IR(3, 4 + i * 3, 7, 1, 0x00808890u);
-}
-
-/* a little globe */
-static void draw_icon_browser(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(4, 0, 6, 12, 0x003A7BD5u);
-    IR(1, 2, 12, 8, 0x003A7BD5u);
-    IR(2, 1, 10, 10, 0x003A7BD5u);
-    IR(3, 3, 4, 3, 0x0057B65Au);
-    IR(8, 6, 3, 3, 0x0057B65Au);
-    IR(1, 6, 12, 1, 0x00A9CCF5u);
-    IR(6, 0, 1, 12, 0x00A9CCF5u);
-}
-
-/* four tiles */
-static void draw_icon_apps(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(1, 0, 5, 5, 0x003A7BD5u);
-    IR(8, 0, 5, 5, 0x0057B65Au);
-    IR(1, 7, 5, 5, 0x00F4D35Eu);
-    IR(8, 7, 5, 5, 0x00E07040u);
-}
-
-/* a little CPU graph */
-static void draw_icon_taskmgr(int x, int y, uint32_t bg) {
-    (void)bg;
-    icon_bevel(x, y, 14, 12, 0x00161D28u, 0x00475A78u, 0x000E1118u);
-    IR(2, 7, 2, 3, 0x0057B65Au);
-    IR(5, 4, 2, 6, 0x0057B65Au);
-    IR(8, 6, 2, 4, 0x0057B65Au);
-    IR(11, 2, 2, 8, 0x0057B65Au);
-}
-
-/* a screen with a chip in front */
-static void draw_icon_devmgr(int x, int y, uint32_t bg) {
-    (void)bg;
-    icon_bevel(x, y, 14, 10, 0x00C8D2E0u, 0x00EEF2F8u, 0x00566477u);
-    IR(2, 2, 10, 6, 0x002F7FD0u);
-    IR(5, 10, 4, 2, 0x00566477u);
-    IR(3, 12, 8, 2, 0x00566477u);
-    IR(7, 6, 7, 7, 0x00263241u);
-    IR(9, 8, 3, 3, 0x0057B65Au);
-}
-
-/* a disk drive with its partitions */
-static void draw_icon_diskmgr(int x, int y, uint32_t bg) {
-    (void)bg;
-    icon_bevel(x, y + 2, 14, 10, 0x00C8D2E0u, 0x00EEF2F8u, 0x00566477u);
-    IR(2, 4, 6, 4, 0x00203F9Au);
-    IR(9, 4, 3, 4, 0x00101010u);
-    IR(2, 9, 2, 1, 0x003CC35Au);
-}
-
-/* a gear */
-static void draw_icon_settings(int x, int y, uint32_t bg) {
-    const uint32_t c = 0x00C8D2E0u;
-    IR(5, 0, 4, 14, c);
-    IR(0, 5, 14, 4, c);
-    IR(2, 2, 10, 10, c);
-    IR(1, 1, 3, 3, c);
-    IR(10, 1, 3, 3, c);
-    IR(1, 10, 3, 3, c);
-    IR(10, 10, 3, 3, c);
-    IR(5, 5, 4, 4, bg);
-}
-
-static void draw_icon_install(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(5, 0, 4, 6, 0x0080E080u);           /* the arrow */
-    IR(2, 5, 10, 2, 0x0080E080u);
-    IR(4, 7, 6, 1, 0x0080E080u);
-    IR(6, 8, 2, 1, 0x0080E080u);
-    IR(0, 10, 14, 4, 0x00C8D2E0u);         /* the disk */
-    IR(10, 11, 2, 2, 0x0080E080u);
-}
-
-static __attribute__((unused)) void draw_icon_power(int x, int y, uint32_t bg) {
-    (void)bg;
-    icon_bevel(x, y, 12, 12, TC(0x412A2A), TC(0x764A4A), TC(0x170D0D));
-    gfx_draw_text_cells(x + 3 * g_is, y + 2 * g_is, g_is, "o", TC(0xFFFFFF), TC(0x412A2A));
-}
-
-/* Programs: a folder with app tiles in it */
-static __attribute__((unused)) void draw_icon_programs(int x, int y, uint32_t bg) {
-    (void)bg;
-    IR(0, 1, 6, 2, TC(0xD9B44A));
-    IR(0, 3, 14, 10, TC(0xD9B44A));
-    IR(2, 5, 4, 3, TC(0x3A7BD5));
-    IR(8, 5, 4, 3, TC(0x57B65A));
-    IR(2, 9, 4, 3, TC(0xE07040));
-    IR(8, 9, 4, 3, TC(0xF4F8FF));
-}
-
-/* an installed app's own picture (/apps/<name>/icon.png), decoded once at
- * 28 x 28; the colour of its four corners (when they agree) is see-through */
-#define PIC_N 28
-#define PIC_CACHE 24
-#define PIC_CLEAR 0xFF000000u
-typedef struct { char name[PKG_NAME_MAX]; int file; uint32_t size; int ok; uint32_t px[PIC_N * PIC_N]; } app_pic_t;
-static app_pic_t* g_pics;
-static int        g_pic_next;
-
-static const uint32_t* app_picture(const char* name) {
-    if (!name || !name[0] || strlen(name) >= PKG_NAME_MAX) return NULL;
-    char path[FS_PATH_LEN];
-    ksnprintf(path, sizeof(path), "%s/%s/icon.png", PKG_DIR, name);
-    int fi = fs_find_file(path);
-    if (fi < 0) return NULL;
-    fs_file_t* info = fs_file_info(fi);
-    uint32_t size = info ? info->size : 0;
-    if (!g_pics) g_pics = (app_pic_t*)kzalloc(sizeof(app_pic_t) * PIC_CACHE);
-    if (!g_pics) return NULL;
-    for (int i = 0; i < PIC_CACHE; i++)
-        if (g_pics[i].name[0] && !strcmp(g_pics[i].name, name)) {
-            if (g_pics[i].file == fi && g_pics[i].size == size) return g_pics[i].ok ? g_pics[i].px : NULL;
-            g_pics[i].name[0] = 0;                 /* the app was installed again */
-        }
-    app_pic_t* e = &g_pics[g_pic_next];
-    g_pic_next = (g_pic_next + 1) % PIC_CACHE;
-    kstrlcpy(e->name, name, sizeof(e->name));
-    e->file = fi;
-    e->size = size;
-    e->ok = 0;
-    if (size == 0 || size > (512u << 10)) return NULL;
-    fs_pin(fi);
-    fs_file_t* f = fs_get_file(fi);
-    image_t img;
-    char err[64];
-    if (f && f->content && image_decode((const uint8_t*)f->content, f->size, &img, err, sizeof(err)) == 0) {
-        for (int yy = 0; yy < PIC_N; yy++)
-            for (int xx = 0; xx < PIC_N; xx++) {
-                /* the average of the pixels this one covers */
-                int x0 = xx * img.w / PIC_N, x1 = (xx + 1) * img.w / PIC_N, y0 = yy * img.h / PIC_N, y1 = (yy + 1) * img.h / PIC_N;
-                if (x1 <= x0) x1 = x0 + 1;
-                if (y1 <= y0) y1 = y0 + 1;
-                uint32_t r = 0, g = 0, b = 0, n = 0;
-                for (int sy = y0; sy < y1 && sy < img.h; sy++)
-                    for (int sx = x0; sx < x1 && sx < img.w; sx++) {
-                        const uint8_t* q = img.rgb + ((long)sy * img.w + sx) * 3;
-                        r += q[0]; g += q[1]; b += q[2]; n++;
-                    }
-                if (!n) n = 1;
-                e->px[yy * PIC_N + xx] = (r / n) << 16 | (g / n) << 8 | (b / n);
-            }
-        const uint8_t* c = img.rgb;
-        const uint8_t* c2 = img.rgb + (long)(img.w - 1) * 3;
-        const uint8_t* c3 = img.rgb + (long)(img.h - 1) * img.w * 3;
-        const uint8_t* c4 = img.rgb + ((long)img.h * img.w - 1) * 3;
-        if (!memcmp(c, c2, 3) && !memcmp(c, c3, 3) && !memcmp(c, c4, 3)) {
-            uint32_t key = (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
-            for (int k = 0; k < PIC_N * PIC_N; k++) if (e->px[k] == key) e->px[k] = PIC_CLEAR;
-        }
-        image_free(&img);
-        e->ok = 1;
-    }
-    fs_unpin(fi);
-    return e->ok ? e->px : NULL;
-}
-
-/* an installed app: its picture, or a little window with its colour and
- * initial from its name */
-static const char* g_app_icon_name = "";
-static void draw_icon_app(int x, int y, uint32_t bg) {
-    (void)bg;
-    const uint32_t* pic = app_picture(g_app_icon_name);
-    if (pic) {
-        int n = 14 * g_is;                          /* 14 or 28 pixels */
-        for (int yy = 0; yy < n; yy++) {
-            const uint32_t* row = pic + (yy * PIC_N / n) * PIC_N;
-            int xx = 0;
-            while (xx < n) {                        /* runs of one colour: one rectangle */
-                uint32_t c = row[xx * PIC_N / n];
-                int run = 1;
-                while (xx + run < n && row[(xx + run) * PIC_N / n] == c) run++;
-                if (c != PIC_CLEAR) gfx_fill_rect(x + xx, y + yy, run, 1, c);
-                xx += run;
-            }
-        }
-        return;
-    }
-    static const uint32_t COLORS[6] = { 0x003A7BD5u, 0x0057B65Au, 0x00E07040u, 0x009B59B6u, 0x00D9B44Au, 0x0020A0A0u };
-    uint32_t h = 0;
-    for (const char* p = g_app_icon_name; *p; p++) h = h * 31u + (uint8_t)*p;
-    uint32_t c = COLORS[h % 6];
-    icon_bevel(x, y, 14, 13, 0x00E8ECF2u, 0x00FFFFFFu, 0x00707888u);
-    IR(0, 0, 14, 3, c);
-    char ini[2] = { g_app_icon_name[0] ? g_app_icon_name[0] : '?', 0 };
-    if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] = (char)(ini[0] - 32);
-    gfx_draw_text_cells(x + 3 * g_is, y + 4 * g_is, g_is, ini, c, 0x00E8ECF2u);
-}
 
 /* a tiny "photo" glyph: sky, sun, hill */
 static void clamp_win(const fb_info_t* fi, term_win_t* w) {
@@ -1646,24 +1419,24 @@ static int tb_button_at(const fb_info_t* fi, int mx, int my) {
 /* a little glyph per kind of window */
 static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
     int k = h >> 8, i = h & 0xFF;
-    if (k == WK_TERM) { draw_icon_terminal(x, y, bg); return; }
+    if (k == WK_TERM) { progicon_terminal(x, y, bg); return; }
     if (k == WK_APP) {
-        if (i == APP_FILES) draw_icon_files(x, y, bg);
-        else if (i == APP_BROWSER) draw_icon_browser(x, y, bg);
-        else if (i == APP_NOTEPAD) draw_icon_notepad(x, y, bg);
-        else if (i == APP_LAUNCHER) draw_icon_apps(x, y, bg);
-        else if (i == APP_SETTINGS) draw_icon_settings(x, y, bg);
-        else if (i == APP_INSTALLER) draw_icon_install(x, y, bg);
-        else if (i == APP_DEVMGR) draw_icon_devmgr(x, y, bg);
-        else if (i == APP_DISKMGR) draw_icon_diskmgr(x, y, bg);
-        else draw_icon_taskmgr(x, y, bg);
+        if (i == APP_FILES) progicon_files(x, y, bg);
+        else if (i == APP_BROWSER) progicon_browser(x, y, bg);
+        else if (i == APP_NOTEPAD) progicon_notepad(x, y, bg);
+        else if (i == APP_LAUNCHER) progicon_apps(x, y, bg);
+        else if (i == APP_SETTINGS) progicon_settings(x, y, bg);
+        else if (i == APP_INSTALLER) progicon_install(x, y, bg);
+        else if (i == APP_DEVMGR) progicon_devmgr(x, y, bg);
+        else if (i == APP_DISKMGR) progicon_diskmgr(x, y, bg);
+        else progicon_taskmgr(x, y, bg);
         return;
     }
     if (k == WK_APPWIN && appwin_is_terminal(i)) {
-        draw_icon_terminal(x, y, bg);
+        progicon_terminal(x, y, bg);
         return;
     }
-    icon_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);
+    progicon_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);
 }
 
 static void draw_taskbar_fb(const fb_info_t* fi) {
@@ -1790,7 +1563,7 @@ static void capture_view(gui_view_t* v, uint32_t sec) {
         v->app_sig[a] = g_apps[a].signature();
         v->app_min[a] = g_app_min[a];
     }
-    v->ctx_sig = ctxmenu_signature() ^ (g_menu_open ? startmenu_signature() : 0) ^ (uint32_t)g_start_hover * 0x9E37u;
+    v->ctx_sig = ctxmenu_signature() ^ (uint32_t)g_start_hover * 0x9E37u;
     v->tb_gen = g_tb_gen;
     /* the window manager: the stacking order, desktops, on-top flags, the snap preview */
     uint32_t s = (uint32_t)g_nz * 31u + (uint32_t)g_cur_desk * 7919u + (uint32_t)g_desk_osd;
@@ -2193,15 +1966,15 @@ static void desk_cell(const fb_info_t* fi, int i, int* x, int* y) {
 
 static void desk_icon(int act, int x, int y, const char* app) {
     switch (act) {
-    case ACT_TERMINAL: draw_icon_terminal(x, y, 0); break;
-    case ACT_FILES:    draw_icon_files(x, y, 0); break;
-    case ACT_BROWSER:  draw_icon_browser(x, y, 0); break;
-    case ACT_NOTEPAD:  draw_icon_notepad(x, y, 0); break;
-    case ACT_APPS:     draw_icon_apps(x, y, 0); break;
-    case ACT_TASKMGR:  draw_icon_taskmgr(x, y, 0); break;
-    case ACT_SETTINGS: draw_icon_settings(x, y, 0x00303A48u); break;
-    case ACT_INSTALL:  draw_icon_install(x, y, 0); break;
-    default:           g_app_icon_name = app; draw_icon_app(x, y, 0); break;
+    case ACT_TERMINAL: progicon_terminal(x, y, 0); break;
+    case ACT_FILES:    progicon_files(x, y, 0); break;
+    case ACT_BROWSER:  progicon_browser(x, y, 0); break;
+    case ACT_NOTEPAD:  progicon_notepad(x, y, 0); break;
+    case ACT_APPS:     progicon_apps(x, y, 0); break;
+    case ACT_TASKMGR:  progicon_taskmgr(x, y, 0); break;
+    case ACT_SETTINGS: progicon_settings(x, y, 0x00303A48u); break;
+    case ACT_INSTALL:  progicon_install(x, y, 0); break;
+    default:           progicon_app(app, x, y, 0); break;
     }
 }
 
@@ -2237,7 +2010,7 @@ static void desk_link_icon(const desk_item_t* d, int x, int y) {
 }
 
 static void draw_desktop_icons(const fb_info_t* fi) {
-    g_is = 2;                                   /* 28 x 28 */
+    progicon_scale = 2;                                   /* 28 x 28 */
     for (int i = 0; i < g_ndesk; i++) {
         int x, y;
         desk_cell(fi, i, &x, &y);
@@ -2253,7 +2026,7 @@ static void draw_desktop_icons(const fb_info_t* fi) {
         }
         gfx_draw_label(x + CELL_W / 2, y + 40, CELL_W - 6, g_desk[i].label, TC(0xFFFFFF), sel ? TC(0x315A9C) : 0);   /* (white on the wallpaper, whatever the theme) */
     }
-    g_is = 1;
+    progicon_scale = 1;
 }
 
 /* the icon under (mx, my), or -1 */
@@ -2274,90 +2047,48 @@ static void do_action(int act);
 static void run_app(const char* name);
 static char g_prog_names[CTX_MAX_ITEMS][PKG_NAME_MAX];
 
-/* ── the Start menu (kernel/startmenu.c) asks for these ──────────── */
+/* ── the Start menu: apps/startmenu, a popup window in ring 3 ───────
+ * It runs as the desktop's user, started with the desktop and again if it
+ * ends; the desktop shows it (appwin_popup_show) above the Start button
+ * and hands it the pointer and the keys while it is open. What it asks
+ * for comes back through deskctl (gui_desktop_action, gui_pin_target,
+ * gui_show_path), done here on the desktop's own thread. */
+static void pins_load(void);
+static uint32_t g_menu_wait;                 /* asked for while its app starts: since (ms, | 1) */
+static int      g_pend_act = -1;             /* asked for by the menu: done by the desktop's loop */
+static char     g_pend_app[PKG_NAME_MAX];
+static char     g_pend_path[FS_PATH_LEN];
 
-static void sm_action(int sm) {
-    int act = -1;
-    switch (sm) {
-    case SM_TERMINAL: act = ACT_TERMINAL; break;
-    case SM_FILES:    act = ACT_FILES; break;
-    case SM_BROWSER:  act = ACT_BROWSER; break;
-    case SM_NOTEPAD:  act = ACT_NOTEPAD; break;
-    case SM_APPS:     act = ACT_APPS; break;
-    case SM_TASKMGR:  act = ACT_TASKMGR; break;
-    case SM_DEVMGR:  act = ACT_DEVMGR; break;
-    case SM_DISKMGR: act = ACT_DISKMGR; break;
-    case SM_SETTINGS: act = ACT_SETTINGS; break;
-    case SM_INSTALL:  act = ACT_INSTALL; break;
-    case SM_SHUTDOWN: act = ACT_SHUTDOWN; break;
-    case SM_RESTART:  act = ACT_RESTART; break;
-    case SM_LOCK:     act = ACT_LOCK; break;
-    case SM_SWITCH:   act = ACT_SWITCH; break;
-    case SM_QUIT:     act = ACT_QUIT; break;
-    case SM_SLEEP:    act = ACT_SLEEP; break;
-    }
-    g_menu_open = 0;
+static void startmenu_ensure(void) {
+    static uint32_t started;
+    static int warned;
+    int o = appwin_popup_owner();
+    if (o >= 0 && app_uid(o) >= 0 && (uint32_t)app_uid(o) != session_uid()) { app_kill(o); return; }   /* another user's */
+    if (o >= 0 || (started && timer_ms() - started < 3000)) return;
+    started = timer_ms() | 1;
+    char err[96];
+    if (pkg_run("startmenu", 0, NULL, 1, err, sizeof(err)) < 0 && !warned) { klog("gui: the Start menu: %s\n", err); warned = 1; }
+}
+
+static void menu_show(const fb_info_t* fi) {
+    int bottom = (int)fi->height - BAR_H;
+    appwin_popup_show(0, bottom, bottom - 2);
+}
+
+/* the Start menu opens (graphics mode) */
+static void start_open(void) {
+    appwin_release_mouse();
+    ctxmenu_close();
+    g_sub_slot = -1;
+    g_menu_open = 1;
     g_force_redraw = 1;
-    if (act >= 0) do_action(act);
-}
-
-static void sm_run_app(const char* name) { g_force_redraw = 1; run_app(name); }
-
-/* a right-click on a program in the Start menu: open it, a shortcut to it
- * on the desktop, pin it to the taskbar */
-enum { SMM_OPEN = 1, SMM_DESKTOP, SMM_PIN, SMM_UNPIN };
-static struct { int sm, act; char app[PKG_NAME_MAX], label[48]; } g_smm;
-static int sm_act(int sm) {
-    switch (sm) {
-    case SM_TERMINAL: return ACT_TERMINAL;
-    case SM_FILES:    return ACT_FILES;
-    case SM_BROWSER:  return ACT_BROWSER;
-    case SM_NOTEPAD:  return ACT_NOTEPAD;
-    case SM_APPS:     return ACT_APPS;
-    case SM_TASKMGR:  return ACT_TASKMGR;
-    case SM_DEVMGR:   return ACT_DEVMGR;
-    case SM_DISKMGR:  return ACT_DISKMGR;
-    case SM_SETTINGS: return ACT_SETTINGS;
-    }
-    return ACT_RUN_APP;
-}
-static void sm_menu_cb(int id, void* arg) {
-    (void)arg;
-    if (id == SMM_OPEN) {
-        g_menu_open = 0;
-        if (g_smm.sm) sm_action(g_smm.sm); else sm_run_app(g_smm.app);
-    } else if (id == SMM_DESKTOP) {
-        char target[PKG_NAME_MAX + 24];
-        static const char* const NAMES[] = { [SM_TERMINAL] = "Terminal", [SM_FILES] = "Files", [SM_BROWSER] = "Browser",
-            [SM_NOTEPAD] = "Notepad", [SM_APPS] = "Apps", [SM_TASKMGR] = "Task Manager", [SM_SETTINGS] = "Settings",
-            [SM_DEVMGR] = "Device Manager", [SM_DISKMGR] = "Disk Management" };
-        const char* n = g_smm.sm > 0 && g_smm.sm < (int)(sizeof(NAMES) / sizeof(NAMES[0])) ? NAMES[g_smm.sm] : NULL;
-        if (g_smm.sm && !n) return;
-        ksnprintf(target, sizeof(target), "app:%s", g_smm.sm ? n : g_smm.app);
-        gui_desktop_shortcut(g_smm.label, target);
-    } else if (id == SMM_PIN) pin_add(g_smm.act, g_smm.app);
-    else if (id == SMM_UNPIN) { int p = pin_find(g_smm.act, g_smm.app); if (p >= 0) pin_remove(p); }
-    g_force_redraw = 1;
-}
-static int sm_rclick(const fb_info_t* fi, int mx, int my) {
-    if (!startmenu_program_at(fi, mx, my, &g_smm.sm, g_smm.app, sizeof(g_smm.app), g_smm.label, sizeof(g_smm.label))) return 0;
-    g_smm.act = sm_act(g_smm.sm);
-    if (g_smm.act != ACT_RUN_APP) g_smm.app[0] = 0;
-    int pinned = pin_find(g_smm.act, g_smm.app) >= 0;
-    ctx_item_t items[] = {
-        { _("Open"), SMM_OPEN, 0 },
-        { CTX_SEP, 0, 0 },
-        { _("Add to desktop"), SMM_DESKTOP, 0 },
-        { pinned ? _("Unpin from taskbar") : _("Pin to taskbar"), pinned ? SMM_UNPIN : SMM_PIN, 0 },
-    };
-    ctxmenu_open(mx, my, items, 4, sm_menu_cb, NULL);
-    return 1;
+    const fb_info_t* fi = fb_info();
+    if (appwin_popup_owner() >= 0 && fi) { menu_show(fi); g_menu_wait = 0; }
+    else { g_menu_wait = timer_ms() | 1; startmenu_ensure(); }
 }
 
 /* a folder opens in Files; a file: its folder, with it selected */
-static void sm_open_path(const char* path) {
-    g_menu_open = 0;
-    g_force_redraw = 1;
+static void show_path(const char* path) {
     if (strcmp(path, "/") == 0 || fs_find_dir(path) >= 0) {
         files_run(path, NULL, 0, 0);
     } else {
@@ -2370,40 +2101,99 @@ static void sm_open_path(const char* path) {
     }
 }
 
-static void sm_close(void) { g_menu_open = 0; g_force_redraw = 1; }
-
-static void sm_program_icon(int sm, const char* app, int x, int y, int big, uint32_t bg) {
-    g_is = big ? 2 : 1;
-    switch (sm) {
-    case SM_TERMINAL: draw_icon_terminal(x, y, bg); break;
-    case SM_FILES:    draw_icon_files(x, y, bg); break;
-    case SM_BROWSER:  draw_icon_browser(x, y, bg); break;
-    case SM_NOTEPAD:  draw_icon_notepad(x, y, bg); break;
-    case SM_APPS:     draw_icon_apps(x, y, bg); break;
-    case SM_TASKMGR:  draw_icon_taskmgr(x, y, bg); break;
-    case SM_DEVMGR:  draw_icon_devmgr(x, y, bg); break;
-    case SM_DISKMGR: draw_icon_diskmgr(x, y, bg); break;
-    case SM_SETTINGS: draw_icon_settings(x, y, bg); break;
-    case SM_INSTALL:  draw_icon_install(x, y, bg); break;
-    default:          g_app_icon_name = app ? app : ""; draw_icon_app(x, y, bg); break;
+/* each pass of the desktop's loop: the menu shown while it is open, hidden
+ * when not; what it asked for done; its app kept running */
+static void menu_sync(const fb_info_t* fi) {
+    int shown = appwin_popup_shown();
+    if (g_menu_open && !shown) {
+        if (g_menu_wait && appwin_popup_owner() >= 0) { menu_show(fi); g_menu_wait = 0; }
+        else if (!g_menu_wait || timer_ms() - g_menu_wait > 5000) { g_menu_open = 0; g_menu_wait = 0; }
+        g_force_redraw = 1;
+    } else if (!g_menu_open && shown) {
+        appwin_popup_hide();
+        g_force_redraw = 1;
     }
-    g_is = 1;
+    if (!g_menu_open) g_menu_wait = 0;
+    if (g_pend_act >= 0 || g_pend_app[0] || g_pend_path[0]) {
+        int act = g_pend_act;
+        char app[PKG_NAME_MAX], path[FS_PATH_LEN];
+        kstrlcpy(app, g_pend_app, sizeof(app));
+        kstrlcpy(path, g_pend_path, sizeof(path));
+        g_pend_act = -1;
+        g_pend_app[0] = g_pend_path[0] = 0;
+        g_menu_open = 0;
+        g_force_redraw = 1;
+        if (path[0]) show_path(path);
+        if (app[0]) run_app(app);
+        if (act >= 0) do_action(act);
+    }
+    if (!g_menu_open) startmenu_ensure();
 }
 
-/* the Start menu opens (graphics mode) */
-static void start_open(void) {
-    appwin_release_mouse();
-    static int ready;
-    if (!ready) {
-        startmenu_host_t h = { sm_action, sm_run_app, sm_open_path, sm_close, sm_program_icon, installer_available };
-        startmenu_init(&h);
-        ready = 1;
+/* "app:NAME": a built-in program (Terminal, Files, ...) or an installed app */
+static int target_act(const char* target, const char** app) {
+    if (strncasecmp(target, "app:", 4) || !target[4]) return -2;
+    int act = builtin_act(target + 4);
+    *app = act >= 0 ? NULL : target + 4;
+    return act >= 0 ? act : ACT_RUN_APP;
+}
+
+int gui_desktop_action(const char* what) {
+    static const struct { const char* n; int act; } P[] = {
+        { "shutdown", ACT_SHUTDOWN }, { "restart", ACT_RESTART }, { "lock", ACT_LOCK }, { "switch", ACT_SWITCH },
+        { "quit", ACT_QUIT }, { "sleep", ACT_SLEEP }, { "install", ACT_INSTALL },
+    };
+    for (int i = 0; i < (int)(sizeof(P) / sizeof(P[0])); i++)
+        if (!strcmp(what, P[i].n)) {
+            if (P[i].act == ACT_INSTALL && !installer_available()) return -1;
+            g_pend_act = P[i].act;
+            return 0;
+        }
+    const char* app = NULL;
+    int act = target_act(what, &app);
+    if (act == -2) return -1;
+    if (act == ACT_RUN_APP) {
+        pkg_info_t info;
+        if (pkg_get(app, &info) != 0) return -1;
+        kstrlcpy(g_pend_app, app, sizeof(g_pend_app));
+    } else {
+        g_pend_act = act;
     }
-    ctxmenu_close();
-    g_sub_slot = -1;
-    startmenu_reset();
-    g_menu_open = 1;
-    g_force_redraw = 1;
+    return 0;
+}
+
+int gui_show_path(const char* path) {
+    if (!path || path[0] != '/') return -1;
+    kstrlcpy(g_pend_path, path, sizeof(g_pend_path));
+    return 0;
+}
+
+int gui_pin_target(const char* target, int on) {
+    const char* app = NULL;
+    int act = target_act(target, &app);
+    if (act == -2) return -1;
+    int i = pin_find(act, app);
+    if (on && i < 0) pin_add(act, app);
+    if (!on && i >= 0) pin_remove(i);
+    return 0;
+}
+
+/* for the menu (deskctl menu): what it may offer, and what is pinned */
+int gui_menu_info(char* out, int cap) {
+    char reason[160];
+    const user_t* people[2];
+    int o = ksnprintf(out, (size_t)cap, "installer %d\nsleep %d\nusers %d\n", installer_available() ? 1 : 0,
+                      acpi_s3_status(reason, sizeof(reason)) == 0 ? 1 : 0, users_people(people, 2));
+    if (g_npins < 0) pins_load();
+    static const char* const NAMES[] = { [ACT_TERMINAL] = "Terminal", [ACT_FILES] = "Files", [ACT_BROWSER] = "Browser",
+        [ACT_NOTEPAD] = "Notepad", [ACT_APPS] = "Apps", [ACT_TASKMGR] = "Task Manager", [ACT_SETTINGS] = "Settings",
+        [ACT_DEVMGR] = "Device Manager", [ACT_DISKMGR] = "Disk Management" };
+    for (int i = 0; i < g_npins && o < cap - 40; i++) {
+        int a = g_pins[i].act;
+        const char* n = a == ACT_RUN_APP ? g_pins[i].app : a >= 0 && a < (int)(sizeof(NAMES) / sizeof(NAMES[0])) ? NAMES[a] : NULL;
+        if (n) o += ksnprintf(out + o, (size_t)(cap - o), "pinned app:%s\n", n);
+    }
+    return o;
 }
 
 static void programs_cb(int id, void* arg) {
@@ -2753,7 +2543,7 @@ static void render_overlays(const fb_info_t* fi, int mx, int my) {
     }
 
     /* the Start menu */
-    if (g_menu_open) startmenu_draw(fi);
+    if (g_menu_open) appwin_popup_draw();
 
     draw_volume_osd(fi);
     notify_draw_toast(fi);
@@ -3377,6 +3167,8 @@ static void gui_poll_body(void) {
             theme_init();                   /* the built-in and installed themes, the one chosen */
         }
 
+        if (!task_is_background()) menu_sync(fi);
+
         /* (the timer interrupt moves the pointer too: interrupts off while it changes here) */
         g_scr_w = (int)fi->width;
         g_scr_h = (int)fi->height;
@@ -3409,8 +3201,8 @@ static void gui_poll_body(void) {
             g_force_redraw = 1;
         } else if (ms.dz && ep_is_open() && ep_wheel(fi, BAR_H, mx, my, ms.dz)) {
             g_force_redraw = 1;
-        } else if (ms.dz && g_menu_open && startmenu_contains(fi, mx, my)) {
-            startmenu_wheel(ms.dz);
+        } else if (ms.dz && g_menu_open && appwin_popup_contains(mx, my)) {
+            appwin_popup_wheel(ms.dz);
         } else if (ms.dz) {
             /* the wheel scrolls the window under the mouse */
             int h = z_at(mx, my);
@@ -3457,7 +3249,12 @@ static void gui_poll_body(void) {
         /* the Start menu follows the pointer, and its submenus open by
          * themselves under it - Windows 95 style */
         if (!ctxmenu_is_open()) g_sub_slot = -1;
-        if (g_menu_open && !ctxmenu_contains(mx, my)) startmenu_hover(fi, mx, my);
+        {
+            static int lmx = -1, lmy = -1, was;        /* (just shown: where the pointer is, for its highlight) */
+            int sh = g_menu_open && appwin_popup_shown();
+            if (sh && (mx != lmx || my != lmy || !was)) appwin_popup_mouse(mx, my, 0);
+            lmx = mx; lmy = my; was = sh;
+        }
         {
             int sh = my >= bar_y && mx >= START_X && mx < START_X + START_W;
             if (sh != g_start_hover) g_start_hover = sh;
@@ -3468,10 +3265,10 @@ static void gui_poll_body(void) {
             click = rclick = 0;
         }
 
-        if (rclick && g_menu_open && startmenu_contains(fi, mx, my)) {
-            /* in the Start menu: a program's menu (the Start menu stays open), else nothing */
+        if (rclick && g_menu_open && appwin_popup_contains(mx, my)) {
+            /* in the Start menu: its own menu (a program's) */
             ctxmenu_close();
-            sm_rclick(fi, mx, my);
+            appwin_popup_mouse(mx, my, 2);
             rclick = 0;
         }
         if (rclick) {
@@ -3561,7 +3358,7 @@ static void gui_poll_body(void) {
 
             /* click in menu items (the open menu is above every window) */
             if (click && g_menu_open) {
-                if (startmenu_contains(fi, mx, my)) { startmenu_click(fi, mx, my); click = 0; }
+                if (appwin_popup_contains(mx, my)) { appwin_popup_mouse(mx, my, 1); click = 0; }
                 if (!g_gui_enabled) return;
                 if (click) g_menu_open = 0;   /* a click elsewhere closes the menu */
             }
@@ -4209,7 +4006,11 @@ int gui_handle_arrow(char esc_code) {
         if (desk_arrow(esc_code)) return 1;
     }
     if (!g_menu_open) return 0;
-    if (gfx_available() && g_gui_enabled) { startmenu_arrow(esc_code); return 1; }
+    if (gfx_available() && g_gui_enabled) {
+        appwin_popup_key(esc_code == 'A' ? BANANA_KEY_UP : esc_code == 'B' ? BANANA_KEY_DOWN :
+                         esc_code == 'C' ? BANANA_KEY_RIGHT : esc_code == 'D' ? BANANA_KEY_LEFT : 0);
+        return 1;
+    }
     if (esc_code == 'A') { /* up */
         if (g_menu_sel > 0) g_menu_sel--;
         draw_menu();
@@ -4270,8 +4071,7 @@ int gui_handle_key(char c) {
     }
     if (!g_menu_open) return 0;
     if (gfx_available()) {                      /* the Windows 7 menu: typing searches */
-        if (c == 27) startmenu_escape();
-        else startmenu_key(c);
+        appwin_popup_key((unsigned char)c);
         g_force_redraw = 1;
         return 1;
     }
@@ -4535,10 +4335,10 @@ static void kb_card(int x, int y, int w, int h, int handle, int sel, int big) {
         gfx_fill_rect(x - 3, y - 3, w + 6, 3, TC(0xFFD34E)); gfx_fill_rect(x - 3, y + h, w + 6, 3, TC(0xFFD34E));
         gfx_fill_rect(x - 3, y - 3, 3, h + 6, TC(0xFFD34E)); gfx_fill_rect(x + w, y - 3, 3, h + 6, TC(0xFFD34E));
     }
-    int saved = g_is;
-    g_is = big ? 2 : 1;
+    int saved = progicon_scale;
+    progicon_scale = big ? 2 : 1;
     draw_win_glyph(handle, x + w / 2 - (big ? 14 : 7), y + (big ? 16 : 10), bg);
-    g_is = saved;
+    progicon_scale = saved;
     char t[48];
     win_title(handle, t, sizeof(t));
     int maxc = (w - 12) / 8;
@@ -5395,10 +5195,10 @@ static void pins_draw(const fb_info_t* fi) {
         int run = pin_running(i);
         uint32_t bg = TC(0x192026);
         if (run) gfx_fill_rect(x + 4, bar_y + BAR_H - 4, PIN_W - 8, 2, TC(0x68A8F0));
-        int saved = g_is;
-        g_is = 1;
+        int saved = progicon_scale;
+        progicon_scale = 1;
         desk_icon(g_pins[i].act, x + (PIN_W - 14) / 2 - 2, bar_y + 7, g_pins[i].app);
-        g_is = saved;
+        progicon_scale = saved;
         (void)bg;
     }
     if (g_npins) gfx_fill_rect(PINS_X + g_npins * PIN_W + 1, bar_y + 6, 1, BAR_H - 12, TC(0x4F5A6E));

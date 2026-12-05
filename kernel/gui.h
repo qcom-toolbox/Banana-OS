@@ -62,6 +62,14 @@ int gui_open_settings_page(int page);   /* SETTINGS_PAGE_* */
 int gui_open_settings(void);   /* the Settings window (0 without the desktop) */
 int gui_open_settings_app(const char* name);   /* Settings > Apps (name selected, or NULL) */
 int  gui_open_installer(void);       /* the live CD's installer window; 0 if not here */
+/* what the Start menu (apps/startmenu) asks for, through deskctl: done by
+ * the desktop's loop. An action: shutdown, restart, lock, switch, quit,
+ * sleep, install, or app:NAME (Terminal, Files, ... or an installed app).
+ * 0, or -1 (no such thing) */
+int  gui_desktop_action(const char* what);
+int  gui_show_path(const char* path);          /* a folder in Files; a file: selected in its folder */
+int  gui_pin_target(const char* target, int on);   /* app:NAME on / off the taskbar */
+int  gui_menu_info(char* out, int cap);        /* installer, sleep, users, pinned lines */
 void gui_text_changed(void);
 /* drag and drop: Files (and the desktop) hand the desktop what is dragged;
  * it follows the mouse and lands where the button comes up */

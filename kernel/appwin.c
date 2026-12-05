@@ -42,6 +42,7 @@ typedef struct {
     int       fullscreen, fx, fy, fw, fh;
     int       snapped;             /* in a half or quarter of the screen (sx.. restore it) */
     int       hidden;              /* on another virtual desktop (kernel/gui.c): not shown */
+    int       popup;               /* the desktop's popup (appwin_open_popup): no frame, not in g_order */
     uint32_t  title_ms;
     int       wheel;               /* wants BANANA_EV_WHEEL (win_wheel) */
     char    (*drop)[FS_PATH_LEN];  /* the last files dropped on it */
@@ -475,7 +476,7 @@ int appwin_resize_cursor(int mx, int my) {
 uint32_t appwin_signature(void) {
     uint32_t s = g_gen * 2654435761u ^ (uint32_t)g_focused * 97u;
     for (int i = 0; i < APPWIN_MAX; i++)
-        if (g_w[i].used) s ^= (g_w[i].gen + 1) * 40503u * (uint32_t)(i + 1) ^ (uint32_t)(g_w[i].x << 16 | g_w[i].y);
+        if (g_w[i].used && !(g_w[i].popup && g_w[i].hidden)) s ^= (g_w[i].gen + 1) * 40503u * (uint32_t)(i + 1) ^ (uint32_t)(g_w[i].x << 16 | g_w[i].y);
     return s;
 }
 
@@ -851,7 +852,7 @@ void appwin_key_esc(void) {
 /* ── taskbar / Task Manager ───────────────────────────────────────── */
 
 int appwin_info(int id, char* title, int cap, int* minimized) {
-    if (id < 0 || id >= APPWIN_MAX || !g_w[id].used) return 0;
+    if (id < 0 || id >= APPWIN_MAX || !g_w[id].used || g_w[id].popup) return 0;
     if (title) kstrlcpy(title, g_w[id].title, (size_t)cap);
     if (minimized) *minimized = g_w[id].min;
     return 1;
@@ -863,7 +864,7 @@ int appwin_of_app(const char* name) {
     app_info_t apps[APP_MAX];
     int n = app_snapshot(apps, APP_MAX);
     for (int id = 0; id < APPWIN_MAX; id++) {
-        if (!g_w[id].used) continue;
+        if (!g_w[id].used || g_w[id].popup) continue;
         for (int i = 0; i < n && i < APP_MAX; i++)
             if (apps[i].id == g_w[id].owner && !strcmp(apps[i].name, name)) return id;
     }
@@ -952,4 +953,122 @@ int appwin_media_key(int k) {
     if (!key) return 0;
     push_simple(&g_w[g_media_win], BANANA_EV_KEY, 0, 0, 0, key);
     return 1;
+}
+
+/* ── the desktop's popup: the Start menu (apps/startmenu) ─────────────
+ * A window with no frame that is not in the windows' order, the taskbar or
+ * the Task Manager: hidden until the desktop shows it above the taskbar
+ * (BANANA_EV_SHOW), hidden again by the desktop (BANANA_EV_HIDE: a click
+ * elsewhere, the Start button, Ctrl+T) or by the app (win_popup_done,
+ * after it started something). While it is shown the desktop hands it the
+ * pointer, the wheel and the keys; its BANANA_CLEAR pixels are not drawn
+ * (its rounded corners). One at a time. */
+static int g_popup = -1;
+static int g_popup_shown;
+
+static awin_t* popup(void) {
+    if (g_popup < 0 || !g_w[g_popup].used || !g_w[g_popup].popup) { g_popup = -1; g_popup_shown = 0; return NULL; }
+    return &g_w[g_popup];
+}
+
+int appwin_open_popup(int app, int w, int h) {
+    if (popup()) return -1;
+    int id = open_win(app, "", w, h, 1);
+    if (id < 0) return -1;
+    unlink_order(id);
+    g_new_window = 0;
+    memset32(g_w[id].px, BANANA_CLEAR, (size_t)g_w[id].cw * (size_t)g_w[id].ch);     /* (nothing shown until it draws) */
+    memset32(g_w[id].shown, BANANA_CLEAR, (size_t)g_w[id].cw * (size_t)g_w[id].ch);
+    g_w[id].popup = 1;
+    g_w[id].hidden = 1;
+    g_popup = id;
+    g_popup_shown = 0;
+    g_gen++;
+    return id;
+}
+
+int appwin_popup_owner(void) { awin_t* w = popup(); return w ? w->owner : -1; }
+int appwin_popup_shown(void) { return popup() && g_popup_shown; }
+
+/* shown at x, its bottom at `bottom` (the taskbar's top), at most max_h high */
+void appwin_popup_show(int x, int bottom, int max_h) {
+    awin_t* w = popup();
+    if (!w) return;
+    int h = w->pending ? w->ph : w->ch;
+    if (h > max_h && max_h >= 16) {             /* a smaller screen: a smaller menu (BANANA_EV_RESIZE) */
+        w->pending = 1;
+        w->pw = w->cw;
+        w->ph = h = max_h;
+        push_simple(w, BANANA_EV_RESIZE, w->cw, max_h, 0, 0);
+    }
+    w->x = x;
+    w->y = bottom - h;
+    w->hidden = 0;
+    g_popup_shown = 1;
+    g_esc = 0;
+    push_simple(w, BANANA_EV_SHOW, scr_w(), scr_h(), 0, 0);
+    g_gen++;
+}
+
+static void popup_hide(int tell) {
+    awin_t* w = popup();
+    if (!w || !g_popup_shown) return;
+    g_popup_shown = 0;
+    w->hidden = 1;
+    if (tell) push_simple(w, BANANA_EV_HIDE, 0, 0, 0, 0);
+    g_gen++;
+}
+void appwin_popup_hide(void) { popup_hide(1); }
+void appwin_popup_done(int id, int owner) { if (get(id, owner) && id == g_popup) popup_hide(0); }
+
+int appwin_popup_contains(int mx, int my) {
+    awin_t* w = popup();
+    int h = w ? w->ch : 0;
+    return w && g_popup_shown && mx >= w->x && mx < w->x + w->cw && my >= w->y && my < w->y + h;
+}
+
+/* the pointer: a move (button 0), a press (1 left, 2 right) - a press comes
+ * with its release */
+void appwin_popup_mouse(int mx, int my, int button) {
+    awin_t* w = popup();
+    if (!w || !g_popup_shown) return;
+    int x = mx - w->x, y = my - w->y;
+    if (!button) { push_simple(w, BANANA_EV_MOUSE_MOVE, x, y, 0, 0); return; }
+    push_simple(w, BANANA_EV_MOUSE_DOWN, x, y, button, 0);
+    push_simple(w, BANANA_EV_MOUSE_UP, x, y, button, 0);
+}
+
+void appwin_popup_wheel(int dz) {
+    awin_t* w = popup();
+    if (w && g_popup_shown && dz) push_simple(w, BANANA_EV_WHEEL, 0, dz, 0, 0);
+}
+
+void appwin_popup_key(int key) {
+    awin_t* w = popup();
+    if (w && g_popup_shown && key) push_simple(w, BANANA_EV_KEY, 0, 0, 0, key);
+}
+
+/* drawn over everything but the pointer: a soft shadow, then its picture */
+void appwin_popup_draw(void) {
+    awin_t* w = popup();
+    if (!w || !g_popup_shown) return;
+    int stride, tw, th;
+    uint32_t* dst = fb_target(&stride, &tw, &th);
+    if (!dst) return;
+    gfx_soft_shadow(w->x, w->y, w->cw, w->ch, 10, 16, 4, 130);
+    uintptr_t f = aw_lock();
+    if (w->shown) {
+        for (int y = 0; y < w->ch; y++) {
+            int ty = w->y + y;
+            if (ty < 0 || ty >= th) continue;
+            const uint32_t* s = w->shown + (size_t)y * (size_t)w->cw;
+            uint32_t* d = dst + (size_t)ty * (size_t)stride;
+            for (int x = 0; x < w->cw; x++) {
+                int tx = w->x + x;
+                if (tx >= 0 && tx < tw && s[x] != BANANA_CLEAR) d[tx] = s[x];
+            }
+        }
+    }
+    aw_unlock(f);
+    w->drawn_gen = w->gen;
 }

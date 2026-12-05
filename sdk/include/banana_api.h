@@ -101,6 +101,10 @@ typedef struct {
                                       key = how many - win_dropped() gives their paths */
 #define BANANA_EV_MOUSE_REL   10   /* v20: captured motion, x/y = dx/dy, right/down positive */
 #define BANANA_EV_CAPTURE     11   /* v20: x = 1 captured / 0 released; buttons = held mask */
+#define BANANA_EV_SHOW        12   /* (win_popup) the desktop shows it: x, y = the screen's size */
+#define BANANA_EV_HIDE        13   /* (win_popup) the desktop hid it (a click elsewhere, the Start button) */
+/* (win_popup) a pixel the desktop does not draw: what is under it shows */
+#define BANANA_CLEAR          0xFF000000u
 
 /* key_mods() */
 #define BANANA_MOD_SHIFT 1
@@ -797,6 +801,14 @@ typedef struct banana_api {
      * the kernel), -1 none. 0: the whole answer came (and what was wanted of
      * it written); -1: prog->code, prog->err */
     int (*http_save)(const banana_http_req_t* req, int fd, banana_http_prog_t* prog, int cookie_view);
+    /* win_popup: the desktop's Start menu - a window with no frame, hidden
+     * until the desktop shows it above the taskbar (BANANA_EV_SHOW) and hands
+     * it the pointer and the keys; hidden again by the desktop
+     * (BANANA_EV_HIDE) or by win_popup_done. Only for the system's startmenu,
+     * run as the desktop's user; one at a time. Its id (win_pixels,
+     * win_update, win_event, win_close as any window), or -1. */
+    int  (*win_popup)(int w, int h);
+    void (*win_popup_done)(int win);
 } banana_api_t;
 
 #define BANANA_SIG_DEFAULT 0

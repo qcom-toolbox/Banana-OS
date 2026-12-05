@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -364,6 +364,42 @@ compressed swap: Zswapped, Zswap, SwapDisk, SwapDiskTotal, ZswapOn). The
 `tools/test_free_uptime_vm.py`: 5 checks. 20 runs: free 499 ms, uptime
 433 ms (the kernel's: 404 ms and 342 ms; one run each, QEMU TCG) - about
 5 ms more a call, the cost of starting a program.
+
+### Start menu (done, 64-bit)
+
+The Start menu is now an app of its own (`apps/startmenu`), built from the
+kernel's own menu code (`kernel/startmenu.c` moved to
+`apps/startmenu/menu.c`), so it looks and works as before: pinned and all
+apps, search, the right-click menu (Open, Add to desktop, Pin/Unpin), the
+power and user buttons, the keys. The desktop starts it with the session
+(again if it ends) and keeps only the Start orb.
+
+It is a *popup* window: not on the taskbar, not in the window order, shown
+and hidden by the desktop. A popup is drawn above everything with its soft
+shadow; `BANANA_CLEAR` pixels are see-through. API 38 gains
+`win_popup(w, h)` and `win_popup_done(win)` and the events `BANANA_EV_SHOW`
+and `BANANA_EV_HIDE`. Only the installed `startmenu` package, run as root or
+the desktop's user, may open one. While hidden it reads the apps and
+`deskctl menu` every 3 s and draws the next opening ahead of time.
+
+What only the desktop can do goes through `deskctl`: `action WHAT` (shut down,
+restart, sleep, lock, switch user, quit, the installer, or an app), `show PATH`, `pin|unpin app:NAME`
+and `menu` (installer / sleep / users lines and the pinned apps). The
+program icons the taskbar and the menu share moved from `gui.c` into
+`kernel/progicons.c`, compiled into both.
+
+`tools/test_startmenu_vm.py`: 10 checks (in ring 3, not on the taskbar,
+Ctrl+T shows it and Esc hides it by QEMU screendumps, typing and Enter
+opens Notepad and the Task Manager, 0% of a core while hidden, deskctl pin,
+started again after it is ended, a copy elsewhere gets no popup). Ctrl+T,
+typing and Enter until the app's window is up (QEMU TCG, 3 runs each):
+
+| | Notepad | Task Manager |
+|---|---|---|
+| kernel's menu | 527-812 ms | 286-506 ms |
+| app | 442-474 ms | 322-398 ms |
+
+The app uses 2.7 MB; the kernel is 416 lines shorter.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

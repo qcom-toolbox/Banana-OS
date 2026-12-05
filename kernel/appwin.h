@@ -84,6 +84,20 @@ int      appwin_any_visible(void);
 /* 1 once after a window opened (the desktop brings it to the front) */
 int      appwin_take_new(void);
 
+/* the desktop's popup, the Start menu (apps/startmenu, win_popup): a window
+ * with no frame, hidden until shown, not in the order or on the taskbar */
+int      appwin_open_popup(int app, int w, int h);   /* id, -1 (there is one already) */
+int      appwin_popup_owner(void);                   /* its app's id, -1 if there is none */
+int      appwin_popup_shown(void);
+void     appwin_popup_show(int x, int bottom, int max_h);
+void     appwin_popup_hide(void);                    /* by the desktop: BANANA_EV_HIDE */
+void     appwin_popup_done(int id, int owner);       /* by the app (win_popup_done) */
+int      appwin_popup_contains(int mx, int my);
+void     appwin_popup_mouse(int mx, int my, int button);   /* 0 a move, 1 / 2 a click */
+void     appwin_popup_wheel(int dz);
+void     appwin_popup_key(int key);                  /* typed: a character or a BANANA_KEY_* */
+void     appwin_popup_draw(void);
+
 /* the window manager (kernel/gui.c): virtual desktops hide windows, and
  * snapping, moving and dragging (Alt+drag) work on any of them */
 void     appwin_set_hidden(int id, int hidden);

@@ -525,7 +525,7 @@ static const page_t PAGES[] = {
       "prompt (elevate password 0|1, elevate minutes N, homeredirect 0|1), the PC's name (hostname NAME), apps (app update|remove NAME) and the "
       "system update (update start).",
       NULL, NULL, "sysconf" },
-    { "deskctl", "desktop", "deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear", "what Files asks of the desktop",
+    { "deskctl", "desktop", "deskctl terminal DIR | open TARGET | shortcut NAME TARGET | font FILE | drag LIST | clip copy|cut LIST | clip clear | action WHAT | show PATH | pin|unpin app:NAME | menu", "what Files and the Start menu ask of the desktop",
       "Files (an app of its own) asks the desktop for these: a terminal window in a folder, a file or shortcut opened, "
       "a shortcut on the desktop, a font installed, a drag of the files listed in LIST (a path a line) to follow the mouse, "
       "and the files copied or cut for pasting elsewhere. Only the desktop's user or root.",

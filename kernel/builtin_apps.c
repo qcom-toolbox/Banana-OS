@@ -16,7 +16,7 @@
 #include "notification.h"
 
 extern const uint8_t app_webworker[],app_webworker_end[];
-extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_taskmgr[], app_taskmgr_end[], app_notepad[], app_notepad_end[], app_devmgr[], app_devmgr_end[], app_diskmgr[], app_diskmgr_end[], app_files[], app_files_end[], app_settings[], app_settings_end[], app_browser[], app_browser_end[], app_launcher[], app_launcher_end[], app_installer[], app_installer_end[], app_terminal[], app_terminal_end[];
+extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_taskmgr[], app_taskmgr_end[], app_notepad[], app_notepad_end[], app_devmgr[], app_devmgr_end[], app_diskmgr[], app_diskmgr_end[], app_files[], app_files_end[], app_settings[], app_settings_end[], app_browser[], app_browser_end[], app_launcher[], app_launcher_end[], app_installer[], app_installer_end[], app_startmenu[], app_startmenu_end[], app_terminal[], app_terminal_end[];
 #ifdef __x86_64__
 extern const uint8_t app_libjsworker[], app_libjsworker_end[];
 extern const uint8_t app_webmedia[], app_webmedia_end[];
@@ -52,6 +52,7 @@ static const struct { const char* name; const uint8_t* start; const uint8_t* end
     { "browser", app_browser, app_browser_end, 0 },     /* (the Browser's window, in ring 3) */
     { "launcher", app_launcher, app_launcher_end, 0 },   /* (the Apps window, in ring 3) */
     { "installer", app_installer, app_installer_end, 0 }, /* (the live CD's installer window, in ring 3) */
+    { "startmenu", app_startmenu, app_startmenu_end, 0 }, /* (the Start menu, in ring 3) */
 #ifdef __x86_64__
     { "webworker", app_webworker, app_webworker_end, 0 },
     { "libjsworker", app_libjsworker, app_libjsworker_end, 0 },
