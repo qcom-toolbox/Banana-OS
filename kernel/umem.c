@@ -267,6 +267,50 @@ static void split_big(umem_t* m, uchunk_t* big) {
     kfree(big);
 }
 
+/* n of the app's own blocks in a row, every page free: one big allocation
+ * again (issue 52: a big allocation freed is split into single blocks the
+ * app keeps; without this the next one took n new blocks from the system
+ * every time - a download of 8 MiB pieces used up all memory). Only runs
+ * that give back to the system the same way merge: each block from the same
+ * place (above 4 GiB or not), the kernel heap's allocation only at the first. */
+static uchunk_t* reuse_run(umem_t* m, uint32_t n) {
+    for (uchunk_t* c = m->chunks; c; c = c->next) {
+        if (c->nframes != 1 || c->broken || c->free_pages != PAGES) continue;
+        uintptr_t f0 = c->base / BLOCK;
+        if (f0 + n > FRAMES) continue;
+        uint32_t k = 1;
+        for (; k < n; k++) {
+            uchunk_t* d = frame_get(f0 + k);
+            if (!d || d->m != m || d->nframes != 1 || d->broken || d->free_pages != PAGES ||
+                d->alloc || !d->high != !c->high || d->pooled != c->pooled) break;
+        }
+        if (k < n) continue;
+        /* the n single blocks become one */
+        uchunk_t* big = c;
+        for (uchunk_t** pp = &m->chunks; *pp; ) {
+            uchunk_t* d = *pp;
+            uintptr_t f = d->base / BLOCK;
+            if (d->nframes == 1 && f >= f0 && f < f0 + n) {
+                *pp = d->next;
+                if (d != big) kfree(d);
+                continue;
+            }
+            pp = &d->next;
+        }
+        big->nframes = n;
+        big->high = big->high ? n : 0;
+        big->free_pages = 0;
+        memset(big->used, 0, sizeof(big->used));
+        memset(big->run, 0, sizeof(big->run));
+        memset(big->pin, 0, sizeof(big->pin));
+        big->pinned = 0;
+        big->next = NULL;
+        if (link_chunk(m, big) < 0) return NULL;        /* (cannot fail: the frames' tables exist) */
+        return big;
+    }
+    return NULL;
+}
+
 static int cls_of(size_t size) {
     for (int i = 0; i < NCLS; i++) if (size <= g_cls[i]) return i;
     return -1;
@@ -327,7 +371,8 @@ static void* alloc_l(umem_t* m, size_t size) {
         return p;
     }
     uint32_t n = (uint32_t)((size + BLOCK - 1) / BLOCK);
-    uchunk_t* c = new_chunk(m, n);
+    uchunk_t* c = reuse_run(m, n);
+    if (!c) c = new_chunk(m, n);
     if (!c) return NULL;
     c->big_used = 1;
     m->used += n * BLOCK;
