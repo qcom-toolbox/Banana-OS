@@ -1340,6 +1340,97 @@ static int fetch_conn(const char* ip, int port) {
     return fd;
 }
 
+/* httpget URL THREADS ROUNDS: as a game launcher downloads (issue 52) -
+ * THREADS threads, each fetching URL whole ROUNDS times with
+ * banana_http_fetch (the kernel's HTTP client, up to 16 MiB an answer) */
+static const char* g_hg_url;
+static int g_hg_rounds;
+static volatile unsigned long g_hg_bytes;
+static volatile int g_hg_fail;
+static banana_mutex_t g_hg_lock = BANANA_MUTEX_INIT;
+static int hg_thread(void* arg) {
+    (void)arg;
+    for (int r = 0; r < g_hg_rounds; r++) {
+        banana_http_req_t rq;
+        banana_http_resp_t rs;
+        memset(&rq, 0, sizeof(rq));
+        rq.url = g_hg_url;
+        rq.timeout_ms = 30000;
+        if (banana_http_fetch(&rq, &rs) != 0) {
+            banana_lock(&g_hg_lock); g_hg_fail++; banana_unlock(&g_hg_lock);
+            printf("httpget: %s\n", rs.err);
+            continue;
+        }
+        banana_lock(&g_hg_lock); g_hg_bytes += rs.len; banana_unlock(&g_hg_lock);
+        free(rs.data);
+    }
+    return 0;
+}
+static int t_httpget(const char* url, int threads, int rounds) {
+    g_hg_url = url;
+    g_hg_rounds = rounds;
+    int ids[32];
+    if (threads > 32) threads = 32;
+    unsigned t0 = banana_ticks();
+    for (int i = 0; i < threads; i++) ids[i] = banana_thread(hg_thread, NULL);
+    for (int i = 0; i < threads; i++) if (ids[i] > 0) banana_join(ids[i]);
+    unsigned ms = banana_ticks() - t0;
+    printf("httpget: %d threads x %d: %lu MB in %u ms, %d failed\n", threads, rounds, g_hg_bytes >> 20, ms, g_hg_fail);
+    return g_hg_fail ? 1 : 0;
+}
+
+/* parks SECS [WAITERS [HOGS]]: as Amethyst's threads (issue 53) - WAITERS
+ * threads in banana_cond_timedwait with short timeouts on a few shared
+ * conditions, signalled and broadcast at random by the others, with HOGS
+ * threads that only compute (every core busy: the boot core takes queued
+ * threads too). Checks every wait came back with its lock held. */
+#define PK_CONDS 4
+static banana_mutex_t g_pk_lock[PK_CONDS];
+static banana_cond_t g_pk_cond[PK_CONDS];
+static volatile int g_pk_stop;
+static volatile unsigned long g_pk_waits, g_pk_sigs;
+static volatile int g_pk_bad;
+static int pk_waiter(void* arg) {
+    unsigned s = (unsigned)(unsigned long)arg * 2654435761u + 1;
+    unsigned long n = 0, sg = 0;
+    while (!g_pk_stop) {
+        s = s * 1103515245u + 12345u;
+        int c = (s >> 8) % PK_CONDS;
+        banana_lock(&g_pk_lock[c]);
+        if ((s >> 16) & 1) {
+            banana_cond_timedwait(&g_pk_cond[c], &g_pk_lock[c], 1 + (s >> 20) % 20);
+            n++;
+        } else if ((s >> 17) & 1) { banana_cond_signal(&g_pk_cond[c]); sg++; }
+        else { banana_cond_broadcast(&g_pk_cond[c]); sg++; }
+        if (!banana_trylock(&g_pk_lock[c])) { /* (held: trylock must fail) */ }
+        else { g_pk_bad++; banana_unlock(&g_pk_lock[c]); }
+        banana_unlock(&g_pk_lock[c]);
+        if (!((s >> 24) & 15)) banana_sleep(1 + (s >> 28));
+    }
+    __sync_fetch_and_add(&g_pk_waits, n);
+    __sync_fetch_and_add(&g_pk_sigs, sg);
+    return 0;
+}
+static int pk_hog(void* arg) {
+    (void)arg;
+    volatile unsigned long x = 0;
+    while (!g_pk_stop) for (int i = 0; i < 100000; i++) x += i;
+    return 0;
+}
+static int t_parks(int secs, int waiters, int hogs) {
+    int ids[64], n = 0;
+    for (int i = 0; i < PK_CONDS; i++) { banana_mutex_t m = BANANA_MUTEX_INIT; banana_cond_t c = BANANA_COND_INIT; g_pk_lock[i] = m; g_pk_cond[i] = c; }
+    for (int i = 0; i < waiters && n < 64; i++) ids[n++] = banana_thread(pk_waiter, (void*)(unsigned long)(i + 1));
+    for (int i = 0; i < hogs && n < 64; i++) ids[n++] = banana_thread(pk_hog, NULL);
+    unsigned t0 = banana_ticks();
+    while (banana_ticks() - t0 < (unsigned)secs * 1000u) banana_sleep(500);
+    g_pk_stop = 1;
+    for (int i = 0; i < PK_CONDS; i++) banana_cond_broadcast(&g_pk_cond[i]);
+    for (int i = 0; i < n; i++) if (ids[i] > 0) banana_join(ids[i]);
+    printf("parks: %d s, %d waiters, %d hogs: %lu waits, %lu signals, %d bad\n", secs, waiters, hogs, g_pk_waits, g_pk_sigs, g_pk_bad);
+    return g_pk_bad ? 1 : 0;
+}
+
 static int t_fetch(const char* ip, int port, int mib) {
     unsigned long n = (unsigned long)mib << 20;
     static unsigned char b[TCP_PIECE];
@@ -1629,6 +1720,8 @@ int main(int argc, char** argv) {
         return rc;
     }
     if (!strcmp(m, "ring")) return t_ring();
+    if (!strcmp(m, "parks")) return t_parks(argc > 2 ? atoi(argv[2]) : 30, argc > 3 ? atoi(argv[3]) : 12, argc > 4 ? atoi(argv[4]) : 4);
+    if (!strcmp(m, "httpget") && argc > 2) return t_httpget(argv[2], argc > 3 ? atoi(argv[3]) : 4, argc > 4 ? atoi(argv[4]) : 4);
     /* the kernel's memory (its code at 1 MiB): reading it, or giving it to a
      * system call to read, must stop the app (139) - it never gets to 0 */
     if (!strcmp(m, "kread")) { printf("%d\n", *(volatile int*)0x100000); return 0; }
@@ -1657,7 +1750,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | parks [SECS [WAITERS [HOGS]]] | httpget URL [THREADS [ROUNDS]] | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

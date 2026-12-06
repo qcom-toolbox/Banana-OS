@@ -67,6 +67,11 @@ typedef struct task {
     /* parked on another core: a wait (kernel/app.c, the SDK's semaphores and
      * condition variables) that sleeps there - no trip to the boot core */
     volatile int park_state;              /* PARK_* (under park_lk) */
+    /* (checks: a thread in two queues, or run while a core is still on
+     * its stack, would run on two stacks at once - a crash anywhere later,
+     * issue 53; stopped where it happens instead, with its name) */
+    volatile int queued;                  /* in a core's queue */
+    volatile int on_ap;                   /* a core other than the boot core runs it, or is still on its stack */
     spinlock_t   park_lk;                 /* its park state: the parker, wakers, its core */
     volatile int* park_addr;              /* what it waits on */
     uint32_t     park_until;              /* when it is let go anyway (timer_ms) */
@@ -301,8 +306,16 @@ static int rq_longest(int not) {
 }
 
 static uint32_t g_ap_min_vr;
+static void sched_bug(const char* what, const task_t* t) __attribute__((noreturn));
+static void sched_bug(const char* what, const task_t* t) {
+    static char msg[96];
+    ksnprintf(msg, sizeof(msg), "scheduler: task %u (%s) %s", t->pid, t->name, what);
+    kernel_panic(msg);
+}
+
 static void rq_add(int c, task_t* t) {
     rq_t* r = &g_rq[c];
+    if (__sync_lock_test_and_set(&t->queued, 1)) sched_bug("queued twice", t);
     rq_lock(r);
     r->q[(r->head + r->len) % TASK_MAX] = t;
     r->len++;
@@ -374,6 +387,7 @@ static task_t* rq_take(int c, int for_cpu) {
         }
         if (best < 0) { rq_unlock(r); return NULL; }
         t = r->q[(r->head + best) % TASK_MAX];
+        t->queued = 0;
         for (int k = best; k > 0; k--)                     /* close the gap: the others keep their order */
             r->q[(r->head + k) % TASK_MAX] = r->q[(r->head + k - 1) % TASK_MAX];
         r->head = (r->head + 1) % TASK_MAX;
@@ -751,6 +765,7 @@ uint64_t task_ctxt_switches(void) {
 
 static void switch_to(task_t* cur, task_t* nxt) {
     g_ctxt[0].n++;
+    if (nxt->on_ap) sched_bug("run on the boot core while another core has it", nxt);
     uint64_t now = timer_counter();
     int invol = g_involuntary;
     g_involuntary = 0;
@@ -1346,6 +1361,7 @@ void task_ap_loop(int cpu) {
         a->since = timer_ms();
         a->since_us = now_us();
         a->counted_us = a->since_us;
+        if (__sync_lock_test_and_set(&t->on_ap, 1)) sched_bug("started on two cores", t);
         t->cpu = cpu;
         t->last_ap = cpu;
         a->task = t;
@@ -1358,6 +1374,7 @@ void task_ap_loop(int cpu) {
         enter_space(&g_idle, cpu);          /* the kernel's tables again: t's may go away */
         /* t stopped: a system call, its turn ended, or a fault */
         a->task = NULL;
+        __sync_lock_release(&t->on_ap);     /* (off its stack: it may be queued again from here on) */
         uint32_t end = now_us();
         t->ap_vr += (end - a->since_us) * 1024u / t->weight + 1;
         __sync_fetch_and_add(&t->away_window_us, end - a->since_us);
