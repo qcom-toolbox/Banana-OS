@@ -16,7 +16,8 @@
  * apps, devices - is there for the kernel only: the app faults if it
  * touches it.
  *
- * The 32-bit kernel runs without paging: these do nothing there and apps
+ * The 32-bit kernel has paging (kernel/paging.c) but no address spaces of
+ * apps yet: these do nothing there and apps
  * stay in ring 0.
  */
 

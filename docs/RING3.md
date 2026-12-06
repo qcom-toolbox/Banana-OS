@@ -517,3 +517,19 @@ then run in ring 3 there too.
 
 Test: `test_os_vm.py --32`, `selftest ring3` (no longer skipped on 32-bit),
 the 32-bit apps (store, terminal tools) unchanged.
+
+Steps:
+1. Paging on (done): the 32-bit kernel turns paging on at boot
+   (`paging_init`, kernel/paging.c) with the first 4 GiB identity-mapped
+   in 4 MiB pages (PSE), global (PGE), supervisor only; the memory types
+   stay the MTRRs' as without paging. A processor without PSE runs without
+   paging as before. Measured with systest on `-cpu qemu32` (TCG, one
+   core, three runs each, paging on / off): the cheapest call 26.4-29.6 /
+   27.8-31.3 million a second, fd calls 1.42-1.44 / 1.44-1.48 million a
+   second, pipe 4 KiB writes 73-80 / 76-81 MB/s, ping-pong 41-43 / 44-47
+   us, malloc the same.
+2. Address spaces of apps (a page directory each, the app's memory open
+   to ring 3 through 4 KiB tables), a TSS and user segments, ring-3 entry
+   and `int 0x80` call stubs (cdecl: arguments from the app's stack),
+   faults and signals.
+3. `selftest ring3` on 32-bit, the built-in apps there, the numbers.

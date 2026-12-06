@@ -17,7 +17,7 @@
  * goes with read: the kernel does not turn on NX) - and touching a page
  * against it faults like any bad access.
  *
- * The 32-bit kernel has no paging: kernel/app.c hands out ordinary
+ * The 32-bit kernel has no such region: kernel/app.c hands out ordinary
  * (zeroed) app memory there, without reservations or protection.
  */
 

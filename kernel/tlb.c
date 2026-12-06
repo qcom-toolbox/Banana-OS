@@ -346,13 +346,37 @@ done:
 
 #else
 
+/* The 32-bit kernel: one core, paging with global pages where there are
+ * (kernel/paging.c); no PCIDs. */
+#define CR4_PGE (1u << 7)
+static uintptr_t rd_cr4(void) { uintptr_t v; __asm__ volatile("mov %%cr4, %0" : "=r"(v)); return v; }
+
 void tlb_cpu_init(void) {}
 void tlb_tag_init(tlb_tag_t* t) { t->id = 0; t->gen = 0; }
 void tlb_space_changed(tlb_tag_t* t) { (void)t; }
-void tlb_kernel_changed(int others_only) { (void)others_only; }
-void tlb_flush_all(void) {}
-void tlb_load(uintptr_t cr3, const tlb_tag_t* tag) { (void)cr3; (void)tag; }
-int  tlb_has_global(void) { return 0; }
+/* everything forgotten - global pages too (turning PGE off and on) */
+void tlb_flush_all(void) {
+    if (!paging_kernel_cr3()) return;
+    uintptr_t f;
+    __asm__ volatile("pushfl; pop %0; cli" : "=r"(f) :: "memory");
+    uintptr_t cr4 = rd_cr4();
+    if (cr4 & CR4_PGE) {
+        __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 & ~CR4_PGE) : "memory");
+        __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    } else {
+        uintptr_t cr3;
+        __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+    }
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+void tlb_kernel_changed(int others_only) { if (!others_only) tlb_flush_all(); }
+void tlb_load(uintptr_t cr3, const tlb_tag_t* tag) {
+    (void)tag;
+    uintptr_t now;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(now));
+    if (cr3 && cr3 != now) __asm__ volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
+}
+int  tlb_has_global(void) { return paging_kernel_cr3() && (rd_cr4() & CR4_PGE) != 0; }
 int  tlb_has_pcid(void) { return 0; }
 void tlb_stats(tlb_stats_t* s) { memset(s, 0, sizeof(*s)); }
 int  tlb_selftest(char* msg, int cap, uint32_t* old_ns, uint32_t* new_ns, int* kept_after) {

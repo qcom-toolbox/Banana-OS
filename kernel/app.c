@@ -426,7 +426,7 @@ static int own_str(app_proc_t* p, const char* s) {
 
 /* ── mmap (version 16) ─────────────────────────────────────────────────
  * 64-bit: reserved addresses, pages on first touch, protection (uvm.h).
- * 32-bit: no paging - zeroed app memory, protection ignored. */
+ * 32-bit: no region of its own - zeroed app memory, protection ignored. */
 
 static void* a_vm_map(void* addr, unsigned long len, int prot, int flags) {
     app_proc_t* p = cur();

@@ -187,9 +187,45 @@ void paging_guard_null(void) {
     kernel_tables_changed();                            /* flush the TLB */
 }
 
+void paging_init(void) {}               /* (long mode: boot/boot64.asm turned paging on) */
+
 #else
 
-uintptr_t paging_kernel_cr3(void) { return 0; }
+/* The 32-bit kernel: paging on at boot, every address mapped to itself
+ * (physical == virtual, as without paging: a pointer means the same thing
+ * everywhere). The 4 GiB are 1024 pages of 4 MiB (PSE), global (PGE) where
+ * the processor has it, read and write for the kernel only. The memory
+ * types stay what the MTRRs say, as without paging (no PCD / PWT / PAT).
+ * A processor without PSE (older than the Pentium) runs without paging, as
+ * before. */
+#define P_PRESENT 0x001u
+#define P_WRITE   0x002u
+#define P_LARGE   0x080u
+#define P_GLOBAL  0x100u
+#define CR4_PSE   (1u << 4)
+#define CR4_PGE   (1u << 7)
+#define CR0_PG    0x80000000u
+
+static uint32_t  g_pd[1024] __attribute__((aligned(4096)));
+static uintptr_t g_kernel_cr3;
+
+void paging_init(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(d & (1u << 3))) { klog("paging: no 4 MiB pages (PSE): paging stays off\n"); return; }
+    int pge = (d & (1u << 13)) != 0;
+    for (uint32_t i = 0; i < 1024; i++) g_pd[i] = (i << 22) | P_PRESENT | P_WRITE | P_LARGE | (pge ? P_GLOBAL : 0);
+    uintptr_t cr4, cr0;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | CR4_PSE | (pge ? CR4_PGE : 0)));
+    __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)g_pd) : "memory");
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0 | CR0_PG) : "memory");
+    g_kernel_cr3 = (uintptr_t)g_pd;
+    klog("paging: on, 4 GiB identity-mapped in 4 MiB pages%s\n", pge ? " (global)" : "");
+}
+
+uintptr_t paging_kernel_cr3(void) { return g_kernel_cr3; }
 int paging_map_ram(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
 void paging_guard_null(void) {}     /* no paging on the 32-bit kernel */
 

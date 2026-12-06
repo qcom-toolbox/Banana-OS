@@ -22,7 +22,8 @@
  *    (tlb_space_changed); a core that ran it at an older generation forgets
  *    its translations of it when it loads it again.
  *
- * The 32-bit kernel runs without paging: these do nothing there.
+ * The 32-bit kernel (one core, its kernel identity-mapped in 4 MiB pages,
+ * global where it can be): a flush, CR3 loads; no PCIDs.
  */
 
 typedef struct tlb_tag {

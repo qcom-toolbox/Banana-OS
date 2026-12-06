@@ -69,6 +69,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
 
     serial_init();
     klog("Banana OS 0.6 booting\n");
+    paging_init();            /* 32-bit: paging on, identity-mapped (kernel/paging.c) */
     STEP("kernel");           /* (the boot's timeline starts here: `boottime`) */
 
     /* Parse Multiboot2 info first so the console can choose framebuffer mode. */
