@@ -2058,7 +2058,7 @@ static uint32_t g_menu_wait;                 /* asked for while its app starts: 
 static int      g_pend_act = -1;             /* asked for by the menu: done by the desktop's loop */
 static char     g_pend_app[PKG_NAME_MAX];
 static char     g_pend_path[FS_PATH_LEN];
-static int      g_pend_net;                  /* deskctl action network: the network panel opened or closed */
+static int      g_pend_net;                  /* deskctl action network | calendar | emoji (1 2 3): that panel opened or closed */
 
 static void startmenu_ensure(void) {
     static uint32_t started;
@@ -2136,10 +2136,12 @@ static void menu_sync(const fb_info_t* fi) {
     }
     if (!g_menu_open) startmenu_ensure();
     if (g_pend_net && fi) {
+        int which = g_pend_net;
         g_pend_net = 0;
         g_menu_open = 0;
-        cal_close();
-        nettray_toggle(net_icon_x(fi) + NETTRAY_ICON_W + 4, (int)fi->height - BAR_H);
+        if (which == 1) { cal_close(); nettray_toggle(net_icon_x(fi) + NETTRAY_ICON_W + 4, (int)fi->height - BAR_H); }
+        else if (which == 2) { nettray_close(); cal_toggle((int)fi->width - 4, (int)fi->height - BAR_H); }
+        else ep_toggle(fi, BAR_H);
         g_force_redraw = 1;
     }
 }
@@ -2158,6 +2160,8 @@ int gui_desktop_action(const char* what) {
         { "quit", ACT_QUIT }, { "sleep", ACT_SLEEP }, { "install", ACT_INSTALL },
     };
     if (!strcmp(what, "network")) { g_pend_net = 1; return 0; }    /* (the tray's network panel, opened or closed) */
+    if (!strcmp(what, "calendar")) { g_pend_net = 2; return 0; }   /* (the clock's calendar) */
+    if (!strcmp(what, "emoji")) { g_pend_net = 3; return 0; }      /* (the emoji panel, Win+.) */
     for (int i = 0; i < (int)(sizeof(P) / sizeof(P[0])); i++)
         if (!strcmp(what, P[i].n)) {
             if (P[i].act == ACT_INSTALL && !installer_available()) return -1;
@@ -3182,7 +3186,7 @@ static void gui_poll_body(void) {
             theme_init();                   /* the built-in and installed themes, the one chosen */
         }
 
-        if (!task_is_background()) { menu_sync(fi); nettray_sync(); appwin_raw_pump(); }
+        if (!task_is_background()) { menu_sync(fi); nettray_sync(); cal_sync(); ep_sync(); appwin_raw_pump(); }
 
         /* (the timer interrupt moves the pointer too: interrupts off while it changes here) */
         g_scr_w = (int)fi->width;
@@ -4301,7 +4305,7 @@ static int kb_global(int k) {
     case '.':
     case ';':
         g_cb_open = g_tv_open = g_sw_open = g_bar_kb = 0;
-        ep_toggle();
+        ep_toggle(fb_info(), BAR_H);
         break;
     case 's':
         if (keyboard_mods() & 1) g_screenshot_requested = 1; /* Win+Shift+S */

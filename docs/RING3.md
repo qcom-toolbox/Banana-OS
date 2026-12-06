@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -474,6 +474,37 @@ no popup. `tools/test_nettray.py` (2406 checks on the host) now runs on the
 app's panel code.
 
 The app uses 1.4 MB; the kernel is 175 lines shorter.
+
+### Calendar and emoji panel (done, 64-bit)
+
+The calendar a click on the taskbar's clock opens and the emoji panel
+(Win+.) are now apps of their own, popup windows like the network panel:
+`apps/calpanel` and `apps/emojipick`, their panel code moved there from
+`kernel/calpanel.c` and `kernel/emojipick.c`. The kernel keeps the
+calendar's arithmetic (also the shell's `cal`) and, in
+`kernel/popuphost.c`, what showing such a panel takes: its app kept running
+as the desktop's user, shown anchored by its right edge and bottom, the
+pointer, the wheel and the keys handed to it. The popup kinds are now four
+(Start menu, network, calendar, emoji), each for its installed package only.
+
+The calendar reads the time with `localtime`. The emoji panel types the
+emoji picked into the window in front with `guikeys`, once it has hidden
+itself; the emoji used lately are now each user's
+(`~/.config/emoji-recent`, read from the old `/etc/emoji-recent` until the
+user has one) instead of the system's. `deskctl action calendar` and
+`deskctl action emoji` open them, as a click on the clock and Win+. do.
+The self-test's check of the emoji search moved to
+`app-x86_64 --search WORDS` of the app, run by the test below.
+
+`tools/test_popups_vm.py`: 15 checks: both in ring 3 and not on the
+taskbar; the calendar shown, the Right arrow moving the day and Esc hiding
+it (QEMU screendumps); the emoji panel shown, "banana" and Enter typing the
+emoji into Notepad (saved as UTF-8) and keeping it in the user's recent
+list, Esc clearing the search and then hiding the panel; the search by
+name; both started again after they are ended, and a copy elsewhere gets no
+popup. The calendar uses 1.0 MB and 1-2% of a core while open (its clock
+redraws each second), the emoji panel 1.2 MB and 0-14% (the most just after it opens, drawing its emoji); both 0-1% while
+hidden. The kernel is 615 lines shorter.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

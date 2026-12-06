@@ -283,7 +283,7 @@ kernel/exbin.o kernel/exbin.o64: $(EXAMPLE_BPKZ)
 # ── the apps that come with Banana OS (apps/): FFmpeg-based, built into the
 # kernel compressed and installed at boot (kernel/builtin_apps.c). FFmpeg
 # itself is built once by ports/ffmpeg/build.sh (the first build takes a while).
-APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray
+APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 define APP_RULE
 # (&: one make of the app makes both - two at once raced in its folder)
@@ -300,6 +300,8 @@ apps/browser/browser-i686.bpk.z apps/browser/browser-x86_64.bpk.z: apps/kport/kp
 apps/launcher/launcher-i686.bpk.z apps/launcher/launcher-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/launcher/catalog.c apps/launcher/catalog.h kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/ctxmenu.c kernel/i18n.c kernel/font8x8.c sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard kernel/lang_*.c)
 apps/startmenu/startmenu-i686.bpk.z apps/startmenu/startmenu-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/startmenu/menu.h apps/launcher/catalog.c apps/launcher/catalog.h kernel/progicons.c kernel/progicons.h kernel/fileicons.c kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/ctxmenu.c kernel/i18n.c kernel/font8x8.c sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard kernel/lang_*.c)
 apps/nettray/nettray-i686.bpk.z apps/nettray/nettray-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/nettray/netshim.h kernel/nettray.c kernel/nettray.h kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/i18n.c kernel/font8x8.c net/net.h net/wifi.h net/netdev.h sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard kernel/lang_*.c)
+apps/calpanel/calpanel-i686.bpk.z apps/calpanel/calpanel-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h kernel/calpanel.c kernel/calpanel.h kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/i18n.c kernel/font8x8.c sdk/include/banana_api.h $(wildcard kernel/lang_*.c)
+apps/emojipick/emojipick-i686.bpk.z apps/emojipick/emojipick-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h kernel/emojipick.h kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/i18n.c kernel/font8x8.c sdk/include/banana_api.h $(wildcard kernel/lang_*.c)
 apps/installer/installer-i686.bpk.z apps/installer/installer-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/kbnav.h kernel/i18n.c kernel/font8x8.c kernel/utf8.h sdk/include/banana_api.h $(wildcard kernel/lang_*.c)
 apps/files/files-i686.bpk.z apps/files/files-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/files/explorer.h apps/files/fsx.c apps/files/fsx.h kernel/fileicons.c kernel/gfx.c kernel/gfx.h kernel/kbnav.c kernel/ctxmenu.c kernel/i18n.c kernel/font8x8.c $(wildcard kernel/lang_*.c)
 apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/devmgr/devmgr.h \

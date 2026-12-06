@@ -12,6 +12,12 @@
  * comes back to today, Esc or a click elsewhere closes it.
  */
 
+/* The panel is an app (apps/calpanel/panel.c, a popup window in ring 3);
+ * in the kernel these functions show it, hide it and pass it the pointer
+ * and the keys. */
+/* (the desktop's own task, each pass) the panel's app kept running, and
+ * shown once it is there */
+void cal_sync(void);
 /* the panel above the taskbar, its right edge at right_x */
 void cal_toggle(int right_x, int bar_y);
 void cal_close(void);

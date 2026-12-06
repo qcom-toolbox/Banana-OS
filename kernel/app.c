@@ -1751,7 +1751,8 @@ static void a_win_wheel(int win) { app_proc_t* p = cur(); if (p) appwin_set_whee
  * /apps/NAME/, which only the package manager writes), as the desktop's
  * user or root */
 static int a_win_popup(int w, int h) {
-    static const char* const WHO[APPWIN_POPUPS] = { PKG_DIR "/startmenu/", PKG_DIR "/nettray/" };
+    static const char* const WHO[APPWIN_POPUPS] = { PKG_DIR "/startmenu/", PKG_DIR "/nettray/", PKG_DIR "/calpanel/",
+                                                    PKG_DIR "/emojipick/" };
     app_proc_t* p = cur();
     if (!p || !gui_is_enabled()) return -1;
     if (p->cred.uid != 0 && p->cred.uid != session_uid()) return -1;

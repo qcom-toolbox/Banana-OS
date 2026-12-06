@@ -988,7 +988,7 @@ int appwin_media_key(int k) {
  * while it is shown the desktop hands it the pointer, the wheel and the
  * keys. Its BANANA_CLEAR pixels are not drawn (rounded corners, a panel
  * smaller than its window). */
-static int g_popup[APPWIN_POPUPS] = { -1, -1 };
+static int g_popup[APPWIN_POPUPS] = { -1, -1, -1, -1 };
 static int g_popup_shown = -1;                  /* the kind shown, or -1 */
 
 static awin_t* popup_of(int kind) {

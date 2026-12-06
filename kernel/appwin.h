@@ -89,7 +89,9 @@ int      appwin_take_new(void);
  * not in the order or on the taskbar; one of each kind, one shown at a time */
 #define APPWIN_POPUP_START 0
 #define APPWIN_POPUP_NET   1
-#define APPWIN_POPUPS      2
+#define APPWIN_POPUP_CAL   2
+#define APPWIN_POPUP_EMOJI 3
+#define APPWIN_POPUPS      4
 int      appwin_open_popup(int kind, int app, int w, int h);   /* id, -1 (there is one already) */
 int      appwin_popup_owner(int kind);               /* its app's id, -1 if there is none */
 int      appwin_popup_shown(int kind);
