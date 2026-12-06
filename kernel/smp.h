@@ -25,9 +25,13 @@ uint32_t smp_apic_id(int cpu);
 int  smp_apic_on(void);
 /* the core this runs on: 0 = the boot core */
 static inline int cpu_id(void) {
+#ifndef __x86_64__
+    return 0;                                   /* (one core) */
+#else
     uint16_t tr;
     __asm__ volatile("str %0" : "=r"(tr));
     return tr <= 0x10 ? 0 : (int)(tr - 0x10) / 16;   /* each core's TSS (kernel/idt.c) */
+#endif
 }
 /* an interrupt to another core (vector SMP_VEC_KICK) */
 void smp_send_ipi(int cpu, int vector);

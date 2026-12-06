@@ -717,7 +717,9 @@ static void enter_space(const task_t* t, int cpu) {
     /* its thread pointer (an app thread's TLS; the kernel does not use FS) */
     __asm__ volatile("wrmsr" :: "a"((uint32_t)t->fs_base), "d"((uint32_t)((uint64_t)t->fs_base >> 32)), "c"(0xC0000100u));
 #else
-    (void)t; (void)cpu;
+    (void)cpu;
+    if (t->rsp0) tss_set_rsp0(0, t->rsp0);
+    tlb_load(t->cr3 ? t->cr3 : paging_kernel_cr3(), t->cr3 ? t->tag : NULL);
 #endif
 }
 

@@ -14,6 +14,7 @@
 #include "task.h"
 #include "timer.h"
 #include "uspace.h"
+#include "paging.h"
 
 #ifdef __x86_64__
 /* long mode: 16-byte gates with a 64-bit handler address */
@@ -59,13 +60,15 @@ struct idt_ptr {
 /* Layout matches, low address -> high address, exactly what isr.asm pushes:
  * pushad (eax,ecx,edx,ebx,esp,ebp,esi,edi in *push* order -> edi ends up at
  * the lowest address), then ds/es/fs/gs, then int_no/err_code from the ISR
- * stub, then eip/cs/eflags pushed by the CPU itself (ring0 -> ring0, so no
- * user esp/ss). Declared here low-to-high to mirror memory order. */
+ * stub, then eip/cs/eflags pushed by the CPU itself, and the app's esp/ss
+ * after them only when it came from ring 3 (cs & 3). Declared here
+ * low-to-high to mirror memory order. */
 typedef struct {
     uint32_t gs, fs, es, ds;
     uint32_t edi, esi, ebp, esp_unused, ebx, edx, ecx, eax;
     uint32_t int_no, err_code;
     uint32_t eip, cs, eflags;
+    uint32_t useresp, ss;                 /* (ring 3 only) */
 } registers_t;
 #define REG_IP(r) ((r)->eip)
 #endif
@@ -78,6 +81,7 @@ static struct idt_ptr   idtp;
  * is a common convention, not a promise. Read the CS we're actually
  * running with instead of assuming, so a fault handler doesn't itself
  * fault trying to load a guessed-wrong segment into a gate. */
+/* (The 32-bit kernel loads its own GDT first, kernel/idt.c tss_init.) */
 static uint16_t read_cs(void) {
     uint16_t cs;
     __asm__ volatile("mov %%cs, %0" : "=r"(cs));
@@ -163,8 +167,9 @@ static void fatal_exception(registers_t* regs) {
 #else
     /* Ring 0 -> ring 0: the CPU did not push ESP/SS. The pre-interrupt
      * stack pointer is the byte after EFLAGS, not pushad's saved ESP. */
-    r.sp=(uintptr_t)(regs+1);r.bp=regs->ebp;r.flags=regs->eflags;
-    uint16_t ss;__asm__ volatile("mov %%ss,%0":"=r"(ss));r.ss=ss;
+    r.bp=regs->ebp;r.flags=regs->eflags;
+    if(regs->cs&3){r.sp=regs->useresp;r.ss=regs->ss;}
+    else{r.sp=(uintptr_t)&regs->useresp;uint16_t ss;__asm__ volatile("mov %%ss,%0":"=r"(ss));r.ss=ss;}
     uintptr_t values[]={regs->eax,regs->ebx,regs->ecx,regs->edx,regs->esi,regs->edi,regs->ebp};
 #endif
     memcpy(r.reg,values,sizeof(values));
@@ -647,14 +652,87 @@ void irq_timer_from_lapic(int on) {
     smp_irq0_mask(on);
 }
 #else
-void tss_set_rsp0(int cpu, uintptr_t rsp0) { (void)cpu; (void)rsp0; }   /* (apps stay in ring 0) */
+/* ── the 32-bit kernel's own segments (one core) ─────────────────────
+ * Flat segments for the kernel (0x08 code, 0x10 data) and for apps in
+ * ring 3 (0x1B code, 0x23 data), a TSS (the kernel stack ring 3 enters
+ * on: esp0, set at each task switch) and a second TSS the double fault
+ * switches to (its own stack: the one it happened on may be what broke).
+ * The I/O permission map lies past the TSS's limit: no port from ring 3. */
+struct tss32 {
+    uint32_t link, esp0, ss0, esp1, ss1, esp2, ss2, cr3;
+    uint32_t eip, eflags, eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    uint32_t es, cs, ss, ds, fs, gs, ldt;
+    uint16_t trap, iomap;
+} __attribute__((packed));
+
+#define GDT32_TSS   5
+#define GDT32_DFTSS 6
+#define FAULT_STACK 16384u
+static uint64_t g_gdt32[7] __attribute__((aligned(8)));
+static struct tss32 g_tss32 __attribute__((aligned(128)));
+static struct tss32 g_dftss32 __attribute__((aligned(128)));
+static uint8_t g_df_stack[FAULT_STACK] __attribute__((aligned(16)));
+uint16_t g_user_cs = 0x1B, g_user_ss = 0x23;
+
+static uint64_t tss_desc(const struct tss32* t) {
+    uint64_t base = (uint32_t)(uintptr_t)t, limit = sizeof(*t) - 1;
+    return (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) |
+           (((limit >> 16) & 0xF) << 48) | ((base >> 24) << 56);
+}
+
+void tss_set_rsp0(int cpu, uintptr_t rsp0) { (void)cpu; g_tss32.esp0 = (uint32_t)rsp0; }
 int idt_has_syscall(void) { return 0; }
+
+/* the double fault, in its own task: nothing it may rely on is left */
+static void df_task(void) {
+    crash_report_t r;
+    memset(&r, 0, sizeof(r));
+    r.exception = 1; r.vector = 8;
+    r.ip = g_tss32.eip; r.cs = g_tss32.cs; r.sp = g_tss32.esp; r.bp = g_tss32.ebp;
+    r.flags = g_tss32.eflags; r.ss = g_tss32.ss;
+    uintptr_t values[] = { g_tss32.eax, g_tss32.ebx, g_tss32.ecx, g_tss32.edx, g_tss32.esi, g_tss32.edi, g_tss32.ebp };
+    memcpy(r.reg, values, sizeof(values));
+    kstrlcpy(r.reason, exception_names[8], sizeof(r.reason));
+    crash_fatal(&r);
+}
+
+static void gdt_load_cpu(int cpu) {
+    (void)cpu;
+    g_gdt32[GDT32_TSS] &= ~(2ull << 40);     /* (busy: a CPU reset cleared TR, not the bit in RAM) */
+    g_gdt32[GDT32_DFTSS] &= ~(2ull << 40);
+    struct { uint16_t limit; uint32_t base; } __attribute__((packed)) gp = { sizeof(g_gdt32) - 1, (uint32_t)(uintptr_t)g_gdt32 };
+    __asm__ volatile("lgdt %0; ljmp $0x08, $1f; 1: "
+                     "mov $0x10, %%ax; mov %%ax, %%ds; mov %%ax, %%es; mov %%ax, %%ss; "
+                     "mov %%ax, %%fs; mov %%ax, %%gs; mov $0x28, %%ax; ltr %%ax"
+                     :: "m"(gp) : "eax", "memory");
+}
+
+static void tss_init(void) {
+    memset(&g_tss32, 0, sizeof(g_tss32));
+    memset(&g_dftss32, 0, sizeof(g_dftss32));
+    g_tss32.ss0 = 0x10;
+    g_tss32.iomap = sizeof(g_tss32);
+    struct tss32* d = &g_dftss32;
+    d->esp0 = d->esp = (uint32_t)(uintptr_t)(g_df_stack + FAULT_STACK);
+    d->ss0 = d->ss = d->ds = d->es = d->fs = d->gs = 0x10;
+    d->cs = 0x08;
+    d->eip = (uint32_t)(uintptr_t)df_task;
+    d->eflags = 0x2;                         /* interrupts off */
+    d->cr3 = (uint32_t)paging_kernel_cr3();
+    d->iomap = sizeof(*d);
+    g_gdt32[0] = 0;
+    g_gdt32[1] = 0x00CF9A000000FFFFull;      /* code, ring 0 */
+    g_gdt32[2] = 0x00CF92000000FFFFull;      /* data, ring 0 */
+    g_gdt32[3] = 0x00CFFA000000FFFFull;      /* code, ring 3 */
+    g_gdt32[4] = 0x00CFF2000000FFFFull;      /* data, ring 3 */
+    g_gdt32[GDT32_TSS] = tss_desc(&g_tss32);
+    g_gdt32[GDT32_DFTSS] = tss_desc(&g_dftss32);
+    gdt_load_cpu(0);
+}
 #endif
 
 void idt_s3_resume(void) {
-#ifdef __x86_64__
     gdt_load_cpu(0);
-#endif
     __asm__ volatile("lidt %0" :: "m"(idtp));
     pic_remap();
     msi_resume();
@@ -664,6 +742,9 @@ void idt_init(void) {
     idtp.limit = (uint16_t)(sizeof(idt) - 1);
     idtp.base  = (uintptr_t)&idt;
 
+#ifndef __x86_64__
+    tss_init();                            /* (the kernel's own segments from here on: 0x08 code) */
+#endif
     uint16_t code_sel = read_cs();
 
     for (int i = 0; i < 256; i++) idt_set_gate((uint8_t)i, 0, 0, 0);
@@ -678,6 +759,8 @@ void idt_init(void) {
      * own kernel stack for app code - so it may wait for the disk: a page
      * in the swap area, kernel/zswap.c. A kernel stack overflowing into its
      * guard page still ends in a double fault, on the fault stack.) */
+#else
+    idt_set_gate(8, 0, GDT32_DFTSS << 3, 0x85);   /* double fault: a task gate */
 #endif
     for (int i = 0; i < 16; i++) {
         idt_set_gate((uint8_t)(32 + i), (uintptr_t)irq_stubs[i], code_sel, 0x8E);

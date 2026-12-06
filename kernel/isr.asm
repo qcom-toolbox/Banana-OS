@@ -90,12 +90,10 @@ isr_common_stub:
     push es
     push fs
     push gs
-
-    ; No segment reload here: this kernel never runs anything outside
-    ; ring 0, so ds/es/fs/gs are already whatever valid flat kernel data
-    ; segment the CPU was already using when the fault happened - forcing
-    ; a hardcoded selector value here would just be guessing at GRUB's
-    ; GDT layout, the same mistake idt_init() avoids for the code segment.
+    mov ax, 0x10            ; the kernel's data segment (kernel/idt.c): an app
+    mov ds, ax              ; in ring 3 may have left anything in ds/es
+    mov es, ax
+    cld
 
     push esp                 ; registers_t* argument
     call isr_handler
@@ -118,6 +116,9 @@ irq_common_stub:
     push es
     push fs
     push gs
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
     cld
 
     push esp
