@@ -1629,6 +1629,10 @@ int main(int argc, char** argv) {
         return rc;
     }
     if (!strcmp(m, "ring")) return t_ring();
+    /* the kernel's memory (its code at 1 MiB): reading it, or giving it to a
+     * system call to read, must stop the app (139) - it never gets to 0 */
+    if (!strcmp(m, "kread")) { printf("%d\n", *(volatile int*)0x100000); return 0; }
+    if (!strcmp(m, "kptr")) { write(1, (const void*)0x100000, 16); return 0; }
     if (!strcmp(m, "mem")) return t_mem(a > 0 ? a : 64, argc > 3 && !strcmp(argv[3], "high"));
     if (!strcmp(m, "threads")) return t_threads(a > 0 ? a : 8);
     if (!strcmp(m, "files")) return t_files(a > 0 ? a : 8);
@@ -1653,7 +1657,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

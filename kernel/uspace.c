@@ -12,6 +12,7 @@
 #include "smp.h"
 #include "task.h"
 #include "tlb.h"
+#include "io.h"
 
 #ifdef __x86_64__
 
@@ -1064,15 +1065,146 @@ uint64_t uvm_compressed(uspace_t* us) { return us ? us->vm_zpages * 4096 : 0; }
 
 #else
 
-uspace_t* uspace_create(void) { return NULL; }
-void      uspace_destroy(uspace_t* us) { (void)us; }
-uintptr_t uspace_cr3(uspace_t* us) { (void)us; return 0; }
-struct tlb_tag* uspace_tag(uspace_t* us) { (void)us; return NULL; }
-int       uspace_map(uspace_t* us, uintptr_t addr, uint32_t size) { (void)us; (void)addr; (void)size; return 0; }
-void      uspace_guard(uspace_t* us, uintptr_t addr, uint32_t size, int guard) { (void)us; (void)addr; (void)size; (void)guard; }
-void      uspace_kernel_changed(void) {}
-int       uspace_fault_is_stale(uintptr_t addr, uint32_t err) { (void)addr; (void)err; return 0; }
-uint32_t  uspace_stale_faults(void) { return 0; }
+/* ── 32-bit: a page directory per app ───────────────────────────────
+ * The kernel's directory (kernel/paging.c: 4 GiB in 4 MiB pages, kernel
+ * only) copied; each 4 MiB the app has a 2 MiB block in gets a 4 KiB page
+ * table of its own - the kernel's addresses there as 4 KiB pages, the
+ * app's blocks open to user mode. One core: no other processor keeps
+ * translations of it. */
+#define P_PRESENT 0x001u
+#define P_WRITE   0x002u
+#define P_USER    0x004u
+#define P_LARGE   0x080u
+#define P_GLOBAL  0x100u
+#define ADDR_MASK 0xFFFFF000u
+
+struct uspace {
+    uint32_t*      pd;
+    uint32_t*      pt[1024];            /* NULL: the kernel's 4 MiB page */
+    uint8_t        own[256];            /* its 2 MiB blocks */
+    struct uspace* next;
+    tlb_tag_t      tag;
+};
+
+static uspace_t* g_all;
+
+static uint32_t* new_table(void) {
+    uint32_t* t = (uint32_t*)kmalloc_aligned(4096, 4096);
+    if (t) memset(t, 0, 4096);
+    return t;
+}
+
+static int owned(const uspace_t* us, uint32_t b) { return us->own[b >> 3] & (1u << (b & 7)); }
+
+static int is_current(const uspace_t* us) {
+    uintptr_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    return (cr3 & ADDR_MASK) == (uintptr_t)us->pd;
+}
+
+static void copy_kernel(uspace_t* us) {
+    const uint32_t* kpd = (const uint32_t*)paging_kernel_cr3();
+    for (int i = 0; i < 1024; i++)
+        if (!us->pt[i]) us->pd[i] = kpd[i];
+}
+
+uspace_t* uspace_create(void) {
+    if (!paging_kernel_cr3()) return NULL;              /* (a processor without 4 MiB pages: no paging) */
+    uspace_t* us = (uspace_t*)kzalloc(sizeof(uspace_t));
+    if (!us) return NULL;
+    us->pd = new_table();
+    if (!us->pd) { kfree(us); return NULL; }
+    tlb_tag_init(&us->tag);
+    uintptr_t f = irq_save();
+    copy_kernel(us);
+    us->next = g_all;
+    g_all = us;
+    irq_restore(f);
+    return us;
+}
+
+void uspace_destroy(uspace_t* us) {
+    if (!us) return;
+    uintptr_t f = irq_save();
+    for (uspace_t** pp = &g_all; *pp; pp = &(*pp)->next)
+        if (*pp == us) { *pp = us->next; break; }
+    irq_restore(f);
+    for (int i = 0; i < 1024; i++) kfree(us->pt[i]);
+    kfree(us->pd);
+    kfree(us);
+}
+
+uintptr_t uspace_cr3(uspace_t* us) { return us ? (uintptr_t)us->pd : 0; }
+struct tlb_tag* uspace_tag(uspace_t* us) { return us ? &us->tag : NULL; }
+
+int uspace_map(uspace_t* us, uintptr_t addr, uint32_t size) {
+    if (!us || (addr & 0x1FFFFF) || (size & 0x1FFFFF) || (uint64_t)addr + size > 0x100000000ull) return -1;
+    int rc = 0;
+    uintptr_t f = irq_save();
+    for (uint64_t a = addr; a < (uint64_t)addr + size; a += 0x200000) {
+        uint32_t b = (uint32_t)(a >> 21), r = b >> 1;
+        if (owned(us, b)) continue;
+        uint32_t* pt = us->pt[r];
+        if (!pt) {
+            pt = new_table();
+            if (!pt) { rc = -1; break; }
+            uint32_t k = us->pd[r], g = k & P_GLOBAL;     /* the kernel's 4 MiB, as 4 KiB pages */
+            for (uint32_t j = 0; j < 1024; j++)
+                pt[j] = (k & P_PRESENT) ? (((r << 22) + (j << 12)) | P_PRESENT | P_WRITE | g) : 0;
+            us->pt[r] = pt;
+            us->pd[r] = (uint32_t)(uintptr_t)pt | P_PRESENT | P_WRITE | P_USER;
+        }
+        uint32_t* e = &pt[(b & 1) * 512];
+        for (uint32_t j = 0; j < 512; j++) e[j] = ((uint32_t)a + (j << 12)) | P_PRESENT | P_WRITE | P_USER;
+        us->own[b >> 3] |= (uint8_t)(1u << (b & 7));
+    }
+    if (is_current(us)) tlb_flush_all();       /* (the kernel's global pages there too) */
+    irq_restore(f);
+    return rc;
+}
+
+void uspace_guard(uspace_t* us, uintptr_t addr, uint32_t size, int guard) {
+    if (!us) return;
+    int cur = is_current(us);
+    uintptr_t f = irq_save();
+    for (uint64_t a = addr & ~(uintptr_t)4095; a < (uint64_t)addr + size; a += 4096) {
+        uint32_t b = (uint32_t)(a >> 21);
+        if (b >= 2048 || !owned(us, b)) continue;
+        uint32_t* e = &us->pt[b >> 1][(a >> 12) & 1023];
+        if (guard) *e &= ~P_PRESENT;
+        else *e |= P_PRESENT;
+        if (cur) __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)a) : "memory");
+    }
+    irq_restore(f);
+}
+
+void uspace_kernel_changed(void) {
+    uintptr_t f = irq_save();
+    for (uspace_t* us = g_all; us; us = us->next) copy_kernel(us);
+    irq_restore(f);
+}
+
+static volatile uint32_t g_stale;
+
+/* a translation the TLB kept from before the block was the app's (the
+ * kernel's global 4 MiB page): forgotten, tried again */
+int uspace_fault_is_stale(uintptr_t addr, uint32_t err) {
+    if (!(err & 4)) return 0;
+    uint32_t need = P_PRESENT | P_USER | ((err & 2) ? P_WRITE : 0);
+    uintptr_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    uint32_t pde = ((const uint32_t*)(cr3 & ADDR_MASK))[addr >> 22];
+    if ((pde & need) != need) return 0;
+    if (!(pde & P_LARGE)) {
+        uint32_t pte = ((const uint32_t*)(uintptr_t)(pde & ADDR_MASK))[(addr >> 12) & 1023];
+        if ((pte & need) != need) return 0;
+    }
+    __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
+    g_stale++;
+    return 1;
+}
+
+uint32_t uspace_stale_faults(void) { return g_stale; }
 /* (no mmap region: kernel/app.c maps app memory directly) */
 int       uvm_owns(uspace_t* us, const void* p, uint64_t n) { (void)us; (void)p; (void)n; return 0; }
 int       uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n) { (void)us; memcpy(out, (const void*)va, n); return 0; }

@@ -37,6 +37,14 @@ def command_failure(output, expected_worker_fault=False):
         output = re.sub(
             r"app crashed: web-worker: segmentation fault \(bad memory access\) at address 0x0*1 \(ip [^\n]+\)",
             "", output, count=1)
+    # selftest ring3 stops systest on purpose twice (the kernel's memory read,
+    # then handed to a call): accepted once each, only when both checks passed
+    if re.search(r"selftest: \d+ passed, 0 failed", output) and re.search(
+            r"ok\s+reading the kernel's memory stops it", output) and re.search(
+            r"ok\s+handing the kernel's memory to a call stops it", output):
+        for rx in (r"(app crashed: )?systest: segmentation fault \(bad memory access\) at address 0x0*100000 \(ip [^\n]+\)",
+                   r"(app crashed: )?systest: it passed memory that is not its own to the system \(system call \d+\) - it was stopped"):
+            output = re.sub(rx, "", output, count=2)
     # Successful signal tests name the fault they intentionally recovered
     # from. Actual crash messages and failing checks must still fail the run.
     diagnostics = "\n".join(l for l in output.splitlines() if not re.match(r"\s*ok\s", l))

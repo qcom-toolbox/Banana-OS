@@ -528,8 +528,32 @@ Steps:
    27.8-31.3 million a second, fd calls 1.42-1.44 / 1.44-1.48 million a
    second, pipe 4 KiB writes 73-80 / 76-81 MB/s, ping-pong 41-43 / 44-47
    us, malloc the same.
-2. Address spaces of apps (a page directory each, the app's memory open
-   to ring 3 through 4 KiB tables), a TSS and user segments, ring-3 entry
-   and `int 0x80` call stubs (cdecl: arguments from the app's stack),
-   faults and signals.
-3. `selftest ring3` on 32-bit, the built-in apps there, the numbers.
+2. Apps in ring 3 (done). The kernel has its own GDT (flat kernel and
+   user segments, a TSS whose esp0 each task switch sets, no I/O ports
+   from ring 3, the double fault a task gate with its own stack). Each app
+   gets a page directory of its own (kernel/uspace.c: the kernel's 4 MiB
+   pages copied; a 4 KiB table, open to user mode, for each 4 MiB it has
+   memory in) with guard pages under its stacks. Its call table is in its
+   memory, every function a stub `mov eax, slot; int 0x80; ret`; the
+   arguments are copied from its stack as cdecl left them (a long long is
+   two words), every pointer checked against its memory (`g_spec`, as on
+   64-bit), a 64-bit result back in edx:eax. Calls run on a 128 KiB kernel
+   stack per thread; a call ends the thread's time slice when it is over
+   (looked at once a timer tick). A processor without 4 MiB pages has no
+   paging: apps stay in ring 0 there. Not done on 32-bit: signals, fork.
+   `selftest ring3` checks the ring and that reading the kernel's memory,
+   or handing it to a call, stops the app. Measured with systest on
+   `-cpu qemu32` (TCG, one core, three runs each, ring 3 / ring 0 with
+   paging): the cheapest call 0.53-0.67 / 27.2-30.4 million a second, fd
+   calls 0.30-0.34 / 1.41-1.45 million a second, pipe 4 KiB writes 69-74
+   / 77-83 MB/s, ping-pong 55-63 / 39-44 us, 200000 malloc + free 1.34-1.43
+   / 0.19-0.20 s (a call each on 32-bit), boot to the login 3.9 / 3.1 s.
+   Under TCG the cost is mostly int 0x80 and iret; not measured on real
+   hardware.
+3. The built-in apps there, and making calls cheaper (sysenter, malloc in
+   the app). `tools/test_desktop32_vm.py` (the taskbar's popups, Notepad)
+   fails the same way with apps in ring 3 and in ring 0 (before step 2):
+   the popup apps start, but `deskctl action calendar` shows nothing, and
+   hidden they each take 0-16% of the core (64-bit: 0-1%). On 32-bit the
+   serial shell's input is the keyboard's: a popup or window with the keys
+   takes what the serial line types.

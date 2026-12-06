@@ -682,6 +682,7 @@ static uint64_t tss_desc(const struct tss32* t) {
 
 void tss_set_rsp0(int cpu, uintptr_t rsp0) { (void)cpu; g_tss32.esp0 = (uint32_t)rsp0; }
 int idt_has_syscall(void) { return 0; }
+extern void syscall_stub(void);
 
 /* the double fault, in its own task: nothing it may rely on is left */
 static void df_task(void) {
@@ -772,6 +773,8 @@ void idt_init(void) {
     idt_set_gate(SMP_VEC_TIMER, (uintptr_t)lapic_timer_stub, code_sel, 0x8E);
     idt_set_gate(SMP_VEC_SPURIOUS, (uintptr_t)spurious_stub, code_sel, 0x8E);
     idt_set_gate(SYSCALL_VECTOR, (uintptr_t)syscall_stub, code_sel, 0xEE);   /* callable from ring 3 */
+#else
+    idt_set_gate(SYSCALL_VECTOR, (uintptr_t)syscall_stub, code_sel, 0xEE);   /* (kernel/app.c: apps in ring 3) */
 #endif
 
     __asm__ volatile("lidt %0" : : "m"(idtp));

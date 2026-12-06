@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "selftest.h"
 #include "../kernel/kfile.h"
+#include "../kernel/paging.h"
 #include "../kernel/pty.h"
 #include "../kernel/gpu.h"
 #include "../kernel/gpu_virgl.h"
@@ -117,11 +118,12 @@ static int run(const char* a, const char* b, const char* c) {
 
 static void t_ring3(void) {
     section("apps in ring 3 (build 141)");
-#ifdef __x86_64__
-    report("an app runs in user mode", run("ring", NULL, NULL) == 0, "");
-#else
-    skip("an app runs in user mode", "the 32-bit kernel keeps apps in ring 0");
+#ifndef __x86_64__
+    if (!paging_kernel_cr3()) { skip("an app runs in user mode", "no paging (no 4 MiB pages here): apps stay in ring 0"); return; }
 #endif
+    report("an app runs in user mode", run("ring", NULL, NULL) == 0, "");
+    report("reading the kernel's memory stops it", run("kread", NULL, NULL) == 139, "");
+    report("handing the kernel's memory to a call stops it", run("kptr", NULL, NULL) == 139, "");
 }
 
 static void t_memory(void) {

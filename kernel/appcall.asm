@@ -9,6 +9,7 @@
 
 global app_enter
 global app_leave
+global app_enter_user
 
 section .text
 app_enter:
@@ -70,3 +71,40 @@ kjmp_jump:
     mov ebp, [edx + 12]
     mov esp, [edx + 16]
     jmp [edx + 20]
+
+; int app_enter_user(uintptr_t ip, uintptr_t user_sp, uint32_t* saved_sp);
+;
+; Like app_enter, but the app runs in ring 3 (kernel/app.c): the
+; callee-saved registers are saved here and the stack pointer stored
+; through saved_sp, then iret starts ip in user mode on user_sp - where
+; its return address (a system call that ends it) and arguments are
+; already stored. It comes back here only through app_leave(). The
+; task's kernel stack for interrupts and system calls is in the TSS
+; already (task_set_user, kernel/task.c).
+app_enter_user:
+    push ebp
+    push ebx
+    push esi
+    push edi
+    mov eax, [esp + 20]     ; ip
+    mov edx, [esp + 24]     ; user_sp
+    mov ecx, [esp + 28]     ; saved_sp
+    mov [ecx], esp
+    push dword 0x23         ; ss: data, ring 3 (kernel/idt.c)
+    push edx
+    push dword 0x202        ; interrupts on, nothing else
+    push dword 0x1B         ; cs: code, ring 3
+    push eax
+    mov ax, 0x23
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    xor eax, eax            ; nothing of the kernel's goes to the app
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    iret

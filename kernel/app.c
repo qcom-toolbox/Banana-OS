@@ -413,7 +413,6 @@ void app_mem_free(int owner, void* ptr) {
     umem_free(g_procs[owner].mem, ptr);
 }
 
-#ifdef __x86_64__
 /* 1 if [ptr, ptr + n) is p's: its blocks, or what it mapped (kernel/uvm.h) */
 static int own(app_proc_t* p, const void* ptr, size_t n) {
     return umem_owns(p->mem, ptr, n) || uvm_owns(p->us, ptr, n);
@@ -422,7 +421,6 @@ static int own(app_proc_t* p, const void* ptr, size_t n) {
 static int own_str(app_proc_t* p, const char* s) {
     return umem_owns_str(p->mem, s) || uvm_owns_str(p->us, s);
 }
-#endif
 
 /* ── mmap (version 16) ─────────────────────────────────────────────────
  * 64-bit: reserved addresses, pages on first touch, protection (uvm.h).
@@ -2484,6 +2482,9 @@ static const char* a_clip_get(unsigned long* n) {
 
 #ifdef __x86_64__
 int app_enter_user(uintptr_t ip, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t user_sp, uintptr_t* saved_sp);
+#else
+int app_enter_user(uintptr_t ip, uintptr_t user_sp, uintptr_t* saved_sp);
+#endif
 
 /* the kernel stack of an app thread's system calls, a guard page under it:
  * running past its end faults (the app stops) instead of overwriting the heap */
@@ -2501,6 +2502,7 @@ static void kstack_free(uint8_t* m) {
 
 static uintptr_t kstack_top(const uint8_t* m) { return (uintptr_t)m + 4096 + APP_KSTACK; }
 
+#ifdef __x86_64__
 /* runs fn(a0, a1, a2) in ring 3 on the stack [stack, stack + size) until
  * it returns or the app ends: its exit code */
 static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -2516,6 +2518,20 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     return rc;
 }
 #else
+/* 32-bit (an app with an address space of its own, kernel/uspace.c): the
+ * same - cdecl, the arguments on its stack above the return address */
+static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                      uint8_t* stack, size_t size, uint8_t* kstack, uintptr_t* saved_sp) {
+    uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 20;    /* (esp + 4 at 16, as after a call) */
+    uint32_t* u = (uint32_t*)usp;
+    u[0] = (uint32_t)p->ret_stub;
+    u[1] = (uint32_t)a0; u[2] = (uint32_t)a1; u[3] = (uint32_t)a2;
+    task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
+    int rc = app_enter_user(fn, usp, saved_sp);
+    task_set_user(0, NULL, 0);
+    return rc;
+}
+
 static int thread_tramp(void* arg) {
     athread_t* t = (athread_t*)arg;
     return t->fn(t->arg);
@@ -2527,11 +2543,12 @@ static void thread_free(app_proc_t* p, athread_t* t) {
 #ifdef __x86_64__
     if (!t->own_stack) stack_unmap(p, t->stack, t->stack_size, APP_GUARD);
 #else
-    if (!t->own_stack) umem_free_pages(p->mem, t->stack, APP_GUARD);
+    if (!t->own_stack && t->stack) {
+        if (p->us) uspace_guard(p->us, (uintptr_t)t->stack - APP_GUARD, APP_GUARD, 0);
+        umem_free_pages(p->mem, t->stack, APP_GUARD);
+    }
 #endif
-#ifdef __x86_64__
     kstack_free(t->kstack);
-#endif
     t->stack = NULL;
     t->kstack = NULL;
 }
@@ -2546,7 +2563,8 @@ static void thread_entry(void) {
 #ifdef __x86_64__
     t->ret = enter_user(p, (uintptr_t)t->fn, (uintptr_t)t->arg, 0, 0, t->stack, t->stack_size, t->kstack, &t->saved_sp);
 #else
-    t->ret = app_enter(thread_tramp, t, t->stack + t->stack_size, &t->saved_sp);
+    if (p->us) t->ret = enter_user(p, (uintptr_t)t->fn, (uintptr_t)t->arg, 0, 0, t->stack, t->stack_size, t->kstack, &t->saved_sp);
+    else t->ret = app_enter(thread_tramp, t, t->stack + t->stack_size, &t->saved_sp);
 #endif
     t->running = 0;
     /* The task ends now and its slot (and pid) goes to the next task
@@ -2588,12 +2606,16 @@ static int thread_new(int (*fn)(void*), void* arg, void* stack, unsigned long si
         t->stack = stack_map(p, t->stack_size, APP_GUARD);  /* (its mmap region: a fork copies it) */
 #else
         t->stack = (uint8_t*)umem_alloc_pages(p->mem, t->stack_size, APP_GUARD);
+        if (t->stack && p->us) uspace_guard(p->us, (uintptr_t)t->stack - APP_GUARD, APP_GUARD, 1);
 #endif
     }
-#ifdef __x86_64__
-    t->kstack = kstack_new();
-    if (!t->kstack) { thread_free(p, t); return -1; }
+#ifndef __x86_64__
+    if (p->us)                                  /* (in ring 3: calls run on a kernel stack) */
 #endif
+    {
+        t->kstack = kstack_new();
+        if (!t->kstack) { thread_free(p, t); return -1; }
+    }
     if (!t->stack) { thread_free(p, t); return -1; }
     t->fn = fn;
     t->arg = arg;
@@ -3286,8 +3308,8 @@ void app_preempt(uintptr_t ip, int from_user, void* regs) {
     if (!p || !from_user) return;
     { int me = task_current_pid(); if (me >= 0 && me < TASK_MAX) g_lastip[me] = ip; }
 #else
-    (void)from_user;
-    if (!p || ip < p->code_lo || ip >= p->code_hi) return;
+    /* (in ring 3: anything there is the app's; in ring 0 its code only) */
+    if (!p || !(p->us ? from_user : (ip >= p->code_lo && ip < p->code_hi))) return;
 #endif
     athread_t* t = cur_thread(p);
     if (t ? !t->running : !p->running) return;
@@ -3327,7 +3349,6 @@ static void a_exit(int code) {
     for (;;) task_sleep_ms(1000);    /* not an app: cannot happen */
 }
 
-#ifdef __x86_64__
 /* ── system calls (64-bit) ─────────────────────────────────────────────
  * An app runs in ring 3 and reaches the kernel only through int 0x80:
  * every function entry of the table it gets is a stub "mov eax, slot;
@@ -3353,6 +3374,7 @@ static sysspec_t g_spec[API_SLOTS];
 #define SPEC(f, a, o) (g_spec[__builtin_offsetof(banana_api_t, f) / sizeof(void*)] = (sysspec_t){ a, o, #f })
 
 /* ── ps (version 30): the processes as the system sees them ── */
+#ifdef __x86_64__
 static uint32_t app_mem_bytes(app_proc_t* p);
 static void procinfo_fill(banana_procinfo_t* o, app_proc_t* t) {
         memset(o, 0, sizeof(*o));
@@ -3412,6 +3434,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
     return n;
 }
 int app_current_pid(void) { app_proc_t* p = cur(); return p ? p->seq : 0; }
+#endif
 
 
 /* Calls that may run on whichever core the app thread makes them on - they
@@ -3660,6 +3683,7 @@ static int args_ok(app_proc_t* p, const sysspec_t* sp, const uint64_t* a) {
  * moved to that user's home, unless Settings > Users says not to (for all,
  * or for that app). The strings are the kernel's copies for the call: what
  * kfree takes back after it. How many. */
+#ifdef __x86_64__
 static int home_redirect(app_proc_t* p, const sysspec_t* sp, uint64_t* a, char** moved) {
     if (p->ruid == UID_FIRST || p->web_restricted) return 0;
     const user_t* u = NULL;
@@ -4603,6 +4627,133 @@ static int make_uapi(app_proc_t* p) {
 #endif
 
 #ifndef __x86_64__
+/* ── system calls (32-bit) ─────────────────────────────────────────────
+ * As on the 64-bit kernel: an app in ring 3 (an address space of its own,
+ * kernel/uspace.c) gets a call table whose every function is a stub
+ * "mov eax, slot; int 0x80; ret" in its memory. The arguments stay where
+ * cdecl put them, on the app's stack above the stub's return address:
+ * they are copied from there as they are (a long long is two of them) and
+ * the function called with them; a 64-bit result goes back in edx:eax.
+ * Every pointer a call is given is checked against the app's memory first
+ * (g_spec, as on 64-bit). */
+
+#define SYS_WORDS  12                   /* the most a call takes, in 4-byte words */
+#define STUB 16                         /* bytes per call stub */
+#define API_SLOT(f) (__builtin_offsetof(banana_api_t, f) / sizeof(void*))
+
+/* what kernel/isr.asm saved (idt.c's registers_t) */
+typedef struct {
+    uint32_t gs, fs, es, ds;
+    uint32_t edi, esi, ebp, esp_unused, ebx, edx, ecx, eax;
+    uint32_t int_no, err_code;
+    uint32_t eip, cs, eflags, useresp, ss;
+} sysframe_t;
+
+typedef uint64_t (*sysfn_t)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                            uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+
+/* the arguments of a call that are long long (two words on the stack) */
+static uint32_t wide_args(uint32_t slot) {
+    if (slot == API_SLOT(fs_utime)) return 1u << 2;
+    if (slot == API_SLOT(fs_fdattr) || slot == API_SLOT(fs_utimes)) return 3u << 2;
+    if (slot == API_SLOT(proc_alarm)) return 3u << 1;
+    return 0;
+}
+
+static void __attribute__((noreturn)) bad_call(app_proc_t* p, uint32_t slot, const char* why) {
+    ksnprintf(p->crash_msg, sizeof(p->crash_msg), "%s: %s (system call %u) - it was stopped", p->name, why, slot);
+    leave(p, 139);
+}
+
+void app_syscall(sysframe_t* r);
+void app_syscall(sysframe_t* r) {
+    __asm__ volatile("sti");
+    app_proc_t* p = cur();
+    uint32_t slot = r->eax;
+    if (!p || (r->cs & 3) != 3) {               /* (only apps get here: a kernel bug otherwise) */
+        r->eax = (uint32_t)-1;
+        __asm__ volatile("cli");
+        return;
+    }
+    web_check_budget(p);
+    if (p->kill_req) leave(p, 137);
+    if (slot == SYS_RETURN) {                   /* returned: what exit(ret) / thread_exit(ret) do */
+        athread_t* t = cur_thread(p);
+        if (t) leave_thread(p, t, (int)r->ebx);
+        leave(p, (int)r->ebx);
+    }
+    const sysspec_t* sp = slot < API_SLOTS ? &g_spec[slot] : NULL;
+    void* f = sp && sp->args ? ((void* const*)&g_api)[slot] : NULL;
+    if (!f) bad_call(p, slot, "an unknown system call");
+    /* its arguments: above the stub's return address on its stack */
+    uint32_t w[SYS_WORDS];
+    const uint32_t* src = (const uint32_t*)(uintptr_t)(r->useresp + 4);
+    if (umem_owns(p->mem, src, sizeof(w))) memcpy(w, src, sizeof(w));
+    else                                        /* (near the top of its stack: what is its) */
+        for (int k = 0; k < SYS_WORDS; k++) w[k] = umem_owns(p->mem, src + k, 4) ? src[k] : 0;
+    /* the pointers among them: the app's memory, or it is stopped */
+    uint64_t a[SYS_ARGS];
+    uint32_t wide = wide_args(slot);
+    for (int i = 0, k = 0; sp->args[i] && i < SYS_ARGS && k < SYS_WORDS; i++) {
+        a[i] = w[k++];
+        if ((wide >> i) & 1) a[i] |= (uint64_t)w[k++] << 32;
+    }
+    if (!args_ok(p, sp, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
+    const fs_cred_t* oc = fs_cred_swap(&p->cred);   /* the call has the app's rights */
+    uint64_t v = ((sysfn_t)f)(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+    fs_cred_swap(oc);
+    r->eax = (uint32_t)v;
+    r->edx = (uint32_t)(v >> 32);
+    /* (an app that makes calls back to back is mostly caught in the kernel,
+     * where the timer leaves it be: its slice ends here - looked at once a
+     * timer tick, the clock is slow to read) */
+    static uint32_t tick;
+    if (timer_irq_count() != tick) { tick = timer_irq_count(); task_maybe_yield(); }
+    __asm__ volatile("cli");
+}
+
+/* the call table an app gets, in its memory: the system's, every function
+ * a stub; the font and the strings copied; the return stub after them */
+static int make_uapi(app_proc_t* p) {
+    size_t tab = (sizeof(banana_api_t) + 15) & ~(size_t)15;
+    size_t stubs = (API_SLOTS + 1) * STUB;
+    size_t total = tab + stubs + sizeof(font8x8_basic) + 64;
+    uint8_t* m = (uint8_t*)umem_alloc(p->mem, total);
+    if (!m) return -1;
+    memset(m, 0, total);
+    banana_api_t* ua = (banana_api_t*)m;
+    memcpy(ua, &g_api, sizeof(g_api));
+    void** slot = (void**)ua;
+    uint8_t* st = m + tab;
+    for (uint32_t k = 0; k < API_SLOTS; k++, st += STUB) {
+        memset(st, 0xCC, STUB);                         /* (int3 in the gaps) */
+        st[0] = 0xB8; memcpy(st + 1, &k, 4);            /* mov eax, k */
+        st[5] = 0xCD; st[6] = SYSCALL_VECTOR;           /* int 0x80 */
+        st[7] = 0xC3;                                   /* ret */
+        if (g_spec[k].args) slot[k] = st;
+    }
+    /* where the entry (or a thread's function) returns to: its result, kept
+     * as the call's argument, then the call that ends it */
+    p->ret_stub = (uintptr_t)st;
+    memset(st, 0xCC, STUB);
+    st[0] = 0x89; st[1] = 0xC3;                         /* mov ebx, eax */
+    st[2] = 0xB8;                                       /* mov eax, SYS_RETURN */
+    uint32_t ret_slot = SYS_RETURN;
+    memcpy(st + 3, &ret_slot, 4);
+    st[7] = 0xCD; st[8] = SYSCALL_VECTOR;               /* int 0x80 */
+    st[9] = 0x0F; st[10] = 0x0B;                        /* ud2: must not return */
+    uint8_t* font = m + tab + stubs;
+    memcpy(font, font8x8_basic, sizeof(font8x8_basic));
+    ua->font8x8 = (__typeof__(ua->font8x8))font;
+    char* str = (char*)font + sizeof(font8x8_basic);
+    kstrlcpy(str, g_api.arch, 16);
+    ua->arch = str;
+    kstrlcpy(str + 16, g_api.os_version, 16);
+    ua->os_version = str + 16;
+    p->uapi = ua;
+    return 0;
+}
+
 /* the processes for /proc on the 32-bit kernel: what it keeps of them */
 int app_proc_snapshot(procfs_proc_t* out, int max) {
     int n = 0;
@@ -5693,9 +5844,7 @@ static void api_init(void) {
     g_api.sig_send = G(a_sig_send);
     g_api.sig_altstack = G(a_sig_altstack);
     g_api.sig_pending = G(a_sig_pending);
-#ifdef __x86_64__
     spec_init();
-#endif
 }
 
 /* ── the ELF loader ────────────────────────────────────────────────── */
@@ -6013,10 +6162,8 @@ static void stop_threads(app_proc_t* p) {
 /* everything the app had goes back (no task runs on its tables any more) */
 static void discard(app_proc_t* p) {
     for (int i = 0; i < APP_FDS; i++) fd_close(p, i);
-#ifdef __x86_64__
     kstack_free(p->kstack);
     p->kstack = NULL;
-#endif
     if(p->web_restricted){
         /* mmap commitments share p->mem's quota: release their pages first. */
         uspace_destroy(p->us);
@@ -6079,7 +6226,11 @@ static int run(app_proc_t* p) {
     }
 #else
     p->running = 1;
-    p->exit_code = app_enter(trampoline, p, p->stack + APP_STACK, &p->saved_sp);
+    if (p->us)
+        p->exit_code = enter_user(p, (uintptr_t)p->entry, (uintptr_t)p->uapi, (uintptr_t)p->argc,
+                                  (uintptr_t)p->argv, p->stack, APP_STACK, p->kstack, &p->saved_sp);
+    else
+        p->exit_code = app_enter(trampoline, p, p->stack + APP_STACK, &p->saved_sp);
 #endif
     p->running = 0;
     if (p->crash_msg[0]) {                              /* it crashed (app_fault) */
@@ -6277,6 +6428,8 @@ static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp,
 #ifdef __x86_64__
     p->us = uspace_create();
     if (!p->us) { fs_unpin(fi); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
+#else
+    p->us = uspace_create();                            /* (NULL without paging: ring 0 as before) */
 #endif
     p->mem = umem_create(p->us);
     if (!p->mem) { fs_unpin(fi); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
@@ -6294,6 +6447,10 @@ static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp,
     /* its stack (a canary at its bottom: the 32-bit kernel has no guard pages) */
     p->stack = (uint8_t*)umem_alloc_pages(p->mem, APP_STACK, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
+    if (p->us && p->stack) {                            /* in ring 3: guard pages under it */
+        uspace_guard(p->us, (uintptr_t)p->guard, APP_GUARD, 1);
+        p->guarded = 1;
+    }
     /* argv: the pointers, NULL, the default environment's pointers, NULL,
      * then the strings - in one block of its memory */
     int envc = 0;
@@ -6320,6 +6477,11 @@ static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp,
     p->argv[argc + 1 + envc] = NULL;
     p->argc = argc;
     cmdline_set(p, argc, argv);
+    if (p->us && (!(p->kstack = kstack_new()) || make_uapi(p) != 0)) {
+        discard(p);
+        kstrlcpy(err, "out of memory", (size_t)ecap);
+        return NULL;
+    }
 #endif
     const char* base = strrchr(argc ? argv[0] : path, '/');
     kstrlcpy(p->name, base ? base + 1 : (argc ? argv[0] : path), sizeof(p->name));

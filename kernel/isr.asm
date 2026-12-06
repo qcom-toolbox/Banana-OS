@@ -82,6 +82,8 @@ IRQ 15
 
 extern isr_handler
 extern irq_handler
+extern app_syscall
+global syscall_stub
 
 section .text
 isr_common_stub:
@@ -123,6 +125,35 @@ irq_common_stub:
 
     push esp
     call irq_handler
+    add esp, 4
+
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    add esp, 8
+    iret
+
+; int 0x80 from an app in ring 3 (kernel/app.c: its call table's stubs are
+; "mov eax, slot; int 0x80; ret"): the same frame as an interrupt's, on the
+; task's kernel stack (the TSS's esp0); app_syscall() puts the result in
+; the frame's eax (and edx).
+syscall_stub:
+    push dword 0
+    push dword 0x80
+    pushad
+    push ds
+    push es
+    push fs
+    push gs
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    cld
+
+    push esp
+    call app_syscall
     add esp, 4
 
     pop gs

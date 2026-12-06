@@ -16,9 +16,10 @@
  * apps, devices - is there for the kernel only: the app faults if it
  * touches it.
  *
- * The 32-bit kernel has paging (kernel/paging.c) but no address spaces of
- * apps yet: these do nothing there and apps
- * stay in ring 0.
+ * The 32-bit kernel (one core): the same in a page directory of its own
+ * (4 MiB pages; 4 KiB tables where the app has blocks), up to 4 GiB.
+ * uspace_create gives NULL on a processor without 4 MiB pages (no paging):
+ * apps stay in ring 0 there.
  */
 
 typedef struct uspace uspace_t;
