@@ -25,17 +25,31 @@
 #include "utf8.h"
 #include "bhist.h"
 
-#define TABS_Y    3
-#define TAB_H     20
-#define TOOL_Y    (TABS_Y + TAB_H + 2)
-#define TOOL_H    22
-#define VIEW_X    4
-#define VIEW_Y    (TOOL_Y + TOOL_H + 4)
-#define STATUS_H  16
+#define TABS_Y    6
+#define TAB_H     30
+#define BAR_Y     (TABS_Y + TAB_H)      /* the toolbar's band, joined to the tab shown */
+#define BAR_H     42
+#define TOOL_Y    (BAR_Y + 5)
+#define TOOL_H    32
+#define VIEW_X    0
+#define VIEW_Y    (BAR_Y + BAR_H + 1)
+#define STATUS_H  20
 #define SB_W      12                    /* scrollbar */
-#define ADDR_X    124
-#define TAB_W     150
-#define DLBTN_W   30                    /* the downloads button, right of Go */
+#define BTN_W     32                    /* back, forward, reload, home: round buttons */
+#define ADDR_X    (8 + 4 * (BTN_W + 2) + 6)
+#define ADDR_PAD  14                    /* the text's room inside the address field */
+#define GO_W      30                    /* the Go arrow at its right end, while it has the keys */
+#define TAB_W     220
+#define DLBTN_W   32                    /* the downloads button, right of the address */
+
+#define C_STRIP   0x00151A20u           /* behind the tabs */
+#define C_BAR     0x00262D37u           /* the tab shown and the toolbar */
+#define C_HOVER   0x00384150u
+#define C_FIELD   0x00181D24u
+#define C_FIELD_H 0x001E242Cu
+#define C_RING    0x005B9BF0u
+#define C_SEL     0x002C5A9Au
+#define C_LINK    0x008AB4F8u
 #define MAX_TABS  8
 #define URLN      4096
 #define HOME_URL  "about:home"
@@ -71,6 +85,7 @@ static int  g_sug[SUG_MAX], g_sug_n, g_sug_sel = -1;
 /* the mouse over the page: a click, or a text selection (page coordinates) */
 static int  g_press, g_selecting, g_px, g_py, g_sx, g_sy, g_sel_on;
 static int  g_sb_drag, g_sb_drag_dy, g_mx, g_my;
+static int  g_hover = -1;              /* what the mouse is over (hit()): drawn lighter */
 
 static char g_alert[256];
 static int  g_pick_on, g_pick_tab = -1;
@@ -98,8 +113,8 @@ static int  g_dl_next = 1, g_dl_new;
 static unsigned g_dl_gen;              /* the list changed */
 
 static int view_w(void) { return W - 2 * VIEW_X - SB_W; }
-static int view_h(void) { int h = H - VIEW_Y - STATUS_H - 4; return h < 16 ? 16 : h; }
-static int addr_w(void) { return W - ADDR_X - 52 - DLBTN_W - 4; }
+static int view_h(void) { int h = H - VIEW_Y - STATUS_H; return h < 16 ? 16 : h; }
+static int addr_w(void) { return W - ADDR_X - 6 - DLBTN_W - 8; }
 static tab_t* cur(void) { return g_n ? &g_t[g_cur] : NULL; }
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 
@@ -940,18 +955,56 @@ static void watch_downloads(void) {
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) { gfx_bevel(x, y, w, h, base, hi, lo); }
 
 static void tool_button(int x, int y, int w, const char* label, int enabled) {
-    uint32_t base = enabled ? 0x00303740u : 0x00262B33u;
-    bevel(x, y, w, TOOL_H - 2, base, 0x00535D6Eu, 0x0015191Fu);
+    uint32_t base = enabled ? 0x00353D4Au : 0x002A3039u;
+    gfx_round_rect(x, y, w, 24, 6, base);
     int tw = gfx_text_width(label);
-    gfx_draw_text(x + (w - tw) / 2, y + 6, label, enabled ? C_TEXT : 0x00707A88u, base);
+    gfx_draw_text(x + (w - tw) / 2, y + 8, label, enabled ? C_TEXT : 0x00707A88u, base);
+}
+
+/* what is where in the tabs and the toolbar: one place for drawing (the
+ * hover) and for clicks */
+enum { HV_BACK = 1, HV_FWD, HV_RELOAD, HV_HOME, HV_ADDR, HV_GO, HV_DL, HV_PLUS,
+       HV_TAB = 100, HV_CLOSE = 200, HV_SUG = 300 };
+static int tab_width(void);
+static int btn_x(int i) { return 8 + i * (BTN_W + 2); }
+static int dl_x(void) { return ADDR_X + addr_w() + 6; }
+static int sug_y(void) { return TOOL_Y + TOOL_H + 4; }
+static int hit(int lx, int ly) {
+    if (ly >= TABS_Y && ly < TABS_Y + TAB_H) {
+        int tw = tab_width(), i = (lx - 6) / tw;
+        if (lx >= 6 && i < g_n) return (lx - 6 - i * tw >= tw - 30 ? HV_CLOSE : HV_TAB) + i;
+        int px = 6 + g_n * tw + 2;
+        if (lx >= px && lx < px + 28) return HV_PLUS;
+        return -1;
+    }
+    if (ly >= TOOL_Y && ly < TOOL_Y + TOOL_H) {
+        for (int i = 0; i < 4; i++) if (lx >= btn_x(i) && lx < btn_x(i) + BTN_W) return HV_BACK + i;
+        int aw = addr_w();
+        if (lx >= ADDR_X && lx < ADDR_X + aw) return g_addr_focus && lx >= ADDR_X + aw - GO_W ? HV_GO : HV_ADDR;
+        if (lx >= dl_x() && lx < dl_x() + DLBTN_W) return HV_DL;
+        return -1;
+    }
+    if (g_addr_focus && g_sug_n && lx >= ADDR_X && lx < ADDR_X + addr_w()) {
+        int y0 = sug_y() + 4;
+        if (ly >= y0 && ly < y0 + g_sug_n * SUG_H) return HV_SUG + (ly - y0) / SUG_H;
+    }
+    return -1;
+}
+
+/* a round button's hover: the colour under its icon */
+static uint32_t round_hover(int x, int y, int w, int h, int id) {
+    if (g_hover != id) return C_BAR;
+    gfx_round_rect(x, y, w, h, h / 2, C_HOVER);
+    return C_HOVER;
 }
 
 /* the downloads button: an arrow into a tray; blue with a bar under it
  * while downloads run, a dot when one finished since the page was looked at */
-static void draw_dl_button(int x, int y) {
+static void draw_dl_button(int x, int y0) {
     unsigned long long got, total;
     int run = dl_running(&got, &total);
-    tool_button(x, y, DLBTN_W, "", 1);
+    round_hover(x, y0, DLBTN_W, TOOL_H, HV_DL);
+    int y = y0 + 6;
     uint32_t c = run ? 0x0068A8F0u : C_TEXT;
     int cx = x + DLBTN_W / 2;
     gfx_fill_rect(cx - 1, y + 3, 3, 6, c);
@@ -960,11 +1013,11 @@ static void draw_dl_button(int x, int y) {
     gfx_fill_rect(cx + 5, y + 14, 2, 3, c);
     gfx_fill_rect(cx - 6, y + 16, 13, 1, c);
     if (run) {
-        int w = DLBTN_W - 6;
-        gfx_fill_rect(x + 3, y + TOOL_H - 4, w, 2, 0x00202630u);
-        if (total) gfx_fill_rect(x + 3, y + TOOL_H - 4, (int)((unsigned long long)w * (got > total ? total : got) / total), 2, 0x0068A8F0u);
-        else gfx_fill_rect(x + 3 + (int)(__banana->ticks_ms() / 60 % (unsigned)(w - 8)), y + TOOL_H - 4, 8, 2, 0x0068A8F0u);
-    } else if (g_dl_new) gfx_fill_rect(x + DLBTN_W - 8, y + 3, 4, 4, 0x0068A8F0u);
+        int w = DLBTN_W - 10;
+        gfx_fill_rect(x + 5, y0 + TOOL_H - 5, w, 2, 0x00202630u);
+        if (total) gfx_fill_rect(x + 5, y0 + TOOL_H - 5, (int)((unsigned long long)w * (got > total ? total : got) / total), 2, 0x0068A8F0u);
+        else gfx_fill_rect(x + 5 + (int)(__banana->ticks_ms() / 60 % (unsigned)(w - 8)), y0 + TOOL_H - 5, 8, 2, 0x0068A8F0u);
+    } else if (g_dl_new) gfx_round_rect(x + DLBTN_W - 9, y0 + 5, 6, 6, 3, 0x0068A8F0u);
 }
 
 static void draw_clipped(int x, int y, const char* s, int max_chars, uint32_t fg, uint32_t bg, int tail) {
@@ -1012,10 +1065,10 @@ static void ic_home(int cx, int cy, uint32_t c, uint32_t bg) {
     gfx_fill_rect(cx - 1, cy + 2, 3, 4, bg);
 }
 enum { IC_BACK, IC_FWD, IC_RELOAD, IC_STOP, IC_HOME };
-static void icon_button(int x, int y, int w, int kind, int enabled) {
-    uint32_t base = enabled ? 0x00303740u : 0x00262B33u, c = enabled ? C_TEXT : 0x00707A88u;
-    tool_button(x, y, w, "", enabled);
-    int cx = x + w / 2, cy = y + (TOOL_H - 2) / 2;
+static void icon_button(int x, int y, int w, int kind, int enabled, int id) {
+    uint32_t c = enabled ? C_TEXT : 0x00626C7Au;
+    uint32_t base = enabled ? round_hover(x, y, w, TOOL_H, id) : C_BAR;
+    int cx = x + w / 2, cy = y + TOOL_H / 2;
     switch (kind) {
     case IC_BACK:   ic_arrow(cx, cy, -1, c); break;
     case IC_FWD:    ic_arrow(cx, cy, 1, c); break;
@@ -1042,76 +1095,119 @@ static int addr_part(int x, int y, const char* s, int n, int maxc, uint32_t fg, 
     return u8_width(buf, nb);
 }
 
-/* the address bar: focused, the text being edited with its caret (all of
- * it selected right after the click); else the address as Chrome shows
- * it - a padlock and no "https://", the host dark and the rest grey */
+/* up to n bytes of s, as many as fit in max_w pixels: their width */
+static int text_px(int x, int y, const char* s, int n, int max_w, uint32_t fg, uint32_t bg) {
+    static char buf[URLN];
+    if (n <= 0 || max_w <= 0) return 0;
+    if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+    memcpy(buf, s, (size_t)n);
+    buf[n] = 0;
+    int nb = gfx_text_fit(buf, max_w);
+    buf[nb] = 0;
+    if (!nb) return 0;
+    gfx_draw_text(x, y, buf, fg, bg);
+    return gfx_text_width_n(buf, nb);
+}
+
+/* the byte of the address being edited nearest px pixels right of where
+ * its shown part starts (a click there puts the caret before it) */
+static int addr_byte_at(int px) {
+    int len = (int)strlen(g_edit), i = g_addr_view;
+    if (i > len) i = len;
+    while (i < len) {
+        int n = u8_next(g_edit, len, i);
+        int w0 = gfx_text_width_n(g_edit + g_addr_view, i - g_addr_view);
+        int w1 = gfx_text_width_n(g_edit + g_addr_view, n - g_addr_view);
+        if (px < (w0 + w1) / 2) return i;
+        i = n;
+    }
+    return len;
+}
+
+/* the address bar, a rounded field: focused (a blue ring), the text being
+ * edited with its caret (all of it selected right after the click) and a Go
+ * arrow; else the address as Chrome shows it - a padlock and no
+ * "https://", the host light and the rest grey. Measured in pixels: the
+ * interface font is proportional. */
 static void draw_addr_bar(tab_t* t, int x0, int ty, int aw) {
-    uint32_t abg = g_addr_focus ? 0x00FFFFFFu : 0x00E8EAEDu;
-    gfx_fill_rect(x0 + 1, ty, aw - 2, TOOL_H - 2, abg);
-    gfx_fill_rect(x0, ty + 1, aw, TOOL_H - 4, abg);
+    uint32_t abg = g_addr_focus ? C_FIELD : g_hover == HV_ADDR ? C_FIELD_H : C_FIELD;
     if (g_addr_focus) {
-        gfx_fill_rect(x0 + 1, ty, aw - 2, 1, 0x001A73E8u);
-        gfx_fill_rect(x0 + 1, ty + TOOL_H - 3, aw - 2, 1, 0x001A73E8u);
-        gfx_fill_rect(x0, ty + 1, 1, TOOL_H - 4, 0x001A73E8u);
-        gfx_fill_rect(x0 + aw - 1, ty + 1, 1, TOOL_H - 4, 0x001A73E8u);
+        gfx_round_rect(x0, ty, aw, TOOL_H, TOOL_H / 2, C_RING);
+        gfx_round_rect(x0 + 2, ty + 2, aw - 4, TOOL_H - 4, TOOL_H / 2 - 2, abg);
+    } else gfx_round_rect(x0, ty, aw, TOOL_H, TOOL_H / 2, abg);
+    int y = ty + TOOL_H / 2 - 4;                 /* (text: an 8-pixel line, centred) */
+    if (g_addr_focus) {
         const char* a = g_edit;
         int len = (int)strlen(a);
-        int maxc = (aw - 12) / 8;
+        int tx = x0 + ADDR_PAD, maxw = aw - ADDR_PAD - GO_W - 4;
         if (g_addr_cur > len) g_addr_cur = len;
         if (g_addr_view > g_addr_cur) g_addr_view = g_addr_cur;
-        while (u8_width(a + g_addr_view, g_addr_cur - g_addr_view) > maxc - 1) g_addr_view = u8_next(a, len, g_addr_view);
-        int from = g_addr_all ? 0 : g_addr_view;
+        while (g_addr_view < g_addr_cur && gfx_text_width_n(a + g_addr_view, g_addr_cur - g_addr_view) > maxw - 2)
+            g_addr_view = u8_next(a, len, g_addr_view);
         if (g_addr_all && len) {
-            int cols = u8_width(a, u8_byte_at_col(a, len, maxc));
-            gfx_fill_rect(x0 + 4, ty + 4, cols * 8 + 2, 12, 0x00B4D5FEu);
-            addr_part(x0 + 5, ty + 6, a, len, maxc, 0x00101010u, 0x00B4D5FEu);
+            g_addr_view = 0;
+            static char buf[URLN];
+            snprintf(buf, sizeof(buf), "%s", a);
+            int nb = gfx_text_fit(buf, maxw);
+            int w = gfx_text_width_n(a, nb);
+            gfx_round_rect(tx - 2, ty + 7, w + 4, TOOL_H - 14, 4, C_SEL);
+            text_px(tx, y, a, len, maxw, 0x00FFFFFFu, C_SEL);
         } else {
-            addr_part(x0 + 5, ty + 6, a + from, len - from, maxc, 0x00101010u, abg);
-            gfx_fill_rect(x0 + 5 + gfx_text_width_n(a + g_addr_view, g_addr_cur - g_addr_view), ty + 4, 1, 12, 0x00202020u);
+            text_px(tx, y, a + g_addr_view, len - g_addr_view, maxw, C_TEXT, abg);
+            gfx_fill_rect(tx + gfx_text_width_n(a + g_addr_view, g_addr_cur - g_addr_view), ty + 8, 1, TOOL_H - 16, C_RING);
         }
+        /* Go */
+        int gx = x0 + aw - GO_W - 2;
+        uint32_t gb = abg;
+        if (g_hover == HV_GO) { gfx_round_rect(gx, ty + 3, GO_W - 1, TOOL_H - 6, (TOOL_H - 6) / 2, C_HOVER); gb = C_HOVER; }
+        (void)gb;
+        ic_arrow(gx + GO_W / 2, ty + TOOL_H / 2, 1, C_TEXT);
         return;
     }
     const char* a = t ? t->addr : "";
-    int tx = x0 + 6;
+    int tx = x0 + ADDR_PAD, end = x0 + aw - ADDR_PAD;
+    if (!a[0]) { text_px(tx, y, "Type an address", 15, end - tx, C_DIM, abg); return; }
     const char* host = a;
     const char* sep = strstr(a, "://");
     if (!strncasecmp(a, "https://", 8)) {
-        ic_lock(tx, ty + 4, 0x005F6368u, abg);
-        tx += 15;
+        ic_lock(tx, ty + TOOL_H / 2 - 6, C_DIM, abg);
+        tx += 17;
         host = a + 8;
     } else if (sep) host = sep + 3;
-    int maxc = (x0 + aw - 6 - tx) / 8, col = 0;
     if (host != a && strncasecmp(a, "https://", 8))
-        col += addr_part(tx, ty + 6, a, (int)(host - a), maxc, 0x005F6368u, abg);
+        tx += text_px(tx, y, a, (int)(host - a), end - tx, C_DIM, abg);
     int hn = 0;
     while (host[hn] && host[hn] != '/' && host[hn] != '?' && host[hn] != '#') hn++;
-    col += addr_part(tx + col * 8, ty + 6, host, hn, maxc - col, 0x00202124u, abg);
-    addr_part(tx + col * 8, ty + 6, host + hn, (int)strlen(host + hn), maxc - col, 0x005F6368u, abg);
+    tx += text_px(tx, y, host, hn, end - tx, C_TEXT, abg);
+    text_px(tx, y, host + hn, (int)strlen(host + hn), end - tx, C_DIM, abg);
 }
 
-/* the suggestions under the address bar: each a title and an address */
+/* the suggestions under the address bar, a rounded panel: each a title and
+ * an address; the one chosen with the keys, or under the mouse, lighter */
 static void draw_suggestions(int x0, int y0, int aw) {
     if (!g_addr_focus || !g_sug_n) return;
-    int h = g_sug_n * SUG_H + 4;
-    gfx_fill_rect(x0 + 3, y0 + 3, aw, h, 0x00101318u);
-    gfx_fill_rect(x0, y0, aw, h, 0x00FFFFFFu);
-    gfx_fill_rect(x0, y0 + h - 1, aw, 1, 0x00C0C4CCu);
-    int maxc = (aw - 40) / 8;
+    int h = g_sug_n * SUG_H + 8;
+    gfx_soft_shadow(x0, y0, aw, h, 12, 10, 4, 110);
+    gfx_round_rect(x0, y0, aw, h, 12, C_BAR);
+    int maxw = aw - 48 - 12;
     for (int i = 0; i < g_sug_n; i++) {
-        int ry = y0 + 2 + i * SUG_H;
-        uint32_t bg = i == g_sug_sel ? 0x00E8F0FEu : 0x00FFFFFFu;
-        gfx_fill_rect(x0 + 1, ry, aw - 2, SUG_H, bg);
+        int ry = y0 + 4 + i * SUG_H;
+        uint32_t bg = C_BAR;
+        if (i == g_sug_sel || g_hover == HV_SUG + i) {
+            bg = i == g_sug_sel ? 0x00334A6Au : C_HOVER;
+            gfx_round_rect(x0 + 4, ry, aw - 8, SUG_H, 8, bg);
+        }
         for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
             int d2 = dx * dx + dy * dy;
             if ((d2 >= 18 && d2 <= 30) || (dx == 0 && d2 <= 30) || (dy == 0 && d2 <= 30))
-                gfx_fill_rect(x0 + 16 + dx, ry + SUG_H / 2 + dy, 1, 1, 0x005F6368u);
+                gfx_fill_rect(x0 + 22 + dx, ry + SUG_H / 2 + dy, 1, 1, C_DIM);
         }
         const char* title = bh_title(g_sug[i]);
         const char* url = bh_url(g_sug[i]);
         const char* shown = !strncasecmp(url, "https://", 8) ? url + 8 : url;
         const char* top = title[0] ? title : shown;
-        addr_part(x0 + 32, ry + 4, top, (int)strlen(top), maxc, 0x00202124u, bg);
-        addr_part(x0 + 32, ry + 19, shown, (int)strlen(shown), maxc, 0x001A73E8u, bg);
+        text_px(x0 + 44, ry + 7, top, (int)strlen(top), maxw, C_TEXT, bg);
+        text_px(x0 + 44, ry + 21, shown, (int)strlen(shown), maxw, C_LINK, bg);
     }
 }
 
@@ -1127,7 +1223,7 @@ static void sb_geometry(tab_t* t, int* thumb_y, int* thumb_h) {
 }
 
 static int tab_width(void) {
-    int avail = W - 8 - 28;
+    int avail = W - 12 - 32;
     int w = g_n ? avail / g_n : TAB_W;
     return w > TAB_W ? TAB_W : w;
 }
@@ -1137,49 +1233,59 @@ static void draw(void) {
     uint32_t* px = fb_target(&stride, &tw0, &th0);
     if (!px) return;
     tab_t* t = cur();
-    gfx_fill_rect(0, 0, W, H, 0x001D232Cu);
+    gfx_fill_rect(0, 0, W, BAR_Y, C_STRIP);
 
-    /* tabs */
+    /* tabs: the one shown joined to the toolbar, the others on the strip
+     * (lighter under the mouse), a line between two of those */
     int tw = tab_width();
     for (int i = 0; i < g_n; i++) {
-        int tx = 4 + i * tw;
-        uint32_t bg = i == g_cur ? 0x00F2F2F2u : 0x003A4250u;
-        uint32_t fg = i == g_cur ? 0x00101010u : C_TEXT;
-        bevel(tx, TABS_Y, tw - 2, TAB_H, bg, 0x00808A9Au, 0x00202630u);
+        int tx = 6 + i * tw, w = tw - 2;
+        uint32_t bg = C_STRIP;
+        if (i == g_cur) { bg = C_BAR; gfx_round_rect_ex(tx, TABS_Y, w, TAB_H, 9, C_BAR, 256, 3); }
+        else if (g_hover == HV_TAB + i || g_hover == HV_CLOSE + i) { bg = 0x00262D38u; gfx_round_rect(tx + 2, TABS_Y + 3, w - 4, TAB_H - 6, 8, bg); }
+        else if (i + 1 < g_n && i + 1 != g_cur) gfx_fill_rect(tx + w, TABS_Y + 9, 1, TAB_H - 16, 0x00343B47u);
         const char* label = g_t[i].st.loading ? "Loading..." : g_t[i].title[0] ? g_t[i].title : "New tab";
-        draw_clipped(tx + 5, TABS_Y + 6, label, (tw - 26) / 8, fg, bg, 0);
-        gfx_draw_text(tx + tw - 13, TABS_Y + 6, "x", i == g_cur ? 0x00804040u : 0x00C08080u, bg);
+        int cy = TABS_Y + TAB_H / 2;
+        gfx_draw_text_clip(tx + 12, cy - 4, label, w - 12 - 30, i == g_cur ? C_TEXT : C_DIM, bg);
+        /* its close button: an x, in a circle under the mouse */
+        int cx = tx + w - 15;
+        if (g_hover == HV_CLOSE + i) gfx_round_rect(cx - 9, cy - 9, 18, 18, 9, C_HOVER);
+        uint32_t xc = g_hover == HV_CLOSE + i ? C_TEXT : C_DIM;
+        gfx_line_aa16((cx - 4) * 16, (cy - 4) * 16, (cx + 4) * 16, (cy + 4) * 16, xc);
+        gfx_line_aa16((cx - 4) * 16, (cy + 4) * 16, (cx + 4) * 16, (cy - 4) * 16, xc);
     }
-    int plus = 4 + g_n * tw;
-    bevel(plus, TABS_Y, 22, TAB_H, 0x00303740u, 0x00535D6Eu, 0x0015191Fu);
-    gfx_draw_text(plus + 7, TABS_Y + 6, "+", C_TEXT, 0x00303740u);
+    int plus = 6 + g_n * tw + 2, pcy = TABS_Y + TAB_H / 2;
+    if (g_hover == HV_PLUS) gfx_round_rect(plus, pcy - 13, 26, 26, 13, C_HOVER);
+    gfx_fill_rect(plus + 7, pcy - 1, 12, 2, C_TEXT);
+    gfx_fill_rect(plus + 12, pcy - 6, 2, 12, C_TEXT);
 
-    /* toolbar: < > R Hm [address] Go */
+    /* the toolbar: back, forward, reload / stop, home, the address, downloads */
+    gfx_fill_rect(0, BAR_Y, W, BAR_H, C_BAR);
+    gfx_fill_rect(0, BAR_Y + BAR_H, W, 1, 0x00101418u);
     int ty = TOOL_Y;
-    icon_button(4, ty, 26, IC_BACK, t && t->st.can_back);
-    icon_button(32, ty, 26, IC_FWD, t && t->st.can_fwd);
-    icon_button(60, ty, 26, t && t->st.loading ? IC_STOP : IC_RELOAD, 1);
-    icon_button(88, ty, 32, IC_HOME, 1);
+    icon_button(btn_x(0), ty, BTN_W, IC_BACK, t && t->st.can_back, HV_BACK);
+    icon_button(btn_x(1), ty, BTN_W, IC_FWD, t && t->st.can_fwd, HV_FWD);
+    icon_button(btn_x(2), ty, BTN_W, t && t->st.loading ? IC_STOP : IC_RELOAD, 1, HV_RELOAD);
+    icon_button(btn_x(3), ty, BTN_W, IC_HOME, 1, HV_HOME);
     int aw = addr_w();
     draw_addr_bar(t, ADDR_X, ty, aw);
-    icon_button(ADDR_X + aw + 4, ty, 40, IC_FWD, 1);      /* Go */
-    draw_dl_button(ADDR_X + aw + 48, ty);
+    draw_dl_button(dl_x(), ty);
 
     /* the page: its picture (grey where it is not drawn yet, while resizing) */
     int vw = view_w(), vh = view_h();
     gfx_fill_rect(VIEW_X, VIEW_Y, vw, vh, 0x00E0E0E0u);
     if (t) __banana->web_draw(t->v, px, stride, VIEW_X, VIEW_Y, VIEW_X + vw, VIEW_Y + vh);
     int sx = VIEW_X + vw;
-    gfx_fill_rect(sx, VIEW_Y, SB_W, vh, 0x002A3038u);
+    gfx_fill_rect(sx, VIEW_Y, SB_W, vh, 0x001D232Cu);
     int th, tyy;
     sb_geometry(t, &tyy, &th);
-    bevel(sx + 1, VIEW_Y + tyy, SB_W - 2, th, 0x00596678u, 0x007A889Cu, 0x00303844u);
+    gfx_round_rect(sx + 3, VIEW_Y + tyy + 2, SB_W - 6, th - 4, (SB_W - 6) / 2, g_sb_drag ? 0x007A889Cu : 0x00596678u);
 
-    /* status bar */
-    int sy = H - STATUS_H - 2;
-    gfx_fill_rect(3, sy, W - 6, STATUS_H, 0x00161B22u);
-    if (t) draw_clipped(8, sy + 4, t->st.status, (W - 30) / 8, t->st.status_err ? C_ERR : C_DIM, 0x00161B22u, 0);
-    draw_suggestions(ADDR_X, ty + TOOL_H, aw);
+    /* status line */
+    int sy = H - STATUS_H;
+    gfx_fill_rect(0, sy, W, STATUS_H, C_STRIP);
+    if (t) gfx_draw_text_clip(10, sy + STATUS_H / 2 - 4, t->st.status, W - 20, t->st.status_err ? C_ERR : C_DIM, C_STRIP);
+    draw_suggestions(ADDR_X, sug_y(), aw);
 
     /* "Choose a file to upload" */
     if (g_pick_on && fc_active()) {
@@ -1219,46 +1325,37 @@ static void click(int lx, int ly) {
     g_gen++;
     if (g_alert[0]) { g_alert[0] = 0; return; }
     if (g_pick_on && fc_active() && ly >= VIEW_Y) { fc_click(lx, ly); return; }
+    int h = hit(lx, ly);
     if (ly >= TABS_Y && ly < TABS_Y + TAB_H) {
-        int tw = tab_width();
-        int i = (lx - 4) / tw;
-        if (lx >= 4 && i < g_n) {
-            if (lx - 4 - i * tw >= tw - 16) { close_tab(i); return; }
-            if (i != g_cur) show(i);
-            return;
-        }
-        if (lx >= 4 + g_n * tw && lx < 4 + g_n * tw + 22) new_tab(NULL);
+        if (h >= HV_CLOSE && h < HV_SUG) close_tab(h - HV_CLOSE);
+        else if (h >= HV_TAB && h < HV_CLOSE) { if (h - HV_TAB != g_cur) show(h - HV_TAB); }
+        else if (h == HV_PLUS) new_tab(NULL);
         return;
     }
-    if (ly >= TOOL_Y && ly < TOOL_Y + TOOL_H) {
+    if (ly >= BAR_Y && ly < BAR_Y + BAR_H) {
         int was = g_addr_focus;
         g_addr_focus = 0;
-        int aw = addr_w();
-        if (lx >= 4 && lx < 30) { if (t) __banana->web_go(t->v, -1); }
-        else if (lx >= 32 && lx < 58) { if (t) __banana->web_go(t->v, 1); }
-        else if (lx >= 60 && lx < 86) { if (t) __banana->web_go(t->v, 0); }
-        else if (lx >= 88 && lx < 120) go(t, HOME_URL);
-        else if (lx >= ADDR_X && lx < ADDR_X + aw && t) {
+        switch (h) {
+        case HV_BACK:   if (t) __banana->web_go(t->v, -1); break;
+        case HV_FWD:    if (t) __banana->web_go(t->v, 1); break;
+        case HV_RELOAD: if (t) __banana->web_go(t->v, 0); break;
+        case HV_HOME:   go(t, HOME_URL); break;
+        case HV_ADDR:
+            if (!t) break;
             if (!was) addr_focus_all(t);                 /* the first click takes it all (Chrome) */
             else {                                       /* the next ones put the caret there */
-                int len = (int)strlen(g_edit), col = (lx - ADDR_X - 5 + 4) / 8;
                 g_addr_focus = 1;
                 g_addr_all = 0;
-                if (g_addr_view > len) g_addr_view = len;
-                g_addr_cur = g_addr_view + u8_byte_at_col(g_edit + g_addr_view, len - g_addr_view, col < 0 ? 0 : col);
+                g_addr_cur = addr_byte_at(lx - ADDR_X - ADDR_PAD);
             }
+            break;
+        case HV_GO:     if (t) { if (!was) addr_focus_all(t); addr_go(t); } break;
+        case HV_DL:     downloads_page(); break;
         }
-        else if (lx >= ADDR_X + aw + 48 && lx < ADDR_X + aw + 48 + DLBTN_W) downloads_page();
-        else if (lx >= ADDR_X + aw + 4 && lx < ADDR_X + aw + 44 && t) { if (!was) addr_focus_all(t); addr_go(t); }
         return;
     }
     /* a suggestion under the address bar */
-    if (g_addr_focus && g_sug_n && t && lx >= ADDR_X && lx < ADDR_X + addr_w() &&
-        ly >= TOOL_Y + TOOL_H && ly < TOOL_Y + TOOL_H + 2 + g_sug_n * SUG_H) {
-        int i = (ly - TOOL_Y - TOOL_H - 2) / SUG_H;
-        if (i >= 0 && i < g_sug_n) { g_sug_sel = i; addr_go(t); }
-        return;
-    }
+    if (h >= HV_SUG && h < HV_SUG + g_sug_n && t) { g_sug_sel = h - HV_SUG; addr_go(t); return; }
     int vw = view_w(), vh = view_h();
     if (t && inside(lx, ly, VIEW_X + vw, VIEW_Y, SB_W, vh)) {
         int th, tyy;
@@ -1489,7 +1586,7 @@ int main(int argc, char** argv) {
             switch (ev.type) {
             case BANANA_EV_CLOSE: g_quit = 1; break;
             case BANANA_EV_RESIZE: target(); break;
-            case BANANA_EV_FOCUS: g_focused = ev.x; g_gen++; break;
+            case BANANA_EV_FOCUS: g_focused = ev.x; if (!ev.x) g_hover = -1; g_gen++; break;
             case BANANA_EV_MOUSE_DOWN:
                 g_mx = ev.x; g_my = ev.y;
                 if (ctxmenu_is_open() && ev.button == 1) { ctxmenu_click(ev.x, ev.y); g_gen++; break; }
@@ -1499,6 +1596,7 @@ int main(int argc, char** argv) {
             case BANANA_EV_MOUSE_UP: g_mx = ev.x; g_my = ev.y; if (ev.button == 1) left = 0; mouse(ev.x, ev.y, left); break;
             case BANANA_EV_MOUSE_MOVE:
                 g_mx = ev.x; g_my = ev.y;
+                { int hv = hit(ev.x, ev.y); if (hv != g_hover) { g_hover = hv; g_gen++; } }
                 if (ctxmenu_is_open()) { ctxmenu_hover(ev.x, ev.y); g_gen++; }
                 mouse(ev.x, ev.y, left);
                 break;
