@@ -543,7 +543,10 @@ static int rt_ask(const char* what) {
     }
     g_rt_asking = 1;
     g_rt_finished = 0;
-    set_status_c("Permission denied - asking an administrator...", 1);
+    /* (an install was not refused: the system asks an administrator only if
+     * the user is not one - no error to show before its answer) */
+    if (g_rt_n == 1 && g_rt[0].kind == RT_INSTALL) set_status(_("Installing..."));
+    else set_status_c("Permission denied - asking an administrator...", 1);
     g_rt_thread = __banana->thread_create(rt_thread, NULL);
     if (g_rt_thread <= 0) rt_thread(NULL);              /* (no thread: here, the window waits) */
     return 1;
