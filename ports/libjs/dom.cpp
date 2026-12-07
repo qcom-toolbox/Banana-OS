@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <stdlib.h>
 #include "dom.h"
 #include "web_compat.h"
 #include <AK/Vector.h>
@@ -200,6 +201,11 @@ static constexpr char bootstrap[]=R"JS(
 })()
 )JS";
 extern "C" void* bjs_create(void* host){
+#ifdef __BANANA_OS__
+    // The sandboxed worker may not start threads: the JIT compiles hot functions on this thread
+    // (LIBJS_JIT=sync). A LIBJS_JIT already set (LIBJS_JIT=off) wins.
+    setenv("LIBJS_JIT", "sync", 0);
+#endif
     if(!shared_vm)shared_vm=VM::create();
     if(bindings.size()>=4096)return nullptr;
     auto* d=new DOM(host);auto guard=make<Binding>();guard->session=d;

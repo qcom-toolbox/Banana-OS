@@ -12,7 +12,7 @@ crate-type = ["staticlib"]
 path = "src/lib.rs"
 
 [dependencies]
-libjs_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibJS/Rust", default-features = false }
+libjs_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibJS/Rust", default-features = false, features = ["jit"] }
 libgc_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibGC/Rust" }
 libunicode_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibUnicode/Rust" }
 libregex_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibRegex/Rust" }

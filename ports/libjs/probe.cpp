@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <stdlib.h>
 #include "probe.h"
 #include <AK/Utf16String.h>
 #include <LibJS/Runtime/GlobalObject.h>
@@ -32,6 +33,11 @@ extern "C" unsigned banana_libjs_test_count() { return sizeof(probes)/sizeof(pro
 
 extern "C" int banana_libjs_selftest(void (*report)(char const*,int))
 {
+#ifdef __BANANA_OS__
+    // The sandboxed worker may not start threads: the JIT compiles hot functions on this thread
+    // (LIBJS_JIT=sync). A LIBJS_JIT already set (LIBJS_JIT=off) wins.
+    setenv("LIBJS_JIT", "sync", 0);
+#endif
     auto vm = JS::VM::create();
     auto context = JS::create_simple_execution_context<JS::GlobalObject>(*vm);
     unsigned failed=0;
@@ -53,6 +59,11 @@ extern "C" int banana_libjs_eval(char const* code,char* output,unsigned capacity
 {
     if(!capacity)return -1;
     snprintf(output,capacity,"JavaScript evaluation failed");
+#ifdef __BANANA_OS__
+    // The sandboxed worker may not start threads: the JIT compiles hot functions on this thread
+    // (LIBJS_JIT=sync). A LIBJS_JIT already set (LIBJS_JIT=off) wins.
+    setenv("LIBJS_JIT", "sync", 0);
+#endif
     auto vm=JS::VM::create();
     auto context=JS::create_simple_execution_context<JS::GlobalObject>(*vm);
     int status=-1;

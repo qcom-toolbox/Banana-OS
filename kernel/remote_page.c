@@ -612,6 +612,13 @@ void web_libjs_tests(void (*report)(const char*,int,const char*)) {
     int a[10]={4};
     rc=call(r,WW_TEST,a,NULL,NULL,0,NULL,0);
     report("LibJS direct syscalls and broker file/network permissions enforced",rc==0,p->status);
+    /* hot code: the optimizing JIT compiles it inside the sandbox (LIBJS_JIT=sync, no threads, code
+     * written through mprotect). Under QEMU's emulation the interpreter alone takes about 11 s for
+     * this and hits the 10-second CPU quota; compiled, it takes about 1.5 s. */
+    uint32_t hot_start=timer_ms();
+    rc=remote_page_eval(p,"let s=0; for(let i=0;i<20000000;i++) s=(s+i*7)%1000003; s",text,sizeof(text));
+    ksnprintf(note,sizeof(note),"%s in %u ms",rc?p->status:text,timer_ms()-hot_start);
+    report("LibJS JIT runs a hot loop in the sandbox",!rc&&!strcmp(text,"12810"),note);
     page_t* canary=remote_page_new(browser_env(),0);
     if(canary){
         const char* doc="<script>var canary=41;</script>";

@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='banana-libjs-') as temporary:
              'browser --default ## startx', 'browser --engine ## browser engine: LibJS',
              'pkg remove libjsworker ## integrated OS component'] if args.bundled else ['mount -a','pkg install /mnt/ide/libjsprobe.bpk ## '+('upgraded' if args.dom else 'installed')]
     for text in setup + [
-                 ('selftest browser libjsdom ## 0 failed' if args.dom else 'selftest browser libjs ## 28 passed, 0 failed'),
+                 ('selftest browser libjsdom ## 0 failed' if args.dom else 'selftest browser libjs ## 29 passed, 0 failed'),
                  'selftest browser isolation ## 26 passed, 0 failed',
                  'selftest browser ## 0 failed','selftest memory ## 0 failed']:
         command+=['--cmd',text]

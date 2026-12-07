@@ -144,7 +144,7 @@ Build the normal ISO locally for validation, then run the disposable-VM checks
     python3 ports/libjs/test_vm.py --memory 512M --live
     python3 ports/libjs/test_vm.py --memory 512M --uefi
 
-The helper installs the BPK from a temporary FAT disk, runs 28 prototype checks,
+The helper installs the BPK from a temporary FAT disk, runs 29 prototype checks,
 the existing 26 browser isolation checks, offline browser tests and memory
 tests. The live option also fetches real GitHub releases. It leaves the serial
 log in ports/libjs/build/banana/vm.serial unless --log selects another path.
@@ -193,6 +193,49 @@ start-up (`--eval`), same results from both engines:
 | Map set/get with string keys (300k) | 945 ms | 413 ms | 2.3x |
 
 These are small microbenchmarks on one host, not a web-page benchmark.
+(Both columns are the interpreter; the JIT came next, below.)
+
+### The optimizing JIT
+
+Ladybird's optimizing JIT (the `libjs_jit` crate, `jit` feature of
+libjs_rust, `ENABLE_JS_JIT` in CMake) is on in the reference and in both
+Banana OS apps. It compiles a function once it is hot (400 invocations by
+default, loop iterations counting as a fraction) from the interpreter's
+caches and feedback, and leaves back to the interpreter where a guess fails.
+Upstream compiles on background threads; the sandboxed web worker may not
+start threads, so the Banana OS apps set `LIBJS_JIT=sync` (compile on the
+VM's own thread) unless `LIBJS_JIT` is already set (`LIBJS_JIT=off` runs the
+interpreter alone). The musl build writes code by switching pages between
+read+write and read+execute with mprotect, which the worker may already do.
+
+`selftest browser libjs` has a 29th check: a 20,000,000-iteration loop in
+the sandboxed worker. In QEMU it finishes in about 2.0 s; the interpreter
+alone needs about 11 s, beyond the worker's 10-second CPU quota.
+
+Same workloads, best of three, same results with and without the JIT:
+
+| workload | Linux host: interpreter | Linux host: JIT | Banana OS in QEMU: interpreter | Banana OS in QEMU: JIT |
+|---|---|---|---|---|
+| start-up (`0`) | 5 ms | 5 ms | 12 ms | 13 ms |
+| recursive fib(27) | 21 ms | 9 ms | 224 ms | 68 ms |
+| 20M-iteration arithmetic loop | 356 ms | 204 ms | 11,211 ms | 1,463 ms |
+| 300k objects created and read | 75 ms | 42 ms | 1,569 ms | 386 ms |
+| sort 200k numbers with a comparator | 271 ms | 298 ms | 4,673 ms | 4,861 ms |
+| string concatenation (200k) | 43 ms | 36 ms | 1,193 ms | 642 ms |
+| regex matchAll over 240 KB | 34 ms | 36 ms | 710 ms | 688 ms |
+| JSON stringify + parse (50k objects) | 56 ms | 67 ms | 897 ms | 696 ms |
+| Map set/get with string keys (300k) | 416 ms | 419 ms | 2,598 ms | 1,981 ms |
+| n-body, 200k steps | 709 ms | 127 ms | 18,248 ms | 1,678 ms |
+
+The Linux columns are the native reference (`LIBJS_JIT=off` and `sync`;
+compile threads measured the same as sync). The QEMU columns are a console
+app linked like the probe, in a 1 GiB VM with two TCG CPUs and
+`-cpu Nehalem`. Emulation makes the interpreter's dispatch expensive, so the
+JIT gains more there than a real processor would show; nothing was measured
+on real hardware. Sorting with a comparator, JSON and regular expressions
+spend their time in built-ins, which the JIT does not change. The JIT made
+the probe 51,765,824 bytes and the worker 63,055,072 bytes (+2.2 MB each);
+the probe's sampled peak in its checks was 57,496 KiB (55,072 without).
 The legacy BananaScript renderer's live GitHub check (`selftest browser
 github`) overflows its 1 MiB stack on the current releases page with both
 the old and the new ISO; it does not use LibJS.
@@ -317,7 +360,8 @@ loading, cross-frame
 messaging and transferable ports require further work. Existing multimedia
 restrictions and TLS verification limitations are unchanged. The engine now
 follows Ladybird master; it still needs a security audit before a production
-switch, and the GC timers that are off (idle collection, memory release)
+switch (now including the JIT, which writes and runs code inside the
+sandboxed worker), and the GC timers that are off (idle collection, memory release)
 would need an event loop in the worker to come back.
 
 Google reaches consent and a verification page. Native diagnostics now get past
