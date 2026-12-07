@@ -14,7 +14,7 @@ s=(root/'kernel/app.c').read_text()
 start=s.index('#define PT_LOAD');end=s.index('/* the same loader for driver modules',start)
 part=s[start:end]
 start=s.index('static uint64_t elf_span(',s.index('/* the bytes an ELF'))
-end=s.index('\n/* 64-bit:',start)
+end=s.index('\n}\n',start)+3   # elf_span alone: what follows it needs app_proc_t
 part+=s[start:end]
 (out/'elf_loader.inc').write_text(part)
 flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-I'+str(out)]
