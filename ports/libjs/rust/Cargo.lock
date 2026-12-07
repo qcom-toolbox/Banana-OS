@@ -561,6 +561,16 @@ name = "libjs_abi"
 version = "0.1.0"
 
 [[package]]
+name = "libjs_jit"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "fARM64",
+ "flapc",
+ "iced-x86",
+]
+
+[[package]]
 name = "libjs_parser"
 version = "0.1.0"
 dependencies = [
@@ -596,6 +606,7 @@ dependencies = [
  "libcore_rust",
  "libgc_api",
  "libjs_abi",
+ "libjs_jit",
  "libjs_parser",
  "libjs_runtime_macros",
  "libregex_compiler",
