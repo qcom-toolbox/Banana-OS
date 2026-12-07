@@ -469,9 +469,10 @@ static int a_vm_protect(void* addr, unsigned long len, int prot) {
     app_proc_t* p = cur();
     if (!p || !addr) return -1;
 #ifdef __x86_64__
-    /* its ordinary memory (malloc: a JIT making code runnable) is always
-     * readable, writable and runnable: nothing to change */
-    if (umem_owns(p->mem, addr, len ? len : 1)) return 0;
+    /* its ordinary memory (the system's malloc) is always readable and
+     * writable; with no-execute it runs only once made so (PROT_EXEC: a JIT) */
+    if (umem_owns(p->mem, addr, len ? len : 1))
+        return uspace_exec(p->us, (uintptr_t)addr, len ? len : 1, (prot & UVM_EXEC) != 0) == 0 ? 0 : -1;
     return uvm_protect(p->us, (uintptr_t)addr, len, prot);
 #else
     (void)prot;
@@ -6768,6 +6769,7 @@ int app_driver_load_image(const char* path, uintptr_t* entry, char* err, int eca
     int r = load_elf(p->mem, (const uint8_t*)f->content, f->size, &image, &e, &base, &lo, &hi, 0, err, ecap);
     fs_unpin(fi);
     if (r < 0) return -1;
+    if (uspace_exec(p->us, lo, hi - lo, 1) != 0) { kstrlcpy(err, "cannot make its code runnable", (size_t)ecap); return -1; }
     *entry = (uintptr_t)e;
     return 0;
 }

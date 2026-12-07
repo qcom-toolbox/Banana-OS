@@ -34,6 +34,11 @@ struct tlb_tag* uspace_tag(uspace_t* us);
 int       uspace_map(uspace_t* us, uintptr_t addr, uint32_t size);
 /* makes 4 KiB pages of its memory fault (guard = 1) or usable again (0) */
 void      uspace_guard(uspace_t* us, uintptr_t addr, uint32_t size, int guard);
+/* no-execute (paging_nx()): the app's ordinary memory [addr, addr + size)
+ * - pages of blocks uspace_map gave it, which start not runnable - made
+ * runnable (exec = 1: mprotect with PROT_EXEC, a driver's image) or not.
+ * 0, or -1 if a page is not its ordinary memory. Nothing to do without NX. */
+int       uspace_exec(uspace_t* us, uintptr_t addr, uint64_t size, int exec);
 
 /* kernel/paging.c, after it changed the kernel's tables: every address
  * space takes the change */

@@ -17,17 +17,9 @@ cp -r "$SRC"/. "$OUT"/
 sed -i 's|^#define CONFIG_TCC_NO_NATIVE 1.*|/* (in memory: OpenCL kernels run inside the app - sdk/lib/mkcljit.sh) */|' "$OUT/config.h"
 grep -q CONFIG_TCC_NO_NATIVE "$OUT/config.h" && { echo "mkcljit: could not change $OUT/config.h" >&2; exit 1; }
 echo "mkcljit: $OUT"
-# tccrun.c protects the pages it fills: on Banana OS app memory can run as it is
-mkdir -p "$OUT/sys"
-cat > "$OUT/sys/mman.h" <<'H'
-/* (mkcljit.sh) what TinyCC's tccrun.c needs: app memory runs as it is */
-#ifndef BCL_SYS_MMAN_H
-#define BCL_SYS_MMAN_H
-#define PROT_READ  1
-#define PROT_WRITE 2
-#define PROT_EXEC  4
-static inline int mprotect(void* p, unsigned long n, int mode) { (void)p; (void)n; (void)mode; return 0; }
-#endif
-H
+# tccrun.c protects the pages it fills (malloc'd memory, page-aligned): the
+# SDK's own sys/mman.h mprotect makes them runnable - malloc's memory is not
+# (no-execute). (Earlier copies had a do-nothing mprotect here.)
+rm -f "$OUT/sys/mman.h"
 
 python3 "$(dirname "$0")/patch-cljit.py" "$OUT"

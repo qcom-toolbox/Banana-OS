@@ -344,6 +344,22 @@ static int relocate(lib_t* l, uintptr_t at, size_t size, int rela) {
 
 static void unload(lib_t* l);
 
+/* no-execute: a library's code segments run, the rest does not (all stay
+ * writable, as its relocations left them). Where the system cannot
+ * change it, the whole library stays runnable. */
+static void protect_segments(lib_t* l) {
+    if (!l->phdr || mprotect(l->map, l->map_len, PROT_READ | PROT_WRITE) != 0) return;
+    for (int i = 0; i < l->phnum; i++) {
+        if (l->phdr[i].p_type != PT_LOAD || !(l->phdr[i].p_flags & 1u) || !l->phdr[i].p_memsz) continue;   /* PF_X */
+        uintptr_t s = (l->base + (uintptr_t)l->phdr[i].p_vaddr) & ~(uintptr_t)4095;
+        uintptr_t e = (l->base + (uintptr_t)(l->phdr[i].p_vaddr + l->phdr[i].p_memsz) + 4095) & ~(uintptr_t)4095;
+        if (mprotect((void*)s, e - s, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            mprotect(l->map, l->map_len, PROT_READ | PROT_WRITE | PROT_EXEC);
+            return;
+        }
+    }
+}
+
 static lib_t* load_file(const char* path, int flags) {
     unsigned char* f;
     size_t size;
@@ -425,6 +441,7 @@ static lib_t* load_file(const char* path, int flags) {
         unload(l);
         return NULL;
     }
+    protect_segments(l);
     run_init(l, dyn);
     return l;
 }

@@ -9,7 +9,7 @@
 #endif
 #define ONE_SOURCE 1
 
-/* compiled code goes in malloc'd memory, which apps can run as it is (sys/mman.h: mkcljit.sh) */
+/* compiled code goes in malloc'd memory that TinyCC's tccrun.c makes runnable with mprotect */
 #define PAGESIZE 4096
 /* (TinyCC's freopen of stdout for its output: not here - stdio.h first, so
  * the macro does not touch its declaration) */

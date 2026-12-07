@@ -1711,6 +1711,27 @@ static int t_nx(const char* how) {
         memcpy((void*)buf, k_ret42, sizeof(k_ret42));
         return ((fn_t)(uintptr_t)buf)() == 42 ? 2 : 3;
     }
+    if (!strcmp(how, "malloc") || !strcmp(how, "mallocx")) {           /* the SDK's malloc */
+        unsigned char* b = aligned_alloc(4096, 8192);
+        if (!b) return 4;
+        memcpy(b, k_ret42, sizeof(k_ret42));
+        if (how[6] == 'x' && mprotect(b, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 5;
+        int r = ((fn_t)(uintptr_t)b)();
+        if (how[6] == 'x') mprotect(b, 4096, PROT_READ | PROT_WRITE);
+        free(b);
+        return how[6] == 'x' ? (r == 42 ? 0 : 6) : (r == 42 ? 2 : 3);
+    }
+    if (!strcmp(how, "umem") || !strcmp(how, "umemx")) {               /* the system's malloc: ordinary memory */
+        unsigned char* raw = __banana->malloc(3 * 4096);
+        if (!raw) return 4;
+        unsigned char* b = (unsigned char*)(((uintptr_t)raw + 4095) & ~(uintptr_t)4095);
+        memcpy(b, k_ret42, sizeof(k_ret42));
+        if (how[4] == 'x' && __banana->vm_protect(b, 4096, BANANA_PROT_READ | BANANA_PROT_WRITE | BANANA_PROT_EXEC) != 0) return 5;
+        int r = ((fn_t)(uintptr_t)b)();
+        if (how[4] == 'x') __banana->vm_protect(b, 4096, BANANA_PROT_READ | BANANA_PROT_WRITE);
+        __banana->free(raw);
+        return how[4] == 'x' ? (r == 42 ? 0 : 6) : (r == 42 ? 2 : 3);
+    }
     int exec = !strcmp(how, "exec");
     unsigned char* m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (m == MAP_FAILED) return 4;

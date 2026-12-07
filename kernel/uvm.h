@@ -15,7 +15,9 @@
  * So a program can reserve a big range (a Java heap) and use a little of
  * it. Each range has its protection - none, read, read + write, and
  * execute: on a processor with NX (paging_nx()) only a range with UVM_EXEC
- * runs code (a program's code segments, PROT_EXEC mappings); elsewhere
+ * runs code (a program's code segments, PROT_EXEC mappings; the SDK's
+ * malloc maps without it, and an app's ordinary memory - kernel/uspace.c's
+ * blocks - runs only where mprotect or a driver's image made it); elsewhere
  * execute goes with read - and touching a page against it faults like any
  * bad access. A range with no access (none)
  * costs no memory and, for a restricted app, no quota: garbage collectors

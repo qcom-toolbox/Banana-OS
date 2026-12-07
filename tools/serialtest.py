@@ -48,12 +48,13 @@ def command_failure(output, expected_worker_fault=False):
     # selftest memory's no-execute checks stop systest on purpose twice (code
     # on its stack, then in a data mapping): each message shows twice (the
     # kernel's line and the shell's), accepted only when both checks passed
-    if re.search(r"selftest: \d+ passed, 0 failed", output) and re.search(
-            r"ok\s+code put on an app's stack stops it", output) and re.search(
-            r"ok\s+code put in an app's data mapping stops it", output):
+    nx_refused = [r"ok\s+code put on an app's stack stops it", r"ok\s+code put in an app's data mapping stops it",
+                  r"ok\s+code put in malloc'd memory stops it", r"ok\s+code put in the system's malloc memory stops it"]
+    passed = [rx for rx in nx_refused if re.search(rx, output)]
+    if re.search(r"selftest: \d+ passed, 0 failed", output) and passed:
         # (the kernel's line can land inside the shell's colour code: "pp crashed:")
         output = re.sub(r"(\w* ?crashed: )?systest: ran data as code \(no-execute: not a code page\) at address [^\n]+",
-                        "", output, count=4)
+                        "", output, count=2 * len(passed))
     # Successful signal tests name the fault they intentionally recovered
     # from. Actual crash messages and failing checks must still fail the run.
     diagnostics = "\n".join(l for l in output.splitlines() if not re.match(r"\s*ok\s", l))

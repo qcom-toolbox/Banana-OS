@@ -136,6 +136,10 @@ static void t_nx(void) {
     report("code put in an app's data mapping stops it", run("nx", "data", NULL) == 139, "");
     report("code in memory mapped PROT_EXEC runs (a JIT's)", run("nx", "exec", NULL) == 0, "");
     report("code made runnable with mprotect runs", run("nx", "mprotect", NULL) == 0, "");
+    report("code put in malloc'd memory stops it", run("nx", "malloc", NULL) == 139, "");
+    report("malloc'd memory made runnable with mprotect runs", run("nx", "mallocx", NULL) == 0, "");
+    report("code put in the system's malloc memory stops it", run("nx", "umem", NULL) == 139, "");
+    report("the system's malloc memory made runnable runs", run("nx", "umemx", NULL) == 0, "");
     void* heap = kmalloc(64);
     report("the kernel's heap is not runnable", heap && !paging_runnable((uintptr_t)heap), "");
     kfree(heap);

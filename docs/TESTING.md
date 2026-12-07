@@ -25,9 +25,11 @@ selftest memory          RAM above 4 GiB: an app gets 64 MiB from there, every b
                          holds, and it is given back when the app ends
                          (skipped without RAM above 4 GiB: MEM=8G tools/dev.sh run);
                          no-execute (64-bit, a processor with NX): code put on an app's
-                         stack or in a data mapping stops it, code in a PROT_EXEC
-                         mapping or made runnable with mprotect runs, the kernel's
-                         heap is not runnable and its code is
+                         stack, in a data mapping, in malloc'd memory or in the
+                         system's malloc memory stops it; code in a PROT_EXEC
+                         mapping, or made runnable with mprotect (malloc'd and
+                         system memory too), runs; the kernel's heap is not
+                         runnable and its code is
 selftest limits          an app with 60 threads, an app with 60 files open,
                          24 apps at once
 selftest clock           shared HPET / ACPI / IRQ clock, counter rollovers, elapsed

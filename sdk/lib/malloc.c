@@ -54,7 +54,8 @@ void __malloc_thread_end(void* cache);
 #define LARGE_HDR  64
 #define LARGE_MAGIC 0x6C61726765426Eull  /* "nBegral" */
 #define REGION_MAGIC 0x6E6F696765526Eull /* "nRegion" */
-#define PROT_ALL   (BANANA_PROT_READ | BANANA_PROT_WRITE | BANANA_PROT_EXEC)
+/* (not runnable: code a JIT makes goes in memory it maps PROT_EXEC, or mprotects) */
+#define PROT_ALL   (BANANA_PROT_READ | BANANA_PROT_WRITE)
 
 typedef struct span {
     struct span* next;
