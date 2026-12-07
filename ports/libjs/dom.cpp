@@ -4,7 +4,7 @@
 #include <AK/Vector.h>
 #include <LibGC/Root.h>
 #include <LibGC/RootVector.h>
-#include <LibJS/Bytecode/Interpreter.h>
+#include <AK/Utf16String.h>
 #include <LibJS/Runtime/AbstractOperations.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/GlobalObject.h>
@@ -18,10 +18,13 @@ using namespace JS;
 static RefPtr<VM> shared_vm;
 static unsigned sessions;
 struct DOM;
-struct Binding { DOM* session=nullptr; };
+struct Binding { AK_ALLOC_WITH_KMALLOC DOM* session=nullptr; };
 static Vector<OwnPtr<Binding>> bindings;
 static Utf16FlyString key(char const* s){return Utf16FlyString::from_utf8(StringView(s,strlen(s)));}
+static ThrowCompletionOr<ByteString> text_of(VM& vm,Value v){auto s=TRY(v.to_utf16_string(vm));return s.to_byte_string();}
+static Utf16String utf16(char const* s,size_t n){return Utf16String::from_utf8_with_replacement_character(StringView(s,n));}
 struct DOM {
+    AK_ALLOC_WITH_KMALLOC
     RefPtr<VM> vm;
     NonnullOwnPtr<ExecutionContext> context;
     GC::Root<Realm> realm;
@@ -33,7 +36,7 @@ struct DOM {
     Vector<GC::Root<Object>> wrappers;
     unsigned depth=0;
     DOM(void* h):vm(shared_vm),context(create_simple_execution_context<GlobalObject>(*vm)),
-        realm(context->realm),host(h){vm->pop_execution_context();++sessions;}
+        realm(context->realm()),host(h){vm->pop_execution_context();++sessions;}
     ~DOM(){if(!--sessions)shared_vm=nullptr;}
     void enter(){if(!depth++)vm->push_execution_context(*context);}
     void leave(){if(!--depth)vm->pop_execution_context();}
@@ -44,7 +47,7 @@ struct DOM {
         case 1:return js_null();
         case 2:return Value(w.number!=0);
         case 3:return Value(w.number);
-        case 4:return Value(PrimitiveString::create(*vm,String::from_utf8_with_replacement_character(StringView(w.text?w.text:"",strlen(w.text?w.text:"")))));
+        case 4:return Value(PrimitiveString::create(*vm,utf16(w.text?w.text:"",strlen(w.text?w.text:""))));
         case 8:case 9:if(w.token<foreign.size())return Value(foreign[w.token].cell());return failure();
         case 5:case 6:break;
         default:return failure();
@@ -69,7 +72,7 @@ struct DOM {
         if(v.is_boolean()){out.kind=2;out.number=v.as_bool();return out;}
         if(v.is_number()){out.kind=3;out.number=v.as_double();return out;}
         if(v.is_string()){
-            auto str=TRY(v.to_string(*vm));strings.append(str.to_byte_string());out.kind=4;out.text=strings.last().characters();return out;
+            strings.append(TRY(text_of(*vm,v)));out.kind=4;out.text=strings.last().characters();return out;
         }
         if(!v.is_object())return TRY(failure()),out;
         auto& object=v.as_object();
@@ -83,14 +86,13 @@ struct DOM {
         out.kind=v.is_function()?9:8;out.token=id;return out;
     }
     ThrowCompletionOr<Value> host_op(int op){
-        if(op==6)return Value(PrimitiveString::create(*vm,
-            String::from_utf8_with_replacement_character(StringView(last_error,strlen(last_error)))));
+        if(op==6)return Value(PrimitiveString::create(*vm,utf16(last_error,strlen(last_error))));
         Vector<ByteString> strings;
         bjs_value object={},out={};
         char const* name="";
         Vector<bjs_value> args;
         if(op==3){
-            auto s=TRY(vm->argument(0).to_string(*vm));strings.append(s.to_byte_string());name=strings.last().characters();
+            strings.append(TRY(text_of(*vm,vm->argument(0))));name=strings.last().characters();
         }else{
             auto id=vm->argument(0);
             if(!id.is_number()||!isfinite(id.as_double())||id.as_double()<0||id.as_double()>=handles.size()||
@@ -105,7 +107,7 @@ struct DOM {
                     auto v=TRY(av.get(*vm,PropertyKey(i)));args.append(TRY(to_host(v,strings)));
                 }
             }else if(op!=5){
-                auto s=TRY(vm->argument(1).to_string(*vm));strings.append(s.to_byte_string());name=strings.last().characters();
+                strings.append(TRY(text_of(*vm,vm->argument(1))));name=strings.last().characters();
                 if(op==1)args.append(TRY(to_host(vm->argument(2),strings)));
             }
         }
@@ -117,24 +119,24 @@ struct DOM {
     int run(char const* source,unsigned length,char const* name,char* error,unsigned cap){
         enter();
         int rc=-1;
-        auto script=Script::parse(StringView(source,length),*realm,name?StringView(name,strlen(name)):"page"sv);
+        auto script=Script::parse(utf16(source,length),*realm,name?StringView(name,strlen(name)):"page"sv);
         if(script.is_error()){snprintf(last_error,sizeof(last_error),"LibJS parse error");if(cap)snprintf(error,cap,"LibJS parse error");}
         else{
-            auto result=vm->bytecode_interpreter().run(*script.release_value());
+            auto result=vm->run(*script.release_value());
             if(!result.is_error())rc=0;
             else if(cap){
                 auto exception=result.error().value();
-                auto text=exception.to_string(*vm);
-                snprintf(last_error,sizeof(last_error),"%s",text.is_error()?"LibJS exception":text.value().to_byte_string().characters());
+                auto text=text_of(*vm,exception);
+                snprintf(last_error,sizeof(last_error),"%s",text.is_error()?"LibJS exception":text.value().characters());
                 if(exception.is_object()){
                     auto stack=exception.as_object().get(key("stack"));
                     if(!stack.is_error()&&stack.value().is_string()){
-                        auto detail=stack.value().to_string(*vm);
-                        if(!detail.is_error())snprintf(last_error,sizeof(last_error),"%s",detail.value().to_byte_string().characters());
+                        auto detail=text_of(*vm,stack.value());
+                        if(!detail.is_error())snprintf(last_error,sizeof(last_error),"%s",detail.value().characters());
                     }
                 }
                 if(text.is_error())snprintf(error,cap,"LibJS exception");
-                else snprintf(error,cap,"LibJS (%s): %s",name?name:"script",text.value().to_byte_string().characters());
+                else snprintf(error,cap,"LibJS (%s): %s",name?name:"script",text.value().characters());
             }
         }
         leave();return rc;
@@ -208,10 +210,13 @@ extern "C" void* bjs_create(void* host){
     int operations[]={0,1,2,3,5,6,7};
     for(int index=0;index<7;index++){
         int op=operations[index];
-        auto fn=NativeFunction::create(*d->realm,key(names[index]),[binding,op](VM& vm)->ThrowCompletionOr<Value>{
+        auto behaviour=GC::create_function(d->vm->heap(),GC::captures(reinterpret_cast<uintptr_t>(binding),op),[](uintptr_t& slot,int& op,VM& vm)->ThrowCompletionOr<Value>{
+            // the binding is a malloc block outside the GC heap, owned by the DOM session list
+            auto* binding=reinterpret_cast<Binding*>(slot);
             if(!binding->session)return vm.throw_completion<TypeError>(ErrorType::NotAnObject,"detached DOM realm");
             return binding->session->host_op(op);
         });
+        auto fn=NativeFunction::create(*d->realm,key(names[index]),behaviour);
         global.define_direct_property(key(names[index]),fn,Attribute::Configurable);
     }
     d->leave();
@@ -250,7 +255,14 @@ extern "C" int bjs_global(void* ctx,char const* name,bjs_value* out){
     }
     d.leave();return rc;
 }
-extern "C" void bjs_checkpoint(void* ctx){auto& d=*static_cast<DOM*>(ctx);if(d.depth)return;d.enter();d.vm->run_queued_promise_jobs();d.leave();}
+extern "C" void bjs_checkpoint(void* ctx){
+    auto& d=*static_cast<DOM*>(ctx);if(d.depth)return;
+    if(d.vm->host_promise_job_queue_is_empty&&d.vm->host_promise_job_queue_is_empty())return;
+    d.enter();
+    auto script=Script::parse(utf16("0",1),*d.realm,"checkpoint"sv);
+    if(!script.is_error())(void)d.vm->run(*script.release_value());
+    d.leave();
+}
 extern "C" int bjs_foreign(void* ctx,unsigned id,int op,char const* name,bjs_value* args,unsigned count,bjs_value* out){
     auto& d=*static_cast<DOM*>(ctx);if(id>=d.foreign.size())return -1;
     d.enter();int rc=-1;Vector<ByteString> strings;
@@ -259,7 +271,7 @@ extern "C" int bjs_foreign(void* ctx,unsigned id,int op,char const* name,bjs_val
         if(op==0)value=TRY(value.get(*d.vm,key(name)));
         else if(op==1&&count){TRY(value.as_object().set(key(name),TRY(d.from_host(args[0])),Object::ShouldThrowExceptions::Yes));value=js_undefined();}
         else if(op==2&&count){
-            GC::RootVector<Value> av {d.vm->heap()};
+            GC::RootVector<Value> av;
             for(unsigned i=1;i<count;i++){
                 av.append(TRY(d.from_host(args[i])));
 #ifdef BANANA_LIBJS_SESSION_TEST
@@ -280,9 +292,9 @@ extern "C" int bjs_foreign(void* ctx,unsigned id,int op,char const* name,bjs_val
     };
     auto w=work();if(!w.is_error()){*out=w.value();rc=0;}
     else{
-        auto error=w.error().value().to_string(*d.vm);
+        auto error=text_of(*d.vm,w.error().value());
         if(error.is_error())snprintf(d.last_error,sizeof(d.last_error),"LibJS callback threw");
-        else snprintf(d.last_error,sizeof(d.last_error),"%s",error.value().to_byte_string().characters());
+        else snprintf(d.last_error,sizeof(d.last_error),"%s",error.value().characters());
     }
     d.leave();return rc;
 }

@@ -28,6 +28,8 @@ def main():
             '-cdrom', str(args.iso.resolve()), '-boot', 'd']
     if args.bits32:
         qemu += ['-cpu', 'qemu32']
+    else:
+        qemu += ['-cpu', 'Nehalem']   # the oldest processors that run LibJS (x86-64-v2)
     if args.firmware == 'uefi':
         variables = out / 'OVMF_VARS.fd'
         variables.write_bytes(Path(os.environ.get('OVMF_VARS', '/usr/share/OVMF/OVMF_VARS_4M.fd')).read_bytes())

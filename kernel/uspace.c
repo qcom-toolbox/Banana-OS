@@ -376,12 +376,31 @@ static int vma_cut(uspace_t* us, uint64_t s, uint64_t e) {
     return 0;
 }
 
+/* bytes of [s, e) that ranges with some access cover: what a restricted
+ * app's address quota counts (a range with none is only a reservation) */
+static uint64_t vma_open(uspace_t* us, uint64_t s, uint64_t e) {
+    uint64_t n = 0;
+    for (int k = 0; k < us->nvma; k++) {
+        const uvma_t* v = &us->vma[k];
+        if (!(v->prot & (UVM_READ | UVM_WRITE | UVM_EXEC)) || v->end <= s || v->start >= e) continue;
+        n += (v->end < e ? v->end : e) - (v->start > s ? v->start : s);
+    }
+    return n;
+}
+
+/* 1 if giving [s, e) the protection prot would pass a restricted app's
+ * address quota - checked before anything there is cut */
+static int vm_over(uspace_t* us, uint64_t s, uint64_t e, int prot) {
+    if (!us->vm_limit) return 0;
+    uint64_t total = vma_open(us, 0, ~0ull) - vma_open(us, s, e);
+    if (prot & (UVM_READ | UVM_WRITE | UVM_EXEC)) total += e - s;
+    return total > us->vm_limit;
+}
+
 /* a range where nothing is: joined to its neighbours of the same protection */
 static int vma_add(uspace_t* us, uint64_t s, uint64_t e, int prot) {
     if (us->vm_limit) {
-        uint64_t total = e - s;
-        for (int k = 0; k < us->nvma; k++) total += us->vma[k].end - us->vma[k].start;
-        if (total > us->vm_limit || us->nvma >= us->vma_limit) return -1;
+        if (vm_over(us, s, e, prot) || us->nvma >= us->vma_limit) return -1;
     }
     if (vma_room(us, 1)) return -1;
     int i = 0;
@@ -493,8 +512,7 @@ int uvm_limit(uspace_t* us, umem_t* budget, uint64_t bytes, int ranges) {
      * Charge them once too, including compressed pages. Otherwise both the
      * initial quota and a later munmap's accounting would be incorrect. */
     uint64_t committed=(us->vm_pages+us->vm_zpages)*4096u;
-    uint64_t mapped=0;
-    for(int i=0;i<us->nvma;i++)mapped+=us->vma[i].end-us->vma[i].start;
+    uint64_t mapped=vma_open(us,0,~0ull);
     int bad=us->vm_budget || committed>0xffffffffu || mapped>bytes ||
             us->nvma>ranges || !umem_vm_charge(budget,(uint32_t)committed);
     if(!bad){
@@ -514,7 +532,7 @@ uintptr_t uvm_map(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len, int pro
     if (flags & UVM_FIXED) {
         if (!(addr & 4095) && in_region(addr, len)) {
             uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-            int ok = vma_cut(us, addr, addr + len) == 0;
+            int ok = !vm_over(us, addr, addr + len, prot) && vma_cut(us, addr, addr + len) == 0;
             rw_write_unlock_irq(&us->vm_lock, f);
             if (ok) {
                 vm_release(us, addr, addr + len);          /* (what was there is gone: fresh pages) */
@@ -561,7 +579,8 @@ int uvm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot) {
         dev = (us->vma[i].prot & UVM_DEV) != 0;
         a = us->vma[i].end;
     }
-    if (!dev && vma_covers(us, addr, addr + len, 0) && vma_cut(us, addr, addr + len) == 0 && vma_add(us, addr, addr + len, prot) == 0) {
+    if (!dev && vma_covers(us, addr, addr + len, 0) && !vm_over(us, addr, addr + len, prot) &&
+        vma_cut(us, addr, addr + len) == 0 && vma_add(us, addr, addr + len, prot) == 0) {
         int cur = is_current(us);
         for (uint64_t a = addr; a < addr + len; ) {
             uint64_t next = a + 4096;

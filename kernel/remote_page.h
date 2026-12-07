@@ -5,6 +5,8 @@
 #include "../web/render.h"
 page_t* remote_page_new(page_env_t*, uint32_t);
 page_t* remote_page_new_libjs(page_env_t*, uint32_t);
+/* 1 if this processor runs LibJS (x86-64-v2: SSE4.2, POPCNT...) */
+int remote_libjs_supported(void);
 void remote_page_free(page_t*);
 void remote_page_load(page_t*, const char*, const char*, uint32_t, int);
 void remote_page_update(page_t*, int);

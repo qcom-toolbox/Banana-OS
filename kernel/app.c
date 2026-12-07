@@ -70,6 +70,11 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #define APP_FDS     256
 #define APP_STACK   (1u << 20)        /* 1 MiB */
 #define APP_GUARD   (16u << 10)       /* unmapped pages under it (64-bit): an overflow faults */
+/* 64-bit: a program may ask for a bigger main stack, as on Linux with
+ * ld -z stack-size=N (its PT_GNU_STACK size), up to this. Only the pages it
+ * touches take memory. (Ladybird LibJS compiles a function only with 1 MiB
+ * of stack to spare, as an 8 MiB Linux stack allows.) */
+#define APP_STACK_MAX (64u << 20)
 #define STACK_CANARY 0xB4A4A5C0u      /* at the bottom of the stack: checked on every system call */
 #define APP_KEYQ    32
 #define APP_MAX_IMAGE (64u << 20)
@@ -117,7 +122,8 @@ typedef struct {
     uintptr_t base;            /* where the ELF was loaded (crash reports: app+offset) */
     banana_entry_t entry;
     uint8_t*  guard;           /* APP_GUARD bytes, page-aligned */
-    uint8_t*  stack;           /* APP_STACK bytes above the guard */
+    uint8_t*  stack;           /* stack_bytes above the guard */
+    uint32_t  stack_bytes;     /* APP_STACK, or what its ELF asked for (64-bit) */
     int       guarded;
     uint8_t*  kstack;          /* 64-bit: the main thread's system calls' stack */
     banana_api_t* uapi;        /* 64-bit: the call table in its memory (system call stubs) */
@@ -4950,7 +4956,7 @@ static int a_proc_fork(void) {
     c->seq = ++g_seq;
     kstrlcpy(c->name, p->name, sizeof(c->name));
     c->entry = p->entry; c->base = p->base; c->code_lo = p->code_lo; c->code_hi = p->code_hi;
-    c->stack = p->stack; c->guard = p->guard; c->guarded = 1;
+    c->stack = p->stack; c->stack_bytes = p->stack_bytes; c->guard = p->guard; c->guarded = 1;
     c->argc = p->argc; c->argv = p->argv;
     c->uapi = p->uapi; c->ret_stub = p->ret_stub; c->sigret_stub = p->sigret_stub;
     c->vt = p->vt; c->has_term = p->has_term; c->handles_int = p->handles_int;
@@ -5124,9 +5130,9 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     struct {
         uspace_t* us; umem_t* mem; banana_entry_t entry; uintptr_t base, code_lo, code_hi;
         uint8_t* stack; uint8_t* guard; char** argv; int argc;
-        banana_api_t* uapi; uintptr_t ret_stub, sigret_stub;
+        banana_api_t* uapi; uintptr_t ret_stub, sigret_stub; uint32_t stack_bytes;
     } old = { p->us, p->mem, p->entry, p->base, p->code_lo, p->code_hi, p->stack, p->guard, p->argv, p->argc,
-              p->uapi, p->ret_stub, p->sigret_stub };
+              p->uapi, p->ret_stub, p->sigret_stub, p->stack_bytes };
     p->us = uspace_create();
     p->mem = p->us ? umem_create(p->us) : NULL;
     p->stack = NULL;
@@ -5140,7 +5146,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         p->us = old.us; p->mem = old.mem; p->entry = old.entry; p->base = old.base;
         p->code_lo = old.code_lo; p->code_hi = old.code_hi; p->stack = old.stack; p->guard = old.guard;
         p->argv = old.argv; p->argc = old.argc; p->uapi = old.uapi; p->ret_stub = old.ret_stub;
-        p->sigret_stub = old.sigret_stub;
+        p->sigret_stub = old.sigret_stub; p->stack_bytes = old.stack_bytes;
         kfree(kargv);
         return load_rc;
     }
@@ -6219,7 +6225,7 @@ static int run(app_proc_t* p) {
             p->exit_code = resume_user(p);
         else
             p->exit_code = enter_user(p, (uintptr_t)p->entry, (uintptr_t)p->uapi, (uintptr_t)p->argc,
-                                      (uintptr_t)p->argv, p->stack, APP_STACK, p->kstack, &p->saved_sp);
+                                      (uintptr_t)p->argv, p->stack, p->stack_bytes, p->kstack, &p->saved_sp);
         p->running = 0;
         if (!p->exec_next) break;
         exec_switch(p);                                 /* execve: the new program now */
@@ -6281,7 +6287,7 @@ void app_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr) {
     }
     if (vector == 14 && overflow)
         ksnprintf(line, sizeof(line), "%s: stack overflow - it used more than %u KiB of stack (big local arrays? malloc them)",
-                  p->name, APP_STACK >> 10);
+                  p->name, (p->stack_bytes ? p->stack_bytes : APP_STACK) >> 10);
     else if (vector == 14)
         ksnprintf(line, sizeof(line), "%s: %s at address %p (ip %p, app+%x, error %x)", p->name, w, (void*)addr,
                   (void*)ip, (uint32_t)(ip - base), err);
@@ -6324,28 +6330,171 @@ static uint64_t elf_span(const uint8_t* f, uint32_t size) {
     return ((uint64_t)(hi - lo) + 4095) & ~4095ull;
 }
 
+/* the main stack a program asked for: its PT_GNU_STACK size (ld -z
+ * stack-size=N), at least APP_STACK and at most APP_STACK_MAX. (The SDK's
+ * pthreads read the same header to know the main thread's stack.) */
+static uint32_t elf_stack(const uint8_t* f, uint32_t size) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));                           /* (elf_layout checked the header) */
+    uint64_t want = APP_STACK;
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == 0x6474e551u && ph.memsz > want)  /* PT_GNU_STACK */
+            want = ph.memsz < APP_STACK_MAX ? ph.memsz : APP_STACK_MAX;
+    }
+    (void)size;
+    return (uint32_t)((want + 4095) & ~4095ull);
+}
+
+/* bytes [va, va + n) of ELF file f's image as load_elf builds it before
+ * relocating (va: a link-time address): the segments' file parts, zeros
+ * elsewhere. The caller checked that the range is in the image. */
+static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uintptr_t n, void* out) {
+    memset(out, 0, n);
+    for (unsigned i = 0; i < eh->phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + eh->phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type != PT_LOAD || !ph.filesz) continue;
+        uintptr_t s = va > (uintptr_t)ph.vaddr ? va : (uintptr_t)ph.vaddr;
+        uintptr_t fe = (uintptr_t)(ph.vaddr + ph.filesz);
+        uintptr_t e = va + n < fe ? va + n : fe;
+        if (s < e) memcpy((uint8_t*)out + (s - va), f + ph.offset + (s - (uintptr_t)ph.vaddr), e - s);
+    }
+}
+
+#define LOAD_WINDOW (4u << 20)
+
+/* 64-bit: ELF file f into p's space at `at` (where its lowest segment
+ * goes), relocated as load_elf does - LOAD_WINDOW bytes of the image at a
+ * time, so a big program (the 60 MB LibJS renderer) needs no image-sized
+ * block of kernel memory, and pages that stay zero are not written (the
+ * space's fresh pages are zero). Sets p's entry, base and code range. */
+static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap) {
+    ehdr_t eh;
+    uintptr_t lo, hi;
+    if (!f || size < sizeof(eh) || !elf_layout(f, size, &lo, &hi)) {
+        kstrlcpy(err, "damaged ELF layout (headers, segments or entry)", (size_t)ecap);
+        return -8;
+    }
+    memcpy(&eh, f, sizeof(eh));
+    uintptr_t span = hi - lo, run = at - lo;
+#define IN_IMAGE(a, n) elf_in_image((uintptr_t)(a), (uintptr_t)(n), lo, span)
+    uintptr_t dyn_va = 0, dyn_size = 0;
+    int have_dyn = 0, bad = 0;
+    for (unsigned i = 0; i < eh.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == PT_DYNAMIC) { dyn_va = (uintptr_t)ph.vaddr; dyn_size = (uintptr_t)ph.memsz; have_dyn = 1; }
+    }
+    uintptr_t rela = 0, relasz = 0, relaent = 0, rel = 0, relsz = 0;
+    uintptr_t symtab = 0, syment = 0, jmprel = 0, pltrelsz = 0, pltrel = 0;
+    if (have_dyn) {
+        int terminated = 0;
+        if (!IN_IMAGE(dyn_va, dyn_size)) bad = 1;
+        for (uintptr_t off = 0; !bad && off + sizeof(dyn_t) <= dyn_size; off += sizeof(dyn_t)) {
+            dyn_t d;
+            elf_image_read(f, &eh, dyn_va + off, sizeof(d), &d);
+            if (d.tag == DT_NULL) { terminated = 1; break; }
+            switch (d.tag) {
+            case DT_RELA: rela = (uintptr_t)d.val; break;
+            case DT_RELASZ: relasz = (uintptr_t)d.val; break;
+            case DT_RELAENT: relaent = (uintptr_t)d.val; break;
+            case DT_REL: rel = (uintptr_t)d.val; break;
+            case DT_RELSZ: relsz = (uintptr_t)d.val; break;
+            case DT_SYMTAB: symtab = (uintptr_t)d.val; break;
+            case DT_SYMENT: syment = (uintptr_t)d.val; break;
+            case DT_JMPREL: jmprel = (uintptr_t)d.val; break;
+            case DT_PLTRELSZ: pltrelsz = (uintptr_t)d.val; break;
+            case DT_PLTREL: pltrel = (uintptr_t)d.val; break;
+            }
+        }
+        if (!terminated) bad = 1;
+        if (rel || relsz || (syment && syment != 24) ||
+            (rela && relaent && relaent != 24) || (relasz && !rela) ||
+            (pltrelsz && (!jmprel || pltrel != DT_RELA))) bad = 1;
+    }
+    syment = 24;
+    uintptr_t tabs[2][2] = { { rela, relasz }, { pltrel == DT_RELA ? jmprel : 0, pltrelsz } };
+    for (int t = 0; t < 2 && !bad; t++)
+        if (tabs[t][0] && (tabs[t][1] % 24 || !IN_IMAGE(tabs[t][0], tabs[t][1]))) bad = 1;
+    if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
+    uint8_t* win = (uint8_t*)kmalloc(LOAD_WINDOW);
+    if (!win) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+    char why[96] = "";
+    int oom = 0;
+    for (uintptr_t w = 0; w < span && !bad && !oom; w += LOAD_WINDOW) {
+        uintptr_t len = span - w < LOAD_WINDOW ? span - w : LOAD_WINDOW, wva = lo + w;
+        elf_image_read(f, &eh, wva, len, win);
+        for (int t = 0; t < 2 && !bad; t++) {
+            for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
+                uint64_t r[3];
+                elf_image_read(f, &eh, tabs[t][0] + o, sizeof(r), r);
+                uint32_t type = (uint32_t)r[1], si = (uint32_t)(r[1] >> 32);
+                if (type == R_X86_64_NONE) continue;
+                uintptr_t n = type == 2 ? 4 : 8;
+                if (!IN_IMAGE(r[0], n)) { bad = 1; break; }
+                if (r[0] + n <= wva || r[0] >= wva + len) continue;     /* (another window's) */
+                uint64_t value;
+                if (type == R_X86_64_RELATIVE) value = run + r[2];
+                else {
+                    if (!symtab || si > (~(uintptr_t)0 - symtab) / syment) { bad = 1; break; }
+                    uintptr_t sa = symtab + (uintptr_t)si * syment;
+                    if (!IN_IMAGE(sa, 24)) { bad = 1; break; }
+                    uint8_t sym[24];
+                    elf_image_read(f, &eh, sa, sizeof(sym), sym);
+                    uint16_t shndx; uint64_t val;
+                    memcpy(&shndx, sym + 6, 2); memcpy(&val, sym + 8, 8);
+                    if (!shndx) {
+                        kstrlcpy(why, "it needs a function Banana OS does not have", sizeof(why));
+                        bad = 2; break;
+                    }
+                    uint64_t S = run + val;
+                    if (type == 1) value = S + r[2];
+                    else if (type == 6 || type == 7) value = S;
+                    else if (type == 2) value = (uint32_t)(S + r[2] - (run + r[0]));
+                    else { ksnprintf(why, sizeof(why), "unsupported relocation type %u", type); bad = 2; break; }
+                }
+                for (uintptr_t k = 0; k < n; k++)                       /* (the part in this window) */
+                    if (r[0] + k >= wva && r[0] + k < wva + len) win[r[0] + k - wva] = (uint8_t)(value >> (8 * k));
+            }
+        }
+        for (uintptr_t pg = 0; pg < len && !bad; pg += 4096) {
+            uintptr_t take = len - pg < 4096 ? len - pg : 4096;
+            const uint64_t* q = (const uint64_t*)(win + pg);
+            int zero = 1;
+            for (uintptr_t k = 0; k < take / 8; k++) if (q[k]) { zero = 0; break; }
+            for (uintptr_t k = take & ~(uintptr_t)7; zero && k < take; k++) if (win[pg + k]) zero = 0;
+            if (!zero && uvm_write(p->us, at + w + pg, win + pg, take)) { oom = 1; break; }
+        }
+    }
+#undef IN_IMAGE
+    kfree(win);
+    if (bad) {
+        if (bad == 1) kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap);
+        else kstrlcpy(err, why, (size_t)ecap);
+        return -8;
+    }
+    if (oom) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+    p->entry = (banana_entry_t)(run + (uintptr_t)eh.entry);
+    p->base = run; p->code_lo = run + lo; p->code_hi = run + lo + span;
+    return 0;
+}
+
 /* 64-bit: the program in file f, into p's (new, empty) space - everything
  * its code can point at is in its mmap region, so a fork shares all of it
- * copy-on-write: the image (built in kernel scratch memory, relocated for
- * where it runs, copied there), its stack, argv, the call table. 0, or -1
- * with err */
+ * copy-on-write: the image (relocated for where it runs: load_elf_at), its
+ * stack, argv, the call table. 0, or -1 with err */
 static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
                         char** envp, char* err, int ecap) {
     uint64_t span = elf_span(f, size);
     uintptr_t at = span ? uvm_map(p->us, p->mem, 0, span, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0x1000;
     if (!at) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
-    umem_t* tmp = umem_create(NULL);
-    uint8_t* raw = NULL;
-    if (!tmp) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
-    int load_rc = load_elf(tmp, f, size, &raw, &p->entry, &p->base, &p->code_lo, &p->code_hi, at, err, ecap);
-    if (load_rc) {
-        umem_destroy(tmp);
-        return load_rc;
-    }
-    int rc = span ? uvm_write(p->us, at, raw, span) : -1;   /* (umem pages: page-aligned already) */
-    umem_destroy(tmp);
-    if (rc) { kstrlcpy(err, span ? "out of memory" : "no loadable code", (size_t)ecap); return -12; }
-    p->stack = stack_map(p, APP_STACK, APP_GUARD);
+    if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
+    int load_rc = load_elf_at(p, f, size, at, err, ecap);
+    if (load_rc) return load_rc;
+    p->stack_bytes = elf_stack(f, size);
+    p->stack = stack_map(p, p->stack_bytes, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
     /* argv: its pointers, NULL, the environment's (envp: NULL - the system's
      * default), NULL, then the strings - the C library finds environ after argv */
@@ -6662,7 +6811,9 @@ static int spawn_restricted(const char* path, int level, char* err, int cap) {
     if(umem_limit(p->mem,512u<<20)<0){
         release(p);kstrlcpy(err,"browser memory pool is full",(size_t)cap);return -1;
     }
-    if(uvm_limit(p->us,p->mem,1024u<<20,512)<0){
+    /* 1 GiB of accessible addresses; reservations (no access) are free, and
+     * a garbage collector's committed islands need many ranges */
+    if(uvm_limit(p->us,p->mem,1024u<<20,4096)<0){
         release(p);kstrlcpy(err,"browser loader exceeds memory pool",(size_t)cap);return -1;
     }
     p->pid = -1; p->own_task = 1; p->has_term = 0; p->vt = 0;

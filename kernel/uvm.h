@@ -15,15 +15,18 @@
  * So a program can reserve a big range (a Java heap) and use a little of
  * it. Each range has its protection - none, read, read + write (execute
  * goes with read: the kernel does not turn on NX) - and touching a page
- * against it faults like any bad access.
+ * against it faults like any bad access. A range with no access (none)
+ * costs no memory and, for a restricted app, no quota: garbage collectors
+ * reserve terabytes that way (Ladybird LibJS: a 4 TiB cage, a 32 GiB heap
+ * aligned to its size) and make pieces accessible as they need them.
  *
  * The 32-bit kernel has no such region: kernel/app.c hands out ordinary
  * (zeroed) app memory there, without reservations or protection.
  */
 
-#define UVM_BASE  0x0000640000000000ull     /* PML4 slots 200..203: 100 TiB */
-#define UVM_SLOTS 4
-#define UVM_SIZE  ((uint64_t)UVM_SLOTS << 39)  /* 2 TiB */
+#define UVM_BASE  0x0000640000000000ull     /* PML4 slots 200..215: 100 TiB */
+#define UVM_SLOTS 16
+#define UVM_SIZE  ((uint64_t)UVM_SLOTS << 39)  /* 8 TiB */
 
 #define UVM_READ   1
 #define UVM_WRITE  2

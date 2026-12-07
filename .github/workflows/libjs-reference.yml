@@ -27,13 +27,26 @@ jobs:
   reference:
     runs-on: ubuntu-latest
     container: debian:trixie
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Install reference toolchain
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends ca-certificates git g++ make binutils nasm cmake ninja-build python3 pkg-config libicu-dev libssl-dev libtommath-dev libfast-float-dev
+          apt-get install -y --no-install-recommends ca-certificates curl cpio git g++ make binutils nasm cmake ninja-build python3 pkg-config
       - uses: actions/checkout@v4
+      # LibJS runs on Rust: the version upstream pins, and the musl target that
+      # sdk/tools/banana-cargo links against the Banana SDK
+      - name: Install Rust
+        shell: bash
+        run: |
+          version=$(python3 -c 'import tomllib;print(tomllib.load(open("ports/libjs/rust-toolchain.toml","rb"))["toolchain"]["channel"])')
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$version"
+          "$HOME/.cargo/bin/rustup" target add x86_64-unknown-linux-musl --toolchain "$version"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: libjs-cargo-${{ hashFiles('ports/libjs/rust/Cargo.lock') }}
       - uses: actions/cache@v4
         with:
           path: ports/libjs/src
@@ -49,9 +62,13 @@ jobs:
       # push compiled all of LibJS twice, ~13 minutes before the ISO build.
       - uses: actions/cache@v4
         with:
-          path: ports/libjs/build
-          key: libjs-build-v1-${{ steps.toolchain.outputs.id }}-${{ inputs.sdk }}-${{ hashFiles('ports/libjs/**', '!ports/libjs/src/**', '!ports/libjs/build/**', 'sdk/**') }}
-          restore-keys: libjs-build-v1-${{ steps.toolchain.outputs.id }}-${{ inputs.sdk }}-
+          # (the third-party build trees are not needed once installed in
+          # build/prefix: its stamps skip them)
+          path: |
+            ports/libjs/build
+            !ports/libjs/build/*-native
+          key: libjs-build-v2-${{ steps.toolchain.outputs.id }}-${{ inputs.sdk }}-${{ hashFiles('ports/libjs/**', '!ports/libjs/src/**', '!ports/libjs/build/**', 'sdk/**') }}
+          restore-keys: libjs-build-v2-${{ steps.toolchain.outputs.id }}-${{ inputs.sdk }}-
       - name: Build and run the semantic probes
         shell: bash
         env:

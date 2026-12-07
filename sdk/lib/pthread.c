@@ -104,6 +104,11 @@ static void fwake(volatile int* a, int n) { if (has_wait()) __banana->wake(a, n)
 /* the program's own ELF header, where it was loaded (GNU ld defines it) */
 extern const unsigned char __ehdr_start[] __attribute__((weak, visibility("hidden")));
 
+/* the main thread's stack: what the program asked for with ld -z
+ * stack-size=N (its PT_GNU_STACK size), as kernel/app.c gives it - at
+ * least 1 MiB, at most 64 MiB */
+static size_t g_main_stack = DEFAULT_STACK;
+
 static void tls_find(void) {
     const unsigned char* e = __ehdr_start;
     if (!e || memcmp(e, "\177ELF", 4) || e[4] != 2) return;
@@ -111,6 +116,12 @@ static void tls_find(void) {
     uint16_t phentsize = *(const uint16_t*)(e + 54), phnum = *(const uint16_t*)(e + 56);
     for (unsigned i = 0; i < phnum; i++) {
         const unsigned char* ph = e + phoff + (uint64_t)i * phentsize;
+        if (*(const uint32_t*)ph == 0x6474e551u) {             /* PT_GNU_STACK */
+            uint64_t want = *(const uint64_t*)(ph + 40);       /* p_memsz */
+            if (want > (64ul << 20)) want = 64ul << 20;
+            if (want > g_main_stack) g_main_stack = (size_t)((want + PAGE - 1) & ~(uint64_t)(PAGE - 1));
+            continue;
+        }
         if (*(const uint32_t*)ph != 7) continue;               /* PT_TLS */
         g_tls_image = e + *(const uint64_t*)(ph + 16);         /* p_vaddr (the image is linked at 0) */
         g_tls_filesz = (size_t)*(const uint64_t*)(ph + 32);
@@ -120,6 +131,7 @@ static void tls_find(void) {
     }
 }
 #else
+static size_t g_main_stack = DEFAULT_STACK;
 static void tls_find(void) {}
 #endif
 
@@ -160,11 +172,12 @@ void __pthread_init(void) {
     struct __pthread* t = g_tls_memsz ? record_new() : NULL;
     if (!t) t = &g_main;
     t->self = t;
-    /* the main stack: crt0 kept where it began (the system gives 1 MiB) */
+    /* the main stack: crt0 kept where it began (the system gives 1 MiB, or
+     * what the program asked for: g_main_stack) */
     if (__banana_stack_top) {
         uintptr_t top = (__banana_stack_top + PAGE - 1) & ~(PAGE - 1);
-        t->stack = (void*)(top - DEFAULT_STACK);
-        t->stack_size = DEFAULT_STACK;
+        t->stack = (void*)(top - g_main_stack);
+        t->stack_size = g_main_stack;
         t->guard = 16384;
     }
     strcpy(t->name, "main");

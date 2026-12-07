@@ -15,14 +15,32 @@ Intl number formatting, Promise jobs, async/await and allocation/collection.
 These are focused port regressions, not an ECMAScript conformance score or
 proof that Google/CAPTCHA works.
 
-The source baseline is Ladybird commit
-[e6669482e693bda4f75cd8a90b2abd292c0f3774](https://github.com/LadybirdBrowser/ladybird/tree/e6669482e693bda4f75cd8a90b2abd292c0f3774)
-(20 February 2026), before the Rust migration. Current Ladybird master uses
-a Rust runtime; this C++ baseline is an experimental bootstrap, not a claim
-to ship current Ladybird or its latest fixes.
+The source is Ladybird master commit
+[480fdb1da07946a6230a089aed32876638e657b0](https://github.com/LadybirdBrowser/ladybird/tree/480fdb1da07946a6230a089aed32876638e657b0),
+with its Rust runtime: the parser, bytecode compiler and interpreter
+(libjs_rust), the garbage collector (libgc_rust), regular expressions
+(libregex_rust), Unicode and text codecs. The C++ half (AK, LibJS objects
+and built-ins, LibCore, LibUnicode over ICU) links against them. The port
+used the pre-Rust C++ snapshot
+[e6669482](https://github.com/LadybirdBrowser/ladybird/tree/e6669482e693bda4f75cd8a90b2abd292c0f3774)
+(20 February 2026) until this switch.
 
-The sources.json manifest pins the source archives and public suffix data by
-SHA-256. Preparation verifies downloads before extracting and publishes complete
+The Rust crates build as one static library, `banana_libjs`, from
+`ports/libjs/rust` (its Cargo.lock is upstream's) with the Rust version in
+`rust-toolchain.toml`, through `sdk/tools/banana-cargo`. The release profile
+uses LTO and one codegen unit; this took the probe from 52.7 to 49.6 MB.
+Ladybird's generated interpreter uses SSE4.1/4.2 instructions directly, so
+the Rust code targets x86-64-v2 (`-C target-cpu=x86-64-v2`): the kernel offers
+LibJS only on a processor with SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CX16 and
+LAHF/SAHF, and keeps the legacy renderer on others (QEMU's default `qemu64`
+model included; the tests use `-cpu Nehalem`). `browser --libjs` says so on
+such a processor.
+
+The sources.json manifest pins the source archives (Ladybird, simdutf
+9.5.0, fast_float 8.3.3, zmij 1.2, mimalloc 2.2.7 headers, ICU 78.3 and the
+llvm-libc subtree Ladybird's math uses) by SHA-256. A patch level in the
+Ladybird tree's marker replaces a tree prepared by an older version of the
+patches. Preparation verifies downloads before extracting and publishes complete
 trees atomically. Existing unverified trees are rejected. Upstream copyright
 and license files remain in the source trees.
 
@@ -32,26 +50,43 @@ VM teardown/recreation, callback arguments collected between conversions,
 Base64/UTF-8 codecs and host exception diagnostics. These use the actual adapter
 with a minimal host; HTML/layout/event integration is tested separately in QEMU.
 
-The reference uses ICU 76.1 as supplied by Debian 13 and tests the APIs used
-by this snapshot against it. Upstream specifies ICU 78. The probe includes
-Intl formatting; broader locale and Temporal compatibility remains to test.
+Both the reference and the target build the pinned ICU 78.3 (the version
+upstream requires) from source, so Debian's libicu is no longer used. The
+probe includes Intl formatting; broader locale and Temporal compatibility
+remains to test.
+
+Patches applied while preparing the Ladybird tree (prepare_source.py), all
+behind `__BANANA_OS__`: the stack bounds come from the SDK's
+pthread_getattr_np as before; AK uses the SDK allocator instead of mimalloc;
+the mimalloc statistics log is left out; and LibGC's timers (incremental
+sweep, idle collection, abandoned-graph collection, moving collection and
+allocator memory release) stay off. The sandboxed web worker may not create
+the Core event loop's wake pipe, and nothing runs that event loop there, so
+the sweep finishes in step with allocation and collections run at their byte
+thresholds.
 
 ## Build the reference on Debian 13
 
 Install the host prerequisites:
 
     sudo apt-get install g++ make binutils nasm cmake ninja-build python3 git ca-certificates \
-        pkg-config libicu-dev libssl-dev libtommath-dev libfast-float-dev
+        pkg-config curl cpio
+
+and Rust with rustup (the version comes from `ports/libjs/rust-toolchain.toml`):
+
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.0
+    rustup target add x86_64-unknown-linux-musl
 
 Then:
 
     JOBS=2 bash ports/libjs/build.sh
 
-The script builds the pinned simdutf and simdjson dependencies, a minimal
-selection of Ladybird libraries, and executes:
+The script builds the pinned simdutf, fast_float, zmij and ICU into
+build/prefix (once, stamped), a minimal selection of Ladybird libraries with
+their Rust crates, and executes:
 
-    ports/libjs/build/native/libjs-probe
-    ports/libjs/build/native/libjs-probe --eval 'new Set([2]).has(2)'
+    ports/libjs/build/native/bin/libjs-probe
+    ports/libjs/build/native/bin/libjs-probe --eval 'new Set([2]).has(2)'
 
 LADYBIRD_SOURCE, LIBJS_PREFIX and LIBJS_NATIVE_BUILD can reuse a reference
 source/prefix/build directory. LIBJS_DOWNLOAD_CACHE reuses verified archives.
@@ -64,7 +99,7 @@ of applying Linux/musl's stack-growth adjustment.
 
 ## Optional Banana OS package
 
-On Debian 13 with GCC 14 and ICU 76.1 development headers:
+On Debian 13 with GCC 14 and the Rust toolchain above:
 
     JOBS=2 bash ports/libjs/build.sh target
 
@@ -75,6 +110,26 @@ DOM renderer).
 Both are internal 64-bit workers, hidden from the application catalog. Only
 libjsworker is embedded in the ISO. No host shared library or ELF interpreter is allowed in its image.
 The source tree, generated files, build output and package are ignored by Git.
+
+The Rust half runs on the SDK's Rust runtime (sdk/rust/banana_rt.c), and
+the package notices list the licenses of the 62 linked crates. The engine
+needs more of the OS than the C++ snapshot did, and the kernel now provides
+it on 64-bit systems:
+
+- The GC reserves a 4 TiB cage plus a 32 GiB guard, and a 32 GiB heap
+  region aligned inside 64 GiB, all PROT_NONE. An app's reservable region
+  grew from 2 to 8 TiB, and PROT_NONE reservations no longer count against
+  a restricted app's address limit (pages count once made accessible). The
+  web worker keeps 1 GiB of accessible addresses and its 512 MiB memory
+  quota; its range limit rose from 512 to 4096 for the GC's committed
+  islands.
+- Compiling a function needs 1 MiB of stack above the VM's limit. A program
+  can ask for a bigger main stack with `ld -z stack-size=N` (its
+  PT_GNU_STACK size, at most 64 MiB, only touched pages are used), as on
+  Linux; both LibJS apps ask for 8 MiB, and the SDK's pthreads report it.
+- The kernel loads a program in 4 MiB windows instead of one temporary
+  copy of the whole image, so the 61 MB worker starts in a 512 MiB VM whose
+  largest free block is about 47 MB.
 
 The private runtime bridge keeps genuine GCC RTTI and executes the C++ static
 initializers required by GC type allocators. GNU locale compatibility and the
@@ -100,7 +155,49 @@ Inside an existing disposable VM, install the package and run:
 The optional workflow_dispatch SDK input in the LibJS reference workflow also
 builds and audits the target package; ordinary pushes run the native reference.
 
-### Measured first target milestone
+### Measured: Rust engine (480fdb1d) against the C++ snapshot (e6669482)
+
+Same machine (Debian 13 build host, QEMU TCG, two virtual CPUs, 512 MiB RAM,
+`-cpu Nehalem`); the old numbers are from the previous build's ISO and
+packages, run the same way.
+
+| | C++ e6669482 | Rust 480fdb1d |
+|---|---|---|
+| probe checks (`selftest browser libjs`) | 28/28 | 28/28 |
+| DOM checks (`selftest browser libjsdom`) | 30/30 | 30/30 |
+| isolation / offline browser / memory | 26 / 76 / 6 | 26 / 76 / 6 |
+| live GitHub in the LibJS DOM worker | pass (earlier run) | pass (UEFI) |
+| probe peak charged memory (sampled) | 51,200 KiB | 55,072 KiB |
+| DOM worker peak during the DOM checks (sampled) | about 59 MiB (earlier run) | 67,756 KiB |
+| libjsprobe ELF / BPK | 44,705,584 / 45,047,293 bytes | 49,555,904 / 50,319,071 bytes |
+| libjsworker ELF / BPK | 55,980,696 / 56,322,404 bytes | 60,844,576 / 61,607,742 bytes |
+| 64-bit ISO | 123,600,896 bytes | 126,304,256 bytes |
+| probe suite time in QEMU (2 runs) | 20.1 s, 19.8 s | 20.0 s, 20.1 s, 20.0 s |
+| DOM suite time in QEMU (2 runs) | 26.9 s, 26.9 s | 28.2 s, 28.3 s, 27.0 s |
+
+The QEMU suite times are dominated by fixed waits and quota checks (a
+10-second CPU-limit test), not by the engine's speed. Engine speed, native
+reference probes on the build host, best of three wall times including
+start-up (`--eval`), same results from both engines:
+
+| workload | C++ | Rust | |
+|---|---|---|---|
+| start-up (`0`) | 5 ms | 6 ms | |
+| recursive fib(27) | 51 ms | 21 ms | 2.4x |
+| 20M-iteration arithmetic loop | 813 ms | 356 ms | 2.3x |
+| 300k objects created and read | 249 ms | 75 ms | 3.3x |
+| sort 200k numbers with a comparator | 366 ms | 381 ms | 1.0x |
+| string concatenation (200k) | 259 ms | 64 ms | 4.0x |
+| regex matchAll over 240 KB | 234 ms | 53 ms | 4.4x |
+| JSON stringify + parse (50k objects) | 337 ms | 79 ms | 4.3x |
+| Map set/get with string keys (300k) | 945 ms | 413 ms | 2.3x |
+
+These are small microbenchmarks on one host, not a web-page benchmark.
+The legacy BananaScript renderer's live GitHub check (`selftest browser
+github`) overflows its 1 MiB stack on the current releases page with both
+the old and the new ISO; it does not use LibJS.
+
+### Measured first target milestone (C++ snapshot)
 
 QEMU TCG, two virtual CPUs, 512 MiB RAM, BIOS and UEFI (live GitHub checked on BIOS):
 
@@ -193,12 +290,13 @@ binary-safe Base64 and UTF-8 text codecs, denied file fetches, forged
 bridge indices, exceptions, pixel IPC and CPU containment alongside an
 independent renderer. Classic nomodule fallback scripts run because the module
 loader is not yet integrated. The existing 26 isolation, 76 offline framework
-and six memory checks pass. Real GitHub releases pass in both the original
-worker and the integrated LibJS worker.
+and six memory checks pass. Real GitHub releases pass in the integrated
+LibJS worker (the legacy worker's check currently overflows its stack, see
+above).
 
-The DOM fixture's charged peak is approximately 59 MiB, including the image.
-Its static PIE is approximately 56 MB and the compressed BPK approximately
-23 MB, with full ICU data and embedded fonts. These are prototype measurements,
+With the Rust engine the DOM worker's sampled peak during these checks is
+67,756 KiB, including the image. Its static PIE is 60,844,576 bytes and the
+compressed BPK about 25 MB, with full ICU data and embedded fonts. These are prototype measurements,
 not web-page benchmarks or optimized shipping sizes.
 An additional native differential run checked 2,048 UTF-8 decoding/streaming/fatal
 vectors and 512 encoding/encodeInto vectors against Python UTF-8/UTF-16 codecs.
@@ -217,8 +315,10 @@ This adapter is not Ladybird LibWeb or a complete WebIDL implementation. DOM
 reflection/prototype details, typed host values, Dedicated Workers, ES module
 loading, cross-frame
 messaging and transferable ports require further work. Existing multimedia
-restrictions and TLS verification limitations are unchanged. The older engine
-snapshot also needs updates and a security audit before a production switch.
+restrictions and TLS verification limitations are unchanged. The engine now
+follows Ladybird master; it still needs a security audit before a production
+switch, and the GC timers that are off (idle collection, memory release)
+would need an event loop in the worker to come back.
 
 Google reaches consent and a verification page. Native diagnostics now get past
 native constructor calls and binary/UTF-8 decoding, then fail on the missing

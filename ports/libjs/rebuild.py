@@ -20,7 +20,9 @@ flags+=['-I'+str(out/'include'),'-include',str(here/'include/libjs_compat.h'),
         '-D__BANANA_OS__','-mno-red-zone','-mtls-dialect=gnu','-fno-stack-protector',
         '-fno-asynchronous-unwind-tables','-fdiagnostics-color=never']
 entries=json.loads((ref/'compile_commands.json').read_text())
-entries=[e for e in entries if not e["file"].endswith("/dom_session_test.cpp")]
+# Process spawning and crash reports are Linux services that the engine never calls.
+skipped=("/dom_session_test.cpp","/LibCore/Process.cpp","/LibCore/CrashHandlerPOSIX.cpp")
+entries=[e for e in entries if not e["file"].endswith(skipped)]
 all_entries=entries
 if os.environ.get('LIBJS_CORE_ONLY')=='1':
     entries=[e for e in entries if '/LibJS/' in e['file'] or '/AK/' in e['file'] or e['file'].endswith('/probe.cpp')]

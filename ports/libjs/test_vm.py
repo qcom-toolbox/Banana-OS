@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='banana-libjs-') as temporary:
     setup = ['browser --engine ## browser engine: LibJS',
              'browser --legacy ## startx', 'browser --engine ## browser engine: BananaScript (legacy)',
              'browser --default ## startx', 'browser --engine ## browser engine: LibJS',
-             'pkg remove libjsworker ## integrated OS component'] if args.bundled else ['mount -a','pkg install /mnt/ide/libjsprobe.bpk ## installed']
+             'pkg remove libjsworker ## integrated OS component'] if args.bundled else ['mount -a','pkg install /mnt/ide/libjsprobe.bpk ## '+('upgraded' if args.dom else 'installed')]
     for text in setup + [
                  ('selftest browser libjsdom ## 0 failed' if args.dom else 'selftest browser libjs ## 28 passed, 0 failed'),
                  'selftest browser isolation ## 26 passed, 0 failed',
@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory(prefix='banana-libjs-') as temporary:
         command+=['--cmd','selftest browser github ## 0 failed']
         if args.dom:command+=['--cmd','selftest browser libjsgithub ## 0 failed']
     if args.google:command+=['--cmd','selftest browser libjsgoogle ## 0 failed']
-    command+=['--','-accel','tcg','-m',args.memory,'-smp','2',
+    # Nehalem: the oldest processor family that runs LibJS (x86-64-v2: SSE4.2, POPCNT)
+    command+=['--','-accel','tcg','-cpu','Nehalem','-m',args.memory,'-smp','2',
               '-nic','user,model=e1000' if (args.live or args.google) else 'none',
               '-cdrom',str(root/'Banana_OS.iso'),'-boot','d']
     if not args.bundled:

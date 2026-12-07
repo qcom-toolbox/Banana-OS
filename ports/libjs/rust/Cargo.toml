@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Rust half of Ladybird LibJS as one static library for Banana OS, so the
+# runtime crates share one copy of std. Built by banana-cargo (build.sh target).
+[package]
+name = "banana_libjs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+libjs_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibJS/Rust", default-features = false }
+libgc_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibGC/Rust" }
+libunicode_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibUnicode/Rust" }
+libregex_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibRegex/Rust" }
+libtextcodec_rust = { path = "../src/ladybird-480fdb1da07946a6230a089aed32876638e657b0/Libraries/LibTextCodec/Rust" }
+
+[workspace]
+
+# Upstream ships with its distribution profile: one codegen unit, fat LTO.
+[profile.release]
+panic = "abort"
+incremental = false
+codegen-units = 1
+lto = true
+
+# flapc runs at build time and generates the interpreters (as upstream).
+[profile.release.package.flapc]
+opt-level = 3

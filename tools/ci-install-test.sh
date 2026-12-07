@@ -44,7 +44,8 @@ fi
 
 memory=512M
 if [ "${MESA_ISO:-0}" = 1 ]; then memory=1G; fi
-base_qemu=(-accel tcg -m "$memory" -smp 4 -nic none "${extra_qemu[@]}")
+# Nehalem: the oldest processor family that runs the LibJS renderer (x86-64-v2)
+base_qemu=(-accel tcg -cpu Nehalem -m "$memory" -smp 4 -nic none "${extra_qemu[@]}")
 
 {
     printf 'commit=%s\nfirmware=%s\n' "$(git rev-parse HEAD)" "$firmware"

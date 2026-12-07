@@ -18,6 +18,11 @@ static int ipc(int op,const void* in,unsigned len,void* out,unsigned cap){
 }
 /* Assertion diagnostics use the bounded result IPC, never a console/file bypass. */
 void ak_assertion_handler(const char* message){
+    /* "EXPR at /long/source/path/File.cpp:LINE": keep the file name, so the
+     * kernel's one-line report shows where */
+    char brief[256];const char* at=strstr(message," at /");
+    if(at){const char* name=strrchr(at,'/')+1;
+        snprintf(brief,sizeof(brief),"%.*s at %s",(int)(at-message),message,name);message=brief;}
     report(message,0);
     struct {ww_io_t header;char data[8192];} packet;
     packet.header.kind=WW_RESULT;packet.header.offset=0;

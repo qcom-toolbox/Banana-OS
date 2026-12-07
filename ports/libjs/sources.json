@@ -1,43 +1,52 @@
 {
   "ladybird": {
-    "revision": "e6669482e693bda4f75cd8a90b2abd292c0f3774",
-    "url": "https://codeload.github.com/LadybirdBrowser/ladybird/tar.gz/e6669482e693bda4f75cd8a90b2abd292c0f3774",
-    "archive": "ladybird-e6669482.tar.gz",
-    "directory": "ladybird-e6669482e693bda4f75cd8a90b2abd292c0f3774",
-    "sha256": "afe5691b9bf4661cdbcd45ad8c0098be03fb6155296f21b436011776f7b5ad42"
+    "revision": "480fdb1da07946a6230a089aed32876638e657b0",
+    "url": "https://codeload.github.com/LadybirdBrowser/ladybird/tar.gz/480fdb1da07946a6230a089aed32876638e657b0",
+    "archive": "ladybird-480fdb1d.tar.gz",
+    "directory": "ladybird-480fdb1da07946a6230a089aed32876638e657b0",
+    "sha256": "b1b949b624c61cee8b126d0d28b8e41d4c2c82a529068132def0e95ff6ffa48e"
   },
   "simdutf": {
-    "revision": "v7.5.0",
-    "url": "https://codeload.github.com/simdutf/simdutf/tar.gz/refs/tags/v7.5.0",
-    "archive": "simdutf-7.5.0.tar.gz",
-    "directory": "simdutf-7.5.0",
-    "sha256": "3cad2f554912ecd77222272e5d1a7c1e5e33b4011bee823269cdc9095d2fdce2"
+    "revision": "v9.5.0",
+    "url": "https://codeload.github.com/simdutf/simdutf/tar.gz/refs/tags/v9.5.0",
+    "archive": "simdutf-9.5.0.tar.gz",
+    "directory": "simdutf-9.5.0",
+    "sha256": "833a71de6224a3370e7116af1a2c2e666a6a9efe63c41198e6197f7e047674b3"
   },
-  "simdjson": {
-    "revision": "v4.2.4",
-    "url": "https://codeload.github.com/simdjson/simdjson/tar.gz/refs/tags/v4.2.4",
-    "archive": "simdjson-4.2.4.tar.gz",
-    "directory": "simdjson-4.2.4",
-    "sha256": "6f942d018561a6c30838651a386a17e6e4abbfc396afd0f62740dea1810dedea"
+  "fast_float": {
+    "revision": "v8.3.3",
+    "url": "https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v8.3.3",
+    "archive": "fast_float-8.3.3.tar.gz",
+    "directory": "fast_float-8.3.3",
+    "sha256": "4dd695f051893c8218faf2ed9871fa4a4990aa6aee2d3190ed7bfa2e83092245"
   },
-  "libtommath": {
-    "revision": "v1.3.0",
-    "url": "https://codeload.github.com/libtom/libtommath/tar.gz/refs/tags/v1.3.0",
-    "archive": "libtommath-1.3.0.tar.gz",
-    "directory": "libtommath-1.3.0",
-    "sha256": "6d099e93ff00fa9b18346f4bcd97dcc48c3e91286f7e16c4ac5515a7171c3149"
+  "zmij": {
+    "revision": "v1.2",
+    "url": "https://codeload.github.com/vitaut/zmij/tar.gz/refs/tags/v1.2",
+    "archive": "zmij-1.2.tar.gz",
+    "directory": "zmij-1.2",
+    "sha256": "13e11c9309fab358d5b6f656050e4f3efa1d20ecf15958ae9055382d07b0268f"
+  },
+  "mimalloc": {
+    "revision": "v2.2.7",
+    "url": "https://codeload.github.com/microsoft/mimalloc/tar.gz/refs/tags/v2.2.7",
+    "archive": "mimalloc-2.2.7.tar.gz",
+    "directory": "mimalloc-2.2.7",
+    "sha256": "8e0ed89907a681276bff2e49e9a048b47ba51254ab60daf6b3c220acac456a95"
+  },
+  "llvm-libc": {
+    "revision": "e54169423e7ee5d8b41c2f1b6f7a59000c901ee0",
+    "url": "https://codeload.github.com/llvm/llvm-project/tar.gz/e54169423e7ee5d8b41c2f1b6f7a59000c901ee0",
+    "archive": "llvm-e5416942.tar.gz",
+    "directory": "llvm-project-e54169423e7ee5d8b41c2f1b6f7a59000c901ee0",
+    "members": "llvm-project-e54169423e7ee5d8b41c2f1b6f7a59000c901ee0/libc/",
+    "sha256": "db3ee51752d716118e3ff1109c7920a32dfc29bd414112e8d18ff6280e608c1c"
   },
   "icu": {
-    "revision": "76.1",
-    "url": "https://github.com/unicode-org/icu/releases/download/release-76-1/icu4c-76_1-src.tgz",
-    "archive": "icu4c-76_1-src.tgz",
+    "revision": "78.3",
+    "url": "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-sources.tgz",
+    "archive": "icu4c-78.3-sources.tgz",
     "directory": "icu",
-    "sha256": "dfacb46bfe4747410472ce3e1144bf28a102feeaa4e3875bac9b4c6cf30f4f3e"
-  },
-  "publicsuffix": {
-    "revision": "dfc780b86d5da2f178a1d944f5d7c10c42839c5f",
-    "url": "https://raw.githubusercontent.com/publicsuffix/list/dfc780b86d5da2f178a1d944f5d7c10c42839c5f/public_suffix_list.dat",
-    "archive": "public_suffix_list.dat",
-    "sha256": "05c9db6e8ec9c6e0b81b89333fa09133290aa0c30f764841308ff83f9dc873f3"
+    "sha256": "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0"
   }
 }

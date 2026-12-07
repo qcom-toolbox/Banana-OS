@@ -314,7 +314,11 @@ int srvcmd_dispatch(const char* line) {
 #else
             int enabled=!strcmp(argv[1],"--libjs");
 #endif
-            if(browser_use_libjs(enabled)<0){
+            int rc=browser_use_libjs(enabled);
+            if(rc==-2){
+                terminal_writeln("browser: LibJS needs a processor with SSE4.2 and POPCNT (x86-64-v2); the legacy renderer stays");return 1;
+            }
+            if(rc<0){
                 terminal_writeln("browser: the integrated LibJS renderer is unavailable (requires 64-bit Banana OS)");return 1;
             }
             index++;

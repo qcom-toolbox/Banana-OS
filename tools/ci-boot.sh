@@ -9,7 +9,8 @@ logs="build/logs/boot-$firmware"
 mkdir -p "$logs"
 memory=512M
 if [ "${MESA_ISO:-0}" = 1 ]; then memory=1G; fi
-args=(-accel tcg -cdrom Banana_OS.iso -boot d -m "$memory" -smp 4 -nic none)
+# Nehalem: the oldest processor family that runs the LibJS renderer (x86-64-v2)
+args=(-accel tcg -cpu Nehalem -cdrom Banana_OS.iso -boot d -m "$memory" -smp 4 -nic none)
 case "$firmware" in
     bios) ;;
     uefi)

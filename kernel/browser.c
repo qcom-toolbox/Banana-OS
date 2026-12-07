@@ -106,13 +106,15 @@ static int g_use_libjs=1;
 #else
 static int g_use_libjs;
 #endif
-int browser_uses_libjs(void){return g_use_libjs;}
+/* LibJS is the default where the processor runs it (remote_libjs_supported) */
+int browser_uses_libjs(void){return g_use_libjs&&remote_libjs_supported();}
 int browser_use_libjs(int enabled){
     if(enabled&&fs_find_file("/apps/libjsworker/app-x86_64")<0)return -1;
+    if(enabled&&!remote_libjs_supported())return -2;
     g_use_libjs=!!enabled;return 0;
 }
 static page_t* browser_new_page(void){
-    return g_use_libjs?remote_page_new_libjs(&g_env,g_page_mem):remote_page_new(&g_env,g_page_mem);
+    return browser_uses_libjs()?remote_page_new_libjs(&g_env,g_page_mem):remote_page_new(&g_env,g_page_mem);
 }
 
 

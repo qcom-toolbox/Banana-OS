@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "probe.h"
-#include <LibJS/Bytecode/Interpreter.h>
+#include <AK/Utf16String.h>
 #include <LibJS/Runtime/GlobalObject.h>
 #include <LibJS/Runtime/VM.h>
 #include <LibJS/Script.h>
@@ -36,15 +36,14 @@ extern "C" int banana_libjs_selftest(void (*report)(char const*,int))
     auto context = JS::create_simple_execution_context<JS::GlobalObject>(*vm);
     unsigned failed=0;
     for(auto const& probe:probes){
-        auto script=JS::Script::parse(StringView(probe.source,strlen(probe.source)),*context->realm,"banana-libjs-probe"sv);
+        auto script=JS::Script::parse(Utf16String::from_utf8(StringView(probe.source,strlen(probe.source))),*context->realm(),"banana-libjs-probe"sv);
         if(script.is_error()){
             report(probe.name,0);failed++;continue;
         }
-        auto result=vm->bytecode_interpreter().run(*script.release_value());
+        auto result=vm->run(*script.release_value());
         bool ok=!result.is_error()&&result.value().is_boolean()&&result.value().as_bool();
         report(probe.name,ok);
         if(!ok)failed++;
-        vm->run_queued_promise_jobs();
     }
     vm->pop_execution_context();
     return (int)failed;
@@ -58,18 +57,23 @@ extern "C" int banana_libjs_eval(char const* code,char* output,unsigned capacity
     auto context=JS::create_simple_execution_context<JS::GlobalObject>(*vm);
     int status=-1;
     do{
-        auto script=JS::Script::parse(StringView(code,strlen(code)),*context->realm,"banana-libjs-probe"sv);
+        auto script=JS::Script::parse(Utf16String::from_utf8_with_replacement_character(StringView(code,strlen(code))),*context->realm(),"banana-libjs-probe"sv);
         if(script.is_error()){snprintf(output,capacity,"JavaScript parse error");break;}
-        auto result=vm->bytecode_interpreter().run(*script.release_value());
-        if(result.is_error()){snprintf(output,capacity,"JavaScript threw an exception");break;}
-        auto text=result.value().to_string(*vm);
+        auto result=vm->run(*script.release_value());
+        if(result.is_error()){
+            // The thrown value as text (an Error gives its name and message).
+            auto thrown=result.error_value().to_utf16_string(*vm);
+            if(thrown.is_error()){snprintf(output,capacity,"JavaScript threw an exception");break;}
+            snprintf(output,capacity,"JavaScript threw: %s",thrown.value().to_byte_string().characters());
+            break;
+        }
+        auto text=result.value().to_utf16_string(*vm);
         if(text.is_error())break;
-        auto bytes=text.value().bytes();
+        auto utf8=text.value().to_utf8();auto bytes=utf8.bytes();
         auto count=bytes.size()<capacity-1?bytes.size():capacity-1;
         memcpy(output,bytes.data(),count);output[count]=0;
         status=0;
     }while(false);
-    vm->run_queued_promise_jobs();
     vm->pop_execution_context();
     return status;
 }
