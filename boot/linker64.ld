@@ -16,6 +16,7 @@ SECTIONS {
         third_party/stb/stb_image_impl.o64(.text .text.*)
         __kpreempt_end = .;
         *(.text .text.*)
+        __ktext_end = .;   /* (kernel/paging.c: what follows is not runnable) */
     }
 
     .rodata BLOCK(4K) : ALIGN(4K) {

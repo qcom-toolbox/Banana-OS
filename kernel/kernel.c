@@ -84,6 +84,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     kheap_init(magic == MULTIBOOT2_MAGIC ? mb_info : 0);
     klog("heap: %u KiB free\n", kheap_total_bytes() / 1024u);
     paging_guard_null();      /* NULL pointers fault (64-bit), after every Multiboot2 reader */
+    paging_nx_init();         /* data is not runnable (64-bit, NX): before the other cores start */
     hmem_init(magic == MULTIBOOT2_MAGIC ? mb_info : 0);   /* RAM above 4 GiB, for apps (64-bit) */
     STEP("graphics");
     gpu_init();               /* graphics drivers: one may set the screen up (kernel/gpu.h) */

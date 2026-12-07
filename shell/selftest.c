@@ -126,6 +126,22 @@ static void t_ring3(void) {
     report("handing the kernel's memory to a call stops it", run("kptr", NULL, NULL) == 139, "");
 }
 
+static void t_nx(void) {
+    section("no-execute: data does not run");
+    if (!paging_nx()) {
+        skip("code put in data is refused", "no NX here (32-bit kernel, or a processor without it)");
+        return;
+    }
+    report("code put on an app's stack stops it", run("nx", "stack", NULL) == 139, "");
+    report("code put in an app's data mapping stops it", run("nx", "data", NULL) == 139, "");
+    report("code in memory mapped PROT_EXEC runs (a JIT's)", run("nx", "exec", NULL) == 0, "");
+    report("code made runnable with mprotect runs", run("nx", "mprotect", NULL) == 0, "");
+    void* heap = kmalloc(64);
+    report("the kernel's heap is not runnable", heap && !paging_runnable((uintptr_t)heap), "");
+    kfree(heap);
+    report("the kernel's code is runnable", paging_runnable((uintptr_t)&t_nx), "");
+}
+
 static void t_memory(void) {
     section("memory above 4 GiB (build 142)");
     uint64_t total = hmem_total_bytes();
@@ -1297,7 +1313,7 @@ int selftest_cmd(int argc, char** argv) {
         ipv6test_run(argc > 2 ? argv[2] : NULL, ipv6_port, report);
     } else if (install() == 0) {
         if (!only || !strcmp(only, "ring3")) t_ring3();
-        if (!only || !strcmp(only, "memory")) { t_memory(); t_uvmdev(); }
+        if (!only || !strcmp(only, "memory")) { t_memory(); t_uvmdev(); t_nx(); }
         if (!only || !strcmp(only, "limits")) t_limits();
         if (!only || !strcmp(only, "cores")) t_cores();
         if (!only || !strcmp(only, "clock")) t_clock();

@@ -43,6 +43,18 @@ int  paging_set_wc(uint64_t phys, uint64_t size);
  * without PAT) */
 uint64_t paging_user_wc_bits(void);
 
+/* No-execute (64-bit kernel, a processor with NX): paging_nx_init() turns
+ * EFER.NXE on (on the boot core, before the others start: they and S3
+ * resume copy its EFER) and marks every page of the kernel's identity map
+ * no-execute but the 2 MiB pages its code is in (the low 2 MiB with the
+ * application processors' start code among them). paging_nx() is the
+ * page-table bit then (bit 63), else 0 - also on the 32-bit kernel, whose
+ * page tables have no such bit. */
+void     paging_nx_init(void);
+uint64_t paging_nx(void);
+/* 1 if the kernel's tables let code at addr run (mapped, no no-execute bit) */
+int      paging_runnable(uintptr_t addr);
+
 /* the kernel's own page tables: what CR3 holds outside of apps
  * (kernel/uspace.c); 0 on a 32-bit processor without PSE (no paging) */
 uintptr_t paging_kernel_cr3(void);

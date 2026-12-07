@@ -15,6 +15,7 @@
 #define P_LARGE   0x080ull
 #define P_GLOBAL  0x100ull              /* kept when CR3 is loaded: every space has the kernel's (kernel/tlb.c) */
 #define ADDR_MASK 0x000FFFFFFFFFF000ull
+#define P_NX      (1ull << 63)
 
 /* The kernel's own page tables (boot/boot64.asm). While an app runs, CR3
  * holds the app's tables instead (kernel/uspace.c): copies of these in which
@@ -68,7 +69,7 @@ static int map_high(uint64_t phys, uint64_t size, uint64_t flags) {
         if (*e3 & P_LARGE) continue;                    /* a 1 GiB page covers it already */
         uint64_t* pd = (uint64_t*)(uintptr_t)(*e3 & ADDR_MASK);
         uint64_t* e2 = &pd[(a >> 21) & 511];
-        *e2 = a | P_PRESENT | P_WRITE | P_LARGE | P_GLOBAL | flags;
+        *e2 = a | P_PRESENT | P_WRITE | P_LARGE | P_GLOBAL | paging_nx() | flags;
         __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)a) : "memory");
     }
     kernel_tables_changed();
@@ -148,7 +149,7 @@ static uint64_t* small_pte(uintptr_t addr) {
         uint64_t* pt = new_table();
         if (!pt) return NULL;
         uint64_t big = *e2 & ~0x1FFFFFull & ADDR_MASK;
-        uint64_t flags = *e2 & (P_WRITE | P_PWT | P_PCD | P_GLOBAL);
+        uint64_t flags = *e2 & (P_WRITE | P_PWT | P_PCD | P_GLOBAL | P_NX);
         for (int i = 0; i < 512; i++) pt[i] = (big + ((uint64_t)i << 12)) | P_PRESENT | flags;
         *e2 = (uint64_t)(uintptr_t)pt | P_PRESENT | P_WRITE;
         kernel_tables_changed();                        /* flush */
@@ -189,6 +190,58 @@ void paging_guard_null(void) {
 
 void paging_init(void) {}               /* (long mode: boot/boot64.asm turned paging on) */
 
+/* ── no-execute ── */
+static uint64_t g_nx;
+extern char __ktext_end[];              /* (boot/linker64.ld: the end of the kernel's code) */
+
+uint64_t paging_nx(void) { return g_nx; }
+
+int paging_runnable(uintptr_t addr) {
+    const uint64_t* t = (const uint64_t*)(paging_kernel_cr3() & ADDR_MASK);
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t e = t[(addr >> shift) & 511];
+        if (!(e & P_PRESENT) || (e & P_NX)) return 0;
+        if (shift == 12 || (shift < 39 && (e & P_LARGE))) return 1;
+        t = (const uint64_t*)(uintptr_t)(e & ADDR_MASK);
+    }
+    return 1;
+}
+
+void paging_nx_init(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0));
+    if (a < 0x80000001u) { klog("paging: no-execute: not on this processor\n"); return; }
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001u), "c"(0));
+    if (!(d & (1u << 20))) { klog("paging: no-execute: not on this processor\n"); return; }
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080u));
+    lo |= 1u << 11;                                     /* EFER.NXE */
+    __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(0xC0000080u));
+    g_nx = P_NX;
+    /* every 2 MiB page from the end of the kernel's code up to 4 GiB: its
+     * data, the heap, the framebuffer, device memory (already split pages
+     * - guards - each of theirs) */
+    uint64_t code_end = ((uint64_t)(uintptr_t)__ktext_end + 0x1FFFFFull) & ~0x1FFFFFull;
+    uint64_t* pml4 = (uint64_t*)(paging_kernel_cr3() & ADDR_MASK);
+    uint64_t* pdpt = (uint64_t*)(uintptr_t)(pml4[0] & ADDR_MASK);
+    uint32_t pages = 0;
+    for (uint64_t at = code_end; at < (4ull << 30); at += 0x200000ull) {
+        uint64_t e3 = pdpt[(at >> 30) & 511];
+        if (!(e3 & P_PRESENT) || (e3 & P_LARGE)) continue;
+        uint64_t* pd = (uint64_t*)(uintptr_t)(e3 & ADDR_MASK);
+        uint64_t* e2 = &pd[(at >> 21) & 511];
+        if (!(*e2 & P_PRESENT)) continue;
+        if (*e2 & P_LARGE) *e2 |= P_NX;
+        else {
+            uint64_t* pt = (uint64_t*)(uintptr_t)(*e2 & ADDR_MASK);
+            for (int i = 0; i < 512; i++) if (pt[i] & P_PRESENT) pt[i] |= P_NX;
+        }
+        pages++;
+    }
+    kernel_tables_changed();
+    klog("paging: no-execute on: code below %llx, %u MiB of data not runnable\n", code_end, pages * 2u);
+}
+
 #else
 
 /* The 32-bit kernel: paging on at boot, every address mapped to itself
@@ -228,6 +281,9 @@ void paging_init(void) {
 uintptr_t paging_kernel_cr3(void) { return g_kernel_cr3; }
 int paging_map_ram(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
 void paging_guard_null(void) {}     /* no paging on the 32-bit kernel */
+void paging_nx_init(void) {}        /* (no PAE: no no-execute bit) */
+uint64_t paging_nx(void) { return 0; }
+int paging_runnable(uintptr_t addr) { (void)addr; return 1; }
 
 int paging_guard(uintptr_t addr, uint32_t size, int guard) {
     (void)addr; (void)size; (void)guard;

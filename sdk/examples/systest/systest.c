@@ -1699,6 +1699,29 @@ static int hog_worker(void* arg) {
     return 0;
 }
 
+/* no-execute (64-bit kernel, a processor with NX): code bytes put in data
+ * must not run - "stack" and "data" stop the app (139) - while memory
+ * mapped with PROT_EXEC ("exec") or made so with mprotect ("mprotect") runs
+ * them: 0. (Where they did run anyway: 2.) */
+static const unsigned char k_ret42[] = { 0xB8, 42, 0, 0, 0, 0xC3 };   /* mov eax, 42; ret */
+static int t_nx(const char* how) {
+    typedef int (*fn_t)(void);
+    if (!strcmp(how, "stack")) {
+        volatile unsigned char buf[16];
+        memcpy((void*)buf, k_ret42, sizeof(k_ret42));
+        return ((fn_t)(uintptr_t)buf)() == 42 ? 2 : 3;
+    }
+    int exec = !strcmp(how, "exec");
+    unsigned char* m = mmap(NULL, 4096, PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return 4;
+    memcpy(m, k_ret42, sizeof(k_ret42));
+    if (!strcmp(how, "mprotect") && mprotect(m, 4096, PROT_READ | PROT_EXEC) != 0) return 5;
+    int r = ((fn_t)(uintptr_t)m)();
+    munmap(m, 4096);
+    if (!strcmp(how, "data")) return r == 42 ? 2 : 3;
+    return r == 42 ? 0 : 6;
+}
+
 int main(int argc, char** argv) {
     const char* m = argc > 1 ? argv[1] : "";
     int a = argc > 2 ? atoi(argv[2]) : 0;
@@ -1720,6 +1743,7 @@ int main(int argc, char** argv) {
         return rc;
     }
     if (!strcmp(m, "ring")) return t_ring();
+    if (!strcmp(m, "nx") && argc > 2) return t_nx(argv[2]);
     if (!strcmp(m, "parks")) return t_parks(argc > 2 ? atoi(argv[2]) : 30, argc > 3 ? atoi(argv[3]) : 12, argc > 4 ? atoi(argv[4]) : 4);
     if (!strcmp(m, "httpget") && argc > 2) return t_httpget(argv[2], argc > 3 ? atoi(argv[3]) : 4, argc > 4 ? atoi(argv[4]) : 4);
     /* the kernel's memory (its code at 1 MiB): reading it, or giving it to a

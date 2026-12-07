@@ -45,6 +45,15 @@ def command_failure(output, expected_worker_fault=False):
         for rx in (r"(app crashed: )?systest: segmentation fault \(bad memory access\) at address 0x0*100000 \(ip [^\n]+\)",
                    r"(app crashed: )?systest: it passed memory that is not its own to the system \(system call \d+\) - it was stopped"):
             output = re.sub(rx, "", output, count=2)
+    # selftest memory's no-execute checks stop systest on purpose twice (code
+    # on its stack, then in a data mapping): each message shows twice (the
+    # kernel's line and the shell's), accepted only when both checks passed
+    if re.search(r"selftest: \d+ passed, 0 failed", output) and re.search(
+            r"ok\s+code put on an app's stack stops it", output) and re.search(
+            r"ok\s+code put in an app's data mapping stops it", output):
+        # (the kernel's line can land inside the shell's colour code: "pp crashed:")
+        output = re.sub(r"(\w* ?crashed: )?systest: ran data as code \(no-execute: not a code page\) at address [^\n]+",
+                        "", output, count=4)
     # Successful signal tests name the fault they intentionally recovered
     # from. Actual crash messages and failing checks must still fail the run.
     diagnostics = "\n".join(l for l in output.splitlines() if not re.match(r"\s*ok\s", l))

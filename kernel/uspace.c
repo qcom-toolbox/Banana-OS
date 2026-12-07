@@ -26,6 +26,7 @@
 #define P_DEV     0x800ull              /* (a free bit) a device page (uvm_map_frames): not the app's memory */
 #define P_COW     (1ull << 52)          /* (a free bit) shared with a fork's other process: copied on the first write */
 #define ADDR_MASK 0x000FFFFFFFFFF000ull
+#define P_NX      (1ull << 63)          /* no-execute (paging_nx(): when the processor has it) */
 #define GIBS      512                   /* 1 GiB slots of PML4[0]: the first 512 GiB */
 #define UVM_PML4  ((int)(UVM_BASE >> 39))
 
@@ -259,6 +260,7 @@ int uspace_fault_is_stale(uintptr_t addr, uint32_t err) {
     for (int shift = 39; shift >= 12; shift -= 9) {
         uint64_t e = t[(addr >> shift) & 511];
         if ((e & need) != need) return 0;
+        if ((err & 0x10) && (e & P_NX)) return 0;       /* (an instruction fetch from a no-execute page) */
         if (shift == 12 || (shift < 39 && (e & P_LARGE))) break;
         t = (const uint64_t*)(uintptr_t)(e & ADDR_MASK);
     }
@@ -285,7 +287,7 @@ static int in_region(uint64_t a, uint64_t n) {
 
 static uint64_t prot_bits(int prot) {
     if (!(prot & (UVM_READ | UVM_WRITE | UVM_EXEC))) return P_KEPT;
-    return P_PRESENT | P_USER | ((prot & UVM_WRITE) ? P_WRITE : 0);
+    return P_PRESENT | P_USER | ((prot & UVM_WRITE) ? P_WRITE : 0) | ((prot & UVM_EXEC) ? 0 : paging_nx());
 }
 
 /* the same for a page a fork shares (cow): never writable - the first
@@ -626,6 +628,7 @@ int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* o
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
     int ok = 0, i = vma_at(us, addr);
     int prot = i >= 0 ? us->vma[i].prot : 0;
+    if ((err & 0x10) && !(prot & UVM_EXEC) && paging_nx()) prot = 0;   /* code run from data: refused */
     if (prot && (!(err & 2) || (prot & UVM_WRITE))) {
         uint64_t* pte = vm_pte(us, addr & ~4095ull, 1, NULL);
         if (!pte && on_disk) ok = 3;                       /* (no memory for its page table: make some) */
@@ -699,7 +702,7 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int p
     uint64_t len = (uint64_t)n * 4096u;
     prot = (prot & (UVM_READ | UVM_WRITE)) | UVM_DEV;
     uint64_t bits = P_PRESENT | P_USER | P_DEV | ((prot & UVM_WRITE) ? P_WRITE : 0) |
-                    (wc == UVM_UNCACHED ? 0x18ull : wc ? paging_user_wc_bits() : 0);     /* (0x18: PCD | PWT) */
+                    (wc == UVM_UNCACHED ? 0x18ull : wc ? paging_user_wc_bits() : 0) | paging_nx();     /* (0x18: PCD | PWT) */
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
     uint64_t a = vm_find(us, len, 0);
     if (a && vma_add(us, a, a + len, prot)) a = 0;

@@ -6277,6 +6277,10 @@ void app_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr) {
         "floating point error", "alignment check", "machine check", "SIMD floating point error",
     };
     const char* w = vector < 20 && what[vector][0] ? what[vector] : "CPU exception";
+#ifdef __x86_64__
+    if (vector == 14 && (err & 0x10) && paging_nx())    /* an instruction fetch the page refused */
+        w = "ran data as code (no-execute: not a code page)";
+#endif
     uintptr_t base = p->base;
     char line[160];
     int overflow = p->guarded && addr >= (uintptr_t)p->guard && addr < (uintptr_t)p->guard + APP_GUARD;
@@ -6328,6 +6332,37 @@ static uint64_t elf_span(const uint8_t* f, uint32_t size) {
     uintptr_t lo, hi;
     if (!elf_layout(f, size, &lo, &hi)) return 0;
     return ((uint64_t)(hi - lo) + 4095) & ~4095ull;
+}
+
+/* No-execute (paging_nx()): the image's pages run only where a segment
+ * with PF_X is (its code), the rest is data. (They stay writable, as
+ * before: relocations wrote them, and RELRO is not applied.) 0, -1 */
+static int elf_protect(app_proc_t* p, const uint8_t* f, uintptr_t at, uintptr_t lo, uint64_t span) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));
+    if (uvm_protect(p->us, at, span, UVM_READ | UVM_WRITE) != 0) return -1;
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type != PT_LOAD || !ph.memsz || !(ph.flags & 1u)) continue;     /* PF_X */
+        uintptr_t s = (uintptr_t)ph.vaddr & ~(uintptr_t)4095;
+        uintptr_t end = ((uintptr_t)(ph.vaddr + ph.memsz) + 4095) & ~(uintptr_t)4095;
+        if (uvm_protect(p->us, at + (s - lo), end - s, UVM_READ | UVM_WRITE | UVM_EXEC) != 0) return -1;
+    }
+    return 0;
+}
+
+/* whether the program's main stack must run code: a PT_GNU_STACK with
+ * PF_X asks for it, and so does none at all (as on Linux: older tools) */
+static int elf_exec_stack(const uint8_t* f) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == 0x6474e551u) return (ph.flags & 1u) != 0;          /* PT_GNU_STACK */
+    }
+    return 1;
 }
 
 /* the main stack a program asked for: its PT_GNU_STACK size (ld -z
@@ -6493,9 +6528,16 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
     if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
     int load_rc = load_elf_at(p, f, size, at, err, ecap);
     if (load_rc) return load_rc;
+    uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
+    if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     p->stack_bytes = elf_stack(f, size);
     p->stack = stack_map(p, p->stack_bytes, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
+    if (p->stack && paging_nx() && elf_exec_stack(f) &&
+        uvm_protect(p->us, (uintptr_t)p->stack, p->stack_bytes, UVM_READ | UVM_WRITE | UVM_EXEC) != 0) {
+        kstrlcpy(err, "out of memory", (size_t)ecap);
+        return -12;
+    }
     /* argv: its pointers, NULL, the environment's (envp: NULL - the system's
      * default), NULL, then the strings - the C library finds environ after argv */
     if (!envp) envp = (char**)g_default_env;

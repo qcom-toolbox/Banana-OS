@@ -13,9 +13,11 @@
  * page gets memory (zeroed, from the app's own blocks: kernel/umem.c) the
  * first time it is touched, by the app or by a system call working for it.
  * So a program can reserve a big range (a Java heap) and use a little of
- * it. Each range has its protection - none, read, read + write (execute
- * goes with read: the kernel does not turn on NX) - and touching a page
- * against it faults like any bad access. A range with no access (none)
+ * it. Each range has its protection - none, read, read + write, and
+ * execute: on a processor with NX (paging_nx()) only a range with UVM_EXEC
+ * runs code (a program's code segments, PROT_EXEC mappings); elsewhere
+ * execute goes with read - and touching a page against it faults like any
+ * bad access. A range with no access (none)
  * costs no memory and, for a restricted app, no quota: garbage collectors
  * reserve terabytes that way (Ladybird LibJS: a 4 TiB cage, a 32 GiB heap
  * aligned to its size) and make pieces accessible as they need them.
