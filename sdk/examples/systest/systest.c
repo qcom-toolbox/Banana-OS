@@ -1743,6 +1743,65 @@ static int t_nx(const char* how) {
     return r == 42 ? 0 : 6;
 }
 
+/* fdrace (issue 54): threads on the other cores make and close pipes over
+ * and over (a pipe's close runs where it is made: call_here), while this
+ * thread asks the boot core about the same descriptor numbers - poll(),
+ * seek() (home: they looked a descriptor up). A lookup that took its
+ * reference outside the descriptor lock held a description another core
+ * had just freed: the kernel spun for ever on a freed pipe's lock
+ * (interrupts off: the whole system stopped), or crashed. Passes when
+ * the time is up with every call answered and nothing left over. */
+static volatile int g_frstop;
+static struct { volatile unsigned long n; char pad[56]; } g_frn[FC_THR] __attribute__((aligned(64)));
+
+static int fr_worker(void* arg) {
+    long id = (long)arg;
+    unsigned long n = 0;
+    while (!g_frstop) {
+        int fds[2];
+        if (__banana->fd_pipe(fds, 0) != 0) { banana_sleep(1); continue; }
+        (void)__banana->write(fds[1], "x", 1);
+        __banana->close(fds[0]);
+        __banana->close(fds[1]);
+        g_frn[id].n = ++n;
+    }
+    return 0;
+}
+
+static int t_fdrace(int ms) {
+    int probe[2];
+    if (__banana->fd_pipe(probe, 0) != 0) { printf("fdrace: no pipe\n"); return 1; }
+    __banana->close(probe[0]); __banana->close(probe[1]);
+    int n = banana_cpus() - 1;
+    if (n < 1) n = 1;
+    if (n > FC_THR) n = FC_THR;
+    int ids[FC_THR];
+    g_frstop = 0;
+    for (int k = 0; k < n; k++) { g_frn[k].n = 0; ids[k] = banana_thread(fr_worker, (void*)(long)k); }
+    typedef struct { int fd; short events, revents; } pfd_t;
+    enum { NFD = 2 * FC_THR };
+    pfd_t pf[NFD];
+    unsigned long looks = 0;
+    unsigned t0 = banana_ticks();
+    while (banana_ticks() - t0 < (unsigned)ms) {
+        for (int i = 0; i < NFD; i++) { pf[i].fd = probe[0] + i; pf[i].events = 1 | 4; pf[i].revents = 0; }
+        (void)__banana->poll(pf, NFD, 0);
+        for (int i = 0; i < NFD; i++) (void)__banana->seek(probe[0] + i, 0, BANANA_SEEK_CUR);
+        looks += NFD * 2;
+    }
+    unsigned t = banana_ticks() - t0;
+    g_frstop = 1;
+    unsigned long made = 0;
+    for (int k = 0; k < n; k++) { if (ids[k] > 0) banana_join(ids[k]); made += g_frn[k].n; }
+    int again[2];
+    int leak = __banana->fd_pipe(again, 0) != 0 || again[0] != probe[0] || again[1] != probe[1];
+    if (!leak) { __banana->close(again[0]); __banana->close(again[1]); }
+    if (!t) t = 1;
+    printf("fdrace: %d threads for %u ms: %lu pipes/s made and closed, %lu lookups/s from the boot core%s\n",
+           n, t, (unsigned long)(made * 1000ull / t), (unsigned long)(looks * 1000ull / t), leak ? " - DESCRIPTORS LEFT OVER" : "");
+    return leak || !made || !looks;
+}
+
 int main(int argc, char** argv) {
     const char* m = argc > 1 ? argv[1] : "";
     int a = argc > 2 ? atoi(argv[2]) : 0;
@@ -1789,13 +1848,14 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "affinity")) return t_affinity();
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
+    if (!strcmp(m, "fdrace")) return t_fdrace(a > 0 ? a : 5000);
     if (!strcmp(m, "calls")) return t_calls(a > 0 ? a : 2000);
     if (!strcmp(m, "smt")) return t_smt(a > 0 ? a : 3000);
     if (!strcmp(m, "tcp")) return t_tcp(a > 0 ? a : 16);
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | parks [SECS [WAITERS [HOGS]]] | httpget URL [THREADS [ROUNDS]] | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | parks [SECS [WAITERS [HOGS]]] | httpget URL [THREADS [ROUNDS]] | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | fdrace [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

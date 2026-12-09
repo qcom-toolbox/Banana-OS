@@ -705,17 +705,33 @@ static int a_interrupted(void) {
 
 /* ── files ─────────────────────────────────────────────────────────── */
 
-/* the description behind descriptor fd, NULL if none (a file deleted
- * meanwhile: none) */
-static kfile_t* get_fd(app_proc_t* p, int fd) {
+/* the description behind descriptor fd, with a reference the caller lets
+ * go (kfile_put), NULL if none (a file deleted meanwhile: none). The
+ * reference is taken under fd_lock: a close by another thread on another
+ * core (pipe_here, call_here) frees the description as soon as the table
+ * lets go of it - one read from the table without the lock and then
+ * referenced was a description already freed, its memory someone else's
+ * (issue 54: poll() spun for ever, interrupts off, on a "pipe lock" that
+ * was a freed pipe's bytes). */
+static kfile_t* fd_ref(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS) return NULL;
-    kfile_t* f = p->fdt[fd];
-    if (!f) return NULL;
-    if (f->type == KF_FILE) {
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
+    kfile_t* f = kfile_ref(p->fdt[fd]);
+    spin_unlock_irq(&p->fd_lock, fl);
+    if (f && f->type == KF_FILE) {
         fs_file_t* ff = fs_file_info(f->fidx);
-        if (!ff || !ff->used) return NULL;
+        if (!ff || !ff->used) { kfile_put(f); return NULL; }
     }
     return f;
+}
+
+/* its type (KF_*), -1 if none: under fd_lock, nothing kept */
+static int fd_type(app_proc_t* p, int fd) {
+    if (!p || fd < 0 || fd >= APP_FDS) return -1;
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
+    int t = p->fdt[fd] ? (int)p->fdt[fd]->type : -1;
+    spin_unlock_irq(&p->fd_lock, fl);
+    return t;
 }
 
 
@@ -728,7 +744,7 @@ static kfile_t* g_held[TASK_MAX][HELD_MAX];
 static uint8_t  g_nheld[TASK_MAX];
 
 static kfile_t* hold(int fd) {
-    kfile_t* f = kfile_ref(get_fd(cur(), fd));
+    kfile_t* f = fd_ref(cur(), fd);
     int pid = task_current_pid();
     if (f && pid >= 0 && pid < TASK_MAX && g_nheld[pid] < HELD_MAX) g_held[pid][g_nheld[pid]++] = f;
     return f;
@@ -973,7 +989,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
 }
 
 static long a_seek(int fd, long off, int whence) {
-    kfile_t* f = get_fd(cur(), fd);
+    HOLD(f, fd);
     if (!f || (f->type != KF_FILE && f->type != KF_MEM)) return -1;
     long size = f->type == KF_MEM ? (long)f->mem_len : (long)fs_file_info(f->fidx)->size;
     long base = whence == BANANA_SEEK_CUR ? (long)f->pos : whence == BANANA_SEEK_END ? size : 0;
@@ -1071,7 +1087,7 @@ static int a_fd_socketpair(int* fds, int flags) { return pair_fds(fds, flags, 1)
 
 static int a_fd_dup(int fd, int to, int flags) {
     app_proc_t* p = cur();
-    kfile_t* f = get_fd(p, fd);
+    HOLD(f, fd);
     if (!f) return -9;
     if (to < 0 || to >= APP_FDS) return (flags & BANANA_DUP_TO) ? -9 : -22;
     int cx = (flags & BANANA_DUP_CLOEXEC) != 0;
@@ -1089,7 +1105,7 @@ static int a_fd_dup(int fd, int to, int flags) {
 
 static int a_fd_fcntl(int fd, int cmd, long arg) {
     app_proc_t* p = cur();
-    kfile_t* f = get_fd(p, fd);
+    HOLD(f, fd);
     if (!f) return -9;
     switch (cmd) {
     case 1: return p->cloexec[fd] ? 1 : 0;                      /* F_GETFD */
@@ -1116,7 +1132,7 @@ static int tty_num(pty_t* t) {
 
 static int a_fd_info(int fd, void* out) {
     app_proc_t* p = cur();
-    kfile_t* f = get_fd(p, fd);
+    HOLD(f, fd);
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
@@ -1278,13 +1294,14 @@ static int a_poll(void* fds, int n, int timeout_ms) {
         for (int i = 0; i < n; i++) {
             int fd = pf[i].fd, ev = pf[i].events, r = 0;
             if (fd < 0) { pf[i].revents = 0; continue; }
-            kfile_t* f = get_fd(p, fd);
+            kfile_t* f = fd_ref(p, fd);
             if (!f) r = APOLLNVAL;
             else if (f->type == KF_CONS) r = ((f->flags & KF_READ) && p->kq_head != p->kq_tail ? APOLLIN : 0) | APOLLOUT;
             else if (f->type == KF_SOCK) { r = usock_poll(f->sock, ev); socks = 1; }
             else if (f->type == KF_PIPE) r = kpipe_poll(f, ev);
             else if (f->type == KF_PTM || f->type == KF_PTS) r = pty_poll(f->pty, f->type == KF_PTM, ev);
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
+            kfile_put(f);
             r &= ev | KF_POLLERR | KF_POLLHUP | APOLLNVAL;
             pf[i].revents = (short)r;
             if (r) ready++;
@@ -2082,8 +2099,10 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
         pg->err[0] = 0;
     }
 #define HS_FAIL(c, m) do { if (pg) { pg->code = (c); kstrlcpy(pg->err, (m), sizeof(pg->err)); } } while (0)
-    kfile_t* f = get_fd(p, fd);
-    if (!f || f->type == KF_DIR || f->type == KF_MEM || (f->type == KF_FILE && !(f->flags & (KF_WRITE | KF_APPEND)))) {
+    kfile_t* f = fd_ref(p, fd);
+    int unwritable = !f || f->type == KF_DIR || f->type == KF_MEM || (f->type == KF_FILE && !(f->flags & (KF_WRITE | KF_APPEND)));
+    kfile_put(f);
+    if (unwritable) {
         HS_FAIL(23, "not open for writing");
         return -1;
     }
@@ -2827,10 +2846,11 @@ static void kcmd_drain(app_proc_t* p, kjob_t* j) {
 static int kcmd_in(app_proc_t* p, kjob_t* j) {
     int got = 0;
     while (j->want_in && !j->in_end && (j->ih + 1) % KJ_IN != j->it) {
-        kfile_t* f = get_fd(p, 0);
+        kfile_t* f = fd_ref(p, 0);
         if (!f) { j->in_end = 1; break; }
         int ready = f->type == KF_PTS ? (pty_poll(f->pty, 0, KF_POLLIN) & (KF_POLLIN | KF_POLLHUP)) != 0
                   : f->type == KF_PIPE ? (kpipe_poll(f, KF_POLLIN) & (KF_POLLIN | KF_POLLHUP)) != 0 : 1;
+        kfile_put(f);
         if (!ready) break;
         uint8_t c;
         long r = a_read(0, &c, 1);
@@ -3007,7 +3027,7 @@ uint32_t app_kcmd_session(void) {
 static int a_kcmd(const char* line) {
     app_proc_t* p = cur();
     if (!p || !line) return -14;
-    kfile_t* o = get_fd(p, 1);
+    int otype = fd_type(p, 1);
     kjob_t* j = (kjob_t*)kzalloc(sizeof(kjob_t));
     size_t len = strlen(line);
     char* l = (char*)kmalloc(len + 1);
@@ -3016,16 +3036,18 @@ static int a_kcmd(const char* line) {
     j->line = l;
     j->cred = p->cred;
     j->session = proc_session(p);
-    j->redirect = !(o && o->type == KF_CONS);                   /* (the console's own: as it was) */
-    j->ansi = o && o->type == KF_PTS;
+    j->redirect = otype != KF_CONS;                             /* (the console's own: as it was) */
+    j->ansi = otype == KF_PTS;
     j->cols = 80;
     j->rows = 24;
+    kfile_t* o = otype == KF_PTS ? fd_ref(p, 1) : NULL;
     if (o && o->type == KF_PTS) {
         pty_winsize_t ws;
         pty_get_winsize(o->pty, &ws);
         if (ws.ws_col) j->cols = ws.ws_col;
         if (ws.ws_row) j->rows = ws.ws_row;
     }
+    kfile_put(o);
     int pid = task_create_stack("kcmd", kcmd_entry, 256u << 10);   /* (guarded; the console shell had 64 KiB: selftest needs it) */
     if (pid < 0 || pid >= TASK_MAX) { kfree(l); kfree(j); return -12; }
     g_kjob[pid] = j;                                            /* (before it runs: once we yield) */
@@ -4550,8 +4572,7 @@ void app_syscall(sysframe_t* r) {
     if (mine) {
         int anywhere = slot < API_SLOTS && g_local[slot];
         if (anywhere && (slot == API_SLOT(read) || slot == API_SLOT(write))) {
-            kfile_t* ff = get_fd(p, fd0);
-            anywhere = ff && ff->type == KF_PIPE;       /* (a terminal's, a file's: home again) */
+            anywhere = fd_type(p, fd0) == KF_PIPE;       /* (a terminal's, a file's: home again) */
         }
         /* (a thread kept off this core - sched_setaffinity - always goes) */
         if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere || task_boot_barred()) task_offload();
@@ -4993,11 +5014,13 @@ static int a_proc_fork(void) {
         c->zombie = 0;
         return rc ? -12 : -11;
     }
+    uintptr_t ffl = spin_lock_irq(&p->fd_lock);          /* (another thread may close one on another core) */
     for (int i = 0; i < APP_FDS; i++) {
         if (!p->fdt[i]) continue;
         c->fdt[i] = kfile_ref(p->fdt[i]);
         c->cloexec[i] = p->cloexec[i];
     }
+    spin_unlock_irq(&p->fd_lock, ffl);
     memcpy(c->fork_frame, r, sizeof(sysframe_t));
     ((sysframe_t*)c->fork_frame)->rax = 0;             /* fork() is 0 in the child */
     ((sysframe_t*)c->fork_frame)->int_no = 0x80;
@@ -5505,8 +5528,8 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         }
     }
     if (fd >= 0) {                                       /* /dev/fd/N: a new descriptor for N's */
-        kfile_t* f = get_fd(p, fd);
-        return f ? fd_install(p, kfile_ref(f), 0, 0) : -9;
+        kfile_t* f = fd_ref(p, fd);                      /* (the reference the new descriptor keeps) */
+        return f ? fd_install(p, f, 0, 0) : -9;
     }
     return -2;
 }
@@ -5533,7 +5556,7 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
 
 static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     app_proc_t* p = cur();
-    kfile_t* f = get_fd(p, fd);
+    HOLD(f, fd);
     if (!f) return -9;
     if (f->type == KF_CONS) {                            /* the console: a terminal with fixed modes */
         if (req == L_TIOCGWINSZ) {

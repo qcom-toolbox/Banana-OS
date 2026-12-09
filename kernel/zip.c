@@ -11,6 +11,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "rtc.h"
+#include "task.h"
 
 /* (stb_image's zlib inflater, third_party/stb: raw deflate in, olen bytes out) */
 int stbi_zlib_decode_noheader_buffer(char* obuffer, int olen, const char* ibuffer, int ilen);
@@ -237,6 +238,9 @@ int zip_extract(const char* zip, const char* dest, int flags, zip_cb_t cb, void*
         }
         if (note) { ksnprintf(msg, sizeof(msg), "%s: %s", e->name, note); seterr(err, cap, msg); }
         if (cb) cb(e, note, arg);
+        /* (an archive of thousands of files - a JDK, issue 54 - took the
+         * boot core for minutes: the desktop stood still meanwhile) */
+        task_maybe_yield();
     }
     kfree(e);
     kfree(path);

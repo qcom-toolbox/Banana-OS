@@ -207,6 +207,10 @@ static void t_cores(void) {
     report("file lookups from every core: every answer right", run("fsstat", "1000", NULL) == 0, "");
     /* descriptors and signal actions from every core at once (kernel/app.c call_here) */
     report("pipes, fd_info, dup, close, sigaction from every core: right, none left over", run("fdcalls", "1000", NULL) == 0, "");
+    /* pipes closed on other cores while the boot core looks the same
+     * numbers up (poll, seek): a lookup's reference taken outside fd_lock
+     * held a freed pipe - the kernel spun for ever on its lock (issue 54) */
+    report("descriptors closed on other cores while the boot core looks them up", run("fdrace", "3000", NULL) == 0, "");
 }
 
 static void t_clock(void) {

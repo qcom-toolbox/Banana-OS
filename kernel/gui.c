@@ -1855,6 +1855,7 @@ static void desk_sync_links(void) {
     for (int i = 0; i < n && i < DESK_MAX; i++) {
         if (!pkg_is_desktop(&g_pkgs[i]) || listed(DESK_APPS_FILE, g_pkgs[i].name)) continue;
         if (!strcmp(g_pkgs[i].name, "terminal")) continue;          /* (the Terminal program is it) */
+        if (builtin_act(g_pkgs[i].name) >= 0) continue;              /* (a built-in program: its own shortcut) */
         const char* label = g_pkgs[i].title[0] ? g_pkgs[i].title : g_pkgs[i].name;
         char key[56], target[PKG_NAME_MAX + 8];
         ksnprintf(key, sizeof(key), "app:%s", label);
@@ -1870,6 +1871,11 @@ static void desk_sync_links(void) {
     int keep_terminal = fs_find_file(canonical);
     if (keep_terminal >= 0 && (shortcut_read(canonical, canonical_target, sizeof(canonical_target)) != SC_APP ||
         builtin_act(canonical_target + 4) != ACT_TERMINAL)) keep_terminal = -1;
+    /* a built-in program's shortcuts: the one to the program by its name
+     * ("app:Notepad") is kept, else the first; the ones its package got
+     * when it moved to ring 3 ("app:taskmgr", a second "Notepad") go */
+    enum { NPROG = 16 };
+    int prog_act[NPROG], prog_keep[NPROG], nprog = 0;
     for (int i = 0; i < nf && i < DESK_MAX; i++) {
         fs_file_t* f = fs_file_info(fi2[i]);
         if (!f || !shortcut_is(f->name)) continue;
@@ -1877,6 +1883,30 @@ static void desk_sync_links(void) {
         ksnprintf(p, sizeof(p), "%s/%s", DESKTOP_DIR, f->name);
         if (shortcut_read(p, target, sizeof(target)) != SC_APP) continue;
         int act = builtin_act(target + 4);
+        if (act < 0 || act == ACT_TERMINAL) continue;
+        int canonical = target[4] >= 'A' && target[4] <= 'Z';  /* (the programs' names: capitalised; packages': not) */
+        int k;
+        for (k = 0; k < nprog && prog_act[k] != act; k++) {}
+        if (k == nprog) { if (nprog == NPROG) continue; prog_act[nprog] = act; prog_keep[nprog++] = fi2[i]; }
+        else if (canonical) {
+            fs_file_t* kept = fs_file_info(prog_keep[k]);
+            char kp[FS_PATH_LEN], kt[FS_PATH_LEN];
+            ksnprintf(kp, sizeof(kp), "%s/%s", DESKTOP_DIR, kept ? kept->name : "");
+            if (!kept || shortcut_read(kp, kt, sizeof(kt)) != SC_APP || !(kt[4] >= 'A' && kt[4] <= 'Z')) prog_keep[k] = fi2[i];
+        }
+    }
+    for (int i = 0; i < nf && i < DESK_MAX; i++) {
+        fs_file_t* f = fs_file_info(fi2[i]);
+        if (!f || !shortcut_is(f->name)) continue;
+        char p[FS_PATH_LEN], target[FS_PATH_LEN];
+        ksnprintf(p, sizeof(p), "%s/%s", DESKTOP_DIR, f->name);
+        if (shortcut_read(p, target, sizeof(target)) != SC_APP) continue;
+        int act = builtin_act(target + 4);
+        if (act >= 0 && act != ACT_TERMINAL) {
+            for (int k = 0; k < nprog; k++)
+                if (prog_act[k] == act && prog_keep[k] != fi2[i]) { fs_delete(p, 0); break; }
+            continue;
+        }
         if (act == ACT_TERMINAL) {
             if (keep_terminal < 0) {
                 char terminal_path[FS_PATH_LEN];
@@ -1974,7 +2004,11 @@ static void desk_icon(int act, int x, int y, const char* app) {
     case ACT_TASKMGR:  progicon_taskmgr(x, y, 0); break;
     case ACT_SETTINGS: progicon_settings(x, y, 0x00303A48u); break;
     case ACT_INSTALL:  progicon_install(x, y, 0); break;
-    default:           progicon_app(app, x, y, 0); break;
+    /* (programs drawn by their packages' icons: a shortcut to one by its
+     * name has no app - progicon_app(NULL) stopped the kernel) */
+    case ACT_DEVMGR:   progicon_app("devmgr", x, y, 0); break;
+    case ACT_DISKMGR:  progicon_app("diskmgr", x, y, 0); break;
+    default:           progicon_app(app ? app : "", x, y, 0); break;
     }
 }
 
@@ -1984,6 +2018,10 @@ static int builtin_act(const char* name) {
         { "Terminal", ACT_TERMINAL }, { "Files", ACT_FILES }, { "Browser", ACT_BROWSER }, { "Notepad", ACT_NOTEPAD },
         { "Apps", ACT_APPS }, { "Task Manager", ACT_TASKMGR }, { "Settings", ACT_SETTINGS },
         { "Device Manager", ACT_DEVMGR }, { "Disk Management", ACT_DISKMGR },
+        /* the packages the programs are now (ring 3; "files", "browser",
+         * "notepad", "settings" match the names above already) - a shortcut
+         * to one is the program's (issue 54: two of each on the desktop) */
+        { "taskmgr", ACT_TASKMGR }, { "devmgr", ACT_DEVMGR }, { "diskmgr", ACT_DISKMGR },
     };
     for (int i = 0; i < (int)(sizeof(B) / sizeof(B[0])); i++) if (!strcasecmp(name, B[i].n)) return B[i].act;
     return -1;

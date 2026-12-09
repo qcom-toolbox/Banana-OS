@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pkg.h"
+#include "task.h"
 #include "driver.h"
 #include "app.h"
 #include "fs.h"
@@ -486,6 +487,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         }
         /* the programs can be run (bash looks at the x bits) */
         if (!strncmp((const char*)e, "app-", 4) || !strncmp((const char*)e, "driver-", 7)) fs_chmod(path, 0755);
+        task_maybe_yield();                              /* (a big package: the desktop goes on meanwhile) */
     }
     write_file_list(dir, d, count, unpack ? ufile : NULL);
     kfree(d);
