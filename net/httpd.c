@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit kernel only: the 64-bit system runs Apache, net/httpd_svc.c) */
+#ifndef __x86_64__
 #include "httpd.h"
 #include "tcp.h"
 #include "fs.h"
@@ -447,3 +449,4 @@ void httpd_print_status(void) {
         any = 1;
     }
 }
+#endif

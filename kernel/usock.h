@@ -20,6 +20,7 @@ typedef struct usock usock_t;
 
 /* what blocking calls run between their steps (kernel/app.c: breathe) */
 void     usock_set_wait(void (*fn)(void));
+void     usock_set_intr(int (*fn)(void));
 
 usock_t* usock_new(int family, int type, int* err);
 void     usock_close(usock_t* s);

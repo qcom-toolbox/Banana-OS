@@ -36,9 +36,19 @@ int open(const char* path, int flags, ...) {
         if (__banana->stat(path, &st) != 0) { errno = ENOENT; return -1; }
         if (!st.is_dir) { errno = ENOTDIR; return -1; }
     }
-    if ((flags & O_EXCL) && (flags & O_CREAT)) {
+    /* a new file is private if asked (the system makes it 0644: a private
+     * key, ssh-keygen's 0600, must not stay readable by others) */
+    int made = 0;
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
         banana_stat_t st;
-        if (__banana->stat(path, &st) == 0) { errno = EEXIST; return -1; }
+        if (__banana->stat(path, &st) == 0) {
+            if (flags & O_EXCL) { errno = EEXIST; return -1; }
+        } else made = 1;
     }
     int fd = __banana->open(path, f);
     if (fd < -1) { errno = -fd; return -1; }           /* (/dev: the system says why) */
@@ -49,6 +59,14 @@ int open(const char* path, int flags, ...) {
         if (__banana->stat(path, &st) != 0) errno = ENOENT;
         else errno = st.is_dir ? EISDIR : EMFILE;
         return -1;
+    }
+    if (made) {
+        /* only the others' read bits follow it: the owner keeps read and
+         * write (an open(O_CREAT) without a mode passes whatever is there) */
+        mode_t um = umask(0);
+        umask(um);
+        mode_t m = 0600 | (mode & ~um & 044);
+        if (m != 0644) fchmod(fd, m);
     }
     if ((flags & O_CLOEXEC) && KFD) __banana->fd_fcntl(fd, F_SETFD, FD_CLOEXEC);
     if ((flags & O_NONBLOCK) && KFD) __banana->fd_fcntl(fd, F_SETFL, O_NONBLOCK);

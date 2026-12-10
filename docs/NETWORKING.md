@@ -106,45 +106,47 @@ Use the default network adapter: **Settings → Network → Adapter 1 → Attach
 
 ## Servers: SSH and web
 
-### SSH (`sshd`)
+### SSH (`sshd`, `ssh`)
+
+On the 64-bit system the SSH server and client are **OpenSSH 10.6p2** (`ports/openssh`, package `openssh`), running in ring 3:
 
 ```
 passwd                 # choose the password of `banana` - it is the SSH login
 sshd start             # listen on port 22 (sshd start 2222 for another port)
 sshd enable            # ...and start it at every boot
-sshd                   # status: address to use, host key fingerprint, open sessions
+sshd                   # status: port, host key fingerprint, log
+sshd stop
 ```
 
-Then, from another computer: `ssh banana@<address shown by ifconfig>`. You get a normal Banana OS shell - `ls`, `cat`, `ping`, `curl`, `wget`, `httpd`, ... and `exit` to log out. A single command works too: `ssh banana@10.0.2.15 "ls /etc; uname"`.
+Then, from another computer: `ssh banana@<address shown by ifconfig>`. You get a normal Banana OS shell; `ssh banana@10.0.2.15 "ls /etc; uname"` runs one command. `scp` and `sftp` work, and so do keys: put your public key in `~/.ssh/authorized_keys`.
 
-- Protocol: SSH-2 written from the RFCs - curve25519-sha256 key exchange (with the "strict KEX" fix against the Terrapin attack), an Ed25519 host key (created on first start, kept in `/etc/ssh`), chacha20-poly1305@openssh.com or aes128-gcm@openssh.com. Works with OpenSSH, PuTTY and Windows' `ssh`.
-- The first connection shows the host key fingerprint (`SHA256:...`): compare it with what `sshd` prints on the Banana OS screen before answering "yes".
-- Password login only (no keys yet); the password is stored salted and stretched (PBKDF2-HMAC-SHA256, 10000 rounds) in `/etc/shadow`. 5 wrong passwords close the connection, each costs 1.5 s. `passwd -d` removes it (SSH logins refused).
-- Up to 2 sessions at the same time. The full-screen editor (`edit`) only runs on the local screen - over SSH write files with `echo "text" > file` / `>>`.
-- No SFTP/scp or port forwarding.
+- `sshd` is OpenSSH's own daemon, started by the kernel as root and supervised (`kernel/svc.c`); each connection runs in `sshd-session` and its unprivileged half in `sshd-auth` as user `sshd`. Settings: `/etc/ssh/sshd_config` (made from `/apps/openssh/sshd_config` on first start: password and key logins, root only with a key), log: `/var/log/sshd.log`.
+- Built without OpenSSL: curve25519 and ML-KEM key exchange, Ed25519 keys, chacha20-poly1305 and AES-CTR - what OpenSSH, PuTTY and Windows' `ssh` use by default. RSA and ECDSA keys are not supported.
+- The host key is `/etc/ssh/ssh_host_ed25519_key`, made on first start. The old kernel server's key is converted to it, so its fingerprint stays the same.
+- Passwords are checked against Banana OS's `/etc/shadow` (OpenSSH asks the kernel). `passwd -d` removes a password (password logins refused).
+- The client side: `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan`, `ssh-agent`, `ssh-add` in `/bin`.
+
+The 32-bit system keeps the kernel's own SSH server (password login, no scp/sftp).
 
 ### Web server (`httpd`)
+
+On the 64-bit system the web server is **Apache httpd 2.4.72** (`ports/apache2`, package `apache2`), running in ring 3 as user `www-data`:
 
 ```
 httpd start            # port 80 (httpd start 8080 for another port)
 httpd enable           # ...and at every boot
 httpd                  # status and the last requests
+httpd stop
 echo "<h1>Hello</h1>" > /var/www/index.html
-wget -O /var/www/photo.jpg https://...
 ```
 
-Open `http://<address>/` in a browser. Files under `/var/www` are served (GET/HEAD) with their content type; a folder without `index.html` gets a file listing. A new, empty `/var/www` gets a welcome page and `demo.php`.
+Open `http://<address>/`. Files under `/var/www` are served with their content type, a folder without `index.html` gets a listing, and the usual Apache directives work in `/etc/apache2/httpd.conf` (made from `/apps/apache2/httpd.conf` on first start; `.htaccess` files are off; most modules are compiled in - virtual hosts, `mod_rewrite`, `mod_proxy`, WebDAV... - though only static files are tested so far). Logs: `/var/log/apache2/access.log` and `error.log`. A new, empty `/var/www` gets a welcome page.
 
-**PHP**: a `.php` file is run on each request (as is `index.php` for a folder) and its output is the page. It is Banana OS's own interpreter for a basic PHP: variables, arrays (ordered maps), functions, `if/for/foreach/while/switch`, `try/catch`, `<?= ?>` and the `endif;`/`endforeach;` forms, string interpolation, and about 90 functions (strings, arrays and sorting, math, `date()`, `json_encode/decode`, `md5/sha1`, `htmlspecialchars`, `sprintf`, `print_r/var_dump`, ...). `$_GET`, `$_REQUEST` and `$_SERVER` are set from the request; `header()` sets the content type, the status or a redirect; `file_get_contents`, `file_put_contents` (with `FILE_APPEND`), `file`, `file_exists`, `unlink` and `scandir` work on the Banana OS files (relative to the script's folder). No classes, includes, sessions or POST bodies; errors are shown in the page, like `display_errors=On`.
+Built with the prefork MPM and modules compiled in (no `LoadModule`); no TLS (`mod_ssl`) or PHP yet: `.php` files are refused rather than sent as text.
 
-For example, `edit /var/www/hello.php`, then open `http://<address>/hello.php?name=Ann`:
+The 32-bit system keeps the kernel's own web server, with its small PHP interpreter.
 
-```php
-<h1>Hello <?= htmlspecialchars($_GET['name'] ?? 'world') ?></h1>
-<?php foreach ([1, 2, 3] as $n) echo "<p>$n squared is " . $n * $n . "</p>"; ?>
-```
-
-**On the internet**: `httpd expose [port]` asks your router, over UPnP, to forward a public port (80 by default) to Banana OS's web server, and prints the public address (`http://<public ip>:<port>/`); `httpd unexpose` removes the forwarding. It needs a router with UPnP turned on and Banana OS on that router's LAN (bridged networking in a VM); behind QEMU's NAT or a carrier-grade NAT it says so. Anything in `/var/www` is then readable by anyone, and `.php` pages run for them.
+**On the internet**: `httpd expose [port]` asks your router, over UPnP, to forward a public port (80 by default) to the web server, and prints the public address (`http://<public ip>:<port>/`); `httpd unexpose` removes the forwarding. It needs a router with UPnP turned on and Banana OS on that router's LAN (bridged networking in a VM); behind QEMU's NAT or a carrier-grade NAT it says so. Anything in `/var/www` is then readable by anyone.
 
 In **QEMU's user-mode network** (the default `make run`), the guest is behind QEMU's NAT, so forward ports to reach the servers from your computer:
 

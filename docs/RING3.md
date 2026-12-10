@@ -506,6 +506,71 @@ popup. The calendar uses 1.0 MB and 1-2% of a core while open (its clock
 redraws each second), the emoji panel 1.2 MB and 0-14% (the most just after it opens, drawing its emoji); both 0-1% while
 hidden. The kernel is 615 lines shorter.
 
+### Web and SSH servers: Apache and OpenSSH (done, 64-bit)
+
+The kernel's own servers (`net/httpd.c` with its PHP interpreter, and
+`net/sshd.c`) are gone from the 64-bit kernel. In their place:
+
+- **Apache httpd 2.4.72** (`ports/apache2`, with APR 1.7.6, APR-util
+  1.6.6, PCRE2 10.49 and Expat 2.11.0 built in): prefork MPM, modules
+  compiled in, no TLS or PHP. It runs as `www-data` (uid 33, new), with
+  `/etc/apache2/httpd.conf`, logs in `/var/log/apache2`.
+- **OpenSSH 10.6p2** (`ports/openssh`, built without OpenSSL, zlib
+  inside): `sshd` (with `sshd-session`, and `sshd-auth` as the new user
+  `sshd`, uid 74) and the client programs (`ssh`, `scp`, `sftp`,
+  `ssh-keygen`, `ssh-keyscan`, `ssh-agent`, `ssh-add`). Passwords are
+  checked by the kernel (`__banana->auth(BANANA_AUTH_CHECK)`), as before;
+  the old host key is converted, so the fingerprint stays.
+
+The `httpd` and `sshd` commands, the Settings startup switches and
+`httpd expose` work as before: `net/httpd_svc.c` and `net/sshd_svc.c`
+keep the old API and start the daemons through `kernel/svc.c`, a small
+supervisor (start as a user, ready when the pid file appears, the error
+log's last line on failure; stop with SIGTERM, then kill the process
+group). The 32-bit kernel keeps the old servers.
+
+What the ports needed from the system, fixed for every app:
+
+- `open(O_CREAT, 0600)` now makes a file the others cannot read
+  (ssh-keygen's keys were 0644 and sshd refused them); the owner always
+  keeps read and write, since some apps pass no mode. Package files that
+  are ELF programs are 0755 (`sshd-session` is run by path).
+- `getsockopt(IP_OPTIONS)` says "none" (sshd dropped every connection on
+  four zero bytes of IP options).
+- A blocking `accept()` or `recv()` on a socket now ends with EINTR when
+  a signal comes (Apache's children never saw their SIGTERM: stopping
+  took 10.07 s and a kill; now 0.16-0.18 s).
+- A service and its children (`app_spawn_as`, inherited by fork) no
+  longer run the desktop's loop (`gui_poll`) at each wake: they only
+  yield. With it, the password check (PBKDF2, 100000 rounds, in the
+  kernel) took 1.2-1.4 s while sshd and Apache waited; now 0.7-0.9 s.
+
+`tools/test_servers_vm.py`: 20 checks - Apache (a file, HEAD, a folder
+listing, 404, `.php` refused, 50 requests, 1 MB, its access log), OpenSSH
+(password and key logins, a wrong password, scp both ways, sftp, the
+fingerprint `sshd` shows, its log), who runs them, the stop - plus the
+numbers. QEMU TCG, 2 cores, two runs each:
+
+| | kernel servers (build 473) | Apache / OpenSSH |
+|---|---|---|
+| start sshd / httpd | 114 ms / 71 ms | 217-233 ms / 381-463 ms |
+| stop httpd | 87 ms | 162-182 ms |
+| 50 page requests (curl, one at a time) | 0.41 s | 0.82-1.06 s |
+| one request, first byte | - | 5-9 ms |
+| 1 MB download | 0.06 s | 0.10-0.11 s |
+| ssh login + a command | 0.84-1.35 s | 1.76-2.84 s |
+| scp 1 MB up / down | (no scp) | 1.9-3.1 s |
+| memory | in the kernel | sshd 968 kB; Apache 3 processes, 3.2-3.4 MB each |
+
+An OpenSSH login is slower: 0.3 s before the server's first line
+(`sshd` starts `sshd-session`, which starts `sshd-auth`), the password
+check, and the rest of the exchange between those three processes.
+
+Open (follow-ups): idle servers still cost CPU - each waiting process
+wakes every 10 ms and polls the network card; their poll sets mix
+sockets and pipes, so they cannot just sleep until a packet comes. No
+TLS for Apache, no PHP.
+
 ## 3. Apps on the 32-bit kernel in ring 3
 
 The 32-bit kernel gets paging: the first 4 GiB identity-mapped for the

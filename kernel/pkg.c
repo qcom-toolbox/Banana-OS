@@ -486,8 +486,14 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
             kfree(d);
             return -1;
         }
-        /* the programs can be run (bash looks at the x bits) */
-        if (!strncmp((const char*)e, "app-", 4) || !strncmp((const char*)e, "driver-", 7)) fs_chmod(path, 0755);
+        /* the programs can be run (bash looks at the x bits) - the package's
+         * own other programs too (an ELF executable: OpenSSH's sshd-session,
+         * sftp-server, run by their path in /apps) */
+        const uint8_t* body = d + rd32(e + ENT_NAME);
+        uint32_t blen = rd32(e + ENT_NAME + 4);
+        int elf_prog = blen > 18 && body[0] == 0x7F && body[1] == 'E' && body[2] == 'L' && body[3] == 'F' &&
+                       (body[16] == 2 || body[16] == 3);            /* (ET_EXEC, ET_DYN) */
+        if (!strncmp((const char*)e, "app-", 4) || !strncmp((const char*)e, "driver-", 7) || elf_prog) fs_chmod(path, 0755);
         /* (a big package: the desktop goes on meanwhile - not at the start:
          * the first start after an update unpacks the apps and then reads
          * them back with every file's RAM copy let go; the desktop let in

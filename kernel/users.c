@@ -481,6 +481,12 @@ void users_boot(void) {
     parse();
     if (!user_by_name("root")) users_file_line(USERS_PASSWD, "root", "root:x:0:0:root:/root:/bin/sh", 0644);
     if (!user_by_uid(UID_NOBODY)) users_file_line(USERS_PASSWD, "nobody", "nobody:x:65534:65534:nobody:/nonexistent:/bin/nologin", 0644);
+    /* sshd: the unprivileged half of OpenSSH's server runs as it (net/sshd_svc.c) */
+    if (!user_by_uid(UID_SSHD) && !user_by_name("sshd"))
+        users_file_line(USERS_PASSWD, "sshd", "sshd:x:74:65534:sshd privilege separation:/var/empty:/bin/nologin", 0644);
+    /* www-data: the web server runs as it (net/httpd.c, apps/httpd) */
+    if (!user_by_uid(UID_WWW) && !user_by_name("www-data"))
+        users_file_line(USERS_PASSWD, "www-data", "www-data:x:33:33:www-data:/var/www:/bin/nologin", 0644);
     /* /etc/group: made once with banana an administrator (afterwards it is the admin's) */
     if (fs_find_file(USERS_GROUP) < 0) {
         fs_write_path(USERS_GROUP, DEFAULT_GROUP, (uint32_t)strlen(DEFAULT_GROUP));
@@ -488,6 +494,7 @@ void users_boot(void) {
     }
     g_parsed = 0;
     parse();
+    if (!group_by_gid(UID_WWW)) { put_group("www-data", UID_WWW, ""); parse(); }
     /* every person has their group (an older /etc/passwd's users) */
     for (int i = 0; i < g_nusers; i++) {
         if (!user_is_person(&g_users[i]) || group_by_gid(g_users[i].gid)) continue;

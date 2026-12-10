@@ -1,0 +1,193 @@
+diff -ruN a/auth-passwd.c b/auth-passwd.c
+--- a/auth-passwd.c	2026-11-04 23:57:26.000000000 +0000
++++ b/auth-passwd.c	2026-12-10 13:37:01.710314005 +0000
+@@ -37,6 +37,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef __BANANA_OS__
++#include <banana.h>
++#include <stdlib.h>
++#endif
+ 
+ #include <sys/types.h>
+ 
+@@ -198,6 +202,14 @@
+ 	char *encrypted_password, *salt = NULL;
+ 	int ret;
+ 
++#ifdef __BANANA_OS__
++	/* Banana OS keeps its password hashes to itself: the system checks
++	 * the password (the monitor runs as root, which may ask for anyone) */
++	if (!authctxt->valid)
++		return 0;
++	return __banana->auth(BANANA_AUTH_CHECK, pw->pw_name, password, NULL) == 1;
++#endif
++
+ 	/* Just use the supplied fake password if authctxt is invalid */
+ 	char *pw_password = authctxt->valid ?
+ 	    shadow_pw(pw) : xstrdup(pw->pw_passwd);
+diff -ruN a/hostfile.c b/hostfile.c
+--- a/hostfile.c	2026-11-04 23:57:26.000000000 +0000
++++ b/hostfile.c	2026-12-10 13:33:38.940691617 +0000
+@@ -44,7 +44,9 @@
+ #include <netinet/in.h>
+ 
+ #include <errno.h>
++#ifndef __BANANA_OS__
+ #include <resolv.h>
++#endif
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+diff -ruN a/includes.h b/includes.h
+--- a/includes.h	2026-11-04 23:57:26.000000000 +0000
++++ b/includes.h	2026-12-10 13:37:20.993287387 +0000
+@@ -17,6 +17,9 @@
+ #define INCLUDES_H
+ 
+ #include "config.h"
++#ifdef __BANANA_OS__
++#undef USE_BTMP		/* (no utmp: no record of failed logins) */
++#endif
+ 
+ #ifndef _GNU_SOURCE
+ #define _GNU_SOURCE /* activate extra prototypes for glibc */
+diff -ruN a/openbsd-compat/bindresvport.c b/openbsd-compat/bindresvport.c
+--- a/openbsd-compat/bindresvport.c	2026-11-04 23:57:26.000000000 +0000
++++ b/openbsd-compat/bindresvport.c	2026-12-10 13:34:55.443367671 +0000
+@@ -32,6 +32,10 @@
+ 
+ #include "includes.h"
+ 
++#ifndef IPPORT_RESERVED
++#define IPPORT_RESERVED 1024
++#endif
++
+ #ifndef HAVE_BINDRESVPORT_SA
+ #include <sys/types.h>
+ #include <sys/socket.h>
+diff -ruN a/openbsd-compat/getrrsetbyname.c b/openbsd-compat/getrrsetbyname.c
+--- a/openbsd-compat/getrrsetbyname.c	2026-11-04 23:57:26.000000000 +0000
++++ b/openbsd-compat/getrrsetbyname.c	2026-12-10 13:32:00.590626561 +0000
+@@ -49,6 +49,22 @@
+ 
+ #if !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS)
+ 
++#ifdef __BANANA_OS__
++/* Banana OS has no DNS resolver library (res_query): no SSHFP records,
++ * VerifyHostKeyDNS finds none */
++#include "getrrsetbyname.h"
++int
++getrrsetbyname(const char *hostname, unsigned int rdclass,
++    unsigned int rdtype, unsigned int flags, struct rrsetinfo **res)
++{
++	return ERRSET_FAIL;
++}
++void
++freerrset(struct rrsetinfo *rrset)
++{
++}
++#else
++
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -646,4 +662,5 @@
+ 	return (n);
+ }
+ 
++#endif /* __BANANA_OS__ */
+ #endif /*  !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS) */
+diff -ruN a/openbsd-compat/getrrsetbyname.h b/openbsd-compat/getrrsetbyname.h
+--- a/openbsd-compat/getrrsetbyname.h	2026-11-04 23:57:26.000000000 +0000
++++ b/openbsd-compat/getrrsetbyname.h	2026-12-10 13:32:00.590432998 +0000
+@@ -54,9 +54,11 @@
+ 
+ #include <sys/types.h>
+ #include <netinet/in.h>
++#ifndef __BANANA_OS__
+ #include <arpa/nameser.h>
+-#include <netdb.h>
+ #include <resolv.h>
++#endif
++#include <netdb.h>
+ 
+ #ifndef HFIXEDSZ
+ #define HFIXEDSZ 12
+diff -ruN a/openbsd-compat/rresvport.c b/openbsd-compat/rresvport.c
+--- a/openbsd-compat/rresvport.c	2026-11-04 23:57:26.000000000 +0000
++++ b/openbsd-compat/rresvport.c	2026-12-10 13:35:05.660667842 +0000
+@@ -33,6 +33,10 @@
+ 
+ #include "includes.h"
+ 
++#ifndef IPPORT_RESERVED
++#define IPPORT_RESERVED 1024
++#endif
++
+ #ifndef HAVE_RRESVPORT_AF
+ 
+ #include <sys/types.h>
+diff -ruN a/openbsd-compat/xcrypt.c b/openbsd-compat/xcrypt.c
+--- a/openbsd-compat/xcrypt.c	2026-11-04 23:57:26.000000000 +0000
++++ b/openbsd-compat/xcrypt.c	2026-12-10 13:33:38.969013996 +0000
+@@ -121,6 +121,8 @@
+ 		crypted = crypt(password, salt);
+ # elif defined(HAVE_SECUREWARE)
+ 	crypted = bigcrypt(password, salt);
++# elif defined(__BANANA_OS__)
++	crypted = NULL;		/* (no crypt(): auth-passwd.c asks the system) */
+ # else
+ 	crypted = crypt(password, salt);
+ #endif
+diff -ruN a/sshbuf-misc.c b/sshbuf-misc.c
+--- a/sshbuf-misc.c	2026-11-04 23:57:26.000000000 +0000
++++ b/sshbuf-misc.c	2026-12-10 13:33:38.955259668 +0000
+@@ -26,7 +26,9 @@
+ #include <stdio.h>
+ #include <limits.h>
+ #include <string.h>
++#ifndef __BANANA_OS__
+ #include <resolv.h>
++#endif
+ #include <ctype.h>
+ #include <unistd.h>
+ 
+diff -ruN a/sshd-auth.c b/sshd-auth.c
+--- a/sshd-auth.c	2026-11-04 23:57:26.000000000 +0000
++++ b/sshd-auth.c	2026-12-10 13:38:33.148984820 +0000
+@@ -186,12 +186,20 @@
+ #endif
+ 	/* Demote the child */
+ 	if (privsep_chroot) {
++#ifdef __BANANA_OS__
++		/* Banana OS has one root (chroot: EPERM): the child only
++		 * drops to the privsep user, in its empty folder */
++		if (chdir(_PATH_PRIVSEP_CHROOT_DIR) == -1)
++			fatal("chdir(\"%s\"): %s", _PATH_PRIVSEP_CHROOT_DIR,
++			    strerror(errno));
++#else
+ 		/* Change our root directory */
+ 		if (chroot(_PATH_PRIVSEP_CHROOT_DIR) == -1)
+ 			fatal("chroot(\"%s\"): %s", _PATH_PRIVSEP_CHROOT_DIR,
+ 			    strerror(errno));
+ 		if (chdir("/") == -1)
+ 			fatal("chdir(\"/\"): %s", strerror(errno));
++#endif
+ 
+ 		/*
+ 		 * Drop our privileges
+diff -ruN a/sshkey.c b/sshkey.c
+--- a/sshkey.c	2026-11-04 23:57:26.000000000 +0000
++++ b/sshkey.c	2026-12-10 13:33:38.926931985 +0000
+@@ -45,7 +45,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef __BANANA_OS__
+ #include <resolv.h>
++#endif
+ #include <time.h>
+ #include <util.h>
+ 

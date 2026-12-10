@@ -1,0 +1,43 @@
+diff -ruN a/srclib/apr/time/unix/time.c b/srclib/apr/time/unix/time.c
+--- a/srclib/apr/time/unix/time.c	2021-07-02 11:10:33.000000000 +0000
++++ b/srclib/apr/time/unix/time.c	2026-12-10 14:06:37.837452453 +0000
+@@ -26,6 +26,9 @@
+ /* System Headers required for time library */
+ #if APR_HAVE_SYS_TIME_H
+ #include <sys/time.h>
++#ifdef __BANANA_OS__
++#include <sys/select.h>  /* (apr_sleep's select: not brought in by sys/time.h here) */
++#endif
+ #endif
+ #if APR_HAVE_UNISTD_H
+ #include <unistd.h>
+diff -ruN a/srclib/apr-util/crypto/apr_passwd.c b/srclib/apr-util/crypto/apr_passwd.c
+--- a/srclib/apr-util/crypto/apr_passwd.c	2026-08-09 21:07:01.000000000 +0000
++++ b/srclib/apr-util/crypto/apr_passwd.c	2026-12-10 14:06:37.837644480 +0000
+@@ -283,7 +283,14 @@
+              * call to crypt().
+              */
+             crypt_mutex_lock();
++#ifdef __BANANA_OS__
++            /* no crypt() (Banana OS keeps its own password hashes): the
++             * old DES / glibc crypt hashes of htpasswd do not match; its
++             * MD5, SHA-1 and bcrypt ones are checked above */
++            crypt_pw = NULL;
++#else
+             crypt_pw = crypt(passwd, hash);
++#endif
+             if (!crypt_pw) {
+                 rv = APR_EMISMATCH;
+             }
+diff -ruN a/support/passwd_common.h b/support/passwd_common.h
+--- a/support/passwd_common.h	2026-12-06 21:25:29.000000000 +0000
++++ b/support/passwd_common.h	2026-12-10 14:13:40.834418411 +0000
+@@ -57,7 +57,7 @@
+ 
+ #define NL APR_EOL_STR
+ 
+-#if defined(WIN32) || defined(NETWARE)
++#if defined(WIN32) || defined(NETWARE) || defined(__BANANA_OS__)  /* (Banana OS: no crypt()) */
+ #define CRYPT_ALGO_SUPPORTED 0
+ #define PLAIN_ALGO_SUPPORTED 1
+ #else

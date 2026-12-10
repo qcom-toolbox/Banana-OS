@@ -1,0 +1,20 @@
+# Banana OS: the SSH server's settings (OpenSSH sshd, `sshd start`).
+# Copied to /etc/ssh/sshd_config the first time the server starts; an
+# administrator's changes there are kept. See `man sshd_config` elsewhere.
+# The port is the one `sshd start [port]` gives (Settings > Remote access).
+
+# OpenSSH here is built without OpenSSL: Ed25519 keys
+HostKey /etc/ssh/ssh_host_ed25519_key
+
+# Banana OS checks the passwords itself (`passwd`); keys in
+# ~/.ssh/authorized_keys work too
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitEmptyPasswords no
+# root has no password (doas instead); with a key it may log in
+PermitRootLogin prohibit-password
+
+PrintMotd no
+X11Forwarding no
+Subsystem sftp /apps/openssh/sftp-server

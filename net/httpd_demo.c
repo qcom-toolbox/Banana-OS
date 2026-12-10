@@ -1,3 +1,4 @@
+#ifndef __x86_64__   /* (the 32-bit kernel only: the 64-bit system runs Apache, net/httpd_svc.c) */
 /* /var/www/demo.php, created by httpd next to the default index page
  * (generated from web/test/cases/demo.php by web/test/embed.py) */
 #include "httpd_demo.h"
@@ -89,3 +90,4 @@ const char HTTPD_DEMO_PHP[] =
     ;
 
 const unsigned int HTTPD_DEMO_PHP_LEN = sizeof(HTTPD_DEMO_PHP) - 1;
+#endif

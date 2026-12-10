@@ -95,6 +95,11 @@ static void (*g_wait)(void);
 void usock_set_wait(void (*fn)(void)) { g_wait = fn; }
 static void step(void) { int d = net_lock_drop(); if (g_wait) g_wait(); net_lock_take(d); }
 
+/* a signal waits for the calling app: its blocking call ends with EINTR */
+static int (*g_intr)(void);
+void usock_set_intr(int (*fn)(void)) { g_intr = fn; }
+static int intr(void) { return g_intr && g_intr(); }
+
 static int net_errno(int e) {
     switch (e) {
     case NET_ERR_TIMEOUT:  return -ETIMEDOUT;
@@ -238,6 +243,7 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
         }
         if (s->nonblock || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) { *err = -EAGAIN; return NULL; }
         step();
+        if (intr()) { *err = -EINTR; return NULL; }
     }
 }
 
@@ -303,6 +309,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
             if (nb || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) return -EAGAIN;
             net_wait(10);
             step();
+            if (intr()) return -EINTR;
         }
         dgram_t* d = s->qh;
         uint32_t n = d->len < len ? d->len : len;
@@ -337,6 +344,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
         if (nb || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) return got ? (long)got : -EAGAIN;
         if (flags & MSG_PEEK) net_wait(10);
         step();
+        if (intr()) return got ? (long)got : -EINTR;
     }
 }
 
@@ -402,6 +410,7 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
         }
         return set ? 0 : opt_int(val, len, 0);
     }
+    if (level == 0 && name == 4 && !set) { *len = 0; return 0; }   /* IP_OPTIONS: none */
     if (level == 0) return set ? 0 : opt_int(val, len, 0);      /* IPPROTO_IP: TOS, TTL... */
     return -ENOPROTOOPT;
 }

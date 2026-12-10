@@ -2999,6 +2999,10 @@ static void gui_poll_body(void);
 void gui_poll(void) {
     if(crash_in_progress()) { crash_stop_secondary(); return; }
     if(crash_preview_active()) { task_sleep_ms(10); return; }
+    /* a service waiting (sshd, Apache) has no screen or keys, and
+     * the desktop is painted by the others: doing it for each waiting
+     * service 200 times a second made everything else slower */
+    if(app_cur_daemon()) { task_yield(); return; }
     g_gui_busy++;
     gui_poll_body();
     g_gui_busy--;

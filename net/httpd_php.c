@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit kernel only: the 64-bit system runs Apache, net/httpd_svc.c) */
+#ifndef __x86_64__
 #include "httpd_php.h"
 #include "fs.h"
 #include "kstring.h"
@@ -251,3 +253,4 @@ int httpd_run_php(const char* fspath, const char* code, uint32_t code_len, const
     arena_free_all(&A);
     return rc;
 }
+#endif

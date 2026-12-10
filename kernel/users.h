@@ -24,6 +24,8 @@
 #define UID_FIRST     1000u                /* the first user's (banana's) */
 #define UID_LAST      59999u               /* (higher: system ids, nobody 65534) */
 #define UID_NOBODY    65534u
+#define UID_SSHD      74u                  /* sshd: OpenSSH privilege separation */
+#define UID_WWW       33u                  /* www-data: the web server (apps/httpd) */
 #define USERS_MAX     32
 #define USER_NAME_MAX 32
 #define USER_GROUPS_MAX 16

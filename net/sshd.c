@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit kernel only: the 64-bit system runs OpenSSH, net/sshd_svc.c) */
+#ifndef __x86_64__
 #include "sshd.h"
 #include "../kernel/users.h"
 #include "tcp.h"
@@ -1048,3 +1050,4 @@ void sshd_print_status(void) {
         terminal_writeln(line);
     }
 }
+#endif

@@ -123,7 +123,11 @@ static void cmd_httpd(int argc, char** argv) {
                 "       Internet still can't reach it. Ask the provider for a public IPv4 address.\n",
                 ext, pub[0] ? pub : "unknown");
         }
+#ifdef __x86_64__
+        terminal_writeln("       Anyone can now read " HTTPD_ROOT " (Apache). Undo: httpd unexpose");
+#else
         terminal_writeln("       Anyone can now read " HTTPD_ROOT " and run its .php pages. Undo: httpd unexpose");
+#endif
     } else if (strcmp(sub, "unexpose") == 0) {
         uint16_t ext = g_exposed ? g_exposed : 80;
         if (argc >= 3 && !parse_port(argv[2], &ext)) { fail("httpd", "bad port number"); return; }

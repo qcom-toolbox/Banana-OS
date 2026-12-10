@@ -143,6 +143,7 @@ typedef struct {
     int       esc;             /* ESC [ parsing in getchar() */
     int       handles_int;     /* called interrupted(): Ctrl+C no longer stops it */
     int       interrupted;
+    int       daemon;          /* a service (svc.c) or its child: no window, no terminal */
     uint32_t  last_breath;
     int       kill_req;        /* Task Manager: End task */
     int       running;         /* between app_enter() and its return */
@@ -385,9 +386,14 @@ static void breathe(app_proc_t* p, int force) {
             key_push(p, (unsigned char)c);
         }
     }
-    gui_poll();                         /* paints, and yields to the other tasks */
+    /* (a service has nothing on the screen: it only lets the others in) */
+    if (p->daemon) task_yield();
+    else gui_poll();                    /* paints, and yields to the other tasks */
     terminal_vt_set_active(p->vt);
 }
+
+/* the calling task is a service's (gui_poll: nothing to do for it) */
+int app_cur_daemon(void) { app_proc_t* p = cur(); return p && p->daemon; }
 
 /* ── memory ────────────────────────────────────────────────────────── */
 
@@ -1155,6 +1161,8 @@ static int a_fd_info(int fd, void* out) {
 
 /* waiting in a socket call: the app can be stopped, the desktop paints */
 static void sock_breathe(void) { breathe(cur(), 1); }
+static int sig_waiting(app_proc_t* p);
+static int sock_intr(void) { app_proc_t* p = cur(); return p && sig_waiting(p); }
 
 /* a descriptor for socket s: its number, or -EMFILE (s closed) */
 static int sock_fd(app_proc_t* p, usock_t* s) {
@@ -1169,6 +1177,7 @@ static int a_sock_open(int family, int type, int proto) {
     (void)proto;
     if (!p) return -22;
     usock_set_wait(sock_breathe);
+    usock_set_intr(sock_intr);
     int err = 0;
     usock_t* s = usock_new(family, type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F), &err);
     if (!s) return err;
@@ -4986,6 +4995,7 @@ static int a_proc_fork(void) {
     c->cred = p->cred;
     c->ruid = p->ruid; c->suid = p->suid; c->rgid = p->rgid; c->sgid = p->sgid;
     c->modern = p->modern;
+    c->daemon = p->daemon;
     memcpy(c->sig_disp, p->sig_disp, sizeof(c->sig_disp));
     c->sig_onstack = p->sig_onstack;
     c->sig_entry = p->sig_entry;
@@ -6828,6 +6838,37 @@ int app_spawn(const char* path, int argc, char** argv, char* err, int ecap) {
     p->pid = pid;                      /* the new task runs once we yield */
     pid_set(pid, p->id, -1);
     return 0;
+}
+
+int app_spawn_as(uint32_t uid, const char* path, int argc, char** argv, char* err, int ecap) {
+    app_proc_t* p = prepare(path, argc, argv, NULL, err, ecap);
+    if (!p) return -1;
+    creds_become(p, uid);
+    p->pid = -1;
+    p->own_task = 1;
+    p->has_term = 0;
+    p->vt = 0;
+    p->daemon = 1;
+    int pid = task_create(p->name, spawned_entry);
+    if (pid < 0) { release(p); kstrlcpy(err, "too many tasks", (size_t)ecap); return -1; }
+    p->pid = pid;
+    pid_set(pid, p->id, -1);
+    return p->id;
+}
+
+/* a signal to process id (the kernel stopping a server: SIGTERM); 0, -1 */
+int app_signal(int id, int sig) {
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie || sig <= 0 || sig > 64) return -1;
+    proc_signal(&g_procs[id], sig);
+    return 0;
+}
+
+/* every process of group pgrp gets sig (what a stopped server left: its children); how many */
+int app_signal_pgrp(int pgrp, int sig) { return pgrp > 0 ? pgrp_signal(pgrp, sig) : 0; }
+
+int app_seq(int id) {
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
+    return g_procs[id].seq;
 }
 
 uint32_t app_web_generation(int id) {

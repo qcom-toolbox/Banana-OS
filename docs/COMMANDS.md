@@ -130,10 +130,10 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `ifconfig reset` | Forget the saved network settings (back to DHCP) |
 | **Servers** | |
 | `passwd [-d]` | Set (or remove) the password of `banana`, used for SSH logins |
-| `sshd [status\|start [port]\|stop\|enable [port]\|disable]` | SSH server (port 22); `enable` also starts it at boot |
+| `sshd [status\|start [port]\|stop\|enable [port]\|disable]` | SSH server (OpenSSH on 64-bit, port 22); `enable` also starts it at boot |
 | `rdpd [status\|start [port]\|stop\|enable [port]\|disable]` | Remote Desktop server (port 3389), off by default |
 | `rdp [-u user] [-d domain] host[:port]` | Remote Desktop client - a window onto another RDP server |
-| `httpd [status\|start [port]\|stop\|enable [port]\|disable]` | Web server for `/var/www` (port 80, `.php` pages run); `enable` also starts it at boot |
+| `httpd [status\|start [port]\|stop\|enable [port]\|disable]` | Web server for `/var/www` (Apache on 64-bit, port 80; `.php` pages run on 32-bit only); `enable` also starts it at boot |
 | `httpd expose [port]` / `httpd unexpose` | Forward a public port on your router (UPnP) to the web server, and back |
 | **Wallpaper / desktop** | |
 | `wallpaper [list\|reset\|preset <n>\|url <url>\|<file> [fill\|fit\|stretch\|center]]` | Show or change the desktop wallpaper |

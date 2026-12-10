@@ -78,10 +78,10 @@ Banana-OS/
 │   ├── tls.c           # TLS 1.3 client
 │   ├── tls12.c         # TLS 1.2 client + server (Remote Desktop)
 │   ├── http.c          # HTTP/1.1 client (curl, wget)
-│   ├── httpd.c         # Web server
+│   ├── httpd.c         # Web server (32-bit; 64-bit: httpd_svc.c starts Apache)
 │   ├── httpd_php.c     # .php pages for httpd
 │   ├── upnp.c          # UPnP IGD client (httpd expose: port forwarding on the router)
-│   ├── sshd.c          # SSH server
+│   ├── sshd.c          # SSH server (32-bit; 64-bit: sshd_svc.c starts OpenSSH)
 │   ├── rdpd.c rdp.h    # Remote Desktop server (RDP)
 │   └── ntlm.c credssp.c # NTLMv2 + CredSSP (the RDP client's NLA)
 ├── web/                # Browser engine: html.c (parser + DOM), css.c, layout.c, render.c,
