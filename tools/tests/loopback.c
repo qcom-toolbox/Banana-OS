@@ -48,6 +48,12 @@ int fw_in_tcp(const char* s,uint16_t port,int syn) {(void)s;(void)port;(void)syn
 int fw_in_udp(const char* s,uint16_t sport,uint16_t dport) {(void)s;(void)sport;(void)dport;return 1;}
 int fw_in_ping(const char* s) {(void)s;return 1;}
 void icmp_rx(ip4_t ip,const uint8_t* p,uint32_t n,uint8_t ttl) {(void)ip;(void)p;(void)n;(void)ttl;icmp_packets++;}
+/* (waits: the pipes' change counter - kernel/kfile.c - and whether the caller is a service) */
+static uint32_t pipe_gen;
+uint32_t kpipe_generation(void) {return pipe_gen;}
+void kfile_changed(void) {pipe_gen++;}
+void kpipe_sleep(uint32_t gen,uint32_t ms) {if(gen==pipe_gen)clock_ms+=ms?ms:1;}
+int app_cur_daemon(void) {return 0;}
 static unsigned udp_got;
 static void udp_handler(ip4_t src,uint16_t sport,const uint8_t* p,uint32_t n,void* ctx) {
     CHECK(src==IP4(127,0,0,1) && sport==22100 && ctx==(void*)1 && n==5 && !memcmp(p,"hello",5));udp_got++;
