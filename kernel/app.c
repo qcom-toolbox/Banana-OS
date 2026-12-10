@@ -22,6 +22,8 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "timer.h"
 #include "terminal.h"
 #include "keyboard.h"
+#include "fb.h"
+#include "usb.h"
 #include "gui.h"
 #include "rtc.h"
 #include "tz.h"
@@ -1798,6 +1800,53 @@ static int a_win_popup(int w, int h) {
     return -1;
 }
 static void a_win_popup_done(int win) { app_proc_t* p = cur(); if (p) appwin_popup_done(win, p->id); }
+#ifdef __x86_64__
+/* a remote desktop server's view of the screen and its input (root only) */
+static int a_screen_size(int* w, int* h) {
+    app_proc_t* p = cur();
+    if (!p || p->cred.uid != 0) return -1;
+    if (!w || !h || !uok(w, sizeof(int)) || !uok(h, sizeof(int))) return -1;
+    int stride, fw, fh;
+    if (!fb_target(&stride, &fw, &fh)) return -1;
+    *w = fw; *h = fh;
+    return 0;
+}
+static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
+    app_proc_t* p = cur();
+    if (!p || p->cred.uid != 0) return -1;
+    int fs, fw, fh;
+    uint32_t* fb = fb_target(&fs, &fw, &fh);
+    /* (compared without sums that could overflow) */
+    if (!fb || x < 0 || y < 0 || w <= 0 || h <= 0 || x >= fw || y >= fh || w > fw - x || h > fh - y ||
+        stride < 0 || (long)stride < (long)w * 4) return -1;
+    if (!dst || !uok(dst, (size_t)stride * (size_t)(h - 1) + (size_t)w * 4)) return -1;
+    for (int r = 0; r < h; r++)
+        memcpy((uint8_t*)dst + (size_t)r * (size_t)stride, fb + (size_t)(y + r) * (size_t)fs + x, (size_t)w * 4);
+    return 0;
+}
+static int a_input_inject(int kind, int a, int b, int c) {
+    app_proc_t* p = cur();
+    if (!p || p->cred.uid != 0) return -1;
+    if (kind == BANANA_INJECT_KEY) {
+        if (a & 0x100) keyboard_feed_set1(0xE0);
+        keyboard_feed_set1((uint8_t)((a & 0x7F) | (b ? 0 : 0x80)));
+        return 0;
+    }
+    if (kind == BANANA_INJECT_MOUSE) {
+        int fs, fw, fh;
+        if (!fb_target(&fs, &fw, &fh)) return -1;
+        if (a < 0) a = 0;
+        if (b < 0) b = 0;
+        if (a >= fw) a = fw - 1;
+        if (b >= fh) b = fh - 1;
+        mouse_inject_abs(fw > 1 ? a * 65535 / (fw - 1) : 0, fh > 1 ? b * 65535 / (fh - 1) : 0, c & 7);
+        return 0;
+    }
+    if (kind == BANANA_INJECT_WHEEL) { if (a) mouse_inject_wheel(a); return 0; }
+    return -1;
+}
+#endif
+
 static int a_win_raw_keys(int win, int on) { app_proc_t* p = cur(); return p ? appwin_set_raw_keys(win, p->id, on) : -1; }
 static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur(); if (p) appwin_set_resizable(win, p->id, mw, mh); }
 
@@ -3621,6 +3670,11 @@ static void spec_init(void) {
     SPEC(win_popup, "ii", 0);
     SPEC(win_popup_done, "i", 0);
     SPEC(win_raw_keys, "ii", 0);
+#ifdef __x86_64__
+    SPEC(screen_size, "", 0);             /* (checked in the call) */
+    SPEC(screen_read, "iiii", 0);
+    SPEC(input_inject, "iiii", 0);
+#endif
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -5845,6 +5899,11 @@ static void api_init(void) {
     g_api.win_popup = G(a_win_popup);
     g_api.win_popup_done = G(a_win_popup_done);
     g_api.win_raw_keys = G(a_win_raw_keys);
+#ifdef __x86_64__
+    g_api.screen_size = G(a_screen_size);
+    g_api.screen_read = G(a_screen_read);
+    g_api.input_inject = G(a_input_inject);
+#endif
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
     g_api.proc_list = G(a_proc_list);                  /* (the system calls' table: 64-bit) */

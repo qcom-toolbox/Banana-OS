@@ -159,22 +159,22 @@ With a bridged network (VirtualBox "Bridged Adapter", QEMU tap) the machine has 
 
 ## Remote Desktop (RDP)
 
-Banana OS speaks the Remote Desktop Protocol (MS-RDPBCGR) both ways, over its own TLS 1.2. Both halves are off by default and are turned on from *Settings > Startup* or the shell, like `sshd`.
+Banana OS speaks the Remote Desktop Protocol both ways. Both halves are off by default and are turned on from *Settings > Startup* or the shell, like `sshd`. On the 64-bit system both are **FreeRDP** 3 (`ports/freerdp`, on OpenSSL 3.5), running in ring 3; the 32-bit system keeps its own smaller implementation, built into the kernel (TLS 1.2 only, uncompressed bitmaps).
 
 ### Server (`rdpd`) - connect *to* Banana OS
 
 ```
 rdpd start             # listen on port 3389 (rdpd start 4000 for another port)
 rdpd enable            # ...and start it at every boot
-rdpd                   # status, certificate fingerprint, the open session
+rdpd                   # status, certificate fingerprint
 rdpd stop
 ```
 
 Then from another machine open a Remote Desktop client and connect to Banana OS's address - Windows' **Remote Desktop Connection** (`mstsc`), the **Microsoft Remote Desktop** apps (Mac, iOS, Android), or **FreeRDP** (`xfreerdp /v:<address> /u:banana`). You see the Banana OS desktop; your keyboard and mouse drive it.
 
-- **Log in** as `banana` with the password you set with `passwd` (the same one SSH uses). Ten wrong tries from an address lock it out for fifteen minutes, as with SSH.
-- **Transport is TLS** (the X.224 negotiation asks for it); a client that insists on NLA only is refused. On the first start an RSA-2048 key and a self-signed certificate are generated (it says so - it takes a moment) and kept in `/etc/rdp/`. `mstsc` warns once about the self-signed certificate; its fingerprint is what `rdpd` prints.
-- The screen is sent as changed 64x64 tiles (32-bit colour); one client at a time.
+- **Log in** as the user logged in on the desktop, with that user's password (the one `passwd` sets, the same one SSH uses). Any other user is turned away. A user with no password gets in with an empty one, as at the desktop's own login.
+- **Transport is TLS.** On the first start FreeRDP makes an RSA key and a self-signed certificate (it takes a moment) and keeps them in `/etc/rdp/shadow/` (the key readable by root only). `mstsc` warns once about the self-signed certificate; its fingerprint is what `rdpd` prints.
+- It is FreeRDP's **shadow server** with a Banana OS backend: it reads the screen about 16 times a second and sends what changed, compressed with whatever codec the client takes (RemoteFX, the graphics pipeline, planar...). It runs as root (reading the screen and putting in keys and mouse events are root's), its log is `/var/log/rdpd.log`.
 
 ### Client (`rdp`) - connect *from* Banana OS
 
@@ -182,10 +182,10 @@ Then from another machine open a Remote Desktop client and connect to Banana OS'
 rdp 192.168.1.50            # asks for the password (blank = none), opens a window
 rdp -u admin server.lan     # a user name
 rdp -u admin -d WORK host:3390
+rdp /v:host /u:admin /gfx   # any FreeRDP option (rdp /help lists them)
+rdp -F host                 # in front of the terminal: FreeRDP's own prompts
 ```
 
-`rdp` opens a window showing the other computer's desktop; while it has the focus your keyboard (exact scancodes) and mouse go to it. It connects to Windows, **xrdp**, **FreeRDP** or another Banana OS. When a password is given it uses **NLA** (CredSSP with NTLMv2); otherwise the login travels inside the TLS connection. Bitmaps arrive uncompressed, as RDP 6.0 planar, or interleaved-RLE. Run it from the desktop (`startx`), since it opens a window.
-
-On the 64-bit system `rdp` is a program (`apps/rdp`) running as the user in ring 3: what the server sends is decoded there, not in the kernel. It asks for the password, then goes on in the background while its window is open.
+`rdp` is FreeRDP's client in a Banana OS window: it asks for the password without showing it, then goes on in the background while its window is open. While the window has the focus your keyboard (exact scancodes) and mouse go to it. It connects to Windows, **xrdp**, **FreeRDP** or another Banana OS, with NLA (CredSSP), TLS or RDP security, and every codec FreeRDP has. No user given: yours. A server's certificate is trusted the first time and remembered (`~/.config/freerdp/`); if it later changes, `rdp` refuses to connect (`rdp -F` asks instead), and `/cert:ignore` skips the check. Run it from the desktop (`startx`), since it opens a window.
 
 Over QEMU's NAT, the host is `10.0.2.2` from inside Banana OS, so `rdp 10.0.2.2` reaches an RDP server on your computer.

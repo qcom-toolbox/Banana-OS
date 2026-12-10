@@ -17,6 +17,9 @@
  *               bitmap updates, uncompressed 32bpp)
  *   input       keyboard (set-1 scancodes) and the mouse
  * Off by default, like sshd; one client at a time.
+ * That is the 32-bit kernel's own (net/rdpd.c). The 64-bit system runs
+ * FreeRDP's shadow server instead, in ring 3 (net/rdpd_svc.c,
+ * ports/freerdp), behind the same calls.
  */
 
 int  rdpd_start(uint16_t port, char* err, int errcap);   /* 0 or -1 */

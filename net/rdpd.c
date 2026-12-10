@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit kernel's; the 64-bit system runs FreeRDP's shadow server: net/rdpd_svc.c) */
+#if !defined(__x86_64__) || defined(RDPD_HOST_TEST)
 #include "rdpd.h"
 #include "../kernel/users.h"
 #include "rdp.h"
@@ -1023,3 +1025,4 @@ void rdpd_print_status(void) {
         terminal_writeln(line);
     }
 }
+#endif

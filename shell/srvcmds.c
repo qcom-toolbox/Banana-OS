@@ -230,7 +230,7 @@ int shell_read_secret(const char* prompt, char* buf, int cap) {
 
 /* ── rdp (the client) ─────────────────────────────────────────────── */
 
-/* (the 64-bit system: /bin/rdp, apps/rdp) */
+/* (the 64-bit system: /bin/rdp, FreeRDP's client, ports/freerdp) */
 #ifndef __x86_64__
 
 static void cmd_rdp(int argc, char** argv) {

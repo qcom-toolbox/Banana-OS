@@ -401,7 +401,7 @@ typing and Enter until the app's window is up (QEMU TCG, 3 runs each):
 
 The app uses 2.7 MB; the kernel is 416 lines shorter.
 
-### Remote Desktop client (done, 64-bit)
+### Remote Desktop client (done, 64-bit; since replaced by FreeRDP, below)
 
 `rdp` is now a program (`apps/rdp`), so what an RDP server sends (TLS 1.2,
 CredSSP/NTLM, the bitmap codecs) is parsed in ring 3 as the user, not in
@@ -572,6 +572,80 @@ with sshd, Apache and rdpd up and no one connected, 330 task switches a
 second more than with none (4535 before) and a CPU-bound job 1 % slower
 (94 % before) - `tools/test_idle_cpu_vm.py`. Still open: no TLS for
 Apache, no PHP.
+
+### Remote Desktop: FreeRDP, server and client (done, 64-bit)
+
+The kernel's RDP server (`net/rdpd.c`: its own TLS 1.2, uncompressed
+64x64 tiles, one client) and the `rdp` app built from the kernel's client
+code (`apps/rdp`) are replaced by **FreeRDP 3.34.2** on **OpenSSL 3.5.10**
+(`ports/freerdp`, both static; no X11, Wayland, SDL, sound, smartcards,
+USB redirection or Kerberos):
+
+- **`rdpd`** is FreeRDP's shadow server with a Banana OS subsystem
+  (`ports/freerdp/shadow/banana_shadow.c`): it reads the screen about 16
+  times a second, compares it with what the clients have and sends the
+  change with whatever codec the client takes (RemoteFX, the graphics
+  pipeline, planar...); keys and the mouse go back in as if from this
+  machine's own devices. It runs as root, TLS only (FreeRDP's NLA needs NT
+  password hashes the system does not keep), and lets in the user logged
+  in on the desktop with that user's password (checked by the kernel,
+  `BANANA_AUTH_CHECK`; no password set: an empty one), as the kernel's
+  server did. Its certificate is FreeRDP's own, in `/etc/rdp/shadow/` (the
+  key root's alone); `rdpd` shows its SHA-256 fingerprint. With no one
+  connected it sleeps (a second at a time, or until a client's first
+  refresh request).
+- **`rdp`** is FreeRDP's client with a Banana OS frontend
+  (`ports/freerdp/client/bf_freerdp.c`): FreeRDP's GDI draws into the
+  window's pixels, the window's keys (scancodes, `win_raw_keys`) and mouse
+  go to the server. `rdp [-u user] [-d domain] host[:port]` as before -
+  the password asked, then the session in the background while its window
+  is open - and any FreeRDP option (`/gfx`, `/cert:...`, `rdp /help`);
+  `rdp -F` stays in front with FreeRDP's own prompts.
+
+`net/rdpd_svc.c` keeps the old calls (`rdpd start|stop`, Settings,
+start at boot) and starts the server through `kernel/svc.c`; FreeRDP's
+shadow CLI gets `--banana-service` (its log in `/var/log/rdpd.log`, a pid
+file once it listens) and its configuration in `/etc/rdp`
+(`ports/freerdp/patches/banana.patch`). The 32-bit kernel keeps its own
+server and client.
+
+New calls (API 38, root only): `screen_size`, `screen_read` (the
+desktop's picture, 0x00RRGGBB) and `input_inject` (`BANANA_INJECT_KEY`:
+a set-1 scancode; `_MOUSE`: the pointer in pixels and the buttons;
+`_WHEEL`). `/proc/session` names the desktop's user.
+
+What the port needed: no C11 `<threads.h>` (WinPR uses `__thread`
+then), `struct in_pktinfo`, the Linux modem-line ioctls, `ctermid`,
+`getservbyport`, `EREMOTE`/`ETOOMANYREFS` and `PF_LOCAL` - given by
+`ports/freerdp/banana_compat.h` for paths Banana OS never takes.
+
+`tools/test_rdp_vm.py` (18 checks): FreeRDP's client on the host
+(`tools/rdpview.py`: an Xvfb screen, XTest for the mouse and keys) logs in
+to the guest's rdpd and sees the desktop (99.97 % of sampled points the
+same as QEMU's screendump); a double-click on the desktop's Terminal icon
+and a typed command, both through RDP, make a file in the guest; a wrong
+password and another user are turned away; the guest's `rdp` against its
+own rdpd and against FreeRDP's shadow server on the host (NLA: the xterm
+shows, keys typed reach it); an address nobody answers on. QEMU TCG, 2
+cores:
+
+| | kernel rdpd / apps/rdp (before) | FreeRDP |
+|---|---|---|
+| `rdpd start` (first: the RSA key) | 3.0 s | 1.3-2.8 s |
+| `rdpd stop` | 65 ms | 36-141 ms |
+| host FreeRDP client to the picture | (not measured) | 2.4 s |
+| machine busy, one client watching a still desktop | 10.5 % | 17.4-18.1 % |
+| server memory, idle / one client | in the kernel | 9.0 MB / 30.6 MB |
+| `rdp` to its window: own server / shadow server (NLA) | 5.6 s / 5.3 s | 5.4-5.7 s / 5.6-7.5 s |
+| `rdp` CPU showing the shadow server | 51 % | 14-20 % |
+| `rdp` memory | 2.4 MB | 24-41 MB |
+
+The client is cheaper to run (it takes the shadow server's graphics
+pipeline instead of 1 MB/s of plain bitmaps) but much larger: FreeRDP,
+OpenSSL and all of FreeRDP's codecs, statically linked. The server costs
+more CPU than the kernel's while someone watches - it compares the whole
+screen each frame and encodes the change - but it compresses, takes
+several clients and speaks every client's codecs. Idle (`tools/test_idle_cpu_vm.py`), with sshd, Apache and rdpd up and no one connected: 470-474 task switches a second more than with nothing started (330 with the kernel's rdpd) and a CPU-bound job 1 % slower, as before; the capture thread sleeps while no one is connected, so the rest is FreeRDP's own threads waiting.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

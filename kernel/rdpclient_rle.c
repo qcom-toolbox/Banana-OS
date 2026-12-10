@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* (the 64-bit system: the rdp app's own, apps/rdp - not in the kernel) */
-#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
+/* (the 32-bit kernel's rdp client; the 64-bit system's is FreeRDP's: ports/freerdp) */
+#if !defined(__x86_64__) || defined(RDPCLIENT_HOST_TEST)
 #include "types.h"
 
 /*

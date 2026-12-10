@@ -1,0 +1,100 @@
+--- a/server/shadow/CMakeLists.txt
++++ b/server/shadow/CMakeLists.txt
+@@ -127,6 +127,10 @@
+       add_subdirectory(Mac)
+       list(APPEND SHADOW_SUBSYSTEM_LIBS freerdp-shadow-subsystem-impl)
+     endif()
++  elseif(WITH_SHADOW_BANANA)
++    # Banana OS's screen (ports/freerdp)
++    add_subdirectory(Banana)
++    list(APPEND SHADOW_SUBSYSTEM_LIBS freerdp-shadow-subsystem-impl)
+   else()
+     option(WITH_SHADOW_X11 "Share an X11 display" ON)
+     # GNOME, also on Wayland: Mutter's ScreenCast and RemoteDesktop APIs
+--- a/client/CMakeLists.txt
++++ b/client/CMakeLists.txt
+@@ -36,6 +36,10 @@
+     endif()
+   endif()
+ 
++  if(WITH_CLIENT_BANANA)
++    add_subdirectory(Banana)
++  endif()
++
+   if(WITH_CLIENT_SDL)
+     add_subdirectory(SDL)
+   endif()
+--- a/server/shadow/shadow_server.c
++++ b/server/shadow/shadow_server.c
+@@ -1182,6 +1182,11 @@
+ WINPR_ATTR_NODISCARD
+ static int shadow_server_init_config_path(rdpShadowServer* server)
+ {
++#if defined(__BANANA_OS__)
++	/* (Banana OS: the system's server - its certificate in /etc/rdp/shadow) */
++	if (!server->ConfigPath)
++		server->ConfigPath = _strdup("/etc/rdp");
++#endif
+ 	if (!server->ConfigPath)
+ 	{
+ 		char* configHome = freerdp_settings_get_config_path();
+--- a/server/shadow/cli/shadow.c
++++ b/server/shadow/cli/shadow.c
+@@ -52,8 +52,28 @@
+ 	          boolstr(tls), boolstr(nla), boolstr(ext), boolstr(aad), boolstr(rdstls));
+ }
+ 
++#if defined(__BANANA_OS__)
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#endif
++
+ int main(int argc, char** argv)
+ {
++#if defined(__BANANA_OS__)
++	/* (Banana OS: `rdpd start` runs it as a service - its output into its
++	 * log, and a pid file once it listens, which the system waits for) */
++	const int banana_service = argc > 1 && strcmp(argv[1], "--banana-service") == 0;
++	if (banana_service)
++	{
++		argv[1] = argv[0];
++		argv++;
++		argc--;
++		(void)freopen("/var/log/rdpd.log", "a", stdout);
++		(void)freopen("/var/log/rdpd.log", "a", stderr);
++		setvbuf(stdout, nullptr, _IOLBF, 0);
++	}
++#endif
+ 	int status = 0;
+ 	DWORD dwExitCode = 0;
+ 	COMMAND_LINE_ARGUMENT_A shadow_args[] = {
+@@ -222,6 +242,17 @@
+ 		WLog_ERR(TAG, "Failed to start server.");
+ 		goto fail;
+ 	}
++#if defined(__BANANA_OS__)
++	if (banana_service)
++	{
++		FILE* pf = fopen("/run/rdpd.pid", "w");
++		if (pf)
++		{
++			(void)fprintf(pf, "%d\n", (int)getpid());
++			(void)fclose(pf);
++		}
++	}
++#endif
+ 
+ #ifdef _WIN32
+ 	{
+--- a/winpr/libwinpr/comm/comm.h
++++ b/winpr/libwinpr/comm/comm.h
+@@ -21,7 +21,7 @@
+ #ifndef WINPR_COMM_PRIVATE_H
+ #define WINPR_COMM_PRIVATE_H
+ 
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__BANANA_OS__)
+ #define WINPR_HAVE_COMM_COUNTERS
+ #include <linux/serial.h>
+ #endif

@@ -36,6 +36,8 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "diskpart.h"
 #include "filesinfo.h"
 #include "sysconf.h"
+#include "users.h"
+#include "passwd.h"
 #include "sysinstall.h"
 #include "browser.h"
 #include "../build/build_info.h"
@@ -392,7 +394,7 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
 
@@ -511,6 +513,10 @@ char* procfs_read(const char* apath, uint32_t* len) {
                 sb_puts(&s, t);
             }
             kfree(t);
+        }
+        else if (!strcmp(name, "session")) {           /* (Banana OS's own: the desktop's user - rdpd lets only them in) */
+            const user_t* u = session_user();
+            sb_printf(&s, "%s\n", u ? u->name : PASSWD_USER);
         }
         else if (!strcmp(name, "nettray")) {                  /* (the network panel's, kernel/sysconf.c) */
             char* t = (char*)kmalloc(16384);

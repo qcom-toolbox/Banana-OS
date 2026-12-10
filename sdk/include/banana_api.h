@@ -817,7 +817,23 @@ typedef struct banana_api {
      * as BANANA_EV_KEY, and the desktop's own keys (Alt+Tab, Ctrl+T...)
      * go to it as well - for remote desktop and emulators. 0, -1 */
     int  (*win_raw_keys)(int win, int on);
+    /* the screen as the desktop shows it, for a remote desktop server (root
+     * only, 64-bit): screen_size writes its width and height; screen_read
+     * copies the w x h pixels at x, y (0x00RRGGBB, rows stride bytes apart)
+     * into dst. 0, or -1 (not root, out of the screen, no screen) */
+    int  (*screen_size)(int* w, int* h);
+    int  (*screen_read)(int x, int y, int w, int h, void* dst, int stride);
+    /* input as if it came from this machine's own devices (root only):
+     * BANANA_INJECT_KEY a = a set-1 scancode (| 0x100: an 0xE0 one), b = 1
+     * pressed / 0 released; _MOUSE a, b = the pointer's place in pixels, c =
+     * the buttons held (bit 0 left, 1 right, 2 middle); _WHEEL a = steps (+
+     * down). 0, or -1 */
+    int  (*input_inject)(int kind, int a, int b, int c);
 } banana_api_t;
+
+#define BANANA_INJECT_KEY   1
+#define BANANA_INJECT_MOUSE 2
+#define BANANA_INJECT_WHEEL 3
 
 #define BANANA_SIG_DEFAULT 0
 #define BANANA_SIG_IGNORE  1
