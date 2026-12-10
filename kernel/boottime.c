@@ -26,7 +26,11 @@ static uint64_t rdtsc(void) {
 
 void boottime_clock_started(void) { g_clock = 1; }
 
+static volatile int g_ready;
+int boottime_ready(void) { return g_ready; }
+
 void boottime_mark(const char* what) {
+    if (!strcmp(what, "ready")) g_ready = 1;
     if (g_n < MAX_STEPS) {
         mark_t* m = &g_marks[g_n++];
         m->what = what;

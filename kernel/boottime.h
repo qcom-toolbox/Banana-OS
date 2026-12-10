@@ -16,6 +16,9 @@
 
 /* a step starts now: what (a string that lives on) is logged with the time */
 void boottime_mark(const char* what);
+/* the boot's steps are done ("ready" marked): before, the start's own work
+ * (apps unpacked and checked after an update) must not let others in */
+int  boottime_ready(void);
 /* (kernel_main, right after timer_init: the clock can be read from now on) */
 void boottime_clock_started(void);
 

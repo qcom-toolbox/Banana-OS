@@ -91,6 +91,7 @@ typedef struct {
     int         file;                /* 1: Banana_OS.iso as a file (g_src_path), the installed system updating itself */
     uint8_t**   ram;                 /* staged: the whole image read into RAM (1 MB pieces) - read from there */
     uint32_t    ram_bytes;
+    const ata_disk_t* disk;          /* the installed disk: its boot area holds the image it was updated from (sector 0 on) */
 } img_src_t;
 #define RAM_PIECE (512u * 2048u)
 
@@ -123,6 +124,7 @@ static int src_read(const img_src_t* s, uint32_t blk, uint32_t n, void* buf) {
         return got == want ? 0 : -1;
     }
     if (s->usb) return s->usb->present ? s->usb->read(s->usb, blk * 4u, n * 4u, buf) : -1;
+    if (s->disk) return disk_read(s->disk, blk * 4u, n * 4u, buf);
     return disk_cd_read(&s->cd, blk, n, buf);
 }
 
@@ -310,7 +312,8 @@ static int src_extras(const img_src_t* src, fsdisk_extra_fn fn) {
         char* path = strstr(line, " EXTRAS/");
         uint64_t foff;
         uint32_t fsz;
-        if (path && src_file(src, path + 1, &foff, &fsz) == 0 && fsz && fsz < (512u << 20)) {
+        /* (fn(name, NULL, ...): 0 when it is installed already - not read) */
+        if (path && src_file(src, path + 1, &foff, &fsz) == 0 && fsz && fsz < (512u << 20) && fn(path + 8, NULL, fsz, line) != 0) {
             uint32_t blocks = (fsz + 2047u) / 2048u;
             uint8_t* data = (uint8_t*)kmalloc(blocks * 2048u);
             int ok = data != NULL;
@@ -334,6 +337,19 @@ static int src_extras(const img_src_t* src, fsdisk_extra_fn fn) {
 int fsdisk_live_extras(void) {
     if (!sysinfo_live_boot() || !boot_src()) return 0;
     return src_extras(&g_boot_src, g_extra_fn);
+}
+
+/* The installed system's, from its own boot area: an update from a live
+ * all-in-one image (the installer's Update) writes the whole image there -
+ * /EXTRAS too - but only the system updating itself installed them, so a
+ * disk updated from the live stick had no Java (issue 54: "java not found"
+ * in the Minecraft launcher). Each start installs what is not yet. */
+int fsdisk_installed_extras(void) {
+    if (!g_have_target || sysinfo_live_boot()) return 0;
+    img_src_t s;
+    memset(&s, 0, sizeof(s));
+    s.disk = &g_target;
+    return src_extras(&s, g_extra_fn);
 }
 
 /* ── the CD or USB stick checked before it is used ─────────────────────

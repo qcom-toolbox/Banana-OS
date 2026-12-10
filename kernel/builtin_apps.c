@@ -216,7 +216,9 @@ static int extra_install(const char* file, const uint8_t* data, uint32_t size, c
     const fs_cred_t* oc = fs_cred_swap(NULL);           /* (the system's: /apps, /usr) */
     int fi = fs_find_file(EXTRAS_DONE);
     fs_file_t* f = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (f && f->content && strstr(f->content, sumline) && fs_find_file(dir) >= 0) { fs_cred_swap(oc); return 0; }
+    int have = f && f->content && strstr(f->content, sumline) && fs_find_file(dir) >= 0;
+    if (!data) { fs_cred_swap(oc); return !have; }     /* (asked first: wanted?) */
+    if (have) { fs_cred_swap(oc); return 0; }
     char msg[160];
     uint32_t t0 = timer_ms();
     int rc = pkg_install_mem(data, size, msg, sizeof(msg));
@@ -249,6 +251,7 @@ static int extra_install(const char* file, const uint8_t* data, uint32_t size, c
 void builtin_extras_install(void) {
     fsdisk_set_extras_fn(extra_install);
     int n = fsdisk_live_extras();
+    if (!n) n = fsdisk_installed_extras();
     if (n) klog("extras: %d package%s from the image\n", n, n == 1 ? "" : "s");
 }
 
