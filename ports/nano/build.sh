@@ -9,7 +9,7 @@
 OUT=$(realpath -m "$1")
 . "$(dirname "$0")/../port.sh"
 port_fetch nano 8.7.1 76f0dcb248f2e2f1251d4ecd20fd30fb400a360a3a37c6c340e0a52c2d1cdedf \
-    https://www.nano-editor.org/dist/v8/nano-8.7.1.tar.xz
+    https://www.nano-editor.org/dist/v8/nano-8.7.1.tar.xz https://ftp.gnu.org/gnu/nano/nano-8.7.1.tar.xz
 NC=$PORT_DIR/../ncurses/build/x86_64
 [ -f "$NC/lib/libncursesw.a" ] || { echo "nano: build ports/ncurses first"; exit 1; }
 CPPFLAGS="-I$NC/include"

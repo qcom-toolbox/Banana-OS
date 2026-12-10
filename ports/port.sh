@@ -23,19 +23,24 @@ mkdir -p "$PORT_DIR/build"
 exec 9>"$PORT_DIR/build/.lock"
 flock 9
 
-# port_fetch name version sha256 url: SRC (the unpacked source)
+# port_fetch name version sha256 url [mirror...]: SRC (the unpacked source)
 port_fetch() {
     PORT_NAME=$1
     PORT_VER=$2
-    local sha=$3 url=$4 file
+    local sha=$3 url=$4 file u
+    shift 4
     file=$PORT_DIR/src/$(basename "$url")
     SRC=$PORT_DIR/src/$PORT_NAME-$PORT_VER
     if [ ! -d "$SRC" ]; then
         mkdir -p "$PORT_DIR/src"
         # (retried: a site that does not answer once must not fail the build;
-        #  a .part file, so a cut-off download is never taken for the archive)
-        [ -f "$file" ] || { curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
-                                 -o "$file.part" "$url" && mv "$file.part" "$file"; }
+        #  then the mirrors, if any; a .part file, so a cut-off download is
+        #  never taken for the archive - and the checksum decides anyway)
+        for u in "$url" "$@"; do
+            [ -f "$file" ] && break
+            curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+                 -o "$file.part" "$u" && mv "$file.part" "$file"
+        done
         echo "$sha  $file" | sha256sum -c - >/dev/null
         tar -C "$PORT_DIR/src" -xf "$file"
     fi
