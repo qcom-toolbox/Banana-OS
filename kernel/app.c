@@ -922,7 +922,7 @@ static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int
     for (;;) {
         long r = wr ? kpipe_write(f, (const uint8_t*)buf + done, len - done) : kpipe_read(f, buf, len);
         if (r == -11 && !(f->flags & KF_NONBLOCK)) {
-            kpipe_wait(f, wr ? KF_POLLOUT : KF_POLLIN, 20);
+            kpipe_wait(f, wr ? KF_POLLOUT : KF_POLLIN, p->daemon ? 500 : 20);
             breathe(p, 0);
             continue;
         }
@@ -1318,13 +1318,17 @@ static int a_poll(void* fds, int n, int timeout_ms) {
         if (ready || !timeout_ms) return ready;
         if (timeout_ms > 0 && timer_ms() - start >= (uint32_t)timeout_ms) return 0;
         if (sig_waiting(p)) return -4;                   /* EINTR, as Linux (even with SA_RESTART) */
-        uint32_t nap = 10;                               /* (a timeout due sooner: then) */
+        /* (a timeout due sooner: then). A service sleeps until woken: a
+         * pipe, a socket (net_wake_waiters moves the pipes' generation
+         * too) or a signal (proc_wake) - 500 ms at most */
+        uint32_t nap = p->daemon ? 500 : 10;
         if (timeout_ms > 0) {
             uint32_t gone = timer_ms() - start;
             if ((uint32_t)timeout_ms - gone < nap) nap = (uint32_t)timeout_ms - gone;
             if (!nap) nap = 1;
         }
-        if (socks) net_wait(nap);
+        if (p->daemon) { if (kpipe_park(gen, (int)nap) < 0) kpipe_sleep(gen, nap); }
+        else if (socks) net_wait(nap);
         else kpipe_sleep(gen, nap);                      /* (a pipe's other end wakes it) */
         breathe(p, 1);
     }
@@ -1719,7 +1723,9 @@ static void a_sleep(unsigned int ms) {
     for (;;) {
         int32_t left = (int32_t)(end - timer_ms());
         if (left <= 0) break;
-        task_sleep_ms(left > 10 ? 10 : (uint32_t)left);
+        /* (a service: in one go - a signal wakes it, proc_wake) */
+        uint32_t step = p && p->daemon ? 500 : 10;
+        task_sleep_ms((uint32_t)left > step ? step : (uint32_t)left);
         if (p) terminal_vt_set_active(p->vt);
         /* awake at the time asked: back to the app now - breathing first
          * (it yields) would hand the processor to the busy tasks again */
@@ -3085,7 +3091,7 @@ static int a_sig_suspend(const unsigned long long* mask) {
     st->blocked = *mask & ~((1ull << 8) | (1ull << 18));         /* (SIGKILL, SIGSTOP) */
     breathe(p, 1);
     while (!sig_waiting(p) && !p->exit_req && !p->kill_req) {
-        task_sleep_ms(10);                                        /* (a signal sent wakes it: proc_wake) */
+        task_sleep_ms(p->daemon ? 500 : 10);                     /* (a signal sent wakes it: proc_wake) */
         breathe(p, 0);
     }
     return -4;                                                    /* EINTR: its handler runs now */
@@ -3309,19 +3315,21 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
          * no stale entry is left behind; a wake in between costs <= 10 ms.
          * A timeout due sooner ends the sleep then: a 1 ms wait (Java's
          * Thread.sleep(1), parkNanos) once took 10 ms */
-        uint32_t nap = 10;
+        /* (a service: until woken - task_sleep_if loses no wake - or 500 ms) */
+        uint32_t nap = p->daemon ? 500 : 10;
         if (timeout_ms >= 0) {
             int32_t left = (int32_t)(end - timer_ms());
             if (left < (int32_t)nap) nap = left > 0 ? (uint32_t)left : 1;
         }
         int slot = waiter_add(addr);
-        if (*addr == expected) task_sleep_ms(slot >= 0 ? nap : 1);
+        task_sleep_if(addr, expected, slot >= 0 ? nap : 1);
         if (slot >= 0) g_waiters[slot].addr = NULL;
     }
 }
 
 static int a_wake(volatile int* addr, int count) {
     int n = 0;
+    __sync_synchronize();                   /* (the caller's change to the word first: task_sleep_if) */
     for (int i = 0; i < WAITERS; i++) {
         if (g_waiters[i].addr != addr) continue;
         task_wake(g_waiters[i].pid);

@@ -125,6 +125,7 @@ int  task_ready(void);
 /* Real sleep: marks the calling task SLEEPING and does not resume it
  * until at least `ms` milliseconds have passed (or task_wake()). */
 void task_sleep_ms(uint32_t ms);
+void task_sleep_if(volatile int* addr, int expected, uint32_t ms);   /* unless *addr changed: no lost wake */
 
 /* Ends a task's sleep early (next scheduling pass). IRQ-safe: drivers
  * use it to wake whoever is waiting on their device. */

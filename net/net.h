@@ -168,6 +168,10 @@ void ip_loopback_drain(void);
  * now; wake the tasks in net_wait; frames queued for netd from other cores */
 void net_local_deliver(void);
 void net_wake_waiters(void);
+uint32_t net_nap(uint32_t want);
+void net_wait_gen(uint32_t gen, uint32_t max_ms);   /* net_wait, gen: kpipe_generation() before looking */
+void net_set_sig_intr(int (*fn)(void));   /* net_interrupted: an app's signal too, */
+void net_sockwait(int on);                  /* ... while in a socket call's wait */   /* a blocking wait's sleep: see net.c */
 void net_txq_stats(uint64_t* queued, uint64_t* dropped);
 
 #endif

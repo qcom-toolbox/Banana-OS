@@ -287,7 +287,7 @@ void kpipe_sleep(uint32_t gen, uint32_t ms) {
     int me = task_current_pid() + 1, slot = -1;
     for (int i = 0; i < WAITERS && slot < 0; i++)
         if (__sync_bool_compare_and_swap(&g_waiter[i], 0, me)) slot = i;
-    if (gen == g_gen) task_sleep_ms(slot >= 0 ? ms : (ms < 5 ? ms : 5));
+    task_sleep_if((volatile int*)&g_gen, (int)gen, slot >= 0 ? ms : (ms < 5 ? ms : 5));
     if (slot >= 0) g_waiter[slot] = 0;
 }
 

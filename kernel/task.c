@@ -996,6 +996,23 @@ void task_sleep_ms(uint32_t ms) {
     task_yield();
 }
 
+/* task_sleep_ms, unless *addr != expected: the check made once the task
+ * is marked asleep - so a waker that changes the word, then calls
+ * task_wake, either is seen here or finds it asleep (no wake is lost) */
+void task_sleep_if(volatile int* addr, int expected, uint32_t ms) {
+    if (ms == 0) ms = 1;
+    uint32_t until = timer_ms() + ms;
+    uintptr_t f = irq_save();
+    g_current->sleep_until_tick = until;
+    g_current->state = TASK_SLEEPING;
+    __sync_synchronize();
+    if (*addr != expected) { g_current->state = TASK_RUNNING; irq_restore(f); return; }
+    if (!g_have_sleeper || (int32_t)(until - g_next_wake) < 0) g_next_wake = until;
+    g_have_sleeper = 1;
+    irq_restore(f);
+    task_yield();
+}
+
 int task_crash_context(char name[TASK_NAME_MAX], uintptr_t* bottom, uintptr_t* top) {
     int c = cpu_id();
     task_t* t = c > 0 && c < SMP_MAX_CPUS ? g_ap[c].task : g_current;

@@ -7,6 +7,8 @@
 #include "../net/net.h"
 #include "../net/tcp.h"
 #include "../net/netlock.h"
+#include "app.h"
+#include "kfile.h"
 #include "smp.h"
 #include "spinlock.h"
 
@@ -97,8 +99,20 @@ static void step(void) { int d = net_lock_drop(); if (g_wait) g_wait(); net_lock
 
 /* a signal waits for the calling app: its blocking call ends with EINTR */
 static int (*g_intr)(void);
-void usock_set_intr(int (*fn)(void)) { g_intr = fn; }
+void usock_set_intr(int (*fn)(void)) { g_intr = fn; net_set_sig_intr(fn); }
 static int intr(void) { return g_intr && g_intr(); }
+
+/* one step of a blocking wait (ms): 50, or for a service 500 (it is woken
+ * by what it waits for - net_nap); never past the socket's own timeout */
+static uint32_t block_ms(const usock_t* s, uint32_t start) {
+    uint32_t w = app_cur_daemon() ? 500 : 50;
+    if (s->rcvtimeo) {
+        uint32_t gone = timer_ms() - start;
+        uint32_t left = gone >= s->rcvtimeo ? 1 : s->rcvtimeo - gone;
+        if (left < w) w = left;
+    }
+    return w;
+}
 
 static int net_errno(int e) {
     switch (e) {
@@ -228,7 +242,9 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
     if (s->state != S_LISTEN) { *err = -EINVAL; return NULL; }
     uint32_t start = timer_ms();
     for (;;) {
-        tcp_conn_t* c = tcp_accept(s->l, s->nonblock ? 0 : 50);
+        if (!s->nonblock) net_sockwait(1);
+        tcp_conn_t* c = tcp_accept(s->l, s->nonblock ? 0 : block_ms(s, start));
+        net_sockwait(0);
         if (c) {
             usock_t* n = (usock_t*)kzalloc(sizeof(usock_t));
             if (!n) { tcp_abort(c); *err = -ENOMEM; return NULL; }
@@ -305,9 +321,11 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
     uint32_t start = timer_ms();
     if (s->type == SOCK_DGRAM) {
         if (!s->udp_bound) return nb ? -EAGAIN : -ENOTCONN;
-        while (!s->qh) {
+        for (;;) {
+            uint32_t gen = kpipe_generation();
+            if (s->qh) break;
             if (nb || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) return -EAGAIN;
-            net_wait(10);
+            net_wait_gen(gen, net_nap(block_ms(s, start)));
             step();
             if (intr()) return -EINTR;
         }
@@ -332,7 +350,9 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
             if (r > 0) return tcp_peek(s->c, buf, len);
             if (r < 0) return 0;
         } else {
-            int r = tcp_recv(s->c, (uint8_t*)buf + got, len - got, nb ? 0 : 50);
+            if (!nb) net_sockwait(1);
+            int r = tcp_recv(s->c, (uint8_t*)buf + got, len - got, nb ? 0 : block_ms(s, start));
+            net_sockwait(0);
             if (r > 0) {
                 got += (uint32_t)r;
                 if (!(flags & MSG_WAITALL) || got == len) return (long)got;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "tcp.h"
+#include "../kernel/kfile.h"
 #include "kstring.h"
 #include "kheap.h"
 #include "timer.h"
@@ -1002,6 +1003,7 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
     NET_GUARD;
     uint32_t start = timer_ms();
     for (;;) {
+        uint32_t gen = kpipe_generation();      /* (before looking: net_wait_gen) */
         if (c->rb_len) {
             int n = take_rx(c, buf, max);
             /* data waiting returns at once, with no net_wait - so a big
@@ -1014,9 +1016,10 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
         if (c->fin_rcvd) return 0;
         if (c->err) return c->err;
         if (c->state == TCP_CLOSED) return NET_ERR_CLOSED;
-        if (timer_ms() - start >= timeout_ms) return NET_ERR_TIMEOUT;
+        uint32_t gone = timer_ms() - start;
+        if (gone >= timeout_ms) return NET_ERR_TIMEOUT;
         if (net_interrupted()) return NET_ERR_INTR;
-        net_wait(20);
+        net_wait_gen(gen, net_nap(timeout_ms - gone));
     }
 }
 
@@ -1120,6 +1123,7 @@ tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) {
     if (!l || !l->used) return NULL;
     uint32_t start = timer_ms();
     for (;;) {
+        uint32_t gen = kpipe_generation();      /* (before looking: net_wait_gen) */
         for (int i = 0; i < TCP_MAX_CONN; i++) {
             tcp_conn_t* c = &g_conns[i];
             if (c->used && c->listener == l &&
@@ -1128,9 +1132,10 @@ tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) {
                 return c;
             }
         }
-        if (timer_ms() - start >= timeout_ms) return NULL;
+        uint32_t gone = timer_ms() - start;
+        if (gone >= timeout_ms) return NULL;
         if (net_interrupted()) return NULL;
-        net_wait(20);
+        net_wait_gen(gen, net_nap(timeout_ms - gone));
     }
 }
 

@@ -566,10 +566,12 @@ An OpenSSH login is slower: 0.3 s before the server's first line
 (`sshd` starts `sshd-session`, which starts `sshd-auth`), the password
 check, and the rest of the exchange between those three processes.
 
-Open (follow-ups): idle servers still cost CPU - each waiting process
-wakes every 10 ms and polls the network card; their poll sets mix
-sockets and pipes, so they cannot just sleep until a packet comes. No
-TLS for Apache, no PHP.
+Idle servers (fixed after): a service now sleeps until a packet, a pipe
+or a signal wakes it (500 ms at most) instead of looking every 10-20 ms;
+with sshd, Apache and rdpd up and no one connected, 330 task switches a
+second more than with none (4535 before) and a CPU-bound job 1 % slower
+(94 % before) - `tools/test_idle_cpu_vm.py`. Still open: no TLS for
+Apache, no PHP.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

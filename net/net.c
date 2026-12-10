@@ -16,6 +16,8 @@
 #include "smp.h"
 #include "kheap.h"
 #include "../kernel/usock.h"
+#include "../kernel/kfile.h"
+#include "../kernel/app.h"
 
 const uint8_t ETH_BROADCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -185,6 +187,9 @@ void net_irq_notify(void) {
 
 /* the tasks sleeping in net_wait look again now (any core) */
 void net_wake_waiters(void) {
+    /* (and the services asleep in poll() on sockets and pipes at once: they
+     * wait for the pipes' generation, which this moves too) */
+    kfile_changed();
     for (int k = 0; k < TASK_MAX / 64; k++) {
         uint64_t w = g_waiters[k];
         for (int b = 0; w; b++, w >>= 1)
@@ -250,8 +255,9 @@ void net_poll(void) {
     txq_drain();                   /* (frames other cores sent) */
     usock_reap();                  /* (sockets other cores let go) */
     /* every card is drained (inactive ones just drop their frames) */
+    int frames = 0;
     for (int i = 0; i < g_ndevs; i++)
-        if (g_devs[i]->present) g_devs[i]->poll(g_devs[i]);
+        if (g_devs[i]->present) frames += g_devs[i]->poll(g_devs[i]);
     /* Local sockets and their TCP timers do not require a physical NIC. */
     ip_loopback_drain();
     ipv6_loopback_drain();
@@ -274,8 +280,20 @@ void net_poll(void) {
         tcp_flush();
         any = 1;
     }
-    if (any) net_wake_waiters();
+    /* (what came in: the sockets waited for may be ready - a sleeper is
+     * not woken by the card's interrupt alone, which comes before this) */
+    if (any || frames > 0) net_wake_waiters();
     g_in_poll = 0;
+}
+
+/* how long a blocking wait sleeps before it looks again by itself: a
+ * service (app_spawn_as, no window to keep painting) sleeps until woken -
+ * by the network, a pipe, a signal - or 500 ms; the rest 20 ms at most
+ * (net_wait keeps the desktop going meanwhile) */
+uint32_t net_nap(uint32_t want) {
+    uint32_t cap = app_cur_daemon() ? 500 : 20;
+    if (want > cap) want = cap;
+    return want ? want : 1;
 }
 
 void net_wait(uint32_t max_ms) {
@@ -296,6 +314,24 @@ void net_wait(uint32_t max_ms) {
     net_poll();
 }
 
+/* net_wait, for a caller that read kpipe_generation() before it looked
+ * for what it waits for: what came in since (net_wake_waiters moves that
+ * counter) ends the sleep at once - no wake is lost in between, so the
+ * sleep can be long (net_nap: a service's 500 ms) */
+void net_wait_gen(uint32_t gen, uint32_t max_ms) {
+    int vt = terminal_vt_get_active();
+    net_poll();
+    int held = net_lock_drop();
+    gui_poll();
+    terminal_vt_set_active(vt);
+    if (max_ms) {
+        kpipe_sleep(gen, max_ms);
+        terminal_vt_set_active(vt);
+    }
+    net_lock_take(held);
+    net_poll();
+}
+
 int net_wait_configured(uint32_t timeout_ms) {
     uint32_t start = timer_ms();
     while (!g_if.configured) {
@@ -307,7 +343,20 @@ int net_wait_configured(uint32_t timeout_ms) {
     return 1;
 }
 
+/* an app's blocking socket call (kernel/usock.c, net_sockwait) ends at
+ * once when a signal comes for it (EINTR), not at its next look - only
+ * there: a DNS lookup or a download is not cut short by one */
+static int (*g_sig_intr)(void);
+static volatile uint8_t g_sockwait[TASK_MAX];
+void net_set_sig_intr(int (*fn)(void)) { g_sig_intr = fn; }
+void net_sockwait(int on) {
+    int pid = task_current_pid();
+    if (pid >= 0 && pid < TASK_MAX) g_sockwait[pid] = (uint8_t)on;
+}
+
 int net_interrupted(void) {
+    int pid = task_current_pid();
+    if (pid >= 0 && pid < TASK_MAX && g_sockwait[pid] && g_sig_intr && g_sig_intr()) return 1;
     /* only the window (or console) the user is typing into can be ^C'd */
     if (gui_focused_vt() != terminal_vt_get_active()) return 0;
     return keyboard_try_getchar() == 3;
