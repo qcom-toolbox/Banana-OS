@@ -25,6 +25,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `readlink <link>` | Print where a symbolic link points |
 | `stat [-L] <path>...` | Everything about a file or folder: type, size, mode, owner, the three dates (`-L` follows links) |
 | `fsck [-f] [-y]` | Check the filesystem: the tree in memory, both metadata copies and the extents on the installed disk (`-f`: read every file back against its CRC-32C; `-y`: repair the tree, lost entries go to `/lost+found`) |
+| `zip [-r] [-9] [-q] <archive>.zip <files...>`, `unzip [-l\|-t] [-o] <archive>.zip [-d <folder>]`, `zipinfo`, `funzip` | ZIP archives: Info-ZIP's zip 3.0 and unzip 6.0 with Debian's security fixes (64-bit; `ports/infozip`). The 32-bit system has its own smaller `zip` and `unzip` |
 | `vmtools [on\|off\|time]` | Guest tools: the hypervisor, VMMouse, the QEMU guest agent (Proxmox), VMware's tools channel, VirtualBox's VMMDev and their state; `off` / `on` from the next start; `time` compares the host's clock with this one |
 | `pwd` | Print current directory (full absolute path) |
 | `cd [path]` | Change directory (no arg or `~` goes home, `..` up) |
@@ -68,8 +69,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `sensors` | The processor's temperature (Intel and AMD, real hardware) |
 | `gamepad` | The game controllers plugged in: sticks, triggers, buttons held |
 | `sched` | The scheduler's view: load average, and per task its nice value, weight, switches, wait for the processor, longest run |
-| `top` | Live CPU/RAM/process monitor (`q` to quit) |
-| `htop` | Colour monitor: a meter per CPU core, memory and disk, the tasks (`P`/`N`/`T` sort by CPU, PID, time; `q` quits) |
+| `htop`, `top` | htop 3.5.3 (64-bit; `ports/htop`): a meter per CPU core, memory, swap, load, the processes as a list or tree (F1 help, F3 search, F4 filter, F5 tree, F6 sort, F9 kill, `q` quits). The 32-bit system has its own smaller `top` and `htop` |
 | `free [-h\|-k\|-m\|-g]` | RAM: total, used, free, file data in RAM |
 | `df [-h\|-k\|-m] [-i]` | Disk space of `/` and the USB sticks: size, used, free (`-i`: files and folders) |
 | `ram_info [-t -u -h -f -p -m]` | Memory usage, including the kernel heap (`-h`) |

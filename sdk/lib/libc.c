@@ -64,6 +64,54 @@ void* memchr(const void* s, int c, size_t n) {
 size_t strlen(const char* s) { size_t n = 0; while (s[n]) n++; return n; }
 size_t strnlen(const char* s, size_t max) { size_t n = 0; while (n < max && s[n]) n++; return n; }
 char* strcpy(char* d, const char* s) { char* r = d; while ((*d++ = *s++)) ; return r; }
+static int lower_(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+char* strcasestr(const char* h, const char* n) {
+    size_t nl = strlen(n);
+    for (; *h; h++) {
+        size_t i = 0;
+        while (i < nl && h[i] && lower_((unsigned char)h[i]) == lower_((unsigned char)n[i])) i++;
+        if (i == nl) return (char*)h;
+    }
+    return nl ? NULL : (char*)h;
+}
+void* memmem(const void* hay, size_t hl, const void* nee, size_t nl) {
+    const unsigned char* h = hay;
+    if (!nl) return (void*)h;
+    for (size_t i = 0; i + nl <= hl; i++)
+        if (h[i] == *(const unsigned char*)nee && !memcmp(h + i, nee, nl)) return (void*)(h + i);
+    return NULL;
+}
+void* memrchr(const void* s, int c, size_t n) {
+    const unsigned char* p = s;
+    while (n--) if (p[n] == (unsigned char)c) return (void*)(p + n);
+    return NULL;
+}
+char* strchrnul(const char* s, int c) {
+    while (*s && *s != (char)c) s++;
+    return (char*)s;
+}
+/* <strings.h>: real functions (a configure script looks for them by linking) */
+int ffsll(long long i) {
+    unsigned long long v = (unsigned long long)i;
+    int n = 1;
+    if (!v) return 0;
+    while (!(v & 1)) { v >>= 1; n++; }
+    return n;
+}
+int ffsl(long i) { return ffsll((long long)(unsigned long)i); }
+int ffs(int i) { return ffsll((long long)(unsigned)i); }
+void bcopy(const void* src, void* dst, size_t n) { memmove(dst, src, n); }
+void bzero(void* p, size_t n) { memset(p, 0, n); }
+int bcmp(const void* a, const void* b, size_t n) { return memcmp(a, b, n); }
+/* (POSIX: the end of what was copied) */
+char* stpcpy(char* d, const char* s) { while ((*d = *s++)) d++; return d; }
+char* stpncpy(char* d, const char* s, size_t n) {
+    size_t i = 0;
+    for (; i < n && s[i]; i++) d[i] = s[i];
+    char* e = d + i;
+    for (; i < n; i++) d[i] = 0;
+    return e;
+}
 char* strncpy(char* d, const char* s, size_t n) {
     size_t i = 0;
     for (; i < n && s[i]; i++) d[i] = s[i];

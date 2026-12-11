@@ -48,6 +48,22 @@ int __banana_signbit(double x);
 #define isfinite(x) __builtin_isfinite(x)
 #define signbit(x) __builtin_signbit(x)
 #define isnormal(x) __builtin_isnormal(x)
+/* C99's quiet comparisons: false (and no exception) when either is a NaN */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define isgreater(x, y)      __builtin_isgreater(x, y)
+#define isgreaterequal(x, y) __builtin_isgreaterequal(x, y)
+#define isless(x, y)         __builtin_isless(x, y)
+#define islessequal(x, y)    __builtin_islessequal(x, y)
+#define islessgreater(x, y)  __builtin_islessgreater(x, y)
+#define isunordered(x, y)    __builtin_isunordered(x, y)
+#else
+#define isunordered(x, y)    (isnan(x) || isnan(y))
+#define isgreater(x, y)      (!isunordered(x, y) && (x) > (y))
+#define isgreaterequal(x, y) (!isunordered(x, y) && (x) >= (y))
+#define isless(x, y)         (!isunordered(x, y) && (x) < (y))
+#define islessequal(x, y)    (!isunordered(x, y) && (x) <= (y))
+#define islessgreater(x, y)  (!isunordered(x, y) && (x) != (y))
+#endif
 #define FP_NAN       0
 #define FP_INFINITE  1
 #define FP_ZERO      2

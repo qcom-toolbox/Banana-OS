@@ -389,6 +389,20 @@ int procfs_path(const char* path, char* out, int cap) {
         c = e;
     }
     if (strcmp(res, "/proc") && strncmp(res, "/proc/", 6)) return 0;
+    /* /proc/P/task/P[/...]: the process's main thread - the process's own
+     * files (Linux lists each thread there; here the main one) */
+    if (n > 6) {
+        const char* p0 = res + 6;
+        const char* e0 = p0;
+        while (*e0 && *e0 != '/') e0++;
+        if (!strncmp(e0, "/task/", 6)) {
+            const char* t = e0 + 6;
+            const char* te = t;
+            while (*te && *te != '/') te++;
+            int pid = parse_pid(p0, (int)(e0 - p0));
+            if (pid > 0 && parse_pid(t, (int)(te - t)) == pid) memmove((char*)e0, te, strlen(te) + 1);
+        }
+    }
     kstrlcpy(out, res, (size_t)cap);
     return 1;
 }
@@ -454,6 +468,7 @@ int procfs_kind(const char* apath) {
     if (!there) return 0;
     if (n == 1) return 2;
     if (in_list(g_pid_files, part[1], len[1])) return 1;
+    if (len[1] == 4 && !strncmp(part[1], "task", 4)) return 2;
     if ((len[1] == 3 && !strncmp(part[1], "exe", 3)) || (len[1] == 3 && !strncmp(part[1], "cwd", 3))) return 3;
     return 0;
 }
@@ -633,9 +648,37 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         int k = 0;
         for (; g_pid_files[k]; k++) if (index == k) { kstrlcpy(name, g_pid_files[k], (size_t)cap); *is_dir = 0; return 1; }
         if (index == k) { kstrlcpy(name, "exe", (size_t)cap); *is_dir = 0; return 1; }
+        if (index == k + 1) { kstrlcpy(name, "task", (size_t)cap); *is_dir = 1; return 1; }
         return 0;
     }
+    if (n == 2 && pl[1] == 4 && !strncmp(part[1], "task", 4)) {
+        int pid = pid_of(part[0], pl[0]);
+        if (index || pid <= 0) return 0;
+        ksnprintf(name, (size_t)cap, "%d", pid);
+        *is_dir = 1;
+        return 1;
+    }
     return 0;
+}
+
+/* who owns /proc/P and what is in it: the process's (effective) user and
+ * group, as on Linux - ps and htop read the user from there; 0 (root) for
+ * the rest of /proc */
+void procfs_owner(const char* apath, uint32_t* uid, uint32_t* gid) {
+    const char* part[3];
+    int pl[3];
+    *uid = *gid = 0;
+    if (strncmp(apath, "/proc", 5)) return;
+    int n = split(apath, part, pl);
+    if (n < 1 || n > 3) return;
+    int pid = pid_of(part[0], pl[0]);
+    if (pid <= 0) return;
+    procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
+    if (!ps) return;
+    int np = app_proc_snapshot(ps, PROC_MAX);
+    const procfs_proc_t* p = find_proc(ps, np, pid);
+    if (p) { *uid = p->euid; *gid = p->egid; }
+    kfree(ps);
 }
 
 int procfs_link(const char* apath, char* out, int cap) {

@@ -240,6 +240,8 @@ static void cmd_fsck(int argc, char** argv) {
     }
 }
 
+/* zip / unzip: on the 64-bit system Info-ZIP's in ring 3 (ports/infozip) */
+#ifndef __x86_64__
 /* ── zip / unzip (kernel/zip.c) ──────────────────────────────────── */
 
 /* p made absolute (the shell's folder in front of a relative one) */
@@ -374,6 +376,7 @@ static void cmd_unzip(int argc, char** argv) {
     terminal_write_color(b, st.failed ? VGA_COLOR_YELLOW : VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
     terminal_putchar('\n');
 }
+#endif /* !__x86_64__ */
 
 /* ── clip: the clipboard from the shell (Windows has the same name) ───── */
 
@@ -445,8 +448,10 @@ int fscmd_dispatch(const char* line) {
     else if (strcmp(argv[0], "readlink") == 0) cmd_readlink(argc, argv);
     else if (strcmp(argv[0], "stat") == 0) cmd_stat(argc, argv);
     else if (strcmp(argv[0], "fsck") == 0 || strcmp(argv[0], "e2fsck") == 0) cmd_fsck(argc, argv);
+#ifndef __x86_64__
     else if (strcmp(argv[0], "zip") == 0) cmd_zip(argc, argv);
     else if (strcmp(argv[0], "unzip") == 0) cmd_unzip(argc, argv);
+#endif
     else if (strcmp(argv[0], "screenshot") == 0) cmd_screenshot(argc, argv);
     else if (strcmp(argv[0], "clip") == 0) cmd_clip(argc, argv, line);
     else done = 0;

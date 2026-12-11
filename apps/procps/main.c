@@ -14,6 +14,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <pwd.h>
 
 static banana_procinfo_t* g_p;
 static int g_n;
@@ -74,7 +75,7 @@ static const col_t COLS[] = {
     { "cmd", "CMD", 0 }, { "args", "COMMAND", 0 }, { "command", "COMMAND", 0 }, { "wchan", "WCHAN", -12 },
     { "rss", "RSS", 6 }, { "rsz", "RSZ", 6 }, { "vsz", "VSZ", 7 }, { "sz", "SZ", 6 }, { "etime", "ELAPSED", 11 },
     { "time", "TIME", 8 }, { "cputime", "TIME", 8 }, { "user", "USER", -8 }, { "euser", "EUSER", -8 },
-    { "uid", "UID", 5 }, { "nlwp", "NLWP", 4 }, { "thcount", "THCNT", 5 }, { "pcpu", "%CPU", 4 }, { "%cpu", "%CPU", 4 },
+    { "uid", "UID", 5 }, { "euid", "EUID", 5 }, { "ruid", "RUID", 5 }, { "ruser", "RUSER", -8 }, { "nlwp", "NLWP", 4 }, { "thcount", "THCNT", 5 }, { "pcpu", "%CPU", 4 }, { "%cpu", "%CPU", 4 },
     { "pmem", "%MEM", 4 }, { "%mem", "%MEM", 4 }, { "ni", "NI", 3 }, { "nice", "NI", 3 }, { "pri", "PRI", 3 },
     { "f", "F", 1 }, { "c", "C", 2 }, { "stime", "STIME", -5 }, { "start", "START", -5 }, { "lstart", "STARTED", -24 },
     { "pending", "PENDING", 16 }, { "uip", "UIP", 10 }, { "sched", "T", 1 },
@@ -86,6 +87,26 @@ static const col_t* col_find(const char* k) {
 }
 
 static unsigned long long g_ram;
+
+/* the owner (effective, or real with real=1) as /proc/PID/status says;
+ * 0 (root) for the system's own tasks, which have none */
+static unsigned owner_uid(int pid, int real) {
+    char path[32], line[128];
+    snprintf(path, sizeof path, "/proc/%d/status", pid);
+    FILE* f = fopen(path, "r");
+    unsigned r = 0, e = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "Uid: %u %u", &r, &e) == 2) break;
+    fclose(f);
+    return real ? r : e;
+}
+
+static void user_name(unsigned uid, char* out, size_t cap) {
+    struct passwd* pw = getpwuid((uid_t)uid);
+    if (pw && pw->pw_name) snprintf(out, cap, "%s", pw->pw_name);
+    else snprintf(out, cap, "%u", uid);
+}
 
 static void field(const col_t* c, const banana_procinfo_t* p, char* out, size_t cap) {
     const char* k = c->key;
@@ -112,8 +133,10 @@ static void field(const col_t* c, const banana_procinfo_t* p, char* out, size_t 
         unsigned long long sec = p->cpu_ms / 1000;
         snprintf(out, cap, "%02llu:%02llu:%02llu", sec / 3600, sec / 60 % 60, sec % 60);
     }
-    else if (!strcmp(k, "user") || !strcmp(k, "euser")) snprintf(out, cap, "banana");
-    else if (!strcmp(k, "uid")) snprintf(out, cap, "1000");
+    else if (!strcmp(k, "user") || !strcmp(k, "euser")) user_name(owner_uid(p->pid, 0), out, cap);
+    else if (!strcmp(k, "ruser")) user_name(owner_uid(p->pid, 1), out, cap);
+    else if (!strcmp(k, "uid") || !strcmp(k, "euid")) snprintf(out, cap, "%u", owner_uid(p->pid, 0));
+    else if (!strcmp(k, "ruid")) snprintf(out, cap, "%u", owner_uid(p->pid, 1));
     else if (!strcmp(k, "nlwp") || !strcmp(k, "thcount")) snprintf(out, cap, "%u", p->threads);
     else if (!strcmp(k, "pcpu") || !strcmp(k, "%cpu")) snprintf(out, cap, "%u.0", p->cpu_pct);
     else if (!strcmp(k, "pmem") || !strcmp(k, "%mem")) snprintf(out, cap, "%.1f", g_ram ? 100.0 * (double)p->mem / (double)g_ram : 0.0);
@@ -156,7 +179,7 @@ static int ps_main(int argc, char** argv) {
                     if (!val) { fprintf(stderr, "ps: -%c needs a value\n", *c); return 1; }
                 }
                 switch (*c) {
-                case 'e': case 'A': all = 1; break;
+                case 'e': case 'A': all = 1; notty_too = 1; break;   /* every process */
                 case 'a': all = 1; break;
                 case 'x': notty_too = 1; break;
                 case 'f': fmt = "uid,pid,ppid,c,stime,tty,time,cmd"; break;

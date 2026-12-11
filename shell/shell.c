@@ -833,6 +833,7 @@ static void cmd_hw_info(const char* args) {
     }
 }
 
+#ifndef __x86_64__                     /* (print_uptime and top: the 32-bit system only) */
 static void fmt_u32(char* dst, int dstlen, uint32_t v) {
     char tmp[16];
     char* s = u32_to_str(v, tmp, sizeof(tmp));
@@ -841,7 +842,6 @@ static void fmt_u32(char* dst, int dstlen, uint32_t v) {
     dst[i] = '\0';
 }
 
-#ifndef __x86_64__
 static void print_uptime(void) {
     uint32_t sec = timer_ticks() / 100;
     uint32_t h = sec / 3600;
@@ -858,6 +858,8 @@ static void print_uptime(void) {
 
 #endif
 
+/* top: on the 64-bit system htop in ring 3 (ports/htop) */
+#ifndef __x86_64__
 static void draw_bar(uint32_t val, uint32_t max) {
     int bars = (max == 0) ? 0 : (val * 10) / max;
     if (bars > 10) bars = 10;
@@ -1012,6 +1014,7 @@ static void cmd_top(void) {
         }
     }
 }
+#endif /* !__x86_64__ */
 
 /* help: the pages live in shell/help.c */
 static void cmd_help(const char* args) { help_command(args); }
@@ -2870,7 +2873,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strcmp(line, "uptime")   == 0) { cmd_uptime();     return; }
 #endif
     if (k_strcmp(line, "boottime") == 0) { cmd_boottime();   return; }
+#ifndef __x86_64__
     if (k_strcmp(line, "top")      == 0) { cmd_top();        return; }
+#endif
     if (k_strcmp(line, "exit")     == 0) { cmd_exit();       return; }
     if (k_strcmp(line, "start")    == 0) { cmd_startx();     return; }
     if (k_strcmp(line, "stop")     == 0) { cmd_stopx();      return; }

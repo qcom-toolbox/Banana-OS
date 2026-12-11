@@ -223,6 +223,8 @@ static void cmd_df(int argc, char** argv) {
     terminal_putchar('\n');
 }
 
+/* htop: on the 64-bit system the real htop in ring 3 (ports/htop) */
+#ifndef __x86_64__
 /* ── htop: top in colour ──────────────────────────────────────────── */
 
 static void put_n(char c, int n, uint8_t fg, uint8_t bg) {
@@ -412,6 +414,7 @@ static void cmd_htop(void) {
         }
     }
 }
+#endif /* !__x86_64__ */
 
 /* gamepad: the game controllers plugged in and what they are doing */
 static void cmd_gamepad(void) {
@@ -601,7 +604,9 @@ int moncmd_dispatch(const char* line) {
 #endif
     if (strcmp(argv[0], "swap") == 0) { cmd_swap(argc, argv); return 1; }
     if (strcmp(argv[0], "df") == 0) { cmd_df(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(argv[0], "htop") == 0) { cmd_htop(); return 1; }
+#endif
     if (strcmp(argv[0], "sched") == 0) { cmd_sched(); return 1; }
     if (strcmp(argv[0], "lscpu") == 0) { cmd_lscpu(); return 1; }
     if (strcmp(argv[0], "sensors") == 0) { cmd_sensors(); return 1; }

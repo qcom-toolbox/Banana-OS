@@ -14,6 +14,13 @@ size_t strlen(const char* s);
 size_t strnlen(const char* s, size_t max);
 char*  strcpy(char* dst, const char* src);
 char*  strncpy(char* dst, const char* src, size_t n);
+char*  stpcpy(char* dst, const char* src);
+char*  stpncpy(char* dst, const char* src, size_t n);
+/* (common extensions, as glibc and musl have them) */
+char*  strcasestr(const char* hay, const char* needle);
+void*  memmem(const void* hay, size_t hlen, const void* needle, size_t nlen);
+void*  memrchr(const void* s, int c, size_t n);
+char*  strchrnul(const char* s, int c);
 char*  strcat(char* dst, const char* src);
 char*  strncat(char* dst, const char* src, size_t n);
 int    strcmp(const char* a, const char* b);
@@ -42,3 +49,5 @@ char*  strsignal(int sig);
 }
 #endif
 #endif
+/* (as glibc: <strings.h> comes with it - bcopy, bzero, ffs...) */
+#include <strings.h>

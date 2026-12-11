@@ -1413,6 +1413,7 @@ static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t siz
     u->ino = h;
     u->dev = 0xFFFEu;                                  /* (a filesystem of its own) */
     u->atime = u->mtime = u->ctime = rtc_now();
+    procfs_owner(pp, &u->uid, &u->gid);
 }
 
 static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {

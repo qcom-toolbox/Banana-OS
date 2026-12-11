@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -646,6 +646,57 @@ OpenSSL and all of FreeRDP's codecs, statically linked. The server costs
 more CPU than the kernel's while someone watches - it compares the whole
 screen each frame and encodes the change - but it compresses, takes
 several clients and speaks every client's codecs. Idle (`tools/test_idle_cpu_vm.py`), with sshd, Apache and rdpd up and no one connected: 470-474 task switches a second more than with nothing started (330 with the kernel's rdpd) and a CPU-bound job 1 % slower, as before; the capture thread sleeps while no one is connected, so the rest is FreeRDP's own threads waiting.
+
+### top / htop and zip / unzip: htop and Info-ZIP (done, 64-bit)
+
+The kernel's own `top`, `htop`, `zip` and `unzip` (`shell/shell.c`,
+`shell/moncmds.c`, `shell/fscmds.c`, reached through `kcmd`) are replaced
+on the 64-bit system by ports, in ring 3:
+
+- **htop 3.5.3** (`ports/htop`): `/bin/htop`, and `/bin/top` runs it too.
+  Its Linux backend reads everything from `/proc`; for it `/proc` gained
+  `/proc/P/task/P/` (the main thread: Linux lists each thread there, htop
+  reads its `stat` from there) and `/proc/P` now belongs to the process's
+  user, as on Linux (`stat()` said root for every process, so htop's USER
+  column was wrong). `linux/capability.h` is a small stand-in
+  (`ports/htop/compat`): there are no capabilities, the call fails and
+  htop shows none.
+- **Info-ZIP zip 3.0 and unzip 6.0** (`ports/infozip`), with Debian's
+  patches (zip 3.0-16, unzip 6.0-32): Info-ZIP never released the
+  security fixes (CVE-2014-8139 to CVE-2022-0530, the zip-bomb checks);
+  Debian carries them. `/bin/zip`, `/bin/unzip`, `/bin/zipinfo`,
+  `/bin/funzip`. unzip's own configure is skipped: its tests declare
+  nothing, so GCC 14 fails them all and it turned off errno, directories,
+  fchmod... - the build gives the options itself.
+
+The 32-bit kernel keeps its own four commands (step 3). The kernel's ZIP
+code (`kernel/zip.c`) stays: packages and the selftest use it.
+
+The C library gained what the ports needed, all standard: `stpcpy`,
+`stpncpy`, `strcasestr`, `memmem`, `memrchr`, `strchrnul`; `ffs`, `ffsl`,
+`ffsll`, `bcopy`, `bzero`, `bcmp` (`<strings.h>`, which `<string.h>` now
+brings in, as glibc's does); C99's `isgreater` and the other quiet
+comparisons (`<math.h>`). `ps -e` / `-A` lists every process now (it left
+out those with no terminal), and `ps` shows each process's own user (it
+printed "banana" for all) - new columns `ruser`, `ruid`, `euid`.
+
+`tools/test_htop_zip_vm.py`: 11 checks - htop's screen is played back
+from its output by a small terminal emulator in the test (meters, both
+cores, tasks, the process list with users); a 5 MB folder (200 text
+files, 2 MB random, an accented name) zipped, listed, tested and
+unzipped back identical; unzip refuses `../`; `ps` shows Apache as
+`www-data`.
+
+| (QEMU TCG, 2 cores) | kernel's | Info-ZIP |
+|---|---|---|
+| `zip -r` of the folder | 0.89 s | 1.47-1.59 s |
+| `unzip` of it | 0.23 s | 0.52-0.54 s |
+| the archive | 3 245 282 bytes | 3 270 527 bytes |
+
+Info-ZIP takes longer: every read and write is a system call from ring 3
+(the kernel's command read the files directly), and it writes a
+temporary archive and renames it. The packages: htop 0.76 MB, Info-ZIP
+0.90 MB.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

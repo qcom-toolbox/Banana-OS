@@ -36,5 +36,7 @@ char* procfs_read(const char* apath, uint32_t* len);
 int  procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir);
 /* a link's target (self -> 42, exe -> the program): its length, -1 */
 int  procfs_link(const char* apath, char* out, int cap);
+/* /proc/P...'s owner: the process's user and group (0 elsewhere) */
+void procfs_owner(const char* apath, uint32_t* uid, uint32_t* gid);
 
 #endif
