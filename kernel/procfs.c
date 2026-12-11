@@ -331,9 +331,9 @@ static int tty_nr(const banana_procinfo_t* i) { return i->tty >= 0 && i->tty < 0
 static void gen_pid_stat(sb_t* s, const procfs_proc_t* p) {
     const banana_procinfo_t* i = &p->i;
     unsigned long long ut = i->cpu_ms / (1000 / USER_HZ), st = i->start_ms / (1000 / USER_HZ);
-    sb_printf(s, "%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %llu 0 0 0 20 0 %u 0 %llu %llu %llu ",
+    sb_printf(s, "%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %llu 0 0 0 %d %d %u 0 %llu %llu %llu ",
               i->pid, i->name, state_of(i), i->ppid, i->pgid, i->sid, tty_nr(i), i->tpgid,
-              ut, i->threads, st, i->mem, i->mem / 4096);
+              ut, 20 + p->nice, p->nice, i->threads, st, i->mem, i->mem / 4096);
     sb_puts(s, "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
 }
 static void gen_pid_status(sb_t* s, const procfs_proc_t* p) {

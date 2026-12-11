@@ -317,7 +317,7 @@ kernel/appbin.o64: $(foreach a,$(APPS),apps/$(a)/$(a)-x86_64.bpk.z) build/builti
 # installed at boot, their commands in /bin (bin= in their manifests).
 # kernel/appbin.asm and kernel/builtin_apps.c take the list from
 # build/ports64.inc and build/ports64.h, made from PORTS64.
-PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip
+PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip util-linux
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
 OPTPORTS64 = neovim git
@@ -389,12 +389,12 @@ kernel/buildinfo.o kernel/buildinfo.o64: build/build_info.h
 ports-config-input:
 build/ports64.inc: Makefile ports-config-input
 	mkdir -p build
-	{ $(foreach p,$(PORTS64) $(OPTPORTS64),printf 'global port_%s, port_%s_end\nalign 16\nport_%s: incbin "ports/%s/build/%s-x86_64.bpk.z"\nport_%s_end:\n' $(p) $(p) $(p) $(p) $(p) $(p);) \
+	{ $(foreach p,$(PORTS64) $(OPTPORTS64),printf 'global port_%s, port_%s_end\nalign 16\nport_%s: incbin "ports/%s/build/%s-x86_64.bpk.z"\nport_%s_end:\n' $(subst -,_,$(p)) $(subst -,_,$(p)) $(subst -,_,$(p)) $(p) $(p) $(subst -,_,$(p));) \
 	  $(foreach a,$(APPS64),printf 'global port_%s, port_%s_end\nalign 16\nport_%s: incbin "apps/%s/%s-x86_64.bpk.z"\nport_%s_end:\n' $(a) $(a) $(a) $(a) $(a) $(a);) } > $@.tmp
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 build/ports64.h: Makefile ports-config-input
 	mkdir -p build
-	{ $(foreach p,$(PORTS64) $(APPS64),echo 'PORT($(p))';) $(foreach p,$(OPTPORTS64),echo 'OPTPORT($(p))';) } > $@.tmp
+	{ $(foreach p,$(PORTS64) $(APPS64),echo 'PORT($(subst -,_,$(p)), "$(p)")';) $(foreach p,$(OPTPORTS64),echo 'OPTPORT($(subst -,_,$(p)), "$(p)")';) } > $@.tmp
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 kernel/builtin_apps.o64: build/ports64.h
 

@@ -18,6 +18,7 @@ extern "C" {
 #define O_DIRECTORY 0200000
 #define O_NOFOLLOW  0400000
 #define O_NOATIME   01000000
+#define O_DIRECT    040000      /* (accepted; the cache is not bypassed) */
 #define O_SYNC      04010000
 #define O_DSYNC     010000
 #define O_NOCTTY    0400

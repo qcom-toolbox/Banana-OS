@@ -843,6 +843,14 @@ typedef struct banana_api {
     /* the machine's name, kept in /etc/hostname (root only, 64-bit):
      * 0, -1 (not root), -22 (1-63 letters, digits, hyphens), -5 (not saved) */
     int  (*sethostname)(const char* name);
+    /* the kernel's log (64-bit): its last len bytes (at most 64 KiB) into
+     * buf; the bytes written (klogctl, dmesg) */
+    int  (*klog_read)(char* buf, int len);
+    /* a process's nice value, -20 .. 19 (64-bit): set 0 answers it, set 1
+     * changes it to nice - lower than it was only for root, another user's
+     * process neither; *out: the value after. pid 0: the caller. 0, or -3
+     * (no such process), -1 (EPERM), -13 (EACCES: lower needs root) */
+    int  (*proc_nice)(int pid, int set, int nice, int* out);
 } banana_api_t;
 
 #define BANANA_INJECT_KEY   1

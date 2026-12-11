@@ -18,6 +18,7 @@ typedef struct {
     banana_procinfo_t i;
     uint32_t ruid, euid, rgid, egid;
     char     exe[128];
+    int      nice;                  /* -20 .. 19 */
 } procfs_proc_t;
 int  app_proc_snapshot(procfs_proc_t* out, int max);   /* how many */
 /* app system calls counted by where they ran: a table as text (/proc/syscalls, kernel/app.c) */

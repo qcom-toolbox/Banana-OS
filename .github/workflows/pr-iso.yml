@@ -103,9 +103,11 @@ jobs:
             ports/htop/build
             ports/infozip/src
             ports/infozip/build
+            ports/util-linux/src
+            ports/util-linux/build
             ports/apache2/src
             ports/apache2/build
-          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
+          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'ports/util-linux/*', 'ports/util-linux/compat/linux/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
           restore-keys: unix-ports-v2-
 
       - name: Download audited LibJS worker

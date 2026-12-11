@@ -1047,6 +1047,7 @@ int netcmd_dispatch(const char* line) {
     if (strcmp(c, "wallpaper") == 0)                 { cmd_wallpaper(argc, argv); return 1; }
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }
     if (strcmp(c, "lsinput") == 0)                   { input_list(); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: util-linux's, klogctl: klog_read) */
     if (strcmp(c, "dmesg") == 0) {                   /* the kernel log, the last 64 KiB */
         char* b = kmalloc(65536 + 1);
         if (!b) { terminal_writeln("dmesg: out of memory"); return 1; }
@@ -1058,6 +1059,7 @@ int netcmd_dispatch(const char* line) {
         kfree(b);
         return 1;
     }
+#endif
     if (strcmp(c, "usb") == 0) {
         if (argc >= 2 && strcmp(argv[1], "rescan") == 0) { usb_rescan(); usb_list(); }
         else terminal_writeln("usage: usb rescan     (lsusb lists devices)");

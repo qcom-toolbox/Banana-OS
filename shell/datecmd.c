@@ -209,6 +209,8 @@ static int num(const char* t) { uint32_t v = 0; return k_parse_u32(t, &v) && v <
 
 /* cal [month [year]] | cal year: a month as a calendar, weeks from Monday,
  * today in reverse (like Linux's cal -m) */
+/* cal: on the 64-bit system util-linux's in ring 3 */
+#ifndef __x86_64__
 static int cmd_cal(int argc, char** argv) {
     rtc_datetime_t now;
     int ty = 2026, tm = 1, td = 0;
@@ -246,10 +248,13 @@ static int cmd_cal(int argc, char** argv) {
     }
     return 1;
 }
+#endif /* !__x86_64__ */
 
 int datecmd_dispatch(int argc, char** argv) {
     if (argc < 1) return 0;
+#ifndef __x86_64__
     if (!strcmp(argv[0], "cal")) return cmd_cal(argc, argv);
+#endif
     if (!strcmp(argv[0], "date")) return cmd_date(argc, argv);
     if (!strcmp(argv[0], "timezone") || !strcmp(argv[0], "tz")) return cmd_timezone(argc, argv);
     return 0;

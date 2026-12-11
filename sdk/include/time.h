@@ -34,6 +34,7 @@ struct tm* localtime_r(const time_t* t, struct tm* out);
 struct tm* gmtime_r(const time_t* t, struct tm* out);
 time_t     mktime(struct tm* tm);
 size_t     strftime(char* buf, size_t max, const char* fmt, const struct tm* tm);
+char*      strptime(const char* s, const char* fmt, struct tm* tm);
 
 /* POSIX clocks, with the system timer's millisecond resolution */
 #ifndef _STRUCT_TIMESPEC

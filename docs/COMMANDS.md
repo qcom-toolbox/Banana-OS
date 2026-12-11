@@ -54,7 +54,9 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `time <command>` | Run a command and print its wall-clock time |
 | `uptime` | Show uptime and the load average (1, 5, 15 minutes) |
 | `nice [-n N] command` | Run a command with its nice value raised by N (default 10; negative = more processor time); `nice` alone shows it |
-| `renice [-n] N pid...` | Set the nice value (-20 .. 19) of running tasks |
+| `renice [-n] N -p pid...` | Set the nice value (-20 .. 19) of running processes. A user may raise their own processes' only; lowering it, or another user's, needs root (`doas renice`). On the 64-bit system it is util-linux's `renice` |
+| `cal [[month] year]` | A month as a calendar (`-3`: three months, `-y` or a year alone: the whole year, `-j`: days of the year). On the 64-bit system util-linux's `cal` |
+| `dmesg` | The kernel's log (the last 64 KiB). On the 64-bit system util-linux's `dmesg`: `-T` times of day, `-x`, `--since`... |
 | `kptest <picture> <svg> [s]` | Checks kernel preemption: tasks decode the picture and draw the SVG at once, preempted inside that code; every result must match |
 | `lscpu` | Processors: physical cores, hardware threads (Hyper-Threading), packages, performance / efficient cores, each one's load |
 | `adb devices / shell / push / pull / install / logcat / reboot` | Android phones over USB (USB debugging on) |

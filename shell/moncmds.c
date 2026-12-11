@@ -565,6 +565,8 @@ static void cmd_sched(void) {
 }
 
 /* renice N pid...: another share of the processor for running tasks */
+/* renice: on the 64-bit system util-linux's in ring 3 (setpriority: proc_nice) */
+#ifndef __x86_64__
 static void cmd_renice(int argc, char** argv) {
     int i = 1;
     if (i < argc && strcmp(argv[i], "-n") == 0) i++;
@@ -587,6 +589,7 @@ static void cmd_renice(int argc, char** argv) {
         terminal_writeln(b);
     }
 }
+#endif /* !__x86_64__ */
 
 int moncmd_dispatch(const char* line) {
     char buf[256];
@@ -625,6 +628,8 @@ int moncmd_dispatch(const char* line) {
         terminal_writeln(rep);
         return 1;
     }
+#ifndef __x86_64__
     if (strcmp(argv[0], "renice") == 0) { cmd_renice(argc, argv); return 1; }
+#endif
     return 0;
 }

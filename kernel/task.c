@@ -83,6 +83,8 @@ typedef struct task {
     uint32_t     weight;                  /* from nice: 1024 at 0 */
     int          prio;
     int          nice, nice_set;          /* nice_set: chosen by the user (inherited by its threads) */
+    int          base, unice;             /* its class's nice (task_set_priority), and the user's on top:
+                                           * nice = base + unice once nice_set (unice: what setpriority sees) */
     uint64_t     switched_in;             /* counter when it last got the boot core */
     uint64_t     longest_cyc;             /* longest run without a switch */
     uint64_t     ready_tsc;               /* when it became ready (0: not waiting) */
@@ -911,6 +913,8 @@ int task_create_stack(const char* name, void (*entry)(void), uint32_t stack_byte
     t->cwd = g_current ? g_current->cwd : 0;          /* (a new task starts where its creator is) */
     t->fs_cred = NULL;                                /* (the kernel's rights: an app's call sets its own) */
     t->nice_set = g_current && g_current != &g_idle && g_current->nice_set;
+    t->base = t->nice_set ? g_current->base : 0;
+    t->unice = t->nice_set ? g_current->unice : 0;
     set_nice(t, t->nice_set ? g_current->nice : 0);
     t->switched_in = 0;
     t->longest_cyc = 0;
@@ -1222,9 +1226,9 @@ int task_is_background(void) {
 void task_set_priority(int prio) {
     task_t* t = g_current;
     if (!t || t == &g_idle || prio < TASK_PRIO_HIGH || prio > TASK_PRIO_BACKGROUND) return;
-    if (t->nice_set) return;                /* the user's choice stays */
     account(t);
-    set_nice(t, nice_of(prio));
+    t->base = nice_of(prio);
+    set_nice(t, t->nice_set ? t->base + t->unice : t->base);   /* (the user's choice stays, on top) */
 }
 
 /* the cores task pid may run app code on (sched_setaffinity): bit c is core
@@ -1264,12 +1268,31 @@ int task_set_nice(int pid, int nice) {
     if (t == g_current) account(t);
     set_nice(t, nice);
     t->nice_set = 1;
+    t->unice = t->nice - t->base;
     return 0;
 }
 
 int task_get_nice(int pid) {
     if (pid < 0 || pid >= g_count || g_tasks[pid].state == TASK_UNUSED) return 0;
     return g_tasks[pid].nice;
+}
+
+int task_set_unice(int pid, int unice) {
+    if (pid < 0 || pid >= g_count) return -1;
+    task_t* t = &g_tasks[pid];
+    if (t->state == TASK_UNUSED) return -1;
+    if (unice < TASK_NICE_MIN) unice = TASK_NICE_MIN;
+    if (unice > TASK_NICE_MAX) unice = TASK_NICE_MAX;
+    if (t == g_current) account(t);
+    t->unice = unice;
+    t->nice_set = 1;
+    set_nice(t, t->base + unice);
+    return 0;
+}
+
+int task_get_unice(int pid) {
+    if (pid < 0 || pid >= g_count || g_tasks[pid].state == TASK_UNUSED) return 0;
+    return g_tasks[pid].nice_set ? g_tasks[pid].unice : 0;
 }
 
 int task_should_yield(void) {

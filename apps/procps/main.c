@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <sys/resource.h>
 
 static banana_procinfo_t* g_p;
 static int g_n;
@@ -90,6 +91,13 @@ static unsigned long long g_ram;
 
 /* the owner (effective, or real with real=1) as /proc/PID/status says;
  * 0 (root) for the system's own tasks, which have none */
+/* its nice value (0: unknown) */
+static int proc_nice(int pid) {
+    errno = 0;
+    int n = getpriority(PRIO_PROCESS, (id_t)pid);
+    return errno ? 0 : n;
+}
+
 static unsigned owner_uid(int pid, int real) {
     char path[32], line[128];
     snprintf(path, sizeof path, "/proc/%d/status", pid);
@@ -140,8 +148,8 @@ static void field(const col_t* c, const banana_procinfo_t* p, char* out, size_t 
     else if (!strcmp(k, "nlwp") || !strcmp(k, "thcount")) snprintf(out, cap, "%u", p->threads);
     else if (!strcmp(k, "pcpu") || !strcmp(k, "%cpu")) snprintf(out, cap, "%u.0", p->cpu_pct);
     else if (!strcmp(k, "pmem") || !strcmp(k, "%mem")) snprintf(out, cap, "%.1f", g_ram ? 100.0 * (double)p->mem / (double)g_ram : 0.0);
-    else if (!strcmp(k, "ni") || !strcmp(k, "nice")) snprintf(out, cap, "0");
-    else if (!strcmp(k, "pri")) snprintf(out, cap, "80");
+    else if (!strcmp(k, "ni") || !strcmp(k, "nice")) snprintf(out, cap, "%d", proc_nice(p->pid));
+    else if (!strcmp(k, "pri")) snprintf(out, cap, "%d", 80 + proc_nice(p->pid));
     else if (!strcmp(k, "f")) snprintf(out, cap, "0");
     else if (!strcmp(k, "c")) snprintf(out, cap, "0");
     else if (!strcmp(k, "stime") || !strcmp(k, "start") || !strcmp(k, "lstart")) {

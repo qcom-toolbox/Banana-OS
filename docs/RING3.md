@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -733,6 +733,49 @@ name refused.
 About 40 ms more a `df` and 14 ms more a `hostname`: coreutils is one
 1.5 MB program for all its commands, loaded each time, and `df` reads
 `/proc/mounts` and asks `statfs` per file system.
+
+### cal, dmesg and renice: util-linux's (done, 64-bit)
+
+`ports/util-linux` builds util-linux 2.42's `cal`, `dmesg` and `renice`
+(`renice` has no `--enable` switch, so the port compiles its one file
+against util-linux's libcommon). What they needed of the system:
+
+- **`klog_read`** (a new call, 64-bit): the kernel's log, its last 64 KiB.
+  The C library's `klogctl` (`<sys/klog.h>`) gives it as Linux's
+  syslog(2) does, `<6>[    1.234000] text` a line, from the kernel's
+  `[    1.234] text` - so `dmesg` reads the times and its options work.
+- **`proc_nice`** (a new call, 64-bit): `getpriority`/`setpriority`
+  answered 0 and did nothing before. Each task now keeps the user's nice
+  apart from its class's (a program on a terminal runs 6 behind the
+  desktop): the kernel runs it at class + user's; `getpriority`,
+  `/proc/PID/stat` and `ps -o ni` show the user's, 0 to start with, as on
+  Linux. A user may only raise their own processes' nice; lowering it or
+  touching another user's needs root. coreutils' `nice` works through it
+  too (`nice -n 7 prog` starts it at 7).
+- The SDK gained what util-linux asks of a Linux C library: `<err.h>`
+  (err, warn...: weak, so a program's own wins), `strptime`, `<paths.h>`,
+  `<sys/ttydefaults.h>`, `<sys/syslog.h>`, syslog's facilities,
+  `timersub` and the other timeval macros, `struct timeval` in
+  `<sys/types.h>`, `ENOTBLK`, `O_DIRECT` (no effect), `PR_GET_DUMPABLE`
+  (1: util-linux reads no environment variables otherwise).
+- A port's name may have a hyphen now (`port_util_linux` in the kernel's
+  symbols, "util-linux" as the package).
+
+The kernel's `cal`, `dmesg` and `renice` stay for the 32-bit system.
+
+`tools/test_utillinux_vm.py`: 8 checks - cal's February 2024, -3, a year,
+-j; dmesg's boot lines with their times; renice of one's own process to 5
+(ps and /proc show it), not back to 2, root's -3, not root's process
+(EPERM), not a missing one; `nice -n 7`.
+
+| (QEMU TCG, 2 cores; 20 runs, two passes) | kernel's | util-linux's |
+|---|---|---|
+| `dmesg` | 0.55-0.83 s | 1.11-1.32 s |
+| `cal` | 0.58-0.85 s | 0.87-1.07 s |
+| `renice` | 0.49 s | 0.62 s |
+
+Starting a program is most of it (`/bin/true` 20 times: 0.66 s); `dmesg`
+also formats each of its ~100 lines.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

@@ -23,7 +23,8 @@ extern const uint8_t app_webmedia[], app_webmedia_end[];
 extern const uint8_t app_webgl[], app_webgl_end[];
 extern const uint8_t app_drvhost[], app_drvhost_end[];
 /* the ports (the Makefile's PORTS64: build/ports64.h) */
-#define PORT(n) extern const uint8_t port_##n[], port_##n##_end[];
+/* (n: the symbol - a hyphen in the name is _ there; name: the package's) */
+#define PORT(n, name) extern const uint8_t port_##n[], port_##n##_end[];
 #define OPTPORT PORT
 #include "../build/ports64.h"
 #undef PORT
@@ -63,8 +64,8 @@ static const struct { const char* name; const uint8_t* start; const uint8_t* end
     { "webgl", app_webgl, app_webgl_end, 0 },              /* (the browser's GPU worker: WebGL) */
     { "drvhost", app_drvhost, app_drvhost_end, 0 },        /* (a Driver Kit driver's process: kernel/drvhost.c) */
     { "terminal", app_terminal, app_terminal_end, 0 }, /* (apps/terminal: bash in windows and tabs) */
-#define PORT(n) { #n, port_##n, port_##n##_end, 0 },
-#define OPTPORT(n) { #n, port_##n, port_##n##_end, 1 },  /* (the Makefile's OPTPORTS64: Neovim) */
+#define PORT(n, name) { name, port_##n, port_##n##_end, 0 },
+#define OPTPORT(n, name) { name, port_##n, port_##n##_end, 1 },  /* (the Makefile's OPTPORTS64: Neovim) */
 #include "../build/ports64.h"
 #undef PORT
 #undef OPTPORT

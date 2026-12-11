@@ -8,6 +8,7 @@ extern "C" {
 #define PR_GET_NAME 16
 #define PR_SET_TIMERSLACK 29
 #define PR_GET_TIMERSLACK 30
+#define PR_GET_DUMPABLE 3
 #define PR_SET_DUMPABLE 4
 int prctl(int option, ...);
 #ifdef __cplusplus

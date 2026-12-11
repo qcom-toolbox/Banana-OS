@@ -60,6 +60,11 @@ int  task_set_affinity(int pid, uint64_t mask);
 uint64_t task_get_affinity(int pid);
 int  task_boot_barred(void);            /* the calling task is kept off the boot core */
 int  task_get_nice(int pid);
+/* the nice value a program sees (setpriority, /proc, ps): the user's, on
+ * top of the class the system runs the task in (programs on a terminal run
+ * 6 behind the desktop) - 0 until someone sets it; -20 .. 19. set: 0, -1 */
+int  task_set_unice(int pid, int unice);
+int  task_get_unice(int pid);
 /* load averages over 1, 5 and 15 minutes (tasks wanting a processor), x100 */
 void task_loadavg(uint32_t out[3]);
 

@@ -1878,6 +1878,41 @@ static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     return 0;
 }
 
+static int a_klog_read(char* buf, int len) {
+    if (!buf || len <= 0) return 0;
+    if (len > 65536) len = 65536;
+    if (!uok(buf, (size_t)len)) return -14;
+    return (int)klog_read(buf, (uint32_t)len);
+}
+
+/* every task of p (its threads too) at nice n */
+static void proc_set_nice(app_proc_t* t, int n) {
+    if (t->pid >= 0) task_set_unice(t->pid, n);
+    for (int k = 0; k < APP_THREADS; k++)
+        if (t->threads[k].used && !t->threads[k].done && t->threads[k].pid >= 0) task_set_unice(t->threads[k].pid, n);
+}
+
+static app_proc_t* proc_by_pid(int pid);
+static int a_proc_nice(int pid, int set, int nice, int* out) {
+    app_proc_t* p = cur();
+    if (!p) return -3;
+    if (!out) return -14;
+    app_proc_t* t = pid == 0 ? p : proc_by_pid(pid);
+    if (!t || t->pid < 0) return -3;
+    int old = task_get_unice(t->pid);
+    *out = old;
+    if (!set) return 0;
+    if (nice < TASK_NICE_MIN) nice = TASK_NICE_MIN;
+    if (nice > TASK_NICE_MAX) nice = TASK_NICE_MAX;
+    if (p->cred.uid != 0) {
+        if (t->cred.uid != p->cred.uid && t->cred.uid != p->ruid && t->ruid != p->cred.uid) return -1;
+        if (nice < old) return -13;
+    }
+    proc_set_nice(t, nice);
+    *out = task_get_unice(t->pid);
+    return 0;
+}
+
 static int a_sethostname(const char* name) {
     app_proc_t* p = cur();
     if (!p || p->cred.uid != 0) return -1;
@@ -3587,6 +3622,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->rgid = t->rgid;
         o->egid = t->cred.gid;
         kstrlcpy(o->exe, t->exe, sizeof(o->exe));
+        o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
     }
     return n;
 }
@@ -3738,6 +3774,8 @@ static void spec_init(void) {
     SPEC(input_inject, "iiii", 0);
     SPEC(fs_statfs, "so", sizeof(banana_statfs_t));
     SPEC(sethostname, "s", 0);
+    SPEC(klog_read, "bi", 0);
+    SPEC(proc_nice, "iiiI", 0);
 #endif
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
@@ -4941,6 +4979,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->rgid = t->rgid;
         o->egid = t->cred.gid;
         kstrlcpy(o->exe, t->exe, sizeof(o->exe));
+        o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
     }
     return n;
 }
@@ -5969,6 +6008,8 @@ static void api_init(void) {
     g_api.input_inject = G(a_input_inject);
     g_api.fs_statfs = G(a_fs_statfs);
     g_api.sethostname = G(a_sethostname);
+    g_api.klog_read = G(a_klog_read);
+    g_api.proc_nice = G(a_proc_nice);
 #endif
     g_api.camera = G(a_camera);
 #ifdef __x86_64__

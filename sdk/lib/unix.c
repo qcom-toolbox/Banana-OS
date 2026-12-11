@@ -5,6 +5,7 @@
  * OS has no such thing (other processes, shared memory) the call
  * fails the way Linux would with the feature missing. */
 #include <dirent.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fenv.h>
@@ -612,8 +613,92 @@ int getrusage(int who, struct rusage* r) {
     r->ru_utime.tv_usec = t.tv_nsec / 1000;
     return 0;
 }
-int getpriority(int which, id_t who) { (void)which; (void)who; errno = 0; return 0; }
-int setpriority(int which, id_t who, int prio) { (void)which; (void)who; (void)prio; return 0; }
+/* nice values: a process's own (PRIO_PROCESS); a group's or a user's are
+ * not kept apart - who 0 (oneself) answers for them, others fail */
+static int has_nice(void) { return BANANA_HAS(__banana, proc_nice) && __banana->proc_nice; }
+static int nice_err(int r) { errno = r == -3 ? ESRCH : r == -13 ? EACCES : EPERM; return -1; }
+int getpriority(int which, id_t who) {
+    if (which != PRIO_PROCESS && who != 0) { errno = ESRCH; return -1; }
+    errno = 0;
+    if (!has_nice()) return 0;
+    int v = 0, r = __banana->proc_nice((int)who, 0, 0, &v);
+    return r ? nice_err(r) : v;                 /* (-1 a value too: errno 0 then) */
+}
+int setpriority(int which, id_t who, int prio) {
+    if (which != PRIO_PROCESS && who != 0) { errno = ESRCH; return -1; }
+    if (!has_nice()) return 0;
+    int v = 0, r = __banana->proc_nice((int)who, 1, prio, &v);
+    return r ? nice_err(r) : 0;
+}
+
+/* the kernel's log as Linux's syslog(2) gives it: "<6>[    1.234000] text"
+ * a line (the kernel writes "[    1.234] text"; a line without a time has
+ * the one before it's); the newest whole lines that fit in len */
+static int klog_linux(char* buf, int len) {
+    int cap = len < 65536 ? len : 65536;
+    char* raw = malloc((size_t)cap + 1);
+    if (!raw) { errno = ENOMEM; return -1; }
+    int n = __banana->klog_read(raw, cap);
+    if (n < 0) { free(raw); errno = EFAULT; return -1; }
+    raw[n] = 0;
+    char* s = raw;
+    if (n == cap) { char* nl = strchr(s, '\n'); s = nl ? nl + 1 : raw + n; }    /* (the oldest line, cut) */
+    int lines = 1;
+    for (char* c = s; *c; c++) lines += *c == '\n';
+    size_t ocap = (size_t)(raw + n - s) + (size_t)lines * 20 + 1;
+    char* o = malloc(ocap);
+    if (!o) { free(raw); errno = ENOMEM; return -1; }
+    size_t on = 0;
+    unsigned long sec = 0, usec = 0;
+    while (*s) {
+        char* e = strchr(s, '\n');
+        size_t l = e ? (size_t)(e - s) : strlen(s);
+        char* t = s;
+        if (*t == '[') {                                /* "[    1.234] " */
+            char* q = t + 1;
+            while (*q == ' ') q++;
+            unsigned long a = 0, b = 0, digits = 0;
+            while (*q >= '0' && *q <= '9') a = a * 10 + (unsigned long)(*q++ - '0');
+            if (*q == '.') {
+                q++;
+                while (*q >= '0' && *q <= '9') { if (digits < 6) { b = b * 10 + (unsigned long)(*q - '0'); digits++; } q++; }
+                while (digits < 6) { b *= 10; digits++; }
+                if (*q == ']') {
+                    sec = a; usec = b;
+                    q++;
+                    if (*q == ' ') q++;
+                    l -= (size_t)(q - t);
+                    t = q;
+                }
+            }
+        }
+        if (l || e) on += (size_t)snprintf(o + on, ocap - on, "<6>[%5lu.%06lu] %.*s\n", sec, usec, (int)l, t);
+        if (!e) break;
+        s = e + 1;
+    }
+    size_t from = 0;                                    /* (too much: the newest lines) */
+    if (on > (size_t)len) {
+        from = on - (size_t)len;
+        while (from < on && o[from - 1] != '\n') from++;
+    }
+    memcpy(buf, o + from, on - from);
+    free(o);
+    free(raw);
+    return (int)(on - from);
+}
+
+/* the kernel's log: READ_ALL / SIZE_BUFFER (the rest: nothing to do) */
+int klogctl(int type, char* buf, int len) {
+    if (type == 10) return 65536;                       /* SYSLOG_ACTION_SIZE_BUFFER */
+    if (type == 3 || type == 4) {                       /* READ_ALL, READ_CLEAR */
+        if (!BANANA_HAS(__banana, klog_read) || !__banana->klog_read) { errno = ENOSYS; return -1; }
+        if (!buf || len < 0) { errno = EINVAL; return -1; }
+        return klog_linux(buf, len);
+    }
+    if (type == 0 || type == 1 || type >= 5) return 0;  /* close, open, clear, console level */
+    errno = EINVAL;
+    return -1;
+}
 
 clock_t times(struct tms* t) {
     clock_t now = (clock_t)__banana->ticks_ms();
@@ -679,7 +764,9 @@ int sethostname(const char* name, size_t len) {
     return -1;
 }
 
-int prctl(int option, ...) { (void)option; return 0; }
+/* (a dumpable process: a setuid program checks this before it trusts its
+ *  environment - none is setuid here) */
+int prctl(int option, ...) { return option == 3 ? 1 : 0; }
 
 /* the Linux system calls ported code makes itself */
 long syscall(long nr, ...) {
@@ -1719,4 +1806,126 @@ ENTRY* hsearch(ENTRY item, ACTION action) {
     }
     errno = ESRCH;
     return NULL;
+}
+
+/* err.h: BSD's messages (weak: a program with its own err() keeps it) */
+static void err_say(const char* fmt, va_list ap, int with_errno) {
+    int e = errno;
+    fprintf(stderr, "%s: ", program_invocation_short_name ? program_invocation_short_name : "app");
+    if (fmt) {
+        vfprintf(stderr, fmt, ap);
+        if (with_errno) fputs(": ", stderr);
+    }
+    if (with_errno) fputs(strerror(e), stderr);
+    fputc('\n', stderr);
+}
+__attribute__((weak)) void vwarn(const char* fmt, va_list ap) { err_say(fmt, ap, 1); }
+__attribute__((weak)) void vwarnx(const char* fmt, va_list ap) { err_say(fmt, ap, 0); }
+__attribute__((weak)) void verr(int eval, const char* fmt, va_list ap) { err_say(fmt, ap, 1); exit(eval); }
+__attribute__((weak)) void verrx(int eval, const char* fmt, va_list ap) { err_say(fmt, ap, 0); exit(eval); }
+__attribute__((weak)) void warn(const char* fmt, ...) { va_list ap; va_start(ap, fmt); err_say(fmt, ap, 1); va_end(ap); }
+__attribute__((weak)) void warnx(const char* fmt, ...) { va_list ap; va_start(ap, fmt); err_say(fmt, ap, 0); va_end(ap); }
+__attribute__((weak)) void err(int eval, const char* fmt, ...) { va_list ap; va_start(ap, fmt); err_say(fmt, ap, 1); va_end(ap); exit(eval); }
+__attribute__((weak)) void errx(int eval, const char* fmt, ...) { va_list ap; va_start(ap, fmt); err_say(fmt, ap, 0); va_end(ap); exit(eval); }
+
+/* strptime: the text a strftime format describes, back into a struct tm
+ * (the C locale's names; POSIX's conversions and GNU's %F %T %s %z %e) */
+static const char* const g_sp_days[] = { "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday" };
+static const char* const g_sp_months[] = { "january", "february", "march", "april", "may", "june", "july",
+                                           "august", "september", "october", "november", "december" };
+static const char* sp_num(const char* s, int lo, int hi, int width, int* out) {
+    int v = 0, n = 0, neg = 0;
+    while (*s == ' ') s++;
+    if (lo < 0 && (*s == '-' || *s == '+')) { neg = *s == '-'; s++; }
+    while (n < width && *s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); n++; }
+    if (!n) return NULL;
+    if (neg) v = -v;
+    if (v < lo || v > hi) return NULL;
+    *out = v;
+    return s;
+}
+static const char* sp_name(const char* s, const char* const* names, int count, int* out) {
+    for (int i = 0; i < count; i++) {
+        size_t full = strlen(names[i]);
+        if (!strncasecmp(s, names[i], full)) { *out = i; return s + full; }
+        if (!strncasecmp(s, names[i], 3)) { *out = i; return s + 3; }
+    }
+    return NULL;
+}
+__attribute__((weak)) char* strptime(const char* s, const char* fmt, struct tm* tm) {
+    int v, pm = -1, century = -1, year2 = -1;
+    while (s && *fmt) {
+        if (*fmt == ' ' || (*fmt >= '\t' && *fmt <= '\r')) {
+            while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++;
+            fmt++;
+            continue;
+        }
+        if (*fmt != '%') {
+            if (*s++ != *fmt++) return NULL;
+            continue;
+        }
+        fmt++;
+        if (*fmt == 'E' || *fmt == 'O') fmt++;
+        switch (*fmt++) {
+        case '%': if (*s++ != '%') return NULL; break;
+        case 'n': case 't': while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++; break;
+        case 'a': case 'A': s = sp_name(s, g_sp_days, 7, &tm->tm_wday); break;
+        case 'b': case 'B': case 'h': s = sp_name(s, g_sp_months, 12, &tm->tm_mon); break;
+        case 'C': s = sp_num(s, 0, 99, 2, &century); break;
+        case 'd': case 'e': s = sp_num(s, 1, 31, 2, &tm->tm_mday); break;
+        case 'D': s = strptime(s, "%m/%d/%y", tm); break;
+        case 'F': s = strptime(s, "%Y-%m-%d", tm); break;
+        case 'H': case 'k': s = sp_num(s, 0, 23, 2, &tm->tm_hour); break;
+        case 'I': case 'l': if ((s = sp_num(s, 1, 12, 2, &v))) tm->tm_hour = v % 12; break;
+        case 'j': if ((s = sp_num(s, 1, 366, 3, &v))) tm->tm_yday = v - 1; break;
+        case 'm': if ((s = sp_num(s, 1, 12, 2, &v))) tm->tm_mon = v - 1; break;
+        case 'M': s = sp_num(s, 0, 59, 2, &tm->tm_min); break;
+        case 'p': case 'P':
+            if (!strncasecmp(s, "am", 2)) pm = 0;
+            else if (!strncasecmp(s, "pm", 2)) pm = 1;
+            else return NULL;
+            s += 2;
+            break;
+        case 'r': s = strptime(s, "%I:%M:%S %p", tm); break;
+        case 'R': s = strptime(s, "%H:%M", tm); break;
+        case 'S': s = sp_num(s, 0, 61, 2, &tm->tm_sec); break;
+        case 'T': s = strptime(s, "%H:%M:%S", tm); break;
+        case 'c': s = strptime(s, "%a %b %e %H:%M:%S %Y", tm); break;
+        case 'x': s = strptime(s, "%m/%d/%y", tm); break;
+        case 'X': s = strptime(s, "%H:%M:%S", tm); break;
+        case 'u': if ((s = sp_num(s, 1, 7, 1, &v))) tm->tm_wday = v % 7; break;
+        case 'w': s = sp_num(s, 0, 6, 1, &tm->tm_wday); break;
+        case 'U': case 'W': case 'V': case 'g': s = sp_num(s, 0, 99, 2, &v); break;
+        case 'G': s = sp_num(s, 0, 9999, 4, &v); break;
+        case 'y': s = sp_num(s, 0, 99, 2, &year2); break;
+        case 'Y': if ((s = sp_num(s, -9999, 9999, 4, &v))) tm->tm_year = v - 1900; break;
+        case 's': {
+            char* end;
+            long long t = strtoll(s, &end, 10);
+            if (end == s) return NULL;
+            time_t tt = (time_t)t;
+            localtime_r(&tt, tm);
+            s = end;
+            break;
+        }
+        case 'z': {
+            int sign = *s == '-' ? -1 : 1, h, m = 0;
+            if (*s == 'Z') { s++; tm->tm_gmtoff = 0; break; }
+            if (*s != '+' && *s != '-') return NULL;
+            s++;
+            if (!(s = sp_num(s, 0, 23, 2, &h))) return NULL;
+            if (*s == ':') s++;
+            if (*s >= '0' && *s <= '9' && !(s = sp_num(s, 0, 59, 2, &m))) return NULL;
+            tm->tm_gmtoff = sign * (h * 3600 + m * 60);
+            break;
+        }
+        case 'Z': while (*s && ((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z'))) s++; break;
+        default: return NULL;
+        }
+    }
+    if (!s) return NULL;
+    if (pm == 1 && tm->tm_hour < 12) tm->tm_hour += 12;
+    if (year2 >= 0) tm->tm_year = (century >= 0 ? century * 100 + year2 : year2 < 69 ? 2000 + year2 : 1900 + year2) - 1900;
+    else if (century >= 0) tm->tm_year = century * 100 - 1900;
+    return (char*)s;
 }

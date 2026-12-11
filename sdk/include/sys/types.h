@@ -6,6 +6,11 @@ extern "C" {
 #endif
 #include <stddef.h>
 #include <stdint.h>
+/* (as glibc's, which has it from <sys/select.h>) */
+#ifndef _STRUCT_TIMEVAL
+#define _STRUCT_TIMEVAL
+struct timeval { long tv_sec; long tv_usec; };
+#endif
 typedef long ssize_t;
 typedef long off_t;
 /* (time_t too, as POSIX has it here: <time.h> has it as well) */
