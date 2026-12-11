@@ -162,7 +162,13 @@ int fsync(int fd) {
     return 0;
 }
 int fdatasync(int fd) { return fsync(fd); }
-void sync(void) {}
+void sync(void) {
+    /* the system's files are one disk: syncing its root writes it all out */
+    int e = errno, fd = open("/", O_RDONLY | O_DIRECTORY);
+    if (fd >= 0) { fsync(fd); close(fd); }
+    errno = e;
+}
+int syncfs(int fd) { return fsync(fd); }
 int flock(int fd, int op) { (void)fd; (void)op; return 0; }
 
 int ftruncate(int fd, off_t len) {

@@ -95,7 +95,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `halt` | Hard CPU halt |
 | `install [number] [--full\|--standard\|--minimal]` | Install Banana OS onto the IDE, SATA, NVMe or virtio disk you choose: it lists the disks and, with several, asks *Which disk?* (or `install 2`), then asks to confirm (`y`), then installs - the others are left alone. `--standard` puts on only the everyday apps, `--minimal` only the App Store (the rest installs from it). `update [number]` works the same way. Bootable, with a persistent filesystem (live CD/USB only: `install` and `update` do not exist on an installed system) |
 | `disks` | List the IDE, SATA (AHCI) and NVMe disks and CD/DVD drives |
-| `sync` | Re-write the filesystem to the installed disk on demand |
+| `sync` | Write the installed disk out now (64-bit: GNU coreutils' `sync [-d] [-f] [FILE...]`) |
 | **Storage** | |
 | `mount [-a]` / `mount <drive>[p<N>] [folder]` | Mounted volumes (USB sticks in `/mnt/usb`, extra disks in `/mnt/sata`, `/mnt/ide`, `/mnt/nvme`, `/mnt/virtio`, a folder per partition); `-a` retries unmounted ones; with a drive or partition name (`sata1`, `sata1p2`) mounts it |
 | `lsblk` | The drives as a tree: partitions (MBR primary and logical, GPT), sizes, filesystems, mount points, types |

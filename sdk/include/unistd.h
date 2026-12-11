@@ -92,6 +92,7 @@ int     lchown(const char* path, uid_t u, gid_t g);
 int     fsync(int fd);
 int     fdatasync(int fd);
 void    sync(void);
+int     syncfs(int fd);
 int     ftruncate(int fd, off_t len);
 int     truncate(const char* path, off_t len);
 ssize_t pread(int fd, void* buf, size_t n, off_t off);

@@ -199,9 +199,11 @@ static const page_t PAGES[] = {
       "-f|also read every file back against its CRC-32C\n-y|repair the tree (lost entries go to /lost+found)\n-n|check only (the default)",
       "fsck\nfsck -f", "sync, df" },
     { "e2fsck", "disks", "e2fsck [-f] [-y]", "the same as fsck", NULL, NULL, NULL, "fsck" },
-    { "sync", "disks", "sync", "write to the installed disk now",
+    { "sync", "disks", "sync [-d] [-f] [FILE...]", "write to the installed disk now",
       "Writes every changed block to the installed disk (ext4) at once, as a journal transaction. Changes "
-      "go to the disk by themselves within half a second; sync is for right now.", NULL, NULL, "fsck, install, drop_caches" },
+      "go to the disk by themselves within half a second; sync is for right now. On the 64-bit system it is "
+      "GNU coreutils' sync (in ring 3): with files it syncs those (-d: their data only, -f: their file "
+      "system), which here is the same disk.", NULL, NULL, "fsck, install, drop_caches" },
     { "drop_caches", "disks", "drop_caches", "give back the RAM holding the disk's data",
       "As Linux's /proc/sys/vm/drop_caches: the file data and disk blocks kept in RAM, and the entries of "
       "folders nobody is in (no file open there, not the current folder) go - all of it is on the disk "

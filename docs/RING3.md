@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu, sync are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -836,6 +836,32 @@ missing path's `stat` 1.0-1.2 ms, reading a line of `/proc/version`
 --version`) is 27 ms. The kernel's made no system calls. With one core
 (`-smp 1`) the same calls take 0.23-0.93 ms instead of 1.0-3.9 ms: the
 way there and back is the cost, for every ported program.
+
+### sync: GNU coreutils' (done, 64-bit)
+
+`ports/coreutils` already had `sync`; kcmd's `sync` (the kernel's
+`cmd_sync`, now only in the 32-bit kernel) left `/bin`. What it needed was
+the SDK's `sync()`, which did nothing: it now opens `/` and `fsync`s it -
+the kernel's `fd_sync` writes the installed disk out (`fsdisk_sync_durable`,
+the ext4 journal transaction), as the command did. `syncfs(fd)` is
+`fsync(fd)`: there is one disk. coreutils' `sync FILE` / `-d` / `-f` go
+through `fsync`, `fdatasync` and `syncfs`.
+
+What the kernel's said and coreutils' doesn't: "not installed - run
+'install' first" on the live CD, the space used on the disk after it, and
+"the files no longer fit" when the save area is full (coreutils' prints
+the error: EIO).
+
+`tools/test_sync_vm.py`: on the live CD /bin/sync is coreutils'; `sync`,
+`sync FILE`, `-d`, `-f` answer 0, a missing file 1; and with `--disk` (an
+installed system: the disk `test_update_vm.py` leaves) a file written,
+synced and the kernel stopped at once (`crashtest panic`) is there at the
+next start.
+
+| (QEMU TCG, 2 cores; 20 runs) | kernel's | coreutils' |
+|---|---|---|
+| `sync`, live CD | 0.38 s | 0.49-0.54 s |
+| append a line + `sync`, installed (NVMe) | - | 0.89 s (0.02 s without sync) |
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

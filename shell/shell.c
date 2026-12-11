@@ -2290,6 +2290,7 @@ static void cmd_checkmedium(void) {
     terminal_write_color(line, r == 0 ? VGA_COLOR_LIGHT_GREEN : r == 1 ? VGA_COLOR_YELLOW : VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
 }
 
+#ifndef __x86_64__   /* (64-bit: coreutils' sync, in ring 3) */
 static void cmd_sync(void) {
     if (!fsdisk_is_installed()) {
         terminal_write_color("sync: not installed - run 'install' first.\n",
@@ -2315,6 +2316,7 @@ static void cmd_sync(void) {
               (uint32_t)((used + 1048575u) >> 20), (uint32_t)(cap >> 20));
     terminal_writeln(line);
 }
+#endif
 
 /* ── prompt ─────────────────────────────────────────────────────── */
 static void print_prompt(int persona) {
@@ -2964,7 +2966,9 @@ static void dispatch_checked(const char* line, int persona) {
 
     if (k_strcmp(line, "disks")    == 0) { cmd_disks();       return; }
     if (k_strcmp(line, "install")  == 0 || k_strncmp(line, "install ", 8) == 0) { cmd_install(line + 7); return; }
+#ifndef __x86_64__
     if (k_strcmp(line, "sync")     == 0) { cmd_sync();        return; }
+#endif
     if (k_strcmp(line, "checkmedium") == 0) { cmd_checkmedium(); return; }
     if (k_strcmp(line, "build") == 0 || k_strcmp(line, "version") == 0) { cmd_build(); return; }
     if (k_strcmp(line, "prof") == 0 || k_strncmp(line, "prof ", 5) == 0) { cmd_prof(line + 4); return; }
