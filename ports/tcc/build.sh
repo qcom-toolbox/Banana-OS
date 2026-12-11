@@ -20,7 +20,11 @@ T=$HERE/src/tinycc-$REV.tar.gz
 
 if [ ! -d "$HERE/src/host" ]; then
     mkdir -p "$HERE/src"
-    [ -f "$T" ] || curl -fsSL -o "$T" https://github.com/TinyCC/tinycc/archive/$REV.tar.gz
+    # (GitHub's archive, retried; then codeload, which serves the same bytes)
+    for u in https://github.com/TinyCC/tinycc/archive/$REV.tar.gz https://codeload.github.com/TinyCC/tinycc/tar.gz/$REV; do
+        [ -f "$T" ] && break
+        curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$T.part" "$u" && mv "$T.part" "$T" || true
+    done
     echo "$SHA  $T" | sha256sum -c -
     rm -rf "$HERE/src/host" "$HERE/src/tinycc-$REV"
     tar -C "$HERE/src" -xzf "$T"
