@@ -943,6 +943,18 @@ static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int
     }
 }
 
+/* the next *n bytes (at most) of a /proc text: where they start, its place
+ * moved past them - atomically, as reads of one description may be on two
+ * cores at once (kernel and rw_here) */
+static uint32_t mem_claim(kfile_t* f, uint32_t* n) {
+    for (;;) {
+        uint32_t at = f->pos;
+        uint32_t left = at < f->mem_len ? f->mem_len - at : 0;
+        uint32_t k = *n > left ? left : *n;
+        if (__sync_bool_compare_and_swap(&f->pos, at, at + k)) { *n = k; return at; }
+    }
+}
+
 static long a_read(int fd, void* buf, unsigned long len) {
     app_proc_t* p = cur();
     HOLD(f, fd);
@@ -958,10 +970,8 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_DEV:  return dev_read(f, buf, n32);
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
-        uint32_t left = f->pos < f->mem_len ? f->mem_len - f->pos : 0;
-        if (n32 > left) n32 = left;
-        memcpy(buf, f->mem + f->pos, n32);
-        f->pos += n32;
+        uint32_t at = mem_claim(f, &n32);
+        memcpy(buf, f->mem + at, n32);
         return (long)n32;
     }
     }
@@ -3856,6 +3866,10 @@ static void spec_init(void) {
     LOCAL(sock_send, LOCAL_YES);          /* (sock_here: a connected TCP socket's, finishing now; else home) */
     LOCAL(sock_recv, LOCAL_YES);
     LOCAL(fs_fdstat, LOCAL_YES);          /* (call_here: a file's, read under fd_lock) */              /* (call_here: behind the threads waiting for a core, if any) */
+    LOCAL(open, LOCAL_YES);               /* (call_here: /dev/null, zero, full; anything else: home) */
+    LOCAL(seek, LOCAL_YES);               /* (call_here: a file's or a /proc text's place, under fd_lock) */
+    LOCAL(fs_fdpath, LOCAL_YES);          /* (call_here: a folder descriptor's path, under fd_lock) */
+    LOCAL(stat, LOCAL_YES);               /* (call_here: as fs_ustat - fs_stat_now) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the call) */
@@ -4250,6 +4264,17 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn) {
     for (int c = 0; c < SMP_MAX_CPUS; c++) { *rd += g_sock_here[c].n[0]; *wrn += g_sock_here[c].n[1]; }
 }
 
+/* a read or write of f may be done on any core: a pipe's, a socket's
+ * (sock: the caller's), a /proc text's read, /dev/null's, zero's, full's -
+ * memory and locks only */
+static int rw_anywhere(const kfile_t* f, int wr, int sock) {
+    if (!f) return 0;
+    if (f->type == KF_PIPE) return 1;
+    if (f->type == KF_SOCK) return sock && f->sock;
+    if (f->type == KF_MEM) return !wr;
+    return f->type == KF_DEV && f->dev != KF_DEV_RANDOM;     /* (random: its pool is the boot core's) */
+}
+
 static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
@@ -4259,13 +4284,38 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
     kfile_t* f = NULL;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
-    if (p->fdt[fd] && (p->fdt[fd]->type == KF_PIPE || (p->fdt[fd]->type == KF_SOCK && p->fdt[fd]->sock))) f = kfile_ref(p->fdt[fd]);
+    if (rw_anywhere(p->fdt[fd], wr, 1)) f = kfile_ref(p->fdt[fd]);
     spin_unlock_irq(&p->fd_lock, fl);
     if (!f) return 0;
     int done = 0;
     long rc = 0;
     uint32_t n = (uint32_t)len;
     int mapped = in_uvm(buf);
+    if (f->type == KF_DEV || f->type == KF_MEM) {
+        /* a device's, a /proc text's: as a_read / fd_write do it (the
+         * app's buffer looked at first: what is taken must reach it) */
+        if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
+        if (!mapped && !own(p, (const void*)buf, n)) goto out;
+        if (mapped && !wr && uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;   /* (a write: nothing of it is read) */
+        if (wr) rc = f->dev == KF_DEV_FULL ? -28 : (long)n;
+        else if (f->type == KF_DEV && f->dev == KF_DEV_NULL) rc = 0;
+        else if (f->type == KF_DEV) {
+            if (mapped) {
+                if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+                if (!g_pipe_buf[c]) goto out;
+                memset(g_pipe_buf[c], 0, n);
+                uvm_copy_out_now(p->us, buf, g_pipe_buf[c], n);
+            } else memset((void*)buf, 0, n);
+            rc = (long)n;
+        } else {
+            uint32_t at = mem_claim(f, &n);
+            if (mapped) uvm_copy_out_now(p->us, buf, f->mem + at, n);
+            else memcpy((void*)buf, f->mem + at, n);
+            rc = (long)n;
+        }
+        done = 1;
+        goto out;
+    }
     if (f->type == KF_SOCK) {
         /* a socket: what finishes now (kernel/usock.c), else home */
         uint8_t* k = (uint8_t*)buf;
@@ -4376,6 +4426,21 @@ static int syscall_here(sysframe_t* r) {
     return done;
 }
 
+/* fd_lock held: may the descriptor table's reference to f be let go on
+ * this core? 1: yes, kfile_put(f) after the lock (its release takes only
+ * memory and locks - a pipe's, a device's, a /proc text's, a folder's
+ * path); 2: let go here already (others hold it: the last release, a
+ * file's or a terminal's, stays where they are - the boot core); 0: no,
+ * home */
+static int drop_here(kfile_t* f) {
+    if (f->type == KF_PIPE || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR) return 1;
+    for (;;) {
+        int n = f->refs;
+        if (n <= 1) return 0;
+        if (__sync_bool_compare_and_swap(&f->refs, n, n - 1)) return 2;
+    }
+}
+
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
     if (slot == API_SLOT(fs_ustat) || slot == API_SLOT(readdir)) {
         /* the file tree, looked up here (kernel/fs.c fs_stat_now): what it
@@ -4389,9 +4454,13 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         int done = 0;
         if (slot == API_SLOT(fs_ustat)) {
             fs_stat_t st;
-            if (fs_stat_now(path, (int)a[1], &st)) {
+            int k = fs_stat_now(path, (int)a[1], &st);
+            if (k == 1) {
                 ustat_fill((banana_ustat_t*)(uintptr_t)a[2], &st);
                 r->rax = 0;
+                done = 1;
+            } else if (k == 2) {                     /* (not there: what a_fs_ustat says) */
+                r->rax = (uint64_t)-2;
                 done = 1;
             }
         } else {
@@ -4445,25 +4514,27 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         return 1;
     }
     if (slot == API_SLOT(close)) {
-        /* a pipe's end: its release takes the pipe lock (any core). A call
-         * on the boot core using it holds a reference of its own (HOLD).
-         * Files, terminals, sockets...: home (their release is the boot
-         * core's) */
+        /* what drop_here lets go here: a pipe's end (its release takes the
+         * pipe lock), a device's, a /proc text's, or one others still hold.
+         * A call on the boot core using it holds a reference of its own
+         * (HOLD). A file's, a terminal's, a socket's last one: home (their
+         * release is the boot core's) */
         int fd = (int)a[0];
         if (fd < 0 || fd >= APP_FDS) return 0;
         uintptr_t fl = spin_lock_irq(&p->fd_lock);
         kfile_t* f = p->fdt[fd];
-        int ok = f && f->type == KF_PIPE;
+        int ok = f ? drop_here(f) : 0;
         if (ok) { p->fdt[fd] = NULL; p->cloexec[fd] = 0; }
         spin_unlock_irq(&p->fd_lock, fl);
         if (!ok) return 0;
-        kfile_put(f);
+        if (ok == 1) kfile_put(f);
         r->rax = 0;
         return 1;
     }
     if (slot == API_SLOT(fd_info)) {
-        /* a pipe or a file: read under fd_lock (no reference taken - none
-         * to let go here, which for a file would be the boot core's) */
+        /* a pipe, a file, a device, a /proc text, a folder: read under
+         * fd_lock as a_fd_info does (no reference taken - none to let go
+         * here, which for a file would be the boot core's) */
         int fd = (int)a[0];
         banana_fdinfo_t* o = (banana_fdinfo_t*)(uintptr_t)a[1];
         if (fd < 0 || fd >= APP_FDS || !o) return 0;
@@ -4471,14 +4542,15 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         uintptr_t fl = spin_lock_irq(&p->fd_lock);
         kfile_t* f = p->fdt[fd];
         fs_file_t* ff = f && f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
-        if (f && (f->type == KF_PIPE || (ff && ff->used))) {
+        if (f && (f->type == KF_PIPE || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR || (ff && ff->used))) {
             memset(o, 0, sizeof(*o));
-            o->type = f->type;
+            o->type = f->type == KF_MEM ? KF_FILE : f->type;   /* (as a_fd_info: a /proc file is a file) */
             int rw = f->flags & KF_READ ? (f->flags & (KF_WRITE | KF_APPEND) ? 2 : 0) : 1;
             o->flags = rw | (f->flags & KF_APPEND ? L_O_APPEND : 0) | (f->flags & KF_NONBLOCK ? L_O_NONBLOCK : 0);
             o->is_sock = f->type == KF_PIPE && f->is_sock;
             o->cloexec = p->cloexec[fd];
-            o->size = ff ? ff->size : (unsigned)kpipe_nread(f);
+            o->size = ff ? ff->size : f->type == KF_PIPE ? (unsigned)kpipe_nread(f) : f->type == KF_MEM ? f->mem_len
+                    : f->type == KF_DEV ? (unsigned)f->dev : 0;
             o->id = (uintptr_t)f;
             done = 1;
         }
@@ -4509,12 +4581,12 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
     if (slot == API_SLOT(fd_dup)) {
         /* another descriptor for a description, all under fd_lock: the
          * reference taken only when a slot is had (none to let go here).
-         * Replacing (BANANA_DUP_TO) only an empty slot or a pipe's end - a
-         * file's or a terminal's last release is the boot core's */
+         * Replacing (BANANA_DUP_TO) an empty slot or what drop_here lets go
+         * here - a file's or a terminal's last release is the boot core's */
         int fd = (int)a[0], to = (int)a[1], flags = (int)a[2];
         if (fd < 0 || fd >= APP_FDS || to < 0 || to >= APP_FDS || to == fd) return 0;
         int cx = (flags & BANANA_DUP_CLOEXEC) != 0;
-        int rc = -1;
+        int rc = -1, drop = 0;
         kfile_t* old = NULL;
         uintptr_t fl = spin_lock_irq(&p->fd_lock);
         kfile_t* f = p->fdt[fd];
@@ -4522,7 +4594,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         if (f && (f->type != KF_FILE || (ff && ff->used))) {
             if (flags & BANANA_DUP_TO) {
                 old = p->fdt[to];
-                if (!old || old->type == KF_PIPE) { p->fdt[to] = kfile_ref(f); p->cloexec[to] = (uint8_t)cx; rc = to; }
+                if (!old || (drop = drop_here(old)) != 0) { p->fdt[to] = kfile_ref(f); p->cloexec[to] = (uint8_t)cx; rc = to; }
                 else old = NULL;
             } else {
                 rc = -24;
@@ -4532,7 +4604,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         }
         spin_unlock_irq(&p->fd_lock, fl);
         if (rc == -1) return 0;
-        kfile_put(old);
+        if (drop == 1) kfile_put(old);
         r->rax = (uint64_t)(int64_t)rc;
         return 1;
     }
@@ -4561,6 +4633,79 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         spin_unlock_irq(&p->fd_lock, fl);
         if (done) r->rax = (uint64_t)rc;
         return done;
+    }
+    if (slot == API_SLOT(open)) {
+        /* /dev/null, zero, full: as dev_open makes them (a description and
+         * its descriptor: memory and fd_lock). Anything else: home */
+        const char* path = (const char*)(uintptr_t)a[0];
+        static const struct { const char* name; int dev; } devs[] = {
+            { "/dev/null", KF_DEV_NULL }, { "/dev/zero", KF_DEV_ZERO }, { "/dev/full", KF_DEV_FULL },
+        };
+        for (unsigned i = 0; path && i < sizeof(devs) / sizeof(devs[0]); i++) {
+            if (strcmp(path, devs[i].name)) continue;
+            kfile_t* f = kfile_new(KF_DEV, KF_READ | KF_WRITE);
+            if (!f) return 0;
+            f->dev = devs[i].dev;
+            r->rax = (uint64_t)(int64_t)fd_install(p, f, 0, 0);
+            return 1;
+        }
+        return 0;
+    }
+    if (slot == API_SLOT(seek)) {
+        /* a file's or a /proc text's place, as a_seek moves it (fd_lock held:
+         * the table's reference keeps the description) */
+        int fd = (int)a[0], whence = (int)a[2];
+        long off = (long)a[1];
+        if (fd < 0 || fd >= APP_FDS) return 0;
+        long np = -2;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        fs_file_t* ff = f && f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
+        if (f && (f->type == KF_MEM || (ff && ff->used))) {
+            long size = f->type == KF_MEM ? (long)f->mem_len : (long)ff->size;
+            long base = whence == BANANA_SEEK_CUR ? (long)f->pos : whence == BANANA_SEEK_END ? size : 0;
+            np = base + off;
+            if (np < 0) np = -1;
+            else f->pos = (uint32_t)np;
+        }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (np == -2) return 0;
+        r->rax = (uint64_t)(int64_t)np;
+        return 1;
+    }
+    if (slot == API_SLOT(fs_fdpath)) {
+        /* a folder descriptor's path (openat's): copied under fd_lock - the
+         * table's reference keeps it. A file's (the tree walked): home */
+        int fd = (int)a[0], cap = (int)a[2];
+        char* buf = (char*)(uintptr_t)a[1];
+        if (fd < 0 || fd >= APP_FDS || !buf || cap <= 0) return 0;
+        int n = -1;
+        uintptr_t fl = spin_lock_irq(&p->fd_lock);
+        kfile_t* f = p->fdt[fd];
+        if (f && f->type == KF_DIR && f->path) {
+            n = (int)strlen(f->path);
+            if (n >= cap) n = -34;                                    /* ERANGE */
+            else memcpy(buf, f->path, (size_t)n + 1);
+        }
+        spin_unlock_irq(&p->fd_lock, fl);
+        if (n == -1) return 0;
+        r->rax = (uint64_t)(int64_t)n;
+        return 1;
+    }
+    if (slot == API_SLOT(stat)) {
+        /* the older stat (size, folder or not): what the file tree has in
+         * memory, as fs_ustat above - /proc and the rest: home */
+        const char* path = (const char*)(uintptr_t)a[0];
+        banana_stat_t* st = (banana_stat_t*)(uintptr_t)a[1];
+        char pp[FS_PATH_LEN];
+        if (!path || !st || !p->modern || procfs_path(path, pp, sizeof(pp))) return 0;
+        const fs_cred_t* oc = fs_cred_swap(&p->cred);
+        fs_stat_t fst;
+        int k = fs_stat_now(path, 1, &fst);
+        fs_cred_swap(oc);
+        if (k == 1) { st->size = fst.is_dir ? 0 : (unsigned)fst.size; st->is_dir = fst.is_dir; r->rax = 0; }
+        else if (k == 2) r->rax = (uint64_t)-1;
+        return k != 0;
     }
     if (slot == API_SLOT(fs_fdstat)) {
         /* a file's (fs_fdstat_now; fd_lock held: the table's reference
@@ -4665,6 +4810,9 @@ int app_syscall_stats(char* out, int cap) {
 
 /* when each task last left a call on the boot core (timer_counter, ns) */
 static uint64_t g_sysexit_at[TASK_MAX];
+/* calls in a row on the boot core that could have run where the task was
+ * (g_local): see the end of app_syscall */
+static uint8_t g_anyrun[TASK_MAX];
 #define SYSCALL_OFFLOAD_NS 200000ull       /* 0.2 ms of app code between calls */
 
 /* kernel/isr64.asm: int 0x80 (or syscall) from an app, on its thread's kernel stack */
@@ -4740,15 +4888,29 @@ void app_syscall(sysframe_t* r) {
      * and a thread that makes many calls is mostly caught in the kernel - it
      * stayed on the boot core while the others sat idle (/proc/syscalls showed
      * nearly every call made there). So does a call that runs on any core
-     * anyway (g_local): the next one runs where it lands. One making other
-     * calls back to back stays: it would only bounce between the cores. */
+     * anyway (g_local) - the third in a row: the next one runs where it
+     * lands, and the first two after one that came here for the boot core
+     * likely belong to it (open, its fcntl, its read: the read would come
+     * back). One making other calls back to back stays: it would only
+     * bounce between the cores. */
     if (mine) {
         int anywhere = slot < API_SLOTS && g_local[slot];
+        /* (these run elsewhere only for some files - one made here was for
+         * a file of the boot core's, and the next call, its read, likely is
+         * too: it stays) */
+        if (slot == API_SLOT(open) || slot == API_SLOT(seek) || slot == API_SLOT(stat) || slot == API_SLOT(fs_fdpath)) anywhere = 0;
         if (anywhere && (slot == API_SLOT(read) || slot == API_SLOT(write))) {
-            anywhere = fd_type(p, fd0) == KF_PIPE;       /* (a terminal's, a file's: home again) */
+            uintptr_t fl = spin_lock_irq(&p->fd_lock);   /* (a terminal's, a file's: home again) */
+            anywhere = fd0 >= 0 && fd0 < APP_FDS && rw_anywhere(p->fdt[fd0], slot == API_SLOT(write), 0);
+            spin_unlock_irq(&p->fd_lock, fl);
         }
+        if (anywhere) anywhere = ++g_anyrun[me] >= 3;
+        else g_anyrun[me] = 0;
         /* (a thread kept off this core - sched_setaffinity - always goes) */
-        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere || task_boot_barred()) task_offload();
+        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere || task_boot_barred()) {
+            g_anyrun[me] = 0;
+            task_offload();
+        }
         g_sysexit_at[me] = timer_counter();
     }
     __asm__ volatile("cli");

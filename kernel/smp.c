@@ -801,6 +801,9 @@ int smp_s3_resume(void) {
  * app's get a KICK asking them to reload CR3 - acknowledged by a counter. */
 volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
 static volatile uint32_t g_tlb_req[SMP_MAX_CPUS], g_tlb_done[SMP_MAX_CPUS];
+/* tables about to be freed (smp_space_gone): a core still on them - only a
+ * waiting one can be (kernel/task.c) - loads the kernel's instead */
+static volatile uintptr_t g_tlb_gone[SMP_MAX_CPUS];
 
 /* ── a function run on every core at once (tests, benchmarks) ── */
 static void (*volatile g_call_fn)(void*);
@@ -851,10 +854,36 @@ void smp_tlb_service(void) {
     if (c < 0 || c >= SMP_MAX_CPUS || g_tlb_done[c] == g_tlb_req[c]) return;
     uint32_t want = g_tlb_req[c];
 #ifdef __x86_64__
+    uintptr_t gone = g_tlb_gone[c];
+    if (gone) {
+        g_tlb_gone[c] = 0;
+        if (smp_cur_cr3[c] == gone) tlb_load(paging_kernel_cr3(), NULL);
+    }
     __asm__ volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
 #endif
     __atomic_store_n(&g_tlb_done[c], want, __ATOMIC_RELEASE);
 }
+
+#ifdef __x86_64__
+/* the tables at cr3 are about to be freed: every core still on them (one
+ * waiting for work keeps the last app's loaded) loads the kernel's first -
+ * this one at once, the others asked as by smp_tlb_shootdown. 0 once none
+ * is on them, -1 if one did not answer within timeout_ms */
+int smp_space_gone(uintptr_t cr3, uint32_t timeout_ms) {
+    int self = cpu_id(), n = cpu_count(), on = 0;
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    if (self >= 0 && self < SMP_MAX_CPUS && smp_cur_cr3[self] == cr3) tlb_load(paging_kernel_cr3(), NULL);
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++)
+        if (c != self && smp_cur_cr3[c] == cr3) { g_tlb_gone[c] = cr3; on = 1; }
+    if (!on) return 0;
+    if (smp_tlb_shootdown(cr3, timeout_ms) != 0) return -1;
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++)
+        if (c != self && smp_cur_cr3[c] == cr3) return -1;
+    return 0;
+}
+#endif
 
 int smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms) {
     int self = cpu_id(), n = cpu_count(), rc = 0;

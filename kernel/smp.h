@@ -49,6 +49,10 @@ void smp_irq0_mask(int masked);
 extern volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
 int  smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms);
 void smp_tlb_service(void);
+/* the tables at cr3 are about to be freed: no core stays on them (a waiting
+ * one keeps the last app's loaded: kernel/task.c) - 0, or -1 if one did not
+ * answer within timeout_ms (64-bit) */
+int  smp_space_gone(uintptr_t cr3, uint32_t timeout_ms);
 /* fn(arg) on every running core at once - this one too - with interrupts
  * off (on the others from the KICK interrupt); 0 once all returned, -1 if
  * one did not within timeout_ms (it may still run fn later: arg must stay

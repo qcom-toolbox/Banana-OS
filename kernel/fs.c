@@ -2709,9 +2709,11 @@ void fs_delete_sys(const char* path) {
     fs_cred_swap(o);
 }
 
-/* fs_stat (and the caller's right to see it) on another core: 1 done, 0
- * not here - not found, no right, a folder or link not read yet, or the
- * tree changed meanwhile: the boot core does it (and gives the error) */
+/* fs_stat (and the caller's right to see it) on another core: 1 done, 2
+ * not there (every folder on the way read in, the name in none of them:
+ * ENOENT, as the boot core would say), 0 not here - no right, a folder or
+ * link not read yet, or the tree changed meanwhile: the boot core does it
+ * (and gives the error) */
 int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
     int c = cpu_id();
     for (int tries = 0; tries < 3; tries++) {
@@ -2719,10 +2721,11 @@ int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
         if (s0 & 1) return 0;
         __sync_synchronize();
         g_ap_miss[c] = 0;
-        int ok = fs_stat(path, follow, st) == 0 && fs_access_entry(st->is_dir, st->index, 0);
+        int found = fs_stat(path, follow, st) == 0;
+        int ok = found && fs_access_entry(st->is_dir, st->index, 0);
         __sync_synchronize();
         if (g_ap_miss[c]) return 0;
-        if (g_tree_seq == s0) return ok;
+        if (g_tree_seq == s0) return ok ? 1 : found ? 0 : 2;
     }
     return 0;
 }

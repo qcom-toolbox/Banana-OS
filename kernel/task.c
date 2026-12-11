@@ -795,7 +795,14 @@ static void switch_to(task_t* cur, task_t* nxt) {
     g_prev = cur;
     guard_check(cur);
     fpu_save(cur->fpu);
+#ifdef __x86_64__
+    /* (the idle loop keeps the tables it finds, as another core's waiting
+     * loop does - an app thread that went out to a core and comes back for
+     * its next call finds them loaded) */
+    if (nxt != &g_idle) enter_space(nxt, 0);
+#else
     enter_space(nxt, 0);
+#endif
     task_switch(&cur->sp, nxt->sp);
     after_switch(cur);
 }
@@ -1411,7 +1418,14 @@ void task_ap_loop(int cpu) {
         enter_space(t, cpu);
         g_ctxt[cpu].n++;
         task_switch(&a->idle_sp, t->sp);
+#ifndef __x86_64__
         enter_space(&g_idle, cpu);          /* the kernel's tables again: t's may go away */
+#endif
+        /* (64-bit: t's tables stay loaded while this core waits - a thread
+         * coming back from a call on the boot core finds them, and what the
+         * TLB has of them, still here: no reload (an emulator forgets its
+         * whole TLB at every CR3 load). Before they go, uspace_destroy has
+         * every core still on them load the kernel's: smp_space_gone) */
         /* t stopped: a system call, its turn ended, or a fault */
         a->task = NULL;
         __sync_lock_release(&t->on_ap);     /* (off its stack: it may be queued again from here on) */

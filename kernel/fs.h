@@ -341,7 +341,7 @@ int  fs_access_entry(int is_dir, int idx, uint32_t want);
 int  fs_stat(const char* path, int follow, fs_stat_t* st);
 /* on another core (kernel/app.c): fs_stat with the caller's right to see it,
  * and a folder's entry - 0 when it must be done on the boot core instead */
-int fs_stat_now(const char* path, int follow, fs_stat_t* st);
+int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 0 ask the boot core) */
 int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size);
 int fs_fdstat_now(int idx, fs_stat_t* st);
 int  fs_chmod(const char* path, uint32_t perms);          /* the low 12 bits; 0 or -1 */

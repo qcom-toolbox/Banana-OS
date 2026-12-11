@@ -159,6 +159,9 @@ void uspace_destroy(uspace_t* us) {
         if (*pp == us) { *pp = us->next; break; }
     spin_unlock_irq(&g_lock, f);
     while (us->zbusy) task_yield();                /* (the compressor finishes with it first) */
+    /* a core waiting for work may still have them loaded (kernel/task.c):
+     * it loads the kernel's first */
+    while (smp_space_gone((uintptr_t)us->pml4, 200) != 0) task_yield();
     for (int k = 0; k < GIBS; k++) {
         uslot_t* sl = us->slot[k];
         if (!sl) continue;
@@ -667,6 +670,11 @@ int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* o
                     memcpy(pg, old, 4096);
                     *pte = (uint64_t)(uintptr_t)pg | prot_bits(prot);
                     upage_free(old);                        /* (one reference less) */
+                    /* another frame: a core that still has the tables loaded
+                     * (one that ran it and waits for work since, kernel/task.c)
+                     * may still have the old one - it forgets it before it
+                     * runs the app again (tlb_load: another generation) */
+                    tlb_space_changed(&us->tag);
                     ok = 1;
                 } else if (on_disk) ok = 3;
             }
