@@ -54,3 +54,9 @@ build/licences.o
 build/licences.o64
 build/extras/
 build/extras-test/
+
+# build outputs that used to be committed by mistake
+/Banana_OS.iso
+/kernel.bin
+/iso/
+/build/assets/
