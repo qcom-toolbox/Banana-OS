@@ -135,6 +135,8 @@ static void cmd_swap(int argc, char** argv) {
     terminal_writeln("   the oldest compressed ones go to the disk when that is not enough)");
 }
 
+/* df: on the 64-bit system coreutils' in ring 3 (statfs: fs_statfs) */
+#ifndef __x86_64__
 /* ── df: where the disk space is ──────────────────────────────────── */
 
 typedef struct {
@@ -222,6 +224,7 @@ static void cmd_df(int argc, char** argv) {
     terminal_write_color(line, VGA_COLOR_DARK_GREY, VGA_COLOR_BLACK);
     terminal_putchar('\n');
 }
+#endif /* !__x86_64__ */
 
 /* htop: on the 64-bit system the real htop in ring 3 (ports/htop) */
 #ifndef __x86_64__
@@ -603,7 +606,9 @@ int moncmd_dispatch(const char* line) {
     if (strcmp(argv[0], "free") == 0) { cmd_free(argc, argv); return 1; }
 #endif
     if (strcmp(argv[0], "swap") == 0) { cmd_swap(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(argv[0], "df") == 0) { cmd_df(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(argv[0], "htop") == 0) { cmd_htop(); return 1; }
 #endif

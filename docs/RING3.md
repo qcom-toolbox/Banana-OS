@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -697,6 +697,42 @@ Info-ZIP takes longer: every read and write is a system call from ring 3
 (the kernel's command read the files directly), and it writes a
 temporary archive and renames it. The packages: htop 0.76 MB, Info-ZIP
 0.90 MB.
+
+### df and hostname: coreutils' (done, 64-bit)
+
+`/bin/df` and `/bin/hostname` are coreutils' now (`ports/coreutils` built
+them already; `kcmd`'s links were in front). What they needed of the
+system was missing, so it is now real:
+
+- **`fs_statfs`** (a new call, 64-bit): the file system a path is on -
+  `/` (the installed disk, or the RAM on the live CD: its size MemTotal,
+  free MemFree, files the file table's), a mounted volume (the longest
+  mount point in front of the path), `/proc`; Linux's `f_type` numbers.
+  The C library's `statfs`, `fstatfs`, `statvfs`, `fstatvfs` used to
+  answer 4 GB, all free, whatever the path; they ask it now.
+- **`getmntent`** reads `/proc/mounts` (it gave one made-up line), and
+  `/proc/mounts` names each volume's own type (exfat was called vfat).
+- **`sethostname`** (a new call, root only, 64-bit): the kernel's
+  `hostname_set` - checked, kept in `/etc/hostname`. The kernel's own
+  `hostname NAME` let any user rename the machine; now it is `doas
+  hostname NAME`, as on Linux.
+
+The kernel's `df` and `hostname` stay for the 32-bit system (step 3).
+
+`tools/test_df_hostname_vm.py`: 11 checks - df's "/" against
+/proc/meminfo, `-h -T -i`, a path's own file system, 20 MB written and
+removed showing in `--output=used`, `stat -f` the same figures, a user
+refused `hostname x`, root's kept in /etc/hostname and `uname -n`, a bad
+name refused.
+
+| (QEMU TCG, 2 cores; 20 runs) | kernel's | coreutils' |
+|---|---|---|
+| `df` | 0.40 s | 1.23 s |
+| `hostname` | 0.36 s | 0.63 s |
+
+About 40 ms more a `df` and 14 ms more a `hostname`: coreutils is one
+1.5 MB program for all its commands, loaded each time, and `df` reads
+`/proc/mounts` and asks `statfs` per file system.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

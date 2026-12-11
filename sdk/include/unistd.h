@@ -61,6 +61,7 @@ int     getresuid(uid_t* r, uid_t* e, uid_t* s);
 int     getresgid(gid_t* r, gid_t* e, gid_t* s);
 int     getpagesize(void);
 int     gethostname(char* name, size_t len);
+int     sethostname(const char* name, size_t len);
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2

@@ -21,6 +21,7 @@
 #include "meminfo.h"
 #include "zswap.h"
 #include "hostname.h"
+#include "volume.h"
 #include "rtc.h"
 #include "io.h"
 #include "idt.h"
@@ -300,13 +301,15 @@ static void gen_loadavg(sb_t* s, const procfs_proc_t* ps, int np) {
 }
 
 static void gen_mounts(sb_t* s) {
-    sb_puts(s, fsdisk_is_installed() ? "/dev/sda2 / ext4 rw,relatime 0 0\n" : "rootfs / ramfs rw 0 0\n");
+    if (fsdisk_is_installed()) sb_printf(s, "/dev/sda2 / %s rw,relatime 0 0\n", fsdisk_fs_type());
+    else sb_puts(s, "rootfs / ramfs rw 0 0\n");
     sb_puts(s, "proc /proc proc rw,nosuid,nodev,noexec 0 0\n");
     int disk = 1;
     for (int m = 1; m < 64; m++) {
         const char* p = fs_mount_point(m);
         if (!p || !p[0]) continue;
-        sb_printf(s, "/dev/sd%c1 %s vfat rw,relatime 0 0\n", 'a' + (disk++ % 26), p);
+        const char* t = volume_fs_name(m);
+        sb_printf(s, "/dev/sd%c1 %s %s rw,relatime 0 0\n", 'a' + (disk++ % 26), p, t[0] ? t : "vfat");
     }
 }
 

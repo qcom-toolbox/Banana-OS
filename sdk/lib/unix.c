@@ -634,17 +634,50 @@ int sysinfo(struct sysinfo* i) {
     return 0;
 }
 
+static int has_statfs(void) { return BANANA_HAS(__banana, fs_statfs) && __banana->fs_statfs; }
 int statfs(const char* path, struct statfs* s) {
-    if (access(path, 0)) return -1;
+    if (!path) { errno = EFAULT; return -1; }
     memset(s, 0, sizeof(*s));
-    s->f_type = 0xBA7A;
     s->f_bsize = s->f_frsize = 4096;
-    s->f_blocks = s->f_bfree = s->f_bavail = 1ul << 20;
-    s->f_files = s->f_ffree = 1ul << 20;
     s->f_namelen = 255;
+    if (!has_statfs()) {                        /* (an older system: figures it cannot give) */
+        if (access(path, 0)) return -1;
+        s->f_type = 0xBA7A;
+        s->f_blocks = s->f_bfree = s->f_bavail = 1ul << 20;
+        s->f_files = s->f_ffree = 1ul << 20;
+        return 0;
+    }
+    banana_statfs_t b;
+    int r = __banana->fs_statfs(path, &b);
+    if (r < 0) { errno = r == -2 ? ENOENT : r == -14 ? EFAULT : EIO; return -1; }
+    s->f_type = (long)b.type;
+    s->f_bsize = s->f_frsize = (long)b.bsize;
+    s->f_blocks = (unsigned long)b.blocks;
+    s->f_bfree = (unsigned long)b.bfree;
+    s->f_bavail = (unsigned long)b.bavail;
+    s->f_files = (unsigned long)b.files;
+    s->f_ffree = (unsigned long)b.ffree;
+    s->f_namelen = (long)b.namelen;
     return 0;
 }
-int fstatfs(int fd, struct statfs* s) { (void)fd; return statfs("/", s); }
+int fstatfs(int fd, struct statfs* s) {
+    char p[PATH_MAX];
+    if (BANANA_HAS(__banana, fs_fdpath) && __banana->fs_fdpath(fd, p, sizeof(p)) >= 0) return statfs(p, s);
+    return statfs("/", s);
+}
+
+/* the machine's name (root only) */
+int sethostname(const char* name, size_t len) {
+    char n[66];
+    if (!name || len == 0 || len > 63) { errno = EINVAL; return -1; }
+    memcpy(n, name, len);
+    n[len] = 0;
+    if (!BANANA_HAS(__banana, sethostname) || !__banana->sethostname) { errno = ENOSYS; return -1; }
+    int r = __banana->sethostname(n);
+    if (r == 0) return 0;
+    errno = r == -1 ? EPERM : r == -22 ? EINVAL : EIO;
+    return -1;
+}
 
 int prctl(int option, ...) { (void)option; return 0; }
 
@@ -1009,11 +1042,17 @@ int statvfs(const char* path, struct statvfs* out) {
     out->f_blocks = (fsblkcnt_t)s.f_blocks;
     out->f_bfree = (fsblkcnt_t)s.f_bfree;
     out->f_bavail = (fsblkcnt_t)s.f_bavail;
-    out->f_files = out->f_ffree = out->f_favail = (fsfilcnt_t)s.f_files;
-    out->f_namemax = 255;
+    out->f_files = (fsfilcnt_t)s.f_files;
+    out->f_ffree = out->f_favail = (fsfilcnt_t)s.f_ffree;
+    out->f_fsid = (unsigned long)s.f_type;
+    out->f_namemax = (unsigned long)s.f_namelen;
     return 0;
 }
-int fstatvfs(int fd, struct statvfs* out) { (void)fd; return statvfs("/", out); }
+int fstatvfs(int fd, struct statvfs* out) {
+    char p[PATH_MAX];
+    if (BANANA_HAS(__banana, fs_fdpath) && __banana->fs_fdpath(fd, p, sizeof(p)) >= 0) return statvfs(p, out);
+    return statvfs("/", out);
+}
 
 /* file times: Banana OS keeps none an app can set (accepted, unchanged) */
 int mknod(const char* path, mode_t mode, dev_t dev) { (void)path; (void)mode; (void)dev; errno = EPERM; return -1; }
@@ -1045,27 +1084,36 @@ int fremovexattr(int fd, const char* n) { (void)fd; (void)n; errno = ENOTSUP; re
 ssize_t listxattr(const char* p, char* l, size_t s) { (void)p; (void)l; (void)s; return 0; }
 ssize_t flistxattr(int fd, char* l, size_t s) { (void)fd; (void)l; (void)s; return 0; }
 
-/* the mounted file systems: the system disk at "/" */
-typedef struct { int next; } mnt_iter_t;
+/* the mounted file systems: /proc/mounts (whatever file was named -
+ * /etc/mtab is that too), "device dir type options freq passno" a line */
 FILE* setmntent(const char* file, const char* mode) {
-    (void)file; (void)mode;
-    mnt_iter_t* it = calloc(1, sizeof(*it));
-    return (FILE*)it;
+    (void)file;
+    return fopen("/proc/mounts", mode && *mode ? mode : "r");
 }
 struct mntent* getmntent_r(FILE* f, struct mntent* m, char* buf, int len) {
-    mnt_iter_t* it = (mnt_iter_t*)f;
-    if (!it || it->next > 0 || len < 32) return NULL;
-    it->next++;
-    snprintf(buf, (size_t)len, "%s%c%s%c%s%c%s", "/dev/disk0", 0, "/", 0, "bananafs", 0, "rw");
-    m->mnt_fsname = buf;
-    m->mnt_dir = buf + 11;
-    m->mnt_type = buf + 13;
-    m->mnt_opts = buf + 22;
-    m->mnt_freq = m->mnt_passno = 0;
-    return m;
+    if (!f || !m || !buf || len < 16) return NULL;
+    while (fgets(buf, len, f)) {
+        char* fld[6] = { 0 };
+        int n = 0;
+        for (char* c = buf; *c && n < 6; ) {
+            while (*c == ' ' || *c == '\t' || *c == '\n') *c++ = 0;
+            if (!*c) break;
+            fld[n++] = c;
+            while (*c && *c != ' ' && *c != '\t' && *c != '\n') c++;
+        }
+        if (n < 4 || fld[0][0] == '#') continue;
+        m->mnt_fsname = fld[0];
+        m->mnt_dir = fld[1];
+        m->mnt_type = fld[2];
+        m->mnt_opts = fld[3];
+        m->mnt_freq = n > 4 ? atoi(fld[4]) : 0;
+        m->mnt_passno = n > 5 ? atoi(fld[5]) : 0;
+        return m;
+    }
+    return NULL;
 }
-struct mntent* getmntent(FILE* f) { static struct mntent m; static char b[64]; return getmntent_r(f, &m, b, sizeof(b)); }
-int endmntent(FILE* f) { free(f); return 1; }
+struct mntent* getmntent(FILE* f) { static struct mntent m; static char b[512]; return getmntent_r(f, &m, b, sizeof(b)); }
+int endmntent(FILE* f) { if (f) fclose(f); return 1; }
 char* hasmntopt(const struct mntent* m, const char* opt) { return strstr(m->mnt_opts, opt); }
 
 /* ── terminals, processes, events ─────────────────────────────────── */

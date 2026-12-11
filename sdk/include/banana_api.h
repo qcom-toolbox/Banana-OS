@@ -213,6 +213,14 @@ typedef struct {
     long long          atime, mtime, ctime;
 } banana_ustat_t;
 
+/* fs_statfs: the file system a path is on, as df shows it - blocks of
+ * bsize bytes; type as Linux's statfs f_type (ramfs, ext4, vfat, exfat,
+ * proc...) */
+typedef struct {
+    unsigned long long bsize, blocks, bfree, bavail, files, ffree;
+    unsigned int       type, namelen;
+} banana_statfs_t;
+
 typedef struct {
     char         name[64];
     unsigned int size;
@@ -829,6 +837,12 @@ typedef struct banana_api {
      * the buttons held (bit 0 left, 1 right, 2 middle); _WHEEL a = steps (+
      * down). 0, or -1 */
     int  (*input_inject)(int kind, int a, int b, int c);
+    /* the file system path is on (64-bit): its size, what is used and
+     * free, its files (statfs, statvfs, df). 0, -2 (no such path), -5 */
+    int  (*fs_statfs)(const char* path, banana_statfs_t* out);
+    /* the machine's name, kept in /etc/hostname (root only, 64-bit):
+     * 0, -1 (not root), -22 (1-63 letters, digits, hyphens), -5 (not saved) */
+    int  (*sethostname)(const char* name);
 } banana_api_t;
 
 #define BANANA_INJECT_KEY   1

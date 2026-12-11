@@ -1696,6 +1696,8 @@ static void cmd_build(void) {
 
 uint32_t shell_caller_uid(void);
 static void cmd_whoami(void) { char n[USER_NAME_MAX]; user_name_of(shell_caller_uid(), n, sizeof(n)); terminal_writeln(n); }
+/* hostname: on the 64-bit system coreutils' in ring 3 (sethostname) */
+#ifndef __x86_64__
 static int cmd_hostname(const char* args) {
     args = k_skip_spaces(args);
     if (!*args || !strcmp(args, "-s")) { terminal_writeln(hostname_get()); return 0; }
@@ -1709,6 +1711,7 @@ static int cmd_hostname(const char* args) {
     else if (rc) terminal_writeln("hostname: could not save /etc/hostname");
     return rc ? 1 : 0;
 }
+#endif /* !__x86_64__ */
 
 /* ── path-taking commands (parse an optional flag + a path token) ──── */
 static void cmd_ls(const char* args) {
@@ -2866,7 +2869,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strcmp(line, "ls")       == 0) { cmd_ls("");       return; }
     if (k_strcmp(line, "pwd")      == 0) { fs_pwd();         return; }
     if (k_strcmp(line, "whoami")   == 0) { cmd_whoami();     return; }
+#ifndef __x86_64__
     if (!strcmp(line, "hostname") || !strncmp(line, "hostname ", 9)) { g_command_status = cmd_hostname(line + 8); return; }
+#endif
     if (k_strcmp(line, "history")  == 0) { cmd_history();    return; }
     if (k_strcmp(line, "find")     == 0) { cmd_find("");     return; }
 #ifndef __x86_64__

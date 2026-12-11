@@ -12,7 +12,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `clear` | Clear screen |
 | `uname` | Show OS/kernel string |
 | `whoami` | Print current user |
-| `hostname [NAME]` | Display or change the PC name, also editable in Settings > About; saved on installed systems |
+| `hostname [NAME]` | Display or change the PC name, also editable in Settings > About; saved on installed systems. Changing it needs root (`doas hostname NAME`); on the 64-bit system it is coreutils' `hostname` |
 | `date` | Print current date/time (from RTC) |
 | `ntp [--set] [server]` | Query network UTC; explicitly set the RTC with `--set` |
 | `screenshot [directory]` | Save a PNG capture; Win+Shift+S captures the desktop |
@@ -71,7 +71,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `sched` | The scheduler's view: load average, and per task its nice value, weight, switches, wait for the processor, longest run |
 | `htop`, `top` | htop 3.5.3 (64-bit; `ports/htop`): a meter per CPU core, memory, swap, load, the processes as a list or tree (F1 help, F3 search, F4 filter, F5 tree, F6 sort, F9 kill, `q` quits). The 32-bit system has its own smaller `top` and `htop` |
 | `free [-h\|-k\|-m\|-g]` | RAM: total, used, free, file data in RAM |
-| `df [-h\|-k\|-m] [-i]` | Disk space of `/` and the USB sticks: size, used, free (`-i`: files and folders) |
+| `df [-h\|-k\|-m] [-i] [-T] [PATH...]` | Disk space of `/` and the USB sticks: size, used, free (`-i`: files and folders, `-T`: the type). On the 64-bit system it is coreutils' `df` (every GNU option: `--output`, `-x`, a path's own file system) |
 | `ram_info [-t -u -h -f -p -m]` | Memory usage, including the kernel heap (`-h`) |
 | `startx` | Start GUI desktop (on the machine's own screen: not over SSH, nor from a terminal window of the desktop) |
 | `stopx` | Quit GUI desktop (not over SSH, nor from a terminal window inside the desktop: use Start > Shut down > Exit to the shell) |

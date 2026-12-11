@@ -56,6 +56,8 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must be kernel/uvm.h's UVM_BASE");
 #endif
 #include "meminfo.h"
+#include "hostname.h"
+#include "volume.h"
 #include "hmem.h"
 #include "upage.h"
 #include "usock.h"
@@ -1825,6 +1827,65 @@ static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
         memcpy((uint8_t*)dst + (size_t)r * (size_t)stride, fb + (size_t)(y + r) * (size_t)fs + x, (size_t)w * 4);
     return 0;
 }
+/* statfs: the file system path is on - "/" (the installed disk, or RAM on
+ * the live CD), a mounted volume (the longest mount point that is a prefix
+ * of it), or /proc; the figures df shows */
+static int a_fs_statfs(const char* path, banana_statfs_t* o) {
+    if (!path || !o || !uok(o, sizeof(*o))) return -14;
+    banana_stat_t st;
+    if (a_stat(path, &st) != 0) return -2;
+    char abs[FS_PATH_LEN * 2];
+    if (path[0] == '/') kstrlcpy(abs, path, sizeof(abs));
+    else {
+        fs_cwd_path(abs, FS_PATH_LEN);
+        kstrlcat(abs, "/", sizeof(abs));
+        kstrlcat(abs, path, sizeof(abs));
+    }
+    memset(o, 0, sizeof(*o));
+    o->bsize = 4096;
+    o->namelen = 255;
+    if (!strncmp(abs, "/proc", 5) && (abs[5] == 0 || abs[5] == '/')) { o->type = 0x9FA0u; return 0; }   /* PROC_SUPER_MAGIC */
+    int best = 0;
+    size_t bl = 0;
+    for (int m = 1; m <= FS_MAX_MOUNTS; m++) {
+        const char* p = fs_mount_point(m);
+        size_t l = p ? strlen(p) : 0;
+        if (l > bl && !strncmp(abs, p, l) && (abs[l] == 0 || abs[l] == '/')) { best = m; bl = l; }
+    }
+    uint64_t tot = 0, fr = 0;
+    if (best) {
+        if (!volume_space(best, &tot, &fr)) return -5;
+        o->type = !strcmp(volume_fs_name(best), "exfat") ? 0x2011BAB0u : 0x4D44u;          /* EXFAT / MSDOS_SUPER_MAGIC */
+    } else if (fsdisk_is_installed()) {
+        uint64_t used = 0;
+        fsdisk_space(&used, &tot);
+        fr = tot > used ? tot - used : 0;
+        o->type = !strcmp(fsdisk_fs_type(), "ext4") ? 0xEF53u : 0xBA7Au;
+    } else {                                                /* the live CD: the files are in RAM */
+        meminfo_t mi;
+        meminfo_get(&mi);
+        tot = (uint64_t)mi.total_kb << 10;
+        fr = (uint64_t)mi.free_kb << 10;
+        o->type = 0x858458F6u;                              /* RAMFS_MAGIC */
+    }
+    if (!best) {
+        uint64_t max = FS_MAX_FILES + FS_MAX_DIRS, used = fs_used_files() + fs_used_dirs();
+        o->files = max;
+        o->ffree = max > used ? max - used : 0;
+    }
+    o->blocks = tot / 4096;
+    o->bfree = o->bavail = fr / 4096;
+    return 0;
+}
+
+static int a_sethostname(const char* name) {
+    app_proc_t* p = cur();
+    if (!p || p->cred.uid != 0) return -1;
+    if (!name) return -22;
+    int rc = hostname_set(name);
+    return rc == -1 ? -22 : rc ? -5 : 0;
+}
+
 static int a_input_inject(int kind, int a, int b, int c) {
     app_proc_t* p = cur();
     if (!p || p->cred.uid != 0) return -1;
@@ -3675,6 +3736,8 @@ static void spec_init(void) {
     SPEC(screen_size, "", 0);             /* (checked in the call) */
     SPEC(screen_read, "iiii", 0);
     SPEC(input_inject, "iiii", 0);
+    SPEC(fs_statfs, "so", sizeof(banana_statfs_t));
+    SPEC(sethostname, "s", 0);
 #endif
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
@@ -5904,6 +5967,8 @@ static void api_init(void) {
     g_api.screen_size = G(a_screen_size);
     g_api.screen_read = G(a_screen_read);
     g_api.input_inject = G(a_input_inject);
+    g_api.fs_statfs = G(a_fs_statfs);
+    g_api.sethostname = G(a_sethostname);
 #endif
     g_api.camera = G(a_camera);
 #ifdef __x86_64__
