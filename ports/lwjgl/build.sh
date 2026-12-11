@@ -58,8 +58,8 @@ LW=$OUT/lwjgl
 mkdir -p "$DL" "$W" "$LW"
 
 # ── the sources and the jars ──────────────────────────────────────────
-get() {   # get URL FILE SHA256
-    [ -f "$2" ] || curl -fsSL -o "$2" "$1"
+get() {   # get URL FILE SHA256 (retried: Maven Central answers 429 to busy CI runners)
+    [ -f "$2" ] || { curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o "$2.part" "$1" && mv "$2.part" "$2"; }
     echo "$3  $2" | sha256sum -c -
 }
 # (SOURCES_ONLY=1: the two source archives only, checked - the release's
