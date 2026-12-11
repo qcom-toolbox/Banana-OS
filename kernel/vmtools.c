@@ -14,6 +14,8 @@
 #include "config.h"
 #include "settings.h"
 #include "terminal.h"
+#include "display.h"
+#include "fb.h"
 #include "../net/net.h"
 
 extern void shell_power(int restart);
@@ -236,6 +238,38 @@ static int      g_tclo;                 /* the TCLO loop runs */
 static uint32_t g_tclo_cmds;
 static char     g_tclo_last[40];
 
+/* VMware's "Autofit guest": the host asks for its window's size
+ * (Resolution_Set W H) while the window is dragged. The last one is set
+ * once the requests stop for a moment, not each step of the drag. */
+static int      g_fit_w, g_fit_h;       /* asked for, not set yet (0: none) */
+static uint32_t g_fit_at, g_fits;
+
+static int parse_dim(const char** p) {
+    const char* s = *p;
+    while (*s == ' ') s++;
+    int v = 0, n = 0;
+    while (*s >= '0' && *s <= '9' && n < 6) { v = v * 10 + (*s++ - '0'); n++; }
+    *p = s;
+    return n ? v : -1;
+}
+
+static void fit_apply(void) {
+    int w = g_fit_w, h = g_fit_h;
+    g_fit_w = g_fit_h = 0;
+    if (w < 640) w = 640;
+    if (h < 480) h = 480;
+    const fb_info_t* fi = fb_info();
+    if (!fb_available() || ((int)fi->width == w && (int)fi->height == h)) return;
+    if (display_set_mode(w, h) == 0) { g_fits++; return; }
+    /* larger than the adapter takes: the largest of its modes that fits */
+    display_mode_t m[32];
+    int n = display_modes(m, 32), bw = 0, bh = 0;
+    for (int i = 0; i < n; i++)
+        if (m[i].w <= w && m[i].h <= h && m[i].w * m[i].h > bw * bh) { bw = m[i].w; bh = m[i].h; }
+    if (bw && display_set_mode(bw, bh) == 0) g_fits++;
+    else klog("vmtools: the host asked for %d x %d - this display cannot show it\n", w, h);
+}
+
 static void rpci_guest_info(void) {
     char b[96];
     netif_t* nif = net_if();
@@ -274,7 +308,8 @@ static void tclo_task(void) {
             netif_t* nif = net_if();
             uint32_t ip = nif && nif->configured ? nif->ip : 0;
             if (ip != ip_seen || timer_ms() - info_at > 60000u) { rpci_guest_info(); ip_seen = ip; info_at = timer_ms(); }
-            task_sleep_ms(1000);
+            if (g_fit_w && timer_ms() - g_fit_at >= 300u) fit_apply();
+            task_sleep_ms(g_fit_w ? 100 : 1000);
             continue;
         }
         g_tclo_cmds++;
@@ -284,7 +319,19 @@ static void tclo_task(void) {
         else if (strcmp(in, "Capabilities_Register") == 0) {
             rpci("tools.capability.statechange ", NULL, 0);
             rpci("tools.capability.softpowerop_retry ", NULL, 0);
+            if (display_can_change()) {                 /* autofit: the host sends Resolution_Set */
+                rpci("tools.capability.resolution_set 1", NULL, 0);
+                rpci("tools.capability.resolution_server toolbox 1", NULL, 0);
+                rpci("tools.capability.resolution_min 640 480", NULL, 0);
+            }
             kstrlcpy(reply, "OK ", sizeof(reply));
+        } else if (strncmp(in, "Resolution_Set ", 15) == 0) {
+            const char* p = in + 15;
+            int w = parse_dim(&p), h = parse_dim(&p);
+            if (w > 0 && h > 0 && w <= 16384 && h <= 16384 && display_can_change()) {
+                g_fit_w = w; g_fit_h = h; g_fit_at = timer_ms();
+                kstrlcpy(reply, "OK ", sizeof(reply));
+            } else kstrlcpy(reply, "ERROR Invalid arguments", sizeof(reply));
         } else if (strcmp(in, "OS_Halt") == 0 || strcmp(in, "OS_PowerOff") == 0) {
             kstrlcpy(reply, "OK ", sizeof(reply));
             power = 0;
@@ -476,6 +523,7 @@ void vmtools_command(const char* args) {
     if (g_tclo) {
         ksnprintf(b, sizeof(b), "VMware tools: channel open, %u host commands%s%s", g_tclo_cmds, g_tclo_last[0] ? ", last: " : "", g_tclo_last);
         line(b);
+        if (g_fits) { ksnprintf(b, sizeof(b), "Autofit:      %u resolution changes from the host", g_fits); line(b); }
     }
     ksnprintf(b, sizeof(b), "VirtualBox:   %s", g_vbox ? (g_vbox_abs ? "VMMDev, mouse integration on" : "VMMDev (mouse integration off on the host)") : "no VMMDev");
     line(b);

@@ -46,6 +46,13 @@ static volatile uint32_t* g_fifo;
 static uintptr_t g_fb;
 static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;
 static int g_cursor_ok;
+/* The pointer as last defined and placed. A mode change (VMware's own
+ * window following the guest's new size, or autofit) drops the host's
+ * pointer image: it is defined again after each one, or the pointer stays
+ * invisible until its shape happens to change. */
+static uint32_t g_cur_cmd[6 + 64 * 64 * 2 + 64 * 2];
+static int g_cur_n, g_cur_x, g_cur_y, g_cur_vis;
+static uint32_t g_cur_defs, g_cur_restores, g_modesets;
 
 /* (an index then a value: the pointer moves from the timer interrupt too) */
 static void wr(uint32_t r, uint32_t v) {
@@ -171,13 +178,39 @@ static int program(int w, int h) {
     return 0;
 }
 
+/* the pointer's registers: its hot spot inside the screen (VMware hides a
+ * pointer placed outside it) */
+static void cursor_regs(void) {
+    const fb_info_t* fi = fb_info();
+    int x = g_cur_x, y = g_cur_y;
+    if (x > (int)fi->width - 1) x = (int)fi->width - 1;
+    if (y > (int)fi->height - 1) y = (int)fi->height - 1;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    wr(R_CURSOR_ID, 0);
+    wr(R_CURSOR_X, (uint32_t)x);
+    wr(R_CURSOR_Y, (uint32_t)y);
+    wr(R_CURSOR_ON, g_cur_vis ? 1 : 0);
+}
+
 static int svga_set_mode(gpu_t* g, int w, int h) {
     (void)g;
     if (w < 640 || h < 480 || (uint32_t)w > g_max_w || (uint32_t)h > g_max_h) return -1;
-    if (program(w, h) < 0) return -1;
+    if (g_vram && (uint64_t)w * (uint64_t)h * 4u > g_vram) return -1;
+    if (g_cursor_ok) wr(R_CURSOR_ON, 0);        /* (no pointer drawn at the old size meanwhile) */
+    if (program(w, h) < 0) {
+        if (g_cursor_ok) cursor_regs();
+        return -1;
+    }
+    g_modesets++;
     uint32_t pitch = rd(R_BYTES_PER_LINE);
     gpu_set_framebuffer(g_fb + rd(R_FB_OFFSET), w, h, (int)pitch);
     svga_flush(g, 0, 0, w, h);
+    if (g_cursor_ok && g_cur_n) {               /* the pointer back: its image, then its place */
+        fifo_cmd(g_cur_cmd, g_cur_n);
+        cursor_regs();
+        g_cur_restores++;
+    }
     return 0;
 }
 
@@ -185,8 +218,9 @@ static int svga_set_mode(gpu_t* g, int w, int h) {
 static int svga_cursor_image(gpu_t* g, const uint32_t* argb, int w, int h, int hx, int hy) {
     (void)g;
     if (!g_cursor_ok || w > 64 || h > 64 || w <= 0 || h <= 0) return -1;
-    static uint32_t cmd[6 + 64 * 64 * 2 + 64 * 2];
+    uint32_t* cmd = g_cur_cmd;
     int n = 0;
+    g_cur_n = 0;                                /* (no replay of a half-built one) */
     if (g_caps & CAP_ALPHA_CURSOR) {
         cmd[n++] = CMD_DEFINE_ALPHA_CURSOR;
         cmd[n++] = 0; cmd[n++] = (uint32_t)hx; cmd[n++] = (uint32_t)hy; cmd[n++] = (uint32_t)w; cmd[n++] = (uint32_t)h;
@@ -214,23 +248,27 @@ static int svga_cursor_image(gpu_t* g, const uint32_t* argb, int w, int h, int h
         for (int i = 0; i < w * h; i++) cmd[n++] = (argb[i] >> 24) >= 128 ? argb[i] & 0xFFFFFFu : 0;
     }
     fifo_cmd(cmd, n);
+    g_cur_n = n;
+    g_cur_defs++;
     return 0;
 }
 
 static void svga_cursor_move(gpu_t* g, int x, int y, int visible) {
     (void)g;
     if (!g_cursor_ok) return;
-    wr(R_CURSOR_ID, 0);
-    wr(R_CURSOR_X, (uint32_t)(x < 0 ? 0 : x));
-    wr(R_CURSOR_Y, (uint32_t)(y < 0 ? 0 : y));
-    wr(R_CURSOR_ON, visible ? 1 : 0);
+    g_cur_x = x;
+    g_cur_y = y;
+    g_cur_vis = visible;
+    cursor_regs();
 }
 
 static void svga_info(gpu_t* g, char* buf, int cap) {
     (void)g;
-    ksnprintf(buf, (size_t)cap, "SVGA II, I/O 0x%x, framebuffer 0x%x, command FIFO %u KiB, largest mode %ux%u\ncapabilities 0x%x%s",
+    ksnprintf(buf, (size_t)cap, "SVGA II, I/O 0x%x, framebuffer 0x%x, command FIFO %u KiB, largest mode %ux%u\ncapabilities 0x%x%s\n"
+              "mode changes: %u; pointer images: %u, put back after a mode change: %u; pointer %s at %d,%d",
               g_io, (uint32_t)g_fb, g_fifo_size >> 10, g_max_w, g_max_h, g_caps,
-              g_caps & CAP_ALPHA_CURSOR ? " (alpha cursor)" : g_caps & CAP_CURSOR ? " (cursor)" : "");
+              g_caps & CAP_ALPHA_CURSOR ? " (alpha cursor)" : g_caps & CAP_CURSOR ? " (cursor)" : "",
+              g_modesets, g_cur_defs, g_cur_restores, g_cur_vis ? "shown" : "hidden", g_cur_x, g_cur_y);
 }
 
 int gpu_vmsvga_probe(const pci_dev_t* d) {

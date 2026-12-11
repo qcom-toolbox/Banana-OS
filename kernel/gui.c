@@ -3244,8 +3244,10 @@ static void gui_poll_body(void) {
         }
         g_mouse_from_lock = 0;               /* (the lock screen moved g_cur_mx/my itself) */
         if (ms.abs) {                        /* a tablet says where the pointer is */
-            g_cur_mx = (int)((int64_t)ms.ax * ((int)fi->width - 1) / 65535);
-            g_cur_my = (int)((int64_t)ms.ay * ((int)fi->height - 1) / 65535);
+            /* (rounded: truncating put the pointer a pixel or two short of
+             * the host's at the right and bottom of large screens) */
+            g_cur_mx = (int)(((int64_t)ms.ax * ((int)fi->width - 1) + 32767) / 65535);
+            g_cur_my = (int)(((int64_t)ms.ay * ((int)fi->height - 1) + 32767) / 65535);
         }
         g_cur_mx += ms.dx;
         g_cur_my -= ms.dy;
@@ -3910,6 +3912,9 @@ void gui_text_changed(void) {
 
 void gui_screen_changed(void) {
     if (g_backbuf_active) { fb_clear_backbuffer(); g_backbuf_active = 0; }
+    /* a mode change may drop the hardware pointer's image (VMware SVGA
+     * does): the next frame defines it again and shows it */
+    g_hw_shape = -1;
     g_force_redraw = 1;
 }
 
