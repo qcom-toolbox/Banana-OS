@@ -141,6 +141,25 @@ static void cpu_list(int i, int what, char* out, int cap) {
     }
     if (!out[0]) ksnprintf(out, (size_t)cap, "%d", i);
 }
+/* the same, as Linux's hex mask: 32 CPUs a group, the highest first
+ * ("00000003"; lscpu builds its topology from these) */
+static void cpu_mask(int i, int what, char* out, int cap) {
+    const cpu_topo_t* t = cpu_topo(i);
+    int n = ncpu(), groups = (n + 31) / 32;
+    out[0] = 0;
+    for (int g = groups - 1; g >= 0; g--) {
+        uint32_t m = 0;
+        for (int k = g * 32; k < n && k < g * 32 + 32; k++) {
+            const cpu_topo_t* o = cpu_topo(k);
+            if (what == 0 ? o->phys != t->phys || o->pkg != t->pkg : o->pkg != t->pkg) continue;
+            m |= 1u << (k - g * 32);
+        }
+        if (!g && !m && i < 32) m = 1u << i;
+        char w[12];
+        ksnprintf(w, sizeof(w), out[0] ? ",%08x" : "%08x", m);
+        kstrlcat(out, w, (size_t)cap);
+    }
+}
 /* threads in cpu i's package, and its cores */
 static void pkg_counts(int i, int* threads, int* cores) {
     const cpu_topo_t* t = cpu_topo(i);
@@ -780,11 +799,20 @@ void procfs_boot(void) {
         ksnprintf(p2, sizeof(p2), "%s/core_cpus_list", path); put(p2, core);
         ksnprintf(p2, sizeof(p2), "%s/core_siblings_list", path); put(p2, pkg);
         ksnprintf(p2, sizeof(p2), "%s/package_cpus_list", path); put(p2, pkg);
+        cpu_mask(i, 0, core, sizeof(core));
+        cpu_mask(i, 1, pkg, sizeof(pkg));
+        kstrlcat(core, "\n", sizeof(core));
+        kstrlcat(pkg, "\n", sizeof(pkg));
+        ksnprintf(p2, sizeof(p2), "%s/thread_siblings", path); put(p2, core);
+        ksnprintf(p2, sizeof(p2), "%s/core_cpus", path); put(p2, core);
+        ksnprintf(p2, sizeof(p2), "%s/core_siblings", path); put(p2, pkg);
+        ksnprintf(p2, sizeof(p2), "%s/package_cpus", path); put(p2, pkg);
         ksnprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq", i);
         fs_mkdir_p_sys(path);
         ksnprintf(line, sizeof(line), "%u\n", g_mhz * 1000u);
         ksnprintf(p2, sizeof(p2), "%s/cpuinfo_max_freq", path); put(p2, line);
         ksnprintf(p2, sizeof(p2), "%s/scaling_cur_freq", path); put(p2, line);
+        ksnprintf(p2, sizeof(p2), "%s/cpuinfo_min_freq", path); put(p2, line);
     }
     /* (a start with more cores before: theirs go, or they would be counted) */
     for (int i = n; i < SMP_MAX_CPUS; i++) {

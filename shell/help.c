@@ -401,7 +401,9 @@ static const page_t PAGES[] = {
     { "proc_info", "system", "proc_info [-c -t -n -v -f -m -s -ht]", "the processor", NULL, NULL, NULL, "lscpu" },
     { "ram_info", "system", "ram_info [-t -u -h -f -p -m]", "memory details (-h: the kernel heap)", NULL, NULL, NULL, "free" },
     { "hw_info", "system", "hw_info [-c -m -g -u -k -r]", "a hardware summary", NULL, NULL, NULL, "lscpu, lsgpu" },
-    { "lscpu", "system", "lscpu", "processors: cores, threads, packages, each one's load", NULL, NULL, NULL, "proc_info" },
+    { "lscpu", "system", "lscpu [-e] [-p] [-J]", "processors: cores, threads, packages",
+      "On the 64-bit system util-linux's lscpu (model, cores, threads, flags; -e a table, -p for scripts, -J JSON). "
+      "Each core's load: htop; the interrupt controller and registers: proc_info.", NULL, NULL, "proc_info" },
     { "crashtest", "system", "crashtest [preview|report|panic|ud2|pagefault]", "the crash screen",
       "Tests the kernel crash screen (stop code, registers, faulting address, stack words; the full report "
       "also goes to COM1). preview (the default) shows it safely - Enter or Esc returns; report prints a "

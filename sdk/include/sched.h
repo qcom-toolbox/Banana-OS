@@ -37,6 +37,17 @@ typedef struct { unsigned long bits[CPU_SETSIZE / (8 * sizeof(unsigned long))]; 
 #define CPU_SET_S(c, sz, s)   CPU_SET(c, s)
 #define CPU_ISSET_S(c, sz, s) CPU_ISSET(c, s)
 #define CPU_COUNT_S(sz, s)    __sched_cpucount((sz), (s))
+#define CPU_CLR_S(c, sz, s)   CPU_CLR(c, s)
+#define __CPU_OP(d, a, b, op) do { for (size_t __i = 0; __i < sizeof((d)->bits) / sizeof((d)->bits[0]); __i++) \
+                                       (d)->bits[__i] = (a)->bits[__i] op (b)->bits[__i]; } while (0)
+#define CPU_AND(d, a, b)      __CPU_OP(d, a, b, &)
+#define CPU_OR(d, a, b)       __CPU_OP(d, a, b, |)
+#define CPU_XOR(d, a, b)      __CPU_OP(d, a, b, ^)
+#define CPU_AND_S(sz, d, a, b) CPU_AND(d, a, b)
+#define CPU_OR_S(sz, d, a, b)  CPU_OR(d, a, b)
+#define CPU_XOR_S(sz, d, a, b) CPU_XOR(d, a, b)
+#define CPU_EQUAL(a, b)       (__builtin_memcmp((a)->bits, (b)->bits, sizeof((a)->bits)) == 0)
+#define CPU_EQUAL_S(sz, a, b) CPU_EQUAL(a, b)
 int __sched_cpucount(size_t size, const cpu_set_t* s);
 int sched_getaffinity(pid_t pid, size_t size, cpu_set_t* s);
 int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* s);

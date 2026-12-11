@@ -476,7 +476,9 @@ static void cmd_sensors(void) {
     terminal_write(row);
 }
 
-/* lscpu: the processors, their cores and hardware threads */
+/* lscpu: the processors, their cores and hardware threads
+ * (on the 64-bit system util-linux's in ring 3; proc_info keeps the rest) */
+#ifndef __x86_64__
 static void cmd_lscpu(void) {
     const sysinfo_t* si = sysinfo_get();
     char row[160];
@@ -521,6 +523,7 @@ static void cmd_lscpu(void) {
         terminal_write(row);
     }
 }
+#endif /* !__x86_64__ */
 
 /* sched: what the scheduler sees, task by task */
 static void cmd_sched(void) {
@@ -616,7 +619,9 @@ int moncmd_dispatch(const char* line) {
     if (strcmp(argv[0], "htop") == 0) { cmd_htop(); return 1; }
 #endif
     if (strcmp(argv[0], "sched") == 0) { cmd_sched(); return 1; }
+#ifndef __x86_64__
     if (strcmp(argv[0], "lscpu") == 0) { cmd_lscpu(); return 1; }
+#endif
     if (strcmp(argv[0], "sensors") == 0) { cmd_sensors(); return 1; }
     if (strcmp(argv[0], "gamepad") == 0) { cmd_gamepad(); return 1; }
     if (strcmp(argv[0], "kptest") == 0) {

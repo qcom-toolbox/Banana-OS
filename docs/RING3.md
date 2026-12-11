@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -802,6 +802,40 @@ y. `--before` runs the old build's part.
 | 64-bit kernel | 112,408,608 bytes | 112,400,128 bytes |
 
 The 32-bit system keeps the kernel's editor.
+
+### lscpu: util-linux's (done, 64-bit)
+
+`ports/util-linux` builds `lscpu` too (with its libsmartcols). It reads
+`/proc/cpuinfo` and `/sys/devices/system/cpu`, which gained what Linux's
+has and lscpu builds its topology from: `thread_siblings`, `core_cpus`,
+`core_siblings`, `package_cpus` (hex masks, beside the `_list` files) and
+`cpufreq/cpuinfo_min_freq`. Without the masks it counted 0 threads, cores
+and sockets. The SDK gained `<sys/personality.h>` (`personality()`:
+PER_LINUX, the only one) and `CPU_AND`/`CPU_OR`/`CPU_XOR`/`CPU_EQUAL`
+(and their `_S` forms) in `<sched.h>`; the port changes one `jmp_buf`
+that lscpu uses with `sigsetjmp` to a `sigjmp_buf` (glibc's are one type,
+the SDK's not).
+
+What the kernel's showed and util-linux's doesn't: the interrupt
+controller and the registers saved for apps (`proc_info`), performance /
+efficient cores, each core's load (`htop`).
+
+`tools/test_lscpu_vm.py`: 5 checks with 2 cores - /bin/lscpu is
+util-linux's; x86_64, 2 CPUs on line; /proc/cpuinfo's model name; `-e` a
+row a CPU; `-p` (CPU, core, socket) and `-J`. `--before` runs the old
+build's part.
+
+| (QEMU TCG, 2 cores; 20 runs) | kernel's | util-linux's |
+|---|---|---|
+| `lscpu` | 0.46 s | 2.8-3.9 s |
+
+lscpu opens, reads and looks for some 200 files; on the second core each
+of those calls goes to the first core and back (about 1 ms here: a
+missing path's `stat` 1.0-1.2 ms, reading a line of `/proc/version`
+3.4 ms, from bash), and that is most of it - starting it (`lscpu
+--version`) is 27 ms. The kernel's made no system calls. With one core
+(`-smp 1`) the same calls take 0.23-0.93 ms instead of 1.0-3.9 ms: the
+way there and back is the cost, for every ported program.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

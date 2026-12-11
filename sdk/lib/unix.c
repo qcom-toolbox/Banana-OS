@@ -1929,3 +1929,10 @@ __attribute__((weak)) char* strptime(const char* s, const char* fmt, struct tm* 
     else if (century >= 0) tm->tm_year = century * 100 - 1900;
     return (char*)s;
 }
+
+/* personality(2): every program is PER_LINUX here (sys/personality.h) */
+int personality(unsigned long persona) {
+    if (persona == 0xffffffffUL || persona == 0) return 0;
+    errno = EINVAL;
+    return -1;
+}
