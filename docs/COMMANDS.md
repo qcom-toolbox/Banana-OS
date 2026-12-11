@@ -34,7 +34,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `touch <file>` | Create an empty file, or set an existing file's date modified to now |
 | `cp <src> <dst>` | Copy a file |
 | `mv <src> <dst>` | Move/rename a file or directory |
-| `edit <file>` | Open built-in nano-like editor |
+| `edit <file>` | Edit a text file. On the 64-bit system this is GNU nano, in any terminal and over SSH; the 32-bit system has its own nano-like editor, local screen only |
 | `cat <file>` | Print file contents (binary files are refused) |
 | `grep [-n] <pattern> <file>` | Print lines matching a substring (`-n` numbers them) |
 | `wc <file>` | Count lines/words/bytes in a file |

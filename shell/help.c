@@ -137,7 +137,8 @@ static const page_t PAGES[] = {
       "Prints a text file. Binary files are refused (they would fill the screen with noise).", NULL,
       "cat /etc/motd", "head, tail, edit" },
     { "edit", "text", "edit <file>", "the text editor",
-      "A nano-like editor in the terminal: the arrows move, Ctrl+O or Ctrl+S saves, Ctrl+X quits, "
+      "On the 64-bit system GNU nano (see nano), in any terminal, over SSH too. The 32-bit system's own "
+      "nano-like editor (local screen only): the arrows move, Ctrl+O or Ctrl+S saves, Ctrl+X quits, "
       "Ctrl+K cuts a line and Ctrl+U pastes it. On the desktop, Notepad does the same with the mouse.",
       NULL, "edit ~/notes.txt", "notepad, cat, nano" },
     { "nano", "text", "nano [file]", "GNU nano, the friendly editor",

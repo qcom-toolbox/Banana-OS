@@ -13,6 +13,9 @@
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 
+/* edit: on the 64-bit system GNU nano in ring 3 (ports/nano: bin=nano,edit) */
+#ifndef __x86_64__
+
 /*
  * `edit`: a nano-like editor in the terminal. The text lives in a
  * textbuf_t (kernel/textbuf.c - no limit on lines or their length); the
@@ -293,3 +296,4 @@ void editor_open(const char* fname) {
         if ((unsigned char)c >= 32) tb_insert(t, &c, 1);
     }
 }
+#endif /* !__x86_64__ */

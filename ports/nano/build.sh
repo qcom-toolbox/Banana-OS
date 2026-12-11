@@ -29,6 +29,6 @@ for p in sorted(glob.glob('$SRC/syntax/*.nanorc')):
 z.close()"
 port_package "$OUT" name=nano "title=GNU nano" version=$PORT_VER type=console \
     "description=GNU nano: a small, friendly text editor for the terminal (/bin/nano)" \
-    "author=Chris Allegretta, Benno Schulenberg and the nano developers" "category=Developer Tools" bin=nano \
+    "author=Chris Allegretta, Benno Schulenberg and the nano developers" "category=Developer Tools" bin=nano,edit \
     unpack=syntax.zip:/usr/share/nano \
     -- src/nano "nanorc=$PORT_DIR/nanorc" "syntax.zip=$B/syntax.zip"

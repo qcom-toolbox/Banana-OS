@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -776,6 +776,32 @@ The kernel's `cal`, `dmesg` and `renice` stay for the 32-bit system.
 
 Starting a program is most of it (`/bin/true` 20 times: 0.66 s); `dmesg`
 also formats each of its ~100 lines.
+
+### edit: GNU nano (done, 64-bit)
+
+`/bin/edit` is a second name for GNU nano 8.7 (`ports/nano`, already in
+the image: `bin=nano,edit`), so the kernel's own nano-like editor
+(`shell/editor.c`) is left out of the 64-bit kernel; the kernel 8.5 KB
+smaller. The keys stay the ones the help gave (Ctrl+O, Ctrl+X, Ctrl+K,
+Ctrl+U); nano adds search, undo, syntax colours and ~/.nanorc.
+
+The kernel's editor drew on the local screen only: started from a serial
+console or an SSH session it drew its title there and then waited for
+keys that never came (the old build's `edit --version` 20 times never
+finished). nano works in any terminal.
+
+`tools/test_edit_nano_vm.py`: 4 checks at the serial console - /bin/edit
+is nano's, `edit --version`, a new file typed and written with Ctrl+O then
+Ctrl+X, a file there with its first line cut (Ctrl+K) and kept on Ctrl+X /
+y. `--before` runs the old build's part.
+
+| (QEMU TCG, 2 cores) | kernel's | nano |
+|---|---|---|
+| `edit --version`, 20 runs | never returned | 0.53-0.58 s |
+| at the serial console / over SSH | no | yes |
+| 64-bit kernel | 112,408,608 bytes | 112,400,128 bytes |
+
+The 32-bit system keeps the kernel's editor.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

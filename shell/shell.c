@@ -2899,10 +2899,12 @@ static void dispatch_checked(const char* line, int persona) {
         terminal_write_color("Usage: run <file.sh>\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
         return;
     }
+#ifndef __x86_64__
     if (k_strcmp(line, "edit")     == 0) {
         terminal_write_color("Usage: edit <filename>\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
         return;
     }
+#endif
     if (k_strcmp(line, "mkdir")    == 0) {
         terminal_write_color("Usage: mkdir [-p] <dir>\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
         return;
@@ -3032,12 +3034,14 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "touch ", 6) == 0) { cmd_touch(k_skip_spaces(line+6)); return; }
     if (k_strncmp(line, "cp ",   3) == 0) { cmd_cp(k_skip_spaces(line+3)); return; }
     if (k_strncmp(line, "mv ",   3) == 0) { cmd_mv(k_skip_spaces(line+3)); return; }
+#ifndef __x86_64__   /* (edit: GNU nano on the 64-bit system) */
     if (k_strncmp(line, "edit ", 5) == 0 && tty_current() >= 0) {
         terminal_writeln("edit: the full-screen editor only runs on the local screen - over SSH use");
         terminal_writeln("      echo \"text\" > file, cat, cp, or open the file in a GUI terminal");
         return;
     }
     if (k_strncmp(line, "edit ", 5) == 0) { editor_open(k_skip_spaces(line+5)); return; }
+#endif
     if (k_strncmp(line, "cat ",  4) == 0) { cmd_cat(k_skip_spaces(line+4)); return; }
     if (k_strncmp(line, "run ",  4) == 0) { cmd_run(k_skip_spaces(line+4), persona); return; }
     if (k_strncmp(line, "grep ", 5) == 0) { cmd_grep(k_skip_spaces(line+5)); return; }
