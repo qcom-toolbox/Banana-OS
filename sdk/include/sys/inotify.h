@@ -20,7 +20,17 @@ struct inotify_event { int wd; uint32_t mask, cookie, len; char name[]; };
 #define IN_UNMOUNT     0x2000
 #define IN_Q_OVERFLOW  0x4000
 #define IN_IGNORED     0x8000
+#define IN_OPEN        0x020
+#define IN_CLOSE_NOWRITE 0x010
+#define IN_CLOSE       (IN_CLOSE_WRITE | IN_CLOSE_NOWRITE)
+#define IN_MOVE        (IN_MOVED_FROM | IN_MOVED_TO)
+#define IN_ALL_EVENTS  0xfff
 #define IN_ONLYDIR     0x01000000
+#define IN_DONT_FOLLOW 0x02000000
+#define IN_EXCL_UNLINK 0x04000000
+#define IN_MASK_ADD    0x20000000
+#define IN_ISDIR       0x40000000
+#define IN_ONESHOT     0x80000000
 #define IN_NONBLOCK    04000
 #define IN_CLOEXEC     02000000
 int inotify_init(void);

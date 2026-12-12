@@ -281,8 +281,20 @@ int atexit(void (*fn)(void)) {
     return 0;
 }
 
+/* the thread-local destructors of the thread that calls exit (C++
+ * thread_local objects, Rust's thread locals): pthread.c sets this when a
+ * program registers one, so a program without threads keeps no pthread.o */
+void (*__tls_dtors_hook)(void);
+
+/* the program's .fini_array (__attribute__((destructor))): run at exit,
+ * last first, after the atexit functions */
+extern void (*__fini_array_start[])(void) __attribute__((weak, visibility("hidden")));
+extern void (*__fini_array_end[])(void) __attribute__((weak, visibility("hidden")));
+
 void exit(int code) {
+    if (__tls_dtors_hook) __tls_dtors_hook();
     while (g_natexit) g_atexit[--g_natexit]();
+    for (void (**f)(void) = __fini_array_end; f > __fini_array_start; ) (*--f)();
     __stdio_flush_all();
     __banana->exit(code);
     for (;;) ;

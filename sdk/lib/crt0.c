@@ -13,6 +13,13 @@ extern char* program_invocation_name;
 extern char* program_invocation_short_name;
 void __libc_init(void);
 void exit(int code) __attribute__((noreturn));
+/* (the linker's script gives a program these: its .preinit_array and
+ *  .init_array) */
+typedef void (*init_fn)(int, char**, char**);
+extern init_fn __preinit_array_start[] __attribute__((weak, visibility("hidden")));
+extern init_fn __preinit_array_end[] __attribute__((weak, visibility("hidden")));
+extern init_fn __init_array_start[] __attribute__((weak, visibility("hidden")));
+extern init_fn __init_array_end[] __attribute__((weak, visibility("hidden")));
 
 __attribute__((used, visibility("default")))
 int _banana_start(const banana_api_t* api, int argc, char** argv) {
@@ -38,5 +45,10 @@ int _banana_start(const banana_api_t* api, int argc, char** argv) {
     }
     __banana_stack_top = (unsigned long)__builtin_frame_address(0);
     __libc_init();
+    /* the program's constructors: C++ objects with a dynamic initialiser,
+     * __attribute__((constructor)) - in the linker's order, given argc, argv
+     * and envp as glibc does */
+    for (init_fn* f = __preinit_array_start; f < __preinit_array_end; f++) (*f)(argc, argv, environ);
+    for (init_fn* f = __init_array_start; f < __init_array_end; f++) (*f)(argc, argv, environ);
     exit(main(argc, argv, environ));
 }

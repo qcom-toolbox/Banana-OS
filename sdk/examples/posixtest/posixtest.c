@@ -55,6 +55,8 @@
 #include <sys/auxv.h>
 #include <sys/syscall.h>
 #include <linux/version.h>
+#include <fenv.h>
+#include <shadow.h>
 
 static int g_ok, g_fail;
 
@@ -1880,6 +1882,13 @@ static void pty_type(int m, const char* s) { write(m, s, strlen(s)); }
 
 /* what ported libraries ask the C library for (Ladybird's: uchar, random,
  * mremap, getauxval, syscall, ElfW, fd_set through <sys/time.h>) */
+/* a constructor: crt0 runs the program's .init_array before main */
+static int g_ctor_argc = -1;
+__attribute__((constructor)) static void posixtest_ctor(int argc, char** argv, char** envp) {
+    (void)argv; (void)envp;
+    g_ctor_argc = argc;
+}
+
 static void t_libc(void) {
     printf("libc:\n");
     /* U+1F34C: UTF-8 -> UTF-16 (a surrogate pair) -> UTF-8 */
@@ -1942,6 +1951,14 @@ static void t_libc(void) {
     FD_ZERO(&fs);
     FD_SET(3, &fs);
     check("fd_set", FD_ISSET(3, &fs) && !FD_ISSET(4, &fs), NULL);
+    /* FE_DFL_ENV: back to round to nearest */
+    fesetround(FE_UPWARD);
+    int up = fegetround();
+    fesetenv(FE_DFL_ENV);
+    check("fesetenv(FE_DFL_ENV)", up == FE_UPWARD && fegetround() == FE_TONEAREST, NULL);
+    errno = 0;
+    check("getspnam: no shadow file", !getspnam("root") && errno == ENOENT, NULL);
+    check("constructors run before main, given argc", g_ctor_argc >= 1, NULL);
 }
 
 static void t_bash(void) {

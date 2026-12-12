@@ -255,8 +255,15 @@ machine's static `libstdc++.a` in the link with a C-locale runtime for it
 `sdk/tools/banana-toolchain.cmake` names both compilers for CMake: static
 libraries and programs, found through `CMAKE_PREFIX_PATH` only (never the
 build machine's). `LIBRARY_PATH` adds folders for `-l`, as with gcc.
-`ports/ladybird` builds Ladybird's libraries with them through vcpkg (43 packages: Skia, curl,
-OpenSSL, ICU, FFmpeg...).
+`ports/ladybird` builds Ladybird's libraries with them through vcpkg (45 packages: Skia, curl,
+OpenSSL, ICU, FFmpeg...) and Ladybird's processes on them.
+A program's constructors run before `main` (`.preinit_array`, `.init_array`:
+C++ objects with a dynamic initialiser, `__attribute__((constructor))`, given
+`argc`, `argv`, `envp`) and its `.fini_array` at `exit`, after the `atexit`
+functions; a `thread_local` object's destructor runs when its thread ends
+(`__cxa_thread_atexit_impl`, for libstdc++ and Rust). A C++ program's own
+archives are linked as one group, so one may use what an earlier one has
+(as lld links).
 
 ```bash
 banana-c++ -O2 -std=c++20 -o hello hello.cpp

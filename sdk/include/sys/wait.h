@@ -8,8 +8,7 @@ extern "C" {
 #include <sys/types.h>
 #include <signal.h>
 #include <sys/resource.h>
-#define WNOHANG    1
-#define WUNTRACED  2
+#include <bits/waitstatus.h>
 #define WSTOPPED   2
 #define WEXITED    4
 #define WCONTINUED 8

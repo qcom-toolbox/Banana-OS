@@ -19,6 +19,7 @@ void*  memalign(size_t align, size_t size);
 void   exit(int code) __attribute__((noreturn));
 void   abort(void) __attribute__((noreturn));
 #include <alloca.h>
+#include <bits/waitstatus.h>
 int    getloadavg(double loads[], int n);
 void   _Exit(int code) __attribute__((noreturn));
 int    atexit(void (*fn)(void));

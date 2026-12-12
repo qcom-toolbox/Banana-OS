@@ -299,11 +299,16 @@ The engine itself leaves the kernel for Ladybird's processes, each an app:
 `ladybird-net` (HTTP, TLS, cookies) and `ladybird-image` (decoding),
 talking over socket pairs with descriptors and shared memory files (API
 39). A page that crashes then takes its process down, not the system.
-Done so far: those IPC calls; the libraries the processes use (43 vcpkg packages), built
+Done so far: those IPC calls; the libraries the processes use (45 vcpkg packages), built
 for Banana OS with vcpkg (`ports/ladybird`, `tools/test_ladybird_deps_vm.py`:
-Skia draws the same pixels in Banana OS as on Linux); `banana-c++`. Next:
-Ladybird's own libraries and the three processes, then the browser window
-on them, then `kernel/browser.c` and the kernel's HTTP/TLS go.
+Skia draws the same pixels in Banana OS as on Linux); `banana-c++`;
+Ladybird's own libraries and its processes (`ports/ladybird/build-ladybird.sh`,
+`patch_source.py`: Banana takes Ladybird's code for other systems where its
+Linux code is the Linux kernel's - the sandbox, `clone`, `/proc` - and pages
+draw on the CPU): `ladybird-render`, `ladybird-net` and `ladybird-image` start
+in Banana OS. Next: the browser window on them (it hands `ladybird-render`
+its page and shows what it draws), then `kernel/browser.c` and the kernel's
+HTTP/TLS go.
 
 ### Apps launcher (done)
 

@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# build-ladybird.sh - Ladybird's browser processes (ladybird-render, -net,
+# -image and the other helpers) for Banana OS (64-bit): static programs built
+# with the SDK's banana-c++, against the libraries build-deps.sh made.
+#
+#   ports/ladybird/build-deps.sh       (first: the libraries, a few hours)
+#   ports/ladybird/build-ladybird.sh   (the programs: build/ladybird/bin)
+#
+# Environment: VCPKG_ROOT and LADYBIRD_DEPS as for build-deps.sh, OUT (the
+# build folder; default build/ladybird), CMAKE (a CMake new enough for
+# Ladybird; default: the one vcpkg downloaded, else cmake), JOBS (default 2).
+# Ladybird's source gets Banana's patches first (patch_source.py).
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+JOBS=${JOBS:-2}
+LB=${LADYBIRD_SOURCE:-$ROOT/ports/libjs/src/ladybird-480fdb1da07946a6230a089aed32876638e657b0}
+DEPS=${LADYBIRD_DEPS:-$HERE/build/installed}
+VCPKG_ROOT=${VCPKG_ROOT:-$HERE/build/vcpkg}
+OUT=${OUT:-$HERE/build/ladybird}
+command -v cargo >/dev/null 2>&1 || PATH=$HOME/.cargo/bin:$PATH
+export PATH
+[ -d "$LB" ] || python3 "$ROOT/ports/libjs/prepare_source.py"
+[ -d "$DEPS/x64-banana" ] || { echo "ladybird: no libraries in $DEPS (run build-deps.sh)" >&2; exit 1; }
+python3 "$HERE/patch_source.py"
+if [ -z "${CMAKE:-}" ]; then
+    CMAKE=$(ls -d "$VCPKG_ROOT"/downloads/tools/cmake-*/cmake-*/bin/cmake 2>/dev/null | tail -1)
+    [ -n "$CMAKE" ] || CMAKE=cmake
+fi
+# only the Banana libraries' .pc files: the build machine's own (PipeWire,
+# PulseAudio) would bring its /usr/include into the compiles. (Exported, as
+# CMake configures again by itself when a CMake file changes.)
+PKG_CONFIG_LIBDIR=$DEPS/x64-banana/lib/pkgconfig:$DEPS/x64-banana/share/pkgconfig
+export PKG_CONFIG_LIBDIR
+if [ ! -f "$OUT/build.ninja" ]; then
+    "$CMAKE" -S "$LB" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+        -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ROOT/sdk/tools/banana-toolchain.cmake" \
+        -DVCPKG_TARGET_TRIPLET=x64-banana -DVCPKG_INSTALLED_DIR="$DEPS" -DVCPKG_MANIFEST_MODE=OFF \
+        -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)" -DBUILD_SHARED_LIBS=OFF \
+        -DENABLE_GUI_TARGETS=ON -DLADYBIRD_SERVICES_ONLY=ON -DBUILD_TESTING=OFF \
+        -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DENABLE_VAAPI=OFF -DLADYBIRD_ENABLE_CCACHE=OFF \
+        -DLADYBIRD_ENABLE_CPPTRACE=OFF -DENABLE_JS_JIT=OFF -DBANANA_OS=ON \
+        -DRUST_TARGET_TRIPLE=x86_64-unknown-linux-musl \
+        "-DCMAKE_CXX_FLAGS=-Wno-error -Wno-dangling-pointer"
+fi
+"$CMAKE" --build "$OUT" -j"$JOBS"
+echo "ladybird: $OUT/bin"

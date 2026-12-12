@@ -25,3 +25,10 @@ if(DEFINED CURRENT_INSTALLED_DIR)
 endif()
 set(VCPKG_MESON_CROSS_FILE "${CMAKE_CURRENT_LIST_DIR}/../banana-meson-cross.ini")
 set(VCPKG_MESON_NATIVE_FILE "${CMAKE_CURRENT_LIST_DIR}/../banana-meson-native.ini")
+
+# libdbus (the desktop backends Ladybird has on Linux; no bus in Banana OS,
+# so they find none): its port refuses a static C runtime, which on Linux
+# means nothing
+if(PORT STREQUAL "dbus")
+    set(VCPKG_CRT_LINKAGE dynamic)
+endif()

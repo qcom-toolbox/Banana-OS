@@ -295,12 +295,19 @@ def main():
             # (LIBRARY_PATH: searched after the -L folders - ld takes every -L for
             #  every -l, in their order - as gcc does)
             extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
-            cmd += ["-L" + lib, os.path.join(lib, "crt0.o")] + ldargs + extra
+            cmd += ["-L" + lib, os.path.join(lib, "crt0.o")]
             group = [os.path.join(lib, "libc.a")] + ([libgcc] if libgcc else [])
             if CXX:
                 group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
                          group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
-            cmd += ["--start-group"] + group + ["--end-group"]
+            if CXX and "--start-group" not in ldargs and "-(" not in ldargs:
+                # a C++ program's own archives go in the group too, so one may
+                # use what an earlier one has (as lld links): big C++ programs
+                # (Ladybird) link a Rust archive that calls back into the C++
+                # library before it
+                cmd += ["--start-group"] + ldargs + extra + group + ["--end-group"]
+            else:
+                cmd += ldargs + extra + ["--start-group"] + group + ["--end-group"]
         sys.exit(run(cmd))
     finally:
         if tmpdir:

@@ -82,7 +82,13 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #define APP_STACK_MAX (64u << 20)
 #define STACK_CANARY 0xB4A4A5C0u      /* at the bottom of the stack: checked on every system call */
 #define APP_KEYQ    32
+/* the most a program's segments may span: 64-bit, Ladybird's renderer
+ * (ladybird-render) is 123 MB */
+#if defined(__x86_64__)
+#define APP_MAX_IMAGE (256u << 20)
+#else
 #define APP_MAX_IMAGE (64u << 20)
+#endif
 #define APP_THREADS 64                /* extra threads per app (api->thread_create): a thread per core on big machines */
 /* 64-bit: the kernel stack of each app thread - its system calls run there
  * (the app's own stack is in ring 3's reach), with a guard page under it */

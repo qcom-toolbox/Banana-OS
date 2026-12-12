@@ -66,6 +66,8 @@ typedef struct { unsigned long __val[1024 / (8 * sizeof(unsigned long))]; } sigs
 #define SIGSYS    31
 #define SIGRTMIN  34
 #define SIGRTMAX  64
+int __libc_current_sigrtmin(void);
+int __libc_current_sigrtmax(void);
 #define NSIG      65
 #define _NSIG     NSIG
 

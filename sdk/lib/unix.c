@@ -51,6 +51,7 @@
 #include <sys/mman.h>
 #include <sys/auxv.h>
 #include <signal.h>
+#include <shadow.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -926,6 +927,9 @@ int fegetenv(fenv_t* e) {
 }
 
 int fesetenv(const fenv_t* e) {
+    static const fenv_t dfl = { 0x037f, 0, 0x1f80 };   /* round to nearest, all masked */
+    if (e == FE_DFL_ENV)
+        e = &dfl;
     __asm__ volatile("fldcw %0" :: "m"(e->cw));
     __asm__ volatile("ldmxcsr %0" :: "m"(e->mxcsr));
     return 0;
@@ -1975,3 +1979,9 @@ unsigned long getauxval(unsigned long type) {
     errno = ENOENT;
     return 0;
 }
+
+/* <shadow.h>: no shadow password file */
+struct spwd* getspnam(const char* name) { (void)name; errno = ENOENT; return 0; }
+struct spwd* getspent(void) { return 0; }
+void setspent(void) {}
+void endspent(void) {}

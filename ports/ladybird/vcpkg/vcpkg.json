@@ -16,6 +16,10 @@
         "zstd"
       ]
     },
+    {
+      "name": "dbus",
+      "default-features": false
+    },
     "fast-float",
     {
       "name": "ffmpeg",
@@ -56,6 +60,12 @@
     },
     "libyuv",
     "llvm-libc",
+    {
+      "name": "mimalloc",
+      "features": [
+        "secure"
+      ]
+    },
     "openssl",
     "pdfjs",
     "simdjson",

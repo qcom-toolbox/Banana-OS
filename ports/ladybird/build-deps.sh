@@ -37,6 +37,7 @@ mkdir -p "$OUT"
 VCPKG_MAX_CONCURRENCY=$JOBS "$VCPKG_ROOT/vcpkg" install \
     --triplet x64-banana --host-triplet x64-linux-dynamic \
     --x-manifest-root="$HERE/vcpkg" --x-install-root="$OUT" \
+    --overlay-ports="$HERE/vcpkg/overlay-ports" \
     --overlay-ports="$LB/Meta/CMake/vcpkg/overlay-ports" \
     --overlay-triplets="$HERE/vcpkg/triplets" \
     --overlay-triplets="$LB/Meta/CMake/vcpkg/release-triplets" \

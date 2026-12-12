@@ -213,3 +213,8 @@ void siglongjmp(sigjmp_buf env, int val) {
     if (env->__saved && has_sig()) __banana->sig_mask(2, &env->__mask, NULL);
     longjmp(env->__jb, val ? val : 1);
 }
+
+/* glibc names for the real-time signal range; Rust programs (tokio) ask
+ * libc for them rather than use the SIGRTMIN and SIGRTMAX macros */
+int __libc_current_sigrtmin(void) { return SIGRTMIN; }
+int __libc_current_sigrtmax(void) { return SIGRTMAX; }

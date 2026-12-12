@@ -16,6 +16,7 @@ typedef struct { unsigned short cw, sw; unsigned int mxcsr; } fenv_t;
 #define FE_DOWNWARD   0x400
 #define FE_UPWARD     0x800
 #define FE_TOWARDZERO 0xc00
+#define FE_DFL_ENV    ((const fenv_t*)-1)
 int fegetround(void);
 int fesetround(int mode);
 int fegetenv(fenv_t* e);

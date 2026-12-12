@@ -63,6 +63,7 @@ struct __pthread {
     char         name[16];
     struct __pthread* next;           /* (the list of ended detached threads) */
     void*        mcache;              /* malloc.c: the thread's cache of free blocks */
+    struct tls_dtor* tls_dtors;       /* __cxa_thread_atexit_impl's, newest first */
 };
 
 /* malloc.c finds the calling thread's cache through this (set once threads
@@ -275,8 +276,40 @@ static void reap(void) {
     }
 }
 
+/* __cxa_thread_atexit_impl: the destructors of a thread's thread_local
+ * objects (libstdc++ and Rust's std register them here, as with glibc). They
+ * run when the thread ends, newest first, before the pthread key destructors;
+ * for the thread that calls exit, from exit. */
+/* (kept in the thread's record: the 32-bit system has no __thread) */
+struct tls_dtor { void (*fn)(void*); void* obj; struct tls_dtor* next; };
+extern void (*__tls_dtors_hook)(void);
+
+static void run_tls_dtors(struct __pthread* t) {
+    while (t->tls_dtors) {
+        struct tls_dtor* d = t->tls_dtors;
+        t->tls_dtors = d->next;
+        d->fn(d->obj);
+        free(d);
+    }
+}
+static void call_tls_dtors(void) { run_tls_dtors(pthread_self()); }
+
+int __cxa_thread_atexit_impl(void (*fn)(void*), void* obj, void* dso) {
+    (void)dso;
+    struct __pthread* t = pthread_self();
+    struct tls_dtor* d = malloc(sizeof *d);
+    if (!d) return -1;
+    d->fn = fn;
+    d->obj = obj;
+    d->next = t->tls_dtors;
+    t->tls_dtors = d;
+    __tls_dtors_hook = call_tls_dtors;
+    return 0;
+}
+
 /* t ended (returned, or pthread_exit) */
 static void finish(struct __pthread* t) {
+    run_tls_dtors(t);
     run_destructors(t);
     if (t->mcache) {                    /* (its cached blocks back to the heap) */
         __malloc_thread_end(t->mcache);
