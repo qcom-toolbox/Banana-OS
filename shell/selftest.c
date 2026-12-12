@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "selftest.h"
 #include "../kernel/kfile.h"
+#include "../kernel/kshm.h"
 #include "../kernel/paging.h"
 #include "../kernel/pty.h"
 #include "../kernel/gpu.h"
@@ -1278,6 +1279,9 @@ int selftest_cmd(int argc, char** argv) {
         section("graphical boot menu rendering");bootmenu_tests_run(report);
     } else if(only && !strcmp(only,"pipes")) {
         section("kernel pipes and socket pairs");kfile_tests(report);
+#ifdef __x86_64__
+        section("memory files");kshm_tests(report);
+#endif
         section("pseudo-terminals");pty_tests(report);
     } else if(only && !strcmp(only,"mouse")) {
         section("mouse capture and relative movement");mouse_capture_tests(report);
@@ -1341,6 +1345,9 @@ int selftest_cmd(int argc, char** argv) {
             mouse_capture_tests(report);
             mouse_source_tests(report);
             kfile_tests(report);
+#ifdef __x86_64__
+            kshm_tests(report);
+#endif
             pty_tests(report);
             bootmenu_tests_run(report);
             t_ram();

@@ -29,6 +29,12 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
     if (!has_vm()) { errno = ENOSYS; return MAP_FAILED; }
     if ((flags & MAP_FIXED) && ((uintptr_t)addr & (PAGE - 1))) { errno = EINVAL; return MAP_FAILED; }
     int bprot = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
+    /* a memory file (memfd_create), shared: the same pages as every other mapping of it */
+    if (!anon && (flags & MAP_SHARED) && !(flags & MAP_FIXED) && BANANA_HAS(__banana, vm_map_fd) && __banana->vm_map_fd) {
+        long r = __banana->vm_map_fd(addr, len, bprot, 0, fd, (unsigned long long)off);
+        if (r > 0) return (void*)r;
+        if (r != -19) { errno = (int)-r; return MAP_FAILED; }
+    }
     /* a file is read in first: writable until then */
     int first = anon ? bprot : (bprot | BANANA_PROT_READ | BANANA_PROT_WRITE);
     void* p = __banana->vm_map(addr, len, first, (flags & MAP_FIXED) ? BANANA_MAP_FIXED : 0);

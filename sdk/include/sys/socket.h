@@ -88,9 +88,9 @@ struct ucred { pid_t pid; uid_t uid; gid_t gid; };
 #define MSG_ERRQUEUE  0x2000
 #define MSG_CMSG_CLOEXEC 0x40000000
 
-/* control messages (sendmsg / recvmsg's msg_control): Linux's layout - Banana
- * OS sends none (SCM_RIGHTS: no descriptors passed; recvmsg sets
- * msg_controllen to 0) */
+/* control messages (sendmsg / recvmsg's msg_control): Linux's layout. A
+ * socket pair passes descriptors (SCM_RIGHTS, at most 32 a message; 64-bit
+ * system); nothing else comes (recvmsg sets msg_controllen to 0 then) */
 struct cmsghdr { size_t cmsg_len; int cmsg_level; int cmsg_type; };
 #define SCM_RIGHTS      1
 #define SCM_CREDENTIALS 2

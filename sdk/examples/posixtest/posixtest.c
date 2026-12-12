@@ -1303,6 +1303,216 @@ static void t_memory(void) {
 
 /* ── processes: fork, exec, wait (API version 26) ─────────────────── */
 
+/* descriptors along a socket pair (SCM_RIGHTS) and memory files
+ * (memfd_create, MAP_SHARED) - what Ladybird's processes share with */
+static __attribute__((unused)) int send_fds(int s, const char* msg, const int* fds, int n) {
+    char ctl[CMSG_SPACE(4 * sizeof(int))];
+    struct iovec io = { (void*)msg, strlen(msg) };
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    memset(ctl, 0, sizeof(ctl));
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    if (n) {
+        m.msg_control = ctl;
+        m.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+        struct cmsghdr* c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+        memcpy(CMSG_DATA(c), fds, (size_t)n * sizeof(int));
+    }
+    return (int)sendmsg(s, &m, 0);
+}
+
+/* bytes read into buf; *n: the descriptors that came (at most 4), *flags msg_flags */
+static __attribute__((unused)) int recv_fds(int s, char* buf, int cap, int* fds, int* n, int* flags, int room) {
+    char ctl[CMSG_SPACE(4 * sizeof(int))];
+    struct iovec io = { buf, (size_t)cap };
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl;
+    m.msg_controllen = CMSG_LEN((size_t)room * sizeof(int));
+    int r = (int)recvmsg(s, &m, 0);
+    *n = 0;
+    *flags = m.msg_flags;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&m); r >= 0 && c; c = CMSG_NXTHDR(&m, c))
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+            int k = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            memcpy(fds + *n, CMSG_DATA(c), (size_t)k * sizeof(int));
+            *n += k;
+        }
+    return r;
+}
+
+static void t_ipc(void) {
+    printf("IPC: memory files, descriptors along socket pairs\n");
+#ifdef __x86_64__
+    char b[64], note[96] = "";
+    struct stat st;
+    /* a memory file: written, read back, ftruncate'd, stat'ed */
+    int mf = memfd_create("posixtest", MFD_CLOEXEC);
+    int ok = mf >= 0 && write(mf, "hello", 5) == 5 && lseek(mf, 0, SEEK_SET) == 0 && read(mf, b, 8) == 5 && !memcmp(b, "hello", 5);
+    ok = ok && ftruncate(mf, 3 * 4096) == 0 && fstat(mf, &st) == 0 && st.st_size == 3 * 4096 && S_ISREG(st.st_mode);
+    ok = ok && (fcntl(mf, F_GETFD) & FD_CLOEXEC);
+    snprintf(note, sizeof(note), "fd %d, size %lld", mf, (long long)st.st_size);
+    check("memfd_create: write, read, ftruncate, fstat, close-on-exec", ok, note);
+    /* two shared mappings: one's writes in the other at once */
+    char* m1 = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0);
+    char* m2 = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 4096);
+    ok = m1 != MAP_FAILED && m2 != MAP_FAILED && !memcmp(m1, "hello", 5);
+    if (ok) {
+        strcpy(m1 + 4096, "shared");
+        ok = !strcmp(m2, "shared") && pread(mf, b, 6, 4096) == 6 && !memcmp(b, "shared", 6);
+        m2[100] = 'Z';
+        ok = ok && m1[4096 + 100] == 'Z';
+    }
+    ok = ok && mmap(NULL, 4096, PROT_READ, MAP_SHARED, mf, 3 * 4096) == MAP_FAILED;   /* (past its end) */
+    ok = ok && ftruncate(mf, 4096) == -1 && errno == EBUSY;                           /* (mapped: no smaller) */
+    check("MAP_SHARED: two mappings of a memory file are the same pages", ok, "");
+    if (m2 != MAP_FAILED) munmap(m2, 4096);
+
+    /* a socket pair: a message with two descriptors, a plain read never mixes them in */
+    int sp[2], pp[2], got[4], n = 0, fl = 0;
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0 && pipe(pp) == 0;
+    int fds2[2] = { pp[1], mf };
+    ok = ok && write(sp[0], "ab", 2) == 2 && send_fds(sp[0], "cd", fds2, 2) == 2 && write(sp[0], "ef", 2) == 2;
+    ok = ok && recv_fds(sp[1], b, sizeof(b), got, &n, &fl, 4) == 2 && n == 0 && !memcmp(b, "ab", 2);
+    ok = ok && recv_fds(sp[1], b, sizeof(b), got, &n, &fl, 4) == 4 && n == 2 && !memcmp(b, "cdef", 4) && !(fl & MSG_CTRUNC);
+    ok = ok && got[0] != pp[1] && got[1] != mf;
+    ok = ok && write(got[0], "x", 1) == 1 && read(pp[0], b, 1) == 1 && b[0] == 'x';             /* the same pipe */
+    ok = ok && fstat(got[1], &st) == 0 && st.st_size == 3 * 4096;                               /* the same memory file */
+    char* m3 = ok ? mmap(NULL, 4096, PROT_READ, MAP_SHARED, got[1], 4096) : MAP_FAILED;
+    ok = ok && m3 != MAP_FAILED && !strcmp(m3, "shared");
+    if (m3 != MAP_FAILED) munmap(m3, 4096);
+    if (n == 2) { close(got[0]); close(got[1]); }
+    snprintf(note, sizeof(note), "%d descriptors", n);
+    check("sendmsg / recvmsg SCM_RIGHTS: a pipe's end and a memory file, at their byte", ok, note);
+    /* fewer asked for than came: MSG_CTRUNC; a plain read closes them */
+    ok = send_fds(sp[0], "g", fds2, 2) == 1 && recv_fds(sp[1], b, sizeof(b), got, &n, &fl, 1) == 1 && n == 1 && (fl & MSG_CTRUNC);
+    if (n) close(got[0]);
+    ok = ok && send_fds(sp[0], "h", fds2, 2) == 1 && read(sp[1], b, 8) == 1 && b[0] == 'h';
+    close(pp[1]);
+    ok = ok && read(pp[0], b, 1) == 0;                     /* (every copy of the write end closed: the end) */
+    close(pp[0]);
+    check("SCM_RIGHTS: too little room truncates (MSG_CTRUNC), a plain read closes them", ok, "");
+
+    /* across processes: the child makes a memory file and passes it back */
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(sp[1]);
+        int cm = memfd_create("child", 0);
+        if (cm < 0 || ftruncate(cm, 65536) != 0) _exit(10);
+        char* cmap = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, cm, 0);
+        if (cmap == MAP_FAILED) _exit(11);
+        strcpy(cmap + 60000, "from the child");
+        if (send_fds(sp[0], "m", &cm, 1) != 1) _exit(12);
+        close(cm);                                          /* (its mapping keeps the pages) */
+        char c;
+        if (read(sp[0], &c, 1) != 1) _exit(13);           /* the parent has written */
+        _exit(strcmp(cmap + 100, "from the parent") ? 14 : 0);
+    }
+    int st2 = -1;
+    ok = pid > 0 && recv_fds(sp[1], b, sizeof(b), got, &n, &fl, 4) == 1 && n == 1;
+    char* pm = ok ? mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, got[0], 0) : MAP_FAILED;
+    ok = ok && pm != MAP_FAILED && !strcmp(pm + 60000, "from the child");
+    if (pm != MAP_FAILED) strcpy(pm + 100, "from the parent");
+    ok = write(sp[1], "!", 1) == 1 && ok;
+    ok = pid > 0 && waitpid(pid, &st2, 0) == pid && WIFEXITED(st2) && WEXITSTATUS(st2) == 0 && ok;
+    if (pm != MAP_FAILED) munmap(pm, 65536);
+    if (n) close(got[0]);
+    snprintf(note, sizeof(note), "child status %#x", st2);
+    check("fork: a child's memory file passed back, both write the same pages", ok, note);
+    close(sp[0]);
+    close(sp[1]);
+    if (m1 != MAP_FAILED) munmap(m1, 3 * 4096);
+    close(mf);
+#else
+    check("memory files and SCM_RIGHTS are 64-bit only", 1, "");
+#endif
+}
+
+/* numbers for the IPC above: socket pair round trips, with a descriptor
+ * each, and 8 MiB through a pipe against a memory file both map */
+static __attribute__((unused)) long long now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+static void t_ipcbench(void) {
+#ifdef __x86_64__
+    enum { ROUNDS = 1000, BIG = 8 << 20 };
+    int sp[2];
+    char c = 0, b[8];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) return;
+    pid_t pid = fork();
+    if (pid == 0) {                                         /* echoes bytes; with a descriptor: closes it */
+        close(sp[0]);                                       /* (else the parent's close never ends it here) */
+        for (;;) {
+            int got[4], n = 0, fl = 0;
+            int r = recv_fds(sp[1], b, 1, got, &n, &fl, 4);
+            if (r <= 0) _exit(0);
+            for (int i = 0; i < n; i++) close(got[i]);
+            if (write(sp[1], b, 1) != 1) _exit(1);
+        }
+    }
+    long long t0 = now_us();
+    for (int i = 0; i < ROUNDS; i++) if (write(sp[0], "p", 1) != 1 || read(sp[0], &c, 1) != 1) break;
+    long long t1 = now_us();
+    int mf = memfd_create("bench", 0);
+    for (int i = 0; i < ROUNDS; i++) if (send_fds(sp[0], "f", &mf, 1) != 1 || read(sp[0], &c, 1) != 1) break;
+    long long t2 = now_us();
+    printf("ipc-bench pingpong-us %lld fdpass-us %lld\n", t1 - t0, t2 - t1);
+    fflush(stdout);
+    close(sp[0]);
+    waitpid(pid, NULL, 0);
+    close(sp[1]);
+
+    /* 8 MiB: written into a pipe and read out, against written into a mapping the reader shares */
+    char* src = malloc(BIG), * dst = malloc(BIG);
+    int pp[2];
+    long long t3 = 0, t4 = 0, t5 = 0;
+    if (src && dst && pipe(pp) == 0) {
+        memset(src, 7, BIG);
+        memset(dst, 0, BIG);                                /* (its pages there: the copies timed, not the faults) */
+        t3 = now_us();
+        pid = fork();
+        if (pid == 0) {
+            close(pp[0]);
+            for (size_t at = 0; at < BIG;) { ssize_t w = write(pp[1], src + at, BIG - at); if (w <= 0) _exit(1); at += (size_t)w; }
+            _exit(0);
+        }
+        close(pp[1]);
+        for (size_t at = 0; at < BIG;) { ssize_t r = read(pp[0], dst + at, BIG - at); if (r <= 0) break; at += (size_t)r; }
+        waitpid(pid, NULL, 0);
+        close(pp[0]);
+        t4 = now_us();
+        printf("ipc-bench pipe8m-us %lld\n", t4 - t3);
+        fflush(stdout);
+        if (ftruncate(mf, BIG) == 0) {
+            char* m = mmap(NULL, BIG, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0);
+            pid = fork();
+            if (pid == 0) {                                 /* (fork leaves the mapping with the parent: the child maps it again) */
+                char* cm = mmap(NULL, BIG, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0);
+                if (cm == MAP_FAILED) _exit(1);
+                memcpy(cm, src, BIG);
+                _exit(0);
+            }
+            waitpid(pid, NULL, 0);
+            if (m != MAP_FAILED) { memcpy(dst, m, BIG); munmap(m, BIG); }
+            t5 = now_us();
+        }
+    }
+    close(mf);
+    free(src);
+    free(dst);
+    printf("ipc-bench memfd8m-us %lld\n", t5 - t4);
+#endif
+}
+
 #define SELF "/apps/posixtest/app-x86_64"       /* (posixtest, as the App Store installed it) */
 
 /* posixtest run by the checks below (execve, posix_spawn) */
@@ -1780,6 +1990,8 @@ int main(int argc, char** argv) {
     if (want("time")) t_time();
     if (want("memory")) t_memory();
     if (want("proc")) t_proc();
+    if (want("ipc")) t_ipc();
+    if (g_argc > 1 && want("ipcbench")) t_ipcbench();   /* (numbers: only when asked) */
     if (want("tty")) t_tty();
     if (want("bash")) t_bash();
     printf("posixtest: %d passed, %d failed\n", g_ok, g_fail);

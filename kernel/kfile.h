@@ -25,6 +25,7 @@
 #define KF_PTS  6          /* ... its slave (/dev/pts/N, /dev/tty) */
 #define KF_DEV  7          /* /dev/null, zero, full, random, urandom (dev: which) */
 #define KF_DIR  8          /* a folder (open of one: its path - openat, fchdir, fdopendir) */
+#define KF_SHM  10         /* a memory file (memfd_create: kernel/kshm.c) - shm, pos */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1
@@ -69,6 +70,7 @@ typedef struct kfile {
     char*         path;            /* KF_DIR: its absolute path (kmalloc'd) */
     char*         mem;             /* KF_MEM: its text (kmalloc'd) */
     uint32_t      mem_len;
+    struct kshm*  shm;             /* KF_SHM */
 } kfile_t;
 
 kfile_t* kfile_new(int type, int flags);       /* one reference; NULL if out of memory */
@@ -82,6 +84,21 @@ int      kfile_count(void);                    /* descriptions open (tests) */
 int  kfile_pipe(kfile_t** r, kfile_t** w, int flags);
 /* a connected pair of stream sockets (AF_UNIX socketpair); 0, or -errno */
 int  kfile_socketpair(kfile_t** a, kfile_t** b, int flags);
+
+/* descriptors passed along a socket pair (SCM_RIGHTS): at most KFD_MAX a
+ * message. A batch goes with the first byte of the write that carried it; a
+ * read stops before the next batch's byte, so two batches never come
+ * together. kpipe_write_fds takes the caller's references to files[] only
+ * when it returns > 0. kpipe_read_fds gives up to cap of a batch at the
+ * start of what it reads (*nf; references for the caller), and *trunc = 1
+ * if there were more (closed: Linux's MSG_CTRUNC); a plain kpipe_read over
+ * a batch closes its descriptors, as Linux does. */
+#define KFD_MAX 32
+long kpipe_write_fds(kfile_t* f, const void* buf, unsigned long n, kfile_t** files, int nf);
+/* a read on another core (interrupts off): as kpipe_read, but -1000 when
+ * descriptors come with its first byte - the boot core reads that */
+long kpipe_read_now(kfile_t* f, void* buf, unsigned long n);
+long kpipe_read_fds(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc);
 
 /* I/O on a KF_PIPE. They never wait: bytes moved, 0 at the end (read: no
  * writer left and nothing there), -11 (EAGAIN) when it would have to wait,

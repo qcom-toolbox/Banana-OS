@@ -63,6 +63,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "usock.h"
 #include "../shell/shell.h"
 #include "kfile.h"
+#include "kshm.h"
 #include "pty.h"
 #include "vcons.h"
 #include "random.h"
@@ -465,7 +466,9 @@ static int a_vm_unmap(void* addr, unsigned long len) {
     app_proc_t* p = cur();
     if (!p || !addr) return -1;
 #ifdef __x86_64__
-    return uvm_unmap(p->us, p->mem, (uintptr_t)addr, len);
+    int shm = kshm_unmap(p->us, (uintptr_t)addr, len);     /* (memory files' pages: theirs, let go) */
+    int r = uvm_unmap(p->us, p->mem, (uintptr_t)addr, len);
+    return shm ? 0 : r;
 #else
     if (!umem_owns(p->mem, addr, len)) return -1;
     size_t whole = umem_pages_size(p->mem, addr);
@@ -974,6 +977,13 @@ static long a_read(int fd, void* buf, unsigned long len) {
         memcpy(buf, f->mem + at, n32);
         return (long)n32;
     }
+#ifdef __x86_64__
+    case KF_SHM: {
+        long r = kshm_read(f->shm, f->pos, buf, n32);
+        if (r > 0) f->pos += (uint32_t)r;
+        return r;
+    }
+#endif
     }
     /* the part asked for only: a big file on the disk is not read whole */
     int n = fs_read(f->fidx, f->pos, buf, n32);
@@ -996,6 +1006,14 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_DEV:  return dev_write(f, n32);
     case KF_DIR:  return -9;
     case KF_MEM:  return -9;
+#ifdef __x86_64__
+    case KF_SHM: {
+        if (f->flags & KF_APPEND) f->pos = (uint32_t)kshm_size(f->shm);
+        long r = kshm_write(f->shm, f->pos, buf, n32);
+        if (r > 0) f->pos += (uint32_t)r;
+        return r;
+    }
+#endif
     }
     if (!(f->flags & (KF_WRITE | KF_APPEND))) return -9;
     fs_file_t* ff = fs_file_info(f->fidx);             /* (its data is not read in for a write) */
@@ -1010,8 +1028,12 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
 
 static long a_seek(int fd, long off, int whence) {
     HOLD(f, fd);
-    if (!f || (f->type != KF_FILE && f->type != KF_MEM)) return -1;
+    if (!f || (f->type != KF_FILE && f->type != KF_MEM && f->type != KF_SHM)) return -1;
+#ifdef __x86_64__
+    long size = f->type == KF_SHM ? (long)kshm_size(f->shm) : f->type == KF_MEM ? (long)f->mem_len : (long)fs_file_info(f->fidx)->size;
+#else
     long size = f->type == KF_MEM ? (long)f->mem_len : (long)fs_file_info(f->fidx)->size;
+#endif
     long base = whence == BANANA_SEEK_CUR ? (long)f->pos : whence == BANANA_SEEK_END ? size : 0;
     long np = base + off;
     if (np < 0) return -1;
@@ -1156,12 +1178,15 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM ? KF_FILE : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
     o->size = f->type == KF_FILE ? fs_file_info(f->fidx)->size : f->type == KF_MEM ? f->mem_len : f->type == KF_PIPE ? (unsigned)kpipe_nread(f)
             : f->type == KF_PTM || f->type == KF_PTS ? (unsigned)tty_num(f->pty) : f->type == KF_DEV ? (unsigned)f->dev : 0;
+#ifdef __x86_64__
+    if (f->type == KF_SHM) o->size = kshm_size(f->shm);
+#endif
     o->id = (uintptr_t)f;
     return 0;
 }
@@ -1255,6 +1280,106 @@ static long a_sock_recv(int fd, void* buf, unsigned long len, int flags, void* s
     if (salen && !uok(salen, sizeof(int))) return -14;
     if (sa && (!salen || *salen < 0 || !uok(sa, (size_t)*salen))) return -14;
     return usock_recv(s, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, flags, sa, salen);
+}
+
+static int a_memfd_create(const char* name, unsigned int flags) {
+#ifdef __x86_64__
+    app_proc_t* p = cur();
+    if (!p) return -1;
+    if (flags & ~(unsigned)(BANANA_MFD_CLOEXEC | 2)) return -22;        /* (2: MFD_ALLOW_SEALING - no seals here) */
+    kshm_t* s = kshm_new(name);
+    kfile_t* f = s ? kfile_new(KF_SHM, KF_READ | KF_WRITE) : NULL;
+    if (!f) { kshm_put(s); return -12; }
+    f->shm = s;
+    return fd_install(p, f, 0, flags & BANANA_MFD_CLOEXEC);
+#else
+    (void)name; (void)flags;
+    return -38;
+#endif
+}
+
+static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int fd, unsigned long long off) {
+#ifdef __x86_64__
+    app_proc_t* p = cur();
+    if (!p || !len) return -22;
+    HOLD(f, fd);
+    if (!f) return -9;
+    if (f->type != KF_SHM) return -19;                 /* ENODEV: the caller copies the file in */
+    if ((flags & UVM_FIXED) || (addr && 0)) return -22; /* (a place of its own only) */
+    if ((prot & UVM_WRITE) && !(f->flags & KF_WRITE)) return -13;
+    if (prot & UVM_EXEC) return -1;                    /* EPERM: no code from a memory file */
+    uintptr_t a = kshm_map(f->shm, p->us, off, len, prot ? prot : UVM_READ);
+    return a ? (long)a : -12;
+#else
+    (void)addr; (void)len; (void)prot; (void)flags; (void)fd; (void)off;
+    return -38;
+#endif
+}
+
+/* sendmsg / recvmsg with SCM_RIGHTS (version 39): a socket pair's only */
+static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* fds, int nfds, int flags) {
+    app_proc_t* p = cur();
+    HOLD(h, fd);
+    if (!h) return -9;
+    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : -88;   /* EOPNOTSUPP, ENOTSOCK */
+    if (nfds < 0 || nfds > KFD_MAX || !len) return -22;
+    if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
+    if (nfds && (!fds || !uok(fds, (size_t)nfds * sizeof(int)))) return -14;
+    kfile_t* send[KFD_MAX];
+    for (int i = 0; i < nfds; i++) {
+        send[i] = fd_ref(p, fds[i]);
+        if (!send[i]) { while (i--) kfile_put(send[i]); return -9; }
+    }
+    int wait = !(flags & 0x40) && !(h->flags & KF_NONBLOCK);       /* MSG_DONTWAIT */
+    long r;
+    for (;;) {
+        r = kpipe_write_fds(h, buf, len, send, nfds);
+        if (r != -11 || !wait) break;
+        kpipe_wait(h, KF_POLLOUT, p->daemon ? 500 : 20);
+        breathe(p, 0);
+    }
+    if (r <= 0) {
+        for (int i = 0; i < nfds; i++) kfile_put(send[i]);
+        if (r == -32 && !(flags & 0x4000)) SIG_OR(p->sig_pending, 1ull << 12);   /* MSG_NOSIGNAL */
+        return r;
+    }
+    if ((unsigned long)r < len && wait) {               /* the rest as a write */
+        long more = pipe_io(p, h, (uint8_t*)buf + r, len - (unsigned long)r, 1);
+        if (more > 0) r += more;
+    }
+    return r;
+}
+
+static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nfds, int flags) {
+    app_proc_t* p = cur();
+    HOLD(h, fd);
+    if (!h) return -9;
+    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : -88;
+    if (!nfds) return -14;
+    int cap = *nfds;
+    if (cap < 0) return -22;
+    if (cap > KFD_MAX) cap = KFD_MAX;
+    if (cap && (!fds || !uok(fds, (size_t)cap * sizeof(int)))) return -14;
+    if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
+    int wait = !(flags & 0x40) && !(h->flags & KF_NONBLOCK);
+    kfile_t* got[KFD_MAX];
+    int ng = 0, trunc = 0;
+    long r;
+    for (;;) {
+        r = kpipe_read_fds(h, buf, len, got, cap, &ng, &trunc);
+        if (r != -11 || !wait) break;
+        if (p->exit_req || p->kill_req) return -4;     /* EINTR */
+        kpipe_wait(h, KF_POLLIN, p->daemon ? 500 : 20);
+        breathe(p, 0);
+    }
+    int out = 0;
+    for (int i = 0; i < ng; i++) {
+        int x = fd_install(p, got[i], 0, (flags & 0x40000000) != 0);   /* MSG_CMSG_CLOEXEC */
+        if (x < 0) { trunc = 1; continue; }            /* (EMFILE: let go there) */
+        fds[out++] = x;
+    }
+    *nfds = out | (trunc ? BANANA_FDS_TRUNC : 0);
+    return r;
 }
 
 static int a_sock_shutdown(int fd, int how) {
@@ -1461,6 +1586,17 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     HOLD(h, fd);
     if (!h) return -9;
     if (h->type == KF_MEM) { proc_ustat(u, "mem", 1, h->mem_len); u->ino = (uint64_t)(uintptr_t)h; return 0; }
+#ifdef __x86_64__
+    if (h->type == KF_SHM) {                           /* (a memory file: a file of its own, the caller's) */
+        proc_ustat(u, "memfd", 1, (uint32_t)kshm_size(h->shm));
+        u->mode = 0100600u;
+        u->uid = cur() ? cur()->cred.uid : 0;
+        u->gid = cur() ? cur()->cred.gid : 0;
+        u->ino = (uint64_t)(uintptr_t)h->shm;
+        u->size = kshm_size(h->shm);
+        return 0;
+    }
+#endif
     if (h->type == KF_DIR && h->path && !strncmp(h->path, "/proc", 5) && (h->path[5] == 0 || h->path[5] == '/')) {
         proc_ustat(u, h->path, 2, 0);
         return 0;
@@ -1643,6 +1779,13 @@ static int a_fs_fdpath(int fd, char* buf, int cap) {
 
 static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     HOLD(h, fd);
+#ifdef __x86_64__
+    if (h && h->type == KF_SHM) {
+        if (what != 5) return what >= 1 && what <= 4 ? 0 : -22;      /* (its mode, owner, times: none to keep) */
+        if (!(h->flags & KF_WRITE) || a < 0) return -22;
+        return kshm_resize(h->shm, (uint64_t)a);
+    }
+#endif
     if (!h || h->type != KF_FILE) return -9;
     if (what == 1) return fs_file_setattr(h->fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
     if (what == 2) return fs_file_setattr(h->fidx, ~0u, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b) == 0 ? 0 : -1;
@@ -3787,6 +3930,10 @@ static void spec_init(void) {
     SPEC(klog_read, "bi", 0);
     SPEC(proc_nice, "iiiI", 0);
 #endif
+    SPEC(fd_sendfds, "iBiiii", 0);       /* fds: checked in it */
+    SPEC(fd_recvfds, "iBiiIi", 0);
+    SPEC(memfd_create, "si", 0);
+    SPEC(vm_map_fd, "iiiiii", 0);
     SPEC(camera, "iBio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
@@ -4350,7 +4497,8 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
         }
         if (wr) rc = kpipe_write_all_now(f, k, n);
         else {
-            rc = kpipe_read(f, k, n);
+            rc = kpipe_read_now(f, k, n);
+            if (rc == -1000) goto out;                  /* (descriptors come with it: the boot core's) */
             if (rc > 0 && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
         }
         if (rc != -11 || (f->flags & KF_NONBLOCK)) {
@@ -4433,7 +4581,8 @@ static int syscall_here(sysframe_t* r) {
  * file's or a terminal's, stays where they are - the boot core); 0: no,
  * home */
 static int drop_here(kfile_t* f) {
-    if (f->type == KF_PIPE || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR) return 1;
+    /* (a socket pair's last end may close descriptors in flight - any kind: home) */
+    if ((f->type == KF_PIPE && !f->is_sock) || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR) return 1;
     for (;;) {
         int n = f->refs;
         if (n <= 1) return 0;
@@ -5278,6 +5427,7 @@ static void exec_switch(app_proc_t* p) {
     bview_close_owner(p->id);
     umem_destroy(p->old_mem);
     uspace_destroy(p->old_us);
+    kshm_release(p->old_us);                /* (its memory files' mappings) */
     p->old_mem = NULL;
     p->old_us = NULL;
 }
@@ -6124,6 +6274,10 @@ static void api_init(void) {
     g_api.drm_ioctl = G(a_drm_ioctl);
     g_api.fd_pipe = G(a_fd_pipe);
     g_api.fd_socketpair = G(a_fd_socketpair);
+    g_api.fd_sendfds = G(a_fd_sendfds);
+    g_api.fd_recvfds = G(a_fd_recvfds);
+    g_api.memfd_create = G(a_memfd_create);
+    g_api.vm_map_fd = G(a_vm_map_fd);
     g_api.fd_dup = G(a_fd_dup);
     g_api.fd_fcntl = G(a_fd_fcntl);
     g_api.fd_info = G(a_fd_info);
@@ -6540,6 +6694,9 @@ static void discard(app_proc_t* p) {
     for (int i = 0; i < APP_FDS; i++) fd_close(p, i);
     kstack_free(p->kstack);
     p->kstack = NULL;
+#ifdef __x86_64__
+    uspace_t* gone_us = p->us;
+#endif
     if(p->web_restricted){
         /* mmap commitments share p->mem's quota: release their pages first. */
         uspace_destroy(p->us);
@@ -6548,6 +6705,9 @@ static void discard(app_proc_t* p) {
         umem_destroy(p->mem);                  /* its code, stacks, memory, argv */
         uspace_destroy(p->us);
     }
+#ifdef __x86_64__
+    kshm_release(gone_us);                     /* (its memory files' mappings: their pages let go) */
+#endif
     p->mem = NULL;
     p->us = NULL;
 }
@@ -6567,6 +6727,7 @@ static void teardown(app_proc_t* p) {
 #ifdef __x86_64__
     umem_destroy(p->old_mem);              /* (an execve that never ran its program) */
     uspace_destroy(p->old_us);
+    kshm_release(p->old_us);
     p->old_mem = NULL;
     p->old_us = NULL;
     kfree(p->fork_frame);

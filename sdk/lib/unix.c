@@ -1269,7 +1269,12 @@ void quick_exit(int code) { while (g_nquick) g_quick[--g_nquick](); _Exit(code);
 
 int timespec_get(struct timespec* ts, int base) { return base == TIME_UTC && clock_gettime(CLOCK_REALTIME, ts) == 0 ? base : 0; }
 
-int memfd_create(const char* name, unsigned int flags) { (void)name; (void)flags; errno = ENOSYS; return -1; }
+int memfd_create(const char* name, unsigned int flags) {
+    if (!BANANA_HAS(__banana, memfd_create) || !__banana->memfd_create) { errno = ENOSYS; return -1; }
+    int r = __banana->memfd_create(name ? name : "", flags);
+    if (r < 0) { errno = -r; return -1; }
+    return r;
+}
 
 /* random bytes: the kernel's generator */
 ssize_t getrandom(void* buf, size_t len, unsigned int flags) {

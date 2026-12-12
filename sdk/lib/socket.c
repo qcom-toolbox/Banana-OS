@@ -87,15 +87,38 @@ ssize_t recvfrom(int fd, void* buf, size_t len, int flags, struct sockaddr* sa, 
 }
 ssize_t recv(int fd, void* buf, size_t len, int flags) { return recvfrom(fd, buf, len, flags, NULL, NULL); }
 
+/* the descriptors of a message's SCM_RIGHTS parts (at most BANANA_FDS_MAX): how many, -1 bad */
+static int rights_of(const struct msghdr* m, int* fds) {
+    int n = 0;
+    if (!m->msg_control || m->msg_controllen < sizeof(struct cmsghdr)) return 0;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(m); c; c = CMSG_NXTHDR((struct msghdr*)m, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        if (c->cmsg_len < CMSG_LEN(0)) return -1;
+        size_t k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        if (n + k > BANANA_FDS_MAX) return -1;
+        memcpy(fds + n, CMSG_DATA(c), k * sizeof(int));
+        n += (int)k;
+    }
+    return n;
+}
+
 /* (the pieces gathered into one buffer: one datagram, or one write) */
 ssize_t sendmsg(int fd, const struct msghdr* m, int flags) {
+    int fds[BANANA_FDS_MAX];
+    int nfds = rights_of(m, fds);
+    if (nfds < 0) { errno = EINVAL; return -1; }
+    if (nfds && (!BANANA_HAS(__banana, fd_sendfds) || !__banana->fd_sendfds)) { errno = EOPNOTSUPP; return -1; }
     size_t total = 0;
     for (size_t i = 0; i < m->msg_iovlen; i++) total += m->msg_iov[i].iov_len;
     char* b = malloc(total ? total : 1);
     if (!b) { errno = ENOMEM; return -1; }
     size_t at = 0;
     for (size_t i = 0; i < m->msg_iovlen; i++) { memcpy(b + at, m->msg_iov[i].iov_base, m->msg_iov[i].iov_len); at += m->msg_iov[i].iov_len; }
-    ssize_t r = sendto(fd, b, total, flags, m->msg_name, m->msg_namelen);
+    ssize_t r;
+    if (nfds) {
+        long k = __banana->fd_sendfds(fd, b, total, fds, nfds, flags);
+        if (k < 0) { errno = (int)-k; r = -1; } else r = k;
+    } else r = sendto(fd, b, total, flags, m->msg_name, m->msg_namelen);
     free(b);
     return r;
 }
@@ -106,8 +129,20 @@ ssize_t recvmsg(int fd, struct msghdr* m, int flags) {
     char* b = malloc(total ? total : 1);
     if (!b) { errno = ENOMEM; return -1; }
     socklen_t nl = m->msg_namelen;
-    flags &= ~MSG_CMSG_CLOEXEC;                         /* (no descriptors come with a message here) */
-    ssize_t r = recvfrom(fd, b, total, flags, m->msg_name, m->msg_name ? &nl : NULL);
+    /* a socket pair's descriptors (SCM_RIGHTS), where the caller has room for some */
+    int fds[BANANA_FDS_MAX], nfds = 0, room = 0;
+    if (m->msg_control && m->msg_controllen >= CMSG_LEN(sizeof(int)))      /* (as Linux counts it) */
+        room = (int)((m->msg_controllen - CMSG_LEN(0)) / sizeof(int));
+    if (room > BANANA_FDS_MAX) room = BANANA_FDS_MAX;
+    ssize_t r = -2;
+    if (BANANA_HAS(__banana, fd_recvfds) && __banana->fd_recvfds && !__ufd_is(fd)) {
+        nfds = room;
+        long k = __banana->fd_recvfds(fd, b, total, fds, &nfds, flags);
+        if (k == -88 || k == -95) { nfds = 0; r = -2; }   /* (no socket pair: as recv) */
+        else if (k < 0) { free(b); errno = (int)-k; return -1; }
+        else { r = k; if (m->msg_name) nl = 0; }
+    }
+    if (r == -2) r = recvfrom(fd, b, total, flags & ~MSG_CMSG_CLOEXEC, m->msg_name, m->msg_name ? &nl : NULL);
     if (r >= 0) {
         size_t at = 0;
         for (size_t i = 0; i < m->msg_iovlen && at < (size_t)r; i++) {
@@ -116,8 +151,18 @@ ssize_t recvmsg(int fd, struct msghdr* m, int flags) {
             at += n;
         }
         m->msg_namelen = nl;
-        m->msg_controllen = 0;
         m->msg_flags = 0;
+        int n = nfds & ~BANANA_FDS_TRUNC;
+        if (nfds & BANANA_FDS_TRUNC) m->msg_flags |= MSG_CTRUNC;
+        if (n) {
+            struct cmsghdr* c = (struct cmsghdr*)m->msg_control;
+            c->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            memcpy(CMSG_DATA(c), fds, (size_t)n * sizeof(int));
+            size_t space = CMSG_SPACE((size_t)n * sizeof(int));
+            if (space < m->msg_controllen) m->msg_controllen = space;      /* (never more than the caller gave) */
+        } else m->msg_controllen = 0;
     }
     free(b);
     return r;

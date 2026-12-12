@@ -563,10 +563,27 @@ BSD sockets for TCP and UDP over IPv4, the loopback (127.0.0.1) included:
 it. `<netdb.h>` resolves names through the system's DNS (`getaddrinfo`,
 `gethostbyname`, `getnameinfo` with numbers), `<arpa/inet.h>` converts
 addresses (IPv4 and IPv6 text). Not there yet: IPv6 sockets (`AF_INET6`
-gives `EAFNOSUPPORT`, so Java uses IPv4), Unix-domain sockets, `socketpair`,
-half-closing (`shutdown(SHUT_WR)` sends no FIN until `close`). The system
-handles 64 TCP connections and 16 listening ports at once.
-`selftest posix sockets` checks them.
+gives `EAFNOSUPPORT`, so Java uses IPv4), named Unix-domain sockets (a path
+to `bind` / `connect`), half-closing a TCP socket (`shutdown(SHUT_WR)`
+sends no FIN until `close`). `socketpair(AF_UNIX, SOCK_STREAM)` works (both
+ways, `shutdown`). The system handles 64 TCP connections and 16 listening
+ports at once. `selftest posix sockets` checks them.
+
+### Descriptors along socket pairs, memory files (API version 39, 64-bit)
+
+`sendmsg` with an `SCM_RIGHTS` part on a socket pair passes descriptors (at
+most 32 a message) to whoever reads the other end: `recvmsg` gives them as
+new descriptors of its own (`MSG_CMSG_CLOEXEC`), with the message's first
+byte - a read stops before the next message's descriptors, so two never
+come together, as on Linux. Too little room in `msg_control` closes the
+rest and sets `MSG_CTRUNC`; a plain `read` over them closes them.
+`memfd_create` makes a memory file: read, written, `ftruncate`d,
+`fstat`ed as a file, and `mmap(MAP_SHARED)` of it maps the same pages in
+every process that maps it - pass the descriptor along a socket pair and
+both sides see each other's writes at once (at most 512 MiB a file, 1.5
+GiB all together; it cannot shrink while mapped: `EBUSY`). `fork` keeps
+such a mapping in the parent only: the child maps the file again.
+`posixtest ipc` checks them.
 
 ### Signals: <signal.h> (API version 19)
 

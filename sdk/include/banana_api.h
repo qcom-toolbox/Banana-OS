@@ -18,7 +18,7 @@
  */
 
 #define BANANA_API_MAGIC   0x414E4142u     /* "BANA" */
-#define BANANA_API_VERSION 38u
+#define BANANA_API_VERSION 39u
 
 /* open() flags */
 #define BANANA_O_READ    0x01
@@ -851,7 +851,31 @@ typedef struct banana_api {
      * process neither; *out: the value after. pid 0: the caller. 0, or -3
      * (no such process), -1 (EPERM), -13 (EACCES: lower needs root) */
     int  (*proc_nice)(int pid, int set, int nice, int* out);
+    /* version 39 (64-bit): descriptors along a socket pair (sendmsg /
+     * recvmsg's SCM_RIGHTS). fd_sendfds sends len bytes (at least 1) with
+     * nfds (at most BANANA_FDS_MAX) of the app's descriptors - the
+     * receiver gets them with the first byte: bytes sent, or -errno.
+     * fd_recvfds reads as recv does, and the descriptors that come with
+     * its first byte are the app's: *nfds says how many fds[] has room
+     * for, and then how many came (| BANANA_FDS_TRUNC: more came than
+     * there was room for - closed). flags: MSG_DONTWAIT, MSG_NOSIGNAL,
+     * MSG_CMSG_CLOEXEC. -88 (ENOTSOCK): fd is no socket pair */
+    long (*fd_sendfds)(int fd, const void* buf, unsigned long len, const int* fds, int nfds, int flags);
+    long (*fd_recvfds)(int fd, void* buf, unsigned long len, int* fds, int* nfds, int flags);
+    /* a memory file (memfd_create, 64-bit): read, written, ftruncate'd
+     * (fs_fdattr 5), stat'ed as a file; flags: BANANA_MFD_CLOEXEC. Its
+     * descriptor, or -errno */
+    int  (*memfd_create)(const char* name, unsigned int flags);
+    /* mmap MAP_SHARED of a memory file: len bytes from off (a page
+     * multiple, inside it) - the same pages as every other process mapping
+     * it; munmap (vm_unmap) lets go. The address, or -errno (-19 ENODEV:
+     * fd is not a memory file) */
+    long (*vm_map_fd)(void* addr, unsigned long len, int prot, int flags, int fd, unsigned long long off);
 } banana_api_t;
+
+#define BANANA_FDS_MAX    32
+#define BANANA_FDS_TRUNC  0x40000000
+#define BANANA_MFD_CLOEXEC 1
 
 #define BANANA_INJECT_KEY   1
 #define BANANA_INJECT_MOUSE 2

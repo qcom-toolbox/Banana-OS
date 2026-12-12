@@ -7,13 +7,33 @@
 #include "task.h"
 #include "spinlock.h"
 #include "pty.h"
+#include "kshm.h"
 
 /* one direction of a pipe or socket pair: a ring of KPIPE_SIZE bytes */
+typedef struct kfds {              /* descriptors in flight (a socket pair: SCM_RIGHTS) */
+    struct kfds* next;
+    uint64_t     at;               /* the byte they go with (counted from the start) */
+    int          n;
+    kfile_t*     f[KFD_MAX];
+} kfds_t;
+
 struct kpipe {
     uint8_t* buf;                  /* made on the first write */
     uint32_t head, len;
     int      readers, writers;     /* descriptions reading / writing it */
+    uint64_t wtot, rtot;           /* bytes ever written, read (where a batch of descriptors is) */
+    kfds_t*  fds, * fds_last;      /* batches still to be read, in order */
 };
+
+/* closes what a list of batches held (no lock held: a pipe's own lock may be taken) */
+static void fds_put(kfds_t* b) {
+    while (b) {
+        kfds_t* nx = b->next;
+        for (int i = 0; i < b->n; i++) kfile_put(b->f[i]);
+        kfree(b);
+        b = nx;
+    }
+}
 
 /* a pipe's (or socket pair's) lock, shared by its two ends and both
  * directions: one pipe's reads and writes never wait for another's. (The
@@ -84,12 +104,16 @@ kfile_t* kfile_ref(kfile_t* f) {
 int kfile_count(void) { return g_open; }
 
 /* an end lets go of its directions (lock held); a direction nobody holds
- * gives its ring back (the direction itself is the pair's) */
-static void drop_in(kfile_t* f) {
+ * gives its ring back (the direction itself is the pair's). Descriptors
+ * nobody can read any more go to *gone (closed after the lock: fds_put) */
+static void drop_in(kfile_t* f, kfds_t** gone) {
     kpipe_t* p = f->in;
     if (!p) return;
     f->in = NULL;
-    if (--p->readers <= 0 && p->writers <= 0) { kfree(p->buf); p->buf = NULL; }
+    if (--p->readers <= 0) {
+        if (p->fds) { p->fds_last->next = *gone; *gone = p->fds; p->fds = p->fds_last = NULL; }
+        if (p->writers <= 0) { kfree(p->buf); p->buf = NULL; }
+    }
 }
 static void drop_out(kfile_t* f) {
     kpipe_t* p = f->out;
@@ -120,12 +144,19 @@ void kfile_put(kfile_t* f) {
     case KF_MEM:
         kfree(f->mem);
         break;
+#ifdef __x86_64__
+    case KF_SHM:
+        kshm_put(f->shm);
+        break;
+#endif
     case KF_PIPE: {
         kpair_t* q = f->pair;
+        kfds_t* gone = NULL;
         uintptr_t fl = spin_lock_irq(&q->lock);
-        drop_in(f);
+        drop_in(f, &gone);
         drop_out(f);
         spin_unlock_irq(&q->lock, fl);
+        fds_put(gone);
         changed();
         if (__sync_sub_and_fetch(&q->ends, 1) == 0) kfree(q);
         break;
@@ -162,7 +193,9 @@ static int make_pair(kfile_t** a, kfile_t** b, int sock, int flags) {
 int kfile_pipe(kfile_t** r, kfile_t** w, int flags) { return make_pair(r, w, 0, flags); }
 int kfile_socketpair(kfile_t** a, kfile_t** b, int flags) { return make_pair(a, b, 1, flags); }
 
-long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
+static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc, int here) {
+    if (nf) *nf = 0;
+    if (trunc) *trunc = 0;
     if (!f || f->type != KF_PIPE) return -9;           /* EBADF */
     uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* p = f->in;
@@ -173,6 +206,21 @@ long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
         return writers ? (n ? -11 : 0) : 0;
     }
     uint32_t take = p->len < n ? p->len : (uint32_t)n;
+    kfds_t* got = NULL;
+    int given = 0;
+    if (take && p->fds && p->fds->at == p->rtot) {     /* a batch with this read's first byte */
+        if (here) { spin_unlock_irq(&f->pair->lock, fl); return -1000; }
+        got = p->fds;
+        p->fds = got->next;
+        if (!p->fds) p->fds_last = NULL;
+        got->next = NULL;
+        if (files) {
+            given = got->n < cap ? got->n : (cap > 0 ? cap : 0);
+            for (int i = 0; i < given; i++) files[i] = got->f[i];
+        }
+    }
+    if (take && p->fds && p->fds->at < p->rtot + take) take = (uint32_t)(p->fds->at - p->rtot);
+    p->rtot += take;
     uint32_t first = KPIPE_SIZE - p->head;
     if (first > take) first = take;
     memcpy(buf, p->buf + p->head, first);
@@ -180,11 +228,23 @@ long kpipe_read(kfile_t* f, void* buf, unsigned long n) {
     p->head = (p->head + take) % KPIPE_SIZE;
     p->len -= take;
     spin_unlock_irq(&f->pair->lock, fl);
+    if (got) {
+        if (nf) *nf = given;
+        if (trunc && given < got->n) *trunc = 1;
+        for (int i = given; i < got->n; i++) kfile_put(got->f[i]);   /* (nobody asked for them: closed) */
+        kfree(got);
+    }
     changed();
     return (long)take;
 }
 
-long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
+long kpipe_read(kfile_t* f, void* buf, unsigned long n) { return pipe_read(f, buf, n, NULL, 0, NULL, NULL, 0); }
+long kpipe_read_now(kfile_t* f, void* buf, unsigned long n) { return pipe_read(f, buf, n, NULL, 0, NULL, NULL, 1); }
+long kpipe_read_fds(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc) {
+    return pipe_read(f, buf, n, files, cap, nf, trunc, 0);
+}
+
+static long pipe_write(kfile_t* f, const void* buf, unsigned long n, kfds_t* b) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!n) return 0;
     uintptr_t fl = spin_lock_irq(&f->pair->lock);
@@ -209,9 +269,31 @@ long kpipe_write(kfile_t* f, const void* buf, unsigned long n) {
     memcpy(p->buf + at, buf, first);
     if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
     p->len += put;
+    if (b) {
+        b->at = p->wtot;
+        b->next = NULL;
+        if (p->fds_last) p->fds_last->next = b; else p->fds = b;
+        p->fds_last = b;
+    }
+    p->wtot += put;
     spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return (long)put;
+}
+
+long kpipe_write(kfile_t* f, const void* buf, unsigned long n) { return pipe_write(f, buf, n, NULL); }
+
+long kpipe_write_fds(kfile_t* f, const void* buf, unsigned long n, kfile_t** files, int nf) {
+    if (nf <= 0) return kpipe_write(f, buf, n);
+    if (nf > KFD_MAX || !n) return -22;                 /* (a batch needs a byte to go with) */
+    if (!f || f->type != KF_PIPE || !f->is_sock) return -9;
+    kfds_t* b = (kfds_t*)kmalloc(sizeof(kfds_t));
+    if (!b) return -12;
+    b->n = nf;
+    for (int i = 0; i < nf; i++) b->f[i] = files[i];
+    long r = pipe_write(f, buf, n, b);
+    if (r <= 0) kfree(b);                              /* (not sent: the caller keeps its references) */
+    return r;
 }
 
 /* all n bytes, or nothing (-11: not that much room now; -32 no reader;
@@ -235,6 +317,7 @@ long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
     memcpy(p->buf + at, buf, first);
     if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
     p->len += put;
+    p->wtot += put;
     spin_unlock_irq(&f->pair->lock, fl);
     changed();
     return (long)put;
@@ -269,10 +352,12 @@ int kpipe_shutdown(kfile_t* f, int how) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!f->is_sock) return -88;                         /* ENOTSOCK */
     if (how < 0 || how > 2) return -22;
+    kfds_t* gone = NULL;
     uintptr_t fl = spin_lock_irq(&f->pair->lock);
-    if (how != 1) drop_in(f);
+    if (how != 1) drop_in(f, &gone);
     if (how != 0) drop_out(f);
     spin_unlock_irq(&f->pair->lock, fl);
+    fds_put(gone);
     changed();
     return 0;
 }
@@ -346,6 +431,38 @@ void kfile_tests(void (*report)(const char*, int, const char*)) {
     CHECK(kpipe_write(b, "q", 1) == 1);                     /* the other way still works */
     kfile_put(a);
     kfile_put(b);
+    /* descriptors along a socket pair (SCM_RIGHTS) */
+    CHECK(kfile_socketpair(&a, &b, 0) == 0);
+    kfile_t* x, * y;
+    CHECK(kfile_pipe(&x, &y, 0) == 0);
+    kfile_t* sendv[2] = { kfile_ref(x), kfile_ref(y) }, * gotv[KFD_MAX];
+    int nf = -1, tr = -1;
+    CHECK(kpipe_write(a, "12", 2) == 2);
+    CHECK(kpipe_write_fds(a, "345", 3, sendv, 2) == 3);
+    CHECK(kpipe_write(a, "67", 2) == 2);
+    CHECK(kpipe_read_fds(b, buf, 64, gotv, KFD_MAX, &nf, &tr) == 2 && nf == 0);    /* stops before the batch */
+    CHECK(kpipe_read_fds(b, buf, 64, gotv, KFD_MAX, &nf, &tr) == 5 && nf == 2 && !tr &&
+          gotv[0] == x && gotv[1] == y && !memcmp(buf, "34567", 5));
+    CHECK(x->refs == 2 && y->refs == 2);
+    CHECK(kpipe_write(y, "p", 1) == 1 && kpipe_read(gotv[0], buf, 8) == 1);   /* the same pipe */
+    kfile_put(gotv[0]);
+    kfile_put(gotv[1]);
+    /* a plain read closes them; fewer asked for: the rest closed, truncated */
+    sendv[0] = kfile_ref(x);
+    CHECK(kpipe_write_fds(a, "a", 1, sendv, 1) == 1 && kpipe_read(b, buf, 8) == 1 && x->refs == 1);
+    sendv[0] = kfile_ref(x); sendv[1] = kfile_ref(y);
+    CHECK(kpipe_write_fds(a, "b", 1, sendv, 2) == 1);
+    CHECK(kpipe_read_fds(b, buf, 8, gotv, 1, &nf, &tr) == 1 && nf == 1 && tr == 1 && gotv[0] == x && y->refs == 1);
+    kfile_put(gotv[0]);
+    /* the reader gone: what was in flight closed */
+    sendv[0] = kfile_ref(x);
+    CHECK(kpipe_write_fds(a, "c", 1, sendv, 1) == 1 && x->refs == 2);
+    kfile_put(b);
+    CHECK(x->refs == 1);
+    CHECK(kpipe_write_fds(a, "", 0, sendv, 1) == -22);
+    kfile_put(a);
+    kfile_put(x);
+    kfile_put(y);
     CHECK(kfile_count() == open0);
 #undef CHECK
 }
