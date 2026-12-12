@@ -292,6 +292,19 @@ closes the tabs and the window; an SDK app's web view (kernel/webview.c,
 as Banana Code's) still opens. The window is up 429-796 ms after
 `browser`, the app uses 2.7 MB, 0-1% of a core while open.
 
+### Browser engine: Ladybird (in progress)
+
+The engine itself leaves the kernel for Ladybird's processes, each an app:
+`ladybird-render` (a page: HTML, CSS, JavaScript, drawing),
+`ladybird-net` (HTTP, TLS, cookies) and `ladybird-image` (decoding),
+talking over socket pairs with descriptors and shared memory files (API
+39). A page that crashes then takes its process down, not the system.
+Done so far: those IPC calls; the libraries the processes use (43 vcpkg packages), built
+for Banana OS with vcpkg (`ports/ladybird`, `tools/test_ladybird_deps_vm.py`:
+Skia draws the same pixels in Banana OS as on Linux); `banana-c++`. Next:
+Ladybird's own libraries and the three processes, then the browser window
+on them, then `kernel/browser.c` and the kernel's HTTP/TLS go.
+
 ### Apps launcher (done)
 
 - **What it reads**: the installed packages (`repo_list`), again every

@@ -59,6 +59,8 @@ extern "C" {
 #define _POSIX_OPEN_MAX      20
 #define _POSIX_PATH_MAX      256
 #define _POSIX_PIPE_BUF      512
+#define _POSIX_SEM_VALUE_MAX 32767
+#define SEM_VALUE_MAX        0x7fffffff   /* (sem_t counts in an int) */
 #define _POSIX_SSIZE_MAX     32767
 #define _POSIX_STREAM_MAX    8
 #define _POSIX_TZNAME_MAX    6

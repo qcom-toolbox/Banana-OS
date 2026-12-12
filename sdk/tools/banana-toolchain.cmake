@@ -3,16 +3,20 @@
 #
 #     cmake -DCMAKE_TOOLCHAIN_FILE=sdk/tools/banana-toolchain.cmake ...
 #
-# The compiler is banana-cc (x86_64; BANANA_ARCH=i686 for 32-bit): static
-# programs and libraries only. CMAKE_PREFIX_PATH says where the other
+# The compilers are banana-cc and banana-c++ (x86_64; BANANA_ARCH=i686 for
+# 32-bit): static programs and libraries only. CMAKE_PREFIX_PATH says where the other
 # libraries built for Banana OS are; the build machine's own (/usr,
 # /usr/local) are never found.
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER "${CMAKE_CURRENT_LIST_DIR}/banana-cc")
+set(CMAKE_CXX_COMPILER "${CMAKE_CURRENT_LIST_DIR}/banana-c++")
 set(CMAKE_AR ar CACHE FILEPATH "")
 set(CMAKE_RANLIB ranlib CACHE FILEPATH "")
-set(CMAKE_SYSTEM_IGNORE_PREFIX_PATH /usr /usr/local /)
+# (the build machine's system prefixes are not searched at all; ignoring
+#  "/" instead would hide every prefix, CMAKE_PREFIX_PATH's too)
+set(CMAKE_SYSTEM_IGNORE_PREFIX_PATH /usr /usr/local)
+set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH FALSE)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

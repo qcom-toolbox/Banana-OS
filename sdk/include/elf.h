@@ -45,6 +45,63 @@ typedef struct {
     Elf64_Word p_type, p_flags; Elf64_Off p_offset; Elf64_Addr p_vaddr, p_paddr;
     Elf64_Xword p_filesz, p_memsz, p_align;
 } Elf64_Phdr;
+/* notes; symbol versions (.gnu.version, .gnu.version_d) */
+typedef struct { Elf32_Word n_namesz, n_descsz, n_type; } Elf32_Nhdr;
+typedef struct { Elf64_Word n_namesz, n_descsz, n_type; } Elf64_Nhdr;
+typedef Elf32_Half Elf32_Versym;
+typedef Elf64_Half Elf64_Versym;
+typedef struct { Elf32_Half vd_version, vd_flags, vd_ndx, vd_cnt; Elf32_Word vd_hash, vd_aux, vd_next; } Elf32_Verdef;
+typedef struct { Elf64_Half vd_version, vd_flags, vd_ndx, vd_cnt; Elf64_Word vd_hash, vd_aux, vd_next; } Elf64_Verdef;
+typedef struct { Elf32_Word vda_name, vda_next; } Elf32_Verdaux;
+typedef struct { Elf64_Word vda_name, vda_next; } Elf64_Verdaux;
+#ifndef DT_VERSYM
+#define DT_VERSYM     0x6ffffff0
+#define DT_VERDEF     0x6ffffffc
+#define DT_VERDEFNUM  0x6ffffffd
+#define DT_VERNEED    0x6ffffffe
+#define DT_VERNEEDNUM 0x6fffffff
+#endif
+#ifndef SHN_UNDEF
+#define SHN_UNDEF     0
+#endif
+#define SHN_LORESERVE 0xff00
+#define SHN_ABS       0xfff1
+#define SHN_COMMON    0xfff2
+#define SHN_XINDEX    0xffff
+/* the auxiliary vector (this kernel passes none: getauxval) */
+typedef struct { uint32_t a_type; union { uint32_t a_val; } a_un; } Elf32_auxv_t;
+typedef struct { uint64_t a_type; union { uint64_t a_val; } a_un; } Elf64_auxv_t;
+#ifndef AT_NULL
+#define AT_NULL         0
+#define AT_PHDR         3
+#define AT_PHENT        4
+#define AT_PHNUM        5
+#define AT_PAGESZ       6
+#define AT_BASE         7
+#define AT_ENTRY        9
+#define AT_UID          11
+#define AT_EUID         12
+#define AT_GID          13
+#define AT_EGID         14
+#define AT_PLATFORM     15
+#define AT_HWCAP        16
+#define AT_CLKTCK       17
+#define AT_SECURE       23
+#define AT_RANDOM       25
+#define AT_HWCAP2       26
+#define AT_EXECFN       31
+#define AT_SYSINFO_EHDR 33
+#define AT_MINSIGSTKSZ  51
+#endif
+#ifndef NT_GNU_BUILD_ID
+#define NT_GNU_ABI_TAG  1
+#define NT_GNU_BUILD_ID 3
+#endif
+#define VER_DEF_CURRENT 1
+#define VER_FLG_BASE    0x1
+#define VER_FLG_WEAK    0x2
+#define VER_NDX_LOCAL   0
+#define VER_NDX_GLOBAL  1
 
 typedef struct { Elf32_Word st_name; Elf32_Addr st_value; Elf32_Word st_size; unsigned char st_info, st_other; Elf32_Section st_shndx; } Elf32_Sym;
 typedef struct { Elf64_Word st_name; unsigned char st_info, st_other; Elf64_Section st_shndx; Elf64_Addr st_value; Elf64_Xword st_size; } Elf64_Sym;

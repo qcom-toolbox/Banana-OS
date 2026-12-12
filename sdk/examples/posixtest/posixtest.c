@@ -50,6 +50,11 @@
 #include <pty.h>
 #include <termios.h>
 #include <banana.h>
+#include <uchar.h>
+#include <elf.h>
+#include <sys/auxv.h>
+#include <sys/syscall.h>
+#include <linux/version.h>
 
 static int g_ok, g_fail;
 
@@ -1873,6 +1878,72 @@ static int bash_run(char* const* argv, char* out, size_t cap) {
 static void pty_type(int m, const char* s) { write(m, s, strlen(s)); }
 #endif
 
+/* what ported libraries ask the C library for (Ladybird's: uchar, random,
+ * mremap, getauxval, syscall, ElfW, fd_set through <sys/time.h>) */
+static void t_libc(void) {
+    printf("libc:\n");
+    /* U+1F34C: UTF-8 -> UTF-16 (a surrogate pair) -> UTF-8 */
+    const char* banana = "\xf0\x9f\x8d\x8c";
+    char16_t u[2] = { 0, 0 };
+    mbstate_t st;
+    memset(&st, 0, sizeof st);
+    size_t r1 = mbrtoc16(&u[0], banana, 4, &st), r2 = mbrtoc16(&u[1], banana + 4, 0, &st);
+    char back[8] = { 0 };
+    mbstate_t st2;
+    memset(&st2, 0, sizeof st2);
+    size_t w1 = c16rtomb(back, u[0], &st2), w2 = c16rtomb(back, u[1], &st2);
+    check("mbrtoc16 / c16rtomb: a character outside the BMP and back",
+          r1 == 4 && r2 == (size_t)-3 && u[0] == 0xd83c && u[1] == 0xdf4c && w1 == 0 && w2 == 4 &&
+          !memcmp(back, banana, 4), NULL);
+    char32_t c32 = 0;
+    memset(&st, 0, sizeof st);
+    check("mbrtoc32", mbrtoc32(&c32, banana, 4, &st) == 4 && c32 == 0x1f34c, NULL);
+
+    srandom(42);
+    long a = random(), b = random();
+    srandom(42);
+    int same = random() == a && random() == b;
+    char state[64];
+    char* old = initstate(42, state, sizeof state);
+    long c = random();
+    setstate(old);
+    srandom(42);
+    check("random / srandom / initstate / setstate: the same seed, the same numbers",
+          same && a != b && a >= 0 && a <= 0x7fffffff && old && c == a, NULL);
+
+    char* m = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int ok = m != MAP_FAILED;
+    if (ok) {
+        m[0] = 5;
+        char* s = mremap(m, 16384, 8192, 0);
+        errno = 0;
+        char* g = mremap(s, 8192, 1 << 20, MREMAP_MAYMOVE);
+        ok = s == m && s[0] == 5 && g == MAP_FAILED && errno == ENOMEM;
+        munmap(s, 8192);
+    }
+    check("mremap: shrinks where it is, does not grow (ENOMEM)", ok, NULL);
+
+    errno = 0;
+    unsigned long pg = getauxval(AT_PAGESZ);
+    unsigned long hw = getauxval(AT_SYSINFO_EHDR);
+    check("getauxval: the page size; no vDSO (ENOENT)", pg == 4096 && hw == 0 && errno == ENOENT, NULL);
+
+    char* sm = (char*)syscall(SYS_mmap, 0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ok = sm != MAP_FAILED && sm != NULL;
+    if (ok) { sm[8191] = 1; ok = syscall(SYS_munmap, sm, 8192) == 0; }
+    errno = 0;
+    ok = ok && syscall(SYS_rt_sigprocmask, ~0, NULL, NULL, 8) == -1 && errno == EINVAL;
+    check("syscall(): mmap, munmap, rt_sigprocmask (EINVAL)", ok, NULL);
+
+    check("ElfW(), the auxiliary vector and version types; <linux/version.h>",
+          sizeof(ElfW(Sym)) == (sizeof(void*) == 8 ? 24 : 16) && sizeof(ElfW(Versym)) == 2 &&
+          sizeof(Elf64_auxv_t) == 16 && LINUX_VERSION_CODE < KERNEL_VERSION(3, 0, 0), NULL);
+    fd_set fs;                                              /* (from <sys/time.h> too) */
+    FD_ZERO(&fs);
+    FD_SET(3, &fs);
+    check("fd_set", FD_ISSET(3, &fs) && !FD_ISSET(4, &fs), NULL);
+}
+
 static void t_bash(void) {
     printf("GNU bash\n");
 #ifdef __x86_64__
@@ -1992,6 +2063,7 @@ int main(int argc, char** argv) {
     if (want("proc")) t_proc();
     if (want("ipc")) t_ipc();
     if (g_argc > 1 && want("ipcbench")) t_ipcbench();   /* (numbers: only when asked) */
+    if (want("libc")) t_libc();
     if (want("tty")) t_tty();
     if (want("bash")) t_bash();
     printf("posixtest: %d passed, %d failed\n", g_ok, g_fail);

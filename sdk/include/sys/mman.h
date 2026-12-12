@@ -45,6 +45,11 @@ extern "C" {
 #define MS_SYNC       4
 
 void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off);
+/* mremap: shrinks a mapping where it is; it does not grow one (ENOMEM: the
+ * caller maps anew, as SQLite and allocators do when Linux says that) */
+#define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED   2
+void* mremap(void* old, size_t old_len, size_t new_len, int flags, ...);
 int   munmap(void* addr, size_t len);
 int   mprotect(void* addr, size_t len, int prot);
 int   madvise(void* addr, size_t len, int advice);

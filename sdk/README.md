@@ -248,6 +248,21 @@ again from scratch when its options or the SDK change, `port_package`);
 `ports/bash/build.sh` and `ports/coreutils/build.sh` are examples, packaged
 with `bin=` (below).
 
+C++ (64-bit): `banana-c++` (or `x86_64-banana-c++`) is g++ the same way,
+with GNU libstdc++: its headers ahead of the SDK's C headers, and the build
+machine's static `libstdc++.a` in the link with a C-locale runtime for it
+(`ports/llvm/compat.c`; the "C" locale only).
+`sdk/tools/banana-toolchain.cmake` names both compilers for CMake: static
+libraries and programs, found through `CMAKE_PREFIX_PATH` only (never the
+build machine's). `LIBRARY_PATH` adds folders for `-l`, as with gcc.
+`ports/ladybird` builds Ladybird's libraries with them through vcpkg (43 packages: Skia, curl,
+OpenSSL, ICU, FFmpeg...).
+
+```bash
+banana-c++ -O2 -std=c++20 -o hello hello.cpp
+cmake -DCMAKE_TOOLCHAIN_FILE=sdk/tools/banana-toolchain.cmake -B build && cmake --build build
+```
+
 What Unix programs find in the C library (API version 28, "Unix files"):
 `stat` / `lstat` / `fstat` with modes, owners and times; `chmod`, `chown`,
 `symlink`, `readlink`, `utimes` / `utimensat` (the modification time),
@@ -264,6 +279,15 @@ API version 30: POSIX regular expressions (`<regex.h>`), timers
 (`alarm`, `ualarm`, `setitimer`, `timer_create`: a signal from the
 system), an atomic `sigsuspend` and `pause`, and the process list
 (`banana_api_t`'s `proc_list`: what `ps` shows).
+Also (no new API version, the C library only): `<uchar.h>` (`mbrtoc16`,
+`c16rtomb`, `mbrtoc32`, `c32rtomb`), `random` / `srandom` / `initstate` /
+`setstate`, `mremap` (shrinks a mapping; growing one gives `ENOMEM`, and
+the caller maps anew), `getauxval` (`<sys/auxv.h>`: the page size and the
+ids; no vDSO), `syscall()` for `mmap`, `munmap`, `read`, `write` and
+`rt_sigprocmask` besides the earlier ones, `ElfW()` as glibc's
+(`Elf64_Sym`, symbol versions, `auxv_t`), `struct in_pktinfo`,
+`<linux/version.h>` (an old kernel: code leaves out what needs a newer
+one), and `fd_set` through `<sys/time.h>`. `posixtest libc` checks them.
 
 ### Rust: banana-cargo
 

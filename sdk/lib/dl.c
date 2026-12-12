@@ -48,11 +48,19 @@ typedef struct { uint32_t name, value, size; uint8_t info, other; uint16_t shndx
 #endif
 typedef ElfW_Phdr Phdr;
 
-enum {
-    DT_NULL = 0, DT_NEEDED = 1, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7,
-    DT_RELASZ = 8, DT_INIT = 12, DT_FINI = 13, DT_REL = 17, DT_RELSZ = 18, DT_PLTREL = 20, DT_JMPREL = 23,
-    DT_INIT_ARRAY = 25, DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28,
-};
+/* (the rest of the dynamic tags: <elf.h>, through <link.h>) */
+#ifndef DT_RELSZ
+#define DT_RELSZ 18
+#endif
+#ifndef DT_PLTREL
+#define DT_PLTREL 20
+#endif
+#ifndef DT_INIT_ARRAY
+#define DT_INIT_ARRAY 25
+#define DT_FINI_ARRAY 26
+#define DT_INIT_ARRAYSZ 27
+#define DT_FINI_ARRAYSZ 28
+#endif
 #define DT_GNU_HASH 0x6ffffef5
 #define PT_LOAD    1
 #define PT_DYNAMIC 2

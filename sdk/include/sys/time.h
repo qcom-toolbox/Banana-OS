@@ -41,4 +41,6 @@ int setitimer(int which, const struct itimerval* val, struct itimerval* old);
 #ifdef __cplusplus
 }
 #endif
+/* (fd_set, select: glibc's <sys/time.h> has them, and code counts on it) */
+#include <sys/select.h>
 #endif

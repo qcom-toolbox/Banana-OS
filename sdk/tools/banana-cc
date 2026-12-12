@@ -23,7 +23,13 @@ $BANANA_CC_CACHE (default ~/.cache/banana-cc).
 Autoconf: sdk/tools/banana-configure runs a configure script with it.
 Shared libraries (-shared) are not made: programs are one static PIE.
 
-Environment: BANANA_ARCH, BANANA_CC_CACHE, BANANA_CC_GCC (default gcc),
+C++: called as banana-c++ (or x86_64-banana-c++, i686-banana-c++) it is
+g++ with GNU libstdc++'s headers ahead of the SDK's C headers, and links
+the build machine's static libstdc++ with a C-locale runtime for it
+(ports/llvm/compat.c, compiled once into the cache as the C library is).
+
+Environment: LIBRARY_PATH (folders -l searches after the -L ones, as
+gcc), BANANA_ARCH, BANANA_CC_CACHE, BANANA_CC_GCC (default gcc),
 BANANA_CC_LD (default ld), BANANA_CC_VERBOSE=1 prints the commands.
 """
 import fcntl
@@ -36,13 +42,16 @@ import tempfile
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 SDK = os.path.dirname(TOOLS)
-GCC = os.environ.get("BANANA_CC_GCC", "gcc")
+CXX = "c++" in os.path.basename(sys.argv[0]) or "g++" in os.path.basename(sys.argv[0])
+GCC = os.environ.get("BANANA_CC_GXX" if CXX else "BANANA_CC_GCC", "g++" if CXX else "gcc")
+GCC_C = os.environ.get("BANANA_CC_GCC", "gcc")   # the SDK C library: always C
+CXX_COMPAT = os.path.join(os.path.dirname(SDK), "ports", "llvm")
 LD = os.environ.get("BANANA_CC_LD", "ld")
 VERBOSE = bool(os.environ.get("BANANA_CC_VERBOSE"))
 
 LIBC = ["crt0", "libc", "malloc", "stdio", "banana", "math", "posix", "setjmp", "mman",
         "pthread", "socket", "signal", "dl", "cxxrt", "unix", "utf8", "ufd", "math99",
-        "proc", "tty", "ufs", "regex"]
+        "proc", "tty", "ufs", "regex", "uchar"]
 # the other libraries a Unix program may ask for: all in libc.a
 EMPTY_LIBS = ["m", "pthread", "dl", "rt", "util", "crypt", "resolv", "iconv", "intl", "xnet"]
 
@@ -84,7 +93,8 @@ def gcc_out(args):
     return subprocess.run([GCC] + args, capture_output=True, text=True).stdout.strip()
 
 
-def flags(cpu):
+def flags(cpu, cxx=None):
+    cxx = CXX if cxx is None else cxx
     if cpu == "x86_64":
         aflags = ["-m64", "-mno-red-zone", "-mcmodel=small"]
     else:
@@ -96,6 +106,23 @@ def flags(cpu):
     # (gcc's own headers - float.h, the x86 intrinsics... - after the SDK's)
     post = ["-fno-stack-protector", "-isystem", os.path.join(SDK, "include"),
             "-isystem", gcc_out(["-print-file-name=include"])]
+    if cxx:
+        # libstdc++'s <cstdlib>... include_next the C headers: its folders first
+        version = gcc_out(["-dumpversion"]).split(".")[0]
+        triple = gcc_out(["-dumpmachine"])
+        dirs = ["/usr/include/c++/" + version, "/usr/include/c++/%s/%s" % (version, triple),
+                "/usr/include/%s/c++/%s" % (triple, version)]
+        cxx = []
+        for d in dirs:
+            if os.path.isdir(d):
+                cxx += ["-isystem", d]
+        # (libstdc++ hides its hosted headers - <string>... - from -ffreestanding)
+        pre = [x for x in pre if x != "-ffreestanding"] + ["-nostdinc++", "-mtls-dialect=gnu"]
+        post = (["-fno-stack-protector"] + cxx + post[1:3] +
+                ["-isystem", os.path.join(CXX_COMPAT, "include")] + post[3:])
+        # (before the program's own -include: CMake's precompiled header
+        #  includes <string> first)
+        pre += ["-include", os.path.join(CXX_COMPAT, "include", "cxx_compat.h")]
     if cpu == "x86_64":
         post.append("-mno-red-zone")
     return aflags, pre, post
@@ -106,7 +133,9 @@ def sdk_libc(cpu, pre, post):
     srcs = LIBC + (["divdi3"] if cpu == "i686" else [])
     h = hashlib.sha256()
     h.update(open(os.path.realpath(__file__), "rb").read())
-    h.update((gcc_out(["--version"]) + cpu + " ".join(srcs)).encode())
+    h.update((subprocess.run([GCC_C, "--version"], capture_output=True, text=True).stdout + cpu + " ".join(srcs)).encode())
+    if os.path.exists(os.path.join(CXX_COMPAT, "compat.c")):
+        h.update(open(os.path.join(CXX_COMPAT, "compat.c"), "rb").read())
     for f in sorted(os.listdir(os.path.join(SDK, "lib"))):
         if f.endswith((".c", ".h")):
             h.update(f.encode() + open(os.path.join(SDK, "lib", f), "rb").read())
@@ -131,7 +160,7 @@ def sdk_libc(cpu, pre, post):
         objs = []
         for f in srcs:
             o = os.path.join(tmp, "obj", f + ".o")
-            if run([GCC] + pre + ["-O2", "-fstack-clash-protection", "-fvisibility=hidden",
+            if run([GCC_C] + pre + ["-O2", "-fstack-clash-protection", "-fvisibility=hidden",
                                   "-fno-exceptions", "-fno-builtin",
                                   "-fno-tree-loop-distribute-patterns", "-w", "-c",
                                   os.path.join(SDK, "lib", f + ".c"), "-o", o] + post):
@@ -140,6 +169,15 @@ def sdk_libc(cpu, pre, post):
         os.rename(objs.pop(0), os.path.join(tmp, "crt0.o"))
         if run(["ar", "rcs", os.path.join(tmp, "libc.a")] + objs):
             die("ar failed")
+        if cpu == "x86_64" and os.path.exists(os.path.join(CXX_COMPAT, "compat.c")):
+            # the C-locale runtime GNU libstdc++ wants (banana-c++ links it)
+            cpre = [x for x in pre if x not in ("-nostdinc++", "-mtls-dialect=gnu")]
+            cpost = ["-fno-stack-protector", "-isystem", os.path.join(SDK, "include"),
+                     "-isystem", os.path.join(CXX_COMPAT, "include"),
+                     "-isystem", gcc_out(["-print-file-name=include"])]
+            if run(["gcc"] + cpre + ["-O2", "-w", "-c", os.path.join(CXX_COMPAT, "compat.c"),
+                                     "-o", os.path.join(tmp, "cxxcompat.o")] + cpost):
+                die("could not build the C++ runtime's C-locale part")
         shutil.rmtree(os.path.join(tmp, "obj"))
         for l in EMPTY_LIBS:
             if run(["ar", "rcs", os.path.join(tmp, "lib%s.a" % l)]):
@@ -156,9 +194,9 @@ def main():
     aflags, pre, post = flags(cpu)
 
     # gcc's information options (-v, --version, -print-*...) as they are
-    if len(args) == 1 and (args[0] in ("-v", "--version", "--help", "-dumpversion",
-                                       "-dumpfullversion", "-dumpmachine", "-###")
-                           or args[0].startswith("-print-")):
+    info = ("--version", "--help", "-dumpversion", "-dumpfullversion", "-dumpmachine")
+    if (len(args) == 1 and (args[0] in ("-v", "-###") or args[0] in info or args[0].startswith("-print-"))) or \
+       (any(a in info or a.startswith("-print-") for a in args) and not any(a.endswith(SOURCE) for a in args)):
         os.execvp(GCC, [GCC] + aflags + args)
     if not args:
         die("no input files")
@@ -240,7 +278,7 @@ def main():
         emul = ["-m", "elf_x86_64" if cpu == "x86_64" else "elf_i386"]
         if relocatable:
             sys.exit(run([LD] + emul + ["-r", "-o", out] + ldargs))
-        lib = sdk_libc(cpu, pre, post)
+        lib = sdk_libc(cpu, *flags(cpu, False)[1:])
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "-z", "noexecstack",
                              "-z", "norelro", "-z", "max-page-size=4096", "-z", "noseparate-code",
                              "--hash-style=sysv", "-e", "_banana_start",
@@ -254,8 +292,15 @@ def main():
             libgcc = gcc_out(aflags + ["-print-libgcc-file-name"])
             if cpu == "i686" and gcc_out(["-m32", "-print-multi-directory"]) == ".":
                 libgcc = ""
-            cmd += ["-L" + lib, os.path.join(lib, "crt0.o")] + ldargs
-            cmd += ["--start-group", os.path.join(lib, "libc.a")] + ([libgcc] if libgcc else []) + ["--end-group"]
+            # (LIBRARY_PATH: searched after the -L folders - ld takes every -L for
+            #  every -l, in their order - as gcc does)
+            extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
+            cmd += ["-L" + lib, os.path.join(lib, "crt0.o")] + ldargs + extra
+            group = [os.path.join(lib, "libc.a")] + ([libgcc] if libgcc else [])
+            if CXX:
+                group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
+                         group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
+            cmd += ["--start-group"] + group + ["--end-group"]
         sys.exit(run(cmd))
     finally:
         if tmpdir:

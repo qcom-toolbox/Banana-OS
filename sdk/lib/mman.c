@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <stdarg.h>
 
 extern const banana_api_t* __banana;
 
@@ -85,3 +86,17 @@ int posix_madvise(void* addr, size_t len, int advice) { (void)addr; (void)len; (
 int msync(void* addr, size_t len, int flags) { (void)addr; (void)len; (void)flags; return 0; }
 int mlock(const void* addr, size_t len) { (void)addr; (void)len; return 0; }
 int munlock(const void* addr, size_t len) { (void)addr; (void)len; return 0; }
+
+void* mremap(void* old, size_t old_len, size_t new_len, int flags, ...) {
+    (void)flags;
+    uintptr_t a = (uintptr_t)old;
+    if ((a & 4095) || !new_len) { errno = EINVAL; return MAP_FAILED; }
+    size_t o = (old_len + 4095) & ~(size_t)4095, n = (new_len + 4095) & ~(size_t)4095;
+    if (n == o) return old;
+    if (n < o) {
+        if (munmap((char*)old + n, o - n)) return MAP_FAILED;
+        return old;
+    }
+    errno = ENOMEM;
+    return MAP_FAILED;
+}

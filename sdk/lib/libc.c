@@ -361,6 +361,38 @@ div_t div(int a, int b) { div_t d = { a / b, a % b }; return d; }
 
 static unsigned int g_seed = 1;
 void srand(unsigned int s) { g_seed = s; }
+/* random(): a sequence of its own (xorshift), as POSIX has it */
+static unsigned long long g_random = 0x2545F4914F6CDD1DULL;
+static unsigned long long* g_random_at;
+void srandom(unsigned int s) {
+    unsigned long long v = 0x2545F4914F6CDD1DULL ^ ((unsigned long long)s * 0x9E3779B97F4A7C15ULL);
+    if (!v) v = 1;
+    g_random = v;
+    if (g_random_at) *g_random_at = v;
+}
+/* initstate / setstate: the 8 bytes of state are the caller's (its first 8) */
+static unsigned long long* g_random_at = &g_random;   /* (declared above) */
+char* initstate(unsigned int s, char* state, size_t n) {
+    if (!state || n < 8) { errno = EINVAL; return NULL; }
+    char* old = (char*)g_random_at;
+    g_random_at = (unsigned long long*)(void*)state;
+    srandom(s);
+    *g_random_at = g_random;
+    return old;
+}
+char* setstate(char* state) {
+    if (!state) { errno = EINVAL; return NULL; }
+    char* old = (char*)g_random_at;
+    g_random_at = (unsigned long long*)(void*)state;
+    if (!*g_random_at) *g_random_at = 1;
+    return old;
+}
+long random(void) {
+    unsigned long long x = *g_random_at;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    *g_random_at = x;
+    return (long)((x >> 33) & 0x7fffffff);
+}
 int rand(void) {
     g_seed = g_seed * 1103515245u + 12345u;
     return (int)((g_seed >> 1) & RAND_MAX);

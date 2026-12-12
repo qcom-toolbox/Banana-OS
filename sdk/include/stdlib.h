@@ -47,6 +47,10 @@ int    wctomb(char* s, wchar_t wc);
 #define MB_CUR_MAX 4
 int    rand(void);
 void   srand(unsigned int seed);
+long   random(void);                           /* 0 .. 2^31-1 */
+void   srandom(unsigned int seed);
+char*  initstate(unsigned int seed, char* state, size_t n);  /* (random() keeps 8 bytes of it) */
+char*  setstate(char* state);
 void   qsort(void* base, size_t n, size_t size, int (*cmp)(const void*, const void*));
 void   qsort_r(void* base, size_t n, size_t size, int (*cmp)(const void*, const void*, void*), void* arg);
 void*  bsearch(const void* key, const void* base, size_t n, size_t size, int (*cmp)(const void*, const void*));

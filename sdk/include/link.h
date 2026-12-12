@@ -8,15 +8,21 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#include <elf.h>
+
+/* ElfW(Sym): Elf64_Sym (Elf32_Sym on the 32-bit system), as glibc has it */
 #ifdef __x86_64__
-typedef struct { uint32_t p_type, p_flags; uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align; } ElfW_Phdr;
-typedef uint64_t ElfW_Addr;
+#define ElfW(t) Elf64_##t
 #else
-typedef struct { uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align; } ElfW_Phdr;
-typedef uint32_t ElfW_Addr;
+#define ElfW(t) Elf32_##t
 #endif
-typedef struct { uint32_t n_namesz, n_descsz, n_type; } ElfW_Nhdr;
-#define ElfW(t) ElfW_##t
+typedef ElfW(Phdr) ElfW_Phdr;
+typedef ElfW(Addr) ElfW_Addr;
+typedef ElfW(Nhdr) ElfW_Nhdr;
+#ifndef VERSYM_HIDDEN
+#define VERSYM_HIDDEN  0x8000
+#define VERSYM_VERSION 0x7fff
+#endif
 #ifndef PT_LOAD
 #define PT_NULL    0
 #define PT_LOAD    1

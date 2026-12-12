@@ -48,6 +48,9 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
+#include <sys/auxv.h>
+#include <signal.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -779,8 +782,19 @@ long syscall(long nr, ...) {
     va_list ap;
     va_start(ap, nr);
     long a1 = va_arg(ap, long), a2 = va_arg(ap, long), a3 = va_arg(ap, long), a4 = va_arg(ap, long);
+    long a5 = va_arg(ap, long), a6 = va_arg(ap, long);
     va_end(ap);
     switch (nr) {
+    case SYS_read: return read((int)a1, (void*)a2, (size_t)a3);
+    case SYS_write: return write((int)a1, (const void*)a2, (size_t)a3);
+    case SYS_mmap: return (long)mmap((void*)a1, (size_t)a2, (int)a3, (int)a4, (int)a5, (off_t)a6);
+    case SYS_munmap: return munmap((void*)a1, (size_t)a2);
+    case SYS_rt_sigprocmask:
+        /* (an invalid how: EINVAL, whatever the set's address - Linux would
+         *  read it first and say EFAULT; this kernel stops a process that
+         *  passes memory not its own, so the set is not looked at) */
+        if ((int)a1 != SIG_BLOCK && (int)a1 != SIG_UNBLOCK && (int)a1 != SIG_SETMASK) { errno = EINVAL; return -1; }
+        return sigprocmask((int)a1, (const sigset_t*)a2, (sigset_t*)a3);
     case SYS_gettid: return gettid();
     case SYS_close: return close((int)a1);
     case SYS_getpid: return getpid();
@@ -1946,4 +1960,18 @@ int personality(unsigned long persona) {
     if (persona == 0xffffffffUL || persona == 0) return 0;
     errno = EINVAL;
     return -1;
+}
+
+unsigned long getauxval(unsigned long type) {
+    switch (type) {
+    case AT_PAGESZ: return 4096;
+    case AT_CLKTCK: return 100;
+    case AT_UID: return (unsigned long)getuid();
+    case AT_EUID: return (unsigned long)geteuid();
+    case AT_GID: return (unsigned long)getgid();
+    case AT_EGID: return (unsigned long)getegid();
+    case AT_SECURE: return 0;
+    }
+    errno = ENOENT;
+    return 0;
 }

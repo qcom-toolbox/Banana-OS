@@ -115,7 +115,7 @@ LIBC_SRCS = $(BANANA_SDK)/lib/crt0.c $(BANANA_SDK)/lib/libc.c $(BANANA_SDK)/lib/
             $(BANANA_SDK)/lib/signal.c $(BANANA_SDK)/lib/dl.c $(BANANA_SDK)/lib/cxxrt.c \
             $(BANANA_SDK)/lib/unix.c $(BANANA_SDK)/lib/utf8.c $(BANANA_SDK)/lib/ufd.c $(BANANA_SDK)/lib/math99.c \
             $(BANANA_SDK)/lib/proc.c $(BANANA_SDK)/lib/tty.c $(BANANA_SDK)/lib/ufs.c \
-            $(BANANA_SDK)/lib/regex.c
+            $(BANANA_SDK)/lib/regex.c $(BANANA_SDK)/lib/uchar.c
 LIBC_i686   = $(LIBC_SRCS) $(BANANA_SDK)/lib/divdi3.c
 LIBC_x86_64 = $(LIBC_SRCS)
 

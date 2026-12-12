@@ -61,7 +61,13 @@ extern const struct in6_addr in6addr_any, in6addr_loopback;
 #define IP_HDRINCL         3
 #define IP_OPTIONS         4
 #define IP_PKTINFO         8
+struct in_pktinfo { int ipi_ifindex; struct in_addr ipi_spec_dst; struct in_addr ipi_addr; };
 #define IP_MTU_DISCOVER    10
+#define IP_PMTUDISC_DONT   0      /* (IP_MTU_DISCOVER's values; the stack sends
+                                     with DF clear whichever is set) */
+#define IP_PMTUDISC_WANT   1
+#define IP_PMTUDISC_DO     2
+#define IP_PMTUDISC_PROBE  3
 #define IP_UNBLOCK_SOURCE  37
 #define IP_BLOCK_SOURCE    38
 #define IP_ADD_SOURCE_MEMBERSHIP  39
