@@ -90,6 +90,11 @@ unsigned long __isoc23_strtoul(const char*s,char**e,int b){return strtoul(s,e,b)
 static void bounds(int ok){if(!ok){fputs("LLVM C++ buffer bound failure\n",stderr);abort();}}
 ssize_t __read_chk(int f,void*d,size_t n,size_t cap){bounds(n<=cap);return read(f,d,n);}
 int __fprintf_chk(FILE*f,int flags,const char*fmt,...){(void)flags;va_list a;va_start(a,fmt);int n=vfprintf(f,fmt,a);va_end(a);return n;}
+/* (Ubuntu's libstdc++.a is built with _FORTIFY_SOURCE: its demangler calls __sprintf_chk) */
+int __vsnprintf_chk(char*d,size_t n,int flags,size_t cap,const char*fmt,va_list a){(void)flags;bounds(n<=cap);return vsnprintf(d,n,fmt,a);}
+int __snprintf_chk(char*d,size_t n,int flags,size_t cap,const char*fmt,...){va_list a;va_start(a,fmt);int r=__vsnprintf_chk(d,n,flags,cap,fmt,a);va_end(a);return r;}
+int __vsprintf_chk(char*d,int flags,size_t cap,const char*fmt,va_list a){(void)flags;int r=vsnprintf(d,cap,fmt,a);bounds(r>=0&&(size_t)r<cap);return r;}
+int __sprintf_chk(char*d,int flags,size_t cap,const char*fmt,...){va_list a;va_start(a,fmt);int r=__vsprintf_chk(d,flags,cap,fmt,a);va_end(a);return r;}
 wchar_t* __wmemcpy_chk(wchar_t*d,const wchar_t*s,size_t n,size_t cap){bounds(n<=cap);return wmemcpy(d,s,n);}
 wchar_t* __wmemset_chk(wchar_t*d,wchar_t c,size_t n,size_t cap){bounds(n<=cap);return wmemset(d,c,n);}
 size_t __mbsrtowcs_chk(wchar_t*d,const char**s,size_t n,mbstate_t*st,size_t cap){bounds(!d||n<=cap);return mbsrtowcs(d,s,n,st);}
