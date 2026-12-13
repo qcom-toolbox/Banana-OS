@@ -139,8 +139,8 @@ def main():
     cmds = fetch + [
         'echo "mem0 $(free -m | sed -n 2p)"',
         # headless: text, then the page painted
-        f'TIMEFORMAT="text-time %R"; time ({lb} --headless=text {url}/page1.html > /tmp/text.txt 2>/dev/null; '
-        'echo "text-rc $?"); sed "s/^/text: /" /tmp/text.txt',
+        f'TIMEFORMAT="text-time %R"; time ({lb} --headless=text {url}/page1.html > /tmp/text.txt 2>/tmp/text.err; '
+        'echo "text-rc $?"); sed "s/^/text: /" /tmp/text.txt; tail -n 15 /tmp/text.err | sed "s/^/texterr: /"',
         # (again: the files are in the cache now)
         f'TIMEFORMAT="text-time2 %R"; time {lb} --headless=text {url}/page1.html > /dev/null 2>&1',
         f'{lb} --headless=screenshot --screenshot-delay=40 --screenshot-path=/tmp/shot.png {url}/page1.html > /dev/null 2>&1; '
@@ -258,6 +258,8 @@ def main():
           f'{mem0.group(1) if mem0 else "?"} MB before, {mem1.group(1) if mem1 else "?"} MB with the window '
           f'(desktop included)')
     print(f'screens: {out}')
+    for line in re.findall(r'\ntexterr: [^\n]*', text):   # (what the headless text run said on stderr)
+        print(line.strip())
     if fails:
         sys.exit('FAILED: ' + ', '.join(fails))
     print('ladybird: all passed')
