@@ -22,7 +22,7 @@ typedef struct usock usock_t;
 void     usock_set_wait(void (*fn)(void));
 void     usock_set_intr(int (*fn)(void));
 
-usock_t* usock_new(int family, int type, int* err);
+usock_t* usock_new(int family, int type, int proto, int* err);
 void     usock_close(usock_t* s);
 int      usock_bind(usock_t* s, const void* sa, int len);
 int      usock_listen(usock_t* s, int backlog);

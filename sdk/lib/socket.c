@@ -18,6 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifndef SO_PROTOCOL
+#define SO_PROTOCOL 38                  /* (Linux's; the socket's protocol) */
+#endif
 #include "banana_api.h"
 
 extern const banana_api_t* __banana;
@@ -142,6 +146,25 @@ ssize_t recvmsg(int fd, struct msghdr* m, int flags) {
         else if (k < 0) { free(b); errno = (int)-k; return -1; }
         else { r = k; if (m->msg_name) nl = 0; }
     }
+    /* an echo socket (SOCK_DGRAM, IPPROTO_ICMP: ping): the reply's TTL comes in
+     * the address's sin_zero[0] (Banana OS's own) and goes to an IP_TTL
+     * control message, as Linux gives it with IP_RECVTTL */
+    int ttl = -1;
+    if (r == -2 && m->msg_control && m->msg_controllen >= CMSG_SPACE(sizeof(int))) {
+        int proto = 0;
+        socklen_t pl = sizeof(proto);
+        if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &proto, &pl) == 0 && proto == IPPROTO_ICMP) {
+            struct sockaddr_in sin;
+            socklen_t sl = sizeof(sin);
+            memset(&sin, 0, sizeof(sin));
+            r = recvfrom(fd, b, total, flags & ~MSG_CMSG_CLOEXEC, (struct sockaddr*)&sin, &sl);
+            if (r >= 0) {
+                ttl = ((unsigned char*)&sin)[8];
+                ((unsigned char*)&sin)[8] = 0;
+                if (m->msg_name) { memcpy(m->msg_name, &sin, nl < sl ? nl : sl); nl = sl; }
+            }
+        }
+    }
     if (r == -2) r = recvfrom(fd, b, total, flags & ~MSG_CMSG_CLOEXEC, m->msg_name, m->msg_name ? &nl : NULL);
     if (r >= 0) {
         size_t at = 0;
@@ -162,6 +185,13 @@ ssize_t recvmsg(int fd, struct msghdr* m, int flags) {
             memcpy(CMSG_DATA(c), fds, (size_t)n * sizeof(int));
             size_t space = CMSG_SPACE((size_t)n * sizeof(int));
             if (space < m->msg_controllen) m->msg_controllen = space;      /* (never more than the caller gave) */
+        } else if (ttl >= 0) {
+            struct cmsghdr* c = (struct cmsghdr*)m->msg_control;
+            c->cmsg_len = CMSG_LEN(sizeof(int));
+            c->cmsg_level = IPPROTO_IP;
+            c->cmsg_type = IP_TTL;
+            memcpy(CMSG_DATA(c), &ttl, sizeof(int));
+            m->msg_controllen = CMSG_SPACE(sizeof(int));
         } else m->msg_controllen = 0;
     }
     free(b);

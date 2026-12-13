@@ -429,9 +429,13 @@ static const page_t PAGES[] = {
       "Initial experimental hardware driver: MediaTek MT7601U, 2.4 GHz channels 1-11, legacy b/g. Run wifi scan, then connect using a password file or Settings > Wi-Fi. Passwords are not placed on the command line. No WEP/TKIP/WPA3/PMF-required support yet. Network priority remains in ifconfig.",
       NULL, "wifi scan\nwifi connect wlan0 TestNet --password-file /home/banana/wifi.secret", "ifconfig" },
     { "dhcp", "network", "dhcp", "ask for a new address (DHCP)", NULL, NULL, NULL, "ifconfig" },
-    { "ping", "network", "ping [-c N] [-s size] [-i sec] <host>", "is that host there?",
-      "Sends ICMP echo requests (4 by default) and prints the replies and times. Ctrl+C stops.",
-      "-c N|how many\n-s size|bytes of data\n-i sec|between them", "ping example.com", "ping6, nslookup" },
+    { "ping", "network", "ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>", "is that host there?",
+      "Sends ICMP echo requests and prints the replies, their TTL and times, then the loss and round trips. "
+      "On the 64-bit system it is iputils' ping (in ring 3), through the system's ICMP echo sockets (no rights "
+      "needed): it goes on until Ctrl+C unless -c says how many; IPv4 only (ping6 for IPv6). On the 32-bit "
+      "system the kernel's: 4 by default.",
+      "-c N|how many\n-s size|bytes of data\n-i sec|between them\n-W sec|how long to wait for a reply\n-q|the summary only",
+      "ping -c 4 example.com", "ping6, nslookup" },
     { "ping6", "network", "ping6 <host>", "ping over IPv6", NULL, NULL, NULL, "ipv6, ping" },
     { "nslookup", "network", "nslookup [-6] <host>", "look a name up in DNS (host is the same)", NULL, NULL, "nslookup example.com", "ping" },
     { "host", "network", "host <host>", "look a name up in DNS", NULL, NULL, NULL, "nslookup" },

@@ -316,6 +316,7 @@ static void cmd_wifi(int argc,char** argv) {
 
 /* ── ping ───────────────────────────────────────────────────────── */
 
+#ifndef __x86_64__   /* (64-bit: iputils' ping, in ring 3 - ports/iputils) */
 static void cmd_ping(int argc, char** argv) {
     uint32_t count = 4, size = 56, interval = 1000;
     const char* host = NULL;
@@ -395,6 +396,7 @@ static void cmd_ping(int argc, char** argv) {
     if (received)
         printf_line("rtt min/avg/max = %u/%u/%u ms\n", rtt_min, rtt_sum / received, rtt_max);
 }
+#endif
 
 /* ── the firewall ─────────────────────────────────────────────── */
 
@@ -1035,7 +1037,9 @@ int netcmd_dispatch(const char* line) {
     if (strcmp(c, "firewall") == 0)                  { cmd_firewall(argc, argv); return 1; }
     if (strcmp(c, "ping6") == 0)                     { cmd_ping6(argc, argv); return 1; }
     if (strcmp(c, "dhcp") == 0)                      { cmd_dhcp(); return 1; }
+#ifndef __x86_64__
     if (strcmp(c, "ping") == 0)                      { cmd_ping(argc, argv); return 1; }
+#endif
     if (strcmp(c, "nslookup") == 0 || strcmp(c, "host") == 0) { cmd_nslookup(argc, argv); return 1; }
     if (strcmp(c, "netstat") == 0)                   { tcp_dump(); return 1; }
     if (strcmp(c, "arp") == 0)                       { arp_dump(); return 1; }

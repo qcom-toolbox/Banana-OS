@@ -123,7 +123,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `lsusb` | List USB controllers and devices |
 | `usb rescan` | Detect USB devices plugged in or removed since boot |
 | `dhcp` | Request a new DHCP lease |
-| `ping [-c N] [-s size] [-i sec] <host>` | ICMP echo (default 4 packets; Ctrl+C stops) |
+| `ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>` | ICMP echo: replies with TTL and time, then loss and round trips. On the 64-bit system iputils' ping (until Ctrl+C unless `-c`; IPv4 only); the 32-bit system's own sends 4 |
 | `nslookup <host>` / `host <host>` | Resolve a name with DNS |
 | `curl [-L] [-o file\|-O] [-I] [-i] [-v] [-s] [-A ua] [--tls13-ciphers ..] <url>` | HTTP/HTTPS client |
 | `wget [-q] [-O file] <url>` | Download a file (follows redirects) |

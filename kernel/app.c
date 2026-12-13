@@ -1219,12 +1219,11 @@ static int sock_fd(app_proc_t* p, usock_t* s) {
 
 static int a_sock_open(int family, int type, int proto) {
     app_proc_t* p = cur();
-    (void)proto;
     if (!p) return -22;
     usock_set_wait(sock_breathe);
     usock_set_intr(sock_intr);
     int err = 0;
-    usock_t* s = usock_new(family, type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F), &err);
+    usock_t* s = usock_new(family, type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F), proto, &err);
     if (!s) return err;
     if (type & SOCK_NONBLOCK_F) usock_set_nonblock(s, 1);
     return sock_fd(p, s);

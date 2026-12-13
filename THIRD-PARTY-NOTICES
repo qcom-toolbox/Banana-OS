@@ -305,6 +305,9 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     curl 8.11.1 (curl licence, LICENSES/curl.txt), and
                     Mozilla's CA certificate list of 2024-11-26
                     (/apps/git/cacert.pem, Mozilla Public License 2.0).
+  iputils 20250605  ping: Copyright (c) the Regents of the University of
+                    California, Alexey Kuznetsov and the iputils contributors.
+                    License: BSD 3-Clause (LICENSE, LICENSE.BSD3).
   pciutils 3.15.0   Copyright (c) Martin Mares and the pciutils contributors.
                     License: GNU General Public License, version 2 or later
                     (COPYING; LICENSES/GPL-2.0-only.txt). Its list of PCI

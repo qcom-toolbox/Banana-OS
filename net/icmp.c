@@ -5,7 +5,9 @@
 #include "netlock.h"
 
 /* ICMP (RFC 792): answers echo requests, and records echo replies (plus
- * unreachable / time-exceeded errors about our own echoes) for `ping`. */
+ * unreachable / time-exceeded errors about our own echoes) for the kernel's
+ * `ping` (32-bit) - or hands the replies to the app's echo socket that sent
+ * the request (64-bit: iputils' ping, kernel/usock.c). */
 
 #define EV_MAX 16
 static icmp_event_t g_ev[EV_MAX];
@@ -34,6 +36,41 @@ int icmp_poll_event(uint16_t id, icmp_event_t* out) {
         return 1;
     }
     return 0;
+}
+
+/* echo sockets: a small table of identifiers, as net/udp.c's ports */
+#define ICMP_SOCKS 32
+static struct { uint16_t id; icmp_sock_handler_t h; void* ctx; } g_socks[ICMP_SOCKS];
+
+int icmp_sock_bind(uint16_t id, icmp_sock_handler_t h, void* ctx) {
+    NET_GUARD;
+    int slot = -1;
+    for (int i = 0; i < ICMP_SOCKS; i++) {
+        if (g_socks[i].h && g_socks[i].id == id) return -1;
+        if (!g_socks[i].h && slot < 0) slot = i;
+    }
+    if (slot < 0) return -1;
+    g_socks[slot].id = id;
+    g_socks[slot].h = h;
+    g_socks[slot].ctx = ctx;
+    return 0;
+}
+
+void icmp_sock_unbind(uint16_t id) {
+    NET_GUARD;
+    for (int i = 0; i < ICMP_SOCKS; i++)
+        if (g_socks[i].h && g_socks[i].id == id) g_socks[i].h = NULL;
+}
+
+int icmp_sock_send(ip4_t dst, uint16_t id, const uint8_t* in, uint32_t len) {
+    NET_GUARD;
+    uint8_t msg[IP_MAX_PAYLOAD];
+    if (len < 8 || len > sizeof(msg)) return NET_ERR_PROTO;
+    memcpy(msg, in, len);
+    wr16(msg + 4, id);
+    wr16(msg + 2, 0);
+    wr16(msg + 2, net_checksum(msg, len));
+    return ip_send(dst, IP_PROTO_ICMP, msg, len);
 }
 
 int icmp_echo_send(ip4_t dst, uint16_t id, uint16_t seq, uint32_t data_len) {
@@ -73,7 +110,10 @@ void icmp_rx(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl) {
     e.ttl = ttl;
     e.type = type;
     e.recv_ms = timer_ms();
-    if (type == 0) {                       /* echo reply */
+    if (type == 0) {                       /* echo reply: an echo socket's, else the kernel's ping's */
+        uint16_t id = rd16(msg + 4);
+        for (int i = 0; i < ICMP_SOCKS; i++)
+            if (g_socks[i].h && g_socks[i].id == id && msg[1] == 0) { g_socks[i].h(src, msg, len, ttl, g_socks[i].ctx); return; }
         e.id = rd16(msg + 4);
         e.seq = rd16(msg + 6);
         e.bytes = len;

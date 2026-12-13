@@ -137,6 +137,14 @@ typedef struct {
 } icmp_event_t;
 /* next ping-related event for `id`, 1 if one was waiting */
 int  icmp_poll_event(uint16_t id, icmp_event_t* out);
+/* echo sockets (Linux's ping sockets, kernel/usock.c): the echo replies with
+ * an identifier go to the handler bound to it - the whole ICMP message */
+typedef void (*icmp_sock_handler_t)(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl, void* ctx);
+int  icmp_sock_bind(uint16_t id, icmp_sock_handler_t h, void* ctx);   /* 0 ok, -1 taken or full */
+void icmp_sock_unbind(uint16_t id);
+/* an echo request from an echo socket: msg is its ICMP message (type 8,
+ * code 0); its identifier and checksum are set here */
+int  icmp_sock_send(ip4_t dst, uint16_t id, const uint8_t* msg, uint32_t len);
 
 /* ── UDP ──────────────────────────────────────────────────────── */
 typedef void (*udp_handler_t)(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx);

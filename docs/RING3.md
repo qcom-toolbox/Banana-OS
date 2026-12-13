@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu, sync, lspci are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu, sync, lspci, ping are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -935,6 +935,67 @@ loads the names it needs from the 1.4 MB `pci.ids`. Each of those calls
 goes to the first core and back, as for the other ported programs. The
 kernel's read the configuration space and its own short name list
 directly.
+
+### ping: iputils' (done, 64-bit)
+
+`ports/iputils` builds iputils 20250605's `ping` (BSD-3-Clause) from
+its C files. Its meson build would only pick the options set in the port.
+`compat/` adds the Linux names it asks for and the SDK's headers lack:
+- `struct iphdr`, `struct icmphdr`, `IPOPT_*` and `ICMP_*` (each header
+  `#include_next`s the SDK's);
+- the socket options;
+- the classic BPF filter structures.
+
+They stay in the port, so the SDK's headers, and every other port built
+from them, are unchanged. Its IPv6 half (`ping6_common.c`, `node_info.c`)
+is replaced by `ping6_banana.c`: apps have no IPv6 sockets yet, so
+`ping -6` says "Address family not supported" (exit 2). The kernel's
+`ping6` stays.
+
+The kernel gained ICMP echo sockets, Linux's "ping sockets":
+`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`, for any user, no rights:
+- `kernel/usock.c` takes the protocol argument it used to ignore. A
+  protocol that does not fit the type is now `EPROTONOSUPPORT`, as on
+  Linux.
+- The socket's "port" is its echo identifier (`bind`, or picked at the
+  first send).
+- `send` takes only echo requests (type 8, code 0). The kernel puts the
+  identifier and the checksum in (`net/icmp.c`, `icmp_sock_send`).
+- The echo replies that carry the identifier go to the socket, whole ICMP
+  messages without the IP header (`icmp_sock_bind`). The kernel's own
+  ping (32-bit) still gets the rest.
+- The reply's TTL comes back in the address's `sin_zero[0]` (Banana OS's
+  own). The SDK's `recvmsg` makes it an `IP_TTL` control message, as
+  Linux gives it with `IP_RECVTTL`, and clears the byte. This happens
+  when the caller has room for one and the socket's `SO_PROTOCOL` (new)
+  is ICMP.
+
+What the kernel's said and iputils' doesn't:
+- 4 requests by default: iputils' goes on until Ctrl+C or `-c`.
+- "Destination unreachable" / "time exceeded" for its requests: Linux's
+  echo sockets give those through `IP_RECVERR`'s error queue, which
+  Banana OS does not have, so a request answered that way shows as lost.
+
+iputils' adds the TTL, times in µs, mdev, `-W`, `-q`, `-f`, `-t`, `-I` and
+the rest.
+
+`tools/test_ping_vm.py` (8 checks, as the user banana):
+- `/bin/ping` is iputils';
+- `-c 3` gets 3 replies, each with its TTL and time, 0% loss and exit 0;
+- `-s 1000` gets 1008-byte replies;
+- `-q` prints the summary only;
+- two pings at once each get their own 3 replies;
+- 127.0.0.1 answers;
+- an address nobody has (`-W 1`): 100% loss, exit 1;
+- `-6`: exit 2.
+
+`tools/test_network_vm.py`'s `ping -c 3 10.0.2.2` now runs iputils' too.
+`--before` runs the old build's part.
+
+| (QEMU TCG, 2 cores, user networking; to 10.0.2.2) | kernel's | iputils' |
+|---|---|---|
+| round trip, 10 requests | min/avg/max 0/0/1 ms (ms steps) | 0.348/0.466/0.874 ms (`-i 0.2`) |
+| `ping -c 3`, the whole run | 2021 ms | 2002 ms |
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

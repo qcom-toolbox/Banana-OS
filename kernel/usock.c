@@ -18,6 +18,9 @@
 #define SOCK_DGRAM   2
 #define SOL_SOCKET   1
 #define IPPROTO_TCP  6
+#define IPPROTO_UDP  17
+#define IPPROTO_ICMP 1
+#define SO_PROTOCOL  38
 #define SO_REUSEADDR 2
 #define SO_TYPE      3
 #define SO_ERROR     4
@@ -67,6 +70,7 @@ typedef struct dgram {
     struct dgram* next;
     ip4_t         ip;
     uint16_t      port;
+    uint8_t       ttl;                    /* (an echo socket's: the reply's) */
     uint32_t      len;
     uint8_t       data[];
 } dgram_t;
@@ -75,6 +79,7 @@ typedef struct dgram {
 
 struct usock {
     int             type, nonblock, state;
+    int             icmp;                 /* an echo socket (SOCK_DGRAM, IPPROTO_ICMP): lport is its identifier */
     tcp_conn_t*     c;
     tcp_listener_t* l;
     uint16_t        lport;
@@ -156,14 +161,38 @@ static ip4_t local_ip(ip4_t rip) {
     return nf && nf->configured ? nf->ip : 0;
 }
 
-usock_t* usock_new(int family, int type, int* err) {
+/* proto: 0 or the type's own (TCP, UDP), or IPPROTO_ICMP with SOCK_DGRAM -
+ * an echo socket, as Linux's "ping sockets": anyone may send echo requests
+ * (ICMP type 8) through it, the kernel puts the socket's identifier in them
+ * and gives it the replies that carry it (whole ICMP messages, no IP header) */
+usock_t* usock_new(int family, int type, int proto, int* err) {
     NET_GUARD;
     if (family != AF_INET) { *err = -EAFNOSUPPORT; return NULL; }
     if (type != SOCK_STREAM && type != SOCK_DGRAM) { *err = -EPROTONOSUPPORT; return NULL; }
+    int icmp = type == SOCK_DGRAM && proto == IPPROTO_ICMP;
+    if (proto && !icmp && proto != (type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)) { *err = -EPROTONOSUPPORT; return NULL; }
     usock_t* s = (usock_t*)kzalloc(sizeof(usock_t));
     if (!s) { *err = -ENOMEM; return NULL; }
     s->type = type;
+    s->icmp = icmp;
     return s;
+}
+
+/* an echo reply for an echo socket (net/icmp.c) */
+static void icmp_in(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl, void* ctx) {
+    usock_t* s = (usock_t*)ctx;
+    if (s->qn >= DGRAM_QUEUE) return;
+    dgram_t* d = (dgram_t*)kmalloc(sizeof(dgram_t) + len);
+    if (!d) return;
+    d->next = NULL;
+    d->ip = src;
+    d->port = 0;
+    d->ttl = ttl;
+    d->len = len;
+    memcpy(d->data, msg, len);
+    if (s->qt) s->qt->next = d; else s->qh = d;
+    s->qt = d;
+    s->qn++;
 }
 
 /* a datagram for a UDP socket (net/udp.c, as packets come in) */
@@ -186,7 +215,7 @@ static int udp_bind_port(usock_t* s, uint16_t port) {
     if (s->udp_bound) return -EINVAL;
     for (int tries = 0; tries < 64; tries++) {
         uint16_t p = port ? port : ephemeral();
-        if (udp_bind(p, udp_in, s) == 0) {
+        if (s->icmp ? icmp_sock_bind(p, icmp_in, s) == 0 : udp_bind(p, udp_in, s) == 0) {
             s->lport = p;
             s->udp_bound = 1;
             s->state = S_BOUND;
@@ -202,7 +231,7 @@ void usock_close(usock_t* s) {
     if (!s) return;
     if (s->c) tcp_close(s->c);                       /* (graceful: the stack finishes it) */
     if (s->l) tcp_unlisten(s->l);
-    if (s->udp_bound) udp_unbind(s->lport);
+    if (s->udp_bound) { if (s->icmp) icmp_sock_unbind(s->lport); else udp_unbind(s->lport); }
     while (s->qh) { dgram_t* d = s->qh; s->qh = d->next; kfree(d); }
     kfree(s);
 }
@@ -298,8 +327,13 @@ long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void
         uint16_t port = s->rport;
         if (sa) { int rc = sa_get(sa, salen, &ip, &port); if (rc) return rc; }
         else if (!s->has_peer) return -ENOTCONN;
-        if (len > 1472) return -EMSGSIZE;
+        if (len > 1472 + (s->icmp ? 8u : 0u)) return -EMSGSIZE;
         if (!s->udp_bound) { int rc = udp_bind_port(s, 0); if (rc) return rc; }
+        if (s->icmp) {                                /* (an echo request, and only that - as Linux) */
+            if (len < 8 || ((const uint8_t*)buf)[0] != 8 || ((const uint8_t*)buf)[1] != 0) return -EINVAL;
+            int rc = icmp_sock_send(ip, s->lport, (const uint8_t*)buf, len);
+            return rc < 0 ? net_errno(rc) : (long)len;
+        }
         int rc = udp_send(ip, s->lport, port, buf, len);
         return rc < 0 ? net_errno(rc) : (long)len;
     }
@@ -332,7 +366,10 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
         dgram_t* d = s->qh;
         uint32_t n = d->len < len ? d->len : len;
         memcpy(buf, d->data, n);
+        int room = salen ? *salen : 0;
         sa_put(sa, salen, d->ip, d->port);
+        /* an echo reply's TTL: in sin_zero[0], for the SDK's recvmsg (IP_RECVTTL) - Banana OS's own */
+        if (s->icmp && sa && room >= 9) ((uint8_t*)sa)[8] = d->ttl;
         if (!(flags & MSG_PEEK)) {
             s->qh = d->next;
             if (!s->qh) s->qt = NULL;
@@ -394,6 +431,7 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
             if (set) { s->reuse = iv != 0; return 0; }
             return opt_int(val, len, s->reuse);
         case SO_TYPE:  return set ? -ENOPROTOOPT : opt_int(val, len, s->type);
+        case SO_PROTOCOL: return set ? -ENOPROTOOPT : opt_int(val, len, s->icmp ? IPPROTO_ICMP : s->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
         case SO_ERROR: {
             int e = s->err;
             s->err = 0;
