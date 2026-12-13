@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""test_ladybird_vm.py - Ladybird (ports/ladybird/build-ladybird.sh) in
-Banana OS, in QEMU, every process of it in ring 3:
+"""test_ladybird_vm.py - Ladybird (ports/ladybird) in Banana OS, in QEMU, every
+process of it in ring 3 - the image's copy (/opt/ladybird, mounted from the
+image), or with --ladybird a build of it fetched into the VM:
 
  - `ladybird --headless=text`: the network process fetches a page over HTTP,
    the render process lays it out and runs its JavaScript; the page's text
    comes back (with the script's result in it);
  - `ladybird --headless=screenshot`: the page painted, as a PNG (its colors
    checked);
- - the window (`ladybird URL` on the desktop): the page in a Banana OS window;
+ - the window (`browser URL` on the desktop: the system's browser is
+   Ladybird on this machine): the page in a Banana OS window;
    Ctrl+L, an address typed and Enter go to a second page; Page Down scrolls
    it (the screen, by QEMU's screendump, checked at each step);
  - numbers: the time to the page's text; the time from the command to the
    window showing the page's title, against the kernel's browser (the same
    page, the same machine); the memory the browser takes.
 
+    tools/test_ladybird_vm.py --iso Banana_OS.iso      (made with LADYBIRD_DIR)
     tools/test_ladybird_vm.py --iso Banana_OS.iso --ladybird ports/ladybird/build/ladybird
 
 Ladybird needs an x86-64-v2 processor (SSE4.2): QEMU runs as a Nehalem.
@@ -99,7 +102,7 @@ def near(a, b, slack=6):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--iso', default=str(ROOT / 'Banana_OS.iso'))
-    ap.add_argument('--ladybird', default=str(ROOT / 'ports/ladybird/build/ladybird'), help='the build (bin/, share/)')
+    ap.add_argument('--ladybird', help='a build (bin/, share/) to fetch into the VM instead of the image\'s')
     ap.add_argument('--out', default=str(ROOT / 'build/logs/ladybird'))
     a = ap.parse_args()
     from PIL import Image
@@ -107,7 +110,15 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     serve = out / 'serve'
-    program_bytes = stage(Path(a.ladybird), serve)
+    if a.ladybird:
+        program_bytes = stage(Path(a.ladybird), serve)
+    else:
+        if serve.exists():
+            shutil.rmtree(serve)
+        serve.mkdir()
+        (serve / 'page1.html').write_text(PAGE1)
+        (serve / 'page2.html').write_text(PAGE2)
+        program_bytes = None
     log = out / 'serial.log'
     sock = out / 'qmon.sock'
     for f in (log, sock):
@@ -118,10 +129,14 @@ def main():
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f'http://10.0.2.2:{port}'
-    lb = '/tmp/lb/bin/ladybird --disable-sandbox'
+    lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/opt/ladybird/bin/ladybird') + ' --disable-sandbox'
     US = '${EPOCHREALTIME/./}'
-    cmds = [
-        f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}',
+    fetch = [f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}'] if a.ladybird else [
+        'dmesg | grep "mounted read-only at /opt/ladybird"', 'echo "image-bytes $(cat /opt/ladybird/bin/* | wc -c)"']
+    # (`browser` - the shell's command - starts the app and returns; the build's ladybird runs in the background)
+    launch = (f's={US}; browser {url}/page1.html; ' if not a.ladybird else
+              f's={US}; ({lb} {url}/page1.html > /tmp/lb.log 2>&1; echo "window-rc $?" >> /tmp/lb.log) & ')
+    cmds = fetch + [
         'echo "mem0 $(free -m | sed -n 2p)"',
         # headless: text, then the page painted
         f'TIMEFORMAT="text-time %R"; time ({lb} --headless=text {url}/page1.html > /tmp/text.txt 2>/dev/null; '
@@ -134,10 +149,10 @@ def main():
         # the window
         'startx', 'sleep 15',
         # the kernel's browser on the same page, for the numbers
-        f's={US}; browser {url}/page1.html; until grep -q "^win .* Banana test - Banana Browser$" /proc/sysload '
+        f's={US}; browser --classic {url}/page1.html; until grep -q "^win .* Banana test - Banana Browser$" /proc/sysload '
         f'|| [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.1; done; echo "kernel-us $(( {US} - s ))"',
         'sleep 3', r"guikeys '\x17'", 'sleep 5',
-        f's={US}; ({lb} {url}/page1.html > /tmp/lb.log 2>&1; echo "window-rc $?" >> /tmp/lb.log) & '
+        launch +
         f'until grep -q "^win .* Banana test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 300000000 ]; '
         f'do sleep 0.5; done; echo "ladybird-us $(( {US} - s ))"',
         'sleep 20', 'echo "mem1 $(free -m | sed -n 2p)"', 'echo "procs $(ps -e | grep -c ladybird)"',
@@ -194,6 +209,10 @@ def main():
         m = re.search(rx, text)
         return int(m.group(1)) if m else None
 
+    if not a.ladybird:
+        check('the image\'s Ladybird mounted at /opt/ladybird', 'mounted read-only at /opt/ladybird' in text
+              and num(r'image-bytes (\d+)') is not None and num(r'image-bytes (\d+)') > 100_000_000)
+        program_bytes = num(r'image-bytes (\d+)') or 0
     check('headless text: the page\'s text, its script run', num(r'text-rc (\d+)') == 0
           and 'text: Hello from Ladybird on Banana OS' in text and 'text: JavaScript ran: 6 * 7 = 42' in text)
 
@@ -230,7 +249,7 @@ def main():
     seconds = re.search(r'text-time ([0-9.]+)', text)
     seconds2 = re.search(r'text-time2 ([0-9.]+)', text)
     kernel_us, ladybird_us = num(r'kernel-us (\d+)'), num(r'ladybird-us (\d+)')
-    check('window: titled with the page', ladybird_us is not None and ladybird_us < 300000000)
+    check('window: `browser` started Ladybird, titled with the page', ladybird_us is not None and ladybird_us < 300000000)
     print(f'numbers: to the window titled with the page: kernel browser '
           f'{kernel_us / 1e6 if kernel_us else "?"} s, Ladybird {ladybird_us / 1e6 if ladybird_us else "?"} s')
     print(f'numbers: programs {program_bytes / 1e6:.1f} MB stripped; page text in {seconds.group(1) if seconds else "?"} s, '

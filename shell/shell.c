@@ -3303,6 +3303,7 @@ void shell_run(void) {
     builtin_apps_install();         /* Media Player, Music (kernel/builtin_apps.c) */
     builtin_release();              /* installed: the packages on the disk, their RAM to the heap */
     builtin_extras_install();       /* the all-in-one image's Java (its /EXTRAS) */
+    fsdisk_mount_image_dir("ladybird", "/opt/ladybird");   /* the browser (ports/ladybird), read from the image */
     boottime_mark("driver modules");
     drivers_load_installed();       /* (installed with pkg: driver-sdk) */
 

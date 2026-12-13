@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* browser [--seq N] [ADDRESS]: the web browser's window - tabs, the address
+/* browser [--classic] [--seq N] [ADDRESS]: Ladybird where it can run (below),
+ * else the web browser's window - tabs, the address
  * bar and what it suggests, the toolbar, the downloads button, menus, the
  * status line - as it was in the kernel (kernel/browser.c, now its engine).
  * Each tab is a browser view of the engine (web_ctl BANANA_WEBCTL_OPEN): the
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 #include "kport.h"
 #include "gfx.h"
 #include "fb.h"
@@ -1558,11 +1560,38 @@ static void target(void) {
     g_gen++;
 }
 
+/* Ladybird (ports/ladybird) is the system's browser where it can run: the
+ * image's copy (/opt/ladybird, mounted from it by kernel/fsdisk.c), an
+ * x86-64-v2 processor (2009 on: its JavaScript lexer uses SSE4.1) and 2 GB
+ * of memory (its processes take ~600 MB). Elsewhere - and with `browser
+ * --classic` - this window, on the kernel's engine. */
+#define LADYBIRD "/opt/ladybird/bin/ladybird"
+static int ladybird_can_run(void) {
+#if defined(__x86_64__)
+    unsigned a = 1, b, c = 0, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    /* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT: x86-64-v2 */
+    const unsigned v2 = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23;
+    if ((c & v2) != v2 || access(LADYBIRD, X_OK) != 0) return 0;
+    long pages = sysconf(_SC_PHYS_PAGES);
+    return pages <= 0 || (unsigned long long)pages * 4096ull >= (1900ull << 20);
+#else
+    return 0;
+#endif
+}
+
 int main(int argc, char** argv) {
     const char* url = NULL;
+    int classic = getenv("BANANA_CLASSIC_BROWSER") != NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--seq") && i + 1 < argc) g_seq = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--classic")) classic = 1;
         else url = argv[i];
+    }
+    if (!classic && ladybird_can_run()) {
+        char* av[] = { LADYBIRD, "--disable-sandbox", (char*)url, NULL };
+        execv(LADYBIRD, av);
+        fputs("browser: Ladybird did not start - the classic browser instead\n", stderr);
     }
     if (!BANANA_HAS(__banana, http_save)) { fputs("browser: this system's kernel has no browser tabs (web_ctl)\n", stderr); return 1; }
     g_win = __banana->win_open("Banana Browser", W, H);

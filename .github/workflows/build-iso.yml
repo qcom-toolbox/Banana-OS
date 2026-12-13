@@ -32,7 +32,7 @@ jobs:
           fi
 
   build:
-    needs: [libjs, mesa]
+    needs: [libjs, mesa, ladybird]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -138,6 +138,25 @@ jobs:
         working-directory: libjs-packages
         run: sha256sum -c LIBJS-SHA256SUMS
 
+      # Ladybird, the browser (ladybird.yml): the image's /ladybird - none when
+      # its build did not finish (the image then has the kernel's browser alone)
+      - name: Download Ladybird
+        id: ladybird
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ladybird-stage
+          path: ladybird-dl
+      - name: Unpack Ladybird
+        run: |
+          if [ -f ladybird-dl/ladybird-stage.tar ]; then
+            mkdir -p ladybird-stage && tar -C ladybird-stage -xf ladybird-dl/ladybird-stage.tar && rm -rf ladybird-dl
+            test -x ladybird-stage/bin/ladybird
+            echo "LADYBIRD_DIR=$PWD/ladybird-stage" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no Ladybird this time (its job did not build it): the image has the kernel's browser alone"
+          fi
+
       - name: Download Intel Mesa runtime
         if: matrix.variant == 'mesa'
         uses: actions/download-artifact@v4
@@ -160,7 +179,7 @@ jobs:
             images+=(Banana_OS-32.iso)       # (the 32-bit kernel alone: no Mesa, no ports - one build of it)
           fi
           # (in parallel: a clean build is 2.5 min on the runner's 4 cores instead of ~9)
-          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" "${mesa_args[@]}" "${images[@]}"
+          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" "${mesa_args[@]}" "${images[@]}"
           rm -f ~/.banana-secureboot/banana-sb.key
 
       # the corresponding source of the ports built into the images (the
@@ -390,6 +409,13 @@ jobs:
 
   # Build the isolated renderer before embedding it in the 64-bit ISO.
   # Keep audited packages/notices as internal CI artifacts; the worker ships in the ISO.
+  # Ladybird, the browser on the 64-bit images (ladybird.yml: hours from
+  # nothing, then kept - minutes while ports/ladybird and the SDK stay)
+  ladybird:
+    uses: ./.github/workflows/ladybird.yml
+    permissions:
+      contents: read
+
   libjs:
     uses: ./.github/workflows/libjs-reference.yml
     permissions:
@@ -624,6 +650,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Ladybird on the image: `browser` opens it on an x86-64-v2 machine with 3 GB
+  # (tools/test_ladybird_vm.py: a page's text and picture, the window, typing
+  # an address, scrolling) - skipped when the image was made without it
+  ladybird-vm:
+    name: Ladybird in the image
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-iso-standard-${{ github.sha }}
+      - name: Install the test's tools
+        timeout-minutes: 10
+        run: |
+          sudo python3 tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3 python3-pil xorriso
+      - name: The browser, its window and its numbers
+        run: |
+          if ! xorriso -indev Banana_OS.iso -find /ladybird/bin/ladybird 2>/dev/null | grep -q ladybird; then
+            echo "::warning::this image has no Ladybird - not tested"; exit 0
+          fi
+          python3 tools/test_ladybird_vm.py --iso Banana_OS.iso
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ladybird-vm-${{ github.sha }}
+          path: build/logs/ladybird/*
+          if-no-files-found: ignore
+          retention-days: 14
+
   command-host:
     uses: ./.github/workflows/kcmd-output-host.yml
     permissions:
@@ -775,7 +836,7 @@ jobs:
   # is out all the same.
   build-full:
     name: Build and start the all-in-one ISO
-    needs: [libjs, mesa, java]
+    needs: [libjs, mesa, java, ladybird]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -869,6 +930,24 @@ jobs:
         with:
           name: java-bundle
           path: java-bundle
+      # Ladybird, the browser (ladybird.yml): the image's /ladybird - none when
+      # its build did not finish (the image then has the kernel's browser alone)
+      - name: Download Ladybird
+        id: ladybird
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ladybird-stage
+          path: ladybird-dl
+      - name: Unpack Ladybird
+        run: |
+          if [ -f ladybird-dl/ladybird-stage.tar ]; then
+            mkdir -p ladybird-stage && tar -C ladybird-stage -xf ladybird-dl/ladybird-stage.tar && rm -rf ladybird-dl
+            test -x ladybird-stage/bin/ladybird
+            echo "LADYBIRD_DIR=$PWD/ladybird-stage" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no Ladybird this time (its job did not build it): the image has the kernel's browser alone"
+          fi
       - name: Verify the packages
         run: |
           (cd libjs-packages && sha256sum -c LIBJS-SHA256SUMS)
@@ -877,7 +956,7 @@ jobs:
       - name: Build Banana_OS-full.iso
         run: |
           make clean
-          make -j"$(nproc)" FULL=1 ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" \
+          make -j"$(nproc)" FULL=1 ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" \
                MESA_BPK="$PWD/mesa-packages/mesa-x86_64.bpk" JAVA_BPK="$PWD/java-bundle/java.bpk" Banana_OS.iso
           rm -f ~/.banana-secureboot/banana-sb.key
           mv Banana_OS.iso Banana_OS-full.iso

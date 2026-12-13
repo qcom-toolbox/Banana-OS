@@ -43,6 +43,8 @@ int gui_launch_file(const char* path);
 void gui_terminal_run(const char* cmd);
 /* opens the Browser window (url NULL: its current page); 0 if the desktop is not running */
 int gui_open_browser(const char* url);
+/* the same, the classic Banana Browser (the kernel's engine) even where Ladybird runs */
+int gui_open_browser_classic(const char* url);
 /* opens a shortcut's target (kernel/shortcut.h): app:NAME, a web address, a folder, a file; 0 if it cannot */
 int gui_open_target(const char* target);
 /* puts a shortcut to target on the desktop (name.link in ~/Desktop); 0 = ok */

@@ -67,7 +67,7 @@ and the keys go to the page. Without a window it runs Ladybird's own
   through `fonts.conf`: Ladybird stops without a default font).
 - Its profile, cache and sockets are under `$XDG_RUNTIME_DIR`
   (`/tmp/ladybird-UID` when unset).
-- One browser process per `ladybird`: a second does not hand its URLs to the
+- One browser process per `ladybird` (and `browser`): a second does not hand its URLs to the
   first (that takes a named local socket, which Banana OS has not yet).
 - The programs are linked with 8 MiB stacks (`-z stack-size`), as a Linux
   thread gets: pages recurse deep.
@@ -80,8 +80,34 @@ and the keys go to the page. Without a window it runs Ladybird's own
 page (headless), then the window: the page, Ctrl+L and an address to a
 second page, Page Down.
 
+## Step 4: in the image, the system's browser (done)
+
+`stage.sh DIR` makes the image's folder from the build: `bin/` (the seven
+programs, stripped: 523 MB) and `share/` (Lagom's fonts, themes and pages;
+`licenses/`, Ladybird's and its libraries'). `make LADYBIRD_DIR=DIR` puts it
+on the 64-bit image as `/ladybird` (tools/mkiso.sh, taken where it is).
+
+Banana OS mounts it read-only at `/opt/ladybird` at the start
+(kernel/fsdisk.c, `fsdisk_mount_image_dir`: ISO 9660 with Rock Ridge's
+names and modes): on the live system from the CD or stick, on an installed
+one from its disk's boot area (the image it was installed or updated from,
+so an update brings the new Ladybird). Nothing is copied into RAM or the
+disk's files: a program is read from the image when it runs.
+
+`browser [ADDRESS]` (the desktop's, the start menu's) opens Ladybird where
+it can run: `/opt/ladybird` there, an x86-64-v2 processor and 2 GB of
+memory (its processes take ~600 MB). Elsewhere, and with `browser
+--classic` (or `BANANA_CLASSIC_BROWSER` set), the kernel's browser as before.
+
+The CI (`.github/workflows/ladybird.yml`, called by build-iso.yml) builds
+it and keeps it: the staged folder while nothing it is made from changes
+(`ports/ladybird`, the SDK, Ladybird's pinned source), else vcpkg's packages
+and ccache's objects - saved even when the build runs out of time, so the
+next run goes on. A run that does not finish makes the image without it.
+
 ## Next
 
-4. Ladybird in the image, as the system's browser; the kernel's browser
-   goes (kernel/browser.c, remote_page.c), then its HTTP/TLS code.
-5. Audio and camera for pages (Banana backends).
+5. The kernel's browser goes (kernel/browser.c, remote_page.c), then its
+   HTTP/TLS code - once Ladybird is fast enough everywhere it is needed.
+6. Starting a big program without holding a core while it is read in.
+7. Audio and camera for pages (Banana backends).

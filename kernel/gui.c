@@ -155,7 +155,7 @@ typedef struct {
 } app_t;
 static void files_run(const char* path, const char* sel, int rename, int launch);
 static void settings_run(int page, const char* status, const char* app);
-static void browser_run(const char* url);
+static void browser_run(const char* url, int classic);
 /* the old places of the Task Manager and Notepad: never open (apps now:
  * apps/taskmgr, apps/notepad) */
 static int  tm_none(void) { return 0; }
@@ -3795,15 +3795,22 @@ static void settings_run(int page, const char* status, const char* app) {
  * a new tab (/proc/browserreq; NULL: just raised), or it starts there - as
  * the user who is logged in. One started a moment ago and not yet up is
  * asked too. */
-static void browser_run(const char* url) {
+static void browser_run(const char* url, int classic) {
     int id = appwin_of_app("browser");
     if (id >= 0) { browser_request(url); win_activate(WK_APPWIN << 8 | id); return; }
     static uint32_t started;
     if (started && timer_ms() - started < 10000) { browser_request(url); return; }
     char seq[16], err[96];
     ksnprintf(seq, sizeof(seq), "%u", browser_request_seq());
-    char* argv[4] = { (char*)"browser", (char*)"--seq", seq, (char*)url };
-    if (pkg_run("browser", url && *url ? 4 : 3, argv, 1, err, sizeof(err)) < 0) klog("gui: browser: %s\n", err);
+    /* (--classic: the kernel's engine's window, not Ladybird - apps/browser) */
+    char* argv[5];
+    int n = 0;
+    argv[n++] = (char*)"browser";
+    if (classic) argv[n++] = (char*)"--classic";
+    argv[n++] = (char*)"--seq";
+    argv[n++] = seq;
+    if (url && *url) argv[n++] = (char*)url;
+    if (pkg_run("browser", n, argv, 1, err, sizeof(err)) < 0) klog("gui: browser: %s\n", err);
     else started = timer_ms() | 1;
 }
 
@@ -3828,7 +3835,7 @@ static void do_action(int act) {
     case ACT_ABOUT: settings_run(SETTINGS_PAGE_ABOUT, NULL, NULL); break;
     case ACT_TERMINAL: bash_terminal(NULL); break;
     case ACT_FILES: open_app_once("files"); break;
-    case ACT_BROWSER: browser_run(NULL); break;
+    case ACT_BROWSER: browser_run(NULL, 0); break;
     case ACT_NOTEPAD: open_notepad(NULL); break;
     case ACT_APPS: open_app_once("launcher"); break;
     case ACT_TASKMGR: open_taskmgr(NULL); break;
@@ -4020,7 +4027,12 @@ int gui_launch_file(const char* path) {
 
 int gui_open_browser(const char* url) {
     if (!gfx_available() || !g_gui_enabled) return 0;
-    browser_run(url);
+    browser_run(url, 0);
+    return 1;
+}
+int gui_open_browser_classic(const char* url) {
+    if (!gfx_available() || !g_gui_enabled) return 0;
+    browser_run(url, 1);
     return 1;
 }
 

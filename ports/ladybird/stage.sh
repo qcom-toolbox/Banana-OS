@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# stage.sh OUT - the image's Ladybird folder (Makefile: LADYBIRD_DIR=OUT), from
+# what build-ladybird.sh built: bin/ (the browser and its processes, stripped)
+# and share/ (Lagom: the fonts, themes and pages Ladybird uses; licenses/:
+# Ladybird's and those of the libraries build-deps.sh built into it).
+# Banana OS mounts the image's copy at /opt/ladybird (kernel/fsdisk.c).
+#
+# Environment: OUT_BUILD (build-ladybird.sh's OUT; default build/ladybird),
+# LADYBIRD_DEPS (as for build-deps.sh), STRIP (default strip).
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+OUT=${1:?usage: stage.sh OUT}
+B=${OUT_BUILD:-$HERE/build/ladybird}
+DEPS=${LADYBIRD_DEPS:-$HERE/build/installed}
+LB=${LADYBIRD_SOURCE:-$ROOT/ports/libjs/src/ladybird-480fdb1da07946a6230a089aed32876638e657b0}
+STRIP=${STRIP:-strip}
+PROGRAMS="ladybird ladybird-render ladybird-net ladybird-image ladybird-gpu ladybird-hub ladybird-probe"
+for p in $PROGRAMS; do
+    [ -f "$B/bin/$p" ] || { echo "ladybird stage: no $B/bin/$p (build-ladybird.sh)" >&2; exit 1; }
+done
+rm -rf "$OUT"
+mkdir -p "$OUT/bin" "$OUT/share/licenses"
+for p in $PROGRAMS; do
+    "$STRIP" -o "$OUT/bin/$p" "$B/bin/$p"
+    chmod 755 "$OUT/bin/$p"
+done
+cp -r "$B/share/Lagom" "$OUT/share/"
+cp "$LB/LICENSE" "$OUT/share/licenses/ladybird"
+if [ -d "$DEPS/x64-banana/share" ]; then
+    for c in "$DEPS"/x64-banana/share/*/copyright; do
+        [ -f "$c" ] || continue
+        cp "$c" "$OUT/share/licenses/$(basename "$(dirname "$c")")"
+    done
+fi
+chmod -R a+rX,go-w "$OUT"
+echo "ladybird stage: $OUT ($(du -sm "$OUT" | cut -f1) MB, $(find "$OUT" -type f | wc -l) files)"

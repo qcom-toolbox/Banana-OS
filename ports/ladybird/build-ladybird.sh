@@ -6,10 +6,12 @@
 #
 #   ports/ladybird/build-deps.sh       (first: the libraries, a few hours)
 #   ports/ladybird/build-ladybird.sh   (the programs: build/ladybird/bin)
+#   ports/ladybird/stage.sh DIR        (the image's folder: make LADYBIRD_DIR=DIR)
 #
 # Environment: VCPKG_ROOT and LADYBIRD_DEPS as for build-deps.sh, OUT (the
 # build folder; default build/ladybird), CMAKE (a CMake new enough for
-# Ladybird; default: the one vcpkg downloaded, else cmake), JOBS (default 2).
+# Ladybird; default: the one vcpkg downloaded, else cmake), JOBS (default 2),
+# CCACHE (a compiler launcher, ccache: the CI's).
 # Ladybird's source gets Banana's patches first (patch_source.py).
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -33,6 +35,9 @@ fi
 # CMake configures again by itself when a CMake file changes.)
 PKG_CONFIG_LIBDIR=$DEPS/x64-banana/lib/pkgconfig:$DEPS/x64-banana/share/pkgconfig
 export PKG_CONFIG_LIBDIR
+# (CCACHE: a compiler launcher - the CI's ccache)
+LAUNCH=
+[ -z "${CCACHE:-}" ] || LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE"
 if [ ! -f "$OUT/build.ninja" ]; then
     "$CMAKE" -S "$LB" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
@@ -45,6 +50,7 @@ if [ ! -f "$OUT/build.ninja" ]; then
         -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DENABLE_VAAPI=OFF -DLADYBIRD_ENABLE_CCACHE=OFF \
         -DLADYBIRD_ENABLE_CPPTRACE=OFF -DENABLE_JS_JIT=OFF -DBANANA_OS=ON \
         -DRUST_TARGET_TRIPLE=x86_64-unknown-linux-musl \
+        $LAUNCH \
         "-DCMAKE_CXX_FLAGS=-Wno-error -Wno-dangling-pointer"
 fi
 "$CMAKE" --build "$OUT" -j"$JOBS"

@@ -6,7 +6,10 @@
 # that is there), the licences and notices in /LICENSES, and the packages of
 # EXTRAS_DIR in /EXTRAS (the all-in-one image: installed from there,
 # kernel/builtin_apps.c). Run by the Makefile, after the kernels and the
-# loaders are built.
+# loaders are built. LADYBIRD_DIR (environment; 64-bit images only): the
+# Ladybird browser's folder (bin/, share/ - ports/ladybird/stage.sh) as the
+# image's /ladybird, which Banana OS mounts read-only at /opt/ladybird
+# (kernel/fsdisk.c) - its programs are run from the image, never copied.
 set -eu
 out=$1
 kernels=$2
@@ -80,7 +83,15 @@ fi
 printf '%s %s\n' "${BANANA_BUILD:-dev}" "${BANANA_COMMIT:-unknown}" > "$root/BUILD.TXT"
 # (not bios.bin: xorriso writes its boot info table into it)
 python3 tools/iso_sums.py "$root" $files efi.img
-xorriso -as mkisofs -quiet -o "$out" -R -J -V BANANA_OS \
+graft=""
+case " $kernels " in
+    *" 64 "*) if [ -n "${LADYBIRD_DIR:-}" ]; then
+                  [ -x "$LADYBIRD_DIR/bin/ladybird" ] || { echo "mkiso: no $LADYBIRD_DIR/bin/ladybird" >&2; exit 2; }
+                  graft="/ladybird=$LADYBIRD_DIR"
+              fi ;;
+esac
+# (-graft-points: Ladybird's folder taken where it is, not copied first)
+xorriso -as mkisofs -quiet -o "$out" -R -J -joliet-long -V BANANA_OS \
     -b boot/bios.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
-    -eltorito-alt-boot -e efi.img -no-emul-boot "$root"
+    -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft:+"$graft"}
 python3 tools/mkimage.py "$out" loader/mbr.bin

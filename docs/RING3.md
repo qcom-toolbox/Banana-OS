@@ -292,7 +292,7 @@ closes the tabs and the window; an SDK app's web view (kernel/webview.c,
 as Banana Code's) still opens. The window is up 429-796 ms after
 `browser`, the app uses 2.7 MB, 0-1% of a core while open.
 
-### Browser engine: Ladybird (in progress)
+### Browser engine: Ladybird (the system's browser; the kernel's still there)
 
 The engine itself leaves the kernel for Ladybird's processes, each an app:
 `ladybird-render` (a page: HTML, CSS, JavaScript, drawing),
@@ -309,9 +309,13 @@ draw on the CPU): `ladybird-render`, `ladybird-net` and `ladybird-image` start
 in Banana OS; and `ladybird`, the browser in a Banana window on them
 (`ports/ladybird/ui`: back, forward, reload, an address bar, the mouse,
 wheel and keys to the page; `tools/test_ladybird_vm.py`). It needs an
-x86-64-v2 processor. Next: Ladybird in the image as the system's browser
-(it is slower than the kernel's today: 49 s to a simple page against 4.8 s,
-QEMU TCG), then `kernel/browser.c` and the kernel's HTTP/TLS go.
+x86-64-v2 processor. Ladybird is on the 64-bit image and is the system's
+browser: the image's `/ladybird` is mounted read-only at `/opt/ladybird`
+(kernel/fsdisk.c; from the CD, the stick or the installed disk's boot
+area, never copied), and `browser` opens it on an x86-64-v2 machine with
+2 GB, else the kernel's browser (`browser --classic`). Next:
+`kernel/browser.c` and the kernel's HTTP/TLS go (Ladybird is slower than
+the kernel's browser under QEMU TCG: 49 s to a simple page against 4.8 s).
 
 ### Apps launcher (done)
 

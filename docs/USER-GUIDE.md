@@ -49,6 +49,8 @@ Laid out like Windows 7's Explorer:
 
 Open it from the desktop (`startx`): the **Browser** icon or Start menu entry, or `browser [address]` in a terminal (`browser localhost/demo.php`, `browser example.com`, `browser /home/banana`).
 
+On a 64-bit image, a computer from 2009 or later (an x86-64-v2 processor) with at least 2 GB of memory gets **Ladybird** (https://ladybird.org): each page in its own processes, so a page that crashes closes only its tab's processes. It runs from the image itself (`/opt/ladybird`). Ctrl+L goes to the address bar; Alt+Left / Alt+Right go back and forward; Ctrl+R reloads. Elsewhere - and with `browser --classic` - the classic Banana Browser described below opens.
+
 - Addresses: `http://` and `https://` (redirects followed, cookies kept for the session), `file:///path` (files and folder listings), `about:home` (the start page). A bare name gets `http://`, a path gets `file://`
 - **<** / **>** history, **R** reload, **Hm** start page, the address bar (click it or Ctrl+L, Enter to go); scrollbar, arrow keys, space and PgUp/PgDn scroll; Backspace goes back; Ctrl+R reloads
 - **Tabs**: **+** or Ctrl+N opens one, its **x** or Ctrl+W closes it, a right-click on a link (or `target=_blank`, `window.open`) opens the link in a new tab; up to 8, each with its own page and history

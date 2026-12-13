@@ -1,0 +1,143 @@
+name: Ladybird
+# The Ladybird browser for the image (ports/ladybird): its libraries
+# (build-deps.sh: vcpkg), its programs (build-ladybird.sh) and the folder
+# the image takes (stage.sh): the artifact `ladybird-stage` (a tar - the
+# programs keep their modes), which build-iso.yml gives make as LADYBIRD_DIR.
+# From nothing it is hours, so every part is kept: the staged folder itself
+# (nothing it is built from changed: nothing is built), else vcpkg's built
+# packages and the compiler's objects (ccache) - saved even when the job
+# fails or runs out of time, so that the next run goes on from there.
+# A build that fails or takes too long does not fail the job: no artifact -
+# the image is made without Ladybird (the kernel's browser alone), as before.
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ladybird:
+    runs-on: ubuntu-latest
+    # (Debian's gcc 14: banana-c++ links the build machine's libstdc++; the
+    # host's / mounted to make room - the build takes ~15 GB)
+    container:
+      image: debian:trixie
+      options: -v /:/host
+    timeout-minutes: 350
+    env:
+      CCACHE_DIR: /github/home/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 3G
+      VCPKG_DEFAULT_BINARY_CACHE: /github/home/.cache/vcpkg/archives
+    steps:
+      - uses: actions/checkout@v4
+      - name: What the staged folder is made from
+        id: key
+        shell: bash
+        run: |
+          echo "stage=ladybird-stage-v1-${{ hashFiles('ports/ladybird/**', 'ports/libjs/sources.json', 'ports/libjs/prepare_source.py', 'ports/libjs/rust-toolchain.toml', 'sdk/lib/**', 'sdk/include/**', 'sdk/tools/**', 'ports/llvm/*.c', 'ports/llvm/include/**') }}" >> "$GITHUB_OUTPUT"
+          echo "deps=${{ hashFiles('ports/ladybird/vcpkg/**', 'ports/ladybird/build-deps.sh', 'sdk/lib/**', 'sdk/include/**', 'sdk/tools/**', 'ports/llvm/*.c', 'ports/llvm/include/**') }}" >> "$GITHUB_OUTPUT"
+      - name: The staged folder, when nothing it is made from changed
+        id: stage
+        uses: actions/cache/restore@v4
+        with:
+          path: ladybird-stage
+          key: ${{ steps.key.outputs.stage }}
+
+      - name: Room on the disk
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /host/usr/share/dotnet /host/usr/local/.ghcup /host/usr/local/lib/android /host/opt/ghc /host/opt/hostedtoolcache/CodeQL /host/usr/local/share/boost
+          df -h /
+      - name: Install the build tools
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git g++ make binutils nasm cmake \
+            ninja-build python3 pkg-config gperf perl autoconf autoconf-archive automake libtool autopoint \
+            bison flex zip unzip tar xz-utils ccache file texinfo gettext
+      - name: Install Rust
+        if: steps.stage.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          version=$(python3 -c 'import tomllib;print(tomllib.load(open("ports/libjs/rust-toolchain.toml","rb"))["toolchain"]["channel"])')
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$version"
+          "$HOME/.cargo/bin/rustup" target add x86_64-unknown-linux-musl --toolchain "$version"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Ladybird's source
+        if: steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ports/libjs/src
+          key: libjs-sources-${{ hashFiles('ports/libjs/sources.json') }}
+
+      - name: vcpkg's packages (an older set is a start - vcpkg rebuilds what changed)
+        if: steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /github/home/.cache/vcpkg/archives
+          key: ladybird-vcpkg-v1-${{ steps.key.outputs.deps }}
+          restore-keys: ladybird-vcpkg-v1-
+      - name: The libraries (build-deps.sh)
+        id: deps
+        if: steps.stage.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 200
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          JOBS=$(nproc) sh ports/ladybird/build-deps.sh
+      - name: Keep vcpkg's packages
+        if: always() && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /github/home/.cache/vcpkg/archives
+          key: ladybird-vcpkg-v1-${{ steps.key.outputs.deps }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: The compiler's objects (ccache)
+        if: steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /github/home/.ccache
+          key: ladybird-ccache-v1-${{ github.run_id }}
+          restore-keys: ladybird-ccache-v1-
+      - name: The programs (build-ladybird.sh)
+        id: programs
+        if: steps.stage.outputs.cache-hit != 'true' && steps.deps.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 130
+        run: |
+          ccache -z
+          CCACHE=ccache JOBS=$(nproc) sh ports/ladybird/build-ladybird.sh
+          ccache -s
+      - name: Keep the compiler's objects
+        if: always() && steps.stage.outputs.cache-hit != 'true' && steps.deps.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: /github/home/.ccache
+          key: ladybird-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: The image's folder (stage.sh)
+        id: staged
+        if: steps.stage.outputs.cache-hit != 'true' && steps.programs.outcome == 'success'
+        run: sh ports/ladybird/stage.sh "$PWD/ladybird-stage"
+      - name: Keep the staged folder
+        if: steps.staged.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ladybird-stage
+          key: ${{ steps.key.outputs.stage }}
+
+      - name: Pack it
+        if: steps.stage.outputs.cache-hit == 'true' || steps.staged.outcome == 'success'
+        run: |
+          test -x ladybird-stage/bin/ladybird
+          tar -C ladybird-stage -cf ladybird-stage.tar .
+          ls -la ladybird-stage.tar
+      - uses: actions/upload-artifact@v4
+        if: steps.stage.outputs.cache-hit == 'true' || steps.staged.outcome == 'success'
+        with:
+          name: ladybird-stage
+          path: ladybird-stage.tar
+          if-no-files-found: error
+          retention-days: 3
+      - name: Without Ladybird this time
+        if: steps.stage.outputs.cache-hit != 'true' && steps.staged.outcome != 'success'
+        run: echo "::warning::Ladybird was not built (libraries ${{ steps.deps.outcome }}, programs ${{ steps.programs.outcome }}) - the image is made without it; the caches kept let the next run go on"

@@ -307,16 +307,17 @@ int srvcmd_dispatch(const char* line) {
     }
     if (strcmp(argv[0], "browser") == 0) {
         /* the desktop's web browser, optionally at an address */
-        int index=1;
+        int index=1,classic=0;
+        if(argc>1&&!strcmp(argv[1],"--classic")){classic=1;index++;}
         if(argc==2&&!strcmp(argv[1],"--engine")){
             terminal_writeln(browser_uses_libjs()?"browser engine: LibJS":"browser engine: BananaScript (legacy)");
             return 1;
         }
-        if(argc>1&&(!strcmp(argv[1],"--libjs")||!strcmp(argv[1],"--default")||!strcmp(argv[1],"--legacy"))){
+        if(argc>index&&(!strcmp(argv[index],"--libjs")||!strcmp(argv[index],"--default")||!strcmp(argv[index],"--legacy"))){
 #ifdef __x86_64__
-            int enabled=strcmp(argv[1],"--legacy")!=0;
+            int enabled=strcmp(argv[index],"--legacy")!=0;
 #else
-            int enabled=!strcmp(argv[1],"--libjs");
+            int enabled=!strcmp(argv[index],"--libjs");
 #endif
             int rc=browser_use_libjs(enabled);
             if(rc==-2){
@@ -327,8 +328,8 @@ int srvcmd_dispatch(const char* line) {
             }
             index++;
         }
-        if(argc>index+1){terminal_writeln("usage: browser [--libjs|--default|--legacy] [address] | browser --engine");return 1;}
-        if (!gui_open_browser(argc>index?argv[index]:NULL))
+        if(argc>index+1){terminal_writeln("usage: browser [--classic] [--libjs|--default|--legacy] [address] | browser --engine");return 1;}
+        if (!(classic?gui_open_browser_classic:gui_open_browser)(argc>index?argv[index]:NULL))
             terminal_writeln("browser: the web browser is part of the desktop - run `startx` first");
         return 1;
     }

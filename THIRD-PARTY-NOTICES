@@ -319,6 +319,20 @@ LibJS (the browser's JavaScript engine, from the Ladybird browser; BSD
 2-Clause) and the libraries built with it: their notices are in its package,
 /apps/libjsworker/THIRD_PARTY_NOTICES.txt.
 
+Ladybird (the browser in /opt/ladybird on the 64-bit images, read from the
+image: https://ladybird.org, BSD 2-Clause) and the libraries built into its
+programs with vcpkg at the versions Ladybird pins: Skia, HarfBuzz, FreeType,
+fontconfig, ICU, curl, OpenSSL, nghttp2, brotli, zstd, zlib, libjpeg-turbo,
+libpng, libwebp, libavif, dav1d, libvpx, opus, libtiff, SQLite, simdutf,
+simdjson, mimalloc, pdf.js and others, and FFmpeg's libavcodec, libavformat,
+libavutil and libswresample (LGPL 2.1 or later; built without its GPL or
+non-free parts) - each under its own licence, all of them in
+/opt/ladybird/share/licenses/. ports/ladybird/build-deps.sh fetches and
+builds those libraries (ports/ladybird/vcpkg/vcpkg.json says which, at
+Ladybird's vcpkg baseline), build-ladybird.sh builds Ladybird from the
+source ports/libjs fetches, with Banana's patches (patch_source.py): the
+programs can be rebuilt - with another FFmpeg too - the same way.
+
 
 Where the source code is
 ------------------------

@@ -218,8 +218,19 @@ build/iso-kernels.txt: iso-kernels-input
 	mkdir -p build
 	echo '$(ISO_KERNELS) $(FULL)' > $@.tmp
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt $(EXTRAS)
-	BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)' $(if $(EXTRAS),build/extras)
+# Ladybird, the browser (LADYBIRD_DIR: its staged folder - bin/ and share/,
+# ports/ladybird/stage.sh; the CI's ladybird job makes it): the image's
+# /ladybird, run from there (/opt/ladybird). Without it, the image has the
+# kernel's browser alone.
+LADYBIRD_DIR ?=
+.PHONY: ladybird-input
+ladybird-input:
+build/ladybird-dir.txt: ladybird-input
+	mkdir -p build
+	{ echo '$(LADYBIRD_DIR)'; $(if $(strip $(LADYBIRD_DIR)),ls -lR --time-style=+%s '$(LADYBIRD_DIR)';) true; } > $@.tmp
+	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt build/ladybird-dir.txt $(EXTRAS)
+	LADYBIRD_DIR='$(LADYBIRD_DIR)' BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)' $(if $(EXTRAS),build/extras)
 
 Banana_OS-32.iso: kernel.bin kernel64.bin $(ISO_DEPS)
 	BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ 32
