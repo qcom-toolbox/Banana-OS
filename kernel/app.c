@@ -4963,12 +4963,47 @@ int app_syscall_stats(char* out, int cap) {
     return len;
 }
 
-/* when each task last left a call on the boot core (timer_counter, ns) */
+/* when each task last left a call made on the boot core (the TSC: see
+ * sys_stamp) */
 static uint64_t g_sysexit_at[TASK_MAX];
 /* calls in a row on the boot core that could have run where the task was
  * (g_local): see the end of app_syscall */
 static uint8_t g_anyrun[TASK_MAX];
 #define SYSCALL_OFFLOAD_NS 200000ull       /* 0.2 ms of app code between calls */
+/* The time stamps of app_syscall only decide whether a thread leaves the
+ * boot core: a hint, not a clock. Reading the shared clock (HPET / PM
+ * timer) twice a call made every call on the boot core slow in a VM, where
+ * each read exits to the hypervisor (KVM: 59 k calls/s at 1 CPU against
+ * 1.3 M per core on the others). The TSC serves: the entry stamp is the
+ * boot core's, the exit one is taken where the call ends (after an
+ * offload, another core's - in step with the boot core's on processors
+ * with an invariant TSC and in VMs). Its rate is measured against the
+ * clock once 10 ms have passed, until then the clock itself is read. A
+ * TSC that stops, drifts or changes speed only makes the hint less exact:
+ * nothing that keeps time uses it. */
+static uint64_t g_stamp_tsc0, g_stamp_ns0, g_offload_tsc;
+static inline uint64_t tsc_now(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (uint64_t)hi << 32 | lo;
+}
+/* a stamp, and how much it has to grow for SYSCALL_OFFLOAD_NS */
+static uint64_t sys_stamp(uint64_t* offload) {
+    if (g_offload_tsc) { *offload = g_offload_tsc; return tsc_now(); }
+    uint64_t ns = timer_counter(), tsc = tsc_now();
+    if (!g_stamp_ns0) { g_stamp_ns0 = ns; g_stamp_tsc0 = tsc; }
+    else if (ns - g_stamp_ns0 >= 10000000ull && tsc > g_stamp_tsc0) {
+        uint64_t per = (tsc - g_stamp_tsc0) / ((ns - g_stamp_ns0) / 1000ull);   /* per us */
+        if (per) {
+            g_offload_tsc = per * (SYSCALL_OFFLOAD_NS / 1000ull);
+            for (int k = 0; k < TASK_MAX; k++) g_sysexit_at[k] = 0;   /* (they were ns) */
+            *offload = g_offload_tsc;
+            return tsc;
+        }
+    }
+    *offload = SYSCALL_OFFLOAD_NS;
+    return ns;
+}
 
 /* kernel/isr64.asm: int 0x80 (or syscall) from an app, on its thread's kernel stack */
 void app_syscall(sysframe_t* r) {
@@ -5016,8 +5051,10 @@ void app_syscall(sysframe_t* r) {
     int me = task_current_pid();
     int mine = me >= 0 && me < TASK_MAX;
     if (mine) g_sysframe[me] = r;                   /* (fork copies it) */
-    /* the app code it ran since its last call here (ns): see the end */
-    uint64_t ran_user = mine ? timer_counter() - g_sysexit_at[me] : 0;
+    /* the app code it ran since its last call here (ns, or TSC ticks once
+     * measured - sys_stamp): see the end */
+    uint64_t offload_at = SYSCALL_OFFLOAD_NS;
+    uint64_t ran_user = mine ? sys_stamp(&offload_at) - g_sysexit_at[me] : 0;
     uint64_t a[SYS_ARGS];
     if (!gather_args(p, &g_spec[slot], r, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
     if(p->web_restricted && slot==API_SLOT(localtime) &&
@@ -5062,11 +5099,12 @@ void app_syscall(sysframe_t* r) {
         if (anywhere) anywhere = ++g_anyrun[me] >= 3;
         else g_anyrun[me] = 0;
         /* (a thread kept off this core - sched_setaffinity - always goes) */
-        if (ran_user >= SYSCALL_OFFLOAD_NS || anywhere || task_boot_barred()) {
+        if (ran_user >= offload_at || anywhere || task_boot_barred()) {
             g_anyrun[me] = 0;
             task_offload();
         }
-        g_sysexit_at[me] = timer_counter();
+        uint64_t unused;
+        g_sysexit_at[me] = sys_stamp(&unused);
     }
     __asm__ volatile("cli");
 }

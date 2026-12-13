@@ -748,8 +748,8 @@ The same benchmarks, nothing else running (one run each):
 kernel's scaling. `fdcalls` at 1 CPU is one thread with nobody to share
 its process's descriptor lock; from 2 on, N threads of one process take
 turns at it (`/proc/lockstat`: `fd_lock`). A round trip through a pipe is
-faster on one core (no wake of another core). Scaling past 2 cores needs
-hardware with more of them to measure.
+faster on one core (no wake of another core). Scaling past 2 cores: see
+"Scaling, 1 to 16 CPUs (KVM, a 16-core host)" below.
 
 ### A lock per pipe
 
@@ -976,6 +976,111 @@ result. The others:
 The stripped apps cannot be checked function by function; the media apps
 and Mesa rest on their libraries' detection, not on a run here. Real
 hardware (a pre-2008 64-bit processor) not tried.
+
+### Scaling, 1 to 16 CPUs (KVM, a 16-core host)
+
+The numbers above came from a 2-core host, where anything past 2 CPUs
+measured the host. These are from a Ryzen 9 5950X (16 cores, 32
+threads; Windows 11, WSL 2 Ubuntu 24.04, so KVM runs nested inside
+Hyper-V), QEMU `-accel kvm -cpu host -m 2G`, one boot per column, each
+benchmark run twice (the ranges); another developer's QEMU VMs shared
+the host for part of the time. Build: this step's (below).
+
+| CPUs | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| `spin` (a thread per CPU, rounds/s in all) | 247-252 k | 549-551 k | 1.16 M | 2.31 M | 4.67 M |
+| `selftest heap` (`kmalloc`+`kfree` pairs/s, every core at once) | - | 64-107 M | 153-166 M | 311-313 M | 479-553 M |
+| `fsstat` (a thread per CPU, `readdir` + `stat`, lookups/s) | 19.1-20.1 k | 38.4-38.6 k | 74.0-74.2 k | 112-117 k | 127-132 k |
+| `pipes` (N pipes at once, MB/s in all) | 44-51 (2 pipes) | 221-224 (2) | 533-616 (4) | 945-1,040 (8) | 1,579-1,945 (8) |
+| `calls` (a thread per CPU, `cpu_count`, calls/s) | 6.0-6.1 M | 8.6-8.8 M | 13.5-13.7 M | 16.0-20.5 M | 21.6-23.0 M |
+| `fdcalls` (one process, a thread per CPU, calls/s) | 596-623 k | 468-546 k | 194-216 k | 219-228 k | 218-230 k |
+| `pool` (N workers, rounds/s) | 1.90-1.93 k | 3.31-3.57 k | 2.68-2.76 k | 2.30-2.31 k | 1.44 k |
+| `pipe` 4 KiB writes, one pipe (MB/s) | 72 | 280-302 | 479 | 436 | 425 |
+| `pipe` round trip (us) | 212 | 137-142 | 89 | 94 | 88 |
+| `tcp` loopback, `read` (MB/s) | 41.2-41.5 | 26.3-29.5 | 30.7-35.4 | 20.1-41.5 | 28.1-32.5 |
+| `wakelat`, nothing busy (median wake, us) | 1,729 | 43-44 | 22 | 22 | 22 |
+
+What scales: work that stays on its own core and in its own data -
+`spin` x8.5 from 2 to 16 CPUs (x1.0 per thread), the kernel heap with
+its per-core caches x5-8, independent pipes x7-9, file lookups through
+the seqcount x3.4 (x5 per thread from 1 CPU at 16 threads: the folder
+is one, its entries shared lines). `calls` grows x2.6 from 2 to 16
+CPUs, not x8: the call itself touches nothing shared (`g_scstat` and
+the hypervisor stamps are a line per core, the counters of the test
+too); per thread it drops from 4.4 M to 1.4 M calls/s. Not explained
+here: the host's 16 cores carried 16 vCPUs plus the host and other VMs,
+so vCPUs shared SMT siblings, and every interrupt and halt of a nested
+guest goes out to Hyper-V.
+
+What does not scale, by design or known:
+- `fdcalls`: N threads of one process making and closing descriptors
+  take turns at that process's `fd_lock` (and descriptor creation and
+  closing of files go to the boot core): flat from 4 CPUs on, and only
+  3-4 cores ever busy. Linux's descriptor table has one lock per process
+  too; separate processes do not share it.
+- `pool`: N workers meet at one semaphore every round; more workers,
+  more waiting.
+- `tcp` loopback: one connection, its protocol work in `netd` on core 0.
+- `pipe`: one pipe is one writer and one reader, so 2 cores at most.
+- 1 CPU: wakes wait for the next 1 ms tick (`wakelat` 1.7 ms) - the
+  same on every count where the core that should run the woken thread
+  is busy; with an idle core the wake is 22-44 us.
+
+Scaling past 16 CPUs, on several sockets (NUMA) or on bare metal was not
+measured: the host has 16 cores, one socket, and the guest is nested.
+
+### System calls on the boot core: no shared clock read (KVM)
+
+KVM showed the boot core making system calls 100 times slower than the
+others: `calls` at 1 CPU 59 k calls/s (17 us a call), against 1.3 M per
+thread on the other cores. `app_syscall` read the shared clock twice a
+call (`timer_counter()`: an HPET or ACPI PM timer read) only to decide
+whether the thread should leave the boot core, and in a VM each such
+read exits to the hypervisor - nested, to two of them. The other cores
+had avoided it for this reason already (`vm_exit_now_and_then`). Both
+stamps are now the TSC, which is enough for a hint: each is taken on the
+core leaving or entering the call, the rate is measured against the
+clock once, 10 ms after the first call (3,770 ticks per us here), and a
+TSC that drifts only moves the 0.2 ms threshold. Nothing that keeps time
+uses it.
+
+KVM, the build before and this one, booted side by side, two runs or
+more each:
+
+| | before | after |
+|---|---|---|
+| 1 CPU: `calls` | 59.1-59.5 k/s | 6.00-6.07 M/s |
+| 1 CPU: `fdcalls` | 54.2-54.9 k/s | 596-623 k/s |
+| 1 CPU: `fsstat` | 15.5-15.6 k/s | 19.1-20.1 k/s |
+| 1 CPU: `pipe` 4 KiB writes / round trip | 43 MB/s / 301 us | 72 MB/s / 212 us |
+| 1 CPU: `pool` | 1.32-1.37 k/s | 1.90-1.93 k/s |
+| 2 CPUs: `fdcalls` | 97-99 k/s | 468-546 k/s |
+| 2 CPUs: `calls` | 2.62-2.63 M/s | 8.62-8.81 M/s |
+| 2 CPUs: `pipe` 4 KiB writes | 132-136 MB/s | 280-302 MB/s |
+| 2 CPUs: `pipe` round trip | 81-92 us (9 runs) | 136-144 us (12 runs) |
+| 2 CPUs: `pool` | 3.70-4.04 k/s (8 runs) | 3.23-3.57 k/s (11 runs) |
+| 8 CPUs: `calls` / `pipes` / `fdcalls` | 15.2 M / 926 MB/s / 194 k | 20.5 M / 1,040 MB/s / 228 k |
+| 8 CPUs: `fsstat` (warm) | 109-113 k | 112-117 k |
+| 16 CPUs: `calls` / `pipes` / `fdcalls` | 18.6 M / 1,428 MB/s / 206 k | 21.6 M / 1,579 MB/s / 230 k |
+| 16 CPUs: `fsstat` | 125-131 k | 127-132 k |
+
+The cost: at 2 CPUs a pipe round trip and `pool` got slower. Counted
+(`/proc/syscalls` and the offloads, instrumented): offloads for time
+are the same, but with the boot core's calls fast, the thread there
+makes more of them in a row, is sent off after the third ("anywhere",
+5,464 such offloads during `systest pipe` instead of 3,787) and
+more often shares core 1 with the other end of the pipe. At 4 to 16
+CPUs the round trip is the same as before (88-94 us), and at 1 CPU
+faster. Real hardware reads the HPET in about 0.5-1 us, so there the
+gain per call on the boot core is smaller; not measured.
+
+Tests: `test_os_vm.py` 64-bit (selftest 362, posixtest 142, shelltest,
+browser) and 32-bit (selftest 314, posixtest 103), 0 failed;
+14 `selftest` groups (ring3, memory, limits, cores, clock, malloc,
+syscall, heap, tlb, pipes, swap, time, utf8, zip) and posixtest (142)
+at 1 and 4 CPUs under KVM, 0 failed. The whole `selftest` stops under
+KVM after its TCP checks (`kcmd` runs on for minutes) - on the build
+before too, so not this change; not looked into here.
 
 Not measured yet (later steps add each with the change that needs it):
 context-switch cost, cache-line contention.
