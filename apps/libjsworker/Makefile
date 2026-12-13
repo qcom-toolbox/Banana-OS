@@ -21,6 +21,10 @@ $(BUILD)/x86_64/sdk_cxxrt.o: $(BANANA_SDK)/lib/cxxrt.c $(SDK_HEADERS) ../../port
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_x86_64) $(APP_CFLAGS) $(NOBUILTIN) -c $< -o $@
 	python3 ../../ports/libjs/localize_sdk_runtime.py $@
+$(BUILD)/x86_64/sdk_cxxrtti.o: $(BANANA_SDK)/lib/cxxrtti.c $(SDK_HEADERS) ../../ports/libjs/localize_sdk_runtime.py
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_x86_64) $(APP_CFLAGS) $(NOBUILTIN) -c $< -o $@
+	python3 ../../ports/libjs/localize_sdk_runtime.py $@
 .PHONY: prototype
 prototype: libjsworker-x86_64.bpk.z
 build/fontbin.o: ../../kernel/fontbin.asm $(wildcard ../../fonts/*.ttf)

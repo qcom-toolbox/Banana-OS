@@ -1959,6 +1959,16 @@ static void t_libc(void) {
     errno = 0;
     check("getspnam: no shadow file", !getspnam("root") && errno == ENOENT, NULL);
     check("constructors run before main, given argc", g_ctor_argc >= 1, NULL);
+    {
+        /* F_GETLK: no lock in the way of a write lock (SQLite asks first) */
+        int lf = open("/tmp/posixtest.lock", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 1 };
+        int r = lf >= 0 ? fcntl(lf, F_GETLK, &fl) : -1;
+        struct flock wl = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 1 };
+        int w = lf >= 0 ? fcntl(lf, F_SETLK, &wl) : -1;
+        if (lf >= 0) { close(lf); unlink("/tmp/posixtest.lock"); }
+        check("fcntl F_GETLK: unlocked, F_SETLK locks", r == 0 && fl.l_type == F_UNLCK && w == 0, NULL);
+    }
 }
 
 static void t_bash(void) {

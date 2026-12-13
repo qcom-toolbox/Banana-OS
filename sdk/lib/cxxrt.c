@@ -174,14 +174,7 @@ void* __memset_chk(void* dst, int c, size_t n, size_t dst_len) {
     return memset(dst, c, n);
 }
 
-/* the virtual tables of std::type_info's subclasses, which every class
- * with virtual functions points at (RTTI): typeid and dynamic_cast are
- * not supported, so they only need to exist */
-const void* const cxx_class_ti_vt[8]     __asm__("_ZTVN10__cxxabiv117__class_type_infoE") = { 0 };
-const void* const cxx_si_class_ti_vt[8]  __asm__("_ZTVN10__cxxabiv120__si_class_type_infoE") = { 0 };
-const void* const cxx_vmi_class_ti_vt[8] __asm__("_ZTVN10__cxxabiv121__vmi_class_type_infoE") = { 0 };
-const void* const cxx_fund_ti_vt[8]      __asm__("_ZTVN10__cxxabiv123__fundamental_type_infoE") = { 0 };
-const void* const cxx_pointer_ti_vt[8]   __asm__("_ZTVN10__cxxabiv119__pointer_type_infoE") = { 0 };
+/* (the virtual tables of std::type_info's subclasses are in cxxrtti.c) */
 
 /* (libstdc++'s headers call these where they would throw) */
 void cxx_throw_system_error(int e)       __asm__("_ZSt20__throw_system_errori");

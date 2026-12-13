@@ -263,7 +263,12 @@ C++ objects with a dynamic initialiser, `__attribute__((constructor))`, given
 functions; a `thread_local` object's destructor runs when its thread ends
 (`__cxa_thread_atexit_impl`, for libstdc++ and Rust). A C++ program's own
 archives are linked as one group, so one may use what an earlier one has
-(as lld links).
+(as lld links). RTTI is libstdc++'s: `dynamic_cast` and exceptions match
+classes through its `type_info` tables (the SDK's own, for C programs with
+no libstdc++, are a separate libc member, `cxxrtti.c`, used only when
+nothing else gives them). `posix_spawn` with file actions, `iconv` and
+`wait4` are the C library's in C++ programs too (`tools/test_cxx_runtime.py`
+checks both on the build machine).
 
 ```bash
 banana-c++ -O2 -std=c++20 -o hello hello.cpp

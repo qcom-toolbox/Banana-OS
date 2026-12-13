@@ -76,17 +76,12 @@ unsigned long __wctype_l(const char*n,locale_t l){(void)l;for(int i=0;i<12;i++)i
 int __iswctype_l(wint_t c,unsigned long t,locale_t l){(void)l;if(c>127)return 0;switch(t){case 1:return isalnum(c);case 2:return isalpha(c);case 3:return c==' '||c=='\t';case 4:return iscntrl(c);case 5:return isdigit(c);case 6:return isgraph(c);case 7:return islower(c);case 8:return isprint(c);case 9:return ispunct(c);case 10:return isspace(c);case 11:return isupper(c);case 12:return isxdigit(c);default:return 0;}}
 wint_t __towlower_l(wint_t c,locale_t l){(void)l;return c<128?(wint_t)tolower(c):c;}
 wint_t __towupper_l(wint_t c,locale_t l){(void)l;return c<128?(wint_t)toupper(c):c;}
-/* The compiler does not fork, use message catalogs or legacy encodings. */
+/* No message catalogs. (iconv, wait4 and the posix_spawn file actions are
+ * the C library's: a stub here would shadow them in every C++ program.) */
 char* gettext(const char*s){return (char*)s;}
 char* dgettext(const char*d,const char*s){(void)d;return (char*)s;}
 char* bindtextdomain(const char*d,const char*p){(void)d;(void)p;return "/";}
 char* bind_textdomain_codeset(const char*d,const char*c){(void)d;return (char*)(c?c:"UTF-8");}
-void* iconv_open(const char*to,const char*from){(void)to;(void)from;errno=ENOSYS;return (void*)-1;}
-int iconv_close(void*p){(void)p;errno=EBADF;return -1;}
-size_t iconv(void*p,char**s,size_t*n,char**d,size_t*m){(void)p;(void)s;(void)n;(void)d;(void)m;errno=EBADF;return (size_t)-1;}
-int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t*a,int x,int y){(void)a;(void)x;(void)y;return ENOSYS;}
-int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t*a,int x,const char*p,int f,mode_t m){(void)a;(void)x;(void)p;(void)f;(void)m;return ENOSYS;}
-pid_t wait4(pid_t p,int*s,int o,struct rusage*r){pid_t v=waitpid(p,s,o);if(v>0&&r)memset(r,0,sizeof(*r));return v;}
 /* No unwinding through dynamically generated code is supported. */
 int _dl_find_object(void*p,void*r){(void)p;(void)r;return -1;}
 char __libc_single_threaded=0;

@@ -15,13 +15,18 @@ TREE = Path(sys.argv[1]) if len(sys.argv) > 1 else \
 
 # (file, the text as upstream has it, what Banana OS needs)
 PATCHES = [
-    # Services only: the Qt window is not built (Banana OS has its own)
+    # Services only: the Qt window is not built; Banana's own front end
+    # (ports/ladybird/ui, LADYBIRD_BANANA_UI) is, from outside the tree
     ('Meta/CMake/check_for_dependencies.cmake',
      'if (ENABLE_GUI_TARGETS AND NOT ANDROID)\n    set(LADYBIRD_QT_COMPONENTS Core Gui Widgets)',
      'if (ENABLE_GUI_TARGETS AND NOT ANDROID AND NOT LADYBIRD_SERVICES_ONLY)\n    set(LADYBIRD_QT_COMPONENTS Core Gui Widgets)'),
     ('CMakeLists.txt',
      'if (ENABLE_GUI_TARGETS)\n    add_subdirectory(Services)\n    add_subdirectory(UI)\n',
-     'if (ENABLE_GUI_TARGETS)\n    add_subdirectory(Services)\n    if (LADYBIRD_SERVICES_ONLY)\n        return()\n    endif()\n    add_subdirectory(UI)\n'),
+     'if (ENABLE_GUI_TARGETS)\n    add_subdirectory(Services)\n    if (LADYBIRD_SERVICES_ONLY)\n        if (LADYBIRD_BANANA_UI)\n            add_subdirectory("${LADYBIRD_BANANA_UI}" "${CMAKE_BINARY_DIR}/UI/Banana")\n        endif()\n        return()\n    endif()\n    add_subdirectory(UI)\n'),
+    # No debugger attaches on Banana OS: the browser asks at start-up
+    ('Libraries/LibCore/Process.cpp',
+     '#else\n    // FIXME: Implement this for more platforms.\n    return Error::from_string_literal("Platform does not support checking for debugger");',
+     '#elif defined(LADYBIRD_BANANA)\n    return false;\n#else\n    // FIXME: Implement this for more platforms.\n    return Error::from_string_literal("Platform does not support checking for debugger");'),
     # libedit: only the js REPL (Utilities) reads lines with it
     ('Meta/CMake/check_for_dependencies.cmake',
      'if (NOT WIN32 AND NOT ANDROID)\n    pkg_check_modules(LIBEDIT REQUIRED IMPORTED_TARGET libedit)',
@@ -33,6 +38,10 @@ PATCHES = [
     ('Meta/CMake/check_for_dependencies.cmake',
      'if (LINUX AND NOT ANDROID)\n    foreach (library IN ITEMS AVCODEC LIBSWRESAMPLE)',
      'if (LINUX AND NOT ANDROID AND NOT BANANA_OS)\n    foreach (library IN ITEMS AVCODEC LIBSWRESAMPLE)'),
+    # ... and so LibMediaCodecs calls it directly instead of loading it with dlopen
+    ('Libraries/LibMediaCodecs/CMakeLists.txt',
+     'elseif (LINUX)\n    # A system FFmpeg may be loaded beside the bundled one',
+     'elseif (LINUX AND NOT BANANA_OS)\n    # A system FFmpeg may be loaded beside the bundled one'),
     # No GPU: Skia draws on the CPU; no WebGL (ANGLE), no gamepads (SDL3)
     ('Meta/CMake/check_for_dependencies.cmake',
      'find_package(SDL3 CONFIG REQUIRED)\n',

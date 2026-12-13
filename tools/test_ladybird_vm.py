@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""test_ladybird_vm.py - Ladybird (ports/ladybird/build-ladybird.sh) in
+Banana OS, in QEMU, every process of it in ring 3:
+
+ - `ladybird --headless=text`: the network process fetches a page over HTTP,
+   the render process lays it out and runs its JavaScript; the page's text
+   comes back (with the script's result in it);
+ - `ladybird --headless=screenshot`: the page painted, as a PNG (its colors
+   checked);
+ - the window (`ladybird URL` on the desktop): the page in a Banana OS window;
+   Ctrl+L, an address typed and Enter go to a second page; Page Down scrolls
+   it (the screen, by QEMU's screendump, checked at each step);
+ - numbers: the time to the page's text; the time from the command to the
+   window showing the page's title, against the kernel's browser (the same
+   page, the same machine); the memory the browser takes.
+
+    tools/test_ladybird_vm.py --iso Banana_OS.iso --ladybird ports/ladybird/build/ladybird
+
+Ladybird needs an x86-64-v2 processor (SSE4.2): QEMU runs as a Nehalem.
+"""
+import argparse, base64, functools, http.server, io, re, shutil, socket, socketserver, subprocess, sys, threading, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROGRAMS = ['ladybird', 'ladybird-render', 'ladybird-net', 'ladybird-image', 'ladybird-gpu', 'ladybird-hub',
+            'ladybird-probe']
+
+PAGE1 = '''<!DOCTYPE html>
+<html><head><title>Banana test</title>
+<style>
+body { font-family: sans-serif; background: #fff8d0; margin: 20px; }
+h1 { color: #8a6d00; }
+.box { width: 200px; height: 80px; background: linear-gradient(90deg, #f5c400, #e07000); border-radius: 12px; }
+</style></head>
+<body>
+<h1>Hello from Ladybird on Banana OS</h1>
+<p>This page was laid out and painted by the Ladybird render process in ring 3.</p>
+<div class="box"></div>
+<p id="js">JavaScript did not run.</p>
+<script>document.getElementById("js").textContent = "JavaScript ran: 6 * 7 = " + (6 * 7);</script>
+</body></html>
+'''
+PAGE2 = '''<!DOCTYPE html>
+<html><head><title>Second page</title>
+<style>
+body { font-family: sans-serif; margin: 24px; background: #eef6ff; }
+.tall { height: 1400px; background: linear-gradient(#eef6ff, #3a7bd5); }
+</style></head>
+<body>
+<h1>Typed into the address bar</h1>
+<p id="w">?</p>
+<script>document.getElementById("w").textContent = "Width from JavaScript: " + window.innerWidth + " px";</script>
+<div class="tall"></div>
+</body></html>
+'''
+
+GET = '''cd /tmp
+curl -s -o list.txt http://10.0.2.2:$1/list.txt
+while read p; do mkdir -p $(dirname $p); curl -s -o $p http://10.0.2.2:$1/$p; done < list.txt
+chmod +x lb/bin/*
+echo fetched $(wc -l < list.txt) files
+'''
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+
+
+def stage(build, out):
+    """bin/ (stripped) and share/Lagom (without pdf.js) of the build, and the pages"""
+    if out.exists():
+        shutil.rmtree(out)
+    (out / 'lb/bin').mkdir(parents=True)
+    for p in PROGRAMS:
+        subprocess.run(['strip', '-o', str(out / 'lb/bin' / p), str(build / 'bin' / p)], check=True)
+    shutil.copytree(build / 'share/Lagom', out / 'lb/share/Lagom', ignore=shutil.ignore_patterns('pdfjs'))
+    (out / 'page1.html').write_text(PAGE1)
+    (out / 'page2.html').write_text(PAGE2)
+    (out / 'get.sh').write_text(GET)
+    files = sorted(str(f.relative_to(out)) for f in (out / 'lb').rglob('*') if f.is_file())
+    (out / 'list.txt').write_text('\n'.join(files + ['page1.html', 'page2.html']) + '\n')
+    return sum(f.stat().st_size for f in (out / 'lb/bin').iterdir())
+
+
+def pixel(image, x, y):
+    return image.getpixel((x, y))[:3]
+
+
+def near(a, b, slack=6):
+    return all(abs(p - q) <= slack for p, q in zip(a, b))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--iso', default=str(ROOT / 'Banana_OS.iso'))
+    ap.add_argument('--ladybird', default=str(ROOT / 'ports/ladybird/build/ladybird'), help='the build (bin/, share/)')
+    ap.add_argument('--out', default=str(ROOT / 'build/logs/ladybird'))
+    a = ap.parse_args()
+    from PIL import Image
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    serve = out / 'serve'
+    program_bytes = stage(Path(a.ladybird), serve)
+    log = out / 'serial.log'
+    sock = out / 'qmon.sock'
+    for f in (log, sock):
+        if f.exists():
+            f.unlink()
+
+    httpd = Server(('127.0.0.1', 0), functools.partial(Quiet, directory=str(serve)))
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f'http://10.0.2.2:{port}'
+    lb = '/tmp/lb/bin/ladybird --disable-sandbox'
+    US = '${EPOCHREALTIME/./}'
+    cmds = [
+        f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}',
+        'echo "mem0 $(free -m | sed -n 2p)"',
+        # headless: text, then the page painted
+        f'TIMEFORMAT="text-time %R"; time ({lb} --headless=text {url}/page1.html > /tmp/text.txt 2>/dev/null; '
+        'echo "text-rc $?"); sed "s/^/text: /" /tmp/text.txt',
+        # (again: the files are in the cache now)
+        f'TIMEFORMAT="text-time2 %R"; time {lb} --headless=text {url}/page1.html > /dev/null 2>&1',
+        f'{lb} --headless=screenshot --screenshot-delay=40 --screenshot-path=/tmp/shot.png {url}/page1.html > /dev/null 2>&1; '
+        'echo "shot-rc $?"',
+        'echo B64BEGIN; base64 /tmp/shot.png; echo B64END',
+        # the window
+        'startx', 'sleep 15',
+        # the kernel's browser on the same page, for the numbers
+        f's={US}; browser {url}/page1.html; until grep -q "^win .* Banana test - Banana Browser$" /proc/sysload '
+        f'|| [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.1; done; echo "kernel-us $(( {US} - s ))"',
+        'sleep 3', r"guikeys '\x17'", 'sleep 5',
+        f's={US}; ({lb} {url}/page1.html > /tmp/lb.log 2>&1; echo "window-rc $?" >> /tmp/lb.log) & '
+        f'until grep -q "^win .* Banana test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 300000000 ]; '
+        f'do sleep 0.5; done; echo "ladybird-us $(( {US} - s ))"',
+        'sleep 20', 'echo "mem1 $(free -m | sed -n 2p)"', 'echo "procs $(ps -e | grep -c ladybird)"',
+        'echo SHOT-page1', 'sleep 3',
+        r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page2.html'", 'sleep 2', 'echo SHOT-typed', 'sleep 3',
+        r"guikeys '\n'", 'sleep 80', 'echo SHOT-page2', 'sleep 3',
+        r"guikeys '\e[6~'", 'sleep 30', 'echo SHOT-scrolled', 'sleep 3',
+        'cat /tmp/lb.log',
+    ]
+    args = [sys.executable, str(ROOT / 'tools/serialtest.py'), '--log', str(log), '--boot-timeout', '900',
+            '--timeout', '400']
+    for c in cmds:
+        args += ['--cmd', c]
+    args += ['--', '-accel', 'tcg,thread=multi', '-cpu', 'Nehalem', '-smp', '2', '-m', '3G', '-vga', 'std',
+             '-nic', 'user,model=e1000', '-cdrom', a.iso, '-boot', 'd', '-monitor', f'unix:{sock},server,nowait']
+    proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    shots = {}
+    seen = set()
+    while proc.poll() is None:
+        time.sleep(0.3)
+        try:
+            text = log.read_text(errors='replace')
+        except OSError:
+            continue
+        for m in re.finditer(r'\nSHOT-(\w+)', text):
+            name = m.group(1)
+            if name in seen:
+                continue
+            seen.add(name)
+            ppm = out / (name + '.ppm')
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(str(sock))
+                s.sendall(f'screendump {ppm}\n'.encode())
+                time.sleep(1.5)
+                s.close()
+                shots[name] = Image.open(ppm).convert('RGB')
+                shots[name].save(out / (name + '.png'))
+                ppm.unlink()
+            except Exception as e:
+                print('screendump', name, e)
+    httpd.shutdown()
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(errors='replace')).replace('\r', '')
+
+    fails = []
+
+    def check(what, ok):
+        print(('PASS ' if ok else 'FAIL ') + what)
+        if not ok:
+            fails.append(what)
+
+    def num(rx):
+        m = re.search(rx, text)
+        return int(m.group(1)) if m else None
+
+    check('headless text: the page\'s text, its script run', num(r'text-rc (\d+)') == 0
+          and 'text: Hello from Ladybird on Banana OS' in text and 'text: JavaScript ran: 6 * 7 = 42' in text)
+
+    shot = None
+    m = re.search(r'\nB64BEGIN\n(.*?)\nB64END', text, re.S)
+    if m:
+        try:
+            shot = Image.open(io.BytesIO(base64.b64decode(re.sub(r'\s', '', m.group(1))))).convert('RGB')
+            shot.save(out / 'headless.png')
+        except Exception as e:
+            print('headless screenshot:', e)
+    check('headless screenshot: background, gradient, heading',
+          shot is not None and near(pixel(shot, 600, 400), (0xff, 0xf8, 0xd0))
+          and near(pixel(shot, 30, 150), (0xf5, 0xc4, 0x00), 20) and near(pixel(shot, 210, 150), (0xe0, 0x70, 0x00), 20)
+          and any(near(pixel(shot, x, 40), (0x8a, 0x6d, 0x00), 30) for x in range(20, 300)))
+
+    # the window: client area from (4, 24) on QEMU's 800x600 screen, the toolbar 34 pixels, the page below it
+    def page_color(name, x=400, y=300):
+        image = shots.get(name)
+        return pixel(image, x, y) if image else None
+
+    check('window: the page in it', page_color('page1') is not None and near(page_color('page1'), (0xff, 0xf8, 0xd0)))
+    typed = shots.get('typed')
+    check('window: the address typed (Ctrl+L, then the text)', typed is not None and typed != shots.get('page1'))
+    check('window: Enter went to the second page', page_color('page2', 600, 160) is not None
+          and near(page_color('page2', 600, 160), (0xee, 0xf6, 0xff), 10))
+    scrolled = page_color('scrolled', 400, 300)
+    check('window: Page Down scrolled it', scrolled is not None and page_color('page2', 400, 300) is not None
+          and sum(scrolled) < sum(page_color('page2', 400, 300)) - 30)
+    check('window: no script errors', 'Unhandled JavaScript exception' not in text)
+
+    mem0 = re.search(r'mem0 Mem:\s+\d+\s+(\d+)', text)
+    mem1 = re.search(r'mem1 Mem:\s+\d+\s+(\d+)', text)
+    seconds = re.search(r'text-time ([0-9.]+)', text)
+    seconds2 = re.search(r'text-time2 ([0-9.]+)', text)
+    kernel_us, ladybird_us = num(r'kernel-us (\d+)'), num(r'ladybird-us (\d+)')
+    check('window: titled with the page', ladybird_us is not None and ladybird_us < 300000000)
+    print(f'numbers: to the window titled with the page: kernel browser '
+          f'{kernel_us / 1e6 if kernel_us else "?"} s, Ladybird {ladybird_us / 1e6 if ladybird_us else "?"} s')
+    print(f'numbers: programs {program_bytes / 1e6:.1f} MB stripped; page text in {seconds.group(1) if seconds else "?"} s, '
+          f'again {seconds2.group(1) if seconds2 else "?"} s '
+          f'(QEMU TCG); {num(r"procs (\d+)")} ladybird processes; memory used '
+          f'{mem0.group(1) if mem0 else "?"} MB before, {mem1.group(1) if mem1 else "?"} MB with the window '
+          f'(desktop included)')
+    print(f'screens: {out}')
+    if fails:
+        sys.exit('FAILED: ' + ', '.join(fails))
+    print('ladybird: all passed')
+
+
+if __name__ == '__main__':
+    main()

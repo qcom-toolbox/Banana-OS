@@ -306,9 +306,12 @@ Ladybird's own libraries and its processes (`ports/ladybird/build-ladybird.sh`,
 `patch_source.py`: Banana takes Ladybird's code for other systems where its
 Linux code is the Linux kernel's - the sandbox, `clone`, `/proc` - and pages
 draw on the CPU): `ladybird-render`, `ladybird-net` and `ladybird-image` start
-in Banana OS. Next: the browser window on them (it hands `ladybird-render`
-its page and shows what it draws), then `kernel/browser.c` and the kernel's
-HTTP/TLS go.
+in Banana OS; and `ladybird`, the browser in a Banana window on them
+(`ports/ladybird/ui`: back, forward, reload, an address bar, the mouse,
+wheel and keys to the page; `tools/test_ladybird_vm.py`). It needs an
+x86-64-v2 processor. Next: Ladybird in the image as the system's browser
+(it is slower than the kernel's today: 49 s to a simple page against 4.8 s,
+QEMU TCG), then `kernel/browser.c` and the kernel's HTTP/TLS go.
 
 ### Apps launcher (done)
 

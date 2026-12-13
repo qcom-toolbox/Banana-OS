@@ -47,12 +47,41 @@ runs them once; a second run changes nothing):
   desktop portals, PipeWire and PulseAudio. Banana takes the code the other
   systems use.
 - No OpenGL (no ANGLE): pages draw on the CPU with Skia; no WebGL yet.
-- Only the processes (`LADYBIRD_SERVICES_ONLY`): no Qt or AppKit window.
+- Only the processes (`LADYBIRD_SERVICES_ONLY`): no Qt or AppKit window
+  (the Banana one is `ui/`, below).
 - No packed relocations (Banana's loader applies RELA ones).
+
+## Step 3: the browser in a Banana window (done)
+
+`ui/` is Ladybird's browser process for Banana OS, `ladybird` (built with
+the rest: `LADYBIRD_BANANA_UI`). It starts `ladybird-render`, `ladybird-net`
+and `ladybird-image` and shows the page in a Banana OS window
+(`BananaWebView`): back, forward, reload and an address bar (Ctrl+L, Enter;
+words that are no address go to the search engine), the mouse, the wheel
+and the keys go to the page. Without a window it runs Ladybird's own
+`--headless=text|screenshot|layout-tree` modes.
+
+    ladybird --disable-sandbox https://example.org
+
+- Fonts: DejaVu Sans and Sans Mono come with it (`share/Lagom/fonts`, found
+  through `fonts.conf`: Ladybird stops without a default font).
+- Its profile, cache and sockets are under `$XDG_RUNTIME_DIR`
+  (`/tmp/ladybird-UID` when unset).
+- One browser process per `ladybird`: a second does not hand its URLs to the
+  first (that takes a named local socket, which Banana OS has not yet).
+- The programs are linked with 8 MiB stacks (`-z stack-size`), as a Linux
+  thread gets: pages recurse deep.
+- **An x86-64-v2 processor** (SSE4.2, SSSE3, POPCNT: every x86-64 since
+  2009): LibJS's Rust lexer uses SSE4.1 unconditionally. `ladybird` says so
+  and stops on an older one; in QEMU use `-cpu Nehalem` or newer (the
+  default `qemu64` is not).
+
+`tools/test_ladybird_vm.py` runs it in QEMU: the text and a screenshot of a
+page (headless), then the window: the page, Ctrl+L and an address to a
+second page, Page Down.
 
 ## Next
 
-3. A browser window that shows what `ladybird-render` draws.
-4. The kernel's browser goes (kernel/browser.c, remote_page.c), then its
-   HTTP/TLS code.
+4. Ladybird in the image, as the system's browser; the kernel's browser
+   goes (kernel/browser.c, remote_page.c), then its HTTP/TLS code.
 5. Audio and camera for pages (Banana backends).

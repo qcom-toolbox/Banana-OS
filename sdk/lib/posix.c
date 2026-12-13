@@ -86,6 +86,14 @@ int fcntl(int fd, int cmd, ...) {
     va_start(ap, cmd);
     long arg = va_arg(ap, long);
     va_end(ap);
+    /* Record locks are not kept (F_SETLK always gets its lock), so no lock
+     * is ever in the way: F_GETLK says so (SQLite asks before it locks). */
+    if (cmd == F_GETLK) {
+        struct flock* fl = (struct flock*)arg;
+        if (!fl) { errno = EFAULT; return -1; }
+        fl->l_type = F_UNLCK;
+        return 0;
+    }
     if (__ufd_is(fd)) return __ufd_fcntl(fd, cmd, arg);
     if (KFD) {                                   /* the system's descriptors (version 25) */
         int r = cmd == F_DUPFD ? __banana->fd_dup(fd, (int)arg, 0)
