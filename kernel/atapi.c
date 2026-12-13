@@ -6,6 +6,13 @@ static inline uint8_t  inb(uint16_t p) { uint8_t  v; __asm__ volatile("inb  %1,%
 static inline void     outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
 static inline uint16_t inw(uint16_t p) { uint16_t v; __asm__ volatile("inw  %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline void     outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
+/* n 16-bit words from port p into buf, in one instruction: a hypervisor
+ * takes a string read in batches (KVM: up to a page per exit), where a loop
+ * of inw exits once per word - under KVM, nested, a 2 KiB sector cost
+ * 1,024 exits and reading the CD crawled (as ata.c does) */
+static inline void     insw_n(uint16_t p, void* buf, uint32_t n) {
+    __asm__ volatile("cld; rep insw" : "+D"(buf), "+c"(n) : "d"(p) : "memory");
+}
 
 #define ATA_REG_DATA      0
 #define ATA_REG_FEATURES  1
@@ -97,11 +104,8 @@ int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void*
         if (chunk > total - got) chunk = total - got;
 
         uint32_t words = chunk / 2;
-        for (uint32_t w = 0; w < words; w++) {
-            uint16_t v = inw(io + ATA_REG_DATA);
-            out[got++] = (uint8_t)(v & 0xFF);
-            out[got++] = (uint8_t)(v >> 8);
-        }
+        insw_n(io + ATA_REG_DATA, out + got, words);
+        got += words * 2;
     }
     return (got >= total) ? 0 : -1;
 }

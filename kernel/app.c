@@ -4908,6 +4908,8 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
  * So a core running app code exits to the hypervisor at least once a
  * millisecond, by a write to port 0x80 (the classic I/O delay: no device). */
 static int      g_vm_exits = -1;                 /* -1: not known yet */
+/* TSC ticks per millisecond, once measured (sys_stamp; 0 before) */
+static uint64_t g_tsc_per_ms;
 /* (written by every call on its core: each core's on a cache line of its
  * own - packed, four to eight cores wrote one line on every call) */
 static struct {
@@ -4923,13 +4925,34 @@ static void vm_exit_now_and_then(int cpu) {
     }
     uint64_t per = timer_counter_per_ms();
     if (!g_vm_exits || !per || cpu <= 0 || cpu >= SMP_MAX_CPUS) return;
-    /* Reading HPET/PM itself exits the VM. Avoid doing that on every
-     * cheap syscall. Raw TSC is only a sampling hint here, never a clock
-     * or deadline; backwards/jumping TSCs force an immediate resample,
-     * and a call-count bound also resamples a frozen counter. */
+    /* Reading HPET/PM itself exits the VM - and to the hypervisor's
+     * device model: QEMU's HPET is behind its one global lock, so cores
+     * reading it every 32 calls queued there (KVM, 16 CPUs: `systest calls`
+     * 22 M calls/s with these reads, 101 M without). Once the TSC's rate
+     * is known, it alone says when a millisecond has passed; a backwards
+     * or jumping TSC only exits early, and every 4,096 calls the clock is
+     * read anyway, should the TSC stand still. Before that: the clock,
+     * sampled every 32 calls or ~0.03-0.1 ms of TSC. Raw TSC is never a
+     * clock or deadline here. */
     uint32_t lo,hi;
     __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
     uint64_t stamp=(uint64_t)hi<<32 | lo;
+    uint64_t per_ms = g_tsc_per_ms;
+    if (per_ms) {
+        if (stamp - g_vmx[cpu].probe_at >= per_ms) {
+            g_vmx[cpu].probe_at = stamp; g_vmx[cpu].probe_calls = 0;
+            __asm__ volatile("outb %%al, $0x80" : : "a"(0));
+            return;
+        }
+        if (++g_vmx[cpu].probe_calls < 4096) return;
+        g_vmx[cpu].probe_calls = 0;
+        uint64_t now = timer_counter();
+        if (now - g_vmx[cpu].exit_at < per) return;
+        g_vmx[cpu].exit_at = now;
+        g_vmx[cpu].probe_at = stamp;
+        __asm__ volatile("outb %%al, $0x80" : : "a"(0));
+        return;
+    }
     if(stamp-g_vmx[cpu].probe_at<100000 && ++g_vmx[cpu].probe_calls<32)return;
     g_vmx[cpu].probe_at=stamp;g_vmx[cpu].probe_calls=0;
     uint64_t now = timer_counter();
@@ -4996,6 +5019,7 @@ static uint64_t sys_stamp(uint64_t* offload) {
         uint64_t per = (tsc - g_stamp_tsc0) / ((ns - g_stamp_ns0) / 1000ull);   /* per us */
         if (per) {
             g_offload_tsc = per * (SYSCALL_OFFLOAD_NS / 1000ull);
+            g_tsc_per_ms = per * 1000ull;
             for (int k = 0; k < TASK_MAX; k++) g_sysexit_at[k] = 0;   /* (they were ns) */
             *offload = g_offload_tsc;
             return tsc;

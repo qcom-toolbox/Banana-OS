@@ -992,7 +992,7 @@ the host for part of the time. Build: this step's (below).
 | `selftest heap` (`kmalloc`+`kfree` pairs/s, every core at once) | - | 64-107 M | 153-166 M | 311-313 M | 479-553 M |
 | `fsstat` (a thread per CPU, `readdir` + `stat`, lookups/s) | 19.1-20.1 k | 38.4-38.6 k | 74.0-74.2 k | 112-117 k | 127-132 k |
 | `pipes` (N pipes at once, MB/s in all) | 44-51 (2 pipes) | 221-224 (2) | 533-616 (4) | 945-1,040 (8) | 1,579-1,945 (8) |
-| `calls` (a thread per CPU, `cpu_count`, calls/s) | 6.0-6.1 M | 8.6-8.8 M | 13.5-13.7 M | 16.0-20.5 M | 21.6-23.0 M |
+| `calls` (a thread per CPU, `cpu_count`, calls/s) | 6.8 M | 13.8 M | 26.0-26.5 M | 52.7-53.1 M | 78-96 M |
 | `fdcalls` (one process, a thread per CPU, calls/s) | 596-623 k | 468-546 k | 194-216 k | 219-228 k | 218-230 k |
 | `pool` (N workers, rounds/s) | 1.90-1.93 k | 3.31-3.57 k | 2.68-2.76 k | 2.30-2.31 k | 1.44 k |
 | `pipe` 4 KiB writes, one pipe (MB/s) | 72 | 280-302 | 479 | 436 | 425 |
@@ -1004,13 +1004,9 @@ What scales: work that stays on its own core and in its own data -
 `spin` x8.5 from 2 to 16 CPUs (x1.0 per thread), the kernel heap with
 its per-core caches x5-8, independent pipes x7-9, file lookups through
 the seqcount x3.4 (x5 per thread from 1 CPU at 16 threads: the folder
-is one, its entries shared lines). `calls` grows x2.6 from 2 to 16
-CPUs, not x8: the call itself touches nothing shared (`g_scstat` and
-the hypervisor stamps are a line per core, the counters of the test
-too); per thread it drops from 4.4 M to 1.4 M calls/s. Not explained
-here: the host's 16 cores carried 16 vCPUs plus the host and other VMs,
-so vCPUs shared SMT siblings, and every interrupt and halt of a nested
-guest goes out to Hyper-V.
+is one, its entries shared lines), and `calls` (the `calls` row: after
+"A VM exit a millisecond, timed by the TSC" below - before it, 6.0,
+8.7, 13.6, 16-20 and 22-23 M, x2.6 from 2 to 16 CPUs).
 
 What does not scale, by design or known:
 - `fdcalls`: N threads of one process making and closing descriptors
@@ -1078,9 +1074,54 @@ Tests: `test_os_vm.py` 64-bit (selftest 362, posixtest 142, shelltest,
 browser) and 32-bit (selftest 314, posixtest 103), 0 failed;
 14 `selftest` groups (ring3, memory, limits, cores, clock, malloc,
 syscall, heap, tlb, pipes, swap, time, utf8, zip) and posixtest (142)
-at 1 and 4 CPUs under KVM, 0 failed. The whole `selftest` stops under
-KVM after its TCP checks (`kcmd` runs on for minutes) - on the build
-before too, so not this change; not looked into here.
+at 1 and 4 CPUs under KVM, 0 failed. (The whole `selftest` under KVM:
+see the next section.)
+
+### The CD under KVM, and a VM exit a millisecond timed by the TSC
+
+*The CD.* The whole `selftest` seemed to hang under KVM after its TCP
+checks (`kcmd ran 95190 ms without letting others in`), on every build.
+Sampling core 0's instruction pointer through QEMU's monitor showed it in
+`atapi_read_blocks`: the next check (`the App Store's list...`) unpacks
+the 66 built-in packages from the CD and hashes them, and the CD driver
+read each 2 KiB sector with 1,024 `inw` instructions. Under KVM each is
+an exit to the hypervisor (nested: to two), under TCG only a function
+call, so the TCG runs never showed it. It now reads with `rep insw`
+(as `kernel/ata.c` already did), which KVM takes a page at a time. The
+whole `selftest` under KVM: did not finish (the check still running after
+94 s); now 367 passed, 0 failed in 38.8 s at 2 CPUs, 40.5 s at 4, 49.9 s
+at 16, the check holding core 0 at most ~2 s. Under TCG the same
+(selftest 45.3 -> 45.7 s).
+
+*`calls` past 2 CPUs.* Per thread, `calls` fell from 4.4 M at 2 CPUs to
+1.4 M at 16. `vm_exit_now_and_then` makes a core running app code exit
+to the hypervisor once a millisecond (VirtualBox on Hyper-V froze
+without it), and to tell when a millisecond had passed it read the
+shared clock every 32 calls - every ~30 us on a core making calls. QEMU
+emulates the HPET in its own process, behind its one global lock: 16
+cores reading it queued there. With the function switched off (an
+experiment) `calls` was 14.5 M at 2 CPUs and 101 M at 16. Now, once the
+TSC's rate is measured (the boot core's stamps, above), the TSC alone
+says when a millisecond has passed; the clock is read every 4,096 calls
+only in case the TSC stands still. The exits still come: 34,215 port
+0x80 writes in a 2 s `calls` run at 16 CPUs (15 busy cores: ~1.1 per
+core per ms), 2,694 at 2 CPUs (one busy core: ~1.3).
+
+KVM, `calls` (3 runs each):
+
+| CPUs | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| before | 6.0-6.1 M | 8.6-8.8 M | 13.5-13.7 M | 16.0-20.5 M | 21.6-23.0 M |
+| after | 6.8 M | 13.8 M | 26.0-26.5 M | 52.7-53.1 M | 78-96 M |
+| per thread after | 6.8 M | 6.9 M | 6.5-6.6 M | 6.6 M | 4.9-6.0 M |
+
+What is left at 16 CPUs (78-96 against 101 M without the exits at all)
+is the exits themselves: port 0x80 is QEMU's too, 16 k of them a second.
+
+Tests: `test_os_vm.py` 64-bit (selftest 362, posixtest 142, shelltest,
+browser) and 32-bit (selftest 314, posixtest 103), 0 failed; the whole
+`selftest` (367) and posixtest (143) at 2, 4 and 16 CPUs under KVM,
+0 failed.
 
 Not measured yet (later steps add each with the change that needs it):
 context-switch cost, cache-line contention.
