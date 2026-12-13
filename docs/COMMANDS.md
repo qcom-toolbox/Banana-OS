@@ -119,6 +119,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | **Networking** | |
 | `ifconfig [<if> <ip> [netmask m] [gw g] [dns d]]` | Show the interfaces, or configure one statically |
 | `ifconfig <if> up` | Make `eth0` or `usb0` the active interface |
+| `lspci [-v] [-k] [-nn] [-t]` | The PCI devices: address, class, maker and name; `-v` regions and capabilities (all of them as root: `doas lspci -vv`), `-k` the driver in use, `-t` a tree. On the 64-bit system pciutils' lspci, reading `/proc/bus/pci` |
 | `lsusb` | List USB controllers and devices |
 | `usb rescan` | Detect USB devices plugged in or removed since boot |
 | `dhcp` | Request a new DHCP lease |

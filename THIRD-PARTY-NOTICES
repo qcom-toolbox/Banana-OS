@@ -305,6 +305,12 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     curl 8.11.1 (curl licence, LICENSES/curl.txt), and
                     Mozilla's CA certificate list of 2024-11-26
                     (/apps/git/cacert.pem, Mozilla Public License 2.0).
+  pciutils 3.15.0   Copyright (c) Martin Mares and the pciutils contributors.
+                    License: GNU General Public License, version 2 or later
+                    (COPYING; LICENSES/GPL-2.0-only.txt). Its list of PCI
+                    names, pci.ids (/apps/pciutils/pci.ids): the PCI ID
+                    Project's, GPL version 2 or later or the BSD 3-Clause
+                    licence, at your choice.
 
 Java (java.bpk, and built into Banana_OS-full.iso): OpenJDK 17, Mesa's
 libOSMesa.so, LWJGL 3.3.3 and libffi - each under the licence given above;

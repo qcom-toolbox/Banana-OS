@@ -21,7 +21,7 @@
  * devmgr problems        the devices without a driver
  * devmgr rescan          look for USB devices plugged in or out, then list
  * devmgr gui             the Device Manager window (devmgmt.msc too)
- * lspci [-v] [-n]        the PCI functions, as Linux's lspci
+ * lspci [-v] [-n]        the PCI functions, as Linux's lspci (32-bit; 64-bit: pciutils')
  */
 
 static void say(const char* s) { terminal_writeln(s); }
@@ -93,6 +93,7 @@ static void show(const device_t* d, int idx) {
     for (int r = 0; r < d->nres; r++) { ksnprintf(b, sizeof(b), "  %s", d->res[r]); say(b); }
 }
 
+#ifndef __x86_64__   /* (64-bit: pciutils' lspci, in ring 3 - ports/pciutils) */
 static int lspci_cb(const pci_dev_t* p, void* ctx) {
     int flags = *(int*)ctx;
     char name[64], b[200];
@@ -120,6 +121,7 @@ static int lspci_cb(const pci_dev_t* p, void* ctx) {
     }
     return 0;
 }
+#endif
 
 static int g_tests_ok, g_tests_n;
 static void report_test(const char* name, int ok, const char* detail) {
@@ -177,6 +179,7 @@ static void irqaffinity_cmd(int argc, char** argv) {
 int devcmd_dispatch(int argc, char** argv) {
     if (argc < 1) return 0;
     if (!strcmp(argv[0], "irqaffinity")) { irqaffinity_cmd(argc, argv); return 1; }
+#ifndef __x86_64__
     if (!strcmp(argv[0], "lspci")) {
         int flags = 0;
         for (int i = 1; i < argc; i++) {
@@ -186,6 +189,7 @@ int devcmd_dispatch(int argc, char** argv) {
         pci_scan(lspci_cb, &flags);
         return 1;
     }
+#endif
     if (!strcmp(argv[0], "devmgmt.msc") || !strcmp(argv[0], "devmgmt")) {
         if (!gui_open_devmgr()) say("devmgr: the Device Manager window is part of the desktop (startx); here: devmgr");
         return 1;

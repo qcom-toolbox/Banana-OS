@@ -87,7 +87,7 @@ mapping; the two ranges nearly meet. Drivers that do their work through
 their registers and DMA (all four examples) pay this only per call and
 per interrupt.
 
-## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu, sync are ports now)
+## 2. Built-in apps in ring 3 (64-bit kernel; Task Manager, Notepad, Device Manager, Disk Management, Files, Settings, browser window, Apps launcher, installer, Start menu, network panel, calendar, emoji panel done; top, htop, zip, unzip, df, hostname, cal, dmesg, renice, edit, lscpu, sync, lspci are ports now)
 
 Each one moves to `apps/<name>` as a normal app (as Terminal did in the
 terminal remaster), built into the image and started from the same menu
@@ -887,6 +887,54 @@ next start.
 |---|---|---|
 | `sync`, live CD | 0.38 s | 0.49-0.54 s |
 | append a line + `sync`, installed (NVMe) | - | 0.89 s (0.02 s without sync) |
+
+### lspci: pciutils' (done, 64-bit)
+
+`ports/pciutils` builds pciutils 3.15.0's `lspci` (GPL-2.0-or-later) with
+only its Linux `/proc/bus/pci` way: sysfs is Linux's, and the I/O ports,
+`/dev/mem` and ECAM would be ring 0's. Its names come from the `pci.ids`
+in pciutils' release (`/apps/pciutils/pci.ids`). `setpci` is not built:
+`/proc/bus/pci` cannot be written.
+
+`kernel/procfs.c` gained `/proc/bus/pci` as Linux has it:
+- `devices`: a line per function: bus and devfn, vendor and device, the
+  interrupt, the six BARs and the ROM (each one's address with the BAR's
+  low bits, a 64-bit BAR whole in the first of its two), and the driver
+  that took it (`pci_driver_of`: `lspci -k`). The sizes are 0: sizing a
+  BAR turns the device's decoding off for a moment, under a driver that
+  is using it. Linux sizes them once at the start.
+- `BB/DD.F`: the function's configuration space, read-only: 256 bytes for
+  root and the first 64 for other users. As on Linux, some devices do
+  something when one of their registers is read, so `lspci -v` as a user
+  says `<access denied>` for the capabilities and `doas lspci -vv` shows
+  them.
+
+The kernel's `lspci` (`shell/devcmd.c`) is only in the 32-bit kernel now.
+kcmd's `/bin/lspci` link left too.
+
+What the kernel's showed and pciutils' doesn't: nothing. pciutils' adds
+the capabilities, the subsystem, `-t` (a tree), `-s`/`-d` (one function or
+one vendor's), `-x` (the bytes) and `-m` (for scripts).
+
+`tools/test_lspci_vm.py`: 10 checks with an e1000 and an AHCI controller:
+- `/bin/lspci` is pciutils';
+- `/proc/bus/pci` has `devices` and `00`, and `devices` has a line per
+  function;
+- a user reads 64 bytes of `00/00.0`, which start with Intel's ID;
+- the names come from `pci.ids`;
+- `-n`, `-k`, `-v` (the regions), `-t` and `-s` work.
+
+`--before` runs the old build's part.
+
+| (QEMU TCG, 2 cores; 20 runs, 7 functions) | kernel's | pciutils' |
+|---|---|---|
+| `lspci` | 0.24 s | 2.37-2.65 s |
+
+pciutils' opens `/proc/bus/pci/devices`, then each function's file, and
+loads the names it needs from the 1.4 MB `pci.ids`. Each of those calls
+goes to the first core and back, as for the other ported programs. The
+kernel's read the configuration space and its own short name list
+directly.
 
 ## 3. Apps on the 32-bit kernel in ring 3
 

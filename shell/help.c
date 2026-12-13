@@ -620,10 +620,14 @@ static const page_t PAGES[] = {
       "them back to drawing on the processor (the choice is kept), gpu3d on lets them use it again.",
       "status|whether it is on and runs (the default)\non|OpenGL apps started from now on use the GPU (the default)\noff|they draw on the processor\ntest|check it on this GPU",
       "gpu3d\ngpu3d test\ngpu3d off", "lsgpu, gpu" },
-    { "lspci", "hardware", "lspci [-v] [-n]", "the PCI devices, as Linux's lspci",
-      "One line per PCI function: its address (bus:device.function), class, maker, name and IDs. -v adds its interrupt, "
-      "its memory and I/O regions and the Banana OS driver in use; -n prints the numbers only.",
-      "-v|interrupt, regions, driver\n-n|numeric IDs", "lspci\nlspci -v", "devmgr, lsusb" },
+    { "lspci", "hardware", "lspci [-v] [-k] [-n] [-nn] [-t] [-s SLOT] [-d VENDOR:DEVICE]", "the PCI devices",
+      "One line per PCI function: its address (bus:device.function), class, maker and name. On the 64-bit system "
+      "it is pciutils' lspci (in ring 3), reading /proc/bus/pci as on Linux and the names from pci.ids: -v adds "
+      "the interrupt, memory and I/O regions and capabilities (root sees all of them: others get the first 64 "
+      "bytes of each function, as on Linux), -k the Banana OS driver in use, -t a tree, -x the bytes. On the "
+      "32-bit system the kernel's: -v interrupt, regions and driver.",
+      "-v|interrupt, regions, capabilities\n-k|the driver in use\n-n|numeric IDs (-nn: both)\n-t|a tree\n-s SLOT|one function (00:1f.2)\n-x|its configuration bytes",
+      "lspci\nlspci -k\ndoas lspci -vv", "devmgr, lsusb" },
     { "irqaffinity", "hardware", "irqaffinity [IRQ|all CPU]", "which processor core takes each device interrupt",
       "Lists the devices whose interrupts come as MSI or MSI-X (message-signalled: network cards, SATA, NVMe, "
       "virtio and USB 3 controllers, when they have it) and the core each goes to; with IRQ and CPU, sends that one (or all) to "

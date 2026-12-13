@@ -38,6 +38,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "filesinfo.h"
 #include "sysconf.h"
 #include "users.h"
+#include "pci.h"
 #include "passwd.h"
 #include "sysinstall.h"
 #include "browser.h"
@@ -464,7 +465,172 @@ static int pid_of(const char* part, int len) {
     return parse_pid(part, len);
 }
 
+/* ── /proc/bus/pci, as Linux has it: pciutils' lspci reads it (its "linux-proc" way) ──
+ * /proc/bus/pci/devices: a line per function - bus and devfn, vendor and
+ * device, the interrupt, the six BARs and the ROM (their address with the
+ * BAR's low bits, as Linux writes them), their sizes (0 here: sizing a BAR
+ * turns the device's decoding off for a moment, which a running driver would
+ * not like) and the driver that took it. /proc/bus/pci/BB/DD.F: the
+ * function's configuration space, 256 bytes for root and the first 64 for
+ * other users (as Linux: some registers change what the device does when read). */
+typedef struct { int want_bus, n; uint8_t buses[256]; } pci_buses_t;
+static int pci_bus_cb(const pci_dev_t* d, void* ctx) {
+    pci_buses_t* b = (pci_buses_t*)ctx;
+    for (int i = 0; i < b->n; i++) if (b->buses[i] == d->bus) return 0;
+    if (b->n < 256) b->buses[b->n++] = d->bus;
+    return 0;
+}
+
+typedef struct { int bus, dev, fn, found; } pci_find_t;
+static int pci_find_cb(const pci_dev_t* d, void* ctx) {
+    pci_find_t* f = (pci_find_t*)ctx;
+    if (d->bus == f->bus && d->dev == f->dev && d->fn == f->fn) { f->found = 1; return 1; }
+    return 0;
+}
+
+static int hexn(const char* c, int len, int* out) {
+    if (len <= 0 || len > 2) return 0;
+    int v = 0;
+    for (int k = 0; k < len; k++) {
+        char h = c[k];
+        int x = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
+        if (x < 0) return 0;
+        v = v * 16 + x;
+    }
+    *out = v;
+    return 1;
+}
+
+/* what a /proc/bus... path is: -1 not one; 0 none such; 1 a file; 2 a folder
+ * (*bus, *dev, *fn: the function's, for BB/DD.F; *bus for BB) */
+static int pci_proc(const char* apath, int* bus, int* dev, int* fn) {
+    if (strncmp(apath, "/proc/bus", 9) || (apath[9] && apath[9] != '/')) return -1;
+    const char* part[5];
+    int len[5], n = 0;
+    const char* c = apath + 9;
+    while (*c) {
+        while (*c == '/') c++;
+        if (!*c) break;
+        const char* e = c;
+        while (*e && *e != '/') e++;
+        if (n == 5) return 0;
+        part[n] = c;
+        len[n] = (int)(e - c);
+        n++;
+        c = e;
+    }
+    if (n == 0) return 2;
+    if (len[0] != 3 || strncmp(part[0], "pci", 3)) return 0;
+    if (n == 1) return 2;
+    if (n == 2 && len[1] == 7 && !strncmp(part[1], "devices", 7)) return 1;
+    int b;
+    if (n > 3 || !hexn(part[1], len[1], &b) || len[1] != 2) return 0;
+    pci_buses_t bs;
+    bs.n = 0;
+    pci_scan(pci_bus_cb, &bs);
+    int there = 0;
+    for (int i = 0; i < bs.n; i++) there |= bs.buses[i] == b;
+    if (!there) return 0;
+    if (bus) *bus = b;
+    if (n == 2) return 2;
+    /* DD.F */
+    if (len[2] != 4 || part[2][2] != '.') return 0;
+    int d, f;
+    if (!hexn(part[2], 2, &d) || !hexn(part[2] + 3, 1, &f) || d > 31 || f > 7) return 0;
+    pci_find_t pf = { b, d, f, 0 };
+    pci_scan(pci_find_cb, &pf);
+    if (!pf.found) return 0;
+    if (dev) *dev = d;
+    if (fn) *fn = f;
+    return 1;
+}
+
+static int pci_devices_cb(const pci_dev_t* d, void* ctx) {
+    sb_t* s = (sb_t*)ctx;
+    uint8_t hdr = (uint8_t)((pci_read32(d->bus, d->dev, d->fn, 0x0C) >> 16) & 0x7F);
+    int nbars = hdr == 0 ? 6 : hdr == 1 ? 2 : hdr == 2 ? 1 : 0;
+    uint64_t base[7] = { 0 };
+    for (int i = 0; i < nbars; i++) {
+        uint32_t raw = pci_read32(d->bus, d->dev, d->fn, (uint8_t)(0x10 + i * 4));
+        if (raw & 1) { base[i] = raw & 0xFFFFFFFDu; continue; }               /* (I/O: the address, bit 0 set) */
+        base[i] = raw;
+        if ((raw & 6) == 4 && i + 1 < nbars) {                                  /* (64-bit: the high half, the next one 0) */
+            base[i] |= (uint64_t)pci_read32(d->bus, d->dev, d->fn, (uint8_t)(0x14 + i * 4)) << 32;
+            i++;
+        }
+    }
+    if (hdr == 0 || hdr == 1) base[6] = pci_read32(d->bus, d->dev, d->fn, hdr == 0 ? 0x30 : 0x38) & 0xFFFFF800u;
+    sb_printf(s, "%02x%02x\t%04x%04x\t%x", d->bus, (d->dev << 3) | d->fn, d->vendor, d->device,
+              d->irq_line == 0xFF ? 0 : d->irq_line);
+    for (int i = 0; i < 7; i++) sb_printf(s, "\t%16llx", (unsigned long long)base[i]);
+    for (int i = 0; i < 7; i++) sb_printf(s, "\t%16llx", 0ull);
+    const char* drv = pci_driver_of(d->bus, d->dev, d->fn);
+    sb_printf(s, "\t%s\n", drv ? drv : "");
+    return 0;
+}
+
+static char* pci_proc_read(const char* apath, uint32_t* len) {
+    int bus = 0, dev = 0, fn = 0;
+    if (pci_proc(apath, &bus, &dev, &fn) != 1) return NULL;
+    sb_t s = { 0 };
+    if (!strcmp(apath, "/proc/bus/pci/devices")) pci_scan(pci_devices_cb, &s);
+    else {
+        const fs_cred_t* c = fs_cred_current();
+        int n = !c || c->uid == 0 ? 256 : 64;
+        uint8_t cfg[256];
+        for (int o = 0; o < n; o += 4) {
+            uint32_t v = pci_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, (uint8_t)o);
+            memcpy(cfg + o, &v, 4);
+        }
+        sb_add(&s, (const char*)cfg, (uint32_t)n);
+    }
+    if (s.oom) { kfree(s.b); return NULL; }
+    if (!s.b) { s.b = (char*)kmalloc(1); if (!s.b) return NULL; s.b[0] = 0; }
+    *len = s.n;
+    return s.b;
+}
+
+typedef struct { int bus, index, k; char* name; int cap; } pci_nth_t;
+static int pci_nth_cb(const pci_dev_t* d, void* ctx) {
+    pci_nth_t* t = (pci_nth_t*)ctx;
+    if (d->bus != t->bus) return 0;
+    if (t->k++ != t->index) return 0;
+    ksnprintf(t->name, (size_t)t->cap, "%02x.%x", d->dev, d->fn);
+    return 1;
+}
+
+/* a /proc/bus folder's entries: -1 not one of them, else 1 / 0 as procfs_entry */
+static int pci_proc_entry(const char* apath, int index, char* name, int cap, int* is_dir) {
+    int bus = -1;
+    int k = pci_proc(apath, &bus, NULL, NULL);
+    if (k < 0) return -1;
+    if (k != 2) return 0;
+    if (!strcmp(apath, "/proc/bus")) {
+        if (index) return 0;
+        kstrlcpy(name, "pci", (size_t)cap);
+        *is_dir = 1;
+        return 1;
+    }
+    if (!strcmp(apath, "/proc/bus/pci")) {
+        if (index == 0) { kstrlcpy(name, "devices", (size_t)cap); *is_dir = 0; return 1; }
+        pci_buses_t bs;
+        bs.n = 0;
+        pci_scan(pci_bus_cb, &bs);
+        if (index - 1 >= bs.n) return 0;
+        ksnprintf(name, (size_t)cap, "%02x", bs.buses[index - 1]);
+        *is_dir = 1;
+        return 1;
+    }
+    pci_nth_t t = { bus, index, 0, name, cap };
+    *is_dir = 0;
+    return pci_scan(pci_nth_cb, &t) ? 1 : 0;
+}
+
 int procfs_kind(const char* apath) {
+    {   /* /proc/bus/pci */
+        int pk = pci_proc(apath, NULL, NULL, NULL);
+        if (pk >= 0) return pk;
+    }
     const char* part[3];
     int len[3];
     int n = split(apath, part, len);
@@ -496,6 +662,7 @@ int procfs_kind(const char* apath) {
 }
 
 char* procfs_read(const char* apath, uint32_t* len) {
+    if (!strncmp(apath, "/proc/bus", 9) && (!apath[9] || apath[9] == '/')) return pci_proc_read(apath, len);
     const char* part[3];
     int pl[3];
     int n = split(apath, part, pl);
@@ -643,12 +810,17 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
     int pl[3];
     int n = split(apath, part, pl);
     if (index < 0) return 0;
+    {
+        int r = pci_proc_entry(apath, index, name, cap, is_dir);
+        if (r >= 0) return r;
+    }
     if (n == 0) {
         int k = 0;
         for (; g_root_files[k]; k++) if (index == k) { kstrlcpy(name, g_root_files[k], (size_t)cap); *is_dir = 0; return 1; }
         if (index == k) { kstrlcpy(name, "sys", (size_t)cap); *is_dir = 1; return 1; }
         if (index == k + 1) { kstrlcpy(name, "self", (size_t)cap); *is_dir = 1; return app_current_pid() > 0; }
-        index -= k + 2;
+        if (index == k + 2) { kstrlcpy(name, "bus", (size_t)cap); *is_dir = 1; return 1; }
+        index -= k + 3;
         procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
         if (!ps) return 0;
         int np = app_proc_snapshot(ps, PROC_MAX), r = 0;
