@@ -167,6 +167,27 @@ Run these from the repository root. They need `nasm`, `gcc-multilib`,
 `xorriso`, `mtools`, `python3` and `qemu-system-x86` (Debian:
 `sudo apt install nasm gcc-multilib binutils xorriso mtools python3 qemu-system-x86 ovmf`).
 
+### `tools/test_all_vm.py`: every VM test
+
+Runs every `tools/test_*_vm.py` on one image and prints a line for each, then
+`N of M passed`. It writes a log per test in `build/logs/all/` and a table in
+`build/logs/all/summary.md`. A new `tools/test_NAME_vm.py` is picked up without
+being listed. `RUNS` in the script lists the tests that need arguments of their
+own, or more than one run:
+- `test_os_vm.py`, 64-bit and `--32`;
+- `test_network_vm.py --model e1000`;
+- the Ladybird dependency test, only with `--with ladybird_deps`.
+
+```
+tools/test_all_vm.py --iso Banana_OS.iso            # one at a time
+tools/test_all_vm.py --jobs 2                       # two QEMUs at once (each 2-4 cores, 1-3 GiB)
+tools/test_all_vm.py --only ping,lspci --skip rdp   # by name: the part between test_ and _vm
+tools/test_all_vm.py --list                         # what would run
+```
+
+Each test gets `--timeout` seconds (5400 by default). The exit code is 0 only
+when every test passed.
+
 ### `tools/dev.sh`
 
 ```
