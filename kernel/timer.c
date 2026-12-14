@@ -211,6 +211,11 @@ uint32_t timer_ms(void) {
  * them took 99 ms); rounded up its end is never earlier than asked, and
  * timer_ms (a tick behind at most) is what ends it. The shared clock
  * (ms_given) still gets the whole ms gone by, not the rounded-up one. */
+int timer_passed(uint32_t end) {
+    if ((int32_t)(timer_ms() - end) < 0) return 0;
+    return (int32_t)((uint32_t)(timer_counter() / 1000000ull) - end) >= 0;
+}
+
 uint32_t timer_ms_exact(void) {
     uint64_t ns = timer_counter();
     uint32_t whole = (uint32_t)(ns / 1000000ull), v = ms_given(whole);

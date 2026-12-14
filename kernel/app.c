@@ -1886,14 +1886,15 @@ static void a_sleep(unsigned int ms) {
     breathe(p, 1);
     for (;;) {
         int32_t left = (int32_t)(end - timer_ms());
-        if (left <= 0) break;
+        if (left <= 0 && timer_passed(end)) break;
+        if (left <= 0) left = 1;                /* (the tick is ahead of the clock: the rest of the ms) */
         /* (a service: in one go - a signal wakes it, proc_wake) */
         uint32_t step = p && p->daemon ? 500 : 10;
         task_sleep_ms((uint32_t)left > step ? step : (uint32_t)left);
         if (p) terminal_vt_set_active(p->vt);
         /* awake at the time asked: back to the app now - breathing first
          * (it yields) would hand the processor to the busy tasks again */
-        if ((int32_t)(end - timer_ms()) <= 0) break;
+        if (timer_passed(end)) break;
         breathe(p, 0);                      /* (every 20 ms: Ctrl+C, End task, painting) */
         if (p && sig_waiting(p)) break;     /* (a signal ends the sleep, as EINTR does) */
     }
@@ -3612,7 +3613,7 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
     for (;;) {
         /* woken: straight back to the app (breathing first would yield) */
         if (*addr != expected) return 0;
-        if (timeout_ms >= 0 && (int32_t)(timer_ms() - end) >= 0) return 1;
+        if (timeout_ms >= 0 && timer_passed(end)) return 1;
         breathe(p, 0);                      /* (every 20 ms) */
         if (sig_waiting(p)) return 0;       /* a signal for it: it goes to the handler first */
         if (*addr != expected) return 0;

@@ -9,6 +9,10 @@ void     timer_check_tick(int force); /* after sti: the HPET drives IRQ0 if the 
 void     timer_s3_resume(uint64_t before_ns); /* rearm PIT; monotonic time excludes sleep */
 uint32_t timer_ticks(void);         /* 100 Hz ticks since init (10 ms each) */
 uint32_t timer_ms_exact(void);      /* the clock read now, rounded up (where a wait begins) */
+/* 1 once a wait that began with timer_ms_exact() and ends at end is over:
+ * timer_ms() first (no clock read), then the clock itself - the tick's ms
+ * can be a little ahead of it, and a 1 ms wait then ended early */
+int      timer_passed(uint32_t end);
 uint32_t timer_ms(void);            /* milliseconds since init, excluding time in S3 */
 uint64_t timer_counter(void);       /* shared monotonic nanoseconds, including on other cores */
 uint64_t timer_counter_per_ms(void);/* 1000000: counter units per millisecond */
