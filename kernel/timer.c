@@ -91,11 +91,13 @@ int timer_has_hardware_clock(void) { return g_hpet || g_pm_port; }
 const char* timer_clock_source(void) {
     return g_hpet?(g_hpet64?"HPET 64-bit":"HPET 32-bit"):g_pm_port?"ACPI PM timer":"timer interrupts";
 }
+static void tick_forget(void);
 static void clock_reset(uint64_t ns) {
     g_ns_base=ns;
     g_origin=g_hpet64?hpet_read():0;
     g_last=(g_hpet || g_pm_port)?narrow_read():0;
     g_elapsed=0;g_irq_ns=0;g_seq=0;
+    tick_forget();      /* (after a resume: the TSC began again) */
 }
 uint64_t timer_counter(void) {
     if(g_hpet64)return g_ns_base+timer_hpet_ns(hpet_read()-g_origin,g_period_fs);
@@ -115,6 +117,49 @@ uint64_t timer_counter(void) {
 uint64_t timer_counter_per_ms(void) { return 1000000ull; } /* nanoseconds */
 uint32_t timer_irq_count(void) { return g_ms; }
 
+/* timer_ms() without a clock read: each tick stores the time it read (ms)
+ * and the TSC then. A clock read (HPET / PM timer) exits to the hypervisor
+ * in a VM - on a Hyper-V host (VMware Workstation or VirtualBox with
+ * Hyper-V or WSL 2 on) at tens of microseconds each - and an idle desktop
+ * read it ~14,000 times a second on the boot core, nearly all for
+ * timer_ms (the scheduler's sleeps and wake-ups, app sleeps, the desktop's
+ * frame loop); busy, ~58,000: with the desktop, the Start menu and the
+ * tray all on that core, they crawled (issue 56). The TSC only tells
+ * whether the stored time is fresh (under 2 ms old, its rate measured
+ * against the clock every second); an old one - the tick late, core 0's
+ * interrupts off, a TSC not measured yet or not in step - and the clock is
+ * read as before. A ms clock: at most a tick behind the clock read
+ * (task_sleep_ms's floor already allowed a 1 ms sleep to be a fraction of
+ * that). g_ms_hi keeps what every core is given from going back. */
+static volatile uint32_t g_tick_ms, g_ms_hi;
+static volatile uint64_t g_tick_tsc, g_tsc_per_ms;
+static uint64_t g_cal_tsc, g_cal_ns;
+static inline uint64_t tsc_read(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (uint64_t)hi << 32 | lo;
+}
+/* (in the tick, after the clock was extended: its time then, read again only for the 64-bit HPET) */
+static uint64_t tick_ns(void) {
+    if (g_hpet64) return timer_counter();
+    if (g_hpet) return g_ns_base + timer_hpet_ns(g_elapsed, g_period_fs);
+    if (g_pm_port) return g_ns_base + timer_pm_ns(g_elapsed);
+    return g_ns_base + g_irq_ns;
+}
+static void tick_forget(void) { g_tsc_per_ms = 0; g_tick_tsc = 0; g_cal_ns = 0; g_cal_tsc = 0; }
+static void tick_stamp(void) {
+    uint64_t ns = tick_ns(), tsc = tsc_read();
+    if (!g_cal_ns || tsc <= g_cal_tsc || ns <= g_cal_ns) { g_cal_ns = ns; g_cal_tsc = tsc; }
+    else if (ns - g_cal_ns >= 1000000000ull) {           /* (the TSC's rate, again every second) */
+        uint64_t per = (tsc - g_cal_tsc) / ((ns - g_cal_ns) / 1000000ull);
+        g_tsc_per_ms = per;
+        g_cal_ns = ns; g_cal_tsc = tsc;
+    }
+    g_tick_ms = (uint32_t)(ns / 1000000ull);
+    __asm__ volatile("" ::: "memory");                   /* (the time before its TSC: one read fresh is fresh) */
+    g_tick_tsc = tsc;
+}
+
 static void timer_irq(void) {
     if (latency_enabled) latency_timer();
     __atomic_add_fetch(&g_seq,1,__ATOMIC_ACQ_REL);
@@ -123,6 +168,7 @@ static void timer_irq(void) {
     }
     g_irq_ns+=1000000ull;
     __atomic_add_fetch(&g_seq,1,__ATOMIC_RELEASE);
+    tick_stamp();
     g_ms++;
     serial_kick();      /* drain the serial console's output queue */
     task_smp_tick();    /* app code on the other cores takes turns (kernel/task.c) */
@@ -145,8 +191,25 @@ void timer_init(void) {
     irq_install(0, timer_irq);
 }
 
+static uint32_t ms_given(uint32_t v) {
+    uint32_t hi = g_ms_hi;
+    while ((int32_t)(v - hi) > 0) {
+        if (__sync_bool_compare_and_swap(&g_ms_hi, hi, v)) return v;
+        hi = g_ms_hi;
+    }
+    return hi;
+}
 uint32_t timer_ms(void) {
-    return (uint32_t)(timer_counter()/1000000ull);
+    uint64_t per = g_tsc_per_ms, t0 = g_tick_tsc;
+    __asm__ volatile("" ::: "memory");
+    uint32_t snap = g_tick_ms;
+    if (per && tsc_read() - t0 < 2 * per) return ms_given(snap);
+    return ms_given((uint32_t)(timer_counter()/1000000ull));
+}
+/* the clock read now: where a wait begins - its end is then no earlier
+ * than asked, though timer_ms (a tick behind at most) is what ends it */
+uint32_t timer_ms_exact(void) {
+    return ms_given((uint32_t)(timer_counter()/1000000ull));
 }
 
 /* The 1 kHz IRQ 0 from the HPET instead of the PIT ("legacy replacement":

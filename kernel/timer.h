@@ -8,6 +8,7 @@ void     timer_init(void);          /* PIT channel 0 at 1 kHz, driven by IRQ0 */
 void     timer_check_tick(int force); /* after sti: the HPET drives IRQ0 if the PIT does not tick */
 void     timer_s3_resume(uint64_t before_ns); /* rearm PIT; monotonic time excludes sleep */
 uint32_t timer_ticks(void);         /* 100 Hz ticks since init (10 ms each) */
+uint32_t timer_ms_exact(void);      /* timer_ms with the clock read now (where a wait begins) */
 uint32_t timer_ms(void);            /* milliseconds since init, excluding time in S3 */
 uint64_t timer_counter(void);       /* shared monotonic nanoseconds, including on other cores */
 uint64_t timer_counter_per_ms(void);/* 1000000: counter units per millisecond */

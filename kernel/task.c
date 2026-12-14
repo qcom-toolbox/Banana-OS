@@ -994,7 +994,7 @@ void task_yield(void) {
 
 void task_sleep_ms(uint32_t ms) {
     if (ms == 0) ms = 1;
-    uint32_t until = timer_ms() + ms;
+    uint32_t until = timer_ms_exact() + ms;
     g_current->sleep_until_tick = until;
     g_current->state = TASK_SLEEPING;
     uintptr_t f = irq_save();
@@ -1012,7 +1012,7 @@ void task_sleep_ms(uint32_t ms) {
  * task_wake, either is seen here or finds it asleep (no wake is lost) */
 void task_sleep_if(volatile int* addr, int expected, uint32_t ms) {
     if (ms == 0) ms = 1;
-    uint32_t until = timer_ms() + ms;
+    uint32_t until = timer_ms_exact() + ms;
     uintptr_t f = irq_save();
     g_current->sleep_until_tick = until;
     g_current->state = TASK_SLEEPING;

@@ -1125,3 +1125,57 @@ browser) and 32-bit (selftest 314, posixtest 103), 0 failed; the whole
 
 Not measured yet (later steps add each with the change that needs it):
 context-switch cost, cache-line contention.
+
+### timer_ms from the tick: the desktop on a Hyper-V host (issue 56)
+
+Issue 56: the ring-3 Start menu, the taskbar and the network menu slowed
+to seconds per frame in VMware with 8 CPUs, after heavy apps had been
+opened and closed. VMware Workstation and VirtualBox run on Hyper-V when
+Hyper-V or WSL 2 is on in Windows, and each VM exit costs tens of
+microseconds there. Reading the HPET or the ACPI PM timer is one exit. On
+the boot core, where the desktop, the Start menu and the tray apps run,
+the kernel read that clock:
+
+| QEMU TCG, 4 CPUs, `-vga vmware`, a build that counts the reads | before | now |
+|---|---|---|
+| boot core's clock reads, idle desktop | 16,400/s | 9,500/s (1,000 of them the tick's) |
+| the same, Start menu open | 16,600/s | 9,600/s |
+| the same, the browser on a large page and 6 apps open | 57,600/s | 15,700/s |
+| the same, those apps ended | 16,200/s | 9,500/s |
+
+At 57,600 exits a second of tens of microseconds each, the clock alone
+keeps the boot core busy.
+
+Two thirds of the reads were `timer_ms()`, counted by caller with a
+temporary counter (idle desktop, per second):
+- the scheduler's sleeps and wake-ups: `task_yield` 2,900, `a_sleep`
+  1,050, `task_sleep_ms` 810, `wake_expired` 540;
+- the desktop's frame loop: about 525 each in `desk_refresh`,
+  `gui_poll_body`, the two notification checks and `timer_ticks`;
+- `breathe` 700 and `populate` 650.
+
+The rest were `timer_counter()`: `switch_to` 2,800, the IPI handler 2,000.
+
+`timer_ms()` now returns the time the 1 kHz tick read last
+(`kernel/timer.c`: `tick_stamp`):
+- The TSC is only the freshness check. The tick stores the TSC too, and
+  the stored time is used only while the TSC says it is under 2 ms old.
+  The TSC's rate is measured against the clock every second.
+- An older stored time means the clock is read as before. That covers the
+  tick being late, core 0 with interrupts off, a TSC not measured yet
+  (and after a resume), and cores whose TSCs are not in step.
+- `g_ms_hi` keeps the value from going back between cores and paths.
+- Where a wait begins, `timer_ms_exact()` reads the clock (`task_sleep_ms`,
+  `task_sleep_if`, the apps' sleep and wait). A wait still lasts at least
+  what it asked, even though the stored time that ends it can be a tick
+  behind. posixtest's "100 waits of 1 ms" check failed without this.
+
+`timer_counter()` (nanoseconds: CPU time, `switch_to`, the IPI handler) still
+reads the clock, and so does each wait's start; that is most of what is left.
+
+Under QEMU the clock is cheap, so the Start menu's time there (Ctrl+T,
+"notepad", Enter to Notepad's window: 0.4-0.8 s, before and after heavy
+apps, with either build) does not show the problem; one earlier run
+measured 1.8 s after the apps on the old build, and it did not happen
+again. `tools/test_startmenu_load_vm.py` checks that it stays under twice
+the first time. Not measured on VMware or on a Hyper-V host yet.

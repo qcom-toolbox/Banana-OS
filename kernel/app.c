@@ -1881,7 +1881,7 @@ static int sig_waiting(app_proc_t* p);
 
 static void a_sleep(unsigned int ms) {
     app_proc_t* p = cur();
-    uint32_t end = timer_ms() + ms;
+    uint32_t end = timer_ms_exact() + ms;
     breathe(p, 1);
     for (;;) {
         int32_t left = (int32_t)(end - timer_ms());
@@ -3606,7 +3606,7 @@ static int waiter_add(volatile int* addr) {
 static int a_wait(volatile int* addr, int expected, int timeout_ms) {
     app_proc_t* p = cur();
     if (!p || !addr) return -1;
-    uint32_t end = timer_ms() + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
+    uint32_t end = timer_ms_exact() + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
     breathe(p, 1);                          /* paints, notices Ctrl+C / End task (may not return) */
     for (;;) {
         /* woken: straight back to the app (breathing first would yield) */
