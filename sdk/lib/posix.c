@@ -98,7 +98,8 @@ int fcntl(int fd, int cmd, ...) {
     if (KFD) {                                   /* the system's descriptors (version 25) */
         int r = cmd == F_DUPFD ? __banana->fd_dup(fd, (int)arg, 0)
               : cmd == F_DUPFD_CLOEXEC ? __banana->fd_dup(fd, (int)arg, BANANA_DUP_CLOEXEC)
-              : (cmd >= F_GETFD && cmd <= F_SETFL) ? __banana->fd_fcntl(fd, cmd, arg) : 0;
+              : (cmd >= F_GETFD && cmd <= F_SETFL) || cmd == F_ADD_SEALS || cmd == F_GET_SEALS
+                ? __banana->fd_fcntl(fd, cmd, arg) : 0;
         if (r < 0) { errno = -r; return -1; }
         return r;
     }
@@ -111,6 +112,17 @@ off_t lseek(int fd, off_t off, int whence) {
     if (__ufd_is(fd)) { errno = ESPIPE; return -1; }
     banana_fdinfo_t fi;
     if (KFD && __banana->fd_info(fd, &fi) == 0 && fi.type != BANANA_FD_FILE) { errno = ESPIPE; return -1; }
+    /* SEEK_DATA / SEEK_HOLE: no file here has holes - all of it is data, and
+     * the one hole is at its end (as Linux on a file system without them) */
+    if (whence == SEEK_DATA || whence == SEEK_HOLE) {
+        struct stat st;
+        if (fstat(fd, &st) != 0) return -1;
+        if (off < 0 || off >= st.st_size) { errno = ENXIO; return -1; }
+        off_t to = whence == SEEK_DATA ? off : st.st_size;
+        if (__banana->seek(fd, to, SEEK_SET) < 0) { errno = EINVAL; return -1; }
+        return to;
+    }
+    if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) { errno = EINVAL; return -1; }
     long r = __banana->seek(fd, off, whence);
     if (r < 0) { errno = fd <= 2 ? ESPIPE : EINVAL; return -1; }
     return r;

@@ -11,6 +11,7 @@
 
 #include <AK/ByteString.h>
 #include "BananaWebView.h"
+#include "WebUIPages.h"
 
 #include <AK/LexicalPath.h>
 #include <LibCore/System.h>
@@ -79,6 +80,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     Banana::prepare_environment();
     auto app = TRY(Banana::Application::create(arguments, OptionalNone {}));
+    // (about:history and about:version: the browser process answers them)
+    Banana::install_web_ui_pages(MUST(String::join(' ', arguments.strings)));
 
     auto const& options = Banana::Application::browser_options();
     if (options.headless_mode.has_value())

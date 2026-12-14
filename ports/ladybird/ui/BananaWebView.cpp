@@ -5,6 +5,7 @@
  */
 
 #include "BananaWebView.h"
+#include "WebUIPages.h"
 
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
@@ -14,6 +15,7 @@
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/HistoryStore.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebView/URL.h>
 
@@ -864,6 +866,18 @@ void BananaWebView::page_resized()
         reset_viewport_size(page_size);
     draw_page({});
     bwin_update(&m_window);
+}
+
+void BananaWebView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
+{
+    if (is_private() == WebView::IsPrivate::No)
+        history_store().record_visit(url, title, UnixDateTime::now(), transition);
+}
+
+void BananaWebView::did_change_visited_page_title(URL::URL const& url, String const& title)
+{
+    if (is_private() == WebView::IsPrivate::No)
+        history_store().update_title(url, title);
 }
 
 }

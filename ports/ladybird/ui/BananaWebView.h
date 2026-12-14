@@ -35,6 +35,9 @@ private:
 
     // ^ViewImplementation
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
+    // (the pages visited, for about:history)
+    virtual void did_visit_page(URL::URL const&, Optional<String> const& title, WebView::HistoryVisitTransition) override;
+    virtual void did_change_visited_page_title(URL::URL const&, String const& title) override;
 
     void pump_window_events();
     void handle_event(banana_event_t const&);

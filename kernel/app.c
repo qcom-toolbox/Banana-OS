@@ -1169,6 +1169,14 @@ static int a_fd_fcntl(int fd, int cmd, long arg) {
         f->flags = (f->flags & ~(KF_NONBLOCK | KF_APPEND)) | (arg & L_O_NONBLOCK ? KF_NONBLOCK : 0)
                  | (f->type == KF_FILE && (arg & L_O_APPEND) ? KF_APPEND : 0);
         return 0;
+#ifdef __x86_64__
+    case 1033:                                                  /* F_ADD_SEALS: a memory file's */
+        if (f->type != KF_SHM) return -22;
+        if (!(f->flags & KF_WRITE)) return -1;
+        return kshm_add_seals(f->shm, (int)arg);
+    case 1034:                                                  /* F_GET_SEALS */
+        return f->type == KF_SHM ? kshm_seals(f->shm) : -22;
+#endif
     }
     return -22;
 }
@@ -1292,8 +1300,9 @@ static int a_memfd_create(const char* name, unsigned int flags) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
     if (!p) return -1;
-    if (flags & ~(unsigned)(BANANA_MFD_CLOEXEC | 2)) return -22;        /* (2: MFD_ALLOW_SEALING - no seals here) */
+    if (flags & ~(unsigned)(BANANA_MFD_CLOEXEC | 2)) return -22;        /* (2: MFD_ALLOW_SEALING) */
     kshm_t* s = kshm_new(name);
+    if (s && !(flags & 2)) kshm_add_seals(s, KSHM_SEAL_SEAL);         /* (as Linux: no seals without it) */
     kfile_t* f = s ? kfile_new(KF_SHM, KF_READ | KF_WRITE) : NULL;
     if (!f) { kshm_put(s); return -12; }
     f->shm = s;
@@ -1314,6 +1323,7 @@ static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int 
     if ((flags & UVM_FIXED) || (addr && 0)) return -22; /* (a place of its own only) */
     if ((prot & UVM_WRITE) && !(f->flags & KF_WRITE)) return -13;
     if (prot & UVM_EXEC) return -1;                    /* EPERM: no code from a memory file */
+    if ((prot & UVM_WRITE) && (kshm_seals(f->shm) & KSHM_SEAL_WRITE)) return -1;   /* EPERM: sealed */
     uintptr_t a = kshm_map(f->shm, p->us, off, len, prot ? prot : UVM_READ);
     return a ? (long)a : -12;
 #else

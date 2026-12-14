@@ -6,7 +6,10 @@ processes share with:
   - selftest pipes: the kernel's own checks (pipes, socket pairs, the
     descriptors in flight, memory files);
   - posixtest ipc: from an app - a memory file written, mapped twice,
-    passed along a socket pair with a pipe's end, and across fork;
+    passed along a socket pair with a pipe's end, and across fork; a
+    socket pair's end passed to a child that waits on it (epoll, poll);
+    a sealed memory file as Ladybird's large messages go (seals,
+    SEEK_HOLE, a read-only mapping);
   - numbers (posixtest ipcbench, 3 runs): 1000 socket pair round trips,
     the same with a descriptor each, 8 MiB through a pipe against a
     memory file; and a bash coprocess echoing 500 lines through pipes.
@@ -42,7 +45,7 @@ checks = [('bash coprocess: 500 lines there and back', has(r'coproc-us \d+'))]
 if not a.before:
     checks = [
         ('selftest pipes: the kernel\'s checks pass', has(r'selftest: \d+ passed, 0 failed') and has(r'memfd: ')),
-        ('posixtest ipc: 5 passed, 0 failed', has(r'posixtest: 5 passed, 0 failed')),
+        ('posixtest ipc: 7 passed, 0 failed', has(r'posixtest: 7 passed, 0 failed')),
         ('posixtest ipcbench: three runs', len(re.findall(r'ipc-bench memfd8m-us \d+', text)) == 3),
     ] + checks
 bad = 0

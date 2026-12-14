@@ -13,6 +13,8 @@ image), or with --ladybird a build of it fetched into the VM:
    Ladybird on this machine): the page in a Banana OS window;
    Ctrl+L, an address typed and Enter go to a second page; Page Down scrolls
    it (the screen, by QEMU's screendump, checked at each step);
+ - about:history in the window: the browser process answers the page, which
+   lists the two pages visited (it no longer stays at "Loading history...");
  - numbers: the time to the page's text; the time from the command to the
    window showing the page's title, against the kernel's browser (the same
    page, the same machine); the memory the browser takes.
@@ -160,6 +162,11 @@ def main():
         r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page2.html'", 'sleep 2', 'echo SHOT-typed', 'sleep 3',
         r"guikeys '\n'", 'sleep 80', 'echo SHOT-page2', 'sleep 3',
         r"guikeys '\e[6~'", 'sleep 30', 'echo SHOT-scrolled', 'sleep 3',
+        # Ladybird's own history page, answered by the browser process (ports/ladybird/ui/WebUIPages.cpp)
+        r"guikeys '\x0c'", 'sleep 3', "guikeys 'about:history'", 'sleep 2', r"guikeys '\n'",
+        f's={US}; until grep -q "^win .* History - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; '
+        f'do sleep 0.5; done; echo "history-us $(( {US} - s ))"',
+        'sleep 25', 'echo SHOT-history', 'sleep 3',
         'cat /tmp/lb.log',
     ]
     args = [sys.executable, str(ROOT / 'tools/serialtest.py'), '--log', str(log), '--boot-timeout', '900',
@@ -242,6 +249,12 @@ def main():
     scrolled = page_color('scrolled', 400, 300)
     check('window: Page Down scrolled it', scrolled is not None and page_color('page2', 400, 300) is not None
           and sum(scrolled) < sum(page_color('page2', 400, 300)) - 30)
+    # about:history: its entries (a time, the favicon, the title) start at the left, under the search box; the
+    # "Loading history..." it showed while nothing answered it (and its empty state) are centered text
+    history = shots.get('history')
+    ink = sum(1 for x in range(20, 220) for y in range(140, 330) if sum(pixel(history, x, y)) < 3 * 170) if history else 0
+    check(f'window: about:history lists the pages visited, not "Loading history..." ({ink} dark pixels at the left)',
+          num(r'history-us (\d+)') is not None and num(r'history-us (\d+)') < 120000000 and ink > 60)
     check('window: no script errors', 'Unhandled JavaScript exception' not in text)
 
     mem0 = re.search(r'mem0 Mem:\s+\d+\s+(\d+)', text)

@@ -1432,6 +1432,87 @@ static void t_ipc(void) {
     if (n) close(got[0]);
     snprintf(note, sizeof(note), "child status %#x", st2);
     check("fork: a child's memory file passed back, both write the same pages", ok, note);
+    /* a socket pair's end passed along another to a child, which waits on it
+     * with epoll and poll and answers there: how Ladybird opens a channel
+     * after startup (IPC::Transport::create_paired, async_connect_to_web_ui) */
+    int ch[2] = { -1, -1 }, pr[2] = { -1, -1 };
+    ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ch) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) {
+        close(ch[0]);
+        struct pollfd pf = { ch[1], POLLIN, 0 };
+        if (poll(&pf, 1, 10000) != 1) _exit(20);
+        char cb[16], ctl[CMSG_SPACE(4 * sizeof(int))];
+        struct iovec io = { cb, sizeof(cb) };
+        struct msghdr m;
+        memset(&m, 0, sizeof(m));
+        m.msg_iov = &io;
+        m.msg_iovlen = 1;
+        m.msg_control = ctl;
+        m.msg_controllen = sizeof(ctl);
+        if (recvmsg(ch[1], &m, MSG_CMSG_CLOEXEC | MSG_DONTWAIT) != 1) _exit(21);
+        struct cmsghdr* c = CMSG_FIRSTHDR(&m);
+        if (!c || c->cmsg_type != SCM_RIGHTS || c->cmsg_len != CMSG_LEN(sizeof(int))) _exit(22);
+        int t;
+        memcpy(&t, CMSG_DATA(c), sizeof(int));
+        if (!(fcntl(t, F_GETFD) & FD_CLOEXEC)) _exit(23);
+        if (fcntl(t, F_SETFL, fcntl(t, F_GETFL) | O_NONBLOCK) != 0) _exit(24);
+        /* epoll with an eventfd beside it (Ladybird's poller) */
+        int ep = epoll_create1(EPOLL_CLOEXEC), ev = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        struct epoll_event e1 = { EPOLLIN, { .u64 = 1 } }, e2 = { EPOLLIN | EPOLLRDHUP, { .u64 = 2 } }, got2[4];
+        if (ep < 0 || ev < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e1) || epoll_ctl(ep, EPOLL_CTL_ADD, t, &e2)) _exit(25);
+        int k = epoll_wait(ep, got2, 4, 10000);
+        if (k != 1 || got2[0].data.u64 != 2 || !(got2[0].events & EPOLLIN)) _exit(26);
+        if (read(t, cb, sizeof(cb)) != 4 || memcmp(cb, "ping", 4)) _exit(27);
+        if (write(t, "pong", 4) != 4) _exit(28);
+        /* and plain poll for the next */
+        pf.fd = t;
+        pf.revents = 0;
+        if (poll(&pf, 1, 10000) != 1 || !(pf.revents & POLLIN)) _exit(29);
+        if (read(t, cb, sizeof(cb)) != 3 || memcmp(cb, "bye", 3)) _exit(30);
+        _exit(0);
+    }
+    int pongs = 0;
+    st2 = -1;
+    ok = ok && pid > 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pr) == 0;
+    ok = ok && send_fds(ch[0], "c", &pr[1], 1) == 1;
+    if (pr[1] >= 0) close(pr[1]);                         /* (only the child's copy now) */
+    ok = ok && write(pr[0], "ping", 4) == 4;
+    struct pollfd pp2 = { pr[0], POLLIN, 0 };
+    ok = ok && poll(&pp2, 1, 10000) == 1 && read(pr[0], b, sizeof(b)) == 4 && !memcmp(b, "pong", 4) && ++pongs;
+    ok = ok && write(pr[0], "bye", 3) == 3;
+    ok = pid > 0 && waitpid(pid, &st2, 0) == pid && WIFEXITED(st2) && WEXITSTATUS(st2) == 0 && ok;
+    if (pr[0] >= 0) close(pr[0]);
+    if (ch[0] >= 0) { close(ch[0]); close(ch[1]); }
+    snprintf(note, sizeof(note), "child status %#x, %d pong", st2, pongs);
+    check("a socket pair's end passed to a child: epoll, poll and both ways on it", ok, note);
+
+    /* a large message's payload, as Ladybird's IPC sends one: a memory file
+     * written and sealed, passed along, and checked by the receiver (sealed,
+     * its size, no holes) before it maps it read-only */
+    int pm2 = memfd_create("payload", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    int seal4 = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
+    ok = pm2 >= 0 && fcntl(pm2, F_GET_SEALS) == 0 && ftruncate(pm2, 10000) == 0 && pwrite(pm2, "big message", 11, 9000) == 11;
+    ok = ok && fcntl(pm2, F_ADD_SEALS, seal4 | F_SEAL_SEAL) == 0 && fcntl(pm2, F_GET_SEALS) == (seal4 | F_SEAL_SEAL);
+    ok = ok && write(pm2, "x", 1) == -1 && ftruncate(pm2, 20000) == -1 && errno == EPERM;   /* (the write: EIO here) */
+    ok = ok && fcntl(pm2, F_ADD_SEALS, F_SEAL_GROW) == -1 && errno == EPERM;
+    ok = ok && mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, pm2, 0) == MAP_FAILED;
+    int sp2[2] = { -1, -1 }, got2 = -1;
+    ok = ok && socketpair(AF_UNIX, SOCK_STREAM, 0, sp2) == 0 && send_fds(sp2[0], "p", &pm2, 1) == 1;
+    ok = ok && recv_fds(sp2[1], b, sizeof(b), &got2, &n, &fl, 1) == 1 && n == 1;
+    ok = ok && (fcntl(got2, F_GET_SEALS) & seal4) == seal4 && fstat(got2, &st) == 0 && st.st_size == 10000 && st.st_blksize == 4096;
+    ok = ok && lseek(got2, 0, SEEK_HOLE) == 10000 && lseek(got2, 5, SEEK_DATA) == 5 && lseek(got2, 10000, SEEK_HOLE) == -1 && errno == ENXIO;
+    char* pm3 = ok ? mmap(NULL, 10000, PROT_READ, MAP_SHARED, got2, 0) : MAP_FAILED;
+    ok = ok && pm3 != MAP_FAILED && !memcmp(pm3 + 9000, "big message", 11);
+    if (pm3 != MAP_FAILED) munmap(pm3, 10000);
+    /* without MFD_ALLOW_SEALING: sealed against seals, as on Linux */
+    int pm4 = memfd_create("plain", 0);
+    ok = ok && pm4 >= 0 && fcntl(pm4, F_GET_SEALS) == F_SEAL_SEAL && fcntl(pm4, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EPERM;
+    if (pm4 >= 0) close(pm4);
+    if (got2 >= 0) close(got2);
+    if (pm2 >= 0) close(pm2);
+    if (sp2[0] >= 0) { close(sp2[0]); close(sp2[1]); }
+    check("a large message's memory file: sealed, passed, checked (SEEK_HOLE), mapped", ok, "");
     close(sp[0]);
     close(sp[1]);
     if (m1 != MAP_FAILED) munmap(m1, 3 * 4096);

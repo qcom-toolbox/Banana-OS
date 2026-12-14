@@ -14,11 +14,13 @@ struct kshm {
     uint32_t     pages, cap;           /* pages made; room in phys[] */
     uint64_t*    phys;                 /* each page's address (the kernel's: identity) */
     int          maps;                 /* mappings of it now (kshm_map - kshm_unmap / release) */
+    int          wmaps;                /* ... of them writable (no KSHM_SEAL_WRITE while there are) */
+    int          seals;                /* KSHM_SEAL_* */
     char         name[32];
 };
 
 #define MAPS 2048
-typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages; uint64_t frame0; kshm_t* s; } map_t;
+typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages; uint64_t frame0; kshm_t* s; int w; } map_t;
 static map_t g_map[MAPS];
 static spinlock_t g_map_lock;
 static volatile uint64_t g_total;      /* bytes of pages all memory files hold */
@@ -47,6 +49,20 @@ void kshm_put(kshm_t* s) {
 }
 
 uint64_t kshm_size(kshm_t* s) { return s ? s->size : 0; }
+
+int kshm_seals(kshm_t* s) { return s ? s->seals : 0; }
+
+int kshm_add_seals(kshm_t* s, int seals) {
+    if (!s) return -9;
+    if (seals & ~(KSHM_SEAL_SEAL | KSHM_SEAL_SHRINK | KSHM_SEAL_GROW | KSHM_SEAL_WRITE)) return -22;
+    uintptr_t fl = spin_lock_irq(&s->lock);
+    int rc = 0;
+    if (s->seals & KSHM_SEAL_SEAL) rc = -1;
+    else if ((seals & KSHM_SEAL_WRITE) && s->wmaps) rc = -16;
+    else s->seals |= seals;
+    spin_unlock_irq(&s->lock, fl);
+    return rc;
+}
 uint64_t kshm_total(void) { return g_total; }
 
 int kshm_resize(kshm_t* s, uint64_t size) {
@@ -55,6 +71,10 @@ int kshm_resize(kshm_t* s, uint64_t size) {
     uint32_t want = (uint32_t)((size + 4095) / 4096);
     uintptr_t fl = spin_lock_irq(&s->lock);
     uint32_t have = s->pages;
+    if ((size < s->size && (s->seals & KSHM_SEAL_SHRINK)) || (size > s->size && (s->seals & KSHM_SEAL_GROW))) {
+        spin_unlock_irq(&s->lock, fl);
+        return -1;
+    }
     if (want < have && s->maps) { spin_unlock_irq(&s->lock, fl); return -16; }   /* (mapped: its pages stay) */
     if (want <= have) {
         /* smaller: the pages past the end go; the last one's tail is cleared
@@ -147,6 +167,7 @@ long kshm_read(kshm_t* s, uint64_t pos, void* buf, unsigned long n) {
 
 long kshm_write(kshm_t* s, uint64_t pos, const void* buf, unsigned long n) {
     if (!s) return -9;
+    if (s->seals & KSHM_SEAL_WRITE) return -1;
     if (!n) return 0;
     if (pos + n < pos || pos + n > KSHM_MAX_BYTES) return -27;
     if (pos + n > s->size) {
@@ -161,8 +182,11 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
     uint64_t pages64 = (len + 4095) / 4096, first64 = off / 4096;
     uintptr_t fl = spin_lock_irq(&s->lock);
     if (first64 + pages64 > s->pages) { spin_unlock_irq(&s->lock, fl); return 0; }   /* (past its end: Linux's SIGBUS - refused here) */
+    int w = (prot & UVM_WRITE) != 0;
+    if (w && (s->seals & KSHM_SEAL_WRITE)) { spin_unlock_irq(&s->lock, fl); return 0; }
     uint32_t first = (uint32_t)first64, pages = (uint32_t)pages64;
     s->maps++;                                       /* (its pages stay while it is being mapped) */
+    s->wmaps += w;
     uint64_t* frames = s->phys + first;
     uint64_t frame0 = frames[0];
     spin_unlock_irq(&s->lock, fl);
@@ -182,7 +206,7 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
         for (int i = 0; i < MAPS && slot < 0; i++)
             if (!g_map[i].s) {
                 slot = i;
-                g_map[i] = (map_t){ us, a, pages, frame0, s };
+                g_map[i] = (map_t){ us, a, pages, frame0, s, w };
             }
         spin_unlock_irq(&g_map_lock, fl);
         if (slot < 0) { uvm_unmap_frames(us, a, pages, frame0); a = 0; }
@@ -190,6 +214,7 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
     if (!a) {
         fl = spin_lock_irq(&s->lock);
         s->maps--;
+        s->wmaps -= w;
         spin_unlock_irq(&s->lock, fl);
         return 0;
     }
@@ -202,6 +227,7 @@ static void let_go(map_t m, int unmap) {
     if (unmap) uvm_unmap_frames(m.us, m.addr, m.pages, m.frame0);
     uintptr_t fl = spin_lock_irq(&m.s->lock);
     m.s->maps--;
+    m.s->wmaps -= m.w;
     spin_unlock_irq(&m.s->lock, fl);
     kshm_put(m.s);
 }
@@ -256,6 +282,16 @@ void kshm_tests(void (*report)(const char*, int, const char*)) {
     kshm_ref(s);
     kshm_put(s);
     CHECK(kshm_resize(s, 4096) == 0);
+    kshm_put(s);
+    CHECK(kshm_total() == t0);
+    /* seals: what Ladybird's IPC does with a large message (written, then sealed) */
+    s = kshm_new("seals");
+    CHECK(s && kshm_write(s, 0, "payload", 7) == 7 && kshm_seals(s) == 0);
+    CHECK(kshm_add_seals(s, KSHM_SEAL_WRITE | KSHM_SEAL_SHRINK | KSHM_SEAL_GROW | KSHM_SEAL_SEAL) == 0);
+    CHECK(kshm_seals(s) == (KSHM_SEAL_WRITE | KSHM_SEAL_SHRINK | KSHM_SEAL_GROW | KSHM_SEAL_SEAL));
+    CHECK(kshm_write(s, 0, "x", 1) == -1 && kshm_resize(s, 4) == -1 && kshm_resize(s, 9000) == -1);
+    CHECK(kshm_read(s, 0, buf, 16) == 7 && !memcmp(buf, "payload", 7) && kshm_size(s) == 7);
+    CHECK(kshm_add_seals(s, KSHM_SEAL_GROW) == -1 && kshm_add_seals(s, 64) == -22);
     kshm_put(s);
     CHECK(kshm_total() == t0);
 #undef CHECK

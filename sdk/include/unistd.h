@@ -17,6 +17,10 @@ extern "C" {
 #define _POSIX_MONOTONIC_CLOCK 200809L
 off_t   lseek(int fd, off_t off, int whence);
 int     isatty(int fd);
+#ifndef SEEK_DATA
+#define SEEK_DATA 3                       /* (lseek: the next data, the next hole - Linux's) */
+#define SEEK_HOLE 4
+#endif
 #ifndef SEEK_SET
 #define SEEK_SET 0
 #define SEEK_CUR 1
