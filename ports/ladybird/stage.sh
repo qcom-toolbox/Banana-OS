@@ -7,7 +7,8 @@
 # Banana OS mounts the image's copy at /opt/ladybird (fs/fsdisk.c).
 #
 # Environment: OUT_BUILD (build-ladybird.sh's OUT; default build/ladybird),
-# LADYBIRD_DEPS (as for build-deps.sh), STRIP (default strip).
+# LADYBIRD_DEPS (as for build-deps.sh), STRIP (default strip), CA_BUNDLE (the
+# certificates https trusts; default the build machine's ca-certificates).
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
@@ -16,6 +17,9 @@ B=${OUT_BUILD:-$HERE/build/ladybird}
 DEPS=${LADYBIRD_DEPS:-$HERE/build/installed}
 LB=${LADYBIRD_SOURCE:-$ROOT/ports/libjs/src/ladybird-480fdb1da07946a6230a089aed32876638e657b0}
 STRIP=${STRIP:-strip}
+CA_BUNDLE=${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+CA_COPYRIGHT=${CA_COPYRIGHT:-/usr/share/doc/ca-certificates/copyright}
+[ -s "$CA_BUNDLE" ] || { echo "ladybird stage: no certificate bundle at $CA_BUNDLE (CA_BUNDLE=..., or install ca-certificates)" >&2; exit 1; }
 PROGRAMS="ladybird ladybird-render ladybird-net ladybird-image ladybird-gpu ladybird-hub ladybird-probe"
 for p in $PROGRAMS; do
     [ -f "$B/bin/$p" ] || { echo "ladybird stage: no $B/bin/$p (build-ladybird.sh)" >&2; exit 1; }
@@ -27,6 +31,11 @@ for p in $PROGRAMS; do
     chmod 755 "$OUT/bin/$p"
 done
 cp -r "$B/share/Lagom" "$OUT/share/"
+# the certificates https trusts (Mozilla's, as the build machine has them):
+# Banana OS keeps no store of its own; ladybird-net reads this one
+mkdir -p "$OUT/share/certs"
+cp "$CA_BUNDLE" "$OUT/share/certs/cacert.pem"
+[ -f "$CA_COPYRIGHT" ] && cp "$CA_COPYRIGHT" "$OUT/share/licenses/ca-certificates"
 cp "$LB/LICENSE" "$OUT/share/licenses/ladybird"
 if [ -d "$DEPS/x64-banana/share" ]; then
     for c in "$DEPS"/x64-banana/share/*/copyright; do

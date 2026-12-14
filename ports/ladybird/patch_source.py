@@ -108,6 +108,24 @@ PATCHES = [
     ('Services/WebContent/CMakeLists.txt',
      'PRIVATE ../RendererSandboxLinux.cpp)',
      'PRIVATE $<$<NOT:$<BOOL:${BANANA_OS}>>:../RendererSandboxLinux.cpp>)'),
+    # Trusted certificates: Linux reads the system's bundle (/etc/ssl/...);
+    # Banana OS keeps none, so ladybird-net takes the one staged with the
+    # programs (stage.sh: share/certs/cacert.pem). Without it every https
+    # site failed ("the server's certificate is self-signed").
+    ('Services/RequestServer/main.cpp',
+     '#include <AK/ByteString.h>\n',
+     '#include <AK/ByteString.h>\n#include <AK/LexicalPath.h>\n'),
+    ('Services/RequestServer/main.cpp',
+     '#endif\n\n    SandboxContext sandbox_context {',
+     '#endif\n#if defined(LADYBIRD_BANANA)\n'
+     '    if (certificates.is_empty()) {\n'
+     '        if (auto executable = Core::System::current_executable_path(); !executable.is_error()) {\n'
+     '            auto bundle = LexicalPath(executable.value()).parent().parent().append("share/certs/cacert.pem"sv).string();\n'
+     '            if (!Core::System::access(bundle, R_OK).is_error())\n'
+     '                certificates.append(bundle);\n'
+     '        }\n'
+     '    }\n'
+     '#endif\n\n    SandboxContext sandbox_context {'),
     # LibWebView's Linux-only sources (Bluetooth, FIDO HID, the audio and
     # camera daemons) - Banana builds the generic ones
     ('Libraries/LibWebView/CMakeLists.txt',
