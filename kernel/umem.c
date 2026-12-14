@@ -88,6 +88,22 @@ static int pool_take(uint32_t bytes) {
         if(g_pool_limit>(1024u<<20))g_pool_limit=1024u<<20;
     }
     int ok=bytes<=g_pool_limit-g_pool_used;
+    if(!ok){
+        /* Not room under the first measure: the pool may grow while the
+         * system keeps a reserve free - 64 MiB, or an eighth of the heap on
+         * a big machine (cached file data counts as free; the heap evicts it).
+         * Measured once only, the limit hung on what was free at the first
+         * renderer: with 512 MiB (CI) that was about 93 MiB, and a page of
+         * 74 MiB left a second renderer no room for its 18 MiB while the
+         * system still had 109 MiB free. */
+        int64_t free=(int64_t)(kheap_total_bytes()-kheap_used_bytes())+fs_evictable_bytes();
+        int64_t keep=kheap_total_bytes()/8u;
+        if(keep<(64<<20))keep=64<<20;
+        int64_t cap=free+(int64_t)g_pool_used-keep;
+        if(cap>(1024<<20))cap=1024<<20;
+        if(cap>(int64_t)g_pool_limit)g_pool_limit=(uint32_t)cap;
+        ok=bytes<=g_pool_limit-g_pool_used;
+    }
     if(ok)g_pool_used+=bytes;
     spin_unlock_irq(&g_pool_lock,flags);return ok;
 }

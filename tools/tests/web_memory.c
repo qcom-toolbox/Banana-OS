@@ -14,7 +14,7 @@ extern void exit(int);
 static uint32_t mock_heap_used;
 static uint32_t mock_heap_total=128u<<20;
 uint32_t kheap_total_bytes(void){return mock_heap_total;}
-uint32_t kheap_used_bytes(void){return mock_heap_used;}
+uint32_t kheap_used_bytes(void){return mock_heap_used+g_pool_used;}   /* (the pool's blocks come from the heap) */
 static uint32_t mock_evictable;   /* file data cached from the disk: the heap evicts it when short */
 uint32_t fs_evictable_bytes(void){return mock_evictable;}
 static int checks;
@@ -57,6 +57,16 @@ int main(void){
     g_pool_limit=0;g_pool_used=0;mock_heap_used=96u<<20;mock_evictable=64u<<20;
     CHECK(pool_take(0)&&g_pool_limit==(48u<<20));
     mock_evictable=0;
+    /* memory freed after the first measure lets the pool grow, while the
+     * system keeps 64 MiB free (an eighth of the heap when that is more) */
+    g_pool_limit=0;g_pool_used=0;mock_heap_used=96u<<20;
+    CHECK(pool_take(0)&&g_pool_limit==(16u<<20));
+    CHECK(pool_take(16u<<20)&&!pool_take(4096));          /* free 16: nothing to spare */
+    CHECK(g_pool_limit==(16u<<20));
+    mock_heap_used=32u<<20;                                /* 64 MiB given back by others */
+    CHECK(pool_take(8u<<20)&&g_pool_limit==(32u<<20));    /* free 80 + pool 16 - 64 */
+    CHECK(!pool_take(9u<<20)&&pool_take(8u<<20));         /* free 72 + pool 24 - 64: 8 MiB left */
+    CHECK(g_pool_used==(32u<<20)&&g_pool_limit==(32u<<20));
     g_pool_limit=0;g_pool_used=0;mock_heap_used=0;
     mock_heap_total=3u<<30;
     umem_web_pool_init();

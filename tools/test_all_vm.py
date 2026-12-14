@@ -25,6 +25,16 @@ RUNS = {
 }
 
 
+# name -> a folder the image must have, or the test is skipped (not failed)
+NEEDS = {'ladybird': '/ladybird'}                # (an image made with LADYBIRD_DIR)
+
+
+def image_has(iso, path):
+    r = subprocess.run(['xorriso', '-indev', iso, '-find', path, '-maxdepth', '0'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return r.returncode == 0
+
+
 def discover():
     runs = []
     for f in sorted((ROOT / 'tools').glob('test_*_vm.py')):
@@ -59,6 +69,10 @@ def main():
         for label, _, f, extra, takes_iso in runs:
             print(f'{label:22} {f.relative_to(ROOT)} {" ".join(extra)}' + ('' if takes_iso else '   (its own image: Banana_OS.iso)'))
         return 0
+    skipped = [r for r in runs if r[1] in NEEDS and not image_has(iso, NEEDS[r[1]])]
+    runs = [r for r in runs if r not in skipped]
+    for r in skipped:
+        print(f'SKIP {r[0]:22} (the image has no {NEEDS[r[1]]})')
     out = ROOT / 'build/logs/all'
     out.mkdir(parents=True, exist_ok=True)
 
@@ -91,6 +105,8 @@ def main():
     bad = [r for r in results if not r[1]]
     with open(out / 'summary.md', 'w') as s:
         s.write(f'# VM tests: {len(results) - len(bad)} of {len(results)} passed\n\nImage: `{iso}`\n\n| test | result | time | checks ok | failed |\n|---|---|---|---|---|\n')
+        for r in skipped:
+            s.write(f'| {r[0]} | skipped: the image has no {NEEDS[r[1]]} | | | |\n')
         for label, ok, rc, sec, passes, fails in results:
             s.write(f'| {label} | {"pass" if ok else "FAIL (" + str(rc) + ")"} | {sec:.0f} s | {passes} | '
                     + '; '.join(x.strip()[:80].replace('|', '/') for x in fails[:3]) + ' |\n')

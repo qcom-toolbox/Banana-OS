@@ -176,7 +176,8 @@ being listed. `RUNS` in the script lists the tests that need arguments of their
 own, or more than one run:
 - `test_os_vm.py`, 64-bit and `--32`;
 - `test_network_vm.py --model e1000`;
-- the Ladybird dependency test, only with `--with ladybird_deps`.
+- the Ladybird dependency test, only with `--with ladybird_deps`;
+- the Ladybird test, skipped when the image has no `/ladybird` (made without `LADYBIRD_DIR`).
 
 ```
 tools/test_all_vm.py --iso Banana_OS.iso            # one at a time
