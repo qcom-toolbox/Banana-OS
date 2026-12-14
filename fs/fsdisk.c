@@ -413,6 +413,8 @@ static int iso_op_append(void* c, uint32_t n, uint32_t o, const void* d, uint32_
 static int iso_op_create(void* c, uint32_t p, const char* nm, int d, uint32_t* n) { (void)c; (void)p; (void)nm; (void)d; (void)n; return -1; }
 static int iso_op_remove(void* c, uint32_t n, int d) { (void)c; (void)n; (void)d; return -1; }
 static int iso_op_rename(void* c, uint32_t n, int d, uint32_t p, const char* nm) { (void)c; (void)n; (void)d; (void)p; (void)nm; return -1; }
+int fsdisk_image_mount(int mnt) { return mnt > 0 && g_iso && g_iso->mnt == mnt; }
+
 static void iso_op_unmount(void* ctx) {
     isovol_t* v = (isovol_t*)ctx;
     if (g_iso == v) g_iso = NULL;

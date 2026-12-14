@@ -751,6 +751,24 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int p
     return (uintptr_t)a;
 }
 
+int uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n) {
+    if (!us || !n || (va & 4095) || !in_region(va, (uint64_t)n * 4096u) || us->vm_budget) return -1;
+    uintptr_t f = rw_write_lock_irq(&us->vm_lock);
+    int i = vma_at(us, va), rc = 0;
+    if (i < 0 || us->vma[i].end < va + (uint64_t)n * 4096u || (us->vma[i].prot & UVM_DEV)) rc = -1;
+    for (uint32_t k = 0; !rc && k < n; k++) {
+        if (!pages[k]) continue;
+        uint64_t* pte = vm_pte(us, va + (uint64_t)k * 4096u, 1, NULL);
+        if (!pte) { rc = k ? -2 : -1; break; }
+        if (*pte) continue;                               /* (taken: left as it is) */
+        if (upage_ref(pages[k]) != 0) { rc = k ? -2 : -1; break; }
+        *pte = (uint64_t)(uintptr_t)pages[k] | pte_bits(us->vma[i].prot, P_COW);
+        us->vm_pages++;
+    }
+    rw_write_unlock_irq(&us->vm_lock, f);
+    return rc;
+}
+
 int uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) {
     if (!us || !n || (addr & 4095) || !in_region(addr, (uint64_t)n * 4096u)) return -1;
     uint64_t len = (uint64_t)n * 4096u;
@@ -1264,6 +1282,7 @@ int       uvm_owns_str(uspace_t* us, const char* s) { (void)us; (void)s; return 
 int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* on_disk) { (void)us; (void)m; (void)addr; (void)err; (void)on_disk; return 0; }
 uint64_t  uvm_resident(uspace_t* us) { (void)us; return 0; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc) { (void)us; (void)frames; (void)n; (void)prot; (void)wc; return 0; }
+int uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n) { (void)us; (void)va; (void)pages; (void)n; return -1; }
 int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) { (void)us; (void)addr; (void)n; (void)frame0; return -1; }
 uint32_t  uvm_page_out_all(int force, uint32_t max) { (void)force; (void)max; return 0; }
 void      uvm_pack_init(void) {}

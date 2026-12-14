@@ -38,6 +38,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "smp.h"
 #include "spinlock.h"
 #include "zswap.h"
+#include "upage.h"
 #include "webview.h"
 #include "browser.h"
 #include "font.h"
@@ -5381,7 +5382,7 @@ static void teardown(app_proc_t* p);
 static void stop_threads(app_proc_t* p);
 #ifdef __x86_64__
 static int  load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
-                         char** envp, char* err, int ecap);
+                         char** envp, char* err, int ecap, int fi);
 static uint64_t elf_span(const uint8_t* f, uint32_t size);
 #endif
 
@@ -5715,7 +5716,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->mem = p->us ? umem_create(p->us) : NULL;
     p->stack = NULL;
     char err[96];
-    int load_rc = !p->mem ? -12 : load_program(p, (const uint8_t*)f->content, f->size, argc, kargv, kenv, err, sizeof(err));
+    int load_rc = !p->mem ? -12 : load_program(p, (const uint8_t*)f->content, f->size, argc, kargv, kenv, err, sizeof(err), fi);
     fs_unpin(fi);
     kfree(kenv);
     if (load_rc) {
@@ -6998,12 +6999,118 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
 
 #define LOAD_WINDOW (4u << 20)
 
+/* ── programs' code, shared ─────────────────────────────────────────────
+ * A program on the image's read-only folder (/opt/ladybird: its files
+ * never change while it is mounted) runs from the same code in every
+ * process: the pages of its read-only segments that no relocation touches
+ * are made once, here, and each process gets them copy-on-write (as a
+ * fork's) instead of a copy of its own. Ladybird's page process has 131 MB
+ * of code: a new page copied all of it, and held a core while it did. A
+ * program no process has run for a minute gives its pages back (fs_trim),
+ * or at once when memory runs short (the kernel heap's reclaim). */
+#define XT_MAX 12
+typedef struct {
+    int used, fi, mnt;
+    uint32_t node, size, n, last;
+    uintptr_t first;                    /* (the first page's link address) */
+    void** pages;                       /* (NULL: a page of zeros) */
+} xtext_t;
+static xtext_t g_xt[XT_MAX];
+static spinlock_t g_xt_lock = SPINLOCK_INIT;
+
+static void xt_free(xtext_t* x) {
+    for (uint32_t k = 0; x->pages && k < x->n; k++) if (x->pages[k]) upage_free(x->pages[k]);
+    kfree(x->pages);
+}
+
+/* 1 if no process maps any of x's pages now */
+static int xt_unused(const xtext_t* x) {
+    for (uint32_t k = 0; k < x->n; k++) if (x->pages[k] && upage_refs(x->pages[k]) > 1) return 0;
+    return 1;
+}
+
+uint32_t app_code_trim(uint32_t idle_ms) {
+    uint32_t now = timer_ms(), freed = 0;
+    for (;;) {
+        xtext_t gone = { 0 };
+        uintptr_t fl = spin_lock_irq(&g_xt_lock);
+        for (int i = 0; i < XT_MAX && !gone.used; i++)
+            if (g_xt[i].used && now - g_xt[i].last >= idle_ms && xt_unused(&g_xt[i])) { gone = g_xt[i]; g_xt[i].used = 0; }
+        spin_unlock_irq(&g_xt_lock, fl);
+        if (!gone.used) return freed;
+        freed += gone.n * 4096u;
+        xt_free(&gone);
+    }
+}
+
+/* [*s, *e) less [qs, qe): the bigger side of it that is left */
+static void xt_cut(uintptr_t* s, uintptr_t* e, uintptr_t qs, uintptr_t qe) {
+    if (qe <= *s || qs >= *e) return;
+    uintptr_t left = qs > *s ? qs - *s : 0, right = *e > qe ? *e - qe : 0;
+    if (left >= right) *e = *s + left;
+    else *s = qe;
+}
+
+/* the shared pages of file fi's link range first..first+n pages (made now if
+ * no process has them): the table, or NULL (then each gets a copy) */
+static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n) {
+    uintptr_t fl = spin_lock_irq(&g_xt_lock);
+    for (int i = 0; i < XT_MAX; i++) {
+        xtext_t* x = &g_xt[i];
+        if (x->used && x->fi == fi && x->mnt == file->mnt && x->node == file->node && x->size == file->size &&
+            x->first == first && x->n == n) {
+            x->last = timer_ms();
+            void* const* pg = x->pages;
+            spin_unlock_irq(&g_xt_lock, fl);
+            return pg;                                    /* (its table stays: the process holds its pages now) */
+        }
+    }
+    spin_unlock_irq(&g_xt_lock, fl);
+    fs_set_code_trim(app_code_trim);                      /* (fs_trim: unused ones give their pages back) */
+    xtext_t x = { 1, fi, file->mnt, file->node, file->size, n, timer_ms(), first, NULL };
+    x.pages = (void**)kmalloc(n * sizeof(void*));
+    if (!x.pages) return NULL;
+    memset(x.pages, 0, n * sizeof(void*));
+    for (uint32_t k = 0; k < n; k++) {
+        if ((k & 255) == 255) task_yield();               /* (the others get turns while it is made) */
+        uint8_t* pg = (uint8_t*)upage_alloc();
+        if (!pg) { xt_free(&x); return NULL; }
+        elf_image_read(f, eh, first + (uintptr_t)k * 4096u, 4096, pg);
+        const uint64_t* q = (const uint64_t*)pg;
+        int zero = 1;
+        for (int w = 0; w < 512; w++) if (q[w]) { zero = 0; break; }
+        if (zero) upage_free(pg);
+        else x.pages[k] = pg;
+    }
+    xtext_t old = { 0 };
+    void* const* pg = x.pages;
+    fl = spin_lock_irq(&g_xt_lock);
+    int slot = -1;
+    for (int i = 0; i < XT_MAX; i++) {
+        xtext_t* y = &g_xt[i];
+        if (y->used && y->fi == fi && y->mnt == x.mnt && y->node == x.node && y->size == x.size && y->first == first && y->n == n) {
+            slot = -2; pg = y->pages; break;              /* (another process made it meanwhile) */
+        }
+        if (!y->used) { if (slot == -1) slot = i; }
+    }
+    if (slot == -1) {                                     /* (full: the one used longest ago goes - its users keep their pages) */
+        slot = 0;
+        for (int i = 1; i < XT_MAX; i++) if (g_xt[i].last - g_xt[slot].last > 0x80000000u) slot = i;
+        old = g_xt[slot];
+    }
+    if (slot >= 0) g_xt[slot] = x;
+    spin_unlock_irq(&g_xt_lock, fl);
+    if (slot == -2) xt_free(&x);
+    if (old.used) xt_free(&old);
+    return pg;
+}
+
 /* 64-bit: ELF file f into p's space at `at` (where its lowest segment
  * goes), relocated as load_elf does - LOAD_WINDOW bytes of the image at a
  * time, so a big program (the 60 MB LibJS renderer) needs no image-sized
  * block of kernel memory, and pages that stay zero are not written (the
  * space's fresh pages are zero). Sets p's entry, base and code range. */
-static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap) {
+static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap, int fi) {
     ehdr_t eh;
     uintptr_t lo, hi;
     if (!f || size < sizeof(eh) || !elf_layout(f, size, &lo, &hi)) {
@@ -7052,14 +7159,61 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     for (int t = 0; t < 2 && !bad; t++)
         if (tabs[t][0] && (tabs[t][1] % 24 || !IN_IMAGE(tabs[t][0], tabs[t][1]))) bad = 1;
     if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
+    /* where the relocations write: a window outside it needs no look at them
+     * (they were read again for every window: 35 times over 200,000 of them
+     * for Ladybird's 140 MB browser) */
+    uintptr_t rlo = ~(uintptr_t)0, rhi = 0;
+    for (int t = 0; t < 2 && !bad; t++)
+        for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
+            uint64_t r[2];
+            elf_image_read(f, &eh, tabs[t][0] + o, sizeof(r), r);
+            if ((uint32_t)r[1] == R_X86_64_NONE) continue;
+            uintptr_t n = (uint32_t)r[1] == 2 ? 4 : 8;
+            if (!IN_IMAGE(r[0], n)) { bad = 1; break; }        /* (each window looked at only its own) */
+            if ((uintptr_t)r[0] < rlo) rlo = (uintptr_t)r[0];
+            if ((uintptr_t)r[0] + n > rhi) rhi = (uintptr_t)r[0] + n;
+        }
+    if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
+    /* the code shared with the other processes running it (xt_get): the
+     * pages of its biggest read-only segment that no other segment and no
+     * relocation touches - put now, and the windows below leave them be */
+    uintptr_t sh_lo = 0, sh_hi = 0;
+    fs_file_t* file = fi >= 0 ? fs_get_file(fi) : NULL;
+    if (file && fsdisk_image_mount(file->mnt) && !((at - lo) & 4095) && !(lo & 4095)) {
+        for (unsigned i = 0; i < eh.phnum; i++) {
+            phdr_t ph;
+            memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
+            if (ph.type != PT_LOAD || (ph.flags & 2u) || !ph.filesz) continue;
+            uintptr_t s = ((uintptr_t)ph.vaddr + 4095) & ~(uintptr_t)4095, e = (uintptr_t)(ph.vaddr + ph.filesz) & ~(uintptr_t)4095;
+            for (unsigned j = 0; j < eh.phnum && s < e; j++) {
+                phdr_t q;
+                memcpy(&q, f + eh.phoff + j * sizeof(q), sizeof(q));
+                if (j == i || q.type != PT_LOAD || !q.memsz) continue;
+                uintptr_t qs = (uintptr_t)q.vaddr & ~(uintptr_t)4095, qe = ((uintptr_t)(q.vaddr + q.memsz) + 4095) & ~(uintptr_t)4095;
+                xt_cut(&s, &e, qs, qe);
+            }
+            if (rhi > rlo) xt_cut(&s, &e, rlo & ~(uintptr_t)4095, (rhi + 4095) & ~(uintptr_t)4095);
+            if (e > s && e - s > sh_hi - sh_lo) { sh_lo = s; sh_hi = e; }
+        }
+        if (sh_hi - sh_lo < (1u << 20)) sh_lo = sh_hi = 0;      /* (under a megabyte: copied as before) */
+    }
+    if (sh_hi > sh_lo) {
+        uint32_t n = (uint32_t)((sh_hi - sh_lo) / 4096u);
+        void* const* pages = xt_get(fi, file, f, &eh, sh_lo, n);
+        int rc = pages ? uvm_share_pages(p->us, at + (sh_lo - lo), pages, n) : -1;
+        if (rc == -2) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+        if (rc != 0) sh_lo = sh_hi = 0;                          /* (each process its own copy, as before) */
+    }
     uint8_t* win = (uint8_t*)kmalloc(LOAD_WINDOW);
     if (!win) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     char why[96] = "";
     int oom = 0;
     for (uintptr_t w = 0; w < span && !bad && !oom; w += LOAD_WINDOW) {
         uintptr_t len = span - w < LOAD_WINDOW ? span - w : LOAD_WINDOW, wva = lo + w;
+        if (wva >= sh_lo && wva + len <= sh_hi) continue;       /* (all shared) */
         elf_image_read(f, &eh, wva, len, win);
-        for (int t = 0; t < 2 && !bad; t++) {
+        int relocs_here = rhi > rlo && rlo < wva + len && rhi > wva;
+        for (int t = 0; t < 2 && !bad && relocs_here; t++) {
             for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
                 uint64_t r[3];
                 elf_image_read(f, &eh, tabs[t][0] + o, sizeof(r), r);
@@ -7094,6 +7248,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         }
         for (uintptr_t pg = 0; pg < len && !bad; pg += 4096) {
             uintptr_t take = len - pg < 4096 ? len - pg : 4096;
+            if (wva + pg >= sh_lo && wva + pg < sh_hi) continue;    /* (shared: there already) */
             const uint64_t* q = (const uint64_t*)(win + pg);
             int zero = 1;
             for (uintptr_t k = 0; k < take / 8; k++) if (q[k]) { zero = 0; break; }
@@ -7119,12 +7274,12 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
  * copy-on-write: the image (relocated for where it runs: load_elf_at), its
  * stack, argv, the call table. 0, or -1 with err */
 static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
-                        char** envp, char* err, int ecap) {
+                        char** envp, char* err, int ecap, int fi) {
     uint64_t span = elf_span(f, size);
     uintptr_t at = span ? uvm_map(p->us, p->mem, 0, span, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0x1000;
     if (!at) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
-    int load_rc = load_elf_at(p, f, size, at, err, ecap);
+    int load_rc = load_elf_at(p, f, size, at, err, ecap, fi);
     if (load_rc) return load_rc;
     uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
     if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
@@ -7224,7 +7379,7 @@ static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp,
     if (!p->mem) { fs_unpin(fi); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
     if (fd_std(p) != 0) { fs_unpin(fi); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
 #ifdef __x86_64__
-    int bad = load_program(p, (const uint8_t*)f->content, f->size, argc, argv, envp, err, ecap) != 0;
+    int bad = load_program(p, (const uint8_t*)f->content, f->size, argc, argv, envp, err, ecap, fi) != 0;
     fs_unpin(fi);
     if (bad) { discard(p); return NULL; }
 #else

@@ -63,6 +63,13 @@ int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint3
  * compressed or swapped, and an unmap (or the app's end) only takes them
  * out of its tables; wc: write-combining. uvm_protect refuses them. */
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc);
+/* puts n pages (kernel/upage.c's; NULL: left empty, a zero page when
+ * touched) at va..va+n*4096, which must be mapped (uvm_map) and still
+ * empty: one more reference each, copy-on-write as a fork's - a program's
+ * code, the same in every process running it (kernel/app.c). Not into a
+ * space with a memory budget. 0, -1 (nothing put), -2 (no memory for a
+ * page table: some put, the space is to be dropped) */
+int       uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n);
 #define UVM_UNCACHED 2                       /* uvm_map_frames' wc: device registers (a ring-3 driver's) */
 /* the physical address of va in us (0: not mapped) */
 uint64_t  uvm_phys(uspace_t* us, uintptr_t va);

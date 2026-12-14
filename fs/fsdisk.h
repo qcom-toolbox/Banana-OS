@@ -36,6 +36,9 @@ void fsdisk_set_extras_fn(fsdisk_extra_fn fn);
 /* folder dir of the image this system started from (the live CD or stick, or
  * the installed disk's boot area) mounted read-only at where: the mount, or -1 */
 int fsdisk_mount_image_dir(const char* dir, const char* where);
+/* 1 if mount mnt is that folder of the image: read-only, its files never
+ * change while it is mounted (kernel/app.c shares their programs' code) */
+int fsdisk_image_mount(int mnt);
 int  fsdisk_live_extras(void);
 int  fsdisk_installed_extras(void);   /* the installed system's: from the image in its boot area */
 #define FSDISK_ERR_WRONG_ARCH -13 /* the image has no kernel of the kind this computer runs (Banana_OS-32.iso on a 64-bit system, or the reverse) */

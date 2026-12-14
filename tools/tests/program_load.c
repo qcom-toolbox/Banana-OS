@@ -45,8 +45,8 @@ static void* uspace_create(void) { return allocation(); }
 static void* umem_create(void* us) { CHECK(us!=NULL);return allocation(); }
 static int fd_std(app_proc_t* p) { CHECK(p->us && p->mem);reclaim();return ++allocations==fail_at?-1:0; }
 static void discard(app_proc_t* p) { free(p->us);free(p->mem);p->us=p->mem=NULL; }
-static int load_program(app_proc_t* p,const uint8_t* b,uint32_t n,int argc,char** argv,char** envp,char* err,int cap) {
-    (void)p;(void)argc;(void)argv;(void)envp;(void)err;(void)cap;
+static int load_program(app_proc_t* p,const uint8_t* b,uint32_t n,int argc,char** argv,char** envp,char* err,int cap,int fi) {
+    (void)p;(void)argc;(void)argv;(void)envp;(void)err;(void)cap;(void)fi;
     load_calls++;
     CHECK(file.pins==1 && file.loaded && b==(uint8_t*)bytes && n==sizeof(bytes));
     CHECK(!memcmp(b,"\177ELF",4));

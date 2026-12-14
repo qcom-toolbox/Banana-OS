@@ -2234,6 +2234,11 @@ static uint32_t reclaim(uint32_t need) {
     return fs_evict(need, 3000);
 }
 
+/* what else gives memory back with the cached files (kernel/app.c: programs'
+ * shared code): fn(idle_ms) frees what was not used for that long */
+static uint32_t (*g_code_trim)(uint32_t idle_ms);
+void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms)) { g_code_trim = fn; }
+
 void fs_trim(void) {
     static int hooked;
     if (!hooked) { kheap_set_reclaim(reclaim); hooked = 1; }
@@ -2246,9 +2251,13 @@ void fs_trim(void) {
         last_scan = t;
         for (int i = 0; i < g_fslots; i++)
             if (F(i).used && F(i).loaded && t - F(i).last_use >= CACHE_IDLE_MS && droppable(i)) drop(i);
+        if (g_code_trim) g_code_trim(CACHE_IDLE_MS);
     }
     /* below 1/8 of the RAM free: files idle for 10 s go until 1/5 is free */
     uint32_t total = kheap_total_bytes(), free = total - kheap_used_bytes();
+    if (free >= total / 8) return;
+    if (g_code_trim) g_code_trim(10000);
+    free = total - kheap_used_bytes();
     if (free >= total / 8) return;
     uint32_t want = total / 5 - free, now = timer_ms(), got = 0;
     while (got < want) {

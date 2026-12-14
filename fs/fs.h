@@ -200,6 +200,9 @@ uint32_t fs_evict(uint32_t want, uint32_t min_idle_ms);
 void fs_trim(void);
 /* file data in RAM that could be dropped right now (for "available") */
 uint32_t fs_evictable_bytes(void);
+/* what else gives memory back when fs_trim does (kernel/app.c: programs'
+ * shared code): fn(idle_ms) frees what was not used for that long */
+void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms));
 
 /* ── mounts (fs/fat32.c) ─────────────────────────────────────────
  * Another filesystem's tree is mirrored under a directory: its folders
