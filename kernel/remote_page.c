@@ -261,6 +261,8 @@ done:
     __sync_synchronize();r->resource_ready=2;
 }
 static void crashed(remote_page_t* r,const char* why) {
+    char note[128];
+    app_web_end_note(r->app,r->generation,note,sizeof(note));   /* (before the kill: how it ended by itself) */
     if(!r->dead)app_web_kill(r->app,r->generation);
     media_close_owner(r);
     gl_close_owner(r);
@@ -268,8 +270,8 @@ static void crashed(remote_page_t* r,const char* why) {
     r->slot=-1;r->dead=1;r->stage=0;r->p.js=NULL;r->p.focus=NULL;r->p.dirty=0;
     r->p.nav_pending=r->p.alert_pending=r->p.file_pick_pending=0;
     kstrlcpy(r->p.status,why,sizeof(r->p.status));r->layout.height=0;
-    klog("browser worker: %s (app %d; op %u; peak %u KiB)\n",
-         why,r->app,r->cmd.op,r->peak_memory/1024);
+    klog("browser worker: %s (app %d; op %u; peak %u KiB; %s)\n",
+         why,r->app,r->cmd.op,r->peak_memory/1024,note);
 }
 static void apply(remote_page_t* r) {
     page_t* p=&r->p;ww_state_t* s=&r->state;

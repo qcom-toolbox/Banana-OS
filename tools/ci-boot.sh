@@ -67,6 +67,7 @@ python3 tools/serialtest.py --log "$logs/serial.log" \
     --cmd 'cat /usr/share/licenses/r8125/NOTICES ## Copyright (c) 2026 Realtek' \
     --cmd 'selftest boot ## 0 failed' \
     --cmd 'browser --engine ## browser engine: LibJS' \
+    --cmd 'free -m' \
     --cmd 'selftest browser libjsdom ## 30 passed, 0 failed' \
     --cmd 'pkg remove libjsworker ## integrated OS component' \
     --cmd 'selftest browser isolation ## 0 failed' \

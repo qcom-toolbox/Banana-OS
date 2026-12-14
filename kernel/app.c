@@ -7451,6 +7451,24 @@ int app_web_stop_reason(int id, uint32_t generation) {
     app_proc_t* p=&g_procs[id];
     return p->web_restricted&&(uint32_t)p->seq==generation?(int)p->web_stop_reason:0;
 }
+/* how a worker ended, for the log when a page stops: its exit code (or
+ * that its slot was reused) and the browser pool then - "renderer
+ * terminated unexpectedly" alone told CI nothing */
+void app_web_end_note(int id, uint32_t generation, char* out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (id < 0 || id >= APP_MAX) return;
+    app_proc_t* p = &g_procs[id];
+    int same = p->web_restricted && (uint32_t)p->seq == generation;
+#ifdef __x86_64__
+    ksnprintf(out, (size_t)cap, "exit %d%s, pool %llu/%llu KiB, heap %u KiB free",
+              same ? p->exit_code : -1, same ? (p->kill_req ? " (killed)" : "") : " (slot reused)",
+              (unsigned long long)(upage_used_bytes() >> 10), (unsigned long long)(upage_held_bytes() >> 10),
+              (uint32_t)((kheap_total_bytes() - kheap_used_bytes()) >> 10));
+#else
+    ksnprintf(out, (size_t)cap, "exit %d", same ? p->exit_code : -1);
+#endif
+}
 int app_web_kill(int id, uint32_t generation) {
     return app_web_alive(id,generation) ? app_kill(id) : -1;
 }
