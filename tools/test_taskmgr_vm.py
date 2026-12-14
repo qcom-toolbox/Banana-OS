@@ -33,8 +33,9 @@ cmds = [
     'taskmgr gpu', 'sleep 6',
     'echo "tm-count $(grep -c "^app .* taskmgr$" /proc/sysload)"',
     'for w in $(grep "^win .*Task Manager" /proc/sysload | cut -d" " -f2); do taskctl activate $w && echo activated; done',
-    'renice 5 $(grep "^app .* taskmgr$" /proc/sysload | cut -d" " -f3)',
+    'renice 5 $(pidof taskmgr)',   # (util-linux renice takes the process id, not /proc/sysload's task id)
     'grep "^task .* taskmgr$" /proc/sysload',
+    'echo "nice-now $(ps -o ni= -p $(pidof taskmgr))"',   # (/proc/sysload: the class's nice too - 6 in the background)
     'for i in $(grep "^app .* taskmgr$" /proc/sysload | cut -d" " -f2); do taskctl end $i; done', 'sleep 3',
     'echo "after-end apps=$(grep -c "^app .* taskmgr$" /proc/sysload) wins=$(grep -c "^win .*Task Manager" /proc/sysload)"',
     'taskctl end 999', 'taskctl bogus 1',
@@ -52,7 +53,7 @@ checks = [
     ('taskmgr: an app in ring 3', r'app \d+ \d+ \d+ \d+ taskmgr'),
     ('taskmgr gpu: one copy', r'tm-count 1'),
     ('taskctl activate', r'activated'),
-    ('renice: its task', r'task \d+ \w+ \d+ 5 \d+ \d+ taskmgr'),
+    ('renice: its task', r'nice-now\s+5\b'),
     ('taskctl end: app and window gone', r'after-end apps=0 wins=0'),
     ('taskctl: no such app', r'taskctl: no such app'),
     ('taskctl: usage', r'usage: taskctl end APP'),

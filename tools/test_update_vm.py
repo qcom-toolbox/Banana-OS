@@ -63,11 +63,17 @@ t3 = run('first-start', ['echo first-start-alive', 'ls /usr/java 2>&1 | head -3 
                          'grep -c "^" /proc/sysload | sed "s/^/sysload /"'])
 
 def has(t, rx): return re.search(rx, t) is not None
+import filecmp
+same = filecmp.cmp(a.iso, upd, shallow=False)
 full = 'EXTRAS/' in subprocess.run(['xorriso', '-indev', upd, '-find', '/EXTRAS'], capture_output=True, text=True).stdout
 checks = [
     ('installed onto the blank disk', has(t1, r'install-us \d+') and has(t1, r'inst-result\s*\n')),
     ('the live CD updated the installed system', has(t2, r'update-us \d+') and has(t2, r'upd-result\s*\n')),
-    ('the first start: the apps unpacked again', has(t3, r'apps: (installed|upgraded) ') or has(t3, r'apps: built-in apps checked .*unpacked')),
+    # (the same image as installed: no app changed, nothing to unpack - the
+    #  start must still check them, quietly)
+    ('the first start: the apps unpacked again' if not same else 'the first start: the same apps, none unpacked',
+     (has(t3, r'apps: (installed|upgraded) ') or has(t3, r'apps: built-in apps checked .*unpacked')) if not same
+     else (has(t3, r'boot: built-in apps') and not has(t3, r'apps: .* (damaged|did not read back)'))),
     ('... and every one read back as written', 'did not read back' not in t3 and 'STILL reads back wrong' not in t3),
     ('no app crashed', 'app crashed' not in t3),
     ('no kernel stop', 'STOP CODE' not in t3 and 'PANIC' not in t3),
