@@ -11,7 +11,7 @@ p.add_argument('--sanitize',action='store_true')
 a=p.parse_args()
 out=root/'build/test/mouse';out.mkdir(parents=True,exist_ok=True)
 flags=['-std=gnu11','-DAPPWIN_HOST_TEST','-O1','-g','-Wall','-Wextra','-ffunction-sections','-fdata-sections',
-       '-Iweb/test/shim','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-include','web/test/shim/types.h']
+       '-Iweb/test/shim','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test32' if a.bits32 else 'test64')

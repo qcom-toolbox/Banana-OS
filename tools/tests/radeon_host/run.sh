@@ -11,7 +11,7 @@ SRC=$(ls -d "$ROOT"/ports/mesa/src/mesa-*/ | head -1)
 OUT=${TMPDIR:-/tmp}/radeon_host
 mkdir -p "$OUT"
 cd "$ROOT"                                   # (the model's firmware: firmware/amd)
-cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel -I drivers -I gpu -I fs -I gui tools/tests/radeon_host/preload.c \
+cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel -I drivers -I gpu -I fs -I gui -I web tools/tests/radeon_host/preload.c \
    third_party/radeon/evergreen_gfx.c third_party/radeon/r600_gfx.c third_party/radeon/ni_gfx.c \
    third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c tools/tests/host_locks.c kernel/kstring.c \
    -o "$OUT/preload.so" -ldl -lpthread

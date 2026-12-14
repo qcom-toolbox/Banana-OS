@@ -27,7 +27,7 @@ assert api.index('(*fd_sync)') > api.index('(*poll_mask)')
 app=(root/'kernel/app.c').read_text()
 assert 'SPEC(fd_sync, "i", 0)' in app and 'g_api.fd_sync = G(a_fd_sync)' in app
 
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32: flags+=['-m32']
 if a.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test.exe' if os.name=='nt' else 'test')

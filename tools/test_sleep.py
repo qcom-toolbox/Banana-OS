@@ -10,7 +10,7 @@ p.add_argument('--sanitize',action='store_true')
 a=p.parse_args()
 root=Path(__file__).resolve().parents[1]
 out=root/'build/test/sleep';out.mkdir(parents=True,exist_ok=True)
-flags=['-O1','-g','-Wall','-Wextra','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-include','web/test/shim/types.h']
+flags=['-O1','-g','-Wall','-Wextra','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-pie','-no-pie']
 binary=out/('test32' if a.bits32 else 'test64')

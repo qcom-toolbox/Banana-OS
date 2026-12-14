@@ -14,7 +14,7 @@ out=ROOT/'build/test/wifi_station'
 out.mkdir(parents=True,exist_ok=True)
 from wifi_test_vectors import write_vectors
 write_vectors(out)
-flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-Icrypto','-I'+str(out)]
+flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet','-Icrypto','-I'+str(out)]
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/'test'

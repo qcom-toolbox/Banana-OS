@@ -19,7 +19,7 @@ a=ap.parse_args()
 out=root/'build/test/mt7601'
 out.mkdir(parents=True,exist_ok=True)
 write_vectors(out)
-flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-Icrypto','-I'+str(out)]
+flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet','-Icrypto','-I'+str(out)]
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/'test'

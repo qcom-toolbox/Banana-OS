@@ -31,7 +31,7 @@ assert source.count(irq) >= 6 and source.count(sti) >= 6
 source = source.replace(irq, 'f = 0;').replace(sti, '(void)f;')
 (out / 'input-under-test.c').write_text(source)
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-         '-ffunction-sections', '-fdata-sections', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Iusb',
+         '-ffunction-sections', '-fdata-sections', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb', '-Iusb',
          '-I' + str(out), '-include', 'web/test/shim/types.h']
 if a.bits32:
     flags += ['-m32']

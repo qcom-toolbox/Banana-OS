@@ -81,7 +81,7 @@ for qos in [False, True]:
                   '}\n']
 cases += ['}\n']
 (out / 'vectors.h').write_text(''.join(cases))
-flags = ['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Icrypto', '-I'+str(out)]
+flags = ['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Icrypto', '-I'+str(out)]
 if a.bits32:
     flags += ['-m32']
 if a.sanitize:

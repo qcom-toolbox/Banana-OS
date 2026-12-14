@@ -5,7 +5,7 @@
 #include "../../gui/font8x8.c"
 
 /* the system fonts for the host tests: fonts/ of the source tree (or $FONTDIR).
- * Build a test with ../gui/font.c ../gui/ttf.c -DFONT_HOST -I../kernel -I../drivers -I../gpu -I../fs -I../gui */
+ * Build a test with ../gui/font.c ../gui/ttf.c -DFONT_HOST -I../kernel -I../drivers -I../gpu -I../fs -I../gui -I../web */
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../gui/font.h"

@@ -61,5 +61,5 @@ jobs:
           python3 tools/test_fileops.py --sanitize
           python3 tools/test_fileops.py --32 --sanitize
           python3 tools/test_kcmd_output.py --32
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include kernel/app.c gui/gui.c fs/fileops.c gui/shortcut.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include kernel/app.c gui/gui.c fs/fileops.c gui/shortcut.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include kernel/app.c gui/gui.c fs/fileops.c gui/shortcut.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include kernel/app.c gui/gui.c fs/fileops.c gui/shortcut.c

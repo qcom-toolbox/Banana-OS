@@ -17,7 +17,7 @@ parser.add_argument('--case', choices=['all', *cases], default='all')
 args = parser.parse_args()
 out = root / 'build/test/clipboard'
 out.mkdir(parents=True, exist_ok=True)
-flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui',
+flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb',
          '-include', 'web/test/shim/types.h']
 if args.bits32:
     flags += ['-m32']

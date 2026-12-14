@@ -9,7 +9,7 @@ p.add_argument('--case',choices=['all','io','config','dimensions','preset','gall
 p.add_argument('--source',type=Path)
 a=p.parse_args();out=r/'build/test/wallpaper';out.mkdir(parents=True,exist_ok=True)
 (out/'wallpaper_impl.inc').write_text((a.source or r/'gui/wallpaper.c').read_text())
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-pie','-no-pie']
 exe=out/'test'

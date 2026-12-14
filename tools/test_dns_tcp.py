@@ -14,7 +14,7 @@ a = p.parse_args()
 out = root / 'build/test/dns_tcp'
 out.mkdir(parents=True, exist_ok=True)
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-         '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Inet', '-include', 'web/test/shim/types.h']
+         '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb', '-Inet', '-include', 'web/test/shim/types.h']
 if a.bits32:
     flags += ['-m32']
 if a.sanitize:

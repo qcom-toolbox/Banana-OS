@@ -13,7 +13,7 @@ out=root/'build/test/rtl8811cu';out.mkdir(parents=True,exist_ok=True);write_vect
 firmware=(root/'firmware/realtek/rtw8821c_fw.bin').read_bytes()
 (out/'cu_test_firmware.h').write_text('static const unsigned char fw_bytes[] __attribute__((used))={'+','.join(map(str,firmware))+'};\n')
 flags=['-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-const-variable',
-       '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-Icrypto','-Iusb','-I'+str(out)]
+       '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet','-Icrypto','-Iusb','-I'+str(out)]
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-pie','-no-pie','-fno-omit-frame-pointer']
 binary=out/'test'

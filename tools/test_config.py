@@ -9,7 +9,7 @@ ap.add_argument('--sanitize',action='store_true')
 ap.add_argument('--case',choices=['all','reclaim','noop','io'],default='all')
 a=ap.parse_args()
 out=root/'build/test/config';out.mkdir(parents=True,exist_ok=True)
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 exe=out/'test'

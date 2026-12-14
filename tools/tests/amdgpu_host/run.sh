@@ -11,7 +11,7 @@ SRC=$(ls -d "$ROOT"/ports/mesa/src/mesa-*/ | head -1)
 OUT=${TMPDIR:-/tmp}/amdgpu_host
 mkdir -p "$OUT"
 cd "$ROOT"                                   # (the model's firmware: firmware/amd)
-cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel -I drivers -I gpu -I fs -I gui -DAMDGPU_MODEL tools/tests/amdgpu_host/preload.c \
+cc -O1 -g -fPIC -shared -fvisibility=hidden -w -I kernel -I drivers -I gpu -I fs -I gui -I web -DAMDGPU_MODEL tools/tests/amdgpu_host/preload.c \
    gpu/polaris_gmc.c gpu/polaris_vm.c gpu/polaris_rings.c gpu/amdgpu_drm.c kernel/kstring.c \
    -o "$OUT/preload.so" -ldl -lpthread
 cc -O1 -w -I "$SRC/include" tools/tests/crocus_host/gltri.c -L "$REF/src/gallium/targets/osmesa" -lOSMesa \

@@ -9,7 +9,7 @@ p.add_argument('--sanitize',action='store_true')
 p.add_argument('--32',dest='bits32',action='store_true')
 a=p.parse_args()
 out=root/'build/test/aqc107';out.mkdir(parents=True,exist_ok=True)
-flags=['-O1','-g','-Wall','-Wextra','-Werror','-DAQC107_MODEL','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet']
+flags=['-O1','-g','-Wall','-Wextra','-Werror','-DAQC107_MODEL','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-pie','-no-pie','-fno-omit-frame-pointer']
 binary=out/'test'

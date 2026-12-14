@@ -18,5 +18,5 @@ jobs:
         run: |
           python3 tools/test_notification.py --sanitize
           python3 tools/test_notification.py --32
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/notification.c shell/syscmds.c shell/help.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/notification.c shell/syscmds.c shell/help.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include gui/gui.c gui/notification.c shell/syscmds.c shell/help.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include gui/gui.c gui/notification.c shell/syscmds.c shell/help.c

@@ -19,5 +19,5 @@ jobs:
           python3 tools/test_screenshot.py --sanitize
           python3 tools/test_screenshot.py --32
           python3 tools/check_screenshot_png.py
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Iweb -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c

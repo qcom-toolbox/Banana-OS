@@ -18,7 +18,7 @@ for bits in 64 32; do
         -fsanitize=address,undefined -fno-sanitize-recover=undefined --param asan-globals=0 -fno-omit-frame-pointer
         -I kernel -I drivers -I gpu -I fs -I gui -I shell -I net -I crypto -I usb -I web -I media"
     # (ASIC_ProfilingInfo 3.6's offsets, amdgpu's atombios.h - the test itself has radeon's)
-    gcc -m"$bits" -I kernel -I drivers -I gpu -I fs -I gui -o "$out/avfsoff$bits" -x c - <<'EOF'
+    gcc -m"$bits" -I kernel -I drivers -I gpu -I fs -I gui -I web -o "$out/avfsoff$bits" -x c - <<'EOF'
 #include <stdio.h>
 #include <stddef.h>
 #include "types.h"

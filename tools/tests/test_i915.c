@@ -12,7 +12,7 @@
  * the i915 interface as Mesa uses it: buffers, maps, relocations, execbuffer2
  * with a fence array, waits, syncobjs, contexts, a hung batch and the
  * reset, buffers closed while busy, the app's end; and `gpu3d test`.
- *   cc -O1 -no-pie -w -I kernel -I drivers -I gpu -I fs -I gui -I tools/tests tools/tests/test_i915.c gpu/gpu_i915.c gpu/gpu_i915_lrc.c gpu/gpu_gem.c -o /tmp/i915 && /tmp/i915 */
+ *   cc -O1 -no-pie -w -I kernel -I drivers -I gpu -I fs -I gui -I web -I tools/tests tools/tests/test_i915.c gpu/gpu_i915.c gpu/gpu_i915_lrc.c gpu/gpu_gem.c -o /tmp/i915 && /tmp/i915 */
 #include "i915/model.h"
 
 /* ── the app side ──────────────────────────────────────────────────── */

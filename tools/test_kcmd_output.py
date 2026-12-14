@@ -15,7 +15,7 @@ end=source.index('/* ... and keys from stdin',start)
 (out/'kcmd_output.inc').write_text(source[start:end])
 assert 'kcmd_drain(p, j);' in source[source.index('static int a_kcmd('):]
 
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32: flags+=['-m32']
 if a.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test.exe' if os.name=='nt' else 'test')

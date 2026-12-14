@@ -4,7 +4,7 @@
  * hardware's: the pipe / CRTC they pick, the cursor registers and image,
  * the graphics translation table entries, the backlight. Each case runs in
  * a process of its own (the drivers keep their state in statics).
- *   cc -O1 -I kernel -I drivers -I gpu -I fs -I gui tools/tests/test_gpu_drivers.c gpu/gpu_intel.c gpu/gpu_radeon.c -o /tmp/gpudrv && /tmp/gpudrv */
+ *   cc -O1 -I kernel -I drivers -I gpu -I fs -I gui -I web tools/tests/test_gpu_drivers.c gpu/gpu_intel.c gpu/gpu_radeon.c -o /tmp/gpudrv && /tmp/gpudrv */
 #include "../../gpu/gpu.h"
 #include "../../gpu/gpu_i915.h"
 #include "../../kernel/fb.h"

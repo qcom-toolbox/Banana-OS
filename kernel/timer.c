@@ -206,10 +206,15 @@ uint32_t timer_ms(void) {
     if (per && tsc_read() - t0 < 2 * per) return ms_given(snap);
     return ms_given((uint32_t)(timer_counter()/1000000ull));
 }
-/* the clock read now: where a wait begins - its end is then no earlier
- * than asked, though timer_ms (a tick behind at most) is what ends it */
+/* the clock read now, rounded up to the next whole ms: where a wait begins.
+ * Rounded down, a 1 ms wait begun at x.9 ms ended at x+1, 0.1 ms on (100 of
+ * them took 99 ms); rounded up its end is never earlier than asked, and
+ * timer_ms (a tick behind at most) is what ends it. The shared clock
+ * (ms_given) still gets the whole ms gone by, not the rounded-up one. */
 uint32_t timer_ms_exact(void) {
-    return ms_given((uint32_t)(timer_counter()/1000000ull));
+    uint64_t ns = timer_counter();
+    uint32_t whole = (uint32_t)(ns / 1000000ull), v = ms_given(whole);
+    return v == whole && ns % 1000000ull ? v + 1 : v;
 }
 
 /* The 1 kHz IRQ 0 from the HPET instead of the PIT ("legacy replacement":

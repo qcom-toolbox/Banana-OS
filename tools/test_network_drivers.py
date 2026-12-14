@@ -15,7 +15,7 @@ args = ap.parse_args()
 out = root / 'build/test/network'
 out.mkdir(parents=True, exist_ok=True)
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-         '-ffunction-sections', '-fdata-sections', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Inet']
+         '-ffunction-sections', '-fdata-sections', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb', '-Inet']
 if args.bits32:
     flags += ['-m32']
 if args.sanitize:

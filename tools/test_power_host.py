@@ -10,7 +10,7 @@ ap.add_argument('--32',dest='bits32',action='store_true')
 a=ap.parse_args()
 out=root/'build/test/power-host';out.mkdir(parents=True,exist_ok=True)
 flags=['-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-       '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-Iusb','-Ithird_party/uacpi/include','-Ithird_party/uacpi/platform',
+       '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iweb','-Inet','-Iusb','-Ithird_party/uacpi/include','-Ithird_party/uacpi/platform',
        '-DUACPI_OVERRIDE_TYPES','-DUACPI_USE_BUILTIN_STRING']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
