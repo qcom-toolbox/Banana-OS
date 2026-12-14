@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The pages the Browser showed (what its address bar suggests while you
- * type): kernel/bhistory.c's, in the app - kept in ~/.config/browser-history
+ * type): web/bhistory.c's, in the app - kept in ~/.config/browser-history
  * (the same file, the same lines: hits TAB url TAB title). */
 #include <stdio.h>
 #include <stdlib.h>

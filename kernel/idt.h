@@ -21,14 +21,14 @@ void irq_install(int irq, void (*handler)(void));
  * timer, the KICK IPI; count and nanoseconds in their handlers */
 #define IRQ_STAT_LOC 16
 #define IRQ_STAT_IPI 17
-#define IRQ_STAT_MSI 18                  /* then MSI IRQs (kernel/msi.h), one line each */
+#define IRQ_STAT_MSI 18                  /* then MSI IRQs (drivers/msi.h), one line each */
 #define IRQ_STAT_N   (IRQ_STAT_MSI + 32)
-/* 64-bit: the vectors of MSI IRQs (kernel/msi.c: 32 of them) */
+/* 64-bit: the vectors of MSI IRQs (drivers/msi.c: 32 of them) */
 #define IRQ_VEC_MSI  0x50
 void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns);
 int  irq_line_used(int line);
 /* a line masked (hold 1) from an interrupt until the ring-3 driver that
- * has it ran its handlers (hold 0): kernel/drvhost.c */
+ * has it ran its handlers (hold 0): drivers/drvhost.c */
 void irq_hold(int line, int hold);            /* a driver installed a handler on it */
 
 /* another processor core, starting (kernel/smp.c, 64-bit): the kernel's

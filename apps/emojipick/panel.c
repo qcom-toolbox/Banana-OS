@@ -12,7 +12,7 @@
 #include "kstring.h"
 
 /* The emoji panel, drawn into the app's popup window (it was
- * kernel/emojipick.c). */
+ * gui/emojipick.c). */
 
 /* ── the emoji, by group, with the words a search finds them by ── */
 enum { G_SMILEYS, G_PEOPLE, G_NATURE, G_FOOD, G_TRAVEL, G_ACTIVITIES, G_OBJECTS, G_SYMBOLS, NGROUPS };

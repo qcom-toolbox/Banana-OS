@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Mesa's radeonsi, built for Linux (the reference build of ports/mesa with
  * RADEONSI=1: ACO, libdrm_amdgpu from banana/libdrm_amdgpu), driven on the
- * hosted kernel amdgpu interface (kernel/amdgpu_drm.c, with
- * kernel/polaris_gfx.c's ring and kernel/polaris_vm.c's address spaces) and
+ * hosted kernel amdgpu interface (gpu/amdgpu_drm.c, with
+ * gpu/polaris_gfx.c's ring and gpu/polaris_vm.c's address spaces) and
  * the model RX 580 of tools/tests/polaris_gfx.c - as an LD_PRELOAD library:
  * /dev/dri/card0 and its ioctls are answered here. Every job the driver
  * submits goes through the kernel's checks and is run by the model's command

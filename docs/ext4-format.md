@@ -1,7 +1,7 @@
 # Banana OS ext4 and JBD2 implementation
 
-This describes the subset in `kernel/ext4.c`, rather than all features Linux
-can enable in ext4. The installed-system adapter is `kernel/fsdisk.c`.
+This describes the subset in `fs/ext4.c`, rather than all features Linux
+can enable in ext4. The installed-system adapter is `fs/fsdisk.c`.
 
 ## Geometry and objects
 
@@ -38,7 +38,7 @@ checksum policy; modern ext4 defaults such as metadata checksums and 64-bit
 group descriptors must not be assumed compatible.
 
 The `LARGE_FILE` on-disk flag is not a promise that application I/O handles
-files of arbitrary size. `kernel/fs.h` still limits individual VFS files to
+files of arbitrary size. `fs/fs.h` still limits individual VFS files to
 `0x7FFFF000` bytes and uses 32-bit size/offset fields in several interfaces.
 
 ## Journal ordering and replay

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "../../kernel/web_policy.h"
+#include "../../web/web_policy.h"
 #include "../../net/net.h"
 #include "../../net/ipv6.h"
 extern int printf(const char*,...);

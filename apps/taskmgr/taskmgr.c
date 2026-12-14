@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The Task Manager as an app (ring 3): it was kernel/taskmgr.c. It draws
- * with the desktop's own code (kernel/gfx.c, kbnav.c, ctxmenu.c through
+ * with the desktop's own code (gui/gfx.c, kbnav.c, ctxmenu.c through
  * ../kport), reads what it shows from /proc/sysload, and acts through the
  * system's commands (taskctl, renice) - with the rights of the user who
  * runs it. */

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Mesa's r600, built for Linux (the reference build of ports/mesa with
- * R600=1), driven on the hosted kernel radeon interface (kernel/radeon_drm.c
- * with Linux's command checker, kernel/radeon_gfx.c's ring and fences) and
+ * R600=1), driven on the hosted kernel radeon interface (gpu/radeon_drm.c
+ * with Linux's command checker, gpu/radeon_gfx.c's ring and fences) and
  * the model card of tools/tests/radeon_gfx.c - as an LD_PRELOAD library:
  * /dev/dri/card0, its ioctls and the buffers' maps are answered here. Every
  * command stream the driver builds goes through the checker - its

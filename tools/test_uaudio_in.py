@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""USB microphones (usb/uaudio.c's recording) and kernel/audioin.c against
+"""USB microphones (usb/uaudio.c's recording) and drivers/audioin.c against
 model devices: tools/tests/uaudio_in.c."""
 import argparse, os, shlex, subprocess
 from pathlib import Path
@@ -11,7 +11,7 @@ ap.add_argument('--sanitize', action='store_true')
 a = ap.parse_args()
 out = root / 'build/test/uaudio_in'; out.mkdir(parents=True, exist_ok=True)
 cc = shlex.split(os.environ.get('CC', 'cc'))
-flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel', '-Iusb', '-fno-pie', '-no-pie']
+flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Iusb', '-fno-pie', '-no-pie']
 if a.bits32: flags += ['-m32']
 if a.sanitize: flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
 exe = out / 'test'

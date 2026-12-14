@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Device Manager's data in ring 3: kernel/devices.c's devices_scan() as
+/* Device Manager's data in ring 3: drivers/devices.c's devices_scan() as
  * the kernel prints it in /proc/devscan, read back into device_t. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,7 @@
 
 static uint32_t g_gen;
 
-/* (the same names as kernel/devices.c: English, shown through _()) */
+/* (the same names as drivers/devices.c: English, shown through _()) */
 static const char* const CATS[DC_COUNT] = {
     "Computer", "Disk drives", "Display adapters", "DVD/CD-ROM drives", "Human Interface Devices",
     "IDE ATA/ATAPI controllers", "Keyboards", "Mice and other pointing devices", "Monitors",

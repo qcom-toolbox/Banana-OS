@@ -8,7 +8,7 @@
 #include "../../web/render.h"
 #include "../../web/image_decode.h"
 #include "../../kernel/image.h"
-#include "../../kernel/font.h"
+#include "../../gui/font.h"
 #include "../../kernel/kstring.h"
 
 char* worker_github_releases(page_env_t*,const char*,const char*,uint32_t,uint32_t*);
@@ -100,7 +100,7 @@ static int read_file(void* c,const char* path,char** data,uint32_t* n) {
     *data=(char*)response_data;response_data=NULL;*n=response.length;return 0;
 }
 static void message(void* c,const char* text) { (void)c;resource(WW_MESSAGE,"",NULL,text,strlen(text),NULL,0); }
-/* <audio> / <video>: streams the kernel runs (kernel/media.c), each decoded
+/* <audio> / <video>: streams the kernel runs (web/media.c), each decoded
  * by a worker of its own; this page only gets their status and pictures */
 static int media_open(void* c,void* owner,const char* url) {
     (void)c;(void)owner;int id;
@@ -118,7 +118,7 @@ static int media_status(void* c,int id,page_media_status_t* out) {
     out->pos_ms=st.pos_ms;out->dur_ms=st.dur_ms;out->seq=st.seq;kstrlcpy(out->error,st.error,sizeof(out->error));
     return 0;
 }
-/* WebGL: contexts on the GPU worker (kernel/remote_page.c, apps/webgl) */
+/* WebGL: contexts on the GPU worker (web/remote_page.c, apps/webgl) */
 static int gl_open(void* c,int w,int h,int* version) {
     (void)c;int body[3]={w,h,*version},got[2];
     if(resource(WW_GL,"",NULL,body,sizeof(body),NULL,WWG_OPEN)||response.length!=sizeof(got))return -1;

@@ -178,7 +178,7 @@ void usb_init(void) {
      * On QEMU with `-device usb-kbd`, this keeps keyboard events translated
      * to PS/2 so the existing keyboard driver continues to work.
      */
-    pci_scan(usb_controller_cb, NULL);   /* (kernel/pci.c: the bus is walked once for every driver) */
+    pci_scan(usb_controller_cb, NULL);   /* (drivers/pci.c: the bus is walked once for every driver) */
     /*
      * After xHCI handoff, the BIOS continues to translate USB HID
      * reports to PS/2 scancodes through port 0x60.  Our existing
@@ -639,7 +639,7 @@ void mouse_inject_wheel(int dz) { g_usb_dz += dz; }
 
 static int g_abs_x, g_abs_y, g_abs_new;
 
-/* VMMouse (kernel/vmtools.c) owns the pointer: the PS/2 packets the
+/* VMMouse (drivers/vmtools.c) owns the pointer: the PS/2 packets the
  * hypervisor still sends (to raise the interrupt) are dropped unread */
 static volatile int g_ps2_muted;
 void mouse_ps2_mute(int on) { g_ps2_muted = on; }
@@ -769,7 +769,7 @@ void input_list(void) {
 void mouse_inject_abs(int x, int y, int buttons) { mouse_inject_abs_src(0, x, y, buttons); }
 void mouse_inject(int dx, int dy, int buttons) { mouse_inject_src(0, dx, dy, buttons); }
 
-/* ── the pointer from the timer interrupt (kernel/gui.c) ─────────────
+/* ── the pointer from the timer interrupt (gui/gui.c) ─────────────
  * The desktop reads the mouse only when its task runs; while another task
  * holds the CPU (a save, a page being laid out) the pointer would stop.
  * The timer interrupt takes the motion of the queued plain packets here

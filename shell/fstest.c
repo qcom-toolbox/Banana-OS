@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "fstest.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/timer.h"
 #include "../kernel/task.h"
-#include "../kernel/blockdev.h"
-#include "../kernel/volume.h"
+#include "../fs/blockdev.h"
+#include "../fs/volume.h"
 
 /*
  * fstest <mount point> - checks a mounted FAT32 / exFAT drive end to end,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Users on Linux: kernel/fs.c's permissions, users.c, passwd.c, elevate.c
+"""Users on Linux: fs/fs.c's permissions, users.c, passwd.c, elevate.c
 (tools/tests/users.c)."""
 import argparse, os, shlex, subprocess
 from pathlib import Path
@@ -12,7 +12,7 @@ a = ap.parse_args()
 out = root / 'build/test/users'; out.mkdir(parents=True, exist_ok=True)
 cc = shlex.split(os.environ.get('CC', 'cc'))
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
-         '-Ikernel', '-include', 'web/test/shim/types.h']
+         '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-include', 'web/test/shim/types.h']
 if a.bits32: flags += ['-m32']
 if a.sanitize: flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-pie', '-no-pie']
 objs = []

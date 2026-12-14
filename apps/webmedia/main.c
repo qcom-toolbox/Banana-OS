@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The media worker: one per web page <audio> / <video> stream, started by
- * the kernel (kernel/media.c) under the same restrictions as the web
+ * the kernel (web/media.c) under the same restrictions as the web
  * workers (kernel/app.c: app_spawn_web_worker). It only speaks the worker
  * protocol (sdk/include/banana_web_worker.h): it is given the file, then
  * asked for sound and pictures (media.c). Kept apart from the page

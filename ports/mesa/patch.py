@@ -122,7 +122,7 @@ if 'Banana: no DMA ring' not in s:
    }""", """   if (ws->info.gfx_level >= EVERGREEN) {
       ws->info.ip[AMD_IP_SDMA].num_queues = 1;
    }
-#if defined(__BANANA_OS__) || defined(BANANA_MESA_OSMESA) /* Banana: no DMA ring (kernel/radeon_drm.c: the 3D one; the reference build too, for the host tests) */
+#if defined(__BANANA_OS__) || defined(BANANA_MESA_OSMESA) /* Banana: no DMA ring (gpu/radeon_drm.c: the 3D one; the reference build too, for the host tests) */
    ws->info.ip[AMD_IP_SDMA].num_queues = 0;
 #endif""")
  assert 'Banana: no DMA ring' in s, 'radeon_drm_winsys.c: not patched'
@@ -154,7 +154,7 @@ if 'Banana OS: no hardware contexts' not in s:
    crocus_batch_reset(batch);
 
    /* Banana OS: no hardware contexts on Ironlake (MI_SET_CONTEXT is gen 6+,
-    * kernel/gpu_i915.c): the GPU's state does not outlive a batch there, so
+    * gpu/gpu_i915.c): the GPU's state does not outlive a batch there, so
     * every batch sets all of it again (the kernel says which GPUs keep it) */
    if (ret != -EIO && !batch->screen->devinfo.has_context_isolation)
       crocus_lost_context_state(batch);
@@ -471,7 +471,7 @@ if 'banana_strchrnul' not in s:
 write(p, s)
 # radeonsi's helper contexts (shader uploads, resources set up by compute)
 # go to the compute queue - which Banana OS's Polaris interface has only once
-# the MEC came up (kernel/polaris_rings.c): with no compute queue they are
+# the MEC came up (gpu/polaris_rings.c): with no compute queue they are
 # graphics contexts, whose ring runs compute dispatches as well
 p=root/'src/gallium/drivers/radeonsi/si_pipe.c';s=p.read_text()
 if 'Banana: no compute queue' not in s:

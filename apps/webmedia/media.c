@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The decoder of one web page <audio> / <video> stream. The kernel
- * (kernel/media.c) starts this restricted worker for each stream and drives it:
+ * (web/media.c) starts this restricted worker for each stream and drives it:
  * WW_MEDIA_OPEN gives the file, WW_MEDIA_AUDIO asks for sound (16-bit
  * stereo at WW_MEDIA_RATE), WW_MEDIA_VIDEO for the picture due at a time,
  * WW_MEDIA_SEEK goes elsewhere. FFmpeg (ports/ffmpeg) runs here, in the

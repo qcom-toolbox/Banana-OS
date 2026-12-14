@@ -2,13 +2,13 @@
 /* the kernel font, built for the host tests */
 #include <stdint.h>
 #define FONT8X8_H
-#include "../../kernel/font8x8.c"
+#include "../../gui/font8x8.c"
 
 /* the system fonts for the host tests: fonts/ of the source tree (or $FONTDIR).
- * Build a test with ../kernel/font.c ../kernel/ttf.c -DFONT_HOST -I../kernel */
+ * Build a test with ../gui/font.c ../gui/ttf.c -DFONT_HOST -I../kernel -I../drivers -I../gpu -I../fs -I../gui */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../../kernel/font.h"
+#include "../../gui/font.h"
 
 void host_fonts(void) {
     static const char* names[FONT_FACES] = { "DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf" };

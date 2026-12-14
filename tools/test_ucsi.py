@@ -9,7 +9,7 @@ ap.add_argument('--sanitize',action='store_true')
 ap.add_argument('--32',dest='bits32',action='store_true')
 a=ap.parse_args()
 out=root/'build/test/ucsi';out.mkdir(parents=True,exist_ok=True)
-flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Iusb']
+flags=['-O1','-g','-Wall','-Wextra','-Werror','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Iusb']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 subprocess.run([*shlex.split(os.environ.get('CC','cc')),*flags,'tools/tests/ucsi.c','usb/ucsi.c','-o',str(out/'test')],cwd=root,check=True)

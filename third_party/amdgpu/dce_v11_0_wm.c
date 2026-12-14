@@ -24,7 +24,7 @@
  * Polaris), struct dce10_wm_params .. dce_v11_0_check_latency_hiding(),
  * unchanged; drm_fixed.h's 20.12 fixed point as Linux has it.
  * dce11_wm_compute() is dce_v11_0_program_watermarks()' arithmetic for one
- * pipe, without its register writes (kernel/polaris_kms.c does them). */
+ * pipe, without its register writes (gpu/polaris_kms.c does them). */
 #include "../../kernel/types.h"
 #include "dce_v11_0_wm.h"
 

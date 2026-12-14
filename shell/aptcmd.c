@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "aptcmd.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/pkg.h"
 #include "../kernel/repo.h"
 

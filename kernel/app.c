@@ -205,7 +205,7 @@ typedef struct {
     char      cmdline[160];
     uint32_t  start_ms;
     int       web_restricted;
-    int       drv_mod1;        /* a Driver Kit module's host (kernel/drvhost.c): its module + 1 */
+    int       drv_mod1;        /* a Driver Kit module's host (drivers/drvhost.c): its module + 1 */
     uint32_t  web_deadline, web_cpu_start, web_cpu_limit;
     uint32_t  web_stop_reason, web_stop_cpu;
     uint32_t  web_window, web_window_cpu;
@@ -214,7 +214,7 @@ typedef struct {
     int       cam_w, cam_h;
     uint64_t  mic_cursor;
     /* who it is (version 35): its file rights - the effective user, group
-     * and groups (kernel/fs.c checks them) - and the real and saved ids */
+     * and groups (fs/fs.c checks them) - and the real and saved ids */
     fs_cred_t cred;
     uint32_t  ruid, suid, rgid, sgid;
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
@@ -425,7 +425,7 @@ static void* a_realloc(void* ptr, unsigned long size) {
     return umem_realloc(p->mem, ptr, size);
 }
 
-/* memory of app `owner` (its window pictures: kernel/appwin.c) */
+/* memory of app `owner` (its window pictures: gui/appwin.c) */
 void* app_mem_alloc(int owner, size_t size) {
     if (owner < 0 || owner >= APP_MAX || !g_procs[owner].used || g_procs[owner].zombie) return NULL;
     return umem_alloc(g_procs[owner].mem, size);
@@ -913,7 +913,7 @@ static int a_open(const char* path, int flags) {
     if (!f) return -1;
     f->fidx = idx;
     f->pos = (flags & BANANA_O_APPEND) ? fs_file_info(idx)->size : 0;
-    fs_pin(idx);                       /* (open: its entry stays, kernel/fs.c gives back no folder holding it) */
+    fs_pin(idx);                       /* (open: its entry stays, fs/fs.c gives back no folder holding it) */
     int fd = fd_install(p, f, 0, 0);
     return fd < 0 ? -1 : fd;
 }
@@ -1532,7 +1532,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     u->mode = st->mode;
     u->uid = st->uid;
     u->gid = st->gid;
-    /* (a FAT / exFAT stick has no owners: it is whoever asks - as kernel/fs.c lets them write it) */
+    /* (a FAT / exFAT stick has no owners: it is whoever asks - as fs/fs.c lets them write it) */
     const fs_cred_t* c = fs_cred_current();
     if (st->mnt && c) { u->uid = c->uid; u->gid = c->gid; }
     u->nlink = st->is_dir ? 2 : st->nlink ? st->nlink : 1;
@@ -2121,7 +2121,7 @@ static void a_web_event(int v, const banana_event_t* ev) { if (bview_is(v)) bvie
 static void a_web_scroll(int v, int dy) { if (bview_is(v)) bview_scroll(owner_id(), v, dy); else webview_scroll(owner_id(), v, dy); }
 static void a_web_go(int v, int d) { if (bview_is(v)) bview_go(owner_id(), v, d); else webview_go(owner_id(), v, d); }
 static int  a_web_info(int v, char* t, int tc, char* u, int uc) { return bview_is(v) ? bview_info(owner_id(), v, t, tc, u, uc) : webview_info(owner_id(), v, t, tc, u, uc); }
-/* a browser's tab (kernel/browser.c): in and out checked by the call's spec */
+/* a browser's tab (web/browser.c): in and out checked by the call's spec */
 static int  a_web_ctl(int v, int op, const void* in, unsigned int len, void* out, unsigned int cap) {
     int o = owner_id();
     return o < 0 ? -1 : bview_ctl(o, v, op, in, len, out, cap);
@@ -3573,7 +3573,7 @@ static int a_gpu_call(unsigned op, const void* request, unsigned request_size, v
 }
 static int a_cpu_count(void) { return cpu_count(); }
 
-/* v24: an Intel GPU's 3D - Linux's i915 requests (kernel/gpu_gem.c, which
+/* v24: an Intel GPU's 3D - Linux's i915 requests (gpu/gpu_gem.c, which
  * checks every pointer in them with app_user_ok) */
 static int a_drm_ioctl(unsigned long req, void* arg) {
     app_proc_t* p = cur();
@@ -3883,7 +3883,7 @@ static void spec_init(void) {
     SPEC(time_utc, "", 0);
     SPEC(utc_offset, "i", 0);
     SPEC(language, "bi", 0);
-    SPEC(drm_ioctl, "ii", 0);            /* (its structure: checked in kernel/gpu_gem.c, by its size) */
+    SPEC(drm_ioctl, "ii", 0);            /* (its structure: checked in gpu/gpu_gem.c, by its size) */
     SPEC(fd_pipe, "i", 0);              /* fds: checked in it */
     SPEC(fd_socketpair, "i", 0);
     SPEC(fd_dup, "iii", 0);
@@ -3920,7 +3920,7 @@ static void spec_init(void) {
     SPEC(proc_cred, "iB", 0);
     SPEC(auth, "isss", 0);
     SPEC(sched_affinity, "iiL", 0);
-    SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in kernel/drvhost.c) */
+    SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in drivers/drvhost.c) */
     SPEC(web_ctl, "iiBiBi", 0);
     SPEC(http_save, "iiii", 0);         /* checked in it (the request and prog) */
     SPEC(win_popup, "ii", 0);
@@ -4597,7 +4597,7 @@ static int drop_here(kfile_t* f) {
 
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
     if (slot == API_SLOT(fs_ustat) || slot == API_SLOT(readdir)) {
-        /* the file tree, looked up here (kernel/fs.c fs_stat_now): what it
+        /* the file tree, looked up here (fs/fs.c fs_stat_now): what it
          * already has in memory, with the app's rights. Anything else -
          * /proc, a folder not read from the disk yet, a link, no right, not
          * there, an older program's /home/banana - goes home first */
@@ -4629,7 +4629,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         return done;
     }
     if (slot == API_SLOT(win_update)) {
-        /* the frame copied into what the desktop shows, here (kernel/appwin.c
+        /* the frame copied into what the desktop shows, here (gui/appwin.c
          * keeps it apart from the desktop drawing it); the desktop draws it
          * on its next frame. End task: the tick sends the thread home at
          * once (app_wants_home) */
@@ -5091,7 +5091,7 @@ void app_syscall(sysframe_t* r) {
     /* an older program run by another user: /home/banana in its paths is that user's home */
     char* moved[SYS_ARGS];
     int nmoved = p->modern ? 0 : home_redirect(p, &g_spec[slot], a, moved);
-    /* the call has the app's rights: its files, its user's (kernel/fs.c) */
+    /* the call has the app's rights: its files, its user's (fs/fs.c) */
     const fs_cred_t* oc = fs_cred_swap(&p->cred);
     r->rax = fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
     fs_cred_swap(oc);
@@ -6723,7 +6723,7 @@ static int load_elf(umem_t* m, const uint8_t* f, uint32_t size, uint8_t** image_
     return 0;
 }
 
-/* the same loader for driver modules (kernel/driver.c): the image stays loaded */
+/* the same loader for driver modules (drivers/driver.c): the image stays loaded */
 int app_load_image(const uint8_t* f, uint32_t size, uint8_t** raw, uintptr_t* entry, char* err, int ecap) {
     banana_entry_t e;
     uintptr_t base, lo, hi;
@@ -7312,7 +7312,7 @@ static void spawned_entry(void) {
     proc_finish(p);
 }
 
-/* ── Driver Kit modules in ring 3 (kernel/drvhost.c) ──────────────────
+/* ── Driver Kit modules in ring 3 (drivers/drvhost.c) ──────────────────
  * A module runs in a driver host: an app the kernel starts (apps/drvhost),
  * which alone may make the drv_call system call - for its module only. */
 #ifdef __x86_64__
@@ -7665,7 +7665,7 @@ int app_uid(int id) {
     return (int)g_procs[id].cred.uid;
 }
 
-/* the rights app id's file calls have (a browser tab's files: kernel/browser.c); 0, -1 */
+/* the rights app id's file calls have (a browser tab's files: web/browser.c); 0, -1 */
 int app_fs_cred(int id, fs_cred_t* out) {
     if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
     *out = g_procs[id].cred;

@@ -36,9 +36,13 @@ on:
       - 'crypto/**'
       - 'firmware/mediatek/**'
       - 'kernel/*.h'
-      - 'kernel/nettray.c'
+      - 'drivers/*.h'
+      - 'gpu/*.h'
+      - 'fs/*.h'
+      - 'gui/*.h'
+      - 'gui/nettray.c'
       - 'apps/nettray/panel.c'
-      - 'kernel/gui.c'
+      - 'gui/gui.c'
       - 'tools/test_nettray.py'
       - 'tools/tests/nettray.c'
       - 'usb/usbcore.c'
@@ -73,7 +77,7 @@ jobs:
         run: python3 tools/test_dns_tcp.py --sanitize && python3 tools/test_dns_tcp.py --32
       - name: Existing RTL8111/8168 driver regression
         run: |
-          cc -O1 -no-pie -w -I tools/tests/r8169 -I kernel -I net tools/tests/test_r8169.c net/r8169.c -o /tmp/test-r8169
+          cc -O1 -no-pie -w -I tools/tests/r8169 -I kernel -I drivers -I gpu -I fs -I gui -I net tools/tests/test_r8169.c net/r8169.c -o /tmp/test-r8169
           /tmp/test-r8169
       - name: WPA2 independent cryptographic vectors
         run: python3 tools/test_wifi_crypto.py --sanitize && python3 tools/test_wifi_crypto.py --32

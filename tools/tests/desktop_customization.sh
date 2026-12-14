@@ -9,5 +9,5 @@ gcc -D_POSIX_C_SOURCE=200809L -O1 -g -fno-pie -no-pie -fsanitize=address,undefin
 "$out/prefs" "$out"
 gcc -O1 -g -fno-pie -no-pie -ffunction-sections -fdata-sections \
  -Wl,--gc-sections -fsanitize=address,undefined \
- kernel/winframe.c tools/tests/window_fullscreen.c -o "$out/fullscreen"
+ -I kernel gui/winframe.c tools/tests/window_fullscreen.c -o "$out/fullscreen"
 "$out/fullscreen"

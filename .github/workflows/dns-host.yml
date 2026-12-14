@@ -6,6 +6,10 @@ on:
     paths:
       - 'net/**'
       - 'kernel/*.h'
+      - 'drivers/*.h'
+      - 'gpu/*.h'
+      - 'fs/*.h'
+      - 'gui/*.h'
       - 'tools/tests/dns_tcp.c'
       - 'tools/test_dns_tcp.py'
       - '.github/workflows/dns-host.yml'

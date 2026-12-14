@@ -43,8 +43,8 @@ An image larger than an existing boot area (a disk installed with the old
 no longer rejected when `update` runs from the live CD or USB stick: the
 boot area grows to the size a new install would reserve (1 GiB), or to
 512 / 256 MiB when the files would not fit after it, and the ext4
-filesystem's start moves there (`grow_boot_area` in kernel/fsdisk.c,
-kernel/ext4move.c). The installed system updating itself (`update` from
+filesystem's start moves there (`grow_boot_area` in fs/fsdisk.c,
+fs/ext4move.c). The installed system updating itself (`update` from
 the desktop, Settings > System update) cannot move the filesystem it runs
 from: it says to update once from the live stick (`FSDISK_ERR_NEEDS_LIVE`).
 

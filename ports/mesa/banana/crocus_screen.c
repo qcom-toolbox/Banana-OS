@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Banana OS: Mesa's crocus (Intel gen 4 - 7.5) behind OSMesa. The GPU is
- * the system's i915 interface on /dev/dri/card0 (kernel/gpu_gem.c), which
+ * the system's i915 interface on /dev/dri/card0 (gpu/gpu_gem.c), which
  * opens only once `gpu3d on` was given; the frames are read back for the
  * window as with the other OSMesa back ends.
  */

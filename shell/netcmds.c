@@ -2,14 +2,14 @@
 #include "../net/firewall.h"
 #include "../net/ipv6.h"
 #include "netcmds.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/usb.h"
 #include "../kernel/timer.h"
 #include "../kernel/kheap.h"
-#include "../kernel/serial.h"
-#include "../kernel/fs.h"
-#include "../kernel/rtc.h"
+#include "../drivers/serial.h"
+#include "../fs/fs.h"
+#include "../drivers/rtc.h"
 #include "../net/net.h"
 #include "../net/tcp.h"
 #include "../net/ntp.h"
@@ -22,7 +22,7 @@
 #include "../net/wifi.h"
 #include "../net/httpd.h"
 #include "../kernel/config.h"
-#include "../kernel/fsdisk.h"
+#include "../fs/fsdisk.h"
 
 
 /* ── helpers ────────────────────────────────────────────────────── */

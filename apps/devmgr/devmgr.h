@@ -8,7 +8,7 @@
 
 /*
  * "Device Manager" (apps/devmgr, in ring 3), like Windows: the computer's devices by type or by
- * connection, each one's driver, status and resources (kernel/devices.c).
+ * connection, each one's driver, status and resources (drivers/devices.c).
  * Open it from the Start menu (All Programs), the desktop's right-click
  * menu, or `devmgr gui` (devmgmt.msc) in a terminal; `devmgr` lists the
  * same in the terminal.

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Hosted run of kernel/gpu_i915.c, gpu_i915_lrc.c and gpu_gem.c against a model of
+/* Hosted run of gpu/gpu_i915.c, gpu_i915_lrc.c and gpu_gem.c against a model of
  * an Intel GPU's command streamer, gen 5, 6, 7 and 7.5. The model: the
  * register BAR (forcewake acks, masked registers, the GT reset), the global
  * GTT in its upper half, the aliasing PPGTT (its directory in GTT entries,
@@ -12,7 +12,7 @@
  * the i915 interface as Mesa uses it: buffers, maps, relocations, execbuffer2
  * with a fence array, waits, syncobjs, contexts, a hung batch and the
  * reset, buffers closed while busy, the app's end; and `gpu3d test`.
- *   cc -O1 -no-pie -w -I kernel -I tools/tests tools/tests/test_i915.c kernel/gpu_i915.c kernel/gpu_i915_lrc.c kernel/gpu_gem.c -o /tmp/i915 && /tmp/i915 */
+ *   cc -O1 -no-pie -w -I kernel -I drivers -I gpu -I fs -I gui -I tools/tests tools/tests/test_i915.c gpu/gpu_i915.c gpu/gpu_i915_lrc.c gpu/gpu_gem.c -o /tmp/i915 && /tmp/i915 */
 #include "i915/model.h"
 
 /* ── the app side ──────────────────────────────────────────────────── */

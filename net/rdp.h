@@ -6,7 +6,7 @@
 
 /*
  * Shared Remote Desktop Protocol definitions (MS-RDPBCGR) for the server
- * (net/rdpd.c) and the client (kernel/rdpclient.c). Only what Banana OS
+ * (net/rdpd.c) and the client (net/rdpclient.c). Only what Banana OS
  * uses: TLS as the transport (so no standard RDP encryption), bitmap
  * updates (no drawing orders), keyboard and mouse input.
  */

@@ -9,7 +9,7 @@
 # loaders are built. LADYBIRD_DIR (environment; 64-bit images only): the
 # Ladybird browser's folder (bin/, share/ - ports/ladybird/stage.sh) as the
 # image's /ladybird, which Banana OS mounts read-only at /opt/ladybird
-# (kernel/fsdisk.c) - its programs are run from the image, never copied.
+# (fs/fsdisk.c) - its programs are run from the image, never copied.
 set -eu
 out=$1
 kernels=$2

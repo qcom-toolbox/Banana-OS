@@ -6,6 +6,10 @@ on:
     paths:
       - 'net/**'
       - 'kernel/*.h'
+      - 'drivers/*.h'
+      - 'gpu/*.h'
+      - 'fs/*.h'
+      - 'gui/*.h'
       - 'tools/tests/dhcp_state.c'
       - 'tools/test_dhcp_state.py'
       - '.github/workflows/dhcp-host.yml'

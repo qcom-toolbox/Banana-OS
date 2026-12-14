@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kport: what kernel/gfx.c, kbnav.c, ctxmenu.c and i18n.c called in the
+/* kport: what gui/gfx.c, kbnav.c, ctxmenu.c and i18n.c called in the
  * kernel, for a ring-3 app (kport.h). */
 #include <banana.h>
 #include <stdarg.h>
@@ -181,7 +181,7 @@ const char* kport_find(const char* kind, int i) {
     return NULL;
 }
 
-/* ── the theme: kernel/theme.c's mapping, with the current theme's colours ── */
+/* ── the theme: gui/theme.c's mapping, with the current theme's colours ── */
 static const uint32_t DARK[TH_SHADES] = { 0x000000, 0x10141C, 0x1B212B, 0x303740, 0x505E74, 0x9AA6B6, 0xE8EEF6, 0xFFFFFF };
 #define DARK_ACCENT 0x3A78D8u
 static uint32_t g_shade[TH_SHADES], g_accent = DARK_ACCENT, g_tgen;
@@ -245,7 +245,7 @@ uint32_t theme_color(uint32_t c) { return g_on ? lookup(c, 0) : c; }
 uint32_t theme_color_light(uint32_t c) { return g_on ? lookup(c, 1) : c; }
 uint32_t theme_generation(void) { return g_tgen; }
 
-/* ── the language: kernel/i18n.c (compiled in), its one call to the settings ── */
+/* ── the language: gui/i18n.c (compiled in), its one call to the settings ── */
 void settings_set(const char* key, const char* value) { (void)key; (void)value; }
 int  settings_get(const char* key, char* out, int cap) { (void)key; (void)out; (void)cap; return 0; }
 

@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "fscmds.h"
 #include "netcmds.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
-#include "../kernel/fs.h"
-#include "../kernel/fsdisk.h"
-#include "../kernel/rtc.h"
+#include "../fs/fs.h"
+#include "../fs/fsdisk.h"
+#include "../drivers/rtc.h"
 #include "../kernel/zip.h"
-#include "../kernel/clipboard.h"
-#include "../kernel/screenshot.h"
+#include "../gui/clipboard.h"
+#include "../gui/screenshot.h"
 
 static void err(const char* cmd, const char* what, const char* path) {
     char b[FS_PATH_LEN + 64];

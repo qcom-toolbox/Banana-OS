@@ -2,7 +2,7 @@
  * Banana OS: Mesa's radeonsi (here AMD Radeon RX 400 / 500: Polaris, GFX8 -
  * the RX 580 the kernel drives) behind OSMesa, through Mesa's amdgpu winsys
  * and libdrm_amdgpu (banana/libdrm_amdgpu). The GPU is the system's amdgpu
- * interface on /dev/dri/card0 (kernel/amdgpu_drm.c), there while a Polaris
+ * interface on /dev/dri/card0 (gpu/amdgpu_drm.c), there while a Polaris
  * card drives the screen; shaders are compiled by ACO (Mesa is built without
  * LLVM). The frames are read back for the window as with the other OSMesa
  * back ends.

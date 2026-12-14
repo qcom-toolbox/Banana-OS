@@ -1009,7 +1009,7 @@ static int t_affinity(void) {
 
 /* fsstat: a thread per core lists a folder of FS_FILES files and looks up
  * each one (readdir and stat), over and over for MS ms: lookups a second
- * and the cores they ran on (kernel/fs.c fs_stat_now: on the app's core;
+ * and the cores they ran on (fs/fs.c fs_stat_now: on the app's core;
  * before, every one on the first core) */
 #define FS_FILES 40
 #define FS_THR 16

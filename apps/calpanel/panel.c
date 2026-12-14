@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The calendar panel, drawn into the app's popup window (it was
- * kernel/calpanel.c's; the calendar's arithmetic and names stay there, also
+ * gui/calpanel.c's; the calendar's arithmetic and names stay there, also
  * the shell's `cal`). The time is the system's local time (localtime). */
 #include <banana.h>
-#include "../../kernel/calpanel.c"
+#include "../../gui/calpanel.c"
 
 /* ── the panel ── */
 #define CELL_W  36

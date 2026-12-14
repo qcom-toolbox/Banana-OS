@@ -2,14 +2,14 @@
 /* What the 3D engine code taken from Linux's radeon driver (evergreen_gfx.c,
  * r600_gfx.c, ni_gfx.c) uses of the driver's own structures - the fields
  * it reads and writes, nothing more - and the ring helpers it calls, which
- * Banana OS's kernel/radeon_gfx.c provides. */
+ * Banana OS's gpu/radeon_gfx.c provides. */
 #ifndef RADEON_DEVICE_SHIM_H
 #define RADEON_DEVICE_SHIM_H
 
 #include "linux_compat.h"
 #include "radeon_family.h"
 
-struct radeon;                                   /* kernel/radeon.h's */
+struct radeon;                                   /* gpu/radeon.h's */
 
 #define RADEON_NUM_RINGS            8
 #define RADEON_RING_TYPE_GFX_INDEX  0
@@ -94,7 +94,7 @@ struct radeon_device {
     u32      scratch_free;          /* (a bit per SCRATCH_REG) */
 };
 
-/* register access (kernel/radeon.h's) */
+/* register access (gpu/radeon.h's) */
 uint32_t rad_rd(struct radeon* r, uint32_t reg);
 void     rad_wr(struct radeon* r, uint32_t reg, uint32_t v);
 #define RREG32(reg)        rad_rd(rdev->rt, (reg))
@@ -105,7 +105,7 @@ void     rad_wr(struct radeon* r, uint32_t reg, uint32_t v);
 u32  radeon_rcu_rreg(struct radeon_device* rdev, u32 reg);
 #define RREG32_RCU(reg)    radeon_rcu_rreg(rdev, (reg))
 
-/* the ring (kernel/radeon_gfx.c) */
+/* the ring (gpu/radeon_gfx.c) */
 int  radeon_ring_lock(struct radeon_device* rdev, struct radeon_ring* ring, unsigned ndw);
 void radeon_ring_unlock_commit(struct radeon_device* rdev, struct radeon_ring* ring, bool hdp_flush);
 static inline void radeon_ring_write(struct radeon_ring* ring, u32 v) {
@@ -123,7 +123,7 @@ static inline void radeon_ttm_set_active_vram_size(struct radeon_device* rdev, u
 int  pcie_get_readrq(void* pdev);
 int  pcie_set_readrq(void* pdev, int rq);
 
-/* the parts each file gives the others (and kernel/radeon_gfx.c) */
+/* the parts each file gives the others (and gpu/radeon_gfx.c) */
 int  r600_count_pipe_bits(uint32_t val);
 u32  r6xx_remap_render_backend(struct radeon_device* rdev, u32 tiling_pipe_num, u32 max_rb_num,
                                u32 total_max_rb_num, u32 disabled_rb_mask);

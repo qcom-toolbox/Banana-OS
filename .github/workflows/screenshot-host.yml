@@ -3,7 +3,7 @@ on:
   push:
     branches: ['upstream/png-screenshots']
   pull_request:
-    paths: ['kernel/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/screenshot-host.yml']
+    paths: ['kernel/**', 'drivers/**', 'gpu/**', 'fs/**', 'gui/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/screenshot-host.yml']
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -19,5 +19,5 @@ jobs:
           python3 tools/test_screenshot.py --sanitize
           python3 tools/test_screenshot.py --32
           python3 tools/check_screenshot_png.py
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include kernel/gui.c kernel/screenshot.c shell/fscmds.c shell/help.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include kernel/gui.c kernel/screenshot.c shell/fscmds.c shell/help.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include gui/gui.c gui/screenshot.c shell/fscmds.c shell/help.c

@@ -2,7 +2,7 @@
 #ifndef EDITOR_H
 #define EDITOR_H
 
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 
 void editor_open(const char* filename);
 

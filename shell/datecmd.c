@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "datecmd.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
-#include "../kernel/rtc.h"
+#include "../drivers/rtc.h"
 #include "../kernel/tz.h"
-#include "../kernel/calpanel.h"
+#include "../gui/calpanel.h"
 
 /* `date` and `timezone`: the clock, set by hand, and the time zone */
 

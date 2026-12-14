@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The Radeon HD 7450's 3D engine bring-up (kernel/radeon_gfx.c, with
+/* The Radeon HD 7450's 3D engine bring-up (gpu/radeon_gfx.c, with
  * Linux's evergreen_gfx.c / r600_gfx.c / ni_gfx.c) on a model of the card:
  * its registers, its video memory, and a command processor that runs what
  * the ring holds - type 0 / 2 / 3 packets, SET_CONFIG_REG, MEM_WRITE,
@@ -18,9 +18,9 @@ static unsigned char g_arena[MODEL_ARENA] __attribute__((aligned(4096)));
 static size_t g_arena_used;
 #define ARENA_PHYS 0x20000000ull
 #define RAD_PHYS(p) ((uint64_t)((uintptr_t)(p) - (uintptr_t)g_arena) + ARENA_PHYS)
-#include "../../kernel/radeon_gfx.c"
+#include "../../gpu/radeon_gfx.c"
 #define RAD_VIRT(a) ((void*)(g_arena + ((uint64_t)(a) - ARENA_PHYS)))
-#include "../../kernel/radeon_drm.c"
+#include "../../gpu/radeon_drm.c"
 extern int printf(const char*, ...);
 extern int vprintf(const char*, __builtin_va_list);
 extern void* calloc(size_t, size_t);
@@ -78,7 +78,7 @@ static uint16_t g_pcicmd = 0x0003;                 /* (memory and I/O decoding o
 uint16_t pci_read16(uint8_t b, uint8_t d, uint8_t f, uint8_t o) { (void)b; (void)d; (void)f; return o == 4 ? g_pcicmd : 0; }
 void pci_write16(uint8_t b, uint8_t d, uint8_t f, uint8_t o, uint16_t v) { (void)b; (void)d; (void)f; if (o == 4) g_pcicmd = v; }
 int mmio_map(uint64_t p, uint64_t n) { (void)p; (void)n; return 1; }
-/* (kernel/radeon_drm.c's: the app's memory is the test's, pages from the arena) */
+/* (gpu/radeon_drm.c's: the app's memory is the test's, pages from the arena) */
 int app_user_ok(const void* p, uint64_t n) { (void)p; (void)n; return 1; }
 uspace_t* app_user_space(void) { return (uspace_t*)1; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc) {

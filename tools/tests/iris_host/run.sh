@@ -12,8 +12,8 @@ SRC=$(ls -d "$ROOT"/ports/mesa/src/mesa-*/ | head -1)
 OUT=${TMPDIR:-/tmp}/iris_host
 H=$ROOT/tools/tests/crocus_host
 mkdir -p "$OUT"
-cc -O1 -fPIC -shared -w -I "$ROOT/kernel" -I "$ROOT/tools/tests" "$H/preload.c" \
-   "$ROOT/kernel/gpu_i915.c" "$ROOT/kernel/gpu_i915_lrc.c" "$ROOT/kernel/gpu_gem.c" -o "$OUT/preload.so" -ldl -lpthread
+cc -O1 -fPIC -shared -w -I "$ROOT/kernel" -I "$ROOT/drivers" -I "$ROOT/gpu" -I "$ROOT/fs" -I "$ROOT/gui" -I "$ROOT/tools/tests" "$H/preload.c" \
+   "$ROOT/gpu/gpu_i915.c" "$ROOT/gpu/gpu_i915_lrc.c" "$ROOT/gpu/gpu_gem.c" -o "$OUT/preload.so" -ldl -lpthread
 cc -O1 -w -I "$SRC/include" "$H/gltri.c" -L "$REF/src/gallium/targets/osmesa" -lOSMesa \
    -Wl,-rpath,"$REF/src/gallium/targets/osmesa" -o "$OUT/gltri"
 fail=0

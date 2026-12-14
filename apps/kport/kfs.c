@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kport/kfs.c: the kernel's file calls (kernel/fs.h: files and folders by
+/* kport/kfs.c: the kernel's file calls (fs/fs.h: files and folders by
  * index, a file's whole content in memory) for kernel code compiled into a
  * ring-3 app - Notepad, the file chooser. Each index is a slot here that
  * remembers a path; the files themselves are the app's, through the C

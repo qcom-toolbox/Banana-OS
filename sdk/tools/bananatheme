@@ -29,7 +29,7 @@ def lum(c):
     return (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) // 1000
 
 
-def mix(a, b, t):                       # t: 0..256 from a to b (as kernel/theme.c)
+def mix(a, b, t):                       # t: 0..256 from a to b (as gui/theme.c)
     t = max(0, min(256, t))
     ch = lambda s: ((((a >> s) & 255) * (256 - t) + ((b >> s) & 255) * t) >> 8) << s
     return ch(16) | ch(8) | ch(0)
@@ -84,7 +84,7 @@ def parse(text):
     return t
 
 
-# ── the mapping (kernel/theme.c map_color): a colour of the desktop's palette, themed ──
+# ── the mapping (gui/theme.c map_color): a colour of the desktop's palette, themed ──
 def themed(t, c, light_design=False):
     r, g, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
     mx, mn = max(r, g, b), min(r, g, b)

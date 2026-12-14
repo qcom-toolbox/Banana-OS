@@ -62,7 +62,7 @@ Page audio and video are decoded in a restricted process: each `<audio>` /
 `<video>` stream gets a restricted worker of its own (`apps/webmedia`, FFmpeg,
 kept apart from the page renderer) that receives the file and returns sound and
 pictures (`WW_MEDIA_*`). The page's worker sees only its own streams' status
-and pictures through the broker (`WW_MEDIA`); the kernel (`kernel/media.c`)
+and pictures through the broker (`WW_MEDIA`); the kernel (`web/media.c`)
 keeps the clock, plays the sound and never parses the media itself. Files are
 limited to 96 MB, pictures to 1280x720. The 32-bit fallback refuses isolated
 browsing rather than reverting to a kernel renderer.

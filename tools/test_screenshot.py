@@ -10,9 +10,9 @@ a=p.parse_args()
 out=root/'build/test/screenshot'
 out.mkdir(parents=True,exist_ok=True)
 
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32: flags+=['-m32']
 if a.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test.exe' if os.name=='nt' else 'test')
-subprocess.run([*shlex.split(os.environ.get('CC','cc')),*flags,*['tools/tests/screenshot.c', 'kernel/screenshot.c', 'kernel/deflate.c'],'-o',str(binary)],cwd=root,check=True)
+subprocess.run([*shlex.split(os.environ.get('CC','cc')),*flags,*['tools/tests/screenshot.c', 'gui/screenshot.c', 'kernel/deflate.c'],'-o',str(binary)],cwd=root,check=True)
 subprocess.run([str(binary)],cwd=root,check=True)

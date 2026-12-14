@@ -1297,7 +1297,7 @@ static int     g_nplaces;
 #define NPLACES g_nplaces
 
 /* the drives (/proc/volumes: [0] the system's; each label "DATA (sata2)" -
- * the kernel's kernel/filesinfo.c), read when the files or mounts change */
+ * the kernel's fs/filesinfo.c), read when the files or mounts change */
 static fx_vol_t g_vols[FS_MAX_MOUNTS + 1];
 static int      g_nvols;
 static void vols_reload(void) { g_nvols = fx_volumes(g_vols, FS_MAX_MOUNTS + 1); }
@@ -2431,7 +2431,7 @@ void explorer_refresh(void) {
 
 const char* explorer_path(void) { return g_path; }
 
-/* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */
+/* the window manager (gui/gui.c) moves, snaps and maximizes it through its geometry */
 win_geom_t* explorer_geom(void) { return &g_win; }
 
 

@@ -58,7 +58,7 @@ int       uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n);
  * memory for the page (on_disk given: make some, then this again);
  * 4: hard restricted memory quota, 0 otherwise */
 int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* on_disk);
-/* maps n given pages - not the app's memory: a GPU buffer's (kernel/gpu_gem.c)
+/* maps n given pages - not the app's memory: a GPU buffer's (gpu/gpu_gem.c)
  * - at a free place of the region: the address, or 0. They are never
  * compressed or swapped, and an unmap (or the app's end) only takes them
  * out of its tables; wc: write-combining. uvm_protect refuses them. */

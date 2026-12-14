@@ -17,7 +17,7 @@
  * write of up to PIPE_BUF (4096) bytes never mixed with another's.
  */
 
-#define KF_FILE 1          /* a file of kernel/fs.c */
+#define KF_FILE 1          /* a file of fs/fs.c */
 #define KF_SOCK 2          /* a socket (kernel/usock.c) */
 #define KF_PIPE 3          /* an end of a pipe, or of a socket pair (both ways) */
 #define KF_CONS 4          /* the text terminal the process was started on (kernel/app.c) */
@@ -59,7 +59,7 @@ typedef struct kfile {
     volatile int  refs;
     int           flags;           /* KF_READ ... KF_NONBLOCK */
     uint32_t      pos;             /* KF_FILE */
-    int           fidx;            /* KF_FILE: kernel/fs.c's index, pinned while open */
+    int           fidx;            /* KF_FILE: fs/fs.c's index, pinned while open */
     struct usock* sock;            /* KF_SOCK */
     kpipe_t*      in;              /* KF_PIPE: what reads take from */
     kpipe_t*      out;             /* ... and writes put in (NULL: a pipe's read end) */

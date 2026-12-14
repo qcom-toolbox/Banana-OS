@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Mesa's crocus or iris, built for Linux (the reference build of ports/mesa
- * with CROCUS=1 or IRIS=1), driven on the hosted kernel i915 interface (kernel/gpu_i915.c,
+ * with CROCUS=1 or IRIS=1), driven on the hosted kernel i915 interface (gpu/gpu_i915.c,
  * gpu_i915_lrc.c, gpu_gem.c) and the GPU model of tools/tests/i915/model.h - as an
  * LD_PRELOAD library: /dev/dri/card0 and its ioctls, libdrm's device query
  * and the buffers' maps are answered here. The model runs every command

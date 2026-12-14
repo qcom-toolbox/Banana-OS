@@ -4,7 +4,7 @@
 
 #include "types.h"
 
-/* main shell + sysmon + the daemons + up to TERM_WIN_MAX (kernel/gui.c)
+/* main shell + sysmon + the daemons + up to TERM_WIN_MAX (gui/gui.c)
  * per-window terminal shells + apps and their threads (kernel/app.c).
  * A task's stack is allocated when it is created, so a free slot costs
  * only its record. */
@@ -12,7 +12,7 @@
 #define TASK_NAME_MAX    24
 /* 16 KiB stack per created task, matching the boot stack (boot/boot.asm)
  * that task 0 already runs on: created tasks can now run a full shell
- * instance (kernel/gui.c spawns one per GUI terminal window), which nests
+ * instance (gui/gui.c spawns one per GUI terminal window), which nests
  * shell_readline()/dispatch()/command call frames just as deep as the
  * main console shell does. The old 4 KiB was fine only while the sole
  * created task was sysmon's tiny sampling loop. */
@@ -120,7 +120,7 @@ void task_set_user(uintptr_t cr3, const struct tlb_tag* tag, uintptr_t rsp0);
 /* the calling task's FS base from now on (an app thread's TLS; 64-bit) */
 void task_set_fs(uintptr_t base);
 uintptr_t task_get_fs(void);              /* (fork: the calling thread's, for its child) */
-/* the calling task's current folder (kernel/fs.c), its own */
+/* the calling task's current folder (fs/fs.c), its own */
 int* task_cwd_slot(void);
 const void** task_cred_slot(void);
 
@@ -222,7 +222,7 @@ void task_ap_loop(int cpu) __attribute__((noreturn));
 void task_kick_idle(int max);
 
 /* another core halted in its idle loop (an interrupt there came from hlt:
- * no kernel lock held - kernel/msi.c runs bottom halves then) */
+ * no kernel lock held - drivers/msi.c runs bottom halves then) */
 int task_ap_idle(int cpu);
 
 #endif

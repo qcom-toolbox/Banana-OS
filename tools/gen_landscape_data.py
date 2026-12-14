@@ -27,7 +27,7 @@ for row in rows:
         for n in range(0,len(data),32):c.append(','.join(f'0x{x:02x}' for x in data[n:n+32])+',')
         c.append('};')
 h+=['#endif','']
-(root/'kernel/landscape_data.c').write_text('\n'.join(c)+'\n')
-(root/'kernel/landscape_data.h').write_text('\n'.join(h))
-(root/'kernel/landscapebin.asm').write_text('\n'.join(assembly)+'\n')
+(root/'gui/landscape_data.c').write_text('\n'.join(c)+'\n')
+(root/'gui/landscape_data.h').write_text('\n'.join(h))
+(root/'gui/landscapebin.asm').write_text('\n'.join(assembly)+'\n')
 print('Landscape bytes:',sum(x['bytes'] for x in rows))

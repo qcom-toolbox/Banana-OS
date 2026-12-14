@@ -2,14 +2,14 @@
 /* What Linux's AtomBIOS interpreter (atom.c, from drivers/gpu/drm/radeon)
  * takes from the Linux kernel, on Banana OS's: logging, memory, delays,
  * unaligned little-endian reads, and the mutexes (the driver already runs
- * one table at a time: kernel/radeon_atom.c holds its own lock). */
+ * one table at a time: gpu/radeon_atom.c holds its own lock). */
 #ifndef RADEON_LINUX_COMPAT_H
 #define RADEON_LINUX_COMPAT_H
 
 #include "../../kernel/types.h"
 #include "../../kernel/kheap.h"
 #include "../../kernel/kstring.h"
-#include "../../kernel/serial.h"
+#include "../../drivers/serial.h"
 #include "../../kernel/timer.h"
 
 #ifndef __cplusplus

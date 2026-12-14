@@ -47,7 +47,7 @@ uint8_t      ps2_status(void);
 void         input_list(void);
 mouse_state_t mouse_read(void);   /* non-blocking, returns last known state */
 mouse_state_t mouse_read_raw(void); /* games: same devices, no desktop speed scaling */
-/* timer interrupt only (kernel/gui.c): the motion of the waiting PS/2
+/* timer interrupt only (gui/gui.c): the motion of the waiting PS/2
  * packets that change no button; 1 if there was any */
 int          mouse_irq_motion(int* dx, int* dy);
 /* pointer speed, 1 (slowest) .. 10 (fastest); 5 = the mouse's own speed */

@@ -600,7 +600,7 @@ static void (*const msi_stubs[32])(void) = {
     msi24, msi25, msi26, msi27, msi28, msi29, msi30, msi31,
 };
 
-/* an MSI (kernel/msi.c): on whichever core the device was told to send it to */
+/* an MSI (drivers/msi.c): on whichever core the device was told to send it to */
 void msi_irq_handler(registers_t* regs) {
     crash_stop_secondary();
     int slot = (int)regs->int_no - IRQ_VEC_MSI;

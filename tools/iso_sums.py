@@ -3,7 +3,7 @@
 """iso_sums.py ISOROOT FILE... - BANANA.SUM in ISOROOT: "crc32 size path" per
 file (CRC-32 as zlib's, the kernel's crc32_update; paths as the ISO's level-1
 names, upper case). update / repair / checkmedium read the CD or USB stick's
-files back against it before using it (kernel/fsdisk.c: fsdisk_check_medium)."""
+files back against it before using it (fs/fsdisk.c: fsdisk_check_medium)."""
 import os, sys, zlib
 root = sys.argv[1]
 lines = []

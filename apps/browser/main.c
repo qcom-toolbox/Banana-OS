@@ -2,7 +2,7 @@
 /* browser [--classic] [--seq N] [ADDRESS]: Ladybird where it can run (below),
  * else the web browser's window - tabs, the address
  * bar and what it suggests, the toolbar, the downloads button, menus, the
- * status line - as it was in the kernel (kernel/browser.c, now its engine).
+ * status line - as it was in the kernel (web/browser.c, now its engine).
  * Each tab is a browser view of the engine (web_ctl BANANA_WEBCTL_OPEN): the
  * page is loaded, run and drawn there (pages in their own restricted
  * processes, as before); this app shows its picture and passes it the mouse
@@ -1561,7 +1561,7 @@ static void target(void) {
 }
 
 /* Ladybird (ports/ladybird) is the system's browser where it can run: the
- * image's copy (/opt/ladybird, mounted from it by kernel/fsdisk.c), an
+ * image's copy (/opt/ladybird, mounted from it by fs/fsdisk.c), an
  * x86-64-v2 processor (2009 on: its JavaScript lexer uses SSE4.1) and 2 GB
  * of memory (its processes take ~600 MB). Elsewhere - and with `browser
  * --classic` - this window, on the kernel's engine. */

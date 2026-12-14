@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* An installed disk after many updates (kernel/ext4.c): packages upgraded
+/* An installed disk after many updates (fs/ext4.c): packages upgraded
  * again and again - each new version written beside the old one (in chunks
  * of every size, sometimes grown with fallocate first), renamed over it, the
  * old one gone - with small files coming and going in between, so free space

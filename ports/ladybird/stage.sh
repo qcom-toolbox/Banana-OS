@@ -4,7 +4,7 @@
 # what build-ladybird.sh built: bin/ (the browser and its processes, stripped)
 # and share/ (Lagom: the fonts, themes and pages Ladybird uses; licenses/:
 # Ladybird's and those of the libraries build-deps.sh built into it).
-# Banana OS mounts the image's copy at /opt/ladybird (kernel/fsdisk.c).
+# Banana OS mounts the image's copy at /opt/ladybird (fs/fsdisk.c).
 #
 # Environment: OUT_BUILD (build-ladybird.sh's OUT; default build/ladybird),
 # LADYBIRD_DEPS (as for build-deps.sh), STRIP (default strip).

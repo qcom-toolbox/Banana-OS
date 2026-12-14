@@ -7,7 +7,7 @@ r=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--32',dest='bits32',action='store_true');p.add_argument('--sanitize',action='store_true')
 a=p.parse_args();out=r/'build/test/desktop-layout';out.mkdir(parents=True,exist_ok=True)
-s=(r/'kernel/gui.c').read_text()
+s=(r/'gui/gui.c').read_text()
 part=s[s.index('#define LAYOUT_FILE'):s.index('static void layout_save(')]
 def fn(sig):
  start=s.index(sig);end=s.index('{',start)+1;level=1

@@ -12,7 +12,7 @@ enum { WW_WAIT=1, WW_INPUT, WW_OUTPUT, WW_FINISH, WW_RESOURCE, WW_RESPONSE };
 enum { WW_INIT=1, WW_LOAD, WW_UPDATE, WW_CLICK, WW_KEY, WW_LIVE, WW_TICK,
        WW_LINK, WW_PICK, WW_RENDER, WW_TEXTPOS, WW_TEXTRANGE, WW_EVAL, WW_POSTMSG,
        WW_DECODE, WW_TEST,
-       /* a worker started for one <audio> / <video> stream (kernel/media.c,
+       /* a worker started for one <audio> / <video> stream (web/media.c,
         * apps/webworker/media.c): the file, then sound and pictures */
        WW_MEDIA_OPEN, WW_MEDIA_AUDIO, WW_MEDIA_VIDEO, WW_MEDIA_SEEK,
        /* a worker running one page's WebGL context on the GPU (apps/webgl):

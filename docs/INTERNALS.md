@@ -10,59 +10,25 @@ Banana-OS/
 │   ├── boot.asm        # Multiboot2 entry point, 32-bit kernel
 │   ├── boot64.asm      # Multiboot2 entry of the 64-bit kernel: page tables, long mode
 │   └── linker.ld, linker64.ld  # Linker scripts (export _kernel_end for the heap)
-├── kernel/
-│   ├── kernel.c        # kernel_main()
-│   ├── idt.c, isr.asm  # CPU exceptions (panic screen) + PIC / hardware IRQs (isr64.asm: 64-bit)
-│   ├── timer.c         # PIT at 1 kHz on IRQ0, hlt-based idle
-│   ├── task.c/h        # Kernel threads, fair scheduling (weighted run time, nice values, wakeup preemption); app code on other cores
-│   ├── smp.c, smp_tramp.asm # Starts the other CPU cores (ACPI MADT, INIT/STARTUP IPIs, real -> long mode)
-│   ├── splash.c        # The boot screen: a banana drawn in code, three dots taking turns under it
-│   ├── kheap.c         # Kernel heap (first-fit, coalescing) over the Multiboot2 memory map
-│   ├── kstring.c       # memcpy/memset/..., ksnprintf
-│   ├── serial.c        # COM1 console: mirrored output (async), keyboard input
-│   ├── pci.c           # PCI configuration space + bus scan
-│   ├── random.c        # CSPRNG (ChaCha20 keyed from a SHA-256 entropy pool)
-│   ├── terminal.c/h    # Terminal (VGA + framebuffer + virtual terminals), deferred painting
-│   ├── fb.c, gfx.c     # Framebuffer + 2D drawing
-│   ├── gui.c/h         # Desktop GUI (taskbar/start menu/windows/wallpaper app)
-│   ├── explorer.c      # "Files" window (file explorer, Windows 7 layout)
-│   ├── startmenu.c     # the Start menu (Windows 7 layout)
-│   ├── fileicons.c     # icons of folders, kinds of files, disks and libraries
-│   ├── browser.c       # "Browser" window with tabs (runs web/ in its own task)
-│   ├── notepad.c       # "Notepad" window (GUI text editor)
-│   ├── winframe.c      # Window moving / resizing / maximizing, shared by the windows
-│   ├── clipboard.c     # The desktop's clipboard
-│   ├── textbuf.c       # Text buffer with selection (editor, Notepad)
-│   ├── ahci.c, disk.c  # SATA (AHCI) driver; disk.c puts IDE and SATA drives behind one API
-│   ├── tty.c           # Remote terminals (SSH sessions)
-│   ├── config.c        # key=value settings in /etc (network, services)
-│   ├── passwd.c        # Password hashes (PBKDF2) in /etc/shadow
-│   ├── wallpaper.c     # Wallpaper presets, user images, /etc/wallpaper
-│   ├── image.c         # Image decoding (via stb_image) + resampling
-│   ├── fs.c, fsdisk.c  # In-memory Unix-like FS (with mounts) + on-disk persistence (only changed files are written)
-│   ├── fat32.c         # FAT32 volumes (USB sticks, NVMe partitions), long file names
-│   ├── blockdev.c      # Removable drives + the automount task
-│   ├── nvme.c          # NVMe SSD driver
-│   ├── virtio_blk.c    # virtio-blk disks (QEMU/KVM, clouds)
-│   ├── virtio_scsi.c   # virtio-scsi disks (QEMU/KVM, Proxmox)
-│   ├── virtio_pci.c    # the virtio PCI transport (legacy and modern)
-│   ├── sdhci.c         # SD card readers and eMMC
-│   ├── sensors.c       # CPU temperature (Intel DTS, AMD Tctl)
-│   ├── applesmc.c      # the Apple SMC of Intel Macs (temperatures, fans)
-│   ├── gamepad.c       # game controllers (the common layout)
-│   ├── paging.c        # Maps device memory above 4 GiB (64-bit, UEFI)
-│   ├── audio.c         # Intel HD Audio, AC'97, PC speaker, WAV playback (USB audio: usb/uaudio.c)
-│   ├── app.c, appcall*.asm # App loader (PIE ELF) + the app API table
-│   ├── appwin.c        # Windows of apps
-│   ├── rdpclient.c rdpclient_rle.c # Remote Desktop client (RDP) + bitmap decoders
-│   ├── pkg.c           # .bpk packages (pkg install / remove / run)
-│   ├── repo.c          # package repositories: sources, signed indexes, dependencies (apt, the App Store)
-│   ├── launcher.c      # "Apps" window
-│   ├── taskmgr.c       # "Task Manager" window
-│   ├── settings.c      # "Settings" window
-│   ├── ctxmenu.c       # Right-click menus
-│   ├── examples.c, exbin.asm # The SDK examples built into the kernel (/usr/share/extras)
-│   └── keyboard.c ...  # PS/2 keyboard/mouse, ATA/ATAPI, RTC, USB handoff
+├── kernel/             # the core, ring 0: kernel_main, scheduling (task.c), cores (smp.c), interrupts
+│                       #   (idt.c, isr*.asm), time (timer.c), memory (kheap, paging, umem, uvm, upage,
+│                       #   zswap), system calls and the app loader (app.c, appcall*.asm), /proc
+│                       #   (procfs.c, sysload.c), ttys and pipes, packages (pkg, repo, builtin_apps),
+│                       #   users and passwords, the crash screen, boot steps
+├── drivers/            # hardware: ACPI and sleep (uACPI: aml_host, laptop), PCI and MSI, storage
+│                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk / _scsi), input
+│                       #   (keyboard, touchpad, i2chid, gamepad), audio, serial, RTC, sensors, virtio,
+│                       #   guest tools (vmtools, qga), the driver module interfaces (driver*, drvhost)
+├── gpu/                # graphics: the display (gpu.c, display.c, edid.c), Bochs, virtio-gpu, VMware
+│                       #   SVGA, Intel (gpu_intel, gpu_i915*), Radeon and Polaris, the DRM interfaces Mesa
+│                       #   uses (gpu_gem, radeon_drm, amdgpu_drm)
+├── fs/                 # file systems: the RAM file tree and its disk copy (fs, fsdisk), FAT32, exFAT,
+│                       #   ext4, the EFI partition, volumes and block devices, partitions, file operations
+├── gui/                # the desktop: windows (gui, appwin, winframe), drawing and fonts (gfx, font,
+│                       #   ttf), the taskbar's panels (startmenu, nettray, calpanel, emojipick - their
+│                       #   ring-3 apps compile these files), themes, wallpapers, languages (i18n, lang_*),
+│                       #   the login and boot screens, notifications, the clipboard
+├── usb/                # USB host controllers and devices
 ├── net/
 │   ├── e1000.c         # Intel 8254x NIC driver
 │   ├── rtl8139.c       # Realtek RTL8139 NIC driver

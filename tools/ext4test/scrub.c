@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ext4_scrub (kernel/ext4.c): a file's blocks marked free in the bitmap -
+/* ext4_scrub (fs/ext4.c): a file's blocks marked free in the bitmap -
  * the next file written goes over them, which is how an update (many files
  * written) broke programs that were fine. Shown happening without the
  * scrub, then the scrub finding it and marking them used, so the next file

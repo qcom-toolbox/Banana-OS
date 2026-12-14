@@ -26,7 +26,7 @@ ELF into the host's address space; the host hands it a
 (API version 37), allowed only for driver hosts. The driver's source and
 binary are unchanged (`driver-sdk`, frozen ABI v1 included).
 
-What the kernel checks on each call (`kernel/drvhost.c`):
+What the kernel checks on each call (`drivers/drvhost.c`):
 - PCI: the host offers a function before its probe; it must match an ID
   the driver registered. Configuration reads and writes are only for its
   own functions;
@@ -182,7 +182,7 @@ open. The kernel loses 691 lines.
 ### Disk Management (done)
 
 - **What it reads**: `/proc/diskscan`, the kernel's disk and partition
-  list (`dp_print()` in `kernel/diskpart.c`), a disk, a free gap or a
+  list (`dp_print()` in `fs/diskpart.c`), a disk, a free gap or a
   partition a line; `/proc/devgen` once a second, the whole list only when
   it changes.
 - **What it asks for**: `diskmgr init | create | format | delete | mount |
@@ -263,7 +263,7 @@ kernel loses 2097 lines.
 - **What it is**: `apps/browser` is the window - tabs, the address bar and
   what it suggests (its history, `bhist.c`), the toolbar, menus, the status
   line, the downloads button - drawn with the kernel's own drawing code as
-  before. Each tab is a view of the system's web engine (`kernel/browser.c`,
+  before. Each tab is a view of the system's web engine (`web/browser.c`,
   now only the engine): the page is fetched, run and drawn there, as before
   in its own restricted process; the app shows its picture and passes it
   the mouse and the keys.
@@ -288,7 +288,7 @@ kernel loses 2097 lines.
 B` while open: a new tab in it; keys (Ctrl+L, an address, Enter;
 Backspace back); a script makes the title; a binary file saved to
 ~/Downloads as the user; a file the user may not read not shown; Ctrl+W
-closes the tabs and the window; an SDK app's web view (kernel/webview.c,
+closes the tabs and the window; an SDK app's web view (web/webview.c,
 as Banana Code's) still opens. The window is up 429-796 ms after
 `browser`, the app uses 2.7 MB, 0-1% of a core while open.
 
@@ -311,10 +311,10 @@ in Banana OS; and `ladybird`, the browser in a Banana window on them
 wheel and keys to the page; `tools/test_ladybird_vm.py`). It needs an
 x86-64-v2 processor. Ladybird is on the 64-bit image and is the system's
 browser: the image's `/ladybird` is mounted read-only at `/opt/ladybird`
-(kernel/fsdisk.c; from the CD, the stick or the installed disk's boot
+(fs/fsdisk.c; from the CD, the stick or the installed disk's boot
 area, never copied), and `browser` opens it on an x86-64-v2 machine with
 2 GB, else the kernel's browser (`browser --classic`). Next:
-`kernel/browser.c` and the kernel's HTTP/TLS go (Ladybird is slower than
+`web/browser.c` and the kernel's HTTP/TLS go (Ladybird is slower than
 the kernel's browser under QEMU TCG: 49 s to a simple page against 4.8 s).
 
 ### Apps launcher (done)
@@ -393,7 +393,7 @@ compressed swap: Zswapped, Zswap, SwapDisk, SwapDiskTotal, ZswapOn). The
 ### Start menu (done, 64-bit)
 
 The Start menu is now an app of its own (`apps/startmenu`), built from the
-kernel's own menu code (`kernel/startmenu.c` moved to
+kernel's own menu code (`gui/startmenu.c` moved to
 `apps/startmenu/menu.c`), so it looks and works as before: pinned and all
 apps, search, the right-click menu (Open, Add to desktop, Pin/Unpin), the
 power and user buttons, the keys. The desktop starts it with the session
@@ -411,7 +411,7 @@ What only the desktop can do goes through `deskctl`: `action WHAT` (shut down,
 restart, sleep, lock, switch user, quit, the installer, or an app), `show PATH`, `pin|unpin app:NAME`
 and `menu` (installer / sleep / users lines and the pinned apps). The
 program icons the taskbar and the menu share moved from `gui.c` into
-`kernel/progicons.c`, compiled into both.
+`gui/progicons.c`, compiled into both.
 
 `tools/test_startmenu_vm.py`: 10 checks (in ring 3, not on the taskbar,
 Ctrl+T shows it and Esc hides it by QEMU screendumps, typing and Enter
@@ -430,7 +430,7 @@ The app uses 2.7 MB; the kernel is 416 lines shorter.
 
 `rdp` is now a program (`apps/rdp`), so what an RDP server sends (TLS 1.2,
 CredSSP/NTLM, the bitmap codecs) is parsed in ring 3 as the user, not in
-the kernel. It compiles the kernel's own client (`kernel/rdpclient.c`,
+the kernel. It compiles the kernel's own client (`net/rdpclient.c`,
 `rdpclient_rle.c`) and `net/tls12.c`, `credssp.c`, `ntlm.c` and their
 crypto as they are; `shim.c` gives them the window, sockets (`sock.c`),
 DNS and the log. It asks for the password without showing it, then forks
@@ -471,7 +471,7 @@ of a core in the app and 48% in the kernel.
 The taskbar's network panel (the tray icon's flyout: the adapters, the one
 in use, address, gateway, DNS, traffic, Wi-Fi networks and connecting) is
 now an app of its own (`apps/nettray`), the second popup window after the
-Start menu. Its panel code moved from `kernel/nettray.c` to
+Start menu. Its panel code moved from `gui/nettray.c` to
 `apps/nettray/panel.c`; the kernel keeps the tray icon and shows, hides and
 feeds the popup. Popups are now of a kind (`APPWIN_POPUP_START`,
 `APPWIN_POPUP_NET`): one window of each, one shown at a time, and only the
@@ -505,9 +505,9 @@ The app uses 1.4 MB; the kernel is 175 lines shorter.
 The calendar a click on the taskbar's clock opens and the emoji panel
 (Win+.) are now apps of their own, popup windows like the network panel:
 `apps/calpanel` and `apps/emojipick`, their panel code moved there from
-`kernel/calpanel.c` and `kernel/emojipick.c`. The kernel keeps the
+`gui/calpanel.c` and `gui/emojipick.c`. The kernel keeps the
 calendar's arithmetic (also the shell's `cal`) and, in
-`kernel/popuphost.c`, what showing such a panel takes: its app kept running
+`gui/popuphost.c`, what showing such a panel takes: its app kept running
 as the desktop's user, shown anchored by its right edge and bottom, the
 pointer, the wheel and the keys handed to it. The popup kinds are now four
 (Start menu, network, calendar, emoji), each for its installed package only.

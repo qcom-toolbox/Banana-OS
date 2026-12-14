@@ -16,7 +16,7 @@ typedef unsigned long long u64;
 #define MB2_BOOT_MAGIC   0x36D76289u
 
 /* `install` / `update` copy the image onto the disk with the line
- * "set banana_medium=live-cd" changed to "...=install" (kernel/fsdisk.c,
+ * "set banana_medium=live-cd" changed to "...=install" (fs/fsdisk.c,
  * patch_marker): the copy the loader ran from tells the kernel whether it is
  * the live CD or the installed system. The BIOS loader holds that line
  * itself; the UEFI one reads it from EFI/BananaOS/medium.cfg - it must not
@@ -72,7 +72,7 @@ static __attribute__((unused)) void medium_value(const char* line, u32 len, char
 /* ── the screen size: a line "set banana_video=1920x1080" ("auto": the
  *    loader's own choice), its value padded with spaces to a fixed width so
  *    that Settings can rewrite it in place on the installed disk
- *    (kernel/fsdisk.c). The BIOS loader holds the line; the UEFI one reads it
+ *    (fs/fsdisk.c). The BIOS loader holds the line; the UEFI one reads it
  *    from EFI/BananaOS/medium.cfg, after the medium line. The menu changes it
  *    for one start (Left / Right). ── */
 static __attribute__((unused)) void video_value(const char* s, u32 len, u32* w, u32* h) {

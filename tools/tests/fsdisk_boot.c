@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Host regression tests of the real installer geometry and checksum code. */
-#include "../../kernel/fsdisk.c"
+#include "../../fs/fsdisk.c"
 extern int printf(const char*, ...);
 extern void exit(int);
 extern void* malloc(size_t);

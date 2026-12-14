@@ -4,14 +4,14 @@
 #include "pci.h"
 #include "idt.h"
 #include "msi.h"
-#include "../kernel/virtio_pci.h"
+#include "../drivers/virtio_pci.h"
 #include "kstring.h"
 #include "serial.h"
 
 /*
  * virtio-net driver: VirtualBox's "Paravirtualized Network (virtio-net)",
  * QEMU's -nic user,model=virtio-net-pci, cloud VMs - legacy or modern
- * (kernel/virtio_pci.c).
+ * (drivers/virtio_pci.c).
  *
  * Frames go through
  * two virtqueues - 0 receive, 1 transmit - rings in memory shared with the

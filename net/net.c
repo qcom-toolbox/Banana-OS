@@ -218,7 +218,7 @@ void net_kick(void) {
     if (g_netd_pid >= 0) task_wake(g_netd_pid);
 }
 
-/* An MSI's bottom half on another core (kernel/msi.c, interrupts off):
+/* An MSI's bottom half on another core (drivers/msi.c, interrupts off):
  * the cards that allow it (any_core) drained here, the stack's work for
  * what they bring done here too - if the lock is had within 20 us; else,
  * and for the other cards, timers and the rest, netd. */

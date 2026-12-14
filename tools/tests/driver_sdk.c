@@ -30,9 +30,9 @@ static void outb(uint16_t p,uint8_t v) {
 static uint8_t inb(uint16_t p) { (void)p;return 0; }
 static uint16_t inw(uint16_t p) { (void)p;return 0; }
 static uint32_t inl(uint16_t p) { (void)p;return 0; }
-#include "../../kernel/driver.c"
+#include "../../drivers/driver.c"
 #include "../../usb/usbcore.c"
-#include "../../kernel/driver_ext.c"
+#include "../../drivers/driver_ext.c"
 #ifdef __x86_64__
 /* (the kernel's driver host: every driver here runs in this process, mod -1) */
 int drvhost_call(int mod,dh_req_t* r){(void)mod;(void)r;CHECK(0);return -1;}

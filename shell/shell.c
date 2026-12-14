@@ -6,29 +6,29 @@
 #include "shell.h"
 #include "../kernel/boottime.h"
 #include "editor.h"
-#include "../kernel/terminal.h"
-#include "../kernel/keyboard.h"
+#include "../gui/terminal.h"
+#include "../drivers/keyboard.h"
 #include "../kernel/utf8.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/sysinfo.h"
 #include "../kernel/timer.h"
 #include "../kernel/daemon.h"
 #include "../kernel/usb.h"
 #include "../kernel/task.h"
 #include "../kernel/smp.h"
-#include "../kernel/splash.h"
-#include "../kernel/gui.h"
+#include "../gui/splash.h"
+#include "../gui/gui.h"
 #include "../kernel/fb.h"
-#include "../kernel/rtc.h"
+#include "../drivers/rtc.h"
 #include "../kernel/types.h"
-#include "../kernel/ata.h"
-#include "../kernel/fsdisk.h"
+#include "../drivers/ata.h"
+#include "../fs/fsdisk.h"
 #include "../kernel/buildinfo.h"
 #include "../kernel/prof.h"
 #include "../kernel/zswap.h"
-#include "../kernel/disk.h"
-#include "../kernel/ahci.h"
-#include "../kernel/clipboard.h"
+#include "../drivers/disk.h"
+#include "../drivers/ahci.h"
+#include "../gui/clipboard.h"
 #include "netcmds.h"
 #include "srvcmds.h"
 #include "usercmds.h"
@@ -38,24 +38,24 @@
 #include "moncmds.h"
 #include "fscmds.h"
 #include "help.h"
-#include "../kernel/vmtools.h"
-#include "../kernel/serial.h"
+#include "../drivers/vmtools.h"
+#include "../drivers/serial.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/tty.h"
 #include "../kernel/examples.h"
-#include "../kernel/settings.h"
+#include "../gui/settings.h"
 #include "../kernel/config.h"
 #include "../kernel/hostname.h"
-#include "../kernel/login.h"
+#include "../gui/login.h"
 #include "../kernel/passwd.h"
 #include "../kernel/idt.h"
-#include "../kernel/acpi.h"
-#include "../kernel/acpi_sleep.h"
-#include "../kernel/gpu.h"
-#include "../kernel/driver.h"
+#include "../drivers/acpi.h"
+#include "../drivers/acpi_sleep.h"
+#include "../gpu/gpu.h"
+#include "../drivers/driver.h"
 #include "../kernel/builtin_apps.h"
-#include "../kernel/display.h"
+#include "../gpu/display.h"
 #include "../kernel/pkg.h"
 #include "../kernel/app.h"
 #include "../kernel/pty.h"
@@ -1341,7 +1341,7 @@ static const char* const known_cmds[] = {
     "laptop", "usbc", "free", "swap", "latency", "df", "htop", "sched", "renice", "lscpu", "sensors", "gamepad", "ipv6", "toggle6", "ping6", "firewall", "kptest", "lsgpu", "gpubench", "brightness", "resolution", "drivers", "driver",
     /* shell/fscmds.c */
     "chmod", "chown", "chgrp", "ln", "readlink", "stat", "fsck", "e2fsck", "screenshot",
-    /* kernel/vmtools.c */
+    /* drivers/vmtools.c */
     "vmtools",
     /* shell/help.c */
     "man", "apropos", "lsblk", "devmgr", "lsdev", "lspci", "irqaffinity", "devmgmt.msc", "diskmgr", "diskmgmt.msc", "diskpart", "mkfs.fat", "mkfs.vfat", "mkfs.exfat", "gpu", "gpu3d", (void*)0
@@ -2342,7 +2342,7 @@ static void print_prompt(int persona) {
 
 /* where the first n bytes of the input text end, as a linear cell offset
  * from start: a wide character (an emoji) is two cells, and one that would
- * start in a row's last cell goes to the next row (kernel/terminal.c) */
+ * start in a row's last cell goes to the next row (gui/terminal.c) */
 static int line_pos(int start, const char* buf, int n) {
     int w = (int)terminal_get_width(), pos = start;
     for (int i = 0; i < n; ) {
@@ -2646,7 +2646,7 @@ static void dispatch_cmd(const char* raw_line, int persona);
 static void dispatch_plain(const char* line, int persona);
 
 /* `cmd > file` / `cmd >> file`: runs cmd with its output captured
- * (kernel/terminal.c) and writes that to the file instead of the screen. */
+ * (gui/terminal.c) and writes that to the file instead of the screen. */
 static void dispatch(const char* raw_line, int persona) {
     /* `a; b` and `a && b` run one after the other */
     {
@@ -3260,7 +3260,7 @@ void shell_run(void) {
 
     /* If a dedicated ATA disk was previously `install`ed, load its saved
      * filesystem instead of reseeding the defaults - this is what makes
-     * files persist across reboots. See kernel/fsdisk.c. */
+     * files persist across reboots. See fs/fsdisk.c. */
     /* Started from the CD: the live system, fresh - an installed disk is
      * left alone (no login, no autosave onto it); `update` can update it. */
     int live = sysinfo_live_boot();
@@ -3310,7 +3310,7 @@ void shell_run(void) {
     boottime_mark("settings, servers");
     /* saved network settings, services enabled at boot (shell/srvcmds.c) */
     services_boot();
-    vmtools_init();                 /* guest tools: VMware, VirtualBox, the QEMU / Proxmox agent (kernel/vmtools.c) */
+    vmtools_init();                 /* guest tools: VMware, VirtualBox, the QEMU / Proxmox agent (drivers/vmtools.c) */
     {
         char sk[8];
         if (settings_get("shell", sk, sizeof(sk)))

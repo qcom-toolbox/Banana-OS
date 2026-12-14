@@ -19,7 +19,7 @@
  * right-click (or the toolbar) on a disk, a volume or free space: New
  * volume (FAT32 or exFAT, a size, a name), Format, Delete, Mount / Unmount,
  * a new partition table (MBR or GPT). The disk Banana OS runs from and CD
- * drives are shown, never changed. The work: kernel/diskpart.c.
+ * drives are shown, never changed. The work: fs/diskpart.c.
  */
 
 #define TITLE_H  20

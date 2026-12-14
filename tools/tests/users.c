@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Users on Linux, without Banana OS: kernel/fs.c (permissions), users.c,
+/* Users on Linux, without Banana OS: fs/fs.c (permissions), users.c,
  * passwd.c and elevate.c built for the host. The boot's migration (an older
  * disk: /etc/passwd only, the old "banana=pbkdf2..." /etc/shadow), adding,
  * removing and promoting users, the last administrator kept, Unix's file
@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 extern char* u32_to_str(uint32_t, char*, int);
-#include "../../kernel/fs.c"
+#include "../../fs/fs.c"
 #include "../../kernel/users.h"
 #include "../../kernel/passwd.h"
 #include "../../kernel/elevate.h"

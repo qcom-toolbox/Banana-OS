@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifdef TEST_STARTMENU
-#include "../../kernel/startmenu.c"
+#include "../../gui/startmenu.c"
 #else
 #include "../../apps/launcher/catalog.c"
 #include <string.h>

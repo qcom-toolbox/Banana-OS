@@ -87,7 +87,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     paging_nx_init();         /* data is not runnable (64-bit, NX): before the other cores start */
     hmem_init(magic == MULTIBOOT2_MAGIC ? mb_info : 0);   /* RAM above 4 GiB, for apps (64-bit) */
     STEP("graphics");
-    gpu_init();               /* graphics drivers: one may set the screen up (kernel/gpu.h) */
+    gpu_init();               /* graphics drivers: one may set the screen up (gpu/gpu.h) */
     paging_pat_init();        /* write-combining (64-bit): a framebuffer without a driver gets it */
     gpu_firmware_init();      /* AMD, NVIDIA, Intel Arc / Xe without a driver: named, faster screen */
 

@@ -7,7 +7,7 @@
 /*
  * Time zones: a built-in table of places, each with its offset from UTC
  * and its summer-time rule (the EU's, the USA's...). The system keeps the
- * time in UTC (kernel/rtc.c); the local time - the clock in the taskbar,
+ * time in UTC (drivers/rtc.c); the local time - the clock in the taskbar,
  * `date`, files' dates, apps' localtime() - is the chosen zone's.
  */
 

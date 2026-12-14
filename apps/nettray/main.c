@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* nettray: the taskbar's network panel, in ring 3. It was the kernel's
- * (kernel/nettray.c); the same panel (panel.c), here in a popup window of
+ * (gui/nettray.c); the same panel (panel.c), here in a popup window of
  * its own (win_popup): the desktop starts this app as its user, shows the
  * window above the network icon (BANANA_EV_SHOW), hands it the pointer and
  * the keys, and hides it again (BANANA_EV_HIDE). It reads the network from

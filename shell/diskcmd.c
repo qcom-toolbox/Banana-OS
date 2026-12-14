@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "diskcmd.h"
-#include "../kernel/diskpart.h"
-#include "../kernel/terminal.h"
+#include "../fs/diskpart.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
-#include "../kernel/gui.h"
+#include "../gui/gui.h"
 
 /*
  * diskmgr                         the disks: size, table, free space

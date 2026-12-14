@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kernel/gpu_vblank.c on a simulated 60 Hz display: the wait must end right
+/* gpu/gpu_vblank.c on a simulated 60 Hz display: the wait must end right
  * after each vertical blank, sleep through most of the frame, and spin only
  * the last few milliseconds (it spun through the whole frame before). */
 #include "../../kernel/types.h"
@@ -8,7 +8,7 @@ typedef struct { uint32_t frame; uint64_t at_ns, period_ns; int known; } gpu_vbl
 uint64_t timer_counter(void);
 void task_sleep_ms(uint32_t ms);
 void gpu_note_vblank(int timeout);
-#include "../../kernel/gpu_vblank.c"
+#include "../../gpu/gpu_vblank.c"
 extern int printf(const char*, ...);
 extern void exit(int);
 

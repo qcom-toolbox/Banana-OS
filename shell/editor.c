@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "editor.h"
 #include "../kernel/utf8.h"
-#include "../kernel/terminal.h"
-#include "../kernel/keyboard.h"
-#include "../kernel/fs.h"
-#include "../kernel/gui.h"
+#include "../gui/terminal.h"
+#include "../drivers/keyboard.h"
+#include "../fs/fs.h"
+#include "../gui/gui.h"
 #include "../kernel/timer.h"
 #include "../kernel/task.h"
 #include "../kernel/types.h"
-#include "../kernel/textbuf.h"
-#include "../kernel/clipboard.h"
+#include "../gui/textbuf.h"
+#include "../gui/clipboard.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 
@@ -18,10 +18,10 @@
 
 /*
  * `edit`: a nano-like editor in the terminal. The text lives in a
- * textbuf_t (kernel/textbuf.c - no limit on lines or their length); the
+ * textbuf_t (gui/textbuf.c - no limit on lines or their length); the
  * screen follows the window's size, long lines scroll sideways.
  *
- * One editor state per vt (kernel/terminal.h): each GUI terminal window
+ * One editor state per vt (gui/terminal.h): each GUI terminal window
  * can have its own "edit" session open at the same time.
  */
 

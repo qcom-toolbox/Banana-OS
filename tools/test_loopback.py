@@ -9,7 +9,7 @@ p.add_argument('--32',dest='bits32',action='store_true')
 p.add_argument('--sanitize',action='store_true')
 a=p.parse_args()
 out=root/'build/test/loopback';out.mkdir(parents=True,exist_ok=True)
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Ikernel','-Inet','-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 exe=out/'test'

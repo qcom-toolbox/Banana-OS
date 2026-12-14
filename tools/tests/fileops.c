@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../kernel/fileops.h"
+#include "../../fs/fileops.h"
 #define MAX 512
 static struct { char path[FS_PATH_LEN];fs_dir_t info; } dirs[MAX];
 static struct { char path[FS_PATH_LEN];fs_file_t info;unsigned data; } files[MAX];

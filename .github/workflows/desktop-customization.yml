@@ -5,9 +5,9 @@ on:
   pull_request:
     paths:
       - 'apps/terminal/**'
-      - 'kernel/winframe.*'
-      - 'kernel/appwin.*'
-      - 'kernel/gui.c'
+      - 'gui/winframe.*'
+      - 'gui/appwin.*'
+      - 'gui/gui.c'
       - 'kernel/taskmgr.c'
       - 'tools/tests/desktop_customization.sh'
       - 'tools/tests/terminal_prefs.c'

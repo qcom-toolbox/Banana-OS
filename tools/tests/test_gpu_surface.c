@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Hosted run of the exact surface implementation used by fb.c. */
-#include "../../kernel/gpu_surface.h"
+#include "../../gpu/gpu_surface.h"
 extern int printf(const char*, ...);
 static int failures;
 static void report(const char* name, int ok, const char* detail) {

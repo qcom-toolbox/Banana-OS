@@ -3,7 +3,7 @@ on:
   push:
     branches: ['upstream/ext4-failure-regressions']
   pull_request:
-    paths: ['kernel/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/ext4-failure-host.yml']
+    paths: ['kernel/**', 'drivers/**', 'gpu/**', 'fs/**', 'gui/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/ext4-failure-host.yml']
   workflow_dispatch: {}
 permissions:
   contents: read

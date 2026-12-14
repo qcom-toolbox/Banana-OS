@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* startmenu: the desktop's Start menu, in ring 3. It was kernel/startmenu.c,
+/* startmenu: the desktop's Start menu, in ring 3. It was gui/startmenu.c,
  * drawn by the kernel; the same menu (menu.c), here in a popup window of
  * its own (win_popup): the desktop starts this app as its user, shows the
  * window above the Start button (BANANA_EV_SHOW), hands it the pointer

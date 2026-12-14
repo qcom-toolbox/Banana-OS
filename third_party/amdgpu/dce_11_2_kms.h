@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Banana OS: the DCE 11.2 display registers kernel/polaris_kms.c uses (dword
+/* Banana OS: the DCE 11.2 display registers gpu/polaris_kms.c uses (dword
  * offsets, CRTC 0's; the other CRTCs': + CRTCn_REGISTER_OFFSET, vid.h) and
  * their fields - taken unchanged from Linux 4.19's
  * drivers/gpu/drm/amd/include/asic_reg/dce/dce_11_2_d.h and dce_11_2_sh_mask.h,

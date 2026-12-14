@@ -18,7 +18,7 @@ int  fb_available(void);
 /* the screen sizes the firmware offers (from Banana Boot), smallest first */
 int  fb_boot_modes(int* w, int* h, int max);
 const fb_info_t* fb_info(void);
-/* a new mode on the same framebuffer (kernel/display.c) */
+/* a new mode on the same framebuffer (gpu/display.c) */
 void fb_reconfigure(uint32_t width, uint32_t height, uint32_t pitch);
 /* the screen is now this memory (a graphics driver set it up) */
 void fb_set_framebuffer(uintptr_t addr, uint32_t width, uint32_t height, uint32_t pitch);

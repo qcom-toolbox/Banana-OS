@@ -8,7 +8,7 @@ typedef struct { int v; } spinlock_t;
 #define SPINLOCK_INIT {0}
 static uintptr_t spin_lock_irq(spinlock_t* l){(void)l;return 0;}
 static void spin_unlock_irq(spinlock_t* l,uintptr_t f){(void)l;(void)f;}
-#include "../../kernel/clipboard.c"
+#include "../../gui/clipboard.c"
 static fs_file_t file;
 static unsigned checks,live;
 static int evict,io,fail_alloc,replace_on_alloc;

@@ -112,8 +112,8 @@ typedef struct task {
     const struct tlb_tag* tag;            /* ... and what the TLBs keep of them (kernel/tlb.c) */
     uintptr_t    rsp0;                    /* ... and the kernel stack ring 3 enters on (0: none) */
     uintptr_t    fs_base;                 /* ... and its thread pointer (TLS, 64-bit): task_set_fs */
-    int          cwd;                     /* its current folder (kernel/fs.c's index): inherited from its creator */
-    const void*  fs_cred;                 /* whose rights its file operations have now (kernel/fs.c; NULL: the kernel's) */
+    int          cwd;                     /* its current folder (fs/fs.c's index): inherited from its creator */
+    const void*  fs_cred;                 /* whose rights its file operations have now (fs/fs.c; NULL: the kernel's) */
 } task_t;
 
 static task_t           g_tasks[TASK_MAX];
@@ -866,7 +866,7 @@ void task_init(const char* main_task_name) {
     t->run_start = timer_counter();
     t->switched_in = t->run_start;
     t->stack_top = (uintptr_t)stack_bottom + 65536;
-    t->cwd = g_boot_cwd;                    /* (where kernel/fs.c put it before the tasks: $HOME) */
+    t->cwd = g_boot_cwd;                    /* (where fs/fs.c put it before the tasks: $HOME) */
     guard_set(t, (uintptr_t*)stack_bottom);  /* the boot stack (boot/boot*.asm) */
 
     set_name(g_idle.name, "idle", TASK_NAME_MAX);
@@ -1058,7 +1058,7 @@ void task_wake(int pid) {
     if (g_tasks[pid].state == TASK_SLEEPING) {
         g_tasks[pid].sleep_until_tick = timer_ms();
         g_wake_pending = 1;                 /* (task_should_yield: someone woke) */
-        /* (from another core - an MSI there: kernel/msi.c - core 0 may be halted) */
+        /* (from another core - an MSI there: drivers/msi.c - core 0 may be halted) */
         if (cpu_id() != 0 && g_boot_idle) smp_send_ipi(0, SMP_VEC_KICK);
     }
 }
@@ -1579,7 +1579,7 @@ void task_recover_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t a
     kjmp_jump(b, 1);
 }
 
-/* the calling task's current folder (kernel/fs.c): each task has its own - a
+/* the calling task's current folder (fs/fs.c): each task has its own - a
  * shell's cd does not move the others; before the scheduler runs, one for all */
 /* the task calling: on another core, the app thread running there (a
  * call made there, kernel/app.c) - g_current is the boot core's */
@@ -1594,7 +1594,7 @@ int* task_cwd_slot(void) {
     return t ? &t->cwd : &g_boot_cwd;
 }
 
-/* the calling task's file rights (kernel/fs.c, fs_cred_t*): set by an app's
+/* the calling task's file rights (fs/fs.c, fs_cred_t*): set by an app's
  * file system calls for their duration, NULL - the kernel's - otherwise */
 const void** task_cred_slot(void) {
     static const void* boot;

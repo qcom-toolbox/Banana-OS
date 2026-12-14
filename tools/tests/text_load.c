@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include "../../kernel/textbuf.c"
+#include "../../gui/textbuf.c"
 #include "../../apps/notepad/notepad.c"
 static fs_file_t file;
 static unsigned checks,live;

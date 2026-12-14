@@ -5,6 +5,10 @@ on:
   pull_request:
     paths:
       - 'kernel/**'
+      - 'drivers/**'
+      - 'gpu/**'
+      - 'fs/**'
+      - 'gui/**'
       - 'net/**'
       - 'web/**'
       - 'sdk/include/**'

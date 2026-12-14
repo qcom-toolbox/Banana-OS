@@ -2,7 +2,7 @@
 
 From linux-firmware (`radeon/`), unmodified, under AMD's redistribution
 licence (`LICENSE.radeon`: binary form only, notice reproduced, no reverse
-engineering). Loaded by `kernel/radeon_gfx.c` into the card's command
+engineering). Loaded by `gpu/radeon_gfx.c` into the card's command
 processor (PFP, ME), run-list controller (RLC) and memory controller (MC,
 only when the video BIOS has not started it already).
 
@@ -28,7 +28,7 @@ for the MC), so they are not carried twice.
 
 From linux-firmware (`amdgpu/`), unmodified, under AMD's redistribution
 licence (`LICENSE.amdgpu`: binary form only, notice reproduced, no reverse
-engineering). Loaded by `kernel/polaris_gfx.c` straight into the graphics
+engineering). Loaded by `gpu/polaris_gfx.c` straight into the graphics
 engine's run-list controller and command processor, as Linux 4.19's
 gfx_v8_0.c did with `amdgpu.fw_load_type=0`.
 
@@ -42,7 +42,7 @@ gfx_v8_0.c did with `amdgpu.fw_load_type=0`.
 | polaris10_sdma.bin  | SDMA engine 0 (copies)          | 3109 |
 | polaris10_sdma1.bin | SDMA engine 1                   | 3109 |
 
-The compute and SDMA microcode is loaded by `kernel/polaris_rings.c`, as
+The compute and SDMA microcode is loaded by `gpu/polaris_rings.c`, as
 Linux 4.19's gfx_v8_0.c and sdma_v3_0.c did with `amdgpu.fw_load_type=0`.
 
 | file | what | bytes |
@@ -51,5 +51,5 @@ Linux 4.19's gfx_v8_0.c and sdma_v3_0.c did with `amdgpu.fw_load_type=0`.
 | polaris10_k_smc.bin  | the SMC, "kicker" parts (67DF revisions E0 / E3 / E4 / E5 / E7 / EF, 6FDF EF) | 130244 |
 | polaris10_smc_sk.bin | the SMC, parts without the hard key | 130196 |
 
-The SMC's firmware is loaded by `kernel/polaris_smc.c` only on
+The SMC's firmware is loaded by `gpu/polaris_smc.c` only on
 `gpu radeon power on`, as Linux 4.19's polaris10_smumgr.c loads it.

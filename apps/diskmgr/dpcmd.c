@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Disk Management's disks in ring 3: kernel/diskpart.c's calls for
+/* Disk Management's disks in ring 3: fs/diskpart.c's calls for
  * diskmgr.c - the list from /proc/diskscan, each change the `diskmgr`
  * command (shell/diskcmd.c) run as this app's user: the kernel asks for an
  * administrator's rights (kernel/elevate.c) and says why it failed. */
@@ -14,7 +14,7 @@
 #include "diskpart.h"
 #include "kport.h"
 
-void dp_size_text(uint64_t b, char* out, int cap) {     /* (as kernel/diskpart.c's) */
+void dp_size_text(uint64_t b, char* out, int cap) {     /* (as fs/diskpart.c's) */
     if (b >= ((uint64_t)1 << 40)) ksnprintf(out, (size_t)cap, "%u.%u TB", (uint32_t)(b >> 40), (uint32_t)(((b >> 30) & 1023) * 10 / 1024));
     else if (b >= ((uint64_t)1 << 30)) ksnprintf(out, (size_t)cap, "%u.%u GB", (uint32_t)(b >> 30), (uint32_t)(((b >> 20) & 1023) * 10 / 1024));
     else if (b >= ((uint64_t)1 << 20)) ksnprintf(out, (size_t)cap, "%u MB", (uint32_t)(b >> 20));
@@ -190,7 +190,7 @@ int dp_unmount(dp_disk_t* d, int number, char* err, int ecap) {
     return r;
 }
 
-/* the disks or the USB devices changed (/proc/devgen: kernel/devices.c) */
+/* the disks or the USB devices changed (/proc/devgen: drivers/devices.c) */
 uint32_t dp_generation(void) {
     char* t = read_all("/proc/devgen");
     uint32_t g = t && !strncmp(t, "gen ", 4) ? (uint32_t)strtoul(t + 4, NULL, 16) : 0;

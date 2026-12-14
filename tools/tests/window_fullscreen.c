@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
-#include "../../kernel/winframe.h"
+#include "../../gui/winframe.h"
 #include "../../kernel/fb.h"
 static fb_info_t screen={.width=1024,.height=768};
 const fb_info_t* fb_info(void){return &screen;}

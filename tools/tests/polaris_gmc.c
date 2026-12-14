@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Polaris's memory controller and GART (kernel/polaris_gmc.c) against a model:
+/* Polaris's memory controller and GART (gpu/polaris_gmc.c) against a model:
  * the registers a plain array, the video memory a buffer. Checks what is
  * programmed (as gmc_v8_0.c does), where the GART goes, the page table's
  * entries and what the GPU reaches through them, and the refusals.
@@ -17,17 +17,17 @@ void* kmalloc(size_t n) { return calloc(1, n ? n : 1); }
 void* kmalloc_aligned(size_t n, size_t a) { void* p = aligned_alloc(a, (n + a - 1) / a * a); if (p) memset(p, 0, n); return p; }
 void kfree(void* p) { free(p); }
 void klog(const char* fmt, ...) { (void)fmt; }
-#define SERIAL_H                                  /* (klog above stands in for kernel/serial.h) */
+#define SERIAL_H                                  /* (klog above stands in for drivers/serial.h) */
 static uint32_t g_ms;
 uint32_t timer_ms(void) { return g_ms; }
 void timer_sleep_ms(uint32_t ms) { g_ms += ms; }
 
 #define RADEON_MODEL
-#include "../../kernel/radeon.h"
+#include "../../gpu/radeon.h"
 static uint32_t g_regs[(256u << 10) / 4];
 uint32_t rad_rd(radeon_t* r, uint32_t reg) { return reg + 4 <= r->mmio_size ? *(volatile uint32_t*)(r->mmio + reg) : 0; }
 void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) { if (reg + 4 <= r->mmio_size) *(volatile uint32_t*)(r->mmio + reg) = v; }
-#include "../../kernel/polaris_gmc.c"
+#include "../../gpu/polaris_gmc.c"
 
 #define REG(x) g_regs[(x)]
 

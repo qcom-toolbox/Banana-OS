@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The Radeon TeraScale 2 display path (kernel/radeon_atom.c, radeon_kms.c,
+/* The Radeon TeraScale 2 display path (gpu/radeon_atom.c, radeon_kms.c,
  * edid.c) against a model: a synthetic AtomBIOS image laid out with the
  * real atombios.h structures, whose command tables are AtomBIOS bytecode
  * run by the real interpreter (third_party/radeon/atom.c), on a register
@@ -11,11 +11,11 @@
 #define RADEON_MODEL
 #define rad_atom_exec rad_atom_exec_real
 #include "../../third_party/radeon/atom.c"
-#include "../../kernel/radeon_atom.c"
+#include "../../gpu/radeon_atom.c"
 #undef rad_atom_exec
 int rad_atom_exec(radeon_t* r, int index, void* params, int size);
-#include "../../kernel/radeon_kms.c"
-#include "../../kernel/edid.c"
+#include "../../gpu/radeon_kms.c"
+#include "../../gpu/edid.c"
 
 extern int printf(const char*, ...);
 extern int vprintf(const char*, __builtin_va_list);

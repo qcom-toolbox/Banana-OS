@@ -3,7 +3,7 @@ on:
   push:
     branches: ['upstream/latency-diagnostics']
   pull_request:
-    paths: ['kernel/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/latency-host.yml']
+    paths: ['kernel/**', 'drivers/**', 'gpu/**', 'fs/**', 'gui/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/latency-host.yml']
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -18,5 +18,5 @@ jobs:
         run: |
           python3 tools/test_latency.py --sanitize
           python3 tools/test_latency.py --32
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include kernel/latency.c kernel/timer.c kernel/task.c kernel/keyboard.c kernel/idt.c shell/moncmds.c shell/help.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include kernel/latency.c kernel/timer.c kernel/task.c kernel/keyboard.c kernel/idt.c shell/moncmds.c shell/help.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include kernel/latency.c kernel/timer.c kernel/task.c drivers/keyboard.c kernel/idt.c shell/moncmds.c shell/help.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include kernel/latency.c kernel/timer.c kernel/task.c drivers/keyboard.c kernel/idt.c shell/moncmds.c shell/help.c

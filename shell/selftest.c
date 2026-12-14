@@ -4,36 +4,36 @@
 #include "../kernel/kshm.h"
 #include "../kernel/paging.h"
 #include "../kernel/pty.h"
-#include "../kernel/gpu.h"
-#include "../kernel/gpu_virgl.h"
-#include "../kernel/disk.h"
+#include "../gpu/gpu.h"
+#include "../gpu/gpu_virgl.h"
+#include "../drivers/disk.h"
 #include "../kernel/iowait.h"
 #include "../kernel/idt.h"
 #include "../kernel/fpu.h"
 #include "../kernel/bootmenu_test.h"
 #include "../kernel/bootmem_test.h"
-#include "../kernel/acpi_sleep.h"
+#include "../drivers/acpi_sleep.h"
 #include "../kernel/sysinfo.h"
 #include "../kernel/kheap.h"
 #include "../kernel/tlb.h"
 #include "../kernel/boottime.h"
-#include "../kernel/font.h"
+#include "../gui/font.h"
 #include "../kernel/utf8.h"
-#include "../kernel/emojipick.h"
-#include "../kernel/pci.h"
+#include "../gui/emojipick.h"
+#include "../drivers/pci.h"
 #include "../kernel/uspace.h"
 #include "../kernel/uvm.h"
 #include "../kernel/upage.h"
-#include "../kernel/mouse_capture.h"
+#include "../drivers/mouse_capture.h"
 #include "../kernel/usb.h"
-#include "../kernel/gui.h"
-#include "../kernel/browser_test.h"
+#include "../gui/gui.h"
+#include "../web/browser_test.h"
 #include "ipv6test.h"
 #include "../net/ipv6.h"
 #include "../net/tcp.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/kstring.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/timer.h"
 #include "../kernel/timer_math.h"
 #include "../kernel/task.h"
@@ -42,13 +42,13 @@
 #include "../kernel/hmem.h"
 #include "../kernel/smp.h"
 #include "../kernel/zip.h"
-#include "../kernel/clipboard.h"
+#include "../gui/clipboard.h"
 #include "../kernel/builtin_apps.h"
 #include "../kernel/zswap.h"
 #include "../kernel/deflate.h"
 #include "../kernel/tz.h"
-#include "../kernel/keyboard.h"
-#include "../kernel/rtc.h"
+#include "../drivers/keyboard.h"
+#include "../drivers/rtc.h"
 #include "datecmd.h"
 
 /*
@@ -204,7 +204,7 @@ static void t_cores(void) {
     report("busy threads on every core: each one gets work done", run("spin", "1000", NULL) == 0, "");
     /* sched_setaffinity: a thread kept on each core in turn */
     report("a thread kept on one core at a time (affinity)", run("affinity", NULL, NULL) == 0, "");
-    /* the file tree looked up from every core at once (kernel/fs.c fs_stat_now) */
+    /* the file tree looked up from every core at once (fs/fs.c fs_stat_now) */
     report("file lookups from every core: every answer right", run("fsstat", "1000", NULL) == 0, "");
     /* descriptors and signal actions from every core at once (kernel/app.c call_here) */
     report("pipes, fd_info, dup, close, sigaction from every core: right, none left over", run("fdcalls", "1000", NULL) == 0, "");
@@ -1078,7 +1078,7 @@ static void t_time(void) {
 }
 
 /* device pages in an app's address space: what a GPU buffer's mapping is
- * (kernel/gpu_gem.c) - not the app's memory, so never freed with it */
+ * (gpu/gpu_gem.c) - not the app's memory, so never freed with it */
 static void t_uvmdev(void) {
     section("device pages in an app's address space (GPU buffers: build 235)");
 #ifndef __x86_64__

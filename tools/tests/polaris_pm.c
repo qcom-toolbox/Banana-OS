@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Polaris power management, stages 1 and 2a (kernel/polaris_pm.c and
- * kernel/polaris_dpm.c with radeon_atom.c)
+/* Polaris power management, stages 1 and 2a (gpu/polaris_pm.c and
+ * gpu/polaris_dpm.c with radeon_atom.c)
  * against a model RX 580's video BIOS: a synthetic AtomBIOS image whose
  * PowerPlay table is laid out with Linux's own structures (pptable_v1_0.h,
  * vendored) - 8 engine clock levels (Polaris's records, one voltage a
@@ -16,7 +16,7 @@
  * a GPIO pin table, FirmwareInfo's boot voltages - and every field that
  * matters checked in the SMC's byte order; then Linux's own PLL sums over
  * its range table, a kicker part's VDDC phases, EVV going wrong. Stage 2b
- * (kernel/polaris_smc.c, polaris_power.c, built with rad_rd / rad_wr renamed
+ * (gpu/polaris_smc.c, polaris_power.c, built with rad_rd / rad_wr renamed
  * model_rd / model_wr): an SMC modelled - its RAM, indirect registers,
  * messages, boot ROM - takes the real firmware images; what it holds after
  * `gpu radeon power on` is checked (the image, the DPM / arbiter / fan
@@ -31,11 +31,11 @@
  *   sh tools/tests/polaris_pm.sh */
 #define RADEON_MODEL
 #include "../../third_party/radeon/atom.c"
-#include "../../kernel/radeon_atom.c"
+#include "../../gpu/radeon_atom.c"
 #include "../../third_party/amdgpu/pptable_v1_0.h"
-#include "../../kernel/polaris_pm.h"
-#include "../../kernel/polaris_dpm.h"
-#include "../../kernel/polaris_power.h"
+#include "../../gpu/polaris_pm.h"
+#include "../../gpu/polaris_dpm.h"
+#include "../../gpu/polaris_power.h"
 #include "avfs_off.h"
 #include "../../third_party/amdgpu/smu74_discrete.h"
 #include "../../third_party/amdgpu/smu7_ppsmc.h"

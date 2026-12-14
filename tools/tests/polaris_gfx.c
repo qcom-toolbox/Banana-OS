@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Polaris's graphics engine bring-up (kernel/polaris_gfx.c) on a model card:
+/* Polaris's graphics engine bring-up (gpu/polaris_gfx.c) on a model card:
  * the registers an array; a model RLC and command processor that take the
  * microcode word by word through their data ports, run only once the RLC is
  * on, the CP unhalted and its firmware all there, and then execute the ring's
  * PM4 packets - every GPU address walked through the real GART page table
- * (kernel/polaris_gmc.c). The real firmware files are used.
+ * (gpu/polaris_gmc.c). The real firmware files are used.
  *   sh tools/tests/polaris_gfx.sh
  * tools/tests/amdgpu_host includes it with POLARIS_PRELOAD (its own arena,
  * a bigger card, no main) to run Mesa's radeonsi on the same model. */
@@ -61,18 +61,18 @@ FW(pol_fw_sdma1, "polaris10_sdma1.bin")
 FW(pol_fw_licence, "LICENSE.amdgpu")
 #define POLARIS_MODEL
 
-#include "../../kernel/radeon.h"
+#include "../../gpu/radeon.h"
 static uint32_t g_regs[(256u << 10) / 4];
 uint32_t rad_rd(radeon_t* r, uint32_t reg) { return reg + 4 <= r->mmio_size ? g_regs[reg / 4] : 0; }
 void rad_wr(radeon_t* r, uint32_t reg, uint32_t v);
-#include "../../kernel/polaris_gfx.c"      /* (polaris_gmc.c: its own object, linked) */
+#include "../../gpu/polaris_gfx.c"      /* (polaris_gmc.c: its own object, linked) */
 #include "../../third_party/amdgpu/gmc_8_1_d.h"
 #include "../../third_party/amdgpu/bif_5_0_d.h"
 #define MC_VM_FB_LOCATION__FB_TOP__SHIFT 0x10    /* (gmc_8_1_sh_mask.h) */
 #define VM_CONTEXT1_PROTECTION_FAULT_STATUS__VMID__SHIFT 0x19
 #define VM_CONTEXT1_CNTL__ENABLE_CONTEXT_MASK 0x1
 #define VM_CONTEXT1_CNTL__PAGE_TABLE_DEPTH_MASK 0x6
-#include "../../kernel/polaris_vm.h"             /* (polaris_vm.c: its own object, linked) */
+#include "../../gpu/polaris_vm.h"             /* (polaris_vm.c: its own object, linked) */
 #include "../../third_party/amdgpu/oss_3_0_d.h"
 #include "../../third_party/amdgpu/oss_3_0_sh_mask.h"
 /* gfx_v8_0.c's tiling macros and gfx_8_0_enum.h's values, to check the tables */
@@ -269,7 +269,7 @@ static int ucode_sdma(const uint8_t* b, const uint8_t* end, ucode_t* u) {
     return 0;
 }
 
-/* ── the compute queue and the SDMA engines (kernel/polaris_rings.c) ──
+/* ── the compute queue and the SDMA engines (gpu/polaris_rings.c) ──
  * the MEC runs its queue once its microcode is all in, the queue active,
  * its doorbell on and rung, the doorbell aperture open - every queue
  * register written while SRBM_GFX_CNTL selects ME 1, pipe 0, queue 0. An
@@ -441,10 +441,10 @@ void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) {
 }
 
 
-/* ── step 5: kernel/amdgpu_drm.c (its own object, built with AMDGPU_MODEL) ──
+/* ── step 5: gpu/amdgpu_drm.c (its own object, built with AMDGPU_MODEL) ──
  * what it takes from the rest of the kernel, here */
-#include "../../kernel/amd_drm.h"
-#include "../../kernel/i915_uapi.h"
+#include "../../gpu/amd_drm.h"
+#include "../../gpu/i915_uapi.h"
 #include "../../third_party/amdgpu/amdgpu_drm.h"
 typedef struct uspace uspace_t;
 static radeon_t* g_card_p;
@@ -664,7 +664,7 @@ int main(void) {
     pol_vm_t* back = pol_vm_create();                                       /* (their pool and contexts given back) */
     CHECK(back && pol_vm_id(back) == 1);
     pol_vm_destroy(back);
-    /* ── step 5: the amdgpu interface (kernel/amdgpu_drm.c), as an app's libdrm drives it ── */
+    /* ── step 5: the amdgpu interface (gpu/amdgpu_drm.c), as an app's libdrm drives it ── */
     g_card_p = &r;
     r.pci.device = 0x67DF;                                                  /* (an RX 580) */
     r.clk.ref_freq = 10000; r.clk.default_sclk = 134000; r.clk.default_mclk = 200000;
@@ -816,7 +816,7 @@ int main(void) {
     struct drm_amdgpu_gem_op op = { inv, AMDGPU_GEM_OP_GET_GEM_CREATE_INFO, (uint64_t)(uintptr_t)&made };
     CHECK(io(1, DRM_IOCTL_AMDGPU_GEM_OP, &op) == 0 && made.bo_size == (1u << 20) && made.domain_flags == AMDGPU_GEM_CREATE_NO_CPU_ACCESS);
 
-    /* ── the compute queue and the SDMA engines (kernel/polaris_rings.c) ── */
+    /* ── the compute queue and the SDMA engines (gpu/polaris_rings.c) ── */
     uint32_t bad0 = g_bad_word;
     CHECK(pol_rings_init(&r, NULL, 0, why, sizeof(why)) == 0);
     CHECK(strstr(why, "compute queue running (MEC 705") && strstr(why, "SDMA 0 and 1 running (firmware 58"));

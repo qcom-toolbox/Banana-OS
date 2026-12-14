@@ -310,7 +310,7 @@ message.
    period) for the task table lookups, the mount table and network routes.
    - *Audited: nothing to convert there.* The task table is a fixed array
      indexed by pid (`kernel/task.c g_tasks`), the mount table a fixed
-     array (`kernel/fs.c mounts`), both read without a lock already; routes
+     array (`fs/fs.c mounts`), both read without a lock already; routes
      are read only by `netd` on core 0. `/proc/lockstat` shows no wait on
      any of them. The read-mostly locks it does show are an address
      space's `vm_lock` (`uvm_owns`) and a process's `fd_lock`.
@@ -817,7 +817,7 @@ alternating boots, 3 each, two runs per boot (QEMU TCG, 2-core host):
 Device interrupts came through the 8259 (in the 64-bit kernel through the
 local APIC's LINT0 or an I/O APIC input in ExtINT mode), which reaches
 core 0 only. Now a PCI device with the MSI capability is told to write its
-interrupt straight to one core's local APIC (`kernel/msi.c`: one vector
+interrupt straight to one core's local APIC (`drivers/msi.c`: one vector
 from 0x50-0x6F, physical destination, INTx off). The network cards of the
 e1000 driver (e1000e, igb: not the 82540EM, which has no MSI), AHCI,
 xHCI, virtio-net, virtio-blk and NVMe ask for it; one with MSI-X and no
@@ -1087,7 +1087,7 @@ the 66 built-in packages from the CD and hashes them, and the CD driver
 read each 2 KiB sector with 1,024 `inw` instructions. Under KVM each is
 an exit to the hypervisor (nested: to two), under TCG only a function
 call, so the TCG runs never showed it. It now reads with `rep insw`
-(as `kernel/ata.c` already did), which KVM takes a page at a time. The
+(as `drivers/ata.c` already did), which KVM takes a page at a time. The
 whole `selftest` under KVM: did not finish (the check still running after
 94 s); now 367 passed, 0 failed in 38.8 s at 2 CPUs, 40.5 s at 4, 49.9 s
 at 16, the check holding core 0 at most ~2 s. Under TCG the same

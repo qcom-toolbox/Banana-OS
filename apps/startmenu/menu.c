@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * The Start menu, Windows 7 style: the desktop's Start button opens it
- * (apps/startmenu, a popup window - main.c). Was kernel/startmenu.c; the
+ * (apps/startmenu, a popup window - main.c). Was gui/startmenu.c; the
  * same drawing, now in its own window: (0, 0) is the menu's top left.
  *
  *   +------------------------------+--------------------+

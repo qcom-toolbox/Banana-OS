@@ -3,7 +3,7 @@ on:
   push:
     branches: ['upstream/sntp-client']
   pull_request:
-    paths: ['kernel/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/ntp-host.yml']
+    paths: ['kernel/**', 'drivers/**', 'gpu/**', 'fs/**', 'gui/**', 'net/**', 'sdk/**', 'shell/**', 'tools/**', '.github/workflows/ntp-host.yml']
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -18,5 +18,5 @@ jobs:
         run: |
           python3 tools/test_ntp.py --sanitize
           python3 tools/test_ntp.py --32
-          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include net/ntp.c shell/netcmds.c shell/help.c
-          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Inet -Isdk/include net/ntp.c shell/netcmds.c shell/help.c
+          gcc -m64 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include net/ntp.c shell/netcmds.c shell/help.c
+          gcc -m32 -ffreestanding -fsyntax-only -Ikernel -Idrivers -Igpu -Ifs -Igui -Inet -Isdk/include net/ntp.c shell/netcmds.c shell/help.c

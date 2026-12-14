@@ -7,7 +7,7 @@
  * later the state a firmware may leave: its own controller in charge
  * (MCU NOW_IS_OOB), the receive path gated (MISC RXDV_GATED_EN), the PLL
  * off (PMCH) - then frames go out and none come in.
- *   cc -O1 -no-pie -w -I tools/tests/r8169 -I kernel -I net tools/tests/test_r8169.c net/r8169.c -o /tmp/r8169 && /tmp/r8169 */
+ *   cc -O1 -no-pie -w -I tools/tests/r8169 -I kernel -I drivers -I gpu -I fs -I gui -I net tools/tests/test_r8169.c net/r8169.c -o /tmp/r8169 && /tmp/r8169 */
 #include "netdev.h"
 #include "pci.h"
 

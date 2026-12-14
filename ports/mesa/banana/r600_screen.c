@@ -2,7 +2,7 @@
  * Banana OS: Mesa's r600 (AMD Radeon HD 2000 - 6000: the HD 5450 / 6450 /
  * 7450 the kernel drives, TeraScale 2) behind OSMesa, through Mesa's radeon
  * winsys. The GPU is the system's radeon interface on /dev/dri/card0
- * (kernel/radeon_drm.c), there while a Radeon drives the screen; the frames
+ * (gpu/radeon_drm.c), there while a Radeon drives the screen; the frames
  * are read back for the window as with the other OSMesa back ends.
  */
 struct pipe_screen;

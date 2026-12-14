@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "../../kernel/remote_page.c"
+#include "../../web/remote_page.c"
 extern int printf(const char*,...);
 extern void exit(int);
 extern void* malloc(size_t);

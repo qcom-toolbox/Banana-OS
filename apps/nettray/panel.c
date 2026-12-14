@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * The network panel (was the kernel's, kernel/nettray.c): every adapter
+ * The network panel (was the kernel's, gui/nettray.c): every adapter
  * with its state, the active one's address, gateway, DNS and traffic, a
  * button to use another one, and the Wi-Fi page (scan, pick a network, a
  * masked password). In the nettray app (main.c) it draws into the popup
  * window and reads the network through netshim.c; tools/tests/nettray.c
  * runs it against simulated adapters and radios. The connections and the
- * icon are kernel/nettray.c's, shared with the taskbar.
+ * icon are gui/nettray.c's, shared with the taskbar.
  */
-#include "../../kernel/nettray.c"
+#include "../../gui/nettray.c"
 
 /* ── the panel ─────────────────────────────────────────────────────── */
 

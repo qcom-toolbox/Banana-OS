@@ -41,11 +41,11 @@ j = jpeg()
 (out / 'orig.jpg').write_bytes(j)
 (out / 'mjpeg.bin').write_bytes(strip_dht(j))
 cc = shlex.split(os.environ.get('CC', 'cc'))
-flags = ['-DUVC_HOST_TEST', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel', '-Iusb', '-fno-pie', '-no-pie']
+flags = ['-DUVC_HOST_TEST', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Iusb', '-fno-pie', '-no-pie']
 if a.bits32: flags += ['-m32']
 if a.sanitize: flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
 host = out / 'host.o'
-subprocess.run([*cc, *[f for f in flags if f not in ('-Ikernel', '-Iusb', '-no-pie')], '-w', '-c',
+subprocess.run([*cc, *[f for f in flags if f not in ('-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Iusb', '-no-pie')], '-w', '-c',
                 'tools/tests/uvc_host.c', '-o', str(host)], cwd=root, check=True)
 exe = out / 'test'
 subprocess.run([*cc, *flags, 'tools/tests/uvc.c', str(host), '-lm', '-o', str(exe)], cwd=root, check=True)

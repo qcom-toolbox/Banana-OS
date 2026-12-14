@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The WebGL worker: one per web page WebGL context, started by
- * the kernel (kernel/remote_page.c) under the web workers restrictions,
+ * the kernel (web/remote_page.c) under the web workers restrictions,
  * plus reading Mesa and the GPU (kernel/app.c: app_spawn_gpu_worker). It speaks the worker
  * protocol (sdk/include/banana_web_worker.h): the drawing buffer size, then
  * command streams to play with OpenGL ES 2.0 (gl.c). Kept apart from the page

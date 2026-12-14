@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Regenerate kernel/wallpaper_data.c from the images in assets/wallpapers.
+"""Regenerate gui/wallpaper_data.c from the images in assets/wallpapers.
 
 The kernel has no image decoder (JPEG or PNG - and freestanding, ring-0 C is
 a bad place to write one), so wallpaper pixel data is decoded once here, at
@@ -14,7 +14,7 @@ parsing and C-array emission below are pure stdlib and don't care how the
 BMP was produced.
 
 Usage: python3 tools/gen_wallpaper_data.py
-(run from the repo root; writes kernel/wallpaper_data.c in place)
+(run from the repo root; writes gui/wallpaper_data.c in place)
 """
 import os
 import struct
@@ -24,11 +24,11 @@ import tempfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(REPO_ROOT, "assets", "wallpapers")
-OUT_PATH = os.path.join(REPO_ROOT, "kernel", "wallpaper_data.c")
+OUT_PATH = os.path.join(REPO_ROOT, "gui", "wallpaper_data.c")
 
 SOURCE_EXTS = (".png", ".jpg", ".jpeg")
 
-# Must match WALLPAPER_IMG_W/H in kernel/wallpaper_data.h. 200x150 divides
+# Must match WALLPAPER_IMG_W/H in gui/wallpaper_data.h. 200x150 divides
 # the 800x600 desktop exactly (4x upscale, no fractional scaling) - high
 # enough that gui.c's bilinear upscale holds up for real photos/fine detail,
 # while still keeping the embedded kernel image size reasonable.

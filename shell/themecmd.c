@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "themecmd.h"
-#include "../kernel/i18n.h"
-#include "../kernel/terminal.h"
+#include "../gui/i18n.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
-#include "../kernel/theme.h"
-#include "../kernel/fs.h"
+#include "../gui/theme.h"
+#include "../fs/fs.h"
 
 /* theme [list | set NAME | show [NAME] | install FILE | new NAME [FILE] | check FILE] */
 

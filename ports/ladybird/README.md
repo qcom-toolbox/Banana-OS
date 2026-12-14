@@ -88,7 +88,7 @@ programs, stripped: 523 MB) and `share/` (Lagom's fonts, themes and pages;
 on the 64-bit image as `/ladybird` (tools/mkiso.sh, taken where it is).
 
 Banana OS mounts it read-only at `/opt/ladybird` at the start
-(kernel/fsdisk.c, `fsdisk_mount_image_dir`: ISO 9660 with Rock Ridge's
+(fs/fsdisk.c, `fsdisk_mount_image_dir`: ISO 9660 with Rock Ridge's
 names and modes): on the live system from the CD or stick, on an installed
 one from its disk's boot area (the image it was installed or updated from,
 so an update brings the new Ladybird). Nothing is copied into RAM or the
@@ -107,7 +107,7 @@ next run goes on. A run that does not finish makes the image without it.
 
 ## Next
 
-5. The kernel's browser goes (kernel/browser.c, remote_page.c), then its
+5. The kernel's browser goes (web/browser.c, remote_page.c), then its
    HTTP/TLS code - once Ladybird is fast enough everywhere it is needed.
 6. Starting a big program without holding a core while it is read in.
 7. Audio and camera for pages (Banana backends).

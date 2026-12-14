@@ -5,7 +5,7 @@
  * meminfo, stat, uptime, loadavg, version, mounts, filesystems, cmdline,
  * swaps, sys/kernel/..., self and one folder a process (stat, status,
  * cmdline, comm, statm, exe). Apps open it through kernel/app.c; nothing of
- * it is a file of kernel/fs.c (only the empty folder /proc, so that cd and
+ * it is a file of fs/fs.c (only the empty folder /proc, so that cd and
  * Files find it). /sys/devices/system/cpu is real files, written at the
  * start (procfs_boot). */
 #include "types.h"

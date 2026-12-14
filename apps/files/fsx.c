@@ -465,7 +465,7 @@ int fx_app_run(const char* name, const char* path, char* err, int ecap) {
 /* ── the kernel's small helpers ── */
 int keyboard_mods(void) { return __banana->key_mods(); }
 
-/* "dd/mm/yyyy hh:mm" (kernel/rtc.c's) */
+/* "dd/mm/yyyy hh:mm" (drivers/rtc.c's) */
 void rtc_format(uint32_t t, char* out, int cap) {
     if (!t) { if (cap > 0) out[0] = 0; return; }
     uint32_t days = t / 86400, s = t % 86400;

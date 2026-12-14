@@ -7,7 +7,7 @@ r=Path(__file__).resolve().parents[1];p=argparse.ArgumentParser(description=__do
 p.add_argument('--32',dest='bits32',action='store_true');p.add_argument('--sanitize',action='store_true')
 p.add_argument('--case',choices=['all','copy','move','overflow','gap','alias','write','links','offset','stream','failures'],default='all')
 a=p.parse_args();out=r/'build/test/fs-mutation';out.mkdir(parents=True,exist_ok=True)
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Ikernel','-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-include','web/test/shim/types.h']
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-pie','-no-pie']
 exe=out/'test'

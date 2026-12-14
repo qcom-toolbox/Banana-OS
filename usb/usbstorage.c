@@ -8,8 +8,8 @@
 
 /*
  * USB mass storage (Bulk-Only Transport, SCSI): USB sticks and disks.
- * Each drive becomes a block device (kernel/blockdev.h) with sector
- * reads and writes (SCSI READ(10) / WRITE(10)); kernel/fat32.c mounts
+ * Each drive becomes a block device (fs/blockdev.h) with sector
+ * reads and writes (SCSI READ(10) / WRITE(10)); fs/fat32.c mounts
  * the FAT32 volume on it under /mnt/usb.
  */
 

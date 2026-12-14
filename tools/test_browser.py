@@ -27,7 +27,7 @@ for entry in (fixtures / 'SHA256SUMS').read_text().splitlines():
     if hashlib.sha256((fixtures / name).read_bytes()).hexdigest() != digest:
         raise RuntimeError(f'{name}: pinned upstream fixture changed')
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Wno-psabi',
-         '-Iweb/test/shim', '-Iweb', '-Ikernel']
+         '-Iweb/test/shim', '-Iweb', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui']
 if args.bits32:
     flags += ['-m32', '-mstackrealign']
 if args.sanitize:
@@ -83,13 +83,13 @@ run(['nasm', '-f', 'elf32' if args.bits32 else 'elf64', 'kernel/frameworkbin.asm
 engine = ['web/test/framework_test.c', 'web/test/font_host.c', 'web/framework_test.c',
           'web/framework_fixtures.c', obj, 'web/arena.c', 'web/html.c', 'web/css.c',
           'web/layout.c', 'web/render.c', 'web/page.c', 'web/jsdom.c', 'web/canvas.c', *scripts, *images,
-          'web/svg.c', 'kernel/font.c', 'kernel/ttf.c']
+          'web/svg.c', 'gui/font.c', 'gui/ttf.c']
 run([build('frameworks', engine, ['-DFONT_HOST'])])
 if args.swm:
     curl_flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'libcurl'], text=True).split()
     live_sources = ['web/test/site_test.c', 'web/test/font_host.c', 'web/site_test.c',
                     'web/arena.c', 'web/html.c', 'web/css.c', 'web/layout.c', 'web/render.c',
-                    'web/page.c', 'web/jsdom.c', 'web/canvas.c', *scripts, *images, 'web/svg.c', 'kernel/font.c', 'kernel/ttf.c']
+                    'web/page.c', 'web/jsdom.c', 'web/canvas.c', *scripts, *images, 'web/svg.c', 'gui/font.c', 'gui/ttf.c']
     binary = out / 'swm'
     run([os.environ.get('CC', 'cc'), *flags, '-DFONT_HOST', *live_sources,
          '-lm', *curl_flags, '-o', binary])

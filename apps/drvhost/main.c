@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The driver host: a Driver Kit driver module (driver-sdk/) in ring 3.
  *
- * The kernel starts one per installed driver (kernel/drvhost.c) with the
+ * The kernel starts one per installed driver (drivers/drvhost.c) with the
  * driver file and its name. The host has the kernel load the driver's
  * image into its own memory, gives it the Driver Kit's table - each entry
  * a call of the host's that asks the kernel (drv_call: banana_drvhost.h)

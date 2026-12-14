@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "diskbench.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/timer.h"
 #include "../kernel/task.h"
-#include "../kernel/fs.h"
-#include "../kernel/fsdisk.h"
-#include "../kernel/ext4.h"
+#include "../fs/fs.h"
+#include "../fs/fsdisk.h"
+#include "../fs/ext4.h"
 
 /* `diskbench [MB]`: the installed disk's speed through its filesystem - a
  * file written in 1 MiB pieces (and synced), read back (nothing of it in

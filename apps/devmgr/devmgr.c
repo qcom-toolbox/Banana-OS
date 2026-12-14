@@ -21,7 +21,7 @@
  * the chosen one's properties at the right: its maker, where it is, the
  * driver that runs it (or a yellow mark: none), its hardware ID and its
  * resources. Plugged or unplugged USB devices show up by themselves;
- * "Scan for hardware changes" looks again. The data: kernel/devices.c.
+ * "Scan for hardware changes" looks again. The data: drivers/devices.c.
  */
 
 #define TITLE_H  20

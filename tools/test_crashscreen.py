@@ -26,9 +26,9 @@ def png(path, width, height, rows):
 with tempfile.TemporaryDirectory(prefix='banana-crashscreen-') as tmp:
     library = Path(tmp) / 'screen.so'
     subprocess.run([os.environ.get('CC', 'gcc'), '-std=gnu11', '-O2', '-shared', '-fPIC',
-                    '-fno-builtin', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'kernel'),
+                    '-fno-builtin', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'kernel'), '-I', str(ROOT / 'gui'),
                     str(ROOT / 'tools/tests/crashscreen.c'), str(ROOT / 'kernel/crash_draw.c'),
-                    str(ROOT / 'kernel/kstring.c'), str(ROOT / 'kernel/font8x8.c'),
+                    str(ROOT / 'kernel/kstring.c'), str(ROOT / 'gui/font8x8.c'),
                     '-o', str(library)], check=True)
     lib = C.CDLL(str(library))
     lib.crash_test_format.argtypes = [C.c_void_p, C.c_size_t, C.c_int, C.c_int]

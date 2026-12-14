@@ -21,19 +21,19 @@ declaration) on stdout, a summary on stderr.
 import csv, os, re, subprocess, sys, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DIRS = ['kernel', 'net', 'usb', 'shell', 'web', 'crypto', 'media']
+DIRS = ['kernel', 'drivers', 'gpu', 'fs', 'gui', 'net', 'usb', 'shell', 'web', 'crypto', 'media']
 
 SUB = [  # (regex on the path, subsystem) - first match
-    (r'kernel/(task|smp|tlb|latency|prof)\b', 'sched'),
-    (r'kernel/(idt|timer|apic|ioapic|irq|isr|hpet|acpi|aml_host|s3|sleep)', 'irq-time'),
-    (r'kernel/(kheap|paging|umem|uvm|uspace|hmem|zswap|swap|mem)', 'mm'),
-    (r'kernel/(fs|ext4|fat|exfat|iso9660|kfile|kpipe|vfs|procfs|fsdisk|disk|blockdev|diskpart|espfat|ramfs|ntfs)', 'fs'),
-    (r'kernel/(ahci|nvme|ata|virtio_blk|usbstor|sdhci)', 'storage-drv'),
-    (r'kernel/(gpu_|polaris_|radeon|amdgpu|gfx\.c|fb\.|gpu\.|gem)', 'gpu'),
-    (r'kernel/(gui|appwin|winframe|explorer|startmenu|taskbar|theme|login|desktop|notepad|settings|taskmgr|browser|terminal|splash|fileicons|clipboard|nettray|wallpaper|font|text)', 'desktop'),
-    (r'kernel/(app|elf|pkg|dl|sig|posix|webview)', 'apps'),
-    (r'kernel/(hda|audio|ac97|sb16|uvc)', 'audio-video'),
-    (r'kernel/(keyboard|mouse|ps2|serial|tty)', 'input-console'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(task|smp|tlb|latency|prof)\b', 'sched'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(idt|timer|apic|ioapic|irq|isr|hpet|acpi|aml_host|s3|sleep)', 'irq-time'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(kheap|paging|umem|uvm|uspace|hmem|zswap|swap|mem)', 'mm'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(fs|ext4|fat|exfat|iso9660|kfile|kpipe|vfs|procfs|fsdisk|disk|blockdev|diskpart|espfat|ramfs|ntfs)', 'fs'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(ahci|nvme|ata|virtio_blk|usbstor|sdhci)', 'storage-drv'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(gpu_|polaris_|radeon|amdgpu|gfx\.c|fb\.|gpu\.|gem)', 'gpu'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(gui|appwin|winframe|explorer|startmenu|taskbar|theme|login|desktop|notepad|settings|taskmgr|browser|terminal|splash|fileicons|clipboard|nettray|wallpaper|font|text)', 'desktop'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(app|elf|pkg|dl|sig|posix|webview)', 'apps'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(hda|audio|ac97|sb16|uvc)', 'audio-video'),
+    (r'(?:kernel|drivers|gpu|fs|gui|web)/(keyboard|mouse|ps2|serial|tty)', 'input-console'),
     (r'net/(net|ip|ipv6|tcp|udp|arp|dhcp|dns|icmp|sock|tls|http|ntp|loop)', 'net-stack'),
     (r'net/', 'net-drv'),
     (r'usb/', 'usb'),

@@ -20,14 +20,14 @@ def function(path, signature):
         end+=1
     return s[start:end]+'\n'
 (out/'sync_entry.inc').write_text(function('kernel/app.c','static int a_fd_sync('))
-(out/'sync_backend.inc').write_text(function('kernel/fsdisk.c','static int sync_disk('))
+(out/'sync_backend.inc').write_text(function('fs/fsdisk.c','static int sync_disk('))
 (out/'sync_sdk.inc').write_text(function('sdk/lib/unix.c','int fsync(')+function('sdk/lib/unix.c','int fdatasync('))
 api=(root/'sdk/include/banana_api.h').read_text()
 assert api.index('(*fd_sync)') > api.index('(*poll_mask)')
 app=(root/'kernel/app.c').read_text()
 assert 'SPEC(fd_sync, "i", 0)' in app and 'g_api.fd_sync = G(a_fd_sync)' in app
 
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32: flags+=['-m32']
 if a.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test.exe' if os.name=='nt' else 'test')

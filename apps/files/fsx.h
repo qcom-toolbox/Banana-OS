@@ -2,7 +2,7 @@
 /* fsx: what Files did through the kernel's file calls, here in the app
  * through the C library, with the rights of the user who runs it - moving,
  * copying, the Recycle Bin (the same folders and .trashinfo files the
- * desktop uses, kernel/fileops.c), the desktop's file clipboard and drives
+ * desktop uses, fs/fileops.c), the desktop's file clipboard and drives
  * (/proc/fileclip, /proc/volumes), and the desktop's actions (deskctl). */
 #ifndef FSX_H
 #define FSX_H
@@ -38,7 +38,7 @@ int  fx_rename(const char* from, const char* to);
 int  fx_perm_error(void);
 int  fx_io_error(void);
 
-/* kernel/fileops.h's calls, the same meanings */
+/* fs/fileops.h's calls, the same meanings */
 const char* fileops_base(const char* path);
 void fileops_parent(const char* path, char* out, int cap);
 int  fileops_unique(const char* dir, const char* base, char* out, int cap);

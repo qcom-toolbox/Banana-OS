@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Banana OS: Mesa's iris (Intel gen 8 - 11 here: Broadwell to Ice Lake)
  * behind OSMesa. The GPU is the system's i915 interface on /dev/dri/card0
- * (kernel/gpu_gem.c, kernel/gpu_i915_lrc.c), which opens only once `gpu3d
+ * (gpu/gpu_gem.c, gpu/gpu_i915_lrc.c), which opens only once `gpu3d
  * on` was given; iris turns down the older GPUs (crocus takes those).
  */
 struct pipe_screen;

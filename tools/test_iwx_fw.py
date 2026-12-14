@@ -18,7 +18,7 @@ for item in json.loads((firmware/'manifest.json').read_text())['files']:
 out = r/'build/test/iwx-fw'
 out.mkdir(parents=True, exist_ok=True)
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-         '-Ikernel', '-Inet', '-include', 'web/test/shim/types.h']
+         '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Inet', '-include', 'web/test/shim/types.h']
 if a.bits32:
     flags += ['-m32']
 if a.sanitize:

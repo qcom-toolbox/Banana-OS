@@ -10,10 +10,10 @@
 #ifdef __x86_64__
 #include "rdpd.h"
 #include "../kernel/svc.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/kstring.h"
-#include "../kernel/terminal.h"
-#include "../kernel/serial.h"
+#include "../gui/terminal.h"
+#include "../drivers/serial.h"
 #include "../kernel/config.h"
 #include "sha256.h"
 

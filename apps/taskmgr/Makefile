@@ -6,10 +6,10 @@ TYPE        = gui
 CATEGORY    = System
 DESCRIPTION = Task Manager: what the computer is doing - its devices, apps and tasks
 AUTHOR      = Banana OS
-K           = ../../kernel
+K           = ../../gui
 # the desktop's own drawing code and languages, compiled as they are (../kport)
 SRCS        = main.c taskmgr.c ../kport/kport.c $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c \
               $(K)/font8x8.c $(K)/i18n.c $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c
-CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -Wno-unused-function
+CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -I../../kernel -I../../drivers -I../../gpu -I../../fs -Wno-unused-function
 
 include ../../sdk/banana.mk

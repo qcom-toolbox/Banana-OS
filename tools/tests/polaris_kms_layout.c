@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* tools/tests/polaris_kms.c reads the DCE 11.2 tables' parameters through
  * its own copies of their layouts (its unit has radeon's older atombios.h,
- * as kernel/radeon_atom.c): here they are checked against amdgpu's
- * (third_party/amdgpu/atombios.h, what kernel/polaris_kms.c is built
+ * as gpu/radeon_atom.c): here they are checked against amdgpu's
+ * (third_party/amdgpu/atombios.h, what gpu/polaris_kms.c is built
  * with), and amdgpu's table indices are handed over to be compared with
  * radeon's. */
 #include <stddef.h>

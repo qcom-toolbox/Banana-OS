@@ -1177,7 +1177,7 @@ W.__banana_deliver = function(data){
   };
 })();
 /* <audio> / <video> / new Audio(): sound through the system's media streams
- * (__media_*: kernel/media.c). The element's state lives in el.__ms; a timer
+ * (__media_*: web/media.c). The element's state lives in el.__ms; a timer
  * polls the stream and fires the usual events. */
 (function(){
   if (typeof __media_open !== 'function') { W.Audio = W.Audio || function(src){ var a = document.createElement('audio'); if (src !== undefined) a.setAttribute('src', src); return a; }; return; }

@@ -18,7 +18,7 @@
  * the host's thread for it ran the driver's handlers (DH_IRQ_WAIT,
  * DH_IRQ_DONE).
  *
- * The kernel (kernel/drvhost.c) checks everything: a driver reaches only
+ * The kernel (drivers/drvhost.c) checks everything: a driver reaches only
  * the PCI functions it was offered or took, their memory and I/O ports
  * (a display also VGA's), memory it was given.
  */

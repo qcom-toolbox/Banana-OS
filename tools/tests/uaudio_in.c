@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* usb/uaudio.c's recording and kernel/audioin.c against model USB audio
+/* usb/uaudio.c's recording and drivers/audioin.c against model USB audio
  * devices: a webcam's 16 kHz mono microphone (made 48 kHz: the sine it
  * hears must come out as the same sine), a headset with 48 kHz stereo both
  * ways (every sample kept, left and right apart), the rate chosen from the
@@ -7,8 +7,8 @@
  * input coming back when the USB one is unplugged. A protocol model. */
 #include "../../usb/usbcore.h"
 #include "../../kernel/kstring.h"
-#include "../../kernel/audio.h"
-#include "../../kernel/audioin.h"
+#include "../../drivers/audio.h"
+#include "../../drivers/audioin.h"
 extern int printf(const char*, ...);
 extern int fflush(void*);
 extern void abort(void);
@@ -99,7 +99,7 @@ static const usb_hc_ops_t hc_ops = { .events = hc_events };
 static usb_hc_t hc = { .ops = &hc_ops };
 
 #define AUDIOIN_HOST_TEST
-#include "../../kernel/audioin.c"
+#include "../../drivers/audioin.c"
 #include "../../usb/uaudio.c"
 
 /* ── descriptors ── */

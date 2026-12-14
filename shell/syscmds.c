@@ -4,28 +4,28 @@
 #include "selftest.h"
 #include "crashtest.h"
 #include "netcmds.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
-#include "../kernel/fs.h"
-#include "../kernel/fat32.h"
-#include "../kernel/blockdev.h"
-#include "../kernel/volume.h"
-#include "../kernel/disk.h"
-#include "../kernel/fsdisk.h"
+#include "../fs/fs.h"
+#include "../fs/fat32.h"
+#include "../fs/blockdev.h"
+#include "../fs/volume.h"
+#include "../drivers/disk.h"
+#include "../fs/fsdisk.h"
 #include "../kernel/kheap.h"
 #include "../usb/usbcore.h"
 #include "../kernel/pkg.h"
 #include "../kernel/builtin_apps.h"
 #include "../kernel/app.h"
-#include "../kernel/gui.h"
+#include "../gui/gui.h"
 #include "../kernel/users.h"
-#include "../kernel/keyboard.h"
-#include "../kernel/audio.h"
-#include "../kernel/audioin.h"
+#include "../drivers/keyboard.h"
+#include "../drivers/audio.h"
+#include "../drivers/audioin.h"
 #include "../usb/uvc.h"
 #include "../kernel/timer.h"
 #include "../kernel/task.h"
-#include "../kernel/settings.h"
+#include "../gui/settings.h"
 #include "aptcmd.h"
 #include "adbcmd.h"
 #include "datecmd.h"
@@ -33,12 +33,12 @@
 #include "devcmd.h"
 #include "diskcmd.h"
 #include "diskbench.h"
-#include "../kernel/ext4.h"
-#include "../kernel/notification.h"
+#include "../fs/ext4.h"
+#include "../gui/notification.h"
 #include "../kernel/sysconf.h"
 #include "../kernel/sysinstall.h"
-#include "../kernel/fileops.h"
-#include "../kernel/shortcut.h"
+#include "../fs/fileops.h"
+#include "../gui/shortcut.h"
 
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char* fmt, ...) {
@@ -327,7 +327,7 @@ static void cmd_play(int argc, char** argv) {
 }
 
 /* mic | mic level [seconds] | mic record <seconds> <file.wav>: the
- * microphone (kernel/audioin.c) - what records, how loud it is, a .wav of it */
+ * microphone (drivers/audioin.c) - what records, how loud it is, a .wav of it */
 static void wav_header(uint8_t* h, uint32_t data_bytes) {
     static const uint8_t tmpl[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 1,0,
                                       0x80,0xBB,0,0, 0x00,0x77,0x01,0, 2,0, 16,0, 'd','a','t','a', 0,0,0,0 };

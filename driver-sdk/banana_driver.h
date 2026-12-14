@@ -33,7 +33,7 @@
  * should be for hardware Banana OS has no driver of its own for.
  */
 
-#ifdef BANANA_KERNEL                     /* (the kernel's own build, kernel/driver.c) */
+#ifdef BANANA_KERNEL                     /* (the kernel's own build, drivers/driver.c) */
 #include "../kernel/types.h"
 #else
 #include <stdint.h>

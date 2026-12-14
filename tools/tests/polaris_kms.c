@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Mode setting on DCE 11.2 (kernel/polaris_kms.c, with radeon_atom.c and
+/* Mode setting on DCE 11.2 (gpu/polaris_kms.c, with radeon_atom.c and
  * edid.c) against a model RX 580: a synthetic AtomBIOS image with DCE 11.2's
  * table revisions (SetPixelClock 1.7, SelectCRTC_Source 1.3,
  * DIGxEncoderControl 1.5, UNIPHYTransmitterControl 1.6...), run by the real
@@ -19,10 +19,10 @@
 #define POLARIS_KMS_MODEL
 #define rad_atom_exec rad_atom_exec_real
 #include "../../third_party/radeon/atom.c"
-#include "../../kernel/radeon_atom.c"
+#include "../../gpu/radeon_atom.c"
 #undef rad_atom_exec
 int rad_atom_exec(radeon_t* r, int index, void* params, int size);
-#include "../../kernel/edid.c"
+#include "../../gpu/edid.c"
 #include "../../third_party/amdgpu/dce_11_2_kms.h"
 #include "polaris_kms_layout.h"
 
@@ -85,7 +85,7 @@ static void link_status(void) {
     g_dpcd[0x206] = (uint8_t)(adj[0] | adj[1] << 4);
     g_dpcd[0x207] = (uint8_t)(adj[2] | adj[3] << 4);
 }
-/* ProcessAuxChannelTransaction, answered (kernel/radeon_atom.c's hook) */
+/* ProcessAuxChannelTransaction, answered (gpu/radeon_atom.c's hook) */
 int rad_atom_aux_model(radeon_t* r, void* argp, uint8_t* base) {
     (void)r;
     PROCESS_AUX_CHANNEL_TRANSACTION_PARAMETERS_V2* a = argp;

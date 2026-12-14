@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Settings (apps/settings): the desktop's settings window, out of the
- * kernel. Drawn as it was (kernel/gfx.c through ../kport); what it shows
+ * kernel. Drawn as it was (gui/gfx.c through ../kport); what it shows
  * comes from /proc/sysconf and what it changes goes through the sysconf /
  * sysadm commands (sx.c, kernel/sysconf.c). */
 #include <banana.h>
@@ -601,7 +601,7 @@ static void draw_mouse(void) {
 
 static int kb_per_col(void) { return (keyboard_layout_count() + 1) / 2; }
 
-/* Language: the desktop's (kernel/i18n.c) */
+/* Language: the desktop's (gui/i18n.c) */
 static void draw_language(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Language"), C_HEAD);
@@ -724,7 +724,7 @@ static void click_screen_boot(int mx, int my) {
     }
 }
 
-/* ── Themes: the desktop's colours (kernel/theme.c) ── */
+/* ── Themes: the desktop's colours (gui/theme.c) ── */
 #define TCARD_W 132
 #define TCARD_H 96
 static int tcards_per_row(void) { int n = (cw() + 10) / (TCARD_W + 10); return n < 1 ? 1 : n; }
@@ -2791,7 +2791,7 @@ uint32_t settings_signature(void) {
 }
 
 
-/* the window manager (kernel/gui.c) moves, snaps and maximizes it through its geometry */
+/* the window manager (gui/gui.c) moves, snaps and maximizes it through its geometry */
 win_geom_t* settings_geom(void) { return &g_win; }
 
 /* the window's size (the app's main.c): the frame's title bar is the desktop's */

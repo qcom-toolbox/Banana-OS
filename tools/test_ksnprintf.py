@@ -14,7 +14,7 @@ cc = shlex.split(os.environ.get('CC', 'cc'))
 arch = ['-m32'] if a.bits32 else []
 # the kernel's own flags (freestanding, its own types.h); then every symbol gets a kt_ prefix
 kflags = [*arch, '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
-          '-nostdinc', '-fno-pie', '-fno-stack-protector', '-Ikernel']
+          '-nostdinc', '-fno-pie', '-fno-stack-protector', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui']
 obj = out / 'kstring.o'
 subprocess.run([*cc, *kflags, '-c', 'kernel/kstring.c', '-o', str(obj)], cwd=root, check=True)
 subprocess.run(['objcopy', '--prefix-symbols=kt_', str(obj)], check=True)

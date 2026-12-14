@@ -21,7 +21,7 @@
 #include "i18n.h"
 
 /*
- * Notepad: a textbuf_t (kernel/textbuf.c) in a window, laid out like
+ * Notepad: a textbuf_t (gui/textbuf.c) in a window, laid out like
  * Windows' Notepad - a menu bar (File, Edit, View), the page edge to edge,
  * a status bar (Ln / Col, line endings, encoding). Click to place the
  * cursor, drag to select, double-click selects a word; Ctrl+A/C/X/V,
@@ -308,7 +308,7 @@ static void start_prompt(int kind, const char* initial) {
     g_gen++;
 }
 
-/* ── Open / Save As: the file chooser (kernel/filechooser.c) over the text,
+/* ── Open / Save As: the file chooser (gui/filechooser.c) over the text,
  *    like Windows 7's dialogs ── */
 
 static int g_fc;                             /* the chooser open is Notepad's */
@@ -660,7 +660,7 @@ static void open_menu(int m) {
     ctxmenu_open(g_win.x + menu_x(m), g_win.y + MENU_Y + MENU_H, it, n, menu_cb, NULL);
 }
 
-/* the right-click menu over the text (kernel/gui.c asks for it) */
+/* the right-click menu over the text (gui/gui.c asks for it) */
 void notepad_context_menu(int mx, int my) {
     uint32_t clip_n = 0;
     clipboard_get(&clip_n);
@@ -932,7 +932,7 @@ void notepad_draw(const fb_info_t* fi) {
             if (!cw) continue;
             uint32_t bg = in ? C_SELBG : C_PAGE;
             if (in) gfx_fill_rect(tx0 + cidx * CHAR_W, ty - 1, CHAR_W * cw, LINE_H, bg);
-            if (ch != ' ') gfx_draw_cell_cp(tx0 + cidx * CHAR_W, ty, ch, C_INK, bg);   /* (any character: kernel/gfx.c) */
+            if (ch != ' ') gfx_draw_cell_cp(tx0 + cidx * CHAR_W, ty, ch, C_INK, bg);   /* (any character: gui/gfx.c) */
             cidx += cw;
         }
     }
@@ -1006,7 +1006,7 @@ void notepad_title(char* out, int cap) {
 /* the close button: asks first when there are unsaved changes */
 void notepad_request_close(void) { request_close(); }
 
-/* What a user does in this window has that user's rights (kernel/fs.c):
+/* What a user does in this window has that user's rights (fs/fs.c):
  * the logged-in one's - a system file is not theirs to change */
 void notepad_open(const char* path) {
     const fs_cred_t* oc = fs_cred_swap((const fs_cred_t*)session_cred());

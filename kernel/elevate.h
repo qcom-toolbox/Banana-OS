@@ -52,7 +52,7 @@ const char* elevate_cmd_privileged(int argc, char** argv);
  * 0 refused or no desktop to ask on. */
 int  elevate_request(uint32_t uid, uint32_t session, const char* app, const char* what);
 
-/* The desktop's prompt (kernel/gui.c draws it, gives it clicks and keys).
+/* The desktop's prompt (gui/gui.c draws it, gives it clicks and keys).
  * A kernel window (Settings) asks without waiting: done(ctx, 1 / 0) is
  * called from the desktop once it is answered. */
 typedef void (*elevate_done_fn)(void* ctx, int allowed);

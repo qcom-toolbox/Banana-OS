@@ -6,12 +6,12 @@ TYPE        = gui
 CATEGORY    = System
 DESCRIPTION = Settings: the desktop's and the system's settings
 AUTHOR      = Banana OS
-K           = ../../kernel
+K           = ../../gui
 # the window as the desktop drew it (settings.c), its drawing code compiled as it is (../kport);
 # what it shows and changes: /proc/sysconf and the sysconf / sysadm commands (sx.c)
 SRCS        = main.c settings.c sx.c ../kport/kport.c ../kport/kfs.c $(K)/filechooser.c $(K)/fileicons.c \
               $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c $(K)/font8x8.c $(K)/i18n.c \
               $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c
-CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -Wno-unused-function
+CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -I../../kernel -I../../drivers -I../../gpu -I../../fs -Wno-unused-function
 
 include ../../sdk/banana.mk

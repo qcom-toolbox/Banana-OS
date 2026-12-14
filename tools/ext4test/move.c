@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kernel/ext4move.c on Linux: a filesystem at the start of a disk image,
+/* fs/ext4move.c on Linux: a filesystem at the start of a disk image,
  * full of everything (files of all sizes, a fragmented one with an extent
  * tree, a sparse one, one given blocks not written, hard links, short and
  * long symbolic links, deep folders, a folder of many files, owners,

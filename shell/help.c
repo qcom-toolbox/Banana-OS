@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "help.h"
-#include "../kernel/terminal.h"
-#include "../kernel/keyboard.h"
+#include "../gui/terminal.h"
+#include "../drivers/keyboard.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/sysinfo.h"
 #include "../kernel/task.h"
 #include "../kernel/tty.h"
-#include "../kernel/gui.h"
+#include "../gui/gui.h"
 
 /*
  * Every command's page. A page is: the topic it belongs to, the synopsis,

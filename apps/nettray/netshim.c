@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * The network as the panel (panel.c, kernel/nettray.c) reads it in the
+ * The network as the panel (panel.c, gui/nettray.c) reads it in the
  * kernel - net_if(), the adapters, the Wi-Fi radios - rebuilt from
  * /proc/nettray; and what it changes, through sysconf as the desktop's
  * user: the adapter in use (sysconf net use), Wi-Fi scan / connect /

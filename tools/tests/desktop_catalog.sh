@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-flags="-O2 -ffunction-sections -fdata-sections -I kernel -I shell -I net -I crypto -I usb -I web -I media"
+flags="-O2 -ffunction-sections -fdata-sections -I kernel -I drivers -I gpu -I fs -I gui -I shell -I net -I crypto -I usb -I web -I media"
 # Use the real visibility policy with a fixed package inventory; filesystem
 # enumeration itself is unrelated to which launchers expose console packages.
 gcc $flags -Dpkg_list=catalog_real_pkg_list -c kernel/pkg.c -o "$out/pkg.o"

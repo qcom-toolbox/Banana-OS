@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The terminal's screen and its escape sequences (see vt.h). What xterm
  * does is the reference; ctlseqs.html's names are used for the sequences. */
-#ifndef VT_KERNEL             /* (the kernel's consoles build it too: kernel/kvt.c) */
+#ifndef VT_KERNEL             /* (the kernel's consoles build it too: gui/kvt.c) */
 #define _XOPEN_SOURCE 700     /* (wcwidth, when tested on Linux) */
 #include "vt.h"
 #include <stdio.h>

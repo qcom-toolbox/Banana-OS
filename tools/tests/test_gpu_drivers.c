@@ -4,9 +4,9 @@
  * hardware's: the pipe / CRTC they pick, the cursor registers and image,
  * the graphics translation table entries, the backlight. Each case runs in
  * a process of its own (the drivers keep their state in statics).
- *   cc -O1 -I kernel tools/tests/test_gpu_drivers.c kernel/gpu_intel.c kernel/gpu_radeon.c -o /tmp/gpudrv && /tmp/gpudrv */
-#include "../../kernel/gpu.h"
-#include "../../kernel/gpu_i915.h"
+ *   cc -O1 -I kernel -I drivers -I gpu -I fs -I gui tools/tests/test_gpu_drivers.c gpu/gpu_intel.c gpu/gpu_radeon.c -o /tmp/gpudrv && /tmp/gpudrv */
+#include "../../gpu/gpu.h"
+#include "../../gpu/gpu_i915.h"
 #include "../../kernel/fb.h"
 #include "../../kernel/kstring.h"
 
@@ -63,7 +63,7 @@ static gpu_t* g_reg_gpu;
 int gpu_register(gpu_t* g) { g_reg_gpu = g; return 0; }
 void gpu_note_vblank(int t) { (void)t; }
 int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*f)(void)) { (void)c; (void)f(); return 0; }
-/* TeraScale 2 mode setting (kernel/radeon_atom.c, radeon_kms.c, edid.c): out of this test's
+/* TeraScale 2 mode setting (gpu/radeon_atom.c, radeon_kms.c, edid.c): out of this test's
  * reach - tools/tests/radeon_kms.sh runs it on a model BIOS; here the BIOS is never found */
 #include "radeon.h"
 #include "polaris_pm.h"
@@ -73,7 +73,7 @@ int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*f)(void)) { (void)c; (void
 int rad_family(uint16_t d) { (void)d; return -1; }
 const char* rad_family_name(int f) { (void)f; return "?"; }
 int rad_atom_init(radeon_t* r, char* why, int cap) { (void)r; kstrlcpy(why, "model: no video BIOS", (size_t)cap); return -1; }
-/* Polaris's GART (kernel/polaris_gmc.c: tools/tests/polaris_gmc.sh) */
+/* Polaris's GART (gpu/polaris_gmc.c: tools/tests/polaris_gmc.sh) */
 int pol_gmc_init(radeon_t* r, uintptr_t vc, uint64_t vis, uint64_t off, char* why, int cap) { (void)r; (void)vc; (void)vis; (void)off; kstrlcpy(why, "model", (size_t)cap); return -1; }
 const char* pol_gmc_status(void) { return "model"; }
 int pol_gmc_ready(void) { return 0; }

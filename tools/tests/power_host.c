@@ -50,8 +50,8 @@ static uint8_t inb(uint16_t port) {
 }
 static uint16_t inw(uint16_t p) { (void)p;return 0x1234; }
 static uint32_t inl(uint16_t p) { (void)p;return 0x12345678; }
-#include "../../kernel/aml_host.c"
-#include "../../kernel/laptop.c"
+#include "../../drivers/aml_host.c"
+#include "../../drivers/laptop.c"
 void* kmalloc(size_t n) { return calloc(1,n); }
 void kfree(void* p) { free(p); }
 void klog(const char* fmt,...) { (void)fmt; }

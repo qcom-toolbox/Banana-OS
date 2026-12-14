@@ -17,4 +17,5 @@ static inline size_t kstrlcat(char* d, const char* s, size_t n) {
     if (dl >= n) return dl + strlen(s);
     return dl + kstrlcpy(d + dl, s, n - dl);
 }
+static inline void memset32(uint32_t* d, uint32_t v, size_t n) { while (n--) *d++ = v; }   /* (kernel/kstring.h) */
 #endif

@@ -2,7 +2,7 @@
 /* The command-stream checker of Linux's radeon driver (v6.12) for
  * Evergreen / Northern Islands - what the kernel lets an app's commands do
  * on the GPU, and where it patches in the real addresses of its buffers
- * (relocations). Banana OS: kernel/radeon_drm.c runs it on every
+ * (relocations). Banana OS: gpu/radeon_drm.c runs it on every
  * submission; radeon_cs_shim.h stands in for the driver's structures.
  * From, unchanged except as marked:
  *   drivers/gpu/drm/radeon/r600_cs.c     the formats table and helpers,

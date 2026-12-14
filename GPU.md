@@ -12,7 +12,7 @@ verification. It does not measure GPU rendering speed or display latency.
 `lsgpu` also reports presentation bytes, copy time, driver updates, command
 counts and timeouts. Counters are cumulative since boot.
 
-Hosted verification: `cc -O2 tools/tests/test_gpu_surface.c kernel/gpu_surface.c -o /tmp/gpu-surface && /tmp/gpu-surface`.
+Hosted verification: `cc -O2 tools/tests/test_gpu_surface.c gpu/gpu_surface.c -o /tmp/gpu-surface && /tmp/gpu-surface`.
 Both kernel architectures build. The seven in-OS checks passed with QEMU
 standard VGA, virtio-vga and VMware SVGA. `gpubench` checked pixels and the
 shell help registry reported no missing pages or duplicate commands.
@@ -158,9 +158,9 @@ checks passed under address/undefined-behavior sanitizers.
 
 ## 7. Intel 3D (gen 5 - 7.5): crocus
 
-`kernel/gpu_i915.c` drives the render engine of Intel HD Graphics of the 1st
+`gpu/gpu_i915.c` drives the render engine of Intel HD Graphics of the 1st
 to 4th generation Core (GTT, aliasing PPGTT, legacy ring, forcewake, Linux's
-workarounds, hang reset); `kernel/gpu_gem.c` implements the part of Linux's
+workarounds, hang reset); `gpu/gpu_gem.c` implements the part of Linux's
 i915 interface Mesa's crocus uses. Apps get a supported GPU by default (`gpu3d off`
 turns it off and is kept); `gpu3d test`
 checks the engine on the real GPU. Mesa with crocus:
@@ -168,7 +168,7 @@ checks the engine on the real GPU. Mesa with crocus:
 ```sh
 CROCUS=1 ports/mesa/build.sh                 # or LLVMPIPE=1 CROCUS=1
 tools/tests/crocus_host/run.sh               # crocus on the GPU model
-cc -O1 -no-pie -w -I kernel -I tools/tests tools/tests/test_i915.c kernel/gpu_i915.c kernel/gpu_gem.c -o /tmp/i915 && /tmp/i915
+cc -O1 -no-pie -w -I kernel -I drivers -I gpu -I fs -I gui -I tools/tests tools/tests/test_i915.c gpu/gpu_i915.c gpu/gpu_gem.c -o /tmp/i915 && /tmp/i915
 ```
 
 No hardware contexts: every batch re-emits the whole state (the Banana patch
@@ -181,7 +181,7 @@ without the card at hand. Everything is checked against a model first
 (`tools/tests/radeon_kms.sh`) and touches the card only after the firmware's
 own state matches what the driver expects.
 
-**The display (done).** `kernel/gpu_radeon.c` takes the CRTC that scans out
+**The display (done).** `gpu/gpu_radeon.c` takes the CRTC that scans out
 the firmware's framebuffer and adds the hardware pointer and vsync. On
 Evergreen and Northern Islands (DCE 4 / 5: Cedar ... Cayman, the HD 7450 is
 a Caicos) it also sets **modes**:
@@ -192,17 +192,17 @@ a Caicos) it also sets **modes**:
   must carry the AtomBIOS signature and this card's PCI ids.
 - Its command tables run in Linux's AtomBIOS interpreter, vendored in
   `third_party/radeon` (MIT, notices in `/usr/share/licenses/radeon`), with
-  every read bounded by the image's size. `kernel/radeon_atom.c` gives it
+  every read bounded by the image's size. `gpu/radeon_atom.c` gives it
   the card's registers (MMIO, the I/O BAR, the memory controller's indirect
   ones) and reads what the BIOS describes: the display paths (connector,
   encoders, DDC line: `Object_Header`) and the pixel PLLs' limits
   (`FirmwareInfo`).
 - The monitor's EDID is read through the BIOS's `ProcessI2cChannelTransaction`
-  on each output's DDC line (`kernel/edid.c`: detailed, established and
+  on each output's DDC line (`gpu/edid.c`: detailed, established and
   standard timings, the VESA DMT table); Settings > Screen offers its sizes
   that the output can clock (single-link DVI / HDMI 165 MHz, dual-link DVI
   330 MHz, VGA 400 MHz, and the BIOS's own maximum).
-- `kernel/radeon_kms.c` sets one, as Linux's atombios_crtc.c / atombios_encoders.c:
+- `gpu/radeon_kms.c` sets one, as Linux's atombios_crtc.c / atombios_encoders.c:
   the output off; the CRTC locked, blanked and off; spread spectrum off; the
   pixel clock adjusted (`AdjustDisplayPll`), the PLL dividers computed
   (`radeon_compute_pll_avivo`'s search) and set (`SetPixelClock` 1.5 / 1.6:
@@ -223,7 +223,7 @@ engine of a Radeon HD 6450 / 7450 / 8450 (Caicos) - or of the HD 5450 /
 6350 / 7350 (Cedar) that many cheap "HD 7450"s really are - as Linux's
 `evergreen_startup` does, with Linux's own code for it
 (`third_party/radeon/evergreen_gfx.c`, `r600_gfx.c`, `ni_gfx.c`, MIT) on
-`kernel/radeon_gfx.c`:
+`gpu/radeon_gfx.c`:
 
 - AMD's microcode, built in from linux-firmware (`firmware/amd`: CAICOS_pfp,
   CAICOS_me, BTC_rlc, CAICOS_mc; CEDAR_pfp, CEDAR_me, CEDAR_rlc; AMD's redistribution licence, shown in
@@ -255,7 +255,7 @@ engine of a Radeon HD 6450 / 7450 / 8450 (Caicos) - or of the HD 5450 /
 `gpu experimental on` (the Radeon driving the screen), OpenGL apps - Java and
 Minecraft too - draw on the Radeon:
 
-- `kernel/radeon_drm.c` gives apps Linux's radeon interface on
+- `gpu/radeon_drm.c` gives apps Linux's radeon interface on
   `/dev/dri/card0` (version 2.50): buffer objects in video memory (the
   part of it the CPU can see when the app maps the buffer, the rest
   otherwise) or in the GTT, mapped into the app; INFO about the chip; waits.
@@ -319,7 +319,7 @@ checked against a model first.
   found and parsed for an RX 580's id, the MC window refused, the ROM turned
   on through the SMC with the old ROM_CNTL untouched.
 - **Power management, stage 1: the PowerPlay table read**
-  (`kernel/polaris_pm.c`, after Linux 4.19's process_pptables_v1_0.c, its
+  (`gpu/polaris_pm.c`, after Linux 4.19's process_pptables_v1_0.c, its
   layouts `third_party/amdgpu/pptable_v1_0.h`): read when the video BIOS is,
   nothing on the card changed. lsgpu shows the engine's and the memory's
   clock levels with their voltages (millivolts, or the leakage ID a chip's
@@ -333,7 +333,7 @@ checked against a model first.
   and the report, Tonga's records, PCIe levels past the engine's, broken
   tables refused, the SMC's two states.
 - **Power management, stage 2a: the SMC's DPM table built** (not sent)
-  (`kernel/polaris_dpm.c`, after Linux 4.19's smu7_hwmgr.c,
+  (`gpu/polaris_dpm.c`, after Linux 4.19's smu7_hwmgr.c,
   polaris10_smumgr.c, smu_helper.c and ppatomctrl.c; the table's layout
   `third_party/amdgpu/smu74_discrete.h`): right after the PowerPlay table is
   read, the table the SMC's firmware runs DPM from (SMU74_Discrete_DpmTable)
@@ -359,14 +359,14 @@ checked against a model first.
 - **Power management, stage 2b: DPM started** - only on `gpu radeon power
   on` (Polaris 10: RX 470 / 480 / 570 / 580), never by itself: once the
   SMC's firmware is loaded the fan and the temperature limits are its, and
-  only a restart gives them back to the BIOS. `kernel/polaris_smc.c` (after
+  only a restart gives them back to the BIOS. `gpu/polaris_smc.c` (after
   Linux 4.19's smu7_smumgr.c and polaris10_smumgr.c) reaches the SMC's RAM,
   registers and messages and loads its firmware (`firmware/amd/
   polaris10_smc.bin`, `polaris10_k_smc.bin` for kicker parts,
   `polaris10_smc_sk.bin` without the hard key) in the mode SMU_FIRMWARE
   says - protected: the boot ROM checks it - then reads its header for where
   its tables are. The engines' microcode stays loaded by this driver, so the
-  SMC is not asked to load it. `kernel/polaris_power.c` (after smu7_hwmgr.c's
+  SMC is not asked to load it. `gpu/polaris_power.c` (after smu7_hwmgr.c's
   smu7_enable_dpm_tasks, smu7_powertune.c, smu7_thermal.c) then does what
   Linux does: voltage control, the static screen and display gap settings,
   the voting clients, the memory arbiter moved to its F1 set; the memory's
@@ -398,7 +398,7 @@ checked against a model first.
   switches in the screen's vblank when Linux would let it - one screen, a
   vblank of at least 190 us (GDDR5; 150 otherwise) - and when the mode was
   set here, so that its watermarks can be made for the clocks DPM uses:
-  `kernel/polaris_kms.c` now programs set A for the highest engine and
+  `gpu/polaris_kms.c` now programs set A for the highest engine and
   memory levels and set B for the lowest (with an RX 580's 8 memory
   channels Linux's sums give the same marks; on 2-channel boards B's is
   longer); else the memory stays at its top level. While a mode changes the
@@ -414,7 +414,7 @@ checked against a model first.
   Linux's smu_lock). `tools/tests/polaris_pm.sh` and `polaris_kms.sh`
   check it on the models.
 - **A compute queue and the two SDMA (copy) engines**
-  (`kernel/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
+  (`gpu/polaris_rings.c`, after Linux 4.19's gfx_v8_0.c and sdma_v3_0.c,
   the MQD's layout from `third_party/amdgpu/vi_structs.h`; the microcode
   `firmware/amd/polaris10_mec.bin`, `polaris10_sdma.bin`, `_sdma1.bin`),
   started by `gpu radeon 3d` after the graphics ring:
@@ -445,7 +445,7 @@ checked against a model first.
   after 10 s) while the graphics ring is stalled on a buffer it names, then
   running once it moves. radeonsi's helper contexts run on the compute queue
   in `tools/tests/amdgpu_host`.
-- **Mode setting on DCE 11.2** (`kernel/polaris_kms.c`, after Linux 4.19's
+- **Mode setting on DCE 11.2** (`gpu/polaris_kms.c`, after Linux 4.19's
   dce_v11_0.c, atombios_crtc.c, atombios_encoders.c and atombios_dp.c; the
   newer table layouts from amdgpu's `third_party/amdgpu/atombios.h`): the
   monitor's sizes are set as on TeraScale, in the order Linux's helpers
@@ -481,7 +481,7 @@ checked against a model first.
   1080p on HDMI through UNIPHY1's link B; 2560x1600 on dual-link DVI-D; a
   DP++ adaptor; a sink that never recovers the clock, a link too slow, a
   mode too fast.
-- **The memory controller and the GART** (`kernel/polaris_gmc.c`, after
+- **The memory controller and the GART** (`gpu/polaris_gmc.c`, after
   gmc_v8_0.c, the fields from AMD's headers in `third_party/amdgpu`):
   `gpu radeon 3d` on Polaris programs the memory controller - the video
   memory left where the BIOS put it, the system aperture over it, no AGP -
@@ -493,7 +493,7 @@ checked against a model first.
   the GPU's view of bound and unbound pages, and the refusals - a memory
   controller that stays busy (100 ms, not a hang), one that reads back
   nothing, no room for the table.
-- **The graphics engine runs commands** (`kernel/polaris_gfx.c`, after
+- **The graphics engine runs commands** (`gpu/polaris_gfx.c`, after
   Linux 4.19's gfx_v8_0.c - the direct firmware loading amdgpu offered for
   Polaris then, `amdgpu.fw_load_type=0`; 6.12 loads it through the SMU
   only): `gpu radeon 3d` stops the RLC, turns clock and power gating off,
@@ -513,7 +513,7 @@ checked against a model first.
   ring's registers, 887 context registers of clear state, every GPU address
   walked through the real GART table, the proofs - and an engine that never
   runs: refused at the first proof, halted, nothing waited on forever.
-- **The apps' own address spaces** (`kernel/polaris_vm.c`, after Linux's
+- **The apps' own address spaces** (`gpu/polaris_vm.c`, after Linux's
   gmc_v8_0.c and amdgpu_vm): `gpu radeon 3d` then sets up VM contexts 1-15 -
   64 GiB each from address 0, two levels (a 256 KiB page directory, page
   tables of 512 entries covering 2 MiB), the entries in GMC 8's format, every
@@ -532,7 +532,7 @@ checked against a model first.
   the contexts' registers, all fifteen at once then none, the refusals
   (unaligned, past 64 GiB, across its end), each space's mappings its own,
   and everything given back.
-- **Set up for drawing** (step 5's first part, `kernel/polaris_gfx.c`
+- **Set up for drawing** (step 5's first part, `gpu/polaris_gfx.c`
   `gpu_setup`, after gfx_v8_0.c's init_golden_registers, gpu_early_init and
   gpu_init - before the RLC and the CP start, as Linux): AMD's golden
   register settings for Polaris 10 and 11 / 12, GB_ADDR_CONFIG (its row size
@@ -547,7 +547,7 @@ checked against a model first.
   the HDP invalidated, the app's own fence (64-bit) if it asked, the ring's
   fence; the ring is never overrun (its read pointer checked). Video memory
   the CPU cannot reach is cleared by the CP (DMA_DATA).
-- **Linux's amdgpu interface on /dev/dri/card0** (`kernel/amdgpu_drm.c`,
+- **Linux's amdgpu interface on /dev/dri/card0** (`gpu/amdgpu_drm.c`,
   Linux's numbers and structures: `third_party/amdgpu/amdgpu_drm.h`, MIT,
   unchanged): what Mesa's radeonsi asks through libdrm_amdgpu, answered as
   DRM 3.27 (Linux 4.20's - the oldest radeonsi takes), with syncobjs.
@@ -619,7 +619,7 @@ checked against a model first.
     too. (radeonsi 24.3 does not use SDMA for OpenGL.)
 
   `tools/tests/amdgpu_host/run.sh` (in CI) runs the Linux build of radeonsi
-  on the hosted kernel interface (`kernel/amdgpu_drm.c`, the ring, the apps'
+  on the hosted kernel interface (`gpu/amdgpu_drm.c`, the ring, the apps'
   address spaces) and the model RX 580 of `tools/tests/polaris_gfx.c`: an
   OpenGL 3.3 program (shaders through ACO, a texture, an FBO, 30 frames,
   glReadPixels) gets radeonsi's context, every job is accepted, and the
@@ -755,7 +755,7 @@ are published only after the boot/upgrade matrix passes.
 
 A page's WebGL context runs in a GPU worker of its own (`apps/webgl`): the
 page's isolated renderer records the calls (`web/webgl.c`, the stream in
-`web/webgl_ops.h`) and the kernel's broker (`kernel/remote_page.c`, `WW_GL`)
+`web/webgl_ops.h`) and the kernel's broker (`web/remote_page.c`, `WW_GL`)
 hands them over; the worker plays them with OpenGL ES 2.0 through the SDK's
 EGL (an off-screen pbuffer) and reads each shown frame back. The worker is a
 web worker with a second restriction level (`kernel/app.c`,

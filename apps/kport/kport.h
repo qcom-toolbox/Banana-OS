@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kport: the desktop's own drawing code (kernel/gfx.c, kbnav.c, ctxmenu.c,
+/* kport: the desktop's own drawing code (gui/gfx.c, kbnav.c, ctxmenu.c,
  * i18n.c) in a ring-3 app. The app compiles those files as they are, with
- * -I kernel, and this gives them what they called in the kernel: the
+ * -I kernel -I drivers -I gpu -I fs -I gui, and this gives them what they called in the kernel: the
  * screen (here the app's window), the fonts (the app API's), the theme's
  * colours and the language (from /proc/sysload). */
 #ifndef KPORT_H

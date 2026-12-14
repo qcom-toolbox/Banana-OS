@@ -5,7 +5,7 @@
  * Linux way: OSHI (Minecraft's F3 screen: "CPU: 8x Intel(R) Core(TM) ..."),
  * Java's OperatingSystemMXBean, top / htop / free / uptime / neofetch, ps.
  * /proc is made of text written when it is opened (kernel/app.c: a
- * descriptor of its own, KF_MEM), never a file of kernel/fs.c - only the
+ * descriptor of its own, KF_MEM), never a file of fs/fs.c - only the
  * empty folder is, so that `cd /proc` and Files find it - and so never on
  * the disk. /sys/devices/system/cpu is real files, written at the start
  * (what it says does not change while the system runs). */
@@ -697,17 +697,17 @@ char* procfs_read(const char* apath, uint32_t* len) {
             if (t) { numa_print(t, 2048); sb_puts(&s, t); }
             kfree(t);
         }
-        else if (!strcmp(name, "devscan")) {           /* (Banana OS's own: Device Manager's list, kernel/devices.c) */
+        else if (!strcmp(name, "devscan")) {           /* (Banana OS's own: Device Manager's list, drivers/devices.c) */
             char* t = (char*)kmalloc(131072);
             if (t) { devices_print(t, 131072, 1); sb_puts(&s, t); }
             kfree(t);
         }
-        else if (!strcmp(name, "diskscan")) {          /* (Banana OS's own: Disk Management's disks, kernel/diskpart.c) */
+        else if (!strcmp(name, "diskscan")) {          /* (Banana OS's own: Disk Management's disks, fs/diskpart.c) */
             char* t = (char*)kmalloc(65536);
             if (t) { dp_print(t, 65536); sb_puts(&s, t); }
             kfree(t);
         }
-        else if (!strcmp(name, "volumes") || !strcmp(name, "fsgen") || !strcmp(name, "fileclip")) {   /* (Banana OS's own: Files', kernel/filesinfo.c) */
+        else if (!strcmp(name, "volumes") || !strcmp(name, "fsgen") || !strcmp(name, "fileclip")) {   /* (Banana OS's own: Files', fs/filesinfo.c) */
             uint32_t cap = name[0] == 'f' && name[1] == 's' ? 32 : 16384;
             char* t = (char*)kmalloc(cap);
             if (t) {
@@ -743,7 +743,7 @@ char* procfs_read(const char* apath, uint32_t* len) {
             if (t) { sysinstall_print(t, 8192); sb_puts(&s, t); }
             kfree(t);
         }
-        else if (!strcmp(name, "browserreq")) {        /* (the Browser's, kernel/browser.c) */
+        else if (!strcmp(name, "browserreq")) {        /* (the Browser's, web/browser.c) */
             char* t = (char*)kmalloc(65536);
             if (t) { browser_req_print(t, 65536); sb_puts(&s, t); }
             kfree(t);

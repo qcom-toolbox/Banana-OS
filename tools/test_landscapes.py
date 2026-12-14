@@ -8,8 +8,8 @@ assets=root/'assets/wallpapers/landscapes'
 rows=json.loads((assets/'manifest.json').read_text())
 assert len(rows)==3
 total=0
-header=(root/'kernel/landscape_data.h').read_text()
-assembly=(root/'kernel/landscapebin.asm').read_text()
+header=(root/'gui/landscape_data.h').read_text()
+assembly=(root/'gui/landscapebin.asm').read_text()
 for row in rows:
     assert row['license']=='CC0-1.0' and row['license_url']=='https://creativecommons.org/publicdomain/zero/1.0/'
     assert row['author'] and row['source_page'].startswith('https://') and len(row['source_sha256'])==64

@@ -3,7 +3,7 @@
  * system's i915 interface (Intel: crocus, iris), its radeon one (r600) or its
  * amdgpu one (radeonsi, with libdrm_amdgpu: banana/libdrm_amdgpu) -
  * /dev/dri/card0 opened through the SDK, its ioctl() going to the kernel
- * (kernel/gpu_gem.c, kernel/radeon_drm.c, kernel/amdgpu_drm.c). There is one
+ * (gpu/gpu_gem.c, gpu/radeon_drm.c, gpu/amdgpu_drm.c). There is one
  * GPU; an Intel one is on the PCI bus at 00:02.0, its IDs from I915_GETPARAM,
  * a Radeon's from the radeon or amdgpu interface. Sharing buffers between
  * processes (PRIME, flink) is not there, nor timeline syncobjs.

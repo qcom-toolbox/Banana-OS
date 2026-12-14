@@ -4,10 +4,10 @@
 #include "../kernel/users.h"
 #include "../kernel/passwd.h"
 #include "../kernel/elevate.h"
-#include "../kernel/fs.h"
-#include "../kernel/fsdisk.h"
+#include "../fs/fs.h"
+#include "../fs/fsdisk.h"
 #include "../kernel/kstring.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 
 /*
  * The users' commands (kernel/users.h): passwd, adduser / useradd,

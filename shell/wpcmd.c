@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wpcmd.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/timer.h"
-#include "../kernel/fs.h"
+#include "../fs/fs.h"
 #include "../kernel/fb.h"
-#include "../kernel/gui.h"
-#include "../kernel/wallpaper.h"
+#include "../gui/gui.h"
+#include "../gui/wallpaper.h"
 #include "../net/net.h"
 #include "../net/http.h"
 

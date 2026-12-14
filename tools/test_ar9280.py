@@ -11,7 +11,7 @@ p.add_argument('--32',dest='bits32',action='store_true')
 a=p.parse_args()
 out=root/'build/test/ar9280';out.mkdir(parents=True,exist_ok=True);write_vectors(out)
 flags=['-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-const-variable',
-       '-Ikernel','-Inet','-Icrypto','-I'+str(out)]
+       '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet','-Icrypto','-I'+str(out)]
 if a.bits32:flags+=['-m32']
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-fno-pie','-no-pie','-fno-omit-frame-pointer']
 binary=out/'test'

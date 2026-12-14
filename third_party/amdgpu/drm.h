@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* Banana OS: what amdgpu_drm.h (Linux include/uapi/drm, unchanged) takes
  * from <drm/drm.h> - its integer types and request macros - for the kernel,
- * which has no Linux headers (kernel/amdgpu_drm.c). The structures it uses
- * from drm.h itself (VERSION, GEM_CLOSE, syncobjs) are kernel/i915_uapi.h. */
+ * which has no Linux headers (gpu/amdgpu_drm.c). The structures it uses
+ * from drm.h itself (VERSION, GEM_CLOSE, syncobjs) are gpu/i915_uapi.h. */
 #ifndef BANANA_AMDGPU_DRM_SHIM_H
 #define BANANA_AMDGPU_DRM_SHIM_H
 #include "../../kernel/types.h"

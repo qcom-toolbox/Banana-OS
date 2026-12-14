@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# kernel/ext4.c built for Linux (stub/: the kernel's helpers as libc) and
+# fs/ext4.c built for Linux (stub/: the kernel's helpers as libc) and
 # checked against Linux's own e2fsprogs: a filesystem made and used, then
 # e2fsck -fn on it; and power cuts at various transaction stages, EIO injection,
 # and ENOSPC handling.
@@ -9,7 +9,7 @@ set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT HUP INT TERM
-cp ../../kernel/ext4.c ../../kernel/ext4.h ../../kernel/ext4move.c ../../kernel/ext4move.h stub/*.h "$T"/
+cp ../../fs/ext4.c ../../fs/ext4.h ../../fs/ext4move.c ../../fs/ext4move.h stub/*.h "$T"/
 gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/host" host.c "$T/ext4.c"
 gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/crash" crash.c "$T/ext4.c"
 E2FSCK=$(command -v e2fsck || echo /sbin/e2fsck)

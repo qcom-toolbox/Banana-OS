@@ -183,7 +183,7 @@ void uspace_destroy(uspace_t* us) {
                 if (!(pd[j] & P_PRESENT)) continue;
                 uint64_t* pt = (uint64_t*)(uintptr_t)(pd[j] & ADDR_MASK);
                 for (int k = 0; k < 512; k++) {
-                    if (pt[k] & P_DEV) continue;                 /* (a GPU buffer's: kernel/gpu_gem.c frees it) */
+                    if (pt[k] & P_DEV) continue;                 /* (a GPU buffer's: gpu/gpu_gem.c frees it) */
                     if (pt[k] & (P_PRESENT | P_KEPT)) upage_free((void*)(uintptr_t)(pt[k] & ADDR_MASK));
                     else if (pt[k] & P_ZSW) {
                         uint32_t idx = (uint32_t)((pt[k] & ADDR_MASK) >> 12);

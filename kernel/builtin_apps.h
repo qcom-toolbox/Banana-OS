@@ -10,7 +10,7 @@
  * until a new version comes, and one an install profile left out stays out
  * until it is installed again by hand. */
 void builtin_apps_install(void);
-/* the all-in-one image's packages (/EXTRAS: Java): installed when not yet (kernel/fsdisk.c reads them) */
+/* the all-in-one image's packages (/EXTRAS: Java): installed when not yet (fs/fsdisk.c reads them) */
 void builtin_extras_install(void);
 
 /* ── the App Store's "builtin:" source (kernel/repo.c) ─────────────────

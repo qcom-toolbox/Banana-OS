@@ -181,7 +181,7 @@ ipi_common_stub:
     add rsp, 16
     iretq
 
-; ── MSI (kernel/msi.c): vectors 0x50-0x6F, any core ───────────────────
+; ── MSI (drivers/msi.c): vectors 0x50-0x6F, any core ───────────────────
 %macro MSI 1
 global msi%1
 msi%1:

@@ -460,17 +460,17 @@ jobs:
         run: python3 tools/tests/mesa_patch.py
       - name: Test Intel kernel interface
         run: |
-          cc -O1 -g -no-pie -w -fsanitize=undefined -fno-sanitize-recover=all -I kernel -I tools/tests tools/tests/test_i915.c kernel/gpu_i915.c kernel/gpu_i915_lrc.c kernel/gpu_gem.c -o /tmp/i915
+          cc -O1 -g -no-pie -w -fsanitize=undefined -fno-sanitize-recover=all -I kernel -I drivers -I gpu -I fs -I gui -I tools/tests tools/tests/test_i915.c gpu/gpu_i915.c gpu/gpu_i915_lrc.c gpu/gpu_gem.c -o /tmp/i915
           /tmp/i915
       - name: Test display compatibility in both architectures
         run: |
           for bits in 32 64; do
-            cc -m"$bits" -O1 -I kernel tools/tests/test_gpu_drivers.c kernel/gpu_intel.c kernel/gpu_radeon.c third_party/radeon/evergreen_wm.c -o "/tmp/display-$bits"
+            cc -m"$bits" -O1 -I kernel -I drivers -I gpu -I fs -I gui tools/tests/test_gpu_drivers.c gpu/gpu_intel.c gpu/gpu_radeon.c third_party/radeon/evergreen_wm.c -o "/tmp/display-$bits"
             "/tmp/display-$bits"
           done
       - name: Test the vsync wait on a simulated display (sleeps, not spins)
         run: |
-          cc -O1 -g -fsanitize=address,undefined -Wall -I kernel tools/tests/vblank_wait.c -o /tmp/vblank-wait
+          cc -O1 -g -fsanitize=address,undefined -Wall -I kernel -I drivers -I gpu -I fs -I gui tools/tests/vblank_wait.c -o /tmp/vblank-wait
           /tmp/vblank-wait
       - name: Test Radeon TeraScale 2 mode setting on a model video BIOS
         run: bash tools/tests/radeon_kms.sh

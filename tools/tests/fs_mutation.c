@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 extern char* u32_to_str(uint32_t,char*,int);
-#include "../../kernel/fs.c"
+#include "../../fs/fs.c"
 static int checks,source=-1,force_evict,pressure,evictions,read_fail,write_fail,alloc_fail;
 static uint32_t now=1000;
 static char pattern[8192],disk_bytes[4*1024*1024];static uint32_t disk_size;

@@ -62,7 +62,7 @@ static const struct { const char* name; const uint8_t* start; const uint8_t* end
     { "libjsworker", app_libjsworker, app_libjsworker_end, 0 },
     { "webmedia", app_webmedia, app_webmedia_end, 0 },     /* (page <audio> / <video> decoder) */
     { "webgl", app_webgl, app_webgl_end, 0 },              /* (the browser's GPU worker: WebGL) */
-    { "drvhost", app_drvhost, app_drvhost_end, 0 },        /* (a Driver Kit driver's process: kernel/drvhost.c) */
+    { "drvhost", app_drvhost, app_drvhost_end, 0 },        /* (a Driver Kit driver's process: drivers/drvhost.c) */
     { "terminal", app_terminal, app_terminal_end, 0 }, /* (apps/terminal: bash in windows and tabs) */
 #define PORT(n, name) { name, port_##n, port_##n##_end, 0 },
 #define OPTPORT(n, name) { name, port_##n, port_##n##_end, 1 },  /* (the Makefile's OPTPORTS64: Neovim) */
@@ -204,7 +204,7 @@ static void verify_fresh_on_disk(void) {
 }
 
 /* ── the all-in-one image's packages (/EXTRAS on it: Java) ─────────────
- * kernel/fsdisk.c reads them from the image; one is installed unless the
+ * fs/fsdisk.c reads them from the image; one is installed unless the
  * same one already is: /etc/banana-extras keeps the BANANA.SUM line of each
  * installed (its CRC and size - a new image's differ). */
 #define EXTRAS_DONE "/etc/banana-extras"
@@ -259,7 +259,7 @@ void builtin_extras_install(void) {
 void builtin_apps_install(void) {
     if (g_released) return;
     {
-        /* the start's check of the disk's free-space map (kernel/fsdisk.c) */
+        /* the start's check of the disk's free-space map (fs/fsdisk.c) */
         uint32_t fr = 0, xl = 0;
         if (fsdisk_is_installed()) fsdisk_scrub_result(&fr, &xl);
         if (fr || xl) {

@@ -9,7 +9,7 @@
  * (Ctrl+Alt+F1..F6 from the desktop) - and ttyS0 on the serial line. Each
  * is a pty the kernel holds the master of, with bash on its slave (started
  * again when it ends). What programs write goes through the Terminal app's
- * emulator (kernel/kvt.c: xterm's escape sequences) and is drawn into the
+ * emulator (gui/kvt.c: xterm's escape sequences) and is drawn into the
  * console's text grid; what the kernel itself prints for the screen goes to
  * the console shown. The shell before the desktop (shell/shell.c) runs
  * them: vcons_start, then vcons_pump and the keys in a loop.

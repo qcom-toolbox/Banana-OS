@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* emojipick: the emoji panel (Win+.), in ring 3. It was the kernel's
- * (kernel/emojipick.c); the same panel (panel.c), here in a popup window of
+ * (gui/emojipick.c); the same panel (panel.c), here in a popup window of
  * its own (win_popup): the desktop starts this app as its user, shows the
  * window above the taskbar (BANANA_EV_SHOW), hands it the pointer, the
  * wheel and the keys, and hides it again (BANANA_EV_HIDE). An emoji picked

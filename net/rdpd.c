@@ -15,9 +15,9 @@
 #include "fs.h"
 #include "config.h"
 #include "passwd.h"
-#include "../kernel/terminal.h"
+#include "../gui/terminal.h"
 #include "../kernel/fb.h"
-#include "../kernel/keyboard.h"
+#include "../drivers/keyboard.h"
 #include "../kernel/usb.h"
 
 /*

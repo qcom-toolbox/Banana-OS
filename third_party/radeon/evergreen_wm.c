@@ -25,7 +25,7 @@
  * evergreen_dram_bandwidth() .. evergreen_check_latency_hiding() and the
  * struct they take, unchanged; drm_fixed.h's 20.12 fixed point below as
  * Linux has it. evergreen_wm_compute() is evergreen_program_watermarks()'s
- * arithmetic for one pipe, without its register writes (kernel/gpu_radeon.c
+ * arithmetic for one pipe, without its register writes (gpu/gpu_radeon.c
  * does them). */
 #include "../../kernel/types.h"
 #include "evergreen_wm.h"

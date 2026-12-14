@@ -13,7 +13,7 @@
     user (its owner); a file the user may not read is not shown;
   - Ctrl+W closes the tabs, the last one the window;
   - an SDK app's web view (the webview example; Banana Code's is the same
-    kernel/webview.c) still opens;
+    web/webview.c) still opens;
   - numbers: the time from `browser` to its window, its memory, its CPU
     while open."""
 import argparse, re, subprocess, sys
@@ -65,7 +65,7 @@ cmds = [
     'grep -c "^task .* download$" /proc/sysload | sed "s/^/ktasks /"',
     'browser about:downloads', 'sleep 5', f'{T} | sed "s/^/dlpage /"',
 ] + [r"guikeys '\x17'", 'sleep 2'] * 9 + ['sleep 2', f'echo "after-close $({A})"',
-    # an SDK app's web view (kernel/webview.c, as Banana Code's): still there
+    # an SDK app's web view (web/webview.c, as Banana Code's): still there
     'doas apt install -y webview 2>&1 | tail -2 | sed "s/^/wv-inst /"',
     'pkg run webview < /dev/null > /dev/null 2>&1 &', 'sleep 10', 'grep "^win .* Web view" /proc/sysload | sed "s/^/wv /"',
     'grep -c "^app .* webview$" /proc/sysload | sed "s/^/wv-apps /"']

@@ -10,7 +10,7 @@ a=p.parse_args()
 out=root/'build/test/ntp'
 out.mkdir(parents=True,exist_ok=True)
 
-flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
+flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui','-Inet', '-I'+str(out),'-include','web/test/shim/types.h']
 if a.bits32: flags+=['-m32']
 if a.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 binary=out/('test.exe' if os.name=='nt' else 'test')

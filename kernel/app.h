@@ -54,7 +54,7 @@ void app_pty_close(struct pty* t);
 /* Kernel-only restricted browser workers. Return app ID, never a capability
  * accepted from user space. Unsupported on the unprotected 32-bit kernel. */
 int app_spawn_web_worker(const char* path, char* err, int cap);
-/* a Driver Kit module's host (kernel/drvhost.c, 64-bit): the app's id */
+/* a Driver Kit module's host (drivers/drvhost.c, 64-bit): the app's id */
 int app_spawn_driver(const char* host, const char* path, const char* name, int mod, char* err, int ecap);
 /* (in the host's system call) its memory: a buffer of its own, pages at their
  * physical address, a device range mapped uncached, an address's physical
@@ -104,7 +104,7 @@ void app_preempt(uintptr_t ip, int from_user, void* regs);
 int  app_signal_fault(void* regs);
 
 /* memory of app `owner` - what it may write to (its windows' pictures,
- * kernel/appwin.c); kernel memory on neither */
+ * gui/appwin.c); kernel memory on neither */
 void* app_mem_alloc(int owner, size_t size);
 void  app_mem_free(int owner, void* ptr);
 

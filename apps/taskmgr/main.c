@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
     __banana->win_wheel(g_win);
     kport_refresh();
     target();
-    gfx_init();                                   /* (kernel/gfx.c: draws only once told there is a screen) */
+    gfx_init();                                   /* (gui/gfx.c: draws only once told there is a screen) */
     taskmgr_open();
     if (argc > 1) {
         int what = !strcmp(argv[1], "cores") ? 1 : !strcmp(argv[1], "gpu") ? 2 : !strcmp(argv[1], "cpu") ? 0 : -1;

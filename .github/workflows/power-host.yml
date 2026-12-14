@@ -2,8 +2,8 @@ name: ACPI and USB-C Power Delivery host tests
 on:
   pull_request:
     paths:
-      - 'kernel/aml_host.*'
-      - 'kernel/laptop.*'
+      - 'drivers/aml_host.*'
+      - 'drivers/laptop.*'
       - 'usb/ucsi.*'
       - 'third_party/uacpi/**'
       - 'tools/test_power_host.py'

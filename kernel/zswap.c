@@ -502,7 +502,7 @@ int zswap_unpack(const uint8_t* in, uint32_t len, uint8_t* page) {
 /* ── when to compress ──────────────────────────────────────────────────
  * The RAM the system can still give: the kernel heap's free bytes and,
  * 64-bit, the frames above 4 GiB. Below 1/8 of all of it free (after the
- * file cache had its turn: kernel/fs.c), apps' pages not used lately are
+ * file cache had its turn: fs/fs.c), apps' pages not used lately are
  * compressed until 1/5 is free again. */
 
 #ifdef __x86_64__

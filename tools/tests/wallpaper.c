@@ -3,11 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include "../../kernel/wallpaper.h"
-#include "../../kernel/wallpaper_data.h"
-#include "../../kernel/fs.h"
+#include "../../gui/wallpaper.h"
+#include "../../gui/wallpaper_data.h"
+#include "../../fs/fs.h"
 #include "../../kernel/fb.h"
-#include "../../kernel/wallpaper_gallery.h"
+#include "../../gui/wallpaper_gallery.h"
 #define PIXEL(name) const uint8_t wallpaper_##name[WALLPAPER_IMG_W*WALLPAPER_IMG_H*3]={0};
 PIXEL(midnight_blue) PIXEL(forest_night) PIXEL(graphite) PIXEL(royal_purple) PIXEL(sunset_grid)
 PIXEL(ocean_wave) PIXEL(cyber_mint) PIXEL(amber_mesh) PIXEL(azure_flow) PIXEL(plain_black)

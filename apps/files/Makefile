@@ -6,11 +6,11 @@ TYPE        = gui
 CATEGORY    = System
 DESCRIPTION = Files: folders, copy, move, rename, the Recycle Bin, drives
 AUTHOR      = Banana OS
-K           = ../../kernel
+K           = ../../gui
 # the desktop's Files (it was kernel/explorer.c) with the C library under
 # it (fsx.c); the desktop's own drawing code compiled as it is (../kport)
 SRCS        = main.c explorer.c fsx.c ../kport/kport.c $(K)/fileicons.c $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c \
               $(K)/font8x8.c $(K)/i18n.c $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c
-CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -Wno-unused-function
+CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -I../../kernel -I../../drivers -I../../gpu -I../../fs -Wno-unused-function
 
 include ../../sdk/banana.mk

@@ -16,7 +16,7 @@ a = p.parse_args()
 out = root / 'build/test/text-load'
 out.mkdir(parents=True, exist_ok=True)
 flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-         '-ffunction-sections', '-fdata-sections', '-Ikernel', '-Inet',
+         '-ffunction-sections', '-fdata-sections', '-Ikernel','-Idrivers','-Igpu','-Ifs','-Igui', '-Inet',
          '-include', 'web/test/shim/types.h']
 if a.bits32:
     flags += ['-m32']

@@ -9,7 +9,7 @@
 /*
  * "Disk Management", like Windows': the volumes and the disks' partitions,
  * with New volume, Format, Delete, Mount / Unmount and a new partition
- * table (kernel/diskpart.c). Open it from the Start menu (All Programs),
+ * table (fs/diskpart.c). Open it from the Start menu (All Programs),
  * the desktop's right-click menu, `diskmgr gui` or diskmgmt.msc.
  */
 
