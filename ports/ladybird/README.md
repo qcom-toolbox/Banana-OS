@@ -58,7 +58,9 @@ the rest: `LADYBIRD_BANANA_UI`). It starts `ladybird-render`, `ladybird-net`
 and `ladybird-image` and shows the page in a Banana OS window
 (`BananaWebView`): back, forward, reload and an address bar (Ctrl+L, Enter;
 words that are no address go to the search engine), the mouse, the wheel
-and the keys go to the page. Without a window it runs Ladybird's own
+and the keys go to the page. The menu (the = button) opens Ladybird's own
+pages - history, bookmarks, downloads, settings, about - and has find in
+page (Ctrl+F), zoom (Ctrl + / - / 0) and the page's source (Ctrl+U). Without a window it runs Ladybird's own
 `--headless=text|screenshot|layout-tree` modes.
 
     ladybird --disable-sandbox https://example.org

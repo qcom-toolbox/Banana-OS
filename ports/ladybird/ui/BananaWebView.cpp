@@ -40,6 +40,47 @@ static constexpr unsigned selection_color = 0xB8D4F8u;
 static constexpr int button_width = 30;
 static constexpr int button_margin = 4;
 
+static constexpr unsigned menu_color = 0xFFFFFFu;
+static constexpr int menu_width = 240;
+static constexpr int menu_item_height = 26;
+static constexpr int menu_text_size = 14;
+
+enum class MenuAction {
+    NewPage,
+    History,
+    Bookmarks,
+    Downloads,
+    Find,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Source,
+    Settings,
+    About,
+};
+
+struct MenuItem {
+    char const* label;
+    char const* keys;
+    MenuAction action;
+    bool line_after;
+};
+
+static constexpr MenuItem menu_items[] = {
+    { "New page", "", MenuAction::NewPage, false },
+    { "History", "Ctrl+H", MenuAction::History, false },
+    { "Bookmarks", "", MenuAction::Bookmarks, false },
+    { "Downloads", "Ctrl+J", MenuAction::Downloads, true },
+    { "Find in page", "Ctrl+F", MenuAction::Find, false },
+    { "Zoom in", "Ctrl +", MenuAction::ZoomIn, false },
+    { "Zoom out", "Ctrl -", MenuAction::ZoomOut, false },
+    { "Actual size", "Ctrl+0", MenuAction::ZoomReset, false },
+    { "Page source", "Ctrl+U", MenuAction::Source, true },
+    { "Settings", "", MenuAction::Settings, false },
+    { "About Ladybird", "", MenuAction::About, false },
+};
+static constexpr int menu_item_count = sizeof(menu_items) / sizeof(menu_items[0]);
+
 ErrorOr<NonnullOwnPtr<BananaWebView>> BananaWebView::create(Core::AnonymousBuffer theme, int width, int height)
 {
     bwin_t window {};
@@ -84,6 +125,18 @@ BananaWebView::BananaWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize v
         draw_toolbar();
         bwin_update(&m_window);
     };
+    on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
+        if (!m_find_active)
+            return;
+        if (!total_match_count.has_value())
+            m_find_status = {};
+        else if (*total_match_count == 0)
+            m_find_status = ByteString { "No matches" };
+        else
+            m_find_status = ByteString::formatted("{} of {}", current_match_index + 1, *total_match_count);
+        draw_toolbar();
+        bwin_update(&m_window);
+    };
 }
 
 BananaWebView::~BananaWebView()
@@ -115,7 +168,226 @@ void BananaWebView::open_url(StringView text)
 Gfx::IntRect BananaWebView::address_rect() const
 {
     int x = 3 * (button_width + button_margin) + button_margin;
-    return { x, 5, max(10, m_window.w - x - button_margin), toolbar_height - 10 };
+    // (room for the menu button, and for the zoom when it is not 100%)
+    int right = menu_button_rect().x() - button_margin - (zoom_level() != 1.0 ? 52 : 0);
+    return { x, 5, max(10, right - x), toolbar_height - 10 };
+}
+
+Gfx::IntRect BananaWebView::menu_button_rect() const
+{
+    return { max(0, m_window.w - button_margin - button_width), 5, button_width, toolbar_height - 10 };
+}
+
+Gfx::IntRect BananaWebView::menu_rect() const
+{
+    int lines = 0;
+    for (auto const& item : menu_items)
+        lines += item.line_after ? 1 : 0;
+    int width = min(menu_width, m_window.w);
+    int height = menu_item_count * menu_item_height + lines * 9 + 8;
+    return { m_window.w - width - 2, toolbar_height, width, min(height, max(0, m_window.h - toolbar_height)) };
+}
+
+int BananaWebView::menu_item_at(int x, int y) const
+{
+    auto rect = menu_rect();
+    if (!rect.contains(Gfx::IntPoint { x, y }))
+        return -1;
+    int top = rect.y() + 4;
+    for (int i = 0; i < menu_item_count; ++i) {
+        if (y >= top && y < top + menu_item_height)
+            return i;
+        top += menu_item_height + (menu_items[i].line_after ? 9 : 0);
+    }
+    return -1;
+}
+
+void BananaWebView::draw_menu()
+{
+    if (!m_menu_open || m_window.id < 0)
+        return;
+    auto rect = menu_rect();
+    bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), menu_color);
+    bwin_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), toolbar_line_color);
+    int top = rect.y() + 4;
+    for (int i = 0; i < menu_item_count; ++i) {
+        auto const& item = menu_items[i];
+        if (top + menu_item_height > rect.bottom())
+            break;
+        if (i == m_menu_hover)
+            bwin_fill_rect(&m_window, rect.x() + 2, top, rect.width() - 4, menu_item_height, selection_color);
+        int text_y = top + (menu_item_height - menu_text_size) / 2 - 1;
+        bwin_font(&m_window, rect.x() + 14, text_y, BANANA_FONT_SANS, menu_text_size, item.label, text_color);
+        if (item.keys[0]) {
+            int keys_width = banana_font_width(BANANA_FONT_SANS, menu_text_size, item.keys);
+            bwin_font(&m_window, rect.right() - 14 - keys_width, text_y, BANANA_FONT_SANS, menu_text_size, item.keys, dim_text_color);
+        }
+        top += menu_item_height;
+        if (item.line_after) {
+            bwin_fill_rect(&m_window, rect.x() + 8, top + 4, rect.width() - 16, 1, toolbar_line_color);
+            top += 9;
+        }
+    }
+}
+
+void BananaWebView::open_menu()
+{
+    m_menu_open = true;
+    m_menu_hover = -1;
+    draw_toolbar();
+    draw_menu();
+    bwin_update(&m_window);
+}
+
+void BananaWebView::close_menu()
+{
+    if (!m_menu_open)
+        return;
+    m_menu_open = false;
+    m_menu_hover = -1;
+    auto rect = menu_rect();
+    bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), 0xFFFFFFu);
+    draw_toolbar();
+    draw_page({});
+    bwin_update(&m_window);
+}
+
+void BananaWebView::zoom_changed()
+{
+    // (the address bar makes room for the zoom, or takes it back)
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+void BananaWebView::run_menu_item(int index)
+{
+    close_menu();
+    if (index < 0 || index >= menu_item_count)
+        return;
+    switch (menu_items[index].action) {
+    case MenuAction::NewPage:
+        load_from_browser_ui(WebView::Application::settings().new_tab_page_url());
+        return;
+    case MenuAction::History:
+        open_url("about:history"sv);
+        return;
+    case MenuAction::Bookmarks:
+        open_url("about:bookmarks"sv);
+        return;
+    case MenuAction::Downloads:
+        open_url("about:downloads"sv);
+        return;
+    case MenuAction::Find:
+        start_find();
+        return;
+    case MenuAction::ZoomIn:
+        zoom_in();
+        zoom_changed();
+        return;
+    case MenuAction::ZoomOut:
+        zoom_out();
+        zoom_changed();
+        return;
+    case MenuAction::ZoomReset:
+        reset_zoom();
+        zoom_changed();
+        return;
+    case MenuAction::Source:
+        get_source();
+        return;
+    case MenuAction::Settings:
+        open_url("about:settings"sv);
+        return;
+    case MenuAction::About:
+        open_url("about:version"sv);
+        return;
+    }
+}
+
+void BananaWebView::handle_menu_key(int key)
+{
+    switch (key) {
+    case 27:
+        close_menu();
+        return;
+    case BANANA_KEY_UP:
+        m_menu_hover = m_menu_hover <= 0 ? menu_item_count - 1 : m_menu_hover - 1;
+        break;
+    case BANANA_KEY_DOWN:
+        m_menu_hover = m_menu_hover < 0 || m_menu_hover >= menu_item_count - 1 ? 0 : m_menu_hover + 1;
+        break;
+    case '\n':
+    case '\r':
+        run_menu_item(m_menu_hover);
+        return;
+    default:
+        return;
+    }
+    draw_menu();
+    bwin_update(&m_window);
+}
+
+void BananaWebView::start_find()
+{
+    close_menu();
+    m_address_focused = false;
+    m_find_active = true;
+    m_find_status = {};
+    draw_toolbar();
+    bwin_update(&m_window);
+    if (!m_find_text.is_empty())
+        find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
+}
+
+void BananaWebView::end_find()
+{
+    m_find_active = false;
+    m_find_status = {};
+    find_in_page_end();
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+void BananaWebView::handle_find_key(int key)
+{
+    bool shift = (modifiers() & KeyModifier::Mod_Shift) != 0;
+    switch (key) {
+    case '\n':
+    case '\r':
+        if (shift)
+            find_in_page_previous_match();
+        else
+            find_in_page_next_match();
+        return;
+    case 27:
+        end_find();
+        return;
+    case 8: {
+        auto length = m_find_text.length();
+        while (length > 0) {
+            --length;
+            if ((static_cast<u8>(m_find_text[length]) & 0xC0) != 0x80)
+                break;
+        }
+        m_find_text = m_find_text.substring(0, length);
+        break;
+    }
+    default:
+        if (key < ' ' || key == 0x7F || key >= 0x100 || (modifiers() & KeyModifier::Mod_Ctrl) != 0)
+            return;
+        StringBuilder builder;
+        builder.append(m_find_text);
+        builder.append_code_point(static_cast<u32>(key));
+        m_find_text = builder.to_byte_string();
+        break;
+    }
+    m_find_status = {};
+    if (m_find_text.is_empty())
+        find_in_page_end();
+    else
+        find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
+    draw_toolbar();
+    bwin_update(&m_window);
 }
 
 void BananaWebView::draw_toolbar()
@@ -129,9 +401,33 @@ void BananaWebView::draw_toolbar()
     for (int i = 0; i < 3; ++i)
         bwin_button(&m_window, button_margin + i * (button_width + button_margin), 5, button_width, toolbar_height - 10, labels[i], 0);
 
+    auto menu = menu_button_rect();
+    bwin_button(&m_window, menu.x(), menu.y(), menu.width(), menu.height(), "=", m_menu_open ? 1 : 0);
+    if (zoom_level() != 1.0) {
+        auto zoom = ByteString::formatted("{}%", static_cast<int>(zoom_level() * 100 + 0.5));
+        int zoom_width = banana_font_width(BANANA_FONT_SANS, 13, zoom.characters());
+        bwin_font(&m_window, menu.x() - button_margin - 4 - zoom_width, menu.y() + (menu.height() - 13) / 2 - 1, BANANA_FONT_SANS, 13, zoom.characters(), dim_text_color);
+    }
+
     auto rect = address_rect();
     bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), address_color);
-    bwin_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), m_address_focused ? address_focus_color : toolbar_line_color);
+    bwin_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), m_address_focused || m_find_active ? address_focus_color : toolbar_line_color);
+
+    if (m_find_active) {
+        int const size = 14;
+        int y = rect.y() + (rect.height() - size) / 2 - 1;
+        int x = bwin_font(&m_window, rect.x() + 6, y, BANANA_FONT_SANS, size, "Find:", dim_text_color);
+        int status_width = m_find_status.is_empty() ? 0 : banana_font_width(BANANA_FONT_SANS, size, m_find_status.characters());
+        ByteString shown = m_find_text;
+        int room = rect.right() - x - 18 - status_width;
+        while (!shown.is_empty() && banana_font_width(BANANA_FONT_SANS, size, shown.characters()) > room)
+            shown = shown.substring(1);
+        int end = bwin_font(&m_window, x + 6, y, BANANA_FONT_SANS, size, shown.characters(), text_color);
+        bwin_fill_rect(&m_window, end + 1, rect.y() + 4, 1, rect.height() - 8, text_color);
+        if (status_width)
+            bwin_font(&m_window, rect.right() - 6 - status_width, y, BANANA_FONT_SANS, size, m_find_status.characters(), dim_text_color);
+        return;
+    }
 
     // The end of a long address, which is the part being typed.
     ByteString shown = m_address;
@@ -182,6 +478,7 @@ void BananaWebView::draw_page(Optional<Gfx::IntRect> damage)
 void BananaWebView::did_accept_presented_backing_store(i32, Gfx::IntRect damage_rect)
 {
     draw_page(damage_rect);
+    draw_menu();
     bwin_update(&m_window);
 }
 
@@ -262,6 +559,15 @@ void BananaWebView::handle_event(banana_event_t const& event)
         return;
 
     case BANANA_EV_MOUSE_DOWN: {
+        if (m_menu_open) {
+            // (a click on the menu runs its item; anywhere else it only closes the menu)
+            auto item = menu_item_at(event.x, event.y);
+            if (item >= 0)
+                run_menu_item(item);
+            else
+                close_menu();
+            return;
+        }
         if (event.y < toolbar_height) {
             handle_toolbar_click(event.x);
             return;
@@ -302,6 +608,15 @@ void BananaWebView::handle_event(banana_event_t const& event)
     }
 
     case BANANA_EV_MOUSE_MOVE:
+        if (m_menu_open) {
+            auto item = menu_item_at(event.x, event.y);
+            if (item != m_menu_hover) {
+                m_menu_hover = item;
+                draw_menu();
+                bwin_update(&m_window);
+            }
+            return;
+        }
         // A drag that leaves the page keeps going at its edge.
         if (in_page.y() < 0 && m_held_mouse_buttons == MouseButton::None)
             return;
@@ -324,7 +639,11 @@ void BananaWebView::handle_event(banana_event_t const& event)
     }
 
     case BANANA_EV_KEY:
-        if (m_address_focused)
+        if (m_menu_open)
+            handle_menu_key(event.key);
+        else if (m_find_active && !m_address_focused)
+            handle_find_key(event.key);
+        else if (m_address_focused)
             handle_address_key(event.key);
         else
             handle_page_key(event.key);
@@ -349,7 +668,13 @@ void BananaWebView::handle_toolbar_click(int x)
             reload();
         return;
     }
-    if (x >= address_rect().x()) {
+    if (menu_button_rect().contains(Gfx::IntPoint { x, 6 })) {
+        open_menu();
+        return;
+    }
+    if (x >= address_rect().x() && x < address_rect().right()) {
+        if (m_find_active)
+            end_find();
         m_address_focused = true;
         m_address_selected = true;
         draw_toolbar();
@@ -467,6 +792,37 @@ void BananaWebView::handle_page_key(int key)
     }
     if (ctrl && (key == 'r' || key == 'R')) {
         reload();
+        return;
+    }
+    if (ctrl && (key == 'f' || key == 'F')) {
+        start_find();
+        return;
+    }
+    if (ctrl && (key == 'h' || key == 'H')) {
+        open_url("about:history"sv);
+        return;
+    }
+    if (ctrl && (key == 'j' || key == 'J')) {
+        open_url("about:downloads"sv);
+        return;
+    }
+    if (ctrl && (key == 'u' || key == 'U')) {
+        get_source();
+        return;
+    }
+    if (ctrl && (key == '=' || key == '+')) {
+        zoom_in();
+        zoom_changed();
+        return;
+    }
+    if (ctrl && key == '-') {
+        zoom_out();
+        zoom_changed();
+        return;
+    }
+    if (ctrl && key == '0') {
+        reset_zoom();
+        zoom_changed();
         return;
     }
     if (alt && key == BANANA_KEY_LEFT) {

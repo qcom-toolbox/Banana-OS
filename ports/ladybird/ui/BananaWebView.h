@@ -19,7 +19,7 @@ extern "C" {
 
 namespace Banana {
 
-// A Banana OS window with a toolbar (back, forward, reload, the address) above the page. The page is the frame the
+// A Banana OS window with a toolbar (back, forward, reload, the address, the menu) above the page. The page is the frame the
 // render process presents, copied into the window; the window's mouse, wheel and keys go to the page.
 class BananaWebView final : public WebView::HeadlessWebView {
 public:
@@ -48,6 +48,23 @@ private:
     void draw_page(Optional<Gfx::IntRect> damage);
     Gfx::IntRect address_rect() const;
 
+    // The menu (the button at the toolbar's end): the browser's pages (history, bookmarks, downloads, settings),
+    // find in page, zoom, the page's source.
+    Gfx::IntRect menu_button_rect() const;
+    Gfx::IntRect menu_rect() const;
+    int menu_item_at(int x, int y) const;
+    void draw_menu();
+    void open_menu();
+    void close_menu();
+    void run_menu_item(int);
+    void handle_menu_key(int key);
+
+    // Find in page: the address bar asks for the text (Ctrl+F); Enter goes to the next match, Shift+Enter back.
+    void start_find();
+    void end_find();
+    void handle_find_key(int key);
+    void zoom_changed();
+
     Web::UIEvents::KeyModifier modifiers() const;
 
     bwin_t m_window {};
@@ -58,6 +75,13 @@ private:
     // (just focused: the whole address is selected, and what is typed replaces it)
     bool m_address_selected { false };
     bool m_loading { false };
+
+    bool m_menu_open { false };
+    int m_menu_hover { -1 };
+
+    bool m_find_active { false };
+    ByteString m_find_text;
+    ByteString m_find_status;
 
     Web::UIEvents::MouseButton m_held_mouse_buttons { Web::UIEvents::MouseButton::None };
     Web::UIEvents::MouseButton m_last_pressed_mouse_button { Web::UIEvents::MouseButton::None };
