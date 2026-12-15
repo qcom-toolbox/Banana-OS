@@ -4379,12 +4379,19 @@ static void here_out(app_proc_t* p, here_buf_t* hb) {
 static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
     if (!a[0]) return 0;
     int to = (int)a[2];
-    uint32_t start = timer_ms();
+    /* its end on the clock, rounded up, as a_wait's: the tick's whole ms
+     * (timer_ms, task_park's timeout) ended a 1 ms wait begun at x.7 ms at
+     * x+1 - 0.3 ms on (posixtest: "shortest 280 us") */
+    uint32_t end = to > 0 ? timer_ms_exact() + (uint32_t)to : 0;
     for (;;) {
         /* what is left of its timeout: also what the boot core waits, if it
          * goes there (its third argument, rdx) */
-        int left = to < 0 ? -1 : to - (int)(timer_ms() - start);
-        if (to >= 0 && left < 0) left = 0;
+        int left = to;
+        if (to > 0) {
+            left = (int)(int32_t)(end - timer_ms());
+            if (timer_passed(end)) left = 0;
+            else if (left <= 0) left = 1;   /* (the tick is ahead of the clock: the rest of the ms) */
+        }
         r->rdx = (uint64_t)(int64_t)left;
         if (p->exit_req || p->kill_req) return 0;
         /* (looked up each time: while it was parked the page may have gone) */
@@ -4392,12 +4399,13 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         if (!w) return 0;
         /* the value changed already: nothing to wait for */
         if (*w != (int)a[1]) { r->rax = 0; return 1; }
-        if (to >= 0 && left == 0 && to != 0) { r->rax = 1; return 1; }
+        if (to > 0 && left == 0) { r->rax = 1; return 1; }
         /* it sleeps here, on this core (a signal for it: the boot core
          * delivers that first) */
         if (sig_waiting(p)) return 0;
         int rc = task_park((volatile int*)(uintptr_t)a[0], w, (int)a[1], left);
         if (rc < 0) return 0;
+        if (rc == 1 && to > 0 && !timer_passed(end)) continue;   /* (timed out by the tick: the rest) */
         if (rc != 2) { r->rax = (uint64_t)rc; return 1; }
         /* only let go: look again (a wake lost in between shows in the word) */
     }

@@ -346,19 +346,32 @@ static void t_threads(void) {
 
     /* short timed waits end at their time, not at the kernel's 10 ms wait
      * step (Java's Thread.sleep(1) and parkNanos: 10 ms each, once) */
+    /* (a wait may also end early with 0, a spurious wakeup - POSIX allows it,
+     *  and callers wait again: so does this, counting them; what must not
+     *  happen is ETIMEDOUT before the time asked. The shortest wait, from
+     *  the call to ETIMEDOUT, is in the note) */
     t0 = ms_now();
     pthread_mutex_lock(&cm);
-    int all = 1;
+    int all = 1, spurious = 0;
+    long long shortest_ns = -1;
     for (int i = 0; i < 100; i++) {
+        struct timespec start, end;
         clock_gettime(CLOCK_MONOTONIC, &until);
+        start = until;
         until.tv_nsec += 1000000L;
         if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-        if (pthread_cond_timedwait(&cv, &cm, &until) != ETIMEDOUT) all = 0;
+        int rc;
+        while ((rc = pthread_cond_timedwait(&cv, &cm, &until)) == 0 && spurious < 1000) spurious++;
+        clock_gettime(CLOCK_MONOTONIC, &end);
+        if (rc != ETIMEDOUT) all = 0;
+        long long ns = (long long)(end.tv_sec - start.tv_sec) * 1000000000ll + (end.tv_nsec - start.tv_nsec);
+        if (shortest_ns < 0 || ns < shortest_ns) shortest_ns = ns;
     }
     pthread_mutex_unlock(&cm);
     took = ms_now() - t0;
-    snprintf(note, sizeof(note), "%ld ms for 100 waits of 1 ms", took);
-    check("1 ms timed waits take about 1 ms", all && took >= 100 && took < 700, note);
+    snprintf(note, sizeof(note), "%ld ms for 100 waits of 1 ms (shortest %lld us, %d spurious wakeups)",
+             took, shortest_ns / 1000, spurious);
+    check("1 ms timed waits take about 1 ms", all && took >= 100 && took < 700 && shortest_ns >= 1000000, note);
 
     /* the clocks resolve below a millisecond (Java's System.nanoTime) and
      * never go back */
