@@ -22,7 +22,9 @@
 #include <LibURL/URL.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebView/Application.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -92,6 +94,42 @@ private:
 };
 
 // The environment the browser and its helpers (which inherit it) need on Banana OS.
+// The running browser's PID file and socket (LibWebView's BrowserProcess: Ladybird.pid, its .ui, Ladybird.socket)
+// stay in the runtime folder when it does not end by itself - a reboot, a crash. An installed Banana OS keeps /tmp,
+// and its processes get the same numbers again at every boot: the PID in the file was then a running process again,
+// often this one, and its socket answered nothing. Ladybird took that for a browser it could not reach and exited
+// at once, every time, until the folder was deleted. A PID that is not another Ladybird running now is a browser
+// that is gone: its files go.
+static void remove_files_of_a_browser_that_is_gone()
+{
+    auto const* runtime = getenv("XDG_RUNTIME_DIR");
+    if (!runtime)
+        return;
+    auto pid_path = ByteString::formatted("{}/Ladybird.pid", runtime);
+    FILE* file = fopen(pid_path.characters(), "r");
+    if (!file)
+        return;
+    long pid = 0;
+    if (fscanf(file, "%ld", &pid) != 1)
+        pid = 0;
+    fclose(file);
+    if (pid > 0 && pid != getpid()) {
+        char name[64] = {};
+        auto comm_path = ByteString::formatted("/proc/{}/comm", pid);
+        if (FILE* comm = fopen(comm_path.characters(), "r")) {
+            if (!fgets(name, sizeof(name), comm))
+                name[0] = 0;
+            fclose(comm);
+        }
+        name[strcspn(name, "\n")] = 0;
+        if (!strcmp(name, "ladybird"))
+            return;
+    }
+    unlink(ByteString::formatted("{}.ui", pid_path).characters());
+    unlink(pid_path.characters());
+    unlink(ByteString::formatted("{}/Ladybird.socket", runtime).characters());
+}
+
 static void prepare_environment()
 {
     // Fonts: Banana's are built into the kernel, so the ones in share/Lagom/fonts, through the fontconfig
@@ -109,6 +147,17 @@ static void prepare_environment()
     if (!getenv("XDG_RUNTIME_DIR")) {
         auto runtime = ByteString::formatted("/tmp/ladybird-{}", getuid());
         mkdir(runtime.characters(), 0700);
+        // An installed Banana OS (until December 2026) wrote this folder to its disk owned by root: after a reboot it was
+        // a folder that we could not open, and Ladybird ended at once with "mkdir: Permission denied". One that is
+        // not ours, then, gives way to one in the home folder.
+        struct stat st {};
+        if (stat(runtime.characters(), &st) != 0 || st.st_uid != getuid() || access(runtime.characters(), R_OK | W_OK | X_OK) != 0) {
+            auto const* home = getenv("HOME");
+            auto cache = ByteString::formatted("{}/.cache", home && *home ? home : "/tmp");
+            mkdir(cache.characters(), 0700);
+            runtime = ByteString::formatted("{}/ladybird-run", cache);
+            mkdir(runtime.characters(), 0700);
+        }
         setenv("XDG_RUNTIME_DIR", runtime.characters(), 1);
     }
     if (!getenv("XDG_CACHE_HOME")) {
@@ -116,6 +165,7 @@ static void prepare_environment()
         mkdir(cache.characters(), 0700);
         setenv("XDG_CACHE_HOME", cache.characters(), 1);
     }
+    remove_files_of_a_browser_that_is_gone();
 }
 
 }

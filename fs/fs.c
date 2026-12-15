@@ -560,6 +560,20 @@ static void read_now(fs_file_t* f) {
     }
 }
 
+static void sys_setattr(int is_dir, int idx, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t atime, uint32_t mtime);
+
+/* The ext4 disk creates an entry owned like its folder; its owner is whoever
+ * made it (init_*_meta). On an installed system that owner was only in memory:
+ * after a reboot, what a user had made in a folder of root's - /tmp - was
+ * root's, and a folder of theirs (0700: Ladybird's /tmp/ladybird-<uid>) one
+ * that they could not open any more. */
+static void new_owner_on_disk(int is_dir, int i, int parent) {
+    uint32_t uid = is_dir ? D(i).uid : F(i).uid, gid = is_dir ? D(i).gid : F(i).gid;
+    uint32_t setgid = is_dir && (D(i).mode & 02000u);
+    if (uid == D(parent).uid && gid == D(parent).gid && !setgid) return;
+    sys_setattr(is_dir, i, setgid ? (fs_dir_mode(i) & 07777u) : ~0u, uid, gid, ~0u, ~0u);
+}
+
 static int mkdir_in(int parent, const char* name_in) {
     touched();
     char name[FS_NAME_LEN];
@@ -584,6 +598,7 @@ static int mkdir_in(int parent, const char* name_in) {
     init_dir_meta(i, parent);
     link_dir(i);
     dir_changed(parent);
+    new_owner_on_disk(1, i, parent);
     return i;
 }
 
@@ -718,6 +733,7 @@ static int create_file_in(int parent, const char* name_in) {
     init_file_meta(i, parent);
     link_file(i);
     dir_changed(parent);
+    new_owner_on_disk(0, i, parent);
     return i;
 }
 

@@ -652,6 +652,12 @@ static int is_word(uint32_t c) {
 
 /* ── input ─────────────────────────────────────────────────────────── */
 
+/* (drivers/keyboard.c's AltGr bit - the right Alt key, or Ctrl+Alt; not in the
+ * SDK's header yet) */
+#ifndef BANANA_MOD_ALTGR
+#define BANANA_MOD_ALTGR 8
+#endif
+
 static int vt_mods(void) {
     int m = banana_key_mods(), r = 0;
     if (m & BANANA_MOD_SHIFT) r |= VT_MOD_SHIFT;
@@ -680,6 +686,11 @@ static void key(term_t* t, int k) {
     vt_t* vt = tab->vt;
     if (tab->dead && tab->fd < 0) { close_tab(t, t->cur); return; }
     int mods = vt_mods();
+    /* a character typed with AltGr (| @ # on a Swiss or French keyboard) is text: the
+     * Alt (and with Ctrl+Alt, the Ctrl) that AltGr holds are not the user's - with
+     * Alt it went to bash as Alt+| (ESC first) */
+    if ((banana_key_mods() & BANANA_MOD_ALTGR) && k >= ' ' && k < 0x100 && k != 0x7F)
+        mods &= ~(VT_MOD_CTRL | VT_MOD_ALT);
     int ctrl = mods & VT_MOD_CTRL, shift = mods & VT_MOD_SHIFT;
     /* the terminal's own keys */
     if(ctrl&&shift&&(k==','||k=='<')){preferences_open();return;}
