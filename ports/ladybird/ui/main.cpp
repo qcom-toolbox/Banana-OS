@@ -2,8 +2,8 @@
  * Banana OS front end for Ladybird.
  *
  * The browser process: it starts the render, network and image processes and
- * drives them over IPC, and shows the page in a Banana OS window
- * (BananaWebView), or runs one of Ladybird's own --headless modes
+ * drives them over IPC, and shows the pages in Banana OS windows with tabs
+ * (BananaWebView.cpp), or runs one of Ladybird's own --headless modes
  * (screenshot, text, layout-tree) without one.
  *
  * SPDX-License-Identifier: BSD-2-Clause
@@ -18,6 +18,9 @@
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
 #include <LibWebCommon/WebView/Utilities.h>
+#include <LibURL/InternalURLs.h>
+#include <LibURL/URL.h>
+#include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebView/Application.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -37,6 +40,55 @@ public:
     // A second ladybird hands its URLs to the first over a named local socket, which Banana OS does not have yet
     // (only socket pairs): each runs on its own.
     virtual bool should_coordinate_browser_process() const override { return false; }
+
+    // Tabs and windows: the browser's windows (BananaWebView.cpp) hold them; a page or the browser's own pages ask
+    // for new ones here.
+    virtual Optional<WebView::ViewImplementation&> active_web_view() const override
+    {
+        if (auto* window = BrowserWindow::last_active(); window && window->active_tab())
+            return *window->active_tab();
+        return {};
+    }
+
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab activate, WebView::ViewImplementation const* source_view = nullptr) const override
+    {
+        auto* window = BrowserWindow::last_active();
+        for (auto& candidate : BrowserWindow::all()) {
+            if (source_view && candidate->index_of(*static_cast<Tab const*>(source_view)).has_value())
+                window = candidate.ptr();
+        }
+        if (!window)
+            return {};
+        auto tab = window->new_tab({}, activate == Web::HTML::ActivateTab::Yes);
+        if (tab.is_error())
+            return {};
+        return *tab.value();
+    }
+
+    virtual void open_url_in_new_window(URL::URL const& url, WebView::IsPrivate) override
+    {
+        if (auto* tab = open_new_window())
+            tab->load_from_browser_ui(url);
+    }
+
+    virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate) override
+    {
+        if (auto* tab = open_new_window())
+            tab->load(move(navigation));
+    }
+
+private:
+    Tab* open_new_window()
+    {
+        auto* last = BrowserWindow::last_active();
+        if (!last)
+            return nullptr;
+        auto window = BrowserWindow::create(last->theme(), 900, 650);
+        if (window.is_error())
+            return nullptr;
+        auto tab = window.value()->new_tab({}, true);
+        return tab.is_error() ? nullptr : tab.value();
+    }
 };
 
 // The environment the browser and its helpers (which inherit it) need on Banana OS.
@@ -89,12 +141,17 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
-    auto view = TRY(Banana::BananaWebView::create(move(theme), options.window_width, options.window_height));
-    // (one tab: on the first run Ladybird puts its welcome page before the URLs given, as a tab of its own; the
-    // last URL is the one asked for, and the welcome page only when none was)
-    if (options.urls.is_empty())
-        view->load_from_browser_ui(WebView::Application::settings().new_tab_page_url());
-    else
-        view->load_from_browser_ui(options.urls.last());
+    auto* window = TRY(Banana::BrowserWindow::create(move(theme), options.window_width, options.window_height));
+    // Each URL given is a tab, the last one shown. (On the first run Ladybird puts its welcome page before them: it
+    // is shown only when none was given, rather than start a render process for a tab in the background.)
+    Vector<URL::URL> urls;
+    for (auto const& url : options.urls) {
+        if (url != URL::about_welcome() || options.urls.size() == 1)
+            urls.append(url);
+    }
+    if (urls.is_empty())
+        urls.append(WebView::Application::settings().new_tab_page_url());
+    for (size_t i = 0; i < urls.size(); ++i)
+        TRY(window->new_tab(urls[i], i + 1 == urls.size()));
     return app->execute();
 }

@@ -30,6 +30,7 @@ typedef struct {
     int       qh, qt;
     int       dragging, ddx, ddy, dpx, dpy;   /* (dpx, dpy: where the drag started) */
     int       close_clicks;
+    int       kill;                /* closed twice: its app is stopped (appwin_kill_requested) */
     int       min;                 /* minimized (taskbar) */
     int       last_mx, last_my, last_left, inside_down;
     uint32_t  gen;
@@ -59,7 +60,6 @@ static int      g_focused;            /* the app windows are the desktop's front
 static uint32_t g_gen;                  /* the windows' layout: added, moved, resized, titles, focus */
 static uint32_t g_drawn_gen;            /* g_gen as the desktop last drew everything */
 static int      g_drawn_focused;
-static int      g_killed[64];         /* owners whose app must stop (index: owner % 64) */
 static int      g_esc;                /* ESC [ sequence state for the keyboard */
 static mouse_capture_t g_capture = {.win=-1,.owner=-1};
 static uint32_t g_capture_escape;
@@ -273,7 +273,6 @@ static int open_win(int owner, const char* title, int w, int h, int app) {
         appwin_release_mouse();
         g_order[g_norder++] = i;
         g_new_window = 1;
-        g_killed[owner & 63] = 0;
         g_gen++;
         return i;
     }
@@ -403,7 +402,6 @@ void appwin_close(int id, int owner) {
 
 void appwin_close_owner(int owner) {
     for (int i = 0; i < APPWIN_MAX; i++) if (g_w[i].used && g_w[i].owner == owner) destroy(i);
-    g_killed[owner & 63] = 0;
 }
 
 void appwin_set_title(int id, int owner, const char* title) {
@@ -417,8 +415,12 @@ void appwin_size(int id, int owner, int* wp, int* hp) {
     if (hp) *hp = w ? w->ch : 0;
 }
 
+/* (the flag is the window's: an owner's number modulo some size would be another
+ * app's too - there are more apps than 64, and Ladybird is several of them a window) */
 int appwin_kill_requested(int owner) {
-    return g_killed[owner & 63];
+    for (int i = 0; i < APPWIN_MAX; i++)
+        if (g_w[i].used && g_w[i].owner == owner && g_w[i].kill) return 1;
+    return 0;
 }
 
 /* ── desktop side ─────────────────────────────────────────────────── */
@@ -667,7 +669,7 @@ void appwin_click(int mx, int my) {
         if (tbtn == WIN_BTN_MAX) { toggle_maximize(w); return; }
         if (tbtn == WIN_BTN_CLOSE) {
             /* first click: the app is asked to close; a second one stops it */
-            if (++w->close_clicks >= 2) g_killed[w->owner & 63] = 1;
+            if (++w->close_clicks >= 2) w->kill = 1;
             push_simple(w, BANANA_EV_CLOSE, 0, 0, 0, 0);
             return;
         }
@@ -930,7 +932,7 @@ void appwin_request_close(int id) {
     if(g_capture.win==id)appwin_release_mouse();
     if (id < 0 || id >= APPWIN_MAX || !g_w[id].used) return;
     awin_t* w = &g_w[id];
-    if (++w->close_clicks >= 2) g_killed[w->owner & 63] = 1;
+    if (++w->close_clicks >= 2) w->kill = 1;
     push_simple(w, BANANA_EV_CLOSE, 0, 0, 0, 0);
 }
 

@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAMS = ['ladybird', 'ladybird-render', 'ladybird-net', 'ladybird-image', 'ladybird-gpu', 'ladybird-hub',
-            'ladybird-probe']
+            'ladybird-probe', 'ladybird-audio', 'ladybird-media', 'ladybird-video']
 
 PAGE1 = '''<!DOCTYPE html>
 <html><head><title>Banana test</title>
@@ -57,6 +57,33 @@ body { font-family: sans-serif; margin: 24px; background: #eef6ff; }
 <p id="w">?</p>
 <script>document.getElementById("w").textContent = "Width from JavaScript: " + window.innerWidth + " px";</script>
 <div class="tall"></div>
+</body></html>
+'''
+
+# AltGr: a character a layout types with AltGr (@ on the French keyboard) goes into the page's text field
+PAGE3 = '''<!DOCTYPE html>
+<html><head><title>AltGr test</title></head>
+<body style="font-family: sans-serif; margin: 24px">
+<input id="i" style="font-size: 24px; width: 300px">
+<script>
+const i = document.getElementById("i");
+i.focus();
+i.addEventListener("input", () => { document.title = "typed:" + i.value; });
+</script>
+</body></html>
+'''
+# a video with sound (tools/tests/media/red-440.webm: 3 s, red, a 440 Hz tone): it plays when a key is pressed
+# (a page plays sound after the user did something)
+PAGE4 = '''<!DOCTYPE html>
+<html><head><title>Media test</title></head>
+<body style="margin: 0; background: #ffffff">
+<video id="v" src="red-440.webm" width="320" height="240" style="display: block"></video>
+<script>
+const v = document.getElementById("v");
+v.addEventListener("error", () => { document.title = "media error " + (v.error ? v.error.code : "?"); });
+v.addEventListener("timeupdate", () => { if (v.currentTime >= 1) document.title = "played " + v.videoWidth + "x" + v.videoHeight; });
+document.addEventListener("keydown", () => { v.play().catch(e => { document.title = "play refused " + e.name; }); });
+</script>
 </body></html>
 '''
 
@@ -120,6 +147,9 @@ def main():
         serve.mkdir()
         (serve / 'page1.html').write_text(PAGE1)
         (serve / 'page2.html').write_text(PAGE2)
+        (serve / 'page3.html').write_text(PAGE3)
+        (serve / 'page4.html').write_text(PAGE4)
+        shutil.copy(ROOT / 'tools/tests/media/red-440.webm', serve / 'red-440.webm')
         program_bytes = None
     log = out / 'serial.log'
     sock = out / 'qmon.sock'
@@ -167,6 +197,30 @@ def main():
         f's={US}; until grep -q "^win .* History - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; '
         f'do sleep 0.5; done; echo "history-us $(( {US} - s ))"',
         'sleep 25', 'echo SHOT-history', 'sleep 3',
+        # tabs: Ctrl+Shift+T (Ctrl+T is the desktop's Start menu) opens one, the address typed there; Ctrl+W closes it
+        'echo KEY-ctrl-shift-t', 'sleep 8', f"guikeys '{url}/page1.html'", 'sleep 2', r"guikeys '\n'",
+        f's={US}; until grep -q "^win .* Banana test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 180000000 ]; do sleep 0.5; done; echo "newtab-us $(( {US} - s ))"',
+        'sleep 10', 'echo SHOT-twotabs', 'sleep 3', 'echo "procs2 $(ps -e | grep -c ladybird-render)"',
+        r"guikeys '\x17'",
+        f's={US}; until grep -q "^win .* History - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; do sleep 0.5; done; echo "closetab-us $(( {US} - s ))"',
+        'sleep 5', 'echo SHOT-onetab', 'sleep 3',
+        # AltGr: the French layout's AltGr+0 is @, typed into the page's field
+        r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page3.html'", 'sleep 2', r"guikeys '\n'",
+        f's={US}; until grep -q "^win .* AltGr test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.5; done; echo "altgr-page-us $(( {US} - s ))"',
+        # (QEMU's name for the right Alt key, AltGr, is alt_r); then AltGr+E: the euro sign, three UTF-8 bytes
+        'sleep 10', 'keyboardctl FR', 'sleep 2', 'echo KEY-alt_r-0',
+        f's={US}; until grep -q "^win .* typed:@ - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; do sleep 0.5; done; echo "altgr-us $(( {US} - s ))"',
+        'echo KEY-alt_r-e',
+        f's={US}; until grep -q "^win .* typed:@..* - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; do sleep 0.5; done; '
+        'grep "^win .* typed:" /proc/sysload | sed "s/^/altgr-title: /"',
+        'keyboardctl US', 'sleep 2',
+        # video and sound: the page plays its video when a key is pressed
+        r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page4.html'", 'sleep 2', r"guikeys '\n'",
+        f's={US}; until grep -q "^win .* Media test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.5; done; echo "media-page-us $(( {US} - s ))"',
+        'sleep 15', "guikeys ' '",
+        f's={US}; until grep -q "^win .* \\(played\\|media error\\|play refused\\)" /proc/sysload || [ $(( {US} - s )) -gt 180000000 ]; '
+        f'do sleep 0.5; done; echo "media-us $(( {US} - s ))"; grep "^win .* Ladybird$" /proc/sysload | sed "s/^/media-title: /"',
+        'echo SHOT-video', 'sleep 3', 'echo "media-procs $(ps -e | grep -c "ladybird-\\(audio\\|media\\|video\\)")"',
         'cat /tmp/lb.log',
     ]
     args = [sys.executable, str(ROOT / 'tools/serialtest.py'), '--log', str(log), '--boot-timeout', '900',
@@ -174,7 +228,7 @@ def main():
     for c in cmds:
         args += ['--cmd', c]
     args += ['--', '-accel', 'tcg,thread=multi', '-cpu', 'Nehalem', '-smp', '2', '-m', '3G', '-vga', 'std',
-             '-nic', 'user,model=e1000', '-cdrom', a.iso, '-boot', 'd', '-monitor', f'unix:{sock},server,nowait']
+             '-nic', 'user,model=e1000', '-audiodev', 'none,id=snd0', '-device', 'AC97,audiodev=snd0', '-cdrom', a.iso, '-boot', 'd', '-monitor', f'unix:{sock},server,nowait']
     proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     shots = {}
@@ -185,6 +239,19 @@ def main():
             text = log.read_text(errors='replace')
         except OSError:
             continue
+        for m in re.finditer(r'\nKEY-([\w-]+)', text):
+            name = 'key ' + m.group(1)
+            if name in seen:
+                continue
+            seen.add(name)
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(str(sock))
+                s.sendall(f'sendkey {m.group(1)}\n'.encode())
+                time.sleep(0.5)
+                s.close()
+            except Exception as e:
+                print('sendkey', m.group(1), e)
         for m in re.finditer(r'\nSHOT-(\w+)', text):
             name = m.group(1)
             if name in seen:
@@ -203,7 +270,7 @@ def main():
             except Exception as e:
                 print('screendump', name, e)
     httpd.shutdown()
-    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(errors='replace')).replace('\r', '')
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(encoding='utf-8', errors='replace')).replace('\r', '')
 
     fails = []
 
@@ -256,6 +323,31 @@ def main():
     check(f'window: about:history lists the pages visited, not "Loading history..." ({ink} dark pixels at the left)',
           num(r'history-us (\d+)') is not None and num(r'history-us (\d+)') < 120000000 and ink > 60)
     check('window: no script errors', 'Unhandled JavaScript exception' not in text)
+    # tabs: the tab strip (the 28 pixels above the toolbar: from y 24 on the screen) has the two tabs' titles in it
+    def strip_ink(name):
+        image = shots.get(name)
+        return sum(1 for x in range(8, 420) for y in range(32, 48) if sum(pixel(image, x, y)) < 3 * 150) if image else 0
+    check(f'tabs: Ctrl+Shift+T opened a tab, the address typed went there ({num(r"newtab-us (\d+)")} us)',
+          num(r'newtab-us (\d+)') is not None and num(r'newtab-us (\d+)') < 180000000 and (num(r'procs2 (\d+)') or 0) >= 2)
+    check(f'tabs: two titles in the tab strip, then one ({strip_ink("twotabs")} vs {strip_ink("onetab")} dark pixels)',
+          strip_ink('twotabs') > strip_ink('onetab') + 20 and strip_ink('onetab') > 20)
+    check('tabs: Ctrl+W closed it, the first tab shown again', num(r'closetab-us (\d+)') is not None and num(r'closetab-us (\d+)') < 60000000)
+    check('AltGr: @ (AltGr+0 on the French keyboard) typed into the page', num(r'altgr-us (\d+)') is not None
+          and num(r'altgr-us (\d+)') < 60000000)
+    euro = re.search(r'altgr-title: win \d+ \d+ \d+ typed:(.*) - Ladybird', text)
+    # (the serial console sends each byte of the title as a Latin-1 character, in UTF-8: undone here)
+    typed = euro.group(1) if euro else ''
+    try:
+        typed = typed.encode('latin-1').decode('utf-8')
+    except UnicodeError:
+        pass
+    check(f'AltGr: the euro sign (AltGr+E, UTF-8 from the keyboard) one character in the page ({typed!r})',
+          typed == '@\u20ac')
+    titles = re.findall(r'media-title: win \d+ \d+ \d+ (.*) - Ladybird', text)
+    video = shots.get('video')
+    red = video is not None and any(near(pixel(video, x, y), (0xff, 0x00, 0x00), 40) for x in range(40, 300, 20) for y in range(120, 280, 20))
+    check(f'media: the video played (its title: {titles[-1] if titles else "?"}), its picture red on the screen',
+          bool(titles) and titles[-1].startswith('played 160x120') and red)
 
     mem0 = re.search(r'mem0 Mem:\s+\d+\s+(\d+)', text)
     mem1 = re.search(r'mem1 Mem:\s+\d+\s+(\d+)', text)

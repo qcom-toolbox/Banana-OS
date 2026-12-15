@@ -52,6 +52,14 @@ PATCHES = [
     ('Libraries/CMakeLists.txt',
      '    add_subdirectory(LibGamepad)',
      '    if (NOT BANANA_OS)\n        add_subdirectory(LibGamepad)\n    endif()'),
+    # Sound: the AudioServer plays the tabs' sound through the system's sound
+    # queue (ports/ladybird/audio/PlaybackStreamBanana.cpp, copied in)
+    ('Meta/CMake/audio.cmake',
+     'if (APPLE AND NOT IOS)\n    set(LADYBIRD_AUDIO_BACKEND "AUDIO_UNIT")',
+     'if (BANANA_OS)\n    set(LADYBIRD_AUDIO_BACKEND "BANANA")\n    return()\nelseif (APPLE AND NOT IOS)\n    set(LADYBIRD_AUDIO_BACKEND "AUDIO_UNIT")'),
+    ('Services/AudioServer/CMakeLists.txt',
+     'elseif (DEFINED LADYBIRD_AUDIO_BACKEND)\n',
+     'elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "BANANA")\n    target_sources(audioserverservice PRIVATE PlaybackStreamBanana.cpp)\n    target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1)\nelseif (DEFINED LADYBIRD_AUDIO_BACKEND)\n'),
     # (WebGL: OpenGLContext.h enables it only on Linux, which the Services
     # entry below turns off for Banana)
     ('Services/Compositor/OpenGLContext.cpp',
@@ -172,6 +180,12 @@ EVERYWHERE = [
 ]
 
 
+# (Banana's file, where it goes in the tree)
+FILES = [
+    ('audio/PlaybackStreamBanana.cpp', 'Services/AudioServer/PlaybackStreamBanana.cpp'),
+]
+
+
 def main():
     if not TREE.is_dir():
         sys.exit('no Ladybird tree at %s (ports/libjs/prepare_source.py makes it)' % TREE)
@@ -196,6 +210,15 @@ def main():
             sys.exit('%s: the patch no longer applies (%r)' % (name, old[:60]))
         path.write_text(text.replace(old, new))
         applied += 1
+    # Banana's own files in the tree (ports/ladybird/<folder>/<file>: where it goes)
+    for source, target in FILES:
+        source = Path(__file__).resolve().parent / source
+        target = TREE / target
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            target.write_bytes(source.read_bytes())
+            applied += 1
+        else:
+            done += 1
     print('ladybird patches: %d applied, %d there already' % (applied, done))
 
 

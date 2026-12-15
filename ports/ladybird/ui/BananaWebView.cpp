@@ -1,5 +1,5 @@
 /*
- * Ladybird in a Banana OS window.
+ * Ladybird in Banana OS windows: a window has tabs, each tab is a page (a render process of its own).
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
@@ -7,6 +7,7 @@
 #include "BananaWebView.h"
 #include "WebUIPages.h"
 
+#include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
@@ -33,6 +34,8 @@ static constexpr int double_click_distance = 4;
 
 static constexpr unsigned toolbar_color = 0xE8E8ECu;
 static constexpr unsigned toolbar_line_color = 0xB8B8C0u;
+static constexpr unsigned tab_strip_color = 0xD2D3DAu;
+static constexpr unsigned inactive_tab_color = 0xDCDDE3u;
 static constexpr unsigned address_color = 0xFFFFFFu;
 static constexpr unsigned address_focus_color = 0x3A7BD5u;
 static constexpr unsigned text_color = 0x1D232Cu;
@@ -42,13 +45,19 @@ static constexpr unsigned selection_color = 0xB8D4F8u;
 static constexpr int button_width = 30;
 static constexpr int button_margin = 4;
 
+static constexpr int max_tab_width = 210;
+static constexpr int min_tab_width = 48;
+static constexpr int tab_text_size = 13;
+
 static constexpr unsigned menu_color = 0xFFFFFFu;
-static constexpr int menu_width = 240;
+static constexpr int menu_width = 250;
 static constexpr int menu_item_height = 26;
 static constexpr int menu_text_size = 14;
 
 enum class MenuAction {
-    NewPage,
+    NewTab,
+    NewWindow,
+    ReopenTab,
     History,
     Bookmarks,
     Downloads,
@@ -69,7 +78,9 @@ struct MenuItem {
 };
 
 static constexpr MenuItem menu_items[] = {
-    { "New page", "", MenuAction::NewPage, false },
+    { "New tab", "Ctrl+Shift+T", MenuAction::NewTab, false },
+    { "New window", "Ctrl+N", MenuAction::NewWindow, false },
+    { "Reopen closed tab", "", MenuAction::ReopenTab, true },
     { "History", "Ctrl+H", MenuAction::History, false },
     { "Bookmarks", "", MenuAction::Bookmarks, false },
     { "Downloads", "Ctrl+J", MenuAction::Downloads, true },
@@ -83,114 +94,392 @@ static constexpr MenuItem menu_items[] = {
 };
 static constexpr int menu_item_count = sizeof(menu_items) / sizeof(menu_items[0]);
 
-ErrorOr<NonnullOwnPtr<BananaWebView>> BananaWebView::create(Core::AnonymousBuffer theme, int width, int height)
+// ── tabs ──────────────────────────────────────────────────────────────
+
+ErrorOr<NonnullOwnPtr<Tab>> Tab::create(BrowserWindow& window, Core::AnonymousBuffer theme, Web::DevicePixelSize size, Optional<WebView::CanonicalTraversable&> traversable)
 {
-    bwin_t window {};
-    if (bwin_open(&window, "Ladybird", width, height) != 0)
-        return Error::from_string_literal("Could not open a window: is the desktop running (startx)?");
-    bwin_resizable(&window, 320, 200);
-    bwin_wheel(&window);
-
-    auto page_size = Web::DevicePixelSize { window.w, max(1, window.h - toolbar_height) };
-    auto view = adopt_own(*new BananaWebView(move(theme), page_size));
-    view->m_window = window;
-    TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
-    view->set_presents_from_cpu_memory(true);
-
-    view->m_event_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(event_poll_interval_ms), [view = view.ptr()] {
-        view->pump_window_events();
-    });
-    view->m_event_timer->start();
-
-    bwin_clear(&view->m_window, 0xFFFFFFu);
-    view->draw_toolbar();
-    bwin_update(&view->m_window);
-    return view;
+    auto tab = adopt_own(*new Tab(window, move(theme), size));
+    TRY(tab->initialize_tab(Web::HTML::VisibilityState::Visible, traversable));
+    tab->set_presents_from_cpu_memory(true);
+    return tab;
 }
 
-BananaWebView::BananaWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size)
-    : HeadlessWebView(move(theme), viewport_size)
+Tab::Tab(BrowserWindow& window, Core::AnonymousBuffer theme, Web::DevicePixelSize size)
+    : HeadlessWebView(move(theme), size)
+    , m_window(&window)
 {
-    on_title_change = [this](Utf16String const& title) {
-        auto text = title.to_utf8();
-        auto window_title = text.is_empty() ? ByteString { "Ladybird" } : ByteString::formatted("{} - Ladybird", text);
-        bwin_title(&m_window, window_title.characters());
+    on_title_change = [this](Utf16String const&) {
+        m_window->tab_title_changed(*this);
     };
     on_url_change = [this](URL::URL const& url) {
-        if (!m_address_focused)
-            m_address = url.serialize().to_byte_string();
-        draw_toolbar();
-        bwin_update(&m_window);
+        m_window->tab_url_changed(*this, url);
     };
     on_loading_state_change = [this](bool loading) {
         m_loading = loading;
-        draw_toolbar();
-        bwin_update(&m_window);
+        m_window->tab_changed(*this);
     };
     on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
-        if (!m_find_active)
-            return;
-        if (!total_match_count.has_value())
-            m_find_status = {};
-        else if (*total_match_count == 0)
-            m_find_status = ByteString { "No matches" };
-        else
-            m_find_status = ByteString::formatted("{} of {}", current_match_index + 1, *total_match_count);
-        draw_toolbar();
-        bwin_update(&m_window);
+        m_window->find_result(*this, current_match_index, total_match_count);
+    };
+    // (a page opens another: window.open, a link with target=_blank; it is a tab of this window)
+    on_new_web_view = [this](Web::HTML::ActivateTab activate, auto, WebView::CanonicalTraversable& traversable) -> String {
+        auto tab = m_window->new_tab({}, activate == Web::HTML::ActivateTab::Yes, traversable);
+        if (tab.is_error()) {
+            warnln("ladybird: could not open a tab: {}", tab.error());
+            return {};
+        }
+        return tab.value()->handle();
+    };
+    on_activate_tab = [this] {
+        if (auto index = m_window->index_of(*this); index.has_value())
+            m_window->activate_tab(*index);
+    };
+    // (window.close(): the tab closes, after this call returns)
+    on_close = [this] {
+        Core::deferred_invoke([this] { m_window->tab_wants_close(*this); });
     };
 }
 
-BananaWebView::~BananaWebView()
+Tab::~Tab() = default;
+
+void Tab::did_accept_presented_backing_store(i32, Gfx::IntRect damage_rect)
 {
-    m_event_timer = nullptr;
-    bwin_close(&m_window);
+    m_window->tab_presented(*this, damage_rect);
 }
 
-void BananaWebView::quit()
+void Tab::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
 {
-    m_event_timer = nullptr;
-    bwin_close(&m_window);
-    Core::EventLoop::current().quit(0);
+    if (is_private() == WebView::IsPrivate::No)
+        history_store().record_visit(url, title, UnixDateTime::now(), transition);
 }
 
-void BananaWebView::open_url(StringView text)
+void Tab::did_change_visited_page_title(URL::URL const& url, String const& title)
 {
-    auto url = WebView::sanitize_url(text, WebView::Application::settings().search_engine_settings().engine);
-    if (!url.has_value())
+    if (is_private() == WebView::IsPrivate::No)
+        history_store().update_title(url, title);
+}
+
+WebView::ViewImplementation* Tab::create_view_for_new_tab_or_window(WebView::IsPrivate)
+{
+    auto tab = m_window->new_tab({}, true);
+    if (tab.is_error()) {
+        warnln("ladybird: could not open a tab: {}", tab.error());
+        return nullptr;
+    }
+    return tab.value();
+}
+
+// ── windows ───────────────────────────────────────────────────────────
+
+Vector<NonnullOwnPtr<BrowserWindow>>& BrowserWindow::all()
+{
+    static Vector<NonnullOwnPtr<BrowserWindow>> windows;
+    return windows;
+}
+
+static BrowserWindow* s_last_active;
+
+BrowserWindow* BrowserWindow::last_active()
+{
+    for (auto& window : all()) {
+        if (window.ptr() == s_last_active)
+            return s_last_active;
+    }
+    return all().is_empty() ? nullptr : all().last().ptr();
+}
+
+ErrorOr<BrowserWindow*> BrowserWindow::create(Core::AnonymousBuffer theme, int width, int height)
+{
+    auto window = adopt_own(*new BrowserWindow(move(theme)));
+    if (bwin_open(&window->m_window, "Ladybird", width, height) != 0)
+        return Error::from_string_literal("Could not open a window: is the desktop running (startx)?");
+    bwin_resizable(&window->m_window, 360, 220);
+    bwin_wheel(&window->m_window);
+
+    auto* pointer = window.ptr();
+    window->m_event_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(event_poll_interval_ms), [pointer] {
+        pointer->pump_window_events();
+    });
+    window->m_event_timer->start();
+
+    bwin_clear(&window->m_window, 0xFFFFFFu);
+    window->draw_chrome();
+    bwin_update(&window->m_window);
+    all().append(move(window));
+    s_last_active = pointer;
+    return pointer;
+}
+
+BrowserWindow::BrowserWindow(Core::AnonymousBuffer theme)
+    : m_theme(move(theme))
+{
+}
+
+BrowserWindow::~BrowserWindow()
+{
+    m_event_timer = nullptr;
+    m_tabs.clear();
+    if (m_window.id >= 0)
+        bwin_close(&m_window);
+}
+
+Web::DevicePixelSize BrowserWindow::page_size() const
+{
+    return { max(1, m_window.w), max(1, m_window.h - chrome_height) };
+}
+
+void BrowserWindow::open_tab_for_typing()
+{
+    auto tab = new_tab(WebView::Application::settings().new_tab_page_url(), true);
+    if (tab.is_error())
         return;
-    m_address = url->serialize().to_byte_string();
-    load_from_browser_ui(*url);
+    m_address_focused = true;
+    m_address_selected = true;
     draw_toolbar();
     bwin_update(&m_window);
 }
 
+ErrorOr<Tab*> BrowserWindow::new_tab(Optional<URL::URL> url, bool activate, Optional<WebView::CanonicalTraversable&> traversable)
+{
+    auto tab = TRY(Tab::create(*this, m_theme, page_size(), traversable));
+    auto* pointer = tab.ptr();
+    // (next to the tab shown, as other browsers put the tabs a page opens)
+    size_t index = m_tabs.is_empty() ? 0 : min(m_active + 1, m_tabs.size());
+    m_tabs.insert(index, move(tab));
+    if (!m_tabs.is_empty() && index <= m_active && m_tabs.size() > 1)
+        ++m_active;
+    if (url.has_value()) {
+        pointer->m_address = url->serialize().to_byte_string();
+        pointer->load_from_browser_ui(*url);
+    }
+    if (activate || m_tabs.size() == 1)
+        activate_tab(index);
+    else {
+        pointer->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+        draw_tab_strip();
+        bwin_update(&m_window);
+    }
+    return pointer;
+}
+
+Optional<size_t> BrowserWindow::index_of(Tab const& tab) const
+{
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        if (m_tabs[i].ptr() == &tab)
+            return i;
+    }
+    return {};
+}
+
+void BrowserWindow::activate_tab(size_t index)
+{
+    if (index >= m_tabs.size())
+        return;
+    if (m_find_active)
+        end_find();
+    close_menu();
+    if (auto* old = active_tab(); old && m_active != index) {
+        old->set_has_system_focus(false);
+        old->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+    }
+    m_active = index;
+    s_last_active = this;
+    auto& tab = *m_tabs[index];
+    tab.set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+    // (the page's keyboard focus: without it a text field takes no typing)
+    tab.set_has_system_focus(m_window_focused);
+    if (tab.page_size() != page_size())
+        tab.reset_viewport_size(page_size());
+    m_address_focused = tab.m_address.is_empty();
+    m_address_selected = false;
+    clear_page();
+    draw_chrome();
+    draw_page({});
+    update_title();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::close_tab(size_t index)
+{
+    if (index >= m_tabs.size())
+        return;
+    if (m_tabs.size() == 1) {
+        close_window();
+        return;
+    }
+    if (m_find_active)
+        end_find();
+    auto url = m_tabs[index]->url();
+    if (url != URL::about_blank())
+        m_closed_tabs.append(url);
+    // (the tab goes after this event: a page's own callbacks may be running)
+    auto tab = m_tabs.take(index);
+    Core::deferred_invoke([tab = move(tab)] { (void)tab; });
+    if (m_active > index || m_active >= m_tabs.size())
+        m_active = m_active > 0 ? m_active - 1 : 0;
+    activate_tab(m_active);
+}
+
+void BrowserWindow::close_window()
+{
+    if (m_closing)
+        return;
+    m_closing = true;
+    m_event_timer = nullptr;
+    bwin_close(&m_window);
+    m_window.id = -1;
+    // (this window goes after this event; the browser ends with its last window)
+    auto* pointer = this;
+    Core::deferred_invoke([pointer] {
+        all().remove_first_matching([pointer](auto& window) { return window.ptr() == pointer; });
+        if (all().is_empty())
+            Core::EventLoop::current().quit(0);
+    });
+}
+
+void BrowserWindow::open_url(StringView text)
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return;
+    auto url = WebView::sanitize_url(text, WebView::Application::settings().search_engine_settings().engine);
+    if (!url.has_value())
+        return;
+    tab->m_address = url->serialize().to_byte_string();
+    tab->load_from_browser_ui(*url);
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::tab_presented(Tab& tab, Gfx::IntRect damage)
+{
+    if (&tab != active_tab() || m_closing)
+        return;
+    draw_page(damage);
+    draw_menu();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::tab_changed(Tab& tab)
+{
+    if (m_closing)
+        return;
+    draw_tab_strip();
+    if (&tab == active_tab())
+        draw_toolbar();
+    draw_menu();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::tab_url_changed(Tab& tab, URL::URL const& url)
+{
+    if (!(&tab == active_tab() && m_address_focused))
+        tab.m_address = url.serialize().to_byte_string();
+    tab_changed(tab);
+}
+
+void BrowserWindow::tab_title_changed(Tab& tab)
+{
+    if (m_closing)
+        return;
+    if (&tab == active_tab())
+        update_title();
+    draw_tab_strip();
+    draw_menu();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::tab_wants_close(Tab& tab)
+{
+    if (auto index = index_of(tab); index.has_value())
+        close_tab(*index);
+}
+
+void BrowserWindow::find_result(Tab& tab, size_t current_match_index, Optional<size_t> const& total_match_count)
+{
+    if (!m_find_active || &tab != active_tab())
+        return;
+    if (!total_match_count.has_value())
+        m_find_status = {};
+    else if (*total_match_count == 0)
+        m_find_status = ByteString { "No matches" };
+    else
+        m_find_status = ByteString::formatted("{} of {}", current_match_index + 1, *total_match_count);
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+static ByteString tab_label(Tab& tab)
+{
+    auto title = tab.title().to_utf8();
+    if (!title.is_empty())
+        return title.to_byte_string();
+    if (!tab.m_address.is_empty())
+        return tab.m_address;
+    return "New tab";
+}
+
+void BrowserWindow::update_title()
+{
+    auto* tab = active_tab();
+    auto text = tab ? tab->title().to_utf8() : String {};
+    auto window_title = text.is_empty() ? ByteString { "Ladybird" } : ByteString::formatted("{} - Ladybird", text);
+    bwin_title(&m_window, window_title.characters());
+}
+
 // ── drawing ───────────────────────────────────────────────────────────
 
-Gfx::IntRect BananaWebView::address_rect() const
+int BrowserWindow::tab_width() const
+{
+    int room = m_window.w - button_margin * 2 - button_width - 6;
+    int count = max(1, static_cast<int>(m_tabs.size()));
+    return clamp(room / count, min_tab_width, max_tab_width);
+}
+
+Gfx::IntRect BrowserWindow::tab_rect(size_t index) const
+{
+    int width = tab_width();
+    return { button_margin + static_cast<int>(index) * width, 4, width - 2, tab_strip_height - 4 };
+}
+
+Gfx::IntRect BrowserWindow::tab_close_rect(size_t index) const
+{
+    auto rect = tab_rect(index);
+    return { rect.right() - 20, rect.y() + (rect.height() - 16) / 2, 16, 16 };
+}
+
+Gfx::IntRect BrowserWindow::new_tab_button_rect() const
+{
+    int x = button_margin + static_cast<int>(m_tabs.size()) * tab_width() + 2;
+    x = min(x, max(0, m_window.w - button_width - button_margin));
+    return { x, 4, button_width - 4, tab_strip_height - 7 };
+}
+
+Gfx::IntRect BrowserWindow::address_rect() const
 {
     int x = 3 * (button_width + button_margin) + button_margin;
     // (room for the menu button, and for the zoom when it is not 100%)
-    int right = menu_button_rect().x() - button_margin - (zoom_level() != 1.0 ? 52 : 0);
-    return { x, 5, max(10, right - x), toolbar_height - 10 };
+    auto* tab = const_cast<BrowserWindow*>(this)->active_tab();
+    int right = menu_button_rect().x() - button_margin - (tab && tab->zoom_level() != 1.0 ? 52 : 0);
+    return { x, tab_strip_height + 5, max(10, right - x), toolbar_height - 10 };
 }
 
-Gfx::IntRect BananaWebView::menu_button_rect() const
+Gfx::IntRect BrowserWindow::menu_button_rect() const
 {
-    return { max(0, m_window.w - button_margin - button_width), 5, button_width, toolbar_height - 10 };
+    return { max(0, m_window.w - button_margin - button_width), tab_strip_height + 5, button_width, toolbar_height - 10 };
 }
 
-Gfx::IntRect BananaWebView::menu_rect() const
+Gfx::IntRect BrowserWindow::menu_rect() const
 {
     int lines = 0;
     for (auto const& item : menu_items)
         lines += item.line_after ? 1 : 0;
     int width = min(menu_width, m_window.w);
     int height = menu_item_count * menu_item_height + lines * 9 + 8;
-    return { m_window.w - width - 2, toolbar_height, width, min(height, max(0, m_window.h - toolbar_height)) };
+    return { m_window.w - width - 2, chrome_height, width, min(height, max(0, m_window.h - chrome_height)) };
 }
 
-int BananaWebView::menu_item_at(int x, int y) const
+int BrowserWindow::menu_item_at(int x, int y) const
 {
     auto rect = menu_rect();
     if (!rect.contains(Gfx::IntPoint { x, y }))
@@ -204,7 +493,7 @@ int BananaWebView::menu_item_at(int x, int y) const
     return -1;
 }
 
-void BananaWebView::draw_menu()
+void BrowserWindow::draw_menu()
 {
     if (!m_menu_open || m_window.id < 0)
         return;
@@ -216,10 +505,11 @@ void BananaWebView::draw_menu()
         auto const& item = menu_items[i];
         if (top + menu_item_height > rect.bottom())
             break;
-        if (i == m_menu_hover)
+        bool disabled = item.action == MenuAction::ReopenTab && m_closed_tabs.is_empty();
+        if (i == m_menu_hover && !disabled)
             bwin_fill_rect(&m_window, rect.x() + 2, top, rect.width() - 4, menu_item_height, selection_color);
         int text_y = top + (menu_item_height - menu_text_size) / 2 - 1;
-        bwin_font(&m_window, rect.x() + 14, text_y, BANANA_FONT_SANS, menu_text_size, item.label, text_color);
+        bwin_font(&m_window, rect.x() + 14, text_y, BANANA_FONT_SANS, menu_text_size, item.label, disabled ? dim_text_color : text_color);
         if (item.keys[0]) {
             int keys_width = banana_font_width(BANANA_FONT_SANS, menu_text_size, item.keys);
             bwin_font(&m_window, rect.right() - 14 - keys_width, text_y, BANANA_FONT_SANS, menu_text_size, item.keys, dim_text_color);
@@ -232,7 +522,7 @@ void BananaWebView::draw_menu()
     }
 }
 
-void BananaWebView::open_menu()
+void BrowserWindow::open_menu()
 {
     m_menu_open = true;
     m_menu_hover = -1;
@@ -241,7 +531,7 @@ void BananaWebView::open_menu()
     bwin_update(&m_window);
 }
 
-void BananaWebView::close_menu()
+void BrowserWindow::close_menu()
 {
     if (!m_menu_open)
         return;
@@ -254,21 +544,30 @@ void BananaWebView::close_menu()
     bwin_update(&m_window);
 }
 
-void BananaWebView::zoom_changed()
+void BrowserWindow::zoom_changed()
 {
     // (the address bar makes room for the zoom, or takes it back)
     draw_toolbar();
     bwin_update(&m_window);
 }
 
-void BananaWebView::run_menu_item(int index)
+void BrowserWindow::run_menu_item(int index)
 {
     close_menu();
-    if (index < 0 || index >= menu_item_count)
+    auto* tab = active_tab();
+    if (index < 0 || index >= menu_item_count || !tab)
         return;
     switch (menu_items[index].action) {
-    case MenuAction::NewPage:
-        load_from_browser_ui(WebView::Application::settings().new_tab_page_url());
+    case MenuAction::NewTab:
+        open_tab_for_typing();
+        return;
+    case MenuAction::NewWindow:
+        if (auto window = BrowserWindow::create(m_theme, m_window.w, m_window.h); !window.is_error())
+            window.value()->open_tab_for_typing();
+        return;
+    case MenuAction::ReopenTab:
+        if (!m_closed_tabs.is_empty())
+            (void)new_tab(m_closed_tabs.take_last(), true);
         return;
     case MenuAction::History:
         open_url("about:history"sv);
@@ -283,19 +582,19 @@ void BananaWebView::run_menu_item(int index)
         start_find();
         return;
     case MenuAction::ZoomIn:
-        zoom_in();
+        tab->zoom_in();
         zoom_changed();
         return;
     case MenuAction::ZoomOut:
-        zoom_out();
+        tab->zoom_out();
         zoom_changed();
         return;
     case MenuAction::ZoomReset:
-        reset_zoom();
+        tab->reset_zoom();
         zoom_changed();
         return;
     case MenuAction::Source:
-        get_source();
+        tab->get_source();
         return;
     case MenuAction::Settings:
         open_url("about:settings"sv);
@@ -306,7 +605,7 @@ void BananaWebView::run_menu_item(int index)
     }
 }
 
-void BananaWebView::handle_menu_key(int key)
+void BrowserWindow::handle_menu_key(int key)
 {
     switch (key) {
     case 27:
@@ -329,7 +628,7 @@ void BananaWebView::handle_menu_key(int key)
     bwin_update(&m_window);
 }
 
-void BananaWebView::start_find()
+void BrowserWindow::start_find()
 {
     close_menu();
     m_address_focused = false;
@@ -337,29 +636,44 @@ void BananaWebView::start_find()
     m_find_status = {};
     draw_toolbar();
     bwin_update(&m_window);
-    if (!m_find_text.is_empty())
-        find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
+    if (!m_find_text.is_empty() && active_tab())
+        active_tab()->find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
 }
 
-void BananaWebView::end_find()
+void BrowserWindow::end_find()
 {
     m_find_active = false;
     m_find_status = {};
-    find_in_page_end();
+    if (auto* tab = active_tab())
+        tab->find_in_page_end();
     draw_toolbar();
     bwin_update(&m_window);
 }
 
-void BananaWebView::handle_find_key(int key)
+// A character key: its code point (ASCII as the key itself, the rest from the UTF-8 the keyboard sends as one byte a
+// key event, put together in BANANA_EV_KEY), or 0 for the other keys (Enter, the arrows, Ctrl + a letter...).
+static u32 text_code_point(int key)
 {
+    if (key & BrowserWindow::text_key_flag)
+        return static_cast<u32>(key & ~BrowserWindow::text_key_flag);
+    if (key >= ' ' && key < 0x7F)
+        return static_cast<u32>(key);
+    return 0;
+}
+
+void BrowserWindow::handle_find_key(int key)
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return;
     bool shift = (modifiers() & KeyModifier::Mod_Shift) != 0;
     switch (key) {
     case '\n':
     case '\r':
         if (shift)
-            find_in_page_previous_match();
+            tab->find_in_page_previous_match();
         else
-            find_in_page_next_match();
+            tab->find_in_page_next_match();
         return;
     case 27:
         end_find();
@@ -375,38 +689,92 @@ void BananaWebView::handle_find_key(int key)
         break;
     }
     default:
-        if (key < ' ' || key == 0x7F || key >= 0x100 || (modifiers() & KeyModifier::Mod_Ctrl) != 0)
+        auto code_point = text_code_point(key);
+        if (code_point == 0 || (modifiers() & KeyModifier::Mod_Ctrl) != 0)
             return;
         StringBuilder builder;
         builder.append(m_find_text);
-        builder.append_code_point(static_cast<u32>(key));
+        builder.append_code_point(code_point);
         m_find_text = builder.to_byte_string();
         break;
     }
     m_find_status = {};
     if (m_find_text.is_empty())
-        find_in_page_end();
+        tab->find_in_page_end();
     else
-        find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
+        tab->find_in_page(Utf16String::from_utf8_with_replacement_character(m_find_text));
     draw_toolbar();
     bwin_update(&m_window);
 }
 
-void BananaWebView::draw_toolbar()
+void BrowserWindow::draw_chrome()
+{
+    draw_tab_strip();
+    draw_toolbar();
+}
+
+void BrowserWindow::draw_tab_strip()
 {
     if (m_window.id < 0)
         return;
-    bwin_fill_rect(&m_window, 0, 0, m_window.w, toolbar_height - 1, toolbar_color);
-    bwin_fill_rect(&m_window, 0, toolbar_height - 1, m_window.w, 1, toolbar_line_color);
+    bwin_fill_rect(&m_window, 0, 0, m_window.w, tab_strip_height, tab_strip_color);
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        auto rect = tab_rect(i);
+        if (rect.x() >= m_window.w)
+            break;
+        bool active = i == m_active;
+        // (the tab shown joins the toolbar below it)
+        bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height() + (active ? 1 : 0), active ? toolbar_color : inactive_tab_color);
+        if (!active)
+            bwin_fill_rect(&m_window, rect.right(), rect.y() + 5, 1, rect.height() - 10, toolbar_line_color);
+        auto& tab = *m_tabs[i];
+        auto close = tab_close_rect(i);
+        int text_x = rect.x() + 8;
+        int room = close.x() - 4 - text_x;
+        if (tab.m_loading) {
+            // (a page loading: a dot before its title)
+            bwin_fill_rect(&m_window, text_x, rect.y() + rect.height() / 2 - 3, 6, 6, address_focus_color);
+            text_x += 10;
+            room -= 10;
+        }
+        ByteString label = tab_label(tab);
+        if (room > 8 && banana_font_width(BANANA_FONT_SANS, tab_text_size, label.characters()) > room) {
+            while (!label.is_empty() && banana_font_width(BANANA_FONT_SANS, tab_text_size, ByteString::formatted("{}...", label).characters()) > room) {
+                // (whole UTF-8 characters)
+                auto length = label.length() - 1;
+                while (length > 0 && (static_cast<u8>(label[length]) & 0xC0) == 0x80)
+                    --length;
+                label = label.substring(0, length);
+            }
+            label = ByteString::formatted("{}...", label);
+        }
+        if (room > 8)
+            bwin_font(&m_window, text_x, rect.y() + (rect.height() - tab_text_size) / 2 - 1, BANANA_FONT_SANS, tab_text_size, label.characters(), active ? text_color : dim_text_color);
+        if (rect.width() >= 40)
+            bwin_font(&m_window, close.x() + 4, close.y() + 1, BANANA_FONT_SANS, tab_text_size, "x", dim_text_color);
+    }
+    auto plus = new_tab_button_rect();
+    bwin_font(&m_window, plus.x() + 8, plus.y() + 2, BANANA_FONT_SANS, 16, "+", text_color);
+}
 
-    char const* labels[] = { "<", ">", m_loading ? "x" : "R" };
+void BrowserWindow::draw_toolbar()
+{
+    if (m_window.id < 0)
+        return;
+    int top = tab_strip_height;
+    bwin_fill_rect(&m_window, 0, top, m_window.w, toolbar_height - 1, toolbar_color);
+    bwin_fill_rect(&m_window, 0, top + toolbar_height - 1, m_window.w, 1, toolbar_line_color);
+
+    auto* tab = active_tab();
+    bool loading = tab && tab->m_loading;
+    char const* labels[] = { "<", ">", loading ? "x" : "R" };
     for (int i = 0; i < 3; ++i)
-        bwin_button(&m_window, button_margin + i * (button_width + button_margin), 5, button_width, toolbar_height - 10, labels[i], 0);
+        bwin_button(&m_window, button_margin + i * (button_width + button_margin), top + 5, button_width, toolbar_height - 10, labels[i], 0);
 
     auto menu = menu_button_rect();
     bwin_button(&m_window, menu.x(), menu.y(), menu.width(), menu.height(), "=", m_menu_open ? 1 : 0);
-    if (zoom_level() != 1.0) {
-        auto zoom = ByteString::formatted("{}%", static_cast<int>(zoom_level() * 100 + 0.5));
+    if (tab && tab->zoom_level() != 1.0) {
+        auto zoom = ByteString::formatted("{}%", static_cast<int>(tab->zoom_level() * 100 + 0.5));
         int zoom_width = banana_font_width(BANANA_FONT_SANS, 13, zoom.characters());
         bwin_font(&m_window, menu.x() - button_margin - 4 - zoom_width, menu.y() + (menu.height() - 13) / 2 - 1, BANANA_FONT_SANS, 13, zoom.characters(), dim_text_color);
     }
@@ -432,7 +800,7 @@ void BananaWebView::draw_toolbar()
     }
 
     // The end of a long address, which is the part being typed.
-    ByteString shown = m_address;
+    ByteString shown = tab ? tab->m_address : ByteString {};
     int const text_size = 14;
     int const room = rect.width() - 12;
     while (!shown.is_empty() && banana_font_width(BANANA_FONT_SANS, text_size, shown.characters()) > room)
@@ -446,18 +814,26 @@ void BananaWebView::draw_toolbar()
         bwin_fill_rect(&m_window, text_x + 1, rect.y() + 4, 1, rect.height() - 8, text_color);
 }
 
-void BananaWebView::draw_page(Optional<Gfx::IntRect> damage)
+void BrowserWindow::clear_page()
 {
-    if (m_window.id < 0 || !m_window.px)
+    if (m_window.id < 0)
         return;
-    auto frame = backing_stores().displayed_frame();
+    bwin_fill_rect(&m_window, 0, chrome_height, m_window.w, max(0, m_window.h - chrome_height), 0xFFFFFFu);
+}
+
+void BrowserWindow::draw_page(Optional<Gfx::IntRect> damage)
+{
+    auto* tab = active_tab();
+    if (m_window.id < 0 || !m_window.px || !tab)
+        return;
+    auto frame = tab->backing_stores().displayed_frame();
     if (!frame.has_value() || !frame->shared_image_buffer)
         return;
     auto bitmap = frame->shared_image_buffer->bitmap_if_present();
     if (!bitmap)
         return;
 
-    auto page_rect = Gfx::IntRect { 0, 0, min(bitmap->width(), m_window.w), min(bitmap->height(), m_window.h - toolbar_height) };
+    auto page_rect = Gfx::IntRect { 0, 0, min(bitmap->width(), m_window.w), min(bitmap->height(), m_window.h - chrome_height) };
     auto rect = damage.has_value() ? damage->intersected(page_rect) : page_rect;
     if (rect.is_empty())
         return;
@@ -466,29 +842,30 @@ void BananaWebView::draw_page(Optional<Gfx::IntRect> damage)
     // or RGBA / RGBx, whose red and blue change places.
     auto red_is_low_byte = bitmap->format() == Gfx::BitmapFormat::RGBA8888 || bitmap->format() == Gfx::BitmapFormat::RGBx8888;
     for (int y = rect.top(); y < rect.bottom(); ++y) {
-        auto const* source = bitmap->scanline(y);
-        auto* destination = m_window.px + (y + toolbar_height) * m_window.w;
-        for (int x = rect.left(); x < rect.right(); ++x) {
-            u32 pixel = source[x];
-            if (red_is_low_byte)
-                pixel = ((pixel & 0xFF) << 16) | (pixel & 0xFF00) | ((pixel >> 16) & 0xFF);
-            destination[x] = pixel & 0xFFFFFF;
+        auto const* source = bitmap->scanline(y) + rect.left();
+        auto* destination = m_window.px + (y + chrome_height) * m_window.w + rect.left();
+        int count = rect.width();
+        if (red_is_low_byte) {
+            for (int x = 0; x < count; ++x) {
+                u32 pixel = source[x];
+                destination[x] = ((pixel & 0xFF) << 16) | (pixel & 0xFF00) | ((pixel >> 16) & 0xFF);
+            }
+        } else {
+            for (int x = 0; x < count; ++x)
+                destination[x] = source[x] & 0xFFFFFFu;
         }
     }
 }
 
-void BananaWebView::did_accept_presented_backing_store(i32, Gfx::IntRect damage_rect)
-{
-    draw_page(damage_rect);
-    draw_menu();
-    bwin_update(&m_window);
-}
-
 // ── input ─────────────────────────────────────────────────────────────
 
-KeyModifier BananaWebView::modifiers() const
+KeyModifier BrowserWindow::modifiers() const
 {
     int held = banana_key_mods();
+    // (a character typed with AltGr - @ on a French or German keyboard - is text: the Ctrl and Alt that AltGr
+    // holds are not the user's)
+    if (m_key_is_altgr_text)
+        held &= ~(BANANA_MOD_CTRL | BANANA_MOD_ALT);
     auto modifiers = KeyModifier::Mod_None;
     if (held & BANANA_MOD_SHIFT)
         modifiers |= KeyModifier::Mod_Shift;
@@ -525,12 +902,12 @@ static Web::MouseEvent mouse_event(Web::MouseEvent::Type type, Gfx::IntPoint pos
     return event;
 }
 
-void BananaWebView::pump_window_events()
+void BrowserWindow::pump_window_events()
 {
     banana_event_t event;
     // (a burst of mouse motion is read in one go: only its last position goes to the page)
     Optional<banana_event_t> pending_motion;
-    while (m_window.id >= 0 && bwin_event(&m_window, &event)) {
+    while (!m_closing && m_window.id >= 0 && bwin_event(&m_window, &event)) {
         if (event.type == BANANA_EV_MOUSE_MOVE) {
             pending_motion = event;
             continue;
@@ -541,26 +918,37 @@ void BananaWebView::pump_window_events()
         }
         handle_event(event);
     }
-    if (pending_motion.has_value())
+    if (pending_motion.has_value() && !m_closing)
         handle_event(*pending_motion);
 }
 
-void BananaWebView::handle_event(banana_event_t const& event)
+void BrowserWindow::handle_event(banana_event_t const& event)
 {
-    auto in_page = Gfx::IntPoint { event.x, event.y - toolbar_height };
-    auto page = viewport_size().to_type<int>();
+    auto* tab = active_tab();
+    if (!tab || m_closing)
+        return;
+    auto in_page = Gfx::IntPoint { event.x, event.y - chrome_height };
+    auto page = tab->page_size().to_type<int>();
     auto clamped = Gfx::IntPoint { clamp(in_page.x(), 0, max(0, page.width() - 1)), clamp(in_page.y(), 0, max(0, page.height() - 1)) };
 
     switch (event.type) {
     case BANANA_EV_CLOSE:
-        quit();
+        close_window();
         return;
 
     case BANANA_EV_RESIZE:
         page_resized();
         return;
 
+    case BANANA_EV_FOCUS:
+        m_window_focused = event.x != 0;
+        if (m_window_focused)
+            s_last_active = this;
+        tab->set_has_system_focus(m_window_focused);
+        return;
+
     case BANANA_EV_MOUSE_DOWN: {
+        s_last_active = this;
         if (m_menu_open) {
             // (a click on the menu runs its item; anywhere else it only closes the menu)
             auto item = menu_item_at(event.x, event.y);
@@ -570,13 +958,17 @@ void BananaWebView::handle_event(banana_event_t const& event)
                 close_menu();
             return;
         }
-        if (event.y < toolbar_height) {
+        if (event.y < tab_strip_height) {
+            handle_tab_strip_click(event.x, event.button);
+            return;
+        }
+        if (event.y < chrome_height) {
             handle_toolbar_click(event.x);
             return;
         }
         if (m_address_focused) {
             m_address_focused = false;
-            m_address = displayed_url().serialize().to_byte_string();
+            tab->m_address = tab->displayed_url().serialize().to_byte_string();
             draw_toolbar();
             bwin_update(&m_window);
         }
@@ -594,7 +986,7 @@ void BananaWebView::handle_event(banana_event_t const& event)
         m_held_mouse_buttons |= button;
         auto page_event = mouse_event(Web::MouseEvent::Type::MouseDown, clamped, button, m_held_mouse_buttons, modifiers());
         page_event.click_count = m_click_count;
-        enqueue_input_event(move(page_event));
+        tab->enqueue_input_event(move(page_event));
         return;
     }
 
@@ -605,7 +997,7 @@ void BananaWebView::handle_event(banana_event_t const& event)
         m_held_mouse_buttons &= ~button;
         auto page_event = mouse_event(Web::MouseEvent::Type::MouseUp, clamped, button, m_held_mouse_buttons, modifiers());
         page_event.click_count = m_click_count;
-        enqueue_input_event(move(page_event));
+        tab->enqueue_input_event(move(page_event));
         return;
     }
 
@@ -623,7 +1015,7 @@ void BananaWebView::handle_event(banana_event_t const& event)
         if (in_page.y() < 0 && m_held_mouse_buttons == MouseButton::None)
             return;
         m_pointer_position = clamped;
-        enqueue_input_event(mouse_event(Web::MouseEvent::Type::MouseMove, clamped, MouseButton::None, m_held_mouse_buttons, modifiers()));
+        tab->enqueue_input_event(mouse_event(Web::MouseEvent::Type::MouseMove, clamped, MouseButton::None, m_held_mouse_buttons, modifiers()));
         return;
 
     case BANANA_EV_WHEEL: {
@@ -636,41 +1028,84 @@ void BananaWebView::handle_event(banana_event_t const& event)
         // (ev.y holds the notches, not a position: the wheel turns where the pointer last was)
         page_event.position = m_pointer_position.to_type<Web::DevicePixels>();
         page_event.screen_position = page_event.position;
-        enqueue_input_event(move(page_event));
+        tab->enqueue_input_event(move(page_event));
         return;
     }
 
-    case BANANA_EV_KEY:
+    case BANANA_EV_KEY: {
+        s_last_active = this;
+        int key = event.key;
+        // A character beyond ASCII (é, €, ß...) comes as its UTF-8 bytes, one key event each: they are put together
+        // here into one key, its code point with text_key_flag.
+        if (key >= 0x80 && key <= 0xFF) {
+            if ((key & 0xC0) == 0x80 && m_utf8_need > 0) {
+                m_utf8_code_point = (m_utf8_code_point << 6) | static_cast<u32>(key & 0x3F);
+                if (--m_utf8_need > 0)
+                    return;
+                if (m_utf8_code_point < 0x80 || m_utf8_code_point > 0x10FFFF)
+                    return;
+                key = text_key_flag | static_cast<int>(m_utf8_code_point);
+            } else {
+                m_utf8_need = (key & 0xE0) == 0xC0 ? 1 : (key & 0xF0) == 0xE0 ? 2 : (key & 0xF8) == 0xF0 ? 3 : 0;
+                m_utf8_code_point = static_cast<u32>(key & (0x3F >> m_utf8_need));
+                return;
+            }
+        } else {
+            m_utf8_need = 0;
+        }
+        m_key_is_altgr_text = (banana_key_mods() & BANANA_MOD_ALTGR) != 0 && text_code_point(key) != 0;
+        ScopeGuard reset_altgr = [this] { m_key_is_altgr_text = false; };
         if (m_menu_open)
-            handle_menu_key(event.key);
+            handle_menu_key(key);
         else if (m_find_active && !m_address_focused)
-            handle_find_key(event.key);
+            handle_find_key(key);
         else if (m_address_focused)
-            handle_address_key(event.key);
+            handle_address_key(key);
         else
-            handle_page_key(event.key);
+            handle_page_key(key);
         return;
+    }
 
     default:
         return;
     }
 }
 
-void BananaWebView::handle_toolbar_click(int x)
+void BrowserWindow::handle_tab_strip_click(int x, int button)
 {
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        auto rect = tab_rect(i);
+        if (x < rect.x() || x >= rect.right())
+            continue;
+        // (the middle button, or the x: the tab closes)
+        if (button == 3 || (rect.width() >= 40 && x >= tab_close_rect(i).x() - 2)) {
+            close_tab(i);
+            return;
+        }
+        activate_tab(i);
+        return;
+    }
+    auto plus = new_tab_button_rect();
+    if (x >= plus.x() && x < plus.right() + 4)
+        open_tab_for_typing();
+}
+
+void BrowserWindow::handle_toolbar_click(int x)
+{
+    auto* tab = active_tab();
     int button = x / (button_width + button_margin);
     if (x < address_rect().x() && button < 3) {
         if (button == 0)
-            traverse_the_history_by_delta(-1);
+            tab->traverse_the_history_by_delta(-1);
         else if (button == 1)
-            traverse_the_history_by_delta(1);
-        else if (m_loading)
-            stop_loading();
+            tab->traverse_the_history_by_delta(1);
+        else if (tab->m_loading)
+            tab->stop_loading();
         else
-            reload();
+            tab->reload();
         return;
     }
-    if (menu_button_rect().contains(Gfx::IntPoint { x, 6 })) {
+    if (menu_button_rect().contains(Gfx::IntPoint { x, menu_button_rect().y() + 1 })) {
         open_menu();
         return;
     }
@@ -684,43 +1119,53 @@ void BananaWebView::handle_toolbar_click(int x)
     }
 }
 
-void BananaWebView::handle_address_key(int key)
+// The browser's keys that work wherever the keyboard is (the page, the address, find): tabs and windows.
+static bool is_control_letter(int key, int letter)
 {
+    return key == letter || key == letter - 'a' + 'A' || key == letter - 'a' + 1;
+}
+
+void BrowserWindow::handle_address_key(int key)
+{
+    auto* tab = active_tab();
     bool replace = exchange(m_address_selected, false);
     switch (key) {
     case '\n':
     case '\r':
         m_address_focused = false;
-        open_url(m_address);
+        open_url(tab->m_address);
         return;
     case 27:
         m_address_focused = false;
-        m_address = displayed_url().serialize().to_byte_string();
+        tab->m_address = tab->displayed_url().serialize().to_byte_string();
         break;
     case 8: {
         if (replace) {
-            m_address = {};
+            tab->m_address = {};
             break;
         }
         // (one whole UTF-8 character)
-        auto length = m_address.length();
+        auto length = tab->m_address.length();
         while (length > 0) {
             --length;
-            if ((static_cast<u8>(m_address[length]) & 0xC0) != 0x80)
+            if ((static_cast<u8>(tab->m_address[length]) & 0xC0) != 0x80)
                 break;
         }
-        m_address = m_address.substring(0, length);
+        tab->m_address = tab->m_address.substring(0, length);
         break;
     }
     default:
-        if (key >= ' ' && key != 0x7F && key < 0x100) {
-            if ((modifiers() & KeyModifier::Mod_Ctrl) != 0)
-                break;
+        if ((modifiers() & KeyModifier::Mod_Ctrl) != 0 || (key >= 1 && key <= 26 && key != 9)) {
+            // (Ctrl + a key: the browser's, as on the page)
+            handle_page_key(key);
+            return;
+        }
+        if (auto code_point = text_code_point(key); code_point != 0) {
             StringBuilder builder;
             if (!replace)
-                builder.append(m_address);
-            builder.append_code_point(static_cast<u32>(key));
-            m_address = builder.to_byte_string();
+                builder.append(tab->m_address);
+            builder.append_code_point(code_point);
+            tab->m_address = builder.to_byte_string();
         }
         break;
     }
@@ -764,17 +1209,19 @@ static KeyCode key_code_for(int key, u32& code_point)
     default:
         break;
     }
-    if (key >= ' ' && key < 0x100 && key != 0x7F) {
-        code_point = static_cast<u32>(key);
+    if (auto text = text_code_point(key); text != 0) {
+        code_point = text;
         return Web::UIEvents::code_point_to_key_code(code_point);
     }
     return KeyCode::Key_Invalid;
 }
 
-void BananaWebView::handle_page_key(int key)
+void BrowserWindow::handle_page_key(int key)
 {
+    auto* tab = active_tab();
     auto held = modifiers();
     bool ctrl = (held & KeyModifier::Mod_Ctrl) != 0;
+    bool shift = (held & KeyModifier::Mod_Shift) != 0;
     bool alt = (held & KeyModifier::Mod_Alt) != 0;
 
     // (Ctrl + a letter may come as the letter with Ctrl held, or as its control character: Ctrl + L as 12)
@@ -784,57 +1231,84 @@ void BananaWebView::handle_page_key(int key)
         held |= KeyModifier::Mod_Ctrl;
     }
 
-    // The browser's own keys
-    if (ctrl && (key == 'l' || key == 'L')) {
+    // The browser's own keys: tabs and windows (Ctrl+T is the desktop's Start menu: a new tab is Ctrl+Shift+T, as
+    // in Banana's Terminal)
+    if (ctrl && shift && is_control_letter(key, 't')) {
+        open_tab_for_typing();
+        return;
+    }
+    if (ctrl && is_control_letter(key, 'w')) {
+        close_tab(m_active);
+        return;
+    }
+    if (ctrl && is_control_letter(key, 'n')) {
+        if (auto window = BrowserWindow::create(m_theme, m_window.w, m_window.h); !window.is_error())
+            window.value()->open_tab_for_typing();
+        return;
+    }
+    if (ctrl && (key == 9 || key == BANANA_KEY_PGDN || key == BANANA_KEY_PGUP) && m_tabs.size() > 1) {
+        bool back = key == BANANA_KEY_PGUP || (key == 9 && shift);
+        activate_tab(back ? (m_active + m_tabs.size() - 1) % m_tabs.size() : (m_active + 1) % m_tabs.size());
+        return;
+    }
+    if (ctrl && key >= '1' && key <= '9') {
+        auto index = key == '9' ? m_tabs.size() - 1 : static_cast<size_t>(key - '1');
+        if (index < m_tabs.size())
+            activate_tab(index);
+        return;
+    }
+    if (ctrl && is_control_letter(key, 'l')) {
         m_address_focused = true;
         m_address_selected = true;
         draw_toolbar();
         bwin_update(&m_window);
         return;
     }
-    if (ctrl && (key == 'r' || key == 'R')) {
-        reload();
+    if (ctrl && is_control_letter(key, 'r')) {
+        tab->reload();
         return;
     }
-    if (ctrl && (key == 'f' || key == 'F')) {
+    if (ctrl && is_control_letter(key, 'f')) {
         start_find();
         return;
     }
-    if (ctrl && (key == 'h' || key == 'H')) {
+    if (ctrl && is_control_letter(key, 'h')) {
         open_url("about:history"sv);
         return;
     }
-    if (ctrl && (key == 'j' || key == 'J')) {
+    if (ctrl && is_control_letter(key, 'j')) {
         open_url("about:downloads"sv);
         return;
     }
-    if (ctrl && (key == 'u' || key == 'U')) {
-        get_source();
+    if (ctrl && is_control_letter(key, 'u')) {
+        tab->get_source();
         return;
     }
     if (ctrl && (key == '=' || key == '+')) {
-        zoom_in();
+        tab->zoom_in();
         zoom_changed();
         return;
     }
     if (ctrl && key == '-') {
-        zoom_out();
+        tab->zoom_out();
         zoom_changed();
         return;
     }
     if (ctrl && key == '0') {
-        reset_zoom();
+        tab->reset_zoom();
         zoom_changed();
         return;
     }
     if (alt && key == BANANA_KEY_LEFT) {
-        traverse_the_history_by_delta(-1);
+        tab->traverse_the_history_by_delta(-1);
         return;
     }
     if (alt && key == BANANA_KEY_RIGHT) {
-        traverse_the_history_by_delta(1);
+        tab->traverse_the_history_by_delta(1);
         return;
     }
+    if (m_address_focused)
+        return;
 
     u32 code_point = 0;
     auto key_code = key_code_for(key, code_point);
@@ -853,31 +1327,19 @@ void BananaWebView::handle_page_key(int key)
         return event;
     };
     // (Banana OS reports presses only: each is a press and a release)
-    enqueue_input_event(key_event(Web::KeyEvent::Type::KeyDown));
-    enqueue_input_event(key_event(Web::KeyEvent::Type::KeyUp));
+    tab->enqueue_input_event(key_event(Web::KeyEvent::Type::KeyDown));
+    tab->enqueue_input_event(key_event(Web::KeyEvent::Type::KeyUp));
 }
 
-void BananaWebView::page_resized()
+void BrowserWindow::page_resized()
 {
     bwin_clear(&m_window, 0xFFFFFFu);
-    draw_toolbar();
-    auto page_size = Web::DevicePixelSize { m_window.w, max(1, m_window.h - toolbar_height) };
-    if (page_size != viewport_size())
-        reset_viewport_size(page_size);
+    draw_chrome();
+    if (auto* tab = active_tab(); tab && tab->page_size() != page_size())
+        tab->reset_viewport_size(page_size());
     draw_page({});
+    draw_menu();
     bwin_update(&m_window);
-}
-
-void BananaWebView::did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition)
-{
-    if (is_private() == WebView::IsPrivate::No)
-        history_store().record_visit(url, title, UnixDateTime::now(), transition);
-}
-
-void BananaWebView::did_change_visited_page_title(URL::URL const& url, String const& title)
-{
-    if (is_private() == WebView::IsPrivate::No)
-        history_store().update_title(url, title);
 }
 
 }

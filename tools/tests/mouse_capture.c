@@ -67,5 +67,14 @@ int main(void) {
     report("close request releases capture",!appwin_capture_pending(),"");
     appwin_capture_mouse(a,7,1);appwin_close_owner(7);
     report("app exit releases capture",!appwin_capture_pending(),"");appwin_close_owner(8);
+    /* closing a window twice stops its app - only that one: apps 5 and 69 (5 + 64) each with a window */
+    int c=appwin_open(5,"Ladybird",320,200),d=appwin_open(69,"Ladybird",320,200);
+    appwin_request_close(c);
+    report("one close only asks the app",!appwin_kill_requested(5) && !appwin_kill_requested(69),"");
+    appwin_request_close(c);
+    report("a second close stops that app only (not the app 64 further)",appwin_kill_requested(5) && !appwin_kill_requested(69),"");
+    appwin_close_owner(5);
+    report("its windows gone, nothing is left to stop",!appwin_kill_requested(5) && !appwin_kill_requested(69),"");
+    appwin_close_owner(69);
     printf("Mouse capture: %d checks, %d failed\n",checks,failures);return failures?1:0;
 }

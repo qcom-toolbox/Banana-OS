@@ -996,7 +996,11 @@ void keyboard_inject(const char* s) {
     while (*s) q_push(*s++);
 }
 
-int keyboard_mods(void) { return (shift_held ? 1 : 0) | (ctrl_held ? 2 : 0) | (alt_held ? 4 : 0); }
+/* (8: AltGr - the right Alt, or Ctrl+Alt as some keyboards and remote desktops send it - which types the
+ * layout's third character, as @ on a French or German keyboard: an app takes that as text, not as a shortcut) */
+int keyboard_mods(void) {
+    return (shift_held ? 1 : 0) | (ctrl_held ? 2 : 0) | (alt_held ? 4 : 0) | (altgr_held || (ctrl_held && alt_held) ? 8 : 0);
+}
 
 /* a character read too early goes back to the front of the queue */
 void keyboard_unget(char c) {

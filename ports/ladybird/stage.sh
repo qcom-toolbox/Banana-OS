@@ -20,7 +20,8 @@ STRIP=${STRIP:-strip}
 CA_BUNDLE=${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
 CA_COPYRIGHT=${CA_COPYRIGHT:-/usr/share/doc/ca-certificates/copyright}
 [ -s "$CA_BUNDLE" ] || { echo "ladybird stage: no certificate bundle at $CA_BUNDLE (CA_BUNDLE=..., or install ca-certificates)" >&2; exit 1; }
-PROGRAMS="ladybird ladybird-render ladybird-net ladybird-image ladybird-gpu ladybird-hub ladybird-probe"
+# (-audio, -media, -video: sound and video, <audio> and <video>)
+PROGRAMS="ladybird ladybird-render ladybird-net ladybird-image ladybird-gpu ladybird-hub ladybird-probe ladybird-audio ladybird-media ladybird-video"
 for p in $PROGRAMS; do
     [ -f "$B/bin/$p" ] || { echo "ladybird stage: no $B/bin/$p (build-ladybird.sh)" >&2; exit 1; }
 done
