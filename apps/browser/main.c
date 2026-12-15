@@ -1566,17 +1566,22 @@ static void target(void) {
  * of memory (its processes take ~600 MB). Elsewhere - and with `browser
  * --classic` - this window, on the kernel's engine. */
 #define LADYBIRD "/opt/ladybird/bin/ladybird"
-static int ladybird_can_run(void) {
+/* NULL: Ladybird can run here; else why not (said to the user: the classic
+ * browser opening instead of it was a mystery) */
+static const char* ladybird_cannot_run(void) {
 #if defined(__x86_64__)
     unsigned a = 1, b, c = 0, d;
     __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
     /* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT: x86-64-v2 */
     const unsigned v2 = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23;
-    if ((c & v2) != v2 || access(LADYBIRD, X_OK) != 0) return 0;
+    if ((c & v2) != v2) return "this processor is older than Ladybird needs (x86-64-v2: SSE4.2, POPCNT)";
+    if (access(LADYBIRD, X_OK) != 0)
+        return "Ladybird is not on this system (" LADYBIRD " - an image without it, or an installation from before it: update it with a newer image)";
     long pages = sysconf(_SC_PHYS_PAGES);
-    return pages <= 0 || (unsigned long long)pages * 4096ull >= (1900ull << 20);
+    if (pages > 0 && (unsigned long long)pages * 4096ull < (1900ull << 20)) return "Ladybird needs 2 GB of memory";
+    return NULL;
 #else
-    return 0;
+    return "Ladybird runs on the 64-bit system only";
 #endif
 }
 
@@ -1588,10 +1593,17 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--classic")) classic = 1;
         else url = argv[i];
     }
-    if (!classic && ladybird_can_run()) {
-        char* av[] = { LADYBIRD, "--disable-sandbox", (char*)url, NULL };
-        execv(LADYBIRD, av);
-        fputs("browser: Ladybird did not start - the classic browser instead\n", stderr);
+    if (!classic) {
+        const char* why = ladybird_cannot_run();
+        if (!why) {
+            char* av[] = { LADYBIRD, "--disable-sandbox", (char*)url, NULL };
+            execv(LADYBIRD, av);
+            why = "Ladybird did not start";
+        }
+        fprintf(stderr, "browser: %s - the classic browser instead\n", why);
+#if defined(__x86_64__)
+        kport_cmd("notify 'The classic browser, not Ladybird' '%s'", why);
+#endif
     }
     if (!BANANA_HAS(__banana, http_save)) { fputs("browser: this system's kernel has no browser tabs (web_ctl)\n", stderr); return 1; }
     g_win = __banana->win_open("Banana Browser", W, H);
