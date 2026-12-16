@@ -14,6 +14,9 @@
 #include "sysinfo.h"
 #include "ext4.h"
 #include "notification.h"
+#include "task.h"
+#include "buildinfo.h"
+
 
 extern const uint8_t app_webworker[],app_webworker_end[];
 extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_taskmgr[], app_taskmgr_end[], app_notepad[], app_notepad_end[], app_devmgr[], app_devmgr_end[], app_diskmgr[], app_diskmgr_end[], app_files[], app_files_end[], app_settings[], app_settings_end[], app_browser[], app_browser_end[], app_launcher[], app_launcher_end[], app_installer[], app_installer_end[], app_startmenu[], app_startmenu_end[], app_nettray[], app_nettray_end[], app_calpanel[], app_calpanel_end[], app_emojipick[], app_emojipick_end[], app_terminal[], app_terminal_end[];
@@ -256,12 +259,90 @@ void builtin_extras_install(void) {
     if (n) klog("extras: %d package%s from the image\n", n, n == 1 ? "" : "s");
 }
 
+/* ── a start with nothing new: no look at the apps ─────────────────────
+ * Every start checked each built-in app (the CRC of its package, and its
+ * programs and libraries read back from the disk) and the saved copies of
+ * the packages (their CRCs again): 3.4 s of a 4.8 s start in QEMU, the same
+ * every time. Once this kernel has installed and checked them (the id of its
+ * packages in KNOWN), a start with no repair asked and a sound free-space map
+ * does none of it: the programs are read back and checked in the background
+ * instead, after the start, and one found damaged is put back at the next
+ * start (REPAIRS). A new kernel (an update) does the whole work once. */
+#define KNOWN "/etc/builtin-apps-kernel"
+
+static int g_fast;                     /* this start took the fast way */
+static int g_checked;                  /* (the full way's work is done and right: KNOWN can be written) */
+
+/* this kernel's packages: its build, and their sizes and ends (no CRC of 96 MB) */
+static const char* payload_id(void) {
+    static char id[96];
+    if (id[0]) return id;
+    uint32_t c = 0, total = 0;
+    for (int k = 0; k < (int)(sizeof(APPS) / sizeof(APPS[0])) + examples_count(); k++) {
+        uint32_t n = 0;
+        const uint8_t* d = k < (int)(sizeof(APPS) / sizeof(APPS[0])) ? APPS[k].start : examples_data(k - (int)(sizeof(APPS) / sizeof(APPS[0])), &n);
+        if (k < (int)(sizeof(APPS) / sizeof(APPS[0]))) n = (uint32_t)(APPS[k].end - APPS[k].start);
+        total += n;
+        c = crc32c(c, &n, sizeof(n));
+        uint32_t h = n < 4096u ? n : 4096u;
+        if (n && d) { c = crc32c(c, d, h); c = crc32c(c, d + n - h, h); }
+    }
+    ksnprintf(id, sizeof(id), "%s-%s-%u-%08x\n", banana_build(), banana_commit(), total, c);
+    return id;
+}
+
+static int apps_known(void) {
+    int fi = fs_find_file(KNOWN);
+    if (fi < 0) return 0;
+    fs_pin(fi);
+    fs_file_t* f = fs_get_file(fi);
+    int yes = f && f->content && f->size == strlen(payload_id()) && !memcmp(f->content, payload_id(), f->size);
+    fs_unpin(fi);
+    return yes;
+}
+
+static void apps_check_task(void) {
+    task_set_nice(task_current_pid(), 19);
+    task_sleep_ms(60000);                              /* (after the start and the login's first things) */
+    uint32_t t0 = timer_ms();
+    int bad_apps = 0;
+    for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
+        char first[64], msg[160];
+        pkg_info_t have;
+        if (pkg_get(APPS[i].name, &have) != 0) continue;
+        int bad = pkg_verify(APPS[i].name, 2, first, sizeof(first));
+        fs_evict(0xFFFFFFFFu, 0);                      /* (what it read: not kept in RAM) */
+        task_sleep_ms(20);
+        if (bad <= 0) continue;
+        bad_apps++;
+        klog("apps: %s: %s (and %d more) is damaged or missing - put back at the next start\n", APPS[i].name, first, bad - 1);
+        builtin_app_reinstall(APPS[i].name, msg, sizeof(msg));   /* (the copy was given back: REPAIRS, for the next start) */
+    }
+    if (bad_apps) {
+        fs_delete(KNOWN, 0);
+        notify_post("system", "Apps", "An app's files are damaged on the disk: they are put back at the next start.", 0);
+    }
+    klog("apps: background check of the apps - %d damaged (%u ms)\n", bad_apps, timer_ms() - t0);
+}
+
 void builtin_apps_install(void) {
     if (g_released) return;
+    (void)payload_id();                 /* (now: the packages' RAM is given back after the start - builtin_release) */
     {
         /* the start's check of the disk's free-space map (fs/fsdisk.c) */
         uint32_t fr = 0, xl = 0;
         if (fsdisk_is_installed()) fsdisk_scrub_result(&fr, &xl);
+        /* this kernel's apps were installed and checked at an earlier start, and
+         * nothing asks for a repair: nothing of them is looked at now */
+        if (!xl && !sysinfo_live_boot() && fsdisk_is_installed() && fs_find_file(REPAIRS) < 0 && apps_known()) {
+            g_fast = 1;
+            if (fr) notify_post("system", "Disk check", "The disk's free-space map had blocks of files marked free "
+                                "(the next files written would have gone over them) - fixed. dmesg | grep fsdisk has the details.", 0);
+            klog("apps: installed and checked at an earlier start by this kernel - checked again in the background\n");
+            if (task_create("apps-check", apps_check_task) < 0) klog("apps: the background check could not start\n");
+            repo_builtin_refresh();
+            return;
+        }
         if (fr || xl) {
             char body[256];
             ksnprintf(body, sizeof(body), "The disk's free-space map had %u blocks of files marked free (the next files "
@@ -341,6 +422,7 @@ void builtin_apps_install(void) {
     if (fs_find_file(REPAIRS) >= 0) fs_delete(REPAIRS, 0);     /* (done) */
     if (unpacked) klog("apps: built-in apps checked in %u ms (%d unpacked)\n", timer_ms() - t0, unpacked);
     verify_fresh_on_disk();
+    g_checked = g_nfresh == 0;
     repo_builtin_refresh();          /* the App Store can install them again (builtin: source) */
 }
 
@@ -540,6 +622,13 @@ void builtin_release(void) {
     if (sysinfo_live_boot()) { release_live(); return; }
     if (!fsdisk_is_installed()) return;
     uint32_t t0 = timer_ms();
+    if (g_fast && fs_find_file(STORE "/.index") >= 0) {     /* (saved, and the same, at the start that wrote KNOWN) */
+        kheap_add_region((uintptr_t)__payload_start, (uintptr_t)__payload_end);
+        g_released = 1;
+        g_released_bytes = (uint32_t)((uintptr_t)__payload_end - (uintptr_t)__payload_start);
+        klog("builtin: %u KB of built-in packages given back (kept on the disk at an earlier start)\n", g_released_bytes >> 10);
+        return;
+    }
     fs_mkdir_p(STORE);
     /* STORE/.index: "name crc" of each package saved there */
 #define INDEX_CAP 4096
@@ -583,6 +672,12 @@ void builtin_release(void) {
     g_released_bytes = (uint32_t)(hi - lo);
     klog("builtin: %u KB of built-in packages kept on the disk, their RAM given back (%u ms)\n",
          g_released_bytes >> 10, timer_ms() - t0);
+    if (g_checked) {                                           /* (the next starts: nothing to look at) */
+        int synced = fsdisk_sync_durable();
+        int w = fs_write_path(KNOWN, payload_id(), (uint32_t)strlen(payload_id()));
+        klog("apps: this kernel's apps are installed and checked - the next starts skip them (%s%s)\n",
+             w < 0 ? "not recorded" : "recorded", synced == 0 ? "" : ", the disk not written out first");
+    } else klog("apps: not recorded as checked (an app was put back at this start)\n");
 }
 
 int builtin_package(const char* file_in, char** data, uint32_t* len) {

@@ -7019,18 +7019,21 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
 #define LOAD_WINDOW (4u << 20)
 
 /* ── programs' code, shared ─────────────────────────────────────────────
- * A program on the image's read-only folder (/opt/ladybird: its files
- * never change while it is mounted) runs from the same code in every
- * process: the pages of its read-only segments that no relocation touches
- * are made once, here, and each process gets them copy-on-write (as a
- * fork's) instead of a copy of its own. Ladybird's page process has 131 MB
+ * A program runs from the same code in every process: the pages of its
+ * read-only segments that no relocation touches are made once, here, and
+ * each process gets them copy-on-write (as a fork's) instead of a copy of
+ * its own. They are the program's as it was at its last change (its file's
+ * data_gen, with its node and size): a program written again is made anew,
+ * and the processes that run the old one keep their pages. (Only the
+ * programs of the image's read-only folder were shared: Ladybird, installed
+ * as an app in /apps, started 6 times slower.) Ladybird's page process has 131 MB
  * of code: a new page copied all of it, and held a core while it did. A
  * program no process has run for a minute gives its pages back (fs_trim),
  * or at once when memory runs short (the kernel heap's reclaim). */
-#define XT_MAX 12
+#define XT_MAX 32
 typedef struct {
     int used, fi, mnt;
-    uint32_t node, size, n, last;
+    uint32_t node, size, gen, n, last;
     uintptr_t first;                    /* (the first page's link address) */
     void** pages;                       /* (NULL: a page of zeros) */
 } xtext_t;
@@ -7077,7 +7080,7 @@ static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, cons
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* x = &g_xt[i];
         if (x->used && x->fi == fi && x->mnt == file->mnt && x->node == file->node && x->size == file->size &&
-            x->first == first && x->n == n) {
+            x->gen == file->data_gen && x->first == first && x->n == n) {
             x->last = timer_ms();
             void* const* pg = x->pages;
             spin_unlock_irq(&g_xt_lock, fl);
@@ -7086,7 +7089,7 @@ static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, cons
     }
     spin_unlock_irq(&g_xt_lock, fl);
     fs_set_code_trim(app_code_trim);                      /* (fs_trim: unused ones give their pages back) */
-    xtext_t x = { 1, fi, file->mnt, file->node, file->size, n, timer_ms(), first, NULL };
+    xtext_t x = { 1, fi, file->mnt, file->node, file->size, file->data_gen, n, timer_ms(), first, NULL };
     x.pages = (void**)kmalloc(n * sizeof(void*));
     if (!x.pages) return NULL;
     memset(x.pages, 0, n * sizeof(void*));
@@ -7107,7 +7110,8 @@ static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, cons
     int slot = -1;
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* y = &g_xt[i];
-        if (y->used && y->fi == fi && y->mnt == x.mnt && y->node == x.node && y->size == x.size && y->first == first && y->n == n) {
+        if (y->used && y->fi == fi && y->mnt == x.mnt && y->node == x.node && y->size == x.size && y->gen == x.gen &&
+            y->first == first && y->n == n) {
             slot = -2; pg = y->pages; break;              /* (another process made it meanwhile) */
         }
         if (!y->used) { if (slot == -1) slot = i; }
@@ -7198,7 +7202,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
      * relocation touches - put now, and the windows below leave them be */
     uintptr_t sh_lo = 0, sh_hi = 0;
     fs_file_t* file = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (file && fsdisk_image_mount(file->mnt) && !((at - lo) & 4095) && !(lo & 4095)) {
+    if (file && !((at - lo) & 4095) && !(lo & 4095)) {
         for (unsigned i = 0; i < eh.phnum; i++) {
             phdr_t ph;
             memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));

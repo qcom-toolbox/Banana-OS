@@ -55,6 +55,7 @@
 #include "../gpu/gpu.h"
 #include "../drivers/driver.h"
 #include "../kernel/builtin_apps.h"
+#include "../kernel/ladybird_app.h"
 #include "../gpu/display.h"
 #include "../kernel/pkg.h"
 #include "../kernel/app.h"
@@ -3303,7 +3304,7 @@ void shell_run(void) {
     builtin_apps_install();         /* Media Player, Music (kernel/builtin_apps.c) */
     builtin_release();              /* installed: the packages on the disk, their RAM to the heap */
     builtin_extras_install();       /* the all-in-one image's Java (its /EXTRAS) */
-    fsdisk_mount_image_dir("ladybird", "/opt/ladybird");   /* the browser (ports/ladybird), read from the image */
+    ladybird_app_boot();            /* the browser (ports/ladybird): the installed app, or the image's folder (kernel/ladybird_app.c) */
     boottime_mark("driver modules");
     drivers_load_installed();       /* (installed with pkg: driver-sdk) */
 
