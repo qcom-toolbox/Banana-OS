@@ -14,7 +14,10 @@ def function(sig):
         depth+=(s[end]=='{')-(s[end]=='}');end+=1
     return s[start:end]+'\n'
 (out/'program_pin.inc').write_text(function('static fs_file_t* pin_program('))
-(out/'program_prepare.inc').write_text(function('static app_proc_t* prepare('))
+(out/'program_prepare.inc').write_text(function('static int claim_slot(void) {')
+    +'static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap);\n'
+    +function('static app_proc_t* prepare(')
+    +function('static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap) {'))
 flags=['-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-I'+str(out)]
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-fno-pie','-no-pie']
 exe=out/'test'

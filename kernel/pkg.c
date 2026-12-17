@@ -375,6 +375,26 @@ static void append_unpacked(const char* dir, const char* udest) {
  * (full: their contents too, else their sizes); -1: no list (installed
  * before there were lists), -2: not installed. The first damaged one's
  * name goes to first. */
+/* file fi's CRC, read 256 KiB at a time with a pause between (full 3: the
+ * check in the background, kernel/builtin_apps.c). A big file is read from
+ * the disk and not kept in RAM; the apps running meanwhile are not held up
+ * by one long computation. ~0u: not readable */
+static uint32_t gentle_crc(int fi, uint32_t size) {
+    enum { PIECE = 256u * 1024u };
+    uint8_t* b = (uint8_t*)kmalloc(PIECE);
+    if (!b) return ~0u;
+    uint32_t crc = 0, off = 0;
+    while (off < size) {
+        uint32_t n = size - off < PIECE ? size - off : PIECE;
+        if (fs_read(fi, off, b, n) != (int)n) { kfree(b); return ~0u; }
+        crc = crc32c(crc, b, n);
+        off += n;
+        task_sleep_ms(5);
+    }
+    kfree(b);
+    return crc;
+}
+
 int pkg_verify(const char* name, int full, char* first, int fcap) {
     if (first && fcap > 0) first[0] = 0;
     if (!valid_name(name)) return -2;
@@ -414,7 +434,8 @@ int pkg_verify(const char* name, int full, char* first, int fcap) {
             int code = !strncmp(base, "app-", 4) || !strncmp(base, "driver-", 7) ||
                        (bl > 3 && !strcmp(base + bl - 3, ".so")) || strstr(base, ".so.") != NULL;
             if (info && info->size == size) {
-                if (!full || (full == 2 && !code)) ok = 1;
+                if (!full || (full >= 2 && !code)) ok = 1;
+                else if (full == 3) ok = gentle_crc(fi, size) == crc;
                 else {
                     fs_pin(fi);
                     fs_file_t* f = fs_get_file(fi);

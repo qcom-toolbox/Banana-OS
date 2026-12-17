@@ -58,7 +58,7 @@ int pkg_get(const char* name, pkg_info_t* out);   /* 0 if installed */
  * was installed (full 1: every file's contents; 2: the contents of its
  * programs and libraries, the others' sizes; 0: sizes only); -1: no file
  * list, -2: not installed */
-int pkg_verify(const char* name, int full, char* first, int fcap);
+int pkg_verify(const char* name, int full, char* first, int fcap);   /* full 3: as 2, a piece at a time (in the background) */
 
 /* starts installed app `name`: a console app runs in the calling shell
  * (or, from the desktop, in a new terminal window), a desktop app in a

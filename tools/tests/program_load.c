@@ -8,6 +8,7 @@ typedef struct { int used,loaded,pins; char* content; uint32_t size; } fs_file_t
 typedef struct { int used,id,seq,pgid,sid; void* us; void* mem; char name[64]; char exe[128]; } app_proc_t;
 #define APP_MAX 2
 static app_proc_t g_procs[APP_MAX];
+static volatile uint8_t g_claim[APP_MAX];
 static int g_seq,checks,fail_at,allocations,io_error,missing,load_calls;
 static fs_file_t file;
 static char bytes[]="\177ELF-native-program";
@@ -72,6 +73,13 @@ int main(void) {
         if(p){CHECK(p->used && !strcmp(p->name,"probe"));discard(p);}
         else CHECK(!g_procs[0].us && !g_procs[0].mem);
     }
+    /* a slot another app is being prepared in (loading, not used yet) is not given out */
+    memset(g_procs,0,sizeof(g_procs));
+    file=(fs_file_t){.used=1,.size=sizeof(bytes)};
+    fail_at=0;allocations=0;g_claim[0]=1;
+    app_proc_t* r=prepare("/bin/probe",1,argv,NULL,err,sizeof(err));
+    CHECK(r==&g_procs[1] && r->id==1 && g_claim[0]==1 && !g_claim[1]);
+    discard(r);g_claim[0]=0;
     memset(g_procs,0,sizeof(g_procs));
     for(int kind=0;kind<3;kind++) {
         file=(fs_file_t){.used=kind!=1,.size=sizeof(bytes)};
