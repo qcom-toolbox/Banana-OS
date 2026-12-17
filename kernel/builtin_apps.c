@@ -310,8 +310,7 @@ static void apps_check_task(void) {
         char first[64], msg[160];
         pkg_info_t have;
         if (pkg_get(APPS[i].name, &have) != 0) continue;
-        int bad = pkg_verify(APPS[i].name, 2, first, sizeof(first));
-        fs_evict(0xFFFFFFFFu, 0);                      /* (what it read: not kept in RAM) */
+        int bad = pkg_verify(APPS[i].name, 3, first, sizeof(first));   /* (a piece at a time: the apps keep going) */
         task_sleep_ms(20);
         if (bad <= 0) continue;
         bad_apps++;
