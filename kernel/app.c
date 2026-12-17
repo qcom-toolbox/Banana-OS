@@ -304,6 +304,9 @@ static void pid_clear(int pid, int app) {
     g_pid_thr[pid] = 0;
 }
 
+static volatile uint8_t g_claim[APP_MAX];     /* (prepare, below) */
+static int claim_slot(void);
+
 static app_proc_t* cur(void) {
     int pid = task_current_pid();
     if (pid < 0 || pid >= TASK_MAX || !g_pid_app[pid]) return NULL;
@@ -5539,14 +5542,15 @@ static int a_proc_fork(void) {
     int me = task_current_pid();
     sysframe_t* r = me >= 0 && me < TASK_MAX ? (sysframe_t*)g_sysframe[me] : NULL;
     if (!p || !r || !p->us) return -38;
-    app_proc_t* c = NULL;
-    for (int i = 0; i < APP_MAX; i++) if (!g_procs[i].used) { c = &g_procs[i]; c->id = i; break; }
-    if (!c) return -11;                                  /* EAGAIN: too many processes */
-    int id = c->id;
+    int id = claim_slot();
+    if (id < 0) return -11;                              /* EAGAIN: too many processes */
+    app_proc_t* c = &g_procs[id];
     memset(c, 0, sizeof(*c));
     c->id = id;
     c->used = 1;
     c->zombie = 1;                                      /* (being made: nobody's yet - waits, lists skip it) */
+    __sync_synchronize();
+    g_claim[id] = 0;
     c->pid = -1;
     c->seq = ++g_seq;
     kstrlcpy(c->name, p->name, sizeof(c->name));
@@ -7019,18 +7023,20 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
 #define LOAD_WINDOW (4u << 20)
 
 /* ── programs' code, shared ─────────────────────────────────────────────
- * A program runs from the same code in every process: the pages of its
- * read-only segments that no relocation touches are made once, here, and
- * each process gets them copy-on-write (as a fork's) instead of a copy of
- * its own. They are the program's as it was at its last change (its file's
- * data_gen, with its node and size): a program written again is made anew,
- * and the processes that run the old one keep their pages. (Only the
- * programs of the image's read-only folder were shared: Ladybird, installed
- * as an app in /apps, started 6 times slower.) Ladybird's page process has 131 MB
+ * Ladybird's programs - on the image's read-only folder (/opt/ladybird) or
+ * in its app (/apps/ladybird, kernel/ladybird_app.c) - run from the same
+ * code in every process: the pages of their read-only segments that no
+ * relocation touches are made once, here, and each process gets them
+ * copy-on-write (as a fork's) instead of a copy of its own. They are the
+ * program's as it was at its last change (its file's data_gen, with its node
+ * and size): a program written again is made anew, and the processes that
+ * run the old one keep their pages. (Not every program: the browser's own
+ * workers are loaded before their memory pool is set, and it took their
+ * shared pages for theirs - "browser loader exceeds memory pool".) Ladybird's page process has 131 MB
  * of code: a new page copied all of it, and held a core while it did. A
  * program no process has run for a minute gives its pages back (fs_trim),
  * or at once when memory runs short (the kernel heap's reclaim). */
-#define XT_MAX 32
+#define XT_MAX 16
 typedef struct {
     int used, fi, mnt;
     uint32_t node, size, gen, n, last;
@@ -7073,30 +7079,48 @@ static void xt_cut(uintptr_t* s, uintptr_t* e, uintptr_t qs, uintptr_t qe) {
     else *s = qe;
 }
 
+/* the caller's hold on a shared table: its own copy of it, a reference on
+ * each page (taken under g_xt_lock: the entry may go - pushed out by another
+ * program, or trimmed - before the caller has mapped the pages, which then
+ * went back to the free pages while it mapped them: another process got
+ * them too, and ran someone else's code) */
+static void xt_hold(void** hold, void* const* pages, uint32_t n) {
+    for (uint32_t k = 0; k < n; k++) { hold[k] = pages[k]; if (hold[k]) upage_ref(hold[k]); }
+}
+
+/* the hold given back: after the pages are mapped (each mapping has its own reference) */
+static void xt_release(void** hold, uint32_t n) {
+    for (uint32_t k = 0; hold && k < n; k++) if (hold[k]) upage_free(hold[k]);
+    kfree(hold);
+}
+
 /* the shared pages of file fi's link range first..first+n pages (made now if
- * no process has them): the table, or NULL (then each gets a copy) */
-static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n) {
+ * no process has them): the caller's hold on them (xt_release it), or NULL
+ * (then each gets a copy) */
+static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n) {
+    void** hold = (void**)kmalloc(n * sizeof(void*));
+    if (!hold) return NULL;
     uintptr_t fl = spin_lock_irq(&g_xt_lock);
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* x = &g_xt[i];
         if (x->used && x->fi == fi && x->mnt == file->mnt && x->node == file->node && x->size == file->size &&
             x->gen == file->data_gen && x->first == first && x->n == n) {
             x->last = timer_ms();
-            void* const* pg = x->pages;
+            xt_hold(hold, x->pages, n);
             spin_unlock_irq(&g_xt_lock, fl);
-            return pg;                                    /* (its table stays: the process holds its pages now) */
+            return hold;
         }
     }
     spin_unlock_irq(&g_xt_lock, fl);
     fs_set_code_trim(app_code_trim);                      /* (fs_trim: unused ones give their pages back) */
     xtext_t x = { 1, fi, file->mnt, file->node, file->size, file->data_gen, n, timer_ms(), first, NULL };
     x.pages = (void**)kmalloc(n * sizeof(void*));
-    if (!x.pages) return NULL;
+    if (!x.pages) { kfree(hold); return NULL; }
     memset(x.pages, 0, n * sizeof(void*));
     for (uint32_t k = 0; k < n; k++) {
         if ((k & 255) == 255) task_yield();               /* (the others get turns while it is made) */
         uint8_t* pg = (uint8_t*)upage_alloc();
-        if (!pg) { xt_free(&x); return NULL; }
+        if (!pg) { xt_free(&x); kfree(hold); return NULL; }
         elf_image_read(f, eh, first + (uintptr_t)k * 4096u, 4096, pg);
         const uint64_t* q = (const uint64_t*)pg;
         int zero = 1;
@@ -7105,17 +7129,17 @@ static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, cons
         else x.pages[k] = pg;
     }
     xtext_t old = { 0 };
-    void* const* pg = x.pages;
     fl = spin_lock_irq(&g_xt_lock);
     int slot = -1;
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* y = &g_xt[i];
         if (y->used && y->fi == fi && y->mnt == x.mnt && y->node == x.node && y->size == x.size && y->gen == x.gen &&
             y->first == first && y->n == n) {
-            slot = -2; pg = y->pages; break;              /* (another process made it meanwhile) */
+            slot = -2; xt_hold(hold, y->pages, n); break;    /* (another process made it meanwhile) */
         }
         if (!y->used) { if (slot == -1) slot = i; }
     }
+    if (slot != -2) xt_hold(hold, x.pages, n);
     if (slot == -1) {                                     /* (full: the one used longest ago goes - its users keep their pages) */
         slot = 0;
         for (int i = 1; i < XT_MAX; i++) if (g_xt[i].last - g_xt[slot].last > 0x80000000u) slot = i;
@@ -7125,7 +7149,15 @@ static void* const* xt_get(int fi, const fs_file_t* file, const uint8_t* f, cons
     spin_unlock_irq(&g_xt_lock, fl);
     if (slot == -2) xt_free(&x);
     if (old.used) xt_free(&old);
-    return pg;
+    return hold;
+}
+
+/* 1 if program fi's code is shared (above): Ladybird's, from the image or its app */
+static int shared_program(int fi, const fs_file_t* file) {
+    if (fsdisk_image_mount(file->mnt)) return 1;
+    char path[FS_PATH_LEN];
+    fs_file_path(fi, path, sizeof(path));
+    return !strncmp(path, PKG_DIR "/ladybird/", sizeof(PKG_DIR "/ladybird/") - 1);
 }
 
 /* 64-bit: ELF file f into p's space at `at` (where its lowest segment
@@ -7202,7 +7234,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
      * relocation touches - put now, and the windows below leave them be */
     uintptr_t sh_lo = 0, sh_hi = 0;
     fs_file_t* file = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (file && !((at - lo) & 4095) && !(lo & 4095)) {
+    if (file && shared_program(fi, file) && !((at - lo) & 4095) && !(lo & 4095)) {
         for (unsigned i = 0; i < eh.phnum; i++) {
             phdr_t ph;
             memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
@@ -7222,8 +7254,9 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     }
     if (sh_hi > sh_lo) {
         uint32_t n = (uint32_t)((sh_hi - sh_lo) / 4096u);
-        void* const* pages = xt_get(fi, file, f, &eh, sh_lo, n);
+        void** pages = xt_get(fi, file, f, &eh, sh_lo, n);
         int rc = pages ? uvm_share_pages(p->us, at + (sh_lo - lo), pages, n) : -1;
+        xt_release(pages, n);
         if (rc == -2) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
         if (rc != 0) sh_lo = sh_hi = 0;                          /* (each process its own copy, as before) */
     }
@@ -7372,18 +7405,41 @@ static void creds_inherit(app_proc_t* p, const app_proc_t* parent) {
     } else creds_become(p, session_uid());
 }
 
+/* the slots an app is being prepared in (prepare): not marked used until
+ * it is loaded, and loading it waits for the disk when its program is not
+ * in RAM - another app started meanwhile took the same slot, and the two ran
+ * in each other's memory (the Start menu crashed at the desktop's start when
+ * the programs had not been read at boot) */
+/* a free slot, claimed: its index, or -1 */
+static int claim_slot(void) {
+    for (int i = 0; i < APP_MAX; i++)
+        if (!g_procs[i].used && __sync_bool_compare_and_swap(&g_claim[i], 0, 1)) {
+            if (!g_procs[i].used) return i;
+            g_claim[i] = 0;
+        }
+    return -1;
+}
+
+static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap);
+
 /* reads, loads and prepares an app (slot claimed, not started) */
 static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp, char* err, int ecap) {
+    int id = claim_slot();
+    if (id < 0) { kstrlcpy(err, "too many apps running", (size_t)ecap); return NULL; }
+    app_proc_t* p = prepare_in(id, path, argc, argv, envp, err, ecap);
+    __sync_synchronize();
+    g_claim[id] = 0;                                    /* (used now, or given back) */
+    return p;
+}
+
+static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap) {
     api_init();
     app_proc_t* parent = cur();
     if (!envp) env_for_session();
     int fi = fs_find_file(path);
     if (fi < 0) { kstrlcpy(err, "no such program", (size_t)ecap); return NULL; }
     if (!fs_access_entry(0, fi, 1)) { kstrlcpy(err, "permission denied", (size_t)ecap); return NULL; }   /* (x, for who starts it) */
-    app_proc_t* p = NULL;
-    for (int i = 0; i < APP_MAX; i++) if (!g_procs[i].used) { p = &g_procs[i]; p->id = i; break; }
-    if (!p) { kstrlcpy(err, "too many apps running", (size_t)ecap); return NULL; }
-    int id = p->id;
+    app_proc_t* p = &g_procs[id];
     memset(p, 0, sizeof(*p));
     p->id = id;
     p->seq = ++g_seq;
