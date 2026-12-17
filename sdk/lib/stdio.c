@@ -102,12 +102,17 @@ void funlockfile(FILE* f) {
 
 int __ufd_is(int fd);
 ssize_t __ufd_write(int fd, const void* buf, size_t n, int dontwait);
+void __ufd_rearm(int fd);
 
 /* a write of the system (write() below first writes out stdout / stderr) */
 static long raw_write(int fd, const void* buf, size_t n) {
     if (__ufd_is(fd)) return __ufd_write(fd, buf, n, 0);
     long r = __banana->write(fd, buf, n);
-    if (r < 0) { errno = r < -1 ? (int)-r : EIO; return -1; }     /* (a socket's: -errno) */
+    if (r < 0) {                                                   /* (a socket's: -errno) */
+        errno = r < -1 ? (int)-r : EIO;
+        if (errno == EAGAIN) __ufd_rearm(fd);                      /* (ufd.c: EPOLLET) */
+        return -1;
+    }
     return r;
 }
 

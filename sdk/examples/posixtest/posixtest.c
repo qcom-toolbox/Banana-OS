@@ -782,6 +782,59 @@ static void t_epoll(void) {
     check("epoll_wait woken by an eventfd write from another thread", n == 1 && out[0].data.u64 == 0x1122334455667788ull && took >= 140 && took < 1000, note);
     eventfd_read(ev, &v);
 
+    /* EPOLLET, as tokio and mio use it: an always-ready descriptor (an
+     * eventfd never read, a socket that can be written) is reported once,
+     * then not until something changes - before, every wait returned at
+     * once and such a thread spun */
+    {
+        int e2 = epoll_create1(0), ev2 = eventfd(0, EFD_NONBLOCK);
+        struct epoll_event x = { 0 };
+        x.events = EPOLLIN | EPOLLET;
+        x.data.u64 = 1;
+        epoll_ctl(e2, EPOLL_CTL_ADD, ev2, &x);
+        eventfd_write(ev2, 1);
+        int a1 = epoll_wait(e2, out, 8, 0);
+        long t1 = ms_now();
+        int a2 = epoll_wait(e2, out, 8, 100);            /* (unread, unchanged: it waits) */
+        long w1 = ms_now() - t1;
+        eventfd_write(ev2, 1);
+        int a3 = epoll_wait(e2, out, 8, 0);              /* (written again: an edge) */
+        snprintf(note, sizeof(note), "%d %d (waited %ld ms) %d", a1, a2, w1, a3);
+        check("EPOLLET on an eventfd: once per write, not while it stays set", a1 == 1 && a2 == 0 && w1 >= 90 && a3 == 1, note);
+
+        fcntl(c, F_SETFL, O_NONBLOCK);
+        x.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
+        x.data.u64 = 2;
+        epoll_ctl(e2, EPOLL_CTL_DEL, ev2, NULL);
+        epoll_ctl(e2, EPOLL_CTL_ADD, c, &x);
+        int b1 = epoll_wait(e2, out, 8, 0);
+        unsigned b1ev = out[0].events;
+        t1 = ms_now();
+        int b2 = epoll_wait(e2, out, 8, 100);            /* (still writable, nothing new) */
+        long w2 = ms_now() - t1;
+        send(s, "pong", 4, 0);
+        int b3 = epoll_wait(e2, out, 8, 2000);
+        unsigned b3ev = b3 == 1 ? out[0].events : 0;
+        char tmp[16];
+        while (recv(c, tmp, sizeof(tmp), 0) > 0) {}      /* (read dry: EAGAIN) */
+        send(s, "more", 4, 0);
+        int got_in = 0;
+        for (int k = 0; k < 4 && !got_in; k++)           /* (new data after EAGAIN: reported) */
+            if (epoll_wait(e2, out, 8, 2000) == 1 && (out[0].events & EPOLLIN)) got_in = 1;
+        while (recv(c, tmp, sizeof(tmp), 0) > 0) {}
+        epoll_wait(e2, out, 8, 100);                     /* (what the EAGAIN made new: reported) */
+        t1 = ms_now();
+        int q = epoll_wait(e2, out, 8, 100);
+        long w3 = ms_now() - t1;
+        snprintf(note, sizeof(note), "%d %#x, %d (%ld ms), %d %#x, in %d, quiet %d (%ld ms)", b1, b1ev, b2, w2, b3, b3ev, got_in, q, w3);
+        check("EPOLLET on TCP: writable once, data as it comes, again after EAGAIN, quiet between",
+              b1 == 1 && (b1ev & EPOLLOUT) && b2 == 0 && w2 >= 90 && b3 == 1 && (b3ev & EPOLLIN) && !(b3ev & EPOLLOUT) &&
+              got_in && q == 0 && w3 >= 90, note);
+        epoll_ctl(e2, EPOLL_CTL_DEL, c, NULL);
+        close(ev2);
+        close(e2);
+    }
+
     /* the epoll fd itself in poll() */
     struct pollfd pe = { ep, POLLIN, 0 };
     int p0 = poll(&pe, 1, 0);

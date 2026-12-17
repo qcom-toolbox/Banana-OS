@@ -7669,6 +7669,12 @@ int app_seq(int id) {
     return g_procs[id].seq;
 }
 
+/* timer_ms() when slot id's program started (its exec or fork); 0: no process */
+uint32_t app_started_ms(int id) {
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return 0;
+    return g_procs[id].start_ms ? g_procs[id].start_ms : 1;
+}
+
 uint32_t app_web_generation(int id) {
     return id>=0 && id<APP_MAX && g_procs[id].used && g_procs[id].web_restricted ? (uint32_t)g_procs[id].seq : 0;
 }

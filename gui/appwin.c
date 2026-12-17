@@ -63,7 +63,8 @@ static int      g_drawn_focused;
 static int      g_esc;                /* ESC [ sequence state for the keyboard */
 static mouse_capture_t g_capture = {.win=-1,.owner=-1};
 static uint32_t g_capture_escape;
-static int      g_new_window;         /* a window opened since appwin_take_new() */
+static int      g_new_window;         /* a window opened since appwin_take_new(): 1 in front, -1 behind */
+static volatile uint32_t g_last_click_ms;  /* the desktop saw a mouse button go down (appwin_note_click) */
 
 static int scr_w(void) { const fb_info_t* fi = fb_info(); return fi && fi->width ? (int)fi->width : 800; }
 static int scr_h(void) { const fb_info_t* fi = fb_info(); return fi && fi->height ? (int)fi->height : 600; }
@@ -239,6 +240,22 @@ static int open_win(int owner, const char* title, int w, int h, int app);
 int appwin_open(int owner, const char* title, int w, int h) { return open_win(owner, title, w, h, 0); }
 int appwin_open_app(int app, const char* title, int w, int h) { return open_win(app, title, w, h, 1); }
 
+void appwin_note_click(void) { g_last_click_ms = timer_ms(); }
+
+/* A window that opens late does not take the keyboard from the one in use:
+ * the person typed or clicked since its program started (a slow start, they
+ * went on with something else) and the window in front is not that
+ * program's own - it opens just behind the front window instead. */
+static int open_behind(int owner) {
+    uint32_t st = app_started_ms(owner);
+    if (!st) return 0;
+    uint32_t k = keyboard_last_press_ms(), c = g_last_click_ms;
+    uint32_t last = (int32_t)(k - c) > 0 ? k : c;
+    if (!last || (int32_t)(last - (st + 400)) <= 0) return 0;   /* (the launching key or click: before) */
+    awin_t* f = front();
+    return !(f && g_focused && f->owner == owner);       /* (its own window has the keyboard: in front) */
+}
+
 static int open_win(int owner, const char* title, int w, int h, int app) {
     if (w < 32) w = 32;
     if (h < 16) h = 16;
@@ -270,9 +287,14 @@ static int open_win(int owner, const char* title, int w, int h, int app) {
         if (a->y + outer_h(a) > scr_h() - 28) a->y = scr_h() - 28 - outer_h(a);
         if (a->x < 0) a->x = 0;
         if (a->y < 0) a->y = 0;
-        appwin_release_mouse();
-        g_order[g_norder++] = i;
-        g_new_window = 1;
+        int behind = app ? open_behind(owner) : 0;
+        if (!behind) appwin_release_mouse();
+        if (behind && g_norder > 0) {                      /* (just under the front window) */
+            int top = g_order[g_norder - 1];
+            g_order[g_norder - 1] = i;
+            g_order[g_norder++] = top;
+        } else g_order[g_norder++] = i;
+        g_new_window = behind ? -1 : 1;
         g_gen++;
         return i;
     }

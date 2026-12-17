@@ -48,6 +48,9 @@ ssize_t __ufd_write(int fd, const void* buf, size_t n, int dontwait);
 int __ufd_poll(struct pollfd* fds, nfds_t n, int timeout_ms);
 int __ufd_shutdown(int fd, int how);
 int __ufd_ioctl(int fd, unsigned long req, void* arg);
+void __ufd_rearm(int fd);
+/* (EAGAIN: an EPOLLET set reports fd's next readiness again) */
+static long dry(int fd, long r) { if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) __ufd_rearm(fd); return r; }
 
 int socket(int family, int type, int proto) { NEED_SOCK(-1); return (int)ret(__banana->sock_open(family, type, proto)); }
 int bind(int fd, const struct sockaddr* sa, socklen_t len) { NEED_SOCK(-1); return (int)ret(__banana->sock_bind(fd, sa, (int)len)); }
@@ -62,7 +65,7 @@ int shutdown(int fd, int how) {
 int accept4(int fd, struct sockaddr* sa, socklen_t* len, int flags) {
     NEED_SOCK(-1);
     int l = len ? (int)*len : 0;
-    int r = (int)ret(__banana->sock_accept(fd, sa, len ? &l : NULL));
+    int r = (int)dry(fd, ret(__banana->sock_accept(fd, sa, len ? &l : NULL)));
     if (r >= 0) {
         if (len) *len = (socklen_t)l;
         if (flags & SOCK_NONBLOCK) __banana->sock_ctl(r, 1, 1);
@@ -74,7 +77,7 @@ int accept(int fd, struct sockaddr* sa, socklen_t* len) { return accept4(fd, sa,
 ssize_t sendto(int fd, const void* buf, size_t len, int flags, const struct sockaddr* sa, socklen_t salen) {
     if (__ufd_is(fd)) return __ufd_write(fd, buf, len, (flags & MSG_DONTWAIT) != 0);
     NEED_SOCK(-1);
-    return ret(__banana->sock_send(fd, buf, len, flags, sa, (int)salen));
+    return dry(fd, ret(__banana->sock_send(fd, buf, len, flags, sa, (int)salen)));
 }
 ssize_t send(int fd, const void* buf, size_t len, int flags) { return sendto(fd, buf, len, flags, NULL, 0); }
 
@@ -85,7 +88,7 @@ ssize_t recvfrom(int fd, void* buf, size_t len, int flags, struct sockaddr* sa, 
     }
     NEED_SOCK(-1);
     int l = salen ? (int)*salen : 0;
-    long r = ret(__banana->sock_recv(fd, buf, len, flags, sa, salen ? &l : NULL));
+    long r = dry(fd, ret(__banana->sock_recv(fd, buf, len, flags, sa, salen ? &l : NULL)));
     if (r >= 0 && salen) *salen = (socklen_t)l;
     return r;
 }
@@ -121,7 +124,7 @@ ssize_t sendmsg(int fd, const struct msghdr* m, int flags) {
     ssize_t r;
     if (nfds) {
         long k = __banana->fd_sendfds(fd, b, total, fds, nfds, flags);
-        if (k < 0) { errno = (int)-k; r = -1; } else r = k;
+        if (k < 0) { errno = (int)-k; r = -1; dry(fd, -1); } else r = k;
     } else r = sendto(fd, b, total, flags, m->msg_name, m->msg_namelen);
     free(b);
     return r;
@@ -143,7 +146,7 @@ ssize_t recvmsg(int fd, struct msghdr* m, int flags) {
         nfds = room;
         long k = __banana->fd_recvfds(fd, b, total, fds, &nfds, flags);
         if (k == -88 || k == -95) { nfds = 0; r = -2; }   /* (no socket pair: as recv) */
-        else if (k < 0) { free(b); errno = (int)-k; return -1; }
+        else if (k < 0) { free(b); errno = (int)-k; dry(fd, -1); return -1; }
         else { r = k; if (m->msg_name) nl = 0; }
     }
     /* an echo socket (SOCK_DGRAM, IPPROTO_ICMP: ping): the reply's TTL comes in

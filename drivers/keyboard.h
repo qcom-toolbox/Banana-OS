@@ -48,6 +48,8 @@ int  keyboard_poll_raw(uint8_t* code, int* down, int* e0);
  * PS/2 set 1 or 2, USB, or a Remote Desktop client. 0 for everyone but
  * the lock screen while the screen is locked. */
 int  keyboard_held(int code);
+/* timer_ms() when a key last went down (not its repeats; 0: none yet) */
+uint32_t keyboard_last_press_ms(void);
 /* the key that types c on a US keyboard ('w', '1', ' ', '\n', 27...):
  * WASD stays under the left hand whatever the layout */
 int  keyboard_held_char(int c);

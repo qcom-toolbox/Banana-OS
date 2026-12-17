@@ -82,7 +82,8 @@ void     appwin_activate(int id);               /* restore + raise */
 void     appwin_request_close(int id);          /* as its close button */
 int      appwin_any_visible(void);
 /* 1 once after a window opened (the desktop brings it to the front) */
-int      appwin_take_new(void);
+int      appwin_take_new(void);     /* a window opened since: 1 in front, -1 behind the front one, 0 none */
+void     appwin_note_click(void);    /* a mouse button went down (a window opening later stays behind) */
 
 /* the desktop's popups (win_popup): the Start menu (apps/startmenu), the
  * network panel (apps/nettray) - windows with no frame, hidden until shown,

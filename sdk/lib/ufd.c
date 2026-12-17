@@ -44,6 +44,9 @@ typedef struct {
     uint32_t events;
     uint64_t data;
     int      off;                        /* an EPOLLONESHOT that fired: quiet until EPOLL_CTL_MOD */
+    uint32_t seen;                       /* EPOLLET: what was reported and has stayed ready since */
+    int      seq;                        /* (g_dseq then: one of ours changed since - reported again) */
+    unsigned arm;                        /* (g_arm[fd] then: a system fd ran dry since - again) */
 } uent_t;
 
 typedef struct {
@@ -61,7 +64,11 @@ typedef struct {
 static uobj_t* g_fd[UFD_MAX];
 static volatile int g_lk;                /* 0 free, 1 taken, 2 taken and waited for */
 static volatile int g_seq;               /* bumped (and woken) on every change to ours */
+static volatile int g_dseq;              /* ... to ours' data or ends, not to an epoll set (EPOLLET) */
 static int g_nepoll;
+/* per system descriptor: bumped when a read or write on it found nothing to
+ * do (EAGAIN) - an EPOLLET set reports it again on its next readiness */
+static volatile unsigned g_arm[UFD_BASE];
 
 /* ── the lock, and waiting for a change ───────────────────────────── */
 
@@ -83,8 +90,23 @@ static void unlock(void) {
 }
 
 static void changed(void) {
+    __sync_fetch_and_add(&g_dseq, 1);
     __sync_fetch_and_add(&g_seq, 1);
     __banana->wake(&g_seq, 0);
+}
+
+/* a waiter looks again: an epoll set changed, a system fd ran dry */
+static void poke(void) {
+    __sync_fetch_and_add(&g_seq, 1);
+    __banana->wake(&g_seq, 0);
+}
+
+/* read, write, send, recv, accept on fd found nothing to do (EAGAIN): its
+ * next readiness is a new edge for an EPOLLET set (socket.c, libc.c, stdio.c) */
+void __ufd_rearm(int fd) {
+    if (fd < 0 || fd >= UFD_BASE || !g_nepoll) return;
+    __sync_fetch_and_add(&g_arm[fd], 1);
+    poke();
 }
 
 /* (the lock held) waits up to ms (-1: no limit) for the next change */
@@ -345,7 +367,8 @@ static int epoll_ready(uobj_t* e, int depth) {
 /* poll() over ours and the system's: the system's in slices of SLICE_MS,
  * ours in between; or, with only ours, a wait for the next change. With
  * watch, 0 as soon as *watch is no longer wval (an epoll set changed). */
-static int upoll(struct pollfd* fds, nfds_t n, int timeout_ms, volatile int* watch, int wval) {
+static int upoll(struct pollfd* fds, nfds_t n, int timeout_ms, volatile int* watch, int wval, int seq_stop) {
+    int seq0 = g_seq;
     nfds_t nk = 0;
     for (nfds_t i = 0; i < n; i++) if (fds[i].fd >= 0 && !get(fds[i].fd)) nk++;
     struct pollfd* kf = NULL;
@@ -381,13 +404,14 @@ static int upoll(struct pollfd* fds, nfds_t n, int timeout_ms, volatile int* wat
         }
         if (nu + nkr || !left) { free(kf); return nu + nkr; }
         if (watch && *watch != wval) { free(kf); return 0; }
+        if (seq_stop && g_seq != seq0) { free(kf); return 0; }     /* (EPOLLET: one of ours changed) */
         if (!nk) {
             if (g_seq == seq) __banana->wait(&g_seq, seq, left);
         }
     }
 }
 
-int __ufd_poll(struct pollfd* fds, nfds_t n, int timeout_ms) { return upoll(fds, n, timeout_ms, NULL, 0); }
+int __ufd_poll(struct pollfd* fds, nfds_t n, int timeout_ms) { return upoll(fds, n, timeout_ms, NULL, 0, 0); }
 
 /* ── eventfd ──────────────────────────────────────────────────────── */
 
@@ -477,22 +501,29 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event* ev) {
                 x->events = ev->events;
                 x->data = ev->data.u64;
                 x->off = 0;
+                x->seen = 0;
                 rc = 0;
             }
         } else if (op == EPOLL_CTL_MOD) {
             if (i < 0) errno = ENOENT;
-            else { e->ents[i].events = ev->events; e->ents[i].data = ev->data.u64; e->ents[i].off = 0; rc = 0; }
+            else { e->ents[i].events = ev->events; e->ents[i].data = ev->data.u64; e->ents[i].off = 0; e->ents[i].seen = 0; rc = 0; }
         } else if (op == EPOLL_CTL_DEL) {
             if (i < 0) errno = ENOENT;
             else { e->ents[i] = e->ents[--e->nents]; rc = 0; }
         } else errno = EINVAL;
-        if (rc == 0) { e->gen++; changed(); }
+        if (rc == 0) { e->gen++; poke(); }
     }
     unlock();
     return rc;
 }
 
-/* level-triggered (EPOLLET is taken as that too); EPOLLONESHOT as Linux */
+/* level-triggered, EPOLLONESHOT and EPOLLET as Linux. EPOLLET over poll():
+ * what was reported is left out of the wait while it stays ready (each wait
+ * first looks whether it still is), and reported again once it went away,
+ * once one of ours changed (g_dseq), or once a read or write on a system
+ * descriptor found nothing to do (__ufd_rearm). Without it an always-ready
+ * descriptor - a socket that can be written, a waker's eventfd never read
+ * (tokio, mio) - made every wait return at once: a thread spinning. */
 int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
     if (max <= 0 || !evs) { errno = EINVAL; return -1; }
     lock();
@@ -504,7 +535,7 @@ int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
     struct pollfd* pf = NULL;
     int cap = 0, rc = 0;
     for (;;) {
-        int n = 0, gen = e->gen;
+        int n = 0, gen = e->gen, seq = g_dseq, et = 0;
         if (e->nents > cap) {
             cap = e->nents;
             free(snap);
@@ -514,10 +545,26 @@ int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
             if (!snap || !pf) { errno = ENOMEM; rc = -1; break; }
         }
         for (int i = 0; i < e->nents; i++) {
-            if (e->ents[i].off) continue;
-            snap[n] = e->ents[i];
-            pf[n].fd = snap[n].fd;
-            pf[n].events = (short)(snap[n].events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP));
+            uent_t* x = &e->ents[i];
+            if (x->off) continue;
+            if ((x->events & EPOLLET) && x->seen) {
+                uobj_t* o = get(x->fd);
+                if (o ? x->seq != seq : (x->fd < UFD_BASE && x->arm != g_arm[x->fd])) x->seen = 0;
+                else if (o) x->seen &= (uint32_t)ready(o, (int)x->events, 0);
+                else {                                                /* (still ready? a look, no wait) */
+                    struct pollfd q = { x->fd, (short)(x->events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP)), 0 };
+                    if (__kpoll(&q, 1, 0) >= 0 && !(q.revents & POLLNVAL)) x->seen &= (uint32_t)q.revents;
+                }
+            }
+            snap[n] = *x;
+            if (x->fd < UFD_BASE) snap[n].arm = g_arm[x->fd];        /* (as the wait starts: one meanwhile counts) */
+            pf[n].fd = x->fd;
+            pf[n].events = (short)(x->events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP));
+            if (x->events & EPOLLET) {
+                et = 1;
+                pf[n].events &= (short)~x->seen;
+                if (x->seen & (EPOLLERR | EPOLLHUP)) pf[n].fd = -1;   /* (poll reports those always) */
+            }
             pf[n].revents = 0;
             n++;
         }
@@ -527,7 +574,7 @@ int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
             unsigned took = __banana->ticks_ms() - start;
             left = took >= (unsigned)timeout_ms ? 0 : timeout_ms - (int)took;
         }
-        int r = upoll(pf, (nfds_t)n, left, &e->gen, gen);
+        int r = upoll(pf, (nfds_t)n, left, &e->gen, gen, et);
         lock();
         if (r < 0) { rc = -1; break; }
         int count = 0;
@@ -545,6 +592,12 @@ int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
                 }
                 uent_t* x = &e->ents[at];
                 uint32_t got = (uint32_t)rev & (x->events | EPOLLERR | EPOLLHUP);
+                if (x->events & EPOLLET) {                              /* (only what is new) */
+                    got &= ~x->seen;
+                    x->seen |= (uint32_t)rev;
+                    x->seq = seq;
+                    x->arm = snap[i].arm;
+                }
                 if (!got) continue;
                 if (x->events & EPOLLONESHOT) x->off = 1;
                 evs[count].events = got;

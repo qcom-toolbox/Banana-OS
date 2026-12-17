@@ -34,6 +34,7 @@ int  app_spawn(const char* path, int argc, char** argv, char* err, int ecap);
 int  app_cur_daemon(void);   /* the caller is a service (app_spawn_as) or its child */
 int  app_spawn_as(uint32_t uid, const char* path, int argc, char** argv, char* err, int ecap);
 int  app_seq(int id);
+uint32_t app_started_ms(int id);   /* when its program started (0: no process) */
 int  app_signal(int id, int sig);
 int  app_signal_pgrp(int pgrp, int sig);   /* (its group: a server's children) */      /* (SIGTERM to a server: it ends its own children) */
 

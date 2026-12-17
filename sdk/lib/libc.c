@@ -720,11 +720,12 @@ int __ufd_is(int fd);
 ssize_t __ufd_read(int fd, void* buf, size_t n, int dontwait);
 int __ufd_close(int fd);
 void __ufd_forget(int fd);
+void __ufd_rearm(int fd);
 /* (a socket's errors come as -errno; a file's as -1) */
 ssize_t read(int fd, void* buf, size_t n) {
     if (__ufd_is(fd)) return __ufd_read(fd, buf, n, 0);
     long r = __banana->read(fd, buf, n);
-    if (r < 0) { errno = r < -1 ? (int)-r : EIO; return -1; }
+    if (r < 0) { errno = r < -1 ? (int)-r : EIO; if (errno == EAGAIN) __ufd_rearm(fd); return -1; }
     return r;
 }
 int close(int fd) {

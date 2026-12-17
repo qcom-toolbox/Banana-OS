@@ -9,6 +9,7 @@
 #include "tty.h"
 #include "../usb/usbcore.h"
 #include "utf8.h"
+#include "timer.h"
 #include "audio.h"
 
 #define KB_DATA_PORT    0x60
@@ -607,6 +608,9 @@ static int set2_held_code(uint8_t sc, int e0) {
     return s ? s : -1;
 }
 
+static volatile uint32_t g_last_press_ms;   /* when a key last went down (0: never) */
+uint32_t keyboard_last_press_ms(void) { return g_last_press_ms; }
+
 static void track_held(uint8_t sc) {
     if (sc == 0xE0) { g_held_e0 = 1; return; }
     if (sc == 0xE1 || sc == 0xFA || sc == 0xFE) return;     /* Pause's prefix, ACK, resend */
@@ -622,6 +626,7 @@ static void track_held(uint8_t sc) {
     g_held_e0 = g_held_break = 0;
     if (code < 0) return;
     if (down) {
+        if (!(g_held[code >> 3] & (1u << (code & 7)))) g_last_press_ms = timer_ms();   /* (not a repeat) */
         if (code == 1 && !(g_held[0] & 2)) g_escape_sequence++;
         g_held[code >> 3] |= (uint8_t)(1u << (code & 7));
         g_pressed[code >> 3] |= (uint8_t)(1u << (code & 7));
@@ -993,6 +998,7 @@ void keyboard_readline(char* buf, int maxlen) {
 /* Types text as if from the keyboard (the GUI uses it to start a command
  * in a terminal window it just opened). */
 void keyboard_inject(const char* s) {
+    if (*s) g_last_press_ms = timer_ms();          /* (typed for the person: guikeys, a paste) */
     while (*s) q_push(*s++);
 }
 

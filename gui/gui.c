@@ -975,6 +975,16 @@ static void z_raise(int h) {
     if (g_nz < ZMAX) g_z[g_nz++] = h;
 }
 
+/* h just under the top window (already in the order: left where it is) */
+static void z_under_top(int h) {
+    for (int j = 0; j < g_nz; j++) if (g_z[j] == h) return;
+    if (g_nz >= ZMAX) return;
+    if (!g_nz) { g_z[g_nz++] = h; return; }
+    g_z[g_nz] = g_z[g_nz - 1];
+    g_z[g_nz - 1] = h;
+    g_nz++;
+}
+
 static int z_shown(int h) {
     int k = h >> 8, i = h & 0xFF;
     if (k == WK_TERM) return TERM_SHOWN(&g_terms[i]);
@@ -2987,6 +2997,18 @@ static int nettray_arrow_code(char c) {
 
 /* ── the desktop loop ───────────────────────────────────────────────── */
 
+/* the installed apps' front window has the keyboard: it is in front and no
+ * menu, panel or switcher of the desktop's is open. (One condition for
+ * both places the loop asks: the loop's top said yes and its end no while
+ * the Start menu or the network panel was open - the focus went on and
+ * off every pass, a focus event to the app each time and the whole desktop
+ * drawn again, 27 times a second: Ladybird's processes busy passing those
+ * on, core 0 full, the menu's own process waiting seconds - issue 56) */
+static int appwin_should_focus(void) {
+    return g_front_app == APP_APPWIN && !g_np_open && !g_menu_open && !ctxmenu_is_open() && !g_cb_open &&
+           !ep_is_open() && !g_tv_open && !g_sw_open && !g_bar_kb;
+}
+
 int gui_appwin_focused(void) {
     return gfx_available() && g_gui_enabled && g_front_app == APP_APPWIN && appwin_any_visible() && tty_current() < 0;
 }
@@ -3070,13 +3092,15 @@ static void gui_poll_body(void) {
 
         int mx, my;
         static uint32_t last_frame_ms = 0;
-        static int prev_left = 0;
+        static int prev_left = 0, prev_right_seen = 0;
 
-        if (appwin_take_new()) raise_app(APP_APPWIN);   /* a new app window comes up in front */
+        { int nw = appwin_take_new();                   /* a new app window comes up in front... */
+          if (nw > 0) raise_app(APP_APPWIN);
+          else if (nw < 0) z_under_top(WK_APP << 8 | APP_APPWIN); }   /* ...or, opening late, just behind it */
         z_sync();                                       /* the stacking order: new and closed windows */
         sync_taskbar();
         z_focus();                                      /* the keyboard: the top window shown */
-        appwin_focus(g_front_app == APP_APPWIN);
+        appwin_focus(appwin_should_focus());
         if (g_desk_osd && (int32_t)(timer_ms() - g_desk_osd_until) >= 0) { g_desk_osd = 0; g_osd_text[0] = 0; g_force_redraw = 1; }
 
         /* App windows have no keyboard task of their own:
@@ -3212,7 +3236,7 @@ static void gui_poll_body(void) {
           if (active != was_active || (active && now - last >= 32)) { g_force_redraw = 1; last = now; }
           was_active = active;
         }
-        appwin_focus(g_front_app==APP_APPWIN && !g_np_open && !g_menu_open && !ctxmenu_is_open() && !g_cb_open && !ep_is_open() && !g_tv_open && !g_sw_open && !g_bar_kb);
+        appwin_focus(appwin_should_focus());
 
         if (!g_backbuf_active) {
             if (size_desktop(fi) < 0) {
@@ -3282,6 +3306,8 @@ static void gui_poll_body(void) {
         /* mouse click handling (rising edge) */
         int left = ms.btn_left ? 1 : 0;
         int click = (left && !prev_left);
+        if (click || (ms.btn_right && !prev_right_seen)) appwin_note_click();
+        prev_right_seen = ms.btn_right ? 1 : 0;
         prev_left = left;
         static int prev_right = 0;
         int right = ms.btn_right ? 1 : 0;
