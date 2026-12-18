@@ -192,6 +192,12 @@ def main():
         r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page2.html'", 'sleep 2', 'echo SHOT-typed', 'sleep 3',
         r"guikeys '\n'", 'sleep 80', 'echo SHOT-page2', 'sleep 3',
         r"guikeys '\e[6~'", 'sleep 30', 'echo SHOT-scrolled', 'sleep 3',
+        # the address edited in its middle (issue 58): End, five Left (before ".html"), Backspace takes the 2, a 1
+        # typed there: page1 again
+        r"guikeys '\x0c'", 'sleep 3', r"guikeys '\e[F\e[D\e[D\e[D\e[D\e[D'", 'sleep 1', r"guikeys '\x08'", 'sleep 1', "guikeys 1", 'sleep 2',
+        'echo SHOT-edited', 'sleep 3', r"guikeys '\n'",
+        f's={US}; until grep -q "^win .* Banana test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; '
+        f'do sleep 0.5; done; echo "edit-us $(( {US} - s ))"', 'sleep 10',
         # Ladybird's own history page, answered by the browser process (ports/ladybird/ui/WebUIPages.cpp)
         r"guikeys '\x0c'", 'sleep 3', "guikeys 'about:history'", 'sleep 2', r"guikeys '\n'",
         f's={US}; until grep -q "^win .* History - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; '
@@ -327,6 +333,9 @@ def main():
     def strip_ink(name):
         image = shots.get(name)
         return sum(1 for x in range(8, 420) for y in range(32, 48) if sum(pixel(image, x, y)) < 3 * 150) if image else 0
+    edit_us = num(r'edit-us (\d+)')
+    check(f'address: edited in its middle (End, Left, Backspace, a 1): page1 again ({edit_us} us)',
+          edit_us is not None and edit_us < 120000000)
     check(f'tabs: Ctrl+Shift+T opened a tab, the address typed went there ({num(r"newtab-us (\d+)")} us)',
           num(r'newtab-us (\d+)') is not None and num(r'newtab-us (\d+)') < 180000000 and (num(r'procs2 (\d+)') or 0) >= 2)
     check(f'tabs: two titles in the tab strip, then one ({strip_ink("twotabs")} vs {strip_ink("onetab")} dark pixels)',

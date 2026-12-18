@@ -233,10 +233,7 @@ void BrowserWindow::open_tab_for_typing()
     auto tab = new_tab(WebView::Application::settings().new_tab_page_url(), true);
     if (tab.is_error())
         return;
-    m_address_focused = true;
-    m_address_selected = true;
-    draw_toolbar();
-    bwin_update(&m_window);
+    focus_address(true);
 }
 
 ErrorOr<Tab*> BrowserWindow::new_tab(Optional<URL::URL> url, bool activate, Optional<WebView::CanonicalTraversable&> traversable)
@@ -291,7 +288,8 @@ void BrowserWindow::activate_tab(size_t index)
     if (tab.page_size() != page_size())
         tab.reset_viewport_size(page_size());
     m_address_focused = tab.m_address.is_empty();
-    m_address_selected = false;
+    m_caret = m_anchor = m_address_first = 0;
+    m_address_dragging = m_address_drag_pending = false;
     clear_page();
     draw_chrome();
     draw_page({});
@@ -707,6 +705,85 @@ void BrowserWindow::handle_find_key(int key)
     bwin_update(&m_window);
 }
 
+// ── the address bar's text ─────────────────────────────────────────────
+
+static constexpr int address_text_size = 14;
+
+// (a UTF-8 character's bytes: the start of the one before, or after, a character start)
+static size_t previous_character(ByteString const& text, size_t at)
+{
+    while (at > 0) {
+        --at;
+        if ((static_cast<u8>(text[at]) & 0xC0) != 0x80)
+            break;
+    }
+    return at;
+}
+
+static size_t next_character(ByteString const& text, size_t at)
+{
+    if (at >= text.length())
+        return text.length();
+    ++at;
+    while (at < text.length() && (static_cast<u8>(text[at]) & 0xC0) == 0x80)
+        ++at;
+    return at;
+}
+
+// (a word: letters, digits, and the characters beyond ASCII; an address's / . : ? & = # - between)
+static bool is_word_byte(char c)
+{
+    auto b = static_cast<u8>(c);
+    return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80;
+}
+
+static size_t previous_word(ByteString const& text, size_t at)
+{
+    while (at > 0 && !is_word_byte(text[at - 1]))
+        --at;
+    while (at > 0 && is_word_byte(text[at - 1]))
+        --at;
+    return at;
+}
+
+static size_t next_word(ByteString const& text, size_t at)
+{
+    while (at < text.length() && !is_word_byte(text[at]))
+        ++at;
+    while (at < text.length() && is_word_byte(text[at]))
+        ++at;
+    return at;
+}
+
+static int text_width(ByteString const& text, size_t from, size_t to)
+{
+    if (to <= from)
+        return 0;
+    auto part = text.substring(from, to - from);
+    return banana_font_width(BANANA_FONT_SANS, address_text_size, part.characters());
+}
+
+// (the end of the part from `first` that fits in `room` pixels)
+static size_t fitting_end(ByteString const& text, size_t first, int room)
+{
+    size_t end = first;
+    while (end < text.length()) {
+        auto next = next_character(text, end);
+        if (text_width(text, first, next) > room)
+            break;
+        end = next;
+    }
+    return end;
+}
+
+static int draw_part(bwin_t& window, ByteString const& text, size_t from, size_t to, int x, int y, unsigned color)
+{
+    if (to <= from)
+        return x;
+    auto part = text.substring(from, to - from);
+    return bwin_font(&window, x, y, BANANA_FONT_SANS, address_text_size, part.characters(), color);
+}
+
 void BrowserWindow::draw_chrome()
 {
     draw_tab_strip();
@@ -799,19 +876,45 @@ void BrowserWindow::draw_toolbar()
         return;
     }
 
-    // The end of a long address, which is the part being typed.
-    ByteString shown = tab ? tab->m_address : ByteString {};
-    int const text_size = 14;
+    int const text_y = rect.y() + (rect.height() - address_text_size) / 2 - 1;
+    int const text_x = rect.x() + 6;
     int const room = rect.width() - 12;
-    while (!shown.is_empty() && banana_font_width(BANANA_FONT_SANS, text_size, shown.characters()) > room)
-        shown = shown.substring(1);
-    if (m_address_focused && m_address_selected && !shown.is_empty())
-        bwin_fill_rect(&m_window, rect.x() + 5, rect.y() + 3, min(room + 2, banana_font_width(BANANA_FONT_SANS, text_size, shown.characters()) + 2), rect.height() - 6, selection_color);
-    int text_x = bwin_font(&m_window, rect.x() + 6, rect.y() + (rect.height() - text_size) / 2 - 1, BANANA_FONT_SANS, text_size,
-        shown.is_empty() && !m_address_focused ? "Type an address" : shown.characters(),
-        shown.is_empty() && !m_address_focused ? dim_text_color : text_color);
-    if (m_address_focused)
-        bwin_fill_rect(&m_window, text_x + 1, rect.y() + 4, 1, rect.height() - 8, text_color);
+    ByteString const& text = tab ? tab->m_address : ByteString::empty();
+
+    if (!m_address_focused) {
+        if (text.is_empty()) {
+            bwin_font(&m_window, text_x, text_y, BANANA_FONT_SANS, address_text_size, "Search or type an address", dim_text_color);
+            return;
+        }
+        // The start of the address, its host in the text's colour and the rest dimmed (where the page is from, as
+        // other browsers show it).
+        size_t end = fitting_end(text, 0, room);
+        size_t host_from = 0, host_to = end;
+        if (auto scheme = text.find("://"sv); scheme.has_value() && *scheme < end) {
+            host_from = *scheme + 3;
+            host_to = host_from;
+            while (host_to < end && text[host_to] != '/' && text[host_to] != '?' && text[host_to] != '#')
+                ++host_to;
+        }
+        int x = text_x;
+        x = draw_part(m_window, text, 0, host_from, x, text_y, dim_text_color);
+        x = draw_part(m_window, text, host_from, host_to, x, text_y, text_color);
+        draw_part(m_window, text, host_to, end, x, text_y, dim_text_color);
+        return;
+    }
+
+    address_scroll_to_caret();
+    size_t first = m_address_first;
+    size_t end = fitting_end(text, first, room);
+    size_t from = min(m_caret, m_anchor), to = max(m_caret, m_anchor);
+    if (from < to && from < end && to > first) {
+        int left = text_x + text_width(text, first, max(from, first));
+        int right = text_x + text_width(text, first, min(to, end));
+        bwin_fill_rect(&m_window, left, rect.y() + 3, max(1, right - left + 1), rect.height() - 6, selection_color);
+    }
+    draw_part(m_window, text, first, end, text_x, text_y, text_color);
+    if (from == to && m_caret >= first && m_caret <= end)
+        bwin_fill_rect(&m_window, text_x + text_width(text, first, m_caret), rect.y() + 4, 1, rect.height() - 8, text_color);
 }
 
 void BrowserWindow::clear_page()
@@ -963,7 +1066,7 @@ void BrowserWindow::handle_event(banana_event_t const& event)
             return;
         }
         if (event.y < chrome_height) {
-            handle_toolbar_click(event.x);
+            handle_toolbar_click(event.x, event.button);
             return;
         }
         if (m_address_focused) {
@@ -991,6 +1094,8 @@ void BrowserWindow::handle_event(banana_event_t const& event)
     }
 
     case BANANA_EV_MOUSE_UP: {
+        // (the end of a selection with the mouse in the address)
+        m_address_dragging = m_address_drag_pending = false;
         auto button = mouse_button(event.button);
         if (!has_flag(m_held_mouse_buttons, button))
             return;
@@ -1010,6 +1115,13 @@ void BrowserWindow::handle_event(banana_event_t const& event)
                 bwin_update(&m_window);
             }
             return;
+        }
+        if (m_address_dragging || m_address_drag_pending) {
+            if (event.buttons & 1) {
+                address_mouse_drag(event.x);
+                return;
+            }
+            m_address_dragging = m_address_drag_pending = false;
         }
         // A drag that leaves the page keeps going at its edge.
         if (in_page.y() < 0 && m_held_mouse_buttons == MouseButton::None)
@@ -1090,7 +1202,7 @@ void BrowserWindow::handle_tab_strip_click(int x, int button)
         open_tab_for_typing();
 }
 
-void BrowserWindow::handle_toolbar_click(int x)
+void BrowserWindow::handle_toolbar_click(int x, int button_pressed)
 {
     auto* tab = active_tab();
     int button = x / (button_width + button_margin);
@@ -1109,14 +1221,8 @@ void BrowserWindow::handle_toolbar_click(int x)
         open_menu();
         return;
     }
-    if (x >= address_rect().x() && x < address_rect().right()) {
-        if (m_find_active)
-            end_find();
-        m_address_focused = true;
-        m_address_selected = true;
-        draw_toolbar();
-        bwin_update(&m_window);
-    }
+    if (x >= address_rect().x() && x < address_rect().right())
+        address_mouse_down(x, button_pressed);
 }
 
 // The browser's keys that work wherever the keyboard is (the page, the address, find): tabs and windows.
@@ -1125,49 +1231,324 @@ static bool is_control_letter(int key, int letter)
     return key == letter || key == letter - 'a' + 'A' || key == letter - 'a' + 1;
 }
 
+void BrowserWindow::focus_address(bool select_all)
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return;
+    if (m_find_active)
+        end_find();
+    m_address_focused = true;
+    m_caret = tab->m_address.length();
+    m_anchor = select_all ? 0 : m_caret;
+    m_address_first = 0;
+    m_address_undo = tab->m_address;
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+// (the character start nearest to x, in the window)
+size_t BrowserWindow::address_offset_at(int x)
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return 0;
+    auto const& text = tab->m_address;
+    int origin = address_rect().x() + 6;
+    size_t at = min(m_address_first, text.length());
+    if (x <= origin)
+        return at;
+    int left = 0;
+    while (at < text.length()) {
+        auto next = next_character(text, at);
+        int right = text_width(text, m_address_first, next);
+        if (x < origin + (left + right) / 2)
+            return at;
+        left = right;
+        at = next;
+    }
+    return text.length();
+}
+
+void BrowserWindow::address_mouse_down(int x, int button)
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return;
+    // (the first click selects the whole address, as other browsers do: typing replaces it; a drag selects from
+    // where it began)
+    if (!m_address_focused || m_find_active) {
+        focus_address(true);
+        m_address_drag_pending = button == 1;
+        m_address_press_x = x;
+        m_address_clicks = 0;
+        return;
+    }
+    if (button != 1)
+        return;
+    auto now = MonotonicTime::now();
+    if (now - m_address_click_time < double_click_interval && abs(x - m_address_click_x) <= double_click_distance)
+        m_address_clicks = m_address_clicks >= 3 ? 1 : m_address_clicks + 1;
+    else
+        m_address_clicks = 1;
+    m_address_click_time = now;
+    m_address_click_x = x;
+
+    auto const& text = tab->m_address;
+    auto at = address_offset_at(x);
+    if (m_address_clicks == 2) {
+        // (a word, or the run of other characters there)
+        size_t from = at, to = at;
+        bool word = at < text.length() ? is_word_byte(text[at]) : (at > 0 && is_word_byte(text[at - 1]));
+        while (from > 0 && is_word_byte(text[from - 1]) == word)
+            --from;
+        while (to < text.length() && is_word_byte(text[to]) == word)
+            ++to;
+        m_anchor = from;
+        m_caret = to;
+    } else if (m_address_clicks == 3) {
+        m_anchor = 0;
+        m_caret = text.length();
+    } else {
+        m_caret = at;
+        if ((modifiers() & KeyModifier::Mod_Shift) == 0)
+            m_anchor = at;
+        m_address_dragging = true;
+    }
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::address_mouse_drag(int x)
+{
+    auto* tab = active_tab();
+    if (!tab || !m_address_focused)
+        return;
+    if (m_address_drag_pending) {
+        if (abs(x - m_address_press_x) < 4)
+            return;
+        m_address_drag_pending = false;
+        m_address_dragging = true;
+        m_anchor = address_offset_at(m_address_press_x);
+    }
+    // (past the bar's left edge the address scrolls back; past its right, on)
+    if (x < address_rect().x() + 6 && m_address_first > 0)
+        m_address_first = previous_character(tab->m_address, m_address_first);
+    auto at = address_offset_at(x);
+    if (at == m_caret)
+        return;
+    m_caret = at;
+    draw_toolbar();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::address_scroll_to_caret()
+{
+    auto* tab = active_tab();
+    if (!tab)
+        return;
+    auto const& text = tab->m_address;
+    m_caret = min(m_caret, text.length());
+    m_anchor = min(m_anchor, text.length());
+    m_address_first = min(m_address_first, m_caret);
+    int room = address_rect().width() - 12;
+    while (m_address_first < m_caret && text_width(text, m_address_first, m_caret) > room)
+        m_address_first = next_character(text, m_address_first);
+    // (no empty room at the end while there is more before)
+    while (m_address_first > 0 && text_width(text, previous_character(text, m_address_first), text.length()) <= room)
+        m_address_first = previous_character(text, m_address_first);
+}
+
+void BrowserWindow::address_replace(size_t from, size_t to, StringView inserted)
+{
+    auto* tab = active_tab();
+    auto& text = tab->m_address;
+    from = min(from, text.length());
+    to = clamp(to, from, text.length());
+    m_address_undo = text;
+    StringBuilder builder;
+    builder.append(text.view().substring_view(0, from));
+    builder.append(inserted);
+    builder.append(text.view().substring_view(to));
+    text = builder.to_byte_string();
+    m_caret = m_anchor = from + inserted.length();
+}
+
+// What is typed at the end of the address is completed from the pages visited: the rest of the first site (or,
+// once a / is typed, address) that begins with it, with or without its https:// and www., comes selected after
+// the caret, so that typing on replaces it, Backspace takes it away and Enter goes there.
+void BrowserWindow::address_complete()
+{
+    auto* tab = active_tab();
+    auto& text = tab->m_address;
+    if (text.is_empty() || m_caret != text.length() || m_anchor != m_caret || text.contains(' '))
+        return;
+    auto typed = text.view();
+    auto entries = history_store().autocomplete_entries(typed, 8);
+    for (auto const& entry : entries) {
+        auto url = entry.url.bytes_as_string_view();
+        for (auto prefix : { ""sv, "https://"sv, "http://"sv, "https://www."sv, "http://www."sv, "www."sv }) {
+            if (!url.starts_with(prefix))
+                continue;
+            auto rest = url.substring_view(prefix.length());
+            // (the site's name until a / is typed, then the whole address, as Firefox does)
+            if (!typed.contains('/')) {
+                if (auto slash = rest.find('/'); slash.has_value())
+                    rest = rest.substring_view(0, *slash);
+            }
+            if (rest.length() <= typed.length() || !rest.starts_with(typed, CaseSensitivity::CaseInsensitive))
+                continue;
+            auto completion = rest.substring_view(typed.length());
+            StringBuilder builder;
+            builder.append(typed);
+            builder.append(completion);
+            text = builder.to_byte_string();
+            m_anchor = typed.length();
+            m_caret = text.length();
+            return;
+        }
+    }
+}
+
 void BrowserWindow::handle_address_key(int key)
 {
     auto* tab = active_tab();
-    bool replace = exchange(m_address_selected, false);
+    auto& text = tab->m_address;
+    m_caret = min(m_caret, text.length());
+    m_anchor = min(m_anchor, text.length());
+    auto held = modifiers();
+    bool ctrl = (held & KeyModifier::Mod_Ctrl) != 0;
+    bool shift = (held & KeyModifier::Mod_Shift) != 0;
+    bool alt = (held & KeyModifier::Mod_Alt) != 0;
+    size_t from = min(m_caret, m_anchor), to = max(m_caret, m_anchor);
+    bool selected = from != to;
+    // (the caret moves; with Shift the selection goes along)
+    auto move_to = [&](size_t at) {
+        m_caret = at;
+        if (!shift)
+            m_anchor = at;
+    };
+
     switch (key) {
     case '\n':
     case '\r':
         m_address_focused = false;
-        open_url(tab->m_address);
+        open_url(text);
         return;
     case 27:
-        m_address_focused = false;
-        tab->m_address = tab->displayed_url().serialize().to_byte_string();
-        break;
-    case 8: {
-        if (replace) {
-            tab->m_address = {};
-            break;
+        // (the first Escape puts the page's address back; the next leaves the bar)
+        if (auto shown = tab->displayed_url().serialize().to_byte_string(); text != shown && !shown.is_empty()) {
+            text = shown;
+            m_anchor = 0;
+            m_caret = text.length();
+        } else {
+            m_address_focused = false;
         }
-        // (one whole UTF-8 character)
-        auto length = tab->m_address.length();
-        while (length > 0) {
-            --length;
-            if ((static_cast<u8>(tab->m_address[length]) & 0xC0) != 0x80)
-                break;
-        }
-        tab->m_address = tab->m_address.substring(0, length);
         break;
-    }
-    default:
-        if ((modifiers() & KeyModifier::Mod_Ctrl) != 0 || (key >= 1 && key <= 26 && key != 9)) {
-            // (Ctrl + a key: the browser's, as on the page)
+    case 8:
+    case 127:
+        // (Backspace: the selection, else the character before; with Ctrl - or as 127, Ctrl+Backspace - the word)
+        if (selected)
+            address_replace(from, to, {});
+        else if (m_caret > 0)
+            address_replace(ctrl || key == 127 ? previous_word(text, m_caret) : previous_character(text, m_caret), m_caret, {});
+        break;
+    case BANANA_KEY_DELETE:
+        if (selected)
+            address_replace(from, to, {});
+        else if (m_caret < text.length())
+            address_replace(m_caret, ctrl ? next_word(text, m_caret) : next_character(text, m_caret), {});
+        break;
+    case BANANA_KEY_LEFT:
+        if (alt) {
             handle_page_key(key);
             return;
         }
-        if (auto code_point = text_code_point(key); code_point != 0) {
-            StringBuilder builder;
-            if (!replace)
-                builder.append(tab->m_address);
-            builder.append_code_point(code_point);
-            tab->m_address = builder.to_byte_string();
-        }
+        if (selected && !shift)
+            m_caret = m_anchor = from;
+        else
+            move_to(ctrl ? previous_word(text, m_caret) : previous_character(text, m_caret));
         break;
+    case BANANA_KEY_RIGHT:
+        if (alt) {
+            handle_page_key(key);
+            return;
+        }
+        if (selected && !shift)
+            m_caret = m_anchor = to;
+        else
+            move_to(ctrl ? next_word(text, m_caret) : next_character(text, m_caret));
+        break;
+    case BANANA_KEY_HOME:
+    case BANANA_KEY_UP:
+        move_to(0);
+        break;
+    case BANANA_KEY_END:
+    case BANANA_KEY_DOWN:
+        move_to(text.length());
+        break;
+    default: {
+        // (Ctrl + a letter may come as the letter with Ctrl held, or as its control character: Ctrl+A as 1)
+        int letter = 0;
+        if (key >= 1 && key <= 26 && key != 9)
+            letter = 'a' + key - 1;
+        else if (ctrl && !alt && key >= 'a' && key <= 'z')
+            letter = key;
+        else if (ctrl && !alt && key >= 'A' && key <= 'Z')
+            letter = key - 'A' + 'a';
+        if (letter != 0) {
+            switch (letter) {
+            case 'a':
+                m_anchor = 0;
+                m_caret = text.length();
+                break;
+            case 'c':
+            case 'x':
+                if (!selected)
+                    return;
+                banana_copy(text.substring(from, to - from).characters());
+                if (letter == 'x')
+                    address_replace(from, to, {});
+                break;
+            case 'v': {
+                // (the clipboard's text on one line: its line breaks and tabs as spaces, and trimmed)
+                StringBuilder pasted;
+                for (auto const* p = banana_paste(); p && *p; ++p)
+                    pasted.append(*p == '\n' || *p == '\r' || *p == '\t' ? ' ' : *p);
+                auto line = pasted.to_byte_string().trim_whitespace();
+                if (line.is_empty())
+                    return;
+                address_replace(from, to, line);
+                break;
+            }
+            case 'z': {
+                auto before = exchange(text, m_address_undo);
+                m_address_undo = move(before);
+                m_anchor = m_caret = text.length();
+                break;
+            }
+            default:
+                // (the browser's other keys, as on the page)
+                handle_page_key(key);
+                return;
+            }
+            break;
+        }
+        if (ctrl) {
+            handle_page_key(key);
+            return;
+        }
+        auto code_point = text_code_point(key);
+        if (code_point == 0)
+            return;
+        StringBuilder builder;
+        builder.append_code_point(code_point);
+        bool at_end = to == text.length();
+        address_replace(from, to, builder.string_view());
+        if (at_end)
+            address_complete();
+        break;
+    }
     }
     draw_toolbar();
     bwin_update(&m_window);
@@ -1258,10 +1639,7 @@ void BrowserWindow::handle_page_key(int key)
         return;
     }
     if (ctrl && is_control_letter(key, 'l')) {
-        m_address_focused = true;
-        m_address_selected = true;
-        draw_toolbar();
-        bwin_update(&m_window);
+        focus_address(true);
         return;
     }
     if (ctrl && is_control_letter(key, 'r')) {

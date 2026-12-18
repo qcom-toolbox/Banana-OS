@@ -105,7 +105,7 @@ private:
     void handle_event(banana_event_t const&);
     void handle_page_key(int key);
     void handle_address_key(int key);
-    void handle_toolbar_click(int x);
+    void handle_toolbar_click(int x, int button);
     void handle_tab_strip_click(int x, int button);
     void page_resized();
     void update_title();
@@ -116,6 +116,16 @@ private:
     void draw_page(Optional<Gfx::IntRect> damage);
     void clear_page();
     Gfx::IntRect address_rect() const;
+
+    // The address bar's editing: the keyboard there (handle_address_key), the mouse (a click puts the caret, a drag
+    // or a double click selects), the part shown of a long address.
+    void focus_address(bool select_all);
+    void address_mouse_down(int x, int button);
+    void address_mouse_drag(int x);
+    size_t address_offset_at(int x);
+    void address_replace(size_t from, size_t to, StringView text);
+    void address_complete();
+    void address_scroll_to_caret();
 
     // the tab strip: the tabs (each with its close button) and the + button
     int tab_width() const;
@@ -155,8 +165,20 @@ private:
     bool m_window_focused { true };
 
     bool m_address_focused { false };
-    // (just focused: the whole address is selected, and what is typed replaces it)
-    bool m_address_selected { false };
+    // The address being edited: the caret and the other end of the selection (byte offsets in the tab's m_address,
+    // at characters' starts; the same when nothing is selected), the first character shown (a long address scrolls
+    // to keep the caret in sight), the mouse selecting, the clicks counted (a double click selects a word, a triple
+    // the address), and the address before the last change (Ctrl+Z).
+    size_t m_caret { 0 };
+    size_t m_anchor { 0 };
+    size_t m_address_first { 0 };
+    bool m_address_dragging { false };
+    bool m_address_drag_pending { false };
+    int m_address_press_x { 0 };
+    MonotonicTime m_address_click_time { MonotonicTime::now_coarse() };
+    int m_address_click_x { -100 };
+    int m_address_clicks { 0 };
+    ByteString m_address_undo;
 
     bool m_menu_open { false };
     int m_menu_hover { -1 };
