@@ -137,7 +137,9 @@ static void vmmouse_poll(void) {
         bd(BD_MOUSE_DATA, 4, &r);
         uint32_t st = r.ax;
         int buttons = ((st & VMM_LEFT) ? 1 : 0) | ((st & VMM_RIGHT) ? 2 : 0) | ((st & VMM_MIDDLE) ? 4 : 0);
-        int z = (int32_t)r.dx;
+        /* the wheel: a signed byte, + toward the user as PS/2's (Linux: -(s8)z for REL_WHEEL) - read whole,
+         * a turn away from the user (0xFF) was 255 notches the other way */
+        int z = (int8_t)(r.dx & 0xFFu);
         static int src;
         if(st & VMM_RELATIVE_PACKET)mouse_inject_src(mouse_src(&src),(int32_t)r.bx,(int32_t)r.cx,buttons);
         else mouse_inject_abs_src(mouse_src(&src), (int)(r.bx & 0xFFFFu), (int)(r.cx & 0xFFFFu), buttons);

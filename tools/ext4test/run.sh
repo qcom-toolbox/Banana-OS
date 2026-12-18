@@ -18,6 +18,11 @@ echo "== made, used, mounted again (${1:-300} MB)"
 "$T/host" "$T/fs.img" "${1:-300}"
 "$E2FSCK" -fn "$T/fs.img"
 
+echo "== a download: 8 KiB writes at a file's end, another file growing beside it (issue 59)"
+gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/append" append.c "$T/ext4.c"
+"$T/append" "$T/ap.img" 300
+"$E2FSCK" -fn "$T/ap.img"
+
 echo "== a cut after the commit block (stage 4): replayed by the mount"
 "$T/crash" "$T/c.img" 0 4
 "$T/crash" "$T/c.img" 1 4

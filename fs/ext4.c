@@ -567,7 +567,10 @@ static void put_idx(uint8_t* e, uint32_t lblk, uint32_t blk) {
 /* the list back as a tree in the inode; the old tree's blocks freed and
  * i_blocks counted again. 0, or -1 (the disk is full) */
 static int emap_store(raw_inode_t* in, emap_t* m) {
-    uint32_t goal = m->n ? m->e[0].pblk : 0;
+    /* (a block more for the tree: at the start of the file's first group, not after its data - there it took the
+     *  block the file's next write wanted, and each write of a growing file made one more extent: a download of
+     *  200 MB had thousands, and every write stored them all - issue 59) */
+    uint32_t goal = m->n ? m->e[0].pblk / BPG * BPG : 0;
     uint32_t* old = m->tree;
     uint32_t nold = m->ntree;
     m->tree = 0;
@@ -585,12 +588,15 @@ static int emap_store(raw_inode_t* in, emap_t* m) {
         uint32_t nidx = nleaf <= 4 ? 0 : (nleaf + LEAF_MAX - 1) / LEAF_MAX;
         uint32_t* leaf = nidx > 4 ? 0 : (uint32_t*)kmalloc((nleaf + nidx) * sizeof(uint32_t));
         if (!leaf) { rc = -1; goto out; }
+        /* the tree's old blocks hold the new one (a write that grows the file stores it again each time) */
+        uint32_t reuse = nold < nleaf + nidx ? nold : nleaf + nidx;
         for (uint32_t k = 0; k < nleaf + nidx; k++) {
-            uint32_t got;
-            leaf[k] = balloc(goal, 1, &got);
-            if (!got) { for (uint32_t j = 0; j < k; j++) bfree(leaf[j], 1); kfree(leaf); m->ntree = 0; rc = -1; goto out; }
+            uint32_t got = 1;
+            leaf[k] = k < reuse ? old[k] : balloc(goal, 1, &got);
+            if (!got) { for (uint32_t j = reuse; j < k; j++) bfree(leaf[j], 1); kfree(leaf); m->ntree = 0; rc = -1; goto out; }
             tree_push(m, leaf[k]);
         }
+        for (uint32_t k = 0; k < reuse; k++) old[k] = 0;      /* (in use again: not freed below) */
         for (uint32_t k = 0; k < nleaf; k++) {
             cblk_t* c = cmeta(leaf[k], 1);
             if (!c) { rc = -1; break; }
@@ -619,7 +625,7 @@ static int emap_store(raw_inode_t* in, emap_t* m) {
         kfree(leaf);
     }
 out:
-    for (uint32_t i = 0; i < nold; i++) bfree(old[i], 1);
+    for (uint32_t i = 0; i < nold; i++) if (old[i]) bfree(old[i], 1);
     kfree(old);
     set_blocks(in, (data + m->ntree) * SPB);
     return rc;
@@ -786,19 +792,30 @@ static int do_write(raw_inode_t* in, emap_t* m, uint32_t ino, uint64_t off, cons
                 if (prev) goal = prev + 1;
             }
             if (!goal) goal = ((ino - 1) / g_ipg) * BPG;
+            /* A file that grows at its end (a download: a few KiB a write) gets the blocks after these ahead, an
+             * eighth of its size up to 1 MiB, as not written yet (ext4's unwritten extents, as fallocate's): the
+             * next writes fill them in a row, the file stays in a few extents, though other files grow beside it */
+            uint32_t ahead = 0;
+            if (!meta && (uint64_t)lblk * BS >= old_size && old_size >= 16u * BS && run > need) {
+                ahead = (uint32_t)(old_size / BS / 8);
+                if (ahead > 256) ahead = 256;
+                if (ahead > run - need) ahead = run - need;
+            }
             uint32_t got;
-            pblk = balloc(goal, need, &got);
+            pblk = balloc(goal, need + ahead, &got);
             if (!got) {
                 if (done && off + done > old_size) set_size(in, off + done);
                 return -1;
             }
-            if (emap_add(m, lblk, pblk, got, 0) != 0) {
+            uint32_t written = got < need ? got : need;
+            if (emap_add(m, lblk, pblk, written, 0) != 0 || (got > written && emap_add(m, lblk + written, pblk + written, got - written, 1) != 0)) {
+                emap_cut(m, lblk, written, 0);
                 bfree(pblk, got);
                 if (done && off + done > old_size) set_size(in, off + done);
                 return -1;
             }
             *changed = 1;
-            run = got;
+            run = written;
             fresh_blk = 1;
         } else if (unw) {
             uint32_t n = span < run ? span : run;
