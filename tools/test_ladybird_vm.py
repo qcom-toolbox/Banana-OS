@@ -147,6 +147,7 @@ def main():
         serve.mkdir()
         (serve / 'page1.html').write_text(PAGE1)
         (serve / 'page2.html').write_text(PAGE2)
+        (serve / 'file.bin').write_bytes(bytes(range(256)) * 11718 + bytes(192))
         (serve / 'page3.html').write_text(PAGE3)
         (serve / 'page4.html').write_text(PAGE4)
         shutil.copy(ROOT / 'tools/tests/media/red-440.webm', serve / 'red-440.webm')
@@ -220,6 +221,17 @@ def main():
         f's={US}; until grep -q "^win .* typed:@..* - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; do sleep 0.5; done; '
         'grep "^win .* typed:" /proc/sysload | sed "s/^/altgr-title: /"',
         'keyboardctl US', 'sleep 2',
+        # the clipboard is the system's: text from `clip` pasted into the page's field (Ctrl+V), the field's text
+        # copied (Ctrl+A, Ctrl+C) and the address (Ctrl+L, Ctrl+C) read back with `clip -p`
+        "clip 'pasted'", r"guikeys '\x16'",
+        f's={US}; until grep -q "^win .* typed:@.*pasted - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; do sleep 0.5; done; echo "paste-us $(( {US} - s ))"',
+        r"guikeys '\x01'", 'sleep 1', r"guikeys '\x03'", 'sleep 2', 'echo "clip-page $(clip -p)"',
+        r"guikeys '\x0c'", 'sleep 2', r"guikeys '\x03'", 'sleep 2', 'echo "clip-address $(clip -p)"', r"guikeys '\e'", 'sleep 1', r"guikeys '\e'", 'sleep 1',
+        # a download: a file the page cannot show goes to ~/Downloads, and about:downloads lists it
+        r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/file.bin'", 'sleep 2', r"guikeys '\n'",
+        f's={US}; until [ "$(stat -c %s /home/banana/Downloads/file.bin 2>/dev/null)" = 3000000 ] || [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.5; done; '
+        'echo "download-us $(( ${EPOCHREALTIME/./} - s )) $(ls -la /home/banana/Downloads/ | tail -n +2 | tr -s " " | cut -d" " -f5,9 | tr "\\n" " ")"',
+        r"guikeys '\x0c'", 'sleep 3', "guikeys 'about:downloads'", 'sleep 2', r"guikeys '\n'", 'sleep 20', 'echo SHOT-downloads', 'sleep 3',
         # video and sound: the page plays its video when a key is pressed
         r"guikeys '\x0c'", 'sleep 3', f"guikeys '{url}/page4.html'", 'sleep 2', r"guikeys '\n'",
         f's={US}; until grep -q "^win .* Media test - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 120000000 ]; do sleep 0.5; done; echo "media-page-us $(( {US} - s ))"',
@@ -336,6 +348,13 @@ def main():
     edit_us = num(r'edit-us (\d+)')
     check(f'address: edited in its middle (End, Left, Backspace, a 1): page1 again ({edit_us} us)',
           edit_us is not None and edit_us < 120000000)
+    paste_us = num(r'paste-us (\d+)')
+    check(f'clipboard: text from `clip` pasted into the page ({paste_us} us)', paste_us is not None and paste_us < 60000000)
+    check('clipboard: the field copied (Ctrl+A, Ctrl+C) is the system clipboard', re.search(r'clip-page @.*pasted', text) is not None)
+    check('clipboard: the address copied (Ctrl+L, Ctrl+C)', re.search(r'clip-address http://10\.0\.2\.2:\d+/page3\.html', text) is not None)
+    dl = re.search(r'download-us (\d+) (.*)', text)
+    check(f'download: file.bin in ~/Downloads ({dl.group(1) if dl else None} us: {dl.group(2).strip() if dl else ""})',
+          dl is not None and int(dl.group(1)) < 120000000 and '3000000 file.bin' in dl.group(2))
     check(f'tabs: Ctrl+Shift+T opened a tab, the address typed went there ({num(r"newtab-us (\d+)")} us)',
           num(r'newtab-us (\d+)') is not None and num(r'newtab-us (\d+)') < 180000000 and (num(r'procs2 (\d+)') or 0) >= 2)
     check(f'tabs: two titles in the tab strip, then one ({strip_ink("twotabs")} vs {strip_ink("onetab")} dark pixels)',
