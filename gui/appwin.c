@@ -242,13 +242,17 @@ int appwin_open_app(int app, const char* title, int w, int h) { return open_win(
 
 void appwin_note_click(void) { g_last_click_ms = timer_ms(); }
 
-/* A window that opens late does not take the keyboard from the one in use:
- * the person typed or clicked since its program started (a slow start, they
- * went on with something else) and the window in front is not that
- * program's own - it opens just behind the front window instead. */
-static int open_behind(int owner) {
+/* A program's first window, if it opens late, does not take the keyboard
+ * from the one in use: the person typed or clicked since the program
+ * started (a slow start, they went on with something else) and the window
+ * in front is not that program's - it opens just behind the front window
+ * instead. A program that has a window already opens the next in front:
+ * that is its own doing (Ladybird's new tab, Ctrl+Shift+T, is a window). */
+static int open_behind(int owner, int self) {
     uint32_t st = app_started_ms(owner);
     if (!st) return 0;
+    for (int j = 0; j < APPWIN_MAX; j++)
+        if (j != self && g_w[j].used && g_w[j].owner == owner && g_w[j].app_mem) return 0;
     uint32_t k = keyboard_last_press_ms(), c = g_last_click_ms;
     uint32_t last = (int32_t)(k - c) > 0 ? k : c;
     if (!last || (int32_t)(last - (st + 400)) <= 0) return 0;   /* (the launching key or click: before) */
@@ -287,7 +291,7 @@ static int open_win(int owner, const char* title, int w, int h, int app) {
         if (a->y + outer_h(a) > scr_h() - 28) a->y = scr_h() - 28 - outer_h(a);
         if (a->x < 0) a->x = 0;
         if (a->y < 0) a->y = 0;
-        int behind = app ? open_behind(owner) : 0;
+        int behind = app ? open_behind(owner, i) : 0;
         if (!behind) appwin_release_mouse();
         if (behind && g_norder > 0) {                      /* (just under the front window) */
             int top = g_order[g_norder - 1];
