@@ -1,5 +1,5 @@
 /*
- * The browser's own pages that the browser process answers itself (about:history, about:version), and the browsing
+ * The browser's own pages that the browser process answers itself (about:history, about:version, about:downloads), and the browsing
  * history behind about:history.
  *
  * SPDX-License-Identifier: BSD-2-Clause

@@ -1,5 +1,5 @@
 /*
- * The browser's own pages that the browser process answers itself: about:history and about:version. What they do is
+ * The browser's own pages that the browser process answers itself: about:history, about:version and about:downloads. What they do is
  * Ladybird's Qt interface's (UI/Qt/HistoryPage.cpp, VersionPage.cpp, WebUIPage.cpp; Copyright (c) 2026, Tim Flynn
  * and the Ladybird developers), without Qt.
  *
@@ -20,7 +20,9 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BuildInformation.h>
+#include <LibCore/Process.h>
 #include <LibWebView/FaviconStore.h>
+#include <LibWebView/FileDownloader.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/WebUI.h>
 #include <LibWebView/WebUI/ApplicationWebUI.h>
@@ -202,6 +204,141 @@ private:
     WebView::IsPrivate m_is_private;
 };
 
+// ── the downloads ───────────────────────────────────────────────────
+
+// about:downloads, as Ladybird's Qt interface's (UI/Qt/DownloadsPage.cpp), with the browser process's own downloader
+// (Banana OS has no Hub process to keep them).
+using WebView::FileDownloader;
+
+static StringView download_status_name(FileDownloader::DownloadStatus status)
+{
+    switch (status) {
+    case FileDownloader::DownloadStatus::InProgress:
+        return "in-progress"sv;
+    case FileDownloader::DownloadStatus::Paused:
+        return "paused"sv;
+    case FileDownloader::DownloadStatus::Completed:
+        return "completed"sv;
+    case FileDownloader::DownloadStatus::Canceled:
+        return "canceled"sv;
+    case FileDownloader::DownloadStatus::Failed:
+        return "failed"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static JsonObject serialize_download(FileDownloader::Download const& download)
+{
+    auto text = [](StringView path) { return String::from_utf8_with_replacement_character(path, String::WithBOMHandling::No); };
+    JsonObject serialized;
+    serialized.set("id"sv, download.id);
+    serialized.set("url"sv, download.url.serialize());
+    serialized.set("fileName"sv, text(download.destination.basename()));
+    serialized.set("destination"sv, text(download.destination.string().view()));
+    serialized.set("status"sv, download_status_name(download.status));
+    serialized.set("downloadedSize"sv, download.downloaded_size);
+    serialized.set("totalSize"sv, download.total_size.has_value() ? JsonValue { *download.total_size } : JsonValue {});
+    serialized.set("error"sv, download.error.value_or(String {}));
+    serialized.set("canResume"sv, download.can_resume);
+    serialized.set("connectionCount"sv, download.connection_count);
+    serialized.set("isWaitingToRetry"sv, download.is_waiting_to_retry);
+    serialized.set("bytesPerSecond"sv, download.bytes_per_second.has_value() ? JsonValue { *download.bytes_per_second } : JsonValue {});
+    auto time_remaining = download.estimated_time_remaining();
+    serialized.set("secondsRemaining"sv, time_remaining.has_value() ? JsonValue { time_remaining->to_seconds() } : JsonValue {});
+    JsonArray segments;
+    for (auto const& segment : WebView::Application::the().file_downloader().segment_progress(download.id)) {
+        JsonObject serialized_segment;
+        serialized_segment.set("start"sv, segment.start_offset);
+        serialized_segment.set("end"sv, segment.end_offset);
+        serialized_segment.set("next"sv, segment.next_offset);
+        segments.must_append(move(serialized_segment));
+    }
+    serialized.set("segments"sv, move(segments));
+    return serialized;
+}
+
+// (Files, Banana's file explorer, at a folder: the shell's `files` command)
+static void show_in_files(ByteString const& folder)
+{
+    ByteString command = ByteString::formatted("files '{}'", folder.replace("'"sv, "'\\''"sv));
+    (void)Core::Process::spawn("/bin/sh"sv, ReadonlySpan<ByteString> { Vector<ByteString> { "-c", command } });
+}
+
+class DownloadsPage final
+    : public WebUIPage
+    , public WebView::FileDownloaderObserver {
+public:
+    DownloadsPage(u64 web_ui_id, WebView::IsPrivate is_private)
+        : WebUIPage(web_ui_id)
+        , m_is_private(is_private)
+    {
+    }
+
+    virtual void received_message(String const& name, JsonValue const& data) override
+    {
+        auto& downloader = WebView::Application::the().file_downloader();
+        if (name == "loadDownloads"sv) {
+            JsonArray list;
+            for (auto const& download : downloader.downloads_of_session(m_is_private))
+                list.must_append(serialize_download(download));
+            send_message("loadDownloads"_string, move(list));
+            return;
+        }
+        if (name == "pruneInactiveDownloads"sv) {
+            for (auto id : downloader.prune_inactive_downloads(m_is_private))
+                send_message("downloadRemoved"_string, JsonValue { id });
+            return;
+        }
+        auto download = download_of(data);
+        if (!download.has_value())
+            return;
+        auto id = download->id;
+        auto status = download->status;
+        if (name == "cancelDownload"sv && FileDownloader::status_is_active(status))
+            downloader.cancel_download(id);
+        else if (name == "pauseDownload"sv && status == FileDownloader::DownloadStatus::InProgress && download->can_resume)
+            downloader.pause_download(id);
+        else if (name == "resumeDownload"sv && status == FileDownloader::DownloadStatus::Paused)
+            downloader.resume_download(id);
+        else if ((name == "openDownload"sv || name == "showDownloadInFolder"sv) && status == FileDownloader::DownloadStatus::Completed)
+            show_in_files(download->destination.dirname());
+    }
+
+private:
+    virtual void download_added(FileDownloader::Download const& download) override
+    {
+        if (download.is_private == m_is_private)
+            send_message("downloadAdded"_string, serialize_download(download));
+    }
+
+    virtual void download_updated(FileDownloader::Download const& download) override
+    {
+        if (download.is_private == m_is_private)
+            send_message("downloadUpdated"_string, serialize_download(download));
+    }
+
+    virtual void download_removed(u64 id, WebView::IsPrivate is_private) override
+    {
+        if (is_private == m_is_private)
+            send_message("downloadRemoved"_string, JsonValue { id });
+    }
+
+    Optional<FileDownloader::Download const&> download_of(JsonValue const& data) const
+    {
+        if (!data.is_object())
+            return {};
+        auto id = data.as_object().get_integer<u64>("id"sv);
+        if (!id.has_value())
+            return {};
+        auto download = WebView::Application::the().file_downloader().download(*id);
+        if (!download.has_value() || download->is_private != m_is_private)
+            return {};
+        return download;
+    }
+
+    WebView::IsPrivate m_is_private;
+};
+
 static String& command_line()
 {
     static NeverDestroyed<String> s_command_line;
@@ -244,6 +381,7 @@ struct PageKind {
 static constexpr PageKind s_page_kinds[] = {
     { "history"sv, "History"sv, [](u64 id, WebView::IsPrivate is_private) -> NonnullOwnPtr<WebUIPage> { return make<HistoryPage>(id, is_private); } },
     { "version"sv, "Version"sv, [](u64 id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> { return make<VersionPage>(id); } },
+    { "downloads"sv, "Downloads"sv, [](u64 id, WebView::IsPrivate is_private) -> NonnullOwnPtr<WebUIPage> { return make<DownloadsPage>(id, is_private); } },
 };
 
 static HashMap<u64, NonnullOwnPtr<WebUIPage>>& open_pages()

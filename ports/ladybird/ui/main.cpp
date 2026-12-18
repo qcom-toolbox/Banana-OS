@@ -14,6 +14,7 @@
 #include "WebUIPages.h"
 
 #include <AK/LexicalPath.h>
+#include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
@@ -22,6 +23,7 @@
 #include <LibURL/URL.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebView/Application.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +44,15 @@ public:
     // A second ladybird hands its URLs to the first over a named local socket, which Banana OS does not have yet
     // (only socket pairs): each runs on its own.
     virtual bool should_coordinate_browser_process() const override { return false; }
+
+    // (a download goes to ~/Downloads: made if it is not there - else every download failed, "no download folder")
+    virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override
+    {
+        auto folder = Core::StandardPaths::downloads_directory();
+        if (::mkdir(folder.characters(), 0755) != 0 && errno != EEXIST)
+            dbgln("ladybird: {} not made: {}", folder, strerror(errno));
+        return WebView::Application::default_path_for_downloaded_file(file);
+    }
 
     // Tabs and windows: the browser's windows (BananaWebView.cpp) hold them; a page or the browser's own pages ask
     // for new ones here.

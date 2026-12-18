@@ -14,6 +14,7 @@
 #include <LibCore/Timer.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
@@ -157,6 +158,36 @@ void Tab::did_change_visited_page_title(URL::URL const& url, String const& title
 {
     if (is_private() == WebView::IsPrivate::No)
         history_store().update_title(url, title);
+}
+
+// What Ladybird copied itself (its HTML too) while Banana's clipboard still holds its text; else the text another
+// app copied since.
+Web::Clipboard::SystemClipboardItem Tab::clipboard_item() const
+{
+    auto const* system = banana_paste();
+    StringView text = system ? StringView { system, strlen(system) } : StringView {};
+    auto own = WebView::ViewImplementation::clipboard_item();
+    for (auto const& representation : own.system_clipboard_representations) {
+        auto const* data = representation.data.get_pointer<ByteString>();
+        if (representation.name == "text/plain"sv && data && data->view() == text)
+            return own;
+    }
+    Web::Clipboard::SystemClipboardItem item;
+    if (!text.is_empty())
+        item.system_clipboard_representations.append({ "text/plain"_string, ByteString { text } });
+    return item;
+}
+
+void Tab::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
+{
+    for (auto const& representation : item.system_clipboard_representations) {
+        auto const* data = representation.data.get_pointer<ByteString>();
+        if (representation.name == "text/plain"sv && data) {
+            banana_copy(data->characters());
+            break;
+        }
+    }
+    WebView::ViewImplementation::insert_clipboard_item(move(item));
 }
 
 WebView::ViewImplementation* Tab::create_view_for_new_tab_or_window(WebView::IsPrivate)

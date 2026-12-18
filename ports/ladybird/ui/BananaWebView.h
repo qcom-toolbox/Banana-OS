@@ -54,6 +54,10 @@ private:
     virtual void did_change_visited_page_title(URL::URL const&, String const& title) override;
     // (a page asks for a new tab or window: a link with target=_blank, window.open)
     virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::IsPrivate) override;
+    // (the clipboard: Banana OS's, which the other apps share - Ladybird's own kept only what it copied, not what
+    // came from elsewhere)
+    virtual Web::Clipboard::SystemClipboardItem clipboard_item() const override;
+    virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 
     BrowserWindow* m_window { nullptr };
 };
