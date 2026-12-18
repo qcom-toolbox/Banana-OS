@@ -3207,7 +3207,7 @@ static void gui_poll_body(void) {
                     continue;
                 }
                 /* (Ctrl+T: the Start menu - but Ctrl+Shift+T goes to an app's window: Terminal's new tab) */
-                if (g_menu_open || (c == 20 && !(g_front_app == APP_APPWIN && (keyboard_mods() & 1)))) { gui_handle_key(c); continue; }
+                if (g_menu_open || (c == 20 && !(g_front_app == APP_APPWIN && (keyboard_char_mods() & 1)))) { gui_handle_key(c); continue; }
                 if (g_front_app == APP_APPWIN && c == 27) {
                     /* Esc alone, or the start of an arrow key's ESC [ X (queued
                      * together by the keyboard): Esc pressed alone reaches the

@@ -25,6 +25,7 @@ const fb_info_t* fb_info(void) { static fb_info_t f={.width=1280,.height=720};re
 uint32_t keyboard_escape_sequence(void) { return escape_sequence; }
 int keyboard_held_char(int c) { return c==27 && escape_held; }
 uint32_t keyboard_last_press_ms(void) { return 0; }
+int keyboard_char_mods(void) { return 0; }
 uint32_t app_started_ms(int id) { (void)id; return 0; }
 static void drain(int win,int owner) { banana_event_t ev;while(appwin_event(win,owner,&ev)){} }
 int main(void) {

@@ -2504,7 +2504,9 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
     return ok ? 0 : -1;
 }
 
-static int a_key_mods(void) { return keyboard_mods(); }
+/* the modifiers held as the key the app is handling was typed, not as it
+ * asks: a slow app (Ladybird) asked after Shift was let go */
+static int a_key_mods(void) { int m = appwin_key_mods(owner_id()); return m >= 0 ? m : keyboard_mods(); }
 
 /* ── an administrator's: the system changed on an app's behalf ── */
 

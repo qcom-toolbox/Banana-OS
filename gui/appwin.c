@@ -139,6 +139,42 @@ static void push_simple(awin_t* w, int type, int x, int y, int button, int key) 
     push(w, &ev);
 }
 
+/* a key for the app, with the modifiers held as it was typed (in buttons,
+ * marked: taken off when the app reads it - appwin_key_mods) */
+#define KEY_MODS_MARK 0x100
+static void push_key(awin_t* w, int key) {
+    banana_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = BANANA_EV_KEY;
+    ev.key = key;
+    ev.buttons = KEY_MODS_MARK | (keyboard_char_mods() & 0xFF);
+    push(w, &ev);
+}
+
+/* per app (its id): the modifiers of the key it read last, and when; a
+ * mouse event (or another's) ends them */
+#define KM_SLOTS 128
+static int      g_km[KM_SLOTS];
+static uint32_t g_km_ms[KM_SLOTS];
+
+static void took(int owner, banana_event_t* ev) {
+    if (owner < 0) return;
+    int s = owner % KM_SLOTS;
+    if (ev->type == BANANA_EV_KEY && (ev->buttons & KEY_MODS_MARK)) {
+        g_km[s] = (ev->buttons & 0xFF) + 1;
+        g_km_ms[s] = timer_ms();
+        ev->buttons = ev->button = 0;
+    } else if (ev->type != BANANA_EV_FOCUS && ev->type != BANANA_EV_RESIZE) g_km[s] = 0;
+}
+
+/* the modifiers an app's key_mods() answers: those its last key was typed
+ * with while it handles that key (a second at most), else -1 (held now) */
+int appwin_key_mods(int owner) {
+    if (owner < 0) return -1;
+    int s = owner % KM_SLOTS;
+    return g_km[s] && timer_ms() - g_km_ms[s] < 1000 ? g_km[s] - 1 : -1;
+}
+
 static void raise(int id) {
     if(g_capture.win>=0 && g_capture.win!=id)appwin_release_mouse();
     int pos = -1;
@@ -356,6 +392,7 @@ int appwin_event(int id, int owner, banana_event_t* ev) {
     *ev = w->q[w->qt];
     w->qt = (w->qt + 1) % EVQ;
     aw_unlock(f);
+    took(owner, ev);
     /* only now, with the app inside this call, can its buffer change */
     if (ev->type == BANANA_EV_RESIZE) {
         apply_resize(w);
@@ -376,6 +413,7 @@ int appwin_event_here(int id, int owner, banana_event_t* ev) {
         w->qt = (w->qt + 1) % EVQ;
     }
     aw_unlock(f);
+    if (rc == 1) took(owner, ev);
     return rc;
 }
 
@@ -865,7 +903,7 @@ void appwin_key(char c) {
     if (g_esc == 1) {
         if (c == '[') { g_esc = 2; return; }
         g_esc = 0;
-        push_simple(w, BANANA_EV_KEY, 0, 0, 0, 27);
+        push_key(w, 27);
     } else if (g_esc == 2) {
         g_esc = 0;
         switch (c) {
@@ -883,20 +921,20 @@ void appwin_key(char c) {
         case 'G': k = BANANA_KEY_PGDN; break;
         default: return;
         }
-        push_simple(w, BANANA_EV_KEY, 0, 0, 0, k);
+        push_key(w, k);
         return;
     } else if (g_esc == 3) {           /* the '~' after 5 / 6 / 3 */
         g_esc = 0;
         if (c == '~') return;
     }
     if (c == 27) { g_esc = 1; return; }
-    push_simple(w, BANANA_EV_KEY, 0, 0, 0, k);
+    push_key(w, k);
 }
 
 /* an Esc with nothing after it (appwin_key keeps one waiting for a '['): sent */
 void appwin_key_esc(void) {
     awin_t* w = front();
-    if (g_esc == 1 && w) push_simple(w, BANANA_EV_KEY, 0, 0, 0, 27);
+    if (g_esc == 1 && w) push_key(w, 27);
     g_esc = 0;
 }
 

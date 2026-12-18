@@ -25,6 +25,8 @@ int keyboard_caps_lock(void);    /* 1 while Caps Lock is on */
 int keyboard_ctrl_alt_del_pending(void);
 /* the modifiers held now: 1 shift, 2 ctrl, 4 alt */
 int keyboard_mods(void);
+/* ... held when the last character keyboard_try_getchar() gave was typed */
+int keyboard_char_mods(void);
 
 /* USB HID keyboards feed set-1 scancodes through the PS/2 decoder */
 void keyboard_feed_scancode(uint8_t sc);

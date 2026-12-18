@@ -148,17 +148,24 @@ static int ctrl_alt_del_pending = 0;
 #define QUEUE_SIZE 256   /* also holds text typed by keyboard_inject() */
 static char  q_buf[QUEUE_SIZE];
 static uint64_t q_stamp[QUEUE_SIZE];
+/* the modifiers held as each character was queued: a reader that comes late
+ * (a busy machine) would otherwise see Shift already let go - Ctrl+Shift+T
+ * taken for Ctrl+T, the Start menu (keyboard_char_mods) */
+int keyboard_mods(void);
+static uint8_t q_mods[QUEUE_SIZE];
+static volatile int g_char_mods;   /* ... of the last character keyboard_try_getchar gave */
 static int   q_head = 0;
 static int   q_tail = 0;
 
 static int q_empty(void) { return q_head == q_tail; }
 static void q_push(char c) {
     int next = (q_tail + 1) % QUEUE_SIZE;
-    if (next != q_head) { q_buf[q_tail] = c; q_stamp[q_tail] = latency_stamp(); q_tail = next; }
+    if (next != q_head) { q_buf[q_tail] = c; q_stamp[q_tail] = latency_stamp(); q_mods[q_tail] = (uint8_t)keyboard_mods(); q_tail = next; }
     else latency_drop();
 }
 static char q_pop(void) {
     char c = q_buf[q_head];
+    g_char_mods = q_mods[q_head];
     latency_input(q_stamp[q_head]);
     q_head = (q_head + 1) % QUEUE_SIZE;
     return c;
@@ -801,6 +808,7 @@ void keyboard_feed_scancode(uint8_t sc) {
         q_head = (q_head + QUEUE_SIZE - 1) % QUEUE_SIZE;
         q_buf[q_head] = out;
         q_stamp[q_head] = latency_stamp();
+        q_mods[q_head] = (uint8_t)keyboard_mods();
     } else {
         q_push(out);
         flush_rest();
@@ -858,7 +866,10 @@ int keyboard_held_char(int c) {
     return 0;
 }
 
+int keyboard_char_mods(void) { return g_char_mods; }
+
 char keyboard_try_getchar(void) {
+    g_char_mods = keyboard_mods();      /* (not from the queue: read now) */
     kin_t* k = kin_cur();
     if (k) {
         if (k->nback) return k->back[--k->nback];
@@ -1016,6 +1027,7 @@ void keyboard_unget(char c) {
     if (prev == q_tail) return;                 /* full */
     q_head = prev;
     q_buf[q_head] = c;
+    q_mods[q_head] = (uint8_t)g_char_mods;   /* (as it was read) */
     q_stamp[q_head] = 0; /* replay is not a new hardware event */
 }
 

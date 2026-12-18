@@ -84,6 +84,7 @@ int      appwin_any_visible(void);
 /* 1 once after a window opened (the desktop brings it to the front) */
 int      appwin_take_new(void);     /* a window opened since: 1 in front, -1 behind the front one, 0 none */
 void     appwin_note_click(void);    /* a mouse button went down (a window opening later stays behind) */
+int      appwin_key_mods(int owner); /* the modifiers of the key the app read last (-1: none) */
 
 /* the desktop's popups (win_popup): the Start menu (apps/startmenu), the
  * network panel (apps/nettray) - windows with no frame, hidden until shown,
