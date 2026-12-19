@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A game launcher's downloads no longer crash or freeze the system at 37 MB** (64-bit; issue 59) - the Minecraft launcher (qcom-toolbox/Banana-MC-Launcher) downloads a version's 3855 files on 8 threads through the kernel's HTTP client (`banana_http_fetch`). That client keeps finished connections for the next request, and that pool had no lock: two threads on two cores could take the same pooled TLS connection, or close and free the same one twice. The kernel heap was corrupted a minute or so into the download (in QEMU, with the launcher's own download code - its `mcplay` test tool: `general protection fault` in the heap's `bin_remove`, and with the heap checked around every request a `tcp_recv` on a connection another thread had just closed); the app hung there, and in the user's case the whole system froze. The pool now has a lock, and a connection is taken out of its slot under it and closed after (`net/http.c`). Also in the same path: a relative redirect was resolved in a static buffer two cores could share (now its own), and the random generator TLS draws its keys from (`kernel/random.c`) had no lock either - two handshakes on two cores at once read and replaced the same key, so the same output could come twice; now each request is whole. In QEMU (TCG, 2 cores, the desktop open, the live CD): before, `mcplay 1.20.4` crashed 2 times of 2 within a minute of "Downloading 3855 files"; now all 3855 files came in 2 min 13 s and Minecraft started, the system answering all along (a shell heartbeat every 3 s: the longest gap 4 s). The same download also finished with the PCnet (VirtualBox's card) and virtio-net cards: the bug was in the HTTP client, so every build before this one has it on any card. Not tried on real hardware.
+- **The whole OS tested with one command; the repository tidied** (issue 55) - `tools/test_all.py` runs every host test (each `tools/test_NAME.py` that is not a VM test: 61 of them, picked up without a list), the ext4 suite, then every VM test (`tools/test_all_vm.py`) on the image, with a line for each and one report in `build/logs/all/report.md` (`--host`, `--vm`, `--only`, `--skip`, `--list`; docs/TESTING.md). Running them all found two host tests that no longer built: `tools/test_tcp.py` (net/tcp.c had gained the network lock and `net_wait_gen`: its stand-in headers now have them) and `tools/test_ar9380.py` without `--sanitize` (gcc 14 warned that the OpenBSD HAL's `temp0` may be unset; it is set first) - both pass again, and `--host` passes 61 of 61. New `CONTRIBUTORS.md`, from the git history. The dated audit reports of October went to `docs/archive/`; `build.sh` lost its old version number (0.6) and gives Ladybird's 2 GB, as the README does now; disk images (`*.img`, `*.qcow2`) are ignored by git (a 64 MB one was committed once). The built-in package repository stays (a note on the issue): it installs the built-in apps without a network, and there is no official online repository yet.
 - **Ladybird: an address bar to edit anywhere, the system clipboard, and its downloads page** (64-bit) - (1) **The address bar** (issue 58) took typing and Backspace at its end only. It is a text field now: a click puts the caret where it lands (the first click selects the whole address, as other browsers do), a drag selects, a double click a word, a triple click all of it; Left/Right (with Ctrl a word), Home/End, Shift to select, Delete, Ctrl+Backspace, Ctrl+A/C/X/V and Ctrl+Z. A long address scrolls to keep the caret in sight. Typing at its end completes from the pages visited (the site's name until a / is typed, then the whole address, as Firefox does), selected after the caret. Not being edited, the address shows from its start with its host in the text's colour and the rest dimmed; the first Escape puts the page's address back (`ports/ladybird/ui/BananaWebView.cpp`). (2) **Copy and paste**: Ladybird's pages copied to and pasted from Ladybird's own clipboard, which no other app saw: text copied in a page could not be pasted in the Terminal, nor the other way. A tab now reads and writes Banana's clipboard (what Ladybird copied itself, its HTML too, while that clipboard still holds its text). (3) **about:downloads** stayed at "Loading downloads...": Banana's front end answered only about:history and about:version. Its page is Ladybird's Qt one, with the browser process's own downloader (Banana OS has no Hub process); Show in folder and Open open Files there. ~/Downloads is made if it is not there (a download had nowhere to go) (`WebUIPages.cpp`, `main.cpp`). `tools/test_ladybird_vm.py` checks it: the address edited in its middle (End, five Left, Backspace, a 1) goes to the other page; text from `clip` pasted into the page, the page's field and the address copied back (`clip -p`); a 3 MB file downloaded into ~/Downloads and listed. QEMU (TCG, 2 cores): all pass. Not tried on real hardware.
 - **Big downloads no longer slow down to a stop on an installed system; the wheel in VMware** (64-bit) - (1) **Downloads** (issue 59): a file that grows a few KiB at a time - a download, Java's (a game launcher's) or curl's - split into one more extent on every write once it had more than four: each write that grew it stored its extent tree again, the tree's new blocks were taken just after the file's data, where the next write's blocks were to go. And every write loads and stores the whole list, under the file system's lock: the writes got slower as the file grew, and everything else on the disk waited (the reporter: stuck at 37 MB). The tree now keeps its own blocks, and a new one goes to the start of the file's group; a file growing at its end gets its next blocks ahead (an eighth of its size, up to 1 MiB) as unwritten extents, as fallocate makes them, so two files growing together no longer take turns block by block (`fs/ext4.c`). New `tools/ext4test/append.c` (in `run.sh`, e2fsck after): 80 MiB in 8 KiB writes with a second file growing beside it went from 2598 extents (the last quarter of the writes 7 times slower than the first) to 59; 300 MiB: 114 extents, 1.7 s. Installed on NVMe in QEMU (TCG, 2 cores, the desktop open), a 200 MB download: curl 19.3 -> 14.7 s, Java (HttpURLConnection, 8 KiB reads) 54.1 -> 33.1 s. (2) **The mouse wheel in VMware** (issue 57): VMMouse gives the wheel as a signed byte (Linux reads it so); it was read as 32 bits, so a turn away from the user could be 255 notches toward them (`drivers/vmtools.c`). In QEMU (its VMware backdoor, the same path) the wheel scrolls Notepad down and back. Not tried on real hardware or in VMware itself.
 - **The Start menu no longer lags with Ladybird open; a window that opens late no longer takes the keyboard** (64-bit) - (1) **The Start menu** (issue 56): with Ladybird open, typing in the Start menu took 5 to 15 s to show (QEMU, 4 cores: 13.2, 15.4 and 12.0 s for "notepad" and Enter, 0.4 to 0.6 s without Ladybird). Two causes. The desktop loop gave the keyboard to the apps' front window at its top and took it back at its end while a menu or panel was open: the focus went on and off on every pass, each time a focus event to the app and the whole screen drawn again, 27 times a second. Ladybird's processes passed each event on, core 0 was full, and the menu's own process waited seconds for it. Both places now ask one condition (`appwin_should_focus`, `gui/gui.c`). And Ladybird's network process never slept: its Rust runtime (tokio, mio) waits with edge-triggered epoll (EPOLLET), which the SDK treated as level-triggered, so a socket that stayed writable woke it at once, forever. The SDK's epoll now reports an EPOLLET descriptor once per change: again after new data, or after a read or write that found nothing (EAGAIN) (`sdk/lib/ufd.c`, `socket.c`, `libc.c`, `stdio.c`). Ladybird's threads now use no CPU while a page sits idle. Measured: "notepad" from the Start menu with Ladybird open on a heavy page: 0.85 and 0.75 s (fresh desktop: 0.55 and 0.70 s). (2) **Focus**: a window opened after a key press or click that came more than 0.4 s after its app started (Ladybird, minutes to load) now opens behind the window in use, which keeps the keyboard: Alt+F4 meant for Task Manager closed Ladybird when its window came up just then. A window opened right away still comes to the front, and so does a program's next window once it has one (Ladybird's tabs are windows: Ctrl+Shift+T) (`gui/appwin.c`, `drivers/keyboard.c`). (3) **Notifications** were never drawn behind windows: they were checked over Task Manager and over Ladybird. Tests: posixtest's epoll section has EPOLLET checks (an eventfd, a TCP socket: once per change, quiet between, again after EAGAIN). Checked in QEMU: the OS tests (64-bit, BIOS), the desktop layout and mouse capture host tests. (4) **Shortcuts with Shift on a slow machine**: a key read after Shift was let go counted without it: Ctrl+Shift+T reached Ladybird as Ctrl+T and opened no tab (CI, where the key was read late). Each typed key now keeps the modifiers held when it was pressed; the desktop's Ctrl+T or Ctrl+Shift+T choice and an app's `banana_key_mods()` for the key it just got use those (`drivers/keyboard.c`, `gui/appwin.c`, `kernel/app.c`). Not tried on real hardware.
@@ -258,13 +260,13 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   bounds cannot wrap, and excessive or cyclic context extensions fail cleanly.
   Relocating one buffer waits for it once instead of once per changed address.
   The existing Intel model tests now run under UBSan in CI.
-  [Reproductions, Mesa compatibility and validation limits](docs/OS-TESTING-2026-11-01.md).
+  [Reproductions, Mesa compatibility and validation limits](docs/archive/OS-TESTING-2026-11-01.md).
 
 - **Visible landscape wallpapers:** Alpine Peaks, Seeley Lake and Grand Tetons
   appear first in Settings. The gallery shows its total and gains page buttons
   and mouse-wheel navigation when the window cannot show every preset.
   [Preview](assets/screenshots/wallpaper-gallery.png) ·
-  [GUI validation](docs/OS-TESTING-2026-10-31.md).
+  [GUI validation](docs/archive/OS-TESTING-2026-10-31.md).
 
 - **Wallpaper preferences after restart:** the wallpaper command now loads the
   saved choice and recent pictures before the desktop first opens. Update CI
@@ -291,31 +293,31 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   heading as readiness. PTY input write errors now fail explicitly.
   Failed exits now include escaped wire output, sent keys and queued-input
   state. The intermittent Vim exit issue is reproduced and remains open.
-  [Failure trace and validation](docs/OS-TESTING-2026-10-30.md#interactive-editor-ci-synchronization).
+  [Failure trace and validation](docs/archive/OS-TESTING-2026-10-30.md#interactive-editor-ci-synchronization).
 
 - **Safe editor file loading:** Notepad and the built-in console editor keep
   their document when a read, allocation or line-limit check fails. Text is
   built separately before replacing the current buffer; cached input files
   stay pinned while being parsed.
-  [Reproductions and tests](docs/OS-TESTING-2026-10-30.md#editor-load-failures-and-document-preservation).
+  [Reproductions and tests](docs/archive/OS-TESTING-2026-10-30.md#editor-load-failures-and-document-preservation).
 
 - **VirtualBox pointer clicks:** absolute position updates no longer bypass the
   PS/2 button queue. This fixes a reproduced starvation path where clicks or
   releases stayed unread while mouse integration refreshed the pointer.
   Tested on both architectures, with native PS/2 and USB-tablet click checks.
-  [Mouse tests and live RAM measurements](docs/OS-TESTING-2026-10-30.md#virtualbox-pointer-clicks-and-live-memory).
+  [Mouse tests and live RAM measurements](docs/archive/OS-TESTING-2026-10-30.md#virtualbox-pointer-clicks-and-live-memory).
 
 - **Clipboard history safety:** prevent an out-of-bounds read when an entry
   changes during selection, and keep the saved history resident while loading.
   Malformed lengths and incomplete records are rejected; copying new text no
   longer evicts a pinned entry when all 25 history slots are pinned.
-  [Reproductions and tests](docs/OS-TESTING-2026-10-30.md#clipboard-history-and-persistence).
+  [Reproductions and tests](docs/archive/OS-TESTING-2026-10-30.md#clipboard-history-and-persistence).
 
 - **Filesystem cache safety:** copying/moving files and modifying cached files now
   hold their buffers through allocations and disk I/O. Appends reject oversized
   requests before arithmetic overflow; writes from a file's own contents remain
   valid when its cache moves. Large downloads retain direct-to-disk streaming.
-  [Reproductions and regression coverage](docs/OS-TESTING-2026-10-30.md#filesystem-mutations-under-memory-pressure).
+  [Reproductions and regression coverage](docs/archive/OS-TESTING-2026-10-30.md#filesystem-mutations-under-memory-pressure).
 
 - **CC0 landscapes:** Alpine Peaks, Seeley Lake and Grand Tetons are new
   3200 × 1800 presets. Their JPEGs use the isolated image worker on x86_64;
@@ -339,7 +341,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   desktop grid. Recursive folder copies include more than 32 subfolders, and
   failed/incomplete copies keep the source during cross-volume moves. Exhausted
   or overlong destination names fail safely instead of overwriting an item.
-  See the [follow-up audit](docs/OS-TESTING-2026-10-30.md#desktop-and-file-operations-follow-up).
+  See the [follow-up audit](docs/archive/OS-TESTING-2026-10-30.md#desktop-and-file-operations-follow-up).
 
 - **OS regression audit (October 2026):** hardened the actual ELF loader against
   wrapped offsets, truncated segments, unbounded dynamic tables and relocation
@@ -354,7 +356,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   or DHCP lease, including local servers, epoll and receive timeouts. Physical
   Ethernet packets claiming IPv4/IPv6 loopback addresses are rejected. External
   networking keeps its existing device/configuration requirements.
-  [Audit results, reproduction commands and hardware limits](docs/OS-TESTING-2026-10-30.md).
+  [Audit results, reproduction commands and hardware limits](docs/archive/OS-TESTING-2026-10-30.md).
 
 - **Safer settings saves:** configuration text stays pinned while its replacement
   is allocated; read failures leave existing settings intact. Saving identical

@@ -61,3 +61,7 @@ build/extras-test/
 /kernel.bin
 /iso/
 /build/assets/
+
+# disk images from test runs (one was committed once: 64 MB)
+*.img
+*.qcow2

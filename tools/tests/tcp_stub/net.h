@@ -20,6 +20,8 @@ typedef uint32_t ip4_t;
 typedef struct { void* dev; ip4_t ip; int configured; } netif_t;
 netif_t* net_if(void);
 void net_wait(uint32_t max_ms);
+static inline uint32_t net_nap(uint32_t want) { return want; }
+static inline void net_wait_gen(uint32_t gen, uint32_t max_ms) { (void)gen; net_wait(max_ms); }
 int  net_wait_configured(uint32_t timeout_ms);
 int  net_interrupted(void);
 static inline uint16_t rd16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }

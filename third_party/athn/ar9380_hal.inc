@@ -1878,7 +1878,7 @@ ar9380_set_correction(struct athn_softc *sc, struct ieee80211_channel *c)
 	const struct ar9380_modal_eep_header *modal;
 	uint32_t reg;
 	int8_t slope;
-	int i, corr, temp, temp0;
+	int i, corr, temp, temp0 = 0;	/* (Banana: gcc 14 -O1 warns it may be unset; the loop sets it first) */
 
 	if (IEEE80211_IS_CHAN_2GHZ(c))
 		modal = &eep->modalHeader2G;

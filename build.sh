@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Banana OS 0.6 build script
+# Banana OS build script: installs the build tools (Debian/Ubuntu), then runs make
 # Run this on Ubuntu/Debian to build the bootable ISO
 
 set -e
 
-echo "🍌  Banana OS 0.6 build script"
+echo "🍌  Banana OS build script"
 echo "========================="
 
 # ── Check dependencies ────────────────────────────────────────────
@@ -40,7 +40,7 @@ echo "🎉  Build complete!  →  Banana_OS.iso"
 echo ""
 echo "VirtualBox setup:"
 echo "  1. New VM  →  Type: Other, Version: Other/Unknown (64-bit)"
-echo "  2. RAM: 32 MB minimum (256 MB recommended)"
+echo "  2. RAM: 32 MB minimum (256 MB recommended; 2 GB for the Ladybird browser)"
 echo "  3. Network: NAT, Intel PRO/1000 MT Desktop (optional); no hard disk needed"
 echo "     (optional) System → Motherboard → Enable EFI to boot through UEFI"
 echo "  4. Settings → Storage → add Banana_OS.iso as optical drive"

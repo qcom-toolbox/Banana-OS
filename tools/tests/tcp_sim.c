@@ -24,6 +24,7 @@ static netif_t g_if = { (void*)1, IP4(10, 0, 2, 15), 1 };
 netif_t* net_if(void) { return &g_if; }
 int  net_wait_configured(uint32_t t) { (void)t; return 1; }
 int  net_interrupted(void) { return 0; }
+uint32_t kpipe_generation(void) { return 0; }
 uint32_t net_csum_add(uint32_t sum, const void* data, uint32_t len) {
     const uint8_t* p = (const uint8_t*)data;
     while (len > 1) { sum += (uint32_t)((p[0] << 8) | p[1]); p += 2; len -= 2; }

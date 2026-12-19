@@ -167,6 +167,26 @@ Run these from the repository root. They need `nasm`, `gcc-multilib`,
 `xorriso`, `mtools`, `python3` and `qemu-system-x86` (Debian:
 `sudo apt install nasm gcc-multilib binutils xorriso mtools python3 qemu-system-x86 ovmf`).
 
+### `tools/test_all.py`: the whole OS
+
+One command for everything: each host test (`tools/test_NAME.py` that is not a
+VM test: drivers, the network stack, the heap, the desktop's pieces, built and
+run on Linux), the ext4 suite (`tools/ext4test/run.sh`), then every VM test as
+`tools/test_all_vm.py` runs them. A line for each test, then one report in
+`build/logs/all/report.md`; the exit code is 0 only when everything passed.
+
+```
+tools/test_all.py                        # all of it, on Banana_OS.iso (hours)
+tools/test_all.py --host                 # only the host tests (a few minutes, no QEMU)
+tools/test_all.py --vm --jobs 2          # only the VM tests, two QEMUs at once
+tools/test_all.py --only tcp,ext4 --skip kheap
+tools/test_all.py --list                 # what would run
+```
+
+A new host test is picked up without being listed. `NOT_ALONE` in the script
+names the ones that need arguments (they run elsewhere); `SLOW` gives the long
+ones more time (`test_kheap.py` is a benchmark: about 20 minutes).
+
 ### `tools/test_all_vm.py`: every VM test
 
 Runs every `tools/test_*_vm.py` on one image and prints a line for each, then
