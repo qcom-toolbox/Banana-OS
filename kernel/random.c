@@ -5,12 +5,16 @@
 #include "kstring.h"
 #include "timer.h"
 #include "io.h"
+#include "spinlock.h"
 
 static uint8_t  g_key[32];      /* ChaCha20 output key */
 static uint8_t  g_pool[32];     /* running SHA-256 of all entropy seen */
 static uint32_t g_jitter;       /* folded into the pool on the next request */
 static uint32_t g_jitter_count;
 static int      g_have_rdrand;
+/* the pool and the key are shared by every core: two TLS handshakes on two cores at once read and replaced the
+ * same key - the same output twice could come of it. The lock makes each request whole. */
+static spinlock_t g_lock = SPINLOCK_INIT;
 
 static int rdrand32(uint32_t* out) {
     uint8_t ok;
@@ -20,7 +24,7 @@ static int rdrand32(uint32_t* out) {
     return ok;
 }
 
-void random_add_entropy(const void* data, uint32_t len) {
+static void add_entropy_locked(const void* data, uint32_t len) {
     sha256_ctx_t c;
     sha256_init(&c);
     sha256_update(&c, g_pool, sizeof(g_pool));
@@ -28,6 +32,12 @@ void random_add_entropy(const void* data, uint32_t len) {
     uint64_t t = rdtsc();
     sha256_update(&c, &t, sizeof(t));
     sha256_final(&c, g_pool);
+}
+
+void random_add_entropy(const void* data, uint32_t len) {
+    uintptr_t f = spin_lock_irq(&g_lock);
+    add_entropy_locked(data, len);
+    spin_unlock_irq(&g_lock, f);
 }
 
 void random_add_jitter(void) {
@@ -58,9 +68,10 @@ void random_init(void) {
 }
 
 void random_bytes(void* out, uint32_t len) {
+    uintptr_t f = spin_lock_irq(&g_lock);
     if (g_jitter_count) {
         uint32_t j[2] = { g_jitter, g_jitter_count };
-        random_add_entropy(j, sizeof(j));
+        add_entropy_locked(j, sizeof(j));
         g_jitter_count = 0;
     }
     uint32_t hw = 0;
@@ -91,6 +102,7 @@ void random_bytes(void* out, uint32_t len) {
     chacha20_block(g_key, 0, nonce, block);
     memcpy(g_key, block, 32);
     memset(block, 0, sizeof(block));
+    spin_unlock_irq(&g_lock, f);
 }
 
 uint32_t random_u32(void) {

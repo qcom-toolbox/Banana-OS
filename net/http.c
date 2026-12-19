@@ -5,6 +5,7 @@
 #include "tls.h"
 #include "kstring.h"
 #include "kheap.h"
+#include "../kernel/spinlock.h"
 
 /* ── URLs ───────────────────────────────────────────────────────── */
 
@@ -78,13 +79,16 @@ static void resolve_location(const url_t* base, const char* loc, char* out, uint
     } else if (loc[0] == '/') {                      /* absolute path */
         ksnprintf(out, cap, "%s%s", origin, loc);
     } else {                                         /* relative to the current directory */
-        static char dir[HTTP_URL_MAX];               /* no yield here: one is enough (small task stacks) */
-        kstrlcpy(dir, base->path, sizeof(dir));
+        /* (off the small task stack; not a static either: an app's threads fetch on two cores at once) */
+        char* dir = (char*)kmalloc(HTTP_URL_MAX);
+        if (!dir) { ksnprintf(out, cap, "%s/%s", origin, loc); return; }
+        kstrlcpy(dir, base->path, HTTP_URL_MAX);
         char* q = strchr(dir, '?');
         if (q) *q = '\0';
         char* slash = strrchr(dir, '/');
         if (slash) slash[1] = '\0';
         ksnprintf(out, cap, "%s%s%s", origin, dir, loc);
+        kfree(dir);
     }
 }
 
@@ -160,35 +164,55 @@ static struct {
     uint32_t  since;
 } g_pool[POOL_MAX];
 
-static void pool_drop(int i) {
-    s_close(g_pool[i].s);
-    kfree(g_pool[i].s);
+/* The pool is shared by every caller: an app's download threads fetch on two cores at once, and the kernel's
+ * own fetches meanwhile. Without a lock two of them took the same pooled connection (one TLS session read and
+ * written by both, then closed and freed twice), or both dropped the same slot: the kernel heap was corrupted -
+ * a game launcher's 8 download threads crashed in kmalloc a minute in, or froze the system (issue 59). A
+ * connection is taken out of its slot under the lock; closing it (TCP and TLS, which may wait) is done after. */
+static spinlock_t g_pool_lock = SPINLOCK_INIT;
+
+/* (the lock held) slot i's connection out of the pool: the caller closes it after letting the lock go */
+static stream_t* pool_detach(int i) {
+    stream_t* st = g_pool[i].s;
     g_pool[i].used = 0;
+    g_pool[i].s = NULL;
+    return st;
+}
+
+static void pool_close(stream_t* st) {
+    if (!st) return;
+    s_close(st);
+    kfree(st);
 }
 
 static stream_t* pool_take(const url_t* u, uint32_t timeout, int family) {
-    for (int i = 0; i < POOL_MAX; i++) {
+    stream_t* stale[POOL_MAX];
+    int nstale = 0;
+    stream_t* st = NULL;
+    uintptr_t f = spin_lock_irq(&g_pool_lock);
+    for (int i = 0; i < POOL_MAX && !st; i++) {
         if (!g_pool[i].used) continue;
-        if (g_pool[i].s->family == 6 && !ipv6_enabled()) { pool_drop(i); continue; }
+        if (g_pool[i].s->family == 6 && !ipv6_enabled()) { stale[nstale++] = pool_detach(i); continue; }
         if (family && family != g_pool[i].s->family) continue;
-        if ((uint32_t)(timer_ms() - g_pool[i].since) > POOL_IDLE_MS) { pool_drop(i); continue; }
-        if (g_pool[i].https == u->https && g_pool[i].port == u->port && strcasecmp(g_pool[i].host, u->host) == 0) {
-            stream_t* st = g_pool[i].s;
-            g_pool[i].used = 0;
-            st->timeout_ms = timeout;
-            return st;
-        }
+        if ((uint32_t)(timer_ms() - g_pool[i].since) > POOL_IDLE_MS) { stale[nstale++] = pool_detach(i); continue; }
+        if (g_pool[i].https == u->https && g_pool[i].port == u->port && strcasecmp(g_pool[i].host, u->host) == 0)
+            st = pool_detach(i);
     }
-    return NULL;
+    spin_unlock_irq(&g_pool_lock, f);
+    for (int i = 0; i < nstale; i++) pool_close(stale[i]);
+    if (st) st->timeout_ms = timeout;
+    return st;
 }
 
 static void pool_put(const url_t* u, stream_t* st) {
+    stream_t* old = NULL;
+    uintptr_t f = spin_lock_irq(&g_pool_lock);
     int slot = -1;
     for (int i = 0; i < POOL_MAX; i++) if (!g_pool[i].used) { slot = i; break; }
     if (slot < 0) {                             /* full: the one idle longest goes */
         slot = 0;
         for (int i = 1; i < POOL_MAX; i++) if ((int32_t)(g_pool[i].since - g_pool[slot].since) < 0) slot = i;
-        pool_drop(slot);
+        old = pool_detach(slot);
     }
     g_pool[slot].used = 1;
     g_pool[slot].https = u->https;
@@ -196,6 +220,8 @@ static void pool_put(const url_t* u, stream_t* st) {
     kstrlcpy(g_pool[slot].host, u->host, sizeof(g_pool[slot].host));
     g_pool[slot].s = st;
     g_pool[slot].since = timer_ms();
+    spin_unlock_irq(&g_pool_lock, f);
+    pool_close(old);
 }
 
 /* ── body delivery ──────────────────────────────────────────────── */
