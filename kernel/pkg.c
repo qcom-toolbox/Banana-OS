@@ -491,20 +491,22 @@ int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg,
     app_dir(name, dir, sizeof(dir));
     if (fs_find_dir(dir) >= 0) return -1;                         /* (there already: the usual way) */
     ksnprintf(src, sizeof(src), "system/apps/%s", name);
-    if (fsdisk_mount_image_dir_ex(src, dir, 0, 1) < 0) return -1;
+    if (fsdisk_mount_image_dir(src, dir, 1) < 0) return -1;
     /* which package it was made from (the caller compares it with its own copy) */
     ksnprintf(path, sizeof(path), "%s/.builtin", dir);
     int bi = fs_find_file(path);
     fs_file_t* bf = bi >= 0 ? fs_get_file(bi) : NULL;
     const char* e = NULL;
-    if (bf && bf->content && bf->size >= 17) {
+    int tree = bf && bf->content && bf->size >= 6 && !memcmp(bf->content, "tree ", 5);   /* (kernel/imageapps.c) */
+    if (tree) { *crc = *zcrc = 0; e = bf->content; }
+    else if (bf && bf->content && bf->size >= 17) {
         *crc = hex32(bf->content, &e);
         if (e && *e == ' ') *zcrc = hex32(e + 1, &e);
         else e = NULL;
     }
     pkg_info_t info;
     int mine = 0;
-    if (e && pkg_get(name, &info) == 0) mine = BANANA_ARCH[0] == 'x' ? info.has_x86_64 : info.has_i686;
+    if (e && pkg_get(name, &info) == 0) mine = tree ? BANANA_ARCH[0] == 'x' : BANANA_ARCH[0] == 'x' ? info.has_x86_64 : info.has_i686;
     if (!mine) { detach_image(dir, NULL); return -1; }
     ksnprintf(path, sizeof(path), "%s/manifest", dir);
     int mfi = fs_find_file(path);
@@ -519,7 +521,7 @@ int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg,
         /* (its folder: mounted where the ZIP would have been unpacked) */
         if (fs_find_dir(ud) >= 0) fs_delete(ud, 1);
         ksnprintf(src, sizeof(src), "system/unpack/%s", name);
-        if (fsdisk_mount_image_dir_ex(src, ud, 0, 1) < 0) rc = -1;
+        if (fsdisk_mount_image_dir(src, ud, 1) < 0) rc = -1;
     }
     if (rc == 0) {
         each_bin(mff->content, mff->size, name, bin_add);

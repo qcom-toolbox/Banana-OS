@@ -1560,15 +1560,13 @@ static void target(void) {
     g_gen++;
 }
 
-/* Ladybird (ports/ladybird) is the system's browser where it can run: the
- * installed app (/apps/ladybird, kernel/ladybird_app.c) or the image's copy
- * (/opt/ladybird, mounted from it by fs/fsdisk.c), an
+/* Ladybird (ports/ladybird) is the system's browser where it can run: its
+ * app is installed (/apps/ladybird - the image carries it), an
  * x86-64-v2 processor (2009 on: its JavaScript lexer uses SSE4.1) and 2 GB
  * of memory (its processes take ~600 MB). Elsewhere - and with `browser
  * --classic` - this window, on the kernel's engine. */
 #define LADYBIRD_APP "/apps/ladybird/bin/ladybird"
-#define LADYBIRD_IMAGE "/opt/ladybird/bin/ladybird"
-static const char* ladybird_path(void) { return access(LADYBIRD_APP, X_OK) == 0 ? LADYBIRD_APP : LADYBIRD_IMAGE; }
+static const char* ladybird_path(void) { return LADYBIRD_APP; }
 /* NULL: Ladybird can run here; else why not (said to the user: the classic
  * browser opening instead of it was a mystery) */
 static const char* ladybird_cannot_run(void) {
@@ -1579,7 +1577,7 @@ static const char* ladybird_cannot_run(void) {
     const unsigned v2 = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23;
     if ((c & v2) != v2) return "this processor is older than Ladybird needs (x86-64-v2: SSE4.2, POPCNT)";
     if (access(ladybird_path(), X_OK) != 0)
-        return "Ladybird is not on this system (" LADYBIRD_APP " or " LADYBIRD_IMAGE " - an image without it, or an installation from before it: update it with a newer image)";
+        return "Ladybird is not installed (no " LADYBIRD_APP " - an image without it, or the app was removed: update from an image that has it)";
     long pages = sysconf(_SC_PHYS_PAGES);
     if (pages > 0 && (unsigned long long)pages * 4096ull < (1900ull << 20)) return "Ladybird needs 2 GB of memory";
     return NULL;

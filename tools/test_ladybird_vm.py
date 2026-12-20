@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
 """test_ladybird_vm.py - Ladybird (ports/ladybird) in Banana OS, in QEMU, every
-process of it in ring 3 - the image's copy (/opt/ladybird, mounted from the
+process of it in ring 3 - the image's app (/apps/ladybird, mounted from the
 image), or with --ladybird a build of it fetched into the VM:
 
  - `ladybird --headless=text`: the network process fetches a page over HTTP,
@@ -162,10 +162,11 @@ def main():
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f'http://10.0.2.2:{port}'
-    lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/opt/ladybird/bin/ladybird') + ' --disable-sandbox'
+    lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/apps/ladybird/bin/ladybird') + ' --disable-sandbox'
     US = '${EPOCHREALTIME/./}'
     fetch = [f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}'] if a.ladybird else [
-        'dmesg | grep "mounted read-only at /opt/ladybird"', 'echo "image-bytes $(cat /opt/ladybird/bin/* | wc -c)"']
+        'dmesg | grep "apps: Ladybird"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
+        'echo "image-bytes $(cat /apps/ladybird/bin/* | wc -c)"']
     # (`browser` - the shell's command - starts the app and returns; the build's ladybird runs in the background)
     launch = (f's={US}; browser {url}/page1.html; ' if not a.ladybird else
               f's={US}; ({lb} {url}/page1.html > /tmp/lb.log 2>&1; echo "window-rc $?" >> /tmp/lb.log) & ')
@@ -302,7 +303,8 @@ def main():
         return int(m.group(1)) if m else None
 
     if not a.ladybird:
-        check('the image\'s Ladybird mounted at /opt/ladybird', 'mounted read-only at /opt/ladybird' in text
+        check('Ladybird an app of the image (/apps/ladybird, in pkg list)', 'from the image' in text
+              and (num(r'pkg-listed (\d+)') or 0) >= 1
               and num(r'image-bytes (\d+)') is not None and num(r'image-bytes (\d+)') > 100_000_000)
         program_bytes = num(r'image-bytes (\d+)') or 0
     check('headless text: the page\'s text, its script run', num(r'text-rc (\d+)') == 0

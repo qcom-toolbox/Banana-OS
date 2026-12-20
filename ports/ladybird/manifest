@@ -1,0 +1,8 @@
+name=ladybird
+title=Ladybird
+version=0-git480fdb1
+type=console
+category=Internet
+description=The Ladybird web browser (the browser command and the desktop's Browser open it)
+author=The Ladybird project
+shared-code=1

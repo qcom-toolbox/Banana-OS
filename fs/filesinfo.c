@@ -74,7 +74,7 @@ uint32_t files_volumes_print(char* out, uint32_t cap) {
     for (int mnt = 1; mnt <= FS_MAX_MOUNTS && n < cap; mnt++) {
         const char* point = fs_mount_point(mnt);
         if (!point[0]) continue;
-        if (fsdisk_image_mount(mnt)) continue;   /* (the image's own folder, /opt/ladybird: part of the system, not a drive) */
+        if (fsdisk_image_mount(mnt)) continue;   /* (a folder of the image: an app of the system, not a drive) */
         char label[64];
         int usb = 0;
         uint64_t t = 0, f = 0;

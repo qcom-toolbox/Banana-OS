@@ -7,9 +7,10 @@
 # EXTRAS_DIR in /EXTRAS (the all-in-one image: installed from there,
 # kernel/builtin_apps.c). Run by the Makefile, after the kernels and the
 # loaders are built. LADYBIRD_DIR (environment; 64-bit images only): the
-# Ladybird browser's folder (bin/, share/ - ports/ladybird/stage.sh) as the
-# image's /ladybird, which Banana OS mounts read-only at /opt/ladybird
-# (fs/fsdisk.c) - its programs are run from the image, never copied.
+# Ladybird browser's folder (bin/, share/ - ports/ladybird/stage.sh) as an
+# app of the image's, /system/apps/ladybird (tools/mk_treeapp.py: its
+# manifest is ports/ladybird/manifest), stored as it is (not compressed:
+# its programs start as fast as from a disk).
 # SYSAPPS_DIR (environment; 64-bit images only): the built-in apps,
 # installed (tools/mk_sysapps.py), as the image's /system.
 set -eu
@@ -87,10 +88,21 @@ printf '%s %s\n' "${BANANA_BUILD:-dev}" "${BANANA_COMMIT:-unknown}" > "$root/BUI
 python3 tools/iso_sums.py "$root" $files efi.img
 graft=""
 graft2=""
+gmf=""
+gfl=""
+gbi=""
+gtr=""
 case " $kernels " in
     *" 64 "*) if [ -n "${LADYBIRD_DIR:-}" ]; then
                   [ -x "$LADYBIRD_DIR/bin/ladybird" ] || { echo "mkiso: no $LADYBIRD_DIR/bin/ladybird" >&2; exit 2; }
-                  graft="/ladybird=$LADYBIRD_DIR"
+                  tree=build/treeapps-$(basename "$out" .iso)
+                  rm -rf "$tree"
+                  python3 tools/mk_treeapp.py ladybird "$LADYBIRD_DIR" ports/ladybird/manifest "${CRC32C_SUM:-build/crc32c_sum}" "$tree/ladybird"
+                  graft="/system/apps/ladybird=$LADYBIRD_DIR"
+                  gmf="/system/apps/ladybird/manifest=$tree/ladybird/manifest"
+                  gfl="/system/apps/ladybird/.files=$tree/ladybird/.files"
+                  gbi="/system/apps/ladybird/.builtin=$tree/ladybird/.builtin"
+                  gtr="/system/trees=$tree/trees"
               fi
               # the built-in apps, installed (tools/mk_sysapps.py): the live
               # system mounts them from there instead of unpacking them into RAM
@@ -103,6 +115,8 @@ esac
 # (-graft-points: Ladybird's folder taken where it is, not copied first)
 xorriso -as mkisofs -quiet -o "$out" -R -J -joliet-long -V BANANA_OS \
     -b boot/bios.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
-    -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft:+"$graft"} ${graft2:+"$graft2"} \
-    ${graft2:+-- -zisofs level=9:block_size=128k -set_filter_r --zisofs /system/apps /system/unpack --}
+    -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft2:+"$graft2"} ${graft:+"$graft"} \
+    ${gmf:+"$gmf"} ${gfl:+"$gfl"} ${gbi:+"$gbi"} ${gtr:+"$gtr"} \
+    ${graft2:+-- -zisofs level=9:block_size=128k -set_filter_r --zisofs /system/apps /system/unpack --} \
+    ${graft:+-- -set_filter_r --remove-all-filters /system/apps/ladybird --}
 python3 tools/mkimage.py "$out" loader/mbr.bin

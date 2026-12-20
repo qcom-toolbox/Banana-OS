@@ -33,23 +33,18 @@
  * the start (how many); the installed one's: after it updated itself */
 typedef int (*fsdisk_extra_fn)(const char* name, const uint8_t* data, uint32_t size, const char* sumline);
 void fsdisk_set_extras_fn(fsdisk_extra_fn fn);
-/* folder dir of the image this system started from (the live CD or stick, or
- * the installed disk's boot area) mounted read-only at where: the mount, or -1 */
-int fsdisk_mount_image_dir(const char* dir, const char* where);
-/* the same, any folder of the image ("system/apps/vim"): shared - its
- * programs' code shared between processes (kernel/app.c: Ladybird's);
- * quiet - no line in the log. The mount, or -1 */
-int fsdisk_mount_image_dir_ex(const char* dir, const char* where, int shared, int quiet);
+/* folder dir ("system/apps/vim") of the image this system started from (the
+ * live CD or stick, or the installed disk's boot area) mounted read-only at
+ * where; quiet - no line in the log. The mount, or -1 */
+int fsdisk_mount_image_dir(const char* dir, const char* where, int quiet);
 /* the image folder mounted at where unmounted: 0, or -1 (none there) */
 int fsdisk_image_unmount_at(const char* where);
 /* 1 if mount mnt is that folder of the image: read-only, its files never
  * change while it is mounted (kernel/app.c shares their programs' code) */
 int fsdisk_image_mount(int mnt);
-/* 1 if mnt is such a folder whose programs' code is shared (Ladybird) */
 /* a file of the image this system runs from (the live medium, or the
  * installed disk's boot area): a kmalloc'd copy, or NULL */
 void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max);
-int fsdisk_image_mount_shared(int mnt);
 int  fsdisk_live_extras(void);
 int  fsdisk_installed_extras(void);   /* the installed system's: from the image in its boot area */
 #define FSDISK_ERR_WRONG_ARCH -13 /* the image has no kernel of the kind this computer runs (Banana_OS-32.iso on a 64-bit system, or the reverse) */

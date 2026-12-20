@@ -7025,8 +7025,8 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
 #define LOAD_WINDOW (4u << 20)
 
 /* ── programs' code, shared ─────────────────────────────────────────────
- * Ladybird's programs - on the image's read-only folder (/opt/ladybird) or
- * in its app (/apps/ladybird, kernel/ladybird_app.c) - run from the same
+ * The programs of an app that asks for it (shared-code=1 in its manifest:
+ * Ladybird) - installed, or mounted from the image - run from the same
  * code in every process: the pages of their read-only segments that no
  * relocation touches are made once, here, and each process gets them
  * copy-on-write (as a fork's) instead of a copy of its own. They are the
@@ -7154,12 +7154,31 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
     return hold;
 }
 
-/* 1 if program fi's code is shared (above): Ladybird's, from the image or its app */
+/* 1 if program fi's code is shared (above): a program of an app whose
+ * manifest asks for it (shared-code=1 - an app of many processes running
+ * the same big programs: Ladybird), installed or mounted from the image */
 static int shared_program(int fi, const fs_file_t* file) {
-    if (fsdisk_image_mount_shared(file->mnt)) return 1;
+    (void)file;
     char path[FS_PATH_LEN];
     fs_file_path(fi, path, sizeof(path));
-    return !strncmp(path, PKG_DIR "/ladybird/", sizeof(PKG_DIR "/ladybird/") - 1);
+    const char* pre = PKG_DIR "/";
+    uint32_t pl = (uint32_t)strlen(pre);
+    if (strncmp(path, pre, pl)) return 0;
+    const char* slash = strchr(path + pl, '/');
+    if (!slash || slash - path >= FS_PATH_LEN - 16) return 0;
+    char mf[FS_PATH_LEN];
+    memcpy(mf, path, (size_t)(slash - path));
+    kstrlcpy(mf + (slash - path), "/manifest", sizeof(mf) - (size_t)(slash - path));
+    int mi = fs_find_file(mf);
+    if (mi < 0) return 0;
+    fs_pin(mi);
+    fs_file_t* m = fs_get_file(mi);
+    int yes = 0;
+    if (m && m->content)
+        for (const char* p = m->content; !yes && (p = strstr(p, "shared-code=1")); p++)
+            yes = (p == m->content || p[-1] == '\n') && (p[13] == '\n' || p[13] == 0 || p[13] == '\r');
+    fs_unpin(mi);
+    return yes;
 }
 
 /* 64-bit: ELF file f into p's space at `at` (where its lowest segment

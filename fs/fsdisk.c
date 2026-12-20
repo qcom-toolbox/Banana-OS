@@ -414,14 +414,14 @@ void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max) {
     return data;
 }
 
-/* ── a folder of the image, read-only: /opt/ladybird ────────────────────
- * Ladybird (ports/ladybird: ~520 MB of programs) is a folder of the image
- * (tools/mkiso.sh: /ladybird), mounted read-only where it is used: on the
- * live system from the CD or stick it started from, on the installed one
- * from its boot area (the image it was installed or updated from). Nothing
- * of it is copied into RAM or into the disk's files: a file is read from
- * there when it is used. Rock Ridge (mkiso.sh: xorriso -R) gives the names
- * and the modes - ISO 9660's own names are capitals. */
+/* ── a folder of the image, read-only ──────────────────────────────────
+ * The image's apps (/system/apps/<name>: kernel/pkg.c pkg_attach_image,
+ * kernel/imageapps.c) are folders of it, mounted read-only where they are
+ * used: on the live system from the CD or stick it started from, on the
+ * installed one from its boot area (the image it was installed or updated
+ * from). Nothing of one is copied into RAM: a file is read from there when it
+ * is used. Rock Ridge (mkiso.sh: xorriso -R) gives the names and the modes -
+ * ISO 9660's own names are capitals. */
 /* size: on the image; usize and zlog: a zisofs file's own size and log2 of its
  * block size (zlog 0: stored as it is) - tools/mkiso.sh compresses /system */
 typedef struct { uint32_t lba, size, usize; uint8_t zlog, zhdr; } isonode_t;
@@ -434,9 +434,8 @@ typedef struct {
     uint8_t*   buf;
     uint32_t   files, dirs;
     int        mnt;
-    int        shared;                     /* (its programs' code shared: Ladybird) */
 } isovol_t;
-/* each mount of a folder of the image (Ladybird, the live system's built-in apps), by mount id */
+/* each mount of a folder of the image (the image's apps), by mount id */
 static isovol_t* g_isos[FS_MAX_MOUNTS + 1];
 
 /* bytes off..off+len of the run of blocks at lba (size bytes) */
@@ -554,7 +553,6 @@ static int iso_op_create(void* c, uint32_t p, const char* nm, int d, uint32_t* n
 static int iso_op_remove(void* c, uint32_t n, int d) { (void)c; (void)n; (void)d; return -1; }
 static int iso_op_rename(void* c, uint32_t n, int d, uint32_t p, const char* nm) { (void)c; (void)n; (void)d; (void)p; (void)nm; return -1; }
 int fsdisk_image_mount(int mnt) { return mnt > 0 && mnt <= FS_MAX_MOUNTS && g_isos[mnt]; }
-int fsdisk_image_mount_shared(int mnt) { return fsdisk_image_mount(mnt) && g_isos[mnt]->shared; }
 
 static void iso_op_unmount(void* ctx) {
     isovol_t* v = (isovol_t*)ctx;
@@ -672,7 +670,6 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
     kfree(d);
 }
 
-int fsdisk_mount_image_dir(const char* dir, const char* where) { return fsdisk_mount_image_dir_ex(dir, where, 1, 0); }
 
 int fsdisk_image_unmount_at(const char* where) {
     for (int m = 1; m <= FS_MAX_MOUNTS; m++)
@@ -680,7 +677,7 @@ int fsdisk_image_unmount_at(const char* where) {
     return -1;
 }
 
-int fsdisk_mount_image_dir_ex(const char* dir, const char* where, int shared, int quiet) {
+int fsdisk_mount_image_dir(const char* dir, const char* where, int quiet) {
     img_src_t s;
     memset(&s, 0, sizeof(s));
     if (sysinfo_live_boot()) {
@@ -697,7 +694,6 @@ int fsdisk_mount_image_dir_ex(const char* dir, const char* where, int shared, in
     if (!v) return -1;
     v->src = s;
     if (s.disk) v->src.disk = &g_target;
-    v->shared = shared;
     int root = iso_node(v, (uint32_t)(off / 2048u), sz);
     if (root != 0) { kfree(v->nodes); kfree(v); return -1; }
     uint32_t t0 = timer_ms();

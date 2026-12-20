@@ -103,17 +103,20 @@ with AltGr (French keyboard), and a video with sound (a sound card in QEMU).
 `stage.sh DIR` makes the image's folder from the build: `bin/` (the ten
 programs, stripped: 523 MB) and `share/` (Lagom's fonts, themes and pages;
 `licenses/`, Ladybird's and its libraries'). `make LADYBIRD_DIR=DIR` puts it
-on the 64-bit image as `/ladybird` (tools/mkiso.sh, taken where it is).
+on the 64-bit image as an app, `/system/apps/ladybird` (tools/mkiso.sh,
+tools/mk_treeapp.py: with `manifest` - this folder's - `.files` and
+`.builtin`), taken where it is and stored uncompressed.
 
-Banana OS mounts it read-only at `/opt/ladybird` at the start
-(fs/fsdisk.c, `fsdisk_mount_image_dir`: ISO 9660 with Rock Ridge's
-names and modes): on the live system from the CD or stick, on an installed
-one from its disk's boot area (the image it was installed or updated from,
-so an update brings the new Ladybird). Nothing is copied into RAM or the
-disk's files: a program is read from the image when it runs.
+It is an app like the others, `ladybird` in `pkg list`, installed in
+`/apps/ladybird`: the live system mounts the image's folder there
+read-only (nothing is copied into RAM: a program is read from the CD when
+it runs); an installed one copies it onto its disk in the background after
+the first start of a new image, running it from the image meanwhile
+(kernel/imageapps.c). Its manifest's `shared-code=1` has its programs'
+code shared by all its processes (kernel/app.c).
 
 `browser [ADDRESS]` (the desktop's, the start menu's) opens Ladybird where
-it can run: `/opt/ladybird` there, an x86-64-v2 processor and 2 GB of
+it can run: `/apps/ladybird` there, an x86-64-v2 processor and 2 GB of
 memory (its processes take ~600 MB). Elsewhere, and with `browser
 --classic` (or `BANANA_CLASSIC_BROWSER` set), the kernel's browser as before.
 

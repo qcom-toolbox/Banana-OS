@@ -12,7 +12,9 @@ OUT=$(realpath -m "$1")
 port_fetch coreutils 9.5 cd328edeac92f6a665de9f323c93b712af1858bc2e0d88f3f7100469470a1b8a \
     https://ftp.gnu.org/gnu/coreutils/coreutils-9.5.tar.xz
 
-port_configure --enable-single-binary=symlinks --disable-nls --without-selinux --without-openssl \
+# (uname -o: "Banana OS" - configure would say GNU/Linux, the cross
+#  compiler's target)
+port_configure gl_cv_host_operating_system="Banana OS" --enable-single-binary=symlinks --disable-nls --without-selinux --without-openssl \
     --disable-acl --disable-xattr --disable-libcap --without-libgmp --enable-install-program=hostname,arch \
     --prefix=/usr --bindir=/bin
 port_make
