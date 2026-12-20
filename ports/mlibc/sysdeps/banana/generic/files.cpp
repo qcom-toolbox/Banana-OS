@@ -2,6 +2,7 @@
 // Files and folders: Banana OS's file calls (banana_api.h - the older ones
 // say -1, the Unix ones of version 25 on say -errno).
 #include "common.hpp"
+#include <sys/statfs.h>
 #include <abi-bits/fcntl.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
@@ -91,8 +92,22 @@ int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
 
 int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, size_t *bytes_read) {
 	Dir *d = dir_of(handle);
-	if (!d)
-		return EBADF;
+	if (!d) {
+		// a folder opened with open / openat, read through fdopendir (grep -r,
+		// find's fts): known from here on by its path
+		banana_fdinfo_t fi;
+		if (!BANANA_HAS(__banana, fd_info) || __banana->fd_info(handle, &fi) != 0)
+			return EBADF;
+		if (fi.type != BANANA_FD_DIR)
+			return ENOTDIR;
+		d = dir_of(-1);
+		if (!d)
+			return EMFILE;
+		if (!BANANA_HAS(__banana, fs_fdpath) || __banana->fs_fdpath(handle, d->path, sizeof(d->path)) <= 0)
+			return EBADF;
+		d->fd = handle;
+		d->index = 0;
+	}
 	size_t used = 0;
 	for (;;) {
 		char name[64];
@@ -123,6 +138,44 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 	}
 	*bytes_read = used;
 	return 0;
+}
+
+// what file system a path or descriptor is on (df, gnulib's fts)
+int Sysdeps<Statfs>::operator()(const char *path, struct statfs *s) {
+	if (!path)
+		return EFAULT;
+	memset(s, 0, sizeof(*s));
+	s->f_bsize = s->f_frsize = 4096;
+	s->f_namelen = 255;
+	if (!BANANA_HAS(__banana, fs_statfs) || !__banana->fs_statfs) {
+		struct stat st;
+		if (int e = sysdep<Stat>(fsfd_target::path, AT_FDCWD, path, 0, &st); e)
+			return e;
+		s->f_type = 0xBA7A;
+		s->f_blocks = s->f_bfree = s->f_bavail = 1ul << 20;
+		s->f_files = s->f_ffree = 1ul << 20;
+		return 0;
+	}
+	banana_statfs_t b;
+	int r = __banana->fs_statfs(path, &b);
+	if (r < 0)
+		return r == -2 ? ENOENT : r == -14 ? EFAULT : EIO;
+	s->f_type = (long)b.type;
+	s->f_bsize = s->f_frsize = (long)b.bsize;
+	s->f_blocks = (unsigned long)b.blocks;
+	s->f_bfree = (unsigned long)b.bfree;
+	s->f_bavail = (unsigned long)b.bavail;
+	s->f_files = (unsigned long)b.files;
+	s->f_ffree = (unsigned long)b.ffree;
+	s->f_namelen = (long)b.namelen;
+	return 0;
+}
+
+int Sysdeps<Fstatfs>::operator()(int fd, struct statfs *s) {
+	char p[1024];
+	if (BANANA_HAS(__banana, fs_fdpath) && __banana->fs_fdpath(fd, p, sizeof(p)) > 0)
+		return sysdep<Statfs>(p, s);
+	return sysdep<Statfs>("/", s);
 }
 
 int Sysdeps<Pread>::operator()(int fd, void *buf, size_t n, off_t off, ssize_t *bytes_read) {

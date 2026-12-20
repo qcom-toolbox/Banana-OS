@@ -44,6 +44,22 @@ sed -E -e 's/\b_libc_(fpxreg|xmmreg|fpstate)\b/banana_libc_\1/g' \
     -e '/^typedef struct \{$/,/\} banana_siginfo_t;/ s/\bsi_(addr|pid|uid|value)\b/bsi_\1/g' \
     "$ROOT/sdk/include/banana_api.h" > "$SRC/sysdeps/banana/include/banana_api.h"
 
+# Linux's user-space kernel headers (linux/, asm/, asm-generic/: numbers and
+# structs only), which mlibc's Linux option builds against - epoll, eventfd,
+# timerfd, signalfd, inotify, mincore, madvise... - and its headers include:
+# from the build machine's linux-libc-dev, in a folder of their own (mlibc
+# refuses the system's include folder), installed with mlibc's headers
+KH=$B/linux-headers
+if [ ! -f "$KH/linux/version.h" ]; then
+    MA=$(gcc -print-multiarch)
+    [ -d /usr/include/linux ] && [ -d "/usr/include/$MA/asm" ] ||
+        { echo "mlibc: Linux's kernel headers are missing (Debian/Ubuntu: linux-libc-dev)" >&2; exit 1; }
+    rm -rf "$KH"
+    mkdir -p "$KH"
+    cp -rL /usr/include/linux /usr/include/asm-generic "$KH/"
+    cp -rL "/usr/include/$MA/asm" "$KH/asm"
+fi
+
 # the SDK's code generation (sdk/banana.mk): position-independent, no red zone
 sed "s|@ROOT@|$ROOT|g" "$D/banana.cross-file" > "$B.cross-file"
 mkdir -p "$B"
@@ -51,12 +67,13 @@ mv "$B.cross-file" "$B/cross-file"
 if [ ! -f "$B/meson/build.ninja" ]; then
     rm -rf "$B/meson"
     meson setup "$B/meson" "$SRC" --cross-file "$B/cross-file" \
-        --prefix=/ -Ddefault_library=static -Dlinux_option=disabled \
+        --prefix=/ -Ddefault_library=static -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
         -Dbuildtype=release -Db_staticpic=true
 fi
 ninja -C "$B/meson"
 rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
+cp -r "$KH/linux" "$KH/asm" "$KH/asm-generic" "$SYSROOT/include/"
 
 # the SDK's own API for apps (banana.h: windows, drawing, sound, the web
 # view...) over the same table, as a library of its own: libbanana.a
@@ -67,6 +84,12 @@ gcc -c $CFLAGS -o "$B/banana.o" "$ROOT/sdk/lib/banana.c"
 gcc -c $CFLAGS -o "$B/banana-glue.o" "$D/banana-glue.c"
 rm -f "$SYSROOT/lib/libbanana.a"
 ar rcs "$SYSROOT/lib/libbanana.a" "$B/banana.o" "$B/banana-glue.o"
+
+# C++ (tools/banana-mlibc-c++): what GNU libstdc++, made for glibc, expects of
+# the C library - a header put before everything, and cxxcompat.o
+mkdir -p "$SYSROOT/include/banana-mlibc"
+cp "$D/cxx/cxx.h" "$SYSROOT/include/banana-mlibc/cxx.h"
+gcc -c $CFLAGS -D_GNU_SOURCE -fno-stack-protector -o "$SYSROOT/lib/cxxcompat.o" "$D/cxx/cxxcompat.c"
 
 # the tests (test/*.c: hello, systest), linked the way the SDK links a
 # program (sdk/banana.mk APP_LDFLAGS)
@@ -98,4 +121,7 @@ for n in hello guess threads languages clock mandel mousetest paint tones webvie
     cp "$B/examples/$n/app-x86_64" "$B/examples/$n.elf"
 done
 make -s -C "$ROOT/ports/mlibc/test" MLIBC="$SYSROOT" BUILD="$B/test-app" OUT="$B/mlibc-hello.bpk" > /dev/null
+# C++: test/cxxtest.cpp with banana-mlibc-c++
+"$D/tools/banana-mlibc-c++" -O2 -o "$B/cxxtest.elf" "$D/test/cxxtest.cpp"
+echo "mlibc: $B/cxxtest.elf ($(stat -c %s "$B/cxxtest.elf") bytes)"
 echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.bpk | wc -l) packages), $B/mlibc-hello.bpk"

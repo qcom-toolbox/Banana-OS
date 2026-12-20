@@ -88,6 +88,17 @@ uid_t Sysdeps<GetEuid>::operator()() { return cred(1); }
 gid_t Sysdeps<GetGid>::operator()() { return cred(3); }
 gid_t Sysdeps<GetEgid>::operator()() { return cred(4); }
 
+// one group: the process's own (the system has no supplementary groups)
+int Sysdeps<GetGroups>::operator()(size_t size, gid_t *list, int *ret) {
+	if (size) {
+		if (!list)
+			return EFAULT;
+		list[0] = cred(4);
+	}
+	*ret = 1;
+	return 0;
+}
+
 int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
 	char name[65] = "banana-os";
 	int fd = __banana->open("/etc/hostname", BANANA_O_READ);

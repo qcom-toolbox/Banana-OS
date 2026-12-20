@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# banana-mlibc-configure - sdk/tools/banana-configure with mlibc: runs an
+# autoconf configure script with banana-mlibc-cc as CC (64-bit):
+#
+#     banana-mlibc-configure /path/to/configure [configure options...]
+#
+# --host and --build differ, so configure cross-compiles and runs nothing
+# it built; what it would have run comes from mlibc-config.site (CONFIG_SITE;
+# a port's own file in CONFIG_SITE is read after it).
+
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+[ $# -ge 1 ] || { echo "usage: banana-mlibc-configure <configure> [options...]" >&2; exit 2; }
+CONFIGURE=$1; shift
+SITE=$TOOLS/mlibc-config.site
+[ -n "$CONFIG_SITE" ] && SITE="$SITE $CONFIG_SITE"
+
+CC="$TOOLS/banana-mlibc-cc" CPP="$TOOLS/banana-mlibc-cc -E" \
+CC_FOR_BUILD=${CC_FOR_BUILD:-gcc} \
+AR=${AR:-ar} RANLIB=${RANLIB:-ranlib} STRIP=${STRIP:-strip} \
+CONFIG_SITE=$SITE \
+    exec "$CONFIGURE" --host=x86_64-pc-linux-mlibc --build=x86_64-build-linux-gnu \
+    --disable-shared --enable-static "$@"

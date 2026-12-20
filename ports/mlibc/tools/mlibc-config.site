@@ -1,0 +1,4 @@
+# autoconf's answers for Banana OS with mlibc (banana-mlibc-configure):
+# what a configure script would learn by running a program, which it
+# cannot when cross-compiling. Only what was checked; the rest is
+# configure's own cross-compiling guess.

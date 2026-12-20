@@ -9,7 +9,7 @@ stands are in [docs/LIBC.md](../../docs/LIBC.md).
 fetches mlibc (a pinned commit) into `src/`, applies `mlibc.patch`, copies
 `sysdeps/banana` into it, builds it with meson (`banana.cross-file`: the
 build machine's gcc with the SDK's code generation) and installs it into
-`build/sysroot`: `include/`, `lib/libc.a`, `lib/crt1.o`. Then it links
+`build/sysroot`: `include/`, `lib/libc.a`, `lib/crt1.o`, `lib/cxxcompat.o`. Then it links
 the tests (`test/*.c`) into `build/NAME.elf` the way the SDK links an app -
 copy them into Banana OS (64-bit) and run them: `hello` ends with
 `mlibc-hello: ok`, `systest` with `mlibc-systest: 35 passed, 0 failed`.
@@ -20,6 +20,15 @@ and `banana-glue.c`), then 12 of the SDK's examples as apps with the SDK's
 and `test/hello.c` as the package `build/mlibc-hello.bpk` (`test/Makefile`). `tools/test_mlibc_vm.py --iso Banana_OS.iso`
 runs the tests and the examples on a live system in QEMU (CI:
 `.github/workflows/mlibc.yml`).
+
+**Compilers for ports** (`tools/`): `banana-mlibc-cc` takes gcc's options
+and builds against mlibc (`sdk/tools/banana-cc`'s counterpart; `MLIBC=`
+names another sysroot), `banana-mlibc-c++` is the same for C++ (GNU
+libstdc++ over mlibc: `cxx/`), `banana-mlibc-configure` runs an autoconf
+script with it. `ports.sh [name...]` builds GNU sed, grep, diffutils and
+gawk with them into `build/ports/NAME.elf`; `build.sh` builds
+`test/cxxtest.cpp` into `build/cxxtest.elf`. Linux's user-space kernel
+headers (linux-libc-dev) are needed: mlibc's Linux option is built.
 
 It needs meson (1.3 or newer), ninja, gcc 14 or newer (mlibc's C++ uses C++23's "deducing this") and git (mlibc's meson
 fetches frigg, libsmarter and the freestanding headers it builds with).

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""banana-mlibc-cc - sdk/tools/banana-cc with mlibc (docs/LIBC.md) as the C
+library: a C compiler for Banana OS programs that takes gcc's options, for
+software with its own build system (autoconf, plain make):
+
+    banana-mlibc-cc -O2 -c foo.c          compile (also -S, -E, -M...)
+    banana-mlibc-cc -o foo foo.o -lm      link a program the kernel runs
+
+gcc with freestanding position-independent code and mlibc's headers (and
+banana.h) instead of the build machine's; ld with crt1.o + the objects +
+libbanana.a + mlibc's libc.a + libgcc into a static PIE with no dynamic
+linker, 64-bit only. -lm, -lpthread, -ldl, -lrt, -lutil, -lresolv are
+mlibc's (empty: all in libc.a). A program's own definition of a C library
+function wins over the library's, as with banana-cc.
+
+MLIBC is mlibc's sysroot (default: ../build/sysroot next to this tool,
+what ports/mlibc/build.sh makes). Environment as banana-cc's:
+LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_LD (default ld),
+BANANA_CC_VERBOSE=1 prints the commands. banana-mlibc-configure runs a
+configure script with it.
+
+C++: called as banana-mlibc-c++ it is g++ with GNU libstdc++'s headers
+(the build machine's) ahead of mlibc's, and links its static libstdc++ and
+libgcc_eh with cxxcompat.o: what libstdc++, built for glibc, calls under
+glibc's names (its C locale, futexes through syscall()...; cxx/).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TOOLS = os.path.dirname(os.path.realpath(__file__))
+SYSROOT = os.environ.get("MLIBC") or os.path.join(os.path.dirname(TOOLS), "build", "sysroot")
+CXX = "c++" in os.path.basename(sys.argv[0]) or "g++" in os.path.basename(sys.argv[0])
+GCC = os.environ.get("BANANA_CC_GXX" if CXX else "BANANA_CC_GCC", "g++" if CXX else "gcc")
+LD = os.environ.get("BANANA_CC_LD", "ld")
+VERBOSE = bool(os.environ.get("BANANA_CC_VERBOSE"))
+
+TAKES_ARG = {"-o", "-I", "-D", "-U", "-L", "-l", "-x", "-include", "-imacros", "-isystem",
+             "-iquote", "-idirafter", "-iprefix", "-iwithprefix", "-isysroot", "-MF", "-MT",
+             "-MQ", "-Xlinker", "-Xpreprocessor", "-Xassembler", "-T", "-u", "-e",
+             "--param", "-aux-info", "-z"}
+SOURCE = (".c", ".i", ".s", ".S", ".sx", ".m", ".cc", ".cpp", ".cxx", ".C", ".c++", ".ii")
+
+
+def die(msg, code=1):
+    sys.stderr.write("banana-mlibc-cc: %s\n" % msg)
+    sys.exit(code)
+
+
+def run(cmd):
+    if VERBOSE:
+        sys.stderr.write("banana-mlibc-cc: %s\n" % " ".join(cmd))
+    try:
+        return subprocess.call(cmd)
+    except OSError as e:
+        die("%s: %s" % (cmd[0], e.strerror))
+
+
+def gcc_out(args):
+    return subprocess.run([GCC] + args, capture_output=True, text=True).stdout.strip()
+
+
+AFLAGS = ["-m64", "-mno-red-zone", "-mcmodel=small"]
+# before the program's flags: what it may change; after: what Banana OS needs
+PRE = AFLAGS + ["-ffreestanding", "-fpie", "-nostdinc", "-fno-asynchronous-unwind-tables",
+                "-D__BANANA_OS__"]
+POST = ["-fno-stack-protector", "-isystem", os.path.join(SYSROOT, "include"),
+        "-isystem", gcc_out(["-print-file-name=include"]), "-mno-red-zone"]
+if CXX:
+    # libstdc++'s <cstdlib>... include_next the C headers: its folders first;
+    # it hides its hosted headers from -ffreestanding; the header that fills
+    # in what its glibc-made configuration expects, before anything
+    _v = gcc_out(["-dumpversion"]).split(".")[0]
+    _t = gcc_out(["-dumpmachine"])
+    _dirs = []
+    for d in ("/usr/include/c++/" + _v, "/usr/include/c++/%s/%s" % (_v, _t),
+              "/usr/include/%s/c++/%s" % (_t, _v)):
+        if os.path.isdir(d):
+            _dirs += ["-isystem", d]
+    PRE = [x for x in PRE if x != "-ffreestanding"] + [
+        "-nostdinc++", "-include", os.path.join(SYSROOT, "include", "banana-mlibc", "cxx.h")]
+    POST = ["-fno-stack-protector"] + _dirs + POST[1:]
+
+
+def main():
+    args = sys.argv[1:]
+    info = ("--version", "--help", "-dumpversion", "-dumpfullversion", "-dumpmachine")
+    if (len(args) == 1 and (args[0] in ("-v", "-###") or args[0] in info or args[0].startswith("-print-"))) or \
+       (any(a in info or a.startswith("-print-") for a in args) and not any(a.endswith(SOURCE) for a in args)):
+        os.execvp(GCC, [GCC] + AFLAGS + args)
+    if not args:
+        die("no input files")
+    if not os.path.exists(os.path.join(SYSROOT, "lib", "libc.a")):
+        die("mlibc is not built in %s (ports/mlibc/build.sh, or set MLIBC)" % SYSROOT)
+    if os.environ.get("BANANA_ARCH", "x86_64") != "x86_64":
+        die("mlibc is 64-bit only here (BANANA_ARCH=x86_64)")
+
+    link = not any(a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only") for a in args)
+    args = [a for a in args if a not in ("-static", "-static-pie", "-rdynamic",
+                                         "-static-libgcc", "-shared-libgcc", "-pie", "-no-pie")]
+    if not link:
+        sys.exit(run([GCC] + PRE + args + POST))
+    if "-shared" in args:
+        die("shared libraries are not supported (programs are one static PIE)")
+
+    cflags, ldargs, sources = [], [], []
+    out = "a.out"
+    nostdlib = relocatable = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        val = None
+        if a in TAKES_ARG:
+            if i + 1 >= len(args):
+                die("missing argument to %s" % a)
+            val = args[i + 1]
+            i += 1
+        i += 1
+        if a == "-o":
+            out = val
+        elif a.startswith("-o") and len(a) > 2:
+            out = a[2:]
+        elif a in ("-l", "-L"):
+            ldargs.append(a + val)
+        elif a.startswith(("-l", "-L")):
+            ldargs.append(a)
+        elif a.startswith("-Wl,"):
+            ldargs += [x for x in a[4:].split(",") if x]
+        elif a == "-Xlinker":
+            ldargs.append(val)
+        elif a in ("-T", "-u", "-z", "-e"):
+            ldargs += [a, val]
+        elif a == "-s":
+            ldargs.append("-s")
+        elif a == "-r":
+            relocatable = True
+        elif a in ("-nostdlib", "-nostartfiles", "-nodefaultlibs"):
+            nostdlib = True
+        elif a in ("-pthread", "-pthreads"):
+            pass
+        elif a.startswith("-"):
+            cflags.append(a)
+            if val is not None:
+                cflags.append(val)
+        elif a.endswith(SOURCE):
+            sources.append(a)
+            ldargs.append(("src", a))
+        elif a.endswith((".so", ".dylib")) or ".so." in os.path.basename(a):
+            die("%s: shared libraries are not supported" % a)
+        else:
+            ldargs.append(a)
+
+    tmpdir = None
+    try:
+        if sources:
+            tmpdir = tempfile.mkdtemp(prefix="banana-mlibc-cc.")
+            for n, s in enumerate(sources):
+                o = os.path.join(tmpdir, "%d-%s.o" % (n, os.path.splitext(os.path.basename(s))[0]))
+                if run([GCC] + PRE + cflags + ["-c", s, "-o", o] + POST):
+                    sys.exit(1)
+                ldargs[ldargs.index(("src", s))] = o
+        emul = ["-m", "elf_x86_64"]
+        if relocatable:
+            sys.exit(run([LD] + emul + ["-r", "-o", out] + ldargs))
+        lib = os.path.join(SYSROOT, "lib")
+        cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
+                             "-z", "noexecstack",
+                             "-z", "norelro", "-z", "max-page-size=4096", "-z", "noseparate-code",
+                             "--hash-style=sysv", "-e", "_banana_start",
+                             "--allow-multiple-definition", "-o", out]
+        if nostdlib:
+            cmd += ldargs
+        else:
+            extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
+            group = [os.path.join(lib, "libbanana.a"), os.path.join(lib, "libc.a"),
+                     gcc_out(["-m64", "-print-libgcc-file-name"])]
+            if CXX:
+                # (libstdc++ hands its glibc-shaped C locale to these: they
+                # take it for what it is, and pass mlibc's on - cxxcompat.c)
+                cmd += ["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale",
+                                                 "strtold_l")]
+                group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
+                         group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
+            cmd += ["-L" + lib, os.path.join(lib, "crt1.o")] + ldargs + extra + \
+                   ["--start-group"] + group + ["--end-group"]
+        sys.exit(run(cmd))
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+main()

@@ -6,6 +6,7 @@
 // found out the way the SDK's own C library does (sdk/lib/posix.c).
 // first: its field names (si_addr...) are macros in <signal.h>
 #include <banana_api.h>
+#include "common.hpp"
 #include <abi-bits/errno.h>
 #include <abi-bits/fcntl.h>
 #include <abi-bits/vm-flags.h>
@@ -155,17 +156,55 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offse
 	return 0;
 }
 
+namespace {
+// what fstat says of a descriptor that is no file (as the SDK's own library:
+// sdk/lib/ufs.c) - gawk, grep... look at their input that way
+int fd_stat_other(int fd, struct stat *st) {
+	banana_fdinfo_t fi;
+	if (!BANANA_HAS(__banana, fd_info) || __banana->fd_info(fd, &fi) != 0)
+		return EBADF;
+	memset(st, 0, sizeof(*st));
+	st->st_blksize = 4096;
+	static const unsigned dev_minor[] = {0, 3, 5, 7, 8};   // /dev/null, zero, full, random
+	bool chr = fi.type == BANANA_FD_TERM || fi.type == BANANA_FD_PTM || fi.type == BANANA_FD_PTS ||
+	           fi.type == BANANA_FD_DEV;
+	st->st_mode = fi.type == BANANA_FD_DIR ? S_IFDIR | 0755
+	            : chr ? S_IFCHR | (fi.type == BANANA_FD_DEV ? 0666 : 0620)
+	            : fi.is_sock || fi.type == BANANA_FD_SOCK ? S_IFSOCK | 0777 : S_IFIFO | 0600;
+	st->st_rdev = fi.type == BANANA_FD_PTS
+	                  ? ((fi.size & BANANA_TTY_CONSOLE) ? (4u << 8) | (fi.size & 0xFF) : (136u << 8) | (unsigned)fi.size)
+	            : fi.type == BANANA_FD_PTM ? (5u << 8) | 2u
+	            : fi.type == BANANA_FD_DEV && fi.size < 5 ? (1u << 8) | dev_minor[fi.size] : 0x8800;
+	st->st_nlink = 1;
+	st->st_uid = st->st_gid = 1000;
+	st->st_ino = (ino_t)(fi.id >> 4);
+	st->st_dev = chr ? 0x16 : 0xF;
+	if (fi.type == BANANA_FD_DEV || fi.type == BANANA_FD_PTS) {
+		st->st_dev = 5;
+		st->st_ino = (ino_t)(1000 + st->st_rdev);
+	}
+	return 0;
+}
+} // namespace
+
 int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *out) {
 	if (!BANANA_HAS(__banana, fs_ustat))
 		return ENOSYS;
 	banana_ustat_t st;
 	int r;
-	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH)))
+	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH))) {
 		r = __banana->fs_fdstat(fd, &st);
-	else if (fsfdt == fsfd_target::path || (fsfdt == fsfd_target::fd_path && (fd == AT_FDCWD || (path && path[0] == '/'))))
-		r = __banana->fs_ustat(path, !(flags & AT_SYMLINK_NOFOLLOW), &st);
-	else
-		return ENOSYS;               // (a path relative to another folder's descriptor: not yet)
+		if (r < 0)
+			return fd_stat_other(fd, out);  // a pipe, a terminal, a socket...
+	} else {
+		char full[1024];
+		if (fsfdt == fsfd_target::path)
+			r = __banana->fs_ustat(path, !(flags & AT_SYMLINK_NOFOLLOW), &st);
+		else if (banana::at_path(fd, path, full, sizeof(full)))
+			r = __banana->fs_ustat(full, !(flags & AT_SYMLINK_NOFOLLOW), &st);
+		else
+			return path ? EBADF : EFAULT;
+	}
 	if (r < 0)
 		return -r;
 	memset(out, 0, sizeof(*out));
@@ -182,6 +221,13 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	put_ts(&out->st_mtim, st.mtime);
 	put_ts(&out->st_ctim, st.ctime);
 	return 0;
+}
+
+int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
+	char full[1024];
+	if (!banana::at_path(dirfd, path, full, sizeof(full)))
+		return path ? EBADF : EFAULT;
+	return sysdep<Open>(full, flags, mode, fd);
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
@@ -231,6 +277,23 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 
 int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
 	return __banana->vm_protect(pointer, size, prot_of(prot)) == 0 ? 0 : ENOMEM;
+}
+
+// the system does not say which pages are in memory: every one counts as
+// there (as the SDK's own library answers; gnulib's stack checks use it)
+int Sysdeps<Mincore>::operator()(void *addr, size_t length, unsigned char *vec) {
+	(void)addr;
+	memset(vec, 1, (length + 4095) / 4096);
+	return 0;
+}
+
+// advice only: nothing to do with it
+int Sysdeps<Madvise>::operator()(void *, size_t, int) {
+	return 0;
+}
+
+int Sysdeps<PosixMadvise>::operator()(void *, size_t, int) {
+	return 0;
 }
 
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {

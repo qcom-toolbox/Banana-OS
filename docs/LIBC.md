@@ -1,6 +1,6 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: steps 1 and 2 done, step 3 started** (see [Where it stands](#where-it-stands)):
+**Status: steps 1 and 2 done, step 3 well under way** (see [Where it stands](#where-it-stands)):
 mlibc builds for Banana OS, and 12 of the SDK's examples built with it run
 there and pass their tests; the apps still use the old library. Banana OS's apps use a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,
@@ -167,6 +167,31 @@ way the SDK links an app.
   keyed on `sdk/tools`, `sdk/lib`, `sdk/include` and `banana.mk`, so a
   change there rebuilds hours of ports. They switch when the ports do.
 
-**Next:** `banana-cc` / `banana-c++` with mlibc (for autoconf and CMake
-ports), then the first ports and what they need (`iconv`, `epoll`,
-`eventfd`, control messages, `dlopen`, locales).
+- **Ports' compilers** (step 3): `ports/mlibc/tools/banana-mlibc-cc` is
+  `banana-cc` with mlibc - gcc's options, mlibc's headers, crt1.o +
+  objects + `libbanana.a` + `libc.a` + libgcc into a static PIE - and
+  `banana-mlibc-configure` runs an autoconf script with it. **GNU sed,
+  grep, diffutils and gawk** build with it unchanged (`ports/mlibc/ports.sh`:
+  the same sources and options as their `ports/<name>`), and run.
+  `banana-mlibc-c++` (the same tool) is C++: the build machine's GNU
+  libstdc++ over mlibc, with `cxx/cxx.h` (put before everything: what its
+  glibc-made headers expect) and `cxx/cxxcompat.o` (its C locale under
+  glibc's names, futexes through `syscall()`, gettext without catalogs;
+  `ld --wrap` keeps that locale away from mlibc's own `uselocale`...).
+  `test/cxxtest.cpp` - strings, containers, streams, exceptions, threads,
+  atomics, `thread_local` - passes.
+- **mlibc's Linux option is on**: `epoll`, `eventfd`, `timerfd`,
+  `signalfd`, `inotify`, `mincore`, `madvise`... exist (built against
+  Linux's user-space kernel headers, from the build machine's
+  linux-libc-dev, installed with mlibc's). What the system has is filled
+  in: `mincore` (every page there), `madvise`; the rest answer ENOSYS
+  until done. Also new: `openat`, `fstat` of pipes / terminals / sockets,
+  `fdopendir` of a folder opened with `openat`, `statfs` / `fstatfs`,
+  `getgroups` - what the GNU programs asked for.
+- The VM test now runs 31 commands (the C++ test and the GNU programs
+  added): all passed in QEMU on build 534.
+
+**Next:** `epoll`, `eventfd` and `timerfd` over the system (the SDK's
+library emulates them over `poll`), `iconv`, then moving real ports
+(`ports/<name>` with `port.sh`) to mlibc one by one, then `banana-cc`
+itself when the big ports follow.

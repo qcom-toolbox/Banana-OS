@@ -42,13 +42,15 @@ jobs:
         run: |
           sudo python3 tools/ci_apt_mirrors.py
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-14 g++-14 binutils meson ninja-build git python3 qemu-system-x86
+          sudo apt-get install -y gcc-14 g++-14 libstdc++-14-dev linux-libc-dev binutils meson ninja-build git python3 qemu-system-x86 xz-utils
           # mlibc's C++ needs GCC 14 ("deducing this"); 24.04's gcc is 13
           sudo ln -sf /usr/bin/gcc-14 /usr/local/bin/gcc
           sudo ln -sf /usr/bin/g++-14 /usr/local/bin/g++
           hash -r; meson --version; gcc --version | head -1; g++ --version | head -1
       - name: Build mlibc, its tests and the SDK's examples
         run: ports/mlibc/build.sh
+      - name: Build GNU sed, grep, diffutils and gawk with it (banana-mlibc-cc)
+        run: ports/mlibc/ports.sh
       - name: The newest release's image
         env:
           GH_TOKEN: ${{ github.token }}

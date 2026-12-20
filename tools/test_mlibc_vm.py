@@ -10,7 +10,9 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - the SDK's hello, languages, threads; systest's modes (memory, threads,
     files, pipes, every core, the TLB, descriptor calls); shelltest's
     scripts, interactive bash and editors (its package for the scripts).
-Run ports/mlibc/build.sh first."""
+  - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
+  - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
+Run ports/mlibc/build.sh and ports/mlibc/ports.sh first."""
 import argparse, functools, http.server, subprocess, sys, threading
 from pathlib import Path
 
@@ -22,12 +24,15 @@ ap.add_argument('--memory', default='1G')
 a = ap.parse_args()
 build = root / 'ports/mlibc/build'
 progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
-         'mlibc-hello.bpk': build / 'mlibc-hello.bpk'}
+         'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
+# GNU programs built with banana-mlibc-cc (ports/mlibc/ports.sh)
+for n in ('sed', 'grep', 'diffutils', 'gawk'):
+    progs['gnu-' + n] = build / 'ports' / (n + '.elf')
 missing = [str(p) for p in progs.values() if not p.exists()]
 if missing:
-    sys.exit('test_mlibc_vm: not built (ports/mlibc/build.sh): ' + ', '.join(missing))
+    sys.exit('test_mlibc_vm: not built (ports/mlibc/build.sh, ports.sh): ' + ', '.join(missing))
 serve = build / 'serve'
 serve.mkdir(exist_ok=True)
 for n, p in progs.items():
@@ -49,9 +54,22 @@ cmds = [
     'pkg list | grep -c mlibc-hello ## 1',
     'mlibc-hello x ## mlibc-hello: ok',
     f'{M}/mltest ## mlibc-systest: 35 passed, 0 failed',
+    f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',
     f'{M}/sdk-threads 4 200000; echo rc=$? ## rc=0',
+]
+# the GNU programs, on a small file and on piped input
+G = M + '/gnu-'
+cmds += [
+    f'printf "a1\\nb2\\nc3\\n" > {M}/t.txt && printf "a1\\nb9\\nc3\\n" > {M}/u.txt',
+    f'{G}sed -n "s/b/B=/p" {M}/t.txt ## B=2',
+    f'seq 1 50000 | {G}sed -n "\\$s/^/last=/p" ## last=50000',
+    f'{G}grep -E "^(b|c)[0-9]$" {M}/t.txt | tr "\\n" " " ## b2 c3',
+    f'{G}grep -rn b2 {M} --include=t.txt ## t.txt:2:b2',
+    f'{G}diffutils {M}/t.txt {M}/u.txt; echo rc=$? ## > b9',
+    f"{G}gawk '{{ n += substr($0, 2) }} END {{ print \"sum=\" n }}' {M}/t.txt ## sum=6",
+    f"seq 1 20000 | {G}gawk '{{ s += $1 }} END {{ print \"big=\" s }}' ## big=200010000",
 ]
 for mode in ('ring', 'mem 64', 'threads 8', 'files 16', 'pipe 4', 'pipes 2 4', 'fdcalls 500'):
     cmds.append(f'{M}/sdk-systest {mode}; echo rc=$? ## rc=0')
