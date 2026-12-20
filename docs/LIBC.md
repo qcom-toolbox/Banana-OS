@@ -1,8 +1,8 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: step 1 done, step 2 started** (see [Where it stands](#where-it-stands)):
-mlibc builds for Banana OS and a first program runs on it; the apps still
-use the old library. Banana OS's apps use a C library of
+**Status: steps 1 and 2 done** (see [Where it stands](#where-it-stands)):
+mlibc builds for Banana OS, and 12 of the SDK's examples built with it run
+there and pass their tests; the apps still use the old library. Banana OS's apps use a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,
 OpenSSH, FreeRDP, Mesa, Java's launcher and Ladybird running, but every port
 finds something missing or slightly different, and each fix is ours to write
@@ -126,6 +126,29 @@ way the SDK links an app.
   handled, blocked, pending and let in; a socket pair and TCP over
   127.0.0.1; host name, nanosleep, sysconf - all passed.
 
-**Next:** the SDK's examples against mlibc (step 2), a CI job building it,
-then what the first ports need (`epoll`, `eventfd`, control messages,
-`dlopen`, locales).
+- **The SDK's own API** (`banana.h`: windows, drawing, sound, the web
+  view...) is `sdk/lib/banana.c` built against mlibc as `libbanana.a`, with
+  `banana-glue.c` for the three things it took from the old library
+  (flushing stdio, `banana_thread` / `banana_join` over pthreads,
+  `__malloc_heap`). The `banana_api.h` installed with mlibc renames the
+  fields of its signal structs that clash with mlibc's `<signal.h>`.
+- **The SDK's examples** (step 2): `build.sh` builds 12 of them against
+  mlibc into `build/examples` - hello, guess, threads, languages, clock,
+  mandel, mousetest, paint, tones, webview, systest, shelltest. posixtest
+  is not among them: it needs `<iconv.h>`, which mlibc does not have.
+- **A third change to mlibc** (`mlibc.patch`): its allocator panicked when
+  the system refused a mapping; it now returns 0, so `malloc` and `realloc`
+  of an impossible size return NULL as C requires (systest checks that).
+- **`tools/test_mlibc_vm.py`** boots a live system (`--iso`), serves it the
+  programs over HTTP and runs 19 commands: mlibc's two tests; the SDK's
+  hello, languages, threads; systest's memory, threads, files, pipe(s),
+  descriptor calls, every core and TLB modes; shelltest's scripts,
+  interactive bash (`forkpty`) and editors. All passed in QEMU (TCG) on
+  build 533. **CI** (`.github/workflows/mlibc.yml`) builds mlibc and the
+  examples and runs that test on the newest release's image when
+  `ports/mlibc`, the SDK's `banana.h` / `banana.c` / `banana_api.h` or its
+  examples change.
+
+**Next:** step 3 - the SDK itself (`sdk/banana.mk`, `banana-cc`) able to
+build an app with mlibc, then the first ports and what they need
+(`iconv`, `epoll`, `eventfd`, control messages, `dlopen`, locales).

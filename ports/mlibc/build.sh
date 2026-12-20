@@ -38,8 +38,10 @@ for f in "$SRC"/abis/linux/*.h; do
     ln -sf "../../../../abis/linux/$n" "$SRC/sysdeps/banana/include/abi-bits/$n"
 done
 # (its copy of glibc's FPU-state structs, the same layout, renamed: mlibc
-# has its own)
-sed -E 's/\b_libc_(fpxreg|xmmreg|fpstate)\b/banana_libc_\1/g' \
+# has its own; and banana_siginfo_t's fields that are macros of mlibc's
+# siginfo_t - si_addr... - so a program may include both)
+sed -E -e 's/\b_libc_(fpxreg|xmmreg|fpstate)\b/banana_libc_\1/g' \
+    -e '/^typedef struct \{$/,/\} banana_siginfo_t;/ s/\bsi_(addr|pid|uid|value)\b/bsi_\1/g' \
     "$ROOT/sdk/include/banana_api.h" > "$SRC/sysdeps/banana/include/banana_api.h"
 
 # the SDK's code generation (sdk/banana.mk): position-independent, no red zone
@@ -56,6 +58,16 @@ ninja -C "$B/meson"
 rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
 
+# the SDK's own API for apps (banana.h: windows, drawing, sound, the web
+# view...) over the same table, as a library of its own: libbanana.a
+cp "$ROOT/sdk/include/banana.h" "$SYSROOT/include/banana.h"
+GCCINC=$(gcc -print-file-name=include)
+CFLAGS="-O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -nostdinc -isystem $SYSROOT/include -isystem $GCCINC"
+gcc -c $CFLAGS -o "$B/banana.o" "$ROOT/sdk/lib/banana.c"
+gcc -c $CFLAGS -o "$B/banana-glue.o" "$D/banana-glue.c"
+rm -f "$SYSROOT/lib/libbanana.a"
+ar rcs "$SYSROOT/lib/libbanana.a" "$B/banana.o" "$B/banana-glue.o"
+
 # the tests (test/*.c: hello, systest), linked the way the SDK links a
 # program (sdk/banana.mk APP_LDFLAGS)
 GCCINC=$(gcc -print-file-name=include)
@@ -70,3 +82,22 @@ for c in "$D"/test/*.c; do
         --start-group "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
     echo "mlibc: $B/$n.elf ($(stat -c %s "$B/$n.elf") bytes)"
 done
+
+# the SDK's examples (sdk/examples) that need only banana.h and the C
+# library, against mlibc and libbanana.a: build/examples/NAME.elf
+# (tools/test_mlibc_vm.py runs them). posixtest is not among them yet: it
+# wants <iconv.h>, which mlibc has not.
+mkdir -p "$B/examples"
+for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest; do
+    objs=""
+    for c in "$ROOT/sdk/examples/$n"/*.c; do
+        o="$B/examples/$n-$(basename "$c" .c).o"
+        gcc -c $CFLAGS -fno-stack-protector -D_GNU_SOURCE -o "$o" "$c"
+        objs="$objs $o"
+    done
+    ld -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+        -z noseparate-code --hash-style=sysv -e _banana_start \
+        -o "$B/examples/$n.elf" "$SYSROOT/lib/crt1.o" $objs \
+        --start-group "$SYSROOT/lib/libbanana.a" "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
+done
+echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.elf | wc -l))"

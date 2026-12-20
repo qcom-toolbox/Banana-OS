@@ -222,6 +222,55 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int how, const struct termios *attr) 
 	return r < 0 ? err(r, ENOTTY) : 0;
 }
 
+// pseudo-terminals: /dev/ptmx's master, its number by TIOCGPTN
+int Sysdeps<Openpt>::operator()(int oflags, int *fd) {
+	if (oflags & ~(O_RDWR | O_NOCTTY | O_CLOEXEC))
+		return EINVAL;
+	return sysdep<Open>("/dev/ptmx", oflags, 0, fd);
+}
+
+int Sysdeps<Unlockpt>::operator()(int fd) {
+	int zero = 0;
+	int r = __banana->tty_ioctl(fd, 0x40045431 /* TIOCSPTLCK */, &zero);
+	return r < 0 ? err(r, ENOTTY) : 0;
+}
+
+int Sysdeps<Ptsname>::operator()(int fd, char *buffer, size_t length) {
+	int n;
+	int r = __banana->tty_ioctl(fd, 0x80045430 /* TIOCGPTN */, &n);
+	if (r < 0)
+		return err(r, ENOTTY);
+	return (size_t)snprintf(buffer, length, "/dev/pts/%d", n) >= length ? ERANGE : 0;
+}
+
+// a terminal's name, from what the system says the descriptor is
+int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
+	banana_fdinfo_t fi;
+	if (__banana->fd_info(fd, &fi) != 0)
+		return EBADF;
+	char tmp[32];
+	int n = (int)fi.size;
+	if (fi.type == BANANA_FD_PTS && (n & BANANA_TTY_CONSOLE)) {
+		n &= 0xFF;
+		if (n == 64)
+			strcpy(tmp, "/dev/ttyS0");
+		else
+			snprintf(tmp, sizeof(tmp), "/dev/tty%d", n);
+	} else if (fi.type == BANANA_FD_PTS) {
+		snprintf(tmp, sizeof(tmp), "/dev/pts/%d", n);
+	} else if (fi.type == BANANA_FD_PTM) {
+		strcpy(tmp, "/dev/ptmx");
+	} else if (fi.type == BANANA_FD_TERM) {
+		strcpy(tmp, "/dev/console");
+	} else {
+		return ENOTTY;
+	}
+	if (strlen(tmp) >= size)
+		return ERANGE;
+	strcpy(buf, tmp);
+	return 0;
+}
+
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 	char tmp[1024];
 	if (__banana->getcwd(tmp, sizeof(tmp)) < 0)

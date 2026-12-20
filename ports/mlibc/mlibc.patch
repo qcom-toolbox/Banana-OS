@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index 8e981a3c..644d8958 100644
+index 8e981a3..644d895 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -320,6 +320,16 @@ elif host_machine.system() == 'ethereal'
@@ -19,8 +19,24 @@ index 8e981a3c..644d8958 100644
  # ANCHOR: demo-sysdeps
  elif host_machine.system() == 'demo'
  	subdir('sysdeps/demo')
+diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
+index f5e4d53..f325444 100644
+--- a/options/internal/generic/allocator.cpp
++++ b/options/internal/generic/allocator.cpp
+@@ -34,7 +34,10 @@ MemoryAllocator &getAllocator() {
+ 
+ uintptr_t VirtualAllocator::map(size_t length) {
+ 	void *ptr;
+-	__ensure(!mlibc::sysdep<AnonAllocate>(length, &ptr));
++	// the system can refuse (too big): frg::slab_pool takes 0 as that, and
++	// malloc() / realloc() then return NULL, as C wants
++	if (mlibc::sysdep<AnonAllocate>(length, &ptr))
++		return 0;
+ 	return (uintptr_t)ptr;
+ }
+ 
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee0..cb41d34f 100644
+index cf503ee..cb41d34 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
