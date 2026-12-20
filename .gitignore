@@ -37,6 +37,9 @@ build/builtin-meta-*.bin
 build/ports64.inc
 build/ports64.h
 build/build_info.h
+build/sysapps64/
+build/sysapps64.stamp
+build/crc32c_sum
 build/ksyms64.*
 
 # Optional release variant
