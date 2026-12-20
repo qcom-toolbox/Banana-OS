@@ -20,5 +20,5 @@ and `banana-glue.c`) and 12 of the SDK's examples against both, into
 runs the tests and the examples on a live system in QEMU (CI:
 `.github/workflows/mlibc.yml`).
 
-It needs meson (1.3 or newer), ninja, gcc 13 or newer and git (mlibc's meson
+It needs meson (1.3 or newer), ninja, gcc 14 or newer (mlibc's C++ uses C++23's "deducing this") and git (mlibc's meson
 fetches frigg, libsmarter and the freestanding headers it builds with).
