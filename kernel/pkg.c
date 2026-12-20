@@ -11,6 +11,8 @@
 #include "zip.h"
 #include "serial.h"
 #include "crc32c.h"
+#include "fsdisk.h"
+#include "sysinfo.h"
 
 #define ENT_SIZE   64u
 #define ENT_NAME   56u
@@ -452,6 +454,89 @@ int pkg_verify(const char* name, int full, char* first, int fcap) {
     return bad;
 }
 
+/* an app (and its unpack= folder) mounted from the image: unmounted */
+static void detach_image(const char* dir, const char* udest) {
+    if (udest && udest[0]) fsdisk_image_unmount_at(udest);
+    fsdisk_image_unmount_at(dir);
+}
+
+static uint32_t hex32(const char* s, const char** end) {
+    uint32_t v = 0;
+    int n = 0;
+    for (; n < 8; n++, s++) {
+        char c = *s;
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) break;
+        v = v << 4 | (uint32_t)d;
+    }
+    if (end) *end = n == 8 ? s : NULL;
+    return v;
+}
+
+/* ── an app of the image (the live system) ─────────────────────────────
+ * The image carries the built-in apps installed, in /system (tools/mkiso.sh,
+ * tools/mk_sysapps.py): what pkg_install_mem would make of each package,
+ * its .files list included. The live system mounts an app's folder from
+ * there read-only at /apps/<name>, and its unpack= folder where it goes,
+ * instead of unpacking the kernel's copy into RAM (some 250 MB: a 256 MB
+ * machine could not start the live CD). A file is read from the CD or
+ * stick when it is used, as Ladybird's. The rest - its /bin and /lib
+ * links, its licences - is made as for any package. An update or removal
+ * unmounts it first; installing the system copies what is in RAM only, so
+ * the installed system installs the apps from the kernel at its first
+ * start (they are not marked as installed: builtin_apps.c). */
+int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg, int mcap) {
+    if (!valid_name(name) || !sysinfo_live_boot()) return -1;
+    char dir[FS_PATH_LEN], src[FS_PATH_LEN], path[FS_PATH_LEN];
+    app_dir(name, dir, sizeof(dir));
+    if (fs_find_dir(dir) >= 0) return -1;                         /* (there already: the usual way) */
+    ksnprintf(src, sizeof(src), "system/apps/%s", name);
+    if (fsdisk_mount_image_dir_ex(src, dir, 0, 1) < 0) return -1;
+    /* which package it was made from (the caller compares it with its own copy) */
+    ksnprintf(path, sizeof(path), "%s/.builtin", dir);
+    int bi = fs_find_file(path);
+    fs_file_t* bf = bi >= 0 ? fs_get_file(bi) : NULL;
+    const char* e = NULL;
+    if (bf && bf->content && bf->size >= 17) {
+        *crc = hex32(bf->content, &e);
+        if (e && *e == ' ') *zcrc = hex32(e + 1, &e);
+        else e = NULL;
+    }
+    pkg_info_t info;
+    int mine = 0;
+    if (e && pkg_get(name, &info) == 0) mine = BANANA_ARCH[0] == 'x' ? info.has_x86_64 : info.has_i686;
+    if (!mine) { detach_image(dir, NULL); return -1; }
+    ksnprintf(path, sizeof(path), "%s/manifest", dir);
+    int mfi = fs_find_file(path);
+    if (mfi < 0) { detach_image(dir, NULL); return -1; }
+    fs_pin(mfi);
+    fs_file_t* mff = fs_get_file(mfi);
+    char uf[ENT_NAME], ud[FS_PATH_LEN];
+    ud[0] = 0;
+    int unpack = mff && mff->content ? unpack_spec(mff->content, mff->size, uf, sizeof(uf), ud, sizeof(ud)) : -1;
+    int rc = unpack < 0 ? -1 : 0;
+    if (unpack > 0) {
+        /* (its folder: mounted where the ZIP would have been unpacked) */
+        if (fs_find_dir(ud) >= 0) fs_delete(ud, 1);
+        ksnprintf(src, sizeof(src), "system/unpack/%s", name);
+        if (fsdisk_mount_image_dir_ex(src, ud, 0, 1) < 0) rc = -1;
+    }
+    if (rc == 0) {
+        each_bin(mff->content, mff->size, name, bin_add);
+        bin_default(mff->content, mff->size, &info, 1);
+        each_lib(mff->content, mff->size, name, lib_add);
+        licence_links(name, ud, 1);
+    }
+    fs_unpin(mfi);
+    if (rc != 0) { detach_image(dir, unpack > 0 ? ud : NULL); return -1; }
+    if (!strcmp(info.type, "driver")) {
+        char err[96];
+        if (driver_load_package(name, err, sizeof(err)) != 0) klog("apps: %s: %s\n", name, err);
+    }
+    ksnprintf(msg, (size_t)mcap, "%s %s from the image (%s app)", info.title, info.version, info.type);
+    return 0;
+}
+
 int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     /* work on a copy: the package may live on a stick, or be replaced meanwhile */
     uint8_t* d = (uint8_t*)kmalloc(size + 1);
@@ -488,6 +573,10 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         fs_file_t* of = ofi >= 0 ? fs_get_file(ofi) : NULL;
         if (of && of->content) each_bin(of->content, of->size, info.name, bin_remove);
         if (of && of->content) each_lib(of->content, of->size, info.name, bin_remove);
+        char oufile[ENT_NAME], oudest[FS_PATH_LEN];
+        oudest[0] = 0;
+        if (of && of->content) unpack_spec(of->content, of->size, oufile, sizeof(oufile), oudest, sizeof(oudest));
+        detach_image(dir, oudest);                 /* (one of the image's, on the live system: unmounted) */
         fs_delete(dir, 1);
     }
     if (fs_mkdir_p(dir) < 0) { kstrlcpy(msg, "cannot create the app folder in /apps", (size_t)mcap); kfree(d); return -1; }
@@ -630,11 +719,13 @@ int pkg_remove(const char* name, char* msg, int mcap) {
     udest[0] = 0;
     int unpacked = f && unpack_spec(f->content, f->size, ufile, sizeof(ufile), udest, sizeof(udest)) > 0;
     licence_links(name, unpacked ? udest : NULL, 0);
+    if (unpacked) fsdisk_image_unmount_at(udest);      /* (one of the image's: unmounted) */
     if (unpacked && fs_find_dir(udest) >= 0)
         fs_delete(udest, 1);
     if (f && f->content) each_bin(f->content, f->size, name, bin_remove);       /* and its /bin links */
     if (f && f->content) bin_default(f->content, f->size, &info, 0);
     if (f && f->content) each_lib(f->content, f->size, name, bin_remove);
+    fsdisk_image_unmount_at(dir);
     fs_delete(dir, 1);
     ksnprintf(msg, (size_t)mcap, "removed %s", info.title);
     return 0;

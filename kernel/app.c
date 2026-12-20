@@ -7156,7 +7156,7 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
 
 /* 1 if program fi's code is shared (above): Ladybird's, from the image or its app */
 static int shared_program(int fi, const fs_file_t* file) {
-    if (fsdisk_image_mount(file->mnt)) return 1;
+    if (fsdisk_image_mount_shared(file->mnt)) return 1;
     char path[FS_PATH_LEN];
     fs_file_path(fi, path, sizeof(path));
     return !strncmp(path, PKG_DIR "/ladybird/", sizeof(PKG_DIR "/ladybird/") - 1);

@@ -231,6 +231,34 @@ static int iso_find(const img_src_t* src, uint32_t lba, uint32_t size, const cha
             const uint8_t* r = d + i;
             uint32_t rl = r[32];
             const char* rn = (const char*)r + 33;
+            /* Rock Ridge's name first (an ISO 9660 name has at most 8 letters:
+             * "mediaplayer" is MEDIAPLA there - the image's /system/apps) */
+            char nm[FS_NAME_LEN];
+            uint32_t nml = 0;
+            for (uint32_t s = 33 + rl + ((rl & 1) ? 0 : 1); 33 + rl <= l && s + 4 <= l; ) {
+                uint32_t el = r[s + 2];
+                if (el < 4 || s + el > l) break;
+                if (r[s] == 'N' && r[s + 1] == 'M' && el >= 5 && !(r[s + 4] & 6))
+                    for (uint32_t k = 5; k < el && nml + 1 < sizeof(nm); k++) nm[nml++] = (char)r[s + k];
+                s += el;
+            }
+            if (nml) {
+                int same = nml == nlen;
+                for (uint32_t k = 0; k < nlen && same; k++) {
+                    char a = nm[k], b = name[k];
+                    if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+                    if (b >= 'a' && b <= 'z') b = (char)(b - 32);
+                    same = a == b;
+                }
+                if (same) {
+                    *out_lba = (uint32_t)r[2] | (uint32_t)r[3] << 8 | (uint32_t)r[4] << 16 | (uint32_t)r[5] << 24;
+                    *out_size = (uint32_t)r[10] | (uint32_t)r[11] << 8 | (uint32_t)r[12] << 16 | (uint32_t)r[13] << 24;
+                    *is_dir = (r[25] & 2) != 0;
+                    found = 0;
+                }
+                i += l;
+                continue;
+            }
             if (rl >= nlen && (rl == nlen || rn[nlen] == ';') && 33 + rl <= l) {
                 int same = 1;
                 for (uint32_t k = 0; k < nlen && same; k++) {
@@ -361,7 +389,9 @@ int fsdisk_installed_extras(void) {
  * of it is copied into RAM or into the disk's files: a file is read from
  * there when it is used. Rock Ridge (mkiso.sh: xorriso -R) gives the names
  * and the modes - ISO 9660's own names are capitals. */
-typedef struct { uint32_t lba, size; } isonode_t;
+/* size: on the image; usize and zlog: a zisofs file's own size and log2 of its
+ * block size (zlog 0: stored as it is) - tools/mkiso.sh compresses /system */
+typedef struct { uint32_t lba, size, usize; uint8_t zlog, zhdr; } isonode_t;
 #define ISO_BUF_BLOCKS 32u                       /* (64 KB at a time) */
 typedef struct {
     img_src_t  src;
@@ -371,27 +401,104 @@ typedef struct {
     uint8_t*   buf;
     uint32_t   files, dirs;
     int        mnt;
+    int        shared;                     /* (its programs' code shared: Ladybird) */
 } isovol_t;
-static isovol_t* g_iso;
+/* each mount of a folder of the image (Ladybird, the live system's built-in apps), by mount id */
+static isovol_t* g_isos[FS_MAX_MOUNTS + 1];
 
-static int iso_read_l(isovol_t* v, uint32_t node, uint32_t off, uint8_t* out, uint32_t len) {
-    if (node >= v->n) return -1;
-    const isonode_t* nd = &v->nodes[node];
-    if (off >= nd->size) return 0;
-    if (len > nd->size - off) len = nd->size - off;
+/* bytes off..off+len of the run of blocks at lba (size bytes) */
+static int iso_raw(isovol_t* v, uint32_t lba, uint32_t size, uint32_t off, uint8_t* out, uint32_t len) {
+    if (off >= size) return 0;
+    if (len > size - off) len = size - off;
+    if (!v->buf && !(v->buf = (uint8_t*)kmalloc(ISO_BUF_BLOCKS * 2048u))) return -1;   /* (made when first read: ~60 mounts) */
     /* (through the volume's own buffer: the caller's may not suit the device) */
     for (uint32_t done = 0; done < len; ) {
         uint32_t pos = off + done, at = pos % 2048u;
         uint32_t want = at + (len - done);
         uint32_t k = (want + 2047u) / 2048u;
         if (k > ISO_BUF_BLOCKS) k = ISO_BUF_BLOCKS;
-        if (src_read(&v->src, nd->lba + pos / 2048u, k, v->buf) != 0) return -1;
+        if (src_read(&v->src, lba + pos / 2048u, k, v->buf) != 0) return -1;
         uint32_t c = k * 2048u - at;
         if (c > len - done) c = len - done;
         memcpy(out + done, v->buf + at, c);
         done += c;
     }
     return (int)len;
+}
+
+/* ── zisofs: a file of the image compressed in blocks ──────────────────
+ * (xorriso -zisofs: the image's /system, the built-in apps - 251 MB in
+ * 103.) The file holds a 16-byte header, a table of nblocks+1 offsets
+ * and each block zlib-compressed (an empty one: zeros); Rock Ridge's ZF
+ * entry gives its own size. A read inflates the blocks it covers only;
+ * the last few are kept (one program is read in order, a piece at a time). */
+#define ZC_N   4u
+#define ZC_MAX (128u * 1024u)                    /* (the largest block: mkiso.sh's) */
+char* stbi_zlib_decode_malloc(const char* buffer, int len, int* outlen);
+int stbi_zlib_decode_buffer(char* obuffer, int olen, const char* ibuffer, int ilen);
+static struct { isovol_t* v; uint32_t node, blk, len; uint8_t* data; } g_zc[ZC_N];
+static uint32_t g_zc_next;
+static uint8_t* g_zin;                            /* (a block as it is on the image) */
+static iowait_t g_zc_lock;
+
+static void zc_forget(isovol_t* v) {
+    io_lock(&g_zc_lock);
+    for (uint32_t i = 0; i < ZC_N; i++) if (g_zc[i].v == v) g_zc[i].v = NULL;
+    io_unlock(&g_zc_lock);
+}
+
+/* block b of node: its bytes (*len of them), or NULL */
+static const uint8_t* zc_block(isovol_t* v, uint32_t ni, uint32_t b, uint32_t* len) {
+    const isonode_t* nd = &v->nodes[ni];
+    for (uint32_t i = 0; i < ZC_N; i++)
+        if (g_zc[i].v == v && g_zc[i].node == ni && g_zc[i].blk == b) { *len = g_zc[i].len; return g_zc[i].data; }
+    uint32_t bs = 1u << nd->zlog;
+    uint32_t ulen = nd->usize - b * bs < bs ? nd->usize - b * bs : bs;
+    uint8_t ptr[8];
+    if (iso_raw(v, nd->lba, nd->size, nd->zhdr + 4u * b, ptr, 8) != 8) return NULL;
+    uint32_t p0 = (uint32_t)ptr[0] | (uint32_t)ptr[1] << 8 | (uint32_t)ptr[2] << 16 | (uint32_t)ptr[3] << 24;
+    uint32_t p1 = (uint32_t)ptr[4] | (uint32_t)ptr[5] << 8 | (uint32_t)ptr[6] << 16 | (uint32_t)ptr[7] << 24;
+    if (p1 < p0 || p1 - p0 > ZC_MAX + 4096u || p1 > nd->size) return NULL;
+    uint32_t slot = g_zc_next++ % ZC_N;
+    if (!g_zc[slot].data && !(g_zc[slot].data = (uint8_t*)kmalloc(ZC_MAX))) return NULL;
+    g_zc[slot].v = NULL;
+    if (p1 == p0) memset(g_zc[slot].data, 0, ulen);
+    else {
+        if (!g_zin && !(g_zin = (uint8_t*)kmalloc(ZC_MAX + 4096u))) return NULL;
+        if (iso_raw(v, nd->lba, nd->size, p0, g_zin, p1 - p0) != (int)(p1 - p0)) return NULL;
+        if (stbi_zlib_decode_buffer((char*)g_zc[slot].data, (int)ulen, (const char*)g_zin, (int)(p1 - p0)) != (int)ulen) return NULL;
+    }
+    g_zc[slot].v = v;
+    g_zc[slot].node = ni;
+    g_zc[slot].blk = b;
+    g_zc[slot].len = ulen;
+    *len = ulen;
+    return g_zc[slot].data;
+}
+
+static int iso_zread(isovol_t* v, uint32_t ni, uint32_t off, uint8_t* out, uint32_t len) {
+    const isonode_t* nd = &v->nodes[ni];
+    if (off >= nd->usize) return 0;
+    if (len > nd->usize - off) len = nd->usize - off;
+    io_lock(&g_zc_lock);
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t pos = off + done, b = pos >> nd->zlog, at = pos & ((1u << nd->zlog) - 1u), bl = 0;
+        const uint8_t* d = zc_block(v, ni, b, &bl);
+        if (!d || bl <= at) break;
+        uint32_t c = bl - at < len - done ? bl - at : len - done;
+        memcpy(out + done, d + at, c);
+        done += c;
+    }
+    io_unlock(&g_zc_lock);
+    return done == len ? (int)len : -1;
+}
+
+static int iso_read_l(isovol_t* v, uint32_t node, uint32_t off, uint8_t* out, uint32_t len) {
+    if (node >= v->n) return -1;
+    const isonode_t* nd = &v->nodes[node];
+    if (nd->zlog) return iso_zread(v, node, off, out, len);
+    return iso_raw(v, nd->lba, nd->size, off, out, len);
 }
 static int iso_op_read(void* ctx, uint32_t node, uint8_t* buf, uint32_t size) {
     isovol_t* v = (isovol_t*)ctx;
@@ -413,11 +520,13 @@ static int iso_op_append(void* c, uint32_t n, uint32_t o, const void* d, uint32_
 static int iso_op_create(void* c, uint32_t p, const char* nm, int d, uint32_t* n) { (void)c; (void)p; (void)nm; (void)d; (void)n; return -1; }
 static int iso_op_remove(void* c, uint32_t n, int d) { (void)c; (void)n; (void)d; return -1; }
 static int iso_op_rename(void* c, uint32_t n, int d, uint32_t p, const char* nm) { (void)c; (void)n; (void)d; (void)p; (void)nm; return -1; }
-int fsdisk_image_mount(int mnt) { return mnt > 0 && g_iso && g_iso->mnt == mnt; }
+int fsdisk_image_mount(int mnt) { return mnt > 0 && mnt <= FS_MAX_MOUNTS && g_isos[mnt]; }
+int fsdisk_image_mount_shared(int mnt) { return fsdisk_image_mount(mnt) && g_isos[mnt]->shared; }
 
 static void iso_op_unmount(void* ctx) {
     isovol_t* v = (isovol_t*)ctx;
-    if (g_iso == v) g_iso = NULL;
+    if (v->mnt > 0 && v->mnt <= FS_MAX_MOUNTS && g_isos[v->mnt] == v) g_isos[v->mnt] = NULL;
+    zc_forget(v);
     kfree(v->nodes);
     kfree(v->buf);
     kfree(v);
@@ -439,12 +548,16 @@ static int iso_node(isovol_t* v, uint32_t lba, uint32_t size) {
     }
     v->nodes[v->n].lba = lba;
     v->nodes[v->n].size = size;
+    v->nodes[v->n].usize = size;
+    v->nodes[v->n].zlog = 0;
+    v->nodes[v->n].zhdr = 0;
     return (int)v->n++;
 }
 
 /* Rock Ridge: the name (NM, may be continued) and the mode (PX) in a
  * system use area; a continuation area (CE) is followed once */
-static void rr_parse(isovol_t* v, const uint8_t* su, uint32_t len, char* name, uint32_t cap, uint32_t* mode, int depth) {
+static void rr_parse(isovol_t* v, const uint8_t* su, uint32_t len, char* name, uint32_t cap, uint32_t* mode,
+                     uint32_t* zsize, uint8_t* zlog, uint8_t* zhdr, int depth) {
     uint32_t nl = (uint32_t)strlen(name);
     for (uint32_t i = 0; i + 4 <= len; ) {
         uint32_t el = su[i + 2];
@@ -455,13 +568,17 @@ static void rr_parse(isovol_t* v, const uint8_t* su, uint32_t len, char* name, u
             name[nl] = 0;
         } else if (e[0] == 'P' && e[1] == 'X' && el >= 12) {
             *mode = (uint32_t)e[4] | (uint32_t)e[5] << 8 | (uint32_t)e[6] << 16 | (uint32_t)e[7] << 24;
+        } else if (e[0] == 'Z' && e[1] == 'F' && el >= 16 && e[4] == 'p' && e[5] == 'z' && e[7] >= 15 && e[7] <= 17) {
+            *zhdr = (uint8_t)(e[6] * 4u);           /* (zisofs: its header's size, log2 of the block size, its own size) */
+            *zlog = e[7];
+            *zsize = (uint32_t)e[8] | (uint32_t)e[9] << 8 | (uint32_t)e[10] << 16 | (uint32_t)e[11] << 24;
         } else if (e[0] == 'C' && e[1] == 'E' && el >= 28 && depth < 2) {
             uint32_t blk = (uint32_t)e[4] | (uint32_t)e[5] << 8 | (uint32_t)e[6] << 16 | (uint32_t)e[7] << 24;
             uint32_t off = (uint32_t)e[12] | (uint32_t)e[13] << 8 | (uint32_t)e[14] << 16 | (uint32_t)e[15] << 24;
             uint32_t cl = (uint32_t)e[20] | (uint32_t)e[21] << 8 | (uint32_t)e[22] << 16 | (uint32_t)e[23] << 24;
             uint8_t* ce = (uint8_t*)kmalloc(2048);
             if (ce && off < 2048u && cl <= 2048u - off && src_read(&v->src, blk, 1, ce) == 0)
-                rr_parse(v, ce + off, cl, name, cap, mode, depth + 1);
+                rr_parse(v, ce + off, cl, name, cap, mode, zsize, zlog, zhdr, depth + 1);
             kfree(ce);
             nl = (uint32_t)strlen(name);
         } else if (e[0] == 'S' && e[1] == 'T') break;
@@ -489,8 +606,10 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
         int is_dir = (r[25] & 2) != 0;
         uint32_t mode = is_dir ? 0555u : 0444u;
         name[0] = 0;
+        uint32_t zsize = 0;
+        uint8_t zlog = 0, zhdr = 0;
         uint32_t su = 33 + rl + ((rl & 1) ? 0 : 1);
-        if (su < l) rr_parse(v, r + su, l - su, name, sizeof(name), &mode, 0);
+        if (su < l) rr_parse(v, r + su, l - su, name, sizeof(name), &mode, &zsize, &zlog, &zhdr, 0);
         if (!name[0]) {                          /* (no Rock Ridge: the ISO name, lower case, without ";1") */
             uint32_t k = 0;
             for (; k < rl && r[33 + k] != ';' && k + 1 < sizeof(name); k++) {
@@ -503,6 +622,7 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
         if (!name[0] || !strcmp(name, ".") || !strcmp(name, "..")) continue;
         int node = iso_node(v, flba, fsz);
         if (node < 0) break;
+        if (!is_dir && zlog && zhdr >= 16) { v->nodes[node].zlog = zlog; v->nodes[node].zhdr = zhdr; v->nodes[node].usize = zsize; }
         if (is_dir) {
             int di = fs_mount_add_dir(v->mnt, parent, name, (uint32_t)node);
             if (di < 0) continue;
@@ -510,7 +630,7 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
             v->dirs++;
             iso_scan(v, flba, fsz, di, depth + 1);
         } else {
-            int fi = fs_mount_add_file(v->mnt, parent, name, (uint32_t)node, fsz);
+            int fi = fs_mount_add_file(v->mnt, parent, name, (uint32_t)node, v->nodes[node].usize);
             if (fi < 0) continue;
             fs_set_meta(0, fi, (mode & 07777u) & ~0222u, FS_UID_ROOT, FS_UID_ROOT, 0);
             v->files++;
@@ -519,7 +639,15 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
     kfree(d);
 }
 
-int fsdisk_mount_image_dir(const char* dir, const char* where) {
+int fsdisk_mount_image_dir(const char* dir, const char* where) { return fsdisk_mount_image_dir_ex(dir, where, 1, 0); }
+
+int fsdisk_image_unmount_at(const char* where) {
+    for (int m = 1; m <= FS_MAX_MOUNTS; m++)
+        if (g_isos[m] && !strcmp(fs_mount_point(m), where)) return fs_unmount(m) ? 0 : -1;
+    return -1;
+}
+
+int fsdisk_mount_image_dir_ex(const char* dir, const char* where, int shared, int quiet) {
     img_src_t s;
     memset(&s, 0, sizeof(s));
     if (sysinfo_live_boot()) {
@@ -536,9 +664,9 @@ int fsdisk_mount_image_dir(const char* dir, const char* where) {
     if (!v) return -1;
     v->src = s;
     if (s.disk) v->src.disk = &g_target;
-    v->buf = (uint8_t*)kmalloc(ISO_BUF_BLOCKS * 2048u);
-    int root = v->buf ? iso_node(v, (uint32_t)(off / 2048u), sz) : -1;
-    if (root != 0) { kfree(v->buf); kfree(v->nodes); kfree(v); return -1; }
+    v->shared = shared;
+    int root = iso_node(v, (uint32_t)(off / 2048u), sz);
+    if (root != 0) { kfree(v->nodes); kfree(v); return -1; }
     uint32_t t0 = timer_ms();
     v->mnt = fs_mount(where, &g_iso_ops, v, 0);
     if (v->mnt < 0) {
@@ -546,10 +674,10 @@ int fsdisk_mount_image_dir(const char* dir, const char* where) {
         kfree(v->buf); kfree(v->nodes); kfree(v);
         return -1;
     }
-    g_iso = v;
+    g_isos[v->mnt] = v;
     fs_set_meta(1, fs_mount_root(v->mnt), 0555u, FS_UID_ROOT, FS_UID_ROOT, 0);
     iso_scan(v, (uint32_t)(off / 2048u), sz, fs_mount_root(v->mnt), 0);
-    klog("fsdisk: /%s of the %s mounted read-only at %s - %u files, %u folders (%u ms)\n", dir,
+    if (!quiet) klog("fsdisk: /%s of the %s mounted read-only at %s - %u files, %u folders (%u ms)\n", dir,
          s.disk ? "boot area" : src_kind(&s), where, v->files, v->dirs, timer_ms() - t0);
     return v->mnt;
 }

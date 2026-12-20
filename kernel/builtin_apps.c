@@ -353,7 +353,7 @@ void builtin_apps_install(void) {
     }
     g_nfresh = 0;                       /* (the kernel's copies are gone: checked at boot) */
     uint32_t t0 = timer_ms();
-    int unpacked = 0;
+    int unpacked = 0, attached = 0;
     for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
         int zlen = (int)(APPS[i].end - APPS[i].start), len = 0;
         if (zlen <= 0) continue;
@@ -382,6 +382,19 @@ void builtin_apps_install(void) {
         }
         pkg_info_t have;
         if (APPS[i].optional && pkg_get(APPS[i].name, &have) != 0) continue;   /* (not asked for) */
+        /* the live system: mounted from the image, not unpacked into RAM (kernel/pkg.c
+         * pkg_attach_image) - when the image's is this very package. Not marked as
+         * installed: installing the system copies what is in RAM only, and its first
+         * start installs it from here */
+        if (sysinfo_live_boot() && !damaged && pkg_get(APPS[i].name, &have) != 0 &&
+            (banana_system_component(APPS[i].name) || !skipped(APPS[i].name))) {
+            uint32_t icrc = 0, izcrc = 0;
+            char msg[160];
+            if (pkg_attach_image(APPS[i].name, &icrc, &izcrc, msg, sizeof(msg)) == 0) {
+                if (izcrc == zcrc) { attached++; continue; }
+                pkg_remove(APPS[i].name, msg, sizeof(msg));   /* (another build's: this kernel's own instead) */
+            }
+        }
         unpacked++;
         uint8_t* bpk = (uint8_t*)stbi_zlib_decode_malloc((const char*)APPS[i].start, zlen, &len);
         if (!bpk || len <= 0) { klog("apps: %s: the built-in package is damaged\n", APPS[i].name); continue; }
@@ -419,7 +432,7 @@ void builtin_apps_install(void) {
         kfree(bpk);
     }
     if (fs_find_file(REPAIRS) >= 0) fs_delete(REPAIRS, 0);     /* (done) */
-    if (unpacked) klog("apps: built-in apps checked in %u ms (%d unpacked)\n", timer_ms() - t0, unpacked);
+    if (unpacked || attached) klog("apps: built-in apps checked in %u ms (%d unpacked, %d read from the image)\n", timer_ms() - t0, unpacked, attached);
     verify_fresh_on_disk();
     g_checked = g_nfresh == 0;
     repo_builtin_refresh();          /* the App Store can install them again (builtin: source) */

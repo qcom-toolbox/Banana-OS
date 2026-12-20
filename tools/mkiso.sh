@@ -10,6 +10,8 @@
 # Ladybird browser's folder (bin/, share/ - ports/ladybird/stage.sh) as the
 # image's /ladybird, which Banana OS mounts read-only at /opt/ladybird
 # (fs/fsdisk.c) - its programs are run from the image, never copied.
+# SYSAPPS_DIR (environment; 64-bit images only): the built-in apps,
+# installed (tools/mk_sysapps.py), as the image's /system.
 set -eu
 out=$1
 kernels=$2
@@ -84,14 +86,23 @@ printf '%s %s\n' "${BANANA_BUILD:-dev}" "${BANANA_COMMIT:-unknown}" > "$root/BUI
 # (not bios.bin: xorriso writes its boot info table into it)
 python3 tools/iso_sums.py "$root" $files efi.img
 graft=""
+graft2=""
 case " $kernels " in
     *" 64 "*) if [ -n "${LADYBIRD_DIR:-}" ]; then
                   [ -x "$LADYBIRD_DIR/bin/ladybird" ] || { echo "mkiso: no $LADYBIRD_DIR/bin/ladybird" >&2; exit 2; }
                   graft="/ladybird=$LADYBIRD_DIR"
+              fi
+              # the built-in apps, installed (tools/mk_sysapps.py): the live
+              # system mounts them from there instead of unpacking them into RAM
+              # (zisofs: compressed in 128 KB blocks, read a block at a time)
+              if [ -n "${SYSAPPS_DIR:-}" ]; then
+                  [ -d "$SYSAPPS_DIR/apps" ] || { echo "mkiso: no $SYSAPPS_DIR/apps" >&2; exit 2; }
+                  graft2="/system=$SYSAPPS_DIR"
               fi ;;
 esac
 # (-graft-points: Ladybird's folder taken where it is, not copied first)
 xorriso -as mkisofs -quiet -o "$out" -R -J -joliet-long -V BANANA_OS \
     -b boot/bios.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
-    -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft:+"$graft"}
+    -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft:+"$graft"} ${graft2:+"$graft2"} \
+    ${graft2:+-- -zisofs level=9:block_size=128k -set_filter_r --zisofs /system --}
 python3 tools/mkimage.py "$out" loader/mbr.bin

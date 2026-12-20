@@ -51,7 +51,7 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
 
 - CPU : Yes (any x86-64 CPU runs the 64-bit kernel; an i686 runs the 32-bit one)
 - Firmware : UEFI or BIOS (legacy/CSM not required on UEFI machines; Secure Boot must be off - the ISO is not signed)
-- RAM : 32 MB (256 MB recommended - decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
+- RAM : 256 MB (the live CD reads its apps from the CD: about 65 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
 - GPU : any sort of graphics accelerator should do it
 - Keyboard / Mouse : PS/2
 - Network : Intel e1000 (82540EM/82543GC/82545EM), AMD PCnet (PCnet-PCI II, PCnet-FAST III), virtio-net, Realtek RTL8139, Realtek RTL8111/8168/8169/8101, or a USB adapter (Realtek RTL8152/8152B such as the Lanberg NC-0100-01, CDC-ECM) - optional
@@ -117,7 +117,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
    - Name: `Banana OS 0.6`
    - Type: `Other`
    - Version: `Other/Unknown (64-bit)`
-2. Assign at least **32 MB RAM** (256 MB recommended, 2 GB for Ladybird)
+2. Assign at least **256 MB RAM** (2 GB for Ladybird)
 3. Network: Adapter 1, **NAT**, **Intel PRO/1000 MT Desktop**
 4. No virtual disk required (add one to use `install`)
 5. Attach `Banana_OS.iso` as optical media
@@ -134,7 +134,8 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
 | [Networking](docs/NETWORKING.md) | network cards, Wi-Fi, SSH and web servers, remote desktop |
 | [Hardware](docs/HARDWARE.md) | USB, storage, graphics drivers, the Driver Kit ([status per device](docs/driver-status.md)) |
 | [Apps and the SDK](docs/APPS.md) | apt and the App Store, OpenGL, OpenCL, hosting a repository ([SDK](sdk/README.md)) |
-| [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, Secure Boot, technical notes |
+| [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, the image and the live CD, Secure Boot, technical notes |
+| [The C library](docs/LIBC.md) | the apps C library today, and the plan to move to mlibc |
 | [Testing](docs/TESTING.md) | the tests inside Banana OS and on the build host |
 | [Roadmap](ROADMAP.md) · [GPU](GPU.md) | what comes next; the graphics work |
 | [Contributors](CONTRIBUTORS.md) | who made Banana OS |

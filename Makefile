@@ -229,8 +229,8 @@ build/ladybird-dir.txt: ladybird-input
 	mkdir -p build
 	{ echo '$(LADYBIRD_DIR)'; $(if $(strip $(LADYBIRD_DIR)),ls -lR --time-style=+%s '$(LADYBIRD_DIR)';) true; } > $@.tmp
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt build/ladybird-dir.txt $(EXTRAS)
-	LADYBIRD_DIR='$(LADYBIRD_DIR)' BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)' $(if $(EXTRAS),build/extras)
+Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt build/ladybird-dir.txt build/sysapps64.stamp $(EXTRAS)
+	SYSAPPS_DIR=build/sysapps64 LADYBIRD_DIR='$(LADYBIRD_DIR)' BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)' $(if $(EXTRAS),build/extras)
 
 Banana_OS-32.iso: kernel.bin kernel64.bin $(ISO_DEPS)
 	BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ 32
@@ -268,7 +268,7 @@ clean:
 	for d in $(DRIVER_EXAMPLES); do $(MAKE) -s -C driver-sdk/examples/$$d clean; done
 	rm -f banana-sdk.tar.gz
 	rm -f $(OBJS) $(OBJS64) $(DEPS) kernel.bin kernel64.bin Banana_OS.iso Banana_OS-32.iso build/builtin-meta-*.bin build/libjsworker-x86_64.bpk.z
-	rm -rf isoroot build/iso-* build/extras
+	rm -rf isoroot build/iso-* build/extras build/sysapps64 build/sysapps64.stamp build/crc32c_sum
 	rm -f loader/*.o loader/*.so loader/*.bin loader/*.EFI loader/*.unsigned loader/kernel_hashes.h \
 	      loader/keys/*.esl loader/keys/*.auth loader/keys/.nokey
 
@@ -462,6 +462,20 @@ build/builtin-meta-%.bin: tools/mkbuiltinmeta.py $(foreach a,$(APPS),apps/$(a)/$
 	    $(if $(filter x86_64,$*),webworker.bpk=$(WEBWORKER_BPKZ) webmedia.bpk=$(WEBMEDIA_BPKZ) webgl.bpk=$(WEBGL_BPKZ) drvhost.bpk=$(DRVHOST_BPKZ) libjsworker.bpk=$(LIBJS_WORKER_BPKZ) terminal.bpk=$(TERMINAL_BPKZ) $(foreach p,$(PORTS64) $(OPTPORTS64),$(p).bpk=ports/$(p)/build/$(p)-x86_64.bpk.z) \
 	      $(foreach a,$(APPS64),$(a).bpk=apps/$(a)/$(a)-x86_64.bpk.z)) \
 	    $(foreach e,$(EXAMPLES),$(e).bpk=sdk/examples/$(e)/$(e).bpk.z)
+
+# the built-in apps, installed, as the image's /system (tools/mk_sysapps.py):
+# the live system mounts each one from there read-only (kernel/pkg.c
+# pkg_attach_image) instead of unpacking the kernel's copy into RAM
+SYSAPPS64 = $(foreach a,$(APPS),$(a)=apps/$(a)/$(a)-x86_64.bpk.z) webworker=$(WEBWORKER_BPKZ) libjsworker=$(LIBJS_WORKER_BPKZ) \
+            webmedia=$(WEBMEDIA_BPKZ) webgl=$(WEBGL_BPKZ) drvhost=$(DRVHOST_BPKZ) terminal=$(TERMINAL_BPKZ) \
+            $(foreach p,$(PORTS64) $(OPTPORTS64),$(p)=ports/$(p)/build/$(p)-x86_64.bpk.z) \
+            $(foreach a,$(APPS64),$(a)=apps/$(a)/$(a)-x86_64.bpk.z)
+build/crc32c_sum: tools/crc32c_sum.c
+	mkdir -p build
+	gcc -O2 -o $@ $<
+build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum $(foreach s,$(SYSAPPS64),$(word 2,$(subst =, ,$(s))))
+	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum $(SYSAPPS64)
+	touch $@
 
 # the Driver Kit's examples (driver-sdk/examples): packages, not in the kernel
 DRIVER_EXAMPLES = edu bochsfb sdk-probe usb-serial-demo

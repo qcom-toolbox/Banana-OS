@@ -209,7 +209,7 @@ void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms));
  * and files are regular entries (so ls, cp, Files, the browser... all
  * work on it), every change is written through to the volume, and file
  * contents are only read when first used. */
-#define FS_MAX_MOUNTS 16
+#define FS_MAX_MOUNTS 128      /* (the live system mounts each built-in app from the image: ~60) */
 
 typedef struct {
     /* fill buf with the file's size bytes */

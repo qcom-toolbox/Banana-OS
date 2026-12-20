@@ -93,6 +93,25 @@ Banana-OS/
 - **Memory above 4 GiB** (64-bit): the kernel heap stays below 3.5 GiB (its buffers are DMA buffers for 32-bit devices); the RAM the firmware lists above 4 GiB is mapped at boot and goes to apps' memory, which takes it first (`kernel/hmem.c`) - up to 512 GiB. `free` and Task Manager count it.
 - **Not (yet)**: Secure Boot with the keys PCs ship with (Microsoft's) - Banana OS's key must be enrolled, see below; kernel code on more than one core.
 
+## The image, and what the live system reads from it
+
+`Banana_OS.iso` (`tools/mkiso.sh`) holds:
+
+| Folder | What it is | Used by |
+|---|---|---|
+| `/boot` | the kernels (`kernel64.bin`, `kernel.bin`) and the BIOS loader | the boot |
+| `/efi.img` | the EFI system partition: both UEFI loaders and the kernels | UEFI firmware |
+| `/system` | the built-in apps, **installed**: `/system/apps/<name>` is exactly what `pkg install` makes of the package (its files, `.files`, the manifest), `/system/unpack/<name>` its `unpack=` folder (vim's runtime, terminfo...) - `tools/mk_sysapps.py` | the live system |
+| `/ladybird` | the Ladybird browser (`ports/ladybird/stage.sh`) | the live system, and an installed one until it has copied it |
+| `/EXTRAS` | the all-in-one image's big packages (Java) | both |
+| `BANANA.SUM` | the CRC-32C of the kernels and packages: an install or update checks the medium against it | the installer |
+
+**The live system mounts its apps; it does not unpack them.** Each built-in app's folder of `/system` is mounted read-only where it would be installed - `/apps/<name>`, and its `unpack=` folder where that goes (`kernel/pkg.c` `pkg_attach_image`, `fs/fsdisk.c`) - and its `/bin` and `/lib` links and licences are made as for any package. A file is read from the CD or stick when it is used, as any file of a mounted disk. Before (build 526 and earlier) the live system unpacked all of them from the kernel into RAM at every start: some 250 MB, so it needed about 700 MB to start and a 256 MB machine could not; now it uses about 65 MB after the start, and the step takes about 1 s instead of 14 (QEMU). An image whose `/system` does not match the kernel's own copy of an app (another build), or the 32-bit kernel (`/system` has the 64-bit programs), unpacks that app as before.
+
+**An installed system's apps are ordinary files on its disk.** Installing copies what the live system holds in RAM - its settings, its users, what was installed meanwhile - but not the folders mounted from the CD; the installed system installs the built-in apps at its first start, from the kernel's copies (`kernel/builtin_apps.c`; that start takes longer, once). Updates replace the ones that changed, the same way. Ladybird is copied from the image in the background a minute after the first start of a new image (`kernel/ladybird_app.c`) and runs from the image meanwhile.
+
+**Still in the kernel**: the built-in apps' packages are also inside `kernel64.bin`, compressed (most of its 114 MB): the installed system installs and repairs them from there. Taking them out - installing from the medium, as Ladybird and Java are - is the next step.
+
 ## Secure Boot
 
 Banana Boot's UEFI loaders (`BOOTX64.EFI`, `BOOTIA32.EFI`) are signed with Banana OS's own key - certificate `loader/keys/banana-sb.crt` ("Banana OS Secure Boot 2026", SHA-256 fingerprint `88:91:57:37:6D:10:07:65:90:14:69:1E:C5:B6:83:41:FB:04:FA:A7:76:7D:16:0D:DF:DD:F0:0C:68:A5:14:22`). PCs come trusting Microsoft's keys only, so the firmware refuses Banana OS until the key is enrolled - or turn Secure Boot off, as before. Two ways to enroll it:
