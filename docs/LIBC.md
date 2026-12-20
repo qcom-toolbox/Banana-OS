@@ -1,6 +1,8 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: a plan, nothing changed yet.** Banana OS's apps use a C library of
+**Status: step 1 done, step 2 started** (see [Where it stands](#where-it-stands)):
+mlibc builds for Banana OS and a first program runs on it; the apps still
+use the old library. Banana OS's apps use a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,
 OpenSSH, FreeRDP, Mesa, Java's launcher and Ladybird running, but every port
 finds something missing or slightly different, and each fix is ours to write
@@ -70,3 +72,39 @@ against what Ladybird and Java expect.
 
 **The 32-bit system** (i686) keeps the current library: mlibc supports
 x86-64 first.
+
+## Where it stands
+
+**`ports/mlibc`** - `ports/mlibc/build.sh` fetches mlibc 7.0.0 (a pinned
+commit), applies `mlibc.patch` and adds `sysdeps/banana`, then builds it with
+meson and the build machine's gcc into `ports/mlibc/build/sysroot` (headers,
+`lib/libc.a`, `lib/crt1.o`), and links `test/hello.c` against it the way the
+SDK links an app.
+
+- **The startup** (`sysdeps/banana/generic/crt1.S`, `entry.cpp`): the kernel
+  calls `_banana_start(api, argc, argv)` as for any app; the table's pointer
+  is kept in `__banana`, and the System V stack mlibc's start wants (argc,
+  argv, envp, an empty auxiliary vector) is made from the arguments - the
+  environment follows argv's NULL.
+- **The system's part** (`sysdeps/banana/generic/sysdeps.cpp`): write, read,
+  open (Linux's flags turned into Banana OS's, errno found out as `sdk/lib`
+  does), close, seek, stat (`fs_ustat` / `fs_fdstat`), dup2, isatty
+  (`tty_ioctl`), anonymous and file mappings (`vm_map`, `vm_map_fd`,
+  `vm_protect`, `vm_unmap`), the thread pointer (`tls_set`), futexes
+  (`wait` / `wake`), the clocks (uptime, and the chip's time kept steady by
+  it), sleep, getpid, uname ("Banana OS") and exit. A function whose system
+  part is not there yet fails with `ENOSYS`.
+- **Two changes to mlibc** (`mlibc.patch`): its `meson.build` knows
+  `banana`, without ifuncs (an ifunc leaves a static PIE an
+  `R_X86_64_IRELATIVE`, which the kernel's loader does not run program code
+  to apply); and a static program's base is found from the segment holding
+  its ELF header when there is no `PT_PHDR` (the SDK links with
+  `--no-dynamic-linker`, which leaves it out).
+- **Tested** in QEMU (TCG, 1 GB): `hello` downloaded into the live system
+  and run - its arguments, a 1 MiB `malloc`, `getenv`, a file written and
+  read back with stdio, `uname` and `clock_gettime` all right.
+
+**Next:** threads (`Clone`, `ThreadExit`, `PrepareStack` over
+`thread_start`), directories (`OpenDir` / `ReadEntries`), `fcntl`, pipes,
+`fork` / `execve` / `waitpid`, signals, sockets - then the SDK's examples
+against mlibc (step 2), and a CI job building it.

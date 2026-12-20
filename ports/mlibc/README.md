@@ -1,0 +1,17 @@
+# mlibc for Banana OS
+
+[mlibc](https://github.com/managarm/mlibc) 7.0.0 with a `sysdeps/banana`:
+the C library Banana OS's apps are to move to - the plan and where it
+stands are in [docs/LIBC.md](../../docs/LIBC.md).
+
+    ports/mlibc/build.sh
+
+fetches mlibc (a pinned commit) into `src/`, applies `mlibc.patch`, copies
+`sysdeps/banana` into it, builds it with meson (`banana.cross-file`: the
+build machine's gcc with the SDK's code generation) and installs it into
+`build/sysroot`: `include/`, `lib/libc.a`, `lib/crt1.o`. Then it links
+`test/hello.c` into `build/hello.elf` the way the SDK links an app - copy it
+into Banana OS (64-bit) and run it; it ends with `mlibc-hello: ok`.
+
+It needs meson (1.3 or newer), ninja, gcc 13 or newer and git (mlibc's meson
+fetches frigg, libsmarter and the freestanding headers it builds with).

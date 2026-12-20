@@ -1,0 +1,52 @@
+diff --git a/meson.build b/meson.build
+index 8e981a3c..644d8958 100644
+--- a/meson.build
++++ b/meson.build
+@@ -320,6 +320,16 @@ elif host_machine.system() == 'ethereal'
+ 	internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
+ 	internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', true)
+ 	subdir('sysdeps/ethereal')
++elif host_machine.system() == 'banana'
++	# Banana OS (its ports/mlibc): the system is called through the table
++	# a program starts with, not with system calls. No ifuncs: a static
++	# PIE's R_X86_64_IRELATIVE is the kernel's to apply, and it does not
++	# run the program's code while loading it
++	ifuncs_supported = false
++	internal_conf.set10('MLIBC_IFUNCS_SUPPORTED', false)
++	rtld_include_dirs += include_directories('sysdeps/banana/include')
++	libc_include_dirs += include_directories('sysdeps/banana/include')
++	subdir('sysdeps/banana')
+ # ANCHOR: demo-sysdeps
+ elif host_machine.system() == 'demo'
+ 	subdir('sysdeps/demo')
+diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
+index cf503ee0..cb41d34f 100644
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
+ extern frg::manual_box<frg::vector<frg::string_view, MemoryAllocator>> preloads;
+ 
+ #if MLIBC_STATIC_BUILD
++extern "C" [[gnu::visibility("hidden")]] char __ehdr_start[];
+ extern "C" size_t __init_array_start[];
+ extern "C" size_t __init_array_end[];
+ extern "C" size_t __fini_array_start[];
+@@ -546,6 +547,18 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 	frg::optional<ptrdiff_t> dynamic_offset;
+ 	frg::optional<ptrdiff_t> tls_offset;
+ 
++#if MLIBC_STATIC_BUILD
++	// A static PIE linked without an interpreter (--no-dynamic-linker) may have
++	// no PT_PHDR: its base is where the segment holding the ELF header was put.
++	for(size_t i = 0; i < phdr_count; i++) {
++		auto phdr = (elf_phdr *)((uintptr_t)phdr_pointer + i * phdr_entry_size);
++		if(phdr->p_type == PT_LOAD && phdr->p_offset == 0) {
++			object->baseAddress = reinterpret_cast<uintptr_t>(__ehdr_start) - phdr->p_vaddr;
++			break;
++		}
++	}
++#endif
++
+ 	// segments are already mapped, so we just have to find the dynamic section
+ 	for(size_t i = 0; i < phdr_count; i++) {
+ 		auto phdr = (elf_phdr *)((uintptr_t)phdr_pointer + i * phdr_entry_size);
