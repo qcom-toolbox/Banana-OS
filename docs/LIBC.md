@@ -78,33 +78,54 @@ x86-64 first.
 **`ports/mlibc`** - `ports/mlibc/build.sh` fetches mlibc 7.0.0 (a pinned
 commit), applies `mlibc.patch` and adds `sysdeps/banana`, then builds it with
 meson and the build machine's gcc into `ports/mlibc/build/sysroot` (headers,
-`lib/libc.a`, `lib/crt1.o`), and links `test/hello.c` against it the way the
-SDK links an app.
+`lib/libc.a`, `lib/crt1.o`), and links the tests (`test/*.c`) against it the
+way the SDK links an app.
 
 - **The startup** (`sysdeps/banana/generic/crt1.S`, `entry.cpp`): the kernel
   calls `_banana_start(api, argc, argv)` as for any app; the table's pointer
   is kept in `__banana`, and the System V stack mlibc's start wants (argc,
   argv, envp, an empty auxiliary vector) is made from the arguments - the
   environment follows argv's NULL.
-- **The system's part** (`sysdeps/banana/generic/sysdeps.cpp`): write, read,
-  open (Linux's flags turned into Banana OS's, errno found out as `sdk/lib`
-  does), close, seek, stat (`fs_ustat` / `fs_fdstat`), dup2, isatty
-  (`tty_ioctl`), anonymous and file mappings (`vm_map`, `vm_map_fd`,
-  `vm_protect`, `vm_unmap`), the thread pointer (`tls_set`), futexes
-  (`wait` / `wake`), the clocks (uptime, and the chip's time kept steady by
-  it), sleep, getpid, uname ("Banana OS") and exit. A function whose system
-  part is not there yet fails with `ENOSYS`.
+- **The system's part** (`sysdeps/banana/generic/`), each over the call of
+  `banana_api.h` that does it:
+  - `sysdeps.cpp`: write, read, open (Linux's flags turned into Banana OS's,
+    errno found out as `sdk/lib` does), close, seek, stat, dup2, isatty,
+    memory mappings, the thread pointer (`tls_set`), futexes (`wait` /
+    `wake`), the clocks, sleep, getpid, uname ("Banana OS"), exit;
+  - `thread.cpp`: threads - mlibc's stack prepared with what the thread
+    starts from on its top, started with `thread_start` on it and detached
+    (mlibc joins through the thread's own memory); thread ids past every
+    process id (the main thread is 0 to the system);
+  - `files.cpp`: folders read (`readdir`, `.` and `..` added), pread /
+    pwrite, dup, fcntl (`F_DUPFD`, flags; no locks between processes), pipes,
+    terminal ioctls and termios, the working folder, mkdir, rmdir, unlink,
+    rename, symbolic and hard links, chmod, chown, access, ftruncate,
+    utimensat, umask - the `*at` forms through the folder descriptor's path;
+  - `process.cpp`: fork, execve, waitpid, kill, the process ids and groups,
+    the user and group ids (`proc_cred`), the host name (`/etc/hostname`),
+    random bytes, sysconf's processors and memory;
+  - `signals.cpp`: sigaction, the masks, sigpending, sigsuspend, the
+    alternate stack - as `sdk/lib/signal.c`: one entry function the system
+    starts for every handled signal, which calls the handler;
+  - `sockets.cpp`: sockets (TCP, UDP, Unix socket pairs), their options and
+    names, sendmsg / recvmsg (several buffers joined; no control messages
+    yet), poll.
+
+  Anything else fails with `ENOSYS`.
 - **Two changes to mlibc** (`mlibc.patch`): its `meson.build` knows
   `banana`, without ifuncs (an ifunc leaves a static PIE an
   `R_X86_64_IRELATIVE`, which the kernel's loader does not run program code
   to apply); and a static program's base is found from the segment holding
   its ELF header when there is no `PT_PHDR` (the SDK links with
   `--no-dynamic-linker`, which leaves it out).
-- **Tested** in QEMU (TCG, 1 GB): `hello` downloaded into the live system
-  and run - its arguments, a 1 MiB `malloc`, `getenv`, a file written and
-  read back with stdio, `uname` and `clock_gettime` all right.
+- **Tested** in QEMU (TCG, 1 GB, 2 processors), in the live system:
+  `test/hello.c` (arguments, malloc, getenv, stdio on a file, uname, the
+  time) and `test/systest.c`, 35 checks - 4 threads with a mutex and
+  `__thread`; folders, files, links and their errors; a pipe between fork's
+  two processes, poll, waitpid's status, `/bin/sh` run by execve; a signal
+  handled, blocked, pending and let in; a socket pair and TCP over
+  127.0.0.1; host name, nanosleep, sysconf - all passed.
 
-**Next:** threads (`Clone`, `ThreadExit`, `PrepareStack` over
-`thread_start`), directories (`OpenDir` / `ReadEntries`), `fcntl`, pipes,
-`fork` / `execve` / `waitpid`, signals, sockets - then the SDK's examples
-against mlibc (step 2), and a CI job building it.
+**Next:** the SDK's examples against mlibc (step 2), a CI job building it,
+then what the first ports need (`epoll`, `eventfd`, control messages,
+`dlopen`, locales).

@@ -14,6 +14,11 @@ rtld_sources += files(
 libc_sources += files(
 	'generic/entry.cpp',
 	'generic/sysdeps.cpp',
+	'generic/thread.cpp',
+	'generic/files.cpp',
+	'generic/process.cpp',
+	'generic/signals.cpp',
+	'generic/sockets.cpp',
 )
 
 if not no_headers

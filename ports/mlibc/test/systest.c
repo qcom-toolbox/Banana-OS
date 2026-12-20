@@ -1,0 +1,188 @@
+/* mlibc on Banana OS (ports/mlibc/build.sh): one check per part of
+ * sysdeps/banana - threads, folders, files, pipes, processes, signals,
+ * sockets. Ends with "mlibc-systest: N passed, 0 failed". */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int passed, failed;
+#define CHECK(name, cond) do { if (cond) { passed++; printf("ok   %s\n", name); } \
+	else { failed++; printf("FAIL %s (errno %d: %s)\n", name, errno, strerror(errno)); } fflush(stdout); } while (0)
+
+static __thread int tls_value;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static long counter;
+
+static void *worker(void *arg) {
+	tls_value = (int)(long)arg;
+	for (int i = 0; i < 20000; i++) {
+		pthread_mutex_lock(&lock);
+		counter++;
+		pthread_mutex_unlock(&lock);
+	}
+	return (void *)(long)(tls_value * 2);
+}
+
+static volatile sig_atomic_t got_sig;
+static void on_usr1(int sig) { got_sig = sig; }
+
+static void *tcp_server(void *arg) {
+	int ls = *(int *)arg;
+	int c = accept(ls, NULL, NULL);
+	if (c < 0) return (void *)1;
+	char buf[16] = "";
+	ssize_t n = recv(c, buf, sizeof(buf) - 1, 0);
+	if (n > 0) send(c, "pong", 4, 0);
+	close(c);
+	return (void *)(long)(n == 4 && !strcmp(buf, "ping") ? 0 : 2);
+}
+
+int main(void) {
+	/* threads */
+	pthread_t t[4];
+	int made = 0;
+	for (long i = 0; i < 4; i++) made += pthread_create(&t[i], NULL, worker, (void *)(i + 1)) == 0;
+	long sum = 0;
+	for (int i = 0; i < made; i++) { void *r; pthread_join(t[i], &r); sum += (long)r; }
+	CHECK("threads: 4 created and joined, results back", made == 4 && sum == 2 * (1 + 2 + 3 + 4));
+	CHECK("threads: a mutex kept 80000 increments", counter == 80000);
+	CHECK("threads: __thread is per thread", tls_value == 0);
+
+	/* folders and files */
+	const char *d = "/tmp/mlibc-test";
+	mkdir(d, 0755);
+	CHECK("mkdir", access(d, F_OK) == 0);
+	CHECK("chdir, getcwd", chdir(d) == 0 && getcwd((char[256]){0}, 256) != NULL);
+	char cwd[256];
+	getcwd(cwd, sizeof cwd);
+	CHECK("getcwd is the folder", !strcmp(cwd, d));
+	int fd = open("a.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	CHECK("open O_CREAT (relative)", fd >= 0);
+	CHECK("write", write(fd, "hello\n", 6) == 6);
+	close(fd);
+	struct stat st;
+	CHECK("stat: size and regular file", stat("a.txt", &st) == 0 && st.st_size == 6 && S_ISREG(st.st_mode));
+	CHECK("rename", rename("a.txt", "b.txt") == 0 && access("b.txt", F_OK) == 0 && access("a.txt", F_OK) != 0);
+	CHECK("open O_EXCL on an existing file: EEXIST", open("b.txt", O_CREAT | O_EXCL | O_WRONLY, 0644) < 0 && errno == EEXIST);
+	CHECK("open a missing file: ENOENT", open("nope", O_RDONLY) < 0 && errno == ENOENT);
+	fd = open("b.txt", O_RDONLY);
+	char buf[32] = "";
+	CHECK("pread", fd >= 0 && pread(fd, buf, 4, 1) == 4 && !memcmp(buf, "ello", 4));
+	int fd2 = dup(fd), fd3 = fcntl(fd, F_DUPFD_CLOEXEC, 20);
+	CHECK("dup, fcntl F_DUPFD_CLOEXEC", fd2 >= 0 && fd3 >= 20 && (fcntl(fd3, F_GETFD) & FD_CLOEXEC));
+	close(fd); close(fd2); close(fd3);
+	mkdir("sub", 0755);
+	DIR *dir = opendir(".");
+	int seen_b = 0, seen_sub = 0, seen_dot = 0;
+	struct dirent *e;
+	while (dir && (e = readdir(dir))) {
+		if (!strcmp(e->d_name, "b.txt")) seen_b = 1;
+		if (!strcmp(e->d_name, "sub")) seen_sub = e->d_type == DT_DIR;
+		if (!strcmp(e->d_name, ".")) seen_dot = 1;
+	}
+	CHECK("opendir, readdir: the file, the folder, .", seen_b && seen_sub && seen_dot);
+	if (dir) { rewinddir(dir); CHECK("rewinddir", readdir(dir) != NULL); closedir(dir); }
+	CHECK("symlink, readlink", symlink("b.txt", "l") == 0 && readlink("l", buf, sizeof buf) == 5 && !memcmp(buf, "b.txt", 5));
+	CHECK("unlink, rmdir", unlink("l") == 0 && unlink("b.txt") == 0 && rmdir("sub") == 0 && access("b.txt", F_OK) != 0);
+	chdir("/");
+	CHECK("rmdir the test folder", rmdir(d) == 0);
+
+	/* pipes, fork, exec, wait */
+	int p[2];
+	CHECK("pipe", pipe(p) == 0);
+	pid_t pid = fork();
+	if (pid == 0) { close(p[0]); write(p[1], "from child", 10); _exit(5); }
+	close(p[1]);
+	memset(buf, 0, sizeof buf);
+	struct pollfd pf = { p[0], POLLIN, 0 };
+	CHECK("poll on the pipe", poll(&pf, 1, 5000) == 1 && (pf.revents & POLLIN));
+	CHECK("fork: the child wrote to the pipe", read(p[0], buf, sizeof buf) == 10 && !strcmp(buf, "from child"));
+	int status = 0;
+	CHECK("waitpid: the child's exit status", waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 5);
+	close(p[0]);
+	pid = fork();
+	if (pid == 0) { execl("/bin/sh", "sh", "-c", "exit 7", (char *)0); _exit(99); }
+	CHECK("execve: /bin/sh ran, exit 7", waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7);
+	CHECK("getpid, getppid", getpid() > 0 && getppid() >= 0);
+
+	/* signals */
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = on_usr1;
+	sigaction(SIGUSR1, &sa, NULL);
+	kill(getpid(), SIGUSR1);
+	for (int i = 0; i < 100 && !got_sig; i++) usleep(1000);
+	CHECK("sigaction, kill: the handler ran", got_sig == SIGUSR1);
+	sigset_t m, old;
+	sigemptyset(&m);
+	sigaddset(&m, SIGUSR1);
+	got_sig = 0;
+	sigprocmask(SIG_BLOCK, &m, &old);
+	kill(getpid(), SIGUSR1);
+	usleep(20000);
+	sigset_t pend;
+	sigpending(&pend);
+	CHECK("sigprocmask: blocked, pending", got_sig == 0 && sigismember(&pend, SIGUSR1));
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	for (int i = 0; i < 100 && !got_sig; i++) usleep(1000);
+	CHECK("sigprocmask: unblocked, delivered", got_sig == SIGUSR1);
+
+	/* sockets */
+	int sv[2];
+	CHECK("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && write(sv[0], "xy", 2) == 2 && read(sv[1], buf, 2) == 2);
+	close(sv[0]); close(sv[1]);
+	int ls = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in a = { 0 };
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int one = 1;
+	setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	int ok = ls >= 0 && bind(ls, (struct sockaddr *)&a, sizeof a) == 0 && listen(ls, 1) == 0;
+	socklen_t al = sizeof a;
+	ok = ok && getsockname(ls, (struct sockaddr *)&a, &al) == 0 && a.sin_port != 0;
+	CHECK("socket, bind, listen, getsockname", ok);
+	/* (the kernel gives back 0.0.0.0 for a socket bound to 127.0.0.1 - the
+	 * SDK's library sees the same: the port is what is wanted here) */
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	pthread_t srv;
+	pthread_create(&srv, NULL, tcp_server, &ls);
+	int c = socket(AF_INET, SOCK_STREAM, 0);
+	int conn = connect(c, (struct sockaddr *)&a, sizeof a) == 0;
+	memset(buf, 0, sizeof buf);
+	CHECK("TCP on 127.0.0.1: connect, send, recv", conn && send(c, "ping", 4, 0) == 4 && recv(c, buf, sizeof buf, 0) == 4 && !strcmp(buf, "pong"));
+	close(c);
+	if (conn) {
+		void *sr;
+		pthread_join(srv, &sr);
+		CHECK("TCP: the server thread got the message", sr == 0);
+	}
+	close(ls);
+
+	/* the rest */
+	char host[64];
+	CHECK("gethostname", gethostname(host, sizeof host) == 0 && host[0]);
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	nanosleep(&(struct timespec){ 0, 50 * 1000000 }, NULL);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+	CHECK("nanosleep 50 ms", ms >= 45 && ms < 1000);
+	CHECK("sysconf: processors", sysconf(_SC_NPROCESSORS_ONLN) >= 1);
+	printf("uid %d, %ld processors, host %s\n", (int)getuid(), sysconf(_SC_NPROCESSORS_ONLN), host);
+
+	printf("mlibc-systest: %d passed, %d failed\n", passed, failed);
+	return failed != 0;
+}

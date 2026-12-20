@@ -60,6 +60,10 @@ long long realtime_ns() {
 
 } // namespace
 
+// (files.cpp: the folders being read)
+void __banana_dir_closed(int fd);
+bool __banana_dir_rewind(int fd);
+
 namespace mlibc {
 
 void Sysdeps<LibcLog>::operator()(const char *msg) {
@@ -134,11 +138,16 @@ int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd)
 }
 
 int Sysdeps<Close>::operator()(int fd) {
+	__banana_dir_closed(fd);
 	int r = __banana->close(fd);
 	return r < 0 ? (r < -1 ? -r : EBADF) : 0;
 }
 
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offset) {
+	if (offset == 0 && whence == SEEK_SET && __banana_dir_rewind(fd)) {
+		*new_offset = 0;
+		return 0;
+	}
 	long r = __banana->seek(fd, offset, whence);
 	if (r < 0)
 		return r < -1 ? (int)-r : ESPIPE;

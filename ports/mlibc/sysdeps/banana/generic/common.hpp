@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+// what sysdeps/banana's files share
+#pragma once
+// first: its field names (si_addr...) are macros in <signal.h>
+#include <banana_api.h>
+#include <abi-bits/errno.h>
+#include <string.h>
+
+extern "C" const banana_api_t *__banana;
+
+namespace banana {
+
+// a newer call's -errno, or an older one's -1 (then: dflt)
+inline int err(long r, int dflt = EIO) { return r < -1 && r > -4096 ? (int)-r : dflt; }
+
+// why a path could not be used, for the calls that say only -1
+inline int why_not(const char *path) {
+	banana_stat_t st;
+	if (!path || !*path)
+		return ENOENT;
+	if (__banana->stat(path, &st) != 0)
+		return ENOENT;
+	return st.is_dir ? EISDIR : EMFILE;
+}
+
+inline bool exists(const char *path) {
+	banana_stat_t st;
+	return path && __banana->stat(path, &st) == 0;
+}
+
+// a path relative to dirfd, made absolute (AT_FDCWD or an absolute path:
+// as it is); false if it cannot be
+bool at_path(int dirfd, const char *path, char *out, size_t cap);
+
+} // namespace banana

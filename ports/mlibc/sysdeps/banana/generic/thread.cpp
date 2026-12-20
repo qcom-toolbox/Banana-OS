@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT
+// Threads: mlibc prepares the new thread's stack (PrepareStack) with what
+// the thread starts from on its top, then Clone starts it with the system's
+// thread_start on that stack.
+#include <banana_api.h>
+#include <abi-bits/errno.h>
+#include <abi-bits/vm-flags.h>
+#include <bits/ensure.h>
+#include <mlibc/all-sysdeps.hpp>
+#include <mlibc/tcb.hpp>
+#include <mlibc/thread.hpp>
+#include <stdint.h>
+
+extern "C" const banana_api_t *__banana;
+
+namespace {
+
+constexpr size_t default_stack = 2 * 1024 * 1024;
+
+// what PrepareStack leaves on the new stack's top, in this order upwards
+struct StartWords {
+	void *entry;
+	void *tcb;
+	void *arg;
+	void *base;
+};
+
+int thread_main(void *p) {
+	auto w = static_cast<StartWords *>(p);
+	auto fn = reinterpret_cast<void *(*)(void *)>(w->entry);
+	auto tcb = static_cast<Tcb *>(w->tcb);
+	void *arg = w->arg;
+
+	if (mlibc::sysdep<TcbSet>(tcb))
+		__ensure(!"mlibc: the new thread's thread pointer was not set");
+	// its id is filled in by the thread that made it (after Clone returns)
+	while (__atomic_load_n(&tcb->tid, __ATOMIC_RELAXED) == 0)
+		mlibc::sysdep<FutexWait>(&tcb->tid, 0, nullptr);
+	__atomic_fetch_or(&tcb->cancelBits, tcbCancelEnableBit, __ATOMIC_RELAXED);
+	tcb->invokeThreadFunc(reinterpret_cast<void *>(fn), arg);
+	mlibc::thread_exit(tcb->returnValue);
+}
+
+} // namespace
+
+namespace mlibc {
+
+int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void *tcb,
+		size_t *stack_size, size_t *guard_size, void **stack_base) {
+	*guard_size = 0;
+	if (!*stack_size)
+		*stack_size = default_stack;
+	if (!*stack) {
+		void *p = __banana->vm_map(nullptr, *stack_size, BANANA_PROT_READ | BANANA_PROT_WRITE, 0);
+		if (!p)
+			return ENOMEM;
+		*stack_base = p;
+	} else {
+		*stack_base = *stack;
+	}
+	uintptr_t top = (reinterpret_cast<uintptr_t>(*stack_base) + *stack_size) & ~uintptr_t(15);
+	auto w = reinterpret_cast<StartWords *>(top - sizeof(StartWords));
+	w->entry = entry;
+	w->tcb = tcb;
+	w->arg = arg;
+	w->base = *stack_base;
+	*stack = w;
+	return 0;
+}
+
+int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
+	(void)tcb;
+	auto w = static_cast<StartWords *>(stack);
+	// the thread runs on the rest of the stack, under the words
+	uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
+	uintptr_t size = (reinterpret_cast<uintptr_t>(w) - base) & ~uintptr_t(15);
+	int id = __banana->thread_start(thread_main, w, w->base, size);
+	if (id < 0)
+		return EAGAIN;
+	// mlibc joins through the thread's own memory (didExit), not the system
+	__banana->thread_detach(id);
+	*pid_out = id + 0x20000000;          // (as GetTid: unlike any process id)
+	return 0;
+}
+
+void Sysdeps<ThreadExit>::operator()() {
+	__banana->thread_exit(0);
+	__builtin_trap();
+}
+
+pid_t Sysdeps<GetTid>::operator()() {
+	// the main thread is 0 to the system and mlibc wants a nonzero id: it
+	// gets the process id, the others theirs moved past every process id
+	int id = __banana->thread_id();
+	return id ? id + 0x20000000 : __banana->app_id();
+}
+
+void Sysdeps<Yield>::operator()() {
+	__banana->yield();
+}
+
+} // namespace mlibc

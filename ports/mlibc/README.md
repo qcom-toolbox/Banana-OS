@@ -10,8 +10,9 @@ fetches mlibc (a pinned commit) into `src/`, applies `mlibc.patch`, copies
 `sysdeps/banana` into it, builds it with meson (`banana.cross-file`: the
 build machine's gcc with the SDK's code generation) and installs it into
 `build/sysroot`: `include/`, `lib/libc.a`, `lib/crt1.o`. Then it links
-`test/hello.c` into `build/hello.elf` the way the SDK links an app - copy it
-into Banana OS (64-bit) and run it; it ends with `mlibc-hello: ok`.
+the tests (`test/*.c`) into `build/NAME.elf` the way the SDK links an app -
+copy them into Banana OS (64-bit) and run them: `hello` ends with
+`mlibc-hello: ok`, `systest` with `mlibc-systest: 35 passed, 0 failed`.
 
 It needs meson (1.3 or newer), ninja, gcc 13 or newer and git (mlibc's meson
 fetches frigg, libsmarter and the freestanding headers it builds with).

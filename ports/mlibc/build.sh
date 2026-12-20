@@ -5,7 +5,7 @@
 # sysdeps/banana - each call the C library needs, made through the table a
 # program is started with (banana_api.h). Builds the static library into
 # ports/mlibc/build/sysroot (include/, lib/libc.a, lib/crt1.o), then
-# test/hello.c against it into build/hello.elf.
+# the tests (test/*.c) against it into build/NAME.elf.
 #
 #     ports/mlibc/build.sh
 set -e
@@ -56,13 +56,17 @@ ninja -C "$B/meson"
 rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
 
-# hello: linked the way the SDK links a program (sdk/banana.mk APP_LDFLAGS)
+# the tests (test/*.c: hello, systest), linked the way the SDK links a
+# program (sdk/banana.mk APP_LDFLAGS)
 GCCINC=$(gcc -print-file-name=include)
-gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding \
-    -nostdinc -isystem "$SYSROOT/include" -isystem "$GCCINC" \
-    -o "$B/hello.o" "$D/test/hello.c"
-ld -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
-    -z noseparate-code --hash-style=sysv -e _banana_start \
-    -o "$B/hello.elf" "$SYSROOT/lib/crt1.o" "$B/hello.o" \
-    --start-group "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
-echo "mlibc: $SYSROOT, $B/hello.elf ($(stat -c %s "$B/hello.elf") bytes)"
+for c in "$D"/test/*.c; do
+    n=$(basename "$c" .c)
+    gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding \
+        -nostdinc -isystem "$SYSROOT/include" -isystem "$GCCINC" \
+        -o "$B/$n.o" "$c"
+    ld -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+        -z noseparate-code --hash-style=sysv -e _banana_start \
+        -o "$B/$n.elf" "$SYSROOT/lib/crt1.o" "$B/$n.o" \
+        --start-group "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
+    echo "mlibc: $B/$n.elf ($(stat -c %s "$B/$n.elf") bytes)"
+done
