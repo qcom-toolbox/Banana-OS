@@ -116,7 +116,14 @@ struct BananaSysdepTags :
 	SetSockopt,
 	Sockname,
 	Peername,
-	Poll
+	Poll,
+	EventfdCreate,
+	TimerfdCreate,
+	TimerfdSettime,
+	TimerfdGettime,
+	EpollCreate,
+	EpollCtl,
+	EpollPwait
 {};
 
 template<typename Tag>

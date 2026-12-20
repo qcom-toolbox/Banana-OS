@@ -10,6 +10,7 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - the SDK's hello, languages, threads; systest's modes (memory, threads,
     files, pipes, every core, the TLB, descriptor calls); shelltest's
     scripts, interactive bash and editors (its package for the scripts).
+  - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
 Run ports/mlibc/build.sh and ports/mlibc/ports.sh first."""
@@ -24,7 +25,8 @@ ap.add_argument('--memory', default='1G')
 a = ap.parse_args()
 build = root / 'ports/mlibc/build'
 progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
-         'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf'}
+         'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf',
+         'ufdtest': build / 'ufdtest.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
 # GNU programs built with banana-mlibc-cc (ports/mlibc/ports.sh)
@@ -55,6 +57,7 @@ cmds = [
     'mlibc-hello x ## mlibc-hello: ok',
     f'{M}/mltest ## mlibc-systest: 35 passed, 0 failed',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
+    f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',
     f'{M}/sdk-threads 4 200000; echo rc=$? ## rc=0',

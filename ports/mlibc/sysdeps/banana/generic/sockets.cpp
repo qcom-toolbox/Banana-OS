@@ -2,6 +2,7 @@
 // Sockets (API version 18: Linux's constants and struct sockaddr; -errno)
 // and poll.
 #include "common.hpp"
+#include "ufd.hpp"
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <frg/vector.hpp>
@@ -165,6 +166,8 @@ int Sysdeps<Peername>::operator()(int fd, struct sockaddr *addr_ptr, socklen_t m
 }
 
 int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {
+	if (__banana_ufd_any && __banana_ufd_any(fds, count))
+		return __banana_ufd_poll(fds, count, timeout, num_events);
 	int r = __banana->poll(fds, (int)count, timeout);
 	if (r < 0)
 		return err(r, EINVAL);

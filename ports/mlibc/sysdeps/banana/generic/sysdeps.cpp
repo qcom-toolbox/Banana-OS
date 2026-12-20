@@ -7,6 +7,7 @@
 // first: its field names (si_addr...) are macros in <signal.h>
 #include <banana_api.h>
 #include "common.hpp"
+#include "ufd.hpp"
 #include <abi-bits/errno.h>
 #include <abi-bits/fcntl.h>
 #include <abi-bits/vm-flags.h>
@@ -91,6 +92,8 @@ int Sysdeps<Isatty>::operator()(int fd) {
 }
 
 int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *ret) {
+	if (banana::is_ufd(fd))
+		return __banana_ufd_write(fd, buf, size, ret);
 	long r = __banana->write(fd, buf, size);
 	if (r < 0)
 		return err_of(r);
@@ -99,6 +102,8 @@ int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *re
 }
 
 int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
+	if (banana::is_ufd(fd))
+		return __banana_ufd_read(fd, buf, size, ret);
 	long r = __banana->read(fd, buf, size);
 	if (r < 0)
 		return err_of(r);
@@ -139,12 +144,16 @@ int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd)
 }
 
 int Sysdeps<Close>::operator()(int fd) {
+	if (banana::is_ufd(fd))
+		return __banana_ufd_close(fd);
 	__banana_dir_closed(fd);
 	int r = __banana->close(fd);
 	return r < 0 ? (r < -1 ? -r : EBADF) : 0;
 }
 
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offset) {
+	if (banana::is_ufd(fd))
+		return ESPIPE;
 	if (offset == 0 && whence == SEEK_SET && __banana_dir_rewind(fd)) {
 		*new_offset = 0;
 		return 0;
@@ -193,6 +202,8 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	banana_ustat_t st;
 	int r;
 	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH))) {
+		if (banana::is_ufd(fd))
+			return __banana_ufd_stat(fd, out);
 		r = __banana->fs_fdstat(fd, &st);
 		if (r < 0)
 			return fd_stat_other(fd, out);  // a pipe, a terminal, a socket...
@@ -332,6 +343,9 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 }
 
 int Sysdeps<Dup2>::operator()(int fd, int flags, int newfd) {
+	// (ours live above the system's numbers: one may not be moved onto the other)
+	if (banana::is_ufd(fd) || banana::is_ufd(newfd))
+		return fd == newfd ? 0 : EINVAL;
 	if (!BANANA_HAS(__banana, fd_dup))
 		return ENOSYS;
 	int r = __banana->fd_dup(fd, newfd, BANANA_DUP_TO | ((flags & O_CLOEXEC) ? BANANA_DUP_CLOEXEC : 0));

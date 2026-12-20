@@ -2,6 +2,7 @@
 // Files and folders: Banana OS's file calls (banana_api.h - the older ones
 // say -1, the Unix ones of version 25 on say -errno).
 #include "common.hpp"
+#include "ufd.hpp"
 #include <sys/statfs.h>
 #include <abi-bits/fcntl.h>
 #include <bits/ensure.h>
@@ -207,6 +208,8 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ss
 }
 
 int Sysdeps<Dup>::operator()(int fd, int flags, int *newfd) {
+	if (banana::is_ufd(fd))
+		return __banana_ufd_dup(fd, 256, (flags & O_CLOEXEC) != 0, newfd);
 	int r = __banana->fd_dup(fd, 0, (flags & O_CLOEXEC) ? BANANA_DUP_CLOEXEC : 0);
 	if (r < 0)
 		return err(r, EBADF);
@@ -216,6 +219,11 @@ int Sysdeps<Dup>::operator()(int fd, int flags, int *newfd) {
 
 int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 	long arg = 0;
+	if (banana::is_ufd(fd)) {
+		if (request == F_DUPFD || request == F_DUPFD_CLOEXEC || request == F_SETFL || request == F_SETFD)
+			arg = va_arg(args, int);
+		return __banana_ufd_fcntl(fd, request, arg, result);
+	}
 	switch (request) {
 	case F_DUPFD:
 	case F_DUPFD_CLOEXEC: {
@@ -256,6 +264,8 @@ int Sysdeps<Pipe>::operator()(int *fds, int flags) {
 }
 
 int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
+	if (banana::is_ufd(fd))
+		return __banana_ufd_ioctl(fd, request, arg, result);
 	int r = __banana->tty_ioctl(fd, request, arg);
 	if (r < 0)
 		return err(r, ENOTTY);

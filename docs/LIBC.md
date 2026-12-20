@@ -190,8 +190,16 @@ way the SDK links an app.
   `getgroups` - what the GNU programs asked for.
 - The VM test now runs 31 commands (the C++ test and the GNU programs
   added): all passed in QEMU on build 534.
+- **`eventfd`, `timerfd` and `epoll`** (`sysdeps/banana/generic/ufd.cpp`):
+  as the SDK's library does (`sdk/lib/ufd.c`), descriptors the library
+  makes itself, numbered from 256 up above the system's; `read`, `write`,
+  `close`, `poll`, `fcntl`, `fstat`, `ioctl` and `dup` know them, and an
+  epoll set mixes them with the system's (pipes, sockets, files: polled in
+  10 ms slices). `EPOLLONESHOT` is kept; `EPOLLET` is reported as
+  level-triggered (more wake-ups, never fewer). `test/ufdtest.c` (30
+  checks: counters, semaphores, a thread waking an `epoll_wait`, a 20 ms
+  periodic timer in an epoll set...) passes; the VM test is 32 commands.
 
-**Next:** `epoll`, `eventfd` and `timerfd` over the system (the SDK's
-library emulates them over `poll`), `iconv`, then moving real ports
-(`ports/<name>` with `port.sh`) to mlibc one by one, then `banana-cc`
-itself when the big ports follow.
+**Next:** `iconv`, then moving real ports (`ports/<name>` with `port.sh`)
+to mlibc one by one, then `banana-cc` itself when the big ports follow;
+`signalfd` and `inotify` when a port needs them.

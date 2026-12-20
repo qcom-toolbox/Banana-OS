@@ -19,6 +19,7 @@ libc_sources += files(
 	'generic/process.cpp',
 	'generic/signals.cpp',
 	'generic/sockets.cpp',
+	'generic/ufd.cpp',
 )
 
 if not no_headers
