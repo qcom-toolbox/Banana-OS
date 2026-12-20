@@ -218,6 +218,23 @@ form, ...)` (with `banana_url_encode()` for the form's values) and
 `banana_http_request(method, url, body, len, content_type, ...)` - what
 `apps/amethyst` uses to talk to a web API.
 
+### Building with mlibc instead (64-bit, being tried)
+
+Banana OS is moving its C library to [mlibc](https://github.com/managarm/mlibc)
+(`docs/LIBC.md` in the Banana OS tree). To try it, include `mlibc.mk`
+instead of `banana.mk` in the app's Makefile - the variables are the same:
+
+```make
+APP  = hello
+SRCS = hello.c
+include /path/to/banana-sdk/mlibc.mk
+```
+
+`make` then builds the app for x86_64 only, against mlibc and `banana.h`,
+into `hello.bpk`. It needs mlibc built first (`ports/mlibc/build.sh` in the
+Banana OS tree; `make MLIBC=/path/to/sysroot` for one elsewhere). Not
+supported there yet: `USE_GL`, `USE_GL3`, `USE_EGL`, `USE_CL`.
+
 ### Porting Unix software: banana-cc (autoconf, plain make)
 
 Programs with their own build system build with `tools/banana-cc`, a C

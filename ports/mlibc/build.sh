@@ -84,20 +84,18 @@ for c in "$D"/test/*.c; do
 done
 
 # the SDK's examples (sdk/examples) that need only banana.h and the C
-# library, against mlibc and libbanana.a: build/examples/NAME.elf
-# (tools/test_mlibc_vm.py runs them). posixtest is not among them yet: it
-# wants <iconv.h>, which mlibc has not.
+# library, built as apps with the SDK's mlibc.mk (each Makefile with
+# mlibc.mk in banana.mk's place): build/examples/NAME.bpk, and NAME.elf the
+# program alone (tools/test_mlibc_vm.py runs them); then test/hello as the
+# package mlibc-hello. posixtest is not among them yet: it wants <iconv.h>,
+# which mlibc has not.
 mkdir -p "$B/examples"
 for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest; do
-    objs=""
-    for c in "$ROOT/sdk/examples/$n"/*.c; do
-        o="$B/examples/$n-$(basename "$c" .c).o"
-        gcc -c $CFLAGS -fno-stack-protector -D_GNU_SOURCE -o "$o" "$c"
-        objs="$objs $o"
-    done
-    ld -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
-        -z noseparate-code --hash-style=sysv -e _banana_start \
-        -o "$B/examples/$n.elf" "$SYSROOT/lib/crt1.o" $objs \
-        --start-group "$SYSROOT/lib/libbanana.a" "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
+    sed '/^include .*banana\.mk/d' "$ROOT/sdk/examples/$n/Makefile" > "$B/examples/$n.mk"
+    echo "include $ROOT/sdk/mlibc.mk" >> "$B/examples/$n.mk"
+    make -s -C "$ROOT/sdk/examples/$n" -f "$B/examples/$n.mk" MLIBC="$SYSROOT" \
+        BUILD="$B/examples/$n" OUT="$B/examples/$n.bpk" > /dev/null
+    cp "$B/examples/$n/app-x86_64" "$B/examples/$n.elf"
 done
-echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.elf | wc -l))"
+make -s -C "$ROOT/ports/mlibc/test" MLIBC="$SYSROOT" BUILD="$B/test-app" OUT="$B/mlibc-hello.bpk" > /dev/null
+echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.bpk | wc -l) packages), $B/mlibc-hello.bpk"

@@ -1,6 +1,6 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: steps 1 and 2 done** (see [Where it stands](#where-it-stands)):
+**Status: steps 1 and 2 done, step 3 started** (see [Where it stands](#where-it-stands)):
 mlibc builds for Banana OS, and 12 of the SDK's examples built with it run
 there and pass their tests; the apps still use the old library. Banana OS's apps use a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,
@@ -149,6 +149,24 @@ way the SDK links an app.
   `ports/mlibc`, the SDK's `banana.h` / `banana.c` / `banana_api.h` or its
   examples change.
 
-**Next:** step 3 - the SDK itself (`sdk/banana.mk`, `banana-cc`) able to
-build an app with mlibc, then the first ports and what they need
-(`iconv`, `epoll`, `eventfd`, control messages, `dlopen`, locales).
+- **An app built with mlibc** (step 3, started): `sdk/mlibc.mk` takes an
+  app Makefile written for `banana.mk` (the same variables) and builds the
+  app with mlibc instead - 64-bit only, one program in the `.bpk`, which
+  `pkg install` takes as any app. It needs mlibc built
+  (`ports/mlibc/build.sh`; `MLIBC=` names another sysroot). `build.sh`
+  now builds the 12 examples through it (their own Makefiles, with
+  `mlibc.mk` in `banana.mk`'s place), and `ports/mlibc/test/Makefile`
+  makes `test/hello.c` the package `mlibc-hello`. The VM test installs
+  that package with `pkg install`, finds it in `pkg list` and runs it by
+  name (22 commands, all passed on build 534). Not in `mlibc.mk` yet:
+  `USE_GL` / `USE_GL3` / `USE_EGL` / `USE_CL`, and `dlopen` of a library
+  that uses the app's own symbols.
+
+  `banana.mk` and `banana-cc` themselves are unchanged on purpose for now:
+  CI's caches (Ladybird's dependencies, Mesa, FFmpeg, the Unix ports) are
+  keyed on `sdk/tools`, `sdk/lib`, `sdk/include` and `banana.mk`, so a
+  change there rebuilds hours of ports. They switch when the ports do.
+
+**Next:** `banana-cc` / `banana-c++` with mlibc (for autoconf and CMake
+ports), then the first ports and what they need (`iconv`, `epoll`,
+`eventfd`, control messages, `dlopen`, locales).

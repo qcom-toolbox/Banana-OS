@@ -3,8 +3,10 @@
 """Programs built on mlibc (ports/mlibc, docs/LIBC.md) run on Banana OS, in
 QEMU: ports/mlibc/build.sh's tests and the SDK's examples built with it are
 served over HTTP to a live system (--iso), downloaded and run there:
-  - test/hello and test/systest (35 checks of threads, files, folders,
-    pipes, fork and exec, signals, sockets);
+  - test/hello and test/systest, and test/hello as the app package
+    mlibc-hello (the SDK's mlibc.mk), installed with pkg and run;
+  - test/systest: 35 checks of threads, files, folders, pipes, fork and
+    exec, signals, sockets;
   - the SDK's hello, languages, threads; systest's modes (memory, threads,
     files, pipes, every core, the TLB, descriptor calls); shelltest's
     scripts, interactive bash and editors (its package for the scripts).
@@ -19,7 +21,8 @@ ap.add_argument('--accel', default='tcg')
 ap.add_argument('--memory', default='1G')
 a = ap.parse_args()
 build = root / 'ports/mlibc/build'
-progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf'}
+progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
+         'mlibc-hello.bpk': build / 'mlibc-hello.bpk'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
 missing = [str(p) for p in progs.values() if not p.exists()]
@@ -41,6 +44,10 @@ fetch = ' && '.join(f'curl -sf -o {M}/{n} http://10.0.2.2:{port}/{n}' for n in p
 cmds = [
     f'mkdir -p {M} && {fetch} && chmod +x {M}/* && ls {M} | wc -l ## {len(progs)}',
     f'{M}/hello a b ## mlibc-hello: ok',
+    # an app package built with the SDK's mlibc.mk, installed and run as any app
+    f'pkg install {M}/mlibc-hello.bpk',
+    'pkg list | grep -c mlibc-hello ## 1',
+    'mlibc-hello x ## mlibc-hello: ok',
     f'{M}/mltest ## mlibc-systest: 35 passed, 0 failed',
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',

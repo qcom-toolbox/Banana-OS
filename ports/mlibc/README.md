@@ -15,8 +15,9 @@ copy them into Banana OS (64-bit) and run them: `hello` ends with
 `mlibc-hello: ok`, `systest` with `mlibc-systest: 35 passed, 0 failed`.
 
 It also builds `libbanana.a` (the SDK's `banana.h` API: `sdk/lib/banana.c`
-and `banana-glue.c`) and 12 of the SDK's examples against both, into
-`build/examples/NAME.elf`. `tools/test_mlibc_vm.py --iso Banana_OS.iso`
+and `banana-glue.c`), then 12 of the SDK's examples as apps with the SDK's
+`sdk/mlibc.mk` (`build/examples/NAME.bpk`, and `NAME.elf` the program alone),
+and `test/hello.c` as the package `build/mlibc-hello.bpk` (`test/Makefile`). `tools/test_mlibc_vm.py --iso Banana_OS.iso`
 runs the tests and the examples on a live system in QEMU (CI:
 `.github/workflows/mlibc.yml`).
 

@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Banana OS SDK - build an app with mlibc (docs/LIBC.md) instead of the
+# SDK's own C library. The Makefile is banana.mk's, with this file
+# included in its place:
+#
+#     APP         = hello
+#     TITLE       = Hello World
+#     VERSION     = 1.0
+#     TYPE        = console
+#     SRCS        = main.c
+#     include /path/to/banana-sdk/mlibc.mk
+#
+# `make` builds the app for x86_64 only (mlibc's port is 64-bit) and packs
+# it into $(APP).bpk (OUT = another name), which `pkg install` takes as
+# any app. The variables are banana.mk's: APP TITLE VERSION TYPE
+# DESCRIPTION AUTHOR SRCS DATA CATEGORY DEPENDS ICON UNPACK BIN LIB BUILD,
+# LIBS (.a files linked after the objects), CFLAGS, LDFLAGS. Not here yet:
+# USE_GL, USE_GL3, USE_EGL, USE_CL and dlopen of a library that uses the
+# app's own symbols.
+#
+# Needs mlibc built: ports/mlibc/build.sh, in the Banana OS tree. MLIBC is
+# where it installed it (default: ../ports/mlibc/build/sysroot next to this
+# SDK): its headers (mlibc's and banana.h), crt1.o, libc.a and libbanana.a
+# (banana.h's API).
+
+BANANA_SDK := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+MLIBC       ?= $(BANANA_SDK)/../ports/mlibc/build/sysroot
+
+APP         ?= app
+TITLE       ?= $(APP)
+VERSION     ?= 1.0
+TYPE        ?= console
+DESCRIPTION ?=
+AUTHOR      ?=
+SRCS        ?= main.c
+DATA        ?=
+CATEGORY    ?=
+DEPENDS     ?=
+ICON        ?=
+UNPACK      ?=
+BIN         ?=
+LIB         ?=
+BUILD       ?= build
+OUT         ?= $(APP).bpk
+LIBS        ?=
+
+CC   ?= gcc
+LD   ?= ld
+PYTHON ?= python3
+
+# as ports/mlibc/build.sh builds mlibc's own programs: freestanding
+# position-independent code, no red zone, mlibc's headers and gcc's own
+# (float.h, the intrinsics) instead of the build machine's
+MLIBC_GCCINC := $(shell $(CC) -print-file-name=include)
+MLIBC_LIBGCC := $(shell $(CC) -m64 -print-libgcc-file-name)
+APP_CFLAGS = -m64 -march=x86-64 -mtune=generic -mno-red-zone -mcmodel=small \
+             -ffreestanding -fno-stack-protector -fpie -nostdinc \
+             -isystem $(MLIBC)/include -isystem $(MLIBC_GCCINC) \
+             -fno-asynchronous-unwind-tables -D_GNU_SOURCE -D__BANANA_OS__ \
+             -O2 -Wall -Wextra $(CFLAGS)
+APP_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+              -z noseparate-code --hash-style=sysv -e _banana_start -s $(LDFLAGS)
+MLIBC_FILES = $(MLIBC)/lib/crt1.o $(MLIBC)/lib/libc.a $(MLIBC)/lib/libbanana.a
+
+OBJS = $(patsubst %.c,$(BUILD)/mlibc/%.o,$(notdir $(SRCS)))
+vpath %.c $(sort $(dir $(SRCS)))
+
+.PHONY: all clean bins
+all: $(OUT)
+bins: $(BUILD)/app-x86_64
+
+$(MLIBC_FILES):
+	@echo "mlibc.mk: $@ is missing: build mlibc first (ports/mlibc/build.sh), or set MLIBC to its sysroot" >&2
+	@exit 1
+
+$(BUILD)/mlibc/%.o: %.c $(MLIBC_FILES)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(BUILD)/app-x86_64: $(OBJS) $(MLIBC_FILES)
+	$(LD) $(APP_LDFLAGS) -o $@ $(MLIBC)/lib/crt1.o $(OBJS) $(LIBS) \
+	    --start-group $(MLIBC)/lib/libbanana.a $(MLIBC)/lib/libc.a $(MLIBC_LIBGCC) --end-group
+
+sq = $(subst ','\'',$(1))
+
+$(BUILD)/manifest: $(MAKEFILE_LIST)
+	@mkdir -p $(BUILD)
+	@printf 'name=%s\ntitle=%s\nversion=%s\ntype=%s\ndescription=%s\nauthor=%s\ncategory=%s\ndepends=%s\n' \
+	    '$(call sq,$(APP))' '$(call sq,$(TITLE))' '$(call sq,$(VERSION))' '$(call sq,$(TYPE))' \
+	    '$(call sq,$(DESCRIPTION))' '$(call sq,$(AUTHOR))' '$(call sq,$(CATEGORY))' '$(call sq,$(DEPENDS))' > $@
+	@$(if $(UNPACK),printf 'unpack=%s\n' '$(call sq,$(UNPACK))' >> $@,true)
+	@$(if $(BIN),printf 'bin=%s\n' '$(call sq,$(BIN))' >> $@,true)
+	@$(if $(LIB),printf 'lib=%s\n' '$(call sq,$(LIB))' >> $@,true)
+
+ICON_FILE = $(if $(ICON),icon.png=$(ICON))
+
+$(OUT): $(BUILD)/manifest $(BUILD)/app-x86_64 $(DATA) $(ICON)
+	$(PYTHON) $(BANANA_SDK)/tools/bpkg pack -o $@ $(BUILD)/manifest $(BUILD)/app-x86_64 $(DATA) $(ICON_FILE)
+	@$(PYTHON) $(BANANA_SDK)/tools/bpkg check $@
+
+clean:
+	rm -rf $(BUILD) $(OUT)

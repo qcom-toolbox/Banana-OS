@@ -11,6 +11,8 @@ on:
       - 'sdk/include/banana.h'
       - 'sdk/lib/banana.c'
       - 'sdk/examples/**'
+      - 'sdk/mlibc.mk'
+      - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
       - '.github/workflows/mlibc.yml'
   push:
@@ -21,6 +23,8 @@ on:
       - 'sdk/include/banana.h'
       - 'sdk/lib/banana.c'
       - 'sdk/examples/**'
+      - 'sdk/mlibc.mk'
+      - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
       - '.github/workflows/mlibc.yml'
   workflow_dispatch: {}
