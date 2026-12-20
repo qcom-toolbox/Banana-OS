@@ -104,5 +104,5 @@ esac
 xorriso -as mkisofs -quiet -o "$out" -R -J -joliet-long -V BANANA_OS \
     -b boot/bios.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
     -eltorito-alt-boot -e efi.img -no-emul-boot -graft-points "$root" ${graft:+"$graft"} ${graft2:+"$graft2"} \
-    ${graft2:+-- -zisofs level=9:block_size=128k -set_filter_r --zisofs /system --}
+    ${graft2:+-- -zisofs level=9:block_size=128k -set_filter_r --zisofs /system/apps /system/unpack --}
 python3 tools/mkimage.py "$out" loader/mbr.bin

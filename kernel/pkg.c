@@ -726,7 +726,7 @@ int pkg_remove(const char* name, char* msg, int mcap) {
     if (f && f->content) bin_default(f->content, f->size, &info, 0);
     if (f && f->content) each_lib(f->content, f->size, name, bin_remove);
     fsdisk_image_unmount_at(dir);
-    fs_delete(dir, 1);
+    if (fs_find_dir(dir) >= 0) fs_delete(dir, 1);
     ksnprintf(msg, (size_t)mcap, "removed %s", info.title);
     return 0;
 }

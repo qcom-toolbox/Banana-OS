@@ -473,6 +473,11 @@ SYSAPPS64 = $(foreach a,$(APPS),$(a)=apps/$(a)/$(a)-x86_64.bpk.z) webworker=$(WE
 build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
 	gcc -O2 -o $@ $<
+# (the 64-bit kernel's table of them - name, size, CRC-32C: kernel/builtin_apps.c)
+build/sysapps64.h: build/crc32c_sum $(foreach s,$(SYSAPPS64),$(word 2,$(subst =, ,$(s))))
+	{ $(foreach s,$(SYSAPPS64),build/crc32c_sum $(word 2,$(subst =, ,$(s))) | awk '{ printf "{ \"%s\", %s, 0x%s },\n", "$(word 1,$(subst =, ,$(s)))", $$2, $$1 }';) } > $@.tmp
+	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+kernel/builtin_apps.o64: build/sysapps64.h
 build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum $(foreach s,$(SYSAPPS64),$(word 2,$(subst =, ,$(s))))
 	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum $(SYSAPPS64)
 	touch $@

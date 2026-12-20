@@ -18,20 +18,21 @@
 #include "buildinfo.h"
 
 
-extern const uint8_t app_webworker[],app_webworker_end[];
+#ifndef __x86_64__
 extern const uint8_t app_mediaplayer[], app_mediaplayer_end[], app_music[], app_music_end[], app_amethyst[], app_amethyst_end[], app_photos[], app_photos_end[], app_camera[], app_camera_end[], app_code[], app_code_end[], app_store[], app_store_end[], app_taskmgr[], app_taskmgr_end[], app_notepad[], app_notepad_end[], app_devmgr[], app_devmgr_end[], app_diskmgr[], app_diskmgr_end[], app_files[], app_files_end[], app_settings[], app_settings_end[], app_browser[], app_browser_end[], app_launcher[], app_launcher_end[], app_installer[], app_installer_end[], app_startmenu[], app_startmenu_end[], app_nettray[], app_nettray_end[], app_calpanel[], app_calpanel_end[], app_emojipick[], app_emojipick_end[], app_terminal[], app_terminal_end[];
-#ifdef __x86_64__
-extern const uint8_t app_libjsworker[], app_libjsworker_end[];
-extern const uint8_t app_webmedia[], app_webmedia_end[];
-extern const uint8_t app_webgl[], app_webgl_end[];
-extern const uint8_t app_drvhost[], app_drvhost_end[];
-/* the ports (the Makefile's PORTS64: build/ports64.h) */
-/* (n: the symbol - a hyphen in the name is _ there; name: the package's) */
-#define PORT(n, name) extern const uint8_t port_##n[], port_##n##_end[];
-#define OPTPORT PORT
-#include "../build/ports64.h"
-#undef PORT
-#undef OPTPORT
+#define BLOB(s) s, s##_end
+#else
+/* The 64-bit kernel has no packages in it: they are files of the image,
+ * /system/packages/<name>.bpk.z (tools/mk_sysapps.py) - read from the live
+ * CD or stick, or from the installed disk's boot area, when one is to be
+ * installed or repaired, and checked against this table of their sizes and
+ * CRC-32Cs, made with them (the Makefile's build/sysapps64.h). The kernel is
+ * 96 MB smaller: loaded faster at every start, and the live system never
+ * held them in RAM. */
+#define BLOB(s) NULL, NULL
+static const struct { const char* name; uint32_t len, crc; } ZTAB[] = {
+#include "../build/sysapps64.h"
+};
 #endif
 
 /* (stb_image's zlib inflater, third_party/stb) */
@@ -40,40 +41,81 @@ char* stbi_zlib_decode_malloc(const char* buffer, int len, int* outlen);
 /* optional: in the App Store (builtin:), installed only when asked for -
  * then kept up to date as the others */
 static const struct { const char* name; const uint8_t* start; const uint8_t* end; int optional; } APPS[] = {
-    { "mediaplayer", app_mediaplayer, app_mediaplayer_end, 0 },
-    { "music", app_music, app_music_end, 0 },
-    { "amethyst", app_amethyst, app_amethyst_end, 0 },
-    { "photos", app_photos, app_photos_end, 0 },
-    { "camera", app_camera, app_camera_end, 0 },
-    { "code", app_code, app_code_end, 0 },
-    { "store", app_store, app_store_end, 0 },
-    { "taskmgr", app_taskmgr, app_taskmgr_end, 0 },   /* (the Task Manager, in ring 3) */
-    { "notepad", app_notepad, app_notepad_end, 0 },   /* (Notepad, in ring 3) */
-    { "devmgr", app_devmgr, app_devmgr_end, 0 },     /* (Device Manager, in ring 3) */
-    { "diskmgr", app_diskmgr, app_diskmgr_end, 0 },   /* (Disk Management, in ring 3) */
-    { "files", app_files, app_files_end, 0 },   /* (Files, in ring 3) */
-    { "settings", app_settings, app_settings_end, 0 },   /* (Settings, in ring 3) */
-    { "browser", app_browser, app_browser_end, 0 },     /* (the Browser's window, in ring 3) */
-    { "launcher", app_launcher, app_launcher_end, 0 },   /* (the Apps window, in ring 3) */
-    { "installer", app_installer, app_installer_end, 0 }, /* (the live CD's installer window, in ring 3) */
-    { "startmenu", app_startmenu, app_startmenu_end, 0 }, /* (the Start menu, in ring 3) */
-    { "nettray", app_nettray, app_nettray_end, 0 },       /* (the taskbar's network panel, in ring 3) */
-    { "calpanel", app_calpanel, app_calpanel_end, 0 },    /* (the clock's calendar, in ring 3) */
-    { "emojipick", app_emojipick, app_emojipick_end, 0 }, /* (the emoji panel, Win+., in ring 3) */
+    { "mediaplayer", BLOB(app_mediaplayer), 0 },
+    { "music", BLOB(app_music), 0 },
+    { "amethyst", BLOB(app_amethyst), 0 },
+    { "photos", BLOB(app_photos), 0 },
+    { "camera", BLOB(app_camera), 0 },
+    { "code", BLOB(app_code), 0 },
+    { "store", BLOB(app_store), 0 },
+    { "taskmgr", BLOB(app_taskmgr), 0 },   /* (the Task Manager, in ring 3) */
+    { "notepad", BLOB(app_notepad), 0 },   /* (Notepad, in ring 3) */
+    { "devmgr", BLOB(app_devmgr), 0 },     /* (Device Manager, in ring 3) */
+    { "diskmgr", BLOB(app_diskmgr), 0 },   /* (Disk Management, in ring 3) */
+    { "files", BLOB(app_files), 0 },   /* (Files, in ring 3) */
+    { "settings", BLOB(app_settings), 0 },   /* (Settings, in ring 3) */
+    { "browser", BLOB(app_browser), 0 },     /* (the Browser's window, in ring 3) */
+    { "launcher", BLOB(app_launcher), 0 },   /* (the Apps window, in ring 3) */
+    { "installer", BLOB(app_installer), 0 }, /* (the live CD's installer window, in ring 3) */
+    { "startmenu", BLOB(app_startmenu), 0 }, /* (the Start menu, in ring 3) */
+    { "nettray", BLOB(app_nettray), 0 },       /* (the taskbar's network panel, in ring 3) */
+    { "calpanel", BLOB(app_calpanel), 0 },    /* (the clock's calendar, in ring 3) */
+    { "emojipick", BLOB(app_emojipick), 0 }, /* (the emoji panel, Win+., in ring 3) */
 #ifdef __x86_64__
-    { "webworker", app_webworker, app_webworker_end, 0 },
-    { "libjsworker", app_libjsworker, app_libjsworker_end, 0 },
-    { "webmedia", app_webmedia, app_webmedia_end, 0 },     /* (page <audio> / <video> decoder) */
-    { "webgl", app_webgl, app_webgl_end, 0 },              /* (the browser's GPU worker: WebGL) */
-    { "drvhost", app_drvhost, app_drvhost_end, 0 },        /* (a Driver Kit driver's process: drivers/drvhost.c) */
-    { "terminal", app_terminal, app_terminal_end, 0 }, /* (apps/terminal: bash in windows and tabs) */
-#define PORT(n, name) { name, port_##n, port_##n##_end, 0 },
-#define OPTPORT(n, name) { name, port_##n, port_##n##_end, 1 },  /* (the Makefile's OPTPORTS64: Neovim) */
+    { "webworker", BLOB(app_webworker), 0 },
+    { "libjsworker", BLOB(app_libjsworker), 0 },
+    { "webmedia", BLOB(app_webmedia), 0 },     /* (page <audio> / <video> decoder) */
+    { "webgl", BLOB(app_webgl), 0 },              /* (the browser's GPU worker: WebGL) */
+    { "drvhost", BLOB(app_drvhost), 0 },        /* (a Driver Kit driver's process: drivers/drvhost.c) */
+    { "terminal", BLOB(app_terminal), 0 }, /* (apps/terminal: bash in windows and tabs) */
+#define PORT(n, name) { name, NULL, NULL, 0 },
+#define OPTPORT(n, name) { name, NULL, NULL, 1 },  /* (the Makefile's OPTPORTS64: Neovim) */
 #include "../build/ports64.h"
 #undef PORT
 #undef OPTPORT
 #endif
 };
+
+#define NAPPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
+
+/* package i: the length of its compressed copy, and that copy's CRC-32C */
+static uint32_t app_zlen(int i) {
+#ifdef __x86_64__
+    for (unsigned k = 0; k < sizeof(ZTAB) / sizeof(ZTAB[0]); k++)
+        if (!strcmp(ZTAB[k].name, APPS[i].name)) return ZTAB[k].len;
+    return 0;
+#else
+    return (uint32_t)(APPS[i].end - APPS[i].start);
+#endif
+}
+static uint32_t app_zcrc(int i) {
+#ifdef __x86_64__
+    for (unsigned k = 0; k < sizeof(ZTAB) / sizeof(ZTAB[0]); k++)
+        if (!strcmp(ZTAB[k].name, APPS[i].name)) return ZTAB[k].crc;
+    return 0;
+#else
+    return crc32c(0, APPS[i].start, app_zlen(i));
+#endif
+}
+
+#ifdef __x86_64__
+/* package i's compressed copy, read from the image: kmalloc'd, NULL (said in
+ * dmesg) if it is not there or not this kernel's */
+static char* image_blob(int i, uint32_t* n) {
+    char path[64];
+    ksnprintf(path, sizeof(path), "/system/packages/%s.bpk.z", APPS[i].name);
+    uint32_t want = app_zlen(i), got = 0;
+    char* d = want ? (char*)fsdisk_own_image_read(path, &got, want) : NULL;
+    if (!d || got != want || crc32c(0, d, got) != app_zcrc(i)) {
+        klog("apps: %s could not be read from the %s, or it is another build's (%s)\n", APPS[i].name,
+             sysinfo_live_boot() ? "CD or USB stick" : "disk's boot area", d ? "not the same" : "not found");
+        kfree(d);
+        return NULL;
+    }
+    *n = got;
+    return d;
+}
+#endif
 
 /* /etc/builtin-apps: "name=version#crc" of each one installed from here - the
  * CRC-32C of the package, as an app can change without a new version number
@@ -278,11 +320,14 @@ static const char* payload_id(void) {
     static char id[96];
     if (id[0]) return id;
     uint32_t c = 0, total = 0;
-    for (int k = 0; k < (int)(sizeof(APPS) / sizeof(APPS[0])) + examples_count(); k++) {
+    for (int k = 0; k < NAPPS + examples_count(); k++) {
         uint32_t n = 0;
-        const uint8_t* d = k < (int)(sizeof(APPS) / sizeof(APPS[0])) ? APPS[k].start : examples_data(k - (int)(sizeof(APPS) / sizeof(APPS[0])), &n);
-        if (k < (int)(sizeof(APPS) / sizeof(APPS[0]))) n = (uint32_t)(APPS[k].end - APPS[k].start);
+        const uint8_t* d = k < NAPPS ? APPS[k].start : examples_data(k - NAPPS, &n);
+        if (k < NAPPS) n = app_zlen(k);
         total += n;
+#ifdef __x86_64__
+        if (k < NAPPS) { uint32_t z = app_zcrc(k); c = crc32c(c, &n, sizeof(n)); c = crc32c(c, &z, sizeof(z)); continue; }
+#endif
         c = crc32c(c, &n, sizeof(n));
         uint32_t h = n < 4096u ? n : 4096u;
         if (n && d) { c = crc32c(c, d, h); c = crc32c(c, d + n - h, h); }
@@ -355,10 +400,10 @@ void builtin_apps_install(void) {
     uint32_t t0 = timer_ms();
     int unpacked = 0, attached = 0;
     for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
-        int zlen = (int)(APPS[i].end - APPS[i].start), len = 0;
+        int zlen = (int)app_zlen((int)i), len = 0;
         if (zlen <= 0) continue;
         /* the package this system already has (or left out on purpose): not unpacked again */
-        uint32_t zcrc = crc32c(0, APPS[i].start, (uint32_t)zlen);
+        uint32_t zcrc = app_zcrc((int)i);
         /* an installed copy whose files went missing or changed size (a
          * damaged disk, an update cut short): put back from this copy */
         char first[64];
@@ -396,8 +441,16 @@ void builtin_apps_install(void) {
             }
         }
         unpacked++;
+#ifdef __x86_64__
+        uint32_t zn = 0;
+        char* z = image_blob((int)i, &zn);
+        if (!z) continue;
+        uint8_t* bpk = (uint8_t*)stbi_zlib_decode_malloc(z, (int)zn, &len);
+        kfree(z);
+#else
         uint8_t* bpk = (uint8_t*)stbi_zlib_decode_malloc((const char*)APPS[i].start, zlen, &len);
-        if (!bpk || len <= 0) { klog("apps: %s: the built-in package is damaged\n", APPS[i].name); continue; }
+#endif
+        if (!bpk || len <= 0) { klog("apps: %s: the built-in package is damaged\n", APPS[i].name); kfree(bpk); continue; }
         pkg_info_t mine;
         char err[96];
         if (pkg_inspect_mem(bpk, (uint32_t)len, &mine, err, sizeof(err)) == 0) {
@@ -443,12 +496,12 @@ void builtin_apps_install(void) {
 int builtin_app_reinstall(const char* name, char* msg, int mcap) {
     for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
         if (strcmp(APPS[i].name, name)) continue;
-        if (g_released == 2) {                         /* (the live CD: the copy on the CD) */
+        if (!APPS[i].start || g_released == 2) {       /* (the image's copy; the live CD: the copy on the CD) */
             uint32_t zn = 0;
             char* z = blob_copy((int)i, &zn);
             int ln = 0;
             uint8_t* b = z ? (uint8_t*)stbi_zlib_decode_malloc(z, (int)zn, &ln) : NULL;
-            if (!b || ln <= 0) { kfree(z); kfree(b); kstrlcpy(msg, "the built-in package cannot be read from the CD", (size_t)mcap); return -2; }
+            if (!b || ln <= 0) { kfree(z); kfree(b); kstrlcpy(msg, "the built-in package cannot be read from the image", (size_t)mcap); return -2; }
             int rc = pkg_install_mem(b, (uint32_t)ln, msg, mcap);
             if (rc == 0) {
                 pkg_info_t mine;
@@ -481,7 +534,7 @@ int builtin_app_reinstall(const char* name, char* msg, int mcap) {
             pkg_info_t mine;
             char err[8];
             if (pkg_inspect_mem(bpk, (uint32_t)len, &mine, err, sizeof(err)) == 0)
-                mark(mine.name, mine.version, crc32c(0, bpk, (uint32_t)len), crc32c(0, APPS[i].start, (uint32_t)zlen));
+                mark(mine.name, mine.version, crc32c(0, bpk, (uint32_t)len), app_zcrc((int)i));
         }
         kfree(bpk);
         return rc == 0 ? 0 : -2;
@@ -490,8 +543,6 @@ int builtin_app_reinstall(const char* name, char* msg, int mcap) {
 }
 
 /* ── the App Store's builtin: source ─────────────────────────────────── */
-
-#define NAPPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
 
 int builtin_package_count(void) { return NAPPS + examples_count(); }
 
@@ -519,8 +570,8 @@ uint32_t builtin_released_bytes(void) { return g_released_bytes; }
 static void blob_of(int k, char* name, int cap, const uint8_t** p, uint32_t* n) {
     if (k < NAPPS) {
         ksnprintf(name, (size_t)cap, "%s.bpk.z", APPS[k].name);
-        *p = APPS[k].start;
-        *n = (uint32_t)(APPS[k].end - APPS[k].start);
+        *p = APPS[k].start;                          /* (NULL: the image has it, not the kernel) */
+        *n = app_zlen(k);
     } else {
         ksnprintf(name, (size_t)cap, "%s.z", examples_file(k - NAPPS));
         *p = examples_data(k - NAPPS, n);
@@ -536,6 +587,9 @@ static char* blob_copy(int k, uint32_t* n) {
     char name[48];
     const uint8_t* p;
     blob_of(k, name, sizeof(name), &p, n);
+#ifdef __x86_64__
+    if (!p && k < NAPPS) return image_blob(k, n);
+#endif
     if (g_released == 2) {
         uintptr_t lo = (uintptr_t)__payload_start, hi = (uintptr_t)__payload_end;
         if ((uintptr_t)p < lo || (uintptr_t)p + *n > hi) {     /* (not in the given-back pages) */
@@ -614,7 +668,7 @@ static void release_live(void) {
         const uint8_t* p;
         uint32_t n;
         blob_of(k, name, sizeof(name), &p, &n);
-        g_cd_crc[k] = crc32c(0, p, n);
+        g_cd_crc[k] = p ? crc32c(0, p, n) : 0;
     }
     g_cd_payload = foff + at;
     kheap_add_region(lo, hi);
@@ -659,6 +713,10 @@ void builtin_release(void) {
             if (fs_find_file(path) >= 0) fs_delete(path, 0);
         }
         ksnprintf(path, sizeof(path), STORE "/%s", name);
+        if (!p) {                                            /* (the image has it: the copy an older kernel saved goes) */
+            if (fs_find_file(path) >= 0) fs_delete(path, 0);
+            continue;
+        }
         /* (there already from an earlier boot: the same bytes - the index has
          * their CRC, and the file its size; it is not read) */
         char line[80];
@@ -830,7 +888,7 @@ int builtin_meta_check(char* msg, int cap) {
 
 uint32_t builtin_packages_stamp(void) {
     uint32_t s = 2166136261u;
-    for (int i = 0; i < NAPPS; i++) s = (s ^ (uint32_t)(APPS[i].end - APPS[i].start)) * 16777619u;
+    for (int i = 0; i < NAPPS; i++) s = (s ^ app_zlen(i) ^ app_zcrc(i)) * 16777619u;
     for (int i = 0; i < examples_count(); i++) { uint32_t n = 0; examples_data(i, &n); s = (s ^ n) * 16777619u; }
     return s;
 }

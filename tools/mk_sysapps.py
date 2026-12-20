@@ -14,6 +14,9 @@ package becomes exactly what pkg_install_mem makes of it:
                         .builtin ("crc zcrc": the package's and the kernel's
                         compressed copy's CRC-32C - which kernel copy it is)
   OUT/unpack/<name>/    its unpack= ZIP, unpacked (mounted at its folder)
+  OUT/packages/<NAME>.bpk.z  the compressed package itself, as given: the
+                        64-bit kernel has none of them, it reads one from
+                        here to install or repair the app (kernel/builtin_apps.c)
 """
 import os
 import shutil
@@ -62,8 +65,11 @@ def main():
     out, tool, pkgs = sys.argv[1], sys.argv[2], sys.argv[3:]
     shutil.rmtree(out, ignore_errors=True)
     for spec in pkgs:
-        _, zpath = spec.split("=", 1)
+        kname, zpath = spec.split("=", 1)
         zdata = open(zpath, "rb").read()
+        os.makedirs(os.path.join(out, "packages"), exist_ok=True)
+        shutil.copyfile(zpath, os.path.join(out, "packages", kname + ".bpk.z"))
+        os.chmod(os.path.join(out, "packages", kname + ".bpk.z"), 0o644)
         bpk = zlib.decompress(zdata)
         files = list(entries(bpk))
         mf = next((b for n, b in files if n == "manifest"), b"").decode(errors="replace")

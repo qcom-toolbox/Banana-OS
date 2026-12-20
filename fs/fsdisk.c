@@ -381,6 +381,39 @@ int fsdisk_installed_extras(void) {
     return src_extras(&s, g_extra_fn);
 }
 
+/* A file of the image this very system runs from - the live CD or stick it
+ * started from, or the installed disk's boot area (the image it was
+ * installed or updated from): a kmalloc'd copy, NULL if it is not there,
+ * bigger than max or cannot be read. The 64-bit kernel's built-in packages
+ * (/system/packages, kernel/builtin_apps.c). */
+void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max) {
+    img_src_t disk;
+    const img_src_t* src;
+    if (sysinfo_live_boot()) {
+        if (!boot_src()) return NULL;
+        src = &g_boot_src;
+    } else {
+        if (!g_have_target) return NULL;
+        memset(&disk, 0, sizeof(disk));
+        disk.disk = &g_target;
+        src = &disk;
+    }
+    uint64_t off;
+    uint32_t sz;
+    if (src_file(src, path, &off, &sz) != 0 || sz > max) return NULL;
+    uint32_t blocks = (sz + 2047u) / 2048u;
+    uint8_t* data = (uint8_t*)kmalloc(blocks ? blocks * 2048u : 1u);
+    if (!data) return NULL;
+    for (uint32_t done = 0; done < blocks; ) {
+        uint32_t k = blocks - done < 256u ? blocks - done : 256u;
+        if (src_read(src, (uint32_t)(off / 2048u) + done, k, data + done * 2048u) != 0) { kfree(data); return NULL; }
+        done += k;
+        task_yield();
+    }
+    *size = sz;
+    return data;
+}
+
 /* ── a folder of the image, read-only: /opt/ladybird ────────────────────
  * Ladybird (ports/ladybird: ~520 MB of programs) is a folder of the image
  * (tools/mkiso.sh: /ladybird), mounted read-only where it is used: on the

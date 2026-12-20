@@ -46,6 +46,9 @@ int fsdisk_image_unmount_at(const char* where);
  * change while it is mounted (kernel/app.c shares their programs' code) */
 int fsdisk_image_mount(int mnt);
 /* 1 if mnt is such a folder whose programs' code is shared (Ladybird) */
+/* a file of the image this system runs from (the live medium, or the
+ * installed disk's boot area): a kmalloc'd copy, or NULL */
+void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max);
 int fsdisk_image_mount_shared(int mnt);
 int  fsdisk_live_extras(void);
 int  fsdisk_installed_extras(void);   /* the installed system's: from the image in its boot area */
