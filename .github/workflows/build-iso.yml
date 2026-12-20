@@ -138,7 +138,7 @@ jobs:
         working-directory: libjs-packages
         run: sha256sum -c LIBJS-SHA256SUMS
 
-      # Ladybird, the browser (ladybird.yml): the image's /ladybird - none when
+      # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
         id: ladybird
@@ -673,7 +673,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3 python3-pil xorriso
       - name: The browser, its window and its numbers
         run: |
-          if ! xorriso -indev Banana_OS.iso -find /ladybird/bin/ladybird 2>/dev/null | grep -q ladybird; then
+          if ! xorriso -indev Banana_OS.iso -find /system/apps/ladybird/bin/ladybird 2>/dev/null | grep -q ladybird; then
             echo "::warning::this image has no Ladybird - not tested"; exit 0
           fi
           python3 tools/test_ladybird_vm.py --iso Banana_OS.iso
@@ -930,7 +930,7 @@ jobs:
         with:
           name: java-bundle
           path: java-bundle
-      # Ladybird, the browser (ladybird.yml): the image's /ladybird - none when
+      # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
         id: ladybird
