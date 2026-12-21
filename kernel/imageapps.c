@@ -37,6 +37,8 @@
 #define CHUNK (1u << 20)
 #define START_AFTER_MS 45000u                 /* (after the boot and the login's first things) */
 #define MAXT  8
+/* room the copy leaves the disk: at least this, or an eighth of it */
+#define KEEP_FREE_MIN (256ull << 20)
 
 static struct { char name[PKG_NAME_MAX]; char id[24]; } g_todo[MAXT];
 static int g_ntodo;
@@ -105,6 +107,31 @@ static int copy_tree(const char* from, const char* to, uint8_t* buf, uint32_t* f
     return rc;
 }
 
+/* the bytes of the files of the tree at path (-1: too many to list) */
+static int64_t tree_bytes(const char* path) {
+    int* idx = (int*)kmalloc(256 * sizeof(int));
+    char* sub = (char*)kmalloc(FS_PATH_LEN);
+    int64_t total = idx && sub ? 0 : -1;
+    int n = total ? 0 : fs_list_files(path, idx, 256);
+    if (n > 256) total = -1;
+    for (int i = 0; i < n && total >= 0; i++) {
+        fs_file_t* info = fs_file_info(idx[i]);
+        if (info && info->used && (info->mode & FS_S_IFMT) != FS_S_IFLNK) total += info->size;
+    }
+    n = total < 0 ? 0 : fs_list_dirs(path, idx, 256);
+    if (n > 256) total = -1;
+    for (int i = 0; i < n && total >= 0; i++) {
+        const fs_dir_t* d = fs_get_dir(idx[i]);
+        if (!d) continue;
+        ksnprintf(sub, FS_PATH_LEN, "%s/%s", path, d->name);
+        int64_t s = tree_bytes(sub);
+        total = s < 0 ? -1 : total + s;
+    }
+    kfree(idx);
+    kfree(sub);
+    return total;
+}
+
 /* 1 if path is a link (not the folder it may point to) */
 static int is_link(const char* path) {
     char t[8];
@@ -120,6 +147,19 @@ static void copy_one(const char* name, const char* id, uint8_t* buf) {
     uint32_t t0 = timer_ms(), files = 0;
     uint64_t bytes = 0;
     fs_delete(tmp, 1);
+    /* not if it would fill the disk: the app keeps running from the image,
+     * and the copy is tried again at the next start (the system's own
+     * files, the user's, need the room more) */
+    int64_t need = tree_bytes(img);
+    uint64_t used = 0, cap = 0;
+    fsdisk_space(&used, &cap);
+    uint64_t room = cap > used ? cap - used : 0, keep = cap / 8 > KEEP_FREE_MIN ? cap / 8 : KEEP_FREE_MIN;
+    if (need < 0 || (uint64_t)need + keep > room) {
+        klog("apps: %s: not copied from the image (it runs from it): it needs %u MB, the disk has %u MB free"
+             " and keeps %u MB\n", name, need < 0 ? 0u : (uint32_t)((uint64_t)need >> 20),
+             (uint32_t)(room >> 20), (uint32_t)(keep >> 20));
+        return;
+    }
     char check[FS_PATH_LEN];
     ksnprintf(check, sizeof(check), "%s/.builtin", tmp);
     int rc = copy_tree(img, tmp, buf, &files, &bytes);
