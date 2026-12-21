@@ -1,7 +1,8 @@
 # A real ABI and a real user space: the plan
 
-Status: **step 1 done** (2026-12-21: numbered calls, `abi/syscalls.list`);
-steps 2 to 5 not started. The decisions they need are at the end.
+Status: **steps 1 and 2 done** (2026-12-21: numbered calls,
+`abi/syscalls.list`; the System V start); steps 3 to 5 not started. The
+decisions they need are at the end.
 
 Goal: Banana OS works like a Unix system from the program's side and from
 the system's own side:
@@ -104,6 +105,30 @@ Test: mlibc's VM test, run with the table unmapped.
 Risk: low to medium (the signal-return and thread-start paths read the
 same stack). Test: `getauxval`, `posixtest`, a program that walks its
 auxiliary vector.
+
+**Done** (2026-12-21), as follows:
+
+- The note's version says how a program starts: **ABI 1** - by number, no
+  table, still `_banana_start(NULL, argc, argv)`; **ABI 2** - that, and
+  the System V start. `/proc/sys/kernel/banana_abi` is `2` on a kernel
+  that does both.
+- An ABI 2 program starts at `e_entry` with nothing in its registers and
+  the stack (16-byte aligned) holding `argc`, `argv[]`, `NULL`, `envp[]`,
+  `NULL` and the auxiliary vector: `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`,
+  `AT_PAGESZ`, `AT_BASE` (0: no interpreter yet), `AT_ENTRY`, `AT_UID`,
+  `AT_EUID`, `AT_GID`, `AT_EGID`, `AT_SECURE`, `AT_RANDOM` (16 bytes on
+  the stack) and `AT_EXECFN` (`argv[0]` for now). `kernel/app.c`:
+  `enter_user_sysv`, which builds it in a kernel buffer and writes it to
+  the program's stack. The entry never returns (no return address).
+- `AT_BANANA_API` was dropped: since step 1 such a program has no table,
+  and its own stubs (`abi_table.c`) replace it.
+- mlibc's `crt1.S` is an ordinary `_start` (also named `_banana_start`,
+  since the SDK links with `-e _banana_start`). It tells the two starts
+  apart by `rdi`: 0 (ABI 2) or a table (a kernel from before step 1, or
+  one that does not know ABI 2): then it starts the old way. `entry.cpp`
+  hands the kernel's stack to mlibc's own start as it is.
+- Thread starts and signal returns are unchanged (threads have their own
+  stacks; a signal frame is pushed below the stack pointer of the moment).
 
 ## Step 3: dynamic linking
 

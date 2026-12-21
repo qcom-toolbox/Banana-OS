@@ -219,7 +219,9 @@ typedef struct {
     fs_cred_t cred;
     uint32_t  ruid, suid, rgid, sgid;
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
-    int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table */
+    int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table; 2 also starts as System V */
+    uintptr_t at_phdr;         /* (ABI 2: its program headers where loaded, for the auxiliary vector) */
+    uint32_t  at_phnum;
     uint32_t  cam_seq;
 } app_proc_t;
 
@@ -2877,6 +2879,61 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     *(uintptr_t*)usp = p->ret_stub;         /* (a stack it mapped: its tables are loaded now) */
     int rc = app_enter_user(fn, a0, a1, a2, usp, saved_sp);
     task_set_user(0, NULL, 0);              /* the kernel's tables: the app's may go now */
+    task_set_fs(0);
+    return rc;
+}
+
+/* ABI 2 (docs/ABI.md, step 2): the program starts at its entry as an ELF
+ * program does everywhere - no arguments in registers, the stack holding
+ * argc, argv[], NULL, envp[], NULL and the auxiliary vector, 16-byte
+ * aligned; its entry never returns. The strings are those load_program put
+ * in the program's memory (p->argv: argv, NULL, the environment, NULL). */
+#define AUXV_MAX 16
+static int enter_user_sysv(app_proc_t* p, uint8_t* kstack, uintptr_t* saved_sp) {
+    char** av = p->argv;
+    int argc = p->argc, envc = 0;
+    /* (the pointers are the program's: read through its tables) */
+    uintptr_t probe;
+    while (av && uvm_peek(p->us, (uintptr_t)(av + argc + 1 + envc), &probe, sizeof(probe)) == 0 && probe) envc++;
+    uintptr_t top = ((uintptr_t)p->stack + p->stack_bytes) & ~(uintptr_t)15;
+    uintptr_t rnd = top - 16;                           /* AT_RANDOM's 16 bytes */
+    size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + 2 * AUXV_MAX;
+    uintptr_t sp = (rnd - words * 8) & ~(uintptr_t)15;
+    size_t len = top - sp;
+    uint64_t* w = (uint64_t*)kzalloc(len);
+    if (!w) return 137;
+    size_t k = 0;
+    w[k++] = (uint64_t)argc;
+    for (int i = 0; i < argc + 1 + envc + 1; i++) {   /* argv, NULL, envp, NULL - as they are */
+        uintptr_t v = 0;
+        if (av) uvm_peek(p->us, (uintptr_t)(av + i), &v, sizeof(v));
+        w[k++] = (i == argc || i == argc + 1 + envc) ? 0 : v;
+    }
+    uintptr_t execfn = 0;
+    if (av && argc > 0) uvm_peek(p->us, (uintptr_t)av, &execfn, sizeof(execfn));
+#define AUX(a, b) do { w[k++] = (uint64_t)(a); w[k++] = (uint64_t)(b); } while (0)
+    AUX(3, p->at_phdr);                                 /* AT_PHDR */
+    AUX(4, 56);                                         /* AT_PHENT: an Elf64_Phdr */
+    AUX(5, p->at_phnum);                                /* AT_PHNUM */
+    AUX(6, 4096);                                       /* AT_PAGESZ */
+    AUX(7, 0);                                          /* AT_BASE: no interpreter */
+    AUX(9, (uintptr_t)p->entry);                        /* AT_ENTRY */
+    AUX(11, p->ruid);                                   /* AT_UID */
+    AUX(12, p->cred.uid);                               /* AT_EUID */
+    AUX(13, p->rgid);                                   /* AT_GID */
+    AUX(14, p->cred.gid);                               /* AT_EGID */
+    AUX(23, p->cred.uid != p->ruid || p->cred.gid != p->rgid);   /* AT_SECURE */
+    AUX(25, rnd);                                       /* AT_RANDOM */
+    AUX(31, execfn);                                    /* AT_EXECFN */
+    AUX(0, 0);                                          /* AT_NULL */
+#undef AUX
+    random_bytes((uint8_t*)w + (rnd - sp), 16);
+    int bad = uvm_write(p->us, sp, w, len);
+    kfree(w);
+    if (bad) return 137;
+    task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
+    int rc = app_enter_user((uintptr_t)p->entry, 0, 0, 0, sp, saved_sp);
+    task_set_user(0, NULL, 0);
     task_set_fs(0);
     return rc;
 }
@@ -6861,6 +6918,8 @@ static int run(app_proc_t* p) {
         p->running = 1;
         if (p->fork_frame)                              /* a fork's child: from its parent's system call */
             p->exit_code = resume_user(p);
+        else if (p->abi >= 2)                           /* the System V start (docs/ABI.md) */
+            p->exit_code = enter_user_sysv(p, p->kstack, &p->saved_sp);
         else
             p->exit_code = enter_user(p, (uintptr_t)p->entry, p->abi ? 0 : (uintptr_t)p->uapi, (uintptr_t)p->argc,
                                       (uintptr_t)p->argv, p->stack, p->stack_bytes, p->kstack, &p->saved_sp);
@@ -6992,7 +7051,9 @@ static int elf_protect(app_proc_t* p, const uint8_t* f, uintptr_t at, uintptr_t 
 
 /* the ABI a program says it uses (docs/ABI.md): a PT_NOTE with the note
  * "Banana", type 1, a 4-byte version - 1: it makes its calls by number
- * (abi/syscalls.list) and gets no table. 0: none (the table, as always). */
+ * (abi/syscalls.list) and gets no table; 2: that, and it starts at its
+ * entry with the System V stack (enter_user_sysv). 0: none (the table and
+ * _banana_start(api, argc, argv), as always). */
 static int elf_banana_abi(const uint8_t* f, uint32_t size) {
     ehdr_t e;
     memcpy(&e, f, sizeof(e));                           /* (elf_layout checked the header) */
@@ -7010,11 +7071,30 @@ static int elf_banana_abi(const uint8_t* f, uint32_t size) {
             if (nsz == 7 && !memcmp(n + 12, "Banana", 7) && type == 1 && dsz >= 4) {
                 uint32_t v;
                 memcpy(&v, n + 12 + an, 4);
-                return v == 1 ? 1 : 0;                  /* (a later ABI: not this kernel's) */
+                return v == 1 || v == 2 ? (int)v : 0;   /* (a later ABI: not this kernel's) */
             }
             n += 12 + an + ad;
             left -= 12 + an + ad;
         }
+    }
+    return 0;
+}
+
+/* where the program headers of ELF file f are in its image (a link
+ * address): PT_PHDR's, or the loaded segment's that holds them; 0: none */
+static uintptr_t elf_phdr_va(const uint8_t* f) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == 6u) return (uintptr_t)ph.vaddr;                    /* PT_PHDR */
+    }
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == 1u && e.phoff >= ph.offset && e.phoff + (uint64_t)e.phnum * sizeof(ph) <= ph.offset + ph.filesz)
+            return (uintptr_t)(ph.vaddr + (e.phoff - ph.offset));
     }
     return 0;
 }
@@ -7405,6 +7485,13 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
     if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     p->stack_bytes = elf_stack(f, size);
     p->abi = elf_banana_abi(f, size);
+    if (p->abi >= 2) {                                  /* (its auxiliary vector: enter_user_sysv) */
+        ehdr_t eh2;
+        memcpy(&eh2, f, sizeof(eh2));
+        uintptr_t va = elf_phdr_va(f);
+        p->at_phdr = va ? p->base + va : 0;
+        p->at_phnum = eh2.phnum;
+    }
     p->stack = stack_map(p, p->stack_bytes, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
     if (p->stack && paging_nx() && elf_exec_stack(f) &&

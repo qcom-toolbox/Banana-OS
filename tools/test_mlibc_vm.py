@@ -55,10 +55,14 @@ fetch = ' && '.join(f'curl -sf -o {M}/{n} http://10.0.2.2:{port}/{n}' for n in p
 cmds = [
     f'mkdir -p {M} && {fetch} && chmod +x {M}/* && ls {M} | wc -l ## {len(progs)}',
     f'{M}/hello a b ## mlibc-hello: ok',
-    # (a system with the abi note gives these programs no table: they call by
-    # number, and an unknown number answers -ENOSYS - docs/ABI.md)
-    f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); c=$({M}/hello | grep -c "by number (no table), unknown call -38"); '
-    f'[ "$a$c" = 11 -o "$a$c" = 0 ] && echo calls-ok-$a$c ## calls-ok',
+    # (a system that reads the abi note - ABI 2, docs/ABI.md - gives these
+    # programs no table: they call by number, an unknown number answers
+    # -ENOSYS, and they start with the System V stack and its auxiliary
+    # vector; an older one starts them the old way, through its table)
+    f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); {M}/hello > {M}/h.txt; '
+    f'c=$(grep -c "by number (no table), unknown call -38" {M}/h.txt); '
+    f'x=$(grep -c "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set, execfn {M}/hello" {M}/h.txt); '
+    f'{{ [ "$a" = 2 ] && [ "$c$x" = 11 ]; }} || {{ [ "$a" != 2 ] && [ "$c$x" = 00 ]; }} && echo calls-ok-$a$c$x ## calls-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',

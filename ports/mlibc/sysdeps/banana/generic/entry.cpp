@@ -35,6 +35,36 @@ static void own_table() {
 	__banana_own.os_version = release;
 }
 
+// (built for users: the system need not move /home/banana for it -
+// unless BANANA_LEGACY=1 asks, as the SDK's start does)
+static void say_modern(const banana_api_t *api, char **envp) {
+	if (api->version < 35 || api->size <= __builtin_offsetof(banana_api_t, auth) || !api->auth)
+		return;
+	for (char **e = envp; e && *e; e++)
+		if (!__builtin_strcmp(*e, "BANANA_LEGACY=1"))
+			return;
+	api->auth(BANANA_AUTH_MODERN, nullptr, nullptr, nullptr);
+}
+
+// ABI 2 (crt1.S's note): the kernel started the program with the System V
+// stack - argc, argv, envp, the auxiliary vector - and gave it no table.
+extern "C" [[noreturn]] void __mlibc_banana_start(uintptr_t *sp,
+		int (*main_fn)(int argc, char *argv[], char *env[])) {
+	own_table();
+	__banana = &__banana_own;
+	__banana_tableless = 1;
+	int argc = (int)sp[0];
+	say_modern(__banana, reinterpret_cast<char **>(sp + 1 + argc + 1));
+
+	__dlapi_enter(sp);
+
+	auto result = main_fn(mlibc::entry_stack.argc, mlibc::entry_stack.argv, environ);
+	exit(result);
+}
+
+// an older kernel: _banana_start(api, argc, argv) - its table (or, ABI 1,
+// none), then the arguments, the environment after argv's NULL; mlibc's
+// start wants the System V stack, made here
 extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int argc, char **argv,
 		int (*main_fn)(int argc, char *argv[], char *env[])) {
 	if (!api) {
@@ -67,16 +97,7 @@ extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int a
 	stack[k++] = 0;            // AT_NULL
 	stack[k++] = 0;
 
-	// (built for users: the system need not move /home/banana for it -
-	// unless BANANA_LEGACY=1 asks, as the SDK's start does)
-	if (api->version >= 35 && api->size > __builtin_offsetof(banana_api_t, auth) && api->auth) {
-		bool legacy = false;
-		for (int i = 0; i < nenv; i++)
-			if (!__builtin_strcmp(envp[i], "BANANA_LEGACY=1"))
-				legacy = true;
-		if (!legacy)
-			api->auth(BANANA_AUTH_MODERN, nullptr, nullptr, nullptr);
-	}
+	say_modern(api, envp);
 
 	__dlapi_enter(stack);
 

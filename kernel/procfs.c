@@ -777,7 +777,7 @@ char* procfs_read(const char* apath, uint32_t* len) {
         if (!strcmp(name, "hostname")) { sb_puts(&s, hostname_get()); sb_puts(&s, "\n"); }
         else if (!strcmp(name, "ostype")) sb_puts(&s, "Banana OS\n");
         else if (!strcmp(name, "osrelease")) sb_puts(&s, "0.6\n");
-        else if (!strcmp(name, "banana_abi")) sb_puts(&s, "1\n");      /* (docs/ABI.md: numbered calls) */
+        else if (!strcmp(name, "banana_abi")) sb_puts(&s, "2\n");      /* (docs/ABI.md: numbered calls, the System V start) */
         else if (!strcmp(name, "pid_max")) sb_puts(&s, "32768\n");
         else ok = 0;
     } else if (n == 2) {
