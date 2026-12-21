@@ -136,6 +136,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
 | [Apps and the SDK](docs/APPS.md) | apt and the App Store, OpenGL, OpenCL, hosting a repository ([SDK](sdk/README.md)) |
 | [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, the image and the live CD, Secure Boot, technical notes |
 | [The C library](docs/LIBC.md) | the apps C library today, and the plan to move to mlibc |
+| [A real ABI and user space](docs/ABI.md) | the plan: numbered system calls, the standard start, dynamic linking, init and the window system out of the kernel |
 | [Testing](docs/TESTING.md) | the tests inside Banana OS and on the build host |
 | [Roadmap](ROADMAP.md) · [GPU](GPU.md) | what comes next; the graphics work |
 | [Contributors](CONTRIBUTORS.md) | who made Banana OS |
