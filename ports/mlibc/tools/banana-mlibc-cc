@@ -14,6 +14,12 @@ linker, 64-bit only. -lm, -lpthread, -ldl, -lrt, -lutil, -lresolv are
 mlibc's (empty: all in libc.a). A program's own definition of a C library
 function wins over the library's, as with banana-cc.
 
+-dynamic (or BANANA_MLIBC_DYNAMIC=1, for a build system's own link
+lines) links dynamically instead (C, docs/ABI.md step 3): Scrt1.o + the
+objects + libbanana.a against mlibc's libc.so, with /lib/ld-banana.so as
+the program's interpreter - an image with mlibc installed has both in /lib
+(make MLIBC_BPK=...); the program is then a few KB instead of ~1 MB.
+
 MLIBC is mlibc's sysroot (default: ../build/sysroot next to this tool,
 what ports/mlibc/build.sh makes). Environment as banana-cc's:
 LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_LD (default ld),
@@ -99,6 +105,8 @@ def main():
         die("mlibc is 64-bit only here (BANANA_ARCH=x86_64)")
 
     link = not any(a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only") for a in args)
+    dynamic = "-dynamic" in args or os.environ.get("BANANA_MLIBC_DYNAMIC") == "1"
+    args = [a for a in args if a != "-dynamic"]
     args = [a for a in args if a not in ("-static", "-static-pie", "-rdynamic",
                                          "-static-libgcc", "-shared-libgcc", "-pie", "-no-pie")]
     if not link:
@@ -166,6 +174,19 @@ def main():
         if relocatable:
             sys.exit(run([LD] + emul + ["-r", "-o", out] + ldargs))
         lib = os.path.join(SYSROOT, "lib")
+        if dynamic and not nostdlib:
+            dyn = os.path.join(lib, "dynamic")
+            if CXX:
+                die("-dynamic: C only for now (C++ links statically)")
+            if not os.path.exists(os.path.join(dyn, "libc.so")):
+                die("mlibc's libc.so is not built in %s (ports/mlibc/build.sh)" % dyn)
+            extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
+            cmd = [LD] + emul + ["-nostdlib", "-pie", "-dynamic-linker", "/lib/ld-banana.so", "--eh-frame-hdr",
+                                 "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu",
+                                 "-e", "_start", "-o", out, "-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")] + \
+                ldargs + extra + [os.path.join(lib, "libbanana.a"), "-rpath-link", dyn, os.path.join(dyn, "libc.so"),
+                                  gcc_out(["-m64", "-print-libgcc-file-name"])]
+            sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
                              "-z", "noexecstack",
                              "-z", "norelro", "-z", "max-page-size=4096", "-z", "noseparate-code",

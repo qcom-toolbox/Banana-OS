@@ -17,6 +17,16 @@ SRC=$D/src/mlibc-$VER
 B=$D/build
 SYSROOT=$B/sysroot
 
+# mlibc's C++ needs GCC 14: where gcc is older (Ubuntu 24.04's is 13) and
+# gcc-14 is there, gcc and g++ are it for this build
+if [ "$(gcc -dumpversion | cut -d. -f1)" -lt 14 ] && command -v gcc-14 >/dev/null && command -v g++-14 >/dev/null; then
+    mkdir -p "$B/gcc14"
+    ln -sf "$(command -v gcc-14)" "$B/gcc14/gcc"
+    ln -sf "$(command -v g++-14)" "$B/gcc14/g++"
+    PATH=$B/gcc14:$PATH
+    export PATH
+fi
+
 if [ ! -d "$SRC" ]; then
     mkdir -p "$D/src"
     rm -rf "$SRC.git"
@@ -190,13 +200,50 @@ if [ ! -f "$B/meson-shared/build.ninja" ]; then
     rm -rf "$B/meson-shared"
     meson setup "$B/meson-shared" "$SRC" --cross-file "$B/cross-file" \
         --prefix=/ -Ddefault_library=shared -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
-        -Dbuildtype=release
+        -Dbuildtype=release -Dld_library_name=ld-banana
 fi
 ninja -C "$B/meson-shared"
 DYN=$SYSROOT/lib/dynamic
 rm -rf "$DYN"
 mkdir -p "$DYN"
-cp "$B/meson-shared/ld.so" "$B/meson-shared/libc.so" "$B/meson-shared/sysdeps/banana/Scrt1.o" "$DYN/"
-ld -pie -z noexecstack -z max-page-size=4096 --hash-style=gnu -dynamic-linker /tmp/mx/ld.so -e _start \
-    -o "$B/hello-dyn.elf" "$DYN/Scrt1.o" "$B/hello.o" -L"$DYN" -rpath-link "$DYN" -lc "$(gcc -print-libgcc-file-name)"
-echo "mlibc: $DYN/ld.so, libc.so; $B/hello-dyn.elf ($(stat -c %s "$B/hello-dyn.elf") bytes, dynamically linked)"
+cp "$B/meson-shared/ld-banana.so" "$B/meson-shared/libc.so" "$B/meson-shared/sysdeps/banana/Scrt1.o" "$DYN/"
+dynlink() {     # dynlink out.elf interpreter objects...
+    local out=$1 interp=$2
+    shift 2
+    ld -pie -z noexecstack -z max-page-size=4096 --hash-style=gnu -dynamic-linker "$interp" -e _start \
+        -o "$out" "$DYN/Scrt1.o" "$@" -L"$DYN" -rpath-link "$DYN" -lc "$(gcc -print-libgcc-file-name)"
+}
+dynlink "$B/hello-dyn.elf" /tmp/mx/ld-banana.so "$B/hello.o"
+echo "mlibc: $DYN/ld-banana.so, libc.so; $B/hello-dyn.elf ($(stat -c %s "$B/hello-dyn.elf") bytes, dynamically linked)"
+
+# the package the image installs (make MLIBC_BPK=...): /lib/ld-banana.so and
+# /lib/libc.so; the command mlibc (test/hello.c, static: the package's
+# program - bpkg takes no dynamically linked one) and mlibc-dyn, the same
+# linked against /lib's, which says whether a dynamically linked program runs
+PK=$B/package
+rm -rf "$PK"
+mkdir -p "$PK"
+dynlink "$PK/mlibc-dyn.elf" /lib/ld-banana.so "$B/hello.o"
+strip -o "$PK/mlibc-dyn" "$PK/mlibc-dyn.elf"
+strip -o "$PK/app-x86_64" "$B/hello.elf"
+strip --strip-unneeded -o "$PK/ld-banana.so" "$DYN/ld-banana.so"
+strip --strip-unneeded -o "$PK/libc.so" "$DYN/libc.so"
+cat > "$PK/manifest" <<EOF
+name=mlibc
+title=mlibc (C library and dynamic linker)
+version=$VER
+type=console
+bin=mlibc,mlibc-dyn
+lib=ld-banana.so,libc.so
+EOF
+python3 "$ROOT/sdk/tools/bpkg" pack -o "$B/mlibc-x86_64.bpk" "$PK/manifest" "$PK/app-x86_64" \
+    mlibc-dyn="$PK/mlibc-dyn" ld-banana.so="$PK/ld-banana.so" libc.so="$PK/libc.so" LICENSE="$SRC/LICENSE" >/dev/null
+python3 "$ROOT/sdk/tools/bpkg" check "$B/mlibc-x86_64.bpk"
+echo "mlibc: $B/mlibc-x86_64.bpk ($(stat -c %s "$B/mlibc-x86_64.bpk") bytes)"
+
+# banana-mlibc-cc -dynamic: the same program, linked dynamically by the
+# compiler driver (its interpreter /lib/ld-banana.so: the image's)
+"$D/tools/banana-mlibc-cc" -dynamic -O2 -o "$B/hello-cc-dyn.elf" "$D/test/hello.c"
+readelf -lW "$B/hello-cc-dyn.elf" | grep -q "interpreter: /lib/ld-banana.so]" ||
+    { echo "mlibc: banana-mlibc-cc -dynamic made no dynamically linked program" >&2; exit 1; }
+echo "mlibc: $B/hello-cc-dyn.elf ($(stat -c %s "$B/hello-cc-dyn.elf") bytes, banana-mlibc-cc -dynamic)"

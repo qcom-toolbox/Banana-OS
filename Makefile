@@ -355,6 +355,14 @@ MESA_BPK ?=
 ifneq ($(strip $(MESA_BPK)),)
 PORTS64 += mesa
 endif
+# mlibc's dynamic linker and shared C library (ports/mlibc/build.sh, made
+# there as mlibc-x86_64.bpk): installed with the system, /lib/ld-banana.so
+# and /lib/libc.so (docs/ABI.md, step 3). Built apart - meson and GCC 14 -
+# and passed in, as Mesa; without it the image has no dynamic linker.
+MLIBC_BPK ?=
+ifneq ($(strip $(MLIBC_BPK)),)
+PORTS64 += mlibc
+endif
 PORT_BPKZ  = $(foreach p,$(PORTS64) $(OPTPORTS64),ports/$(p)/build/$(p)-x86_64.bpk.z)
 CROSS_DEPS = sdk/tools/banana-cc sdk/tools/banana-configure sdk/tools/banana-config.site ports/port.sh
 define PORT_RULE
@@ -363,7 +371,15 @@ ports/$(1)/build/$(1)-x86_64.bpk: $$(filter-out %/src %/build,$$(wildcard ports/
 ports/$(1)/build/$(1)-x86_64.bpk.z: ports/$(1)/build/$(1)-x86_64.bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@
 endef
-$(foreach p,$(filter-out mesa,$(PORTS64)) $(OPTPORTS64),$(eval $(call PORT_RULE,$(p))))
+$(foreach p,$(filter-out mesa mlibc,$(PORTS64)) $(OPTPORTS64),$(eval $(call PORT_RULE,$(p))))
+ifneq ($(strip $(MLIBC_BPK)),)
+.PHONY: mlibc-prebuilt-input
+mlibc-prebuilt-input:
+ports/mlibc/build/mlibc-x86_64.bpk.z: $(MLIBC_BPK) mlibc-prebuilt-input
+	mkdir -p $(@D)
+	python3 sdk/tools/bpkg check "$(MLIBC_BPK)"
+	python3 -c "import sys,zlib; from pathlib import Path; out=Path(sys.argv[2]); tmp=out.with_suffix('.tmp'); tmp.write_bytes(zlib.compress(Path(sys.argv[1]).read_bytes(),9)); tmp.replace(out)" "$(MLIBC_BPK)" $@
+endif
 ifneq ($(strip $(MESA_BPK)),)
 .PHONY: mesa-prebuilt-input
 mesa-prebuilt-input:

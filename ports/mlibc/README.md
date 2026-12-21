@@ -43,10 +43,16 @@ fetches frigg, libsmarter and the freestanding headers it builds with).
 ## Dynamic linking (docs/ABI.md, step 3)
 
 `build.sh` also makes a shared build (`build/meson-shared`) and puts
-the dynamic linker `ld.so`, `libc.so` and `Scrt1.o` (the start of a
+the dynamic linker `ld-banana.so`, `libc.so` and `Scrt1.o` (the start of a
 dynamically linked program) in `build/sysroot/lib/dynamic`. `ld.so` has
 its own small set of system dependencies (`sysdeps/banana/generic/rtld.cpp`)
 and its own hidden table of call stubs (`rtld_table.c`). `hello-dyn.elf` is
-`test/hello.c` linked against `libc.so`, with `/tmp/mx/ld.so` as its
-interpreter: the VM test puts `ld.so` and `libc.so` there and runs it. A
+`test/hello.c` linked against `libc.so`, with `/tmp/mx/ld-banana.so` as its
+interpreter: the VM test puts `ld-banana.so` and `libc.so` there and runs it. A
 kernel that runs dynamic linkers says `3` in `/proc/sys/kernel/banana_abi`.
+
+`build.sh` packs them as `build/mlibc-x86_64.bpk`; `make MLIBC_BPK=...`
+installs it with the system: `/lib/ld-banana.so`, `/lib/libc.so`, the
+commands `mlibc` (static) and `mlibc-dyn` (linked against `/lib`'s).
+`tools/banana-mlibc-cc -dynamic` (or `BANANA_MLIBC_DYNAMIC=1`) links a C
+program against them.

@@ -30,8 +30,10 @@ progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf',
          'ufdtest': build / 'ufdtest.elf',
          # dynamically linked (docs/ABI.md, step 3): its interpreter is /tmp/mx/ld.so
-         'hello-dyn': build / 'hello-dyn.elf', 'ld.so': build / 'sysroot/lib/dynamic/ld.so',
-         'libc.so': build / 'sysroot/lib/dynamic/libc.so'}
+         'hello-dyn': build / 'hello-dyn.elf', 'ld-banana.so': build / 'sysroot/lib/dynamic/ld-banana.so',
+         'libc.so': build / 'sysroot/lib/dynamic/libc.so',
+         # banana-mlibc-cc -dynamic: its interpreter is the image's /lib/ld-banana.so
+         'hello-cc-dyn': build / 'hello-cc-dyn.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
 # the SDK's POSIX test, as an app package (its dlopen checks need its libraries)
@@ -73,6 +75,10 @@ cmds = [
     f'LD_LIBRARY_PATH={M} sh -c "{M}/hello-dyn e" > {M}/e.txt 2>&1; '
     f'grep -q "^mlibc-hello: ok" {M}/d.txt && grep -q "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set" {M}/d.txt '
     f'&& grep -q "^mlibc-hello: ok" {M}/e.txt && echo dyn-ok-$a; else echo dyn-ok-old$a; fi; cat {M}/d.txt | tail -3 ## dyn-ok',
+    # (an image with mlibc installed: /lib/ld-banana.so and /lib/libc.so,
+    # and the command mlibc, a program linked against them from there)
+    'if [ -e /lib/ld-banana.so ]; then ls -l /lib/ld-banana.so /lib/libc.so; { mlibc-dyn x; /tmp/mx/hello-cc-dyn y; } | grep -c "^mlibc-hello: ok" | sed "s/^2$/lib-ok/"; '
+    'else echo lib-ok-none; fi ## lib-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',

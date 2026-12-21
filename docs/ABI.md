@@ -132,8 +132,9 @@ auxiliary vector.
 
 ## Step 3: dynamic linking
 
-**Started** (the first dynamically linked program runs; nothing in the
-image uses it yet). Done:
+**Under way**: the image has a dynamic linker and a shared C library, and
+dynamically linked programs run; the system's own programs are still
+static. Done:
 
 - **The kernel honours `PT_INTERP`** (64-bit, `load_program` in
   `kernel/app.c`), for ABI 2 programs only (a program linked for another
@@ -151,16 +152,26 @@ image uses it yet). Done:
   own hidden table of call stubs (`rtld_table.c`): `relocateSelf` applies
   relative relocations only, so nothing of `ld.so` may need a symbol
   (`-Bsymbolic-functions` binds its own `memcpy`... to itself).
+- **In the image:** the `mlibc` package (`ports/mlibc/build.sh` makes
+  `mlibc-x86_64.bpk`; `make MLIBC_BPK=...`, which the Build ISO jobs pass)
+  is installed with the system: `/lib/ld-banana.so` and `/lib/libc.so`
+  (links into `/apps/mlibc`, the package's `lib=`), the command `mlibc`
+  (static) and `mlibc-dyn`, the same program linked against `/lib`'s.
+  Without `MLIBC_BPK` the image has no dynamic linker.
+- **The compiler:** `banana-mlibc-cc -dynamic` (or
+  `BANANA_MLIBC_DYNAMIC=1`) links a C program against `libc.so` with
+  `/lib/ld-banana.so` as its interpreter: `hello` is 15 KB instead of
+  ~1 MB. Static stays the default (a program linked so runs on any image).
 - **A test:** `test/hello.c` linked against `libc.so` (`hello-dyn`) runs
   in QEMU, directly and from a shell (`fork` + `exec`): `ld.so` loads
   `libc.so`, the auxiliary vector is the program's
   (`tools/test_mlibc_vm.py`, `dyn-ok`).
 
-Still to do: install `ld.so` and `libc.so` in the image (the test's
-interpreter is `/tmp/mx/ld.so`, where it puts them), let
-`banana-mlibc-cc` link dynamically, posixtest's `dlopen` with `libc.so`,
-and code sharing for libraries `ld.so` reads in (it reads each library's
-file into memory: the system maps no files yet).
+Still to do: C++ and shared libraries of a program's own (`-shared`)
+through `banana-mlibc-cc`, posixtest's `dlopen` linked dynamically, and
+code sharing for libraries `ld.so` reads in (it reads each library's file
+into memory: the system maps no files yet) - until then every dynamically
+linked program has its own copy of `libc.so`'s pages.
 
 The plan:
 
