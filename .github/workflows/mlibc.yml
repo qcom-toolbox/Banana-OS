@@ -54,7 +54,11 @@ jobs:
       - name: The newest release's image
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download --repo "$GITHUB_REPOSITORY" --pattern Banana_OS.iso
+        # (by date: the release marked "Latest" on GitHub is an old one)
+        run: |
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq ".[0].tagName")
+          echo "image: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern Banana_OS.iso
       - name: Run them on Banana OS (QEMU)
         run: python3 tools/test_mlibc_vm.py --iso Banana_OS.iso
       - name: Keep the logs
