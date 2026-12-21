@@ -14,6 +14,12 @@ the tests (`test/*.c`) into `build/NAME.elf` the way the SDK links an app -
 copy them into Banana OS (64-bit) and run them: `hello` ends with
 `mlibc-hello: ok`, `systest` with `mlibc-systest: 35 passed, 0 failed`.
 
+Every program it links calls the system by number (`docs/ABI.md`, step 1):
+`crt1.S` has the abi note, `tools/gen_syscalls.py` makes the program's own
+stubs (`generic/abi_table.c`) and `banana/syscall.h` from
+`abi/syscalls.list`, and `hello` says `calls: by number (no table)` on a
+kernel that reads the note.
+
 It also builds `libbanana.a` (the SDK's `banana.h` API: `sdk/lib/banana.c`
 and `banana-glue.c`), `extra/` into `libc.a` (`iconv`, `syscall()`,
 `mbrtoc16`), then 13 of the SDK's examples (posixtest among them) as apps with the SDK's

@@ -85,7 +85,10 @@ way the SDK links an app.
   calls `_banana_start(api, argc, argv)` as for any app; the table's pointer
   is kept in `__banana`, and the System V stack mlibc's start wants (argc,
   argv, envp, an empty auxiliary vector) is made from the arguments - the
-  environment follows argv's NULL.
+  environment follows argv's NULL. `crt1.S` carries the abi note
+  (`docs/ABI.md`, step 1): a kernel that reads it passes no table, and the
+  program's own (`abi_table.c`, generated from `abi/syscalls.list`: a stub
+  per call that makes it by number) is used instead.
 - **The system's part** (`sysdeps/banana/generic/`), each over the call of
   `banana_api.h` that does it:
   - `sysdeps.cpp`: write, read, open (Linux's flags turned into Banana OS's,

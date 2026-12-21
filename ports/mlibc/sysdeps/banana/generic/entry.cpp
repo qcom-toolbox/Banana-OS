@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Banana OS starts a program at _banana_start(api, argc, argv) (crt1.S): the
 // system's call table, then the arguments - the environment follows argv's
-// NULL. mlibc's start wants the System V stack (argc, argv, NULL, envp, NULL,
+// NULL. A system that reads crt1.S's abi note gives no table (api: NULL):
+// the program's own is used then (abi_table.c, generated from
+// abi/syscalls.list), whose stubs make each call by its number. mlibc's start wants the System V stack (argc, argv, NULL, envp, NULL,
 // the auxiliary vector): it is made here, on this stack. The kernel has
 // relocated the program already (static PIE); mlibc finds its program
 // headers itself (__ehdr_start), so the auxiliary vector is empty.
@@ -16,12 +18,32 @@ extern char **environ;
 
 extern "C" {
 const banana_api_t *__banana;
+extern banana_api_t __banana_own;      // abi_table.c
+int __banana_tableless;                 // 1: the system gave no table (docs/ABI.md)
+}
+
+// the program's own table: the release the kernel's would have said
+static void own_table() {
+	static char release[16];
+	int fd = __banana_own.open("/proc/sys/kernel/osrelease", BANANA_O_READ);
+	long n = fd >= 0 ? __banana_own.read(fd, release, sizeof(release) - 1) : -1;
+	if (fd >= 0)
+		__banana_own.close(fd);
+	while (n > 0 && (release[n - 1] == '\n' || release[n - 1] == ' '))
+		n--;
+	release[n > 0 ? n : 0] = 0;
+	__banana_own.os_version = release;
 }
 
 extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int argc, char **argv,
 		int (*main_fn)(int argc, char *argv[], char *env[])) {
+	if (!api) {
+		own_table();
+		api = &__banana_own;
+		__banana_tableless = 1;
+	}
 	__banana = api;
-	if (!api || api->magic != BANANA_API_MAGIC)
+	if (api->magic != BANANA_API_MAGIC)
 		__builtin_trap();
 	int nenv = 0;
 	char **envp = nullptr;
@@ -44,6 +66,17 @@ extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int a
 	stack[k++] = 4096;
 	stack[k++] = 0;            // AT_NULL
 	stack[k++] = 0;
+
+	// (built for users: the system need not move /home/banana for it -
+	// unless BANANA_LEGACY=1 asks, as the SDK's start does)
+	if (api->version >= 35 && api->size > __builtin_offsetof(banana_api_t, auth) && api->auth) {
+		bool legacy = false;
+		for (int i = 0; i < nenv; i++)
+			if (!__builtin_strcmp(envp[i], "BANANA_LEGACY=1"))
+				legacy = true;
+		if (!legacy)
+			api->auth(BANANA_AUTH_MODERN, nullptr, nullptr, nullptr);
+	}
 
 	__dlapi_enter(stack);
 

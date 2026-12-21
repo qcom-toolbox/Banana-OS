@@ -44,6 +44,19 @@ sed -E -e 's/\b_libc_(fpxreg|xmmreg|fpstate)\b/banana_libc_\1/g' \
     -e '/^typedef struct \{$/,/\} banana_siginfo_t;/ s/\bsi_(addr|pid|uid|value)\b/bsi_\1/g' \
     "$ROOT/sdk/include/banana_api.h" > "$SRC/sysdeps/banana/include/banana_api.h"
 
+# the system call numbers (abi/syscalls.list, docs/ABI.md): a program's own
+# table of stubs that call by number, for a system that gives it none (the
+# note in crt1.S asks for that), banana/syscall.h, and the 8x8 font the
+# system's table has (font8x8_basic: public domain)
+mkdir -p "$B/tmp"
+GEN_SYSCALLS_TMP="$B/tmp" python3 "$ROOT/tools/gen_syscalls.py" --check \
+    --table "$SRC/sysdeps/banana/generic/abi_table.c" --header "$B/syscall.h"
+{
+    echo '/* font8x8_basic (Daniel Hepper, public domain), as gui/font8x8.c has it */'
+    awk '/^const uint8_t font8x8_basic\[128\]\[8\] = \{/ { on = 1 } on { print } on && /^\};/ { exit }' "$ROOT/gui/font8x8.c" |
+        sed 's/^const uint8_t font8x8_basic/const unsigned char __banana_font8x8/'
+} > "$SRC/sysdeps/banana/generic/abi_font.c"
+
 # Linux's user-space kernel headers (linux/, asm/, asm-generic/: numbers and
 # structs only), which mlibc's Linux option builds against - epoll, eventfd,
 # timerfd, signalfd, inotify, mincore, madvise... - and its headers include:
@@ -74,6 +87,8 @@ ninja -C "$B/meson"
 rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
 cp -r "$KH/linux" "$KH/asm" "$KH/asm-generic" "$SYSROOT/include/"
+mkdir -p "$SYSROOT/include/banana"
+cp "$B/syscall.h" "$SYSROOT/include/banana/syscall.h"
 
 # what mlibc has not and the SDK's library has, added to libc.a: iconv
 # (extra/iconv.c, the SDK's own: UTF-8, ASCII, Latin-1, UTF-16, UTF-32)

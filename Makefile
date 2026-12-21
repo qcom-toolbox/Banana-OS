@@ -115,7 +115,12 @@ kernel.bin: $(OBJS)
 
 # two passes: the second links in the kernel's symbol table (prof: function
 # names), after all the code - which mkksyms.py --same checks did not move
-kernel64.bin: $(OBJS64) tools/mkksyms.py
+# the system call numbers did not move (abi/syscalls.list, docs/ABI.md)
+build/abi-check.stamp: sdk/include/banana_api.h abi/syscalls.list tools/gen_syscalls.py
+	mkdir -p build
+	GEN_SYSCALLS_TMP=build python3 tools/gen_syscalls.py --check --stamp $@
+
+kernel64.bin: $(OBJS64) tools/mkksyms.py build/abi-check.stamp
 	ld $(LDFLAGS64) -o $@.pass1 $(OBJS64) $(LIBGCC64)
 	mkdir -p build
 	python3 tools/mkksyms.py $@.pass1 build/ksyms64.bin

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/utsname.h>
+#include <banana/syscall.h>
 
 int main(int argc, char **argv) {
 	printf("hello from mlibc, argc=%d argv[0]=%s\n", argc, argv[0]);
@@ -25,6 +26,11 @@ int main(int argc, char **argv) {
 	struct timespec t;
 	clock_gettime(CLOCK_REALTIME, &t);
 	printf("time: %lld\n", (long long)t.tv_sec);
+	extern int __banana_tableless;
+	if (__banana_tableless)     // (a number the system has not: -ENOSYS, not the end of the program)
+		printf("calls: by number (no table), unknown call %ld\n", __banana_syscall6(SYS_banana_COUNT + 500, 0, 0, 0, 0, 0, 0));
+	else
+		printf("calls: through the system's table\n");
 	printf("mlibc-hello: ok\n");
 	return 0;
 }

@@ -18,4 +18,16 @@ _banana_start:
 __dso_handle:
 	.quad __dso_handle
 
+# the abi note (docs/ABI.md): this program makes its calls by number
+# (abi/syscalls.list) - a system that knows the note gives it no table
+# (_banana_start's api is NULL) and answers -ENOSYS to a number it has not
+.section .note.banana,"a",@note
+.balign 4
+.long 7          # name size ("Banana" and its NUL)
+.long 4          # description size
+.long 1          # type: the ABI
+.asciz "Banana"
+.balign 4
+.long 1          # ABI 1
+
 .section .note.GNU-stack,"",%progbits

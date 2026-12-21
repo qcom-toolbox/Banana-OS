@@ -39,6 +39,7 @@ build/ports64.h
 build/build_info.h
 build/sysapps64/
 build/sysapps64.stamp
+build/abi-check.stamp
 build/sysapps64.h
 build/treeapps-*/
 build/crc32c_sum

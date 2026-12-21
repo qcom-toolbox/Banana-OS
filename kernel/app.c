@@ -219,6 +219,7 @@ typedef struct {
     fs_cred_t cred;
     uint32_t  ruid, suid, rgid, sgid;
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
+    int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table */
     uint32_t  cam_seq;
 } app_proc_t;
 
@@ -3728,7 +3729,9 @@ static void a_exit(int code) {
 #define API_SLOTS  (sizeof(banana_api_t) / sizeof(void*))
 #define API_SLOTS_MAX 640                   /* (/proc/syscalls' table: _Static_assert below) */
 _Static_assert(API_SLOTS <= API_SLOTS_MAX, "API_SLOTS_MAX too small");
-#define SYS_RETURN API_SLOTS            /* the entry or a thread's function returned (ret_stub) */
+/* the kernel's own stubs' calls (ret_stub, sigret_stub): numbers no table
+ * field will reach, so they do not move when calls are added (abi/syscalls.list) */
+#define SYS_RETURN 0x7F00u             /* the entry or a thread's function returned (ret_stub) */
 #define SYS_ARGS   12                   /* the most a call takes (http_request: 11) */
 
 /* What each argument is, one letter per argument:
@@ -4110,7 +4113,7 @@ typedef struct {
  * and returns to the sigreturn stub: the kernel then takes the registers
  * back from the frame (maybe changed by the handler). */
 
-#define SYS_SIGRETURN (API_SLOTS + 1)
+#define SYS_SIGRETURN 0x7F01u
 #define STUB 16                         /* bytes per call stub in the app's table (make_uapi) */
 
 static void __attribute__((noreturn)) bad_call(app_proc_t* p, uint64_t slot, const char* why);
@@ -5095,7 +5098,14 @@ void app_syscall(sysframe_t* r) {
         __asm__ volatile("cli");
         return;
     }
-    if (slot >= API_SLOTS || !g_spec[slot].args) bad_call(p, slot, "an unknown system call");
+    if (slot >= API_SLOTS || !g_spec[slot].args) {
+        if (p->abi) {                           /* (docs/ABI.md: a number it does not have) */
+            r->rax = (uint64_t)-38;             /* -ENOSYS */
+            __asm__ volatile("cli");
+            return;
+        }
+        bad_call(p, slot, "an unknown system call");
+    }
     int me = task_current_pid();
     int mine = me >= 0 && me < TASK_MAX;
     if (mine) g_sysframe[me] = r;                   /* (fork copies it) */
@@ -5191,7 +5201,7 @@ static int make_uapi(app_proc_t* p) {
         }
         if (g_spec[k].args) slot[k] = (void*)RT(st);
     }
-    p->ret_stub = RT(m + tab) + SYS_RETURN * STUB;
+    p->ret_stub = RT(m + tab) + API_SLOTS * STUB;
     /* A C function returns its int in eax. Preserve it as the syscall's
      * first argument BEFORE loading the syscall number into eax. Ordinary
      * call stubs leave rdi alone; it is not the function's return value. */
@@ -5222,6 +5232,7 @@ static int make_uapi(app_proc_t* p) {
     kstrlcpy(str + 16, g_api.os_version, 16);
     ua->os_version = (const char*)RT(str + 16);
 #undef RT
+    if (p->abi) memset(m, 0, tab);                     /* (calls by number: no table) */
     int rc = uvm_write(p->us, at, m, total);
     kfree(m);
     if (rc) return -1;
@@ -5565,6 +5576,7 @@ static int a_proc_fork(void) {
     c->cred = p->cred;
     c->ruid = p->ruid; c->suid = p->suid; c->rgid = p->rgid; c->sgid = p->sgid;
     c->modern = p->modern;
+    c->abi = p->abi;
     c->daemon = p->daemon;
     memcpy(c->sig_disp, p->sig_disp, sizeof(c->sig_disp));
     c->sig_onstack = p->sig_onstack;
@@ -5741,6 +5753,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->mem = p->us ? umem_create(p->us) : NULL;
     p->stack = NULL;
     char err[96];
+    int old_abi = p->abi;
     int load_rc = !p->mem ? -12 : load_program(p, (const uint8_t*)f->content, f->size, argc, kargv, kenv, err, sizeof(err), fi);
     fs_unpin(fi);
     kfree(kenv);
@@ -5751,6 +5764,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         p->code_lo = old.code_lo; p->code_hi = old.code_hi; p->stack = old.stack; p->guard = old.guard;
         p->argv = old.argv; p->argc = old.argc; p->uapi = old.uapi; p->ret_stub = old.ret_stub;
         p->sigret_stub = old.sigret_stub; p->stack_bytes = old.stack_bytes;
+        p->abi = old_abi;
         kfree(kargv);
         return load_rc;
     }
@@ -6848,7 +6862,7 @@ static int run(app_proc_t* p) {
         if (p->fork_frame)                              /* a fork's child: from its parent's system call */
             p->exit_code = resume_user(p);
         else
-            p->exit_code = enter_user(p, (uintptr_t)p->entry, (uintptr_t)p->uapi, (uintptr_t)p->argc,
+            p->exit_code = enter_user(p, (uintptr_t)p->entry, p->abi ? 0 : (uintptr_t)p->uapi, (uintptr_t)p->argc,
                                       (uintptr_t)p->argv, p->stack, p->stack_bytes, p->kstack, &p->saved_sp);
         p->running = 0;
         if (!p->exec_next) break;
@@ -6972,6 +6986,35 @@ static int elf_protect(app_proc_t* p, const uint8_t* f, uintptr_t at, uintptr_t 
         uintptr_t s = (uintptr_t)ph.vaddr & ~(uintptr_t)4095;
         uintptr_t end = ((uintptr_t)(ph.vaddr + ph.memsz) + 4095) & ~(uintptr_t)4095;
         if (uvm_protect(p->us, at + (s - lo), end - s, UVM_READ | UVM_WRITE | UVM_EXEC) != 0) return -1;
+    }
+    return 0;
+}
+
+/* the ABI a program says it uses (docs/ABI.md): a PT_NOTE with the note
+ * "Banana", type 1, a 4-byte version - 1: it makes its calls by number
+ * (abi/syscalls.list) and gets no table. 0: none (the table, as always). */
+static int elf_banana_abi(const uint8_t* f, uint32_t size) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));                           /* (elf_layout checked the header) */
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type != 4u || ph.offset >= size || ph.filesz > size - ph.offset) continue;   /* PT_NOTE */
+        const uint8_t* n = f + ph.offset;
+        uint64_t left = ph.filesz;
+        while (left >= 12) {
+            uint32_t nsz, dsz, type;
+            memcpy(&nsz, n, 4); memcpy(&dsz, n + 4, 4); memcpy(&type, n + 8, 4);
+            uint64_t an = ((uint64_t)nsz + 3) & ~3ull, ad = ((uint64_t)dsz + 3) & ~3ull;
+            if (12 + an + ad > left) break;
+            if (nsz == 7 && !memcmp(n + 12, "Banana", 7) && type == 1 && dsz >= 4) {
+                uint32_t v;
+                memcpy(&v, n + 12 + an, 4);
+                return v == 1 ? 1 : 0;                  /* (a later ABI: not this kernel's) */
+            }
+            n += 12 + an + ad;
+            left -= 12 + an + ad;
+        }
     }
     return 0;
 }
@@ -7361,6 +7404,7 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
     uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
     if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     p->stack_bytes = elf_stack(f, size);
+    p->abi = elf_banana_abi(f, size);
     p->stack = stack_map(p, p->stack_bytes, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
     if (p->stack && paging_nx() && elf_exec_stack(f) &&

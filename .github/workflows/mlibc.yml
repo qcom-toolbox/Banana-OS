@@ -14,6 +14,8 @@ on:
       - 'sdk/mlibc.mk'
       - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
+      - 'tools/gen_syscalls.py'
+      - 'abi/**'
       - '.github/workflows/mlibc.yml'
   push:
     branches: [main]
@@ -26,6 +28,8 @@ on:
       - 'sdk/mlibc.mk'
       - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
+      - 'tools/gen_syscalls.py'
+      - 'abi/**'
       - '.github/workflows/mlibc.yml'
   workflow_dispatch: {}
 permissions:

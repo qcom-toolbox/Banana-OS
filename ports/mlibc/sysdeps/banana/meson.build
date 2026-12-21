@@ -12,6 +12,8 @@ rtld_sources += files(
 )
 
 libc_sources += files(
+	'generic/abi_table.c',
+	'generic/abi_font.c',
 	'generic/entry.cpp',
 	'generic/sysdeps.cpp',
 	'generic/thread.cpp',

@@ -55,6 +55,10 @@ fetch = ' && '.join(f'curl -sf -o {M}/{n} http://10.0.2.2:{port}/{n}' for n in p
 cmds = [
     f'mkdir -p {M} && {fetch} && chmod +x {M}/* && ls {M} | wc -l ## {len(progs)}',
     f'{M}/hello a b ## mlibc-hello: ok',
+    # (a system with the abi note gives these programs no table: they call by
+    # number, and an unknown number answers -ENOSYS - docs/ABI.md)
+    f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); c=$({M}/hello | grep -c "by number (no table), unknown call -38"); '
+    f'[ "$a$c" = 11 -o "$a$c" = 0 ] && echo calls-ok-$a$c ## calls-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',

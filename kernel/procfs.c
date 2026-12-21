@@ -433,7 +433,7 @@ int procfs_path(const char* path, char* out, int cap) {
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
                                             "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session", NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
-static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", NULL };
+static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
 
 static int in_list(const char* const* l, const char* name, int len) {
     for (int k = 0; l[k]; k++) if ((int)strlen(l[k]) == len && !strncmp(l[k], name, (size_t)len)) return 1;
@@ -777,6 +777,7 @@ char* procfs_read(const char* apath, uint32_t* len) {
         if (!strcmp(name, "hostname")) { sb_puts(&s, hostname_get()); sb_puts(&s, "\n"); }
         else if (!strcmp(name, "ostype")) sb_puts(&s, "Banana OS\n");
         else if (!strcmp(name, "osrelease")) sb_puts(&s, "0.6\n");
+        else if (!strcmp(name, "banana_abi")) sb_puts(&s, "1\n");      /* (docs/ABI.md: numbered calls) */
         else if (!strcmp(name, "pid_max")) sb_puts(&s, "32768\n");
         else ok = 0;
     } else if (n == 2) {
