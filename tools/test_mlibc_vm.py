@@ -33,7 +33,8 @@ progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'hello-dyn': build / 'hello-dyn.elf', 'ld-banana.so': build / 'sysroot/lib/dynamic/ld-banana.so',
          'libc.so': build / 'sysroot/lib/dynamic/libc.so',
          # banana-mlibc-cc -dynamic: its interpreter is the image's /lib/ld-banana.so
-         'hello-cc-dyn': build / 'hello-cc-dyn.elf'}
+         'hello-cc-dyn': build / 'hello-cc-dyn.elf',
+         'posixtest-dyn': build / 'posixtest-dyn.elf', 'cxxtest-dyn': build / 'cxxtest-dyn.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
 # the SDK's POSIX test, as an app package (its dlopen checks need its libraries)
@@ -67,18 +68,18 @@ cmds = [
     f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); {M}/hello > {M}/h.txt; '
     f'c=$(grep -c "by number (no table), unknown call -38" {M}/h.txt); '
     f'x=$(grep -c "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set, execfn {M}/hello" {M}/h.txt); '
-    f'{{ [ "${{a:-0}}" -ge 2 ] && [ "$c$x" = 11 ]; }} || {{ [ "${{a:-0}}" -lt 2 ] && [ "$c$x" = 00 ]; }} && echo calls-ok-$a$c$x ## calls-ok',
+    f'{{ [ "${{a:-0}}" -ge 2 ] && [ "$c$x" = 11 ]; }} || {{ [ "${{a:-0}}" -lt 2 ] && [ "$c$x" = 00 ]; }} && echo calls""-ok-$a$c$x ## calls-ok',
     # (a kernel that runs dynamic linkers - ABI 3 - starts it with ld.so,
     # which loads libc.so; run again from a shell: fork and exec)
     f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); if [ "${{a:-0}}" -ge 3 ]; then '
     f'LD_LIBRARY_PATH={M} {M}/hello-dyn d > {M}/d.txt 2>&1; '
     f'LD_LIBRARY_PATH={M} sh -c "{M}/hello-dyn e" > {M}/e.txt 2>&1; '
     f'grep -q "^mlibc-hello: ok" {M}/d.txt && grep -q "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set" {M}/d.txt '
-    f'&& grep -q "^mlibc-hello: ok" {M}/e.txt && echo dyn-ok-$a; else echo dyn-ok-old$a; fi; cat {M}/d.txt | tail -3 ## dyn-ok',
+    f'&& grep -q "^mlibc-hello: ok" {M}/e.txt && echo dyn""-ok-$a; else echo dyn""-ok-old$a; fi; cat {M}/d.txt | tail -3 ## dyn-ok',
     # (an image with mlibc installed: /lib/ld-banana.so and /lib/libc.so,
     # and the command mlibc, a program linked against them from there)
-    'if [ -e /lib/ld-banana.so ]; then ls -l /lib/ld-banana.so /lib/libc.so; { mlibc-dyn x; /tmp/mx/hello-cc-dyn y; } | grep -c "^mlibc-hello: ok" | sed "s/^2$/lib-ok/"; '
-    'else echo lib-ok-none; fi ## lib-ok',
+    'if [ -e /lib/ld-banana.so ]; then ls -l /lib/ld-banana.so /lib/libc.so; { mlibc-dyn x; /tmp/mx/hello-cc-dyn y; } | grep -c "^mlibc-hello: ok" | sed "s/^2$/lib-o""k/"; '
+    'else echo lib""-ok-none; fi ## lib-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',
@@ -118,6 +119,13 @@ cmds += [
     'posixtest proc ## posixtest: 11 passed, 0 failed',
     'posixtest ipc libc ## posixtest: 19 passed, 0 failed',
     'posixtest tty bash ## posixtest: 19 passed, 0 failed',
+    # the same, and the C++ test, linked dynamically against the image's
+    # /lib/libc.so (banana-mlibc-cc -dynamic): every section passes
+    'if [ -e /lib/ld-banana.so ]; then for s in dlopen "files time memory" proc "ipc libc" "tty bash"; do '
+    f'{M}/posixtest-dyn $s; done > {M}/pd.txt 2>&1; {M}/cxxtest-dyn > {M}/cd.txt 2>&1; '
+    f'grep "^posixtest:" {M}/pd.txt; tail -1 {M}/cd.txt; '
+    f'[ "$(grep -c "^posixtest: [0-9]* passed, 0 failed" {M}/pd.txt)" = 5 ] && grep -q "10 passed, 0 failed" {M}/cd.txt && echo dynposix""-ok; grep -a FAIL {M}/pd.txt; '
+    'else echo dynposix""-ok-none; fi ## dynposix-ok',
 ]
 logs = root / 'build/logs/mlibc'
 logs.mkdir(parents=True, exist_ok=True)

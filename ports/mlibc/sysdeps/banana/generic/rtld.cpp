@@ -94,6 +94,17 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
 	int bf = (flags & MAP_FIXED) ? BANANA_MAP_FIXED : 0;
 	bool file = !(flags & MAP_ANONYMOUS);
+	if (file && !(prot & PROT_WRITE) && BANANA_HAS(__banana, vm_map_fd)) {
+		// read-only: the file's pages, shared with every program that maps
+		// them (a kernel that cannot: -19, read in below)
+		long r = __banana->vm_map_fd(hint, size, prot_of(prot), bf, fd, (unsigned long long)offset);
+		if (r > 0) {
+			*window = (void *)r;
+			return 0;
+		}
+		if (r != -19)
+			return r < 0 && r > -4096 ? (int)-r : ENOMEM;
+	}
 	int want = prot_of(prot), first = file ? (want | BANANA_PROT_READ | BANANA_PROT_WRITE) : want;
 	void *p = __banana->vm_map(hint, size, first, bf);
 	if (!p && (flags & MAP_FIXED)) {

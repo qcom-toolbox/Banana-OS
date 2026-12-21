@@ -162,16 +162,33 @@ static. Done:
   `BANANA_MLIBC_DYNAMIC=1`) links a C program against `libc.so` with
   `/lib/ld-banana.so` as its interpreter: `hello` is 15 KB instead of
   ~1 MB. Static stays the default (a program linked so runs on any image).
+  C++ links too (libstdc++ static inside the program, `libc.so` for the
+  rest), `-rdynamic` exports the program's functions to the libraries it
+  loads, and `-shared` makes a shared library.
+- **Libraries in memory once:** `ld.so` maps each segment of a library
+  from its file (`MLIBC_MAP_DSO_SEGMENTS`), and the kernel's `vm_map_fd`
+  now takes a file opened for reading: a read-only private mapping gets
+  the file's pages shared, copy-on-write, with every process that maps the
+  same pages (the cache that shares Ladybird's code, keyed on the file and
+  its version; unused pages go back after a minute or when memory runs
+  short). `libc.so`'s code and read-only data are in memory once however
+  many programs use it. A kernel that cannot answers `ENODEV` and the
+  file is read in, as before. A static program's `mmap` of a file
+  read-only is shared the same way.
+- **What libc.a had on the side** (iconv, `syscall()`, `mbrtoc16`) is now
+  built into mlibc itself, so `libc.so` has it too.
+- **posixtest linked dynamically** passes every section (dlopen of
+  libraries that call back into the program and `libc.so`, files, time,
+  memory, processes, IPC, the C library, terminals, bash), and so does the
+  C++ test (`tools/test_mlibc_vm.py`, `dynposix-ok`).
 - **A test:** `test/hello.c` linked against `libc.so` (`hello-dyn`) runs
   in QEMU, directly and from a shell (`fork` + `exec`): `ld.so` loads
   `libc.so`, the auxiliary vector is the program's
   (`tools/test_mlibc_vm.py`, `dyn-ok`).
 
-Still to do: C++ and shared libraries of a program's own (`-shared`)
-through `banana-mlibc-cc`, posixtest's `dlopen` linked dynamically, and
-code sharing for libraries `ld.so` reads in (it reads each library's file
-into memory: the system maps no files yet) - until then every dynamically
-linked program has its own copy of `libc.so`'s pages.
+Left for later: libstdc++ as a shared library of its own (C++ programs
+carry theirs), and ports linked dynamically (step 4 moves the system's
+programs to mlibc).
 
 The plan:
 

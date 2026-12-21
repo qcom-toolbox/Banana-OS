@@ -1321,12 +1321,44 @@ static int a_memfd_create(const char* name, unsigned int flags) {
 #endif
 }
 
+#ifdef __x86_64__
+static void** xt_get_file(int fi, const fs_file_t* file, uintptr_t off, uint32_t n);
+static void xt_release(void** hold, uint32_t n);
+
+/* a file mapped read-only (and private): its pages shared, copy-on-write,
+ * with every process that maps the same pages of it - the libraries a
+ * dynamic linker maps (docs/ABI.md, step 3) are in memory once. -19
+ * (ENODEV): the caller reads it in itself. */
+static long map_file_shared(app_proc_t* p, kfile_t* f, uintptr_t addr, unsigned long len, int prot, int flags,
+                            unsigned long long off) {
+    if (!(f->flags & KF_READ)) return -13;
+    if ((off & 4095) || (addr & 4095)) return -22;
+    if (prot & UVM_WRITE) return -19;               /* (a process with a memory budget: uvm_share_pages says no) */
+    fs_file_t* file = fs_get_file(f->fidx);
+    if (!file || !file->used || !file->loaded || !file->content || off >= 0x100000000ull) return -19;
+    uint64_t span = ((uint64_t)len + 4095) & ~4095ull;
+    if (span > (1ull << 30)) return -19;
+    uint32_t n = (uint32_t)(span / 4096u);
+    uintptr_t a = uvm_map(p->us, p->mem, addr, span, prot ? prot : UVM_READ, flags & UVM_FIXED);
+    if (!a) return -12;
+    void** pages = xt_get_file(f->fidx, file, (uintptr_t)off, n);
+    int rc = pages ? uvm_share_pages(p->us, a, pages, n) : -1;
+    xt_release(pages, n);
+    if (rc != 0) {
+        uvm_unmap(p->us, p->mem, a, span);
+        return rc == -2 ? -12 : -19;
+    }
+    return (long)a;
+}
+#endif
+
 static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int fd, unsigned long long off) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
     if (!p || !len) return -22;
     HOLD(f, fd);
     if (!f) return -9;
+    if (f->type == KF_FILE) return map_file_shared(p, f, (uintptr_t)addr, len, prot, flags, off);
     if (f->type != KF_SHM) return -19;                 /* ENODEV: the caller copies the file in */
     if ((flags & UVM_FIXED) || (addr && 0)) return -22; /* (a place of its own only) */
     if ((prot & UVM_WRITE) && !(f->flags & KF_WRITE)) return -13;
@@ -7190,9 +7222,9 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
  * of code: a new page copied all of it, and held a core while it did. A
  * program no process has run for a minute gives its pages back (fs_trim),
  * or at once when memory runs short (the kernel heap's reclaim). */
-#define XT_MAX 16
+#define XT_MAX 64
 typedef struct {
-    int used, fi, mnt;
+    int used, fi, mnt, raw;             /* (raw: a file's bytes - map_file_shared; else a program's image) */
     uint32_t node, size, gen, n, last;
     uintptr_t first;                    /* (the first page's link address) */
     void** pages;                       /* (NULL: a page of zeros) */
@@ -7251,14 +7283,14 @@ static void xt_release(void** hold, uint32_t n) {
 /* the shared pages of file fi's link range first..first+n pages (made now if
  * no process has them): the caller's hold on them (xt_release it), or NULL
  * (then each gets a copy) */
-static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n) {
+static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n, int raw) {
     void** hold = (void**)kmalloc(n * sizeof(void*));
     if (!hold) return NULL;
     uintptr_t fl = spin_lock_irq(&g_xt_lock);
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* x = &g_xt[i];
         if (x->used && x->fi == fi && x->mnt == file->mnt && x->node == file->node && x->size == file->size &&
-            x->gen == file->data_gen && x->first == first && x->n == n) {
+            x->gen == file->data_gen && x->first == first && x->n == n && x->raw == raw) {
             x->last = timer_ms();
             xt_hold(hold, x->pages, n);
             spin_unlock_irq(&g_xt_lock, fl);
@@ -7267,7 +7299,7 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
     }
     spin_unlock_irq(&g_xt_lock, fl);
     fs_set_code_trim(app_code_trim);                      /* (fs_trim: unused ones give their pages back) */
-    xtext_t x = { 1, fi, file->mnt, file->node, file->size, file->data_gen, n, timer_ms(), first, NULL };
+    xtext_t x = { 1, fi, file->mnt, raw, file->node, file->size, file->data_gen, n, timer_ms(), first, NULL };
     x.pages = (void**)kmalloc(n * sizeof(void*));
     if (!x.pages) { kfree(hold); return NULL; }
     memset(x.pages, 0, n * sizeof(void*));
@@ -7275,7 +7307,12 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
         if ((k & 255) == 255) task_yield();               /* (the others get turns while it is made) */
         uint8_t* pg = (uint8_t*)upage_alloc();
         if (!pg) { xt_free(&x); kfree(hold); return NULL; }
-        elf_image_read(f, eh, first + (uintptr_t)k * 4096u, 4096, pg);
+        if (raw) {
+            uintptr_t at = first + (uintptr_t)k * 4096u;
+            uint32_t have = at < file->size ? (file->size - at > 4096u ? 4096u : (uint32_t)(file->size - at)) : 0;
+            if (have) memcpy(pg, f + at, have);
+            if (have < 4096u) memset(pg + have, 0, 4096u - have);
+        } else elf_image_read(f, eh, first + (uintptr_t)k * 4096u, 4096, pg);
         const uint64_t* q = (const uint64_t*)pg;
         int zero = 1;
         for (int w = 0; w < 512; w++) if (q[w]) { zero = 0; break; }
@@ -7288,7 +7325,7 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
     for (int i = 0; i < XT_MAX; i++) {
         xtext_t* y = &g_xt[i];
         if (y->used && y->fi == fi && y->mnt == x.mnt && y->node == x.node && y->size == x.size && y->gen == x.gen &&
-            y->first == first && y->n == n) {
+            y->first == first && y->n == n && y->raw == raw) {
             slot = -2; xt_hold(hold, y->pages, n); break;    /* (another process made it meanwhile) */
         }
         if (!y->used) { if (slot == -1) slot = i; }
@@ -7304,6 +7341,11 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
     if (slot == -2) xt_free(&x);
     if (old.used) xt_free(&old);
     return hold;
+}
+
+/* the shared pages of file fi's bytes off..off+n pages (zeros past its end) */
+static void** xt_get_file(int fi, const fs_file_t* file, uintptr_t off, uint32_t n) {
+    return xt_get(fi, file, (const uint8_t*)file->content, NULL, off, n, 1);
 }
 
 /* 1 if program fi's code is shared (above): a program of an app whose
@@ -7429,7 +7471,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     }
     if (sh_hi > sh_lo) {
         uint32_t n = (uint32_t)((sh_hi - sh_lo) / 4096u);
-        void** pages = xt_get(fi, file, f, &eh, sh_lo, n);
+        void** pages = xt_get(fi, file, f, &eh, sh_lo, n, 0);
         int rc = pages ? uvm_share_pages(p->us, at + (sh_lo - lo), pages, n) : -1;
         xt_release(pages, n);
         if (rc == -2) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }

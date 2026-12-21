@@ -31,6 +31,10 @@ libc_sources += files(
 	'generic/signals.cpp',
 	'generic/sockets.cpp',
 	'generic/ufd.cpp',
+	# (build.sh: from extra/)
+	'generic/extra_iconv.c',
+	'generic/extra_syscall.c',
+	'generic/extra_uchar16.c',
 )
 
 if not no_headers

@@ -19,6 +19,12 @@ lines) links dynamically instead (C, docs/ABI.md step 3): Scrt1.o + the
 objects + libbanana.a against mlibc's libc.so, with /lib/ld-banana.so as
 the program's interpreter - an image with mlibc installed has both in /lib
 (make MLIBC_BPK=...); the program is then a few KB instead of ~1 MB.
+-rdynamic exports its own functions to the libraries it loads. C++ links
+libstdc++ into the program (it is static) and libc.so for the rest.
+
+-shared makes a shared library: the objects (sources compiled with -fPIC),
+its symbols left for the program that loads it - a dynamically linked
+program's libc.so, or a static one's own C library (dlopen).
 
 MLIBC is mlibc's sysroot (default: ../build/sysroot next to this tool,
 what ports/mlibc/build.sh makes). Environment as banana-cc's:
@@ -106,13 +112,13 @@ def main():
 
     link = not any(a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only") for a in args)
     dynamic = "-dynamic" in args or os.environ.get("BANANA_MLIBC_DYNAMIC") == "1"
-    args = [a for a in args if a != "-dynamic"]
+    export = "-rdynamic" in args or "-Wl,-E" in args or "-Wl,--export-dynamic" in args
+    shared = "-shared" in args
+    args = [a for a in args if a not in ("-dynamic", "-shared")]
     args = [a for a in args if a not in ("-static", "-static-pie", "-rdynamic",
                                          "-static-libgcc", "-shared-libgcc", "-pie", "-no-pie")]
     if not link:
         sys.exit(run([GCC] + PRE + args + POST))
-    if "-shared" in args:
-        die("shared libraries are not supported (programs are one static PIE)")
 
     cflags, ldargs, sources = [], [], []
     out = "a.out"
@@ -156,8 +162,8 @@ def main():
         elif a.endswith(SOURCE):
             sources.append(a)
             ldargs.append(("src", a))
-        elif a.endswith((".so", ".dylib")) or ".so." in os.path.basename(a):
-            die("%s: shared libraries are not supported" % a)
+        elif (a.endswith((".so", ".dylib")) or ".so." in os.path.basename(a)) and not (dynamic or shared):
+            die("%s: a shared library: link with -dynamic" % a)
         else:
             ldargs.append(a)
 
@@ -167,25 +173,33 @@ def main():
             tmpdir = tempfile.mkdtemp(prefix="banana-mlibc-cc.")
             for n, s in enumerate(sources):
                 o = os.path.join(tmpdir, "%d-%s.o" % (n, os.path.splitext(os.path.basename(s))[0]))
-                if run([GCC] + PRE + cflags + ["-c", s, "-o", o] + POST):
+                if run([GCC] + PRE + cflags + (["-fPIC"] if shared else []) + ["-c", s, "-o", o] + POST):
                     sys.exit(1)
                 ldargs[ldargs.index(("src", s))] = o
         emul = ["-m", "elf_x86_64"]
         if relocatable:
             sys.exit(run([LD] + emul + ["-r", "-o", out] + ldargs))
         lib = os.path.join(SYSROOT, "lib")
+        dyn = os.path.join(lib, "dynamic")
+        libgcc = gcc_out(["-m64", "-print-libgcc-file-name"])
+        extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
+        if shared:
+            cmd = [LD] + emul + ["-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=4096",
+                                 "--hash-style=gnu", "-o", out, "-L" + dyn, "-L" + lib] + ldargs + extra
+            sys.exit(run(cmd + ([] if nostdlib else [libgcc])))
         if dynamic and not nostdlib:
-            dyn = os.path.join(lib, "dynamic")
-            if CXX:
-                die("-dynamic: C only for now (C++ links statically)")
             if not os.path.exists(os.path.join(dyn, "libc.so")):
                 die("mlibc's libc.so is not built in %s (ports/mlibc/build.sh)" % dyn)
-            extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
             cmd = [LD] + emul + ["-nostdlib", "-pie", "-dynamic-linker", "/lib/ld-banana.so", "--eh-frame-hdr",
                                  "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu",
-                                 "-e", "_start", "-o", out, "-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")] + \
-                ldargs + extra + [os.path.join(lib, "libbanana.a"), "-rpath-link", dyn, os.path.join(dyn, "libc.so"),
-                                  gcc_out(["-m64", "-print-libgcc-file-name"])]
+                                 "-e", "_start", "-o", out] + (["--export-dynamic"] if export else []) + \
+                ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")] + ldargs + extra
+            group = [os.path.join(lib, "libbanana.a")]
+            if CXX:
+                cmd += ["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale", "strtold_l")]
+                group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
+                         group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
+            cmd += ["--start-group"] + group + ["-rpath-link", dyn, os.path.join(dyn, "libc.so"), libgcc, "--end-group"]
             sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
                              "-z", "noexecstack",

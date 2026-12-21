@@ -83,6 +83,33 @@ if [ ! -f "$KH/linux/version.h" ]; then
     cp -rL "/usr/include/$MA/asm" "$KH/asm"
 fi
 
+# what mlibc has not and the SDK's library has, built into mlibc itself (its
+# static and shared libraries alike): iconv (extra/iconv.c, the SDK's own:
+# UTF-8, ASCII, Latin-1, UTF-16, UTF-32), syscall() with <sys/syscall.h>
+# (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
+# number; extra/syscall.c does the few the SDK does, the rest fail with
+# ENOSYS), and mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones)
+mkdir -p "$SRC/sysdeps/banana/include/sys"
+cp "$D/extra/iconv.h" "$SRC/sysdeps/banana/include/iconv.h"
+{
+    echo "/* made by ports/mlibc/build.sh from <asm/unistd_64.h> */"
+    echo "#ifndef _SYS_SYSCALL_H"
+    echo "#define _SYS_SYSCALL_H"
+    echo "#include <asm/unistd.h>"
+    sed -n 's/^#define __NR_\([a-z0-9_]*\) .*/#define SYS_\1 __NR_\1/p' "$KH/asm/unistd_64.h"
+    echo "#ifdef __cplusplus"
+    echo "extern \"C\" {"
+    echo "#endif"
+    echo "long syscall(long number, ...);"
+    echo "#ifdef __cplusplus"
+    echo "}"
+    echo "#endif"
+    echo "#endif"
+} > "$SRC/sysdeps/banana/include/sys/syscall.h"
+for x in iconv syscall uchar16; do
+    cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
+done
+
 # the SDK's code generation (sdk/banana.mk): position-independent, no red zone
 sed "s|@ROOT@|$ROOT|g" "$D/banana.cross-file" > "$B.cross-file"
 mkdir -p "$B"
@@ -100,39 +127,12 @@ cp -r "$KH/linux" "$KH/asm" "$KH/asm-generic" "$SYSROOT/include/"
 mkdir -p "$SYSROOT/include/banana"
 cp "$B/syscall.h" "$SYSROOT/include/banana/syscall.h"
 
-# what mlibc has not and the SDK's library has, added to libc.a: iconv
-# (extra/iconv.c, the SDK's own: UTF-8, ASCII, Latin-1, UTF-16, UTF-32)
-cp "$D/extra/iconv.h" "$SYSROOT/include/iconv.h"
-gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -nostdinc \
-    -isystem "$SYSROOT/include" -isystem "$(gcc -print-file-name=include)" -D_GNU_SOURCE \
-    -fno-stack-protector -o "$B/iconv.o" "$D/extra/iconv.c"
-# and syscall() with <sys/syscall.h> (SYS_x for each of Linux's __NR_x: the
-# calls ported code asks for by number; extra/syscall.c does the few the SDK
-# does, the rest fail with ENOSYS)
-{
-    echo "/* made by ports/mlibc/build.sh from <asm/unistd_64.h> */"
-    echo "#ifndef _SYS_SYSCALL_H"
-    echo "#define _SYS_SYSCALL_H"
-    echo "#include <asm/unistd.h>"
-    sed -n 's/^#define __NR_\([a-z0-9_]*\) .*/#define SYS_\1 __NR_\1/p' "$SYSROOT/include/asm/unistd_64.h"
-    echo "#ifdef __cplusplus"
-    echo "extern \"C\" {"
-    echo "#endif"
-    echo "long syscall(long number, ...);"
-    echo "#ifdef __cplusplus"
-    echo "}"
-    echo "#endif"
-    echo "#endif"
-} > "$SYSROOT/include/sys/syscall.h"
-# and mbrtoc16 / c16rtomb (C11 <uchar.h>), over mlibc's 32-bit ones
+# (extra/: iconv.h and <sys/syscall.h>, installed; mbrtoc16 / c16rtomb
+# declared in <uchar.h>)
+cp "$SRC/sysdeps/banana/include/iconv.h" "$SYSROOT/include/iconv.h"
+cp "$SRC/sysdeps/banana/include/sys/syscall.h" "$SYSROOT/include/sys/syscall.h"
 sed -i 's|^size_t mbrtoc32(.*|&\nsize_t c16rtomb(char *__restrict __s, char16_t __c16, mbstate_t *__restrict __ps);\nsize_t mbrtoc16(char16_t *__restrict __pc16, const char *__restrict __pmb, size_t __max, mbstate_t *__restrict __ps);|' \
     "$SYSROOT/include/uchar.h"
-for x in syscall uchar16; do
-    gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -nostdinc \
-        -isystem "$SYSROOT/include" -isystem "$(gcc -print-file-name=include)" -D_GNU_SOURCE \
-        -fno-stack-protector -o "$B/$x.o" "$D/extra/$x.c"
-done
-ar rcs "$SYSROOT/lib/libc.a" "$B/iconv.o" "$B/syscall.o" "$B/uchar16.o"
 # <linux/version.h>: Banana OS is no Linux; as the SDK's own (sdk/include)
 cp "$ROOT/sdk/include/linux/version.h" "$SYSROOT/include/linux/version.h"
 
@@ -247,3 +247,8 @@ echo "mlibc: $B/mlibc-x86_64.bpk ($(stat -c %s "$B/mlibc-x86_64.bpk") bytes)"
 readelf -lW "$B/hello-cc-dyn.elf" | grep -q "interpreter: /lib/ld-banana.so]" ||
     { echo "mlibc: banana-mlibc-cc -dynamic made no dynamically linked program" >&2; exit 1; }
 echo "mlibc: $B/hello-cc-dyn.elf ($(stat -c %s "$B/hello-cc-dyn.elf") bytes, banana-mlibc-cc -dynamic)"
+# the SDK's posixtest (its dlopen libraries call back into it: -rdynamic)
+# and the C++ test, linked dynamically the same way
+"$D/tools/banana-mlibc-cc" -dynamic -rdynamic -o "$B/posixtest-dyn.elf" "$B/examples/posixtest/mlibc/posixtest.o"
+"$D/tools/banana-mlibc-c++" -dynamic -O2 -o "$B/cxxtest-dyn.elf" "$D/test/cxxtest.cpp"
+echo "mlibc: $B/posixtest-dyn.elf ($(stat -c %s "$B/posixtest-dyn.elf") bytes), $B/cxxtest-dyn.elf ($(stat -c %s "$B/cxxtest-dyn.elf") bytes)"

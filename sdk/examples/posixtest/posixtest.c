@@ -1885,7 +1885,10 @@ static void t_tty(void) {
     close(m);
 
 #ifdef __x86_64__
-    /* a shell's way: forkpty, the child in a session of its own on the slave */
+    /* a shell's way: forkpty, the child in a session of its own on the slave
+     * (stdout flushed first: a child writes what it inherited unwritten too -
+     * this test's own output, when it goes to a file or a pipe) */
+    fflush(stdout);
     pid_t pid = forkpty(&m, NULL, NULL, NULL);
     if (pid == 0) {
         char line[64];

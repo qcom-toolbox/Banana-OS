@@ -395,6 +395,17 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 			if (r != -19)
 				return r < 0 && r > -4096 ? (int)-r : ENOMEM;
 		}
+		// a file mapped read-only and private: its pages shared with every
+		// program that maps them (a kernel that cannot: -19, read in below)
+		if (!(flags & MAP_SHARED) && !(prot & PROT_WRITE) && BANANA_HAS(__banana, vm_map_fd)) {
+			long r = __banana->vm_map_fd(hint, size, prot_of(prot), bf, fd, (unsigned long long)offset);
+			if (r > 0) {
+				*window = (void *)r;
+				return 0;
+			}
+			if (r != -19)
+				return r < 0 && r > -4096 ? (int)-r : ENOMEM;
+		}
 		// any other file is read in (as the SDK's library does, sdk/lib/mman.c):
 		// writable until then, zeros past its end
 		int want = prot_of(prot), first = want | BANANA_PROT_READ | BANANA_PROT_WRITE;
