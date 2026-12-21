@@ -9,6 +9,11 @@
 #     make ...                                (there)
 #     port_package OUT.bpk name=... title=... (the manifest's lines) -- FILES
 #
+# A port whose build.sh sets PORT_LIBC=mlibc (before sourcing this) is built
+# with mlibc instead of the SDK's library (docs/LIBC.md, docs/ABI.md step 4):
+# ports/mlibc/tools/banana-mlibc-configure, statically linked - mlibc built
+# first (ports/mlibc/build.sh) when it is not there yet.
+#
 # Everything is 64-bit: these programs fork. A build is configured again
 # from scratch when what goes into configure changes (its options, the
 # PORT_ENV variables a port sets for configure, the toolchain, the SDK's
@@ -19,9 +24,24 @@ PORT_DIR=$(cd "$(dirname "$0")" && pwd)
 SDK=$(cd "$PORT_DIR/../../sdk" && pwd)
 B=$PORT_DIR/build/x86_64
 
+MLIBC=$(cd "$PORT_DIR/../mlibc" && pwd)
+PORT_LIBC=${PORT_LIBC:-sdk}
+
 mkdir -p "$PORT_DIR/build"
 exec 9>"$PORT_DIR/build/.lock"
 flock 9
+
+# mlibc built once for every port that wants it (a lock: make -j runs ports
+# side by side)
+if [ "$PORT_LIBC" = mlibc ]; then
+    mkdir -p "$MLIBC/build"
+    (
+        flock 8
+        [ -f "$MLIBC/build/sysroot/lib/libc.a" ] && [ -f "$MLIBC/build/sysroot/lib/libbanana.a" ] ||
+            "$MLIBC/build.sh" > "$PORT_DIR/build/mlibc-build.log" 2>&1 ||
+            { tail -30 "$PORT_DIR/build/mlibc-build.log"; exit 1; }
+    ) 8>"$MLIBC/build/.port-lock" || exit 1
+fi
 
 # port_fetch name version sha256 url [mirror...]: SRC (the unpacked source)
 port_fetch() {
@@ -81,18 +101,30 @@ port_fixups() {
     done
 }
 
+# what configure's results depend on: the compiler and its headers
+port_toolchain() {
+    if [ "$PORT_LIBC" = mlibc ]; then
+        echo mlibc
+        cat "$MLIBC/tools/banana-mlibc-configure" "$MLIBC/tools/mlibc-config.site" "$MLIBC/tools/banana-mlibc-cc"
+        find "$MLIBC/build/sysroot/include" -type f | LC_ALL=C sort | xargs cat
+    else
+        cat "$SDK/tools/banana-configure" "$SDK/tools/banana-config.site" "$SDK/tools/banana-cc"
+        find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat
+    fi
+}
+
 # port_configure options...: configured in $B (cd there), when needed
 port_configure() {
-    local sum
+    local sum configure=$SDK/tools/banana-configure
+    [ "$PORT_LIBC" = mlibc ] && configure=$MLIBC/tools/banana-mlibc-configure
     sum=$( (echo "${PORT_CONFV:-1} $PORT_VER $*"; for v in $PORT_ENV; do eval "echo $v=\${$v}"; done
-            cat "$SDK/tools/banana-configure" "$SDK/tools/banana-config.site" "$SDK/tools/banana-cc"
-            find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+            port_toolchain) | sha256sum | cut -d" " -f1)
     if [ ! -f "$B/Makefile" ] || [ "$(cat "$B/.configured" 2>/dev/null)" != "$sum" ]; then
         rm -rf "$B"
         mkdir -p "$B"
         cd "$B"
         for v in $PORT_ENV; do export "$v"; done
-        BANANA_ARCH=x86_64 CFLAGS="${PORT_CFLAGS:--O2 -g0}" "$SDK/tools/banana-configure" "$SRC/configure" "$@" \
+        BANANA_ARCH=x86_64 CFLAGS="${PORT_CFLAGS:--O2 -g0}" "$configure" "$SRC/configure" "$@" \
             >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
         echo "$sum" > .configured
     fi
@@ -103,7 +135,11 @@ port_configure() {
 # change of its own: the library is not one of its files)
 port_relink() {
     local sum f
-    sum=$(cat "$SDK"/lib/*.c "$SDK"/lib/*.h "$SDK/tools/banana-cc" 2>/dev/null | sha256sum | cut -d" " -f1)
+    if [ "$PORT_LIBC" = mlibc ]; then
+        sum=$(cat "$MLIBC"/build/sysroot/lib/*.a "$MLIBC"/build/sysroot/lib/*.o "$MLIBC/tools/banana-mlibc-cc" 2>/dev/null | sha256sum | cut -d" " -f1)
+    else
+        sum=$(cat "$SDK"/lib/*.c "$SDK"/lib/*.h "$SDK/tools/banana-cc" 2>/dev/null | sha256sum | cut -d" " -f1)
+    fi
     [ "$(cat "$B/.libc" 2>/dev/null)" = "$sum" ] && return
     find "$B" -type f ! -name '*.o' ! -name '*.a' ! -path '*/pkgdata/*' -size +1k | while read -r f; do
         [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" = "177ELF" ] || continue

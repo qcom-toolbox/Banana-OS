@@ -215,6 +215,16 @@ Ports move to mlibc one by one (`docs/LIBC.md`), then `banana-cc` and
 last and in one go). The SDK's library is kept only for apps built against
 it before; new SDKs ship mlibc.
 
+**Under way.** A port's `build.sh` that sets `PORT_LIBC=mlibc` before it
+sources `ports/port.sh` is configured with `banana-mlibc-configure` and
+linked statically with mlibc; `port.sh` builds mlibc first when it is not
+there (a lock, for `make -j`), its configure and relink checks follow
+mlibc's headers and libraries instead of the SDK's, and the Makefile makes
+such a port again when mlibc's library changes. **GNU sed, grep,
+diffutils and gawk in the image are built so** - the first programs of the
+system itself on mlibc; the OS test suite, whose scripts use them all
+along, passes.
+
 ## Step 5: user space out of the kernel
 
 1. **`init`** (process 1, ring 3): reads `/etc/init.d` or a small table,

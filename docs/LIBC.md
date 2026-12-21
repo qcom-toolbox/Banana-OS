@@ -176,7 +176,9 @@ way the SDK links an app.
   objects + `libbanana.a` + `libc.a` + libgcc into a static PIE - and
   `banana-mlibc-configure` runs an autoconf script with it. **GNU sed,
   grep, diffutils and gawk** build with it unchanged (`ports/mlibc/ports.sh`:
-  the same sources and options as their `ports/<name>`), and run.
+  the same sources and options as their `ports/<name>`), and run. Since
+  then their own ports in the image are built with mlibc too
+  (`PORT_LIBC=mlibc` in `ports/<name>/build.sh`, `docs/ABI.md` step 4).
   `banana-mlibc-c++` (the same tool) is C++: the build machine's GNU
   libstdc++ over mlibc, with `cxx/cxx.h` (put before everything: what its
   glibc-made headers expect) and `cxx/cxxcompat.o` (its C locale under

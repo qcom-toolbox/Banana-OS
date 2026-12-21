@@ -4,6 +4,7 @@
 # extended, fixed strings - no Perl ones).   ports/grep/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch grep 3.11 1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab \
     https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz

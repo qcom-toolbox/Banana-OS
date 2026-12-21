@@ -365,8 +365,11 @@ PORTS64 += mlibc
 endif
 PORT_BPKZ  = $(foreach p,$(PORTS64) $(OPTPORTS64),ports/$(p)/build/$(p)-x86_64.bpk.z)
 CROSS_DEPS = sdk/tools/banana-cc sdk/tools/banana-configure sdk/tools/banana-config.site ports/port.sh
+# (a port built with mlibc - PORT_LIBC=mlibc in its build.sh - is made again
+#  when mlibc's library is: ports/port.sh builds mlibc first if needed)
+MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
 define PORT_RULE
-ports/$(1)/build/$(1)-x86_64.bpk: $$(filter-out %/src %/build,$$(wildcard ports/$(1)/*)) $$(SDK_DEPS) $$(CROSS_DEPS)
+ports/$(1)/build/$(1)-x86_64.bpk: $$(filter-out %/src %/build,$$(wildcard ports/$(1)/*)) $$(SDK_DEPS) $$(CROSS_DEPS) $$(if $$(shell grep -l PORT_LIBC=mlibc ports/$(1)/build.sh 2>/dev/null),$$(MLIBC_LIBS) ports/mlibc/tools/banana-mlibc-cc)
 	ports/$(1)/build.sh $$@
 ports/$(1)/build/$(1)-x86_64.bpk.z: ports/$(1)/build/$(1)-x86_64.bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@

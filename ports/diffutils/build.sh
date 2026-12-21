@@ -4,6 +4,7 @@
 #     ports/diffutils/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch diffutils 3.10 90e5e93cc724e4ebe12ede80df1634063c7a855692685919bfe60b556c9bd09e \
     https://ftp.gnu.org/gnu/diffutils/diffutils-3.10.tar.xz
