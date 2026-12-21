@@ -132,6 +132,38 @@ auxiliary vector.
 
 ## Step 3: dynamic linking
 
+**Started** (the first dynamically linked program runs; nothing in the
+image uses it yet). Done:
+
+- **The kernel honours `PT_INTERP`** (64-bit, `load_program` in
+  `kernel/app.c`), for ABI 2 programs only (a program linked for another
+  system's dynamic linker is refused with a message). It maps the program
+  without relocating it, maps the interpreter beside it (also unrelocated:
+  it relocates itself), and starts the interpreter with the System V stack:
+  `AT_BASE` is the interpreter's load address, `AT_ENTRY` the program's
+  entry, `AT_PHDR` the program's headers. The kernel's own relocation code
+  still runs for static programs. `/proc/sys/kernel/banana_abi` is `3`.
+- **mlibc's `ld.so` and `libc.so`** are built (`ports/mlibc/build.sh`, a
+  second, shared meson build; into `build/sysroot/lib/dynamic` with
+  `Scrt1.o`, the start of a dynamically linked program). `ld.so` has only
+  the system dependencies it uses (`sysdeps/banana/generic/rtld.cpp`:
+  open, read, seek, close, map, the thread pointer, a lock, stat) and its
+  own hidden table of call stubs (`rtld_table.c`): `relocateSelf` applies
+  relative relocations only, so nothing of `ld.so` may need a symbol
+  (`-Bsymbolic-functions` binds its own `memcpy`... to itself).
+- **A test:** `test/hello.c` linked against `libc.so` (`hello-dyn`) runs
+  in QEMU, directly and from a shell (`fork` + `exec`): `ld.so` loads
+  `libc.so`, the auxiliary vector is the program's
+  (`tools/test_mlibc_vm.py`, `dyn-ok`).
+
+Still to do: install `ld.so` and `libc.so` in the image (the test's
+interpreter is `/tmp/mx/ld.so`, where it puts them), let
+`banana-mlibc-cc` link dynamically, posixtest's `dlopen` with `libc.so`,
+and code sharing for libraries `ld.so` reads in (it reads each library's
+file into memory: the system maps no files yet).
+
+The plan:
+
 1. The kernel honours `PT_INTERP`: it maps the program and its
    interpreter, and starts the interpreter with `AT_BASE` / `AT_PHDR` /
    `AT_ENTRY` (as Linux). The kernel's own relocation code stays for

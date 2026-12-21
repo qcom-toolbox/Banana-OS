@@ -17,9 +17,9 @@ extern "C" void __dlapi_enter(uintptr_t *);
 extern char **environ;
 
 extern "C" {
-const banana_api_t *__banana;
 extern banana_api_t __banana_own;      // abi_table.c
-int __banana_tableless;                 // 1: the system gave no table (docs/ABI.md)
+const banana_api_t *__banana = &__banana_own;   // (the system's, if it gives one: the starts below)
+[[gnu::visibility("default")]] int __banana_tableless;   // 1: the system gave no table (docs/ABI.md)
 }
 
 // the program's own table: the release the kernel's would have said
@@ -48,7 +48,7 @@ static void say_modern(const banana_api_t *api, char **envp) {
 
 // ABI 2 (crt1.S's note): the kernel started the program with the System V
 // stack - argc, argv, envp, the auxiliary vector - and gave it no table.
-extern "C" [[noreturn]] void __mlibc_banana_start(uintptr_t *sp,
+extern "C" [[noreturn, gnu::visibility("default")]] void __mlibc_banana_start(uintptr_t *sp,
 		int (*main_fn)(int argc, char *argv[], char *env[])) {
 	own_table();
 	__banana = &__banana_own;

@@ -179,3 +179,24 @@ make -s -C "$ROOT/ports/mlibc/test" MLIBC="$SYSROOT" BUILD="$B/test-app" OUT="$B
 "$D/tools/banana-mlibc-c++" -O2 -o "$B/cxxtest.elf" "$D/test/cxxtest.cpp"
 echo "mlibc: $B/cxxtest.elf ($(stat -c %s "$B/cxxtest.elf") bytes)"
 echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.bpk | wc -l) packages), $B/mlibc-hello.bpk"
+
+# the dynamic linker and the shared C library (docs/ABI.md, step 3): a
+# second, shared build - ld.so with only what it uses (sysdeps/banana's
+# rtld.cpp and its own table of stubs), libc.so, and Scrt1.o, the start of
+# a dynamically linked program - into $SYSROOT/lib/dynamic (beside libc.a,
+# -lc would pick libc.so). Then test/hello.c linked against them, with
+# /tmp/mx/ld.so as its interpreter (tools/test_mlibc_vm.py puts it there).
+if [ ! -f "$B/meson-shared/build.ninja" ]; then
+    rm -rf "$B/meson-shared"
+    meson setup "$B/meson-shared" "$SRC" --cross-file "$B/cross-file" \
+        --prefix=/ -Ddefault_library=shared -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
+        -Dbuildtype=release
+fi
+ninja -C "$B/meson-shared"
+DYN=$SYSROOT/lib/dynamic
+rm -rf "$DYN"
+mkdir -p "$DYN"
+cp "$B/meson-shared/ld.so" "$B/meson-shared/libc.so" "$B/meson-shared/sysdeps/banana/Scrt1.o" "$DYN/"
+ld -pie -z noexecstack -z max-page-size=4096 --hash-style=gnu -dynamic-linker /tmp/mx/ld.so -e _start \
+    -o "$B/hello-dyn.elf" "$DYN/Scrt1.o" "$B/hello.o" -L"$DYN" -rpath-link "$DYN" -lc "$(gcc -print-libgcc-file-name)"
+echo "mlibc: $DYN/ld.so, libc.so; $B/hello-dyn.elf ($(stat -c %s "$B/hello-dyn.elf") bytes, dynamically linked)"

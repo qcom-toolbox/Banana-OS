@@ -1,6 +1,6 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: steps 1 and 2 done, step 3 well under way** (see [Where it stands](#where-it-stands)):
+**Status: steps 1 and 2 done, step 3 well under way; a first dynamically linked program runs (docs/ABI.md, step 3)** (see [Where it stands](#where-it-stands)):
 mlibc builds for Banana OS, and 12 of the SDK's examples built with it run
 there and pass their tests; the apps still use the old library. Banana OS's apps use a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,

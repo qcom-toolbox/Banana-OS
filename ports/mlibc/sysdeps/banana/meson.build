@@ -7,9 +7,18 @@ sysdep_supported_options = {
 	'bsd': true,
 }
 
-rtld_sources += files(
-	'generic/sysdeps.cpp',
-)
+# the dynamic linker (ld.so, a shared build) has only what it uses and its
+# own table of stubs; in the static library it is libc's own sysdeps
+if library_type == 'shared'
+	rtld_sources += files(
+		'generic/rtld.cpp',
+		'generic/rtld_table.c',
+	)
+else
+	rtld_sources += files(
+		'generic/sysdeps.cpp',
+	)
+endif
 
 libc_sources += files(
 	'generic/abi_table.c',
@@ -37,6 +46,17 @@ if not headers_only
 		command: c_compiler.cmd_array() + ['-c', '-o', '@OUTPUT@', '@INPUT@'],
 		input: 'generic/crt1.S',
 		output: 'crt1.o',
+		install: true,
+		install_dir: get_option('libdir')
+	)
+endif
+
+if not headers_only and library_type == 'shared'
+	scrt = custom_target('Scrt1',
+		build_by_default: true,
+		command: c_compiler.cmd_array() + ['-c', '-o', '@OUTPUT@', '@INPUT@'],
+		input: 'generic/Scrt1.S',
+		output: 'Scrt1.o',
 		install: true,
 		install_dir: get_option('libdir')
 	)

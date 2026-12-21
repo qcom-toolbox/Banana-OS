@@ -39,3 +39,14 @@ headers (linux-libc-dev) are needed: mlibc's Linux option is built.
 
 It needs meson (1.3 or newer), ninja, gcc 14 or newer (mlibc's C++ uses C++23's "deducing this") and git (mlibc's meson
 fetches frigg, libsmarter and the freestanding headers it builds with).
+
+## Dynamic linking (docs/ABI.md, step 3)
+
+`build.sh` also makes a shared build (`build/meson-shared`) and puts
+the dynamic linker `ld.so`, `libc.so` and `Scrt1.o` (the start of a
+dynamically linked program) in `build/sysroot/lib/dynamic`. `ld.so` has
+its own small set of system dependencies (`sysdeps/banana/generic/rtld.cpp`)
+and its own hidden table of call stubs (`rtld_table.c`). `hello-dyn.elf` is
+`test/hello.c` linked against `libc.so`, with `/tmp/mx/ld.so` as its
+interpreter: the VM test puts `ld.so` and `libc.so` there and runs it. A
+kernel that runs dynamic linkers says `3` in `/proc/sys/kernel/banana_abi`.

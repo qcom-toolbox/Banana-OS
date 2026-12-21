@@ -28,7 +28,10 @@ a = ap.parse_args()
 build = root / 'ports/mlibc/build'
 progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf',
-         'ufdtest': build / 'ufdtest.elf'}
+         'ufdtest': build / 'ufdtest.elf',
+         # dynamically linked (docs/ABI.md, step 3): its interpreter is /tmp/mx/ld.so
+         'hello-dyn': build / 'hello-dyn.elf', 'ld.so': build / 'sysroot/lib/dynamic/ld.so',
+         'libc.so': build / 'sysroot/lib/dynamic/libc.so'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
 # the SDK's POSIX test, as an app package (its dlopen checks need its libraries)
@@ -62,7 +65,14 @@ cmds = [
     f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); {M}/hello > {M}/h.txt; '
     f'c=$(grep -c "by number (no table), unknown call -38" {M}/h.txt); '
     f'x=$(grep -c "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set, execfn {M}/hello" {M}/h.txt); '
-    f'{{ [ "$a" = 2 ] && [ "$c$x" = 11 ]; }} || {{ [ "$a" != 2 ] && [ "$c$x" = 00 ]; }} && echo calls-ok-$a$c$x ## calls-ok',
+    f'{{ [ "${{a:-0}}" -ge 2 ] && [ "$c$x" = 11 ]; }} || {{ [ "${{a:-0}}" -lt 2 ] && [ "$c$x" = 00 ]; }} && echo calls-ok-$a$c$x ## calls-ok',
+    # (a kernel that runs dynamic linkers - ABI 3 - starts it with ld.so,
+    # which loads libc.so; run again from a shell: fork and exec)
+    f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); if [ "${{a:-0}}" -ge 3 ]; then '
+    f'LD_LIBRARY_PATH={M} {M}/hello-dyn d > {M}/d.txt 2>&1; '
+    f'LD_LIBRARY_PATH={M} sh -c "{M}/hello-dyn e" > {M}/e.txt 2>&1; '
+    f'grep -q "^mlibc-hello: ok" {M}/d.txt && grep -q "auxv: phdr set, phnum [1-9][0-9]*, entry _start, random set" {M}/d.txt '
+    f'&& grep -q "^mlibc-hello: ok" {M}/e.txt && echo dyn-ok-$a; else echo dyn-ok-old$a; fi; cat {M}/d.txt | tail -3 ## dyn-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',

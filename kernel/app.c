@@ -221,6 +221,8 @@ typedef struct {
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
     int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table; 2 also starts as System V */
     uintptr_t at_phdr;         /* (ABI 2: its program headers where loaded, for the auxiliary vector) */
+    uintptr_t interp_entry;    /* (PT_INTERP: where its dynamic linker starts; 0: none) */
+    uintptr_t interp_base;     /* (its dynamic linker's load bias: AT_BASE) */
     uint32_t  at_phnum;
     uint32_t  cam_seq;
 } app_proc_t;
@@ -2916,7 +2918,7 @@ static int enter_user_sysv(app_proc_t* p, uint8_t* kstack, uintptr_t* saved_sp) 
     AUX(4, 56);                                         /* AT_PHENT: an Elf64_Phdr */
     AUX(5, p->at_phnum);                                /* AT_PHNUM */
     AUX(6, 4096);                                       /* AT_PAGESZ */
-    AUX(7, 0);                                          /* AT_BASE: no interpreter */
+    AUX(7, p->interp_base);                             /* AT_BASE: its dynamic linker's (0: none) */
     AUX(9, (uintptr_t)p->entry);                        /* AT_ENTRY */
     AUX(11, p->ruid);                                   /* AT_UID */
     AUX(12, p->cred.uid);                               /* AT_EUID */
@@ -2932,7 +2934,9 @@ static int enter_user_sysv(app_proc_t* p, uint8_t* kstack, uintptr_t* saved_sp) 
     kfree(w);
     if (bad) return 137;
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
-    int rc = app_enter_user((uintptr_t)p->entry, 0, 0, 0, sp, saved_sp);
+    /* (a dynamically linked program: its dynamic linker first - AT_ENTRY
+     * says where the program starts) */
+    int rc = app_enter_user(p->interp_entry ? p->interp_entry : (uintptr_t)p->entry, 0, 0, 0, sp, saved_sp);
     task_set_user(0, NULL, 0);
     task_set_fs(0);
     return rc;
@@ -6603,7 +6607,7 @@ static int elf_layout(const uint8_t* f, uint32_t size, uintptr_t* low, uintptr_t
     for (unsigned i = 0; i < e.phnum; i++) {
         phdr_t p;
         memcpy(&p, f + e.phoff + i * sizeof(p), sizeof(p));
-        if (p.type == 3) return 0; /* PT_INTERP: the SDK ABI has no ELF interpreter. */
+        if (p.type == 3) continue; /* PT_INTERP: load_program allows it to ABI 2 programs only */
         if (p.type != PT_LOAD || !p.memsz) {
             if (p.type == PT_LOAD && p.filesz) return 0;
             continue;
@@ -6662,6 +6666,24 @@ static void elf_symbol_name(uintptr_t base, uintptr_t lo, uintptr_t span,
     if (cap) out[n] = 0;
 }
 
+/* the interpreter a program names (PT_INTERP) into out: 1; 0: none; -1:
+ * damaged (not a NUL-ended path inside the file, or too long) */
+static int elf_interp(const uint8_t* f, uint32_t size, char* out, size_t cap) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type != 3u) continue;                                        /* PT_INTERP */
+        if (ph.offset >= size || ph.filesz > size - ph.offset || ph.filesz < 2 || ph.filesz > cap) return -1;
+        const char* s = (const char*)f + ph.offset;
+        if (s[ph.filesz - 1] || s[0] != '/' || strlen(s) != ph.filesz - 1) return -1;
+        memcpy(out, s, ph.filesz);
+        return 1;
+    }
+    return 0;
+}
+
 static int load_elf(umem_t* m, const uint8_t* f, uint32_t size, uint8_t** image_out, banana_entry_t* entry, uintptr_t* base_out,
                     uintptr_t* lo_out, uintptr_t* hi_out, uintptr_t run_at, char* err, int ecap) {
     ehdr_t eh;
@@ -6677,6 +6699,13 @@ static int load_elf(umem_t* m, const uint8_t* f, uint32_t size, uint8_t** image_
     if (!elf_layout(f, size, &lo, &hi)) {
         kstrlcpy(err, "damaged ELF layout (headers, segments or entry)", (size_t)ecap);
         return -8;
+    }
+    {
+        char in[8];
+        if (elf_interp(f, size, in, sizeof(in)) != 0) {      /* (only load_program runs a dynamic linker) */
+            kstrlcpy(err, "dynamically linked (it needs a dynamic linker)", (size_t)ecap);
+            return -8;
+        }
     }
     uint32_t span = (uint32_t)(hi - lo);
     uint8_t* raw = m ? (uint8_t*)umem_alloc_pages(m, span, 0) : (uint8_t*)kmalloc(span + 4096);
@@ -7309,7 +7338,8 @@ static int shared_program(int fi, const fs_file_t* file) {
  * time, so a big program (the 60 MB LibJS renderer) needs no image-sized
  * block of kernel memory, and pages that stay zero are not written (the
  * space's fresh pages are zero). Sets p's entry, base and code range. */
-static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap, int fi) {
+static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap, int fi,
+                       int relocate) {
     ehdr_t eh;
     uintptr_t lo, hi;
     if (!f || size < sizeof(eh) || !elf_layout(f, size, &lo, &hi)) {
@@ -7326,6 +7356,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
         if (ph.type == PT_DYNAMIC) { dyn_va = (uintptr_t)ph.vaddr; dyn_size = (uintptr_t)ph.memsz; have_dyn = 1; }
     }
+    if (!relocate) have_dyn = 0;                        /* (its dynamic linker relocates it - and itself) */
     uintptr_t rela = 0, relasz = 0, relaent = 0, rel = 0, relsz = 0;
     uintptr_t symtab = 0, syment = 0, jmprel = 0, pltrelsz = 0, pltrel = 0;
     if (have_dyn) {
@@ -7475,14 +7506,50 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
  * stack, argv, the call table. 0, or -1 with err */
 static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
                         char** envp, char* err, int ecap, int fi) {
+    /* a dynamically linked program (docs/ABI.md, step 3): its dynamic
+     * linker (PT_INTERP) is loaded beside it and starts first, and
+     * relocates it, its libraries and itself; only an ABI 2 program may */
+    char interp[FS_PATH_LEN];
+    int has_interp = size >= sizeof(ehdr_t) ? elf_interp(f, size, interp, sizeof(interp)) : 0;
+    p->interp_entry = p->interp_base = 0;
+    if (has_interp < 0) { kstrlcpy(err, "damaged ELF interpreter (PT_INTERP)", (size_t)ecap); return -8; }
+    if (has_interp && elf_banana_abi(f, size) < 2) {
+        kstrlcpy(err, "it is linked for another system's dynamic linker", (size_t)ecap);
+        return -8;
+    }
     uint64_t span = elf_span(f, size);
     uintptr_t at = span ? uvm_map(p->us, p->mem, 0, span, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0x1000;
     if (!at) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
-    int load_rc = load_elf_at(p, f, size, at, err, ecap, fi);
+    int load_rc = load_elf_at(p, f, size, at, err, ecap, fi, !has_interp);
     if (load_rc) return load_rc;
     uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
     if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+    if (has_interp) {
+        int ii = fs_find_file(interp);
+        fs_file_t* inf = ii >= 0 ? pin_program(ii) : NULL;
+        if (!inf) {
+            ksnprintf(err, (size_t)ecap, "its dynamic linker %s is missing", interp);
+            return -2;
+        }
+        banana_entry_t pe = p->entry;
+        uintptr_t pb = p->base, pl = p->code_lo, ph = p->code_hi;
+        const uint8_t* lf = (const uint8_t*)inf->content;
+        uint64_t ispan = elf_span(lf, inf->size);
+        uintptr_t iat = ispan ? uvm_map(p->us, p->mem, 0, ispan, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0;
+        int rc = !ispan ? -8 : !iat ? -12 : load_elf_at(p, lf, inf->size, iat, err, ecap, ii, 0);
+        if (!ispan) ksnprintf(err, (size_t)ecap, "its dynamic linker %s is no program", interp);
+        else if (!iat) kstrlcpy(err, "out of memory", (size_t)ecap);
+        if (!rc && paging_nx() && elf_protect(p, lf, iat, p->code_lo - p->base, ispan) != 0) {
+            kstrlcpy(err, "out of memory", (size_t)ecap);
+            rc = -12;
+        }
+        p->interp_entry = (uintptr_t)p->entry;
+        p->interp_base = p->base;
+        p->entry = pe; p->base = pb; p->code_lo = pl; p->code_hi = ph;      /* (the program's: AT_ENTRY, crash reports) */
+        fs_unpin(ii);
+        if (rc) { p->interp_entry = p->interp_base = 0; return rc; }
+    }
     p->stack_bytes = elf_stack(f, size);
     p->abi = elf_banana_abi(f, size);
     if (p->abi >= 2) {                                  /* (its auxiliary vector: enter_user_sysv) */
