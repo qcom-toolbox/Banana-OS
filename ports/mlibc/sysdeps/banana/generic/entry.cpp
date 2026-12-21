@@ -30,7 +30,7 @@ extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int a
 		while (envp[nenv])
 			nenv++;
 	}
-	size_t words = 1 + (size_t)argc + 1 + (size_t)nenv + 1 + 2;
+	size_t words = 1 + (size_t)argc + 1 + (size_t)nenv + 1 + 2 + 2;
 	uintptr_t *stack = static_cast<uintptr_t *>(__builtin_alloca(words * sizeof(uintptr_t)));
 	size_t k = 0;
 	stack[k++] = (uintptr_t)argc;
@@ -40,6 +40,8 @@ extern "C" [[noreturn]] void __mlibc_banana_entry(const banana_api_t *api, int a
 	for (int i = 0; i < nenv; i++)
 		stack[k++] = (uintptr_t)envp[i];
 	stack[k++] = 0;
+	stack[k++] = 6;            // AT_PAGESZ
+	stack[k++] = 4096;
 	stack[k++] = 0;            // AT_NULL
 	stack[k++] = 0;
 

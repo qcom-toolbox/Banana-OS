@@ -13,6 +13,8 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
+  - the SDK's posixtest (an app package, with its libraries for dlopen):
+    77 checks, section by section.
 Run ports/mlibc/build.sh and ports/mlibc/ports.sh first."""
 import argparse, functools, http.server, subprocess, sys, threading
 from pathlib import Path
@@ -29,6 +31,8 @@ progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'ufdtest': build / 'ufdtest.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
+# the SDK's POSIX test, as an app package (its dlopen checks need its libraries)
+progs['posixtest.bpk'] = build / 'examples' / 'posixtest.bpk'
 # GNU programs built with banana-mlibc-cc (ports/mlibc/ports.sh)
 for n in ('sed', 'grep', 'diffutils', 'gawk'):
     progs['gnu-' + n] = build / 'ports' / (n + '.elf')
@@ -83,6 +87,13 @@ cmds += [
     f'{M}/sdk-shelltest -s ## shelltest: all passed (0 failed)',
     f'{M}/sdk-shelltest -i ## shelltest: all passed (0 failed)',
     f'{M}/sdk-shelltest -e ## shelltest: all passed (0 failed)',
+    # the SDK's POSIX test (77 checks), section by section
+    f'pkg install {M}/posixtest.bpk',
+    'posixtest dlopen ## posixtest: 7 passed, 0 failed',
+    'posixtest files time memory ## posixtest: 21 passed, 0 failed',
+    'posixtest proc ## posixtest: 11 passed, 0 failed',
+    'posixtest ipc libc ## posixtest: 19 passed, 0 failed',
+    'posixtest tty bash ## posixtest: 19 passed, 0 failed',
 ]
 logs = root / 'build/logs/mlibc'
 logs.mkdir(parents=True, exist_ok=True)

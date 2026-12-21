@@ -88,6 +88,23 @@ void Sysdeps<ThreadExit>::operator()() {
 	__builtin_trap();
 }
 
+// a signal to one thread: tid as GetTid gives it (the process id: the main
+// thread, 0 to the system; the others moved past every process id)
+int Sysdeps<Tgkill>::operator()(int tgid, int tid, int sig) {
+	if (tgid != __banana->app_id())
+		return ESRCH;
+	if (sig < 0 || sig > 64)
+		return EINVAL;
+	int id = tid == __banana->app_id() ? 0 : tid - 0x20000000;
+	if (id < 0)
+		return ESRCH;
+	if (!BANANA_HAS(__banana, sig_send))
+		return ENOSYS;
+	if (!sig)
+		return 0;
+	return __banana->sig_send(id, sig) == 0 ? 0 : ESRCH;
+}
+
 pid_t Sysdeps<GetTid>::operator()() {
 	// the main thread is 0 to the system and mlibc wants a nonzero id: it
 	// gets the process id, the others theirs moved past every process id

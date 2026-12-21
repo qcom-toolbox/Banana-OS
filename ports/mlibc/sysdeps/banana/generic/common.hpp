@@ -7,6 +7,8 @@
 #include <string.h>
 
 extern "C" const banana_api_t *__banana;
+// signal handlers run so far (signals.cpp): a sleep they cut short is EINTR
+extern "C" volatile unsigned long __banana_sig_handled;
 
 namespace banana {
 

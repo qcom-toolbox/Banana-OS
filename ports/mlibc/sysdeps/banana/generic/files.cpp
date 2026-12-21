@@ -253,7 +253,7 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 	}
 	int r = __banana->fd_fcntl(fd, request, arg);
 	if (r < 0)
-		return err(r, EINVAL);
+		return -r;                  // (-errno: -1 is EPERM, F_ADD_SEALS on a sealed file)
 	*result = r;
 	return 0;
 }
@@ -267,6 +267,17 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *re
 	if (banana::is_ufd(fd))
 		return __banana_ufd_ioctl(fd, request, arg, result);
 	int r = __banana->tty_ioctl(fd, request, arg);
+	if (r < 0 && err(r, ENOTTY) == ENOTTY && (request == 0x541B || request == 0x5421)) {
+		// a socket (as the SDK's library: sdk/lib/socket.c): its own calls
+		int s = request == 0x541B ? __banana->sock_ctl(fd, 3, 0)
+		                            : __banana->sock_ctl(fd, 1, *static_cast<int *>(arg) != 0);
+		if (s < 0)
+			return ENOTTY;
+		if (request == 0x541B)        // FIONREAD (0x5421: FIONBIO)
+			*static_cast<int *>(arg) = s;
+		*result = 0;
+		return 0;
+	}
 	if (r < 0)
 		return err(r, ENOTTY);
 	*result = r;
@@ -360,10 +371,50 @@ int Sysdeps<Fchdir>::operator()(int fd) {
 int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
 	if (banana::exists(path))
 		return EEXIST;
-	if (__banana->mkdir(path) != 0)
-		return ENOENT;
+	if (__banana->mkdir(path) != 0) {
+		// why not: the folder it would go in (as sdk/lib/ufs.c)
+		char parent[512];
+		size_t n = strlen(path);
+		if (!n)
+			return ENOENT;
+		if (n >= sizeof(parent))
+			return ENAMETOOLONG;
+		memcpy(parent, path, n + 1);
+		while (n > 1 && parent[n - 1] == '/')
+			parent[--n] = 0;
+		char *slash = strrchr(parent, '/');
+		if (slash == parent)
+			slash[1] = 0;
+		else if (slash)
+			*slash = 0;
+		else
+			strcpy(parent, ".");
+		struct stat st;
+		if (sysdep<Stat>(fsfd_target::path, AT_FDCWD, parent, 0, &st))
+			return ENOENT;
+		return S_ISDIR(st.st_mode) ? EACCES : ENOTDIR;
+	}
 	if (BANANA_HAS(__banana, fs_chmod) && (mode & ~g_umask & 07777) != 0755)
 		__banana->fs_chmod(path, mode & ~g_umask & 07777);
+	return 0;
+}
+
+int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
+	int fd;
+	if (int e = sysdep<Open>(path, O_WRONLY, 0, &fd))
+		return e;
+	int e = sysdep<Ftruncate>(fd, (size_t)length);
+	sysdep<Close>(fd);
+	return e;
+}
+
+int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
+	if (!BANANA_HAS(__banana, memfd_create) || !__banana->memfd_create)
+		return ENOSYS;
+	int r = __banana->memfd_create(name ? name : "", (unsigned)flags);
+	if (r < 0)
+		return -r;
+	*fd = r;
 	return 0;
 }
 
@@ -502,7 +553,7 @@ int Sysdeps<Faccessat>::operator()(int dirfd, const char *pathname, int mode, in
 
 int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
 	int r = __banana->fs_fdattr(fd, 5, (long long)size, 0);
-	return r < 0 ? err(r, EINVAL) : 0;
+	return r < 0 ? -r : 0;          // (-errno: -1 is EPERM, a sealed memory file)
 }
 
 int Sysdeps<Fsync>::operator()(int fd) {

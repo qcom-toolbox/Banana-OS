@@ -1,8 +1,8 @@
 diff --git a/meson.build b/meson.build
-index 8e981a3..644d895 100644
+index 8e981a3..84fcb1f 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -320,6 +320,16 @@ elif host_machine.system() == 'ethereal'
+@@ -320,6 +320,18 @@ elif host_machine.system() == 'ethereal'
  	internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
  	internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', true)
  	subdir('sysdeps/ethereal')
@@ -13,12 +13,41 @@ index 8e981a3..644d895 100644
 +	# run the program's code while loading it
 +	ifuncs_supported = false
 +	internal_conf.set10('MLIBC_IFUNCS_SUPPORTED', false)
++	# (dlopen: a library's addresses are reserved where the system has room)
++	internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', true)
 +	rtld_include_dirs += include_directories('sysdeps/banana/include')
 +	libc_include_dirs += include_directories('sysdeps/banana/include')
 +	subdir('sysdeps/banana')
  # ANCHOR: demo-sysdeps
  elif host_machine.system() == 'demo'
  	subdir('sysdeps/demo')
+diff --git a/options/bsd/generic/pty.cpp b/options/bsd/generic/pty.cpp
+index 4348a28..4078ef8 100644
+--- a/options/bsd/generic/pty.cpp
++++ b/options/bsd/generic/pty.cpp
+@@ -101,6 +101,9 @@ int forkpty(int *mfd, char *name, const struct termios *ios, const struct winsiz
+ 		auto self = mlibc::get_current_tcb();
+ 		__atomic_store_n(&self->tid, mlibc::refetch_tid(), __ATOMIC_RELAXED);
+ 
++		// the child does not keep the master: when the parent closes it,
++		// the session gets its SIGHUP (as glibc and musl)
++		mlibc::sysdep<Close>(*mfd);
+ 		if(login_tty(sfd))
+ 			mlibc::panicLogger() << "mlibc: TTY login fail in forkpty() child" << frg::endlog;
+ 	}else{
+diff --git a/options/glibc/generic/shadow.cpp b/options/glibc/generic/shadow.cpp
+index 5447fd3..2ae85ce 100644
+--- a/options/glibc/generic/shadow.cpp
++++ b/options/glibc/generic/shadow.cpp
+@@ -152,7 +152,7 @@ int getspnam_r(const char *name, struct spwd *sp, char *buf, size_t size, struct
+ 			if(errno != ENOENT && errno != ENOTDIR) {
+ 				return errno;
+ 			}
+-			return 0;
++			return ENOENT;    // Banana OS: no shadow file (as glibc says it)
+ 		}
+ 	}
+ 
 diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
 index f5e4d53..f325444 100644
 --- a/options/internal/generic/allocator.cpp
@@ -35,8 +64,207 @@ index f5e4d53..f325444 100644
  	return (uintptr_t)ptr;
  }
  
+diff --git a/options/internal/generic/charcode.cpp b/options/internal/generic/charcode.cpp
+index ef815a4..43b01d9 100644
+--- a/options/internal/generic/charcode.cpp
++++ b/options/internal/generic/charcode.cpp
+@@ -357,10 +357,9 @@ constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct ascii_charcode
+ constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct utf8_charcode>> global_utf8_charcode;
+ 
+ polymorphic_charcode *current_charcode() {
+-	auto loc = mlibc::getActiveLocale();
+-	if (loc->ctype.codeset() == "ANSI_X3.4-1968")
+-		return &global_ascii_charcode.get();
+-
++	// Banana OS: text is UTF-8 everywhere, the C locale's too (as the
++	// system's own C library and musl): mbrtowc and the others decode it
++	// without a setlocale first
+ 	return &global_utf8_charcode.get();
+ }
+ 
+diff --git a/options/internal/generic/essential.cpp b/options/internal/generic/essential.cpp
+index bbf5d7a..5f5ae2c 100644
+--- a/options/internal/generic/essential.cpp
++++ b/options/internal/generic/essential.cpp
+@@ -93,7 +93,7 @@ namespace {
+ // --------------------------------------------------------------------------------------
+ 
+ 
+-void *memcpy(void *__restrict dest, const void *__restrict src, size_t n) {
++[[gnu::visibility("default")]] void *memcpy(void *__restrict dest, const void *__restrict src, size_t n) {
+ 	return forward_copy(dest, src, n);
+ }
+ 
+@@ -104,7 +104,7 @@ void *memcpy(void *__restrict dest, const void *__restrict src, size_t n) {
+ 
+ #ifdef __LP64__
+ 
+-void *memset(void *dest, int val, size_t n) {
++[[gnu::visibility("default")]] void *memset(void *dest, int val, size_t n) {
+ 	auto curDest = reinterpret_cast<unsigned char *>(dest);
+ 	unsigned char byte = val;
+ 
+@@ -176,7 +176,7 @@ void *memset(void *dest, int val, size_t n) {
+ 
+ #else // !__LP64__
+ 
+-void *memset(void *dest, int byte, size_t count) {
++[[gnu::visibility("default")]] void *memset(void *dest, int byte, size_t count) {
+ 	for(size_t i = 0; i < count; i++)
+ 		((char *)dest)[i] = (char)byte;
+ 	return dest;
+@@ -188,7 +188,7 @@ void *memset(void *dest, int byte, size_t count) {
+ // "Non-optimized" functions.
+ // --------------------------------------------------------------------------------------
+ 
+-void *memmove(void *dest, const void *src, size_t size) {
++[[gnu::visibility("default")]] void *memmove(void *dest, const void *src, size_t size) {
+ 	// Use uintptr_t for pointer comparisons because otherwise it's undefined behaviour
+ 	// when dest and src point to different objects.
+ 	uintptr_t udest = reinterpret_cast<uintptr_t>(dest);
+@@ -207,7 +207,7 @@ void *memmove(void *dest, const void *src, size_t size) {
+ 	return dest;
+ }
+ 
+-size_t strlen(const char *s) {
++[[gnu::visibility("default")]] size_t strlen(const char *s) {
+ 	size_t len = 0;
+ 	for(size_t i = 0; s[i]; i++)
+ 		len++;
+diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
+index 868c54f..3103d95 100644
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -357,6 +357,13 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
+ }
+ 
+ int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
++	// Banana OS: an error-checking or recursive mutex this thread does not
++	// hold is EPERM (POSIX), not a panic
++	if(mutex->__mlibc_flags & (__mlibc_mutex::mutexErrorCheck | __mlibc_mutex::mutexRecursive)) {
++		unsigned int owner = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED) & __mlibc_mutex::mutex_owner_mask;
++		if(!mutex->__mlibc_recursion || owner != mlibc::this_tid())
++			return EPERM;
++	}
+ 	// Decrement the recursion level and unlock if we hit zero.
+ 	__ensure(mutex->__mlibc_recursion);
+ 	if(--mutex->__mlibc_recursion)
+diff --git a/options/lsb/generic/auxv.cpp b/options/lsb/generic/auxv.cpp
+index a4d2c8f..2a2da2d 100644
+--- a/options/lsb/generic/auxv.cpp
++++ b/options/lsb/generic/auxv.cpp
+@@ -33,8 +33,10 @@ int peekauxval(unsigned long type, unsigned long *out) {
+ 
+ unsigned long getauxval(unsigned long type) {
+ 	unsigned long value = 0;
+-	if(peekauxval(type, &value))
++	if(int e = peekauxval(type, &value); e) {
++		errno = ENOENT;    // (as glibc: no such entry)
+ 		return 0;
++	}
+ 	return value;
+ }
+ 
+diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
+index 7febd68..7adc1b5 100644
+--- a/options/posix/generic/lookup.cpp
++++ b/options/posix/generic/lookup.cpp
+@@ -74,8 +74,23 @@ static frg::string<MemoryAllocator> read_dns_name(char *buf, char *&it) {
+ 	return res;
+ }
+ 
++extern "C" [[gnu::weak]] int __banana_resolve4(const char *name, unsigned char *ip);
++
+ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 		frg::string<MemoryAllocator> &canon_name, int family) {
++	// Banana OS: the system's resolver (DNS, localhost, this host's name)
++	if (__banana_resolve4) {
++		unsigned char ip[4];
++		if (family == AF_INET6 || __banana_resolve4(name, ip) != 0)
++			return -EAI_NONAME;
++		struct dns_addr_buf addr_buf;
++		addr_buf.family = AF_INET;
++		memcpy(addr_buf.addr, ip, 4);
++		canon_name = frg::string<MemoryAllocator>{name, getAllocator()};
++		addr_buf.name = canon_name;
++		buf.buf.push_back(addr_buf);
++		return 1;
++	}
+ 	frg::string<MemoryAllocator> request{getAllocator()};
+ 
+ 	int num_q = 1;
+diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
+index 198b2ad..c88849b 100644
+--- a/options/posix/generic/netdb.cpp
++++ b/options/posix/generic/netdb.cpp
+@@ -38,6 +38,30 @@ void openProtoFd(int stayopen) {
+ 	}
+ }
+ 
++// Banana OS: no /etc/protocols on the system: the usual ones, built in
++struct BuiltinProto { const char *name, *alias; int proto; };
++constexpr BuiltinProto builtinProtos[] = {
++	{"ip", "IP", 0}, {"icmp", "ICMP", 1}, {"tcp", "TCP", 6}, {"udp", "UDP", 17},
++	{"ipv6", "IPv6", 41}, {"ipv6-icmp", "IPv6-ICMP", 58}, {"raw", "RAW", 255},
++};
++
++void resetProtoentStorage();
++
++struct protoent *builtinProto(const char *name, int num) {
++	for (auto &p : builtinProtos) {
++		if (name ? (!strcmp(name, p.name) || !strcmp(name, p.alias)) : p.proto == num) {
++			resetProtoentStorage();
++			protoentStorage.p_name = strdup(p.name);
++			protoentStorage.p_aliases = static_cast<char **>(calloc(2, sizeof(char *)));
++			if (protoentStorage.p_aliases)
++				protoentStorage.p_aliases[0] = strdup(p.alias);
++			protoentStorage.p_proto = p.proto;
++			return &protoentStorage;
++		}
++	}
++	return nullptr;
++}
++
+ void resetProtoentStorage() {
+ 	if (protoentStorage.p_name) {
+ 		free(protoentStorage.p_name);
+@@ -529,7 +553,7 @@ struct protoent *getprotobyname(const char *name) {
+ 	if (!protoFd)
+ 		openProtoFd(0);
+ 	if (!protoFd)
+-		return nullptr;
++		return builtinProto(name, 0);
+ 
+ 	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
+ 	__ensure(e == 0);
+@@ -550,7 +574,7 @@ struct protoent *getprotobynumber(int num) {
+ 	if (!protoFd)
+ 		openProtoFd(0);
+ 	if (!protoFd)
+-		return nullptr;
++		return builtinProto(nullptr, num);
+ 
+ 	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
+ 	__ensure(e == 0);
+diff --git a/options/posix/generic/sys-mman.cpp b/options/posix/generic/sys-mman.cpp
+index 93b546f..31684ed 100644
+--- a/options/posix/generic/sys-mman.cpp
++++ b/options/posix/generic/sys-mman.cpp
+@@ -124,7 +124,11 @@ int shm_unlink(const char *name) {
+ 
+ #if __MLIBC_LINUX_OPTION
+ void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
+-	__ensure(flags == MREMAP_MAYMOVE);
++	// Banana OS: no MREMAP_FIXED; without MREMAP_MAYMOVE it stays where it is
++	if(flags & ~MREMAP_MAYMOVE) {
++		errno = EINVAL;
++		return (void *)-1;
++	}
+ 
+ 	void *window;
+ 	if(int e = mlibc::sysdep_or_enosys<VmRemap>(pointer, size, new_size, &window); e) {
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee..cb41d34 100644
+index cf503ee..90eca56 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
@@ -47,7 +275,33 @@ index cf503ee..cb41d34 100644
  extern "C" size_t __init_array_start[];
  extern "C" size_t __init_array_end[];
  extern "C" size_t __fini_array_start[];
-@@ -546,6 +547,18 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+@@ -246,6 +247,10 @@ SharedObject *ObjectRepository::injectStaticObject(frg::string_view name,
+ 	auto object = frg::construct<SharedObject>(getAllocator(),
+ 		name.data(), std::move(path), true, globalScope.get(), rts);
+ 	_fetchFromPhdrs(object, phdr_pointer, phdr_entry_size, num_phdrs, entry_pointer);
++	// Banana OS: a static program that exports symbols (sdk/mlibc.mk) has a
++	// dynamic section: read it, so the libraries it dlopens find them
++	if(object->dynamic)
++		_parseDynamic(object);
+ 
+ #if MLIBC_STATIC_BUILD
+ 	object->initArray = reinterpret_cast<InitFuncPtr*>(__init_array_start);
+@@ -376,6 +381,14 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 		mlibc::infoLogger() << "rtld: no rpath set for object" << frg::endlog;
+ 	}
+ 
++	// Banana OS: next to the library that needs it, as the SDK's own loader
++	// looks (an app's libraries in its own folder)
++	if (!res && origin && frg::string_view{origin->path}.find_last('/') != size_t(-1)) {
++		auto here = processRpath("$ORIGIN");
++		if (here)
++			res = trySharedObjectSetup(here.value().get<0>(), here.value().get<1>());
++	}
++
+ 	for(size_t i = 0; i < libraryPaths->size() && !res; i++) {
+ 		auto ldPath = (*libraryPaths)[i];
+ 		auto path = frg::string<MemoryAllocator>{getAllocator(), ldPath} + '/' + name;
+@@ -546,6 +559,18 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
  	frg::optional<ptrdiff_t> dynamic_offset;
  	frg::optional<ptrdiff_t> tls_offset;
  
@@ -66,3 +320,14 @@ index cf503ee..cb41d34 100644
  	// segments are already mapped, so we just have to find the dynamic section
  	for(size_t i = 0; i < phdr_count; i++) {
  		auto phdr = (elf_phdr *)((uintptr_t)phdr_pointer + i * phdr_entry_size);
+@@ -1628,6 +1653,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
+ 		return *version == candVersion;
+ 	};
+ 
++	// Banana OS: a program that exports nothing has no hash table
++	if (object->hashStyle == HashStyle::none)
++		return frg::optional<ObjectSymbol>{};
++
+ 	if (object->hashStyle == HashStyle::systemV) {
+ 		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
+ 		Elf64_Word num_buckets = hash_table[0];

@@ -134,8 +134,8 @@ way the SDK links an app.
   fields of its signal structs that clash with mlibc's `<signal.h>`.
 - **The SDK's examples** (step 2): `build.sh` builds 12 of them against
   mlibc into `build/examples` - hello, guess, threads, languages, clock,
-  mandel, mousetest, paint, tones, webview, systest, shelltest. posixtest
-  is not among them: it needs `<iconv.h>`, which mlibc does not have.
+  mandel, mousetest, paint, tones, webview, systest, shelltest (posixtest
+  came later: below).
 - **A third change to mlibc** (`mlibc.patch`): its allocator panicked when
   the system refused a mapping; it now returns 0, so `malloc` and `realloc`
   of an impossible size return NULL as C requires (systest checks that).
@@ -159,8 +159,7 @@ way the SDK links an app.
   makes `test/hello.c` the package `mlibc-hello`. The VM test installs
   that package with `pkg install`, finds it in `pkg list` and runs it by
   name (22 commands, all passed on build 534). Not in `mlibc.mk` yet:
-  `USE_GL` / `USE_GL3` / `USE_EGL` / `USE_CL`, and `dlopen` of a library
-  that uses the app's own symbols.
+  `USE_GL` / `USE_GL3` / `USE_EGL` / `USE_CL`.
 
   `banana.mk` and `banana-cc` themselves are unchanged on purpose for now:
   CI's caches (Ladybird's dependencies, Mesa, FFmpeg, the Unix ports) are
@@ -200,6 +199,46 @@ way the SDK links an app.
   checks: counters, semaphores, a thread waking an `epoll_wait`, a 20 ms
   periodic timer in an epoll set...) passes; the VM test is 32 commands.
 
-**Next:** `iconv`, then moving real ports (`ports/<name>` with `port.sh`)
-to mlibc one by one, then `banana-cc` itself when the big ports follow;
-`signalfd` and `inotify` when a port needs them.
+- **The SDK's posixtest runs on mlibc** (the 13th example): its 77 checks
+  pass, section by section, on build 540 - shared libraries (`dlopen`),
+  files, time, memory, processes, memory files and descriptors along
+  socket pairs, the C library's corners, terminals and bash. What it took:
+  - `iconv` (`extra/iconv.c`, from the SDK's: UTF-8, UTF-16/32, Latin-1,
+    ASCII), `<sys/syscall.h>` and `syscall()` for the calls programs make
+    directly (`extra/syscall.c`: read, write, mmap, futex, getrandom...;
+    the rest ENOSYS), `mbrtoc16` / `c16rtomb` (`extra/uchar16.c`).
+  - **`dlopen` of a library that calls back into the app**: `mlibc.mk`
+    now exports the app's functions and data and the C library's
+    (`--dynamic-list`, made from the objects and
+    `build/sysroot/lib/exports.syms`; `-Bsymbolic` keeps the program's own
+    calls plain relative relocations, all the system's loader does), and
+    mlibc's loader reads a static program's dynamic section. A library
+    finds the libraries it needs next to itself (`$ORIGIN`) first.
+  - New in `sysdeps/banana`: `memfd_create`, descriptors along socket pairs
+    (`SCM_RIGHTS` in `sendmsg` / `recvmsg`, `MSG_CTRUNC`), `truncate`,
+    `pselect`, CPU affinity, `pthread_kill` (`Tgkill`), `mremap` (shrinks
+    in place; does not grow, as the old library), `SEEK_DATA` /
+    `SEEK_HOLE`, `stat` of `/dev` names (as `sdk/lib/tty.c`), `mkdir`'s
+    `ENOTDIR` / `EACCES`, `FIONREAD` / `FIONBIO` on sockets, the mode a
+    new file gets (the umask, as `sdk/lib/posix.c`), `AT_PAGESZ` in the
+    auxiliary vector; `mmap` of a file copies it in unless it is a shared
+    memory file; timed waits and `nanosleep` wait the whole time (the
+    kernel's wait can end early on core 0), `nanosleep` ends with `EINTR`
+    when a handler ran; `EPOLLET` is edge-triggered now (as `sdk/lib/ufd.c`).
+  - In mlibc itself (`mlibc.patch`): text is UTF-8 in the C locale too (as
+    musl and the old library), a built-in table for `getprotobyname` (no
+    `/etc/protocols`), `getaddrinfo` asks the system's resolver (and knows
+    `localhost` and this machine's name), `forkpty`'s child lets go of the
+    master (else closing it sends no `SIGHUP`), errorcheck mutexes say
+    `EPERM` to an unlock by another thread, `getauxval` sets `ENOENT`,
+    `getspnam` says `ENOENT` without a shadow file, `<linux/version.h>` is
+    the SDK's.
+  - Two checks in posixtest assumed the old library's ways and now take
+    any C library's: `initstate` with `srandom`'s own state size, and
+    `getspnam` refused (`EACCES`) as well as missing.
+
+  The VM test runs it after the rest (38 commands).
+
+**Next:** moving real ports (`ports/<name>` with `port.sh`) to mlibc one by
+one, then `banana-cc` itself when the big ports follow; `signalfd` and
+`inotify` when a port needs them.

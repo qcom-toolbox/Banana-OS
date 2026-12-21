@@ -15,6 +15,7 @@ extern "C" {
 [[gnu::weak]] int __banana_ufd_close(int fd);
 [[gnu::weak]] int __banana_ufd_dup(int fd, int from, int cloexec, int *newfd);
 [[gnu::weak]] int __banana_ufd_poll(struct pollfd *fds, nfds_t n, int timeout, int *count);
+[[gnu::weak]] void __banana_ufd_rearm(int fd);
 [[gnu::weak]] int __banana_ufd_any(const struct pollfd *fds, nfds_t n);
 [[gnu::weak]] int __banana_ufd_fcntl(int fd, int cmd, long arg, int *result);
 [[gnu::weak]] int __banana_ufd_ioctl(int fd, unsigned long req, void *arg, int *result);

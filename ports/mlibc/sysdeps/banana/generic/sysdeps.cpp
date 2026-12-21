@@ -15,6 +15,7 @@
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -95,8 +96,11 @@ int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *re
 	if (banana::is_ufd(fd))
 		return __banana_ufd_write(fd, buf, size, ret);
 	long r = __banana->write(fd, buf, size);
-	if (r < 0)
+	if (r < 0) {
+		if (err_of(r) == EAGAIN && __banana_ufd_rearm)
+			__banana_ufd_rearm(fd);
 		return err_of(r);
+	}
 	*ret = r;
 	return 0;
 }
@@ -105,8 +109,11 @@ int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
 	if (banana::is_ufd(fd))
 		return __banana_ufd_read(fd, buf, size, ret);
 	long r = __banana->read(fd, buf, size);
-	if (r < 0)
+	if (r < 0) {
+		if (err_of(r) == EAGAIN && __banana_ufd_rearm)
+			__banana_ufd_rearm(fd);
 		return err_of(r);
+	}
 	*ret = r;
 	return 0;
 }
@@ -133,8 +140,18 @@ int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd)
 		return -r;
 	if (r < 0)
 		return why_not(path);
-	if ((flags & O_CREAT) && !there && (mode & 0777) != 0644 && BANANA_HAS(__banana, fs_fdattr))
-		__banana->fs_fdattr(r, 1, mode & 07777, 0);
+	// (as the SDK's library: only the others' read bits follow mode, the
+	// owner keeps read and write - an open(O_CREAT) without a mode passes
+	// whatever is there)
+	if ((flags & O_CREAT) && !there && BANANA_HAS(__banana, fs_fdattr)) {
+		mode_t um = 022;
+		sysdep<Umask>(022, &um);
+		mode_t old;
+		sysdep<Umask>(um, &old);
+		mode_t m = 0600 | (mode & ~um & 044);
+		if (m != 0644)
+			__banana->fs_fdattr(r, 1, m, 0);
+	}
 	if ((flags & O_CLOEXEC) && BANANA_HAS(__banana, fd_fcntl))
 		__banana->fd_fcntl(r, F_SETFD, FD_CLOEXEC);
 	if ((flags & O_NONBLOCK) && BANANA_HAS(__banana, fd_fcntl))
@@ -156,6 +173,20 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offse
 		return ESPIPE;
 	if (offset == 0 && whence == SEEK_SET && __banana_dir_rewind(fd)) {
 		*new_offset = 0;
+		return 0;
+	}
+	// SEEK_DATA / SEEK_HOLE: no file here has holes - all of it is data, and
+	// the one hole is at its end (as Linux on a file system without them)
+	if (whence == SEEK_DATA || whence == SEEK_HOLE) {
+		struct stat st;
+		if (int e = sysdep<Stat>(fsfd_target::fd, fd, "", 0, &st))
+			return e;
+		if (offset < 0 || offset >= st.st_size)
+			return ENXIO;
+		off_t to = whence == SEEK_DATA ? offset : st.st_size;
+		if (__banana->seek(fd, to, SEEK_SET) < 0)
+			return EINVAL;
+		*new_offset = to;
 		return 0;
 	}
 	long r = __banana->seek(fd, offset, whence);
@@ -194,6 +225,68 @@ int fd_stat_other(int fd, struct stat *st) {
 	}
 	return 0;
 }
+// a /dev device's stat, as the SDK's own library (sdk/lib/tty.c): 0, or -1
+// if path names none (the kernel's file systems do not have /dev)
+int dev_stat(const char *path, struct stat *st) {
+	static const struct { const char *name; unsigned mode, major, minor; } devs[] = {
+		{"null", S_IFCHR | 0666, 1, 3}, {"zero", S_IFCHR | 0666, 1, 5}, {"full", S_IFCHR | 0666, 1, 7},
+		{"random", S_IFCHR | 0666, 1, 8}, {"urandom", S_IFCHR | 0666, 1, 9}, {"tty", S_IFCHR | 0666, 5, 0},
+		{"console", S_IFCHR | 0600, 5, 1}, {"ptmx", S_IFCHR | 0666, 5, 2}, {"pts", S_IFDIR | 0755, 0, 0},
+		{"fd", S_IFDIR | 0755, 0, 0},
+	};
+	if (strncmp(path, "/dev/", 5))
+		return -1;
+	char nb[64];
+	size_t l = strlen(path + 5);
+	if (l >= sizeof(nb))
+		return -1;
+	memcpy(nb, path + 5, l + 1);
+	while (l > 0 && nb[l - 1] == '/')
+		nb[--l] = 0;
+	const char *n = nb;
+	// /dev/fd/N, /dev/stdin...: what descriptor N is
+	int fdn = !strcmp(n, "stdin") ? 0 : !strcmp(n, "stdout") ? 1 : !strcmp(n, "stderr") ? 2 : -1;
+	if (fdn < 0 && !strncmp(n, "fd/", 3) && n[3] >= '0' && n[3] <= '9') {
+		fdn = 0;
+		for (const char *c = n + 3; *c; c++) {
+			if (*c < '0' || *c > '9' || fdn > 100000)
+				return -1;
+			fdn = fdn * 10 + (*c - '0');
+		}
+	}
+	if (fdn >= 0)
+		return sysdep<Stat>(fsfd_target::fd, fdn, "", 0, st) ? -1 : 0;
+	memset(st, 0, sizeof(*st));
+	st->st_nlink = 1;
+	st->st_blksize = 4096;
+	for (auto &d : devs) {
+		if (strcmp(n, d.name))
+			continue;
+		st->st_mode = d.mode;
+		st->st_rdev = (d.major << 8) | d.minor;
+		st->st_ino = 1000 + st->st_rdev;
+		st->st_dev = 5;
+		return 0;
+	}
+	// the consoles: tty1..6, ttyS0; the ptys: pts/N (there, and not locked)
+	unsigned rdev = 0;
+	if (!strncmp(n, "tty", 3) && ((n[3] >= '0' && n[3] <= '6' && !n[4]) || !strcmp(n + 3, "S0")))
+		rdev = (4u << 8) | (n[3] == 'S' ? 64u : (unsigned)(n[3] - '0'));
+	else if (!strncmp(n, "pts/", 4) && n[4] >= '0' && n[4] <= '9')
+		rdev = (136u << 8) | (unsigned)strtol(n + 4, nullptr, 10);
+	else
+		return -1;
+	int fd = __banana->open(path, BANANA_O_READ | BANANA_O_WRITE | BANANA_O_NOCTTY);
+	if (fd < 0)
+		return -1;
+	__banana->close(fd);
+	st->st_mode = S_IFCHR | 0620;
+	st->st_rdev = rdev;
+	st->st_ino = 1000 + rdev;
+	st->st_dev = 5;
+	st->st_uid = st->st_gid = 1000;
+	return 0;
+}
 } // namespace
 
 int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *out) {
@@ -209,12 +302,17 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 			return fd_stat_other(fd, out);  // a pipe, a terminal, a socket...
 	} else {
 		char full[1024];
-		if (fsfdt == fsfd_target::path)
-			r = __banana->fs_ustat(path, !(flags & AT_SYMLINK_NOFOLLOW), &st);
-		else if (banana::at_path(fd, path, full, sizeof(full)))
-			r = __banana->fs_ustat(full, !(flags & AT_SYMLINK_NOFOLLOW), &st);
-		else
-			return path ? EBADF : EFAULT;
+		const char *p = path;
+		if (fsfdt != fsfd_target::path) {
+			if (!banana::at_path(fd, path, full, sizeof(full)))
+				return path ? EBADF : EFAULT;
+			p = full;
+		}
+		if (!p)
+			return EFAULT;
+		if (!strncmp(p, "/dev/", 5) && dev_stat(p, out) == 0)
+			return 0;
+		r = __banana->fs_ustat(p, !(flags & AT_SYMLINK_NOFOLLOW), &st);
 	}
 	if (r < 0)
 		return -r;
@@ -264,18 +362,69 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
 	return __banana->vm_unmap(pointer, size) == 0 ? 0 : EINVAL;
 }
 
+// mremap: a mapping shrinks where it is; it does not grow (ENOMEM), as the
+// system's own C library (the kernel moves no mappings)
+int Sysdeps<VmRemap>::operator()(void *pointer, size_t size, size_t new_size, void **window) {
+	uintptr_t a = (uintptr_t)pointer;
+	if ((a & 4095) || !new_size)
+		return EINVAL;
+	size_t o = (size + 4095) & ~(size_t)4095, n = (new_size + 4095) & ~(size_t)4095;
+	if (n < o) {
+		if (int e = sysdep<VmUnmap>((char *)pointer + n, o - n))
+			return e;
+	} else if (n > o) {
+		return ENOMEM;
+	}
+	*window = pointer;
+	return 0;
+}
+
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
 	int bf = (flags & MAP_FIXED) ? BANANA_MAP_FIXED : 0;
 	if (!(flags & MAP_ANONYMOUS)) {
-		if (!BANANA_HAS(__banana, vm_map_fd))
-			return ENODEV;
-		long r = __banana->vm_map_fd(hint, size, prot_of(prot), bf, fd, (unsigned long long)offset);
-		if (r < 0 && r > -4096)
-			return (int)-r;
-		*window = (void *)r;
+		if (fd < 0)
+			return EBADF;
+		// a memory file (memfd_create), shared: the same pages as every
+		// other mapping of it
+		if ((flags & MAP_SHARED) && !(flags & MAP_FIXED) && BANANA_HAS(__banana, vm_map_fd)) {
+			long r = __banana->vm_map_fd(hint, size, prot_of(prot), 0, fd, (unsigned long long)offset);
+			if (r > 0) {
+				*window = (void *)r;
+				return 0;
+			}
+			if (r != -19)
+				return r < 0 && r > -4096 ? (int)-r : ENOMEM;
+		}
+		// any other file is read in (as the SDK's library does, sdk/lib/mman.c):
+		// writable until then, zeros past its end
+		int want = prot_of(prot), first = want | BANANA_PROT_READ | BANANA_PROT_WRITE;
+		void *p = __banana->vm_map(hint, size, first, bf);
+		if (!p && (flags & MAP_FIXED)) {
+			__banana->vm_unmap(hint, size);
+			p = __banana->vm_map(hint, size, first, bf);
+		}
+		if (!p)
+			return ENOMEM;
+		size_t got = 0;
+		while (got < size) {
+			ssize_t n = 0;
+			size_t part = size - got > (1u << 20) ? (1u << 20) : size - got;
+			if (Sysdeps<Pread>{}(fd, (char *)p + got, part, offset + (off_t)got, &n) || n <= 0)
+				break;
+			got += (size_t)n;
+		}
+		if (first != want)
+			__banana->vm_protect(p, size, want);
+		*window = p;
 		return 0;
 	}
 	void *p = __banana->vm_map(hint, size, prot_of(prot), bf);
+	if (!p && (flags & MAP_FIXED)) {
+		// over what is mapped there (a reservation dlopen made, as Linux
+		// allows): taken away first
+		__banana->vm_unmap(hint, size);
+		p = __banana->vm_map(hint, size, prot_of(prot), bf);
+	}
 	if (!p)
 		return ENOMEM;
 	*window = p;
@@ -307,15 +456,27 @@ int Sysdeps<PosixMadvise>::operator()(void *, size_t, int) {
 	return 0;
 }
 
+// (a timed wait ends at its deadline on the clock, never before: the
+// system's whole-millisecond wait can end up to a tick early on some cores)
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
-	int ms = -1;
-	if (time) {
-		long long t = (long long)time->tv_sec * 1000 + (time->tv_nsec + 999999) / 1000000;
-		ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
+	if (!time) {
+		if (__atomic_load_n(pointer, __ATOMIC_SEQ_CST) != expected)
+			return EAGAIN;
+		__banana->wait(pointer, expected, -1);
+		return 0;
 	}
-	if (__atomic_load_n(pointer, __ATOMIC_SEQ_CST) != expected)
-		return EAGAIN;
-	return __banana->wait(pointer, expected, ms) == 1 ? ETIMEDOUT : 0;
+	long long end = (long long)uptime_ns() + (long long)time->tv_sec * 1000000000ll + time->tv_nsec;
+	for (;;) {
+		long long left = end - (long long)uptime_ns();
+		if (left <= 0)
+			return ETIMEDOUT;
+		long long t = (left + 999999) / 1000000;
+		int ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
+		if (__atomic_load_n(pointer, __ATOMIC_SEQ_CST) != expected)
+			return EAGAIN;
+		if (__banana->wait(pointer, expected, ms) != 1)
+			return 0;
+	}
 }
 
 int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
@@ -331,11 +492,22 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 }
 
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
-	long long ms = (long long)*secs * 1000 + (*nanos + 999999) / 1000000;
-	while (ms > 0) {
-		unsigned int part = ms > 0x7fffffff ? 0x7fffffffu : (unsigned int)ms;
-		__banana->sleep_ms(part);
-		ms -= part;
+	long long end = (long long)uptime_ns() + (long long)*secs * 1000000000ll + *nanos;
+	for (;;) {
+		long long left = end - (long long)uptime_ns();
+		if (left <= 0)
+			break;
+		long long ms = (left + 999999) / 1000000;
+		unsigned long h = __banana_sig_handled;
+		__banana->sleep_ms(ms > 0x7fffffff ? 0x7fffffffu : (unsigned int)ms);
+		if (__banana_sig_handled != h) {     // a signal handler ran: EINTR, what is left
+			left = end - (long long)uptime_ns();
+			if (left <= 0)
+				break;
+			*secs = left / 1000000000ll;
+			*nanos = left % 1000000000ll;
+			return EINTR;
+		}
 	}
 	*secs = 0;
 	*nanos = 0;

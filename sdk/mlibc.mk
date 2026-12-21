@@ -60,7 +60,7 @@ APP_CFLAGS = -m64 -march=x86-64 -mtune=generic -mno-red-zone -mcmodel=small \
              -O2 -Wall -Wextra $(CFLAGS)
 APP_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
               -z noseparate-code --hash-style=sysv -e _banana_start -s $(LDFLAGS)
-MLIBC_FILES = $(MLIBC)/lib/crt1.o $(MLIBC)/lib/libc.a $(MLIBC)/lib/libbanana.a
+MLIBC_FILES = $(MLIBC)/lib/crt1.o $(MLIBC)/lib/libc.a $(MLIBC)/lib/libbanana.a $(MLIBC)/lib/exports.syms
 
 OBJS = $(patsubst %.c,$(BUILD)/mlibc/%.o,$(notdir $(SRCS)))
 vpath %.c $(sort $(dir $(SRCS)))
@@ -77,8 +77,18 @@ $(BUILD)/mlibc/%.o: %.c $(MLIBC_FILES)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(BUILD)/app-x86_64: $(OBJS) $(MLIBC_FILES)
-	$(LD) $(APP_LDFLAGS) -o $@ $(MLIBC)/lib/crt1.o $(OBJS) $(LIBS) \
+# the app's functions and data and the C library's, exported (as banana.mk's
+# __exports.c): a library it dlopens finds them. Not __thread variables (the
+# system's loader does no TLS relocations); -Bsymbolic: the program's own
+# calls stay its own (plain relative relocations)
+$(BUILD)/mlibc/exports.list: $(OBJS) $(MLIBC)/lib/exports.syms
+	@mkdir -p $(dir $@)
+	@{ echo '{'; { for o in $(OBJS); do readelf -Ws $$o | \
+	    awk '$$7 != "UND" && ($$5 == "GLOBAL" || $$5 == "WEAK") && ($$4 == "FUNC" || $$4 == "OBJECT") { print $$8 }'; \
+	  done; cat $(MLIBC)/lib/exports.syms; } | sort -u | sed 's/.*/  &;/'; echo '};'; } > $@
+
+$(BUILD)/app-x86_64: $(OBJS) $(MLIBC_FILES) $(BUILD)/mlibc/exports.list
+	$(LD) $(APP_LDFLAGS) -Bsymbolic --dynamic-list=$(BUILD)/mlibc/exports.list -o $@ $(MLIBC)/lib/crt1.o $(OBJS) $(LIBS) \
 	    --start-group $(MLIBC)/lib/libbanana.a $(MLIBC)/lib/libc.a $(MLIBC_LIBGCC) --end-group
 
 sq = $(subst ','\'',$(1))

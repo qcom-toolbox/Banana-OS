@@ -9,6 +9,8 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <signal.h>
 
+extern "C" volatile unsigned long __banana_sig_handled = 0;
+
 namespace {
 
 using banana::err;
@@ -40,6 +42,7 @@ template<typename T> T at(const void *p, size_t off) {
 void entry(int sig, void *binfo, void *uc) {
 	if (sig < 1 || sig > 64)
 		return;
+	__atomic_fetch_add(&__banana_sig_handled, 1, __ATOMIC_RELAXED);
 	struct sigaction a = g_act[sig];
 	if (a.sa_handler == SIG_DFL || a.sa_handler == SIG_IGN)
 		return;

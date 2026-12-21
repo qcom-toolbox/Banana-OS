@@ -2,6 +2,9 @@
 // Sockets (API version 18: Linux's constants and struct sockaddr; -errno)
 // and poll.
 #include "common.hpp"
+#include <strings.h>
+#include <sys/select.h>
+#include <signal.h>
 #include "ufd.hpp"
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
@@ -75,7 +78,32 @@ int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr_ptr, s
 	return 0;
 }
 
+// the descriptors of a message's SCM_RIGHTS parts (at most BANANA_FDS_MAX): how many, -1 bad
+static int rights_of(const struct msghdr *m, int *fds) {
+	int n = 0;
+	if (!m->msg_control || m->msg_controllen < sizeof(struct cmsghdr))
+		return 0;
+	for (struct cmsghdr *c = CMSG_FIRSTHDR(m); c; c = CMSG_NXTHDR(const_cast<struct msghdr *>(m), c)) {
+		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS)
+			continue;
+		if (c->cmsg_len < CMSG_LEN(0))
+			return -1;
+		size_t k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		if (n + k > BANANA_FDS_MAX)
+			return -1;
+		memcpy(fds + n, CMSG_DATA(c), k * sizeof(int));
+		n += (int)k;
+	}
+	return n;
+}
+
 int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
+	int fds[BANANA_FDS_MAX];
+	int nfds = rights_of(hdr, fds);
+	if (nfds < 0)
+		return EINVAL;
+	if (nfds && (!BANANA_HAS(__banana, fd_sendfds) || !__banana->fd_sendfds))
+		return EOPNOTSUPP;
 	const void *buf;
 	size_t n;
 	frg::vector<char, MemoryAllocator> joined{getAllocator()};
@@ -92,9 +120,13 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 		}
 		buf = joined.data();
 	}
-	long r = __banana->sock_send(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
-	if (r < 0)
+	long r = nfds ? __banana->fd_sendfds(fd, buf, n, fds, nfds, flags)
+	              : __banana->sock_send(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
+	if (r < 0) {
+		if (err(r, EPIPE) == EAGAIN && __banana_ufd_rearm)
+			__banana_ufd_rearm(fd);
 		return err(r, EPIPE);
+	}
 	*length = r;
 	return 0;
 }
@@ -102,7 +134,35 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t *length) {
 	int salen = (int)hdr->msg_namelen;
 	long r;
-	if (hdr->msg_iovlen == 1) {
+	// a socket pair's descriptors (SCM_RIGHTS), where the caller has room for some
+	int fds[BANANA_FDS_MAX], nfds = 0, room = 0;
+	if (hdr->msg_control && hdr->msg_controllen >= CMSG_LEN(sizeof(int)))
+		room = (int)((hdr->msg_controllen - CMSG_LEN(0)) / sizeof(int));
+	if (room > BANANA_FDS_MAX)
+		room = BANANA_FDS_MAX;
+	r = -88;
+	if (hdr->msg_control && BANANA_HAS(__banana, fd_recvfds) && __banana->fd_recvfds && fd < 256) {
+		size_t n = iov_total(hdr);
+		frg::vector<char, MemoryAllocator> joined{getAllocator()};
+		joined.resize(n ? n : 1);
+		nfds = room;
+		r = __banana->fd_recvfds(fd, joined.data(), n, fds, &nfds, flags & ~MSG_CMSG_CLOEXEC);
+		if (r == -88 || r == -95) {
+			nfds = 0;
+			r = -88;            // (not a socket pair: as recv)
+		} else if (r >= 0) {
+			size_t k = 0;
+			for (size_t i = 0; i < (size_t)hdr->msg_iovlen && k < (size_t)r; i++) {
+				size_t c = hdr->msg_iov[i].iov_len < (size_t)r - k ? hdr->msg_iov[i].iov_len : (size_t)r - k;
+				memcpy(hdr->msg_iov[i].iov_base, joined.data() + k, c);
+				k += c;
+			}
+			salen = 0;
+		}
+	}
+	if (r != -88) {
+		// (done above)
+	} else if (hdr->msg_iovlen == 1) {
 		r = __banana->sock_recv(fd, hdr->msg_iov[0].iov_base, hdr->msg_iov[0].iov_len, flags,
 				hdr->msg_name, hdr->msg_name ? &salen : nullptr);
 	} else {
@@ -117,12 +177,32 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 			k += c;
 		}
 	}
-	if (r < 0)
+	if (r < 0) {
+		if (err(r, ECONNRESET) == EAGAIN && __banana_ufd_rearm)
+			__banana_ufd_rearm(fd);
 		return err(r, ECONNRESET);
+	}
 	if (hdr->msg_name)
 		hdr->msg_namelen = (socklen_t)salen;
-	hdr->msg_controllen = 0;
 	hdr->msg_flags = 0;
+	int got = nfds & ~BANANA_FDS_TRUNC;
+	if (nfds & BANANA_FDS_TRUNC)
+		hdr->msg_flags |= MSG_CTRUNC;
+	if (got > 0) {
+		struct cmsghdr *c = (struct cmsghdr *)hdr->msg_control;
+		c->cmsg_len = CMSG_LEN((size_t)got * sizeof(int));
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		memcpy(CMSG_DATA(c), fds, (size_t)got * sizeof(int));
+		size_t space = CMSG_SPACE((size_t)got * sizeof(int));
+		if (space < hdr->msg_controllen)
+			hdr->msg_controllen = space;
+		if (flags & MSG_CMSG_CLOEXEC)
+			for (int i = 0; i < got; i++)
+				__banana->fd_fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+	} else {
+		hdr->msg_controllen = 0;
+	}
 	*length = r;
 	return 0;
 }
@@ -175,4 +255,85 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 	return 0;
 }
 
+// select / pselect over poll (as the SDK's library: sdk/lib/socket.c), the
+// signal mask set around the wait
+int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_set, fd_set *except_set,
+                                 const struct timespec *timeout, const sigset_t *sigmask, int *num_events) {
+	struct pollfd pf[64];
+	int map[64], k = 0;
+	for (int fd = 0; fd < num_fds && fd < FD_SETSIZE; fd++) {
+		short ev = 0;
+		if (read_set && FD_ISSET(fd, read_set))
+			ev |= POLLIN;
+		if (write_set && FD_ISSET(fd, write_set))
+			ev |= POLLOUT;
+		if (except_set && FD_ISSET(fd, except_set))
+			ev |= POLLPRI;
+		if (!ev)
+			continue;
+		if (k == 64)
+			return EINVAL;
+		pf[k] = {fd, ev, 0};
+		map[k++] = fd;
+	}
+	int ms = -1;
+	if (timeout) {
+		long long t = (long long)timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000;
+		ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
+	}
+	sigset_t old;
+	if (sigmask)
+		sysdep<Sigprocmask>(SIG_SETMASK, sigmask, &old);
+	int r = 0, e = Sysdeps<Poll>{}(pf, (nfds_t)k, ms, &r);
+	if (sigmask)
+		sysdep<Sigprocmask>(SIG_SETMASK, &old, nullptr);
+	if (e)
+		return e;
+	if (read_set)
+		FD_ZERO(read_set);
+	if (write_set)
+		FD_ZERO(write_set);
+	if (except_set)
+		FD_ZERO(except_set);
+	int count = 0;
+	for (int i = 0; i < k; i++) {
+		short rv = pf[i].revents;
+		if (read_set && (rv & (POLLIN | POLLHUP | POLLERR))) {
+			FD_SET(map[i], read_set);
+			count++;
+		}
+		if (write_set && (rv & (POLLOUT | POLLERR))) {
+			FD_SET(map[i], write_set);
+			count++;
+		}
+		if (except_set && (rv & POLLPRI)) {
+			FD_SET(map[i], except_set);
+			count++;
+		}
+	}
+	*num_events = count;
+	return 0;
+}
+
 } // namespace mlibc
+
+// mlibc's getaddrinfo asks this before its own DNS query (mlibc.patch,
+// lookup.cpp): the system's resolver (DNS, dotted names, localhost and this
+// host's name), IPv4
+extern "C" int gethostname(char *name, size_t len);
+extern "C" int __banana_resolve4(const char *name, unsigned char *ip) {
+	// what /etc/hosts says on Linux: localhost, and this machine's own name
+	// (Java's InetAddress.getLocalHost)
+	char self[64];
+	if (!strcasecmp(name, "localhost") || !strcasecmp(name, "localhost.localdomain") ||
+	    (gethostname(self, sizeof(self)) == 0 && !strcasecmp(name, self))) {
+		ip[0] = 127;
+		ip[1] = ip[2] = 0;
+		ip[3] = 1;
+		return 0;
+	}
+	if (!BANANA_HAS(__banana, resolve))
+		return -1;
+	return __banana->resolve(name, ip) == 0 ? 0 : -1;
+}
+

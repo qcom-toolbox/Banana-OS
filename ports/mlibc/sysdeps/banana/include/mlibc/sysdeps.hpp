@@ -77,6 +77,9 @@ struct BananaSysdepTags :
 	Access,
 	Faccessat,
 	Ftruncate,
+	Truncate,
+	MemfdCreate,
+	VmRemap,
 	Fsync,
 	Utimensat,
 	Umask,
@@ -123,7 +126,11 @@ struct BananaSysdepTags :
 	TimerfdGettime,
 	EpollCreate,
 	EpollCtl,
-	EpollPwait
+	EpollPwait,
+	Pselect,
+	GetAffinity,
+	SetAffinity,
+	Tgkill
 {};
 
 template<typename Tag>

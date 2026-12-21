@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Processes (Banana OS's Unix processes, API version 26) and who runs them.
 #include "common.hpp"
+#include <sched.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <sys/resource.h>
@@ -150,4 +151,45 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	return EINVAL;                       // (mlibc's own answer)
 }
 
+// which cores (the system's sched_affinity): pid 0 the calling thread, this
+// process's id its main thread, another process: ESRCH
+namespace {
+int aff_id(pid_t pid) { return pid == 0 ? -1 : pid == __banana->app_id() ? 0 : -2; }
+} // namespace
+
+int Sysdeps<GetAffinity>::operator()(pid_t pid, size_t cpusetsize, cpu_set_t *mask) {
+	int id = aff_id(pid);
+	if (id < -1)
+		return ESRCH;
+	unsigned long long m = 0;
+	if (BANANA_HAS(__banana, sched_affinity)) {
+		int r = __banana->sched_affinity(id, 0, &m);
+		if (r < 0)
+			return -r;
+	} else {
+		int n = __banana->cpu_count();
+		m = n >= 64 ? ~0ull : (1ull << n) - 1;
+	}
+	memset(mask, 0, cpusetsize);
+	for (int c = 0; c < 64 && (size_t)c < cpusetsize * 8; c++)
+		if ((m >> c) & 1)
+			reinterpret_cast<unsigned char *>(mask)[c / 8] |= (unsigned char)(1u << (c % 8));
+	return 0;
+}
+
+int Sysdeps<SetAffinity>::operator()(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
+	int id = aff_id(pid);
+	if (id < -1)
+		return ESRCH;
+	unsigned long long m = 0;
+	for (int c = 0; c < 64 && (size_t)c < cpusetsize * 8; c++)
+		if ((reinterpret_cast<const unsigned char *>(mask)[c / 8] >> (c % 8)) & 1)
+			m |= 1ull << c;
+	if (!BANANA_HAS(__banana, sched_affinity))
+		return m ? 0 : EINVAL;
+	int r = __banana->sched_affinity(id, 1, &m);
+	return r < 0 ? -r : 0;
+}
+
 } // namespace mlibc
+

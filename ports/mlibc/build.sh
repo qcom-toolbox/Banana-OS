@@ -75,6 +75,42 @@ rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
 cp -r "$KH/linux" "$KH/asm" "$KH/asm-generic" "$SYSROOT/include/"
 
+# what mlibc has not and the SDK's library has, added to libc.a: iconv
+# (extra/iconv.c, the SDK's own: UTF-8, ASCII, Latin-1, UTF-16, UTF-32)
+cp "$D/extra/iconv.h" "$SYSROOT/include/iconv.h"
+gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -nostdinc \
+    -isystem "$SYSROOT/include" -isystem "$(gcc -print-file-name=include)" -D_GNU_SOURCE \
+    -fno-stack-protector -o "$B/iconv.o" "$D/extra/iconv.c"
+# and syscall() with <sys/syscall.h> (SYS_x for each of Linux's __NR_x: the
+# calls ported code asks for by number; extra/syscall.c does the few the SDK
+# does, the rest fail with ENOSYS)
+{
+    echo "/* made by ports/mlibc/build.sh from <asm/unistd_64.h> */"
+    echo "#ifndef _SYS_SYSCALL_H"
+    echo "#define _SYS_SYSCALL_H"
+    echo "#include <asm/unistd.h>"
+    sed -n 's/^#define __NR_\([a-z0-9_]*\) .*/#define SYS_\1 __NR_\1/p' "$SYSROOT/include/asm/unistd_64.h"
+    echo "#ifdef __cplusplus"
+    echo "extern \"C\" {"
+    echo "#endif"
+    echo "long syscall(long number, ...);"
+    echo "#ifdef __cplusplus"
+    echo "}"
+    echo "#endif"
+    echo "#endif"
+} > "$SYSROOT/include/sys/syscall.h"
+# and mbrtoc16 / c16rtomb (C11 <uchar.h>), over mlibc's 32-bit ones
+sed -i 's|^size_t mbrtoc32(.*|&\nsize_t c16rtomb(char *__restrict __s, char16_t __c16, mbstate_t *__restrict __ps);\nsize_t mbrtoc16(char16_t *__restrict __pc16, const char *__restrict __pmb, size_t __max, mbstate_t *__restrict __ps);|' \
+    "$SYSROOT/include/uchar.h"
+for x in syscall uchar16; do
+    gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -nostdinc \
+        -isystem "$SYSROOT/include" -isystem "$(gcc -print-file-name=include)" -D_GNU_SOURCE \
+        -fno-stack-protector -o "$B/$x.o" "$D/extra/$x.c"
+done
+ar rcs "$SYSROOT/lib/libc.a" "$B/iconv.o" "$B/syscall.o" "$B/uchar16.o"
+# <linux/version.h>: Banana OS is no Linux; as the SDK's own (sdk/include)
+cp "$ROOT/sdk/include/linux/version.h" "$SYSROOT/include/linux/version.h"
+
 # the SDK's own API for apps (banana.h: windows, drawing, sound, the web
 # view...) over the same table, as a library of its own: libbanana.a
 cp "$ROOT/sdk/include/banana.h" "$SYSROOT/include/banana.h"
@@ -84,6 +120,11 @@ gcc -c $CFLAGS -o "$B/banana.o" "$ROOT/sdk/lib/banana.c"
 gcc -c $CFLAGS -o "$B/banana-glue.o" "$D/banana-glue.c"
 rm -f "$SYSROOT/lib/libbanana.a"
 ar rcs "$SYSROOT/lib/libbanana.a" "$B/banana.o" "$B/banana-glue.o"
+# what an app built with sdk/mlibc.mk exports for the libraries it dlopens:
+# the C library's functions and data (not its __thread variables)
+readelf -Ws "$SYSROOT/lib/libc.a" "$SYSROOT/lib/libbanana.a" 2>/dev/null | \
+    awk '$7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && ($4 == "FUNC" || $4 == "OBJECT") && $8 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $8 }' | \
+    sort -u > "$SYSROOT/lib/exports.syms"
 
 # C++ (tools/banana-mlibc-c++): what GNU libstdc++, made for glibc, expects of
 # the C library - a header put before everything, and cxxcompat.o
@@ -110,12 +151,10 @@ done
 # library, built as apps with the SDK's mlibc.mk (each Makefile with
 # mlibc.mk in banana.mk's place): build/examples/NAME.bpk, and NAME.elf the
 # program alone (tools/test_mlibc_vm.py runs them); then test/hello as the
-# package mlibc-hello. posixtest is not among them yet: it wants <iconv.h>,
-# which mlibc has not.
+# package mlibc-hello.
 mkdir -p "$B/examples"
-for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest; do
-    sed '/^include .*banana\.mk/d' "$ROOT/sdk/examples/$n/Makefile" > "$B/examples/$n.mk"
-    echo "include $ROOT/sdk/mlibc.mk" >> "$B/examples/$n.mk"
+for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest posixtest; do
+    sed "s|^include .*banana\\.mk|include $ROOT/sdk/mlibc.mk|" "$ROOT/sdk/examples/$n/Makefile" > "$B/examples/$n.mk"
     make -s -C "$ROOT/sdk/examples/$n" -f "$B/examples/$n.mk" MLIBC="$SYSROOT" \
         BUILD="$B/examples/$n" OUT="$B/examples/$n.bpk" > /dev/null
     cp "$B/examples/$n/app-x86_64" "$B/examples/$n.elf"

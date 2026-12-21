@@ -171,13 +171,7 @@ char *dgettext(const char *d, const char *s) { (void)d; return (char *)s; }
 char *bindtextdomain(const char *d, const char *p) { (void)d; (void)p; return "/"; }
 char *bind_textdomain_codeset(const char *d, const char *c) { (void)d; return (char *)(c ? c : "UTF-8"); }
 
-/* no iconv yet (codecvt's conversions other than UTF-8 use it): refused */
-typedef void *iconv_t;
-iconv_t iconv_open(const char *to, const char *from) { (void)to; (void)from; errno = EINVAL; return (iconv_t)-1; }
-size_t iconv(iconv_t cd, char **in, size_t *inleft, char **out, size_t *outleft) {
-	(void)cd; (void)in; (void)inleft; (void)out; (void)outleft; errno = EBADF; return (size_t)-1;
-}
-int iconv_close(iconv_t cd) { (void)cd; return 0; }
+/* (iconv: in libc.a, extra/iconv.c) */
 
 /* glibc's _FORTIFY_SOURCE checks: a libstdc++.a built with it (Ubuntu's)
  * calls these - the bound checked, then the plain function */
@@ -231,50 +225,4 @@ uint32_t arc4random(void) {
 	return n;
 }
 
-/* syscall(): libstdc++ waits on atomics (std::atomic::wait, call_once,
- * semaphores) with Linux's futex, and asks gettid; the rest is refused */
-long syscall(long nr, ...) {
-	va_list a;
-	va_start(a, nr);
-	if (nr == 186) {                        /* SYS_gettid */
-		va_end(a);
-		return __banana->thread_id() ? __banana->thread_id() + 0x20000000 : __banana->app_id();
-	}
-	if (nr != 202) {                        /* SYS_futex */
-		va_end(a);
-		errno = ENOSYS;
-		return -1;
-	}
-	volatile int *addr = va_arg(a, volatile int *);
-	int op = va_arg(a, int);
-	int val = va_arg(a, int);
-	const struct timespec *ts = va_arg(a, const struct timespec *);
-	va_end(a);
-	int cmd = op & ~(128 | 256);            /* FUTEX_PRIVATE_FLAG, FUTEX_CLOCK_REALTIME */
-	if (cmd == 1 || cmd == 10)              /* FUTEX_WAKE, FUTEX_WAKE_BITSET */
-		return __banana->wake(addr, val), 0;
-	if (cmd != 0 && cmd != 9) {             /* FUTEX_WAIT, FUTEX_WAIT_BITSET */
-		errno = ENOSYS;
-		return -1;
-	}
-	int ms = -1;
-	if (ts) {
-		long long t = (long long)ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000;
-		if (cmd == 9) {                     /* an absolute time */
-			struct timespec now;
-			clock_gettime(op & 256 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
-			t -= (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-			if (t < 0) t = 0;
-		}
-		ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
-	}
-	if (__atomic_load_n(addr, __ATOMIC_SEQ_CST) != val) {
-		errno = EAGAIN;
-		return -1;
-	}
-	if (__banana->wait(addr, val, ms) == 1) {
-		errno = ETIMEDOUT;
-		return -1;
-	}
-	return 0;
-}
+/* (syscall(): in libc.a, extra/syscall.c) */

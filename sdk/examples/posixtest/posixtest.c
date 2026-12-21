@@ -2059,7 +2059,7 @@ static void t_libc(void) {
     long a = random(), b = random();
     srandom(42);
     int same = random() == a && random() == b;
-    char state[64];
+    char state[128];                                   /* (srandom's own size: the same numbers) */
     char* old = initstate(42, state, sizeof state);
     long c = random();
     setstate(old);
@@ -2104,7 +2104,7 @@ static void t_libc(void) {
     fesetenv(FE_DFL_ENV);
     check("fesetenv(FE_DFL_ENV)", up == FE_UPWARD && fegetround() == FE_TONEAREST, NULL);
     errno = 0;
-    check("getspnam: no shadow file", !getspnam("root") && errno == ENOENT, NULL);
+    check("getspnam: no shadow file (or none to read)", !getspnam("root") && (errno == ENOENT || errno == EACCES), NULL);
     check("constructors run before main, given argc", g_ctor_argc >= 1, NULL);
     {
         /* F_GETLK: no lock in the way of a write lock (SQLite asks first) */
