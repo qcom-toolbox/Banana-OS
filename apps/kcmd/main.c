@@ -168,6 +168,10 @@ int main(int argc, char** argv) {
         me = argv[1];
         first = 1;
     }
+    if (argc == first + 2 && !strcmp(argv[first + 1], "--help")) {      /* its page (apps/help) */
+        char* h[] = { "help", (char*)me, NULL };
+        execv("/bin/help", h);
+    }
     if (!strcmp(me, "doas")) return doas_main(argc - first, argv + first);
     if (!strcmp(me, "su")) return su_main(argc - first, argv + first);
     if (!BANANA_HAS(__banana, kcmd)) { fprintf(stderr, "%s: this system cannot run its commands for programs (API 30)\n", me); return 126; }

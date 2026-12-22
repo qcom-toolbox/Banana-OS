@@ -291,12 +291,24 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    `httpd start`, `rdpd start` and Settings ask init too (`kernel/svc.c`).
    There are no named sockets yet, so a request is a file,
    `/run/init/NAME.want`, and a SIGHUP; `NAME.state` is the answer.
-   Test: `tools/test_init_vm.py`. Not init's yet: the consoles and the
-   login (the shell's, next).
-2. **The shell**: `banana-sh` becomes a program (`/bin/banana-sh`), started
-   by `init` on each console with `getty` / `login` in front. Its built-in
-   commands that only call the API become programs (many already are
-   ports: coreutils, procps...).
+   It also runs the consoles' shells: the kernel writes which consoles want
+   one, and whose, in `/run/init/consoles` ("1000 tty1 ttyS0"); init opens
+   `/dev/ttyN`, runs bash there as that user, and again when it ends. The
+   kernel keeps the consoles' screen and keyboard (`kernel/vcons.c`) and its
+   own small shell for a system whose bash or init does not run (`repair`).
+   Tests: `tools/test_init_vm.py`, `tools/test_console_vm.py`. Not init's
+   yet: the login screen (`gui/login.c`: it moves with the window system).
+2. **The shell** - in progress. The consoles run bash, started by `init`.
+   The system's own commands (`pkg`, `mount`, `ifconfig`...) are still
+   functions of the kernel's: `/bin/<name>` is a link to `apps/kcmd`, which
+   hands its line to the kernel (`shell/`). They become programs group by
+   group, each replacing its link:
+   - **done**: `help`, `man`, `apropos` (`apps/help`; `ps`, `free`, `curl`...
+     were already);
+   - next, those that only show something (`lsusb`, `lsblk`, `sensors`,
+     `netstat`...), once `/proc` and `/sys` have what they show;
+   - then those that change the system (network, disks, users, packages).
+   The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,
    gets input from the kernel's input devices, and talks to apps over a

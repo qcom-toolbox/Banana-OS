@@ -397,7 +397,7 @@ ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.
 ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
 # Banana OS's own Unix programs (apps/<name>, sdk/banana.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd netget init
+APPS64      = procps kcmd netget init help
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS)
@@ -405,7 +405,8 @@ apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard app
 endef
 $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
 # Re-enter kcmd when its help-derived command list changes.
-apps/kcmd/kcmd-x86_64.bpk.z: shell/help.c
+apps/kcmd/kcmd-x86_64.bpk.z apps/help/help-x86_64.bpk.z: shell/help_pages.h
+apps/init/init-x86_64.bpk.z: apps/terminal/termcap.h
 kernel/appbin.o64: $(APPS64_BPKZ)
 build/builtin-meta-x86_64.bin: $(APPS64_BPKZ)
 # the build's number (CI: the run number, as the release tag build-N; else

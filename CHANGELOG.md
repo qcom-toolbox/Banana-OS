@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The consoles' shells are started by `init`** (64-bit) - bash on tty1 to tty6 and the serial line was started by the kernel; process 1 does it now, as on other Unix systems, and starts it again when it ends. If bash cannot run, the kernel's rescue shell still takes over.
+- **`help`, `man` and `apropos` are programs** (64-bit) - they were part of the kernel. They look and work as before.
+- **`id` shows all your groups** - it showed the main one only, without `wheel`.
 - **No more disk errors when a drive is slow to answer** (IDE disks and CDs) - Banana OS gave a drive a fraction of a second, then reported an I/O error: an installation, an update or a program could fail on a busy virtual machine, or with a disk that had gone to sleep. A drive now has 30 seconds, and the rest of the system runs meanwhile.
 - **`dmesg` works again** - it said "Operation not implemented". `df` no longer reports an error for Ladybird's folder when Ladybird runs from the image.
 - **Apps left out by an update are tried again** - an app that could not be installed at the first start after an update stayed missing. The next start installs it now, and the message says why it failed.
