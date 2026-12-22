@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`install`, `update`, `repair` and `checkmedium` are programs** (64-bit), with the same questions. They show how far they are, answer Ctrl+C at a question, have exit statuses, and `update` takes an ISO file whose name has spaces or begins with a number.
 - **The hardware's commands are programs** (64-bit): `laptop`, `usbc`, `gamepad`, `drivers`, `driver`, `gpu`, `gpu3d`, `gpubench`, `irqaffinity`, `usb`, `vmtools`, `latency`, `prof` and `wifi` were part of the kernel. What they show is in `/proc/hw`, for everyone to read; what changes the hardware asks for an administrator. `doas` and `su` are a program of their own.
 - **`shutdown`, `reboot` and `halt` are programs, with the usual options** (64-bit): `shutdown -r +10`, `shutdown 23:30`, `shutdown --show`, and `poweroff`. Another user (over SSH, or with `su`) can no longer turn the computer off without an administrator's rights.
 - **`store`, `code`, `music`, `mediaplayer` and `amethyst` typed in a terminal open the app and give the terminal back**, also with a file of the current folder: `code main.c`.

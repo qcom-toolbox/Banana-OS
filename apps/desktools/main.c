@@ -815,7 +815,7 @@ static const struct { const char* name; int (*run)(int, char**); } CMDS[] = {
     { "elevation", do_elevation }, { "homecompat", do_homecompat }, { "clip", do_clip }, { "chsh", do_chsh },
     { "files", do_open }, { "notepad", do_open }, { "browser", do_browser }, { "screenshot", do_screenshot },
     { "sysadm", do_admin }, { "fileop", do_admin },
-    { "deskctl", do_pass }, { "taskctl", do_pass }, { "guikeys", do_pass }, { "sysconf", do_pass }, { "notify", do_pass },
+    { "deskctl", do_pass }, { "taskctl", do_pass }, { "guikeys", do_pass }, { "sysconf", do_pass }, { "notify", do_pass }, { "sysinstall", do_pass },
     { "apps", do_pass }, { "settings", do_pass }, { "installer", do_pass }, { "taskmgr", do_pass },
     { "diskmgmt.msc", do_pass }, { "devmgmt.msc", do_pass },
     { "startx", do_startx }, { "stopx", do_startx }, { "start", do_startx }, { "stop", do_startx },

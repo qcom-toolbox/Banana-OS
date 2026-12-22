@@ -46,6 +46,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "clockctl.h"
 #include "diskctl.h"
 #include "hwctl.h"
+#include "setupctl.h"
 #include "deskctl.h"
 #include "powerctl.h"
 #include "usb.h"
@@ -453,6 +454,7 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "clock",        /* (root writes orders: clockctl.h) */
                                             "diskctl", "drives", "zswap",   /* (diskctl.h) */
                                             "power",        /* (powerctl.h) */
+                                            "setup",        /* (setupctl.h) */
                                             "deskctl",                      /* (deskctl.h) */
 #endif
                                             NULL };
@@ -818,6 +820,15 @@ static int is_power(const char* apath) {
 #endif
 }
 
+static int is_setup(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/setup");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
 static int is_hwctl(const char* apath) {
 #ifdef __x86_64__
     return !strcmp(apath, "/proc/hw/ctl");
@@ -827,11 +838,11 @@ static int is_hwctl(const char* apath) {
 #endif
 }
 
-int procfs_writable(const char* apath) { return is_diskctl(apath) || is_deskctl(apath) || is_power(apath) || is_hwctl(apath) ? 2 : net_text(apath) != NULL || is_clock(apath); }
+int procfs_writable(const char* apath) { return is_diskctl(apath) || is_deskctl(apath) || is_power(apath) || is_hwctl(apath) || is_setup(apath) ? 2 : net_text(apath) != NULL || is_clock(apath); }
 
 long procfs_write(const char* apath, const char* buf, uint32_t n) {
     if (!procfs_writable(apath)) return -13;
-    if (!n || n > (is_deskctl(apath) ? PROCFS_ORDER : 255u)) return -22;
+    if (!n || n > (is_deskctl(apath) || is_setup(apath) ? PROCFS_ORDER : 255u)) return -22;
     char* b = (char*)kmalloc(n + 1);
     if (!b) return -12;
     memcpy(b, buf, n);
@@ -846,7 +857,7 @@ long procfs_write(const char* apath, const char* buf, uint32_t n) {
     }
 #endif
     const fs_cred_t* old = fs_cred_swap(NULL);     /* (/etc's files are the system's to write) */
-    int r = is_clock(apath) ? clockctl_write(b) : is_diskctl(apath) ? diskctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
+    int r = is_clock(apath) ? clockctl_write(b) : is_diskctl(apath) ? diskctl_write(b) : is_setup(apath) ? setupctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
     fs_cred_swap(old);
     memset(b, 0, n);                               /* (a Wi-Fi password) */
     kfree(b);
@@ -859,7 +870,7 @@ static void (*text_file(const char* name))(textbuf_t*) {
     static const struct { const char* name; void (*print)(textbuf_t*); } F[] = {
         { "graphics", gpu_print }, { "sound", audio_print }, { "camera", camera_print }, { "pointers", input_print },
         { "disks", hwproc_disks }, { "schedstat", hwproc_sched }, { "clock", clockctl_clock }, { "timezones", clockctl_zones },
-        { "deskctl", deskctl_answer }, { "diskctl", diskctl_answer }, { "drives", diskctl_drives }, { "zswap", diskctl_zswap }, { "power", powerctl_text },
+        { "deskctl", deskctl_answer }, { "diskctl", diskctl_answer }, { "drives", diskctl_drives }, { "zswap", diskctl_zswap }, { "power", powerctl_text }, { "setup", setupctl_text },
     };
     for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) if (!strcmp(name, F[i].name)) return F[i].print;
     return NULL;

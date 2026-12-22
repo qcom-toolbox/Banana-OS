@@ -35,6 +35,7 @@
 #include "task.h"
 #include "sysinfo.h"
 #include "sysconf.h"
+#include "setupctl.h"
 #include "terminal.h"
 
 #define MAX_LIST 6
@@ -137,6 +138,14 @@ static void work_task(void) {
 }
 
 int installer_available(void) { return sysinfo_live_boot(); }
+int sysinstall_running(void) { return g_running; }
+static int busy(void) {                       /* (or install, update, checkmedium: setupctl.c) */
+#ifdef __x86_64__
+    return g_running || setupctl_running();
+#else
+    return g_running;
+#endif
+}
 
 /* the result, for the window ("" when it worked) */
 static const char* result_text(int rc) {
@@ -194,7 +203,7 @@ int sysinstall_command(int argc, char** argv) {
     if (!strcmp(w, "restart")) { fsdisk_sync(); shell_power(1); return 1; }
     int install = !strcmp(w, "install"), update = !strcmp(w, "update");
     if (!install && !update) { say("usage: sysinstall scan|install|update|restart ..."); return 1; }
-    if (g_running) { say("sysinstall: it is already running"); return 1; }
+    if (busy()) { say("sysinstall: it is already running"); return 1; }
     if (argc < 3 || !num(argv[2], &disk) || disk >= g_nlist) { say("sysinstall: no such disk (sysinstall scan, /proc/sysinstall)"); return 1; }
     if (!big_enough(&g_list[disk])) {
         char m[80];

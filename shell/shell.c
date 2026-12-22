@@ -2169,8 +2169,8 @@ static void cmd_update_mode(const char* args, int repair) {
                                  VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
         else
             terminal_write_color(rr == FSDISK_ERR_NO_INSTALL
-                                 ? "repair: this disk's files are not on ext4 (an older layout): the system was\n"
-                                   "        written again, but the apps cannot be marked for reinstalling.\n"
+                                 ? "repair: this disk's files are not on ext4 (it has not started yet, or its layout is\n"
+                                   "        older): its apps cannot be marked for reinstalling from here.\n"
                                  : "repair: could not write the request onto the disk.\n",
                                  VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     }

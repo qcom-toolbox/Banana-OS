@@ -138,6 +138,9 @@ static int is_link(const char* path) {
     return fs_readlink(path, t, sizeof(t)) >= 0;
 }
 
+/* a folder of an earlier try, if one is there (fs_delete says so when not) */
+static void drop(const char* path) { if (fs_find_dir(path) >= 0) fs_delete(path, 1); }
+
 static void copy_one(const char* name, const char* id, uint8_t* buf) {
     char dir[FS_PATH_LEN], img[FS_PATH_LEN], tmp[FS_PATH_LEN], old[FS_PATH_LEN];
     ksnprintf(dir, sizeof(dir), PKG_DIR "/%s", name);
@@ -146,7 +149,7 @@ static void copy_one(const char* name, const char* id, uint8_t* buf) {
     ksnprintf(old, sizeof(old), PKG_DIR "/.%s-old", name);
     uint32_t t0 = timer_ms(), files = 0;
     uint64_t bytes = 0;
-    fs_delete(tmp, 1);
+    drop(tmp);
     /* not if it would fill the disk: the app keeps running from the image,
      * and the copy is tried again at the next start (the system's own
      * files, the user's, need the room more) */
@@ -166,12 +169,12 @@ static void copy_one(const char* name, const char* id, uint8_t* buf) {
     if (rc == 0 && fs_find_file(check) < 0) rc = -1;
     if (rc == 0) {
         /* the new one in the old one's place (what runs now keeps what it has loaded) */
-        fs_delete(old, 1);
+        drop(old);
         if (is_link(dir)) fs_delete(dir, 0);
         else if (fs_find_dir(dir) >= 0 && fs_move(dir, old) < 0) rc = -1;
         if (rc == 0 && fs_move(tmp, dir) < 0) { fs_move(old, dir); rc = -1; }
         if (rc == 0) {
-            fs_delete(old, 1);
+            drop(old);
             char line[96];
             ksnprintf(line, sizeof(line), "%s=%s\n", name, id);
             int fi = fs_find_file(DONE);
@@ -179,7 +182,7 @@ static void copy_one(const char* name, const char* id, uint8_t* buf) {
             if (fi >= 0) fs_append(fi, line, (uint32_t)strlen(line));
         }
     }
-    if (rc != 0) fs_delete(tmp, 1);
+    if (rc != 0) drop(tmp);
     klog("apps: %s: %s - %u files, %u MB (%u s)\n", name,
          rc == 0 ? "installed from the image's folder" : "could not be copied from the image (it runs from it)",
          files, (uint32_t)(bytes >> 20), (timer_ms() - t0) / 1000u);

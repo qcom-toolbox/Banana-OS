@@ -50,6 +50,7 @@ static uint8_t g_buf[FSDISK_COPY_BUF_BYTES];
 
 
 static int        g_have_target = 0;
+static int        g_just_installed;      /* the target was installed by this (live) session: not started yet */
 static int        g_fi_state = -1;   /* fsdisk_find_install(): not looked up yet */
 static ata_disk_t g_target;
 
@@ -2928,6 +2929,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     g_layout = l;
     g_target = target;
     g_have_target = 1;
+    g_just_installed = 1;
     g_fi_state = -1;
     return FSDISK_OK;
 }
@@ -3488,7 +3490,12 @@ static int grow_boot_area(const img_src_t* src, const ata_disk_t* d, uint32_t is
  * /etc/builtin-apps-repair with "*", written into its ext4. The files,
  * settings and password stay as they are. FSDISK_OK, or an error (only
  * ext4 installs; never from the installed system itself) */
+static int same_disk(const ata_disk_t* a, const ata_disk_t* b) {
+    return a->bus == b->bus && a->is_slave == b->is_slave && a->ahci_port == b->ahci_port && a->nvme == b->nvme &&
+           a->vblk == b->vblk && a->scsi == b->scsi && a->mmc == b->mmc && a->sectors == b->sectors;
+}
 int fsdisk_request_repair(const ata_disk_t* dp) {
+    if (g_have_target && g_just_installed && same_disk(dp, &g_target)) return FSDISK_OK;   /* (its first start installs every app) */
     if (g_have_target || ext4_mounted()) return FSDISK_ERR_NO_INSTALL;
     ata_disk_t d = *dp;
     if (!e4_detect(&d)) return FSDISK_ERR_NO_INSTALL;

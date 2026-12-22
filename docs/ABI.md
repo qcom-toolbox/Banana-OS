@@ -351,8 +351,12 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      root gives them, and who sits at the computer the ones that only measure;
    - `wifi` (`apps/netconf`): `/proc/net/wifi`;
    - `doas` and `su` have their own program (`apps/doas`);
-   - next: installing and repairing (`install`, `update`, `sysinstall`,
-     `checkmedium`), `adb`, `fastboot`, and the kernel's own tests.
+   - `install`, `update`, `repair`, `checkmedium` (`apps/setup`): the
+     questions and the words are the program's, the disk work stays in the
+     kernel, started and followed through `/proc/setup` (`kernel/setupctl.c`);
+   - still functions of the kernel's (`apps/kcmd`): `adb`, `fastboot`, `ping6`
+     and the kernel's own tests (`selftest`, `kptest`, `fstest`, `crashtest`,
+     `cryptotest`).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,

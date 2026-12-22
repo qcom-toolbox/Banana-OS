@@ -6,4 +6,6 @@
 int  installer_available(void);                     /* started from the CD */
 void sysinstall_print(char* buf, uint32_t cap);     /* /proc/sysinstall */
 int  sysinstall_command(int argc, char** argv);     /* `sysinstall ...`: 1 if argv[0] was it */
+int sysinstall_running(void);
+
 #endif

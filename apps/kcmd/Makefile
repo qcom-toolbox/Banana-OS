@@ -3,7 +3,7 @@ APP         = kcmd
 TITLE       = Banana OS commands
 VERSION     = 1.0
 TYPE        = console
-DESCRIPTION = The system's own commands as programs in /bin: install, update, selftest, adb...
+DESCRIPTION = The system's own commands as programs in /bin: selftest, adb, fastboot...
 AUTHOR      = Banana OS
 CATEGORY    = System
 SRCS        = main.c
@@ -15,7 +15,7 @@ SRCS        = main.c
 # soundtools: play, beep, volume, mic, webcam, pkgtools: pkg, apt,
 # desktools: settings, files, theme, startx, store, code, clip, chsh..., power:
 # shutdown, reboot, halt, hwtools: laptop, drivers, gpu, prof..., doas: doas,
-# su) - theirs are the ones in /bin
+# su, setup: install, update, repair, checkmedium) - theirs are the ones in /bin
 NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink stat cat grep wc head tail \
               echo uname whoami date sleep nice time clear history type alias unalias export unset \
               env exit run which kill nano vim vi nvim neofetch curl wget free uptime rdp top htop zip unzip df hostname cal dmesg renice edit lscpu sync lspci ping \
@@ -28,7 +28,8 @@ NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink 
               taskmgr diskmgmt.msc devmgmt.msc theme language wallpaper resolution brightness keyboardctl loadctl \
               elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst \
               shutdown poweroff reboot halt wifi doas su \
-              laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof
+              laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof \
+              install update repair checkmedium sysinstall
 COMMANDS   := $(filter-out $(NOT_THESE),$(shell awk '/^static const page_t PAGES\[\] = \{/{f=1;next} f&&/^};/{f=0} f' \
               ../../shell/help_pages.h | sed -n 's/^    { "\([^"]*\)", "[a-z]*".*/\1/p'))
 comma      := ,

@@ -1,0 +1,496 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* install, update, repair, checkmedium: the system copied from the CD, the
+ * USB stick or an ISO file to a disk. The questions and the words are here;
+ * the work is the kernel's (/proc/setup, kernel/setupctl.h). */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CTL "/proc/setup"
+#define RED    "\033[1;31m"
+#define GREEN  "\033[1;32m"
+#define YELLOW "\033[33m"
+#define CYAN   "\033[1;36m"
+#define GREY   "\033[1;30m"
+#define WHITE  "\033[1;37m"
+#define END    "\033[0m"
+
+/* (fs/fsdisk.h) */
+enum { OK = 0, NO_SOURCE = -3, TOO_SMALL = -4, ISO_TOO_BIG = -5, DISK_IO = -6, FULL = -7, BAD_SOURCE = -10, NEEDS_LIVE = -11, SOURCE_READ = -12, WRONG_ARCH = -13 };
+
+typedef struct { int n, holds; unsigned mb; char where[64], model[80]; } disk_t;
+typedef struct {
+    int live, installed, running, ran, result, grows, layout, ndisks, has_self, has_source;
+    unsigned done, total, t[6];
+    char build[32], job[16], why[220], where[140], from[60], profile[3][2][160];
+    disk_t disk[32], self;
+} setup_t;
+
+static const char* me;
+static int g_argc;
+static char** g_argv;
+static setup_t S;
+
+static void say(const char* color, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+static void say(const char* color, const char* fmt, ...) {
+    va_list ap;
+    fputs(color, stdout);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    if (*color) fputs(END, stdout);
+}
+static int fail(const char* msg) { say(RED, "%s: %s\n", me, msg); return 1; }
+
+static int load(void) {
+    static char t[16384];
+    size_t n = 0;
+    ssize_t r = -1;
+    int fd = open(CTL, O_RDONLY);
+    while (fd >= 0 && n < sizeof(t) - 1 && (r = read(fd, t + n, sizeof(t) - 1 - n)) > 0) n += (size_t)r;
+    if (r < 0) { fprintf(stderr, "%s: " CTL ": %s\n", me, strerror(errno)); if (fd >= 0) close(fd); return -1; }
+    close(fd);
+    t[n] = 0;
+    memset(&S, 0, sizeof(S));
+    for (char *l = t, *e; *l; l = e) {
+        e = l + strcspn(l, "\n");
+        if (*e) *e++ = 0;
+        char *a = strchr(l, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        if (a) *a++ = 0;
+        if (b) *b++ = 0;
+        disk_t d = { 0 };
+        int k;
+        sscanf(l, "live %d installed %d build %31s", &S.live, &S.installed, S.build);
+        sscanf(l, "state %d %d %15s %d %u %u", &S.running, &S.ran, S.job, &S.result, &S.done, &S.total);
+        sscanf(l, "timing %u %u %u %u %u %u", &S.t[0], &S.t[1], &S.t[2], &S.t[3], &S.t[4], &S.t[5]);
+        sscanf(l, "grows %d layout %d", &S.grows, &S.layout);
+        if (!strncmp(l, "why ", 4)) snprintf(S.why, sizeof(S.why), "%s", l + 4);
+        if (!b) continue;
+        if (sscanf(l, "profile %d", &k) == 1 && k >= 0 && k < 3) {
+            snprintf(S.profile[k][0], sizeof(S.profile[k][0]), "%s", a);
+            snprintf(S.profile[k][1], sizeof(S.profile[k][1]), "%s", b);
+        }
+        if (!strcmp(l, "source")) {
+            S.has_source = 1;
+            snprintf(S.where, sizeof(S.where), "%s", a);
+            snprintf(S.from, sizeof(S.from), "%s", b);
+        }
+        snprintf(d.where, sizeof(d.where), "%s", a);
+        snprintf(d.model, sizeof(d.model), "%s", b);
+        if (sscanf(l, "disk %d %d %u", &d.n, &d.holds, &d.mb) == 3 && S.ndisks < 32) S.disk[S.ndisks++] = d;
+        if (sscanf(l, "self - %d %u", &d.holds, &d.mb) == 2) { d.n = -1; S.self = d; S.has_self = 1; }
+    }
+    return 0;
+}
+
+/* the whole command again, by doas: it comes back only when that failed */
+static void as_root(void) {
+    char** a = calloc((size_t)g_argc + 2, sizeof(*a));
+    char self[40];
+    if (!a) exit(1);
+    snprintf(self, sizeof(self), "/bin/%s", me);
+    a[0] = "doas";
+    a[1] = self;
+    for (int i = 1; i < g_argc; i++) a[i + 1] = g_argv[i];
+    fflush(stdout);
+    execv("/bin/doas", a);
+    fprintf(stderr, "%s: cannot run doas\n", me);
+    exit(1);
+}
+
+/* an order given: 0, or the error's number */
+static int order(const char* fmt, ...) {
+    char b[4200];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    int fd = open(CTL, O_WRONLY), e = 0;
+    if (fd < 0 || n >= (int)sizeof(b) || write(fd, b, (size_t)n) != n) e = errno ? errno : EIO;
+    if (fd >= 0) close(fd);
+    if (e == EACCES && geteuid() != 0) as_root();
+    return e;
+}
+static int refused(int e) { return fail(e == EBUSY ? "the system is being installed, updated or checked already" : strerror(e)); }
+
+/* until the work ends, its progress on a terminal: the result */
+static int finish(void) {
+    int bar = isatty(1), shown = 0;
+    struct timespec t = { 0, 250000000 };
+    fflush(stdout);
+    for (;;) {
+        if (load()) return DISK_IO;
+        if (!S.running) break;
+        if (bar && S.total) {
+            printf("\r  %3u%%  (%u of %u MB) ", (unsigned)((unsigned long long)S.done * 100 / S.total), S.done / 512, S.total / 512);
+            fflush(stdout);
+            shown = 1;
+        }
+        nanosleep(&t, NULL);
+    }
+    if (shown) printf("\r\033[K");
+    return S.ran ? S.result : DISK_IO;
+}
+
+/* "install: wrote 41 MB in 12.3 s (CD / stick 8.1 s, disk 3.9 s, files 0.4 s)" */
+static void timing(const char* what) {
+    unsigned* t = S.t;
+    printf("%s: %s %u MB in %u.%u s (CD / stick %u.%u s, disk %u.%u s", me, what, ((t[1] ? t[1] : t[0]) + 524287u) >> 20,
+           t[2] / 1000, t[2] % 1000 / 100, t[3] / 1000, t[3] % 1000 / 100, t[4] / 1000, t[4] % 1000 / 100);
+    if (t[5]) printf(", files %u.%u s", t[5] / 1000, t[5] % 1000 / 100);
+    puts(")");
+}
+
+/* ── the questions ── */
+
+static struct termios g_tty;
+static int raw(int on) {
+    if (!isatty(0)) return 0;
+    if (!on) return tcsetattr(0, TCSANOW, &g_tty);
+    if (tcgetattr(0, &g_tty)) return -1;
+    struct termios t = g_tty;
+    t.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG);
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    return tcsetattr(0, TCSAFLUSH, &t);              /* (what was typed before the question: dropped) */
+}
+static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+
+static int yes(void) {
+    long shown = now_ms();
+    int r = -1;
+    char c;
+    fflush(stdout);
+    raw(1);
+    while (r < 0) {
+        if (read(0, &c, 1) != 1) { r = 0; break; }
+        if ((c == '\n' || c == '\r') && isatty(0) && now_ms() - shown < 500) continue;   /* (typed before it) */
+        if (c == 'y' || c == 'Y') r = 1;
+        else if (c == 'n' || c == 'N' || c == '\n' || c == '\r' || c == 3 || c == 4 || c == 27) r = 0;
+    }
+    raw(0);
+    puts(r ? "y" : "n");
+    return r;
+}
+
+/* a number from 1 to max and Enter; 0: cancelled */
+static int number(int max) {
+    char b[8];
+    int n = 0, r = -1;
+    long shown = now_ms();
+    char c;
+    fflush(stdout);
+    raw(1);
+    while (r < 0) {
+        if (read(0, &c, 1) != 1 || c == 3 || c == 4 || c == 27) { r = 0; break; }
+        if (c == '\b' || c == 127) { if (n) { n--; printf("\b \b"); } }
+        else if (c == '\n' || c == '\r') {
+            if (!n) { if (!isatty(0) || now_ms() - shown >= 500) r = 0; continue; }
+            b[n] = 0;
+            r = atoi(b);
+            if (r < 1 || r > max) { say(YELLOW, "\nNo disk %s - a number from 1 to %d: ", b, max); n = 0; r = -1; }
+        } else if (c >= '0' && c <= '9' && n < (int)sizeof(b) - 1) { b[n++] = c; putchar(c); }
+        fflush(stdout);
+    }
+    raw(0);
+    putchar('\n');
+    return r;
+}
+
+static void disk_line(const disk_t* d) {
+    printf("  %s  %s", d->where, d->model);
+    if (d->mb) printf("  ~%u MB", d->mb);
+    putchar('\n');
+}
+
+/* the disk the number names (from 1), the only one, or the one asked for;
+ * -1, and why */
+static int pick(const char* num, int n) {
+    if (*num) {
+        char* e;
+        long v = strtol(num, &e, 10);
+        if (*e || v < 1 || v > n) { fail("no such disk number - see the list above"); return -1; }
+        return (int)v - 1;
+    }
+    if (n == 1) return 0;
+    say(YELLOW, "Which disk? [1-%d, Enter cancels] ", n);
+    int k = number(n);
+    if (k < 1) printf("%s: cancelled.\n", me);
+    return k - 1;
+}
+
+/* ── install ── */
+
+static int install(int argc, char** argv) {
+    int profile = 0;
+    const char* num = "";
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--full")) profile = 0;
+        else if (!strcmp(argv[i], "--standard")) profile = 1;
+        else if (!strcmp(argv[i], "--minimal")) profile = 2;
+        else if (argv[i][0] == '-' || *num) { fputs("usage: install [number] [--full | --standard | --minimal]\n", stderr); return 2; }
+        else num = argv[i];
+    }
+    int e = order("scan");
+    if (e) return refused(e);
+    if (load()) return 1;
+    if (!S.ndisks) {
+        say(RED, "install: no hard disk found. Attach a (blank) IDE, SATA, NVMe, virtio or SCSI\n"
+                 "disk (or an eMMC / SD card) to the VM - besides the boot CD - then try again.\n");
+        return 1;
+    }
+    for (int i = 0; i < S.ndisks; i++) {
+        printf(GREY "  [" WHITE "%d" GREY "]" END, i + 1);
+        if (S.disk[i].holds == 1) say(CYAN, " (Banana OS)");
+        if (S.disk[i].holds == 2) say(RED, " (Banana OS - files unreadable)");
+        disk_line(&S.disk[i]);
+    }
+    int k = pick(num, S.ndisks);
+    if (k < 0) return 1;
+    const disk_t d = S.disk[k];
+    if (d.holds == 1)
+        say(CYAN, "This disk already has Banana OS on it, with your files. To get the new version\n"
+                  "and KEEP them, answer N and run 'update' instead.\n");
+    if (d.holds == 2)
+        say(RED, "This disk has a Banana OS system on it, but its files could not be read.\n"
+                 "Installing ERASES them for good. If they matter, answer N and copy them off\n"
+                 "the disk first (from another computer: it is an ext4 filesystem).\n");
+    say(YELLOW, "This will ERASE ");
+    printf("%s", d.model);
+    say(YELLOW, " and make it directly bootable (copying the boot CD or USB stick onto it, then\n"
+                "writing the current filesystem). This can take a little while.\n");
+    printf("Apps: %s - %s\n", S.profile[profile][0], S.profile[profile][1]);
+    say(YELLOW, "Continue? [y/N] ");
+    if (!yes()) { puts("install: cancelled."); return 1; }
+    puts("install: copying boot image and filesystem, please wait...");
+    e = order("install %d %d", d.n, profile);
+    if (e) return refused(e);
+    switch (finish()) {
+    case OK:
+        timing("wrote");
+        say(GREEN, "install: done. This disk now boots Banana OS on its own - no CD or stick needed.\n"
+                   "Files and settings are saved to it automatically, a few seconds after\n"
+                   "each change ('sync' saves right away).\n");
+        return 0;
+    case NO_SOURCE:
+        say(RED, "install: no Banana OS CD or USB stick to copy the system from. Boot from the\n"
+                 "ISO (a CD, or a USB stick it was written to) and leave it plugged in.\n");
+        return 1;
+    case TOO_SMALL:
+        say(RED, "install: target disk is too small (need room for the boot image\n"
+                 "plus the files). Use a larger disk and retry.\n");
+        return 1;
+    case ISO_TOO_BIG:
+        say(RED, "install: the boot image no longer fits the reserved space - this is a\n"
+                 "Banana OS build issue, not something fixable from here.\n");
+        return 1;
+    case FULL: return fail("the files are too big for this disk - delete some first.");
+    case SOURCE_READ:
+    case BAD_SOURCE:
+        say(RED, "install: the CD / USB stick does not read back as it was built - nothing was written.\n        ");
+        puts(S.why);
+        return 1;
+    default: return fail("failed (disk I/O error).");
+    }
+}
+
+/* ── update, repair ── */
+
+/* the installed system repairing itself: every built-in app is installed
+ * again at the next start, from the system's own copy - no stick needed */
+static int repair_self(void) {
+    const char* p = "/etc/builtin-apps-repair";
+    if (geteuid() != 0) as_root();
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int bad = fd < 0 || write(fd, "*\n", 2) != 2 || fsync(fd) != 0;
+    if (fd >= 0) close(fd);
+    if (bad) return fail("could not write the request onto the disk.");
+    say(GREEN, "repair: every built-in app (bash, Terminal, the App Store...) will be installed again\n"
+               "        at the next start, from this system's own copy, and read back from the disk.\n"
+               "        Your files, settings and password are kept. Restart now: reboot\n");
+    return 0;
+}
+
+static int compare_failed(int r) {
+    switch (r) {
+    case NO_SOURCE:
+        say(RED, "update: no Banana OS CD or USB stick found - plug in the one with the new version,\n"
+                 "        or give the ISO file: update ~/Downloads/Banana_OS.iso\n");
+        break;
+    case WRONG_ARCH:
+        say(RED, "update: this image has only the 32-bit system (Banana_OS-32.iso), and this computer\n"
+                 "        runs the 64-bit one - nothing was changed. Use Banana_OS.iso (or -mesa, -full).\n");
+        break;
+    case ISO_TOO_BIG:
+        say(RED, "update: this system image is too big for the installed disk's boot area.\n"
+                 "        Back up your files and reinstall to create a larger boot area.\n");
+        break;
+    case NEEDS_LIVE:
+        say(RED, "update: this system is bigger than the disk's boot area. Start the Banana OS CD / USB\n"
+                 "        stick and run 'update' there once: the boot area grows and your files are moved\n"
+                 "        after it (kept). After that this system updates itself again.\n");
+        break;
+    default: say(RED, "update: could not read the disk or the CD / USB stick.\n");
+    }
+    return 1;
+}
+
+static int update_failed(int r) {
+    switch (r) {
+    case SOURCE_READ:
+        say(RED, "update: the USB stick / CD / ISO file stopped reading before anything was written -\n"
+                 "        the disk is as it was. Plug it in again (and leave it in) and retry:\n        ");
+        puts(S.why);
+        break;
+    case BAD_SOURCE:
+        say(RED, "update: this USB stick / CD / ISO file does not read back as it was built - nothing was\n"
+                 "        written to the disk. Write the ISO to the stick again (or use another\n"
+                 "        stick) and retry. What was found:\n        ");
+        puts(S.why);
+        break;
+    case WRONG_ARCH:
+        say(RED, "update: this image lacks the kernel this computer runs (32-bit / 64-bit) - nothing was written.\n");
+        break;
+    case NEEDS_LIVE:
+        say(RED, "update: this install uses the old disk layout - start the live USB stick and run\n"
+                 "        'update' there once (it moves the files); after that it updates itself.\n");
+        break;
+    case ISO_TOO_BIG: say(RED, "update: this CD's system is too big for the disk's boot area.\n"); break;
+    case TOO_SMALL:
+    case FULL:
+        say(RED, "update: the disk is too small for the new system's boot area and your files.\n"
+                 "        Nothing was changed: delete some files (or use a bigger disk) and retry.\n");
+        break;
+    default: say(RED, "update: failed (disk I/O error). Your files are untouched; run 'update' again.\n");
+    }
+    return 1;
+}
+
+static int update(int argc, char** argv, int repair) {
+    const char* arg = argc > 1 ? argv[1] : "";
+    static char file[4096];
+    if (argc > 2 || *arg == '-') { fprintf(stderr, "usage: %s\n", repair ? "repair [number]" : "update [number | FILE.iso]"); return 2; }
+    if (load()) return 1;
+    int self = S.installed;                          /* the installed system updating itself */
+    if (repair && self) return repair_self();
+    if (*arg && (*arg < '0' || *arg > '9' || !access(arg, R_OK))) {
+        if (!realpath(arg, file)) { fprintf(stderr, "%s: %s: %s\n", me, arg, strerror(errno)); return 1; }
+        arg = "";
+    }
+    if (geteuid() != 0) as_root();
+    int e = order(*file ? "scan %s" : "scan", file);
+    if (e == EINVAL && *file) return fail("that file is not a Banana OS ISO (Banana_OS.iso from the releases).");
+    if (e) return refused(e);
+    if (load()) return 1;
+    if (S.has_source) printf("update: from the %s - build %s; this system is build %s\n", S.where, S.from[0] ? S.from : "(older, no number)", S.build);
+    disk_t inst[32];
+    int ni = 0, broken = 0;
+    if (self && S.has_self) inst[ni++] = S.self;
+    for (int i = 0; i < S.ndisks && !self; i++) {
+        if (S.disk[i].holds == 1) inst[ni++] = S.disk[i];
+        broken |= S.disk[i].holds == 2;
+    }
+    if (!ni) {
+        if (broken)                                  /* (never "use install": that erases the files) */
+            say(RED, "update: a disk has Banana OS on it, but its files could not be read - it\n"
+                     "        cannot be updated. 'install' would ERASE those files: copy them off\n"
+                     "        first if they matter (it is an ext4 filesystem).\n");
+        else say(RED, "update: no disk with Banana OS installed was found (use 'install').\n");
+        return 1;
+    }
+    for (int i = 0; i < ni; i++) {
+        if (ni > 1) printf("  [%d]", i + 1);
+        disk_line(&inst[i]);
+    }
+    int k = pick(arg, ni), same = 0;
+    if (k < 0) return 1;
+    puts("update: comparing the installed system with the new one...");
+    if (k == 0) {                                    /* (the comparison reads the first install) */
+        e = order("compare");
+        if (e) return refused(e);
+        same = finish();
+        if (same < 0) return compare_failed(same);
+        timing("compared");
+    }
+    if (S.grows)
+        puts("update: the new system is bigger than this disk's boot area - it grows (to 1 GB, as a\n"
+             "        new install has it, or less if your files need the room) and your files are\n"
+             "        moved after it. This takes a little longer; do not switch off meanwhile.");
+    if (S.layout == 3)
+        puts("update: this install uses the old disk layout (32 MB boot area) - it will be\n"
+             "        moved to the new one: a 128 MB boot area, your files using the whole disk.");
+    if (same == 1 && !repair) {
+        say(GREEN, "update: the installed system is already the same as this CD - nothing to do.\n"
+                   "        (repair: install every built-in app on it again)\n");
+        return 0;
+    }
+    if (repair)
+        say(YELLOW, "Repair Banana OS on this disk: write the system from the CD again and install\n"
+                    "every built-in app again at the next start (bash, Terminal, the App Store...)?\n"
+                    "Your files, settings and password are kept. [y/N] ");
+    else
+        say(YELLOW, "Replace the Banana OS system on this disk with the new one?\n"
+                    "Your files, settings and password are kept. [y/N] ");
+    if (!yes()) { printf("%s: cancelled.\n", me); return 1; }
+    if (same != 1) {
+        puts("update: writing the new system, please wait (do not switch off)...");
+        e = self ? order("update self") : order("update %d", inst[k].n);
+        if (e) return refused(e);
+        int r = finish();
+        if (r != OK) return update_failed(r);
+        timing("wrote");
+    }
+    if (repair) {
+        e = order("repair %d", inst[k].n);
+        if (e == EOPNOTSUPP || e == ENOTSUP)
+            say(RED, "repair: this disk's files are not on ext4 (it has not started yet, or its layout is\n"
+                     "        older): its apps cannot be marked for reinstalling from here.\n");
+        else if (e) say(RED, "repair: could not write the request onto the disk.\n");
+        else say(GREEN, "repair: every built-in app will be installed again at the next start from the disk.\n");
+        if (e) return 1;
+    }
+    if (self) {
+        say(GREEN, "update: done - the new system on the disk was read back and checked. It starts\n"
+                   "        at the next restart (the apps are updated then); until then this one runs.\n"
+                   "        Unplug the USB stick before restarting, or the PC may start it instead.\n");
+        return 0;
+    }
+    say(GREEN, "update: done - the new system on the disk was read back and checked.\n");
+    say(YELLOW, "        NOW REMOVE THE USB STICK (or CD), then restart. With it still plugged in,\n"
+                "        the PC may start this live stick again instead of your installed system\n"
+                "        (its programs then come from the stick, your files and settings are not used).\n");
+    return 0;
+}
+
+/* ── checkmedium: the CD / USB stick read back whole ── */
+
+static int checkmedium(int argc) {
+    if (argc > 1) { fputs("usage: checkmedium\n", stderr); return 2; }
+    if (geteuid() != 0) as_root();
+    puts("checkmedium: reading the Banana OS CD / USB stick back...");
+    int e = order("check");
+    if (e) return refused(e);
+    int r = finish();
+    say(r == 0 ? GREEN : r == 1 ? YELLOW : RED, "checkmedium: %s%s\n", r == 0 ? "OK - " : r == 1 ? "" : "DAMAGED - ", S.why);
+    return r == 0 || r == 1 ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    me = strrchr(argv[0], '/');
+    me = me ? me + 1 : argv[0];
+    g_argc = argc;
+    g_argv = argv;
+    if (argc > 1 && !strcmp(argv[1], "--help")) { execl("/bin/help", "help", me, (char*)NULL); perror("/bin/help"); return 1; }
+    if (!strcmp(me, "install")) return install(argc, argv);
+    if (!strcmp(me, "update")) return update(argc, argv, 0);
+    if (!strcmp(me, "repair")) return update(argc, argv, 1);
+    if (!strcmp(me, "checkmedium")) return checkmedium(argc);
+    fputs("setup: install, update, repair, checkmedium\n", stderr);
+    return 2;
+}
