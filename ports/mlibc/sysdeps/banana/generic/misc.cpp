@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: MIT
+// Changing who a process runs as, and the smaller calls servers and
+// terminal programs make (sshd, httpd, ping...): as the SDK's library
+// answers them (sdk/lib/unix.c, tty.c, socket.c).
+#include "common.hpp"
+#include "ufd.hpp"
+#include <bits/ensure.h>
+#include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/sysinfo.h>
+#include <sys/times.h>
+#include <sys/uio.h>
+#include <termios.h>
+#include <time.h>
+
+namespace {
+
+using banana::err;
+
+constexpr unsigned int KEEP = (unsigned int)-1;
+
+// Unix's rules are the kernel's (proc_cred): what it refuses is EPERM. A
+// failure must reach the program - a server that could not drop root stops
+int set_cred(int op, unsigned int a, unsigned int b, unsigned int c) {
+	if (!BANANA_HAS(__banana, proc_cred))
+		return EPERM;
+	unsigned int v[3] = {a, b, c};
+	return __banana->proc_cred(op, v, sizeof(v)) == 0 ? 0 : EPERM;
+}
+
+int get_cred(int first, unsigned int *a, unsigned int *b, unsigned int *c) {
+	unsigned int v[6] = {0, 0, 0, 0, 0, 0};
+	if (!BANANA_HAS(__banana, proc_cred) || __banana->proc_cred(BANANA_CRED_GET, v, sizeof(v)) < 0)
+		return EPERM;
+	*a = v[first];
+	*b = v[first + 1];
+	*c = v[first + 2];
+	return 0;
+}
+
+int tty(int fd) {
+	return mlibc::sysdep<Isatty>(fd);
+}
+
+} // namespace
+
+namespace mlibc {
+
+int Sysdeps<SetUid>::operator()(uid_t uid) { return set_cred(BANANA_CRED_SETUID, uid, KEEP, KEEP); }
+int Sysdeps<SetGid>::operator()(gid_t gid) { return set_cred(BANANA_CRED_SETGID, gid, KEEP, KEEP); }
+int Sysdeps<SetEuid>::operator()(uid_t euid) { return set_cred(BANANA_CRED_SETRESUID, KEEP, euid, KEEP); }
+int Sysdeps<SetEgid>::operator()(gid_t egid) { return set_cred(BANANA_CRED_SETRESGID, KEEP, egid, KEEP); }
+
+int Sysdeps<SetResuid>::operator()(uid_t r, uid_t e, uid_t s) { return set_cred(BANANA_CRED_SETRESUID, r, e, s); }
+int Sysdeps<SetResgid>::operator()(gid_t r, gid_t e, gid_t s) { return set_cred(BANANA_CRED_SETRESGID, r, e, s); }
+int Sysdeps<GetResuid>::operator()(uid_t *r, uid_t *e, uid_t *s) { return get_cred(0, r, e, s); }
+int Sysdeps<GetResgid>::operator()(gid_t *r, gid_t *e, gid_t *s) { return get_cred(3, r, e, s); }
+
+// (POSIX: the saved id follows the effective one when the real id is set,
+//  or the effective one becomes something other than the real id - else a
+//  process that gave its ids up could take them back)
+int Sysdeps<SetReuid>::operator()(uid_t r, uid_t e) {
+	unsigned int cr, ce, cs;
+	if (int x = get_cred(0, &cr, &ce, &cs); x)
+		return x;
+	unsigned int ne = e == KEEP ? ce : e;
+	return set_cred(BANANA_CRED_SETRESUID, r, e, r != KEEP || (e != KEEP && e != cr) ? ne : KEEP);
+}
+int Sysdeps<SetRegid>::operator()(gid_t r, gid_t e) {
+	unsigned int cr, ce, cs;
+	if (int x = get_cred(3, &cr, &ce, &cs); x)
+		return x;
+	unsigned int ne = e == KEEP ? ce : e;
+	return set_cred(BANANA_CRED_SETRESGID, r, e, r != KEEP || (e != KEEP && e != cr) ? ne : KEEP);
+}
+
+// the supplementary groups (the system keeps 16)
+int Sysdeps<SetGroups>::operator()(size_t size, const gid_t *list) {
+	if (size > 65536)
+		return EINVAL;
+	if (!BANANA_HAS(__banana, proc_cred))
+		return EPERM;
+	unsigned int v[16];
+	if (size > 16)
+		size = 16;
+	for (size_t i = 0; i < size; i++)
+		v[i] = list[i];
+	return __banana->proc_cred(BANANA_CRED_SETGROUPS, v, size * sizeof(v[0])) == 0 ? 0 : EPERM;
+}
+
+int Sysdeps<GetGroups>::operator()(size_t size, gid_t *list, int *ret) {
+	unsigned int v[16];
+	int k = BANANA_HAS(__banana, proc_cred) ? __banana->proc_cred(BANANA_CRED_GROUPS, v, sizeof(v)) : 0;
+	if (k < 0)
+		k = 0;
+	if (k > 16)
+		k = 16;
+	if (size) {
+		if (size < (size_t)k)
+			return EINVAL;
+		for (int i = 0; i < k; i++)
+			list[i] = v[i];
+	}
+	*ret = k;
+	return 0;
+}
+
+int Sysdeps<SetHostname>::operator()(const char *buffer, size_t bufsize) {
+	char n[64];
+	if (!buffer || !bufsize || bufsize > 63)
+		return EINVAL;
+	memcpy(n, buffer, bufsize);
+	n[bufsize] = 0;
+	if (!BANANA_HAS(__banana, sethostname) || !__banana->sethostname)
+		return ENOSYS;
+	int r = __banana->sethostname(n);
+	return r == 0 ? 0 : r == -1 ? EPERM : r == -22 ? EINVAL : EIO;
+}
+
+// -- files
+
+// (the system has no advisory locks: every lock is granted)
+int Sysdeps<Flock>::operator()(int, int) { return 0; }
+int Sysdeps<Fdatasync>::operator()(int fd) { return sysdep<Fsync>(fd); }
+int Sysdeps<Fadvise>::operator()(int, off_t, off_t, int) { return 0; }
+
+int Sysdeps<Fallocate>::operator()(int fd, off_t offset, size_t size) {
+	if (offset < 0 || !size)
+		return EINVAL;
+	struct stat st;
+	if (int e = sysdep<Stat>(fsfd_target::fd, fd, "", 0, &st); e)
+		return e;
+	off_t end = offset + (off_t)size;
+	return end > st.st_size ? sysdep<Ftruncate>(fd, (size_t)end) : 0;
+}
+
+int Sysdeps<Readv>::operator()(int fd, const struct iovec *iovs, int iovc, ssize_t *bytes_read) {
+	if (iovc < 0 || iovc > 1024)
+		return EINVAL;
+	ssize_t done = 0;
+	for (int i = 0; i < iovc; i++) {
+		if (!iovs[i].iov_len)
+			continue;
+		ssize_t n = 0;
+		if (int e = sysdep<Read>(fd, iovs[i].iov_base, iovs[i].iov_len, &n); e) {
+			if (done)
+				break;
+			return e;
+		}
+		done += n;
+		if ((size_t)n < iovs[i].iov_len)
+			break;
+		// the next part only if it is there now: what was read is not held back
+		if (i + 1 < iovc) {
+			struct pollfd p = {fd, POLLIN, 0};
+			int k = 0;
+			if (sysdep<Poll>(&p, 1, 0, &k) || k <= 0)
+				break;
+		}
+	}
+	*bytes_read = done;
+	return 0;
+}
+
+int Sysdeps<Sendfile>::operator()(int outfd, int infd, off_t *offset, size_t count, ssize_t *out) {
+	char buf[4096];
+	size_t done = 0;
+	int e = 0;
+	while (done < count) {
+		size_t n = count - done < sizeof(buf) ? count - done : sizeof(buf);
+		ssize_t r = 0, w = 0;
+		e = offset ? sysdep<Pread>(infd, buf, n, *offset + (off_t)done, &r) : sysdep<Read>(infd, buf, n, &r);
+		if (e || !r)
+			break;
+		e = sysdep<Write>(outfd, buf, (size_t)r, &w);
+		if (e)
+			break;
+		done += (size_t)w;
+		if (w < r)
+			break;
+	}
+	if (e && !done)
+		return e;
+	if (offset)
+		*offset += (off_t)done;
+	*out = (ssize_t)done;
+	return 0;
+}
+
+// (memory is never paged out, and a mapping is written by munmap)
+int Sysdeps<Mlock>::operator()(const void *, size_t) { return 0; }
+int Sysdeps<Munlock>::operator()(const void *, size_t) { return 0; }
+int Sysdeps<Mlockall>::operator()(int) { return 0; }
+int Sysdeps<Munlockall>::operator()() { return 0; }
+int Sysdeps<Msync>::operator()(void *, size_t, int) { return 0; }
+
+// -- terminals
+
+int Sysdeps<Tcdrain>::operator()(int fd) { return tty(fd); }
+int Sysdeps<Tcsendbreak>::operator()(int fd, int) { return tty(fd); }
+int Sysdeps<Tcflow>::operator()(int fd, int action) {
+	return action < TCOOFF || action > TCION ? EINVAL : tty(fd);
+}
+int Sysdeps<Tcflush>::operator()(int fd, int queue) {
+	if (queue < TCIFLUSH || queue > TCIOFLUSH)
+		return EINVAL;
+	if (int e = tty(fd); e)
+		return e;
+	__banana->tty_ioctl(fd, TCFLSH, (void *)(long)queue);     // (the console has no queue: nothing to do)
+	return 0;
+}
+int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *w) {
+	int r = 0;
+	return sysdep<Ioctl>(fd, TIOCGWINSZ, w, &r);
+}
+int Sysdeps<Tcsetwinsize>::operator()(int fd, const struct winsize *w) {
+	int r = 0;
+	return sysdep<Ioctl>(fd, TIOCSWINSZ, const_cast<struct winsize *>(w), &r);
+}
+
+// -- signals and waiting
+
+int Sysdeps<Pause>::operator()() {
+	sigset_t cur;
+	sysdep<Sigprocmask>(SIG_BLOCK, nullptr, &cur);
+	return sysdep<Sigsuspend>(&cur);
+}
+
+// the mask set in the same call as the wait where the system can: a signal
+// let in only for the wait must not come just before it
+int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t *mask, int *num_events) {
+	if (!mask)
+		return sysdep<Poll>(fds, count, ms, num_events);
+	sigset_t old;
+	sysdep<Sigprocmask>(SIG_SETMASK, nullptr, &old);
+	int e;
+	if (BANANA_HAS(__banana, poll_mask) && !(__banana_ufd_any && __banana_ufd_any(fds, count))) {
+		unsigned long long m;
+		memcpy(&m, mask, sizeof(m));
+		int r = __banana->poll_mask(fds, (int)count, ms, &m);
+		e = r < 0 ? err(r, EINVAL) : 0;
+		if (!e)
+			*num_events = r;
+	} else {
+		sysdep<Sigprocmask>(SIG_SETMASK, mask, nullptr);
+		e = sysdep<Poll>(fds, count, ms, num_events);
+	}
+	sysdep<Sigprocmask>(SIG_SETMASK, &old, nullptr);
+	return e;
+}
+
+int Sysdeps<Ppoll>::operator()(struct pollfd *fds, nfds_t count, const struct timespec *ts, const sigset_t *mask,
+                               int *num_events) {
+	int ms = -1;
+	if (ts) {
+		if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L)
+			return EINVAL;
+		long long t = (long long)ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000;
+		ms = ts->tv_sec > 2000000 || t > 0x7fffffff ? 0x7fffffff : (int)t;
+	}
+	return banana_poll_masked(fds, count, ms, mask, num_events);
+}
+
+int Sysdeps<Waitid>::operator()(idtype_t type, id_t id, siginfo_t *info, int options) {
+	pid_t pid = type == P_ALL ? -1 : type == P_PGID ? -(pid_t)id : (pid_t)id, r = 0;
+	int st = 0;
+	// (WNOWAIT cannot be kept: said, not ignored - the child would be gone)
+	if (options & WNOWAIT)
+		return EINVAL;
+	if (int e = sysdep<Waitpid>(pid, &st, options & (WNOHANG | WUNTRACED | WCONTINUED), nullptr, &r); e)
+		return e;
+	if (info) {
+		memset(info, 0, sizeof(*info));
+		if (r > 0) {
+			info->si_signo = SIGCHLD;
+			info->si_pid = r;
+			info->si_code = WIFSIGNALED(st) ? CLD_KILLED : WIFSTOPPED(st) ? CLD_STOPPED : WIFCONTINUED(st) ? CLD_CONTINUED : CLD_EXITED;
+			info->si_status = WIFSIGNALED(st) ? WTERMSIG(st) : WIFSTOPPED(st) ? WSTOPSIG(st) : WIFCONTINUED(st) ? SIGCONT : WEXITSTATUS(st);
+		}
+	}
+	return 0;
+}
+
+// -- time and the machine
+
+int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+	if (clock < 0 || clock > CLOCK_BOOTTIME)
+		return EINVAL;
+	*secs = 0;
+	*nanos = 1000;          // (the system's counter: well under a microsecond)
+	return 0;
+}
+
+// (in ticks of sysconf(_SC_CLK_TCK) = 1000)
+int Sysdeps<Times>::operator()(struct tms *t, clock_t *out) {
+	time_t s = 0;
+	long ns = 0;
+	sysdep<ClockGet>(CLOCK_PROCESS_CPUTIME_ID, &s, &ns);
+	if (t) {
+		memset(t, 0, sizeof(*t));
+		t->tms_utime = s * 1000 + ns / 1000000;
+	}
+	*out = (clock_t)__banana->ticks_ms();
+	return 0;
+}
+
+int Sysdeps<GetLoadavg>::operator()(double *samples) {
+	samples[0] = samples[1] = samples[2] = 0;
+	return 0;
+}
+
+int Sysdeps<Sysinfo>::operator()(struct sysinfo *i) {
+	unsigned long long total = 0, avail = 0;
+	memset(i, 0, sizeof(*i));
+	__banana->mem_info(&total, &avail);
+	i->uptime = (long)(__banana->ticks_ms() / 1000u);
+	i->totalram = (unsigned long)(total / 4096);
+	i->freeram = (unsigned long)(avail / 4096);
+	i->mem_unit = 4096;
+	i->procs = 1;
+	return 0;
+}
+
+// the interface addresses: the loopback's (the card's: getaddrinfo) - kept
+// here, so freeifaddrs has nothing to free
+int Sysdeps<Getifaddrs>::operator()(struct ifaddrs **out) {
+	static struct sockaddr_in addr, mask;
+	static char name[] = "lo";
+	static struct ifaddrs lo;
+	addr.sin_family = mask.sin_family = AF_INET;
+	addr.sin_addr.s_addr = 0x0100007f;               // 127.0.0.1, network order
+	mask.sin_addr.s_addr = 0x000000ff;               // 255.0.0.0
+	lo.ifa_name = name;
+	lo.ifa_flags = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
+	lo.ifa_addr = (struct sockaddr *)&addr;
+	lo.ifa_netmask = (struct sockaddr *)&mask;
+	*out = &lo;
+	return 0;
+}
+
+// -- the network interfaces by name: lo (1), eth0 (2)
+
+int Sysdeps<IfNametoindex>::operator()(const char *name, unsigned int *ret) {
+	*ret = !strcmp(name, "lo") ? 1 : !strcmp(name, "eth0") ? 2 : 0;
+	return *ret ? 0 : ENODEV;
+}
+int Sysdeps<IfIndextoname>::operator()(unsigned int index, char *name) {
+	if (index < 1 || index > 2)
+		return ENXIO;
+	strcpy(name, index == 1 ? "lo" : "eth0");
+	return 0;
+}
+
+} // namespace mlibc

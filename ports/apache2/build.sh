@@ -10,8 +10,9 @@
 #     ports/apache2/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 # fetch name version sha256 url: an archive, into ports/apache2/src
 fetch() {
@@ -46,7 +47,7 @@ fi
 
 # PCRE2 and Expat, static, in build/deps (again when the toolchain or headers change)
 D=$PORT_DIR/build/deps
-SUM=$( (echo 1; cat "$0" "$CC"; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+SUM=$( (echo 1; cat "$0" "$CC"; port_toolchain) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$D/.built" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$D"
     mkdir -p "$D"
@@ -56,7 +57,7 @@ if [ "$(cat "$D/.built" 2>/dev/null)" != "$SUM" ]; then
             pcre2*) opts="--disable-pcre2grep-jit --disable-jit --enable-pcre2-8 --disable-pcre2-16 --disable-pcre2-32" ;;
             expat*) opts="--without-docbook --without-examples --without-tests --without-xmlwf" ;;
         esac
-        ( cd "$D/$lib" && BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" "$SDK/tools/banana-configure" ./configure --prefix="$D" $opts \
+        ( cd "$D/$lib" && BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" "$PORT_CONFIGURE" ./configure --prefix="$D" $opts \
           && make -j"$(nproc)" && make install ) > "$D/$lib.log" 2>&1 || { tail -30 "$D/$lib.log"; exit 1; }
     done
     echo "$SUM" > "$D/.built"

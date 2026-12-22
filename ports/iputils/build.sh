@@ -11,13 +11,17 @@
 #     ports/iputils/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch iputils 20250605 6f213700dbf96b5cc4499ca70cb15ecd69c09f405b06785bb4a1a10b572b6276 \
     https://github.com/iputils/iputils/releases/download/20250605/iputils-20250605.tar.xz
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 # built from scratch when the compiler, the SDK's headers or this script change
-SUM=$( (echo 1; cat "$CC" "$0" "$PORT_DIR/ping6_banana.c"; find "$PORT_DIR/compat" -type f | LC_ALL=C sort | xargs cat; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+# (compat/: what the SDK headers lack - mlibc has it)
+COMPAT="-I$PORT_DIR/compat"
+[ "$PORT_LIBC" = mlibc ] && COMPAT=
+SUM=$( (echo 1; cat "$CC" "$0" "$PORT_DIR/ping6_banana.c"; find "$PORT_DIR/compat" -type f | LC_ALL=C sort | xargs cat; port_toolchain) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B"
@@ -33,7 +37,7 @@ H
 #define PACKAGE_VERSION "20250605"
 #define IPUTILS_VERSION(_prog) "%s from %s %s\n", _prog, PACKAGE_NAME, PACKAGE_VERSION
 H
-    $CC -O2 -include config.h -include git-version.h -I. -I"$PORT_DIR/compat" \
+    $CC -O2 -include config.h -include git-version.h -I. $COMPAT \
         -o ping.bin ping/ping.c ping/ping_common.c "$PORT_DIR/ping6_banana.c" -Iping iputils_common.c -lm \
         > build.log 2>&1 || { grep -E "error|undefined" build.log | head -40; exit 1; }
     echo "$SUM" > .built

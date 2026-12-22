@@ -87,7 +87,7 @@ cmds = [
     f'pkg install {M}/mlibc-hello.bpk',
     'pkg list | grep -c mlibc-hello ## 1',
     'mlibc-hello x ## mlibc-hello: ok',
-    f'{M}/mltest ## mlibc-systest: 35 passed, 0 failed',
+    f'{M}/mltest ## passed, 0 failed',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
     f'{M}/sdk-hello ## Hello from a Banana OS app!',

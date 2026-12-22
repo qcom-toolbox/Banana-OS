@@ -2,3 +2,30 @@
 # what a configure script would learn by running a program, which it
 # cannot when cross-compiling. Only what was checked; the rest is
 # configure's own cross-compiling guess.
+
+# Functions mlibc has but this system does not do (they fail with ENOSYS):
+# a script that finds one would build on it instead of on what works here
+# (Apache's scoreboard on shm_open, its locks on semget; tail -f's inotify)
+: ${ac_cv_func_shm_open=no}
+: ${ac_cv_func_shm_unlink=no}
+: ${ac_cv_func_shmget=no}
+: ${ac_cv_func_shmat=no}
+: ${ac_cv_func_shmdt=no}
+: ${ac_cv_func_shmctl=no}
+: ${ac_cv_func_semget=no}
+: ${ac_cv_func_semctl=no}
+: ${ac_cv_func_semop=no}
+: ${ac_cv_func_semtimedop=no}
+: ${ac_cv_func_sem_open=no}
+: ${ac_cv_func_msgget=no}
+: ${ac_cv_func_msgsnd=no}
+: ${ac_cv_func_msgrcv=no}
+: ${ac_cv_func_msgctl=no}
+: ${ac_cv_func_mq_open=no}
+: ${ac_cv_func_inotify_init=no}
+: ${ac_cv_func_inotify_init1=no}
+: ${ac_cv_func_signalfd=no}
+: ${ac_cv_func_sigtimedwait=no}
+: ${ac_cv_func_sigwaitinfo=no}
+: ${ac_cv_func_splice=no}
+: ${ac_cv_func_copy_file_range=no}

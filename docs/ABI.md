@@ -248,8 +248,30 @@ program asks for no feature level (as musl does - `wcwidth`), glibc's
 it found back (the system's call leaves its own: zsh's later commands
 began with SIGINT blocked, ^C did nothing). The kernel's
 `/proc/<pid>/status` shows SigBlk, SigIgn and SigCgt, as Linux's does.
-`ports/mlibc/test/smoke.sh` (68 checks) runs these programs as scripts
-use them.
+`ports/mlibc/test/smoke.sh` runs these programs as scripts use them.
+
+**OpenSSH, Apache, FreeRDP (with its OpenSSL), Info-ZIP, ping, lspci, vi and
+neofetch's launcher** followed: every Unix program of the image is on mlibc
+now. A port with its own Makefile takes `$PORT_CC`, one with CMake
+`$PORT_CMAKE_TOOLCHAIN` (`ports/port.sh`). What they brought out:
+
+- Ids: `setuid`, `setgid`, `setresuid` and their family, `setgroups`,
+  `getgroups` with the supplementary groups (`sysdeps/banana/generic/misc.cpp`).
+- `readv`, `sendfile`, `ppoll` and `pselect` with the mask set in the same
+  call as the wait, `waitid`, `flock`, the `tc*` calls, `times`, `sysinfo`,
+  `getifaddrs`..., `prctl(PR_SET_DUMPABLE)` and `cfsetspeed`.
+- mlibc's `getopt` was wrong in three ways (after a group of letters, for an
+  argument that begins with `-`, after a missing argument): rewritten, and
+  checked against glibc's on 400,000 random command lines
+  (`ports/mlibc/test/getopt-vs-glibc.sh`, in CI).
+- mlibc has functions this system does not do (`shm_open`, System V shared
+  memory and semaphores, inotify...): `mlibc-config.site` tells `configure`
+  they are not there, or a program builds on them (Apache did not start).
+- A port is made again when mlibc's code changes, not only its headers.
+
+The servers are tested as such: `tools/test_servers_vm.py`,
+`tools/test_rdp_vm.py`. Still on the SDK's library: the apps of `apps/`, and
+the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
 
 ## Step 5: user space out of the kernel
 

@@ -97,17 +97,6 @@ uid_t Sysdeps<GetEuid>::operator()() { return cred(1); }
 gid_t Sysdeps<GetGid>::operator()() { return cred(3); }
 gid_t Sysdeps<GetEgid>::operator()() { return cred(4); }
 
-// one group: the process's own (the system has no supplementary groups)
-int Sysdeps<GetGroups>::operator()(size_t size, gid_t *list, int *ret) {
-	if (size) {
-		if (!list)
-			return EFAULT;
-		list[0] = cred(4);
-	}
-	*ret = 1;
-	return 0;
-}
-
 int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
 	char name[65] = "banana-os";
 	int fd = __banana->open("/etc/hostname", BANANA_O_READ);
@@ -217,6 +206,7 @@ int Sysdeps<SetAffinity>::operator()(pid_t pid, size_t cpusetsize, const cpu_set
 // has no thread names yet), what the other options ask the system cannot
 // do: EINVAL, as Linux for an option it does not know
 static char prctl_thread_name[16];
+static int prctl_dumpable = 1;
 int Sysdeps<Prctl>::operator()(int option, va_list va, int *out) {
 	switch (option) {
 	case PR_SET_NAME: {
@@ -236,6 +226,19 @@ int Sysdeps<Prctl>::operator()(int option, va_list va, int *out) {
 		*out = 0;
 		return 0;
 	}
+	// (no core dumps, and only root and the same user reach a process at
+	//  all: the setting is kept and told back - sftp-server stops without it)
+	case PR_SET_DUMPABLE: {
+		unsigned long v = va_arg(va, unsigned long);
+		if (v > 1)
+			return EINVAL;
+		prctl_dumpable = (int)v;
+		*out = 0;
+		return 0;
+	}
+	case PR_GET_DUMPABLE:
+		*out = prctl_dumpable;
+		return 0;
 	default:
 		return EINVAL;
 	}

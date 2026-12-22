@@ -14,9 +14,12 @@
 #     ports/freerdp/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 COMPAT=$PORT_DIR/banana_compat.h
+MLDEF=                                     # (banana_compat.h: what mlibc has, left out)
+[ "$PORT_LIBC" = mlibc ] && MLDEF="-DBANANA_MLIBC -D_GNU_SOURCE"   # (_GNU_SOURCE before banana_compat.h reads headers: as OpenSSL asks)
 
 SV=3.5.10
 SF=$PORT_DIR/src/openssl-$SV.tar.gz
@@ -43,9 +46,9 @@ cp -rp "$PORT_DIR/client" "$SRC/client/Banana"
 
 # what goes into a build: again from scratch when it changes (OpenSSL: the
 # compiler, the SDK's headers; FreeRDP: those, its patches and this script)
-SSLSUM=$( (echo 1; cat "$CC" "$COMPAT"; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) \
+SSLSUM=$( (echo 1; cat "$CC" "$COMPAT"; port_toolchain) \
           | sha256sum | cut -d" " -f1)
-SUM=$( (echo "$SSLSUM"; cat "$SDK/tools/banana-toolchain.cmake" "$PORT_DIR"/patches/*.patch "$0") | sha256sum | cut -d" " -f1)
+SUM=$( (echo "$SSLSUM"; cat "$PORT_CMAKE_TOOLCHAIN" "$PORT_DIR"/patches/*.patch "$0") | sha256sum | cut -d" " -f1)
 
 # OpenSSL, static (libcrypto, libssl), in the build folder
 S=$PORT_DIR/build/openssl
@@ -54,7 +57,7 @@ if [ "$(cat "$S/.built" 2>/dev/null)" != "$SSLSUM" ]; then
     mkdir -p "$S/obj"
     tar -C "$S" -xzf "$SF"
     ( cd "$S/obj" && "../openssl-$SV/Configure" linux-x86_64 CC="$CC" no-shared no-asm no-dso no-async no-engine \
-          no-tests no-docs no-afalgeng no-module no-secure-memory -include "$COMPAT" \
+          no-tests no-docs no-afalgeng no-module no-secure-memory $MLDEF -include "$COMPAT" \
           --prefix="$S/inst" --libdir=lib --openssldir=/etc/ssl \
       && make -j"$(nproc)" build_libs && make install_dev ) > "$S/build.log" 2>&1 \
         || { grep -E "error:|Error [0-9]" "$S/build.log" | head -30; tail -20 "$S/build.log"; exit 1; }
@@ -66,8 +69,8 @@ fi
 if [ "$(cat "$B/.configured" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B"
-    cmake -S "$SRC" -B "$B" -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE="$SDK/tools/banana-toolchain.cmake" \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-include $COMPAT" \
+    cmake -S "$SRC" -B "$B" -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE="$PORT_CMAKE_TOOLCHAIN" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$MLDEF -include $COMPAT" \
         -DOPENSSL_ROOT_DIR="$S/inst" -DOPENSSL_USE_STATIC_LIBS=ON \
         -DWITH_SERVER=ON -DWITH_SHADOW=ON -DWITH_SHADOW_SUBSYSTEM=ON -DWITH_SHADOW_BANANA=ON -DWITH_SHADOW_X11=OFF \
         -DWITH_CLIENT=ON -DWITH_CLIENT_BANANA=ON -DWITH_CLIENT_SDL=OFF -DWITH_X11=OFF -DWITH_WAYLAND=OFF \

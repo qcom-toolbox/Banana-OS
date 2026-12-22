@@ -84,6 +84,17 @@ t nano       'ok'             sh -c 'nano --version | grep -q nano && echo ok'
 t htop       'ok'             sh -c 'htop --version | grep -q htop && echo ok'
 t cal        'ok'             sh -c 'cal 1 2026 | grep -q January && echo ok'
 t lscpu      'ok'             sh -c 'lscpu | grep -q Architecture && echo ok'
+# the network and archive programs (openssh, infozip, iputils, pciutils,
+# vi, freerdp, neofetch)
+t zip        'in.txt'         sh -c 'zip -q z.zip in.txt && rm -f in2 && unzip -Z1 z.zip'
+t unzip      'b 2'            sh -c 'unzip -p z.zip in.txt | head -1'
+t ssh-keygen 'ok'             sh -c 'ssh-keygen -q -t ed25519 -N "" -f k && grep -q ed25519 k.pub && echo ok'
+t ssh-V      'ok'             sh -c 'ssh -V 2>&1 | grep -q OpenSSH && echo ok'
+t sftp       '/bin/sh'        sh -c 'echo "ls /bin/sh" | sftp -vvv -b - -D /apps/openssh/sftp-server 2>/dev/null | tail -1 | tr -d " "'
+t ping       'ok'             sh -c 'ping -c 1 127.0.0.1 | grep -q "1 received" && echo ok'
+t lspci      'ok'             sh -c 'lspci >/dev/null && echo ok'
+t vi         'B 2'            sh -c 'cp in.txt vv && printf "1s/b/B/\nw\nq\n" | ex vv >/dev/null 2>&1; head -1 vv'
+t xfreerdp   'ok'             sh -c 'xfreerdp --version 2>&1 | grep -qi freerdp && echo ok'
 cd / && rm -rf "$D"
 echo "smoke: $ok ok, $bad failed"
 [ $bad = 0 ]

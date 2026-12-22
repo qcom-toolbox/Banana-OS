@@ -12,8 +12,9 @@
 #     ports/openssh/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 ZV=1.3.1
 ZF=$PORT_DIR/src/zlib-$ZV.tar.gz
@@ -42,9 +43,12 @@ fi
 
 # (what the SDK headers lack: banana_compat.h, given to every file)
 CPPFLAGS="-include $PORT_DIR/banana_compat.h"
+[ "$PORT_LIBC" = mlibc ] && CPPFLAGS="-DBANANA_MLIBC $CPPFLAGS"
 PORT_ENV="CPPFLAGS"
 PORT_CONFV=$(cat "$PORT_DIR"/patches/*.patch | sha256sum | cut -c1-16)
-port_configure --without-openssl --with-zlib="$Z" --prefix=/usr --bindir=/bin --sbindir=/bin \
+# (no sandbox of sshd's pre-login half: Linux's seccomp, which configure
+#  picks by its header, is not there - it still runs as the user sshd)
+port_configure --with-sandbox=no --without-openssl --with-zlib="$Z" --prefix=/usr --bindir=/bin --sbindir=/bin \
     --libexecdir=/apps/openssh --sysconfdir=/etc/ssh --with-privsep-user=sshd --with-privsep-path=/var/empty \
     --with-pid-dir=/run --with-default-path=/bin:/usr/bin --with-superuser-path=/bin:/usr/bin \
     --without-pam --without-selinux --without-kerberos5 --without-ldns --without-libedit --without-security-key-builtin \

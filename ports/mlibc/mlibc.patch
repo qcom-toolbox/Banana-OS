@@ -320,6 +320,595 @@ index bbf5d7a..5f5ae2c 100644
  	size_t len = 0;
  	for(size_t i = 0; s[i]; i++)
  		len++;
+diff --git a/options/internal/generic/getopt.cpp b/options/internal/generic/getopt.cpp
+index bf8126b..5f9c0d4 100644
+--- a/options/internal/generic/getopt.cpp
++++ b/options/internal/generic/getopt.cpp
+@@ -1,14 +1,14 @@
+-#include <assert.h>
+-#include <bits/ensure.h>
+ #include <bits/getopt.h>
+-#include <frg/optional.hpp>
+ #include <mlibc-config.h>
+-#include <mlibc/debug.hpp>
+ #include <mlibc/getopt.hpp>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <variant>
++
++// Rewritten for Banana OS (ports/mlibc): glibc's behaviour. mlibc 7.0.0's
++// kept its place inside a word after the last letter of a group ("-vvv -D x"
++// read past the end of "-D"), refused an argument that begins with '-'
++// ("head -n -1") and did not go on after a missing one.
+ 
+ char *optarg;
+ int optind = 1;
+@@ -17,321 +17,158 @@ int optopt;
+ 
+ namespace {
+ 
+-int __optpos = 1;
+-
+-int getopt_common_internal(int argc, char * const argv[], const char *optstring, const struct option *longopts,
+-		int *longindex, enum mlibc::GetoptMode mode) {
+-	// find a matching longopt for an `arg` of length `n`
+-	// returns a size_t of the index of the matched longopt, preferring an exact over a partial match
+-	// returns a char of the error that getopt should return if multiple matches were available
+-	// returns a std::monostate if no longopt resulted in a exact or partial match
+-	auto longopt_find = [&](const char *arg, size_t n) -> std::variant<size_t, char, std::monostate> {
+-		assert(mode != mlibc::GetoptMode::Short);
+-
+-		frg::optional<size_t> i = frg::null_opt;
++int __optpos = 1;          // where the next letter is in argv[optind]
+ 
+-		// first, attempt to find exactly one exact match
+-		for(size_t longopt = 0; longopts[longopt].name; longopt++) {
+-			if(strncmp(arg, longopts[longopt].name, n) || longopts[longopt].name[n])
+-				continue;
++void complain(bool quiet, const char *fmt, const char *prog, const char *a, const char *b) {
++	if(!quiet && opterr)
++		fprintf(stderr, fmt, prog, a, b);
++}
+ 
+-			if(i) {
+-				if(opterr)
+-					fprintf(stderr, "Multiple option declaration detected: %s\n", arg);
+-				optind++;
+-				return '?';
+-			}
++const char *program(char *const argv[]) {
++	return argv[0] ? argv[0] : "";
++}
+ 
+-			i = longopt;
++// A long option `name` (up to '='), its word already taken (optind is the
++// next one). `dashes` is how it was given, for the messages. -2: no such
++// option, nothing said yet
++int long_option(int argc, char *const argv[], const char *name, const char *dashes, const struct option *longopts,
++		int *longindex, bool quiet, bool colon, bool only) {
++	size_t n = strcspn(name, "=");
++	int found = -1;
++	bool ambiguous = false;
++	for(int i = 0; longopts[i].name; i++) {
++		if(strncmp(name, longopts[i].name, n))
++			continue;
++		if(!longopts[i].name[n]) {      // (the whole name: that one, whatever else begins so)
++			found = i;
++			ambiguous = false;
++			break;
+ 		}
+-
+-		if(i)
+-			return *i;
+-
+-		// because no exact match was found, we now search for longopts with partial matches
+-		for(size_t longopt = 0; longopts[longopt].name; longopt++) {
+-			if(strncmp(arg, longopts[longopt].name, n))
+-				continue;
+-
+-			if(i) {
+-				if(opterr)
+-					fprintf(stderr, "Multiple option declaration detected: %s\n", arg);
+-				optind++;
+-				return '?';
+-			}
+-
+-			i = longopt;
++		if(found < 0)
++			found = i;
++		else if(only || longopts[i].has_arg != longopts[found].has_arg || longopts[i].flag != longopts[found].flag
++				|| longopts[i].val != longopts[found].val)
++			ambiguous = true;
++	}
++	if(ambiguous) {
++		if(!quiet && opterr) {
++			fprintf(stderr, "%s: option '%s%s' is ambiguous; possibilities:", program(argv), dashes, name);
++			for(int i = 0; longopts[i].name; i++)
++				if(!strncmp(name, longopts[i].name, n))
++					fprintf(stderr, " '%s%s'", dashes, longopts[i].name);
++			fputc('\n', stderr);
+ 		}
+-
+-		if(i)
+-			return *i;
+-
+-		return std::monostate{};
+-	};
+-
+-	auto longopt_consume = [&](const char *arg, char *s, int k, bool colon) -> frg::optional<int> {
+-		assert(mode != mlibc::GetoptMode::Short);
+-
+-		// Consume the option and its argument.
+-		if(longopts[k].has_arg == required_argument) {
+-			if(s) {
+-				// Consume the long option and its argument.
+-				optarg = s + 1;
+-				optind++;
+-			}else if(optind + 1 < argc && argv[optind + 1]) {
+-				// Consume the long option.
+-				optind++;
+-
+-				// Consume the option's argument.
+-				optarg = argv[optind];
+-				optind++;
+-			}else{
+-				/*	If an error was detected, and the first character of optstring is not a colon,
+-					and the external variable opterr is nonzero (which is the default),
+-					getopt() prints an error message. */
+-				if(!colon && opterr)
+-					fprintf(stderr, "--%s requires an argument.\n", arg);
+-
+-				optopt = longopts[k].val;
+-				optind++;
+-
+-				/*	If the first character of optstring is a colon (':'), then getopt()
+-					returns ':' instead of '?' to indicate a missing option argument. */
+-				return colon ? ':' : '?';
+-			}
+-		}else if(longopts[k].has_arg == optional_argument) {
+-			if(s) {
+-				// Consume the long option and its argument.
+-				optarg = s + 1;
+-				optind++;
+-			}else{
+-				// Consume the long option.
+-				optarg = nullptr;
+-				optind++;
+-			}
+-		}else{
+-			__ensure(longopts[k].has_arg == no_argument);
+-
+-			// did we get passed a value?
+-			if(s && strlen(s)) {
+-				optind++;
+-				return colon ? ':' : '?';
+-			}
+-
+-			// Consume the long option.
+-			optind++;
+-			optarg = nullptr;
++		optopt = 0;
++		return '?';
++	}
++	if(found < 0)
++		return -2;
++
++	const struct option &o = longopts[found];
++	if(name[n]) {
++		if(o.has_arg == no_argument) {
++			if(!quiet && opterr)
++				fprintf(stderr, "%s: option '%s%s' doesn't allow an argument\n", program(argv), dashes, o.name);
++			optopt = o.val;
++			return '?';
+ 		}
++		optarg = const_cast<char *>(name + n + 1);
++	}else if(o.has_arg == required_argument) {
++		if(optind >= argc) {
++			if(!quiet && opterr)
++				fprintf(stderr, "%s: option '%s%s' requires an argument\n", program(argv), dashes, o.name);
++			optopt = o.val;
++			return colon ? ':' : '?';
++		}
++		optarg = argv[optind++];
++	}
++	if(longindex)
++		*longindex = found;
++	if(o.flag) {
++		*o.flag = o.val;
++		return 0;
++	}
++	return o.val;
++}
+ 
+-		return frg::null_opt;
+-	};
+-
+-	bool colon = optstring[0] == ':';
+-	bool stop_at_first_nonarg = (optstring[0] == '+' || getenv("POSIXLY_CORRECT"));
+-
+-	// if optstring contains "W;", then "-W foo" is treated as the long option "--foo".
+-	bool w_long_options = [&]{
+-		if(mode == mlibc::GetoptMode::Short)
+-			return false;
+-
+-		const char *W = strchr(optstring, 'W');
+-		if (!W)
+-			return false;
+-		return W[1] == ';';
+-	}();
+-
+-	auto isOptionArg = [](char *arg){
+-		// If the first character of arg '-', and the arg is not exactly
+-		// equal to "-" or "--", then the arg is an option argument.
+-		return arg[0] == '-' && strcmp(arg, "-") && strcmp(arg, "--");
+-	};
+-
+-	while(optind < argc) {
+-		char *arg = argv[optind];
+-		if(!isOptionArg(arg)) {
+-			if(!strcmp(arg, "--")) {
+-				optind++;
+-				return -1;
+-			}
+-
+-			if(stop_at_first_nonarg) {
+-				optarg = nullptr;
+-				return -1;
+-			}
+-
+-			bool further_options = false;
+-			int skip = optind;
+-
+-			for(; skip < argc; ++skip) {
+-				if(isOptionArg(argv[skip])) {
+-					further_options = true;
+-					break;
+-				}
+-			}
++// the word at optind, or the next letter in it
++int getopt_word(int argc, char *const argv[], const char *optstring, const struct option *longopts, int *longindex,
++		mlibc::GetoptMode mode, bool in_order) {
++	const char *arg = argv[optind];
++	bool colon = optstring[0] == ':';       // (a missing argument is ':', and nothing is printed)
+ 
+-			if(further_options) {
+-				optind += skip - optind;
+-				continue;
+-			} else {
+-				optarg = nullptr;
++	if(__optpos == 1) {
++		if(arg[0] != '-' || !arg[1]) {
++			if(!in_order)
+ 				return -1;
+-			}
++			optarg = argv[optind++];
++			return 1;
+ 		}
+-
+-		if(arg[1] == '-' && mode != mlibc::GetoptMode::Short) {
+-			arg += 2;
+-
+-			// Determine the end of the option name (vs. the start of the argument).
+-			auto s = strchr(arg, '=');
+-			size_t n = s ? (s - arg) : strlen(arg);
+-
+-			auto k = longopt_find(arg, n);
+-			if(std::holds_alternative<std::monostate>(k)) {
+-				if(opterr)
+-					fprintf(stderr, "--%s is not a valid option.\n", arg);
++		if(arg[1] == '-' && !arg[2]) {
++			optind++;
++			return -1;
++		}
++		if(longopts) {
++			bool two = arg[1] == '-';
++			// (one dash: a long option of getopt_long_only, unless it is just a letter that is one)
++			if(two || (mode == mlibc::GetoptMode::LongOnly && (arg[2] || !strchr(optstring, arg[1])))) {
+ 				optind++;
+-				return '?';
+-			} else if(std::holds_alternative<char>(k)) {
+-				return std::get<char>(k);
+-			}
+-
+-			if(longindex)
+-				*longindex = std::get<size_t>(k);
+-
+-			if(auto r = longopt_consume(arg, s, std::get<size_t>(k), colon); r)
+-				return r.value();
+-
+-			if(!longopts[std::get<size_t>(k)].flag) {
+-				return longopts[std::get<size_t>(k)].val;
+-			}else{
+-				*longopts[std::get<size_t>(k)].flag = longopts[std::get<size_t>(k)].val;
+-				return 0;
+-			}
+-		}else{
+-			/* handle short options, i.e. options with only one dash prefixed; e.g. `program -s` */
+-			unsigned int i = __optpos;
+-			while(true) {
+-				if(mode == mlibc::GetoptMode::LongOnly) {
+-					const char *lo_arg = &arg[1];
+-					auto s = strchr(lo_arg, '=');
+-					size_t n = s ? (s - lo_arg) : strlen(lo_arg);
+-
+-					auto longopt_res = longopt_find(lo_arg, n);
+-
+-					if(std::holds_alternative<char>(longopt_res)) {
+-						return std::get<char>(longopt_res);
+-					} else if(std::holds_alternative<size_t>(longopt_res)) {
+-						auto k = std::get<size_t>(longopt_res);
+-						if(auto r = longopt_consume(lo_arg, s, k, colon); r)
+-							return r.value();
+-
+-						if(!longopts[k].flag) {
+-							return longopts[k].val;
+-						}else{
+-							*longopts[k].flag = longopts[k].val;
+-							return 0;
+-						}
+-					}
+-				}
+-
+-				auto opt = strchr(optstring, arg[i]);
+-				if(opt) {
+-					if(opt[0] == 'W' && w_long_options) {
+-						const char *lo_arg = [&]() {
+-							if(opt[1]) {
+-								return &arg[i] + 1;
+-							} else {
+-								return &arg[i + 1];
+-							}
+-						}();
+-
+-						auto s = strchr(lo_arg, '=');
+-						size_t n = s ? (s - lo_arg) : strlen(lo_arg);
+-
+-						if(!n) {
+-							optopt = 'W';
+-							optind++;
+-							return colon ? ':' : '?';
+-						}
+-
+-						auto longopt_res = longopt_find(lo_arg, n);
+-
+-						if(std::holds_alternative<char>(longopt_res)) {
+-							return std::get<char>(longopt_res);
+-						} else if(std::holds_alternative<size_t>(longopt_res)) {
+-							auto k = std::get<size_t>(longopt_res);
+-							if(auto r = longopt_consume(lo_arg, s, k, colon); r)
+-								return r.value();
+-
+-							if(!longopts[k].flag) {
+-								return longopts[k].val;
+-							}else{
+-								*longopts[k].flag = longopts[k].val;
+-								return 0;
+-							}
+-						} else {
+-							optind++;
+-							return colon ? ':' : '?';
+-						}
+-					} else if(opt[1] == ':') {
+-						// one colon means the option requires an argument
+-						// two colons mean the option takes an optional argument as part of the
+-						// same argv element (in the same word as the option name itself)
+-						bool required = (opt[2] != ':');
+-
+-						if(arg[i+1]) {
+-							optarg = arg + i + 1;
+-						} else if(optind + 1 < argc && argv[optind + 1] && required && argv[optind + 1][0] != '-') {
+-							/* there is an argument to this short option, separated by a space,
+-								* and the shortopt specification does not specify an optional arg */
+-							optarg = argv[optind + 1];
+-							optind++;
+-							__optpos = 1;
+-						} else if(!required) {
+-							optarg = nullptr;
+-						} else {
+-							__optpos = 1;
+-							optopt = arg[i];
+-							return colon ? ':' : '?';
+-						}
+-						optind++;
+-					} else {
+-						if(arg[i+1]) {
+-							__optpos++;
+-						} else if(arg[i]) {
+-							optind++;
+-						} else {
+-							optarg = nullptr;
+-							return -1;
+-						}
+-					}
+-
+-					return arg[i];
+-				} else {
+-					/*	If getopt() does not recognize an option character, it prints an error message to stderr,
+-						stores the character in optopt, and returns '?'. The calling program may prevent
+-						the error message by setting opterr to 0. */
+-					optopt = arg[1];
+-					if(opterr)
+-						fprintf(stderr, "%s is not a valid option.\n", arg);
+-					optind++;
++				int r = long_option(argc, argv, arg + (two ? 2 : 1), two ? "--" : "-", longopts, longindex, colon, colon,
++						mode == mlibc::GetoptMode::LongOnly);
++				if(r != -2)
++					return r;
++				if(two || !strchr(optstring, arg[1])) {
++					complain(colon, "%s: unrecognized option '%s%s'\n", program(argv), two ? "--" : "-",
++							arg + (two ? 2 : 1));
++					optopt = 0;
+ 					return '?';
+ 				}
++				optind--;               // (letters after all)
+ 			}
+ 		}
+ 	}
+ 
+-	optarg = nullptr;
+-	return -1;
+-}
++	char c = arg[__optpos++];
++	const char *rest = arg + __optpos;
++	const char *p = c == ':' || c == ';' ? nullptr : strchr(optstring, c);
++	if(!*rest) {
++		optind++;
++		__optpos = 1;
++	}
++	if(!p) {
++		if(!colon && opterr)
++			fprintf(stderr, "%s: invalid option -- '%c'\n", program(argv), c);
++		optopt = c;
++		return '?';
++	}
+ 
+-void permute(char **argv, int dest, int src) {
+-	assert(src > dest);
+-	char *tmp = argv[src];
+-	for(int i = src; i > dest; i--) {
+-		argv[i] = argv[i - 1];
++	bool w = p[0] == 'W' && p[1] == ';' && longopts;        // ("W;": -W foo is --foo)
++	if(p[1] != ':' && !w)
++		return c;
++	if(*rest) {
++		optarg = const_cast<char *>(rest);
++		optind++;
++		__optpos = 1;
++	}else if(!w && p[2] == ':') {
++		return c;                       // (an optional argument is in the same word only)
++	}else if(optind >= argc) {
++		if(!colon && opterr)
++			fprintf(stderr, "%s: option requires an argument -- '%c'\n", program(argv), c);
++		optopt = c;
++		return colon ? ':' : '?';
++	}else {
++		optarg = argv[optind++];
+ 	}
+-	argv[dest] = tmp;
++	if(!w)
++		return c;
++	const char *name = optarg;
++	optarg = nullptr;
++	int r = long_option(argc, argv, name, "-W ", longopts, longindex, colon, colon, false);
++	if(r != -2)
++		return r;
++	complain(colon, "%s: unrecognized option '%s%s'\n", program(argv), "-W ", name);
++	optopt = 0;
++	return '?';
+ }
+ 
+ } // namespace
+@@ -345,49 +182,60 @@ namespace mlibc {
+ int getopt_common(int argc, char * const argv[], const char *optstring,
+ 		const struct option *longopts, int *longindex, enum GetoptMode mode) {
+ 	// glibc extension: Setting optind to zero causes a full reset.
+-	// TODO: Should we really reset opterr and the other flags?
+ 	if(!optind
+ #if __MLIBC_BSD_OPTION
+ 		|| optreset
+ #endif //__MLIBC_BSD_OPTION
+ 		) {
+-		optarg = nullptr;
+-		optind = 1;
+-		optopt = 0;
++		if(!optind)
++			optind = 1;
+ 		__optpos = 1;
+ #if __MLIBC_BSD_OPTION
+ 		optreset = 0;
+ #endif //__MLIBC_BSD_OPTION
+ 	}
++	optarg = nullptr;
+ 
+-	int skipped = optind;
+-
+-	if(optstring[0] != '+' && optstring[0] != '-') {
++	// '+' (or POSIXLY_CORRECT): options end at the first other word; '-':
++	// other words are given back in order, as option 1; else they are moved
++	// behind the options
++	bool in_order = optstring[0] == '-';
++	bool stop = optstring[0] == '+' || (!in_order && getenv("POSIXLY_CORRECT"));
++	if(in_order || optstring[0] == '+')
++		optstring++;
++
++	if(optind >= argc || !argv[optind])
++		return -1;
++	int first = optind;                     // the first of the words to move behind
++	if(!in_order && !stop) {
+ 		int i = optind;
+-
+-		for(;; i++) {
+-			if(i >= argc || !argv[i]) {
+-				optarg = nullptr;
+-				return -1;
+-			}
+-			if(argv[i][0] == '-' && argv[i][1])
+-				break;
+-		}
+-
++		while(i < argc && argv[i] && (argv[i][0] != '-' || !argv[i][1]))
++			i++;
++		if(i >= argc || !argv[i])
++			return -1;
+ 		optind = i;
+ 	}
+ 
+-	int resumed = optind;
+-	auto ret = getopt_common_internal(argc, argv, optstring, longopts, longindex, mode);
++	// (a program that set optind itself, in the middle of a word)
++	if(__optpos > 1 && (argv[optind][0] != '-' || strlen(argv[optind]) <= (size_t)__optpos))
++		__optpos = 1;
+ 
+-	if(resumed > skipped) {
+-		for(int i = 0; i < (optind - resumed); i++) {
+-			permute(const_cast<char **>(argv), skipped, optind - 1);
++	// what the option takes is moved before the words skipped - a group of
++	// letters stays where it is until its last one (the next call finds it
++	// again, from the same first word)
++	int from = optind;
++	int r = getopt_word(argc, argv, optstring, longopts, longindex, mode, in_order);
++	if(from > first) {
++		char **v = const_cast<char **>(argv);
++		int taken = optind - from;
++		for(int k = 0; k < taken; k++) {
++			char *word = v[from + k];
++			memmove(v + first + k + 1, v + first + k, (size_t)(from - first) * sizeof(*v));
++			v[first + k] = word;
+ 		}
+-		optind = skipped + (optind - resumed);
++		optind = first + taken;
+ 	}
+-
+-	return ret;
++	return r;
+ }
+ 
+ } // namespace mlibc
+diff --git a/options/internal/generic/locale.cpp b/options/internal/generic/locale.cpp
+index 930bd3a..5f1e13e 100644
+--- a/options/internal/generic/locale.cpp
++++ b/options/internal/generic/locale.cpp
+@@ -833,6 +833,19 @@ char *nl_langinfo_l(nl_item item, localeinfo * loc) {
+ 		case ABDAY_1 ... ALT_DIGITS:
+ 			return const_cast<char *>(l->time.get(item).asString().data());
+ 
++		// (the rest of LC_TIME - util-linux's cal: the week's first day,
++		//  the months' standalone names. _NL_TIME_WEEK_1STDAY is a number
++		//  given as the pointer's value, as glibc does)
++		case _NL_TIME_WEEK_1STDAY:
++			return reinterpret_cast<char *>(static_cast<uintptr_t>(l->time.get(item).asUint32()));
++		case _NL_TIME_WEEK_NDAYS:
++		case _NL_TIME_WEEK_1STWEEK ... _NL_TIME_TIMEZONE:
++		case _DATE_FMT:
++		case _NL_TIME_CODESET:
++		case __ALTMON_1 ... __ALTMON_12:
++		case _NL_ABALTMON_1 ... _NL_ABALTMON_12:
++			return const_cast<char *>(l->time.get(item).asString().data());
++
+ 		case DECIMAL_POINT:
+ 			return const_cast<char *>(l->numeric.get(DECIMAL_POINT).asString().data());
+ 		case THOUSEP:
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
 index 868c54f..3103d95 100644
 --- a/options/internal/generic/threads.cpp
@@ -681,6 +1270,22 @@ index 93b546f..31684ed 100644
  
  	void *window;
  	if(int e = mlibc::sysdep_or_enosys<VmRemap>(pointer, size, new_size, &window); e) {
+diff --git a/options/posix/generic/termios.cpp b/options/posix/generic/termios.cpp
+index 8b77111..295b063 100644
+--- a/options/posix/generic/termios.cpp
++++ b/options/posix/generic/termios.cpp
+@@ -32,6 +32,11 @@ int cfsetospeed(struct termios *termios, speed_t speed) {
+ 	return 0;
+ }
+ 
++// both ways at once (BSD, glibc - FreeRDP's serial ports)
++int cfsetspeed(struct termios *termios, speed_t speed) {
++	return cfsetospeed(termios, speed);
++}
++
+ void cfmakeraw(struct termios *t) {
+ 	t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+ 	t->c_oflag &= ~OPOST;
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
 index 1810415..7d0a5ee 100644
 --- a/options/posix/generic/unistd.cpp
@@ -722,6 +1327,20 @@ index 1810415..7d0a5ee 100644
  			return 8;
  		default:
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf() call is not implemented, number: " << number << "\e[39m" << frg::endlog;
+diff --git a/options/posix/include/termios.h b/options/posix/include/termios.h
+index 41381e8..5a84531 100644
+--- a/options/posix/include/termios.h
++++ b/options/posix/include/termios.h
+@@ -83,6 +83,9 @@ speed_t cfgetispeed(const struct termios *__tios);
+ speed_t cfgetospeed(const struct termios *__tios);
+ int cfsetispeed(struct termios *__tios, speed_t __speed);
+ int cfsetospeed(struct termios *__tios, speed_t __speed);
++#if defined(_DEFAULT_SOURCE)
++int cfsetspeed(struct termios *__tios, speed_t __speed);   /* (BSD, glibc) */
++#endif
+ int tcdrain(int __fd);
+ int tcflow(int __fd, int __action);
+ int tcflush(int __fd, int __queue_selector);
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
 index cf503ee..90eca56 100644
 --- a/options/rtld/generic/linker.cpp

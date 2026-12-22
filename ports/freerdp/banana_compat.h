@@ -23,7 +23,9 @@
 #define L_ctermid 9
 static inline char* ctermid(char* s) { static char t[] = "/dev/tty"; if (s) { for (int i = 0; i < 9; i++) s[i] = t[i]; return s; } return t; }
 #endif
+#ifndef BANANA_MLIBC   /* (mlibc has it) */
 static inline struct servent* getservbyport(int port, const char* proto) { (void)port; (void)proto; return 0; }
+#endif
 /* (Linux modem-line ioctls for WinPR serial ports: no serial ports here, the calls just fail) */
 #ifndef TIOCMGET
 #define TIOCMGET 0x5415

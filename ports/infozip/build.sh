@@ -7,8 +7,9 @@
 #     ports/infozip/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 # fetch NAME FILE SHA URL...: a file into src/, checked
 fetch() {
@@ -32,7 +33,7 @@ fetch unzip_6.0-32.debian.tar.xz b84bd393d0ff68740a013b9f82d4538cefaa6f293ae2741
 
 # built from scratch when the compiler, the SDK's headers or this script change
 B=$PORT_DIR/build/x86_64
-SUM=$( (echo 1; cat "$CC" "$0"; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+SUM=$( (echo 1; cat "$CC" "$0"; port_toolchain) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B"

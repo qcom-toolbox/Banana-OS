@@ -20,7 +20,7 @@ SITE=$TOOLS/mlibc-config.site
 # C library that is not glibc)
 HOST=x86_64-pc-linux-mlibc
 D=$(dirname "$CONFIGURE")
-for s in "$D/config.sub" "$D/support/config.sub" "$D/build-aux/config.sub" "$D/config/config.sub"; do
+for s in "$D/config.sub" "$D"/*/config.sub; do
     [ -f "$s" ] || continue
     sh "$s" "$HOST" > /dev/null 2>&1 || HOST=x86_64-pc-linux-musl
     break

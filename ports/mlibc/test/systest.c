@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1
 /* mlibc on Banana OS (ports/mlibc/build.sh): one check per part of
  * sysdeps/banana - threads, folders, files, pipes, processes, signals,
  * sockets. Ends with "mlibc-systest: N passed, 0 failed". */
@@ -15,6 +16,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <grp.h>
+#include <sys/file.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -170,6 +174,41 @@ int main(void) {
 		CHECK("TCP: the server thread got the message", sr == 0);
 	}
 	close(ls);
+
+	/* who the process runs as (sshd, httpd give root up with these) */
+	uid_t ru, eu, su;
+	gid_t gl[64];
+	CHECK("getresuid", getresuid(&ru, &eu, &su) == 0 && ru == getuid() && eu == geteuid());
+	CHECK("getgroups", getgroups(0, NULL) >= 0 && getgroups(64, gl) == getgroups(0, NULL));
+	pid_t idp = fork();
+	if (idp == 0) {
+		if (getuid() == 0 && (setgroups(0, NULL) || setresgid(1000, 1000, 1000) || setresuid(1000, 1000, 1000))) _exit(1);
+		if (setuid(getuid())) _exit(2);
+		errno = 0;
+		if (setuid(0) != -1 || errno != EPERM) _exit(3);
+		if (seteuid(0) != -1 || setreuid(-1, 0) != -1) _exit(4);
+		_exit(getuid() == 1000 && geteuid() == 1000 ? 0 : 5);
+	}
+	int ist = 0;
+	waitpid(idp, &ist, 0);
+	CHECK("setuid: kept for good, root not to be had back", WIFEXITED(ist) && WEXITSTATUS(ist) == 0);
+	int pv[2];
+	char v1[3] = "", v2[8] = "";
+	struct iovec iv[2] = { { v1, 2 }, { v2, 7 } };
+	CHECK("readv", pipe(pv) == 0 && write(pv[1], "abcde", 5) == 5 && readv(pv[0], iv, 2) == 5 && !strcmp(v1, "ab") && !strcmp(v2, "cde"));
+	/* a signal that is pending ends a wait that lets it in (ppoll) */
+	sigset_t usr, none;
+	sigemptyset(&usr); sigaddset(&usr, SIGUSR1); sigemptyset(&none);
+	sigprocmask(SIG_BLOCK, &usr, NULL);
+	got_sig = 0;
+	kill(getpid(), SIGUSR1);
+	struct pollfd pp = { pv[0], POLLIN, 0 };
+	errno = 0;
+	int pr = ppoll(&pp, 1, &(struct timespec){ 5, 0 }, &none);
+	CHECK("ppoll: a pending signal, EINTR", pr == -1 && errno == EINTR && got_sig == SIGUSR1);
+	sigprocmask(SIG_UNBLOCK, &usr, NULL);
+	CHECK("flock", flock(pv[0], LOCK_EX) == 0);
+	close(pv[0]); close(pv[1]);
 
 	/* the rest */
 	char host[64];

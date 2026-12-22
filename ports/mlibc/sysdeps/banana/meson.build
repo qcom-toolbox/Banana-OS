@@ -29,6 +29,7 @@ libc_sources += files(
 	'generic/files.cpp',
 	'generic/process.cpp',
 	'generic/signals.cpp',
+	'generic/misc.cpp',
 	'generic/sockets.cpp',
 	'generic/ufd.cpp',
 	# (build.sh: from extra/)

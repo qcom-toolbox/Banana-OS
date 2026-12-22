@@ -33,7 +33,8 @@
 #ifndef IPPORT_RESERVED
 #define IPPORT_RESERVED 1024
 #endif
-#ifndef timerisset
+/* (mlibc has these as functions in <sys/time.h>: macros here would break it) */
+#if !defined(timerisset) && !defined(BANANA_MLIBC)
 #define timerisset(t)  ((t)->tv_sec || (t)->tv_usec)
 #define timerclear(t)  ((t)->tv_sec = (t)->tv_usec = 0)
 #define timercmp(a, b, CMP) (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec CMP (b)->tv_usec) : ((a)->tv_sec CMP (b)->tv_sec))

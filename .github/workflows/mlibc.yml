@@ -53,6 +53,8 @@ jobs:
           hash -r; meson --version; gcc --version | head -1; g++ --version | head -1
       - name: Build mlibc, its tests and the SDK's examples
         run: ports/mlibc/build.sh
+      - name: getopt against glibc's
+        run: ports/mlibc/test/getopt-vs-glibc.sh
       - name: Build GNU sed, grep, diffutils and gawk with it (banana-mlibc-cc)
         run: ports/mlibc/ports.sh
       - name: The newest release's image

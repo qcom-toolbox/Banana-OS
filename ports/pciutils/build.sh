@@ -10,14 +10,15 @@
 #     ports/pciutils/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch pciutils 3.15.0 c02940f430841ecf158d5d9a50007afc4d5353c8678a2455003ca0b2c4e9f5ff \
     https://mirrors.edge.kernel.org/pub/software/utils/pciutils/pciutils-3.15.0.tar.xz \
     https://www.kernel.org/pub/software/utils/pciutils/pciutils-3.15.0.tar.xz
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 # built from scratch when the compiler, the SDK's headers or this script change
-SUM=$( (echo 1; cat "$CC" "$0"; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+SUM=$( (echo 1; cat "$CC" "$0"; port_toolchain) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B"

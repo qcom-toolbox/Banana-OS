@@ -255,6 +255,9 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 	return 0;
 }
 
+// (misc.cpp)
+int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t *mask, int *num_events);
+
 // select / pselect over poll (as the SDK's library: sdk/lib/socket.c), the
 // signal mask set around the wait
 int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_set, fd_set *except_set,
@@ -281,12 +284,7 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
 		long long t = (long long)timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000;
 		ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
 	}
-	sigset_t old;
-	if (sigmask)
-		sysdep<Sigprocmask>(SIG_SETMASK, sigmask, &old);
-	int r = 0, e = Sysdeps<Poll>{}(pf, (nfds_t)k, ms, &r);
-	if (sigmask)
-		sysdep<Sigprocmask>(SIG_SETMASK, &old, nullptr);
+	int r = 0, e = banana_poll_masked(pf, (nfds_t)k, ms, sigmask, &r);
 	if (e)
 		return e;
 	if (read_set)

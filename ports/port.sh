@@ -26,6 +26,14 @@ B=$PORT_DIR/build/x86_64
 
 MLIBC=$(cd "$PORT_DIR/../mlibc" && pwd)
 PORT_LIBC=${PORT_LIBC:-sdk}
+# the C compiler for a port that builds without port_configure (its own
+# Makefile): the SDK's, or mlibc's with PORT_LIBC=mlibc
+PORT_CC=$SDK/tools/banana-cc
+[ "$PORT_LIBC" = mlibc ] && PORT_CC=$MLIBC/tools/banana-mlibc-cc
+PORT_CONFIGURE=$SDK/tools/banana-configure                  # (and its configure wrapper, its CMake toolchain file)
+PORT_CMAKE_TOOLCHAIN=$SDK/tools/banana-toolchain.cmake
+[ "$PORT_LIBC" = mlibc ] && PORT_CMAKE_TOOLCHAIN=$MLIBC/tools/mlibc-toolchain.cmake
+[ "$PORT_LIBC" = mlibc ] && PORT_CONFIGURE=$MLIBC/tools/banana-mlibc-configure
 
 mkdir -p "$PORT_DIR/build"
 exec 9>"$PORT_DIR/build/.lock"
@@ -107,6 +115,9 @@ port_toolchain() {
         echo mlibc
         cat "$MLIBC/tools/banana-mlibc-configure" "$MLIBC/tools/mlibc-config.site" "$MLIBC/tools/banana-mlibc-cc"
         find "$MLIBC/build/sysroot/include" -type f | LC_ALL=C sort | xargs cat
+        # (its code too: programs are linked with it statically)
+        cat "$MLIBC/mlibc.patch"
+        find "$MLIBC/sysdeps" "$MLIBC/extra" -type f 2>/dev/null | LC_ALL=C sort | xargs cat
     else
         cat "$SDK/tools/banana-configure" "$SDK/tools/banana-config.site" "$SDK/tools/banana-cc"
         find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat
