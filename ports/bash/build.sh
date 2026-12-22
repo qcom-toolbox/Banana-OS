@@ -76,6 +76,72 @@ grep -q '^#define SYS_BASHRC "/apps/bash/bashrc"' "$SRC/config-top.h" ||
 # a system call's return here: the write printing "[1] pid")
 sed -i 's/^  if (old_ttou != 0)$/  if (1)  \/\* Banana OS: SIGCHLD always blocked here \*\//' "$SRC/jobs.c"
 
+# readline's rl_getc: a ^C between its look at the signals and its wait for a
+# key was only seen at the next key. Two holes: a signal taken at the top of
+# the loop is passed on to bash, whose hook (it goes back to the prompt) ran
+# only after an interrupted wait; and one that came after that look did not
+# end the wait. Now the hook runs there too, and the signals are held back
+# from the look to pselect, which lets them in as it begins to wait. (Not
+# with a timeout set: its handler leaves by longjmp, the mask with it.)
+python3 - "$SRC/lib/readline/input.c" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+if "Banana OS: held back" not in s:
+    def one(old, new):
+        global s
+        assert s.count(old) == 1, old
+        s = s.replace(old, new)
+    one("""      RL_CHECK_SIGNALS ();
+
+      /* We know at this point that _rl_caught_signal == 0 */
+""", """      RL_CHECK_SIGNALS ();
+      if (rl_signal_event_hook)
+	(*rl_signal_event_hook) ();
+
+      /* Banana OS: held back until pselect waits (ports/bash/build.sh) */
+      {
+	unsigned int ts, tu;
+	held = rl_timeout_remaining (&ts, &tu) < 0;
+      }
+      if (held)
+	{
+	  sigfillset (&all_set);
+	  sigprocmask (SIG_BLOCK, &all_set, &held_set);
+	  if (_rl_caught_signal)
+	    {
+	      sigprocmask (SIG_SETMASK, &held_set, (sigset_t *)NULL);
+	      continue;
+	    }
+	}
+""")
+    one("""  sigset_t empty_set;
+  fd_set readfds;
+#endif
+
+  fd = fileno (stream);
+""", """  sigset_t empty_set, all_set, held_set;
+  fd_set readfds;
+#endif
+  int held, held_errno;
+
+  fd = fileno (stream);
+""")
+    one("""      if (result == 0)
+        _rl_timeout_handle ();		/* check the timeout */
+""", """      if (held)
+	{
+	  held_errno = errno;
+	  sigprocmask (SIG_SETMASK, &held_set, (sigset_t *)NULL);
+	  errno = held_errno;
+	}
+      if (result == 0)
+        _rl_timeout_handle ();		/* check the timeout */
+""")
+    p.write_text(s)
+PY
+
 port_configure --without-bash-malloc --disable-nls --enable-job-control --with-installed-readline=no \
     --without-curses --prefix=/usr --bindir=/bin
 # (bash's Makefile makes pathnames.h twice at once under -j: once first)

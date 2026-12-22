@@ -4,6 +4,13 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **^C in bash is never left waiting for the next key.** On a busy machine,
+  a ^C that came just as bash began to wait for a key (about 3 in 1000 when
+  pressed right after a command) did nothing until another key was pressed.
+  readline looked at its signals, then waited: one between the two was
+  missed. The signals are now held back until the wait has begun, in readline
+  and in mlibc's `pselect` / `ppoll`.
+
 - **`passwd`, `adduser`, `deluser`, `usermod` and `lsusers` are programs** (64-bit) - they were part of the kernel. They edit `/etc/passwd` and `/etc/group` themselves, as on other Unix systems; the system still hashes the passwords and checks who asks.
 - **`ifconfig`, `dhcp`, `ipv6`, `toggle6` and `firewall` are programs** (64-bit) - they were part of the kernel. The network's settings are now in `/proc/net/interfaces`, `ipv6` and `firewall`: anyone can read them, only root can change them. `dhcp` now needs an administrator's rights, as `ifconfig` does: it changes the saved settings.
 - **The commands that show the hardware and the system are programs** (64-bit) - `lsusb`, `lsblk`, `lsgpu`, `lsaudio`, `lscam`, `lsinput`, `disks`, `sensors`, `sched`, `boottime`, `build`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info` and `hw_info` were part of the kernel; they show the same as before.

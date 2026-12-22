@@ -242,19 +242,24 @@ int Sysdeps<Pause>::operator()() {
 int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t *mask, int *num_events) {
 	if (!mask)
 		return sysdep<Poll>(fds, count, ms, num_events);
-	sigset_t old;
-	sysdep<Sigprocmask>(SIG_SETMASK, nullptr, &old);
+	// every signal held back first: one whose handler ran after the caller
+	// looked for it and before the wait began would not end the wait (bash:
+	// a ^C seen only at the next key)
+	sigset_t all, old;
+	sigfillset(&all);
+	sysdep<Sigprocmask>(SIG_SETMASK, &all, &old);
 	int e;
+	unsigned long long m;
+	memcpy(&m, mask, sizeof(m));
 	if (BANANA_HAS(__banana, poll_mask) && !(__banana_ufd_any && __banana_ufd_any(fds, count))) {
-		unsigned long long m;
-		memcpy(&m, mask, sizeof(m));
 		int r = __banana->poll_mask(fds, (int)count, ms, &m);
 		e = r < 0 ? err(r, EINVAL) : 0;
 		if (!e)
 			*num_events = r;
 	} else {
-		sysdep<Sigprocmask>(SIG_SETMASK, mask, nullptr);
-		e = sysdep<Poll>(fds, count, ms, num_events);
+		bool came = BANANA_HAS(__banana, sig_pending) && (__banana->sig_pending() & ~m);
+		sysdep<Sigprocmask>(SIG_SETMASK, mask, nullptr);    // (its handler runs here)
+		e = came ? EINTR : sysdep<Poll>(fds, count, ms, num_events);
 	}
 	sysdep<Sigprocmask>(SIG_SETMASK, &old, nullptr);
 	return e;

@@ -659,6 +659,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # what left the kernel (docs/ABI.md, step 5): init, the consoles, the
+  # system's commands and who may use them, passwords typed at a terminal
+  userspace:
+    name: init, consoles, commands and passwords
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install headless test dependencies
+        timeout-minutes: 10
+        run: |
+          sudo python3 tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-iso-standard-${{ github.sha }}
+      - name: The four suites, two QEMUs at a time
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: userspace-${{ github.sha }}
+          path: build/logs/all
+          if-no-files-found: warn
+          retention-days: 14
+
   # Ladybird on the image: `browser` opens it on an x86-64-v2 machine with 3 GB
   # (tools/test_ladybird_vm.py: a page's text and picture, the window, typing
   # an address, scrolling) - skipped when the image was made without it
@@ -753,7 +783,7 @@ jobs:
     name: Publish the validated ISOs, java.bpk and the sources
     # (java is required: a release always has its java.bpk; the all-in-one
     #  image is not - publish-full adds it when it is ready)
-    needs: [release-tag, build, boot, java, mesa, network, network-host, power, power-host, command-host, driver-sdk-host, driver-sdk-vm, os-regression]
+    needs: [release-tag, build, boot, java, mesa, network, network-host, power, power-host, command-host, driver-sdk-host, driver-sdk-vm, os-regression, userspace]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
