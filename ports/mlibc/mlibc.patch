@@ -33,6 +33,60 @@ index 8e981a3..919fb8a 100644
  			include_directories: rtld_include_dirs,
  			dependencies: rtld_deps + rtlib_deps,
  			install: true
+diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
+index d9fa169..b8f1ad9 100644
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -1,3 +1,4 @@
++#include <sys/stat.h>
+ #include <utility>
+ #include <errno.h>
+ #include <stdint.h>
+@@ -316,9 +317,25 @@ int system(const char *command) {
+ 	return status;
+ }
+ 
+-char *mktemp(char *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// a name for a file that does not exist yet (XXXXXX replaced)
++char *mktemp(char *pattern) {
++	size_t n = strlen(pattern);
++	if(n < 6 || strcmp(pattern + n - 6, "XXXXXX")) {
++		errno = EINVAL;
++		pattern[0] = 0;
++		return pattern;
++	}
++	static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++	for(int tries = 0; tries < 100; tries++) {
++		for(size_t i = n - 6; i < n; i++)
++			pattern[i] = chars[(unsigned)random() % (sizeof(chars) - 1)];
++		struct stat st;
++		if(stat(pattern, &st) < 0 && errno == ENOENT)
++			return pattern;
++	}
++	errno = EEXIST;
++	pattern[0] = 0;
++	return pattern;
+ }
+ 
+ void *bsearch(const void *key, const void *base, size_t count, size_t size,
+diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
+index 86146a6..3871ef9 100644
+--- a/options/ansi/generic/time.cpp
++++ b/options/ansi/generic/time.cpp
+@@ -992,9 +992,8 @@ char *ctime_r(const time_t *clock, char *buf) {
+ 	return asctime_r(localtime(clock), buf);
+ }
+ 
+-time_t timelocal(struct tm *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++time_t timelocal(struct tm *tm) {
++	return mktime(tm);
+ }
+ 
+ constexpr static int days_from_civil(int y, unsigned m, unsigned d) noexcept {
 diff --git a/options/bsd/generic/pty.cpp b/options/bsd/generic/pty.cpp
 index 4348a28..4078ef8 100644
 --- a/options/bsd/generic/pty.cpp
@@ -61,10 +115,35 @@ index 5447fd3..2ae85ce 100644
  	}
  
 diff --git a/options/glibc/generic/stdio_ext.cpp b/options/glibc/generic/stdio_ext.cpp
-index ccb3725..29c7696 100644
+index ccb3725..46954d5 100644
 --- a/options/glibc/generic/stdio_ext.cpp
 +++ b/options/glibc/generic/stdio_ext.cpp
-@@ -32,7 +32,10 @@ int __fwritable(FILE *) {
+@@ -1,3 +1,5 @@
++#include <fcntl.h>
++#include <stdio.h>
+ 
+ #include <mlibc/file-io.hpp>
+ #include <stdio_ext.h>
+@@ -22,17 +24,23 @@ int __flbf(FILE *file_base) {
+ 	return file->bufmode() == mlibc::buffer_mode::line_buffer;
+ }
+ 
+-int __freadable(FILE *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// (whether a stream may be read / written: its descriptor's mode)
++int __freadable(FILE *file_base) {
++	int fd = fileno(file_base);
++	int fl = fd < 0 ? -1 : fcntl(fd, F_GETFL);
++	return fl >= 0 && (fl & O_ACCMODE) != O_WRONLY;
+ }
+-int __fwritable(FILE *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int __fwritable(FILE *file_base) {
++	int fd = fileno(file_base);
++	int fl = fd < 0 ? -1 : fcntl(fd, F_GETFL);
++	return fl >= 0 && (fl & O_ACCMODE) != O_RDONLY;
  }
  
  int __freading(FILE *file_base) {
@@ -76,6 +155,59 @@ index ccb3725..29c7696 100644
  }
  
  int __fwriting(FILE *file_base) {
+@@ -57,8 +65,7 @@ int __fsetlocking(FILE *file_base, int state) {
+ }
+ 
+ void _flushlbf(void) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	fflush(nullptr);
+ }
+ 
+ // The following functions are defined by musl.
+@@ -68,17 +75,35 @@ size_t __freadahead(FILE *file_base) {
+ 		mlibc::infoLogger() << "mlibc: __freadahead() called but file is not open for reading" << frg::endlog;
+ 		return 0;
+ 	}
+-	return file_base->__valid_limit - file_base->__offset;
++	// (and what ungetc pushed back, read before the buffer)
++	return (size_t)(file_base->__buffer_ptr - file_base->__unget_ptr)
++		+ (file_base->__valid_limit - file_base->__offset);
+ }
+ 
+-const char *__freadptr(FILE *, size_t *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// the data read ahead and not yet taken (gnulib's freadptr / freadseek:
++// tail, cut, sort read through it)
++const char *__freadptr(FILE *file_base, size_t *sizep) {
++	if(file_base->__io_mode != 0)
++		return nullptr;
++	// what ungetc pushed back comes first (cut: getc, ungetc, then this)
++	if(file_base->__unget_ptr && file_base->__unget_ptr != file_base->__buffer_ptr) {
++		*sizep = (size_t)(file_base->__buffer_ptr - file_base->__unget_ptr);
++		return file_base->__unget_ptr;
++	}
++	if(file_base->__valid_limit <= file_base->__offset)
++		return nullptr;
++	*sizep = file_base->__valid_limit - file_base->__offset;
++	return file_base->__buffer_ptr + file_base->__offset;
+ }
+ 
+-void __freadptrinc(FILE *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++void __freadptrinc(FILE *file_base, size_t inc) {
++	if(file_base->__unget_ptr && file_base->__unget_ptr != file_base->__buffer_ptr) {
++		size_t n = (size_t)(file_base->__buffer_ptr - file_base->__unget_ptr);
++		size_t k = inc < n ? inc : n;
++		file_base->__unget_ptr += k;
++		inc -= k;
++	}
++	file_base->__offset += inc;
+ }
+ 
+ void __fseterr(FILE *file_base) {
 diff --git a/options/glibc/include/paths.h b/options/glibc/include/paths.h
 index 81d354a..66ca3e4 100644
 --- a/options/glibc/include/paths.h
@@ -221,6 +353,27 @@ index 545a803..3424d87 100644
  		return ENOSYS;
  	}
  }
+diff --git a/options/linux/generic/malloc.cpp b/options/linux/generic/malloc.cpp
+index 065de6c..8db913a 100644
+--- a/options/linux/generic/malloc.cpp
++++ b/options/linux/generic/malloc.cpp
+@@ -1,7 +1,13 @@
++#include <stdlib.h>
++#include <errno.h>
+ #include <bits/ensure.h>
+ #include <malloc.h>
+ 
+-void *memalign(size_t, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++void *memalign(size_t align, size_t size) {
++	void *p = nullptr;
++	if(int e = posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size); e) {
++		errno = e;
++		return nullptr;
++	}
++	return p;
+ }
 diff --git a/options/linux/include/mntent.h b/options/linux/include/mntent.h
 index 284c4b6..71046f9 100644
 --- a/options/linux/include/mntent.h
@@ -331,6 +484,51 @@ index 198b2ad..c88849b 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
+diff --git a/options/posix/generic/posix_stdio.cpp b/options/posix/generic/posix_stdio.cpp
+index 04f0fad..4f5f746 100644
+--- a/options/posix/generic/posix_stdio.cpp
++++ b/options/posix/generic/posix_stdio.cpp
+@@ -1,3 +1,6 @@
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
+ #ifndef _GNU_SOURCE
+ #define _GNU_SOURCE
+ #endif
+@@ -208,14 +211,27 @@ int vdprintf(int fd, const char *format, __builtin_va_list args) {
+ 	return ret;
+ }
+ 
+-char *fgetln(FILE *, size_t *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// BSD's fgetln: the next line, in a buffer of the library's
++char *fgetln(FILE *stream, size_t *len) {
++	static thread_local char *line;
++	static thread_local size_t cap;
++	ssize_t n = getline(&line, &cap, stream);
++	if(n <= 0)
++		return nullptr;
++	*len = (size_t)n;
++	return line;
+ }
+ 
+-char *tempnam(const char *, const char *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++char *tempnam(const char *dir, const char *prefix) {
++	const char *d = getenv("TMPDIR");
++	if(!d || !*d)
++		d = dir && *dir ? dir : "/tmp";
++	char buf[512];
++	snprintf(buf, sizeof(buf), "%s/%.5sXXXXXX", d, prefix ? prefix : "tmp");
++	mktemp(buf);
++	if(!buf[0])
++		return nullptr;
++	return strdup(buf);
+ }
+ 
+ FILE *fopencookie(void *cookie, const char *__restrict mode, cookie_io_functions_t funcs) {
 diff --git a/options/posix/generic/posix_string.cpp b/options/posix/generic/posix_string.cpp
 index a8ae649..b9627ab 100644
 --- a/options/posix/generic/posix_string.cpp

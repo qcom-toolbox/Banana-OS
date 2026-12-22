@@ -42,6 +42,9 @@ progs['posixtest.bpk'] = build / 'examples' / 'posixtest.bpk'
 # GNU programs built with banana-mlibc-cc (ports/mlibc/ports.sh)
 for n in ('sed', 'grep', 'diffutils', 'gawk'):
     progs['gnu-' + n] = build / 'ports' / (n + '.elf')
+# the image's own programs (coreutils, findutils, sed, grep, diffutils, gawk,
+# bash - built with mlibc since docs/ABI.md step 4), as scripts use them
+progs['smoke.sh'] = root / 'ports/mlibc/test/smoke.sh'
 missing = [str(p) for p in progs.values() if not p.exists()]
 if missing:
     sys.exit('test_mlibc_vm: not built (ports/mlibc/build.sh, ports.sh): ' + ', '.join(missing))
@@ -126,6 +129,7 @@ cmds += [
     f'grep "^posixtest:" {M}/pd.txt; tail -1 {M}/cd.txt; '
     f'[ "$(grep -c "^posixtest: [0-9]* passed, 0 failed" {M}/pd.txt)" = 5 ] && grep -q "10 passed, 0 failed" {M}/cd.txt && echo dynposix""-ok; grep -a FAIL {M}/pd.txt; '
     'else echo dynposix""-ok-none; fi ## dynposix-ok',
+    f'sh {M}/smoke.sh ## ok, 0 failed',
 ]
 logs = root / 'build/logs/mlibc'
 logs.mkdir(parents=True, exist_ok=True)
