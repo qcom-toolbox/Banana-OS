@@ -20,6 +20,7 @@ uint32_t rtc_now(void){return 1700000000;}
 int* task_cwd_slot(void){static int slot;return &slot;}
 const void** task_cred_slot(void){static const void* slot;return &slot;}
 void task_sleep_ms(uint32_t n){now+=n;}
+int task_current_pid(void){return 0;}
 const char* hostname_get(void){return "test";}
 void klog(const char* fmt,...){(void)fmt;}
 void terminal_write(const char* s){(void)s;}
