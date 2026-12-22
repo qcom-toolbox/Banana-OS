@@ -426,6 +426,7 @@ static void cmd_htop(void) {
 #endif /* !__x86_64__ */
 
 /* gamepad: the game controllers plugged in and what they are doing */
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
 static void cmd_gamepad(void) {
     static const char* NAMES[17] = { "A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS",
                                      "Up", "Down", "Left", "Right", "Guide", "LT", "RT" };
@@ -443,6 +444,7 @@ static void cmd_gamepad(void) {
     }
     if (!any) terminal_write("No game controller plugged in.\n");
 }
+#endif
 
 #ifndef __x86_64__
 /* sensors: the processor's temperature */
@@ -610,6 +612,7 @@ int moncmd_dispatch(const char* line) {
     char* argv[16];
     int argc = shell_split_args(buf, argv, 16);
     if (argc == 0) return 0;
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (strcmp(argv[0], "latency") == 0) {
         if (argc == 2 && !strcmp(argv[1], "on")) latency_set(1);
         else if (argc == 2 && !strcmp(argv[1], "off")) latency_set(0);
@@ -618,6 +621,7 @@ int moncmd_dispatch(const char* line) {
         terminal_writeln("latency: sample written to serial log");
         return 1;
     }
+#endif
 #ifndef __x86_64__
     if (strcmp(argv[0], "free") == 0) { cmd_free(argc, argv); return 1; }
 #endif
@@ -639,7 +643,9 @@ int moncmd_dispatch(const char* line) {
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "sensors") == 0) { cmd_sensors(); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (strcmp(argv[0], "gamepad") == 0) { cmd_gamepad(); return 1; }
+#endif
     if (strcmp(argv[0], "kptest") == 0) {
         if (argc < 3) { terminal_writeln("usage: kptest <picture.png|jpg|gif|bmp> <drawing.svg> [seconds]   (checks kernel preemption)"); return 1; }
         char rep[400];

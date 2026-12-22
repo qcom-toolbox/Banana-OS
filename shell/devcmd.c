@@ -125,6 +125,7 @@ static int lspci_cb(const pci_dev_t* p, void* ctx) {
 }
 #endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
 static int g_tests_ok, g_tests_n;
 static void report_test(const char* name, int ok, const char* detail) {
     char line[320];
@@ -178,9 +179,12 @@ static void irqaffinity_cmd(int argc, char** argv) {
     }
 }
 
+#endif
 int devcmd_dispatch(int argc, char** argv) {
     if (argc < 1) return 0;
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (!strcmp(argv[0], "irqaffinity")) { irqaffinity_cmd(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (!strcmp(argv[0], "lspci")) {
         int flags = 0;
@@ -196,6 +200,7 @@ int devcmd_dispatch(int argc, char** argv) {
         if (!gui_open_devmgr()) say("devmgr: the Device Manager window is part of the desktop (startx); here: devmgr");
         return 1;
     }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (!strcmp(argv[0], "gpu3d")) {
         const char* sub = argc > 1 ? argv[1] : "";
         char buf[400];
@@ -282,6 +287,7 @@ int devcmd_dispatch(int argc, char** argv) {
         }
         return 1;
     }
+#endif
 #ifdef __x86_64__
     return 0;                                           /* (devmgr: apps/disktools) */
 #else

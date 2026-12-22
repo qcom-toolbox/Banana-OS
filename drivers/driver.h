@@ -3,6 +3,7 @@
 #define DRIVER_H
 
 #include "types.h"
+#include "textbuf.h"
 
 /*
  * Driver modules (the Banana OS Driver Kit: driver-sdk/banana_driver.h):
@@ -16,6 +17,6 @@ int  driver_load(const char* path, const char* name, char* err, int ecap);
 int  driver_load_package(const char* name, char* err, int ecap);
 /* every installed one (boot, once the files are there) */
 void drivers_load_installed(void);
-void drivers_list(void);                 /* `drivers` */
+void drivers_print(textbuf_t* tb);       /* `drivers` */
 
 #endif

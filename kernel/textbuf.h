@@ -14,4 +14,10 @@ static inline void tb_line(textbuf_t* t, const char* s) {
     t->b[t->n] = 0;
 }
 
+/* the same, without the end of the line */
+static inline void tb_put(textbuf_t* t, const char* s) {
+    while (*s && t->n < t->cap - 1) t->b[t->n++] = *s++;
+    t->b[t->n] = 0;
+}
+
 #endif

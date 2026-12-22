@@ -4,6 +4,11 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The hardware's commands are programs** (64-bit): `laptop`, `usbc`, `gamepad`, `drivers`, `driver`, `gpu`, `gpu3d`, `gpubench`, `irqaffinity`, `usb`, `vmtools`, `latency`, `prof` and `wifi` were part of the kernel. What they show is in `/proc/hw`, for everyone to read; what changes the hardware asks for an administrator. `doas` and `su` are a program of their own.
+- **`shutdown`, `reboot` and `halt` are programs, with the usual options** (64-bit): `shutdown -r +10`, `shutdown 23:30`, `shutdown --show`, and `poweroff`. Another user (over SSH, or with `su`) can no longer turn the computer off without an administrator's rights.
+- **`store`, `code`, `music`, `mediaplayer` and `amethyst` typed in a terminal open the app and give the terminal back**, also with a file of the current folder: `code main.c`.
+- **Another user's programs stay out of your desktop**: a process of a user who is not the one at the screen can no longer open windows there, nor read the clipboard, the microphone or the camera.
+- **The desktop's commands are programs** (64-bit): `settings`, `files`, `notepad`, `browser`, `taskmgr`, `theme`, `wallpaper`, `language`, `resolution`, `brightness`, `screenshot`, `clip`, `notify`, `elevation` and the others were part of the kernel. They say what went wrong and have exit statuses; another user than the desktop's can no longer open windows on it or change its look.
 - **`sync` writes to the disk again** (64-bit). Since coreutils and the other Unix programs moved to mlibc, `sync` and every program's `fsync` said "done" without writing anything: on an installed system, a file saved just before a power cut could be lost. `sync -f` works too, and a file on a USB stick can be synced.
 - **Files opens and makes ZIP archives again** (64-bit). Since `zip` and `unzip` became programs, "Extract" and "Compress to ZIP file" always failed. They use Info-ZIP now: more than 30 items at once, a file already there is left alone, and a password-protected archive says so.
 - **The browser's page no longer stops with "renderer terminated unexpectedly" as it opens**: its process could ask for work before the browser had noted it, and was turned away (seen on fast machines with several cores).

@@ -497,35 +497,35 @@ void drivers_load_installed(void) {
     }
 }
 
-void drivers_list(void) {
+void drivers_print(textbuf_t* tb) {
     char line[200];
     gpu_t* g = gpu_active();
     ksnprintf(line, sizeof(line), "Display: %s (driver %s)", g ? g->name : "the firmware's framebuffer", g ? g->driver : "none");
-    terminal_writeln(line);
-    terminal_writeln("Built-in drivers also run sound, network, USB and storage: see lsaudio, ifconfig, lsusb, disks");
-    terminal_writeln(g_nmods ? "Driver modules:" : "Driver modules: none (pkg install a driver .bpk; see driver-sdk)");
+    tb_line(tb, line);
+    tb_line(tb, "Built-in drivers also run sound, network, USB and storage: see lsaudio, ifconfig, lsusb, disks");
+    tb_line(tb, g_nmods ? "Driver modules:" : "Driver modules: none (pkg install a driver .bpk; see driver-sdk)");
     for (int i = 0; i < g_nmods; i++) {
         ksnprintf(line, sizeof(line), "  %-14s %s%s", g_mods[i].name, g_mods[i].status == 0 ? "loaded" : "failed to start",
                   g_mods[i].status == 0 ? "" : " (see the kernel log)");
-        terminal_writeln(line);
+        tb_line(tb, line);
 #ifdef __x86_64__
         if (g_mods[i].ring3) {
             char st[96];
             drvhost_describe(i, st, sizeof(st));
             ksnprintf(line, sizeof(line), "      %s; devices: %s", st, g_mods[i].devices[0] ? g_mods[i].devices : "none");
-            terminal_writeln(line);
+            tb_line(tb, line);
         }
 #endif
         for (int k = 0; k < g_npdrv; k++) {
             if (g_pdrv[k].module != i) continue;
             ksnprintf(line, sizeof(line), "      %s: %s", g_pdrv[k].drv.description ? g_pdrv[k].drv.description : g_pdrv[k].drv.name,
                       g_pdrv[k].bound ? g_pdrv[k].devices : "no device found");
-            terminal_writeln(line);
+            tb_line(tb, line);
         }
         for (int k = 0; k < g_nmgpu; k++)
             if (!strcmp(g_mgpu[k].g.driver, g_mods[i].name)) {
                 ksnprintf(line, sizeof(line), "      display: %s%s", g_mgpu[k].g.name, gpu_active() == &g_mgpu[k].g ? " (active)" : "");
-                terminal_writeln(line);
+                tb_line(tb, line);
             }
     }
 }

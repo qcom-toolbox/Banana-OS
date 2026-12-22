@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
 #include "themecmd.h"
 #include "../gui/i18n.h"
 #include "../gui/terminal.h"
@@ -155,3 +156,4 @@ int themecmd_dispatch(int argc, char** argv) {
     say("usage: theme [list | set NAME | show [NAME] | install FILE | new NAME [FILE] | check FILE]");
     return 1;
 }
+#endif

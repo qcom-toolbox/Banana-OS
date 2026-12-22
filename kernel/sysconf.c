@@ -295,7 +295,9 @@ void sysconf_print(char* buf, uint32_t cap) {
     put(&o, "me %u %d %d\t%s\n", session_uid(), user_is_admin(session_uid()), passwd_is_set(me ? me->name : PASSWD_USER), me ? me->name : PASSWD_USER);
     put(&o, "live %d %d %d\n", sysinfo_live_boot(), fsdisk_is_installed(), fsdisk_find_install(NULL));
 
-    /* Wallpaper */
+    /* Wallpaper (its choice read now if the desktop never started) */
+    wallpaper_load_config();
+    put(&o, "wpdef %d\ndesk %d\n", WALLPAPER_DEFAULT_PRESET, gui_is_enabled());
     put(&o, "wp %d %d %u\t%s\n", wallpaper_current_preset(), (int)wallpaper_current_mode(), wallpaper_generation(), clean(wallpaper_current_file(), a, sizeof(a)));
     for (int i = 0; i < wallpaper_preset_count(); i++) {
         const wallpaper_preset_t* p = wallpaper_preset(i);
@@ -306,13 +308,15 @@ void sysconf_print(char* buf, uint32_t cap) {
     put(&o, "\n");
     for (int i = 0; i < wallpaper_recent_count(); i++) put(&o, "wpr %d\t%s\n", i, clean(wallpaper_recent(i), a, sizeof(a)));
 
-    /* Themes */
+    /* Themes (read by the desktop when it starts, or here: `theme` in text mode) */
+    if (!theme_count()) theme_init();
     for (int i = 0; i < theme_count(); i++) {
         const theme_t* t = theme_get(i);
         if (!t) continue;
         put(&o, "th %d %d %x", i, i == theme_current(), t->accent);
         for (int k = 0; k < TH_SHADES; k++) put(&o, " %x", t->shade[k]);
-        put(&o, "\t%s\n", clean(t->name, a, sizeof(a)));
+        put(&o, "\t%s\t%d\t%s", clean(t->name, a, sizeof(a)), t->light, clean(t->author, b, sizeof(b)));
+        put(&o, "\t%s\t%s\n", clean(t->path, a, sizeof(a)), clean(t->wallpaper, b, sizeof(b)));
     }
 
     /* Fonts */
@@ -397,6 +401,8 @@ void sysconf_print(char* buf, uint32_t cap) {
         int m = users_people(p, USERS_MAX);
         for (int i = 0; i < m; i++) put(&o, "user %u %d %d\t%s\n", p[i]->uid, user_is_admin(p[i]->uid), passwd_is_set(p[i]->name), p[i]->name);
         put(&o, "elev %d %d %d\n", elevate_gui_wants_password(), elevate_remember_minutes(), home_redirect_enabled());
+        put(&o, "homeskip\t%s\n", clean(home_redirect_list(), a, sizeof(a)));
+        put(&o, "shell\t%s\n", shell_terminal_path());
     }
 
     /* About */
@@ -579,10 +585,11 @@ static void cmd_sysconf(int argc, char** argv) {
     char err[112];
     err[0] = 0;
     if (!strcmp(w, "wallpaper")) {
+        wallpaper_load_config();                        /* (the console's: before the desktop's first start) */
         if (!strcmp(x, "preset") && argc == 4 && num(argv[3], &v) && v >= 0 && v < wallpaper_preset_count()) { wallpaper_set_preset(v); say("ok"); return; }
-        if (!strcmp(x, "file") && argc == 4) {
+        if (!strcmp(x, "file") && (argc == 4 || (argc == 5 && num(argv[4], &v) && v >= 0 && v < 4))) {   /* PATH [MODE] */
             if (!may_read(argv[3])) { say("sysconf: cannot read %s", argv[3]); return; }
-            if (wallpaper_set_file(argv[3], IMAGE_FILL, err, sizeof(err)) == 0) say("ok"); else say("sysconf: not a usable picture: %s", err);
+            if (wallpaper_set_file(argv[3], MODES[v], err, sizeof(err)) == 0) say("ok"); else say("sysconf: not a usable picture: %s", err);
             return;
         }
         if (!strcmp(x, "mode") && argc == 4 && num(argv[3], &v) && v >= 0 && v < 4) {
@@ -600,8 +607,25 @@ static void cmd_sysconf(int argc, char** argv) {
             say("ok %s", theme_get(i)->name);
             return;
         }
-        if (!strcmp(x, "export") && argc == 5 && num(argv[3], &v) && v >= 0 && v < theme_count()) {
-            if (theme_export(v, NULL, argv[4]) == 0) say("ok"); else say("sysconf: could not write %s", argv[4]);
+        if (!strcmp(x, "add") && argc == 4) {            /* (installed, not chosen) */
+            if (!may_read(argv[3])) { say("sysconf: cannot read %s", argv[3]); return; }
+            int i = theme_install(argv[3], err, sizeof(err));
+            if (i < 0) say("sysconf: %s", err); else say("ok %s", theme_get(i)->name);
+            return;
+        }
+        if (!strcmp(x, "check") && argc == 4) {
+            static theme_t t;
+            if (!may_read(argv[3])) { say("sysconf: cannot read %s", argv[3]); return; }
+            fs_file_t* f = fs_get_file(fs_find_file(argv[3]));
+            if (!f || theme_parse(f->content ? f->content : "", f->size, &t, err, sizeof(err)) != 0) { say("sysconf: %s", f ? err : "cannot read it"); return; }
+            char l[160];
+            int n = ksnprintf(l, sizeof(l), "ok %x", t.accent);
+            for (int k = 0; k < TH_SHADES; k++) n += ksnprintf(l + n, sizeof(l) - (size_t)n, " %x", t.shade[k]);
+            say("%s\t%s", l, t.name);
+            return;
+        }
+        if (!strcmp(x, "export") && (argc == 5 || argc == 6) && num(argv[3], &v) && v >= 0 && v < theme_count()) {   /* N FILE [NAME] */
+            if (theme_export(v, argc == 6 ? argv[5] : NULL, argv[4]) == 0) say("ok"); else say("sysconf: could not write %s", argv[4]);
             return;
         }
     } else if (!strcmp(w, "font")) {
@@ -696,7 +720,7 @@ static void cmd_sysconf(int argc, char** argv) {
         }
         if (!strcmp(x, "boot")) {
             int rc = display_set_boot_mode(sw, sh);
-            say(rc == 0 ? "ok" : rc == -2 ? "sysconf: live CD: choose the size in the Banana Boot menu (Left / Right)"
+            say(rc == 0 ? "ok" : rc == -3 ? "sysconf: this computer does not offer that size (see: resolution)" : rc == -2 ? "sysconf: live CD: choose the size in the Banana Boot menu (Left / Right)"
                                           : "sysconf: could not write the boot settings to the disk");
             return;
         }
@@ -761,6 +785,10 @@ static void cmd_sysconf(int argc, char** argv) {
             say("ok");
             return;
         }
+    } else if (!strcmp(w, "shell") && argc == 3) {      /* the Terminal's */
+        const char* why = shell_terminal_set(x);
+        if (why) say("sysconf: %s", why); else say("ok");
+        return;
     } else if (!strcmp(w, "sleep")) {
         if (acpi_s3_suspend(0, err, sizeof(err)) == 0) say("ok"); else say("sysconf: %s", err);
         return;
@@ -844,6 +872,7 @@ static void cmd_sysadm(int argc, char** argv) {
         if (!strcmp(x, "password") && argc == 4 && num(argv[3], &v)) { elevate_set_gui_password(v != 0); say("ok"); return; }
         if (!strcmp(x, "minutes") && argc == 4 && num(argv[3], &v) && v >= 0) { elevate_set_remember_minutes(v); say("ok"); return; }
     } else if (!strcmp(w, "homeredirect") && argc == 3 && num(x, &v)) { home_redirect_set(v != 0); say("ok"); return; }
+    else if (!strcmp(w, "homeskip") && argc == 4 && num(argv[3], &v)) { home_redirect_skip(x, v != 0); say("ok"); return; }
     else if (!strcmp(w, "hostname") && argc == 3) {
         int rc = hostname_set(x);
         say(rc == -1 ? "sysadm: use 1-63 letters, digits or hyphens; no hyphen at either end" : rc ? "sysadm: could not save the PC name" : "ok");

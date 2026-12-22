@@ -16,7 +16,9 @@
 #include "../net/http.h"
 #include "../net/tls.h"
 #include "../crypto/selftest.h"
+#ifndef __x86_64__
 #include "wpcmd.h"
+#endif
 #include "../usb/usbcore.h"
 #include "../net/netconf.h"
 #include "../kernel/netctl.h"
@@ -195,6 +197,7 @@ static void cmd_dhcp(void) {
 }
 #endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
 /* Wi-Fi discovery/join controls. Physical radio hardware is independent of
  * the active default route; priority is still selected with ifconfig. */
 static wifi_radio_t* wifi_find(const char* name) {
@@ -277,6 +280,7 @@ static void cmd_wifi(int argc,char** argv) {
     terminal_writeln("usage: wifi | wifi scan [IF] | wifi networks [IF] | wifi disconnect IF");
     terminal_writeln("       wifi connect IF SSID --password-file FILE | --open");
 }
+#endif
 
 /* ── ping ───────────────────────────────────────────────────────── */
 
@@ -976,7 +980,9 @@ int netcmd_dispatch(const char* line) {
     if (argc == 0) return 0;
     const char* c = argv[0];
 
+#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
     if (strcmp(c, "wifi") == 0) { cmd_wifi(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(c, "ntp") == 0) { cmd_ntp(argc, argv); return 1; }
 #endif
@@ -1009,7 +1015,9 @@ int netcmd_dispatch(const char* line) {
     if (strcmp(c, "wget") == 0)                      { cmd_wget(argc, argv); return 1; }
 #endif
     if (strcmp(c, "cryptotest") == 0)                { cmd_cryptotest(); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
     if (strcmp(c, "wallpaper") == 0)                 { cmd_wallpaper(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }
 #endif
@@ -1029,17 +1037,15 @@ int netcmd_dispatch(const char* line) {
         return 1;
     }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (strcmp(c, "usb") == 0) {
         if (argc >= 2 && strcmp(argv[1], "rescan") == 0) {
             usb_rescan();
-#ifdef __x86_64__
-            terminal_writeln("usb: looked again (lsusb lists the devices)");
-#else
             usb_list();
-#endif
         }
         else terminal_writeln("usage: usb rescan     (lsusb lists devices)");
         return 1;
     }
+#endif
     return 0;
 }

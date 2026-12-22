@@ -392,8 +392,27 @@ static int is_program(const char* name) {
     return !strstr(to, "/kcmd/");
 }
 
+/* an order of the desktop's (kernel/deskctl.h: deskctl, sysconf, settings...):
+ * given to it here, no program started. -2: it is not one */
+static int as_order(const char* line, char* out, int cap) {
+    int fd = open("/proc/deskctl", O_WRONLY);
+    if (fd < 0) return -2;
+    ssize_t w = write(fd, line, strlen(line));
+    int e = errno, n = 0;
+    close(fd);
+    if (w < 0 && e == EINVAL) return -2;
+    if (out && cap > 0 && (fd = open("/proc/deskctl", O_RDONLY)) >= 0) {
+        for (ssize_t r; n < cap - 1 && (r = read(fd, out + n, (size_t)(cap - 1 - n))) > 0; ) n += (int)r;
+        out[n] = 0;
+        close(fd);
+    }
+    return w >= 0 ? 0 : e == EPERM ? 126 : -1;
+}
+
 /* -2: not a program, the system runs it */
 static int as_program(const char* line, char* out, int cap) {
+    int o = as_order(line, out, cap);
+    if (o != -2) return o;
     char buf[1024], *argv[32];
     snprintf(buf, sizeof(buf), "%s", line);
     if (!words(buf, argv, 32) || !is_program(argv[0])) return -2;

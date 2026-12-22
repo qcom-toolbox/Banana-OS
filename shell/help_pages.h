@@ -361,9 +361,13 @@ static const page_t PAGES[] = {
     { "renice", "system", "renice [-n] N <pid>...", "change a running task's priority",
       "Sets the nice value (-20 most processor time .. 19 least) of running tasks.", NULL, "renice 10 7", "nice, sched" },
     { "time", "system", "time <command>", "how long a command takes", NULL, NULL, "time fsck -f", NULL },
-    { "shutdown", "system", "shutdown [now|-c]", "power off",
-      "Saves the files and turns the computer off (ACPI) in 60 seconds, now, or cancels a pending shutdown with -c.",
-      NULL, "shutdown now", "reboot" },
+    { "shutdown", "system", "shutdown [-r] [now|+MIN|HH:MM] | -c", "power off",
+      "Saves the files, stops the services and turns the computer off in one minute, now, in some minutes or at a "
+      "time. Who sits at the computer may; another user needs an administrator's rights.",
+      "-r|restart instead|-c|cancel a pending shutdown|--show|what is pending", "shutdown now\nshutdown -r +10\nshutdown 23:30", "reboot, poweroff" },
+#ifdef __x86_64__
+    { "poweroff", "system", "poweroff", "power off now (files saved first)", NULL, NULL, NULL, "shutdown" },
+#endif
     { "reboot", "system", "reboot", "restart now (files saved first)", NULL, NULL, NULL, "shutdown" },
     { "halt", "system", "halt", "stop the processor (no power-off)", NULL, NULL, NULL, "shutdown" },
     { "passwd", "users", "passwd [-d] [user]", "set a password",

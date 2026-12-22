@@ -5,6 +5,7 @@
 #include "../kernel/vcons.h"
 #include "shell.h"
 #include "../kernel/svc.h"
+#include "../kernel/powerctl.h"
 #include "../kernel/boottime.h"
 #include "editor.h"
 #include "../gui/terminal.h"
@@ -295,79 +296,6 @@ static void expand_line(const char* in, char* out, int outlen, int persona) {
     out[oi] = '\0';
 }
 
-/* ── ACPI power off ──────────────────────────────────────────────── */
-static void acpi_poweroff(void) {
-    /* the firmware's own registers (FADT + the DSDT's \_S5_): VMware, real PCs... */
-    acpi_s5_poweroff();
-    /* still on: the well-known ports (VirtualBox 0x4004, QEMU PIIX4 and
-     * Bochs 0xB004, QEMU q35 0x604) */
-    __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x3400),"Nd"((uint16_t)0x4004));
-    __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0xB004));
-    __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0x0604));
-    /* nothing worked: stop the CPU quietly (no triple fault: VMware takes
-     * that for a crash) */
-    for (;;) __asm__ volatile("cli; hlt");
-}
-
-/* ── reboot: three ways, each tried if the one before did nothing ──── */
-static void do_reboot(void) {
-    __asm__ volatile("cli");
-    lapic_before_reset();                    /* (VMs: the BIOS needs it after the reset) */
-    /* 1. the keyboard controller's reset line (waiting for it a bounded
-     *    time: some controllers - or none, behind USB - never get ready) */
-    for (int i = 0; i < 100000; i++) {
-        uint8_t v;
-        __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"((uint16_t)0x64));
-        if (!(v & 0x02)) break;
-    }
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)0xFE), "Nd"((uint16_t)0x64));
-    for (volatile int i = 0; i < 10000000; i++) { }
-    /* 2. the chipset's reset control register (Intel PIIX/ICH and most others) */
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)0x02), "Nd"((uint16_t)0xCF9));
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)0x06), "Nd"((uint16_t)0xCF9));
-    for (volatile int i = 0; i < 10000000; i++) { }
-    /* 3. a triple fault: no interrupt table, then an interrupt */
-    static const struct __attribute__((packed)) { uint16_t limit; uintptr_t base; } none = { 0, 0 };
-    __asm__ volatile("lidt %0; int $3" :: "m"(none));
-    for (;;) __asm__ volatile("hlt");
-}
-
-/* ── deferred power actions (non-blocking) ──────────────────────── */
-static int      shutdown_pending = 0;
-static uint32_t shutdown_deadline_tick = 0;
-
-/* If this session installed to (or booted from) a persistent disk,
- * flush the current filesystem state to it before any power action -
- * same spirit as real Unix syncing before shutdown/reboot, just done
- * for us automatically instead of relying on the user to run `sync`. */
-static void sync_if_installed(void) {
-#ifdef __x86_64__
-    svc_shutdown();                          /* (the servers stopped first, by init) */
-#endif
-    if (!fsdisk_is_installed()) return;
-    terminal_write_color("Syncing filesystem to disk...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-    fsdisk_sync();
-}
-
-static void poll_deferred_actions(void) {
-    if (!shutdown_pending) return;
-    if ((int32_t)(timer_ticks() - shutdown_deadline_tick) < 0) return;
-
-    shutdown_pending = 0;
-    terminal_write_color("\nShutting down now...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-    sync_if_installed();
-    timer_sleep_ms(150);
-    acpi_poweroff();
-}
-
-/* the desktop's Start > Shut down: the files saved, then off or restart */
-void shell_power(int restart) {
-    sync_if_installed();
-    timer_sleep_ms(150);
-    if (restart) do_reboot();
-    else acpi_poweroff();
-}
-
 void shell_sleep(void) {
     char reason[160];
     if(acpi_s3_status(reason,sizeof(reason))){terminal_writeln(reason);return;}
@@ -416,37 +344,23 @@ static void cmd_autologin(const char* args) {
 static void cmd_reboot(const char* args) {
     (void)args;
     terminal_write_color("\nRebooting now...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-    sync_if_installed();
-    timer_sleep_ms(150);
-    do_reboot();
+    shell_power(1);
 }
 
 static void cmd_shutdown(const char* args) {
     if (k_strcmp(args, "now") == 0) {
-        shutdown_pending = 0;
+        power_cancel();
         terminal_write_color("\nShutting down now...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-        sync_if_installed();
-        timer_sleep_ms(150);
-        acpi_poweroff();
+        shell_power(0);
         return;
     }
-
     if (k_strcmp(args, "-c") == 0) {
-        if (shutdown_pending) {
-            shutdown_pending = 0;
-            terminal_write_color("Shutdown cancelled.\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-        } else {
-            terminal_write_color("No shutdown pending.\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-        }
+        terminal_write_color(power_cancel() ? "Shutdown cancelled.\n" : "No shutdown pending.\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
         return;
     }
-
-    shutdown_pending = 1;
-    shutdown_deadline_tick = timer_ticks() + 60u * 100u;
-    terminal_write_color("System will shutdown in 60 seconds.\n",
-                         VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-    terminal_write_color("Use 'shutdown -c' to cancel.\n",
-                         VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+    power_schedule(POWER_OFF, 60);
+    terminal_write_color("System will shutdown in 60 seconds.\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+    terminal_write_color("Use 'shutdown -c' to cancel.\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
 }
 
 static void cmd_neofetch(int persona) {
@@ -756,6 +670,7 @@ static char esc_follow(void) {
     return 0;
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
 /* `resolution [WxH]`: the modes the display can show, or a new one */
 static void cmd_resolution(const char* args) {
     const char* a = args ? k_skip_spaces(args) : "";
@@ -818,7 +733,7 @@ static void cmd_brightness(const char* args) {
     terminal_writeln(b);
 }
 
-#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
+/* (64-bit: apps/hwinfo) */
 static void cmd_hw_info(const char* args) {
     int show_all = (!args || !*k_skip_spaces(args));
     rtc_datetime_t dt;
@@ -1634,6 +1549,22 @@ const char* shell_terminal_path(void) {
 #endif
 }
 
+const char* shell_terminal_set(const char* name) {
+    if (strcmp(name, "sh") && strcmp(name, "bash") && strcmp(name, "zsh")) return "choose sh, bash or zsh";
+#ifndef __x86_64__
+    if (!strcmp(name, "zsh")) return "zsh needs the 64-bit system";
+#else
+    char path[24];
+    ksnprintf(path, sizeof(path), "/bin/%s", name);
+    if (fs_find_file(path) < 0) return "that shell is not installed";
+#endif
+    if (cfg_set(CFG_SETTINGS, "shell", name, "# Banana OS settings\n") != 0) return "could not save the shell";
+    cfg_persist();
+    g_default_shell_kind = !strcmp(name, "sh") ? SHELL_KIND_SH : SHELL_KIND_BASH;
+    return NULL;
+}
+
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
 static void cmd_chsh(const char* args, int persona) {
     (void)persona;
     const char* a = args ? k_skip_spaces(args) : "";
@@ -1645,23 +1576,12 @@ static void cmd_chsh(const char* args, int persona) {
     char tok[32]; const char* rest = a;
     next_token(&rest, tok, sizeof(tok));
     const char* name = !strncmp(tok, "/bin/", 5) ? tok + 5 : tok;
-    if (*k_skip_spaces(rest) || (strcmp(name, "sh") && strcmp(name, "bash") && strcmp(name, "zsh"))) {
-        terminal_writeln("chsh: choose sh, bash or zsh"); return;
-    }
-#ifndef __x86_64__
-    if (!strcmp(name, "zsh")) { terminal_writeln("chsh: zsh needs the 64-bit system"); return; }
-#else
-    char path[24]; ksnprintf(path, sizeof(path), "/bin/%s", name);
-    if (fs_find_file(path) < 0) { terminal_writeln("chsh: that shell is not installed"); return; }
-#endif
-    if (cfg_set(CFG_SETTINGS, "shell", name, "# Banana OS settings\n") != 0) {
-        terminal_writeln("chsh: could not save the shell"); return;
-    }
-    cfg_persist();
-    g_default_shell_kind = !strcmp(name, "sh") ? SHELL_KIND_SH : SHELL_KIND_BASH;
+    const char* why = *k_skip_spaces(rest) ? "choose sh, bash or zsh" : shell_terminal_set(name);
+    if (why) { terminal_write("chsh: "); terminal_writeln(why); return; }
     terminal_write("Default terminal shell set to: "); terminal_writeln(name);
     terminal_writeln("New Terminal windows and tabs use it; existing shells keep running.");
 }
+#endif
 
 static void cmd_uname(const char* args, int persona) {
     args = k_skip_spaces(args);
@@ -1677,6 +1597,7 @@ static void cmd_uname(const char* args, int persona) {
 
 /* prof [seconds]: what every core spends its time on (kernel/prof.c) - on
  * the screen, and in /home/banana/prof.txt to pass on */
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
 typedef struct { char* buf; uint32_t n, cap; int quiet; } prof_sink_t;
 static void prof_line(void* ctx, const char* line) {
     prof_sink_t* s = (prof_sink_t*)ctx;
@@ -1705,6 +1626,7 @@ static void cmd_prof(const char* args) {
     }
     kfree(s.buf);
 }
+#endif
 
 /* build: which build of Banana OS this is (the release build-N), its commit */
 static void cmd_build(void) {
@@ -1833,18 +1755,14 @@ static void cmd_exit(void) {
         VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
 }
 
-static void cmd_halt(void) {
-    sync_if_installed();
-    terminal_write_color("\nSystem halted.\n", VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
-    __asm__ volatile("cli; hlt");
-}
+static void cmd_halt(void) { power_schedule(POWER_HALT, 0); }
 
 /* ── install / sync (persistent disk) ──────────────────────────────
  * `install` formats a dedicated ATA hard disk (not the boot CD -
  * ata_probe_disks() skips ATAPI drives) and writes the current in-memory
  * filesystem to it. Once installed, filesystem changes persist across
  * reboots: `sync` writes back on demand, and shutdown/reboot/halt do it
- * automatically (see sync_if_installed() above). Booting itself is
+ * automatically (kernel/powerctl.c). Booting itself is
  * unaffected - this makes the filesystem *contents* persistent, it does
  * not make the disk bootable on its own. */
 /* The keys typed before a question was shown are not its answer: the
@@ -2465,7 +2383,7 @@ static void shell_readline(char* buf, int maxlen, int persona) {
     }
 
     while (1) {
-        poll_deferred_actions();
+        power_poll();
         daemon_poll(len == 0);
         gui_poll();
         terminal_vt_set_active(my_vt);
@@ -2918,7 +2836,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strcmp(line, "stopx")    == 0) { cmd_stopx();      return; }
     if (k_strcmp(line, "keyboardctl") == 0) { cmd_keyboardctl(""); return; }
     if (k_strcmp(line, "loadctl")  == 0) { cmd_keyboardctl(""); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (k_strcmp(line, "usbctl")   == 0) { terminal_writeln(usb_status()); return; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "proc_info") == 0) { cmd_proc_info(""); return; }
     if (k_strcmp(line, "ram_info")  == 0) { cmd_ram_info(""); return; }
@@ -2992,7 +2912,9 @@ static void dispatch_checked(const char* line, int persona) {
         terminal_write_color("Usage: type <name>\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
         return;
     }
+#ifndef __x86_64__
     if (k_strcmp(line, "chsh")     == 0) { cmd_chsh("", persona); return; }
+#endif
 
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "disks")    == 0) { cmd_disks();       return; }
@@ -3003,7 +2925,9 @@ static void dispatch_checked(const char* line, int persona) {
 #endif
     if (k_strcmp(line, "checkmedium") == 0) { cmd_checkmedium(); return; }
     if (k_strcmp(line, "build") == 0 || k_strcmp(line, "version") == 0) { cmd_build(); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (k_strcmp(line, "prof") == 0 || k_strncmp(line, "prof ", 5) == 0) { cmd_prof(line + 4); return; }
+#endif
     if (k_strcmp(line, "update")   == 0 || k_strncmp(line, "update ", 7) == 0) { cmd_update(line + 6); return; }
     if (k_strcmp(line, "repair")   == 0 || k_strncmp(line, "repair ", 7) == 0) { cmd_update_mode(line + 6, 1); return; }
     if (k_strcmp(line, "nice") == 0 || k_strncmp(line, "nice ", 5) == 0) {
@@ -3091,7 +3015,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "export ",  7) == 0) { cmd_export(k_skip_spaces(line+7), persona); return; }
     if (k_strncmp(line, "unset ",   6) == 0) { cmd_unset(k_skip_spaces(line+6)); return; }
     if (k_strncmp(line, "type ",    5) == 0) { cmd_type(k_skip_spaces(line+5)); return; }
+#ifndef __x86_64__
     if (k_strncmp(line, "chsh ",    5) == 0) { cmd_chsh(k_skip_spaces(line+5), persona); return; }
+#endif
     if (k_strncmp(line, "keyboardctl ", 12) == 0) { cmd_keyboardctl(k_skip_spaces(line+12)); return; }
     if (k_strncmp(line, "loadctl ", 8) == 0) { cmd_keyboardctl(k_skip_spaces(line+8)); return; }
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
@@ -3099,11 +3025,14 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "ram_info ", 9) == 0) { cmd_ram_info(k_skip_spaces(line+9)); return; }
     if (k_strncmp(line, "gpu_info ", 9) == 0) { cmd_gpu_info(k_skip_spaces(line+9)); return; }
 #endif
-    if (k_strcmp(line, "gpubench") == 0) { gpu_bench(); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
+    if (k_strcmp(line, "gpubench") == 0) { static char tx[2048]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; gpu_bench(&tb); terminal_write(tx); return; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "lsgpu") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; gpu_print(&tb); terminal_write(tx); return; }
 #endif
-    if (k_strcmp(line, "drivers") == 0) { drivers_list(); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
+    if (k_strcmp(line, "drivers") == 0) { static char tx[4096]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; drivers_print(&tb); terminal_write(tx); return; }
     if (k_strncmp(line, "driver load ", 12) == 0) {
         const char* p = k_skip_spaces(line + 12);
         const char* b = strrchr(p, '/');
@@ -3113,13 +3042,18 @@ static void dispatch_checked(const char* line, int persona) {
         else terminal_writeln("driver: loaded (see: drivers)");
         return;
     }
+#endif
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
     if (k_strcmp(line, "resolution") == 0) { cmd_resolution(""); return; }
     if (k_strncmp(line, "resolution ", 11) == 0) { cmd_resolution(line + 11); return; }
+    if (k_strcmp(line, "brightness") == 0) { cmd_brightness(""); return; }
+    if (k_strncmp(line, "brightness ", 11) == 0) { cmd_brightness(line + 11); return; }
+#endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (k_strcmp(line, "laptop") == 0) { cmd_laptop(""); return; }
     if (k_strcmp(line, "usbc") == 0) { cmd_usbc(""); return; }
     if (k_strncmp(line, "usbc ", 5) == 0) { cmd_usbc(line + 5); return; }
-    if (k_strcmp(line, "brightness") == 0) { cmd_brightness(""); return; }
-    if (k_strncmp(line, "brightness ", 11) == 0) { cmd_brightness(line + 11); return; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strncmp(line, "hw_info ", 8) == 0) { cmd_hw_info(k_skip_spaces(line+8)); return; }
 #endif
@@ -3128,7 +3062,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (syscmd_dispatch(line)) return;
     if (moncmd_dispatch(line)) return;
     if (fscmd_dispatch(line)) return;
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (k_strcmp(line, "vmtools") == 0 || k_strncmp(line, "vmtools ", 8) == 0) { vmtools_command(line + 7); return; }
+#endif
     if (srvcmd_dispatch(line)) return;
     if (usercmd_dispatch(line)) return;
     if (netcmd_dispatch(line)) return;
@@ -3241,7 +3177,7 @@ static int console_esc_key(char c3) {
 static void console_loop(void) {
     for (;;) {
         if (vcons_broken(NULL)) return;                 /* (bash cannot run: this shell takes the console) */
-        poll_deferred_actions();
+        power_poll();
         int busy = vcons_pump();
         daemon_poll(1);
         gui_poll();                 /* (yields once: the other tasks run) */

@@ -93,7 +93,7 @@ void gpu_note_present(uint64_t bytes, uint64_t ns);
 void gpu_note_damage(uint64_t candidate, uint64_t copied);
 void gpu_note_command(uint64_t ns, int timeout);
 void gpu_diagnostics(textbuf_t* tb);
-void gpu_bench(void);
+void gpu_bench(textbuf_t* tb);
 void gpu_tests(void (*report)(const char*, int, const char*));
 /* Optional built-in extensions, kept outside the driver-module ABI. */
 typedef struct {

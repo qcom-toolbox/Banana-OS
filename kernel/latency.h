@@ -3,6 +3,7 @@
 #define LATENCY_H
 
 #include "types.h"
+#include "textbuf.h"
 
 /* Boot-core telemetry only. Hooks never allocate, print, lock or yield. */
 extern volatile int latency_enabled;
@@ -15,6 +16,7 @@ void latency_timer(void);           /* timer delivery intervals, including raw-c
 void latency_drop(void);
 void latency_input_poll(void);
 void latency_set(int on);          /* on starts a new session; off prints its last sample */
+void latency_print(textbuf_t* tb);  /* its histograms, memory, swap, cores */
 void latency_report(void);          /* serial log, task context only */
 void latency_poll(void);            /* sysmon: at most once per second */
 

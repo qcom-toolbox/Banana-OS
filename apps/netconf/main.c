@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ifconfig, dhcp, ipv6, toggle6 and firewall: the network's settings, read
- * from /proc/net/interfaces, ipv6 and firewall, and changed by writing an
+/* ifconfig, dhcp, ipv6, toggle6, firewall and wifi: the network's settings, read
+ * from /proc/net/interfaces, ipv6, firewall and wifi, and changed by writing an
  * order there (kernel/netctl.h), which only root may: run by another user,
  * a change goes through doas (the password, if one is needed). */
 #include <arpa/inet.h>
@@ -49,6 +49,8 @@ static int order(const char* name, const char* fmt, ...) {
     if (r == n) return 0;
     if (r < 0 && e == ENODEV) return fail("no such network card");
     if (r < 0 && e == ENOSPC) return fail("too many ports allowed");
+    if (r < 0 && e == EBUSY) return fail("disconnect before scanning, or wait for the current operation");
+    if (r < 0 && e == EAGAIN) return fail("join could not start; scan first and select WPA2-CCMP or an explicitly open network");
     return fail(r < 0 && e != EINVAL ? strerror(e) : "the system refused these settings");
 }
 
@@ -236,6 +238,113 @@ static int firewall(int argc, char** argv) {
     return 0;
 }
 
+/* ── wifi ── */
+
+#define RADIO "radio\t"
+#define STATE_UP 5                                   /* (net/wifi.h: down, scan, auth, assoc, keys, up) */
+
+/* field k of a line of /proc/net/wifi (tabs between) */
+static const char* field(const char* l, int k) {
+    static char v[4][160];
+    static int at;
+    char* out = v[at++ & 3];
+    size_t n = strcspn(l, "\n");
+    const char* e = l + n;
+    for (; k > 0 && l < e; k--) { const char* t = memchr(l, '\t', (size_t)(e - l)); l = t ? t + 1 : e; }
+    snprintf(out, sizeof(v[0]), "%.*s", (int)strcspn(l, "\t\n"), l);
+    return out;
+}
+static char* next_line(char* l) { l += strcspn(l, "\n"); return *l ? l + 1 : l; }
+
+/* the radio named (NULL: the first) of g_text; NULL */
+static char* radio(const char* name) {
+    for (char* l = g_text; *l; l = next_line(l))
+        if (!strncmp(l, RADIO, sizeof(RADIO) - 1) && (!name || !strcmp(field(l, 1), name))) return l;
+    return NULL;
+}
+
+/* until the radio leaves the states before `until` (or falls down): its state, -1 */
+static int wait_radio(const char* name, int scanning) {
+    for (int ms = 0; ms < 15000; ms += 100) {
+        char* l = load("wifi") ? NULL : radio(name);
+        int s = l ? atoi(field(l, 3)) : -1;
+        if (s < 0 || (scanning ? s != 1 : s == 0 || s == STATE_UP)) return s;
+        usleep(100000);
+    }
+    return -1;
+}
+
+static void hex(char* out, const char* s, size_t n) { for (size_t i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", (unsigned char)s[i]); out[2 * n] = 0; }
+
+/* the password in a file: 8 to 64 characters, one line. Its length, or 0 */
+static size_t password(const char* path, char* pw, size_t cap) {
+    int fd = open(path, O_RDONLY);
+    ssize_t n = fd < 0 ? -1 : read(fd, pw, cap - 1);
+    if (fd >= 0) close(fd);
+    while (n > 0 && (pw[n - 1] == '\n' || pw[n - 1] == '\r')) n--;
+    if (n < 8 || n > 64 || memchr(pw, 0, (size_t)n)) return 0;
+    pw[n] = 0;
+    return (size_t)n;
+}
+
+static int wifi(int argc, char** argv) {
+    const char* u = "wifi | wifi scan [IF] | wifi networks [IF] | wifi disconnect IF\n"
+                    "       wifi connect IF SSID --password-file FILE | --open";
+    const char* w = argc > 1 ? argv[1] : "";
+    int scan = !strcmp(w, "scan"), open_net = argc == 5 && !strcmp(argv[4], "--open");
+    if (load("wifi")) return 1;
+    if (argc == 1) {
+        for (char* l = g_text; *l; l = next_line(l))
+            if (!strncmp(l, RADIO, sizeof(RADIO) - 1)) printf("%s: %s (%s)\n", field(l, 1), field(l, 2), field(l, 4));
+        if (!radio(NULL)) puts("wifi: no supported radio detected (initial experimental driver: MT7601U)");
+        return 0;
+    }
+    char* r = radio(argc > 2 ? argv[2] : NULL);
+    char name[16];
+    if (!r) return fail("radio not found; run wifi to list interfaces");
+    snprintf(name, sizeof(name), "%s", field(r, 1));
+    if ((scan || !strcmp(w, "networks")) && argc <= 3) {
+        if (scan) {
+            if (order("wifi", "scan %s", name)) return 1;
+            wait_radio(name, 1);
+        }
+        int n = 0;
+        for (char* l = g_text; *l; l = next_line(l)) {
+            if (strncmp(l, "ap\t", 3) || strcmp(field(l, 1), name)) continue;
+            char s[33];
+            const char* h = field(l, 2);
+            size_t k = 0;
+            unsigned c;
+            for (; k < 32 && sscanf(h + 2 * k, "%2x", &c) == 1; k++) s[k] = c >= 32 && c != 127 ? (char)c : '?';
+            s[k] = 0;
+            printf("%-32s  channel %s  %s dBm  %s\n", s, field(l, 3), field(l, 4), field(l, 5));
+            n++;
+        }
+        if (!n) puts("wifi: no visible network found");
+        return 0;
+    }
+    if (!strcmp(w, "disconnect") && argc == 3) return order("wifi", "disconnect %s", name);
+    if (strcmp(w, "connect") || !(open_net || (argc == 6 && !strcmp(argv[4], "--password-file")))) return usage(u);
+    char id[65], pw[80] = "", key[130] = "open";
+    size_t len = strlen(argv[3]);
+    if (!len || len > 32) return fail("a network's name has 1 to 32 characters");
+    hex(id, argv[3], len);
+    if (!open_net) {
+        size_t n = password(argv[5], pw, sizeof(pw));
+        if (!n) return fail("cannot read an 8-64 character password/PSK from that file");
+        hex(key, pw, n);
+        memset(pw, 0, sizeof(pw));
+    }
+    int bad = order("wifi", "connect %s %s %s", name, id, key);
+    memset(key, 0, sizeof(key));
+    if (bad) return bad;
+    int s = wait_radio(name, 0);
+    r = radio(name);
+    printf("%s: %s\n", name, r ? field(r, 4) : "gone");
+    if (s == STATE_UP) puts("Wi-Fi link ready; ifconfig priority wifi selects it over Ethernet.");
+    return s != STATE_UP;
+}
+
 int main(int argc, char** argv) {
     me = strrchr(argv[0], '/');
     me = me ? me + 1 : argv[0];
@@ -247,6 +356,7 @@ int main(int argc, char** argv) {
     if (!strcmp(me, "ipv6")) return ipv6(argc, argv, 0);
     if (!strcmp(me, "toggle6")) return ipv6(argc, argv, 1);
     if (!strcmp(me, "firewall")) return firewall(argc, argv);
-    fprintf(stderr, "netconf: ifconfig, dhcp, ipv6, toggle6, firewall\n");
+    if (!strcmp(me, "wifi")) return wifi(argc, argv);
+    fprintf(stderr, "netconf: ifconfig, dhcp, ipv6, toggle6, firewall, wifi\n");
     return 2;
 }

@@ -1028,10 +1028,13 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_DIR:  return -9;
     case KF_MEM: {
         if (!(f->flags & KF_WRITE) || !f->path) return -9;
-        char b[256];
-        if (n32 >= sizeof(b)) return -22;
+        if (n32 > PROCFS_ORDER) return -22;
+        char* b = (char*)kmalloc(n32 + 1);              /* (a copy: the program could change it meanwhile) */
+        if (!b) return -12;
         memcpy(b, buf, n32);
-        return procfs_write(f->path, b, n32);
+        long r = procfs_write(f->path, b, n32);
+        kfree(b);
+        return r;
     }
 #ifdef __x86_64__
     case KF_SHM: {
@@ -1986,9 +1989,13 @@ static unsigned int a_random(void) { return random_u32(); }
 
 /* ── windows ───────────────────────────────────────────────────────── */
 
+/* the screen, the clipboard, the microphone and the camera are those of who
+ * sits at the computer: another user's process (SSH, su) has none of them */
+static int at_desktop(const app_proc_t* p) { return p && (p->cred.uid == UID_ROOT || p->cred.uid == session_uid()); }
+
 static int a_win_open(const char* title, int w, int h) {
     app_proc_t* p = cur();
-    if (!p || !gui_is_enabled()) return -1;
+    if (!at_desktop(p) || !gui_is_enabled()) return -1;
     return appwin_open_app(p->id, title, w, h);
 }
 static unsigned int* a_win_pixels(int win) { app_proc_t* p = cur(); return p ? appwin_pixels(win, p->id) : NULL; }
@@ -2019,8 +2026,7 @@ static int a_win_popup(int w, int h) {
     static const char* const WHO[APPWIN_POPUPS] = { PKG_DIR "/startmenu/", PKG_DIR "/nettray/", PKG_DIR "/calpanel/",
                                                     PKG_DIR "/emojipick/" };
     app_proc_t* p = cur();
-    if (!p || !gui_is_enabled()) return -1;
-    if (p->cred.uid != 0 && p->cred.uid != session_uid()) return -1;
+    if (!at_desktop(p) || !gui_is_enabled()) return -1;
     for (int k = 0; k < APPWIN_POPUPS; k++)
         if (!strncmp(p->exe, WHO[k], strlen(WHO[k]))) return appwin_open_popup(k, p->id, w, h);
     return -1;
@@ -2802,6 +2808,7 @@ static int a_mic(int op, void* buf, unsigned int len) {
     switch (op) {
     case BANANA_MIC_OPEN:
         if (p->mic_on) return AUDIO_IN_RATE;
+        if (!at_desktop(p)) return -13;
         if (!audio_in_available()) return -19;
         if (audio_in_open(&p->mic_cursor) != 0) return -5;
         p->mic_on = 1;
@@ -2831,6 +2838,7 @@ static int a_camera(int op, void* buf, unsigned int len, banana_camframe_t* info
     switch (op) {
     case BANANA_CAM_OPEN: {
         if (!p->cam_on) {
+            if (!at_desktop(p)) return -13;
             if (!camera_available()) return -19;
             if (camera_open(&p->cam_w, &p->cam_h) != 0) return -5;
             p->cam_on = 1;
@@ -2879,13 +2887,13 @@ static int a_audio_play(const void* pcm, unsigned long bytes, int rate, int ch, 
 }
 static void a_audio_beep(int hz, int ms) { audio_beep(hz, ms); }
 static int a_audio_busy(void) { return audio_busy(); }
-static void a_clip_set(const char* t, unsigned long n) { if (t) clipboard_set(t, (uint32_t)n); }
+static void a_clip_set(const char* t, unsigned long n) { if (t && at_desktop(cur())) clipboard_set(t, (uint32_t)n); }
 static const char* a_clip_get(unsigned long* n) {
     app_proc_t* p = cur();
     uint32_t l;
-    const char* s = clipboard_get(&l);
+    const char* s = at_desktop(p) ? clipboard_get(&l) : NULL;
     if (n) *n = s ? l : 0;
-    if (!s || !p) return NULL;
+    if (!s) return NULL;
     /* the app gets its own copy (the kernel's is not its to read), kept until the next call */
     char* c = (char*)umem_realloc(p->mem, p->clip, (size_t)l + 1);
     if (!c) return NULL;
@@ -3478,6 +3486,49 @@ uint32_t app_kcmd_session(void) {
     kjob_t* j = me >= 0 && me < TASK_MAX ? g_kjob[me] : NULL;
     return j ? j->session : ELEVATE_DESKTOP;
 }
+
+#ifdef __x86_64__
+uint32_t app_caller_uid(void) { app_proc_t* p = cur(); return p ? p->cred.uid : 0; }
+int app_caller_seq(void) { app_proc_t* p = cur(); return p ? (int)p->seq : 0; }
+
+/* a line of the system's (kernel/deskctl.c), run for the calling process
+ * with its rights: its status, what it wrote in out. It reads no keys */
+int app_kcmd_text(const char* line, char* out, uint32_t cap) {
+    app_proc_t* p = cur();
+    if (!p || !line || !cap) return -14;
+    kjob_t* j = (kjob_t*)kzalloc(sizeof(kjob_t));
+    size_t len = strlen(line);
+    char* l = (char*)kmalloc(len + 1);
+    if (!j || !l) { kfree(j); kfree(l); return -12; }
+    memcpy(l, line, len + 1);
+    j->line = l;
+    j->cred = p->cred;
+    j->session = proc_session(p);
+    j->redirect = 1;
+    j->cols = 200;
+    j->rows = 24;
+    j->in_end = 1;
+    int pid = task_create_stack("deskctl", kcmd_entry, 256u << 10);
+    if (pid < 0 || pid >= TASK_MAX) { kfree(l); kfree(j); return -12; }
+    g_kjob[pid] = j;                                            /* (before it runs: once we yield) */
+    uint32_t n = 0;
+    for (;;) {
+        int over = j->done;                                     /* (read first: all it wrote is in the ring by then) */
+        while (j->ot != j->oh) {
+            if (n + 1 < cap) out[n++] = j->out[j->ot];
+            j->ot = (j->ot + 1) % KJ_OUT;
+        }
+        if (over) break;
+        if (!j->cancel && (p->kill_req || p->exit_req || kcmd_stopping(p))) j->cancel = 1;
+        task_sleep_ms(1);
+    }
+    out[n] = 0;
+    int rc = j->rc;
+    kfree(l);
+    kfree(j);
+    return rc;
+}
+#endif
 
 static int a_kcmd(const char* line) {
     app_proc_t* p = cur();

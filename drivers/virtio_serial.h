@@ -3,6 +3,7 @@
 #define VIRTIO_SERIAL_H
 
 #include "types.h"
+#include "textbuf.h"
 
 /*
  * virtio-serial (virtio-console with several ports): the channel QEMU,
@@ -30,6 +31,6 @@ int  vser_write(int port, const void* data, uint32_t len);
 /* 1 while the host side of the port is connected (a client on the socket) */
 int  vser_host_connected(int port);
 /* "port 1: org.qemu.guest_agent.0 (host connected)" lines, for vmtools */
-void vser_describe(void (*out)(const char* line));
+void vser_describe(textbuf_t* tb);
 
 #endif

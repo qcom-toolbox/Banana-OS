@@ -45,6 +45,9 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "netctl.h"
 #include "clockctl.h"
 #include "diskctl.h"
+#include "hwctl.h"
+#include "deskctl.h"
+#include "powerctl.h"
 #include "usb.h"
 #include "../usb/uvc.h"
 #include "../drivers/audio.h"
@@ -449,6 +452,8 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "graphics", "sound", "camera", "pointers", "disks", "schedstat", "timezones",
                                             "clock",        /* (root writes orders: clockctl.h) */
                                             "diskctl", "drives", "zswap",   /* (diskctl.h) */
+                                            "power",        /* (powerctl.h) */
+                                            "deskctl",                      /* (deskctl.h) */
 #endif
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
@@ -459,7 +464,7 @@ static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease",
 static const char* const g_net_files[] = {
 #ifdef __x86_64__
     "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp",
-    "interfaces", "ipv6", "firewall",               /* (Banana OS's own; root writes orders: netctl.h) */
+    "interfaces", "ipv6", "firewall", "wifi",             /* (Banana OS's own; root writes orders: netctl.h) */
 #endif
     NULL };
 
@@ -528,6 +533,14 @@ static void gen_net(sb_t* s, const char* name) {
 }
 
 static int is_net(const char* part, int len) { return g_net_files[0] && len == 3 && !strncmp(part, "net", 3); }
+
+/* /proc/hw: the hardware's state, and ctl for its orders (hwctl.h) */
+#ifdef __x86_64__
+static const char* const* const g_hw_files = hwctl_files;
+#else
+static const char* const g_hw_files[] = { NULL };
+#endif
+static int is_hw(const char* part, int len) { return g_hw_files[0] && len == 2 && !strncmp(part, "hw", 2); }
 
 static int in_list(const char* const* l, const char* name, int len) {
     for (int k = 0; l[k]; k++) if ((int)strlen(l[k]) == len && !strncmp(l[k], name, (size_t)len)) return 1;
@@ -737,6 +750,7 @@ int procfs_kind(const char* apath) {
             return app_current_pid() > 0 ? 3 : 0;
     }
     if (is_net(part[0], len[0])) return n == 1 ? 2 : n == 2 && in_list(g_net_files, part[1], len[1]) ? 1 : 0;
+    if (is_hw(part[0], len[0])) return n == 1 ? 2 : n == 2 && in_list(g_hw_files, part[1], len[1]) ? 1 : 0;
     if (!strncmp(part[0], "sys", 3) && len[0] == 3) {
         if (n == 2) return len[1] == 6 && !strncmp(part[1], "kernel", 6) ? 2 : 0;
         return len[1] == 6 && !strncmp(part[1], "kernel", 6) && in_list(g_kernel_files, part[2], len[2]) ? 1 : 0;
@@ -762,6 +776,7 @@ static void (*net_text(const char* apath))(textbuf_t*) {
     if (!strcmp(apath, "/proc/net/interfaces")) return netctl_interfaces;
     if (!strcmp(apath, "/proc/net/ipv6")) return netctl_ipv6;
     if (!strcmp(apath, "/proc/net/firewall")) return netctl_firewall;
+    if (!strcmp(apath, "/proc/net/wifi")) return netctl_wifi;
 #endif
     (void)apath;
     return NULL;
@@ -785,19 +800,56 @@ static int is_diskctl(const char* apath) {
 #endif
 }
 
-int procfs_writable(const char* apath) { return is_diskctl(apath) ? 2 : net_text(apath) != NULL || is_clock(apath); }
+static int is_deskctl(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/deskctl");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
+static int is_power(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/power");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
+static int is_hwctl(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/hw/ctl");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
+int procfs_writable(const char* apath) { return is_diskctl(apath) || is_deskctl(apath) || is_power(apath) || is_hwctl(apath) ? 2 : net_text(apath) != NULL || is_clock(apath); }
 
 long procfs_write(const char* apath, const char* buf, uint32_t n) {
-    char b[256];
     if (!procfs_writable(apath)) return -13;
-    if (!n || n >= sizeof(b)) return -22;
+    if (!n || n > (is_deskctl(apath) ? PROCFS_ORDER : 255u)) return -22;
+    char* b = (char*)kmalloc(n + 1);
+    if (!b) return -12;
     memcpy(b, buf, n);
     uint32_t len = b[n - 1] == '\n' ? n - 1 : n;
     b[len] = 0;
-    for (uint32_t i = 0; i < len; i++) if ((uint8_t)b[i] < ' ') return -22;    /* (one order a write) */
+    for (uint32_t i = 0; i < len; i++) if ((uint8_t)b[i] < ' ') { kfree(b); return -22; }    /* (one order a write) */
+#ifdef __x86_64__
+    if (is_deskctl(apath) || is_power(apath) || is_hwctl(apath)) {    /* (with the caller's own rights) */
+        int d = is_power(apath) ? powerctl_write(b) : is_hwctl(apath) ? hwctl_write(b) : deskctl_write(b);
+        kfree(b);
+        return d < 0 ? d : (long)n;
+    }
+#endif
     const fs_cred_t* old = fs_cred_swap(NULL);     /* (/etc's files are the system's to write) */
     int r = is_clock(apath) ? clockctl_write(b) : is_diskctl(apath) ? diskctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
     fs_cred_swap(old);
+    memset(b, 0, n);                               /* (a Wi-Fi password) */
+    kfree(b);
     return r < 0 ? r : (long)n;
 }
 
@@ -807,7 +859,7 @@ static void (*text_file(const char* name))(textbuf_t*) {
     static const struct { const char* name; void (*print)(textbuf_t*); } F[] = {
         { "graphics", gpu_print }, { "sound", audio_print }, { "camera", camera_print }, { "pointers", input_print },
         { "disks", hwproc_disks }, { "schedstat", hwproc_sched }, { "clock", clockctl_clock }, { "timezones", clockctl_zones },
-        { "diskctl", diskctl_answer }, { "drives", diskctl_drives }, { "zswap", diskctl_zswap },
+        { "deskctl", deskctl_answer }, { "diskctl", diskctl_answer }, { "drives", diskctl_drives }, { "zswap", diskctl_zswap }, { "power", powerctl_text },
     };
     for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) if (!strcmp(name, F[i].name)) return F[i].print;
     return NULL;
@@ -967,6 +1019,19 @@ char* procfs_read(const char* apath, uint32_t* len) {
         }
         else if (in_list(g_net_files, part[1], pl[1])) gen_net(&s, name);
         else ok = 0;
+    } else if (n == 2 && is_hw(part[0], pl[0])) {
+#ifdef __x86_64__
+        kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));
+        uint32_t cap = strcmp(name, "ctl") ? 16384 : 66000;
+        char* t = in_list(g_hw_files, part[1], pl[1]) ? (char*)kmalloc(cap) : NULL;
+        if (t) {
+            textbuf_t tb = { t, 0, (int)cap };
+            t[0] = 0;
+            hwctl_text(name, &tb);
+            sb_puts(&s, t);
+        } else ok = 0;
+        kfree(t);
+#endif
     } else if (n == 2) {
         const procfs_proc_t* p = find_proc(ps, np, pid_of(part[0], pl[0]));
         kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));
@@ -1010,6 +1075,7 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         if (index == k + 2) { kstrlcpy(name, "bus", (size_t)cap); *is_dir = 1; return 1; }
         k += 3;
         if (g_net_files[0]) { if (index == k) { kstrlcpy(name, "net", (size_t)cap); *is_dir = 1; return 1; } k++; }
+        if (g_hw_files[0]) { if (index == k) { kstrlcpy(name, "hw", (size_t)cap); *is_dir = 1; return 1; } k++; }
         index -= k;
         procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
         if (!ps) return 0;
@@ -1020,6 +1086,10 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
     }
     if (n == 1 && is_net(part[0], pl[0])) {
         for (int k = 0; g_net_files[k]; k++) if (index == k) { kstrlcpy(name, g_net_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        return 0;
+    }
+    if (n == 1 && is_hw(part[0], pl[0])) {
+        for (int k = 0; g_hw_files[k]; k++) if (index == k) { kstrlcpy(name, g_hw_files[k], (size_t)cap); *is_dir = 0; return 1; }
         return 0;
     }
     if (n == 1 && pl[0] == 3 && !strncmp(part[0], "sys", 3)) {

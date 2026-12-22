@@ -102,8 +102,17 @@ void latency_set(int on) {
     klog("latency: started boot-core session shared_counter_per_ms=%llu\n", (unsigned long long)timer_counter_per_ms());
 }
 
-void latency_report(void) {
-    if (cpu_id() != 0) return;
+static void put(textbuf_t* tb, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+static void put(textbuf_t* tb, const char* fmt, ...) {
+    char b[200];
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    kvsnprintf(b, sizeof(b), fmt, ap);
+    __builtin_va_end(ap);
+    tb_put(tb, b);
+}
+
+void latency_print(textbuf_t* tb) {
     latency_hist_t input, irq, poll, service, timer;
     uint32_t drops;
     uintptr_t f = pause_irqs();
@@ -114,23 +123,37 @@ void latency_report(void) {
     zswap_stats_t z;
     meminfo_get(&m);
     zswap_stats(&z);
-    klog("latency: ms=%u enabled=%d timing=%d input_n=%u input_p95_le_us=%u input_max_us=%u drops=%u\n",
+    put(tb, "latency: ms=%u enabled=%d timing=%d input_n=%u input_p95_le_us=%u input_max_us=%u drops=%u\n",
          timer_ms(), latency_enabled, timer_has_hardware_clock() != 0, input.count,
          latency_hist_p95(&input), input.max_us, drops);
-    klog("latency: irq_n=%u irq_p95_le_us=%u irq_max_us=%u poll_n=%u poll_p95_le_us=%u poll_max_us=%u\n",
+    put(tb, "latency: irq_n=%u irq_p95_le_us=%u irq_max_us=%u poll_n=%u poll_p95_le_us=%u poll_max_us=%u\n",
          irq.count, latency_hist_p95(&irq), irq.max_us,
          poll.count, latency_hist_p95(&poll), poll.max_us);
-    klog("latency: handler_n=%u handler_max_us=%u timer_n=%u timer_p95_le_us=%u timer_max_us=%u\n",
+    put(tb, "latency: handler_n=%u handler_max_us=%u timer_n=%u timer_p95_le_us=%u timer_max_us=%u\n",
          service.count, service.max_us, timer.count, latency_hist_p95(&timer), timer.max_us);
-    klog("latency: ram_total_kb=%u ram_free_kb=%u ram_avail_kb=%u ram_largest_kb=%u\n",
+    put(tb, "latency: ram_total_kb=%u ram_free_kb=%u ram_avail_kb=%u ram_largest_kb=%u\n",
          m.total_kb, m.free_kb, m.avail_kb, m.largest_kb);
-    klog("latency: swap_pages=%u swap_bytes=%llu swap_disk_pages=%u swap_disk_used=%llu\n",
+    put(tb, "latency: swap_pages=%u swap_bytes=%llu swap_disk_pages=%u swap_disk_used=%llu\n",
          z.pages, (unsigned long long)z.bytes, z.disk_pages, (unsigned long long)z.disk_used);
-    klog("latency: swap_out=%llu swap_in=%llu disk_out=%llu disk_in=%llu\n",
+    put(tb, "latency: swap_out=%llu swap_in=%llu disk_out=%llu disk_in=%llu\n",
          (unsigned long long)z.pages_out, (unsigned long long)z.pages_in,
          (unsigned long long)z.disk_out, (unsigned long long)z.disk_in);
     for (int c = 0; c < cpu_count(); c++)
-        klog("latency: cpu=%d busy_pct=%u\n", c, task_core_pct(c));
+        put(tb, "latency: cpu=%d busy_pct=%u\n", c, task_core_pct(c));
+}
+
+void latency_report(void) {
+    if (cpu_id() != 0) return;
+    static char text[4096];
+    textbuf_t tb = { text, 0, sizeof(text) };
+    text[0] = 0;
+    latency_print(&tb);
+    for (char* l = text; *l; ) {                  /* (a line at a time: klog's are short) */
+        char* e = strchr(l, '\n');
+        if (e) *e = 0;
+        klog("%s\n", l);
+        l = e ? e + 1 : l + strlen(l);
+    }
 }
 
 void latency_poll(void) {

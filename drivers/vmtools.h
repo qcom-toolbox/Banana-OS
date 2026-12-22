@@ -3,6 +3,7 @@
 #define VMTOOLS_H
 
 #include "types.h"
+#include "textbuf.h"
 
 /*
  * Guest tools for virtual machines (drivers/vmtools.c) - what VMware Tools,
@@ -37,6 +38,8 @@ void vmtools_capture_pointer(int capture);
 /* the host's clock, seconds since 1970 (UTC), or 0 if the hypervisor gives none */
 uint32_t vmtools_host_time(void);
 /* the `vmtools` shell command: status, on / off, time */
-void vmtools_command(const char* args);
+void vmtools_print(textbuf_t* tb);
+void vmtools_enable(int on);             /* from the next start */
+void vmtools_command(const char* args);  /* (the 32-bit shell) */
 
 #endif

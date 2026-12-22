@@ -331,7 +331,28 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - `pkg`, `apt` (`apps/pkgtools`): the package calls the App Store makes
      (the installer itself is still the kernel's: it installs the built-in
      apps before `init` runs);
-   - next, the others that change the system (network, disks, users, packages).
+   - the desktop's: `settings`, `files`, `notepad`, `browser`, `taskmgr`,
+     `diskmgmt.msc`, `devmgmt.msc`, `installer`, `apps`, `notify`, `theme`,
+     `language`, `wallpaper`, `resolution`, `brightness`, `keyboardctl`,
+     `screenshot`, `clip`, `chsh`, `elevation`, `homecompat`, and those the
+     apps use between themselves (`deskctl`, `taskctl`, `sysconf`, `sysadm`,
+     `fileop`, `guikeys`, `loadctl`) (`apps/desktools`): orders to
+     `/proc/deskctl` (`kernel/deskctl.c`). The desktop's user and root give
+     them; what changes the whole system stays root's;
+   - `startx`, `stopx`, and the apps by their name (`store`, `code`, `music`,
+     `mediaplayer`, `amethyst`), which start on their own
+     (`apps/desktools`); `shutdown`, `poweroff`, `reboot`, `halt`
+     (`apps/power`): orders to `/proc/power` (`kernel/powerctl.c`), by root or
+     who sits at the computer;
+   - the hardware's: `laptop`, `usbc`, `gamepad`, `irqaffinity`, `drivers`,
+     `driver`, `gpu`, `gpu3d`, `gpubench`, `usb`, `usbctl`, `vmtools`,
+     `latency`, `prof` (`apps/hwtools`): `/proc/hw/` has a file for each
+     thing they show, and `/proc/hw/ctl` (`kernel/hwctl.c`) takes the orders;
+     root gives them, and who sits at the computer the ones that only measure;
+   - `wifi` (`apps/netconf`): `/proc/net/wifi`;
+   - `doas` and `su` have their own program (`apps/doas`);
+   - next: installing and repairing (`install`, `update`, `sysinstall`,
+     `checkmedium`), `adb`, `fastboot`, and the kernel's own tests.
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,

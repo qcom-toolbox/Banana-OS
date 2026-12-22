@@ -5,6 +5,8 @@
 void shell_run(void);
 /* The shell selected for new graphical Terminal windows/tabs. */
 const char* shell_terminal_path(void);
+/* sh, bash or zsh for the Terminal, kept: NULL, or why not */
+const char* shell_terminal_set(const char* name);
 
 /* Runs a full shell instance (its own prompt, history, commands - "help",
  * "top", "edit", etc. all work exactly as in the main console) bound to a

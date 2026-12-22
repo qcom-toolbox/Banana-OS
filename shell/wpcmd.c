@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
 #include "wpcmd.h"
 #include "../gui/terminal.h"
 #include "../kernel/kstring.h"
@@ -237,3 +238,4 @@ void cmd_wallpaper(int argc, char** argv) {
     }
     apply_file(path, mode);
 }
+#endif

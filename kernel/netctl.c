@@ -6,6 +6,7 @@
 #include "../net/ipv6.h"
 #include "../net/firewall.h"
 #include "../net/netconf.h"
+#include "../net/wifi.h"
 #include "../fs/fsdisk.h"
 
 static int g_saved;                              /* what saving the last order gave (netconf_save_*) */
@@ -156,6 +157,64 @@ static int firewall(int argc, char** a) {
     return -22;
 }
 
+/* ── Wi-Fi: "radio IF MODEL STATE-NUMBER STATE" and, after each, its networks
+ * "ap IF NAME-IN-HEX CHANNEL DBM SECURITY" (tabs between) ── */
+
+static wifi_radio_t* radio(const char* name) {
+    for (int i = 0; i < net_device_count(); i++) {
+        wifi_radio_t* r = wifi_from_device(net_device_at(i));
+        if (r && !strcmp(r->nd.ifname, name)) return r;
+    }
+    return NULL;
+}
+
+void netctl_wifi(textbuf_t* tb) {
+    for (int i = 0; i < net_device_count(); i++) {
+        wifi_radio_t* r = wifi_from_device(net_device_at(i));
+        if (!r) continue;
+        line(tb, "radio\t%s\t%s\t%d\t%s", r->nd.ifname, r->nd.model, r->state, wifi_state_name(r));
+        for (int k = 0; k < r->nap; k++) {
+            const wifi_ap_t* a = &r->aps[k];
+            char id[65] = "";
+            for (int c = 0; c < a->ssid_len && c < 32; c++) ksnprintf(id + 2 * c, 3, "%02x", a->ssid[c]);
+            line(tb, "ap\t%s\t%s\t%u\t%d\t%s", r->nd.ifname, id, a->channel, a->rssi, a->wpa2 ? "WPA2-CCMP" : a->privacy ? "unsupported security" : "open");
+        }
+    }
+}
+
+/* hex to bytes, at most cap: how many, -1 not hex */
+static int unhex(const char* s, uint8_t* out, int cap) {
+    int n = 0;
+    for (; s[0]; s += 2, n++) {
+        int v = 0;
+        if (n == cap) return -1;
+        for (int k = 0; k < 2; k++) {
+            char c = s[k];
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (d < 0) return -1;
+            v = v * 16 + d;
+        }
+        out[n] = (uint8_t)v;
+    }
+    return n;
+}
+
+static int wifi(int n, char** a) {
+    if (n < 2) return -22;
+    wifi_radio_t* r = radio(a[1]);
+    if (!r) return -19;
+    if (!strcmp(a[0], "scan") && n == 2) return wifi_scan(r) ? -16 : 0;
+    if (!strcmp(a[0], "disconnect") && n == 2) { wifi_disconnect(r); return 0; }
+    if (strcmp(a[0], "connect") || n != 4) return -22;
+    uint8_t id[32];
+    char pw[65] = "";
+    int len = unhex(a[2], id, 32), open = !strcmp(a[3], "open"), k = open ? 0 : unhex(a[3], (uint8_t*)pw, 64);
+    int bad = len < 1 || k < 0 || (!open && k < 8);
+    int rc = bad ? 0 : wifi_connect(r, id, (uint32_t)len, pw, open);
+    for (volatile char* c = pw; c < pw + sizeof(pw); c++) *c = 0;
+    return bad ? -22 : rc ? -11 : 0;
+}
+
 int netctl_write(const char* name, const char* order) {
     char b[256], *a[8];
     int n = 0;
@@ -171,6 +230,7 @@ int netctl_write(const char* name, const char* order) {
     if (!n) return -22;
     if (!strcmp(name, "interfaces")) return interfaces(n, a);
     if (!strcmp(name, "firewall")) return firewall(n, a);
+    if (!strcmp(name, "wifi")) return wifi(n, a);
     if (!strcmp(name, "ipv6") && n == 1 && on_off(a[0]) >= 0) { ipv6_enable(on_off(a[0])); return 0; }
     return -22;
 }

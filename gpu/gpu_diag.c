@@ -73,10 +73,10 @@ void gpu_tests(void (*report)(const char*, int, const char*)) {
            b.flushes >= a.flushes && b.timeouts >= a.timeouts, "");
 }
 
-void gpu_bench(void) {
+void gpu_bench(textbuf_t* tb) {
     const unsigned pixels = 1024 * 768, bytes = pixels * 4;
     uint32_t* src = kmalloc(bytes), *dst = kmalloc(bytes);
-    if (!src || !dst) { kfree(src); kfree(dst); terminal_writeln("gpubench: not enough RAM for two 3 MiB buffers"); return; }
+    if (!src || !dst) { kfree(src); kfree(dst); tb_line(tb, "gpubench: not enough RAM for two 3 MiB buffers"); return; }
     for (unsigned i = 0; i < pixels; i++) src[i] = i ^ 0x532a71;
     gpu_surface_t a = {src, 1024, 768, 1024}, b = {dst, 1024, 768, 1024};
     uint64_t ns = 0;
@@ -91,7 +91,7 @@ void gpu_bench(void) {
     char line[160];
     ksnprintf(line, sizeof(line), "gpubench: offscreen CPU copy, 192 MiB in %llu us (%llu MiB/s), pixels %s",
               ns / 1000, ns ? 192ull * 1000000000 / ns : 0, good ? "correct" : "WRONG");
-    terminal_writeln(line);
-    terminal_writeln("RAM copies only; excludes scanout, host display latency and 3D rendering.");
-    { char b[1200]; textbuf_t tb = { b, 0, sizeof(b) }; gpu_diagnostics(&tb); if (tb.n) terminal_write(b); }
+    tb_line(tb, line);
+    tb_line(tb, "RAM copies only; excludes scanout, host display latency and 3D rendering.");
+    gpu_diagnostics(tb);
 }

@@ -16,6 +16,7 @@ static int cpu_count(void) { return 2; }
 static uint64_t cycles(void) { return now; }
 static uintptr_t pause_irqs(void) { return 0x200; }
 static void resume_irqs(uintptr_t f) { (void)f; }
+static int kvsnprintf(char* b, size_t n, const char* f, va_list a) { return vsnprintf(b, n, f, a); }
 #include "../../kernel/latency.c"
 uint64_t timer_counter_per_ms(void) { return rate; }
 int timer_has_hardware_clock(void) { return rate != 0; }

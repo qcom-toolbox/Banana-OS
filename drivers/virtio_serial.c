@@ -282,16 +282,16 @@ int vser_host_connected(int port) {
     return port >= 0 && port < (int)g_nports && g_port[port].host_open;
 }
 
-void vser_describe(void (*out)(const char* line)) {
+void vser_describe(textbuf_t* tb) {
     char b[160];
-    if (!g_present) { out("virtio-serial: none"); return; }
+    if (!g_present) { tb_line(tb, "virtio-serial: none"); return; }
     ksnprintf(b, sizeof(b), "virtio-serial: %s, %u ports set up", g_vio.modern ? "modern" : "legacy", g_nports);
-    out(b);
+    tb_line(tb, b);
     for (int p = 0; p < (int)g_nports; p++) {
         port_t* q = &g_port[p];
         if (!q->added) continue;
         ksnprintf(b, sizeof(b), "  port %d: %s%s%s - %u bytes in, %u out", p, q->name[0] ? q->name : "(no name)",
                   q->host_open ? " (host connected)" : "", q->console ? " (console)" : "", q->rx_bytes, q->tx_bytes);
-        out(b);
+        tb_line(tb, b);
     }
 }

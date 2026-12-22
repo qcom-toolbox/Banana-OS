@@ -492,48 +492,53 @@ void vmtools_init(void) {
 
 /* ── the shell command ──────────────────────────────────────────────── */
 
-static void line(const char* s) { terminal_writeln(s); }
 
-void vmtools_command(const char* args) {
-    while (*args == ' ') args++;
-    if (strcmp(args, "off") == 0 || strcmp(args, "on") == 0) {
-        cfg_set(CFG_SETTINGS, "vmtools", args[1] == 'f' ? "off" : NULL, "# Banana OS settings (the Settings app writes this)\n");
-        cfg_persist();
-        terminal_writeln(args[1] == 'f' ? "vmtools: off from the next start" : "vmtools: on from the next start");
-        return;
-    }
-    if (strcmp(args, "time") == 0) {
-        uint32_t h = vmtools_host_time(), g = rtc_now_utc();
-        char b[96];
-        if (!h) { terminal_writeln("vmtools: the hypervisor gives no clock here (the guest agent's guest-set-time sets it)"); return; }
-        ksnprintf(b, sizeof(b), "host: %u, this system: %u (%d s apart)", h, g, (int)(g - h));
-        terminal_writeln(b);
-        return;
-    }
-    if (args[0]) { terminal_writeln("usage: vmtools [on|off|time]"); return; }
+void vmtools_enable(int on) {
+    cfg_set(CFG_SETTINGS, "vmtools", on ? NULL : "off", "# Banana OS settings (the Settings app writes this)\n");
+    cfg_persist();
+}
+
+void vmtools_print(textbuf_t* tb) {
     char b[160];
     ksnprintf(b, sizeof(b), "Hypervisor:   %s%s%s%s", g_hv_name[0] ? g_hv_name : "none (real hardware)",
               g_hv[0] ? " (CPUID \"" : "", g_hv, g_hv[0] ? "\")" : "");
-    line(b);
-    if (g_off) { line("Guest tools:  off (vmtools on, then restart)"); return; }
+    tb_line(tb, b);
+    if (g_off) { tb_line(tb, "Guest tools:  off (vmtools on, then restart)"); return; }
     ksnprintf(b, sizeof(b), "VMware port:  %s", g_bd ? "yes" : "no");
     if (g_bd) ksnprintf(b + strlen(b), sizeof(b) - strlen(b), " (version %u)", g_bd_version);
-    line(b);
+    tb_line(tb, b);
     ksnprintf(b, sizeof(b), "VMMouse:      %s", g_vmmouse ? "on - the pointer follows the host's" : "off");
     if (g_vmmouse) ksnprintf(b + strlen(b), sizeof(b) - strlen(b), " (%u events)", g_vmm_events);
-    line(b);
+    tb_line(tb, b);
     if (g_tclo) {
         ksnprintf(b, sizeof(b), "VMware tools: channel open, %u host commands%s%s", g_tclo_cmds, g_tclo_last[0] ? ", last: " : "", g_tclo_last);
-        line(b);
-        if (g_fits) { ksnprintf(b, sizeof(b), "Autofit:      %u resolution changes from the host", g_fits); line(b); }
+        tb_line(tb, b);
+        if (g_fits) { ksnprintf(b, sizeof(b), "Autofit:      %u resolution changes from the host", g_fits); tb_line(tb, b); }
     }
     ksnprintf(b, sizeof(b), "VirtualBox:   %s", g_vbox ? (g_vbox_abs ? "VMMDev, mouse integration on" : "VMMDev (mouse integration off on the host)") : "no VMMDev");
-    line(b);
+    tb_line(tb, b);
     char q[120];
     qga_describe(q, sizeof(q));
     ksnprintf(b, sizeof(b), "Guest agent:  %s", q);
-    line(b);
-    vser_describe(line);
+    tb_line(tb, b);
+    vser_describe(tb);
     uint32_t h = vmtools_host_time();
-    if (h) { ksnprintf(b, sizeof(b), "Host clock:   %d s from this system's", (int)(rtc_now_utc() - h)); line(b); }
+    if (h) { ksnprintf(b, sizeof(b), "Host clock:   %d s from this system's", (int)(rtc_now_utc() - h)); tb_line(tb, b); }
 }
+
+#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
+void vmtools_command(const char* args) {
+    while (*args == ' ') args++;
+    if (strcmp(args, "off") == 0 || strcmp(args, "on") == 0) {
+        vmtools_enable(args[1] == 'n');
+        terminal_writeln(args[1] == 'f' ? "vmtools: off from the next start" : "vmtools: on from the next start");
+        return;
+    }
+    if (args[0]) { terminal_writeln("usage: vmtools [on|off]"); return; }
+    static char text[2048];
+    textbuf_t tb = { text, 0, sizeof(text) };
+    text[0] = 0;
+    vmtools_print(&tb);
+    terminal_write(text);
+}
+#endif

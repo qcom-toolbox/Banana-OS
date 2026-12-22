@@ -135,5 +135,12 @@ uint32_t app_code_trim(uint32_t idle_ms);
 
 /* the calling process is root, or its user (asked on the desktop: kernel/elevate.c) lets it do that */
 int app_may_administer(const char* what);
+#ifdef __x86_64__
+/* the calling process: its user, and a number no other one ever has */
+uint32_t app_caller_uid(void);
+int app_caller_seq(void);
+/* a line of the system's shell, run with the calling process's rights: its status, what it wrote in out */
+int app_kcmd_text(const char* line, char* out, uint32_t cap);
+#endif
 
 #endif

@@ -29,7 +29,9 @@
 #include "aptcmd.h"
 #include "adbcmd.h"
 #include "datecmd.h"
+#ifndef __x86_64__
 #include "themecmd.h"
+#endif
 #include "devcmd.h"
 #include "diskcmd.h"
 #include "diskbench.h"
@@ -515,7 +517,9 @@ int syscmd_dispatch(const char* line) {
     if (strcmp(argv[0], "crashtest") == 0) return crashtest_cmd(argc, argv);
     if (strcmp(argv[0], "selftest") == 0) return selftest_cmd(argc, argv);
     if (datecmd_dispatch(argc, argv)) return 1;
+#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
     if (themecmd_dispatch(argc, argv)) return 1;
+#endif
     if (devcmd_dispatch(argc, argv)) return 1;
     if (diskcmd_dispatch(argc, argv)) return 1;
     if (strcmp(argv[0], "diskbench") == 0) return diskbench_cmd(argc, argv);
@@ -689,9 +693,8 @@ int syscmd_dispatch(const char* line) {
         }
         if (!strcmp(sub, "font") && argc == 3) {
             char msg[112];
-            int rc = settings_install_font(argv[2], msg, sizeof(msg));
+            settings_install_font(argv[2], msg, sizeof(msg));
             terminal_writeln(msg);
-            if (rc != 0)
             return 1;
         }
         /* drag LIST / clip copy|cut LIST / clip clear: the paths in the file
@@ -777,7 +780,6 @@ int syscmd_dispatch(const char* line) {
         char msg[48];
         ksnprintf(msg, sizeof(msg), "done %d of %d", done, total);
         terminal_writeln(msg);
-        if (done < total)
         return 1;
     }
     return 0;

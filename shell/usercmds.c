@@ -171,7 +171,6 @@ static void cmd_users(void) {
 /* elevation [password on|off] [remember <minutes>] | elevation test: the
  * administrator prompt's settings (Settings > Users), and a try of it */
 static void cmd_elevation(int argc, char** argv) {
-    char line[120];
     if (argc >= 2 && !strcmp(argv[1], "test")) {
         char me[USER_NAME_MAX];
         user_name_of(shell_caller_uid(), me, sizeof(me));
@@ -181,6 +180,8 @@ static void cmd_elevation(int argc, char** argv) {
         say(ok ? "elevation: allowed" : "elevation: refused (or no desktop)");
         return;
     }
+#ifndef __x86_64__                                  /* (64-bit, the rest: apps/desktools) */
+    char line[120];
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "password")) elevate_set_gui_password(!strcmp(argv[i + 1], "on"));
         else if (!strcmp(argv[i], "remember")) { uint32_t m = 5; k_parse_u32(argv[i + 1], &m); elevate_set_remember_minutes((int)m); }
@@ -190,8 +191,10 @@ static void cmd_elevation(int argc, char** argv) {
               elevate_gui_wants_password() ? "the password" : "Yes / No (an administrator)", elevate_remember_minutes(),
               elevate_remember_minutes() == 1 ? "" : "s", elevate_remember_minutes() ? "" : " (asked every time)");
     say(line);
+#endif
 }
 
+#ifndef __x86_64__
 /* homecompat [on|off] | homecompat skip|unskip <app>: older programs run
  * by another user than banana - /home/banana is their own home */
 static void cmd_homecompat(int argc, char** argv) {
@@ -207,6 +210,7 @@ static void cmd_homecompat(int argc, char** argv) {
     ksnprintf(line, sizeof(line), "            not for: %s", l[0] ? l : "(none)");
     say(line);
 }
+#endif
 
 int usercmd_dispatch(const char* line) {
     char buf[512];
@@ -222,6 +226,8 @@ int usercmd_dispatch(const char* line) {
     if (!strcmp(argv[0], "lsusers")) { cmd_users(); return 1; }
 #endif
     if (!strcmp(argv[0], "elevation")) { cmd_elevation(argc, argv); return 1; }
+#ifndef __x86_64__
     if (!strcmp(argv[0], "homecompat")) { cmd_homecompat(argc, argv); return 1; }
+#endif
     return 0;
 }

@@ -2,6 +2,7 @@
 #ifndef LAPTOP_H
 #define LAPTOP_H
 #include "types.h"
+#include "textbuf.h"
 #include "../usb/ucsi.h"
 #define LAPTOP_BATTERIES 4
 typedef struct {
@@ -20,5 +21,7 @@ void laptop_init(void);
 void laptop_get_info(laptop_info_t*);
 int laptop_backlight(int percent);
 int laptop_backlight_step(int delta);
+void laptop_print(textbuf_t* tb);
+void usbc_print(textbuf_t* tb);
 int laptop_usbc_role(unsigned port,int source);
 #endif
