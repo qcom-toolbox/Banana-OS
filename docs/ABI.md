@@ -314,6 +314,9 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      `/proc/net/interfaces`, `ipv6` or `firewall` (`kernel/netctl.c`); only
      root can open these for writing, so the right is checked at the action,
      whatever program asks. A user's command runs itself again by `doas`;
+   - `passwd`, `adduser`, `deluser`, `usermod`, `lsusers` (`apps/usertools`):
+     they edit `/etc/passwd` and `/etc/group` as root; a password goes
+     through the `auth` call, which hashes it and checks who asks;
    - next, the others that change the system (network, disks, users, packages).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a

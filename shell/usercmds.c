@@ -21,12 +21,15 @@ int shell_read_secret(const char* prompt, char* buf, int cap);
 
 static void say(const char* s) { terminal_writeln(s); }
 
+#ifndef __x86_64__
 static void fail(const char* cmd, const char* why) {
     terminal_write_color(cmd, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     terminal_write_color(": ", VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     terminal_writeln(why);
 }
+#endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/usertools) */
 /* a new password, twice; "" allowed (none) when empty_ok. 1, or 0 (cancelled / different) */
 static int new_password(const char* cmd, char* a, int cap, int empty_ok) {
     char b[128];
@@ -163,6 +166,7 @@ static void cmd_users(void) {
         terminal_writeln(line);
     }
 }
+#endif
 
 /* elevation [password on|off] [remember <minutes>] | elevation test: the
  * administrator prompt's settings (Settings > Users), and a try of it */
@@ -210,11 +214,13 @@ int usercmd_dispatch(const char* line) {
     char* argv[12];
     int argc = shell_split_args(buf, argv, 12);
     if (argc == 0) return 0;
+#ifndef __x86_64__
     if (!strcmp(argv[0], "passwd")) { cmd_passwd(argc, argv); return 1; }
     if (!strcmp(argv[0], "adduser") || !strcmp(argv[0], "useradd")) { cmd_adduser(argc, argv); return 1; }
     if (!strcmp(argv[0], "deluser") || !strcmp(argv[0], "userdel")) { cmd_deluser(argc, argv); return 1; }
     if (!strcmp(argv[0], "usermod")) { cmd_usermod(argc, argv); return 1; }
     if (!strcmp(argv[0], "lsusers")) { cmd_users(); return 1; }
+#endif
     if (!strcmp(argv[0], "elevation")) { cmd_elevation(argc, argv); return 1; }
     if (!strcmp(argv[0], "homecompat")) { cmd_homecompat(argc, argv); return 1; }
     return 0;

@@ -3,7 +3,8 @@
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
 help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
 lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks,
-sched, build (apps/hwinfo); ifconfig, dhcp, ipv6, toggle6, firewall (apps/netconf), and who may use them.
+sched, build (apps/hwinfo); ifconfig, dhcp, ipv6, toggle6, firewall (apps/netconf) and
+passwd, adduser, deluser, usermod, lsusers (apps/usertools), and who may use them.
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
@@ -60,7 +61,14 @@ CHECKS = [                                      # (command, text its output must
     ("doas sh -c 'echo nonsense > /proc/net/firewall'; echo rc-$?", 'write error: Invalid argument'),
     ('echo x > /dev/full', 'write error: No space left on device'),
     ("doas sh -c 'echo off > /proc/net/firewall'; firewall", 'Firewall: off'),
-    ('kcmd sysadm user add bob 0', 'ok'),
+    ('adduser --no-password --name "Bob B:c" bob', 'adduser: bob (uid 1001), home /home/bob'),
+    ('grep ^bob: /etc/passwd', 'bob:x:1001:1001:Bob B c:/home/bob:/bin/bash'),
+    ('doas stat -c "%a %U" /etc/passwd /etc/group /etc/shadow /home/bob /home/bob/Downloads | tr "\\n" "/"', '644 root/644 root/600 root/700 bob/755 bob/'),
+    ('lsusers', 'bob              uid 1001  standard       no password  /home/bob'),
+    ('adduser --no-password bob; echo rc-$?', 'that name is taken'),
+    ('adduser --no-password "x:0:0"; echo rc-$?', 'rc-1'),
+    ("doas su bob -c 'id; adduser --no-password eve; usermod --admin bob; deluser banana; passwd -d banana'; lsusers | wc -l", '2'),
+    ("doas su bob -c 'echo x >> /etc/passwd; cat /etc/shadow'; echo rc-$?", 'rc-1'),
     ("doas su bob -c 'firewall on'; echo rc-$?; firewall", 'bob is not an administrator'),
     ("doas su bob -c 'firewall on; dhcp; ifconfig reset; toggle6' 2> /dev/null; firewall; ipv6", 'IPv6: off'),
     ("doas su bob -c 'echo on > /proc/net/ipv6'; echo rc-$?", 'rc-1'),
@@ -72,8 +80,16 @@ CHECKS = [                                      # (command, text its output must
     ('dhcp', 'inet 10.0.2.15'),
     ('ifconfig priority wifi', 'Network priority: wifi; active: eth0; cards: 1'),
     ('ifconfig reset', 'back to DHCP'),
+    ('usermod --admin bob; id bob', '10(wheel)'),
+    ('usermod -rG wheel bob; id bob | grep -c wheel', '0'),
+    ('usermod --no-admin banana; echo rc-$?', 'the last administrator stays one'),
+    ('deluser banana; echo rc-$?', 'not yourself'),
+    ('deluser root; echo rc-$?', "not a person's account"),
+    ('deluser --remove-home bob', 'removed, and the home folder'),
+    ('ls /home; lsusers | wc -l; doas grep -c bob /etc/passwd /etc/group /etc/shadow | tr "\\n" "/"', '/etc/passwd:0//etc/group:0//etc/shadow:0/'),
+    ('passwd nosuch; echo rc-$?', 'rc-1'),
     ('neofetch --off | grep CPU', 'Nehalem'),
-    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall; do readlink /bin/$c; done | grep -vc kcmd', '28'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers; do readlink /bin/$c; done | grep -vc kcmd', '35'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
