@@ -22,6 +22,6 @@ renamed = out / "malloc-renamed.o"
 syms = ["malloc", "free", "realloc", "calloc", "malloc_usable_size"]
 subprocess.run(["objcopy", *[f"--redefine-sym={s}=b_{s}" for s in syms], str(obj), str(renamed)], check=True)
 exe = out / "test"
-subprocess.run(["gcc", "-O1", "-g", "-pthread", "-I", str(root / "sdk/include"), "-include", "stddef.h",
+subprocess.run(["gcc", "-O1", "-g", "-pthread", "-no-pie", "-I", str(root / "sdk/include"), "-include", "stddef.h",
                 str(root / "tools/tests/malloc.c"), str(renamed), "-o", str(exe)], check=True)
 sys.exit(subprocess.run([str(exe)]).returncode)

@@ -6025,6 +6025,7 @@ static void ctty_set(app_proc_t* p, pty_t* t) {
     if (t) pty_hold(t, 1);
     pty_t* old = p->ctty;
     p->ctty = t;
+    if (t) p->daemon = 0;               /* (someone types there: no longer a service) */
     if (old) pty_hold(old, -1);
 }
 

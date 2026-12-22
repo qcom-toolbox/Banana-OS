@@ -247,6 +247,7 @@ static void bash_checks(void) {
     STEP();
     mark(); type("\x1b[A\r");
     check("the up arrow: the last command again", wait_for("first-cmd\nfirst-cmd", 3000) || wait_for("echo first-cmd\nfirst-cmd", 100));
+    prompt("$ ", 3000);                                          /* (^R typed before bash reads keys is the terminal's: a reprint) */
     STEP();
     mark(); type("\x12" "first\r");
     check("^R: reverse search in the history", wait_for("first-cmd", 3000) && prompt("$ ", 3000));

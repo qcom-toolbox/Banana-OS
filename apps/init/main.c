@@ -10,6 +10,10 @@
  *     "ID down", and a SIGHUP says to look. /run/init/NAME.state answers:
  *     "ID STATE PID PORT RESTARTS MESSAGE" (starting, up, down, failed,
  *     waiting: ended, started again soon). Only root can ask;
+ *   - runs a login shell on each console that wants one: /run/init/consoles
+ *     has "UID tty1 ttyS0" (kernel/vcons.c writes it, then a SIGHUP), and
+ *     starts it again when it ends. If bash cannot run on tty1 or ttyS0,
+ *     /run/init/consoles.broken says why: the kernel's own shell takes over;
  *   - on SIGTERM (the machine goes off) stops them all, then makes
  *     /run/init/down.
  *   - on SIGUSR2 (`service init restart`) ends: the kernel starts the init
@@ -28,10 +32,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include "../terminal/termcap.h"
 
 #define RUN     "/run/init"
 #define RC_CONF "/etc/rc.conf"
@@ -251,7 +258,11 @@ static void child_files(const char* log) {
     if (fd > 2) close(fd);
 }
 
-/* runs a command to its end; its exit status */
+static void con_wanted(void);
+static int  con_run(void);
+
+/* runs a command to its end; its exit status. The consoles' shells do not
+ * wait for it (ssh-keygen takes seconds at the first start) */
 static int run(const char* path, char** argv) {
     int st = -1;
     pid_t p = fork();
@@ -262,7 +273,10 @@ static int run(const char* path, char** argv) {
         execv(path, argv);
         _exit(127);
     }
-    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    for (pid_t r; (r = waitpid(p, &st, WNOHANG)) == 0 || (r < 0 && errno == EINTR);) {
+        if (!g_off) { con_wanted(); con_run(); }
+        usleep(20000);
+    }
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
@@ -409,11 +423,135 @@ static void ended(svc_t* s, int st) {
     s->t = now_ms() + s->backoff * 1000;
 }
 
+/* ── the consoles' shells ───────────────────────────────────────────── */
+
+#define SHELL "/bin/bash"
+typedef struct {
+    char tty[8];
+    int  pid, want, quick;      /* quick: shells in a row that ended right after they started */
+    long long t, next;          /* when it started; when it may start again */
+} con_t;
+static con_t g_con[8];
+static int   g_ncon, g_con_broken;
+static uid_t g_con_uid;
+
+static con_t* con(const char* tty) {
+    for (int i = 0; i < g_ncon; i++) if (!strcmp(g_con[i].tty, tty)) return &g_con[i];
+    if (g_ncon >= (int)(sizeof(g_con) / sizeof(g_con[0])) || strlen(tty) >= sizeof(g_con[0].tty) || !name_ok(tty)) return NULL;
+    con_t* c = &g_con[g_ncon++];
+    memset(c, 0, sizeof(*c));
+    strcpy(c->tty, tty);
+    return c;
+}
+
+/* which runs where: for the next init, should this one end */
+static void con_note(void) {
+    char b[256];
+    int n = 0;
+    b[0] = 0;
+    for (int i = 0; i < g_ncon; i++) if (g_con[i].pid) n += snprintf(b + n, sizeof(b) - (size_t)n, "%s %d\n", g_con[i].tty, g_con[i].pid);
+    put_file(RUN "/consoles.run", b);
+}
+
+static void con_child(const char* tty) {
+    char path[24], home[128], user[64], logname[64], shell[] = "SHELL=" SHELL;
+    char* env[] = { home, user, logname, "PATH=/bin:/usr/bin:/apps", "LANG=C.UTF-8", shell, "TMPDIR=/tmp",
+                    "TERM=xterm-256color", "TERMCAP=" TERMCAP_XTERM, NULL };
+    char* argv[] = { "-bash", NULL };                   /* (a login shell: /etc/profile, ~/.bash_profile) */
+    struct passwd* pw = getpwuid(g_con_uid);
+    snprintf(path, sizeof(path), "/dev/%s", tty);
+    setsid();
+    child_signals();
+    int fd = open(path, O_RDWR | O_NOCTTY);
+    if (fd < 0 || ioctl(fd, TIOCSCTTY, 1) != 0) _exit(125);
+    for (int i = 0; i < 3; i++) dup2(fd, i);
+    if (fd > 2) close(fd);
+    snprintf(home, sizeof(home), "HOME=%s", pw && pw->pw_dir[0] ? pw->pw_dir : "/");
+    snprintf(user, sizeof(user), "USER=%s", pw ? pw->pw_name : "?");
+    snprintf(logname, sizeof(logname), "LOGNAME=%s", pw ? pw->pw_name : "?");
+    umask(022);
+    if (!pw || initgroups(pw->pw_name, pw->pw_gid) != 0 || setgid(pw->pw_gid) != 0 || setuid(pw->pw_uid) != 0) _exit(126);
+    if (chdir(home + 5) != 0 && chdir("/") != 0) {}
+    execve(SHELL, argv, env);
+    dprintf(2, "init: cannot start %s: %s\r\n", SHELL, strerror(errno));
+    _exit(127);
+}
+
+static void con_start(con_t* c) {
+    pid_t p = fork();
+    if (!p) con_child(c->tty);
+    c->t = now_ms();
+    if (p < 0) { logf_("%s: %s", c->tty, strerror(errno)); c->next = c->t + 5000; return; }
+    c->pid = p;
+    con_note();
+}
+
+/* its shell ended: another at once, unless they keep ending right away (a
+ * broken ~/.bashrc...) */
+static void con_ended(con_t* c, int st) {
+    long long t = now_ms();
+    char path[24], why[96];
+    int first = !strcmp(c->tty, "tty1") || !strcmp(c->tty, "ttyS0");
+    c->pid = 0;
+    c->quick = t - c->t < 2000 ? c->quick + 1 : 0;
+    c->next = c->quick >= 3 ? t + 10000 : t;
+    con_note();
+    snprintf(path, sizeof(path), "/dev/%s", c->tty);
+    int fd = open(path, O_RDWR | O_NOCTTY);
+    if (fd >= 0) {
+        tcflush(fd, TCIFLUSH);
+        if (c->quick >= 3) dprintf(fd, "\r\ninit: the shell keeps ending - starting it again in 10 seconds\r\n");
+        close(fd);
+    }
+    if (c->quick < 3) return;
+    if (WIFEXITED(st) && WEXITSTATUS(st) >= 125 && WEXITSTATUS(st) <= 127) snprintf(why, sizeof(why), "bash cannot start (%d)", WEXITSTATUS(st));
+    else snprintf(why, sizeof(why), "bash ends as soon as it starts");
+    logf_("%s: %s", c->tty, why);
+    if (first && !g_con_broken) { g_con_broken = 1; put_file(RUN "/consoles.broken", why); }
+}
+
+/* what /run/init/consoles asks for */
+static void con_wanted(void) {
+    char b[128], *v[MAXARG];
+    if (read_file(RUN "/consoles", b, sizeof(b)) <= 0) return;
+    b[strcspn(b, "\n")] = 0;
+    int n = split(b, v, MAXARG);
+    if (n < 1) return;
+    g_con_uid = (uid_t)strtoul(v[0], NULL, 10);
+    for (int i = 0; i < g_ncon; i++) g_con[i].want = 0;
+    for (int i = 1; i < n; i++) { con_t* c = con(v[i]); if (c) c->want = 1; }
+}
+
+/* starts those that are due; ms to the next look, 0: none */
+static int con_run(void) {
+    int soon = 0;
+    for (int i = 0; i < g_ncon; i++) {
+        con_t* c = &g_con[i];
+        if (!c->want || c->pid || g_con_broken) continue;
+        if (now_ms() >= c->next) con_start(c);
+        if (!c->pid) soon = 100;
+    }
+    return soon;
+}
+
+/* the shells the last init started */
+static void con_take_over(void) {
+    char b[256], tty[8];
+    int pid, at;
+    if (read_file(RUN "/consoles.run", b, sizeof(b)) <= 0) return;
+    for (char* p = b; sscanf(p, "%7s %d %n", tty, &pid, &at) == 2; p += at) {
+        con_t* c = con(tty);
+        if (c && kill(pid, 0) == 0) { c->pid = pid; c->t = now_ms(); }
+    }
+}
+
 static void reap(void) {
     int st;
     pid_t p;
-    while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+    while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
         for (int i = 0; i < g_n; i++) if (g_svc[i].pid == p) { ended(&g_svc[i], st); break; }
+        for (int i = 0; i < g_ncon; i++) if (g_con[i].pid == p) { con_ended(&g_con[i], st); break; }
+    }
 }
 
 static int asked(svc_t* s, const char* id, int up, int port) {
@@ -537,18 +675,19 @@ static void init_main(void) {
     mkdirs(RUN);
     mkdirs("/var/log");
     logf_("init: started");
+    con_take_over();
     if (!take_over()) boot();
     for (;;) {
         g_chld = 0;
         reap();
-        if (g_hup && !g_off) { g_hup = 0; requests(); }
+        if (g_hup && !g_off) { g_hup = 0; con_wanted(); requests(); }
         if (g_again && !g_off) { logf_("init: ends, to be started again"); exit(0); }
         if (g_term && !g_off) {
             g_off = 1;
             logf_("init: the system goes down");
             for (int i = 0; i < g_n; i++) asked(&g_svc[i], "off", 0, 0);
         }
-        int soon = 0, busy = 0;                         /* ms to the next look; 0: until a signal */
+        int soon = g_off ? 0 : con_run(), busy = 0;     /* ms to the next look; 0: until a signal */
         for (int i = 0; i < g_n; i++) {
             svc_t* s = &g_svc[i];
             long long t = now_ms();

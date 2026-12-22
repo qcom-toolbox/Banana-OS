@@ -128,6 +128,22 @@ int svc_ask(const char* name, int up, uint16_t port, uint32_t wait_ms, char* err
     return -1;
 }
 
+int init_running(void) { return g_wanted; }
+
+void init_consoles(const char* line) {
+    char b[96];
+    int n = ksnprintf(b, sizeof(b), "%s\n", line);
+    fs_write_path(RUN "/consoles", b, (uint32_t)n);
+    app_signal_init(1);
+}
+
+int init_console_broken(char* why, int cap) {
+    if (fs_find_file(RUN "/consoles.broken") < 0) return 0;
+    small_file(RUN "/consoles.broken", why, cap);
+    for (char* p = why; *p; p++) if (*p == '\n') { *p = 0; break; }
+    return 1;
+}
+
 void svc_shutdown(void) {
     if (!g_wanted || !app_pid_alive(1)) return;
     app_signal_init(15);

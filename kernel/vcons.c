@@ -5,6 +5,8 @@
 #include "vcons.h"
 #include "users.h"
 #include "../apps/terminal/vt.h"
+#include "../apps/terminal/termcap.h"
+#include "svc.h"
 #include "pty.h"
 #include "app.h"
 #include "terminal.h"
@@ -27,11 +29,8 @@
 typedef struct {
     pty_t*   pty;
     vt_t*    vt;                /* (the screens; made when first shown) */
-    int      pid;               /* its shell; 0: none */
     int      wanted;            /* a shell runs here (tty1, the serial line: from the start; the others once shown) */
-    uint32_t started, next;     /* when it started; when it may start again */
-    int      quick;             /* shells that ended right after starting, in a row */
-    int      fails;                /* bash could not be started (the first console: the built-in shell after 2) */
+    uint32_t seen;              /* when a shell was last there */
 } vc_t;
 
 static vc_t g_vc[VC_ALL];
@@ -68,19 +67,7 @@ static uint32_t kring_take(char* out, uint32_t cap) {
     return n;
 }
 
-/* bash's readline reads $TERMCAP (the Terminal app gives the same: apps/terminal/main.c) */
-static char g_termcap[] =
-    "TERMCAP=xterm-256color|xterm with 256 colors:am:bs:km:mi:ms:xn:ut:co#80:it#8:li#24:Co#256:pa#32767:"
-    "AB=\\E[48;5;%dm:AF=\\E[38;5;%dm:"
-    "AL=\\E[%dL:DC=\\E[%dP:DL=\\E[%dM:DO=\\E[%dB:IC=\\E[%d@:K1=\\EOw:K2=\\EOu:K3=\\EOy:K4=\\EOq:K5=\\EOs:"
-    "LE=\\E[%dD:RI=\\E[%dC:SF=\\E[%dS:SR=\\E[%dT:UP=\\E[%dA:ae=\\E(B:al=\\E[L:as=\\E(0:bl=^G:bt=\\E[Z:"
-    "cd=\\E[J:ce=\\E[K:cl=\\E[H\\E[2J:cm=\\E[%i%d;%dH:cr=\\r:cs=\\E[%i%d;%dr:ct=\\E[3g:dc=\\E[P:dl=\\E[M:"
-    "do=\\n:ec=\\E[%dX:ei=\\E[4l:ho=\\E[H:im=\\E[4h:k1=\\EOP:k2=\\EOQ:k3=\\EOR:k4=\\EOS:k5=\\E[15~:"
-    "k6=\\E[17~:k7=\\E[18~:k8=\\E[19~:k9=\\E[20~:kD=\\E[3~:kI=\\E[2~:kN=\\E[6~:kP=\\E[5~:kb=\\177:"
-    "kd=\\EOB:ke=\\E[?1l\\E>:kh=\\EOH:@7=\\EOF:kl=\\EOD:kr=\\EOC:ks=\\E[?1h\\E=:ku=\\EOA:le=^H:mb=\\E[5m:"
-    "md=\\E[1m:me=\\E[0m:mh=\\E[2m:mr=\\E[7m:nd=\\E[C:nw=\\EE:rc=\\E8:sc=\\E7:se=\\E[27m:sf=\\n:"
-    "so=\\E[7m:sr=\\EM:st=\\EH:ta=^I:te=\\E[?1049l:ti=\\E[?1049h:ue=\\E[24m:up=\\E[A:us=\\E[4m:"
-    "vb=\\E[?5h\\E[?5l:ve=\\E[?12l\\E[?25h:vi=\\E[?25l:vs=\\E[?12;25h:";
+static char g_termcap[] = "TERMCAP=" TERMCAP_XTERM;
 static char g_env_home[80] = "HOME=/home/banana", g_env_user[48] = "USER=banana", g_env_logname[48] = "LOGNAME=banana";
 static char* g_env[] = {
     g_env_home, g_env_user, g_env_logname, "PATH=/bin:/usr/bin:/apps",
@@ -179,57 +166,36 @@ char** vcons_env_for(const void* user) {
     return g_env;
 }
 
-static void spawn(int i) {
-    vc_t* v = &g_vc[i];
-    vcons_env_for(NULL);                               /* (bash as the one logged in: it is the console's user) */
-    char* argv[] = { "-bash", NULL };                  /* (a login shell: /etc/profile, ~/.bash_profile) */
-    char err[64];
-    uint32_t now = timer_ms();
-    int pid = app_spawn_tty(SHELL_PATH, 1, argv, g_env, v->pty, err, sizeof(err));
-    if (pid < 0) {
-        char m[128];
-        ksnprintf(m, sizeof(m), "\r\nconsole: cannot start %s: %s\r\n", SHELL_PATH, err);
-        if (i == VC_SERIAL) serial_write(m);
-        else if (v->vt) vt_write(v->vt, m, strlen(m));
-        v->next = now + 5000;
-        if ((i == 0 || i == VC_SERIAL) && ++v->fails >= 2) {
-            char why[96];
-            ksnprintf(why, sizeof(why), "bash cannot start (%s)", err);
-            give_up(why);
-        }
-        return;
+/* Which consoles want a shell, and whose: init (process 1, apps/init) runs
+ * bash there, and again when it ends. */
+static uint32_t g_uid;
+static void ask_init(void) {
+    char b[80];
+    g_uid = session_uid();                             /* (bash as the one logged in: the console's user) */
+    int n = ksnprintf(b, sizeof(b), "%u", g_uid);
+    for (int i = 0; i < VC_ALL && g_on; i++) {
+        if (!g_vc[i].wanted) continue;
+        if (i == VC_SERIAL) n += ksnprintf(b + n, sizeof(b) - (size_t)n, " ttyS0");
+        else n += ksnprintf(b + n, sizeof(b) - (size_t)n, " tty%d", i + 1);
     }
-    v->pid = pid;
-    v->started = now;
+    init_consoles(b);
 }
 
-/* a shell that is not there (ended, or never started) started; one that
- * keeps ending right away (a broken ~/.bashrc...) waits a while first */
-static int respawn(void) {
-    int did = 0;
+/* another user logged in; no shell where the machine is worked from: the
+ * built-in one (init says why, or nothing comes for a minute) */
+static void watch(void) {
+    static uint32_t last;
     uint32_t now = timer_ms();
-    for (int i = 0; i < VC_ALL; i++) {
+    if (now - last < 250) return;
+    last = now;
+    if (g_uid != session_uid()) ask_init();
+    char why[96];
+    if (init_console_broken(why, sizeof(why))) { give_up(why); return; }
+    for (int i = 0; i < VC_ALL; i += VC_SERIAL) {
         vc_t* v = &g_vc[i];
-        if (!v->wanted || !v->pty) continue;
-        if (v->pid && app_alive(v->pid)) continue;
-        if (v->pid) {                                   /* it ended */
-            v->pid = 0;
-            v->quick = now - v->started < 2000 ? v->quick + 1 : 0;
-            v->next = now + (v->quick >= 3 ? 10000 : 0);
-            pty_flush(v->pty, 2);
-            if (v->quick >= 3 && (i == 0 || i == VC_SERIAL)) give_up("bash ends as soon as it starts");
-            if (v->quick >= 3) {
-                const char* m = "\r\nconsole: the shell keeps ending - starting it again in 10 seconds\r\n";
-                if (i == VC_SERIAL) serial_write(m);
-                else if (v->vt) vt_write(v->vt, m, strlen(m));
-            }
-        }
-        if ((int32_t)(now - v->next) < 0) continue;
-        if (i != VC_SERIAL && !screen_vt(i)) continue;
-        spawn(i);
-        did = 1;
+        if (pty_session(v->pty)) v->seen = now;
+        else if (now - v->seen > 60000) { give_up("init does not start a shell"); return; }
     }
-    return did;
 }
 
 int vcons_running(void) { return g_on; }
@@ -261,8 +227,7 @@ void vcons_switch(int n) {
     g_cur = n;
     g_view = 0;
     g_redraw = 1;
-    g_vc[n].wanted = 1;
-    respawn();
+    if (!g_vc[n].wanted) { g_vc[n].wanted = 1; ask_init(); }
     render();
 }
 
@@ -318,6 +283,7 @@ static const char PROFILE[] =
 int vcons_start(void) {
     if (g_on) return 0;
     if (fs_find_file(SHELL_PATH) < 0) { give_up("bash is not installed"); return -1; }
+    if (!init_running()) { give_up("init, which starts the consoles' shells, is not there"); return -1; }
     /* (the programs' contents, as pkg verify checks them: a bash that is the
      * right size but damaged - "exec format error" - is not started) */
     char first[64];
@@ -349,7 +315,8 @@ int vcons_start(void) {
     keyboard_serial_input(0);                           /* (the serial line is ttyS0's now) */
     terminal_console_sink(sink_put, NULL, g_cols, g_rows);
     g_redraw = 1;
-    respawn();
+    g_vc[0].seen = g_vc[VC_SERIAL].seen = timer_ms();
+    ask_init();
     render();
     return 0;
 }
@@ -418,7 +385,7 @@ int vcons_pump(void) {
         if (n) { app_pty_type(g_vc[VC_SERIAL].pty, in, (unsigned long)n); busy = 1; }
     }
 
-    if (respawn()) busy = 1;
+    watch();
 
     if (!g_gui) {
         vt_t* vt = g_vc[g_cur].vt;
@@ -467,6 +434,7 @@ void vcons_fkey(int code) {
 void vcons_stop(void) {
     if (!g_on) return;
     g_on = 0;
+    ask_init();                                         /* (none) */
     terminal_console_sink(NULL, NULL, 0, 0);
     keyboard_serial_input(1);
 }

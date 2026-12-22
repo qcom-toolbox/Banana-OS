@@ -7,8 +7,8 @@
 /*
  * The consoles (64-bit): tty1..tty6 on the screen - Alt+F1..F6 switch
  * (Ctrl+Alt+F1..F6 from the desktop) - and ttyS0 on the serial line. Each
- * is a pty the kernel holds the master of, with bash on its slave (started
- * again when it ends). What programs write goes through the Terminal app's
+ * is a pty the kernel holds the master of; init (apps/init) runs bash on its
+ * slave, /dev/ttyN, and again when it ends. What programs write goes through the Terminal app's
  * emulator (gui/kvt.c: xterm's escape sequences) and is drawn into the
  * console's text grid; what the kernel itself prints for the screen goes to
  * the console shown. The shell before the desktop (shell/shell.c) runs
@@ -27,7 +27,7 @@ void vcons_stop(void);
 /* the environment the consoles' shells get (TERM...) */
 char** vcons_env(void);
 char** vcons_env_for(const void* user);   /* (a user_t*: its HOME, USER, LOGNAME; NULL the one logged in) */
-/* output to the screen, input from the serial line, shells started again:
+/* output to the screen, input from the serial line:
  * 1 if there was something to do */
 int  vcons_pump(void);
 /* a key for the console shown: a character, or VT_KEY_* (apps/terminal/vt.h)

@@ -17,6 +17,12 @@ void init_start(void);
 int  svc_ask(const char* name, int up, uint16_t port, uint32_t wait_ms, char* err, int errcap);
 /* it is up: 1, its process and port */
 int  svc_up(const char* name, int* pid, int* port);
+/* init runs (or is being started again) */
+int  init_running(void);
+/* the consoles that want a shell: "UID tty1 ttyS0" (kernel/vcons.c) */
+void init_consoles(const char* line);
+/* a shell cannot run on the first console or the serial line: 1, why */
+int  init_console_broken(char* why, int cap);
 /* the machine goes off: every service is stopped (5 s at most) */
 void svc_shutdown(void);
 

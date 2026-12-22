@@ -34,6 +34,11 @@ cmds = [
     'doas sh -c "echo Nonsense >> /etc/apache2/httpd.conf"; doas service httpd restart 2>&1 | sed "s/^/bad /"; service httpd status | sed "s/^/badst /"',
     'doas service httpd start 2>&1 | head -1 | sed "s/^/bad2 /"; doas service nothing start 2>&1 | sed "s/^/none /"',
     'doas service sshd stop; echo "stop-rc $?"; service sshd status | sed "s/^/stopped /"; cat /proc/[0-9]*/comm | grep -c "^sshd" | sed "s/^/left /"',
+    # the consoles: init's child, the user's, a terminal of its own, not a service
+    'ps -o ppid=,user=,tty= -p $$ | tr -s " " | sed "s/^ */con /"; echo "env $HOME $USER $TERM ${TERMCAP:0:5} $PWD"; echo "groups $(id -Gn)"',
+    'echo "before $$"; doas service init restart; sleep 3; echo "after $$ $(sed -n "s/ttyS0 //p" /run/init/consoles.run)"',
+    'echo $$ > /tmp/old; exit',
+    'echo "shells $(cat /tmp/old) $$ $PPID"',
     'cat /var/log/init.log | sed "s/^/log /"',
 ]
 log = out / (Path(a.iso).stem + '-serial.log')
@@ -59,10 +64,14 @@ checks = [
     ('a service that cannot start says why', 'Nonsense' in g('bad') and 'failed' in g('badst') and 'Nonsense' in g('bad2')),
     ('no such service', 'no service nothing' in g('none')),
     ('sshd stopped', g('stop-rc') == '0' and 'down' in g('stopped') and g('left') == '0'),
+    ("a console's shell: init's child, the user's, on ttyS0", re.search(r'^1 banana ttyS0', g('con'), re.M)),
+    ('its environment, folder and groups', g('env') == '/home/banana banana xterm-256color xterm /home/banana' and 'wheel' in g('groups')),
+    ('another init: the shell goes on, known to it', (m := re.search(r'^before (\d+)', text, re.M)) and g('after').endswith(f'{m[1]} {m[1]}')),
+    ('exit: another shell', (m := re.match(r'(\d+) (\d+) 1$', g('shells'))) and m[1] != m[2]),
 ]
 for name, ok in checks: print('PASS' if ok else 'FAIL', name)
 if not all(ok for _, ok in checks):
-    for k in 'one alive orphan gone user ssh list again http-rc page wagain wpage new over newp new2 sys sysst sys2 sysst2 bad badst bad2 none stop-rc stopped left log'.split():
+    for k in 'one alive orphan gone user ssh list again http-rc page wagain wpage new over newp new2 sys sysst sys2 sysst2 bad badst bad2 none stop-rc stopped left con env groups before after shells log'.split():
         for l in g(k).split('\n'): print(f'  {k}: {l}')
 print('log:', log)
 sys.exit(not all(ok for _, ok in checks))

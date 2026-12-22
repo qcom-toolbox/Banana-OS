@@ -29,3 +29,7 @@
 : ${ac_cv_func_sigwaitinfo=no}
 : ${ac_cv_func_splice=no}
 : ${ac_cv_func_copy_file_range=no}
+
+# It works here (the cross-compiling guess is no: `id` then showed the
+# main group alone, without wheel)
+: ${ac_cv_func_getgroups_works=yes}
