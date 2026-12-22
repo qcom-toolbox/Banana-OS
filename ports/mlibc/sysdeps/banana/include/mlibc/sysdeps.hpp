@@ -73,6 +73,7 @@ struct BananaSysdepTags :
 	Ppoll,
 	Waitid,
 	ClockGetres,
+	ClockSet,
 	Times,
 	GetLoadavg,
 	Sysinfo,

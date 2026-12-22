@@ -260,6 +260,16 @@ static const page_t PAGES[] = {
       "starting and ending with a letter or digit. Names are lowercased. New terminals use the new name; "
       "DHCP sends it on its next request. Live-session changes last until reboot unless installed.",
       NULL, "hostname\nhostname banana-laptop", "settings" },
+#ifdef __x86_64__
+    { "date", "system", "date [-u] [+FORMAT] | date -s TEXT", "the date and time; set the clock by hand",
+      "Shows the local time - the time zone's (see timezone) - or, with -u, UTC. +FORMAT writes it as asked: "
+      "%Y year, %m month, %d day, %H hour, %M minute, %S second, %A the day's name. doas date -s sets the clock: "
+      "a date, a time, or both. The clock chip keeps the local time (as Windows does) or UTC (as Linux does): "
+      "timezone chip changes which. GNU date: date's own options are in its manual on gnu.org. Settings > Date "
+      "& time does the same with the mouse.",
+      "-u|the time in UTC\n-s TEXT|set the clock (an administrator)\n-d TEXT|show another time: tomorrow, 2 weeks ago",
+      "date\ndate +%H:%M\ndoas date -s \"2026-10-17 18:30\"", "timezone, ntp" },
+#else
     { "date", "system", "date [-u | -a] | date set [YYYY-MM-DD] [HH:MM[:SS]] | date utc on|off",
       "the date and time; set the clock by hand",
       "Shows the local time - the time zone's (see timezone) - with the zone and whether it is summer time. "
@@ -269,6 +279,7 @@ static const page_t PAGES[] = {
       "changes which, keeping the time. Settings > Date & time does the same with the mouse.",
       "-u|the time in UTC\n-a|local time, UTC, and what the clock chip keeps",
       "date set 2026-10-17 18:30\ndate set 9:05\ndate utc on", "timezone" },
+#endif
     { "language", "desktop", "language [en | fr | de | it | rm]", "the desktop's language",
       "English (the default), French (fr), German (de), Italian (it) or Romansh (rm): menus, windows, Settings, the installer. A text not "
       "translated yet shows in English; commands stay in English. Settings > Language does the same; apps built "
@@ -287,12 +298,23 @@ static const page_t PAGES[] = {
       "number (and year), a whole year with only the year. On the desktop, a click on the taskbar's clock "
       "opens the same calendar in a panel.",
       NULL, "cal\ncal 2 2028\ncal 2027", "date" },
-    { "timezone", "system", "timezone [list [words] | <zone or place>]", "the time zone",
+    { "timezone", "system",
+#ifdef __x86_64__
+      "timezone [list [words] | <zone or place> | chip [utc|local]]",
+#else
+      "timezone [list [words] | <zone or place>]",
+#endif
+      "the time zone",
       "With nothing, the zone in use and its offset from UTC. timezone list shows every zone (words: only "
       "those naming them); timezone Europe/Paris, or a place - timezone tokyo - sets it: the time does not "
       "change, the local time does. Summer time comes and goes by itself, by the zone's rule (the EU's, the "
-      "USA's, Australia's...). Apps get it too: localtime(), strftime %z / %Z; Java reads /etc/timezone.",
-      NULL, "timezone list europe\ntimezone new york\ntimezone UTC", "date" },
+      "USA's, Australia's...). Apps get it too: localtime(), strftime %z / %Z; they read /etc/localtime, Java /etc/timezone.",
+#ifdef __x86_64__
+      "chip|what the computer's clock chip keeps\nchip utc|UTC, as Linux does\nchip local|the local time, as Windows does: the same time in both",
+#else
+      NULL,
+#endif
+      "timezone list europe\ntimezone new york\ntimezone UTC", "date" },
     { "uptime", "system", "uptime", "how long it has been running, the load average", NULL, NULL, NULL, "top" },
     { "boottime", "system", "boottime", "where the boot's time went, step by step",
       "Each step of the boot - the kernel's (heap, graphics, timer, cores, network, disks...), the shell's (the "

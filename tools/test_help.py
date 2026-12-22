@@ -7,6 +7,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 sh, h = (root / 'shell/shell.c').read_text(), (root / 'shell/help_pages.h').read_text()
 known = re.findall(r'"([^"]+)"', re.search(r'known_cmds\[\] = \{(.*?)\};', sh, re.S)[1])
+h = re.sub(r'^#else\n.*?^#endif\n', '', h, flags=re.S | re.M)     # (the 64-bit system's pages: a command may have another on 32-bit)
 topics = re.findall(r'^    \{ "(\w+)",\s+"', h[:h.index('PAGES[] = {')], re.M)
 pages = re.findall(r'^    \{ "([^"]+)", "([a-z]+)"', h[h.index('PAGES[] = {'):], re.M)
 names = [n for n, _ in pages]

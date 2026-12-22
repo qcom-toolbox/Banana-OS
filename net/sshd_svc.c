@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The SSH server on the 64-bit system: OpenSSH's sshd (ports/openssh), in
  * ring 3, started and watched here behind the same calls as the kernel's
- * own server (net/sshd.h) - `sshd start`, Settings > Remote access, boot.
+ * own server (net/sshd.h) - Settings > Remote access, boot.
  * The 32-bit kernel keeps its own server (net/sshd.c). */
 #ifdef __x86_64__
 #include "sshd.h"
@@ -33,28 +33,6 @@ static int b64_enc(const uint8_t* in, int n, char* out, int pad) {
         if (i + 2 < n) out[o++] = B64[v & 63]; else if (pad) out[o++] = '=';
     }
     out[o] = 0;
-    return o;
-}
-
-static int b64_val(char c) {
-    const char* p = c ? strchr(B64, c) : NULL;
-    return p ? (int)(p - B64) : -1;
-}
-
-static int b64_dec(const char* in, uint8_t* out, int cap) {
-    int o = 0, bits = 0;
-    uint32_t v = 0;
-    for (; *in && *in != ' ' && *in != '\n' && *in != '='; in++) {
-        int d = b64_val(*in);
-        if (d < 0) return -1;
-        v = v << 6 | (uint32_t)d;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (o >= cap) return -1;
-            out[o++] = (uint8_t)(v >> bits);
-        }
-    }
     return o;
 }
 
@@ -153,43 +131,4 @@ void sshd_stop(void) { char e[96]; svc_ask("sshd", 0, 0, 20000, e, sizeof(e)); }
 int sshd_running(void) { return svc_up("sshd", NULL, NULL); }
 uint16_t sshd_port(void) { int port = 0; svc_up("sshd", NULL, &port); return (uint16_t)port; }
 
-int sshd_fingerprint(char* out, int cap) {
-    int fi = fs_find_file(HOSTKEY ".pub");
-    if (fi < 0) return -1;
-    fs_pin(fi);
-    fs_file_t* f = fs_get_file(fi);
-    char text[200];
-    uint32_t n = f->size < sizeof(text) - 1 ? f->size : sizeof(text) - 1;
-    memcpy(text, f->content, n);
-    text[n] = 0;
-    fs_unpin(fi);
-    char* sp = strchr(text, ' ');
-    if (!sp) return -1;
-    uint8_t blob[128], h[32];
-    int bn = b64_dec(sp + 1, blob, sizeof(blob));
-    if (bn <= 0) return -1;
-    sha256(blob, (uint32_t)bn, h);
-    char s[48];
-    b64_enc(h, 32, s, 0);
-    ksnprintf(out, (size_t)cap, "SHA256:%s", s);
-    return 0;
-}
-
-void sshd_print_status(void) {
-    char line[160];
-    int pid = 0, port = 0;
-    if (!svc_up("sshd", &pid, &port)) {
-        terminal_writeln("sshd: stopped");
-        return;
-    }
-    ksnprintf(line, sizeof(line), "sshd: running on port %u - OpenSSH, in ring 3 (process %d)", port, pid);
-    terminal_writeln(line);
-    char fp[64];
-    if (sshd_fingerprint(fp, sizeof(fp)) == 0) {
-        ksnprintf(line, sizeof(line), "      host key: ED25519 %s", fp);
-        terminal_writeln(line);
-    }
-    ksnprintf(line, sizeof(line), "      settings: %s, log: %s", CONFIG, LOGFILE);
-    terminal_writeln(line);
-}
 #endif

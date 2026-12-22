@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`sshd`, `httpd`, `rdpd` and `autologin` are programs** (64-bit) - they were part of the kernel, with the UPnP client of `httpd expose`. Anyone can see the servers' state; only an administrator can start, stop or expose them.
+- **The time zone reaches every program** (64-bit) - `date`, `ls -l` and the other Unix commands showed UTC whatever the zone was: the system now writes `/etc/localtime`, and mlibc reads it. mlibc's `mktime` takes local time, the clocks change at the right hour, and `date -d` / `date -s` accept dates again ("invalid date").
+- **`timezone` and `ntp` are programs, and `date -s` works** (64-bit). They were part of the kernel. `doas date -s "2026-10-17 18:30"` sets the clock (it said "Function not implemented" before), `ntp` takes a port (`ntp server:123`), and `timezone chip utc|local` says what the computer's clock chip keeps. Only an administrator can change the time or the zone.
 - **^C in bash is never left waiting for the next key.** On a busy machine,
   a ^C that came just as bash began to wait for a key (about 3 in 1000 when
   pressed right after a command) did nothing until another key was pressed.

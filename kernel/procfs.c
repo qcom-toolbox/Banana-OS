@@ -43,6 +43,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "passwd.h"
 #include "hwproc.h"
 #include "netctl.h"
+#include "clockctl.h"
 #include "usb.h"
 #include "../usb/uvc.h"
 #include "../drivers/audio.h"
@@ -444,7 +445,8 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session",
 #ifdef __x86_64__
                                             "usb", "block", "sensors", "boottime", "sysinfo",
-                                            "graphics", "sound", "camera", "pointers", "disks", "schedstat",
+                                            "graphics", "sound", "camera", "pointers", "disks", "schedstat", "timezones",
+                                            "clock",        /* (root writes orders: clockctl.h) */
 #endif
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
@@ -763,7 +765,16 @@ static void (*net_text(const char* apath))(textbuf_t*) {
     return NULL;
 }
 
-int procfs_writable(const char* apath) { return net_text(apath) != NULL; }
+static int is_clock(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/clock");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
+int procfs_writable(const char* apath) { return net_text(apath) != NULL || is_clock(apath); }
 
 long procfs_write(const char* apath, const char* buf, uint32_t n) {
     char b[256];
@@ -774,7 +785,7 @@ long procfs_write(const char* apath, const char* buf, uint32_t n) {
     b[len] = 0;
     for (uint32_t i = 0; i < len; i++) if ((uint8_t)b[i] < ' ') return -22;    /* (one order a write) */
     const fs_cred_t* old = fs_cred_swap(NULL);     /* (/etc's files are the system's to write) */
-    int r = netctl_write(strrchr(apath, '/') + 1, b);
+    int r = is_clock(apath) ? clockctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
     fs_cred_swap(old);
     return r < 0 ? r : (long)n;
 }
@@ -784,7 +795,7 @@ long procfs_write(const char* apath, const char* buf, uint32_t n) {
 static void (*text_file(const char* name))(textbuf_t*) {
     static const struct { const char* name; void (*print)(textbuf_t*); } F[] = {
         { "graphics", gpu_print }, { "sound", audio_print }, { "camera", camera_print }, { "pointers", input_print },
-        { "disks", hwproc_disks }, { "schedstat", hwproc_sched },
+        { "disks", hwproc_disks }, { "schedstat", hwproc_sched }, { "clock", clockctl_clock }, { "timezones", clockctl_zones },
     };
     for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) if (!strcmp(name, F[i].name)) return F[i].print;
     return NULL;

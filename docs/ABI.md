@@ -317,6 +317,12 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - `passwd`, `adduser`, `deluser`, `usermod`, `lsusers` (`apps/usertools`):
      they edit `/etc/passwd` and `/etc/group` as root; a password goes
      through the `auth` call, which hashes it and checks who asks;
+   - `timezone`, `ntp` (`apps/timeconf`): orders to `/proc/clock`
+     (`kernel/clockctl.c`), which `clock_settime` writes too, so coreutils'
+     `date -s` sets the clock;
+   - `sshd`, `httpd`, `rdpd`, `autologin` (`apps/srvtools`): they ask init for
+     the servers and keep `/etc/rc.conf`; `httpd expose` speaks UPnP to the
+     router itself;
    - next, the others that change the system (network, disks, users, packages).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a

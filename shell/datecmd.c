@@ -6,8 +6,11 @@
 #include "../kernel/tz.h"
 #include "../gui/calpanel.h"
 
-/* `date` and `timezone`: the clock, set by hand, and the time zone */
+/* `date` and `timezone`: the clock, set by hand, and the time zone. On the
+ * 64-bit system these are programs (coreutils' date, apps/timeconf): only
+ * date_set_text is left here, for the self-test. */
 
+#ifndef __x86_64__
 static void say(const char* s) { terminal_writeln(s); }
 
 static const char* const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
@@ -46,6 +49,8 @@ static void show(int utc_too) {
         say(line);
     }
 }
+
+#endif /* !__x86_64__ */
 
 /* "2026-10-17" or "17/10/2026": 0, -1 */
 static int parse_date(const char* s, int* y, int* m, int* d) {
@@ -106,6 +111,7 @@ int date_set_text(const char* date, const char* time, char* err, int cap) {
     return 0;
 }
 
+#ifndef __x86_64__
 static int cmd_date(int argc, char** argv) {
     if (argc == 1) { show(0); return 1; }
     if (!strcmp(argv[1], "-u") || (!strcmp(argv[1], "utc") && argc == 2)) {
@@ -209,8 +215,6 @@ static int num(const char* t) { uint32_t v = 0; return k_parse_u32(t, &v) && v <
 
 /* cal [month [year]] | cal year: a month as a calendar, weeks from Monday,
  * today in reverse (like Linux's cal -m) */
-/* cal: on the 64-bit system util-linux's in ring 3 */
-#ifndef __x86_64__
 static int cmd_cal(int argc, char** argv) {
     rtc_datetime_t now;
     int ty = 2026, tm = 1, td = 0;
@@ -251,11 +255,13 @@ static int cmd_cal(int argc, char** argv) {
 #endif /* !__x86_64__ */
 
 int datecmd_dispatch(int argc, char** argv) {
+#ifdef __x86_64__
+    (void)argc; (void)argv;
+#else
     if (argc < 1) return 0;
-#ifndef __x86_64__
     if (!strcmp(argv[0], "cal")) return cmd_cal(argc, argv);
-#endif
     if (!strcmp(argv[0], "date")) return cmd_date(argc, argv);
     if (!strcmp(argv[0], "timezone") || !strcmp(argv[0], "tz")) return cmd_timezone(argc, argv);
+#endif
     return 0;
 }

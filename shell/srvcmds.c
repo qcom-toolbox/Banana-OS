@@ -28,6 +28,7 @@
 
 #define RC_HEADER "# Banana OS services started at boot - `httpd enable`, `sshd enable`, ...\n"
 
+#ifndef __x86_64__
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char* fmt, ...) {
     char buf[256];
@@ -37,6 +38,7 @@ static void say(const char* fmt, ...) {
     __builtin_va_end(ap);
     terminal_write(buf);
 }
+#endif
 
 static void fail(const char* cmd, const char* msg) {
     terminal_write_color(cmd, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
@@ -45,6 +47,8 @@ static void fail(const char* cmd, const char* msg) {
     terminal_putchar('\n');
 }
 
+/* (64-bit: sshd, httpd and rdpd are apps/srvtools) */
+#ifndef __x86_64__
 static int parse_port(const char* s, uint16_t* out) {
     uint32_t v;
     if (!s || k_parse_u32(s, &v) != (int)strlen(s) || v == 0 || v > 65535) return 0;
@@ -203,6 +207,8 @@ static void cmd_rdpd(int argc, char** argv) {
     }
 }
 
+#endif /* !__x86_64__ */
+
 /* ── passwd ───────────────────────────────────────────────────────── */
 
 /* reads a line without echoing it; -1 if cancelled with Ctrl+C */
@@ -281,10 +287,10 @@ int srvcmd_dispatch(const char* line) {
     char* argv[8];
     int argc = shell_split_args(buf, argv, 8);
     if (argc == 0) return 0;
+#ifndef __x86_64__
     if (strcmp(argv[0], "httpd") == 0)  { cmd_httpd(argc, argv); return 1; }
     if (strcmp(argv[0], "sshd") == 0)   { cmd_sshd(argc, argv); return 1; }
     if (strcmp(argv[0], "rdpd") == 0)   { cmd_rdpd(argc, argv); return 1; }
-#ifndef __x86_64__
     if (strcmp(argv[0], "rdp") == 0)    { cmd_rdp(argc, argv); return 1; }
 #endif
     if (strcmp(argv[0], "notepad") == 0) {

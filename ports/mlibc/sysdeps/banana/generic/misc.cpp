@@ -299,6 +299,20 @@ int Sysdeps<Waitid>::operator()(idtype_t type, id_t id, siginfo_t *info, int opt
 
 // -- time and the machine
 
+// (an order to the kernel, root's: kernel/clockctl.h. Whole seconds)
+int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
+	if (clock != CLOCK_REALTIME || secs < 0 || nanos < 0 || nanos >= 1000000000L)
+		return EINVAL;
+	int fd, e = sysdep<Open>("/proc/clock", O_WRONLY, 0, &fd);
+	if (e)
+		return e == EACCES ? EPERM : e == ENOENT ? ENOSYS : e;
+	char b[40];
+	ssize_t n = snprintf(b, sizeof(b), "utc %lld", (long long)secs + (nanos >= 500000000L)), done;
+	e = sysdep<Write>(fd, b, (size_t)n, &done);
+	sysdep<Close>(fd);
+	return e == ERANGE ? EINVAL : e;
+}
+
 int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
 	if (clock < 0 || clock > CLOCK_BOOTTIME)
 		return EINVAL;

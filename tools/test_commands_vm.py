@@ -3,15 +3,63 @@
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
 help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
 lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks,
-sched, build (apps/hwinfo); ifconfig, dhcp, ipv6, toggle6, firewall (apps/netconf) and
-passwd, adduser, deluser, usermod, lsusers (apps/usertools), and who may use them.
+sched, build (apps/hwinfo); ifconfig, dhcp, ipv6, toggle6, firewall (apps/netconf) ;
+passwd, adduser, deluser, usermod, lsusers (apps/usertools); timezone, ntp (apps/timeconf);
+sshd, httpd, rdpd, autologin (apps/srvtools); and who may use them.
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
 QEMU's own network (10.0.2.0/24) is enough: nothing is asked of the Internet."""
-import argparse, os, subprocess, sys
+import argparse, http.server, os, re, socket, struct, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def ntp_server():
+    """answers SNTP on a free port of this machine, always 2030-01-02 03:04:05 UTC: its port"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('127.0.0.1', 0))
+    def run():
+        t = struct.pack('>II', 1893553445 + 2208988800, 0)
+        while True:
+            q, who = s.recvfrom(512)
+            if len(q) >= 48: s.sendto(bytes([4 << 3 | 4, 2, 0, 0]) + bytes(20) + q[40:48] + t + t, who)
+    threading.Thread(target=run, daemon=True).start()
+    return s.getsockname()[1]
+
+
+def router():
+    """a home router's UPnP on this machine (QEMU's gateway): it answers searches on UDP 1900 and keeps the port
+    mappings asked for. False if that port is taken"""
+    kept, WAN = {}, 'urn:schemas-upnp-org:service:WANIPConnection:1'
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def say(self, code, text):
+            self.send_response(code); self.end_headers(); self.wfile.write(text.encode())
+        def do_GET(self):
+            self.say(200, '<root><serviceType>%s</serviceType><controlURL>/ctl</controlURL></root>' % WAN)
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+            get = lambda n: (re.search('<%s>(.*?)</%s>' % (n, n), body) or [0, ''])[1]
+            if 'AddPortMapping' in body and get('NewInternalClient') == '10.0.2.15': kept[get('NewExternalPort')] = get('NewInternalPort')
+            elif 'GetExternalIPAddress' in body: return self.say(200, '<NewExternalIPAddress>203.0.113.7</NewExternalIPAddress>')
+            elif 'DeletePortMapping' in body and get('NewExternalPort') in kept: del kept[get('NewExternalPort')]
+            else: return self.say(500, '<errorCode>714</errorCode><errorDescription>NoSuchEntryInArray</errorDescription>')
+            self.say(200, '')
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try: s.bind(('127.0.0.1', 1900))
+    except OSError: return False
+    web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    def run():
+        while True:
+            q, who = s.recvfrom(2048)
+            if q.startswith(b'M-SEARCH'): s.sendto(b'HTTP/1.1 200 OK\r\nLOCATION: http://10.0.2.2:%d/d.xml\r\n\r\n' % web.server_port, who)
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
+NTP = '10.0.2.2:%d' % ntp_server()
 CHECKS = [                                      # (command, text its output must have)
     ('help | head -3', 'the commands, by topic'),
     ('man mount | head -2', 'mounted volumes'),
@@ -80,6 +128,52 @@ CHECKS = [                                      # (command, text its output must
     ('dhcp', 'inet 10.0.2.15'),
     ('ifconfig priority wifi', 'Network priority: wifi; active: eth0; cards: 1'),
     ('ifconfig reset', 'back to DHCP'),
+    ('timezone', '(UTC, UTC+00:00)'),
+    ('timezone list tokyo', 'Asia/Tokyo                      UTC+09:00'),
+    ('timezone tokyo; date +%z; cat /etc/timezone', 'Time zone: Tokyo'),
+    ('date +%z; cat /etc/timezone', '+0900'),
+    ('date -d @1767225600 +%F-%H-%Z', '2026-01-01-09-JST'),
+    ('date -d "2026-07-01 12:00" +%s', '1782874800'),
+    ('timezone paris; date -d @1782864000 +%F-%H-%Z-%z', '2026-07-01-02-CEST-+0200'),
+    ('date -d "2026-12-22 +40 days" +%F', '2027-01-31'),
+    ('timezone tokyo > /dev/null; date +%Z', 'JST'),
+    ('timezone nosuchplace; echo rc-$?', 'rc-1'),
+    ('timezone europe; echo rc-$?', 'say which'),
+    ("doas su bob -c 'timezone UTC; ntp --set %s; date -s 2031-01-01' > /dev/null; timezone" % NTP, 'Asia/Tokyo'),
+    ("doas su bob -c 'echo utc 0 > /proc/clock'; echo rc-$?", 'rc-1'),
+    ('timezone UTC', 'Time zone: UTC'),
+    ('timezone chip utc', 'keeps UTC'),
+    ('timezone chip local', 'the local time (as Windows does)'),
+    ('doas date -u -s "2027-03-04 05:06:07"; date -u +%F-%H', '2027-03-04-05'),
+    ('date -s 2031-01-01; echo rc-$?', 'not permitted'),
+    ('ntp %s; date +%%Y' % NTP, 'ntp: UTC 1893553445; stratum 2'),
+    ('date +%Y', '2027'),
+    ('ntp --set %s' % NTP, 'UTC clock set'),
+    ('date -u +%F-%H:%M', '2030-01-02-03:0'),
+    ('ntp 10.0.2.2:1 2>&1; echo rc-$?', 'rc-1'),
+    ("doas sh -c 'echo utc 5 > /proc/clock' 2>&1; date +%Y", '2030'),
+    ('sshd', 'sshd: stopped'),
+    ('sshd status', 'at boot: disabled (`sshd enable`)'),
+    ('sshd nonsense; echo rc-$?', 'rc-2'),
+    ('sshd start 99999; echo rc-$?', 'bad port number'),
+    ("doas su bob -c 'sshd start; httpd enable; autologin on' > /dev/null 2>&1; service | grep -c up; cat /etc/rc.conf; echo", '0'),
+    ('sshd enable 2222', 'sshd: running on port 2222'),
+    ('sshd', 'host key: ED25519 SHA256:'),
+    ('grep sshd /etc/rc.conf | tr "\\n" " "', 'sshd=yes sshd_port=2222'),
+    ('sshd disable; grep -c sshd= /etc/rc.conf', '0'),
+    ('sshd', 'sshd: stopped'),
+    ('httpd start 8080', 'serving /var/www - http://10.0.2.15:8080/'),
+    ('curl -s http://10.0.2.15:8080/ > /dev/null; httpd | tail -2', 'at boot: disabled'),
+    ('httpd | grep requests', '1 requests in'),
+] + ([
+    ('httpd expose 8088', 'exposed - from the Internet: http://203.0.113.7:8088/'),
+    ('httpd', 'exposed to the Internet on port 8088'),
+    ('httpd unexpose', 'no longer forwards port 8088'),
+    ('httpd unexpose 9999; echo rc-$?', 'NoSuchEntryInArray'),
+] if router() else []) + [
+    ('httpd stop', 'httpd: stopped'),
+    ('autologin off; grep login= /etc/rc.conf', 'login=yes'),
+    ('autologin on; grep login= /etc/rc.conf', 'login=no'),
     ('usermod --admin bob; id bob', '10(wheel)'),
     ('usermod -rG wheel bob; id bob | grep -c wheel', '0'),
     ('usermod --no-admin banana; echo rc-$?', 'the last administrator stays one'),
@@ -89,7 +183,7 @@ CHECKS = [                                      # (command, text its output must
     ('ls /home; lsusers | wc -l; doas grep -c bob /etc/passwd /etc/group /etc/shadow | tr "\\n" "/"', '/etc/passwd:0//etc/group:0//etc/shadow:0/'),
     ('passwd nosuch; echo rc-$?', 'rc-1'),
     ('neofetch --off | grep CPU', 'Nehalem'),
-    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers; do readlink /bin/$c; done | grep -vc kcmd', '35'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin; do readlink /bin/$c; done | grep -vc kcmd', '41'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

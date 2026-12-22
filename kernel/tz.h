@@ -23,6 +23,8 @@ typedef struct {
     const char* label;       /* "Paris, Berlin, Rome, Madrid" */
     int16_t     std_min;     /* minutes east of UTC, winter */
     uint8_t     rule;        /* TZR_*: +60 minutes while it applies */
+    const char* std;         /* "CET", or NULL: named by its offset */
+    const char* dst;         /* "CEST" */
 } tz_zone_t;
 
 int               tz_count(void);
@@ -40,6 +42,10 @@ int  tz_use(int i);
 /* seconds east of UTC at the instant utc (seconds since 1970), in zone i */
 int      tz_offset_at(int i, uint32_t utc);
 int      tz_is_summer(int i, uint32_t utc);
+/* the zone as a POSIX TZ string ("CET-1CEST,M3.5.0/2,M10.5.0/3"), and as a
+ * TZif file (what /etc/localtime is): the length, or -1 */
+int      tz_posix(int i, char* out, int cap);           /* cap: 64 at least */
+int      tz_file(int i, uint8_t* out, int cap);         /* cap: 256 at least */
 /* UTC to the current zone's local time, and back (a local time that does
  * not exist - the hour skipped in spring - is read as winter time) */
 uint32_t tz_to_local(uint32_t utc);

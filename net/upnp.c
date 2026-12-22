@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit system's; on the 64-bit one httpd expose is apps/srvtools) */
+#ifndef __x86_64__
 #include "upnp.h"
 #include "http.h"
 #include "kstring.h"
@@ -251,3 +253,4 @@ int upnp_is_private(ip4_t ip) {
     return a == 10 || a == 127 || a == 0 || (a == 172 && (b & 0xF0) == 16) || (a == 192 && b == 168) ||
            (a == 100 && (b & 0xC0) == 64) || (a == 169 && b == 254);
 }
+#endif /* !__x86_64__ */

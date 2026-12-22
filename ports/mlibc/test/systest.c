@@ -222,6 +222,38 @@ int main(void) {
 	CHECK("sysconf: processors", sysconf(_SC_NPROCESSORS_ONLN) >= 1);
 	printf("uid %d, %ld processors, host %s\n", (int)getuid(), sysconf(_SC_NPROCESSORS_ONLN), host);
 
+	/* local time (the numbers: what glibc says) */
+	static const struct { const char* tz; long long at; const char* text; } LOCAL[] = {
+		{ "CET-1CEST,M3.5.0,M10.5.0/3", 1774745999, "2026-03-29 01:59:59 CET +0100 088 0 Sun" },
+		{ "CET-1CEST,M3.5.0,M10.5.0/3", 1774746000, "2026-03-29 03:00:00 CEST +0200 088 1 Sun" },
+		{ "CET-1CEST,M3.5.0,M10.5.0/3", 1792889999, "2026-10-25 02:59:59 CEST +0200 298 1 Sun" },
+		{ "CET-1CEST,M3.5.0,M10.5.0/3", 1792890000, "2026-10-25 02:00:00 CET +0100 298 0 Sun" },
+		{ "EST5EDT", 1772953200, "2026-03-08 03:00:00 EDT -0400 067 1 Sun" },
+		{ "AEST-10AEDT,M10.1.0,M4.1.0/3", 1767225600, "2026-01-01 11:00:00 AEDT +1100 001 1 Thu" },
+		{ "<+0545>-5:45", -1, "1970-01-01 05:44:59 +0545 +0545 001 0 Thu" },
+		{ "UTC0", 1804136767, "2027-03-04 05:06:07 UTC +0000 063 0 Thu" },
+		{ "UTC0", -86401, "1969-12-30 23:59:59 UTC +0000 364 0 Tue" },
+		{ "UTC0", 4102444800, "2100-01-01 00:00:00 UTC +0000 001 0 Fri" },
+	};
+	for (size_t i = 0; i < sizeof LOCAL / sizeof *LOCAL; i++) {
+		char text[80], date[64], all[128];
+		time_t at = LOCAL[i].at;
+		setenv("TZ", LOCAL[i].tz, 1);
+		struct tm lt = *localtime(&at);
+		strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S %Z %z %j", &lt);
+		strftime(text, sizeof text, "%a", &lt);
+		snprintf(all, sizeof all, "%s %d %s", date, lt.tm_isdst, text);
+		if (strcmp(all, LOCAL[i].text)) printf("  %s, not %s\n", all, LOCAL[i].text);
+		CHECK("localtime", !strcmp(all, LOCAL[i].text));
+		CHECK("mktime: back again", mktime(&lt) == at);
+	}
+	setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+	struct tm gap = { .tm_year = 126, .tm_mon = 2, .tm_mday = 29, .tm_hour = 2, .tm_min = 30, .tm_isdst = -1 };
+	CHECK("mktime: an hour that does not exist", mktime(&gap) == 1774747800 && gap.tm_hour == 3 && gap.tm_isdst == 1);
+	struct tm past = { .tm_year = 126, .tm_mon = 13, .tm_mday = 0, .tm_isdst = -1 };
+	CHECK("mktime: month 13, day 0", mktime(&past) == 1801350000 && past.tm_year == 127 && past.tm_mon == 0 && past.tm_mday == 31);
+	unsetenv("TZ");
+
 	printf("mlibc-systest: %d passed, %d failed\n", passed, failed);
 	return failed != 0;
 }

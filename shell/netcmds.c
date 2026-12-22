@@ -947,6 +947,7 @@ static void cmd_cryptotest(void) {
                 timer_ms() - t0);
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/timeconf) */
 static void cmd_ntp(int argc, char** argv) {
     int set = argc > 1 && !strcmp(argv[1], "--set");
     int arg = set ? 2 : 1;
@@ -963,6 +964,7 @@ static void cmd_ntp(int argc, char** argv) {
         else terminal_writeln("ntp: UTC clock set");
     }
 }
+#endif
 
 /* ── dispatch ───────────────────────────────────────────────────── */
 
@@ -975,7 +977,9 @@ int netcmd_dispatch(const char* line) {
     const char* c = argv[0];
 
     if (strcmp(c, "wifi") == 0) { cmd_wifi(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(c, "ntp") == 0) { cmd_ntp(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(c, "ifconfig") == 0)                  { cmd_ifconfig(argc, argv); return 1; }
 #endif

@@ -115,10 +115,710 @@ index d9fa169..b8f1ad9 100644
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
 diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
-index 86146a6..3871ef9 100644
+index 86146a6..0a501f8 100644
 --- a/options/ansi/generic/time.cpp
 +++ b/options/ansi/generic/time.cpp
-@@ -992,9 +992,8 @@ char *ctime_r(const time_t *clock, char *buf) {
+@@ -68,10 +68,6 @@ double difftime(time_t a, time_t b) {
+ 	return a - b;
+ }
+ 
+-time_t mktime(struct tm *tm) {
+-	return timegm(tm);
+-}
+-
+ /* There is no other implemented value than TIME_UTC; all other values
+  * are considered erroneous. */
+ // Function taken from musl
+@@ -101,7 +97,6 @@ struct tm *gmtime(const time_t *unix_gmt) {
+ }
+ 
+ struct tm *localtime(const time_t *unix_gmt) {
+-	tzset();
+ 	static thread_local struct tm per_thread_tm;
+ 	return localtime_r(unix_gmt, &per_thread_tm);
+ }
+@@ -191,7 +186,6 @@ const char *getoffset(const char *str, long *offset) {
+ }
+ 
+ enum RuleType {
+-	TZFILE, // mlibc-internal rule type for TZ files
+ 	JULIAN_DAY, // Jn = Julian day
+ 	DAY_OF_YEAR, // n = day of year
+ 	MONTH_NTH_DAY_OF_WEEK, // Mm.n.d = month, week, day of week
+@@ -462,93 +456,155 @@ frg::string<MemoryAllocator> parse_tzfile_path(const char *tz) {
+ 	return path;
+ }
+ 
+-bool parse_tzfile(const char *tz) {
+-	frg::string<MemoryAllocator> path = parse_tzfile_path(tz);
+-
+-	// Check if file exists, otherwise fallback to the default.
+-	if constexpr (!mlibc::IsImplemented<Stat>) {
+-		MLIBC_MISSING_SYSDEP();
+-		__ensure(!"cannot proceed without sys_stat");
++// The TZif file in use (RFC 8536), kept in memory: the 64-bit block if the
++// file has one. No transitions and no types: there is none.
++struct {
++	size_t timecnt, typecnt, charcnt, width;
++	const unsigned char *times, *indices, *types;
++	const char *names;
++	bool rules; // the footer's rules hold after the last transition
++} zone_file;
++
++// What do_tzset() last went by.
++struct {
++	bool valid;
++	char *tz; // TZ's value; nullptr: not set
++	bool is_file;
++	bool exists;
++	ino_t ino;
++	off_t size;
++	struct timespec mtime;
++} zone_key;
++
++int64_t tzfile_int(const unsigned char *p, size_t width) {
++	uint64_t v = (width == 4 && (p[0] & 0x80)) ? ~uint64_t(0) : 0;
++	for (size_t i = 0; i < width; i++)
++		v = v << 8 | p[i];
++	return static_cast<int64_t>(v);
++}
++
++// Takes the block at *at, of `width`-byte times; moves *at behind it.
++bool tzfile_block(const unsigned char *data, size_t size, size_t *at, size_t width) {
++	if (size - *at < sizeof(tzfile) || memcmp(data + *at, "TZif", 4))
++		return false;
++	const unsigned char *counts = data + *at + 20;
++	size_t n[6];
++	for (int i = 0; i < 6; i++) {
++		n[i] = static_cast<size_t>(tzfile_int(counts + i * 4, 4)) & 0xFFFFFFFF;
++		if (n[i] > size)
++			return false;
+ 	}
+-	struct stat info;
+-	if (mlibc::sysdep_or_panic<Stat>(mlibc::fsfd_target::path, -1, path.data(), 0, &info))
+-		return true;
++	size_t isut = n[0], isstd = n[1], leap = n[2], timecnt = n[3], typecnt = n[4], charcnt = n[5];
++	size_t length = sizeof(tzfile) + timecnt * width + timecnt + typecnt * 6 + charcnt
++			+ leap * (width + 4) + isstd + isut;
++	if (length > size - *at || !typecnt || !charcnt)
++		return false;
+ 
+-	// FIXME: Make this fallible so the above check is not needed.
+-	file_window window {path.data()};
+-
+-	// TODO(geert): we can probably cache this somehow
+-	tzfile tzfile_time;
+-	memcpy(&tzfile_time, reinterpret_cast<char *>(window.get()), sizeof(tzfile));
+-	tzfile_time.tzh_ttisgmtcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_ttisgmtcnt);
+-	tzfile_time.tzh_ttisstdcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_ttisstdcnt);
+-	tzfile_time.tzh_leapcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_leapcnt);
+-	tzfile_time.tzh_timecnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_timecnt);
+-	tzfile_time.tzh_typecnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_typecnt);
+-	tzfile_time.tzh_charcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_charcnt);
+-
+-	if (tzfile_time.magic[0] != 'T' || tzfile_time.magic[1] != 'Z' || tzfile_time.magic[2] != 'i'
+-			|| tzfile_time.magic[3] != 'f') {
+-		mlibc::infoLogger() << "mlibc: " << path << " is not a valid TZinfo file" << frg::endlog;
+-		return true;
+-	}
++	const unsigned char *p = data + *at + sizeof(tzfile);
++	zone_file.timecnt = timecnt;
++	zone_file.typecnt = typecnt;
++	zone_file.charcnt = charcnt;
++	zone_file.width = width;
++	zone_file.times = p;
++	zone_file.indices = p + timecnt * width;
++	zone_file.types = zone_file.indices + timecnt;
++	zone_file.names = reinterpret_cast<const char *>(zone_file.types + typecnt * 6);
++	*at += length;
++
++	if (zone_file.names[charcnt - 1] != '\0')
++		return false;
++	for (size_t i = 0; i < timecnt; i++)
++		if (zone_file.indices[i] >= typecnt)
++			return false;
++	for (size_t i = 0; i < typecnt; i++)
++		if (zone_file.types[i * 6 + 5] >= charcnt)
++			return false;
++	return true;
++}
+ 
+-	if (tzfile_time.version != '\0' && tzfile_time.version != '2' && tzfile_time.version != '3') {
+-		mlibc::infoLogger() << "mlibc: " << path << " has an invalid TZinfo version"
+-				<< frg::endlog;
++// true: it is not there, or no TZif file. The names it leaves in tzname, and
++// the file itself, are never freed: a struct tm may point to them.
++bool parse_tzfile(const char *path, size_t size, char *tz_name, char *tz_name_dst, size_t tz_name_max) {
++	if (size < sizeof(tzfile))
+ 		return true;
++	unsigned char *data = static_cast<unsigned char *>(malloc(size + 1));
++	if (!data)
++		return true;
++	{
++		// FIXME: Make this fallible.
++		file_window window {path};
++		memcpy(data, window.get(), size);
++	}
++	data[size] = '\0';
++
++	size_t at = 0;
++	bool ok = tzfile_block(data, size, &at, 4);
++	if (ok && data[4] >= '2') {
++		ok = tzfile_block(data, size, &at, 8);
++		// The footer: a TZ string between two newlines.
++		if (ok && at < size && data[at] == '\n') {
++			char *footer = reinterpret_cast<char *>(data + at + 1);
++			char *end = strchr(footer, '\n');
++			if (end && end != footer) {
++				*end = '\0';
++				zone_file.rules = !parse_tz(footer, tz_name, tz_name_dst, tz_name_max);
++			}
++		}
+ 	}
+-
+-	// There should be at least one entry in the ttinfo table.
+-	if (!tzfile_time.tzh_typecnt)
++	if (!ok) {
++		mlibc::infoLogger() << "mlibc: " << path << " is not a valid TZinfo file" << frg::endlog;
++		memset(&zone_file, 0, sizeof(zone_file));
++		free(data);
+ 		return true;
++	}
++	if (zone_file.rules)
++		return false;
+ 
+-	char *abbrevs = reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-		+ tzfile_time.tzh_timecnt * sizeof(int32_t)
+-		+ tzfile_time.tzh_timecnt * sizeof(uint8_t)
+-		+ tzfile_time.tzh_typecnt * sizeof(struct ttinfo);
+-	bool found_std = false;
+-	bool found_dst = false;
+-	// start from the last ttinfo entry, this matches the behaviour of glibc and musl
+-	for (int i = tzfile_time.tzh_typecnt; i > 0; i--) {
+-		ttinfo time_info;
+-		memcpy(&time_info, reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-				+ tzfile_time.tzh_timecnt * sizeof(int32_t)
+-				+ tzfile_time.tzh_timecnt * sizeof(uint8_t)
+-				+ i * sizeof(ttinfo), sizeof(ttinfo));
+-		time_info.tt_gmtoff = mlibc::bit_util<uint32_t>::be_to_host(time_info.tt_gmtoff);
+-		if (!time_info.tt_isdst && !found_std) {
+-			tznameStorage[tznameNormal] = {abbrevs + time_info.tt_abbrind, getAllocator()};
+-			tzname[tznameNormal] = tznameStorage[tznameNormal].data();
+-			timezone = -time_info.tt_gmtoff;
+-			found_std = true;
+-		}
+-		if (time_info.tt_isdst && !found_dst) {
+-			tznameStorage[tznameDST] = {abbrevs + time_info.tt_abbrind, getAllocator()};
+-			tzname[tznameDST] = tznameStorage[tznameDST].data();
+-			timezone = -time_info.tt_gmtoff;
++	// No rules: the last standard and summer time in it.
++	bool found[2] = {false, false};
++	for (size_t i = zone_file.typecnt; i-- > 0;) {
++		const unsigned char *type = zone_file.types + i * 6;
++		int dst = type[4] ? 1 : 0;
++		if (found[dst])
++			continue;
++		found[dst] = true;
++		snprintf(dst ? tz_name_dst : tz_name, tz_name_max + 1, "%s", zone_file.names + type[5]);
++		if (dst)
+ 			daylight = 1;
+-			found_dst = true;
+-		}
+-		if (found_std && found_dst)
+-			break;
++		else
++			timezone = -tzfile_int(type, 4);
+ 	}
+-
+-	rules[0].type = TZFILE;
+-	rules[1].type = TZFILE;
+-
++	if (!found[1])
++		strcpy(tz_name_dst, tz_name);
+ 	return false;
+ }
+ 
+ // Assumes __time_lock is taken
+-// TODO(geert): this function doesn't properly handle the case where
+-// information might be missing from the tzinfo file
+ void do_tzset(void) {
+ 	const char *tz = getenv("TZ");
+-	if (tz == nullptr)
+-		tz = "/etc/localtime";
+-	if (*tz == '\0')
+-		tz = "UTC0";
++	struct stat info = {};
++	bool exists = false;
++
++	// The same as the last time?
++	bool same = zone_key.valid && (tz ? zone_key.tz && !strcmp(tz, zone_key.tz) : !zone_key.tz);
++	if (same && !zone_key.is_file)
++		return;
++
++	const char *what = tz ? tz : "/etc/localtime";
++	if (*what == '\0')
++		what = "UTC0";
++	frg::string<MemoryAllocator> path = parse_tzfile_path(what);
++	auto look = [&] {
++		if constexpr (mlibc::IsImplemented<Stat>)
++			exists = !mlibc::sysdep_or_panic<Stat>(mlibc::fsfd_target::path, -1, path.data(), 0, &info)
++					&& S_ISREG(info.st_mode);
++	};
++	if (same) {
++		look();
++		if (exists == zone_key.exists && (!exists || (info.st_ino == zone_key.ino && info.st_size == zone_key.size
++				&& info.st_mtim.tv_sec == zone_key.mtime.tv_sec && info.st_mtim.tv_nsec == zone_key.mtime.tv_nsec)))
++			return;
++	}
+ 
+ 	size_t tz_name_max = TZNAME_MAX;
+ #if __MLIBC_POSIX_OPTION
+@@ -557,27 +613,35 @@ void do_tzset(void) {
+ #endif
+ 
+ 	// 1 byte for null
+-	char *tz_name = (char *) malloc(tz_name_max + 1);
+-	char *tz_name_dst = (char *) malloc(tz_name_max + 1);
+-	memset(tz_name, 0, tz_name_max + 1);
+-	memset(tz_name_dst, 0, tz_name_max + 1);
++	char *tz_name = (char *) calloc(1, tz_name_max + 1);
++	char *tz_name_dst = (char *) calloc(1, tz_name_max + 1);
++	__ensure(tz_name && tz_name_dst);
+ 
+-	// Reset daylight in case the TZ environment variable changed.
+ 	daylight = 0;
+-
+-	if (!parse_tz(tz, tz_name, tz_name_dst, tz_name_max)) {
+-		tzname[tznameNormal] = tz_name;
+-		tzname[tznameDST] = tz_name_dst;
+-		return;
++	memset(&zone_file, 0, sizeof(zone_file));
++
++	bool is_file = false;
++	if (parse_tz(what, tz_name, tz_name_dst, tz_name_max)) {
++		// A geographic timezone, or UTC.
++		is_file = true;
++		look();
++		daylight = 0;
++		if (!exists || parse_tzfile(path.data(), info.st_size, tz_name, tz_name_dst, tz_name_max)) {
++			daylight = 0;
++			__ensure(!parse_tz("UTC0", tz_name, tz_name_dst, tz_name_max));
++		}
+ 	}
++	tzname[tznameNormal] = tz_name;
++	tzname[tznameDST] = tz_name_dst;
+ 
+-	// Try parsing as a geographic timezone.
+-	if (parse_tzfile(tz)) {
+-		// This should always succeed.
+-		__ensure(!parse_tz("UTC0", tz_name, tz_name_dst, tz_name_max));
+-		tzname[tznameNormal] = tz_name;
+-		tzname[tznameDST] = tz_name_dst;
+-	}
++	free(zone_key.tz);
++	zone_key.tz = tz ? strdup(tz) : nullptr;
++	zone_key.valid = !tz || zone_key.tz;
++	zone_key.is_file = is_file;
++	zone_key.exists = exists;
++	zone_key.ino = info.st_ino;
++	zone_key.size = info.st_size;
++	zone_key.mtime = info.st_mtim;
+ }
+ 
+ } // namespace
+@@ -684,7 +748,7 @@ namespace {
+ 
+ void civil_from_days(time_t days_since_epoch, int *year, unsigned int *month, unsigned int *day) {
+ 	time_t time = days_since_epoch + 719468;
+-	int era = (time >= 0 ? time : time - 146096) / 146097;
++	time_t era = (time >= 0 ? time : time - 146096) / 146097;
+ 	unsigned int doe = static_cast<unsigned int>(time - era * 146097);
+ 	unsigned int yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+ 	int y = static_cast<int>(yoe) + era * 400;
+@@ -703,80 +767,73 @@ void weekday_from_days(time_t days_since_epoch, unsigned int *weekday) {
+ 			(days_since_epoch+4) % 7 : (days_since_epoch+5) % 7 + 6);
+ }
+ 
+-void yearday_from_date(unsigned int year, unsigned int month, unsigned int day, unsigned int *yday) {
+-	unsigned int n1 = 275 * month / 9;
+-	unsigned int n2 = (month + 9) / 12;
+-	unsigned int n3 = (1 + (year - 4 * year / 4 + 2) / 3);
+-	*yday = n1 - (n2 * n3) + day - 30;
++bool is_leap_year(time_t year) {
++	return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+ }
+ 
+-static bool is_leap_year(int year) {
+-	return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
++// 1 for January 1st
++unsigned int yearday_from_date(int year, unsigned int month, unsigned int day) {
++	return 275 * month / 9 - ((month + 9) / 12) * (is_leap_year(year) ? 1 : 2) + day - 30;
++}
++
++time_t seconds_from_tm(const struct tm *tm);
++
++// The fields of a time counted in seconds without a zone.
++void tm_from_seconds(time_t secs, struct tm *res) {
++	int year;
++	unsigned int month, day, weekday;
++	time_t days = secs / 86400;
++	time_t rest = secs % 86400;
++	if (rest < 0) {
++		rest += 86400;
++		days--;
++	}
++	civil_from_days(days, &year, &month, &day);
++	weekday_from_days(days, &weekday);
++	res->tm_sec = rest % 60;
++	res->tm_min = (rest / 60) % 60;
++	res->tm_hour = rest / (60*60);
++	res->tm_mday = day;
++	res->tm_mon = month - 1;
++	res->tm_year = year - 1900;
++	res->tm_wday = weekday;
++	res->tm_yday = yearday_from_date(year, month, day) - 1;
+ }
+ 
+-// Given a rule and a year, compute the time of the transition in seconds since the epoch.
+-// TODO: Take into account the time of day when the transition occurs
++// Given a rule and a year, compute the time of the transition in seconds since the epoch,
++// as the clocks on the wall show it just before.
+ time_t time_from_rule(const Rule &rule, int year) {
++	struct tm t = {};
++	t.tm_year = year - 1900;
+ 	if (rule.type == JULIAN_DAY) {
+-		// Jn: Julian day, ignoring Feb 29
+-		uint16_t day = rule.day - 1;
+-		if (is_leap_year(year) && day >= 60)
+-			day = rule.day;
+-
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+-		t.tm_yday = day;
+-		return mktime(&t);
++		// Jn: Julian day, never counting Feb 29
++		t.tm_mday = rule.day + (is_leap_year(year) && rule.day >= 60 ? 1 : 0);
+ 	} else if (rule.type == DAY_OF_YEAR) {
+ 		// n: zero-based day of year, including Feb 29 in leap years
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+-		t.tm_yday = rule.day;
+-		return mktime(&t);
+-	} else if (rule.type == MONTH_NTH_DAY_OF_WEEK) {
++		t.tm_mday = rule.day + 1;
++	} else {
+ 		// Mm.n.d: Month, week, weekday (month 1-12, week 1-5, weekday 0=Sun)
+-
+-		// Find the first day of the month
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+ 		t.tm_mon = rule.month - 1;
+ 		t.tm_mday = 1;
+-		mktime(&t);
+-
+-		int first_wday = t.tm_wday;
+-		int day = 1 + ((7 + rule.day - first_wday) % 7) + (rule.week - 1) * 7;
+-		// If week==5, but that day is past the end of the month, go back by 7 days
+-		t.tm_mday = day;
+-		mktime(&t);
+-		if (rule.week == 5 && t.tm_mon != rule.month - 1)
+-			day -= 7;
+-
+-		t.tm_year = year - 1900;
+-		t.tm_mon = rule.month - 1;
+-		t.tm_mday = day;
+-		t.tm_hour = 0;
+-		t.tm_min = 0;
+-		t.tm_sec = 0;
+-		return mktime(&t);
+-	} else {
+-		__ensure(!"Invalid rule type");
+-		__builtin_unreachable();
++		struct tm first;
++		tm_from_seconds(seconds_from_tm(&t), &first);
++		t.tm_mday = 1 + (7 + rule.day - first.tm_wday) % 7 + (rule.week - 1) * 7;
++		// Week 5 is the last one: go back if that day is in the next month
++		struct tm that;
++		tm_from_seconds(seconds_from_tm(&t), &that);
++		if (that.tm_mon != t.tm_mon)
++			t.tm_mday -= 7;
+ 	}
++	return seconds_from_tm(&t) + rule.time;
+ }
+ 
+-// Assumes TZ environment variable rules are used, not TZFILE.
+ bool is_in_dst(time_t unix_gmt) {
+-	if (rules[0].type == TZFILE)
+-	    __ensure(!"is_in_dst() called with invalid rules");
+-
+-	int year;
+-	unsigned int _month;
+-	unsigned int _day;
+-	civil_from_days(unix_gmt / (60 * 60 * 24), &year, &_month, &_day);
++	struct tm t;
++	tm_from_seconds(unix_gmt + tt_infos[tznameNormal].tt_gmtoff, &t);
+ 
+-	// Get the start and end transition days of the year
+-	int start_time = time_from_rule(rules[0], year);
+-	int end_time = time_from_rule(rules[1], year);
++	// It starts by standard time and ends by summer time.
++	time_t start_time = time_from_rule(rules[0], t.tm_year + 1900) - tt_infos[tznameNormal].tt_gmtoff;
++	time_t end_time = time_from_rule(rules[1], t.tm_year + 1900) - tt_infos[tznameDST].tt_gmtoff;
+ 
+ 	// Check if the unix_gmt falls within the DST period
+ 	if (start_time <= end_time) {
+@@ -787,189 +844,92 @@ bool is_in_dst(time_t unix_gmt) {
+ 	}
+ }
+ 
+-int unix_local_from_gmt_tzfile(time_t unix_gmt, time_t *offset, bool *dst, frg::string<MemoryAllocator> &tm_zone) {
+-	const char *tz = getenv("TZ");
+-
+-	if (!tz || *tz == '\0')
+-		tz = "/etc/localtime";
+-
+-	frg::string<MemoryAllocator> path = parse_tzfile_path(tz);
+-
+-	// Check if file exists
+-	if constexpr (!mlibc::IsImplemented<Stat>) {
+-		MLIBC_MISSING_SYSDEP();
+-		__ensure(!"cannot proceed without sys_stat");
+-	}
+-	struct stat info;
+-	if (mlibc::sysdep_or_panic<Stat>(mlibc::fsfd_target::path, -1, path.data(), 0, &info))
+-		return -1;
+-
+-	// FIXME: Make this fallible so the above check is not needed.
+-	file_window window {path.data()};
+-
+-	// TODO(geert): we can probably cache this somehow
+-	tzfile tzfile_time;
+-	memcpy(&tzfile_time, reinterpret_cast<char *>(window.get()), sizeof(tzfile));
+-	tzfile_time.tzh_ttisgmtcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_ttisgmtcnt);
+-	tzfile_time.tzh_ttisstdcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_ttisstdcnt);
+-	tzfile_time.tzh_leapcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_leapcnt);
+-	tzfile_time.tzh_timecnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_timecnt);
+-	tzfile_time.tzh_typecnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_typecnt);
+-	tzfile_time.tzh_charcnt = mlibc::bit_util<uint32_t>::be_to_host(tzfile_time.tzh_charcnt);
+-
+-	if (tzfile_time.magic[0] != 'T' || tzfile_time.magic[1] != 'Z' || tzfile_time.magic[2] != 'i'
+-			|| tzfile_time.magic[3] != 'f') {
+-		mlibc::infoLogger() << "mlibc: " << path << " is not a valid TZinfo file" << frg::endlog;
+-		return -1;
+-	}
+-
+-	if (tzfile_time.version != '\0' && tzfile_time.version != '2' && tzfile_time.version != '3') {
+-		mlibc::infoLogger() << "mlibc: " << path << " has an invalid TZinfo version"
+-				<< frg::endlog;
+-		return -1;
+-	}
+-
+-	int index = -1;
+-	for (size_t i = 0; i < tzfile_time.tzh_timecnt; i++) {
+-		int32_t ttime;
+-		memcpy(&ttime, reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-				+ i * sizeof(int32_t), sizeof(int32_t));
+-		ttime = mlibc::bit_util<uint32_t>::be_to_host(ttime);
+-		// If we are before the first transition, the format dicates that
+-		// the first ttinfo entry should be used (and not the ttinfo entry pointed
+-		// to by the first transition time).
+-		if (i && ttime > unix_gmt) {
+-			index = i - 1;
+-			break;
+-		}
+-	}
+-
+-	// The format dictates that if no transition is applicable,
+-	// the first entry in the file is chosen.
+-	uint8_t ttinfo_index = 0;
+-	if (index >= 0) {
+-		memcpy(&ttinfo_index, reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-				+ tzfile_time.tzh_timecnt * sizeof(int32_t)
+-				+ index * sizeof(uint8_t), sizeof(uint8_t));
+-	}
+-
+-	// There should be at least one entry in the ttinfo table.
+-	// TODO: If there is not, we might want to fall back to UTC, no DST (?).
+-	__ensure(tzfile_time.tzh_typecnt);
+-
+-	ttinfo time_info;
+-	memcpy(&time_info, reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-			+ tzfile_time.tzh_timecnt * sizeof(int32_t)
+-			+ tzfile_time.tzh_timecnt * sizeof(uint8_t)
+-			+ ttinfo_index * sizeof(ttinfo), sizeof(ttinfo));
+-	time_info.tt_gmtoff = mlibc::bit_util<uint32_t>::be_to_host(time_info.tt_gmtoff);
+-
+-	char *abbrevs = reinterpret_cast<char *>(window.get()) + sizeof(tzfile)
+-		+ tzfile_time.tzh_timecnt * sizeof(int32_t)
+-		+ tzfile_time.tzh_timecnt * sizeof(uint8_t)
+-		+ tzfile_time.tzh_typecnt * sizeof(struct ttinfo);
+-
+-	*offset = time_info.tt_gmtoff;
+-	*dst = time_info.tt_isdst;
+-	tm_zone = {abbrevs + time_info.tt_abbrind, getAllocator()};
+-	return 0;
+-}
+-
+ // Looks up the local time rules for a given
+ // UNIX GMT timestamp (seconds since 1970 GMT, ignoring leap seconds).
+-// This function assumes the __time_lock has been taken
+-int unix_local_from_gmt(time_t unix_gmt, time_t *offset, bool *dst, char **tm_zone) {
+-	do_tzset();
+-
+-	if (daylight && rules[0].type == TZFILE) {
+-		int ret = unix_local_from_gmt_tzfile(unix_gmt, offset, dst, tznameStorage[tznameDST]);
+-		if (ret == 0)
+-			*tm_zone = tzname[tznameDST] = tznameStorage[tznameDST].data();
+-		return ret;
+-	}
+-
+-	if (daylight && is_in_dst(unix_gmt)) {
+-		*offset = tt_infos[tznameDST].tt_gmtoff;
+-		*dst = true;
+-		*tm_zone = tzname[tznameDST];
+-		return 0;
++// This function assumes the __time_lock has been taken, and do_tzset() called
++void unix_local_from_gmt(time_t unix_gmt, time_t *offset, bool *dst, char **tm_zone) {
++	size_t n = zone_file.timecnt;
++	auto when = [] (size_t i) {
++		return tzfile_int(zone_file.times + i * zone_file.width, zone_file.width);
++	};
++	if (zone_file.typecnt && !(zone_file.rules && (!n || unix_gmt >= when(n - 1)))) {
++		// The last transition not after it; before the first one: type 0.
++		size_t low = 0, high = n;
++		while (low < high) {
++			size_t mid = (low + high) / 2;
++			if (when(mid) <= unix_gmt)
++				low = mid + 1;
++			else
++				high = mid;
++		}
++		const unsigned char *type = zone_file.types + (low ? zone_file.indices[low - 1] : 0) * 6;
++		*offset = tzfile_int(type, 4);
++		*dst = type[4];
++		*tm_zone = const_cast<char *>(zone_file.names + type[5]);
++		return;
+ 	}
+ 
+-	*offset = -timezone;
+-	*dst = false;
+-	*tm_zone = tzname[0];
+-	return 0;
++	bool summer = daylight && is_in_dst(unix_gmt);
++	*offset = tt_infos[summer ? tznameDST : tznameNormal].tt_gmtoff;
++	*dst = summer;
++	*tm_zone = tzname[summer ? tznameDST : tznameNormal];
+ }
+ 
+ } //anonymous namespace
+ 
+ struct tm *gmtime_r(const time_t *unix_gmt, struct tm *res) {
+-	int year;
+-	unsigned int month;
+-	unsigned int day;
+-	unsigned int weekday;
+-	unsigned int yday;
+-
+-	time_t unix_local = *unix_gmt;
+-
+-	int days_since_epoch = unix_local / (60*60*24);
+-	civil_from_days(days_since_epoch, &year, &month, &day);
+-	weekday_from_days(days_since_epoch, &weekday);
+-	yearday_from_date(year, month, day, &yday);
+-
+-	res->tm_sec = unix_local % 60;
+-	res->tm_min = (unix_local / 60) % 60;
+-	res->tm_hour = (unix_local / (60*60)) % 24;
+-	res->tm_mday = day;
+-	res->tm_mon = month - 1;
+-	res->tm_year = year - 1900;
+-	res->tm_wday = weekday;
+-	res->tm_yday = yday - 1;
+-	res->tm_isdst = -1;
++	tm_from_seconds(*unix_gmt, res);
++	res->tm_isdst = 0;
+ 	res->tm_zone = __utc;
+ 	res->tm_gmtoff = 0;
+-
+ 	return res;
+ }
+ 
+ struct tm *localtime_r(const time_t *unix_gmt, struct tm *res) {
+-	int year;
+-	unsigned int month;
+-	unsigned int day;
+-	unsigned int weekday;
+-	unsigned int yday;
+-
+ 	time_t offset = 0;
+ 	bool dst;
+ 	char *tm_zone;
+-	frg::unique_lock<FutexLock> lock(__time_lock);
+-	// TODO: Set errno if the conversion fails.
+-	if(unix_local_from_gmt(*unix_gmt, &offset, &dst, &tm_zone)) {
+-		__ensure(!"Error parsing /etc/localtime");
+-		__builtin_unreachable();
++	{
++		frg::unique_lock<FutexLock> lock(__time_lock);
++		do_tzset();
++		unix_local_from_gmt(*unix_gmt, &offset, &dst, &tm_zone);
+ 	}
+-	time_t unix_local = *unix_gmt + offset;
+-
+-	int days_since_epoch = unix_local / (60*60*24);
+-	civil_from_days(days_since_epoch, &year, &month, &day);
+-	weekday_from_days(days_since_epoch, &weekday);
+-	yearday_from_date(year, month, day, &yday);
+-
+-	res->tm_sec = unix_local % 60;
+-	res->tm_min = (unix_local / 60) % 60;
+-	res->tm_hour = (unix_local / (60*60)) % 24;
+-	res->tm_mday = day;
+-	res->tm_mon = month - 1;
+-	res->tm_year = year - 1900;
+-	res->tm_wday = weekday;
+-	res->tm_yday = yday - 1;
++	tm_from_seconds(*unix_gmt + offset, res);
+ 	res->tm_isdst = dst;
+ 	res->tm_zone = tm_zone;
+ 	res->tm_gmtoff = offset;
+-
+ 	return res;
+ }
+ 
++// tm is local time. The hour the clocks skip in spring is read by the offset
++// from before it; the one they repeat in autumn as tm_isdst says, or else as
++// the first of the two.
++time_t mktime(struct tm *tm) {
++	time_t wall = seconds_from_tm(tm);
++	time_t result;
++	{
++		frg::unique_lock<FutexLock> lock(__time_lock);
++		do_tzset();
++		time_t before, after, there;
++		bool dst_before, dst_after, dst;
++		char *name;
++		unix_local_from_gmt(wall - 86400, &before, &dst_before, &name);
++		unix_local_from_gmt(wall + 86400, &after, &dst_after, &name);
++		result = wall - before;
++		if (before != after) {
++			unix_local_from_gmt(result, &there, &dst, &name);
++			bool first = there == before;
++			unix_local_from_gmt(wall - after, &there, &dst, &name);
++			bool second = there == after;
++			if (second && (!first || (tm->tm_isdst >= 0 && dst_before != dst_after
++					&& dst_after == (tm->tm_isdst > 0))))
++				result = wall - after;
++		}
++	}
++	localtime_r(&result, tm);
++	return result;
++}
++
+ // This implementation of asctime_r is taken from sortix
+ char *asctime_r(const struct tm *tm, char *buf) {
+ 	static char weekday_names[7][4] =
+@@ -992,24 +952,34 @@ char *ctime_r(const time_t *clock, char *buf) {
  	return asctime_r(localtime(clock), buf);
  }
  
@@ -129,7 +829,43 @@ index 86146a6..3871ef9 100644
 +	return mktime(tm);
  }
  
- constexpr static int days_from_civil(int y, unsigned m, unsigned d) noexcept {
+-constexpr static int days_from_civil(int y, unsigned m, unsigned d) noexcept {
++namespace {
++
++// Fields past their range count on: month 13, day 0, ...
++time_t seconds_from_tm(const struct tm *tm) {
++	time_t y = static_cast<time_t>(tm->tm_year) + 1900 + tm->tm_mon / 12;
++	int m = tm->tm_mon % 12;
++	if (m < 0) {
++		m += 12;
++		y--;
++	}
++	m++;
+ 	y -= m <= 2;
+-	const int era = (y >= 0 ? y : y - 399) / 400;
+-	const unsigned yoe = static_cast<unsigned>(y - era * 400); // [0, 399]
+-	const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1; // [0, 365]
+-	const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+-	return era * 146097 + static_cast<int>(doe) - 719468;
++	const time_t era = (y >= 0 ? y : y - 399) / 400;
++	const time_t yoe = y - era * 400; // [0, 399]
++	const time_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5; // of the month's first day
++	const time_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
++	const time_t days = era * 146097 + doe - 719468 + tm->tm_mday - 1;
++	return days * 86400 + static_cast<time_t>(tm->tm_hour) * 3600 + static_cast<time_t>(tm->tm_min) * 60 + tm->tm_sec;
+ }
+ 
++} // namespace
++
+ time_t timegm(struct tm *tm) {
+-	time_t year = tm->tm_year + 1900;
+-	time_t month = tm->tm_mon + 1;
+-	time_t days = days_from_civil(year, month, tm->tm_mday);
+-	time_t secs = (days * 86400) + (tm->tm_hour * 60 * 60) + (tm->tm_min * 60) + tm->tm_sec;
++	time_t secs = seconds_from_tm(tm);
++	gmtime_r(&secs, tm);
+ 	return secs;
+ }
 diff --git a/options/bsd/generic/pty.cpp b/options/bsd/generic/pty.cpp
 index 4348a28..4078ef8 100644
 --- a/options/bsd/generic/pty.cpp

@@ -398,7 +398,9 @@ static int cmd_hidden(const char* name) { return live_only(name) && !sysinfo_liv
 /* ── commands ────────────────────────────────────────────────────── */
 
 /* autologin [on|off]: no password asked at boot (the login screen's switch,
- * Settings > Startup). The lock screen still asks for it. */
+ * Settings > Startup). The lock screen still asks for it. (64-bit:
+ * apps/srvtools) */
+#ifndef __x86_64__
 static void cmd_autologin(const char* args) {
     if (k_strcmp(args, "on") == 0) login_set_enabled(0);
     else if (k_strcmp(args, "off") == 0) login_set_enabled(1);
@@ -409,6 +411,7 @@ static void cmd_autologin(const char* args) {
         terminal_writeln(login_enabled() ? "autologin: off - the password is asked at boot"
                                          : "autologin: on - Banana OS logs in at boot without the password");
 }
+#endif
 
 static void cmd_reboot(const char* args) {
     (void)args;
@@ -2859,10 +2862,12 @@ static void dispatch_checked(const char* line, int persona) {
             return;
         }
     }
+#ifndef __x86_64__
     if (k_strcmp(line, "autologin") == 0 || k_strncmp(line, "autologin ", 10) == 0) {
         cmd_autologin(k_skip_spaces(line + 9));
         return;
     }
+#endif
 
     /* <command> --help: its page (shell/help.c) */
     {
