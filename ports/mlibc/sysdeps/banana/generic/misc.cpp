@@ -14,6 +14,9 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
@@ -357,6 +360,83 @@ int Sysdeps<IfIndextoname>::operator()(unsigned int index, char *name) {
 		return ENXIO;
 	strcpy(name, index == 1 ? "lo" : "eth0");
 	return 0;
+}
+
+// -- the kernel's log (dmesg)
+
+namespace {
+/* the kernel's log as Linux's syslog(2) gives it: "<6>[    1.234000] text"
+ * a line (the kernel writes "[    1.234] text"; a line without a time has
+ * the one before it's); the newest whole lines that fit in len */
+int klog_linux(char* buf, int len, int* out) {
+    int cap = len < 65536 ? len : 65536;
+    char* raw = (char*)malloc((size_t)cap + 1);
+    if (!raw) return ENOMEM;
+    int n = __banana->klog_read(raw, cap);
+    if (n < 0) { free(raw); return EFAULT; }
+    raw[n] = 0;
+    char* s = raw;
+    if (n == cap) { char* nl = strchr(s, '\n'); s = nl ? nl + 1 : raw + n; }    /* (the oldest line, cut) */
+    int lines = 1;
+    for (char* c = s; *c; c++) lines += *c == '\n';
+    size_t ocap = (size_t)(raw + n - s) + (size_t)lines * 20 + 1;
+    char* o = (char*)malloc(ocap);
+    if (!o) { free(raw); return ENOMEM; }
+    size_t on = 0;
+    unsigned long sec = 0, usec = 0;
+    while (*s) {
+        char* e = strchr(s, '\n');
+        size_t l = e ? (size_t)(e - s) : strlen(s);
+        char* t = s;
+        if (*t == '[') {                                /* "[    1.234] " */
+            char* q = t + 1;
+            while (*q == ' ') q++;
+            unsigned long a = 0, b = 0, digits = 0;
+            while (*q >= '0' && *q <= '9') a = a * 10 + (unsigned long)(*q++ - '0');
+            if (*q == '.') {
+                q++;
+                while (*q >= '0' && *q <= '9') { if (digits < 6) { b = b * 10 + (unsigned long)(*q - '0'); digits++; } q++; }
+                while (digits < 6) { b *= 10; digits++; }
+                if (*q == ']') {
+                    sec = a; usec = b;
+                    q++;
+                    if (*q == ' ') q++;
+                    l -= (size_t)(q - t);
+                    t = q;
+                }
+            }
+        }
+        if (l || e) on += (size_t)snprintf(o + on, ocap - on, "<6>[%5lu.%06lu] %.*s\n", sec, usec, (int)l, t);
+        if (!e) break;
+        s = e + 1;
+    }
+    size_t from = 0;                                    /* (too much: the newest lines) */
+    if (on > (size_t)len) {
+        from = on - (size_t)len;
+        while (from < on && o[from - 1] != '\n') from++;
+    }
+    memcpy(buf, o + from, on - from);
+    free(o);
+    free(raw);
+    *out = (int)(on - from);
+    return 0;
+}
+} // namespace
+
+int Sysdeps<Klogctl>::operator()(int type, char *buf, int len, int *out) {
+	*out = 0;
+	if (type == 10) {                       // SYSLOG_ACTION_SIZE_BUFFER
+		*out = 65536;
+		return 0;
+	}
+	if (type == 3 || type == 4) {           // READ_ALL, READ_CLEAR
+		if (!BANANA_HAS(__banana, klog_read) || !__banana->klog_read)
+			return ENOSYS;
+		if (!buf || len < 0)
+			return EINVAL;
+		return klog_linux(buf, len, out);
+	}
+	return type == 0 || type == 1 || type >= 5 ? 0 : EINVAL;  // (open, close, clear, console level)
 }
 
 } // namespace mlibc

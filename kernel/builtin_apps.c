@@ -216,6 +216,7 @@ static int skipped(const char* name) {
  * as a notification - instead of being found as "not an ELF program". */
 static char g_fresh[64][32];
 static int  g_nfresh;
+static int  g_nfailed;                  /* apps that could not be installed: tried again at the next start */
 
 static void verify_fresh_on_disk(void) {
     if (!g_nfresh || !fsdisk_is_installed()) return;
@@ -233,7 +234,7 @@ static void verify_fresh_on_disk(void) {
                 klog("apps: %s: %s (and %d more) did not read back from the disk as written - installing again\n",
                      g_fresh[i], first, bad - 1);
                 if (builtin_app_reinstall(g_fresh[i], msg, sizeof(msg)) == 0) kstrlcpy(g_fresh[left++], g_fresh[i], sizeof(g_fresh[0]));
-                else klog("apps: %s: %s\n", g_fresh[i], msg);
+                else { klog("apps: %s: %s\n", g_fresh[i], msg); g_nfailed++; }
             } else {
                 char body[256];
                 ksnprintf(body, sizeof(body), "%s of %s still does not read back from the disk as it was written, after "
@@ -396,7 +397,7 @@ void builtin_apps_install(void) {
             notify_post("system", "Disk check", body, 0);
         }
     }
-    g_nfresh = 0;                       /* (the kernel's copies are gone: checked at boot) */
+    g_nfresh = g_nfailed = 0;           /* (the kernel's copies are gone: checked at boot) */
     uint32_t t0 = timer_ms();
     int unpacked = 0, attached = 0;
     for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
@@ -477,7 +478,7 @@ void builtin_apps_install(void) {
                     mark(mine.name, mine.version, crc, zcrc);
                     klog("apps: %s\n", msg);
                     if (g_nfresh < 64) kstrlcpy(g_fresh[g_nfresh++], mine.name, sizeof(g_fresh[0]));
-                } else klog("apps: %s: %s\n", mine.name, msg);
+                } else { klog("apps: %s: %s\n", mine.name, msg); g_nfailed++; }
             } else if (installed && !marked_z(mine.name, zcrc)) {
                 mark(mine.name, mine.version, crc, zcrc);        /* (known now: not unpacked at the next boots) */
             }
@@ -487,7 +488,7 @@ void builtin_apps_install(void) {
     if (fs_find_file(REPAIRS) >= 0) fs_delete(REPAIRS, 0);     /* (done) */
     if (unpacked || attached) klog("apps: built-in apps checked in %u ms (%d unpacked, %d read from the image)\n", timer_ms() - t0, unpacked, attached);
     verify_fresh_on_disk();
-    g_checked = g_nfresh == 0;
+    g_checked = g_nfresh == 0 && !g_nfailed;
     repo_builtin_refresh();          /* the App Store can install them again (builtin: source) */
 }
 

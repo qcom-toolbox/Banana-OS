@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "atapi.h"
+#include "iowait.h"
+#include "timer.h"
 
 /* ── I/O helpers (each kernel .c file keeps its own copy - see usb.c) ── */
 static inline uint8_t  inb(uint16_t p) { uint8_t  v; __asm__ volatile("inb  %1,%0":"=a"(v):"Nd"(p)); return v; }
@@ -31,33 +33,40 @@ static inline void     insw_n(uint16_t p, void* buf, uint32_t n) {
 static uint16_t bus_io(int bus)   { return (bus == 0) ? 0x1F0 : 0x170; }
 static uint16_t bus_ctrl(int bus) { return (bus == 0) ? 0x3F6 : 0x376; }
 
-static void io_wait(uint16_t ctrl) { inb(ctrl); inb(ctrl); inb(ctrl); inb(ctrl); }
+static void settle_400ns(uint16_t ctrl) { inb(ctrl); inb(ctrl); inb(ctrl); inb(ctrl); }
 
-static int wait_not_busy(uint16_t io, uint32_t spins) {
-    while (spins--) { if (!(inb(io + ATA_REG_STATUS) & ATA_SR_BSY)) return 0; }
-    return -1;
+/* How long a drive may take, in real time (a CD that stopped spins up for
+ * seconds; a busy virtual machine host answers late): see drivers/ata.c. The
+ * caller holds the channel (ata_lock), so the other tasks may run meanwhile. */
+#define CD_WAIT_MS 30000u
+#define CD_SPINS   20000u
+
+static int wait_not_busy(uint16_t io) {
+    uint32_t t0 = timer_ms();
+    for (uint32_t n = 0; inb(io + ATA_REG_STATUS) & ATA_SR_BSY; n++) {
+        if (n < CD_SPINS) continue;
+        if (timer_ms() - t0 > CD_WAIT_MS) return -1;
+        io_wait_step();
+    }
+    return 0;
 }
 
 /* Waits for either DRQ (more data/command ready to transfer) or a clean
  * "finished" state (BSY and DRQ both clear). Returns -1 on error/timeout,
  * 0 otherwise with *done set to indicate which case happened. */
-static int wait_drq_or_done(uint16_t io, uint32_t spins, int* done) {
+static int wait_drq_or_done(uint16_t io, int* done) {
     *done = 0;
-    while (spins--) {
-        uint8_t st = inb(io + ATA_REG_STATUS);
-        if (st & ATA_SR_ERR) return -1;
-        if (st & ATA_SR_BSY) continue;
-        if (st & ATA_SR_DRQ) return 0;
-        *done = 1;
-        return 0;
-    }
-    return -1;
+    if (wait_not_busy(io) < 0) return -1;
+    uint8_t st = inb(io + ATA_REG_STATUS);
+    if (st & ATA_SR_ERR) return -1;
+    *done = !(st & ATA_SR_DRQ);
+    return 0;
 }
 
 static void select_drive(int bus, int is_slave) {
     uint16_t io = bus_io(bus), ctrl = bus_ctrl(bus);
     outb(io + ATA_REG_HDDEVSEL, (uint8_t)(0xA0 | (is_slave ? 0x10 : 0x00)));
-    io_wait(ctrl);
+    settle_400ns(ctrl);
 }
 
 int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
@@ -65,16 +74,16 @@ int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void*
     uint16_t io = bus_io(bus);
 
     select_drive(bus, is_slave);
-    if (wait_not_busy(io, 100000) < 0) return -1;
+    if (wait_not_busy(io) < 0) return -1;
 
     outb(io + ATA_REG_FEATURES, 0);   /* PIO, no DMA/overlap */
     outb(io + ATA_REG_LBA1, 0xFE);    /* byte count limit ~64KB - the drive */
     outb(io + ATA_REG_LBA2, 0xFF);    /* may still transfer smaller chunks, handled below */
     outb(io + ATA_REG_COMMAND, ATA_CMD_PACKET);
 
-    if (wait_not_busy(io, 100000) < 0) return -1;
+    if (wait_not_busy(io) < 0) return -1;
     int done = 0;
-    if (wait_drq_or_done(io, 100000, &done) < 0 || done) return -1;
+    if (wait_drq_or_done(io, &done) < 0 || done) return -1;
 
     uint8_t packet[12] = {0};
     packet[0] = 0xA8; /* READ(12) */
@@ -94,9 +103,9 @@ int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void*
     uint32_t total = count * 2048u;
     uint32_t got = 0;
     while (got < total) {
-        if (wait_not_busy(io, 1000000) < 0) return -1;
+        if (wait_not_busy(io) < 0) return -1;
         int d = 0;
-        if (wait_drq_or_done(io, 1000000, &d) < 0) return -1;
+        if (wait_drq_or_done(io, &d) < 0) return -1;
         if (d) break; /* device signalled finished */
 
         uint32_t chunk = ((uint32_t)inb(io + ATA_REG_LBA2) << 8) | inb(io + ATA_REG_LBA1);

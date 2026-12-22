@@ -332,9 +332,16 @@ static void populate(int d) {
     if (d < 0 || d >= g_dslots) return;
     D(d).last_use = timer_ms();
     if (on_ap()) { if (D(d).unread && g_dir_loader) g_ap_miss[cpu_id()] = 1; return; }
-    if (!D(d).unread || !g_dir_loader) return;
+    if (!g_dir_loader) return;
+    /* another task is reading it in, and waits for the disk: half of its
+     * entries are not there yet (the reader's own lookups go on) */
+    int me = task_current_pid() + 1;
+    while (D(d).reader && D(d).reader != me) task_sleep_ms(1);
+    if (!D(d).unread) return;
     D(d).unread = 0;                                 /* (first: the loader's own lookups must not come back here) */
+    D(d).reader = me;
     if (g_dir_loader(d, D(d).node) != 0) g_io_err = 1;
+    D(d).reader = 0;
 }
 
 void fs_populate(int dir) { populate(dir); }
@@ -581,14 +588,22 @@ static int mkdir_in(int parent, const char* name_in) {
     if (find_dir_in(parent, name) >= 0)  return -1; /* already exists */
     if (find_file_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
-    int i = new_dir_slot();
-    if (i < 0) return -1;                           /* FS_MAX_DIRS folders */
     uint32_t node = 0;
     mount_t* m = mount_of(D(parent).mnt);
     if (m && m->ops->create(m->ctx, D(parent).node, name, 1, &node) != 0) {
         g_io_err = 1;
         return -1;
     }
+    /* the slot only now: making it on the disk may wait, and another task
+     * (a folder read in, the log saved) took the same free one meanwhile */
+    int i = new_dir_slot();
+    if (i < 0) {                                    /* FS_MAX_DIRS folders */
+        if (m) m->ops->remove(m->ctx, node, 1);
+        return -1;
+    }
+    D(i).unread = 0;
+    D(i).reader = 0;
+    D(i).last_use = timer_ms();
     D(i).used       = 1;
     D(i).parent_dir = parent;
     D(i).mnt        = m ? D(parent).mnt : 0;
@@ -706,12 +721,15 @@ static int create_file_in(int parent, const char* name_in) {
     k_strcpy(name, name_in, FS_NAME_LEN);
     if (find_dir_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
-    int i = new_file_slot();
-    if (i < 0) return -1;                          /* FS_MAX_FILES files */
     uint32_t node = 0;
     mount_t* m = mount_of(D(parent).mnt);
     if (m && m->ops->create(m->ctx, D(parent).node, name, 0, &node) != 0) {
         g_io_err = 1;
+        return -1;
+    }
+    int i = new_file_slot();                       /* (only now, as in mkdir_in: the disk may have waited) */
+    if (i < 0) {                                   /* FS_MAX_FILES files */
+        if (m) m->ops->remove(m->ctx, node, 0);
         return -1;
     }
     F(i).content = NULL;
@@ -2675,7 +2693,7 @@ static int is_mount_point(int d) {
 /* nothing under folder d in use: no file open, pinned or being read, the
  * current or home folder not in it, no mount, all of it idle */
 static int cold(int d, uint32_t now, uint32_t idle, int depth) {
-    if (depth > 64 || d == cwd || d == home_dir || D(d).mnt || is_mount_point(d)) return 0;
+    if (depth > 64 || d == cwd || d == home_dir || D(d).mnt || D(d).reader || is_mount_point(d)) return 0;
     if (now - D(d).last_use < idle) return 0;
     for (int i = D(d).kid_file; i >= 0; i = F(i).sib) {
         fs_file_t* f = &F(i);

@@ -63,6 +63,7 @@ typedef struct {
     int32_t  kid_dir, last_dir;     /* its subfolders, in creation order */
     int32_t  kid_file, last_file;   /* its files */
     uint8_t  unread;     /* its entries not read from the disk yet (fs/fsdisk.c reads them when used) */
+    int32_t  reader;     /* the task reading them now + 1 (the others wait for it), 0 none */
     uint32_t last_use;   /* timer_ms() it was last looked in */
     uint32_t mtime;      /* last time something in it was added, removed or renamed; ctime: made */
     uint32_t ctime;

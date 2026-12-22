@@ -2064,7 +2064,8 @@ static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     }
     uint64_t tot = 0, fr = 0;
     if (best) {
-        if (!volume_space(best, &tot, &fr)) return -5;
+        /* (a folder of the system's image, Ladybird's on a small disk: read only, no size - df leaves it out) */
+        if (!volume_space(best, &tot, &fr)) { o->type = 0x9660u; return 0; }                /* ISOFS_SUPER_MAGIC */
         o->type = !strcmp(volume_fs_name(best), "exfat") ? 0x2011BAB0u : 0x4D44u;          /* EXFAT / MSDOS_SUPER_MAGIC */
     } else if (fsdisk_is_installed()) {
         uint64_t used = 0;

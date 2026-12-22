@@ -79,6 +79,7 @@ struct BananaSysdepTags :
 	Getifaddrs,
 	IfNametoindex,
 	IfIndextoname,
+	Klogctl,
 	GetItimer,
 	SetItimer,
 	TimerCreate,

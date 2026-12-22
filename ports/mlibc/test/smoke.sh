@@ -83,6 +83,8 @@ t vim-ex     'B 2'            sh -c 'cp in.txt ve && vim -Nu NONE -es -c "1s/b/B
 t nano       'ok'             sh -c 'nano --version | grep -q nano && echo ok'
 t htop       'ok'             sh -c 'htop --version | grep -q htop && echo ok'
 t cal        'ok'             sh -c 'cal 1 2026 | grep -q January && echo ok'
+t dmesg      'ok'             sh -c 'dmesg | grep -q "boot:" && echo ok'
+t df         'ok'             sh -c 'df >/dev/null && echo ok'
 t lscpu      'ok'             sh -c 'lscpu | grep -q Architecture && echo ok'
 # the network and archive programs (openssh, infozip, iputils, pciutils,
 # vi, freerdp, neofetch)

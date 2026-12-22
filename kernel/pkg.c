@@ -437,7 +437,7 @@ int pkg_verify(const char* name, int full, char* first, int fcap) {
                        (bl > 3 && !strcmp(base + bl - 3, ".so")) || strstr(base, ".so.") != NULL;
             if (info && info->size == size) {
                 if (!full || (full >= 2 && !code)) ok = 1;
-                else if (full == 3) ok = gentle_crc(fi, size) == crc;
+                else if (full == 3 || size > (4u << 20)) ok = gentle_crc(fi, size) == crc;   /* (a big one: never whole in RAM) */
                 else {
                     fs_pin(fi);
                     fs_file_t* f = fs_get_file(fi);
@@ -539,6 +539,20 @@ int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg,
     return 0;
 }
 
+/* one file of a package. A big one goes to an installed disk in pieces, and
+ * is not kept in RAM as well: the 60 MB of libjsworker, next to its package,
+ * were more than a PC with 512 MB had in one block */
+static int write_entry(const char* path, const uint8_t* data, uint32_t len) {
+    enum { PIECE = 1u << 20 };
+    if (len <= 4u * PIECE || !fsdisk_is_installed()) return fs_write_path(path, data, len) < 0 ? -1 : 0;
+    int idx = fs_write_path(path, data, PIECE);
+    if (idx < 0) return -1;
+    int rc = 0;                         /* (not pinned: a pinned file stays in RAM) */
+    for (uint32_t off = PIECE; rc == 0 && off < len; off += PIECE)
+        rc = fs_append(idx, data + off, len - off < PIECE ? len - off : PIECE);
+    return rc;
+}
+
 int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     /* work on a copy: the package may live on a stick, or be replaced meanwhile */
     uint8_t* d = (uint8_t*)kmalloc(size + 1);
@@ -592,8 +606,11 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
             fs_mkdir_p(path);
             *slash = '/';
         }
-        if (fs_write_path(path, d + rd32(e + ENT_NAME), rd32(e + ENT_NAME + 4)) < 0) {
-            ksnprintf(msg, (size_t)mcap, "cannot write %s (filesystem full?)", path);
+        if (write_entry(path, d + rd32(e + ENT_NAME), rd32(e + ENT_NAME + 4)) < 0) {
+            ksnprintf(msg, (size_t)mcap, "cannot write %s (%s)", path, fs_perm_error() ? "not allowed" :
+                      fs_io_error() ? "the disk is full, or failed" : "not enough memory, or its folder is gone");
+            klog("pkg: %s: %u bytes; RAM: %u KiB free, %u KiB in one block\n", path, rd32(e + ENT_NAME + 4),
+                 (kheap_total_bytes() - kheap_used_bytes()) / 1024u, kheap_largest_free() / 1024u);
             fs_delete(dir, 1);
             kfree(d);
             return -1;

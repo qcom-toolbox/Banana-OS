@@ -53,26 +53,40 @@ static void settle_400ns(uint16_t ctrl) {
     inb(ctrl); inb(ctrl); inb(ctrl); inb(ctrl);
 }
 
-/* Polls STATUS until BSY clears (bounded), returns the last status byte
- * read, or -1 if it never cleared within `spins` iterations. */
-static int wait_not_busy(uint16_t io, uint32_t spins) {
-    uint8_t st = 0;
-    while (spins--) {
-        st = inb(io + ATA_REG_STATUS);
+/* How long a drive may take: real time, not a number of looks at its status
+ * (that was a fraction of a second on a virtual machine whose host was busy,
+ * and a disk that slept takes seconds to spin up: an I/O error each time). */
+#define ATA_WAIT_MS  30000u
+#define ATA_PROBE_MS 2000u              /* (IDENTIFY: every drive there is has it ready) */
+#define ATA_SPINS    2000u              /* looks before the other tasks run between two */
+
+/* Polls STATUS until BSY clears, returns the last status byte read, or -1
+ * if it did not within ms. */
+static int wait_not_busy(uint16_t io, uint32_t ms) {
+    uint32_t t0 = timer_ms();
+    for (uint32_t n = 0; ; n++) {
+        uint8_t st = inb(io + ATA_REG_STATUS);
         if (!(st & ATA_SR_BSY)) return st;
+        if (n < ATA_SPINS) continue;
+        if (timer_ms() - t0 > ms) return -1;
+        io_wait_step();
     }
-    return -1;
 }
 
 /* Polls until BSY clears and DRQ sets (ready to transfer a sector), or
  * until ERR/DF sets. Returns 0 if ready, -1 on error/timeout. */
-static int wait_drq(uint16_t io, uint32_t spins) {
-    while (spins--) {
+static int wait_drq(uint16_t io, uint32_t ms) {
+    uint32_t t0 = timer_ms();
+    for (uint32_t n = 0; ; n++) {
         uint8_t st = inb(io + ATA_REG_STATUS);
-        if (st & (ATA_SR_ERR | ATA_SR_DF)) return -1;
-        if (!(st & ATA_SR_BSY) && (st & ATA_SR_DRQ)) return 0;
+        if (!(st & ATA_SR_BSY)) {                    /* (busy: the other bits mean nothing yet) */
+            if (st & (ATA_SR_ERR | ATA_SR_DF)) return -1;
+            if (st & ATA_SR_DRQ) return 0;
+        }
+        if (n < ATA_SPINS) continue;
+        if (timer_ms() - t0 > ms) return -1;
+        io_wait_step();
     }
-    return -1;
 }
 
 static void select_drive(int bus, int is_slave) {
@@ -112,7 +126,7 @@ static int identify_one(int bus, int is_slave, ata_disk_t* out) {
     uint8_t status = inb(io + ATA_REG_STATUS);
     if (status == 0x00 || status == 0xFF) return 0; /* floating bus - nothing here */
 
-    int st = wait_not_busy(io, 100000);
+    int st = wait_not_busy(io, ATA_PROBE_MS);
     if (st < 0) return 0; /* timed out - treat as absent rather than hang forever */
 
     uint8_t lba1 = inb(io + ATA_REG_LBA1);
@@ -127,7 +141,7 @@ static int identify_one(int bus, int is_slave, ata_disk_t* out) {
     }
     if ((uint8_t)st & ATA_SR_ERR) return 0; /* IDENTIFY aborted */
 
-    if (!((uint8_t)st & ATA_SR_DRQ) && wait_drq(io, 100000) < 0) return 0;
+    if (!((uint8_t)st & ATA_SR_DRQ) && wait_drq(io, ATA_PROBE_MS) < 0) return 0;
 
     uint16_t ident[256];
     for (int w = 0; w < 256; w++) ident[w] = inw(io + ATA_REG_DATA);
@@ -219,7 +233,7 @@ int ata_read_sectors(int bus, int is_slave, uint32_t lba, uint8_t count, void* b
 
     uint16_t* dst = (uint16_t*)buf;
     for (int s = 0; s < count; s++) {
-        if (wait_drq(io, 1000000) < 0) return -1;
+        if (wait_drq(io, ATA_WAIT_MS) < 0) return -1;
         insw_n(io + ATA_REG_DATA, dst + s * 256, 256);
     }
     return 0;
@@ -239,11 +253,11 @@ int ata_write_sectors(int bus, int is_slave, uint32_t lba, uint8_t count, const 
 
     const uint16_t* src = (const uint16_t*)buf;
     for (int s = 0; s < count; s++) {
-        if (wait_drq(io, 1000000) < 0) return -1;
+        if (wait_drq(io, ATA_WAIT_MS) < 0) return -1;
         outsw_n(io + ATA_REG_DATA, src + s * 256, 256);
     }
     /* the drive takes it into its cache; ata_flush (disk_flush) makes it stick */
-    int st = wait_not_busy(io, 1000000);
+    int st = wait_not_busy(io, ATA_WAIT_MS);
     if (st < 0 || (st & (ATA_SR_ERR | ATA_SR_DF))) return -1;
     return 0;
 }
@@ -251,7 +265,7 @@ int ata_write_sectors(int bus, int is_slave, uint32_t lba, uint8_t count, const 
 int ata_flush(int bus, int is_slave) {
     uint16_t io = bus_io(bus);
     select_drive(bus, is_slave);
-    if (wait_not_busy(io, 1000000) < 0) return -1;
+    if (wait_not_busy(io, ATA_WAIT_MS) < 0) return -1;
     outb(io + ATA_REG_COMMAND, g_lba48[bus & 1][is_slave & 1] ? ATA_CMD_FLUSH_EXT : ATA_CMD_CACHE_FLUSH);
     /* the drive writes its cache out - often a long time (a virtual
      * machine's host syncs its file): the others run meanwhile */
@@ -358,7 +372,7 @@ int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, i
     prd[(n - 1) * 2 + 1] |= 0x80000000u;                        /* end of table */
     uint16_t io = bus_io(bus), bm = bm_of(bus);          /* (the caller holds the channel: ata_lock) */
     int rc = -1;
-    if (wait_not_busy(io, 1000000) >= 0) {
+    if (wait_not_busy(io, ATA_WAIT_MS) >= 0) {
         outb(bm + BM_CMD, 0);
         outl(bm + BM_PRDT, (uint32_t)(uintptr_t)prd);
         outb(bm + BM_STATUS, (uint8_t)(inb(bm + BM_STATUS) | BMS_IRQ | BMS_ERR));
@@ -385,11 +399,11 @@ int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, i
             uint8_t st = inb(bm + BM_STATUS);
             if (g_irq_done[ch] || (st & (BMS_IRQ | BMS_ERR)) || !(st & BMS_ACTIVE)) {
                 /* (done: the drive may still be finishing - its status says) */
-                int ds = wait_not_busy(io, 1000000);
+                int ds = wait_not_busy(io, ATA_WAIT_MS);
                 if (!(st & BMS_ERR) && ds >= 0 && !(ds & (ATA_SR_ERR | ATA_SR_DF))) rc = 0;
                 break;
             }
-            if (timer_ms() - t0 > 10000u) break;
+            if (timer_ms() - t0 > ATA_WAIT_MS) break;
             io_wait_step();
         }
         outb(bm + BM_CMD, 0);
