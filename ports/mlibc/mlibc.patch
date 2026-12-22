@@ -60,6 +60,35 @@ index 5447fd3..2ae85ce 100644
  		}
  	}
  
+diff --git a/options/glibc/generic/stdio_ext.cpp b/options/glibc/generic/stdio_ext.cpp
+index ccb3725..29c7696 100644
+--- a/options/glibc/generic/stdio_ext.cpp
++++ b/options/glibc/generic/stdio_ext.cpp
+@@ -32,7 +32,10 @@ int __fwritable(FILE *) {
+ }
+ 
+ int __freading(FILE *file_base) {
+-	return file_base->__io_mode == 0;
++	// (reading: the last thing done was a read - data in the buffer from one.
++	//  A stream nothing was done with yet is not: gnulib took a fresh
++	//  stdout for one and "flushed" it as input - an error on a terminal)
++	return file_base->__io_mode == 0 && file_base->__valid_limit != 0;
+ }
+ 
+ int __fwriting(FILE *file_base) {
+diff --git a/options/glibc/include/paths.h b/options/glibc/include/paths.h
+index 81d354a..66ca3e4 100644
+--- a/options/glibc/include/paths.h
++++ b/options/glibc/include/paths.h
+@@ -16,7 +16,7 @@
+ #define	_PATH_MAILDIR	"/var/mail"
+ #define	_PATH_MAN	"/usr/share/man"
+ #define	_PATH_MNTTAB	"/etc/fstab"
+-#define	_PATH_MOUNTED	"/etc/mtab"
++#define	_PATH_MOUNTED	"/proc/mounts"
+ #define	_PATH_NOLOGIN	"/etc/nologin"
+ #define _PATH_PRESERVE	"/var/lib"
+ #define	_PATH_SENDMAIL	"/usr/sbin/sendmail"
 diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
 index f5e4d53..f325444 100644
 --- a/options/internal/generic/allocator.cpp
@@ -161,6 +190,50 @@ index 868c54f..3103d95 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
+diff --git a/options/internal/include/bits/ensure.h b/options/internal/include/bits/ensure.h
+index 52221ec..35ed2c3 100644
+--- a/options/internal/include/bits/ensure.h
++++ b/options/internal/include/bits/ensure.h
+@@ -22,13 +22,10 @@ void __ensure_warn(const char *assertion, const char *file, unsigned int line,
+ #define MLIBC_UNIMPLEMENTED() __ensure_fail("Functionality is not implemented", \
+ 		__FILE__, __LINE__, __func__)
+ 
+-#define MLIBC_MISSING_SYSDEP() __ensure_warn("Library function fails due to missing sysdep", \
+-		__FILE__, __LINE__, __func__)
++#define MLIBC_MISSING_SYSDEP() do { } while (0)
+ 
+ #define MLIBC_CHECK_OR_ENOSYS(sysdep, ret) ({ \
+ 			if (!(sysdep)) { \
+-				__ensure_warn("Library function fails due to missing sysdep", \
+-					__FILE__, __LINE__, __func__); \
+ 				errno = ENOSYS; \
+ 				return (ret); \
+ 			} \
+diff --git a/options/internal/include/mlibc/all-sysdeps.hpp b/options/internal/include/mlibc/all-sysdeps.hpp
+index 545a803..3424d87 100644
+--- a/options/internal/include/mlibc/all-sysdeps.hpp
++++ b/options/internal/include/mlibc/all-sysdeps.hpp
+@@ -51,7 +51,6 @@ inline sysdep_return_t<Tag, Args...> sysdep_or_enosys(Args &&...args) {
+ 	if constexpr (IsImplemented<Tag>) {
+ 		return Sysdeps<Tag>::operator()(std::forward<Args>(args)...);
+ 	} else {
+-		__ensure_warn("Library function fails due to missing sysdep", __FILE__, __LINE__, __PRETTY_FUNCTION__);
+ 		return ENOSYS;
+ 	}
+ }
+diff --git a/options/linux/include/mntent.h b/options/linux/include/mntent.h
+index 284c4b6..71046f9 100644
+--- a/options/linux/include/mntent.h
++++ b/options/linux/include/mntent.h
+@@ -4,7 +4,7 @@
+ #include <stdio.h>
+ 
+ /* TODO: Refer to _PATH_MOUNTED */
+-#define MOUNTED "/etc/mtab"
++#define MOUNTED "/proc/mounts"
+ 
+ /* Generic mount options */
+ #define MNTOPT_DEFAULTS "defaults"		/* Use all default options. */
 diff --git a/options/lsb/generic/auxv.cpp b/options/lsb/generic/auxv.cpp
 index a4d2c8f..2a2da2d 100644
 --- a/options/lsb/generic/auxv.cpp

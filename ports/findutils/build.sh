@@ -5,6 +5,7 @@
 #     ports/findutils/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch findutils 4.10.0 1387e0b67ff247d2abde998f90dfbf70c1491391a59ddfecb8ae698789f0a4f5 \
     https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz

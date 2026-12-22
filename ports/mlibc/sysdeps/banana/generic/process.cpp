@@ -6,6 +6,13 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <string.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <linux/prctl.h>
+#include <signal.h>
+#include <sys/time.h>
+#include <time.h>
 
 namespace {
 
@@ -191,5 +198,124 @@ int Sysdeps<SetAffinity>::operator()(pid_t pid, size_t cpusetsize, const cpu_set
 	return r < 0 ? -r : 0;
 }
 
-} // namespace mlibc
 
+
+// prctl: a thread's name (PR_SET_NAME / PR_GET_NAME, kept here - the system
+// has no thread names yet), what the other options ask the system cannot
+// do: EINVAL, as Linux for an option it does not know
+static char prctl_thread_name[16];
+int Sysdeps<Prctl>::operator()(int option, va_list va, int *out) {
+	switch (option) {
+	case PR_SET_NAME: {
+		const char *n = va_arg(va, const char *);
+		if (!n)
+			return EFAULT;
+		strncpy(prctl_thread_name, n, sizeof(prctl_thread_name) - 1);
+		prctl_thread_name[sizeof(prctl_thread_name) - 1] = 0;
+		*out = 0;
+		return 0;
+	}
+	case PR_GET_NAME: {
+		char *n = va_arg(va, char *);
+		if (!n)
+			return EFAULT;
+		memcpy(n, prctl_thread_name, sizeof(prctl_thread_name));
+		*out = 0;
+		return 0;
+	}
+	default:
+		return EINVAL;
+	}
+}
+
+// timers (alarm, setitimer, timer_create - Linux's real-time timer): the
+// process's one alarm of the system (proc_alarm), as the SDK's library has it
+static long long tv_us(const struct timeval &t) { return (long long)t.tv_sec * 1000000 + t.tv_usec; }
+static void us_tv(long long us, struct timeval *t) { t->tv_sec = (time_t)(us / 1000000); t->tv_usec = (suseconds_t)(us % 1000000); }
+static long long ts_us(const struct timespec &t) { return (long long)t.tv_sec * 1000000 + (t.tv_nsec + 999) / 1000; }
+static void us_ts(long long us, struct timespec *t) { t->tv_sec = (time_t)(us / 1000000); t->tv_nsec = (long)(us % 1000000) * 1000; }
+static int timer_sig = SIGALRM;
+static bool timer_made;
+
+int Sysdeps<GetItimer>::operator()(int which, struct itimerval *cur) {
+	memset(cur, 0, sizeof(*cur));
+	if (which != ITIMER_REAL || !BANANA_HAS(__banana, proc_alarm))
+		return 0;
+	long long old[2] = {0, 0};
+	__banana->proc_alarm(SIGALRM, -1, 0, old);
+	us_tv(old[0], &cur->it_value);
+	us_tv(old[1], &cur->it_interval);
+	return 0;
+}
+
+int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *val, struct itimerval *old) {
+	if (old)
+		memset(old, 0, sizeof(*old));
+	if (which != ITIMER_REAL || !BANANA_HAS(__banana, proc_alarm))
+		return val && (val->it_value.tv_sec || val->it_value.tv_usec) ? ENOSYS : 0;
+	long long o[2] = {0, 0};
+	int r = __banana->proc_alarm(SIGALRM, val ? tv_us(val->it_value) : 0, val ? tv_us(val->it_interval) : 0, o);
+	if (r < 0)
+		return -r;
+	if (old) {
+		us_tv(o[0], &old->it_value);
+		us_tv(o[1], &old->it_interval);
+	}
+	return 0;
+}
+
+int Sysdeps<TimerCreate>::operator()(clockid_t, struct sigevent *__restrict ev, timer_t *__restrict id) {
+	if (!BANANA_HAS(__banana, proc_alarm) || timer_made)
+		return EAGAIN;
+	if (ev && ev->sigev_notify == SIGEV_THREAD)
+		return ENOTSUP;
+	timer_sig = ev && ev->sigev_notify == SIGEV_SIGNAL ? ev->sigev_signo : ev ? 0 : SIGALRM;
+	timer_made = true;
+	*id = (timer_t)(uintptr_t)1;
+	return 0;
+}
+
+int Sysdeps<TimerSettime>::operator()(timer_t, int flags, const struct itimerspec *__restrict val,
+		struct itimerspec *__restrict old) {
+	if (!timer_made || !val)
+		return EINVAL;
+	long long v = ts_us(val->it_value);
+	if ((flags & TIMER_ABSTIME) && v) {
+		struct timespec now;
+		clock_gettime(CLOCK_REALTIME, &now);
+		v -= ts_us(now);
+		if (v <= 0)
+			v = 1;
+	}
+	long long o[2] = {0, 0};
+	int r = __banana->proc_alarm(timer_sig ? timer_sig : SIGALRM, timer_sig ? v : 0, ts_us(val->it_interval), o);
+	if (r < 0)
+		return -r;
+	if (old) {
+		us_ts(o[0], &old->it_value);
+		us_ts(o[1], &old->it_interval);
+	}
+	return 0;
+}
+
+int Sysdeps<TimerGettime>::operator()(timer_t, struct itimerspec *cur) {
+	struct itimerval v;
+	sysdep<GetItimer>(ITIMER_REAL, &v);
+	us_ts(tv_us(v.it_value), &cur->it_value);
+	us_ts(tv_us(v.it_interval), &cur->it_interval);
+	return 0;
+}
+
+int Sysdeps<TimerDelete>::operator()(timer_t) {
+	if (timer_made && BANANA_HAS(__banana, proc_alarm))
+		__banana->proc_alarm(SIGALRM, 0, 0, nullptr);
+	timer_made = false;
+	return 0;
+}
+
+int Sysdeps<TimerGetoverrun>::operator()(timer_t, int *out) {
+	*out = 0;
+	return 0;
+}
+
+} // namespace mlibc

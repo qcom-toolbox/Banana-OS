@@ -4,6 +4,8 @@
 #include "common.hpp"
 #include "ufd.hpp"
 #include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <fcntl.h>
 #include <abi-bits/fcntl.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
@@ -51,8 +53,20 @@ constexpr int TCGETS = 0x5401, TCSETS = 0x5402;
 struct Dir {
 	int fd = -1;
 	int index = 0;
+	int synth = 0;        // /dev/fd: the process's open descriptors, made up here
+	int next = 0;         // (the descriptor to try next)
 	char path[512];
 };
+
+// /dev/fd (and /dev/fd/), which the system has no folder for
+bool is_dev_fd(const char *path) {
+	if (strncmp(path, "/dev/fd", 7))
+		return false;
+	for (const char *c = path + 7; *c; c++)
+		if (*c != '/')
+			return false;
+	return true;
+}
 constexpr int max_dirs = 64;
 Dir dirs[max_dirs];
 
@@ -71,7 +85,9 @@ namespace mlibc {
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
 	int fd;
-	if (int e = sysdep<Open>(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, &fd); e)
+	bool devfd = path && is_dev_fd(path);
+	// (/dev/fd: a descriptor of / stands for it - ls /dev/fd/, bash's tests)
+	if (int e = sysdep<Open>(devfd ? "/" : path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, &fd); e)
 		return e;
 	Dir *d = dir_of(-1);
 	if (!d) {
@@ -80,6 +96,13 @@ int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
 	}
 	d->fd = fd;
 	d->index = 0;
+	d->synth = devfd ? 2 : 0;
+	d->next = 0;
+	if (devfd) {
+		strcpy(d->path, "/dev/fd");
+		*handle = fd;
+		return 0;
+	}
 	if (!banana::at_path(AT_FDCWD, path, d->path, sizeof(d->path))) {
 		d->fd = -1;
 		__banana->close(fd);
@@ -108,6 +131,7 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 			return EBADF;
 		d->fd = handle;
 		d->index = 0;
+		d->synth = 0;
 	}
 	size_t used = 0;
 	for (;;) {
@@ -116,6 +140,13 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 		if (d->index < 2) {
 			strcpy(name, d->index ? ".." : ".");
 			type = DT_DIR;
+		} else if (d->synth == 2) {
+			while (d->next < 1024 && (d->next == d->fd || fcntl(d->next, F_GETFD) < 0))
+				d->next++;
+			if (d->next >= 1024)
+				break;
+			snprintf(name, sizeof(name), "%d", d->next);
+			type = DT_LNK;
 		} else {
 			banana_dirent_t e;
 			if (__banana->readdir(d->path, d->index - 2, &e) != 0)
@@ -136,6 +167,8 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 		strcpy(ent->d_name, name);
 		used += len;
 		d->index++;
+		if (d->synth == 2 && d->index > 2)
+			d->next++;
 	}
 	*bytes_read = used;
 	return 0;
@@ -583,6 +616,38 @@ int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct
 int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
 	*old = g_umask;
 	g_umask = mode & 0777;
+	return 0;
+}
+
+// statvfs: statfs's answer in POSIX's form (df)
+namespace {
+void vfs_of(const struct statfs &s, struct statvfs *out) {
+	memset(out, 0, sizeof(*out));
+	out->f_bsize = (unsigned long)s.f_bsize;
+	out->f_frsize = (unsigned long)s.f_frsize;
+	out->f_blocks = (fsblkcnt_t)s.f_blocks;
+	out->f_bfree = (fsblkcnt_t)s.f_bfree;
+	out->f_bavail = (fsblkcnt_t)s.f_bavail;
+	out->f_files = (fsfilcnt_t)s.f_files;
+	out->f_ffree = out->f_favail = (fsfilcnt_t)s.f_ffree;
+	out->f_fsid = (unsigned long)s.f_type;
+	out->f_namemax = (unsigned long)s.f_namelen;
+}
+} // namespace
+
+int Sysdeps<Statvfs>::operator()(const char *path, struct statvfs *out) {
+	struct statfs s;
+	if (int e = sysdep<Statfs>(path, &s); e)
+		return e;
+	vfs_of(s, out);
+	return 0;
+}
+
+int Sysdeps<Fstatvfs>::operator()(int fd, struct statvfs *out) {
+	struct statfs s;
+	if (int e = sysdep<Fstatfs>(fd, &s); e)
+		return e;
+	vfs_of(s, out);
 	return 0;
 }
 

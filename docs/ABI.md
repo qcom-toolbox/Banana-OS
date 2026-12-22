@@ -221,9 +221,17 @@ linked statically with mlibc; `port.sh` builds mlibc first when it is not
 there (a lock, for `make -j`), its configure and relink checks follow
 mlibc's headers and libraries instead of the SDK's, and the Makefile makes
 such a port again when mlibc's library changes. **GNU sed, grep,
-diffutils and gawk in the image are built so** - the first programs of the
-system itself on mlibc; the OS test suite, whose scripts use them all
-along, passes.
+diffutils, gawk, findutils and coreutils in the image are built so** - the
+first programs of the system itself on mlibc; the OS test suite, whose
+scripts use them all along, passes. Moving coreutils and findutils
+brought out what mlibc still lacked here, now done: `/dev/fd` as a folder
+(made up from the open descriptors, as the SDK's library does), `alarm`,
+`setitimer` and one POSIX timer (`timeout`), `statvfs` and the mount
+table at `/proc/mounts` (`df`), `prctl`'s thread name; and two mlibc
+bugs: `__freading` called a stream nothing was done with yet "reading"
+(gnulib then flushed a fresh stdout as input: `find -exec` failed at the
+end), and a function with no sysdep printed a warning into the program's
+output (now ENOSYS without a word, as a Linux system call).
 
 ## Step 5: user space out of the kernel
 
