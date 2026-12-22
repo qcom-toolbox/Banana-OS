@@ -42,6 +42,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "pci.h"
 #include "passwd.h"
 #include "hwproc.h"
+#include "netctl.h"
 #include "usb.h"
 #include "../usb/uvc.h"
 #include "../drivers/audio.h"
@@ -454,6 +455,7 @@ static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease",
 static const char* const g_net_files[] = {
 #ifdef __x86_64__
     "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp",
+    "interfaces", "ipv6", "firewall",               /* (Banana OS's own; root writes orders: netctl.h) */
 #endif
     NULL };
 
@@ -750,6 +752,33 @@ int procfs_kind(const char* apath) {
     return 0;
 }
 
+/* the network's settings (kernel/netctl.c) */
+static void (*net_text(const char* apath))(textbuf_t*) {
+#ifdef __x86_64__
+    if (!strcmp(apath, "/proc/net/interfaces")) return netctl_interfaces;
+    if (!strcmp(apath, "/proc/net/ipv6")) return netctl_ipv6;
+    if (!strcmp(apath, "/proc/net/firewall")) return netctl_firewall;
+#endif
+    (void)apath;
+    return NULL;
+}
+
+int procfs_writable(const char* apath) { return net_text(apath) != NULL; }
+
+long procfs_write(const char* apath, const char* buf, uint32_t n) {
+    char b[256];
+    if (!procfs_writable(apath)) return -13;
+    if (!n || n >= sizeof(b)) return -22;
+    memcpy(b, buf, n);
+    uint32_t len = b[n - 1] == '\n' ? n - 1 : n;
+    b[len] = 0;
+    for (uint32_t i = 0; i < len; i++) if ((uint8_t)b[i] < ' ') return -22;    /* (one order a write) */
+    const fs_cred_t* old = fs_cred_swap(NULL);     /* (/etc's files are the system's to write) */
+    int r = netctl_write(strrchr(apath, '/') + 1, b);
+    fs_cred_swap(old);
+    return r < 0 ? r : (long)n;
+}
+
 #ifdef __x86_64__
 /* the ones made of lines, as they are shown (Banana OS's own: apps/hwinfo) */
 static void (*text_file(const char* name))(textbuf_t*) {
@@ -903,7 +932,17 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else ok = 0;
     } else if (n == 2 && is_net(part[0], pl[0])) {
         kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));
-        if (in_list(g_net_files, part[1], pl[1])) gen_net(&s, name);
+        if (net_text(apath)) {
+            char* t = (char*)kmalloc(8192);
+            if (t) {
+                textbuf_t tb = { t, 0, 8192 };
+                t[0] = 0;
+                net_text(apath)(&tb);
+                sb_puts(&s, t);
+            }
+            kfree(t);
+        }
+        else if (in_list(g_net_files, part[1], pl[1])) gen_net(&s, name);
         else ok = 0;
     } else if (n == 2) {
         const procfs_proc_t* p = find_proc(ps, np, pid_of(part[0], pl[0]));

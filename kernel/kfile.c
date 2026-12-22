@@ -143,6 +143,7 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_MEM:
         kfree(f->mem);
+        kfree(f->path);
         break;
 #ifdef __x86_64__
     case KF_SHM:

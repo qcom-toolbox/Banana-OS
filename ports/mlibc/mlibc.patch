@@ -49,6 +49,33 @@ index d850663..5f28fc4 100644
  #endif
  
  #if !defined(_XOPEN_SOURCE) && _XOPEN_SOURCE_EXTENDED
+diff --git a/options/ansi/generic/file-io.cpp b/options/ansi/generic/file-io.cpp
+index 90c3160..df0eac2 100644
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -564,16 +564,20 @@ int fd_file::determine_bufmode(buffer_mode *mode) {
+ 
+ int fd_file::io_read(char *buffer, size_t max_size, size_t *actual_size) {
+ 	ssize_t s;
+-	if(int e = mlibc::sysdep<Read>(_fd, buffer, max_size, &s); e)
++	if(int e = mlibc::sysdep<Read>(_fd, buffer, max_size, &s); e) {
++		errno = e;
+ 		return e;
++	}
+ 	*actual_size = s;
+ 	return 0;
+ }
+ 
+ int fd_file::io_write(const char *buffer, size_t max_size, size_t *actual_size) {
+ 	ssize_t s;
+-	if(int e = mlibc::sysdep<Write>(_fd, buffer, max_size, &s); e)
++	if(int e = mlibc::sysdep<Write>(_fd, buffer, max_size, &s); e) {
++		errno = e; // (fputs, putc... return EOF only)
+ 		return e;
++	}
+ 	*actual_size = s;
+ 	return 0;
+ }
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
 index d9fa169..b8f1ad9 100644
 --- a/options/ansi/generic/stdlib.cpp

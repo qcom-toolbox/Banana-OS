@@ -19,6 +19,7 @@
 #include "wpcmd.h"
 #include "../usb/usbcore.h"
 #include "../net/netconf.h"
+#include "../kernel/netctl.h"
 #include "../net/wifi.h"
 #include "../net/httpd.h"
 #include "../kernel/config.h"
@@ -78,51 +79,17 @@ static int need_device(const char* cmd) {
 
 /* ── ifconfig / dhcp ────────────────────────────────────────────── */
 
-static void show_ifconfig(void);
-
-static void show_device(netdev_t* d) {
-    netif_t* nif = net_if();
-    int active = (d == nif->dev);
-    char ip[16], mask[16], gw[16], dns[16];
-    ip4_to_str(nif->ip, ip);
-    ip4_to_str(nif->netmask, mask);
-    ip4_to_str(nif->gateway, gw);
-    ip4_to_str(nif->dns, dns);
-
-    terminal_write_color(d->ifname, active ? VGA_COLOR_LIGHT_GREEN : VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
-    printf_line(": flags=<%sBROADCAST%s>  mtu 1500%s\n", active ? "UP," : "",
-                (d->link_up ? d->link_up(d) : !d->is_wifi) ? ",RUNNING" : ",NO-CARRIER",
-                active ? "" : "   (inactive - `ifconfig <name> up` to use it)");
-    if (!active) {
-        /* nothing else to show for a standby card */
-    } else if (nif->configured) {
-        printf_line("        inet %s  netmask %s  gateway %s\n", ip, mask, gw);
-        printf_line("        dns %s", dns);
-        if (nif->dhcp) {
-            uint32_t age = (timer_ms() - nif->bound_ms) / 1000u;
-            printf_line("  (dhcp %s, lease %us, obtained %us ago)\n", dhcp_state_str(), nif->lease_s, age);
-        } else {
-            terminal_writeln("  (static)");
-        }
-    } else {
-        printf_line("        inet (none)  - dhcp: %s\n", nif->dhcp ? dhcp_state_str() : "off");
-    }
-    if (d->irq == 0xFF)
-        printf_line("        ether %02x:%02x:%02x:%02x:%02x:%02x  (%s)\n",
-                    d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5], d->model);
-    else
-        printf_line("        ether %02x:%02x:%02x:%02x:%02x:%02x  (%s, irq %u)\n",
-                    d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5], d->model, d->irq);
-    printf_line("        RX packets %u  bytes %u  errors %u\n", d->rx_packets, d->rx_bytes, d->rx_errors);
-    printf_line("        TX packets %u  bytes %u  errors %u\n", d->tx_packets, d->tx_bytes, d->tx_errors);
+#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
+/* what the kernel says of the network (kernel/netctl.c), but for its "key: value" head */
+static void show_net(void (*print)(textbuf_t*)) {
+    static char tx[4096];
+    textbuf_t tb = { tx, 0, sizeof(tx) };
+    tx[0] = 0;
+    print(&tb);
+    const char* cards = strstr(tx, "\n\n");
+    terminal_write(cards ? cards + 2 : tx);
 }
-
-static void show_ifconfig(void) {
-    if (net_device_count() == 0)
-        terminal_writeln("(no network card found - PCI e1000/RTL8139, or a USB RTL8152/CDC-ECM adapter)");
-    for (int i = 0; i < net_device_count(); i++) show_device(net_device_at(i));
-    terminal_writeln("lo: inet 127.0.0.1  netmask 255.0.0.0");
-}
+static void show_ifconfig(void) { show_net(netctl_interfaces); }
 
 /* where a network setting was saved, and whether it will outlive a reboot */
 static void saved_note(int written_to_disk) {
@@ -163,11 +130,7 @@ static void cmd_ifconfig(int argc, char** argv) {
         return;
     }
     netdev_t* named = argc >= 2 ? find_ifname(argv[1]) : NULL;
-    if (argc <= 1 || (argc == 2 && named)) {
-        if (named) show_device(named);
-        else show_ifconfig();
-        return;
-    }
+    if (argc <= 1 || (argc == 2 && named)) { show_ifconfig(); return; }
     if (argc == 2 && strcmp(argv[1], "reset") == 0) {
         /* forget the saved settings: DHCP on the default card again */
         int disk = netconf_forget();
@@ -188,7 +151,7 @@ static void cmd_ifconfig(int argc, char** argv) {
                     keep_static ? " (saved static address)" : "; requesting an address...");
         if (!keep_static && !net_wait_configured(10000))
             err("ifconfig", "no DHCP answer yet (still trying in the background)");
-        else show_device(named);
+        else show_ifconfig();
         if (!keep_static) saved_note(disk);
         return;
     }
@@ -230,6 +193,7 @@ static void cmd_dhcp(void) {
     show_ifconfig();
     saved_note(disk);
 }
+#endif
 
 /* Wi-Fi discovery/join controls. Physical radio hardware is independent of
  * the active default route; priority is still selected with ifconfig. */
@@ -400,21 +364,8 @@ static void cmd_ping(int argc, char** argv) {
 
 /* ── the firewall ─────────────────────────────────────────────── */
 
-static void fw_status(void) {
-    printf_line("Firewall: %s\n", fw_enabled() ? "on - new connections from outside are refused but for the ports below"
-                                                 : "off (firewall on turns it on)");
-    uint16_t p[32];
-    for (int k = 0; k < 2; k++) {
-        int proto = k ? FW_UDP : FW_TCP, n = fw_ports(proto, p, 32);
-        char line[200];
-        int o = ksnprintf(line, sizeof(line), "  allowed in, %s:", k ? "UDP" : "TCP");
-        if (!n) o += ksnprintf(line + o, sizeof(line) - (size_t)o, " none");
-        for (int i = 0; i < n && o < (int)sizeof(line) - 8; i++) o += ksnprintf(line + o, sizeof(line) - (size_t)o, " %u", p[i]);
-        printf_line("%s\n", line);
-    }
-    printf_line("  ping from outside: %s\n", fw_ping_allowed() ? "answered" : "not answered");
-    printf_line("  blocked so far: %u\n", fw_blocked_count());
-}
+#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
+static void fw_status(void) { show_net(netctl_firewall); }
 
 static void cmd_firewall(int argc, char** argv) {
     const char* usage = "usage: firewall [on|off] | allow|deny tcp|udp PORT | ping on|off | log";
@@ -443,18 +394,7 @@ static void cmd_firewall(int argc, char** argv) {
 
 /* ── IPv6 ───────────────────────────────────────────────────────── */
 
-static void show_ipv6(void) {
-    ip6_t a;
-    char t[48];
-    int plen = 0;
-    if (!ipv6_enabled()) { printf_line("IPv6: off (toggle6 on turns it on)\n"); return; }
-    printf_line("IPv6: on\n");
-    if (ipv6_link_local(&a)) { ip6_format(&a, t, sizeof(t)); printf_line("        inet6 %s/64  scope link\n", t); }
-    if (ipv6_global(&a, &plen)) { ip6_format(&a, t, sizeof(t)); printf_line("        inet6 %s/%d  scope global\n", t, plen); }
-    else printf_line("        (no global address yet: no router advertisement)\n");
-    if (ipv6_router(&a)) { ip6_format(&a, t, sizeof(t)); printf_line("        router %s\n", t); }
-    if (ipv6_dns(&a)) { ip6_format(&a, t, sizeof(t)); printf_line("        dns %s\n", t); }
-}
+static void show_ipv6(void) { show_net(netctl_ipv6); }
 
 static void cmd_ipv6(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "on")) {
@@ -474,6 +414,7 @@ static void cmd_toggle6(int argc, char** argv) {
     ipv6_enable(argc == 1 ? !ipv6_enabled() : !strcmp(argv[1], "on"));
     show_ipv6();
 }
+#endif
 
 static void cmd_ping6(int argc, char** argv) {
     uint32_t count = 4;
@@ -1035,12 +976,22 @@ int netcmd_dispatch(const char* line) {
 
     if (strcmp(c, "wifi") == 0) { cmd_wifi(argc, argv); return 1; }
     if (strcmp(c, "ntp") == 0) { cmd_ntp(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(c, "ifconfig") == 0)                  { cmd_ifconfig(argc, argv); return 1; }
+#endif
+#ifndef __x86_64__
     if (strcmp(c, "toggle6") == 0) { cmd_toggle6(argc, argv); return 1; }
+#endif
+#ifndef __x86_64__
     if (strcmp(c, "ipv6") == 0)                      { cmd_ipv6(argc, argv); return 1; }
+#endif
+#ifndef __x86_64__
     if (strcmp(c, "firewall") == 0)                  { cmd_firewall(argc, argv); return 1; }
+#endif
     if (strcmp(c, "ping6") == 0)                     { cmd_ping6(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(c, "dhcp") == 0)                      { cmd_dhcp(); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(c, "ping") == 0)                      { cmd_ping(argc, argv); return 1; }
 #endif

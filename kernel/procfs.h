@@ -34,6 +34,10 @@ int  procfs_path(const char* path, char* out, int cap);
 int  procfs_kind(const char* apath);
 /* a file's text, made now (kmalloc'd, *len bytes); NULL if none */
 char* procfs_read(const char* apath, uint32_t* len);
+/* a file root may write orders to (/proc/net/firewall...): one a write;
+ * n, or -errno. Who may is checked when it is opened (kernel/app.c). */
+int  procfs_writable(const char* apath);
+long procfs_write(const char* apath, const char* buf, uint32_t n);
 /* a folder's index-th entry: 1 (name, is_dir), 0 past the end */
 int  procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir);
 /* a link's target (self -> 42, exe -> the program): its length, -1 */

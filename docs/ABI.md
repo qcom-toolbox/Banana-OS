@@ -309,7 +309,12 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      `boottime`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info`, `hw_info`,
      `lsgpu`, `lsaudio`, `lscam`, `lsinput`, `disks`, `sched`, `build`
      (`apps/hwinfo`, from `/proc/usb`, `block`, `sysinfo`...);
-   - next, those that change the system (network, disks, users, packages).
+   - `ifconfig`, `dhcp`, `ipv6`, `toggle6`, `firewall` (`apps/netconf`): the
+     first that change the system. They write an order (`allow tcp 22`) to
+     `/proc/net/interfaces`, `ipv6` or `firewall` (`kernel/netctl.c`); only
+     root can open these for writing, so the right is checked at the action,
+     whatever program asks. A user's command runs itself again by `doas`;
+   - next, the others that change the system (network, disks, users, packages).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,

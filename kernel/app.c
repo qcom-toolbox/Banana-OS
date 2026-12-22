@@ -862,7 +862,8 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
         return a_open(t, flags);
     }
     if (!k) return (flags & BANANA_O_CREATE) ? -13 : -2;
-    if (flags & (BANANA_O_WRITE | BANANA_O_CREATE | BANANA_O_TRUNC | BANANA_O_APPEND)) return -13;   /* (read-only) */
+    int wr = (flags & (BANANA_O_WRITE | BANANA_O_TRUNC | BANANA_O_APPEND)) != 0;
+    if (wr && (k != 1 || p->cred.uid != 0 || !procfs_writable(pp))) return -13;   /* (read-only, but for root's orders) */
     if (k == 2) {
         kfile_t* d = kfile_new(KF_DIR, KF_READ);
         char* ap = (char*)kmalloc(FS_PATH_LEN);
@@ -875,9 +876,14 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     uint32_t len = 0;
     char* text = procfs_read(pp, &len);
     if (!text) return -2;
-    kfile_t* f = kfile_new(KF_MEM, KF_READ);
+    kfile_t* f = kfile_new(KF_MEM, !wr ? KF_READ : KF_WRITE | (flags & KF_READ));
     if (!f) { kfree(text); return -12; }
     f->mem = text;
+    if (wr) {                                          /* (where the orders go) */
+        f->path = (char*)kmalloc(FS_PATH_LEN);
+        if (!f->path) { kfile_put(f); return -12; }
+        kstrlcpy(f->path, pp, FS_PATH_LEN);
+    }
     f->mem_len = len;
     f->pos = 0;
     int fd = fd_install(p, f, 0, 0);
@@ -1020,7 +1026,13 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_PTM:  return ptm_write(p, f, buf, n32);
     case KF_DEV:  return dev_write(f, n32);
     case KF_DIR:  return -9;
-    case KF_MEM:  return -9;
+    case KF_MEM: {
+        if (!(f->flags & KF_WRITE) || !f->path) return -9;
+        char b[256];
+        if (n32 >= sizeof(b)) return -22;
+        memcpy(b, buf, n32);
+        return procfs_write(f->path, b, n32);
+    }
 #ifdef __x86_64__
     case KF_SHM: {
         if (f->flags & KF_APPEND) f->pos = (uint32_t)kshm_size(f->shm);
@@ -1598,7 +1610,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
 static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t size) {
     memset(u, 0, sizeof(*u));
-    u->mode = kind == 2 ? 0040555u : kind == 3 ? 0120777u : 0100444u;
+    u->mode = kind == 2 ? 0040555u : kind == 3 ? 0120777u : procfs_writable(pp) ? 0100644u : 0100444u;
     u->nlink = kind == 2 ? 2 : 1;
     u->size = size;
     uint32_t h = 5381;
@@ -2472,7 +2484,7 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
     }
 #define HS_FAIL(c, m) do { if (pg) { pg->code = (c); kstrlcpy(pg->err, (m), sizeof(pg->err)); } } while (0)
     kfile_t* f = fd_ref(p, fd);
-    int unwritable = !f || f->type == KF_DIR || f->type == KF_MEM || (f->type == KF_FILE && !(f->flags & (KF_WRITE | KF_APPEND)));
+    int unwritable = !f || f->type == KF_DIR || ((f->type == KF_FILE || f->type == KF_MEM) && !(f->flags & (KF_WRITE | KF_APPEND)));
     kfile_put(f);
     if (unwritable) {
         HS_FAIL(23, "not open for writing");

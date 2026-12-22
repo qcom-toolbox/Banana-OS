@@ -3,7 +3,7 @@
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
 help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
 lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks,
-sched, build (apps/hwinfo).
+sched, build (apps/hwinfo); ifconfig, dhcp, ipv6, toggle6, firewall (apps/netconf), and who may use them.
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
@@ -50,8 +50,30 @@ CHECKS = [                                      # (command, text its output must
     ('lsinput', 'PS/2 controller: present'),
     ('disks', 'CD/DVD'),
     ('sched | grep -c "LONGEST  NAME"', '1'),
+    ('ifconfig', 'inet 10.0.2.15  netmask 255.255.255.0  gateway 10.0.2.2'),
+    ('ifconfig nosuch0; echo rc-$?', 'rc-2'),
+    ('firewall', 'Firewall: off'),
+    ('id -u; echo on > /proc/net/firewall; echo rc-$?', 'rc-1'),            # (a user, not by doas: refused)
+    ('firewall allow tcp 2222', 'allowed in, TCP: 2222'),
+    ('firewall on', 'Firewall: on'),
+    ('firewall log', 'Nothing blocked yet'),
+    ("doas sh -c 'echo nonsense > /proc/net/firewall'; echo rc-$?", 'write error: Invalid argument'),
+    ('echo x > /dev/full', 'write error: No space left on device'),
+    ("doas sh -c 'echo off > /proc/net/firewall'; firewall", 'Firewall: off'),
+    ('kcmd sysadm user add bob 0', 'ok'),
+    ("doas su bob -c 'firewall on'; echo rc-$?; firewall", 'bob is not an administrator'),
+    ("doas su bob -c 'firewall on; dhcp; ifconfig reset; toggle6' 2> /dev/null; firewall; ipv6", 'IPv6: off'),
+    ("doas su bob -c 'echo on > /proc/net/ipv6'; echo rc-$?", 'rc-1'),
+    ('firewall deny tcp 2222', 'allowed in, TCP: none'),
+    ('ipv6 on; ipv6', 'scope link'),
+    ('toggle6', 'IPv6: off'),
+    ('ifconfig 10.0.2.77 gw 10.0.2.2 dns 10.0.2.3', '(static)'),
+    ('ping -c 1 10.0.2.2', ' 0% packet loss'),
+    ('dhcp', 'inet 10.0.2.15'),
+    ('ifconfig priority wifi', 'Network priority: wifi; active: eth0; cards: 1'),
+    ('ifconfig reset', 'back to DHCP'),
     ('neofetch --off | grep CPU', 'Nehalem'),
-    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build; do readlink /bin/$c; done | grep -vc kcmd', '23'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall; do readlink /bin/$c; done | grep -vc kcmd', '28'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

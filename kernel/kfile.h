@@ -67,7 +67,7 @@ typedef struct kfile {
     kpair_t*      pair;            /* KF_PIPE: the lock both ends share (kernel/kfile.c) */
     struct pty*   pty;             /* KF_PTM, KF_PTS */
     int           dev;             /* KF_DEV: KF_DEV_* */
-    char*         path;            /* KF_DIR: its absolute path (kmalloc'd) */
+    char*         path;            /* KF_DIR, KF_MEM open for writing: its absolute path (kmalloc'd) */
     char*         mem;             /* KF_MEM: its text (kmalloc'd) */
     uint32_t      mem_len;
     struct kshm*  shm;             /* KF_SHM */
