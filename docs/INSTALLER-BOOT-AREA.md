@@ -14,8 +14,12 @@ before any disk write, even when the reserved area is larger. The filesystem
 starts after the boot area; MBR entry 2 records its start and size as a Linux
 (0x83) partition. Entry 1 remains the EFI system partition, so BIOS and UEFI
 boot are kept. The destination must also have room for the filesystem and
-the selected files; installation does not reduce the growth margin to fit
-a smaller disk.
+the selected files (768 MiB are kept for them). A disk too small for the area
+with its spare room and the files gets the smallest area the image fits (a
+2 GiB disk: 1 GiB, whatever the image's size); a later image that no longer
+fits it makes the update move the files up, if there is room, or stop before
+anything is written. The installer shows the smallest disk the image on the
+medium needs (`fsdisk_min_disk_mb`) and refuses a smaller one.
 
 The image stream includes the target's filesystem partition entry before
 hashing, comparing or writing. Updates therefore preserve the partition and

@@ -323,6 +323,14 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - `sshd`, `httpd`, `rdpd`, `autologin` (`apps/srvtools`): they ask init for
      the servers and keep `/etc/rc.conf`; `httpd expose` speaks UPnP to the
      router itself;
+   - `diskmgr`, `mkfs.*`, `mount`, `umount`, `fsck`, `swap`, `drop_caches`,
+     `devmgr` (`apps/disktools`): orders to `/proc/diskctl`
+     (`kernel/diskctl.c`), which Disk Management writes too;
+   - `play`, `beep`, `volume`, `mic`, `webcam` (`apps/soundtools`): the sound
+     and camera calls every app has;
+   - `pkg`, `apt` (`apps/pkgtools`): the package calls the App Store makes
+     (the installer itself is still the kernel's: it installs the built-in
+     apps before `init` runs);
    - next, the others that change the system (network, disks, users, packages).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a

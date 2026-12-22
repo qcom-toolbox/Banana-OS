@@ -195,6 +195,13 @@ int main(void) {
 	int pv[2];
 	char v1[3] = "", v2[8] = "";
 	struct iovec iv[2] = { { v1, 2 }, { v2, 7 } };
+	int sfd = open("/tmp/mlibc-sync", O_RDWR | O_CREAT | O_TRUNC, 0600), sd = open("/tmp", O_RDONLY | O_DIRECTORY);
+	CHECK("fsync, fdatasync, syncfs", write(sfd, "x", 1) == 1 && fsync(sfd) == 0 && fdatasync(sfd) == 0 && fsync(sd) == 0 && syncfs(sd) == 0);
+	close(sfd);
+	close(sd);
+	unlink("/tmp/mlibc-sync");
+	CHECK("fsync of a closed descriptor", fsync(sfd) == -1 && errno == EBADF);
+	sync();
 	CHECK("readv", pipe(pv) == 0 && write(pv[1], "abcde", 5) == 5 && readv(pv[0], iv, 2) == 5 && !strcmp(v1, "ab") && !strcmp(v2, "cde"));
 	/* a signal that is pending ends a wait that lets it in (ppoll) */
 	sigset_t usr, none;

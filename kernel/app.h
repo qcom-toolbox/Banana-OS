@@ -133,4 +133,7 @@ int app_spawn_tty_as(uint32_t uid, const char* path, int argc, char** argv, char
  * (64-bit; kernel/app.c, fs_trim and the heap's reclaim): bytes freed */
 uint32_t app_code_trim(uint32_t idle_ms);
 
+/* the calling process is root, or its user (asked on the desktop: kernel/elevate.c) lets it do that */
+int app_may_administer(const char* what);
+
 #endif

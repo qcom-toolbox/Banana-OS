@@ -114,6 +114,256 @@ index d9fa169..b8f1ad9 100644
  }
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
+diff --git a/options/ansi/generic/string.cpp b/options/ansi/generic/string.cpp
+index cb8f070..6951d36 100644
+--- a/options/ansi/generic/string.cpp
++++ b/options/ansi/generic/string.cpp
+@@ -1,5 +1,6 @@
+ #undef _GNU_SOURCE
+ 
++#include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
+ #include <wchar.h>
+@@ -480,124 +481,127 @@ char *strerror(int e) {
+ 	const char *s;
+ 	switch(e) {
+ 	case 0: s = "Success"; break;
+-	case EAGAIN: s = "Operation would block (EAGAIN)"; break;
+-	case EACCES: s = "Access denied (EACCESS)"; break;
+-	case EBADF:  s = "Bad file descriptor (EBADF)"; break;
+-	case EEXIST: s = "File exists already (EEXIST)"; break;
+-	case EFAULT: s = "Access violation (EFAULT)"; break;
+-	case EINTR:  s = "Operation interrupted (EINTR)"; break;
+-	case EINVAL: s = "Invalid argument (EINVAL)"; break;
+-	case EIO:    s = "I/O error (EIO)"; break;
+-	case EISDIR: s = "Resource is directory (EISDIR)"; break;
+-	case ENOENT: s = "No such file or directory (ENOENT)"; break;
+-	case ENOMEM: s = "Out of memory (ENOMEM)"; break;
+-	case ENOTDIR: s = "Expected directory instead of file (ENOTDIR)"; break;
+-	case ENOSYS: s = "Operation not implemented (ENOSYS)"; break;
+-	case EPERM:  s = "Operation not permitted (EPERM)"; break;
+-	case EPIPE:  s = "Broken pipe (EPIPE)"; break;
+-	case ESPIPE: s = "Seek not possible (ESPIPE)"; break;
+-	case ENXIO: s = "No such device or address (ENXIO)"; break;
+-	case ENOEXEC: s = "Exec format error (ENOEXEC)"; break;
+-	case ENOSPC: s = "No space left on device (ENOSPC)"; break;
+-	case ENOTSOCK: s = "Socket operation on non-socket (ENOTSOCK)"; break;
+-	case ENOTCONN: s = "Transport endpoint is not connected (ENOTCONN)"; break;
+-	case EDOM: s = "Numerical argument out of domain (EDOM)"; break;
+-	case EILSEQ: s = "Invalid or incomplete multibyte or wide character (EILSEQ)"; break;
+-	case ERANGE: s = "Numerical result out of range (ERANGE)"; break;
+-	case E2BIG: s = "Argument list too long (E2BIG)"; break;
+-	case EADDRINUSE: s = "Address already in use (EADDRINUSE)"; break;
+-	case EADDRNOTAVAIL: s = "Cannot assign requested address (EADDRNOTAVAIL)"; break;
+-	case EAFNOSUPPORT: s = "Address family not supported by protocol (EAFNOSUPPORT)"; break;
+-	case EALREADY: s = "Operation already in progress (EALREADY)"; break;
+-	case EBADMSG: s = "Bad message (EBADMSG)"; break;
+-	case EBUSY: s = "Device or resource busy (EBUSY)"; break;
+-	case ECANCELED: s = "Operation canceled (ECANCELED)"; break;
+-	case ECHILD: s = "No child processes (ECHILD)"; break;
+-	case ECONNABORTED: s = "Software caused connection abort (ECONNABORTED)"; break;
+-	case ECONNREFUSED: s = "Connection refused (ECONNREFUSED)"; break;
+-	case ECONNRESET: s = "Connection reset by peer (ECONNRESET)"; break;
+-	case EDEADLK: s = "Resource deadlock avoided (EDEADLK)"; break;
+-	case EDESTADDRREQ: s = "Destination address required (EDESTADDRREQ)"; break;
+-	case EDQUOT: s = "Disk quota exceeded (EDQUOT)"; break;
+-	case EFBIG: s = "File too large (EFBIG)"; break;
+-	case EHOSTUNREACH: s = "No route to host (EHOSTUNREACH)"; break;
+-	case EIDRM: s = "Identifier removed (EIDRM)"; break;
+-	case EINPROGRESS: s = "Operation now in progress (EINPROGRESS)"; break;
+-	case EISCONN: s = "Transport endpoint is already connected (EISCONN)"; break;
+-	case ELOOP: s = "Too many levels of symbolic links (ELOOP)"; break;
+-	case EMFILE: s = "Too many open files (EMFILE)"; break;
+-	case EMLINK: s = "Too many links (EMLINK)"; break;
+-	case EMSGSIZE: s = "Message too long (EMSGSIZE)"; break;
+-	case EMULTIHOP: s = "Multihop attempted (EMULTIHOP)"; break;
+-	case ENAMETOOLONG: s = "File name too long (ENAMETOOLONG)"; break;
+-	case ENETDOWN: s = "Network is down (ENETDOWN)"; break;
+-	case ENETRESET: s = "Network dropped connection on reset (ENETRESET)"; break;
+-	case ENETUNREACH: s = "Network is unreachable (ENETUNREACH)"; break;
+-	case ENFILE: s = "Too many open files in system (ENFILE)"; break;
+-	case ENOBUFS: s = "No buffer space available (ENOBUFS)"; break;
+-	case ENODEV: s = "No such device (ENODEV)"; break;
+-	case ENOLCK: s = "No locks available (ENOLCK)"; break;
+-	case ENOLINK: s = "Link has been severed (ENOLINK)"; break;
+-	case ENOMSG: s = "No message of desired type (ENOMSG)"; break;
+-	case ENOPROTOOPT: s = "Protocol not available (ENOPROTOOPT)"; break;
+-	case ENOTEMPTY: s = "Directory not empty (ENOTEMPTY)"; break;
+-	case ENOTRECOVERABLE: s = "Sate not recoverable (ENOTRECOVERABLE)"; break;
+-	case ENOTSUP: s = "Operation not supported (ENOTSUP)"; break;
+-	case ENOTTY: s = "Inappropriate ioctl for device (ENOTTY)"; break;
+-	case EOVERFLOW: s = "Value too large for defined datatype (EOVERFLOW)"; break;
++	case EAGAIN: s = "Resource temporarily unavailable"; break;
++	case EACCES: s = "Permission denied"; break;
++	case EBADF:  s = "Bad file descriptor"; break;
++	case EEXIST: s = "File exists"; break;
++	case EFAULT: s = "Bad address"; break;
++	case EINTR:  s = "Interrupted system call"; break;
++	case EINVAL: s = "Invalid argument"; break;
++	case EIO:    s = "Input/output error"; break;
++	case EISDIR: s = "Is a directory"; break;
++	case ENOENT: s = "No such file or directory"; break;
++	case ENOMEM: s = "Cannot allocate memory"; break;
++	case ENOTDIR: s = "Not a directory"; break;
++	case ENOSYS: s = "Function not implemented"; break;
++	case EPERM:  s = "Operation not permitted"; break;
++	case EPIPE:  s = "Broken pipe"; break;
++	case ESPIPE: s = "Illegal seek"; break;
++	case ENXIO: s = "No such device or address"; break;
++	case ENOEXEC: s = "Exec format error"; break;
++	case ENOSPC: s = "No space left on device"; break;
++	case ENOTSOCK: s = "Socket operation on non-socket"; break;
++	case ENOTCONN: s = "Transport endpoint is not connected"; break;
++	case EDOM: s = "Numerical argument out of domain"; break;
++	case EILSEQ: s = "Invalid or incomplete multibyte or wide character"; break;
++	case ERANGE: s = "Numerical result out of range"; break;
++	case E2BIG: s = "Argument list too long"; break;
++	case EADDRINUSE: s = "Address already in use"; break;
++	case EADDRNOTAVAIL: s = "Cannot assign requested address"; break;
++	case EAFNOSUPPORT: s = "Address family not supported by protocol"; break;
++	case EALREADY: s = "Operation already in progress"; break;
++	case EBADMSG: s = "Bad message"; break;
++	case EBUSY: s = "Device or resource busy"; break;
++	case ECANCELED: s = "Operation canceled"; break;
++	case ECHILD: s = "No child processes"; break;
++	case ECONNABORTED: s = "Software caused connection abort"; break;
++	case ECONNREFUSED: s = "Connection refused"; break;
++	case ECONNRESET: s = "Connection reset by peer"; break;
++	case EDEADLK: s = "Resource deadlock avoided"; break;
++	case EDESTADDRREQ: s = "Destination address required"; break;
++	case EDQUOT: s = "Disk quota exceeded"; break;
++	case EFBIG: s = "File too large"; break;
++	case EHOSTUNREACH: s = "No route to host"; break;
++	case EIDRM: s = "Identifier removed"; break;
++	case EINPROGRESS: s = "Operation now in progress"; break;
++	case EISCONN: s = "Transport endpoint is already connected"; break;
++	case ELOOP: s = "Too many levels of symbolic links"; break;
++	case EMFILE: s = "Too many open files"; break;
++	case EMLINK: s = "Too many links"; break;
++	case EMSGSIZE: s = "Message too long"; break;
++	case EMULTIHOP: s = "Multihop attempted"; break;
++	case ENAMETOOLONG: s = "File name too long"; break;
++	case ENETDOWN: s = "Network is down"; break;
++	case ENETRESET: s = "Network dropped connection on reset"; break;
++	case ENETUNREACH: s = "Network is unreachable"; break;
++	case ENFILE: s = "Too many open files in system"; break;
++	case ENOBUFS: s = "No buffer space available"; break;
++	case ENODEV: s = "No such device"; break;
++	case ENOLCK: s = "No locks available"; break;
++	case ENOLINK: s = "Link has been severed"; break;
++	case ENOMSG: s = "No message of desired type"; break;
++	case ENOPROTOOPT: s = "Protocol not available"; break;
++	case ENOTEMPTY: s = "Directory not empty"; break;
++	case ENOTRECOVERABLE: s = "State not recoverable"; break;
++	case ENOTSUP: s = "Operation not supported"; break;
++	case ENOTTY: s = "Inappropriate ioctl for device"; break;
++	case EOVERFLOW: s = "Value too large for defined data type"; break;
+ #if EOPNOTSUPP != ENOTSUP
+ 	/* these are aliases on the mlibc abi */
+-	case EOPNOTSUPP: s = "Operation not supported (EOPNOTSUP)"; break;
++	case EOPNOTSUPP: s = "Operation not supported"; break;
+ #endif
+-	case EOWNERDEAD: s = "Owner died (EOWNERDEAD)"; break;
+-	case EPROTO: s = "Protocol error (EPROTO)"; break;
+-	case EPROTONOSUPPORT: s = "Protocol not supported (EPROTONOSUPPORT)"; break;
+-	case EPROTOTYPE: s = "Protocol wrong type for socket (EPROTOTYPE)"; break;
+-	case EROFS: s = "Read-only file system (EROFS)"; break;
+-	case ESRCH: s = "No such process (ESRCH)"; break;
+-	case ESTALE: s = "Stale file handle (ESTALE)"; break;
+-	case ETIMEDOUT: s = "Connection timed out (ETIMEDOUT)"; break;
+-	case ETXTBSY: s = "Text file busy (ETXTBSY)"; break;
+-	case EXDEV: s = "Invalid cross-device link (EXDEV)"; break;
+-	case ENODATA: s = "No data available (ENODATA)"; break;
+-	case ETIME: s = "Timer expired (ETIME)"; break;
+-	case ENOKEY: s = "Required key not available (ENOKEY)"; break;
+-	case ESHUTDOWN: s = "Cannot send after transport endpoint shutdown (ESHUTDOWN)"; break;
+-	case EHOSTDOWN: s = "Host is down (EHOSTDOWN)"; break;
+-	case EBADFD: s = "File descriptor in bad state (EBADFD)"; break;
+-	case ENOMEDIUM: s = "No medium found (ENOMEDIUM)"; break;
+-	case ENOTBLK: s = "Block device required (ENOTBLK)"; break;
+-	case ENONET: s = "Machine is not on the network (ENONET)"; break;
+-	case EPFNOSUPPORT: s = "Protocol family not supported (EPFNOSUPPORT)"; break;
+-	case ESOCKTNOSUPPORT: s = "Socket type not supported (ESOCKTNOSUPPORT)"; break;
+-	case ESTRPIPE: s = "Streams pipe error (ESTRPIPE)"; break;
+-	case EREMOTEIO: s = "Remote I/O error (EREMOTEIO)"; break;
+-	case ERFKILL: s = "Operation not possible due to RF-kill (ERFKILL)"; break;
+-	case EBADR: s = "Invalid request descriptor (EBADR)"; break;
+-	case EUNATCH: s = "Protocol driver not attached (EUNATCH)"; break;
+-	case EMEDIUMTYPE: s = "Wrong medium type (EMEDIUMTYPE)"; break;
+-	case EREMOTE: s = "Object is remote (EREMOTE)"; break;
+-	case EKEYREJECTED: s = "Key was rejected by service (EKEYREJECTED)"; break;
+-	case EUCLEAN: s = "Structure needs cleaning (EUCLEAN)"; break;
+-	case EBADSLT: s = "Invalid slot (EBADSLT)"; break;
+-	case ENOANO: s = "No anode (ENOANO)"; break;
+-	case ENOCSI: s = "No CSI structure available (ENOCSI)"; break;
+-	case ENOSTR: s = "Device not a stream (ENOSTR)"; break;
+-	case ETOOMANYREFS: s = "Too many references: cannot splice (ETOOMANYREFS)"; break;
+-	case ENOPKG: s = "Package not installed (ENOPKG)"; break;
+-	case EKEYREVOKED: s = "Key has been revoked (EKEYREVOKED)"; break;
+-	case EXFULL: s = "Exchange full (EXFULL)"; break;
+-	case ELNRNG: s = "Link number out of range (ELNRNG)"; break;
+-	case ENOTUNIQ: s = "Name not unique on network (ENOTUNIQ)"; break;
+-	case ERESTART: s = "Interrupted system call should be restarted (ERESTART)"; break;
+-	case EUSERS: s = "Too many users (EUSERS)"; break;
++	case EOWNERDEAD: s = "Owner died"; break;
++	case EPROTO: s = "Protocol error"; break;
++	case EPROTONOSUPPORT: s = "Protocol not supported"; break;
++	case EPROTOTYPE: s = "Protocol wrong type for socket"; break;
++	case EROFS: s = "Read-only file system"; break;
++	case ESRCH: s = "No such process"; break;
++	case ESTALE: s = "Stale file handle"; break;
++	case ETIMEDOUT: s = "Connection timed out"; break;
++	case ETXTBSY: s = "Text file busy"; break;
++	case EXDEV: s = "Invalid cross-device link"; break;
++	case ENODATA: s = "No data available"; break;
++	case ETIME: s = "Timer expired"; break;
++	case ENOKEY: s = "Required key not available"; break;
++	case ESHUTDOWN: s = "Cannot send after transport endpoint shutdown"; break;
++	case EHOSTDOWN: s = "Host is down"; break;
++	case EBADFD: s = "File descriptor in bad state"; break;
++	case ENOMEDIUM: s = "No medium found"; break;
++	case ENOTBLK: s = "Block device required"; break;
++	case ENONET: s = "Machine is not on the network"; break;
++	case EPFNOSUPPORT: s = "Protocol family not supported"; break;
++	case ESOCKTNOSUPPORT: s = "Socket type not supported"; break;
++	case ESTRPIPE: s = "Streams pipe error"; break;
++	case EREMOTEIO: s = "Remote I/O error"; break;
++	case ERFKILL: s = "Operation not possible due to RF-kill"; break;
++	case EBADR: s = "Invalid request descriptor"; break;
++	case EUNATCH: s = "Protocol driver not attached"; break;
++	case EMEDIUMTYPE: s = "Wrong medium type"; break;
++	case EREMOTE: s = "Object is remote"; break;
++	case EKEYREJECTED: s = "Key was rejected by service"; break;
++	case EUCLEAN: s = "Structure needs cleaning"; break;
++	case EBADSLT: s = "Invalid slot"; break;
++	case ENOANO: s = "No anode"; break;
++	case ENOCSI: s = "No CSI structure available"; break;
++	case ENOSTR: s = "Device not a stream"; break;
++	case ETOOMANYREFS: s = "Too many references: cannot splice"; break;
++	case ENOPKG: s = "Package not installed"; break;
++	case EKEYREVOKED: s = "Key has been revoked"; break;
++	case EXFULL: s = "Exchange full"; break;
++	case ELNRNG: s = "Link number out of range"; break;
++	case ENOTUNIQ: s = "Name not unique on network"; break;
++	case ERESTART: s = "Interrupted system call should be restarted"; break;
++	case EUSERS: s = "Too many users"; break;
+ 
+ #ifdef EIEIO
+-	case EIEIO: s = "Computer bought the farm; OS internal error (EIEIO)"; break;
++	case EIEIO: s = "Computer bought the farm; OS internal error"; break;
+ #endif
+ 
+-	default:
+-		s = "Unknown error code (?)";
++	default: {
++		static thread_local char buf[32];
++		snprintf(buf, sizeof(buf), "Unknown error %d", e);
++		return buf;
++	}
+ 	}
+ 	return const_cast<char *>(s);
+ }
 diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
 index 86146a6..0a501f8 100644
 --- a/options/ansi/generic/time.cpp
@@ -1826,7 +2076,7 @@ index 7febd68..7adc1b5 100644
  
  	int num_q = 1;
 diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
-index 198b2ad..c88849b 100644
+index 198b2ad..2b05060 100644
 --- a/options/posix/generic/netdb.cpp
 +++ b/options/posix/generic/netdb.cpp
 @@ -38,6 +38,30 @@ void openProtoFd(int stayopen) {
@@ -1860,7 +2110,33 @@ index 198b2ad..c88849b 100644
  void resetProtoentStorage() {
  	if (protoentStorage.p_name) {
  		free(protoentStorage.p_name);
-@@ -529,7 +553,7 @@ struct protoent *getprotobyname(const char *name) {
+@@ -211,8 +235,23 @@ void freeaddrinfo(struct addrinfo *ptr) {
+ }
+ 
+ const char *gai_strerror(int code) {
+-	static thread_local char buffer[128];
+-	snprintf(buffer, sizeof(buffer), "Unknown error (%d)", code);
++	switch(code) {
++	case 0: return "Success";
++	case EAI_BADFLAGS: return "Bad value for ai_flags";
++	case EAI_NONAME: return "Name or service not known";
++	case EAI_AGAIN: return "Temporary failure in name resolution";
++	case EAI_FAIL: return "Non-recoverable failure in name resolution";
++	case EAI_NODATA: return "No address associated with hostname";
++	case EAI_FAMILY: return "ai_family not supported";
++	case EAI_SOCKTYPE: return "ai_socktype not supported";
++	case EAI_SERVICE: return "Servname not supported for ai_socktype";
++	case EAI_ADDRFAMILY: return "Address family for hostname not supported";
++	case EAI_MEMORY: return "Memory allocation failure";
++	case EAI_SYSTEM: return "System error";
++	case EAI_OVERFLOW: return "Result too large for supplied buffer";
++	}
++	static thread_local char buffer[32];
++	snprintf(buffer, sizeof(buffer), "Unknown error %d", code);
+ 	return buffer;
+ }
+ 
+@@ -529,7 +568,7 @@ struct protoent *getprotobyname(const char *name) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -1869,7 +2145,7 @@ index 198b2ad..c88849b 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
-@@ -550,7 +574,7 @@ struct protoent *getprotobynumber(int num) {
+@@ -550,7 +589,7 @@ struct protoent *getprotobynumber(int num) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)

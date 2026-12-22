@@ -590,8 +590,19 @@ int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
 }
 
 int Sysdeps<Fsync>::operator()(int fd) {
-	(void)fd;
-	return 0;
+	if (!BANANA_HAS(__banana, fd_sync) || !__banana->fd_sync)
+		return ENOSYS;
+	int r = __banana->fd_sync(fd);
+	return r < 0 ? -r : 0;
+}
+
+// the system's files are one disk: its root, synced, writes it all out
+void Sysdeps<Sync>::operator()() {
+	int fd;
+	if (sysdep<Open>("/", O_RDONLY | O_DIRECTORY, 0, &fd))
+		return;
+	sysdep<Fsync>(fd);
+	sysdep<Close>(fd);
 }
 
 int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct timespec times[2], int flags) {

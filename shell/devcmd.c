@@ -26,6 +26,7 @@
 
 static void say(const char* s) { terminal_writeln(s); }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
 static device_t* scan(int* n) {
     device_t* d = (device_t*)kmalloc(sizeof(device_t) * DEV_MAX);
     if (!d) { say("devmgr: out of memory"); *n = 0; return NULL; }
@@ -92,6 +93,7 @@ static void show(const device_t* d, int idx) {
     if (d->key[0]) { ksnprintf(b, sizeof(b), "  Drive:         %s (lsblk, mount, eject)", d->key); say(b); }
     for (int r = 0; r < d->nres; r++) { ksnprintf(b, sizeof(b), "  %s", d->res[r]); say(b); }
 }
+#endif
 
 #ifndef __x86_64__   /* (64-bit: pciutils' lspci, in ring 3 - ports/pciutils) */
 static int lspci_cb(const pci_dev_t* p, void* ctx) {
@@ -280,6 +282,9 @@ int devcmd_dispatch(int argc, char** argv) {
         }
         return 1;
     }
+#ifdef __x86_64__
+    return 0;                                           /* (devmgr: apps/disktools) */
+#else
     if (strcmp(argv[0], "devmgr") && strcmp(argv[0], "lsdev")) return 0;
     const char* sub = argc > 1 ? argv[1] : "";
     if (!strcmp(sub, "gui")) {
@@ -316,4 +321,5 @@ int devcmd_dispatch(int argc, char** argv) {
     } else say("usage: devmgr [-c | show N|NAME | problems | rescan | eject DRIVE | gui]   lspci [-v] [-n]");
     kfree(d);
     return 1;
+#endif
 }

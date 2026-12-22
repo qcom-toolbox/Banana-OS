@@ -59,7 +59,7 @@ checks = [
     ('devmgmt.msc: the same window', 'dm-apps 1' in text),
     ('keys reach it; Esc closes it', 'after-keys 1' in text and 'after-esc 0' in text),
     ('devmgr eject usb0: safe to remove', re.search(r'usb0: safe to remove', text) is not None),
-    ('devmgr eject: an unknown drive', 'usage: devmgr eject DRIVE' in text),
+    ('devmgr eject: an unknown drive', 'devmgr: no such drive' in text),
     ('settings screen: Settings opens', re.search(r'settings-win [1-9]', text) is not None),
 ]
 bad = 0

@@ -676,11 +676,12 @@ int repo_install(const char* name, int reinstall, repo_log_t log, void* ctx, cha
 
 /* ── upgrades, removal ───────────────────────────────────────────── */
 
-static pkg_info_t g_inst[64];
+#define INST_MAX 256
+static pkg_info_t g_inst[INST_MAX];
 
 int repo_upgradable(void) {
-    int n = pkg_list(g_inst, 64), up = 0;
-    for (int i = 0; i < n && i < 64; i++) {
+    int n = pkg_list(g_inst, INST_MAX), up = 0;
+    for (int i = 0; i < n && i < INST_MAX; i++) {
         const repo_pkg_t* c = repo_candidate(g_inst[i].name);
         if (c && repo_vercmp(c->version, g_inst[i].version) > 0) up++;
     }
@@ -689,9 +690,9 @@ int repo_upgradable(void) {
 
 int repo_upgrade(repo_log_t log, void* ctx, char* msg, int mcap) {
     if (lock(msg, mcap)) return -1;
-    static pkg_info_t inst[64];
-    int n = pkg_list(inst, 64), done = 0, failed = 0;
-    for (int i = 0; i < n && i < 64; i++) {
+    static pkg_info_t inst[INST_MAX];
+    int n = pkg_list(inst, INST_MAX), done = 0, failed = 0;
+    for (int i = 0; i < n && i < INST_MAX; i++) {
         const repo_pkg_t* c = repo_candidate(inst[i].name);
         if (!c || repo_vercmp(c->version, inst[i].version) <= 0) continue;
         say(log, ctx, "%s: %s -> %s", inst[i].name, inst[i].version, c->version);
@@ -734,9 +735,9 @@ static void mark_needed(const char* name, char* needed, int n, int depth) {
 
 int repo_autoremove(repo_log_t log, void* ctx, char* msg, int mcap) {
     if (lock(msg, mcap)) return -1;
-    int n = pkg_list(g_inst, 64);
-    if (n > 64) n = 64;
-    char needed[64];
+    int n = pkg_list(g_inst, INST_MAX);
+    if (n > INST_MAX) n = INST_MAX;
+    char needed[INST_MAX];
     for (int i = 0; i < n; i++) needed[i] = !repo_is_auto(g_inst[i].name);
     for (int i = 0; i < n; i++) if (needed[i]) mark_needed(g_inst[i].name, needed, n, 0);
     int removed = 0;

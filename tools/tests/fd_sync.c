@@ -59,10 +59,10 @@ int main(void) {
     backend_rc=FSDISK_ERR_FROZEN; CHECK(a_fd_sync(3) == -16);
     backend_rc=0; installed=0; int live_calls=calls;
     CHECK(a_fd_sync(3) == 0 && calls == live_calls && files[0].pos == 42);
-    file.mnt=2; CHECK(a_fd_sync(3) == -38 && calls == live_calls); file.mnt=0;
+    file.mnt=2; CHECK(a_fd_sync(3) == 0 && calls == live_calls); file.mnt=0;    /* (a mounted volume: written through) */
     installed=1;
-    file.mnt=2; CHECK(a_fd_sync(3) == -38); file.mnt=0;
     int before=calls;
+    file.mnt=2; CHECK(a_fd_sync(3) == 0 && calls == before); file.mnt=0;
     for (int kind=KF_SOCK; kind<=KF_DEV; kind++) {
         files[1]=(kfile_t){.type=kind,.refs=1}; fds[4]=&files[1];
         CHECK(a_fd_sync(4) == -22 && files[1].refs == 1);
@@ -72,7 +72,7 @@ int main(void) {
     CHECK(a_fd_sync(5) == -9); dir.used=1; CHECK(a_fd_sync(5) == 0);
     installed=0; live_calls=calls;
     CHECK(a_fd_sync(5) == 0 && calls == live_calls);
-    dir.mnt=1; CHECK(a_fd_sync(5) == -38 && calls == live_calls); dir.mnt=0; installed=1;
+    dir.mnt=1; CHECK(a_fd_sync(5) == 0 && calls == live_calls); dir.mnt=0; installed=1;
     files[2].path="/deleted"; CHECK(a_fd_sync(5) == -9);
     api.size=__builtin_offsetof(banana_api_t,fd_sync);
     CHECK(sdk_fsync(3)==-1 && errno==ENOSYS);

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef __x86_64__                                  /* (64-bit: apps/pkgtools) */
 #include "aptcmd.h"
 #include "../gui/terminal.h"
 #include "../kernel/kstring.h"
@@ -214,3 +215,4 @@ void cmd_apt(int argc, char** argv) {
         else fail(msg);
     } else usage();
 }
+#endif

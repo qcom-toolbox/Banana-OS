@@ -61,6 +61,8 @@ int fsdisk_find_target(ata_disk_t* out);
  * of the FSDISK_ERR_* codes above on failure. */
 int fsdisk_install(void);
 /* the same onto the disk chosen (several disks: the installer asks which) */
+/* the smallest disk (MB) the image on the CD or stick can be installed on; 0: no image found */
+uint32_t fsdisk_min_disk_mb(void);
 int fsdisk_install_to(const ata_disk_t* target);
 /* the hard disks one could install on (not CD/DVD drives): how many */
 int fsdisk_targets(ata_disk_t* out, int max);

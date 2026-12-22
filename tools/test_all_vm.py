@@ -26,7 +26,7 @@ RUNS = {
 
 
 # name -> a folder the image must have, or the test is skipped (not failed)
-NEEDS = {'ladybird': '/ladybird'}                # (an image made with LADYBIRD_DIR)
+NEEDS = {'ladybird': '/system/apps/ladybird'}                # (an image made with LADYBIRD_DIR)
 
 
 def image_has(iso, path):

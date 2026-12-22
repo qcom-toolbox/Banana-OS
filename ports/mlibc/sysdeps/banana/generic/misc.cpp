@@ -133,6 +133,7 @@ int Sysdeps<SetHostname>::operator()(const char *buffer, size_t bufsize) {
 // (the system has no advisory locks: every lock is granted)
 int Sysdeps<Flock>::operator()(int, int) { return 0; }
 int Sysdeps<Fdatasync>::operator()(int fd) { return sysdep<Fsync>(fd); }
+int Sysdeps<Syncfs>::operator()(int fd) { return sysdep<Fsync>(fd); }
 int Sysdeps<Fadvise>::operator()(int, off_t, off_t, int) { return 0; }
 
 int Sysdeps<Fallocate>::operator()(int fd, off_t offset, size_t size) {

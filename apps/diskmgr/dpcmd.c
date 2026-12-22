@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Disk Management's disks in ring 3: fs/diskpart.c's calls for
- * diskmgr.c - the list from /proc/diskscan, each change the `diskmgr`
- * command (shell/diskcmd.c) run as this app's user: the kernel asks for an
- * administrator's rights (kernel/elevate.c) and says why it failed. */
+ * diskmgr.c and apps/disktools - the list from /proc/diskscan, each change
+ * an order to /proc/diskctl (kernel/diskctl.h): the kernel asks this app's
+ * user for an administrator's rights, and says why it failed. */
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,6 @@
 #include "types.h"
 #include "kstring.h"
 #include "diskpart.h"
-#include "kport.h"
 
 void dp_size_text(uint64_t b, char* out, int cap) {     /* (as fs/diskpart.c's) */
     if (b >= ((uint64_t)1 << 40)) ksnprintf(out, (size_t)cap, "%u.%u TB", (uint32_t)(b >> 40), (uint32_t)(((b >> 30) & 1023) * 10 / 1024));
@@ -105,90 +105,62 @@ int dp_rescan(dp_disk_t* d) {
     return r;
 }
 
-/* runs a `diskmgr ...` line; 0, or -1 with why in err (its words, or the
- * kernel's "an administrator's rights are needed...") */
-static int run(char* out, int ocap, char* err, int ecap, const char* fmt, ...) __attribute__((format(printf, 5, 6)));
-static int run(char* out, int ocap, char* err, int ecap, const char* fmt, ...) {
-    char line[200];
+/* an order to /proc/diskctl (kernel/diskctl.h): 0, or -1. What it said, or
+ * why not, in out */
+int dp_order(char* out, int cap, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+int dp_order(char* out, int cap, const char* fmt, ...) {
+    char line[256];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(line, sizeof(line), fmt, ap);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
-    int st = kport_cmd_out(out, ocap, "%s", line);
-    /* its first line that says what went wrong */
-    const char* bad = strstr(out, "diskmgr: ");
-    if (!bad) bad = strstr(out, "rights are needed");
-    if (!bad && st == 0) { if (err && ecap) err[0] = 0; return 0; }
-    if (!bad) bad = out[0] ? out : "it did not work";
-    if (!strncmp(bad, "diskmgr: ", 9)) bad += 9;
-    else if (strstr(out, "rights are needed")) bad = out;        /* (the whole line: "diskmgr: an administrator's...") */
-    if (err && ecap) {
-        kstrlcpy(err, bad, (size_t)ecap);
-        char* nl = strchr(err, '\n');
-        if (nl) *nl = 0;
+    out[0] = 0;
+    int fd = n < (int)sizeof(line) ? open("/proc/diskctl", O_WRONLY) : -1;
+    int ok = fd >= 0 && write(fd, line, (size_t)n) == n, e = errno;
+    if (fd >= 0) close(fd);
+    if (!ok && (fd < 0 || e == EPERM || e == EINVAL)) {
+        kstrlcpy(out, e == EPERM ? "an administrator's rights are needed" : "that cannot be done", (size_t)cap);
+        return -1;
     }
-    return -1;
+    char* t = read_all("/proc/diskctl");
+    char* s = t ? strchr(t, '\n') : NULL;
+    if (s && atoi(t) == (int)getpid()) kstrlcpy(out, s + 1, (size_t)cap);
+    free(t);
+    if (!ok) {
+        size_t k = strlen(out);
+        if (k && out[k - 1] == '\n') out[k - 1] = 0;
+        if (!k) kstrlcpy(out, "it did not work", (size_t)cap);
+    }
+    return ok ? 0 : -1;
 }
 
-static void part_arg(const dp_disk_t* d, int number, char* out, int cap) {
-    if (number > 0) ksnprintf(out, (size_t)cap, "%sp%d", d->name, number);
-    else kstrlcpy(out, d->name, (size_t)cap);
+/* what an order's caller gets: why it failed, and the disk read again */
+static int done(dp_disk_t* d, int r, const char* said, char* err, int ecap) {
+    if (err && ecap > 0) kstrlcpy(err, r ? said : "", (size_t)ecap);
+    dp_rescan(d);
+    return r;
 }
+#define ORDER(...) char o[1024]; int r = dp_order(o, sizeof(o), __VA_ARGS__); return done(d, r, o, err, ecap)
 static const char* fs_word(int fs) { return fs == DP_EXFAT ? "exfat" : "fat32"; }
 
-int dp_init(dp_disk_t* d, int scheme, char* err, int ecap) {
-    char o[2048];
-    int r = run(o, sizeof(o), err, ecap, "diskmgr init %s %s -y", d->name, scheme == DP_GPT ? "gpt" : "mbr");
-    dp_rescan(d);
-    return r;
-}
+int dp_init(dp_disk_t* d, int scheme, char* err, int ecap) { ORDER("init %s %s", d->name, scheme == DP_GPT ? "gpt" : "mbr"); }
 
 int dp_create(dp_disk_t* d, int gap, uint32_t sectors, int fs, const char* label, int* number, char* err, int ecap) {
-    char o[2048], size[24];
-    if (sectors) ksnprintf(size, sizeof(size), "%uM", sectors / 2048u); else kstrlcpy(size, "all", sizeof(size));
-    int r = label && label[0] ? run(o, sizeof(o), err, ecap, "diskmgr create %s %s %s free%d \"%s\" -y", d->name, size, fs_word(fs), gap + 1, label)
-                              : run(o, sizeof(o), err, ecap, "diskmgr create %s %s %s free%d -y", d->name, size, fs_word(fs), gap + 1);
+    char o[1024];
+    int r = dp_order(o, sizeof(o), "create %s %d %u %s %s", d->name, gap, (unsigned)sectors, fs_word(fs), label ? label : "");
     if (!r && number) {                              /* "created usb0p2" */
-        const char* c = strstr(o, "created ");
-        const char* p = c ? strrchr(c, 'p') : NULL;
+        const char* p = strrchr(o, 'p');
         *number = p ? atoi(p + 1) : 0;
     }
-    dp_rescan(d);
-    return r;
+    return done(d, r, o, err, ecap);
 }
 
 int dp_format(dp_disk_t* d, int number, int fs, const char* label, char* err, int ecap) {
-    char o[2048], pa[24];
-    part_arg(d, number, pa, sizeof(pa));
-    int r = label && label[0] ? run(o, sizeof(o), err, ecap, "diskmgr format %s %s \"%s\" -y", pa, fs_word(fs), label)
-                              : run(o, sizeof(o), err, ecap, "diskmgr format %s %s -y", pa, fs_word(fs));
-    dp_rescan(d);
-    return r;
+    ORDER("format %s %d %s %s", d->name, number, fs_word(fs), label ? label : "");
 }
-
-int dp_delete(dp_disk_t* d, int number, char* err, int ecap) {
-    char o[2048], pa[24];
-    part_arg(d, number, pa, sizeof(pa));
-    int r = run(o, sizeof(o), err, ecap, "diskmgr delete %s -y", pa);
-    dp_rescan(d);
-    return r;
-}
-
-int dp_mount(dp_disk_t* d, int number, char* err, int ecap) {
-    char o[2048], pa[24];
-    part_arg(d, number, pa, sizeof(pa));
-    int r = run(o, sizeof(o), err, ecap, "diskmgr mount %s", pa);
-    dp_rescan(d);
-    return r;
-}
-
-int dp_unmount(dp_disk_t* d, int number, char* err, int ecap) {
-    char o[2048], pa[24];
-    part_arg(d, number, pa, sizeof(pa));
-    int r = run(o, sizeof(o), err, ecap, "diskmgr unmount %s", pa);
-    dp_rescan(d);
-    return r;
-}
+int dp_delete(dp_disk_t* d, int number, char* err, int ecap) { ORDER("delete %s %d", d->name, number); }
+int dp_mount(dp_disk_t* d, int number, char* err, int ecap) { ORDER("mount %s %d", d->name, number); }
+int dp_unmount(dp_disk_t* d, int number, char* err, int ecap) { ORDER("unmount %s %d", d->name, number); }
 
 /* the disks or the USB devices changed (/proc/devgen: drivers/devices.c) */
 uint32_t dp_generation(void) {

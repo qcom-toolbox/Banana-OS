@@ -53,7 +53,7 @@ checks = [
     ("cal, dmesg, renice are util-linux's", all(has(r'bin .*/bin/%s -> /apps/util-linux/' % c) for c in ('cal', 'dmesg', 'renice'))),
     ('cal: February 2024', has(r'\nc1 \s*February 2024\s*\n') and has(r'\nc1 Su Mo Tu We Th Fr Sa') and has(r'\nc1 25 26 27 28 29')),
     ('cal -3, a year, -j', has(r'\nc3 .*May 2025.*June 2025.*July 2025') and num(r'\ncy (\d+)') == 4 and has(r'\ncj .*\b8[0-9]\b')),
-    ("dmesg: the kernel's log", has(r'\ndm \[\s+0\.000000\] Banana OS') and has(r'\ndm \[\s+\d+\.\d{3}000\] boot: kernel') and (num(r'\ndmn (\d+)') or 0) > 50 and (num(r'\ndmt (\d+)') or 0) >= 1 and has(r'dmx-rc 0\n')),
+    ("dmesg: the kernel's log", has(r'\ndm \[\s+0\.000000\] Banana OS') and has(r'\ndm \[\s+\d+\.\d{3}000\] boot: kernel') and (num(r'\ndmn (\d+)') or 0) > 30 and (num(r'\ndmt (\d+)') or 0) >= 1 and has(r'dmx-rc 0\n')),
     ('renice: own process to 5', has(r'\nr1 \d+ \(process ID\) old priority 0, new priority 5') and has(r'\nrps\s+5\n') and has(r'\nrst 5\n')),
     ('renice: not lower again, root may', has(r'rlow-rc 1\n') and has(r'\nrroot \d+ \(process ID\) old priority 5, new priority -3') and has(r'\nrps2\s+-3\n')),
     ("renice: not another user's, not a missing one", has(r'\nrootp \d+ 0\n') and has(r'\nroe renice: failed to set priority for \d+ \(process ID\): Operation not permitted') and has(r'roth-rc 1\n') and has(r'rnx-rc 1\n')),

@@ -138,6 +138,8 @@ struct BananaSysdepTags :
 	MemfdCreate,
 	VmRemap,
 	Fsync,
+	Sync,
+	Syncfs,
 	Utimensat,
 	Umask,
 	Fork,

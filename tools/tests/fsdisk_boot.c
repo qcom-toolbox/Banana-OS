@@ -49,6 +49,17 @@ int main(void) {
     CHECK(boot_install_base(image_max)==BOOT_MAX_LBA);
     CHECK(!boot_install_base(image_max+1));
     CHECK(!boot_install_base(~0u));
+    /* a disk with room: the area with its spare; one without: the smallest the image fits */
+    uint32_t big=919u*1024*1024, gib=2u*1024*1024, room=FILES_ROOM_SECT+DISK_TAIL_SECT;
+    CHECK(boot_base_on(16ull*gib,big)==BOOT_MAX_LBA);
+    CHECK(boot_base_on((uint64_t)BOOT_MAX_LBA+room,big)==BOOT_MAX_LBA);
+    CHECK(boot_base_on((uint64_t)BOOT_MAX_LBA+room-1,big)==BOOT_INSTALL_LBA);
+    CHECK(boot_base_on(2ull*gib,big)==BOOT_INSTALL_LBA);
+    CHECK(boot_base_on(gib,164177920u)==BOOT_INSTALL_LBA);
+    CHECK(!boot_base_on(2ull*gib,image_max+1));
+    CHECK(boot_min_disk_mb(big)==1024u+room/2048u);
+    CHECK(boot_min_disk_mb(164177920u)==1024u+room/2048u);
+    CHECK(!boot_min_disk_mb(image_max+1));
     CHECK(boot_image_fits(BOOT_LEGACY_LBA,134184960u));
     CHECK(!boot_image_fits(BOOT_LEGACY_LBA,134184961u));
     CHECK(boot_image_fits(BOOT_MIN_LBA,boot_table_lba(BOOT_MIN_LBA)*512u));

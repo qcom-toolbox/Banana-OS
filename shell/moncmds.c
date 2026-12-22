@@ -22,11 +22,14 @@
 #include "../gui/gui.h"
 #include "../kernel/kptest.h"
 
+#ifndef __x86_64__
 static int has_opt(int argc, char** argv, const char* opt) {
     for (int i = 1; i < argc; i++) if (strcmp(argv[i], opt) == 0) return 1;
     return 0;
 }
+#endif
 
+#ifndef __x86_64__
 /* 1.2G, 340M, 12K, 512B - like `df -h` */
 static void human(uint64_t b, char* out, int cap) {
     static const char unit[] = "BKMGTP";
@@ -43,6 +46,7 @@ static void amount(uint64_t bytes, int shift, char* out, int cap) {
     if (shift < 0) human(bytes, out, cap);
     else ksnprintf(out, (size_t)cap, "%llu", (unsigned long long)(bytes >> shift));
 }
+#endif
 
 /* free: on the 64-bit system a program in ring 3 (apps/procps, /proc/meminfo) */
 #ifndef __x86_64__
@@ -93,6 +97,7 @@ static void cmd_free(int argc, char** argv) {
 
 #endif /* !__x86_64__ */
 
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
 /* ── swap: compressed memory (kernel/zswap.c) ───────────────────── */
 
 static void cmd_swap(int argc, char** argv) {
@@ -135,6 +140,7 @@ static void cmd_swap(int argc, char** argv) {
     terminal_writeln("   the oldest compressed ones go to the disk when that is not enough)");
 }
 
+#endif
 /* df: on the 64-bit system coreutils' in ring 3 (statfs: fs_statfs) */
 #ifndef __x86_64__
 /* ── df: where the disk space is ──────────────────────────────────── */
@@ -615,7 +621,9 @@ int moncmd_dispatch(const char* line) {
 #ifndef __x86_64__
     if (strcmp(argv[0], "free") == 0) { cmd_free(argc, argv); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
     if (strcmp(argv[0], "swap") == 0) { cmd_swap(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(argv[0], "df") == 0) { cmd_df(argc, argv); return 1; }
 #endif

@@ -203,6 +203,7 @@ static void cmd_stat(int argc, char** argv) {
     }
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
 static void say(const char* line) {
     terminal_write("  ");
     terminal_writeln(line);
@@ -240,6 +241,7 @@ static void cmd_fsck(int argc, char** argv) {
     }
 }
 
+#endif
 /* zip / unzip: on the 64-bit system Info-ZIP's in ring 3 (ports/infozip) */
 #ifndef __x86_64__
 /* ── zip / unzip (kernel/zip.c) ──────────────────────────────────── */
@@ -447,7 +449,9 @@ int fscmd_dispatch(const char* line) {
     else if (strcmp(argv[0], "ln") == 0) cmd_ln(argc, argv);
     else if (strcmp(argv[0], "readlink") == 0) cmd_readlink(argc, argv);
     else if (strcmp(argv[0], "stat") == 0) cmd_stat(argc, argv);
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
     else if (strcmp(argv[0], "fsck") == 0 || strcmp(argv[0], "e2fsck") == 0) cmd_fsck(argc, argv);
+#endif
 #ifndef __x86_64__
     else if (strcmp(argv[0], "zip") == 0) cmd_zip(argc, argv);
     else if (strcmp(argv[0], "unzip") == 0) cmd_unzip(argc, argv);

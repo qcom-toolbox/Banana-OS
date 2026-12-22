@@ -1014,8 +1014,14 @@ void appwin_fkey(int k) {
     awin_t* w = front();
     if (!w) return;
     int c = KEYF_CODE(k), key = 0;
-    if (c >= KEYF_F1 && c < KEYF_F1 + 12) key = BANANA_KEY_F1 + (c - KEYF_F1);
-    else if (c == KEYF_PLAY) key = BANANA_KEY_PLAY;
+    int mods = ((k & KEYF_SHIFT) ? BANANA_MOD_SHIFT : 0) | ((k & KEYF_CTRL) ? BANANA_MOD_CTRL : 0) | ((k & KEYF_ALT) ? BANANA_MOD_ALT : 0);
+    if (c == KEYF_MENU) { c = KEYF_F1 + 9; mods = BANANA_MOD_SHIFT; }            /* the Menu key: Shift+F10 */
+    if (c >= KEYF_F1 && c < KEYF_F1 + 12) {
+        banana_event_t ev = { .type = BANANA_EV_KEY, .key = BANANA_KEY_F1 + (c - KEYF_F1), .buttons = KEY_MODS_MARK | mods };
+        push(w, &ev);
+        return;
+    }
+    if (c == KEYF_PLAY) key = BANANA_KEY_PLAY;
     else if (c == KEYF_STOP) key = BANANA_KEY_STOP;
     else if (c == KEYF_NEXT) key = BANANA_KEY_NEXT;
     else if (c == KEYF_PREV) key = BANANA_KEY_PREV;

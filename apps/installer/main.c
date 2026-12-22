@@ -273,7 +273,7 @@ static void draw_welcome(void) {
         if (g_sel < 0) {
             label(x, ly, _("Click the disk Banana OS goes on."), C_DIM);
         } else if (!disk_big_enough()) {
-            label(x, ly, _("This disk is too small: Banana OS needs at least 160 MB."), C_ERR);
+            label(x, ly, _("This disk is too small for Banana OS."), C_ERR);
         } else if (g_has_install) {
             label(x, ly, _("Update it with this CD and keep its files, settings and password,"), C_DIM);
             label(x, ly + 16, _("or erase the disk and install from scratch."), C_DIM);

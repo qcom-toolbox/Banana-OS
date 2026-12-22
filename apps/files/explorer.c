@@ -959,6 +959,53 @@ static const char* line_of(const char* out, const char* key) {
     return NULL;
 }
 
+#ifdef __x86_64__
+/* what Info-ZIP's unzip says, line by line */
+typedef struct { int files, dirs, bad; char why[100]; } unzip_t;
+static void unzip_said(void* ctx, const char* s) {
+    unzip_t* u = (unzip_t*)ctx;
+    const char* w = s;
+    while (*w == ' ') w++;
+    if (!strncmp(w, "inflating: ", 11) || !strncmp(w, "extracting: ", 12) || !strncmp(w, "linking: ", 9)) u->files++;
+    else if (!strncmp(w, "creating: ", 10)) u->dirs++;
+    else if (!strncmp(w, "skipping: ", 10)) u->bad++;
+    if (strstr(s, "End-of-central-directory") || strstr(s, "zipfile directory")) kstrlcpy(u->why, "not a ZIP file", sizeof(u->why));
+    else if (strstr(s, "unable to get password") || strstr(s, "incorrect password")) kstrlcpy(u->why, "it has a password", sizeof(u->why));
+    else if (!u->why[0] && (strstr(s, "error:") || strstr(s, "cannot create") || strstr(s, "write error"))) kstrlcpy(u->why, w, sizeof(u->why));
+}
+static void unzip_name(void* ctx, const char* s) { if (*s && s[strlen(s) - 1] != '/') ++*(int*)ctx; }
+
+static void extract_zip(const char* path, const char* name, int here) {
+    char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[160];
+    if (here) kstrlcpy(dest, g_path, sizeof(dest));
+    else { stem_of(name, 0, stem, sizeof(stem)); free_name(stem, "", dest, sizeof(dest)); }
+    set_status(_("Extracting..."));
+    int held = 0;
+    char* const list[] = { "unzip", "-Z", "-1", (char*)path, NULL };
+    kport_run(list, NULL, unzip_name, &held);
+    /* -n: what is there stays; -P: a protected archive is not asked about
+     * (a password that starts with - is none to unzip: an error, for every archive) */
+    unzip_t u = { 0 };
+    char* const argv[] = { "unzip", "-n", "-P", "none", (char*)path, "-d", dest, NULL };
+    int st = kport_run(argv, NULL, unzip_said, &u);
+    if (st < 0 || (st > 1 && !u.files && !u.dirs)) {
+        if (!here && fx_is_dir(dest) && fx_count(dest) == 0) fileops_delete(dest);
+        scan();
+        ksnprintf(msg, sizeof(msg), "Could not extract \"%s\": %s", name, u.why[0] ? u.why : st < 0 ? "unzip did not start" : "unzip failed");
+        set_status_c(msg, 1);
+        return;
+    }
+    if (here) scan();
+    else go(dest);
+    int n = u.files, left = held > n ? held - n : 0;
+    if (left)
+        ksnprintf(msg, sizeof(msg), "Extracted %d file%s, not %d other%s: %s", n, n == 1 ? "" : "s", left, left == 1 ? "" : "s",
+                  u.why[0] ? u.why : "already there");
+    else
+        ksnprintf(msg, sizeof(msg), "Extracted %d file%s and %d folder%s from \"%s\"", n, n == 1 ? "" : "s", u.dirs, u.dirs == 1 ? "" : "s", name);
+    set_status_c(msg, st > 1);
+}
+#else
 static void extract_zip(const char* path, const char* name, int here) {
     char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[160], qz[FS_PATH_LEN + 4], qd[FS_PATH_LEN + 4];
     static char out[4096];
@@ -991,8 +1038,55 @@ static void extract_zip(const char* path, const char* name, int here) {
         ksnprintf(msg, sizeof(msg), "Extracted %d file%s and %d folder%s from \"%s\"", n, n == 1 ? "" : "s", dirs, dirs == 1 ? "" : "s", name);
     set_status_c(msg, failed != 0);
 }
+#endif
 
 /* the selected items into a new archive here, named after the one right-clicked */
+#ifdef __x86_64__
+static void zip_said(void* ctx, const char* s) {
+    if (strstr(s, "zip error:")) kstrlcpy((char*)ctx, strstr(s, "zip error:") + 11, 100);
+}
+static void zip_totals(void* ctx, const char* s) {
+    unsigned long long* v = (unsigned long long*)ctx;
+    sscanf(s, "%llu file%*[^,], %llu bytes uncompressed, %llu", &v[0], &v[1], &v[2]);
+}
+
+static void compress_selected(void) {
+    static char names[64][FS_PATH_LEN];
+    char* argv[70];
+    int n = marked_paths(names, 64);
+    if (!n || g_sel < 0) return;
+    char stem[FS_NAME_LEN], zp[FS_PATH_LEN], msg[160], why[100] = "";
+    stem_of(item_name(&g_items[g_sel]), g_items[g_sel].is_dir, stem, sizeof(stem));
+    free_name(stem, ".zip", zp, sizeof(zp));
+    int k = 0;
+    argv[k++] = "zip"; argv[k++] = "-r"; argv[k++] = "-q"; argv[k++] = zp;
+    for (int i = 0; i < n; i++) {                              /* "./name": from this folder, whatever it starts with */
+        char* s = strrchr(names[i], '/');
+        if (s == names[i]) { memmove(s + 1, s, strlen(s) + 1); s++; }
+        s[-1] = '.';
+        argv[k++] = s - 1;
+    }
+    argv[k] = NULL;
+    set_status(_("Compressing..."));
+    int st = kport_run(argv, g_path, zip_said, why);
+    scan();
+    unsigned long long tot[3] = { 0 };
+    char* const list[] = { "unzip", "-Z", "-t", zp, NULL };
+    if (st == 0 || st == 18) kport_run(list, NULL, zip_totals, tot);      /* (18: a file could not be read, the others are in) */
+    if (!tot[0]) {
+        ksnprintf(msg, sizeof(msg), "Could not make the ZIP file: %s", why[0] ? why : "the zip command failed");
+        set_status_c(msg, 1);
+        return;
+    }
+    const char* zn = strrchr(zp, '/') + 1;
+    select_name(zn);
+    char a[24], b[24];
+    human_size(tot[1], a, sizeof(a));
+    human_size(tot[2], b, sizeof(b));
+    ksnprintf(msg, sizeof(msg), "Made \"%s\": %llu item%s, %s -> %s%s", zn, tot[0], tot[0] == 1 ? "" : "s", a, b, st ? " - some could not be read" : "");
+    set_status_c(msg, st != 0);
+}
+#else
 static void compress_selected(void) {
     static char paths[64][FS_PATH_LEN];
     int n = marked_paths(paths, 64);
@@ -1037,6 +1131,7 @@ static void compress_selected(void) {
     ksnprintf(msg, sizeof(msg), "Made \"%s\": %u file%s, %s -> %s", zn, files, files == 1 ? "" : "s", a, b);
     set_status(msg);
 }
+#endif
 
 /* ── menus ────────────────────────────────────────────────────────── */
 

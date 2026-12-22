@@ -44,6 +44,10 @@ cmds = [
     'diskmgr create usb0 all fat32 BACK -y', 'echo "after-create $(grep -c "^part " /proc/diskscan)"',
     'adduser --no-password alice', 'su -c "diskmgr delete usb0p1 -y" alice',
     'echo "after-alice $(grep -c "^part " /proc/diskscan)"',
+    'umount usb0; echo "um-$?"', 'mount | grep usb0', 'mount usb0p1 /mnt/here && echo hi > /mnt/here/t && cat /mnt/here/t', 'umount /mnt/here; echo "um2-$?"',
+    'umount /home 2>&1; echo "um3-$?"', 'su -c "mount usb0p1" alice', 'diskmgr format usb0p1 exfat "TWO WORDS"', 'diskmgr format usb0p1 exfat "TWO WORDS" -y',
+    'mkfs.fat -n STICK usb0p1', 'diskmgr init usb0 gpt -y', 'diskmgr create usb0 20M exfat A -y', 'mkfs.exfat usb0p9 2>&1; echo "mk-$?"',
+    'su -c "echo delete usb0 1 > /proc/diskctl" alice; echo "order-$?"', 'diskmgr list | tail -4', 'echo "last $(grep -c "^part " /proc/diskscan)"',
 ]
 qemu = ['-accel', 'tcg,thread=multi', '-smp', a.smp, '-m', '2G', '-vga', 'std', '-device', 'qemu-xhci',
         '-drive', f'if=none,id=stick,format=raw,file={stick}', '-device', 'usb-storage,drive=stick',
@@ -67,6 +71,15 @@ checks = [
     ('keys: Down, Del, Enter delete the volume', before >= 1 and after == before - 1),
     ('Esc closes it', 'after-esc 0' in text),
     ('the CLI makes it again', again == before),
+    ('umount a drive, mount says so', 'um-0' in text and re.search(r'usb0: .* unmounted \(', text) is not None),
+    ('mount in a folder, a file there', 'usb0p1: mounted at /mnt/here' in text and re.search(r'^\s*hi$', text, re.M) is not None and 'um2-0' in text),
+    ('umount: not a drive', 'umount: not a mounted drive' in text and 'um3-1' in text),
+    ('anyone may mount', re.search(r'usb0p1: mounted at /mnt/(?!here)', text) is not None),
+    ('format: asks for -y, then a label with a space', 'add -y to go ahead' in text and re.search(r'exFAT +TWO WORDS', text) is not None),
+    ('mkfs.fat', 'formatted as FAT32' in text),
+    ('init gpt, create', 'new partition table written' in text and re.search(r'usb0p1 +20 MB +exFAT +A ', text) is not None),
+    ('mkfs: no such partition', 'mk-1' in text),
+    ('an order from no administrator: refused', 'order-1' in text and 'last %d' % again in text),
     ('not an administrator: refused', 'alice is not an administrator' in text and alice == again),
 ]
 bad = 0

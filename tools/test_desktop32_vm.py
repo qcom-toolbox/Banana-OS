@@ -28,15 +28,14 @@ for f in (sock, log):
     if f.exists(): f.unlink()
 
 cmds = [
-    'pkg install /usr/share/extras/systest.bpk',
-    'startx', 'systest idle 20000',
+    'startx', '#wait 15',
     'echo MARK-load0', 'cat /proc/sysload', 'echo MARK-end0',
-    'echo SHOT-desk', 'systest idle 4000',
-    'deskctl action calendar', 'systest idle 4000', 'echo SHOT-cal', 'systest idle 4000',
-    r"guikeys '\e'", 'systest idle 3000', 'echo SHOT-calesc', 'systest idle 4000',
-    'deskctl action emoji', 'echo pad1',                 # (the panel has the keys: monitor steps)
+    'echo SHOT-desk', '#wait 3',
+    # (an open panel has the keys, those of the serial line too: nothing is typed while the monitor has its turn)
+    'deskctl action calendar', '#wait 15',
+    'deskctl action emoji', '#wait 25',
     'echo MARK-load1', 'cat /proc/sysload', 'echo MARK-end1',
-    'notepad /home/banana/n32.txt', 'echo pad2',         # (Notepad keeps them: the last step)
+    'notepad /home/banana/n32.txt', '#wait 25',
 ]
 qemu = ['-accel', 'tcg', '-cpu', 'qemu32', '-m', '1G', '-vga', 'std', '-nic', 'none', '-cdrom', a.iso, '-boot', 'd',
         '-monitor', f'unix:{sock},server,nowait']
@@ -63,28 +62,32 @@ def watcher(proc):
     seen, steps = set(), set()
     while proc.poll() is None:
         time.sleep(0.3)
-        try: text = log.read_text(errors='replace')
+        try: text = log.read_bytes().decode(errors='replace')      # (its line ends as they are: done)
         except OSError: continue
         try:
             for m in re.finditer(r'\nSHOT-(\w+)', text):
                 n = m.group(1)
                 if n not in seen: seen.add(n); shot(n)
+            if 'cal' not in steps and done('deskctl action calendar', text):
+                steps.add('cal')
+                time.sleep(5); shot('cal')
+                mon('sendkey esc'); time.sleep(3); shot('calesc')
             if 'emo' not in steps and done('deskctl action emoji', text):
                 steps.add('emo')
                 time.sleep(5); shot('emo')
                 keys('cat'); time.sleep(3); shot('emosearch')
                 mon('sendkey esc'); time.sleep(2); shot('emoesc1')
                 mon('sendkey esc'); time.sleep(3); shot('emoesc2')
-                mon('sendkey ret')                        # (the pad's line ends: the shell goes on)
             if 'np' not in steps and done('notepad /home/banana/n32.txt', text):
                 steps.add('np')
-                time.sleep(20); shot('np')
+                time.sleep(12); shot('np')
                 keys('ring three'); time.sleep(3); shot('nptyped')
         except OSError as e:
             print('monitor:', e)
 
 args = [sys.executable, 'tools/serialtest.py', '--log', str(log), '--boot-timeout', '900', '--timeout', '120']
-for c in cmds: args += ['--cmd', c]
+(out / 'cmds').write_text('\n'.join(cmds) + '\n')
+args += ['--cmds-file', str(out / 'cmds')]
 proc = subprocess.Popen(args + ['--'] + qemu, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 t = threading.Thread(target=watcher, args=(proc,), daemon=True); t.start()
 proc.wait(); t.join(2)

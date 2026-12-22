@@ -59,8 +59,9 @@ cmds = ['startx', 'sleep 25'] + menu('before') + [
     f's={US}; browser {url}; ' + until_win('Heavy', 300) + f'; echo "browser-us $(( {US} - s ))"', 'sleep 20',
 ] + [f"guikeys '\\x14'; guikeys '{n}\\n'; sleep 12" for n in APPS] + [
     'sleep 10', 'echo "open $(grep -c "^win " /proc/sysload)"',
-    'for n in files photos code settings terminal amethyst browser; do '
-    'taskctl end $(grep "^app .* $n$" /proc/sysload | cut -d" " -f2 | head -1); sleep 3; done',
+    # (the browser: Ladybird where the image has it)
+    'for n in files photos code settings terminal amethyst browser ladybird; do '
+    'for i in $(grep "^app .* $n$" /proc/sysload | cut -d" " -f2 | head -1); do taskctl end $i; sleep 3; done; done',
     'sleep 20', 'grep "^app " /proc/sysload | sed "s/^/left /"'] + menu('after')
 log = out / (Path(a.iso).stem + '-serial.log')
 args = [sys.executable, 'tools/serialtest.py', '--log', str(log), '--boot-timeout', '900', '--timeout', '300']
@@ -75,7 +76,7 @@ before = [int(x) for x in re.findall(r'\nbefore-us (\d+)', text)]
 after = [int(x) for x in re.findall(r'\nafter-us (\d+)', text)]
 opened = re.search(r'\nopen (\d+)', text)
 left = re.findall(r'\nleft app \d+ \d+ \d+ \d+ (\S+)', text)
-extra = [n for n in left if n not in ('startmenu', 'nettray', 'calpanel', 'emojipick', '-bash', 'bash', 'grep', 'sed')]
+extra = [n for n in left if n not in ('init', 'startmenu', 'nettray', 'calpanel', 'emojipick', '-bash', 'bash', 'grep', 'sed')]
 checks = [
     ('fresh desktop: Start menu to Notepad, three times', len(before) == 3 and max(before) < 30e6),
     ('the browser and six apps opened (7 windows)', bool(opened) and int(opened.group(1)) >= 7),

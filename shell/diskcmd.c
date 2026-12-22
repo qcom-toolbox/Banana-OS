@@ -20,6 +20,15 @@
  * mkfs.fat / mkfs.vfat / mkfs.exfat [-n LABEL] DISK[pN]
  */
 
+#ifdef __x86_64__
+/* (64-bit: apps/disktools, but for the window) */
+int diskcmd_dispatch(int argc, char** argv) {
+    if (argc < 1 || (strcmp(argv[0], "diskmgmt.msc") && strcmp(argv[0], "diskmgmt"))) return 0;
+    if (!gui_open_diskmgr()) terminal_writeln("diskmgr: the Disk Management window is part of the desktop (startx); here: diskmgr");
+    return 1;
+}
+#else
+
 static void say(const char* s) { terminal_writeln(s); }
 static void head(const char* s) { terminal_write_color(s, VGA_COLOR_YELLOW, VGA_COLOR_BLACK); terminal_writeln(""); }
 
@@ -203,3 +212,4 @@ int diskcmd_dispatch(int argc, char** argv) {
     kfree(disks);
     return 1;
 }
+#endif

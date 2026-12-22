@@ -6,7 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "kport.h"
 #include "types.h"
@@ -310,32 +313,139 @@ int kport_refresh(void) {
     return changed;
 }
 
+static int kcmd_raw(const char* line) { return __banana->kcmd ? __banana->kcmd(line) : -1; }
+
+/* argv[0] in dir cwd; its output and its errors come to fd */
+static pid_t start(char* const argv[], const char* cwd, int* fd) {
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) != 0) return -1;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, p[1], 2);
+    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+    pid_t pid = -1;
+    if (posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ) != 0) pid = -1;
+    posix_spawn_file_actions_destroy(&fa);
+    close(p[1]);
+    if (pid < 0) close(p[0]);
+    *fd = p[0];
+    return pid;
+}
+
+static int status_of(pid_t pid) {
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+int kport_run(char* const argv[], const char* cwd, void (*line)(void* ctx, const char* s), void* ctx) {
+    int fd, n = 0;
+    pid_t pid = start(argv, cwd, &fd);
+    if (pid < 0) return -1;
+    char b[1024];
+    ssize_t r;
+    while ((r = read(fd, b + n, sizeof(b) - 1 - (size_t)n)) > 0 || (r < 0 && errno == EINTR)) {
+        if (r < 0) continue;
+        n += (int)r;
+        b[n] = 0;
+        char* s = b;
+        for (char* nl; (nl = strchr(s, '\n')); s = nl + 1) { *nl = 0; if (line) line(ctx, s); }
+        n -= (int)(s - b);
+        memmove(b, s, (size_t)n);
+        if (n == (int)sizeof(b) - 1) { b[n] = 0; if (line) line(ctx, b); n = 0; }     /* (a very long line: in pieces) */
+    }
+    b[n] = 0;
+    if (n && line) line(ctx, b);
+    close(fd);
+    return status_of(pid);
+}
+
+#ifdef __x86_64__
+/* a command line's words ("..." and '...' as in the shell), in buf */
+static int words(char* buf, char** argv, int max) {
+    int argc = 0;
+    for (char* p = buf; argc < max - 1; ) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        char* o = argv[argc++] = p;
+        for (char q = 0; *p && (q || (*p != ' ' && *p != '\t')); p++) {
+            if (q ? *p == q : *p == '"' || *p == '\'') q = q ? 0 : *p;
+            else *o++ = *p;
+        }
+        if (*p) p++;
+        *o = 0;
+    }
+    argv[argc] = NULL;
+    return argc;
+}
+
+/* is this command a program of its own? The system's are links to kcmd in
+ * /bin (apps/kcmd), or in no folder at all (sysinstall) */
+static int is_program(const char* name) {
+    char path[80], to[128];
+    if (strchr(name, '/') || snprintf(path, sizeof(path), "/bin/%s", name) >= (int)sizeof(path)) return 0;
+    ssize_t n = readlink(path, to, sizeof(to) - 1);
+    if (n < 0) return access(path, X_OK) == 0;
+    to[n] = 0;
+    return !strstr(to, "/kcmd/");
+}
+
+/* -2: not a program, the system runs it */
+static int as_program(const char* line, char* out, int cap) {
+    char buf[1024], *argv[32];
+    snprintf(buf, sizeof(buf), "%s", line);
+    if (!words(buf, argv, 32) || !is_program(argv[0])) return -2;
+    int fd, n = 0;
+    pid_t pid = start(argv, NULL, &fd);
+    if (pid < 0) return -1;
+    char skip[256];
+    ssize_t r;
+    for (;;) {
+        int room = out ? cap - 1 - n : 0;
+        r = room > 0 ? read(fd, out + n, (size_t)room) : read(fd, skip, sizeof(skip));   /* (read to its end: it never waits for us) */
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        if (room > 0) n += (int)r;
+    }
+    if (out && cap > 0) out[n] = 0;
+    close(fd);
+    return status_of(pid);
+}
+#else
+static int as_program(const char* line, char* out, int cap) { (void)line; (void)out; (void)cap; return -2; }
+#endif
+
 int kport_cmd(const char* fmt, ...) {
-    char line[256];
+    char line[1024];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
-    return __banana->kcmd ? __banana->kcmd(line) : -1;
+    int st = as_program(line, NULL, 0);
+    return st == -2 ? kcmd_raw(line) : st;
 }
 
 /* the same, its output kept (at most cap - 1 bytes, NUL-ended): the
  * command writes to this app's standard output, so for its length that is
  * a pipe read here (a command's report is a few lines: the pipe holds it) */
 int kport_cmd_out(char* out, int cap, const char* fmt, ...) {
-    char line[256];
+    char line[1024];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     if (out && cap) out[0] = 0;
+    int st = as_program(line, out, cap);
+    if (st != -2) return st;
     if (!__banana->kcmd) return -1;
     int p[2];
-    if (pipe(p) != 0) return __banana->kcmd(line);
+    if (pipe(p) != 0) return kcmd_raw(line);
     fflush(stdout);
     int saved = dup(1);
     dup2(p[1], 1);
-    int st = __banana->kcmd(line);
+    st = kcmd_raw(line);
     dup2(saved, 1);
     close(saved);
     close(p[1]);

@@ -4347,7 +4347,8 @@ static int kb_global(int k) {
     if (c == KEYF_MENU || (c == KEYF_F1 + 9 && (k & KEYF_SHIFT))) {
         const fb_info_t* fi = fb_info();
         if (!fi || g_menu_open) return 1;
-        if (desk_focused()) {
+        if (!desk_focused()) { appwin_fkey(k); return 1; }          /* (the window's own menu: the app opens it) */
+        {
             if (g_desk_sel >= 0 && g_desk_sel < g_ndesk) {
                 int x, y;
                 desk_cell(fi, g_desk_sel, &x, &y);

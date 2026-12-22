@@ -28,6 +28,12 @@ int main(void){
     CHECK(web_worker_ipc(11,17,WW_WAIT,NULL,0,reply,sizeof(ww_command_t))==(int)sizeof(ww_command_t));
     CHECK(context.stage==2);
     CHECK(!web_worker_ipc(11,17,WW_WAIT,NULL,0,reply,sizeof(ww_command_t))&&sleeps==1);
+    /* a worker that asks before its page knows its number waits; any other call, or none starting: refused */
+    static remote_page_t early;early.app=-1;CHECK(claim(&early)==1&&early.slot==1&&workers[1]==&early);
+    CHECK(!web_worker_ipc(12,3,WW_WAIT,NULL,0,reply,sizeof(ww_command_t))&&sleeps==2);
+    CHECK(web_worker_ipc(12,3,WW_INPUT,NULL,0,reply,1)<0);
+    early.starting=0;CHECK(web_worker_ipc(12,3,WW_WAIT,NULL,0,reply,sizeof(ww_command_t))<0);
+    workers[1]=NULL;
     ww_io_t io={0,0};
     CHECK(web_worker_ipc(11,17,WW_INPUT,&io,sizeof(io),reply,64)==64);
     io.offset=63;CHECK(web_worker_ipc(11,17,WW_INPUT,&io,sizeof(io),reply,2)<0);

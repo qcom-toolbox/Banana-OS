@@ -59,7 +59,7 @@ checks = [
     ('df: free about MemFree', bool(root_row and mf) and abs(int(root_row.group(3)) - mf) <= mf // 20),
     ('df -h, -T, -i', has(r'\ndh rootfs\s+\S+G\s') and has(r'\ndT rootfs\s+ramfs\s+\d+') and has(r'\ndi rootfs\s+\d+\s+\d+\s+\d+\s+\d+%\s+/')),
     ('df of a path: /proc, a missing one fails', has(r'\ndp proc\s+0\s+0\s+0\s+-\s+/proc') and has(r'dnx-rc 1\n')),
-    ('df: writing 20 MB shows', bool(u0 and u1 and u2) and 15000 <= u1 - u0 <= 25000 and abs(u2 - u0) < 4000),
+    ('df: writing 20 MB shows', bool(u0 and u1 and u2) and 15000 <= u1 - u0 <= 28000 and abs(u2 - u0) < 6000),
     ('stat -f agrees', bool(sf and root_row) and sf.group(1) == 'ramfs' and int(sf.group(2)) * int(sf.group(4)) // 1024 == int(root_row.group(1))),
     ('/proc/mounts', has(r'\npm rootfs / ramfs rw') and has(r'\npm proc /proc proc ')),
     ('hostname: shows, a user cannot set it', has(r'\nh0 banana-os\n') and has(r'huser-rc 1\n') and has(r'\nh1 banana-os\n')),

@@ -1030,6 +1030,27 @@ static uint32_t boot_install_base(uint32_t bytes) {
      * 1 GiB up to ~760 MB images; the area is not made bigger for it) */
     return boot_base_for((uint64_t)bytes + spare);
 }
+/* room for the files after the boot area: the system's apps, installed at
+ * the first start, and some for the person's own */
+#ifdef __x86_64__
+#define FILES_ROOM_SECT (768u * 1024u * 1024u / FSDISK_SECTOR)
+#else
+#define FILES_ROOM_SECT (128u * 1024u * 1024u / FSDISK_SECTOR)
+#endif
+#define DISK_TAIL_SECT  2048u                 /* (V4_TAIL_SECTORS) */
+/* ... on a disk of this size: one too small for the area with its spare
+ * room and the files gets the smallest area the image fits */
+static uint32_t boot_base_on(uint64_t disk_sectors, uint32_t bytes) {
+    uint32_t base = boot_install_base(bytes);
+    if (!base || disk_sectors >= (uint64_t)base + DISK_TAIL_SECT + FILES_ROOM_SECT) return base;
+    uint32_t least = boot_base_for(bytes);
+    return least && least < base ? least : base;
+}
+/* the smallest disk for an image of this size, in MB; 0: too big for any */
+static uint32_t boot_min_disk_mb(uint32_t bytes) {
+    uint32_t least = boot_install_base(bytes) ? boot_base_for(bytes) : 0;
+    return least ? (least + DISK_TAIL_SECT + FILES_ROOM_SECT) / 2048u : 0;
+}
 /* where the FAT32 ESP goes in this boot area; 0: no room after an image of iso_bytes */
 static uint32_t esp_lba_for(uint32_t base, uint32_t iso_bytes) {
     uint32_t end = boot_table_lba(base) & ~2047u;
@@ -2845,6 +2866,13 @@ static void esp_sync(const img_src_t* src, const ata_disk_t* d, uint32_t base, u
     kfree(b);
 }
 
+uint32_t fsdisk_min_disk_mb(void) {
+    img_src_t source;
+    uint32_t bytes;
+    if (!find_source(&source) || src_iso_size(&source, &bytes) != 0) return 0;
+    return boot_min_disk_mb(bytes);
+}
+
 int fsdisk_install_to(const ata_disk_t* tp) {
     ata_disk_t target = *tp;
     memset(&g_tm, 0, sizeof(g_tm));
@@ -2861,7 +2889,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     if (check_medium(&source, g_medium_why, sizeof(g_medium_why)) < 0) return FSDISK_ERR_BAD_SOURCE;
     klog("install: from the %s (%u MB) to %s, %llu MB\n", source.usb ? "USB stick" : "CD", iso_bytes >> 20,
          target.model, (unsigned long long)(target.sectors >> 11));
-    uint32_t base = boot_install_base(iso_bytes);
+    uint32_t base = boot_base_on(target.sectors, iso_bytes);
     if (!base) return FSDISK_ERR_ISO_TOO_BIG;
     if (target.sectors <= (uint64_t)base + V4_TAIL_SECTORS + V4_MIN_SLOT_SECTORS)
         return FSDISK_ERR_TOO_SMALL;

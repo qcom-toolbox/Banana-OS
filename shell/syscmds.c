@@ -57,6 +57,7 @@ static void fail(const char* cmd, const char* msg) {
     terminal_putchar('\n');
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
 /* ── mount / umount ───────────────────────────────────────────────── */
 
 /* "sata1" -> the drive, number 0; "sata1p2" -> the drive, partition 2 */
@@ -87,7 +88,6 @@ static const char* point_of(blockdev_t* bd, uint32_t base) {
     return "";
 }
 
-#ifndef __x86_64__
 static void size_str(uint64_t bytes, char* out, int cap) {
     static const char U[] = "BKMGTP";
     int u = 0;
@@ -151,7 +151,6 @@ static void cmd_lsblk(void) {
         if (bd && bd->present) lsblk_dev(bd);
     }
 }
-#endif
 
 static void cmd_mount(int argc, char** argv) {
     if (argc >= 2 && strcmp(argv[1], "-a") == 0) {
@@ -229,6 +228,7 @@ static void cmd_umount(int argc, char** argv) {
     say("%s unmounted - the drive can be removed\n", point);
 }
 
+#endif
 
 /* ── pkg ──────────────────────────────────────────────────────────── */
 
@@ -321,6 +321,7 @@ static void cmd_pkg(int argc, char** argv) {
 
 /* ── sound ────────────────────────────────────────────────────────── */
 
+#ifndef __x86_64__                                  /* (64-bit: apps/soundtools) */
 static void cmd_play(int argc, char** argv) {
     if (argc < 2) { terminal_writeln("usage: play <file.wav>     (play -s stops what is playing)"); return; }
     if (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "stop") == 0) { audio_stop(); say("stopped\n"); return; }
@@ -465,6 +466,8 @@ static void cmd_volume(int argc, char** argv) {
     }
     say("volume: %d%%\n", audio_get_volume());
 }
+#endif
+
 int syscmd_try_app(const char* line) {
     char buf[1024];
     kstrlcpy(buf, line, sizeof(buf));
@@ -503,11 +506,11 @@ int syscmd_dispatch(const char* line) {
     char* argv[16];
     int argc = shell_split_args(buf, argv, 16);
     if (argc == 0) return 0;
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools, apps/hwinfo) */
     if (strcmp(argv[0], "mount") == 0) { cmd_mount(argc, argv); return 1; }
-#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "lsblk") == 0) { cmd_lsblk(); return 1; }
-#endif
     if (strcmp(argv[0], "umount") == 0 || strcmp(argv[0], "eject") == 0) { cmd_umount(argc, argv); return 1; }
+#endif
     if (strcmp(argv[0], "fstest") == 0) return fstest_cmd(argc, argv);
     if (strcmp(argv[0], "crashtest") == 0) return crashtest_cmd(argc, argv);
     if (strcmp(argv[0], "selftest") == 0) return selftest_cmd(argc, argv);
@@ -516,6 +519,7 @@ int syscmd_dispatch(const char* line) {
     if (devcmd_dispatch(argc, argv)) return 1;
     if (diskcmd_dispatch(argc, argv)) return 1;
     if (strcmp(argv[0], "diskbench") == 0) return diskbench_cmd(argc, argv);
+#ifndef __x86_64__                                  /* (64-bit: apps/disktools) */
     if (strcmp(argv[0], "drop_caches") == 0) {
         /* as Linux's /proc/sys/vm/drop_caches: what RAM holds of the disk goes */
         uint32_t files = fs_evict(0xFFFFFFFFu, 0);
@@ -528,21 +532,30 @@ int syscmd_dispatch(const char* line) {
         terminal_writeln(line);
         return 1;
     }
+#endif
+#ifndef __x86_64__                                  /* (64-bit: apps/pkgtools; pkg stays for the rescue shell) */
     if (strcmp(argv[0], "apt") == 0 || strcmp(argv[0], "apt-get") == 0) { cmd_apt(argc, argv); return 1; }
+#endif
     if (strcmp(argv[0], "adb") == 0) { cmd_adb(argc, argv); return 1; }
     if (strcmp(argv[0], "fastboot") == 0) { cmd_fastboot(argc, argv); return 1; }
+#ifndef __x86_64__
     if (strcmp(argv[0], "pkg") == 0 && argc >= 2 &&
         (!strcmp(argv[1], "update") || !strcmp(argv[1], "upgrade") || !strcmp(argv[1], "search") ||
          !strcmp(argv[1], "show") || !strcmp(argv[1], "autoremove") || !strcmp(argv[1], "sources"))) { cmd_apt(argc, argv); return 1; }
+#endif
     if (strcmp(argv[0], "pkg") == 0) { cmd_pkg(argc, argv); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/soundtools) */
     if (strcmp(argv[0], "play") == 0) { cmd_play(argc, argv); return 1; }
     if (strcmp(argv[0], "beep") == 0) { cmd_beep(argc, argv); return 1; }
     if (strcmp(argv[0], "volume") == 0) { cmd_volume(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "lsaudio") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; audio_print(&tb); terminal_write(tx); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/soundtools) */
     if (strcmp(argv[0], "mic") == 0) { cmd_mic(argc, argv); return 1; }
     if (strcmp(argv[0], "webcam") == 0) { cmd_webcam(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "lscam") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; camera_print(&tb); terminal_write(tx); return 1; }
 #endif

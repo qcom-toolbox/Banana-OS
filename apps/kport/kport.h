@@ -25,5 +25,12 @@ const char* kport_find(const char* kind, int i);
 int  kport_cmd(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 /* ... with what it printed in out (cap bytes, NUL-ended) */
 int  kport_cmd_out(char* out, int cap, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+/* (64-bit: a command that is a program - unzip, umount, play... - runs as
+ * one, from /bin; the others are the system's) */
+
+/* a program run in the folder cwd (NULL: this app's) until it ends: its
+ * exit status, or -1 if it did not start. Each line it writes goes to
+ * line(), without its end */
+int  kport_run(char* const argv[], const char* cwd, void (*line)(void* ctx, const char* s), void* ctx);
 
 #endif

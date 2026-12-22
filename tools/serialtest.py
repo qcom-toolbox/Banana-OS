@@ -113,9 +113,10 @@ def main():
     sock.settimeout(0.1)
     log = open(a.log, "w", encoding="utf-8", errors="replace")
     text = ""                                   # everything, ANSI colours taken out
+    held = ""                                   # an escape sequence whose end has not come yet
 
     def pump():
-        nonlocal text
+        nonlocal text, held
         try:
             data = sock.recv(65536)
         except socket.timeout:
@@ -125,7 +126,10 @@ def main():
         t = data.decode("latin-1")
         log.write(t)
         log.flush()
-        text += ANSI.sub("", t).replace("\r", "")
+        t = held + t
+        cut = re.search(r"\x1b(\[[0-9;?]*)?$", t)
+        held = t[cut.start():] if cut else ""
+        text += ANSI.sub("", t[:len(t) - len(held)]).replace("\r", "")
         return True
 
     def wait_text(since, expected, timeout):
@@ -149,7 +153,7 @@ def main():
             # Async daemon messages can arrive immediately after the prompt.
             # A line editor also echoes prompts while typing: accept only an
             # empty prompt or one followed by a daemon's "name:" prefix.
-            if re.search(r"banana@banana-os[^$\n]*\$ (?=\n|$|[A-Za-z0-9_-]+:|app \S+ exited \()", text[since:]):
+            if re.search(r"banana@banana-os[^$\n]*\$ (?=\n|$|[A-Za-z0-9_-]+:|browser worker:|app \S+ exited \()", text[since:]):
                 quiet = quiet or time.time()
                 if time.time() - quiet > 0.7:
                     return True

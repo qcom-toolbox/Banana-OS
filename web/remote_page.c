@@ -21,6 +21,7 @@ typedef struct remote_page {
     layout_t layout;
     dom_node_t focus;
     int app,slot,dead,busy,network_enabled;
+    volatile int starting;          /* its process may already run: app and generation not known yet */
     int self_paced;                 /* a GPU worker: WW_WAIT answers at once, it sleeps itself */
     uint32_t generation;
     volatile int stage,resource_ready;
@@ -46,9 +47,24 @@ static remote_page_t* channel(int app,uint32_t generation) {
     for(int i=0;i<WORKERS;i++)if(workers[i]&&workers[i]->app==app&&workers[i]->generation==generation&&!workers[i]->dead)return workers[i];
     return NULL;
 }
+/* a free slot for r, before its process starts; -1: none */
+static int claim(remote_page_t* r) {
+    r->starting=1;
+    for(int i=0;i<WORKERS;i++)if(__sync_bool_compare_and_swap(&workers[i],NULL,r))return r->slot=i;
+    return -1;
+}
+static void started(remote_page_t* r) {
+    r->generation=app_web_generation(r->app);
+    __sync_synchronize();r->starting=0;
+}
 int web_worker_ipc(int app,uint32_t generation,int op,const void* in,uint32_t len,void* out,uint32_t cap) {
     remote_page_t* r=channel(app,generation);
-    if(!r)return -1;
+    if(!r){
+        /* a process that asks for work before its page noted who it is (it
+         * started at once on another core): it waits, it is not refused */
+        if(op==WW_WAIT)for(int i=0;i<WORKERS;i++)if(workers[i]&&workers[i]->starting){task_sleep_ms(10);return 0;}
+        return -1;
+    }
     switch(op){
     case WW_WAIT:
         if(len||cap!=sizeof(ww_command_t))return -1;
@@ -330,17 +346,15 @@ static int call(remote_page_t* r,unsigned int op,const int* args,const char* url
     return r->state.result;
 }
 static page_t* remote_page_new_worker(page_env_t* env,uint32_t limit,const char* path) {
-    (void)limit;int slot=-1;
-    for(int i=0;i<WORKERS;i++)if(!workers[i]){slot=i;break;}
-    if(slot<0)return NULL;
+    (void)limit;
     remote_page_t* r=kzalloc(sizeof(*r));if(!r)return NULL;
-    r->environment=*env;r->slot=slot;r->app=-1;r->p.env=&r->environment;r->p.layout=&r->layout;
+    r->app=-1;if(claim(r)<0){kfree(r);return NULL;}
+    r->environment=*env;r->p.env=&r->environment;r->p.layout=&r->layout;
     r->layout.A=(arena_t*)r;r->p.scroll_req=-1;
     char err[128];
     r->app=app_spawn_web_worker(path,err,sizeof(err));
-    if(r->app<0){klog("browser worker: %s\n",err);kfree(r);return NULL;}
-    r->generation=app_web_generation(r->app);
-    workers[slot]=r;
+    if(r->app<0){klog("browser worker: %s\n",err);workers[r->slot]=NULL;kfree(r);return NULL;}
+    started(r);
     if(call(r,WW_INIT,NULL,NULL,NULL,0,NULL,0)<0){remote_page_free(&r->p);return NULL;}
     return &r->p;
 }
@@ -376,18 +390,14 @@ static void* gpu_worker_start(void){return helper_start("/apps/webgl/app-x86_64"
 /* a media stream's decoder (apps/webmedia), restricted like the renderers, or
  * a WebGL context's GPU worker (apps/webgl), which may also reach the GPU */
 static void* helper_start(const char* path,int gpu) {
-    int slot=-1;
-    for(int i=0;i<WORKERS;i++)if(!workers[i]){slot=i;break;}
-    if(slot<0)return NULL;
     remote_page_t* r=kzalloc(sizeof(*r));if(!r)return NULL;
-    r->environment=*browser_env();r->slot=slot;r->app=-1;r->p.env=&r->environment;r->p.layout=&r->layout;
+    r->app=-1;r->self_paced=gpu;if(claim(r)<0){kfree(r);return NULL;}
+    r->environment=*browser_env();r->p.env=&r->environment;r->p.layout=&r->layout;
     r->layout.A=(arena_t*)r;r->p.scroll_req=-1;
     char err[128];
     r->app=gpu?app_spawn_gpu_worker(path,err,sizeof(err)):app_spawn_web_worker(path,err,sizeof(err));
-    if(r->app<0){klog("helper worker %s: %s\n",path,err);kfree(r);return NULL;}
-    r->generation=app_web_generation(r->app);
-    r->self_paced=gpu;
-    workers[slot]=r;
+    if(r->app<0){klog("helper worker %s: %s\n",path,err);workers[r->slot]=NULL;kfree(r);return NULL;}
+    started(r);
     return r;
 }
 int media_worker_call(void* w,unsigned int op,const int* args,const void* in,uint32_t n,void* out,uint32_t cap,uint32_t* out_used) {

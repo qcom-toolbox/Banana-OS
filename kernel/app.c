@@ -863,7 +863,7 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     }
     if (!k) return (flags & BANANA_O_CREATE) ? -13 : -2;
     int wr = (flags & (BANANA_O_WRITE | BANANA_O_TRUNC | BANANA_O_APPEND)) != 0;
-    if (wr && (k != 1 || p->cred.uid != 0 || !procfs_writable(pp))) return -13;   /* (read-only, but for root's orders) */
+    if (wr && (k != 1 || procfs_writable(pp) < (p->cred.uid ? 2 : 1))) return -13;   /* (read-only, but for root's orders) */
     if (k == 2) {
         kfile_t* d = kfile_new(KF_DIR, KF_READ);
         char* ap = (char*)kmalloc(FS_PATH_LEN);
@@ -1118,10 +1118,11 @@ static int a_fd_sync(int fd) {
         if (!d || !d->used) return -9;
         mnt = d->mnt;
     } else return -22;                                  /* EINVAL */
-    /* Other mounts need their own backend. The live root is memory-backed:
-     * its writes are already current, with no device cache to flush. Success
-     * here adds no persistence beyond the lifetime of the live session. */
-    if (mnt) return -38;                               /* ENOSYS */
+    /* A mounted volume (fs/fat32.c, fs/exfat.c) keeps nothing back: a write
+     * reaches the drive before it returns, or fails. The live root is
+     * memory-backed: its writes are already current, with no device cache to
+     * flush - success here adds no persistence beyond the live session. */
+    if (mnt) return 0;
     if (!fsdisk_is_installed()) return 0;
     int rc = fsdisk_sync_durable();
     if (rc == FSDISK_OK) return 0;
@@ -1610,7 +1611,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
 static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t size) {
     memset(u, 0, sizeof(*u));
-    u->mode = kind == 2 ? 0040555u : kind == 3 ? 0120777u : procfs_writable(pp) ? 0100644u : 0100444u;
+    u->mode = kind == 2 ? 0040555u : kind == 3 ? 0120777u : procfs_writable(pp) == 2 ? 0100666u : procfs_writable(pp) ? 0100644u : 0100444u;
     u->nlink = kind == 2 ? 2 : 1;
     u->size = size;
     uint32_t h = 5381;
@@ -2627,9 +2628,9 @@ static void to_api(banana_pkg_t* o, const repo_pkg_t* p, const pkg_info_t* inst)
 
 static int a_repo_list(banana_pkg_t* out, int max) {
     if (!out || max <= 0 || !uok(out, (size_t)max * sizeof(banana_pkg_t))) return 0;
-    static pkg_info_t inst[64];
-    int ni = pkg_list(inst, 64);
-    if (ni > 64) ni = 64;
+    static pkg_info_t inst[256];
+    int ni = pkg_list(inst, 256);
+    if (ni > 256) ni = 256;
     int n = 0, total = repo_count();
     for (int i = 0; i < total; i++) {
         const repo_pkg_t* p = repo_at(i);
@@ -2653,7 +2654,11 @@ static int a_repo_install(const char* name, char* msg, int mcap) {
     if (!name) return -1;
     const fs_cred_t* sv;
     if (!admin_begin(cur(), "install an app", &sv, msg, mcap)) return -13;
-    int rc = repo_install(name, 0, NULL, NULL, msg, mcap);
+    char n[PKG_NAME_MAX + 16];
+    kstrlcpy(n, name, sizeof(n));
+    char* opt = strstr(n, " --reinstall");              /* (the same version again: apt reinstall, pkg verify) */
+    if (opt) *opt = 0;
+    int rc = repo_install(n, opt != NULL, NULL, NULL, msg, mcap);
     admin_end(sv);
     return rc;
 }
@@ -3458,6 +3463,13 @@ static int a_auth(int op, const char* user, const char* secret, const char* cmd)
     }
     }
     return -22;
+}
+
+/* the calling process is root, or a desktop app whose user (asked there) lets
+ * it do that. In a terminal nobody is asked: doas is for that. */
+int app_may_administer(const char* what) {
+    app_proc_t* p = cur();
+    return p && (p->cred.uid == 0 || (!p->ctty && elevate_request(p->cred.uid, proc_session(p), p->name, what)));
 }
 
 /* the elevation session of the command running now (shell/shell.c): its terminal's */

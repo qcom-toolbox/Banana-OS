@@ -55,7 +55,8 @@ static char          g_layout[24];
 static char          g_pw[72];
 static int           g_desktop, g_login, g_httpd, g_sshd, g_profile;
 
-static int big_enough(const ata_disk_t* d) { return d->sectors / 2048u >= 160u; }
+static uint32_t g_need_mb = 160;                    /* the smallest disk for this image (scan) */
+static int big_enough(const ata_disk_t* d) { return d->sectors / 2048u >= g_need_mb; }
 
 /* what is on a disk now, for its note: "2 partitions: FAT32 (LBA), Linux" */
 static void disk_note(int i) {
@@ -68,7 +69,7 @@ static void disk_note(int i) {
         g_list_warn[i] = 1;
         return;
     }
-    if (!big_enough(d)) { kstrlcpy(g_list_note[i], "too small (Banana OS needs 160 MB)", sizeof(g_list_note[i])); return; }
+    if (!big_enough(d)) { ksnprintf(g_list_note[i], sizeof(g_list_note[i]), "too small (Banana OS needs %u MB)", g_need_mb); return; }
     blockdev_t* bd = disk_blockdev(d);
     vol_part_t parts[8];
     int np = bd ? volume_partitions(bd, parts, 8, NULL) : 0;
@@ -84,6 +85,8 @@ static void scan(void) {
     ata_disk_t all[DISK_MAX];
     int n = fsdisk_targets(all, DISK_MAX);
     g_nlist = n < MAX_LIST ? n : MAX_LIST;
+    uint32_t need = fsdisk_min_disk_mb();
+    g_need_mb = need ? need : 160;
     int pick = -1, empty = -1, big = -1;
     for (int i = 0; i < g_nlist; i++) {
         const ata_disk_t* d = &all[i];
@@ -193,7 +196,12 @@ int sysinstall_command(int argc, char** argv) {
     if (!install && !update) { say("usage: sysinstall scan|install|update|restart ..."); return 1; }
     if (g_running) { say("sysinstall: it is already running"); return 1; }
     if (argc < 3 || !num(argv[2], &disk) || disk >= g_nlist) { say("sysinstall: no such disk (sysinstall scan, /proc/sysinstall)"); return 1; }
-    if (!big_enough(&g_list[disk])) { say("sysinstall: that disk is too small (Banana OS needs 160 MB)"); return 1; }
+    if (!big_enough(&g_list[disk])) {
+        char m[80];
+        ksnprintf(m, sizeof(m), "sysinstall: that disk is too small (Banana OS needs %u MB)", g_need_mb);
+        say(m);
+        return 1;
+    }
     if (update && !g_list_banana[disk]) { say("sysinstall: there is no Banana OS on that disk to update"); return 1; }
     int v[5];
     if (install) {

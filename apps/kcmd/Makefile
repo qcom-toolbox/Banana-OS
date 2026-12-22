@@ -10,13 +10,17 @@ SRCS        = main.c
 
 # every command of the system's help (shell/help_pages.h), less those bash, GNU
 # coreutils and the other ports give, and Banana OS's own programs (procps,
-# netget: curl and wget, rdp, htop: top, Info-ZIP: zip, unzip, coreutils: df, hostname, util-linux: cal, dmesg, renice, lscpu, nano: edit, pciutils: lspci, iputils: ping, help: man, apropos, nettools: netstat, arp, route, nslookup, host, hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks, sched, build, netconf: ifconfig, dhcp, ipv6, toggle6, firewall, usertools: passwd, adduser, deluser, usermod, lsusers, timeconf: timezone, ntp, srvtools: sshd, httpd, rdpd, autologin) - theirs are the ones in /bin
+# netget: curl and wget, rdp, htop: top, Info-ZIP: zip, unzip, coreutils: df, hostname, util-linux: cal, dmesg, renice, lscpu, nano: edit, pciutils: lspci, iputils: ping, help: man, apropos, nettools: netstat, arp, route, nslookup, host, hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks, sched, build, netconf: ifconfig, dhcp, ipv6, toggle6, firewall, usertools: passwd, adduser, deluser, usermod, lsusers, timeconf: timezone, ntp, srvtools: sshd, httpd, rdpd, autologin,
+# disktools: diskmgr, mkfs, mount, umount, fsck, swap, drop_caches, devmgr,
+# soundtools: play, beep, volume, mic, webcam, pkgtools: pkg, apt) - theirs are the ones in /bin
 NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink stat cat grep wc head tail \
               echo uname whoami date sleep nice time clear history type alias unalias export unset \
               env exit run which kill nano vim vi nvim neofetch curl wget free uptime rdp top htop zip unzip df hostname cal dmesg renice edit lscpu sync lspci ping \
               help man apropos netstat arp route nslookup host lsusb lsblk sensors boottime \
               sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build \
-              ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin
+              ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin \
+              diskmgr diskpart mkfs.fat mkfs.vfat mkfs.exfat mount umount eject fsck e2fsck swap drop_caches devmgr lsdev \
+              play beep volume mic webcam pkg apt apt-get
 COMMANDS   := $(filter-out $(NOT_THESE),$(shell awk '/^static const page_t PAGES\[\] = \{/{f=1;next} f&&/^};/{f=0} f' \
               ../../shell/help_pages.h | sed -n 's/^    { "\([^"]*\)", "[a-z]*".*/\1/p'))
 comma      := ,

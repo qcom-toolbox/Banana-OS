@@ -564,7 +564,7 @@ pid_t Sysdeps<GetPid>::operator()() {
 int Sysdeps<Uname>::operator()(struct utsname *buf) {
 	memset(buf, 0, sizeof(*buf));
 	strcpy(buf->sysname, "Banana OS");
-	strcpy(buf->nodename, "banana-os");
+	sysdep<GetHostname>(buf->nodename, sizeof(buf->nodename));
 	strncpy(buf->release, __banana->os_version ? __banana->os_version : "0.6", sizeof(buf->release) - 1);
 	strcpy(buf->version, "Banana Kernel");
 	strncpy(buf->machine, __banana->arch ? __banana->arch : "x86_64", sizeof(buf->machine) - 1);

@@ -44,6 +44,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "hwproc.h"
 #include "netctl.h"
 #include "clockctl.h"
+#include "diskctl.h"
 #include "usb.h"
 #include "../usb/uvc.h"
 #include "../drivers/audio.h"
@@ -447,6 +448,7 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "usb", "block", "sensors", "boottime", "sysinfo",
                                             "graphics", "sound", "camera", "pointers", "disks", "schedstat", "timezones",
                                             "clock",        /* (root writes orders: clockctl.h) */
+                                            "diskctl", "drives", "zswap",   /* (diskctl.h) */
 #endif
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
@@ -774,7 +776,16 @@ static int is_clock(const char* apath) {
 #endif
 }
 
-int procfs_writable(const char* apath) { return net_text(apath) != NULL || is_clock(apath); }
+static int is_diskctl(const char* apath) {
+#ifdef __x86_64__
+    return !strcmp(apath, "/proc/diskctl");
+#else
+    (void)apath;
+    return 0;
+#endif
+}
+
+int procfs_writable(const char* apath) { return is_diskctl(apath) ? 2 : net_text(apath) != NULL || is_clock(apath); }
 
 long procfs_write(const char* apath, const char* buf, uint32_t n) {
     char b[256];
@@ -785,7 +796,7 @@ long procfs_write(const char* apath, const char* buf, uint32_t n) {
     b[len] = 0;
     for (uint32_t i = 0; i < len; i++) if ((uint8_t)b[i] < ' ') return -22;    /* (one order a write) */
     const fs_cred_t* old = fs_cred_swap(NULL);     /* (/etc's files are the system's to write) */
-    int r = is_clock(apath) ? clockctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
+    int r = is_clock(apath) ? clockctl_write(b) : is_diskctl(apath) ? diskctl_write(b) : netctl_write(strrchr(apath, '/') + 1, b);
     fs_cred_swap(old);
     return r < 0 ? r : (long)n;
 }
@@ -796,6 +807,7 @@ static void (*text_file(const char* name))(textbuf_t*) {
     static const struct { const char* name; void (*print)(textbuf_t*); } F[] = {
         { "graphics", gpu_print }, { "sound", audio_print }, { "camera", camera_print }, { "pointers", input_print },
         { "disks", hwproc_disks }, { "schedstat", hwproc_sched }, { "clock", clockctl_clock }, { "timezones", clockctl_zones },
+        { "diskctl", diskctl_answer }, { "drives", diskctl_drives }, { "zswap", diskctl_zswap },
     };
     for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) if (!strcmp(name, F[i].name)) return F[i].print;
     return NULL;
