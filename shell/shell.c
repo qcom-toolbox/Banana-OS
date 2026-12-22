@@ -1922,6 +1922,7 @@ static void print_disk_line(const ata_disk_t* d) {
     terminal_putchar('\n');
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_disks(void) {
     ata_disk_t all[DISK_MAX];
     int n = disk_probe(all, DISK_MAX);
@@ -1929,6 +1930,7 @@ static void cmd_disks(void) {
     for (int i = 0; i < n; i++) print_disk_line(&all[i]);
     terminal_write(ahci_status());
 }
+#endif
 
 /* the hard disks, numbered for `install N` / `update N`; how many */
 static int list_targets(ata_disk_t* out, int max) {
@@ -2987,7 +2989,9 @@ static void dispatch_checked(const char* line, int persona) {
     }
     if (k_strcmp(line, "chsh")     == 0) { cmd_chsh("", persona); return; }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "disks")    == 0) { cmd_disks();       return; }
+#endif
     if (k_strcmp(line, "install")  == 0 || k_strncmp(line, "install ", 8) == 0) { cmd_install(line + 7); return; }
 #ifndef __x86_64__
     if (k_strcmp(line, "sync")     == 0) { cmd_sync();        return; }
@@ -3091,7 +3095,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "gpu_info ", 9) == 0) { cmd_gpu_info(k_skip_spaces(line+9)); return; }
 #endif
     if (k_strcmp(line, "gpubench") == 0) { gpu_bench(); return; }
-    if (k_strcmp(line, "lsgpu") == 0) { gpu_list(); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
+    if (k_strcmp(line, "lsgpu") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; gpu_print(&tb); terminal_write(tx); return; }
+#endif
     if (k_strcmp(line, "drivers") == 0) { drivers_list(); return; }
     if (k_strncmp(line, "driver load ", 12) == 0) {
         const char* p = k_skip_spaces(line + 12);

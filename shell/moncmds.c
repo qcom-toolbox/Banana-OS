@@ -528,6 +528,7 @@ static void cmd_lscpu(void) {
 #endif /* !__x86_64__ */
 
 /* sched: what the scheduler sees, task by task */
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_sched(void) {
     static task_info_t t[TASK_MAX];
     int n = task_count();
@@ -568,6 +569,7 @@ static void cmd_sched(void) {
     terminal_writeln("GAVE UP: it slept / waited / yielded;  PREEMPT: its slice ended or a woken task took over;");
     terminal_writeln("WAIT: from ready to running;  LONGEST: its longest run without letting other tasks in.");
 }
+#endif
 
 /* renice N pid...: another share of the processor for running tasks */
 /* renice: on the 64-bit system util-linux's in ring 3 (setpriority: proc_nice) */
@@ -620,7 +622,9 @@ int moncmd_dispatch(const char* line) {
 #ifndef __x86_64__
     if (strcmp(argv[0], "htop") == 0) { cmd_htop(); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "sched") == 0) { cmd_sched(); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(argv[0], "lscpu") == 0) { cmd_lscpu(); return 1; }
 #endif

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
 help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
-lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info (apps/hwinfo).
+lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks,
+sched, build (apps/hwinfo).
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
@@ -40,8 +41,17 @@ CHECKS = [                                      # (command, text its output must
     ('gpu_info -r', 'Resolution: '),
     ('hw_info', 'Keyboard layout: '),
     ('hw_info -z; echo rc-$?', 'rc-2'),
+    ('build', 'Banana OS build'),
+    ('lsgpu', 'QEMU / Bochs standard VGA'),
+    ('lsgpu', 'presentation:'),
+    ('lsaudio', 'sound card:'),
+    ('lsaudio', 'microphone:'),
+    ('lscam', 'camera: none'),
+    ('lsinput', 'PS/2 controller: present'),
+    ('disks', 'CD/DVD'),
+    ('sched | grep -c "LONGEST  NAME"', '1'),
     ('neofetch --off | grep CPU', 'Nehalem'),
-    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info; do readlink /bin/$c; done | grep -vc kcmd', '16'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build; do readlink /bin/$c; done | grep -vc kcmd', '23'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

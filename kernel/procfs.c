@@ -42,6 +42,10 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "pci.h"
 #include "passwd.h"
 #include "hwproc.h"
+#include "usb.h"
+#include "../usb/uvc.h"
+#include "../drivers/audio.h"
+#include "../gpu/gpu.h"
 #include "../usb/usbcore.h"
 #include "sysinstall.h"
 #include "browser.h"
@@ -439,6 +443,7 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session",
 #ifdef __x86_64__
                                             "usb", "block", "sensors", "boottime", "sysinfo",
+                                            "graphics", "sound", "camera", "pointers", "disks", "schedstat",
 #endif
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
@@ -745,6 +750,18 @@ int procfs_kind(const char* apath) {
     return 0;
 }
 
+#ifdef __x86_64__
+/* the ones made of lines, as they are shown (Banana OS's own: apps/hwinfo) */
+static void (*text_file(const char* name))(textbuf_t*) {
+    static const struct { const char* name; void (*print)(textbuf_t*); } F[] = {
+        { "graphics", gpu_print }, { "sound", audio_print }, { "camera", camera_print }, { "pointers", input_print },
+        { "disks", hwproc_disks }, { "schedstat", hwproc_sched },
+    };
+    for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) if (!strcmp(name, F[i].name)) return F[i].print;
+    return NULL;
+}
+#endif
+
 char* procfs_read(const char* apath, uint32_t* len) {
     if (!strncmp(apath, "/proc/bus", 9) && (!apath[9] || apath[9] == '/')) return pci_proc_read(apath, len);
     const char* part[3];
@@ -787,6 +804,16 @@ char* procfs_read(const char* apath, uint32_t* len) {
             kfree(t);
         }
 #ifdef __x86_64__
+        else if (text_file(name)) {
+            char* t = (char*)kmalloc(32768);
+            if (t) {
+                textbuf_t tb = { t, 0, 32768 };
+                t[0] = 0;
+                text_file(name)(&tb);
+                sb_puts(&s, t);
+            }
+            kfree(t);
+        }
         else if (!strcmp(name, "usb") || !strcmp(name, "block") || !strcmp(name, "sensors") || !strcmp(name, "boottime") || !strcmp(name, "sysinfo")) {
             char* t = (char*)kmalloc(32768);           /* (Banana OS's own: apps/hwinfo's, kernel/hwproc.c) */
             if (t) {

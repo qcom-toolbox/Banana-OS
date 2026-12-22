@@ -3,6 +3,7 @@
 #define GPU_H
 
 #include "types.h"
+#include "../kernel/textbuf.h"
 #include "display.h"
 #include "pci.h"
 #include "gpu_surface.h"
@@ -91,7 +92,7 @@ uint64_t gpu_vram_used(void);                    /* bytes, 0 unknown */
 void gpu_note_present(uint64_t bytes, uint64_t ns);
 void gpu_note_damage(uint64_t candidate, uint64_t copied);
 void gpu_note_command(uint64_t ns, int timeout);
-void gpu_diagnostics(void);
+void gpu_diagnostics(textbuf_t* tb);
 void gpu_bench(void);
 void gpu_tests(void (*report)(const char*, int, const char*));
 /* Optional built-in extensions, kept outside the driver-module ABI. */
@@ -117,7 +118,7 @@ void gpu_register_service(gpu_t* g, void (*service)(void),
                           void (*tests)(void (*report)(const char*, int, const char*)));
 void gpu_driver_tests(void (*report)(const char*, int, const char*));
 
-void   gpu_list(void);                  /* lsgpu */
+void   gpu_print(textbuf_t* tb);         /* lsgpu */
 /* after gpu_init: a card with no driver here (AMD, NVIDIA, Intel Arc / Xe)
  * keeps the firmware's screen - named, its framebuffer write-combining */
 void   gpu_firmware_init(void);

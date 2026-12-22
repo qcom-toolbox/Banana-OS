@@ -1058,7 +1058,9 @@ int netcmd_dispatch(const char* line) {
 #ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }
 #endif
-    if (strcmp(c, "lsinput") == 0)                   { input_list(); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
+    if (strcmp(c, "lsinput") == 0)                   { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; input_print(&tb); terminal_write(tx); return 1; }
+#endif
 #ifndef __x86_64__                                  /* (64-bit: util-linux's, klogctl: klog_read) */
     if (strcmp(c, "dmesg") == 0) {                   /* the kernel log, the last 64 KiB */
         char* b = kmalloc(65536 + 1);

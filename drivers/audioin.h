@@ -3,6 +3,7 @@
 #define AUDIOIN_H
 
 #include "types.h"
+#include "../kernel/textbuf.h"
 
 /*
  * Recording: microphones and line inputs. Sources: Intel HD Audio's input
@@ -55,7 +56,7 @@ int  audio_in_level(void);
 void audio_in_tick(void);
 
 /* lsaudio / lsmic */
-void audio_in_list(void);
+void audio_in_print(textbuf_t* tb);
 
 /* (host tests: what the ring and the counts hold) */
 uint64_t audio_in_recorded(void);

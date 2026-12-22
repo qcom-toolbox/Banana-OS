@@ -4,7 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
-- **`lsusb`, `lsblk`, `sensors`, `boottime`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info` and `hw_info` are programs** (64-bit) - they were part of the kernel; they show the same as before.
+- **The commands that show the hardware and the system are programs** (64-bit) - `lsusb`, `lsblk`, `lsgpu`, `lsaudio`, `lscam`, `lsinput`, `disks`, `sensors`, `sched`, `boottime`, `build`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info` and `hw_info` were part of the kernel; they show the same as before.
 - **`netstat`, `arp`, `nslookup` and `host` are programs** (64-bit) - they were part of the kernel. `netstat` now also lists UDP ports, and has `-t`, `-u`, `-l`, `-r` (routes) and `-i` (network cards); `route` is new. `/proc/net` has `tcp`, `tcp6`, `udp`, `arp`, `dev`, `route` and `pnp`, as on Linux.
 - **The consoles' shells are started by `init`** (64-bit) - bash on tty1 to tty6 and the serial line was started by the kernel; process 1 does it now, as on other Unix systems, and starts it again when it ends. If bash cannot run, the kernel's rescue shell still takes over.
 - **`help`, `man` and `apropos` are programs** (64-bit) - they were part of the kernel. They look and work as before.

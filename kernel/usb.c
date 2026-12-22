@@ -744,16 +744,16 @@ void mouse_inject_src(int src, int dx, int dy, int buttons) {
 
 /* `lsinput`: every way into the pointer and what it has sent since boot -
  * the one dragging the pointer somewhere stands out (its totals grow) */
-void input_list(void) {
+void input_print(textbuf_t* tb) {
     char l[160];
     ksnprintf(l, sizeof(l), "PS/2 controller: %s; PS/2 mouse: %s%s", g_ps2_present < 0 ? "not checked" : g_ps2_present ? "present" : "none / gone",
               mouse_enabled ? "on" : "off", syn_detected ? " (Synaptics touchpad)" : "");
-    terminal_writeln(l);
+    tb_line(tb, l);
     ksnprintf(l, sizeof(l), "  PS/2: %u bytes, %u packets, motion %lld, %lld (+ right, + up)", g_st_ps2_bytes, g_st_ps2_pkts,
               (long long)g_st_ps2_sx, (long long)g_st_ps2_sy);
-    terminal_writeln(l);
+    tb_line(tb, l);
     ksnprintf(l, sizeof(l), "  VirtualBox / VMware position: %u samples", g_st_setabs);
-    terminal_writeln(l);
+    tb_line(tb, l);
     for (int s = 0; s < MSRC_MAX; s++) {
         if (!g_st_rel_n[s] && !g_st_abs_used[s] && !g_st_abs_same[s]) continue;
         int k = ksnprintf(l, sizeof(l), "  source %d%s: %u relative reports, motion %lld, %lld", s, s ? "" : " (shared)",
@@ -761,9 +761,9 @@ void input_list(void) {
         if (g_st_abs_used[s] || g_st_abs_same[s])
             ksnprintf(l + k, sizeof(l) - (size_t)k, "; absolute: %u used, %u repeats dropped, last %d,%d",
                       g_st_abs_used[s], g_st_abs_same[s], g_src_ax[s], g_src_ay[s]);
-        terminal_writeln(l);
+        tb_line(tb, l);
     }
-    terminal_writeln("(sources: lsusb shows each USB pointer's; run lsinput again after moving the mouse to see what grows)");
+    tb_line(tb, "(sources: lsusb shows each USB pointer's; run lsinput again after moving the mouse to see what grows)");
 }
 
 void mouse_inject_abs(int x, int y, int buttons) { mouse_inject_abs_src(0, x, y, buttons); }

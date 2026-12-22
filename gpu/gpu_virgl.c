@@ -164,7 +164,7 @@ void gpu_virgl_release(int owner) {
     }
 }
 
-void gpu_virgl_diagnostics(void) {
+void gpu_virgl_diagnostics(textbuf_t* tb) {
     if (!info.cap_bytes) return;
     unsigned nc = 0, nr = 0;
     for (int i = 0; i < CONTEXTS; i++) nc += !!contexts[i].id;
@@ -172,7 +172,7 @@ void gpu_virgl_diagnostics(void) {
     char line[160];
     ksnprintf(line, sizeof(line), "    virgl: %u contexts, %u resources, %u KiB backing (128 MiB limit)%s",
               nc, nr, memory_used >> 10, gpu_virtio_alive() ? "" : " - quarantined after reset");
-    terminal_writeln(line);
+    tb_line(tb, line);
 }
 
 void gpu_virgl_tests(void (*report)(const char*, int, const char*)) {

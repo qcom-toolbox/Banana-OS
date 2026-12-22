@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "audio.h"
+#include "../kernel/textbuf.h"
 #include "audioin.h"
 #include "pci.h"
 #include "io.h"
@@ -1055,23 +1056,23 @@ int audio_play_wav(const char* path, char* err, int ecap) {
     return rc;
 }
 
-void audio_list(void) {
+void audio_print(textbuf_t* tb) {
     char line[96];
     ksnprintf(line, sizeof(line), "sound card: %s", g_card_name);
-    terminal_writeln(line);
+    tb_line(tb, line);
     if (g_card) {
         ksnprintf(line, sizeof(line), "output:     48000 Hz, 16-bit stereo, volume %d%%%s", g_volume,
                   audio_busy() ? ", playing" : "");
-        terminal_writeln(line);
+        tb_line(tb, line);
         /* where trouble comes from: the card playing at the wrong speed, or
          * refills coming too late (see feed) */
         if (g_rate) ksnprintf(line, sizeof(line), "card speed: %u Hz measured (should be 48000)", g_rate / FRAME);
         else kstrlcpy(line, "card speed: (measured while something plays)", sizeof(line));
-        terminal_writeln(line);
+        tb_line(tb, line);
         ksnprintf(line, sizeof(line), "refills:    %u late, longest gap %u ms, card interrupts %u%s", g_late, g_gap_max,
                   g_card_irqs, (g_hda_irq || g_card == &g_ac97) ? "" : " (none: no line)");
-        terminal_writeln(line);
+        tb_line(tb, line);
     }
-    terminal_writeln("PC speaker: yes (beep)");
-    audio_in_list();
+    tb_line(tb, "PC speaker: yes (beep)");
+    audio_in_print(tb);
 }

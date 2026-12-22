@@ -3,6 +3,7 @@
 #define AUDIO_H
 
 #include "types.h"
+#include "../kernel/textbuf.h"
 
 /*
  * Sound. Drivers: Intel HD Audio (HDA: ICH6+ chipsets, QEMU
@@ -40,7 +41,7 @@ void audio_beep(int hz, int ms);
 int  audio_play_wav(const char* path, char* err, int ecap);
 
 /* lsaudio */
-void audio_list(void);
+void audio_print(textbuf_t* tb);
 
 /* A sound card: it plays the ring (audio_ring(), audio_ring_bytes() long,
  * 48 kHz 16-bit stereo) round and round; position() is the byte it plays

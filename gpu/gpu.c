@@ -262,7 +262,7 @@ static const char* vendor_name(uint16_t v) {
 }
 
 static int list_cb(const pci_dev_t* d, void* ctx) {
-    (void)ctx;
+    textbuf_t* tb = (textbuf_t*)ctx;
     if (d->class_code != 0x03) return 0;
     gpu_t* g = NULL;
     for (int i = 0; i < g_ngpus; i++)
@@ -273,33 +273,33 @@ static int list_cb(const pci_dev_t* d, void* ctx) {
     ksnprintf(line, sizeof(line), "%02x:%02x.%u  %04x:%04x  %s%s%s", d->bus, d->dev, d->fn, d->vendor, d->device,
               g ? g->name : fam ? fam : vn, g || fam ? "" : (vn[0] ? " display controller" : "display controller"),
               g == g_active && g ? "  [active]" : "");
-    terminal_writeln(line);
+    tb_line(tb, line);
     if (!g) {
-        terminal_writeln("    driver: none (the firmware's framebuffer is used)");
+        tb_line(tb, "    driver: none (the firmware's framebuffer is used)");
         return 0;
     }
     const fb_info_t* fi = fb_info();
     ksnprintf(line, sizeof(line), "    driver: %s", g->driver);
-    terminal_writeln(line);
+    tb_line(tb, line);
     if (g == g_active) {
         ksnprintf(line, sizeof(line), "    mode: %ux%u, 32-bit, %u bytes per row", fi->width, fi->height, fi->pitch);
-        terminal_writeln(line);
+        tb_line(tb, line);
     }
     if (g->vram) {
         ksnprintf(line, sizeof(line), "    video memory: %u MiB", g->vram >> 20);
-        terminal_writeln(line);
+        tb_line(tb, line);
     }
     display_mode_t m[24];
     int n = g->modes ? g->modes(g, m, 24) : 0;
     if (n > 0) {
         int o = ksnprintf(line, sizeof(line), "    modes:");
         for (int i = 0; i < n && o < (int)sizeof(line) - 12; i++) o += ksnprintf(line + o, sizeof(line) - (size_t)o, " %dx%d", m[i].w, m[i].h);
-        terminal_writeln(line);
+        tb_line(tb, line);
     }
     ksnprintf(line, sizeof(line), "    hardware pointer: %s, vertical blank: %s, backlight: %s",
               g->cursor_image ? "yes" : "no", g->wait_vblank ? "yes" : "no",
               g->backlight && g->backlight(g, -1) >= 0 ? "yes" : "no");
-    terminal_writeln(line);
+    tb_line(tb, line);
     if (g->info) {
         char more[400];
         more[0] = 0;
@@ -309,7 +309,7 @@ static int list_cb(const pci_dev_t* d, void* ctx) {
             char* nl = strchr(s, '\n');
             if (nl) *nl = 0;
             ksnprintf(line, sizeof(line), "    %s", s);
-            terminal_writeln(line);
+            tb_line(tb, line);
             if (!nl) break;
             s = nl + 1;
         }
@@ -317,8 +317,8 @@ static int list_cb(const pci_dev_t* d, void* ctx) {
     return 0;
 }
 
-void gpu_list(void) {
-    pci_scan(list_cb, NULL);
-    if (!fb_available()) terminal_writeln("(no framebuffer: text mode)");
-    gpu_diagnostics();
+void gpu_print(textbuf_t* tb) {
+    pci_scan(list_cb, tb);
+    if (!fb_available()) tb_line(tb, "(no framebuffer: text mode)");
+    gpu_diagnostics(tb);
 }

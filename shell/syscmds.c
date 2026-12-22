@@ -538,10 +538,14 @@ int syscmd_dispatch(const char* line) {
     if (strcmp(argv[0], "play") == 0) { cmd_play(argc, argv); return 1; }
     if (strcmp(argv[0], "beep") == 0) { cmd_beep(argc, argv); return 1; }
     if (strcmp(argv[0], "volume") == 0) { cmd_volume(argc, argv); return 1; }
-    if (strcmp(argv[0], "lsaudio") == 0) { audio_list(); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
+    if (strcmp(argv[0], "lsaudio") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; audio_print(&tb); terminal_write(tx); return 1; }
+#endif
     if (strcmp(argv[0], "mic") == 0) { cmd_mic(argc, argv); return 1; }
     if (strcmp(argv[0], "webcam") == 0) { cmd_webcam(argc, argv); return 1; }
-    if (strcmp(argv[0], "lscam") == 0) { camera_list(); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
+    if (strcmp(argv[0], "lscam") == 0) { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; camera_print(&tb); terminal_write(tx); return 1; }
+#endif
     if (strcmp(argv[0], "apps") == 0) {
         if (!gui_open_apps()) cmd_pkg(2, (char*[]){ "pkg", "list" });
         return 1;

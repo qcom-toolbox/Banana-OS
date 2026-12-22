@@ -3,6 +3,7 @@
 #define UVC_H
 
 #include "types.h"
+#include "../kernel/textbuf.h"
 
 /*
  * Webcams: USB Video Class 1.x cameras (usb/uvc.c) - nearly every USB
@@ -39,7 +40,7 @@ uint32_t camera_frame_bytes(void);
 void uvc_tick(void);
 
 /* lscam */
-void camera_list(void);
+void camera_print(textbuf_t* tb);
 
 /* (tests) the YUY2 -> XRGB conversion; MJPEG with its Huffman tables added (kmalloc'd) */
 void     uvc_yuy2_to_xrgb(const uint8_t* src, uint32_t* dst, int w, int h);

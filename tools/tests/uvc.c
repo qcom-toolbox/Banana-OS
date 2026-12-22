@@ -285,7 +285,7 @@ static void yuy2_test(void) {
     x->buf[0] = 200; x->buf[1] = 0; x->actual = 20; x->status = USB_XFER_OK;
     uvc_tick();
     CHECK(g_cam->errors >= 1);
-    camera_list();
+    { char b[4096]; textbuf_t tb = { b, 0, sizeof(b) }; camera_print(&tb); terminal_write(b); }
     camera_close();
     CHECK(alt_now == 0 && !g_cam->on);
     /* opened again: the same setting, the endpoint not configured twice */

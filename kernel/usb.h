@@ -3,6 +3,7 @@
 #define USB_H
 
 #include "types.h"
+#include "../kernel/textbuf.h"
 
 /*
  * USB keyboard/mouse support via UHCI/OHCI/EHCI legacy emulation.
@@ -44,7 +45,7 @@ int          ps2_controller_present(void);
  * firmware's emulation ended) - every poll reads it through this */
 uint8_t      ps2_status(void);
 /* lsinput: every way into the pointer and what it has sent */
-void         input_list(void);
+void         input_print(textbuf_t* tb);
 mouse_state_t mouse_read(void);   /* non-blocking, returns last known state */
 mouse_state_t mouse_read_raw(void); /* games: same devices, no desktop speed scaling */
 /* timer interrupt only (gui/gui.c): the motion of the waiting PS/2

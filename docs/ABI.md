@@ -306,10 +306,10 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - **done**: `help`, `man`, `apropos` (`apps/help`; `ps`, `free`, `curl`...
      were already); `netstat`, `arp`, `route`, `nslookup`, `host`
      (`apps/nettools`, from `/proc/net`); `lsusb`, `lsblk`, `sensors`,
-     `boottime`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info`, `hw_info`
+     `boottime`, `sysinfo`, `proc_info`, `ram_info`, `gpu_info`, `hw_info`,
+     `lsgpu`, `lsaudio`, `lscam`, `lsinput`, `disks`, `sched`, `build`
      (`apps/hwinfo`, from `/proc/usb`, `block`, `sysinfo`...);
-   - next, the others that only show something (`lsaudio`, `lsgpu`...), once `/proc` and `/sys` have what they show;
-   - then those that change the system (network, disks, users, packages).
+   - next, those that change the system (network, disks, users, packages).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,

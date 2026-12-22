@@ -26,6 +26,10 @@
 #include "../drivers/disk.h"
 #include "../drivers/sensors.h"
 #include "../drivers/applesmc.h"
+#include "../drivers/ahci.h"
+#include "task.h"
+#include "../kernel/buildinfo.h"
+#include "../build/build_info.h"
 
 #define ADD(...) do { if (n < cap) n += ksnprintf(out + n, (size_t)(cap - n), __VA_ARGS__); } while (0)
 
@@ -129,6 +133,8 @@ void hwproc_sysinfo(char* out, int cap) {
     if (pk) ADD("packages: %d\n", pkg_list(pk, 256));
     kfree(pk);
     ADD("desktop: %s\n\n", gui_is_enabled() ? "on" : "off");
+    ADD("build: Banana OS build %s (commit %s, %s%s)\n", banana_build(), banana_commit(), BANANA_ARCH,
+        sysinfo_live_boot() ? ", running the live USB stick / CD" : fsdisk_is_installed() ? ", installed" : "");
     ADD("cpu_vendor: %s\ncpu_cores: %u\ncpu_threads: %u\ncpu_family: %u\ncpu_model: %u\ncpu_stepping: %u\ncpu_ht: %s\n",
         si->cpu_vendor[0] ? si->cpu_vendor : "Unknown", si->cpu_cores, si->cpu_threads, si->cpu_family, si->cpu_model, si->cpu_stepping,
         si->cpu_has_ht ? "yes" : "no");
@@ -138,5 +144,61 @@ void hwproc_sysinfo(char* out, int cap) {
     if (fi) ADD("fb_bpp: %u\nfb_pitch: %u\nfb_addr: %u\n", fi->bpp, fi->pitch, (uint32_t)fi->addr);
     ADD("usb: %s\nkeyboard: %s\n", usb_status(), keyboard_layout_name());
     if (rtc_read_datetime(&dt) == 0) ADD("rtc: %02u:%02u:%02u\n", dt.hour, dt.minute, dt.second);
+}
+
+/* /proc/disks: the IDE and SATA drives */
+void hwproc_disks(textbuf_t* tb) {
+    char b[200], where[32];
+    ata_disk_t all[DISK_MAX];
+    int n = disk_probe(all, DISK_MAX);
+    if (!n) tb_line(tb, "disks: no IDE or SATA drive found");
+    for (int i = 0; i < n; i++) {
+        const ata_disk_t* d = &all[i];
+        disk_describe(d, where, sizeof(where));
+        if (d->is_atapi) ksnprintf(b, sizeof(b), "  %s  CD/DVD%s%s", where, d->model[0] ? " " : "", d->model);
+        else if (d->sectors) ksnprintf(b, sizeof(b), "  %s  %s  ~%u MB", where, d->model[0] ? d->model : "(unknown model)", (uint32_t)(d->sectors / 2048u));
+        else ksnprintf(b, sizeof(b), "  %s  %s", where, d->model[0] ? d->model : "(unknown model)");
+        tb_line(tb, b);
+    }
+    kstrlcpy(b, ahci_status(), sizeof(b));
+    int l = (int)strlen(b);
+    while (l && b[l - 1] == '\n') b[--l] = 0;
+    if (l) tb_line(tb, b);
+}
+
+/* /proc/schedstat: each task's share of the processors, and its waits */
+void hwproc_sched(textbuf_t* tb) {
+    char row[200], st[12], avg[16], mx[16];
+    task_info_t* t = (task_info_t*)kmalloc(sizeof(task_info_t) * TASK_MAX);
+    if (!t) return;
+    int n = task_count(), nrun = 0;
+    if (n > TASK_MAX) n = TASK_MAX;
+    task_snapshot(t, n);
+    uint32_t la[3], kp = 0;
+    task_loadavg(la);
+    for (int i = 0; i < n; i++) if (t[i].state == TASK_RUNNING || t[i].state == TASK_READY || t[i].state == TASK_AWAY) nrun++;
+    ksnprintf(row, sizeof(row), "Load average: %u.%02u %u.%02u %u.%02u (1, 5, 15 min)   %d tasks, %d wanting a processor, %d core%s",
+              la[0] / 100, la[0] % 100, la[1] / 100, la[1] % 100, la[2] / 100, la[2] % 100, n, nrun, cpu_count(), cpu_count() == 1 ? "" : "s");
+    tb_line(tb, row);
+    ksnprintf(row, sizeof(row), "%4s %3s %6s %-6s %4s %8s %8s %8s %8s %7s  %s", "PID", "NI", "WEIGHT", "STATE", "CPU%",
+              "GAVE UP", "PREEMPT", "WAIT avg", "WAIT max", "LONGEST", "NAME");
+    tb_line(tb, row);
+    for (int i = 0; i < n; i++) {
+        const task_info_t* x = &t[i];
+        kp += x->kpreempts;
+        if (x->state == TASK_UNUSED) continue;
+        if (x->state == TASK_AWAY && x->cpu > 0) ksnprintf(st, sizeof(st), "core%d", x->cpu);
+        else kstrlcpy(st, task_state_str(x->state), sizeof(st));
+        if (x->lat_avg_us >= 10000) ksnprintf(avg, sizeof(avg), "%ums", x->lat_avg_us / 1000);
+        else ksnprintf(avg, sizeof(avg), "%uus", x->lat_avg_us);
+        if (x->lat_max_us >= 10000) ksnprintf(mx, sizeof(mx), "%ums", x->lat_max_us / 1000);
+        else ksnprintf(mx, sizeof(mx), "%uus", x->lat_max_us);
+        ksnprintf(row, sizeof(row), "%4u %3d %6u %-6s %4u %8u %8u %8s %8s %5ums  %s", x->pid, x->nice, x->weight, st,
+                  x->cpu_pct, x->vcsw, x->icsw, avg, mx, x->longest_ms, x->name);
+        tb_line(tb, row);
+    }
+    kfree(t);
+    ksnprintf(row, sizeof(row), "Preempted in kernel code (image / SVG decoding): %u times", kp);
+    tb_line(tb, row);
 }
 #endif

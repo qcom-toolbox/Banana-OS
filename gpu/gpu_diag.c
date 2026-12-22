@@ -10,22 +10,22 @@
 #include "task.h"
 #include "gui.h"
 
-void gpu_diagnostics(void) {
+void gpu_diagnostics(textbuf_t* tb) {
     gpu_stats_t s; gpu_stats(&s);
-    gpu_virgl_diagnostics();
+    gpu_virgl_diagnostics(tb);
     char line[180];
-    terminal_writeln(gpu_virgl_available() ? "    3D: virgl transport available; applications choose their Mesa renderer" : "    3D: CPU rendering (native GL / optional Mesa OSMesa); virgl unavailable");
+    tb_line(tb, gpu_virgl_available() ? "    3D: virgl transport available; applications choose their Mesa renderer" : "    3D: CPU rendering (native GL / optional Mesa OSMesa); virgl unavailable");
     ksnprintf(line, sizeof(line), "    presentation: %llu copies, %llu KiB, %llu us CPU copy time",
               s.frames, s.copied_bytes >> 10, s.copy_ns / 1000);
-    terminal_writeln(line);
+    tb_line(tb, line);
     ksnprintf(line, sizeof(line), "    driver: %llu updates, %llu KiB, %llu us; %llu commands, %llu timeouts",
               s.flushes, s.flushed_bytes >> 10, s.flush_ns / 1000, s.commands, s.timeouts);
-    terminal_writeln(line);
+    tb_line(tb, line);
     ksnprintf(line, sizeof(line), "    damage: %llu frames, %llu KiB changed / %llu KiB considered",
               s.damage_frames, s.damage_bytes >> 10, s.candidate_bytes >> 10);
-    terminal_writeln(line);
+    tb_line(tb, line);
     ksnprintf(line, sizeof(line), "    scanout: %llu flips, %llu retrace waits (%llu timed out)", s.flips, s.vblank_waits, s.vblank_timeouts);
-    terminal_writeln(line);
+    tb_line(tb, line);
 }
 
 static void presentation_test(void (*report)(const char*, int, const char*)) {
@@ -93,5 +93,5 @@ void gpu_bench(void) {
               ns / 1000, ns ? 192ull * 1000000000 / ns : 0, good ? "correct" : "WRONG");
     terminal_writeln(line);
     terminal_writeln("RAM copies only; excludes scanout, host display latency and 3D rendering.");
-    gpu_diagnostics();
+    { char b[1200]; textbuf_t tb = { b, 0, sizeof(b) }; gpu_diagnostics(&tb); if (tb.n) terminal_write(b); }
 }

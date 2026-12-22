@@ -7,6 +7,6 @@ DESCRIPTION = What the computer has and does: lsusb, lsblk, sensors, boottime, s
 AUTHOR      = Banana OS
 CATEGORY    = System
 SRCS        = main.c
-BIN         = lsusb,lsblk,sensors,boottime,sysinfo,proc_info,ram_info,gpu_info,hw_info
+BIN         = lsusb,lsblk,sensors,boottime,sysinfo,proc_info,ram_info,gpu_info,hw_info,lsgpu,lsaudio,lscam,lsinput,disks,sched,build
 
 include ../../sdk/banana.mk

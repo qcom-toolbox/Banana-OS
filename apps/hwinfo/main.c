@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* lsusb, lsblk, sensors, boottime, sysinfo and proc_info, ram_info, gpu_info,
- * hw_info: what /proc/usb, block, sensors, boottime and sysinfo hold (kernel/hwproc.c, usb/usbcore.c), laid out for reading. */
+ * hw_info: what /proc/usb, block, sensors, boottime and sysinfo hold;
+ * lsgpu, lsaudio, lscam, lsinput, disks, sched, build (kernel/hwproc.c, usb/usbcore.c), laid out for reading. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,10 +215,41 @@ static const struct { const char *name, *opts; void (*run)(int, char**); } INFO[
     { "gpu_info", " -n -r -b -p -m ", gpu_info }, { "hw_info", " -c -m -g -u -k -r ", hw_info },
 };
 
+/* ── the files that are shown as they are ── */
+static int show(const char* path, int title) {
+    char b[512];
+    FILE* f = fopen(path, "r");
+    if (!f) { perror(path); return 1; }
+    for (int i = 1; fgets(b, sizeof(b), f); i++) {
+        if (i != title || !isatty(1)) { fputs(b, stdout); continue; }
+        b[strcspn(b, "\n")] = 0;
+        printf("\033[30;102m%s\033[0m\n", b);
+    }
+    fclose(f);
+    return 0;
+}
+
+static int lsgpu(void) { return show("/proc/graphics", 0); }
+static int lsaudio(void) { return show("/proc/sound", 0); }
+static int lscam(void) { return show("/proc/camera", 0); }
+static int lsinput(void) { return show("/proc/pointers", 0); }
+static int disks(void) { return show("/proc/disks", 0); }
+
+static int sched(void) {
+    if (show("/proc/schedstat", 2)) return 1;
+    puts("GAVE UP: it slept / waited / yielded;  PREEMPT: its slice ended or a woken task took over;\n"
+         "WAIT: from ready to running;  LONGEST: its longest run without letting other tasks in.");
+    return 0;
+}
+
+static int build(void) { info_load(); puts(val("build")); return 0; }
+
 int main(int argc, char** argv) {
     static const struct { const char* name; int (*run)(void); } CMDS[] = {
         { "lsusb", lsusb }, { "lsblk", lsblk }, { "sensors", sensors }, { "boottime", boottime },
         { "sysinfo", sysinfo },
+        { "lsgpu", lsgpu }, { "lsaudio", lsaudio }, { "lscam", lscam }, { "lsinput", lsinput }, { "disks", disks }, { "sched", sched },
+        { "build", build },
     };
     const char* me = strrchr(argv[0], '/');
     me = me ? me + 1 : argv[0];
@@ -239,6 +271,6 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: %s\n", me);
         return 2;
     }
-    fprintf(stderr, "hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info\n");
+    fprintf(stderr, "hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks, sched, build\n");
     return 2;
 }

@@ -221,13 +221,13 @@ int audio_in_level(void) {
 
 uint64_t audio_in_recorded(void) { return g_abs; }
 
-void audio_in_list(void) {
+void audio_in_print(textbuf_t* tb) {
     char line[160];
     ksnprintf(line, sizeof(line), "microphone: %s", g_name);
-    terminal_writeln(line);
+    tb_line(tb, line);
     if (!g_src) return;
     ksnprintf(line, sizeof(line), "recording:  48000 Hz, 16-bit stereo, %s, %d reader%s, %llu KiB recorded, %u overrun%s",
               g_on ? "on" : "off", g_users, g_users == 1 ? "" : "s", (unsigned long long)(g_abs >> 10),
               g_overruns, g_overruns == 1 ? "" : "s");
-    terminal_writeln(line);
+    tb_line(tb, line);
 }

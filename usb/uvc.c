@@ -508,25 +508,25 @@ uint32_t camera_frame_bytes(void) {
     return f->kind == KIND_YUY2 ? xrgb : c->fbcap + (uint32_t)sizeof(g_dht);
 }
 
-void camera_list(void) {
+void camera_print(textbuf_t* tb) {
     char line[160];
     cam_t* c = g_cam;
     if (!camera_available()) {
-        terminal_writeln("camera: none (a USB webcam: USB Video Class, on an xHCI port)");
+        tb_line(tb, "camera: none (a USB webcam: USB Video Class, on an xHCI port)");
         return;
     }
     ksnprintf(line, sizeof(line), "camera: %s (UVC %x.%02x)", c->name, c->s.bcd >> 8, c->s.bcd & 0xFF);
-    terminal_writeln(line);
+    tb_line(tb, line);
     for (int i = 0; i < c->s.nf; i++) {
         const vframe_t* f = &c->s.f[i];
         uint32_t fps10 = f->interval ? 100000000u / f->interval : 0;
         ksnprintf(line, sizeof(line), "  %-5s %4ux%-4u %u.%u fps%s", f->kind == KIND_YUY2 ? "YUY2" : "MJPEG",
                   f->w, f->h, fps10 / 10, fps10 % 10, i == c->cur && c->on ? "  (streaming)" : "");
-        terminal_writeln(line);
+        tb_line(tb, line);
     }
     ksnprintf(line, sizeof(line), "  %s, %u pictures, %u dropped, %u packets, %u errors",
               c->on ? "on" : "off", c->seq, c->dropped, c->packets, c->errors);
-    terminal_writeln(line);
+    tb_line(tb, line);
 }
 
 /* ══ the device ═══════════════════════════════════════════════════════ */
