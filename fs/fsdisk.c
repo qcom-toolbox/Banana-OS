@@ -3792,16 +3792,20 @@ int fsdisk_swap_area(uint32_t want, uint32_t min, uint32_t* lba, uint32_t* secto
     if (g_e4 && g_have_target && !g_swap_sect) {
         /* ext4: /swapfile, as Linux has one - blocks given out (not written,
          * they read as zeros) in one run; kept from boot to boot, never shown
-         * in the tree (e4_load_dir), so nothing deletes it while it is in use */
+         * in the tree (e4_load_dir), so nothing deletes it while it is in use.
+         * A quarter of the room there is without it at most; one that has
+         * become more than twice that (the disk filled up) is made again,
+         * smaller - an update's apps need the room */
         uint64_t b, f;
         uint32_t i, fi;
         ext4_statfs(&b, &f, &i, &fi);
-        uint32_t room = (uint32_t)(f * 8u / 2u);                 /* half the free space at most */
-        if (want > room) want = room;
-        want &= ~(V5_BLOCK_SECT - 1u);
         uint32_t s0 = 0, sn = 0;
-        if (g_swap_ino && (ext4_first_run(g_swap_ino, &s0, &sn) != 0 || sn < min)) {
-            ext4_unlink(EXT4_ROOT_INO, "swapfile");             /* (too small, or in pieces: made again) */
+        int have = g_swap_ino && ext4_first_run(g_swap_ino, &s0, &sn) == 0;
+        uint64_t room = (f * 8u + (have ? sn : 0)) / 4u;
+        if (want > room) want = (uint32_t)room;
+        want &= ~(V5_BLOCK_SECT - 1u);
+        if (g_swap_ino && (!have || sn < min || sn / 2u > want)) {
+            ext4_unlink(EXT4_ROOT_INO, "swapfile");             /* (too small, too large, or in pieces: made again) */
             g_swap_ino = 0;
             sn = 0;
         }

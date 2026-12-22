@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **More room on small disks** (64-bit) - the swap file takes a quarter of the free space at most, not half, and shrinks when the disk fills up. On a 2 GB disk an update could leave an app out for lack of room.
 - **A real `init`** (64-bit) - process 1 is now a program outside the kernel (`apps/init`). It starts the SSH, web and Remote Desktop servers that are on at boot, starts one again if it crashes (before, it stayed down until `sshd start`), stops them properly when the computer shuts down or restarts, and takes care of processes whose parent has ended. New command `service`: the servers and their state; `doas service sshd restart` (`docs/ABI.md`, step 5).
 - **SSH, the web server, Remote Desktop, zip, ping, lspci and vi use the new C library** (64-bit) - OpenSSH, Apache, FreeRDP, Info-ZIP, iputils, pciutils, vi and neofetch's launcher are built with mlibc, like bash, coreutils and the terminal programs before them: every Unix program that comes with the system now is (`docs/ABI.md`, step 4). mlibc learned to change a process's user and groups (how `sshd` and `httpd` give up root), some 30 smaller calls, and has a new `getopt` that does what glibc's does.
 - **ncurses, less, zsh, nano, vim, htop and util-linux on mlibc** (64-bit) - the terminal programs follow coreutils and bash onto the new C library (`docs/ABI.md`, step 4). `/proc/<pid>/status` now shows each process's blocked, ignored and caught signals (SigBlk, SigIgn, SigCgt).
