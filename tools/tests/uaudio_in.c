@@ -214,7 +214,7 @@ static void webcam_mic(void) {
     }
     CHECK(worst < 120);                                         /* (1% of the amplitude) */
     CHECK(audio_in_level() > 11000 && audio_in_level() <= 12000);
-    { char b[1024]; textbuf_t tb = { b, 0, sizeof(b) }; audio_in_print(&tb); terminal_write(b); }
+    { char b[1024]; textbuf_t tb = { b, 0, sizeof(b) }; audio_in_print(&tb); terminal_writeln(b); }
     audio_in_close();
     /* opened again: the packets given back first, none queued twice */
     streaming = 0;
