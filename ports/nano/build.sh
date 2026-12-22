@@ -7,6 +7,7 @@
 #     ports/nano/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch nano 8.7.1 76f0dcb248f2e2f1251d4ecd20fd30fb400a360a3a37c6c340e0a52c2d1cdedf \
     https://www.nano-editor.org/dist/v8/nano-8.7.1.tar.xz https://ftp.gnu.org/gnu/nano/nano-8.7.1.tar.xz

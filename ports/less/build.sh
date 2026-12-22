@@ -4,6 +4,7 @@
 # (ports/ncurses: built first).   ports/less/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch less 668 2819f55564d86d542abbecafd82ff61e819a3eec967faa36cd3e68f1596a44b8 \
     https://www.greenwoodsoftware.com/less/less-668.tar.gz

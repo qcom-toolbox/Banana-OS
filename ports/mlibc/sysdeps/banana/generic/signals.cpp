@@ -121,9 +121,14 @@ int Sysdeps<Sigpending>::operator()(sigset_t *set) {
 	return 0;
 }
 
+// (the system's sig_suspend leaves the mask it was given: the one before
+//  is set back here, as the SDK's library does - zsh waits with SIGINT
+//  blocked, and its next commands began with it blocked too: ^C did nothing)
 int Sysdeps<Sigsuspend>::operator()(const sigset_t *set) {
-	unsigned long long m = low(set);
+	unsigned long long m = low(set), o = 0;
+	__banana->sig_mask(0, nullptr, &o);
 	__banana->sig_suspend(&m);
+	__banana->sig_mask(2, &o, nullptr);
 	return EINTR;
 }
 

@@ -380,4 +380,17 @@ int Sysdeps<SetPriority>::operator()(int which, id_t who, int prio) {
 	return r ? nice_err(r) : 0;
 }
 
+// nice(): the process's own value, changed by inc (zsh: its background jobs)
+int Sysdeps<Nice>::operator()(int inc, int *new_nice) {
+	if (!BANANA_HAS(__banana, proc_nice) || !__banana->proc_nice) {
+		*new_nice = 0;
+		return 0;
+	}
+	int v = 0;
+	if (int r = __banana->proc_nice(0, 0, 0, &v); r)
+		return nice_err(r);
+	int r = __banana->proc_nice(0, 1, v + inc, new_nice);
+	return r ? nice_err(r) : 0;
+}
+
 } // namespace mlibc

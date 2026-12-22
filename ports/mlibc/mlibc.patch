@@ -33,6 +33,22 @@ index 8e981a3..919fb8a 100644
  			include_directories: rtld_include_dirs,
  			dependencies: rtld_deps + rtlib_deps,
  			install: true
+diff --git a/mlibc-config.h.in b/mlibc-config.h.in
+index d850663..5f28fc4 100644
+--- a/mlibc-config.h.in
++++ b/mlibc-config.h.in
+@@ -31,6 +31,11 @@
+ 	&& !defined(_XOPEN_SOURCE)))
+ #	undef _DEFAULT_SOURCE
+ #	define _DEFAULT_SOURCE	1
++/* (Banana OS: no feature macro at all - X/Open 7 too, as musl and glibc's
++ *  programs expect: wcwidth, strptime ... - ncurses, vim) */
++#	if !defined(__STRICT_ANSI__) && !defined(_POSIX_SOURCE) && !defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)
++#		define _XOPEN_SOURCE 700
++#	endif
+ #endif
+ 
+ #if !defined(_XOPEN_SOURCE) && _XOPEN_SOURCE_EXTENDED
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
 index d9fa169..b8f1ad9 100644
 --- a/options/ansi/generic/stdlib.cpp
@@ -374,6 +390,32 @@ index 065de6c..8db913a 100644
 +	}
 +	return p;
  }
+diff --git a/options/linux/include/bits/linux/cpu_set.h b/options/linux/include/bits/linux/cpu_set.h
+index 280d194..0cf4af1 100644
+--- a/options/linux/include/bits/linux/cpu_set.h
++++ b/options/linux/include/bits/linux/cpu_set.h
+@@ -40,6 +40,21 @@ int __mlibc_cpu_count(const size_t __setsize, const cpu_set_t *__set);
+ 
+ #define CPU_SETSIZE __CPU_SETSIZE
+ 
++/* (glibc's set operations - util-linux's lscpu) */
++#define __MLIBC_CPU_OP_S(setsize, dst, a, b, op) do { \
++	__SIZE_TYPE__ __n = (setsize) / sizeof(__cpu_mask); \
++	for (__SIZE_TYPE__ __i = 0; __i < __n; __i++) \
++		(dst)->__bits[__i] = (a)->__bits[__i] op (b)->__bits[__i]; \
++} while (0)
++#define CPU_AND_S(setsize, dst, a, b) __MLIBC_CPU_OP_S(setsize, dst, a, b, &)
++#define CPU_OR_S(setsize, dst, a, b) __MLIBC_CPU_OP_S(setsize, dst, a, b, |)
++#define CPU_XOR_S(setsize, dst, a, b) __MLIBC_CPU_OP_S(setsize, dst, a, b, ^)
++#define CPU_AND(dst, a, b) CPU_AND_S(sizeof(cpu_set_t), dst, a, b)
++#define CPU_OR(dst, a, b) CPU_OR_S(sizeof(cpu_set_t), dst, a, b)
++#define CPU_XOR(dst, a, b) CPU_XOR_S(sizeof(cpu_set_t), dst, a, b)
++#define CPU_EQUAL_S(setsize, a, b) (!__builtin_memcmp((a), (b), (setsize)))
++#define CPU_EQUAL(a, b) CPU_EQUAL_S(sizeof(cpu_set_t), a, b)
++
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+ #ifdef __cplusplus
 diff --git a/options/linux/include/mntent.h b/options/linux/include/mntent.h
 index 284c4b6..71046f9 100644
 --- a/options/linux/include/mntent.h

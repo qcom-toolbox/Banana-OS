@@ -3894,6 +3894,12 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->egid = t->cred.gid;
         kstrlcpy(o->exe, t->exe, sizeof(o->exe));
         o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
+        o->sigblk = t->msig.blocked;
+        o->sigign = o->sigcgt = 0;
+        for (int s = 1; s <= 64; s++) {
+            if (t->sig_disp[s] == BANANA_SIG_IGNORE) o->sigign |= 1ull << (s - 1);
+            else if (t->sig_disp[s] == BANANA_SIG_CATCH) o->sigcgt |= 1ull << (s - 1);
+        }
     }
     return n;
 }

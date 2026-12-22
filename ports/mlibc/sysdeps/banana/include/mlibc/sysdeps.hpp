@@ -39,6 +39,7 @@ struct BananaSysdepTags :
 	GetRusage,
 	GetPriority,
 	SetPriority,
+	Nice,
 	GetItimer,
 	SetItimer,
 	TimerCreate,

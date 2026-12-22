@@ -131,6 +131,8 @@ cp "$B/syscall.h" "$SYSROOT/include/banana/syscall.h"
 # declared in <uchar.h>)
 cp "$SRC/sysdeps/banana/include/iconv.h" "$SYSROOT/include/iconv.h"
 cp "$SRC/sysdeps/banana/include/sys/syscall.h" "$SYSROOT/include/sys/syscall.h"
+# (<syscall.h>, glibc's and musl's name for it too - htop)
+printf '#include <sys/syscall.h>\n' > "$SYSROOT/include/syscall.h"
 sed -i 's|^size_t mbrtoc32(.*|&\nsize_t c16rtomb(char *__restrict __s, char16_t __c16, mbstate_t *__restrict __ps);\nsize_t mbrtoc16(char16_t *__restrict __pc16, const char *__restrict __pmb, size_t __max, mbstate_t *__restrict __ps);|' \
     "$SYSROOT/include/uchar.h"
 # <linux/version.h>: Banana OS is no Linux; as the SDK's own (sdk/include)

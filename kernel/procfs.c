@@ -364,6 +364,8 @@ static void gen_pid_status(sb_t* s, const procfs_proc_t* p) {
               p->ruid, p->euid, p->euid, p->euid, p->rgid, p->egid, p->egid, p->egid);
     sb_printf(s, "VmPeak:\t%8llu kB\nVmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nThreads:\t%u\nSigPnd:\t%016llx\n",
               i->mem / 1024, i->mem / 1024, i->mem / 1024, i->threads, i->sigpending);
+    sb_printf(s, "SigBlk:\t%016llx\nSigIgn:\t%016llx\nSigCgt:\t%016llx\n",
+              (unsigned long long)p->sigblk, (unsigned long long)p->sigign, (unsigned long long)p->sigcgt);
     sb_printf(s, "Cpus_allowed_list:\t0-%d\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n", ncpu() - 1);
 }
 

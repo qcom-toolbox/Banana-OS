@@ -221,8 +221,9 @@ linked statically with mlibc; `port.sh` builds mlibc first when it is not
 there (a lock, for `make -j`), its configure and relink checks follow
 mlibc's headers and libraries instead of the SDK's, and the Makefile makes
 such a port again when mlibc's library changes. **GNU sed, grep,
-diffutils, gawk, findutils, coreutils and bash (`/bin/sh`) in the image
-are built so** - the first programs of the system itself on mlibc; the OS test suite, whose
+diffutils, gawk, findutils, coreutils, bash (`/bin/sh`), ncurses and the
+programs on it (less, zsh, nano, vim, htop, util-linux) in the image are
+built so** - the first programs of the system itself on mlibc; the OS test suite, whose
 scripts use them all along, passes. Moving coreutils and findutils
 brought out what mlibc still lacked here, now done: `/dev/fd` as a folder
 (made up from the open descriptors, as the SDK's library does), `alarm`,
@@ -239,7 +240,16 @@ and the job-control tests look for). mlibc's own messages (what it fell
 back to) now go to stderr only with `MLIBC_DEBUG` set; the last one is
 kept and printed if mlibc stops on an error. `banana-mlibc-configure`
 falls back to `x86_64-pc-linux-musl` for a package whose `config.sub` is
-older than mlibc's name (bash 5.2's).
+older than mlibc's name (bash 5.2's). ncurses and its programs moved
+together (they link its static library): mlibc now gives X/Open 7 when a
+program asks for no feature level (as musl does - `wcwidth`), glibc's
+`CPU_AND`-style set operations, the rest of LC_TIME in `nl_langinfo`
+(`cal`'s week and month names), `nice()`, and `sigsuspend` sets the mask
+it found back (the system's call leaves its own: zsh's later commands
+began with SIGINT blocked, ^C did nothing). The kernel's
+`/proc/<pid>/status` shows SigBlk, SigIgn and SigCgt, as Linux's does.
+`ports/mlibc/test/smoke.sh` (68 checks) runs these programs as scripts
+use them.
 
 ## Step 5: user space out of the kernel
 

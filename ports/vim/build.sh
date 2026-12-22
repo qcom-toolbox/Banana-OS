@@ -6,6 +6,7 @@
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
 mkdir -p "$(dirname "$OUT")"
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch_git vim 9.2.1225 https://github.com/vim/vim.git v9.2.1225 f9b3d0d8dd1a4345375fb401861d5f60ff7c7df1
 NC=$PORT_DIR/../ncurses/build/x86_64
@@ -40,8 +41,7 @@ OPTS="--with-features=$FEAT --with-tlib=ncursesw --disable-gui --without-x --dis
       --prefix=/usr --bindir=/bin --datarootdir=$DATA --with-vim-name=vim"
 VARS="CPPFLAGS LDFLAGS $(set | sed -n 's/^\(vim_cv_[a-z_0-9]*\)=.*/\1/p' | tr '\n' ' ') ac_cv_small_wchar_t PKG_CONFIG"
 sum=$( (echo "4 $PORT_VER $FEAT $OPTS $RC"; for v in $VARS; do eval "echo $v=\${$v}"; done
-        cat "$SDK/tools/banana-configure" "$SDK/tools/banana-config.site" "$SDK/tools/banana-cc"
-        find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+        port_toolchain) | sha256sum | cut -d" " -f1)
 if [ ! -f "$T/src/auto/config.mk" ] || [ "$(cat "$T/.configured" 2>/dev/null)" != "$sum" ]; then
     rm -rf "$T"
     cp -a "$SRC" "$T"
@@ -50,7 +50,9 @@ if [ ! -f "$T/src/auto/config.mk" ] || [ "$(cat "$T/.configured" 2>/dev/null)" !
     # Keep Vim's system configuration inside its package.
     sed -i "s|^#define SYS_VIMRC_FILE .*|#define SYS_VIMRC_FILE \"$RC\"|" feature.h
     grep -q "$RC" feature.h || echo "#define SYS_VIMRC_FILE \"$RC\"" >> feature.h
-    BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" "$SDK/tools/banana-configure" ./configure $OPTS >configure.log 2>&1 \
+    configure=$SDK/tools/banana-configure
+    [ "$PORT_LIBC" = mlibc ] && configure=$MLIBC/tools/banana-mlibc-configure
+    BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" "$configure" ./configure $OPTS >configure.log 2>&1 \
         || { tail -30 configure.log; exit 1; }
     echo "$sum" > "$T/.configured"
 fi

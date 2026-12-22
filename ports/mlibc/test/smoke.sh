@@ -71,6 +71,19 @@ t awk-printf '010'            awk 'BEGIN { printf "%03d", 10 }'
 t bash-arr   '3 c'            bash -c 'a=(a b c); echo ${#a[@]} ${a[2]}'
 t bash-sub   'ok'             bash -c 'x=$(echo ok); echo $x'
 t bash-pipe  'B 2'            bash -c 'set -o pipefail; head -1 in.txt | tr b B'
+# ncurses and its programs (zsh, vim, less, nano, htop, util-linux)
+export TERM=xterm-256color
+t tput       '80'             sh -c 'COLUMNS=80 tput cols'
+t infocmp    'ok'             sh -c 'infocmp xterm-256color | grep -q colors#0x100 && echo ok'
+t clear      'ok'             sh -c 'clear | od -c | grep -q 033 && echo ok'
+t zsh        '6 c'            zsh -fc 'a=(a b c); print $(( ${#a} * 2 )) $a[3]'
+t zsh-glob   'in.txt'         zsh -fc 'print in.(txt|x)'
+t less       'b 2'            sh -c 'less -F in.txt | head -1'
+t vim-ex     'B 2'            sh -c 'cp in.txt ve && vim -Nu NONE -es -c "1s/b/B/" -c wq ve && head -1 ve'
+t nano       'ok'             sh -c 'nano --version | grep -q nano && echo ok'
+t htop       'ok'             sh -c 'htop --version | grep -q htop && echo ok'
+t cal        'ok'             sh -c 'cal 1 2026 | grep -q January && echo ok'
+t lscpu      'ok'             sh -c 'lscpu | grep -q Architecture && echo ok'
 cd / && rm -rf "$D"
 echo "smoke: $ok ok, $bad failed"
 [ $bad = 0 ]

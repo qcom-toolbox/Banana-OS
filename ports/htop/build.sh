@@ -6,6 +6,7 @@
 #     ports/htop/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch htop 3.5.3 a8b164386494cb85bb255a415a3f5f80afe7a0c4491da5d113b3a0f951087e65 \
     https://github.com/htop-dev/htop/releases/download/3.5.3/htop-3.5.3.tar.xz
