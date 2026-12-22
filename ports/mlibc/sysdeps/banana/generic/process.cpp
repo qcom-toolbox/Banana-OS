@@ -5,6 +5,7 @@
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdarg.h>
@@ -153,6 +154,18 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	case _SC_AVPHYS_PAGES:
 		__banana->mem_info(&total, &avail);
 		*ret = (long)(avail / 4096);
+		return 0;
+	case _SC_CHILD_MAX:
+		*ret = 96;                       // (the system's processes: kernel/app.c)
+		return 0;
+	case _SC_OPEN_MAX:
+		*ret = 1024;
+		return 0;
+	case _SC_SYMLOOP_MAX:
+		*ret = 8;
+		return 0;
+	case _SC_CLK_TCK:
+		*ret = 1000;                     // (the system's clock ticks, as the SDK's)
 		return 0;
 	}
 	return EINVAL;                       // (mlibc's own answer)
@@ -316,6 +329,55 @@ int Sysdeps<TimerDelete>::operator()(timer_t) {
 int Sysdeps<TimerGetoverrun>::operator()(timer_t, int *out) {
 	*out = 0;
 	return 0;
+}
+
+// resource limits: what the system holds to (the SDK's answers - ulimit)
+int Sysdeps<GetRlimit>::operator()(int res, struct rlimit *r) {
+	r->rlim_cur = r->rlim_max = RLIM_INFINITY;
+	if (res == RLIMIT_NOFILE)
+		r->rlim_cur = r->rlim_max = 256;      // (kernel/app.c's descriptors)
+	if (res == RLIMIT_STACK)
+		r->rlim_cur = r->rlim_max = 1ul << 20;  // (the main thread's)
+	if (res == RLIMIT_CORE)
+		r->rlim_cur = r->rlim_max = 0;
+	return 0;
+}
+
+int Sysdeps<SetRlimit>::operator()(int, const struct rlimit *) {
+	return 0;                                // (accepted: nothing to change)
+}
+
+int Sysdeps<GetRusage>::operator()(int, struct rusage *r) {
+	memset(r, 0, sizeof(*r));
+	struct timespec ts;
+	if (sysdep<ClockGet>(CLOCK_PROCESS_CPUTIME_ID, &ts.tv_sec, &ts.tv_nsec) == 0) {
+		r->ru_utime.tv_sec = ts.tv_sec;
+		r->ru_utime.tv_usec = ts.tv_nsec / 1000;
+	}
+	return 0;
+}
+
+// nice values: a process's own (PRIO_PROCESS); a group's or a user's are
+// not kept apart - who 0 (oneself) answers for them
+static int nice_err(int r) { return r == -3 ? ESRCH : r == -13 ? EACCES : EPERM; }
+
+int Sysdeps<GetPriority>::operator()(int which, id_t who, int *value) {
+	if (which != PRIO_PROCESS && who != 0)
+		return ESRCH;
+	*value = 0;
+	if (!BANANA_HAS(__banana, proc_nice) || !__banana->proc_nice)
+		return 0;
+	int r = __banana->proc_nice((int)who, 0, 0, value);
+	return r ? nice_err(r) : 0;
+}
+
+int Sysdeps<SetPriority>::operator()(int which, id_t who, int prio) {
+	if (which != PRIO_PROCESS && who != 0)
+		return ESRCH;
+	if (!BANANA_HAS(__banana, proc_nice) || !__banana->proc_nice)
+		return 0;
+	int v = 0, r = __banana->proc_nice((int)who, 1, prio, &v);
+	return r ? nice_err(r) : 0;
 }
 
 } // namespace mlibc

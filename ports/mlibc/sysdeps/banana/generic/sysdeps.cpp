@@ -69,12 +69,34 @@ bool __banana_dir_rewind(int fd);
 
 namespace mlibc {
 
+// mlibc's own messages (what it fell back to, what it lacks): on stderr only
+// with MLIBC_DEBUG set - otherwise they land in the middle of a program's
+// output (bash -c's, a pipe's). The last one is kept: a panic prints it.
+static char last_log[256];
+static int log_on = -1;
+
 void Sysdeps<LibcLog>::operator()(const char *msg) {
+	size_t n = strlen(msg);
+	if (n >= sizeof(last_log))
+		n = sizeof(last_log) - 1;
+	memcpy(last_log, msg, n);
+	last_log[n] = 0;
+	if (log_on < 0) {
+		const char *e = getenv("MLIBC_DEBUG");
+		log_on = e && *e && strcmp(e, "0");
+	}
+	if (!log_on)
+		return;
 	__banana->write(2, msg, strlen(msg));
 	__banana->write(2, "\n", 1);
 }
 
 void Sysdeps<LibcPanic>::operator()() {
+	if (last_log[0] && log_on != 1) {
+		__banana->write(2, last_log, strlen(last_log));
+		__banana->write(2, "\n", 1);
+	}
+	log_on = 1;
 	sysdep<LibcLog>("mlibc: panic");
 	__banana->exit(127);
 	__builtin_trap();

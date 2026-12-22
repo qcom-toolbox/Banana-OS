@@ -15,9 +15,20 @@ CONFIGURE=$1; shift
 SITE=$TOOLS/mlibc-config.site
 [ -n "$CONFIG_SITE" ] && SITE="$SITE $CONFIG_SITE"
 
+# the host: x86_64-pc-linux-mlibc - or, for a package whose config.sub is
+# older than mlibc's name (bash 5.2), linux-musl: the closest it knows (a
+# C library that is not glibc)
+HOST=x86_64-pc-linux-mlibc
+D=$(dirname "$CONFIGURE")
+for s in "$D/config.sub" "$D/support/config.sub" "$D/build-aux/config.sub" "$D/config/config.sub"; do
+    [ -f "$s" ] || continue
+    sh "$s" "$HOST" > /dev/null 2>&1 || HOST=x86_64-pc-linux-musl
+    break
+done
+
 CC="$TOOLS/banana-mlibc-cc" CPP="$TOOLS/banana-mlibc-cc -E" \
 CC_FOR_BUILD=${CC_FOR_BUILD:-gcc} \
 AR=${AR:-ar} RANLIB=${RANLIB:-ranlib} STRIP=${STRIP:-strip} \
 CONFIG_SITE=$SITE \
-    exec "$CONFIGURE" --host=x86_64-pc-linux-mlibc --build=x86_64-build-linux-gnu \
+    exec "$CONFIGURE" --host=$HOST --build=x86_64-build-linux-gnu \
     --disable-shared --enable-static "$@"

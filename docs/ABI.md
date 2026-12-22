@@ -221,8 +221,8 @@ linked statically with mlibc; `port.sh` builds mlibc first when it is not
 there (a lock, for `make -j`), its configure and relink checks follow
 mlibc's headers and libraries instead of the SDK's, and the Makefile makes
 such a port again when mlibc's library changes. **GNU sed, grep,
-diffutils, gawk, findutils and coreutils in the image are built so** - the
-first programs of the system itself on mlibc; the OS test suite, whose
+diffutils, gawk, findutils, coreutils and bash (`/bin/sh`) in the image
+are built so** - the first programs of the system itself on mlibc; the OS test suite, whose
 scripts use them all along, passes. Moving coreutils and findutils
 brought out what mlibc still lacked here, now done: `/dev/fd` as a folder
 (made up from the open descriptors, as the SDK's library does), `alarm`,
@@ -231,7 +231,15 @@ table at `/proc/mounts` (`df`), `prctl`'s thread name; and two mlibc
 bugs: `__freading` called a stream nothing was done with yet "reading"
 (gnulib then flushed a fresh stdout as input: `find -exec` failed at the
 end), and a function with no sysdep printed a warning into the program's
-output (now ENOSYS without a word, as a Linux system call).
+output (now ENOSYS without a word, as a Linux system call). bash then
+needed resource limits (`ulimit`), `getrusage`, nice values, a few more
+`sysconf` answers (`CHILD_MAX`, `OPEN_MAX`, `CLK_TCK`) and `strsignal`'s
+words ("Killed", "Stopped" - mlibc gave the signals' names, which scripts
+and the job-control tests look for). mlibc's own messages (what it fell
+back to) now go to stderr only with `MLIBC_DEBUG` set; the last one is
+kept and printed if mlibc stops on an error. `banana-mlibc-configure`
+falls back to `x86_64-pc-linux-musl` for a package whose `config.sub` is
+older than mlibc's name (bash 5.2's).
 
 ## Step 5: user space out of the kernel
 
