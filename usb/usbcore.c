@@ -364,6 +364,31 @@ void usb_stack_init(void) {
 
 /* ── lsusb ──────────────────────────────────────────────────────── */
 
+#ifdef __x86_64__
+/* /proc/usb (lsusb: apps/hwinfo), fields apart by tabs: bus NUMBER NAME, then its
+ * devices - dev PORT VENDOR PRODUCT MAKER NAME SPEED DRIVER - and lines more on one */
+void usb_print(char* out, int cap) {
+    int n = 0;
+    out[0] = 0;
+    for (int h = 0; h < g_hc_count; h++) {
+        if (n < cap) n += ksnprintf(out + n, (size_t)(cap - n), "bus\t%d\t%s\n", h + 1, g_hcs[h]->desc);
+        for (int i = 0; i < USB_MAX_DEVICES; i++) {
+            usb_device_t* d = &g_devs[i];
+            if (!d->used || !d->present || d->hc != g_hcs[h]) continue;
+            if (n < cap) n += ksnprintf(out + n, (size_t)(cap - n), "dev\t%d\t%04x\t%04x\t%s\t%s\t%s\t%s\n", d->port, d->desc.idVendor, d->desc.idProduct,
+                                        d->manufacturer, d->product, speed_name(d->speed), d->driver ? d->driver->name : "");
+            if (!d->driver || strcmp(d->driver->name, "usbhid")) continue;
+            char more[400];
+            usbhid_describe(d, more, sizeof(more));
+            for (char *s = more, *nl; *s; s = nl ? nl + 1 : s + strlen(s)) {
+                nl = strchr(s, '\n');
+                if (nl) *nl = 0;
+                if (n < cap) n += ksnprintf(out + n, (size_t)(cap - n), "more\t%s\n", s);
+            }
+        }
+    }
+}
+#else
 void usb_list(void) {
     char line[160];
     if (g_hc_count == 0) {
@@ -400,6 +425,7 @@ void usb_list(void) {
         if (!any) terminal_writeln("  (no devices)");
     }
 }
+#endif
 
 /* ── Device Manager ── */
 

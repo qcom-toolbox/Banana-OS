@@ -438,6 +438,7 @@ static void cmd_gamepad(void) {
     if (!any) terminal_write("No game controller plugged in.\n");
 }
 
+#ifndef __x86_64__
 /* sensors: the processor's temperature */
 static void cmd_sensors(void) {
     char row[128];
@@ -475,6 +476,7 @@ static void cmd_sensors(void) {
     ksnprintf(row, sizeof(row), "Sensor:           %s\n", src);
     terminal_write(row);
 }
+#endif
 
 /* lscpu: the processors, their cores and hardware threads
  * (on the 64-bit system util-linux's in ring 3; proc_info keeps the rest) */
@@ -622,7 +624,9 @@ int moncmd_dispatch(const char* line) {
 #ifndef __x86_64__
     if (strcmp(argv[0], "lscpu") == 0) { cmd_lscpu(); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "sensors") == 0) { cmd_sensors(); return 1; }
+#endif
     if (strcmp(argv[0], "gamepad") == 0) { cmd_gamepad(); return 1; }
     if (strcmp(argv[0], "kptest") == 0) {
         if (argc < 3) { terminal_writeln("usage: kptest <picture.png|jpg|gif|bmp> <drawing.svg> [seconds]   (checks kernel preemption)"); return 1; }

@@ -212,7 +212,8 @@ int usb_get_string(usb_device_t* d, uint8_t index, char* out, uint32_t cap);
  * when size <= 64 KiB) */
 void* usb_dma_alloc(uint32_t size);
 
-void usb_list(void);                      /* lsusb */
+void usb_list(void);                      /* lsusb (32-bit) */
+void usb_print(char* out, int cap);       /* /proc/usb (64-bit) */
 void usbhid_describe(usb_device_t* d, char* out, int cap);   /* (usb/usbhid.c: lsusb's lines for it) */
 /* one device, for Device Manager: slot i (0..USB_MAX_DEVICES-1); 1 if a device is there */
 typedef struct {

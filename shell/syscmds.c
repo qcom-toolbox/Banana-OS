@@ -81,6 +81,13 @@ static blockdev_t* parse_dev(const char* s, int* part) {
     return NULL;
 }
 
+/* the mount point of bd's volume at base ("" if not mounted) */
+static const char* point_of(blockdev_t* bd, uint32_t base) {
+    for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) return fs_mount_point(bd->vol_mnt[v]);
+    return "";
+}
+
+#ifndef __x86_64__
 static void size_str(uint64_t bytes, char* out, int cap) {
     static const char U[] = "BKMGTP";
     int u = 0;
@@ -90,11 +97,6 @@ static void size_str(uint64_t bytes, char* out, int cap) {
     else ksnprintf(out, (size_t)cap, "%u%c", (uint32_t)whole, U[u]);
 }
 
-/* the mount point of bd's volume at base ("" if not mounted) */
-static const char* point_of(blockdev_t* bd, uint32_t base) {
-    for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) return fs_mount_point(bd->vol_mnt[v]);
-    return "";
-}
 
 static void lsblk_dev(blockdev_t* bd) {
     char sz[16], b[200];
@@ -149,6 +151,7 @@ static void cmd_lsblk(void) {
         if (bd && bd->present) lsblk_dev(bd);
     }
 }
+#endif
 
 static void cmd_mount(int argc, char** argv) {
     if (argc >= 2 && strcmp(argv[1], "-a") == 0) {
@@ -501,7 +504,9 @@ int syscmd_dispatch(const char* line) {
     int argc = shell_split_args(buf, argv, 16);
     if (argc == 0) return 0;
     if (strcmp(argv[0], "mount") == 0) { cmd_mount(argc, argv); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(argv[0], "lsblk") == 0) { cmd_lsblk(); return 1; }
+#endif
     if (strcmp(argv[0], "umount") == 0 || strcmp(argv[0], "eject") == 0) { cmd_umount(argc, argv); return 1; }
     if (strcmp(argv[0], "fstest") == 0) return fstest_cmd(argc, argv);
     if (strcmp(argv[0], "crashtest") == 0) return crashtest_cmd(argc, argv);

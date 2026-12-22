@@ -41,6 +41,8 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "users.h"
 #include "pci.h"
 #include "passwd.h"
+#include "hwproc.h"
+#include "../usb/usbcore.h"
 #include "sysinstall.h"
 #include "browser.h"
 #include "../build/build_info.h"
@@ -434,7 +436,11 @@ int procfs_path(const char* path, char* out, int cap) {
 }
 
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
-                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session", NULL };
+                                            "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session",
+#ifdef __x86_64__
+                                            "usb", "block", "sensors", "boottime",
+#endif
+                                            NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
 
@@ -780,6 +786,16 @@ char* procfs_read(const char* apath, uint32_t* len) {
             if (t) { devices_print(t, 131072, 1); sb_puts(&s, t); }
             kfree(t);
         }
+#ifdef __x86_64__
+        else if (!strcmp(name, "usb") || !strcmp(name, "block") || !strcmp(name, "sensors") || !strcmp(name, "boottime")) {
+            char* t = (char*)kmalloc(32768);           /* (Banana OS's own: apps/hwinfo's, kernel/hwproc.c) */
+            if (t) {
+                (*name == 'u' ? usb_print : name[1] == 'l' ? hwproc_block : *name == 's' ? hwproc_sensors : hwproc_boottime)(t, 32768);
+                sb_puts(&s, t);
+            }
+            kfree(t);
+        }
+#endif
         else if (!strcmp(name, "diskscan")) {          /* (Banana OS's own: Disk Management's disks, fs/diskpart.c) */
             char* t = (char*)kmalloc(65536);
             if (t) { dp_print(t, 65536); sb_puts(&s, t); }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
-help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net).
+help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
+lsusb, lsblk, sensors, boottime (apps/hwinfo).
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
@@ -25,7 +26,13 @@ CHECKS = [                                      # (command, text its output must
     ('host localhost', '127.0.0.1'),
     ('nslookup; echo rc-$?', 'rc-2'),
     ('host nosuch.invalid; echo rc-$?', 'rc-1'),
-    ('for c in help man netstat arp route nslookup host; do readlink /bin/$c; done | grep -vc kcmd', '7'),
+    ('lsusb', 'QEMU USB Tablet'),
+    ('lsusb', 'endpoint 81: absolute pointer'),
+    ('lsblk', 'iso9660'),
+    ('lsblk | grep -c "^usb0 .*disk"', '1'),
+    ('sensors', 'No temperature sensor'),
+    ('boottime | tail -1', 'the kernel to the last step:'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime; do readlink /bin/$c; done | grep -vc kcmd', '11'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -33,8 +40,11 @@ ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--log', default='build/logs/commands/serial.log')
 a = ap.parse_args()
 os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
+stick = os.path.join(os.path.dirname(os.path.abspath(a.log)), 'stick.img')
+with open(stick, 'wb') as f: f.truncate(8 << 20)
 cmd = [sys.executable, os.path.join(HERE, 'serialtest.py'), '--log', a.log, '--boot-timeout', '300', '--timeout', '90']
 for c, want in CHECKS:
     cmd += ['--cmd', '%s ## %s' % (c, want)]
-cmd += ['--', '-accel', 'tcg', '-cpu', 'Nehalem', '-m', '1G', '-smp', '2', '-nic', 'user,model=e1000', '-cdrom', a.iso, '-boot', 'd']
+cmd += ['--', '-accel', 'tcg', '-cpu', 'Nehalem', '-m', '1G', '-smp', '2', '-nic', 'user,model=e1000', '-cdrom', a.iso, '-boot', 'd',
+        '-device', 'qemu-xhci', '-device', 'usb-tablet', '-drive', 'if=none,id=stick,format=raw,file=' + stick, '-device', 'usb-storage,drive=stick']
 sys.exit(subprocess.run(cmd).returncode)

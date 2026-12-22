@@ -1055,7 +1055,9 @@ int netcmd_dispatch(const char* line) {
 #endif
     if (strcmp(c, "cryptotest") == 0)                { cmd_cryptotest(); return 1; }
     if (strcmp(c, "wallpaper") == 0)                 { cmd_wallpaper(argc, argv); return 1; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }
+#endif
     if (strcmp(c, "lsinput") == 0)                   { input_list(); return 1; }
 #ifndef __x86_64__                                  /* (64-bit: util-linux's, klogctl: klog_read) */
     if (strcmp(c, "dmesg") == 0) {                   /* the kernel log, the last 64 KiB */
@@ -1071,7 +1073,14 @@ int netcmd_dispatch(const char* line) {
     }
 #endif
     if (strcmp(c, "usb") == 0) {
-        if (argc >= 2 && strcmp(argv[1], "rescan") == 0) { usb_rescan(); usb_list(); }
+        if (argc >= 2 && strcmp(argv[1], "rescan") == 0) {
+            usb_rescan();
+#ifdef __x86_64__
+            terminal_writeln("usb: looked again (lsusb lists the devices)");
+#else
+            usb_list();
+#endif
+        }
         else terminal_writeln("usage: usb rescan     (lsusb lists devices)");
         return 1;
     }

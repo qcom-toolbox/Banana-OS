@@ -560,6 +560,7 @@ static void cmd_uptime(void) {
 
 /* the boot, step by step (kernel/boottime.c): when each started, how long
  * it took, the longest ones marked */
+#ifndef __x86_64__
 static void cmd_boottime(void) {
     static boot_step_t st[64];
     int n = boottime_steps(st, 64);
@@ -598,6 +599,7 @@ static void cmd_boottime(void) {
               before ? "" : " (the time before the kernel is not known here)");
     terminal_writeln(b);
 }
+#endif
 
 static void cmd_proc_info(const char* args) {
     const sysinfo_t* si = sysinfo_get();
@@ -2884,7 +2886,9 @@ static void dispatch_checked(const char* line, int persona) {
 #ifndef __x86_64__
     if (k_strcmp(line, "uptime")   == 0) { cmd_uptime();     return; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "boottime") == 0) { cmd_boottime();   return; }
+#endif
 #ifndef __x86_64__
     if (k_strcmp(line, "top")      == 0) { cmd_top();        return; }
 #endif

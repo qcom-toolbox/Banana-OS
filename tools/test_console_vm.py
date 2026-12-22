@@ -21,7 +21,7 @@ for f in (ser, mon):
 q = subprocess.Popen(['qemu-system-x86_64', '-accel', 'tcg', '-cpu', 'Nehalem', '-m', '1G', '-smp', '2', '-cdrom', a.iso, '-boot', 'd',
                       '-display', 'none', '-nic', 'none', '-serial', f'unix:{ser},server=on,wait=off',
                       '-monitor', f'unix:{mon},server=on,wait=off'])
-text = ''
+raw = text = ''
 
 
 def connect(path):
@@ -35,16 +35,22 @@ def connect(path):
     sys.exit('QEMU did not start')
 
 
+def clean(raw):
+    # (the whole of it each time: a read may end inside an escape sequence)
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).replace("\r", "")
+
+
 def wait(rx, sec):
     """what came until rx is there: 1, or 0 after sec"""
-    global text
-    at, end = len(text), time.time() + sec
+    global raw, text
+    at, end = len(raw), time.time() + sec
     while time.time() < end:
         try:
-            text += re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', s.recv(65536).decode(errors='replace')).replace('\r', '')
+            raw += s.recv(65536).decode(errors='replace')
         except TimeoutError:
             pass
-        if re.search(rx, text[at:], re.M):
+        text = clean(raw)
+        if re.search(rx, clean(raw[at:]), re.M):
             return True
     return False
 
