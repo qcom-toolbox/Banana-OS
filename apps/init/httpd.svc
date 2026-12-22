@@ -1,0 +1,14 @@
+# The web server: Apache (ports/apache2), as www-data
+port 80
+user www-data
+need /apps/apache2/app-x86_64 Apache
+dir /var/www
+welcome /var/www index.html /apps/init/welcome.html
+dir /etc/apache2
+new /etc/apache2/httpd.conf /apps/apache2/httpd.conf
+dir /run/apache2 0755 www-data
+dir /var/log/apache2 0755 www-data
+log /var/log/apache2/error.log 0644 www-data
+log /var/log/apache2/access.log 0644 www-data
+ready /run/apache2/httpd.pid 15
+exec /apps/apache2/app-x86_64 httpd -DFOREGROUND -f /etc/apache2/httpd.conf -C Listen_%p

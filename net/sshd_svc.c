@@ -17,16 +17,9 @@
 #include "ed25519.h"
 #include "random.h"
 
-#define OSSH        "/apps/openssh"
-#define SSHD_BIN    OSSH "/sshd"
-#define KEYGEN_BIN  OSSH "/ssh-keygen"
 #define HOSTKEY     "/etc/ssh/ssh_host_ed25519_key"
 #define CONFIG      "/etc/ssh/sshd_config"
-#define PIDFILE     "/run/sshd.pid"
 #define LOGFILE     "/var/log/sshd.log"
-
-static svc_t    g_svc = SVC_NONE;
-static uint16_t g_port;
 
 static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -148,59 +141,17 @@ static void convert_old_key(void) {
     klog("sshd: the kernel server's host key written in OpenSSH's format\n");
 }
 
-/* what sshd needs before it starts: its folders, its configuration, a host key */
-static int prepare(char* err, int errcap) {
-    if (fs_find_file(SSHD_BIN) < 0) { ksnprintf(err, (size_t)errcap, "OpenSSH is not installed (%s)", SSHD_BIN); return -1; }
-    fs_mkdir_p("/etc/ssh");
-    fs_mkdir_p("/var/empty");
-    fs_chown("/var/empty", 0, 0);
-    fs_chmod("/var/empty", 0755);
-    fs_mkdir_p("/run");
-    fs_mkdir_p("/var/log");
-    if (fs_find_file(CONFIG) < 0) {
-        int fi = fs_find_file(OSSH "/sshd_config");
-        if (fi >= 0) {
-            fs_pin(fi);
-            fs_file_t* f = fs_get_file(fi);
-            fs_write_path(CONFIG, f->content, f->size);
-            fs_unpin(fi);
-            fs_chmod(CONFIG, 0644);
-        }
-    }
+/* (its folders, settings and host key: init's, apps/init/sshd.svc) */
+int sshd_start(uint16_t port, char* err, int errcap) {
     convert_old_key();
-    if (fs_find_file(HOSTKEY) < 0) {
-        char* argv[] = { "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "root@banana-os", "-f", HOSTKEY };
-        int rc = svc_run(0, KEYGEN_BIN, 10, argv, 30000);
-        if (rc != 0 || fs_find_file(HOSTKEY) < 0) { ksnprintf(err, (size_t)errcap, "could not make a host key (ssh-keygen: %d)", rc); return -1; }
-        klog("sshd: generated a new ed25519 host key\n");
-    }
-    /* (sshd refuses a private key others may read) */
-    fs_chown(HOSTKEY, 0, 0);
-    fs_chmod(HOSTKEY, 0600);
+    if (svc_ask("sshd", 1, port, 90000, err, errcap) != 0) return -1;
     cfg_persist();
     return 0;
 }
-
-int sshd_start(uint16_t port, char* err, int errcap) {
-    if (svc_up(&g_svc)) {
-        if (port == g_port) return 0;
-        svc_stop(&g_svc);
-    }
-    if (prepare(err, errcap) != 0) return -1;
-    svc_own_file(LOGFILE, 0);
-    fs_chmod(LOGFILE, 0600);
-    char ps[8];
-    ksnprintf(ps, sizeof(ps), "%u", port);
-    /* -D: stays in front (the kernel watches it), -E: its log */
-    char* argv[] = { SSHD_BIN, "-D", "-E", LOGFILE, "-p", ps };
-    if (svc_start(&g_svc, 0, SSHD_BIN, 6, argv, PIDFILE, LOGFILE, 15000, err, errcap) != 0) return -1;
-    g_port = port;
-    return 0;
-}
-
-void sshd_stop(void) { svc_stop(&g_svc); }
-int sshd_running(void) { return svc_up(&g_svc); }
-uint16_t sshd_port(void) { return g_port; }
+void sshd_boot(void) { convert_old_key(); }
+void sshd_stop(void) { char e[96]; svc_ask("sshd", 0, 0, 20000, e, sizeof(e)); }
+int sshd_running(void) { return svc_up("sshd", NULL, NULL); }
+uint16_t sshd_port(void) { int port = 0; svc_up("sshd", NULL, &port); return (uint16_t)port; }
 
 int sshd_fingerprint(char* out, int cap) {
     int fi = fs_find_file(HOSTKEY ".pub");
@@ -226,11 +177,12 @@ int sshd_fingerprint(char* out, int cap) {
 
 void sshd_print_status(void) {
     char line[160];
-    if (!svc_up(&g_svc)) {
+    int pid = 0, port = 0;
+    if (!svc_up("sshd", &pid, &port)) {
         terminal_writeln("sshd: stopped");
         return;
     }
-    ksnprintf(line, sizeof(line), "sshd: running on port %u - OpenSSH, in ring 3 (app %d)", g_port, g_svc.app);
+    ksnprintf(line, sizeof(line), "sshd: running on port %u - OpenSSH, in ring 3 (process %d)", port, pid);
     terminal_writeln(line);
     char fp[64];
     if (sshd_fingerprint(fp, sizeof(fp)) == 0) {

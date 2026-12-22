@@ -1,36 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef SVC_H
-#define SVC_H
-
+#ifndef BANANA_SVC_H
+#define BANANA_SVC_H
 #include "types.h"
 
-/*
- * Servers that run in ring 3 (64-bit): the kernel starts the program as a
- * user, with no terminal, and watches it - OpenSSH's sshd (net/sshd.c),
- * Apache (net/httpd.c). A server is up once a file it writes when it
- * listens is there (its pid file); if it ends first, its log's last line
- * says why.
- */
+/* ── services: init's, asked from the kernel ───────────────────────────
+ * On the 64-bit system the services - OpenSSH's sshd, Apache, FreeRDP's
+ * shadow server - are started and watched by init, process 1, a ring-3
+ * program (apps/init/main.c says how it is asked and what a service is).
+ * The kernel starts init, starts it again if it ends, and asks it for a
+ * service where a command or Settings does: `sshd start` (net/sshd_svc.c). */
 
-typedef struct {
-    int app, seq;               /* its slot and process number; app -1: none */
-} svc_t;
-
-#define SVC_NONE { -1, -1 }
-
-/* starts path argv as uid and waits up to wait_ms for ready_file (removed
- * first) to appear; 0, or -1 with err (the last line of log, when given) */
-int  svc_start(svc_t* s, uint32_t uid, const char* path, int argc, char** argv,
-               const char* ready_file, const char* log, uint32_t wait_ms, char* err, int errcap);
-int  svc_up(const svc_t* s);
-/* ends it - SIGTERM, then (10 s on) killed with its process group - and
- * waits for it to be gone */
-void svc_stop(svc_t* s);
-/* runs path argv as uid to its end (up to wait_ms); its exit code, -1 */
-int  svc_run(uint32_t uid, const char* path, int argc, char** argv, uint32_t wait_ms);
-/* the last non-empty line of a (small) text file, "" if none */
-void svc_last_line(const char* path, char* out, int cap);
-/* a file of the server's own, empty, owned by uid (mode 0644) */
-void svc_own_file(const char* path, uint32_t uid);
+/* init, at boot: it starts what /etc/rc.conf has on */
+void init_start(void);
+/* service name up on port (0: its own), or down; waits up to wait_ms for
+ * it to be so. 0, or -1 with err */
+int  svc_ask(const char* name, int up, uint16_t port, uint32_t wait_ms, char* err, int errcap);
+/* it is up: 1, its process and port */
+int  svc_up(const char* name, int* pid, int* port);
+/* the machine goes off: every service is stopped (5 s at most) */
+void svc_shutdown(void);
 
 #endif

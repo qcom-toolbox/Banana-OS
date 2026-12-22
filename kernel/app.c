@@ -5535,6 +5535,7 @@ static void proc_wake(app_proc_t* p) {
 
 static void proc_signal(app_proc_t* t, int sig) {
     if (sig < 1 || sig > 64) return;
+    if (t->seq == 1 && t->sig_disp[sig] != BANANA_SIG_CATCH) return;     /* (init: only what it handles) */
     if (sig == 18) {                                    /* SIGCONT: it goes on, whatever it does with the signal */
         if (t->stopped) {
             t->stopped = 0;
@@ -5585,12 +5586,17 @@ static void proc_finish(app_proc_t* p) {
     g_ended[g_ended_at] = (ended_t){ p->seq, sig ? 128 + sig : p->exit_code & 0xFF };
     g_ended_at = (g_ended_at + 1) % 16;
     app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
-    for (int i = 0; i < APP_MAX; i++) {                 /* its children: nobody's now */
+    app_proc_t* init = proc_by_pid(1);
+    int orphans = 0;
+    for (int i = 0; i < APP_MAX; i++) {                 /* its children: init's now (without one, nobody's) */
         app_proc_t* c = &g_procs[i];
         if (!c->used || c == p || c->ppid != p->seq) continue;
-        if (c->zombie) { c->zombie = 0; c->used = 0; }
+        if (p->seq == 1) continue;                      /* (init ended: the next one's, with their statuses) */
+        if (init) { c->ppid = 1; if (c->zombie) orphans = 1; }
+        else if (c->zombie) { c->zombie = 0; c->used = 0; }
         else c->ppid = 0;
     }
+    if (orphans) proc_signal(init, 17);
     teardown(p);
     if (parent && parent->sig_disp[17] != BANANA_SIG_IGNORE) {
         p->zombie = 1;                                  /* (used stays: the slot is its status) */
@@ -5980,7 +5986,7 @@ static int a_proc_kill(int pid, int sig) {
     for (int i = 0; i < APP_MAX; i++) {
         app_proc_t* t = &g_procs[i];
         if (!t->used || t->zombie || t->pid < 0) continue;
-        if (!(pid > 0 ? t->seq == pid : pid == 0 ? t->pgid == p->pgid : pid == -1 ? 1 : t->pgid == -pid)) continue;
+        if (!(pid > 0 ? t->seq == pid : pid == 0 ? t->pgid == p->pgid : pid == -1 ? t->seq != 1 : t->pgid == -pid)) continue;
         /* (another user's: only root - Unix's rule: the real or effective id is the target's real or saved one) */
         if (p->cred.uid != 0 && p->ruid != t->ruid && p->ruid != t->suid && p->cred.uid != t->ruid && p->cred.uid != t->suid) {
             if (pid > 0) return -1;                         /* EPERM */
@@ -7905,9 +7911,10 @@ int app_spawn(const char* path, int argc, char** argv, char* err, int ecap) {
     return 0;
 }
 
-int app_spawn_as(uint32_t uid, const char* path, int argc, char** argv, char* err, int ecap) {
+static int spawn_daemon(uint32_t uid, int seq, const char* path, int argc, char** argv, char* err, int ecap) {
     app_proc_t* p = prepare(path, argc, argv, NULL, err, ecap);
     if (!p) return -1;
+    if (seq) p->seq = p->pgid = p->sid = seq;
     creds_become(p, uid);
     p->pid = -1;
     p->own_task = 1;
@@ -7921,15 +7928,19 @@ int app_spawn_as(uint32_t uid, const char* path, int argc, char** argv, char* er
     return p->id;
 }
 
-/* a signal to process id (the kernel stopping a server: SIGTERM); 0, -1 */
-int app_signal(int id, int sig) {
-    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie || sig <= 0 || sig > 64) return -1;
-    proc_signal(&g_procs[id], sig);
-    return 0;
+/* init: process 1, root's, with no terminal (kernel/svc.c) */
+int app_spawn_init(const char* path, int argc, char** argv, char* err, int ecap) {
+    return spawn_daemon(0, 1, path, argc, argv, err, ecap);
 }
 
-/* every process of group pgrp gets sig (what a stopped server left: its children); how many */
-int app_signal_pgrp(int pgrp, int sig) { return pgrp > 0 ? pgrp_signal(pgrp, sig) : 0; }
+int app_pid_alive(int pid) { return pid > 0 && proc_by_pid(pid) != NULL; }
+
+int app_signal_init(int sig) {
+    app_proc_t* p = proc_by_pid(1);
+    if (!p) return -1;
+    proc_signal(p, sig);
+    return 0;
+}
 
 int app_seq(int id) {
     if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
@@ -8161,7 +8172,7 @@ int app_end_user(uint32_t uid) {
 }
 
 int app_kill(int id) {
-    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie || g_procs[id].seq == 1) return -1;
     g_procs[id].kill_req = 1;
     proc_wake(&g_procs[id]);
     return 0;

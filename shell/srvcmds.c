@@ -17,6 +17,7 @@
 #include "../net/httpd.h"
 #include "../net/sshd.h"
 #include "../net/rdpd.h"
+#include "../kernel/svc.h"
 #include "../net/rdpclient.h"
 #include "../kernel/passwd.h"
 #include "../drivers/keyboard.h"
@@ -363,6 +364,11 @@ void services_boot(void) {
     settings_boot();                    /* volume, keyboard layout */
     ipv6_boot();                        /* IPv6 only if it was turned on */
     fw_boot();                          /* the firewall, if it was turned on */
+#ifdef __x86_64__
+    /* init, process 1: it starts the servers /etc/rc.conf has on (apps/init) */
+    sshd_boot();
+    init_start();
+#else
     uint16_t port = 80;
     char e[96];
     if (boot_enabled("httpd", &port) && httpd_start(port, e, sizeof(e)) != 0)
@@ -373,6 +379,7 @@ void services_boot(void) {
     port = 3389;
     if (boot_enabled("rdpd", &port) && rdpd_start(port, e, sizeof(e)) != 0)
         say("rdpd: could not start at boot: %s\n", e);
+#endif
 }
 
 /* Settings > Startup: the desktop instead of the text console (after the login) */

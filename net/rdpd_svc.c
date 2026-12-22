@@ -17,15 +17,8 @@
 #include "../kernel/config.h"
 #include "sha256.h"
 
-#define FRDP        "/apps/freerdp"
-#define SHADOW_BIN  FRDP "/freerdp-shadow-cli"
 #define CERT        "/etc/rdp/shadow/shadow.crt"
-#define KEY         "/etc/rdp/shadow/shadow.key"
-#define PIDFILE     "/run/rdpd.pid"
 #define LOGFILE     "/var/log/rdpd.log"
-
-static svc_t    g_svc = SVC_NONE;
-static uint16_t g_port;
 
 static int b64_val(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -69,42 +62,22 @@ int rdpd_fingerprint(char* out, int cap) {
 }
 
 int rdpd_start(uint16_t port, char* err, int errcap) {
-    if (svc_up(&g_svc)) {
-        if (port == g_port) return 0;
-        svc_stop(&g_svc);
-    }
-    if (fs_find_file(SHADOW_BIN) < 0) { ksnprintf(err, (size_t)errcap, "FreeRDP is not installed (%s)", SHADOW_BIN); return -1; }
-    fs_mkdir_p("/etc/rdp");
-    fs_chown("/etc/rdp", 0, 0);
-    fs_chmod("/etc/rdp", 0755);
-    fs_mkdir_p("/run");
-    fs_mkdir_p("/var/log");
-    svc_own_file(LOGFILE, 0);
-    fs_chmod(LOGFILE, 0600);
-    char ps[16];
-    ksnprintf(ps, sizeof(ps), "/port:%u", port);
-    /* (--banana-service: its log, and the pid file once it listens; TLS
-     * only; the first start makes its certificate: RSA, a while) */
-    char* argv[] = { SHADOW_BIN, "--banana-service", ps, "/sec:tls" };
-    if (svc_start(&g_svc, 0, SHADOW_BIN, 4, argv, PIDFILE, LOGFILE, 60000, err, errcap) != 0) return -1;
-    g_port = port;
-    /* (the private key: root's alone) */
-    if (fs_find_file(KEY) >= 0) { fs_chown(KEY, 0, 0); fs_chmod(KEY, 0600); }
+    if (svc_ask("rdpd", 1, port, 120000, err, errcap) != 0) return -1;
     cfg_persist();
     return 0;
 }
-
-void rdpd_stop(void) { svc_stop(&g_svc); }
-int rdpd_running(void) { return svc_up(&g_svc); }
-uint16_t rdpd_port(void) { return g_port; }
+void rdpd_stop(void) { char e[96]; svc_ask("rdpd", 0, 0, 20000, e, sizeof(e)); }
+int rdpd_running(void) { return svc_up("rdpd", NULL, NULL); }
+uint16_t rdpd_port(void) { int port = 0; svc_up("rdpd", NULL, &port); return (uint16_t)port; }
 
 void rdpd_print_status(void) {
     char line[160];
-    if (!svc_up(&g_svc)) {
+    int pid = 0, port = 0;
+    if (!svc_up("rdpd", &pid, &port)) {
         terminal_writeln("rdpd: stopped");
         return;
     }
-    ksnprintf(line, sizeof(line), "rdpd: running on port %u - FreeRDP's shadow server, in ring 3 (app %d)", g_port, g_svc.app);
+    ksnprintf(line, sizeof(line), "rdpd: running on port %u - FreeRDP's shadow server, in ring 3 (process %d)", port, pid);
     terminal_writeln(line);
     char fp[160];
     if (rdpd_fingerprint(fp, sizeof(fp)) == 0) {

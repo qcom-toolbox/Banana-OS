@@ -4,6 +4,7 @@
 #include "../apps/terminal/vt.h"
 #include "../kernel/vcons.h"
 #include "shell.h"
+#include "../kernel/svc.h"
 #include "../kernel/boottime.h"
 #include "editor.h"
 #include "../gui/terminal.h"
@@ -340,6 +341,9 @@ static uint32_t shutdown_deadline_tick = 0;
  * same spirit as real Unix syncing before shutdown/reboot, just done
  * for us automatically instead of relying on the user to run `sync`. */
 static void sync_if_installed(void) {
+#ifdef __x86_64__
+    svc_shutdown();                          /* (the servers stopped first, by init) */
+#endif
     if (!fsdisk_is_installed()) return;
     terminal_write_color("Syncing filesystem to disk...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
     fsdisk_sync();

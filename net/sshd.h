@@ -15,6 +15,7 @@
  */
 
 int  sshd_start(uint16_t port, char* err, int errcap);   /* 0 or -1 */
+void sshd_boot(void);       /* (64-bit) before init starts it: an old host key in today's format */
 void sshd_stop(void);
 int  sshd_running(void);
 uint16_t sshd_port(void);

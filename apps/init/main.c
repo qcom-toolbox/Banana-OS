@@ -1,0 +1,663 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* init: process 1 of Banana OS, in ring 3 (docs/ABI.md, step 5). The kernel
+ * starts it at boot, and again if it ever ends. It
+ *   - is the parent of every process whose own parent ended, and takes the
+ *     status of those that end;
+ *   - starts the services /etc/rc.conf asks for (sshd=yes, sshd_port=22),
+ *     watches them, and starts one again that ended by itself (1 s later,
+ *     then 2, 4... up to a minute);
+ *   - does what it is asked: /run/init/NAME.want holds "ID up PORT" or
+ *     "ID down", and a SIGHUP says to look. /run/init/NAME.state answers:
+ *     "ID STATE PID PORT RESTARTS MESSAGE" (starting, up, down, failed,
+ *     waiting: ended, started again soon). Only root can ask;
+ *   - on SIGTERM (the machine goes off) stops them all, then makes
+ *     /run/init/down.
+ *   - on SIGUSR2 (`service init restart`) ends: the kernel starts the init
+ *     there is now, which takes the running services over.
+ * What a service is: /etc/init.d/NAME.svc, else /apps/init/NAME.svc.
+ *
+ * The same program is `service`: service [NAME status|start|stop|restart]. */
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define RUN     "/run/init"
+#define RC_CONF "/etc/rc.conf"
+#define LOG     "/var/log/init.log"
+#define MAXSVC  16
+#define MAXARG  24
+#define STOP_MS 10000           /* SIGTERM, then this long, then SIGKILL */
+
+enum { DOWN, STARTING, UP, STOPPING, WAITING, FAILED };
+static const char* const STATE[] = { "down", "starting", "up", "stopping", "waiting", "failed" };
+
+typedef struct {
+    char name[32];
+    int  st;
+    int  want_up;               /* after STOPPING: start it (a restart, another port) */
+    char id[32];                /* the request being answered */
+    int  pid, port, restarts, backoff;
+    long long t;                /* when this state began; WAITING: when to start */
+    char msg[160];
+    /* its file */
+    char user[32], ready[128], log[128], path[128];
+    int  ready_ms;
+    char argbuf[512];
+    char* argv[MAXARG];
+} svc_t;
+
+static svc_t g_svc[MAXSVC];
+static int   g_n, g_off;
+static volatile sig_atomic_t g_hup = 1, g_term, g_chld, g_again;
+
+static long long now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void logf_(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logf_(const char* fmt, ...) {
+    char b[400], when[32];
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S ", &tm);
+    int n = snprintf(b, sizeof(b), "%s", when);
+    va_list ap;
+    va_start(ap, fmt);
+    n += vsnprintf(b + n, sizeof(b) - (size_t)n - 1, fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(b) - 2) n = (int)sizeof(b) - 2;
+    b[n++] = '\n';
+    struct stat st;
+    int fd = open(LOG, O_WRONLY | O_CREAT | O_APPEND | (stat(LOG, &st) == 0 && st.st_size > 256 * 1024 ? O_TRUNC : 0), 0644);
+    if (fd < 0) return;
+    if (write(fd, b, (size_t)n) < 0) {}
+    close(fd);
+}
+
+static int read_file(const char* path, char* b, int cap) {
+    int fd = open(path, O_RDONLY), n = 0, r;
+    if (fd < 0) return -1;
+    while (n < cap - 1 && (r = (int)read(fd, b + n, (size_t)(cap - 1 - n))) > 0) n += r;
+    close(fd);
+    b[n] = 0;
+    return n;
+}
+
+/* a whole file at once: whoever reads it sees the old one or the new one */
+static int put_file(const char* path, const char* text) {
+    char tmp[200];
+    snprintf(tmp, sizeof(tmp), "%s.%d", path, (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    int n = (int)strlen(text), ok = write(fd, text, (size_t)n) == n;
+    close(fd);
+    if (!ok || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+static void mkdirs(const char* path) {
+    char b[200];
+    snprintf(b, sizeof(b), "%s", path);
+    for (char* p = b + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(b, 0755); *p = '/'; }
+    mkdir(b, 0755);
+}
+
+/* NAME=VALUE of /etc/rc.conf, quotes off; 1 if there */
+static int rc_get(const char* key, char* out, int cap) {
+    static char b[8192];
+    if (read_file(RC_CONF, b, sizeof(b)) < 0) return 0;
+    size_t kl = strlen(key);
+    int found = 0;
+    for (char *s = b, *e; s && *s; s = e) {
+        e = strchr(s, '\n');
+        if (e) *e++ = 0;
+        while (*s == ' ' || *s == '\t') s++;
+        if (strncmp(s, key, kl) || s[kl] != '=') continue;
+        s += kl + 1;
+        if (*s == '"' || *s == '\'') s++;
+        snprintf(out, (size_t)cap, "%.*s", (int)strcspn(s, "\"' \t\r#"), s);
+        found = 1;
+    }
+    return found;
+}
+
+static int name_ok(const char* n) {
+    if (!*n || strlen(n) >= 32) return 0;
+    for (; *n; n++) if (!isalnum((unsigned char)*n) && *n != '-' && *n != '_') return 0;
+    return 1;
+}
+
+static int svc_file(const char* name, char* out, int cap) {
+    snprintf(out, (size_t)cap, "/etc/init.d/%s.svc", name);
+    if (access(out, R_OK) == 0) return 1;
+    snprintf(out, (size_t)cap, "/apps/init/%s.svc", name);
+    return access(out, R_OK) == 0;
+}
+
+/* the port rc.conf has for it, else its file's `port` */
+static int default_port(const char* name) {
+    char key[48], v[16], path[128];
+    static char b[4096];
+    snprintf(key, sizeof(key), "%s_port", name);
+    if (rc_get(key, v, sizeof(v)) && atoi(v) > 0 && atoi(v) < 65536) return atoi(v);
+    if (svc_file(name, path, sizeof(path)) && read_file(path, b, sizeof(b)) > 0) {
+        char* p = !strncmp(b, "port ", 5) ? b : strstr(b, "\nport ");
+        if (p) return atoi(p + (*p == '\n' ? 6 : 5));
+    }
+    return 0;
+}
+
+/* ── the services ───────────────────────────────────────────────────── */
+
+static void tell(svc_t* s) {
+    char path[80], b[300];
+    snprintf(path, sizeof(path), RUN "/%s.state", s->name);
+    snprintf(b, sizeof(b), "%s %s %d %d %d %s\n", s->id[0] ? s->id : "-", STATE[s->st], s->pid, s->port, s->restarts, s->msg);
+    put_file(path, b);
+}
+
+static void set(svc_t* s, int st, const char* msg) {
+    s->st = st;
+    s->t = now_ms();
+    snprintf(s->msg, sizeof(s->msg), "%s", msg ? msg : "");
+    tell(s);
+}
+
+static svc_t* svc(const char* name) {
+    for (int i = 0; i < g_n; i++) if (!strcmp(g_svc[i].name, name)) return &g_svc[i];
+    if (g_n >= MAXSVC || !name_ok(name)) return NULL;
+    svc_t* s = &g_svc[g_n++];
+    memset(s, 0, sizeof(*s));
+    snprintf(s->name, sizeof(s->name), "%s", name);
+    return s;
+}
+
+static int split(char* line, char** v, int cap) {
+    int n = 0;
+    while (n < cap - 1) {
+        while (*line == ' ' || *line == '\t') line++;
+        if (!*line) break;
+        if (line[0] == '"' && line[1] == '"') { v[n++] = line + 2; line += 2; if (*line) *line++ = 0; continue; }
+        v[n++] = line;
+        while (*line && *line != ' ' && *line != '\t') line++;
+        if (*line) *line++ = 0;
+    }
+    v[n] = NULL;
+    return n;
+}
+
+static void owned(const char* path, const char* mode, const char* user) {
+    struct passwd* pw = user ? getpwnam(user) : NULL;
+    if (user && !pw) logf_("%s: no user %s", path, user);
+    if (chown(path, pw ? pw->pw_uid : 0, pw ? pw->pw_gid : 0) != 0) {}
+    if (mode) chmod(path, (mode_t)strtol(mode, NULL, 8));
+}
+
+static int copy(const char* from, const char* to) {
+    int in = open(from, O_RDONLY), r;
+    if (in < 0) return -1;
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { close(in); return -1; }
+    char b[4096];
+    while ((r = (int)read(in, b, sizeof(b))) > 0) if (write(out, b, (size_t)r) != r) { r = -1; break; }
+    close(in);
+    close(out);
+    return r;
+}
+
+static int dir_empty(const char* path) {
+    DIR* d = opendir(path);
+    if (!d) return 0;
+    struct dirent* e;
+    int n = 0;
+    while ((e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(d);
+    return n == 0;
+}
+
+/* signals as a new program wants them */
+static void child_signals(void) {
+    sigset_t none;
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGUSR2, SIG_DFL);
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+}
+
+static void child_files(const char* log) {
+    int fd = open("/dev/null", O_RDWR), l = log && *log ? open(log, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
+    if (l < 0) l = fd;
+    dup2(fd, 0);
+    dup2(l, 1);
+    dup2(l, 2);
+    if (l > 2) close(l);
+    if (fd > 2) close(fd);
+}
+
+/* runs a command to its end; its exit status */
+static int run(const char* path, char** argv) {
+    int st = -1;
+    pid_t p = fork();
+    if (p < 0) return -1;
+    if (!p) {
+        child_signals();
+        child_files(LOG);
+        execv(path, argv);
+        _exit(127);
+    }
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+/* Reads the service's file and does what it asks before a start. fresh:
+ * asked for (its `fresh` logs begin again). 0, or -1 with s->msg */
+static int prepare(svc_t* s, int fresh) {
+    static char b[4096];
+    char path[128], *v[MAXARG];
+    snprintf(s->user, sizeof(s->user), "root");
+    s->ready[0] = s->log[0] = s->path[0] = 0;
+    s->argv[0] = NULL;
+    s->ready_ms = 15000;
+    if (!svc_file(s->name, path, sizeof(path)) || read_file(path, b, sizeof(b)) <= 0) {
+        snprintf(s->msg, sizeof(s->msg), "no such service");
+        return -1;
+    }
+    for (char *l = b, *e; l && *l; l = e) {
+        e = strchr(l, '\n');
+        if (e) *e++ = 0;
+        if (*l == '#') continue;
+        if (!strncmp(l, "exec ", 5)) {                  /* exec PROGRAM ARGV0 ARGS..., %p the port */
+            int o = 0, cap = (int)sizeof(s->argbuf);
+            for (char* p = l + 5; *p && o < cap - 8; p++) {
+                if (p[0] == '%' && p[1] == 'p') { o += snprintf(s->argbuf + o, (size_t)(cap - o), "%d", s->port); p++; }
+                else s->argbuf[o++] = *p;
+            }
+            s->argbuf[o] = 0;
+            if (split(s->argbuf, v, MAXARG) < 2) continue;
+            snprintf(s->path, sizeof(s->path), "%s", v[0]);
+            memcpy(s->argv, v + 1, sizeof(char*) * (MAXARG - 1));
+            /* (an argument with a space in it: '_' stands for it in "Listen_%p") */
+            for (int i = 1; s->argv[i]; i++) if (!strncmp(s->argv[i], "Listen_", 7)) s->argv[i][6] = ' ';
+            continue;
+        }
+        int n = split(l, v, MAXARG);
+        if (n < 2) continue;
+        if (!strcmp(v[0], "need") && access(v[1], X_OK) != 0) {
+            snprintf(s->msg, sizeof(s->msg), "%s is not installed (%s)", n > 2 ? v[2] : s->name, v[1]);
+            return -1;
+        }
+        if (!strcmp(v[0], "user")) snprintf(s->user, sizeof(s->user), "%s", v[1]);
+        else if (!strcmp(v[0], "ready")) { snprintf(s->ready, sizeof(s->ready), "%s", v[1]); if (n > 2) s->ready_ms = atoi(v[2]) * 1000; }
+        else if (!strcmp(v[0], "dir")) { mkdirs(v[1]); if (n > 2) owned(v[1], v[2], n > 3 ? v[3] : NULL); }
+        else if (!strcmp(v[0], "log") || !strcmp(v[0], "fresh")) {      /* log|fresh PATH MODE USER */
+            int again = !strcmp(v[0], "fresh") && fresh;
+            if (again || access(v[1], F_OK) != 0) {
+                int fd = open(v[1], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                if (fd >= 0) close(fd);
+                owned(v[1], n > 2 ? v[2] : "0644", n > 3 ? v[3] : NULL);
+            }
+            if (!s->log[0]) snprintf(s->log, sizeof(s->log), "%s", v[1]);
+        }
+        else if (!strcmp(v[0], "new") && n > 2) { if (access(v[1], F_OK) != 0) copy(v[2], v[1]); }     /* new PATH FROM */
+        else if (!strcmp(v[0], "welcome") && n > 3) {                   /* welcome FOLDER NAME FROM: when it is empty */
+            if (dir_empty(v[1])) { char t[200]; snprintf(t, sizeof(t), "%s/%s", v[1], v[2]); copy(v[3], t); }
+        }
+        else if (!strcmp(v[0], "make") && n > 3 && access(v[1], F_OK) != 0) {     /* make PATH PROGRAM ARGV... */
+            int rc = run(v[2], v + 3);
+            if (rc != 0 || access(v[1], F_OK) != 0) {
+                snprintf(s->msg, sizeof(s->msg), "could not make %s (%s: %d)", v[1], v[3], rc);
+                return -1;
+            }
+        }
+        else if (!strcmp(v[0], "mode") && n > 2) { if (access(v[1], F_OK) == 0) owned(v[1], v[2], n > 3 ? v[3] : NULL); }
+    }
+    if (!s->path[0]) { snprintf(s->msg, sizeof(s->msg), "%s has no exec line", path); return -1; }
+    return 0;
+}
+
+static void last_line(const char* path, char* out, int cap) {
+    char b[1024];
+    out[0] = 0;
+    int fd = *path ? open(path, O_RDONLY) : -1;
+    if (fd < 0) return;
+    off_t end = lseek(fd, 0, SEEK_END);
+    lseek(fd, end > (off_t)sizeof(b) - 1 ? end - ((off_t)sizeof(b) - 1) : 0, SEEK_SET);
+    int n = (int)read(fd, b, sizeof(b) - 1);
+    close(fd);
+    while (n > 0 && isspace((unsigned char)b[n - 1])) n--;
+    if (n <= 0) return;
+    b[n] = 0;
+    char* l = strrchr(b, '\n');
+    snprintf(out, (size_t)cap, "%s", l ? l + 1 : b);
+}
+
+static void start(svc_t* s, int fresh) {
+    s->pid = 0;
+    if (prepare(s, fresh) != 0) {
+        char m[160];
+        snprintf(m, sizeof(m), "%s", s->msg);
+        logf_("%s: %s", s->name, m);
+        set(s, FAILED, m);
+        return;
+    }
+    struct passwd* pw = getpwnam(s->user);
+    if (!pw) { snprintf(s->msg, sizeof(s->msg), "no user %s", s->user); logf_("%s: %s", s->name, s->msg); char m[160]; strcpy(m, s->msg); set(s, FAILED, m); return; }
+    if (s->ready[0]) unlink(s->ready);
+    pid_t p = fork();
+    if (p < 0) { set(s, FAILED, strerror(errno)); return; }
+    if (!p) {
+        setsid();
+        child_signals();
+        child_files(s->log);
+        if (chdir("/") != 0) {}
+        umask(022);
+        if (pw->pw_uid && (initgroups(s->user, pw->pw_gid) != 0 || setgid(pw->pw_gid) != 0 || setuid(pw->pw_uid) != 0)) _exit(126);
+        execv(s->path, s->argv);
+        _exit(127);
+    }
+    s->pid = p;
+    set(s, STARTING, "");
+}
+
+static void stop(svc_t* s) {
+    if (s->pid > 0) kill(s->pid, SIGTERM);
+    set(s, STOPPING, "");
+}
+
+/* its process ended */
+static void ended(svc_t* s, int st) {
+    char why[160], line[120];
+    int pid = s->pid;
+    if (WIFSIGNALED(st)) snprintf(why, sizeof(why), "ended by signal %d", WTERMSIG(st));
+    else snprintf(why, sizeof(why), "ended (exit status %d)", WEXITSTATUS(st));
+    s->pid = 0;
+    if (s->st == STOPPING) {
+        logf_("%s: stopped", s->name);
+        if (s->want_up) { s->want_up = 0; start(s, 1); }
+        else set(s, DOWN, "");
+        return;
+    }
+    kill(-pid, SIGKILL);                                /* (what it left of its own: they keep its port) */
+    last_line(s->log, line, sizeof(line));
+    if (s->st == STARTING && !s->restarts) {            /* asked for, and it does not start: said, not tried again */
+        logf_("%s: does not start: %s - %s", s->name, why, line);
+        set(s, FAILED, line[0] ? line : why);
+        return;
+    }
+    if (s->st == UP && now_ms() - s->t > 60000) s->backoff = 0;
+    s->backoff = s->backoff ? (s->backoff < 30 ? s->backoff * 2 : 60) : 1;
+    s->restarts++;
+    logf_("%s: process %d %s - started again in %d s", s->name, pid, why, s->backoff);
+    set(s, WAITING, why);
+    s->t = now_ms() + s->backoff * 1000;
+}
+
+static void reap(void) {
+    int st;
+    pid_t p;
+    while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+        for (int i = 0; i < g_n; i++) if (g_svc[i].pid == p) { ended(&g_svc[i], st); break; }
+}
+
+static int asked(svc_t* s, const char* id, int up, int port) {
+    snprintf(s->id, sizeof(s->id), "%s", id);
+    if (up) {
+        if (port <= 0) port = default_port(s->name);
+        if (s->st == UP && port == s->port) { tell(s); return 0; }
+        int busy = s->st == UP || s->st == STARTING || s->st == STOPPING;
+        s->port = port;
+        s->restarts = s->backoff = 0;
+        if (busy) { s->want_up = 1; if (s->st != STOPPING) stop(s); else tell(s); }
+        else start(s, 1);
+    } else {
+        s->want_up = 0;
+        if (s->st == UP || s->st == STARTING) stop(s);
+        else if (s->st != STOPPING) set(s, DOWN, "");
+        else tell(s);
+    }
+    return 0;
+}
+
+static void requests(void) {
+    DIR* d = opendir(RUN);
+    if (!d) return;
+    struct dirent* e;
+    char names[MAXSVC][32];
+    int n = 0;
+    while ((e = readdir(d)) && n < MAXSVC) {
+        size_t l = strlen(e->d_name);
+        if (l > 5 && l < 37 && !strcmp(e->d_name + l - 5, ".want")) snprintf(names[n++], 32, "%.*s", (int)l - 5, e->d_name);
+    }
+    closedir(d);
+    for (int i = 0; i < n; i++) {
+        char path[80], b[128], id[32], what[16];
+        int port = 0;
+        snprintf(path, sizeof(path), RUN "/%s.want", names[i]);
+        if (read_file(path, b, sizeof(b)) <= 0) continue;
+        svc_t* s = svc(names[i]);
+        if (!s || sscanf(b, "%31s %15s %d", id, what, &port) < 2 || !strcmp(id, s->id)) continue;
+        asked(s, id, !strcmp(what, "up"), port);
+    }
+}
+
+/* the services there are: the .svc files' names */
+static int list(char names[][32], int cap) {
+    static const char* const DIRS[] = { "/etc/init.d", "/apps/init" };
+    int n = 0;
+    for (int k = 0; k < 2; k++) {
+        DIR* d = opendir(DIRS[k]);
+        struct dirent* e;
+        while (d && (e = readdir(d)) && n < cap) {
+            size_t l = strlen(e->d_name);
+            if (l < 5 || l > 35 || strcmp(e->d_name + l - 4, ".svc")) continue;
+            char nm[32];
+            snprintf(nm, sizeof(nm), "%.*s", (int)l - 4, e->d_name);
+            int have = !name_ok(nm);
+            for (int i = 0; i < n; i++) if (!strcmp(names[i], nm)) have = 1;
+            if (!have) snprintf(names[n++], 32, "%s", nm);
+        }
+        if (d) closedir(d);
+    }
+    return n;
+}
+
+/* the state the last init left (it ended, and the kernel started it again) */
+static int take_over(void) {
+    char names[MAXSVC][32];
+    int n = list(names, MAXSVC), any = 0;
+    for (int i = 0; i < n; i++) {
+        char path[80], b[300], id[32], st[16];
+        int pid, port, re;
+        snprintf(path, sizeof(path), RUN "/%s.state", names[i]);
+        if (read_file(path, b, sizeof(b)) <= 0 || sscanf(b, "%31s %15s %d %d %d", id, st, &pid, &port, &re) < 5) continue;
+        any = 1;
+        svc_t* s = svc(names[i]);
+        if (!s) continue;
+        snprintf(s->id, sizeof(s->id), "%s", id);
+        s->port = port;
+        s->restarts = re;
+        if (prepare(s, 0) != 0 || !strcmp(st, "down") || !strcmp(st, "failed")) { s->st = DOWN; continue; }
+        if (pid > 0 && kill(pid, 0) == 0) { s->pid = pid; set(s, !strcmp(st, "stopping") ? STOPPING : UP, ""); logf_("%s: process %d taken over", s->name, pid); }
+        else start(s, 0);
+    }
+    return any;
+}
+
+static void boot(void) {
+    char names[MAXSVC][32], v[16];
+    int n = list(names, MAXSVC);
+    for (int i = 0; i < n; i++)
+        if (rc_get(names[i], v, sizeof(v)) && !strcasecmp(v, "yes")) {
+            svc_t* s = svc(names[i]);
+            if (s) asked(s, "boot", 1, 0);
+        }
+}
+
+static void on_signal(int sig) {
+    if (sig == SIGHUP) g_hup = 1;
+    else if (sig == SIGTERM) g_term = 1;
+    else if (sig == SIGUSR2) g_again = 1;
+    else g_chld = 1;
+}
+
+static void init_main(void) {
+    struct sigaction sa;
+    sigset_t block, none;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigaction(SIGHUP, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGCHLD, &sa, NULL);
+    sigaction(SIGUSR2, &sa, NULL);
+    sigemptyset(&block);
+    sigaddset(&block, SIGHUP);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGCHLD);
+    sigaddset(&block, SIGUSR2);
+    sigemptyset(&none);
+    sigprocmask(SIG_BLOCK, &block, NULL);
+    umask(022);
+    mkdirs(RUN);
+    mkdirs("/var/log");
+    logf_("init: started");
+    if (!take_over()) boot();
+    for (;;) {
+        g_chld = 0;
+        reap();
+        if (g_hup && !g_off) { g_hup = 0; requests(); }
+        if (g_again && !g_off) { logf_("init: ends, to be started again"); exit(0); }
+        if (g_term && !g_off) {
+            g_off = 1;
+            logf_("init: the system goes down");
+            for (int i = 0; i < g_n; i++) asked(&g_svc[i], "off", 0, 0);
+        }
+        int soon = 0, busy = 0;                         /* ms to the next look; 0: until a signal */
+        for (int i = 0; i < g_n; i++) {
+            svc_t* s = &g_svc[i];
+            long long t = now_ms();
+            if (s->st == STARTING) {
+                soon = 10;
+                if (!s->ready[0] || access(s->ready, F_OK) == 0) {
+                    prepare(s, 0);                      /* (the files its first start made: their modes) */
+                    logf_("%s: up, process %d, port %d", s->name, s->pid, s->port);
+                    set(s, UP, "");
+                } else if (t - s->t > s->ready_ms) {
+                    char m[80];
+                    snprintf(m, sizeof(m), "it did not start listening in %d s", s->ready_ms / 1000);
+                    logf_("%s: %s", s->name, m);
+                    kill(-s->pid, SIGKILL);
+                    kill(s->pid, SIGKILL);
+                    s->restarts = 0;
+                    s->want_up = 0;
+                    s->pid = 0;
+                    set(s, FAILED, m);
+                }
+            } else if (s->st == STOPPING) {
+                busy = 1;
+                soon = 10;
+                if (s->pid <= 0) { int up = s->want_up; s->want_up = 0; if (up) start(s, 1); else set(s, DOWN, ""); }
+                else if (t - s->t > STOP_MS) {
+                    logf_("%s: did not end on SIGTERM: killed", s->name);
+                    kill(-s->pid, SIGKILL);
+                    kill(s->pid, SIGKILL);
+                    s->t = t;
+                }
+            } else if (s->st == WAITING) {
+                if (t >= s->t) start(s, 0);
+                if (!soon) soon = 100;
+            }
+        }
+        if (g_off && !busy) { put_file(RUN "/down", "down\n"); soon = 0; g_off = 2; }
+        if (soon) {
+            sigset_t pend;
+            sigpending(&pend);
+            if (sigismember(&pend, SIGCHLD) || sigismember(&pend, SIGHUP) || sigismember(&pend, SIGTERM) || sigismember(&pend, SIGUSR2)) sigsuspend(&none);
+            else usleep((unsigned)soon * 1000);
+        } else sigsuspend(&none);
+    }
+}
+
+/* ── service ────────────────────────────────────────────────────────── */
+
+static int show(const char* name) {
+    char path[80], b[300], st[16] = "down", v[16];
+    int pid = 0, port = 0, re = 0, at = 0;
+    snprintf(path, sizeof(path), RUN "/%s.state", name);
+    if (read_file(path, b, sizeof(b)) > 0) sscanf(b, "%*s %15s %d %d %d %n", st, &pid, &port, &re, &at);
+    if (at) b[strcspn(b, "\n")] = 0;
+    int boot_on = rc_get(name, v, sizeof(v)) && !strcasecmp(v, "yes");
+    printf("%-10s %-9s", name, st);
+    if (pid > 0) printf(" process %d, port %d", pid, port);
+    if (re) printf(", started again %d time%s", re, re == 1 ? "" : "s");
+    if (at && b[at]) printf(" - %s", b + at);
+    printf("%s\n", boot_on ? " (starts at boot)" : "");
+    return strcmp(st, "up") != 0;
+}
+
+static int ask(const char* name, int up, int port) {
+    char path[80], b[300], id[32], got[32], st[16];
+    int at = 0;
+    snprintf(id, sizeof(id), "%d.%lld", (int)getpid(), now_ms());
+    snprintf(b, sizeof(b), "%s %s %d\n", id, up ? "up" : "down", port);
+    snprintf(path, sizeof(path), RUN "/%s.want", name);
+    if (put_file(path, b) != 0 || kill(1, SIGHUP) != 0) {
+        fprintf(stderr, "service: %s\n", errno == EACCES || errno == EPERM ? "only root can (doas service ...)" : strerror(errno));
+        return 1;
+    }
+    snprintf(path, sizeof(path), RUN "/%s.state", name);
+    for (long long t0 = now_ms(); now_ms() - t0 < 90000; usleep(10000)) {
+        if (read_file(path, b, sizeof(b)) <= 0 || sscanf(b, "%31s %15s %*d %*d %*d %n", got, st, &at) < 2 || strcmp(got, id)) continue;
+        if (!strcmp(st, "failed")) { b[strcspn(b, "\n")] = 0; fprintf(stderr, "service: %s: %s\n", name, at ? b + at : st); return 1; }
+        if (!strcmp(st, up ? "up" : "down")) return 0;
+    }
+    fprintf(stderr, "service: %s: no answer from init\n", name);
+    return 1;
+}
+
+static int service_main(int argc, char** argv) {
+    char names[MAXSVC][32], path[128];
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--status-all"))) {
+        int n = list(names, MAXSVC);
+        for (int i = 0; i < n; i++) show(names[i]);
+        return 0;
+    }
+    if (argc != 3) { fprintf(stderr, "usage: service [NAME status|start|stop|restart]\n"); return 2; }
+    const char *name = argv[1], *what = argv[2];
+    if (!strcmp(name, "init") && !strcmp(what, "restart")) {
+        if (kill(1, SIGUSR2) == 0) return 0;
+        fprintf(stderr, "service: %s\n", errno == EPERM ? "only root can (doas service ...)" : strerror(errno));
+        return 1;
+    }
+    if (!name_ok(name) || !svc_file(name, path, sizeof(path))) { fprintf(stderr, "service: no service %s\n", name); return 1; }
+    if (!strcmp(what, "status")) return show(name);
+    if (!strcmp(what, "start")) return ask(name, 1, 0);
+    if (!strcmp(what, "stop")) return ask(name, 0, 0);
+    if (!strcmp(what, "restart")) { int r = ask(name, 0, 0); return r ? r : ask(name, 1, 0); }
+    fprintf(stderr, "usage: service [NAME status|start|stop|restart]\n");
+    return 2;
+}
+
+int main(int argc, char** argv) {
+    if (getpid() == 1) { init_main(); return 0; }
+    const char* me = argv[0] ? strrchr(argv[0], '/') : NULL;
+    me = me ? me + 1 : argv[0] ? argv[0] : "";
+    if (!strcmp(me, "init")) { fprintf(stderr, "init: only the system starts it (see `service`)\n"); return 1; }
+    return service_main(argc, argv);
+}

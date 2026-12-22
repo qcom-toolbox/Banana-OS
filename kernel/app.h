@@ -28,15 +28,14 @@ int  app_exec(const char* path, int argc, char** argv, char* err, int ecap);
 
 /* starts it in a task of its own (desktop apps); 0, or -1 with err */
 int  app_spawn(const char* path, int argc, char** argv, char* err, int ecap);
-/* started by the kernel as uid (a service: apps/httpd as www-data), with no
- * terminal; its slot (app_kill), or -1. app_seq: the slot's process number,
- * -1 when it ended (a slot is used again: compare it) */
-int  app_cur_daemon(void);   /* the caller is a service (app_spawn_as) or its child */
-int  app_spawn_as(uint32_t uid, const char* path, int argc, char** argv, char* err, int ecap);
+int  app_cur_daemon(void);   /* the caller is init, a service or a child of one */
+/* init, process 1 (kernel/svc.c): its slot, or -1; a signal to it; is there a process pid */
+int  app_spawn_init(const char* path, int argc, char** argv, char* err, int ecap);
+int  app_signal_init(int sig);
+int  app_pid_alive(int pid);
+/* the slot's process number, -1 when it ended (a slot is used again: compare it) */
 int  app_seq(int id);
 uint32_t app_started_ms(int id);   /* when its program started (0: no process) */
-int  app_signal(int id, int sig);
-int  app_signal_pgrp(int pgrp, int sig);   /* (its group: a server's children) */      /* (SIGTERM to a server: it ends its own children) */
 
 #ifdef __x86_64__
 /* the kernel's own terminals (kernel/vcons.c, SSH sessions): path started

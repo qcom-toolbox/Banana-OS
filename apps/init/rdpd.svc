@@ -1,0 +1,11 @@
+# The Remote Desktop server: FreeRDP's shadow server (ports/freerdp). Its
+# first start makes its certificate and key (RSA: a while)
+port 3389
+need /apps/freerdp/freerdp-shadow-cli FreeRDP
+dir /etc/rdp 0755 root
+dir /run
+dir /var/log
+mode /etc/rdp/shadow/shadow.key 0600 root
+fresh /var/log/rdpd.log 0600 root
+ready /run/rdpd.pid 60
+exec /apps/freerdp/freerdp-shadow-cli /apps/freerdp/freerdp-shadow-cli --banana-service /port:%p /sec:tls

@@ -287,7 +287,7 @@ void net_poll(void) {
 }
 
 /* how long a blocking wait sleeps before it looks again by itself: a
- * service (app_spawn_as, no window to keep painting) sleeps until woken -
+ * service (init's, no window to keep painting) sleeps until woken -
  * by the network, a pipe, a signal - or 500 ms; the rest 20 ms at most
  * (net_wait keeps the desktop going meanwhile) */
 uint32_t net_nap(uint32_t want) {

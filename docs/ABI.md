@@ -275,9 +275,24 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
 
 ## Step 5: user space out of the kernel
 
-1. **`init`** (process 1, ring 3): reads `/etc/init.d` or a small table,
-   starts the services, reaps orphans, restarts what crashed, shuts down.
-   The kernel starts `/sbin/init` and nothing else.
+1. **`init`** (process 1, ring 3) - **done** (`apps/init`, 64-bit). The
+   kernel starts it once the network is set up, and again if it ever ends;
+   no signal it does not handle reaches it. It
+   - is the parent of every process whose own parent ended;
+   - starts the services `/etc/rc.conf` has on (`sshd=yes`, `sshd_port=22`)
+     and starts again one that ended by itself: after 1 s, then 2, 4... up
+     to a minute;
+   - stops them before the machine goes off.
+
+   A service is a small file, `/etc/init.d/NAME.svc`, else
+   `/apps/init/NAME.svc`: the folders and files it needs, its user, its
+   command, and the file that says it listens. `service` lists them,
+   `doas service sshd restart` and the like change them; `sshd start`,
+   `httpd start`, `rdpd start` and Settings ask init too (`kernel/svc.c`).
+   There are no named sockets yet, so a request is a file,
+   `/run/init/NAME.want`, and a SIGHUP; `NAME.state` is the answer.
+   Test: `tools/test_init_vm.py`. Not init's yet: the consoles and the
+   login (the shell's, next).
 2. **The shell**: `banana-sh` becomes a program (`/bin/banana-sh`), started
    by `init` on each console with `getty` / `login` in front. Its built-in
    commands that only call the API become programs (many already are
