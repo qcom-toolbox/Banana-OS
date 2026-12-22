@@ -807,6 +807,8 @@ jobs:
           ls -la Banana_OS-sources.tar
           head -20 src-out/SOURCES.txt
       - name: Publish pre-release
+        id: publish
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
@@ -837,6 +839,18 @@ jobs:
             Intel acceleration is experimental: crocus has run on a real Sandy Bridge (HD Graphics 2000); other generations are tested on models only. Radeon HD 5450 - 7450 (TeraScale 2) OpenGL through Mesa r600 is experimental too, tested on a model only (needs `gpu experimental on`). A supported GPU is used by default; `gpu3d test` checks it, `glinfo` shows the renderer, and `gpu3d off` restores software rendering.
 
             [Graphics setup and limits](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/GPU.md#mesa-iso-in-prereleases)
+      # GitHub at times answers a large upload with an error page: sent again
+      - name: Send the files again
+        if: steps.publish.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for n in 1 2 3 4; do
+            sleep $((n * 30))
+            gh release upload "build-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --clobber \
+              Banana_OS.iso Banana_OS-32.iso Banana_OS-mesa.iso java.bpk Banana_OS-sources.tar banana-sdk.tar.gz banana-driver-sdk.tar.gz && exit 0
+          done
+          exit 1
 
   # The all-in-one image: the Mesa runtime, every port (the optional ones
   # installed too) and Java (java.bpk on the image, installed from it at the
@@ -1019,6 +1033,8 @@ jobs:
         with:
           name: full-iso-${{ github.sha }}
       - name: Add it to the pre-release
+        id: publish
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
@@ -1026,3 +1042,14 @@ jobs:
           prerelease: true
           fail_on_unmatched_files: true
           files: Banana_OS-full.iso
+      # GitHub at times answers a large upload with an error page: sent again
+      - name: Send the files again
+        if: steps.publish.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for n in 1 2 3 4; do
+            sleep $((n * 30))
+            gh release upload "build-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --clobber Banana_OS-full.iso && exit 0
+          done
+          exit 1

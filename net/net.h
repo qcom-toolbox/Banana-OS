@@ -112,7 +112,9 @@ void arp_request(ip4_t ip);
 /* queue a finished IP packet until `next_hop` resolves (takes a copy) */
 void arp_queue_packet(ip4_t next_hop, const uint8_t* ip_pkt, uint32_t len);
 void arp_timer(void);
-void arp_dump(void);
+void arp_dump(void);                              /* (32-bit) */
+int  arp_row(int i, ip4_t* ip, uint8_t mac[6]);   /* /proc/net/arp, udp: net/arp.c, udp.c */
+int  udp_row(int i);
 void arp_flush(void);
 void dns_flush_cache(void);
 

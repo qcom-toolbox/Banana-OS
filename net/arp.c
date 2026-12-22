@@ -154,6 +154,17 @@ void arp_timer(void) {
     }
 }
 
+#ifdef __x86_64__
+/* /proc/net/arp: entry i. 1: there, 0: a free one, -1: the end */
+int arp_row(int i, ip4_t* ip, uint8_t mac[6]) {
+    NET_GUARD;
+    if (i < 0 || i >= ARP_CACHE) return -1;
+    if (!g_cache[i].valid) return 0;
+    *ip = g_cache[i].ip;
+    memcpy(mac, g_cache[i].mac, 6);
+    return 1;
+}
+#else
 void arp_dump(void) {
     NET_GUARD;
     int any = 0;
@@ -171,6 +182,7 @@ void arp_dump(void) {
     }
     if (!any) terminal_writeln("(empty)");
 }
+#endif
 
 void arp_flush(void) {
     NET_GUARD;

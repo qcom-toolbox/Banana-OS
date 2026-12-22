@@ -73,7 +73,16 @@ uint32_t tcp_send_space(const tcp_conn_t* c);
 tcp_state_t tcp_state(const tcp_conn_t* c);
 const char* tcp_state_str(tcp_state_t s);
 
-void tcp_dump(void);     /* netstat */
+void tcp_dump(void);     /* netstat (32-bit) */
+typedef struct {
+    int         listening, ipv6;
+    tcp_state_t state;
+    ip4_t       lip, rip;
+    ip6_t       lip6, rip6;
+    uint16_t    lport, rport;
+    uint32_t    rxq, txq;
+} tcp_row_t;
+int  tcp_row(int i, tcp_row_t* r);      /* /proc/net/tcp: 1 there, 0 free, -1 the end */
 
 /* for sockets (kernel/usock.c): received bytes copied without taking them;
  * connections waiting for tcp_accept(); the local port */

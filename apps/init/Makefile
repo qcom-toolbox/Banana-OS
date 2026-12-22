@@ -11,3 +11,5 @@ DATA        = sshd.svc httpd.svc rdpd.svc welcome.html
 BIN         = service
 
 include ../../sdk/banana.mk
+
+$(BUILD)/x86_64/main.o: ../terminal/termcap.h

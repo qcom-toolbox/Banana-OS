@@ -37,6 +37,13 @@ void udp_unbind(uint16_t port) {
         if (g_bind[i].handler && g_bind[i].port == port) g_bind[i].handler = NULL;
 }
 
+/* /proc/net/udp: the port of entry i, 0: a free one, -1: the end */
+int udp_row(int i) {
+    NET_GUARD;
+    if (i < 0 || i >= UDP_BINDINGS) return -1;
+    return g_bind[i].handler ? g_bind[i].port : 0;
+}
+
 uint16_t udp_ephemeral_port(void) {
     NET_GUARD;
     for (;;) {

@@ -1066,6 +1066,35 @@ void tcp_abort(tcp_conn_t* c) {
     conn_free(c);
 }
 
+#ifdef __x86_64__
+/* /proc/net/tcp and tcp6 (kernel/procfs.c): entry i. 1: there, 0: a free one, -1: the end */
+int tcp_row(int i, tcp_row_t* r) {
+    NET_GUARD;
+    memset(r, 0, sizeof(*r));
+    if (i < 0 || i >= TCP_MAX_CONN + TCP_MAX_LISTEN) return -1;
+    if (i >= TCP_MAX_CONN) {
+        const tcp_listener_t* l = &g_listeners[i - TCP_MAX_CONN];
+        if (!l->used) return 0;
+        r->listening = 1;
+        r->ipv6 = l->ipv6;
+        r->lport = l->port;
+        return 1;
+    }
+    const tcp_conn_t* c = &g_conns[i];
+    if (!c->used) return 0;
+    r->state = c->state;
+    r->ipv6 = c->ipv6;
+    r->lip6 = c->lip6;
+    r->rip6 = c->rip6;
+    r->rip = c->rip;
+    r->lip = (c->rip >> 24) == 127 ? c->rip : net_if()->ip;
+    r->lport = c->lport;
+    r->rport = c->rport;
+    r->rxq = c->rb_len;
+    r->txq = c->sb_len;
+    return 1;
+}
+#else
 void tcp_dump(void) {
     NET_GUARD;
     terminal_writeln("Proto Local                 Foreign               State        Recv-Q Send-Q");
@@ -1094,6 +1123,7 @@ void tcp_dump(void) {
     }
     if (!any) terminal_writeln("(no connections)");
 }
+#endif
 
 /* ── server side ────────────────────────────────────────────────── */
 

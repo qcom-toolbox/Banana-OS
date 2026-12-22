@@ -520,6 +520,8 @@ static void cmd_ping6(int argc, char** argv) {
                 sent ? (sent - received) * 100u / sent : 0, timer_ms() - start);
 }
 
+/* nslookup, netstat, arp: on the 64-bit system programs (apps/nettools) */
+#ifndef __x86_64__
 /* ── nslookup ───────────────────────────────────────────────────── */
 
 static void cmd_nslookup(int argc, char** argv) {
@@ -548,6 +550,8 @@ static void cmd_nslookup(int argc, char** argv) {
     ip4_to_str(ip, a);
     printf_line("Name:    %s\nAddress: %s\n", argv[1], a);
 }
+
+#endif
 
 /* curl and wget: on the 64-bit system they are programs in ring 3 (apps/netget,
  * http_save); the 32-bit one, whose apps still run in ring 0, keeps these */
@@ -1040,9 +1044,11 @@ int netcmd_dispatch(const char* line) {
 #ifndef __x86_64__
     if (strcmp(c, "ping") == 0)                      { cmd_ping(argc, argv); return 1; }
 #endif
+#ifndef __x86_64__
     if (strcmp(c, "nslookup") == 0 || strcmp(c, "host") == 0) { cmd_nslookup(argc, argv); return 1; }
     if (strcmp(c, "netstat") == 0)                   { tcp_dump(); return 1; }
     if (strcmp(c, "arp") == 0)                       { arp_dump(); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(c, "curl") == 0)                      { cmd_curl(argc, argv); return 1; }
     if (strcmp(c, "wget") == 0)                      { cmd_wget(argc, argv); return 1; }

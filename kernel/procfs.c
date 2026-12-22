@@ -28,6 +28,7 @@
 #include "kwork.h"
 #include "../net/netlock.h"
 #include "../net/net.h"
+#include "../net/tcp.h"
 void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "numa.h"
 #include "msi.h"
@@ -437,6 +438,80 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
 
+/* /proc/net, as Linux has it: addresses as the hex of their bytes in memory
+ * (pnp: the name server, as its boot-time DHCP leaves it) */
+static const char* const g_net_files[] = {
+#ifdef __x86_64__
+    "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp",
+#endif
+    NULL };
+
+static void gen_net(sb_t* s, const char* name) {
+#ifdef __x86_64__
+    netif_t* nif = net_if();
+    const char* dev = nif->dev ? nif->dev->ifname : "eth0";
+    int k = 0, r;
+    if (!strncmp(name, "tcp", 3)) {
+        static const uint8_t ST[] = { [TCP_CLOSED] = 7, [TCP_SYN_SENT] = 2, [TCP_ESTABLISHED] = 1, [TCP_FIN_WAIT1] = 4, [TCP_FIN_WAIT2] = 5,
+                                      [TCP_CLOSE_WAIT] = 8, [TCP_CLOSING] = 11, [TCP_LAST_ACK] = 9, [TCP_TIME_WAIT] = 6, [TCP_SYN_RCVD] = 3 };
+        tcp_row_t c;
+        sb_puts(s, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+        for (int i = 0; (r = tcp_row(i, &c)) >= 0; i++) {
+            if (!r || c.ipv6 != (name[3] == '6')) continue;
+            char l[40], m[40];
+            uint32_t w[8];
+            memcpy(w, &c.lip6, 16);
+            memcpy(w + 4, &c.rip6, 16);
+            if (c.ipv6) {
+                ksnprintf(l, sizeof(l), "%08X%08X%08X%08X", w[0], w[1], w[2], w[3]);
+                ksnprintf(m, sizeof(m), "%08X%08X%08X%08X", w[4], w[5], w[6], w[7]);
+            } else {
+                ksnprintf(l, sizeof(l), "%08X", htonl(c.lip));
+                ksnprintf(m, sizeof(m), "%08X", htonl(c.rip));
+            }
+            sb_printf(s, "%4d: %s:%04X %s:%04X %02X %08X:%08X 00:00000000 00000000     0        0 0\n", k++, l, c.lport, m, c.rport,
+                      c.listening ? 10 : ST[c.state], c.txq, c.rxq);
+        }
+    } else if (!strcmp(name, "udp")) {
+        sb_puts(s, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n");
+        for (int i = 0; (r = udp_row(i)) >= 0; i++)
+            if (r) sb_printf(s, "%4d: 00000000:%04X 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 0 2 0 0\n", k++, r);
+    } else if (!strcmp(name, "arp")) {
+        ip4_t ip;
+        uint8_t m[6];
+        sb_puts(s, "IP address       HW type     Flags       HW address            Mask     Device\n");
+        for (int i = 0; (r = arp_row(i, &ip, m)) >= 0; i++) {
+            if (!r) continue;
+            char a[16];
+            ip4_to_str(ip, a);
+            sb_printf(s, "%-16s 0x1         0x2         %02x:%02x:%02x:%02x:%02x:%02x     *        %s\n", a, m[0], m[1], m[2], m[3], m[4], m[5], dev);
+        }
+    } else if (!strcmp(name, "dev")) {
+        sb_puts(s, "Inter-|   Receive                                                |  Transmit\n"
+                   " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n");
+        for (int i = 0; i < net_device_count(); i++) {
+            const netdev_t* d = net_device_at(i);
+            if (d) sb_printf(s, "%6s: %7u %7u %4u %4u    0     0          0         0 %8u %7u %4u    0    0     0       0          0\n", d->ifname,
+                             d->rx_bytes, d->rx_packets, d->rx_errors, d->rx_dropped, d->tx_bytes, d->tx_packets, d->tx_errors);
+        }
+    } else if (!strcmp(name, "route")) {
+        sb_puts(s, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
+        if (nif->configured) {
+            if (nif->gateway) sb_printf(s, "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", dev, htonl(nif->gateway));
+            sb_printf(s, "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n", dev, htonl(nif->ip & nif->netmask), htonl(nif->netmask));
+        }
+    } else if (nif->configured && nif->dns) {           /* pnp */
+        char a[16];
+        ip4_to_str(nif->dns, a);
+        sb_printf(s, "nameserver %s\n", a);
+    }
+#else
+    (void)s; (void)name;
+#endif
+}
+
+static int is_net(const char* part, int len) { return g_net_files[0] && len == 3 && !strncmp(part, "net", 3); }
+
 static int in_list(const char* const* l, const char* name, int len) {
     for (int k = 0; l[k]; k++) if ((int)strlen(l[k]) == len && !strncmp(l[k], name, (size_t)len)) return 1;
     return 0;
@@ -644,6 +719,7 @@ int procfs_kind(const char* apath) {
         if ((len[0] == 4 && !strncmp(part[0], "self", 4)) || (len[0] == 11 && !strncmp(part[0], "thread-self", 11)))
             return app_current_pid() > 0 ? 3 : 0;
     }
+    if (is_net(part[0], len[0])) return n == 1 ? 2 : n == 2 && in_list(g_net_files, part[1], len[1]) ? 1 : 0;
     if (!strncmp(part[0], "sys", 3) && len[0] == 3) {
         if (n == 2) return len[1] == 6 && !strncmp(part[1], "kernel", 6) ? 2 : 0;
         return len[1] == 6 && !strncmp(part[1], "kernel", 6) && in_list(g_kernel_files, part[2], len[2]) ? 1 : 0;
@@ -782,6 +858,10 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else if (!strcmp(name, "banana_abi")) sb_puts(&s, "3\n");      /* (docs/ABI.md: numbered calls, the System V start, PT_INTERP) */
         else if (!strcmp(name, "pid_max")) sb_puts(&s, "32768\n");
         else ok = 0;
+    } else if (n == 2 && is_net(part[0], pl[0])) {
+        kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));
+        if (in_list(g_net_files, part[1], pl[1])) gen_net(&s, name);
+        else ok = 0;
     } else if (n == 2) {
         const procfs_proc_t* p = find_proc(ps, np, pid_of(part[0], pl[0]));
         kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));
@@ -823,13 +903,19 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         if (index == k) { kstrlcpy(name, "sys", (size_t)cap); *is_dir = 1; return 1; }
         if (index == k + 1) { kstrlcpy(name, "self", (size_t)cap); *is_dir = 1; return app_current_pid() > 0; }
         if (index == k + 2) { kstrlcpy(name, "bus", (size_t)cap); *is_dir = 1; return 1; }
-        index -= k + 3;
+        k += 3;
+        if (g_net_files[0]) { if (index == k) { kstrlcpy(name, "net", (size_t)cap); *is_dir = 1; return 1; } k++; }
+        index -= k;
         procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
         if (!ps) return 0;
         int np = app_proc_snapshot(ps, PROC_MAX), r = 0;
         if (index < np) { ksnprintf(name, (size_t)cap, "%d", ps[index].i.pid); *is_dir = 1; r = 1; }
         kfree(ps);
         return r;
+    }
+    if (n == 1 && is_net(part[0], pl[0])) {
+        for (int k = 0; g_net_files[k]; k++) if (index == k) { kstrlcpy(name, g_net_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        return 0;
     }
     if (n == 1 && pl[0] == 3 && !strncmp(part[0], "sys", 3)) {
         if (index) return 0;
