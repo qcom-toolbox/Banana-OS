@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* lsusb, lsblk, sensors, boottime: what /proc/usb, block, sensors and
- * boottime hold (kernel/hwproc.c, usb/usbcore.c), laid out for reading. */
+/* lsusb, lsblk, sensors, boottime, sysinfo and proc_info, ram_info, gpu_info,
+ * hw_info: what /proc/usb, block, sensors, boottime and sysinfo hold (kernel/hwproc.c, usb/usbcore.c), laid out for reading. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,19 +121,124 @@ static int boottime(void) {
     return 0;
 }
 
+/* ── /proc/sysinfo: "key: value" lines ── */
+static char info[8192];
+
+static void info_load(void) {
+    FILE* f = fopen("/proc/sysinfo", "r");
+    if (!f) { perror("/proc/sysinfo"); exit(1); }
+    info[fread(info, 1, sizeof(info) - 1, f)] = 0;
+    fclose(f);
+}
+
+static int sysinfo(void) {
+    info_load();
+    char* e = strstr(info, "\n\n");         /* (the rest: the commands' below) */
+    if (e) e[1] = 0;
+    fputs(info, stdout);
+    return 0;
+}
+
+/* a key's value ("" if missing) */
+static const char* val(const char* key) {
+    static char out[8][256];
+    static int at;
+    char *o = out[at++ % 8], k[40];
+    snprintf(k, sizeof(k), "\n%s: ", key);
+    const char* p = strstr(info, k);
+    *o = 0;
+    if (p) { p += strlen(k); snprintf(o, 256, "%.*s", (int)strcspn(p, "\n"), p); }
+    return o;
+}
+static unsigned num(const char* key) { return (unsigned)strtoul(val(key), NULL, 10); }
+
+static void label(const char* s) { printf(isatty(1) ? "\033[1;36m%s: \033[0m" : "%s: ", s); }
+static void line(const char* name, const char* v) { label(name); puts(v); }
+
+/* is `flag` among the options (all of them, when there is none)? */
+static int want(int n, char** o, const char* flag) {
+    for (int i = 0; i < n; i++) if (!strcmp(o[i], flag)) return 1;
+    return !n;
+}
+
+static void proc_info(int n, char** o) {
+    if (want(n, o, "-n")) { const char* c = val("cpu"); line("CPU name", strcmp(c, "unknown") ? c : "Unknown"); }
+    if (want(n, o, "-v")) line("Vendor", val("cpu_vendor"));
+    if (want(n, o, "-c")) line("Cores", val("cpu_cores"));
+    if (want(n, o, "-t")) line("Threads", val("cpu_threads"));
+    if (want(n, o, "-f")) line("Family", val("cpu_family"));
+    if (want(n, o, "-m")) line("Model", val("cpu_model"));
+    if (want(n, o, "-s")) line("Stepping", val("cpu_stepping"));
+    if (want(n, o, "-ht")) line("Hyper-Threading", val("cpu_ht"));
+}
+
+static void ram_info(int n, char** o) {
+    unsigned total = num("memory_total_kb"), used = num("memory_used_kb"), left = num("memory_free_kb");
+    if (want(n, o, "-t")) { label("Total RAM"); printf("%u MB\n", total / 1024 + 1); }
+    if (want(n, o, "-u")) { label("Used (kernel + heap)"); printf("%u MB\n", used / 1024 + 1); }
+    if (want(n, o, "-h")) {
+        label("Kernel heap");
+        printf("%u KiB used of %u KiB (files: %u KiB, largest free block %u KiB)\n", num("heap_used_kb"), num("heap_total_kb"),
+               num("heap_files_kb"), num("heap_largest_kb"));
+    }
+    if (want(n, o, "-f")) { label("Estimated free"); printf("%u MB\n", left / 1024 + 1); }
+    if (want(n, o, "-p")) { label("Used percent"); printf("%u%%\n", total ? (unsigned)(used * 100ull / total) : 0); }
+    if (want(n, o, "-m")) { label("Raw totals"); printf("total=%uKiB used=%uKiB free=%uKiB\n", total, used, left); }
+}
+
+static void gpu_info(int n, char** o) {
+    if (!*val("resolution")) { puts("No framebuffer GPU info available."); return; }
+    if (want(n, o, "-n")) {
+        label("GPU");
+        if (*val("gpu_driver")) printf("%s (driver %s)\n", val("gpu"), val("gpu_driver"));
+        else puts("Generic VBE/Multiboot framebuffer (no driver)");
+    }
+    if (want(n, o, "-r")) line("Resolution", val("resolution"));
+    if (want(n, o, "-b")) line("BPP", val("fb_bpp"));
+    if (want(n, o, "-p")) { label("Pitch"); printf("%s bytes/row\n", val("fb_pitch")); }
+    if (want(n, o, "-m")) line("Framebuffer addr", val("fb_addr"));
+}
+
+static void hw_info(int n, char** o) {
+    if (want(n, o, "-c")) proc_info(4, (char*[]){ "-n", "-v", "-c", "-t" });
+    if (want(n, o, "-m")) ram_info(4, (char*[]){ "-t", "-u", "-f", "-p" });
+    if (want(n, o, "-g")) gpu_info(3, (char*[]){ "-n", "-r", "-b" });
+    if (want(n, o, "-u")) line("USB", val("usb"));
+    if (want(n, o, "-k")) line("Keyboard layout", val("keyboard"));
+    if (want(n, o, "-r")) { if (*val("rtc")) line("RTC", val("rtc")); else puts("RTC: unavailable"); }
+}
+
+/* the ones with options: which each knows */
+static const struct { const char *name, *opts; void (*run)(int, char**); } INFO[] = {
+    { "proc_info", " -c -t -n -v -f -m -s -ht ", proc_info }, { "ram_info", " -t -u -h -f -p -m ", ram_info },
+    { "gpu_info", " -n -r -b -p -m ", gpu_info }, { "hw_info", " -c -m -g -u -k -r ", hw_info },
+};
+
 int main(int argc, char** argv) {
     static const struct { const char* name; int (*run)(void); } CMDS[] = {
         { "lsusb", lsusb }, { "lsblk", lsblk }, { "sensors", sensors }, { "boottime", boottime },
+        { "sysinfo", sysinfo },
     };
     const char* me = strrchr(argv[0], '/');
     me = me ? me + 1 : argv[0];
+    if (argc > 1 && !strcmp(argv[1], "--help")) { execl("/bin/help", "help", me, (char*)NULL); perror("/bin/help"); return 1; }
+    for (unsigned i = 0; i < sizeof(INFO) / sizeof(INFO[0]); i++) {
+        if (strcmp(me, INFO[i].name)) continue;
+        for (int k = 1; k < argc; k++) {
+            char o[16];
+            snprintf(o, sizeof(o), " %s ", argv[k]);
+            if (argv[k][0] != '-' || !strstr(INFO[i].opts, o)) { fprintf(stderr, "usage: %s [%.*s]\n", me, (int)strlen(INFO[i].opts) - 2, INFO[i].opts + 1); return 2; }
+        }
+        info_load();
+        INFO[i].run(argc - 1, argv + 1);
+        return 0;
+    }
     for (unsigned i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(me, CMDS[i].name)) continue;
         if (argc == 1) return CMDS[i].run();
-        if (!strcmp(argv[1], "--help")) { execl("/bin/help", "help", me, (char*)NULL); perror("/bin/help"); return 1; }
         fprintf(stderr, "usage: %s\n", me);
         return 2;
     }
-    fprintf(stderr, "hwinfo: lsusb, lsblk, sensors, boottime\n");
+    fprintf(stderr, "hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info\n");
     return 2;
 }

@@ -438,7 +438,7 @@ int procfs_path(const char* path, char* out, int cap) {
 static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptime", "loadavg", "version", "interrupts", "syscalls",
                                             "mounts", "filesystems", "cmdline", "swaps", "lockstat", "numa", "sysload", "devscan", "devgen", "diskscan", "volumes", "fsgen", "fileclip", "sysconf", "sysapps", "wpthumbs", "nettray", "browserreq", "sysinstall", "session",
 #ifdef __x86_64__
-                                            "usb", "block", "sensors", "boottime",
+                                            "usb", "block", "sensors", "boottime", "sysinfo",
 #endif
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
@@ -787,10 +787,10 @@ char* procfs_read(const char* apath, uint32_t* len) {
             kfree(t);
         }
 #ifdef __x86_64__
-        else if (!strcmp(name, "usb") || !strcmp(name, "block") || !strcmp(name, "sensors") || !strcmp(name, "boottime")) {
+        else if (!strcmp(name, "usb") || !strcmp(name, "block") || !strcmp(name, "sensors") || !strcmp(name, "boottime") || !strcmp(name, "sysinfo")) {
             char* t = (char*)kmalloc(32768);           /* (Banana OS's own: apps/hwinfo's, kernel/hwproc.c) */
             if (t) {
-                (*name == 'u' ? usb_print : name[1] == 'l' ? hwproc_block : *name == 's' ? hwproc_sensors : hwproc_boottime)(t, 32768);
+                (*name == 'u' ? usb_print : name[1] == 'l' ? hwproc_block : name[1] == 'e' ? hwproc_sensors : name[1] == 'y' ? hwproc_sysinfo : hwproc_boottime)(t, 32768);
                 sb_puts(&s, t);
             }
             kfree(t);

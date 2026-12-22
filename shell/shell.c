@@ -507,6 +507,7 @@ static void cmd_neofetch(int persona) {
 
 /* sysinfo: the system's facts, one "key: value" a line - for scripts (the
  * neofetch port reads them: Banana OS has no /proc) */
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_sysinfo(void) {
     const sysinfo_t* si = sysinfo_get();
     char b[160];
@@ -541,6 +542,7 @@ static void cmd_sysinfo(void) {
     terminal_writeln(b);
     terminal_writeln(gui_is_enabled() ? "desktop: on" : "desktop: off");
 }
+#endif
 
 /* uptime: on the 64-bit system a program in ring 3 (apps/procps) */
 #ifndef __x86_64__
@@ -601,6 +603,7 @@ static void cmd_boottime(void) {
 }
 #endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_proc_info(const char* args) {
     const sysinfo_t* si = sysinfo_get();
     int show_all = (!args || !*k_skip_spaces(args));
@@ -643,7 +646,9 @@ static void cmd_proc_info(const char* args) {
         terminal_writeln(si->cpu_has_ht ? "yes" : "no");
     }
 }
+#endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_ram_info(const char* args) {
     /* kernel/meminfo.h: the kernel image plus what the heap handed out
      * (file contents, network buffers, decoded images...), of the RAM
@@ -696,7 +701,9 @@ static void cmd_ram_info(const char* args) {
         terminal_writeln("KiB");
     }
 }
+#endif
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_gpu_info(const char* args) {
     const fb_info_t* fi = fb_info();
     int show_all = (!args || !*k_skip_spaces(args));
@@ -733,6 +740,7 @@ static void cmd_gpu_info(const char* args) {
         terminal_writeln(u32_to_str((uint32_t)fi->addr, b, sizeof(b)));
     }
 }
+#endif
 
 /* the rest of an escape sequence: there at once from a keyboard, a few ms
  * apart over a serial line; nothing for a lone Escape (0 after ~30 ms) */
@@ -807,6 +815,7 @@ static void cmd_brightness(const char* args) {
     terminal_writeln(b);
 }
 
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
 static void cmd_hw_info(const char* args) {
     int show_all = (!args || !*k_skip_spaces(args));
     rtc_datetime_t dt;
@@ -839,6 +848,7 @@ static void cmd_hw_info(const char* args) {
         }
     }
 }
+#endif
 
 #ifndef __x86_64__                     /* (print_uptime and top: the 32-bit system only) */
 static void fmt_u32(char* dst, int dstlen, uint32_t v) {
@@ -2871,7 +2881,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strcmp(line, "apropos") == 0 || k_strncmp(line, "apropos ", 8) == 0) { help_apropos(line + 7); return; }
     if (k_strcmp(line, "clear")    == 0) { terminal_clear(); return; }
     if (k_strcmp(line, "neofetch") == 0) { cmd_neofetch(persona); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "sysinfo") == 0) { cmd_sysinfo(); return; }
+#endif
     if (k_strcmp(line, "uname")    == 0) { cmd_uname(line + 5, persona);    return; }
     if (k_strncmp(line, "uname ", 6) == 0) { cmd_uname(line + 5, persona); return; }   /* (uname -a ...: the same) */
     if (k_strcmp(line, "halt")     == 0) { cmd_halt();       return; }
@@ -2900,10 +2912,12 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strcmp(line, "keyboardctl") == 0) { cmd_keyboardctl(""); return; }
     if (k_strcmp(line, "loadctl")  == 0) { cmd_keyboardctl(""); return; }
     if (k_strcmp(line, "usbctl")   == 0) { terminal_writeln(usb_status()); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strcmp(line, "proc_info") == 0) { cmd_proc_info(""); return; }
     if (k_strcmp(line, "ram_info")  == 0) { cmd_ram_info(""); return; }
     if (k_strcmp(line, "gpu_info")  == 0) { cmd_gpu_info(""); return; }
     if (k_strcmp(line, "hw_info")   == 0) { cmd_hw_info(""); return; }
+#endif
     if (k_strcmp(line, "cd")       == 0) { fs_cd("");        return; }
     if (k_strcmp(line, "echo")     == 0) { terminal_putchar('\n'); return; }
     if (k_strcmp(line, "run")      == 0) {
@@ -3071,9 +3085,11 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "chsh ",    5) == 0) { cmd_chsh(k_skip_spaces(line+5), persona); return; }
     if (k_strncmp(line, "keyboardctl ", 12) == 0) { cmd_keyboardctl(k_skip_spaces(line+12)); return; }
     if (k_strncmp(line, "loadctl ", 8) == 0) { cmd_keyboardctl(k_skip_spaces(line+8)); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strncmp(line, "proc_info ", 10) == 0) { cmd_proc_info(k_skip_spaces(line+10)); return; }
     if (k_strncmp(line, "ram_info ", 9) == 0) { cmd_ram_info(k_skip_spaces(line+9)); return; }
     if (k_strncmp(line, "gpu_info ", 9) == 0) { cmd_gpu_info(k_skip_spaces(line+9)); return; }
+#endif
     if (k_strcmp(line, "gpubench") == 0) { gpu_bench(); return; }
     if (k_strcmp(line, "lsgpu") == 0) { gpu_list(); return; }
     if (k_strcmp(line, "drivers") == 0) { drivers_list(); return; }
@@ -3093,7 +3109,9 @@ static void dispatch_checked(const char* line, int persona) {
     if (k_strncmp(line, "usbc ", 5) == 0) { cmd_usbc(line + 5); return; }
     if (k_strcmp(line, "brightness") == 0) { cmd_brightness(""); return; }
     if (k_strncmp(line, "brightness ", 11) == 0) { cmd_brightness(line + 11); return; }
+#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (k_strncmp(line, "hw_info ", 8) == 0) { cmd_hw_info(k_skip_spaces(line+8)); return; }
+#endif
 
     /* network commands (shell/netcmds.c) */
     if (syscmd_dispatch(line)) return;

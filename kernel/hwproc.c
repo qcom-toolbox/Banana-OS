@@ -1,13 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* What /proc/block, /proc/sensors and /proc/boottime hold (kernel/procfs.c;
+/* What /proc/block, sensors, boottime and sysinfo hold (kernel/procfs.c;
  * /proc/usb: usb/usbcore.c): one thing a line, its fields apart by tabs.
- * apps/hwinfo - lsblk, sensors, boottime, lsusb - shows them. */
+ * apps/hwinfo - lsblk, sensors, boottime, lsusb, sysinfo... - shows them. */
 #include "hwproc.h"
 
 #ifdef __x86_64__
 #include "kstring.h"
 #include "kheap.h"
 #include "boottime.h"
+#include "sysinfo.h"
+#include "meminfo.h"
+#include "smp.h"
+#include "timer.h"
+#include "../drivers/rtc.h"
+#include "usb.h"
+#include "pkg.h"
+#include "../gui/gui.h"
+#include "../gpu/gpu.h"
+#include "fb.h"
+#include "../drivers/keyboard.h"
 #include "../fs/fs.h"
 #include "../fs/blockdev.h"
 #include "../fs/volume.h"
@@ -95,5 +106,37 @@ void hwproc_boottime(char* out, int cap) {
         ADD("loader\t%llu\t%llu\t%llu\t%llu\n", (unsigned long long)fw, (unsigned long long)menu, (unsigned long long)load, (unsigned long long)other);
     for (int i = 0; i < k; i++) ADD("step\t%llu\t%s\n", (unsigned long long)st[i].ns, st[i].what);
     kfree(st);
+}
+
+/* "key: value" lines: what `sysinfo` prints, an empty line, then what
+ * proc_info, ram_info, gpu_info and hw_info show besides */
+void hwproc_sysinfo(char* out, int cap) {
+    int n = 0;
+    const sysinfo_t* si = sysinfo_get();
+    const fb_info_t* fi = fb_available() ? fb_info() : NULL;
+    gpu_t* g = gpu_active();
+    meminfo_t m;
+    rtc_datetime_t dt;
+    out[0] = 0;
+    meminfo_get(&m);
+    ADD("os: Banana OS\nversion: 0.6\narch: x86_64\nboot: %s\n", si->uefi ? "UEFI" : "BIOS");
+    ADD("cpu: %s\nthreads: %d\n", si->cpu_brand[0] ? si->cpu_brand : "unknown", cpu_count());
+    ADD("memory_used_kb: %u\nmemory_total_kb: %u\n", m.used_kb, m.total_kb);
+    if (g && g->name[0]) ADD("gpu: %s\n", g->name);
+    if (fi) ADD("resolution: %ux%u\n", fi->width, fi->height);
+    ADD("uptime_s: %u\n", (uint32_t)(timer_ms() / 1000u));
+    pkg_info_t* pk = (pkg_info_t*)kmalloc(sizeof(pkg_info_t) * 256);
+    if (pk) ADD("packages: %d\n", pkg_list(pk, 256));
+    kfree(pk);
+    ADD("desktop: %s\n\n", gui_is_enabled() ? "on" : "off");
+    ADD("cpu_vendor: %s\ncpu_cores: %u\ncpu_threads: %u\ncpu_family: %u\ncpu_model: %u\ncpu_stepping: %u\ncpu_ht: %s\n",
+        si->cpu_vendor[0] ? si->cpu_vendor : "Unknown", si->cpu_cores, si->cpu_threads, si->cpu_family, si->cpu_model, si->cpu_stepping,
+        si->cpu_has_ht ? "yes" : "no");
+    ADD("memory_free_kb: %u\nheap_used_kb: %u\nheap_total_kb: %u\nheap_files_kb: %u\nheap_largest_kb: %u\n", m.free_kb,
+        kheap_used_bytes() / 1024u, kheap_total_bytes() / 1024u, fs_ram_used_bytes() / 1024u, kheap_largest_free() / 1024u);
+    if (g) ADD("gpu_driver: %s\n", g->driver);
+    if (fi) ADD("fb_bpp: %u\nfb_pitch: %u\nfb_addr: %u\n", fi->bpp, fi->pitch, (uint32_t)fi->addr);
+    ADD("usb: %s\nkeyboard: %s\n", usb_status(), keyboard_layout_name());
+    if (rtc_read_datetime(&dt) == 0) ADD("rtc: %02u:%02u:%02u\n", dt.hour, dt.minute, dt.second);
 }
 #endif

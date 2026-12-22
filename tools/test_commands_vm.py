@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The system's commands that are programs, not the kernel's (docs/ABI.md, 5.2), on the live CD in QEMU:
 help, man, apropos (apps/help); netstat, arp, route, nslookup, host (apps/nettools, from /proc/net);
-lsusb, lsblk, sensors, boottime (apps/hwinfo).
+lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info (apps/hwinfo).
 
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
@@ -32,7 +32,16 @@ CHECKS = [                                      # (command, text its output must
     ('lsblk | grep -c "^usb0 .*disk"', '1'),
     ('sensors', 'No temperature sensor'),
     ('boottime | tail -1', 'the kernel to the last step:'),
-    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime; do readlink /bin/$c; done | grep -vc kcmd', '11'),
+    ('sysinfo', 'arch: x86_64'),
+    ('sysinfo | tail -1', 'desktop: off'),
+    ('proc_info', 'Vendor: GenuineIntel'),
+    ('proc_info -c -t | wc -l', '2'),
+    ('ram_info', 'Raw totals: total='),
+    ('gpu_info -r', 'Resolution: '),
+    ('hw_info', 'Keyboard layout: '),
+    ('hw_info -z; echo rc-$?', 'rc-2'),
+    ('neofetch --off | grep CPU', 'Nehalem'),
+    ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info; do readlink /bin/$c; done | grep -vc kcmd', '16'),
 ]
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
