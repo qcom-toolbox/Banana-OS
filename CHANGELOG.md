@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Restarting works in QEMU without KVM** (QEMU 8.2 and older, as in Ubuntu 24.04): the boot menu's countdown stood still after `reboot`.
+- **A virtual machine on a busy computer no longer resets as it starts, or as it wakes from sleep** (64-bit): a processor core that took more than a fifth of a second to start was given up, then ran whatever was in memory when it came. It is waited for now, and stops by itself if it really comes too late.
+- **DHCP is a program** (64-bit): the network's address was asked for by the kernel, which read the answers of whatever is on the network. `dhcpc` does it now, run by `init` (`service dhcpc`), and says what it gets in `/var/log/dhcpc.log`. If it stops, it is started again and keeps the same address. `dhcpc=no` in `/etc/rc.conf` turns it off.
 - **`adb` and `fastboot` are ordinary programs** (64-bit): the kernel only passes the phone's bytes. They now say with their exit status whether it worked, copy files of any size without holding them in memory, take a script (`adb shell < script`), and know `adb exec-out` (`adb exec-out screencap -p > screen.png`) and `adb wait-for-device`.
 - **Programs can use IPv6** (64-bit; when IPv6 is on): `ssh`, `sshd`, `httpd`, `bash`'s `/dev/tcp` and what is built with mlibc connect and listen over both, and look up IPv6 addresses. `ping -6` and `ping6` are iputils' own.
 - **A server that listens on 127.0.0.1 is only reachable from this computer**: it also answered at the network's address.

@@ -53,6 +53,7 @@ void netctl_interfaces(textbuf_t* tb) {
     line(tb, "active: %s", net_if()->dev ? net_if()->dev->ifname : "(none)");
     line(tb, "cards: %d", net_device_count());
     line(tb, "configured: %d", net_if()->configured ? 1 : 0);
+    line(tb, "dhcp: %s", net_if()->dhcp ? dhcp_state_str() : "off");
     if (netconf_pins_iface()) line(tb, "pinned: %s", netconf_pinned_iface());
     line(tb, "saved: %d", g_saved);
     line(tb, "installed: %d", fsdisk_is_installed() ? 1 : 0);

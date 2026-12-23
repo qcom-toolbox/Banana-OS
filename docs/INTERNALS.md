@@ -39,7 +39,9 @@ Banana-OS/
 │   ├── r8152.c         # Realtek RTL8152/8152B USB Ethernet (Lanberg NC-0100-01, ...)
 │   ├── cdc_ecm.c       # USB CDC-ECM class Ethernet (QEMU usb-net, phones, ...)
 │   ├── net.c           # Interfaces (eth0, usb0), Ethernet, netd task
-│   ├── arp.c ip.c icmp.c udp.c dhcp.c dns.c tcp.c
+│   ├── arp.c ip.c icmp.c udp.c dns.c tcp.c
+│   ├── dhcp.c          # DHCP client: in the 32-bit kernel, and in apps/dhcpc (64-bit)
+│   ├── dhcpdev.c       # /dev/dhcp, what apps/dhcpc talks to (64-bit)
 │   ├── netconf.c       # Saved network configuration (/etc/network.conf)
 │   ├── tls.c           # TLS 1.3 client
 │   ├── tls12.c         # TLS 1.2 client + server (Remote Desktop)

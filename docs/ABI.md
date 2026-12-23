@@ -39,7 +39,7 @@ existing app running, and has its own tests.
 - **The kernel still holds most of the system**: the shell `banana-sh` is
   the boot thread (task 0, `kernel/kernel.c`, `shell/`: 22 files, about
   12,600 lines), and the window system and desktop are `gui/` (219 files,
-  about 70,000 lines). Drivers and most built-in apps already run in ring 3
+  about 70,000 lines, of which 53,000 are pictures). Drivers and most built-in apps already run in ring 3
   (`docs/RING3.md`).
 - **Two C libraries**: the SDK's own (`sdk/lib`, used by everything today)
   and mlibc (`ports/mlibc`, `docs/LIBC.md`: being tried, its tests and the
@@ -367,12 +367,23 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    socket with shared memory for their windows' pixels. Apps' window calls
    (`win_*` in the table) become messages to it; a small library keeps the
    SDK's window API unchanged on top. This is the biggest piece (about
-   70,000 lines move or change) and goes in stages: first the compositor
+   16,500 lines of code; the rest of `gui/` is pictures) and goes in stages: first the compositor
    and the window protocol with one test app, then the desktop pieces
    (taskbar, Start menu, notifications) as clients, then the built-in apps.
-4. **Services**: networking's DHCP and DNS cache, the clock's NTP, the
-   audio mixer, the package installer - each a process `init` starts,
-   where today they run inside the kernel.
+4. **Services** - in progress. What the kernel does by itself in the
+   background becomes a process `init` starts:
+   - **done**: DHCP (`apps/dhcpc`, the service `dhcpc`; `dhcpc=no` in
+     `/etc/rc.conf` turns it off). The kernel keeps the card and the
+     address. `/dev/dhcp` (`net/dhcpdev.c`: root, one opener at a time)
+     says which card wants an address, and takes `bound`, `lost` and
+     `state`; an answer for a card that changed since is refused
+     (`ESTALE`). Started again, the client goes on with the lease it had.
+     Its log is `/var/log/dhcpc.log`. The 32-bit kernel compiles the same
+     `net/dhcp.c`. Test: `tools/test_dhcp_vm.py`;
+   - NTP is a program already (`ntp`, `apps/timeconf`);
+   - **not yet**: the package installer (`kernel/pkg.c`, `repo.c`), then the
+     kernel's DNS and HTTP clients, which it is the main user of; the audio
+     mixer.
 5. **A Unix file layout** for the system's own files: `/usr/bin`,
    `/usr/lib`, `/etc`, `/var`, with `/apps/<name>` kept for apps.
 

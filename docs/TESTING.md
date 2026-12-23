@@ -494,7 +494,9 @@ executable (requires gcc-multilib).
 
 | Runner | Coverage |
 |---|---|
-| `python3 tools/test_dhcp_state.py` | Acquisition/retry, renewal, rebinding, expiry, NAK, hostname and clock wrap |
+| `python3 tools/test_dhcp_state.py` | Acquisition/retry, renewal, rebinding, expiry, NAK, resuming a lease, hostname and clock wrap |
+| `python3 tools/test_dhcp_vm.py --iso Banana_OS.iso` | The DHCP client in QEMU: against QEMU's server and one the test plays (6 s leases, NAK, silence), killed, stopped, the cable out |
+| `python3 tools/test_latecore_vm.py --iso Banana_OS.iso` | A second processor that starts late, as on a busy host: no reset, and it is the kernel's or stopped |
 | `python3 tools/test_dns_tcp.py` | Truncated UDP replies and native DNS-over-TCP fallback |
 | `python3 tools/test_fd_sync.py` | RAM-root sync, installed-volume flushing, descriptor lifetime, unsupported mounts, I/O failures and backup freeze |
 | `python3 tools/test_screenshot.py` | PNG capture, allocation failures, paths and unique filenames |

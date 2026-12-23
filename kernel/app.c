@@ -64,6 +64,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "usock.h"
 #include "../shell/shell.h"
 #include "../usb/adbdev.h"
+#include "../net/dhcpdev.h"
 #include "kfile.h"
 #include "kshm.h"
 #include "pty.h"
@@ -1004,6 +1005,29 @@ static long phone_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr)
         breathe(p, 0);
     }
 }
+
+/* /dev/dhcp: what the network wants, once a change; an order a write */
+static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
+    char b[512];
+    if (wr) {
+        if (!len || len >= sizeof(b)) return -22;
+        memcpy(b, buf, len);
+        b[len] = 0;
+        int rc = dhcpdev_write(b);
+        return rc ? rc : (long)len;
+    }
+    for (;;) {
+        int n = dhcpdev_read(b, sizeof(b));
+        if (n > 0) {
+            if ((uint32_t)n > len) n = (int)len;
+            memcpy(buf, b, (size_t)n);
+            return n;
+        }
+        if (f->flags & KF_NONBLOCK) return -11;
+        if (sig_waiting(p)) return -4;
+        breathe(p, 0);
+    }
+}
 #endif
 
 static long a_read(int fd, void* buf, unsigned long len) {
@@ -1021,6 +1045,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_DEV:  return dev_read(f, buf, n32);
 #ifdef __x86_64__
     case KF_PHONE: return phone_io(p, f, buf, n32, 0);
+    case KF_DHCP: return dhcp_io(p, f, buf, n32, 0);
 #endif
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
@@ -1057,6 +1082,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_DEV:  return dev_write(f, n32);
 #ifdef __x86_64__
     case KF_PHONE: return phone_io(p, f, (void*)buf, n32, 1);
+    case KF_DHCP: return dhcp_io(p, f, (void*)buf, n32, 1);
 #endif
     case KF_DIR:  return -9;
     case KF_MEM: {
@@ -1250,7 +1276,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
@@ -1258,6 +1284,7 @@ static int a_fd_info(int fd, void* out) {
             : f->type == KF_PTM || f->type == KF_PTS ? (unsigned)tty_num(f->pty) : f->type == KF_DEV ? (unsigned)f->dev : 0;
 #ifdef __x86_64__
     if (f->type == KF_PHONE) o->size = 16 + (unsigned)f->dev % ADBDEV_MAX;
+    if (f->type == KF_DHCP) o->size = 24;
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -1559,6 +1586,7 @@ static int a_poll(void* fds, int n, int timeout_ms) {
                 int h = adbdev_of(f->dev), in = h < 0 ? -1 : adbdev_ready(h);
                 r = in < 0 ? KF_POLLERR | KF_POLLHUP : APOLLOUT | (in ? APOLLIN : 0);
             }
+            else if (f->type == KF_DHCP) r = APOLLOUT | (dhcpdev_news() ? APOLLIN : 0);
 #endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
@@ -6328,6 +6356,14 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         kfile_t* f = kfile_new(KF_PHONE, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
         if (!f) { adbdev_release(h); return -12; }
         f->dev = h;
+        return fd_install(p, f, 0, 0);
+    }
+    if (!strcmp(n, "dhcp")) {                            /* the DHCP client's (apps/dhcpc): root, one at a time */
+        if (p->cred.uid != UID_ROOT) return -13;
+        int rc = dhcpdev_open();
+        if (rc) return rc;
+        kfile_t* f = kfile_new(KF_DHCP, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { dhcpdev_close(); return -12; }
         return fd_install(p, f, 0, 0);
     }
     if (!strncmp(n, "tty", 3) && n[3]) {                /* the consoles: tty1..6, tty0, ttyS0 (kernel/vcons.c) */

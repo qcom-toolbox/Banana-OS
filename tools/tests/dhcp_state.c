@@ -182,6 +182,27 @@ int main(void) {
     tick(10000); state("discovering");
     puts("PASS long finite leases, multiple timer wraps and overdue timer ticks");
 
+    /* a client started again goes on with the lease (apps/dhcpc) */
+    reset(500); acquire(120); dhcp_stop(); CHECK(nif.configured);
+    now += 7000; uint32_t before = sends;
+    dhcp_resume(7); state("bound"); CHECK(handler && nif.configured && sends == before);
+    CHECK(dhcp_wait_ms() == 53000);
+    tick(52999); state("bound"); CHECK(dhcp_wait_ms() == 1); tick(1); state("renewing"); CHECK(sends == before + 1);
+    dhcp_resume(119); tick(0); state("rebinding"); CHECK(dhcp_wait_ms() == 1000);
+    dhcp_resume(200); CHECK(dhcp_wait_ms() == 0); tick(0); state("discovering"); CHECK(!nif.configured);
+    puts("PASS a lease taken over keeps its age");
+
+    /* sleeping as long as dhcp_wait_ms says misses nothing */
+    reset(0xffff0000u); CHECK(dhcp_wait_ms() == 1000); acquire(8640000);
+    uint32_t t0 = now, woken = 0;
+    while (!strcmp(dhcp_state_str(), "bound")) { uint32_t w = dhcp_wait_ms(); CHECK(w && w <= 3600000); tick(w); woken++; }
+    CHECK(now - t0 == (uint32_t)4320000000ull && woken == 1200); state("renewing");
+    reset(0); acquire(120); tick(dhcp_wait_ms()); state("renewing");
+    for (int k = 0; k < 100 && nif.configured; k++) { CHECK(dhcp_wait_ms() <= 16000); tick(dhcp_wait_ms()); }
+    CHECK(now == 120000 && !nif.configured); state("discovering");
+    reset(0); acquire(0xFFFFFFFFu); CHECK(dhcp_wait_ms() == 3600000);
+    puts("PASS the client may sleep until dhcp_wait_ms");
+
     dhcp_stop(); state("idle"); CHECK(!handler); uint32_t old = sends;
     tick(60000); CHECK(sends == old);
     nif.dhcp = 0;

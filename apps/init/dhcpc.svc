@@ -1,0 +1,9 @@
+# The DHCP client: the network card's address (/dev/dhcp, net/dhcpdev.h).
+# always: it runs whether /etc/rc.conf names it or not (dhcpc=no: it does not)
+always
+need /apps/dhcpc/app-x86_64 dhcpc
+dir /run
+dir /var/log
+fresh /var/log/dhcpc.log 0644 root
+ready /run/dhcpc.pid 10
+exec /apps/dhcpc/app-x86_64 dhcpc

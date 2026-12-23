@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* (the 32-bit kernel's own; on the 64-bit system, a part of apps/dhcpc - its
+ * kernel has net/dhcpdev.c instead) */
+#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
 #include "net.h"
 #include "kstring.h"
 #include "timer.h"
@@ -7,7 +10,8 @@
 #include "serial.h"
 
 /*
- * DHCP client (RFC 2131). Runs non-blocking from netd's timer tick:
+ * DHCP client (RFC 2131). Never waits: dhcp_timer is netd's tick, or
+ * called when dhcp_wait_ms says (apps/dhcpc):
  * DISCOVER -> OFFER -> REQUEST -> ACK, then renews at T1, rebinds at T2
  * and expires at the lease end.
  * Asks the server to broadcast its replies, since we can't receive
@@ -91,6 +95,26 @@ static void start_discover(void) {
     send_msg(MSG_DISCOVER, 0, 0);
 }
 
+/* T1, T2 and the end of the lease, from when it came */
+static void lease_times(uint32_t lease_s, uint32_t t1_opt, uint32_t t2_opt) {
+    g_is_infinite = lease_s == 0xFFFFFFFFu;
+    if (g_is_infinite) return;
+    uint64_t lease_ms = (uint64_t)lease_s * 1000u;
+    uint64_t t1_ms = (uint64_t)t1_opt * 1000u;
+    uint64_t t2_ms = (uint64_t)t2_opt * 1000u;
+    if (!t1_ms || t1_ms >= lease_ms) t1_ms = lease_ms / 2;
+    if (!t2_ms || t2_ms <= t1_ms || t2_ms >= lease_ms)
+        t2_ms = lease_ms * 7 / 8;
+    /* Invalid pairs fall back together so T1 < T2 < expiry. */
+    if (t1_ms >= t2_ms) {
+        t1_ms = lease_ms / 2;
+        t2_ms = lease_ms * 7 / 8;
+    }
+    g_t1_ms = t1_ms;
+    g_t2_ms = t2_ms;
+    g_expire_ms = lease_ms;
+}
+
 static void on_packet(ip4_t src, uint16_t sport, const uint8_t* p, uint32_t len, void* ctx) {
     (void)src; (void)sport; (void)ctx;
     netif_t* nif = net_if();
@@ -142,26 +166,7 @@ static void on_packet(ip4_t src, uint16_t sport, const uint8_t* p, uint32_t len,
         g_lease_tick_ms = now;
         g_elapsed_ms = 0;
 
-        if (nif->lease_s == 0xFFFFFFFFu) {
-            g_is_infinite = 1;
-        } else {
-            g_is_infinite = 0;
-            uint64_t lease_ms = (uint64_t)nif->lease_s * 1000u;
-            uint64_t t1_ms = (uint64_t)t1_opt * 1000u;
-            uint64_t t2_ms = (uint64_t)t2_opt * 1000u;
-            if (!t1_ms || t1_ms >= lease_ms) t1_ms = lease_ms / 2;
-            if (!t2_ms || t2_ms <= t1_ms || t2_ms >= lease_ms)
-                t2_ms = lease_ms * 7 / 8;
-            /* Invalid pairs fall back together so T1 < T2 < expiry. */
-            if (t1_ms >= t2_ms) {
-                t1_ms = lease_ms / 2;
-                t2_ms = lease_ms * 7 / 8;
-            }
-            g_t1_ms = t1_ms;
-            g_t2_ms = t2_ms;
-            g_expire_ms = lease_ms;
-        }
-
+        lease_times(nif->lease_s, t1_opt, t2_opt);
         if (!g_bound_once) {
             char a[16], g[16], d[16];
             ip4_to_str(nif->ip, a); ip4_to_str(nif->gateway, g); ip4_to_str(nif->dns, d);
@@ -186,6 +191,37 @@ void dhcp_start(void) {
     nif->configured = 0;
     nif->dhcp = 1;
     start_discover();
+}
+
+/* goes on with the lease net_if() has, got age_s ago by a client that ended
+ * (T1 and T2: the usual parts of it) */
+void dhcp_resume(uint32_t age_s) {
+    udp_unbind(DHCP_CLIENT_PORT);
+    udp_bind(DHCP_CLIENT_PORT, on_packet, NULL);
+    lease_times(net_if()->lease_s, 0, 0);
+    g_lease_tick_ms = timer_ms();
+    g_elapsed_ms = (uint64_t)age_s * 1000u;
+    g_state = D_BOUND;
+    g_bound_once = 1;
+}
+
+/* how long until dhcp_timer has something to do: an hour at most (it adds
+ * up the time a lease has had) */
+uint32_t dhcp_wait_ms(void) {
+    const uint64_t most = 3600000;
+    uint32_t now = timer_ms();
+    uint64_t gone = g_elapsed_ms + (uint32_t)(now - g_lease_tick_ms), left = most;
+    if (g_state == D_BOUND) {
+        if (!g_is_infinite) left = g_t1_ms > gone ? g_t1_ms - gone : 0;
+    } else if (g_state != D_IDLE) {
+        int32_t next = (int32_t)(g_next_ms - now);
+        left = next > 0 ? (uint64_t)next : 0;
+        if (g_state == D_RENEWING || g_state == D_REBINDING) {
+            uint64_t end = g_state == D_RENEWING ? g_t2_ms : g_expire_ms;
+            if (end < gone + left) left = end > gone ? end - gone : 0;
+        }
+    }
+    return (uint32_t)(left < most ? left : most);
 }
 
 void dhcp_stop(void) {
@@ -264,3 +300,4 @@ void dhcp_timer(void) {
         break;
     }
 }
+#endif

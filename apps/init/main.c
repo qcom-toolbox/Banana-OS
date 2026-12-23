@@ -3,7 +3,8 @@
  * starts it at boot, and again if it ever ends. It
  *   - is the parent of every process whose own parent ended, and takes the
  *     status of those that end;
- *   - starts the services /etc/rc.conf asks for (sshd=yes, sshd_port=22),
+ *   - starts the services /etc/rc.conf asks for (sshd=yes, sshd_port=22)
+ *     and those whose file says `always` (dhcpc), but for dhcpc=no there,
  *     watches them, and starts one again that ended by itself (1 s later,
  *     then 2, 4... up to a minute);
  *   - does what it is asked: /run/init/NAME.want holds "ID up PORT" or
@@ -167,6 +168,16 @@ static int default_port(const char* name) {
         if (p) return atoi(p + (*p == '\n' ? 6 : 5));
     }
     return 0;
+}
+
+/* started at boot: /etc/rc.conf has it on, or its file says `always` and
+ * /etc/rc.conf does not have it off */
+static int at_boot(const char* name) {
+    char v[16], path[128];
+    static char b[4096];
+    if (rc_get(name, v, sizeof(v))) return !strcasecmp(v, "yes");
+    if (!svc_file(name, path, sizeof(path)) || read_file(path, b, sizeof(b)) <= 0) return 0;
+    return !strncmp(b, "always\n", 7) || strstr(b, "\nalways\n") != NULL;
 }
 
 /* ── the services ───────────────────────────────────────────────────── */
@@ -638,14 +649,17 @@ static int take_over(void) {
     return any;
 }
 
-static void boot(void) {
-    char names[MAXSVC][32], v[16];
+/* those to start at boot. again: only those the last init did not know (a
+ * service that came with an update of this one) */
+static void boot(int again) {
+    char names[MAXSVC][32], path[80];
     int n = list(names, MAXSVC);
-    for (int i = 0; i < n; i++)
-        if (rc_get(names[i], v, sizeof(v)) && !strcasecmp(v, "yes")) {
-            svc_t* s = svc(names[i]);
-            if (s) asked(s, "boot", 1, 0);
-        }
+    for (int i = 0; i < n; i++) {
+        snprintf(path, sizeof(path), RUN "/%s.state", names[i]);
+        if (!at_boot(names[i]) || (again && access(path, F_OK) == 0)) continue;
+        svc_t* s = svc(names[i]);
+        if (s) asked(s, "boot", 1, 0);
+    }
 }
 
 static void on_signal(int sig) {
@@ -676,7 +690,7 @@ static void init_main(void) {
     mkdirs("/var/log");
     logf_("init: started");
     con_take_over();
-    if (!take_over()) boot();
+    boot(take_over());
     for (;;) {
         g_chld = 0;
         reap();
@@ -695,7 +709,8 @@ static void init_main(void) {
                 soon = 10;
                 if (!s->ready[0] || access(s->ready, F_OK) == 0) {
                     prepare(s, 0);                      /* (the files its first start made: their modes) */
-                    logf_("%s: up, process %d, port %d", s->name, s->pid, s->port);
+                    if (s->port) logf_("%s: up, process %d, port %d", s->name, s->pid, s->port);
+                    else logf_("%s: up, process %d", s->name, s->pid);
                     set(s, UP, "");
                 } else if (t - s->t > s->ready_ms) {
                     char m[80];
@@ -736,17 +751,17 @@ static void init_main(void) {
 /* ── service ────────────────────────────────────────────────────────── */
 
 static int show(const char* name) {
-    char path[80], b[300], st[16] = "down", v[16];
+    char path[80], b[300], st[16] = "down";
     int pid = 0, port = 0, re = 0, at = 0;
     snprintf(path, sizeof(path), RUN "/%s.state", name);
     if (read_file(path, b, sizeof(b)) > 0) sscanf(b, "%*s %15s %d %d %d %n", st, &pid, &port, &re, &at);
     if (at) b[strcspn(b, "\n")] = 0;
-    int boot_on = rc_get(name, v, sizeof(v)) && !strcasecmp(v, "yes");
     printf("%-10s %-9s", name, st);
-    if (pid > 0) printf(" process %d, port %d", pid, port);
+    if (pid > 0) printf(" process %d", pid);
+    if (pid > 0 && port) printf(", port %d", port);
     if (re) printf(", started again %d time%s", re, re == 1 ? "" : "s");
     if (at && b[at]) printf(" - %s", b + at);
-    printf("%s\n", boot_on ? " (starts at boot)" : "");
+    printf("%s\n", at_boot(name) ? " (starts at boot)" : "");
     return strcmp(st, "up") != 0;
 }
 

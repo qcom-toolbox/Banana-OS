@@ -14,7 +14,8 @@
  *   ip.c     IPv4 send/receive + routing (one interface, default gateway)
  *   icmp.c   echo request/reply (ping, and answering pings)
  *   udp.c    UDP ports
- *   dhcp.c   DHCP client (runs in the background from boot)
+ *   dhcp.c   DHCP client (in the background from boot; 64-bit: a program,
+ *            apps/dhcpc, and dhcpdev.c the kernel's side of it)
  *   dns.c    DNS resolver (A records)
  *   tcp.c    TCP (client side): see tcp.h
  *
@@ -162,6 +163,8 @@ void        dhcp_start(void);
 void        dhcp_stop(void);       /* a static configuration takes over */
 void        dhcp_timer(void);
 const char* dhcp_state_str(void);
+void        dhcp_resume(uint32_t age_s);   /* (apps/dhcpc: dhcp.c) */
+uint32_t    dhcp_wait_ms(void);
 
 /* ── DNS ──────────────────────────────────────────────────────── */
 /* Resolves a hostname (or dotted quad) to an IPv4 address. Blocking. */

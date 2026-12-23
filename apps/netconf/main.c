@@ -131,7 +131,8 @@ static int dhcp(int argc) {
     if (argc > 1) return usage("dhcp");
     if (load("interfaces")) return 1;
     if (!atoi(head("cards"))) return fail("no network card found (QEMU: -nic user,model=e1000)");
-    if (order("interfaces", "dhcp")) return 1;
+    if (order("interfaces", "dhcp") || load("interfaces")) return 1;
+    if (strstr(head("dhcp"), "does not run")) return fail("the DHCP client does not run (doas service dhcpc start)");
     puts("dhcp: requesting a lease...");
     fflush(stdout);
     if (!wait_address(15000)) return fail("no answer from a DHCP server (still trying in the background)");

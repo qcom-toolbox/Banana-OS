@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kfile.h"
 #include "../usb/adbdev.h"
+#include "../net/dhcpdev.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "fs.h"
@@ -145,6 +146,9 @@ void kfile_put(kfile_t* f) {
 #ifdef __x86_64__
     case KF_PHONE:
         adbdev_release(f->dev);
+        break;
+    case KF_DHCP:
+        dhcpdev_close();
         break;
 #endif
     case KF_MEM:
