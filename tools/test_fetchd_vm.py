@@ -194,7 +194,8 @@ try:
           [f'bytes={len(SMALL) // 3 + 1000}-', f'bytes={2 * (len(SMALL) // 3 + 1000)}-'], [h.get('Range') for p, h in Web.seen if p == '/cut'])
     e(f'touch f; curl -o /dev/full {H}/small', r'\(23\)', 'rc-23')
 
-    # several at once
+    # several at once (once the one that asked for a name above has had its idle seconds)
+    m.cmd(f'for i in $(seq 25); do {CLIENTS} | grep -q client || break; sleep 1; done', secs=60)
     Web.most = 0
     e(f'for i in 1 2 3 4 5 6; do curl -s -o s$i {H}/slow$i & done; sleep 2; echo "clients-$({CLIENTS} | grep -c client)"; wait; echo "whole-$(sha256sum s? | grep -c {sha(BIG)})"; rm s?', r'clients-6\n', r'whole-6\n', secs=90)
     check('   they went on together', Web.most == 6, Web.most)
