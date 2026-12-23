@@ -248,7 +248,8 @@ def main():
         args += ['--cmd', c]
     args += ['--', '-accel', 'tcg,thread=multi', '-cpu', 'Nehalem', '-smp', '2', '-m', '3G', '-vga', 'std',
              '-nic', 'user,model=e1000', '-audiodev', 'none,id=snd0', '-device', 'AC97,audiodev=snd0', '-cdrom', a.iso, '-boot', 'd', '-monitor', f'unix:{sock},server,nowait']
-    proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    console = open(out / 'commands.txt', 'w')
+    proc = subprocess.Popen(args, cwd=ROOT, stdout=console, stderr=subprocess.STDOUT)
 
     shots = {}
     seen = set()
@@ -289,6 +290,10 @@ def main():
             except Exception as e:
                 print('screendump', name, e)
     httpd.shutdown()
+    console.close()
+    hang = re.search(r'\n\s*(processors at .*)', (out / 'commands.txt').read_text(errors='replace'))
+    if hang:
+        print('the system stopped answering:', hang.group(1)[:400], flush=True)
     text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(encoding='utf-8', errors='replace')).replace('\r', '')
 
     fails = []

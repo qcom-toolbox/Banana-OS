@@ -89,13 +89,18 @@ def main():
         cmds = [l.rstrip("\n") for l in open(a.cmds_file, encoding="utf-8")
                 if l.strip() and (not l.startswith("#") or l.startswith("#wait"))]
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    def free_port():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+    port, mon_port = free_port(), free_port()
     display = [] if a.window else ["-display", "none"]
     proc = subprocess.Popen([a.qemu, *qargs, *display, "-no-reboot",
                              "-chardev", f"socket,id=s0,host=127.0.0.1,port={port},server=on,wait=on",
-                             "-serial", "chardev:s0"])
+                             "-serial", "chardev:s0",
+                             # (a monitor of its own, for processors() below)
+                             "-chardev", f"socket,id=qmst,host=127.0.0.1,port={mon_port},server=on,wait=off",
+                             "-mon", "chardev=qmst,mode=readline"])
     sock = None
     for _ in range(100):
         try:
@@ -161,6 +166,28 @@ def main():
                 return False
         return False
 
+    def processors():
+        """where each processor is, some times over: into LOG.hang.txt (for a system that stopped answering)"""
+        path = a.log + ".hang.txt"
+        try:
+            m = socket.create_connection(("127.0.0.1", mon_port), timeout=2)
+            m.settimeout(1)
+            with open(path, "w", encoding="utf-8") as f:
+                for _ in range(8):
+                    m.sendall(b"info registers -a\n")
+                    try:
+                        while True:
+                            d = m.recv(65536)
+                            if not d: break
+                            f.write(d.decode("latin-1").replace("\r", ""))
+                    except socket.timeout:
+                        pass
+            m.close()
+            regs = open(path, encoding="utf-8").read()
+            print("    processors at " + " ".join(re.findall(r"[RE]IP=([0-9a-f]+)", regs)) + f" ({path})")
+        except OSError as e:
+            print("    (no answer from QEMU's monitor: %s)" % e)
+
     results = []
     try:
         print("booting...", flush=True)
@@ -196,6 +223,11 @@ def main():
                 print("    (no prompt within %d s)" % a.timeout)
             results.append((c, status, why))
             if "PANIC" in failure.upper():
+                break
+            if not ok and len(text) == mark and proc.poll() is None:
+                # not even the typed command came back: nothing after it would either
+                processors()
+                results.append(("(the system)", "FAIL", "it stopped answering"))
                 break
     except EOFError:
         results.append(("(QEMU)", "FAIL", "the serial port closed - the VM stopped or reset"))
