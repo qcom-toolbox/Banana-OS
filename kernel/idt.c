@@ -406,6 +406,18 @@ static int x2apic_is_locked(void) {
     return msr_rd(0xBD, NULL) & 1;
 }
 
+/* QEMU without KVM. Up to 8.2 (Ubuntu 24.04's) an APIC switched off there is
+ * gone from CPUID for good, across resets too: the BIOS then sets none up
+ * after a restart, the reset has masked LINT0, and the 8259's interrupts
+ * never come again - Banana Boot's countdown stood still. */
+static int in_qemu_tcg(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(c & (1u << 31))) return 0;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x40000000u), "c"(0));
+    return b == 0x54474354u && c == 0x43544743u && d == 0x47435447u;      /* "TCGTCGTCGTCG" */
+}
+
 static void lapic_off(void) {
     uint32_t a, b, c, d;
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
@@ -423,6 +435,17 @@ static void lapic_off(void) {
         msr_wr(0x835, 0x700, 0);                        /* LINT0: ExtINT */
         msr_wr(0x836, 0x400, 0);                        /* LINT1: NMI */
         msr_wr(0x80F, 0x1FF, 0);                        /* SVR: on, spurious vector 0xFF */
+        return;
+    }
+    if (!g_boot_x2apic && !hi && (lo & 0xFFFFF000u) && in_qemu_tcg()) {
+        /* it stays on, set as a BIOS does: the 8259 through LINT0 */
+        volatile uint32_t* apic = (volatile uint32_t*)(uintptr_t)(lo & 0xFFFFF000u);
+        apic[0x80 / 4] = 0;                             /* TPR: everything */
+        apic[0x320 / 4] = 0x10000;                      /* LVT timer: masked */
+        apic[0x370 / 4] = 0x10000;                      /* LVT error: masked */
+        apic[0x350 / 4] = 0x700;                        /* LINT0: ExtINT */
+        apic[0x360 / 4] = 0x400;                        /* LINT1: NMI */
+        apic[0xF0 / 4] = 0x1FF;                         /* SVR: on, spurious vector 0xFF */
         return;
     }
     lo &= ~((1u << 11) | (1u << 10));                   /* EN and x2APIC EXTD (x2APIC -> off is allowed) */
