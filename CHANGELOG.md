@@ -4,6 +4,14 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Neovim's `:terminal` shows its output again** (64-bit): opening an empty buffer opened a list of the folder's files instead, and the first lines a command wrote were lost.
+- **`umask` applies to the programs a shell starts** (64-bit): after `umask 077`, `touch` and `mkdir` still made files everybody could read. New files get the permissions their program asks for, the right to run them too (scripts checked out by `git`).
+- **A file or folder named `~`** (64-bit): the Unix commands took it for your home folder - `rm -r './~'` would have emptied it.
+- **`ln file folder/..`** made a file named `..` that nothing could delete.
+- **A folder closed to you is closed** (64-bit): `ln` could make a link to a file inside it, and so open the file from outside; `chmod` and `touch` reached into it too.
+- **A file runs as a program only with the right to run** (64-bit): `./script` asks for `chmod +x script` first, as on Linux (`sh script` does not). `cp` keeps that right on the copy.
+- **Wrong paths are answered as on Linux** (64-bit): an empty path, `file/`, links that go round in circles (some programs never came back from those), a folder renamed onto a full one.
+- **Large folders are read faster, and safely** (64-bit): a program that deletes files while it goes through a folder no longer skips some.
 - **Scripts that begin with `#!/usr/bin/env` run**: `/usr/bin`, `/usr/sbin` and `/sbin` did not exist. They are `/bin` under its other names now.
 - **`/proc/PID/fd`**: what a process has open, as on Linux (`ls -l /proc/self/fd`); its owner and root may look.
 - **A path that goes through a file** (`cat /etc/hostname/x`) says "Not a directory", not "No such file or directory".

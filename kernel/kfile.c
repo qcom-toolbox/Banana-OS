@@ -146,6 +146,7 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_DIR:
         kfree(f->path);
+        kfree(f->mem);
         break;
 #ifdef __x86_64__
     case KF_PHONE:

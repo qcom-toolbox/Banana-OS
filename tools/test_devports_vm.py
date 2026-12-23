@@ -339,6 +339,10 @@ try:
     m.send(':wq\r'); m.wait(r'\$ $', 10, at)
     out = m.cmd('cat /tmp/typed.txt')
     check('nvim: types and saves', 'hello from nvim\nand hello from nvim\n' in out, out)
+    # the editors as a person uses them, Neovim's :terminal too (CI's boot test runs it on a whole system)
+    m.cmd('pkg install /usr/share/extras/shelltest.bpk', 60)
+    out = m.cmd('shelltest -e', 240)
+    check('shelltest -e', 'shelltest: all passed (0 failed)' in out, out)
     out = m.cmd('dmesg | grep -ci "crashed\\|panic"')
     check('no crash', re.search(r'^0$', out, re.M), m.cmd('dmesg | grep -i "crashed\\|panic" | tail'))
 finally:

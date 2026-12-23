@@ -97,6 +97,14 @@ if CXX:
     POST = ["-fno-stack-protector"] + _dirs + POST[1:]
 
 
+def grouped(own, libs):
+    """the program's objects and libraries, then the C library's; a C++ program's own archives
+    are searched again with those (Ladybird's call back into each other), as banana-cc does"""
+    if CXX and "--start-group" not in own and "-(" not in own:
+        return ["--start-group"] + own + libs + ["--end-group"]
+    return own + ["--start-group"] + libs + ["--end-group"]
+
+
 def main():
     args = sys.argv[1:]
     info = ("--version", "--help", "-dumpversion", "-dumpfullversion", "-dumpmachine")
@@ -193,13 +201,13 @@ def main():
             cmd = [LD] + emul + ["-nostdlib", "-pie", "-dynamic-linker", "/lib/ld-banana.so", "--eh-frame-hdr",
                                  "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu",
                                  "-e", "_start", "-o", out] + (["--export-dynamic"] if export else []) + \
-                ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")] + ldargs + extra
+                ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")]
             group = [os.path.join(lib, "libbanana.a")]
             if CXX:
                 cmd += ["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale", "strtold_l")]
                 group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
                          group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
-            cmd += ["--start-group"] + group + ["-rpath-link", dyn, os.path.join(dyn, "libc.so"), libgcc, "--end-group"]
+            cmd += grouped(ldargs + extra, group + ["-rpath-link", dyn, os.path.join(dyn, "libc.so"), libgcc])
             sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
                              "-z", "noexecstack",
@@ -219,8 +227,7 @@ def main():
                                                  "strtold_l")]
                 group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
                          group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
-            cmd += ["-L" + lib, os.path.join(lib, "crt1.o")] + ldargs + extra + \
-                   ["--start-group"] + group + ["--end-group"]
+            cmd += ["-L" + lib, os.path.join(lib, "crt1.o")] + grouped(ldargs + extra, group)
         sys.exit(run(cmd))
     finally:
         if tmpdir:

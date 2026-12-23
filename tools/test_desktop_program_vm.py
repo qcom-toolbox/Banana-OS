@@ -117,7 +117,7 @@ try:
     check('the desktop starts its program', until(f'{PID} > /dev/null') and until('dmesg | grep -q "desktop\x27s first frame"'))
     t = run('ps -o user=,args= -C desktop; grep -c "^app .* desktop$" /proc/sysload')
     check('one, as the user who is logged in', re.search(r'^banana +', t, re.M) and re.search(r'^1$', t, re.M))
-    t = run('head -c 1 /dev/screen; cp /apps/desktop/app-x86_64 ~/copy; ~/copy; /apps/desktop/app-x86_64; rm ~/copy')
+    t = run('head -c 1 /dev/screen; cp /apps/desktop/app-x86_64 ~/copy; ~/copy; /apps/desktop/app-x86_64; rm -f ~/copy')
     check('/dev/screen is for that one only', re.search(r'head: .*Permission denied', t) and t.count('desktop: the system starts this') == 2)
 
     # ended by force: started again, the windows still there

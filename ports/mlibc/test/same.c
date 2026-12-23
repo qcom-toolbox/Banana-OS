@@ -37,6 +37,35 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/time.h>
+#include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/uio.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <termios.h>
+#include <poll.h>
+#include <dlfcn.h>
+#include <sched.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
+#include <arpa/nameser.h>
+#include <resolv.h>
+#include <netinet/ether.h>
+#include <printf.h>
+#include <execinfo.h>
+#include <libintl.h>
+#include <ucontext.h>
+#include <sys/file.h>
 
 static void quote(const char *s) {
 	putchar('"');
@@ -556,9 +585,307 @@ static void do_locale(void) {
 	setlocale(LC_ALL, "");
 }
 
+/* the shape of types and the numbers of constants, which other languages'
+ * interfaces to C have built in (Rust's libc crate, Go, LuaJIT's ffi).
+ * Not here: the sizes of the pthread types (a mutex is 64 bytes, 40 with
+ * glibc; Rust uses futexes instead), msghdr's lengths (int, as POSIX and
+ * musl have them; size_t in glibc) */
+#define ABI_S(t) printf("abi sizeof " #t ": %zu\n", sizeof(t));
+#define ABI_O(t, m) printf("abi " #t " " #m ": %zu %zu\n", offsetof(t, m), sizeof(((t *)0)->m));
+#define ABI_V(x) printf("abi " #x ": %lld\n", (long long)(x));
+static void do_abi(void) {
+	ABI_S(struct stat) ABI_S(struct dirent) ABI_S(pthread_t) ABI_S(pthread_key_t) ABI_S(sigset_t) ABI_S(struct sigaction) ABI_S(siginfo_t) ABI_S(stack_t)
+	ABI_S(struct sockaddr) ABI_S(struct sockaddr_in) ABI_S(struct sockaddr_in6) ABI_S(struct sockaddr_un) ABI_S(struct sockaddr_storage)
+	ABI_S(struct addrinfo) ABI_S(struct msghdr) ABI_S(struct cmsghdr) ABI_S(struct linger) ABI_S(struct termios) ABI_S(struct winsize)
+	ABI_S(struct pollfd) ABI_S(struct epoll_event) ABI_S(struct tm) ABI_S(struct timespec) ABI_S(struct timeval) ABI_S(struct rusage)
+	ABI_S(struct rlimit) ABI_S(struct statvfs) ABI_S(struct statfs) ABI_S(struct iovec) ABI_S(struct flock) ABI_S(Dl_info) ABI_S(cpu_set_t) ABI_S(off_t)
+	ABI_S(time_t) ABI_S(clockid_t) ABI_S(socklen_t) ABI_S(mode_t) ABI_S(dev_t) ABI_S(nfds_t)
+	ABI_O(struct stat, st_dev) ABI_O(struct stat, st_ino) ABI_O(struct stat, st_nlink) ABI_O(struct stat, st_mode) ABI_O(struct stat, st_uid)
+	ABI_O(struct stat, st_gid) ABI_O(struct stat, st_rdev) ABI_O(struct stat, st_size) ABI_O(struct stat, st_blksize) ABI_O(struct stat, st_blocks)
+	ABI_O(struct stat, st_atim) ABI_O(struct stat, st_mtim) ABI_O(struct stat, st_ctim)
+	ABI_O(struct dirent, d_ino) ABI_O(struct dirent, d_off) ABI_O(struct dirent, d_reclen) ABI_O(struct dirent, d_type) ABI_O(struct dirent, d_name)
+	ABI_O(struct sigaction, sa_sigaction) ABI_O(struct sigaction, sa_mask) ABI_O(struct sigaction, sa_flags) ABI_O(struct sigaction, sa_restorer)
+	ABI_O(siginfo_t, si_signo) ABI_O(siginfo_t, si_errno) ABI_O(siginfo_t, si_code) ABI_O(siginfo_t, si_addr)
+	ABI_O(stack_t, ss_sp) ABI_O(stack_t, ss_flags) ABI_O(stack_t, ss_size)
+	ABI_O(struct addrinfo, ai_flags) ABI_O(struct addrinfo, ai_family) ABI_O(struct addrinfo, ai_socktype) ABI_O(struct addrinfo, ai_protocol)
+	ABI_O(struct addrinfo, ai_addrlen) ABI_O(struct addrinfo, ai_addr) ABI_O(struct addrinfo, ai_canonname) ABI_O(struct addrinfo, ai_next)
+	ABI_O(struct msghdr, msg_iov) ABI_O(struct msghdr, msg_control) ABI_O(struct msghdr, msg_flags)
+	ABI_O(struct cmsghdr, cmsg_level) ABI_O(struct cmsghdr, cmsg_type)
+	ABI_O(struct termios, c_cc) ABI_O(struct termios, c_iflag) ABI_O(struct termios, c_lflag)
+	ABI_O(struct epoll_event, data)
+	ABI_O(struct tm, tm_gmtoff)
+	ABI_O(struct rusage, ru_maxrss)
+	ABI_O(struct statvfs, f_bsize) ABI_O(struct statvfs, f_frsize) ABI_O(struct statvfs, f_blocks) ABI_O(struct statvfs, f_bavail)
+	ABI_O(struct statvfs, f_namemax)
+	ABI_O(struct statfs, f_bsize) ABI_O(struct statfs, f_blocks)
+	ABI_O(struct flock, l_type) ABI_O(struct flock, l_start) ABI_O(struct flock, l_pid)
+	ABI_V(O_RDONLY) ABI_V(O_WRONLY) ABI_V(O_RDWR) ABI_V(O_CREAT) ABI_V(O_EXCL) ABI_V(O_TRUNC) ABI_V(O_APPEND) ABI_V(O_NONBLOCK) ABI_V(O_CLOEXEC)
+	ABI_V(O_DIRECTORY) ABI_V(O_NOFOLLOW) ABI_V(O_PATH) ABI_V(O_SYNC) ABI_V(O_NOCTTY) ABI_V(O_TMPFILE) ABI_V(AT_FDCWD) ABI_V(AT_SYMLINK_NOFOLLOW)
+	ABI_V(AT_REMOVEDIR) ABI_V(AT_EMPTY_PATH) ABI_V(AT_SYMLINK_FOLLOW) ABI_V(F_DUPFD) ABI_V(F_DUPFD_CLOEXEC) ABI_V(F_GETFD) ABI_V(F_SETFD) ABI_V(F_GETFL)
+	ABI_V(F_SETFL) ABI_V(F_GETLK) ABI_V(F_SETLK) ABI_V(F_SETLKW) ABI_V(F_RDLCK) ABI_V(F_WRLCK) ABI_V(F_UNLCK) ABI_V(F_ADD_SEALS) ABI_V(EPERM)
+	ABI_V(ENOENT) ABI_V(EINTR) ABI_V(EIO) ABI_V(EAGAIN) ABI_V(ENOMEM) ABI_V(EACCES) ABI_V(EEXIST) ABI_V(ENOTDIR) ABI_V(EISDIR) ABI_V(EINVAL)
+	ABI_V(ENOSYS) ABI_V(ENOTEMPTY) ABI_V(ELOOP) ABI_V(ENAMETOOLONG) ABI_V(EDEADLK) ABI_V(ENOTSUP) ABI_V(EOPNOTSUPP) ABI_V(ENOTSOCK) ABI_V(EADDRINUSE)
+	ABI_V(ECONNREFUSED) ABI_V(ECONNRESET) ABI_V(ENOTCONN) ABI_V(EISCONN) ABI_V(ETIMEDOUT) ABI_V(EINPROGRESS) ABI_V(EALREADY) ABI_V(EOVERFLOW)
+	ABI_V(EILSEQ) ABI_V(EHOSTUNREACH) ABI_V(ECANCELED) ABI_V(SIGHUP) ABI_V(SIGCHLD) ABI_V(SIGUSR1) ABI_V(SIGUSR2) ABI_V(SIGPIPE) ABI_V(SIGBUS)
+	ABI_V(SIGSEGV) ABI_V(SIGWINCH) ABI_V(SIGCONT) ABI_V(SIGSTOP) ABI_V(SIGTSTP) ABI_V(SIGSYS) ABI_V(SA_RESTART) ABI_V(SA_SIGINFO) ABI_V(SA_ONSTACK)
+	ABI_V(SA_NODEFER) ABI_V(SA_RESETHAND) ABI_V(SA_NOCLDSTOP) ABI_V(SIG_BLOCK) ABI_V(SIG_UNBLOCK) ABI_V(SIG_SETMASK) ABI_V(SS_DISABLE) ABI_V(AF_INET)
+	ABI_V(AF_INET6) ABI_V(AF_UNIX) ABI_V(SOCK_STREAM) ABI_V(SOCK_DGRAM) ABI_V(SOCK_CLOEXEC) ABI_V(SOCK_NONBLOCK) ABI_V(SOL_SOCKET) ABI_V(SO_REUSEADDR)
+	ABI_V(SO_KEEPALIVE) ABI_V(SO_ERROR) ABI_V(SO_BROADCAST) ABI_V(SO_RCVTIMEO) ABI_V(SO_SNDTIMEO) ABI_V(SO_LINGER) ABI_V(SO_PEERCRED) ABI_V(SCM_RIGHTS)
+	ABI_V(MSG_NOSIGNAL) ABI_V(MSG_PEEK) ABI_V(MSG_DONTWAIT) ABI_V(MSG_CMSG_CLOEXEC) ABI_V(IPPROTO_TCP) ABI_V(TCP_NODELAY) ABI_V(IPV6_V6ONLY)
+	ABI_V(SHUT_RD) ABI_V(SHUT_WR) ABI_V(SHUT_RDWR) ABI_V(AI_PASSIVE) ABI_V(AI_ADDRCONFIG) ABI_V(EAI_AGAIN) ABI_V(EAI_SYSTEM) ABI_V(EAI_NONAME)
+	ABI_V(POLLIN) ABI_V(POLLOUT) ABI_V(POLLERR) ABI_V(POLLHUP) ABI_V(POLLNVAL) ABI_V(EPOLL_CTL_ADD) ABI_V(EPOLL_CTL_MOD) ABI_V(EPOLL_CTL_DEL)
+	ABI_V(EPOLLET) ABI_V(EPOLL_CLOEXEC) ABI_V(EFD_CLOEXEC) ABI_V(EFD_NONBLOCK) ABI_V(PROT_READ) ABI_V(PROT_WRITE) ABI_V(PROT_EXEC) ABI_V(MAP_SHARED)
+	ABI_V(MAP_PRIVATE) ABI_V(MAP_ANONYMOUS) ABI_V(MAP_FIXED) ABI_V(MAP_NORESERVE) ABI_V(MAP_STACK) ABI_V(MAP_FIXED_NOREPLACE) ABI_V(MADV_DONTNEED)
+	ABI_V(MADV_FREE) ABI_V(MADV_WILLNEED) ABI_V(MREMAP_MAYMOVE) ABI_V(MFD_CLOEXEC) ABI_V(MS_SYNC) ABI_V(CLOCK_REALTIME) ABI_V(CLOCK_MONOTONIC)
+	ABI_V(CLOCK_PROCESS_CPUTIME_ID) ABI_V(CLOCK_THREAD_CPUTIME_ID) ABI_V(_SC_PAGESIZE) ABI_V(_SC_NPROCESSORS_ONLN) ABI_V(_SC_NPROCESSORS_CONF)
+	ABI_V(_SC_OPEN_MAX) ABI_V(_SC_GETPW_R_SIZE_MAX) ABI_V(_SC_HOST_NAME_MAX) ABI_V(_SC_PHYS_PAGES) ABI_V(_SC_IOV_MAX) ABI_V(_SC_SIGSTKSZ)
+	ABI_V(_SC_CLK_TCK) ABI_V(_SC_ARG_MAX) ABI_V(PTHREAD_MUTEX_NORMAL) ABI_V(PTHREAD_MUTEX_RECURSIVE) ABI_V(PTHREAD_MUTEX_ERRORCHECK)
+	ABI_V(PTHREAD_CREATE_DETACHED) ABI_V(PTHREAD_CREATE_JOINABLE) ABI_V(WNOHANG) ABI_V(WUNTRACED) ABI_V(RLIMIT_NOFILE) ABI_V(RLIMIT_STACK)
+	ABI_V(TIOCGWINSZ) ABI_V(FIONBIO) ABI_V(FIONREAD) ABI_V(FIOCLEX) ABI_V(RTLD_LAZY) ABI_V(RTLD_NOW) ABI_V(RTLD_GLOBAL) ABI_V(RTLD_LOCAL) ABI_V(LOCK_SH)
+	ABI_V(LOCK_EX) ABI_V(LOCK_NB) ABI_V(LOCK_UN) ABI_V(DT_DIR) ABI_V(DT_REG) ABI_V(DT_LNK) ABI_V(TCSANOW) ABI_V(ECHO) ABI_V(ICANON) ABI_V(VMIN)
+	ABI_V(VTIME) ABI_V(SYS_futex) ABI_V(SYS_getrandom) ABI_V(TIMER_ABSTIME) ABI_V(EOF) ABI_V(PRIO_PROCESS) ABI_V(SEEK_DATA) ABI_V(SEEK_HOLE)
+	ABI_V(S_IFSOCK) ABI_V(UTIME_OMIT) ABI_V(UTIME_NOW)
+}
+
+/* ── the calls few programs make ── */
+static ucontext_t cx_main, cx_a, cx_b;
+static char cx_stack[2][65536] __attribute__((aligned(16)));
+static int cx_sum;
+static void cx_one(int a, int b, int c, int d, int e, int f, int g, int h) {
+	char t[32]; double v = a / 8.0;
+	snprintf(t, sizeof(t), "%.3f", v);          /* (needs the stack aligned) */
+	printf("context a: %d %d %d %d %d %d %d %d %s\n", a, b, c, d, e, f, g, h, t);
+	cx_sum += a + b + c + d + e + f + g + h;
+	swapcontext(&cx_a, &cx_b);
+	puts("context a again");
+}
+static void cx_two(void) { puts("context b"); swapcontext(&cx_b, &cx_a); puts("never"); }
+static void on_usr2(int s) { (void)s; puts("usr2"); }
+static void do_more(void) {
+	/* contexts */
+	getcontext(&cx_a);
+	cx_a.uc_stack.ss_sp = cx_stack[0]; cx_a.uc_stack.ss_size = sizeof(cx_stack[0]); cx_a.uc_link = &cx_main;
+	makecontext(&cx_a, (void (*)(void))cx_one, 8, 1, 2, 3, 4, 5, 6, 7, 8);
+	getcontext(&cx_b);
+	cx_b.uc_stack.ss_sp = cx_stack[1]; cx_b.uc_stack.ss_size = sizeof(cx_stack[1]); cx_b.uc_link = &cx_main;
+	makecontext(&cx_b, cx_two, 0);
+	int k = swapcontext(&cx_main, &cx_a);
+	printf("swapcontext: %d, sum %d\n", k, cx_sum);
+	volatile int turns = 0;
+	getcontext(&cx_main);
+	if (++turns < 3) setcontext(&cx_main);
+	printf("setcontext: %d turns\n", turns);
+	/* a context keeps the signals held back */
+	sigset_t s, now; sigemptyset(&s); sigaddset(&s, SIGUSR2);
+	signal(SIGUSR2, on_usr2);
+	volatile int back = 0;
+	getcontext(&cx_main);
+	if (!back) { back = 1; sigprocmask(SIG_BLOCK, &s, NULL); raise(SIGUSR2); puts("held"); setcontext(&cx_main); }
+	sigprocmask(SIG_BLOCK, NULL, &now);
+	printf("held after: %d\n", sigismember(&now, SIGUSR2));
+	signal(SIGUSR2, SIG_DFL);
+
+	/* printf's arguments */
+	static const char *const P[] = { "", "plain %% text", "%d %s %c %p", "%ld %lld %hd %hhd %zu %jd %td", "%5.2f %Lf %e %a", "%*d %.*s %-*.*f", "%2$s %1$d", "%1$*2$d", "%ls %lc", "%n", "%u%%%x", "%m %d" };
+	for (size_t i = 0; i < sizeof(P) / sizeof(*P); i++) {
+		int t[12] = { 0 };
+		size_t n = parse_printf_format(P[i], 12, t);
+		printf("arguments of \"%s\": %zu:", P[i], n);
+		for (size_t k = 0; k < n && k < 12; k++) printf(" %x", t[k]);
+		putchar('\n');
+	}
+	/* addresses */
+	static const char *const M[] = { "00:1a:2b:3c:4d:5e", "0:1:2:3:4:5", "ff:ff:ff:ff:ff:ff", "00:1a:2b:3c:4d", "0g:1:2:3:4:5", "", "1:2:3:4:5:6:7" };
+	for (size_t i = 0; i < sizeof(M) / sizeof(*M); i++) {
+		struct ether_addr *a = ether_aton(M[i]);
+		printf("ether %s: %s\n", M[i], a ? ether_ntoa(a) : "no");
+	}
+	static const unsigned N[][2] = { { 10, 5 }, { 0x7f, 1 }, { 0x8001, 7 }, { 0xc0a801, 142 } };
+	for (size_t i = 0; i < sizeof(N) / sizeof(*N); i++) {
+		struct in_addr a = inet_makeaddr(N[i][0], N[i][1]);
+		printf("makeaddr %x %x: %s, net %x\n", N[i][0], N[i][1], inet_ntoa(a), (unsigned)inet_netof(a));
+	}
+	/* names of the network, and a message of it */
+	unsigned char m[512] = { 0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0 }, *p = m + 12, *end = m + sizeof(m);
+	unsigned char *names[8] = { m, NULL }, **last = names + 8;
+	k = dn_comp("www.example.com", p, end - p, names, last); p += k;
+	printf("dn_comp: %d", k);
+	ns_put16(ns_t_a, p); ns_put16(ns_c_in, p + 2); p += 4;
+	k = dn_comp("WWW.example.com", p, end - p, names, last); p += k; printf(" %d", k);
+	ns_put16(ns_t_cname, p); ns_put16(ns_c_in, p + 2); ns_put32(300, p + 4); p += 10;
+	k = dn_comp("cdn.example.com", p, end - p, names, last); ns_put16(k, p - 2); p += k; printf(" %d", k);
+	k = dn_comp("cdn.example.com.", p, end - p, names, last); p += k; printf(" %d", k);
+	ns_put16(ns_t_a, p); ns_put16(ns_c_in, p + 2); ns_put32(60, p + 4); ns_put16(4, p + 8); p += 10;
+	memcpy(p, "\x0a\x00\x02\x0f", 4); p += 4;
+	printf(" all %d bad %d %d\n", (int)(p - m), dn_comp("a..b", p, 100, NULL, NULL), dn_comp("long.name", p, 5, NULL, NULL));
+	ns_msg h;
+	k = ns_initparse(m, p - m, &h);
+	printf("ns_initparse: %d id %x counts %d %d\n", k, ns_msg_id(h), ns_msg_count(h, ns_s_qd), ns_msg_count(h, ns_s_an));
+	for (int i = 0; i < 3; i++) {
+		ns_rr rr; char t[256] = "";
+		errno = 0;
+		int r = ns_parserr(&h, ns_s_an, i, &rr);
+		if (r) { printf("rr %d: no %d\n", i, errno == ENODEV); continue; }
+		if (ns_rr_type(rr) == ns_t_cname) k = dn_expand(ns_msg_base(h), ns_msg_end(h), ns_rr_rdata(rr), t, sizeof(t));
+		else { inet_ntop(AF_INET, ns_rr_rdata(rr), t, sizeof(t)); k = 0; }
+		printf("rr %d: %s type %d class %d ttl %u len %d: %s %d\n", i, ns_rr_name(rr), ns_rr_type(rr), ns_rr_class(rr), (unsigned)ns_rr_ttl(rr), ns_rr_rdlen(rr), t, k);
+	}
+	k = ns_initparse(m, 40, &h); printf("short message: %d %d\n", k, errno == EMSGSIZE);
+	/* several buffers at a place of a file */
+	char a[4] = "", b[8] = ""; int fd = memfd_create("same", 0);
+	struct iovec w[3] = { { "abc", 3 }, { "", 0 }, { "defgh", 5 } }, r[2] = { { a, 3 }, { b, 7 } };
+	printf("pwritev: %d", (int)pwritev(fd, w, 3, 2));
+	printf(" preadv: %d", (int)preadv(fd, r, 2, 3)); printf(" %s %s", a, b);
+	printf(" past the end: %d, at %d\n", (int)preadv(fd, r, 2, 100), (int)lseek(fd, 0, SEEK_CUR));
+	/* several datagrams at once */
+	int in = socket(AF_INET, SOCK_DGRAM, 0), out = socket(AF_INET, SOCK_DGRAM, 0);
+	struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }; socklen_t l = sizeof(at);
+	bind(in, (struct sockaddr *)&at, sizeof(at)); getsockname(in, (struct sockaddr *)&at, &l); connect(out, (struct sockaddr *)&at, sizeof(at));
+	char got[4][8] = { "" }; struct iovec sv[3], gv[4]; struct mmsghdr sm[3] = { 0 }, gm[4] = { 0 };
+	static const char *const D[] = { "one", "three", "seven77" };
+	for (int i = 0; i < 3; i++) { sv[i] = (struct iovec){ (void *)D[i], strlen(D[i]) }; sm[i].msg_hdr.msg_iov = &sv[i]; sm[i].msg_hdr.msg_iovlen = 1; }
+	for (int i = 0; i < 4; i++) { gv[i] = (struct iovec){ got[i], 7 }; gm[i].msg_hdr.msg_iov = &gv[i]; gm[i].msg_hdr.msg_iovlen = 1; }
+	k = sendmmsg(out, sm, 3, 0); usleep(20000);
+	printf("sendmmsg: %d %u %u %u", k, sm[0].msg_len, sm[1].msg_len, sm[2].msg_len);
+	k = recvmmsg(in, gm, 4, MSG_DONTWAIT, NULL);
+	printf(" recvmmsg: %d %u %u %u %.7s %.7s %.7s\n", k, gm[0].msg_len, gm[1].msg_len, gm[2].msg_len, got[0], got[1], got[2]);
+	close(in); close(out);
+	/* small ones */
+	struct rlimit lim, was; getrlimit(RLIMIT_NOFILE, &lim);
+	k = prlimit(0, RLIMIT_NOFILE, NULL, &was);
+	printf("prlimit: %d %d", k, lim.rlim_cur == was.rlim_cur && lim.rlim_max == was.rlim_max);
+	k = prlimit(0x3ffffff0, RLIMIT_NOFILE, NULL, &was); printf(", no such process: %d %d\n", k, errno == ESRCH);
+	errno = 0; k = (int)confstr(99999, NULL, 0); printf("confstr: %d %d\n", k, errno == EINVAL);
+	pthread_rwlockattr_t ra; int kind = -1; pthread_rwlockattr_init(&ra);
+	printf("rwlock kind: %d", pthread_rwlockattr_getkind_np(&ra, &kind)); printf(" %d", kind);
+	printf(" %d", pthread_rwlockattr_setkind_np(&ra, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP)); pthread_rwlockattr_getkind_np(&ra, &kind);
+	printf(" %d %d\n", kind, pthread_rwlockattr_setkind_np(&ra, 7) == EINVAL);
+	cpu_set_t c; sched_getaffinity(0, sizeof(c), &c);
+	printf("affinity: %d %d\n", sched_setaffinity(0, sizeof(c), &c), CPU_COUNT(&c) > 0); CPU_ZERO(&c);
+	k = sched_setaffinity(0, sizeof(c), &c); printf("no processor: %d %d\n", k, errno == EINVAL);
+	void *bt[1] = { (void *)&do_more }; char **names2 = backtrace_symbols(bt, 1);
+	printf("backtrace_symbols: %d %d\n", names2 != NULL, names2 && strchr(names2[0], '[') != NULL); free(names2);
+	printf("gettext: %s %s %s %s\n", gettext("hello"), ngettext("file", "files", 1), ngettext("file", "files", 3), textdomain(NULL));
+	printf("domain: %s", textdomain("same")); printf(" %s", textdomain(NULL)); printf(" %s", bindtextdomain("same", NULL)); printf(" %s", bindtextdomain("same", "/x")); printf(" %s\n", bindtextdomain("same", NULL));
+	close(fd);
+}
+
+/* what a path that cannot be used is answered with: "", a slash after a file,
+ * links that go round in circles, a name too long... */
+static const char *why(long r) {
+	static char u[16];
+	if (r >= 0) return "ok";
+	switch (errno) {
+#define W(x) case x: return #x + 1
+	W(EPERM); W(ENOENT); W(EBADF); W(EACCES); W(EFAULT); W(EBUSY); W(EEXIST); W(EXDEV); W(ENOTDIR); W(EISDIR); W(EINVAL); W(ENOTEMPTY); W(ELOOP); W(ENAMETOOLONG); W(ENOEXEC); W(ESPIPE); W(ENOSYS); W(ETXTBSY);
+#undef W
+	}
+	sprintf(u, "%d", errno);
+	return u;
+}
+static int shut(int fd) { if (fd < 0) return -1; close(fd); return 0; }
+static int folder(const char *p) { DIR *d = opendir(p); if (!d) return -1; closedir(d); return 0; }
+static int nothing(const char *p, const struct stat *s, int k, struct FTW *f) { (void)p; (void)s; (void)k; (void)f; return 0; }
+static int old_system(void) {
+	/* (a Banana OS from before December 23, 2026, where "" is the current folder: the mlibc tests run on it too) */
+	struct stat st;
+	if (stat("", &st)) return 0;
+	puts("old system");
+	return 1;
+}
+#define Y(x) (errno = 0, printf(" " #x "=%s", why((long)(x))))
+static void lay_out(void) { system("cd /tmp && rm -rf same.d && mkdir same.d && cd same.d && mkdir d && echo hi > f && ln -s f l && ln -s nowhere dang && ln -s d dl && ln -s loop loop"); chdir("/tmp/same.d"); }
+static void do_paths(void) {
+	if (old_system()) return;
+	static const char *const P[] = { "", "f/", "f/x", "d/", "l/", "dang", "dang/", "loop", "loop/x", "nothere/", "nothere/x", "d/..", "d/../f", "f/..", ".", "..//.//same.d/f", "dl/", "dl", "l" };
+	struct stat st; struct statvfs sv; char b[4096], *av[] = { "x", NULL };
+	for (size_t i = 0; i < sizeof(P) / sizeof(*P); i++) {
+		const char *p = P[i];
+		int dots = !strcmp(p, ".") || !strcmp(p, "d/..");
+		lay_out();
+		printf("path \"%s\":", p);
+		Y(stat(p, &st)); Y(lstat(p, &st)); Y(fstatat(AT_FDCWD, p, &st, AT_EMPTY_PATH)); Y(access(p, F_OK)); Y(shut(open(p, O_RDONLY))); Y(shut(open(p, O_RDONLY | O_DIRECTORY))); Y(shut(open(p, O_RDONLY | O_NOFOLLOW))); Y(shut(open(p, O_WRONLY)));
+		Y(folder(p)); Y(readlink(p, b, 100)); Y(realpath(p, b) ? 0 : -1); Y(statvfs(p, &sv)); Y(chmod(p, 0755)); Y(chown(p, getuid(), getgid())); Y(lchown(p, getuid(), getgid())); Y(utimes(p, NULL)); Y(utimensat(AT_FDCWD, p, NULL, AT_SYMLINK_NOFOLLOW)); Y(truncate(p, 3)); Y(pathconf(p, _PC_NAME_MAX)); Y(execv(p, av));
+		Y(mkdir(p, 0755)); lay_out(); Y(rmdir(p)); lay_out(); Y(link(p, "new")); lay_out(); Y(link("f", p)); lay_out(); Y(symlink("x", p)); lay_out(); Y(unlink(p)); lay_out(); Y(shut(open(p, O_CREAT | O_RDWR, 0600))); lay_out(); Y(shut(open(p, O_CREAT | O_EXCL | O_RDWR, 0600))); lay_out();
+		if (!dots) { Y(rename(p, "new2")); lay_out(); Y(rename("f", p)); lay_out(); Y(rename("d", p)); lay_out(); Y(chdir(p)); }
+		putchar('\n');
+	}
+	lay_out();
+	char t1[] = "", t2[] = "XXXXX", t3[] = "abXXXXXX", t4[] = "cdXXXXXX.txt", t5[] = "efXXXXXX", lng[300], vl[5000];
+	memset(lng, 'a', 299); lng[299] = 0; memset(vl, 'a', 4999); for (int i = 100; i < 4999; i += 101) vl[i] = '/'; vl[4999] = 0;
+	printf("one by one:"); Y(symlink("", "sy")); Y(execv("f", av)); Y(mkstemp(t1)); Y(mkstemp(t2)); Y(mkdtemp(t2) ? 0 : -1); Y(nftw("", nothing, 5, 0)); Y(execvp("", av)); Y(shut(mkstemp(t3))); Y(shut(mkstemps(t4, 4))); Y(mkdtemp(t5) ? 0 : -1); Y(shut(open(lng, O_RDONLY))); Y(mkdir(lng, 0755)); Y(shut(open(vl, O_RDONLY))); Y(stat(vl, &st));
+	printf(" %zu %zu %d\n", strlen(t3), strlen(t4), strcmp(t4 + 8, ".txt"));
+	/* a folder without the right to search it; a file made read-only, written by who opened it */
+	mkdir("shut", 0755); shut(open("shut/x", O_CREAT | O_RDWR, 0600)); symlink("x", "shut/l"); mkdir("shut/s", 0755); chmod("shut", 0);
+	printf("no way in:"); Y(stat("shut/x", &st)); Y(stat("shut/none", &st)); Y(access("shut/none", F_OK)); Y(shut(open("shut/x", O_RDONLY))); Y(shut(open("shut/none", O_RDONLY))); Y(shut(open("shut/new", O_CREAT | O_RDWR, 0600))); Y(mkdir("shut/d", 0755)); Y(unlink("shut/x")); Y(rename("shut/x", "y")); Y(link("shut/x", "y")); Y(symlink("x", "shut/l2")); Y(chmod("shut/x", 0600)); Y(chmod("shut/s", 0700)); Y(chown("shut/x", getuid(), getgid())); Y(utimes("shut/x", NULL)); Y(access("shut/x", F_OK)); Y(truncate("shut/x", 0)); Y(readlink("shut/l", b, 100)); Y(rmdir("shut/s")); Y(chdir("shut/s")); Y(folder("shut/s")); Y(realpath("shut/x", b) ? 0 : -1); Y(chmod("/etc/passwd", 0644)); Y(chown("/etc/passwd", getuid(), getgid())); Y(utimes("/etc/passwd", NULL)); Y(readlink("shut/none", b, 100)); Y(utimes("shut/none", NULL)); Y(execv("shut/none", av)); Y(chdir("shut")); Y(stat("none", &st)); Y(execv("none", av)); Y(shut(open("none", O_RDONLY))); Y(mkdir("nothere/x", 0755)); putchar('\n');
+	chmod("shut", 0755); system("rm -r shut");
+	int ro = open("ro", O_CREAT | O_RDWR, 0400);
+	printf("read-only:"); Y(write(ro, "hello", 5)); Y(fchmod(ro, 0)); Y(write(ro, " you", 4)); Y(lseek(ro, 1, SEEK_SET)); Y(write(ro, "E", 1)); Y(ftruncate(ro, 7)); Y(ftruncate(ro, 4000)); Y(lseek(ro, 0, SEEK_SET)); Y(read(ro, b, 9)); printf(" %.7s", b); Y(shut(open("ro", O_WRONLY))); Y(shut(open("ro", O_RDONLY))); Y(truncate("ro", 1)); Y(shut(ro)); Y(unlink("ro")); putchar('\n');
+	printf("two:"); Y(unlink("d")); Y(rmdir("f")); Y(rmdir("d/.")); Y(rename("d", "d/x")); Y(link("d", "dd")); Y(mkdir("nothere/x", 0755)); Y(rename("nothere", "x")); Y(rename("f", "nothere/x")); Y(rename("f", "f")); Y(mkdir("/", 0755)); Y(rmdir("/")); Y(unlink("/")); Y(mkdir("d/sub", 0755)); Y(rmdir("d")); Y(rename("d", "/tmp/same.d/d")); Y(mkdir("e", 0755)); Y(rename("e", "d")); Y(rename("d", "e")); Y(stat("e/sub", &st)); putchar('\n');
+	int f = open("f", O_RDONLY), w = open("f", O_WRONLY), d = open("e", O_RDONLY);
+	printf("open:"); Y(lseek(f, -1, SEEK_SET)); Y(read(d, b, 10)); Y(write(f, b, 1)); Y(read(w, b, 1)); Y(ftruncate(f, 0)); Y(truncate("f", -1)); Y(fchdir(f)); Y(fchdir(d)); Y(chdir("..")); Y(openat(f, "x", O_RDONLY)); Y(shut(openat(d, "sub", O_RDONLY))); Y(fstatat(d, "", &st, 0)); putchar('\n');
+	close(f); close(w); close(d);
+	/* the permissions a new file or folder gets: what is asked, less the umask */
+	static const int UM[] = { 0, 022, 027, 077, 0777 }, MO[] = { 0777, 0755, 0666, 0644, 0600, 0400, 0, 04755, 0070 };
+	for (size_t i = 0; i < 5; i++) {
+		printf("umask %03o:", UM[i]);
+		for (size_t j = 0; j < sizeof(MO) / sizeof(*MO); j++) {
+			mode_t was = umask((mode_t)UM[i]); int k = open("mo", O_CREAT | O_RDWR, MO[j]); mkdir("md", (mode_t)MO[j]); umask(was);
+			memset(&st, 0, sizeof(st)); fstat(k, &st); printf(" %o", st.st_mode & 07777); printf("%s", write(k, "x", 1) == 1 ? "" : "!"); close(k);
+			stat("md", &st); printf("/%o", st.st_mode & 07777); unlink("mo"); rmdir("md");
+		}
+		mode_t was = umask((mode_t)UM[i]); FILE *fo = fopen("fo", "w"); umask(was); fstat(fileno(fo), &st); printf(" fopen %o\n", st.st_mode & 07777); fclose(fo); unlink("fo");
+	}
+	umask(027); fflush(stdout); system("umask; (umask 077; sh -c umask); echo x > um; mkdir umd"); umask(022); stat("um", &st); printf("started program: %o", st.st_mode & 07777); stat("umd", &st); printf(" %o\n", st.st_mode & 07777); unlink("um"); rmdir("umd");
+	open("f", O_CREAT | O_RDWR, 0777); stat("f", &st); printf("there already: %o\n", st.st_mode & 07777);
+	/* realpath: through links to links; "~" is a name like any other */
+	system("rm -rf /tmp/same.d/* && mkdir -p /tmp/same.d/a/b/c && cd /tmp/same.d && echo hi > a/f && ln -s a/b L && ln -s /tmp/same.d/L/c M && ln -s L/c N && ln -s ../same.d/N O && ln -s a/f F && ln -s /tmp/same.d P && ln -s P/L/c/../c Q");
+	static const char *const R[] = { "L", "M", "N", "O", "O/..", "N/../..", "F", "F/", "F/x", "F/.", "Q", "P/Q/../../f", "/", "//", "/..", ".", "~", "a//b/./c///", "a/f/..", "nothere", "a/nothere/..", "P/P/P/P/N" };
+	int made = mkdir("~", 0755); struct stat h;
+	printf("realpath: %d %d\n", made, stat("~", &st) == 0 && stat("/tmp/same.d/~", &h) == 0 && st.st_ino == h.st_ino);
+	for (size_t i = 0; i < sizeof(R) / sizeof(*R); i++) { errno = 0; char *r = realpath(R[i], b); printf("  %s -> %s\n", R[i], r ? r : why(-1)); }
+	printf("~ removed: %d\n", rmdir("~"));
+	chdir("/tmp"); system("rm -rf same.d");
+}
+#undef Y
+
+/* a folder read entry by entry: each one's number and type as lstat says them,
+ * names of 255 letters, places gone back to, files deleted on the way */
+static int entries(const char *dir, int *wrong) {
+	DIR *d = opendir(dir); struct dirent *e; int n = 0;
+	*wrong = 0;
+	if (!d) return -1;
+	while ((e = readdir(d))) {
+		struct stat st; n++;
+		if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) || st.st_ino != e->d_ino || e->d_type != ((st.st_mode & S_IFMT) >> 12)) ++*wrong;
+	}
+	closedir(d);
+	return n;
+}
+static void do_folders(void) {
+	if (old_system()) return;
+	int bad, n; char nm[256], want[256] = "", b[8];
+	lay_out(); link("f", "g");
+	n = entries(".", &bad); printf("folder: %d wrong %d\n", n, bad);
+	memset(nm, 'n', 255); nm[255] = 0;
+	for (int i = 0; i < 200; i++) { nm[254] = (char)('a' + i % 26); nm[253] = (char)('a' + i / 26); shut(open(nm, O_CREAT | O_WRONLY, 0644)); }
+	n = entries(".", &bad); printf("long names: %d wrong %d\n", n, bad);
+	DIR *d = opendir("."); struct dirent *e; long at = -1; int k = 0;
+	while ((e = readdir(d))) { if (k == 120) at = telldir(d); if (k == 121) strcpy(want, e->d_name); k++; }
+	seekdir(d, at); e = readdir(d); printf("seekdir: %d %d", k, e && !strcmp(e->d_name, want));
+	rewinddir(d); for (k = 0; readdir(d); k++) { } printf(" rewinddir: %d\n", k);
+	rewinddir(d); k = 0; while ((e = readdir(d))) if (e->d_name[0] == 'n') k += unlink(e->d_name) == 0;
+	closedir(d); n = entries(".", &bad); printf("deleted on the way: %d, left %d wrong %d\n", k, n, bad);
+	int f = open("d", O_RDONLY | O_DIRECTORY); d = fdopendir(f); for (k = 0; readdir(d); k++) { } closedir(d);
+	f = open(".", O_RDONLY); errno = 0; bad = (int)getdents64(f, b, 8); printf("fdopendir: %d, no room: %d %s\n", k, bad, why(-1)); close(f);
+	DIR *many[100]; for (k = 0; k < 100 && (many[k] = opendir(".")); k++) readdir(many[k]);
+	printf("open at once: %d\n", k); while (k--) closedir(many[k]);
+	chdir("/tmp"); system("rm -rf same.d");
+}
+
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders),
 };
 
 /* same [PART...]: these parts, or all */

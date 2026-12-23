@@ -106,7 +106,7 @@ int question(unsigned char *q, const char *name, int type) {
 	if (n == 12)
 		return 0;
 	q[n++] = 0;
-	q[n++] = 0;
+	q[n++] = (unsigned char)(type >> 8);
 	q[n++] = (unsigned char)type;
 	q[n++] = 0;
 	q[n++] = 1;
@@ -455,3 +455,8 @@ int Sysdeps<Getifaddrs>::operator()(struct ifaddrs **out) {
 }
 
 } // namespace mlibc
+
+// for res_query (mlibc.patch: resolv.cpp): the whole answer
+int __banana_res_query(const char *name, int type, unsigned char *answer, int cap) {
+	return ask(name, type, answer, cap, 2);
+}

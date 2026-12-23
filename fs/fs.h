@@ -101,6 +101,8 @@ fs_file_t* fs_file_info(int idx);
 void fs_delete(const char* path, int recursive); /* rm [-r] */
 int  fs_copy(const char* src, const char* dst);  /* cp */
 int  fs_move(const char* src, const char* dst);  /* mv */
+int  fs_rename(const char* src, const char* dst); /* rename(): dst replaced, never gone into; 0 or -errno */
+int  fs_name_used(const char* path);              /* an entry has that name (EEXIST) */
 
 /* file data: replace / append. Return 0, or -1 (out of memory/too big). */
 int  fs_write(int idx, const void* data, uint32_t len);
@@ -259,6 +261,10 @@ int  fs_has_system_backend(void);
 /* writes len bytes at off into file idx (it grows as needed, a gap reads as
  * zeros), without reading the rest of it in: 0, or -1 */
 int  fs_write_at(int idx, uint32_t off, const void* data, uint32_t len);
+/* the same through a descriptor opened for writing: the right to write was
+ * asked at its opening, the file's mode now does not matter */
+int  fs_write_opened(int idx, uint32_t off, const void* data, uint32_t len);
+int  fs_truncate_opened(int idx, uint32_t size);
 /* the file cut to (or grown to, with zeros) size bytes: 0, or -1 */
 int  fs_truncate(int idx, uint32_t size);
 /* loading the tree from the ext4 disk, or copying it there: the inode of
@@ -347,8 +353,8 @@ int  fs_access_entry(int is_dir, int idx, uint32_t want);
 int  fs_stat(const char* path, int follow, fs_stat_t* st);
 /* on another core (kernel/app.c): fs_stat with the caller's right to see it,
  * and a folder's entry - 0 when it must be done on the boot core instead */
-int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 3 not there: a file on the way, 0 ask the boot core) */
-int fs_through_file(const char* path);             /* (a part of path before its end is a file: ENOTDIR) */
+int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 3 not there: a file on the way, 4: links in circles, 0 ask the boot core) */
+int fs_through_file(const char* path);             /* (why nothing can be at path: -20 a file on the way, -40 links in circles, 0) */
 int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size);
 int fs_fdstat_now(int idx, fs_stat_t* st);
 int  fs_chmod(const char* path, uint32_t perms);          /* the low 12 bits; 0 or -1 */

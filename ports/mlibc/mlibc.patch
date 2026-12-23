@@ -1,3 +1,18 @@
+diff --git a/abis/linux/signal.h b/abis/linux/signal.h
+index 0210d42..cb78c08 100644
+--- a/abis/linux/signal.h
++++ b/abis/linux/signal.h
+@@ -235,9 +235,9 @@ struct sigaction {
+ 		void (*sa_handler)(int);
+ 		void (*sa_sigaction)(int, siginfo_t *, void *);
+ 	} __sa_handler;
++	sigset_t sa_mask;
+ 	int sa_flags;
+ 	void (*sa_restorer)(void);
+-	sigset_t sa_mask;
+ };
+ 
+ #define sa_handler __sa_handler.sa_handler
 diff --git a/meson.build b/meson.build
 index 8e981a3..b183f68 100644
 --- a/meson.build
@@ -1376,7 +1391,7 @@ index d9fa169..2c165d3 100644
  	*out = p;
  	return 0;
 diff --git a/options/ansi/generic/string.cpp b/options/ansi/generic/string.cpp
-index cb8f070..d436e69 100644
+index cb8f070..2f366df 100644
 --- a/options/ansi/generic/string.cpp
 +++ b/options/ansi/generic/string.cpp
 @@ -1,5 +1,6 @@
@@ -1697,6 +1712,15 @@ index cb8f070..d436e69 100644
  	}
  	return const_cast<char *>(s);
  }
+@@ -620,3 +696,8 @@ int strerror_r(int e, char *buffer, size_t bufsz) {
+ 		return ERANGE;
+ 	return 0;
+ }
++
++// (glibc's and musl's name of it, which Rust's standard library asks for)
++extern "C" int __xpg_strerror_r(int e, char *buffer, size_t bufsz) {
++	return strerror_r(e, buffer, bufsz);
++}
 diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
 index 86146a6..0a501f8 100644
 --- a/options/ansi/generic/time.cpp
@@ -2449,6 +2473,201 @@ index 86146a6..0a501f8 100644
 +	gmtime_r(&secs, tm);
  	return secs;
  }
+diff --git a/options/bsd/generic/arpa-nameser.cpp b/options/bsd/generic/arpa-nameser.cpp
+index e89f2bb..4139b5b 100644
+--- a/options/bsd/generic/arpa-nameser.cpp
++++ b/options/bsd/generic/arpa-nameser.cpp
+@@ -2,6 +2,7 @@
+ #include <arpa/nameser.h>
+ #include <bits/ensure.h>
+ #include <mlibc/debug.hpp>
++#include <resolv.h>
+ 
+ // The ns_get* and ns_put* functions are taken from musl.
+ unsigned ns_get16(const unsigned char *cp) {
+@@ -24,18 +25,127 @@ void ns_put32(unsigned long l, unsigned char *cp) {
+ 	*cp++ = l;
+ }
+ 
+-int ns_initparse(const unsigned char *, int, ns_msg *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// (these four from musl)
++int ns_skiprr(const unsigned char *ptr, const unsigned char *eom, ns_sect section, int count) {
++	const unsigned char *p = ptr;
++	while (count--) {
++		int r = dn_skipname(p, eom);
++		if (r < 0 || r + 2 * NS_INT16SZ > eom - p) {
++			errno = EMSGSIZE;
++			return -1;
++		}
++		p += r + 2 * NS_INT16SZ;
++		if (section != ns_s_qd) {
++			if (NS_INT32SZ + NS_INT16SZ > eom - p) {
++				errno = EMSGSIZE;
++				return -1;
++			}
++			p += NS_INT32SZ;
++			r = ns_get16(p);
++			p += NS_INT16SZ;
++			if (r > eom - p) {
++				errno = EMSGSIZE;
++				return -1;
++			}
++			p += r;
++		}
++	}
++	return p - ptr;
+ }
+ 
+-int ns_parserr(ns_msg *, ns_sect, int, ns_rr *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int ns_initparse(const unsigned char *msg, int len, ns_msg *h) {
++	h->_msg = msg;
++	h->_eom = msg + len;
++	if (len < (2 + ns_s_max) * NS_INT16SZ) {
++		errno = EMSGSIZE;
++		return -1;
++	}
++	NS_GET16(h->_id, msg);
++	NS_GET16(h->_flags, msg);
++	for (int i = 0; i < ns_s_max; i++)
++		NS_GET16(h->_counts[i], msg);
++	for (int i = 0; i < ns_s_max; i++) {
++		h->_sections[i] = nullptr;
++		if (!h->_counts[i])
++			continue;
++		h->_sections[i] = msg;
++		int r = ns_skiprr(msg, h->_eom, (ns_sect)i, h->_counts[i]);
++		if (r < 0)
++			return -1;
++		msg += r;
++	}
++	if (msg != h->_eom) {
++		errno = EMSGSIZE;
++		return -1;
++	}
++	h->_sect = ns_s_max;
++	h->_rrnum = -1;
++	h->_msg_ptr = nullptr;
++	return 0;
+ }
+ 
+-int ns_name_uncompress(const unsigned char *, const unsigned char *,
+-				    const unsigned char *, char *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int ns_parserr(ns_msg *h, ns_sect section, int rrnum, ns_rr *rr) {
++	if ((int)section < 0 || section >= ns_s_max) {
++		errno = ENODEV;
++		return -1;
++	}
++	if (section != h->_sect) {
++		h->_sect = section;
++		h->_rrnum = 0;
++		h->_msg_ptr = h->_sections[section];
++	}
++	if (rrnum == -1)
++		rrnum = h->_rrnum;
++	if (rrnum < 0 || rrnum >= h->_counts[section]) {
++		errno = ENODEV;
++		return -1;
++	}
++	if (rrnum < h->_rrnum) {
++		h->_rrnum = 0;
++		h->_msg_ptr = h->_sections[section];
++	}
++	if (rrnum > h->_rrnum) {
++		int r = ns_skiprr(h->_msg_ptr, h->_eom, section, rrnum - h->_rrnum);
++		if (r < 0)
++			return -1;
++		h->_msg_ptr += r;
++		h->_rrnum = rrnum;
++	}
++	int r = ns_name_uncompress(h->_msg, h->_eom, h->_msg_ptr, rr->name, NS_MAXDNAME);
++	if (r < 0)
++		return -1;
++	h->_msg_ptr += r;
++	if (2 * NS_INT16SZ > h->_eom - h->_msg_ptr) {
++		errno = EMSGSIZE;
++		return -1;
++	}
++	NS_GET16(rr->type, h->_msg_ptr);
++	NS_GET16(rr->rr_class, h->_msg_ptr);
++	rr->ttl = 0;
++	rr->rdlength = 0;
++	rr->rdata = nullptr;
++	if (section != ns_s_qd) {
++		if (NS_INT32SZ + NS_INT16SZ > h->_eom - h->_msg_ptr) {
++			errno = EMSGSIZE;
++			return -1;
++		}
++		NS_GET32(rr->ttl, h->_msg_ptr);
++		NS_GET16(rr->rdlength, h->_msg_ptr);
++		if (rr->rdlength > h->_eom - h->_msg_ptr) {
++			errno = EMSGSIZE;
++			return -1;
++		}
++		rr->rdata = h->_msg_ptr;
++		h->_msg_ptr += rr->rdlength;
++	}
++	h->_rrnum++;
++	return 0;
++}
++
++int ns_name_uncompress(const unsigned char *msg, const unsigned char *eom,
++				    const unsigned char *src, char *dst, size_t size) {
++	int r = dn_expand(msg, eom, src, dst, (int)size);
++	if (r < 0)
++		errno = EMSGSIZE;
++	return r;
+ }
+diff --git a/options/bsd/generic/ether.cpp b/options/bsd/generic/ether.cpp
+index 0ff0cd9..19448e2 100644
+--- a/options/bsd/generic/ether.cpp
++++ b/options/bsd/generic/ether.cpp
+@@ -1,6 +1,8 @@
+ #include <stdio.h>
+ #include <bits/ensure.h>
+ #include <netinet/ether.h>
++#include <ctype.h>
++#include <stdlib.h>
+ 
+ char *ether_ntoa(const struct ether_addr *addr) {
+ 	static char x[18];
+@@ -11,13 +13,27 @@ char *ether_ntoa_r(const struct ether_addr *addr, char *buf) {
+ 	char *orig_ptr = buf;
+ 
+ 	for(int i = 0; i < ETH_ALEN; i++) {
+-		buf += sprintf(buf, i == 0 ? "%.2X" : ":%.2X", addr->ether_addr_octet[i]);
++		buf += sprintf(buf, i == 0 ? "%x" : ":%x", addr->ether_addr_octet[i]);
+ 	}
+ 
+ 	return orig_ptr;
+ }
+ 
+-struct ether_addr *ether_aton(const char *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++struct ether_addr *ether_aton_r(const char *text, struct ether_addr *addr) {
++	for (int i = 0; i < ETH_ALEN; i++) {
++		if (!isxdigit((unsigned char)*text))
++			return nullptr;
++		char *end;
++		unsigned long v = strtoul(text, &end, 16);
++		if (v > 255 || end - text > 2 || (i < ETH_ALEN - 1 ? *end != ':' : *end && !isspace((unsigned char)*end)))
++			return nullptr;
++		addr->ether_addr_octet[i] = v;
++		text = end + 1;
++	}
++	return addr;
++}
++
++struct ether_addr *ether_aton(const char *text) {
++	static struct ether_addr addr;
++	return ether_aton_r(text, &addr);
+ }
 diff --git a/options/bsd/generic/pty.cpp b/options/bsd/generic/pty.cpp
 index 4348a28..4078ef8 100644
 --- a/options/bsd/generic/pty.cpp
@@ -2463,6 +2682,365 @@ index 4348a28..4078ef8 100644
  		if(login_tty(sfd))
  			mlibc::panicLogger() << "mlibc: TTY login fail in forkpty() child" << frg::endlog;
  	}else{
+diff --git a/options/bsd/include/arpa/nameser.h b/options/bsd/include/arpa/nameser.h
+index de70946..f6acdac 100644
+--- a/options/bsd/include/arpa/nameser.h
++++ b/options/bsd/include/arpa/nameser.h
+@@ -166,6 +166,7 @@ void ns_put32(unsigned long __value, unsigned char *__src);
+ 
+ int ns_initparse(const unsigned char *__msg, int __msglen, ns_msg *__handle);
+ int ns_parserr(ns_msg *__msg, ns_sect __section, int __rrnum, ns_rr *__rr);
++int ns_skiprr(const unsigned char *__ptr, const unsigned char *__eom, ns_sect __section, int __count);
+ int ns_name_uncompress(const unsigned char *__msg, const unsigned char *__eom,
+ 				    const unsigned char *__src, char *__dst, size_t __dstsize);
+ 
+diff --git a/options/bsd/include/netinet/ether.h b/options/bsd/include/netinet/ether.h
+index c9add31..617ae0b 100644
+--- a/options/bsd/include/netinet/ether.h
++++ b/options/bsd/include/netinet/ether.h
+@@ -14,6 +14,7 @@ char *ether_ntoa(const struct ether_addr *__addr);
+ char *ether_ntoa_r(const struct ether_addr *__p_a, char *__x);
+ 
+ struct ether_addr *ether_aton(const char *__asc);
++struct ether_addr *ether_aton_r(const char *__asc, struct ether_addr *__addr);
+ 
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+diff --git a/options/glibc/generic/dlfcn.cpp b/options/glibc/generic/dlfcn.cpp
+index 47f37a5..c767494 100644
+--- a/options/glibc/generic/dlfcn.cpp
++++ b/options/glibc/generic/dlfcn.cpp
+@@ -30,9 +30,8 @@ int dladdr1(const void *ptr, Dl_info *out, void **extra, int flags) {
+ 	return 1;
+ }
+ 
+-int dlinfo(void *__restrict, int, void *__restrict) {
+-	__ensure(!"dlinfo() not implemented");
+-	__builtin_unreachable();
++int dlinfo(void *__restrict handle, int request, void *__restrict info) {
++	return __dlapi_info(handle, request, info);
+ }
+ 
+ int _dl_find_object(void *address, struct dl_find_object *result) {
+diff --git a/options/glibc/generic/execinfo.cpp b/options/glibc/generic/execinfo.cpp
+index cc301b5..a7696d1 100644
+--- a/options/glibc/generic/execinfo.cpp
++++ b/options/glibc/generic/execinfo.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/debug.hpp>
++#include <stdlib.h>
+ 
+ namespace {
+ 
+@@ -80,9 +81,33 @@ int backtrace(void **buffer, int size) {
+ 	return state.current_frame;
+ }
+ 
+-char **backtrace_symbols(void *const *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++char **backtrace_symbols(void *const *buffer, int size) {
++	if (size < 0)
++		return nullptr;
++	auto line = [&](int i, char *to, size_t cap) {
++		Dl_info info = {};
++		auto at = reinterpret_cast<uintptr_t>(buffer[i]);
++		if (!dladdr(buffer[i], &info) || !info.dli_fname)
++			return snprintf(to, cap, "[%p]", buffer[i]);
++		if (info.dli_sname)
++			return snprintf(to, cap, "%s(%s+0x%" PRIxPTR ") [%p]", info.dli_fname, info.dli_sname,
++				at - reinterpret_cast<uintptr_t>(info.dli_saddr), buffer[i]);
++		return snprintf(to, cap, "%s(+0x%" PRIxPTR ") [%p]", info.dli_fname,
++			at - reinterpret_cast<uintptr_t>(info.dli_fbase), buffer[i]);
++	};
++	size_t total = sizeof(char *) * (size + 1);
++	for (int i = 0; i < size; i++)
++		total += line(i, nullptr, 0) + 1;
++	auto out = static_cast<char **>(malloc(total));     // (one block: the caller frees it at once)
++	if (!out)
++		return nullptr;
++	char *text = reinterpret_cast<char *>(out + size + 1), *end = reinterpret_cast<char *>(out) + total;
++	for (int i = 0; i < size; i++) {
++		out[i] = text;
++		text += line(i, text, end - text) + 1;
++	}
++	out[size] = nullptr;
++	return out;
+ }
+ 
+ void backtrace_symbols_fd(void *const *buffer, int size, int fd) {
+diff --git a/options/glibc/generic/gshadow.cpp b/options/glibc/generic/gshadow.cpp
+index f93a47d..2fad932 100644
+--- a/options/glibc/generic/gshadow.cpp
++++ b/options/glibc/generic/gshadow.cpp
+@@ -1,7 +1,8 @@
+ #include <gshadow.h>
+ #include <bits/ensure.h>
+ 
+-int getsgnam_r(const char *, struct sgrp *, char *, size_t, struct sgrp **) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// (the system has no /etc/gshadow: no group is in it)
++int getsgnam_r(const char *, struct sgrp *, char *, size_t, struct sgrp **result) {
++	*result = nullptr;
++	return 0;
+ }
+diff --git a/options/glibc/generic/printf.cpp b/options/glibc/generic/printf.cpp
+index 4abb00d..89550da 100644
+--- a/options/glibc/generic/printf.cpp
++++ b/options/glibc/generic/printf.cpp
+@@ -1,7 +1,90 @@
+ #include <bits/ensure.h>
+ #include <printf.h>
++#include <string.h>
+ 
+-size_t parse_printf_format(const char * __restrict, size_t, int * __restrict) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++size_t parse_printf_format(const char *__restrict format, size_t size, int *__restrict types) {
++	size_t next = 0, count = 0;
++	auto put = [&](size_t at, int type) {
++		if (at < size)
++			types[at] = type;
++		if (at + 1 > count)
++			count = at + 1;
++	};
++	const char *f = format;
++	// N$, if it is there: which argument; otherwise the next one
++	auto place = [&](size_t &at) {
++		const char *p = f;
++		size_t n = 0;
++		while (*p >= '0' && *p <= '9')
++			n = n * 10 + (*p++ - '0');
++		if (p == f || *p != '$' || !n)
++			return false;
++		at = n - 1;
++		f = p + 1;
++		return true;
++	};
++	auto star = [&] {
++		size_t at;
++		f++;
++		if (!place(at))
++			at = next++;
++		put(at, PA_INT);
++	};
++	while (*f) {
++		if (*f++ != '%')
++			continue;
++		size_t at = 0;
++		bool placed = place(at);
++		while (*f && strchr(" +-#0'I", *f))
++			f++;
++		if (*f == '*')
++			star();
++		else
++			while (*f >= '0' && *f <= '9')
++				f++;
++		if (*f == '.') {
++			f++;
++			if (*f == '*')
++				star();
++			else
++				while (*f >= '0' && *f <= '9')
++					f++;
++		}
++		bool l = false, ll = false, h = false, hh = false;
++		for (;; f++) {
++			if (*f == 'h') {
++				hh = h;
++				h = !h;
++			} else if (*f == 'l') {
++				ll = l;
++				l = true;
++			} else if (*f == 'L' || *f == 'q') {
++				ll = true;
++			} else if (*f == 'z' || *f == 'Z' || *f == 't' || *f == 'j') {
++				l = sizeof(size_t) > sizeof(int);
++			} else {
++				break;
++			}
++		}
++		int type;
++		switch (*f) {
++		case 'd': case 'i': case 'o': case 'u': case 'x': case 'X': case 'b': case 'B':
++			type = l ? PA_INT | PA_FLAG_LONG : hh ? PA_CHAR : h ? PA_INT | PA_FLAG_SHORT : PA_INT;
++			break;
++		case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
++			type = ll ? PA_DOUBLE | PA_FLAG_LONG_DOUBLE : PA_DOUBLE;
++			break;
++		case 'c': type = PA_CHAR; break;
++		case 'C': type = PA_WCHAR; break;
++		case 's': type = PA_STRING; break;
++		case 'S': type = PA_WSTRING; break;
++		case 'p': type = PA_POINTER; break;
++		case 'n': type = PA_INT | PA_FLAG_PTR; break;
++		case 0: return count;
++		default: f++; continue;                 // (%%, %m: no argument)
++		}
++		f++;
++		put(placed ? at : next++, type);
++	}
++	return count;
+ }
+diff --git a/options/glibc/generic/resolv.cpp b/options/glibc/generic/resolv.cpp
+index 475cc37..b19d307 100644
+--- a/options/glibc/generic/resolv.cpp
++++ b/options/glibc/generic/resolv.cpp
+@@ -1,36 +1,138 @@
+ #include <resolv.h>
+ #include <bits/ensure.h>
+ #include <mlibc/debug.hpp>
++#include <netdb.h>
++#include <string.h>
++#include <strings.h>
+ 
+-int dn_expand(const unsigned char *, const unsigned char *,
+-		const unsigned char *, char *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// (from musl)
++int dn_expand(const unsigned char *base, const unsigned char *end, const unsigned char *src, char *dest, int space) {
++	const unsigned char *p = src;
++	char *begin = dest;
++	int len = -1;
++	if (p == end || space <= 0)
++		return -1;
++	char *dend = dest + (space > 254 ? 254 : space);
++	// (a loop of references ends by the count)
++	for (int i = 0; i < end - base; i += 2) {
++		if (*p & 0xc0) {
++			if (p + 1 == end)
++				return -1;
++			int j = ((p[0] & 0x3f) << 8) | p[1];
++			if (len < 0)
++				len = p + 2 - src;
++			if (j >= end - base)
++				return -1;
++			p = base + j;
++		} else if (*p) {
++			if (dest != begin)
++				*dest++ = '.';
++			int j = *p++;
++			if (j >= end - p || j >= dend - dest)
++				return -1;
++			while (j--)
++				*dest++ = *p++;
++		} else {
++			*dest = 0;
++			return len < 0 ? p + 1 - src : len;
++		}
++	}
++	return -1;
+ }
+ 
+-int res_query(const char *, int, int, unsigned char *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();	
++// (sysdeps/banana/generic/resolve.cpp: asks the network's name servers)
++int __banana_res_query(const char *name, int type, unsigned char *answer, int cap);
++
++int res_query(const char *name, int cls, int type, unsigned char *answer, int cap) {
++	int n = cls == 1 && answer && cap >= 12 ? __banana_res_query(name, type, answer, cap) : -1;
++	if (n < 12) {
++		h_errno = TRY_AGAIN;
++		return -1;
++	}
++	if ((answer[3] & 15) == 0 && (answer[6] | answer[7]))
++		return n;
++	h_errno = (answer[3] & 15) == 3 ? HOST_NOT_FOUND : NO_DATA;
++	return -1;
+ }
+ 
+ int res_init() {
+-	mlibc::infoLogger() << "mlibc: res_init is a stub!" << frg::endlog;
+ 	return 0;
+ }
+ 
+ int res_ninit(res_state) {
+-	mlibc::infoLogger() << "mlibc: res_ninit is a stub!" << frg::endlog;
+ 	return 0;
+ }
+ 
+ void res_nclose(res_state) {
+-	mlibc::infoLogger() << "mlibc: res_nclose is a stub!" << frg::endlog;
+ 	return;
+ }
+ 
+-int dn_comp(const char *, unsigned char *, int, unsigned char **, unsigned char **) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++namespace {
++// is the name at p in the message (it may refer back) the one in labels?
++bool same_name(const unsigned char *msg, const unsigned char *p, const unsigned char *labels) {
++	for (int hops = 0; hops < 128; hops++) {
++		if ((*p & 0xc0) == 0xc0) {
++			p = msg + ((p[0] & 0x3f) << 8 | p[1]);
++			continue;
++		}
++		if (*p != *labels)
++			return false;
++		if (!*p)
++			return true;
++		if (strncasecmp((const char *)p + 1, (const char *)labels + 1, *p) != 0)
++			return false;
++		labels += *p + 1;
++		p += *p + 1;
++	}
++	return false;
++}
++} // namespace
++
++// ptrs: the message's start, then the names already in it, NULL; the new one is added there
++int dn_comp(const char *name, unsigned char *dst, int space, unsigned char **ptrs, unsigned char **last) {
++	unsigned char labels[256];
++	int n = 0, out = 0;
++	if (!strcmp(name, "."))
++		name = "";
++	while (*name) {
++		size_t l = strcspn(name, ".");
++		if (l < 1 || l > 63 || n + l > 253)
++			return -1;
++		labels[n++] = (unsigned char)l;
++		memcpy(labels + n, name, l);
++		n += l;
++		name += l + (name[l] == '.');
++	}
++	labels[n] = 0;
++	const unsigned char *msg = ptrs ? ptrs[0] : nullptr, *ref = nullptr;
++	int at = 0;
++	for (; labels[at] && !ref; at += ref ? 0 : labels[at] + 1)
++		for (unsigned char **k = msg ? ptrs + 1 : nullptr; k && *k && !ref; k++)
++			for (const unsigned char *p = *k; *p && (*p & 0xc0) == 0 && p - msg < 0x4000; p += *p + 1)
++				if (same_name(msg, p, labels + at)) {
++					ref = p;
++					break;
++				}
++	if (at + (ref ? 2 : 1) > space)
++		return -1;
++	memcpy(dst, labels, at);
++	out = at;
++	if (ref) {
++		dst[out++] = 0xc0 | (ref - msg) >> 8;
++		dst[out++] = (ref - msg) & 255;
++	} else {
++		dst[out++] = 0;
++	}
++	if (msg && last && at && dst - msg < 0x4000) {
++		unsigned char **k = ptrs;
++		while (*k)
++			k++;
++		if (k < last - 1) {
++			k[0] = dst;
++			k[1] = nullptr;
++		}
++	}
++	return out;
+ }
+ 
+ /* Taken from musl */
 diff --git a/options/glibc/generic/shadow.cpp b/options/glibc/generic/shadow.cpp
 index 5447fd3..2ae85ce 100644
 --- a/options/glibc/generic/shadow.cpp
@@ -2570,6 +3148,55 @@ index ccb3725..46954d5 100644
  }
  
  void __fseterr(FILE *file_base) {
+diff --git a/options/glibc/generic/sys-timex.cpp b/options/glibc/generic/sys-timex.cpp
+index 6173399..66a53de 100644
+--- a/options/glibc/generic/sys-timex.cpp
++++ b/options/glibc/generic/sys-timex.cpp
+@@ -1,17 +1,34 @@
+-#include <bits/ensure.h>
++#include <errno.h>
++#include <string.h>
++#include <sys/time.h>
+ #include <sys/timex.h>
++#include <time.h>
++#include <unistd.h>
+ 
+-int adjtimex(struct timex *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// the clock as it is: nothing steers it (the ntp command sets it)
++int clock_adjtime(clockid_t clock, struct timex *t) {
++	if (clock != CLOCK_REALTIME) {
++		errno = EOPNOTSUPP;
++		return -1;
++	}
++	if (t->modes) {
++		errno = geteuid() ? EPERM : EOPNOTSUPP;
++		return -1;
++	}
++	memset(t, 0, sizeof(*t));
++	t->maxerror = t->esterror = 16000000;
++	t->status = STA_UNSYNC;
++	t->precision = 1;
++	t->tolerance = 32768000;
++	t->tick = 10000;
++	gettimeofday(&t->time, nullptr);
++	return TIME_ERROR;
+ }
+ 
+-int clock_adjtime(clockid_t, struct timex *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int adjtimex(struct timex *t) {
++	return clock_adjtime(CLOCK_REALTIME, t);
+ }
+ 
+-int ntp_adjtime(struct timex *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int ntp_adjtime(struct timex *t) {
++	return clock_adjtime(CLOCK_REALTIME, t);
+ }
 diff --git a/options/glibc/include/paths.h b/options/glibc/include/paths.h
 index 81d354a..66ca3e4 100644
 --- a/options/glibc/include/paths.h
@@ -2583,6 +3210,19 @@ index 81d354a..66ca3e4 100644
  #define	_PATH_NOLOGIN	"/etc/nologin"
  #define _PATH_PRESERVE	"/var/lib"
  #define	_PATH_SENDMAIL	"/usr/sbin/sendmail"
+diff --git a/options/glibc/include/sys/timex.h b/options/glibc/include/sys/timex.h
+index 14aa38e..cc36a1b 100644
+--- a/options/glibc/include/sys/timex.h
++++ b/options/glibc/include/sys/timex.h
+@@ -61,6 +61,8 @@ struct timex {
+ };
+ #endif
+ 
++#define TIME_OK 0
++
+ #define ADJ_OFFSET 0x0001
+ #define ADJ_FREQUENCY 0x0002
+ #define ADJ_MAXERROR 0x0004
 diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
 index f5e4d53..f325444 100644
 --- a/options/internal/generic/allocator.cpp
@@ -3585,6 +4225,44 @@ index 930bd3a..6698702 100644
  		case DECIMAL_POINT:
  			return const_cast<char *>(l->numeric.get(DECIMAL_POINT).asString().data());
  		case THOUSEP:
+diff --git a/options/internal/generic/stdlib.cpp b/options/internal/generic/stdlib.cpp
+index 05c03b9..095bc90 100644
+--- a/options/internal/generic/stdlib.cpp
++++ b/options/internal/generic/stdlib.cpp
+@@ -9,9 +9,19 @@
+ 
+ namespace mlibc {
+ 
++void temp_letters(char *at) {
++	static const char letters[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++	static unsigned int count;
++	unsigned long long r = 0;
++	if(mlibc::sysdep_or_enosys<GetEntropy>(&r, sizeof(r)) || !r)
++		r = reinterpret_cast<uintptr_t>(&r) * 2654435761u + __atomic_add_fetch(&count, 1, __ATOMIC_RELAXED) * 7919ull;
++	for(int i = 0; i < 6; i++, r /= 62)
++		at[i] = letters[r % 62];
++}
++
+ int mkostemps(char *pattern, int suffixlen, int flags, int *fd) {
+ 	auto n = strlen(pattern);
+-	if(n < (6 + static_cast<size_t>(suffixlen))) {
++	if(suffixlen < 0 || n < (6 + static_cast<size_t>(suffixlen))) {
+ 		return EINVAL;
+ 	}
+ 
+@@ -23,11 +33,8 @@ int mkostemps(char *pattern, int suffixlen, int flags, int *fd) {
+ 		return EINVAL;
+ 	}
+ 
+-	// TODO: Do an exponential search.
+ 	for(size_t i = 0; i < 999999; i++) {
+-		char sfx = pattern[n - suffixlen];
+-		__ensure(sprintf(pattern + (n - (6 + suffixlen)), "%06zu", i) == 6);
+-		pattern[n - suffixlen] = sfx;
++		temp_letters(pattern + (n - (6 + suffixlen)));
+ 
+ 		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
+ 			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
 index 868c54f..3103d95 100644
 --- a/options/internal/generic/threads.cpp
@@ -3622,6 +4300,34 @@ index 52221ec..35ed2c3 100644
  				errno = ENOSYS; \
  				return (ret); \
  			} \
+diff --git a/options/internal/include/bits/pthread_types.h b/options/internal/include/bits/pthread_types.h
+index 2971496..41cfc78 100644
+--- a/options/internal/include/bits/pthread_types.h
++++ b/options/internal/include/bits/pthread_types.h
+@@ -25,7 +25,7 @@ typedef struct {
+ 	void *__heap_ptr;
+ } pthread_condattr_t;
+ 
+-typedef __mlibc_uintptr pthread_key_t;
++typedef unsigned int pthread_key_t;
+ 
+ typedef struct {
+ 	char __opaque[__MLIBC_THREAD_MUTEX_SIZE];
+diff --git a/options/internal/include/bits/threads.h b/options/internal/include/bits/threads.h
+index 7e5e936..f786746 100644
+--- a/options/internal/include/bits/threads.h
++++ b/options/internal/include/bits/threads.h
+@@ -13,8 +13,8 @@
+ /* values for pthread_mutexattr_{get,set}type(). */
+ #define __MLIBC_THREAD_MUTEX_DEFAULT 0
+ #define __MLIBC_THREAD_MUTEX_NORMAL 0
+-#define __MLIBC_THREAD_MUTEX_ERRORCHECK 1
+-#define __MLIBC_THREAD_MUTEX_RECURSIVE 2
++#define __MLIBC_THREAD_MUTEX_RECURSIVE 1
++#define __MLIBC_THREAD_MUTEX_ERRORCHECK 2
+ 
+ /* values for pthread_mutexattr_{get,set}pshared(). */
+ #define __MLIBC_THREAD_PROCESS_PRIVATE 0
 diff --git a/options/internal/include/mlibc/all-sysdeps.hpp b/options/internal/include/mlibc/all-sysdeps.hpp
 index 545a803..3424d87 100644
 --- a/options/internal/include/mlibc/all-sysdeps.hpp
@@ -3634,6 +4340,18 @@ index 545a803..3424d87 100644
  		return ENOSYS;
  	}
  }
+diff --git a/options/internal/include/mlibc/dlapi.hpp b/options/internal/include/mlibc/dlapi.hpp
+index ca62b29..e791d60 100644
+--- a/options/internal/include/mlibc/dlapi.hpp
++++ b/options/internal/include/mlibc/dlapi.hpp
+@@ -20,6 +20,7 @@ void *__dlapi_resolve(void *, const char *, void *, const char *);
+ void *__dlapi_vdsosym(const char *, const char *);
+ int __dlapi_reverse(const void *, __dlapi_symbol *);
+ int __dlapi_close(void *);
++int __dlapi_info(void *, int, void *);
+ 
+ #if __MLIBC_GLIBC_OPTION
+ #include <dlfcn.h>
 diff --git a/options/internal/include/mlibc/fp-decimal.hpp b/options/internal/include/mlibc/fp-decimal.hpp
 new file mode 100644
 index 0000000..3abddda
@@ -4910,6 +5628,18 @@ index 0000000..6bceb4b
 +} // namespace mlibc::scan
 +
 +#endif // MLIBC_SCANF_HPP
+diff --git a/options/internal/include/mlibc/stdlib.hpp b/options/internal/include/mlibc/stdlib.hpp
+index 5a76264..2a539ac 100644
+--- a/options/internal/include/mlibc/stdlib.hpp
++++ b/options/internal/include/mlibc/stdlib.hpp
+@@ -3,5 +3,7 @@
+ namespace mlibc {
+ 
+ int mkostemps(char *pattern, int suffixlen, int flags, int *fd);
++// six letters nobody can guess, for the XXXXXX of a temporary name
++void temp_letters(char *at);
+ 
+ } // namespace mlibc
 diff --git a/options/internal/include/mlibc/strtofp.hpp b/options/internal/include/mlibc/strtofp.hpp
 index 28858e3..0944bce 100644
 --- a/options/internal/include/mlibc/strtofp.hpp
@@ -5204,6 +5934,18 @@ index 28858e3..0944bce 100644
  }
  
  } // namespace mlibc
+diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
+index bd5bab1..874c08f 100644
+--- a/options/internal/include/mlibc/thread-types.hpp
++++ b/options/internal/include/mlibc/thread-types.hpp
+@@ -214,6 +214,7 @@ struct __mlibc_rwlockattr {
+ 	}
+ 
+ 	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
++	int __mlibc_kind = 0;           // (glibc's: whom to prefer; the lock is fair whatever it says)
+ };
+ 
+ struct __mlibc_once {
 diff --git a/options/internal/include/mlibc/time.hpp b/options/internal/include/mlibc/time.hpp
 index 4dd6671..6f82a7f 100644
 --- a/options/internal/include/mlibc/time.hpp
@@ -6175,6 +6917,62 @@ index 0000000..a5570c4
 +};
 +
 +} // namespace mlibc
+diff --git a/options/linux/generic/fcntl.cpp b/options/linux/generic/fcntl.cpp
+index 9cc2811..81ff3b6 100644
+--- a/options/linux/generic/fcntl.cpp
++++ b/options/linux/generic/fcntl.cpp
+@@ -9,10 +9,12 @@
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
+ 
+-int fallocate(int, int, off_t, off_t) {
+-	mlibc::infoLogger() << "mlibc: fallocate() is a no-op" << frg::endlog;
+-	errno = ENOSYS;
+-	return -1;
++int fallocate(int fd, int mode, off_t offset, off_t size) {
++	if(int e = mode ? EOPNOTSUPP : mlibc::sysdep_or_enosys<Fallocate>(fd, offset, size); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int name_to_handle_at(int dirfd, const char *pathname, struct file_handle *handle, int *mount_id, int flags) {
+@@ -24,8 +26,8 @@ int name_to_handle_at(int dirfd, const char *pathname, struct file_handle *handl
+ }
+ 
+ int open_by_handle_at(int, struct file_handle *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+ 
+ ssize_t splice(int in_fd, off_t *in_off, int out_fd, off_t *out_off, size_t size, unsigned int flags) {
+@@ -38,6 +40,6 @@ ssize_t splice(int in_fd, off_t *in_off, int out_fd, off_t *out_off, size_t size
+ }
+ 
+ ssize_t vmsplice(int, const struct iovec *, size_t, unsigned int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+diff --git a/options/linux/generic/linux-unistd.cpp b/options/linux/generic/linux-unistd.cpp
+index c67db87..47d13cc 100644
+--- a/options/linux/generic/linux-unistd.cpp
++++ b/options/linux/generic/linux-unistd.cpp
+@@ -6,8 +6,8 @@
+ #include <unistd.h>
+ 
+ int vhangup(void) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+ 
+ int syncfs(int fd) {
 diff --git a/options/linux/generic/malloc.cpp b/options/linux/generic/malloc.cpp
 index 065de6c..8db913a 100644
 --- a/options/linux/generic/malloc.cpp
@@ -6195,6 +6993,67 @@ index 065de6c..8db913a 100644
 +		return nullptr;
 +	}
 +	return p;
+ }
+diff --git a/options/linux/generic/sched.cpp b/options/linux/generic/sched.cpp
+index c7db3e0..245520b 100644
+--- a/options/linux/generic/sched.cpp
++++ b/options/linux/generic/sched.cpp
+@@ -37,12 +37,15 @@ int unshare(int flags) {
+ 	return 0;
+ }
+ 
+-int sched_setaffinity(pid_t, size_t, const cpu_set_t *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
++	if(int e = mlibc::sysdep_or_enosys<SetAffinity>(pid, cpusetsize, mask); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int clone(int (*)(void *), void *, int, void *, ...) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+diff --git a/options/linux/generic/sys-fsuid.cpp b/options/linux/generic/sys-fsuid.cpp
+index 653456c..a9e94db 100644
+--- a/options/linux/generic/sys-fsuid.cpp
++++ b/options/linux/generic/sys-fsuid.cpp
+@@ -1,12 +1,12 @@
+ #include <bits/ensure.h>
+ #include <sys/fsuid.h>
++#include <unistd.h>
+ 
++// the id before; here the file system goes by the effective id alone
+ int setfsuid(uid_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	return (int)geteuid();
+ }
+ 
+ int setfsgid(gid_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	return (int)getegid();
+ }
+diff --git a/options/linux/generic/sys-quota.cpp b/options/linux/generic/sys-quota.cpp
+index 27c0e6d..c2159dc 100644
+--- a/options/linux/generic/sys-quota.cpp
++++ b/options/linux/generic/sys-quota.cpp
+@@ -1,7 +1,8 @@
+ #include <bits/ensure.h>
+ #include <sys/quota.h>
++#include <errno.h>
+ 
+ int quotactl(int, const char *, int, caddr_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
  }
 diff --git a/options/linux/include/bits/linux/cpu_set.h b/options/linux/include/bits/linux/cpu_set.h
 index 280d194..0cf4af1 100644
@@ -6222,6 +7081,29 @@ index 280d194..0cf4af1 100644
  #endif /* !__MLIBC_ABI_ONLY */
  
  #ifdef __cplusplus
+diff --git a/options/linux/include/ifaddrs.h b/options/linux/include/ifaddrs.h
+index c57ff3d..5be4e13 100644
+--- a/options/linux/include/ifaddrs.h
++++ b/options/linux/include/ifaddrs.h
+@@ -16,12 +16,14 @@ struct ifaddrs {
+ 	unsigned ifa_flags;
+ 	struct sockaddr *ifa_addr;
+ 	struct sockaddr *ifa_netmask;
+-	/* the man page (and glibc) place `ifa_broadaddr` and `ifa_dstaddr` in a union */
+-	/* TODO: decide whether we should do it, too */
+-	struct sockaddr *ifa_broadaddr;
+-	struct sockaddr *ifa_dstaddr;
++	union {
++		struct sockaddr *ifu_broadaddr;
++		struct sockaddr *ifu_dstaddr;
++	} ifa_ifu;
+ 	void *ifa_data;
+ };
++#define ifa_broadaddr ifa_ifu.ifu_broadaddr
++#define ifa_dstaddr ifa_ifu.ifu_dstaddr
+ 
+ #ifndef __MLIBC_ABI_ONLY
+ 
 diff --git a/options/linux/include/mntent.h b/options/linux/include/mntent.h
 index 284c4b6..71046f9 100644
 --- a/options/linux/include/mntent.h
@@ -6252,7 +7134,7 @@ index a4d2c8f..2a2da2d 100644
  }
  
 diff --git a/options/posix/generic/arpa-inet.cpp b/options/posix/generic/arpa-inet.cpp
-index 403aab5..6d761b4 100644
+index 403aab5..8e4452a 100644
 --- a/options/posix/generic/arpa-inet.cpp
 +++ b/options/posix/generic/arpa-inet.cpp
 @@ -73,66 +73,33 @@ char *inet_ntoa(struct in_addr addr) {
@@ -6338,7 +7220,7 @@ index 403aab5..6d761b4 100644
  
  	if (dest)
  		dest->s_addr = htonl(addr);
-@@ -144,253 +111,144 @@ int inet_aton(const char *string, struct in_addr *dest) {
+@@ -144,261 +111,154 @@ int inet_aton(const char *string, struct in_addr *dest) {
  // ----------------------------------------------------------------------------
  const char *inet_ntop(int af, const void *__restrict src, char *__restrict dst,
  		socklen_t size) {
@@ -6713,9 +7595,25 @@ index 403aab5..6d761b4 100644
 +	return -1;
  }
  
- struct in_addr inet_makeaddr(in_addr_t, in_addr_t) {
+-struct in_addr inet_makeaddr(in_addr_t, in_addr_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// (the classes of before 1993: A, B and C)
++struct in_addr inet_makeaddr(in_addr_t net, in_addr_t host) {
++	uint32_t a = net < 128 ? net << 24 | (host & 0xFFFFFF) : net < 65536 ? net << 16 | (host & 0xFFFF)
++		: net < 0x1000000 ? net << 8 | (host & 0xFF) : net | host;
++	return {htonl(a)};
+ }
+ 
+-in_addr_t inet_netof(struct in_addr) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++in_addr_t inet_netof(struct in_addr in) {
++	uint32_t a = ntohl(in.s_addr);
++	return a >> 31 == 0 ? a >> 24 : a >> 30 == 2 ? a >> 16 : a >> 8;
+ }
 diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
-index 7febd68..b30dcb3 100644
+index 7febd68..1d7d7fc 100644
 --- a/options/posix/generic/lookup.cpp
 +++ b/options/posix/generic/lookup.cpp
 @@ -13,6 +13,8 @@
@@ -6746,7 +7644,7 @@ index 7febd68..b30dcb3 100644
 +		if (family != AF_INET && __banana_resolve6)
 +			n6 = __banana_resolve6(name, ip6, max6, family == AF_UNSPEC, &first6);
 +		if (!have4 && !n6)
-+			return -EAI_NONAME;
++			return EAI_NONAME;
 +		canon_name = frg::string<MemoryAllocator>{name, getAllocator()};
 +		auto add = [&](int fam, const unsigned char *ip, size_t len) {
 +			struct dns_addr_buf addr_buf;
@@ -6766,7 +7664,70 @@ index 7febd68..b30dcb3 100644
  	frg::string<MemoryAllocator> request{getAllocator()};
  
  	int num_q = 1;
-@@ -241,6 +273,8 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+@@ -116,7 +148,7 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+ 	if (serv_count < 0) {
+ 		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
++		return EAI_SERVICE;
+ 	}
+ 
+ 	struct sockaddr_in sin = {};
+@@ -126,13 +158,13 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 	auto nameserver = get_nameserver();
+ 	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+ 	if (fd < 0) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	frg::scope_exit close_fd{[&] {
+@@ -143,7 +175,7 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 			(struct sockaddr*)&sin, sizeof(sin));
+ 	if (sent != request.size()) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	char response[512];
+@@ -162,7 +194,7 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 		ssize_t rlen = recvfrom(fd, response, sizeof(response), 0, nullptr, nullptr);
+ 		if (rlen < 0) {
+ 			mlibc::infoLogger() << "lookup_name_dns(): recvfrom() failed" << frg::endlog;
+-			return -EAI_SYSTEM;
++			return EAI_SYSTEM;
+ 		}
+ 
+ 		if ((size_t)rlen < sizeof(struct dns_header))
+@@ -170,10 +202,10 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 
+ 		auto response_header = reinterpret_cast<struct dns_header*>(response);
+ 		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
++			return EAI_FAIL;
+ 
+ 		if ((ntohs(response_header->flags) & 0xF) == RETURN_NXDOMAIN)
+-			return -EAI_NONAME;
++			return EAI_NONAME;
+ 
+ 		auto it = response + sizeof(struct dns_header);
+ 		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+@@ -235,12 +267,14 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 	}
+ 
+ 	if (fds_ready == 0)
+-		return -EAI_AGAIN;
++		return EAI_AGAIN;
+ 
+ 	return buf.buf.size();
  }
  
  int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
@@ -6775,15 +7736,130 @@ index 7febd68..b30dcb3 100644
  	frg::string<MemoryAllocator> request{getAllocator()};
  
  	int num_q = 1;
-@@ -471,7 +505,7 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
+@@ -259,11 +293,11 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 	if(!inet_ntop(family, addr.data(), addr_str, sizeof(addr_str))) {
+ 		switch(errno) {
+ 			case EAFNOSUPPORT:
+-				return -EAI_FAMILY;
++				return EAI_FAMILY;
+ 			case ENOSPC:
+-				return -EAI_OVERFLOW;
++				return EAI_OVERFLOW;
+ 			default:
+-				return -EAI_FAIL;
++				return EAI_FAIL;
+ 		}
+ 	}
+ 	frg::string<MemoryAllocator> req_str{getAllocator(), addr_str};
+@@ -292,7 +326,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+ 	if (serv_count < 0) {
+ 		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
++		return EAI_SERVICE;
+ 	}
+ 
+ 	struct sockaddr_in sin = {};
+@@ -302,13 +336,13 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 	auto nameserver = get_nameserver();
+ 	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+ 	if (fd < 0) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	frg::scope_exit close_fd{[&] {
+@@ -320,7 +354,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 
+ 	if (sent != request.size()) {
+ 		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
++		return EAI_SYSTEM;
+ 	}
+ 
+ 	char response[256];
+@@ -339,7 +373,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 		ssize_t rlen = recvfrom(fd, response, 256, 0, nullptr, nullptr);
+ 		if (rlen < 0) {
+ 			mlibc::infoLogger() << "lookup_name_dns(): recvfrom() failed" << frg::endlog;
+-			return -EAI_SYSTEM;
++			return EAI_SYSTEM;
+ 		}
+ 
+ 		if ((size_t)rlen < sizeof(struct dns_header))
+@@ -347,7 +381,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 
+ 		auto response_header = reinterpret_cast<struct dns_header*>(response);
+ 		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
++			return EAI_FAIL;
+ 
+ 		auto it = response + sizeof(struct dns_header);
+ 		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+@@ -372,7 +406,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 				case RECORD_PTR: {
+ 					auto ptr_name = read_dns_name(response, it);
+ 					if (ptr_name.size() >= name.size())
+-						return -EAI_OVERFLOW;
++						return EAI_OVERFLOW;
+ 					std::copy(ptr_name.begin(), ptr_name.end(), name.data());
+ 					name.data()[ptr_name.size()] = '\0';
+ 					return 1;
+@@ -391,7 +425,7 @@ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int fam
+ 	}
+ 
+ 	if (fds_ready == 0)
+-		return -EAI_AGAIN;
++		return EAI_AGAIN;
+ 
+ 	return 0;
+ }
+@@ -404,9 +438,9 @@ int lookup_name_hosts(struct lookup_result &buf, const char *name,
+ 			case ENOENT:
+ 			case ENOTDIR:
+ 			case EACCES:
+-				return -EAI_SERVICE;
++				return EAI_SERVICE;
+ 			default:
+-				return -EAI_SYSTEM;
++				return EAI_SYSTEM;
+ 		}
+ 	}
+ 
+@@ -471,9 +505,9 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
  			case ENOENT:
  			case ENOTDIR:
  			case EACCES:
 -				return -EAI_SERVICE;
 +				return 0; // (no such file: the name servers know, or nobody)
  			default:
- 				return -EAI_SYSTEM;
+-				return -EAI_SYSTEM;
++				return EAI_SYSTEM;
  		}
+ 	}
+ 
+@@ -482,11 +516,11 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
+ 	if(!inet_ntop(family, addr.data(), addr_str, sizeof(addr_str))) {
+ 		switch(errno) {
+ 			case EAFNOSUPPORT:
+-				return -EAI_FAMILY;
++				return EAI_FAMILY;
+ 			case ENOSPC:
+-				return -EAI_OVERFLOW;
++				return EAI_OVERFLOW;
+ 			default:
+-				return -EAI_FAIL;
++				return EAI_FAIL;
+ 		}
+ 	}
+ 	int addr_str_len = strlen(addr_str);
 @@ -499,7 +533,7 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
  			*pos++ = '\n';
  			*pos = '\0';
@@ -6798,9 +7874,10 @@ index 7febd68..b30dcb3 100644
  
  		size_t size = end - begin;
 -		if (size >= name.size())
+-			return -EAI_OVERFLOW;
 +		if (size >= name.size()) {
 +			fclose(file);
- 			return -EAI_OVERFLOW;
++			return EAI_OVERFLOW;
 +		}
  		std::copy(begin, end, name.data());
  		name.data()[size] = '\0';
@@ -6811,7 +7888,7 @@ index 7febd68..b30dcb3 100644
  	return 0;
  }
  
-@@ -561,6 +599,19 @@ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
+@@ -561,12 +599,25 @@ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
  }
  
  int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
@@ -6823,7 +7900,7 @@ index 7febd68..b30dcb3 100644
 +		char *end;
 +		scope = isdigit(zone[1]) ? strtoul(zone + 1, &end, 10) : if_nametoindex(zone + 1);
 +		if (!scope || (isdigit(zone[1]) && *end))
-+			return -EAI_NONAME;
++			return EAI_NONAME;
 +		memcpy(bare, name, zone - name);
 +		bare[zone - name] = 0;
 +		name = bare;
@@ -6831,7 +7908,20 @@ index 7febd68..b30dcb3 100644
  	if (family == AF_INET) {
  		in_addr_t addr = 0;
  		int res = inet_pton(AF_INET, name, &addr);
-@@ -586,6 +637,7 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+ 
+ 		if (res <= 0)
+-			return -EAI_NONAME;
++			return EAI_NONAME;
+ 
+ 		struct dns_addr_buf addr_buf;
+ 		addr_buf.family = AF_INET;
+@@ -581,11 +632,12 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+ 		int res = inet_pton(AF_INET6, name, &addr);
+ 
+ 		if (res <= 0)
+-			return -EAI_NONAME;
++			return EAI_NONAME;
+ 
  		struct dns_addr_buf addr_buf;
  		addr_buf.family = AF_INET6;
  		memcpy(&addr_buf.addr, &addr, 16);
@@ -6839,7 +7929,13 @@ index 7febd68..b30dcb3 100644
  
  		buf.buf.push_back(addr_buf);
  		return 1;
-@@ -613,6 +665,7 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+@@ -608,11 +660,12 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+ 	res = inet_pton(AF_INET6, name, &addr6);
+ 
+ 	if (res <= 0)
+-		return -EAI_NONAME;
++		return EAI_NONAME;
+ 
  	struct dns_addr_buf addr_buf;
  	addr_buf.family = AF_INET6;
  	memcpy(&addr_buf.addr, &addr6, 16);
@@ -6848,7 +7944,7 @@ index 7febd68..b30dcb3 100644
  	buf.buf.push_back(addr_buf);
  	return 1;
 diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
-index 198b2ad..951d20c 100644
+index 198b2ad..9ae1935 100644
 --- a/options/posix/generic/netdb.cpp
 +++ b/options/posix/generic/netdb.cpp
 @@ -1,4 +1,5 @@
@@ -6914,6 +8010,31 @@ index 198b2ad..951d20c 100644
  	return buffer;
  }
  
+@@ -264,7 +304,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 	mlibc::service_result serv_buf{getAllocator()};
+ 	int serv_count = mlibc::lookup_serv_by_name(serv_buf, service, protocol, socktype, flags);
+ 	if (serv_count < 0)
+-		return -serv_count;
++		return serv_count;
+ 
+ 	struct mlibc::lookup_result addr_buf;
+ 	int addr_count = 1;
+@@ -272,13 +312,13 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 	if (node) {
+ 		if ((addr_count = mlibc::lookup_name_ip(addr_buf, node, family)) <= 0) {
+ 			if (flags & AI_NUMERICHOST)
+-			       addr_count = -EAI_NONAME;
++			       addr_count = EAI_NONAME;
+ 			else if ((addr_count = mlibc::lookup_name_hosts(addr_buf, node, canon, family)) <= 0)
+ 				addr_count = mlibc::lookup_name_dns(addr_buf, node, canon, family);
+ 		}
+ 
+ 		if (addr_count < 0)
+-			return -addr_count;
++			return addr_count;
+ 		if (!addr_count)
+ 			return EAI_NONAME;
+ 	} else {
 @@ -326,6 +366,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
  					out[k].sa.sin6.sin6_port = htons(serv_buf[j].port);
  					out[k].sa.sin6.sin6_family = AF_INET6;
@@ -6930,7 +8051,7 @@ index 198b2ad..951d20c 100644
  			if (addr_len < sizeof(struct sockaddr_in6))
  				return EAI_FAMILY;
  			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
-@@ -394,6 +434,16 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+@@ -394,10 +434,20 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
  						return EAI_FAIL;
  				}
  			}
@@ -6947,6 +8068,11 @@ index 198b2ad..951d20c 100644
  		}
  
  		if (res < 0)
+-			return -res;
++			return res;
+ 	}
+ 
+ 	if (serv && serv_len) {
 @@ -445,8 +495,8 @@ struct hostent *gethostbyname(const char *name) {
  	frg::string<MemoryAllocator> canon{getAllocator()};
  	int ret = 0;
@@ -6997,6 +8123,19 @@ index 3b81f22..8d340df 100644
  }
  
  int memstream_mem_file::io_read(char *buffer, size_t max_size, size_t *actual_size) {
+diff --git a/options/posix/generic/posix_signal.cpp b/options/posix/generic/posix_signal.cpp
+index 28ac433..e2dc1d8 100644
+--- a/options/posix/generic/posix_signal.cpp
++++ b/options/posix/generic/posix_signal.cpp
+@@ -305,3 +305,8 @@ void psignal(int signum, const char *message) {
+ 	stderr->__io_mode = save_mode;
+ 	funlockfile(stderr);
+ }
++
++// What SIGRTMIN and SIGRTMAX are where a C library keeps some of the real-time
++// signals for itself: programs built elsewhere (Rust's libc crate) ask.
++extern "C" int __libc_current_sigrtmin(void) { return SIGRTMIN; }
++extern "C" int __libc_current_sigrtmax(void) { return SIGRTMAX; }
 diff --git a/options/posix/generic/posix_stdio.cpp b/options/posix/generic/posix_stdio.cpp
 index 04f0fad..4f5f746 100644
 --- a/options/posix/generic/posix_stdio.cpp
@@ -7043,7 +8182,7 @@ index 04f0fad..4f5f746 100644
  
  FILE *fopencookie(void *cookie, const char *__restrict mode, cookie_io_functions_t funcs) {
 diff --git a/options/posix/generic/posix_stdlib.cpp b/options/posix/generic/posix_stdlib.cpp
-index 9a9367a..48fbbfe 100644
+index 9a9367a..2e80bbd 100644
 --- a/options/posix/generic/posix_stdlib.cpp
 +++ b/options/posix/generic/posix_stdlib.cpp
 @@ -124,6 +124,41 @@ long int mrand48(void) {
@@ -7088,31 +8227,324 @@ index 9a9367a..48fbbfe 100644
  // Borrowed from musl
  void srandom(unsigned int seed) {
  	int k;
-@@ -233,6 +268,10 @@ char *realpath(const char *path, char *out) {
- 	if(mlibc::globalConfig().debugPathResolution)
- 		mlibc::infoLogger() << "mlibc realpath(): Called on '" << path << "'" << frg::endlog;
- 	frg::string_view path_view{path};
-+	if(!path_view.size()) {
+@@ -202,7 +237,6 @@ int mkstemps(char *pattern, int suffixlen) {
+ 
+ char *mkdtemp(char *pattern) {
+ 	auto n = strlen(pattern);
+-	__ensure(n >= 6);
+ 	if(n < 6) {
+ 		errno = EINVAL;
+ 		return nullptr;
+@@ -214,9 +248,8 @@ char *mkdtemp(char *pattern) {
+ 		return nullptr;
+ 	}
+ 
+-	// TODO: Do an exponential search.
+ 	for(size_t i = 0; i < 999999; i++) {
+-		__ensure(sprintf(pattern + (n - 6), "%06zu", i) == 6);
++		mlibc::temp_letters(pattern + (n - 6));
+ 		if(int e = mlibc::sysdep_or_enosys<Mkdir>(pattern, S_IRWXU); !e) {
+ 			return pattern;
+ 		}else if(e != EEXIST) {
+@@ -230,210 +263,113 @@ char *mkdtemp(char *pattern) {
+ }
+ 
+ char *realpath(const char *path, char *out) {
+-	if(mlibc::globalConfig().debugPathResolution)
+-		mlibc::infoLogger() << "mlibc realpath(): Called on '" << path << "'" << frg::endlog;
+-	frg::string_view path_view{path};
+-
+-	// In case of the root, the string only contains the null-terminator.
+-	frg::small_vector<char, PATH_MAX, MemoryAllocator> resolv{getAllocator()};
+-	size_t ps;
+-
+-	// If the path is relative, we have to preprend the working directory.
+-	if(path[0] == '/') {
+-		resolv.push_back(0);
+-		ps = 1;
+-	}else{
+-		// Try to getcwd() until the buffer is large enough.
+-		resolv.resize(128);
+-		int saved_errno = errno;
+-		while(true) {
+-			// getcwd could smash errno on failure + resize (ERANGE) + success,
+-			// so we have to save and restore errno in that scenario.
+-			char *ret = getcwd(resolv.data(), resolv.size());
+-			if(ret != nullptr) {
+-				break;
+-			}
++	if(!path) {
++		errno = EINVAL;
++		return nullptr;
++	}
++	if(!*path) {
 +		errno = ENOENT;
 +		return nullptr;
 +	}
- 
- 	// In case of the root, the string only contains the null-terminator.
- 	frg::small_vector<char, PATH_MAX, MemoryAllocator> resolv{getAllocator()};
-@@ -432,7 +471,11 @@ char *realpath(const char *path, char *out) {
- 	}
- 
- 	if(!out)
--		out = reinterpret_cast<char *>(getAllocator().allocate(resolv.size()));
-+		out = reinterpret_cast<char *>(malloc(resolv.size()));
-+	if(!out) {
-+		errno = ENOMEM;
++	if(strlen(path) >= PATH_MAX) {
++		errno = ENAMETOOLONG;
 +		return nullptr;
 +	}
- 	strcpy(out, resolv.data());
+ 
+-			if(errno == ERANGE) {
+-				errno = saved_errno;
+-				resolv.resize(2 * resolv.size());
+-			}else{
++	// The answer so far (empty: the root), and what is left to walk.
++	char done[PATH_MAX], rest[PATH_MAX];
++	size_t n = 0;
++	done[0] = 0;
++	if(path[0] != '/') {
++		if(!getcwd(done, sizeof(done)))
++			return nullptr;
++		n = strlen(done);
++		if(n == 1)
++			n = 0;
++		done[n] = 0;
++	}
++	strcpy(rest, path);
++
++	const char *p = rest;
++	int links = 0;
++	bool dir = true; // what done names, a folder: only that has anything in it
++	while(*p) {
++		if(*p == '/') {
++			if(!dir) {
++				errno = ENOTDIR;
+ 				return nullptr;
+ 			}
++			p++;
++			continue;
+ 		}
+-		frg::string_view cwd_view{resolv.data()};
+-		if(cwd_view == "/") {
+-			// Restore our invariant that we only store the null-terminator for the root.
+-			resolv.resize(1);
+-			resolv[0] = 0;
+-		}else{
+-			resolv.resize(cwd_view.size() + 1);
++		size_t len = strcspn(p, "/");
++		if(len == 1 && p[0] == '.') {
++			p += 1;
++			continue;
+ 		}
+-		ps = 0;
+-	}
+-
+-	// Contains unresolved links as a relative path compared to resolv.
+-	frg::small_vector<char, PATH_MAX, MemoryAllocator> lnk{getAllocator()};
+-	size_t ls = 0;
+-
+-	auto process_segment = [&] (frg::string_view s_view) -> int {
+-		if(mlibc::globalConfig().debugPathResolution)
+-			mlibc::infoLogger() << "mlibc realpath(): resolv is '" << resolv.data() << "'"
+-					<< ", segment is " << s_view.data()
+-					<< ", size: " << s_view.size() << frg::endlog;
+-
+-		if(!s_view.size() || s_view == ".") {
+-			// Keep resolv invariant.
+-			return 0;
+-		}else if(s_view == "..") {
+-			// Remove a single segment from resolv.
+-			if(resolv.size() > 1) {
+-				auto slash = strrchr(resolv.data(), '/');
+-				__ensure(slash); // We never remove the leading sla.
+-				resolv.resize((slash - resolv.data()) + 1);
+-				*slash = 0; // Replace the slash by a null-terminator.
+-			}
+-			return 0;
++		if(len == 2 && p[0] == '.' && p[1] == '.') {
++			while(n && done[--n] != '/')
++				;
++			done[n] = 0;
++			p += 2;
++			continue;
+ 		}
+-
+-		// Append the segment to resolv.
+-		auto rsz = resolv.size();
+-		resolv[rsz - 1] = '/'; // Replace null-terminator by a slash.
+-		resolv.resize(rsz + s_view.size() + 1);
+-		memcpy(resolv.data() + rsz, s_view.data(), s_view.size());
+-		resolv[rsz + s_view.size()] = 0;
+-
+-		// stat() the path to (1) see if it exists and (2) see if it is a link.
+-		if constexpr (!mlibc::IsImplemented<Stat>) {
+-			MLIBC_MISSING_SYSDEP();
+-			return ENOSYS;
++		if(n + 1 + len + 1 > sizeof(done)) {
++			errno = ENAMETOOLONG;
++			return nullptr;
+ 		}
+-		if(mlibc::globalConfig().debugPathResolution)
+-			mlibc::infoLogger() << "mlibc realpath(): stat()ing '"
+-					<< resolv.data() << "'" << frg::endlog;
+-		struct stat st;
+-		if(int e = mlibc::sysdep_or_panic<Stat>(mlibc::fsfd_target::path,
+-				-1, resolv.data(), AT_SYMLINK_NOFOLLOW, &st); e)
+-			return e;
+-
+-		if(S_ISLNK(st.st_mode)) {
+-			if(mlibc::globalConfig().debugPathResolution) {
+-				mlibc::infoLogger() << "mlibc realpath(): Encountered symlink '"
+-					<< resolv.data() << "'" << frg::endlog;
+-			}
+-
+-			if constexpr (!mlibc::IsImplemented<Readlink>) {
+-				MLIBC_MISSING_SYSDEP();
+-				return ENOSYS;
+-			}
+-
+-			ssize_t sz = 0;
+-			char path[512];
+-
+-			if (int e = mlibc::sysdep_or_panic<Readlink>(resolv.data(), path, 512, &sz); e)
+-				return e;
+-
+-			if(mlibc::globalConfig().debugPathResolution) {
+-				mlibc::infoLogger() << "mlibc realpath(): Symlink resolves to '"
+-					<< frg::string_view{path, static_cast<size_t>(sz)} << "'" << frg::endlog;
+-			}
++		size_t was = n;
++		done[n++] = '/';
++		memcpy(done + n, p, len);
++		n += len;
++		done[n] = 0;
++		p += len;
+ 
+-			if (path[0] == '/') {
+-				// Absolute path, replace resolv
+-
+-				// Ignore any trailing '/' so all results will not have one to keep consistency.
+-				while(sz > 1 && path[sz - 1] == '/')
+-					sz -= 1;
+-
+-				resolv.resize(sz + 1);
+-				strncpy(resolv.data(), path, sz);
+-				resolv.data()[sz] = 0;
+-
+-				if(mlibc::globalConfig().debugPathResolution) {
+-					mlibc::infoLogger() << "mlibc realpath(): Symlink is absolute, resolv: '"
+-						<< resolv.data() << "'" << frg::endlog;
+-				}
+-			} else {
+-				// Relative path, revert changes to resolv, prepend to lnk
+-				resolv.resize(rsz);
+-				resolv[rsz - 1] = 0;
+-
+-				auto lsz = lnk.size();
+-				lnk.resize((lsz - ls) + sz + 1);
+-				memmove(lnk.data() + sz, lnk.data() + ls, lsz - ls);
+-				memcpy(lnk.data(), path, sz);
+-				lnk[(lsz - ls) + sz] = 0;
+-
+-				ls = 0;
+-
+-				if(mlibc::globalConfig().debugPathResolution) {
+-					mlibc::infoLogger() << "mlibc realpath(): Symlink is relative, resolv: '"
+-						<< resolv.data() << "' lnk: '"
+-						<< frg::string_view{lnk.data(), lnk.size()} << "'" << frg::endlog;
+-				}
+-			}
++		struct stat st;
++		if(int e = mlibc::sysdep_or_enosys<Stat>(mlibc::fsfd_target::path,
++				-1, done, AT_SYMLINK_NOFOLLOW, &st); e) {
++			errno = e;
++			return nullptr;
+ 		}
+-
+-		return 0;
+-	};
+-
+-	// Each iteration of this outer loop consumes segment of the input path.
+-	// This design avoids copying the input path into lnk;
+-	// the latter could often involve additional allocations.
+-	while(ps < path_view.size()) {
+-		frg::string_view ps_view;
+-		if(auto slash = strchr(path + ps, '/'); slash) {
+-			ps_view = frg::string_view{path + ps, static_cast<size_t>(slash - (path + ps))};
+-		}else{
+-			ps_view = frg::string_view{path + ps, strlen(path) - ps};
++		if(!S_ISLNK(st.st_mode)) {
++			dir = S_ISDIR(st.st_mode);
++			continue;
+ 		}
+-		ps += ps_view.size() + 1;
+ 
+-		// Handle one segment from the input path.
+-		if(int e = process_segment(ps_view); e) {
++		// A link: what it points at comes before what is left.
++		if(++links > 40) {
++			errno = ELOOP;
++			return nullptr;
++		}
++		char to[1024];
++		ssize_t sz = 0;
++		if(int e = mlibc::sysdep_or_enosys<Readlink>(done, to, sizeof(to), &sz); e) {
+ 			errno = e;
+ 			return nullptr;
+ 		}
+-
+-		// This inner loop consumes segments of lnk.
+-		while(ls < lnk.size()) {
+-			frg::string_view ls_view;
+-			if(auto slash = strchr(lnk.data() + ls, '/'); slash) {
+-				ls_view = frg::string_view{lnk.data() + ls, static_cast<size_t>(slash - (lnk.data() + ls))};
+-			}else{
+-				ls_view = frg::string_view{lnk.data() + ls, strlen(lnk.data()) - ls};
+-			}
+-			ls += ls_view.size() + 1;
+-
+-			// Handle one segment from the link
+-			if(int e = process_segment(ls_view); e) {
+-				errno = e;
+-				return nullptr;
+-			}
++		size_t left = strlen(p);
++		if(!sz || static_cast<size_t>(sz) + left + 1 > sizeof(rest)) {
++			errno = sz ? ENAMETOOLONG : ENOENT;
++			return nullptr;
+ 		}
+-
+-		// All of lnk was consumed, reset it
+-		lnk.resize(0);
+-		ls = 0;
++		memmove(rest + sz, p, left + 1);
++		memcpy(rest, to, sz);
++		p = rest;
++		n = to[0] == '/' ? 0 : was;
++		done[n] = 0;
+ 	}
+ 
+-	if(resolv.size() == 1) {
+-		resolv.resize(0);
+-		resolv.push_back('/');
+-		resolv.push_back(0);
++	if(!n) {
++		done[n++] = '/';
++		done[n] = 0;
+ 	}
+-
+-	if(mlibc::globalConfig().debugPathResolution)
+-		mlibc::infoLogger() << "mlibc realpath(): Returns '" << resolv.data() << "'" << frg::endlog;
+-
+-	if(resolv.size() > PATH_MAX) {
+-		errno = ENAMETOOLONG;
++	if(!out)
++		out = reinterpret_cast<char *>(malloc(n + 1));
++	if(!out) {
++		errno = ENOMEM;
+ 		return nullptr;
+ 	}
+-
+-	if(!out)
+-		out = reinterpret_cast<char *>(getAllocator().allocate(resolv.size()));
+-	strcpy(out, resolv.data());
++	memcpy(out, done, n + 1);
  	return out;
  }
-@@ -541,7 +584,7 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
+ 
+@@ -541,7 +477,7 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
  		return -1;
  	}
  
@@ -7121,7 +8553,7 @@ index 9a9367a..48fbbfe 100644
  
  	for(; *++s && *s != ',' && *s != '=';);
  
-@@ -550,6 +593,7 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
+@@ -550,6 +486,7 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
  		// Terminate the token.
  
  		if (*s == '=') {
@@ -7129,7 +8561,7 @@ index 9a9367a..48fbbfe 100644
  			*s = '\0';
  			for (*valuep = ++s; *s && *s != ','; s++);
  
-@@ -569,6 +613,10 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
+@@ -569,6 +506,10 @@ int getsubopt(char **__restrict__ optionp, char *const *__restrict__ keylistp, c
  			return cnt;
  	}
  
@@ -7236,8 +8668,62 @@ index a8ae649..8219f99 100644
  	}
  	return const_cast<char *>(s);
  }
+diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
+index 7e586f2..e34cd11 100644
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -744,7 +744,11 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
+ int pthread_key_create(pthread_key_t *out, void (*destructor)(void *)) {
+ 	SCOPE_TRACE();
+ 
+-	return mlibc::thread_key_create(out, destructor);
++	__mlibc_uintptr key;
++	if (int e = mlibc::thread_key_create(&key, destructor); e)
++		return e;
++	*out = (pthread_key_t)key;
++	return 0;
+ }
+ 
+ int pthread_key_delete(pthread_key_t key) {
+@@ -1475,10 +1479,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
+ 	}
+ }
+ 
+-int pthread_getcpuclockid(pthread_t, clockid_t *) {
+-	mlibc::infoLogger() << "mlibc: pthread_getcpuclockid() always returns ENOENT"
+-			<< frg::endlog;
+-	return ENOENT;
++int pthread_getcpuclockid(pthread_t thread, clockid_t *clock) {
++	if (thread != pthread_self())           // (another thread's: the system has no such clock)
++		return ENOENT;
++	*clock = CLOCK_THREAD_CPUTIME_ID;
++	return 0;
+ }
+ 
+ int pthread_spin_init(pthread_spinlock_t *lock, int) {
+@@ -1534,12 +1539,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
+ 	return 0;
+ }
+ 
+-int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *attr, int kind) {
++	if (kind < 0 || kind > 2)
++		return EINVAL;
++	__mlibc_rwlockattr::from(attr)->__mlibc_kind = kind;
++	return 0;
+ }
+ 
+-int pthread_rwlockattr_getkind_np(const pthread_rwlockattr_t *__restrict, int *__restrict) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int pthread_rwlockattr_getkind_np(const pthread_rwlockattr_t *__restrict attr, int *__restrict kind) {
++	*kind = __mlibc_rwlockattr::from(attr)->__mlibc_kind;
++	return 0;
+ }
 diff --git a/options/posix/generic/services.cpp b/options/posix/generic/services.cpp
-index 2db9ba2..1e49f94 100644
+index 2db9ba2..d3d8e58 100644
 --- a/options/posix/generic/services.cpp
 +++ b/options/posix/generic/services.cpp
 @@ -31,6 +31,37 @@ static int parse_rest(service_buf &buf, char *end, int proto) {
@@ -7278,26 +8764,93 @@ index 2db9ba2..1e49f94 100644
  static int lookup_serv_file_port(service_result &buf, int proto, int port) {
  	auto file = fopen(_PATH_SERVICES, "r");
  	if (!file) {
-@@ -38,7 +69,7 @@ static int lookup_serv_file_port(service_result &buf, int proto, int port) {
+@@ -38,9 +69,9 @@ static int lookup_serv_file_port(service_result &buf, int proto, int port) {
  			case ENOENT:
  			case ENOTDIR:
  			case EACCES:
 -				return -EAI_SERVICE;
 +				return builtin_services(buf, nullptr, proto, port);
  			default:
- 				return -EAI_SYSTEM;
+-				return -EAI_SYSTEM;
++				return EAI_SYSTEM;
  		}
-@@ -102,6 +133,8 @@ static int lookup_serv_file_name(service_result &buf, const char *name,
+ 	}
+ 
+@@ -102,9 +133,11 @@ static int lookup_serv_file_name(service_result &buf, const char *name,
  			case ENOENT:
  			case ENOTDIR:
  			case EACCES:
+-				return -EAI_SERVICE;
 +				if (int n = builtin_services(buf, name, proto, 0); n)
 +					return n;
- 				return -EAI_SERVICE;
++				return EAI_SERVICE;
  			default:
- 				return -EAI_SYSTEM;
+-				return -EAI_SYSTEM;
++				return EAI_SYSTEM;
+ 		}
+ 	}
+ 
+@@ -163,19 +196,19 @@ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+ 			if (!proto)
+ 				proto = IPPROTO_TCP;
+ 			else if (proto != IPPROTO_TCP)
+-				return -EAI_SERVICE;
++				return EAI_SERVICE;
+ 			break;
+ 		case SOCK_DGRAM:
+ 			if (!proto)
+ 				proto = IPPROTO_UDP;
+ 			else if (proto != IPPROTO_UDP)
+-				return -EAI_SERVICE;
++				return EAI_SERVICE;
+ 			break;
+ 		case 0:
+ 			break;
+ 		default:
+ 			if (name)
+-				return -EAI_SERVICE;
++				return EAI_SERVICE;
+ 			buf[0].port = 0;
+ 			buf[0].socktype = socktype;
+ 			buf[0].protocol = proto;
+@@ -188,7 +221,7 @@ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+ 
+ 	if (name) {
+ 		if (!*name)
+-			return -EAI_SERVICE;
++			return EAI_SERVICE;
+ 		port = strtoul(name, &end, 10);
+ 	}
+ 	// The end pointer is a null pointer so the name was a port
+@@ -210,7 +243,7 @@ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+ 	}
+ 
+ 	if (flags & AI_NUMERICSERV)
+-		return -EAI_NONAME;
++		return EAI_NONAME;
+ 
+ 	return lookup_serv_file_name(buf, name, proto);
+ }
+diff --git a/options/posix/generic/spawn.cpp b/options/posix/generic/spawn.cpp
+index 6b0f4a6..e21a257 100644
+--- a/options/posix/generic/spawn.cpp
++++ b/options/posix/generic/spawn.cpp
+@@ -499,3 +499,13 @@ int posix_spawnp(pid_t *__restrict pid, const char *__restrict file,
+ 		char *const argv[], char *const envp[]) {
+ 	return posix_spawn_impl(pid, file, file_actions, attrp, argv, envp, execvpe);
+ }
++
++int posix_spawn_file_actions_addchdir_np(
++    posix_spawn_file_actions_t *__restrict file_actions, const char *__restrict path
++) {
++	return posix_spawn_file_actions_addchdir(file_actions, path);
++}
++
++int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *file_actions, int fildes) {
++	return posix_spawn_file_actions_addfchdir(file_actions, fildes);
++}
 diff --git a/options/posix/generic/sys-mman.cpp b/options/posix/generic/sys-mman.cpp
-index 93b546f..31684ed 100644
+index 93b546f..1f997f2 100644
 --- a/options/posix/generic/sys-mman.cpp
 +++ b/options/posix/generic/sys-mman.cpp
 @@ -124,7 +124,11 @@ int shm_unlink(const char *name) {
@@ -7313,6 +8866,206 @@ index 93b546f..31684ed 100644
  
  	void *window;
  	if(int e = mlibc::sysdep_or_enosys<VmRemap>(pointer, size, new_size, &window); e) {
+@@ -135,8 +139,8 @@ void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
+ }
+ 
+ int remap_file_pages(void *, size_t, int, size_t, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+ 
+ int memfd_create(const char *name, unsigned int flags) {
+diff --git a/options/posix/generic/sys-resource.cpp b/options/posix/generic/sys-resource.cpp
+index 4ec13b1..78f38b6 100644
+--- a/options/posix/generic/sys-resource.cpp
++++ b/options/posix/generic/sys-resource.cpp
+@@ -6,6 +6,8 @@
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
++#include <signal.h>
++#include <unistd.h>
+ 
+ int getpriority(int which, id_t who) {
+ 	int value = 0;
+@@ -55,7 +57,17 @@ int setrlimit(int resource, const struct rlimit *limit) {
+ [[gnu::alias("setrlimit")]] int setrlimit64(int resource, const struct rlimit *limit);
+ #endif /* !__MLIBC_LINUX_OPTION */
+ 
+-int prlimit(pid_t, int, const struct rlimit *, struct rlimit *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int prlimit(pid_t pid, int resource, const struct rlimit *limits, struct rlimit *old) {
++	if (pid && pid != getpid()) {                   // (another process's: not here)
++		errno = kill(pid, 0) == 0 ? EPERM : ESRCH;
++		return -1;
++	}
++	struct rlimit was;
++	if (old && getrlimit(resource, &was) != 0)
++		return -1;
++	if (limits && setrlimit(resource, limits) != 0)
++		return -1;
++	if (old)
++		*old = was;
++	return 0;
+ }
+diff --git a/options/posix/generic/sys-sem.cpp b/options/posix/generic/sys-sem.cpp
+index 0c12883..18d07ba 100644
+--- a/options/posix/generic/sys-sem.cpp
++++ b/options/posix/generic/sys-sem.cpp
+@@ -21,8 +21,8 @@ int semget(key_t key, int n, int fl) {
+ }
+ 
+ int semop(int, struct sembuf *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = ENOSYS;
++	return -1;
+ }
+ 
+ union semun {
+diff --git a/options/posix/generic/sys-socket.cpp b/options/posix/generic/sys-socket.cpp
+index 12c742c..681aa46 100644
+--- a/options/posix/generic/sys-socket.cpp
++++ b/options/posix/generic/sys-socket.cpp
+@@ -7,6 +7,7 @@
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
++#include <time.h>
+ 
+ static_assert(std::is_unsigned_v<sa_family_t>, "sa_family_t must be unsigned!");
+ 
+@@ -127,9 +128,28 @@ ssize_t recvmsg(int fd, struct msghdr *hdr, int flags) {
+ 	return length;
+ }
+ 
+-int recvmmsg(int, struct mmsghdr *, unsigned int, int, struct timespec *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int recvmmsg(int fd, struct mmsghdr *msgs, unsigned int count, int flags, struct timespec *timeout) {
++	struct timespec end = {};
++	if (timeout) {
++		clock_gettime(CLOCK_MONOTONIC, &end);
++		end.tv_sec += timeout->tv_sec;
++		end.tv_nsec += timeout->tv_nsec;
++	}
++	unsigned int n = 0;
++	for (; n < count && n < IOV_MAX; n++) {
++		// (as Linux: the time is looked at after each message)
++		if (n && timeout) {
++			struct timespec now;
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			if ((now.tv_sec - end.tv_sec) * 1000000000ll + now.tv_nsec - end.tv_nsec >= 0)
++				break;
++		}
++		ssize_t k = recvmsg(fd, &msgs[n].msg_hdr, (flags & ~MSG_WAITFORONE) | (n && (flags & MSG_WAITFORONE) ? MSG_DONTWAIT : 0));
++		if (k < 0)
++			return n ? (int)n : -1;
++		msgs[n].msg_len = (unsigned int)k;
++	}
++	return (int)n;
+ }
+ 
+ ssize_t send(int fd, const void *buffer, size_t size, int flags) {
+@@ -174,9 +194,15 @@ ssize_t sendmsg(int fd, const struct msghdr *hdr, int flags) {
+ 	return length;
+ }
+ 
+-int sendmmsg(int, struct mmsghdr *, unsigned int, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int sendmmsg(int fd, struct mmsghdr *msgs, unsigned int count, int flags) {
++	unsigned int n = 0;
++	for (; n < count && n < IOV_MAX; n++) {
++		ssize_t k = sendmsg(fd, &msgs[n].msg_hdr, flags);
++		if (k < 0)
++			return n ? (int)n : -1;
++		msgs[n].msg_len = (unsigned int)k;
++	}
++	return (int)n;
+ }
+ 
+ int setsockopt(int fd, int layer, int number,
+diff --git a/options/posix/generic/sys-uio.cpp b/options/posix/generic/sys-uio.cpp
+index 6d11040..e342a31 100644
+--- a/options/posix/generic/sys-uio.cpp
++++ b/options/posix/generic/sys-uio.cpp
+@@ -23,7 +23,8 @@ ssize_t readv(int fd, const struct iovec *iovs, int iovc) {
+ }
+ 
+ ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
+-	__ensure(iovc);
++	if (!iovc)
++		return 0;
+ 
+ 	ssize_t written = 0;
+ 
+@@ -65,12 +66,40 @@ ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
+ 	return written;
+ }
+ 
+-ssize_t preadv(int, const struct iovec *, int, off_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++ssize_t preadv(int fd, const struct iovec *iovs, int iovc, off_t offset) {
++	if (iovc < 0 || iovc > IOV_MAX) {
++		errno = EINVAL;
++		return -1;
++	}
++	ssize_t done = 0;
++	for (int i = 0; i < iovc; i++) {
++		if (!iovs[i].iov_len)
++			continue;
++		ssize_t n = pread(fd, iovs[i].iov_base, iovs[i].iov_len, offset + done);
++		if (n < 0)
++			return done ? done : -1;
++		done += n;
++		if ((size_t)n < iovs[i].iov_len)
++			break;
++	}
++	return done;
+ }
+ 
+-ssize_t pwritev(int, const struct iovec *, int, off_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++ssize_t pwritev(int fd, const struct iovec *iovs, int iovc, off_t offset) {
++	if (iovc < 0 || iovc > IOV_MAX) {
++		errno = EINVAL;
++		return -1;
++	}
++	ssize_t done = 0;
++	for (int i = 0; i < iovc; i++) {
++		if (!iovs[i].iov_len)
++			continue;
++		ssize_t n = pwrite(fd, iovs[i].iov_base, iovs[i].iov_len, offset + done);
++		if (n < 0)
++			return done ? done : -1;
++		done += n;
++		if ((size_t)n < iovs[i].iov_len)
++			break;
++	}
++	return done;
+ }
+diff --git a/options/posix/generic/sys-wait.cpp b/options/posix/generic/sys-wait.cpp
+index 092790a..7243100 100644
+--- a/options/posix/generic/sys-wait.cpp
++++ b/options/posix/generic/sys-wait.cpp
+@@ -32,10 +32,7 @@ pid_t wait(int *status) {
+ }
+ 
+ pid_t wait3(int *status, int options, struct rusage *rusage) {
+-	(void) rusage;
+-	mlibc::infoLogger() << "\e[31mmlibc: wait3() is not implemented correctly\e[39m"
+-		<< frg::endlog;
+-	return waitpid(-1, status, options);
++	return wait4(-1, status, options, rusage);
+ }
+ 
+ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
 diff --git a/options/posix/generic/termios.cpp b/options/posix/generic/termios.cpp
 index 8b77111..295b063 100644
 --- a/options/posix/generic/termios.cpp
@@ -7330,10 +9083,16 @@ index 8b77111..295b063 100644
  	t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
  	t->c_oflag &= ~OPOST;
 diff --git a/options/posix/generic/time.cpp b/options/posix/generic/time.cpp
-index 5295349..83ab887 100644
+index 5295349..992c4da 100644
 --- a/options/posix/generic/time.cpp
 +++ b/options/posix/generic/time.cpp
-@@ -12,499 +12,269 @@
+@@ -1,3 +1,5 @@
++#include <signal.h>
++#include <unistd.h>
+ #include <ctype.h>
+ #include <errno.h>
+ #include <langinfo.h>
+@@ -12,506 +14,278 @@
  
  namespace {
  
@@ -8053,11 +9812,326 @@ index 5295349..83ab887 100644
  }
  
  size_t strftime_l(char *__restrict s, size_t maxsize, const char *__restrict format, const struct tm *__restrict timeptr, locale_t l) {
+ 	return mlibc::strftime(s, maxsize, format, timeptr, static_cast<mlibc::localeinfo *>(l));
+ }
+ 
+-int clock_getcpuclockid(pid_t, clockid_t *) {
+-	mlibc::infoLogger() << "mlibc: clock_getcpuclockid unconditionally returns ENOSYS" << frg::endlog;
+-	return ENOSYS;
++int clock_getcpuclockid(pid_t pid, clockid_t *clock) {
++	if (pid && pid != getpid())             // (another process's: the system has no such clock)
++		return kill(pid, 0) == 0 || errno == EPERM ? EPERM : ESRCH;
++	*clock = CLOCK_PROCESS_CPUTIME_ID;
++	return 0;
+ }
+diff --git a/options/posix/generic/ucontext.cpp b/options/posix/generic/ucontext.cpp
+index 9413a78..37924bb 100644
+--- a/options/posix/generic/ucontext.cpp
++++ b/options/posix/generic/ucontext.cpp
+@@ -1,19 +1,144 @@
+ #include <ucontext.h>
+-#include <bits/ensure.h>
++#include <signal.h>
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
+ 
+-int getcontext(ucontext_t *) {
+-	__ensure(!"Not implemented!");
+-	__builtin_unreachable();
+-}
+-int setcontext(const ucontext_t *) {
+-	__ensure(!"Not implemented!");
+-	__builtin_unreachable();
+-}
+-void makecontext(ucontext_t *, void (*)(), int, ...) {
+-	__ensure(!"Not implemented!");
+-	__builtin_unreachable();
+-}
+-int swapcontext(ucontext_t *, const ucontext_t *) {
+-	__ensure(!"Not implemented!");
+-	__builtin_unreachable();
++// Contexts, in ucontext_t as glibc fills it: what a function call keeps
++// (and the argument registers, for makecontext), the FPU's control words
++// and the signal mask.
++static_assert(offsetof(ucontext_t, uc_link) == 8 && offsetof(ucontext_t, uc_mcontext) == 40
++	&& offsetof(ucontext_t, uc_mcontext) + offsetof(mcontext_t, fpregs) == 224
++	&& offsetof(ucontext_t, uc_sigmask) == 296 && offsetof(ucontext_t, __fpregs_mem) == 424);
++
++asm(R"(
++.macro SAVE_CONTEXT
++	mov %r8, 40(%rdi)
++	mov %r9, 48(%rdi)
++	mov %r12, 72(%rdi)
++	mov %r13, 80(%rdi)
++	mov %r14, 88(%rdi)
++	mov %r15, 96(%rdi)
++	mov %rdi, 104(%rdi)
++	mov %rsi, 112(%rdi)
++	mov %rbp, 120(%rdi)
++	mov %rbx, 128(%rdi)
++	mov %rdx, 136(%rdi)
++	mov %rcx, 152(%rdi)
++	mov (%rsp), %rcx
++	mov %rcx, 168(%rdi)
++	lea 8(%rsp), %rcx
++	mov %rcx, 160(%rdi)
++	lea 424(%rdi), %rcx
++	mov %rcx, 224(%rdi)
++	fnstenv (%rcx)
++	fldenv (%rcx)
++	stmxcsr 448(%rdi)
++.endm
++.macro LOAD_CONTEXT
++	mov 224(%rdi), %rcx
++	test %rcx, %rcx
++	jz 1f
++	fldenv (%rcx)
++	ldmxcsr 24(%rcx)
++1:	mov 160(%rdi), %rsp
++	mov 128(%rdi), %rbx
++	mov 120(%rdi), %rbp
++	mov 72(%rdi), %r12
++	mov 80(%rdi), %r13
++	mov 88(%rdi), %r14
++	mov 96(%rdi), %r15
++	pushq 168(%rdi)
++	mov 112(%rdi), %rsi
++	mov 136(%rdi), %rdx
++	mov 152(%rdi), %rcx
++	mov 40(%rdi), %r8
++	mov 48(%rdi), %r9
++	mov 104(%rdi), %rdi
++	xor %eax, %eax
++	ret
++.endm
++
++.text
++.globl getcontext
++.type getcontext, @function
++getcontext:
++	SAVE_CONTEXT
++	lea 296(%rdi), %rdx
++	xor %esi, %esi
++	xor %edi, %edi
++	sub $8, %rsp
++	call sigprocmask@PLT
++	add $8, %rsp
++	ret
++.size getcontext, . - getcontext
++
++.globl setcontext
++.type setcontext, @function
++setcontext:
++	push %rdi
++	lea 296(%rdi), %rsi
++	xor %edx, %edx
++	mov $2, %edi
++	call sigprocmask@PLT
++	pop %rdi
++	test %eax, %eax
++	jnz 2f
++	LOAD_CONTEXT
++2:	ret
++.size setcontext, . - setcontext
++
++.globl swapcontext
++.type swapcontext, @function
++swapcontext:
++	SAVE_CONTEXT
++	push %rsi
++	lea 296(%rdi), %rdx
++	add $296, %rsi
++	mov $2, %edi
++	call sigprocmask@PLT
++	pop %rdi
++	test %eax, %eax
++	jnz 3f
++	LOAD_CONTEXT
++3:	ret
++.size swapcontext, . - swapcontext
++
++.type __mlibc_context_end, @function
++.hidden __mlibc_context_end
++.globl __mlibc_context_end
++__mlibc_context_end:
++	mov %rbx, %rsp
++	pop %rdi
++	and $-16, %rsp
++	test %rdi, %rdi
++	jz 4f
++	call setcontext@PLT
++	mov %eax, %edi
++4:	call exit@PLT
++	hlt
++.size __mlibc_context_end, . - __mlibc_context_end
++)");
++
++extern "C" void __mlibc_context_end();
++
++// the function returns to __mlibc_context_end: on to uc_link, or the program's end
++void makecontext(ucontext_t *u, void (*fn)(), int argc, ...) {
++	int over = argc > 6 ? argc - 6 : 0;
++	auto top = reinterpret_cast<uintptr_t>(u->uc_stack.ss_sp) + u->uc_stack.ss_size;
++	top = ((top - 8 * (over + 1)) & ~uintptr_t{15}) - 8;
++	auto sp = reinterpret_cast<unsigned long *>(top);
++	unsigned long *g = u->uc_mcontext.gregs;
++	sp[0] = reinterpret_cast<unsigned long>(&__mlibc_context_end);
++	sp[over + 1] = reinterpret_cast<unsigned long>(u->uc_link);
++	g[REG_RIP] = reinterpret_cast<unsigned long>(fn);
++	g[REG_RBX] = reinterpret_cast<unsigned long>(&sp[over + 1]);
++	g[REG_RSP] = top;
++	static constexpr int regs[6] = {REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_R8, REG_R9};
++	va_list ap;
++	va_start(ap, argc);
++	for (int i = 0; i < argc; i++)
++		(i < 6 ? g[regs[i]] : sp[1 + i - 6]) = va_arg(ap, unsigned long);
++	va_end(ap);
+ }
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415..7d0a5ee 100644
+index 1810415..501aca3 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
-@@ -968,7 +968,6 @@ long sysconf(int number) {
+@@ -1,6 +1,9 @@
+ #include <array>
+ #include <dirent.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <netdb.h>
+ #include <limits.h>
+ #include <optional>
+ #include <pthread.h>
+@@ -73,9 +76,8 @@ size_t confstr(int name, char *buf, size_t len) {
+ 		// We are not glibc, so we can return 0 here.
+ 		return 0;
+ 	} else {
+-		mlibc::infoLogger() << "\e[31mmlibc: confstr() request " << name << " is unimplemented\e[39m"
+-				<< frg::endlog;
+-		__ensure(!"Not implemented");
++		errno = EINVAL;
++		return 0;
+ 	}
+ 
+ 	return snprintf(buf, len, "%s", str) + 1;
+@@ -166,6 +168,10 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
+ 
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::IsImplemented<Execve>, -1);
+ 
++	if(!*file) {
++		errno = ENOENT;
++		return -1;
++	}
+ 	if(strchr(file, '/')) {
+ 		int e = mlibc::sysdep_or_panic<Execve>(file, argv, envp);
+ 		__ensure(e && "sys_execve() is supposed to never return with success");
+@@ -259,18 +265,50 @@ int fexecve(int fd, char *const argv[], char *const envp[]) {
+ 	return 0;
+ }
+ 
+-long fpathconf(int, int name) {
++namespace {
++// what holds for every file here (glibc's answers on ext4)
++long path_limit(int name) {
+ 	switch (name) {
+-	case _PC_NAME_MAX:
+-		return NAME_MAX;
+-	case _PC_FILESIZEBITS:
+-		return FILESIZEBITS;
++	case _PC_LINK_MAX: return 65000;
++	case _PC_MAX_CANON:
++	case _PC_MAX_INPUT: return 255;
++	case _PC_NAME_MAX: return NAME_MAX;
++	case _PC_PATH_MAX: return PATH_MAX;
++	case _PC_PIPE_BUF: return 4096;
++	case _PC_CHOWN_RESTRICTED:
++	case _PC_NO_TRUNC:
++	case _PC_2_SYMLINKS: return 1;
++	case _PC_VDISABLE: return 0;
++	case _PC_FILESIZEBITS: return 64;
++	case _PC_REC_INCR_XFER_SIZE:
++	case _PC_REC_MIN_XFER_SIZE:
++	case _PC_REC_XFER_ALIGN:
++	case _PC_ALLOC_SIZE_MIN: return 4096;
++	case _PC_SYNC_IO:
++	case _PC_ASYNC_IO:
++	case _PC_PRIO_IO:
++	case _PC_SOCK_MAXBUF:
++	case _PC_REC_MAX_XFER_SIZE:
++	case _PC_SYMLINK_MAX: return -1; // (no such limit, or not there: errno stays)
+ 	default:
+-		mlibc::infoLogger() << "missing fpathconf() entry " << name << frg::endlog;
+ 		errno = EINVAL;
+ 		return -1;
+ 	}
+ }
++} // namespace
++
++long fpathconf(int fd, int name) {
++	struct stat st;
++	if(fd < 0) {
++		errno = EBADF;
++		return -1;
++	}
++	if(int e = mlibc::sysdep_or_enosys<Stat>(mlibc::fsfd_target::fd, fd, "", 0, &st); e) {
++		errno = e;
++		return -1;
++	}
++	return path_limit(name);
++}
+ 
+ int fsync(int fd) {
+ 	if(auto e = mlibc::sysdep_or_enosys<Fsync>(fd); e) {
+@@ -450,8 +488,22 @@ int getgroups(int size, gid_t list[]) {
+ }
+ 
+ long gethostid(void) {
+-	mlibc::infoLogger() << "mlibc: " << __FUNCTION__ << " not implemented!" << frg::endlog;
+-	return errno = ENOSYS, -1;
++	// (as glibc: /etc/hostid, or else the address the host's name has, its halves swapped)
++	uint32_t id = 0;
++	if (int fd = open("/etc/hostid", O_RDONLY | O_CLOEXEC); fd >= 0) {
++		ssize_t n = read(fd, &id, sizeof(id));
++		close(fd);
++		if (n == sizeof(id))
++			return static_cast<int32_t>(id);
++	}
++	char name[HOST_NAME_MAX + 1] = "";
++	struct addrinfo hints = {}, *found;
++	hints.ai_family = AF_INET;
++	if (gethostname(name, sizeof(name)) != 0 || !*name || getaddrinfo(name, nullptr, &hints, &found) != 0)
++		return 0;
++	id = reinterpret_cast<struct sockaddr_in *>(found->ai_addr)->sin_addr.s_addr;
++	freeaddrinfo(found);
++	return static_cast<int32_t>(id << 16 | id >> 16);
+ }
+ 
+ static_assert(HOST_NAME_MAX >= _POSIX_HOST_NAME_MAX);
+@@ -611,17 +663,13 @@ int nice(int nice) {
+ 	return new_nice;
+ }
+ 
+-long pathconf(const char *, int name) {
+-	switch (name) {
+-	case _PC_NAME_MAX:
+-		return NAME_MAX;
+-	case _PC_FILESIZEBITS:
+-		return FILESIZEBITS;
+-	default:
+-		mlibc::infoLogger() << "missing pathconf() entry " << name << frg::endlog;
+-		errno = EINVAL;
++long pathconf(const char *path, int name) {
++	struct stat st;
++	if(int e = mlibc::sysdep_or_enosys<Stat>(mlibc::fsfd_target::path, -1, path, 0, &st); e) {
++		errno = e;
+ 		return -1;
+ 	}
++	return path_limit(name);
+ }
+ 
+ int pause(void) {
+@@ -968,7 +1016,6 @@ long sysconf(int number) {
  					return info.totalram * info.mem_unit / mlibc::page_size;
  			}
  #endif
@@ -8065,7 +10139,7 @@ index 1810415..7d0a5ee 100644
  			return 1024;
  		case _SC_AVPHYS_PAGES:
  #if __MLIBC_LINUX_OPTION
-@@ -978,17 +977,14 @@ long sysconf(int number) {
+@@ -978,17 +1025,14 @@ long sysconf(int number) {
  					return info.freeram * info.mem_unit / mlibc::page_size;
  			}
  #endif
@@ -8083,7 +10157,7 @@ index 1810415..7d0a5ee 100644
  			// On linux, it is defined to 25 in most cases, so define it to be 25
  			return 25;
  		case _SC_CLK_TCK:
-@@ -997,10 +993,8 @@ long sysconf(int number) {
+@@ -997,10 +1041,8 @@ long sysconf(int number) {
  			return 1000000;
  		case _SC_NPROCESSORS_CONF:
  			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
@@ -8094,6 +10168,27 @@ index 1810415..7d0a5ee 100644
  			return 8;
  		default:
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf() call is not implemented, number: " << number << "\e[39m" << frg::endlog;
+@@ -1546,14 +1588,15 @@ int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
+ 	return 0;
+ }
+ 
+-int getdomainname(char *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int getdomainname(char *name, size_t len) {
++	static const char none[] = "(none)";            // (as Linux without one)
++	memcpy(name, none, len < sizeof(none) ? len : sizeof(none));
++	return 0;
+ }
+ 
+ int setdomainname(const char *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	errno = geteuid() ? EPERM : ENOSYS;
++	return -1;
+ }
+ 
+ int getresuid(uid_t *ruid, uid_t *euid, uid_t *suid) {
 diff --git a/options/posix/include/bits/posix/posix_stdlib.h b/options/posix/include/bits/posix/posix_stdlib.h
 index 3bb01f3..886d082 100644
 --- a/options/posix/include/bits/posix/posix_stdlib.h
@@ -8110,6 +10205,20 @@ index 3bb01f3..886d082 100644
  long jrand48(unsigned short __s[3]);
  char *initstate(unsigned int __seed, char *__state, size_t __size);
  char *setstate(char *__state);
+diff --git a/options/posix/include/dlfcn.h b/options/posix/include/dlfcn.h
+index 063820b..2a06c0b 100644
+--- a/options/posix/include/dlfcn.h
++++ b/options/posix/include/dlfcn.h
+@@ -18,7 +18,9 @@
+ #define RTLD_DL_SYMENT 1
+ #define RTLD_DL_LINKMAP 2
+ 
++#define RTLD_DI_LMID 1
+ #define RTLD_DI_LINKMAP 2
++#define RTLD_DI_ORIGIN 6
+ 
+ #ifdef __cplusplus
+ extern "C" {
 diff --git a/options/posix/include/mlibc/lookup.hpp b/options/posix/include/mlibc/lookup.hpp
 index a64805a..665003f 100644
 --- a/options/posix/include/mlibc/lookup.hpp
@@ -8123,7 +10232,7 @@ index a64805a..665003f 100644
  
  struct lookup_result {
 diff --git a/options/posix/include/netdb.h b/options/posix/include/netdb.h
-index c4cfded..aa05a41 100644
+index c4cfded..265b102 100644
 --- a/options/posix/include/netdb.h
 +++ b/options/posix/include/netdb.h
 @@ -23,7 +23,7 @@
@@ -8135,6 +10244,84 @@ index c4cfded..aa05a41 100644
  
  #if defined(_GNU_SOURCE)
  #define NI_IDN 32
+@@ -35,20 +35,20 @@
+ #define NI_MAXHOST 1025
+ #endif /* defined(_DEFAULT_SOURCE) */
+ 
+-#define EAI_AGAIN 1
+-#define EAI_BADFLAGS 2
+-#define EAI_FAIL 3
+-#define EAI_FAMILY 4
+-#define EAI_MEMORY 5
+-#define EAI_NONAME 6
+-#define EAI_SERVICE 7
+-#define EAI_SOCKTYPE 8
+-#define EAI_SYSTEM 9
+-#define EAI_OVERFLOW 10
++#define EAI_AGAIN (-3)
++#define EAI_BADFLAGS (-1)
++#define EAI_FAIL (-4)
++#define EAI_FAMILY (-6)
++#define EAI_MEMORY (-10)
++#define EAI_NONAME (-2)
++#define EAI_SERVICE (-8)
++#define EAI_SOCKTYPE (-7)
++#define EAI_SYSTEM (-11)
++#define EAI_OVERFLOW (-12)
+ 
+ #if defined(_GNU_SOURCE)
+-#define EAI_NODATA 11
+-#define EAI_ADDRFAMILY 12
++#define EAI_NODATA (-5)
++#define EAI_ADDRFAMILY (-9)
+ #endif /* defined(_GNU_SOURCE) */
+ 
+ #if defined(_DEFAULT_SOURCE) || (defined(__MLIBC_XOPEN) && __MLIBC_XOPEN < 700)
+diff --git a/options/posix/include/spawn.h b/options/posix/include/spawn.h
+index 5085571..7643a11 100644
+--- a/options/posix/include/spawn.h
++++ b/options/posix/include/spawn.h
+@@ -69,6 +69,11 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *__file_actions
+ 		int __fildes);
+ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *__restrict __file_actions,
+ 		int __fildes, const char *__restrict __path, int __oflag, mode_t __mode);
++/* (their names in glibc and musl) */
++int posix_spawn_file_actions_addchdir_np(
++    posix_spawn_file_actions_t *__restrict __file_actions, const char *__restrict __path
++);
++int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *__file_actions, int __fildes);
+ int posix_spawn_file_actions_addchdir(
+     posix_spawn_file_actions_t *__restrict __file_actions, const char *__restrict __path
+ );
+diff --git a/options/posix/include/sys/time.h b/options/posix/include/sys/time.h
+index 45e0255..03f2909 100644
+--- a/options/posix/include/sys/time.h
++++ b/options/posix/include/sys/time.h
+@@ -8,9 +8,7 @@
+ #include <bits/posix/posix_sys_time.h>
+ #include <abi-bits/suseconds_t.h>
+ 
+-#if defined(_DEFAULT_SOURCE) || (__MLIBC_POSIX1 && !__MLIBC_POSIX2024)
+ #include <abi-bits/time.h>
+-#endif /* defined(_DEFAULT_SOURCE) || (__MLIBC_POSIX1 && !__MLIBC_POSIX2024) */
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -26,13 +24,12 @@ struct timezone {
+ 
+ #ifndef __MLIBC_ABI_ONLY
+ 
+-#if defined(_DEFAULT_SOURCE) || (__MLIBC_POSIX1 && !__MLIBC_POSIX2024)
++/* (always there, as in glibc) */
+ int gettimeofday(struct timeval *__restrict __result, void *__restrict __unused);
+ 
+ int getitimer(int __which, struct itimerval *__curr_value);
+ int setitimer(int __which, const struct itimerval *__new_value,
+ 	struct itimerval *__old_value);
+-#endif /* defined(_DEFAULT_SOURCE) || (__MLIBC_POSIX1 && !__MLIBC_POSIX2024) */
+ 
+ #if defined(_DEFAULT_SOURCE)
+ int settimeofday(const struct timeval *__result, const struct timezone *__zone);
 diff --git a/options/posix/include/termios.h b/options/posix/include/termios.h
 index 41381e8..5a84531 100644
 --- a/options/posix/include/termios.h
@@ -8149,6 +10336,29 @@ index 41381e8..5a84531 100644
  int tcdrain(int __fd);
  int tcflow(int __fd, int __action);
  int tcflush(int __fd, int __queue_selector);
+diff --git a/options/posix/include/unistd.h b/options/posix/include/unistd.h
+index d72ddf3..1d6110d 100644
+--- a/options/posix/include/unistd.h
++++ b/options/posix/include/unistd.h
+@@ -129,8 +129,18 @@ extern "C" {
+ #define _PC_NO_TRUNC		7
+ #define _PC_VDISABLE		8
+ 
++#define _PC_SYNC_IO 9
++#define _PC_ASYNC_IO 10
++#define _PC_PRIO_IO 11
++#define _PC_SOCK_MAXBUF 12
+ #define _PC_FILESIZEBITS 13
++#define _PC_REC_INCR_XFER_SIZE 14
++#define _PC_REC_MAX_XFER_SIZE 15
++#define _PC_REC_MIN_XFER_SIZE 16
++#define _PC_REC_XFER_ALIGN 17
++#define _PC_ALLOC_SIZE_MIN 18
+ #define _PC_SYMLINK_MAX 19
++#define _PC_2_SYMLINKS 20
+ 
+ /* MISSING: remaining _SC_macros */
+ #define _SC_ARG_MAX 0
 diff --git a/options/posix/musl-generic-regex/glob.c b/options/posix/musl-generic-regex/glob.c
 index 411f6a8..309bfab 100644
 --- a/options/posix/musl-generic-regex/glob.c
@@ -8308,6 +10518,47 @@ index cf503ee..90eca56 100644
  	if (object->hashStyle == HashStyle::systemV) {
  		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
  		Elf64_Word num_buckets = hash_table[0];
+diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
+index 106916a..5fe92f6 100644
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -1077,6 +1077,36 @@ int __dlapi_close(void *) {
+ 	return 0;
+ }
+ 
++// dlinfo: a loaded object's link_map, its folder, its namespace (there is one)
++extern "C" [[ gnu::visibility("default") ]]
++int __dlapi_info(void *handle, int request, void *info) {
++	for (auto object : initialRepository->loadedObjects) {
++		if (object != handle)
++			continue;
++		if (request == RTLD_DI_LMID) {
++			*static_cast<long *>(info) = 0;
++			return 0;
++		}
++		if (request == RTLD_DI_LINKMAP) {
++			*static_cast<LinkMap **>(info) = &object->linkMap;
++			return 0;
++		}
++		if (request == RTLD_DI_ORIGIN) {
++			frg::string_view path{object->path.data(), object->path.size()};
++			auto slash = path.find_last('/');
++			size_t n = slash == size_t(-1) ? 0 : slash ? slash : 1;
++			auto out = static_cast<char *>(info);
++			memcpy(out, path.data(), n);
++			out[n] = 0;
++			return 0;
++		}
++		lastError = "dlinfo: an unknown request";
++		return -1;
++	}
++	lastError = "dlinfo: not a loaded object";
++	return -1;
++}
++
+ #endif
+ 
+ extern "C" [[ gnu::visibility("default") ]]
 diff --git a/scripts/own-malloc.ld b/scripts/own-malloc.ld
 new file mode 100644
 index 0000000..5785461

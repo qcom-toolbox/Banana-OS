@@ -85,12 +85,13 @@ fi
 
 # what mlibc has not and the SDK's library has, built into mlibc itself (its
 # static and shared libraries alike): iconv (extra/iconv.c, the SDK's own:
-# UTF-8, ASCII, Latin-1, UTF-16, UTF-32), syscall() with <sys/syscall.h>
+# UTF-8, ASCII, Latin-1, UTF-16, UTF-32), gettext without catalogs
+# (extra/libintl.c), syscall() with <sys/syscall.h>
 # (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
 # number; extra/syscall.c does the few the SDK does, the rest fail with
 # ENOSYS), and mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones)
 mkdir -p "$SRC/sysdeps/banana/include/sys"
-cp "$D/extra/iconv.h" "$SRC/sysdeps/banana/include/iconv.h"
+cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
 {
     echo "/* made by ports/mlibc/build.sh from <asm/unistd_64.h> */"
     echo "#ifndef _SYS_SYSCALL_H"
@@ -106,7 +107,7 @@ cp "$D/extra/iconv.h" "$SRC/sysdeps/banana/include/iconv.h"
     echo "#endif"
     echo "#endif"
 } > "$SRC/sysdeps/banana/include/sys/syscall.h"
-for x in iconv syscall uchar16; do
+for x in iconv libintl syscall uchar16; do
     cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
 done
 
@@ -129,9 +130,9 @@ cp -r "$KH/linux" "$KH/asm" "$KH/asm-generic" "$SYSROOT/include/"
 mkdir -p "$SYSROOT/include/banana"
 cp "$B/syscall.h" "$SYSROOT/include/banana/syscall.h"
 
-# (extra/: iconv.h and <sys/syscall.h>, installed; mbrtoc16 / c16rtomb
+# (extra/: iconv.h, libintl.h and <sys/syscall.h>, installed; mbrtoc16 / c16rtomb
 # declared in <uchar.h>)
-cp "$SRC/sysdeps/banana/include/iconv.h" "$SYSROOT/include/iconv.h"
+cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SYSROOT/include/"
 cp "$SRC/sysdeps/banana/include/sys/syscall.h" "$SYSROOT/include/sys/syscall.h"
 # (<syscall.h>, glibc's and musl's name for it too - htop)
 printf '#include <sys/syscall.h>\n' > "$SYSROOT/include/syscall.h"

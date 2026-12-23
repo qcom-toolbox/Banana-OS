@@ -246,7 +246,7 @@ way the SDK links an app.
 
   The VM test runs it after the rest (38 commands).
 
-- **The same answers as glibc.** `test/same.c` asks the C library about 1,800
+- **The same answers as glibc.** `test/same.c` asks the C library about 1,900
   questions (numbers read and printed, `scanf`, strings, wide characters,
   patterns, dates, `getopt`, letters beyond ASCII, streams, files, tables,
   locales) and prints what it says; the VM test compares that with the
@@ -271,6 +271,24 @@ way the SDK links an app.
   - `glob` does `{a,b}`; `inet_aton`, `inet_pton` and `inet_ntop` take and
     write what glibc's do; `strerror` has every error's text; `lrand48`,
     `nrand48`, `lcong48`, `a64l` and `l64a` are there.
+- **The same answers as Linux for paths.** `same paths` asks 30 calls about 19
+  paths that cannot be used, or only just (`""`, `file/`, `file/x`, a link to
+  nothing, links in a circle, `folder/..`), and `same folders` reads a folder
+  while it changes. The answers come from the kernel and from here:
+  - `common.hpp`'s `banana::Path` makes every path the calls take: `""` is
+    ENOENT (the kernel takes it for the current folder), `~` is a name like
+    any other (the kernel takes it for the home folder: it goes there as
+    `./~`), names over 255 and paths over 511 letters are ENAMETOOLONG.
+  - `realpath` follows links itself, 40 at most.
+  - A folder is read through its descriptor (`fs_fdattr` 6 and 7): the
+    kernel notes its entries once, at the first read, laid out as
+    `getdents64`'s; `seekdir` and `rewinddir` go by them.
+  - The umask is the kernel's to keep (`proc_cred` 7), so a program started
+    has its parent's; `open` and `mkdir` give the mode asked for, less that.
+  - What a descriptor may do is settled when it is opened (`fs_write_opened`):
+    `open("x", O_CREAT | O_WRONLY, 0400)` can be written to, as `cp` and git do.
+  On a system without these (before December 23, 2026) the two parts are
+  skipped and the older ways used.
 - **A thread made with the system's own call** (`__banana->thread_create`, as
   apps do) gets mlibc's record of a thread too: without it `errno` in such a
   thread stopped the program.

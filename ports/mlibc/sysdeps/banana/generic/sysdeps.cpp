@@ -67,6 +67,8 @@ long long realtime_ns() {
 void __banana_dir_closed(int fd);
 bool __banana_dir_rewind(int fd);
 
+mode_t __banana_umask();        // (files.cpp)
+
 namespace mlibc {
 
 // mlibc's own messages (what it fell back to, what it lacks): on stderr only
@@ -140,39 +142,46 @@ int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
 	return 0;
 }
 
-int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd) {
+int Sysdeps<Open>::operator()(const char *name, int flags, mode_t mode, int *fd) {
+	banana::Path p{name};
+	if (p.e)
+		return p.e;
+	const char *path = p.s;
 	int f = 0;
 	int acc = flags & O_ACCMODE;
 	if (acc == O_RDONLY || acc == O_RDWR) f |= BANANA_O_READ;
 	if (acc == O_WRONLY || acc == O_RDWR) f |= BANANA_O_WRITE;
-	if (flags & O_CREAT) f |= BANANA_O_CREATE;
+	if ((flags & O_CREAT) && !(flags & O_DIRECTORY)) f |= BANANA_O_CREATE;
 	if (flags & O_TRUNC) f |= BANANA_O_TRUNC;
 	if (flags & O_APPEND) f |= BANANA_O_APPEND;
 	if (flags & O_NOCTTY) f |= BANANA_O_NOCTTY;
 	banana_stat_t st;
 	int there = __banana->stat(path, &st) == 0;
-	if (flags & O_DIRECTORY) {
-		if (!there) return ENOENT;
-		if (!st.is_dir) return ENOTDIR;
-	}
-	if ((flags & O_CREAT) && (flags & O_EXCL) && there)
+	if ((flags & O_DIRECTORY) && there && !st.is_dir)
+		return ENOTDIR;
+	// (a link itself counts: one that points nowhere is there too)
+	bool excl = (flags & O_CREAT) && (flags & O_EXCL);
+	if ((flags & O_CREAT) && *path && path[strlen(path) - 1] == '/')
+		return EISDIR;               // ("x/" is no file's name)
+	if (excl && there)
 		return EEXIST;
+	banana_ustat_t us;
+	if ((excl || (flags & O_NOFOLLOW)) && BANANA_HAS(__banana, fs_ustat) && __banana->fs_ustat(path, 0, &us) == 0) {
+		if (excl)
+			return EEXIST;
+		if (S_ISLNK(us.mode))
+			return flags & O_DIRECTORY ? ENOTDIR : ELOOP;
+	}
 	int r = __banana->open(path, f);
 	if (r < -1)
 		return -r;
 	if (r < 0)
 		return why_not(path);
-	// (as the SDK's library: only the others' read bits follow mode, the
-	// owner keeps read and write - an open(O_CREAT) without a mode passes
-	// whatever is there)
+	// (the system made it 0644; the descriptor writes whatever the mode says)
 	if ((flags & O_CREAT) && !there && BANANA_HAS(__banana, fs_fdattr)) {
-		mode_t um = 022;
-		sysdep<Umask>(022, &um);
-		mode_t old;
-		sysdep<Umask>(um, &old);
-		mode_t m = 0600 | (mode & ~um & 044);
-		if (m != 0644)
-			__banana->fs_fdattr(r, 1, m, 0);
+		mode_t left = mode & ~__banana_umask() & 07777;
+		if (left != 0644)
+			__banana->fs_fdattr(r, 1, left, 0);
 	}
 	if ((flags & O_CLOEXEC) && BANANA_HAS(__banana, fd_fcntl))
 		__banana->fd_fcntl(r, F_SETFD, FD_CLOEXEC);
@@ -212,8 +221,16 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offse
 		return 0;
 	}
 	long r = __banana->seek(fd, offset, whence);
-	if (r < 0)
-		return r < -1 ? (int)-r : ESPIPE;
+	if (r < 0) {
+		banana_ustat_t st;
+		if (whence == SEEK_SET && BANANA_HAS(__banana, fs_fdattr) && __banana->fs_fdattr(fd, 7, offset, 0) == 0) {
+			*new_offset = offset;    // (a folder: rewinddir, seekdir)
+			return 0;
+		}
+		if (r < -1)
+			return (int)-r;
+		return __banana->fs_fdstat(fd, &st) == 0 ? EINVAL : ESPIPE;
+	}
 	*new_offset = r;
 	return 0;
 }
@@ -319,19 +336,16 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH))) {
 		if (banana::is_ufd(fd))
 			return __banana_ufd_stat(fd, out);
+		if (fd == AT_FDCWD && fsfdt != fsfd_target::fd)
+			return sysdep<Stat>(fsfd_target::path, AT_FDCWD, ".", 0, out);
 		r = __banana->fs_fdstat(fd, &st);
 		if (r < 0)
 			return fd_stat_other(fd, out);  // a pipe, a terminal, a socket...
 	} else {
-		char full[1024];
-		const char *p = path;
-		if (fsfdt != fsfd_target::path) {
-			if (!banana::at_path(fd, path, full, sizeof(full)))
-				return path ? EBADF : EFAULT;
-			p = full;
-		}
-		if (!p)
-			return EFAULT;
+		banana::Path full{fsfdt == fsfd_target::path ? AT_FDCWD : fd, path};
+		if (full.e)
+			return full.e;
+		const char *p = full.s;
 		if (!strncmp(p, "/dev/", 5) && dev_stat(p, out) == 0)
 			return 0;
 		r = __banana->fs_ustat(p, !(flags & AT_SYMLINK_NOFOLLOW), &st);
@@ -355,10 +369,8 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 }
 
 int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
-	char full[1024];
-	if (!banana::at_path(dirfd, path, full, sizeof(full)))
-		return path ? EBADF : EFAULT;
-	return sysdep<Open>(full, flags, mode, fd);
+	banana::Path full{dirfd, path};
+	return full.e ? full.e : sysdep<Open>(full.s, flags, mode, fd);
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {

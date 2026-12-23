@@ -20,6 +20,7 @@ typedef struct {
     char     exe[128];
     int      nice;                  /* -20 .. 19 */
     uint64_t sigblk, sigign, sigcgt; /* the main thread's mask; the ignored, caught signals */
+    uint32_t umask;
 } procfs_proc_t;
 /* the first open descriptor of process pid from fd on, and what it is in
  * out (a path, "pipe:[N]"...); -1: no more, -13: not for who asks to see */

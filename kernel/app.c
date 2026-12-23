@@ -226,6 +226,7 @@ typedef struct {
      * and groups (fs/fs.c checks them) - and the real and saved ids */
     fs_cred_t cred;
     uint32_t  ruid, suid, rgid, sgid;
+    uint32_t  umask;           /* what its C library leaves out of a new file's permissions; the programs it starts get it too */
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
     int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table; 2 also starts as System V */
     uintptr_t at_phdr;         /* (ABI 2: its program headers where loaded, for the auxiliary vector) */
@@ -862,9 +863,9 @@ static int gpu_path_ok(const char* path, int flags) {
     return 0;
 }
 
-/* why nothing is at path: -ENOTDIR when a part before its end is a file, else
- * what the caller says */
-static int not_there(const char* path, int other) { return fs_through_file(path) ? -20 : other; }
+/* why nothing is at path: -ENOTDIR when a part before its end is a file,
+ * -ELOOP when its links go round in circles, else what the caller says */
+static int not_there(const char* path, int other) { int e = fs_through_file(path); return e ? e : other; }
 
 static app_proc_t* proc_by_pid(int pid);
 /* a number for an open description that has no file: the same each time it
@@ -976,6 +977,7 @@ static int a_open(const char* path, int flags) {
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) return proc_open(p, pp, flags, 0);
     }
+    if ((flags & BANANA_O_CREATE) && path[strlen(path) - 1] == '/') return -21;     /* ("x/" is no file's name) */
     int didx = fs_find_dir(path);
     if (didx >= 0) {
         /* a folder: a descriptor that knows where it is (read: EISDIR) */
@@ -1225,7 +1227,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     if (!ff || !ff->used) return -1;
     if (f->flags & KF_APPEND) f->pos = ff->size;
     if (len > 0xFFFFFFFFul - f->pos) return -27;       /* EFBIG */
-    if (fs_write_at(f->fidx, f->pos, buf, (uint32_t)len) != 0) return -1;
+    if (fs_write_opened(f->fidx, f->pos, buf, (uint32_t)len) != 0) return -1;
     f->pos += (uint32_t)len;
     breathe(p, 0);
     return (long)len;
@@ -1834,8 +1836,12 @@ static int a_remove(const char* path) {
     return fs_find_dir(path) >= 0 ? -1 : 0;
 }
 
-static int a_mkdir(const char* path) { return path && fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? -13 : path ? not_there(path, -1) : -1; }
-static int a_rename(const char* a, const char* b) { return a && b && fs_move(a, b) >= 0 ? 0 : fs_perm_error() ? -13 : a && b ? not_there(a, not_there(b, -1)) : -1; }
+static int a_mkdir(const char* path) {
+    if (!path || !*path) return path ? -2 : -14;
+    if (fs_name_used(path)) return -17;                                   /* EEXIST */
+    return fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? -13 : not_there(path, -2);
+}
+static int a_rename(const char* a, const char* b) { return a && b ? fs_rename(a, b) : -14; }
 
 static int a_stat(const char* path, banana_stat_t* st) {
     if (!path || !st) return -1;
@@ -1852,6 +1858,7 @@ static int a_stat(const char* path, banana_stat_t* st) {
         }
     }
     int f = fs_find_file(path);
+    if (f >= 0 && !fs_access_entry(0, f, 0)) return -1;
     if (f >= 0) { st->size = fs_file_info(f)->size; st->is_dir = 0; return 0; }
     if (fs_find_dir(path) >= 0) { st->size = 0; st->is_dir = 1; return 0; }
     return -1;
@@ -1920,7 +1927,7 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
         }
     }
     fs_stat_t st;
-    if (fs_stat(path, follow, &st) != 0) return fs_errno(path);
+    if (fs_stat(path, follow, &st) != 0) return not_there(path, -2);
     if (!fs_access_entry(st.is_dir, st.index, 0)) return -13;     /* (a folder on the way not searchable) */
     ustat_fill(u, &st);
     return 0;
@@ -1977,22 +1984,22 @@ static int a_fs_chmod(const char* path, unsigned int mode) {
     if (!path) return -14;
     if (fs_chmod(path, mode & 07777u) == 0) return 0;
     fs_stat_t st;
-    return fs_stat(path, 1, &st) != 0 ? -2 : fs_perm_error() ? -13 : -1;     /* (FAT: no modes - EPERM) */
+    return fs_stat(path, 1, &st) != 0 ? not_there(path, -2) : !fs_access_entry(st.is_dir, st.index, 0) ? -13 : -1;     /* (not its owner, FAT: no modes - EPERM) */
 }
 
 static int a_fs_chown(const char* path, int uid, int gid) {
     if (!path) return -14;
     if (fs_chown(path, uid, gid) == 0) return 0;
     fs_stat_t st;
-    return fs_stat(path, 1, &st) != 0 ? -2 : -1;
+    return fs_stat(path, 1, &st) != 0 ? not_there(path, -2) : !fs_access_entry(st.is_dir, st.index, 0) ? -13 : -1;
 }
 
 static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!target || !linkpath) return -14;
-    fs_stat_t st;
-    if (fs_stat(linkpath, 0, &st) == 0) return -17;                       /* EEXIST */
+    if (!*target || !*linkpath) return -2;
+    if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    return fs_perm_error() ? -13 : -2;
+    return fs_perm_error() ? -13 : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -2013,6 +2020,7 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
     }
     fs_stat_t st;
     if (fs_stat(path, 0, &st) != 0) return not_there(path, -2);
+    if (!fs_access_entry(st.is_dir, st.index, 0)) return -13;
     if (!st.is_link) return -22;                                          /* EINVAL: not a link */
     char t[FS_PATH_LEN];
     int n = fs_readlink(path, t, sizeof(t));
@@ -2087,20 +2095,30 @@ static int a_fs_utimes(const char* path, int follow, long long atime, long long 
 static int a_fs_link(const char* oldpath, const char* newpath) {
     if (!oldpath || !newpath) return -14;
     int rc = fs_link(oldpath, newpath);
-    return rc >= 0 ? 0 : rc;
+    return rc >= 0 ? 0 : rc == -2 ? not_there(oldpath, not_there(newpath, -2)) : rc;
 }
 
 static int a_fs_unlink(const char* path, int dir) {
     if (!path || !*path) return -2;
     fs_stat_t st;
+    char p[FS_PATH_LEN];                                                  /* (a slash at the end: not through a link) */
+    kstrlcpy(p, path, sizeof(p));
+    size_t n = strlen(p), whole = n;
+    while (n > 1 && p[n - 1] == '/') p[--n] = 0;
+    path = p;
     if (fs_stat(path, 0, &st) != 0) return not_there(path, -2);
+    const char* leaf = strrchr(p, '/');
+    leaf = leaf ? leaf + 1 : p;
     if (dir) {
         if (!st.is_dir) return -20;                                       /* ENOTDIR */
+        if (!strcmp(leaf, "..")) return -39;
+        if (!*leaf || !strcmp(leaf, ".")) return *leaf ? -22 : -16;       /* EINVAL, EBUSY (/) */
         int d[1], f[1];
         if (fs_list_dirs(path, d, 1) > 0 || fs_list_files(path, f, 1) > 0) return -39;   /* ENOTEMPTY */
         fs_delete(path, 1);
     } else {
         if (st.is_dir) return -21;                                        /* EISDIR */
+        if (n < whole) return -20;                                        /* ("file/") */
         fs_delete(path, 0);
     }
     fs_stat_t again;
@@ -2123,8 +2141,119 @@ static int a_fs_fdpath(int fd, char* buf, int cap) {
     return n;
 }
 
+/* one entry of a folder, laid out as Linux's getdents64 does */
+typedef struct {
+    uint64_t ino;
+    int64_t  off;                  /* where the next one starts */
+    uint16_t len;                  /* this one, name and all: a multiple of 8 */
+    uint8_t  type;                 /* the mode's type bits, >> 12 (DT_*) */
+    char     name[];
+} __attribute__((packed)) kdirent_t;
+
+static uint32_t dent_put(char* at, uint32_t pos, const char* name, uint64_t ino, uint32_t type) {
+    uint32_t n = (uint32_t)strlen(name), len = (uint32_t)(sizeof(kdirent_t) + n + 1 + 7) & ~7u;
+    if (at) {
+        kdirent_t* e = (kdirent_t*)(at + pos);
+        memset(e, 0, len);
+        e->ino = ino;
+        e->off = pos + len;
+        e->len = (uint16_t)len;
+        e->type = (uint8_t)type;
+        memcpy(e->name, name, n + 1);
+    }
+    return pos + len;
+}
+
+/* all of an open folder's entries, into f->mem: what is made or deleted while
+ * a program goes through them moves none of them. 0 or -errno */
+static int dir_read_in(kfile_t* f) {
+    uint32_t need = 0;
+    char* at = NULL;
+    if (!strncmp(f->path, "/proc", 5) && (!f->path[5] || f->path[5] == '/')) {
+        char pp[FS_PATH_LEN], nm[256];
+        for (int pass = 0; pass < 2; pass++) {
+            banana_ustat_t u;
+            proc_ustat(&u, f->path, 2, 0);
+            uint32_t pos = dent_put(at, dent_put(at, 0, ".", u.ino, 4), "..", 1, 4);
+            int is_dir;
+            for (int i = 0; procfs_entry(f->path, i, nm, sizeof(nm), &is_dir) == 1; i++) {
+                ksnprintf(pp, sizeof(pp), "%s/%s", f->path, nm);
+                int k = procfs_kind(pp);
+                proc_ustat(&u, pp, k ? k : is_dir ? 2 : 1, 0);
+                if (at && dent_put(NULL, pos, nm, 0, 0) > need) break;     /* (a process started since) */
+                pos = dent_put(at, pos, nm, u.ino, u.mode >> 12 & 15);
+            }
+            if (at) { f->mem = at; f->mem_len = pos; return 0; }
+            need = pos;
+            if (!(at = (char*)kmalloc(need))) return -12;
+        }
+    }
+    int d = fs_find_dir(f->path), up;
+    if (d < 0) return -2;
+    char parent[FS_PATH_LEN];
+    ksnprintf(parent, sizeof(parent), "%s/..", f->path);
+    if ((up = fs_find_dir(parent)) < 0) up = d;
+    int* idx = (int*)kmalloc(FS_LIST_MAX * sizeof(int) * 2);
+    if (!idx) return -12;
+    int* fi = idx + FS_LIST_MAX;
+    int nd = fs_list_dirs(f->path, idx, FS_LIST_MAX), nf = fs_list_files(f->path, fi, FS_LIST_MAX);
+    if (nd > FS_LIST_MAX) nd = FS_LIST_MAX;
+    if (nf > FS_LIST_MAX) nf = FS_LIST_MAX;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t pos = dent_put(at, dent_put(at, 0, ".", (uint64_t)d * 2 + 1, 4), "..", (uint64_t)up * 2 + 1, 4);
+        for (int i = 0; i < nd; i++) pos = dent_put(at, pos, fs_get_dir(idx[i])->name, (uint64_t)idx[i] * 2 + 1, 4);
+        for (int i = 0; i < nf; i++) {
+            fs_file_t* e = fs_file_info(fi[i]);
+            int ino = fi[i];                                 /* (the same for all its names: as a_fs_fdstat) */
+            for (int j = at ? e->lnext : -1; j >= 0 && j != fi[i]; j = fs_file_info(j)->lnext) if (j < ino) ino = j;
+            pos = dent_put(at, pos, e->name, (uint64_t)ino * 2 + 2, (fs_file_mode(fi[i]) & FS_S_IFMT) >> 12);
+        }
+        if (at) { f->mem = at; f->mem_len = pos; break; }
+        if (!(at = (char*)kmalloc(pos))) break;
+    }
+    kfree(idx);
+    return at ? 0 : -12;
+}
+
+/* the next entries of an open folder, as many as fit: their bytes, 0 at its end */
+static int dir_entries(kfile_t* f, char* buf, long long cap) {
+    if (cap < 0 || !uok(buf, (size_t)cap)) return -14;
+    if (cap > 0x100000) cap = 0x100000;
+    if (!f->mem) {
+        int e = dir_read_in(f);
+        if (e) return e;
+        f->pos = 0;
+    }
+    uint32_t at = f->pos, end = at;
+    while (end < f->mem_len && end + ((kdirent_t*)(f->mem + end))->len - at <= (uint32_t)cap) end += ((kdirent_t*)(f->mem + end))->len;
+    if (end == at) return at < f->mem_len ? -22 : 0;          /* (EINVAL: no room for one) */
+    memcpy(buf, f->mem + at, end - at);
+    f->pos = end;
+    return (int)(end - at);
+}
+
+/* back to where an entry said the next one starts (0: from the start, and read again) */
+static int dir_seek(kfile_t* f, long long to) {
+    if (!to) {
+        char* m = f->mem;
+        f->mem = NULL;
+        f->mem_len = f->pos = 0;
+        kfree(m);
+        return 0;
+    }
+    uint32_t at = 0;
+    while (f->mem && at < f->mem_len && at < to) at += ((kdirent_t*)(f->mem + at))->len;
+    if (at != to) return -22;
+    f->pos = at;
+    return 0;
+}
+
+/* what: 1 mode, 2 owner and group, 3 and 4 times, 5 length; of a folder, 6:
+ * its next entries, into the buffer a of b bytes, 7: back to the place a */
 static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     HOLD(h, fd);
+    if (h && h->type == KF_DIR && what == 6) return dir_entries(h, (char*)(uintptr_t)a, b);
+    if (h && h->type == KF_DIR && what == 7) return dir_seek(h, a);
 #ifdef __x86_64__
     if (h && h->type == KF_SHM) {
         if (what != 5) return what >= 1 && what <= 4 ? 0 : -22;      /* (its mode, owner, times: none to keep) */
@@ -2140,7 +2269,7 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (what == 5) {                                                      /* ftruncate: the length a */
         if (!(h->flags & KF_WRITE)) return -22;                           /* EINVAL (Linux's) */
         if (a < 0 || a > 0xFFFFFFFFll) return a < 0 ? -22 : -27;          /* EFBIG */
-        return fs_truncate(h->fidx, (uint32_t)a) == 0 ? 0 : -5;           /* EIO */
+        return fs_truncate_opened(h->fidx, (uint32_t)a) == 0 ? 0 : -5;    /* EIO */
     }
     return -22;
 }
@@ -2203,7 +2332,7 @@ static int a_getcwd(char* buf, int size) {
 
 static int a_chdir(const char* path) {
     int d = path ? fs_find_dir(path) : -1;
-    if (d < 0) return -1;
+    if (d < 0) return !path ? -14 : fs_find_file(path) >= 0 ? -20 : not_there(path, -2);
     if (!fs_access_entry(1, d, 1)) return -13;
     fs_cd(path);
     return 0;
@@ -2343,7 +2472,7 @@ static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
 static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     if (!path || !o || !uok(o, sizeof(*o))) return -14;
     banana_stat_t st;
-    if (a_stat(path, &st) != 0) return -2;
+    if (a_stat(path, &st) != 0) return not_there(path, -2);
     char abs[FS_PATH_LEN * 2];
     if (path[0] == '/') kstrlcpy(abs, path, sizeof(abs));
     else {
@@ -3654,6 +3783,7 @@ static int kcmd_stopping(app_proc_t* p) {
 
 static void creds_become(app_proc_t* p, uint32_t uid);
 
+/* ... and op 7: ids[0] is its umask from now on (~0: only asked), the old one is returned */
 static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
     app_proc_t* p = cur();
     if (!p) return -1;
@@ -3666,6 +3796,12 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         ids[0] = p->ruid; ids[1] = p->cred.uid; ids[2] = p->suid;
         ids[3] = p->rgid; ids[4] = p->cred.gid; ids[5] = p->sgid;
         return 0;
+    case 7: {
+        if (!n) return -22;
+        uint32_t was = p->umask;
+        if (ids[0] != ~0u) p->umask = ids[0] & 0777u;
+        return (int)was;
+    }
     case BANANA_CRED_GROUPS: {
         int k = 0;
         for (int i = 0; i < p->cred.ngroups; i++) { if ((unsigned)k < n) ids[k] = p->cred.groups[i]; k++; }
@@ -4291,6 +4427,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
         o->sigblk = t->msig.blocked;
         o->sigign = o->sigcgt = 0;
+        o->umask = t->umask;
         for (int s = 1; s <= 64; s++) {
             if (t->sig_disp[s] == BANANA_SIG_IGNORE) o->sigign |= 1ull << (s - 1);
             else if (t->sig_disp[s] == BANANA_SIG_CATCH) o->sigcgt |= 1ull << (s - 1);
@@ -5150,7 +5287,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
                 r->rax = 0;
                 done = 1;
             } else if (k) {                          /* (not there: what a_fs_ustat says) */
-                r->rax = (uint64_t)(k == 3 ? -20 : -2);
+                r->rax = (uint64_t)(k == 3 ? -20 : k == 4 ? -40 : -2);
                 done = 1;
             }
         } else {
@@ -6089,6 +6226,7 @@ static int a_proc_fork(void) {
     c->own_task = 1;
     c->cred = p->cred;
     c->ruid = p->ruid; c->suid = p->suid; c->rgid = p->rgid; c->sgid = p->sgid;
+    c->umask = p->umask;
     c->modern = p->modern;
     c->abi = p->abi;
     c->daemon = p->daemon;
@@ -6201,12 +6339,15 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     char** kenv = NULL;
     int argc = 0, envc = 0, rc = copy_strv(argv, &kargv, &argc);
     if (!rc) rc = copy_strv(envp, &kenv, &envc);
-    char file[256];
+    char file[FS_PATH_LEN];
     kstrlcpy(file, path, sizeof(file));
     /* #!: the interpreter runs, given the script (up to 4 levels) */
     for (int depth = 0; !rc; depth++) {
         int fi = fs_find_file(file);
         if (fi < 0) { rc = fs_find_dir(file) >= 0 ? -13 : -2; break; }       /* EACCES, ENOENT */
+        /* chmod +x - but not asked of a program with the SDK's older library:
+         * that gives the files it makes no such right, whatever is asked */
+        if (p->abi && !fs_access_entry(0, fi, 1)) { rc = -13; break; }
         fs_file_t* f = fs_get_file(fi);
         if (!f || !f->loaded || !f->content) { rc = -5; break; }
         const char* c = (const char*)f->content;
@@ -8174,6 +8315,7 @@ static void creds_inherit(app_proc_t* p, const app_proc_t* parent) {
         p->ruid = parent->ruid; p->suid = parent->suid;
         p->rgid = parent->rgid; p->sgid = parent->sgid;
     } else creds_become(p, session_uid());
+    p->umask = parent ? parent->umask : 022;
 }
 
 /* the slots an app is being prepared in (prepare): not marked used until

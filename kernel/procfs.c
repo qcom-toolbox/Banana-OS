@@ -373,8 +373,8 @@ static void gen_pid_stat(sb_t* s, const procfs_proc_t* p) {
 }
 static void gen_pid_status(sb_t* s, const procfs_proc_t* p) {
     const banana_procinfo_t* i = &p->i;
-    sb_printf(s, "Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\n",
-              i->name, state_name(state_of(i)), i->pid, i->pid, i->ppid);
+    sb_printf(s, "Name:\t%s\nUmask:\t0%u%u%u\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\n",
+              i->name, p->umask >> 6 & 7, p->umask >> 3 & 7, p->umask & 7, state_name(state_of(i)), i->pid, i->pid, i->ppid);
     sb_printf(s, "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nFDSize:\t256\n",
               p->ruid, p->euid, p->euid, p->euid, p->rgid, p->egid, p->egid, p->egid);
     sb_printf(s, "VmPeak:\t%8llu kB\nVmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nThreads:\t%u\nSigPnd:\t%016llx\n",

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* What GNU libstdc++.a - built against glibc on the build machine - calls
  * that mlibc does not have under those names (ports/mlibc, banana-mlibc-c++
- * links it): its "gnu" locale model's C locale, gettext without catalogs,
+ * links it): its "gnu" locale model's C locale,
  * futexes through syscall(), and a few glibc-internal names. Not a second
  * C library: everything else is mlibc's. (After ports/llvm/compat.c, which
  * does the same over the SDK's own library.) */
@@ -166,10 +166,6 @@ long double __wrap_strtold_l(const char *s, char **e, locale_t l) {
 }
 
 /* no message catalogs */
-char *gettext(const char *s) { return (char *)s; }
-char *dgettext(const char *d, const char *s) { (void)d; return (char *)s; }
-char *bindtextdomain(const char *d, const char *p) { (void)d; (void)p; return "/"; }
-char *bind_textdomain_codeset(const char *d, const char *c) { (void)d; return (char *)(c ? c : "UTF-8"); }
 
 /* (iconv: in libc.a, extra/iconv.c) */
 

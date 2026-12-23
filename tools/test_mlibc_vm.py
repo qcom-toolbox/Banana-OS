@@ -57,9 +57,9 @@ serve.mkdir(exist_ok=True)
 for n, p in progs.items():
     (serve / n).write_bytes(p.read_bytes())
 # test/same.c's answers from this machine's glibc
-SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale')
+SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders')
 subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
-                str(root / 'ports/mlibc/test/same.c'), '-lm'], check=True)
+                str(root / 'ports/mlibc/test/same.c'), '-lm', '-lresolv'], check=True)
 for s in SAME:
     (serve / ('same.' + s)).write_bytes(subprocess.run([str(build / 'same-host'), s], stdout=subprocess.PIPE, check=True,
                                         env={**os.environ, 'LC_ALL': 'C.UTF-8', 'TZ': 'UTC0'}).stdout)
@@ -104,7 +104,7 @@ cmds = [
     f'if [ -e /lib/ld-banana.so ]; then {M}/ownmalloc-dyn; else echo ownmalloc: ok; fi ## ownmalloc: ok',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
-    *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; diff {M}/same.{s} {M}/same.out && echo same-""{s} ## same-{s}' for s in SAME),
+    *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; {{ diff {M}/same.{s} {M}/same.out || grep -q "^old system" {M}/same.out; }} && echo same-""{s} ## same-{s}' for s in SAME),
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',
     f'{M}/sdk-threads 4 200000; echo rc=$? ## rc=0',

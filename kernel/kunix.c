@@ -158,7 +158,7 @@ int kunix_connect(kfile_t* f, const void* sa, int len, const kucred_t* me) {
     uint32_t id = 0;
     if (path[0]) {
         int idx = fs_find_file(path);
-        if (idx < 0) return fs_perm_error() ? -E_ACCES : fs_find_dir(path) >= 0 ? -E_CONNREFUSED : -E_NOENT;
+        if (idx < 0) { int e = fs_through_file(path); return e ? e : fs_find_dir(path) >= 0 ? -E_CONNREFUSED : -E_NOENT; }
         if (!fs_access_entry(0, idx, 2)) return -E_ACCES;
         id = fs_socket_id(idx);
         if (!id) return -E_CONNREFUSED;              /* (not a socket, or one of before the machine started) */

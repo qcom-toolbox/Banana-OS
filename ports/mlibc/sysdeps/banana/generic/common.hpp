@@ -30,8 +30,21 @@ inline bool exists(const char *path) {
 	return path && __banana->stat(path, &st) == 0;
 }
 
-// a path relative to dirfd, made absolute (AT_FDCWD or an absolute path:
-// as it is); false if it cannot be
-bool at_path(int dirfd, const char *path, char *out, size_t cap);
+// the longest path the system takes, its end included (FS_PATH_LEN)
+constexpr size_t path_max = 512;
+
+// path (relative to dirfd) as the system is to be given it: "" names nothing
+// (the system reads it as the current folder), "~" is a name like any other
+// (it reads that as the home folder). 0, or an errno
+int at_path(int dirfd, const char *path, char *out, size_t cap);
+// a descriptor's own path
+int fd_path(int fd, char *out, size_t cap);
+
+struct Path {
+	char s[path_max];
+	int e;
+	explicit Path(const char *path) : e{at_path(-100 /* AT_FDCWD */, path, s, sizeof(s))} { }
+	Path(int dirfd, const char *path) : e{at_path(dirfd, path, s, sizeof(s))} { }
+};
 
 } // namespace banana

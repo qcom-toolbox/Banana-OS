@@ -19,26 +19,38 @@
 
 namespace banana {
 
-bool at_path(int dirfd, const char *path, char *out, size_t cap) {
-	if (!path)
-		return false;
-	if (dirfd == AT_FDCWD || path[0] == '/') {
-		if (strlen(path) >= cap)
-			return false;
-		strcpy(out, path);
-		return true;
-	}
+int fd_path(int fd, char *out, size_t cap) {
 	if (!BANANA_HAS(__banana, fs_fdpath))
-		return false;
-	int n = __banana->fs_fdpath(dirfd, out, (int)cap);
-	if (n <= 0 || (size_t)n + 1 + strlen(path) >= cap)
-		return false;
+		return EBADF;
+	int n = __banana->fs_fdpath(fd, out, (int)cap);
+	return n < 0 ? err(n, EBADF) : n == 0 ? EBADF : 0;
+}
+
+int at_path(int dirfd, const char *path, char *out, size_t cap) {
+	if (!path)
+		return EFAULT;
 	if (!path[0])
-		return true;
-	if (out[n - 1] != '/')
+		return ENOENT;
+	size_t n = 0, l = strlen(path);
+	if (dirfd != AT_FDCWD && path[0] != '/') {
+		if (int e = fd_path(dirfd, out, cap); e)
+			return e;
+		n = strlen(out);
+		if (out[n - 1] != '/' && n + 1 < cap)
+			out[n++] = '/';
+	} else if (path[0] == '~') {
+		out[n++] = '.';
 		out[n++] = '/';
-	strcpy(out + n, path);
-	return true;
+	}
+	if (n + l >= cap)
+		return ENAMETOOLONG;
+	memcpy(out + n, path, l + 1);
+	for (size_t i = 0, c = 0; i < l; i++) {
+		c = path[i] == '/' ? 0 : c + 1;
+		if (c > 255)
+			return ENAMETOOLONG;
+	}
+	return 0;
 }
 
 } // namespace banana
@@ -49,7 +61,8 @@ using banana::err;
 
 constexpr int TCGETS = 0x5401, TCSETS = 0x5402;
 
-// the folders opened for reading (opendir): the descriptor and how far
+// folders the system does not read as descriptors (/dev/fd; all of them on an
+// older one): the descriptor and how far
 struct Dir {
 	int fd = -1;
 	int index = 0;
@@ -77,11 +90,20 @@ Dir *dir_of(int fd) {
 	return nullptr;
 }
 
-mode_t g_umask = 022;
+// the umask: the system keeps it, for the programs this one starts (an older
+// one does not: it is 022 again in each)
+int g_umask = -1;
 
 } // namespace
 
-mode_t __banana_umask() { return g_umask; }
+mode_t __banana_umask() {
+	if (g_umask < 0) {
+		unsigned ask = ~0u;
+		int r = BANANA_HAS(__banana, proc_cred) ? __banana->proc_cred(7, &ask, sizeof(ask)) : -1;
+		g_umask = r < 0 ? 022 : r;
+	}
+	return (mode_t)g_umask;
+}
 
 namespace mlibc {
 
@@ -91,36 +113,34 @@ int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
 	// (/dev/fd: a descriptor of / stands for it - ls /dev/fd/, bash's tests)
 	if (int e = sysdep<Open>(devfd ? "/" : path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, &fd); e)
 		return e;
-	Dir *d = dir_of(-1);
-	if (!d) {
-		__banana->close(fd);
-		return EMFILE;
-	}
-	d->fd = fd;
-	d->index = 0;
-	d->synth = devfd ? 2 : 0;
-	d->next = 0;
 	if (devfd) {
+		Dir *d = dir_of(-1);
+		if (!d) {
+			__banana->close(fd);
+			return EMFILE;
+		}
+		d->fd = fd;
+		d->index = d->next = 0;
+		d->synth = 2;
 		strcpy(d->path, "/dev/fd");
-		*handle = fd;
-		return 0;
 	}
-	if (!banana::at_path(AT_FDCWD, path, d->path, sizeof(d->path))) {
-		d->fd = -1;
-		__banana->close(fd);
-		return ENAMETOOLONG;
-	}
-	if (path[0] != '/' && BANANA_HAS(__banana, fs_fdpath))
-		__banana->fs_fdpath(fd, d->path, sizeof(d->path));
 	*handle = fd;
 	return 0;
 }
 
 int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, size_t *bytes_read) {
 	Dir *d = dir_of(handle);
+	if (!d && BANANA_HAS(__banana, fs_fdattr)) {
+		int r = __banana->fs_fdattr(handle, 6, (long long)(uintptr_t)buffer, (long long)max_size);
+		if (r >= 0) {
+			*bytes_read = (size_t)r;
+			return 0;
+		}
+		if (r != -9)
+			return -r;
+	}
 	if (!d) {
-		// a folder opened with open / openat, read through fdopendir (grep -r,
-		// find's fts): known from here on by its path
+		// an older system: one entry a call, by the folder's path
 		banana_fdinfo_t fi;
 		if (!BANANA_HAS(__banana, fd_info) || __banana->fd_info(handle, &fi) != 0)
 			return EBADF;
@@ -178,8 +198,9 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 
 // what file system a path or descriptor is on (df, gnulib's fts)
 int Sysdeps<Statfs>::operator()(const char *path, struct statfs *s) {
-	if (!path)
-		return EFAULT;
+	banana::Path p{path};
+	if (p.e)
+		return p.e;
 	memset(s, 0, sizeof(*s));
 	s->f_bsize = s->f_frsize = 4096;
 	s->f_namelen = 255;
@@ -193,9 +214,9 @@ int Sysdeps<Statfs>::operator()(const char *path, struct statfs *s) {
 		return 0;
 	}
 	banana_statfs_t b;
-	int r = __banana->fs_statfs(path, &b);
+	int r = __banana->fs_statfs(p.s, &b);
 	if (r < 0)
-		return r == -2 ? ENOENT : r == -14 ? EFAULT : EIO;
+		return err(r);
 	s->f_type = (long)b.type;
 	s->f_bsize = s->f_frsize = (long)b.bsize;
 	s->f_blocks = (unsigned long)b.blocks;
@@ -405,29 +426,33 @@ int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 }
 
 int Sysdeps<Chdir>::operator()(const char *path) {
-	if (__banana->chdir(path) == 0)
-		return 0;
-	return banana::exists(path) ? ENOTDIR : ENOENT;
+	banana::Path p{path};
+	if (p.e)
+		return p.e;
+	int r = __banana->chdir(p.s);
+	return r == 0 ? 0 : err(r, banana::exists(p.s) ? ENOTDIR : ENOENT);
 }
 
 int Sysdeps<Fchdir>::operator()(int fd) {
-	char p[512];
-	if (!banana::at_path(fd, "", p, sizeof(p)))
-		return EBADF;
+	char p[banana::path_max];
+	if (int e = banana::fd_path(fd, p, sizeof(p)); e)
+		return e;
 	return sysdep<Chdir>(p);
 }
 
-int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
+int Sysdeps<Mkdir>::operator()(const char *name, mode_t mode) {
+	banana::Path p{name};
+	if (p.e)
+		return p.e;
+	const char *path = p.s;
 	if (banana::exists(path))
 		return EEXIST;
-	if (__banana->mkdir(path) != 0) {
+	if (int r = __banana->mkdir(path); r < -1) {
+		return -r;
+	} else if (r != 0) {
 		// why not: the folder it would go in (as sdk/lib/ufs.c)
-		char parent[512];
+		char parent[banana::path_max];
 		size_t n = strlen(path);
-		if (!n)
-			return ENOENT;
-		if (n >= sizeof(parent))
-			return ENAMETOOLONG;
 		memcpy(parent, path, n + 1);
 		while (n > 1 && parent[n - 1] == '/')
 			parent[--n] = 0;
@@ -443,12 +468,15 @@ int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
 			return ENOENT;
 		return S_ISDIR(st.st_mode) ? EACCES : ENOTDIR;
 	}
-	if (BANANA_HAS(__banana, fs_chmod) && (mode & ~g_umask & 07777) != 0755)
-		__banana->fs_chmod(path, mode & ~g_umask & 07777);
+	mode_t left = mode & ~__banana_umask() & 01777;
+	if (BANANA_HAS(__banana, fs_chmod) && left != 0755)
+		__banana->fs_chmod(path, left);
 	return 0;
 }
 
 int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
+	if (length < 0)
+		return EINVAL;
 	int fd;
 	if (int e = sysdep<Open>(path, O_WRONLY, 0, &fd))
 		return e;
@@ -468,41 +496,43 @@ int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
 }
 
 int Sysdeps<Mkdirat>::operator()(int dirfd, const char *path, mode_t mode) {
-	char p[512];
-	if (!banana::at_path(dirfd, path, p, sizeof(p)))
-		return EBADF;
-	return sysdep<Mkdir>(p, mode);
+	banana::Path p{dirfd, path};
+	return p.e ? p.e : sysdep<Mkdir>(p.s, mode);
 }
 
 int Sysdeps<Rmdir>::operator()(const char *path) {
-	int r = __banana->fs_unlink(path, 1);
-	return r < 0 ? err(r, ENOENT) : 0;
+	return sysdep<Unlinkat>(AT_FDCWD, path, AT_REMOVEDIR);
 }
 
 int Sysdeps<Unlinkat>::operator()(int dirfd, const char *path, int flags) {
-	char p[512];
-	if (!banana::at_path(dirfd, path, p, sizeof(p)))
-		return EBADF;
-	int r = __banana->fs_unlink(p, (flags & AT_REMOVEDIR) ? 1 : 0);
+	banana::Path p{dirfd, path};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_unlink(p.s, (flags & AT_REMOVEDIR) ? 1 : 0);
 	return r < 0 ? err(r, ENOENT) : 0;
 }
 
 int Sysdeps<Rename>::operator()(const char *path, const char *new_path) {
-	if (!banana::exists(path))
-		return ENOENT;
-	return __banana->rename(path, new_path) == 0 ? 0 : EACCES;
+	return sysdep<Renameat>(AT_FDCWD, path, AT_FDCWD, new_path);
 }
 
 int Sysdeps<Renameat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path) {
-	char a[512], b[512];
-	if (!banana::at_path(olddirfd, old_path, a, sizeof(a)) || !banana::at_path(newdirfd, new_path, b, sizeof(b)))
-		return EBADF;
-	return sysdep<Rename>(a, b);
+	banana::Path a{olddirfd, old_path}, b{newdirfd, new_path};
+	if (a.e || b.e)
+		return a.e ? a.e : b.e;
+	int r = __banana->rename(a.s, b.s);
+	if (r != -1)
+		return r < 0 ? -r : 0;
+	banana_ustat_t st;              // (an older system says no more than that)
+	return __banana->fs_ustat(a.s, 0, &st) < 0 ? ENOENT : EACCES;
 }
 
 int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_size, ssize_t *length) {
 	char tmp[1024];
-	int r = __banana->fs_readlink(path, tmp, sizeof(tmp));
+	banana::Path p{path};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_readlink(p.s, tmp, sizeof(tmp));
 	if (r < 0)
 		return err(r, EINVAL);
 	size_t n = (size_t)r < max_size ? (size_t)r : max_size;
@@ -512,40 +542,45 @@ int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_siz
 }
 
 int Sysdeps<Readlinkat>::operator()(int dirfd, const char *path, void *buffer, size_t max_size, ssize_t *length) {
-	char p[512];
-	if (!banana::at_path(dirfd, path, p, sizeof(p)))
-		return EBADF;
-	return sysdep<Readlink>(p, buffer, max_size, length);
+	banana::Path p{dirfd, path};
+	return p.e ? p.e : sysdep<Readlink>(p.s, buffer, max_size, length);
 }
 
 int Sysdeps<Symlink>::operator()(const char *target_path, const char *link_path) {
-	int r = __banana->fs_symlink(target_path, link_path);
-	return r < 0 ? err(r, EEXIST) : 0;
+	return sysdep<Symlinkat>(target_path, AT_FDCWD, link_path);
 }
 
 int Sysdeps<Symlinkat>::operator()(const char *target_path, int dirfd, const char *link_path) {
-	char p[512];
-	if (!banana::at_path(dirfd, link_path, p, sizeof(p)))
-		return EBADF;
-	return sysdep<Symlink>(target_path, p);
+	if (!target_path)
+		return EFAULT;
+	if (!target_path[0])
+		return ENOENT;
+	banana::Path p{dirfd, link_path};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_symlink(target_path, p.s);
+	return r < 0 ? err(r, EEXIST) : 0;
 }
 
 int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
-	int r = __banana->fs_link(old_path, new_path);
-	return r < 0 ? err(r, EPERM) : 0;
+	return sysdep<Linkat>(AT_FDCWD, old_path, AT_FDCWD, new_path, 0);
 }
 
 int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path, int flags) {
 	(void)flags;
-	char a[512], b[512];
-	if (!banana::at_path(olddirfd, old_path, a, sizeof(a)) || !banana::at_path(newdirfd, new_path, b, sizeof(b)))
-		return EBADF;
-	return sysdep<Link>(a, b);
+	banana::Path a{olddirfd, old_path}, b{newdirfd, new_path};
+	if (a.e || b.e)
+		return a.e ? a.e : b.e;
+	int r = __banana->fs_link(a.s, b.s);
+	return r < 0 ? err(r, EPERM) : 0;
 }
 
 int Sysdeps<Chmod>::operator()(const char *pathname, mode_t mode) {
-	int r = __banana->fs_chmod(pathname, mode & 07777);
-	return r < 0 ? err(r, ENOENT) : 0;
+	banana::Path p{pathname};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_chmod(p.s, mode & 07777);
+	return r < 0 ? err(r, EPERM) : 0;
 }
 
 int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
@@ -555,22 +590,25 @@ int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
 
 int Sysdeps<Fchmodat>::operator()(int fd, const char *pathname, mode_t mode, int flags) {
 	(void)flags;
-	char p[512];
-	if (!banana::at_path(fd, pathname, p, sizeof(p)))
-		return EBADF;
-	return sysdep<Chmod>(p, mode);
+	banana::Path p{fd, pathname};
+	return p.e ? p.e : sysdep<Chmod>(p.s, mode);
 }
 
 int Sysdeps<Fchownat>::operator()(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags) {
-	char p[512];
 	if ((flags & AT_EMPTY_PATH) && (!pathname || !pathname[0])) {
 		int r = __banana->fs_fdattr(dirfd, 2, (int)owner, (int)group);
 		return r < 0 ? err(r, EBADF) : 0;
 	}
-	if (!banana::at_path(dirfd, pathname, p, sizeof(p)))
-		return EBADF;
-	int r = __banana->fs_chown(p, (int)owner, (int)group);
-	return r < 0 ? err(r, ENOENT) : 0;
+	banana::Path p{dirfd, pathname};
+	if (p.e)
+		return p.e;
+	// (a link's own owner: nothing goes by it, and the call would change what
+	// it points at - tar and cp -a as root give each link its owner)
+	banana_ustat_t st;
+	if ((flags & AT_SYMLINK_NOFOLLOW) && __banana->fs_ustat(p.s, 0, &st) == 0 && S_ISLNK(st.mode))
+		return 0;
+	int r = __banana->fs_chown(p.s, (int)owner, (int)group);
+	return r < 0 ? err(r, EPERM) : 0;
 }
 
 int Sysdeps<Access>::operator()(const char *path, int mode) {
@@ -578,11 +616,11 @@ int Sysdeps<Access>::operator()(const char *path, int mode) {
 }
 
 int Sysdeps<Faccessat>::operator()(int dirfd, const char *pathname, int mode, int flags) {
-	char p[512];
-	if (!banana::at_path(dirfd, pathname, p, sizeof(p)))
-		return EBADF;
+	banana::Path p{dirfd, pathname};
+	if (p.e)
+		return p.e;
 	banana_ustat_t st;
-	int r = __banana->fs_ustat(p, !(flags & AT_SYMLINK_NOFOLLOW), &st);
+	int r = __banana->fs_ustat(p.s, !(flags & AT_SYMLINK_NOFOLLOW), &st);
 	if (r < 0)
 		return err(r, ENOENT);
 	if (mode == F_OK)
@@ -629,20 +667,23 @@ int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct
 			return -2;
 		return times[i].tv_sec;
 	};
-	if (!pathname || !pathname[0]) {
+	if (!pathname || (!pathname[0] && (flags & AT_EMPTY_PATH))) {
 		int r = __banana->fs_fdattr(dirfd, 4, t(0), t(1));
 		return r < 0 ? err(r, EBADF) : 0;
 	}
-	char p[512];
-	if (!banana::at_path(dirfd, pathname, p, sizeof(p)))
-		return EBADF;
-	int r = __banana->fs_utimes(p, !(flags & AT_SYMLINK_NOFOLLOW), t(0), t(1));
+	banana::Path p{dirfd, pathname};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_utimes(p.s, !(flags & AT_SYMLINK_NOFOLLOW), t(0), t(1));
 	return r < 0 ? err(r, ENOENT) : 0;
 }
 
 int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
-	*old = g_umask;
+	*old = __banana_umask();
 	g_umask = mode & 0777;
+	unsigned now = mode & 0777;
+	if (BANANA_HAS(__banana, proc_cred))
+		__banana->proc_cred(7, &now, sizeof(now));
 	return 0;
 }
 

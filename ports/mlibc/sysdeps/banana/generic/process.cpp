@@ -48,7 +48,15 @@ int Sysdeps<Fork>::operator()(pid_t *child) {
 }
 
 int Sysdeps<Execve>::operator()(const char *path, char *const argv[], char *const envp[]) {
-	int r = __banana->proc_exec(path, argv, envp);
+	banana::Path p{path};
+	if (p.e)
+		return p.e;
+	int r = __banana->proc_exec(p.s, argv, envp);
+	if (r == -2) {                   // (nothing there: why - ENOTDIR, ELOOP)
+		struct stat st;
+		if (int e = sysdep<Stat>(fsfd_target::path, AT_FDCWD, path, 0, &st); e)
+			return e;
+	}
 	return err(r, ENOEXEC);
 }
 
@@ -148,7 +156,68 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 		*ret = 96;                       // (the system's processes: kernel/app.c)
 		return 0;
 	case _SC_OPEN_MAX:
+	case _SC_STREAM_MAX:
 		*ret = 1024;
+		return 0;
+	case _SC_MINSIGSTKSZ:
+		*ret = MINSIGSTKSZ;
+		return 0;
+	case _SC_SIGSTKSZ:
+		*ret = SIGSTKSZ;
+		return 0;
+	case _SC_RTSIG_MAX:
+		*ret = SIGRTMAX - SIGRTMIN + 1;
+		return 0;
+	case _SC_SEM_VALUE_MAX:
+		*ret = 0x7FFFFFFF;
+		return 0;
+	case _SC_TTY_NAME_MAX:
+		*ret = 32;
+		return 0;
+	case _SC_PASS_MAX:
+		*ret = 127;                      // (getpass)
+		return 0;
+	case _SC_NZERO:
+		*ret = 20;
+		return 0;
+	case _SC_V6_LP64_OFF64:
+		*ret = 1;
+		return 0;
+	case _SC_CPUTIME:
+	case _SC_THREAD_CPUTIME:
+	case _SC_MONOTONIC_CLOCK:
+		*ret = _POSIX_VERSION;
+		return 0;
+	// names it knows, and has not or sets no limit to: -1, errno left alone
+	case _SC_AIO_LISTIO_MAX:
+	case _SC_AIO_MAX:
+	case _SC_AIO_PRIO_DELTA_MAX:
+	case _SC_ATEXIT_MAX:
+	case _SC_MESSAGE_PASSING:
+	case _SC_MQ_OPEN_MAX:
+	case _SC_MQ_PRIO_MAX:
+	case _SC_PRIORITIZED_IO:
+	case _SC_PRIORITY_SCHEDULING:
+	case _SC_RAW_SOCKETS:
+	case _SC_SEM_NSEMS_MAX:
+	case _SC_SIGQUEUE_MAX:
+	case _SC_SPORADIC_SERVER:
+	case _SC_STREAMS:
+	case _SC_THREAD_PRIORITY_SCHEDULING:
+	case _SC_THREAD_PRIO_INHERIT:
+	case _SC_THREAD_PRIO_PROTECT:
+	case _SC_THREAD_PROCESS_SHARED:
+	case _SC_THREAD_SPORADIC_SERVER:
+	case _SC_TIMER_MAX:
+	case _SC_TRACE:
+	case _SC_TRACE_EVENT_FILTER:
+	case _SC_TRACE_INHERIT:
+	case _SC_TRACE_LOG:
+	case _SC_TYPED_MEMORY_OBJECTS:
+	case _SC_V6_ILP32_OFF32:
+	case _SC_V6_ILP32_OFFBIG:
+	case _SC_V6_LPBIG_OFFBIG:
+		*ret = -1;
 		return 0;
 	case _SC_SYMLOOP_MAX:
 		*ret = 8;

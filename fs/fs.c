@@ -581,10 +581,14 @@ static void new_owner_on_disk(int is_dir, int i, int parent) {
     sys_setattr(is_dir, i, setgid ? (fs_dir_mode(i) & 07777u) : ~0u, uid, gid, ~0u, ~0u);
 }
 
+/* "." and "..": in every folder already, whatever its entries say */
+static int is_dots(const char* s) { return s[0] == '.' && (!s[1] || (s[1] == '.' && !s[2])); }
+
 static int mkdir_in(int parent, const char* name_in) {
     touched();
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
+    if (is_dots(name)) return -1;
     if (find_dir_in(parent, name) >= 0)  return -1; /* already exists */
     if (find_file_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
@@ -720,7 +724,7 @@ static int create_file_in(int parent, const char* name_in) {
     touched();
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
-    if (find_dir_in(parent, name) >= 0) return -1; /* name clash */
+    if (is_dots(name) || find_dir_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
     uint32_t node = 0;
     mount_t* m = mount_of(D(parent).mnt);
@@ -824,21 +828,24 @@ static void drop(int i);
  * what could be downloaded by the free memory */
 #define APPEND_STREAM_MIN (1u << 20)
 
-static int data_append(int idx, const void* data, uint32_t len);
+/* opened: through a descriptor - who may write was asked when it was opened
+ * (a file made read-only: its maker still writes it, as cp and git do) */
+static int data_append(int idx, const void* data, uint32_t len, int opened);
 static int buffered_append(int idx, const void* data, uint32_t len);
 /* (every name of the file sees the change) */
-int fs_append(int idx, const void* data, uint32_t len) {
-    int rc = data_append(idx, data, len);
+static int append_to(int idx, const void* data, uint32_t len, int opened) {
+    int rc = data_append(idx, data, len, opened);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     return rc;
 }
+int fs_append(int idx, const void* data, uint32_t len) { return append_to(idx, data, len, 0); }
 
-static int data_append(int idx, const void* data, uint32_t len) {
+static int data_append(int idx, const void* data, uint32_t len, int opened) {
     touched();
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -1;
     g_perm_err = 0;
-    if (!file_writable(idx)) return -1;
+    if (!opened && !file_writable(idx)) return -1;
     /* The buffered path must reject the same oversized requests as the
      * streaming path, before a 32-bit addition can wrap. */
     if (f->size > FS_MAX_FILE_SIZE || len > FS_MAX_FILE_SIZE - f->size) return -1;
@@ -887,26 +894,28 @@ static int buffered_append(int idx, const void* data, uint32_t len) {
     return 0;
 }
 
-static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len);
+static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, int opened);
 /* (every name of the file sees the change) */
-int fs_write_at(int idx, uint32_t off, const void* data, uint32_t len) {
+static int write_at_to(int idx, uint32_t off, const void* data, uint32_t len, int opened) {
     fs_file_t* f = fs_file_info(idx);
     /* Keep append's deliberate disk-streaming transition available. */
-    if (f && f->used && off == f->size) return fs_append(idx, data, len);
+    if (f && f->used && off == f->size) return append_to(idx, data, len, opened);
     fs_pin(idx);
-    int rc = data_write_at(idx, off, data, len);
+    int rc = data_write_at(idx, off, data, len, opened);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
 }
+int fs_write_at(int idx, uint32_t off, const void* data, uint32_t len) { return write_at_to(idx, off, data, len, 0); }
+int fs_write_opened(int idx, uint32_t off, const void* data, uint32_t len) { return write_at_to(idx, off, data, len, 1); }
 
-static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len) {
+static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, int opened) {
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -1;
-    if (off == f->size) return fs_append(idx, data, len);
+    if (off == f->size) return append_to(idx, data, len, opened);
     touched();
     g_perm_err = 0;
-    if (!file_writable(idx)) return -1;
+    if (!opened && !file_writable(idx)) return -1;
     if ((uint64_t)off + len > FS_MAX_FILE_SIZE) return -1;
     settle(f);
     used_now(f);
@@ -943,23 +952,25 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len) 
     return 0;
 }
 
-static int data_truncate(int idx, uint32_t size);
+static int data_truncate(int idx, uint32_t size, int opened);
 /* (every name of the file sees the change) */
-int fs_truncate(int idx, uint32_t size) {
+static int truncate_to(int idx, uint32_t size, int opened) {
     fs_pin(idx);
-    int rc = data_truncate(idx, size);
+    int rc = data_truncate(idx, size, opened);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
 }
+int fs_truncate(int idx, uint32_t size) { return truncate_to(idx, size, 0); }
+int fs_truncate_opened(int idx, uint32_t size) { return truncate_to(idx, size, 1); }
 
-static int data_truncate(int idx, uint32_t size) {
+static int data_truncate(int idx, uint32_t size, int opened) {
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -1;
     if (size == f->size) return 0;
     touched();
     g_perm_err = 0;
-    if (!file_writable(idx)) return -1;
+    if (!opened && !file_writable(idx)) return -1;
     if (size > FS_MAX_FILE_SIZE) return -1;
     settle(f);
     used_now(f);
@@ -1078,22 +1089,37 @@ static int resolve_parent_leaf(const char* path, char* leaf, int leaf_len) {
     return resolve_parent_leaf_at(cwd, path, leaf, leaf_len, 0);
 }
 
-/* the file leaf in folder parent names, its links followed (open(), not
- * lstat()): the file's index, or -1 (none, a dangling link, a loop) */
-static int follow_file(int parent, const char* leaf) {
-    int i = find_file_in(parent, leaf);
+/* the file *leaf (FS_NAME_LEN bytes) in folder *parent names, its links
+ * followed: the file's index, -1 if nothing is there - *parent and leaf then
+ * say where it would be (open() makes a dangling link's target) -, -2 if that
+ * is nowhere, -3 for links that go round in circles */
+static int follow_to(int* parent, char* leaf) {
+    int i = find_file_in(*parent, leaf);
     for (int depth = 0; i >= 0 && is_link(i); depth++) {
-        if (depth >= FS_MAX_LINKS) return -1;
+        if (depth >= FS_MAX_LINKS) return -3;
         char* t = link_target(i);
-        if (!t) return -1;
-        char lf[FS_NAME_LEN];
-        int p = resolve_parent_leaf_at(t[0] == '/' ? 0 : parent, t, lf, sizeof(lf), depth + 1);
+        if (!t) return -2;
+        int p = resolve_parent_leaf_at(t[0] == '/' ? 0 : *parent, t, leaf, FS_NAME_LEN, depth + 1);
         kfree(t);
-        if (p < 0 || !lf[0]) return -1;
-        i = find_file_in(p, lf);
-        parent = p;
+        if (p < 0 || !leaf[0]) return -2;
+        i = find_file_in(p, leaf);
+        *parent = p;
     }
     return i;
+}
+
+/* the same (open(), not lstat()): the file's index, or -1 */
+static int follow_file(int parent, const char* leaf) {
+    char lf[FS_NAME_LEN];
+    k_strcpy(lf, leaf, sizeof(lf));
+    int i = follow_to(&parent, lf);
+    return i < 0 ? -1 : i;
+}
+
+/* does the path end with a slash: it is a folder that is meant? */
+static int wants_dir(const char* p) {
+    int n = (int)k_strlen(p);
+    return n > 1 && p[n - 1] == '/';
 }
 
 /* 1 if a mount point lies at or below directory idx */
@@ -1344,9 +1370,10 @@ int fs_create(const char* path) {
     g_io_err = 0;
     g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
-    if (parent < 0 || !leaf[0]) return -1;
-    int existing = find_file_in(parent, leaf);
-    if (existing >= 0) return is_link(existing) ? follow_file(parent, leaf) : existing;
+    if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
+    int existing = follow_to(&parent, leaf);            /* (a dangling link: what it points at is made) */
+    if (existing != -1) return existing < 0 ? -1 : existing;
+    if (is_dots(leaf) || find_dir_in(parent, leaf) >= 0) return -1;
     return create_file_in(parent, leaf);
 }
 
@@ -1383,7 +1410,7 @@ int fs_find_file(const char* path) {
     expand_tilde(path, p, sizeof(p));
     char leaf[FS_NAME_LEN];
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
-    if (parent < 0 || !leaf[0]) return -1;
+    if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
     return follow_file(parent, leaf);
 }
 
@@ -1518,6 +1545,7 @@ int fs_copy(const char* src, const char* dst) {
     return tidx;
 }
 
+static int move_to(int sparent, int sfile, int sdir, int target_dir, const char* target_name);
 int fs_move(const char* src, const char* dst) {
     touched();
     char sp[FS_PATH_LEN], dp[FS_PATH_LEN];
@@ -1537,7 +1565,12 @@ int fs_move(const char* src, const char* dst) {
     int target_dir; char target_name[FS_NAME_LEN];
     if (!resolve_target(dp, sleaf, &target_dir, target_name, sizeof(target_name)))
         return -1;
-    if (!may_unlink(sparent, sfile >= 0 ? F(sfile).uid : D(sdir).uid) || !dir_writable(target_dir)) return -1;
+    return move_to(sparent, sfile, sdir, target_dir, target_name);
+}
+
+/* the file sfile, or the folder sdir, of sparent goes to target_dir as target_name */
+static int move_to(int sparent, int sfile, int sdir, int target_dir, const char* target_name) {
+    if (!may_unlink(sparent, sfile >= 0 ? F(sfile).uid : D(sdir).uid) || !dir_writable(target_dir) || is_dots(target_name)) return -1;
 
     if (sfile >= 0) {
         int existing = find_file_in(target_dir, target_name);
@@ -1594,6 +1627,52 @@ int fs_move(const char* src, const char* dst) {
     dir_changed(sparent);
     dir_changed(target_dir);
     return sdir;
+}
+
+/* rename(): src becomes dst, and takes its place - a file a file's, a folder
+ * an empty folder's (fs_move puts it *into* a folder that is there, as mv
+ * does). 0 or -errno */
+int fs_rename(const char* src, const char* dst) {
+    touched();
+    char s[FS_PATH_LEN], d[FS_PATH_LEN], sl[FS_NAME_LEN], dl[FS_NAME_LEN];
+    expand_tilde(src, s, sizeof(s));
+    expand_tilde(dst, d, sizeof(d));
+    g_io_err = g_perm_err = 0;
+    int sp = resolve_parent_leaf(s, sl, sizeof(sl)), dp = resolve_parent_leaf(d, dl, sizeof(dl)), why;
+    if (sp < 0) return (why = fs_through_file(src)) ? why : -2;
+    if (dp < 0) return (why = fs_through_file(dst)) ? why : -2;
+    if (!sl[0] || !dl[0] || is_dots(sl) || is_dots(dl)) return -16;   /* EBUSY */
+    int sf = find_file_in(sp, sl), sd = sf < 0 ? find_dir_in(sp, sl) : -1;
+    int df = find_file_in(dp, dl), dd = df < 0 ? find_dir_in(dp, dl) : -1;
+    if (sf < 0 && sd < 0) return -2;
+    if (sf >= 0) {
+        if (wants_dir(s) || wants_dir(d)) return -20;                  /* ENOTDIR */
+        if (dd >= 0) return -21;                                       /* EISDIR */
+    } else {
+        if (sd == dd) return 0;
+        for (int a = dp; a >= 0; a = D(a).parent_dir) if (a == sd) return -22;   /* EINVAL: into itself */
+        if (df >= 0) return -20;
+        if (D(sd).mnt != D(dp).mnt) return -18;                        /* EXDEV */
+        if (has_mount_inside(sd)) return -16;
+        if (dd >= 0) {
+            populate(dd);
+            if (D(dd).kid_file >= 0 || D(dd).kid_dir >= 0) return -39;  /* ENOTEMPTY */
+            if (dd == cwd || has_mount_inside(dd)) return -16;
+            if (!may_unlink(sp, D(sd).uid)) return -13;
+            if (delete_dir_recursive(dd) != 0) return g_perm_err ? -13 : -5;
+        }
+    }
+    return move_to(sp, sf, sd, dp, dl) >= 0 ? 0 : g_perm_err ? -13 : -5;
+}
+
+/* is there an entry of that name - a link itself, a slash at the end aside
+ * (EEXIST)? */
+int fs_name_used(const char* path) {
+    char p[FS_PATH_LEN], leaf[FS_NAME_LEN];
+    expand_tilde(path, p, sizeof(p));
+    int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
+    if (parent < 0) return 0;
+    return !leaf[0] || is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0;
 }
 
 /* ── navigation ─────────────────────────────────────────────────── */
@@ -2363,14 +2442,17 @@ void fs_socket_gone(int idx, uint32_t id) {
 }
 
 /* what a path names: 1 a folder (*idx), 0 a file, -1 nothing. follow:
- * a link as the last part is followed (stat), else it is the answer (lstat) */
+ * a link as the last part is followed (stat), else it is the answer (lstat).
+ * With a slash at the end only a folder is what it names, and a link is
+ * followed to it. */
 static int lookup(const char* path, int follow, int* idx) {
     char p[FS_PATH_LEN];
     expand_tilde(path, p, sizeof(p));
     char leaf[FS_NAME_LEN];
-    int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
+    int parent = resolve_parent_leaf(p, leaf, sizeof(leaf)), dir = wants_dir(p);
     if (parent < 0) return -1;
-    if (!leaf[0] || k_strcmp(leaf, ".") == 0 || k_strcmp(leaf, "..") == 0) {
+    if (dir) follow = 1;
+    if (!leaf[0] || is_dots(leaf)) {
         int d = resolve_dir(p);
         if (d < 0) return -1;
         *idx = d;
@@ -2378,9 +2460,10 @@ static int lookup(const char* path, int follow, int* idx) {
     }
     int f = find_file_in(parent, leaf);
     if (f >= 0) {
-        if (!follow || !is_link(f)) { *idx = f; return 0; }
+        if (!follow || !is_link(f)) { *idx = f; return dir ? -1 : 0; }
         int d = resolve_dir(p);                       /* a link to a folder */
         if (d >= 0) { *idx = d; return 1; }
+        if (dir) return -1;
         f = follow_file(parent, leaf);
         if (f < 0) return -1;
         *idx = f;
@@ -2423,6 +2506,7 @@ int fs_chmod(const char* path, uint32_t perms) {
     g_io_err = g_perm_err = 0;
     int idx, k = lookup(path, 1, &idx);
     if (k < 0) return -1;
+    if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }   /* FAT / exFAT keep no modes */
     const fs_cred_t* c = cred();
     if (c && c->uid != 0) {
@@ -2440,6 +2524,7 @@ int fs_chown(const char* path, int uid, int gid) {
     g_io_err = g_perm_err = 0;
     int idx, k = lookup(path, 1, &idx);
     if (k < 0) return -1;
+    if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }
     const fs_cred_t* c = cred();
     if (c && c->uid != 0) {
@@ -2465,8 +2550,8 @@ int fs_symlink(const char* target, const char* linkpath) {
     char leaf[FS_NAME_LEN];
     g_io_err = g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
-    if (parent < 0 || !leaf[0]) return -1;
-    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
+    if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
+    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
     if (D(parent).mnt) { g_io_err = 1; return -1; }    /* FAT / exFAT have no links */
     if (!dir_writable(parent)) return -1;
     if (g_sys.used && g_sys.ops->symlink) {
@@ -2497,6 +2582,7 @@ int fs_utime(const char* path, int follow, uint32_t atime, uint32_t mtime) {
     g_io_err = g_perm_err = 0;
     int idx, k = lookup(path, follow, &idx);
     if (k < 0) return -1;
+    if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     const fs_cred_t* c = cred();
     if (c && c->uid != 0 && (k ? D(idx).uid : F(idx).uid) != c->uid && !fs_access_entry(k, idx, 2)) return -1;   /* (not its owner: who may write it) */
     touched();
@@ -2543,13 +2629,15 @@ int fs_link(const char* oldpath, const char* newpath) {
     g_io_err = g_perm_err = 0;
     int src, k = lookup(oldpath, 0, &src);
     if (k < 0) return -2;
+    if (!fs_access_entry(k, src, 0)) return -13;         /* (no way out of a closed folder) */
     if (k) return -1;                                    /* (no links to folders) */
     char p[FS_PATH_LEN];
     expand_tilde(newpath, p, sizeof(p));
     char leaf[FS_NAME_LEN];
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0]) return -2;
-    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (wants_dir(p)) return -2;
     if (F(src).mnt || D(parent).mnt) return F(src).mnt == D(parent).mnt ? -1 : -18;   /* FAT / exFAT: no links */
     if (!dir_writable(parent)) return -13;
     if (fs_nlink(src) >= 65000) return -31;              /* (EMLINK) */
@@ -2774,15 +2862,25 @@ void fs_delete_sys(const char* path) {
     fs_cred_swap(o);
 }
 
-/* is a part of path before its end a file (nothing can be there: ENOTDIR)? */
+/* why nothing can be at path: -20 (ENOTDIR), a part of it before a slash is a
+ * file; -40 (ELOOP), links on the way go round in circles; -13 (EACCES), the
+ * caller may not look into a folder on the way; 0, none of these */
 int fs_through_file(const char* path) {
-    char t[FS_PATH_LEN];
+    char t[FS_PATH_LEN], p[FS_PATH_LEN], leaf[FS_NAME_LEN];
     k_strcpy(t, path, (int)sizeof(t));
-    for (int i = 1; t[0] && t[i]; i++) {
-        if (t[i] != '/' || t[i - 1] == '/') continue;
+    for (int i = 1; t[0]; i++) {
+        int end = !t[i];
+        if (!end && (t[i] != '/' || t[i - 1] == '/')) continue;
         t[i] = 0;
-        int f = fs_find_file(t);
-        if (f >= 0 && !is_link(f)) return 1;
+        expand_tilde(t, p, sizeof(p));
+        int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
+        if (parent < 0) return 0;                       /* (nothing at that part) */
+        const fs_cred_t* c = cred();
+        if (c && !D(parent).mnt && !allowed(c, dmode(parent), D(parent).uid, D(parent).gid, 1)) return -13;
+        int f = leaf[0] ? follow_to(&parent, leaf) : -1;
+        if (f == -3) return -40;
+        if (end) return 0;
+        if (f >= 0) return -20;
         t[i] = '/';
     }
     return 0;
@@ -2790,7 +2888,7 @@ int fs_through_file(const char* path) {
 
 /* fs_stat (and the caller's right to see it) on another core: 1 done, 2
  * not there (every folder on the way read in, the name in none of them:
- * ENOENT, as the boot core would say; 3: ENOTDIR), 0 not here - no right, a folder or
+ * ENOENT, as the boot core would say; 3: ENOTDIR; 4: ELOOP), 0 not here - no right, a folder or
  * link not read yet, or the tree changed meanwhile: the boot core does it
  * (and gives the error) */
 int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
@@ -2802,7 +2900,7 @@ int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
         g_ap_miss[c] = 0;
         int found = fs_stat(path, follow, st) == 0;
         int ok = found && fs_access_entry(st->is_dir, st->index, 0);
-        int none = found ? 0 : fs_through_file(path) ? 3 : 2;
+        int why = found ? 0 : fs_through_file(path), none = found ? 0 : why == -20 ? 3 : why == -40 ? 4 : why ? 0 : 2;
         __sync_synchronize();
         if (g_ap_miss[c]) return 0;
         if (g_tree_seq == s0) return ok ? 1 : none;

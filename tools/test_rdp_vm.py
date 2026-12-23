@@ -55,7 +55,7 @@ PROCS = ('for d in /proc/[0-9]*; do n=$(cat $d/comm 2>/dev/null); case "$n" in *
          'echo "proc $n $(grep ^Uid: $d/status | cut -f2) $(grep ^VmRSS: $d/status | tr -s \"\t \" \" \")";; esac; done')
 cmds = [
     'doas sh -c "echo permit nopass :wheel >> /etc/doas.conf"',
-    f'umask 077; printf "\\n{PW}\\n" > {H}/pw; sysconf passwd {H}/pw | tail -1 | sed "s/^/pw /"; rm -f {H}/pw',
+    f'(umask 077; printf "\\n{PW}\\n" > {H}/pw); sysconf passwd {H}/pw | tail -1 | sed "s/^/pw /"; rm -f {H}/pw',
     'startx', 'sleep 12',
     f'rm -f {H}/via-rdpd; s={US}; doas rdpd start | sed "s/^/rdpd: /"; echo "rdpd-start-us $(( {US} - s ))"',
     'doas rdpd | sed "s/^/rdpdst /"',

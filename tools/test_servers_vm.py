@@ -32,7 +32,7 @@ H = '/home/banana'
 cmds = [
     # (doas without a password from here: the password set next would make it ask)
     'doas sh -c "echo permit nopass :wheel >> /etc/doas.conf"',
-    f'umask 077; printf "\\n{PW}\\n" > {H}/pw; sysconf passwd {H}/pw | tail -1 | sed "s/^/pw /"',
+    f'(umask 077; printf "\\n{PW}\\n" > {H}/pw); sysconf passwd {H}/pw | tail -1 | sed "s/^/pw /"',
     'doas sh -c "mkdir -p /var/www/dir; printf hello-apache > /var/www/t.txt; printf \'<?php echo 1;\' > /var/www/x.php; '
     'printf a > /var/www/dir/a.txt; head -c 1000000 /dev/urandom > /var/www/big.bin"',
     f'for i in 1 2 3; do s={US}; sha256sum /var/www/big.bin > /dev/null; echo "cpu-off-us $(( {US} - s ))"; done',
