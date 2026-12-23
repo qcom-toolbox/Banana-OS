@@ -13,6 +13,7 @@
 #include "spinlock.h"
 #include "pty.h"
 #include "kshm.h"
+#include "kunix.h"
 
 /* one direction of a pipe or socket pair: a ring of KPIPE_SIZE bytes */
 typedef struct kfds {              /* descriptors in flight (a socket pair: SCM_RIGHTS) */
@@ -171,6 +172,9 @@ void kfile_put(kfile_t* f) {
     case KF_SHM:
         kshm_put(f->shm);
         break;
+    case KF_UNIX:
+        kunix_closed(f->ux);
+        break;
 #endif
     case KF_PIPE: {
         kpair_t* q = f->pair;
@@ -182,6 +186,10 @@ void kfile_put(kfile_t* f) {
         fds_put(gone);
         changed();
         if (__sync_sub_and_fetch(&q->ends, 1) == 0) kfree(q);
+#ifdef __x86_64__
+        kunix_name_put(f->self_name);
+        kunix_name_put(f->peer_name);
+#endif
         break;
     }
     }
@@ -215,6 +223,21 @@ static int make_pair(kfile_t** a, kfile_t** b, int sock, int flags) {
 
 int kfile_pipe(kfile_t** r, kfile_t** w, int flags) { return make_pair(r, w, 0, flags); }
 int kfile_socketpair(kfile_t** a, kfile_t** b, int flags) { return make_pair(a, b, 1, flags); }
+
+void kfile_become(kfile_t* f, kfile_t* a) {
+    f->in = a->in;
+    f->out = a->out;
+    f->pair = a->pair;
+    f->is_sock = a->is_sock;
+    f->peer = a->peer;
+    f->self_name = a->self_name;
+    f->peer_name = a->peer_name;
+    f->ux = NULL;
+    __sync_synchronize();                           /* (another thread may look at f: its type last) */
+    f->type = KF_PIPE;
+    __sync_fetch_and_sub(&g_open, 1);
+    kfree(a);
+}
 
 static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc, int here) {
     if (nf) *nf = 0;

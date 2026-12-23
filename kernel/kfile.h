@@ -31,6 +31,7 @@
 #define KF_REPO 13         /* what the package repositories' program reads and writes (/dev/repo: kernel/repodev.c) */
 #define KF_FETCH 14        /* what the web requests' program reads and writes (/dev/fetch, /dev/fetch/N: net/fetchdev.c) - dev: which */
 #define KF_SCREEN 15       /* the screen, the desktop's program's (/dev/screen: kernel/screendev.c) */
+#define KF_UNIX 16         /* an AF_UNIX socket not connected yet (kernel/kunix.c); connected, it is a KF_PIPE */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1
@@ -56,8 +57,13 @@
 
 struct usock;
 struct pty;
+struct kunix;
+struct kuname;
 typedef struct kpipe kpipe_t;
 typedef struct kpair kpair_t;
+
+/* who is at a socket's other end (SO_PEERCRED: struct ucred) */
+typedef struct { int pid; uint32_t uid, gid; } kucred_t;
 
 typedef struct kfile {
     int           type;
@@ -76,6 +82,9 @@ typedef struct kfile {
     char*         mem;             /* KF_MEM: its text (kmalloc'd) */
     uint32_t      mem_len;
     struct kshm*  shm;             /* KF_SHM */
+    struct kunix* ux;              /* KF_UNIX */
+    kucred_t      peer;            /* a socket pair's end: who has the other (made it, connected, listened) */
+    struct kuname* self_name, * peer_name;   /* ... and the two ends' addresses, NULL: none */
 } kfile_t;
 
 kfile_t* kfile_new(int type, int flags);       /* one reference; NULL if out of memory */
@@ -89,6 +98,9 @@ int      kfile_count(void);                    /* descriptions open (tests) */
 int  kfile_pipe(kfile_t** r, kfile_t** w, int flags);
 /* a connected pair of stream sockets (AF_UNIX socketpair); 0, or -errno */
 int  kfile_socketpair(kfile_t** a, kfile_t** b, int flags);
+/* f, a KF_UNIX, connected: it becomes the end of a pair that a is (a's one
+ * reference is the caller's; a is no more) */
+void kfile_become(kfile_t* f, kfile_t* a);
 
 /* descriptors passed along a socket pair (SCM_RIGHTS): at most KFD_MAX a
  * message. A batch goes with the first byte of the write that carried it; a

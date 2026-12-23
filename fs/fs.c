@@ -650,6 +650,7 @@ static void free_file(int i) {
     F(i).loaded = 0;
     F(i).node = 0;
     F(i).pins = 0;
+    F(i).sock = 0;
     F(i).mode = F(i).uid = F(i).gid = F(i).atime = 0;
 }
 
@@ -1231,7 +1232,7 @@ int fs_find_dir(const char* path) {
 /* "drwxr-xr-x" */
 static void mode_string(uint32_t mode, char out[11]) {
     uint32_t t = mode & FS_S_IFMT;
-    out[0] = t == FS_S_IFDIR ? 'd' : t == FS_S_IFLNK ? 'l' : '-';
+    out[0] = t == FS_S_IFDIR ? 'd' : t == FS_S_IFLNK ? 'l' : t == FS_S_IFSOCK ? 's' : '-';
     static const char RWX[] = "rwxrwxrwx";
     for (int k = 0; k < 9; k++) out[1 + k] = (mode & (0400u >> k)) ? RWX[k] : '-';
     if (mode & 04000u) out[3] = (mode & 0100u) ? 's' : 'S';
@@ -2340,6 +2341,27 @@ void fs_set_meta(int is_dir, int idx, uint32_t mode, uint32_t uid, uint32_t gid,
     }
 }
 
+int fs_mksocket(const char* path, uint32_t perms, uint32_t id) {
+    if (fs_find_file(path) >= 0 || fs_find_dir(path) >= 0) return -1;
+    int i = fs_create(path);
+    if (i < 0) return -1;
+    F(i).mode = FS_S_IFSOCK | (perms & 07777u);
+    F(i).sock = id;
+    fs_pin(i);
+    if (!F(i).mnt) sys_setattr(0, i, perms & 07777u, ~0u, ~0u, ~0u, ~0u);
+    return i;
+}
+
+uint32_t fs_socket_id(int idx) {
+    return idx >= 0 && idx < g_fslots && F(idx).used ? F(idx).sock : 0;
+}
+
+void fs_socket_gone(int idx, uint32_t id) {
+    if (!id || fs_socket_id(idx) != id) return;      /* (deleted: the entry may be another file's by now) */
+    F(idx).sock = 0;
+    fs_unpin(idx);
+}
+
 /* what a path names: 1 a folder (*idx), 0 a file, -1 nothing. follow:
  * a link as the last part is followed (stat), else it is the answer (lstat) */
 static int lookup(const char* path, int follow, int* idx) {
@@ -2752,9 +2774,23 @@ void fs_delete_sys(const char* path) {
     fs_cred_swap(o);
 }
 
+/* is a part of path before its end a file (nothing can be there: ENOTDIR)? */
+int fs_through_file(const char* path) {
+    char t[FS_PATH_LEN];
+    k_strcpy(t, path, (int)sizeof(t));
+    for (int i = 1; t[0] && t[i]; i++) {
+        if (t[i] != '/' || t[i - 1] == '/') continue;
+        t[i] = 0;
+        int f = fs_find_file(t);
+        if (f >= 0 && !is_link(f)) return 1;
+        t[i] = '/';
+    }
+    return 0;
+}
+
 /* fs_stat (and the caller's right to see it) on another core: 1 done, 2
  * not there (every folder on the way read in, the name in none of them:
- * ENOENT, as the boot core would say), 0 not here - no right, a folder or
+ * ENOENT, as the boot core would say; 3: ENOTDIR), 0 not here - no right, a folder or
  * link not read yet, or the tree changed meanwhile: the boot core does it
  * (and gives the error) */
 int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
@@ -2766,9 +2802,10 @@ int fs_stat_now(const char* path, int follow, fs_stat_t* st) {
         g_ap_miss[c] = 0;
         int found = fs_stat(path, follow, st) == 0;
         int ok = found && fs_access_entry(st->is_dir, st->index, 0);
+        int none = found ? 0 : fs_through_file(path) ? 3 : 2;
         __sync_synchronize();
         if (g_ap_miss[c]) return 0;
-        if (g_tree_seq == s0) return ok ? 1 : found ? 0 : 2;
+        if (g_tree_seq == s0) return ok ? 1 : none;
     }
     return 0;
 }

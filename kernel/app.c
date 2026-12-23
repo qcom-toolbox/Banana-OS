@@ -71,6 +71,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "fetchdev.h"
 #include "kfile.h"
 #include "kshm.h"
+#include "kunix.h"
 #include "pty.h"
 #include "vcons.h"
 #include "random.h"
@@ -861,12 +862,80 @@ static int gpu_path_ok(const char* path, int flags) {
     return 0;
 }
 
+/* why nothing is at path: -ENOTDIR when a part before its end is a file, else
+ * what the caller says */
+static int not_there(const char* path, int other) { return fs_through_file(path) ? -20 : other; }
+
+static app_proc_t* proc_by_pid(int pid);
+/* a number for an open description that has no file: the same each time it
+ * is asked for, and not its address */
+static uint32_t kf_ino(const void* p) {
+    static uint32_t key;
+    if (!key) key = random_u32() | 1u;
+    return (uint32_t)((uintptr_t)p >> 3) * key;
+}
+
+/* what a descriptor is, as Linux's /proc/PID/fd says it */
+static void fd_text(kfile_t* f, char* out, int cap) {
+    static const char* const dev[] = { "?", "null", "zero", "full", "random" };
+    out[0] = 0;
+    switch (f->type) {
+    case KF_FILE: fs_file_path(f->fidx, out, cap); break;
+    case KF_DIR: case KF_MEM: if (f->path) kstrlcpy(out, f->path, (size_t)cap); break;
+    case KF_SOCK: ksnprintf(out, (size_t)cap, "socket:[%u]", kf_ino(f->sock)); break;
+#ifdef KF_UNIX
+    case KF_UNIX: ksnprintf(out, (size_t)cap, "socket:[%u]", kf_ino(f)); break;
+#endif
+    case KF_PIPE:
+        if (f->is_sock) ksnprintf(out, (size_t)cap, "socket:[%u]", kf_ino(f));
+        else ksnprintf(out, (size_t)cap, "pipe:[%u]", kf_ino(f->in ? f->in : f->out));     /* (both ends say the same) */
+        break;
+    case KF_CONS: kstrlcpy(out, "/dev/console", (size_t)cap); break;
+    case KF_PTM: kstrlcpy(out, "/dev/ptmx", (size_t)cap); break;
+    case KF_PTS: {                                      /* (a console by its own name, as `tty` says) */
+        int m = vcons_minor(f->pty);
+        if (m == 64) kstrlcpy(out, "/dev/ttyS0", (size_t)cap);
+        else ksnprintf(out, (size_t)cap, m ? "/dev/tty%d" : "/dev/pts/%d", m ? m : pty_index(f->pty));
+        break;
+    }
+    case KF_DEV: ksnprintf(out, (size_t)cap, "/dev/%s", f->dev >= 1 && f->dev <= 4 ? dev[f->dev] : dev[0]); break;
+    case KF_SHM: kstrlcpy(out, "/memfd:", (size_t)cap); break;
+    }
+    if (!out[0]) kstrlcpy(out, "anon_inode:[device]", (size_t)cap);
+}
+
+int app_fd_next(int pid, int fd, char* out, int cap) {
+    app_proc_t* p = proc_by_pid(pid), * me = cur();
+    if (!p || p->zombie || fd < 0) return -1;
+    if (me && me != p && (me->web_restricted || (me->cred.uid && (me->cred.uid != p->cred.uid || me->cred.uid != p->ruid)))) return -13;
+    for (; fd < APP_FDS; fd++) {
+        kfile_t* f = fd_ref(p, fd);
+        if (!f) continue;
+        if (out) fd_text(f, out, cap);
+        kfile_put(f);
+        return fd;
+    }
+    return -1;
+}
+
+/* the descriptors of a process that is not the asker's */
+static int proc_hidden(const char* pp) {
+    int pid = procfs_fd(pp, NULL);
+    return pid && app_fd_next(pid, 0, NULL, 0) == -13;
+}
+
 static int a_open(const char* path, int flags);
 /* open() of a /proc path (absolute, clean): -errno */
 static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
+    if (proc_hidden(pp)) return -13;
     int k = procfs_kind(pp);
     if (k == 3) {                                       /* self, exe: what it points to */
         char t[FS_PATH_LEN], full[FS_PATH_LEN];
+        int fd, own = procfs_fd(pp, &fd) == p->seq;
+        if (own && fd_type(p, fd) != KF_FILE && fd_type(p, fd) != KF_DIR) {     /* (a pipe has no other name) */
+            ksnprintf(full, sizeof(full), "/dev/fd/%d", fd);
+            return dev_open(p, full, flags);
+        }
         if (depth > 2 || procfs_link(pp, t, sizeof(t)) < 0) return -2;
         if (t[0] != '/') { ksnprintf(full, sizeof(full), "/proc/%s", t); return proc_open(p, full, flags, depth + 1); }
         return a_open(t, flags);
@@ -889,11 +958,9 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     kfile_t* f = kfile_new(KF_MEM, !wr ? KF_READ : KF_WRITE | (flags & KF_READ));
     if (!f) { kfree(text); return -12; }
     f->mem = text;
-    if (wr) {                                          /* (where the orders go) */
-        f->path = (char*)kmalloc(FS_PATH_LEN);
-        if (!f->path) { kfile_put(f); return -12; }
-        kstrlcpy(f->path, pp, FS_PATH_LEN);
-    }
+    f->path = (char*)kmalloc(FS_PATH_LEN);             /* (where orders go; /proc/PID/fd) */
+    if (!f->path) { kfile_put(f); return -12; }
+    kstrlcpy(f->path, pp, FS_PATH_LEN);
     f->mem_len = len;
     f->pos = 0;
     int fd = fd_install(p, f, 0, 0);
@@ -925,13 +992,14 @@ static int a_open(const char* path, int flags) {
     }
     int idx = fs_find_file(path);
     if (idx < 0) {
-        if (!(flags & BANANA_O_CREATE)) return -1;
+        if (!(flags & BANANA_O_CREATE)) return not_there(path, -1);
         idx = fs_create(path);
-        if (idx < 0) return fs_perm_error() ? -13 : -1;
+        if (idx < 0) return fs_perm_error() ? -13 : not_there(path, -1);
     } else {
         uint32_t want = ((flags & BANANA_O_WRITE) || (flags & (BANANA_O_TRUNC | BANANA_O_APPEND)) ? 2u : 0u) |
                         (!flags || (flags & BANANA_O_READ) ? 4u : 0u);
         if (!fs_access_entry(0, idx, want)) return -13;              /* EACCES */
+        if ((fs_file_mode(idx) & FS_S_IFMT) == FS_S_IFSOCK) return -6;   /* ENXIO: a socket is connected to */
         if ((flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE) && fs_write(idx, "", 0) != 0) return fs_perm_error() ? -13 : -1;
     }
     kfile_t* f = kfile_new(KF_FILE, (flags ? flags : BANANA_O_READ) & (KF_READ | KF_WRITE | KF_APPEND));
@@ -1082,6 +1150,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_CONS: return cons_read(p, buf, len);
     case KF_SOCK: return usock_recv(f->sock, buf, n32, 0, NULL, NULL);
     case KF_PIPE: return pipe_io(p, f, buf, n32, 0);
+    case KF_UNIX: return -107;                          /* ENOTCONN */
     case KF_PTS:  return pts_read(p, f, buf, n32);
     case KF_PTM:  return ptm_read(p, f, buf, n32);
     case KF_DEV:  return dev_read(f, buf, n32);
@@ -1121,6 +1190,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_CONS: return cons_write(p, buf, len);
     case KF_SOCK: return usock_send(f->sock, buf, n32, 0, NULL, 0);
     case KF_PIPE: return (f->flags & KF_WRITE) ? pipe_io(p, f, (void*)buf, n32, 1) : -9;
+    case KF_UNIX: return -107;
     case KF_PTS:  return pts_write(p, f, buf, n32);
     case KF_PTM:  return ptm_write(p, f, buf, n32);
     case KF_DEV:  return dev_write(f, n32);
@@ -1244,6 +1314,12 @@ static int a_fd_sync(int fd) {
 #define L_O_NONBLOCK 0x800
 #define L_O_CLOEXEC  0x80000
 
+/* who p is, for a socket's other end (SO_PEERCRED) */
+static kucred_t my_cred(app_proc_t* p) {
+    kucred_t c = { p->seq, p->cred.uid, p->cred.gid };
+    return c;
+}
+
 static int pair_fds(int* fds, int flags, int sock) {
     app_proc_t* p = cur();
     if (!p || !uok(fds, 2 * sizeof(int))) return -14;
@@ -1252,6 +1328,7 @@ static int pair_fds(int* fds, int flags, int sock) {
     int rc = sock ? kfile_socketpair(&a, &b, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0)
                   : kfile_pipe(&a, &b, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0);
     if (rc) return rc;
+    if (sock) a->peer = b->peer = my_cred(p);
     int x = fd_install(p, a, 0, flags & L_O_CLOEXEC);
     if (x < 0) { kfile_put(b); return x; }
     int y = fd_install(p, b, 0, flags & L_O_CLOEXEC);
@@ -1324,6 +1401,7 @@ static int a_fd_info(int fd, void* out) {
     memset(o, 0, sizeof(*o));
     o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
+    if (f->type == KF_UNIX) o->type = KF_SOCK;
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
     o->size = f->type == KF_FILE ? fs_file_info(f->fidx)->size : f->type == KF_MEM ? f->mem_len : f->type == KF_PIPE ? (unsigned)kpipe_nread(f)
@@ -1360,9 +1438,22 @@ static int sock_fd(app_proc_t* p, usock_t* s) {
     return fd_install(p, f, 0, 0);
 }
 
+#ifdef __x86_64__
+/* an AF_UNIX socket: not connected yet, or an end of a pair (kernel/kunix.c) */
+static int is_unix(const kfile_t* h) { return h && (h->type == KF_UNIX || (h->type == KF_PIPE && h->is_sock)); }
+#endif
+
 static int a_sock_open(int family, int type, int proto) {
     app_proc_t* p = cur();
     if (!p) return -22;
+#ifdef __x86_64__
+    if (family == 1) {                                  /* AF_UNIX */
+        if ((type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F)) != 1) return -94;   /* ESOCKTNOSUPPORT: streams only */
+        if (proto && proto != 1) return -93;            /* EPROTONOSUPPORT */
+        kfile_t* f = kunix_new(type & SOCK_NONBLOCK_F ? KF_NONBLOCK : 0);
+        return f ? fd_install(p, f, 0, (type & SOCK_CLOEXEC_F) != 0) : -12;
+    }
+#endif
     usock_set_wait(sock_breathe);
     usock_set_intr(sock_intr);
     int err = 0;
@@ -1374,23 +1465,58 @@ static int a_sock_open(int family, int type, int proto) {
 
 static int a_sock_bind(int fd, const void* sa, int len) {
     HOLD(h, fd);
+#ifdef __x86_64__
+    if (is_unix(h)) return kunix_bind(h, sa, len);
+#endif
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     return s ? usock_bind(s, sa, len) : -88;            /* ENOTSOCK */
 }
 
 static int a_sock_listen(int fd, int backlog) {
     HOLD(h, fd);
+#ifdef __x86_64__
+    if (is_unix(h)) { kucred_t me = my_cred(cur()); return kunix_listen(h, backlog, &me); }
+#endif
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     return s ? usock_listen(s, backlog) : -88;
 }
+
+#ifdef __x86_64__
+/* until a pipe or a named socket changed (generation gen: before looking) */
+static void unix_sleep(app_proc_t* p, uint32_t gen) {
+    if (!p->daemon) kpipe_sleep(gen, 20);
+    else if (kpipe_park(gen, 500) < 0) kpipe_sleep(gen, 500);
+    breathe(p, 1);
+}
+#endif
 
 static int a_sock_accept(int fd, void* sa, int* len) {
     app_proc_t* p = cur();
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
-    if (!p || !s) return -88;
+#ifdef __x86_64__
+    int ux = p && is_unix(h);
+#else
+    int ux = 0;
+#endif
+    if (!p || (!s && !ux)) return -88;
     if (len && !uok(len, sizeof(int))) return -14;      /* EFAULT */
     if (sa && (!len || *len < 0 || !uok(sa, (size_t)*len))) return -14;
+#ifdef __x86_64__
+    if (ux) {
+        kfile_t* c;
+        for (;;) {
+            uint32_t gen = kpipe_generation();
+            int e = 0;
+            if ((c = kunix_accept(h, &e)) != NULL) break;
+            if (e != -11 || (h->flags & KF_NONBLOCK)) return e;
+            if (sig_waiting(p)) return -4;              /* EINTR */
+            unix_sleep(p, gen);
+        }
+        if (len) kunix_name(c, 1, sa, len);
+        return fd_install(p, c, 0, 0);
+    }
+#endif
     int err = 0;
     usock_t* n = usock_accept(s, sa, len, &err);
     return n ? sock_fd(p, n) : err;
@@ -1398,6 +1524,19 @@ static int a_sock_accept(int fd, void* sa, int* len) {
 
 static int a_sock_connect(int fd, const void* sa, int len) {
     HOLD(h, fd);
+#ifdef __x86_64__
+    if (is_unix(h)) {
+        app_proc_t* p = cur();
+        kucred_t me = my_cred(p);
+        for (;;) {                                      /* (as many wait there as may: until one is taken) */
+            uint32_t gen = kpipe_generation();
+            int r = kunix_connect(h, sa, len, &me);
+            if (r != -11 || (h->flags & KF_NONBLOCK)) return r;
+            if (sig_waiting(p)) return -4;
+            unix_sleep(p, gen);
+        }
+    }
+#endif
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     return s ? usock_connect(s, sa, len) : -88;
 }
@@ -1407,7 +1546,7 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
-        if (!k) return -88;
+        if (!k) return h && h->type == KF_UNIX ? -107 : -88;    /* ENOTCONN, ENOTSOCK */
         if (flags & 0x40) { long r = kpipe_write(k, buf, len); if (r == -32 && !(flags & 0x4000)) SIG_OR(cur()->sig_pending, 1ull << 12); return r; }   /* MSG_DONTWAIT; MSG_NOSIGNAL */
         return pipe_io(cur(), k, (void*)buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, 1);
     }
@@ -1420,7 +1559,7 @@ static long a_sock_recv(int fd, void* buf, unsigned long len, int flags, void* s
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
-        if (!k) return -88;
+        if (!k) return h && h->type == KF_UNIX ? -107 : -88;    /* ENOTCONN, ENOTSOCK */
         if (salen && uok(salen, sizeof(int))) *salen = 0;
         if (flags & 0x40) return kpipe_read(k, buf, len);                             /* MSG_DONTWAIT */
         return pipe_io(cur(), k, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, 0);
@@ -1503,7 +1642,7 @@ static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* 
     app_proc_t* p = cur();
     HOLD(h, fd);
     if (!h) return -9;
-    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : -88;   /* EOPNOTSUPP, ENOTSOCK */
+    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;   /* EOPNOTSUPP, ENOTCONN, ENOTSOCK */
     if (nfds < 0 || nfds > KFD_MAX || !len) return -22;
     if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
     if (nfds && (!fds || !uok(fds, (size_t)nfds * sizeof(int)))) return -14;
@@ -1536,7 +1675,7 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
     app_proc_t* p = cur();
     HOLD(h, fd);
     if (!h) return -9;
-    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : -88;
+    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;
     if (!nfds) return -14;
     int cap = *nfds;
     if (cap < 0) return -22;
@@ -1568,12 +1707,16 @@ static int a_sock_shutdown(int fd, int how) {
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s && h && h->type == KF_PIPE) return kpipe_shutdown(h, how);
+    if (h && h->type == KF_UNIX) return -107;           /* ENOTCONN */
     return s ? usock_shutdown(s, how) : -88;
 }
 
 static int a_sock_opt(int fd, int set, int level, int name, void* val, int* len) {
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
+#ifdef __x86_64__
+    if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len)) ? -14 : kunix_opt(h, set, level, name, val, len);
+#endif
     if (!s) return -88;
     if (!len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len))) return -14;
     return usock_opt(s, set, level, name, val, len);
@@ -1582,6 +1725,9 @@ static int a_sock_opt(int fd, int set, int level, int name, void* val, int* len)
 static int a_sock_name(int fd, int peer, void* sa, int* len) {
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
+#ifdef __x86_64__
+    if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len)) ? -14 : kunix_name(h, peer, sa, len);
+#endif
     if (!s) return -88;
     if (!len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len))) return -14;
     return usock_name(s, peer, sa, len);
@@ -1593,10 +1739,10 @@ static int a_sock_ctl(int fd, int op, int arg) {
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {                                           /* a pipe or socket pair: the same, on its description */
         kfile_t* k = h;
-        if (!k || k->type != KF_PIPE) return -88;
+        if (!k || (k->type != KF_PIPE && k->type != KF_UNIX)) return -88;
         if (op == 1) { if (arg) k->flags |= KF_NONBLOCK; else k->flags &= ~KF_NONBLOCK; return 0; }
         if (op == 2) return (k->flags & KF_NONBLOCK) != 0;
-        if (op == 3) return kpipe_nread(k);
+        if (op == 3) return k->type == KF_UNIX ? 0 : kpipe_nread(k);
         return -22;
     }
     if (op == 1) { usock_set_nonblock(s, arg); return 0; }
@@ -1629,6 +1775,9 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             else if (f->type == KF_CONS) r = ((f->flags & KF_READ) && p->kq_head != p->kq_tail ? APOLLIN : 0) | APOLLOUT;
             else if (f->type == KF_SOCK) { r = usock_poll(f->sock, ev); socks = 1; }
             else if (f->type == KF_PIPE) r = kpipe_poll(f, ev);
+#ifdef __x86_64__
+            else if (f->type == KF_UNIX) r = kunix_poll(f, ev);
+#endif
             else if (f->type == KF_PTM || f->type == KF_PTS) r = pty_poll(f->pty, f->type == KF_PTM, ev);
 #ifdef __x86_64__
             else if (f->type == KF_PHONE) {
@@ -1685,8 +1834,8 @@ static int a_remove(const char* path) {
     return fs_find_dir(path) >= 0 ? -1 : 0;
 }
 
-static int a_mkdir(const char* path) { return path && fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? -13 : -1; }
-static int a_rename(const char* a, const char* b) { return a && b && fs_move(a, b) >= 0 ? 0 : fs_perm_error() ? -13 : -1; }
+static int a_mkdir(const char* path) { return path && fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? -13 : path ? not_there(path, -1) : -1; }
+static int a_rename(const char* a, const char* b) { return a && b && fs_move(a, b) >= 0 ? 0 : fs_perm_error() ? -13 : a && b ? not_there(a, not_there(b, -1)) : -1; }
 
 static int a_stat(const char* path, banana_stat_t* st) {
     if (!path || !st) return -1;
@@ -1710,8 +1859,8 @@ static int a_stat(const char* path, banana_stat_t* st) {
 
 /* ── Unix files (version 28) ───────────────────────────────────────── */
 
-/* why the last fs call failed: -EACCES, -EIO, or ENOENT */
-static int fs_errno(void) { return fs_perm_error() ? -13 : -2; }
+/* why the last fs call failed for path: -EACCES, -ENOTDIR or -ENOENT */
+static int fs_errno(const char* path) { return fs_perm_error() ? -13 : not_there(path, -2); }
 
 static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     memset(u, 0, sizeof(*u));
@@ -1733,7 +1882,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
 static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t size) {
     memset(u, 0, sizeof(*u));
-    u->mode = kind == 2 ? 0040555u : kind == 3 ? 0120777u : procfs_writable(pp) == 2 ? 0100666u : procfs_writable(pp) ? 0100644u : 0100444u;
+    u->mode = kind == 2 ? (procfs_fd(pp, NULL) ? 0040500u : 0040555u) : procfs_fd(pp, NULL) ? 0120700u : kind == 3 ? 0120777u : procfs_writable(pp) == 2 ? 0100666u : procfs_writable(pp) ? 0100644u : 0100444u;
     u->nlink = kind == 2 ? 2 : 1;
     u->size = size;
     uint32_t h = 5381;
@@ -1744,6 +1893,7 @@ static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t siz
     procfs_owner(pp, &u->uid, &u->gid);
 }
 
+static int a_fs_fdstat(int fd, banana_ustat_t* u);
 static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
     if (!path || !u || !uok(u, sizeof(*u))) return -14;
     {
@@ -1752,8 +1902,12 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
             int k = procfs_kind(pp);
             if (k == 3 && follow) {
                 char t[FS_PATH_LEN], full[FS_PATH_LEN];
+                int fd;
+                if (proc_hidden(pp)) return -13;
+                if (cur() && procfs_fd(pp, &fd) == cur()->seq && a_fs_fdstat(fd, u) == 0) return 0;
                 if (procfs_link(pp, t, sizeof(t)) < 0) return -2;
                 if (t[0] == '/') return a_fs_ustat(t, 1, u);
+                if (procfs_fd(pp, NULL)) return -2;
                 ksnprintf(full, sizeof(full), "/proc/%s", t);
                 k = procfs_kind(full);
                 if (!k) return -2;
@@ -1766,7 +1920,7 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
         }
     }
     fs_stat_t st;
-    if (fs_stat(path, follow, &st) != 0) return fs_errno();
+    if (fs_stat(path, follow, &st) != 0) return fs_errno(path);
     if (!fs_access_entry(st.is_dir, st.index, 0)) return -13;     /* (a folder on the way not searchable) */
     ustat_fill(u, &st);
     return 0;
@@ -1776,14 +1930,14 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     if (!u || !uok(u, sizeof(*u))) return -14;
     HOLD(h, fd);
     if (!h) return -9;
-    if (h->type == KF_MEM) { proc_ustat(u, "mem", 1, h->mem_len); u->ino = (uint64_t)(uintptr_t)h; return 0; }
+    if (h->type == KF_MEM) { proc_ustat(u, "mem", 1, h->mem_len); u->ino = kf_ino(h); return 0; }
 #ifdef __x86_64__
     if (h->type == KF_SHM) {                           /* (a memory file: a file of its own, the caller's) */
         proc_ustat(u, "memfd", 1, (uint32_t)kshm_size(h->shm));
         u->mode = 0100600u;
         u->uid = cur() ? cur()->cred.uid : 0;
         u->gid = cur() ? cur()->cred.gid : 0;
-        u->ino = (uint64_t)(uintptr_t)h->shm;
+        u->ino = kf_ino(h->shm);
         u->size = kshm_size(h->shm);
         return 0;
     }
@@ -1846,6 +2000,7 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
     {
         char pp[FS_PATH_LEN], t[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
+            if (proc_hidden(pp)) return -13;
             int k = procfs_kind(pp);
             if (!k) return -2;
             if (k != 3) return -22;
@@ -1857,7 +2012,7 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
         }
     }
     fs_stat_t st;
-    if (fs_stat(path, 0, &st) != 0) return -2;
+    if (fs_stat(path, 0, &st) != 0) return not_there(path, -2);
     if (!st.is_link) return -22;                                          /* EINVAL: not a link */
     char t[FS_PATH_LEN];
     int n = fs_readlink(path, t, sizeof(t));
@@ -1870,7 +2025,7 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
 static int a_fs_utime(const char* path, int follow, long long mtime) {
     if (!path) return -14;
     uint32_t t = mtime < 0 ? rtc_now() : (uint32_t)mtime;
-    return fs_utime(path, follow, ~0u, t) == 0 ? 0 : fs_errno();
+    return fs_utime(path, follow, ~0u, t) == 0 ? 0 : fs_errno(path);
 }
 
 /* ── timers (version 30): a process's alarm, a kernel task sends the signal ── */
@@ -1926,7 +2081,7 @@ static uint32_t utime_of(long long t) { return t == -2 ? ~0u : t < 0 ? rtc_now()
 
 static int a_fs_utimes(const char* path, int follow, long long atime, long long mtime) {
     if (!path) return -14;
-    return fs_utime(path, follow, utime_of(atime), utime_of(mtime)) == 0 ? 0 : fs_errno();
+    return fs_utime(path, follow, utime_of(atime), utime_of(mtime)) == 0 ? 0 : fs_errno(path);
 }
 
 static int a_fs_link(const char* oldpath, const char* newpath) {
@@ -1938,7 +2093,7 @@ static int a_fs_link(const char* oldpath, const char* newpath) {
 static int a_fs_unlink(const char* path, int dir) {
     if (!path || !*path) return -2;
     fs_stat_t st;
-    if (fs_stat(path, 0, &st) != 0) return -2;
+    if (fs_stat(path, 0, &st) != 0) return not_there(path, -2);
     if (dir) {
         if (!st.is_dir) return -20;                                       /* ENOTDIR */
         int d[1], f[1];
@@ -2001,7 +2156,8 @@ static int a_readdir(const char* path, int index, banana_dirent_t* ent) {
                 if (procfs_link(pp, t, sizeof(t)) < 0) return -1;
                 ksnprintf(pp, sizeof(pp), "/proc/%s", t);
             }
-            if (!procfs_entry(pp, index, ent->name, sizeof(ent->name), &is_dir)) return -1;
+            int er = procfs_entry(pp, index, ent->name, sizeof(ent->name), &is_dir);
+            if (er <= 0) return er ? er : -1;
             ent->size = 0;
             ent->is_dir = is_dir;
             return 0;
@@ -4993,8 +5149,8 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
                 ustat_fill((banana_ustat_t*)(uintptr_t)a[2], &st);
                 r->rax = 0;
                 done = 1;
-            } else if (k == 2) {                     /* (not there: what a_fs_ustat says) */
-                r->rax = (uint64_t)-2;
+            } else if (k) {                          /* (not there: what a_fs_ustat says) */
+                r->rax = (uint64_t)(k == 3 ? -20 : -2);
                 done = 1;
             }
         } else {
@@ -5238,7 +5394,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         int k = fs_stat_now(path, 1, &fst);
         fs_cred_swap(oc);
         if (k == 1) { st->size = fst.is_dir ? 0 : (unsigned)fst.size; st->is_dir = fst.is_dir; r->rax = 0; }
-        else if (k == 2) r->rax = (uint64_t)-1;
+        else if (k) r->rax = (uint64_t)-1;
         return k != 0;
     }
     if (slot == API_SLOT(fs_fdstat)) {

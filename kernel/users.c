@@ -521,6 +521,15 @@ void users_boot(void) {
     fs_chmod(USERS_PASSWD, 0644);
     fs_chown(USERS_GROUP, 0, 0);
     fs_chmod(USERS_GROUP, 0644);
+    /* the other names of /bin: scripts begin with #!/usr/bin/env. Only made
+     * where nothing is (a folder somebody made there stays theirs) */
+    static const char* const BIN[] = { "/usr/bin", "/usr/sbin", "/sbin" };
+    fs_mkdir_p("/bin");
+    fs_mkdir_p("/usr");
+    for (int i = 0; i < 3; i++) {
+        fs_stat_t st;
+        if (fs_stat(BIN[i], 0, &st) != 0) fs_symlink("/bin", BIN[i]);
+    }
     if (fs_find_dir("/root") < 0) fs_mkdir_p("/root");
     fs_chown("/root", 0, 0);
     fs_chmod("/root", 0700);

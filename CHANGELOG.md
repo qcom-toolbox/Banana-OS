@@ -4,6 +4,10 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Scripts that begin with `#!/usr/bin/env` run**: `/usr/bin`, `/usr/sbin` and `/sbin` did not exist. They are `/bin` under its other names now.
+- **`/proc/PID/fd`**: what a process has open, as on Linux (`ls -l /proc/self/fd`); its owner and root may look.
+- **A path that goes through a file** (`cat /etc/hostname/x`) says "Not a directory", not "No such file or directory".
+- **Unix sockets with a name** (64-bit): programs find each other by a file (`/run/x.sock`) or an abstract name, know who is at the other end, and pass descriptors along. `ssh-agent`, and Neovim's `--listen` and `--server`, work with it.
 - **Programs start faster and take less memory** (64-bit): the code of a program that runs several times is in memory once, and is no longer copied at each start (Ladybird's alone was shared). In QEMU without KVM `ps` starts in 14 ms instead of 42 and a coreutils command in 14 instead of 113; the desktop is there 6 seconds sooner (37 instead of 43), and with it and four apps open 8 MB more are free. With KVM on a Ryzen 9, `/bin/true` takes 1.9 ms instead of 4.2, `ps` 1.8 instead of 2.9.
 - **The system's own programs use mlibc** (64-bit): the desktop, its apps, the commands and the services are linked with the same C library as the Unix programs, `/lib/libc.so`. Git and Neovim are built with it too.
 - **Large numbers, dates and accented letters come out right** (64-bit): `printf "%.1f" 1e100` and the same in `awk` wrote `0.0`; `grep -i école` did not find "École", `sed 's/.*/\U&/'` and bash's `${x^^}` left the é small, `[[:alpha:]]` did not match it; `vim` took text for Latin-1, where an é is two characters; a week number in `awk`'s `strftime` (`%V`) stopped `awk`. Numbers are now read and written exactly, to the last digit.

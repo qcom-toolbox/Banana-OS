@@ -48,6 +48,10 @@ static int unpack_spec(const char* mf, uint32_t len, char* file, int fcap, char*
     while (n > 1 && dest[n - 1] == '/') dest[--n] = 0;
     if (!file[0] || strchr(file, '/') || !strcmp(file, "manifest")) return -1;
     if (strncmp(dest, "/usr/", 5) != 0 || !dest[5] || strstr(dest, "..") || strstr(dest, "//")) return -1;
+    /* (/bin's other names: a package's commands are bin=, its folder there would hide or replace the system's) */
+    const char* sub = dest + 5;
+    int l = !strncmp(sub, "sbin", 4) ? 4 : !strncmp(sub, "bin", 3) ? 3 : 0;
+    if (l && (!sub[l] || sub[l] == '/')) return -1;
     return 1;
 }
 

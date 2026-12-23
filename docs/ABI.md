@@ -320,8 +320,11 @@ Ladybird).
    command, and the file that says it listens. `service` lists them,
    `doas service sshd restart` and the like change them; `sshd start`,
    `httpd start`, `rdpd start` and Settings ask init too (`kernel/svc.c`).
-   There are no named sockets yet, so a request is a file,
-   `/run/init/NAME.want`, and a SIGHUP; `NAME.state` is the answer.
+   A request is a file, `/run/init/NAME.want`, and a SIGHUP; `NAME.state`
+   is the answer. (That is from before the system had sockets with a name;
+   it has them now, `kernel/kunix.c`: streams, by a path or an abstract
+   name, with `SO_PEERCRED`. `kunix_tests` and `ports/mlibc/test/systest.c`
+   check them, and `ssh-agent` and Neovim's server use them.)
    It also runs the consoles' shells: the kernel writes which consoles want
    one, and whose, in `/run/init/consoles` ("1000 tty1 ttyS0"); init opens
    `/dev/ttyN`, runs bash there as that user, and again when it ends. The
@@ -449,8 +452,12 @@ Ladybird).
      browser goes or this becomes a program;
    - **not yet**: the installer itself (`kernel/pkg.c`: it also installs the
      built-in apps before `init` runs), the audio mixer.
-5. **A Unix file layout** for the system's own files: `/usr/bin`,
-   `/usr/lib`, `/etc`, `/var`, with `/apps/<name>` kept for apps.
+5. **A Unix file layout** for the system's own files (**done**): `/etc`,
+   `/var/log`, `/run`, `/lib`, `/usr/lib` and `/usr/share`; the commands are
+   in `/bin`, and `/usr/bin`, `/usr/sbin` and `/sbin` are links to it, so
+   `#!/usr/bin/env` works (`users_boot`, `kernel/users.c`). `/apps/<name>`
+   is kept for apps. A package may not put files in `/usr/bin` or
+   `/usr/sbin`: its commands are the manifest's `bin=`.
 
 Risk: high, mostly for the window system (input latency, the frame rate
 the kernel's compositor reaches today, crash isolation done right).

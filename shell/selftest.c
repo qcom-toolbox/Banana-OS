@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "kunix.h"
 #include "selftest.h"
 #include "../kernel/kfile.h"
 #include "../kernel/kshm.h"
@@ -1286,6 +1287,9 @@ int selftest_cmd(int argc, char** argv) {
     } else if(only && !strcmp(only,"pipes")) {
         section("kernel pipes and socket pairs");kfile_tests(report);
 #ifdef __x86_64__
+        section("named sockets");kunix_tests(report);
+#endif
+#ifdef __x86_64__
         section("memory files");kshm_tests(report);
 #endif
         section("pseudo-terminals");pty_tests(report);
@@ -1352,6 +1356,7 @@ int selftest_cmd(int argc, char** argv) {
             mouse_source_tests(report);
             kfile_tests(report);
 #ifdef __x86_64__
+            kunix_tests(report);
             kshm_tests(report);
 #endif
             pty_tests(report);

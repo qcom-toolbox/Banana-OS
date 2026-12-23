@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <sys/un.h>
 
 namespace {
 
@@ -34,6 +35,8 @@ size_t iov_total(const struct msghdr *h) {
 
 } // namespace
 
+mode_t __banana_umask();        // (files.cpp)
+
 namespace mlibc {
 
 int Sysdeps<Socket>::operator()(int family, int type, int protocol, int *fd) {
@@ -54,12 +57,22 @@ int Sysdeps<Socketpair>::operator()(int domain, int type_and_flags, int proto, i
 
 int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
 	int r = __banana->sock_bind(fd, addr_ptr, (int)addr_length);
-	return r < 0 ? err(r, EINVAL) : 0;
+	if (r < 0)
+		return -r;
+	// a named socket's file: its owner's only until it has the mode the umask leaves
+	constexpr size_t head = offsetof(struct sockaddr_un, sun_path);
+	if (addr_ptr->sa_family == AF_UNIX && addr_length > head && addr_length - head <= sizeof(sockaddr_un::sun_path)) {
+		char path[sizeof(sockaddr_un::sun_path) + 1] = {};
+		memcpy(path, reinterpret_cast<const char *>(addr_ptr) + head, addr_length - head);
+		if (path[0] && BANANA_HAS(__banana, fs_chmod))
+			__banana->fs_chmod(path, 0777 & ~__banana_umask());
+	}
+	return 0;
 }
 
 int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
 	int r = __banana->sock_connect(fd, addr_ptr, (int)addr_length);
-	return r < 0 ? err(r, ECONNREFUSED) : 0;
+	return r < 0 ? -r : 0;
 }
 
 int Sysdeps<Listen>::operator()(int fd, int backlog) {

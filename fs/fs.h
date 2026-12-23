@@ -22,6 +22,7 @@
 #define FS_S_IFDIR  0040000u
 #define FS_S_IFREG  0100000u
 #define FS_S_IFLNK  0120000u
+#define FS_S_IFSOCK 0140000u
 #define FS_MODE_FILE (FS_S_IFREG | 0644u)
 #define FS_MODE_DIR  (FS_S_IFDIR | 0755u)
 #define FS_MODE_LINK (FS_S_IFLNK | 0777u)
@@ -50,6 +51,7 @@ typedef struct {
     uint32_t mode;       /* FS_S_IF* | permissions; 0 = not set yet (FS_MODE_FILE) */
     uint32_t uid, gid;
     int32_t  lnext;      /* hard links: the next name of the same file (a ring), -1 none */
+    uint32_t sock;       /* the socket bound to it now (kernel/kunix.c: its id), 0 none */
 } fs_file_t;
 
 typedef struct {
@@ -345,13 +347,22 @@ int  fs_access_entry(int is_dir, int idx, uint32_t want);
 int  fs_stat(const char* path, int follow, fs_stat_t* st);
 /* on another core (kernel/app.c): fs_stat with the caller's right to see it,
  * and a folder's entry - 0 when it must be done on the boot core instead */
-int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 0 ask the boot core) */
+int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 3 not there: a file on the way, 0 ask the boot core) */
+int fs_through_file(const char* path);             /* (a part of path before its end is a file: ENOTDIR) */
 int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size);
 int fs_fdstat_now(int idx, fs_stat_t* st);
 int  fs_chmod(const char* path, uint32_t perms);          /* the low 12 bits; 0 or -1 */
 int  fs_chown(const char* path, int uid, int gid);        /* -1 keeps that one; 0 or -1 */
 /* makes linkpath, pointing at target (stored as given): file index, or -1 */
 int  fs_symlink(const char* target, const char* linkpath);
+/* A socket's file (bind of an AF_UNIX path): makes it (only where nothing
+ * is) with socket id's mark, and keeps its entry in the tables: its index or
+ * -1. On the disk it is an empty file: a socket is not there any more after
+ * a restart. fs_socket_id: the mark, 0 none; fs_socket_gone: the socket
+ * closed (its file stays, as on Unix) */
+int      fs_mksocket(const char* path, uint32_t perms, uint32_t id);
+uint32_t fs_socket_id(int idx);
+void     fs_socket_gone(int idx, uint32_t id);
 /* a link's target into out: its length, or -1 (not a link) */
 int  fs_readlink(const char* path, char* out, int cap);
 /* its last access's and last change's times, ~0u: as it is (follow:

@@ -81,6 +81,8 @@ mode_t g_umask = 022;
 
 } // namespace
 
+mode_t __banana_umask() { return g_umask; }
+
 namespace mlibc {
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {

@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 #include <grp.h>
 #include <sys/file.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -150,8 +152,82 @@ static int raw_worker(void *p) {
 	return bad || tls_value != n || errno != n ? -1 : n * 10;
 }
 
+/* AF_UNIX sockets with a name: a file, or an abstract one */
+static void test_unix(void) {
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/tmp/systest.sock" }, b;
+	socklen_t n = sizeof(b);
+	struct stat st;
+	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), c, r;
+	if (s < 0 && errno == EAFNOSUPPORT) {
+		printf("named sockets: not on this system\n");
+		return;
+	}
+	unlink(a.sun_path);
+	c = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK("unix: nothing there", connect(c, (void *)&a, sizeof(a)) == -1 && errno == ENOENT);
+	mode_t old = umask(077);
+	CHECK("unix: bind, listen", bind(s, (void *)&a, sizeof(a)) == 0 && listen(s, 2) == 0);
+	umask(old);
+	CHECK("unix: its file", lstat(a.sun_path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0700);
+	CHECK("unix: the name is taken", bind(c, (void *)&a, sizeof(a)) == -1 && errno == EADDRINUSE);
+	CHECK("unix: its file is not opened", open(a.sun_path, O_RDWR) == -1 && errno == ENXIO);
+	struct pollfd p = { s, POLLIN, 0 };
+	CHECK("unix: poll, nobody yet", poll(&p, 1, 0) == 0);
+	pid_t kid = fork();
+	if (!kid) {
+		char t[16] = "";
+		usleep(100000);                  /* (accept waits by then) */
+		int k = connect(c, (void *)&a, sizeof(a)) == 0 && write(c, "hello", 5) == 5 && read(c, t, sizeof(t)) == 2;
+		int fd = -1;
+		struct iovec v = { t, 1 };
+		union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } u;
+		struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof(u.b) };
+		k = k && recvmsg(c, &m, 0) == 1 && CMSG_FIRSTHDR(&m);
+		if (k) memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int));
+		k = k && write(fd, "by the pipe", 11) == 11;
+		_exit(k ? 0 : 1);
+	}
+	r = accept4(s, (void *)&b, &n, SOCK_CLOEXEC);
+	char t[16] = "";
+	CHECK("unix: accept, read", r >= 0 && read(r, t, sizeof(t)) == 5 && !memcmp(t, "hello", 5));
+	struct ucred who = { 0 };
+	socklen_t wl = sizeof(who);
+	CHECK("unix: SO_PEERCRED", getsockopt(r, SOL_SOCKET, SO_PEERCRED, &who, &wl) == 0 && who.pid == kid && who.uid == getuid());
+	n = sizeof(b);
+	CHECK("unix: getsockname", getsockname(r, (void *)&b, &n) == 0 && !strcmp(b.sun_path, a.sun_path));
+	int fd[2], one = 1;
+	CHECK("unix: a descriptor sent", pipe(fd) == 0 && write(r, "ok", 2) == 2);
+	struct iovec v = { &one, 1 };
+	union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } u = { { 0 } };
+	struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof(u.b) };
+	struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+	h->cmsg_len = CMSG_LEN(sizeof(int)), h->cmsg_level = SOL_SOCKET, h->cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(h), &fd[1], sizeof(int));
+	usleep(20000);                           /* (its read of "ok" is its own) */
+	CHECK("unix: ... and used there", sendmsg(r, &m, 0) == 1 && read(fd[0], t, sizeof(t)) == 11);
+	int ws = -1;
+	CHECK("unix: the other process", waitpid(kid, &ws, 0) == kid && ws == 0);
+	close(c);                                /* (the end the child connected is this one too) */
+	CHECK("unix: the end", read(r, t, sizeof(t)) == 0);
+	close(r);
+	close(s);
+	c = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK("unix: nobody listens now", connect(c, (void *)&a, sizeof(a)) == -1 && errno == ECONNREFUSED && unlink(a.sun_path) == 0);
+	/* an abstract name, no file; as many wait as listen said, and one more */
+	struct sockaddr_un x = { .sun_family = AF_UNIX, .sun_path = "\0systest" };
+	socklen_t xl = offsetof(struct sockaddr_un, sun_path) + 8;
+	s = socket(AF_UNIX, SOCK_STREAM, 0);
+	int c2 = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	CHECK("unix: an abstract name", bind(s, (void *)&x, xl) == 0 && listen(s, 0) == 0 && connect(c, (void *)&x, xl) == 0);
+	CHECK("unix: the queue is full", connect(c2, (void *)&x, xl) == -1 && errno == EAGAIN);
+	CHECK("unix: poll, one waits", poll(&(struct pollfd){ s, POLLIN, 0 }, 1, 0) == 1 && (r = accept(s, NULL, NULL)) >= 0 && connect(c2, (void *)&x, xl) == 0);
+	CHECK("unix: other types are not there", socket(AF_UNIX, SOCK_DGRAM, 0) == -1 && errno == ESOCKTNOSUPPORT);
+	close(c2), close(c), close(r), close(s), close(fd[0]), close(fd[1]);
+}
+
 int main(void) {
 	test_fionbio();
+	test_unix();
 	memory();
 
 	/* threads */

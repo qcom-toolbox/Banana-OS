@@ -106,6 +106,14 @@ CHECKS = [                                      # (command, text its output must
     (r'''printf '\303\211cole\n' > /tmp/e.txt; echo g-$(grep -ic "$(printf '\303\251')cole" /tmp/e.txt)$(grep -c '^[[:upper:]]cole' /tmp/e.txt)$(grep -c '^\w*$' /tmp/e.txt)''', 'g-111'),
     (r'''echo s-$(sed 's/.*/\L&/' /tmp/e.txt | od -An -tx1 | tr -d ' ')-$(sed 's/[[:alpha:]]/x/g' /tmp/e.txt)-$(awk '{print length($0) "-" match($0, /^[[:alpha:]]+$/)}' /tmp/e.txt)''', 's-c3a9636f6c650a-xxxxx-5-1'),
     ('vim -es -u NONE -c "redir! > /tmp/enc.txt" -c "set encoding?" -c "redir END" -c q! < /dev/null; tr -d "\\n " < /tmp/enc.txt', 'encoding=utf-8'),
+    ('''w() { "$@" 2>&1 | sed "s,.*: ,,"; }; echo "$(w cat /etc/hostname/x)+$(w ls /etc/hostname/x/y)+$(w mkdir /etc/hostname/d)+$(w cat /etc/none/x)"''', "Not a directory+Not a directory+Not a directory+No such file or directory"),
+    # /proc/PID/fd
+    ('[ "$(ls -l /proc/self/fd | grep -c "^l")" -ge 3 ] && echo fds-""ok', 'fds-ok'),
+    ('exec 7< /etc/hostname; echo f-$(readlink /proc/$$/fd/7)-$(cat /proc/$$/fd/7 | wc -l)', 'f-/etc/hostname-1'),
+    ('exec 7<&-; readlink /proc/$$/fd/7; echo rc-$?', 'rc-1'),
+    ('echo n-$(readlink /proc/$$/fd/0)-$(tty)', 'n-/dev/ttyS0-/dev/ttyS0'),
+    (r'sleep 9 | sleep 8 & P=$!; sleep 0.3; echo p-$(readlink /proc/$P/fd/0 | tr -d "0-9")-$(doas ls /proc/$P/fd | tr "\n" " "); kill $P', 'p-pipe:[]-0 1 2'),
+    ('echo t-$(echo through | cat /proc/self/fd/0)-$(stat -L -c %F /proc/self/fd/0 < /etc)', 't-through-directory'),
     ('id -u; echo on > /proc/net/firewall; echo rc-$?', 'rc-1'),            # (a user, not by doas: refused)
     ('firewall allow tcp 2222', 'allowed in, TCP: 2222'),
     ('firewall on', 'Firewall: on'),
@@ -115,6 +123,7 @@ CHECKS = [                                      # (command, text its output must
     ("doas sh -c 'echo off > /proc/net/firewall'; firewall", 'Firewall: off'),
     ('adduser --no-password --name "Bob B:c" bob', 'adduser: bob (uid 1001), home /home/bob'),
     ('grep ^bob: /etc/passwd', 'bob:x:1001:1001:Bob B c:/home/bob:/bin/bash'),
+    ('sleep 8 & P=$!; sleep 0.3; doas su bob -c "ls /proc/$P/fd"; kill $P', 'ermission denied'),
     ('doas stat -c "%a %U" /etc/passwd /etc/group /etc/shadow /home/bob /home/bob/Downloads | tr "\\n" "/"', '644 root/644 root/600 root/700 bob/755 bob/'),
     ('lsusers', 'bob              uid 1001  standard       no password  /home/bob'),
     ('adduser --no-password bob; echo rc-$?', 'that name is taken'),
@@ -221,6 +230,9 @@ CHECKS = [                                      # (command, text its output must
     ('deluser --remove-home bob', 'removed, and the home folder'),
     ('ls /home; lsusers | wc -l; doas grep -c bob /etc/passwd /etc/group /etc/shadow | tr "\\n" "/"', '/etc/passwd:0//etc/group:0//etc/shadow:0/'),
     ('passwd nosuch; echo rc-$?', 'rc-1'),
+    # /usr/bin, /usr/sbin and /sbin are /bin
+    ("printf '#!/usr/bin/env bash\\necho by-env-$((6*7))\\n' > ~/envtest; chmod +x ~/envtest; ~/envtest; rm ~/envtest", 'by-env-42'),
+    ('readlink /usr/bin /usr/sbin /sbin | tr "\\n" "+"; /usr/bin/ls -d /usr/bin/bash', '/bin+/bin+/bin+/usr/bin/bash'),
     ('neofetch --off | grep CPU', 'Nehalem'),
     ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin diskmgr diskpart mkfs.fat mkfs.vfat mkfs.exfat mount umount eject fsck e2fsck swap drop_caches devmgr lsdev play beep volume mic webcam pkg apt apt-get deskctl taskctl guikeys sysconf sysadm fileop notify apps settings files browser notepad installer taskmgr diskmgmt.msc devmgmt.msc theme language wallpaper resolution brightness keyboardctl loadctl elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst shutdown poweroff reboot halt wifi doas su laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof install update repair checkmedium sysinstall ping6 adb fastboot; do readlink /bin/$c; done | grep -vc kcmd', '129'),
 ]

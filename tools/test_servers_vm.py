@@ -44,6 +44,10 @@ cmds = [
     f'mkdir -p {H}/.ssh; ssh-keygen -q -t ed25519 -N "" -f {H}/.ssh/id_ed25519 < /dev/null; '
     f'cat {H}/.ssh/id_ed25519.pub >> {H}/.ssh/authorized_keys; chmod 600 {H}/.ssh/authorized_keys; ls {H}/.ssh | sed "s/^/keys /"',
     'ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null localhost "echo client-ok \\$(id -u)" 2>&1 | sed "s/^/cl /"',
+    # ssh-agent, by its AF_UNIX socket: it alone has the private key now
+    f'eval $(ssh-agent -s) > /dev/null; ssh-add -q {H}/.ssh/id_ed25519; ssh-add -l 2>&1 | sed "s/^/agent /"; mv {H}/.ssh/id_ed25519 {H}/key-off; '
+    'ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null localhost "echo by-agent \\$(id -u)" 2>&1 | sed "s/^/ag /"; '
+    f'mv {H}/key-off {H}/.ssh/id_ed25519; ssh-agent -k > /dev/null; ssh-add -l 2>&1 | sed "s/^/agent-gone /"',
     f'for i in 1 2 3; do s={US}; sha256sum /var/www/big.bin > /dev/null; echo "cpu-on-us $(( {US} - s ))"; done',
     'echo SERVERS-UP; sleep 240',
     'tail -4 /var/log/apache2/access.log | sed "s/^/acc /"',
@@ -145,6 +149,7 @@ checks = [
     ('processes: sshd as root, Apache as www-data', has(r'\nproc sshd 0 ') and has(r'\nproc httpd 33 ')),
     ('ssh -V: OpenSSH', has(r'ver OpenSSH_10\.6p2')),
     ('client: ssh-keygen, ssh with a key to itself', has(r'keys id_ed25519\.pub') and has(r'cl client-ok 1000')),
+    ('client: ssh-agent has the key, ssh uses it', has(r'agent 256 SHA256:') and has(r'ag by-agent 1000') and has(r'agent-gone ')),
     ('Apache: a file', hs('t') == 'hello-apache'),
     ('Apache: HEAD', 'Server: Apache' in hs('head') and 'HTTP/1.1 200' in hs('head')),
     ('Apache: a folder listing', 'a.txt' in hs('dir') and 'Index of /dir' in hs('dir')),

@@ -112,7 +112,7 @@ way the SDK links an app.
   - `signals.cpp`: sigaction, the masks, sigpending, sigsuspend, the
     alternate stack - as `sdk/lib/signal.c`: one entry function the system
     starts for every handled signal, which calls the handler;
-  - `sockets.cpp`: sockets (TCP, UDP, Unix socket pairs), their options and
+  - `sockets.cpp`: sockets (TCP, UDP, Unix sockets: pairs, and streams with a name), their options and
     names, sendmsg / recvmsg (several buffers joined; no control messages
     yet), poll.
 

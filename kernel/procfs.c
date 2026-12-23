@@ -10,6 +10,7 @@
  * the disk. /sys/devices/system/cpu is real files, written at the start
  * (what it says does not change while the system runs). */
 #include "procfs.h"
+#include "app.h"
 #include "fs.h"
 #include "fsdisk.h"
 #include "kstring.h"
@@ -587,6 +588,26 @@ static int pid_of(const char* part, int len) {
     return parse_pid(part, len);
 }
 
+int procfs_fd(const char* apath, int* fd) {
+    const char* part[3];
+    int len[3];
+    if (strncmp(apath, "/proc/", 6)) return 0;
+    int n = split(apath, part, len);
+    if (n < 2 || n > 3 || len[1] != 2 || strncmp(part[1], "fd", 2)) return 0;
+    int v = -1;
+    if (n == 3) {
+        if (len[2] > 5) return 0;
+        v = 0;
+        for (int i = 0; i < len[2]; i++) {
+            if (part[2][i] < '0' || part[2][i] > '9') return 0;
+            v = v * 10 + part[2][i] - '0';
+        }
+    }
+    if (fd) *fd = v;
+    int pid = pid_of(part[0], len[0]);
+    return pid > 0 ? pid : 0;
+}
+
 /* ── /proc/bus/pci, as Linux has it: pciutils' lspci reads it (its "linux-proc" way) ──
  * /proc/bus/pci/devices: a line per function - bus and devfn, vendor and
  * device, the interrupt, the six BARs and the ROM (their address with the
@@ -752,6 +773,10 @@ int procfs_kind(const char* apath) {
     {   /* /proc/bus/pci */
         int pk = pci_proc(apath, NULL, NULL, NULL);
         if (pk >= 0) return pk;
+    }
+    {   /* /proc/PID/fd, /proc/PID/fd/N */
+        int fd, pid = procfs_fd(apath, &fd);
+        if (pid) return !app_pid_alive(pid) ? 0 : fd < 0 ? 2 : app_fd_next(pid, fd, NULL, 0) == fd ? 3 : 0;
     }
     const char* part[3];
     int len[3];
@@ -1131,7 +1156,19 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         for (; g_pid_files[k]; k++) if (index == k) { kstrlcpy(name, g_pid_files[k], (size_t)cap); *is_dir = 0; return 1; }
         if (index == k) { kstrlcpy(name, "exe", (size_t)cap); *is_dir = 0; return 1; }
         if (index == k + 1) { kstrlcpy(name, "task", (size_t)cap); *is_dir = 1; return 1; }
+        if (index == k + 2) { kstrlcpy(name, "fd", (size_t)cap); *is_dir = 1; return 1; }
         return 0;
+    }
+    if (n == 2) {
+        int fd, pid = procfs_fd(apath, &fd);
+        if (pid) {
+            fd = app_fd_next(pid, 0, NULL, 0);
+            for (; index && fd >= 0; index--) fd = app_fd_next(pid, fd + 1, NULL, 0);
+            if (fd < 0) return fd == -13 ? -13 : 0;
+            ksnprintf(name, (size_t)cap, "%d", fd);
+            *is_dir = 0;
+            return 1;
+        }
     }
     if (n == 2 && pl[1] == 4 && !strncmp(part[1], "task", 4)) {
         int pid = pid_of(part[0], pl[0]);
@@ -1164,6 +1201,10 @@ void procfs_owner(const char* apath, uint32_t* uid, uint32_t* gid) {
 }
 
 int procfs_link(const char* apath, char* out, int cap) {
+    {
+        int fd, pid = procfs_fd(apath, &fd);
+        if (pid) return fd >= 0 && app_fd_next(pid, fd, out, cap) == fd ? (int)strlen(out) : -1;
+    }
     const char* part[3];
     int pl[3];
     int n = split(apath, part, pl);

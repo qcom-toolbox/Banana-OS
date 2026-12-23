@@ -204,6 +204,8 @@ try:
     # who reads it
     m.cmd(f'curl -s -o s {H}/silent & sleep 1.5; P=$({CLIENTS} | cut -d" " -f2)')
     e('grep "Uid\\|Gid\\|Groups" /proc/$P/status', r'Uid:\s+65534\s+65534\s+65534', r'Gid:\s+65534\s+65534\s+65534')
+    e('ls /proc/$P/fd', 'Permission denied', 'rc-2')
+    e('doas ls -l /proc/$P/fd', r'0 -> ', 'rc-0', no=[r'-> /(?!dev/)'])      # (no file of the system's is open there)
     e('kill -9 $P; echo is-$?; [ -d /proc/$P ]', 'is-1', 'rc-0')
     # killed in the middle: said at once, and the next request is as before
     e('doas kill -9 $P; wait $!; echo was-$?', 'was-56', secs=10)

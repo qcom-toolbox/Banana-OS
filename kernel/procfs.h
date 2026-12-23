@@ -21,6 +21,11 @@ typedef struct {
     int      nice;                  /* -20 .. 19 */
     uint64_t sigblk, sigign, sigcgt; /* the main thread's mask; the ignored, caught signals */
 } procfs_proc_t;
+/* the first open descriptor of process pid from fd on, and what it is in
+ * out (a path, "pipe:[N]"...); -1: no more, -13: not for who asks to see */
+int  app_fd_next(int pid, int fd, char* out, int cap);
+/* apath is /proc/PID/fd/N (*fd: N) or /proc/PID/fd (-1): PID, else 0 */
+int  procfs_fd(const char* apath, int* fd);
 int  app_proc_snapshot(procfs_proc_t* out, int max);   /* how many */
 /* app system calls counted by where they ran: a table as text (/proc/syscalls, kernel/app.c) */
 int app_syscall_stats(char* out, int cap);
