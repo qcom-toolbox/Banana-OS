@@ -787,9 +787,9 @@ static int shut(int fd) { if (fd < 0) return -1; close(fd); return 0; }
 static int folder(const char *p) { DIR *d = opendir(p); if (!d) return -1; closedir(d); return 0; }
 static int nothing(const char *p, const struct stat *s, int k, struct FTW *f) { (void)p; (void)s; (void)k; (void)f; return 0; }
 static int old_system(void) {
-	/* (a Banana OS from before December 23, 2026, where "" is the current folder: the mlibc tests run on it too) */
+	/* (a Banana OS from before December 23, 2026, which said ENOENT here: the mlibc tests run on it too) */
 	struct stat st;
-	if (stat("", &st)) return 0;
+	if (!stat("/etc/passwd/x", &st) || errno != ENOENT) return 0;
 	puts("old system");
 	return 1;
 }

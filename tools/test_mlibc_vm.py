@@ -56,6 +56,13 @@ serve = build / 'serve'
 serve.mkdir(exist_ok=True)
 for n, p in progs.items():
     (serve / n).write_bytes(p.read_bytes())
+# These run with the ld.so and libc.so built with them, not the image's: CI's
+# image is the last release, whose libc.so may lack what a newer one has.
+for n in ('ownmalloc-dyn', 'posixtest-dyn', 'cxxtest-dyn'):
+    old, new = b'/lib/ld-banana.so\0', b'/tmp/ld-banana.so\0'
+    data = (serve / n).read_bytes()
+    assert data.count(old) == 1 and len(old) == len(new)
+    (serve / n).write_bytes(data.replace(old, new))
 # test/same.c's answers from this machine's glibc
 SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders')
 subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
@@ -75,6 +82,9 @@ files = [*progs, *('same.' + s for s in SAME)]
 fetch = f'for n in {" ".join(files)}; do curl -sf -o {M}/$n http://10.0.2.2:{port}/$n || echo missing-$n; done'
 cmds = [
     f'mkdir -p {M}; {fetch}; chmod +x {M}/*; ls {M} | wc -l ## {len(files)}',
+    # (ld.so takes a library beside the program first: hello-cc-dyn, which is to
+    # run with the image's, leaves the folder of the new libc.so)
+    f'mkdir -p {M}/i && mv {M}/hello-cc-dyn {M}/i/ && cp {M}/ld-banana.so /tmp/ && echo own""-ok ## own-ok',
     f'{M}/hello a b ## mlibc-hello: ok',
     # (a system that reads the abi note - ABI 2, docs/ABI.md - gives these
     # programs no table: they call by number, an unknown number answers
@@ -93,7 +103,7 @@ cmds = [
     f'&& grep -q "^mlibc-hello: ok" {M}/e.txt && echo dyn""-ok-$a; else echo dyn""-ok-old$a; fi; cat {M}/d.txt | tail -3 ## dyn-ok',
     # (an image with mlibc installed: /lib/ld-banana.so and /lib/libc.so,
     # and the command mlibc, a program linked against them from there)
-    'if [ -e /lib/ld-banana.so ]; then ls -l /lib/ld-banana.so /lib/libc.so; { mlibc-dyn x; /tmp/mx/hello-cc-dyn y; } | grep -c "^mlibc-hello: ok" | sed "s/^2$/lib-o""k/"; '
+    'if [ -e /lib/ld-banana.so ]; then ls -l /lib/ld-banana.so /lib/libc.so; { mlibc-dyn x; /tmp/mx/i/hello-cc-dyn y; } | grep -c "^mlibc-hello: ok" | sed "s/^2$/lib-o""k/"; '
     'else echo lib""-ok-none; fi ## lib-ok',
     # an app package built with the SDK's mlibc.mk, installed and run as any app
     f'pkg install {M}/mlibc-hello.bpk',
@@ -137,8 +147,8 @@ cmds += [
     'posixtest proc ## posixtest: 11 passed, 0 failed',
     'posixtest ipc libc ## posixtest: 19 passed, 0 failed',
     'posixtest tty bash ## posixtest: 19 passed, 0 failed',
-    # the same, and the C++ test, linked dynamically against the image's
-    # /lib/libc.so (banana-mlibc-cc -dynamic): every section passes
+    # the same, and the C++ test, linked dynamically
+    # (banana-mlibc-cc -dynamic): every section passes
     'if [ -e /lib/ld-banana.so ]; then for s in dlopen "files time memory" proc "ipc libc" "tty bash"; do '
     f'{M}/posixtest-dyn $s; done > {M}/pd.txt 2>&1; {M}/cxxtest-dyn > {M}/cd.txt 2>&1; '
     f'grep "^posixtest:" {M}/pd.txt; tail -1 {M}/cd.txt; '
