@@ -1,0 +1,10 @@
+# Web requests: the API's http_* calls and the browser's tabs (/dev/fetch,
+# net/fetchdev.h).
+# always: it runs whether /etc/rc.conf names it or not (fetchd=no: it does not)
+always
+need /apps/fetchd/app-x86_64 fetchd
+dir /run
+dir /var/log
+fresh /var/log/fetchd.log 0644 root
+ready /run/fetchd.pid 20
+exec /apps/fetchd/app-x86_64 fetchd

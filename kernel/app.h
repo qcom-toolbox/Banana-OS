@@ -48,6 +48,7 @@ int  app_spawn_tty(const char* path, int argc, char** argv, char** envp, struct 
  * noticed - then it does not come back */
 void app_breathe(void);
 int  app_cur_terminal(void);                    /* 1: the app has a terminal */
+int  app_ending(void);                          /* 1: it ends once the call comes back (killed, Ctrl+C) */
 int  app_alive(int pid);
 int  app_exit_code(int pid);            /* (one that ended lately: its exit code, -1) */
 long app_pty_type(struct pty* t, const uint8_t* buf, unsigned long n);

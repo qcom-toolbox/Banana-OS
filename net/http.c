@@ -9,59 +9,6 @@
 
 /* ── URLs ───────────────────────────────────────────────────────── */
 
-int url_parse(const char* s, url_t* out) {
-    memset(out, 0, sizeof(*out));
-    if (strncasecmp(s, "https://", 8) == 0) { out->https = 1; s += 8; }
-    else if (strncasecmp(s, "http://", 7) == 0) { s += 7; }
-    else if (strstr(s, "://")) return 0;             /* ftp:// etc. */
-    out->port = out->https ? 443 : 80;
-
-    /* IPv6 literals must be bracketed: http://[::1]:8080/path. The
-     * parsed host excludes brackets (DNS/TLS), authorities put them back. */
-    uint32_t i = 0;
-    if (*s == '[') {
-        s++;
-        while (s[i] && s[i] != ']') {
-            if (i + 1 >= sizeof(out->host)) return 0;
-            out->host[i] = s[i]; i++;
-        }
-        if (s[i] != ']') return 0;
-        out->host[i] = 0;
-        ip6_t ip;
-        if (!ip6_parse(out->host, &ip)) return 0;
-        s += i + 1;
-    } else {
-        while (s[i] && s[i] != '/' && s[i] != ':' && s[i] != '?' && s[i] != '#') {
-            if (i + 1 >= sizeof(out->host)) return 0;
-            out->host[i] = s[i]; i++;
-        }
-        out->host[i] = 0;
-        s += i;
-    }
-    if (!out->host[0]) return 0;
-    if (*s == ':') {
-        uint32_t port;
-        int n = k_parse_u32(s + 1, &port);
-        if (n == 0 || port == 0 || port > 65535) return 0;
-        out->port = (uint16_t)port;
-        s += 1 + n;
-    }
-    if (*s && *s != '/' && *s != '?' && *s != '#') return 0;
-    /* path: keep the query, drop any #fragment (never sent to servers) */
-    uint32_t o = 0;
-    if (*s != '/') out->path[o++] = '/';
-    for (; *s && *s != '#'; s++) {
-        if (o + 4 >= sizeof(out->path)) return 0;
-        if (*s == ' ') {                    /* be forgiving about spaces */
-            out->path[o++] = '%'; out->path[o++] = '2'; out->path[o++] = '0';
-        } else {
-            out->path[o++] = *s;
-        }
-    }
-    out->path[o] = '\0';
-    return 1;
-}
-
 /* Resolves a Location header against the URL it came from. */
 static void resolve_location(const url_t* base, const char* loc, char* out, uint32_t cap) {
     if (strncasecmp(loc, "http://", 7) == 0 || strncasecmp(loc, "https://", 8) == 0) {
@@ -98,8 +45,13 @@ typedef struct {
     tcp_conn_t* tcp;
     tls_conn_t* tls;
     uint32_t    timeout_ms;
-    /* read buffer, for line-oriented header/chunk parsing */
+    /* read buffer, for line-oriented header/chunk parsing (in a program each
+     * read is a system call: as much as there is at once) */
+#ifdef BANANA_USER_WORKER
+    uint8_t     buf[32768];
+#else
     uint8_t     buf[4096];
+#endif
     uint32_t    pos, len;
     int         eof, family;
 } stream_t;

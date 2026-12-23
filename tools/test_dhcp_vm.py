@@ -139,7 +139,7 @@ def slirp():
 # ── a network of our own ──
 
 class Server(threading.Thread):
-    """10.9.0.1: answers ARP and DHCP, on frames QEMU sends to a socket."""
+    """10.9.0.1: answers ARP, DHCP and DNS, on frames QEMU sends to a socket."""
     ME, MAC = bytes([10, 9, 0, 1]), bytes.fromhex('525400000001')
 
     def __init__(self):
@@ -149,6 +149,7 @@ class Server(threading.Thread):
         self.s.bind(str(self.mine))
         self.s.settimeout(0.2)
         self.lease, self.mode, self.ip, self.seen, self.on = 6, 'ok', 50, [], True
+        self.asked = []
 
     def net(self): return ['-netdev', f'dgram,id=n0,local.type=unix,local.path={self.theirs},remote.type=unix,remote.path={self.mine}']
 
@@ -156,14 +157,39 @@ class Server(threading.Thread):
         try: self.s.sendto((dst + self.MAC + struct.pack('>H', kind) + body).ljust(60, b'\0'), str(self.theirs))
         except OSError: pass
 
-    def udp(self, dst, data, ip=b'\xff' * 4, port=68):
+    def udp(self, dst, data, ip=b'\xff' * 4, port=68, sport=67, me=None):
         def csum(b):
             t = sum(struct.unpack(f'>{len(b) // 2}H', b))
             while t >> 16: t = (t & 0xFFFF) + (t >> 16)
             return ~t & 0xFFFF
-        h = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 28 + len(data), 1, 0, 64, 17, 0, self.ME, ip)
+        h = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 28 + len(data), 1, 0, 64, 17, 0, me or self.ME, ip)
         h = h[:10] + struct.pack('>H', csum(h)) + h[12:]
-        self.frame(dst, 0x800, h + struct.pack('>HHHH', 67, port, 8 + len(data), 0) + data)
+        self.frame(dst, 0x800, h + struct.pack('>HHHH', sport, port, 8 + len(data), 0) + data)
+
+    def dns(self, f):
+        """nN.test: 10.9.0.N; junkN.test: after answers that are not; none.test: no such name; quiet.test: nothing"""
+        q = f[42:20 + struct.unpack('>H', f[38:40])[0] + 14]
+        if len(q) < 17: return
+        i, labels = 12, []
+        while q[i]: labels.append(q[i + 1:i + 1 + q[i]].decode()); i += 1 + q[i]
+        ask, name = q[12:i + 5], '.'.join(labels)
+        port = struct.unpack('>H', f[34:36])[0]
+        self.asked.append(dict(t=time.time(), name=name, id=q[:2], port=port))
+        say = lambda b, sport=53: self.udp(f[6:12], b, f[26:30], port, sport)
+        n = re.sub(r'\D', '', name)
+        def good(id=q[:2], ask=ask, n=n, ptr=b'\xc0\x0c'):
+            return id + b'\x81\x80\0\1\0\1\0\0\0\0' + ask + ptr + b'\0\1\0\1\0\0\x0e\x10\0\4' + bytes([10, 9, 0, int(n or 0)])
+        if name == 'quiet.test': return
+        if name == 'none.test': return say(q[:2] + b'\x81\x83\0\1\0\0\0\0\0\0' + ask)
+        if name.startswith('junk'):
+            say(good(id=bytes([q[0] ^ 1, q[1]]), n='66'))
+            say(good(ask=b'\4evil\4test\0\0\1\0\1', n='66'))
+            say(good(n='66'), sport=54)
+            self.udp(f[6:12], good(n='66'), f[26:30], port, 53, me=bytes([10, 9, 0, 9]))
+            say(good()[:11])
+            say(b'')
+            say(os.urandom(500))
+        say(good())
 
     def reply(self, req, kind, tail=b'\xff', xid=None):
         b = bytearray(240)
@@ -183,6 +209,7 @@ class Server(threading.Thread):
             kind = f[12:14]
             if kind == b'\x08\x06' and f[20:22] == b'\0\x01' and f[38:42] == self.ME:
                 self.frame(f[6:12], 0x806, b'\0\x01\x08\0\x06\x04\0\x02' + self.MAC + self.ME + f[22:32])
+            if kind == b'\x08\0' and f[23] == 17 and f[30:34] == self.ME and f[36:38] == b'\0\x35': self.dns(f)
             if kind != b'\x08\0' or f[23] != 17 or f[36:38] != b'\0\x43': continue
             d, opt, i = f[42:], {}, 240
             while i < len(d) - 1 and d[i] != 255:
@@ -247,6 +274,20 @@ def ours():
         m.check('   it kept asking', srv.count(1, t) >= 2, srv.seen[-8:])
         srv.lease, srv.mode = 600, 'ok'
         e(HAS('10.9.0.51', 300), r'inet 10\.9\.0\.51 .*\n.*lease 600s', secs=40)
+        # names: asked by a process without rights (apps/fetchd), kept by the kernel
+        asked = lambda name: [x for x in srv.asked if x['name'] == name]
+        e('nslookup n77.test; nslookup n77.test', r'10\.9\.0\.77[^$]*10\.9\.0\.77', 'rc-0')
+        m.check('   asked once', len(asked('n77.test')) == 1, srv.asked)
+        e('for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q -- "^fetchd --client" && grep Uid $p/status; done', r'Uid:\s+65534\s+65534\s+65534')
+        e('nslookup junk78.test', r'10\.9\.0\.78', 'rc-0', no=[r'10\.9\.0\.66'])
+        e('nslookup none.test', 'rc-1', no=['Address:'])
+        e('for i in 1 2 3 4 5 6 7 8; do nslookup n$i.test > o$i & done; wait; for i in 1 2 3 4 5 6 7 8; do grep -c "Address: 10.9.0.$i$" o$i; done | sort | uniq -c', r'\b8 1\n')
+        m.check('   from ports and with numbers nobody can guess', len({x['port'] for x in srv.asked}) >= 8 and len({x['id'] for x in srv.asked}) >= 8, srv.asked)
+        t0 = time.time()
+        e('nslookup quiet.test', 'rc-1', secs=20)
+        m.check('   given up after some seconds, asked again meanwhile', len(asked('quiet.test')) >= 2 and time.time() - t0 < 12 * T, (time.time() - t0, asked('quiet.test')))
+        e('doas service fetchd stop; nslookup n77.test; nslookup n90.test', r'10\.9\.0\.77', 'rc-1', no=[r'10\.9\.0\.90'], secs=30)
+        e('doas service fetchd start; for i in $(seq 100); do service fetchd status > /dev/null && break; sleep 0.1; done; nslookup n90.test', r'10\.9\.0\.90', 'rc-0')
         e('grep "started again" /var/log/init.log; dmesg | grep -ic "page fault\\|panic"', r'\b0\b', no=['started again'])
     finally:
         srv.on = False

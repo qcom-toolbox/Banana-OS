@@ -58,6 +58,8 @@ Banana OS brings up the network card by itself at boot and configures it with **
 
 On the 64-bit system the DHCP client is a program, `dhcpc`, that `init` runs: `service dhcpc` shows it, `/var/log/dhcpc.log` says what it got and when, and `dhcpc=no` in `/etc/rc.conf` turns it off.
 
+HTTP and TLS are a program too, `fetchd`: `curl`, `wget`, apps and the browser's tabs have what a server sends read by a process without rights, and so have DNS answers (`service fetchd`; `cryptotest` checks its ciphers). Without it (`doas service fetchd stop`) they say so.
+
 ```
 ifconfig                              # interface, address, gateway, DNS, packet counters
 ping -c 3 example.com                 # ICMP echo (Ctrl+C stops)

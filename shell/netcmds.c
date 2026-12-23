@@ -56,14 +56,14 @@ int shell_split_args(char* buf, char** argv, int max_args) {
     return argc;
 }
 
-#ifndef __x86_64__
+#ifndef __x86_64__          /* (64-bit: programs - apps/netconf, netget, timeconf, desktools, hwinfo, fetchd) */
+
 static void err(const char* cmd, const char* msg) {
     terminal_write_color(cmd, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     terminal_write_color(": ", VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     terminal_write_color(msg, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
     terminal_putchar('\n');
 }
-#endif
 
 static void printf_line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void printf_line(const char* fmt, ...) {
@@ -75,17 +75,14 @@ static void printf_line(const char* fmt, ...) {
     terminal_write(buf);
 }
 
-#ifndef __x86_64__
 static int need_device(const char* cmd) {
     if (net_if()->dev) return 1;
     err(cmd, "no network card found (QEMU: -nic user,model=e1000)");
     return 0;
 }
-#endif
 
 /* ── ifconfig / dhcp ────────────────────────────────────────────── */
 
-#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
 /* what the kernel says of the network (kernel/netctl.c), but for its "key: value" head */
 static void show_net(void (*print)(textbuf_t*)) {
     static char tx[4096];
@@ -199,9 +196,7 @@ static void cmd_dhcp(void) {
     show_ifconfig();
     saved_note(disk);
 }
-#endif
 
-#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
 /* Wi-Fi discovery/join controls. Physical radio hardware is independent of
  * the active default route; priority is still selected with ifconfig. */
 static wifi_radio_t* wifi_find(const char* name) {
@@ -284,11 +279,9 @@ static void cmd_wifi(int argc,char** argv) {
     terminal_writeln("usage: wifi | wifi scan [IF] | wifi networks [IF] | wifi disconnect IF");
     terminal_writeln("       wifi connect IF SSID --password-file FILE | --open");
 }
-#endif
 
 /* ── ping ───────────────────────────────────────────────────────── */
 
-#ifndef __x86_64__   /* (64-bit: iputils' ping, in ring 3 - ports/iputils) */
 static void cmd_ping(int argc, char** argv) {
     uint32_t count = 4, size = 56, interval = 1000;
     const char* host = NULL;
@@ -368,11 +361,9 @@ static void cmd_ping(int argc, char** argv) {
     if (received)
         printf_line("rtt min/avg/max = %u/%u/%u ms\n", rtt_min, rtt_sum / received, rtt_max);
 }
-#endif
 
 /* ── the firewall ─────────────────────────────────────────────── */
 
-#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
 static void fw_status(void) { show_net(netctl_firewall); }
 
 static void cmd_firewall(int argc, char** argv) {
@@ -422,9 +413,7 @@ static void cmd_toggle6(int argc, char** argv) {
     ipv6_enable(argc == 1 ? !ipv6_enabled() : !strcmp(argv[1], "on"));
     show_ipv6();
 }
-#endif
 
-#ifndef __x86_64__                       /* (64-bit: iputils) */
 static void cmd_ping6(int argc, char** argv) {
     uint32_t count = 4;
     const char* host = NULL;
@@ -469,10 +458,8 @@ static void cmd_ping6(int argc, char** argv) {
     printf_line("%u packets transmitted, %u received, %u%% packet loss, time %ums\n", sent, received,
                 sent ? (sent - received) * 100u / sent : 0, timer_ms() - start);
 }
-#endif
 
 /* nslookup, netstat, arp: on the 64-bit system programs (apps/nettools) */
-#ifndef __x86_64__
 /* ── nslookup ───────────────────────────────────────────────────── */
 
 static void cmd_nslookup(int argc, char** argv) {
@@ -502,11 +489,9 @@ static void cmd_nslookup(int argc, char** argv) {
     printf_line("Name:    %s\nAddress: %s\n", argv[1], a);
 }
 
-#endif
 
 /* curl and wget: on the 64-bit system they are programs in ring 3 (apps/netget,
  * http_save); the 32-bit one, whose apps still run in ring 0, keeps these */
-#ifndef __x86_64__
 /* ── shared transfer helpers ────────────────────────────────────── */
 
 static void fmt_size(uint32_t bytes, char* out, uint32_t cap) {
@@ -940,7 +925,6 @@ static void cmd_wget(int argc, char** argv) {
     }
     kfree(resp);
 }
-#endif /* !__x86_64__ */
 
 /* ── cryptotest ─────────────────────────────────────────────────── */
 
@@ -957,7 +941,6 @@ static void cmd_cryptotest(void) {
                 timer_ms() - t0);
 }
 
-#ifndef __x86_64__                                  /* (64-bit: apps/timeconf) */
 static void cmd_ntp(int argc, char** argv) {
     int set = argc > 1 && !strcmp(argv[1], "--set");
     int arg = set ? 2 : 1;
@@ -974,7 +957,6 @@ static void cmd_ntp(int argc, char** argv) {
         else terminal_writeln("ntp: UTC clock set");
     }
 }
-#endif
 
 /* ── dispatch ───────────────────────────────────────────────────── */
 
@@ -986,53 +968,24 @@ int netcmd_dispatch(const char* line) {
     if (argc == 0) return 0;
     const char* c = argv[0];
 
-#ifndef __x86_64__                                  /* (64-bit: apps/netconf) */
     if (strcmp(c, "wifi") == 0) { cmd_wifi(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "ntp") == 0) { cmd_ntp(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "ifconfig") == 0)                  { cmd_ifconfig(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "toggle6") == 0) { cmd_toggle6(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "ipv6") == 0)                      { cmd_ipv6(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "firewall") == 0)                  { cmd_firewall(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "ping6") == 0)                     { cmd_ping6(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "dhcp") == 0)                      { cmd_dhcp(); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "ping") == 0)                      { cmd_ping(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "nslookup") == 0 || strcmp(c, "host") == 0) { cmd_nslookup(argc, argv); return 1; }
     if (strcmp(c, "netstat") == 0)                   { tcp_dump(); return 1; }
     if (strcmp(c, "arp") == 0)                       { arp_dump(); return 1; }
-#endif
-#ifndef __x86_64__
     if (strcmp(c, "curl") == 0)                      { cmd_curl(argc, argv); return 1; }
     if (strcmp(c, "wget") == 0)                      { cmd_wget(argc, argv); return 1; }
-#endif
     if (strcmp(c, "cryptotest") == 0)                { cmd_cryptotest(); return 1; }
-#ifndef __x86_64__                                  /* (64-bit: apps/desktools) */
     if (strcmp(c, "wallpaper") == 0)                 { cmd_wallpaper(argc, argv); return 1; }
-#endif
-#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(c, "lsusb") == 0)                     { usb_list(); return 1; }
-#endif
-#ifndef __x86_64__                                  /* (64-bit: apps/hwinfo) */
     if (strcmp(c, "lsinput") == 0)                   { static char tx[8192]; textbuf_t tb = { tx, 0, sizeof(tx) }; tx[0] = 0; input_print(&tb); terminal_write(tx); return 1; }
-#endif
-#ifndef __x86_64__                                  /* (64-bit: util-linux's, klogctl: klog_read) */
     if (strcmp(c, "dmesg") == 0) {                   /* the kernel log, the last 64 KiB */
         char* b = kmalloc(65536 + 1);
         if (!b) { terminal_writeln("dmesg: out of memory"); return 1; }
@@ -1044,8 +997,6 @@ int netcmd_dispatch(const char* line) {
         kfree(b);
         return 1;
     }
-#endif
-#ifndef __x86_64__                                  /* (64-bit: apps/hwtools) */
     if (strcmp(c, "usb") == 0) {
         if (argc >= 2 && strcmp(argv[1], "rescan") == 0) {
             usb_rescan();
@@ -1054,6 +1005,6 @@ int netcmd_dispatch(const char* line) {
         else terminal_writeln("usage: usb rescan     (lsusb lists devices)");
         return 1;
     }
-#endif
     return 0;
 }
+#endif /* !__x86_64__ */

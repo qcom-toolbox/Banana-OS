@@ -359,7 +359,7 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      (`usb/adbdev.c`: one opener at a time, root or who sits at the
      computer) and `/proc/hw/phones`, which lists them;
    - still functions of the kernel's (`apps/kcmd`): the kernel's own tests
-     (`selftest`, `kptest`, `fstest`, `crashtest`, `cryptotest`).
+     (`selftest`, `kptest`, `fstest`, `crashtest`).
    The kernel's small shell stays for repairs, with what those need.
 3. **The window system**: `gui/` becomes a ring-3 compositor process (a
    display server): it owns the screen through the display driver host,
@@ -392,9 +392,24 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      packages `repod` gave it, so lists need no round trip and stay when it
      is stopped. The 32-bit kernel compiles the same `kernel/repo.c`. Test:
      `tools/test_repod_vm.py`;
+   - **done**: HTTP and TLS (`apps/fetchd`, the service `fetchd`). The API's
+     `http_*` calls (`curl`, `wget`, apps) and the browser's tabs ask as
+     before; the kernel passes each request on in `/dev/fetch`
+     (`net/fetchdev.c`: root, one opener) and its answer back, frame by
+     frame. `fetchd` starts a process for each app that has requests:
+     `nobody`, with nothing open but that app's `/dev/fetch/N`. It resolves,
+     connects, and reads TLS and HTTP; it ends with its app, or after 20
+     idle seconds. Cookies, and where a page's scripts may connect, are
+     asked back of the kernel. Apps never share a process, so none reuses
+     another's connections. The 32-bit kernel compiles the same
+     `net/http.c` and `net/tls.c`. Tests: `tools/test_fetchd_vm.py`,
+     `tools/test_fetchdev.py`;
+   - **done**: DNS. The API's `resolve` finds a name the kernel has kept;
+     any other is asked of the server by `fetchd` too (`net/dns.c`'s second
+     half, `apps/fetchd/names.c`), in a process for everyone's questions.
+     Test: with DHCP's, `tools/test_dhcp_vm.py`;
    - **not yet**: the installer itself (`kernel/pkg.c`: it also installs the
-     built-in apps before `init` runs), the kernel's HTTP and DNS clients
-     (the API's `http_*` calls), the audio mixer.
+     built-in apps before `init` runs), the audio mixer.
 5. **A Unix file layout** for the system's own files: `/usr/bin`,
    `/usr/lib`, `/etc`, `/var`, with `/apps/<name>` kept for apps.
 

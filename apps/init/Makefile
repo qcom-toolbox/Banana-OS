@@ -3,11 +3,11 @@ APP         = init
 TITLE       = init and service
 VERSION     = 1.0
 TYPE        = console
-DESCRIPTION = Process 1: starts and watches the services (sshd, httpd, rdpd, dhcpc, repod); service: their state, start and stop
+DESCRIPTION = Process 1: starts and watches the services (sshd, httpd, rdpd, dhcpc, repod, fetchd); service: their state, start and stop
 AUTHOR      = Banana OS
 CATEGORY    = System
 SRCS        = main.c
-DATA        = sshd.svc httpd.svc rdpd.svc dhcpc.svc repod.svc welcome.html
+DATA        = sshd.svc httpd.svc rdpd.svc dhcpc.svc repod.svc fetchd.svc welcome.html
 BIN         = service
 
 include ../../sdk/banana.mk

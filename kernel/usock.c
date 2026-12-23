@@ -261,6 +261,13 @@ static void queue_in(usock_t* s, const addr_t* from, const uint8_t* data, uint32
     s->qn++;
 }
 
+/* a connected UDP socket hears its peer only: that address, that port */
+static int from_peer(const usock_t* s, const addr_t* a) {
+    if (!s->has_peer) return 1;
+    if (a->port != s->ra.port || !a->v6 != !s->ra.v6) return 0;
+    return a->v6 ? !memcmp(&a->ip6, &s->ra.ip6, 16) : a->ip == s->ra.ip;
+}
+
 /* (net/icmp.c, net/ipv6.c and net/udp.c call these as packets come in) */
 static void icmp_in(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl, void* ctx) {
     addr_t a = { .ip = src };
@@ -272,11 +279,11 @@ static void icmp6_in(const ip6_t* src, const uint8_t* msg, uint32_t len, uint8_t
 }
 static void udp_in(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx) {
     addr_t a = { .ip = src, .port = sport };
-    queue_in((usock_t*)ctx, &a, data, len, 0);
+    if (from_peer((usock_t*)ctx, &a)) queue_in((usock_t*)ctx, &a, data, len, 0);
 }
 static void udp6_in(const ip6_t* src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx) {
     addr_t a = { .v6 = 1, .ip6 = *src, .port = sport };
-    queue_in((usock_t*)ctx, &a, data, len, 0);
+    if (from_peer((usock_t*)ctx, &a)) queue_in((usock_t*)ctx, &a, data, len, 0);
 }
 
 static void udp_let_go(usock_t* s) {

@@ -45,9 +45,10 @@ Banana-OS/
 │   ├── dhcp.c          # DHCP client: in the 32-bit kernel, and in apps/dhcpc (64-bit)
 │   ├── dhcpdev.c       # /dev/dhcp, what apps/dhcpc talks to (64-bit)
 │   ├── netconf.c       # Saved network configuration (/etc/network.conf)
-│   ├── tls.c           # TLS 1.3 client
+│   ├── tls.c           # TLS 1.3 client: in the 32-bit kernel, and in apps/fetchd and repod (64-bit)
 │   ├── tls12.c         # TLS 1.2 client + server (Remote Desktop)
-│   ├── http.c          # HTTP/1.1 client (curl, wget)
+│   ├── http.c url.c    # HTTP/1.1 client (curl, wget, the browser): where tls.c is; url.c in both kernels
+│   ├── fetchdev.c      # http_fetch() and DNS questions on 64-bit: passed on to apps/fetchd (/dev/fetch)
 │   ├── httpd.c         # Web server (32-bit; 64-bit: httpd_svc.c starts Apache)
 │   ├── httpd_php.c     # .php pages for httpd
 │   ├── upnp.c          # UPnP IGD client (httpd expose: port forwarding on the router)

@@ -10,8 +10,16 @@
 
 /* Stub DNS resolver (RFC 1035): recursive A/AAAA-record queries over UDP to
  * the DHCP-provided server, following CNAMEs inside the answer, with a
- * small TTL-respecting cache. Falls back to TCP when the UDP reply is truncated (TC=1). */
+ * small TTL-respecting cache. Falls back to TCP when the UDP reply is truncated (TC=1).
+ *
+ * On the 64-bit system the kernel has the first half (names it knows, the
+ * cache) and apps/fetchd the second (dns_query: what comes from the network). */
 
+#if defined(__x86_64__) && !defined(BANANA_USER_WORKER) && !defined(DNS_WHOLE)
+#define DNS_ASKS_PROGRAM
+#endif
+
+#ifndef BANANA_USER_WORKER
 #define DNS_CACHE 16
 
 typedef struct {
@@ -24,24 +32,9 @@ typedef struct {
 
 static dns_cache_t g_cache[DNS_CACHE];
 
-void dns_flush_cache(void) { memset(g_cache, 0, sizeof(g_cache)); }
+static uint32_t g_flushes;
 
-/* the one outstanding query (resolution is synchronous per caller, and
- * each waiting task polls its own id) */
-typedef struct {
-    uint16_t id;
-    int      done;
-    int      tc;
-    int      rcode;
-    ip4_t    ip;
-    uint32_t ttl;
-    ip6_t ip6, server6;
-    ip4_t server;
-    uint16_t type;
-    uint8_t question[256];
-    uint32_t qlen;
-    int found;
-} dns_query_t;
+void dns_flush_cache(void) { memset(g_cache, 0, sizeof(g_cache)); g_flushes++; }
 
 static int cache_get(const char* name, uint16_t type, void* out) {
     for (int i = 0; i < DNS_CACHE; i++) {
@@ -70,6 +63,85 @@ static void cache_put(const char* name, uint16_t type, const void* ip, uint32_t 
     else g_cache[slot].ip = *(const ip4_t*)ip;
     g_cache[slot].expires_ms = timer_ms() + ttl_s * 1000u;
 }
+
+static int resolve(const char* name, void* out, uint32_t timeout_ms, uint16_t type) {
+    if (!name || !out || !*name) return NET_ERR_DNS;
+    if (type == 28) {
+        if (!ipv6_enabled()) return NET_ERR_NOTREADY;
+        if (ip6_parse(name, out)) return NET_OK;
+        if (!strcasecmp(name, "localhost")) { ip6_parse("::1", out); return NET_OK; }
+    } else {
+        if (str_to_ip4(name, out)) return NET_OK;
+        if (!strcasecmp(name, "localhost")) { *(ip4_t*)out = IP4(127, 0, 0, 1); return NET_OK; }
+    }
+    if (cache_get(name, type, out)) return NET_OK;
+
+    netif_t* nif = net_if();
+    if (!nif->dev) return NET_ERR_NODEV;
+    ip6_t server6;
+    int over6 = type == 28 && ipv6_dns(&server6);
+    if (!over6) {
+        if (!net_wait_configured(timeout_ms)) return NET_ERR_NOTREADY;
+        if (!nif->dns) return NET_ERR_DNS;
+    }
+
+    uint32_t flushes = g_flushes;
+    dns_ask_t a;
+    dns_told_t o;
+    memset(&a, 0, sizeof(a));
+    memset(&o, 0, sizeof(o));
+    if (strlen(name) >= sizeof(a.name)) return NET_ERR_DNS;
+    kstrlcpy(a.name, name, sizeof(a.name));
+    a.type = type; a.over6 = (uint32_t)over6; a.timeout_ms = timeout_ms; a.server = nif->dns;
+    if (over6) memcpy(a.server6, &server6, 16);
+#ifdef DNS_ASKS_PROGRAM
+    int depth = net_lock_drop();             /* (the program needs the network meanwhile) */
+    fetchdev_name(&a, &o);
+    net_lock_take(depth);
+#else
+    dns_query(&a, &o);
+#endif
+    if (o.rc != NET_OK) return o.rc;
+    if (type == 28 && !ipv6_enabled()) return NET_ERR_NOTREADY;
+    if (type == 28) memcpy(out, o.ip6, 16);
+    else *(ip4_t*)out = o.ip;
+    if (flushes == g_flushes) cache_put(name, type, out, o.ttl);      /* (not another network's) */
+    return NET_OK;
+}
+
+int dns_resolve(const char* name, ip4_t* out, uint32_t timeout_ms) {
+    NET_GUARD;
+    return resolve(name, out, timeout_ms, 1);
+}
+int dns_resolve6(const char* name, ip6_t* out, uint32_t timeout_ms) {
+    NET_GUARD;
+    return resolve(name, out, timeout_ms, 28);
+}
+#endif /* !BANANA_USER_WORKER */
+
+#ifndef DNS_ASKS_PROGRAM
+#ifdef BANANA_USER_WORKER
+#define ipv6_enabled() 1            /* (the kernel looks, before and after) */
+#endif
+
+/* ── the question to the server, and its answer ── */
+
+/* the one outstanding query (resolution is synchronous per caller, and
+ * each waiting task polls its own id) */
+typedef struct {
+    uint16_t id;
+    int      done;
+    int      tc;
+    int      rcode;
+    ip4_t    ip;
+    uint32_t ttl;
+    ip6_t ip6, server6;
+    ip4_t server;
+    uint16_t type;
+    uint8_t question[256];
+    uint32_t qlen;
+    int found;
+} dns_query_t;
 
 /* skips a (possibly compressed) name; returns new offset or 0 on error */
 static uint32_t skip_name(const uint8_t* p, uint32_t len, uint32_t off) {
@@ -209,39 +281,24 @@ static int encode_name(const char* name, uint8_t* out, uint32_t cap) {
     return (int)o;
 }
 
-static int resolve(const char* name, void* out, uint32_t timeout_ms, uint16_t type) {
-    if (!name || !out || !*name) return NET_ERR_DNS;
-    if (type == 28) {
-        if (!ipv6_enabled()) return NET_ERR_NOTREADY;
-        if (ip6_parse(name, out)) return NET_OK;
-        if (!strcasecmp(name, "localhost")) { ip6_parse("::1", out); return NET_OK; }
-    } else {
-        if (str_to_ip4(name, out)) return NET_OK;
-        if (!strcasecmp(name, "localhost")) { *(ip4_t*)out = IP4(127, 0, 0, 1); return NET_OK; }
-    }
-    if (cache_get(name, type, out)) return NET_OK;
-
-    netif_t* nif = net_if();
-    if (!nif->dev) return NET_ERR_NODEV;
-    ip6_t server6;
-    int over6 = type == 28 && ipv6_dns(&server6);
-    if (!over6) {
-        if (!net_wait_configured(timeout_ms)) return NET_ERR_NOTREADY;
-        if (!nif->dns) return NET_ERR_DNS;
-    }
-
+void dns_query(const dns_ask_t* a, dns_told_t* o) {
+    uint16_t type = (uint16_t)a->type;
+    int over6 = a->over6 != 0;
+    uint32_t timeout_ms = a->timeout_ms;
+    memset(o, 0, sizeof(*o));
+    o->rc = NET_ERR_DNS;
     uint8_t pkt[300];
     memset(pkt, 0, 12);
     dns_query_t q;
     memset(&q, 0, sizeof(q));
     q.id = (uint16_t)random_u32();
-    q.type = type; q.server = nif->dns;
-    if (over6) q.server6 = server6;
+    q.type = type; q.server = a->server;
+    if (over6) memcpy(&q.server6, a->server6, 16);
     wr16(pkt, q.id);
     wr16(pkt + 2, 0x0100);      /* standard query, recursion desired */
     wr16(pkt + 4, 1);
-    int nl = encode_name(name, pkt + 12, sizeof(pkt) - 16);
-    if (nl < 0) return NET_ERR_DNS;
+    int nl = encode_name(a->name, pkt + 12, sizeof(pkt) - 16);
+    if (nl < 0) return;                      /* (NET_ERR_DNS) */
     uint32_t qlen = 12u + (uint32_t)nl;
     q.qlen = (uint32_t)nl; memcpy(q.question, pkt + 12, q.qlen);
     wr16(pkt + qlen, type);     /* A or AAAA */
@@ -249,15 +306,17 @@ static int resolve(const char* name, void* out, uint32_t timeout_ms, uint16_t ty
     qlen += 4;
 
     uint16_t port = over6 ? udp6_ephemeral_port() : udp_ephemeral_port();
-    if (!port || (over6 ? udp6_bind(port, on_reply6, &q) : udp_bind(port, on_reply, &q)) != 0)
-        return NET_ERR_NOMEM;
+    if (!port || (over6 ? udp6_bind(port, on_reply6, &q) : udp_bind(port, on_reply, &q)) != 0) {
+        o->rc = NET_ERR_NOMEM;
+        return;
+    }
 
     int udp_bound = 1;
     int rc = NET_ERR_TIMEOUT;
     uint32_t start = timer_ms();
     for (int attempt = 0; attempt < 3 && !q.done; attempt++) {
         if (type == 28 && !ipv6_enabled()) { rc = NET_ERR_NOTREADY; goto out; }
-        int sent_rc = over6 ? udp6_send(&server6, port, 53, pkt, qlen) : udp_send(nif->dns, port, 53, pkt, qlen);
+        int sent_rc = over6 ? udp6_send(&q.server6, port, 53, pkt, qlen) : udp_send(q.server, port, 53, pkt, qlen);
         if (sent_rc != NET_OK) { rc = sent_rc; goto out; }
         uint32_t sent = timer_ms();
         while (!q.done && timer_ms() - sent < 2000u && timer_ms() - start < timeout_ms) {
@@ -276,9 +335,9 @@ static int resolve(const char* name, void* out, uint32_t timeout_ms, uint16_t ty
     }
     if (q.done) {
         if (q.rcode == 0 && q.found) {
-            if (type == 28) *(ip6_t*)out = q.ip6;
-            else *(ip4_t*)out = q.ip;
-            cache_put(name, type, out, q.ttl);
+            memcpy(o->ip6, &q.ip6, 16);
+            o->ip = q.ip;
+            o->ttl = q.ttl;
             rc = NET_OK;
         } else {
             rc = NET_ERR_DNS;
@@ -288,14 +347,6 @@ out:
     if (udp_bound) {
         if (over6) udp6_unbind(port); else udp_unbind(port);
     }
-    return rc;
+    o->rc = rc;
 }
-
-int dns_resolve(const char* name, ip4_t* out, uint32_t timeout_ms) {
-    NET_GUARD;
-    return resolve(name, out, timeout_ms, 1);
-}
-int dns_resolve6(const char* name, ip6_t* out, uint32_t timeout_ms) {
-    NET_GUARD;
-    return resolve(name, out, timeout_ms, 28);
-}
+#endif

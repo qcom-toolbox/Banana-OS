@@ -169,6 +169,18 @@ uint32_t    dhcp_wait_ms(void);
 /* ── DNS ──────────────────────────────────────────────────────── */
 /* Resolves a hostname (or dotted quad) to an IPv4 address. Blocking. */
 int dns_resolve(const char* name, ip4_t* out, uint32_t timeout_ms);
+/* one question to a server: on the 64-bit system apps/fetchd puts it */
+typedef struct {
+    uint32_t type;           /* 1: A, 28: AAAA */
+    uint32_t over6;          /* the server is server6 */
+    uint32_t timeout_ms;
+    ip4_t    server;
+    uint8_t  server6[16];
+    char     name[256];
+} dns_ask_t;
+typedef struct { int32_t rc; uint32_t ttl; ip4_t ip; uint8_t ip6[16]; } dns_told_t;
+void dns_query(const dns_ask_t* a, dns_told_t* o);        /* net/dns.c, where the answers are read */
+void fetchdev_name(const dns_ask_t* a, dns_told_t* o);    /* net/fetchdev.c: passed on */
 
 /* ── TCP: see tcp.h ───────────────────────────────────────────── */
 void tcp_rx(ip4_t src, ip4_t dst, const uint8_t* seg, uint32_t len);

@@ -32,6 +32,11 @@
 
 struct tcp_conn { int fd, eof, dead; };
 
+/* a thread's: *g_stop not 0 ends its waits (NET_ERR_INTR) */
+static _Thread_local volatile int* g_stop;
+void knet_stop_at(volatile int* flag) { g_stop = flag; }
+int  knet_stopped(void) { return g_stop && *g_stop; }
+
 void klog(const char* fmt, ...) { (void)fmt; }
 void task_maybe_yield(void) { }
 
@@ -140,13 +145,15 @@ int dns_resolve6(const char* name, ip6_t* out, uint32_t timeout_ms) {
 
 /* ── connections ── */
 
-/* until fd is ready for ev: 1, 0 (the time is over), or -1 */
+/* until fd is ready for ev: 1, 0 (the time is over), or -1 (errno) */
 static int ready(int fd, short ev, uint32_t start, uint32_t timeout_ms) {
     for (;;) {
         uint32_t gone = timer_ms() - start;
         if (gone >= timeout_ms) return 0;
+        if (knet_stopped()) { errno = EINTR; return -1; }
         struct pollfd p = { fd, ev, 0 };
-        int r = poll(&p, 1, (int)(timeout_ms - gone));
+        uint32_t left = timeout_ms - gone;
+        int r = poll(&p, 1, (int)(g_stop && left > 200 ? 200 : left));
         if (r > 0) return 1;
         if (r < 0 && errno != EINTR) return -1;
     }
@@ -201,7 +208,7 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { c->dead = 1; return err_of(errno); }
         int r = ready(c->fd, POLLOUT, start, timeout_ms);
-        if (r <= 0) return r ? NET_ERR_RESET : NET_ERR_TIMEOUT;
+        if (r <= 0) return r ? err_of(errno) : NET_ERR_TIMEOUT;
     }
     return (int)len;
 }
@@ -215,7 +222,7 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
         if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) { c->dead = 1; return err_of(errno); }
         int r = ready(c->fd, POLLIN, start, timeout_ms);
-        if (r <= 0) return r ? NET_ERR_RESET : NET_ERR_TIMEOUT;
+        if (r <= 0) return r ? err_of(errno) : NET_ERR_TIMEOUT;
     }
 }
 

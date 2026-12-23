@@ -123,6 +123,7 @@ int tcp_recv(tcp_conn_t* c, void* p, uint32_t n, uint32_t t) {
 }
 void tcp_close(tcp_conn_t* c) { CHECK(c == &conn); closes++; }
 
+#define DNS_WHOLE            /* (both halves here) */
 #include "../../net/dns.c"
 static void reset(void) {
     memset(g_cache, 0, sizeof(g_cache)); memset(rx, 0, sizeof(rx));

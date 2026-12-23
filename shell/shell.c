@@ -3067,7 +3067,9 @@ static void dispatch_checked(const char* line, int persona) {
 #endif
     if (srvcmd_dispatch(line)) return;
     if (usercmd_dispatch(line)) return;
+#ifndef __x86_64__
     if (netcmd_dispatch(line)) return;
+#endif
 
     /* a program, a script or an installed app found through $PATH */
     if (!g_no_path && path_run(line, persona)) return;

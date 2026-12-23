@@ -67,6 +67,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
 #include "repodev.h"
+#include "fetchdev.h"
 #include "kfile.h"
 #include "kshm.h"
 #include "pty.h"
@@ -1032,6 +1033,19 @@ static long repo_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) 
     }
 }
 
+/* /dev/fetch: a client that needs a process; /dev/fetch/N: its frames (net/fetchdev.h) */
+static long fetch_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        long r = wr ? fetchdev_write(f->dev, buf, len) : fetchdev_read(f->dev, buf, len);
+        if (r != -11) { breathe(p, 0); return r; }
+        if (f->flags & KF_NONBLOCK) return r;
+        if (sig_waiting(p)) return -4;
+        kpipe_sleep(gen, 100);
+        breathe(p, 0);
+    }
+}
+
 /* /dev/dhcp: what the network wants, once a change; an order a write */
 static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
     char b[512];
@@ -1073,6 +1087,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_PHONE: return phone_io(p, f, buf, n32, 0);
     case KF_DHCP: return dhcp_io(p, f, buf, n32, 0);
     case KF_REPO: return repo_io(p, f, buf, n32, 0);
+    case KF_FETCH: return fetch_io(p, f, buf, n32, 0);
 #endif
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
@@ -1111,6 +1126,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_PHONE: return phone_io(p, f, (void*)buf, n32, 1);
     case KF_DHCP: return dhcp_io(p, f, (void*)buf, n32, 1);
     case KF_REPO: return repo_io(p, f, (void*)buf, n32, 1);
+    case KF_FETCH: return fetch_io(p, f, (void*)buf, n32, 1);
 #endif
     case KF_DIR:  return -9;
     case KF_MEM: {
@@ -1304,7 +1320,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
@@ -1314,6 +1330,7 @@ static int a_fd_info(int fd, void* out) {
     if (f->type == KF_PHONE) o->size = 16 + (unsigned)f->dev % ADBDEV_MAX;
     if (f->type == KF_DHCP) o->size = 24;
     if (f->type == KF_REPO) o->size = 25;
+    if (f->type == KF_FETCH) o->size = 26 + (f->dev != 0);
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -1617,6 +1634,7 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             }
             else if (f->type == KF_DHCP) r = APOLLOUT | (dhcpdev_news() ? APOLLIN : 0);
             else if (f->type == KF_REPO) r = APOLLOUT | (repodev_news() ? APOLLIN : 0);
+            else if (f->type == KF_FETCH) r = APOLLOUT | (fetchdev_news(f->dev) ? APOLLIN : 0);
 #endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
@@ -4541,6 +4559,20 @@ static void sig_check(app_proc_t* p, sysframe_t* r) {
     }
 }
 
+/* the calling app ends as soon as its call comes back: killed, its window
+ * closed for good, or by a signal it does not handle (sig_check) */
+int app_ending(void) {
+    app_proc_t* p = cur();
+    if (!p) return 0;
+    if (p->exit_req || p->kill_req || appwin_kill_requested(p->id)) return 1;
+    sigstate_t* st = sigst(p);
+    for (uint64_t s = (st->pending | p->sig_pending) & ~st->blocked; s; s &= s - 1) {
+        int sig = __builtin_ctzll(s) + 1;
+        if (p->sig_disp[sig] == BANANA_SIG_DEFAULT && sig != 23 && sig != 28 && (sig < 17 || sig > 22)) return 1;
+    }
+    return 0;
+}
+
 /* kernel/idt.c, a CPU exception in app code (ring 3): 1 if it went to the
  * app's handler as a signal (the CPU resumes there), 0 to stop the app */
 int app_signal_fault(void* regs) {
@@ -6194,20 +6226,20 @@ static int a_proc_setsid(void) {
 static int a_proc_kill(int pid, int sig) {
     app_proc_t* p = cur();
     if (!p || sig < 0 || sig > 64) return -22;
-    int n = 0;
+    int n = 0, others = 0;
     for (int i = 0; i < APP_MAX; i++) {
         app_proc_t* t = &g_procs[i];
         if (!t->used || t->zombie || t->pid < 0) continue;
         if (!(pid > 0 ? t->seq == pid : pid == 0 ? t->pgid == p->pgid : pid == -1 ? t->seq != 1 : t->pgid == -pid)) continue;
         /* (another user's: only root - Unix's rule: the real or effective id is the target's real or saved one) */
         if (p->cred.uid != 0 && p->ruid != t->ruid && p->ruid != t->suid && p->cred.uid != t->ruid && p->cred.uid != t->suid) {
-            if (pid > 0) return -1;                         /* EPERM */
+            others = 1;
             continue;
         }
         n++;
         if (sig) proc_signal(t, sig);
     }
-    return n ? 0 : -3;                                  /* ESRCH */
+    return n ? 0 : others ? -1 : -3;                    /* EPERM (all of them another user's), ESRCH */
 }
 
 /* ── terminals: /dev, ptys, the controlling terminal, job control (version 27)
@@ -6440,6 +6472,15 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         if (rc) return rc;
         kfile_t* f = kfile_new(KF_REPO, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
         if (!f) { repodev_close(); return -12; }
+        return fd_install(p, f, 0, 0);
+    }
+    if (!strcmp(n, "fetch") || !strncmp(n, "fetch/", 6)) {   /* the web requests' (apps/fetchd): root; one at a time each */
+        if (p->cred.uid != UID_ROOT) return -13;
+        int which = fetchdev_open(n[5] ? n + 6 : NULL);
+        if (which < 0) return which;
+        kfile_t* f = kfile_new(KF_FETCH, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { fetchdev_close(which); return -12; }
+        f->dev = which;
         return fd_install(p, f, 0, 0);
     }
     if (!strncmp(n, "tty", 3) && n[3]) {                /* the consoles: tty1..6, tty0, ttyS0 (kernel/vcons.c) */
@@ -7190,6 +7231,9 @@ static void discard(app_proc_t* p) {
 /* everything the process holds goes (its slot stays: proc_finish decides) */
 static void teardown(app_proc_t* p) {
     stop_threads(p);
+#ifdef __x86_64__
+    fetchdev_client_gone((uint32_t)p->seq); /* its web requests, and the process that did them */
+#endif
     for (int i = 0; i < APP_FDS; i++) fd_close(p, i);   /* its descriptors: sockets close (connections end), pipes too */
     gpu_virgl_release(p->id + 1);
     gem_release(p->id + 1);                 /* (its GPU buffers: once the GPU is done with them) */

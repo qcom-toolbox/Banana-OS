@@ -495,8 +495,10 @@ executable (requires gcc-multilib).
 | Runner | Coverage |
 |---|---|
 | `python3 tools/test_dhcp_state.py` | Acquisition/retry, renewal, rebinding, expiry, NAK, resuming a lease, hostname and clock wrap |
-| `python3 tools/test_dhcp_vm.py --iso Banana_OS.iso` | The DHCP client in QEMU: against QEMU's server and one the test plays (6 s leases, NAK, silence), killed, stopped, the cable out |
+| `python3 tools/test_dhcp_vm.py --iso Banana_OS.iso` | The DHCP client in QEMU: against QEMU's server and one the test plays (6 s leases, NAK, silence), killed, stopped, the cable out; names from a DNS server the test plays (false answers, none, silence) |
 | `python3 tools/test_repod_vm.py --iso Banana_OS.iso` | The package repositories in QEMU: a signed one the test serves (HTTP, HTTPS), dependencies, upgrades, a package or an index changed on the way, Ctrl+C, the service killed and stopped (needs `openssl`) |
+| `python3 tools/test_fetchd_vm.py --iso Banana_OS.iso` | The web requests in QEMU, against servers the test plays (HTTP, TLS 1.2 and 1.3): whole files, chunks, redirects, broken connections, six at once, Ctrl+C, whose process reads them, that process or the service killed, a page and its cookie in the browser (needs `openssl`) |
+| `python3 tools/test_fetchdev.py` | `/dev/fetch` (`net/fetchdev.c`) with threads as callers and processes: every byte checked while requests are stopped, apps end and processes die |
 | `python3 tools/test_latecore_vm.py --iso Banana_OS.iso` | A second processor that starts late, as on a busy host: no reset, and it is the kernel's or stopped |
 | `python3 tools/test_dns_tcp.py` | Truncated UDP replies and native DNS-over-TCP fallback |
 | `python3 tools/test_fd_sync.py` | RAM-root sync, installed-volume flushing, descriptor lifetime, unsupported mounts, I/O failures and backup freeze |
