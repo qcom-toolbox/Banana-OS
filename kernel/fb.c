@@ -38,6 +38,9 @@ static uint32_t g_bb_w = 0, g_bb_h = 0;
 static uint32_t* g_previous;
 static uint32_t g_previous_w, g_previous_h;
 static int g_previous_valid;
+/* shown on its own since the last whole frame (fb_present_part): with two
+ * video pages (gpu_present_begin) only the page on the screen has it */
+static gpu_rect_t g_behind;
 static void forget_damage(void) {
     uint32_t* was = g_previous;
     g_previous_valid = 0;              /* (first: the timer interrupt reads it - fb_present_shown) */
@@ -271,6 +274,16 @@ void fb_present_part(int x, int y, int w, int h) {
         gpu_surface_t now = {g_bb, (int)g_bb_w, (int)g_bb_h, (int)g_bb_w};
         if (!gpu_rect_clip(&r, was.width < now.width ? was.width : now.width, was.height < now.height ? was.height : now.height)) return;
         gpu_surface_copy(was, now, r);
+        if (!g_behind.w) g_behind = r;
+        else {                              /* (what holds both) */
+            int x1 = g_behind.x + g_behind.w, y1 = g_behind.y + g_behind.h;
+            if (r.x + r.w > x1) x1 = r.x + r.w;
+            if (r.y + r.h > y1) y1 = r.y + r.h;
+            if (r.x < g_behind.x) g_behind.x = r.x;
+            if (r.y < g_behind.y) g_behind.y = r.y;
+            g_behind.w = x1 - g_behind.x;
+            g_behind.h = y1 - g_behind.y;
+        }
     }
     fb_present_rect(x, y, w, h);
 }
@@ -316,8 +329,18 @@ void fb_present_damage(void) {
     if (!p.flipping) gpu_wait_vblank();
     uint64_t copied = gpu_surface_damage(p.source,
         (gpu_surface_t){g_previous, (int)w, (int)h, (int)w}, g_previous_valid, present_damage, &p);
+    if (!g_previous_valid || !p.flipping) g_behind.w = 0;      /* (all of it was copied; or one page only) */
     g_previous_valid = 1;
     if (p.flipping && p.count) {
+        /* the other page comes to the screen: what was shown on its own too
+         * (Ladybird's page was there, then the old one again, for the
+         * comparison found nothing changed) */
+        if (g_behind.w) {
+            uint64_t start = timer_counter();
+            uint64_t bytes = gpu_surface_copy(p.target, p.source, g_behind);
+            gpu_note_present(bytes, timer_counter() - start);
+            g_behind.w = 0;
+        }
         if (p.overflow) { p.rects[0] = (gpu_rect_t){0, 0, (int)w, (int)h}; p.count = 1; }
         gpu_present_end(p.source, p.rects, p.count);
     }
