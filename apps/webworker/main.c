@@ -325,16 +325,10 @@ static void execute(void) {
 #endif
     free(data);snapshot();free(result_data);
 }
-#ifdef BANANA_LIBJS_WORKER
-extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
-#endif
 #ifndef BANANA_LIBJS_WORKER
 int worker_selftest(void);          /* (selftest.c) */
 #endif
 int main(int argc,char** argv) {
-#ifdef BANANA_LIBJS_WORKER
-    for(void (**f)(void)=__init_array_start;f<__init_array_end;++f)if(*f)(*f)();
-#endif
     (void)argc;(void)argv;
 #ifndef BANANA_LIBJS_WORKER
     if(argc==2&&!strcmp(argv[1],"--selftest")){fonts();web_yield_hook=yield;script_clock=clock_now;return worker_selftest();}

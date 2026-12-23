@@ -238,10 +238,10 @@ static void bash_checks(void) {
     check("a command runs", wait_for("hello-42", 3000) && prompt("$ ", 3000));
     STEP();
     mark(); type("echo ac\x1b[Db\r");
-    check("line editing: the left arrow, a character put in", wait_for("\nabc", 3000));
+    check("line editing: the left arrow, a character put in", wait_for("\nabc", 3000) && prompt("$ ", 3000));
     STEP();
     mark(); type("cho one\x01" "e\x05" " two\r");                  /* ^A, e; ^E */
-    check("^A / ^E: start and end of the line", wait_for("\none two", 3000));
+    check("^A / ^E: start and end of the line", wait_for("\none two", 3000) && prompt("$ ", 3000));
     STEP();
     mark(); type("echo first-cmd\r"); prompt("$ ", 3000);
     STEP();

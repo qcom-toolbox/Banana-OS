@@ -410,6 +410,13 @@ int main(void) {
 	long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
 	CHECK("nanosleep 50 ms", ms >= 45 && ms < 1000);
 	CHECK("sysconf: processors", sysconf(_SC_NPROCESSORS_ONLN) >= 1);
+	pthread_attr_t own;
+	void *low = NULL;
+	size_t size = 0;
+	int known = !pthread_getattr_np(pthread_self(), &own) && !pthread_attr_getstack(&own, &low, &size);
+	CHECK("pthread_getattr_np: the main thread's stack", known && (char *)&own > (char *)low && (char *)&own < (char *)low + size);
+	if (known)               /* (all of it is there: a wrong size would crash here) */
+		CHECK("main thread's stack, end to end", *(volatile char *)low + ((volatile char *)low)[size - 1] < 256);
 	printf("uid %d, %ld processors, host %s\n", (int)getuid(), sysconf(_SC_NPROCESSORS_ONLN), host);
 
 	/* local time (the numbers: what glibc says) */

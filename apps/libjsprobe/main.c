@@ -56,13 +56,9 @@ static int denied_resource(int kind,const char* url){
         __banana->sleep_ms(1);
     }
 }
-extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 int main(int argc,char** argv){
     (void)argc;(void)argv;
     if(!BANANA_HAS(__banana,web_ipc))return 125;
-    /* The C SDK startup does not run ELF C++ initializers. Keep this private
-     * to the optional engine; its GC type allocators require these constructors. */
-    for(void (**f)(void)=__init_array_start;f<__init_array_end;++f)if(*f)(*f)();
     for(;;){
         int n=ipc(WW_WAIT,NULL,0,&command,sizeof(command));
         if(n<0)return 121;

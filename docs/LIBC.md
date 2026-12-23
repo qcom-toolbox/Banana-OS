@@ -296,5 +296,18 @@ way the SDK links an app.
 The image's Unix programs and the system's own (`apps/app.mk`) are on mlibc
 since (`docs/ABI.md`, step 4).
 
-**Next:** the large ports with C++ (Mesa, LibJS, OpenJDK, Ladybird), then
+LibJS (C++23 and Rust, `ports/libjs`), the classic browser's engine, is on it
+too, with GNU libstdc++ over it and no stand-ins of its own. Its worker, a
+process that may open no file and handle no signal, is linked statically; it is
+2.7 MB smaller than with the SDK's library, takes 2.4 MB less memory and starts
+as fast (`ports/libjs/README.md`). It needed two things of mlibc:
+
+- `GetCurrentStackInfo`: `pthread_getattr_np` in the main thread read
+  `/proc/self/maps`; it now takes the stack from the auxiliary vector and the
+  program's `PT_GNU_STACK`, and only asks the file where those do not say.
+- `sigaction` where signals are refused is `ENOSYS`: with `EINVAL`, a program
+  with `pthread_create` in it stopped before `main`, as mlibc could not install
+  its handler for `pthread_cancel`.
+
+**Next:** the other large ports with C++ (Mesa, OpenJDK, Ladybird), then
 `banana-cc` itself; `signalfd` and `inotify` when a port needs them.

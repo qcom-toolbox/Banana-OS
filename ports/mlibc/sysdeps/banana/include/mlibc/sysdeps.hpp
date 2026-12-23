@@ -96,6 +96,7 @@ struct BananaSysdepTags :
 	Clone,
 	ThreadExit,
 	GetTid,
+	GetCurrentStackInfo,
 	Yield,
 	OpenDir,
 	ReadEntries,

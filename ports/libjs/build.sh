@@ -19,6 +19,7 @@ if [ "$MODE" = target ] && ! command -v nasm >/dev/null 2>&1; then
 fi
 command -v cargo >/dev/null 2>&1 || PATH=$HOME/.cargo/bin:$PATH
 command -v cargo >/dev/null 2>&1 || { echo 'LibJS: install Rust with rustup (rust-toolchain.toml pins the version)' >&2; exit 1; }
+export CARGO_BUILD_JOBS="$JOBS"
 python3 -m py_compile "$HERE"/*.py
 python3 "$HERE/prepare_source.py"
 
@@ -57,22 +58,17 @@ fi
 cmake -G Ninja -S "$HERE" -B "$REF" \
     -DCMAKE_BUILD_TYPE=Release -DLADYBIRD_SOURCE="$SOURCE" -DLIBJS_PREFIX="$PREFIX" \
     -DCMAKE_PREFIX_PATH="$PREFIX" -DICU_ROOT="$PREFIX"
-# Everything: rebuild.py recompiles all of compile_commands.json, which needs
-# every generated header (LibRegex/RustFFI.h comes only with LibRegex itself).
 cmake --build "$REF" -j "$JOBS"
 "$REF/bin/libjs-probe"
 "$REF/bin/libjs-dom-session-test"
 
 if [ "$MODE" = target ]; then
-    python3 "$HERE/prepare_sdk.py"
-    python3 "$HERE/rebuild.py" "$REF" "$OUT"
-    python3 "$HERE/build_dependencies.py"
-    # The Rust half; the C++ AK above provides what the ak crate would compile.
-    # x86-64-v2, as upstream ships it: the generated interpreter needs SSE4.2
-    # and POPCNT anyway (the kernel keeps older processors on the legacy engine).
-    LADYBIRD_LINKS_AK=1 CARGO_TARGET_DIR="$OUT/rust" \
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=x86-64-v2" \
-        "$ROOT/sdk/tools/banana-cargo" build --release -j "$JOBS" \
-        --manifest-path "$HERE/rust/Cargo.toml"
+    # The same for Banana OS, with mlibc (ports/mlibc, built first)
+    MLIBC=$ROOT/ports/mlibc
+    mkdir -p "$MLIBC/build"
+    flock "$MLIBC/build/.port-lock" "$ROOT/apps/need-mlibc.sh" "$MLIBC/build/sysroot/lib/cxxcompat.o"
+    cmake -G Ninja -S "$HERE" -B "$OUT" -DCMAKE_TOOLCHAIN_FILE="$MLIBC/tools/mlibc-toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release -DLADYBIRD_SOURCE="$SOURCE" -DLIBJS_SOURCES="$SRC" -DLIBJS_PREFIX="$PREFIX"
+    cmake --build "$OUT" -j "$JOBS" --target libjs-engine banana-rust
     python3 "$HERE/package.py"
 fi

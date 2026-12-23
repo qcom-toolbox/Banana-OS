@@ -97,7 +97,10 @@ int Sysdeps<Sigaction>::operator()(int sig, const struct sigaction *__restrict a
 		g_entry_set = true;
 	}
 	int d = act->sa_handler == SIG_IGN ? BANANA_SIG_IGNORE : act->sa_handler == SIG_DFL ? BANANA_SIG_DEFAULT : BANANA_SIG_CATCH;
-	return __banana->sig_action(sig, d, (act->sa_flags & SA_ONSTACK) != 0) == 0 ? 0 : EINVAL;
+	// (refused with everything above right: a process that has no signals, one
+	// of the browser's workers. ENOSYS: mlibc then goes without its handler
+	// for pthread_cancel, where EINVAL stops the program before main)
+	return __banana->sig_action(sig, d, (act->sa_flags & SA_ONSTACK) != 0) == 0 ? 0 : ENOSYS;
 }
 
 int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, sigset_t *__restrict retrieve) {

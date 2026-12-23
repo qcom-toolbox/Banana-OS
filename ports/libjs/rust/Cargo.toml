@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The Rust half of Ladybird LibJS as one static library for Banana OS, so the
-# runtime crates share one copy of std. Built by banana-cargo (build.sh target).
+# runtime crates share one copy of std. Built by build.sh (for Banana OS: banana.cmake).
 [package]
 name = "banana_libjs"
 version = "0.1.0"

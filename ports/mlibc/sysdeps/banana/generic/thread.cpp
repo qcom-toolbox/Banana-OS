@@ -6,11 +6,13 @@
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
 #include <bits/ensure.h>
+#include <elf.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <stdint.h>
+#include <sys/auxv.h>
 
 extern "C" const banana_api_t *__banana;
 extern "C" Tcb *__rtld_allocateTcb();
@@ -148,6 +150,30 @@ pid_t Sysdeps<GetTid>::operator()() {
 	// gets the process id, the others theirs moved past every process id
 	int id = __banana->thread_id();
 	return id ? id + 0x20000000 : __banana->app_id();
+}
+
+// the main thread's stack (pthread_getattr_np), as the kernel laid it out
+// (enter_user_sysv and elf_stack, kernel/app.c): AT_RANDOM's 16 bytes are its
+// top, and its size is 1 MiB or what the program asked for with ld -z
+// stack-size=N (PT_GNU_STACK), 64 MiB at most. Not read from
+// /proc/self/maps: the browser's workers may not open a file.
+int Sysdeps<GetCurrentStackInfo>::operator()(void **stack_base, size_t *stack_size) {
+	auto random = getauxval(AT_RANDOM);
+	auto headers = reinterpret_cast<const Elf64_Phdr *>(getauxval(AT_PHDR));
+	if (!random || !headers)
+		return ENOSYS;           // (a kernel from before ABI 2)
+	size_t size = 1u << 20;
+	for (unsigned long i = 0; i < getauxval(AT_PHNUM); i++)
+		if (headers[i].p_type == PT_GNU_STACK && headers[i].p_memsz > size)
+			size = headers[i].p_memsz < (64u << 20) ? headers[i].p_memsz : 64u << 20;
+	size = (size + 4095) & ~size_t(4095);
+	uintptr_t top = (random + 16 + 4095) & ~uintptr_t(4095);
+	auto here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+	if (here < top - size || here >= top)
+		return ENOSYS;           // (a thread made with the system's own call)
+	*stack_base = reinterpret_cast<void *>(top - size);
+	*stack_size = size;
+	return 0;
 }
 
 void Sysdeps<Yield>::operator()() {

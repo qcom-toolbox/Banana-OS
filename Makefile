@@ -480,7 +480,7 @@ kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(DRVHOST_BPKZ)
 LIBJS_WORKER_BPK ?=
 LIBJS_WORKER_BPKZ = build/libjsworker-x86_64.bpk.z
 ifeq ($(strip $(LIBJS_WORKER_BPK)),)
-LIBJS_WORKER_DEPS = $(wildcard ports/libjs/*.py ports/libjs/*.sh ports/libjs/*.c ports/libjs/*.cpp ports/libjs/*.h ports/libjs/*.json) ports/libjs/CMakeLists.txt apps/libjsworker/Makefile $(wildcard apps/libjsworker/*.c apps/libjsworker/*.h apps/webworker/*.c apps/webworker/*.h web/*.c web/*.h kernel/*.h drivers/*.h gpu/*.h fs/*.h gui/*.h ports/llvm/*.c ports/llvm/include/*.h fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) kernel/image.c gui/font.c gui/fontbin.asm gui/font8x8.c gui/ttf.c web/test/image_stb_host.c $(SDK_DEPS)
+LIBJS_WORKER_DEPS = $(wildcard ports/libjs/*.py ports/libjs/*.sh ports/libjs/*.c ports/libjs/*.cpp ports/libjs/*.h ports/libjs/*.json ports/libjs/*.cmake ports/libjs/*.mk ports/libjs/rust/Cargo.* ports/libjs/rust/src/*.rs) ports/libjs/CMakeLists.txt ports/libjs/third-party/CMakeLists.txt apps/libjsworker/Makefile $(wildcard apps/libjsworker/*.c apps/libjsworker/*.h apps/webworker/*.c apps/webworker/*.h web/*.c web/*.h kernel/*.h drivers/*.h gpu/*.h fs/*.h gui/*.h fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) kernel/image.c gui/font.c gui/fontbin.asm gui/font8x8.c gui/ttf.c web/test/image_stb_host.c $(SDK_DEPS) $(APP_MLIBC)
 else
 LIBJS_WORKER_DEPS = $(LIBJS_WORKER_BPK) libjs-prebuilt-input
 .PHONY: libjs-prebuilt-input

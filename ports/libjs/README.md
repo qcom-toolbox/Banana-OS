@@ -27,7 +27,7 @@ used the pre-Rust C++ snapshot
 
 The Rust crates build as one static library, `banana_libjs`, from
 `ports/libjs/rust` (its Cargo.lock is upstream's) with the Rust version in
-`rust-toolchain.toml`, through `sdk/tools/banana-cargo`. The release profile
+`rust-toolchain.toml` (for Banana OS: `banana.cmake`). The release profile
 uses LTO and one codegen unit; this took the probe from 52.7 to 49.6 MB.
 Ladybird's generated interpreter uses SSE4.1/4.2 instructions directly, so
 the Rust code targets x86-64-v2 (`-C target-cpu=x86-64-v2`): the kernel offers
@@ -56,8 +56,8 @@ probe includes Intl formatting; broader locale and Temporal compatibility
 remains to test.
 
 Patches applied while preparing the Ladybird tree (prepare_source.py), all
-behind `__BANANA_OS__`: the stack bounds come from the SDK's
-pthread_getattr_np as before; AK uses the SDK allocator instead of mimalloc;
+behind `__BANANA_OS__`: the stack bounds are the ones pthread_getattr_np
+gives; AK uses the C library's allocator instead of mimalloc;
 the mimalloc statistics log is left out; and LibGC's timers (incremental
 sweep, idle collection, abandoned-graph collection, moving collection and
 allocator memory release) stay off. The sandboxed web worker may not create
@@ -93,7 +93,7 @@ source/prefix/build directory. LIBJS_DOWNLOAD_CACHE reuses verified archives.
 Build outputs and downloaded sources are ignored by Git.
 
 The prototype uses GCC 14 with C++23, RTTI and no C++ exceptions. Two upstream
-enum-switch diagnostics are warnings for this compiler. The SDK stack-bounds
+enum-switch diagnostics are warnings for this compiler. The stack-bounds
 adaptation preserves the actual bounds returned by pthread_getattr_np instead
 of applying Linux/musl's stack-growth adjustment.
 
@@ -103,16 +103,45 @@ On Debian 13 with GCC 14 and the Rust toolchain above:
 
     JOBS=2 bash ports/libjs/build.sh target
 
-This first runs the native reference, then recompiles the selected libraries
-against SDK C runtime headers and builds two packages: apps/libjsprobe/libjsprobe-x86_64.bpk
-(the standalone probes) and apps/libjsworker/libjsworker-x86_64.bpk (the experimental
-DOM renderer).
+with `meson patch linux-libc-dev` installed as well, for mlibc (`ports/mlibc`),
+which is built first if it is not there. This runs the native reference, then
+builds the same libraries for Banana OS and two packages:
+apps/libjsprobe/libjsprobe-x86_64.bpk (the standalone probes) and
+apps/libjsworker/libjsworker-x86_64.bpk (the experimental DOM renderer).
 Both are internal 64-bit workers, hidden from the application catalog. Only
 libjsworker is embedded in the ISO. No host shared library or ELF interpreter is allowed in its image.
 The source tree, generated files, build output and package are ignored by Git.
 
-The Rust half runs on the SDK's Rust runtime (sdk/rust/banana_rt.c), and
-the package notices list the licenses of the 62 linked crates. The engine
+### The C and C++ libraries: mlibc and libstdc++
+
+`CMakeLists.txt` is configured twice: for the build machine (the reference)
+and, with `ports/mlibc/tools/mlibc-toolchain.cmake`, for Banana OS. The second
+build has mlibc as its C library and GNU libstdc++ (the build machine's, GCC
+14) on top of it, both linked into the program: a web worker may not open
+`/lib/libc.so`. What differs is in three files:
+
+- `third-party/CMakeLists.txt` compiles ICU, simdutf and zmij from the
+  reference's sources. ICU's data file, with every locale, is in the program;
+  its file access and dynamic loading are compiled out.
+- `banana.cmake` builds the Rust crates into one static library, so that they
+  share one Rust std and are optimized together. Rust's musl target calls the
+  C library by its Linux names and numbers, which mlibc has.
+- `libjs.mk` is what the two apps' Makefiles include to link it all.
+
+Until this, the port compiled the reference's sources a second time, from its
+compile_commands.json, against the headers of the SDK's own C library, with a
+set of stand-ins for what libstdc++, ICU and Rust did not find there. None of
+them is needed any more. It never had a libc++ of its own: the `llvm-project`
+archive in sources.json is there for LLVM's header-only math functions
+(`libc/shared`), which Ladybird's AK includes on every system.
+
+mlibc needed two things for a process that may not open files or handle
+signals (`docs/browser-isolation.md`): the main thread's stack comes from the
+program's own headers and start (`GetCurrentStackInfo`), not from
+`/proc/self/maps`, and a refused signal handler is `ENOSYS`, with which it
+starts without `pthread_cancel` instead of stopping.
+
+The package notices list the licenses of the 62 linked crates. The engine
 needs more of the OS than the C++ snapshot did, and the kernel now provides
 it on 64-bit systems:
 
@@ -126,17 +155,13 @@ it on 64-bit systems:
 - Compiling a function needs 1 MiB of stack above the VM's limit. A program
   can ask for a bigger main stack with `ld -z stack-size=N` (its
   PT_GNU_STACK size, at most 64 MiB, only touched pages are used), as on
-  Linux; both LibJS apps ask for 8 MiB, and the SDK's pthreads report it.
+  Linux; both LibJS apps ask for 8 MiB, and pthread_getattr_np reports it.
 - The kernel loads a program in 4 MiB windows instead of one temporary
   copy of the whole image, so the 61 MB worker starts in a 512 MiB VM whose
   largest free block is about 47 MB.
 
-The private runtime bridge keeps genuine GCC RTTI and executes the C++ static
-initializers required by GC type allocators. GNU locale compatibility and the
-large-file stream aliases stay inside this optional program; other SDK apps
-keep their existing runtime. ICU data is embedded; ICU file I/O and dynamic
-loading are disabled. Original third-party notices and GCC runtime licensing
-are included in the package.
+Original third-party notices and GCC runtime licensing are included in the
+package.
 
 Build the normal ISO locally for validation, then run the disposable-VM checks
 (requires QEMU, mtools and OVMF for UEFI):
@@ -154,6 +179,39 @@ Inside an existing disposable VM, install the package and run:
 
 The optional workflow_dispatch SDK input in the LibJS reference workflow also
 builds and audits the target package; ordinary pushes run the native reference.
+
+### Measured: mlibc against the SDK's library
+
+The worker with mlibc against the one before it (the same Ladybird commit,
+C++ at `-O1` over the SDK's library), in the same image, each installed with
+`pkg install`. Time is counted in the guest's instructions, at 1 ns each
+(QEMU TCG with `-icount shift=0`, one CPU, `-cpu Nehalem`): the same from run
+to run, whatever else the build machine does. Median of 20 starts and page
+loads, best of 7 evaluations:
+
+| | SDK's library | mlibc |
+|---|---|---|
+| libjsworker ELF / BPK | 63,068,512 / 63,831,678 bytes | 60,366,600 / 61,132,037 bytes |
+| compressed, in the kernel's image | 26,316,054 bytes | 25,234,395 bytes |
+| memory after start / with a small page | 61,752 / 66,288 KiB | 59,252 / 63,780 KiB |
+| process start until it takes work | 85.9 ms | 81.7 ms |
+| load of a small page | 69.9 ms | 58.2 ms |
+| recursive fib(30) | 149.6 ms | 148.9 ms |
+| 20M-iteration arithmetic loop | 1,141 ms | 1,140 ms |
+| sort 200k numbers with a comparator | 6,179 ms | 6,324 ms |
+| regex matchAll over 240 KB | 232 ms | 218 ms |
+| 500 elements created and added to the page | 68.6 ms | 64.9 ms |
+| Intl.NumberFormat, 3,000 numbers | 39.9 ms | 41.9 ms |
+
+On the processor itself (KVM, four boots of each, a busy machine) a start took
+46 ms with either (medians of 80). Four more workloads - 100k
+objects, 100k string concatenations, JSON of 20k objects, a Map of 100k keys,
+each seven times in one page - only finish with mlibc: the old worker aborted
+in each of them, on every boot, once it had about 100 MB.
+
+Upstream's `-O3` is kept: `-O2` made the worker 0.1 MB smaller and changed no
+number above by more than 2 %.
+
 
 ### Measured: Rust engine (480fdb1d) against the C++ snapshot (e6669482)
 

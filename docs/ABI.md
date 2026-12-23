@@ -300,9 +300,15 @@ time to start. So:
   `malloc`'s family, which a program may bring itself
   (`scripts/own-malloc.ld`).
 
-Still on the SDK's library: `apps/webgl` (it loads Mesa), `apps/libjsworker`,
-the SDK's examples, and the large ports with C++ (Mesa, LibJS, OpenJDK,
-Ladybird).
+**LibJS** (`ports/libjs`: `apps/libjsworker`, the classic browser's engine, and
+`apps/libjsprobe`), C++ and Rust, followed. It is
+linked statically, with the build machine's libstdc++: a web worker may not
+open a file, nor handle signals, and mlibc now starts in such a process with
+threads linked in too (`GetCurrentStackInfo`, `Sigaction` in
+`ports/mlibc/sysdeps/banana`).
+
+Still on the SDK's library: `apps/webgl` (it loads Mesa), the SDK's examples,
+and the other large ports with C++ (Mesa, OpenJDK, Ladybird).
 
 ## Step 5: user space out of the kernel
 
