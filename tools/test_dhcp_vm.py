@@ -46,8 +46,8 @@ class Machine:
     def text(self, at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:].decode(errors='replace')).replace('\r', '')
 
     def wait(self, rx, secs, at):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             try: self.buf += self.s.recv(65536)
             except socket.timeout: pass
             m = re.search(rx, self.text(at))
@@ -107,9 +107,9 @@ def slirp():
         # without it
         e('doas service dhcpc stop; service dhcpc status', r'dhcpc +down', 'rc-1')
         e('ifconfig | head -3', r'inet 10\.0\.2\.15')
-        t0 = time.time()
+        t0 = time.monotonic()
         e('doas dhcp', r'service dhcpc', 'rc-1', secs=12)
-        m.check('   said at once', time.time() - t0 < 5 * T, time.time() - t0)
+        m.check('   said at once', time.monotonic() - t0 < 5 * T, time.monotonic() - t0)
         e('ifconfig | head -3', r'\(none\)  - dhcp: its client does not run \(service dhcpc\)')
         # orders that are not: another run's, no address, nonsense
         for o, why in (('bound 1 10.0.2.99 255.255.255.0 10.0.2.2 10.0.2.3 10.0.2.2 60', 'Stale|stale|error 116'), ('bound 1 127.0.0.1 255.0.0.0 0.0.0.0 0.0.0.0 10.0.2.2 60', 'Invalid'),
@@ -174,7 +174,7 @@ class Server(threading.Thread):
         while q[i]: labels.append(q[i + 1:i + 1 + q[i]].decode()); i += 1 + q[i]
         ask, name = q[12:i + 5], '.'.join(labels)
         port = struct.unpack('>H', f[34:36])[0]
-        self.asked.append(dict(t=time.time(), name=name, id=q[:2], port=port))
+        self.asked.append(dict(t=time.monotonic(), name=name, id=q[:2], port=port))
         say = lambda b, sport=53: self.udp(f[6:12], b, f[26:30], port, sport)
         n = re.sub(r'\D', '', name)
         def good(id=q[:2], ask=ask, n=n, ptr=b'\xc0\x0c'):
@@ -217,7 +217,7 @@ class Server(threading.Thread):
                 opt[d[i]] = d[i + 2:i + 2 + d[i + 1]]
                 i += 2 + d[i + 1]
             what = opt.get(53, b'\0')[0]
-            self.seen.append(dict(t=time.time(), what=what, to=f[30:34], ciaddr=d[12:16], name=opt.get(12, b''), mode=self.mode, bcast=d[10] >> 7))
+            self.seen.append(dict(t=time.monotonic(), what=what, to=f[30:34], ciaddr=d[12:16], name=opt.get(12, b''), mode=self.mode, bcast=d[10] >> 7))
             if self.mode == 'silent': continue
             if self.mode == 'junk':                  # what looks like an answer and is not
                 good = self.reply(d, 2 if what == 1 else 5)
@@ -246,14 +246,14 @@ def ours():
         e(HAS('10.9.0.50'), r'inet 10\.9\.0\.50  netmask 255\.255\.255\.0  gateway 10\.9\.0\.1', r'dns 10\.9\.0\.1  \(dhcp (bound|renewing), lease 6s', secs=40)
         m.check('   it gave this machine\'s name', all(x['name'] == b'banana-os' for x in srv.seen) and srv.seen, srv.seen)
         m.check('   without an address, the answers are asked for as broadcasts', all(x['bcast'] and x['to'] == b'\xff' * 4 for x in srv.seen if x['ciaddr'] == b'\0' * 4), srv.seen)
-        t = time.time()
+        t = time.monotonic()
         m.cmd('for i in $(seq 70); do ifconfig | grep -c "inet 10.9.0.50 "; sleep 0.2; done > seen.txt', 40)
         e('sort -u seen.txt', r'(^|\n)1\nrc-0')
         r = [x for x in srv.seen if x['t'] > t and x['what'] == 3]
         m.check('   renewed twice at least, asking the server itself for the same address', len(r) >= 2 and all(x['to'] == srv.ME and x['ciaddr'] == bytes([10, 9, 0, 50]) for x in r) and not srv.count(1, t), r)
         # refused: another address, asked for afresh
         srv.ip = 51
-        t = time.time()
+        t = time.monotonic()
         srv.mode = 'nak'
         for _ in range(100 * T):
             if any(x['mode'] == 'nak' and x['what'] == 3 for x in srv.seen): break
@@ -263,12 +263,12 @@ def ours():
         e('grep -c "the lease is over" /var/log/dhcpc.log', r'\n?[1-9]\d*\n')
         # no answer: the address goes with the lease, not before
         srv.mode = 'silent'
-        t = time.time()
+        t = time.monotonic()
         out = e(WAIT % (150 * T, 'grep -q "inet (none)"'), r'\(none\)  - dhcp: discovering', secs=30)
         m.check('   it tried the server, then everyone', {x['to'] for x in srv.seen if x['t'] > t and x['what'] == 3} >= {b'\xff' * 4}, srv.seen[-8:])
         # answers that are not: none taken
         srv.mode = 'junk'
-        t = time.time()
+        t = time.monotonic()
         m.cmd('doas dhcp', 25)
         e('ifconfig | head -3; service dhcpc status', r'\(none\)  - dhcp: discovering', r'dhcpc +up')
         m.check('   it kept asking', srv.count(1, t) >= 2, srv.seen[-8:])
@@ -283,9 +283,9 @@ def ours():
         e('nslookup none.test', 'rc-1', no=['Address:'])
         e('for i in 1 2 3 4 5 6 7 8; do nslookup n$i.test > o$i & done; wait; for i in 1 2 3 4 5 6 7 8; do grep -c "Address: 10.9.0.$i$" o$i; done | sort | uniq -c', r'\b8 1\n')
         m.check('   from ports and with numbers nobody can guess', len({x['port'] for x in srv.asked}) >= 8 and len({x['id'] for x in srv.asked}) >= 8, srv.asked)
-        t0 = time.time()
+        t0 = time.monotonic()
         e('nslookup quiet.test', 'rc-1', secs=20)
-        m.check('   given up after some seconds, asked again meanwhile', len(asked('quiet.test')) >= 2 and time.time() - t0 < 12 * T, (time.time() - t0, asked('quiet.test')))
+        m.check('   given up after some seconds, asked again meanwhile', len(asked('quiet.test')) >= 2 and time.monotonic() - t0 < 12 * T, (time.monotonic() - t0, asked('quiet.test')))
         e('doas service fetchd stop; nslookup n77.test; nslookup n90.test', r'10\.9\.0\.77', 'rc-1', no=[r'10\.9\.0\.90'], secs=30)
         e('doas service fetchd start; for i in $(seq 100); do service fetchd status > /dev/null && break; sleep 0.1; done; nslookup n90.test', r'10\.9\.0\.90', 'rc-0')
         e('grep "started again" /var/log/init.log; dmesg | grep -ic "page fault\\|panic"', r'\b0\b', no=['started again'])
