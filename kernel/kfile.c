@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "screendev.h"
 #include "kfile.h"
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
@@ -157,6 +158,9 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_FETCH:
         fetchdev_close(f->dev);
+        break;
+    case KF_SCREEN:
+        screendev_close();
         break;
 #endif
     case KF_MEM:

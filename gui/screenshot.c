@@ -181,7 +181,7 @@ int screenshot_take(const char* target_dir, char* out_path, int cap) {
     if (__sync_lock_test_and_set(&g_capture_busy, 1)) return -1;
     int rc = -1, stride = 0, w = 0, h = 0;
     uint8_t* png = NULL;
-    uint32_t* fb = fb_target(&stride, &w, &h);
+    const uint32_t* fb = fb_shown(&stride, &w, &h);
     if (!fb || stride <= 0 || stride > 0x1fffffff || w <= 0 || h <= 0) goto done;
     const char* dir = target_dir && *target_dir ? target_dir : g_screenshot_dir;
     if (dir[0] != '/' || strlen(dir) > FS_PATH_LEN - 48 || fs_mkdir_p(dir) < 0) goto done;

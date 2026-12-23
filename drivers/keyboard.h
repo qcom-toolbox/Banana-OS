@@ -8,6 +8,7 @@ void keyboard_init(void);
 char keyboard_getchar(void);
 char keyboard_try_getchar(void); /* non-blocking: returns 0 if no key */
 void keyboard_unget(char c);     /* puts a character back in front */
+char keyboard_desktop_getchar(void);   /* the desktop's next key, whoever reads it for the desktop (kernel/screendev.c); 0: none */
 void keyboard_readline(char* buf, int maxlen);
 const char* keyboard_layout_name(void);
 const char* keyboard_layouts_help(void);

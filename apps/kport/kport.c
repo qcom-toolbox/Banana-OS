@@ -215,8 +215,8 @@ uint32_t theme_color_light(uint32_t c) { return g_on ? lookup(c, 1) : c; }
 uint32_t theme_generation(void) { return g_tgen; }
 
 /* ── the language: gui/i18n.c (compiled in), its one call to the settings ── */
-void settings_set(const char* key, const char* value) { (void)key; (void)value; }
-int  settings_get(const char* key, char* out, int cap) { (void)key; (void)out; (void)cap; return 0; }
+__attribute__((weak)) void settings_set(const char* key, const char* value) { (void)key; (void)value; }
+__attribute__((weak)) int  settings_get(const char* key, char* out, int cap) { (void)key; (void)out; (void)cap; return 0; }
 
 int kport_refresh(void) {
     int fd = open("/proc/sysload", O_RDONLY);

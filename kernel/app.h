@@ -50,6 +50,11 @@ void app_breathe(void);
 int  app_cur_terminal(void);                    /* 1: the app has a terminal */
 int  app_ending(void);                          /* 1: it ends once the call comes back (killed, Ctrl+C) */
 int  app_alive(int pid);
+void app_end_pid(int pid);              /* it is ended the next time it calls the system */
+#define DESKTOP_APP_DIR "/apps/desktop/"              /* the desktop's program: the only one that opens /dev/screen */
+int  app_spawn_desktop(uint32_t uid, const char* path, char* err, int ecap);   /* its process number, -1 */
+struct kshm;
+uintptr_t app_map_shared(struct kshm* s, uint64_t len);   /* into the calling program's memory: where, or 0 */
 int  app_exit_code(int pid);            /* (one that ended lately: its exit code, -1) */
 long app_pty_type(struct pty* t, const uint8_t* buf, unsigned long n);
 void app_pty_resize(struct pty* t, int cols, int rows);

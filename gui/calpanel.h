@@ -22,6 +22,7 @@ void cal_sync(void);
 void cal_toggle(int right_x, int bar_y);
 void cal_close(void);
 int  cal_is_open(void);
+int  cal_waits(void);                  /* asked for, its app still starting */
 int  cal_contains(int mx, int my);
 void cal_draw(void);
 void cal_click(int mx, int my);

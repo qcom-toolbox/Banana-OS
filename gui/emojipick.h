@@ -20,6 +20,7 @@
  */
 
 int  ep_is_open(void);
+int  ep_waits(void);                   /* asked for, its app still starting */
 /* (the desktop's own task, each pass) the panel's app kept running, and
  * shown once it is there */
 void ep_sync(void);

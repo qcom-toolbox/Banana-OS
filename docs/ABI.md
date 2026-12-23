@@ -297,7 +297,7 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    kernel keeps the consoles' screen and keyboard (`kernel/vcons.c`) and its
    own small shell for a system whose bash or init does not run (`repair`).
    Tests: `tools/test_init_vm.py`, `tools/test_console_vm.py`. Not init's
-   yet: the login screen (`gui/login.c`: it moves with the window system).
+   yet: the login screen (`gui/login.c`, in the kernel: [WINDOWS.md](WINDOWS.md)).
 2. **The shell** - in progress. The consoles run bash, started by `init`.
    The system's own commands (`pkg`, `mount`, `ifconfig`...) are still
    functions of the kernel's: `/bin/<name>` is a link to `apps/kcmd`, which
@@ -361,20 +361,17 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - still functions of the kernel's (`apps/kcmd`): the kernel's own tests
      (`selftest`, `kptest`, `fstest`, `crashtest`).
    The kernel's small shell stays for repairs, with what those need.
-3. **The window system**: `gui/` becomes a ring-3 compositor process (a
-   display server): it owns the screen through the display driver host,
-   gets input from the kernel's input devices, and talks to apps over a
-   socket with shared memory for their windows' pixels. Apps' window calls
-   (`win_*` in the table) become messages to it; a small library keeps the
-   SDK's window API unchanged on top. This is the biggest piece (about
-   16,500 lines of code; the rest of `gui/` is pictures) and goes in stages: first the compositor
-   and the window protocol with one test app, then the desktop pieces
-   (taskbar, Start menu, notifications) as clients, then the built-in apps.
-   First step **done**: the two halves are apart. `kernel/winsrv.c` is what
-   apps talk to (their windows' pixels, events, sizes, who owns them), and
-   what the desktop asks of it; `gui/appwin.c` is the desktop's half (where
-   a window is, its frame, what is in front), which knows a window only
-   through those calls. Test: `tools/test_mouse_capture.py`;
+3. **The window system** - **done**: the desktop is a program, `apps/desktop`
+   (`gui/` compiled for ring 3), run as the user who is logged in. The kernel
+   keeps the apps' windows (`kernel/winsrv.c`: whose they are, their pixels,
+   their events), the pointer, and what no program of a user's may draw: the
+   login and lock screens and the administrator's question. The program sees
+   the mouse, the keys and the windows through `/dev/screen`
+   (`kernel/screendev.c`) and draws into a picture it shares with the
+   kernel. If it stops it is started again, and finds the apps' windows. The
+   apps' API is unchanged. [WINDOWS.md](WINDOWS.md) has the details. Tests:
+   `tools/test_desktop_program_vm.py`, `tools/test_mouse_capture.py`, and the
+   desktop's other suites. The 32-bit kernel has the same `gui/` inside.
 4. **Services** - in progress. What the kernel does by itself in the
    background becomes a process `init` starts:
    - **done**: DHCP (`apps/dhcpc`, the service `dhcpc`; `dhcpc=no` in

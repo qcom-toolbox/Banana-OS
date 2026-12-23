@@ -76,7 +76,7 @@ before = [int(x) for x in re.findall(r'\nbefore-us (\d+)', text)]
 after = [int(x) for x in re.findall(r'\nafter-us (\d+)', text)]
 opened = re.search(r'\nopen (\d+)', text)
 left = re.findall(r'\nleft app \d+ \d+ \d+ \d+ (\S+)', text)
-extra = [n for n in left if n not in ('init', 'dhcpc', 'repod', 'fetchd', 'startmenu', 'nettray', 'calpanel', 'emojipick', '-bash', 'bash', 'grep', 'sed')]
+extra = [n for n in left if n not in ('init', 'dhcpc', 'repod', 'fetchd', 'desktop', 'startmenu', 'nettray', 'calpanel', 'emojipick', '-bash', 'bash', 'grep', 'sed')]
 checks = [
     ('fresh desktop: Start menu to Notepad, three times', len(before) == 3 and max(before) < 30e6),
     ('the browser and six apps opened (7 windows)', bool(opened) and int(opened.group(1)) >= 7),

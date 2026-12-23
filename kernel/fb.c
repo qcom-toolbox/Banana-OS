@@ -39,7 +39,10 @@ static uint32_t* g_previous;
 static uint32_t g_previous_w, g_previous_h;
 static int g_previous_valid;
 static void forget_damage(void) {
-    kfree(g_previous); g_previous = NULL; g_previous_valid = 0;
+    uint32_t* was = g_previous;
+    g_previous_valid = 0;              /* (first: the timer interrupt reads it - fb_present_shown) */
+    g_previous = NULL;
+    kfree(was);
     g_previous_w = g_previous_h = 0;
 }
 
@@ -158,6 +161,16 @@ uint32_t* fb_target(int* stride_px, int* w, int* h) {
     return (uint32_t*)g_fb.addr;
 }
 
+const uint32_t* fb_shown(int* stride_px, int* w, int* h) {
+    if (g_bb && g_previous && g_previous_valid) {
+        *stride_px = (int)g_previous_w;
+        *w = (int)g_previous_w;
+        *h = (int)g_previous_h;
+        return g_previous;
+    }
+    return fb_target(stride_px, w, h);
+}
+
 void fb_fill_rect(int x, int y, int w, int h, uint32_t rgb) {
     int stride, tw, th;
     uint32_t* t = fb_target(&stride, &tw, &th);
@@ -231,6 +244,35 @@ void fb_present_rect(int x, int y, int w, int h) {
     uint64_t bytes = gpu_surface_copy(dst, src, r);
     gpu_note_present(bytes, timer_counter() - t);
     gpu_flush(r.x, r.y, r.w, r.h);
+}
+
+static void present_from(const uint32_t* px, int sw, int sh, int x, int y, int w, int h) {
+    if (!g_fb_ok || !px) return;
+    gpu_surface_t dst = {(uint32_t*)g_fb.addr, (int)g_fb.width, (int)g_fb.height, (int)(g_fb.pitch / 4)};
+    gpu_surface_t src = {(uint32_t*)px, sw, sh, sw};
+    gpu_rect_t r = {x, y, w, h};
+    if (!gpu_rect_clip(&r, dst.width < sw ? dst.width : sw, dst.height < sh ? dst.height : sh)) return;
+    uint64_t t = timer_counter();
+    uint64_t bytes = gpu_surface_copy(dst, src, r);
+    gpu_note_present(bytes, timer_counter() - t);
+    gpu_flush(r.x, r.y, r.w, r.h);
+}
+
+void fb_present_shown(int x, int y, int w, int h) {
+    if (g_previous && g_previous_valid) present_from(g_previous, (int)g_previous_w, (int)g_previous_h, x, y, w, h);
+    else fb_present_rect(x, y, w, h);
+}
+
+void fb_present_part(int x, int y, int w, int h) {
+    if (!g_bb) return;
+    if (g_previous && g_previous_valid) {
+        gpu_rect_t r = {x, y, w, h};
+        gpu_surface_t was = {g_previous, (int)g_previous_w, (int)g_previous_h, (int)g_previous_w};
+        gpu_surface_t now = {g_bb, (int)g_bb_w, (int)g_bb_h, (int)g_bb_w};
+        if (!gpu_rect_clip(&r, was.width < now.width ? was.width : now.width, was.height < now.height ? was.height : now.height)) return;
+        gpu_surface_copy(was, now, r);
+    }
+    fb_present_rect(x, y, w, h);
 }
 
 void fb_present(void) {

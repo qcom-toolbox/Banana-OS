@@ -24,6 +24,9 @@
 typedef struct kshm kshm_t;
 
 kshm_t*  kshm_new(const char* name);       /* empty, one reference; NULL: no memory */
+/* one made of memory the kernel has already (one block, page aligned, a whole
+ * number of pages): given back with `gone` at the end. Its size stays */
+kshm_t*  kshm_wrap(void* mem, size_t bytes, void (*gone)(void*));
 /* seals (fcntl F_ADD_SEALS / F_GET_SEALS, Linux's bits): what may no longer
  * happen to it - KSHM_SEAL_WRITE (no writes, no writable mappings), _GROW,
  * _SHRINK, _SEAL (no more seals). A memory file made without

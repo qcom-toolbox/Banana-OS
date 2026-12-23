@@ -145,6 +145,57 @@ int fs_write(int idx, const void* data, uint32_t len) {
     return bad ? -1 : 0;
 }
 
+#ifdef BANANA_DESKTOP                  /* (the other programs that need some of these have their own) */
+int fs_append(int idx, const void* data, uint32_t len) {
+    if (!g_f || idx < 0 || idx >= SLOTS || !g_f[idx].path[0]) return -1;
+    int fd = open(g_f[idx].path, O_WRONLY | O_APPEND);
+    if (fd < 0) return -1;
+    int ok = write(fd, data, len) == (ssize_t)len;
+    close(fd);
+    drop(&g_f[idx]);
+    return ok ? 0 : -1;
+}
+int fs_read(int idx, uint32_t off, void* buf, uint32_t len) {
+    if (!g_f || idx < 0 || idx >= SLOTS || !g_f[idx].path[0]) return -1;
+    int fd = open(g_f[idx].path, O_RDONLY);
+    if (fd < 0) return -1;
+    uint32_t n = 0;
+    if (lseek(fd, (off_t)off, SEEK_SET) >= 0)
+        for (ssize_t r; n < len && (r = read(fd, (char*)buf + n, len - n)) > 0; ) n += (uint32_t)r;
+    close(fd);
+    return (int)n;
+}
+/* the whole file, new or in place of the one there */
+int fs_write_path(const char* path, const void* data, uint32_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    uint32_t n = 0;
+    for (ssize_t r; n < len && (r = write(fd, (const char*)data + n, len - n)) > 0; ) n += (uint32_t)r;
+    close(fd);
+    int idx = fs_find_file(path);
+    if (idx >= 0) drop(&g_f[idx]);
+    return n == len ? idx : -1;
+}
+/* a file, a link, an empty folder (nothing here deletes a folder with what is in it) */
+void fs_delete(const char* path, int recursive) {
+    (void)recursive;
+    if (unlink(path) != 0) rmdir(path);
+}
+int fs_mkdir_p(const char* path) {
+    char b[FS_PATH_LEN];
+    struct stat st;
+    kstrlcpy(b, path, sizeof(b));
+    for (char* p = b + 1; ; p++) {
+        if (*p && *p != '/') continue;
+        char c = *p;
+        *p = 0;
+        if (stat(b, &st) != 0 ? mkdir(b, 0755) != 0 : !S_ISDIR(st.st_mode)) return -1;
+        *p = c;
+        if (!c) return 0;
+    }
+}
+#endif
+
 int fs_mkdir(const char* path) {
     return mkdir(path, 0755) == 0 ? fs_find_dir(path) : -1;
 }
@@ -181,6 +232,7 @@ int fs_list_dirs(const char* path, int* out, int max) { return list(path, out, m
 void fs_pin(int idx) { (void)idx; }
 void fs_unpin(int idx) { (void)idx; }
 
+#ifndef BANANA_DESKTOP                 /* (it has ../files/fsx.c) */
 const char* fs_home_path(void) {
     const char* h = getenv("HOME");
     return h && *h ? h : "/home/banana";
@@ -192,6 +244,8 @@ const char* fs_home_join(const char* rel) {
 }
 
 /* (the rights are the app's own: its user's) */
+#endif
+
 const fs_cred_t* fs_cred_swap(const fs_cred_t* c) { (void)c; return NULL; }
 const void* session_cred(void) { return NULL; }
 

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "screendev.h"
 #include "app.h"
 #include "drvhost.h"
 static long a_drv_call(int op, long a, long b, long c, long d, long e);
@@ -1320,7 +1321,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
@@ -1331,6 +1332,7 @@ static int a_fd_info(int fd, void* out) {
     if (f->type == KF_DHCP) o->size = 24;
     if (f->type == KF_REPO) o->size = 25;
     if (f->type == KF_FETCH) o->size = 26 + (f->dev != 0);
+    if (f->type == KF_SCREEN) o->size = 28;
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -2161,7 +2163,7 @@ static int a_screen_size(int* w, int* h) {
     if (!p || p->cred.uid != 0) return -1;
     if (!w || !h || !uok(w, sizeof(int)) || !uok(h, sizeof(int))) return -1;
     int stride, fw, fh;
-    if (!fb_target(&stride, &fw, &fh)) return -1;
+    if (!fb_shown(&stride, &fw, &fh)) return -1;
     *w = fw; *h = fh;
     return 0;
 }
@@ -2169,7 +2171,7 @@ static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
     app_proc_t* p = cur();
     if (!p || p->cred.uid != 0) return -1;
     int fs, fw, fh;
-    uint32_t* fb = fb_target(&fs, &fw, &fh);
+    const uint32_t* fb = fb_shown(&fs, &fw, &fh);
     /* (compared without sums that could overflow) */
     if (!fb || x < 0 || y < 0 || w <= 0 || h <= 0 || x >= fw || y >= fh || w > fw - x || h > fh - y ||
         stride < 0 || (long)stride < (long)w * 4) return -1;
@@ -6489,6 +6491,14 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         f->dev = which;
         return fd_install(p, f, 0, 0);
     }
+    if (!strcmp(n, "screen")) {                          /* the desktop's program (kernel/screendev.h): only it */
+        if (strncmp(p->exe, DESKTOP_APP_DIR, strlen(DESKTOP_APP_DIR)) || !at_desktop(p)) return -13;
+        int rc = screendev_open();
+        if (rc) return rc;
+        kfile_t* f = kfile_new(KF_SCREEN, KF_READ | KF_WRITE);
+        if (!f) { screendev_close(); return -12; }
+        return fd_install(p, f, 1, 0);
+    }
     if (!strncmp(n, "tty", 3) && n[3]) {                /* the consoles: tty1..6, tty0, ttyS0 (kernel/vcons.c) */
         pty_t* t = vcons_tty(n);
         if (!t) return -6;                               /* ENXIO */
@@ -6538,10 +6548,55 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
 #define L_TIOCGPTN   0x80045430u
 #define L_TIOCSPTLCK 0x40045431u
 
+#ifdef __x86_64__
+/* /dev/screen: a request (kernel/screendev.h). SD_LOOK waits for something
+ * new: the mouse and the keyboard are looked at every 5 ms while the user
+ * is at it (10 otherwise), as the console's loop does without a desktop */
+static long screen_io(app_proc_t* p, unsigned long req, void* arg) {
+    if (!SD_IS(req)) return -25;
+    if (!uok(arg, SD_SIZE(req))) return -14;
+    if (req != SD_LOOK) {
+        /* a copy: another thread of the program's cannot change it once it was checked */
+        uint8_t few[256];
+        size_t n = SD_SIZE(req);
+        void* k = n <= sizeof(few) ? (void*)few : kmalloc(n);
+        if (!k) return -12;
+        memcpy(k, arg, n);
+        long rc = screendev_request(req, k);
+        memcpy(arg, k, n);
+        if (k != (void*)few) kfree(k);
+        breathe(p, 0);
+        return rc;
+    }
+    sd_look_t* l = (sd_look_t*)arg;
+    static uint32_t busy_ms;
+    uint32_t t0 = timer_ms(), wait = l->wait_ms;
+    for (;;) {
+        breathe(p, 1);                                   /* (the others run; it may be told to end) */
+        l->wait_ms = wait;
+        uint32_t now = timer_ms();
+        if (screendev_look(l)) { busy_ms = now; return 0; }
+        if (now - t0 >= wait) return 0;
+        if (sig_waiting(p)) return -4;
+        uint32_t nap = now - busy_ms < 1000 ? 5 : 10, left = wait - (now - t0);
+        task_sleep_ms(nap < left ? nap : left);
+    }
+}
+
+/* a memory file of the kernel's in the calling program's memory: where, or 0 */
+uintptr_t app_map_shared(struct kshm* s, uint64_t len) {
+    app_proc_t* p = cur();
+    return p ? kshm_map(s, p->us, 0, len, UVM_READ | UVM_WRITE) : 0;
+}
+#endif
+
 static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     app_proc_t* p = cur();
     HOLD(f, fd);
     if (!f) return -9;
+#ifdef __x86_64__
+    if (f->type == KF_SCREEN) return (int)screen_io(p, req, arg);
+#endif
     if (f->type == KF_CONS) {                            /* the console: a terminal with fixed modes */
         if (req == L_TIOCGWINSZ) {
             if (!uok(arg, sizeof(pty_winsize_t))) return -14;
@@ -8196,7 +8251,27 @@ int app_spawn(const char* path, int argc, char** argv, char* err, int ecap) {
     if (pid < 0) { release(p); kstrlcpy(err, "too many tasks", (size_t)ecap); return -1; }
     p->pid = pid;                      /* the new task runs once we yield */
     pid_set(pid, p->id, -1);
+    if (task_get_unice(pid) < 0) task_set_unice(pid, 0);     /* (started by the desktop: its priority is its own) */
     return 0;
+}
+
+/* the desktop's program (kernel/desktop.c), as the user who is logged in,
+ * nobody's child: its process number, or -1 */
+int app_spawn_desktop(uint32_t uid, const char* path, char* err, int ecap) {
+    char* argv[1] = { "desktop" };
+    app_proc_t* p = prepare(path, 1, argv, NULL, err, ecap);
+    if (!p) return -1;
+    creds_become(p, uid);
+    p->pid = -1;
+    p->own_task = 1;
+    p->has_term = 0;
+    p->vt = 0;
+    int pid = task_create(p->name, spawned_entry);
+    if (pid < 0) { release(p); kstrlcpy(err, "too many tasks", (size_t)ecap); return -1; }
+    p->pid = pid;
+    pid_set(pid, p->id, -1);
+    task_set_unice(pid, -5);           /* (the windows follow the hand, whatever else runs) */
+    return p->seq;
 }
 
 static int spawn_daemon(uint32_t uid, int seq, const char* path, int argc, char** argv, char* err, int ecap) {
@@ -8222,6 +8297,13 @@ int app_spawn_init(const char* path, int argc, char** argv, char* err, int ecap)
 }
 
 int app_pid_alive(int pid) { return pid > 0 && proc_by_pid(pid) != NULL; }
+
+void app_end_pid(int pid) {
+    app_proc_t* p = proc_by_pid(pid);
+    if (!p || p->zombie) return;
+    p->kill_req = 1;
+    proc_wake(p);
+}
 
 int app_signal_init(int sig) {
     app_proc_t* p = proc_by_pid(1);

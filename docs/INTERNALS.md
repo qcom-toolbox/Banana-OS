@@ -31,6 +31,8 @@ Banana-OS/
 │                       #   ttf), the taskbar's panels (startmenu, nettray, calpanel, emojipick - their
 │                       #   ring-3 apps compile these files), themes, wallpapers, languages (i18n, lang_*),
 │                       #   the login and boot screens, notifications, the clipboard
+│                       #   (64-bit: the desktop is a program, apps/desktop, made of these files:
+│                       #   docs/WINDOWS.md)
 ├── usb/                # USB host controllers and devices
 ├── net/
 │   ├── e1000.c         # Intel 8254x NIC driver

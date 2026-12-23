@@ -621,7 +621,7 @@ static int send_tile(rdp_t* s, int tx, int ty, int tw, int th, const uint8_t* bg
  * number sent, or -1 on a transport error. */
 static int send_screen(rdp_t* s, int force) {
     int stride, fw, fh;
-    uint32_t* fb = fb_target(&stride, &fw, &fh);
+    const uint32_t* fb = fb_shown(&stride, &fw, &fh);
     int sent = 0;
     for (int ty = 0; ty < s->height; ty += TILE) {
         int th = s->height - ty < TILE ? s->height - ty : TILE;
@@ -881,7 +881,7 @@ static void run_session(int slot, tcp_conn_t* c) {
 
     /* capability exchange + finalization */
     int stride, fw, fh;
-    uint32_t* fb = fb_target(&stride, &fw, &fh);
+    const uint32_t* fb = fb_shown(&stride, &fw, &fh);
     if (fb && fw >= 640 && fh >= 480) { s->width = fw; s->height = fh; }
     s->shadow = (uint32_t*)kzalloc((uint32_t)s->width * s->height * 4);
     s->tile = (uint8_t*)kmalloc(TILE * TILE * 4 * 2);

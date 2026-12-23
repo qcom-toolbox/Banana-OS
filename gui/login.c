@@ -19,6 +19,20 @@
 #include "utf8.h"
 #include "usb.h"
 #include "users.h"
+#include "powerctl.h"
+#include "vcons.h"
+
+/* The console's task is in here until somebody is in. What it does all the
+ * time goes on: an order to turn off or restart (given over SSH), the serial
+ * line, what programs write on the consoles. */
+static void wait_ms(uint32_t ms) {
+    uint32_t t0 = timer_ms();
+    do {
+        power_poll();
+        vcons_pump();
+        task_sleep_ms(ms < 15 ? ms : 15);
+    } while (timer_ms() - t0 < ms);
+}
 
 int login_enabled(void) {
     char v[8];
@@ -315,13 +329,13 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
             v.message_color = 0x00FF8A80u;
             draw(bg, &v);
             /* a little longer after every miss (at most 5 s) */
-            task_sleep_ms((uint32_t)(failures < 5 ? failures : 5) * 1000u);
+            wait_ms((uint32_t)(failures < 5 ? failures : 5) * 1000u);
             while (keyboard_try_getchar()) {}    /* what was typed meanwhile */
             changed = 1;
             continue;
         }
         if (changed) { draw(bg, &v); changed = 0; }
-        task_sleep_ms(15);
+        wait_ms(15);
     }
     if (mouse_x) *mouse_x = v.mx;
     if (mouse_y) *mouse_y = v.my;
@@ -339,7 +353,7 @@ static void read_console(char* buf, int cap, int echo) {
     int n = 0, skip = 0;
     for (;;) {
         char c = keyboard_try_getchar();
-        if (!c) { task_sleep_ms(10); continue; }
+        if (!c) { wait_ms(10); continue; }
         if (skip) { skip--; continue; }
         if (c == 27) { skip = 2; continue; }
         if (c == '\n') break;
@@ -374,7 +388,7 @@ static void login_text(void) {
         int n = 0, skip = 0;
         for (;;) {
             char c = keyboard_try_getchar();
-            if (!c) { task_sleep_ms(10); continue; }
+            if (!c) { wait_ms(10); continue; }
             if (skip) { skip--; continue; }
             if (c == 27) { skip = 2; continue; }
             if (c == '\n') break;
@@ -388,7 +402,7 @@ static void login_text(void) {
         if (ok) { session_set(u->uid); terminal_writeln(""); return; }
         failures++;
         terminal_writeln("Login incorrect");
-        task_sleep_ms((uint32_t)(failures < 5 ? failures : 5) * 1000u);
+        wait_ms((uint32_t)(failures < 5 ? failures : 5) * 1000u);
     }
 }
 

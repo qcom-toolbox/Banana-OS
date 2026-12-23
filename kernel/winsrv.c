@@ -438,6 +438,7 @@ int winsrv_drop(int id, uint32_t serial, int x, int y, const char (*paths)[FS_PA
     char (*d)[FS_PATH_LEN] = (char (*)[FS_PATH_LEN])kmalloc((uint32_t)n * FS_PATH_LEN);
     if (!d) return 0;
     memcpy(d, paths, (uint32_t)n * FS_PATH_LEN);
+    for (int i = 0; i < n; i++) d[i][FS_PATH_LEN - 1] = 0;
     if (w->drop) kfree(w->drop);
     w->drop = d;
     w->ndrop = n;
@@ -484,6 +485,8 @@ int winsrv_raw_pump(void) {
 
 uint32_t winsrv_change(int id) { return id >= 0 && id < APPWIN_MAX ? g_win[id].i.change : 0; }
 void winsrv_looked(void) { g_looked = g_serial; }
+uint32_t winsrv_serial(void) { return g_serial; }
+void winsrv_looked_at(uint32_t serial) { if ((int32_t)(serial - g_looked) > 0 && (int32_t)(g_serial - serial) >= 0) g_looked = serial; }
 uint32_t winsrv_gen(int id) { return id >= 0 && id < APPWIN_MAX ? g_win[id].i.gen : 0; }
 
 void winsrv_info(int id, winsrv_info_t* out) {

@@ -20,6 +20,8 @@
 #include "rtc.h"
 #include "usb.h"
 #include "vmtools.h"
+#include "cursor.h"
+#include "eprompt.h"
 #include "task.h"
 #include "fs.h"
 #include "kstring.h"
@@ -54,6 +56,9 @@ static int g_screenshot_requested;
 #include "../shell/shell.h"
 #include "startmenu.h"
 #include "progicons.h"
+#ifdef BANANA_DESKTOP
+#include "desk.h"                /* (this file as the desktop's program: apps/desktop) */
+#endif
 #include "emojipick.h"
 #include "calpanel.h"
 #include "font.h"
@@ -125,17 +130,19 @@ static int         g_sub_slot = -1;     /* the Start menu item whose submenu is 
 
 static int g_menu_open = 0;
 static int g_start_hover;         /* the pointer is on the Start orb */
+#ifdef BANANA_DESKTOP
+static int g_kept;               /* something changed right after a frame: drawn 16 ms after it */
+#else
 static int g_lock_pending = 0;   /* "Lock screen" was chosen */
 static int g_switch_pending = 0; /* "Switch user" was chosen */
 static int g_in_lock = 0;        /* the lock screen is up (in some task's gui_poll) */
+#endif
 /* The pointer. The desktop loop moves it, and so does the timer interrupt
  * (gui_cursor_tick) while the loop is not drawing: interrupts are off
  * wherever the loop updates it. */
-static int g_cur_mx = 100, g_cur_my = 100;
-static volatile int g_ptr_drawn_x = -1, g_ptr_drawn_y = -1;   /* where it is on the screen (-1: not drawn) */
+#ifndef BANANA_DESKTOP
 static volatile int g_gui_busy;      /* a task is drawing the desktop (gui_poll): hands off the screen */
-static volatile int g_scr_w, g_scr_h;
-static int g_mouse_from_lock = 0;           /* it moved there: take it back */
+#endif
 static int g_menu_sel = 0;     /* an ACT_* */
 /* The app windows (Files, Browser, Notepad, Apps, Task Manager and the
  * windows of installed apps) and the terminal windows share one stacking
@@ -608,6 +615,24 @@ static int       g_backbuf_active = 0;
  * wallpaper actually changes, never per frame. */
 static uint32_t g_wallpaper_cache_gen = 0;
 
+#ifdef BANANA_DESKTOP
+/* (the picture is the one shared with the system: apps/desktop/main.c) */
+static int size_desktop(const fb_info_t* fi) {
+    int stride, w, h;
+    (void)fi;
+    g_desktop_backbuf = fb_target(&stride, &w, &h);
+    if (!g_desktop_backbuf) return -1;
+    if (!g_wallpaper_cache || (uint32_t)w != g_desk_w || (uint32_t)h != g_desk_h) {
+        kfree(g_wallpaper_cache);
+        g_wallpaper_cache = (uint32_t*)kmalloc((size_t)w * (size_t)h * 4);
+        if (!g_wallpaper_cache) return -1;
+        g_desk_w = (uint32_t)w;
+        g_desk_h = (uint32_t)h;
+        g_wallpaper_cache_gen = (uint32_t)-1;
+    }
+    return 0;
+}
+#else
 static int size_desktop(const fb_info_t* fi) {
     uint32_t w = fi->width > DESK_MAX_W ? DESK_MAX_W : fi->width;
     uint32_t h = fi->height > DESK_MAX_H ? DESK_MAX_H : fi->height;
@@ -634,6 +659,8 @@ static int size_desktop(const fb_info_t* fi) {
     return g_desktop_backbuf ? 0 : -1;
 }
 
+#endif
+
 static void refresh_wallpaper_cache(const fb_info_t* fi) {
     (void)fi;
     if (g_wallpaper_cache_gen == wallpaper_generation()) return;
@@ -645,182 +672,18 @@ static void blit_wallpaper_cache(void) {
     memcpy(g_desktop_backbuf, g_wallpaper_cache, (size_t)g_desk_w * g_desk_h * 4);
 }
 
-/* ── mouse cursor ──────────────────────────────────────────────────
- * Drawn straight onto the framebuffer over the presented frame, so when
- * only the mouse moves, restoring the old spot from the backbuffer and
- * drawing the cursor elsewhere is all it takes - no full repaint.
- * Shapes: the arrow, the arrow with an hourglass (the browser is loading)
- * and a diagonal double arrow (resizing a window). */
-#define CURSOR_X0 (-8)                /* the area any shape covers, around the hot spot */
-#define CURSOR_Y0 (-8)
-#define CURSOR_W  30
-#define CURSOR_H  32
-enum { CUR_ARROW, CUR_BUSY, CUR_RESIZE };
-
-static const char* const CUR_ARROW_BITS[] = {
-    "B...........",
-    "BB..........",
-    "BWB.........",
-    "BWWB........",
-    "BWWWB.......",
-    "BWWWWB......",
-    "BWWWWWB.....",
-    "BWWWWWWB....",
-    "BWWWWWWWB...",
-    "BWWWWWWWWB..",
-    "BWWWWWWWWWB.",
-    "BWWWWWWBBBBB",
-    "BWWWBWWB....",
-    "BWWBBWWB....",
-    "BWB..BWWB...",
-    "BB...BWWB...",
-    "B.....BWWB..",
-    "......BWWB..",
-    ".......BB...",
-};
-static const char* const CUR_HOURGLASS_BITS[] = {
-    "BBBBBBBBB",
-    "BWWWWWWWB",
-    ".BWWWWWB.",
-    "..BWWWB..",
-    "...BWB...",
-    "...BWB...",
-    "..BW.WB..",
-    ".BW...WB.",
-    "BWWWWWWWB",
-    "BBBBBBBBB",
-};
-
-static void cursor_bits(int x, int y, const char* const* rows, int n) {
-    for (int r = 0; r < n; r++)
-        for (int c = 0; rows[r][c]; c++) {
-            char ch = rows[r][c];
-            if (ch == 'B') fb_putpixel_direct(x + c, y + r, TC(0x000000));
-            else if (ch == 'W') fb_putpixel_direct(x + c, y + r, TC(0xFFFFFF));
-        }
-}
-
-/* a diagonal double arrow, 15x15 around the hot spot */
-static int resize_white(int x, int y) {
-    if (x < 0 || y < 0 || x > 14 || y > 14) return 0;
-    int d = x - y;
-    return x + y <= 6 || (14 - x) + (14 - y) <= 6 || (d >= -1 && d <= 1);
-}
-
-static void draw_cursor_shape(int mx, int my, int shape) {
-    if (shape == CUR_RESIZE) {
-        for (int y = -1; y <= 15; y++)
-            for (int x = -1; x <= 15; x++) {
-                if (resize_white(x, y)) { fb_putpixel_direct(mx - 7 + x, my - 7 + y, TC(0xFFFFFF)); continue; }
-                int edge = 0;
-                for (int dy = -1; dy <= 1 && !edge; dy++)
-                    for (int dx = -1; dx <= 1; dx++) if (resize_white(x + dx, y + dy)) { edge = 1; break; }
-                if (edge) fb_putpixel_direct(mx - 7 + x, my - 7 + y, TC(0x000000));
-            }
-        return;
-    }
-    cursor_bits(mx, my, CUR_ARROW_BITS, (int)(sizeof(CUR_ARROW_BITS) / sizeof(CUR_ARROW_BITS[0])));
-    if (shape == CUR_BUSY)
-        cursor_bits(mx + 12, my + 14, CUR_HOURGLASS_BITS, (int)(sizeof(CUR_HOURGLASS_BITS) / sizeof(CUR_HOURGLASS_BITS[0])));
-}
-
-/* the pointer in hardware (gpu/gpu.h), when the display has one: its
- * image is the shape, and the display moves it - nothing to restore */
-static int g_hw_shape = -1;               /* the image the hardware has (-1: none) */
-static int g_hw_failed;
-
-static void img_bits(uint32_t* img, int x, int y, const char* const* rows, int n) {
-    for (int r = 0; r < n; r++)
-        for (int c = 0; rows[r][c]; c++) {
-            int px = x + c, py = y + r;
-            if (px < 0 || py < 0 || px >= 32 || py >= 32) continue;
-            if (rows[r][c] == 'B') img[py * 32 + px] = 0xFF000000u;
-            else if (rows[r][c] == 'W') img[py * 32 + px] = 0xFFFFFFFFu;
-        }
-}
-
-static void shape_image(int shape, uint32_t* img, int* hx, int* hy) {
-    memset(img, 0, 32 * 32 * 4);
-    if (shape == CUR_RESIZE) {
-        for (int y = -1; y <= 15; y++)
-            for (int x = -1; x <= 15; x++) {
-                uint32_t* p = &img[(y + 1) * 32 + (x + 1)];
-                if (resize_white(x, y)) { *p = 0xFFFFFFFFu; continue; }
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++) if (resize_white(x + dx, y + dy)) *p = 0xFF000000u;
-            }
-        *hx = 8;
-        *hy = 8;
-        return;
-    }
-    img_bits(img, 0, 0, CUR_ARROW_BITS, (int)(sizeof(CUR_ARROW_BITS) / sizeof(CUR_ARROW_BITS[0])));
-    if (shape == CUR_BUSY) img_bits(img, 12, 14, CUR_HOURGLASS_BITS, (int)(sizeof(CUR_HOURGLASS_BITS) / sizeof(CUR_HOURGLASS_BITS[0])));
-    *hx = 0;
-    *hy = 0;
-}
-
-/* 1 if the hardware shows the pointer at (mx, my) */
-static int hw_cursor(int mx, int my, int shape) {
-    if (g_hw_failed || !gpu_has_hw_cursor()) return 0;
-    if (shape != g_hw_shape) {
-        static uint32_t img[32 * 32];
-        int hx, hy;
-        shape_image(shape, img, &hx, &hy);
-        if (gpu_cursor_image(img, 32, 32, hx, hy) < 0) { g_hw_failed = 1; return 0; }
-        g_hw_shape = shape;
-    }
-    gpu_cursor_move(mx, my, 1);
-    return 1;
-}
-
-static void hw_cursor_hide(void) {
-    if (g_hw_shape >= 0) gpu_cursor_move(0, 0, 0);
-    g_hw_shape = -1;
-}
-
+/* ── the mouse pointer (gui/cursor.c): what it looks like where it is ── */
 static int cursor_shape(int mx, int my);
-static int g_drawn_shape;
+static int pointer_shape(int mx, int my) { return appwin_capture_pending() ? -1 : cursor_shape(mx, my); }
 
-static void draw_cursor(int mx, int my) {
-    if(appwin_capture_pending()) { hw_cursor_hide();return; }
-    g_drawn_shape = cursor_shape(mx, my);
-    if (hw_cursor(mx, my, g_drawn_shape)) return;
-    draw_cursor_shape(mx, my, g_drawn_shape);
-}
-
-/* The timer interrupt, every millisecond: when the mouse moved and no task
- * is drawing the desktop, the pointer is moved here - restored spot, drawn
- * anew, on the presented frame - so it follows the hand at full speed
- * even while another task keeps the CPU (saving files, a heavy page).
- * Clicks, the wheel and what the pointer is over are still the desktop
- * loop's, next time it runs; it finds the pointer already in place. */
+#ifndef BANANA_DESKTOP
+/* the timer interrupt: the pointer follows the mouse between two frames */
 void gui_cursor_tick(void) {
     if(crash_preview_active() || crash_in_progress() || appwin_capture_pending())return;
     if (g_gui_busy || !g_gui_enabled || !g_backbuf_active || g_in_lock || g_lock_pending) return;
-    if (g_ptr_drawn_x < 0 || g_scr_w <= 0 || g_scr_h <= 0) return;
-    int dx, dy;
-    if (!mouse_irq_motion(&dx, &dy)) return;
-    int x = g_cur_mx + dx, y = g_cur_my - dy;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    if (x > g_scr_w - 1) x = g_scr_w - 1;
-    if (y > g_scr_h - 1) y = g_scr_h - 1;
-    g_cur_mx = x;
-    g_cur_my = y;
-    if (x == g_ptr_drawn_x && y == g_ptr_drawn_y) return;
-    if (g_hw_shape >= 0) {                    /* the hardware pointer: only moved */
-        gpu_t* gp = gpu_active();
-        if (!gp || !gp->cursor_irq_safe) return;   /* (moved by the desktop loop instead) */
-        gpu_cursor_move(x, y, 1);
-        g_ptr_drawn_x = x;
-        g_ptr_drawn_y = y;
-        return;
-    }
-    fb_present_rect(g_ptr_drawn_x + CURSOR_X0, g_ptr_drawn_y + CURSOR_Y0, CURSOR_W, CURSOR_H);
-    draw_cursor_shape(x, y, g_drawn_shape);
-    g_ptr_drawn_x = x;
-    g_ptr_drawn_y = y;
+    cursor_tick();
 }
+#endif
 
 static int cursor_shape(int mx, int my) {
     for (int i = 0; i < TERM_WIN_MAX; i++) {
@@ -1586,6 +1449,7 @@ static void capture_view(gui_view_t* v, uint32_t sec) {
 
 static gui_view_t g_last_view;
 static int        g_force_redraw = 1;
+static int        g_shown;                    /* the desktop was drawn once */
 
 
 static int start_menu_y(const fb_info_t* fi) { return (int)fi->height - BAR_H - START_MENU_H - 4; }
@@ -1947,6 +1811,15 @@ static void desk_sync_links(void) {
 static void desk_refresh(int force) {
     if (!force && g_ndesk && timer_ms() - g_desk_checked < 2000) return;
     g_desk_checked = timer_ms();
+#ifdef BANANA_DESKTOP
+    {   /* (no file changed since, anywhere: the same icons, and none of the reading below) */
+        static uint32_t gen, lang, w, h;
+        const fb_info_t* f = fb_info();
+        uint32_t g = fx_fsgen(), l = i18n_generation();
+        if (!force && g_ndesk && g && g == gen && l == lang && f->width == w && f->height == h) return;
+        gen = g; lang = l; w = f->width; h = f->height;
+    }
+#endif
     if (fs_find_dir(DESKTOP_DIR) < 0) fs_mkdir_p(DESKTOP_DIR);
     desk_sync_links();
     g_ndesk = 0;
@@ -2117,6 +1990,7 @@ static void startmenu_ensure(void) {
 /* a desktop popup's app (the Start menu, the network panel): running as
  * the desktop's user - started (again) if it is not, at most every 3 s */
 void gui_popup_ensure(int kind, const char* pkg, uint32_t* started, int* warned) {
+    if (!g_shown) return;                                /* (the desktop first: they load after its first frame) */
     int o = appwin_popup_owner(kind);
     if (o >= 0 && app_uid(o) >= 0 && (uint32_t)app_uid(o) != session_uid()) { app_kill(o); return; }   /* another user's */
     if (o >= 0 || (*started && timer_ms() - *started < 3000)) return;
@@ -2484,114 +2358,19 @@ static void render_desktop(const fb_info_t* fi, int mx, int my) {
 
     /* The software pointer is outside the shadow image. Erase its previous
      * location even when the desktop pixels underneath did not change. */
-    if (g_hw_shape < 0 && g_ptr_drawn_x >= 0)
-        fb_present_rect(g_ptr_drawn_x + CURSOR_X0, g_ptr_drawn_y + CURSOR_Y0, CURSOR_W, CURSOR_H);
+    cursor_uncover();
     fb_present_damage();
-    draw_cursor(mx, my);
-    static int shown;
-    if (!shown) { shown = 1; boottime_mark("the desktop's first frame"); }
+    cursor_draw(mx, my, pointer_shape(mx, my));
+    if (!g_shown) {
+        g_shown = 1;
+#ifdef BANANA_DESKTOP
+        g_kept = 1;                    /* (the popups' apps, now) */
+#endif
+        boottime_mark("the desktop's first frame");
+    }
 }
 
 void gui_request_redraw(void) { g_force_redraw = 1; }
-
-/* ── the administrator prompt (kernel/elevate.c) ──────────────────────
- * Not over the whole screen and stopping nothing: a small window in the
- * bottom-right corner, over the others, until it is answered. Yes / No for
- * an administrator (a password if Settings asks for one); a standard user
- * picks an administrator and types that one's password. Its keys only
- * once clicked into (or when it shows a password field). */
-static int ep_btn(const elevate_prompt_t* e, int which, int* bx, int* by, int* bw) {
-    *bw = 76;
-    *by = e->y + e->h - 34;
-    *bx = which ? e->x + e->w - 12 - *bw : e->x + e->w - 12 - 2 * *bw - 8;
-    return 0;
-}
-
-static void eprompt_draw(const fb_info_t* fi) {
-    elevate_prompt_t* e = elevate_prompt();
-    if (!e->open) return;
-    int w = 360, h = 122 + (e->admin_pick ? 22 : 0) + (e->need_password ? 30 : 0) + (e->err[0] ? 16 : 0);
-    int x = (int)fi->width - w - 14, y = (int)fi->height - BAR_H - h - 14;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    e->x = x; e->y = y; e->w = w; e->h = h;
-    uint32_t bg = TC(0x1D232C), edge = elevate_prompt_focused() ? TC(0xF0B429) : TC(0x505E74);
-    gfx_fill_rect(x + 4, y + 4, w, h, TC(0x080A0E));
-    draw_bevel_box(x, y, w, h, bg, edge, TC(0x10151D));
-    gfx_fill_rect(x + 1, y + 1, w - 2, 24, TC(0x3A3320));
-    /* a shield */
-    gfx_fill_rect(x + 10, y + 6, 10, 9, TC(0xF0B429));
-    gfx_fill_rect(x + 12, y + 15, 6, 3, TC(0xF0B429));
-    gfx_draw_text(x + 28, y + 8, _("Administrator rights"), TC(0xFFFFFF), TC(0x3A3320));
-    char line[96];
-    ksnprintf(line, sizeof(line), "%s wants to", e->app);
-    gfx_draw_text(x + 14, y + 36, line, TC(0xE8EEF6), bg);
-    ksnprintf(line, sizeof(line), "%s.", e->what);
-    gfx_draw_text(x + 14, y + 52, line, TC(0xE8EEF6), bg);
-    int yy = y + 72;
-    if (e->admin_pick) {
-        ksnprintf(line, sizeof(line), "%s %s  >", _("As:"), e->admin[0] ? e->admin : "?");
-        gfx_draw_text(x + 14, yy, line, TC(0x9AC8FF), bg);
-        yy += 22;
-    }
-    if (e->need_password) {
-        gfx_fill_rect(x + 14, yy, w - 28, 22, TC(0xFFFFFF));
-        gfx_fill_rect(x + 14, yy + 21, w - 28, 1, TC(0x1A73E8));
-        char dots[40];
-        int n = (int)strlen(e->typed);
-        if (n > 38) n = 38;
-        for (int i = 0; i < n; i++) dots[i] = '*';
-        dots[n] = 0;
-        if (n) gfx_draw_text(x + 20, yy + 7, dots, TC(0x101010), TC(0xFFFFFF));
-        else gfx_draw_text(x + 20, yy + 7, elevate_prompt_focused() ? "" : _("password - click here"), TC(0x8A929E), TC(0xFFFFFF));
-        if (elevate_prompt_focused()) gfx_fill_rect(x + 20 + n * 8, yy + 4, 1, 14, TC(0x202020));
-        yy += 30;
-    }
-    if (e->err[0]) gfx_draw_text(x + 14, yy, e->err, TC(0xF08070), bg);
-    int bx, by, bw;
-    ep_btn(e, 0, &bx, &by, &bw);
-    draw_bevel_box(bx, by, bw, 24, TC(0x405478), TC(0x6B7892), TC(0x222A36));
-    gfx_draw_text(bx + (bw - 3 * 8) / 2, by + 8, _("Yes"), TC(0xFFFFFF), TC(0x405478));
-    ep_btn(e, 1, &bx, &by, &bw);
-    draw_bevel_box(bx, by, bw, 24, TC(0x303740), TC(0x535D6E), TC(0x15191F));
-    gfx_draw_text(bx + (bw - 2 * 8) / 2, by + 8, _("No"), TC(0xE8EEF6), TC(0x303740));
-}
-
-/* 1 if the click was the prompt's (a click elsewhere: its keys go back) */
-static int eprompt_click(int mx, int my) {
-    elevate_prompt_t* e = elevate_prompt();
-    if (!e->open) return 0;
-    if (mx < e->x || mx >= e->x + e->w || my < e->y || my >= e->y + e->h) {
-        if (!e->need_password) elevate_prompt_focus(0);       /* (a password being typed keeps them) */
-        return 0;
-    }
-    int bx, by, bw;
-    ep_btn(e, 0, &bx, &by, &bw);
-    if (mx >= bx && mx < bx + bw && my >= by && my < by + 24) { elevate_prompt_answer(1); return 1; }
-    ep_btn(e, 1, &bx, &by, &bw);
-    if (mx >= bx && mx < bx + bw && my >= by && my < by + 24) { elevate_prompt_answer(0); return 1; }
-    if (e->admin_pick && my >= e->y + 68 && my < e->y + 90) { elevate_prompt_next_admin(); return 1; }
-    elevate_prompt_focus(1);
-    return 1;
-}
-
-static void eprompt_key(char c) {
-    elevate_prompt_t* e = elevate_prompt();
-    if (!e->open) return;
-    if (c == '\n' || c == '\r') { elevate_prompt_answer(1); return; }
-    if (c == 27) { elevate_prompt_answer(0); return; }
-    if (c == '\t' && e->admin_pick) { elevate_prompt_next_admin(); return; }
-    if (!e->need_password) {                                   /* (Yes / No: y or n) */
-        if (c == 'y' || c == 'Y') elevate_prompt_answer(1);
-        else if (c == 'n' || c == 'N') elevate_prompt_answer(0);
-        return;
-    }
-    size_t n = strlen(e->typed);
-    if (c == '\b' || c == 127) { if (n) e->typed[n - 1] = 0; }
-    else if ((unsigned char)c >= 32 && n + 1 < sizeof(e->typed)) { e->typed[n] = c; e->typed[n + 1] = 0; }
-    e->err[0] = 0;
-    g_force_redraw = 1;
-}
 
 /* what is drawn over the windows: the taskbar, panels, menus, notes */
 static void render_overlays(const fb_info_t* fi, int mx, int my) {
@@ -2638,11 +2417,10 @@ static int fast_app_frame(const gui_view_t* v, const fb_info_t* fi, int mx, int 
     int x, y, w, h;
     if (!appwin_fast_frame(&x, &y, &w, &h)) return 0;
     render_overlays(fi, mx, my);
-    if (g_hw_shape < 0 && g_ptr_drawn_x >= 0)
-        fb_present_rect(g_ptr_drawn_x + CURSOR_X0, g_ptr_drawn_y + CURSOR_Y0, CURSOR_W, CURSOR_H);
+    cursor_uncover();
     fb_present_rect(x, y, w, h);
     fb_invalidate_damage();                                    /* (the next whole frame: compared afresh) */
-    draw_cursor(mx, my);
+    cursor_draw(mx, my, pointer_shape(mx, my));
     return 1;
 }
 
@@ -3015,6 +2793,7 @@ int gui_appwin_focused(void) {
 
 static void gui_poll_body(void);
 
+#ifndef BANANA_DESKTOP
 /* While a task is in here (drawing the desktop), the timer interrupt
  * leaves the pointer alone (gui_cursor_tick); not while it waits in
  * task_yield. A counter: tasks can be in here at the same time. */
@@ -3030,7 +2809,31 @@ void gui_poll(void) {
     g_gui_busy--;
 }
 
+#endif
+
+#ifdef BANANA_DESKTOP
+static int desk_dragging(void);
+void desk_frame(void) { g_kept = 0; gui_poll_body(); }
+
+/* how long nothing here changes by itself (ms): the clock's next second, a
+ * level or a name shown for a while, an app awaited, a frame put off */
+uint32_t desk_wait(void) {
+    uint32_t now = timer_ms(), w = 1000u - now % 1000u;
+    #define UNTIL(on, t) do { if (on) { int32_t d = (int32_t)((t) - now); if (d < 1) d = 1; if ((uint32_t)d < w) w = (uint32_t)d; } } while (0)
+    UNTIL(g_kept, now + 8);
+    UNTIL(g_desk_osd, g_desk_osd_until);
+    UNTIL(g_osd_shown, g_osd_until);
+    UNTIL(notify_has_active_toast(), now + 32);
+    UNTIL(g_menu_wait || nettray_waits() || cal_waits() || ep_waits(), now + 50);
+    UNTIL(desk_dragging(), now + 100);          /* (held over a taskbar button: its window comes up) */
+    UNTIL(g_force_redraw, now);
+    #undef UNTIL
+    return w;
+}
+#endif
+
 static void gui_poll_body(void) {
+#ifndef BANANA_DESKTOP
     /* the lock screen: while it is up, every other caller (the terminal
      * windows' shells poll too) leaves the screen and the keyboard to it */
     if (g_in_lock || crash_preview_active() || crash_in_progress()) return;
@@ -3045,11 +2848,13 @@ static void gui_poll_body(void) {
         g_in_lock = 1;
         g_menu_open = 0; nettray_close();
         app_end_user(before);
-        login_switch(&g_cur_mx, &g_cur_my);
+        int px, py;
+        cursor_pos(&px, &py);
+        login_switch(&px, &py);
+        cursor_set(px, py);
         g_nlay = -1;                       /* (the desktop's icons: the new user's layout) */
         g_nhidden = -1;
-        g_mouse_from_lock = 1;
-        g_ptr_drawn_x = -1;
+        cursor_lost();
         g_in_lock = 0;
         keyboard_ctrl_alt_del_pending();
         gui_screen_changed();
@@ -3060,9 +2865,11 @@ static void gui_poll_body(void) {
         vmtools_capture_pointer(0);
         g_in_lock = 1;
         g_menu_open = 0;nettray_close();
-        login_lock(&g_cur_mx, &g_cur_my);
-        g_mouse_from_lock = 1;
-        g_ptr_drawn_x = -1;              /* (the lock screen was on the screen) */
+        int px, py;
+        cursor_pos(&px, &py);
+        login_lock(&px, &py);
+        cursor_set(px, py);
+        cursor_lost();                   /* (the lock screen was on the screen) */
         g_in_lock = 0;
         keyboard_ctrl_alt_del_pending();   /* (a press while locked does nothing) */
         gui_screen_changed();              /* the desktop repaints everything */
@@ -3083,6 +2890,7 @@ static void gui_poll_body(void) {
     if (keyboard_ctrl_alt_del_pending() && g_gui_enabled) {
         gui_set_enabled(0);
     }
+#endif
 
     if (gfx_available()) {
         if (!g_gui_enabled) return;
@@ -3255,10 +3063,11 @@ static void gui_poll_body(void) {
         if (!task_is_background()) { menu_sync(fi); nettray_sync(); cal_sync(); ep_sync(); appwin_raw_pump(); }
 
         /* (the timer interrupt moves the pointer too: interrupts off while it changes here) */
-        g_scr_w = (int)fi->width;
-        g_scr_h = (int)fi->height;
+        cursor_screen((int)fi->width, (int)fi->height);
+#ifndef BANANA_DESKTOP
         uintptr_t fl;
         __asm__ volatile("pushf; pop %0; cli" : "=r"(fl) :: "memory");
+#endif
         int captured=appwin_capture_active();
         static int was_captured;
         if(captured!=was_captured) { vmtools_capture_pointer(captured);g_force_redraw=1;was_captured=captured; }
@@ -3266,22 +3075,10 @@ static void gui_poll_body(void) {
         if(captured && appwin_capture_input(&ms,(int)fi->width,(int)fi->height)) {
             ms.dx=ms.dy=ms.abs=ms.dz=0;
         }
-        g_mouse_from_lock = 0;               /* (the lock screen moved g_cur_mx/my itself) */
-        if (ms.abs) {                        /* a tablet says where the pointer is */
-            /* (rounded: truncating put the pointer a pixel or two short of
-             * the host's at the right and bottom of large screens) */
-            g_cur_mx = (int)(((int64_t)ms.ax * ((int)fi->width - 1) + 32767) / 65535);
-            g_cur_my = (int)(((int64_t)ms.ay * ((int)fi->height - 1) + 32767) / 65535);
-        }
-        g_cur_mx += ms.dx;
-        g_cur_my -= ms.dy;
-        if (g_cur_mx < 0) g_cur_mx = 0;
-        if (g_cur_my < 0) g_cur_my = 0;
-        if (g_cur_mx > (int)fi->width - 1) g_cur_mx = (int)fi->width - 1;
-        if (g_cur_my > (int)fi->height - 1) g_cur_my = (int)fi->height - 1;
-        mx = g_cur_mx;
-        my = g_cur_my;
+        cursor_feed(&ms, &mx, &my);
+#ifndef BANANA_DESKTOP
         if (fl & 0x200) __asm__ volatile("sti" ::: "memory");
+#endif
         if (ms.dz && g_np_open && np_wheel(fi, mx, my, ms.dz)) {
             g_force_redraw = 1;
         } else if (ms.dz && g_cb_open && cb_wheel(fi, mx, my, ms.dz)) {
@@ -3614,23 +3411,21 @@ static void gui_poll_body(void) {
         if (!changed) {
             if(captured)return;
             /* only the mouse moved (or its shape changed): restore its old spot, draw it anew */
-            if (mx != g_ptr_drawn_x || my != g_ptr_drawn_y || cursor_shape(mx, my) != g_drawn_shape) {
-                fb_present_rect(g_ptr_drawn_x + CURSOR_X0, g_ptr_drawn_y + CURSOR_Y0, CURSOR_W, CURSOR_H);
-                draw_cursor(mx, my);
-                g_ptr_drawn_x = mx;
-                g_ptr_drawn_y = my;
-            }
+            cursor_follow(mx, my, pointer_shape(mx, my));
             return;
         }
 
         /* at most ~60 frames per second; the change is kept for next time */
         uint32_t now = timer_ms();
-        if (!g_force_redraw && (uint32_t)(now - last_frame_ms) < 16) return;
+        if (!g_force_redraw && (uint32_t)(now - last_frame_ms) < 16) {
+#ifdef BANANA_DESKTOP
+            g_kept = 1;
+#endif
+            return;
+        }
         last_frame_ms = now;
 
         if (!g_force_redraw && fast_app_frame(&view, fi, mx, my)) {
-            g_ptr_drawn_x = mx;
-            g_ptr_drawn_y = my;
             g_last_view = view;
             return;
         }
@@ -3644,8 +3439,6 @@ static void gui_poll_body(void) {
             g_desk_osd_until = timer_ms() + 2000;
             g_force_redraw = 1;
         }
-        g_ptr_drawn_x = mx;
-        g_ptr_drawn_y = my;
         g_last_view = view;
         g_force_redraw = 0;
         return;
@@ -3662,9 +3455,18 @@ static void gui_poll_body(void) {
     }
 }
 
+#ifdef BANANA_DESKTOP
+/* (turned on when the program starts; off: "Exit to shell" - the system
+ * ends the program, closes the windows and shows its console) */
+void gui_set_enabled(int enabled) {
+    if (!enabled && g_gui_enabled) desk_order("quit");
+    g_gui_enabled = enabled ? 1 : 0;
+    g_force_redraw = 1;
+}
+#else
 void gui_set_enabled(int enabled) {
     if(!enabled) { appwin_release_mouse();vmtools_capture_pointer(0); }
-    if (!enabled) hw_cursor_hide();
+    if (!enabled) cursor_hide();
     while (keyboard_take_fkey()) {}          /* (pressed while the desktop was off) */
     g_gui_enabled = enabled ? 1 : 0;
     /* the live USB stick / CD started while Banana OS is installed on a disk:
@@ -3679,7 +3481,7 @@ void gui_set_enabled(int enabled) {
                       "from the stick, and your installed files, settings and network are not used. To use the "
                       "installed system, remove the stick and restart (or choose the disk in the PC's boot menu)."), 0);
     }
-    g_ptr_drawn_x = -1;              /* no pointer on the screen until the desktop draws one */
+    cursor_lost();                   /* no pointer on the screen until the desktop draws one */
     g_menu_open = 0;
     g_force_redraw = 1;
     ctxmenu_close();
@@ -3715,6 +3517,8 @@ void gui_set_enabled(int enabled) {
         }
     }
 }
+
+#endif
 
 int gui_is_enabled(void) {
     return g_gui_enabled;
@@ -3875,11 +3679,19 @@ static void do_action(int act) {
     case ACT_SHUTDOWN: shell_power(0); break;
     case ACT_SLEEP: shell_sleep();g_force_redraw=1;break;
     case ACT_SWITCH:
+#ifdef BANANA_DESKTOP
+        desk_order("switch");              /* (the system's: gui/login.c) */
+#else
         g_switch_pending = 1;              /* gui_poll(): the user picker, outside any menu */
+#endif
         break;
     case ACT_LOCK:
         if (session_user() && passwd_is_set(session_user()->name)) {
+#ifdef BANANA_DESKTOP
+            desk_order("lock");
+#else
             g_lock_pending = 1;            /* gui_poll() shows it, outside any menu */
+#endif
         } else {
             settings_run(SETTINGS_PAGE_STARTUP, "Set a password first to lock the screen", NULL);
         }
@@ -3947,7 +3759,7 @@ void gui_screen_changed(void) {
     if (g_backbuf_active) { fb_clear_backbuffer(); g_backbuf_active = 0; }
     /* a mode change may drop the hardware pointer's image (VMware SVGA
      * does): the next frame defines it again and shows it */
-    g_hw_shape = -1;
+    cursor_image_lost();
     g_force_redraw = 1;
 }
 
@@ -4322,8 +4134,13 @@ static int kb_global(int k) {
     int c = KEYF_CODE(k);
     /* Ctrl+Alt+F1..F6: a console (the desktop goes, as stopx) */
     if (c >= KEYF_F1 && c < KEYF_F1 + VCONS_SCREENS && (k & KEYF_CTRL) && (k & KEYF_ALT) && vcons_running()) {
+#ifdef BANANA_DESKTOP
+        g_gui_enabled = 0;
+        desk_order("console %d", c - KEYF_F1);
+#else
         gui_set_enabled(0);
         vcons_switch(c - KEYF_F1);
+#endif
         return 1;
     }
     if (c == KEYF_TAB && (k & KEYF_ALT)) {
@@ -4905,6 +4722,9 @@ static void desk_cell_at(const fb_info_t* fi, int mx, int my, int* col, int* row
 /* ── what is being dragged ── */
 static char g_dnd[64][FS_PATH_LEN];
 static int  g_ndnd, g_dnd_src, g_dnd_on;
+#ifdef BANANA_DESKTOP
+static int desk_dragging(void) { return g_dnd_on; }
+#endif
 static int  g_dnd_icons[DESK_MAX], g_ndnd_icons;     /* (from the desktop: the icons, to move them) */
 static int  g_dnd_from_col, g_dnd_from_row;
 

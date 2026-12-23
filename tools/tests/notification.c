@@ -49,6 +49,7 @@ void gfx_soft_shadow(int x, int y, int w, int h, int r, int spread, int dy, int 
 }
 
 #include "../../gui/notification.c"
+#include "../../gui/toast.c"
 
 static int g_last_action = -1;
 static void* g_last_action_udata = NULL;

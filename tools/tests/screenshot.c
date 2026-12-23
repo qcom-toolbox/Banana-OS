@@ -17,7 +17,7 @@ static int graphics=1, mkdir_failure, write_failure, collisions, date_ok=1, writ
 static char saved_path[512];
 static uint8_t saved_png[65536];
 static uint32_t saved_len;
-uint32_t* fb_target(int* s,int* w,int* h) {*s=3;*w=2;*h=2;return graphics?pixels:NULL;}
+const uint32_t* fb_shown(int* s,int* w,int* h) {*s=3;*w=2;*h=2;return graphics?pixels:NULL;}
 int rtc_read_datetime(rtc_datetime_t* d) {*d=(rtc_datetime_t){.year=2026,.month=10,.day=23};return date_ok?0:-1;}
 int fs_mkdir_p(const char* p) {CHECK(p&&p[0]=='/');return mkdir_failure?-1:0;}
 int fs_find_file(const char* p) {const char* n=strrchr(p,'-');unsigned k=n?(unsigned)atoi(n+1):0;return (k&&k<=(unsigned)collisions)||!strcmp(p,saved_path)?0:-1;}

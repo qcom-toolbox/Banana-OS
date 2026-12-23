@@ -30,6 +30,7 @@ void nettray_summary(char* out, int cap);
 void nettray_toggle(int right_x, int bar_y);
 void nettray_close(void);
 int  nettray_is_open(void);
+int  nettray_waits(void);              /* asked for, its app still starting */
 int  nettray_contains(int mx, int my);
 void nettray_draw(void);
 

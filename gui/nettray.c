@@ -123,7 +123,7 @@ void nettray_summary(char* out, int cap) {
     }
 }
 
-#ifndef BANANA_USER_WORKER
+#if !defined(BANANA_USER_WORKER) || defined(BANANA_DESKTOP)
 /* ── the panel: apps/nettray, a popup window in ring 3 ────────────────
  * The panel is an app of its own (apps/nettray/panel.c), kept running as
  * the desktop's user like the Start menu; the desktop shows it above the
@@ -165,6 +165,7 @@ void nettray_toggle(int right_x, int bar_y) {
 
 void nettray_close(void) { g_wait = 0; appwin_popup_hide(APPWIN_POPUP_NET); }
 int  nettray_is_open(void) { return g_wait || appwin_popup_shown(APPWIN_POPUP_NET); }
+int  nettray_waits(void) { return g_wait != 0; }
 int  nettray_contains(int mx, int my) { return appwin_popup_shown(APPWIN_POPUP_NET) && appwin_popup_contains(mx, my); }
 void nettray_draw(void) { if (appwin_popup_shown(APPWIN_POPUP_NET)) appwin_popup_draw(); }
 

@@ -314,6 +314,10 @@ uint32_t appwin_signature(void) {
     return s;
 }
 
+#ifdef BANANA_DESKTOP
+/* (the program never sees the windows' pictures: the system copies one into the shared picture) */
+static void blit(const awin_t* w, int x0, int y0) { winsrv_blit(id_of(w), w->serial, x0, y0, w->cw, w->ch, 0); }
+#else
 static void blit(const awin_t* w, int x0, int y0) {
     int stride, tw, th, cw, ch;
     uint32_t* dst = fb_target(&stride, &tw, &th);
@@ -331,6 +335,7 @@ static void blit(const awin_t* w, int x0, int y0) {
     }
     winsrv_unlock(id_of(w), hold);
 }
+#endif
 
 /* A game's frame on its own: when only the front window's pixels changed
  * since the desktop last drew, they go into the desktop's picture where its
@@ -868,9 +873,12 @@ void appwin_popup_draw(void) {
     uint32_t* dst = fb_target(&stride, &tw, &th);
     if (!dst) return;
     if (g_popup_shown == APPWIN_POPUP_START) gfx_soft_shadow(w->x, w->y, w->cw, w->ch, 10, 16, 4, 130);
+    w->drawn_gen = winsrv_gen(id_of(w));
+#ifdef BANANA_DESKTOP
+    winsrv_blit(id_of(w), w->serial, w->x, w->y, w->cw, w->ch, 1);
+#else
     int cw, ch;
     uintptr_t hold;
-    w->drawn_gen = winsrv_gen(id_of(w));
     const uint32_t* px = winsrv_lock(id_of(w), w->serial, &cw, &ch, &hold);
     if (!px) return;
     for (int y = 0; y < ch && y < w->ch; y++) {
@@ -884,4 +892,5 @@ void appwin_popup_draw(void) {
         }
     }
     winsrv_unlock(id_of(w), hold);
+#endif
 }

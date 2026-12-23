@@ -20,7 +20,8 @@ raw = ''
 
 
 def clean(t):
-    return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', t).replace('\r', '')
+    t = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', t).replace('\r', '')
+    return re.sub(r'sched: .{1,40} ran \d+ ms without letting others in\n', '', t)      # (the kernel's, on a slow host: in the middle of a line)
 
 
 def wait(rx, sec, at):

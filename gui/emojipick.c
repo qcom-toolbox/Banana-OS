@@ -12,6 +12,7 @@ static popuphost_t g_ph = { .kind = APPWIN_POPUP_EMOJI, .pkg = "emojipick", .esc
 
 void ep_sync(void) { ph_sync(&g_ph); }
 int  ep_is_open(void) { return ph_is_open(&g_ph); }
+int  ep_waits(void) { return g_ph.wait != 0; }
 void ep_close(void) { ph_close(&g_ph); }
 void ep_toggle(const fb_info_t* fi, int bar_h) {
     if (!fi) return;

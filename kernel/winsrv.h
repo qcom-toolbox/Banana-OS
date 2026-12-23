@@ -88,11 +88,16 @@ typedef struct {
 uint32_t winsrv_change(int id);                    /* the two numbers alone, to see whether to look */
 uint32_t winsrv_gen(int id);
 void     winsrv_looked(void);                      /* the desktop has read every change there is */
+uint32_t winsrv_serial(void);                      /* the last window opened */
+void     winsrv_looked_at(uint32_t serial);        /* ... every one up to this window */
 void     winsrv_info(int id, winsrv_info_t* out);
 /* the picture shown of window `serial`, held still until winsrv_unlock;
  * NULL (and nothing held): it is gone */
 const uint32_t* winsrv_lock(int id, uint32_t serial, int* w, int* h, uintptr_t* hold);
 void     winsrv_unlock(int id, uintptr_t hold);
+#ifdef BANANA_DESKTOP                              /* (apps/desktop/shim.c: into the picture shared with the system) */
+void     winsrv_blit(int id, uint32_t serial, int x, int y, int w, int h, int clear);
+#endif
 
 void     winsrv_push(int id, uint32_t serial, const banana_event_t* ev);
 /* a new size for it (BANANA_EV_RESIZE; one event, the latest size wins) */

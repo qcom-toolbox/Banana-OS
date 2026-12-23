@@ -868,6 +868,7 @@ int keyboard_held_char(int c) {
 
 int keyboard_char_mods(void) { return g_char_mods; }
 
+static char next_key(void);
 char keyboard_try_getchar(void) {
     g_char_mods = keyboard_mods();      /* (not from the queue: read now) */
     kin_t* k = kin_cur();
@@ -881,7 +882,15 @@ char keyboard_try_getchar(void) {
     int tt = tty_current();
     if (tt >= 0) return tty_getkey(tt);
     if (g_key_owner >= 0 && task_current_pid() != g_key_owner) return 0;
+    return next_key();
+}
 
+char keyboard_desktop_getchar(void) {
+    g_char_mods = keyboard_mods();
+    return next_key();
+}
+
+static char next_key(void) {
     latency_input_poll();
     usb_poll();           /* USB keyboards report through here */
     if (!q_empty()) return q_pop();

@@ -20,9 +20,9 @@ const char* fs_home_path(void) {
     return h && *h ? h : "/home/banana";
 }
 const char* fs_home_join(const char* rel) {
-    static char b[4][FS_PATH_LEN];
-    static int k;
-    char* o = b[k++ & 3];
+    static char b[8][FS_PATH_LEN];
+    static unsigned k;
+    char* o = b[k++ & 7];
     snprintf(o, FS_PATH_LEN, "%s%s", fs_home_path(), rel ? rel : "");
     return o;
 }
@@ -463,7 +463,9 @@ int fx_app_run(const char* name, const char* path, char* err, int ecap) {
 }
 
 /* ── the kernel's small helpers ── */
+#ifndef BANANA_DESKTOP
 int keyboard_mods(void) { return __banana->key_mods(); }
+#endif
 
 /* "dd/mm/yyyy hh:mm" (drivers/rtc.c's) */
 void rtc_format(uint32_t t, char* out, int cap) {
@@ -490,10 +492,12 @@ int wallpaper_is_image_name(const char* name) {
            !strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".gif");
 }
 
+#ifndef BANANA_DESKTOP                 /* (it has gui/shortcut.c) */
 int shortcut_is(const char* name) {
     size_t n = strlen(name);
     return n > 5 && !strcasecmp(name + n - 5, ".link");
 }
+#endif
 
 int zip_is_zip_name(const char* name) {
     size_t n = strlen(name);

@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`reboot` and `shutdown` over SSH work while the screen is locked**: they waited until somebody unlocked it (or logged in at start). The serial console stood still meanwhile too.
+- **The desktop is a program** (64-bit): the taskbar, the icons, the windows' frames and menus were part of the kernel, so a fault there stopped the computer. They are `apps/desktop` now, run as you. If it stops, it is started again within a moment, and your apps go on with their windows. The lock screen and the administrator's question stay the system's own. Screenshots go to the `Pictures` folder of who takes them, not always `banana`'s. How it works: `docs/WINDOWS.md`.
 - **The 64-bit kernel no longer has a web engine in it.** Pages were already read, run and drawn by processes without rights; the code for HTML, CSS, scripts and SVG was in the kernel too, for its tests. It is only in the `webworker` app now, with the pages of `about:frameworks`; `selftest browser` runs the checks there.
 - **`install` and `update` no longer lose a quick answer**: a key pressed right as the question appeared could be thrown away, and the question then waited in silence.
 - **What web and DNS servers send is no longer read by the kernel** (64-bit): HTTP and TLS for `curl`, `wget`, apps and the classic browser, and the answers of DNS servers, are `fetchd`'s now, run by `init` (`service fetchd`). Each app has its own process for them, without rights, so a server that sends something malformed can break that app's requests at worst. Ctrl+C ends a request at once, also while a server does not answer.

@@ -16,6 +16,8 @@ struct kshm {
     int          maps;                 /* mappings of it now (kshm_map - kshm_unmap / release) */
     int          wmaps;                /* ... of them writable (no KSHM_SEAL_WRITE while there are) */
     int          seals;                /* KSHM_SEAL_* */
+    void*        block;                /* (kshm_wrap: the pages are this block's, */
+    void         (*gone)(void*);       /*  given back with this) */
     char         name[32];
 };
 
@@ -38,11 +40,29 @@ kshm_t* kshm_new(const char* name) {
     return s;
 }
 
+kshm_t* kshm_wrap(void* mem, size_t bytes, void (*gone)(void*)) {
+    if (!mem || !bytes || !gone || ((uintptr_t)mem & 4095) || (bytes & 4095) || bytes > KSHM_MAX_BYTES) return NULL;
+    uint32_t n = (uint32_t)(bytes / 4096);
+    kshm_t* s = kshm_new("");
+    if (!s) return NULL;
+    s->phys = (uint64_t*)kmalloc(sizeof(uint64_t) * n);
+    if (!s->phys) { kfree(s); return NULL; }
+    for (uint32_t i = 0; i < n; i++) s->phys[i] = (uint64_t)(uintptr_t)mem + (uint64_t)i * 4096u;
+    s->pages = s->cap = n;
+    s->size = bytes;
+    s->seals = KSHM_SEAL_SEAL | KSHM_SEAL_SHRINK | KSHM_SEAL_GROW;
+    s->block = mem;
+    s->gone = gone;
+    __sync_fetch_and_add(&g_total, (uint64_t)bytes);
+    return s;
+}
+
 void kshm_ref(kshm_t* s) { if (s) __sync_fetch_and_add(&s->refs, 1); }
 
 void kshm_put(kshm_t* s) {
     if (!s || __sync_sub_and_fetch(&s->refs, 1) > 0) return;
-    for (uint32_t i = 0; i < s->pages; i++) upage_free((void*)(uintptr_t)s->phys[i]);
+    if (s->block) s->gone(s->block);
+    else for (uint32_t i = 0; i < s->pages; i++) upage_free((void*)(uintptr_t)s->phys[i]);
     __sync_fetch_and_sub(&g_total, (uint64_t)s->pages * 4096u);
     kfree(s->phys);
     kfree(s);

@@ -36,10 +36,17 @@ void fb_present(void);              /* copy backbuffer -> framebuffer */
 void fb_putpixel_direct(int x, int y, uint32_t rgb); /* always to framebuffer */
 /* copies one rectangle of the backbuffer to the screen */
 void fb_present_rect(int x, int y, int w, int h);
+/* ... the last frame shown (fb_present_damage), whatever has been drawn since */
+void fb_present_shown(int x, int y, int w, int h);
+/* ... and it is part of the frame shown from now on */
+void fb_present_part(int x, int y, int w, int h);
 
 /* The buffer drawing currently goes to: the backbuffer when one is set,
  * else the framebuffer itself. Returns NULL without a framebuffer. */
 uint32_t* fb_target(int* stride_px, int* w, int* h);
+/* the picture on the screen, to read: the last frame shown whole, where there is one
+ * (the back buffer may be half drawn: another program's), or fb_target's */
+const uint32_t* fb_shown(int* stride_px, int* w, int* h);
 
 /* Moves rows [top+dy, top+height) up by dy pixels and fills the freed
  * strip at the bottom (fast console scrolling). */

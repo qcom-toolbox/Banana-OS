@@ -31,7 +31,7 @@ int cal_weekday(int year, int month, int day) {
     return (w + 6) % 7;
 }
 
-#ifndef BANANA_USER_WORKER
+#if !defined(BANANA_USER_WORKER) || defined(BANANA_DESKTOP)
 /* ── the panel: apps/calpanel, a popup window in ring 3 ────────────────
  * The panel is an app of its own (apps/calpanel/panel.c), kept running as
  * the desktop's user; the desktop shows it above the clock and hands it the
@@ -45,6 +45,7 @@ void cal_sync(void) { ph_sync(&g_ph); }
 void cal_toggle(int right_x, int bar_y) { ph_toggle(&g_ph, right_x, bar_y - 6); }
 void cal_close(void) { ph_close(&g_ph); }
 int  cal_is_open(void) { return ph_is_open(&g_ph); }
+int  cal_waits(void) { return g_ph.wait != 0; }
 int  cal_contains(int mx, int my) { return ph_contains(&g_ph, mx, my); }
 void cal_draw(void) { ph_draw(&g_ph); }
 void cal_click(int mx, int my) { if (ph_contains(&g_ph, mx, my)) ph_click(&g_ph, mx, my); else ph_close(&g_ph); }
