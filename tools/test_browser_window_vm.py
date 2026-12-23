@@ -33,6 +33,12 @@ T = 'grep "^win .* - Banana Browser$" /proc/sysload | sed "s/^win [0-9]* [0-9]* 
 A = 'grep -c "^app .* browser$" /proc/sysload'
 
 
+def until(title):
+    """waits (60 s at most) for the window's title; says how long it took"""
+    return (f's={US}; until grep -q "^win .* {title} - Banana Browser$" /proc/sysload || [ $(( {US} - s )) -gt 60000000 ]; '
+            f'do sleep 0.3; done; echo "title-us $(( {US} - s ))"')
+
+
 def page(name, title, body=''):
     return f"printf '%s' '<html><head><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>' > {D}/{name}"
 
@@ -53,7 +59,7 @@ cmds = [
     f'browser file://{D}/js.html', 'sleep 6', T,
     f'browser file://{D}/x.bin', 'sleep 5', f'ls -ln /home/banana/Downloads/x.bin | cut -d" " -f3 | sed "s/^/dl-uid /"',
     f'cmp -s {D}/x.bin /home/banana/Downloads/x.bin && echo dl-same',
-    'browser file:///root/only-root.html', 'sleep 4', f'{T} | sed "s/^/root /"',
+    'browser file:///root/only-root.html', until('Problem loading page'), f'{T} | sed "s/^/root /"',
     'id -u | sed "s/^/me /"',
     # an http download: the window's own (http_save on its thread), from this
     # machine's web server; no kernel download tasks
@@ -63,7 +69,7 @@ cmds = [
     'ls -ln /home/banana/Downloads/big.bin | cut -d" " -f3 | sed "s/^/hd-uid /"',
     'sleep 2', 'grep -c "big.bin" /home/banana/.config/downloads | sed "s/^/hd-list /"',
     'grep -c "^task .* download$" /proc/sysload | sed "s/^/ktasks /"',
-    'browser about:downloads', 'sleep 5', f'{T} | sed "s/^/dlpage /"',
+    'browser about:downloads', until('Downloads'), f'{T} | sed "s/^/dlpage /"',
 ] + [r"guikeys '\x17'", 'sleep 2'] * 9 + ['sleep 2', f'echo "after-close $({A})"',
     # an SDK app's web view (web/webview.c, as Banana Code's): still there
     'doas apt install -y webview 2>&1 | tail -2 | sed "s/^/wv-inst /"',
@@ -98,7 +104,7 @@ bad = 0
 for name, ok in checks:
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
-for rx in [r'bw-start-us \d+', r'hd-us \d+', r'app \d+ \d+ \d+ \d+ browser', r'idle task .*', r'me \d+']:
+for rx in [r'bw-start-us \d+', r'hd-us \d+', r'title-us \d+', r'app \d+ \d+ \d+ \d+ browser', r'idle task .*', r'me \d+']:
     mm = re.search(rx, text)
     if mm: print('  ' + mm.group(0))
 print(f'log: {log}')

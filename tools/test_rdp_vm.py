@@ -48,6 +48,9 @@ def win(rx): return f'grep "^win .*{rx}" /proc/sysload'
 def until_win(rx, tag):
     return (f's=$(cat {H}/rdp.t0); until {win(rx)} >/dev/null || [ $(( {US} - s )) -gt 90000000 ]; do :; done; '
             f'echo "{tag}-ms $(( ({US} - s) / 1000 ))"; {win(rx)} | sed "s/^/{tag}win /"')
+def gone(rx, tag):                         # (the client says goodbye to the server first)
+    return (f's={US}; for i in $(seq 40); do {win(rx)} > /dev/null || break; sleep 0.5; done; '
+            f'echo "{tag}-gone-ms $(( ({US} - s) / 1000 ))"')
 PROCS = ('for d in /proc/[0-9]*; do n=$(cat $d/comm 2>/dev/null); case "$n" in *freerdp*|rdp|bfreerdp) '
          'echo "proc $n $(grep ^Uid: $d/status | cut -f2) $(grep ^VmRSS: $d/status | tr -s \"\t \" \" \")";; esac; done')
 cmds = [
@@ -77,7 +80,7 @@ cmds = [
     until_win('127.0.0.1', 'lo'),
     'sleep 10', 'echo SHOT-lo', 'sleep 4',
     PROCS + ' | sed "s/^/lo/"',
-    f'taskctl close $({win("127.0.0.1")} | cut -d" " -f2 | head -1); sleep 6',
+    f'taskctl close $({win("127.0.0.1")} | cut -d" " -f2 | head -1); ' + gone('127.0.0.1', 'lo'),
     f'echo "loafter $({win("127.0.0.1")} | wc -l)"',
     f's={US}; doas rdpd stop; echo "rdpd-stop-us $(( {US} - s ))"',
     'sleep 1; cat /proc/[0-9]*/comm 2>/dev/null | grep -c freerdp | sed "s/^/left /"',
@@ -89,7 +92,7 @@ cmds = [
     'sleep 10', 'grep "^task .* \\(rdp\\|bfreerdp\\)$" /proc/sysload | sed "s/^/shidle /"',
     'echo KEYS-1', 'sleep 12',
     PROCS + ' | sed "s/^/sh/"',
-    f'taskctl close $({win("10.0.2.2")} | cut -d" " -f2 | head -1); sleep 6',
+    f'taskctl close $({win("10.0.2.2")} | cut -d" " -f2 | head -1); ' + gone('10.0.2.2', 'sh'),
     f'echo "shafter $({win("10.0.2.2")} | wc -l)"',
     # 4. nobody there
     'rdp /cert:ignore 127.0.0.1:3390 ##? Password', '',
@@ -210,7 +213,7 @@ bad = 0
 for name, ok in checks:
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
-for rx in [r'rdpd-start-us \d+', r'rdpd-stop-us \d+', r'lo-ms \d+', r'sh-ms \d+', r'lowin .*', r'shwin .*',
+for rx in [r'rdpd-start-us \d+', r'rdpd-stop-us \d+', r'lo-ms \d+', r'sh-ms \d+', r'lo-gone-ms \d+', r'sh-gone-ms \d+', r'lowin .*', r'shwin .*',
            r'idleproc .*', r'loproc .*', r'shproc .*', r'shidle .*', r'rdpdst .*', r'slog .*']:
     for mm in re.finditer(rx, text):
         print('  ' + mm.group(0).strip())
