@@ -2,7 +2,7 @@
 /* (the 32-bit kernel's rdp client; the 64-bit system's is FreeRDP's: ports/freerdp) */
 #if !defined(__x86_64__) || defined(RDPCLIENT_HOST_TEST)
 #include "rdpclient.h"
-#include "appwin.h"
+#include "winsrv.h"
 #include "keyboard.h"
 #include "task.h"
 #include "timer.h"

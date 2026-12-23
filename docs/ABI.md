@@ -370,6 +370,11 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    16,500 lines of code; the rest of `gui/` is pictures) and goes in stages: first the compositor
    and the window protocol with one test app, then the desktop pieces
    (taskbar, Start menu, notifications) as clients, then the built-in apps.
+   First step **done**: the two halves are apart. `kernel/winsrv.c` is what
+   apps talk to (their windows' pixels, events, sizes, who owns them), and
+   what the desktop asks of it; `gui/appwin.c` is the desktop's half (where
+   a window is, its frame, what is in front), which knows a window only
+   through those calls. Test: `tools/test_mouse_capture.py`;
 4. **Services** - in progress. What the kernel does by itself in the
    background becomes a process `init` starts:
    - **done**: DHCP (`apps/dhcpc`, the service `dhcpc`; `dhcpc=no` in

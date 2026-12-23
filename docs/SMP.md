@@ -78,7 +78,7 @@ message.
 
 - **Implicit exclusion by "only core 0"**: any code moved to another core
   without its subsystem's lock races with everything on core 0. This is why
-  every new local syscall needs its own lock (`g_awlock` in `appwin.c`,
+  every new local syscall needs its own lock (`g_lock` in `kernel/winsrv.c`,
   `g_park_lock` in `task.c`).
 - **`cli` as a lock**: much kernel code protects data against interrupt
   handlers with `cli` alone. On SMP that excludes nothing from other cores.
@@ -96,7 +96,7 @@ message.
 
 1. **App waits and window I/O off core 0.** *Done.* Waits park on their own
    core (`task_park`/`task_unpark`, at most 50 ms per park, timeouts honoured).
-   `win_update` and `win_event` run locally under `appwin.c`'s lock. Core time
+   `win_update` and `win_event` run locally under `kernel/winsrv.c`'s lock. Core time
    is accounted in microseconds. Test: `systest pool` (a semaphore-driven
    thread pool, like the GL renderer) plus timed waits.
 2. *Done.* **Per-CPU run queues with stealing** for app threads, replacing the global

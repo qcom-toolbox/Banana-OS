@@ -26,7 +26,8 @@ Banana-OS/
 │                       #   uses (gpu_gem, radeon_drm, amdgpu_drm)
 ├── fs/                 # file systems: the RAM file tree and its disk copy (fs, fsdisk), FAT32, exFAT,
 │                       #   ext4, the EFI partition, volumes and block devices, partitions, file operations
-├── gui/                # the desktop: windows (gui, appwin, winframe), drawing and fonts (gfx, font,
+├── gui/                # the desktop: windows (gui, winframe; appwin: the apps', whose pixels, events
+│                       #   and owners kernel/winsrv.c keeps), drawing and fonts (gfx, font,
 │                       #   ttf), the taskbar's panels (startmenu, nettray, calpanel, emojipick - their
 │                       #   ring-3 apps compile these files), themes, wallpapers, languages (i18n, lang_*),
 │                       #   the login and boot screens, notifications, the clipboard

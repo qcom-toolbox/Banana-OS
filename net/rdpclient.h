@@ -8,7 +8,7 @@
  * Remote Desktop client (MS-RDPBCGR): connects to another RDP server
  * (Windows, xrdp, FreeRDP, Banana OS's own rdpd) over TLS 1.2, with NLA
  * (CredSSP) when credentials are given. Runs as a kernel task that owns a
- * desktop window (gui/appwin.h); the remote screen is drawn into it,
+ * desktop window (kernel/winsrv.h); the remote screen is drawn into it,
  * the keyboard (raw set-1 scancodes) and mouse are forwarded.
  *
  * Shell command: rdp [-u user] [-d domain] host[:port]

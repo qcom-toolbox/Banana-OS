@@ -18,7 +18,7 @@
 #include "gpu.h"
 #include "keyboard.h"
 #include "usb.h"
-#include "appwin.h"
+#include "winsrv.h"
 #include "audio.h"
 #include "fsdisk.h"
 #include "virtio_blk.h"
@@ -179,7 +179,7 @@ int acpi_s3_suspend(unsigned seconds,char* reason,int cap) {
     }
     ndevices=0;if(pci_scan(pci_save,0)){fail(reason,cap,"too many PCI devices");goto done;}
     if(seconds){if(arm_alarm(seconds)){fail(reason,cap,"RTC wake alarm could not be set");goto done;}armed=1;}
-    appwin_release_mouse();audio_stop();
+    winsrv_release_mouse();audio_stop();
     uint32_t old_vector=pm_rd32(pm.facs+12),old_flags=pm_rd32(pm.facs+36);
     uint64_t old_xvector=pm_rd64(pm.facs+24);
     uint16_t old_a=inw(pm.ena),old_b=pm.enb?inw(pm.enb):0;

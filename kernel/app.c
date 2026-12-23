@@ -6,7 +6,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "i18n.h"
 #include "gpu_virgl.h"
 #include "gpu_i915.h"
-#include "appwin.h"
+#include "winsrv.h"
 #include "audio.h"
 #include "audioin.h"
 #include "users.h"
@@ -442,7 +442,7 @@ static void* a_realloc(void* ptr, unsigned long size) {
     return umem_realloc(p->mem, ptr, size);
 }
 
-/* memory of app `owner` (its window pictures: gui/appwin.c) */
+/* memory of app `owner` (its window pictures: kernel/winsrv.c) */
 void* app_mem_alloc(int owner, size_t size) {
     if (owner < 0 || owner >= APP_MAX || !g_procs[owner].used || g_procs[owner].zombie) return NULL;
     return umem_alloc(g_procs[owner].mem, size);
@@ -2131,7 +2131,13 @@ static void a_win_close(int win) { app_proc_t* p = cur(); if (p) appwin_close(wi
 static void a_win_set_title(int win, const char* t) { app_proc_t* p = cur(); if (p) appwin_set_title(win, p->id, t); }
 static void a_win_size(int win, int* w, int* h) { app_proc_t* p = cur(); appwin_size(win, p ? p->id : -1, w, h); }
 static void a_win_media_keys(int win) { app_proc_t* p = cur(); if (p) appwin_set_media(win, p->id); }
-static int a_win_capture_mouse(int win,int capture) { app_proc_t* p=cur();return p?appwin_capture_mouse(win,p->id,capture):-1; }
+static int a_win_capture_mouse(int win, int capture) {
+    app_proc_t* p = cur();
+    int rc = -1;
+    /* (asked right after win_open: the desktop looks at its new windows every frame) */
+    for (uint32_t t0 = timer_ms(); p && (rc = appwin_capture_mouse(win, p->id, capture)) == -2 && gui_is_enabled() && timer_ms() - t0 < 200;) breathe(p, 1);
+    return rc < 0 ? -1 : rc;
+}
 static int a_win_mouse_captured(int win) { app_proc_t* p=cur();return p?appwin_mouse_captured(win,p->id):-1; }
 static void a_win_wheel(int win) { app_proc_t* p = cur(); if (p) appwin_set_wheel(win, p->id); }
 /* the desktop's popups: the Start menu (apps/startmenu) and the network
@@ -4349,7 +4355,7 @@ static void spec_init(void) {
     LOCAL(app_id, LOCAL_YES);
     LOCAL(sig_mask, LOCAL_YES);           /* (the calling thread's own state) */
     LOCAL(sig_pending, LOCAL_YES);
-    LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under appwin.c's lock) */
+    LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under winsrv.c's lock) */
     LOCAL(win_event, LOCAL_YES);        /* (syscall_here: the queue under that lock; a resize: the boot core) */
     LOCAL(time_utc, LOCAL_YES);         /* (syscall_here: the cached reading; a CMOS read: the boot core) */
     LOCAL(read, LOCAL_YES);               /* (pipe_here: a pipe, at once; anything else: home) */
@@ -5000,7 +5006,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         return done;
     }
     if (slot == API_SLOT(win_update)) {
-        /* the frame copied into what the desktop shows, here (gui/appwin.c
+        /* the frame copied into what the desktop shows, here (kernel/winsrv.c
          * keeps it apart from the desktop drawing it); the desktop draws it
          * on its next frame. End task: the tick sends the thread home at
          * once (app_wants_home) */
@@ -8421,6 +8427,10 @@ void app_list(void) {
         any = 1;
     }
     if (!any) terminal_writeln("  (no app running)");
+}
+
+const char* app_name_of(int id) {
+    return id >= 0 && id < APP_MAX && g_procs[id].used && !g_procs[id].zombie ? g_procs[id].name : "";
 }
 
 int app_snapshot(app_info_t* out, int max) {

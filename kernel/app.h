@@ -89,6 +89,7 @@ typedef struct {
     int      threads;      /* its main thread + the ones it started */
 } app_info_t;
 int  app_snapshot(app_info_t* out, int max);
+const char* app_name_of(int id);   /* app slot id's name; "": none there */
 /* stops app id the next time it calls the system (its windows close) */
 int  app_kill(int id);
 /* the user an app runs as (its effective uid), -1 if there is no such app */
@@ -109,7 +110,7 @@ void app_preempt(uintptr_t ip, int from_user, void* regs);
 int  app_signal_fault(void* regs);
 
 /* memory of app `owner` - what it may write to (its windows' pictures,
- * gui/appwin.c); kernel memory on neither */
+ * kernel/winsrv.c); kernel memory on neither */
 void* app_mem_alloc(int owner, size_t size);
 void  app_mem_free(int owner, void* ptr);
 
