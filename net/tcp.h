@@ -62,6 +62,9 @@ tcp_listener_t* tcp_listen(uint16_t port, int* err);
 tcp_listener_t* tcp_listen6(uint16_t port, int* err);
 /* waits up to timeout_ms (0: just checks) for a connection; NULL if none */
 tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms);
+tcp_conn_t* tcp_accept2(tcp_listener_t* l, tcp_listener_t* l2, uint32_t timeout_ms);   /* of either (a socket's IPv4 and IPv6 ones; NULL: none) */
+/* only connections to this address of ours (127.0.0.1: from this machine), before the first comes */
+void tcp_listen_only(tcp_listener_t* l, ip4_t ip, const ip6_t* ip6);
 void tcp_unlisten(tcp_listener_t* l);   /* also resets unaccepted connections */
 void tcp_peer(const tcp_conn_t* c, ip4_t* ip, uint16_t* port);
 int tcp_peer6(const tcp_conn_t* c, ip6_t* ip, uint16_t* port); /* 0 for IPv4 */
@@ -89,6 +92,7 @@ int  tcp_row(int i, tcp_row_t* r);      /* /proc/net/tcp: 1 there, 0 free, -1 th
 int      tcp_peek(const tcp_conn_t* c, void* buf, uint32_t max);
 int      tcp_pending(const tcp_listener_t* l);
 uint16_t tcp_local_port(const tcp_conn_t* c);
+int      tcp_local6(const tcp_conn_t* c, ip6_t* ip);    /* our address in it; 0: an IPv4 one */
 
 /* what a connection agreed on (selftest net, netstat) */
 typedef struct {

@@ -114,7 +114,9 @@ done
 sed "s|@ROOT@|$ROOT|g" "$D/banana.cross-file" > "$B.cross-file"
 mkdir -p "$B"
 mv "$B.cross-file" "$B/cross-file"
-if [ ! -f "$B/meson/build.ninja" ]; then
+# (a build folder copied along with its tree would still build the tree it came from)
+builds_this() { [ -f "$1/build.ninja" ] && grep -qF "\"source\": \"$SRC\"" "$1/meson-info/meson-info.json"; }
+if ! builds_this "$B/meson"; then
     rm -rf "$B/meson"
     meson setup "$B/meson" "$SRC" --cross-file "$B/cross-file" \
         --prefix=/ -Ddefault_library=static -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
@@ -198,7 +200,7 @@ echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.bpk | wc -l
 # a dynamically linked program - into $SYSROOT/lib/dynamic (beside libc.a,
 # -lc would pick libc.so). Then test/hello.c linked against them, with
 # /tmp/mx/ld.so as its interpreter (tools/test_mlibc_vm.py puts it there).
-if [ ! -f "$B/meson-shared/build.ninja" ]; then
+if ! builds_this "$B/meson-shared"; then
     rm -rf "$B/meson-shared"
     meson setup "$B/meson-shared" "$SRC" --cross-file "$B/cross-file" \
         --prefix=/ -Ddefault_library=shared -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
@@ -221,12 +223,15 @@ echo "mlibc: $DYN/ld-banana.so, libc.so; $B/hello-dyn.elf ($(stat -c %s "$B/hell
 # the package the image installs (make MLIBC_BPK=...): /lib/ld-banana.so and
 # /lib/libc.so; the command mlibc (test/hello.c, static: the package's
 # program - bpkg takes no dynamically linked one) and mlibc-dyn, the same
-# linked against /lib's, which says whether a dynamically linked program runs
+# linked against /lib's, which says whether a dynamically linked program runs;
+# net6test, the checks of IPv6 sockets and names (tools/test_ipv6_vm.py)
 PK=$B/package
 rm -rf "$PK"
 mkdir -p "$PK"
 dynlink "$PK/mlibc-dyn.elf" /lib/ld-banana.so "$B/hello.o"
 strip -o "$PK/mlibc-dyn" "$PK/mlibc-dyn.elf"
+dynlink "$PK/net6test.elf" /lib/ld-banana.so "$B/net6test.o"
+strip -o "$PK/net6test" "$PK/net6test.elf"
 strip -o "$PK/app-x86_64" "$B/hello.elf"
 strip --strip-unneeded -o "$PK/ld-banana.so" "$DYN/ld-banana.so"
 strip --strip-unneeded -o "$PK/libc.so" "$DYN/libc.so"
@@ -235,11 +240,11 @@ name=mlibc
 title=mlibc (C library and dynamic linker)
 version=$VER
 type=console
-bin=mlibc,mlibc-dyn
+bin=mlibc,mlibc-dyn,net6test
 lib=ld-banana.so,libc.so
 EOF
 python3 "$ROOT/sdk/tools/bpkg" pack -o "$B/mlibc-x86_64.bpk" "$PK/manifest" "$PK/app-x86_64" \
-    mlibc-dyn="$PK/mlibc-dyn" ld-banana.so="$PK/ld-banana.so" libc.so="$PK/libc.so" LICENSE="$SRC/LICENSE" >/dev/null
+    mlibc-dyn="$PK/mlibc-dyn" net6test="$PK/net6test" ld-banana.so="$PK/ld-banana.so" libc.so="$PK/libc.so" LICENSE="$SRC/LICENSE" >/dev/null
 python3 "$ROOT/sdk/tools/bpkg" check "$B/mlibc-x86_64.bpk"
 echo "mlibc: $B/mlibc-x86_64.bpk ($(stat -c %s "$B/mlibc-x86_64.bpk") bytes)"
 

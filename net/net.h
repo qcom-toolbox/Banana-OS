@@ -151,6 +151,7 @@ int  icmp_sock_send(ip4_t dst, uint16_t id, const uint8_t* msg, uint32_t len);
 /* ── UDP ──────────────────────────────────────────────────────── */
 typedef void (*udp_handler_t)(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx);
 int      udp_bind(uint16_t port, udp_handler_t h, void* ctx);  /* 0 ok */
+void     udp_bind_only(uint16_t port, ip4_t ip);     /* then: only what is sent to this address of ours */
 void     udp_unbind(uint16_t port);
 uint16_t udp_ephemeral_port(void);
 int      udp_send(ip4_t dst, uint16_t sport, uint16_t dport, const void* data, uint32_t len);

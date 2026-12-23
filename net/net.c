@@ -197,6 +197,10 @@ void net_wake_waiters(void) {
     }
 }
 
+/* packets to ourselves, IPv4 and IPv6 */
+static int loop_pending(void) { return ip_loopback_pending() + ipv6_loopback_pending(); }
+static void loop_drain(void) { ip_loopback_drain(); ipv6_loopback_drain(); }
+
 /* another core, after a socket call there (kernel/usock.c): what it sent to
  * this machine is delivered now (the peer's ACKs, window updates and data
  * too, up to 16 rounds), and whoever waits for it looks again */
@@ -204,12 +208,12 @@ void net_local_deliver(void) {
     NET_GUARD;
     tcp_flush();
     int any = 0;
-    for (int k = 0; k < 16 && ip_loopback_pending(); k++) {
-        ip_loopback_drain();
+    for (int k = 0; k < 16 && loop_pending(); k++) {
+        loop_drain();
         tcp_flush();
         any = 1;
     }
-    if (ip_loopback_pending()) net_kick();
+    if (loop_pending()) net_kick();
     if (any) net_wake_waiters();
 }
 
@@ -238,7 +242,7 @@ void net_rx_here(void) {
         if (!got) break;
     }
     tcp_flush();
-    for (int k = 0; k < 16 && ip_loopback_pending(); k++) { ip_loopback_drain(); tcp_flush(); }
+    for (int k = 0; k < 16 && loop_pending(); k++) { loop_drain(); tcp_flush(); }
     g_in_poll = 0;
     int queued = g_txq_n != 0;
     net_unlock();
@@ -275,8 +279,8 @@ void net_poll(void) {
     /* what that sent to ourselves (ACKs, more data), at once: a loopback
      * round trip in one poll (bounded: the rest at the next) */
     int any = 0;
-    for (int k = 0; k < 16 && ip_loopback_pending(); k++) {
-        ip_loopback_drain();
+    for (int k = 0; k < 16 && loop_pending(); k++) {
+        loop_drain();
         tcp_flush();
         any = 1;
     }

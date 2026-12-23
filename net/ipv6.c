@@ -36,7 +36,10 @@ static nc_t g_nc[NC_MAX];
  * neighbour discovery is in progress. TCP can retransmit if the queue fills. */
 #define IP6_QUEUE 16
 static struct { uint8_t* pkt; uint32_t len, since; ip6_t hop; } g_pending[IP6_QUEUE];
-static struct { uint8_t* pkt; uint32_t len; } g_loop[IP6_QUEUE];
+#define IP6_LOOP 128                    /* (a TCP window to ourselves: net/ip.c) */
+static struct { uint8_t* pkt; uint32_t len; } g_loop[IP6_LOOP];
+static int g_loop_n;                    /* packets queued */
+int ipv6_loopback_pending(void) { return g_loop_n; }
 
 #define ECHO_Q 16
 static struct { uint16_t id; ip6_echo_t e; } g_echo[ECHO_Q];
@@ -168,6 +171,8 @@ static void make_packet(uint8_t* p, const ip6_t* src, const ip6_t* dst,
     memcpy(p + 40, data, len);
 }
 
+int ipv6_is_ours(const ip6_t* ip) { NET_GUARD; return g_on && !is_mcast(ip) && is_ours(ip); }
+
 int ipv6_source(const ip6_t* dst, ip6_t* src) {
     NET_GUARD;
     if (!g_on) return NET_ERR_NOTREADY;
@@ -191,11 +196,13 @@ int ipv6_send(const ip6_t* src, const ip6_t* dst, uint8_t proto, const void* dat
     int local = ip6_is_loopback(dst) || eq(dst, &g_ll) || (g_have_global && eq(dst, &g_global));
     if (!local && (ip6_is_loopback(src) || ip6_is_loopback(dst))) return NET_ERR_NOROUTE;
     if (local) {
-        for (int i = 0; i < IP6_QUEUE; i++) if (!g_loop[i].pkt) {
+        for (int i = 0; i < IP6_LOOP; i++) if (!g_loop[i].pkt) {
             uint8_t* p = kmalloc(40 + len);
             if (!p) return NET_ERR_NOMEM;
             make_packet(p, src, dst, proto, data, len);
             g_loop[i].len = 40 + len; g_loop[i].pkt = p;
+            g_loop_n++;
+            net_kick();                         /* (delivered now, not at the next poll: net/ip.c) */
             return NET_OK;
         }
         return NET_ERR_NOMEM;
@@ -228,10 +235,11 @@ int ipv6_send(const ip6_t* src, const ip6_t* dst, uint8_t proto, const void* dat
 }
 
 void ipv6_loopback_drain(void) {
-    for (int i = 0; i < IP6_QUEUE; i++) if (g_loop[i].pkt) {
+    for (int i = 0; i < IP6_LOOP; i++) if (g_loop[i].pkt) {
         uint8_t* p = g_loop[i].pkt;
         uint32_t len = g_loop[i].len;
         g_loop[i].pkt = NULL;
+        g_loop_n--;
         if (g_on) ipv6_input(p, len, 1);
         kfree(p);
     }
@@ -327,8 +335,44 @@ static void on_ra(const ip6_t* src, const uint8_t* m, uint32_t len) {
     g_rs_left = 0;
 }
 
+/* echo sockets: a small table of identifiers, as net/icmp.c's */
+#define ICMP6_SOCKS 32
+static struct { uint16_t id; icmp6_sock_handler_t h; void* ctx; } g_socks[ICMP6_SOCKS];
+
+int icmp6_sock_bind(uint16_t id, icmp6_sock_handler_t h, void* ctx) {
+    NET_GUARD;
+    int slot = -1;
+    for (int i = 0; i < ICMP6_SOCKS; i++) {
+        if (g_socks[i].h && g_socks[i].id == id) return -1;
+        if (!g_socks[i].h && slot < 0) slot = i;
+    }
+    if (slot < 0) return -1;
+    g_socks[slot].id = id;
+    g_socks[slot].h = h;
+    g_socks[slot].ctx = ctx;
+    return 0;
+}
+
+void icmp6_sock_unbind(uint16_t id) {
+    NET_GUARD;
+    for (int i = 0; i < ICMP6_SOCKS; i++)
+        if (g_socks[i].h && g_socks[i].id == id) g_socks[i].h = NULL;
+}
+
+int icmp6_sock_send(const ip6_t* dst, uint16_t id, const uint8_t* in, uint32_t len) {
+    NET_GUARD;
+    static uint8_t m[IP6_MAX_PAYLOAD];
+    if (len < 8 || len > sizeof(m)) return NET_ERR_PROTO;
+    memcpy(m, in, len);
+    wr16(m + 4, id);
+    return icmp6_send(dst, m, len);
+}
+
 static void on_echo_reply(const ip6_t* src, const uint8_t* m, uint32_t len, uint8_t hops) {
-    if (len < 8 || g_echo_n >= ECHO_Q) return;
+    if (len < 8) return;
+    for (int i = 0; i < ICMP6_SOCKS; i++)
+        if (g_socks[i].h && g_socks[i].id == rd16(m + 4)) { g_socks[i].h(src, m, len, hops, g_socks[i].ctx); return; }
+    if (g_echo_n >= ECHO_Q) return;
     g_echo[g_echo_n].id = rd16(m + 4);
     g_echo[g_echo_n].e.src = *src;
     g_echo[g_echo_n].e.seq = rd16(m + 6);

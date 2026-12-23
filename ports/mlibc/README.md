@@ -53,6 +53,7 @@ kernel that runs dynamic linkers says `3` in `/proc/sys/kernel/banana_abi`.
 
 `build.sh` packs them as `build/mlibc-x86_64.bpk`; `make MLIBC_BPK=...`
 installs it with the system: `/lib/ld-banana.so`, `/lib/libc.so`, the
-commands `mlibc` (static) and `mlibc-dyn` (linked against `/lib`'s).
+commands `mlibc` (static), `mlibc-dyn` (linked against `/lib`'s) and
+`net6test` (the checks of IPv6 sockets and names, `tools/test_ipv6_vm.py`).
 `tools/banana-mlibc-cc -dynamic` (or `BANANA_MLIBC_DYNAMIC=1`) links a C
 program against them.

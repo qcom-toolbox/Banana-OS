@@ -4,8 +4,8 @@
 # /bin/ping - the kernel's own command on the 64-bit system before. It sends
 # its echo requests through an ICMP echo socket (socket(AF_INET, SOCK_DGRAM,
 # IPPROTO_ICMP), Linux's "ping sockets": kernel/usock.c, net/icmp.c), which
-# needs no rights - no raw sockets, no setuid. IPv4 only: the system's apps
-# have no IPv6 sockets yet (ping -6 says so; the kernel's ping6 stays).
+# needs no rights - no raw sockets, no setuid. IPv6 the same way (ping -6,
+# ping6: IPPROTO_ICMPV6, net/ipv6.c).
 # Built from its C files (its meson build only picks the options below).
 # Built into the 64-bit system.
 #     ports/iputils/build.sh <output.bpk>
@@ -21,7 +21,7 @@ CC=$PORT_CC
 # (compat/: what the SDK headers lack - mlibc has it)
 COMPAT="-I$PORT_DIR/compat"
 [ "$PORT_LIBC" = mlibc ] && COMPAT=
-SUM=$( (echo 1; cat "$CC" "$0" "$PORT_DIR/ping6_banana.c"; find "$PORT_DIR/compat" -type f | LC_ALL=C sort | xargs cat; port_toolchain) | sha256sum | cut -d" " -f1)
+SUM=$( (echo 1; cat "$CC" "$0"; find "$PORT_DIR/compat" -type f | LC_ALL=C sort | xargs cat; port_toolchain) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B"
@@ -38,12 +38,12 @@ H
 #define IPUTILS_VERSION(_prog) "%s from %s %s\n", _prog, PACKAGE_NAME, PACKAGE_VERSION
 H
     $CC -O2 -include config.h -include git-version.h -I. $COMPAT \
-        -o ping.bin ping/ping.c ping/ping_common.c "$PORT_DIR/ping6_banana.c" -Iping iputils_common.c -lm \
+        -o ping.bin ping/ping.c ping/ping_common.c ping/ping6_common.c ping/node_info.c -Iping iputils_common.c md5.c -lm \
         > build.log 2>&1 || { grep -E "error|undefined" build.log | head -40; exit 1; }
     echo "$SUM" > .built
 fi
 cd "$B"
 port_package "$OUT" name=iputils title=iputils version=$PORT_VER type=console \
     "description=iputils' ping: echo requests through the system's ICMP echo sockets (in /bin)" \
-    "author=Alexey Kuznetsov and the iputils developers" "category=Network" bin=ping \
+    "author=Alexey Kuznetsov and the iputils developers" "category=Network" bin=ping,ping6 \
     -- ping.bin LICENSE.BSD3=Documentation/LICENSE.BSD3

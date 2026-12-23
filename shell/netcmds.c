@@ -73,11 +73,13 @@ static void printf_line(const char* fmt, ...) {
     terminal_write(buf);
 }
 
+#ifndef __x86_64__
 static int need_device(const char* cmd) {
     if (net_if()->dev) return 1;
     err(cmd, "no network card found (QEMU: -nic user,model=e1000)");
     return 0;
 }
+#endif
 
 /* ── ifconfig / dhcp ────────────────────────────────────────────── */
 
@@ -420,6 +422,7 @@ static void cmd_toggle6(int argc, char** argv) {
 }
 #endif
 
+#ifndef __x86_64__                       /* (64-bit: iputils) */
 static void cmd_ping6(int argc, char** argv) {
     uint32_t count = 4;
     const char* host = NULL;
@@ -464,6 +467,7 @@ static void cmd_ping6(int argc, char** argv) {
     printf_line("%u packets transmitted, %u received, %u%% packet loss, time %ums\n", sent, received,
                 sent ? (sent - received) * 100u / sent : 0, timer_ms() - start);
 }
+#endif
 
 /* nslookup, netstat, arp: on the 64-bit system programs (apps/nettools) */
 #ifndef __x86_64__
@@ -998,7 +1002,9 @@ int netcmd_dispatch(const char* line) {
 #ifndef __x86_64__
     if (strcmp(c, "firewall") == 0)                  { cmd_firewall(argc, argv); return 1; }
 #endif
+#ifndef __x86_64__
     if (strcmp(c, "ping6") == 0)                     { cmd_ping6(argc, argv); return 1; }
+#endif
 #ifndef __x86_64__
     if (strcmp(c, "dhcp") == 0)                      { cmd_dhcp(); return 1; }
 #endif

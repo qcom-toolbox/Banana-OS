@@ -12,6 +12,7 @@
 #include <mlibc/allocator.hpp>
 #include <poll.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 
 namespace {
 
@@ -185,6 +186,18 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	if (hdr->msg_name)
 		hdr->msg_namelen = (socklen_t)salen;
 	hdr->msg_flags = 0;
+	// an echo reply's TTL or hop limit (ping): the system leaves it in a part
+	// of the address that is otherwise 0 (kernel/usock.c)
+	int hops = 0, hops_level = 0, hops_type = 0;
+	if (hdr->msg_name && salen >= (int)sizeof(struct sockaddr_in) && ((struct sockaddr *)hdr->msg_name)->sa_family == AF_INET) {
+		unsigned char *z = (unsigned char *)hdr->msg_name + 8;
+		hops = *z, hops_level = IPPROTO_IP, hops_type = IP_TTL;
+		*z = 0;
+	} else if (hdr->msg_name && salen >= (int)sizeof(struct sockaddr_in6) && ((struct sockaddr *)hdr->msg_name)->sa_family == AF_INET6) {
+		unsigned char *z = (unsigned char *)hdr->msg_name + 4;
+		hops = *z, hops_level = IPPROTO_IPV6, hops_type = IPV6_HOPLIMIT;
+		*z = 0;
+	}
 	int got = nfds & ~BANANA_FDS_TRUNC;
 	if (nfds & BANANA_FDS_TRUNC)
 		hdr->msg_flags |= MSG_CTRUNC;
@@ -200,6 +213,13 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 		if (flags & MSG_CMSG_CLOEXEC)
 			for (int i = 0; i < got; i++)
 				__banana->fd_fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+	} else if (hops && hdr->msg_control && hdr->msg_controllen >= CMSG_LEN(sizeof(int))) {
+		struct cmsghdr *c = (struct cmsghdr *)hdr->msg_control;
+		c->cmsg_len = CMSG_LEN(sizeof(int));
+		c->cmsg_level = hops_level;
+		c->cmsg_type = hops_type;
+		memcpy(CMSG_DATA(c), &hops, sizeof(int));
+		hdr->msg_controllen = CMSG_LEN(sizeof(int));
 	} else {
 		hdr->msg_controllen = 0;
 	}

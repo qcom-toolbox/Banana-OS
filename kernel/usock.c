@@ -6,6 +6,7 @@
 #include "random.h"
 #include "../net/net.h"
 #include "../net/tcp.h"
+#include "../net/ipv6.h"
 #include "../net/netlock.h"
 #include "app.h"
 #include "kfile.h"
@@ -14,13 +15,19 @@
 
 /* Linux's values (the SDK's <sys/socket.h> has the same) */
 #define AF_INET      2
+#define AF_INET6     10
 #define SOCK_STREAM  1
 #define SOCK_DGRAM   2
 #define SOL_SOCKET   1
 #define IPPROTO_TCP  6
 #define IPPROTO_UDP  17
 #define IPPROTO_ICMP 1
+#define IPPROTO_IPV6 41
+#define IPPROTO_ICMPV6 58
+#define IPV6_UNICAST_HOPS 16
+#define IPV6_V6ONLY  26
 #define SO_PROTOCOL  38
+#define SO_DOMAIN    39
 #define SO_REUSEADDR 2
 #define SO_TYPE      3
 #define SO_ERROR     4
@@ -48,12 +55,14 @@
 #define EINVAL       22
 #define ENOMEM       12
 #define EINTR        4
+#define EDESTADDRREQ 89
 #define EMSGSIZE     90
 #define ENOPROTOOPT  92
 #define EPROTONOSUPPORT 93
 #define EOPNOTSUPP   95
 #define EAFNOSUPPORT 97
 #define EADDRINUSE   98
+#define EADDRNOTAVAIL 99
 #define ENETDOWN     100
 #define ENETUNREACH  101
 #define ECONNRESET   104
@@ -66,10 +75,17 @@
 
 enum { S_NEW, S_BOUND, S_LISTEN, S_CONN };
 
+/* one end of a socket */
+typedef struct {
+    int      v6;                          /* an IPv6 address (ip6), else IPv4 (ip) */
+    ip4_t    ip;
+    ip6_t    ip6;
+    uint16_t port;
+} addr_t;
+
 typedef struct dgram {
     struct dgram* next;
-    ip4_t         ip;
-    uint16_t      port;
+    addr_t        from;
     uint8_t       ttl;                    /* (an echo socket's: the reply's) */
     uint32_t      len;
     uint8_t       data[];
@@ -79,19 +95,22 @@ typedef struct dgram {
 
 struct usock {
     int             type, nonblock, state;
-    int             icmp;                 /* an echo socket (SOCK_DGRAM, IPPROTO_ICMP): lport is its identifier */
+    int             v6;                   /* AF_INET6: its addresses are struct sockaddr_in6 */
+    int             v6only;               /* IPV6_V6ONLY: no IPv4 (as ::ffff:a.b.c.d) through it */
+    int             icmp;                 /* an echo socket (SOCK_DGRAM, IPPROTO_ICMP or ICMPV6): lport is its identifier */
     tcp_conn_t*     c;
-    tcp_listener_t* l;
+    tcp_listener_t* l;                    /* IPv4's */
+    tcp_listener_t* l6;                   /* IPv6's (an AF_INET6 socket may have both) */
     uint16_t        lport;
     int             auto_port;     /* lport picked by bind (port 0): listen may pick another */
-    ip4_t           rip;
-    uint16_t        rport;
+    addr_t          la;                   /* bound to this address of ours (port unused; none: any) */
+    addr_t          ra;                   /* the peer */
     int             has_peer;
     int             err;                  /* SO_ERROR */
     uint32_t        rcvtimeo, sndtimeo;   /* ms (0: none) */
     int             shut_rd, shut_wr;
     int             reuse, nodelay, keepalive, broadcast;
-    int             udp_bound;
+    int             udp_bound;            /* 1: IPv4's port, 2: IPv6's, 3: both */
     dgram_t*        qh;
     dgram_t*        qt;
     int             qn;
@@ -133,32 +152,80 @@ static int net_errno(int e) {
     }
 }
 
-/* struct sockaddr_in: family (host order), port and address (network order) */
-static int sa_get(const void* sa, int len, ip4_t* ip, uint16_t* port) {
+static int is_any6(const ip6_t* a) { for (int i = 0; i < 16; i++) if (a->b[i]) return 0; return 1; }
+static int is_any(const addr_t* a) { return a->v6 ? is_any6(&a->ip6) : !a->ip; }
+
+/* struct sockaddr_in: family (host order), port and address (network order);
+ * sockaddr_in6: family, port, flow label, address, scope. An IPv4 address in
+ * an AF_INET6 socket is ::ffff:a.b.c.d (a->v6 is 0 for it) */
+static int sa_get(const usock_t* s, const void* sa, int len, addr_t* a) {
     const uint8_t* b = (const uint8_t*)sa;
-    if (!b || len < 8) return -EINVAL;
-    if ((b[0] | b[1] << 8) != AF_INET) return -EAFNOSUPPORT;
-    *port = (uint16_t)(b[2] << 8 | b[3]);
-    *ip = (ip4_t)b[4] << 24 | (ip4_t)b[5] << 16 | (ip4_t)b[6] << 8 | b[7];
+    if (!b || len < 2) return -EINVAL;
+    int family = b[0] | b[1] << 8;
+    memset(a, 0, sizeof(*a));
+    if (family == AF_INET && (!s->v6 || (s->type == SOCK_DGRAM && !s->icmp))) {
+        if (len < 8) return -EINVAL;
+        if (s->v6 && s->v6only) return -ENETUNREACH;
+        a->port = (uint16_t)(b[2] << 8 | b[3]);
+        a->ip = (ip4_t)b[4] << 24 | (ip4_t)b[5] << 16 | (ip4_t)b[6] << 8 | b[7];
+        return 0;
+    }
+    if (!s->v6 || family != AF_INET6) return -EAFNOSUPPORT;
+    if (len < 24) return -EINVAL;
+    static const uint8_t MAPPED[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+    a->port = (uint16_t)(b[2] << 8 | b[3]);
+    if (!memcmp(b + 8, MAPPED, 12)) {
+        if (s->v6only || s->icmp) return -ENETUNREACH;
+        a->ip = (ip4_t)b[20] << 24 | (ip4_t)b[21] << 16 | (ip4_t)b[22] << 8 | b[23];
+        return 0;
+    }
+    a->v6 = 1;
+    memcpy(&a->ip6, b + 8, 16);
     return 0;
 }
 
-static void sa_put(void* sa, int* len, ip4_t ip, uint16_t port) {
+static void sa_put(const usock_t* s, void* sa, int* len, const addr_t* a) {
     if (!sa || !len) return;
-    uint8_t b[16] = { AF_INET, 0, (uint8_t)(port >> 8), (uint8_t)port,
-                      (uint8_t)(ip >> 24), (uint8_t)(ip >> 16), (uint8_t)(ip >> 8), (uint8_t)ip };
-    int n = *len < 16 ? (*len < 0 ? 0 : *len) : 16;
+    uint8_t b[28] = { 0 };
+    int size = s->v6 ? 28 : 16;
+    b[0] = (uint8_t)(s->v6 ? AF_INET6 : AF_INET);
+    b[2] = (uint8_t)(a->port >> 8);
+    b[3] = (uint8_t)a->port;
+    if (a->v6) {
+        memcpy(b + 8, &a->ip6, 16);
+        if (a->ip6.b[0] == 0xFE && (a->ip6.b[1] & 0xC0) == 0x80) b[24] = 2;      /* link-local: the network card's index (eth0) */
+    } else {
+        uint8_t* q = b + (s->v6 ? 20 : 4);
+        if (s->v6 && a->ip) b[18] = b[19] = 0xFF;
+        q[0] = (uint8_t)(a->ip >> 24); q[1] = (uint8_t)(a->ip >> 16); q[2] = (uint8_t)(a->ip >> 8); q[3] = (uint8_t)a->ip;
+    }
+    int n = *len < size ? (*len < 0 ? 0 : *len) : size;
     memcpy(sa, b, (size_t)n);
-    *len = 16;
+    *len = size;
+}
+
+/* connecting to "any" is connecting to this machine, as on Linux */
+static void any_is_self(addr_t* a) {
+    if (!is_any(a)) return;
+    if (a->v6) a->ip6.b[15] = 1;
+    else a->ip = 0x7F000001u;
 }
 
 static uint16_t ephemeral(void) { return (uint16_t)(49152u + random_u32() % 16384u); }
 
-/* the address this end has towards rip */
-static ip4_t local_ip(ip4_t rip) {
-    if ((rip >> 24) == 127) return rip;
-    netif_t* nf = net_if();
-    return nf && nf->configured ? nf->ip : 0;
+/* the address this end has towards the peer */
+static void local_addr(const usock_t* s, addr_t* a) {
+    memset(a, 0, sizeof(*a));
+    if (!s->has_peer) { *a = s->la; if (s->v6 && !a->ip) a->v6 = 1; }        /* (:: rather than ::ffff:0.0.0.0) */
+    else if (s->ra.v6) {
+        a->v6 = 1;
+        if (!s->c || !tcp_local6(s->c, &a->ip6)) (void)ipv6_source(&s->ra.ip6, &a->ip6);
+    } else if ((s->ra.ip >> 24) == 127) a->ip = s->ra.ip;
+    else {
+        netif_t* nf = net_if();
+        a->ip = nf && nf->configured ? nf->ip : 0;
+    }
+    a->port = s->lport;
 }
 
 /* proto: 0 or the type's own (TCP, UDP), or IPPROTO_ICMP with SOCK_DGRAM -
@@ -167,43 +234,26 @@ static ip4_t local_ip(ip4_t rip) {
  * and gives it the replies that carry it (whole ICMP messages, no IP header) */
 usock_t* usock_new(int family, int type, int proto, int* err) {
     NET_GUARD;
-    if (family != AF_INET) { *err = -EAFNOSUPPORT; return NULL; }
+    if (family != AF_INET && (family != AF_INET6 || !ipv6_enabled())) { *err = -EAFNOSUPPORT; return NULL; }   /* (IPv6 off: programs use IPv4) */
     if (type != SOCK_STREAM && type != SOCK_DGRAM) { *err = -EPROTONOSUPPORT; return NULL; }
-    int icmp = type == SOCK_DGRAM && proto == IPPROTO_ICMP;
+    int icmp = type == SOCK_DGRAM && proto == (family == AF_INET6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP);
     if (proto && !icmp && proto != (type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)) { *err = -EPROTONOSUPPORT; return NULL; }
     usock_t* s = (usock_t*)kzalloc(sizeof(usock_t));
     if (!s) { *err = -ENOMEM; return NULL; }
     s->type = type;
+    s->v6 = family == AF_INET6;
     s->icmp = icmp;
     return s;
 }
 
-/* an echo reply for an echo socket (net/icmp.c) */
-static void icmp_in(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl, void* ctx) {
-    usock_t* s = (usock_t*)ctx;
-    if (s->qn >= DGRAM_QUEUE) return;
-    dgram_t* d = (dgram_t*)kmalloc(sizeof(dgram_t) + len);
-    if (!d) return;
-    d->next = NULL;
-    d->ip = src;
-    d->port = 0;
-    d->ttl = ttl;
-    d->len = len;
-    memcpy(d->data, msg, len);
-    if (s->qt) s->qt->next = d; else s->qh = d;
-    s->qt = d;
-    s->qn++;
-}
-
-/* a datagram for a UDP socket (net/udp.c, as packets come in) */
-static void udp_in(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx) {
-    usock_t* s = (usock_t*)ctx;
+/* a datagram (UDP) or an echo reply for the socket: at the end of its queue */
+static void queue_in(usock_t* s, const addr_t* from, const uint8_t* data, uint32_t len, uint8_t ttl) {
     if (s->qn >= DGRAM_QUEUE) return;               /* full: dropped, as UDP may */
     dgram_t* d = (dgram_t*)kmalloc(sizeof(dgram_t) + len);
     if (!d) return;
     d->next = NULL;
-    d->ip = src;
-    d->port = sport;
+    d->from = *from;
+    d->ttl = ttl;
     d->len = len;
     memcpy(d->data, data, len);
     if (s->qt) s->qt->next = d; else s->qh = d;
@@ -211,16 +261,56 @@ static void udp_in(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len,
     s->qn++;
 }
 
+/* (net/icmp.c, net/ipv6.c and net/udp.c call these as packets come in) */
+static void icmp_in(ip4_t src, const uint8_t* msg, uint32_t len, uint8_t ttl, void* ctx) {
+    addr_t a = { .ip = src };
+    queue_in((usock_t*)ctx, &a, msg, len, ttl);
+}
+static void icmp6_in(const ip6_t* src, const uint8_t* msg, uint32_t len, uint8_t hops, void* ctx) {
+    addr_t a = { .v6 = 1, .ip6 = *src };
+    queue_in((usock_t*)ctx, &a, msg, len, hops);
+}
+static void udp_in(ip4_t src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx) {
+    addr_t a = { .ip = src, .port = sport };
+    queue_in((usock_t*)ctx, &a, data, len, 0);
+}
+static void udp6_in(const ip6_t* src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx) {
+    addr_t a = { .v6 = 1, .ip6 = *src, .port = sport };
+    queue_in((usock_t*)ctx, &a, data, len, 0);
+}
+
+static void udp_let_go(usock_t* s) {
+    if (s->udp_bound & 1) { if (s->icmp) icmp_sock_unbind(s->lport); else udp_unbind(s->lport); }
+    if (s->udp_bound & 2) { if (s->icmp) icmp6_sock_unbind(s->lport); else udp6_unbind(s->lport); }
+    s->udp_bound = 0;
+}
+
+/* which of IPv4 (1) and IPv6 (2) the socket receives from, bound as it is */
+static int sides(const usock_t* s) {
+    if (!s->v6) return 1;
+    if (s->la.v6 && !is_any6(&s->la.ip6)) return 2;          /* one IPv6 address */
+    if (s->la.ip) return 1;                                  /* one IPv4 address (::ffff:a.b.c.d) */
+    return s->v6only || s->icmp ? 2 : 3;
+}
+
 static int udp_bind_port(usock_t* s, uint16_t port) {
     if (s->udp_bound) return -EINVAL;
+    int want = sides(s);
     for (int tries = 0; tries < 64; tries++) {
         uint16_t p = port ? port : ephemeral();
-        if (s->icmp ? icmp_sock_bind(p, icmp_in, s) == 0 : udp_bind(p, udp_in, s) == 0) {
-            s->lport = p;
-            s->udp_bound = 1;
+        s->lport = p;
+        if ((want & 1) && (s->icmp ? icmp_sock_bind(p, icmp_in, s) : udp_bind(p, udp_in, s)) == 0) s->udp_bound |= 1;
+        if ((want & 2) && (s->icmp ? icmp6_sock_bind(p, icmp6_in, s) : udp6_bind(p, udp6_in, s)) == 0) s->udp_bound |= 2;
+        if (s->udp_bound == want) {
+            if (!s->icmp && !is_any(&s->la)) {
+                if (s->la.v6) udp6_bind_only(p, &s->la.ip6);
+                else udp_bind_only(p, s->la.ip);
+            }
             s->state = S_BOUND;
             return 0;
         }
+        udp_let_go(s);
+        s->lport = 0;
         if (port) return -EADDRINUSE;
     }
     return -EADDRINUSE;
@@ -231,21 +321,38 @@ void usock_close(usock_t* s) {
     if (!s) return;
     if (s->c) tcp_close(s->c);                       /* (graceful: the stack finishes it) */
     if (s->l) tcp_unlisten(s->l);
-    if (s->udp_bound) { if (s->icmp) icmp_sock_unbind(s->lport); else udp_unbind(s->lport); }
+    if (s->l6) tcp_unlisten(s->l6);
+    udp_let_go(s);
     while (s->qh) { dgram_t* d = s->qh; s->qh = d->next; kfree(d); }
     kfree(s);
 }
 
+/* an address a socket may be bound to: one of this machine's (or, for
+ * datagrams, a group's or the network's broadcast address) */
+static int ours(const addr_t* a, int dgram) {
+    if (a->v6) return ipv6_is_ours(&a->ip6) || (dgram && a->ip6.b[0] == 0xFF);
+    netif_t* nf = net_if();
+    if ((a->ip >> 24) == 127) return 1;
+    if (nf && nf->configured && a->ip == nf->ip) return 1;
+    return dgram && ((a->ip >> 28) == 14 || a->ip == 0xFFFFFFFFu ||
+                     (nf && nf->configured && a->ip == (nf->ip | ~nf->netmask)));
+}
+
 int usock_bind(usock_t* s, const void* sa, int len) {
     NET_GUARD;
-    ip4_t ip;
-    uint16_t port;
-    int rc = sa_get(sa, len, &ip, &port);
+    addr_t a;
+    int rc = sa_get(s, sa, len, &a);
     if (rc) return rc;
     if (s->state != S_NEW) return -EINVAL;
-    if (s->type == SOCK_DGRAM) return udp_bind_port(s, port);
-    s->lport = port ? port : ephemeral();            /* (taken by listen; getsockname shows it now) */
-    s->auto_port = !port;
+    if (!is_any(&a) && !ours(&a, s->type == SOCK_DGRAM)) return -EADDRNOTAVAIL;
+    s->la = a;
+    if (s->type == SOCK_DGRAM) {
+        rc = udp_bind_port(s, a.port);
+        if (rc) memset(&s->la, 0, sizeof(s->la));
+        return rc;
+    }
+    s->lport = a.port ? a.port : ephemeral();        /* (taken by listen; getsockname shows it now) */
+    s->auto_port = !a.port;
     s->state = S_BOUND;
     return 0;
 }
@@ -256,11 +363,20 @@ int usock_listen(usock_t* s, int backlog) {
     if (s->type != SOCK_STREAM) return -EOPNOTSUPP;
     if (s->state == S_LISTEN) return 0;
     if (s->state == S_CONN) return -EINVAL;
-    int err = 0;
+    int err = 0, want = sides(s);
     for (int tries = 0; tries < 64; tries++) {
         uint16_t p = s->lport && (!s->auto_port || !tries) ? s->lport : ephemeral();
-        s->l = tcp_listen(p, &err);
-        if (s->l) { s->lport = p; s->state = S_LISTEN; return 0; }
+        if (want & 1) s->l = tcp_listen(p, &err);
+        if (want & 2) s->l6 = tcp_listen6(p, &err);
+        if ((!(want & 1) || s->l) && (!(want & 2) || s->l6)) {
+            if (!is_any(&s->la)) tcp_listen_only(s->la.v6 ? s->l6 : s->l, s->la.ip, &s->la.ip6);
+            s->lport = p;
+            s->state = S_LISTEN;
+            return 0;
+        }
+        if (s->l) tcp_unlisten(s->l);
+        if (s->l6) tcp_unlisten(s->l6);
+        s->l = s->l6 = NULL;
         if (s->lport && !s->auto_port) break;
     }
     return -EADDRINUSE;
@@ -272,18 +388,20 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
     uint32_t start = timer_ms();
     for (;;) {
         if (!s->nonblock) net_sockwait(1);
-        tcp_conn_t* c = tcp_accept(s->l, s->nonblock ? 0 : block_ms(s, start));
+        tcp_conn_t* c = tcp_accept2(s->l, s->l6, s->nonblock ? 0 : block_ms(s, start));
         net_sockwait(0);
         if (c) {
             usock_t* n = (usock_t*)kzalloc(sizeof(usock_t));
             if (!n) { tcp_abort(c); *err = -ENOMEM; return NULL; }
             n->type = SOCK_STREAM;
+            n->v6 = s->v6;
             n->c = c;
             n->state = S_CONN;
             n->lport = s->lport;
-            tcp_peer(c, &n->rip, &n->rport);
+            n->ra.v6 = tcp_peer6(c, &n->ra.ip6, &n->ra.port);
+            if (!n->ra.v6) tcp_peer(c, &n->ra.ip, &n->ra.port);
             n->has_peer = 1;
-            sa_put(sa, len, n->rip, n->rport);
+            sa_put(n, sa, len, &n->ra);
             return n;
         }
         if (s->nonblock || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) { *err = -EAGAIN; return NULL; }
@@ -294,26 +412,34 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
 
 int usock_connect(usock_t* s, const void* sa, int len) {
     NET_GUARD;
-    ip4_t ip;
-    uint16_t port;
-    int rc = sa_get(sa, len, &ip, &port);
+    if (sa && len >= 2 && !((const uint8_t*)sa)[0] && !((const uint8_t*)sa)[1]) {      /* AF_UNSPEC: a datagram socket's peer forgotten */
+        if (s->type != SOCK_DGRAM) return -EAFNOSUPPORT;
+        s->has_peer = 0;
+        return 0;
+    }
+    addr_t a;
+    int rc = sa_get(s, sa, len, &a);
     if (rc) return rc;
+    any_is_self(&a);
     if (s->type == SOCK_DGRAM) {                    /* the default peer */
+        ip6_t from;
+        if (a.v6 && ipv6_source(&a.ip6, &from) != NET_OK) return -ENETUNREACH;         /* (what tells a program it has no way there) */
         if (!s->udp_bound && (rc = udp_bind_port(s, 0)) != 0) return rc;
-        s->rip = ip;
-        s->rport = port;
+        s->ra = a;
         s->has_peer = 1;
         return 0;
     }
     if (s->state == S_CONN) return -EISCONN;
     if (s->state == S_LISTEN) return -EINVAL;
     int err = 0;
-    tcp_conn_t* c = tcp_connect(ip, port, s->sndtimeo ? s->sndtimeo : 30000, &err);
+    uint32_t wait = s->sndtimeo ? s->sndtimeo : 30000;
+    ip6_t from;
+    if (a.v6 && ipv6_source(&a.ip6, &from) != NET_OK) return -ENETUNREACH;             /* (a program then tries IPv4) */
+    tcp_conn_t* c = a.v6 ? tcp_connect6(&a.ip6, a.port, wait, &err) : tcp_connect(a.ip, a.port, wait, &err);
     if (!c) { s->err = -net_errno(err); return net_errno(err); }
     s->c = c;
     s->state = S_CONN;
-    s->rip = ip;
-    s->rport = port;
+    s->ra = a;
     s->has_peer = 1;
     s->lport = tcp_local_port(c);
     return 0;
@@ -323,19 +449,18 @@ long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void
     NET_GUARD;
     if (s->shut_wr) return -EPIPE;
     if (s->type == SOCK_DGRAM) {
-        ip4_t ip = s->rip;
-        uint16_t port = s->rport;
-        if (sa) { int rc = sa_get(sa, salen, &ip, &port); if (rc) return rc; }
-        else if (!s->has_peer) return -ENOTCONN;
-        if (len > 1472 + (s->icmp ? 8u : 0u)) return -EMSGSIZE;
+        addr_t a = s->ra;
+        if (sa) { int rc = sa_get(s, sa, salen, &a); if (rc) return rc; any_is_self(&a); }
+        else if (!s->has_peer) return s->v6 ? -EDESTADDRREQ : -ENOTCONN;
+        if (len > (a.v6 ? IP6_MAX_PAYLOAD - 8 : 1472) + (s->icmp ? 8u : 0u)) return -EMSGSIZE;
         if (!s->udp_bound) { int rc = udp_bind_port(s, 0); if (rc) return rc; }
         if (s->icmp) {                                /* (an echo request, and only that - as Linux) */
-            if (len < 8 || ((const uint8_t*)buf)[0] != 8 || ((const uint8_t*)buf)[1] != 0) return -EINVAL;
-            int rc = icmp_sock_send(ip, s->lport, (const uint8_t*)buf, len);
-            return rc < 0 ? net_errno(rc) : (long)len;
+            if (len < 8 || ((const uint8_t*)buf)[0] != (a.v6 ? 128 : 8) || ((const uint8_t*)buf)[1] != 0) return -EINVAL;
+            int rc = a.v6 ? icmp6_sock_send(&a.ip6, s->lport, (const uint8_t*)buf, len) : icmp_sock_send(a.ip, s->lport, (const uint8_t*)buf, len);
+            return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
         }
-        int rc = udp_send(ip, s->lport, port, buf, len);
-        return rc < 0 ? net_errno(rc) : (long)len;
+        int rc = a.v6 ? udp6_send(&a.ip6, s->lport, a.port, buf, len) : udp_send(a.ip, s->lport, a.port, buf, len);
+        return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
     }
     if (s->state != S_CONN) return -ENOTCONN;
     if (!len) return 0;
@@ -367,9 +492,10 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
         uint32_t n = d->len < len ? d->len : len;
         memcpy(buf, d->data, n);
         int room = salen ? *salen : 0;
-        sa_put(sa, salen, d->ip, d->port);
-        /* an echo reply's TTL: in sin_zero[0], for the SDK's recvmsg (IP_RECVTTL) - Banana OS's own */
-        if (s->icmp && sa && room >= 9) ((uint8_t*)sa)[8] = d->ttl;
+        sa_put(s, sa, salen, &d->from);
+        /* an echo reply's TTL or hop limit: in sin_zero[0] or the flow label's first byte, for
+         * the C library's recvmsg (IP_RECVTTL, IPV6_RECVHOPLIMIT) - Banana OS's own */
+        if (s->icmp && sa && room >= 9) ((uint8_t*)sa)[s->v6 ? 4 : 8] = d->ttl;
         if (!(flags & MSG_PEEK)) {
             s->qh = d->next;
             if (!s->qh) s->qt = NULL;
@@ -430,8 +556,9 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
         case SO_REUSEADDR: case 15 /* SO_REUSEPORT */:
             if (set) { s->reuse = iv != 0; return 0; }
             return opt_int(val, len, s->reuse);
+        case SO_DOMAIN: return set ? -ENOPROTOOPT : opt_int(val, len, s->v6 ? AF_INET6 : AF_INET);
         case SO_TYPE:  return set ? -ENOPROTOOPT : opt_int(val, len, s->type);
-        case SO_PROTOCOL: return set ? -ENOPROTOOPT : opt_int(val, len, s->icmp ? IPPROTO_ICMP : s->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
+        case SO_PROTOCOL: return set ? -ENOPROTOOPT : opt_int(val, len, s->icmp ? (s->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP) : s->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
         case SO_ERROR: {
             int e = s->err;
             s->err = 0;
@@ -468,6 +595,16 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
         }
         return set ? 0 : opt_int(val, len, 0);
     }
+    if (level == IPPROTO_IPV6 && s->v6) {
+        if (name == IPV6_V6ONLY) {
+            if (!set) return opt_int(val, len, s->v6only);
+            if (s->state != S_NEW) return -EINVAL;
+            s->v6only = iv != 0;
+            return 0;
+        }
+        return set ? 0 : opt_int(val, len, name == IPV6_UNICAST_HOPS ? 64 : 0);        /* (the rest: accepted, no effect) */
+    }
+    if (level == IPPROTO_ICMPV6 && s->v6) return set ? 0 : opt_int(val, len, 0);
     if (level == 0 && name == 4 && !set) { *len = 0; return 0; }   /* IP_OPTIONS: none */
     if (level == 0) return set ? 0 : opt_int(val, len, 0);      /* IPPROTO_IP: TOS, TTL... */
     return -ENOPROTOOPT;
@@ -477,10 +614,12 @@ int usock_name(usock_t* s, int peer, void* sa, int* len) {
     NET_GUARD;
     if (peer) {
         if (!s->has_peer) return -ENOTCONN;
-        sa_put(sa, len, s->rip, s->rport);
+        sa_put(s, sa, len, &s->ra);
         return 0;
     }
-    sa_put(sa, len, s->has_peer ? local_ip(s->rip) : 0, s->lport);
+    addr_t a;
+    local_addr(s, &a);
+    sa_put(s, sa, len, &a);
     return 0;
 }
 
@@ -502,7 +641,7 @@ int usock_poll(usock_t* s, int events) {
         if (s->qh) r |= POLLIN;
         r |= POLLOUT;
     } else if (s->state == S_LISTEN) {
-        if (tcp_pending(s->l)) r |= POLLIN;
+        if (tcp_pending(s->l) || tcp_pending(s->l6)) r |= POLLIN;
     } else if (s->state == S_CONN) {
         int n = tcp_readable(s->c);
         if (n) r |= POLLIN;                             /* data, or the end (read gives 0) */

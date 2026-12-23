@@ -465,7 +465,7 @@ static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease",
  * (pnp: the name server, as its boot-time DHCP leaves it) */
 static const char* const g_net_files[] = {
 #ifdef __x86_64__
-    "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp",
+    "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp", "if_inet6",
     "interfaces", "ipv6", "firewall", "wifi",             /* (Banana OS's own; root writes orders: netctl.h) */
 #endif
     NULL };
@@ -500,6 +500,18 @@ static void gen_net(sb_t* s, const char* name) {
         sb_puts(s, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n");
         for (int i = 0; (r = udp_row(i)) >= 0; i++)
             if (r) sb_printf(s, "%4d: 00000000:%04X 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 0 2 0 0\n", k++, r);
+    } else if (!strcmp(name, "if_inet6")) {             /* address, interface, prefix, scope, flags (lasting) */
+        ip6_t a;
+        int plen = 64;
+        if (!ipv6_enabled()) return;
+        for (int i = 0; i < 3; i++) {
+            if (i == 0) { memset(&a, 0, sizeof(a)); a.b[15] = 1; plen = 128; }
+            else if (i == 1 ? !ipv6_global(&a, &plen) : !ipv6_link_local(&a)) continue;
+            if (i == 2) plen = 64;
+            for (int k6 = 0; k6 < 16; k6++) sb_printf(s, "%02x", a.b[k6]);
+            sb_printf(s, " %02x %02x %02x 80 %8s\n", i ? 2 : 1, plen, i == 0 ? 0x10 : i == 2 ? 0x20 : (a.b[0] == 0xFE && (a.b[1] & 0xC0) == 0xC0) ? 0x40 : 0,
+                      i ? dev : "lo");
+        }
     } else if (!strcmp(name, "arp")) {
         ip4_t ip;
         uint8_t m[6];
@@ -524,10 +536,11 @@ static void gen_net(sb_t* s, const char* name) {
             if (nif->gateway) sb_printf(s, "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", dev, htonl(nif->gateway));
             sb_printf(s, "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n", dev, htonl(nif->ip & nif->netmask), htonl(nif->netmask));
         }
-    } else if (nif->configured && nif->dns) {           /* pnp */
-        char a[16];
-        ip4_to_str(nif->dns, a);
-        sb_printf(s, "nameserver %s\n", a);
+    } else {                                            /* pnp */
+        char a[48];
+        ip6_t d6;
+        if (nif->configured && nif->dns) { ip4_to_str(nif->dns, a); sb_printf(s, "nameserver %s\n", a); }
+        if (ipv6_dns(&d6)) { ip6_format(&d6, a, sizeof(a)); sb_printf(s, "nameserver %s\n", a); }
     }
 #else
     (void)s; (void)name;

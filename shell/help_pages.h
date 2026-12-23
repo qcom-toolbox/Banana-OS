@@ -452,11 +452,11 @@ static const page_t PAGES[] = {
     { "ping", "network", "ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>", "is that host there?",
       "Sends ICMP echo requests and prints the replies, their TTL and times, then the loss and round trips. "
       "On the 64-bit system it is iputils' ping (in ring 3), through the system's ICMP echo sockets (no rights "
-      "needed): it goes on until Ctrl+C unless -c says how many; IPv4 only (ping6 for IPv6). On the 32-bit "
+      "needed): it goes on until Ctrl+C unless -c says how many; -6 (or ping6) goes over IPv6, when it is on. On the 32-bit "
       "system the kernel's: 4 by default.",
       "-c N|how many\n-s size|bytes of data\n-i sec|between them\n-W sec|how long to wait for a reply\n-q|the summary only",
       "ping -c 4 example.com", "ping6, nslookup" },
-    { "ping6", "network", "ping6 <host>", "ping over IPv6", NULL, NULL, NULL, "ipv6, ping" },
+    { "ping6", "network", "ping6 <host>", "ping over IPv6 (as ping -6)", NULL, NULL, NULL, "ipv6, ping" },
     { "nslookup", "network", "nslookup [-6] <host>", "look a name up in DNS (host is the same)", NULL, NULL, "nslookup example.com", "ping" },
     { "host", "network", "host <host>", "look a name up in DNS", NULL, NULL, NULL, "nslookup" },
     { "curl", "network", "curl [-L] [-o file|-O] [-I] [-i] [-v] [-s] [-A agent] <url>", "an HTTP and HTTPS client",

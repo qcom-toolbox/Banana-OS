@@ -78,6 +78,7 @@ struct BananaSysdepTags :
 	GetLoadavg,
 	Sysinfo,
 	Getifaddrs,
+	InetConfigured,
 	IfNametoindex,
 	IfIndextoname,
 	Klogctl,

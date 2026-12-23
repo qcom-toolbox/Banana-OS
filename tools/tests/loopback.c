@@ -37,6 +37,7 @@ void ipv6_timer(void) {physical_timers++;}
 void ipv6_loopback_drain(void) {}
 void ipv6_rx(const uint8_t* p,uint32_t n) {(void)p;(void)n;ipv6_packets++;}
 int ipv6_enabled(void) {return 0;}
+int ipv6_loopback_pending(void) {return 0;}
 int ipv6_source(const ip6_t* d,ip6_t* s) {(void)d;(void)s;return NET_ERR_NOTREADY;}
 int ipv6_send(const ip6_t* s,const ip6_t* d,uint8_t p,const void* b,uint32_t n) {(void)s;(void)d;(void)p;(void)b;(void)n;return NET_ERR_NOTREADY;}
 uint16_t ip6_checksum(const ip6_t* s,const ip6_t* d,uint8_t p,const void* b,uint32_t n) {(void)s;(void)d;(void)p;(void)b;(void)n;return 0;}

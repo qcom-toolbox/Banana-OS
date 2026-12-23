@@ -30,14 +30,26 @@ selftest ipv6 example.com 80
 
 HTTP/HTTPS clients (including Browser and SDK apps) accept bracketed IPv6
 literals. By default they try IPv4, then IPv6 if enabled; `curl -4` / `-6`
-and `wget -4` / `-6` force a family. Existing server commands still listen on
-IPv4; the TCP layer exposes a separate `tcp_listen6()` API.
+and `wget -4` / `-6` force a family.
+
+Programs have IPv6 sockets as on Linux (`kernel/usock.c`): TCP, UDP and
+ICMPv6 echo (`ping -6`), `::ffff:a.b.c.d` for IPv4 over an IPv6 socket, and
+`IPV6_V6ONLY`. A server that listens on `::` takes both families - `sshd` and
+`httpd` do when IPv6 is on as they start; one that listens on `127.0.0.1` or
+`::1` is only reached from this computer. With IPv6 off, `socket(AF_INET6)`
+fails with `EAFNOSUPPORT`, which makes programs use IPv4. `getaddrinfo` asks
+for IPv6 addresses only when the network gives this computer one that goes
+further than its own link, and puts them first only when that is an Internet
+address (2000::/3); name servers come from `/etc/resolv.conf`, else from the
+network (`/proc/net/pnp`). `/proc/net/if_inet6` lists the addresses. The
+firewall applies to both families.
 
 Current limits: no IPv6 fragment reassembly, source fragmentation, or path-MTU
 discovery. TCP uses a 1220-byte MSS and UDP allows 1232 data bytes so packets
 fit the 1280-byte IPv6 minimum MTU. AAAA DNS uses an advertised IPv6 resolver
-when available, or the configured IPv4 DNS server. DNS replies truncated for
-TCP fallback are not supported. Local tests exercise packet validation,
+when available, or the configured IPv4 DNS server. The kernel's own resolver
+does not ask again over TCP when a reply is cut short;
+`getaddrinfo` does for IPv6 addresses. Local tests exercise packet validation,
 checksums, transport data/close, and toggle restoration; optional host tests
 require an actual IPv6 route.
 

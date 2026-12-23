@@ -354,7 +354,7 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
    - `install`, `update`, `repair`, `checkmedium` (`apps/setup`): the
      questions and the words are the program's, the disk work stays in the
      kernel, started and followed through `/proc/setup` (`kernel/setupctl.c`);
-   - still functions of the kernel's (`apps/kcmd`): `adb`, `fastboot`, `ping6`
+   - still functions of the kernel's (`apps/kcmd`): `adb`, `fastboot`
      and the kernel's own tests (`selftest`, `kptest`, `fstest`, `crashtest`,
      `cryptotest`).
    The kernel's small shell stays for repairs, with what those need.

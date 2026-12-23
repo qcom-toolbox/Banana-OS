@@ -24,6 +24,8 @@ void ipv6_rx(const uint8_t* p, uint32_t len);
 void ipv6_network_changed(void);
 void ipv6_timer(void);                      /* every ~10 ms (net_poll) */
 void ipv6_loopback_drain(void);
+int  ipv6_loopback_pending(void);
+int  ipv6_is_ours(const ip6_t* ip);         /* one of this machine's addresses, ::1 included */
 int ipv6_source(const ip6_t* dst, ip6_t* src); /* NET_OK or NET_ERR_* */
 int ipv6_send(const ip6_t* src, const ip6_t* dst, uint8_t proto, const void* data, uint32_t len);
 uint16_t ip6_checksum(const ip6_t* src, const ip6_t* dst, uint8_t proto, const void* data, uint32_t len);
@@ -32,6 +34,7 @@ int ip6_is_loopback(const ip6_t* ip);
 typedef void (*udp6_handler_t)(const ip6_t* src, uint16_t sport, const uint8_t* data, uint32_t len, void* ctx);
 int udp6_bind(uint16_t port, udp6_handler_t handler, void* ctx);
 void udp6_unbind(uint16_t port);
+void udp6_bind_only(uint16_t port, const ip6_t* ip);
 uint16_t udp6_ephemeral_port(void);
 int udp6_send(const ip6_t* dst, uint16_t sport, uint16_t dport, const void* data, uint32_t len);
 void udp6_rx(const ip6_t* src, const ip6_t* dst, const uint8_t* data, uint32_t len);
@@ -45,6 +48,13 @@ int  ipv6_dns(ip6_t* out);
 
 int  ip6_parse(const char* s, ip6_t* out);  /* 1 if valid */
 void ip6_format(const ip6_t* a, char* out, int cap);   /* compressed (RFC 5952) */
+
+/* echo sockets (kernel/usock.c: ping -6), as net/icmp.c has them: whole ICMPv6
+ * echo replies with this identifier go to h */
+typedef void (*icmp6_sock_handler_t)(const ip6_t* src, const uint8_t* msg, uint32_t len, uint8_t hops, void* ctx);
+int  icmp6_sock_bind(uint16_t id, icmp6_sock_handler_t h, void* ctx);     /* 0, -1: taken */
+void icmp6_sock_unbind(uint16_t id);
+int  icmp6_sock_send(const ip6_t* dst, uint16_t id, const uint8_t* msg, uint32_t len);   /* NET_OK... */
 
 /* ping6 */
 int  ipv6_echo_send(const ip6_t* dst, uint16_t id, uint16_t seq, uint32_t data_len);   /* NET_OK... */

@@ -113,6 +113,8 @@ struct tcp_conn {
 struct tcp_listener {
     int      used, ipv6;
     uint16_t port;
+    ip4_t    ip;                         /* only for this address of ours (0, ::: any) */
+    ip6_t    ip6;
 };
 
 #define SB(c) ((c)->sbuf + (c)->sb_off)
@@ -619,11 +621,17 @@ static tcp_conn_t* conn_alloc(void) {
 /* A SYN for a port somebody listens on: answer with SYN-ACK. The
  * connection waits in SYN_RCVD for the final ACK, then in the listener's
  * queue for tcp_accept(). Returns 0 if nobody listens on that port. */
-static int passive_open(ip4_t src, const ip6_t* src6, const ip6_t* dst6, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t wnd,
+static int listens_at(const tcp_listener_t* l, ip4_t dst, const ip6_t* dst6) {
+    static const ip6_t any6;
+    if (l->ipv6 != (dst6 != NULL)) return 0;
+    return dst6 ? !memcmp(&l->ip6, &any6, 16) || !memcmp(&l->ip6, dst6, 16) : !l->ip || l->ip == dst;
+}
+
+static int passive_open(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t wnd,
                         const uint8_t* seg, uint32_t hl) {
     tcp_listener_t* l = NULL;
     for (int i = 0; i < TCP_MAX_LISTEN; i++)
-        if (g_listeners[i].used && g_listeners[i].ipv6 == (src6 != NULL) && g_listeners[i].port == dport) { l = &g_listeners[i]; break; }
+        if (g_listeners[i].used && g_listeners[i].port == dport && listens_at(&g_listeners[i], dst, dst6)) { l = &g_listeners[i]; break; }
     if (!l) return 0;
     int pending = 0;
     for (int i = 0; i < TCP_MAX_CONN; i++)
@@ -681,7 +689,7 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
             (src6 ? (!memcmp(&k->rip6, src6, 16) && !memcmp(&k->lip6, dst6, 16)) : k->rip == src)) { c = k; break; }
     }
     if (!c) {
-        if ((flags & (F_SYN | F_ACK | F_RST)) == F_SYN && passive_open(src, src6, dst6, sport, dport, seq, wnd, seg, hl))
+        if ((flags & (F_SYN | F_ACK | F_RST)) == F_SYN && passive_open(src, dst, src6, dst6, sport, dport, seq, wnd, seg, hl))
             return;
         send_reset_for(src, src6, dst6, sport, dport, seq, ack, flags, dlen);
         return;
@@ -1077,6 +1085,8 @@ int tcp_row(int i, tcp_row_t* r) {
         if (!l->used) return 0;
         r->listening = 1;
         r->ipv6 = l->ipv6;
+        r->lip = l->ip;
+        r->lip6 = l->ip6;
         r->lport = l->port;
         return 1;
     }
@@ -1138,6 +1148,8 @@ static tcp_listener_t* listen_on(uint16_t port, int ipv6, int* err) {
         g_listeners[i].used = 1;
         g_listeners[i].port = port;
         g_listeners[i].ipv6 = ipv6;
+        g_listeners[i].ip = 0;
+        memset(&g_listeners[i].ip6, 0, sizeof(ip6_t));
         *err = NET_OK;
         return &g_listeners[i];
     }
@@ -1148,15 +1160,25 @@ static tcp_listener_t* listen_on(uint16_t port, int ipv6, int* err) {
 tcp_listener_t* tcp_listen(uint16_t port, int* err) { NET_GUARD; return listen_on(port, 0, err); }
 tcp_listener_t* tcp_listen6(uint16_t port, int* err) { NET_GUARD; return listen_on(port, 1, err); }
 
-tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) {
+void tcp_listen_only(tcp_listener_t* l, ip4_t ip, const ip6_t* ip6) {
     NET_GUARD;
-    if (!l || !l->used) return NULL;
+    l->ip = ip;
+    if (ip6) l->ip6 = *ip6;
+}
+
+tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) { return tcp_accept2(l, NULL, timeout_ms); }
+
+tcp_conn_t* tcp_accept2(tcp_listener_t* l, tcp_listener_t* l2, uint32_t timeout_ms) {
+    NET_GUARD;
+    if (l && !l->used) l = NULL;
+    if (l2 && !l2->used) l2 = NULL;
+    if (!l && !l2) return NULL;
     uint32_t start = timer_ms();
     for (;;) {
         uint32_t gen = kpipe_generation();      /* (before looking: net_wait_gen) */
         for (int i = 0; i < TCP_MAX_CONN; i++) {
             tcp_conn_t* c = &g_conns[i];
-            if (c->used && c->listener == l &&
+            if (c->used && c->listener && (c->listener == l || c->listener == l2) &&
                 (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT)) {
                 c->listener = NULL;             /* the caller owns it now */
                 return c;
@@ -1240,6 +1262,7 @@ int tcp_pending(const tcp_listener_t* l) {
 }
 
 uint16_t tcp_local_port(const tcp_conn_t* c) { return c->lport; }
+int tcp_local6(const tcp_conn_t* c, ip6_t* ip) { if (!c->ipv6) return 0; *ip = c->lip6; return 1; }
 
 void tcp_info(const tcp_conn_t* c, tcp_info_t* i) {
     NET_GUARD;

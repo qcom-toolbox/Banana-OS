@@ -2048,38 +2048,149 @@ index a4d2c8f..2a2da2d 100644
  }
  
 diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
-index 7febd68..7adc1b5 100644
+index 7febd68..b30dcb3 100644
 --- a/options/posix/generic/lookup.cpp
 +++ b/options/posix/generic/lookup.cpp
-@@ -74,8 +74,23 @@ static frg::string<MemoryAllocator> read_dns_name(char *buf, char *&it) {
+@@ -13,6 +13,8 @@
+ #include <unistd.h>
+ #include <stdio.h>
+ #include <ctype.h>
++#include <stdlib.h>
++#include <net/if.h>
+ #include <poll.h>
+ #include <frg/scope_exit.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+@@ -74,8 +76,38 @@ static frg::string<MemoryAllocator> read_dns_name(char *buf, char *&it) {
  	return res;
  }
  
 +extern "C" [[gnu::weak]] int __banana_resolve4(const char *name, unsigned char *ip);
++extern "C" [[gnu::weak]] int __banana_resolve6(const char *name, unsigned char (*ip)[16], int max, int any, int *first);
++extern "C" [[gnu::weak]] int __banana_name_of(int family, const unsigned char *addr, char *name, size_t cap);
 +
  int lookup_name_dns(struct lookup_result &buf, const char *name,
  		frg::string<MemoryAllocator> &canon_name, int family) {
 +	// Banana OS: the system's resolver (DNS, localhost, this host's name)
 +	if (__banana_resolve4) {
-+		unsigned char ip[4];
-+		if (family == AF_INET6 || __banana_resolve4(name, ip) != 0)
++		constexpr int max6 = 8;
++		unsigned char ip4[4], ip6[max6][16];
++		int first6 = 0, n6 = 0;
++		bool have4 = family != AF_INET6 && __banana_resolve4(name, ip4) == 0;
++		if (family != AF_INET && __banana_resolve6)
++			n6 = __banana_resolve6(name, ip6, max6, family == AF_UNSPEC, &first6);
++		if (!have4 && !n6)
 +			return -EAI_NONAME;
-+		struct dns_addr_buf addr_buf;
-+		addr_buf.family = AF_INET;
-+		memcpy(addr_buf.addr, ip, 4);
 +		canon_name = frg::string<MemoryAllocator>{name, getAllocator()};
-+		addr_buf.name = canon_name;
-+		buf.buf.push_back(addr_buf);
-+		return 1;
++		auto add = [&](int fam, const unsigned char *ip, size_t len) {
++			struct dns_addr_buf addr_buf;
++			addr_buf.family = fam;
++			memcpy(addr_buf.addr, ip, len);
++			addr_buf.name = canon_name;
++			buf.buf.push_back(addr_buf);
++		};
++		if (have4 && !first6)
++			add(AF_INET, ip4, 4);
++		for (int i = 0; i < n6; i++)
++			add(AF_INET6, ip6[i], 16);
++		if (have4 && first6)
++			add(AF_INET, ip4, 4);
++		return buf.buf.size();
 +	}
  	frg::string<MemoryAllocator> request{getAllocator()};
  
  	int num_q = 1;
+@@ -241,6 +273,8 @@ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ }
+ 
+ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
++	if (__banana_name_of)
++		return __banana_name_of(family, addr.data(), name.data(), name.size());
+ 	frg::string<MemoryAllocator> request{getAllocator()};
+ 
+ 	int num_q = 1;
+@@ -471,7 +505,7 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
+ 			case ENOENT:
+ 			case ENOTDIR:
+ 			case EACCES:
+-				return -EAI_SERVICE;
++				return 0; // (no such file: the name servers know, or nobody)
+ 			default:
+ 				return -EAI_SYSTEM;
+ 		}
+@@ -499,7 +533,7 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
+ 			*pos++ = '\n';
+ 			*pos = '\0';
+ 		}
+-		if (strncmp(line, addr_str, addr_str_len))
++		if (strncmp(line, addr_str, addr_str_len) || !isspace(line[addr_str_len]))
+ 			continue;
+ 
+ 		for (pos = line + addr_str_len + 1; isspace(*pos); pos++);
+@@ -508,12 +542,16 @@ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int f
+ 		char *end = pos;
+ 
+ 		size_t size = end - begin;
+-		if (size >= name.size())
++		if (size >= name.size()) {
++			fclose(file);
+ 			return -EAI_OVERFLOW;
++		}
+ 		std::copy(begin, end, name.data());
+ 		name.data()[size] = '\0';
++		fclose(file);
+ 		return 1;
+ 	}
++	fclose(file);
+ 	return 0;
+ }
+ 
+@@ -561,6 +599,19 @@ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
+ }
+ 
+ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
++	// fe80::1%eth0, fe80::1%2: an address and the interface it is on
++	char bare[INET6_ADDRSTRLEN];
++	unsigned int scope = 0;
++	const char *zone = family == AF_INET ? nullptr : strchr(name, '%');
++	if (zone && zone[1] && size_t(zone - name) < sizeof(bare)) {
++		char *end;
++		scope = isdigit(zone[1]) ? strtoul(zone + 1, &end, 10) : if_nametoindex(zone + 1);
++		if (!scope || (isdigit(zone[1]) && *end))
++			return -EAI_NONAME;
++		memcpy(bare, name, zone - name);
++		bare[zone - name] = 0;
++		name = bare;
++	}
+ 	if (family == AF_INET) {
+ 		in_addr_t addr = 0;
+ 		int res = inet_pton(AF_INET, name, &addr);
+@@ -586,6 +637,7 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+ 		struct dns_addr_buf addr_buf;
+ 		addr_buf.family = AF_INET6;
+ 		memcpy(&addr_buf.addr, &addr, 16);
++		addr_buf.scope = scope;
+ 
+ 		buf.buf.push_back(addr_buf);
+ 		return 1;
+@@ -613,6 +665,7 @@ int lookup_name_ip(struct lookup_result &buf, const char *name, int family) {
+ 	struct dns_addr_buf addr_buf;
+ 	addr_buf.family = AF_INET6;
+ 	memcpy(&addr_buf.addr, &addr6, 16);
++	addr_buf.scope = scope;
+ 
+ 	buf.buf.push_back(addr_buf);
+ 	return 1;
 diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
-index 198b2ad..2b05060 100644
+index 198b2ad..951d20c 100644
 --- a/options/posix/generic/netdb.cpp
 +++ b/options/posix/generic/netdb.cpp
-@@ -38,6 +38,30 @@ void openProtoFd(int stayopen) {
+@@ -1,4 +1,5 @@
+ #include <netdb.h>
++#include <net/if.h>
+ #include <bits/ensure.h>
+ 
+ #include <mlibc/all-sysdeps.hpp>
+@@ -38,6 +39,30 @@ void openProtoFd(int stayopen) {
  	}
  }
  
@@ -2110,7 +2221,7 @@ index 198b2ad..2b05060 100644
  void resetProtoentStorage() {
  	if (protoentStorage.p_name) {
  		free(protoentStorage.p_name);
-@@ -211,8 +235,23 @@ void freeaddrinfo(struct addrinfo *ptr) {
+@@ -211,8 +236,23 @@ void freeaddrinfo(struct addrinfo *ptr) {
  }
  
  const char *gai_strerror(int code) {
@@ -2136,7 +2247,51 @@ index 198b2ad..2b05060 100644
  	return buffer;
  }
  
-@@ -529,7 +568,7 @@ struct protoent *getprotobyname(const char *name) {
+@@ -326,6 +366,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 					out[k].sa.sin6.sin6_port = htons(serv_buf[j].port);
+ 					out[k].sa.sin6.sin6_family = AF_INET6;
+ 					memcpy(&out[k].sa.sin6.sin6_addr, addr_buf.buf[i].addr, 16);
++					out[k].sa.sin6.sin6_scope_id = addr_buf.buf[i].scope;
+ 					break;
+ 			}
+ 		}
+@@ -361,7 +402,6 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+ 			break;
+ 		}
+ 		case AF_INET6: {
+-			mlibc::infoLogger() << "getnameinfo(): ipv6 is not fully supported in this function" << frg::endlog;
+ 			if (addr_len < sizeof(struct sockaddr_in6))
+ 				return EAI_FAMILY;
+ 			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
+@@ -394,6 +434,16 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+ 						return EAI_FAIL;
+ 				}
+ 			}
++			// a link-local address says on which interface: fe80::1%eth0
++			if (family == AF_INET6 && addr_array[0] == 0xfe && (addr_array[1] & 0xc0) == 0x80) {
++				unsigned int scope = reinterpret_cast<const struct sockaddr_in6 *>(addr)->sin6_scope_id;
++				char zone[IF_NAMESIZE] = "";
++				if (scope && ((flags & NI_NUMERICSCOPE) || !if_indextoname(scope, zone)))
++					snprintf(zone, sizeof(zone), "%u", scope);
++				size_t used = strlen(host);
++				if (zone[0] && used + strlen(zone) + 2 <= host_len)
++					snprintf(host + used, host_len - used, "%%%s", zone);
++			}
+ 		}
+ 
+ 		if (res < 0)
+@@ -445,8 +495,8 @@ struct hostent *gethostbyname(const char *name) {
+ 	frg::string<MemoryAllocator> canon{getAllocator()};
+ 	int ret = 0;
+ 	if ((ret = mlibc::lookup_name_ip(buf, name, AF_INET)) <= 0)
+-		if ((ret = mlibc::lookup_name_hosts(buf, name, canon, AF_UNSPEC)) <= 0)
+-			ret = mlibc::lookup_name_dns(buf, name, canon, AF_UNSPEC);
++		if ((ret = mlibc::lookup_name_hosts(buf, name, canon, AF_INET)) <= 0)
++			ret = mlibc::lookup_name_dns(buf, name, canon, AF_INET);
+ 	if (ret <= 0) {
+ 		h_errno = HOST_NOT_FOUND;
+ 		return nullptr;
+@@ -529,7 +579,7 @@ struct protoent *getprotobyname(const char *name) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -2145,7 +2300,7 @@ index 198b2ad..2b05060 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
-@@ -550,7 +589,7 @@ struct protoent *getprotobynumber(int num) {
+@@ -550,7 +600,7 @@ struct protoent *getprotobynumber(int num) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -2292,6 +2447,66 @@ index a8ae649..b9627ab 100644
  	}
  	return const_cast<char *>(s);
  }
+diff --git a/options/posix/generic/services.cpp b/options/posix/generic/services.cpp
+index 2db9ba2..1e49f94 100644
+--- a/options/posix/generic/services.cpp
++++ b/options/posix/generic/services.cpp
+@@ -31,6 +31,37 @@ static int parse_rest(service_buf &buf, char *end, int proto) {
+ 	return 1;
+ }
+ 
++// Banana OS: no /etc/services on the system: the usual ones, built in
++struct BuiltinService { const char *name; int port, protos; }; // protos: 1 TCP, 2 UDP
++constexpr BuiltinService builtinServices[] = {
++	{"echo", 7, 3}, {"discard", 9, 3}, {"daytime", 13, 1}, {"ftp-data", 20, 1}, {"ftp", 21, 1}, {"ssh", 22, 1},
++	{"telnet", 23, 1}, {"smtp", 25, 1}, {"time", 37, 3}, {"whois", 43, 1}, {"domain", 53, 3}, {"bootps", 67, 2},
++	{"bootpc", 68, 2}, {"tftp", 69, 2}, {"gopher", 70, 1}, {"finger", 79, 1}, {"http", 80, 1}, {"pop3", 110, 1},
++	{"nntp", 119, 1}, {"ntp", 123, 2}, {"imap2", 143, 1}, {"snmp", 161, 3}, {"irc", 194, 3}, {"ldap", 389, 3},
++	{"https", 443, 3}, {"submissions", 465, 1}, {"syslog", 514, 2}, {"submission", 587, 1}, {"ldaps", 636, 3},
++	{"imaps", 993, 1}, {"pop3s", 995, 1}, {"mysql", 3306, 1}, {"ms-wbt-server", 3389, 1}, {"svn", 3690, 1},
++	{"mdns", 5353, 2}, {"postgresql", 5432, 1}, {"http-alt", 8080, 3}, {"git", 9418, 1},
++};
++
++static int builtin_services(service_result &buf, const char *name, int proto, int port) {
++	for (auto &s : builtinServices) {
++		if (name ? strcmp(name, s.name) : s.port != port)
++			continue;
++		for (int k = 1; k <= 2; k++) {
++			int p = k == 1 ? IPPROTO_TCP : IPPROTO_UDP;
++			if (!(s.protos & k) || ((proto == IPPROTO_TCP || proto == IPPROTO_UDP) && proto != p))
++				continue;
++			struct service_buf sbuf = {};
++			sbuf.port = s.port;
++			sbuf.name = frg::string<MemoryAllocator>(s.name, getAllocator());
++			sbuf.protocol = p;
++			sbuf.socktype = k == 1 ? SOCK_STREAM : SOCK_DGRAM;
++			buf.push_back(std::move(sbuf));
++		}
++	}
++	return buf.size();
++}
++
+ static int lookup_serv_file_port(service_result &buf, int proto, int port) {
+ 	auto file = fopen(_PATH_SERVICES, "r");
+ 	if (!file) {
+@@ -38,7 +69,7 @@ static int lookup_serv_file_port(service_result &buf, int proto, int port) {
+ 			case ENOENT:
+ 			case ENOTDIR:
+ 			case EACCES:
+-				return -EAI_SERVICE;
++				return builtin_services(buf, nullptr, proto, port);
+ 			default:
+ 				return -EAI_SYSTEM;
+ 		}
+@@ -102,6 +133,8 @@ static int lookup_serv_file_name(service_result &buf, const char *name,
+ 			case ENOENT:
+ 			case ENOTDIR:
+ 			case EACCES:
++				if (int n = builtin_services(buf, name, proto, 0); n)
++					return n;
+ 				return -EAI_SERVICE;
+ 			default:
+ 				return -EAI_SYSTEM;
 diff --git a/options/posix/generic/sys-mman.cpp b/options/posix/generic/sys-mman.cpp
 index 93b546f..31684ed 100644
 --- a/options/posix/generic/sys-mman.cpp
@@ -2366,6 +2581,31 @@ index 1810415..7d0a5ee 100644
  			return 8;
  		default:
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf() call is not implemented, number: " << number << "\e[39m" << frg::endlog;
+diff --git a/options/posix/include/mlibc/lookup.hpp b/options/posix/include/mlibc/lookup.hpp
+index a64805a..665003f 100644
+--- a/options/posix/include/mlibc/lookup.hpp
++++ b/options/posix/include/mlibc/lookup.hpp
+@@ -18,6 +18,7 @@ struct dns_addr_buf {
+ 	frg::string<MemoryAllocator> name;
+ 	int family;
+ 	uint8_t addr[16];
++	uint32_t scope = 0; // the interface of a link-local IPv6 address (%eth0)
+ };
+ 
+ struct lookup_result {
+diff --git a/options/posix/include/netdb.h b/options/posix/include/netdb.h
+index c4cfded..aa05a41 100644
+--- a/options/posix/include/netdb.h
++++ b/options/posix/include/netdb.h
+@@ -23,7 +23,7 @@
+ #define NI_NUMERICSCOPE 0x08
+ #define NI_DGRAM 0x10
+ 
+-#define NI_NUMERICSERV 2
++#define NI_NUMERICSERV 0x40
+ 
+ #if defined(_GNU_SOURCE)
+ #define NI_IDN 32
 diff --git a/options/posix/include/termios.h b/options/posix/include/termios.h
 index 41381e8..5a84531 100644
 --- a/options/posix/include/termios.h

@@ -352,23 +352,6 @@ int Sysdeps<Sysinfo>::operator()(struct sysinfo *i) {
 	return 0;
 }
 
-// the interface addresses: the loopback's (the card's: getaddrinfo) - kept
-// here, so freeifaddrs has nothing to free
-int Sysdeps<Getifaddrs>::operator()(struct ifaddrs **out) {
-	static struct sockaddr_in addr, mask;
-	static char name[] = "lo";
-	static struct ifaddrs lo;
-	addr.sin_family = mask.sin_family = AF_INET;
-	addr.sin_addr.s_addr = 0x0100007f;               // 127.0.0.1, network order
-	mask.sin_addr.s_addr = 0x000000ff;               // 255.0.0.0
-	lo.ifa_name = name;
-	lo.ifa_flags = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
-	lo.ifa_addr = (struct sockaddr *)&addr;
-	lo.ifa_netmask = (struct sockaddr *)&mask;
-	*out = &lo;
-	return 0;
-}
-
 // -- the network interfaces by name: lo (1), eth0 (2)
 
 int Sysdeps<IfNametoindex>::operator()(const char *name, unsigned int *ret) {

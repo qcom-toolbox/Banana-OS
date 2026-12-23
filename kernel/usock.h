@@ -6,9 +6,12 @@
 
 /*
  * BSD sockets for apps (kernel/app.c keeps them in an app's file
- * descriptors): TCP and UDP over IPv4, the loopback included, on the
- * stack of net/. Addresses are Linux's struct sockaddr_in, constants
- * Linux's values, errors negative errno numbers (-ECONNREFUSED...).
+ * descriptors): TCP, UDP and echo sockets over IPv4 and IPv6, the loopback
+ * included, on the stack of net/. Addresses are Linux's struct sockaddr_in
+ * and sockaddr_in6 (an AF_INET6 socket carries IPv4 too, as ::ffff:a.b.c.d,
+ * unless IPV6_V6ONLY is set), constants Linux's values, errors negative
+ * errno numbers (-ECONNREFUSED...). With IPv6 off, AF_INET6 is refused
+ * (-EAFNOSUPPORT) and programs use IPv4.
  *
  * The calls that wait (connect, accept, recv, send) wait in short steps,
  * calling the wait callback between them: it lets the app be stopped

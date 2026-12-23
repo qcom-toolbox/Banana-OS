@@ -948,10 +948,10 @@ its C files. Its meson build would only pick the options set in the port.
 - the classic BPF filter structures.
 
 They stay in the port, so the SDK's headers, and every other port built
-from them, are unchanged. Its IPv6 half (`ping6_common.c`, `node_info.c`)
-is replaced by `ping6_banana.c`: apps have no IPv6 sockets yet, so
-`ping -6` says "Address family not supported" (exit 2). The kernel's
-`ping6` stays.
+from them, are unchanged (built with mlibc, the port needs none of it). Its
+IPv6 half is iputils' own too: `ping -6` and `ping6` use the same echo
+sockets over ICMPv6 (`socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6)`); with
+IPv6 off they say "Address family not supported" (exit 2).
 
 The kernel gained ICMP echo sockets, Linux's "ping sockets":
 `socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`, for any user, no rights:

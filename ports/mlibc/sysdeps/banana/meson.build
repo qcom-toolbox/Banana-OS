@@ -31,6 +31,7 @@ libc_sources += files(
 	'generic/signals.cpp',
 	'generic/misc.cpp',
 	'generic/sockets.cpp',
+	'generic/resolve.cpp',
 	'generic/ufd.cpp',
 	# (build.sh: from extra/)
 	'generic/extra_iconv.c',
