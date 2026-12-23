@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`adb` and `fastboot` are ordinary programs** (64-bit): the kernel only passes the phone's bytes. They now say with their exit status whether it worked, copy files of any size without holding them in memory, take a script (`adb shell < script`), and know `adb exec-out` (`adb exec-out screencap -p > screen.png`) and `adb wait-for-device`.
 - **Programs can use IPv6** (64-bit; when IPv6 is on): `ssh`, `sshd`, `httpd`, `bash`'s `/dev/tcp` and what is built with mlibc connect and listen over both, and look up IPv6 addresses. `ping -6` and `ping6` are iputils' own.
 - **A server that listens on 127.0.0.1 is only reachable from this computer**: it also answered at the network's address.
 - **Names for ports and addresses in programs**: `https` or `ssh` in place of a port number, and an address's name, work in programs built with mlibc.

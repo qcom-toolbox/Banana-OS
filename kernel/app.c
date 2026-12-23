@@ -63,6 +63,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "upage.h"
 #include "usock.h"
 #include "../shell/shell.h"
+#include "../usb/adbdev.h"
 #include "kfile.h"
 #include "kshm.h"
 #include "pty.h"
@@ -979,6 +980,32 @@ static uint32_t mem_claim(kfile_t* f, uint32_t* n) {
     }
 }
 
+#ifdef __x86_64__
+static int sig_waiting(app_proc_t* p);
+/* a phone's adb or fastboot interface (/dev/usb/androidN): what one transfer
+ * brought, or all of a write */
+static long phone_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
+    uint32_t done = 0;
+    if (!len) return 0;
+    for (;;) {
+        int h = adbdev_of(f->dev);
+        if (h < 0) return done ? (long)done : -19;       /* ENODEV: unplugged */
+        if (wr) {
+            uint32_t c = len - done > 65536 ? 65536 : len - done;
+            if (adbdev_write(h, (const uint8_t*)buf + done, c) < 0) return adbdev_of(f->dev) < 0 ? -19 : -5;
+            if ((done += c) == len) return (long)done;
+        } else {
+            int r = adbdev_read(h, buf, len, f->flags & KF_NONBLOCK ? 0 : 20);
+            if (r > 0) return r;
+            if (r < 0) return adbdev_of(f->dev) < 0 ? -19 : -5;
+            if (f->flags & KF_NONBLOCK) return -11;
+        }
+        if (sig_waiting(p)) return done ? (long)done : -4;
+        breathe(p, 0);
+    }
+}
+#endif
+
 static long a_read(int fd, void* buf, unsigned long len) {
     app_proc_t* p = cur();
     HOLD(f, fd);
@@ -992,6 +1019,9 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_PTS:  return pts_read(p, f, buf, n32);
     case KF_PTM:  return ptm_read(p, f, buf, n32);
     case KF_DEV:  return dev_read(f, buf, n32);
+#ifdef __x86_64__
+    case KF_PHONE: return phone_io(p, f, buf, n32, 0);
+#endif
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
         uint32_t at = mem_claim(f, &n32);
@@ -1025,6 +1055,9 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_PTS:  return pts_write(p, f, buf, n32);
     case KF_PTM:  return ptm_write(p, f, buf, n32);
     case KF_DEV:  return dev_write(f, n32);
+#ifdef __x86_64__
+    case KF_PHONE: return phone_io(p, f, (void*)buf, n32, 1);
+#endif
     case KF_DIR:  return -9;
     case KF_MEM: {
         if (!(f->flags & KF_WRITE) || !f->path) return -9;
@@ -1217,13 +1250,14 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
     o->size = f->type == KF_FILE ? fs_file_info(f->fidx)->size : f->type == KF_MEM ? f->mem_len : f->type == KF_PIPE ? (unsigned)kpipe_nread(f)
             : f->type == KF_PTM || f->type == KF_PTS ? (unsigned)tty_num(f->pty) : f->type == KF_DEV ? (unsigned)f->dev : 0;
 #ifdef __x86_64__
+    if (f->type == KF_PHONE) o->size = 16 + (unsigned)f->dev % ADBDEV_MAX;
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -1520,6 +1554,12 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             else if (f->type == KF_SOCK) { r = usock_poll(f->sock, ev); socks = 1; }
             else if (f->type == KF_PIPE) r = kpipe_poll(f, ev);
             else if (f->type == KF_PTM || f->type == KF_PTS) r = pty_poll(f->pty, f->type == KF_PTM, ev);
+#ifdef __x86_64__
+            else if (f->type == KF_PHONE) {
+                int h = adbdev_of(f->dev), in = h < 0 ? -1 : adbdev_ready(h);
+                r = in < 0 ? KF_POLLERR | KF_POLLHUP : APOLLOUT | (in ? APOLLIN : 0);
+            }
+#endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
             r &= ev | KF_POLLERR | KF_POLLHUP | APOLLNVAL;
@@ -6281,6 +6321,15 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         return pts_open(p, t, flags | (p->ctty ? BANANA_O_NOCTTY : 0));
     }
 #ifdef __x86_64__
+    if (!strncmp(n, "usb/android", 11) && n[11] >= '0' && n[11] <= '9' && !n[12]) {      /* a phone (adb, fastboot): root, or who sits at the computer */
+        if (p->cred.uid != UID_ROOT && p->cred.uid != session_uid()) return -13;
+        int h = adbdev_claim(n[11] - '0');
+        if (h < 0) return h;
+        kfile_t* f = kfile_new(KF_PHONE, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { adbdev_release(h); return -12; }
+        f->dev = h;
+        return fd_install(p, f, 0, 0);
+    }
     if (!strncmp(n, "tty", 3) && n[3]) {                /* the consoles: tty1..6, tty0, ttyS0 (kernel/vcons.c) */
         pty_t* t = vcons_tty(n);
         if (!t) return -6;                               /* ENXIO */

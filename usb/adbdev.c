@@ -26,6 +26,8 @@ typedef struct {
     uint8_t*      txbuf;
     uint32_t      have, at;              /* bytes of rxbuf not handed out yet */
     adbdev_info_t info;
+    int           plugged;               /* counts what was plugged in here (a handle's upper part) */
+    volatile int  claimed;               /* a program has it open */
 } adev_t;
 
 static adev_t g_dev[ADBDEV_MAX];
@@ -83,6 +85,8 @@ static int ad_attach(usb_device_t* d) {
     a->ep_out = s.out.bEndpointAddress;
     a->rx_on = 0;
     a->have = a->at = 0;
+    a->plugged++;
+    a->claimed = 0;
     memset(&a->info, 0, sizeof(a->info));
     a->info.kind = s.kind;
     a->info.vid = d->desc.idVendor;
@@ -148,6 +152,7 @@ int adbdev_write(int h, const void* buf, uint32_t len) {
     adev_t* a = &g_dev[h];
     const uint8_t* p = (const uint8_t*)buf;
     uint32_t done = 0;
+    if (a->tx.dev == a->dev && a->tx.status == USB_XFER_PENDING) return -1;     /* (one that timed out: still the controller's) */
     while (done < len) {
         uint32_t c = len - done > CHUNK ? CHUNK : len - done;
         memcpy(a->txbuf, p + done, c);
@@ -167,19 +172,23 @@ int adbdev_write(int h, const void* buf, uint32_t len) {
     return (int)len;
 }
 
+static int ask(adev_t* a) {
+    if (a->rx_on) return 0;
+    memset(&a->rx, 0, sizeof(a->rx));
+    a->rx.dev = a->dev;
+    a->rx.ep = a->ep_in;
+    a->rx.buf = a->rxbuf;
+    a->rx.len = CHUNK;
+    if (usb_submit(&a->rx) != 0) return -1;
+    a->rx_on = 1;
+    return 0;
+}
+
 int adbdev_read(int h, void* buf, uint32_t len, uint32_t timeout_ms) {
     if (!adbdev_present(h)) return -1;
     adev_t* a = &g_dev[h];
     if (a->have == 0) {
-        if (!a->rx_on) {
-            memset(&a->rx, 0, sizeof(a->rx));
-            a->rx.dev = a->dev;
-            a->rx.ep = a->ep_in;
-            a->rx.buf = a->rxbuf;
-            a->rx.len = CHUNK;
-            if (usb_submit(&a->rx) != 0) return -1;
-            a->rx_on = 1;
-        }
+        if (ask(a) < 0) return -1;
         int r = wait_xfer(a, &a->rx, timeout_ms);
         if (r < 0) return -1;
         if (r == 0) return 0;
@@ -199,3 +208,44 @@ int adbdev_read(int h, void* buf, uint32_t len, uint32_t timeout_ms) {
 void adbdev_flush_input(int h) {
     if (h >= 0 && h < ADBDEV_MAX) g_dev[h].have = 0;
 }
+
+/* ── programs (/dev/usb/androidN) ─────────────────────────────────── */
+
+#ifdef __x86_64__
+int adbdev_claim(int n) {
+    if (n < 0 || n >= ADBDEV_MAX || !adbdev_present(n)) return -19;
+    if (__sync_lock_test_and_set(&g_dev[n].claimed, 1)) return -16;
+    adbdev_flush_input(n);
+    return (g_dev[n].plugged & 0xFFFFFF) * ADBDEV_MAX + n;
+}
+
+int adbdev_of(int handle) {
+    int n = handle % ADBDEV_MAX;
+    return handle >= 0 && (g_dev[n].plugged & 0xFFFFFF) == handle / ADBDEV_MAX && adbdev_present(n) ? n : -1;
+}
+
+void adbdev_release(int handle) {
+    int n = handle % ADBDEV_MAX;
+    if (handle >= 0 && (g_dev[n].plugged & 0xFFFFFF) == handle / ADBDEV_MAX) __sync_lock_release(&g_dev[n].claimed);
+}
+
+int adbdev_ready(int h) {
+    if (!adbdev_present(h)) return -1;
+    adev_t* a = &g_dev[h];
+    if (a->have) return 1;
+    if (ask(a) < 0) return -1;
+    if (a->rx.status == USB_XFER_PENDING) a->dev->hc->ops->poll(a->dev->hc);
+    return a->rx.status != USB_XFER_PENDING;
+}
+
+void adbdev_print(textbuf_t* tb) {
+    for (int i = 0; i < ADBDEV_MAX; i++) {
+        if (!adbdev_present(i)) continue;
+        const adbdev_info_t* f = &g_dev[i].info;
+        char b[240];
+        ksnprintf(b, sizeof(b), "android%d\t%s\t%04x:%04x\t%s\t%s\t%s", i, f->kind == ADBDEV_ADB ? "adb" : "fastboot", f->vid, f->pid,
+                  f->serial, f->product, f->maker);
+        tb_line(tb, b);
+    }
+}
+#endif

@@ -59,7 +59,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `dmesg` | The kernel's log (the last 64 KiB). On the 64-bit system util-linux's `dmesg`: `-T` times of day, `-x`, `--since`... |
 | `kptest <picture> <svg> [s]` | Checks kernel preemption: tasks decode the picture and draw the SVG at once, preempted inside that code; every result must match |
 | `lscpu [-e] [-p] [-J]` | Processors: model, physical cores, hardware threads (Hyper-Threading), packages, flags; `-e` a table a CPU, `-p` for scripts, `-J` JSON. On the 64-bit system util-linux's (each core's load: `htop`); the 32-bit system's own also shows performance / efficient cores and each one's load |
-| `adb devices / shell / push / pull / install / logcat / reboot` | Android phones over USB (USB debugging on) |
+| `adb devices / shell / exec-out / push / pull / install / logcat / reboot` | Android phones over USB (USB debugging on) |
 | `fastboot devices / getvar / flash / erase / boot / reboot` | a phone in its bootloader |
 | `firewall [on/off] / allow / deny / ping / log` | the firewall (off by default) |
 | `toggle6 [on\|off]` / `ipv6 [on\|off]` | IPv6 switch (off by default; saved), or address/router information |

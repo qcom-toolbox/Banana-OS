@@ -680,12 +680,15 @@ jobs:
         with:
           name: boot-iso-standard-${{ github.sha }}
       - name: The suites, two QEMUs at a time
-        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: userspace-${{ github.sha }}
-          path: build/logs/all
+          path: |
+            build/logs/**/*.log
+            build/logs/**/*.txt
+            build/logs/**/*.md
           if-no-files-found: warn
           retention-days: 14
 

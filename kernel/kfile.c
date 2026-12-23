@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kfile.h"
+#include "../usb/adbdev.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "fs.h"
@@ -141,6 +142,11 @@ void kfile_put(kfile_t* f) {
     case KF_DIR:
         kfree(f->path);
         break;
+#ifdef __x86_64__
+    case KF_PHONE:
+        adbdev_release(f->dev);
+        break;
+#endif
     case KF_MEM:
         kfree(f->mem);
         kfree(f->path);

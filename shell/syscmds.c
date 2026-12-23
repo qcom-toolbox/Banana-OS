@@ -540,9 +540,9 @@ int syscmd_dispatch(const char* line) {
 #ifndef __x86_64__                                  /* (64-bit: apps/pkgtools; pkg stays for the rescue shell) */
     if (strcmp(argv[0], "apt") == 0 || strcmp(argv[0], "apt-get") == 0) { cmd_apt(argc, argv); return 1; }
 #endif
+#ifndef __x86_64__                                  /* (64-bit: apps/phonetools) */
     if (strcmp(argv[0], "adb") == 0) { cmd_adb(argc, argv); return 1; }
     if (strcmp(argv[0], "fastboot") == 0) { cmd_fastboot(argc, argv); return 1; }
-#ifndef __x86_64__
     if (strcmp(argv[0], "pkg") == 0 && argc >= 2 &&
         (!strcmp(argv[1], "update") || !strcmp(argv[1], "upgrade") || !strcmp(argv[1], "search") ||
          !strcmp(argv[1], "show") || !strcmp(argv[1], "autoremove") || !strcmp(argv[1], "sources"))) { cmd_apt(argc, argv); return 1; }

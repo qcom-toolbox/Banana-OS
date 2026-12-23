@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef __x86_64__                                  /* (64-bit: apps/phonetools) */
 #include "adbcmd.h"
 #include "../gui/terminal.h"
 #include "../kernel/kstring.h"
@@ -844,3 +845,4 @@ void cmd_fastboot(int argc, char** argv) {
     }
     say("Finished. Total time: %u.%03us\n", (timer_ms() - t0) / 1000, (timer_ms() - t0) % 1000);
 }
+#endif

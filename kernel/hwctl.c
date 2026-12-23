@@ -20,11 +20,12 @@
 #include "../drivers/vmtools.h"
 #include "../gpu/gpu.h"
 #include "../gpu/gpu_i915.h"
+#include "../usb/adbdev.h"
 
 #define ANSWER 65536                            /* (prof's report) */
 
 const char* const hwctl_files[] = { "ctl", "laptop", "usbc", "gamepads", "irqs", "drivers", "gpu", "gpu3d", "gpuload", "vmtools",
-                                    "latency", "usb", NULL };
+                                    "latency", "usb", "phones", NULL };
 
 static ctl_t g_ctl;
 
@@ -97,6 +98,7 @@ void hwctl_text(const char* name, textbuf_t* tb) {
     else if (!strcmp(name, "vmtools")) vmtools_print(tb);
     else if (!strcmp(name, "latency")) latency_print(tb);
     else if (!strcmp(name, "usb")) tb_line(tb, usb_status());
+    else if (!strcmp(name, "phones")) adbdev_print(tb);
 }
 
 /* ── orders ── */

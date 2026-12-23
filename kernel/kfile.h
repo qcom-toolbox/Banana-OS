@@ -26,6 +26,7 @@
 #define KF_DEV  7          /* /dev/null, zero, full, random, urandom (dev: which) */
 #define KF_DIR  8          /* a folder (open of one: its path - openat, fchdir, fdopendir) */
 #define KF_SHM  10         /* a memory file (memfd_create: kernel/kshm.c) - shm, pos */
+#define KF_PHONE 11        /* a phone's adb or fastboot interface (/dev/usb/androidN: usb/adbdev.c) - dev: its handle */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1

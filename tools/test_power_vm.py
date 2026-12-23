@@ -30,7 +30,7 @@ class VM:
         sock = OUT / f'{name}.sock'
         sock.unlink(missing_ok=True)
         self.q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']), '-smp', '2', '-m', '2G',
-                                   '-vga', 'std', '-cdrom', a.iso, '-boot', 'd', '-display', 'none', '-nic', 'none', '-monitor', 'none',
+                                   '-vga', 'std', '-cdrom', a.iso, '-boot', 'd', '-display', 'none', '-nic', 'none', '-monitor', f'unix:{OUT}/{name}.mon,server,nowait',
                                    '-serial', f'unix:{sock},server,nowait'])
         for _ in range(100):
             if sock.exists(): break
@@ -80,11 +80,26 @@ class VM:
         while time.time() < end and self.q.poll() is None: self.read()
         return self.q.poll() is not None
 
+    def where(self, at):
+        """what it said since at, and where its processors are: for a machine that stopped answering"""
+        said = self.buf[at:].decode(errors='replace')
+        try:
+            m = socket.socket(socket.AF_UNIX)
+            m.settimeout(1)
+            m.connect(f'{OUT}/{self.name}.mon')
+            for c in ('info status', 'info registers -a', 'x/6i $pc'): m.sendall(c.encode() + b'\n')
+            time.sleep(1)
+            said += m.recv(1 << 20).decode(errors='replace')
+        except OSError as e: said += f'\n(the monitor: {e})'
+        (OUT / f'{self.name}-stopped.txt').write_text(said)
+        return '\n'.join(l for l in said.replace('\r', '').split('\n') if re.search(r'^(\S.*|)(CPU#|[RE]IP=|[RE]SP=|CR0=|CS =|VM status|0x[0-9a-f]+: )', l) or 'boot' in l)
+
     def end(self):
         if self.q.poll() is None: self.q.kill()
         self.q.wait()
         (OUT / f'{self.name}.log').write_bytes(self.buf)
         (OUT / f'{self.name}.sock').unlink(missing_ok=True)
+        (OUT / f'{self.name}.mon').unlink(missing_ok=True)
 
 
 def power(v):
@@ -108,7 +123,8 @@ def power(v):
     at = len(v.buf)
     v.send('reboot')
     v.check('reboot: it says so', v.wait(rb'Rebooting now', 10, at))
-    if not v.check('reboot: the machine starts again', v.wait(rb'boot: kernel', 60, at)): return
+    if not v.wait(rb'boot: kernel', 60, at): return v.check('reboot: the machine starts again', False, v.where(at))
+    v.check('reboot: the machine starts again', True)
     if not v.boot(at + v.wait(rb'boot: kernel', 1, at).end()): return
     v.expect('shutdown --show', r'No shutdown pending')
     v.send('shutdown now')
@@ -153,5 +169,5 @@ for name, res in RES.items():
         print(f'{"PASS" if ok else "FAIL"} {name}: {what[:110]}')
         if not ok:
             bad += 1
-            print('\n'.join('       ' + l for l in out.strip().split('\n')[-6:]))
+            print('\n'.join('       ' + l for l in out.strip().split('\n')[-40:]))
 sys.exit(1 if bad else 0)

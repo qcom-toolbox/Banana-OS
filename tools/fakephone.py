@@ -146,6 +146,7 @@ class Stream:
 def run(cmd):
     if cmd.startswith("echo "): return cmd[5:].strip("'") + "\n"
     if cmd == "getprop ro.product.model": return "Pixel_Fake\n"
+    if cmd.startswith("pm install") and "bad" in cmd: return "Failure [INSTALL_PARSE_FAILED_NOT_APK]\n"
     if cmd.startswith("pm install"): log("installed", cmd); return "Success\n"
     if cmd.startswith("pm uninstall"): log("uninstalled", cmd); return "Success\n"
     if cmd.startswith("rm "): return ""
@@ -167,6 +168,10 @@ def sync_feed(st):
             st.content += d[8:8 + n]; st.data = d[8 + n:]
         elif cmd == b"DONE":
             st.data = d[8:]
+            if st.path.startswith("/system/"):
+                m = b"couldn't create file: Read-only file system"
+                st.write(b"FAIL" + struct.pack("<I", len(m)) + m)
+                continue
             files[st.path] = st.content
             log("pushed", st.path, len(st.content), "bytes")
             st.write(b"OKAY" + struct.pack("<I", 0))
@@ -219,7 +224,10 @@ def adb_in(data):
             st = Stream(a0, svc)
             streams[st.remote] = st
             adb_send("OKAY", st.remote, st.local)
-            if svc.startswith("shell:") and len(svc) > 6:
+            if svc == "exec:bytes": st.write(bytes(range(256)) * 40); st.close()
+            elif svc == "shell:hang": st.write(b"hanging\r\n")              # (runs until adb is stopped)
+            elif svc == "shell:unplug": reboot_to[0] = "system"             # (the cable: gone, and back)
+            elif svc.startswith("shell:") and len(svc) > 6:
                 st.write(run(svc[6:]).encode()); st.close()
             elif svc == "shell:":
                 st.write(b"fake:/ $ ")
@@ -237,7 +245,8 @@ def adb_in(data):
                 st.data += body; sync_feed(st)
             elif st.svc == "shell:":
                 for ch in body:
-                    if ch == 13:
+                    if ch == 4: st.close(); break
+                    if ch in (10, 13):
                         line = st.line.decode(); st.line = b""
                         st.write(b"\r\n")
                         if line == "exit": st.close(); break

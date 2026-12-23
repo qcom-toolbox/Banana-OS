@@ -686,7 +686,7 @@ static const page_t PAGES[] = {
     { "loadctl", "hardware", "loadctl [layout]", "the same as keyboardctl", NULL, NULL, NULL, "keyboardctl" },
     { "sensors", "hardware", "sensors", "the processor's temperature (real hardware)", NULL, NULL, NULL, NULL },
     { "gamepad", "hardware", "gamepad", "game controllers: sticks, triggers, buttons", NULL, NULL, NULL, NULL },
-    { "adb", "hardware", "adb devices|shell|push|pull|install|logcat|reboot ...", "Android phones over USB",
+    { "adb", "hardware", "adb devices|shell|exec-out|push|pull|install|logcat|reboot ...", "Android phones over USB",
       "With USB debugging on: the phone asks to allow this computer the first time (the key is in ~/.android).", NULL,
       "adb devices\nadb push notes.txt /sdcard/", "fastboot" },
     { "fastboot", "hardware", "fastboot devices|getvar|flash|erase|boot|reboot ...", "a phone in its bootloader", NULL, NULL, NULL, "adb" },
