@@ -156,7 +156,7 @@ CHECKS = [                                      # (command, text its output must
     ('sshd status', 'at boot: disabled (`sshd enable`)'),
     ('sshd nonsense; echo rc-$?', 'rc-2'),
     ('sshd start 99999; echo rc-$?', 'bad port number'),
-    ("doas su bob -c 'sshd start; httpd enable; autologin on' > /dev/null 2>&1; service | grep -v dhcpc | grep -c up; cat /etc/rc.conf; echo", '0'),
+    ("doas su bob -c 'sshd start; httpd enable; autologin on' > /dev/null 2>&1; service | grep -v 'dhcpc\\|repod' | grep -c up; cat /etc/rc.conf; echo", '0'),
     ('sshd enable 2222', 'sshd: running on port 2222'),
     ('sshd', 'host key: ED25519 SHA256:'),
     ('grep sshd /etc/rc.conf | tr "\\n" " "', 'sshd=yes sshd_port=2222'),

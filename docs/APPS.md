@@ -40,6 +40,8 @@ repo file:///usr/share/extras trusted      # (there from the start)
 
 A repository on the network must be signed: `apt update` checks the index's Ed25519 signature against the `key=` and ignores the repository if it does not match; each package downloaded must then have the size and SHA-256 the signed index says, or it is not installed. `trusted` (no signature) is for local folders - a folder of `.bpk` files without an index works too: its packages are read from the files.
 
+On the 64-bit system the repositories are read by a program, `repod`, that `init` runs: `service repod` shows it and `/var/log/repod.log` says what it fetched and installed. What comes from the network is read by a separate process without rights.
+
 **The index** (`Packages`) has one paragraph per package - `Package`, `Version`, `Title`, `Type`, `Category`, `Description`, `Author`, `Depends` (`libfoo (>= 1.2), bar | baz`), `Arch` (`i686 x86_64`), `Filename`, `Size`, `SHA256`, `Icon` - and versions compare the way Debian's do (`1.10` > `1.9`, `1.0~rc1` < `1.0`). An app says its category, what it needs and its picture in its Makefile:
 
 ```make

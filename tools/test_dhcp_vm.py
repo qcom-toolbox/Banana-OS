@@ -62,7 +62,7 @@ class Machine:
         self.s.sendall(f'{line}; echo rc-$? E{self.count}_$((40+2))\r'.encode())
         self.wait(r'E%d_42' % self.count, secs, at)
         t = self.text(at)
-        return t[t.find('$((40+2))') + 9:]
+        return t[t.rfind('$((40+2))') + 9:]
 
     def check(self, what, ok, out=''):
         with LOCK: RES.append(bool(ok))

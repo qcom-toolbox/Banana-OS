@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pkg.h"
+#include "bpk.h"
 #include "task.h"
 #include "boottime.h"
 #include "driver.h"
@@ -14,114 +15,13 @@
 #include "fsdisk.h"
 #include "sysinfo.h"
 
-#define ENT_SIZE   64u
-#define ENT_NAME   56u
-#define MAX_FILES  256u
-
-static uint32_t rd32(const uint8_t* p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static int valid_name(const char* n) {
-    int l = (int)strlen(n);
-    if (l < 1 || l >= PKG_NAME_MAX) return 0;
-    for (int i = 0; i < l; i++) {
-        char c = n[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
-    }
-    return 1;
-}
-
-/* key=value from a manifest into out ("" if missing) */
-static void mf_get(const char* mf, uint32_t len, const char* key, char* out, int cap) {
-    out[0] = 0;
-    size_t kl = strlen(key);
-    for (uint32_t i = 0; i < len;) {
-        uint32_t e = i;
-        while (e < len && mf[e] != '\n') e++;
-        if (e - i > kl && strncmp(mf + i, key, kl) == 0 && mf[i + kl] == '=') {
-            uint32_t vs = i + (uint32_t)kl + 1, ve = e;
-            while (ve > vs && (mf[ve - 1] == '\r' || mf[ve - 1] == ' ')) ve--;
-            int n = 0;
-            for (uint32_t k = vs; k < ve && n < cap - 1; k++) out[n++] = mf[k];
-            out[n] = 0;
-            return;
-        }
-        i = e + 1;
-    }
-}
-
-static void parse_manifest(const char* mf, uint32_t len, pkg_info_t* p) {
-    mf_get(mf, len, "name", p->name, sizeof(p->name));
-    mf_get(mf, len, "title", p->title, sizeof(p->title));
-    mf_get(mf, len, "version", p->version, sizeof(p->version));
-    mf_get(mf, len, "type", p->type, sizeof(p->type));
-    mf_get(mf, len, "description", p->description, sizeof(p->description));
-    mf_get(mf, len, "author", p->author, sizeof(p->author));
-    mf_get(mf, len, "category", p->category, sizeof(p->category));
-    mf_get(mf, len, "depends", p->depends, sizeof(p->depends));
-    if (!p->title[0]) kstrlcpy(p->title, p->name, sizeof(p->title));
-    if (strcmp(p->type, "gui") != 0 && strcmp(p->type, "driver") != 0) kstrlcpy(p->type, "console", sizeof(p->type));
-}
-
-/* checks the archive; *count entries at data+8 */
-static int check_archive(const uint8_t* d, uint32_t size, uint32_t* count, char* err, int ecap) {
-    if (size < 8 || memcmp(d, "BPK1", 4) != 0) { kstrlcpy(err, "not a Banana OS package (.bpk)", (size_t)ecap); return -1; }
-    uint32_t n = rd32(d + 4);
-    if (n == 0 || n > MAX_FILES || 8 + n * ENT_SIZE > size) { kstrlcpy(err, "damaged package (bad file table)", (size_t)ecap); return -1; }
-    for (uint32_t i = 0; i < n; i++) {
-        const uint8_t* e = d + 8 + i * ENT_SIZE;
-        uint32_t off = rd32(e + ENT_NAME), len = rd32(e + ENT_NAME + 4);
-        int terminated = 0;
-        for (uint32_t k = 0; k < ENT_NAME; k++) if (!e[k]) { terminated = 1; break; }
-        if (off > size || len > size - off || !e[0] || !terminated) {
-            kstrlcpy(err, "damaged package (bad file entry)", (size_t)ecap);
-            return -1;
-        }
-        if (strstr((const char*)e, "..") || e[0] == '/') { kstrlcpy(err, "package has unsafe file names", (size_t)ecap); return -1; }
-    }
-    *count = n;
-    return 0;
-}
-
-static const uint8_t* find_entry(const uint8_t* d, uint32_t count, const char* name, uint32_t* len) {
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t* e = d + 8 + i * ENT_SIZE;
-        if (strcmp((const char*)e, name) == 0) {
-            *len = rd32(e + ENT_NAME + 4);
-            return d + rd32(e + ENT_NAME);
-        }
-    }
-    return NULL;
-}
-
-static int inspect_data(const uint8_t* d, uint32_t size, pkg_info_t* out, char* err, int ecap) {
-    uint32_t count;
-    memset(out, 0, sizeof(*out));
-    if (check_archive(d, size, &count, err, ecap) != 0) return -1;
-    uint32_t ml;
-    const uint8_t* mf = find_entry(d, count, "manifest", &ml);
-    if (!mf) { kstrlcpy(err, "the package has no manifest", (size_t)ecap); return -1; }
-    parse_manifest((const char*)mf, ml, out);
-    if (!valid_name(out->name)) {
-        kstrlcpy(err, "bad app name in the manifest (a-z, 0-9, - and _, at most 24)", (size_t)ecap);
-        return -1;
-    }
-    uint32_t l;
-    out->has_i686 = find_entry(d, count, "app-i686", &l) != NULL || find_entry(d, count, "driver-i686", &l) != NULL;
-    out->has_x86_64 = find_entry(d, count, "app-x86_64", &l) != NULL || find_entry(d, count, "driver-x86_64", &l) != NULL;
-    out->files = count;
-    out->bytes = size;
-    return 0;
-}
-
 int pkg_inspect(const char* bpk_path, pkg_info_t* out, char* err, int ecap) {
     int fi = fs_find_file(bpk_path);
     if (fi < 0) { kstrlcpy(err, "no such file", (size_t)ecap); return -1; }
     fs_file_t* f = fs_get_file(fi);
     if (!f) { kstrlcpy(err, "cannot read the file", (size_t)ecap); return -1; }
     fs_pin(fi);
-    int rc = inspect_data((const uint8_t*)f->content, f->size, out, err, ecap);
+    int rc = pkg_inspect_mem((const uint8_t*)f->content, f->size, out, err, ecap);
     fs_unpin(fi);
     return rc;
 }
@@ -137,7 +37,7 @@ static void app_dir(const char* name, char* out, int cap) {
  * under /usr. 1 (file, dest), 0 (none), -1 (not allowed) */
 static int unpack_spec(const char* mf, uint32_t len, char* file, int fcap, char* dest, int dcap) {
     char v[FS_PATH_LEN];
-    mf_get(mf, len, "unpack", v, sizeof(v));
+    bpk_get(mf, len, "unpack", v, sizeof(v));
     if (!v[0]) return 0;
     char* c = strchr(v, ':');
     if (!c) return -1;
@@ -173,7 +73,7 @@ static void each_link(const char* mf, uint32_t len, const char* app,
     char link[FS_PATH_LEN];
     char* v = (char*)kmalloc(4096);             /* (coreutils: 105 commands) */
     if (!v) return;
-    mf_get(mf, len, key, v, 4096);
+    bpk_get(mf, len, key, v, 4096);
     for (char* p = v; *p;) {
         char* e = p;
         while (*e && *e != ',') e++;
@@ -234,7 +134,7 @@ static void bin_remove(const char* app, const char* link) {
 static void bin_default(const char* mf, uint32_t len, const pkg_info_t* info, int add) {
     if (strcmp(info->type, "console") != 0 || !bin_name_ok(info->name, (int)strlen(info->name))) return;
     char v[8];
-    mf_get(mf, len, "bin", v, sizeof(v));
+    bpk_get(mf, len, "bin", v, sizeof(v));
     if (v[0]) return;
     char link[FS_PATH_LEN];
     ksnprintf(link, sizeof(link), "/bin/%s", info->name);
@@ -321,13 +221,13 @@ int pkg_install(const char* bpk_path, char* msg, int mcap) {
 #define FILE_LIST ".files"
 
 static void write_file_list(const char* dir, const uint8_t* d, uint32_t count, const char* skip) {
-    uint32_t cap = count * (ENT_NAME + 32u) + 1u, n = 0;
+    uint32_t cap = count * (BPK_ENT_NAME + 32u) + 1u, n = 0;
     char* t = (char*)kmalloc(cap);
     if (!t) return;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t* e = d + 8 + i * ENT_SIZE;
+        const uint8_t* e = d + 8 + i * BPK_ENT_SIZE;
         if (skip && !strcmp((const char*)e, skip)) continue;
-        uint32_t off = rd32(e + ENT_NAME), len = rd32(e + ENT_NAME + 4);
+        uint32_t off = bpk_rd32(e + BPK_ENT_NAME), len = bpk_rd32(e + BPK_ENT_NAME + 4);
         n += (uint32_t)ksnprintf(t + n, cap - n, "%08x %u %s\n", crc32c(0, d + off, len), len, (const char*)e);
     }
     char path[FS_PATH_LEN];
@@ -399,7 +299,7 @@ static uint32_t gentle_crc(int fi, uint32_t size) {
 
 int pkg_verify(const char* name, int full, char* first, int fcap) {
     if (first && fcap > 0) first[0] = 0;
-    if (!valid_name(name)) return -2;
+    if (!bpk_valid_name(name)) return -2;
     char dir[FS_PATH_LEN], path[FS_PATH_LEN];
     app_dir(name, dir, sizeof(dir));
     if (fs_find_dir(dir) < 0) return -2;
@@ -486,7 +386,7 @@ static uint32_t hex32(const char* s, const char** end) {
  * the installed system installs the apps from the kernel at its first
  * start (they are not marked as installed: builtin_apps.c). */
 int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg, int mcap) {
-    if (!valid_name(name) || !sysinfo_live_boot()) return -1;
+    if (!bpk_valid_name(name) || !sysinfo_live_boot()) return -1;
     char dir[FS_PATH_LEN], src[FS_PATH_LEN], path[FS_PATH_LEN];
     app_dir(name, dir, sizeof(dir));
     if (fs_find_dir(dir) >= 0) return -1;                         /* (there already: the usual way) */
@@ -513,7 +413,7 @@ int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg,
     if (mfi < 0) { detach_image(dir, NULL); return -1; }
     fs_pin(mfi);
     fs_file_t* mff = fs_get_file(mfi);
-    char uf[ENT_NAME], ud[FS_PATH_LEN];
+    char uf[BPK_ENT_NAME], ud[FS_PATH_LEN];
     ud[0] = 0;
     int unpack = mff && mff->content ? unpack_spec(mff->content, mff->size, uf, sizeof(uf), ud, sizeof(ud)) : -1;
     int rc = unpack < 0 ? -1 : 0;
@@ -559,23 +459,23 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     if (!d) { kstrlcpy(msg, "out of memory", (size_t)mcap); return -1; }
     memcpy(d, data, size);
     pkg_info_t info;
-    if (inspect_data(d, size, &info, msg, mcap) != 0) { kfree(d); return -1; }
+    if (pkg_inspect_mem(d, size, &info, msg, mcap) != 0) { kfree(d); return -1; }
     int mine = BANANA_ARCH[0] == 'x' ? info.has_x86_64 : info.has_i686;
     if (!mine) {
         ksnprintf(msg, (size_t)mcap, "%s has no %s program (rebuild it with the SDK for both CPUs)", info.name, BANANA_ARCH);
         kfree(d);
         return -1;
     }
-    char dir[FS_PATH_LEN], path[FS_PATH_LEN], ufile[ENT_NAME], udest[FS_PATH_LEN];
-    uint32_t count = rd32(d + 4), ml = 0;
-    const uint8_t* mf = find_entry(d, count, "manifest", &ml);
+    char dir[FS_PATH_LEN], path[FS_PATH_LEN], ufile[BPK_ENT_NAME], udest[FS_PATH_LEN];
+    uint32_t count = bpk_rd32(d + 4), ml = 0;
+    const uint8_t* mf = bpk_find(d, count, "manifest", &ml);
     int unpack = unpack_spec((const char*)mf, ml, ufile, sizeof(ufile), udest, sizeof(udest));
     if (unpack < 0) {
         kstrlcpy(msg, "bad unpack= in the manifest (a file of the package : a folder under /usr)", (size_t)mcap);
         kfree(d);
         return -1;
     }
-    if (unpack && !find_entry(d, count, ufile, &ml)) {
+    if (unpack && !bpk_find(d, count, ufile, &ml)) {
         ksnprintf(msg, (size_t)mcap, "the package has no %s to unpack", ufile);
         kfree(d);
         return -1;
@@ -589,7 +489,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         fs_file_t* of = ofi >= 0 ? fs_get_file(ofi) : NULL;
         if (of && of->content) each_bin(of->content, of->size, info.name, bin_remove);
         if (of && of->content) each_lib(of->content, of->size, info.name, bin_remove);
-        char oufile[ENT_NAME], oudest[FS_PATH_LEN];
+        char oufile[BPK_ENT_NAME], oudest[FS_PATH_LEN];
         oudest[0] = 0;
         if (of && of->content) unpack_spec(of->content, of->size, oufile, sizeof(oufile), oudest, sizeof(oudest));
         detach_image(dir, oudest);                 /* (one of the image's, on the live system: unmounted) */
@@ -597,7 +497,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     }
     if (fs_mkdir_p(dir) < 0) { kstrlcpy(msg, "cannot create the app folder in /apps", (size_t)mcap); kfree(d); return -1; }
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t* e = d + 8 + i * ENT_SIZE;
+        const uint8_t* e = d + 8 + i * BPK_ENT_SIZE;
         ksnprintf(path, sizeof(path), "%s/%s", dir, (const char*)e);
         /* folders inside the package */
         char* slash = strrchr(path, '/');
@@ -606,10 +506,10 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
             fs_mkdir_p(path);
             *slash = '/';
         }
-        if (write_entry(path, d + rd32(e + ENT_NAME), rd32(e + ENT_NAME + 4)) < 0) {
+        if (write_entry(path, d + bpk_rd32(e + BPK_ENT_NAME), bpk_rd32(e + BPK_ENT_NAME + 4)) < 0) {
             ksnprintf(msg, (size_t)mcap, "cannot write %s (%s)", path, fs_perm_error() ? "not allowed" :
                       fs_io_error() ? "the disk is full, or failed" : "not enough memory, or its folder is gone");
-            klog("pkg: %s: %u bytes; RAM: %u KiB free, %u KiB in one block\n", path, rd32(e + ENT_NAME + 4),
+            klog("pkg: %s: %u bytes; RAM: %u KiB free, %u KiB in one block\n", path, bpk_rd32(e + BPK_ENT_NAME + 4),
                  (kheap_total_bytes() - kheap_used_bytes()) / 1024u, kheap_largest_free() / 1024u);
             fs_delete(dir, 1);
             kfree(d);
@@ -618,8 +518,8 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         /* the programs can be run (bash looks at the x bits) - the package's
          * own other programs too (an ELF executable: OpenSSH's sshd-session,
          * sftp-server, run by their path in /apps) */
-        const uint8_t* body = d + rd32(e + ENT_NAME);
-        uint32_t blen = rd32(e + ENT_NAME + 4);
+        const uint8_t* body = d + bpk_rd32(e + BPK_ENT_NAME);
+        uint32_t blen = bpk_rd32(e + BPK_ENT_NAME + 4);
         int elf_prog = blen > 18 && body[0] == 0x7F && body[1] == 'E' && body[2] == 'L' && body[3] == 'F' &&
                        (body[16] == 2 || body[16] == 3);            /* (ET_EXEC, ET_DYN) */
         if (!strncmp((const char*)e, "app-", 4) || !strncmp((const char*)e, "driver-", 7) || elf_prog) fs_chmod(path, 0755);
@@ -658,7 +558,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     if (mff && mff->content) bin_default(mff->content, mff->size, &info, 1);
     if (mff && mff->content) each_lib(mff->content, mff->size, info.name, lib_add);
     {
-        char uf[ENT_NAME], ud[FS_PATH_LEN];
+        char uf[BPK_ENT_NAME], ud[FS_PATH_LEN];
         ud[0] = 0;
         if (mff && mff->content) unpack_spec(mff->content, mff->size, uf, sizeof(uf), ud, sizeof(ud));
         licence_links(info.name, ud, 1);
@@ -678,7 +578,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
 }
 
 int pkg_get(const char* name, pkg_info_t* out) {
-    if (!valid_name(name)) return -1;
+    if (!bpk_valid_name(name)) return -1;
     char path[FS_PATH_LEN];
     ksnprintf(path, sizeof(path), "%s/%s/manifest", PKG_DIR, name);
     int fi = fs_find_file(path);
@@ -686,7 +586,7 @@ int pkg_get(const char* name, pkg_info_t* out) {
     fs_file_t* f = fs_get_file(fi);
     if (!f) return -1;
     memset(out, 0, sizeof(*out));
-    parse_manifest(f->content, f->size, out);
+    bpk_manifest(f->content, f->size, out);
     kstrlcpy(out->name, name, sizeof(out->name));
     ksnprintf(path, sizeof(path), "%s/%s/app-i686", PKG_DIR, name);
     out->has_i686 = fs_find_file(path) >= 0;
@@ -697,10 +597,10 @@ int pkg_get(const char* name, pkg_info_t* out) {
 
 /* the apps (drivers: 1 for the driver packages instead) */
 static int list_kind(pkg_info_t* out, int max, int drivers) {
-    int idx[64];
-    int n = fs_list_dirs(PKG_DIR, idx, 64);
+    int idx[256];
+    int n = fs_list_dirs(PKG_DIR, idx, 256);
     if (n < 0) return 0;
-    if (n > 64) n = 64;
+    if (n > 256) n = 256;
     int got = 0;
     for (int i = 0; i < n; i++) {
         const fs_dir_t* d = fs_get_dir(idx[i]);
@@ -729,7 +629,7 @@ int pkg_remove(const char* name, char* msg, int mcap) {
     }
     pkg_info_t info;
     if (pkg_get(name, &info) != 0) { ksnprintf(msg, (size_t)mcap, "%s is not installed", name); return -1; }
-    char dir[FS_PATH_LEN], path[FS_PATH_LEN], ufile[ENT_NAME], udest[FS_PATH_LEN];
+    char dir[FS_PATH_LEN], path[FS_PATH_LEN], ufile[BPK_ENT_NAME], udest[FS_PATH_LEN];
     app_dir(name, dir, sizeof(dir));
     /* and the folder it unpacked (unpack=) */
     ksnprintf(path, sizeof(path), "%s/manifest", dir);
@@ -771,10 +671,6 @@ int pkg_run(const char* name, int argc, char** argv, int from_desktop, char* err
         return 0;
     }
     return app_exec(prog, argc, argv, err, ecap);
-}
-
-int pkg_inspect_mem(const uint8_t* data, uint32_t size, pkg_info_t* out, char* err, int ecap) {
-    return inspect_data(data, size, out, err, ecap);
 }
 
 int pkg_is_desktop(const pkg_info_t* info) {

@@ -40,6 +40,7 @@
 #define REPO_SOURCES "/etc/pkg/sources.list"
 #define REPO_LISTS   "/var/lib/pkg/lists"
 #define REPO_ICONS   "/var/cache/pkg/icons"
+#define REPO_BUILTIN "/var/lib/pkg/builtin"     /* (64-bit) the index of the packages that come with the system */
 
 typedef struct {
     char     name[PKG_NAME_MAX];
@@ -84,6 +85,8 @@ int  repo_count(void);
 const repo_pkg_t* repo_at(int i);
 /* the version to install for this computer (newest, right CPU), or NULL */
 const repo_pkg_t* repo_candidate(const char* name);
+/* its version: 1, or 0 (no repository has it) */
+int  repo_newest(const char* name, char* out, int cap);
 /* 1 if the lists were never fetched */
 int  repo_never_updated(void);
 

@@ -28,6 +28,7 @@
 #define KF_SHM  10         /* a memory file (memfd_create: kernel/kshm.c) - shm, pos */
 #define KF_PHONE 11        /* a phone's adb or fastboot interface (/dev/usb/androidN: usb/adbdev.c) - dev: its handle */
 #define KF_DHCP 12         /* what the DHCP client reads and writes (/dev/dhcp: net/dhcpdev.c) */
+#define KF_REPO 13         /* what the package repositories' program reads and writes (/dev/repo: kernel/repodev.c) */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1

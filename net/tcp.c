@@ -31,6 +31,7 @@
 #define MAX_RETRIES   10
 #define SYN_RETRIES   6
 #define TIME_WAIT_MS  2000u
+#define FIN_WAIT2_MS  60000u
 
 #define F_FIN 0x01
 #define F_SYN 0x02
@@ -105,6 +106,7 @@ struct tcp_conn {
     uint32_t last_adv_wnd;
 
     int      user_closed;
+    int      fw2_timed;                  /* tw_deadline: when FIN_WAIT2 is given up */
     int      err;
 
     struct tcp_listener* listener;   /* passive open: not yet tcp_accept()ed */
@@ -785,6 +787,14 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
     int can_receive = (c->state == TCP_ESTABLISHED || c->state == TCP_FIN_WAIT1 ||
                        c->state == TCP_FIN_WAIT2);
     int fin = (flags & F_FIN) != 0;
+    /* more data for a connection its program has closed (a download that was
+     * stopped): nobody will read it. Say so, or the server sends all the rest
+     * (RFC 1122 4.2.2.13) - once what we had to send has arrived */
+    if (can_receive && dlen && c->user_closed && !c->sb_len && SEQ_GT(seq + dlen, c->rcv_nxt)) {
+        send_seg(c, c->snd_nxt, F_RST | F_ACK, NULL, 0);
+        conn_free(c);
+        return;
+    }
     if (can_receive && (dlen || fin)) {
         if (seq == c->rcv_nxt) {
             uint32_t got = deliver(c, data, dlen);
@@ -881,6 +891,11 @@ void tcp_timer(void) {
         if (!c->used) continue;
         if (c->state == TCP_TIME_WAIT && (int32_t)(now - c->tw_deadline) >= 0)
             c->state = TCP_CLOSED;
+        /* closed here, and the other side never closes: not kept for ever */
+        if (c->state == TCP_FIN_WAIT2 && c->user_closed) {
+            if (!c->fw2_timed) { c->fw2_timed = 1; c->tw_deadline = now + FIN_WAIT2_MS; }
+            else if ((int32_t)(now - c->tw_deadline) >= 0) c->state = TCP_CLOSED;
+        }
         if (c->timer_on && c->state != TCP_CLOSED && (int32_t)(now - c->rto_deadline) >= 0)
             on_timeout(c);
         /* closed and nobody will look at it again: the user closed it, or

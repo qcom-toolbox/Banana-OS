@@ -65,7 +65,7 @@ class VM:
         self.send(f'{line}; echo rc-$? E{self.n}_$((40+2))')
         m = self.wait(rb'E%d_42' % self.n, secs, at)
         t = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:at + m.end() if m else None].decode(errors='replace')).replace('\r', '')
-        return t[t.find('$((40+2))') + 9:]
+        return t[t.rfind('$((40+2))') + 9:]
 
     def check(self, what, ok, out=''):
         self.res.append((what, bool(ok), out))

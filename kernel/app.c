@@ -17,6 +17,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "fs.h"
 #include "fsdisk.h"
 #include "kheap.h"
+#include "builtin_apps.h"
 #include "kstring.h"
 #include "task.h"
 #include "timer.h"
@@ -65,6 +66,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "../shell/shell.h"
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
+#include "repodev.h"
 #include "kfile.h"
 #include "kshm.h"
 #include "pty.h"
@@ -413,6 +415,9 @@ static void breathe(app_proc_t* p, int force) {
     else gui_poll();                    /* paints, and yields to the other tasks */
     terminal_vt_set_active(p->vt);
 }
+
+void app_breathe(void) { breathe(cur(), 0); }
+int app_cur_terminal(void) { app_proc_t* p = cur(); return p && (p->has_term || p->ctty); }
 
 /* the calling task is a service's (gui_poll: nothing to do for it) */
 int app_cur_daemon(void) { app_proc_t* p = cur(); return p && p->daemon; }
@@ -1006,6 +1011,27 @@ static long phone_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr)
     }
 }
 
+/* /dev/repo: a call for the repositories' program; its answer, a write */
+static long repo_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
+    char b[700];
+    if (wr) {
+        int rc = repodev_write((const char*)buf, len);
+        return rc ? rc : (long)len;
+    }
+    for (;;) {
+        int n = repodev_read(b, sizeof(b));
+        if (n > 0) {
+            if ((uint32_t)n > len) n = (int)len;
+            memcpy(buf, b, (size_t)n);
+            return n;
+        }
+        if (f->flags & KF_NONBLOCK) return -11;
+        if (sig_waiting(p)) return -4;
+        breathe(p, 0);
+        task_sleep_ms(10);
+    }
+}
+
 /* /dev/dhcp: what the network wants, once a change; an order a write */
 static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
     char b[512];
@@ -1046,6 +1072,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
 #ifdef __x86_64__
     case KF_PHONE: return phone_io(p, f, buf, n32, 0);
     case KF_DHCP: return dhcp_io(p, f, buf, n32, 0);
+    case KF_REPO: return repo_io(p, f, buf, n32, 0);
 #endif
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
@@ -1083,6 +1110,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
 #ifdef __x86_64__
     case KF_PHONE: return phone_io(p, f, (void*)buf, n32, 1);
     case KF_DHCP: return dhcp_io(p, f, (void*)buf, n32, 1);
+    case KF_REPO: return repo_io(p, f, (void*)buf, n32, 1);
 #endif
     case KF_DIR:  return -9;
     case KF_MEM: {
@@ -1276,7 +1304,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     o->is_sock = f->type == KF_PIPE && f->is_sock;
     o->cloexec = p->cloexec[fd];
@@ -1285,6 +1313,7 @@ static int a_fd_info(int fd, void* out) {
 #ifdef __x86_64__
     if (f->type == KF_PHONE) o->size = 16 + (unsigned)f->dev % ADBDEV_MAX;
     if (f->type == KF_DHCP) o->size = 24;
+    if (f->type == KF_REPO) o->size = 25;
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -1587,6 +1616,7 @@ static int a_poll(void* fds, int n, int timeout_ms) {
                 r = in < 0 ? KF_POLLERR | KF_POLLHUP : APOLLOUT | (in ? APOLLIN : 0);
             }
             else if (f->type == KF_DHCP) r = APOLLOUT | (dhcpdev_news() ? APOLLIN : 0);
+            else if (f->type == KF_REPO) r = APOLLOUT | (repodev_news() ? APOLLIN : 0);
 #endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
@@ -2658,6 +2688,21 @@ static int a_pkg_install(const char* path, char* msg, int mcap) {
     char m[160];
     if (!msg || mcap <= 0) { msg = m; mcap = sizeof(m); }
     if (!path) return -1;
+#ifdef __x86_64__
+    if (!strncmp(path, "builtin:", 8)) {                /* one that comes with the system (apps/repod) */
+        const fs_cred_t* sv;
+        if (!admin_begin(cur(), "install an app", &sv, msg, mcap)) return -13;
+        const char* s = strrchr(path, '/');
+        char* d;
+        uint32_t len;
+        int rc = -1;
+        s = s ? s + 1 : path + 8;
+        if (builtin_package(s, &d, &len) != 0) ksnprintf(msg, (size_t)mcap, "%s does not come with the system, or cannot be read", s);
+        else { rc = pkg_install_mem((const uint8_t*)d, len, msg, mcap) == 0 ? 0 : -1; kfree(d); }
+        admin_end(sv);
+        return rc;
+    }
+#endif
     /* (the package is read with the app's rights: it may only install what it can read) */
     int fi = fs_find_file(path);
     if (fi < 0 || !fs_access_entry(0, fi, 4)) { kstrlcpy(msg, "cannot read that package", (size_t)mcap); return -1; }
@@ -2680,46 +2725,69 @@ static int a_repo_update(char* msg, int mcap) {
     return rc;
 }
 
-static void to_api(banana_pkg_t* o, const repo_pkg_t* p, const pkg_info_t* inst) {
+/* the i-th package the repositories have for this computer: 1; 0: not one to
+ * show (an older version...); -1: the end */
+static int repo_row(int i, banana_pkg_t* o) {
+#ifdef __x86_64__
+    return repodev_at(i, o) ? 1 : -1;
+#else
+    if (i >= repo_count()) return -1;
+    const repo_pkg_t* p = repo_at(i);
+    if (!p || p != repo_candidate(p->name)) return 0;
     memset(o, 0, sizeof(*o));
-    const char* name = p ? p->name : inst->name;
-    kstrlcpy(o->name, name, sizeof(o->name));
-    kstrlcpy(o->title, p ? p->title : inst->title, sizeof(o->title));
-    kstrlcpy(o->version, p ? p->version : inst->version, sizeof(o->version));
-    kstrlcpy(o->type, p ? p->type : inst->type, sizeof(o->type));
-    kstrlcpy(o->category, p && p->category[0] ? p->category : inst ? inst->category : "", sizeof(o->category));
-    kstrlcpy(o->description, p ? p->description : inst->description, sizeof(o->description));
-    kstrlcpy(o->author, p ? p->author : inst->author, sizeof(o->author));
-    kstrlcpy(o->depends, p ? p->depends : inst->depends, sizeof(o->depends));
-    if (p) { o->size = p->size; o->flags |= BANANA_PKG_AVAILABLE; }
-    if (inst) {
-        kstrlcpy(o->installed, inst->version[0] ? inst->version : "0", sizeof(o->installed));
-        o->flags |= BANANA_PKG_INSTALLED;
-        if (repo_is_auto(name)) o->flags |= BANANA_PKG_AUTO;
-        if (p && repo_vercmp(p->version, inst->version) > 0) o->flags |= BANANA_PKG_UPGRADABLE;
+    kstrlcpy(o->name, p->name, sizeof(o->name));
+    kstrlcpy(o->title, p->title, sizeof(o->title));
+    kstrlcpy(o->version, p->version, sizeof(o->version));
+    kstrlcpy(o->type, p->type, sizeof(o->type));
+    kstrlcpy(o->category, p->category, sizeof(o->category));
+    kstrlcpy(o->description, p->description, sizeof(o->description));
+    kstrlcpy(o->author, p->author, sizeof(o->author));
+    kstrlcpy(o->depends, p->depends, sizeof(o->depends));
+    o->size = p->size;
+    o->flags = BANANA_PKG_AVAILABLE;
+    return 1;
+#endif
+}
+
+/* what is installed of it, added to *o (all 0 but its name: in no repository) */
+static void add_installed(banana_pkg_t* o, const pkg_info_t* in) {
+    if (!(o->flags & BANANA_PKG_AVAILABLE)) {
+        kstrlcpy(o->title, in->title, sizeof(o->title));
+        kstrlcpy(o->version, in->version, sizeof(o->version));
+        kstrlcpy(o->type, in->type, sizeof(o->type));
+        kstrlcpy(o->description, in->description, sizeof(o->description));
+        kstrlcpy(o->author, in->author, sizeof(o->author));
+        kstrlcpy(o->depends, in->depends, sizeof(o->depends));
     }
+    if (!o->category[0]) kstrlcpy(o->category, in->category, sizeof(o->category));
+    kstrlcpy(o->installed, in->version[0] ? in->version : "0", sizeof(o->installed));
+    o->flags |= BANANA_PKG_INSTALLED;
+    if (repo_is_auto(o->name)) o->flags |= BANANA_PKG_AUTO;
+    if ((o->flags & BANANA_PKG_AVAILABLE) && repo_vercmp(o->version, in->version) > 0) o->flags |= BANANA_PKG_UPGRADABLE;
 }
 
 static int a_repo_list(banana_pkg_t* out, int max) {
     if (!out || max <= 0 || !uok(out, (size_t)max * sizeof(banana_pkg_t))) return 0;
     static pkg_info_t inst[256];
+    static uint8_t seen[256];
     int ni = pkg_list(inst, 256);
     if (ni > 256) ni = 256;
-    int n = 0, total = repo_count();
-    for (int i = 0; i < total; i++) {
-        const repo_pkg_t* p = repo_at(i);
-        if (!p || p != repo_candidate(p->name)) continue;
-        const pkg_info_t* in = NULL;
-        for (int k = 0; k < ni; k++) if (!strcmp(inst[k].name, p->name)) in = &inst[k];
-        if (n < max) to_api(&out[n], p, in);
-        n++;
+    memset(seen, 0, sizeof(seen));
+    banana_pkg_t o;
+    int n = 0;
+    for (int i = 0, r; n < max && (r = repo_row(i, &o)) >= 0; i++) {
+        if (!r) continue;
+        for (int k = 0; k < ni; k++) if (!strcmp(inst[k].name, o.name)) { seen[k] = 1; add_installed(&o, &inst[k]); }
+        out[n++] = o;
     }
-    for (int k = 0; k < ni; k++) {                       /* installed, in no repository */
-        if (repo_candidate(inst[k].name)) continue;
-        if (n < max) to_api(&out[n], NULL, &inst[k]);
-        n++;
+    for (int k = 0; k < ni && n < max; k++) {            /* installed, in no repository */
+        if (seen[k]) continue;
+        memset(&o, 0, sizeof(o));
+        kstrlcpy(o.name, inst[k].name, sizeof(o.name));
+        add_installed(&o, &inst[k]);
+        out[n++] = o;
     }
-    return n < max ? n : max;
+    return n;
 }
 
 static int a_repo_install(const char* name, char* msg, int mcap) {
@@ -6364,6 +6432,14 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         if (rc) return rc;
         kfile_t* f = kfile_new(KF_DHCP, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
         if (!f) { dhcpdev_close(); return -12; }
+        return fd_install(p, f, 0, 0);
+    }
+    if (!strcmp(n, "repo")) {                            /* the package repositories' (apps/repod): root, one at a time */
+        if (p->cred.uid != UID_ROOT) return -13;
+        int rc = repodev_open();
+        if (rc) return rc;
+        kfile_t* f = kfile_new(KF_REPO, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { repodev_close(); return -12; }
         return fd_install(p, f, 0, 0);
     }
     if (!strncmp(n, "tty", 3) && n[3]) {                /* the consoles: tty1..6, tty0, ttyS0 (kernel/vcons.c) */

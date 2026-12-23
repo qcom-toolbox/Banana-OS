@@ -496,6 +496,7 @@ executable (requires gcc-multilib).
 |---|---|
 | `python3 tools/test_dhcp_state.py` | Acquisition/retry, renewal, rebinding, expiry, NAK, resuming a lease, hostname and clock wrap |
 | `python3 tools/test_dhcp_vm.py --iso Banana_OS.iso` | The DHCP client in QEMU: against QEMU's server and one the test plays (6 s leases, NAK, silence), killed, stopped, the cable out |
+| `python3 tools/test_repod_vm.py --iso Banana_OS.iso` | The package repositories in QEMU: a signed one the test serves (HTTP, HTTPS), dependencies, upgrades, a package or an index changed on the way, Ctrl+C, the service killed and stopped (needs `openssl`) |
 | `python3 tools/test_latecore_vm.py --iso Banana_OS.iso` | A second processor that starts late, as on a busy host: no reset, and it is the kernel's or stopped |
 | `python3 tools/test_dns_tcp.py` | Truncated UDP replies and native DNS-over-TCP fallback |
 | `python3 tools/test_fd_sync.py` | RAM-root sync, installed-volume flushing, descriptor lifetime, unsupported mounts, I/O failures and backup freeze |

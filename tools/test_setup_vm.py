@@ -78,7 +78,7 @@ class VM:
             self.s.sendall(key.encode())
         self.wait(done, secs, at)
         t = self.text(at)
-        return t[t.find('$((40+2))') + 9:]
+        return t[t.rfind('$((40+2))') + 9:]
 
     def expect(self, line, *want, talk=(), secs=30):
         out = self.cmd(line, *talk, secs=secs)

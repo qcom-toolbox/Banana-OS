@@ -44,6 +44,10 @@ uint32_t app_started_ms(int id);   /* when its program started (0: no process) *
  * SIGINT...); t's size changed (SIGWINCH); the master let go (SIGHUP) */
 struct pty;
 int  app_spawn_tty(const char* path, int argc, char** argv, char** envp, struct pty* t, char* err, int ecap);
+/* (64-bit) from a call that waits: the app's window painted, Ctrl+C and its end
+ * noticed - then it does not come back */
+void app_breathe(void);
+int  app_cur_terminal(void);                    /* 1: the app has a terminal */
 int  app_alive(int pid);
 int  app_exit_code(int pid);            /* (one that ended lately: its exit code, -1) */
 long app_pty_type(struct pty* t, const uint8_t* buf, unsigned long n);

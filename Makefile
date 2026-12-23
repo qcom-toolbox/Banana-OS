@@ -397,7 +397,7 @@ ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.
 ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
 # Banana OS's own Unix programs (apps/<name>, sdk/banana.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc
+APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS)
@@ -405,6 +405,8 @@ apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard app
 endef
 $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
 apps/dhcpc/dhcpc-x86_64.bpk.z: net/dhcp.c net/net.h net/netdev.h
+apps/repod/repod-x86_64.bpk.z: $(wildcard apps/kport/k*.c) $(addprefix kernel/,repo.c repo.h repodev.h bpk.c bpk.h pkg.h spinlock.h) \
+    $(addprefix net/,http.c http.h tls.c tls.h tls12.c tls12.h tcp.h net.h) $(wildcard crypto/*.c) $(wildcard crypto/*.h)
 # Re-enter kcmd when its help-derived command list changes.
 apps/kcmd/kcmd-x86_64.bpk.z apps/help/help-x86_64.bpk.z: shell/help_pages.h
 apps/init/init-x86_64.bpk.z: apps/terminal/termcap.h

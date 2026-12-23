@@ -381,9 +381,20 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      Its log is `/var/log/dhcpc.log`. The 32-bit kernel compiles the same
      `net/dhcp.c`. Test: `tools/test_dhcp_vm.py`;
    - NTP is a program already (`ntp`, `apps/timeconf`);
-   - **not yet**: the package installer (`kernel/pkg.c`, `repo.c`), then the
-     kernel's DNS and HTTP clients, which it is the main user of; the audio
-     mixer.
+   - **done**: the package repositories (`apps/repod`, the service `repod`).
+     `apt` and the App Store make the same calls (`repo_install`...); the
+     kernel checks who may, and passes the call on in `/dev/repo`
+     (`kernel/repodev.c`: root, one opener at a time). `repod` reads the
+     indexes, checks their signatures, works out what is needed, downloads
+     and checks it, and has the kernel install the file. Each URL is
+     fetched by a process of its own, `repod --get URL`, which is `nobody`
+     and has nothing open but a pipe. The kernel keeps the list of
+     packages `repod` gave it, so lists need no round trip and stay when it
+     is stopped. The 32-bit kernel compiles the same `kernel/repo.c`. Test:
+     `tools/test_repod_vm.py`;
+   - **not yet**: the installer itself (`kernel/pkg.c`: it also installs the
+     built-in apps before `init` runs), the kernel's HTTP and DNS clients
+     (the API's `http_*` calls), the audio mixer.
 5. **A Unix file layout** for the system's own files: `/usr/bin`,
    `/usr/lib`, `/etc`, `/var`, with `/apps/<name>` kept for apps.
 

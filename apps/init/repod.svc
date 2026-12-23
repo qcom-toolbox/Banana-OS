@@ -1,0 +1,10 @@
+# The package repositories: what apt and the App Store ask (/dev/repo,
+# kernel/repodev.h).
+# always: it runs whether /etc/rc.conf names it or not (repod=no: it does not)
+always
+need /apps/repod/app-x86_64 repod
+dir /run
+dir /var/log
+fresh /var/log/repod.log 0644 root
+ready /run/repod.pid 20
+exec /apps/repod/app-x86_64 repod

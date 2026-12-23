@@ -159,6 +159,89 @@ static result_t download(uint16_t port, uint32_t total, uint32_t delay_ms, uint3
     return r;
 }
 
+#ifdef NEW_TCP
+/* ── closing ── */
+
+static int conns(void) {
+    tcp_row_t r;
+    int n = 0;
+    for (int i = 0, k; (k = tcp_row(i, &r)) >= 0; i++) n += k && !r.listening && r.state != TCP_TIME_WAIT;
+    return n;
+}
+
+static void say(const char* what, int ok, uint32_t v) {
+    printf("%s  %s (%u)\n", ok ? "PASS" : "FAIL", what, v);
+    if (!ok) g_fail++;
+}
+
+static int pair(uint16_t port, tcp_conn_t** c, tcp_conn_t** s, tcp_listener_t** l) {
+    int err = 0;
+    L.delay_us = 20000; L.bytes_per_ms = 100 * 125; L.loss_per_10k = 0; L.queue_us = 100000;
+    memset(g_dir, 0, sizeof(g_dir));
+    g_server_port = port;
+    *l = tcp_listen(port, &err);
+    *c = tcp_connect(IP4(127, 0, 0, 1), port, 5000, &err);
+    *s = tcp_accept(*l, 1000);
+    if (*c && *s) return 1;
+    printf("FAIL  connect (err %d)\n", err);
+    g_fail++;
+    return 0;
+}
+
+static void closing(uint16_t port) {
+    static uint8_t buf[65536];
+    tcp_conn_t *c, *s;
+    tcp_listener_t* l;
+    int before = conns(), n = 0;
+    /* a download its program stops: the server is told, and soon */
+    if (!pair(port, &c, &s, &l)) return;
+    uint32_t sent = 0, after = 0;
+    int closed = 0;
+    uint64_t end = g_us + 20000000;
+    while (g_us < end) {
+        uint32_t sp = tcp_send_space(s);
+        if (sp > sizeof(buf)) sp = sizeof(buf);
+        if (sp && tcp_send(s, buf, sp, 0) == (int)sp) { sent += sp; if (closed) after += sp; }
+        if (!closed) while (tcp_recv(c, buf, sizeof(buf), 0) > 0) { }
+        if (!closed && sent > 4u << 20) { tcp_close(c); closed = 1; end = g_us + 2000000; }
+        if (closed && tcp_state(s) == TCP_CLOSED) break;
+        net_wait(1);
+    }
+    say("a stopped download: the server is told (bytes sent after it)", closed && tcp_state(s) == TCP_CLOSED && after < 3u << 20, after);
+    tcp_close(s);
+    tcp_unlisten(l);
+    /* an answer, then closed, while the other side still talks: all of it arrives */
+    if (!pair(++port, &c, &s, &l)) return;
+    uint32_t got = 0;
+    memset(buf, 7, sizeof(buf));
+    for (int i = 0; i < 3; i++) tcp_send(s, buf, 60000, 1000);
+    tcp_close(s);
+    end = g_us + 5000000;
+    while (g_us < end) {
+        if (tcp_send_space(c) > 1000) tcp_send(c, buf, 1000, 0);
+        n = tcp_recv(c, buf, sizeof(buf), 0);
+        if (n > 0) got += (uint32_t)n;
+        else if (n != NET_ERR_TIMEOUT) break;
+        net_wait(1);
+    }
+    say("an answer and a close, the other side still sending: nothing of it is lost", got == 180000, got);
+    tcp_close(c);
+    tcp_unlisten(l);
+    /* one that never closes its side */
+    if (!pair(++port, &c, &s, &l)) return;
+    tcp_close(c);
+    end = g_us + 30000000;
+    while (g_us < end) net_wait(100);
+    int half = conns() - before;
+    end = g_us + 40000000;
+    while (g_us < end) net_wait(100);
+    say("the other side never closes: given up after a minute", half == 2 && conns() - before == 1, (uint32_t)(conns() - before));
+    tcp_abort(s);
+    tcp_unlisten(l);
+    while (g_q) { pkt_t* p = g_q; g_q = p->next; free(p); }
+}
+#endif
+
 int main(void) {
     static const struct { uint32_t delay, mbit, loss, mib; } sc[] = {
         { 1, 100, 0, 16 }, { 25, 100, 0, 16 }, { 50, 100, 0, 16 }, { 50, 100, 50, 16 }, { 50, 100, 200, 8 },
@@ -171,6 +254,7 @@ int main(void) {
                r.mbps, r.ok, r.rcv_window, r.ws, r.sack);
     }
 #ifdef NEW_TCP
+    closing(port);
     tcp_stats_t st;
     tcp_stats(&st);
     printf("STATS fast %u sack %u rto %u sack_acks %u\n", st.fast_rexmit, st.sack_rexmit, st.rto_rexmit, st.sack_acks);

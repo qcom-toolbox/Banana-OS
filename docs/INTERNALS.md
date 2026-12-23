@@ -13,7 +13,9 @@ Banana-OS/
 ├── kernel/             # the core, ring 0: kernel_main, scheduling (task.c), cores (smp.c), interrupts
 │                       #   (idt.c, isr*.asm), time (timer.c), memory (kheap, paging, umem, uvm, upage,
 │                       #   zswap), system calls and the app loader (app.c, appcall*.asm), /proc
-│                       #   (procfs.c, sysload.c), ttys and pipes, packages (pkg, repo, builtin_apps),
+│                       #   (procfs.c, sysload.c), ttys and pipes, packages (pkg, bpk, builtin_apps;
+│                       #   repo.c: the repositories, in the 32-bit kernel and in apps/repod - 64-bit:
+│                       #   repodev.c, /dev/repo),
 │                       #   users and passwords, the crash screen, boot steps
 ├── drivers/            # hardware: ACPI and sleep (uACPI: aml_host, laptop), PCI and MSI, storage
 │                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk / _scsi), input
@@ -62,7 +64,7 @@ Banana-OS/
 │   ├── netcmds.c       # ifconfig, ping, curl, wget, ...
 │   ├── srvcmds.c       # sshd, rdpd, rdp, httpd, passwd, files, browser, notepad
 │   ├── wpcmd.c         # wallpaper command
-│   ├── aptcmd.c        # apt / apt-get (repositories, kernel/repo.c)
+│   ├── aptcmd.c        # apt / apt-get (32-bit; 64-bit: apps/pkgtools)
 │   └── editor.c/h      # Nano-like text editor
 ├── sdk/                # The Linux SDK for apps: include/, lib/, banana.mk, tools/bpkg, examples/
 ├── third_party/        # stb_image (runtime image decoding), lodepng

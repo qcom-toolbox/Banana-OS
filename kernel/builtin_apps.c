@@ -806,8 +806,10 @@ int builtin_profile_apply(int p) {
     }
     /* the examples: in the App Store (builtin:), not in the home folder */
     if (fs_find_dir("/home/banana/Examples") >= 0) fs_delete("/home/banana/Examples", 1);
+#ifndef __x86_64__                                    /* (64-bit: apps/repod, as it starts) */
     char msg[96];
     repo_remove_source("file:///home/banana/Examples", msg, sizeof(msg));
+#endif
     klog("install profile %s: %d apps left out (installable from the App Store)\n", PROFILE_NAMES[p], removed);
     return removed;
 }

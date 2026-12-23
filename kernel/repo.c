@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The repositories: in the 32-bit kernel. On the 64-bit system this is the
+ * program apps/repod, and the kernel only asks it (kernel/repodev.c). */
+#if !defined(__x86_64__) || defined(BANANA_USER_WORKER)
 #include "repo.h"
 #include "pkg.h"
+#include "bpk.h"
 #include "fs.h"
 #include "kheap.h"
 #include "kstring.h"
@@ -8,6 +12,9 @@
 #include "../crypto/sha256.h"
 #include "../crypto/ed25519.h"
 #include "builtin_apps.h"
+#ifdef BANANA_USER_WORKER
+#include "repod.h"
+#endif
 
 #define MAX_SOURCES   16
 #define MAX_PKGS      2048
@@ -42,9 +49,22 @@ static int lock(char* msg, int mcap) {
     }
     return 0;
 }
-static void unlock(void) { g_pct = -1; g_stat[0] = 0; __sync_lock_release(&g_busy); }
+/* what is going on: kept, and on the 64-bit system told the kernel */
+static void told(void) {
+#ifdef BANANA_USER_WORKER
+    repod_status(g_pct < 0 ? 0 : g_pct, g_stat);
+#endif
+}
+static void unlock(void) {
+    g_pct = -1;
+    g_stat[0] = 0;
+#ifdef BANANA_USER_WORKER
+    repod_status(-1, "");
+#endif
+    __sync_lock_release(&g_busy);
+}
 
-static void status(int pct, const char* s) { if (s) kstrlcpy(g_stat, s, sizeof(g_stat)); g_pct = pct; }
+static void status(int pct, const char* s) { if (s) kstrlcpy(g_stat, s, sizeof(g_stat)); g_pct = pct; told(); }
 
 int repo_status(char* msg, int mcap) {
     if (msg && mcap > 0) kstrlcpy(msg, g_stat, (size_t)mcap);
@@ -59,6 +79,7 @@ static void say(repo_log_t log, void* ctx, const char* fmt, ...) {
     kvsnprintf(line, sizeof(line), fmt, ap);
     __builtin_va_end(ap);
     kstrlcpy(g_stat, line, sizeof(g_stat));
+    told();
     if (log) log(ctx, line);
 }
 
@@ -102,6 +123,17 @@ static int read_file(const char* path, char** data, uint32_t* len) {
 }
 
 /* ── downloads ───────────────────────────────────────────────────── */
+
+#ifdef BANANA_USER_WORKER
+/* (another process, with no rights, talks to the server: apps/repod/get.c) */
+void repo_progress(const char* what, uint32_t got, int32_t total) {
+    char s[160];
+    if (total > 0) ksnprintf(s, sizeof(s), "Downloading %s - %u of %u KB", what, got / 1024, (uint32_t)total / 1024);
+    else ksnprintf(s, sizeof(s), "Downloading %s - %u KB", what, got / 1024);
+    status(total > 0 ? (int)((uint64_t)got * 100 / (uint32_t)total) : g_pct < 0 ? 0 : g_pct, s);
+}
+#define fetch repod_fetch
+#else
 
 typedef struct { char* buf; uint32_t n, cap; int oom; const char* what; } dl_t;
 
@@ -175,6 +207,8 @@ static int fetch(const char* url, const char* what, char** data, uint32_t* len, 
     *len = b.n;
     return 0;
 }
+
+#endif
 
 /* base + "/" + rel (rel may be a full URL already) */
 static void join_url(const char* base, const char* rel, char* out, int cap) {
@@ -260,8 +294,19 @@ int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg
     char line[320];
     ksnprintf(line, sizeof(line), "repo %s%s%s%s\n", url, key_hex ? " key=" : "", key_hex ? key_hex : "",
               trusted ? " trusted" : "");
-    int fi = fs_find_file(REPO_SOURCES);
-    if (fi < 0 || fs_append(fi, line, (uint32_t)strlen(line)) < 0) { kstrlcpy(msg, "cannot write " REPO_SOURCES, (size_t)mcap); return -1; }
+    char* d;
+    uint32_t len, ll = (uint32_t)strlen(line);
+    if (read_file(REPO_SOURCES, &d, &len) != 0) { kstrlcpy(msg, "cannot read " REPO_SOURCES, (size_t)mcap); return -1; }
+    char* out = (char*)kmalloc(len + ll + 2);
+    if (out) {
+        memcpy(out, d, len);
+        if (len && d[len - 1] != '\n') out[len++] = '\n';        /* (edited by hand, its last line without an end) */
+        memcpy(out + len, line, ll);
+    }
+    int rc = out ? fs_write_path(REPO_SOURCES, out, len + ll) : -1;
+    kfree(out);
+    kfree(d);
+    if (rc < 0) { kstrlcpy(msg, "cannot write " REPO_SOURCES, (size_t)mcap); return -1; }
     ksnprintf(msg, (size_t)mcap, "added %s - now: apt update", url);
     return 0;
 }
@@ -405,43 +450,6 @@ const repo_pkg_t* repo_candidate(const char* name) {
     return best;
 }
 
-/* ── versions ────────────────────────────────────────────────────── */
-
-static int order(int c) {
-    if (k_isdigit(c)) return 0;
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return c;
-    if (c == '~') return -1;
-    if (c) return c + 256;
-    return 0;
-}
-
-/* dpkg's algorithm: non-digit runs compare character by character (letters
- * before other signs, ~ before everything, even the end), digit runs as numbers */
-int repo_vercmp(const char* a, const char* b) {
-    if (!a) a = "";
-    if (!b) b = "";
-    while (*a || *b) {
-        while ((*a && !k_isdigit(*a)) || (*b && !k_isdigit(*b))) {
-            int ac = order(*a), bc = order(*b);
-            if (ac != bc) return ac - bc;
-            a++;
-            b++;
-        }
-        while (*a == '0') a++;
-        while (*b == '0') b++;
-        int first = 0;
-        while (k_isdigit(*a) && k_isdigit(*b)) {
-            if (!first) first = *a - *b;
-            a++;
-            b++;
-        }
-        if (k_isdigit(*a)) return 1;
-        if (k_isdigit(*b)) return -1;
-        if (first) return first;
-    }
-    return 0;
-}
-
 /* "op version" satisfied by have? */
 static int constraint_ok(const char* have, const char* op, const char* ver) {
     if (!op[0]) return 1;
@@ -569,8 +577,49 @@ static int plan_add(const repo_pkg_t* p, int as_dep, plan_t* plan, int* n, int d
     return 0;
 }
 
+/* one package downloaded: in memory, or (the program) in a file of its own */
+typedef struct {
+    uint32_t len;
+    uint8_t  hash[32];
+    int      ours;               /* the kernel's own (builtin:): it checks what it installs */
+    char*    data;
+} got_t;
+
+#ifdef BANANA_USER_WORKER
+static int  get_package(const char* url, const char* name, got_t* g, char* err, int ecap) {
+    memset(g, 0, sizeof(*g));
+    g->ours = !strncmp(url, BUILTIN_URL, 8);
+    return repod_get(url, name, &g->len, g->hash, err, ecap);
+}
+static int  put_package(got_t* g, char* msg, int mcap) { (void)g; return repod_put(msg, mcap); }
+static void drop_package(got_t* g) { (void)g; repod_drop(); }
+#else
+static int get_package(const char* url, const char* name, got_t* g, char* err, int ecap) {
+    memset(g, 0, sizeof(*g));
+    if (fetch(url, name, &g->data, &g->len, err, ecap) != 0) return -1;
+    sha256(g->data, g->len, g->hash);
+    return 0;
+}
+static int put_package(got_t* g, char* msg, int mcap) {
+    int rc = pkg_install_mem((const uint8_t*)g->data, g->len, msg, mcap);
+    kfree(g->data);
+    return rc;
+}
+static void drop_package(got_t* g) { kfree(g->data); }
+#endif
+
+/* who asked is gone (Ctrl+C) */
+static int stopped(void) {
+#ifdef BANANA_USER_WORKER
+    return repod_stopped();
+#else
+    return 0;
+#endif
+}
+
 /* downloads, checks and installs one package */
 static int install_one(const repo_pkg_t* p, int as_dep, repo_log_t log, void* ctx, char* msg, int mcap) {
+    if (stopped()) { kstrlcpy(msg, "stopped", (size_t)mcap); return -1; }
     static repo_source_t src[MAX_SOURCES];
     int ns = repo_sources(src, MAX_SOURCES);
     if (p->source >= ns) { kstrlcpy(msg, "the sources changed - run apt update", (size_t)mcap); return -1; }
@@ -578,27 +627,24 @@ static int install_one(const repo_pkg_t* p, int as_dep, repo_log_t log, void* ct
     char url[512];
     join_url(s->url, p->filename, url, sizeof(url));
     say(log, ctx, "Get: %s %s (%u KB)", p->name, p->version, (p->size + 1023) / 1024);
-    char* d;
-    uint32_t len;
+    got_t g;
     char err[160];
-    if (fetch(url, p->name, &d, &len, err, sizeof(err)) != 0) {
+    if (get_package(url, p->name, &g, err, sizeof(err)) != 0) {
         ksnprintf(msg, (size_t)mcap, "%s: %s", url, err);
         return -1;
     }
     /* the signed index says what the file must be */
-    if (p->size && len != p->size) {
-        ksnprintf(msg, (size_t)mcap, "%s: %u bytes, the index says %u - not installed", p->name, len, p->size);
-        kfree(d);
+    if (!g.ours && p->size && g.len != p->size) {
+        ksnprintf(msg, (size_t)mcap, "%s: %u bytes, the index says %u - not installed", p->name, g.len, p->size);
+        drop_package(&g);
         return -1;
     }
-    if (p->sha256[0] || s->has_key) {
-        uint8_t h[32];
+    if (!g.ours && (p->sha256[0] || s->has_key)) {
         char hx[65];
-        sha256(d, len, h);
-        tohex(h, 32, hx);
+        tohex(g.hash, 32, hx);
         if (strcasecmp(hx, p->sha256) != 0) {
             ksnprintf(msg, (size_t)mcap, "%s: the download does not match the index (SHA256) - not installed", p->name);
-            kfree(d);
+            drop_package(&g);
             return -1;
         }
     }
@@ -606,9 +652,7 @@ static int install_one(const repo_pkg_t* p, int as_dep, repo_log_t log, void* ct
     pkg_info_t before;
     int had = pkg_get(p->name, &before) == 0;
     say(log, ctx, "%s %s (%s)...", had ? "Upgrading" : "Installing", p->name, p->version);
-    int rc = pkg_install_mem((const uint8_t*)d, len, msg, mcap);
-    kfree(d);
-    if (rc != 0) return -1;
+    if (put_package(&g, msg, mcap) != 0) return -1;
     char path[FS_PATH_LEN];
     /* installed only because something needs it: autoremove may take it */
     if ((as_dep && !had) || (had && was_auto && as_dep)) {
@@ -662,7 +706,7 @@ static int install_locked(const char* name, int reinstall, repo_log_t log, void*
         app_file(name, ".auto", path, sizeof(path));
         fs_delete(path, 0);
     }
-    if (n > 1) ksnprintf(msg, (size_t)mcap, "installed %s %s and %d package%s it needs", c->title, c->version, n - 1, n == 2 ? "" : "s");
+    if (n > 1) ksnprintf(msg, (size_t)mcap, "installed %s %s and %d package%s it needs", plan[n - 1].p.title, plan[n - 1].p.version, n - 1, n == 2 ? "" : "s");
     return 0;
 }
 
@@ -692,12 +736,19 @@ int repo_upgrade(repo_log_t log, void* ctx, char* msg, int mcap) {
     if (lock(msg, mcap)) return -1;
     static pkg_info_t inst[INST_MAX];
     int n = pkg_list(inst, INST_MAX), done = 0, failed = 0;
-    for (int i = 0; i < n && i < INST_MAX; i++) {
+    for (int i = 0; i < n && i < INST_MAX && !stopped(); i++) {
         const repo_pkg_t* c = repo_candidate(inst[i].name);
         if (!c || repo_vercmp(c->version, inst[i].version) <= 0) continue;
         say(log, ctx, "%s: %s -> %s", inst[i].name, inst[i].version, c->version);
-        char m[160];
-        if (install_locked(inst[i].name, 0, log, ctx, m, sizeof(m)) == 0) done++;
+        char m[160], path[FS_PATH_LEN];
+        int was_auto = repo_is_auto(inst[i].name);
+        if (install_locked(inst[i].name, 0, log, ctx, m, sizeof(m)) == 0) {
+            done++;
+            if (was_auto) {                              /* (nobody asked for it by name) */
+                app_file(inst[i].name, ".auto", path, sizeof(path));
+                fs_write_path(path, "", 0);
+            }
+        }
         else { failed++; say(log, ctx, "%s: %s", inst[i].name, m); }
     }
     if (!done && !failed) kstrlcpy(msg, "everything is up to date", (size_t)mcap);
@@ -754,52 +805,14 @@ int repo_autoremove(repo_log_t log, void* ctx, char* msg, int mcap) {
 
 /* ── apt update ──────────────────────────────────────────────────── */
 
-/* a package's stanza (as a signed index has it) added to the index being
- * made in *out: 1, or 0 (not a package, or out of memory) */
-/* the index entry of a package: its manifest from pkg (the package, or a
- * skeleton of it with its file table and manifest), its size and SHA-256 */
-static int add_stanza_of(char** out, uint32_t* len, uint32_t* cap, const uint8_t* pkg, uint32_t pkg_len,
-                         uint32_t dl, const uint8_t h[32], const char* fname) {
-    pkg_info_t info;
-    char err[96];
-    if (pkg_inspect_mem(pkg, pkg_len, &info, err, sizeof(err)) != 0) return 0;
-    char hx[65], st[1024];
-    tohex(h, 32, hx);
-    ksnprintf(st, sizeof(st),
-              "Package: %s\nVersion: %s\nTitle: %s\nType: %s\nCategory: %s\nDescription: %s\nAuthor: %s\n"
-              "Depends: %s\nArch: %s%s%s\nFilename: %s\nSize: %u\nSHA256: %s\n\n",
-              info.name, info.version[0] ? info.version : "0", info.title, info.type, info.category,
-              info.description, info.author, info.depends, info.has_i686 ? "i686" : "",
-              info.has_i686 && info.has_x86_64 ? " " : "", info.has_x86_64 ? "x86_64" : "", fname, dl, hx);
-    uint32_t sl = (uint32_t)strlen(st);
-    if (*len + sl + 1 > *cap) {
-        uint32_t nc = (*len + sl + 1) * 2;
-        char* nb = (char*)krealloc(*out, nc);
-        if (!nb) return 0;
-        *out = nb;
-        *cap = nc;
-    }
-    memcpy(*out + *len, st, sl + 1);
-    *len += sl;
-    return 1;
-}
-
-static int add_stanza(char** out, uint32_t* len, uint32_t* cap, const char* d, uint32_t dl, const char* fname) {
-    uint8_t h[32];
-    sha256(d, dl, h);
-    return add_stanza_of(out, len, cap, (const uint8_t*)d, dl, dl, h, fname);
-}
-
 /* a local folder without an index: its .bpk files are the packages */
 static char* flat_index(const char* dir, int* count) {
     int idx[128];
     int n = fs_list_files(dir, idx, 128);
     if (n > 128) n = 128;
-    uint32_t cap = 4096, len = 0;
-    char* out = (char*)kmalloc(cap);
-    if (!out) return NULL;
-    out[0] = 0;
-    *count = 0;
+    bpk_index_t x = { (char*)kmalloc(4096), 0, 4096, 0 };
+    if (!x.text) return NULL;
+    x.text[0] = 0;
     for (int i = 0; i < n; i++) {
         fs_file_t* fi = fs_file_info(idx[i]);
         if (!fi) continue;
@@ -810,19 +823,41 @@ static char* flat_index(const char* dir, int* count) {
         char* d;
         uint32_t dl;
         if (read_file(path, &d, &dl) != 0) continue;
-        *count += add_stanza(&out, &len, &cap, d, dl, fi->name);
+        uint8_t h[32];
+        sha256(d, dl, h);
+        bpk_index_add(&x, (const uint8_t*)d, dl, dl, h, strrchr(path, '/') + 1);
         kfree(d);
     }
-    return out;
+    *count = x.count;
+    return x.text;
 }
 
-/* the packages built into the kernel (builtin:) */
+/* the packages that come with the system (builtin:) */
+#ifdef BANANA_USER_WORKER
+/* (the kernel wrote their index as it started: kernel/repodev.c) */
+uint32_t builtin_packages_stamp(void) {
+    char* d;
+    uint32_t len, v = 0;
+    if (read_file(REPO_BUILTIN, &d, &len) != 0) return 0;
+    if (len > 7 && !strncmp(d, "#stamp ", 7))
+        for (const char* c = d + 7; hexval(*c) >= 0; c++) v = v << 4 | (uint32_t)hexval(*c);
+    kfree(d);
+    return v;
+}
 static char* builtin_index(int* count) {
-    uint32_t cap = 4096, len = 0;
-    char* out = (char*)kmalloc(cap);
-    if (!out) return NULL;
-    out[0] = 0;
+    char* d;
+    uint32_t len;
     *count = 0;
+    if (read_file(REPO_BUILTIN, &d, &len) != 0) return NULL;
+    char* e = strchr(d, '\n');
+    if (e && d[0] == '#') memmove(d, e + 1, strlen(e + 1) + 1);
+    return d;
+}
+#else
+static char* builtin_index(int* count) {
+    bpk_index_t x = { (char*)kmalloc(4096), 0, 4096, 0 };
+    if (!x.text) return NULL;
+    x.text[0] = 0;
     for (int i = 0; i < builtin_package_count(); i++) {
         char fname[40];
         kstrlcpy(fname, builtin_package_file(i), sizeof(fname));
@@ -832,17 +867,20 @@ static char* builtin_index(int* count) {
         uint32_t skl, size;
         uint8_t h[32];
         if (builtin_package_meta(fname, &size, h, &skel, &skl) == 0) {
-            *count += add_stanza_of(&out, &len, &cap, skel, skl, size, h, fname);
+            bpk_index_add(&x, skel, skl, size, h, fname);
             continue;
         }
         char* d;
         uint32_t dl;
         if (builtin_package(fname, &d, &dl) != 0) continue;
-        *count += add_stanza(&out, &len, &cap, d, dl, fname);
+        sha256(d, dl, h);
+        bpk_index_add(&x, (const uint8_t*)d, dl, dl, h, fname);
         kfree(d);
     }
-    return out;
+    *count = x.count;
+    return x.text;
 }
+#endif
 
 /* At boot: the builtin: source is in sources.list (systems from before
  * build 159 get it; their ~/Examples source goes, the same packages being
@@ -892,7 +930,10 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
     int n = repo_sources(src, MAX_SOURCES);
     fs_mkdir_p(REPO_LISTS);
     int ok = 0, bad = 0;
-    for (int i = 0; i < n; i++) {
+    char why[260] = "";                          /* the first source that failed */
+#define FAILED(...) do { char l_[260]; ksnprintf(l_, sizeof(l_), __VA_ARGS__); say(log, ctx, "Err:%d %s", i + 1, l_); bad++; \
+                         if (!why[0]) kstrlcpy(why, l_, sizeof(why)); } while (0)
+    for (int i = 0; i < n && !stopped(); i++) {
         repo_source_t* s = &src[i];
         status(i * 100 / (n ? n : 1), NULL);
         char url[512], err[160];
@@ -905,7 +946,7 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
             int count = 0;
             d = builtin_index(&count);
             if (d) { len = (uint32_t)strlen(d); flat = 1; }
-            else { say(log, ctx, "Err:%d %s - out of memory", i + 1, s->url); bad++; continue; }
+            else { FAILED("%s - its list is not there", s->url); continue; }
         } else if (fetch(url, "the package list", &d, &len, err, sizeof(err)) != 0) {
             /* a plain local folder of .bpk files */
             if (!strncmp(s->url, "file://", 7) && fs_find_dir(s->url + 7) >= 0) {
@@ -913,7 +954,7 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
                 d = flat_index(s->url + 7, &count);
                 if (d) { len = (uint32_t)strlen(d); flat = 1; }
             }
-            if (!d) { say(log, ctx, "Err:%d %s - %s", i + 1, s->url, err); bad++; continue; }
+            if (!d) { FAILED("%s - %s", s->url, err); continue; }
         }
         if (s->has_key && !flat) {
             char* sig = NULL;
@@ -924,15 +965,13 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
                        unhex(sig, sb, 64) == 0 && ed25519_verify(sb, (const uint8_t*)d, len, s->key) == 0;
             if (sig) kfree(sig);
             if (!good) {
-                say(log, ctx, "Err:%d %s - the signature does not match its key: ignored", i + 1, s->url);
+                FAILED("%s - the signature does not match its key: ignored", s->url);
                 kfree(d);
-                bad++;
                 continue;
             }
         } else if (!s->trusted && !(s->has_key && flat)) {
-            say(log, ctx, "Err:%d %s - not signed: add key=<its key> (or trusted) in %s", i + 1, s->url, REPO_SOURCES);
+            FAILED("%s - not signed: add key=<its key> (or trusted) in %s", s->url, REPO_SOURCES);
             kfree(d);
-            bad++;
             continue;
         }
         /* saved with the source it came from on top */
@@ -951,6 +990,7 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
         }
         kfree(d);
     }
+#undef FAILED
     /* lists of sources that are gone */
     for (int i = n; i < MAX_SOURCES; i++) {
         char path[FS_PATH_LEN];
@@ -963,12 +1003,15 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
     for (int i = 0; i < g_npkgs; i++) if (arch_ok(&g_pkgs[i]) && repo_candidate(g_pkgs[i].name) == &g_pkgs[i]) avail++;
     unlock();
     int up = repo_upgradable();
-    ksnprintf(msg, (size_t)mcap, "%d package%s from %d source%s%s", avail, avail == 1 ? "" : "s", ok, ok == 1 ? "" : "s",
-              bad ? " (some failed, see above)" : "");
+    ksnprintf(msg, (size_t)mcap, "%d package%s from %d source%s", avail, avail == 1 ? "" : "s", ok, ok == 1 ? "" : "s");
     if (up) {
         char more[64];
         ksnprintf(more, sizeof(more), " - %d can be upgraded (apt upgrade)", up);
         kstrlcat(msg, more, (size_t)mcap);
+    }
+    if (bad) {
+        kstrlcat(msg, bad > 1 ? " - some sources failed: " : " - one failed: ", (size_t)mcap);
+        kstrlcat(msg, why, (size_t)mcap);
     }
     return bad && !ok ? -1 : avail;
 }
@@ -998,3 +1041,11 @@ int repo_icon(const char* name, char* path, int cap) {
     kstrlcpy(path, p, (size_t)cap);
     return 0;
 }
+
+/* the version a repository has for this computer: 1, or 0 (none) */
+int repo_newest(const char* name, char* out, int cap) {
+    const repo_pkg_t* c = repo_candidate(name);
+    if (c) kstrlcpy(out, c->version, (size_t)cap);
+    return c != NULL;
+}
+#endif

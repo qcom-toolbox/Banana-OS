@@ -2,6 +2,7 @@
 #include "kfile.h"
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
+#include "repodev.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "fs.h"
@@ -149,6 +150,9 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_DHCP:
         dhcpdev_close();
+        break;
+    case KF_REPO:
+        repodev_close();
         break;
 #endif
     case KF_MEM:

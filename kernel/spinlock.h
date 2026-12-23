@@ -3,6 +3,16 @@
 #define SPINLOCK_H
 
 #include "types.h"
+#ifdef BANANA_USER_WORKER
+/* kernel code in a program (net/http.c in apps/repod): a plain spinlock */
+typedef struct { volatile int v; } spinlock_t;
+#define SPINLOCK_INIT { 0 }
+static inline uintptr_t spin_lock_irq(spinlock_t* l) {
+    while (__sync_lock_test_and_set(&l->v, 1)) __asm__ volatile("pause");
+    return 0;
+}
+static inline void spin_unlock_irq(spinlock_t* l, uintptr_t f) { (void)f; __sync_lock_release(&l->v); }
+#else
 #include "latency.h"
 
 /*
@@ -90,4 +100,5 @@ static inline void rw_write_unlock_irq(rwspin_t* l, uintptr_t flags) {
     if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
+#endif
 #endif

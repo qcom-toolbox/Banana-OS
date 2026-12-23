@@ -509,18 +509,18 @@ void sysconf_apps_print(char* buf, uint32_t cap) {
     buf[0] = 0;
     put(&o, "busy %d\n", g_app_busy);
     if (g_app_busy) return;
-    static pkg_info_t al[64];
-    int n = pkg_list(al, 64);
+    static pkg_info_t al[256];
+    int n = pkg_list(al, 256);
     char a[128], b[128];
-    for (int i = 0; i < n && i < 64; i++) {
+    for (int i = 0; i < n && i < 256; i++) {
         pkg_info_t* p = &al[i];
         if (banana_system_component(p->name)) continue;
         char path[FS_PATH_LEN];
         ksnprintf(path, sizeof(path), "%s/%s", PKG_DIR, p->name);
         uint32_t files = 0, bytes = 0;
         dir_usage(path, 0, &files, &bytes);
-        const repo_pkg_t* cand = repo_candidate(p->name);
-        const char* newer = cand && repo_vercmp(cand->version, p->version) > 0 ? cand->version : "";
+        char newest[24];
+        const char* newer = repo_newest(p->name, newest, sizeof(newest)) && repo_vercmp(newest, p->version) > 0 ? newest : "";
         put(&o, "app %u %u %d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", bytes, files, repo_is_auto(p->name), p->name,
             clean(p->title, a, sizeof(a)), p->version, p->type, p->category, clean(p->author, b, sizeof(b)),
             newer, clean(p->description, a, sizeof(a)));

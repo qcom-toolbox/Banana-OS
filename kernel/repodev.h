@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef REPODEV_H
+#define REPODEV_H
+#include "types.h"
+#include "../sdk/include/banana_api.h"
+
+/*
+ * The 64-bit kernel's side of the package repositories: /dev/repo, which
+ * the program that reads them has open (apps/repod, a service of init's).
+ * The App Store and apt make the calls of the app API (repo_install...); the
+ * kernel checks who may, passes the call on and waits for its answer. It
+ * reads no index, no signature and nothing of a download.
+ *
+ * One program at a time has it open (root's). A read gives one call:
+ *   N VERB\nARGUMENT\n...
+ *     update                     the lists of every source
+ *     install NAME AGAIN         (AGAIN 1: also the version there is)
+ *     upgrade
+ *     icon NAME                  a picture: the answer is its path
+ *     sources                    a line each: URL, tab, 1 if it has a key, tab, 1 if trusted
+ *     addsource URL KEY TRUSTED
+ *     rmsource URL
+ * A write is one of
+ *   done N RESULT\nTEXT          the answer (TEXT: the message)
+ *   status N PERCENT TEXT        what call N is at (-1: nothing any more);
+ *                                -ECANCELED: who asked is gone (Ctrl+C)
+ *   list\nBYTES                  every package there is for this computer:
+ *                                banana_pkg_t's, kept here for repo_list
+ *
+ * (The 32-bit kernel has it all in it: kernel/repo.c, the same source.)
+ */
+int  repodev_open(void);                       /* 0, or -EBUSY */
+void repodev_close(void);
+int  repodev_news(void);                       /* 1: a read has something */
+int  repodev_read(char* out, int cap);         /* a call (how long), 0: none */
+int  repodev_write(const char* p, uint32_t len);   /* 0, or -errno */
+
+/* the packages the program told of: how many, and the i-th (0: no such) */
+int  repodev_count(void);
+int  repodev_at(int i, banana_pkg_t* out);
+int  repodev_find(const char* name, banana_pkg_t* out);
+
+#endif

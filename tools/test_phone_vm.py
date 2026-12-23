@@ -73,7 +73,7 @@ def cmd(line, secs=20):
     s.sendall(f'{line}; echo rc-$? E{count}_$((40+2))\r'.encode())
     wait(r'E%d_42' % count, secs, at)
     t = text(at)
-    return t[t.find('$((40+2))') + 9:]
+    return t[t.rfind('$((40+2))') + 9:]
 
 
 def expect(line, *want, secs=20, no=()):
