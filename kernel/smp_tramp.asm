@@ -57,6 +57,13 @@ lm64:
     mov ss, ax
     mov fs, ax
     mov gs, ax
+    ; the start is this core's only while smp.c still waits for it: OPEN (1)
+    ; -> TAKEN (2). Too late (0): nothing here is for it any more, its stack
+    ; may be someone else's - it stops for good.
+    mov eax, 1
+    mov ecx, 2
+    lock cmpxchg [TRAMP + d_claim - smp_tramp_start], ecx
+    jne .hang
     mov rsp, [TRAMP + d_stack - smp_tramp_start]
     mov edi, [TRAMP + d_cpu - smp_tramp_start]
     mov rax, [TRAMP + d_entry - smp_tramp_start]
@@ -93,5 +100,5 @@ d_efer:  dd 0
 d_stack: dq 0
 d_entry: dq 0
 d_cpu:   dd 0
-         dd 0
+d_claim: dd 0
 smp_tramp_end:

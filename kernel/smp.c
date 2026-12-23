@@ -170,6 +170,7 @@ int smp_apic_on(void) { return g_apic_on; }
 static volatile int       g_ap_up;
 static uint64_t          g_ap_stack[SMP_MAX_CPUS];
 static uint8_t           g_firmware_tramp[4096];
+static int               g_tramp_kept;          /* the start code was left at TRAMP_ADDR: a core given up may still come to it */
 
 static void rdmsr(uint32_t msr, uint32_t* lo, uint32_t* hi) {
     __asm__ volatile("rdmsr" : "=a"(*lo), "=d"(*hi) : "c"(msr));
@@ -408,8 +409,9 @@ extern uint8_t smp_tramp_start[], smp_tramp_end[], smp_tramp_data[];
 typedef struct __attribute__((packed)) {
     uint32_t cr3, cr4, cr0, efer;
     uint64_t stack, entry;
-    uint32_t cpu, pad;
+    uint32_t cpu, claim;
 } tramp_data_t;
+enum { AP_CLOSED = 0, AP_OPEN = 1, AP_TAKEN = 2 };       /* claim (kernel/smp_tramp.asm) */
 
 /* PCIDs (CR4.PCIDE) can only be turned on in long mode, global pages are
  * left for later too: tlb_cpu_init (kernel/tlb.c) */
@@ -438,6 +440,53 @@ static void smp_ap_entry(uint32_t cpu) {
 static void wait_ms(uint32_t ms) {
     uint32_t t0 = timer_ms();
     while (timer_ms() - t0 < ms) timer_idle();
+}
+
+static int in_a_vm(void) {
+    uint32_t a = 1, b, c = 0, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    return (int)(c >> 31);
+}
+
+/* One core out of reset, into smp_ap_entry(cpu). 1: it runs. 0: it did not
+ * come and will not (its stack is free again). -1: it came and got stuck.
+ *
+ * A virtual machine's core is a thread of the host's: on a busy host it can
+ * take long after the STARTUP to run at all. It used to be given up after
+ * 200 ms and the page at TRAMP_ADDR put back - then it did come, ran what
+ * was there now, and the machine reset (seen with four machines on a
+ * two-core host). So: long enough for that, and a core that is given up
+ * finds the start closed (claim), whenever it comes. */
+static int ap_start(tramp_data_t* td, int cpu, uint32_t apic, void (*pause_ms)(uint32_t)) {
+    uint32_t limit = in_a_vm() ? 10000u : 1000u;
+    td->stack = g_ap_stack[cpu];
+    td->cpu = (uint32_t)cpu;
+    td->claim = AP_OPEN;
+    g_ap_up = 0;
+    __sync_synchronize();
+    icr_send(apic, 0x4500);                                /* INIT */
+    pause_ms(10);
+    for (int tries = 0; tries < 2 && !g_ap_up; tries++) {
+        icr_send(apic, 0x4600 | (TRAMP_ADDR >> 12));       /* STARTUP at 0x8000 */
+        for (uint32_t ms = 0; ms < (tries ? limit : 2u) && !g_ap_up; ms++) pause_ms(1);
+    }
+    if (g_ap_up) return 1;
+    if (__sync_bool_compare_and_swap(&td->claim, AP_OPEN, AP_CLOSED)) {
+        g_tramp_kept = 1;
+        icr_send(apic, 0x4500);
+        pause_ms(10);
+        return 0;
+    }
+    for (uint32_t ms = 0; ms < limit && !g_ap_up; ms++) pause_ms(1);     /* (it has just come) */
+    if (g_ap_up) return 1;
+    icr_send(apic, 0x4500);
+    pause_ms(10);
+    return -1;
+}
+
+/* the firmware's page back - unless a core may still come to the start code */
+static void tramp_put_back(void) {
+    if (!g_tramp_kept) memcpy((void*)(uintptr_t)TRAMP_ADDR, g_firmware_tramp, sizeof(g_firmware_tramp));
 }
 
 /* the boot core's local APIC on, passing the 8259's interrupts through; 0 if that breaks them */
@@ -720,27 +769,20 @@ void smp_init(void) {
         int cpu = g_cpus;
         uint8_t* stack = (uint8_t*)kmalloc(16384);
         if (!stack) break;
-        td->stack = ((uint64_t)(uintptr_t)stack + 16384) & ~15ull;
-        g_ap_stack[cpu]=td->stack;
-        td->cpu = (uint32_t)cpu;
+        g_ap_stack[cpu] = ((uint64_t)(uintptr_t)stack + 16384) & ~15ull;
         g_apic_id[cpu] = ids[i];
-        g_ap_up = 0;
-        __sync_synchronize();
-        icr_send(ids[i], 0x4500);                          /* INIT */
-        wait_ms(10);
-        for (int tries = 0; tries < 2 && !g_ap_up; tries++) {
-            icr_send(ids[i], 0x4600 | (TRAMP_ADDR >> 12)); /* STARTUP at 0x8000 */
-            uint32_t t0 = timer_ms();
-            while (!g_ap_up && timer_ms() - t0 < (tries ? 200u : 2u)) timer_idle();
-        }
-        if (!g_ap_up) {
-            klog("smp: core (APIC id %u) did not start\n", ids[i]);
-            kfree(stack);
+        int up = ap_start(td, cpu, ids[i], wait_ms);
+        if (up <= 0) {
+            klog("smp: core (APIC id %u) did not start%s\n", ids[i], up < 0 ? " (stuck)" : "");
+            if (up == 0) kfree(stack);
+            /* (a virtual one may still come, and would take the next one's
+             *  start for its own: no more of them) */
+            if (in_a_vm()) break;
             continue;
         }
         g_cpus = cpu + 1;
     }
-    memcpy((void*)(uintptr_t)TRAMP_ADDR,g_firmware_tramp,sizeof(g_firmware_tramp));
+    tramp_put_back();
     topo_link(g_cpus);
     klog("smp: %d of %d logical processors running (%s): %d physical cores, %d thread%s per core\n", g_cpus, n,
          g_x2 ? "x2APIC" : "xAPIC", g_nphys, g_tpc, g_tpc == 1 ? "" : "s");
@@ -755,13 +797,14 @@ static const uint32_t sleep_regs[]={LAPIC_TPR,LAPIC_SVR,LAPIC_LVT_TIMER,LAPIC_LV
 static uint32_t sleep_lapic[8],sleep_ioa[4][IOAPIC_PINS][2];
 void smp_s3_save(void) {
     if(!g_apic_on)return;
+    if(g_tramp_kept){g_tramp_kept=0;tramp_put_back();}     /* (the firmware's code to wake up with; a late core has long come) */
     for(unsigned i=0;i<8;i++)sleep_lapic[i]=lapic_rd(sleep_regs[i]);
     for(int k=0;k<g_nioa;k++)for(uint32_t i=0;i<g_ioa[k].pins;i++) {
         sleep_ioa[k][i][0]=ioa_rd(&g_ioa[k],0x10+2*i);
         sleep_ioa[k][i][1]=ioa_rd(&g_ioa[k],0x11+2*i);
     }
 }
-static void resume_delay(unsigned ms) {
+static void resume_delay(uint32_t ms) {
     uint64_t per=timer_counter_per_ms(),start=counter_now();
     if(timer_has_hardware_clock())while(counter_now()-start<per*ms)__asm__ volatile("pause");
     else for(unsigned i=0;i<ms*1000;i++)__asm__ volatile("outb %%al,$0x80" :: "a"(0));
@@ -783,12 +826,9 @@ int smp_s3_resume(void) {
     td->cr0=(uint32_t)cr0;td->cr3=(uint32_t)cr3&~0xFFFu;td->cr4=(uint32_t)cr4&~TRAMP_CR4_LATER;
     td->efer=elo&((1u<<0)|(1u<<8)|(1u<<11));td->entry=(uintptr_t)smp_ap_entry;
     for(int cpu=1;cpu<g_cpus;cpu++) {
-        td->stack=g_ap_stack[cpu];td->cpu=(uint32_t)cpu;g_ap_up=0;__sync_synchronize();
-        icr_send(g_apic_id[cpu],0x4500);resume_delay(10);
-        for(int i=0;i<2 && !g_ap_up;i++){icr_send(g_apic_id[cpu],0x4600|(TRAMP_ADDR>>12));resume_delay(i?200:2);}
-        if(!g_ap_up){memcpy((void*)(uintptr_t)TRAMP_ADDR,g_firmware_tramp,sizeof(g_firmware_tramp));return -1;}
+        if(ap_start(td,cpu,g_apic_id[cpu],resume_delay)<=0){tramp_put_back();return -1;}
     }
-    memcpy((void*)(uintptr_t)TRAMP_ADDR,g_firmware_tramp,sizeof(g_firmware_tramp));
+    tramp_put_back();
     return 0;
 }
 
