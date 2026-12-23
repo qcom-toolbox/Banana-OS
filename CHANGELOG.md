@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`install` and `update` no longer lose a quick answer**: a key pressed right as the question appeared could be thrown away, and the question then waited in silence.
 - **What web and DNS servers send is no longer read by the kernel** (64-bit): HTTP and TLS for `curl`, `wget`, apps and the classic browser, and the answers of DNS servers, are `fetchd`'s now, run by `init` (`service fetchd`). Each app has its own process for them, without rights, so a server that sends something malformed can break that app's requests at worst. Ctrl+C ends a request at once, also while a server does not answer.
 - **A program that talks to one server over UDP hears that server only** (64-bit): datagrams another computer sent to its port were taken as the server's.
 - **The package repositories are read by a program** (64-bit): `apt` and the App Store had the kernel download the lists and the packages, read their HTTP and TLS, and check their signatures. `repod` does it now, run by `init` (`service repod`, `/var/log/repod.log`), and what comes from the network is read by a process without rights. Ctrl+C stops `apt`'s download, a package no longer has to fit in memory while it is downloaded, and `apt update` says which source failed and why.

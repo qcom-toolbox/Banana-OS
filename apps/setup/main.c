@@ -158,16 +158,19 @@ static int raw(int on) {
     t.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG);
     t.c_cc[VMIN] = 1;
     t.c_cc[VTIME] = 0;
-    return tcsetattr(0, TCSAFLUSH, &t);              /* (what was typed before the question: dropped) */
+    return tcsetattr(0, TCSAFLUSH, &t);              /* (what was typed before: dropped) */
 }
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
-static int yes(void) {
-    long shown = now_ms();
+/* the terminal first, then the question: an answer to it is never among what is dropped */
+static int yes(const char* question) {
     int r = -1;
     char c;
     fflush(stdout);
     raw(1);
+    say(YELLOW, "%s", question);
+    fflush(stdout);
+    long shown = now_ms();
     while (r < 0) {
         if (read(0, &c, 1) != 1) { r = 0; break; }
         if ((c == '\n' || c == '\r') && isatty(0) && now_ms() - shown < 500) continue;   /* (typed before it) */
@@ -183,10 +186,12 @@ static int yes(void) {
 static int number(int max) {
     char b[8];
     int n = 0, r = -1;
-    long shown = now_ms();
     char c;
     fflush(stdout);
     raw(1);
+    say(YELLOW, "Which disk? [1-%d, Enter cancels] ", max);
+    fflush(stdout);
+    long shown = now_ms();
     while (r < 0) {
         if (read(0, &c, 1) != 1 || c == 3 || c == 4 || c == 27) { r = 0; break; }
         if (c == '\b' || c == 127) { if (n) { n--; printf("\b \b"); } }
@@ -219,7 +224,6 @@ static int pick(const char* num, int n) {
         return (int)v - 1;
     }
     if (n == 1) return 0;
-    say(YELLOW, "Which disk? [1-%d, Enter cancels] ", n);
     int k = number(n);
     if (k < 1) printf("%s: cancelled.\n", me);
     return k - 1;
@@ -266,8 +270,7 @@ static int install(int argc, char** argv) {
     say(YELLOW, " and make it directly bootable (copying the boot CD or USB stick onto it, then\n"
                 "writing the current filesystem). This can take a little while.\n");
     printf("Apps: %s - %s\n", S.profile[profile][0], S.profile[profile][1]);
-    say(YELLOW, "Continue? [y/N] ");
-    if (!yes()) { puts("install: cancelled."); return 1; }
+    if (!yes("Continue? [y/N] ")) { puts("install: cancelled."); return 1; }
     puts("install: copying boot image and filesystem, please wait...");
     e = order("install %d %d", d.n, profile);
     if (e) return refused(e);
@@ -430,14 +433,12 @@ static int update(int argc, char** argv, int repair) {
                    "        (repair: install every built-in app on it again)\n");
         return 0;
     }
-    if (repair)
-        say(YELLOW, "Repair Banana OS on this disk: write the system from the CD again and install\n"
-                    "every built-in app again at the next start (bash, Terminal, the App Store...)?\n"
-                    "Your files, settings and password are kept. [y/N] ");
-    else
-        say(YELLOW, "Replace the Banana OS system on this disk with the new one?\n"
-                    "Your files, settings and password are kept. [y/N] ");
-    if (!yes()) { printf("%s: cancelled.\n", me); return 1; }
+    if (!yes(repair
+        ? "Repair Banana OS on this disk: write the system from the CD again and install\n"
+          "every built-in app again at the next start (bash, Terminal, the App Store...)?\n"
+          "Your files, settings and password are kept. [y/N] "
+        : "Replace the Banana OS system on this disk with the new one?\n"
+          "Your files, settings and password are kept. [y/N] ")) { printf("%s: cancelled.\n", me); return 1; }
     if (same != 1) {
         puts("update: writing the new system, please wait (do not switch off)...");
         e = self ? order("update self") : order("update %d", inst[k].n);
