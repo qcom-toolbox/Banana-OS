@@ -496,6 +496,7 @@ executable (requires gcc-multilib).
 | Runner | Coverage |
 |---|---|
 | `python3 tools/test_dhcp_state.py` | Acquisition/retry, renewal, rebinding, expiry, NAK, resuming a lease, hostname and clock wrap |
+| `python3 tools/test_devports_vm.py --iso Banana_OS.iso` | Git and Neovim in QEMU, from their packages: commits, merges, gc, clone and push over HTTP and HTTPS (the host's `git http-backend`); Lua, tree-sitter, processes, terminals, TCP, threads, typing and saving in the editor (needs `git`, `openssl`) |
 | `python3 tools/test_dhcp_vm.py --iso Banana_OS.iso` | The DHCP client in QEMU: against QEMU's server and one the test plays (6 s leases, NAK, silence), killed, stopped, the cable out; names from a DNS server the test plays (false answers, none, silence) |
 | `python3 tools/test_repod_vm.py --iso Banana_OS.iso` | The package repositories in QEMU: a signed one the test serves (HTTP, HTTPS), dependencies, upgrades, a package or an index changed on the way, Ctrl+C, the service killed and stopped (needs `openssl`) |
 | `python3 tools/test_fetchd_vm.py --iso Banana_OS.iso` | The web requests in QEMU, against servers the test plays (HTTP, TLS 1.2 and 1.3): whole files, chunks, redirects, broken connections, six at once, Ctrl+C, whose process reads them, that process or the service killed, a page and its cookie in the browser (needs `openssl`) |

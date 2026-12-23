@@ -281,6 +281,11 @@ int kport_refresh(void) {
 
 static int kcmd_raw(const char* line) { return __banana->kcmd ? __banana->kcmd(line) : -1; }
 
+#ifdef __MLIBC_POSIX_OPTION              /* (POSIX's name for it; the SDK's library has the older one) */
+#define spawn_chdir posix_spawn_file_actions_addchdir
+#else
+#define spawn_chdir posix_spawn_file_actions_addchdir_np
+#endif
 /* argv[0] in dir cwd; its output and its errors come to fd */
 static pid_t start(char* const argv[], const char* cwd, int* fd) {
     int p[2];
@@ -290,7 +295,7 @@ static pid_t start(char* const argv[], const char* cwd, int* fd) {
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&fa, p[1], 1);
     posix_spawn_file_actions_adddup2(&fa, p[1], 2);
-    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+    if (cwd) spawn_chdir(&fa, cwd);
     pid_t pid = -1;
     if (posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ) != 0) pid = -1;
     posix_spawn_file_actions_destroy(&fa);

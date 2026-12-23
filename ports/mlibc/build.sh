@@ -253,6 +253,9 @@ echo "mlibc: $B/mlibc-x86_64.bpk ($(stat -c %s "$B/mlibc-x86_64.bpk") bytes)"
 "$D/tools/banana-mlibc-cc" -dynamic -O2 -o "$B/hello-cc-dyn.elf" "$D/test/hello.c"
 readelf -lW "$B/hello-cc-dyn.elf" | grep -q "interpreter: /lib/ld-banana.so]" ||
     { echo "mlibc: banana-mlibc-cc -dynamic made no dynamically linked program" >&2; exit 1; }
+# a program with its own malloc, both ways
+"$D/tools/banana-mlibc-cc" -O2 -fno-builtin -o "$B/ownmalloc.elf" "$D/test/own/malloc.c"
+"$D/tools/banana-mlibc-cc" -dynamic -O2 -fno-builtin -o "$B/ownmalloc-dyn.elf" "$D/test/own/malloc.c"
 echo "mlibc: $B/hello-cc-dyn.elf ($(stat -c %s "$B/hello-cc-dyn.elf") bytes, banana-mlibc-cc -dynamic)"
 # the SDK's posixtest (its dlopen libraries call back into it: -rdynamic)
 # and the C++ test, linked dynamically the same way

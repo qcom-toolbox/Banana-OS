@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = timezone,ntp
 
-include ../../sdk/banana.mk
+include ../app.mk

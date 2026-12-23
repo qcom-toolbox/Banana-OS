@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c upnp.c
 BIN         = sshd,httpd,rdpd,autologin
 
-include ../../sdk/banana.mk
+include ../app.mk

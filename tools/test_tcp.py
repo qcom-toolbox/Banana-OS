@@ -24,6 +24,8 @@ def build(name, tcp_c, tcp_h, new):
     (d / "tcp.h").write_text(tcp_h)
     for h in (root / "tools/tests/tcp_stub").iterdir():
         shutil.copy(h, d / h.name)
+    (out / "kernel").mkdir(exist_ok=True)                # (what tcp.c needs of "../kernel/kfile.h")
+    (out / "kernel/kfile.h").write_text('#pragma once\n#include "types.h"\nuint32_t kpipe_generation(void);\n')
     exe = d / "sim"
     subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Wno-unused-function", "-I", str(d), *(["-DNEW_TCP"] if new else []),
                     str(d / "tcp.c"), str(root / "tools/tests/tcp_sim.c"), "-o", str(exe)], check=True)

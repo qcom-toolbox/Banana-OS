@@ -1,0 +1,573 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/* What a C library says to many small questions, a line each. Built with the
+ * host's library and with this port, the two have to say the same
+ * (tools/test_mlibc_vm.py compares them). Only what the standards settle, or
+ * what programs count on everywhere: no error texts, no addresses. */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <errno.h>
+#include <fnmatch.h>
+#include <getopt.h>
+#include <inttypes.h>
+#include <libgen.h>
+#include <limits.h>
+#include <langinfo.h>
+#include <locale.h>
+#include <math.h>
+#include <regex.h>
+#include <search.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <glob.h>
+#include <netdb.h>
+#include <search.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+static void quote(const char *s) {
+	putchar('"');
+	for (; s && *s; s++)
+		if ((unsigned char)*s < 32 || (unsigned char)*s > 126 || *s == '"') printf("\\%02x", (unsigned char)*s);
+		else putchar(*s);
+	putchar('"');
+}
+
+/* ── scanf: up to four arguments of one kind ── */
+static void si(const char *in, const char *f) {
+	int a[4] = { -7, -7, -7, -7 };
+	int r = sscanf(in, f, &a[0], &a[1], &a[2], &a[3]);
+	printf("scanf "); quote(in); putchar(' '); quote(f);
+	printf(" = %d: %d %d %d %d\n", r, a[0], a[1], a[2], a[3]);
+}
+static void sl(const char *in, const char *f) {
+	long long a[3] = { -7, -7, -7 };
+	int r = sscanf(in, f, &a[0], &a[1], &a[2]);
+	printf("scanf "); quote(in); putchar(' '); quote(f);
+	printf(" = %d: %lld %lld %lld\n", r, a[0], a[1], a[2]);
+}
+static void sd(const char *in, const char *f) {
+	double a[3] = { -7, -7, -7 };
+	int r = sscanf(in, f, &a[0], &a[1], &a[2]);
+	printf("scanf "); quote(in); putchar(' '); quote(f);
+	printf(" = %d: %a %a %a\n", r, a[0], a[1], a[2]);
+}
+static void ss(const char *in, const char *f) {
+	char a[3][64];
+	memset(a, 0, sizeof(a));
+	int r = sscanf(in, f, a[0], a[1], a[2]);
+	printf("scanf "); quote(in); putchar(' '); quote(f);
+	printf(" = %d: ", r); quote(a[0]); putchar(' '); quote(a[1]); putchar(' '); quote(a[2]); putchar('\n');
+}
+static void do_scanf(void) {
+	si("1024x768", "%d%*1[xX]%d%n");
+	si("1024x768", "%dx%d%n");
+	si("1024 x 768", "%d x %d");
+	si("12345678", "%2d%3d%d");
+	si("-12345", "%2d%2d%d");
+	si("+5 -6", "%d%d");
+	si("0x1F 017 9", "%i%i%i");
+	si("ff:0a:3", "%2x:%2x:%2x");
+	si("deadbeef", "%4x%2x%x");
+	si("0x10", "%x");
+	si("1,2,3,4", "%d,%d,%d,%d");
+	si("1,2;3", "%d,%d,%d");
+	si("", "%d");
+	si("   ", "%d");
+	si("abc", "%d");
+	si("12 abc", "%d%d");
+	si("50%", "%d%%%n");
+	si("50 %x", "%d %%x%n");
+	si("7 8 9", "%*d %d %*d%n");
+	si("a7", "%*c%d");
+	si("99 1", "%*2d%d");
+	si("777 8", "%3o%o");
+	si("192.168.1.42/24", "%d.%d.%d.%d");
+	si("x", "y%d");
+	si("3 4", "%d\n%d\n");
+	si("1-2", "%d-%d%n");
+	sl("123456789012 -9223372036854775808", "%lld%lld");
+	sl("18446744073709551615", "%llu");
+	sl("ffffffffffffffff 777", "%llx%llo");
+	sl("5 6 7", "%jd%zd%td");
+	sd("0", "%lf");
+	sd("0 0.0 -0", "%lf%lf%lf");
+	sd("1.5 .25 3.", "%lf%lf%lf");
+	sd("1e3 1.5E-3 -2e+2", "%lf%lf%lf");
+	sd("3.14159", "%4lf%lf");
+	sd("0x1.8p1 inf -nan", "%lf%lf");
+	sd("0.1 0.2 0.3", "%lf%lf%lf");
+	sd("1.7976931348623157e308 2.2250738585072014e-308 5e-324", "%lf%lf%lf");
+	sd("12abc", "%lf");
+	sd("abc", "%lf");
+	sd("100000000000000000000000 123456789.123456789", "%lf%lf");
+	ss("hello world", "%s %s");
+	ss("hello world", "%3s%s%s");
+	ss("h\xc3\xa9llo w\xc3\xb6rld", "%s %s");
+	ss("h\xc3\xa9llo", "%2s%s");
+	ss("key = some value ", "%[a-z] = %[^\n]");
+	ss("a]b", "%[]a]%s");
+	ss("a-b_c", "%[a-]%s");
+	ss("a^b", "%[b^a]");
+	ss("caf\xc3\xa9, bar", "%[^,], %s");
+	ss("\xc3\xa9t\xc3\xa9 x", "%[^ ] %s");
+	ss("12345", "%2c%2c%c");
+	ss("a b", "%c%c%c");
+	ss("one,two,three", "%[^,],%[^,],%s");
+	ss("one,,three", "%[^,],%[^,],%s");
+	ss("abcdef", "%*3s%s");
+	ss("abcdef", "%*2c%2s%s");
+	ss("  lead", "%s");
+	ss("tab\tsep", "%s\t%s");
+	ss("0123456789", "%4[0-9]%[0-9]");
+	ss("", "%s");
+	ss("x:y", "%*[^:]:%s");
+	short h[2] = { -7, -7 };
+	signed char c[2] = { -7, -7 };
+	int r = sscanf("300 -5 65 200", "%hd%hd%hhd%hhd", &h[0], &h[1], &c[0], &c[1]);
+	printf("scanf h: %d: %d %d %d %d\n", r, h[0], h[1], c[0], c[1]);
+	wchar_t w[2][16] = { L"", L"" };
+	r = sscanf("h\xc3\xa9 \xe2\x82\xacuro", "%ls %l[^z]", w[0], w[1]);
+	printf("scanf l: %d: %zu %x %zu %x\n", r, wcslen(w[0]), (unsigned)w[0][1], wcslen(w[1]), (unsigned)w[1][0]);
+	int v = -7;
+	r = swscanf(L"n\x00e9 42", L"%ls %d", w[0], &v);
+	printf("swscanf: %d: %zu %x %d\n", r, wcslen(w[0]), (unsigned)w[0][1], v);
+	char *m = NULL, *m2 = NULL;
+	r = sscanf("alloc 12345", "%ms %3m[0-9]", &m, &m2);
+	printf("scanf m: %d: ", r); quote(m); quote(m2); putchar('\n');
+	free(m); free(m2);
+}
+
+/* ── printf ── */
+static void do_printf(void) {
+	static const char *const FI[] = { "%d", "%5d|", "%-5d|", "%05d", "%+d", "% d", "%.3d", "%8.3d|", "%-8.3d|", "%x", "%#x", "%X", "%#X", "%o", "%#o", "%u", "%08x", "%#010x", "%.0d|", "%+.2d", "%'d", "%hhd", "%hd", "%+5d|", "%-+5d|", "%0-5d|" };
+	static const int VI[] = { 0, 1, -1, 42, 255, -255, 123456, INT_MAX, INT_MIN };
+	for (size_t f = 0; f < sizeof(FI) / sizeof(*FI); f++) {
+		printf("printf %%%s:", FI[f] + 1);
+		for (size_t i = 0; i < sizeof(VI) / sizeof(*VI); i++) { putchar(' '); printf(FI[f], VI[i]); }
+		putchar('\n');
+	}
+	static const char *const FD[] = { "%f", "%.0f", "%.1f", "%.2f", "%10.3f|", "%-10.2f|", "%010.2f", "%+.1f", "% .1f", "%e", "%.0e", "%.3E", "%g", "%.3g", "%.10g", "%G", "%.17g", "%.15g", "%a", "%.2a", "%A", "%#.0f", "%12e|", "%.20f", "%5.1f|" };
+	static const double VD[] = { 0.0, -0.0, 1.0, -1.5, 0.1, 0.5, 1.5, 2.5, 3.14159265358979, 100.0, 1e5, 123456.789, 1e6, 999999.5, 1e15, 1e16, 1.7976931348623157e308, 5e-324, 1e-5, 0.0001, 1234567890123456789.0, 0.045, 1e100, INFINITY, -INFINITY };
+	for (size_t f = 0; f < sizeof(FD) / sizeof(*FD); f++)
+		for (size_t i = 0; i < sizeof(VD) / sizeof(*VD); i++) {
+			char b[512];
+			int n = snprintf(b, sizeof(b), FD[f], VD[i]);
+			printf("printf %%%s %zu: %d %s\n", FD[f] + 1, i, n, b);
+		}
+	printf("printf nan: %f %5.1f| %F %e\n", fabs(NAN), fabs(NAN), fabs(NAN), fabs(NAN));
+	printf("printf long double: %Lf %.3Le %Lg %La\n", 1.25L, 12345.678L, 0.0001L, 0.0L);
+	printf("printf s: [%s] [%10s] [%-10s] [%.3s] [%10.3s] [%-10.3s] [%*s] [%-*s] [%.*s]\n", "hello", "hello", "hello", "hello", "hello", "hello", 8, "ab", 8, "ab", 2, "hello");
+	printf("printf neg star: [%*s] [%.*s]\n", -6, "ab", -1, "hello");
+	printf("printf c: [%c] [%5c] [%-5c]\n", 'x', 'y', 'z');
+	printf("printf l: %ld %lld %lu %llu %lx %jd %zu %td\n", LONG_MIN, LLONG_MAX, ULONG_MAX, ULLONG_MAX, ULONG_MAX, INTMAX_MIN, SIZE_MAX, (ptrdiff_t)-5);
+	printf("printf positions: %2$s %1$d %2$s %3$*1$d|\n", 5, "two", 7);
+	printf("printf utf-8: [%s] [%8s] [%.2s]\n", "h\xc3\xa9", "h\xc3\xa9", "a\xc3\xa9");
+	printf("printf wide: [%ls] [%lc] [%5ls]\n", L"h\x00e9\x20ac", (wint_t)0x20ac, L"\x00e9");
+	int n = -1;
+	printf("printf n: 12345%n", &n); printf(" %d\n", n);
+	char b[8];
+	n = snprintf(b, sizeof(b), "%s", "longer than it");
+	printf("snprintf cut: %d %s %d\n", n, b, snprintf(NULL, 0, "%d-%s", 123, "xyz"));
+	wchar_t w[32];
+	n = swprintf(w, 32, L"%d %ls %s %5.2f", 5, L"wide", "narrow", 2.5);
+	printf("swprintf: %d %ls\n", n, w);
+	printf("printf unknown: %y| p: %d\n", snprintf(b, sizeof(b), "%p", (void *)0x1234));
+	char *a = NULL;
+	n = asprintf(&a, "%s-%d", "as", 9);
+	printf("asprintf: %d %s\n", n, a); free(a);
+}
+
+/* ── numbers ── */
+static void do_numbers(void) {
+	static const char *const N[] = { "0", "42", "-42", "  +7x", "0x1f", "017", "08", "0x", "", "-", "zz", "2147483648", "-9223372036854775808", "9223372036854775808", "99999999999999999999", "-99999999999999999999", "0b11", "1_000", "\t\n12" };
+	static const int B[] = { 10, 0, 16, 8, 36, 2 };
+	for (size_t i = 0; i < sizeof(N) / sizeof(*N); i++)
+		for (size_t j = 0; j < sizeof(B) / sizeof(*B); j++) {
+			if (!strcmp(N[i], "0b11") && B[j] != 10) continue;          /* (new in C23) */
+			char *e; errno = 0;
+			long v = strtol(N[i], &e, B[j]);
+			int er = errno; char *e2; errno = 0;
+			unsigned long u = strtoul(N[i], &e2, B[j]);
+			printf("strtol "); quote(N[i]); printf(" %d: %ld %d %d; %lu %d %d\n", B[j], v, (int)(e - N[i]), er == ERANGE, u, (int)(e2 - N[i]), errno == ERANGE);
+		}
+	static const char *const D[] = { "0", "-0", "1", "1.", ".5", ".", "1e5", "1e", "1e+", "1e-2x", "0x1p-3", "0x.8", "0x", "inf", "-INFINITY", "infin", "nan", "1e400", "-1e400", "1e-400", "4.9e-324", "2.4703282292062327e-324", "2.4703282292062328e-324", "9007199254740993", "9007199254740992.5", "0.1", "0.3", "123456789012345678901234567890", "1.7976931348623158e308", "1.7976931348623159e308", " 12", "+3", "--3", "1,5", "8.41", "9.5367431640625e-07", "2.2250738585072011e-308" };
+	for (size_t i = 0; i < sizeof(D) / sizeof(*D); i++) {
+		char *e; errno = 0;
+		double v = strtod(D[i], &e);
+		int er = errno; char *e2;
+		float f = strtof(D[i], &e2);
+		if (isnan(v)) v = 0, f = 0;
+		uint64_t u; uint32_t fu; memcpy(&u, &v, 8); memcpy(&fu, &f, 4);
+		printf("strtod "); quote(D[i]); printf(": %016llx %d %d; %08x %d\n", (unsigned long long)u, (int)(e - D[i]), er == ERANGE, fu, (int)(e2 - D[i]));
+	}
+	/* many decimals, there and back */
+	uint64_t x = 88172645463325252ull, sum = 0, fsum = 0; int bad = 0, badg = 0;
+	for (int i = 0; i < 20000; i++) {
+		x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+		char b[64];
+		snprintf(b, sizeof(b), "%llu.%llue%d", (unsigned long long)(x >> 40), (unsigned long long)(x & 0xFFFFFFF), (int)(x >> 33 & 127) - 64);
+		double v = strtod(b, NULL), back; uint64_t u; uint32_t fu; float f = strtof(b, NULL);
+		memcpy(&u, &v, 8); sum = sum * 31 + u; memcpy(&fu, &f, 4); fsum = fsum * 31 + fu;
+		snprintf(b, sizeof(b), "%.17g", v); back = strtod(b, NULL); bad += back != v;
+		u = x & ~(0x7FFull << 52) | (uint64_t)(1023 - 300 + (x >> 52) % 600) << 52; memcpy(&v, &u, 8);
+		snprintf(b, sizeof(b), "%.16e", v); badg += strtod(b, NULL) != v;
+		if (i % 1000 == 0) printf("strtod many %d: %s %a %016llx\n", i, b, strtod(b, NULL), (unsigned long long)sum);
+	}
+	printf("strtod many: %016llx %016llx, not the same back: %d %d\n", (unsigned long long)sum, (unsigned long long)fsum, bad, badg);
+	printf("atoi: %d %d %ld %g\n", atoi(" -12ab"), atoi("x"), atol("123456789012"), atof("2.5e1x"));
+	div_t q = div(-7, 2); ldiv_t l = ldiv(7, -2);
+	printf("div: %d %d %ld %ld %d %ld\n", q.quot, q.rem, l.quot, l.rem, abs(-5), labs(-6L));
+}
+
+/* ── math: the exact ones, and the others to 12 digits ── */
+static void do_math(void) {
+	static const double V[] = { 0, 0.5, -0.5, 1, -1, 1.5, 2.5, -2.5, 3.7, -3.7, 10, 1e10, 1e-10, 0.1 };
+	for (size_t i = 0; i < sizeof(V) / sizeof(*V); i++) {
+		double x = V[i], p; int e;
+		printf("math %g: %g %g %g %g %g %g %ld", x, floor(x), ceil(x), trunc(x), round(x), rint(x), nearbyint(x), lround(x));
+		double m = frexp(x, &e), g = modf(x, &p);
+		printf(" %a %d %a %a %a %g", m, e, g, p, ldexp(x, 5), fmod(x, 3));
+		printf(" %.12g %.12g %.12g %.12g %.12g", sin(x), cos(x), atan(x), exp(x > 100 ? 1 : x), cbrt(x));
+		if (x > 0) printf(" %.12g %.12g %.12g %.12g %.12g", log(x), log10(x), log2(x), sqrt(x), pow(x, 1.7));
+		putchar('\n');
+	}
+	printf("math two: %.12g %.12g %g %g %g %g %.12g\n", atan2(1, -2), hypot(3, 4), fmax(1, 2), fmin(1, 2), copysign(3, -1), remainder(7, 4), pow(2, 0.5));
+	printf("math kinds: %d %d %d %d %d %d\n", !!isnan(NAN), !!isinf(INFINITY), !!isfinite(1.0), !!signbit(-0.0), fpclassify(0.0) == FP_ZERO, fpclassify(5e-324) == FP_SUBNORMAL);
+	printf("math f: %.7g %.7g %.7g %.7g\n", (double)sinf(1), (double)powf(2, 0.5f), (double)floorf(-1.5f), (double)sqrtf(2));
+	printf("math more: %.10g %.10g %.10g %.10g %.10g %.10g\n", tgamma(5), lgamma(10), erf(0.5), sinh(1), tanh(0.5), asin(0.5));
+	printf("math next: %a %d %a\n", nextafter(1, 2), nextafter(0, 1) > 0 && nextafter(0, 1) / 2 == 0, fma(2, 3, 4));
+}
+
+/* ── strings ── */
+static int by_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int by_int(const void *a, const void *b) { return (*(const int *)a > *(const int *)b) - (*(const int *)a < *(const int *)b); }
+static int sign(int v) { return (v > 0) - (v < 0); }
+static void do_strings(void) {
+	char b[64], *save, *p;
+	strcpy(b, ",a,,b;c,");
+	for (p = strtok_r(b, ",;", &save); p; p = strtok_r(NULL, ",;", &save)) { printf("strtok_r "); quote(p); putchar('\n'); }
+	strcpy(b, ",a,,b"); p = b;
+	for (char *t; (t = strsep(&p, ",")); ) { printf("strsep "); quote(t); putchar('\n'); }
+	printf("str: %zu %zu %zu %d %d %d %d\n", strspn("aabbc", "ab"), strcspn("hello", "lo"), strnlen("hello", 3), sign(strcmp("a", "b")), sign(strcmp("\xe9", "a")), sign(strncmp("abc", "abd", 2)), sign(strcasecmp("HeLLo", "hEllO")));
+	printf("str: %s %s %s %s %d %d\n", strstr("hello world", "o w"), strrchr("a/b/c", '/'), strpbrk("key=val", "=:"), strcasestr("Hello World", "WORLD"), strstr("abc", "x") == NULL, strchr("abc", 0) != NULL);
+	printf("str: %d %d %d %d\n", sign(strverscmp("file9", "file10")), sign(strverscmp("a01", "a1")), sign(strncasecmp("ABx", "aby", 2)), sign(memcmp("a\0b", "a\0c", 3)));
+	memset(b, 'z', sizeof(b)); strncpy(b, "ab", 5); b[6] = 0; printf("strncpy: %d %d %c\n", b[2], b[4], b[5]);
+	strcpy(b, "ab"); strncat(b, "cdef", 2); printf("strncat: %s %s\n", b, stpcpy(b + 10, "x") == b + 11 ? "end" : "no");
+	printf("mem: %d %s %s\n", memchr("abc", 'c', 2) == NULL, (char *)memrchr("a/b/c", '/', 5), (char *)memmem("hello", 5, "ll", 2));
+	printf("strndup: %s\n", p = strndup("hello", 3)); free(p);
+	static const char *const P[] = { "/usr/lib", "/usr/", "usr", "/", ".", "", "a/b/", "/a" };
+	for (size_t i = 0; i < sizeof(P) / sizeof(*P); i++) {
+		char c[32], d[32]; strcpy(c, P[i]); strcpy(d, P[i]);
+		printf("path %s: %s", P[i], dirname(c)); printf(" %s\n", basename(d));
+	}
+	for (int c = 0; c < 128; c += 1) {
+		int v = !!isalpha(c) | !!isdigit(c) << 1 | !!isspace(c) << 2 | !!isupper(c) << 3 | !!islower(c) << 4 | !!ispunct(c) << 5 | !!isprint(c) << 6 | !!iscntrl(c) << 7 | !!isxdigit(c) << 8 | !!isgraph(c) << 9 | !!isblank(c) << 10 | !!isalnum(c) << 11;
+		printf("%s%x,%c", c % 16 ? " " : "\nctype ", v, isprint(toupper(c)) ? toupper(c) : '.');
+	}
+	putchar('\n');
+	char *w[] = { "pear", "Apple", "fig", "\xc3\xa9t\xc3\xa9", "apple", "10", "9" };
+	qsort(w, 7, sizeof(*w), by_str); printf("qsort:"); for (int i = 0; i < 7; i++) putchar(' '), quote(w[i]); putchar('\n');
+	int v[1000]; unsigned x = 1; for (int i = 0; i < 1000; i++) v[i] = (int)((x = x * 1103515245u + 12345u) >> 16) % 500;
+	qsort(v, 1000, sizeof(int), by_int); int ok = 1; for (int i = 1; i < 1000; i++) ok &= v[i - 1] <= v[i];
+	int key = v[500]; int *f = bsearch(&key, v, 1000, sizeof(int), by_int); int none = 1000;
+	printf("qsort many: %d %d %d\n", ok, f && *f == key, bsearch(&none, v, 1000, sizeof(int), by_int) == NULL);
+	strcpy(b, "FOO=bar,ro,size=5"); p = b; char *val; static char *const T[] = { "ro", "size", NULL };
+	while (*p) { int k = getsubopt(&p, T, &val); printf("getsubopt: %d %s\n", k, val ? val : "-"); }
+}
+
+/* ── characters of more bytes ── */
+static void do_wide(void) {
+	const char *u = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x8d\x8c!";
+	wchar_t w[16]; char b[32];
+	size_t n = mbstowcs(w, u, 16);
+	printf("mbstowcs: %zu %x %x %x\n", n, (unsigned)w[1], (unsigned)w[2], (unsigned)w[3]);
+	printf("wcstombs: %zu %d %d\n", wcstombs(b, w, sizeof(b)), !strcmp(b, u), MB_CUR_MAX > 1);
+	mbstate_t st = { 0 }; wchar_t c = 0;
+	printf("mbrtowc: %zd", (ssize_t)mbrtowc(&c, "\xe2", 1, &st)); printf(" %zd", (ssize_t)mbrtowc(&c, "\x82\xacz", 3, &st)); printf(" %x", (unsigned)c);
+	memset(&st, 0, sizeof(st)); printf(" %zd", (ssize_t)mbrtowc(&c, "\xff", 1, &st)); memset(&st, 0, sizeof(st)); printf(" %zd\n", (ssize_t)mbrtowc(&c, "", 1, &st));
+	printf("wcwidth: %d %d %d %d %d\n", wcwidth('a'), wcwidth(0xe9), wcwidth(0x4e2d), wcwidth(0x301), wcwidth(7));
+	printf("towupper: %x %x %x %d %d %d\n", (unsigned)towupper(0xe9), (unsigned)towlower(0xc9), (unsigned)towupper(0x3b1), !!iswalpha(0xe9), !!iswupper(0xc9), !!iswspace(0x20));
+	printf("wcs: %d %zu %ld %a\n", wcscmp(L"a", L"b") < 0, wcslen(L"\x00e9t\x00e9"), wcstol(L"-77x", NULL, 10), wcstod(L"2.5", NULL));
+	printf("mblen: %d %d\n", mblen("\xc3\xa9", 2), mblen("", 1));
+}
+
+/* ── patterns ── */
+static void do_patterns(void) {
+	static const char *const F[][2] = { { "*.c", "a.c" }, { "*.c", ".c" }, { "a?c", "abc" }, { "[a-c]x", "bx" }, { "[!a-c]x", "bx" }, { "a\\*b", "a*b" }, { "*/b", "a/x/b" }, { "[[:digit:]]*", "7up" }, { "", "" }, { "a*b*c", "aXbYc" }, { "[]]", "]" }, { "*\xc3\xa9", "\xc3\xa9t\xc3\xa9" }, { "?", "\xc3\xa9" }, { "[", "[" } };
+	for (size_t i = 0; i < sizeof(F) / sizeof(*F); i++)
+		printf("fnmatch %zu: %d %d %d %d\n", i, !fnmatch(F[i][0], F[i][1], 0), !fnmatch(F[i][0], F[i][1], FNM_PATHNAME), !fnmatch(F[i][0], F[i][1], FNM_PERIOD), !fnmatch(F[i][0], F[i][1], FNM_CASEFOLD));
+	static const struct { const char *re, *s; int fl; } R[] = {
+		{ "a.c", "xabcx", REG_EXTENDED }, { "^(a|b)+$", "abab", REG_EXTENDED }, { "([0-9]+)-([0-9]+)", "tel 12-345", REG_EXTENDED }, { "\\(a\\)\\1", "baa", 0 }, { "a{2,3}", "caaaa", REG_EXTENDED }, { "a\\{2\\}", "aaa", 0 },
+		{ "HELLO", "say hello", REG_EXTENDED | REG_ICASE }, { "x*", "aaa", REG_EXTENDED }, { "[[:space:]]+", "a \tb", REG_EXTENDED }, { "^b", "a\nb", REG_EXTENDED | REG_NEWLINE }, { "(a)|(b)", "b", REG_EXTENDED }, { "foo$", "foobar", 0 }, { "[^a-z]", "abc9", 0 }, { "a+", "a+", 0 }, { "\\.", "a.b", 0 }, { "\xc3\xa9.", "t\xc3\xa9t", REG_EXTENDED }, { ".", "\xc3\xa9", REG_EXTENDED } };
+	for (size_t i = 0; i < sizeof(R) / sizeof(*R); i++) {
+		regex_t r; regmatch_t m[4];
+		int c = regcomp(&r, R[i].re, R[i].fl);
+		if (c) { printf("regex %zu: not compiled\n", i); continue; }
+		int x = regexec(&r, R[i].s, 4, m, 0);
+		printf("regex %zu: %d %zu", i, x != 0, r.re_nsub);
+		for (int k = 0; !x && k < 3; k++) printf(" %d-%d", (int)m[k].rm_so, (int)m[k].rm_eo);
+		putchar('\n'); regfree(&r);
+	}
+	regex_t r;
+	printf("regex bad: %d %d %d\n", regcomp(&r, "(", REG_EXTENDED) != 0, regcomp(&r, "[a", REG_EXTENDED) != 0, regcomp(&r, "a{2,1}", REG_EXTENDED) != 0);
+}
+
+/* ── dates ── */
+static void do_time(void) {
+	static const char *const Z[] = { "UTC0", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT,M3.2.0,M11.1.0", "<+0530>-5:30" };
+	static const time_t T[] = { 0, 86399, 951782400, 1000000000, 1711846799, 1711846800, 1729990800, 1729994400, 1798000000, 2147483648LL, -1, -86401, 4102444799LL };
+	static const char *const F[] = { "%Y-%m-%d %H:%M:%S", "%a %A %b %B %e %j %U %W %V %G %u %w", "%y %C %I %p %l %k %n%t%% %D %F %T %R %r", "%c|%x|%X", "%s %z %Z %h" };
+	for (size_t z = 0; z < sizeof(Z) / sizeof(*Z); z++) {
+		setenv("TZ", Z[z], 1); tzset();
+		printf("tz %s: %s %s %ld %d\n", Z[z], tzname[0], tzname[1], timezone, daylight != 0);
+		for (size_t t = 0; t < sizeof(T) / sizeof(*T); t++) {
+			struct tm tm, g; localtime_r(&T[t], &tm); gmtime_r(&T[t], &g);
+			char b[256];
+			for (size_t f = 0; f < sizeof(F) / sizeof(*F); f++) { size_t n = strftime(b, sizeof(b), F[f], &tm); printf("strftime %zu %lld: %zu %s\n", f, (long long)T[t], n, b); }
+			struct tm c = tm; printf("mktime %lld %lld %ld %s", (long long)(mktime(&c) - T[t]), (long long)(timegm(&g) - T[t]), tm.tm_gmtoff, asctime_r(&tm, b));
+		}
+		struct tm o = { .tm_year = 124, .tm_mon = 13, .tm_mday = 35, .tm_hour = 25, .tm_min = -5, .tm_isdst = -1 };
+		time_t r = mktime(&o); printf("mktime over: %lld %d-%d-%d %d:%d wday %d yday %d dst %d\n", (long long)r, o.tm_year, o.tm_mon, o.tm_mday, o.tm_hour, o.tm_min, o.tm_wday, o.tm_yday, o.tm_isdst);
+	}
+	setenv("TZ", "UTC0", 1); tzset();
+	static const char *const P[][2] = { { "2024-02-29 12:34:56", "%Y-%m-%d %H:%M:%S" }, { "Mon, 05 Aug 2024", "%a, %d %b %Y" }, { "3/4/99 1:02 PM", "%m/%d/%y %I:%M %p" }, { "August 7", "%B %e" }, { "12:30:05x", "%T" }, { "2024 060", "%Y %j" }, { "bad", "%Y" }, { "  7", "%d" }, { "20240102T030405", "%Y%m%dT%H%M%S" }, { "Tue Mar  5 09:08:07 1996", "%c" }, { "2026 12 3", "%Y %U %w" }, { "2026 12 3", "%Y %W %u" }, { "20 26-07-08", "%C %y-%m-%d" }, { "12:00 am", "%I:%M %p" }, { "13", "%m" }, { "2024-13-01", "%F" }, { "1:02:03 pm x", "%r x" }, { "10%", "%d%%" }, { "may 9 2025", "%b %d %Y" }, { "03/04/05", "%D" } };
+	for (size_t i = 0; i < sizeof(P) / sizeof(*P); i++) {
+		struct tm tm = { 0 }; char *e = strptime(P[i][0], P[i][1], &tm);
+		printf("strptime %zu: %d", i, e ? (int)(e - P[i][0]) : -1);
+		if (e) printf(" %d %d %d %d %d %d; %d %d", tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_wday, tm.tm_yday);
+		putchar('\n');
+	}
+}
+
+/* ── options ── */
+static void opts(const char *s, const struct option *l, int n, ...) {
+	char *v[12]; va_list a; va_start(a, n);
+	for (int i = 0; i < n; i++) v[i] = va_arg(a, char *);
+	va_end(a); v[n] = NULL;
+	optind = 0; opterr = 0; int c, i = -1;
+	printf("getopt %s:", s);
+	while ((c = l ? getopt_long(n, v, s, l, &i) : getopt(n, v, s)) != -1) { printf(" %c", c ? c : '0'); if (optarg) printf("=%s", optarg); if (c == '?') printf("(%c)", isprint(optopt) ? optopt : '.'); if (!c) printf("[%d]", i); }
+	printf(" |"); for (i = optind; i < n; i++) printf(" %s", v[i]); putchar('\n');
+}
+/* every letter up to U+024F, and Greek, Cyrillic: a line of sums for 64 characters */
+static void do_letters(void) {
+	for (unsigned from = 0x80; from < 0x2100; from += 64) {
+		if (from == 0x600) from = 0x1E00;
+		unsigned long long k = 0, m = 0;
+		for (unsigned c = from; c < from + 64; c++) {
+			unsigned v = !!iswalpha(c) | !!iswspace(c) << 1 | !!iswupper(c) << 2 | !!iswlower(c) << 3 | !!iswalnum(c) << 4 | !!iswcntrl(c) << 5 | !!iswblank(c) << 6 | !!iswdigit(c) << 7;
+			k = k * 1000003 + v; m = m * 1000003 + towupper(c) * 7 + towlower(c);
+		}
+		printf("letters %x: %016llx %016llx\n", from, k, m);
+	}
+	printf("letters by name: %d %d %x %x\n", !!iswctype(0xe9, wctype("alpha")), !!iswctype(0xe9, wctype("upper")), (unsigned)towctrans(0xe9, wctrans("toupper")), (unsigned)towctrans(0xc9, wctrans("tolower")));
+}
+
+/* streams, files and folders, in a folder of its own */
+static int by_name(const struct dirent **a, const struct dirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }
+static int no_dots(const struct dirent *d) { return d->d_name[0] != '.'; }
+static int walked, depth_sum;
+static int walk(const char *p, const struct stat *st, int kind, struct FTW *f) { (void)p; (void)st; walked = walked * 3 + kind; depth_sum += f->level * 10 + f->base; return 0; }
+static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int cmp_str(const void *a, const void *b) { return strcmp(a, b); }
+static void on_node(const void *n, VISIT v, int level) { if (v == postorder || v == leaf) printf(" %s%d", *(char *const *)n, level >= 0); }
+static void stream(const char *mode, const char *text) {
+	FILE *f = fopen("s.txt", mode);
+	if (!f) { printf("stream %s: no (%d)\n", mode, errno == ENOENT || errno == EEXIST); return; }
+	int w = fputs(text, f), e = ferror(f);
+	long at = ftell(f);
+	int s = fseek(f, 0, SEEK_SET), c = fgetc(f);
+	printf("stream %s: %d %d %ld %d %d %d %d", mode, w >= 0, e != 0, at, s, c, feof(f) != 0, ferror(f) != 0);
+	clearerr(f);
+	printf(" %d", ferror(f) != 0);
+	printf(" %d\n", fclose(f));
+}
+static void do_files(void) {
+	char b[300], *line = NULL;
+	size_t cap = 0;
+	system("rm -rf same.dir");
+	int made = mkdir("same.dir", 0755);
+	if (chdir("same.dir")) { printf("files: no folder\n"); return; }
+	printf("files mkdir: %d\n", made);
+	static const char *const MODE[] = { "r", "w", "a", "r+", "w+", "a+", "wx", "rb+", "wb", "we" };
+	for (size_t i = 0; i < sizeof MODE / sizeof *MODE; i++) stream(MODE[i], "one\ntwo");
+	FILE *f = fopen("l.txt", "w+");
+	fprintf(f, "first\n\nthird line is longer than the others\nlast without end");
+	rewind(f);
+	for (long n; (n = getline(&line, &cap, f)) >= 0;) printf("files getline: %ld %d\n", n, line[n]);
+	printf("files at the end: %d %d\n", feof(f) != 0, fgetc(f));
+	fseek(f, -3, SEEK_END);
+	printf("files the end: %ld", ftell(f));
+	printf(" %c", fgetc(f)); ungetc('X', f);
+	printf(" %ld", ftell(f)); printf(" %c", fgetc(f));
+	printf(" %s", fgets(b, sizeof b, f)); printf(" %d\n", fgets(b, sizeof b, f) == NULL);
+	fseek(f, 0, SEEK_SET);
+	printf("files getdelim: %ld", (long)getdelim(&line, &cap, 't', f)); quote(line);
+	printf(" %d", fgets(b, 3, f) != NULL); quote(b);
+	fpos_t pos; fgetpos(f, &pos); int c1 = fgetc(f); fsetpos(f, &pos); printf(" %d\n", c1 == fgetc(f));
+	fseek(f, 2, SEEK_SET); fputs("RE", f); fflush(f); fseek(f, 0, SEEK_SET);
+	printf("files written over: %s", fgets(b, sizeof b, f));
+	printf("files read: %d", (int)fread(b, 4, 100, f)); printf(" %d %d", feof(f) != 0, (int)fread(b, 1, 1, f));
+	printf(" %d\n", ftruncate(fileno(f), 5));
+	freopen("m.txt", "w", f); fprintf(f, "%d %s", 12, "again"); fclose(f);
+	f = fopen("m.txt", "r"); int n = 0; char w[20] = "";
+	printf("files fscanf: %d", fscanf(f, "%d %19s", &n, w)); printf(" %d %s", n, w); printf(" %d %d\n", fscanf(f, "%d", &n), feof(f) != 0); fclose(f);
+	static const int KIND[] = { _IOFBF, _IOLBF, _IONBF };
+	for (int k = 0; k < 3; k++) {
+		struct stat st; f = fopen("b.txt", "w"); setvbuf(f, NULL, KIND[k], 64);
+		printf("files buffer %d:", k);
+		fputs("ab", f); stat("b.txt", &st); printf(" %d", (int)st.st_size);
+		fputs("c\n", f); stat("b.txt", &st); printf(" %d", (int)st.st_size);
+		fclose(f); stat("b.txt", &st); printf(" %d\n", (int)st.st_size);
+	}
+	char mem[32] = "in memory"; f = fmemopen(mem, sizeof mem, "r+");
+	printf("files fmemopen: %d", fgetc(f)); fseek(f, 3, SEEK_SET); fputs("MEM", f); fclose(f); quote(mem); printf("\n");
+	char *grown = NULL; size_t len = 0; f = open_memstream(&grown, &len);
+	for (int i = 0; i < 2000; i++) fprintf(f, "%d,", i);
+	fflush(f); printf("files open_memstream: %d %d", (int)len, (int)strlen(grown)); fputs("end", f); fclose(f); printf(" %d %s\n", (int)len, grown + len - 8); free(grown);
+	f = popen("echo out; exit 3", "r"); printf("files popen: %s", fgets(b, sizeof b, f)); int rc = pclose(f); printf("files pclose: %d %d\n", WIFEXITED(rc), WEXITSTATUS(rc));
+	f = popen("cat > p.txt", "w"); fputs("to it", f); printf("files popen w: %d", pclose(f)); f = fopen("p.txt", "r"); printf(" %s\n", fgets(b, sizeof b, f)); fclose(f);
+	rc = system("exit 5"); printf("files system: %d %d %d\n", WIFEXITED(rc), WEXITSTATUS(rc), system(NULL) != 0);
+	char t[] = "tmpXXXXXX"; int fd = mkstemp(t); struct stat st; fstat(fd, &st);
+	printf("files mkstemp: %d %o %d", fd >= 0, st.st_mode & 0777, (int)strlen(t)); close(fd); unlink(t);
+	char u[] = "dXXXXXX", bad[] = "badXXX"; printf(" %d", mkdtemp(u) != NULL); printf(" %d", rmdir(u)); errno = 0; printf(" %d", mkstemp(bad)); printf(" %d\n", errno == EINVAL);
+	f = tmpfile(); printf("files tmpfile: %d %d\n", f != NULL, fputs("x", f) >= 0); fclose(f);
+	mkdir("d", 0755); mkdir("d/e", 0700); close(open("d/e/x1.c", O_CREAT | O_WRONLY, 0644)); close(open("d/e/x2.c", O_CREAT | O_WRONLY, 0600)); close(open("d/y.h", O_CREAT | O_WRONLY, 0644)); symlink("e/x1.c", "d/link");
+	static const char *const G[] = { "d/*", "d/*/x?.c", "d/[!y]*", "none*", "d/{e,y.h}", "*/e/", "d/\\*", "~none", "d/.*", "{none,d/y}*", "d/{y.h,{e,none}}", "{}", "d/{e", "{a,b}", "d/{,y.h}" };
+	for (size_t i = 0; i < sizeof G / sizeof *G; i++) for (int fl = 0; fl < 3; fl++) {
+		glob_t g = { 0 }; rc = glob(G[i], fl == 0 ? 0 : fl == 1 ? GLOB_NOCHECK | GLOB_MARK : GLOB_BRACE, NULL, &g);
+		printf("files glob %s %d: %s", G[i], fl, !rc ? "ok" : rc == GLOB_NOMATCH ? "none" : "error"); for (size_t k = 0; !rc && k < g.gl_pathc; k++) printf(" %s", g.gl_pathv[k]); printf("\n"); if (!rc) globfree(&g);
+	}
+	struct dirent **list; int cnt = scandir("d", &list, no_dots, by_name);
+	printf("files scandir:"); for (int i = 0; i < cnt; i++) { printf(" %s", list[i]->d_name); free(list[i]); } printf("\n"); free(list);
+	walked = depth_sum = 0; printf("files nftw: %d", nftw("d", walk, 8, FTW_PHYS | FTW_DEPTH)); printf(" %d\n", depth_sum);
+	static const char *const P[] = { "d/../d/./e", "d/link", "d/none", "", "/", "/.." };
+	for (size_t i = 0; i < sizeof P / sizeof *P; i++) { char cwd[256]; getcwd(cwd, sizeof cwd); char *r = realpath(P[i], NULL); printf("files realpath %s: %d %s\n", P[i], r ? 0 : errno == ENOENT, !r ? "-" : !strncmp(r, cwd, strlen(cwd)) ? r + strlen(cwd) : r); free(r); }
+	n = (int)readlink("d/link", b, 3); printf("files readlink: %d %.3s", n, b); lstat("d/link", &st); printf(" %d %d", S_ISLNK(st.st_mode) != 0, (int)st.st_size); printf(" %d\n", (errno = 0, readlink("d/y.h", b, 9)) < 0 && errno == EINVAL);
+	printf("files errors: %d %d %d %d %d\n", rmdir("d") < 0 && errno == ENOTEMPTY, mkdir("d", 0755) < 0 && errno == EEXIST, open("d/y.h/z", O_RDONLY) < 0, open("d", O_WRONLY) < 0 && errno == EISDIR, unlink("none") < 0 && errno == ENOENT);
+	printf("files remove: %d", remove("d/y.h")); printf(" %d", rename("d/e", "d/f")); printf(" %d %d\n", access("d/f/x1.c", R_OK), access("d/e", F_OK) < 0);
+	chdir(".."); system("rm -rf same.dir");
+}
+
+/* tables, the environment, messages, ids */
+static void do_tables(void) {
+	static const char *const W[] = { "pear", "apple", "fig", "kiwi", "banana", "fig", "date" };
+	void *root = NULL;
+	printf("tables tsearch:"); for (int i = 0; i < 7; i++) printf(" %d", *(char **)tsearch(W[i], &root, cmp_str) == W[i]);
+	twalk(root, on_node); printf(" %d %d", tfind("kiwi", &root, cmp_str) != NULL, tfind("plum", &root, cmp_str) != NULL); tdelete("kiwi", &root, cmp_str); printf(" %d\n", tfind("kiwi", &root, cmp_str) != NULL);
+	hcreate(20); for (long i = 0; i < 7; i++) hsearch((ENTRY){ (char *)W[i], (void *)i }, ENTER); ENTRY *e = hsearch((ENTRY){ "date", NULL }, FIND);
+	printf("tables hsearch: %ld %d\n", e ? (long)e->data : -1, hsearch((ENTRY){ "none", NULL }, FIND) != NULL); hdestroy();
+	int a[8] = { 1, 3, 5, 7, 9 }; size_t n = 5; int k = 7, m = 8;
+	int (*ci)(const void *, const void *) = cmp_int;
+	int *p = bsearch(&k, a, n, sizeof *a, ci); printf("tables bsearch: %d %d", p ? (int)(p - a) : -1, bsearch(&m, a, n, sizeof *a, ci) != NULL); p = lsearch(&m, a, &n, sizeof *a, ci); printf(" %d %d\n", (int)(p - a), (int)n);
+	setenv("SAME_A", "1", 1); setenv("SAME_A", "2", 0); printf("tables env: %s", getenv("SAME_A")); char put[] = "SAME_B=x=y"; putenv(put); printf(" %s", getenv("SAME_B")); put[7] = 'z'; printf(" %s", getenv("SAME_B")); unsetenv("SAME_A"); printf(" %d %d %d\n", getenv("SAME_A") == NULL, (errno = 0, setenv("a=b", "", 1)) < 0 && errno == EINVAL, setenv("", "", 1) < 0);
+	for (int i = 0; i <= 133; i++) printf("tables strerror %d: %s\n", i, strerror(i));
+	printf("tables strerror: %s\n", strerror(9999));
+	for (int i = 0; i < 32; i++) printf("tables strsignal %d: %s\n", i, strsignal(i));
+	static const int EA[] = { EAI_AGAIN, EAI_BADFLAGS, EAI_FAIL, EAI_FAMILY, EAI_MEMORY, EAI_NONAME, EAI_SERVICE, EAI_SOCKTYPE, EAI_SYSTEM, EAI_OVERFLOW };
+	for (size_t i = 0; i < sizeof EA / sizeof *EA; i++) printf("tables gai_strerror %d: %s\n", (int)i, gai_strerror(EA[i]));
+	char r[60]; printf("tables strerror_r: %s\n", strerror_r(ENOENT, r, sizeof r));
+	long l = 0; char *end; errno = 0; l = strtol("99999999999999999999", &end, 10); printf("tables strtol: %ld %d %d; %lu %d\n", l, errno == ERANGE, *end, strtoul("-1", NULL, 10), abs(-3));
+	struct in_addr in; static const char *const A[] = { "1.2.3.4", "1.2.3", "0x7f.1", "256.1.1.1", "1.2.3.4 x", "010.0.0.1", "", "4294967295", "4294967296", "1.2.3.4.", "1.2.3.4.5", "+1.2.3.4", " 1.2.3.4", "1..2.3", "1.2.3.256", "1.65536", "1.16777216", "1.2.3.4\t", "0", "0.0.0.0", "00.0.0.0", "08.1.1.1" };
+	for (size_t i = 0; i < sizeof A / sizeof *A; i++) { in.s_addr = 0; int ok = inet_aton(A[i], &in), ok2 = inet_pton(AF_INET, A[i], &(struct in_addr){ 0 }); printf("tables address %s: %d %08x %d\n", A[i], ok, ok ? ntohl(in.s_addr) : 0, ok2); }
+	static const char *const S[] = { "::", "::1", "1::", "fe80::1:2", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "::ffff:1.2.3.4", "::1.2.3.4", "1::2::3", "12345::", "1:0:0:2:0:0:0:3", "0:0:1::", "2001:db8:0:1:1:1:1:1", ":1", "1:", "", ":::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "::1:2:3:4:5:6:7:8", "::1:2:3:4:5:6:7", "1::8", "g::", "::1.2.3", "::ffff:1.2.3.04", "1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "ABCD::EF", "0:0:0:0:0:0:0:0", "0:1:0:1:0:1:0:1", "1:0:0:0:0:0:0:0", "::0001", "::00001", "::ffff:0:0", "1:0:0:1:0:0:0:0", "1:0:0:1:1:0:0:1", "::1%eth0" };
+	for (size_t i = 0; i < sizeof S / sizeof *S; i++) { struct in6_addr x; char o[64] = ""; int ok = inet_pton(AF_INET6, S[i], &x); if (ok == 1) inet_ntop(AF_INET6, &x, o, sizeof o); printf("tables address %s: %d %s\n", S[i], ok, o); }
+	srand(1); srandom(1); unsigned short x[3] = { 1, 2, 3 }; printf("tables erand48: %.10f %ld\n", erand48(x), 0L); printf("tables nrand48: %ld", nrand48(x)); printf(" %ld\n", jrand48(x)); srand48(7); printf("tables drand48: %.10f", drand48()); printf(" %ld", lrand48()); printf(" %ld\n", mrand48());
+	uint32_t s1 = 0x01020304; printf("tables bytes: %x %x %d %d %d\n", htonl(s1), htons(0x102), ffs(0x50), ffsl(0), ffsll(1ull << 40));
+	printf("tables a64l: %ld %s\n", a64l("zz1."), l64a(123456)); div_t d = div(-7, 2); printf("tables div: %d %d\n", d.quot, d.rem);
+}
+
+static void do_getopt(void) {
+	static const struct option L[] = { { "all", no_argument, NULL, 'a' }, { "file", required_argument, NULL, 'f' }, { "color", optional_argument, NULL, 0 }, { "columns", required_argument, NULL, 'c' }, { 0 } };
+	opts("abf:", NULL, 5, "p", "-ab", "-fx", "y", "-a");
+	opts("+abf:", NULL, 5, "p", "-a", "y", "-b", "z");
+	opts("af:", NULL, 4, "p", "-a", "--", "-f");
+	opts("af:", NULL, 3, "p", "-x", "-f");
+	opts(":af:", NULL, 2, "p", "-f");
+	opts("-af:", NULL, 4, "p", "x", "-a", "y");
+	opts("a::b", NULL, 4, "p", "-a1", "-a", "2");
+	opts("af:c:", L, 7, "p", "--all", "x", "--file=1", "--file", "2", "--color=on");
+	opts("af:c:", L, 5, "p", "--fi=1", "--col", "--nope", "--colo");
+	opts("af:c:", L, 4, "p", "--color", "--file", "--");
+}
+
+static void do_locale(void) {
+	static const int cat[] = { LC_ALL, LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES };
+	static const char* const env[] = { "LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES", "LC_PAPER",
+		"LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION", "LANG", "LANGUAGE" };
+	static const char* const names[] = { "C.UTF-8", "C.utf8", "C", "POSIX", "nonsense", "xx_YY", "nonsense.ISO-8859-1", "" };
+	for (int i = 0; i < (int)(sizeof(env) / sizeof(env[0])); i++) unsetenv(env[i]);
+#define L(x) do { const char* l_ = (x); printf("locale %s = %s\n", #x, l_ ? l_ : "null"); } while (0)
+	for (int n = 0; n < 8; n++)
+		for (int c = 0; c < 7; c++) {
+			const char* r;
+			setlocale(LC_ALL, "C");
+			r = setlocale(cat[c], names[n]);
+			printf("locale setlocale %d %s: %s", c, names[n], r ? r : "null");
+			r = setlocale(LC_ALL, NULL); printf(" all %s", r ? r : "null");
+			r = setlocale(LC_CTYPE, NULL); printf(" ctype %s\n", r ? r : "null");
+		}
+	/* a failure changes nothing */
+	setlocale(LC_ALL, "C.UTF-8"); L(setlocale(LC_ALL, "nonsense")); L(setlocale(LC_ALL, NULL)); L(setlocale(LC_TIME, "nonsense")); L(setlocale(LC_TIME, NULL));
+	/* a name for each, given back */
+	setlocale(LC_CTYPE, "C");
+	{ char keep[512]; snprintf(keep, sizeof(keep), "%s", setlocale(LC_ALL, NULL)); setlocale(LC_ALL, "C"); L(setlocale(LC_ALL, keep)); L(setlocale(LC_CTYPE, NULL)); L(setlocale(LC_TIME, NULL)); }
+	/* the environment: LC_ALL, the category's own, LANG */
+	setlocale(LC_ALL, "C"); setenv("LANG", "C.UTF-8", 1); L(setlocale(LC_ALL, ""));
+	setlocale(LC_ALL, "C"); L(setlocale(LC_CTYPE, "")); L(setlocale(LC_ALL, NULL));
+	setlocale(LC_ALL, "C"); setenv("LC_NUMERIC", "C", 1); L(setlocale(LC_ALL, ""));
+	setlocale(LC_ALL, "C"); setenv("LC_TIME", "nonsense", 1); L(setlocale(LC_ALL, "")); L(setlocale(LC_ALL, NULL)); L(setlocale(LC_CTYPE, ""));
+	setlocale(LC_ALL, "C"); setenv("LC_ALL", "C.UTF-8", 1); L(setlocale(LC_ALL, "")); L(setlocale(LC_NUMERIC, ""));
+	setlocale(LC_ALL, "C"); setenv("LC_ALL", "", 1); unsetenv("LC_TIME"); unsetenv("LC_NUMERIC"); L(setlocale(LC_ALL, ""));
+	for (int i = 0; i < (int)(sizeof(env) / sizeof(env[0])); i++) unsetenv(env[i]);
+	/* what it says */
+	setlocale(LC_ALL, "C.UTF-8");
+	static const struct { const char* n; nl_item i; } it[] = { { "CODESET", CODESET }, { "RADIXCHAR", RADIXCHAR }, { "THOUSEP", THOUSEP }, { "D_T_FMT", D_T_FMT },
+		{ "D_FMT", D_FMT }, { "T_FMT", T_FMT }, { "T_FMT_AMPM", T_FMT_AMPM }, { "AM_STR", AM_STR }, { "PM_STR", PM_STR }, { "DAY_1", DAY_1 }, { "DAY_7", DAY_7 },
+		{ "ABDAY_4", ABDAY_4 }, { "MON_1", MON_1 }, { "MON_12", MON_12 }, { "ABMON_5", ABMON_5 }, { "YESEXPR", YESEXPR }, { "NOEXPR", NOEXPR }, { "CRNCYSTR", CRNCYSTR } };
+	for (int i = 0; i < (int)(sizeof(it) / sizeof(it[0])); i++) printf("locale langinfo %s [%s]\n", it[i].n, nl_langinfo(it[i].i));
+	struct lconv* l = localeconv();
+	printf("locale localeconv [%s][%s][%s][%s][%s][%s][%s][%s] %d %d %d %d\n", l->decimal_point, l->thousands_sep, l->int_curr_symbol, l->currency_symbol, l->mon_decimal_point,
+		   l->mon_thousands_sep, l->positive_sign, l->negative_sign, l->frac_digits, l->int_frac_digits, l->p_cs_precedes, l->n_sign_posn);
+	printf("locale max %d btowc %d wctob %d\n", MB_CUR_MAX >= 4, (int)btowc(0xc3), wctob(0xe9));
+	/* and a locale of one's own */
+	locale_t a = newlocale(LC_ALL_MASK, "C.UTF-8", (locale_t)0), b = newlocale(LC_CTYPE_MASK, "nonsense", (locale_t)0);
+	printf("locale newlocale %d %d", a != 0, b != 0);
+	if (a) {
+		printf(" [%s] up %x alpha %d", nl_langinfo_l(CODESET, a), (unsigned)towupper_l(0xe9, a), iswalpha_l(0xe9, a) != 0);
+		locale_t was = uselocale(a); printf(" was-global %d now %d", was == LC_GLOBAL_LOCALE, uselocale((locale_t)0) == a); uselocale(LC_GLOBAL_LOCALE); freelocale(a);
+	}
+	printf("\n");
+	setlocale(LC_ALL, "");
+}
+
+#define PART(x) { #x, do_##x }
+static const struct { const char *name; void (*run)(void); } PARTS[] = {
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale),
+};
+
+/* same [PART...]: these parts, or all */
+int main(int argc, char **argv) {
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	setlocale(LC_ALL, "");
+	for (size_t i = 0; i < sizeof(PARTS) / sizeof(*PARTS); i++) {
+		int want = argc < 2;
+		for (int k = 1; k < argc; k++) want |= !strcmp(argv[k], PARTS[i].name);
+		if (want) { PARTS[i].run(); printf("end of %s\n", PARTS[i].name); }
+	}
+	return 0;
+}

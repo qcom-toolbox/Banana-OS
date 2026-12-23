@@ -10,4 +10,4 @@ CATEGORY    = System
 SRCS        = main.c sock.c ../../net/dhcp.c
 CFLAGS      = -DBANANA_USER_WORKER -I. -I../../net -I../../kernel -I../../drivers
 
-include ../../sdk/banana.mk
+include ../app.mk

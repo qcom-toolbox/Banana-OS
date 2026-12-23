@@ -9,4 +9,7 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = pkg,apt,apt-get
 
-include ../../sdk/banana.mk
+# (`pkg verify` puts a damaged /lib/libc.so back)
+STATIC      = 1
+
+include ../app.mk

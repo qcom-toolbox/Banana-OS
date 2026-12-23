@@ -310,10 +310,10 @@ in Banana OS; and `ladybird`, the browser in a Banana window on them
 (`ports/ladybird/ui`: back, forward, reload, an address bar, the mouse,
 wheel and keys to the page; `tools/test_ladybird_vm.py`). It needs an
 x86-64-v2 processor. Ladybird is on the 64-bit image and is the system's
-browser: on the live system the image's `/ladybird` is mounted read-only
-at `/opt/ladybird` (fs/fsdisk.c; from the CD or the stick, never copied);
-an installed system has it as the app `/apps/ladybird`, copied from its
-boot area's image in the background (kernel/ladybird_app.c), and `browser` opens it on an x86-64-v2 machine with
+browser, the app `/apps/ladybird`: on the live system that is the image's
+own folder, mounted read-only; an installed system copies it from its boot
+area's image in the background (kernel/imageapps.c). `browser` opens it on
+an x86-64-v2 machine with
 2 GB, else the kernel's browser (`browser --classic`). Next:
 `web/browser.c` goes (its HTTP and TLS are `apps/fetchd`'s, its engine `apps/webworker`'s; Ladybird is slower than
 the kernel's browser under QEMU TCG: 49 s to a simple page against 4.8 s).

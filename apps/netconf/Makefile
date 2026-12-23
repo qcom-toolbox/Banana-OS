@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = ifconfig,dhcp,ipv6,toggle6,firewall,wifi
 
-include ../../sdk/banana.mk
+include ../app.mk

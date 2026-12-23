@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = netstat,arp,route,nslookup,host
 
-include ../../sdk/banana.mk
+include ../app.mk

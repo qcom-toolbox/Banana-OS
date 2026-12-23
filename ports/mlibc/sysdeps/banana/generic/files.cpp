@@ -299,15 +299,29 @@ int Sysdeps<Pipe>::operator()(int *fds, int flags) {
 int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
 	if (banana::is_ufd(fd))
 		return __banana_ufd_ioctl(fd, request, arg, result);
+	// what holds for any descriptor (as the SDK's library: sdk/lib/socket.c)
+	if (request == 0x5421 || request == 0x5450 || request == 0x5451) {
+		int op = F_SETFD;
+		long v = request == 0x5451 ? FD_CLOEXEC : 0;    // FIOCLEX, FIONCLEX
+		if (request == 0x5421) {                        // FIONBIO
+			int fl = __banana->fd_fcntl(fd, F_GETFL, 0);
+			if (fl < 0)
+				return -fl;
+			op = F_SETFL;
+			v = *static_cast<int *>(arg) ? fl | O_NONBLOCK : fl & ~O_NONBLOCK;
+		}
+		int r = __banana->fd_fcntl(fd, op, v);
+		if (r < 0)
+			return -r;
+		*result = 0;
+		return 0;
+	}
 	int r = __banana->tty_ioctl(fd, request, arg);
-	if (r < 0 && err(r, ENOTTY) == ENOTTY && (request == 0x541B || request == 0x5421)) {
-		// a socket (as the SDK's library: sdk/lib/socket.c): its own calls
-		int s = request == 0x541B ? __banana->sock_ctl(fd, 3, 0)
-		                            : __banana->sock_ctl(fd, 1, *static_cast<int *>(arg) != 0);
+	if (r < 0 && err(r, ENOTTY) == ENOTTY && request == 0x541B) {        // FIONREAD
+		int s = __banana->sock_ctl(fd, 3, 0);
 		if (s < 0)
 			return ENOTTY;
-		if (request == 0x541B)        // FIONREAD (0x5421: FIONBIO)
-			*static_cast<int *>(arg) = s;
+		*static_cast<int *>(arg) = s;
 		*result = 0;
 		return 0;
 	}

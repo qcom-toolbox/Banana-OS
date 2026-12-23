@@ -13,4 +13,4 @@ SRCS        = main.c diskmgr.c dpcmd.c ../kport/kport.c $(K)/gfx.c $(K)/kbnav.c 
               $(K)/font8x8.c $(K)/i18n.c $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c
 CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -I../../kernel -I../../drivers -I../../gpu -I../../fs -Wno-unused-function
 
-include ../../sdk/banana.mk
+include ../app.mk

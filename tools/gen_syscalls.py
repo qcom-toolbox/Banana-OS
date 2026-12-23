@@ -190,7 +190,12 @@ def main():
         t.append('')
         for k, n in live:
             t.append('extern char __bsys_%s[] __asm__("__bsys_%s") __attribute__((visibility("hidden")));' % (n, n))
-        t += ['', 'extern const unsigned char __banana_font8x8[128][8];', '',
+        # a thread made by the system's own call: with mlibc's record of it
+        # (thread.cpp), without which errno and the like are not there
+        t += ['', 'int __banana_thread_create(int (*fn)(void*), void* arg) __attribute__((visibility("hidden")));',
+              '__attribute__((visibility("hidden"))) int __banana_thread_create_raw(int (*fn)(void*), void* arg) {',
+              '    return ((int (*)(int (*)(void*), void*))(void*)__bsys_thread_create)(fn, arg);', '}',
+              'extern const unsigned char __banana_font8x8[128][8];', '',
               'banana_api_t __banana_own = {',
               '    .magic = BANANA_API_MAGIC,',
               '    .version = BANANA_API_VERSION,',
@@ -199,7 +204,8 @@ def main():
               '    .os_version = "",',
               '    .font8x8 = &__banana_font8x8[0][0],']
         for k, n in live:
-            t.append('    .%s = (__typeof__(((banana_api_t*)0)->%s))(void*)__bsys_%s,' % (n, n, n))
+            stub = '__banana_thread_create' if n == 'thread_create' else '__bsys_' + n
+            t.append('    .%s = (__typeof__(((banana_api_t*)0)->%s))(void*)%s,' % (n, n, stub))
         t += ['};', '']
         Path(a.table).parent.mkdir(parents=True, exist_ok=True)
         Path(a.table).write_text('\n'.join(t))

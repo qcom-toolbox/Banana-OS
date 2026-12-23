@@ -9,8 +9,4 @@ CATEGORY    = System
 SRCS        = main.c vt.c prefs.c
 ICON        = icon.png
 
-include ../../sdk/banana.mk
-
-$(BUILD)/x86_64/main.o $(BUILD)/x86_64/prefs.o: prefs.h
-
-$(BUILD)/x86_64/main.o: termcap.h
+include ../app.mk

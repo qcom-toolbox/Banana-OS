@@ -15,4 +15,4 @@ SRCS        = main.c get.c ../kport/klib.c ../kport/kfs.c ../kport/knet.c $(K)/r
               $(C)/sha256.c $(C)/x25519.c $(C)/p256.c $(C)/aead.c $(C)/rsa.c $(C)/ed25519.c $(C)/chacha20.c $(C)/sha512.c
 CFLAGS      = -DBANANA_USER_WORKER -I. -I$(N) -I$(K) -I../../drivers -I../../gpu -I../../fs -I../../gui -I$(C)
 
-include ../../sdk/banana.mk
+include ../app.mk

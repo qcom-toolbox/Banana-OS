@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = play,beep,volume,mic,webcam
 
-include ../../sdk/banana.mk
+include ../app.mk

@@ -572,3 +572,18 @@ int Sysdeps<Uname>::operator()(struct utsname *buf) {
 }
 
 } // namespace mlibc
+
+// memory the system itself allocated for the program (a picture it decoded, a
+// page it fetched: "free() it" in banana_api.h) is below all that vm_map hands
+// out, where mlibc's own allocator has its blocks: free() and realloc() in
+// options/ansi/generic/stdlib.cpp ask here first
+extern "C" [[gnu::visibility("hidden")]] bool __mlibc_system_block(void *ptr) {
+	return (uintptr_t)ptr < BANANA_VM_BASE;
+}
+
+extern "C" [[gnu::visibility("hidden")]] void *__mlibc_system_realloc(void *ptr, size_t size) {
+	if (size)
+		return __banana->realloc(ptr, size);
+	__banana->free(ptr);
+	return nullptr;
+}

@@ -102,6 +102,10 @@ CHECKS = [                                      # (command, text its output must
     ('ifconfig', 'inet 10.0.2.15  netmask 255.255.255.0  gateway 10.0.2.2'),
     ('ifconfig nosuch0; echo rc-$?', 'rc-2'),
     ('firewall', 'Firewall: off'),
+    # accented letters in the GNU tools (the locale is C.UTF-8)
+    (r'''printf '\303\211cole\n' > /tmp/e.txt; echo g-$(grep -ic "$(printf '\303\251')cole" /tmp/e.txt)$(grep -c '^[[:upper:]]cole' /tmp/e.txt)$(grep -c '^\w*$' /tmp/e.txt)''', 'g-111'),
+    (r'''echo s-$(sed 's/.*/\L&/' /tmp/e.txt | od -An -tx1 | tr -d ' ')-$(sed 's/[[:alpha:]]/x/g' /tmp/e.txt)-$(awk '{print length($0) "-" match($0, /^[[:alpha:]]+$/)}' /tmp/e.txt)''', 's-c3a9636f6c650a-xxxxx-5-1'),
+    ('vim -es -u NONE -c "redir! > /tmp/enc.txt" -c "set encoding?" -c "redir END" -c q! < /dev/null; tr -d "\\n " < /tmp/enc.txt', 'encoding=utf-8'),
     ('id -u; echo on > /proc/net/firewall; echo rc-$?', 'rc-1'),            # (a user, not by doas: refused)
     ('firewall allow tcp 2222', 'allowed in, TCP: 2222'),
     ('firewall on', 'Firewall: on'),

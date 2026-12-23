@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = doas,su
 
-include ../../sdk/banana.mk
+include ../app.mk

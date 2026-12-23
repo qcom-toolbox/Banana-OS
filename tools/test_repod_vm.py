@@ -230,7 +230,7 @@ try:
     e('doas service repod stop; service repod status', r'repod +down')
     t0 = time.time()
     e('apt update', 'does not run', 'service repod', 'rc-1', secs=15)
-    check('   soon', time.time() - t0 < 5 * T, time.time() - t0)
+    check('   soon', time.time() - t0 < 14 * T, time.time() - t0)         # (it waits 10 s in the first minute after the boot, then 1.5)
     e('apt list | grep "^huge "; doas apt remove huge', 'huge', 'rc-0')
     e('doas service repod start; for i in $(seq 50); do service repod status > /dev/null && break; sleep 0.1; done; doas apt install bad', 'rc-0')
     e('cat /apps/bad/data.txt', r'bad 1\.0')

@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = passwd,adduser,useradd,deluser,userdel,usermod,lsusers
 
-include ../../sdk/banana.mk
+include ../app.mk

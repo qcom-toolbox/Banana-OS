@@ -14,4 +14,4 @@ SRCS        = main.c names.c $(N)/dns.c ../kport/klib.c ../kport/knet.c $(N)/htt
 CFLAGS      = -DBANANA_USER_WORKER -I. -I$(N) -I../../kernel -I../../drivers -I../../gpu -I../../fs -I../../gui -I$(C)
 BIN         = cryptotest
 
-include ../../sdk/banana.mk
+include ../app.mk

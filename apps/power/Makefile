@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = shutdown,poweroff,reboot,halt
 
-include ../../sdk/banana.mk
+include ../app.mk

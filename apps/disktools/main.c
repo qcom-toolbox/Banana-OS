@@ -5,6 +5,7 @@
  * (kernel/diskctl.h) - root's, but for mounting: run by another user, a
  * command that changes a disk goes through doas. */
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

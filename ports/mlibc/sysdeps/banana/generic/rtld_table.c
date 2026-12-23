@@ -6,3 +6,10 @@
 #include "abi_table.c"
 #include "abi_font.c"
 #pragma GCC visibility pop
+
+/* (thread.cpp, not in the dynamic linker: it starts no thread) */
+__attribute__((visibility("hidden"))) int __banana_thread_create(int (*fn)(void*), void* arg) {
+	(void)fn;
+	(void)arg;
+	return -1;
+}

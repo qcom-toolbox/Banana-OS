@@ -3,6 +3,7 @@
 # Builds FFmpeg (libavformat, libavcodec, libswscale, libswresample,
 # libavutil) as static libraries for Banana OS apps:
 #     ports/ffmpeg/build.sh <i686|x86_64> <output dir> [full|audio]
+# (x86_64: with mlibc, as the apps are, apps/app.mk; i686: the SDK's library)
 # (audio: only what music needs - sound decoders, and JPEG for covers)
 # The source is downloaded once (checked against its SHA-256) into
 # ports/ffmpeg/src. Only decoders, demuxers and parsers are built - no
@@ -58,7 +59,7 @@ case $ARCH in
     x86_64) AFLAGS="-m64 -mno-red-zone -mcmodel=small"; FARCH=x86_64; ASM="" ;;
     i686)   AFLAGS="-m32 -march=i686 -mstackrealign"; FARCH=x86_32
             ASM="--disable-x86asm --disable-runtime-cpudetect" ;;
-    *) echo "usage: $0 <i686|x86_64> <output dir>"; exit 1 ;;
+    *) echo "usage: $0 <i686|x86_64> <output dir> [full|audio]"; exit 1 ;;
 esac
 GCCINC=$(gcc -print-file-name=include)
 CFLAGS="$AFLAGS -ffreestanding -fno-stack-protector -fpie -fvisibility=hidden -nostdinc \
@@ -75,17 +76,31 @@ if [ "$PROFILE" = audio ]; then
     PARSE=mpegaudio,aac,aac_latm,ac3,flac,vorbis,opus,mjpeg
 fi
 
-mkdir -p "$OUT/sdklibc"
 cd "$OUT"
+if [ $ARCH = x86_64 ]; then
+    # its C library from the compiler (ports/mlibc/tools/banana-mlibc-cc)
+    CC=$HERE/../mlibc/tools/banana-mlibc-cc
+    CFLAGS="$AFLAGS -D_GNU_SOURCE -fvisibility=hidden -ffunction-sections -fdata-sections -fno-math-errno"
+    LDF="" LIBS=""
+    M=$(cd "$HERE/../mlibc" && pwd)
+    mkdir -p "$M/build"
+    flock "$M/build/.port-lock" "$HERE/../../apps/need-mlibc.sh" "$M/build/sysroot/lib/libc.a"
+    # (configured again when mlibc's headers change: its code comes with the app)
+    CFLAGS="$CFLAGS -DMLIBC_HEADERS=$(cd "$M/build/sysroot/include" && find . -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-8)"
+else
+CC=gcc
+mkdir -p "$OUT/sdklibc"
 # the SDK libc as an archive: configure links its tests against it (so it
 # finds what the libc has), and the app links it in the end anyway
-LIBC_SRCS="crt0 libc malloc stdio banana math posix setjmp mman pthread socket signal dl cxxrt unix utf8 ufd math99 proc tty ufs regex"
-[ $ARCH = i686 ] && LIBC_SRCS="$LIBC_SRCS divdi3"
+LIBC_SRCS="crt0 libc malloc stdio banana math posix setjmp mman pthread socket signal dl cxxrt unix utf8 ufd math99 proc tty ufs regex divdi3"
 for f in $LIBC_SRCS; do
     gcc $CFLAGS -O2 -fno-builtin -fno-tree-loop-distribute-patterns -c "$SDK/lib/$f.c" -o "sdklibc/$f.o"
 done
 rm -f sdklibc/libc.a
 ar rcs sdklibc/libc.a sdklibc/*.o
+LDF="-nostdlib $AFLAGS"
+LIBS="$OUT/sdklibc/libc.a $(gcc $AFLAGS -print-libgcc-file-name)"
+fi
 # configured again only when what goes into configure changes (a checksum
 # of it, not dates: a fresh checkout or a restored CI cache keeps the
 # build). CONFV: bump it when changing the fixed configure options below.
@@ -93,7 +108,8 @@ CONFV=4
 SUM=$(printf '%s|' "$CONFV" "$FARCH" "$ASM" "$VDEC" "$ADEC" "$DEMUX" "$PARSE" "$CFLAGS" "$AFLAGS" | sha256sum | cut -d" " -f1)
 [ -n "$PRINT_SUM" ] && { echo "$SUM"; exit 0; }
 if [ ! -f config.h ] || [ "$(cat .configured 2>/dev/null)" != "$SUM" ]; then
-    "$SRC/configure" --enable-cross-compile --target-os=none --arch=$FARCH --cc=gcc --ar=ar \
+    [ $ARCH = x86_64 ] && [ -f ffbuild/config.mak ] && { make clean > /dev/null 2>&1 || true; }
+    "$SRC/configure" --enable-cross-compile --target-os=none --arch=$FARCH --cc="$CC" --ar=ar \
         --prefix="$OUT/install" \
         --disable-everything --disable-programs --disable-doc --disable-network --disable-avdevice \
         --disable-avfilter --disable-autodetect --disable-pthreads --disable-w32threads \
@@ -101,7 +117,7 @@ if [ ! -f config.h ] || [ "$(cat .configured 2>/dev/null)" != "$SUM" ]; then
         --enable-pic \
         --enable-swscale --enable-swresample --enable-protocol=file \
         --enable-decoder=$VDEC,$ADEC --enable-demuxer=$DEMUX --enable-parser=$PARSE \
-        --extra-cflags="$CFLAGS" --extra-ldflags="-nostdlib $AFLAGS" --extra-libs="$OUT/sdklibc/libc.a $(gcc $AFLAGS -print-libgcc-file-name)" >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+        --extra-cflags="$CFLAGS" --extra-ldflags="$LDF" --extra-libs="$LIBS" >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
     echo "$SUM" > .configured
 fi
 make -j"$(nproc)" libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a \

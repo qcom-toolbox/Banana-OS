@@ -308,10 +308,16 @@ kernel/exbin.o kernel/exbin.o64: $(EXAMPLE_BPKZ)
 # itself is built once by ports/ffmpeg/build.sh (the first build takes a while).
 APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
+# mlibc, once it is there (apps/app.mk and ports/port.sh build it when it is not)
+MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
+APP_MLIBC  = apps/app.mk $(MLIBC_LIBS)
 define APP_RULE
-# (&: one make of the app makes both - two at once raced in its folder)
-apps/$(1)/$(1)-i686.bpk.z apps/$(1)/$(1)-x86_64.bpk.z &: $$(wildcard apps/$(1)/*.c) apps/$(1)/Makefile $$(APP_DEPS)
-	$$(MAKE) -C apps/$(1) bundle
+# (&: one recipe makes both - two at once raced in its folder. The 32-bit one
+# with the SDK's library; the 64-bit one with mlibc, where the app's Makefile
+# includes apps/app.mk)
+apps/$(1)/$(1)-i686.bpk.z apps/$(1)/$(1)-x86_64.bpk.z &: $$(wildcard apps/$(1)/*.c) apps/$(1)/Makefile $$(APP_DEPS) $$(APP_MLIBC)
+	$$(MAKE) -C apps/$(1) $(1)-i686.bpk.z
+	$$(MAKE) -C apps/$(1) $(1)-x86_64.bpk.z
 endef
 $(foreach a,$(APPS),$(eval $(call APP_RULE,$(a))))
 # (the desktop's own drawing code and languages, compiled into it: apps/kport)
@@ -364,17 +370,16 @@ PORTS64 += mesa
 endif
 # mlibc's dynamic linker and shared C library (ports/mlibc/build.sh, made
 # there as mlibc-x86_64.bpk): installed with the system, /lib/ld-banana.so
-# and /lib/libc.so (docs/ABI.md, step 3). Built apart - meson and GCC 14 -
-# and passed in, as Mesa; without it the image has no dynamic linker.
-MLIBC_BPK ?=
-ifneq ($(strip $(MLIBC_BPK)),)
-PORTS64 += mlibc
+# and /lib/libc.so (docs/ABI.md, step 3), which the system's own programs
+# need (apps/app.mk). It takes meson and GCC 14; MLIBC_BPK: one built before.
+ifeq ($(strip $(MLIBC_BPK)),)
+override MLIBC_BPK := ports/mlibc/build/mlibc-x86_64.bpk
 endif
+PORTS64 += mlibc
 PORT_BPKZ  = $(foreach p,$(PORTS64) $(OPTPORTS64),ports/$(p)/build/$(p)-x86_64.bpk.z)
 CROSS_DEPS = sdk/tools/banana-cc sdk/tools/banana-configure sdk/tools/banana-config.site ports/port.sh
 # (a port built with mlibc - PORT_LIBC=mlibc in its build.sh - is made again
 #  when mlibc's library is: ports/port.sh builds mlibc first if needed)
-MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
 define PORT_RULE
 ports/$(1)/build/$(1)-x86_64.bpk: $$(filter-out %/src %/build,$$(wildcard ports/$(1)/*)) $$(SDK_DEPS) $$(CROSS_DEPS) $$(if $$(shell grep -l PORT_LIBC=mlibc ports/$(1)/build.sh 2>/dev/null),$$(MLIBC_LIBS) ports/mlibc/tools/banana-mlibc-cc)
 	ports/$(1)/build.sh $$@
@@ -382,14 +387,15 @@ ports/$(1)/build/$(1)-x86_64.bpk.z: ports/$(1)/build/$(1)-x86_64.bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@
 endef
 $(foreach p,$(filter-out mesa mlibc,$(PORTS64)) $(OPTPORTS64),$(eval $(call PORT_RULE,$(p))))
-ifneq ($(strip $(MLIBC_BPK)),)
+ports/mlibc/build/mlibc-x86_64.bpk:
+	mkdir -p $(@D)
+	flock $(@D)/.port-lock apps/need-mlibc.sh $@
 .PHONY: mlibc-prebuilt-input
 mlibc-prebuilt-input:
 ports/mlibc/build/mlibc-x86_64.bpk.z: $(MLIBC_BPK) mlibc-prebuilt-input
 	mkdir -p $(@D)
 	python3 sdk/tools/bpkg check "$(MLIBC_BPK)"
 	python3 -c "import sys,zlib; from pathlib import Path; out=Path(sys.argv[2]); tmp=out.with_suffix('.tmp'); tmp.write_bytes(zlib.compress(Path(sys.argv[1]).read_bytes(),9)); tmp.replace(out)" "$(MLIBC_BPK)" $@
-endif
 ifneq ($(strip $(MESA_BPK)),)
 .PHONY: mesa-prebuilt-input
 mesa-prebuilt-input:
@@ -402,12 +408,12 @@ endif
 ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.c
 # (less, zsh, nano, vim and htop are linked with ncurses' library)
 ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
-# Banana OS's own Unix programs (apps/<name>, sdk/banana.mk), 64-bit, built
+# Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
 APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
-apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS)
+apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)
 	$$(MAKE) -s -C apps/$(1) $(1)-x86_64.bpk.z
 endef
 $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
@@ -450,12 +456,12 @@ kernel/builtin_apps.o64: build/ports64.h
 
 # the Terminal app (apps/terminal): bash in windows and tabs, 64-bit only too
 WEBWORKER_BPKZ = apps/webworker/webworker-x86_64.bpk.z
-$(WEBWORKER_BPKZ): $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/* web/test/cases/mutation_observer*.html) $(wildcard apps/webworker/*.c apps/webworker/*.h) apps/webworker/Makefile $(wildcard web/*.c web/*.h) kernel/image.c kernel/image.h gui/font.c gui/font.h gui/fontbin.asm gui/font8x8.c gui/ttf.c gui/ttf.h kernel/types.h $(wildcard fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) web/test/image_stb_host.c $(SDK_DEPS)
+$(WEBWORKER_BPKZ): $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/* web/test/cases/mutation_observer*.html) $(wildcard apps/webworker/*.c apps/webworker/*.h) apps/webworker/Makefile $(wildcard web/*.c web/*.h) kernel/image.c kernel/image.h gui/font.c gui/font.h gui/fontbin.asm gui/font8x8.c gui/ttf.c gui/ttf.h kernel/types.h $(wildcard fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) web/test/image_stb_host.c $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/webworker webworker-x86_64.bpk.z
 # web page <audio> / <video>: FFmpeg in a restricted process of its own per
 # stream (apps/webmedia, web/media.c), 64-bit only like the renderers
 WEBMEDIA_BPKZ = apps/webmedia/webmedia-x86_64.bpk.z
-$(WEBMEDIA_BPKZ): $(wildcard apps/webmedia/*.c apps/webmedia/*.h) apps/webmedia/Makefile ports/ffmpeg/build.sh $(SDK_DEPS)
+$(WEBMEDIA_BPKZ): $(wildcard apps/webmedia/*.c apps/webmedia/*.h) apps/webmedia/Makefile ports/ffmpeg/build.sh $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/webmedia webmedia-x86_64.bpk.z
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBMEDIA_BPKZ)
 # WebGL: a page's context played by the browser's GPU worker (apps/webgl, Mesa)
@@ -465,7 +471,7 @@ $(WEBGL_BPKZ): $(wildcard apps/webgl/*.c) apps/webgl/Makefile web/webgl_ops.h $(
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBGL_BPKZ)
 # a Driver Kit driver runs in ring 3 in a process of its own: the driver host
 DRVHOST_BPKZ = apps/drvhost/drvhost-x86_64.bpk.z
-$(DRVHOST_BPKZ): $(wildcard apps/drvhost/*.c) apps/drvhost/Makefile driver-sdk/banana_driver.h driver-sdk/banana_driver_ext.h $(SDK_DEPS)
+$(DRVHOST_BPKZ): $(wildcard apps/drvhost/*.c) apps/drvhost/Makefile driver-sdk/banana_driver.h driver-sdk/banana_driver_ext.h $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/drvhost drvhost-x86_64.bpk.z
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(DRVHOST_BPKZ)
 # LibJS stays a user-space renderer; only its compressed install package is
@@ -489,7 +495,7 @@ kernel/appbin.o64: $(WEBWORKER_BPKZ)
 build/builtin-meta-x86_64.bin: $(WEBWORKER_BPKZ)
 TERMINAL_BPKZ = apps/terminal/terminal-x86_64.bpk.z
 build/builtin-meta-x86_64.bin: $(PORT_BPKZ) $(TERMINAL_BPKZ) build/ports64.h
-$(TERMINAL_BPKZ): $(wildcard apps/terminal/*.c apps/terminal/*.h) apps/terminal/Makefile apps/terminal/icon.png $(SDK_DEPS)
+$(TERMINAL_BPKZ): $(wildcard apps/terminal/*.c apps/terminal/*.h) apps/terminal/Makefile apps/terminal/icon.png $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/terminal terminal-x86_64.bpk.z
 kernel/appbin.o64: $(TERMINAL_BPKZ)
 

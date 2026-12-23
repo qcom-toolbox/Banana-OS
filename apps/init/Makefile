@@ -10,6 +10,7 @@ SRCS        = main.c
 DATA        = sshd.svc httpd.svc rdpd.svc dhcpc.svc repod.svc fetchd.svc welcome.html
 BIN         = service
 
-include ../../sdk/banana.mk
+# (the first program: it runs whatever became of /lib)
+STATIC      = 1
 
-$(BUILD)/x86_64/main.o: ../terminal/termcap.h
+include ../app.mk

@@ -18,6 +18,7 @@
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
 mkdir -p "$(dirname "$OUT")"
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch_git neovim 0.12.6 https://github.com/neovim/neovim.git v0.12.6 779c36969e31080503be2dfccbcc3f999e289606
 JOBS=$(nproc)
@@ -130,7 +131,15 @@ fi
 
 # ── for Banana OS ──────────────────────────────────────────────────────
 T=$PORT_DIR/build/target
-TC=$SDK/tools/banana-toolchain.cmake
+TC=$PORT_CMAKE_TOOLCHAIN
+# (all of it again when the compiler or the C library's headers change;
+#  linked again when only the library did)
+SUM=$( (echo 1; cat "$TC" "$PORT_CC"; find "$MLIBC/build/sysroot/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+[ "$(cat "$T/.deps" 2>/dev/null)" = "$SUM" ] || rm -rf "$T"
+mkdir -p "$T"
+echo "$SUM" > "$T/.deps"
+B=$T
+port_relink
 if [ ! -f "$T/deps/usr/lib/libluv.a" ]; then
     cmake -S "$SRC/cmake.deps" -B "$T/deps" -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE="$TC" $DEPS_OPTS \
         -DUSE_BUNDLED_TS_PARSERS=OFF "-DDEPS_CMAKE_CACHE_ARGS=-DCMAKE_TOOLCHAIN_FILE:FILEPATH=$TC;-DLUA_MATH_LIBRARY:STRING=m" >"$PORT_DIR/build/target-deps.log" 2>&1 \
@@ -149,13 +158,13 @@ if [ ! -f "$P/libbanana_parsers.a" ]; then
             for c in "$d"/src/parser.c "$d"/src/scanner.c; do
                 [ -f "$c" ] || continue
                 o=$P/$(echo "$d" | tr / _)_$(basename "$c" .c).o
-                "$SDK/tools/banana-cc" -O2 -g0 -std=c11 -I "$d/src" -c "$c" -o "$o" || exit 1
+                "$PORT_CC" -O2 -g0 -std=c11 -I "$d/src" -c "$c" -o "$o" || exit 1
             done
         done
     done
     ar rcs "$P/libbanana_parsers.a" "$P"/*.o
 fi
-# (libm is the SDK's C library: an empty one where CMake wants a file)
+# (libm is in the C library: an empty one where CMake wants a file)
 [ -f "$T/libm.a" ] || ar rcs "$T/libm.a"
 # Neovim, installed into a staging folder (the runtime with :help's tags)
 N=$T/nvim
@@ -163,7 +172,7 @@ ST=$T/stage
 if [ ! -x "$ST/usr/bin/nvim" ] || [ "$SRC/src/nvim/lua/treesitter.c" -nt "$ST/usr/bin/nvim" ]; then
     [ -f "$N/Makefile" ] || cmake -S "$SRC" -B "$N" -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr -DDEPS_PREFIX="$T/deps/usr" -DPREFER_LUA=ON -DLUA_PRG="$H/deps/usr/bin/lua" \
-        -DNLUA0_HOST_PRG="$NLUA0" -DNVIM_HOST_PRG="$NVIM_HOST" -DENABLE_LIBINTL=OFF -DLUA_MATH_LIBRARY="$T/libm.a" -DICONV_INCLUDE_DIR="$SDK/include" \
+        -DNLUA0_HOST_PRG="$NLUA0" -DNVIM_HOST_PRG="$NVIM_HOST" -DENABLE_LIBINTL=OFF -DLUA_MATH_LIBRARY="$T/libm.a" -DICONV_INCLUDE_DIR="$MLIBC/build/sysroot/include" \
         -DBANANA_PARSERS="$P/libbanana_parsers.a" >"$PORT_DIR/build/target-nvim.log" 2>&1 \
         || { tail -30 "$PORT_DIR/build/target-nvim.log"; exit 1; }
     rm -rf "$ST"

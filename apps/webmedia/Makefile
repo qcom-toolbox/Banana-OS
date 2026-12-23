@@ -11,10 +11,14 @@ FF      = ../../ports/ffmpeg
 FFB     = $(FF)/build
 FFLIBS  = libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a \
           libswresample/libswresample.a libavutil/libavutil.a
-CFLAGS  = -DBANANA_MALLOC_REGION=33554432ul -I$(FF)/src/ffmpeg-7.1 -I$(FFB)/x86_64 -Wno-unused-parameter
+CFLAGS  = -I$(FF)/src/ffmpeg-7.1 -I$(FFB)/x86_64 -Wno-unused-parameter
 LIBS_x86_64 = $(addprefix $(FFB)/x86_64/,$(FFLIBS)) $(shell gcc -m64 -print-libgcc-file-name)
-include ../../sdk/banana.mk
-$(FFB)/x86_64/libavutil/libavutil.a:
+# (a worker may not open /lib/libc.so)
+STATIC  = 1
+include ../app.mk
+# (build.sh itself sees whether there is something to do)
+$(FFB)/x86_64/libavutil/libavutil.a: $(FF)/build.sh $(FF)/../mlibc/mlibc.patch
 	$(FF)/build.sh x86_64 $(FFB)/x86_64
-$(BUILD)/x86_64/media.o: $(FFB)/x86_64/libavutil/libavutil.a
-$(BUILD)/app-x86_64: $(FFB)/x86_64/libavutil/libavutil.a
+	@touch $@
+$(BUILD)/mlibc/media.o: $(FFB)/x86_64/libavutil/libavutil.a
+$(BUILD)/mlibc/app-x86_64: $(FFB)/x86_64/libavutil/libavutil.a

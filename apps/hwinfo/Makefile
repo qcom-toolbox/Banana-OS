@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = lsusb,lsblk,sensors,boottime,sysinfo,proc_info,ram_info,gpu_info,hw_info,lsgpu,lsaudio,lscam,lsinput,disks,sched,build
 
-include ../../sdk/banana.mk
+include ../app.mk

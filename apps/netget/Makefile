@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = curl,wget
 
-include ../../sdk/banana.mk
+include ../app.mk

@@ -9,4 +9,7 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = install,update,repair,checkmedium
 
-include ../../sdk/banana.mk
+# (`repair` runs whatever became of /lib)
+STATIC      = 1
+
+include ../app.mk

@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = laptop,usbc,gamepad,irqaffinity,drivers,driver,gpu,gpu3d,gpubench,usb,usbctl,vmtools,latency,prof
 
-include ../../sdk/banana.mk
+include ../app.mk

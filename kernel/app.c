@@ -212,6 +212,7 @@ typedef struct {
     char      cmdline[160];
     uint32_t  start_ms;
     int       web_restricted;
+    int       own_code;                /* its code is a copy of its own, not shared (load_elf_at) */
     int       drv_mod1;        /* a Driver Kit module's host (drivers/drvhost.c): its module + 1 */
     uint32_t  web_deadline, web_cpu_start, web_cpu_limit;
     uint32_t  web_stop_reason, web_stop_cpu;
@@ -6948,6 +6949,7 @@ static void api_init(void) {
 #define DT_JMPREL  23
 #define R_X86_64_NONE     0
 #define R_X86_64_RELATIVE 8
+#define R_X86_64_TPOFF64  18
 #define R_386_NONE        0
 #define R_386_RELATIVE    8
 
@@ -7564,20 +7566,19 @@ static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uin
 #define LOAD_WINDOW (4u << 20)
 
 /* ── programs' code, shared ─────────────────────────────────────────────
- * The programs of an app that asks for it (shared-code=1 in its manifest:
- * Ladybird) - installed, or mounted from the image - run from the same
- * code in every process: the pages of their read-only segments that no
- * relocation touches are made once, here, and each process gets them
- * copy-on-write (as a fork's) instead of a copy of its own. They are the
- * program's as it was at its last change (its file's data_gen, with its node
- * and size): a program written again is made anew, and the processes that
- * run the old one keep their pages. (Not every program: the browser's own
- * workers are loaded before their memory pool is set, and it took their
- * shared pages for theirs - "browser loader exceeds memory pool".) Ladybird's page process has 131 MB
- * of code: a new page copied all of it, and held a core while it did. A
- * program no process has run for a minute gives its pages back (fs_trim),
- * or at once when memory runs short (the kernel heap's reclaim). */
-#define XT_MAX 64
+ * The processes that run a program run the same code: the pages of its image
+ * that are not written - no writable segment, no relocation in them - are
+ * made once, here, and each process gets them copy-on-write (as a fork's)
+ * instead of a copy of its own. A program starts faster for it, and its code
+ * is in RAM once (Ladybird's page process has 131 MB of it: a new page copied
+ * it all, and held a core while it did). The pages are the program's as it
+ * was at its last change (its file's data_gen, with its node and size): a
+ * program written again is made anew, and the processes that run the old one
+ * keep their pages. A program no process has run for a minute gives its pages
+ * back (fs_trim), or at once when memory runs short (the kernel heap's
+ * reclaim). The browser's restricted processes have copies of their own:
+ * their memory is counted (own_code; "browser loader exceeds memory pool"). */
+#define XT_MAX 256
 typedef struct {
     int used, fi, mnt, raw;             /* (raw: a file's bytes - map_file_shared; else a program's image) */
     uint32_t node, size, gen, n, last;
@@ -7703,31 +7704,16 @@ static void** xt_get_file(int fi, const fs_file_t* file, uintptr_t off, uint32_t
     return xt_get(fi, file, (const uint8_t*)file->content, NULL, off, n, 1);
 }
 
-/* 1 if program fi's code is shared (above): a program of an app whose
- * manifest asks for it (shared-code=1 - an app of many processes running
- * the same big programs: Ladybird), installed or mounted from the image */
-static int shared_program(int fi, const fs_file_t* file) {
-    (void)file;
-    char path[FS_PATH_LEN];
-    fs_file_path(fi, path, sizeof(path));
-    const char* pre = PKG_DIR "/";
-    uint32_t pl = (uint32_t)strlen(pre);
-    if (strncmp(path, pre, pl)) return 0;
-    const char* slash = strchr(path + pl, '/');
-    if (!slash || slash - path >= FS_PATH_LEN - 16) return 0;
-    char mf[FS_PATH_LEN];
-    memcpy(mf, path, (size_t)(slash - path));
-    kstrlcpy(mf + (slash - path), "/manifest", sizeof(mf) - (size_t)(slash - path));
-    int mi = fs_find_file(mf);
-    if (mi < 0) return 0;
-    fs_pin(mi);
-    fs_file_t* m = fs_get_file(mi);
-    int yes = 0;
-    if (m && m->content)
-        for (const char* p = m->content; !yes && (p = strstr(p, "shared-code=1")); p++)
-            yes = (p == m->content || p[-1] == '\n') && (p[13] == '\n' || p[13] == 0 || p[13] == '\r');
-    fs_unpin(mi);
-    return yes;
+/* bytes [va, va + n) of ELF file f's image where they are in the file (all in
+ * one segment's file part), or NULL */
+static const uint8_t* elf_file_at(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uintptr_t n) {
+    for (unsigned i = 0; i < eh->phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + eh->phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == PT_LOAD && va >= (uintptr_t)ph.vaddr && n <= ph.filesz && va - (uintptr_t)ph.vaddr <= ph.filesz - n)
+            return f + ph.offset + (va - (uintptr_t)ph.vaddr);
+    }
+    return NULL;
 }
 
 /* 64-bit: ELF file f into p's space at `at` (where its lowest segment
@@ -7786,6 +7772,11 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     for (int t = 0; t < 2 && !bad; t++)
         if (tabs[t][0] && (tabs[t][1] % 24 || !IN_IMAGE(tabs[t][0], tabs[t][1]))) bad = 1;
     if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
+    const uint8_t* rtab[2];                             /* (the tables in the file: read there) */
+    for (int t = 0; t < 2; t++) rtab[t] = tabs[t][0] ? elf_file_at(f, &eh, tabs[t][0], tabs[t][1]) : NULL;
+#define READ_RELOC(t, o, r, n) do { \
+        if (rtab[t]) memcpy((r), rtab[t] + (o), (n)); \
+        else elf_image_read(f, &eh, tabs[t][0] + (o), (n), (r)); } while (0)
     /* where the relocations write: a window outside it needs no look at them
      * (they were read again for every window: 35 times over 200,000 of them
      * for Ladybird's 140 MB browser) */
@@ -7793,7 +7784,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     for (int t = 0; t < 2 && !bad; t++)
         for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
             uint64_t r[2];
-            elf_image_read(f, &eh, tabs[t][0] + o, sizeof(r), r);
+            READ_RELOC(t, o, r, sizeof(r));
             if ((uint32_t)r[1] == R_X86_64_NONE) continue;
             uintptr_t n = (uint32_t)r[1] == 2 ? 4 : 8;
             if (!IN_IMAGE(r[0], n)) { bad = 1; break; }        /* (each window looked at only its own) */
@@ -7802,27 +7793,21 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         }
     if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
     /* the code shared with the other processes running it (xt_get): the
-     * pages of its biggest read-only segment that no other segment and no
-     * relocation touches - put now, and the windows below leave them be */
+     * image's pages that no writable segment and no relocation touches (the
+     * bigger side of them) - put now, and the windows below leave them be */
     uintptr_t sh_lo = 0, sh_hi = 0;
-    fs_file_t* file = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (file && shared_program(fi, file) && !((at - lo) & 4095) && !(lo & 4095)) {
+    fs_file_t* file = fi >= 0 && !p->own_code ? fs_get_file(fi) : NULL;
+    if (file && !((at - lo) & 4095) && !(lo & 4095)) {
+        sh_lo = lo; sh_hi = hi & ~(uintptr_t)4095;
         for (unsigned i = 0; i < eh.phnum; i++) {
             phdr_t ph;
             memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
-            if (ph.type != PT_LOAD || (ph.flags & 2u) || !ph.filesz) continue;
-            uintptr_t s = ((uintptr_t)ph.vaddr + 4095) & ~(uintptr_t)4095, e = (uintptr_t)(ph.vaddr + ph.filesz) & ~(uintptr_t)4095;
-            for (unsigned j = 0; j < eh.phnum && s < e; j++) {
-                phdr_t q;
-                memcpy(&q, f + eh.phoff + j * sizeof(q), sizeof(q));
-                if (j == i || q.type != PT_LOAD || !q.memsz) continue;
-                uintptr_t qs = (uintptr_t)q.vaddr & ~(uintptr_t)4095, qe = ((uintptr_t)(q.vaddr + q.memsz) + 4095) & ~(uintptr_t)4095;
-                xt_cut(&s, &e, qs, qe);
-            }
-            if (rhi > rlo) xt_cut(&s, &e, rlo & ~(uintptr_t)4095, (rhi + 4095) & ~(uintptr_t)4095);
-            if (e > s && e - s > sh_hi - sh_lo) { sh_lo = s; sh_hi = e; }
+            if (ph.type != PT_LOAD || !(ph.flags & 2u) || !ph.memsz) continue;
+            xt_cut(&sh_lo, &sh_hi, (uintptr_t)ph.vaddr & ~(uintptr_t)4095,
+                   ((uintptr_t)(ph.vaddr + ph.memsz) + 4095) & ~(uintptr_t)4095);
         }
-        if (sh_hi - sh_lo < (1u << 20)) sh_lo = sh_hi = 0;      /* (under a megabyte: copied as before) */
+        if (rhi > rlo) xt_cut(&sh_lo, &sh_hi, rlo & ~(uintptr_t)4095, (rhi + 4095) & ~(uintptr_t)4095);
+        if (sh_hi < sh_lo + 4 * 4096u) sh_lo = sh_hi = 0;       /* (a few pages: copied) */
     }
     if (sh_hi > sh_lo) {
         uint32_t n = (uint32_t)((sh_hi - sh_lo) / 4096u);
@@ -7832,19 +7817,31 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         if (rc == -2) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
         if (rc != 0) sh_lo = sh_hi = 0;                          /* (each process its own copy, as before) */
     }
-    uint8_t* win = (uint8_t*)kmalloc(LOAD_WINDOW);
+    /* the program's thread variables lie just below the thread pointer (one
+     * module: a static program): variable v of them at v - tls */
+    uint64_t tls = 0;
+    for (unsigned i = 0; i < eh.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type != 7u) continue;                            /* PT_TLS */
+        uint64_t al = ph.align && !(ph.align & (ph.align - 1)) && ph.align <= 4096 ? ph.align : 1;
+        if (ph.memsz <= span) tls = (ph.memsz + al - 1) & ~(al - 1);
+    }
+    uint8_t* win = (uint8_t*)kmalloc(span < LOAD_WINDOW ? span : LOAD_WINDOW);
     if (!win) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     char why[96] = "";
     int oom = 0;
-    for (uintptr_t w = 0; w < span && !bad && !oom; w += LOAD_WINDOW) {
-        uintptr_t len = span - w < LOAD_WINDOW ? span - w : LOAD_WINDOW, wva = lo + w;
-        if (wva >= sh_lo && wva + len <= sh_hi) continue;       /* (all shared) */
+    for (uintptr_t w = 0, len; w < span && !bad && !oom; w += len) {
+        uintptr_t wva = lo + w;
+        if (wva >= sh_lo && wva < sh_hi) { len = sh_hi - wva; continue; }      /* (shared: there already) */
+        len = span - w < LOAD_WINDOW ? span - w : LOAD_WINDOW;
+        if (wva < sh_lo && wva + len > sh_lo) len = sh_lo - wva;
         elf_image_read(f, &eh, wva, len, win);
         int relocs_here = rhi > rlo && rlo < wva + len && rhi > wva;
         for (int t = 0; t < 2 && !bad && relocs_here; t++) {
             for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
                 uint64_t r[3];
-                elf_image_read(f, &eh, tabs[t][0] + o, sizeof(r), r);
+                READ_RELOC(t, o, r, sizeof(r));
                 uint32_t type = (uint32_t)r[1], si = (uint32_t)(r[1] >> 32);
                 if (type == R_X86_64_NONE) continue;
                 uintptr_t n = type == 2 ? 4 : 8;
@@ -7852,6 +7849,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
                 if (r[0] + n <= wva || r[0] >= wva + len) continue;     /* (another window's) */
                 uint64_t value;
                 if (type == R_X86_64_RELATIVE) value = run + r[2];
+                else if (type == R_X86_64_TPOFF64 && !si) value = r[2] - tls;
                 else {
                     if (!symtab || si > (~(uintptr_t)0 - symtab) / syment) { bad = 1; break; }
                     uintptr_t sa = symtab + (uintptr_t)si * syment;
@@ -7868,6 +7866,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
                     if (type == 1) value = S + r[2];
                     else if (type == 6 || type == 7) value = S;
                     else if (type == 2) value = (uint32_t)(S + r[2] - (run + r[0]));
+                    else if (type == R_X86_64_TPOFF64) value = val + r[2] - tls;      /* (one a program exports: -rdynamic) */
                     else { ksnprintf(why, sizeof(why), "unsupported relocation type %u", type); bad = 2; break; }
                 }
                 for (uintptr_t k = 0; k < n; k++)                       /* (the part in this window) */
@@ -7876,7 +7875,6 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         }
         for (uintptr_t pg = 0; pg < len && !bad; pg += 4096) {
             uintptr_t take = len - pg < 4096 ? len - pg : 4096;
-            if (wva + pg >= sh_lo && wva + pg < sh_hi) continue;    /* (shared: there already) */
             const uint64_t* q = (const uint64_t*)(win + pg);
             int zero = 1;
             for (uintptr_t k = 0; k < take / 8; k++) if (q[k]) { zero = 0; break; }
@@ -7885,6 +7883,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         }
     }
 #undef IN_IMAGE
+#undef READ_RELOC
     kfree(win);
     if (bad) {
         if (bad == 1) kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap);
@@ -8036,19 +8035,24 @@ static int claim_slot(void) {
     return -1;
 }
 
-static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap);
+static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, int own_code, char* err, int ecap);
 
-/* reads, loads and prepares an app (slot claimed, not started) */
-static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp, char* err, int ecap) {
+/* reads, loads and prepares an app (slot claimed, not started); own_code:
+ * its code is a copy of its own (load_elf_at) */
+static app_proc_t* prepare_as(const char* path, int argc, char** argv, char** envp, int own_code, char* err, int ecap) {
     int id = claim_slot();
     if (id < 0) { kstrlcpy(err, "too many apps running", (size_t)ecap); return NULL; }
-    app_proc_t* p = prepare_in(id, path, argc, argv, envp, err, ecap);
+    app_proc_t* p = prepare_in(id, path, argc, argv, envp, own_code, err, ecap);
     __sync_synchronize();
     g_claim[id] = 0;                                    /* (used now, or given back) */
     return p;
 }
 
-static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, char* err, int ecap) {
+static app_proc_t* prepare(const char* path, int argc, char** argv, char** envp, char* err, int ecap) {
+    return prepare_as(path, argc, argv, envp, 0, err, ecap);
+}
+
+static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, int own_code, char* err, int ecap) {
     api_init();
     app_proc_t* parent = cur();
     if (!envp) env_for_session();
@@ -8058,6 +8062,7 @@ static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, c
     app_proc_t* p = &g_procs[id];
     memset(p, 0, sizeof(*p));
     p->id = id;
+    p->own_code = own_code;
     p->seq = ++g_seq;
     p->pgid = p->sid = p->seq;                          /* (its own group and session; no parent) */
     creds_inherit(p, parent);
@@ -8380,7 +8385,7 @@ static int spawn_restricted(const char* path, int level, char* err, int cap) {
 #ifdef __x86_64__
     umem_web_pool_init();
     char* argv[] = { "web-worker" };
-    app_proc_t* p = prepare(path, 1, argv, NULL, err, cap);
+    app_proc_t* p = prepare_as(path, 1, argv, NULL, 1, err, cap);
     if (!p) return -1;
     p->web_restricted = level;
     p->web_window = timer_ms();

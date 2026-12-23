@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Git 2.47.1 for Banana OS (/bin/git), an optional package (apt install git):
-# HTTPS remotes through libcurl on mbedTLS (git-remote-https in its exec
+# HTTP and HTTPS remotes through libcurl on mbedTLS (git-remote-https in its exec
 # path, /apps/git), zlib, and Mozilla's CA certificates (/apps/git/cacert.pem);
 # its system configuration is /apps/git/gitconfig (ports/git/gitconfig). The
 # commands Git runs by their dashed names (git-upload-pack, ...) are links in
@@ -11,8 +11,9 @@
 #     ports/git/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
+PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
-CC=$SDK/tools/banana-cc
+CC=$PORT_CC
 
 # fetch name version sha256 url: an archive of a library, into ports/git/src
 fetch() {
@@ -35,9 +36,9 @@ echo "bb1782d281fe60d4a2dcf41bc229abe3e46c280212597d4abcc25bddf667739b  $CACERT"
 port_fetch git 2.47.1 f3d8f9bb23ae392374e91cd9d395970dabc5b9c5ee72f39884613cd84a6ed310 \
     https://www.kernel.org/pub/software/scm/git/git-2.47.1.tar.xz
 
-# the libraries, built again when the toolchain or the SDK's headers change
+# the libraries, built again when the toolchain or the C library's headers change
 D=$B/deps
-SUM=$( (echo 1; cat "$0" "$CC"; find "$SDK/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
+SUM=$( (echo 2; cat "$0" "$CC" "$PORT_CONFIGURE"; find "$MLIBC/build/sysroot/include" -name '*.h' | LC_ALL=C sort | xargs cat) | sha256sum | cut -d" " -f1)
 if [ "$(cat "$B/.deps" 2>/dev/null)" != "$SUM" ]; then
     rm -rf "$B"
     mkdir -p "$B" "$D/lib" "$D/include"
@@ -52,9 +53,9 @@ if [ "$(cat "$B/.deps" 2>/dev/null)" != "$SUM" ]; then
     cp library/libmbedtls.a library/libmbedx509.a library/libmbedcrypto.a "$D/lib/"
     cp -r include/mbedtls include/psa "$D/include/"
     # (curl.h wants fd_set without sys/select.h, which glibc's sys/time.h
-    #  brings in; the path MTU constant for its UDP sockets is Linux's)
+    #  brings in)
     cd "$B/curl-8.11.1"
-    BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" CPPFLAGS="-include sys/select.h -DIP_PMTUDISC_DO=2" "$SDK/tools/banana-configure" ./configure --disable-shared --enable-static \
+    BANANA_ARCH=x86_64 CFLAGS="-O2 -g0" CPPFLAGS="-include sys/select.h" "$PORT_CONFIGURE" ./configure --disable-shared --enable-static \
         --prefix="$D" --with-mbedtls="$D" --with-zlib="$D" --without-libpsl --without-brotli --without-zstd \
         --without-nghttp2 --without-libidn2 --without-librtmp --without-libssh2 --disable-ldap --disable-ldaps \
         --disable-rtsp --disable-dict --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smtp \
@@ -131,11 +132,14 @@ for f in sorted(os.listdir(top)):
         z.writestr(name, data)
 z.close()
 PY2
+# (one program for both, as upstream; its other name is a script: a package
+#  has no links between its own files)
+printf '#!/bin/sh\nexec /apps/git/git-remote-https "$@"\n' > "$B/remote-http.sh"
 B=$G                                               # (port_package works here)
 port_package "$OUT" name=git "title=Git" version=$PORT_VER type=console \
     "description=Git: distributed version control - clone, commit, branch and push over HTTPS (/bin/git)" \
     "author=Linus Torvalds, Junio C Hamano and the Git developers" "category=Developer Tools" \
-    bin=git,git-upload-pack,git-receive-pack,git-upload-archive,git-remote-https \
+    bin=git,git-upload-pack,git-receive-pack,git-upload-archive,git-remote-https,git-remote-http \
     unpack=templates.zip:/usr/share/git-core/templates \
-    -- git git-remote-https=git-remote-http \
+    -- git git-remote-https=git-remote-http "git-remote-http=$B/../remote-http.sh" \
     "cacert.pem=$CACERT" "gitconfig=$PORT_DIR/gitconfig" "templates.zip=$B/../templates.zip"

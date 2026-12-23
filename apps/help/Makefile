@@ -9,6 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = help,man,apropos
 
-include ../../sdk/banana.mk
-
-$(BUILD)/x86_64/main.o: ../../shell/help_pages.h
+include ../app.mk

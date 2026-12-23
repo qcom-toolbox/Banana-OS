@@ -10,4 +10,4 @@ SRCS        = main.c ../../crypto/rsa.c
 BIN         = adb,fastboot
 CFLAGS      = -DBANANA_USER_WORKER -I. -I../../kernel
 
-include ../../sdk/banana.mk
+include ../app.mk

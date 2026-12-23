@@ -11,4 +11,4 @@ SRCS        = main.c devices.c ../diskmgr/dpcmd.c ../devmgr/devdata.c
 BIN         = diskmgr,diskpart,mkfs.fat,mkfs.vfat,mkfs.exfat,mount,umount,eject,fsck,e2fsck,swap,drop_caches,devmgr,lsdev
 CFLAGS      = -DBANANA_USER_WORKER -I. -I../diskmgr -I../devmgr -I../kport -I../../kernel -I../../drivers -I../../fs -I../../gui -I../../gpu -Wno-unused-function
 
-include ../../sdk/banana.mk
+include ../app.mk

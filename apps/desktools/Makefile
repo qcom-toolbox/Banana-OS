@@ -9,4 +9,4 @@ CATEGORY    = System
 SRCS        = main.c
 BIN         = deskctl,taskctl,guikeys,sysconf,sysadm,fileop,notify,apps,settings,files,browser,notepad,installer,taskmgr,diskmgmt.msc,devmgmt.msc,theme,language,wallpaper,resolution,brightness,keyboardctl,loadctl,elevation,homecompat,clip,screenshot,chsh,startx,stopx,start,stop,store,code,mediaplayer,music,amethyst,sysinstall
 
-include ../../sdk/banana.mk
+include ../app.mk

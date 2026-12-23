@@ -1,4 +1,5 @@
 #define _GNU_SOURCE 1
+#include <banana_api.h>     /* (first: its field names are macros in <signal.h>) */
 /* mlibc on Banana OS (ports/mlibc/build.sh): one check per part of
  * sysdeps/banana - threads, folders, files, pipes, processes, signals,
  * sockets. Ends with "mlibc-systest: N passed, 0 failed". */
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -54,7 +56,104 @@ static void *tcp_server(void *arg) {
 	return (void *)(long)(n == 4 && !strcmp(buf, "ping") ? 0 : 2);
 }
 
+extern const banana_api_t *__banana;
+
+static long resident_kb(void) {
+	char line[128];
+	long kb = -1;
+	FILE *f = fopen("/proc/self/status", "r");
+	while (f && fgets(line, sizeof line, f)) if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
+	if (f) fclose(f);
+	return kb;
+}
+
+static void memory(void) {
+	/* one block of each size: a page or two each, not the 256 KiB each size's blocks come from */
+	void *one[13];
+	long before = resident_kb();
+	for (int i = 0; i < 13; i++) one[i] = malloc((size_t)8 << i);
+	long after = resident_kb();
+	printf("  %ld KiB resident, %ld after a block of each size\n", before, after);
+	CHECK("malloc: only what was asked for is touched", before > 0 && after - before < 512);
+	for (int i = 0; i < 13; i++) free(one[i]);
+
+	/* many: every block its own, from fresh pages and freed ones alike */
+	enum { N = 20000 };
+	static unsigned *b[N];
+	int good = 1;
+	for (int round = 0; round < 3; round++) {
+		for (unsigned i = 0; i < N; i++) if (!b[i]) {
+			size_t n = 8 + i * 37 % 300;
+			if (!(b[i] = malloc(n))) { good = 0; break; }
+			memset(b[i], (int)(i & 255), n);
+			b[i][0] = i;
+		}
+		for (unsigned i = 0; i < N; i++) if (b[i]) {
+			size_t n = 8 + i * 37 % 300;
+			good &= b[i][0] == i && ((unsigned char *)b[i])[n - 1] == (unsigned char)(i & 255);
+			if (i % 3 == (unsigned)round) { free(b[i]); b[i] = NULL; }
+		}
+	}
+	for (unsigned i = 0; i < N; i++) free(b[i]);
+	CHECK("malloc: 20000 blocks, a third freed and taken again, three times", good);
+
+	good = 1;
+	for (size_t align = 16; align <= (4u << 20); align <<= 1)
+		for (size_t n = 1; n <= 300000; n = n * 7 + 1) {
+			void *p = NULL;
+			if (posix_memalign(&p, align, n) || (uintptr_t)p % align) { good = 0; printf("  %zu bytes at %zu: %p\n", n, align, p); break; }
+			memset(p, 0x5A, n);
+			if (n > 1000 && !(p = realloc(p, n * 2))) { good = 0; break; }
+			if (n > 1000) good &= ((unsigned char *)p)[n - 1] == 0x5A;
+			free(p);
+		}
+	CHECK("posix_memalign: up to 4 MiB, grown, freed", good);
+
+	/* what the system allocated (a picture, a page: banana_api.h's "free() it") */
+	char *s = __banana->malloc(100);
+	if (s) strcpy(s, "the system's");
+	s = realloc(s, 200000);
+	CHECK("realloc and free of a block of the system's", s && !strcmp(s, "the system's"));
+	free(s);
+}
+
+/* FIONBIO, FIOCLEX: any descriptor's, not a socket's only (Neovim's terminal: a pty's master) */
+static void test_fionbio(void) {
+	int fd[2], one = 1, zero = 0, pt = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+	CHECK("pipe, ptmx", pipe(fd) == 0 && pt >= 0);
+	int both[2] = { fd[0], pt };
+	for (int i = 0; i < 2; i++) {
+		int on = ioctl(both[i], FIONBIO, &one) == 0 && (fcntl(both[i], F_GETFL) & O_NONBLOCK);
+		int off = ioctl(both[i], FIONBIO, &zero) == 0 && !(fcntl(both[i], F_GETFL) & O_NONBLOCK);
+		CHECK(i ? "FIONBIO: a pty" : "FIONBIO: a pipe", on && off);
+	}
+	CHECK("FIOCLEX", ioctl(pt, FIOCLEX) == 0 && fcntl(pt, F_GETFD) == FD_CLOEXEC && ioctl(pt, FIONCLEX) == 0 && fcntl(pt, F_GETFD) == 0);
+	close(fd[0]);
+	close(fd[1]);
+	close(pt);
+}
+
+/* threads made with the system's own call (apps do): errno, malloc, printf's
+ * buffers and __thread variables are theirs all the same */
+static _Atomic int raw_ready;
+static int raw_worker(void *p) {
+	int n = (int)(long)p;
+	char *b = malloc(100);
+	tls_value = n;
+	int bad = !b || open("/none/here", O_RDONLY) >= 0 || errno != ENOENT;
+	raw_ready++;
+	for (int i = 0; raw_ready < 4 && i < 5000; i++) usleep(1000);
+	errno = n;
+	usleep(1000);
+	if (!b || snprintf(b, 100, "%d %.2f", n, n / 4.0) < 6 || strtod(b + 2, NULL) != n / 4.0) bad = 1;
+	free(b);
+	return bad || tls_value != n || errno != n ? -1 : n * 10;
+}
+
 int main(void) {
+	test_fionbio();
+	memory();
+
 	/* threads */
 	pthread_t t[4];
 	int made = 0;
@@ -64,6 +163,10 @@ int main(void) {
 	CHECK("threads: 4 created and joined, results back", made == 4 && sum == 2 * (1 + 2 + 3 + 4));
 	CHECK("threads: a mutex kept 80000 increments", counter == 80000);
 	CHECK("threads: __thread is per thread", tls_value == 0);
+	int raw[4], rsum = 0;
+	for (long i = 0; i < 4; i++) raw[i] = __banana->thread_create(raw_worker, (void *)(i + 1));
+	for (int i = 0; i < 4; i++) rsum += __banana->thread_join(raw[i]);
+	CHECK("threads: the system's own call: errno, malloc, __thread", rsum == 100 && tls_value == 0);
 
 	/* folders and files */
 	const char *d = "/tmp/mlibc-test";
@@ -130,6 +233,10 @@ int main(void) {
 	kill(getpid(), SIGUSR1);
 	for (int i = 0; i < 100 && !got_sig; i++) usleep(1000);
 	CHECK("sigaction, kill: the handler ran", got_sig == SIGUSR1);
+	errno = 0;
+	CHECK("kill: another user's process is EPERM", kill(1, 0) == 0 ? getuid() == 0 : errno == EPERM);
+	errno = 0;
+	CHECK("kill: no such process", kill(999999, 0) == -1 && errno == ESRCH);
 	sigset_t m, old;
 	sigemptyset(&m);
 	sigaddset(&m, SIGUSR1);

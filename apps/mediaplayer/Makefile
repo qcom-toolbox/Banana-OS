@@ -16,11 +16,13 @@ CFLAGS  = -I$(FF)/src/ffmpeg-7.1 -I$(FFB)/x86_64 -Wno-unused-parameter
 LIBS_i686   = $(addprefix $(FFB)/i686/,$(FFLIBS)) $(shell gcc -m32 -print-libgcc-file-name)
 LIBS_x86_64 = $(addprefix $(FFB)/x86_64/,$(FFLIBS)) $(shell gcc -m64 -print-libgcc-file-name)
 
-include ../../sdk/banana.mk
+include ../app.mk
 
-$(FFB)/%/libavutil/libavutil.a:
+# (build.sh itself sees whether there is something to do)
+$(FFB)/%/libavutil/libavutil.a: $(FF)/build.sh $(FF)/../mlibc/mlibc.patch
 	$(FF)/build.sh $* $(FFB)/$*
+	@touch $@
 
-$(BUILD)/i686/player.o $(BUILD)/x86_64/player.o: $(FFB)/x86_64/libavutil/libavutil.a
+$(BUILD)/i686/player.o $(BUILD)/mlibc/player.o: $(FFB)/x86_64/libavutil/libavutil.a
 $(BUILD)/app-i686: $(FFB)/i686/libavutil/libavutil.a
-$(BUILD)/app-x86_64: $(FFB)/x86_64/libavutil/libavutil.a
+$(BUILD)/mlibc/app-x86_64: $(FFB)/x86_64/libavutil/libavutil.a

@@ -8,4 +8,7 @@ AUTHOR      = Banana OS
 SRCS        = main.c
 CFLAGS      = -I../../driver-sdk
 
-include ../../sdk/banana.mk
+# (a driver may be what the disk needs)
+STATIC      = 1
+
+include ../app.mk

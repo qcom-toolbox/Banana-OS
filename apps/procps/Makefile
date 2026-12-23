@@ -10,4 +10,4 @@ SRCS        = main.c
 DATA        = which
 BIN         = ps,pgrep,pkill,pidof,which,free,uptime
 
-include ../../sdk/banana.mk
+include ../app.mk

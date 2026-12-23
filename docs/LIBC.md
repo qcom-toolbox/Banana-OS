@@ -246,6 +246,37 @@ way the SDK links an app.
 
   The VM test runs it after the rest (38 commands).
 
-**Next:** moving real ports (`ports/<name>` with `port.sh`) to mlibc one by
-one, then `banana-cc` itself when the big ports follow; `signalfd` and
-`inotify` when a port needs them.
+- **The same answers as glibc.** `test/same.c` asks the C library about 1,800
+  questions (numbers read and printed, `scanf`, strings, wide characters,
+  patterns, dates, `getopt`, letters beyond ASCII, streams, files, tables,
+  locales) and prints what it says; the VM test compares that with the
+  answers of the glibc of the machine it runs on. What it found, corrected in
+  `mlibc.patch`:
+  - Floating point numbers were read and printed with a few digits wrong,
+    and as `0.0` from about 1e19 on in `%f`: `mlibc/fp-decimal.hpp` does both
+    exactly, for `double` and `long double` (checked against glibc on 110
+    million random numbers).
+  - `scanf` stopped the program at a byte beyond ASCII and did not know
+    widths of numbers: `mlibc/scanf.hpp` is a new one. So did `strftime` and
+    `strptime` at conversions they had not (`%V`, `%u`, `%c`...): all are
+    there now.
+  - `towupper`, `iswalpha` and the like knew ASCII only: they have Unicode's
+    letters, from tables `tools/unicode-tables.c` makes.
+  - `setlocale` refused `C.UTF-8`, the system's `LANG`, for there are no
+    locale files: GNU's tools and `vim` took text for ASCII or Latin-1.
+    `C.UTF-8` is built in, any other `xx_YY.UTF-8` without files is the same
+    under its name, and `nl_langinfo(CODESET)` is `UTF-8`, in the C locale
+    too. `setlocale(…, "")` goes by `LC_ALL`, `LC_*`, then `LANG`, and
+    changes nothing when it fails.
+  - `glob` does `{a,b}`; `inet_aton`, `inet_pton` and `inet_ntop` take and
+    write what glibc's do; `strerror` has every error's text; `lrand48`,
+    `nrand48`, `lcong48`, `a64l` and `l64a` are there.
+- **A thread made with the system's own call** (`__banana->thread_create`, as
+  apps do) gets mlibc's record of a thread too: without it `errno` in such a
+  thread stopped the program.
+
+The image's Unix programs and the system's own (`apps/app.mk`) are on mlibc
+since (`docs/ABI.md`, step 4).
+
+**Next:** the large ports with C++ (Mesa, LibJS, OpenJDK, Ladybird), then
+`banana-cc` itself; `signalfd` and `inotify` when a port needs them.

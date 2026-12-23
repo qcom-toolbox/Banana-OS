@@ -62,7 +62,7 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
 
 int Sysdeps<Kill>::operator()(pid_t pid, int sig) {
 	int r = __banana->proc_kill(pid, sig);
-	return r < 0 ? err(r, ESRCH) : 0;
+	return r < 0 ? -r : 0;              // (-errno: -1 is EPERM, another user's process)
 }
 
 pid_t Sysdeps<GetPpid>::operator()() {

@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 typedef struct { int used,loaded,pins; char* content; uint32_t size; } fs_file_t;
-typedef struct { int used,id,seq,pgid,sid; void* us; void* mem; char name[64]; char exe[128]; } app_proc_t;
+typedef struct { int used,id,seq,pgid,sid,own_code; void* us; void* mem; char name[64]; char exe[128]; } app_proc_t;
 #define APP_MAX 2
 static app_proc_t g_procs[APP_MAX];
 static volatile uint8_t g_claim[APP_MAX];

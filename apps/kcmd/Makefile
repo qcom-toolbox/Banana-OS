@@ -37,7 +37,10 @@ empty      :=
 space      := $(empty) $(empty)
 BIN         = kcmd,$(subst $(space),$(comma),$(strip $(COMMANDS)))
 
-include ../../sdk/banana.mk
+# (the kernel's own tests, /lib or not)
+STATIC      = 1
+
+include ../app.mk
 
 # The command aliases are generated from the system help catalog.
-$(BUILD)/manifest: ../../shell/help_pages.h
+$(BUILD)/mlibc/manifest: ../../shell/help_pages.h

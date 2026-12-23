@@ -7,11 +7,14 @@
 #include <abi-bits/vm-flags.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <stdint.h>
 
 extern "C" const banana_api_t *__banana;
+extern "C" Tcb *__rtld_allocateTcb();
+extern "C" [[gnu::visibility("hidden")]] int __banana_thread_create_raw(int (*fn)(void *), void *arg);
 
 namespace {
 
@@ -41,7 +44,42 @@ int thread_main(void *p) {
 	mlibc::thread_exit(tcb->returnValue);
 }
 
+// __banana->thread_create, called by the program itself: the system's own
+// thread, joined and known by the system's number, with a Tcb as every
+// other thread has (errno, malloc and __thread variables are in it)
+struct RawStart {
+	int (*fn)(void *);
+	void *arg;
+	Tcb *tcb;
+};
+
+int raw_main(void *p) {
+	RawStart r = *static_cast<RawStart *>(p);
+	r.tcb->tid = mlibc::sysdep<GetTid>();
+	if (mlibc::sysdep<TcbSet>(r.tcb))
+		__ensure(!"mlibc: the new thread's thread pointer was not set");
+	getAllocator().free(p);                  // (its lock asks for the thread's id)
+	int ret = r.fn(r.arg);
+	mlibc::run_thread_local_destructors();
+	return ret;
+}
+
 } // namespace
+
+extern "C" [[gnu::visibility("hidden")]] int __banana_thread_create(int (*fn)(void *), void *arg) {
+	if (!fn)
+		return __banana_thread_create_raw(nullptr, arg);
+	auto r = static_cast<RawStart *>(getAllocator().allocate(sizeof(RawStart)));
+	if (!r)
+		return -1;
+	r->fn = fn;
+	r->arg = arg;
+	r->tcb = __rtld_allocateTcb();
+	int id = __banana_thread_create_raw(raw_main, r);
+	if (id < 0)
+		getAllocator().free(r);
+	return id;
+}
 
 namespace mlibc {
 

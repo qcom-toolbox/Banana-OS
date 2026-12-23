@@ -19,6 +19,4 @@ SRCS        = main.c shim.c $(K)/gui.c $(K)/appwin.c $(K)/toast.c $(K)/nettray.c
 CFLAGS      = -DBANANA_USER_WORKER -DBANANA_DESKTOP -I. -I../kport -I../files -I$(K) -I../../kernel -I../../drivers \
               -I../../gpu -I../../fs -I../../net -I../../shell -I../../web -Wno-unused-function
 
-include ../../sdk/banana.mk
-# (the headers it shares with the kernel: what was built with older ones is built again)
-$(wildcard $(BUILD)/*/*.o): $(wildcard *.h ../kport/*.h ../files/*.h ../nettray/*.h $(K)/*.h $(addprefix ../../,kernel fs net drivers shell):%=%/*.h) Makefile
+include ../app.mk

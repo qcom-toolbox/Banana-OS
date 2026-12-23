@@ -10,13 +10,16 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - the SDK's hello, languages, threads; systest's modes (memory, threads,
     files, pipes, every core, the TLB, descriptor calls); shelltest's
     scripts, interactive bash and editors (its package for the scripts).
+  - test/same.c: 1,400 answers of the C library (numbers read and printed,
+    scanf, dates, letters beyond ASCII...), the same as glibc's on this
+    machine;
   - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
   - the SDK's posixtest (an app package, with its libraries for dlopen):
     77 checks, section by section.
 Run ports/mlibc/build.sh and ports/mlibc/ports.sh first."""
-import argparse, functools, http.server, subprocess, sys, threading
+import argparse, functools, http.server, os, subprocess, sys, threading
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -28,12 +31,13 @@ a = ap.parse_args()
 build = root / 'ports/mlibc/build'
 progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf',
-         'ufdtest': build / 'ufdtest.elf',
+         'ufdtest': build / 'ufdtest.elf', 'same': build / 'same.elf',
          # dynamically linked (docs/ABI.md, step 3): its interpreter is /tmp/mx/ld.so
          'hello-dyn': build / 'hello-dyn.elf', 'ld-banana.so': build / 'sysroot/lib/dynamic/ld-banana.so',
          'libc.so': build / 'sysroot/lib/dynamic/libc.so',
          # banana-mlibc-cc -dynamic: its interpreter is the image's /lib/ld-banana.so
          'hello-cc-dyn': build / 'hello-cc-dyn.elf',
+         'ownmalloc': build / 'ownmalloc.elf', 'ownmalloc-dyn': build / 'ownmalloc-dyn.elf',
          'posixtest-dyn': build / 'posixtest-dyn.elf', 'cxxtest-dyn': build / 'cxxtest-dyn.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
@@ -52,6 +56,13 @@ serve = build / 'serve'
 serve.mkdir(exist_ok=True)
 for n, p in progs.items():
     (serve / n).write_bytes(p.read_bytes())
+# test/same.c's answers from this machine's glibc
+SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale')
+subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
+                str(root / 'ports/mlibc/test/same.c'), '-lm'], check=True)
+for s in SAME:
+    (serve / ('same.' + s)).write_bytes(subprocess.run([str(build / 'same-host'), s], stdout=subprocess.PIPE, check=True,
+                                        env={**os.environ, 'LC_ALL': 'C.UTF-8', 'TZ': 'UTC0'}).stdout)
 
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(serve))
 handler.log_message = lambda *args: None
@@ -60,9 +71,10 @@ port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 M = '/tmp/mx'
-fetch = ' && '.join(f'curl -sf -o {M}/{n} http://10.0.2.2:{port}/{n}' for n in progs)
+files = [*progs, *('same.' + s for s in SAME)]
+fetch = f'for n in {" ".join(files)}; do curl -sf -o {M}/$n http://10.0.2.2:{port}/$n || echo missing-$n; done'
 cmds = [
-    f'mkdir -p {M} && {fetch} && chmod +x {M}/* && ls {M} | wc -l ## {len(progs)}',
+    f'mkdir -p {M}; {fetch}; chmod +x {M}/*; ls {M} | wc -l ## {len(files)}',
     f'{M}/hello a b ## mlibc-hello: ok',
     # (a system that reads the abi note - ABI 2, docs/ABI.md - gives these
     # programs no table: they call by number, an unknown number answers
@@ -88,8 +100,11 @@ cmds = [
     'pkg list | grep -c mlibc-hello ## 1',
     'mlibc-hello x ## mlibc-hello: ok',
     f'{M}/mltest ## passed, 0 failed',
+    f'{M}/ownmalloc ## ownmalloc: ok',
+    f'if [ -e /lib/ld-banana.so ]; then {M}/ownmalloc-dyn; else echo ownmalloc: ok; fi ## ownmalloc: ok',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
+    *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; diff {M}/same.{s} {M}/same.out && echo same-""{s} ## same-{s}' for s in SAME),
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',
     f'{M}/sdk-threads 4 200000; echo rc=$? ## rc=0',

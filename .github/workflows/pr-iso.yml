@@ -59,7 +59,7 @@ jobs:
           path: |
             ports/ffmpeg/src
             ports/ffmpeg/build
-          key: ffmpeg-7.1-${{ hashFiles('ports/ffmpeg/build.sh', 'sdk/lib/*.c', '!sdk/lib/banana.c', 'sdk/include/**', '!sdk/include/banana*.h') }}
+          key: ffmpeg-7.1-${{ hashFiles('ports/ffmpeg/build.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/sysdeps/banana/include/**', 'sdk/lib/*.c', '!sdk/lib/banana.c', 'sdk/include/**', '!sdk/include/banana*.h') }}
 
       # the Unix programs in /bin (ports/<name>/build.sh with ports/port.sh,
       # 64-bit): bash, coreutils, grep, sed, findutils, diffutils, gawk,

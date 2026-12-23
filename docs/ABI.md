@@ -157,7 +157,8 @@ static. Done:
   is installed with the system: `/lib/ld-banana.so` and `/lib/libc.so`
   (links into `/apps/mlibc`, the package's `lib=`), the command `mlibc`
   (static) and `mlibc-dyn`, the same program linked against `/lib`'s.
-  Without `MLIBC_BPK` the image has no dynamic linker.
+  Without `MLIBC_BPK` the Makefile builds it: the system's own programs need
+  it (step 4).
 - **The compiler:** `banana-mlibc-cc -dynamic` (or
   `BANANA_MLIBC_DYNAMIC=1`) links a C program against `libc.so` with
   `/lib/ld-banana.so` as its interpreter: `hello` is 15 KB instead of
@@ -202,7 +203,9 @@ The plan:
 4. The shared-code sharing that makes Ladybird start fast (the kernel
    shares the read-only pages of programs it loaded) has to cover pages
    mapped by `ld.so` through `mmap` of a file: the same cache, keyed on the
-   file.
+   file. (Done; and since the apps moved to mlibc the kernel shares every
+   program's code so, the dynamic linker's too: "A program's code is in RAM
+   once" in `docs/INTERNALS.md`.)
 
 Risk: medium (memory sharing, `fork` of a dynamically linked program,
 TLS of shared libraries). Test: posixtest's `dlopen` section, a program
@@ -270,8 +273,36 @@ now. A port with its own Makefile takes `$PORT_CC`, one with CMake
 - A port is made again when mlibc's code changes, not only its headers.
 
 The servers are tested as such: `tools/test_servers_vm.py`,
-`tools/test_rdp_vm.py`. Still on the SDK's library: the apps of `apps/`, and
-the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
+`tools/test_rdp_vm.py`.
+
+**The system's own programs** (`apps/`: the desktop, its apps, the commands,
+the services) came next. An app's Makefile includes `apps/app.mk` where it
+included `sdk/banana.mk`; its 64-bit program is then linked against
+`/lib/libc.so`, whose code is on the disk and in memory once. `STATIC = 1`
+gives a program its own copy instead: `init`, `pkg` and `setup`, which have to
+run whatever became of `/lib`; the kernel's tests (`kcmd`); a driver's host;
+the browser's page and media workers, which may not open a file. FFmpeg is
+built with mlibc for the players (`ports/ffmpeg/build.sh`). Git and Neovim, the
+optional packages, followed (`tools/test_devports_vm.py`). The
+32-bit programs keep the SDK's library.
+
+Small programs showed what mlibc cost: 5 MB of memory each, and twice the
+time to start. So:
+
+- its allocator wrote through 256 KB for each size of block a program used;
+  it now touches a page when it hands out something from it
+  (`subprojects/packagefiles/frigg-slab.patch` in `ports/mlibc/mlibc.patch`);
+- `free()` and `realloc()` take the blocks the system allocates for a
+  program (`image_load`, `http_get`), as the SDK's library does;
+- the kernel shares the code of every program and of the dynamic linker
+  between processes, where each start copied it;
+- `libc.so`'s calls to its own functions are bound when it is linked, except
+  `malloc`'s family, which a program may bring itself
+  (`scripts/own-malloc.ld`).
+
+Still on the SDK's library: `apps/webgl` (it loads Mesa), `apps/libjsworker`,
+the SDK's examples, and the large ports with C++ (Mesa, LibJS, OpenJDK,
+Ladybird).
 
 ## Step 5: user space out of the kernel
 
