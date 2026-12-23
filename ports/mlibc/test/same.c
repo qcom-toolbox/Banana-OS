@@ -369,6 +369,7 @@ static void do_letters(void) {
 		if (from == 0x600) from = 0x1E00;
 		unsigned long long k = 0, m = 0;
 		for (unsigned c = from; c < from + 64; c++) {
+			if (c == 0x19B || c == 0x264 || (c >= 0x363 && c <= 0x36F)) continue;   /* (Unicode 16 changed them: a glibc before 2.41 says otherwise) */
 			unsigned v = !!iswalpha(c) | !!iswspace(c) << 1 | !!iswupper(c) << 2 | !!iswlower(c) << 3 | !!iswalnum(c) << 4 | !!iswcntrl(c) << 5 | !!iswblank(c) << 6 | !!iswdigit(c) << 7;
 			k = k * 1000003 + v; m = m * 1000003 + towupper(c) * 7 + towlower(c);
 		}
@@ -421,7 +422,7 @@ static void do_files(void) {
 	fpos_t pos; fgetpos(f, &pos); int c1 = fgetc(f); fsetpos(f, &pos); printf(" %d\n", c1 == fgetc(f));
 	fseek(f, 2, SEEK_SET); fputs("RE", f); fflush(f); fseek(f, 0, SEEK_SET);
 	printf("files written over: %s", fgets(b, sizeof b, f));
-	printf("files read: %d", (int)fread(b, 4, 100, f)); printf(" %d %d", feof(f) != 0, (int)fread(b, 1, 1, f));
+	printf("files read: %d", (int)fread(b, 4, sizeof b / 4, f)); printf(" %d %d", feof(f) != 0, (int)fread(b, 1, 1, f));
 	printf(" %d\n", ftruncate(fileno(f), 5));
 	freopen("m.txt", "w", f); fprintf(f, "%d %s", 12, "again"); fclose(f);
 	f = fopen("m.txt", "r"); int n = 0; char w[20] = "";
