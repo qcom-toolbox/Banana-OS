@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The 64-bit kernel no longer has a web engine in it.** Pages were already read, run and drawn by processes without rights; the code for HTML, CSS, scripts and SVG was in the kernel too, for its tests. It is only in the `webworker` app now, with the pages of `about:frameworks`; `selftest browser` runs the checks there.
 - **`install` and `update` no longer lose a quick answer**: a key pressed right as the question appeared could be thrown away, and the question then waited in silence.
 - **What web and DNS servers send is no longer read by the kernel** (64-bit): HTTP and TLS for `curl`, `wget`, apps and the classic browser, and the answers of DNS servers, are `fetchd`'s now, run by `init` (`service fetchd`). Each app has its own process for them, without rights, so a server that sends something malformed can break that app's requests at worst. Ctrl+C ends a request at once, also while a server does not answer.
 - **A program that talks to one server over UDP hears that server only** (64-bit): datagrams another computer sent to its port were taken as the server's.

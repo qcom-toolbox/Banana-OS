@@ -45,7 +45,8 @@ def main():
                      'shelltest -i ## shelltest: all passed (0 failed)',
                      'shelltest -e ## shelltest: all passed (0 failed)',
                      'selftest browser libjsdom ## 30 passed, 0 failed',
-                     'selftest browser isolation ## 0 failed']
+                     'selftest browser isolation ## 0 failed',
+                     '/apps/webworker/app-x86_64 --selftest ## passed, 0 failed', 'selftest browser ## 0 failed']
         if args.mesa:
             commands += ['glinfo ## glinfo: every check passed']
         commands += ["bash -c 'gpu3d on; gpu3d off; /bin/echo os-exec-OK' ## os-exec-OK"]

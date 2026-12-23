@@ -39,10 +39,10 @@ C_SRCS   = $(wildcard kernel/*.c) $(wildcard drivers/*.c) $(wildcard gpu/*.c) $(
            third_party/stb/stb_image_impl.c $(wildcard third_party/igc/*.c) $(wildcard third_party/rge/*.c) $(wildcard third_party/uacpi/source/*.c) \
            third_party/radeon/atom.c third_party/radeon/evergreen_gfx.c third_party/radeon/r600_gfx.c third_party/radeon/ni_gfx.c third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c third_party/radeon/evergreen_wm.c third_party/amdgpu/dce_v11_0_wm.c
 ASM_SRCS   = boot/boot.asm kernel/isr.asm kernel/task_switch.asm kernel/appcall.asm kernel/exbin.asm kernel/frameworkbin.asm gui/fontzbin.asm kernel/appbin.asm kernel/s3_resume.asm build/licences.asm
-ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/exbin.asm kernel/frameworkbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
+ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/exbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
 gui/landscapebin.o gui/landscapebin.o64: $(wildcard assets/wallpapers/landscapes/*.jpg)
 
-kernel/frameworkbin.o kernel/frameworkbin.o64: $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/*) $(wildcard web/test/cases/mutation_observer*.html)
+kernel/frameworkbin.o: $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/*) $(wildcard web/test/cases/mutation_observer*.html)
 
 # the licences built into the kernel (kernel/licences.c: /usr/share/licenses/banana-os)
 LICENCE_FILES = LICENSE COPYRIGHT THIRD-PARTY-NOTICES $(sort $(wildcard LICENSES/*.txt))
@@ -54,7 +54,10 @@ kernel/licences.o kernel/licences.o64: build/licences.h
 # the boot object must come first: it carries the Multiboot2 header
 OBJS     = $(ASM_SRCS:.asm=.o) $(C_SRCS:.c=.o)
 # (64-bit: HTTP, TLS and their ciphers are apps/fetchd's and apps/repod's)
-NOT64    = $(addprefix net/,http.c tls.c tls12.c ntlm.c credssp.c) $(addprefix crypto/,x25519.c p256.c rsa.c selftest.c)
+# (and pages, their styles and scripts are apps/webworker's)
+NOT64    = $(addprefix net/,http.c tls.c tls12.c ntlm.c credssp.c) $(addprefix crypto/,x25519.c p256.c rsa.c selftest.c) \
+           $(addprefix web/,arena.c html.c css.c layout.c page.c render.c svg.c script.c script_es.c script_lib.c script_bigint.c \
+             script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c)
 OBJS64   = $(ASM_SRCS64:.asm=.o64) $(patsubst %.c,%.o64,$(filter-out $(NOT64),$(C_SRCS)))
 DEPS     = $(C_SRCS:.c=.d) $(C_SRCS:.c=.o64.d)
 
@@ -443,7 +446,7 @@ kernel/builtin_apps.o64: build/ports64.h
 
 # the Terminal app (apps/terminal): bash in windows and tabs, 64-bit only too
 WEBWORKER_BPKZ = apps/webworker/webworker-x86_64.bpk.z
-$(WEBWORKER_BPKZ): $(wildcard apps/webworker/*.c apps/webworker/*.h) apps/webworker/Makefile $(wildcard web/*.c web/*.h) kernel/image.c kernel/image.h gui/font.c gui/font.h gui/fontbin.asm gui/font8x8.c gui/ttf.c gui/ttf.h kernel/types.h $(wildcard fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) web/test/image_stb_host.c $(SDK_DEPS)
+$(WEBWORKER_BPKZ): $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/* web/test/cases/mutation_observer*.html) $(wildcard apps/webworker/*.c apps/webworker/*.h) apps/webworker/Makefile $(wildcard web/*.c web/*.h) kernel/image.c kernel/image.h gui/font.c gui/font.h gui/fontbin.asm gui/font8x8.c gui/ttf.c gui/ttf.h kernel/types.h $(wildcard fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) web/test/image_stb_host.c $(SDK_DEPS)
 	$(MAKE) -C apps/webworker webworker-x86_64.bpk.z
 # web page <audio> / <video>: FFmpeg in a restricted process of its own per
 # stream (apps/webmedia, web/media.c), 64-bit only like the renderers

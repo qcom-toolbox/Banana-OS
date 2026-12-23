@@ -9,6 +9,7 @@
 #include "browser.h"
 #include "kheap.h"
 #include "kstring.h"
+#include "mime.h"
 #include "timer.h"
 #include "task.h"
 #include "serial.h"
@@ -159,7 +160,7 @@ static void serve(remote_page_t* r) {
                 a->url,sizeof(a->url),a->error,sizeof(a->error));
         }else if(!strncmp(q->url,"file://",7)&&granted(r,q->url+7)&&r->environment.read_file){
             a->result=r->environment.read_file(r->environment.ctx,q->url+7,&r->resource_data,&a->length);
-            kstrlcpy(a->type,page_mime_of(q->url+7),sizeof(a->type));kstrlcpy(a->url,q->url,sizeof(a->url));
+            kstrlcpy(a->type,mime_of_name(q->url+7),sizeof(a->type));kstrlcpy(a->url,q->url,sizeof(a->url));
         }else if(!strncmp(r->principal,"about:",6)&&!strncmp(q->url,"about:",6)&&r->environment.fetch){
             a->result=r->environment.fetch(r->environment.ctx,q->url,&r->resource_data,&a->length,
                 a->type,sizeof(a->type),a->url,sizeof(a->url),a->error,sizeof(a->error));

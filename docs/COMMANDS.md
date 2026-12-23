@@ -57,7 +57,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `renice [-n] N -p pid...` | Set the nice value (-20 .. 19) of running processes. A user may raise their own processes' only; lowering it, or another user's, needs root (`doas renice`). On the 64-bit system it is util-linux's `renice` |
 | `cal [[month] year]` | A month as a calendar (`-3`: three months, `-y` or a year alone: the whole year, `-j`: days of the year). On the 64-bit system util-linux's `cal` |
 | `dmesg` | The kernel's log (the last 64 KiB). On the 64-bit system util-linux's `dmesg`: `-T` times of day, `-x`, `--since`... |
-| `kptest <picture> <svg> [s]` | Checks kernel preemption: tasks decode the picture and draw the SVG at once, preempted inside that code; every result must match |
+| `kptest <picture> [s]` | Checks kernel preemption: tasks decode the picture at once, preempted inside that code; every result must match (32-bit: `kptest <picture> <svg> [s]`, which draws the SVG too) |
 | `lscpu [-e] [-p] [-J]` | Processors: model, physical cores, hardware threads (Hyper-Threading), packages, flags; `-e` a table a CPU, `-p` for scripts, `-J` JSON. On the 64-bit system util-linux's (each core's load: `htop`); the 32-bit system's own also shows performance / efficient cores and each one's load |
 | `adb devices / shell / exec-out / push / pull / install / logcat / reboot` | Android phones over USB (USB debugging on) |
 | `fastboot devices / getvar / flash / erase / boot / reboot` | a phone in its bootloader |

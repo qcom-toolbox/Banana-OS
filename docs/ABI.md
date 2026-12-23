@@ -408,6 +408,12 @@ the large ports with C++ (Mesa, FFmpeg, LibJS, OpenJDK, Ladybird).
      any other is asked of the server by `fetchd` too (`net/dns.c`'s second
      half, `apps/fetchd/names.c`), in a process for everyone's questions.
      Test: with DHCP's, `tools/test_dhcp_vm.py`;
+   - **done**: the web engine (HTML, CSS, layout, scripts, SVG). It already ran in
+     `apps/webworker`, a process without rights for each page; the 64-bit
+     kernel no longer has a copy for its tests (`webworker --selftest`).
+     What a tab may fetch, its cookies and its files are still decided in
+     the kernel (`web/browser.c`, `web/remote_page.c`), until the classic
+     browser goes or this becomes a program;
    - **not yet**: the installer itself (`kernel/pkg.c`: it also installs the
      built-in apps before `init` runs), the audio mixer.
 5. **A Unix file layout** for the system's own files: `/usr/bin`,

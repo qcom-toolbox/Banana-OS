@@ -434,7 +434,11 @@ static const page_t PAGES[] = {
       "preview|the screen, safely\nreport|a sample report in the terminal\npanic|a kernel panic (halts)\n"
       "ud2|an invalid-opcode exception (halts)\npagefault|a page fault (halts; 64-bit)",
       "crashtest\ncrashtest report", "selftest" },
+#ifdef __x86_64__
+    { "kptest", "system", "kptest <picture> [seconds]", "check kernel preemption", NULL, NULL, NULL, "selftest" },
+#else
     { "kptest", "system", "kptest <picture> <drawing.svg> [seconds]", "check kernel preemption", NULL, NULL, NULL, "selftest" },
+#endif
     /* ── network ── */
     { "ntp", "network", "ntp [--set] [server]", "query network UTC, optionally set the clock",
       "Query SNTP using the native UDP stack (default pool.ntp.org). Without --set the clock is unchanged. "

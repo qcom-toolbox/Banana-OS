@@ -83,6 +83,7 @@ selftest mouse           deterministic relative-movement, ownership and release-
 selftest mouse demo      also launch the interactive mouse demo (desktop must be running);
                          click to capture, look around, Escape releases, Q exits
 selftest browser         offline framework, CSS/layout, DOM observer and WebP tests
+                         (64-bit: `webworker --selftest`, the program that shows the pages)
 selftest browser swm     live SuperWebManager HTTPS, layout, hydration and image tests
 selftest posix [part]    installs and runs the posixtest example: the POSIX layer for
                          ported programs - mmap: a 1 GiB reservation, mprotect, holes

@@ -2,6 +2,7 @@
 #include "page.h"
 #include "canvas.h"
 #include "kstring.h"
+#include "mime.h"
 #include "../kernel/utf8.h"
 #include "kheap.h"
 #include "svg.h"
@@ -752,22 +753,7 @@ static void add_field(char* q, int cap, const char* name, const char* value) {
 
 /* ── uploads ── */
 
-const char* page_mime_of(const char* name) {
-    static const char* const M[][2] = {
-        { "png", "image/png" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "gif", "image/gif" },
-        { "webp", "image/webp" }, { "bmp", "image/bmp" }, { "svg", "image/svg+xml" }, { "ico", "image/x-icon" },
-        { "mp4", "video/mp4" }, { "webm", "video/webm" }, { "mkv", "video/x-matroska" }, { "mov", "video/quicktime" },
-        { "avi", "video/x-msvideo" }, { "mp3", "audio/mpeg" }, { "wav", "audio/wav" }, { "ogg", "audio/ogg" },
-        { "flac", "audio/flac" }, { "txt", "text/plain" }, { "html", "text/html" }, { "htm", "text/html" },
-        { "css", "text/css" }, { "js", "text/javascript" }, { "json", "application/json" }, { "pdf", "application/pdf" },
-        { "zip", "application/zip" }, { "gz", "application/gzip" }, { "tar", "application/x-tar" },
-        { "c", "text/plain" }, { "h", "text/plain" }, { "md", "text/markdown" }, { "csv", "text/csv" },
-        { "ttf", "font/ttf" }, { "bpk", "application/octet-stream" },
-    };
-    const char* dot = strrchr(name, '.');
-    if (dot) for (uint32_t i = 0; i < sizeof(M) / sizeof(M[0]); i++) if (!strcasecmp(dot + 1, M[i][0])) return M[i][1];
-    return "application/octet-stream";
-}
+const char* page_mime_of(const char* name) { return mime_of_name(name); }
 
 static void mp_put(mpart_t* m, const void* d, uint32_t n) {
     if (m->oom) return;

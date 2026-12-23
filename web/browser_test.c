@@ -8,6 +8,9 @@
 #include "browser.h"
 #include "remote_page.h"
 #include "kheap.h"
+#ifdef __x86_64__
+#include "pkg.h"
+#endif
 
 /* Keep engine recursion off the shell's small stack. Collect results here
  * and print them in the calling shell, preserving its terminal/SSH output. */
@@ -117,7 +120,9 @@ static void worker(void) {
             }else collect("live isolated renderer",0,"unavailable");
             if(data)kfree(data);
         }
+#ifndef __x86_64__
         else framework_tests_run(collect);
+#endif
     } else collect("browser engine completed",0,task_crash_msg());
     task_set_recover(NULL);
     __atomic_store_n(&done,1,__ATOMIC_RELEASE);
@@ -129,7 +134,9 @@ static void run_tests(void (*report)(const char*,int,const char*),int live) {
     __atomic_store_n(&nrows,0,__ATOMIC_RELAXED);
     live_site=live;
     overflow=0;__atomic_store_n(&done,0,__ATOMIC_RELAXED);
+#ifndef __x86_64__
     if(!web_yield_hook)web_yield_hook=task_maybe_yield;
+#endif
     int id=task_create_stack("browser-test",worker,8u<<20);
     if(id<0) report("browser test task",0,"could not allocate its stack");
     else {
@@ -147,7 +154,16 @@ static void run_tests(void (*report)(const char*,int,const char*),int live) {
     }
     __atomic_store_n(&running,0,__ATOMIC_RELEASE);
 }
+#ifdef __x86_64__
+/* the engine is a program's (apps/webworker): it checks itself, on the terminal */
+void browser_test_run(void (*report)(const char*,int,const char*)) {
+    char* args[]={"webworker","--selftest"};char msg[160]={0};
+    int rc=pkg_run("webworker",2,args,0,msg,sizeof(msg));
+    report("web engine: frameworks, CSS, layout, DOM observers and pictures",rc==0,rc<0?msg:"see the checks above");
+}
+#else
 void browser_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,0);}
+#endif
 void browser_site_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,1);}
 
 void browser_isolation_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,2);}

@@ -93,7 +93,8 @@ validated pixel transfers. Only the deliberate
 address-one worker fault is allowed by the serial test harness, and only after
 the isolation test reports its containment and overall success.
 
-The existing offline engine framework tests use trusted bundled fixtures.
+The 64-bit kernel has no engine of its own: `selftest browser` runs the offline
+framework tests as `webworker --selftest`, on the fixtures of that package.
 Production browser pages and SDK web views use the restricted worker path.
 
 

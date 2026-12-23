@@ -315,7 +315,7 @@ at `/opt/ladybird` (fs/fsdisk.c; from the CD or the stick, never copied);
 an installed system has it as the app `/apps/ladybird`, copied from its
 boot area's image in the background (kernel/ladybird_app.c), and `browser` opens it on an x86-64-v2 machine with
 2 GB, else the kernel's browser (`browser --classic`). Next:
-`web/browser.c` and the kernel's HTTP/TLS go (Ladybird is slower than
+`web/browser.c` goes (its HTTP and TLS are `apps/fetchd`'s, its engine `apps/webworker`'s; Ladybird is slower than
 the kernel's browser under QEMU TCG: 49 s to a simple page against 4.8 s).
 
 ### Apps launcher (done)

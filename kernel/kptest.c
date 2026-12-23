@@ -13,7 +13,9 @@
 #include "kstring.h"
 #include "fs.h"
 #include "image.h"
+#ifndef __x86_64__                         /* (64-bit: SVG is drawn in apps/webworker) */
 #include "svg.h"
+#endif
 
 #define WORKERS 3
 
@@ -48,6 +50,9 @@ static uint32_t do_img(void) {
 }
 
 static uint32_t do_svg(void) {
+#ifdef __x86_64__
+    return 0;
+#else
     if (!g_t.svg) return 0;
     arena_t A;
     arena_init(&A, 64u << 20);
@@ -61,6 +66,7 @@ static uint32_t do_svg(void) {
     }
     arena_free_all(&A);
     return s;
+#endif
 }
 
 static void worker(int k) {

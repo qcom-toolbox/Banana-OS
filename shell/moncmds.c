@@ -647,11 +647,19 @@ int moncmd_dispatch(const char* line) {
     if (strcmp(argv[0], "gamepad") == 0) { cmd_gamepad(); return 1; }
 #endif
     if (strcmp(argv[0], "kptest") == 0) {
+#ifdef __x86_64__
+        const char* drawing = NULL;
+        int at = 2;
+        if (argc < 2) { terminal_writeln("usage: kptest <picture.png|jpg|gif|bmp> [seconds]   (checks kernel preemption)"); return 1; }
+#else
+        const char* drawing = argv[2];
+        int at = 3;
         if (argc < 3) { terminal_writeln("usage: kptest <picture.png|jpg|gif|bmp> <drawing.svg> [seconds]   (checks kernel preemption)"); return 1; }
+#endif
         char rep[400];
         int secs = 10;
-        if (argc > 3) { uint32_t v; if (k_parse_u32(argv[3], &v) && v > 0 && v < 600) secs = (int)v; }
-        kptest_run(argv[1], argv[2], secs, rep, sizeof(rep));
+        if (argc > at) { uint32_t v; if (k_parse_u32(argv[at], &v) && v > 0 && v < 600) secs = (int)v; }
+        kptest_run(argv[1], drawing, secs, rep, sizeof(rep));
         terminal_writeln(rep);
         return 1;
     }

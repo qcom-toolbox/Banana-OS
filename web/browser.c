@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "../web/framework_fixtures.h"
 #include "browser.h"
 #include "../web/image_decode.h"
 #include "utf8.h"
 #include "gfx.h"
 #include "fs.h"
 #include "kstring.h"
+#ifdef __x86_64__
+#include "framework_files.h"
+#else
+#include "framework_fixtures.h"
+#endif
 #include "kheap.h"
 #include "timer.h"
 #include "task.h"
@@ -479,6 +483,7 @@ static void on_headers(void* ctx, const http_response_t* r, const char* raw) {
 
 /* ══ clock for Date / PHP date() ══════════════════════════════════════ */
 
+#ifndef __x86_64__                         /* (64-bit: scripts run in apps/webworker) */
 static void kernel_clock(script_tm_t* tm) {
     rtc_datetime_t dt;
     memset(tm, 0, sizeof(*tm));
@@ -497,8 +502,12 @@ static void kernel_clock(script_tm_t* tm) {
     tm->wday = (h + 6) % 7;
 }
 
+#endif
+
 void web_init(void) {
+#ifndef __x86_64__
     script_clock = kernel_clock;
+#endif
 }
 
 /* ══ small helpers ════════════════════════════════════════════════════ */
@@ -757,6 +766,7 @@ static int on_body(void* ctx, const uint8_t* d, uint32_t n) {
 /* GET (or POST with a form body) url into a kmalloc'd buffer; 0 = ok */
 /* method NULL: GET, or POST when there is a body (body_type NULL: a form) */
 /* dl: a top-level load (may turn into a download), or NULL */
+static int env_read_file(void* ctx, const char* path, char** data, uint32_t* len);
 static int fetch_url(const char* url, const char* method, const char* post, uint32_t post_len, const char* body_type,
                      char** data, uint32_t* len, char* ctype, int ccap, char* final_url, int fcap, char* err, int ecap,
                      dl_t* dl) {
@@ -777,7 +787,20 @@ static int fetch_url(const char* url, const char* method, const char* post, uint
         const char* src = strcasecmp(url, "about:home") == 0 ? HOME_HTML : "<html><body></body></html>";
         const char* type = "text/html";
         uint32_t n;
+#ifdef __x86_64__
+        const char* file = framework_file(url, &type);
+        if (file) {                             /* (the pages of the web worker's package) */
+            char path[FS_PATH_LEN];
+            ksnprintf(path, sizeof(path), "%s/%s", FRAMEWORK_DIR, file);
+            kstrlcpy(ctype, type, (size_t)ccap);
+            if (env_read_file(NULL, path, data, len) == 0) return 0;
+            ksnprintf(err, (size_t)ecap, "%s is missing", path);
+            return -1;
+        }
+        n = (uint32_t)strlen(src);
+#else
         if (!framework_fixture(url, &src, &n, &type)) n = (uint32_t)strlen(src);
+#endif
         char* b = (char*)kmalloc(n + 1);
         if (!b) return -1;
         memcpy(b, src, n);
@@ -1962,7 +1985,9 @@ static void env_setup(void) {
     g_env.decode_image = NULL;                 /* decoding belongs to the worker */
     g_env.now_ms = timer_ms;
     g_env.yield = task_maybe_yield;     /* a long script must not freeze the desktop */
+#ifndef __x86_64__
     web_yield_hook = task_maybe_yield;  /* nor parsing, styling and layout */
+#endif
     g_env.log = env_log;
     g_env.cookie_get = env_cookie_get;
     g_env.cookie_set = env_cookie_set;
