@@ -44,6 +44,9 @@ cmds = [
     f'mkdir -p {H}/.ssh; ssh-keygen -q -t ed25519 -N "" -f {H}/.ssh/id_ed25519 < /dev/null; '
     f'cat {H}/.ssh/id_ed25519.pub >> {H}/.ssh/authorized_keys; chmod 600 {H}/.ssh/authorized_keys; ls {H}/.ssh | sed "s/^/keys /"',
     'ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null localhost "echo client-ok \\$(id -u)" 2>&1 | sed "s/^/cl /"',
+    # (OpenSSL's kinds: a key of each lets in alone)
+    f'for t in rsa ecdsa; do ssh-keygen -q -t $t -N "" -f {H}/k-$t < /dev/null; cat {H}/k-$t.pub >> {H}/.ssh/authorized_keys; '
+    f'ssh -F none -i {H}/k-$t -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null localhost "echo by-$t \\$(id -u)" 2>&1 | sed "s/^/kt /"; done',
     # ssh-agent, by its AF_UNIX socket: it alone has the private key now
     f'eval $(ssh-agent -s) > /dev/null; ssh-add -q {H}/.ssh/id_ed25519; ssh-add -l 2>&1 | sed "s/^/agent /"; mv {H}/.ssh/id_ed25519 {H}/key-off; '
     'ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null localhost "echo by-agent \\$(id -u)" 2>&1 | sed "s/^/ag /"; '
@@ -149,6 +152,7 @@ checks = [
     ('processes: sshd as root, Apache as www-data', has(r'\nproc sshd 0 ') and has(r'\nproc httpd 33 ')),
     ('ssh -V: OpenSSH', has(r'ver OpenSSH_10\.6p2')),
     ('client: ssh-keygen, ssh with a key to itself', has(r'keys id_ed25519\.pub') and has(r'cl client-ok 1000')),
+    ('client: RSA and ECDSA keys', has(r'kt by-rsa 1000') and has(r'kt by-ecdsa 1000')),
     ('client: ssh-agent has the key, ssh uses it', has(r'agent 256 SHA256:') and has(r'ag by-agent 1000') and has(r'agent-gone ')),
     ('Apache: a file', hs('t') == 'hello-apache'),
     ('Apache: HEAD', 'Server: Apache' in hs('head') and 'HTTP/1.1 200' in hs('head')),

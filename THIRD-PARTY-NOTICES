@@ -404,7 +404,10 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     licence (LICENSE).
   OpenSSH 10.6p2    Copyright (c) Tatu Ylonen, the OpenBSD project and others.
                     License: BSD-style (LICENCE). Built with zlib (zlib
-                    licence).
+                    licence), linked with OpenSSL's libcrypto (below).
+  OpenSSL 3.5.4     Copyright (c) the OpenSSL Project Authors. License: Apache
+                    License 2.0 (LICENSE.txt). With Mozilla's CA certificates
+                    (/usr/lib/ssl, Mozilla Public License 2.0).
   Apache HTTP Server 2.4.72, APR 1.7.6 and APR-util 1.6.6
                     Copyright (c) the Apache Software Foundation. License:
                     Apache License 2.0 (LICENSE, NOTICE). Built with PCRE2

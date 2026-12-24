@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # OpenSSH 10.6p2 for Banana OS: the SSH server (sshd, `sshd start`) and the
 # client programs (ssh, scp, sftp, ssh-keygen, ssh-keyscan, ssh-agent,
-# ssh-add), in ring 3. Built without OpenSSL: OpenSSH's own crypto
-# (ed25519 and ECDSA-less keys, curve25519 / sntrup761 / mlkem768 key
-# exchange, chacha20-poly1305 and AES-CTR/GCM ciphers). Statically on zlib.
+# ssh-add), in ring 3. RSA and ECDSA keys, the older key exchanges and the
+# hardware's AES are OpenSSL's (libcrypto.so.3: build ports/openssl first);
+# the programs are linked dynamically, with zlib in each.
 # The server's helpers (sshd-session, sshd-auth, sftp-server, ...) are in
 # /apps/openssh; its configuration and host keys in /etc/ssh.
 # patches/: what Banana OS needs (a password checked by the system's auth
@@ -41,14 +41,19 @@ if [ "$(cat "$Z/.built" 2>/dev/null)" != "$ZSUM" ]; then
     echo "$ZSUM" > "$Z/.built"
 fi
 
+SSL=$PORT_DIR/../openssl/build/x86_64/inst
+[ -f "$SSL/lib/libcrypto.so" ] || { echo "openssh: build ports/openssl first"; exit 1; }
+SSL=$(cd "$SSL" && pwd)
+export BANANA_MLIBC_DYNAMIC=1
+
 # (what the SDK headers lack: banana_compat.h, given to every file)
 CPPFLAGS="-include $PORT_DIR/banana_compat.h"
 [ "$PORT_LIBC" = mlibc ] && CPPFLAGS="-DBANANA_MLIBC $CPPFLAGS"
 PORT_ENV="CPPFLAGS"
-PORT_CONFV=$(cat "$PORT_DIR"/patches/*.patch | sha256sum | cut -c1-16)
+PORT_CONFV=$( (cat "$PORT_DIR"/patches/*.patch; find "$SSL/include" -type f | LC_ALL=C sort | xargs cat) | sha256sum | cut -c1-16)
 # (no sandbox of sshd's pre-login half: Linux's seccomp, which configure
 #  picks by its header, is not there - it still runs as the user sshd)
-port_configure --with-sandbox=no --without-openssl --with-zlib="$Z" --prefix=/usr --bindir=/bin --sbindir=/bin \
+port_configure --with-sandbox=no --with-ssl-dir="$SSL" --with-zlib="$Z" --prefix=/usr --bindir=/bin --sbindir=/bin \
     --libexecdir=/apps/openssh --sysconfdir=/etc/ssh --with-privsep-user=sshd --with-privsep-path=/var/empty \
     --with-pid-dir=/run --with-default-path=/bin:/usr/bin --with-superuser-path=/bin:/usr/bin \
     --without-pam --without-selinux --without-kerberos5 --without-ldns --without-libedit --without-security-key-builtin \
@@ -58,7 +63,7 @@ port_make
 port_package "$OUT" name=openssh "title=OpenSSH" version=$PORT_VER type=console \
     "description=OpenSSH: the SSH server (sshd start) and ssh, scp, sftp, ssh-keygen, ssh-agent" \
     "author=The OpenBSD project and the OpenSSH portable developers" category=Network \
-    bin=ssh,scp,sftp,ssh-keygen,ssh-keyscan,ssh-agent,ssh-add \
+    depends=openssl bin=ssh,scp,sftp,ssh-keygen,ssh-keyscan,ssh-agent,ssh-add \
     -- ssh scp sftp ssh-keygen ssh-keyscan ssh-agent ssh-add sshd sshd-session sshd-auth \
        sftp-server ssh-keysign ssh-pkcs11-helper ssh-sk-helper "sshd_config=$PORT_DIR/sshd_config" \
        "ssh_config=$SRC/ssh_config" "moduli=$SRC/moduli" "LICENCE=$SRC/LICENCE"

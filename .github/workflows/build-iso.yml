@@ -111,6 +111,8 @@ jobs:
             ports/git/build
             ports/neofetch/src
             ports/neofetch/build
+            ports/openssl/src
+            ports/openssl/build
             ports/openssh/src
             ports/openssh/build
             ports/freerdp/src
@@ -159,7 +161,7 @@ jobs:
             ports/xz/build
             ports/zstd/src
             ports/zstd/build
-          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/neofetch/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'ports/tar/*', 'ports/gzip/*', 'ports/patch/*', 'ports/bc/*', 'ports/bzip2/*', 'ports/file/*', 'ports/jq/*', 'ports/lua/*', 'ports/m4/*', 'ports/make/*', 'ports/psmisc/*', 'ports/python/*', 'ports/rsync/*', 'ports/tmux/*', 'ports/tree/*', 'ports/xz/*', 'ports/zstd/*', 'ports/tzdata/*', 'ports/util-linux/*', 'ports/util-linux/compat/linux/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
+          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/neofetch/*', 'ports/openssl/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'ports/tar/*', 'ports/gzip/*', 'ports/patch/*', 'ports/bc/*', 'ports/bzip2/*', 'ports/file/*', 'ports/jq/*', 'ports/lua/*', 'ports/m4/*', 'ports/make/*', 'ports/psmisc/*', 'ports/python/*', 'ports/rsync/*', 'ports/tmux/*', 'ports/tree/*', 'ports/xz/*', 'ports/zstd/*', 'ports/tzdata/*', 'ports/util-linux/*', 'ports/util-linux/compat/linux/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
           restore-keys: unix-ports-v2-
 
       - name: Test shared BIOS and UEFI image data
@@ -233,7 +235,7 @@ jobs:
         if: matrix.variant == 'standard'
         run: |
           python3 tools/collect_sources.py sources-ports bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch neovim git ffmpeg tcc \
-            tar gzip patch util-linux htop infozip openssh apache2 freerdp pciutils iputils tzdata mlibc \
+            tar gzip patch util-linux htop infozip openssl openssh apache2 freerdp pciutils iputils tzdata mlibc \
             bc bzip2 file jq lua m4 make psmisc python rsync tmux tree xz zstd
       - name: Retain the ports' sources
         if: matrix.variant == 'standard'
@@ -995,7 +997,7 @@ jobs:
             ports/git/build
             ports/neofetch/src
             ports/neofetch/build
-          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/neofetch/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'ports/tar/*', 'ports/gzip/*', 'ports/patch/*', 'ports/bc/*', 'ports/bzip2/*', 'ports/file/*', 'ports/jq/*', 'ports/lua/*', 'ports/m4/*', 'ports/make/*', 'ports/psmisc/*', 'ports/python/*', 'ports/rsync/*', 'ports/tmux/*', 'ports/tree/*', 'ports/xz/*', 'ports/zstd/*', 'ports/tzdata/*', 'ports/util-linux/*', 'ports/util-linux/compat/linux/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
+          key: unix-ports-v2-${{ hashFiles('ports/port.sh', 'ports/bash/*', 'ports/coreutils/*', 'ports/grep/*', 'ports/sed/*', 'ports/findutils/*', 'ports/diffutils/*', 'ports/gawk/*', 'ports/ncurses/*', 'ports/less/*', 'ports/zsh/*', 'ports/nano/*', 'ports/vim/*', 'ports/vi/*', 'ports/neovim/*', 'ports/git/*', 'ports/neofetch/*', 'ports/openssl/*', 'ports/openssh/*', 'ports/apache2/*', 'ports/freerdp/*', 'ports/freerdp/shadow/*', 'ports/freerdp/client/*', 'ports/freerdp/patches/*', 'ports/htop/*', 'ports/htop/compat/linux/*', 'ports/infozip/*', 'ports/tar/*', 'ports/gzip/*', 'ports/patch/*', 'ports/bc/*', 'ports/bzip2/*', 'ports/file/*', 'ports/jq/*', 'ports/lua/*', 'ports/m4/*', 'ports/make/*', 'ports/psmisc/*', 'ports/python/*', 'ports/rsync/*', 'ports/tmux/*', 'ports/tree/*', 'ports/xz/*', 'ports/zstd/*', 'ports/tzdata/*', 'ports/util-linux/*', 'ports/util-linux/compat/linux/*', 'sdk/tools/banana-*', 'sdk/lib/*.c', 'sdk/include/**') }}
           restore-keys: unix-ports-v2-
 
       - name: Download the integrated LibJS renderer

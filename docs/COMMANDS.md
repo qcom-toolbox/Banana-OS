@@ -146,6 +146,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | **Servers** | |
 | `passwd [-d]` | Set (or remove) the password of `banana`, used for SSH logins |
 | `sshd [status\|start [port]\|stop\|enable [port]\|disable]` | SSH server (OpenSSH on 64-bit, port 22); `enable` also starts it at boot |
+| `openssl <command>` | Keys, certificates, checksums, encryption and TLS connections by hand: `openssl s_client -connect host:443`, `openssl sha256 <file>`, `openssl req -x509 -newkey rsa:2048 ...` (64-bit: OpenSSL 3.5.4, `ports/openssl`). The CA certificates are in `/etc/ssl/certs/ca-certificates.crt` |
 | `rdpd [status\|start [port]\|stop\|enable [port]\|disable]` | Remote Desktop server (port 3389), off by default |
 | `rdp [-F] [-u user] [-d domain] host[:port]` | Remote Desktop client - a window onto another RDP server (64-bit: FreeRDP, which takes its own `/options` too) |
 | `httpd [status\|start [port]\|stop\|enable [port]\|disable]` | Web server for `/var/www` (Apache on 64-bit, port 80; `.php` pages run on 32-bit only); `enable` also starts it at boot |

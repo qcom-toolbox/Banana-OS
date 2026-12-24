@@ -137,7 +137,7 @@ sshd stop
 Then, from another computer: `ssh banana@<address shown by ifconfig>`. You get a normal Banana OS shell; `ssh banana@10.0.2.15 "ls /etc; uname"` runs one command. `scp` and `sftp` work, and so do keys: put your public key in `~/.ssh/authorized_keys`.
 
 - `sshd` is OpenSSH's own daemon, started by the kernel as root and supervised (`kernel/svc.c`); each connection runs in `sshd-session` and its unprivileged half in `sshd-auth` as user `sshd`. Settings: `/etc/ssh/sshd_config` (made from `/apps/openssh/sshd_config` on first start: password and key logins, root only with a key), log: `/var/log/sshd.log`.
-- Built without OpenSSL: curve25519 and ML-KEM key exchange, Ed25519 keys, chacha20-poly1305 and AES-CTR - what OpenSSH, PuTTY and Windows' `ssh` use by default. RSA and ECDSA keys are not supported.
+- Ed25519, RSA and ECDSA keys, with OpenSSL's libcrypto (`ports/openssl`, `/lib/libcrypto.so.3`, one copy for all programs). The server's own key is Ed25519 (`/etc/ssh/ssh_host_ed25519_key`); add others with `ssh-keygen` and a `HostKey` line in `/etc/ssh/sshd_config`.
 - The host key is `/etc/ssh/ssh_host_ed25519_key`, made on first start. The old kernel server's key is converted to it, so its fingerprint stays the same.
 - Passwords are checked against Banana OS's `/etc/shadow` (OpenSSH asks the kernel). `passwd -d` removes a password (password logins refused).
 - The client side: `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan`, `ssh-agent`, `ssh-add` in `/bin`.

@@ -148,6 +148,8 @@ void image_apps(void) {
     }
     make_dirs("/var/lib/pkg");
     if (t) { tree_links(t, n, NULL); old_links(t, n); }
+    /* the CA certificates (ports/openssl), where programs from elsewhere look for them */
+    if (kind("/usr/lib/ssl") && !kind("/etc/ssl") && symlink("/usr/lib/ssl", AT("/etc/ssl")) != 0) sys_log("/etc/ssl cannot be made");
     sync();
     if (keep && t && write_file(STATE, keep, len) == 0) unlink(AT(REPAIRS));
     sys_log("%d apps come with the system: %d linked to its image, %d newer from a repository, %d left out", n, linked, kept, out);
