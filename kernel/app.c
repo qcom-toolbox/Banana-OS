@@ -6127,10 +6127,17 @@ void app_syscall(sysframe_t* r) {
             anywhere = fd0 >= 0 && fd0 < APP_FDS && rw_anywhere(p->fdt[fd0], slot == API_SLOT(write), 0);
             spin_unlock_irq(&p->fd_lock, fl);
         }
-        /* (a wake says nothing about the next call: a program with threads makes
-         * one at every condition it signals, waited for or not - Python several
-         * for each file it opens, which went to and fro between the cores) */
-        if (slot == API_SLOT(wake)) anywhere = 0;
+        /* Some say nothing about the next call: a wake (a program with threads
+         * may make one at every condition it signals), and what is done with a
+         * file between its open and the next one's - fstat, fcntl, close: a
+         * program that opens many files went to and fro between the cores */
+        int silent = slot == API_SLOT(wake) || slot == API_SLOT(close);
+        if (slot == API_SLOT(fd_fcntl) || slot == API_SLOT(fs_fdstat)) {
+            uintptr_t fl = spin_lock_irq(&p->fd_lock);
+            silent = fd0 >= 0 && fd0 < APP_FDS && p->fdt[fd0] && p->fdt[fd0]->type == KF_FILE;
+            spin_unlock_irq(&p->fd_lock, fl);
+        }
+        if (silent) anywhere = 0;
         else if (anywhere) anywhere = ++g_anyrun[me] >= 3;
         else g_anyrun[me] = 0;
         /* (a thread kept off this core - sched_setaffinity - always goes) */
