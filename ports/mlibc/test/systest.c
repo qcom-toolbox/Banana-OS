@@ -232,6 +232,43 @@ static void test_unix(void) {
 }
 
 /* AF_UNIX sockets of messages: SOCK_DGRAM, SOCK_SEQPACKET */
+// SO_RCVTIMEO, SO_SNDTIMEO on Unix sockets: a call that waits gives up
+static long long ns_of(clockid_t c) { struct timespec t; clock_gettime(c, &t); return t.tv_sec * 1000000000ll + t.tv_nsec; }
+static void test_unix_timeouts(void) {
+	struct timeval tv = { 0, 60000 }, got = { 9, 9 };
+	socklen_t n = sizeof(got);
+	int s[2], d[2];
+	char c, big[4096] = { 0 };
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, s)) { CHECK("timeouts: a pair", 0); return; }
+	if (setsockopt(s[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
+		printf("(SO_RCVTIMEO on Unix sockets: not on this system)\n");
+		close(s[0]); close(s[1]);
+		return;
+	}
+	CHECK("timeouts: kept", getsockopt(s[0], SOL_SOCKET, SO_RCVTIMEO, &got, &n) == 0 && got.tv_sec == 0 && got.tv_usec == 60000 && n == sizeof(got));
+	long long t = ns_of(CLOCK_MONOTONIC);
+	int r = read(s[0], &c, 1), e = errno;
+	t = (ns_of(CLOCK_MONOTONIC) - t) / 1000000;
+	errno = e;
+	CHECK("timeouts: a read gives up", r < 0 && e == EAGAIN && t >= 59 && t < 2000);
+	CHECK("timeouts: a read that has something", write(s[1], "x", 1) == 1 && read(s[0], &c, 1) == 1 && c == 'x');
+	CHECK("timeouts: a send gives up", setsockopt(s[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0);
+	for (r = 0; r < 4096 && (e = send(s[0], big, sizeof(big), 0)) == sizeof(big); r++) { }
+	CHECK("timeouts: the full one", r > 0 && r < 4096 && (e >= 0 || errno == EAGAIN));
+	close(s[0]); close(s[1]);
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, d) == 0) {
+		struct msghdr m = { .msg_iov = &(struct iovec){ big, sizeof(big) }, .msg_iovlen = 1 };
+		CHECK("timeouts: messages", setsockopt(d[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 &&
+				recv(d[0], big, sizeof(big), 0) < 0 && errno == EAGAIN && recvmsg(d[0], &m, 0) < 0 && errno == EAGAIN);
+		close(d[0]); close(d[1]);
+	}
+	int l = socket(AF_UNIX, SOCK_STREAM, 0);
+	struct sockaddr_un un = { .sun_family = AF_UNIX, .sun_path = "\0mlibc-timeouts" };
+	CHECK("timeouts: accept", bind(l, (struct sockaddr *)&un, offsetof(struct sockaddr_un, sun_path) + 15) == 0 && listen(l, 1) == 0 &&
+			setsockopt(l, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 && accept(l, NULL, NULL) < 0 && errno == EAGAIN);
+	close(l);
+}
+
 static void test_unix_messages(void) {
 	int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0), c = socket(AF_UNIX, SOCK_DGRAM, 0), sv[2], fd[2];
 	if (s < 0) { puts("     (no AF_UNIX messages on this system: not tried)"); return; }
@@ -731,6 +768,36 @@ static int limit(int what, rlim_t now, rlim_t most) {
 }
 static int xcpu_fd;
 static void on_xcpu(int sig) { (void)sig; write(xcpu_fd, "x", 1); }
+// another process's processors (sched_setaffinity): its owner's to change
+static void test_affinity(void) {
+	pid_t child = fork();
+	if (!child) {
+		pause();
+		_exit(0);
+	}
+	cpu_set_t all, one, got;
+	CPU_ZERO(&one);
+	CPU_SET(0, &one);
+	if (sched_getaffinity(child, sizeof(all), &all) < 0 && errno == ESRCH) {
+		printf("(affinity of other processes: not on this system)\n");
+	} else {
+		cpu_set_t mine;
+		CHECK("affinity: a child has its parent's processors", sched_getaffinity(0, sizeof(mine), &mine) == 0 && CPU_EQUAL(&all, &mine));
+		CHECK("affinity: set for the child", sched_setaffinity(child, sizeof(one), &one) == 0 && sched_getaffinity(child, sizeof(got), &got) == 0 &&
+				CPU_EQUAL(&got, &one));
+		CHECK("affinity: not for the parent", sched_getaffinity(0, sizeof(got), &got) == 0 && CPU_EQUAL(&got, &mine));
+		CPU_ZERO(&one);
+		CHECK("affinity: no processor is EINVAL", sched_setaffinity(child, sizeof(one), &one) < 0 && errno == EINVAL);
+		if (geteuid()) {
+			CPU_SET(0, &one);
+			CHECK("affinity: init's is not ours to set", sched_setaffinity(1, sizeof(one), &one) < 0 && errno == EPERM);
+		}
+	}
+	CHECK("affinity: no such process", sched_getaffinity(99999999, sizeof(got), &got) < 0 && errno == ESRCH);
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+}
+
 static void test_limits(void) {
 	if (access("/proc/self/limits", F_OK)) { puts("     (no limits on this system: not tried)"); return; }
 	struct rlimit r, was;
@@ -891,10 +958,12 @@ int main(void) {
 	test_clock();
 	test_unix();
 	test_unix_messages();
+	test_unix_timeouts();
 	test_blocks();
 	test_shared();
 	test_mapped_file();
 	test_limits();
+	test_affinity();
 	test_cond();
 	memory();
 

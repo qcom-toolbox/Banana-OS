@@ -289,7 +289,7 @@ CHECKS = [                                      # (command, text its output must
     ('(ulimit -Sn 20; ulimit -Sn; ulimit -Hn; grep -c "^Max open files *20 *256 *files" /proc/self/limits; ulimit -n 400 2>&1 | grep -o "cannot modify limit"; (ulimit -f 4; head -c 9000 /dev/zero > /tmp/big; echo $?; stat -c %s /tmp/big); rm /tmp/big) 2> /dev/null | tr "\\n" "+"', '20+256+1+cannot modify limit+153+4096+'),
     ('(ulimit -St 1; bash -c "while :; do :; done"; echo $?; ulimit -Ht 2; bash -c "trap : XCPU; while :; do :; done"; echo $?) 2> /dev/null | tr "\\n" "+"', '152+137+'),
     ('(logger -t unit "said $((40+2))"; dmesg | tail -n 5 | grep -c "syslog: unit: said 42") | tr "\\n" "+"', '1+'),
-    ('(prlimit --nofile=30:40 bash -c "ulimit -Sn; ulimit -Hn"; prlimit -p $$ --nproc -o RESOURCE,UNITS --noheadings | tr -s " "; taskset -c 0 nproc) | tr "\\n" "+"', '30+40+NPROC processes+1+'),
+    ('(prlimit --nofile=30:40 bash -c "ulimit -Sn; ulimit -Hn"; prlimit -p $$ --nproc -o RESOURCE,UNITS --noheadings | tr -s " "; taskset -c 0 nproc; sleep 9 & taskset -p -c 0 $! > /dev/null; taskset -p $! | sed "s/.*mask//"; kill $!) 2> /dev/null | tr "\\n" "+"', '30+40+NPROC processes+1+: 1+'),
     ('(S=/dev/shm; echo named > $S/note && cat $S/note && ls $S && stat -c "%a %s" $S/note && rm $S/note && ls $S | wc -l; stat -c "%F %a" $S) | tr "\\n" "+"', 'named+note+644 6+0+directory 1777+'),
     ('(python3 -c "import mmap; f = open(\'/tmp/mw\', \'w+b\'); f.write(b\'.\' * 9000); f.flush(); m = mmap.mmap(f.fileno(), 9000); m[8000:8005] = b\'hello\'; print(open(\'/tmp/mw\', \'rb\').read()[7998:8007])"; grep -c hello /tmp/mw; rm /tmp/mw) | tr "\\n" "+"', "b'..hello..'+1+"),
     # (not sleep itself: coreutils is one program, which goes by its name)

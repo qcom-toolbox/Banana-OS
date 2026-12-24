@@ -229,9 +229,14 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 }
 
 // which cores (the system's sched_affinity): pid 0 the calling thread, this
-// process's id its main thread, another process: ESRCH
+// process's id its main thread, another process's: from 0x40000000 on (a
+// system that does not know it: no such thread, ESRCH)
 namespace {
-int aff_id(pid_t pid) { return pid == 0 ? -1 : pid == __banana->app_id() ? 0 : -2; }
+int aff_id(pid_t pid) {
+	if (pid < 0 || pid >= 0x40000000)
+		return -2;
+	return pid == 0 ? -1 : pid == __banana->app_id() ? 0 : 0x40000000 + pid;
+}
 } // namespace
 
 int Sysdeps<GetAffinity>::operator()(pid_t pid, size_t cpusetsize, cpu_set_t *mask) {

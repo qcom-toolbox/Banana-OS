@@ -19,7 +19,12 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 - **Unix sockets of messages** (`SOCK_DGRAM`, `SOCK_SEQPACKET`; 64-bit): they
   were refused. What a program says to `syslog` is in `dmesg`, not printed in
   the terminal any more; `logger` says something there. `MSG_PEEK` on a Unix
-  socket leaves the data there: it was gone.
+  socket leaves the data there: it was gone. `SO_RCVTIMEO` and `SO_SNDTIMEO`
+  work on them too.
+- A program ended by a signal that is no fault of its own (an alarm, a limit)
+  is no longer said to have crashed.
+- **The SDK has the system's C library in it** (`banana-sdk.tar.gz`, folder
+  `mlibc`): `mlibc.mk` builds an app with it without the Banana OS tree.
 - `open` with `O_CREAT | O_EXCL` (lock files) lets one program make the file
   when several try at the same moment (64-bit).
 - **`ssh` knows RSA and ECDSA keys** (64-bit): it had Ed25519 only, so a server

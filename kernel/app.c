@@ -1215,31 +1215,47 @@ static int is_msgs(const kfile_t* h) {
     return 0;
 #endif
 }
+/* An AF_UNIX socket's call that waits, since `since`: 1 when it may no longer
+ * (SO_RCVTIMEO, SO_SNDTIMEO), else 0 after a nap: until something changed,
+ * as unix_sleep, or its time is up */
+static uint32_t sock_left(const kfile_t* h, int wr, uint32_t since) {
+    uint32_t t = h->tmo[wr], past = timer_ms() - since;
+    return !t ? ~0u : past < t ? t - past : 0;
+}
+static int sock_nap(app_proc_t* p, uint32_t gen, const kfile_t* h, int wr, uint32_t since) {
+    uint32_t left = sock_left(h, wr, since);
+    if (!left) return 1;
+    if (left < (p->daemon ? 500u : 20u)) { kpipe_sleep(gen, left); breathe(p, 1); }
+    else unix_sleep(p, gen);
+    return 0;
+}
 static long msgs_send(app_proc_t* p, kfile_t* h, const void* buf, unsigned long len, kfile_t** files, int nf,
                       int flags, const void* sa, int salen) {
 #ifdef __x86_64__
+    uint32_t since = timer_ms();
     for (;;) {
         uint32_t gen = kpipe_generation();
         long r = kunix_send(h, buf, len, files, nf, sa, salen);
         if (r == -32 && kunix_type(h) == KUNIX_SEQ && !(flags & 0x4000)) SIG_OR(p->sig_pending, 1ull << 12);   /* MSG_NOSIGNAL */
         if (r != -11 || (flags & 0x40) || (h->flags & KF_NONBLOCK)) return r;
         if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
-        unix_sleep(p, gen);
+        if (sock_nap(p, gen, h, 1, since)) return r;
     }
 #else
-    (void)p; (void)h; (void)buf; (void)len; (void)files; (void)nf; (void)flags; (void)sa; (void)salen;
+    (void)p; (void)h; (void)buf; (void)len; (void)files; (void)nf; (void)flags; (void)sa; (void)salen; (void)sock_nap;
     return -88;
 #endif
 }
 static long msgs_recv(app_proc_t* p, kfile_t* h, void* buf, unsigned long len, int flags, kfile_t** files, int room,
                       int* nf, int* lost, void* sa, int* salen) {
 #ifdef __x86_64__
+    uint32_t since = timer_ms();
     for (;;) {
         uint32_t gen = kpipe_generation();
         long r = kunix_recv(h, buf, len, flags, files, room, nf, lost, sa, salen, NULL);
         if (r != -11 || (flags & 0x40) || (h->flags & KF_NONBLOCK)) return r;
         if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
-        unix_sleep(p, gen);
+        if (sock_nap(p, gen, h, 0, since)) return r;
     }
 #else
     (void)p; (void)h; (void)buf; (void)len; (void)flags; (void)files; (void)room; (void)nf; (void)lost; (void)sa; (void)salen;
@@ -1249,10 +1265,13 @@ static long msgs_recv(app_proc_t* p, kfile_t* h, void* buf, unsigned long len, i
 
 static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int wr) {
     unsigned long done = 0;
+    uint32_t since = timer_ms();
     for (;;) {
         long r = wr ? kpipe_write(f, (const uint8_t*)buf + done, len - done) : kpipe_read(f, buf, len);
-        if (r == -11 && !(f->flags & KF_NONBLOCK)) {
-            kpipe_wait(f, wr ? KF_POLLOUT : KF_POLLIN, p->daemon ? 500 : 20);
+        uint32_t left = r == -11 ? sock_left(f, wr, since) : 0;
+        if (r == -11 && left && !(f->flags & KF_NONBLOCK)) {
+            uint32_t nap = p->daemon ? 500 : 20;
+            kpipe_wait(f, wr ? KF_POLLOUT : KF_POLLIN, left < nap ? left : nap);
             breathe(p, 0);
             continue;
         }
@@ -1868,13 +1887,14 @@ static int a_sock_accept(int fd, void* sa, int* len) {
 #ifdef __x86_64__
     if (ux) {
         kfile_t* c;
+        uint32_t since = timer_ms();
         for (;;) {
             uint32_t gen = kpipe_generation();
             int e = 0;
             if ((c = kunix_accept(h, &e)) != NULL) break;
             if (e != -11 || (h->flags & KF_NONBLOCK)) return e;
             if (sig_waiting(p)) return -4;              /* EINTR */
-            unix_sleep(p, gen);
+            if (sock_nap(p, gen, h, 0, since)) return e;
         }
         if (len) kunix_name(c, 1, sa, len);
         return fd_install(p, c, 0, 0);
@@ -1892,12 +1912,13 @@ static int a_sock_connect(int fd, const void* sa, int len) {
         app_proc_t* p = cur();
         kucred_t me = my_cred(p);
         if (len > 0 && !uok(sa, (size_t)len)) return -14;
+        uint32_t since = timer_ms();
         for (;;) {                                      /* (as many wait there as may: until one is taken) */
             uint32_t gen = kpipe_generation();
             int r = kunix_connect(h, sa, len, &me);
             if (r != -11 || (h->flags & KF_NONBLOCK)) return r;
             if (sig_waiting(p)) return -4;
-            unix_sleep(p, gen);
+            if (sock_nap(p, gen, h, 1, since)) return r;
         }
     }
 #endif
@@ -1924,12 +1945,13 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
 
 /* what a read of a socket pair's end would give, left there */
 static long pair_peek(app_proc_t* p, kfile_t* k, void* buf, unsigned long len, int flags) {
+    uint32_t since = timer_ms();
     for (;;) {
         uint32_t gen = kpipe_generation();
         long r = kpipe_peek(k, buf, len);
         if (r != -11 || (flags & 0x40) || (k->flags & KF_NONBLOCK)) return r;
         if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
-        unix_sleep(p, gen);
+        if (sock_nap(p, gen, k, 0, since)) return r;
     }
 }
 
@@ -2077,10 +2099,11 @@ static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* 
         if (r < 0) for (int i = 0; i < nfds; i++) kfile_put(send[i]);
         return r;
     }
-    for (;;) {
+    for (uint32_t since = timer_ms();;) {
         r = kpipe_write_fds(h, buf, len, send, nfds);
-        if (r != -11 || !wait) break;
-        kpipe_wait(h, KF_POLLOUT, p->daemon ? 500 : 20);
+        uint32_t left = sock_left(h, 1, since), nap = p->daemon ? 500 : 20;
+        if (r != -11 || !wait || !left) break;
+        kpipe_wait(h, KF_POLLOUT, left < nap ? left : nap);
         breathe(p, 0);
     }
     if (r <= 0) {
@@ -2117,11 +2140,12 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
         r = msgs_recv(p, h, buf, len, flags, got, cap, &ng, &trunc, named ? named->sa : NULL, named ? &named->salen : NULL);
         if (r < 0) return r;
     } else if (flags & 2) r = pair_peek(p, h, buf, len, flags);    /* MSG_PEEK: its descriptors not looked at */
-    else for (;;) {
+    else for (uint32_t since = timer_ms();;) {
         r = kpipe_read_fds(h, buf, len, got, cap, &ng, &trunc);
-        if (r != -11 || !wait) break;
+        uint32_t left = sock_left(h, 0, since), nap = p->daemon ? 500 : 20;
+        if (r != -11 || !wait || !left) break;
         if (p->exit_req || p->kill_req) return -4;     /* EINTR */
-        kpipe_wait(h, KF_POLLIN, p->daemon ? 500 : 20);
+        kpipe_wait(h, KF_POLLIN, left < nap ? left : nap);
         breathe(p, 0);
     }
     int out = 0;
@@ -4778,12 +4802,21 @@ static int a_thread_join(int id) {
     return r;
 }
 
+#define AFF_PROC 0x40000000
 static int a_sched_affinity(int id, int set, unsigned long long* mask) {
     app_proc_t* p = cur();
     if (!p || !mask) return -22;
     int pid;
     if (id < 0) pid = task_current_pid();
     else if (id == 0) pid = p->pid;
+    else if (id >= AFF_PROC) {
+        /* another process's main thread (an older system: no such thread): anybody
+         * may look, who runs it or root may change it - as proc_nice */
+        app_proc_t* t = proc_by_pid(id - AFF_PROC);
+        if (!t || t->pid < 0) return -3;
+        if (set && p->cred.uid != 0 && t->cred.uid != p->cred.uid && t->cred.uid != p->ruid && t->ruid != p->cred.uid) return -1;
+        pid = t->pid;
+    }
     else {
         if (id > APP_THREADS || !p->threads[id - 1].used || p->threads[id - 1].done) return -3;
         pid = p->threads[id - 1].pid;
@@ -5497,7 +5530,7 @@ static void sig_check(app_proc_t* p, sysframe_t* r) {
             stop_wait(p);
             continue;
         }
-        if (sig != 1 && sig != 2 && sig != 9 && sig != 13 && sig != 15)   /* (HUP INT KILL PIPE TERM: asked for, no crash - a shell says so) */
+        if (sig == 31 || sig == 11 || (sig >= 4 && sig <= 8))   /* SYS SEGV, ILL TRAP ABRT BUS FPE: it crashed (the others are asked for, or a limit: a shell says so) */
             ksnprintf(p->crash_msg, sizeof(p->crash_msg), "%s: ended by signal %d", p->name, sig);
         p->term_sig = sig;
         leave(p, 128 + sig);
@@ -5828,7 +5861,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
             break;
         }
         /* it must wait: here, unless something is for the boot core */
-        if (p->exit_req || p->kill_req || sig_waiting(p)) goto out;
+        if (p->exit_req || p->kill_req || sig_waiting(p) || f->tmo[wr]) goto out;     /* (SO_RCVTIMEO: home, pipe_io) */
         int pr = kpipe_park(gen, -1);
         if (pr < 0) goto out;
         /* (woken or only let go, every PARK_SLICE_MS: look again) */

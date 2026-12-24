@@ -17,6 +17,7 @@
 #define E_INVAL       22
 #define E_NAMETOOLONG 36
 #define E_PIPE        32
+#define E_DOM         33
 #define E_NOTSOCK     88
 #define E_MSGSIZE     90
 #define E_PROTOTYPE   91
@@ -540,7 +541,7 @@ int kunix_name(kfile_t* f, int peer, void* sa, int* len) {
 }
 
 int kunix_opt(kfile_t* f, int set, int level, int name, void* val, int* len) {
-    enum { REUSEADDR = 2, TYPE = 3, ERROR = 4, SNDBUF = 7, RCVBUF = 8, KEEPALIVE = 9, PEERCRED = 17, ACCEPTCONN = 30, PROTOCOL = 38, DOMAIN = 39 };
+    enum { REUSEADDR = 2, TYPE = 3, ERROR = 4, SNDBUF = 7, RCVBUF = 8, KEEPALIVE = 9, PEERCRED = 17, RCVTIMEO = 20, SNDTIMEO = 21, ACCEPTCONN = 30, PROTOCOL = 38, DOMAIN = 39 };
     if (level != 1 || !len) return -E_NOPROTOOPT;    /* SOL_SOCKET only */
     int v;
     switch (name) {
@@ -562,7 +563,26 @@ int kunix_opt(kfile_t* f, int set, int level, int name, void* val, int* len) {
         memcpy(val, c, (size_t)*len);
         return 0;
     }
-    default: return -E_NOPROTOOPT;                   /* (SO_RCVTIMEO, SO_PASSCRED...: not said to work when they do not) */
+    case RCVTIMEO:
+    case SNDTIMEO: {                                 /* a struct timeval; what waits looks at it (kernel/app.c) */
+        uint32_t* t = &f->tmo[name == SNDTIMEO];
+        int64_t tv[2];
+        if (!val) return -E_FAULT;
+        if (*len < (int)sizeof(tv)) return -E_INVAL;
+        if (set) {
+            memcpy(tv, val, sizeof(tv));
+            if (tv[1] < 0 || tv[1] >= 1000000) return -E_DOM;
+            uint64_t ms = tv[0] < 0 ? 0 : tv[0] > 2000000 ? 2000000000u : (uint64_t)tv[0] * 1000 + (uint64_t)(tv[1] + 999) / 1000;
+            *t = tv[0] < 0 ? 1 : (uint32_t)ms;       /* (less than nothing: does not wait, as Linux) */
+            return 0;
+        }
+        tv[0] = *t / 1000;
+        tv[1] = (int64_t)(*t % 1000) * 1000;
+        memcpy(val, tv, sizeof(tv));
+        *len = sizeof(tv);
+        return 0;
+    }
+    default: return -E_NOPROTOOPT;                   /* (SO_PASSCRED...: not said to work when they do not) */
     }
     if (set) return name == SNDBUF || name == RCVBUF || name == REUSEADDR || name == KEEPALIVE ? 0 : -E_NOPROTOOPT;
     if (!val) return -E_FAULT;

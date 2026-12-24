@@ -90,6 +90,7 @@ typedef struct kfile {
     struct kfifo* fifo;            /* KF_PIPE: the named pipe it was opened from, NULL: none */
     uint32_t      seen;            /* ... how often its other side had been opened by then */
     volatile int  locks;           /* it took a file lock (kernel/filelock.h): its last close drops them */
+    uint32_t      tmo[2];          /* an AF_UNIX socket: ms a call waits to read [0], to write [1] (SO_RCVTIMEO, SO_SNDTIMEO); 0 for ever */
 } kfile_t;
 
 kfile_t* kfile_new(int type, int flags);       /* one reference; NULL if out of memory */
