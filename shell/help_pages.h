@@ -117,6 +117,18 @@ static const page_t PAGES[] = {
       "In Files, double-click an archive (or right-click > Extract) to extract it.",
       "-l|list the entries\n-o|replace files that are there\n-q|quiet: only the summary\n-d|the folder to extract to",
       "unzip photos.zip\nunzip -l photos.zip\nunzip /mnt/usb/game.zip -d ~/game", "zip" },
+#ifdef __x86_64__
+    { "tar", "files", "tar c|x|t [z] f <archive> [files...]", "tar archives: pack, unpack, list (GNU tar)",
+      "c makes an archive of the files and folders given, x unpacks one into the current folder (or the one "
+      "-C gives), t lists it. z packs it with gzip too; reading, tar sees by itself how it was packed.",
+      "c|make an archive\nx|unpack\nt|list\nz|with gzip\nf|the archive\x27s name comes next\nv|say each file\n-C|the folder to work in",
+      "tar czf photos.tar.gz Pictures\ntar xf photos.tar.gz -C /tmp\ntar tf photos.tar.gz", "gzip, zip" },
+    { "gzip", "files", "gzip [-d] [-k] [-c] <file>...", "compress a file (GNU gzip)",
+      "Replaces each file by file.gz; gunzip, or gzip -d, makes it the file again. zcat prints what a .gz "
+      "holds, zgrep and zless search and show it.",
+      "-d|decompress\n-k|keep the file too\n-c|write to the output, change nothing\n-9|as small as it gets",
+      "gzip log.txt\ngunzip log.txt.gz\nzcat log.txt.gz", "tar, zip" },
+#endif
     { "screenshot", "files", "screenshot [directory]", "save the screen as PNG",
       "Capture the current graphical screen. Win+Shift+S captures the completed desktop frame. "
       "Names are numbered without replacing existing captures; the default folder is /home/banana/Pictures.",
@@ -215,7 +227,8 @@ static const page_t PAGES[] = {
       "left alone. In three steps: the disks are listed with a number and, with several, it asks which one "
       "(or give it: install 2); then the warning (with the apps it puts on), answered y or n; then the "
       "install. The apps left out by --standard or --minimal stay installable from the App Store (and apt). "
-      "Only on the live system. On the desktop, Install Banana OS is the graphical way.",
+      "Only on the live system. On the desktop, Install Banana OS is the graphical way.\n"
+      "With files (install -m 755 prog ~/bin) it is GNU's install, which copies them and sets their mode.",
       "--full|every app and the examples (the default)\n"
       "--standard|App Store, Media Player, Music, Photos\n"
       "--minimal|the App Store only",

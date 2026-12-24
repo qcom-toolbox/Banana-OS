@@ -136,6 +136,15 @@ def tree_line(i, tid, flags, size, udest):
     return f"{i['name']} {tid} {i['version'] or '-'} {flags or '-'} {size} {udest or '-'}"
 
 
+def one_owner(lnk):
+    """--one-owner: a name two apps want would be the one's whose turn comes
+    last (tar was once an empty shell of kcmd's)"""
+    seen = {}
+    for app, _, link, _ in (t.split(" ", 3) for t in lnk):
+        if seen.setdefault(link, app) != app:
+            raise SystemExit(f"mk_sysapps: {link} is {seen[link]}'s and {app}'s")
+
+
 def write_lists(out, trees, lnk, index):
     write(os.path.join(out, "trees"), "".join(t + "\n" for t in trees))
     write(os.path.join(out, "links"), "".join(t + "\n" for t in lnk))
@@ -178,8 +187,11 @@ def main():
     out, tool, args = sys.argv[1], sys.argv[2], sys.argv[3:]
     cut = args.index("--")
     head, pkgs = args[:cut], args[cut + 1:]
-    opt, extras = [], []
+    opt, extras, strict = [], [], False
     while head:
+        if head[0] == "--one-owner":
+            strict, head = True, head[1:]
+            continue
         if head[0] == "--opt":
             opt, head = head[1].split(","), head[2:]
         elif head[0] == "--extra":
@@ -241,6 +253,8 @@ def main():
     missing = [o for o in opt if o and not any(t.startswith(o + " ") for t in trees)]
     if missing:
         raise SystemExit(f"mk_sysapps: --opt {','.join(missing)}: no such package here")
+    if strict:
+        one_owner(lnk)
     write_lists(out, trees, lnk, index)
     print(f"mk_sysapps: {len(trees)} apps, {len(extras)} examples, {len(lnk)} links into {out}")
 

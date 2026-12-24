@@ -102,8 +102,9 @@ for root, dirs, files in os.walk(top):
         z.write(p, os.path.relpath(p, top))
 z.close()
 PY
+$PORT_CC -O2 -DUNIX -o xxd-banana xxd/xxd.c
 port_package "$OUT" name=vim "title=Vim" version=$PORT_VER type=console \
     "description=Vim: the programmer's text editor - syntax colouring for 600 languages, :help, plugins (/bin/vim, vimdiff, view)" \
-    "author=Bram Moolenaar and the Vim developers" "category=Developer Tools" bin=vim,vimdiff,view \
+    "author=Bram Moolenaar and the Vim developers" "category=Developer Tools" bin=vim,vimdiff,view,xxd \
     unpack=runtime.zip:/usr/share/vim/vim92 \
-    -- vim "vimrc=$PORT_DIR/vimrc" "runtime.zip=$T/src/runtime.zip"
+    -- vim xxd=xxd-banana "vimrc=$PORT_DIR/vimrc" "runtime.zip=$T/src/runtime.zip"

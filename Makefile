@@ -345,7 +345,7 @@ kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-me
 # forks): GNU bash (/bin/bash, /bin/sh), coreutils... - built with the SDK's
 # cross compiler, on the image as the other apps (SYSAPPS64), their
 # commands in /bin (bin= in their manifests).
-PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip util-linux pciutils iputils
+PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
 OPTPORTS64 = neovim git
@@ -493,7 +493,7 @@ build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
 	gcc -O2 -o $@ $<
 build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum build/iso-kernels.txt $(SYSAPPS64) $(EXTRAS64)
-	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum $(if $(strip $(OPTPORTS64)),--opt $(subst $() ,$(comma),$(strip $(OPTPORTS64)))) \
+	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum --one-owner $(if $(strip $(OPTPORTS64)),--opt $(subst $() ,$(comma),$(strip $(OPTPORTS64)))) \
 	    $(foreach e,$(EXTRAS64),--extra $(e)) -- $(SYSAPPS64)
 	touch $@
 

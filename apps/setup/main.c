@@ -231,7 +231,25 @@ static int pick(const char* num, int n) {
 
 /* ── install ── */
 
+/* `install -m 755 prog /usr/local/bin`, as makefiles write it, is GNU's: what
+ * is no disk's number, with none of the options below */
+static int is_gnu_install(int argc, char** argv) {
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--full") || !strcmp(argv[i], "--standard") || !strcmp(argv[i], "--minimal")) return 0;
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (*a && strspn(a, "0123456789") == strlen(a) && access(a, F_OK)) continue;
+        return 1;
+    }
+    return 0;
+}
+
 static int install(int argc, char** argv) {
+    if (is_gnu_install(argc, argv)) {
+        execv("/apps/coreutils/app-x86_64", argv);
+        perror("/apps/coreutils/app-x86_64");
+        return 126;
+    }
     int profile = 0;
     const char* num = "";
     for (int i = 1; i < argc; i++) {

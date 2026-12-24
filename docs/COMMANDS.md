@@ -25,6 +25,9 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `readlink <link>` | Print where a symbolic link points |
 | `stat [-L] <path>...` | Everything about a file or folder: type, size, mode, owner, the three dates (`-L` follows links) |
 | `fsck [-f] [-y]` | Check the filesystem: the tree in memory, both metadata copies and the extents on the installed disk (`-f`: read every file back against its CRC-32C; `-y`: repair the tree, lost entries go to `/lost+found`) |
+| `tar czf <archive>.tar.gz <files...>`, `tar xf`, `tar tf`, `gzip`, `gunzip`, `zcat`, `zgrep`, `zless`... | tar archives and gzip: GNU tar 1.35 and GNU gzip 1.14 (64-bit; `ports/tar`, `ports/gzip`) |
+| `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
+| `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |
 | `zip [-r] [-9] [-q] <archive>.zip <files...>`, `unzip [-l\|-t] [-o] <archive>.zip [-d <folder>]`, `zipinfo`, `funzip` | ZIP archives: Info-ZIP's zip 3.0 and unzip 6.0 with Debian's security fixes (64-bit; `ports/infozip`). The 32-bit system has its own smaller `zip` and `unzip` |
 | `vmtools [on\|off\|time]` | Guest tools: the hypervisor, VMMouse, the QEMU guest agent (Proxmox), VMware's tools channel (with "Autofit guest" resizes), VirtualBox's VMMDev and their state; `off` / `on` from the next start; `time` compares the host's clock with this one |
 | `pwd` | Print current directory (full absolute path) |
@@ -54,6 +57,8 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `time <command>` | Run a command and print its wall-clock time |
 | `uptime` | Show uptime and the load average (1, 5, 15 minutes) |
 | `nice [-n N] command` | Run a command with its nice value raised by N (default 10; negative = more processor time); `nice` alone shows it |
+| `flock <file> <command>`, `setsid`, `getopt`, `column -t`, `rev`, `look`, `col`, `colrm`, `namei`, `mcookie`, `fallocate` | util-linux's, for scripts (64-bit; `ports/util-linux`) |
+| `zdump [-v] <zone>` | The time in a zone, or its changes of time (64-bit). `TZ=Asia/Tokyo date` runs one program in another zone; the zones are in `/usr/share/zoneinfo` (`ports/tzdata`), the system's own is set with `timezone` |
 | `renice [-n] N -p pid...` | Set the nice value (-20 .. 19) of running processes. A user may raise their own processes' only; lowering it, or another user's, needs root (`doas renice`). On the 64-bit system it is util-linux's `renice` |
 | `cal [[month] year]` | A month as a calendar (`-3`: three months, `-y` or a year alone: the whole year, `-j`: days of the year). On the 64-bit system util-linux's `cal` |
 | `dmesg` | The kernel's log (the last 64 KiB). On the 64-bit system util-linux's `dmesg`: `-T` times of day, `-x`, `--since`... |

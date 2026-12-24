@@ -237,6 +237,35 @@ CHECKS = [                                      # (command, text its output must
     # /usr/bin, /usr/sbin and /sbin are /bin
     ("printf '#!/usr/bin/env bash\\necho by-env-$((6*7))\\n' > ~/envtest; chmod +x ~/envtest; ~/envtest; rm ~/envtest", 'by-env-42'),
     ('readlink /usr/bin /usr/sbin /sbin | tr "\\n" "+"; /usr/bin/ls -d /usr/bin/bash', '/bin+/bin+/bin+/usr/bin/bash'),
+    # deleted while it is open: the file stays what it was to whoever has it, and nobody else's
+    ('(cd /tmp; echo old > da; exec 3<>da; rm da; echo secret > db; stat -L -c links-%h /dev/fd/3; read x <&3; echo got-$x; echo into >&3; cat db; rm db) | tr "\\n" "+"', 'links-0+got-old+secret+'),
+    ('(cd /tmp; exec 4>dc; rm dc; echo one >&4 && echo two > dd; echo three >&4; cat /proc/self/fd/4 dd; rm dd) | tr "\\n" "+"', 'one+three+two+'),
+    ('(cd /tmp; echo was > de; exec 5<de; echo now > df; mv df de; cat - de <&5; ls -l /proc/self/fd/5 | grep -c "de (deleted)"; rm de) | tr "\\n" "+"', 'was+now+1+'),
+    ('seq 5 | tac | tr "\\n" "+"', '5+4+3+2+1+'),
+    # tar, gzip, the time zones, and what scripts use of util-linux and vim
+    ('(cd /tmp; mkdir -p ta/b; echo hi > ta/b/f; ln -s b ta/l; chmod 750 ta/b; tar czf t.tgz ta; rm -r ta; tar tzf t.tgz | wc -l; tar xzf t.tgz; cat ta/l/f; stat -c %a ta/b; gzip -t t.tgz; echo $?; zcat t.tgz | wc -c; rm -r ta t.tgz) | tr "\\n" "+"', '4+hi+750+0+10240+'),
+    # file locks: one at a time, who waits gets it; a pipe by its name; a link in an archive; zip to a pipe
+    ('cd /tmp; ( ( flock -n 9 && echo got; flock -n lk echo no; echo $? ) 9>lk; (flock 8; sleep 0.5; echo first) 8>lk & sleep 0.2; flock lk echo then; wait ) | tr "\\n" "+"; rm lk', 'got+1+first+then+'),
+    ('(sort -r <(printf "a\\nb\\n") <(echo c); [ -r /dev/stdin ]; echo $?; ls -la /dev/fd/ | grep -c "?") | tr "\\n" "+"', 'c+b+a+0+0+'),
+    ('mkdir -p /tmp/tl/d; ln -s d /tmp/tl/l; cd /tmp; tar cf tl.tar tl; rm -r tl; tar xpf tl.tar; echo "$? $(readlink tl/l) $(echo zipped > zz; zip -q - zz | funzip)"; rm -r tl tl.tar zz', '0 d zipped'),
+    ('sleep 9 & echo "$(ps -o comm= -p $! | wc -l) line $(ps -o comm= -p $!)"; kill $!', '1 line sleep'),
+    # /proc: a program's own words and environment, another user's not; an id for a name, this start's
+    ('cd /tmp; touch "x y"; env -i "V=b c" /bin/cat /proc/self/environ /proc/self/cmdline "x y" | tr "\\0" "+"; rm "x y"', 'V=b c+/bin/cat+/proc/self/environ+/proc/self/cmdline+x y+'),
+    ('r=/proc/sys/kernel/random; [ $(cat $r/uuid) != $(cat $r/uuid) ] && [ $(cat $r/boot_id) = $(cat $r/boot_id) ] && cat $r/uuid | tr -d "\\n" | wc -c; stat -c %a /proc/self/environ', '36'),
+    ('sleep 9 & p=$!; ps -p $p > /dev/null; a=$?; kill $p; wait $p 2> /dev/null; ps -p $p > /dev/null; echo "$a$? there"', '01 there'),
+    ('cd /tmp; seq 5 > pa; seq 5 | sed s/3/three/ > pb; diff -u pa pb > pd; patch pa pd && cmp pa pb && patch -R pa < pd > /dev/null && sed -n 3p pa | tr 3 T; rm pa pb pd', 'T'),
+    # processor time, not the time of day: a sleep has next to none, a loop some; the shell counts its children's
+    ('TIMEFORMAT=%U; a=$({ time sleep 1; } 2>&1); b=$({ time bash -c "for((i=0;i<60000;i++)); do :; done"; } 2>&1); echo "$((10#${a/./} < 500)) $((10#${b/./} > 20)) cpu"', '1 1 cpu'),
+    ('for z in Europe/Zurich Asia/Tokyo UTC; do TZ=$z date -d @1700000000 +%H:%M:%Z; done | tr "\\n" "+"', '23:13:CET+07:13:JST+22:13:UTC+'),
+    ('TZ=America/New_York date -d "2026-07-01 12:00" +%z; zdump Europe/Paris | cut -c1-14', '-0400'),
+    ('(cd /tmp; echo x > ia; install -m 640 ia ib; stat -c %a ib; install -d ic/d; ls -d ic/d; rm -r ia ib ic) | tr "\\n" "+"', '640+ic/d+'),
+    ('install --minimal --nosuch 2>&1 | head -1', 'usage: install [number]'),
+    ('(echo Banana | xxd -p; echo Banana | hd | head -1 | cut -c1-30; echo abc | rev; printf "a b\\nccc d\\n" | column -t | head -1) | tr "\\n" "+"', '42616e616e610a+00000000  42 61 6e 61 6e 61 0a+cba+a    b+'),
+    ("(bash -c 'exec 9>/tmp/fl; flock 9; flock -n /tmp/fl true; echo $?'; flock /tmp/fl echo got; rm /tmp/fl; setsid -w echo own; getopt -o ab: -- -a -b x y) | tr \"\\n\" \"+\"", "1+got+own+ -a -b 'x' -- 'y'+"),
+    ('for c in look col colrm hexdump namei mcookie gunzip zgrep zless; do command -v $c; done | wc -l', '9'),
+    # (a shell child whose output becomes a pipe or a file after it wrote something)
+    ('(cd /tmp; bash -c "echo x; echo y | cat; echo z" > w4; echo $?; cat w4; rm w4) 2>&1 | tr "\\n" "+"', '0+x+y+z+'),
+    ('env -i A=1 B=2 env | tr "\\n" "+"', 'A=1+B=2+'),
     ('neofetch --off | grep CPU', 'Nehalem'),
     ('for c in help man netstat arp route nslookup host lsusb lsblk sensors boottime sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin diskmgr diskpart mkfs.fat mkfs.vfat mkfs.exfat mount umount eject fsck e2fsck swap drop_caches devmgr lsdev play beep volume mic webcam pkg apt apt-get deskctl taskctl guikeys sysconf sysadm fileop notify apps settings files browser notepad installer taskmgr diskmgmt.msc devmgmt.msc theme language wallpaper resolution brightness keyboardctl loadctl elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst shutdown poweroff reboot halt wifi doas su laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof install update repair checkmedium sysinstall ping6 adb fastboot; do readlink /bin/$c; done | grep -vc kcmd', '129'),
 ]

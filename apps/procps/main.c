@@ -270,8 +270,10 @@ static int ps_main(int argc, char** argv) {
         int hl = (int)strlen(heads[c]);
         w[c] = ww > hl ? ww : hl;
     }
+    int named = 0;                                /* (-o comm= and nothing else: no line for the names) */
+    for (int c = 0; c < nc; c++) named |= heads[c][0] != 0;
     for (int r = -1; r < ns; r++) {
-        if (r < 0 && !headers) continue;
+        if (r < 0 && (!headers || !named)) continue;
         char line[1024];
         size_t n = 0;
         for (int c = 0; c < nc; c++) {
@@ -287,7 +289,7 @@ static int ps_main(int argc, char** argv) {
         while (n && line[n - 1] == ' ') line[--n] = 0;
         puts(line);
     }
-    return 0;
+    return ns ? 0 : 1;                            /* (ps -p PID: is it there?) */
 }
 
 /* ── pgrep, pkill, pidof ─────────────────────────────────────────────── */

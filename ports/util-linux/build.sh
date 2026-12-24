@@ -4,7 +4,9 @@
 # /bin/dmesg, /bin/renice, /bin/lscpu - the kernel's own commands on the
 # 64-bit system before (dmesg reads the kernel's log through klogctl, renice
 # changes nice values through setpriority, lscpu reads /proc/cpuinfo and
-# /sys/devices/system/cpu). Built into the 64-bit system.
+# /sys/devices/system/cpu) - and what scripts use: flock, setsid, getopt,
+# column, rev, look, col, colrm, hexdump (hd), namei, mcookie, fallocate.
+# Built into the 64-bit system.
 #     ports/util-linux/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
 OUT=$(realpath -m "$1")
@@ -29,12 +31,33 @@ port_configure --disable-all-programs --enable-cal --enable-dmesg --enable-lscpu
     --disable-nls --disable-asciidoc --disable-poman --disable-liblastlog2 --disable-pylibmount \
     --disable-shared --enable-static --prefix=/usr --sysconfdir=/etc
 port_make
-# (renice has no --enable switch, so --disable-all-programs leaves it out:
-#  built here from its one file and util-linux's libcommon)
-$PORT_CC -O2 -DHAVE_COPY_FILE_RANGE=1 -include "$B/config.h" -I"$B" -I"$SRC/include" -I"$PORT_DIR/compat" \
-    -o "$B/renice" "$SRC/sys-utils/renice.c" "$B/.libs/libcommon.a"
-# (four programs: /bin/cal the main one, /bin/dmesg, /bin/renice, /bin/lscpu their own)
+# (these have no --enable switch, so --disable-all-programs leaves them out:
+#  built here from their files and util-linux's libraries)
+one() {      # one NAME sources...
+    local n=$1 f s=
+    shift
+    for f in "$@"; do s="$s $SRC/$f"; done
+    $PORT_CC -O2 -DHAVE_COPY_FILE_RANGE=1 -include "$B/config.h" -I"$B" -I"$SRC/include" -I"$PORT_DIR/compat" \
+        -I"$SRC/libsmartcols/src" -I"$B/libsmartcols/src" -o "$B/$n" $s \
+        "$B/.libs/libsmartcols.a" "$B/.libs/libtcolors.a" "$B/.libs/libcommon.a"
+}
+one renice sys-utils/renice.c
+one flock sys-utils/flock.c lib/monotonic.c lib/timer.c
+one fallocate sys-utils/fallocate.c
+one setsid sys-utils/setsid.c
+one getopt misc-utils/getopt.c
+one look misc-utils/look.c
+one namei misc-utils/namei.c lib/idcache.c
+one mcookie misc-utils/mcookie.c lib/md5.c
+one rev text-utils/rev.c
+one col text-utils/col.c
+one colrm text-utils/colrm.c
+one column text-utils/column.c
+one hexdump text-utils/hexdump-conv.c text-utils/hexdump-display.c text-utils/hexdump.c text-utils/hexdump-parse.c
+MORE="dmesg renice lscpu flock fallocate setsid getopt look namei mcookie rev col colrm column hexdump"
+# (/bin/cal is the main program, the others their own; hd is hexdump -C)
+printf '#!/bin/sh\nexec hexdump -C "$@"\n' > "$B/hd"
 port_package "$OUT" name=util-linux title=util-linux version=$PORT_VER type=console \
-    "description=util-linux's cal, dmesg, renice and lscpu (in /bin)" \
-    "author=Karel Zak and the util-linux developers" "category=System" bin=cal,dmesg,renice,lscpu \
-    -- cal dmesg renice lscpu
+    "description=util-linux's cal, dmesg, renice, lscpu, flock, setsid, getopt, column, rev, hexdump and more (in /bin)" \
+    "author=Karel Zak and the util-linux developers" "category=System" "bin=cal,$(echo $MORE hd | tr ' ' ,)" \
+    -- cal $MORE hd

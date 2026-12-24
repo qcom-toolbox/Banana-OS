@@ -105,7 +105,7 @@ if v.boot():
     v.expect('install', r'\[1\][^\n]*4096 MB', r'\[2\]', r'install: cancelled\.', 'rc-1', talk=[('Which disk', '\r')])
     v.expect('install', r'No disk 7', r'install: cancelled\.', 'rc-1', talk=[('Which disk', '7\r'), ('No disk 7', '\x03')])
     v.expect('install 9', r'no such disk number', 'rc-1')
-    v.expect('install --big', r'usage: install', 'rc-2')
+    v.expect('install --minimal --big', r'usage: install', 'rc-2')
     v.expect('install 2 --minimal', r'This will ERASE', r'Apps: Minimal', r'install: cancelled\.', 'rc-1', talk=[('Continue', 'n')])
     v.expect('update', r'no disk with Banana OS installed', 'rc-1')
     v.expect('install 2', r'Apps: Full', r'install: wrote \d+ MB in', r'install: done\.', 'rc-0', talk=[('Continue', 'y')], secs=400)

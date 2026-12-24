@@ -326,7 +326,8 @@ its upstream licence file(s) in /apps/<name>/, linked from
 (and /LICENSES on the installation medium).
 
   GNU Bash 5.2.37, GNU coreutils 9.5, GNU grep 3.11, GNU sed 4.9,
-  GNU findutils 4.10.0, GNU diffutils 3.10, GNU awk 5.3.1, GNU nano 8.7.1
+  GNU findutils 4.10.0, GNU diffutils 3.10, GNU awk 5.3.1, GNU nano 8.7.1,
+  GNU tar 1.35, GNU gzip 1.14, GNU patch 2.8
       Copyright (c) the Free Software Foundation, Inc. and the authors.
       License: GNU General Public License, version 3 or later (COPYING).
       nano's documentation: GNU Free Documentation License (COPYING.DOC).
@@ -357,6 +358,28 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     curl 8.11.1 (curl licence, LICENSES/curl.txt), and
                     Mozilla's CA certificate list of 2024-11-26
                     (/apps/git/cacert.pem, Mozilla Public License 2.0).
+  tz 2026f          The IANA time zone database and zdump, by Arthur David
+                    Olson, Paul Eggert and others: public domain (LICENSE).
+  util-linux 2.42.4 Copyright (c) Karel Zak and the util-linux contributors.
+                    License: GNU General Public License, version 2 or later
+                    (COPYING; LICENSES/GPL-2.0-only.txt), parts of it LGPL 2.1
+                    or later or BSD, as its files say.
+  htop 3.5.3        Copyright (c) Hisham Muhammad and the htop dev team.
+                    License: GNU General Public License, version 2 or later
+                    (COPYING).
+  Info-ZIP zip 3.0 and unzip 6.0 (with Debian's security fixes)
+                    Copyright (c) 1990-2009 Info-ZIP. License: the Info-ZIP
+                    licence (LICENSE).
+  OpenSSH 10.6p2    Copyright (c) Tatu Ylonen, the OpenBSD project and others.
+                    License: BSD-style (LICENCE). Built with zlib (zlib
+                    licence).
+  Apache HTTP Server 2.4.72, APR 1.7.6 and APR-util 1.6.6
+                    Copyright (c) the Apache Software Foundation. License:
+                    Apache License 2.0 (LICENSE, NOTICE). Built with PCRE2
+                    10.49 (BSD 3-Clause) and Expat 2.11.0 (MIT).
+  FreeRDP 3.34.2    Copyright (c) the FreeRDP contributors. License: Apache
+                    License 2.0 (LICENSE). Built with OpenSSL (Apache License
+                    2.0).
   iputils 20250605  ping: Copyright (c) the Regents of the University of
                     California, Alexey Kuznetsov and the iputils contributors.
                     License: BSD 3-Clause (LICENSE, LICENSE.BSD3).

@@ -4,6 +4,36 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A file deleted while a program has it open stays that file for the
+  program**, as on Linux (64-bit and 32-bit). Its place was given to the next
+  new file: the program then read that file's contents, or wrote into it. The
+  same for a file that another was renamed onto. `tac`, `sort` and scripts with
+  temporary files lost data that way. After a power cut, the installed disk
+  gives such files' space back by itself.
+- **`tar`, `gzip`** (with `gunzip`, `zcat`, `zgrep`, `zless`...), `patch`, `flock`,
+  `setsid`, `getopt`, `column`, `rev`, `look`, `col`, `colrm`, `hexdump`, `hd`,
+  `xxd`, `namei`, `mcookie` and `fallocate` (64-bit).
+- **`install -m 755 prog ~/bin`** copies files, as makefiles use it (64-bit):
+  the name was only the installer's. `install` alone, with a disk's number or
+  `--standard` still installs the system.
+- **`TZ=Europe/Zurich date`** (64-bit): programs know the world's time zones
+  (`/usr/share/zoneinfo`; `zdump` lists a zone's changes). It answered in UTC.
+- **`time` and `ps` count processor time** (64-bit): `time sleep 1` said one
+  second of work; what a program's children used was not counted at all, nor
+  in `ps` that of a program's other threads. `/proc/PID/stat` has the
+  children's too, and programs that ask for the load average get it.
+- `cd ..` leads out of a folder that was deleted.
+- **File locks** (64-bit): `flock` and programs that lock a file (`flock()`,
+  `fcntl()` with `F_SETLK`, `lockf()`) were told yes every time, so two could
+  have the same lock. They now wait for each other, or are told no, as on
+  Linux; a lock goes when its file is closed or its program ends.
+- `/proc/PID/environ` and `/proc/sys/kernel/random/uuid` exist, and
+  `/proc/PID/cmdline` has every argument whole (it was cut at 160 characters
+  and split at spaces).
+- `sort <(a) <(b)`, `zip - f | funzip` and unpacking links with `tar xp` work;
+  `ps -o comm=` prints no empty first line.
+- No more `write error: Inappropriate ioctl` or `Bad file descriptor` from
+  `echo` and `printf` in scripts whose output becomes a pipe (64-bit).
 - **Several programs can play sound at once.** The system had one queue for
   all: two sounds at the same time were cut into pieces one after the other,
   and pausing one program's silenced the others'. Each now has its own, and

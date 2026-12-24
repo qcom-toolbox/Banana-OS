@@ -29,9 +29,10 @@ NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink 
               elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst \
               shutdown poweroff reboot halt wifi doas su \
               laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof \
-              install update repair checkmedium sysinstall adb fastboot cryptotest
-COMMANDS   := $(filter-out $(NOT_THESE),$(shell awk '/^static const page_t PAGES\[\] = \{/{f=1;next} f&&/^};/{f=0} f' \
-              ../../shell/help_pages.h | sed -n 's/^    { "\([^"]*\)", "[a-z]*".*/\1/p'))
+              install update repair checkmedium sysinstall adb fastboot cryptotest \
+              tar gzip
+COMMANDS   := $(sort $(filter-out $(NOT_THESE),$(shell awk '/^static const page_t PAGES\[\] = \{/{f=1;next} f&&/^};/{f=0} f' \
+              ../../shell/help_pages.h | sed -n 's/^    { "\([^"]*\)", "[a-z]*".*/\1/p')))
 comma      := ,
 empty      :=
 space      := $(empty) $(empty)
