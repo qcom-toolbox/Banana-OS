@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -408,6 +409,87 @@ static void test_locks(void) {
 	unlink(path);
 }
 
+/* condition variables: every signal arrives, a condition freed as soon as its
+ * waiters are out of it, and a signal nobody waits for costs next to nothing */
+static pthread_mutex_t pp_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pp_cond[2] = { PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static int pp_turn;
+#define PP_ROUNDS 5000
+static void *pingpong(void *arg) {
+	int me = (int)(long)arg;
+	for (int i = 0; i < PP_ROUNDS; i++) {
+		pthread_mutex_lock(&pp_lock);
+		while (pp_turn != me) pthread_cond_wait(&pp_cond[me], &pp_lock);
+		pp_turn = !me;
+		pthread_mutex_unlock(&pp_lock);
+		pthread_cond_signal(&pp_cond[!me]);
+	}
+	return NULL;
+}
+struct gate { pthread_mutex_t lock; pthread_cond_t cond; int open, in; };
+static void *through(void *arg) {
+	struct gate *g = arg;
+	pthread_mutex_lock(&g->lock);
+	g->in++;
+	while (!g->open) pthread_cond_wait(&g->cond, &g->lock);
+	g->in--;
+	pthread_mutex_unlock(&g->lock);
+	return NULL;
+}
+/* the system's count of wake calls so far (all programs'), -1: it has none */
+static long wakes(void) {
+	FILE *f = fopen("/proc/syscalls", "r");
+	char line[256], name[64];
+	long n = -1, a, b, c;
+	while (f && fgets(line, sizeof line, f))
+		if (sscanf(line, "%63s %ld %ld %ld", name, &a, &b, &c) == 4 && !strcmp(name, "wake")) n = a + b + c;
+	if (f) fclose(f);
+	return n;
+}
+static void test_cond(void) {
+	pthread_t t[4];
+	for (long i = 0; i < 2; i++) pthread_create(&t[i], NULL, pingpong, (void *)i);
+	for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+	CHECK("two threads take turns 5000 times", pp_turn == 0);
+
+	int left = 0;
+	for (int n = 0; n < 50; n++) {
+		struct gate *g = calloc(1, sizeof *g);
+		pthread_mutex_init(&g->lock, NULL);
+		pthread_cond_init(&g->cond, NULL);
+		for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, through, g);
+		for (int in = 0; in < 4; sched_yield()) { pthread_mutex_lock(&g->lock); in = g->in; pthread_mutex_unlock(&g->lock); }
+		pthread_mutex_lock(&g->lock);
+		g->open = 1;
+		pthread_cond_broadcast(&g->cond);
+		pthread_mutex_unlock(&g->lock);
+		pthread_cond_destroy(&g->cond);
+		memset(&g->cond, 0x5A, sizeof g->cond);
+		for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+		left += g->in;
+		for (size_t i = 0; i < sizeof g->cond; i++) left += ((unsigned char *)&g->cond)[i] != 0x5A;
+		free(g);
+	}
+	CHECK("a broadcast wakes all four, and the condition is theirs no more", left == 0);
+
+	pthread_cond_t c = PTHREAD_COND_INITIALIZER;
+	struct timespec end;
+	clock_gettime(CLOCK_REALTIME, &end);
+	end.tv_nsec += 20000000;
+	if (end.tv_nsec >= 1000000000) { end.tv_sec++; end.tv_nsec -= 1000000000; }
+	pthread_mutex_lock(&pp_lock);
+	int r;
+	while ((r = pthread_cond_timedwait(&c, &pp_lock, &end)) == 0) ;
+	pthread_mutex_unlock(&pp_lock);
+	CHECK("a timed wait nobody ends", r == ETIMEDOUT);
+
+	long before = wakes();
+	for (int i = 0; i < 100000; i++) pthread_cond_signal(&c);
+	if (before < 0) printf("a signal nobody waits for: not counted on this system\n");
+	else CHECK("a signal nobody waits for is no system call", wakes() - before < 50000);
+	pthread_cond_destroy(&c);
+}
+
 int main(void) {
 	test_small();
 	test_times();
@@ -416,6 +498,7 @@ int main(void) {
 	test_fionbio();
 	test_clock();
 	test_unix();
+	test_cond();
 	memory();
 
 	/* threads */

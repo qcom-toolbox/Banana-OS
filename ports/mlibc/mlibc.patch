@@ -4500,7 +4500,7 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..93e2cbe 100644
+index 868c54f..926366f 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
 @@ -179,6 +179,162 @@ int thread_detach(struct __mlibc_thread_data *thread) {
@@ -4732,10 +4732,57 @@ index 868c54f..93e2cbe 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
-@@ -444,6 +620,15 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -414,12 +590,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
+ 	return 0;
+ }
  
- 	auto seq = cond->__mlibc_seq.load(std::memory_order_acquire);
+-int thread_cond_destroy(struct __mlibc_cond *) {
++int thread_cond_destroy(struct __mlibc_cond *cond) {
++	// Banana OS: the threads a broadcast has just woken still take themselves
++	// off the count, and the memory may be freed after this. Not for ever: in
++	// a fork's child, those that waited in the parent are counted and not there
++	for (int i = 0; i < 20;) {
++		auto n = cond->__mlibc_waiters.load(std::memory_order_acquire);
++		if (!n)
++			break;
++		struct timespec ms = {0, 1'000'000};
++		if (mlibc::sysdep<FutexWait>((int *)&cond->__mlibc_waiters, (int)n, &ms) != EAGAIN)
++			i++;
++	}
+ 	return 0;
+ }
  
++// Banana OS: a waiter counts itself, then reads the sequence number; a signal
++// moves the number, then reads the count (both in one order for all threads):
++// either the signal sees the waiter or the waiter the new number
+ int thread_cond_signal(struct __mlibc_cond *cond) {
+-	cond->__mlibc_seq.fetch_add(1, std::memory_order_release);
++	cond->__mlibc_seq.fetch_add(1, std::memory_order_seq_cst);
++	if (!cond->__mlibc_waiters.load(std::memory_order_seq_cst))
++		return 0;
+ 	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, false); e)
+ 		__ensure(!"sys_futex_wake() failed");
+ 
+@@ -427,7 +619,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
+ }
+ 
+ int thread_cond_broadcast(struct __mlibc_cond *cond) {
+-	cond->__mlibc_seq.fetch_add(1, std::memory_order_release);
++	cond->__mlibc_seq.fetch_add(1, std::memory_order_seq_cst);
++	if (!cond->__mlibc_waiters.load(std::memory_order_seq_cst))
++		return 0;
+ 	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, true); e)
+ 		__ensure(!"sys_futex_wake() failed");
+ 
+@@ -442,10 +636,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second))
+ 		return EINVAL;
+ 
+-	auto seq = cond->__mlibc_seq.load(std::memory_order_acquire);
++	cond->__mlibc_waiters.fetch_add(1, std::memory_order_seq_cst);
++	auto counted = true;
++	auto seq = cond->__mlibc_seq.load(std::memory_order_seq_cst);
++
 +	// Banana OS: the mutex taken again. Only a robust one can have an answer
 +	// (its owner died), which the caller gets
 +	auto lock_again = [mutex] {
@@ -4744,39 +4791,65 @@ index 868c54f..93e2cbe 100644
 +			__ensure(!"Failed to lock the mutex");
 +		return e;
 +	};
-+
+ 
  	// TODO: handle locking errors and cancellation properly.
  	while (true) {
++		if (!counted)
++			cond->__mlibc_waiters.fetch_add(1, std::memory_order_seq_cst);
  		if (thread_mutex_unlock(mutex))
-@@ -455,13 +640,11 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 			__ensure(!"Failed to unlock the mutex");
+ 
+@@ -455,13 +662,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			// pthread_cond_timedwait accepts an *absolute time*.
  			struct timespec timeout;
  			if (!mlibc::time_absolute_to_relative(clockid, abstime, &timeout)) {
 -				if (thread_mutex_lock(mutex))
 -					__ensure(!"Failed to lock the mutex");
 -				return EINVAL;
++				cond->__mlibc_waiters.fetch_sub(1, std::memory_order_release);
 +				int l = lock_again();
 +				return l ? l : EINVAL;
  			} else if (timeout.tv_sec == 0 && timeout.tv_nsec == 0) {
 -				if (thread_mutex_lock(mutex))
 -					__ensure(!"Failed to lock the mutex");
 -				return ETIMEDOUT;
++				cond->__mlibc_waiters.fetch_sub(1, std::memory_order_release);
 +				int l = lock_again();
 +				return l ? l : ETIMEDOUT;
  			}
  
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, &timeout);
-@@ -469,8 +652,8 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -469,8 +676,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, nullptr);
  		}
  
 -		if (thread_mutex_lock(mutex))
 -			__ensure(!"Failed to lock the mutex");
++		// (Banana OS: the last this thread touches of it: once all are off the
++		// count, the one that woke them may destroy and free it)
++		auto cur_seq = cond->__mlibc_seq.load(std::memory_order_acquire);
++		cond->__mlibc_waiters.fetch_sub(1, std::memory_order_release);
++		counted = false;
++
 +		if (int l = lock_again(); l)
 +			return l;
  
  		// There are four cases to handle:
  		//   1. e == 0: this indicates a (potentially spurious) wakeup. The value of
+@@ -482,11 +695,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 		//      to match other libcs.
+ 		//   4. e == ETIMEDOUT: this should only happen if abstime is set.
+ 		if (e == 0) {
+-			auto cur_seq = cond->__mlibc_seq.load(std::memory_order_acquire);
+-			if (cur_seq > seq)
++			if (cur_seq != seq)
+ 				return 0;
+ 		} else if (e == EAGAIN) {
+-			__ensure(cond->__mlibc_seq.load(std::memory_order_acquire) > seq);
++			__ensure(cur_seq != seq);
+ 			return 0;
+ 		} else if (e == EINTR) {
+ 			mlibc::thread_testcancel();
 diff --git a/options/internal/include/bits/ensure.h b/options/internal/include/bits/ensure.h
 index 52221ec..35ed2c3 100644
 --- a/options/internal/include/bits/ensure.h
@@ -6431,7 +6504,7 @@ index 28858e3..0944bce 100644
  
  } // namespace mlibc
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
-index bd5bab1..180f273 100644
+index bd5bab1..73a2581 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
 +++ b/options/internal/include/mlibc/thread-types.hpp
 @@ -63,6 +63,7 @@ struct __mlibc_mutex {
@@ -6457,7 +6530,19 @@ index bd5bab1..180f273 100644
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
  struct __mlibc_mutexattr {
-@@ -214,6 +221,7 @@ struct __mlibc_rwlockattr {
+@@ -116,8 +123,10 @@ struct __mlibc_cond {
+ 	std::atomic<__mlibc_uint32> __mlibc_seq = 0;
+ 	__mlibc_uint32 __mlibc_flags = __MLIBC_THREAD_PROCESS_PRIVATE;
+ 	clockid_t __mlibc_clock = CLOCK_REALTIME;
++	// Banana OS: the threads waiting; none, and a signal is no system call
++	std::atomic<__mlibc_uint32> __mlibc_waiters = 0;
+ 
+-	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(clockid_t))] = {0};
++	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 3 + sizeof(clockid_t))] = {0};
+ } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
+ 
+ struct __mlibc_condattr {
+@@ -214,6 +223,7 @@ struct __mlibc_rwlockattr {
  	}
  
  	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
