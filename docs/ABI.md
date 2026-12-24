@@ -176,6 +176,22 @@ static. Done:
   many programs use it. A kernel that cannot answers `ENODEV` and the
   file is read in, as before. A static program's `mmap` of a file
   read-only is shared the same way.
+- **Memory that processes share** (`kernel/kshm.c`, `kernel/fshare.c`):
+  - `fork` passes what is mapped `MAP_SHARED` on to the child as the same
+    pages (memory files, `MAP_SHARED | MAP_ANONYMOUS` - a memory file nobody
+    can name - and files).
+  - A file mapped `MAP_SHARED` by a descriptor that may write (`vm_map_fd`,
+    flag 2) is a set of pages that everyone who maps it so has. The pages a
+    program wrote (the processor marks them) go into the file when somebody
+    reads it, at `msync`, `fsync` and `sync`, and when the last mapping
+    ends; `write` and `ftruncate` show in the mappings at once. Such a
+    mapping's pages are in memory whole, from the start: up to 512 MB.
+  - `/dev/shm/NAME` is a memory file with a name (`shm_open`, `sem_open`),
+    until it is unlinked or the system stops. `/dev/shm` can be listed, not
+    entered (`cd`).
+  - A wait on a word there (`wait`, `wake`) is known by the page and not by
+    the address, which each process has its own of: a mutex or a semaphore
+    in shared memory wakes the other process at once.
 - **What libc.a had on the side** (iconv, `syscall()`, `mbrtoc16`) is now
   built into mlibc itself, so `libc.so` has it too.
 - **posixtest linked dynamically** passes every section (dlopen of

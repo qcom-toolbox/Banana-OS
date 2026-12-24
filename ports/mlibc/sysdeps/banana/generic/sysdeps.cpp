@@ -201,6 +201,7 @@ int Sysdeps<Open>::operator()(const char *name, int flags, mode_t mode, int *fd)
 	if (flags & O_APPEND) f |= BANANA_O_APPEND;
 	if (flags & O_NOCTTY) f |= BANANA_O_NOCTTY;
 	if (flags & O_NONBLOCK) f |= O_NONBLOCK;     // (a named pipe: the open itself does not wait)
+	if ((flags & O_CREAT) && (flags & O_EXCL)) f |= O_EXCL;     // (asked again below: an older system does not)
 	if (flags & O_PATH) f |= O_PATH | BANANA_O_READ;     // (a pipe or a socket: only its name)
 	banana_stat_t st;
 	int there = __banana->stat(path, &st) == 0;
@@ -466,10 +467,12 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 	if (!(flags & MAP_ANONYMOUS)) {
 		if (fd < 0)
 			return EBADF;
-		// a memory file (memfd_create), shared: the same pages as every
-		// other mapping of it
-		if ((flags & MAP_SHARED) && !(flags & MAP_FIXED) && BANANA_HAS(__banana, vm_map_fd)) {
-			long r = __banana->vm_map_fd(hint, size, prot_of(prot), 0, fd, (unsigned long long)offset);
+		// shared, a file or a memory file (memfd_create): the same pages as
+		// every other mapping of it, and what is written there is the
+		// file's (the 2: MAP_FD_SHARED, kernel/app.c; an older system
+		// maps memory files only: -19 for a file to be written)
+		if ((flags & MAP_SHARED) && BANANA_HAS(__banana, vm_map_fd)) {
+			long r = __banana->vm_map_fd(hint, size, prot_of(prot), bf | 2, fd, (unsigned long long)offset);
 			if (r > 0) {
 				*window = (void *)r;
 				return 0;
@@ -511,6 +514,21 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 		*window = p;
 		return 0;
 	}
+	// memory to share with the processes forked from here on: a memory file
+	// nobody else can name (where there is no room for one: this process's)
+	if ((flags & MAP_SHARED) && size && size <= (512u << 20) && !(prot & PROT_EXEC) && BANANA_HAS(__banana, vm_map_fd)) {
+		int sfd;
+		if (!sysdep<MemfdCreate>("shared", 0, &sfd)) {
+			long r = -1;
+			if (!sysdep<Ftruncate>(sfd, size))
+				r = __banana->vm_map_fd(hint, size, prot_of(prot), bf | 2, sfd, 0);
+			__banana->close(sfd);
+			if (r > 0) {
+				*window = (void *)r;
+				return 0;
+			}
+		}
+	}
 	void *p = __banana->vm_map(hint, size, prot_of(prot), bf);
 	if (!p && (flags & MAP_FIXED)) {
 		// over what is mapped there (a reservation dlopen made, as Linux
@@ -529,7 +547,8 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 }
 
 int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
-	return __banana->vm_protect(pointer, size, prot_of(prot)) == 0 ? 0 : ENOMEM;
+	int r = __banana->vm_protect(pointer, size, prot_of(prot));
+	return r == 0 ? 0 : r == -13 ? EACCES : ENOMEM;     // (a file mapped shared that may not be written)
 }
 
 // the system does not say which pages are in memory: every one counts as

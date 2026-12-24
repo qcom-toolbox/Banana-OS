@@ -72,6 +72,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "kfile.h"
 #include "filelock.h"
 #include "kshm.h"
+#include "fshare.h"
 #include "kunix.h"
 #include "pty.h"
 #include "vcons.h"
@@ -478,10 +479,15 @@ static int own_str(app_proc_t* p, const char* s) {
  * 64-bit: reserved addresses, pages on first touch, protection (uvm.h).
  * 32-bit: no region of its own - zeroed app memory, protection ignored. */
 
+#ifdef __x86_64__
+static int in_uvm(uint64_t v) { return v >= UVM_BASE && v - UVM_BASE < UVM_SIZE; }
+#endif
 static void* a_vm_map(void* addr, unsigned long len, int prot, int flags) {
     app_proc_t* p = cur();
     if (!p || !len) return NULL;
 #ifdef __x86_64__
+    /* (over a file or shared memory mapped there: that mapping ends) */
+    if ((flags & UVM_FIXED) && kshm_unmap(p->us, (uintptr_t)addr, len) > 0 && cpu_id() == 0) fshare_idle();
     return (void*)uvm_map(p->us, p->mem, (uintptr_t)addr, len, prot, flags);
 #else
     (void)prot;
@@ -502,7 +508,9 @@ static int a_vm_unmap(void* addr, unsigned long len) {
     if (!p || !addr) return -1;
 #ifdef __x86_64__
     int shm = kshm_unmap(p->us, (uintptr_t)addr, len);     /* (memory files' pages: theirs, let go) */
+    if (shm < 0) return -1;
     int r = uvm_unmap(p->us, p->mem, (uintptr_t)addr, len);
+    if (shm && cpu_id() == 0) fshare_idle();               /* (a file's: here, syscall_here sends it home) */
     return shm ? 0 : r;
 #else
     if (!umem_owns(p->mem, addr, len)) return -1;
@@ -521,6 +529,8 @@ static int a_vm_protect(void* addr, unsigned long len, int prot) {
      * writable; with no-execute it runs only once made so (PROT_EXEC: a JIT) */
     if (umem_owns(p->mem, addr, len ? len : 1))
         return uspace_exec(p->us, (uintptr_t)addr, len ? len : 1, (prot & UVM_EXEC) != 0) == 0 ? 0 : -1;
+    int shm = kshm_protect(p->us, (uintptr_t)addr, len, prot);
+    if (shm) return shm > 0 ? 0 : shm;
     return uvm_protect(p->us, (uintptr_t)addr, len, prot);
 #else
     (void)prot;
@@ -1094,12 +1104,15 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     return fd < 0 ? -24 : fd;
 }
 
+#define L_O_EXCL 0x80                     /* (Linux O_EXCL, with BANANA_O_CREATE) */
 static int fifo_open(app_proc_t* p, int idx, int flags);
 static int a_open(const char* path, int flags) {
     app_proc_t* p = cur();
     if (!p || !path || !*path) return -1;
     if (p->web_restricted && (p->web_restricted != 2 || !gpu_path_ok(path, flags))) return -13;
     if (!strncmp(path, "/dev/", 5)) return dev_open(p, path, flags);   /* (-errno) */
+    /* (asked here too: two programs making one lock file at the same moment) */
+    if ((flags & BANANA_O_CREATE) && (flags & L_O_EXCL) && fs_name_used(path)) return -17;
     {   /* /proc: made now (kernel/procfs.c) */
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) return proc_open(p, pp, flags, 0);
@@ -1451,6 +1464,10 @@ static int a_fd_sync(int fd) {
     HOLD(f, fd);
     if (!f) return -9;                                  /* EBADF */
     int mnt;
+#ifdef __x86_64__
+    if (f->type == KF_SHM) return 0;
+    if (fshare_sync() != 0) return -5;                  /* (what programs wrote to files mapped shared: into them first) */
+#endif
     if (f->type == KF_FILE) {
         fs_file_t* ff = fs_file_info(f->fidx);
         if (!ff || !ff->used) return -9;
@@ -1880,19 +1897,36 @@ static long map_file_shared(app_proc_t* p, kfile_t* f, uintptr_t addr, unsigned 
 }
 #endif
 
+/* vm_map_fd's flags: MAP_FIXED, and MAP_SHARED (what is written there is the
+ * file's; before, a file was mapped read-only and private only) */
+#define MAP_FD_SHARED 2
 static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int fd, unsigned long long off) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
     if (!p || !len) return -22;
     HOLD(f, fd);
     if (!f) return -9;
-    if (f->type == KF_FILE) return map_file_shared(p, f, (uintptr_t)addr, len, prot, flags, off);
-    if (f->type != KF_SHM) return -19;                 /* ENODEV: the caller copies the file in */
-    if ((flags & UVM_FIXED) || (addr && 0)) return -22; /* (a place of its own only) */
-    if ((prot & UVM_WRITE) && !(f->flags & KF_WRITE)) return -13;
-    if (prot & UVM_EXEC) return -1;                    /* EPERM: no code from a memory file */
-    if ((prot & UVM_WRITE) && (kshm_seals(f->shm) & KSHM_SEAL_WRITE)) return -1;   /* EPERM: sealed */
-    uintptr_t a = kshm_map(f->shm, p->us, off, len, prot ? prot : UVM_READ);
+    /* a file mapped shared by who may write it, or while somebody else has it
+     * mapped so: the very pages (kernel/fshare.c). Only to be read, by a
+     * descriptor that may not write: its pages as they are now, copy-on-write */
+    int shared = f->type == KF_SHM || (f->type == KF_FILE && (flags & MAP_FD_SHARED) && !p->web_restricted &&
+                                       ((prot & UVM_WRITE) || (f->flags & KF_WRITE) || fshare_has(f->fidx)));
+    if (f->type == KF_FILE && !shared) return map_file_shared(p, f, (uintptr_t)addr, len, prot, flags, off);
+    if (!shared) return -19;                           /* ENODEV: the caller copies the file in */
+    if (!(f->flags & KF_READ) || ((prot & UVM_WRITE) && !(f->flags & KF_WRITE))) return -13;
+    if (prot & UVM_EXEC) return f->type == KF_SHM ? -1 : -19;     /* EPERM: no code from a memory file */
+    if (f->type == KF_SHM && (prot & UVM_WRITE) && (kshm_seals(f->shm) & KSHM_SEAL_WRITE)) return -1;   /* EPERM: sealed */
+    uintptr_t at = 0;
+    if (flags & UVM_FIXED) {
+        at = (uintptr_t)addr;
+        if (!at || (at & 4095) || !in_uvm(at)) return -22;
+        if (kshm_unmap(p->us, at, len) < 0) return -12;
+        uvm_unmap(p->us, p->mem, at, len);
+    }
+    int ro = !(f->flags & KF_WRITE);
+    if (f->type == KF_FILE) return fshare_map(p->us, f->fidx, at, off, len, prot, ro);
+    uintptr_t a = kshm_map_at(f->shm, p->us, at, off, len, prot);
+    if (a && ro) kshm_readonly(p->us, a);
     return a ? (long)a : -12;
 #else
     (void)addr; (void)len; (void)prot; (void)flags; (void)fd; (void)off;
@@ -2168,9 +2202,52 @@ static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t siz
     procfs_owner(pp, &u->uid, &u->gid);
 }
 
+#ifdef __x86_64__
+/* /dev/shm: the shared memory that has a name (kernel/fshare.c) */
+#define SHM_DEV 0xFFFDu
+/* what path names there ("": the folder), NULL: not there */
+static const char* shm_name(const char* path) {
+    if (strncmp(path, "/dev/shm", 8) || (path[8] && path[8] != '/')) return NULL;
+    const char* c = path + 8;
+    while (*c == '/' || (*c == '.' && (!c[1] || c[1] == '/'))) c++;
+    return c;
+}
+static void shm_dir_stat(banana_ustat_t* u) {
+    memset(u, 0, sizeof(*u));
+    u->mode = 0041777u;
+    u->nlink = 2;
+    u->ino = 1;
+    u->dev = SHM_DEV;
+    u->atime = u->mtime = u->ctime = rtc_now_utc();
+}
+static void shm_stat(banana_ustat_t* u, const shmname_t* st) {
+    memset(u, 0, sizeof(*u));
+    u->mode = 0100000u | st->mode;
+    u->uid = st->uid;
+    u->gid = st->gid;
+    u->nlink = 1;
+    u->size = st->size;
+    u->ino = kf_ino(st->s);
+    u->dev = SHM_DEV;
+    u->atime = u->mtime = u->ctime = st->mtime;
+}
+#endif
+
 static int a_fs_fdstat(int fd, banana_ustat_t* u);
 static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
     if (!path || !u || !uok(u, sizeof(*u))) return -14;
+#ifdef __x86_64__
+    const char* sn = shm_name(path);
+    if (sn && !*sn) { shm_dir_stat(u); return 0; }
+    if (sn && !strcmp(sn, "..")) return a_fs_ustat("/dev", 1, u);
+    if (sn) {
+        shmname_t st;
+        int rc = shmname_stat(sn, &st);
+        if (rc) return rc;
+        shm_stat(u, &st);
+        return 0;
+    }
+#endif
     {
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
@@ -2211,6 +2288,8 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     if (h->type == KF_MEM) { proc_ustat(u, "mem", 1, h->mem_len); u->ino = kf_ino(h); return 0; }
 #ifdef __x86_64__
     if (h->type == KF_SHM) {                           /* (a memory file: a file of its own, the caller's) */
+        shmname_t st;
+        if (shmname_of(h->shm, &st)) { shm_stat(u, &st); return 0; }
         proc_ustat(u, "memfd", 1, (uint32_t)kshm_size(h->shm));
         u->mode = 0100600u;
         u->uid = cur() ? cur()->cred.uid : 0;
@@ -2224,6 +2303,9 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
         proc_ustat(u, h->path, 2, 0);
         return 0;
     }
+#ifdef __x86_64__
+    if (h->type == KF_DIR && !strcmp(h->path, "/dev/shm")) { shm_dir_stat(u); return 0; }
+#endif
     if (h->type == KF_DIR) {
         fs_stat_t ds;
         if (fs_stat(h->path, 1, &ds) != 0) return -2;
@@ -2377,6 +2459,10 @@ static int a_fs_link(const char* oldpath, const char* newpath) {
 
 static int a_fs_unlink(const char* path, int dir) {
     if (!path || !*path) return -2;
+#ifdef __x86_64__
+    const char* sn = shm_name(path);
+    if (sn && *sn) return dir ? -20 : cur() ? shmname_unlink(sn, cur()->cred.uid) : -1;
+#endif
     fs_stat_t st;
     char p[FS_PATH_LEN];                                                  /* (a slash at the end: not through a link) */
     kstrlcpy(p, path, sizeof(p));
@@ -2465,6 +2551,18 @@ static int dir_read_in(kfile_t* f) {
             if (!(at = (char*)kmalloc(need))) return -12;
         }
     }
+#ifdef __x86_64__
+    if (!strcmp(f->path, "/dev/shm")) {
+        for (int pass = 0; pass < 2; pass++) {
+            uint32_t pos = dent_put(at, dent_put(at, 0, ".", 1, 4), "..", 1, 4);
+            shmname_t st;
+            const char* nm;
+            for (int i = 0; (nm = shmname_next(&i, &st)) != NULL; ) pos = dent_put(at, pos, nm, kf_ino(st.s), 8);
+            if (at) { f->mem = at; f->mem_len = pos; return 0; }
+            if (!(at = (char*)kmalloc(pos))) return -12;
+        }
+    }
+#endif
     int d = fs_find_dir(f->path), up;
     if (d < 0) return -2;
     char parent[FS_PATH_LEN];
@@ -2540,7 +2638,8 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (h && h->type == KF_DIR && what == 7) return dir_seek(h, a);
 #ifdef __x86_64__
     if (h && h->type == KF_SHM) {
-        if (what != 5) return what >= 1 && what <= 4 ? 0 : -22;      /* (its mode, owner, times: none to keep) */
+        if (what == 1) shmname_chmod(h->shm, (uint32_t)a, cur() ? cur()->cred.uid : ~0u);
+        if (what != 5) return what >= 1 && what <= 4 ? 0 : -22;      /* (its owner, times: none to keep) */
         if (!(h->flags & KF_WRITE) || a < 0) return -22;
         return kshm_resize(h->shm, (uint64_t)a);
     }
@@ -2756,6 +2855,23 @@ static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
  * of it), or /proc; the figures df shows */
 static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     if (!path || !o || !uok(o, sizeof(*o))) return -14;
+#ifdef __x86_64__
+    const char* sn = shm_name(path);
+    if (sn && strcmp(sn, "..")) {                           /* /dev/shm: in memory */
+        shmname_t st;
+        int rc = *sn ? shmname_stat(sn, &st) : 0;
+        if (rc) return rc;
+        meminfo_t mi;
+        meminfo_get(&mi);
+        memset(o, 0, sizeof(*o));
+        o->type = 0x01021994u;                              /* TMPFS_MAGIC */
+        o->bsize = 4096;
+        o->namelen = 255;
+        o->blocks = mi.total_kb / 4;
+        o->bfree = o->bavail = mi.free_kb / 4;
+        return 0;
+    }
+#endif
     banana_stat_t st;
     if (a_stat(path, &st) != 0) return not_there(path, -2);
     char abs[FS_PATH_LEN * 2];
@@ -4528,6 +4644,22 @@ uspace_t* app_user_space(void) {
 /* wait / wake: a thread sleeps while *addr == expected, until another one
  * changes it and calls wake (or the timeout passes) - what the SDK builds
  * condition variables and semaphores on */
+/* The word is known by its address - in memory that other processes may have
+ * too (mmap MAP_SHARED), where each has an address of its own for it, by the
+ * page's own */
+static volatile int* wait_key(app_proc_t* p, volatile int* addr) {
+#ifdef __x86_64__
+    int shared = 0;
+    if (in_uvm((uintptr_t)addr)) {
+        volatile int* w = uvm_int_now(p->us, (uintptr_t)addr, &shared);
+        if (w && shared) return w;
+    }
+#else
+    (void)p;
+#endif
+    return addr;
+}
+
 #define WAITERS 256
 static struct { volatile int* addr; int pid; } g_waiters[WAITERS];
 
@@ -4541,6 +4673,7 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
     app_proc_t* p = cur();
     if (!p || !addr) return -1;
     uint32_t end = timer_ms_exact() + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
+    volatile int* key = wait_key(p, addr);
     breathe(p, 1);                          /* paints, notices Ctrl+C / End task (may not return) */
     for (;;) {
         /* woken: straight back to the app (breathing first would yield) */
@@ -4559,7 +4692,7 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
             int32_t left = (int32_t)(end - timer_ms());
             if (left < (int32_t)nap) nap = left > 0 ? (uint32_t)left : 1;
         }
-        int slot = waiter_add(addr);
+        int slot = waiter_add(key);
         task_sleep_if(addr, expected, slot >= 0 ? nap : 1);
         if (slot >= 0) g_waiters[slot].addr = NULL;
     }
@@ -4567,6 +4700,8 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
 
 static int a_wake(volatile int* addr, int count) {
     int n = 0;
+    app_proc_t* p = cur();
+    if (p) addr = wait_key(p, addr);
     __sync_synchronize();                   /* (the caller's change to the word first: task_sleep_if) */
     for (int i = 0; i < WAITERS; i++) {
         if (g_waiters[i].addr != addr) continue;
@@ -5282,7 +5417,6 @@ static int web_syscall_allowed(uint64_t slot) {
     default: return 0;
     }
 }
-static int in_uvm(uint64_t v) { return v >= UVM_BASE && v - UVM_BASE < UVM_SIZE; }
 
 /* ── a call's typed pointers into the mapped region, on another core ──
  * copied into this core's buffer before the call (only if every page is
@@ -5367,7 +5501,8 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         r->rdx = (uint64_t)(int64_t)left;
         if (p->exit_req || p->kill_req) return 0;
         /* (looked up each time: while it was parked the page may have gone) */
-        volatile int* w = in_uvm(a[0]) ? uvm_int_now(p->us, (uintptr_t)a[0]) : (volatile int*)(uintptr_t)a[0];
+        int shared = 0;
+        volatile int* w = in_uvm(a[0]) ? uvm_int_now(p->us, (uintptr_t)a[0], &shared) : (volatile int*)(uintptr_t)a[0];
         if (!w) return 0;
         /* the value changed already: nothing to wait for */
         if (*w != (int)a[1]) { r->rax = 0; return 1; }
@@ -5375,7 +5510,7 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         /* it sleeps here, on this core (a signal for it: the boot core
          * delivers that first) */
         if (sig_waiting(p)) return 0;
-        int rc = task_park((volatile int*)(uintptr_t)a[0], w, (int)a[1], left);
+        int rc = task_park(shared ? w : (volatile int*)(uintptr_t)a[0], w, (int)a[1], left);
         if (rc < 0) return 0;
         if (rc == 1 && to > 0 && !timer_passed(end)) continue;   /* (timed out by the tick: the rest) */
         if (rc != 2) { r->rax = (uint64_t)rc; return 1; }
@@ -5564,6 +5699,7 @@ static int syscall_here(sysframe_t* r) {
     for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++)
         if (in_uvm(a[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
     if (g_local[slot] == LOCAL_WAIT) return wait_here(p, r, a);
+    if ((slot == API_SLOT(vm_unmap) || (slot == API_SLOT(vm_map) && (a[3] & UVM_FIXED))) && kshm_tracked_at(p->us, (uintptr_t)a[0], a[1])) return 0;
     here_buf_t hb;
     if (!here_in(p, &g_spec[slot], a, &hb)) return 0;
     int done = call_here(p, slot, r, a);
@@ -5595,7 +5731,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
          * there, an older program's /home/banana - goes home first */
         const char* path = (const char*)(uintptr_t)a[0];
         char pp[FS_PATH_LEN];
-        if (!path || !p->modern || procfs_path(path, pp, sizeof(pp))) return 0;
+        if (!path || !p->modern || procfs_path(path, pp, sizeof(pp)) || shm_name(path)) return 0;
         const fs_cred_t* oc = fs_cred_swap(&p->cred);
         int done = 0;
         if (slot == API_SLOT(fs_ustat)) {
@@ -6522,9 +6658,11 @@ static void exec_switch(app_proc_t* p) {
     appwin_close_owner(p->id);              /* (their pictures were the old program's memory) */
     webview_close_owner(p->id);
     bview_close_owner(p->id);
+    kshm_leaving(p->old_us);
     umem_destroy(p->old_mem);
     uspace_destroy(p->old_us);
     kshm_release(p->old_us);                /* (its memory files' mappings) */
+    fshare_idle();
     p->old_mem = NULL;
     p->old_us = NULL;
 }
@@ -6593,6 +6731,7 @@ static int a_proc_fork(void) {
             if (!app_vm_fault(zsw, 0, 1, 1)) { rc = -12; break; }    /* (compressed away: back in, then again) */
         }
     }
+    if (rc == 0 && kshm_fork(p->us, c->us)) rc = -12;     /* (what is mapped shared stays shared) */
     int pid = rc == 0 ? task_create(c->name, fork_entry) : -1;
     if (pid < 0) {
         teardown(c);
@@ -7105,6 +7244,27 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         return pts_open(p, t, flags | (p->ctty ? BANANA_O_NOCTTY : 0));
     }
 #ifdef __x86_64__
+    const char* sn = shm_name(path);
+    if (sn && !*sn) {                                    /* (the folder: ls /dev/shm) */
+        if (flags & (BANANA_O_WRITE | BANANA_O_TRUNC | BANANA_O_APPEND)) return -21;
+        kfile_t* d = kfile_new(KF_DIR, KF_READ);
+        char* ap = (char*)kmalloc(16);
+        if (!d || !ap) { kfree(ap); kfile_put(d); return -12; }
+        kstrlcpy(ap, "/dev/shm", 16);
+        d->path = ap;
+        return fd_install(p, d, 0, (flags & L_O_CLOEXEC) != 0);
+    }
+    if (sn) {                                            /* shared memory by name (shm_open, sem_open) */
+        int how = (flags & BANANA_O_READ ? 1 : 0) | (flags & (BANANA_O_WRITE | BANANA_O_APPEND) ? 2 : 0);
+        int lf = (flags & BANANA_O_CREATE ? 0100 : 0) | (flags & L_O_EXCL ? 0200 : 0) | (flags & BANANA_O_TRUNC ? 01000 : 0);
+        kshm_t* s = NULL;
+        int rc = shmname_open(sn, lf, 0644, p->cred.uid, p->cred.gid, how, &s);
+        if (rc) return rc;
+        kfile_t* f = kfile_new(KF_SHM, (how & 1 ? KF_READ : 0) | (how & 2 ? KF_WRITE : 0));
+        if (!f) { kshm_put(s); return -12; }
+        f->shm = s;
+        return fd_install(p, f, 0, (flags & L_O_CLOEXEC) != 0);
+    }
     if (!strncmp(n, "usb/android", 11) && n[11] >= '0' && n[11] <= '9' && !n[12]) {      /* a phone (adb, fastboot): root, or who sits at the computer */
         if (p->cred.uid != UID_ROOT && p->cred.uid != session_uid()) return -13;
         int h = adbdev_claim(n[11] - '0');
@@ -7971,6 +8131,7 @@ static void discard(app_proc_t* p) {
     p->kstack = NULL;
 #ifdef __x86_64__
     uspace_t* gone_us = p->us;
+    kshm_leaving(gone_us);
 #endif
     if(p->web_restricted){
         /* mmap commitments share p->mem's quota: release their pages first. */
@@ -7982,6 +8143,7 @@ static void discard(app_proc_t* p) {
     }
 #ifdef __x86_64__
     kshm_release(gone_us);                     /* (its memory files' mappings: their pages let go) */
+    fshare_idle();
 #endif
     p->mem = NULL;
     p->us = NULL;
@@ -8008,9 +8170,11 @@ static void teardown(app_proc_t* p) {
     discard(p);
     pid_clear(p->pid, p->id);
 #ifdef __x86_64__
+    kshm_leaving(p->old_us);
     umem_destroy(p->old_mem);              /* (an execve that never ran its program) */
     uspace_destroy(p->old_us);
     kshm_release(p->old_us);
+    fshare_idle();
     p->old_mem = NULL;
     p->old_us = NULL;
     kfree(p->fork_frame);

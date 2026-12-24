@@ -110,6 +110,17 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void
 	return 0;
 }
 
+// The system numbers a process's threads from 0, the main thread. mlibc's
+// ids (pthread mutexes keep their owner's, in 30 bits, also in memory that
+// processes share): the main thread's is the process id, the others' hold it
+// too, over the thread's number - unlike any process id
+static pid_t tid_of(int id) {
+	int pid = __banana->app_id();
+	if (pid < 1)
+		pid = 1;                        // (a web page process may not ask, and shares no memory)
+	return id ? 0x20000000 | (pid & 0xFFFFF) << 9 | (id & 511) : pid;
+}
+
 int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 	(void)tcb;
 	auto w = static_cast<StartWords *>(stack);
@@ -121,7 +132,7 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 		return EAGAIN;
 	// mlibc joins through the thread's own memory (didExit), not the system
 	__banana->thread_detach(id);
-	*pid_out = id + 0x20000000;          // (as GetTid: unlike any process id)
+	*pid_out = tid_of(id);
 	return 0;
 }
 
@@ -130,15 +141,14 @@ void Sysdeps<ThreadExit>::operator()() {
 	__builtin_trap();
 }
 
-// a signal to one thread: tid as GetTid gives it (the process id: the main
-// thread, 0 to the system; the others moved past every process id)
+// a signal to one thread: tid as GetTid gives it
 int Sysdeps<Tgkill>::operator()(int tgid, int tid, int sig) {
 	if (tgid != __banana->app_id())
 		return ESRCH;
 	if (sig < 0 || sig > 64)
 		return EINVAL;
-	int id = tid == __banana->app_id() ? 0 : tid - 0x20000000;
-	if (id < 0)
+	int id = tid == tid_of(0) ? 0 : tid & 511;
+	if (tid != tid_of(id))
 		return ESRCH;
 	if (!BANANA_HAS(__banana, sig_send))
 		return ENOSYS;
@@ -148,10 +158,7 @@ int Sysdeps<Tgkill>::operator()(int tgid, int tid, int sig) {
 }
 
 pid_t Sysdeps<GetTid>::operator()() {
-	// the main thread is 0 to the system and mlibc wants a nonzero id: it
-	// gets the process id, the others theirs moved past every process id
-	int id = __banana->thread_id();
-	return id ? id + 0x20000000 : __banana->app_id();
+	return tid_of(__banana->thread_id());
 }
 
 // the main thread's stack (pthread_getattr_np), as the kernel laid it out

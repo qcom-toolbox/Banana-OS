@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
 #include <sys/uio.h>
@@ -211,7 +212,17 @@ int Sysdeps<Mlock>::operator()(const void *, size_t) { return 0; }
 int Sysdeps<Munlock>::operator()(const void *, size_t) { return 0; }
 int Sysdeps<Mlockall>::operator()(int) { return 0; }
 int Sysdeps<Munlockall>::operator()() { return 0; }
-int Sysdeps<Msync>::operator()(void *, size_t, int) { return 0; }
+// what was written to files mapped shared: into them, and onto the disk
+int Sysdeps<Msync>::operator()(void *addr, size_t, int flags) {
+	if ((uintptr_t)addr & 4095 || (flags & ~(MS_ASYNC | MS_SYNC | MS_INVALIDATE)) || (flags & (MS_ASYNC | MS_SYNC)) == (MS_ASYNC | MS_SYNC))
+		return EINVAL;
+	int fd;
+	if (!(flags & MS_SYNC) || sysdep<Open>("/", O_RDONLY | O_DIRECTORY, 0, &fd))
+		return 0;
+	int e = sysdep<Fsync>(fd);
+	sysdep<Close>(fd);
+	return e == EIO ? EIO : 0;
+}
 
 // -- terminals
 

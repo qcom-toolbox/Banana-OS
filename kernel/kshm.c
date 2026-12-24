@@ -16,14 +16,18 @@ struct kshm {
     int          maps;                 /* mappings of it now (kshm_map - kshm_unmap / release) */
     int          wmaps;                /* ... of them writable (no KSHM_SEAL_WRITE while there are) */
     int          seals;                /* KSHM_SEAL_* */
+    uint8_t*     dirty;                /* (kshm_track: a file's) which pages were written */
+    uint32_t     tracked;              /* ... room in it */
     void*        block;                /* (kshm_wrap: the pages are this block's, */
     void         (*gone)(void*);       /*  given back with this) */
     char         name[32];
 };
 
 #define MAPS 2048
-typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages, first; uint64_t frame0; kshm_t* s; int w; } map_t;
+/* (w: writable, or was; ro: may not be made so; gone: its space's tables are going) */
+typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages, first; kshm_t* s; uint8_t w, ro, gone; } map_t;
 static map_t g_map[MAPS];
+static volatile int g_top;             /* none used from here on */
 static spinlock_t g_map_lock;
 static volatile uint64_t g_total;      /* bytes of pages all memory files hold */
 
@@ -65,6 +69,7 @@ void kshm_put(kshm_t* s) {
     else for (uint32_t i = 0; i < s->pages; i++) upage_free((void*)(uintptr_t)s->phys[i]);
     __sync_fetch_and_sub(&g_total, (uint64_t)s->pages * 4096u);
     kfree(s->phys);
+    kfree(s->dirty);
     kfree(s);
 }
 
@@ -197,7 +202,30 @@ long kshm_write(kshm_t* s, uint64_t pos, const void* buf, unsigned long n) {
     return copy(s, pos, (void*)buf, n, 1);
 }
 
-uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot) {
+/* a place in g_map for m: 0, or -1 (full) */
+static int map_note(map_t m) {
+    int rc = -1;
+    uintptr_t fl = spin_lock_irq(&g_map_lock);
+    for (int i = 0; i < MAPS; i++) {
+        if (g_map[i].s) continue;
+        g_map[i] = m;
+        if (i >= g_top) g_top = i + 1;
+        rc = 0;
+        break;
+    }
+    spin_unlock_irq(&g_map_lock, fl);
+    return rc;
+}
+
+/* one mapping more or fewer of s */
+static void count(kshm_t* s, int maps, int w) {
+    uintptr_t fl = spin_lock_irq(&s->lock);
+    s->maps += maps;
+    s->wmaps += w;
+    spin_unlock_irq(&s->lock, fl);
+}
+
+uintptr_t kshm_map_at(kshm_t* s, uspace_t* us, uintptr_t at, uint64_t off, uint64_t len, int prot) {
     if (!s || !us || !len || (off & 4095)) return 0;
     uint64_t pages64 = (len + 4095) / 4096, first64 = off / 4096;
     uintptr_t fl = spin_lock_irq(&s->lock);
@@ -207,8 +235,6 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
     uint32_t first = (uint32_t)first64, pages = (uint32_t)pages64;
     s->maps++;                                       /* (its pages stay while it is being mapped) */
     s->wmaps += w;
-    uint64_t* frames = s->phys + first;
-    uint64_t frame0 = frames[0];
     spin_unlock_irq(&s->lock, fl);
     /* (a copy of the list: phys[] may be moved by a growth meanwhile) */
     uint64_t* list = (uint64_t*)kmalloc(sizeof(uint64_t) * pages);
@@ -217,36 +243,21 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
         fl = spin_lock_irq(&s->lock);
         memcpy(list, s->phys + first, sizeof(uint64_t) * pages);
         spin_unlock_irq(&s->lock, fl);
-        a = uvm_map_frames(us, list, pages, prot & (UVM_READ | UVM_WRITE), 0);
+        a = uvm_map_frames_at(us, at, list, pages, prot & (UVM_READ | UVM_WRITE), 0);
+        if (a && map_note((map_t){ us, a, pages, first, s, w, 0, 0 })) { uvm_unmap_frames(us, a, pages, list[0]); a = 0; }
         kfree(list);
     }
-    int slot = -1;
-    if (a) {
-        fl = spin_lock_irq(&g_map_lock);
-        for (int i = 0; i < MAPS && slot < 0; i++)
-            if (!g_map[i].s) {
-                slot = i;
-                g_map[i] = (map_t){ us, a, pages, first, frame0, s, w };
-            }
-        spin_unlock_irq(&g_map_lock, fl);
-        if (slot < 0) { uvm_unmap_frames(us, a, pages, frame0); a = 0; }
-    }
-    if (!a) {
-        fl = spin_lock_irq(&s->lock);
-        s->maps--;
-        s->wmaps -= w;
-        spin_unlock_irq(&s->lock, fl);
-        return 0;
-    }
+    if (!a) { count(s, -1, -w); return 0; }
     kshm_ref(s);                                      /* (the mapping's own reference) */
     return a;
 }
+uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot) { return kshm_map_at(s, us, 0, off, len, prot); }
 
 kshm_t* kshm_at(uspace_t* us, uintptr_t addr, uint64_t len, uint64_t* off) {
     kshm_t* s = NULL;
     if (!us || !len || addr + len < addr) return NULL;
     uintptr_t fl = spin_lock_irq(&g_map_lock);
-    for (int i = 0; i < MAPS && !s; i++) {
+    for (int i = 0; i < g_top && !s; i++) {
         if (!g_map[i].s || g_map[i].us != us || addr < g_map[i].addr || addr + len > g_map[i].addr + (uintptr_t)g_map[i].pages * 4096u) continue;
         s = g_map[i].s;
         *off = (uint64_t)g_map[i].first * 4096u + (addr - g_map[i].addr);
@@ -256,43 +267,174 @@ kshm_t* kshm_at(uspace_t* us, uintptr_t addr, uint64_t len, uint64_t* off) {
     return s;
 }
 
-/* a mapping let go: out of us's tables if it is still there (unmap), its reference dropped */
+/* us's next mapping from the i-th place on that touches [lo, hi): its place,
+ * -1 if none. ref: with a reference of its own to the memory file */
+static int next_map(uspace_t* us, uintptr_t lo, uintptr_t hi, int i, map_t* out, int ref) {
+    uintptr_t fl = spin_lock_irq(&g_map_lock);
+    int top = g_top;
+    for (; i < top; i++) {
+        const map_t* m = &g_map[i];
+        if (m->s && m->us == us && m->addr < hi && m->addr + (uintptr_t)m->pages * 4096u > lo) { *out = *m; break; }
+    }
+    if (i < top && ref) kshm_ref(out->s);
+    spin_unlock_irq(&g_map_lock, fl);
+    return i < top ? i : -1;
+}
+
+/* what [lo, hi) covers of one of us's mappings, taken off the list: *out, a
+ * mapping of its own from here on (let_go ends it); what stays before and
+ * after it goes on. 1, 0: none there, -1: no room for the second */
+static int take(uspace_t* us, uintptr_t lo, uintptr_t hi, map_t* out) {
+    int rc = 0;
+    uintptr_t fl = spin_lock_irq(&g_map_lock);
+    for (int i = 0; i < g_top && !rc; i++) {
+        map_t m = g_map[i];
+        uintptr_t end = m.addr + (uintptr_t)m.pages * 4096u;
+        if (!m.s || m.us != us || m.addr >= hi || end <= lo) continue;
+        uint32_t from = lo > m.addr ? (uint32_t)((lo - m.addr) / 4096u) : 0;
+        uint32_t upto = hi < end ? (uint32_t)((hi - m.addr) / 4096u) : m.pages;
+        map_t rest = m;
+        rest.addr += (uintptr_t)upto * 4096u;
+        rest.first += upto;
+        rest.pages -= upto;
+        if (from && rest.pages) {
+            int k = 0;
+            while (k < MAPS && g_map[k].s) k++;
+            if (k == MAPS) { rc = -1; break; }
+            g_map[k] = rest;
+            if (k >= g_top) g_top = k + 1;
+            kshm_ref(m.s);
+            count(m.s, 1, m.w);
+        }
+        if (from) g_map[i].pages = from;
+        else if (rest.pages) g_map[i] = rest;
+        else {
+            g_map[i].s = NULL;
+            while (g_top && !g_map[g_top - 1].s) g_top--;
+        }
+        if (from || rest.pages) { kshm_ref(m.s); count(m.s, 1, m.w); }
+        *out = m;
+        out->addr += (uintptr_t)from * 4096u;
+        out->first += from;
+        out->pages = upto - from;
+        rc = 1;
+    }
+    spin_unlock_irq(&g_map_lock, fl);
+    return rc;
+}
+
+/* a mapping taken off the list goes: out of us's tables if it is still there (unmap) */
 static void let_go(map_t m, int unmap) {
-    if (unmap) uvm_unmap_frames(m.us, m.addr, m.pages, m.frame0);
-    uintptr_t fl = spin_lock_irq(&m.s->lock);
-    m.s->maps--;
-    m.s->wmaps -= m.w;
-    spin_unlock_irq(&m.s->lock, fl);
+    if (unmap) {
+        uintptr_t fl = spin_lock_irq(&m.s->lock);
+        uint64_t frame0 = m.s->phys[m.first];
+        spin_unlock_irq(&m.s->lock, fl);
+        if (m.s->dirty && m.w) uvm_written_frames(m.us, m.addr, m.pages, m.s->dirty + m.first);
+        uvm_unmap_frames(m.us, m.addr, m.pages, frame0);
+    }
+    count(m.s, -1, -m.w);
     kshm_put(m.s);
 }
 
-static int release(uspace_t* us, uintptr_t lo, uintptr_t hi, int unmap) {
-    int any = 0;
-    for (;;) {
-        map_t m = { 0 };
-        uintptr_t fl = spin_lock_irq(&g_map_lock);
-        for (int i = 0; i < MAPS; i++) {
-            if (!g_map[i].s || g_map[i].us != us) continue;
-            uintptr_t end = g_map[i].addr + (uintptr_t)g_map[i].pages * 4096u;
-            if (g_map[i].addr < lo || end > hi) continue;
-            m = g_map[i];
-            g_map[i].s = NULL;
-            break;
-        }
-        spin_unlock_irq(&g_map_lock, fl);
-        if (!m.s) return any;
-        let_go(m, unmap);
+int kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len) {
+    if (!us || !len || addr + len < addr || !g_top) return 0;
+    uintptr_t lo = addr & ~(uintptr_t)4095, hi = addr + (uintptr_t)((len + 4095) & ~4095ull);
+    int any = 0, rc;
+    for (map_t m; (rc = take(us, lo, hi, &m)) > 0; any = 1) let_go(m, 1);
+    return rc < 0 ? -1 : any;
+}
+
+int kshm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot) {
+    if (!us || !len || (addr & 4095) || addr + len < addr || !g_top) return 0;
+    uintptr_t hi = addr + (uintptr_t)((len + 4095) & ~4095ull);
+    map_t m;
+    int any = 0, w = (prot & UVM_WRITE) != 0;
+    for (int i = 0; any >= 0 && (i = next_map(us, addr, hi, i, &m, 1)) >= 0; i++) {
+        uintptr_t lo = m.addr > addr ? m.addr : addr, end = m.addr + (uintptr_t)m.pages * 4096u;
+        if (end > hi) end = hi;
         any = 1;
+        if (w && !m.w) {
+            uintptr_t fl = spin_lock_irq(&g_map_lock);
+            if (m.ro || (m.s->seals & KSHM_SEAL_WRITE)) any = -13;
+            else if (g_map[i].s == m.s && g_map[i].us == us && !g_map[i].w) { g_map[i].w = 1; count(m.s, 0, 1); }
+            spin_unlock_irq(&g_map_lock, fl);
+        }
+        if (any > 0 && uvm_protect_frames(us, lo, (uint32_t)((end - lo) / 4096u), prot)) any = -12;
+        kshm_put(m.s);
+    }
+    return any;
+}
+
+void kshm_readonly(uspace_t* us, uintptr_t addr) {
+    map_t m;
+    int i = next_map(us, addr, addr + 4096, 0, &m, 0);
+    if (i >= 0) g_map[i].ro = 1;
+}
+
+int kshm_fork(uspace_t* from, uspace_t* to) {
+    map_t m;
+    int rc = 0;
+    for (int i = 0; !rc && from && to && (i = next_map(from, 0, ~(uintptr_t)0, i, &m, 1)) >= 0; i++) {
+        if (m.s->block) { kshm_put(m.s); continue; }   /* (the screen's, a driver's: the parent's only) */
+        /* (as its pages are now: some may have been made read-only) */
+        int prot = uvm_prot_at(from, m.addr);
+        if (!kshm_map_at(m.s, to, m.addr, (uint64_t)m.first * 4096u, (uint64_t)m.pages * 4096u, (m.w ? UVM_WRITE : 0) | UVM_READ)) rc = -1;
+        else if (m.ro) kshm_readonly(to, m.addr);
+        if (!rc && prot >= 0 && (prot & (UVM_READ | UVM_WRITE)) != ((m.w ? UVM_WRITE : 0) | UVM_READ)) uvm_protect_frames(to, m.addr, m.pages, prot);
+        kshm_put(m.s);
+    }
+    return rc;
+}
+
+/* us's tables are about to go: what it wrote is noted, nobody looks there again */
+void kshm_leaving(uspace_t* us) {
+    map_t m;
+    for (int i = 0; us && (i = next_map(us, 0, ~(uintptr_t)0, i, &m, 0)) >= 0; i++) {
+        if (m.s->dirty && m.w) uvm_written_frames(us, m.addr, m.pages, m.s->dirty + m.first);
+        g_map[i].gone = 1;
     }
 }
 
-int kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len) {
-    if (!us || !len || addr + len < addr) return 0;
-    return release(us, addr, addr + (uintptr_t)((len + 4095) & ~4095ull), 1);
+void kshm_release(uspace_t* us) {
+    for (map_t m; us && take(us, 0, ~(uintptr_t)0, &m) > 0; ) let_go(m, 0);   /* (its tables are gone: nothing to take out) */
 }
 
-void kshm_release(uspace_t* us) {
-    if (us) release(us, 0, ~(uintptr_t)0, 0);       /* (its tables are gone: nothing to take out) */
+int kshm_track(kshm_t* s) {
+    if (s->tracked >= s->pages) return 0;
+    uint8_t* d = (uint8_t*)kmalloc(s->pages);
+    if (!d) return -1;
+    memset(d, 0, s->pages);
+    if (s->dirty) memcpy(d, s->dirty, s->tracked);
+    kfree(s->dirty);
+    s->dirty = d;
+    s->tracked = s->pages;
+    return 0;
+}
+
+uint8_t* kshm_written(kshm_t* s, uint32_t first, uint32_t n) {
+    if (!s->dirty) return NULL;
+    uintptr_t fl = spin_lock_irq(&g_map_lock);
+    for (int i = 0; i < g_top; i++) {
+        const map_t* m = &g_map[i];
+        if (m->s != s || !m->w || m->gone) continue;
+        uint32_t lo = m->first > first ? m->first : first;
+        uint32_t hi = m->first + m->pages < first + n ? m->first + m->pages : first + n;
+        if (lo < hi) uvm_written_frames(m->us, m->addr + (uintptr_t)(lo - m->first) * 4096u, hi - lo, s->dirty + lo);
+    }
+    spin_unlock_irq(&g_map_lock, fl);
+    return s->dirty;
+}
+
+int kshm_maps(kshm_t* s) { return s->maps; }
+
+int kshm_tracked_at(uspace_t* us, uintptr_t addr, uint64_t len) {
+    map_t m;
+    int yes = 0;
+    for (int i = 0; !yes && g_top && us && (i = next_map(us, addr, addr + len, i, &m, 1)) >= 0; i++) {
+        yes = m.s->dirty != NULL;
+        kshm_put(m.s);
+    }
+    return yes;
 }
 
 /* ── selftest ──────────────────────────────────────────────────────── */

@@ -66,6 +66,14 @@ int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint3
  * compressed or swapped, and an unmap (or the app's end) only takes them
  * out of its tables; wc: write-combining. uvm_protect refuses them. */
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc);
+/* the same at `at` (0: anywhere), which must be free: a fork's, MAP_FIXED */
+uintptr_t uvm_map_frames_at(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, int prot, int wc);
+/* new protection (UVM_READ, UVM_WRITE or none) for n such pages: 0, -1 */
+int       uvm_protect_frames(uspace_t* us, uintptr_t addr, uint32_t n, int prot);
+int       uvm_prot_at(uspace_t* us, uintptr_t addr);      /* the protection there (UVM_*), -1: not mapped */
+/* out[k] = 1 for each of the n that us has written to since it was mapped
+ * (the others' stay as they are) */
+void      uvm_written_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint8_t* out);
 /* puts n pages (kernel/upage.c's; NULL: left empty, a zero page when
  * touched) at va..va+n*4096, which must be mapped (uvm_map) and still
  * empty: one more reference each, copy-on-write as a fork's - a program's
@@ -95,10 +103,11 @@ int       uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n);
 /* for a system call on another core (interrupts off, no fault allowed):
  * n bytes at va in or out through the tables, only if every page is there
  * now (and writable: need_write / out) - 0, or -1; and the kernel's address
- * of an int there (a wait's word), or NULL (kernel/uspace.c) */
+ * of an int there (a wait's word), or NULL (kernel/uspace.c); shared (may be
+ * NULL): 1 if other processes may have that page too, at another address */
 int       uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write);
 int       uvm_copy_out_now(uspace_t* us, uintptr_t va, const void* src, uint32_t n);
-volatile int* uvm_int_now(uspace_t* us, uintptr_t va);
+volatile int* uvm_int_now(uspace_t* us, uintptr_t va, int* shared);
 
 /* fork: to (a new space, nothing mapped) gets from's ranges, every page of
  * them shared copy-on-write (read-only in both until written: uvm_fault

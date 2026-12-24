@@ -9,7 +9,7 @@
 # certificates are the package's (/apps/python/cert.pem).
 #
 # Not there: tkinter, readline (the interactive prompt has its own editor),
-# the test suite; multiprocessing has no semaphores (no sem_open here).
+# the test suite.
 # Python is built for the build machine first: the build runs it.
 #     ports/python/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
@@ -121,7 +121,7 @@ CURSES_CFLAGS="-DHAVE_NCURSESW=1 -I$D/include/ncursesw" CURSES_LIBS=-lncursesw
 PANEL_CFLAGS=$CURSES_CFLAGS PANEL_LIBS=-lpanelw
 ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
-ac_cv_posix_semaphores_enabled=no               # (no sem_open)
+ac_cv_posix_semaphores_enabled=yes
 ac_cv_broken_sem_getvalue=no
 PORT_ENV="CPPFLAGS LDFLAGS PKG_CONFIG MODULE_BUILDTYPE ZLIB_CFLAGS ZLIB_LIBS BZIP2_CFLAGS BZIP2_LIBS LIBLZMA_CFLAGS LIBLZMA_LIBS
  LIBFFI_CFLAGS LIBFFI_LIBS LIBSQLITE3_CFLAGS LIBSQLITE3_LIBS CURSES_CFLAGS CURSES_LIBS PANEL_CFLAGS PANEL_LIBS
@@ -130,7 +130,7 @@ port_configure --with-build-python="$H/inst/bin/python3.13" --with-openssl="$D" 
     --without-ensurepip --disable-test-modules --prefix=/usr
 port_make
 # every module that can be there is (configure leaves one out without a word)
-for m in _BZ2 _LZMA ZLIB _SQLITE3 _SSL _HASHLIB _CTYPES _CURSES _CURSES_PANEL _SOCKET _DECIMAL MMAP; do
+for m in _BZ2 _LZMA ZLIB _SQLITE3 _SSL _HASHLIB _CTYPES _CURSES _CURSES_PANEL _SOCKET _DECIMAL MMAP _MULTIPROCESSING _POSIXSHMEM; do
     grep -q "^MODULE_${m}_STATE=yes" Makefile || { echo "python: the module $m was left out"; exit 1; }
 done
 rm -rf inst

@@ -9519,10 +9519,25 @@ index 7e586f2..83ecafa 100644
 +	return 0;
  }
 diff --git a/options/posix/generic/semaphore.cpp b/options/posix/generic/semaphore.cpp
-index b206da5..ea6b0b2 100644
+index b206da5..d189e8f 100644
 --- a/options/posix/generic/semaphore.cpp
 +++ b/options/posix/generic/semaphore.cpp
-@@ -10,11 +10,9 @@ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 3
+@@ -1,5 +1,14 @@
+ #include <semaphore.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <pthread.h>
++#include <stdarg.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
+@@ -10,11 +19,9 @@ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 3
  static constexpr unsigned int semaphoreCountMask = static_cast<uint32_t>(1 << 31) - 1;
  
  int sem_init(sem_t *sem, int pshared, unsigned int initial_count) {
@@ -9537,7 +9552,170 @@ index b206da5..ea6b0b2 100644
  
  	if (initial_count > SEM_VALUE_MAX) {
  		errno = EINVAL;
-@@ -157,7 +155,8 @@ int sem_trywait(sem_t *sem) {
+@@ -132,14 +139,144 @@ int sem_post(sem_t *sem) {
+ 	return 0;
+ }
+ 
+-sem_t *sem_open(const char *, int, ...) {
+-	errno = ENOSYS;
+-	return SEM_FAILED;
++// Banana OS: a named semaphore is a small file of shared memory,
++// /dev/shm/sem.NAME, mapped by each process that opens it
++namespace {
++	struct OpenSem {
++		sem_t *sem;
++		dev_t dev;
++		ino_t ino;
++		int refs;
++	};
++	constexpr int maxOpenSems = 256;     // (SEM_NSEMS_MAX's least)
++	OpenSem openSems[maxOpenSems];
++	pthread_mutex_t openSemsLock = PTHREAD_MUTEX_INITIALIZER;
++
++	bool sem_path(const char *name, char (&buf)[NAME_MAX + 16]) {
++		while (*name == '/')
++			name++;
++		if (!*name || strchr(name, '/')) {
++			errno = *name ? EINVAL : ENOENT;
++			return false;
++		}
++		if (strlen(name) > NAME_MAX - 4) {
++			errno = ENAMETOOLONG;
++			return false;
++		}
++		strcpy(buf, "/dev/shm/sem.");
++		strcat(buf, name);
++		return true;
++	}
++
++	// its descriptor, the semaphore's memory in it; -1
++	int sem_file(const char *path, int flags, mode_t mode, unsigned int value) {
++		for (int tries = 0; ; tries++) {
++			if (!(flags & O_CREAT) || !(flags & O_EXCL)) {
++				int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
++				if (fd >= 0) {
++					struct stat st;
++					if (!fstat(fd, &st) && st.st_size >= (off_t)sizeof(sem_t))
++						return fd;
++					close(fd);
++					if (tries >= 1000) {       // (whoever made it never filled it in)
++						errno = EINVAL;
++						return -1;
++					}
++					struct timespec ms = {0, 1'000'000};
++					nanosleep(&ms, nullptr);
++					continue;
++				}
++				if (errno != ENOENT || !(flags & O_CREAT))
++					return -1;
++			}
++			int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode & 0666);
++			if (fd < 0) {
++				if (errno == EEXIST && !(flags & O_EXCL))
++					continue;
++				return -1;
++			}
++			sem_t fresh;
++			sem_init(&fresh, 1, value);
++			if (write(fd, &fresh, sizeof(fresh)) == (ssize_t)sizeof(fresh))
++				return fd;
++			int e = errno;
++			close(fd);
++			unlink(path);
++			errno = e;
++			return -1;
++		}
++	}
++} // namespace
++
++sem_t *sem_open(const char *name, int flags, ...) {
++	mode_t mode = 0;
++	unsigned int value = 0;
++	if (flags & O_CREAT) {
++		va_list args;
++		va_start(args, flags);
++		mode = va_arg(args, mode_t);
++		value = va_arg(args, unsigned int);
++		va_end(args);
++		if (value > SEM_VALUE_MAX) {
++			errno = EINVAL;
++			return SEM_FAILED;
++		}
++	}
++	char path[NAME_MAX + 16];
++	if (!sem_path(name, path))
++		return SEM_FAILED;
++
++	sem_t *found = SEM_FAILED;
++	pthread_mutex_lock(&openSemsLock);
++	int fd = sem_file(path, flags, mode, value);
++	struct stat st;
++	if (fd >= 0 && !fstat(fd, &st)) {
++		OpenSem *free = nullptr;
++		for (auto &o : openSems) {
++			if (o.refs && o.dev == st.st_dev && o.ino == st.st_ino) {
++				// (the same one opened again has the same address)
++				o.refs++;
++				found = o.sem;
++				break;
++			}
++			if (!o.refs && !free)
++				free = &o;
++		}
++		if (found == SEM_FAILED) {
++			void *at = MAP_FAILED;
++			if (free)
++				at = mmap(nullptr, sizeof(sem_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++			else
++				errno = EMFILE;
++			if (at != MAP_FAILED) {
++				found = static_cast<sem_t *>(at);
++				*free = {found, st.st_dev, st.st_ino, 1};
++			}
++		}
++	}
++	int e = errno;
++	if (fd >= 0)
++		close(fd);
++	errno = e;
++	pthread_mutex_unlock(&openSemsLock);
++	return found;
+ }
+ 
+-int sem_close(sem_t *) {
+-	errno = ENOSYS;
+-	return -1;
++int sem_close(sem_t *sem) {
++	int r = -1;
++	pthread_mutex_lock(&openSemsLock);
++	for (auto &o : openSems) {
++		if (!o.refs || o.sem != sem)
++			continue;
++		if (!--o.refs)
++			munmap(sem, sizeof(sem_t));
++		r = 0;
++		break;
++	}
++	pthread_mutex_unlock(&openSemsLock);
++	if (r)
++		errno = EINVAL;
++	return r;
+ }
+ 
+ int sem_getvalue(sem_t *sem, int *sval) {
+@@ -148,16 +285,17 @@ int sem_getvalue(sem_t *sem, int *sval) {
+ 	return 0;
+ }
+ 
+-int sem_unlink(const char *) {
+-	errno = ENOSYS;
+-	return -1;
++int sem_unlink(const char *name) {
++	char path[NAME_MAX + 16];
++	return sem_path(name, path) ? unlink(path) : -1;
+ }
+ 
+ int sem_trywait(sem_t *sem) {
  	while (true) {
  		auto state = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_ACQUIRE);
  

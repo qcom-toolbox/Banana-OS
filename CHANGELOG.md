@@ -4,6 +4,17 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **What a program writes to a file through `mmap(MAP_SHARED)` reaches the
+  file** (64-bit): it was lost without a word. Other programs that map or read
+  the file see it at once.
+- **Processes can share memory** (64-bit): what is mapped `MAP_SHARED` stays
+  shared after `fork`, `shm_open` and `/dev/shm` work, and so do semaphores with
+  a name (`sem_open`). A mutex or semaphore between processes wakes the one that
+  waits at once: it looked again every few milliseconds.
+- **Python's `multiprocessing`** (`Pool`, `Queue`, `Lock`, `shared_memory`):
+  Python was built without it, for want of semaphores (64-bit).
+- `open` with `O_CREAT | O_EXCL` (lock files) lets one program make the file
+  when several try at the same moment (64-bit).
 - **`ssh` knows RSA and ECDSA keys** (64-bit): it had Ed25519 only, so a server
   or a key from elsewhere could be out of reach. `ssh-keygen -t rsa` makes them.
 - **`openssl`** (64-bit), and the CA certificates where programs look for them

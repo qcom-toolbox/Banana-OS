@@ -900,11 +900,18 @@ static int cached_input(fs_file_t* f, const void* data, uint32_t len, uint32_t* 
     return 1;
 }
 
+void (*g_fs_share_read)(int idx, uint32_t off, uint32_t len);
+int  (*g_fs_share_write)(int idx, int whole);
+void (*g_fs_share_wrote)(int idx, uint32_t off, uint32_t len);
+static int share_write(int idx, int whole) { return g_fs_share_write ? g_fs_share_write(idx, whole) : 0; }
+
 static int data_write(int idx, const void* data, uint32_t len);
 /* (every name of the file sees the change) */
 int fs_write(int idx, const void* data, uint32_t len) {
     fs_pin(idx);
+    int shared = share_write(idx, 1);
     int rc = data_write(idx, data, len);
+    if (shared) g_fs_share_wrote(idx, 0, ~0u);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
@@ -964,7 +971,10 @@ static int data_append(int idx, const void* data, uint32_t len, int opened);
 static int buffered_append(int idx, const void* data, uint32_t len);
 /* (every name of the file sees the change) */
 static int append_to(int idx, const void* data, uint32_t len, int opened) {
+    int shared = share_write(idx, 0);
+    uint32_t at = shared ? fs_file_info(idx)->size : 0;
     int rc = data_append(idx, data, len, opened);
+    if (shared) g_fs_share_wrote(idx, at, len);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     return rc;
 }
@@ -1032,7 +1042,10 @@ static int write_at_to(int idx, uint32_t off, const void* data, uint32_t len, in
     /* Keep append's deliberate disk-streaming transition available. */
     if (f && f->used && off == f->size) return append_to(idx, data, len, opened);
     fs_pin(idx);
+    int shared = share_write(idx, 0);
+    uint32_t from = shared && f && f->size < off ? f->size : off;
     int rc = data_write_at(idx, off, data, len, opened);
+    if (shared) g_fs_share_wrote(idx, from, off - from + len);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
@@ -1092,7 +1105,10 @@ static int data_truncate(int idx, uint32_t size, int opened);
 /* (every name of the file sees the change) */
 static int truncate_to(int idx, uint32_t size, int opened) {
     fs_pin(idx);
+    int shared = share_write(idx, 1);
+    uint32_t was = shared ? fs_file_info(idx)->size : 0;
     int rc = data_truncate(idx, size, opened);
+    if (shared) g_fs_share_wrote(idx, was < size ? was : size, ~0u);
     if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
@@ -1570,6 +1586,7 @@ fs_file_t* fs_file_info(int idx) {
 
 fs_file_t* fs_get_file(int idx) {
     if (idx < 0 || idx >= g_fslots) return (void*)0;
+    if (g_fs_share_read) g_fs_share_read(idx, 0, ~0u);
     fs_file_t* f = &F(idx);
     if (f->used) { used_now(f); read_now(f); }
     if (f->used && !f->loaded && ensure_loaded(f) != 0) {
@@ -2502,6 +2519,7 @@ int fs_is_ready(void) {
 #define STREAM_MIN (256u * 1024u)
 
 int fs_read(int idx, uint32_t off, void* buf, uint32_t len) {
+    if (g_fs_share_read) g_fs_share_read(idx, off, len);
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -1;
     if (!f->loaded) settle(f);          /* (in RAM: readable even while being saved) */

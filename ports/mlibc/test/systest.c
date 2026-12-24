@@ -13,14 +13,17 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <grp.h>
 #include <sys/file.h>
@@ -500,6 +503,143 @@ static void test_blocks(void) {
 	CHECK("calloc: zero, also where a block was before", zero);
 	CHECK("realloc keeps what a big block holds", same);
 }
+/* memory that processes share: forked, by name, a file's */
+static long long now_ns(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+/* (CI runs this on the newest release's image: a system before /dev/shm has none of it) */
+static int shares_memory(void) {
+	struct stat sb;
+	if (!stat("/dev/shm", &sb) && S_ISDIR(sb.st_mode)) return 1;
+	puts("     (no /dev/shm on this system: not tried)");
+	return 0;
+}
+struct shared { sem_t ping, pong; pthread_mutex_t lock; int count, ready; };
+static void test_shared(void) {
+	if (!shares_memory()) return;
+	struct shared *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	int *own = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (s == MAP_FAILED || own == MAP_FAILED) { CHECK("mmap: shared, anonymous", 0); return; }
+	*own = 1;
+	pthread_mutexattr_t ma;
+	pthread_mutexattr_init(&ma);
+	pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED);
+	pthread_mutex_init(&s->lock, &ma);
+	sem_init(&s->ping, 1, 0);
+	sem_init(&s->pong, 1, 0);
+	pid_t kid = fork();
+	if (!kid) {
+		*own = 2;
+		s->ready = 1;
+		for (int i = 0; i < 300; i++) { sem_wait(&s->ping); sem_post(&s->pong); }
+		for (int i = 0; i < 20000; i++) { pthread_mutex_lock(&s->lock); s->count++; pthread_mutex_unlock(&s->lock); }
+		_exit(0);
+	}
+	long long t0 = now_ns();
+	int st = -1;
+	for (int i = 0; i < 300; i++) { sem_post(&s->ping); sem_wait(&s->pong); }
+	long long each = (now_ns() - t0) / 300;
+	for (int i = 0; i < 20000; i++) { pthread_mutex_lock(&s->lock); s->count++; pthread_mutex_unlock(&s->lock); }
+	waitpid(kid, &st, 0);
+	CHECK("fork: shared memory stays shared, private does not", st == 0 && s->ready == 1 && *own == 1);
+	CHECK("a mutex between processes", s->count == 40000);
+	/* (a wake that did not reach the other process: 5 ms and more each) */
+	printf("     semaphores between processes: %lld us there and back\n", each / 1000);
+	CHECK("semaphores between processes: woken, not found by looking again", each < 2000000);
+	munmap(s, sizeof(*s));
+
+	/* by name */
+	char name[40];
+	snprintf(name, sizeof(name), "/systest-%d", (int)getpid());
+	sem_t *a = sem_open(name, O_CREAT | O_EXCL, 0600, 1), *b = sem_open(name, 0);
+	int v = -1;
+	CHECK("sem_open: one semaphore, one address", a != SEM_FAILED && a == b && sem_getvalue(a, &v) == 0 && v == 1);
+	CHECK("sem_open: O_EXCL on one that is there", sem_open(name, O_CREAT | O_EXCL, 0600, 1) == SEM_FAILED && errno == EEXIST);
+	if (a != SEM_FAILED) {
+		kid = fork();
+		if (!kid) {
+			sem_t *c = sem_open(name, 0);
+			_exit(c == SEM_FAILED || sem_post(c) || sem_post(c));
+		}
+		waitpid(kid, &st, 0);
+		CHECK("sem_open: another process posts to it", st == 0 && sem_getvalue(a, &v) == 0 && v == 3);
+		sem_close(a);
+		sem_close(b);
+	}
+	CHECK("sem_unlink", sem_unlink(name) == 0 && sem_open(name, 0) == SEM_FAILED && errno == ENOENT);
+	int fd = shm_open(name, O_RDWR | O_CREAT, 0600);
+	char *m = fd >= 0 && !ftruncate(fd, 10000) ? mmap(NULL, 10000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+	int fd2 = shm_open(name, O_RDONLY, 0);
+	char *r = fd2 >= 0 ? mmap(NULL, 10000, PROT_READ, MAP_SHARED, fd2, 0) : MAP_FAILED;
+	if (m != MAP_FAILED) strcpy(m + 5000, "named");
+	struct statvfs vfs;
+	CHECK("statvfs: /dev/shm", statvfs("/dev/shm", &vfs) == 0 && vfs.f_bavail > 0 && vfs.f_frsize > 0 && statvfs("/dev/shm/none", &vfs) < 0 && errno == ENOENT);
+	CHECK("shm_open: two mappings of one name", m != MAP_FAILED && r != MAP_FAILED && !strcmp(r + 5000, "named"));
+	CHECK("mprotect: a read-only descriptor's is never written", r != MAP_FAILED && mprotect(r, 10000, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+	CHECK("mprotect: shared memory read-only and back", m != MAP_FAILED && !mprotect(m, 4096, PROT_READ) && !mprotect(m, 4096, PROT_READ | PROT_WRITE) && (m[0] = 'x'));
+	CHECK("munmap: a piece in the middle, the rest stays", m != MAP_FAILED && !munmap(m + 4096, 4096) && (m[1] = 'y') && (m[8192] = 'z') && r[8192] == 'z');
+	if (m != MAP_FAILED) munmap(m, 10000);
+	if (r != MAP_FAILED) munmap(r, 10000);
+	close(fd);
+	close(fd2);
+	CHECK("shm_unlink", shm_unlink(name) == 0 && shm_unlink(name) == -1 && errno == ENOENT);
+}
+/* a file mapped shared: what is written there is the file's, and the other way round */
+static void test_mapped_file(void) {
+	if (!shares_memory()) return;
+	const char *f = "/tmp/systest-map";
+	char buf[32] = "";
+	int fd = open(f, O_RDWR | O_CREAT | O_TRUNC, 0644);
+	char block[1000];
+	memset(block, 'a', sizeof(block));
+	for (int i = 0; i < 100; i++) if (write(fd, block, sizeof(block)) != 1000) break;
+	char *m = mmap(NULL, 100000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (m == MAP_FAILED) { CHECK("mmap: a file, shared", 0); close(fd); return; }
+	memcpy(m + 4090, "across a page", 13);
+	CHECK("mmap: what is written there, read() sees", pread(fd, buf, 13, 4090) == 13 && !memcmp(buf, "across a page", 13));
+	CHECK("mmap: what write() writes shows there", pwrite(fd, "from write", 10, 50000) == 10 && !memcmp(m + 50000, "from write", 10));
+	pid_t kid = fork();
+	int st = -1;
+	if (!kid) {
+		int k = open(f, O_RDWR);
+		char *c = mmap(NULL, 100000, PROT_READ | PROT_WRITE, MAP_SHARED, k, 0);
+		if (c == MAP_FAILED) _exit(1);
+		memcpy(c + 90000, "the child", 9);              /* its own mapping */
+		memcpy(m + 80000, "inherited", 9);              /* and the parent's */
+		_exit(0);
+	}
+	waitpid(kid, &st, 0);
+	CHECK("mmap: two processes, one file", st == 0 && !memcmp(m + 90000, "the child", 9) && !memcmp(m + 80000, "inherited", 9));
+	m[99999] = 'Z';
+	CHECK("msync", msync(m, 100000, MS_SYNC) == 0 && msync(m, 100000, MS_ASYNC) == 0 && msync(m + 1, 10, MS_SYNC) == -1 && errno == EINVAL);
+	CHECK("ftruncate: shorter, then longer: zeros, also in the mapping", !ftruncate(fd, 60000) && !ftruncate(fd, 100000) && !m[70000] && !m[99999] && m[59999] == 'a');
+	close(fd);
+	m[10] = '!';
+	munmap(m, 100000);
+	fd = open(f, O_RDONLY);
+	struct stat sb;
+	CHECK("munmap after close: the file has it", pread(fd, buf, 20, 0) == 20 && !memcmp(buf, "aaaaaaaaaa!aaaaaaaaa", 20) && !fstat(fd, &sb) && sb.st_size == 100000);
+	CHECK("mmap: not to be written through a read-only descriptor", mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EACCES);
+	m = mmap(NULL, 100000, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	if (m != MAP_FAILED) { m[0] = 'P'; munmap(m, 100000); }
+	CHECK("mmap: private, the file is left alone", m != MAP_FAILED && pread(fd, buf, 1, 0) == 1 && buf[0] == 'a');
+	close(fd);
+	unlink(f);
+	/* one file, made by several processes at once: only one makes it */
+	int won = 0;
+	for (int round = 0; round < 20; round++) {
+		pid_t k[4];
+		for (int i = 0; i < 4; i++)
+			if (!(k[i] = fork())) _exit(open(f, O_WRONLY | O_CREAT | O_EXCL, 0600) >= 0 ? 7 : errno == EEXIST ? 0 : 1);
+		int n = 0;
+		for (int i = 0; i < 4; i++) { waitpid(k[i], &st, 0); n += st == 7 << 8; if (st == 1 << 8) n = 100; }
+		won += n == 1;
+		unlink(f);
+	}
+	CHECK("open: O_EXCL, four at once: one makes the file", won == 20);
+}
 static void test_cond(void) {
 	pthread_t kt[8];
 	pthread_key_create(&kt_key, kt_free);
@@ -576,6 +716,8 @@ int main(void) {
 	test_clock();
 	test_unix();
 	test_blocks();
+	test_shared();
+	test_mapped_file();
 	test_cond();
 	memory();
 

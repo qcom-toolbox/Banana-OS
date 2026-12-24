@@ -234,8 +234,8 @@ way the SDK links an app.
     `SEEK_HOLE`, `stat` of `/dev` names (as `sdk/lib/tty.c`), `mkdir`'s
     `ENOTDIR` / `EACCES`, `FIONREAD` / `FIONBIO` on sockets, the mode a
     new file gets (the umask, as `sdk/lib/posix.c`), `AT_PAGESZ` in the
-    auxiliary vector; `mmap` of a file copies it in unless it is a shared
-    memory file; timed waits and `nanosleep` wait the whole time (the
+    auxiliary vector; `mmap` of a file copies it in when it is private
+    (shared: the system maps the file's own pages, `docs/ABI.md`); timed waits and `nanosleep` wait the whole time (the
     kernel's wait can end early on core 0), `nanosleep` ends with `EINTR`
     when a handler ran; `EPOLLET` is edge-triggered now (as `sdk/lib/ufd.c`).
   - In mlibc itself (`mlibc.patch`): text is UTF-8 in the C locale too (as
@@ -305,8 +305,10 @@ way the SDK links an app.
   that ended holding it gets `EOWNERDEAD`, also a killed one, within 0.1 s
   (`generic/threads.cpp`: the kernel has no list of them, who waits looks
   whether the owner's process is still there; a program that replaces itself
-  with `exec` while it holds one keeps it). `sem_open` stays `ENOSYS`: it
-  needs shared memory with a name (`shm_open`), which the system has not.
+  with `exec` while it holds one keeps it).
+- **Semaphores with a name** (`sem_open`): a small file of shared memory,
+  `/dev/shm/sem.NAME`. A thread's id (`gettid`) has its process's in it, so
+  that the owner of a mutex that processes share is one thread only.
 - **A thread made with the system's own call** (`__banana->thread_create`, as
   apps do) gets mlibc's record of a thread too: without it `errno` in such a
   thread stopped the program.

@@ -117,6 +117,13 @@ int  fs_rename(const char* src, const char* dst); /* rename(): dst replaced, nev
 int  fs_replace(const char* neu, const char* at, const char* old);
 int  fs_name_used(const char* path);              /* an entry has that name (EEXIST) */
 
+/* programs have files mapped shared (kernel/fshare.c; NULL: none has):
+ * a file's data is about to be read; about to change (whole: all of it, or
+ * its length) - 1: say so once it has, and what */
+extern void (*g_fs_share_read)(int idx, uint32_t off, uint32_t len);
+extern int  (*g_fs_share_write)(int idx, int whole);
+extern void (*g_fs_share_wrote)(int idx, uint32_t off, uint32_t len);
+
 /* file data: replace / append. Return 0, or -1 (out of memory/too big). */
 int  fs_write(int idx, const void* data, uint32_t len);
 int  fs_append(int idx, const void* data, uint32_t len);

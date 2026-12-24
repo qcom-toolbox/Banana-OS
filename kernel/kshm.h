@@ -51,12 +51,30 @@ long     kshm_write(kshm_t* s, uint64_t pos, const void* buf, unsigned long n);
 /* maps len bytes from off (a page multiple) into us: the address, 0 if not
  * (past its end, no room in the table, writable but sealed against writes) */
 uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot);
-/* munmap of [addr, addr + len) in us: the memory files' mappings wholly
- * inside it taken out and let go; 1 if any was, 0 */
+/* the same at `at` (0: anywhere), which must be free (a fork's, MAP_FIXED) */
+uintptr_t kshm_map_at(kshm_t* s, uspace_t* us, uintptr_t at, uint64_t off, uint64_t len, int prot);
+/* the mapping at addr may never be written (its descriptor was read-only) */
+void     kshm_readonly(uspace_t* us, uintptr_t addr);
+/* mprotect of [addr, addr + len) in us, what is a memory file's there: 1, 0
+ * (none is), -13 (EACCES: not to be written), -12 */
+int      kshm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot);
+/* fork: every mapping of from's in to as well, at the same address: 0, -1 */
+int      kshm_fork(uspace_t* from, uspace_t* to);
+/* munmap of [addr, addr + len) in us: the memory files' pages there taken
+ * out and let go; 1 if any was, 0; -1: no room to note what stays */
 int      kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len);
 /* the memory file mapped at [addr, addr + len) in us, one reference for the
  * caller, and where in it that is; NULL: not (all) one mapping's */
 kshm_t*  kshm_at(uspace_t* us, uintptr_t addr, uint64_t len, uint64_t* off);
+/* which pages the programs write (a file's: kernel/fshare.c): asked for after
+ * each growth (0, -1: no memory); then a byte per page, 1 once written, 0
+ * again when the caller says so - brought up to date for [first, first + n) */
+int      kshm_track(kshm_t* s);
+uint8_t* kshm_written(kshm_t* s, uint32_t first, uint32_t n);
+int      kshm_maps(kshm_t* s);             /* how many mappings of it there are */
+int      kshm_tracked_at(uspace_t* us, uintptr_t addr, uint64_t len);   /* one of those is there */
+/* us's page tables are about to go (before kshm_release) */
+void     kshm_leaving(uspace_t* us);
 /* us is gone (or going): every mapping of its let go */
 void     kshm_release(uspace_t* us);
 uint64_t kshm_total(void);                 /* bytes all memory files hold (tests, /proc) */

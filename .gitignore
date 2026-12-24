@@ -31,6 +31,7 @@ __pycache__/
 # tools/dev.sh logs
 build/logs/
 build/test/
+build/tmp*/
 sdk/examples/posixtest/*.so
 # the App Store's facts about the built-in packages (tools/mkbuiltinmeta.py)
 build/builtin-meta-*.bin

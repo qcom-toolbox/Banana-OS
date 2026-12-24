@@ -3,12 +3,14 @@
  * libc.a): the Linux calls ported code asks it for by number, done as the
  * SDK's own library does (sdk/lib/unix.c) - libstdc++ waits on atomics with
  * futex and asks gettid; the rest fail with ENOSYS */
+#define _GNU_SOURCE 1
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 #include <banana_api.h>
@@ -38,7 +40,7 @@ long syscall(long nr, ...) {
 		return sigprocmask((int)a1, (const sigset_t *)a2, (sigset_t *)a3);
 	case SYS_getpid: return getpid();
 	case SYS_gettid:
-		return __banana->thread_id() ? __banana->thread_id() + 0x20000000 : __banana->app_id();
+		return gettid();
 	case SYS_getrandom: return getrandom((void *)a1, (size_t)a2, (unsigned)a3);
 	case SYS_membarrier: return 0;
 	case SYS_futex: {

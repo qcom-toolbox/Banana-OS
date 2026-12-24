@@ -13,7 +13,7 @@ static int checks;
 static kfile_t files[4], *fds[256];
 static fs_file_t file;
 static fs_dir_t dir;
-static int installed = 1, backend_rc, calls, close_during_sync;
+static int installed = 1, backend_rc, calls, close_during_sync, share_rc;
 static kfile_t* hold(int fd) {
     kfile_t* f = fd >= 0 && fd < 256 ? fds[fd] : NULL;
     if (f) f->refs++;
@@ -30,6 +30,7 @@ int fsdisk_sync_durable(void) {
     if (close_during_sync) { CHECK(files[0].refs == 2); fds[3] = NULL; files[0].refs--; }
     return backend_rc;
 }
+int fshare_sync(void) { return share_rc; }              /* (kernel/fshare.c: files mapped shared) */
 #include "sync_entry.inc"
 
 /* Exercise backup freeze both before and during contention on the actual backend. */
@@ -57,6 +58,9 @@ int main(void) {
     CHECK(a_fd_sync(3) == 0 && calls == 1 && files[0].pos == 42 && files[0].refs == 1);
     backend_rc=FSDISK_ERR_IO; CHECK(a_fd_sync(3) == -5);
     backend_rc=FSDISK_ERR_FROZEN; CHECK(a_fd_sync(3) == -16);
+#ifdef __x86_64__
+    backend_rc=0; share_rc=-5; int no_calls=calls; CHECK(a_fd_sync(3) == -5 && calls == no_calls); share_rc=0;
+#endif
     backend_rc=0; installed=0; int live_calls=calls;
     CHECK(a_fd_sync(3) == 0 && calls == live_calls && files[0].pos == 42);
     file.mnt=2; CHECK(a_fd_sync(3) == 0 && calls == live_calls); file.mnt=0;    /* (a mounted volume: written through) */
