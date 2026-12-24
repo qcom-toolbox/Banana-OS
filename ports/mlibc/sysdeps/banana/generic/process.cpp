@@ -206,7 +206,6 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	case _SC_THREAD_PRIORITY_SCHEDULING:
 	case _SC_THREAD_PRIO_INHERIT:
 	case _SC_THREAD_PRIO_PROTECT:
-	case _SC_THREAD_PROCESS_SHARED:
 	case _SC_THREAD_SPORADIC_SERVER:
 	case _SC_TIMER_MAX:
 	case _SC_TRACE:
@@ -223,7 +222,7 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 		*ret = 8;
 		return 0;
 	case _SC_CLK_TCK:
-		*ret = 1000;                     // (the system's clock ticks, as the SDK's)
+		*ret = 100;                      // (what /proc/PID/stat counts in, as on Linux)
 		return 0;
 	}
 	return EINVAL;                       // (mlibc's own answer)
@@ -419,13 +418,17 @@ int Sysdeps<SetRlimit>::operator()(int, const struct rlimit *) {
 	return 0;                                // (accepted: nothing to change)
 }
 
-int Sysdeps<GetRusage>::operator()(int, struct rusage *r) {
+// (the time in the system is counted with the program's own)
+static constexpr int rusage_thread = 1;      // (RUSAGE_THREAD, which mlibc's header lacks)
+int Sysdeps<GetRusage>::operator()(int who, struct rusage *r) {
+	if (who != RUSAGE_SELF && who != RUSAGE_CHILDREN && who != rusage_thread)
+		return EINVAL;
 	memset(r, 0, sizeof(*r));
-	struct timespec ts;
-	if (sysdep<ClockGet>(CLOCK_PROCESS_CPUTIME_ID, &ts.tv_sec, &ts.tv_nsec) == 0) {
-		r->ru_utime.tv_sec = ts.tv_sec;
-		r->ru_utime.tv_usec = ts.tv_nsec / 1000;
-	}
+	banana::CpuTimes t;
+	banana::cpu_times(&t);
+	unsigned long long us = who == RUSAGE_CHILDREN ? t.kids : who == rusage_thread ? t.thread : t.own;
+	r->ru_utime.tv_sec = us / 1000000;
+	r->ru_utime.tv_usec = us % 1000000;
 	return 0;
 }
 

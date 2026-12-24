@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
@@ -131,7 +132,13 @@ int Sysdeps<SetHostname>::operator()(const char *buffer, size_t bufsize) {
 // -- files
 
 // (the system has no advisory locks: every lock is granted)
-int Sysdeps<Flock>::operator()(int, int) { return 0; }
+int Sysdeps<Flock>::operator()(int fd, int op) {
+	int how = op & ~LOCK_NB;
+	if (how != LOCK_SH && how != LOCK_EX && how != LOCK_UN)
+		return EINVAL;
+	int r = __banana->fd_fcntl(fd, banana::fcntl_flock, op);
+	return r < 0 && r != -EINVAL ? -r : 0;          // (EINVAL: an older system, without locks)
+}
 int Sysdeps<Fdatasync>::operator()(int fd) { return sysdep<Fsync>(fd); }
 int Sysdeps<Syncfs>::operator()(int fd) { return sysdep<Fsync>(fd); }
 int Sysdeps<Fadvise>::operator()(int, off_t, off_t, int) { return 0; }
@@ -326,22 +333,41 @@ int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
 	return 0;
 }
 
-// (in ticks of sysconf(_SC_CLK_TCK) = 1000)
+// (in ticks of sysconf(_SC_CLK_TCK) = 100)
 int Sysdeps<Times>::operator()(struct tms *t, clock_t *out) {
-	time_t s = 0;
-	long ns = 0;
-	sysdep<ClockGet>(CLOCK_PROCESS_CPUTIME_ID, &s, &ns);
 	if (t) {
+		banana::CpuTimes c;
+		banana::cpu_times(&c);
 		memset(t, 0, sizeof(*t));
-		t->tms_utime = s * 1000 + ns / 1000000;
+		t->tms_utime = c.own / 10000;
+		t->tms_cutime = c.kids / 10000;
 	}
-	*out = (clock_t)__banana->ticks_ms();
+	*out = (clock_t)(__banana->ticks_ms() / 10);
 	return 0;
 }
 
 int Sysdeps<GetLoadavg>::operator()(double *samples) {
 	samples[0] = samples[1] = samples[2] = 0;
-	return 0;
+	int fd = __banana->open("/proc/loadavg", BANANA_O_READ);
+	if (fd < 0)
+		return ENOSYS;
+	char b[96];
+	long n = __banana->read(fd, b, sizeof(b));
+	__banana->close(fd);
+	int k = 0;                               // "0.12 0.34 0.56 1/80 1234"
+	double unit = 0;
+	for (long i = 0; i < n && k < 3; i++) {
+		if (b[i] >= '0' && b[i] <= '9') {
+			samples[k] = unit ? samples[k] + (b[i] - '0') * unit : samples[k] * 10 + (b[i] - '0');
+			unit /= 10;
+		} else if (b[i] == '.') {
+			unit = 0.1;
+		} else {
+			unit = 0;
+			k++;
+		}
+	}
+	return k == 3 ? 0 : EIO;
 }
 
 int Sysdeps<Sysinfo>::operator()(struct sysinfo *i) {

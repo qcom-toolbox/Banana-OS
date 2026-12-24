@@ -299,17 +299,22 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 		*result = r;
 		return 0;
 	}
-	case F_GETLK: {
-		// (no locks between processes here: nothing is in the way)
-		auto lk = va_arg(args, struct flock *);
-		lk->l_type = F_UNLCK;
-		*result = 0;
-		return 0;
-	}
+	case F_GETLK:
 	case F_SETLK:
 	case F_SETLKW:
+	case F_OFD_GETLK:
+	case F_OFD_SETLK:
+	case F_OFD_SETLKW: {
+		auto lk = va_arg(args, struct flock *);
+		int r = __banana->fd_fcntl(fd, request, (long)lk);
 		*result = 0;
+		if (r != -EINVAL || __banana->fd_fcntl(fd, banana::fcntl_flock, 0) == 0)
+			return r < 0 ? -r : 0;
+		// (an older system, without locks between processes: nothing is in the way)
+		if (request == F_GETLK || request == F_OFD_GETLK)
+			lk->l_type = F_UNLCK;
 		return 0;
+	}
 	case F_GETFD:
 	case F_GETFL:
 		break;
@@ -628,9 +633,14 @@ int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
 }
 
 int Sysdeps<Fchmodat>::operator()(int fd, const char *pathname, mode_t mode, int flags) {
-	(void)flags;
 	banana::Path p{fd, pathname};
-	return p.e ? p.e : sysdep<Chmod>(p.s, mode);
+	if (p.e)
+		return p.e;
+	// (a link has no mode of its own: EOPNOTSUPP is what Linux says, and what tar goes by)
+	banana_ustat_t st;
+	if ((flags & AT_SYMLINK_NOFOLLOW) && __banana->fs_ustat(p.s, 0, &st) == 0 && S_ISLNK(st.mode))
+		return EOPNOTSUPP;
+	return sysdep<Chmod>(p.s, mode);
 }
 
 int Sysdeps<Fchownat>::operator()(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags) {
@@ -660,6 +670,13 @@ int Sysdeps<Faccessat>::operator()(int dirfd, const char *pathname, int mode, in
 		return p.e;
 	banana_ustat_t st;
 	int r = __banana->fs_ustat(p.s, !(flags & AT_SYMLINK_NOFOLLOW), &st);
+	struct stat dev;
+	if (r < 0 && !strncmp(p.s, "/dev/", 5) && sysdep<Stat>(fsfd_target::path, -1, p.s, 0, &dev) == 0) {
+		st.mode = dev.st_mode;          // (/dev/fd/63, /dev/stdin: made by stat)
+		st.uid = dev.st_uid;
+		st.gid = dev.st_gid;
+		r = 0;
+	}
 	if (r < 0)
 		return err(r, ENOENT);
 	if (mode == F_OK)

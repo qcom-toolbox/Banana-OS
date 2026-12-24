@@ -33,3 +33,8 @@
 # It works here (the cross-compiling guess is no: `id` then showed the
 # main group alone, without wheel)
 : ${ac_cv_func_getgroups_works=yes}
+
+# putenv("NAME") takes it out of the environment here, as glibc does it (the
+# guess is no: gnulib then put new variables first: `env -i A=1 B=2 env`)
+: ${gl_cv_func_svid_putenv=yes}
+: ${gl_cv_func_fchmodat_works=yes}     # (EOPNOTSUPP for a link itself, as Linux's)

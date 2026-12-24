@@ -102,7 +102,7 @@ way the SDK links an app.
     (mlibc joins through the thread's own memory); thread ids past every
     process id (the main thread is 0 to the system);
   - `files.cpp`: folders read (`readdir`, `.` and `..` added), pread /
-    pwrite, dup, fcntl (`F_DUPFD`, flags; no locks between processes), pipes,
+    pwrite, dup, fcntl (`F_DUPFD`, flags, and file locks: `kernel/filelock.c`, with `flock`), pipes,
     terminal ioctls and termios, the working folder, mkdir, rmdir, unlink,
     rename, symbolic and hard links, named pipes, chmod, chown, access, ftruncate,
     utimensat, umask - the `*at` forms through the folder descriptor's path;
@@ -117,6 +117,8 @@ way the SDK links an app.
     yet), poll.
 
   Anything else fails with `ENOSYS`.
+- **Time zones**: mlibc reads `TZ=Europe/Zurich` from `/usr/share/zoneinfo`,
+  which `ports/tzdata` fills (`zdump` comes with it).
 - **Two changes to mlibc** (`mlibc.patch`): its `meson.build` knows
   `banana`, without ifuncs (an ifunc leaves a static PIE an
   `R_X86_64_IRELATIVE`, which the kernel's loader does not run program code

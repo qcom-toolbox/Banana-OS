@@ -12,6 +12,10 @@ extern "C" volatile unsigned long __banana_sig_handled;
 
 namespace banana {
 
+// fd_fcntl's own request for flock(2): its operation, or 0 to ask whether
+// the system has file locks (kernel/app.c)
+constexpr int fcntl_flock = 0x4C4B;
+
 // a newer call's -errno, or an older one's -1 (then: dflt)
 inline int err(long r, int dflt = EIO) { return r < -1 && r > -4096 ? (int)-r : dflt; }
 
@@ -39,6 +43,11 @@ constexpr size_t path_max = 512;
 int at_path(int dirfd, const char *path, char *out, size_t cap);
 // a descriptor's own path
 int fd_path(int fd, char *out, size_t cap);
+
+// processor time in microseconds: this process's, its children's (ended and
+// waited for), the calling thread's. false: the system does not say
+struct CpuTimes { unsigned long long own, kids, thread; };
+bool cpu_times(CpuTimes *t);
 
 struct Path {
 	char s[path_max];

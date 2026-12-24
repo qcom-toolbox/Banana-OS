@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "screendev.h"
 #include "kfile.h"
+#include "filelock.h"
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
 #include "repodev.h"
@@ -232,6 +233,7 @@ int kfifo_file(const kfile_t* f) {
 void kfile_put(kfile_t* f) {
     if (!f) return;
     if (__sync_sub_and_fetch(&f->refs, 1) > 0) return;
+    if (f->locks) flk_drop(f, FLK_ANY);
     switch (f->type) {
     case KF_FILE:
         if (f->fidx >= 0) fs_closed(f->fidx);

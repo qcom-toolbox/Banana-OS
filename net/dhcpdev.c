@@ -139,6 +139,7 @@ int dhcpdev_write(const char* p) {
     nif->dhcp = 1;
     nif->configured = 1;
     nif->bound_ms = timer_ms();
+    kstrlcpy(g_state, "bound", sizeof(g_state));       /* (whoever sees the address sees this too; the client's "state" comes after) */
     if (!g_bound_once) {
         char ip[16], gw[16], dns[16];
         ip4_to_str(nif->ip, ip);

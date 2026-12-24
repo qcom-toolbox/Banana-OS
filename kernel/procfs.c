@@ -10,6 +10,7 @@
  * the disk. /sys/devices/system/cpu is real files, written at the start
  * (what it says does not change while the system runs). */
 #include "procfs.h"
+#include "random.h"
 #include "app.h"
 #include "fs.h"
 #include "fsdisk.h"
@@ -370,9 +371,10 @@ static int tty_nr(const banana_procinfo_t* i) { return i->tty >= 0 && i->tty < 0
 static void gen_pid_stat(sb_t* s, const procfs_proc_t* p) {
     const banana_procinfo_t* i = &p->i;
     unsigned long long ut = i->cpu_ms / (1000 / USER_HZ), st = i->start_ms / (1000 / USER_HZ);
-    sb_printf(s, "%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %llu 0 0 0 %d %d %u 0 %llu %llu %llu ",
+    unsigned long long kt = p->kids_us / (1000000 / USER_HZ);
+    sb_printf(s, "%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %llu 0 %llu 0 %d %d %u 0 %llu %llu %llu ",
               i->pid, i->name, state_of(i), i->ppid, i->pgid, i->sid, tty_nr(i), i->tpgid,
-              ut, 20 + p->nice, p->nice, i->threads, st, i->mem, i->mem / 4096);
+              ut, kt, 20 + p->nice, p->nice, i->threads, st, i->mem, i->mem / 4096);
     sb_puts(s, "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
 }
 static void gen_pid_status(sb_t* s, const procfs_proc_t* p) {
@@ -463,7 +465,11 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "deskctl",                      /* (deskctl.h) */
 #endif
                                             NULL };
-static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", NULL };
+static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", "cputime",
+#ifdef __x86_64__
+                                           "environ",
+#endif
+                                           NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
 
 /* /proc/net, as Linux has it: addresses as the hex of their bytes in memory
@@ -610,6 +616,50 @@ int procfs_fd(const char* apath, int* fd) {
     if (fd) *fd = v;
     int pid = pid_of(part[0], len[0]);
     return pid > 0 ? pid : 0;
+}
+
+int procfs_environ(const char* apath) {
+    const char* part[3];
+    int len[3];
+    if (strncmp(apath, "/proc/", 6) || split(apath, part, len) != 2 || len[1] != 7 || strncmp(part[1], "environ", 7)) return 0;
+    int pid = pid_of(part[0], len[0]);
+    return pid > 0 ? pid : 0;
+}
+
+/* ── /proc/sys/kernel/random, as Linux has it: uuid (another with every
+ * read: scripts make names of it), boot_id (this start's) ── */
+static const char* const g_random_files[] = { "boot_id", "entropy_avail", "poolsize", "uuid", NULL };
+
+/* its file's name, "" the folder itself, NULL: another path */
+static const char* random_path(const char* apath) {
+    const char* dir = "/proc/sys/kernel/random";
+    size_t n = strlen(dir);
+    if (strncmp(apath, dir, n) || (apath[n] && apath[n] != '/')) return NULL;
+    return apath[n] ? apath + n + 1 : "";
+}
+
+static char* random_read(const char* name, uint32_t* len) {
+    static uint8_t boot[16];
+    static int have;
+    if (!in_list(g_random_files, name, (int)strlen(name))) return NULL;
+    char* b = (char*)kmalloc(40);
+    if (!b) return NULL;
+    if (name[0] == 'e' || name[0] == 'p') { *len = (uint32_t)ksnprintf(b, 40, "256\n"); return b; }
+    uint8_t u[16];
+    if (name[0] == 'u' || !have) {
+        random_bytes(u, sizeof(u));
+        u[6] = (uint8_t)((u[6] & 0x0F) | 0x40);         /* (version 4: random) */
+        u[8] = (uint8_t)((u[8] & 0x3F) | 0x80);
+    }
+    if (name[0] == 'b') {
+        if (!have) { memcpy(boot, u, sizeof(boot)); have = 1; }
+        memcpy(u, boot, sizeof(u));
+    }
+    uint32_t n = 0;
+    for (int i = 0; i < 16; i++) n += (uint32_t)ksnprintf(b + n, 40 - n, "%s%02x", i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "", u[i]);
+    b[n++] = '\n';
+    *len = n;
+    return b;
 }
 
 /* ── /proc/bus/pci, as Linux has it: pciutils' lspci reads it (its "linux-proc" way) ──
@@ -778,6 +828,8 @@ int procfs_kind(const char* apath) {
         int pk = pci_proc(apath, NULL, NULL, NULL);
         if (pk >= 0) return pk;
     }
+    const char* rnd = random_path(apath);
+    if (rnd) return !*rnd ? 2 : in_list(g_random_files, rnd, (int)strlen(rnd)) ? 1 : 0;
     {   /* /proc/PID/fd, /proc/PID/fd/N */
         int fd, pid = procfs_fd(apath, &fd);
         if (pid) return !app_pid_alive(pid) ? 0 : fd < 0 ? 2 : app_fd_next(pid, fd, NULL, 0) == fd ? 3 : 0;
@@ -921,11 +973,28 @@ static void (*text_file(const char* name))(textbuf_t*) {
 
 char* procfs_read(const char* apath, uint32_t* len) {
     if (!strncmp(apath, "/proc/bus", 9) && (!apath[9] || apath[9] == '/')) return pci_proc_read(apath, len);
+    if (random_path(apath)) return random_read(random_path(apath), len);
     const char* part[3];
     int pl[3];
     int n = split(apath, part, pl);
     if (n < 1 || n > 3) return NULL;
     char name[32];
+    if (n == 2 && pl[1] == 7 && !strncmp(part[1], "cputime", 7)) {     /* (clock() reads it: without a look at every process) */
+        uint64_t own, kids, thread;
+        char* b = (char*)kmalloc(128);
+        if (!b || !app_cpu_times(pid_of(part[0], pl[0]), &own, &kids, &thread)) { kfree(b); return NULL; }
+        *len = (uint32_t)ksnprintf(b, 128, "process %llu\nchildren %llu\nthread %llu\n",
+                                   (unsigned long long)own, (unsigned long long)kids, (unsigned long long)thread);
+        return b;
+    }
+    int env = procfs_environ(apath) > 0;
+    if (env || (n == 2 && pl[1] == 7 && !strncmp(part[1], "cmdline", 7))) {
+        int l, pid = pid_of(part[0], pl[0]);
+        char* b = app_proc_strings(pid, env, &l);
+        if (b) { *len = (uint32_t)l; return b; }
+        if (env && l < 0) return NULL;
+        if (env && app_pid_alive(pid)) { *len = 0; return (char*)kzalloc(1); }
+    }
     procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
     if (!ps) return NULL;
     int np = app_proc_snapshot(ps, PROC_MAX);
@@ -1120,6 +1189,10 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         int r = pci_proc_entry(apath, index, name, cap, is_dir);
         if (r >= 0) return r;
     }
+    if (random_path(apath)) {
+        for (int k = 0; g_random_files[k]; k++) if (index == k && !*random_path(apath)) { kstrlcpy(name, g_random_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        return 0;
+    }
     if (n == 0) {
         int k = 0;
         for (; g_root_files[k]; k++) if (index == k) { kstrlcpy(name, g_root_files[k], (size_t)cap); *is_dir = 0; return 1; }
@@ -1152,7 +1225,9 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         return 1;
     }
     if (n == 2 && pl[0] == 3 && !strncmp(part[0], "sys", 3)) {
-        for (int k = 0; g_kernel_files[k]; k++) if (index == k) { kstrlcpy(name, g_kernel_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        int k = 0;
+        for (; g_kernel_files[k]; k++) if (index == k) { kstrlcpy(name, g_kernel_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        if (index == k) { kstrlcpy(name, "random", (size_t)cap); *is_dir = 1; return 1; }
         return 0;
     }
     if (n == 1 && pid_of(part[0], pl[0]) > 0) {

@@ -94,8 +94,8 @@ int shortcut_resolve(const char* typed, char* target, int tcap, char* name, int 
             kstrlcpy(name, BUILTIN[i], (size_t)ncap);
             return SC_APP;
         }
-    static pkg_info_t pk[64];
-    int np = pkg_list(pk, 64);
+    static pkg_info_t pk[256];
+    int np = pkg_list(pk, 256);
     for (int i = 0; i < np; i++)
         if (!strcasecmp(p, pk[i].name) || !strcasecmp(p, pk[i].title)) {
             ksnprintf(target, (size_t)tcap, "app:%s", pk[i].name);

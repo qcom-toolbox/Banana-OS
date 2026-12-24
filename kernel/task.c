@@ -1105,6 +1105,23 @@ int task_query(int pid, int* state, uint32_t* cpu_ms, uint32_t* cpu_pct) {
     return -1;
 }
 
+uint64_t task_cpu_us(int pid) {
+    uint64_t per_us = g_counter_per_ms / 1000u ? g_counter_per_ms / 1000u : 1;
+    for (int i = 0; i < g_count; i++) {
+        task_t* t = &g_tasks[i];
+        if ((int)t->pid != pid || t->state == TASK_UNUSED) continue;
+        uint64_t us = t->life_cyc / per_us + t->away_life_ms * 1000ull + t->away_life_us + t->away_window_us;
+        if (t == g_current) return us + (timer_counter() - t->run_start) / per_us;
+        for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++) {
+            if (g_ap[c].task != t) continue;
+            uint32_t now = now_us(), since = g_ap[c].since_us;
+            if ((int32_t)(now - since) > 0) us += now - since;
+        }
+        return us;
+    }
+    return 0;
+}
+
 const char* task_state_str(task_state_t s) {
     if (s == TASK_RUNNING)  return "running";
     if (s == TASK_READY)    return "ready";

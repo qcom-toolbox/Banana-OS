@@ -77,6 +77,40 @@ bool __banana_dir_rewind(int fd);
 
 mode_t __banana_umask();        // (files.cpp)
 
+namespace banana {
+
+bool cpu_times(CpuTimes *t) {
+	static CpuTimes last;                    // (for want of a descriptor: not another clock's time)
+	static bool known;
+	unsigned long long *f[3] = {&t->own, &t->kids, &t->thread};
+	*t = {};
+	int fd = __banana->open("/proc/self/cputime", BANANA_O_READ);
+	if (fd < 0) {
+		*t = last;
+		return known;
+	}
+	char b[128];                             // "process N\nchildren N\nthread N\n"
+	long n = __banana->read(fd, b, sizeof(b));
+	__banana->close(fd);
+	int k = 0;
+	bool in = false;
+	for (long i = 0; i < n && k < 3; i++) {
+		if (b[i] >= '0' && b[i] <= '9') {
+			*f[k] = *f[k] * 10 + (unsigned)(b[i] - '0');
+			in = true;
+		} else if (in) {
+			in = false;
+			k++;
+		}
+	}
+	if (k != 3)
+		return false;
+	last = *t;
+	return known = true;
+}
+
+} // namespace banana
+
 namespace mlibc {
 
 // mlibc's own messages (what it fell back to, what it lacks): on stderr only
@@ -292,7 +326,7 @@ int dev_stat(const char *path, struct stat *st) {
 	memcpy(nb, path + 5, l + 1);
 	while (l > 0 && nb[l - 1] == '/')
 		nb[--l] = 0;
-	const char *n = nb;
+	const char *n = !strcmp(nb, "fd/.") || !strcmp(nb, "fd/..") ? "fd" : nb;
 	// /dev/fd/N, /dev/stdin...: what descriptor N is
 	int fdn = !strcmp(n, "stdin") ? 0 : !strcmp(n, "stdout") ? 1 : !strcmp(n, "stderr") ? 2 : -1;
 	if (fdn < 0 && !strncmp(n, "fd/", 3) && n[3] >= '0' && n[3] <= '9') {
@@ -540,6 +574,15 @@ int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
+	if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID) {
+		banana::CpuTimes t;
+		if (banana::cpu_times(&t)) {
+			unsigned long long us = clock == CLOCK_THREAD_CPUTIME_ID ? t.thread : t.own;
+			*secs = us / 1000000;
+			*nanos = us % 1000000 * 1000;
+			return 0;
+		}
+	}
 	long long ns = clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE ? realtime_ns() : (long long)uptime_ns();
 	*secs = ns / 1000000000ll;
 	*nanos = ns % 1000000000ll;

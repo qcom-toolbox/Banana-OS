@@ -69,6 +69,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "repodev.h"
 #include "fetchdev.h"
 #include "kfile.h"
+#include "filelock.h"
 #include "kshm.h"
 #include "kunix.h"
 #include "pty.h"
@@ -150,10 +151,15 @@ typedef struct {
     /* its file descriptors: open file descriptions (kernel/kfile.c),
      * shared with the other descriptors dup made for them */
     kfile_t*  fdt[APP_FDS];
+    int        locks;            /* it took a fcntl() lock: closing a file drops its own on it (kernel/filelock.h) */
     spinlock_t fd_lock;          /* fdt's entries changing (a call on another core takes a reference under it) */
     uint8_t   cloexec[APP_FDS];
     uintptr_t saved_sp;        /* the kernel stack app_enter() left: exit() returns there */
     int       exit_code;
+    uint64_t  cpu_base_us;     /* processor time its task had before it (app_exec: the shell's task) */
+    uint64_t  cpu_done_us;     /* ... of its threads that ended; all it had, once it ended (cpu_end) */
+    uint64_t  cpu_kids_us;     /* ... of its children that ended and were waited for, with theirs */
+    int       cpu_end;
     int       vt;              /* the terminal it was started from */
     int       has_term;
     int       keyq[APP_KEYQ];
@@ -210,6 +216,8 @@ typedef struct {
     int       alarm_sig;
     /* for ps (version 30: proc_list): its command line, when it started */
     char      cmdline[160];
+    uintptr_t args_at, env_at;   /* its arguments and environment in its memory, as it got them (/proc/PID/cmdline, environ) */
+    uint32_t  args_len, env_len;
     uint32_t  start_ms;
     int       web_restricted;
     int       own_code;                /* its code is a copy of its own, not shared (load_elf_at) */
@@ -827,6 +835,27 @@ static int fd_install(app_proc_t* p, kfile_t* f, int min, int cloexec) {
 }
 
 /* descriptor fd goes (its description when it was the last one): 0, -9 */
+/* the file a lock is on: fs/fs.c's index, a folder's, a memory file; -2: a
+ * thing nobody locks here (a pipe, a terminal, /proc) */
+static int64_t lock_file(const kfile_t* f) {
+    if (f->type == KF_FILE) return f->fidx;
+    if (f->type == KF_DIR) {
+        int d = f->path ? fs_find_dir(f->path) : -1;
+        return d < 0 ? -2 : ((int64_t)1 << 40) | d;
+    }
+#ifdef __x86_64__
+    if (f->type == KF_SHM) return ((int64_t)1 << 62) | ((int64_t)(uintptr_t)f->shm & (((int64_t)1 << 62) - 1));
+#endif
+    return -2;
+}
+
+/* one of p's descriptors for f is no more: p's fcntl() locks on the file go
+ * with any of them, as POSIX has it */
+static void fd_let_go(app_proc_t* p, kfile_t* f) {
+    if (f && p->locks && (f->type == KF_FILE || f->type == KF_SHM)) flk_drop((void*)(uintptr_t)p->seq, lock_file(f));
+    kfile_put(f);
+}
+
 static int fd_close(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS || !p->fdt[fd]) return -9;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
@@ -834,7 +863,7 @@ static int fd_close(app_proc_t* p, int fd) {
     p->fdt[fd] = NULL;
     p->cloexec[fd] = 0;
     spin_unlock_irq(&p->fd_lock, fl);
-    kfile_put(f);
+    fd_let_go(p, f);
     return 0;
 }
 
@@ -918,10 +947,35 @@ static void fd_text(kfile_t* f, char* out, int cap) {
     if (!out[0]) kstrlcpy(out, "anon_inode:[device]", (size_t)cap);
 }
 
+/* may the asker look into p (its descriptors, its environment)? */
+static int may_look(const app_proc_t* p) {
+    const app_proc_t* me = cur();
+    return !me || me == p || !(me->web_restricted || (me->cred.uid && (me->cred.uid != p->cred.uid || me->cred.uid != p->ruid)));
+}
+
+/* /proc/PID/cmdline and environ: the strings it was started with, each ended
+ * by a NUL, as they are in its memory now (setproctitle writes there). A
+ * block for kfree, or NULL: *len -13 not the asker's to see, 0 none */
+char* app_proc_strings(int pid, int env, int* len) {
+    app_proc_t* p = proc_by_pid(pid);
+    *len = 0;
+    if (!p) return NULL;
+    if (env && !may_look(p)) { *len = -13; return NULL; }
+#ifdef __x86_64__
+    uint32_t n = env ? p->env_len : p->args_len;
+    if (p->zombie || !p->us || !n) return NULL;
+    if (n > 4u << 20) n = 4u << 20;
+    char* b = (char*)kmalloc(n);
+    if (b && uvm_peek(p->us, env ? p->env_at : p->args_at, b, n) == 0) { *len = (int)n; return b; }
+    kfree(b);                                           /* (it unmapped them, or they are compressed) */
+#endif
+    return NULL;
+}
+
 int app_fd_next(int pid, int fd, char* out, int cap) {
-    app_proc_t* p = proc_by_pid(pid), * me = cur();
+    app_proc_t* p = proc_by_pid(pid);
     if (!p || p->zombie || fd < 0) return -1;
-    if (me && me != p && (me->web_restricted || (me->cred.uid && (me->cred.uid != p->cred.uid || me->cred.uid != p->ruid)))) return -13;
+    if (!may_look(p)) return -13;
     for (; fd < APP_FDS; fd++) {
         kfile_t* f = fd_ref(p, fd);
         if (!f) continue;
@@ -932,9 +986,10 @@ int app_fd_next(int pid, int fd, char* out, int cap) {
     return -1;
 }
 
-/* the descriptors of a process that is not the asker's */
+/* the descriptors or the environment of a process that is not the asker's */
 static int proc_hidden(const char* pp) {
     int pid = procfs_fd(pp, NULL);
+    if (!pid) pid = procfs_environ(pp);
     return pid && app_fd_next(pid, 0, NULL, 0) == -13;
 }
 
@@ -1394,9 +1449,86 @@ static int a_fd_dup(int fd, int to, int flags) {
     p->fdt[to] = f;
     p->cloexec[to] = (uint8_t)cx;
     spin_unlock_irq(&p->fd_lock, fl);
-    kfile_put(old);
+    fd_let_go(p, old);
     return to;
 }
+
+#ifdef __x86_64__
+/* ── file locks (kernel/filelock.h) ── */
+
+static void unix_sleep(app_proc_t* p, uint32_t gen);
+
+/* takes w, waiting for it if asked to: 0, or -errno */
+static int lock_take(app_proc_t* p, const flk_t* w, int wait) {
+    int by = 0, rc;
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        rc = flk_set(w, &by);
+        if (rc != -11 || !wait) break;
+        if (w->pid && by && flk_circle(p->seq, by)) { rc = -35; break; }      /* EDEADLK */
+        if (sig_waiting(p)) { rc = -4; break; }
+        flk_waits(p->seq, w->pid ? by : 0);
+        unix_sleep(p, gen);
+    }
+    flk_waits(p->seq, 0);
+    return rc;
+}
+
+/* flock(2): op LOCK_SH 1, LOCK_EX 2 or LOCK_UN 8, and LOCK_NB 4 */
+static int file_flock(app_proc_t* p, kfile_t* f, int op) {
+    int how = op & ~4;
+    if (how != 1 && how != 2 && how != 8) return -22;
+    flk_t w = { 0, how == 2, lock_file(f), f, 0, 0, FLK_END }, other = w;
+    if (w.file < 0) return 0;
+    if (how == 8) { if (f->locks) flk_clear(&w); return 0; }
+    /* (shared made exclusive, or back: the old one goes first, as on Linux -
+     * two that both have it shared would wait for each other) */
+    other.owner = NULL;
+    other.excl = 1;
+    if (f->locks && !(flk_find(&other, &other) && other.owner == f && other.excl == w.excl)) flk_clear(&w);
+    f->locks = 1;
+    return lock_take(p, &w, !(op & 4));
+}
+
+/* fcntl(2)'s: cmd F_GETLK 5, F_SETLK 6, F_SETLKW 7, F_OFD_* 36, 37, 38 */
+static int file_lock(app_proc_t* p, kfile_t* f, int cmd, void* arg) {
+    struct { int16_t type, whence; int64_t start, len; int32_t pid; } l;     /* (struct flock) */
+    int ofd = cmd >= 36, what = ofd ? cmd - 31 : cmd;
+    if (!uok(arg, sizeof(l))) return -14;
+    memcpy(&l, arg, sizeof(l));
+    if (l.type < 0 || l.type > 2 || (ofd && l.pid)) return -22;
+    if (what != 5 && ((l.type == 0 && !(f->flags & KF_READ)) || (l.type == 1 && !(f->flags & (KF_WRITE | KF_APPEND))))) return -9;
+    int64_t base = 0, from, to;
+    if (l.whence == 1) base = f->pos;
+    else if (l.whence == 2) {
+        fs_file_t* ff = f->type == KF_FILE ? fs_file_info(f->fidx) : NULL;
+        base = ff ? (int64_t)ff->size : f->type == KF_SHM ? (int64_t)kshm_size(f->shm) : 0;
+    } else if (l.whence) return -22;
+    if (__builtin_add_overflow(base, l.start, &from)) return -75;
+    if (from < 0) return -22;
+    if (l.len > 0) { if (__builtin_add_overflow(from, l.len - 1, &to)) return -75; }
+    else if (l.len < 0) { to = from - 1; if (__builtin_add_overflow(from, l.len, &from) || from < 0) return -22; }
+    else to = (int64_t)FLK_END;
+    flk_t w = { 1, l.type == 1, lock_file(f), ofd ? (const void*)f : (const void*)(uintptr_t)p->seq, ofd ? 0 : p->seq, (uint64_t)from, (uint64_t)to }, got;
+    if (what == 5) {
+        if (l.type == 2) return -22;
+        if (w.file < 0 || !flk_find(&w, &got)) l.type = 2;
+        else {
+            l.type = (int16_t)got.excl;
+            l.whence = 0;
+            l.start = (int64_t)got.from;
+            l.len = got.to == FLK_END ? 0 : (int64_t)(got.to - got.from + 1);
+            l.pid = got.pid ? got.pid : -1;
+        }
+        memcpy(arg, &l, sizeof(l));
+        return 0;
+    }
+    if (w.file < 0) return 0;
+    if (l.type == 2) { if (ofd ? f->locks : p->locks) flk_clear(&w); return 0; }
+    if (ofd) f->locks = 1; else p->locks = 1;
+    return lock_take(p, &w, what == 7);
+}
+#endif
 
 static int a_fd_fcntl(int fd, int cmd, long arg) {
     app_proc_t* p = cur();
@@ -1416,6 +1548,10 @@ static int a_fd_fcntl(int fd, int cmd, long arg) {
                  | (f->type == KF_FILE && (arg & L_O_APPEND) ? KF_APPEND : 0);
         return 0;
 #ifdef __x86_64__
+    case 5: case 6: case 7: case 36: case 37: case 38:          /* F_GETLK ... F_OFD_SETLKW */
+        return file_lock(p, f, cmd, (void*)arg);
+    case 0x4C4B:                                                /* flock(2)'s op; 0: is there such a thing here? */
+        return arg ? file_flock(p, f, (int)arg) : 0;
     case 1033:                                                  /* F_ADD_SEALS: a memory file's */
         if (f->type != KF_SHM) return -22;
         if (!(f->flags & KF_WRITE)) return -1;
@@ -1943,7 +2079,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
 static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t size) {
     memset(u, 0, sizeof(*u));
-    u->mode = kind == 2 ? (procfs_fd(pp, NULL) ? 0040500u : 0040555u) : procfs_fd(pp, NULL) ? 0120700u : kind == 3 ? 0120777u : procfs_writable(pp) == 2 ? 0100666u : procfs_writable(pp) ? 0100644u : 0100444u;
+    u->mode = kind == 2 ? (procfs_fd(pp, NULL) ? 0040500u : 0040555u) : procfs_fd(pp, NULL) ? 0120700u : kind == 3 ? 0120777u : procfs_writable(pp) == 2 ? 0100666u : procfs_writable(pp) ? 0100644u : procfs_environ(pp) ? 0100400u : 0100444u;
     u->nlink = kind == 2 ? 2 : 1;
     u->size = size;
     uint32_t h = 5381;
@@ -3570,6 +3706,7 @@ static void thread_entry(void) {
      * it did, and a new thread of another app was taken for this one
      * (cur() found this app first) and ran this thread's code again on
      * its old stack - both apps crashed, and then the kernel. */
+    __sync_fetch_and_add(&p->cpu_done_us, task_cpu_us(t->pid));
     pid_clear(t->pid, p->id);
     t->pid = -1;
     uintptr_t f;
@@ -4432,6 +4569,28 @@ _Static_assert(API_SLOTS <= API_SLOTS_MAX, "API_SLOTS_MAX too small");
 typedef struct { const char* args; uint16_t osize; const char* name; } sysspec_t;
 static sysspec_t g_spec[API_SLOTS];
 
+/* the processor time process p has had, in us: its threads' together */
+static uint64_t proc_cpu_us(app_proc_t* p) {
+    uint64_t us = p->cpu_done_us;
+    if (p->cpu_end) return us;
+    if (p->pid >= 0) us += task_cpu_us(p->pid) - p->cpu_base_us;
+    for (int k = 0; k < APP_THREADS; k++)
+        if (p->threads[k].used && !p->threads[k].done && p->threads[k].pid >= 0) us += task_cpu_us(p->threads[k].pid);
+    return us;
+}
+
+/* /proc/PID/cputime: the process's, its children's (waited for), the calling
+ * thread's if it is its own (0: no such process) */
+int app_cpu_times(int pid, uint64_t* own, uint64_t* kids, uint64_t* thread) {
+    app_proc_t* p = proc_by_pid(pid);
+    if (!p) return 0;
+    *own = proc_cpu_us(p);
+    *kids = p->cpu_kids_us;
+    *thread = 0;
+    if (p == cur()) *thread = task_cpu_us(task_current_pid()) - (cur_thread(p) ? 0 : p->cpu_base_us);
+    return 1;
+}
+
 #define SPEC(f, a, o) (g_spec[__builtin_offsetof(banana_api_t, f) / sizeof(void*)] = (sysspec_t){ a, o, #f })
 
 /* ── ps (version 30): the processes as the system sees them ── */
@@ -4454,12 +4613,14 @@ static void procinfo_fill(banana_procinfo_t* o, app_proc_t* t) {
         o->start_ms = t->start_ms;
         o->sigpending = t->sig_pending;
         int ts = 0;
-        uint32_t cms = 0, pct = 0;
-        if (t->pid >= 0 && !task_query(t->pid, &ts, &cms, &pct)) {
+        uint32_t pct = 0;
+        if (t->pid >= 0 && !task_query(t->pid, &ts, NULL, &pct)) {
             o->sched = ts == TASK_RUNNING ? 'R' : ts == TASK_READY ? 'r' : ts == TASK_SLEEPING ? 'S' : ts == TASK_AWAY ? 'A' : '?';
-            o->cpu_ms = cms;
             o->cpu_pct = pct;
         }
+        for (int k = 0; k < APP_THREADS; k++)
+            if (t->threads[k].used && !t->threads[k].done && !task_query(t->threads[k].pid, NULL, NULL, &pct)) o->cpu_pct += pct;
+        o->cpu_ms = proc_cpu_us(t) / 1000;
         if (t->pid >= 0 && t->pid < TASK_MAX && g_lastip[t->pid]) o->uip = g_lastip[t->pid] - t->base;
         kstrlcpy(o->name, t->name, sizeof(o->name));
         if (sys && g_spec[sys - 1].name) kstrlcpy(o->wchan, g_spec[sys - 1].name, sizeof(o->wchan));
@@ -4492,6 +4653,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->egid = t->cred.gid;
         kstrlcpy(o->exe, t->exe, sizeof(o->exe));
         o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
+        o->kids_us = t->cpu_kids_us;
         o->sigblk = t->msig.blocked;
         o->sigign = o->sigcgt = 0;
         o->umask = t->umask;
@@ -5419,7 +5581,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         if (fd < 0 || fd >= APP_FDS) return 0;
         uintptr_t fl = spin_lock_irq(&p->fd_lock);
         kfile_t* f = p->fdt[fd];
-        int ok = f ? drop_here(f) : 0;
+        int ok = f && !p->locks ? drop_here(f) : 0;        /* (its locks on the file go too: home) */
         if (ok) { p->fdt[fd] = NULL; p->cloexec[fd] = 0; }
         spin_unlock_irq(&p->fd_lock, fl);
         if (!ok) return 0;
@@ -5490,7 +5652,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         if (f && (f->type != KF_FILE || (ff && ff->used))) {
             if (flags & BANANA_DUP_TO) {
                 old = p->fdt[to];
-                if (!old || (drop = drop_here(old)) != 0) { p->fdt[to] = kfile_ref(f); p->cloexec[to] = (uint8_t)cx; rc = to; }
+                if (!old || (!p->locks && (drop = drop_here(old)) != 0)) { p->fdt[to] = kfile_ref(f); p->cloexec[to] = (uint8_t)cx; rc = to; }
                 else old = NULL;
             } else {
                 rc = -24;
@@ -6109,6 +6271,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->i.sched = 'S';
         o->i.threads = 1;
         o->i.start_ms = t->start_ms;
+        o->i.cpu_ms = proc_cpu_us(t) / 1000;
         kstrlcpy(o->i.name, t->name, sizeof(o->i.name));
         kstrlcpy(o->i.cmdline, t->cmdline[0] ? t->cmdline : t->name, sizeof(o->i.cmdline));
         o->ruid = t->ruid;
@@ -6117,6 +6280,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->egid = t->cred.gid;
         kstrlcpy(o->exe, t->exe, sizeof(o->exe));
         o->nice = !t->zombie && t->pid >= 0 ? task_get_unice(t->pid) : 0;
+        o->kids_us = t->cpu_kids_us;
     }
     return n;
 }
@@ -6194,6 +6358,8 @@ int app_exit_code(int pid) {
  * for it, it stays as a zombie (its status) and the parent gets SIGCHLD */
 static void proc_finish(app_proc_t* p) {
     int sig = p->term_sig;
+    p->cpu_done_us = proc_cpu_us(p);
+    p->cpu_end = 1;
     pty_t* tty = p->ctty;
     if (tty && p->sid == p->seq && pty_session(tty) == p->sid) {   /* the session's leader: it loses the terminal */
         pgrp_signal(pty_fg(tty), 1);
@@ -6299,6 +6465,7 @@ static int a_proc_fork(void) {
     c->entry = p->entry; c->base = p->base; c->code_lo = p->code_lo; c->code_hi = p->code_hi;
     c->stack = p->stack; c->stack_bytes = p->stack_bytes; c->guard = p->guard; c->guarded = 1;
     c->argc = p->argc; c->argv = p->argv;
+    c->args_at = p->args_at; c->args_len = p->args_len; c->env_at = p->env_at; c->env_len = p->env_len;
     c->uapi = p->uapi; c->ret_stub = p->ret_stub; c->sigret_stub = p->sigret_stub;
     c->vt = p->vt; c->has_term = p->has_term; c->handles_int = p->handles_int;
     c->own_task = 1;
@@ -6480,8 +6647,9 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         uspace_t* us; umem_t* mem; banana_entry_t entry; uintptr_t base, code_lo, code_hi;
         uint8_t* stack; uint8_t* guard; char** argv; int argc;
         banana_api_t* uapi; uintptr_t ret_stub, sigret_stub; uint32_t stack_bytes;
+        uintptr_t args_at, env_at; uint32_t args_len, env_len;
     } old = { p->us, p->mem, p->entry, p->base, p->code_lo, p->code_hi, p->stack, p->guard, p->argv, p->argc,
-              p->uapi, p->ret_stub, p->sigret_stub, p->stack_bytes };
+              p->uapi, p->ret_stub, p->sigret_stub, p->stack_bytes, p->args_at, p->env_at, p->args_len, p->env_len };
     p->us = uspace_create();
     p->mem = p->us ? umem_create(p->us) : NULL;
     p->stack = NULL;
@@ -6497,6 +6665,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         p->code_lo = old.code_lo; p->code_hi = old.code_hi; p->stack = old.stack; p->guard = old.guard;
         p->argv = old.argv; p->argc = old.argc; p->uapi = old.uapi; p->ret_stub = old.ret_stub;
         p->sigret_stub = old.sigret_stub; p->stack_bytes = old.stack_bytes;
+        p->args_at = old.args_at; p->env_at = old.env_at; p->args_len = old.args_len; p->env_len = old.env_len;
         p->abi = old_abi;
         kfree(kargv);
         return load_rc;
@@ -6535,7 +6704,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
 static int a_proc_wait(int pid, int* status, int options, void* ru) {
     app_proc_t* p = cur();
     if (!p) return -10;
-    if (ru) memset(ru, 0, 144);                          /* (struct rusage: not kept) */
+    if (ru) memset(ru, 0, 144);                          /* (struct rusage: the processor time is kept) */
     for (;;) {
         int found = 0;
         for (int i = 0; i < APP_MAX; i++) {
@@ -6556,6 +6725,11 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
             }
             if (c->zombie) {
                 int st = c->wstatus, id = c->seq;
+                uint64_t us = c->cpu_done_us + c->cpu_kids_us;
+                p->cpu_kids_us += us;
+#ifdef __x86_64__
+                if (ru) { ((uint64_t*)ru)[0] = us / 1000000u; ((uint64_t*)ru)[1] = us % 1000000u; }   /* ru_utime */
+#endif
                 c->zombie = 0;
                 c->used = 0;
                 if (status) *status = st;
@@ -7673,6 +7847,9 @@ static void teardown(app_proc_t* p) {
     fetchdev_client_gone((uint32_t)p->seq); /* its web requests, and the process that did them */
 #endif
     for (int i = 0; i < APP_FDS; i++) fd_close(p, i);   /* its descriptors: sockets close (connections end), pipes too */
+    flk_waits(p->seq, 0);
+    if (p->locks) flk_drop((void*)(uintptr_t)p->seq, FLK_ANY);
+    p->locks = 0;
     gpu_virgl_release(p->id + 1);
     gem_release(p->id + 1);                 /* (its GPU buffers: once the GPU is done with them) */
     av_release(p);                          /* (its microphone and camera: they stop when nobody records) */
@@ -8350,7 +8527,9 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
     if (ua) {
         char** ptrs = (char**)blk;
         uint64_t off = (uint64_t)(argc + 1 + envc + 1) * sizeof(char*);
+        p->args_at = p->env_at = ua + off;
         for (int i = 0; i < argc + 1 + envc; i++) {
+            if (i == argc) p->env_at = ua + off;
             const char* s = i < argc ? argv[i] : i > argc ? envp[i - argc - 1] : NULL;
             if (!s) { ptrs[i] = NULL; continue; }
             size_t l = strlen(s) + 1;
@@ -8359,6 +8538,8 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
             off += l;
         }
         ptrs[argc + 1 + envc] = NULL;
+        p->args_len = (uint32_t)(p->env_at - p->args_at);
+        p->env_len = (uint32_t)(ua + off - p->env_at);
         if (uvm_write(p->us, ua, blk, need) != 0) ua = 0;
     }
     kfree(blk);
@@ -8514,6 +8695,7 @@ int app_exec(const char* path, int argc, char** argv, char* err, int ecap) {
     app_proc_t* p = prepare(path, argc, argv, NULL, err, ecap);
     if (!p) return -1;
     p->pid = task_current_pid();
+    p->cpu_base_us = task_cpu_us(p->pid);
     pid_set(p->pid, p->id, -1);
     p->vt = terminal_vt_get_active();
     p->has_term = !task_is_background();

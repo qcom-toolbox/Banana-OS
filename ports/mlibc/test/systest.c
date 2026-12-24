@@ -5,6 +5,8 @@
  * sockets. Ends with "mlibc-systest: N passed, 0 failed". */
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
+#include <wchar.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -21,6 +23,7 @@
 #include <sys/wait.h>
 #include <grp.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
@@ -257,7 +260,129 @@ static void test_clock(void) {
 	if (in != 5) printf("%lld %lld %lld\n", a, d, b);
 }
 
+/* what stopped the program, or failed for no reason */
+static void test_small(void) {
+	/* a stream whose descriptor becomes a pipe: a shell's child, `echo | cat` */
+	int p[2];
+	char b[16] = "";
+	FILE *f = fopen("/tmp/mlibc-small", "w");
+	int ok = f && fputs("file", f) >= 0 && fflush(f) == 0 && pipe(p) == 0;
+	ok = ok && dup2(p[1], fileno(f)) >= 0 && fputs("pipe", f) >= 0 && fflush(f) == 0 && !ferror(f);
+	CHECK("stdio: a stream goes on when its file became a pipe", ok && read(p[0], b, sizeof b) == 4 && !memcmp(b, "pipe", 4));
+	if (f) fclose(f);
+	close(p[0]);
+	close(p[1]);
+	unlink("/tmp/mlibc-small");
+
+	char mb[MB_LEN_MAX];
+	CHECK("wcrtomb without a state", wcrtomb(mb, L'a', NULL) == 1 && mb[0] == 'a');
+	pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+	pthread_mutex_lock(&m);
+	int busy = pthread_mutex_destroy(&m);
+	pthread_mutex_unlock(&m);
+	CHECK("pthread_mutex_destroy: EBUSY while it is locked", busy == EBUSY && pthread_mutex_destroy(&m) == 0);
+	CHECK("sysconf(_SC_THREAD_PROCESS_SHARED)", sysconf(_SC_THREAD_PROCESS_SHARED) > 0);
+	DIR *d = opendir("/");
+	if (d) close(dirfd(d));
+	errno = 0;
+	CHECK("readdir says why it failed", d && !readdir(d) && errno == EBADF);
+}
+
+/* processor time is not the time of day */
+static long cpu_ms(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void test_cpu(void) {
+	if (access("/proc/self/cputime", R_OK)) return;         /* (an older system: its clock() is the uptime) */
+	long a = cpu_ms();
+	usleep(400000);
+	a = cpu_ms() - a;
+	CHECK("processor time: a program that sleeps has none", a >= 0 && a < 200);
+	pid_t kid = fork();
+	if (!kid) {
+		while (cpu_ms() < 400) ;
+		_exit(7);
+	}
+	int st = 0;
+	struct rusage w, r;
+	pid_t got = wait4(kid, &st, 0, &w);
+	getrusage(RUSAGE_CHILDREN, &r);
+	long wms = w.ru_utime.tv_sec * 1000 + w.ru_utime.tv_usec / 1000, rms = r.ru_utime.tv_sec * 1000 + r.ru_utime.tv_usec / 1000;
+	CHECK("processor time: a child's, from wait4 and getrusage", got == kid && WEXITSTATUS(st) == 7 && wms >= 400 && wms < 5000 && rms >= wms);
+	if (wms < 400 || rms < wms) printf("%ld %ld\n", wms, rms);
+	double l[3] = {-1, -1, -1};
+	CHECK("getloadavg", getloadavg(l, 3) == 3 && l[0] >= 0 && l[0] < 1000 && l[2] >= 0);
+}
+
+/* flock and fcntl locks, between processes */
+static int lock_op(int fd, int cmd, int type, long from, long len) {
+	struct flock l = {.l_type = (short)type, .l_whence = SEEK_SET, .l_start = from, .l_len = len};
+	return fcntl(fd, cmd, &l) ? -errno : cmd == F_GETLK ? l.l_type * 1000 + (int)l.l_start + (l.l_pid == getppid() ? 500 : 0) : 0;
+}
+
+static int in_child(const char *path, int what) {
+	pid_t kid = fork();
+	if (!kid) {
+		for (int i = 3; i < 32; i++) close(i);          // (its copies of the parent's descriptors hold flock's locks too)
+		int fd = open(path, O_RDWR), rc = 99;
+		alarm(20);
+		if (what == 0) rc = flock(fd, LOCK_EX | LOCK_NB) ? errno : 0;
+		if (what == 1) rc = -lock_op(fd, F_SETLK, F_WRLCK, 15, 1);
+		if (what == 2) rc = lock_op(fd, F_GETLK, F_RDLCK, 0, 0) == F_WRLCK * 1000 + 500 + 10 ? 1 : 0;
+		if (what == 3) rc = -lock_op(fd, F_SETLK, F_WRLCK, 30, 1);
+		if (what == 4) rc = flock(fd, LOCK_EX) ? errno : 0;         /* (waits) */
+		if (what == 5) rc = lock_op(fd, F_SETLKW, F_WRLCK, 0, 0) ? errno : 0;
+		_exit(rc);
+	}
+	if (what == 4 || what == 5) return kid;
+	int st;
+	return waitpid(kid, &st, 0) == kid && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void test_locks(void) {
+	const char *path = "/tmp/mlibc-lock";
+	int fd = open(path, O_CREAT | O_RDWR, 0600), fd2 = open(path, O_RDWR), st;
+	if (flock(fd, LOCK_EX) || !flock(fd2, LOCK_EX | LOCK_NB)) {     /* (an older system says yes to all) */
+		close(fd); close(fd2); unlink(path);
+		return;
+	}
+	CHECK("flock: one at a time, in a process and out of it", errno == EWOULDBLOCK && in_child(path, 0) == EWOULDBLOCK);
+	struct timespec a, b;
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	pid_t kid = in_child(path, 4);
+	usleep(200000);
+	int d = dup(fd);
+	close(fd);
+	CHECK("flock: a descriptor closed, another still has it", waitpid(kid, &st, WNOHANG) == 0);
+	close(d);
+	CHECK("flock: who waits gets it with the last close", waitpid(kid, &st, 0) == kid && st == 0);
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	CHECK("flock: ... at once", (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 5000);
+	CHECK("flock: shared by two, then not one's alone", !flock(fd2, LOCK_SH) && (fd = open(path, O_RDWR)) >= 0 && !flock(fd, LOCK_SH) && flock(fd, LOCK_EX | LOCK_NB) == -1);
+	flock(fd2, LOCK_UN);
+	CHECK("fcntl: a range is another's, the rest is not", lock_op(fd, F_SETLK, F_WRLCK, 10, 10) == 0 && in_child(path, 1) == EAGAIN && in_child(path, 3) == 0);
+	CHECK("fcntl: F_GETLK says whose and where", in_child(path, 2) == 1);
+	CHECK("fcntl: a process's own are not in its way", lock_op(fd2, F_SETLK, F_WRLCK, 0, 0) == 0 && lock_op(fd2, F_SETLK, F_UNLCK, 0, 10) == 0);
+	kid = in_child(path, 5);
+	usleep(100000);
+	CHECK("fcntl: F_SETLKW waits", waitpid(kid, &st, WNOHANG) == 0);
+	close(fd2);                                             /* (any descriptor of the file) */
+	CHECK("fcntl: closing the file lets go", waitpid(kid, &st, 0) == kid && st == 0);
+	struct flock o = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0};
+	fd2 = open(path, O_RDWR);
+	CHECK("fcntl: a description's own locks", !fcntl(fd, F_OFD_SETLK, &o) && fcntl(fd2, F_OFD_SETLK, &o) == -1 && errno == EAGAIN);
+	close(fd);
+	close(fd2);
+	unlink(path);
+}
+
 int main(void) {
+	test_small();
+	test_locks();
+	test_cpu();
 	test_fionbio();
 	test_clock();
 	test_unix();

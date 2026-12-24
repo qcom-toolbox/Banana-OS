@@ -88,6 +88,7 @@ typedef struct kfile {
     struct kuname* self_name, * peer_name;   /* ... and the two ends' addresses, NULL: none */
     struct kfifo* fifo;            /* KF_PIPE: the named pipe it was opened from, NULL: none */
     uint32_t      seen;            /* ... how often its other side had been opened by then */
+    volatile int  locks;           /* it took a file lock (kernel/filelock.h): its last close drops them */
 } kfile_t;
 
 kfile_t* kfile_new(int type, int flags);       /* one reference; NULL if out of memory */
