@@ -26,6 +26,12 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `stat [-L] <path>...` | Everything about a file or folder: type, size, mode, owner, the three dates (`-L` follows links) |
 | `fsck [-f] [-y]` | Check the filesystem: the tree in memory, both metadata copies and the extents on the installed disk (`-f`: read every file back against its CRC-32C; `-y`: repair the tree, lost entries go to `/lost+found`) |
 | `tar czf <archive>.tar.gz <files...>`, `tar xf`, `tar tf`, `gzip`, `gunzip`, `zcat`, `zgrep`, `zless`... | tar archives and gzip: GNU tar 1.35 and GNU gzip 1.14 (64-bit; `ports/tar`, `ports/gzip`) |
+| `xz`, `bzip2`, `zstd` and `unxz`, `xzcat`, `bzcat`, `zstdcat`, `xzgrep`... | The other compressors, which `tar xf` uses for `.tar.xz`, `.tar.bz2` and `.tar.zst` (64-bit: XZ Utils 5.8.1, bzip2 1.0.8, Zstandard 1.5.7) |
+| `rsync -a [--delete] <from>/ <to>/` | Copy a folder, only what changed; to another computer over SSH as `user@host:<folder>` (64-bit: rsync 3.4.1) |
+| `tree [-a] [folder]`, `file <file>...` | A folder and all below it, drawn; what kind of file each is, by its contents (64-bit: tree 2.2.1, file 5.46) |
+| `killall <name>`, `pstree [-p]`, `fuser [-v] [-k] <file>` | End programs by name; the processes as a tree; who has a file open (64-bit: psmisc 23.7) |
+| `tmux` | Several terminals in one, which go on when it is closed: `tmux attach` comes back to them (64-bit: tmux 3.5a) |
+| `make`, `jq`, `bc`, `dc` | Build from a Makefile; read and change JSON; calculators of any precision (64-bit: GNU make 4.4.1, jq 1.8.1, GNU bc 1.08.2). `m4` and `lua`: `apt install m4`, `apt install lua` |
 | `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
 | `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |
 | `zip [-r] [-9] [-q] <archive>.zip <files...>`, `unzip [-l\|-t] [-o] <archive>.zip [-d <folder>]`, `zipinfo`, `funzip` | ZIP archives: Info-ZIP's zip 3.0 and unzip 6.0 with Debian's security fixes (64-bit; `ports/infozip`). The 32-bit system has its own smaller `zip` and `unzip` |

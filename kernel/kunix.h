@@ -34,6 +34,8 @@ int  kunix_name(kfile_t* f, int peer, void* sa, int* len);
 /* getsockopt, setsockopt; the same */
 int  kunix_opt(kfile_t* f, int set, int level, int name, void* val, int* len);
 int  kunix_poll(kfile_t* f, int events);
+/* /proc/net/unix's lines: the i-th named socket (only to tell it from others); NULL: no more */
+const void* kunix_named(int i, int* listens, char path[KUNIX_PATH + 1]);
 void kunix_tests(void (*report)(const char*, int, const char*));
 
 #endif

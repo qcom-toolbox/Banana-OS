@@ -908,6 +908,14 @@ static int gpu_path_ok(const char* path, int flags) {
 static int perm_errno(void) { int e = fs_perm_errno(); return e ? e : -13; }
 static int not_there(const char* path, int other) { int e = fs_through_file(path); return e ? e : other; }
 
+/* a process's short name (/proc/PID/comm): its argv[0]'s, without the dash
+ * a login shell's begins with */
+static void name_of(char* name, size_t cap, const char* arg0) {
+    const char* base = strrchr(arg0, '/');
+    base = base ? base + 1 : arg0;
+    kstrlcpy(name, base[0] == '-' && base[1] ? base + 1 : base, cap);
+}
+
 static app_proc_t* proc_by_pid(int pid);
 /* a number for an open description that has no file: the same each time it
  * is asked for, and not its address */
@@ -916,6 +924,7 @@ static uint32_t kf_ino(const void* p) {
     if (!key) key = random_u32() | 1u;
     return (uint32_t)((uintptr_t)p >> 3) * key;
 }
+uint32_t app_file_number(const void* kfile) { return kf_ino(kfile); }
 
 /* what a descriptor is, as Linux's /proc/PID/fd says it */
 static void fd_text(kfile_t* f, char* out, int cap) {
@@ -6694,8 +6703,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->sig_onstack = 0;
     p->msig.alt_sp = 0; p->msig.alt_size = 0; p->msig.alt_flags = 0;
     p->clip = NULL;
-    const char* base = strrchr(argc ? kargv[0] : file, '/');
-    kstrlcpy(p->name, base ? base + 1 : (argc ? kargv[0] : file), sizeof(p->name));
+    name_of(p->name, sizeof(p->name), argc ? kargv[0] : file);
     exe_path(fi, p->exe, sizeof(p->exe));
     kfree(kargv);
     p->old_us = old.us;
@@ -8691,8 +8699,7 @@ static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, c
         return NULL;
     }
 #endif
-    const char* base = strrchr(argc ? argv[0] : path, '/');
-    kstrlcpy(p->name, base ? base + 1 : (argc ? argv[0] : path), sizeof(p->name));
+    name_of(p->name, sizeof(p->name), argc ? argv[0] : path);
     p->used = 1;
     return p;
 }

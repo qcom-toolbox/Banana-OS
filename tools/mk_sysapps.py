@@ -9,7 +9,7 @@ where `pkg install` would have put it (apps/init/image.c): nothing is unpacked
 at a start, and a file is read from the CD or the disk's boot area when it is
 used. On an installed system apps/repod then copies them, one after the other.
 
-  OUT/apps/NAME/      its files (app-*, driver-* and ELF programs 0755), .files
+  OUT/apps/NAME/      its files (app-*, driver-*, ELF programs and scripts 0755), .files
                       (the list `pkg verify` checks: "crc32c size name", the
                       unpacked files by their full paths) and .builtin
                       ("tree ID": which build of it, the CRC-32C of .files)
@@ -69,7 +69,7 @@ def info(mf):
 
 def is_prog(name, body):
     elf = len(body) > 18 and body[:4] == b"\x7fELF" and body[16] in (2, 3)
-    return name.startswith("app-") or name.startswith("driver-") or elf
+    return name.startswith("app-") or name.startswith("driver-") or elf or body[:2] == b"#!"
 
 
 def sums(tool, paths):

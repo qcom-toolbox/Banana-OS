@@ -256,6 +256,7 @@ static int copy_out(job_t* j, uint32_t off, uint32_t len, const char* name, cons
         /* the programs can be run - the package's own other ones too (an ELF
          * executable: OpenSSH's sshd-session, run by its path in /apps) */
         if (!k && n > 18 && !memcmp(j->buf, "\x7f" "ELF", 4) && (j->buf[16] == 2 || j->buf[16] == 3)) prog = 1;    /* (ET_EXEC, ET_DYN) */
+        if (!k && n > 2 && j->buf[0] == '#' && j->buf[1] == '!') prog = 1;       /* (a script: git asks for the x bit before it runs one) */
         crc = crc32c(crc, j->buf, n);
         bad = write_all(fd, j->buf, n) != 0;
         k += n;

@@ -43,6 +43,14 @@ PORT_ENV="CPPFLAGS LDFLAGS $(set | sed -n 's/^\(zsh_cv_[a-z_0-9]*\)=.*/\1/p' | t
 port_configure --disable-dynamic --enable-multibyte --disable-gdbm --disable-pcre --disable-cap \
     --with-tcsetpgrp --with-term-lib=ncursesw --enable-etcdir=/apps/zsh --disable-zsh-mem \
     --prefix=/usr --bindir=/bin
+# (without dynamic loading only a few modules are in by default: those that
+#  scripts ask for with zmodload too)
+if ! grep -q "name=zsh/mathfunc .*link=static" config.modules; then
+    for m in mathfunc files mapfile nearcolor param/private regex net/socket net/tcp stat system watch zprof zpty zselect deltochar; do
+        sed -i "s|^\(name=zsh/$m .*\)link=no|\1link=static|" config.modules
+    done
+    make prep >prep.log 2>&1 || { tail -30 prep.log; exit 1; }
+fi
 port_make
 # the function library, as `make install.fns` lays it out (one folder)
 rm -rf fns functions.zip

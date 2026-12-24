@@ -117,11 +117,13 @@ G = {'app-x86_64': ELF}
 Z = zipped({'a.txt': b'hello', 'lib/deep/x': b'x' * 90000, 'LICENSES/gpl': b'gpl'})
 ex = bpk('hello', G, out='hello.bpk')
 A = image('a', [
-    bpk('init', G), bpk('alpha', {**G, 'libalpha.so': SO, 'COPYING': b'free', 'data/d.txt': b'd' * 300000}, bin='alpha,al,both', lib='libalpha.so'),
+    bpk('init', G), bpk('alpha', {**G, 'libalpha.so': SO, 'COPYING': b'free', 'data/d.txt': b'd' * 300000, 'run': b'#!/bin/sh\necho\n'}, bin='alpha,al,both', lib='libalpha.so'),
     bpk('beta', G, kind='gui'), bpk('gamma', {**G, 'z': Z}, unpack='z:/usr/gam', bin='gam,both'), bpk('plain', G), bpk('zopt', G)], 'zopt', [ex])
 B = image('b', [
     bpk('init', {**G, 'n': b'2'}, '2.0'), bpk('alpha', {'app-x86_64': ELF + b'2', 'libalpha.so': SO, 'NOTICE': b'n'}, '2.0', bin='alpha,al2', lib='libalpha.so'),
     bpk('gamma', {**G, 'z': zipped({'two': b'2'})}, '2.0', unpack='z:/usr/gam2', bin='gam,both'), bpk('delta', G, bin='delta'), bpk('plain', G), bpk('zopt', G)], 'zopt', [ex])
+
+check('programs and scripts can be run, the rest not', [oct((A / 'apps/alpha' / f).stat().st_mode & 0o777) for f in ('app-x86_64', 'run', 'COPYING', 'data/d.txt')] == ['0o755', '0o755', '0o644', '0o644'])
 
 # ── the first start, live or installed ──
 fresh(A)

@@ -446,6 +446,7 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         uint32_t blen = bpk_rd32(e + BPK_ENT_NAME + 4);
         int elf_prog = blen > 18 && body[0] == 0x7F && body[1] == 'E' && body[2] == 'L' && body[3] == 'F' &&
                        (body[16] == 2 || body[16] == 3);            /* (ET_EXEC, ET_DYN) */
+        if (blen > 2 && body[0] == '#' && body[1] == '!') elf_prog = 1;             /* (a script) */
         if (!strncmp((const char*)e, "app-", 4) || !strncmp((const char*)e, "driver-", 7) || elf_prog) fs_chmod(path, 0755);
         /* (a big package: the desktop goes on meanwhile - not at the start:
          * the first start after an update unpacks the apps and then reads

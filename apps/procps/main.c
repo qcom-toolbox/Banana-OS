@@ -48,6 +48,7 @@ static void tty_name(int t, char* out, size_t cap) {
 /* the command's name: its first word's last part */
 static void comm_of(const banana_procinfo_t* p, char* out, size_t cap) {
     const char* c = p->cmdline[0] ? p->cmdline : p->name;
+    if (c[0] == '-' && c[1]) c++;                    /* (a login shell) */
     size_t l = strcspn(c, " ");
     const char* s = c;
     for (size_t i = 0; i < l; i++) if (c[i] == '/') s = c + i + 1;

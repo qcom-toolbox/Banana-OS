@@ -268,6 +268,20 @@ CHECKS = [                                      # (command, text its output must
     ('(echo Banana | xxd -p; echo Banana | hd | head -1 | cut -c1-30; echo abc | rev; printf "a b\\nccc d\\n" | column -t | head -1) | tr "\\n" "+"', '42616e616e610a+00000000  42 61 6e 61 6e 61 0a+cba+a    b+'),
     ("(bash -c 'exec 9>/tmp/fl; flock 9; flock -n /tmp/fl true; echo $?'; flock /tmp/fl echo got; rm /tmp/fl; setsid -w echo own; getopt -o ab: -- -a -b x y) | tr \"\\n\" \"+\"", "1+got+own+ -a -b 'x' -- 'y'+"),
     ('for c in look col colrm hexdump namei mcookie gunzip zgrep zless; do command -v $c; done | wc -l', '9'),
+    # the other compressors, and tar with them; make, rsync, tmux, jq and the rest of the everyday programs
+    ('cd /tmp; seq 5000 > cz; for c in xz bzip2 zstd; do $c -q -k cz; done; xzcat cz.xz | cmp - cz && bzcat cz.bz2 | cmp - cz && zstdcat cz.zst | cmp - cz && echo "same3 $(xzgrep -c 77 cz.xz)"; rm cz*', 'same3 95'),
+    ('(cd /tmp; mkdir -p tz/d; echo hi > tz/d/f; for e in xz bz2 zst; do tar caf t.tar.$e tz && file -b t.tar.$e | cut -d" " -f1; rm -r tz; tar xf t.tar.$e; cat tz/d/f; done; rm -r tz t.tar.*) | tr "\\n" "+"', 'XZ+hi+bzip2+hi+Zstandard+hi+'),
+    (r"""cd /tmp; printf 'all: a b\n\t@echo done $^\na b:\n\t@sleep 0.2; echo make-$@\n' > mk; make -f mk -j2 | sort | tr "\n" "+"; rm mk""", 'done a b+make-a+make-b+'),
+    ('(echo "scale=9; 2^70; 1/3" | bc; echo "s(1)" | bc -l; dc -e "16 o 255 p") | tr "\\n" "+"', '1180591620717411303424+.333333333+.84147098480789650665+FF+'),
+    ('(cd /tmp; mkdir -p tr/a; touch tr/a/f; ln -s a tr/l; tree -if --noreport tr; file -b /bin/bash /dev/null tr | cut -c1-12; rm -r tr) | tr "\\n" "+"', 'tr+tr/a+tr/a/f+tr/l -> a+symbolic lin+character sp+directory+'),
+    ("echo '{\"a\":[1,2,{\"b\":\"x\"}],\"c\":1.5}' | jq -c '.a[2].b, (.a[:2]|add), (.c|floor)' | tr \"\\n\" \"+\"", '"x"+3+1+'),
+    ('(cd /tmp; mkdir -p rs/d; echo 1 > rs/f; echo 2 > rs/d/g; ln -s f rs/l; chmod 640 rs/f; touch -d "2020-01-02 03:04:05.5" rs/f; rsync -a rs/ rt/; rsync -ai rs/ rt/ | wc -l; stat -c "%a %Y" rt/f; rm rs/d/g; rsync -ai --delete rs/ rt/ | grep del; diff -r rs rt && echo same; rm -r rs rt) | tr "\\n" "+"', '0+640 1577934245+*deleting   d/g+same+'),
+    ('(sleep 77 & sleep 78 & pstree -A $$ | grep -o "2\\*\\[sleep\\]"; killall sleep; wait; killall nosuch 2>&1; sleep 30 > /tmp/fu & sleep 0.3; [ $(fuser /tmp/fu 2> /dev/null) = $! ] && echo mine; fuser -s -k /tmp/fu; wait; rm /tmp/fu) 2> /dev/null | tr "\\n" "+"', '2*[sleep]+nosuch: no process found+mine+'),
+    ('(tmux -L t new -d -x 60 -y 10 bash; sleep 1; tmux -L t send-keys "echo in-\\$((6*7))" Enter; sleep 1; tmux -L t capture-pane -p | grep ^in; tmux -L t split-window; tmux -L t list-panes | wc -l; grep -c tmux- /proc/net/unix; tmux -L t kill-server; echo $?) | tr "\\n" "+"', 'in-42+2+1+0+'),
+    ('echo "price 42 eur" | grep -oP "(?<=price )\\d+(?= eur)"; zsh -fc "zmodload zsh/mathfunc zsh/stat zsh/regex zsh/net/tcp && echo \\$((int(sqrt(81))))" | sed s/^/mods-/', 'mods-9'),
+    ('doas apt install lua m4 > /dev/null; (lua -e "for w in (\\"a b\\"):gmatch(\\"%a\\") do io.write(w, 7 // 2, \\",\\") end print()"; echo "eval(2**10)" | m4) | tr "\\n" "+"', 'a3,b3,+1024+'),
+    # (not sleep itself: coreutils is one program, which goes by its name)
+    ('( (exec -a -bash bash -c "sleep 2; :") & sleep 0.7; cat /proc/$!/comm; ps -o comm=,args= -p $!; wait) 2> /dev/null | tr -s " " | tr "\\n" "+"', 'bash+bash -bash -c sleep 2; :+'),
     # (a shell child whose output becomes a pipe or a file after it wrote something)
     ('(cd /tmp; bash -c "echo x; echo y | cat; echo z" > w4; echo $?; cat w4; rm w4) 2>&1 | tr "\\n" "+"', '0+x+y+z+'),
     ('env -i A=1 B=2 env | tr "\\n" "+"', 'A=1+B=2+'),

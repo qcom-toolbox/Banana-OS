@@ -319,7 +319,7 @@ License: MIT
 
 
 The Unix programs in /bin (ports/<name>/build.sh, built with the SDK's
-compiler; in every 64-bit image - neovim and git installed on request, or
+compiler; in every 64-bit image - neovim, git, m4 and lua installed on request, or
 built in on the all-in-one image Banana_OS-full.iso). Each package carries
 its upstream licence file(s) in /apps/<name>/, linked from
 /usr/share/licenses/<name>/; the licence texts are in /usr/share/licenses/banana-os/
@@ -327,10 +327,33 @@ its upstream licence file(s) in /apps/<name>/, linked from
 
   GNU Bash 5.2.37, GNU coreutils 9.5, GNU grep 3.11, GNU sed 4.9,
   GNU findutils 4.10.0, GNU diffutils 3.10, GNU awk 5.3.1, GNU nano 8.7.1,
-  GNU tar 1.35, GNU gzip 1.14, GNU patch 2.8
+  GNU tar 1.35, GNU gzip 1.14, GNU patch 2.8, GNU make 4.4.1, GNU bc 1.08.2,
+  GNU M4 1.4.20
       Copyright (c) the Free Software Foundation, Inc. and the authors.
       License: GNU General Public License, version 3 or later (COPYING).
       nano's documentation: GNU Free Documentation License (COPYING.DOC).
+  PCRE2 10.45 (in GNU grep)  Copyright (c) University of Cambridge, Zoltan
+                    Herczeg. License: BSD (LICENCE.pcre2).
+  XZ Utils 5.8.1    Copyright (c) The Tukaani Project and contributors.
+                    License: BSD Zero Clause; the scripts: GPL version 2 or
+                    later (COPYING).
+  bzip2 1.0.8       Copyright (c) Julian Seward. License: BSD-style (LICENSE).
+  Zstandard 1.5.7   Copyright (c) Meta Platforms, Inc. and affiliates.
+                    License: BSD (LICENSE), or GPL version 2 (COPYING).
+  tree 2.2.1        Copyright (c) Steve Baker and others. License: GPL
+                    version 2 or later (LICENSE).
+  file 5.46         Copyright (c) Ian F. Darwin, Christos Zoulas and others.
+                    License: BSD (COPYING).
+  psmisc 23.7       Copyright (c) Werner Almesberger, Craig Small and others.
+                    License: GPL version 2 or later (COPYING).
+  jq 1.8.1          Copyright (c) Stephen Dolan and the jq developers; with
+                    Oniguruma, (c) K. Kosako. License: MIT; BSD (COPYING).
+  Lua 5.4.8         Copyright (c) Lua.org, PUC-Rio. License: MIT (COPYRIGHT).
+  rsync 3.4.1       Copyright (c) Andrew Tridgell, Wayne Davison and others.
+                    License: GPL version 3 or later (COPYING).
+  tmux 3.5a         Copyright (c) Nicholas Marriott and others; with libevent
+                    2.1.12, (c) Niels Provos, Nick Mathewson. License: ISC
+                    (COPYING); BSD (COPYING.libevent).
   less 668          Copyright (c) Mark Nudelman. License: GPL version 3 or
                     later, or the Less License, at your choice (COPYING, LICENSE).
   ncurses 6.5       Copyright (c) Thomas E. Dickey and the Free Software

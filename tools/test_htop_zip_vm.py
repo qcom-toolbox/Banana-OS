@@ -186,7 +186,7 @@ checks = [
         and on_screen(r'PID USER') and on_screen(r'(?m)^\s*0\[') and on_screen(r'(?m)^\s*1\[')),
     ('htop: its own line, its user', on_screen(r'(?m)^\s*\d+ banana .*htop\s*$') and on_screen(r'(?m)^\s*\d+ banana .*-?bash')),
     ('versions', has(r'hver htop 3\.5\.3') and has(r'zver This is Zip 3\.0') and has(r'uver UnZip 6\.00')),
-    ('ps: users', has(r'\nps www-data\s+httpd') and has(r'\nps banana\s+-bash')),
+    ('ps: users', has(r'\nps www-data\s+httpd') and has(r'\nps banana\s+bash')),
 ]
 bad = 0
 for name, ok in checks:

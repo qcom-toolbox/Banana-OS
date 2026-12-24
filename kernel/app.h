@@ -32,6 +32,8 @@ int  app_cur_daemon(void);   /* the caller is init, a service or a child of one 
 /* init, process 1 (kernel/svc.c): its slot, or -1; a signal to it; is there a process pid */
 int  app_spawn_init(const char* path, int argc, char** argv, char* err, int ecap);
 int  app_signal_init(int sig);
+/* the number /proc/PID/fd gives an open description that has no file: socket:[N] */
+uint32_t app_file_number(const void* kfile);
 int  app_pid_alive(int pid);
 /* the slot's process number, -1 when it ended (a slot is used again: compare it) */
 int  app_seq(int id);

@@ -34,6 +34,7 @@ struct kuname {
 
 struct kunix {
     struct kunix*  next;           /* in g_bound */
+    kfile_t*       self;           /* its description */
     struct kuname* name;           /* NULL: not bound */
     uint32_t       id;             /* the socket file's mark (fs_socket_id); 0: an abstract name */
     int            fidx;           /* the file (fs/fs.c's index) */
@@ -61,7 +62,25 @@ kfile_t* kunix_new(int flags) {
     if (!f || !u) { kfree(u); kfile_put(f); return NULL; }
     memset(u, 0, sizeof(*u));
     u->fidx = -1;
+    u->self = f;
     f->ux = u;
+    return f;
+}
+
+/* /proc/net/unix: the i-th named socket's description, whether it listens,
+ * and its address as Linux writes it (an abstract one with an @) */
+const void* kunix_named(int i, int* listens, char path[KUNIX_PATH + 1]) {
+    const void* f = NULL;
+    uintptr_t fl = spin_lock_irq(&g_lock);
+    struct kunix* u = g_bound;
+    while (u && i-- > 0) u = u->next;
+    if (u) {
+        f = u->self;
+        *listens = u->backlog != 0;
+        memcpy(path, u->name->path, sizeof(u->name->path));
+        for (int k = 0; k < u->name->len && !u->name->path[0]; k++) if (!path[k]) path[k] = '@';
+    }
+    spin_unlock_irq(&g_lock, fl);
     return f;
 }
 

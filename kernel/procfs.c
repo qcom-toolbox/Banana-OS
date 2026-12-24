@@ -31,6 +31,7 @@
 #include "../net/netlock.h"
 #include "../net/net.h"
 #include "../net/tcp.h"
+#include "kunix.h"
 void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "numa.h"
 #include "msi.h"
@@ -476,7 +477,7 @@ static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease",
  * (pnp: the name server, as its boot-time DHCP leaves it) */
 static const char* const g_net_files[] = {
 #ifdef __x86_64__
-    "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp", "if_inet6",
+    "tcp", "tcp6", "udp", "arp", "dev", "route", "pnp", "if_inet6", "unix",
     "interfaces", "ipv6", "firewall", "wifi",             /* (Banana OS's own; root writes orders: netctl.h) */
 #endif
     NULL };
@@ -541,6 +542,12 @@ static void gen_net(sb_t* s, const char* name) {
             if (d) sb_printf(s, "%6s: %7u %7u %4u %4u    0     0          0         0 %8u %7u %4u    0    0     0       0          0\n", d->ifname,
                              d->rx_bytes, d->rx_packets, d->rx_errors, d->rx_dropped, d->tx_bytes, d->tx_packets, d->tx_errors);
         }
+    } else if (!strcmp(name, "unix")) {              /* (those with a name: who listens where) */
+        char path[KUNIX_PATH + 1];
+        const void* f;
+        sb_puts(s, "Num       RefCount Protocol Flags    Type St Inode Path\n");
+        for (int i = 0, listens; (f = kunix_named(i, &listens, path)) != NULL; i++)
+            sb_printf(s, "0000000000000000: 00000002 00000000 %08X 0001 01 %5u %s\n", listens ? 0x10000u : 0u, app_file_number(f), path);
     } else if (!strcmp(name, "route")) {
         sb_puts(s, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
         if (nif->configured) {

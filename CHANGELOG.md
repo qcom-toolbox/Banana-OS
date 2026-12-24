@@ -4,6 +4,18 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Eleven more programs come with the 64-bit system, two more are in the App
+  Store.** `xz`, `bzip2` and `zstd` (so `tar xf` opens `.tar.xz`, `.tar.bz2` and
+  `.tar.zst`), `make`, `rsync`, `tmux`, `tree`, `file`, `killall`, `pstree`,
+  `fuser`, `jq`, `bc` and `dc`; and on request GNU `m4` and `lua`
+  (`apt install lua`).
+- **`grep -P` works** (Perl regular expressions, with PCRE2), and **zsh has the
+  modules scripts ask for**: `zsh/mathfunc`, `zsh/stat`, `zsh/regex`,
+  `zsh/net/tcp`, `zsh/zpty` and ten others.
+- **`git clone http://...` works again** (`https://` did): git's helper for it is
+  a script, and a package's scripts were not marked as programs on the image.
+- `/proc/net/unix` lists the named sockets, and a login shell is called `bash`,
+  not `-bash`, in `/proc/PID/comm` and `ps -o comm`, as on Linux.
 - **A file deleted while a program has it open stays that file for the
   program**, as on Linux (64-bit and 32-bit). Its place was given to the next
   new file: the program then read that file's contents, or wrote into it. The

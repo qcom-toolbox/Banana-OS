@@ -104,6 +104,8 @@ port_fixups() {
     for f in $(find "$SRC" -name sigsegv.in.h -path '*lib/*' 2>/dev/null); do
         grep -q __BANANA_OS__ "$f" && continue
         sed -i 's/^#if defined __linux__ || defined __ANDROID__ || defined __GNU__ \\$/#if !defined __BANANA_OS__ \&\& (defined __linux__ || defined __ANDROID__ || defined __GNU__) \&\& 1 \\/' "$f"
+        # (as newer gnulibs write it: m4)
+        sed -i 's/^#if defined __linux__ || defined __ANDROID__ || defined __gnu_hurd__ \\$/#if !defined __BANANA_OS__ \&\& (defined __linux__ || defined __ANDROID__ || defined __GNU__) \&\& 1 \\/' "$f"
         sed -i '1i /* (Banana OS: no stack overflow or SIGSEGV recovery - ports/port.sh) */' "$f"
         grep -q '!defined __BANANA_OS__' "$f" || { echo "port.sh: could not patch $f"; exit 1; }
     done

@@ -345,10 +345,10 @@ kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-me
 # forks): GNU bash (/bin/bash, /bin/sh), coreutils... - built with the SDK's
 # cross compiler, on the image as the other apps (SYSAPPS64), their
 # commands in /bin (bin= in their manifests).
-PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata
+PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata xz bzip2 zstd make bc tree file psmisc jq rsync tmux
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
-OPTPORTS64 = neovim git
+OPTPORTS64 = neovim git m4 lua
 # The all-in-one image (FULL=1): every port installed (the optional ones
 # too), the Mesa runtime (MESA_BPK) and Java (JAVA_BPK: java.bpk, the java
 # job's), as the others.
@@ -404,8 +404,8 @@ ports/mesa/build/mesa-x86_64.bpk.z: $(MESA_BPK) mesa-prebuilt-input
 endif
 # The Bash binary/script fault-injection test runs before packaging the port.
 ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.c
-# (less, zsh, nano, vim and htop are linked with ncurses' library)
-ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
+# (less, zsh, nano, vim, htop, psmisc and tmux are linked with ncurses' library)
+ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk ports/psmisc/build/psmisc-x86_64.bpk ports/tmux/build/tmux-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
 # Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
 APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd desktop
