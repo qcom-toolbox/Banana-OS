@@ -355,8 +355,11 @@ has only the C functions it uses, not all that a library may want. For this
 slower than the browser shipped before and takes as much memory (measured:
 "Where it stands" in `docs/LIBC.md`).
 
-Still on the SDK's library: the SDK's examples as the SDK builds them
-(`banana.mk`; `mlibc.mk` builds them too).
+**The SDK** (`sdk/banana.mk`, `banana-cc`, `banana-c++`, `banana-configure`,
+`banana-cargo`) builds an app's 64-bit program with mlibc now, and its 32-bit
+one with the SDK's own library (`BANANA_LIBC=sdk` asks for that one in both).
+`sdk/lib`'s C library is what 32-bit programs have; programs built with it keep
+running on the 64-bit system.
 
 ## Step 5: user space out of the kernel
 

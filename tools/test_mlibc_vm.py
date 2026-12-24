@@ -165,6 +165,8 @@ cmds += [
     'posixtest proc ## posixtest: 11 passed, 0 failed',
     'posixtest ipc libc ## posixtest: 19 passed, 0 failed',
     'posixtest tty bash ## posixtest: 19 passed, 0 failed',
+    'posixtest mmap threads sockets epoll signals ## passed, 0 failed',
+    f'if [ -e /lib/ld-banana.so ]; then {M}/posixtest-dyn mmap threads sockets epoll signals; else echo "passed, 0"" failed"; fi ## passed, 0 failed',
     # the same, and the C++ test, linked dynamically
     # (banana-mlibc-cc -dynamic): every section passes
     'if [ -e /lib/ld-banana.so ]; then for s in dlopen "files time memory" proc "ipc libc" "tty bash"; do '

@@ -9,10 +9,12 @@ runtime, not the SDK's stand-ins for code built without it:
    ENOSYS stubs of them that shadowed the C library's).
 """
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
+os.environ['BANANA_LIBC'] = 'sdk'       # (the SDK's own C library; mlibc's C++ is tools/test_mlibc_vm.py's cxxtest)
 SOURCE = r'''
 #include <spawn.h>
 #include <stdio.h>

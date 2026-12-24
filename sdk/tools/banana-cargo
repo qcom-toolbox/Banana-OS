@@ -7,8 +7,8 @@
     banana-cargo <any cargo command>                   (check, test --no-run, clippy...)
 
 Rust's standard library comes from the x86_64-unknown-linux-musl target
-(`rustup target add x86_64-unknown-linux-musl`), linked against the SDK's
-C library by sdk/tools/banana-cc instead of musl: std works as on Linux -
+(`rustup target add x86_64-unknown-linux-musl`), linked by sdk/tools/banana-cc
+against mlibc, the SDK's C library, instead of musl: std works as on Linux -
 files and folders, threads, sync, time, environment, std::net (TCP / UDP,
 DNS), std::process. The program is one static position-independent ELF
 the kernel's loader runs. Programs abort on panic (panic=abort: the
@@ -19,7 +19,8 @@ The binaries land in target/x86_64-unknown-linux-musl/<profile>/. package
 writes <name>.bpk (a console app: name, version and description from
 Cargo.toml; `pkg install name.bpk` on Banana OS, then type its name).
 
-Environment: CARGO (default cargo), BANANA_CC_* as for banana-cc.
+Environment: CARGO (default cargo), BANANA_LIBC and BANANA_CC_* as for
+banana-cc.
 """
 import os
 import subprocess
@@ -41,7 +42,8 @@ def runtime():
     """the shim (sdk/rust/banana_rt.c) compiled by banana-cc, cached by content"""
     import hashlib
     src = os.path.join(SDK, "rust", "banana_rt.c")
-    h = hashlib.sha256(open(src, "rb").read()).hexdigest()[:16]
+    # (compiled for the C library in use: its headers say which)
+    h = hashlib.sha256(open(src, "rb").read() + os.environ.get("BANANA_LIBC", "").encode()).hexdigest()[:16]
     obj = os.path.join(CACHE, "banana_rt-%s.o" % h)
     if not os.path.exists(obj):
         os.makedirs(CACHE, exist_ok=True)

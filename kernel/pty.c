@@ -67,17 +67,21 @@ static spinlock_t g_lock;
 static pty_t**    g_ptys;
 static int        g_nptys, g_cap;
 
-static void defaults(pty_t* t) {
-    memset(&t->tio, 0, sizeof(t->tio));
-    t->tio.c_iflag = ICRNL | IXON | IUTF8;
-    t->tio.c_oflag = OPOST | ONLCR;
-    t->tio.c_cflag = B38400 | CS8 | CREAD | HUPCL;
-    t->tio.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
-    uint8_t* cc = t->tio.c_cc;
+void pty_default_termios(pty_termios_t* out) {
+    memset(out, 0, sizeof(*out));
+    out->c_iflag = ICRNL | IXON | IUTF8;
+    out->c_oflag = OPOST | ONLCR;
+    out->c_cflag = B38400 | CS8 | CREAD | HUPCL;
+    out->c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
+    uint8_t* cc = out->c_cc;
     cc[VINTR] = 3; cc[VQUIT] = 034; cc[VERASE] = 0177; cc[VKILL] = 025; cc[VEOF] = 4;
     cc[VTIME] = 0; cc[VMIN] = 1; cc[VSTART] = 021; cc[VSTOP] = 023; cc[VSUSP] = 032;
     cc[VREPRINT] = 022; cc[VDISCARD] = 017; cc[VWERASE] = 027; cc[VLNEXT] = 026;
-    t->tio.c_ispeed = t->tio.c_ospeed = B38400;
+    out->c_ispeed = out->c_ospeed = B38400;
+}
+
+static void defaults(pty_t* t) {
+    pty_default_termios(&t->tio);
     t->ws.ws_row = 24;
     t->ws.ws_col = 80;
 }

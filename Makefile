@@ -293,11 +293,15 @@ clean:
 EXAMPLES     = gl3test glinfo gles2 hello languages guess paint clock tones mandel threads webview gears cltest systest posixtest mousetest shelltest
 EXAMPLE_BPKS = $(foreach e,$(EXAMPLES),sdk/examples/$(e)/$(e).bpk)
 EXAMPLE_BPKZ = $(EXAMPLE_BPKS:.bpk=.bpk.z)
+# mlibc, once it is there (sdk/banana.mk, apps/app.mk and ports/port.sh build
+# it when it is not). The examples' 64-bit programs use the image's
+# /lib/libc.so (DYNAMIC=1); ports/mlibc/build.sh builds them with their own
+MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
 SDK_DEPS     = $(wildcard sdk/lib/*.c sdk/lib/*.h sdk/lib/*.py sdk/include/*.h sdk/include/*/*.h) sdk/banana.mk sdk/tools/bpkg sdk/tools/mkexports
 
 define EXAMPLE_RULE
-sdk/examples/$(1)/$(1).bpk: $$(wildcard sdk/examples/$(1)/*.c sdk/examples/$(1)/*.h sdk/examples/$(1)/*.sh sdk/examples/$(1)/tests/*) sdk/examples/$(1)/Makefile $$(SDK_DEPS)
-	$$(MAKE) -s -C sdk/examples/$(1)
+sdk/examples/$(1)/$(1).bpk: $$(wildcard sdk/examples/$(1)/*.c sdk/examples/$(1)/*.h sdk/examples/$(1)/*.sh sdk/examples/$(1)/tests/*) sdk/examples/$(1)/Makefile $$(SDK_DEPS) sdk/graphics.mk $$(MLIBC_LIBS)
+	$$(MAKE) -s -C sdk/examples/$(1) DYNAMIC=1
 # (in the 32-bit kernel, compressed; the 64-bit image has the packages)
 sdk/examples/$(1)/$(1).bpk.z: sdk/examples/$(1)/$(1).bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@
@@ -312,8 +316,6 @@ kernel/exbin.o: $(EXAMPLE_BPKZ)
 # built once by ports/ffmpeg/build.sh (the first build takes a while).
 APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
-# mlibc, once it is there (apps/app.mk and ports/port.sh build it when it is not)
-MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
 APP_MLIBC  = apps/app.mk sdk/graphics.mk $(MLIBC_LIBS)
 define APP_RULE
 # (&: one recipe makes both - two at once raced in its folder. The 32-bit one

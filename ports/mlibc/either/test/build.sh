@@ -22,7 +22,7 @@ printf 'int g(void);\nint f(void) { return g(); }\n' | gcc -shared -fPIC -nostdl
 printf '#include <stdio.h>\n#include <string.h>\nint either_test(const char* who) { char b[60]; snprintf(b, 60, "%%s", who); return puts(b) < 0 || strlen(b) != strlen(who); }\n' |
     gcc -O1 -fno-builtin -shared -fPIC -x c -o "$B/fine-glibc.so" -
 mkdir -p "$B/eithertest-sdk"
-printf 'APP = eithertest\nSRCS = %s\nBUILD = %s\ninclude %s\n' "$T/main.c" "$B/eithertest-sdk" "$EITHER/../../../sdk/banana.mk" > "$B/eithertest-sdk/Makefile"
+printf 'APP = eithertest\nSRCS = %s\nBUILD = %s\nBANANA_LIBC = sdk\ninclude %s\n' "$T/main.c" "$B/eithertest-sdk" "$EITHER/../../../sdk/banana.mk" > "$B/eithertest-sdk/Makefile"
 make -s -C "$B/eithertest-sdk" "$B/eithertest-sdk/app-x86_64" >/dev/null
 cp "$B/eithertest-sdk/app-x86_64" "$B/eithertest-sdk.elf"
 # (with the ld.so of this build, which the test puts in /tmp/mx: hello-dyn's way)

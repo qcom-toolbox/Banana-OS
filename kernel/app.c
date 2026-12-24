@@ -7706,6 +7706,24 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
             w->ws_row = (uint16_t)r; w->ws_col = (uint16_t)c; w->ws_xpixel = w->ws_ypixel = 0;
             return 0;
         }
+        /* a program run in the foreground there (the kernel's shell, selftest):
+         * a terminal, or mlibc's stdout would keep what it prints until the
+         * end. One of the desktop's or of init's has nobody typing */
+        if (p->has_term || !p->own_task) switch (req) {
+        case L_TCGETS: {
+            if (!uok(arg, sizeof(pty_termios_t))) return -14;
+            pty_termios_t tio;
+            pty_default_termios(&tio);
+            memcpy(arg, &tio, sizeof(tio));
+            return 0;
+        }
+        case L_TCSETS: case L_TCSETSW: case L_TCSETSF: return uok(arg, sizeof(pty_termios_t)) ? 0 : -14;
+        case L_TIOCGPGRP:
+            if (!uok(arg, sizeof(int))) return -14;
+            *(int*)arg = p->pgid;
+            return 0;
+        case L_TIOCSPGRP: return 0;
+        }
         return -25;
     }
     if (f->type != KF_PTM && f->type != KF_PTS) return -25;              /* ENOTTY */

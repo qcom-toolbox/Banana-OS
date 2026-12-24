@@ -23,9 +23,18 @@ if [ "$1" = --check ]; then
         [ -s app/hello$d.bpk ]
         make -s -C app clean; rm -rf app/build
     done
+    # an app for both CPUs: the 64-bit program with mlibc, the other with sdk/lib
+    printf 'APP = hello2\nSRCS = hello.c\ninclude ../banana-sdk/banana.mk\n' > app/Makefile
+    make -s -C app > log 2>&1 || { cat log; exit 1; }
+    python3 banana-sdk/tools/bpkg check app/hello2.bpk | grep -q 'app-i686 + app-x86_64'
+    nm -C app/build/mlibc/hello.o > /dev/null
     banana-sdk/mlibc/tools/banana-mlibc-cc -O2 -o hello app/hello.c
     banana-sdk/mlibc/tools/banana-mlibc-c++ -O2 -o hi app/hi.cpp
+    banana-sdk/tools/banana-cc -O2 -o hello-cc app/hello.c -lm -liconv
+    banana-sdk/tools/banana-c++ -O2 -o hi-cc app/hi.cpp
     readelf -h hello hi > /dev/null
+    cmp hello hello-cc      # (banana-cc is banana-mlibc-cc, for x86_64)
+    cmp hi hi-cc
     echo "$2: builds C and C++ programs with mlibc"
     exit 0
 fi

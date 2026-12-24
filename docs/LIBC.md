@@ -172,10 +172,8 @@ way the SDK links an app.
   name (22 commands, all passed on build 534). `USE_GL` / `USE_GL3` /
   `USE_EGL` / `USE_CL` came later (`sdk/graphics.mk`).
 
-  `banana.mk` and `banana-cc` themselves are unchanged on purpose for now:
-  CI's caches (Ladybird's dependencies, Mesa, FFmpeg, the Unix ports) are
-  keyed on `sdk/tools`, `sdk/lib`, `sdk/include` and `banana.mk`, so a
-  change there rebuilds hours of ports. They switch when the ports do.
+  `banana.mk` and `banana-cc` themselves came last, when the ports they built
+  had moved ("Where it stands", below).
 
 - **Ports' compilers** (step 3): `ports/mlibc/tools/banana-mlibc-cc` is
   `banana-cc` with mlibc - gcc's options, mlibc's headers, crt1.o +
@@ -372,4 +370,11 @@ fixes, it had been 6 % slower. The machine was busy: the times say "not
 slower", no more. With a libc of its own in each program it was 8 MB more
 memory with the browser open and 13 MB more on the disk.
 
-**Next:** `banana-cc` itself; `signalfd` and `inotify` when a port needs them.
+**The SDK** switched last (step 3): `sdk/banana.mk`, `banana-cc`,
+`banana-c++`, `banana-configure` and `banana-cargo` build 64-bit programs with
+mlibc. The released SDK has it in `mlibc/`; in this tree `ports/mlibc/build.sh`
+makes it, at the first build that wants it. 32-bit programs have the SDK's own
+library as before, and `BANANA_LIBC=sdk` builds 64-bit ones with it. Rust's
+standard library (built for musl) runs over mlibc unchanged.
+
+**Next:** `signalfd` and `inotify` when a port needs them.

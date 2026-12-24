@@ -10,9 +10,16 @@
 # nothing it built; what it would have run comes from banana-config.site
 # (CONFIG_SITE) - a port can add its own answers in the environment
 # (ac_cv_...=..., or its own CONFIG_SITE file, read after this one).
+# For x86_64 the C library is mlibc: this runs banana-mlibc-configure, which
+# has mlibc's answers (BANANA_LIBC=sdk: the SDK's own, as for i686).
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 1 ] || { echo "usage: banana-configure <configure> [options...]" >&2; exit 2; }
+if [ "${BANANA_ARCH:-x86_64}" = x86_64 ] && [ "${BANANA_LIBC:-mlibc}" = mlibc ]; then
+    for d in "$TOOLS/../mlibc/tools" "$TOOLS/../../ports/mlibc/tools"; do
+        [ -f "$d/banana-mlibc-configure" ] && exec "$d/banana-mlibc-configure" "$@"
+    done
+fi
 CONFIGURE=$1; shift
 
 ARCH=${BANANA_ARCH:-x86_64}

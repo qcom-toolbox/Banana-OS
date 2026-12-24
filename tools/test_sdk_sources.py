@@ -17,12 +17,14 @@ with tempfile.TemporaryDirectory(prefix='banana-sdk-inputs-') as name:
     shutil.copytree(sdk/'include', copied/'include')
     source = copied/'lib/malloc.c'
     shutil.copyfile(sdk/'lib/malloc.c', source)
+    shutil.copyfile(sdk/'graphics.mk', copied/'graphics.mk')
     rules = (sdk/'banana.mk').read_text()
     (copied/'banana.mk').write_text(rules)
     project = root/'example'
     project.mkdir()
     (project/'Makefile').write_text(
-        'APP = input-check\nSRCS = main.c\ninclude ../sdk/banana.mk\n')
+        # (the SDK's own library, which has these inputs, for both)
+        'APP = input-check\nSRCS = main.c\nBANANA_LIBC = sdk\ninclude ../sdk/banana.mk\n')
     (project/'main.c').write_text('int main(void) { return 0; }\n')
     before = hashlib.sha256(source.read_bytes()).hexdigest()
     targets = ['build/i686/sdk_malloc.o', 'build/x86_64/sdk_malloc.o']

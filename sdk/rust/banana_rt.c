@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* What Rust's standard library (built for x86_64-unknown-linux-musl) needs
- * beyond the SDK's C library, for programs built by sdk/tools/banana-cargo.
+ * beyond the C library, for programs built by sdk/tools/banana-cargo.
  * They are built with panic=abort: a panic prints its message and aborts,
  * so the unwinder entry points below are never reached - they only satisfy
  * the precompiled std, which was built with unwinding tables. */
 #include <stdlib.h>
 #include <string.h>
 
+#if !__has_include(<mlibc-config.h>)    /* the SDK's own library (BANANA_LIBC=sdk); mlibc has both */
 int bcmp(const void* a, const void* b, size_t n) { return memcmp(a, b, n); }
 
 /* the auxiliary vector: only the page size is known */
 unsigned long getauxval(unsigned long type) { return type == 6 /* AT_PAGESZ */ ? 4096 : 0; }
+#endif
 
 void _Unwind_Resume(void* exception) { (void)exception; abort(); }
 int _Unwind_Backtrace(void* fn, void* arg) { (void)fn; (void)arg; return 5; }   /* _URC_END_OF_STACK */

@@ -3,8 +3,8 @@
 #
 #     cmake -DCMAKE_TOOLCHAIN_FILE=sdk/tools/banana-toolchain.cmake ...
 #
-# The compilers are banana-cc and banana-c++ (x86_64; BANANA_ARCH=i686 for
-# 32-bit): static programs and libraries only. CMAKE_PREFIX_PATH says where the other
+# The compilers are banana-cc and banana-c++ (x86_64, with mlibc;
+# BANANA_ARCH=i686 for 32-bit): static programs and libraries only. CMAKE_PREFIX_PATH says where the other
 # libraries built for Banana OS are; the build machine's own (/usr,
 # /usr/local) are never found.
 set(CMAKE_SYSTEM_NAME Linux)

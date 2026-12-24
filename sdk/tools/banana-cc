@@ -6,6 +6,11 @@ for building software with its own build system (autoconf, plain make):
     banana-cc -O2 -c foo.c          compile (also -S, -E, -M...)
     banana-cc -o foo foo.o -lm      link a program the kernel's loader runs
 
+For x86_64 the C library is mlibc (docs/LIBC.md): this runs banana-mlibc-cc,
+which has its own help, when the SDK has mlibc/ (or in the Banana OS tree,
+where ports/mlibc/build.sh builds it). The rest of this text is what it does
+for i686, and with BANANA_LIBC=sdk for x86_64 too: the SDK's own C library.
+
 It is gcc with the flags of sdk/banana.mk: freestanding position-independent
 code, the SDK's headers instead of the system's; and ld with banana.mk's
 link: crt0 + the objects + the SDK's C library + libgcc into a PIE with no
@@ -29,7 +34,7 @@ the build machine's static libstdc++ with a C-locale runtime for it
 (ports/llvm/compat.c, compiled once into the cache as the C library is).
 
 Environment: LIBRARY_PATH (folders -l searches after the -L ones, as
-gcc), BANANA_ARCH, BANANA_CC_CACHE, BANANA_CC_GCC (default gcc),
+gcc), BANANA_ARCH, BANANA_LIBC (mlibc or sdk), BANANA_CC_CACHE, BANANA_CC_GCC (default gcc),
 BANANA_CC_LD (default ld), BANANA_CC_VERBOSE=1 prints the commands.
 """
 import fcntl
@@ -87,6 +92,16 @@ def arch():
     if a != "x86_64":
         die("unknown BANANA_ARCH %s (x86_64 or i686)" % a, 2)
     return a
+
+
+def mlibc_cc():
+    """banana-mlibc-cc (-c++), if there is mlibc to link with"""
+    name = "banana-mlibc-c++" if CXX else "banana-mlibc-cc"
+    for d in (os.path.join(SDK, "mlibc"), os.path.join(os.path.dirname(SDK), "ports", "mlibc")):
+        tool = os.path.join(d, "tools", name)
+        if os.path.exists(tool):
+            return tool
+    return None
 
 
 def gcc_out(args):
@@ -191,6 +206,21 @@ def sdk_libc(cpu, pre, post):
 def main():
     args = sys.argv[1:]
     cpu = arch()
+    libc = os.environ.get("BANANA_LIBC") or "mlibc"
+    if libc not in ("mlibc", "sdk"):
+        die("unknown BANANA_LIBC %s (mlibc or sdk)" % libc, 2)
+    if cpu == "x86_64" and libc == "mlibc":
+        tool = mlibc_cc()
+        if tool:
+            # (the names it has no empty library for: these are in its libc too,
+            #  unless a -L folder has a library of that name)
+            dirs = [a[2:] for a in args if a.startswith("-L")] + os.environ.get("LIBRARY_PATH", "").split(":")
+            args = [a for a in args if a not in ("-liconv", "-lintl") or
+                    any(d and os.path.exists(os.path.join(d, "lib%s.a" % a[2:])) for d in dirs)]
+            os.environ["BANANA_ARCH"] = cpu
+            os.execv(sys.executable, [sys.executable, tool] + args)
+        if "BANANA_LIBC" in os.environ:
+            die("this SDK has no mlibc (BANANA_LIBC=mlibc)")
     aflags, pre, post = flags(cpu)
 
     # gcc's information options (-v, --version, -print-*...) as they are

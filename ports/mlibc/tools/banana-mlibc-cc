@@ -116,7 +116,8 @@ def main():
     if not args:
         die("no input files")
     if not os.path.exists(os.path.join(SYSROOT, "lib", "libc.a")):
-        die("mlibc is not built in %s (ports/mlibc/build.sh, or set MLIBC)" % SYSROOT)
+        die("mlibc is not in %s (build it: ports/mlibc/build.sh, or say where it is: MLIBC; "
+            "the SDK's own C library: BANANA_LIBC=sdk)" % SYSROOT)
     if os.environ.get("BANANA_ARCH", "x86_64") != "x86_64":
         die("mlibc is 64-bit only here (BANANA_ARCH=x86_64)")
 

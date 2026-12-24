@@ -60,6 +60,7 @@ void     pty_set_session(pty_t* t, int sid);
 int      pty_fg(pty_t* t);
 void     pty_set_fg(pty_t* t, int pgrp);
 
+void     pty_default_termios(pty_termios_t* out);            /* a new terminal's */
 void     pty_get_termios(pty_t* t, pty_termios_t* out);
 void     pty_set_termios(pty_t* t, const pty_termios_t* in, int flush_input);
 void     pty_get_winsize(pty_t* t, pty_winsize_t* out);

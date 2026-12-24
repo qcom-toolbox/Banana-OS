@@ -4,6 +4,10 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **An app built with the SDK has the system's own C library** (mlibc; 64-bit):
+  `banana.mk`, `banana-cc`, `banana-c++` and `banana-cargo` use it by themselves,
+  and `DYNAMIC = 1` links the app with the system's `/lib/libc.so`. 32-bit programs
+  keep the SDK's library; `BANANA_LIBC=sdk` asks for it in 64-bit ones too.
 - **A second `browser URL` opens a tab in the browser that is already open** (64-bit), as on other systems, instead of a second browser with its own memory. What a crash or a reboot leaves in `/tmp` does not keep it from starting.
 - **Programs with several threads no longer crash at random** (64-bit): memory one thread gave back while another asked for some could be handed out before it was really free, and what was written there was lost. And a Unix program that starts threads again and again no longer keeps the memory of those that ended.
 - **Programs made of several processes with threads (the browser) wait less** (64-bit): a thread that was to go on could stay asleep for 10 ms, because another process's was woken in its place.

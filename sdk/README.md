@@ -11,8 +11,9 @@ sdk/
 ├── include/        banana.h (windows, drawing, events, sound, network, ...),
 │                   banana_api.h (the system call table / ABI), and a small
 │                   C library: stdio.h stdlib.h string.h math.h ctype.h time.h unistd.h ...
-├── lib/            crt0.c, libc.c, stdio.c, banana.c (compiled into every app)
-├── banana.mk       build rules: include it from your app's Makefile
+├── lib/            crt0.c, libc.c, stdio.c, banana.c (compiled into every 32-bit app)
+├── mlibc/          the 64-bit C library: headers, libc.a, libc.so, its compilers
+├── banana.mk       build rules: include it from your app's Makefile (mlibc.mk: 64-bit only)
 ├── tools/bpkg      the packager (pack, list, extract, check)
 ├── tools/banana-cc a gcc for Unix software's own build systems (banana-configure: autoconf)
 ├── tools/bananatheme  themes for the desktop: new, check, preview (PNG), pack
@@ -218,43 +219,41 @@ form, ...)` (with `banana_url_encode()` for the form's values) and
 `banana_http_request(method, url, body, len, content_type, ...)` - what
 `apps/amethyst` uses to talk to a web API.
 
-### Building with mlibc (64-bit)
+### The C library
 
-The system's own 64-bit programs use [mlibc](https://github.com/managarm/mlibc)
-as their C library (`docs/LIBC.md` in the Banana OS tree): more of POSIX than
-the SDK's own, one copy of it on the disk and in memory for all of them. The
-SDK has it in `mlibc/`. To build an app with it, include `mlibc.mk` instead
-of `banana.mk` in the app's Makefile - the variables are the same:
+The 64-bit program's C library is [mlibc](https://github.com/managarm/mlibc),
+as the system's own programs' (`docs/LIBC.md` in the Banana OS tree); the
+released SDK has it in `mlibc/`. The 32-bit program's is the SDK's own (`lib/`,
+`include/`): the port of mlibc has no 32 bits. `banana.h` is the same with both.
 
-```make
-APP     = hello
-SRCS    = hello.c
-DYNAMIC = 1
-include /path/to/banana-sdk/mlibc.mk
-```
-
-`make` then builds the app for x86_64 only, against mlibc and `banana.h`, into
-`hello.bpk`. With `DYNAMIC = 1` it uses the system's `/lib/libc.so`: a few KB,
-but it needs a Banana OS of December 2026 or newer; without it the program has
-its own copy (about 1 MB) and runs on older ones too. `USE_GL`, `USE_GL3`,
-`USE_EGL` and `USE_CL` work there too; an app with `USE_GL3` or `USE_EGL`, which
-load Mesa, is always `DYNAMIC`, so that Mesa finds all of the C library.
-Software with its own build system: `mlibc/tools/banana-mlibc-cc` and
-`banana-mlibc-c++` take gcc's options, and `banana-mlibc-configure ./configure`
-runs an autoconf script with them. An app that is to run on the 32-bit system
-too is built with `banana.mk`.
+- `DYNAMIC = 1` in the app's Makefile links the 64-bit program with the
+  system's `/lib/libc.so`: a few KB instead of about 1 MB, one copy in memory
+  for all programs, but it needs a Banana OS of December 2026 or newer.
+  Without it the program has its own copy and runs on older ones too. An app
+  with `USE_GL3` or `USE_EGL`, which load Mesa, is `DYNAMIC` unless it says
+  no: Mesa then finds all of the C library.
+- `ARCHS = x86_64` builds for that CPU only (what including `mlibc.mk` instead
+  of `banana.mk` does), for an app that needs what only mlibc has.
+- `BANANA_LIBC = sdk` builds the 64-bit program with the SDK's own library too,
+  as every app was before.
+- `MLIBC` says where mlibc is, if not in the SDK. In the Banana OS tree
+  `ports/mlibc/build.sh` makes it, and the first `make` of an app runs that.
 
 ### Porting Unix software: banana-cc (autoconf, plain make)
 
 Programs with their own build system build with `tools/banana-cc`, a C
-compiler that takes gcc's options: it is gcc with this SDK's flags and
-headers, and its link makes a program Banana OS runs (crt0, your objects,
-the SDK's C library and libgcc, as a static PIE). It never looks at the
+compiler that takes gcc's options: it is gcc with Banana OS's flags and
+the C library's headers, and its link makes a program Banana OS runs (your
+objects, the C library and libgcc, as a static PIE). It never looks at the
 build machine's headers or libraries: `-lc`, `-lm`, `-lpthread`, `-ldl`,
-`-lrt`, `-lutil`, `-lcrypt`, `-lresolv`, `-liconv` and `-lintl` are all
-the SDK's C library, and a function your program defines wins over the
-library's. The library is compiled once per CPU into `~/.cache/banana-cc`
-(`BANANA_CC_CACHE`).
+`-lrt`, `-lutil`, `-lresolv`, `-liconv` and `-lintl` are all
+the C library, and a function your program defines wins over the library's.
+
+64-bit programs get mlibc (it runs `mlibc/tools/banana-mlibc-cc`, whose
+`-dynamic` links with the system's `/lib/libc.so` and `-shared` makes a
+library to `dlopen`). 32-bit ones, and with `BANANA_LIBC=sdk` in the
+environment 64-bit ones too, get the SDK's own library, compiled once per CPU
+into `~/.cache/banana-cc` (`BANANA_CC_CACHE`).
 
 ```bash
 banana-cc -O2 -c foo.c && banana-cc -o foo foo.o -lm      # 64-bit
@@ -263,10 +262,10 @@ banana-configure ./configure --prefix=/usr && make        # autoconf
 ```
 
 `tools/banana-configure` runs a configure script cross-compiling for Banana
-OS (CC=banana-cc, `--host` / `--build`), with `tools/banana-config.site`
-answering what configure cannot test without running a program; give a
-port's own answers in the environment (`ac_cv_...=yes`). No shared
-libraries (`-shared` fails, so configure falls back to static ones).
+OS (CC=banana-cc, `--host` / `--build`), with `mlibc/tools/mlibc-config.site`
+(32-bit: `tools/banana-config.site`) answering what configure cannot test
+without running a program; give a port's own answers in the environment
+(`ac_cv_...=yes`). It asks for static libraries only.
 `fork` and `exec` exist on the 64-bit kernel only (the 32-bit one runs
 apps without address spaces): Unix programs are usually 64-bit.
 `ports/port.sh` has what the ports share (download + sha256, configure
@@ -275,9 +274,9 @@ again from scratch when its options or the SDK change, `port_package`);
 with `bin=` (below).
 
 C++ (64-bit): `banana-c++` (or `x86_64-banana-c++`) is g++ the same way,
-with GNU libstdc++: its headers ahead of the SDK's C headers, and the build
+with GNU libstdc++: its headers ahead of the C library's, and the build
 machine's static `libstdc++.a` in the link with a C-locale runtime for it
-(`ports/llvm/compat.c`; the "C" locale only).
+(`ports/mlibc/cxx`; the "C" locale only).
 `sdk/tools/banana-toolchain.cmake` names both compilers for CMake: static
 libraries and programs, found through `CMAKE_PREFIX_PATH` only (never the
 build machine's). `LIBRARY_PATH` adds folders for `-l`, as with gcc.
@@ -301,7 +300,8 @@ banana-c++ -O2 -std=c++20 -o hello hello.cpp
 cmake -DCMAKE_TOOLCHAIN_FILE=sdk/tools/banana-toolchain.cmake -B build && cmake --build build
 ```
 
-What Unix programs find in the C library (API version 28, "Unix files"):
+What Unix programs find in the SDK's own C library (mlibc has this and more;
+API version 28, "Unix files"):
 `stat` / `lstat` / `fstat` with modes, owners and times; `chmod`, `chown`,
 `symlink`, `readlink`, `utimes` / `utimensat` (the modification time),
 `unlink`, `rename`; directory descriptors - `open(dir, O_DIRECTORY)`,
@@ -331,8 +331,8 @@ one), and `fd_set` through `<sys/time.h>`. `posixtest libc` checks them.
 
 Rust programs build with `tools/banana-cargo`, cargo with Banana OS's
 link: Rust's standard library for `x86_64-unknown-linux-musl`, linked by
-`banana-cc` against this SDK's C library instead of musl, into one static
-program (64-bit). `std` works as it does on Linux - files and folders,
+`banana-cc` against mlibc instead of musl, into one static program
+(64-bit). `std` works as it does on Linux - files and folders,
 threads and their locks and channels, time, environment variables,
 `std::process`, `std::net` (TCP, UDP, name lookup). C code built by crates
 (the `cc` crate) goes through `banana-cc` too.

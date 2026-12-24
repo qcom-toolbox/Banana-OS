@@ -3,18 +3,20 @@ on:
   pull_request:
     paths:
       - 'sdk/**'
+      - 'ports/mlibc/**'
       - '.github/workflows/rust-sdk.yml'
   push:
     branches: [main]
     paths:
       - 'sdk/**'
+      - 'ports/mlibc/**'
       - '.github/workflows/rust-sdk.yml'
 permissions:
   contents: read
 jobs:
   example:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,9 +25,14 @@ jobs:
         run: |
           sudo python3 tools/ci_apt_mirrors.py
           sudo apt-get update -qq
-          sudo apt-get install -y gcc binutils make python3
+          sudo apt-get install -y gcc-14 g++-14 libstdc++-14-dev linux-libc-dev binutils make python3 meson ninja-build git xz-utils
+          # (mlibc's C++ needs GCC 14; 24.04's gcc is 13)
+          sudo ln -sf /usr/bin/gcc-14 /usr/local/bin/gcc
+          sudo ln -sf /usr/bin/g++-14 /usr/local/bin/g++
           rustup toolchain install stable --profile minimal
           rustup target add x86_64-unknown-linux-musl
+      - name: Build mlibc, its C library
+        run: ports/mlibc/build.sh > mlibc.log 2>&1 || { tail -50 mlibc.log; exit 1; }
       - name: Build and package the Rust example with banana-cargo
         working-directory: sdk/examples/rust-hello
         run: |
