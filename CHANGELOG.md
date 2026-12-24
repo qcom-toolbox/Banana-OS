@@ -4,6 +4,14 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Writing a big file no longer takes as much RAM as its size.** On an
+  installed system a program that downloaded or copied a file had all of it in
+  memory until it closed it, and failed when that ran out. Past 1 MB it now goes
+  to the disk only.
+- The system no longer stops for seconds when it lets go of many cached files
+  (memory running low, `drop_caches`, after apps are installed).
+- **The apps that come with the system are there from the first start** (64-bit): an installed or updated system no longer unpacks them before the desktop comes. They run from the image, and are copied to the disk in the background a while later, each checked; one the disk has no room for goes on running from the image. The ISO is 120 MB smaller, and the kernel is 14 MB instead of 20.
+- **An app you removed stays removed after an update** (64-bit): when the new image had a newer version of it, it came back.
 - **Packages are installed by a program, no longer by the kernel** (64-bit): a big package does not need its whole size in memory any more, and a full disk or a power cut in the middle leaves the version there was, whole - before, it could leave half an app.
 - **Changing a file of an app the live system reads from the CD or stick says "Read-only file system"**, whoever asks: the answer was "No such file or directory".
 - **The time of day has its fraction, and is the same for every program** (64-bit): `date +%N` always said half a second, and two programs could differ by up to a second. It no longer goes back by itself: every ten minutes it could, by a second, and UTC by an hour when summer time began. `ntp --set` sets it to the millisecond.

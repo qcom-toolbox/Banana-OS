@@ -21,7 +21,7 @@ static void env_for_session(void) {}
 static int fs_access_entry(int is_dir, int idx, unsigned want) { (void)is_dir; (void)idx; (void)want; return !no_exec; }
 static void creds_inherit(app_proc_t* p, const app_proc_t* parent) { (void)p; (void)parent; }
 static int fs_find_file(const char* p) { CHECK(!strcmp(p,"/bin/probe"));return missing?-1:0; }
-static void fs_file_path(int i,char* b,int n) { CHECK(i==0);snprintf(b,(size_t)n,"/bin/probe"); }
+static void exe_path(int i,char* b,int n) { CHECK(i==0);snprintf(b,(size_t)n,"/bin/probe"); }
 static void fs_pin(int i) { if(i==0)file.pins++; }
 static void fs_unpin(int i) { if(i==0){CHECK(file.pins>0);file.pins--;} }
 static fs_file_t* fs_get_file(int i) {

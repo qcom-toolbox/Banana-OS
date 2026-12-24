@@ -22,14 +22,20 @@
  *     rmsource URL
  *     installfile PATH           a package, by its file
  *     remove NAME
+ *     settle                     the apps that run from the image (links to
+ *                                /system) copied to the disk now: another
+ *                                image is about to be written over it
  * A write is one of
  *   done N RESULT\nTEXT          the answer (TEXT: the message)
  *   status N PERCENT TEXT        what call N is at (-1: nothing any more);
  *                                -ECANCELED: who asked is gone (Ctrl+C)
  *   list\nBYTES                  every package there is for this computer:
  *                                banana_pkg_t's, kept here for repo_list
- *   detach FOLDER                a folder of the image's is mounted there:
- *                                not any more (-ENOENT: there is none)
+ *   swap NEW\nAT\nOLD            AT becomes OLD (which is not there), and NEW
+ *                                AT, with no moment without an AT: an app
+ *                                nothing may miss meanwhile, /lib/libc.so's
+ *                                among them (fs_replace)
+ *   notify TEXT                  a notification on the desktop
  *
  * It is the installer as well: it writes /apps, the kernel does not.
  * (The 32-bit kernel has it all in it: kernel/repo.c, the same source.)
@@ -47,5 +53,7 @@ int  repodev_find(const char* name, banana_pkg_t* out);
 
 /* a package's file (its whole path) installed: 0, or -1; msg either way */
 int  repodev_install(const char* path, char* msg, int mcap);
+/* the apps that still run from the image copied to the disk (settle) */
+int  repodev_settle(char* msg, int mcap);
 
 #endif

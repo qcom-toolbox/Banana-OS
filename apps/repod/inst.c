@@ -26,132 +26,12 @@
 #include "bpk.h"
 #include "crc32c.h"
 #include "deflate.h"
-#include "fs.h"
+#include "files.h"
 #include "inflate.h"
 #include "inst.h"
 
-#define PATHN    (FS_PATH_LEN + 64)
-#define LICENSES "/usr/share/licenses/"
-#define PIECE    (256u << 10)
 #define TAB_MAX  (8u + BPK_MAX_FILES * BPK_ENT_SIZE)
-#define MF_MAX   (256u << 10)
 #define ZDIR_MAX (64u << 20)
-
-const char* inst_root = "";
-
-/* ── files ───────────────────────────────────────────────────────── */
-
-/* a path made of its pieces ("" when it is too long: every call fails) */
-static char* put(char* out, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
-static char* put(char* out, const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(out, PATHN, fmt, ap);
-    va_end(ap);
-    if (n < 0 || n >= PATHN) out[0] = 0;
-    return out;
-}
-
-/* the system's path p, where it really is */
-typedef struct { char s[PATHN + 256]; } real_t;
-static const char* at(const char* p, real_t* r) {
-    if (!inst_root[0] || !p[0]) return p;
-    snprintf(r->s, sizeof(r->s), "%s%s", inst_root, p);
-    return r->s;
-}
-#define AT(p) at(p, &(real_t){ "" })
-
-/* 'd', 'f', 'l' (a link itself), '?'; 0: nothing there */
-static int kind(const char* p) {
-    struct stat st;
-    if (lstat(AT(p), &st) != 0) return 0;
-    return S_ISDIR(st.st_mode) ? 'd' : S_ISREG(st.st_mode) ? 'f' : S_ISLNK(st.st_mode) ? 'l' : '?';
-}
-
-static int make_dirs(const char* path) {
-    char p[PATHN];
-    put(p, "%s", path);
-    if (!p[0]) { errno = ENAMETOOLONG; return -1; }
-    for (char* c = p + 1; ; c++) {
-        if (*c && *c != '/') continue;
-        char end = *c;
-        *c = 0;
-        if (mkdir(AT(p), 0755) != 0 && errno != EEXIST) return -1;
-        if (!end) return 0;
-        *c = end;
-    }
-}
-
-static int parent_dirs(const char* path) {
-    char p[PATHN];
-    put(p, "%s", path);
-    char* s = strrchr(p, '/');
-    if (!s || s == p) return 0;
-    *s = 0;
-    return kind(p) == 'd' ? 0 : make_dirs(p);
-}
-
-/* path and all that is in it: 0, or -1 */
-static int wipe(const char* path) {
-    int k = kind(path);
-    if (!k) return 0;
-    if (k != 'd') return unlink(AT(path));
-    for (int again = 1; again;) {                     /* (a folder changed while it is read: read again) */
-        DIR* d = opendir(AT(path));
-        struct dirent* e;
-        again = 0;
-        while (d && (e = readdir(d))) {
-            char p[PATHN];
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            if (put(p, "%s/%s", path, e->d_name)[0] && wipe(p) == 0) again = 1;
-        }
-        if (d) closedir(d);
-        if (rmdir(AT(path)) == 0) return 0;
-    }
-    return -1;
-}
-
-static int move(const char* from, const char* to) {
-    real_t a, b;
-    return rename(at(from, &a), at(to, &b));
-}
-
-/* a small file (a manifest), NUL at its end: malloc'd, or NULL */
-static char* slurp(const char* path, uint32_t* len) {
-    struct stat st;
-    int fd = open(AT(path), O_RDONLY | O_CLOEXEC);
-    char* b = NULL;
-    *len = 0;
-    if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size < MF_MAX && (b = malloc((size_t)st.st_size + 1))) {
-        ssize_t n;
-        while (*len < (uint32_t)st.st_size && (n = read(fd, b + *len, (size_t)st.st_size - *len)) > 0) *len += (uint32_t)n;
-        b[*len] = 0;
-    }
-    if (fd >= 0) close(fd);
-    return b;
-}
-
-static int read_at(int fd, uint64_t off, void* b, uint32_t n) {
-    if (lseek(fd, (off_t)off, SEEK_SET) < 0) return -1;
-    for (uint32_t k = 0; k < n;) {
-        ssize_t r = read(fd, (char*)b + k, n - k);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) { if (!r) errno = EIO; return -1; }
-        k += (uint32_t)r;
-    }
-    return 0;
-}
-
-static int write_all(int fd, const uint8_t* d, uint32_t n) {
-    while (n) {
-        ssize_t w = write(fd, d, n);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) { if (!w) errno = ENOSPC; return -1; }
-        d += w;
-        n -= (uint32_t)w;
-    }
-    return 0;
-}
 
 /* a new file of len bytes, to be written from its start. In RAM it is made
  * of its size at once: growing it would copy it over and over */
@@ -162,51 +42,6 @@ static int new_file(const char* path, uint32_t len) {
 }
 
 /* ── what a manifest asks for ────────────────────────────────────── */
-
-/* "unpack=<file>:<folder>": a ZIP of the package's that is unpacked into a
- * folder of the system's (OpenJDK: hundreds of files in folders, more than a
- * package holds). The folder is the package's: replaced on an upgrade,
- * deleted with it - so only one of its own under /usr. 1 (file, dest),
- * 0 (none), -1 (not allowed) */
-static int unpack_spec(const char* mf, uint32_t len, char file[BPK_ENT_NAME], char dest[PATHN]) {
-    char v[FS_PATH_LEN];
-    file[0] = dest[0] = 0;
-    bpk_get(mf, len, "unpack", v, sizeof(v));
-    if (!v[0]) return 0;
-    char* c = strchr(v, ':');
-    if (!c) return -1;
-    *c = 0;
-    if (strlen(v) >= BPK_ENT_NAME) return -1;
-    strcpy(file, v);
-    put(dest, "%s", c + 1);
-    size_t n = strlen(dest);
-    while (n > 1 && dest[n - 1] == '/') dest[--n] = 0;
-    if (!file[0] || strchr(file, '/') || !strcmp(file, "manifest")) return -1;
-    if (strncmp(dest, "/usr/", 5) || !dest[5] || strstr(dest, "..") || strstr(dest, "//") || strstr(dest, "/.")) return -1;
-    /* (/bin's other names: a package's commands are bin=, its folder there would hide or replace the system's) */
-    const char* sub = dest + 5;
-    int l = !strncmp(sub, "sbin", 4) ? 4 : !strncmp(sub, "bin", 3) ? 3 : 0;
-    if (l && (!sub[l] || sub[l] == '/')) return -1;
-    return 1;
-}
-
-/* the folder beside dest: /usr/x/.LEAF<ext> */
-static char* beside(char out[PATHN], const char* dest, const char* ext) {
-    const char* s = strrchr(dest, '/');
-    if (!s) { out[0] = 0; return out; }
-    return put(out, "%.*s/.%s%s", (int)(s - dest), dest, s + 1, ext);
-}
-
-/* the unpack= folder of the app that is (or was) in dir: 1, 0 */
-static int unpacked_of(const char* dir, char dest[PATHN]) {
-    char p[PATHN], file[BPK_ENT_NAME];
-    uint32_t len;
-    char* mf = slurp(put(p, "%s/manifest", dir), &len);
-    int r = mf ? unpack_spec(mf, len, file, dest) : 0;
-    free(mf);
-    if (r <= 0) dest[0] = 0;
-    return r > 0;
-}
 
 static int link_name_ok(const char* n, int l) {
     if (l < 1 || l > 32 || (l <= 2 && n[0] == '.')) return 0;
@@ -275,19 +110,6 @@ static int ours(const char* app, const char* link) {
     return !strncmp(to, pre, (size_t)n);
 }
 
-/* link -> target, in one step whatever was there (/bin/bash is never missing) */
-static void link_to(const char* app, const char* link, const char* target) {
-    char have[PATHN], tmp[PATHN];
-    int k = kind(link);
-    if (k == 'd') { sys_log("%s: %s is a folder - not replaced", app, link); return; }
-    ssize_t n = k == 'l' ? readlink(AT(link), have, sizeof(have) - 1) : -1;
-    if (n > 0 && (have[n] = 0, !strcmp(have, target))) return;
-    beside(tmp, link, ".new");
-    parent_dirs(link);
-    unlink(AT(tmp));
-    if (symlink(target, AT(tmp)) != 0 || move(tmp, link) != 0) sys_log("%s: %s: %s", app, link, strerror(errno));
-}
-
 /* app's links as its manifest wants them, those of the version before that
  * it no longer has gone (mf NULL: all gone) */
 static void links_sync(const char* app, const char* mf, uint32_t len, const char* was, uint32_t wlen) {
@@ -334,7 +156,7 @@ static void licences_drop(const char* app) {
 
 static void licences_add(const char* app, const char* udest) {
     char from[PATHN], to[PATHN];
-    DIR* dir = opendir(AT(put(from, PKG_DIR "/%s", app)));
+    DIR* dir = opendir(AT(put(from, PKG_DIR "/%s/.", app)));
     struct dirent* e;
     while (dir && (e = readdir(dir))) {
         put(from, PKG_DIR "/%s/%s", app, e->d_name);
@@ -603,17 +425,11 @@ static int write_new(job_t* j) {
 /* the new folders in, the old ones out. -1: nothing changed (inst_recover) */
 static int swap(job_t* j) {
     char oudest[PATHN], ouodir[PATHN], old[PATHN];
-    int had = kind(j->dir) == 'd';
+    int had = kind(j->dir) != 0;                      /* (a folder, or a link: one of the image's) */
     uint32_t wl = 0;
     char* was = had ? slurp(put(old, "%s/manifest", j->dir), &wl) : NULL;
     unpacked_of(j->dir, oudest);
     wipe(j->odir);
-    if (had) {
-        /* (one of the image's, on the live system: its folders are no files of ours to keep) */
-        if (oudest[0]) sys_detach(oudest);
-        sys_detach(j->dir);
-        had = kind(j->dir) == 'd';
-    }
     if ((had ? move(j->dir, j->odir) : mkdir(AT(j->odir), 0755)) != 0) goto bad;
     STEP();
     /* the old version's folder, when it is not also the new one's */
@@ -649,6 +465,8 @@ bad:
 
 static void recover_one(const char* name);
 
+static void no_was(const char* name);
+
 int inst_package(const char* bpk, char* msg, int mcap) {
     job_t* j = calloc(1, sizeof(*j));
     if (!j) { snprintf(msg, (size_t)mcap, "out of memory"); return -1; }
@@ -658,10 +476,10 @@ int inst_package(const char* bpk, char* msg, int mcap) {
     int rc = open_package(j, bpk), upgrade = 0;
     if (!rc) {
         const pkg_info_t* i = &j->info;
-        upgrade = kind(j->dir) == 'd';
+        upgrade = kind(j->dir) != 0;
         rc = write_new(j);
         if (j->list) fclose(j->list);
-        if (!rc) rc = swap(j);
+        if (!rc) { no_was(i->name); rc = swap(j); }
         if (rc) recover_one(i->name);                 /* (the old version back) */
         char did[160], err[96] = "", more[80] = "";
         snprintf(did, sizeof(did), "%s %s%s %s", upgrade ? "upgraded" : "installed", !strcmp(i->type, "driver") ? "driver " : "", i->title, i->version);
@@ -682,6 +500,15 @@ int inst_package(const char* bpk, char* msg, int mcap) {
     return rc;
 }
 
+/* the version the image's took the place of (files.c take_place), when it is
+ * not deleted yet: it is now, or the next start would put it back */
+static void no_was(const char* name) {
+    char p[PATHN], u[PATHN], w[PATHN];
+    for (int i = 0; i < 2; i++)
+        if (unpacked_of(put(p, i ? PKG_DIR "/.%s.was" : PKG_DIR "/%s", name), u)) wipe(beside(w, u, ".was"));
+    wipe(put(p, PKG_DIR "/.%s.was", name));
+}
+
 /* /apps/.NAME.gone: the rest of a removed app deleted */
 static void bury(const char* gone) {
     char udest[PATHN];
@@ -691,7 +518,7 @@ static void bury(const char* gone) {
 }
 
 int inst_remove(const char* name, char* msg, int mcap) {
-    char dir[PATHN], gone[PATHN], udest[PATHN], p[PATHN];
+    char dir[PATHN], gone[PATHN], p[PATHN];
     uint32_t len = 0;
     pkg_info_t info;
     if (banana_system_component(name)) { snprintf(msg, (size_t)mcap, "%s is an integrated OS component", name); return -1; }
@@ -701,9 +528,13 @@ int inst_remove(const char* name, char* msg, int mcap) {
     bpk_manifest(mf, len, &info);
     put(dir, PKG_DIR "/%s", name);
     put(gone, PKG_DIR "/.%s.gone", name);
-    unpacked_of(dir, udest);
-    if (udest[0]) sys_detach(udest);
-    if (sys_detach(dir) == 0 && udest[0]) wipe(udest);          /* (one of the image's: only what was put in its place is left) */
+    /* (one that comes with the system stays out, whatever image is next) */
+    int n, comes = tree_linked(name) || kind(put(p, "%s/.builtin", dir));
+    tree_t* t = trees_now(&n);
+    for (int i = 0; i < n; i++) comes |= !strcmp(t[i].name, name);
+    free(t);
+    if (comes) names_set(IMAGE_SKIPS, name, 1);
+    no_was(name);
     wipe(gone);
     if (kind(dir) && move(dir, gone) != 0) {
         snprintf(msg, (size_t)mcap, "cannot remove %s (%s)", info.title, strerror(errno));

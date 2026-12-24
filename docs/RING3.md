@@ -135,8 +135,7 @@ No change to the app API (`banana_api.h`), so no app has to be rebuilt:
   The look stays the same, translations included; the desktop draws the
   window's frame and title.
 - **Starting it**: the menu entry, the `taskmgr [cpu|cores|gpu]` command and
-  the desktop's shortcuts start the app (or bring its window forward); the
-  kernel keeps the built-in copy of the package (`kernel/appbin.asm`).
+  the desktop's shortcuts start the app (or bring its window forward).
 
 Measured (QEMU, TCG, 2 CPUs, `tools/test_taskmgr_vm.py`): the window is up
 170-190 ms after `taskmgr`; the app uses 2.2 MB; while open it takes about
@@ -310,9 +309,9 @@ in Banana OS; and `ladybird`, the browser in a Banana window on them
 (`ports/ladybird/ui`: back, forward, reload, an address bar, the mouse,
 wheel and keys to the page; `tools/test_ladybird_vm.py`). It needs an
 x86-64-v2 processor. Ladybird is on the 64-bit image and is the system's
-browser, the app `/apps/ladybird`: on the live system that is the image's
-own folder, mounted read-only; an installed system copies it from its boot
-area's image in the background (kernel/imageapps.c). `browser` opens it on
+browser, the app `/apps/ladybird`: a link to the image's own folder first,
+which an installed system copies to its disk in the background
+(apps/repod/image.c). `browser` opens it on
 an x86-64-v2 machine with
 2 GB, else the kernel's browser (`browser --classic`). Next:
 `web/browser.c` goes (its HTTP and TLS are `apps/fetchd`'s, its engine `apps/webworker`'s; Ladybird is slower than

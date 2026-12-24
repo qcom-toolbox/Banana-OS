@@ -10,8 +10,12 @@
  * The kernel starts init, starts it again if it ends, and asks it for a
  * service where a command or Settings does: `sshd start` (net/sshd_svc.c). */
 
-/* init, at boot: it starts what /etc/rc.conf has on */
+/* init, at boot, before anything of /apps is used: it puts the apps that come
+ * with the system in place, and this returns once it has */
 void init_start(void);
+/* the network's settings and the firewall are there: it may start what
+ * /etc/rc.conf has on */
+void init_go(void);
 /* service name up on port (0: its own), or down; waits up to wait_ms for
  * it to be so. 0, or -1 with err */
 int  svc_ask(const char* name, int up, uint16_t port, uint32_t wait_ms, char* err, int errcap);

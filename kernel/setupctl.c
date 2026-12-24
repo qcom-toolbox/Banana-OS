@@ -4,7 +4,7 @@
 #include "setupctl.h"
 #include "app.h"
 #include "buildinfo.h"
-#include "builtin_apps.h"
+#include "profiles.h"
 #include "disk.h"
 #include "fsdisk.h"
 #include "kstring.h"

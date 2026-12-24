@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
 """test_ladybird_vm.py - Ladybird (ports/ladybird) in Banana OS, in QEMU, every
-process of it in ring 3 - the image's app (/apps/ladybird, mounted from the
-image), or with --ladybird a build of it fetched into the VM:
+process of it in ring 3 - the image's app (/apps/ladybird, a link to the
+image's /system), or with --ladybird a build of it fetched into the VM:
 
  - `ladybird --headless=text`: the network process fetches a page over HTTP,
    the render process lays it out and runs its JavaScript; the page's text
@@ -165,7 +165,7 @@ def main():
     lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/apps/ladybird/bin/ladybird') + ' --disable-sandbox'
     US = '${EPOCHREALTIME/./}'
     fetch = [f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}'] if a.ladybird else [
-        'dmesg | grep "apps: Ladybird"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
+        'echo "ladybird-is $(readlink /apps/ladybird)"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
         'echo "image-bytes $(cat /apps/ladybird/bin/* | wc -c)"']
     # (`browser` - the shell's command - starts the app and returns; the build's ladybird runs in the background)
     launch = (f's={US}; browser {url}/page1.html; ' if not a.ladybird else
@@ -308,7 +308,7 @@ def main():
         return int(m.group(1)) if m else None
 
     if not a.ladybird:
-        check('Ladybird an app of the image (/apps/ladybird, in pkg list)', 'from the image' in text
+        check('Ladybird an app of the image (/apps/ladybird, in pkg list)', 'ladybird-is /system/apps/ladybird' in text
               and (num(r'pkg-listed (\d+)') or 0) >= 1
               and num(r'image-bytes (\d+)') is not None and num(r'image-bytes (\d+)') > 100_000_000)
         program_bytes = num(r'image-bytes (\d+)') or 0

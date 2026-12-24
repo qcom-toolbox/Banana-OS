@@ -254,12 +254,6 @@ web/browser_test.c,desktop,overflow,4,shared,"static int running,done,nrows,over
 web/browser_test.c,desktop,recovery,64,shared,static kjmp_buf_t recovery;
 web/browser_test.c,desktop,rows,29184,shared,"static struct { char name[100],note[200];int ok; } rows[96];"
 web/browser_test.c,desktop,running,4,shared,"static int running,done,nrows,overflow;"
-kernel/builtin_apps.c,kernel-misc,g_cd_crc,8,shared,static uint32_t* g_cd_crc;
-kernel/builtin_apps.c,kernel-misc,g_cd_payload,8,shared,static uint64_t  g_cd_payload;
-kernel/builtin_apps.c,kernel-misc,g_fresh,2048,shared,static char g_fresh[64][32];
-kernel/builtin_apps.c,kernel-misc,g_nfresh,4,shared,static int  g_nfresh;
-kernel/builtin_apps.c,kernel-misc,g_released,4,shared,static int g_released;
-kernel/builtin_apps.c,kernel-misc,g_released_bytes,4,stats,static uint32_t g_released_bytes;
 gui/calpanel.c,kernel-misc,g_month,4,shared,"static int g_year, g_month;"
 gui/calpanel.c,kernel-misc,g_open,4,shared,"static int g_open, g_px, g_py;"
 gui/calpanel.c,kernel-misc,g_px,4,shared,"static int g_open, g_px, g_py;"

@@ -481,13 +481,18 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
      (`inflate.c`), made complete beside the version there is
      (`/apps/.NAME.new`), written out, and put in its place by renames: a full
      disk or a power cut leaves the old one or the new one, whole, and what
-     was cut short is finished or undone when `repod` starts. Two things stay
-     the kernel's: a folder of the image that a package replaces is unmounted
-     by it (`detach`), and so is a driver loaded. Tests:
+     was cut short is finished or undone when `repod` starts. Loading a
+     driver stays the kernel's. Tests:
      `tools/test_inst.py` (on the build computer: a power cut at every step),
      `tools/test_repod_vm.py`;
-   - **not yet**: the image's own apps, put in place before `init` runs
-     (`kernel/builtin_apps.c`, with `kernel/pkg.c`), the audio mixer.
+   - **the apps that come with the system** (**done**): the kernel mounts the
+     image's `/system`, `init` links them into place before anything runs
+     (`apps/init/image.c`), and on an installed system `repod` makes each an
+     ordinary folder of the disk (`apps/repod/image.c`) - docs/INTERNALS.md,
+     "The image". The kernel has no apps, no list of them and no installer;
+     `/dev/repo` gives `repod` one more thing only the kernel can do: a
+     folder in another's place in one step (`swap`);
+   - **not yet**: the audio mixer.
 5. **A Unix file layout** for the system's own files (**done**): `/etc`,
    `/var/log`, `/run`, `/lib`, `/usr/lib` and `/usr/share`; the commands are
    in `/bin`, and `/usr/bin`, `/usr/sbin` and `/sbin` are links to it, so

@@ -3,15 +3,17 @@
 #define BUILTIN_APPS_H
 
 #include "types.h"
+#include "profiles.h"
 
-/* The apps that come with Banana OS (Media Player, Music, Amethyst Music: apps/), built
+/* The 32-bit kernel only: the 64-bit system's apps are on its image, and
+ * init puts them in place (apps/init/image.c).
+ *
+ * The apps that come with Banana OS (Media Player, Music, Amethyst Music: apps/), built
  * into the kernel. At boot each is installed into /apps - or upgraded when
  * this kernel has a newer version; one that was removed stays removed
  * until a new version comes, and one an install profile left out stays out
  * until it is installed again by hand. */
 void builtin_apps_install(void);
-/* the all-in-one image's packages (/EXTRAS: Java): installed when not yet (fs/fsdisk.c reads them) */
-void builtin_extras_install(void);
 
 /* ── the App Store's "builtin:" source (kernel/repo.c) ─────────────────
  * The built-in apps and the SDK's examples are packages of a source that
@@ -37,18 +39,6 @@ int         builtin_meta_check(char* msg, int cap);
  * keeps them. What was given back, in bytes (meminfo) */
 void        builtin_release(void);
 uint32_t    builtin_released_bytes(void);
-
-/* ── install profiles (the installer, `install --minimal`) ──────────── */
-#define PROFILE_FULL     0     /* every built-in app and the examples */
-#define PROFILE_STANDARD 1     /* the everyday apps: App Store, Media Player, Music, Photos */
-#define PROFILE_MINIMAL  2     /* the App Store only: the rest can be installed from it */
-#define PROFILE_COUNT    3
-const char* builtin_profile_name(int profile);        /* "Full", "Standard", "Minimal" */
-const char* builtin_profile_apps(int profile);        /* what it installs, in a line */
-/* removes from this system what the profile leaves out (apps, and an old ~/Examples):
- * they stay out at the next boots, and installable from the App Store;
- * how many apps were removed */
-int         builtin_profile_apply(int profile);
 
 /* an app installed again from the kernel's built-in copy: 0; 1 it will be
  * at the next start; -1 no such built-in app; -2 it failed (msg says why) */

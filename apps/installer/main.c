@@ -39,7 +39,7 @@ enum { M_INSTALL, M_UPDATE };
 static const char* const LAYOUTS[] = { "EN (Default)", "fr_CH", "FR", "DE", "de_CH", "BEPO", "IT" };
 #define NLAYOUTS 7
 static const char* const LANG_KB[] = { "EN (Default)", "FR", "DE", "IT", "de_CH" };
-static const char* const PROFILE_NAMES[PROFILE_COUNT] = { "Full", "Standard", "Minimal" };   /* (kernel/builtin_apps.c) */
+static const char* const PROFILE_NAMES[PROFILE_COUNT] = { "Full", "Standard", "Minimal" };   /* (kernel/profiles.c) */
 static int g_kb_picked;
 
 static int      g_win, g_w = 580, g_h = 460, g_open = 1;

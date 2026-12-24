@@ -343,6 +343,10 @@ static void gen_mounts(sb_t* s) {
     for (int m = 1; m < 64; m++) {
         const char* p = fs_mount_point(m);
         if (!p || !p[0]) continue;
+        if (fsdisk_image_mount(m)) {                    /* (the apps that come with the system: tools/mk_sysapps.py) */
+            sb_printf(s, "%s %s iso9660 ro,relatime 0 0\n", fsdisk_is_installed() ? "/dev/sda1" : "/dev/sr0", p);
+            continue;
+        }
         const char* t = volume_fs_name(m);
         sb_printf(s, "/dev/sd%c1 %s %s rw,relatime 0 0\n", 'a' + (disk++ % 26), p, t[0] ? t : "vfat");
     }

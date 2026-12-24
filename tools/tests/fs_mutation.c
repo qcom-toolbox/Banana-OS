@@ -138,9 +138,11 @@ int main(int argc,char** argv){
   fs_mount_ops_t streaming=ops;streaming.write_at=mount_write_at;
   fs_set_system_backend(&streaming,NULL,1);F(source).node=2;
   char* big=malloc(APPEND_STREAM_MIN);CHECK(big!=NULL);memset(big,'S',APPEND_STREAM_MIN);
+  fs_opened(source);      /* (as a program has it: that holds its entry, not its data) */
   CHECK(fs_write(source,big,APPEND_STREAM_MIN)==0);
   CHECK(fs_write_at(source,APPEND_STREAM_MIN,"tail",4)==0);
   CHECK(!F(source).loaded&&F(source).pins==0&&F(source).size==APPEND_STREAM_MIN+4);
+  CHECK(F(source).opens==1&&!cold(F(source).parent_dir,timer_ms(),0,0));fs_closed(source);CHECK(F(source).opens==0);
   CHECK(disk_size==APPEND_STREAM_MIN+4&&!memcmp(disk_bytes+APPEND_STREAM_MIN,"tail",4));
   CHECK(fs_get_file(source)!=NULL&&F(source).loaded);
   force_evict=1;CHECK(fs_append(source,F(source).content,128)==0);

@@ -40,6 +40,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../terminal/termcap.h"
+#include "image.h"
 
 #define RUN     "/run/init"
 #define RC_CONF "/etc/rc.conf"
@@ -95,6 +96,17 @@ static void logf_(const char* fmt, ...) {
     if (fd < 0) return;
     if (write(fd, b, (size_t)n) < 0) {}
     close(fd);
+}
+
+/* (image.c's: ../repod/files.h) */
+void sys_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void sys_log(const char* fmt, ...) {
+    char line[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    logf_("%s", line);
 }
 
 static int read_file(const char* path, char* b, int cap) {
@@ -689,6 +701,9 @@ static void init_main(void) {
     mkdirs(RUN);
     mkdirs("/var/log");
     logf_("init: started");
+    image_apps();
+    put_file(RUN "/apps", "");                       /* (the kernel's start waits for it, */
+    for (int i = 0; i < 12000 && access(RUN "/go", F_OK) != 0; i++) usleep(5000);      /* and it for this: kernel/svc.c) */
     con_take_over();
     boot(take_over());
     for (;;) {

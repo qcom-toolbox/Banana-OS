@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ; kernel/exbin.asm - the SDK's example apps (.bpk, zlib-compressed: .bpk.z), built by the
-; Makefile and embedded in the kernel; kernel/examples.c copies them to
-; ~/Examples on a fresh system. Assembled for both kernels (elf32/elf64).
+; Makefile and embedded in the 32-bit kernel; kernel/examples.c puts them in
+; /usr/share/extras. (The 64-bit system's are on its image: tools/mk_sysapps.py.)
 
 global ex_hello, ex_hello_end, ex_guess, ex_guess_end, ex_paint, ex_paint_end
 global ex_clock, ex_clock_end, ex_tones, ex_tones_end, ex_mandel, ex_mandel_end, ex_threads, ex_threads_end, ex_webview, ex_webview_end, ex_gears, ex_gears_end, ex_cltest, ex_cltest_end

@@ -45,7 +45,6 @@
 #include "../kernel/kstring.h"
 #include "../kernel/kheap.h"
 #include "../kernel/tty.h"
-#include "../kernel/examples.h"
 #include "../gui/settings.h"
 #include "../kernel/config.h"
 #include "../kernel/hostname.h"
@@ -56,8 +55,14 @@
 #include "../drivers/acpi_sleep.h"
 #include "../gpu/gpu.h"
 #include "../drivers/driver.h"
+#include "../kernel/profiles.h"
+#ifndef __x86_64__
 #include "../kernel/builtin_apps.h"
-#include "../kernel/imageapps.h"
+#include "../kernel/examples.h"
+#else
+#include "../kernel/svc.h"
+#include "../gui/notification.h"
+#endif
 #include "../gpu/display.h"
 #include "../kernel/pkg.h"
 #include "../kernel/app.h"
@@ -3222,6 +3227,27 @@ static void console_loop(void) {
     }
 }
 
+#ifdef __x86_64__
+/* what the start's check of the disk's free-space map found (fs/fsdisk.c) */
+static void scrub_said(void) {
+    uint32_t fr = 0, xl = 0;
+    char body[300];
+    if (!fsdisk_is_installed()) return;
+    fsdisk_scrub_result(&fr, &xl);
+    if (xl) {
+        fs_write_path("/etc/builtin-apps-repair", "*\n", 2);          /* (init: the image's again) */
+        ksnprintf(body, sizeof(body), "The disk's free-space map had %u blocks of files marked free (the next files "
+                  "written would have gone over them) - fixed. %u blocks were in two files at once: those files "
+                  "are damaged; the built-in apps among them are put back now. dmesg | grep fsdisk has the details.",
+                  fr, xl);
+        notify_post("system", "Disk check", body, 0);
+    } else if (fr) {
+        notify_post("system", "Disk check", "The disk's free-space map had blocks of files marked free "
+                    "(the next files written would have gone over them) - fixed. dmesg | grep fsdisk has the details.", 0);
+    }
+}
+#endif
+
 /* ── entry ──────────────────────────────────────────────────────── */
 void shell_run(void) {
     char buf[SH_LINE_MAX];
@@ -3243,7 +3269,12 @@ void shell_run(void) {
     boottime_mark("disks (an installed Banana OS?)");
     int loaded = live ? 0 : fsdisk_try_load();
     if (loaded <= 0) fs_init();
+#ifdef __x86_64__
+    if (fsdisk_mount_system() != 0)     /* the apps that come with the system, on its image */
+        klog("the image this system started from has no /system, or cannot be read: no apps\n");
+#else
     examples_seed();              /* the SDK's example and test apps in /usr/share/extras */
+#endif
     users_boot();                 /* /etc/passwd, group, shadow, doas.conf: there and up to date (kernel/users.c) */
     procfs_boot();                /* /proc/cpuinfo, /sys/devices/system/cpu: the processor for Java (OSHI), neofetch (kernel/procfs.c) */
     licences_boot();              /* /usr/share/licenses/banana-os: the licences and notices (kernel/licences.c) */
@@ -3276,10 +3307,13 @@ void shell_run(void) {
             VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
 
     boottime_mark("built-in apps");
+#ifdef __x86_64__
+    scrub_said();
+    init_start();                   /* process 1: first the system's apps, linked to its image (apps/init/image.c) */
+#else
     builtin_apps_install();         /* Media Player, Music (kernel/builtin_apps.c) */
     builtin_release();              /* installed: the packages on the disk, their RAM to the heap */
-    builtin_extras_install();       /* the all-in-one image's Java (its /EXTRAS) */
-    image_apps_boot();              /* the image's apps that come as folders - Ladybird (kernel/imageapps.c) */
+#endif
     boottime_mark("driver modules");
     drivers_load_installed();       /* (installed with pkg: driver-sdk) */
 

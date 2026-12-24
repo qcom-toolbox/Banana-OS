@@ -51,7 +51,7 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
 
 - CPU : Yes (any x86-64 CPU runs the 64-bit kernel; an i686 runs the 32-bit one)
 - Firmware : UEFI or BIOS (legacy/CSM not required on UEFI machines; Secure Boot must be off - the ISO is not signed)
-- RAM : 256 MB (the live CD reads its apps from the CD: about 65 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
+- RAM : 256 MB (the live CD reads its apps from the CD: about 55 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
 - GPU : any sort of graphics accelerator should do it
 - Keyboard / Mouse : PS/2
 - Network : Intel e1000 (82540EM/82543GC/82545EM), AMD PCnet (PCnet-PCI II, PCnet-FAST III), virtio-net, Realtek RTL8139, Realtek RTL8111/8168/8169/8101, or a USB adapter (Realtek RTL8152/8152B such as the Lanberg NC-0100-01, CDC-ECM) - optional

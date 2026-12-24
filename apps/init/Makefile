@@ -6,7 +6,8 @@ TYPE        = console
 DESCRIPTION = Process 1: starts and watches the services (sshd, httpd, rdpd, dhcpc, repod, fetchd); service: their state, start and stop
 AUTHOR      = Banana OS
 CATEGORY    = System
-SRCS        = main.c
+SRCS        = main.c image.c ../repod/files.c ../../kernel/bpk.c ../kport/klib.c
+CFLAGS      = -DBANANA_USER_WORKER -I../repod -I../../kernel -I../../fs
 DATA        = sshd.svc httpd.svc rdpd.svc dhcpc.svc repod.svc fetchd.svc welcome.html
 BIN         = service
 

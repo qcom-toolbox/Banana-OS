@@ -18,7 +18,6 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "fs.h"
 #include "fsdisk.h"
 #include "kheap.h"
-#include "builtin_apps.h"
 #include "kstring.h"
 #include "task.h"
 #include "timer.h"
@@ -849,6 +848,15 @@ static int fd_std(app_proc_t* p) {
     return 0;
 }
 
+/* a program's path. One that runs from the system's image (its app is a link
+ * to /system: the live system, and until it was copied an installed one) is
+ * where the app is, /apps/NAME, as everywhere else */
+static void exe_path(int fi, char* out, int cap) {
+    char p[FS_PATH_LEN];
+    fs_file_path(fi, p, sizeof(p));
+    kstrlcpy(out, !strncmp(p, "/system" PKG_DIR "/", 7 + sizeof(PKG_DIR)) ? p + 7 : p, (size_t)cap);
+}
+
 /* what a GPU worker may read: mlibc's and Mesa's libraries and the GPU's device - the
  * file's own path (as the filesystem has it: no "..", no link), read-only */
 static int gpu_path_ok(const char* path, int flags) {
@@ -858,7 +866,8 @@ static int gpu_path_ok(const char* path, int flags) {
     if (f < 0) return 0;
     char real[FS_PATH_LEN];
     fs_file_path(f, real, sizeof(real));
-    static const char* const dirs[] = { "/lib/", "/usr/lib/", "/apps/mlibc/", "/apps/mesa/", "/usr/java/lib/", "/usr/share/drirc.d/" };
+    static const char* const dirs[] = { "/lib/", "/usr/lib/", "/apps/mlibc/", "/apps/mesa/", "/usr/java/lib/", "/usr/share/drirc.d/",
+                                        "/system/apps/mlibc/", "/system/apps/mesa/", "/system/unpack/java/lib/" };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         if (!strncmp(real, dirs[i], strlen(dirs[i]))) return 1;
     return 0;
@@ -1019,7 +1028,7 @@ static int a_open(const char* path, int flags) {
     if (!f) return -1;
     f->fidx = idx;
     f->pos = (flags & BANANA_O_APPEND) ? fs_file_info(idx)->size : 0;
-    fs_pin(idx);                       /* (open: its entry stays, fs/fs.c gives back no folder holding it) */
+    fs_opened(idx);                    /* (its entry stays, fs/fs.c gives back no folder holding it) */
     int fd = fd_install(p, f, 0, 0);
     return fd < 0 ? -1 : fd;
 }
@@ -1634,7 +1643,9 @@ static long map_file_shared(app_proc_t* p, kfile_t* f, uintptr_t addr, unsigned 
     uint32_t n = (uint32_t)(span / 4096u);
     uintptr_t a = uvm_map(p->us, p->mem, addr, span, prot ? prot : UVM_READ, flags & UVM_FIXED);
     if (!a) return -12;
+    fs_pin(f->fidx);
     void** pages = xt_get_file(f->fidx, file, (uintptr_t)off, n);
+    fs_unpin(f->fidx);
     int rc = pages ? uvm_share_pages(p->us, a, pages, n) : -1;
     xt_release(pages, n);
     if (rc != 0) {
@@ -2535,7 +2546,7 @@ static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     }
     uint64_t tot = 0, fr = 0;
     if (best) {
-        /* (a folder of the system's image, Ladybird's on a small disk: read only, no size - df leaves it out) */
+        /* (the system's image, /system: read only, no size - df leaves it out) */
         if (!volume_space(best, &tot, &fr)) { o->type = 0x9660u; return 0; }                /* ISOFS_SUPER_MAGIC */
         o->type = !strcmp(volume_fs_name(best), "exfat") ? 0x2011BAB0u : 0x4D44u;          /* EXFAT / MSDOS_SUPER_MAGIC */
     } else if (fsdisk_is_installed()) {
@@ -3042,21 +3053,6 @@ static int a_pkg_install(const char* path, char* msg, int mcap) {
     char m[160];
     if (!msg || mcap <= 0) { msg = m; mcap = sizeof(m); }
     if (!path) return -1;
-#ifdef __x86_64__
-    if (!strncmp(path, "builtin:", 8)) {                /* one that comes with the system (apps/repod) */
-        const fs_cred_t* sv;
-        if (!admin_begin(cur(), "install an app", &sv, msg, mcap)) return -13;
-        const char* s = strrchr(path, '/');
-        char* d;
-        uint32_t len;
-        int rc = -1;
-        s = s ? s + 1 : path + 8;
-        if (builtin_package(s, &d, &len) != 0) ksnprintf(msg, (size_t)mcap, "%s does not come with the system, or cannot be read", s);
-        else { rc = pkg_install_mem((const uint8_t*)d, len, msg, mcap) == 0 ? 0 : -1; kfree(d); }
-        admin_end(sv);
-        return rc;
-    }
-#endif
     /* (the package is read with the app's rights: it may only install what it can read) */
     int fi = fs_find_file(path);
     if (fi < 0 || !fs_access_entry(0, fi, 4)) { kstrlcpy(msg, "cannot read that package", (size_t)mcap); return -1; }
@@ -6501,7 +6497,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->clip = NULL;
     const char* base = strrchr(argc ? kargv[0] : file, '/');
     kstrlcpy(p->name, base ? base + 1 : (argc ? kargv[0] : file), sizeof(p->name));
-    fs_file_path(fi, p->exe, sizeof(p->exe));
+    exe_path(fi, p->exe, sizeof(p->exe));
     kfree(kargv);
     p->old_us = old.us;
     p->old_mem = old.mem;
@@ -8423,7 +8419,7 @@ static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, c
     p->seq = ++g_seq;
     p->pgid = p->sid = p->seq;                          /* (its own group and session; no parent) */
     creds_inherit(p, parent);
-    fs_file_path(fi, p->exe, sizeof(p->exe));
+    exe_path(fi, p->exe, sizeof(p->exe));
     fs_file_t* f = pin_program(fi);
     if (!f) { kstrlcpy(err, "cannot read it", (size_t)ecap); return NULL; }
 #ifdef __x86_64__

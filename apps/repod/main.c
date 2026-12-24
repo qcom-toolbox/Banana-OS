@@ -22,7 +22,9 @@
 #include <unistd.h>
 #include <banana.h>
 #include "bpk.h"
+#include "files.h"
 #include "fs.h"
+#include "image.h"
 #include "kstring.h"
 #include "repo.h"
 #include "sha256.h"
@@ -39,7 +41,7 @@ static pthread_mutex_t g_big = PTHREAD_MUTEX_INITIALIZER, g_apps = PTHREAD_MUTEX
 static _Thread_local unsigned t_id;             /* the call this thread does */
 static _Thread_local int      t_stop;
 static uint32_t        g_gen = 1;               /* moves when the lists or the sources did */
-static char            g_ours[80];              /* the package is the kernel's: its name there */
+static char            g_ours[PKG_NAME_MAX];    /* the package comes with the system: its name (image.h) */
 
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char* fmt, ...) {
@@ -140,11 +142,21 @@ void sys_log(const char* fmt, ...) {
     say("%s", line);
 }
 
-int sys_detach(const char* where) {
-    char b[FS_PATH_LEN + 16];
-    int n = snprintf(b, sizeof(b), "detach %s", where);
-    return n < (int)sizeof(b) && write(g_dev, b, (size_t)n) == n ? 0 : -1;
+int sys_swap(const char* neu, const char* at_, const char* old) {
+    char b[3 * PATHN];
+    int n = snprintf(b, sizeof(b), "swap %s\n%s\n%s", neu, at_, old);
+    if (n >= (int)sizeof(b)) { errno = ENAMETOOLONG; return -1; }
+    return write(g_dev, b, (size_t)n) == n ? 0 : -1;
 }
+
+void sys_notify(const char* text) {
+    char b[300];
+    int n = snprintf(b, sizeof(b), "notify %s", text);
+    if (write(g_dev, b, (size_t)n) < 0) say("%s", text);
+}
+
+void repod_apps_lock(void) { pthread_mutex_lock(&g_apps); }
+void repod_apps_unlock(void) { pthread_mutex_unlock(&g_apps); }
 
 /* (its process is the kernel's to start: /proc/hw/ctl, kernel/hwctl.c) */
 int sys_driver(const char* name, char* err, int ecap) {
@@ -258,7 +270,13 @@ static int to_file(void* ctx, const uint8_t* d, uint32_t n) {
 
 int repod_get(const char* url, const char* what, uint32_t* len, uint8_t hash[32], char* err, int ecap) {
     g_ours[0] = 0;
-    if (!strncmp(url, "builtin:", 8)) { snprintf(g_ours, sizeof(g_ours), "%s", url); return 0; }
+    if (!strncmp(url, "builtin:", 8)) {
+        const char* n = strrchr(url, '/') ? strrchr(url, '/') + 1 : url + 8;
+        size_t l = strlen(n);
+        if (l < 5 || l - 4 >= sizeof(g_ours)) { snprintf(err, (size_t)ecap, "%s: no such package", url); return -1; }
+        snprintf(g_ours, sizeof(g_ours), "%.*s", (int)l - 4, n);
+        return 0;
+    }
     fs_mkdir_p(ARCHIVES);
     chmod(ARCHIVES, 0700);
     file_t f;
@@ -278,9 +296,9 @@ int repod_put(char* msg, int mcap) {
     int rc;
     repod_unlock();
     if (g_ours[0]) {
-        pthread_mutex_lock(&g_apps);
-        rc = __banana->pkg_install(g_ours, msg, mcap);
-        pthread_mutex_unlock(&g_apps);
+        char name[PKG_NAME_MAX];                    /* (the lock is not held) */
+        strcpy(name, g_ours);
+        rc = image_install(name, msg, mcap);
         say("%s", msg);
     } else rc = install_file(PART, msg, mcap);
     repod_lock();
@@ -372,6 +390,7 @@ static void* work(void* p) {
     out[0] = 0;
     int rc;
     if (!strcmp(verb, "installfile")) rc = install_file(arg[0], out, sizeof(out));       /* (nothing of a repository's) */
+    else if (!strcmp(verb, "settle")) { rc = image_settle(out, sizeof(out)); say("%s", out); }
     else {
         repod_lock();
         look();
@@ -390,6 +409,7 @@ static void* work(void* p) {
 int main(int argc, char** argv) {
     char b[1024];
     if (argc == 3 && !strcmp(argv[1], "--get")) return get_main(argv[2]);
+    if (argc >= 2 && (!strcmp(argv[1], "--copy") || !strcmp(argv[1], "--check"))) return image_main(argc - 1, argv + 1);
     signal(SIGPIPE, SIG_IGN);
     umask(022);
     g_dev = open("/dev/repo", O_RDWR | O_CLOEXEC);
@@ -411,6 +431,7 @@ int main(int argc, char** argv) {
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 256u << 10);
+    image_start();
     for (;;) {
         struct pollfd p = { g_dev, POLLIN, 0 };
         if (poll(&p, 1, -1) < 0) { if (errno == EINTR) continue; perror("repod: poll"); return 1; }

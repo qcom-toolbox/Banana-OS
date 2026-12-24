@@ -45,7 +45,8 @@ typedef struct {
     int32_t  hnext;      /* next in its name-hash bucket (-2: not linked) */
     int32_t  sib;        /* next file in the same folder */
     uint32_t last_use;   /* timer_ms() it was last used (eviction takes the oldest first) */
-    uint16_t pins;       /* held by someone for a while (fs_pin): never evicted */
+    uint16_t pins;       /* its data is being used (fs_pin): never evicted */
+    uint16_t opens;      /* descriptors on it (fs_opened): its entry stays, its data may leave RAM */
     uint32_t mtime;      /* last change of its data, ctime: made (rtc_now(); 0 = not known) */
     uint32_t ctime;
     uint32_t atime;      /* last read (relatime: at most once a day, or after a change) */
@@ -105,6 +106,9 @@ int  fs_rmdir(const char* path);                 /* rmdir(), also of a folder ta
 int  fs_copy(const char* src, const char* dst);  /* cp */
 int  fs_move(const char* src, const char* dst);  /* mv */
 int  fs_rename(const char* src, const char* dst); /* rename(): dst replaced, never gone into; 0 or -errno */
+/* neu takes the place of at, and what is there becomes old (nothing is, yet):
+ * no moment without an at - a folder, a file or a link each. 0 or -errno */
+int  fs_replace(const char* neu, const char* at, const char* old);
 int  fs_name_used(const char* path);              /* an entry has that name (EEXIST) */
 
 /* file data: replace / append. Return 0, or -1 (out of memory/too big). */
@@ -201,6 +205,10 @@ int  fs_read(int idx, uint32_t off, void* buf, uint32_t len);
  * web server sending it) */
 void fs_pin(int idx);
 void fs_unpin(int idx);
+/* a program has it open: its entry stays in the tables. Not its data: what a
+ * program writes to a big file goes to the disk only (APPEND_STREAM_MIN) */
+void fs_opened(int idx);
+void fs_closed(int idx);
 /* drops files unused for min_idle_ms, oldest first, until want bytes are
  * free in one block (kheap_largest_free); returns the bytes dropped */
 uint32_t fs_evict(uint32_t want, uint32_t min_idle_ms);
@@ -255,6 +263,9 @@ typedef struct {
     /* a named pipe: *node */
     int (*mkfifo)(void* ctx, uint32_t parent, const char* name, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t* node);
     int read_only;          /* nothing on it can change (a folder of the image): EROFS, whoever asks */
+    /* a folder's entries (dir: its place in the tables, node) put there with
+     * fs_mount_add_*, the first time something looks in it (fs_set_unread) */
+    int (*load_dir)(void* ctx, int dir, uint32_t node);
 } fs_mount_ops_t;
 
 /* The installed disk as the tree's own backing (fs/fsdisk.c, ext4):

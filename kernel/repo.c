@@ -660,7 +660,7 @@ static int install_one(const repo_pkg_t* p, int as_dep, repo_log_t log, void* ct
         fs_write_path(path, "", 0);
     }
     app_file(p->name, ".origin", path, sizeof(path));
-    fs_write_path(path, s->url, (uint32_t)strlen(s->url));
+    if (!g.ours) fs_write_path(path, s->url, (uint32_t)strlen(s->url));     /* (its folder may be the image's) */
     if (as_dep) say(log, ctx, "%s", msg);       /* (the last one is the caller's message) */
     return 0;
 }
@@ -834,7 +834,7 @@ static char* flat_index(const char* dir, int* count) {
 
 /* the packages that come with the system (builtin:) */
 #ifdef BANANA_USER_WORKER
-/* (the kernel wrote their index as it started: kernel/repodev.c) */
+/* (their index is a file of the image: tools/mk_sysapps.py) */
 uint32_t builtin_packages_stamp(void) {
     char* d;
     uint32_t len, v = 0;

@@ -15,7 +15,7 @@ shutil.rmtree(OUT, ignore_errors=True)
 OUT.mkdir(parents=True)
 EXE, SYS = OUT / 'inst', OUT / 'root'
 subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-format-truncation', '-D_GNU_SOURCE', '-DINST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                '-include', 'web/test/shim/types.h', '-Ikernel', '-Ifs', '-Iapps/repod', '-Isdk/include', 'tools/tests/inst.c', 'apps/repod/inst.c', 'apps/repod/inflate.c',
+                '-include', 'web/test/shim/types.h', '-Ikernel', '-Ifs', '-Iapps/repod', '-Isdk/include', 'tools/tests/inst.c', 'apps/repod/inst.c', 'apps/repod/files.c', 'apps/repod/inflate.c',
                 'kernel/bpk.c', 'kernel/crc32c.c', 'kernel/deflate.c', '-o', str(EXE)], cwd=ROOT, check=True)
 bad = 0
 

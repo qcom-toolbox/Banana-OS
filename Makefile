@@ -59,8 +59,10 @@ NOT64    = $(addprefix net/,http.c tls.c tls12.c ntlm.c credssp.c) $(addprefix c
            $(addprefix web/,arena.c html.c css.c layout.c page.c render.c svg.c script.c script_es.c script_lib.c script_bigint.c \
              script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c) \
            $(addprefix gui/,gui.c appwin.c toast.c nettray.c calpanel.c emojipick.c startmenu.c popuphost.c ctxmenu.c \
-             filechooser.c fileicons.c kbnav.c progicons.c textbuf.c winframe.c)
-OBJS64   = $(ASM_SRCS64:.asm=.o64) $(patsubst %.c,%.o64,$(filter-out $(NOT64),$(C_SRCS)))
+             filechooser.c fileicons.c kbnav.c progicons.c textbuf.c winframe.c) \
+           kernel/builtin_apps.c kernel/examples.c
+# (the apps are files of its image, /system: tools/mk_sysapps.py)
+OBJS64   = $(patsubst %.asm,%.o64,$(filter-out kernel/appbin.asm kernel/exbin.asm,$(ASM_SRCS64))) $(patsubst %.c,%.o64,$(filter-out $(NOT64),$(C_SRCS)))
 DEPS     = $(C_SRCS:.c=.d) $(C_SRCS:.c=.o64.d)
 
 # QEMU: an Intel e1000 NIC on user-mode (NAT) networking - Banana OS gets
@@ -210,13 +212,13 @@ loader/keys/PK.auth: $(SB_CERT)
 ISO_KERNELS ?= 32 64
 # the all-in-one's packages on the image (FULL=1, below: JAVA_BPK)
 FULL ?=
-EXTRAS :=
+JAVA_PKG :=
 ifeq ($(FULL),1)
 ifeq ($(strip $(JAVA_BPK)),)
 $(error FULL=1 needs JAVA_BPK=.../java.bpk)
 endif
-EXTRAS := build/extras/java.bpk
-build/extras/java.bpk: $(JAVA_BPK)
+JAVA_PKG := build/java/java.bpk
+build/java/java.bpk: $(JAVA_BPK)
 	rm -rf $(@D) && mkdir -p $(@D)
 	python3 sdk/tools/bpkg check "$<"
 	cp "$<" $@
@@ -241,8 +243,8 @@ build/ladybird-dir.txt: ladybird-input
 	mkdir -p build
 	{ echo '$(LADYBIRD_DIR)'; $(if $(strip $(LADYBIRD_DIR)),ls -lR --time-style=+%s '$(LADYBIRD_DIR)';) true; } > $@.tmp
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt build/ladybird-dir.txt build/sysapps64.stamp $(EXTRAS) tools/mk_treeapp.py ports/ladybird/manifest
-	SYSAPPS_DIR=build/sysapps64 LADYBIRD_DIR='$(LADYBIRD_DIR)' BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)' $(if $(EXTRAS),build/extras)
+Banana_OS.iso: kernel.bin kernel64.bin $(ISO_DEPS) build/iso-kernels.txt build/ladybird-dir.txt build/sysapps64.stamp tools/mk_treeapp.py ports/ladybird/manifest
+	SYSAPPS_DIR=build/sysapps64 LADYBIRD_DIR='$(LADYBIRD_DIR)' BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ '$(ISO_KERNELS)'
 
 Banana_OS-32.iso: kernel.bin kernel64.bin $(ISO_DEPS)
 	BANANA_BUILD='$(BANANA_BUILD)' BANANA_COMMIT='$(BANANA_COMMIT)' sh tools/mkiso.sh $@ 32
@@ -280,12 +282,12 @@ clean:
 	for d in $(DRIVER_EXAMPLES); do $(MAKE) -s -C driver-sdk/examples/$$d clean; done
 	rm -f banana-sdk.tar.gz
 	rm -f $(OBJS) $(OBJS64) $(DEPS) kernel.bin kernel64.bin Banana_OS.iso Banana_OS-32.iso build/builtin-meta-*.bin build/libjsworker-x86_64.bpk.z
-	rm -rf isoroot build/iso-* build/extras build/sysapps64 build/sysapps64.stamp build/crc32c_sum
+	rm -rf isoroot build/iso-* build/java build/treeapp-* build/sysapps64 build/sysapps64.stamp build/crc32c_sum
 	rm -f loader/*.o loader/*.so loader/*.bin loader/*.EFI loader/*.unsigned loader/kernel_hashes.h \
 	      loader/keys/*.esl loader/keys/*.auth loader/keys/.nokey
 
 
-# ── SDK: example apps (embedded in the kernel: ~/Examples) and the tarball ──
+# ── SDK: example apps (packages in /usr/share/extras) and the tarball ──
 EXAMPLES     = gl3test glinfo gles2 hello languages guess paint clock tones mandel threads webview gears cltest systest posixtest mousetest shelltest
 EXAMPLE_BPKS = $(foreach e,$(EXAMPLES),sdk/examples/$(e)/$(e).bpk)
 EXAMPLE_BPKZ = $(EXAMPLE_BPKS:.bpk=.bpk.z)
@@ -294,18 +296,18 @@ SDK_DEPS     = $(wildcard sdk/lib/*.c sdk/lib/*.h sdk/lib/*.py sdk/include/*.h s
 define EXAMPLE_RULE
 sdk/examples/$(1)/$(1).bpk: $$(wildcard sdk/examples/$(1)/*.c sdk/examples/$(1)/*.h sdk/examples/$(1)/*.sh sdk/examples/$(1)/tests/*) sdk/examples/$(1)/Makefile $$(SDK_DEPS)
 	$$(MAKE) -s -C sdk/examples/$(1)
-# (in the kernel compressed, as the apps: 6.7 MB of the kernel's 19 were the
-# examples, and the loader reads it through the BIOS)
+# (in the 32-bit kernel, compressed; the 64-bit image has the packages)
 sdk/examples/$(1)/$(1).bpk.z: sdk/examples/$(1)/$(1).bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@
 endef
 $(foreach e,$(EXAMPLES),$(eval $(call EXAMPLE_RULE,$(e))))
 
-kernel/exbin.o kernel/exbin.o64: $(EXAMPLE_BPKZ)
+kernel/exbin.o: $(EXAMPLE_BPKZ)
 
-# ── the apps that come with Banana OS (apps/): FFmpeg-based, built into the
-# kernel compressed and installed at boot (kernel/builtin_apps.c). FFmpeg
-# itself is built once by ports/ffmpeg/build.sh (the first build takes a while).
+# ── the apps that come with Banana OS (apps/), for both systems: on the 64-bit
+# one's image installed (SYSAPPS64), in the 32-bit kernel compressed and
+# installed at boot (kernel/builtin_apps.c). FFmpeg, for some of them, is
+# built once by ports/ffmpeg/build.sh (the first build takes a while).
 APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 # mlibc, once it is there (apps/app.mk and ports/port.sh build it when it is not)
@@ -338,22 +340,18 @@ apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.
     gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/notepad/notepad-i686.bpk.z apps/notepad/notepad-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/notepad/notepad.h     gui/textbuf.c gui/filechooser.c gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
 kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-meta-i686.bin
-kernel/appbin.o64: $(foreach a,$(APPS),apps/$(a)/$(a)-x86_64.bpk.z) build/builtin-meta-x86_64.bin $(PORT_BPKZ) build/ports64.inc
 
 # Unix software (ports/<name>/build.sh, with ports/port.sh), 64-bit only (it
 # forks): GNU bash (/bin/bash, /bin/sh), coreutils... - built with the SDK's
-# cross compiler (sdk/tools/banana-cc), built into the 64-bit kernel and
-# installed at boot, their commands in /bin (bin= in their manifests).
-# kernel/appbin.asm and kernel/builtin_apps.c take the list from
-# build/ports64.inc and build/ports64.h, made from PORTS64.
+# cross compiler, on the image as the other apps (SYSAPPS64), their
+# commands in /bin (bin= in their manifests).
 PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssh apache2 freerdp htop infozip util-linux pciutils iputils
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
 OPTPORTS64 = neovim git
 # The all-in-one image (FULL=1): every port installed (the optional ones
 # too), the Mesa runtime (MESA_BPK) and Java (JAVA_BPK: java.bpk, the java
-# job's) - Java as a file of the image, /EXTRAS/JAVA.BPK, installed from
-# there at the start (kernel/builtin_apps.c): it is too big for the kernel.
+# job's), as the others.
 ifeq ($(FULL),1)
 # (:= - expanded now: OPTPORTS64 is emptied just below)
 PORTS64 := $(PORTS64) $(OPTPORTS64)
@@ -427,8 +425,6 @@ apps/desktop/desktop-x86_64.bpk.z: $(wildcard gui/*.c) $(wildcard gui/*.h) $(wil
 # Re-enter kcmd when its help-derived command list changes.
 apps/kcmd/kcmd-x86_64.bpk.z apps/help/help-x86_64.bpk.z: shell/help_pages.h
 apps/init/init-x86_64.bpk.z: apps/terminal/termcap.h
-kernel/appbin.o64: $(APPS64_BPKZ)
-build/builtin-meta-x86_64.bin: $(APPS64_BPKZ)
 # the build's number (CI: the run number, as the release tag build-N; else
 # "dev") and commit, for `build`, uname -a, Settings and the ISO's BUILD.TXT
 BANANA_BUILD  ?= $(or $(GITHUB_RUN_NUMBER),dev)
@@ -441,19 +437,6 @@ build/build_info.h: build-info-input
 	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 kernel/buildinfo.o kernel/buildinfo.o64: build/build_info.h
 
-.PHONY: ports-config-input
-ports-config-input:
-build/ports64.inc: Makefile ports-config-input
-	mkdir -p build
-	{ $(foreach p,$(PORTS64) $(OPTPORTS64),printf 'global port_%s, port_%s_end\nalign 16\nport_%s: incbin "ports/%s/build/%s-x86_64.bpk.z"\nport_%s_end:\n' $(subst -,_,$(p)) $(subst -,_,$(p)) $(subst -,_,$(p)) $(p) $(p) $(subst -,_,$(p));) \
-	  $(foreach a,$(APPS64),printf 'global port_%s, port_%s_end\nalign 16\nport_%s: incbin "apps/%s/%s-x86_64.bpk.z"\nport_%s_end:\n' $(a) $(a) $(a) $(a) $(a) $(a);) } > $@.tmp
-	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-build/ports64.h: Makefile ports-config-input
-	mkdir -p build
-	{ $(foreach p,$(PORTS64) $(APPS64),echo 'PORT($(subst -,_,$(p)), "$(p)")';) $(foreach p,$(OPTPORTS64),echo 'OPTPORT($(subst -,_,$(p)), "$(p)")';) } > $@.tmp
-	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-kernel/builtin_apps.o64: build/ports64.h
-
 # the Terminal app (apps/terminal): bash in windows and tabs, 64-bit only too
 WEBWORKER_BPKZ = apps/webworker/webworker-x86_64.bpk.z
 $(WEBWORKER_BPKZ): $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/* web/test/cases/mutation_observer*.html) $(wildcard apps/webworker/*.c apps/webworker/*.h) apps/webworker/Makefile $(wildcard web/*.c web/*.h) kernel/image.c kernel/image.h gui/font.c gui/font.h gui/fontbin.asm gui/font8x8.c gui/ttf.c gui/ttf.h kernel/types.h $(wildcard fonts/*.ttf third_party/libwebp/src/*/*.c third_party/libwebp/src/*/*.h) web/test/image_stb_host.c $(SDK_DEPS) $(APP_MLIBC)
@@ -463,17 +446,14 @@ $(WEBWORKER_BPKZ): $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/a
 WEBMEDIA_BPKZ = apps/webmedia/webmedia-x86_64.bpk.z
 $(WEBMEDIA_BPKZ): $(wildcard apps/webmedia/*.c apps/webmedia/*.h) apps/webmedia/Makefile ports/ffmpeg/build.sh $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/webmedia webmedia-x86_64.bpk.z
-kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBMEDIA_BPKZ)
 # WebGL: a page's context played by the browser's GPU worker (apps/webgl, Mesa)
 WEBGL_BPKZ = apps/webgl/webgl-x86_64.bpk.z
 $(WEBGL_BPKZ): $(wildcard apps/webgl/*.c) apps/webgl/Makefile web/webgl_ops.h $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/webgl webgl-x86_64.bpk.z
-kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBGL_BPKZ)
 # a Driver Kit driver runs in ring 3 in a process of its own: the driver host
 DRVHOST_BPKZ = apps/drvhost/drvhost-x86_64.bpk.z
 $(DRVHOST_BPKZ): $(wildcard apps/drvhost/*.c) apps/drvhost/Makefile driver-sdk/banana_driver.h driver-sdk/banana_driver_ext.h $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/drvhost drvhost-x86_64.bpk.z
-kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(DRVHOST_BPKZ)
 # LibJS stays a user-space renderer; only its compressed install package is
 # embedded. CI supplies the audited BPK from the same commit's Debian SDK job.
 # Local builds compile it with the pinned Debian 13/GCC 14 toolchain.
@@ -490,41 +470,31 @@ $(LIBJS_WORKER_BPKZ): $(LIBJS_WORKER_DEPS) Makefile
 	mkdir -p build
 	$(if $(strip $(LIBJS_WORKER_BPK)),python3 sdk/tools/bpkg check "$(LIBJS_WORKER_BPK)",bash ports/libjs/build.sh target)
 	python3 -c "import sys, zlib; from pathlib import Path; out=Path(sys.argv[2]); tmp=out.with_suffix('.tmp'); tmp.write_bytes(zlib.compress(Path(sys.argv[1]).read_bytes(), 9)); tmp.replace(out)" "$(if $(strip $(LIBJS_WORKER_BPK)),$(LIBJS_WORKER_BPK),apps/libjsworker/libjsworker-x86_64.bpk)" $@
-kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(LIBJS_WORKER_BPKZ)
-kernel/appbin.o64: $(WEBWORKER_BPKZ)
-build/builtin-meta-x86_64.bin: $(WEBWORKER_BPKZ)
 TERMINAL_BPKZ = apps/terminal/terminal-x86_64.bpk.z
-build/builtin-meta-x86_64.bin: $(PORT_BPKZ) $(TERMINAL_BPKZ) build/ports64.h
 $(TERMINAL_BPKZ): $(wildcard apps/terminal/*.c apps/terminal/*.h) apps/terminal/Makefile apps/terminal/icon.png $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/terminal terminal-x86_64.bpk.z
-kernel/appbin.o64: $(TERMINAL_BPKZ)
 
 # the App Store's facts about those packages and the examples (size, SHA-256,
 # manifest): made here, so the boot does not unpack and hash them all again
-build/builtin-meta-%.bin: tools/mkbuiltinmeta.py $(foreach a,$(APPS),apps/$(a)/$(a)-%.bpk.z) $(EXAMPLE_BPKZ)
+build/builtin-meta-i686.bin: tools/mkbuiltinmeta.py $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) $(EXAMPLE_BPKZ)
 	mkdir -p build
-	python3 tools/mkbuiltinmeta.py $@ $(foreach a,$(APPS),$(a).bpk=apps/$(a)/$(a)-$*.bpk.z) \
-	    $(if $(filter x86_64,$*),webworker.bpk=$(WEBWORKER_BPKZ) webmedia.bpk=$(WEBMEDIA_BPKZ) webgl.bpk=$(WEBGL_BPKZ) drvhost.bpk=$(DRVHOST_BPKZ) libjsworker.bpk=$(LIBJS_WORKER_BPKZ) terminal.bpk=$(TERMINAL_BPKZ) $(foreach p,$(PORTS64) $(OPTPORTS64),$(p).bpk=ports/$(p)/build/$(p)-x86_64.bpk.z) \
-	      $(foreach a,$(APPS64),$(a).bpk=apps/$(a)/$(a)-x86_64.bpk.z)) \
+	python3 tools/mkbuiltinmeta.py $@ $(foreach a,$(APPS),$(a).bpk=apps/$(a)/$(a)-i686.bpk.z) \
 	    $(foreach e,$(EXAMPLES),$(e).bpk=sdk/examples/$(e)/$(e).bpk.z)
 
-# the built-in apps, installed, as the image's /system (tools/mk_sysapps.py):
-# the live system mounts each one from there read-only (kernel/pkg.c
-# pkg_attach_image) instead of unpacking the kernel's copy into RAM
-SYSAPPS64 = $(foreach a,$(APPS),$(a)=apps/$(a)/$(a)-x86_64.bpk.z) webworker=$(WEBWORKER_BPKZ) libjsworker=$(LIBJS_WORKER_BPKZ) \
-            webmedia=$(WEBMEDIA_BPKZ) webgl=$(WEBGL_BPKZ) drvhost=$(DRVHOST_BPKZ) terminal=$(TERMINAL_BPKZ) \
-            $(foreach p,$(PORTS64) $(OPTPORTS64),$(p)=ports/$(p)/build/$(p)-x86_64.bpk.z) \
-            $(foreach a,$(APPS64),$(a)=apps/$(a)/$(a)-x86_64.bpk.z)
+# the apps that come with the 64-bit system, installed, and the examples: its
+# image's /system (tools/mk_sysapps.py). The order: the last one with a link
+# of some name has it
+SYSAPPS64 = $(foreach a,$(APPS),apps/$(a)/$(a)-x86_64.bpk.z) $(WEBWORKER_BPKZ) $(LIBJS_WORKER_BPKZ) \
+            $(WEBMEDIA_BPKZ) $(WEBGL_BPKZ) $(DRVHOST_BPKZ) $(TERMINAL_BPKZ) $(PORT_BPKZ) $(APPS64_BPKZ) $(JAVA_PKG)
+# (the examples /usr/share/extras has: not every one of the SDK's)
+comma := ,
+EXTRAS64  = $(filter-out sdk/examples/glinfo/% sdk/examples/gles2/% sdk/examples/languages/%,$(EXAMPLE_BPKS))
 build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
 	gcc -O2 -o $@ $<
-# (the 64-bit kernel's table of them - name, size, CRC-32C: kernel/builtin_apps.c)
-build/sysapps64.h: build/crc32c_sum $(foreach s,$(SYSAPPS64),$(word 2,$(subst =, ,$(s))))
-	{ $(foreach s,$(SYSAPPS64),build/crc32c_sum $(word 2,$(subst =, ,$(s))) | awk '{ printf "{ \"%s\", %s, 0x%s },\n", "$(word 1,$(subst =, ,$(s)))", $$2, $$1 }';) } > $@.tmp
-	cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-kernel/builtin_apps.o64: build/sysapps64.h
-build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum $(foreach s,$(SYSAPPS64),$(word 2,$(subst =, ,$(s))))
-	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum $(SYSAPPS64)
+build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum build/iso-kernels.txt $(SYSAPPS64) $(EXTRAS64)
+	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum $(if $(strip $(OPTPORTS64)),--opt $(subst $() ,$(comma),$(strip $(OPTPORTS64)))) \
+	    $(foreach e,$(EXTRAS64),--extra $(e)) -- $(SYSAPPS64)
 	touch $@
 
 # the Driver Kit's examples (driver-sdk/examples): packages, not in the kernel

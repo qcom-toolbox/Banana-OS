@@ -44,7 +44,9 @@
 #include "../kernel/smp.h"
 #include "../kernel/zip.h"
 #include "../gui/clipboard.h"
+#ifndef __x86_64__
 #include "../kernel/builtin_apps.h"
+#endif
 #include "../kernel/zswap.h"
 #include "../kernel/deflate.h"
 #include "../kernel/tz.h"
@@ -60,15 +62,26 @@
  * the result. (Filesystems: fstest.)
  */
 
-/* a built-in example package (kernel/builtin_apps.c: in RAM on the live CD,
- * a file on the disk once installed) written to path: 0, or -1 */
+/* one of the example packages that come with the system written to path: 0, or -1 */
 static int write_ex(const char* path, const char* file) {
+#ifdef __x86_64__
+    char from[FS_PATH_LEN];
+    ksnprintf(from, sizeof(from), "/usr/share/extras/%s", file);
+    int fi = fs_find_file(from), done = -1;
+    if (fi < 0) return -1;
+    fs_pin(fi);
+    fs_file_t* f = fs_get_file(fi);
+    if (f && f->content) done = fs_write_path(path, f->content, f->size) < 0 ? -1 : 0;
+    fs_unpin(fi);
+    return done;
+#else
     char* d;
     uint32_t n;
     if (builtin_package(file, &d, &n) != 0) return -1;
     int rc = fs_write_path(path, d, n) < 0 ? -1 : 0;
     kfree(d);
     return rc;
+#endif
 }
 
 static int g_fail, g_ok;
@@ -93,7 +106,7 @@ static void section(const char* name) {
     terminal_putchar('\n');
 }
 
-/* systest from the kernel's own copy (once a boot): 0, or -1 */
+/* systest from the system's own copy (once a boot): 0, or -1 */
 static int install(void) {
     static int done;
     if (done) return 0;
@@ -595,9 +608,11 @@ static void t_boottime(void) {
     ksnprintf(note, sizeof(note), "the kernel to \"%s\": %u ms", n ? st[n - 1].what : "-", (uint32_t)(total / 1000000u));
     report("steps in order, with times", ordered && total > 0, note);
     char msg[96];
+#ifndef __x86_64__
     int agree = builtin_meta_check(msg, sizeof(msg));
     ksnprintf(note, sizeof(note), "%d packages: size, SHA-256 and manifest as the build found them", agree);
     report("the App Store's list made without unpacking every package", agree > 0, agree > 0 ? note : msg);
+#endif
     int nf = pci_check_list(msg, sizeof(msg));
     ksnprintf(note, sizeof(note), "%d functions; %u scans since boot read the bus once", nf, pci_scan_count());
     report("PCI: the bus walked once, every probe after that from the list", nf > 0, nf > 0 ? note : msg);
@@ -716,7 +731,7 @@ static void t_opencl(void) {
     report("OpenCL kernel tests", rc == 0, rc < 0 ? msg : "see individual checks above");
 }
 
-/* posixtest (the POSIX layer for ported programs), from the kernel's copy */
+/* posixtest (the POSIX layer for ported programs) */
 static void t_posix(const char* part) {
     section("the POSIX layer: mmap (162), pthreads (163), sockets (164), signals (165), dlopen (166), epoll (172)");
     const char* tmp = "/tmp/posixtest.bpk";

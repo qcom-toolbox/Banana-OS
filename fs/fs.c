@@ -324,24 +324,30 @@ static int (*g_dir_loader)(int dir, uint32_t node);
 
 void fs_set_dir_loader(int (*load)(int dir, uint32_t node)) { g_dir_loader = load; }
 
+static int load_dir(int d) {
+    int mnt = D(d).mnt;
+    if (!mnt) return g_dir_loader ? g_dir_loader(d, D(d).node) : 0;
+    return mounts[mnt].used && mounts[mnt].ops->load_dir ? mounts[mnt].ops->load_dir(mounts[mnt].ctx, d, D(d).node) : 0;
+}
+
 void fs_set_unread(int dir) {
-    if (dir >= 0 && dir < g_dslots && D(dir).used && g_dir_loader) D(dir).unread = 1;
+    if (dir < 0 || dir >= g_dslots || !D(dir).used) return;
+    if (D(dir).mnt ? mounts[D(dir).mnt].ops->load_dir != NULL : g_dir_loader != NULL) D(dir).unread = 1;
 }
 
 /* folder d's entries in the tables (read from the disk the first time) */
 static void populate(int d) {
     if (d < 0 || d >= g_dslots) return;
     D(d).last_use = timer_ms();
-    if (on_ap()) { if (D(d).unread && g_dir_loader) g_ap_miss[cpu_id()] = 1; return; }
-    if (!g_dir_loader) return;
+    if (on_ap()) { if (D(d).unread || D(d).reader) g_ap_miss[cpu_id()] = 1; return; }
     /* another task is reading it in, and waits for the disk: half of its
      * entries are not there yet (the reader's own lookups go on) */
     int me = task_current_pid() + 1;
     while (D(d).reader && D(d).reader != me) task_sleep_ms(1);
     if (!D(d).unread) return;
-    D(d).unread = 0;                                 /* (first: the loader's own lookups must not come back here) */
     D(d).reader = me;
-    if (g_dir_loader(d, D(d).node) != 0) g_io_err = 1;
+    D(d).unread = 0;                                 /* (first: the loader's own lookups must not come back here) */
+    if (load_dir(d) != 0) g_io_err = 1;
     D(d).reader = 0;
 }
 
@@ -647,6 +653,7 @@ static void free_dir(int i) {
     D(i).used = 0;
     D(i).mnt = 0;
     D(i).node = 0;
+    D(i).unread = 0;
     D(i).mode = D(i).uid = D(i).gid = D(i).atime = 0;
     if (i < g_dfree) g_dfree = i;
 }
@@ -667,7 +674,7 @@ static void free_file(int i) {
     F(i).mnt = 0;
     F(i).loaded = 0;
     F(i).node = 0;
-    F(i).pins = 0;
+    F(i).pins = F(i).opens = 0;
     F(i).sock = 0;
     F(i).mode = F(i).uid = F(i).gid = F(i).atime = 0;
 }
@@ -764,7 +771,7 @@ static int create_file_in(int parent, const char* name_in) {
     F(i).loaded     = 1;
     F(i).node       = node;
     F(i).data_gen   = g_fs_gen;
-    F(i).pins       = 0;
+    F(i).pins       = F(i).opens = 0;
     used_now(&F(i));
     k_strcpy(F(i).name, name, FS_NAME_LEN);
     init_file_meta(i, parent);
@@ -946,9 +953,11 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
             if (reserve(f, end) != 0) { kfree(f->content); f->content = NULL; f->cap = 0; f->loaded = 0; }
             else {
                 if (alias) data = f->content + input_off;
+                f->pins++;
                 if (off > f->size) memset(f->content + f->size, 0, off - f->size);
                 memmove(f->content + off, data, len);
                 f->content[end] = '\0';
+                f->pins--;
             }
         }
         f->size = end;
@@ -958,9 +967,11 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
     if (ensure_loaded(f) != 0 || reserve(f, end) != 0) return -1;
     if (alias) data = f->content + input_off;
     uint32_t old = f->size;
+    f->pins++;
     if (off > old) memset(f->content + old, 0, off - old);
     memmove(f->content + off, data, len);
     f->content[end] = '\0';
+    f->pins--;
     f->size = end;
     if (m && m->ops->write(m->ctx, f->node, f->content, end) != 0) { g_io_err = 1; f->loaded = 0; return -1; }
     return 0;
@@ -1600,6 +1611,24 @@ int fs_move(const char* src, const char* dst) {
     return move_to(sparent, sfile, sdir, target_dir, target_name);
 }
 
+/* the file f, or the folder d, is name in folder to from now on (in the tables) */
+static void place(int f, int d, int to, const char* name) {
+    int from = f >= 0 ? F(f).parent_dir : D(d).parent_dir;
+    if (f >= 0) {
+        unlink_file(f);
+        F(f).parent_dir = to;
+        k_strcpy(F(f).name, name, FS_NAME_LEN);
+        link_file(f);
+    } else {
+        unlink_dir(d);
+        D(d).parent_dir = to;
+        k_strcpy(D(d).name, name, FS_NAME_LEN);
+        link_dir(d);
+    }
+    dir_changed(from);
+    dir_changed(to);
+}
+
 /* the file sfile, or the folder sdir, of sparent goes to target_dir as target_name */
 static int move_to(int sparent, int sfile, int sdir, int target_dir, const char* target_name) {
     if (!may_unlink(sparent, sfile >= 0 ? F(sfile).uid : D(sdir).uid) || !dir_writable(target_dir) || is_dots(target_name)) return -1;
@@ -1626,12 +1655,7 @@ static int move_to(int sparent, int sfile, int sdir, int target_dir, const char*
             g_io_err = 1;
             return -1;
         }
-        unlink_file(sfile);
-        F(sfile).parent_dir = target_dir;
-        k_strcpy(F(sfile).name, target_name, FS_NAME_LEN);
-        link_file(sfile);
-        dir_changed(sparent);
-        dir_changed(target_dir);
+        place(sfile, -1, target_dir, target_name);
         return sfile;
     }
 
@@ -1652,12 +1676,7 @@ static int move_to(int sparent, int sfile, int sdir, int target_dir, const char*
         g_io_err = 1;
         return -1;
     }
-    unlink_dir(sdir);
-    D(sdir).parent_dir = target_dir;
-    k_strcpy(D(sdir).name, target_name, FS_NAME_LEN);
-    link_dir(sdir);
-    dir_changed(sparent);
-    dir_changed(target_dir);
+    place(-1, sdir, target_dir, target_name);
     return sdir;
 }
 
@@ -1695,6 +1714,52 @@ int fs_rename(const char* src, const char* dst) {
         }
     }
     return move_to(sp, sf, sd, dp, dl) >= 0 ? 0 : g_perm_err ? fs_perm_errno() : -5;
+}
+
+/* what goes by name in folder dir: a file (or a link) *f, or a folder *d */
+static int entry_in(int dir, const char* name, int* f, int* d) {
+    *f = find_file_in(dir, name);
+    *d = *f < 0 ? find_dir_in(dir, name) : -1;
+    return *f >= 0 || *d >= 0;
+}
+static uint32_t node_of(int f, int d) { return f >= 0 ? F(f).node : D(d).node; }
+
+int fs_replace(const char* neu, const char* at, const char* old) {
+    touched();
+    const char* path[3] = { neu, at, old };
+    char p[FS_PATH_LEN], name[3][FS_NAME_LEN];
+    int dir[3], f[3], d[3];
+    uint32_t node[2];
+    g_io_err = g_perm_err = 0;
+    for (int i = 0; i < 3; i++) {
+        expand_tilde(path[i], p, sizeof(p));
+        dir[i] = resolve_parent_leaf(p, name[i], FS_NAME_LEN);
+        if (dir[i] < 0) return -2;
+        if (!name[i][0] || is_dots(name[i])) return -16;
+        if (!dir_writable(dir[i])) return fs_perm_errno() ? fs_perm_errno() : -13;
+        if (D(dir[i]).mnt != D(dir[0]).mnt) return -18;                /* EXDEV */
+        if (entry_in(dir[i], name[i], &f[i], &d[i]) != (i < 2)) return i < 2 ? -2 : -17;
+        if (d[i] >= 0 && (D(d[i]).mnt != D(dir[0]).mnt || has_mount_inside(d[i]))) return -16;
+        if (i < 2) node[i] = node_of(f[i], d[i]);
+    }
+    for (int i = 0; i < 2; i++)                                        /* (none inside another) */
+        for (int k = 0; k < 3 && d[i] >= 0; k++)
+            for (int a = dir[k]; a >= 0; a = D(a).parent_dir) if (a == d[i]) return -22;
+    mount_t* m = mount_of(D(dir[0]).mnt);
+    if (m) {
+        if (!m->ops->rename_at) return -38;
+        if (m->ops->rename_at(m->ctx, D(dir[1]).node, name[1], node[1], d[1] >= 0, D(dir[2]).node, name[2]) != 0) return -5;
+        if (m->ops->rename_at(m->ctx, D(dir[0]).node, name[0], node[0], d[0] >= 0, D(dir[1]).node, name[1]) != 0) {
+            m->ops->rename_at(m->ctx, D(dir[2]).node, name[2], node[1], d[1] >= 0, D(dir[1]).node, name[1]);
+            return -5;
+        }
+    }
+    /* here in one step (looked up again: the disk was waited for) */
+    tree_begin();
+    if (entry_in(dir[1], name[1], &f[1], &d[1]) && node_of(f[1], d[1]) == node[1]) place(f[1], d[1], dir[2], name[2]);
+    if (entry_in(dir[0], name[0], &f[0], &d[0]) && node_of(f[0], d[0]) == node[0]) place(f[0], d[0], dir[1], name[1]);
+    tree_end();
+    return 0;
 }
 
 /* is there an entry of that name - a link itself, a slash at the end aside
@@ -2315,7 +2380,9 @@ int fs_read(int idx, uint32_t off, void* buf, uint32_t len) {
         return rc == 0 ? (int)len : -1;
     }
     if (!f->loaded && ensure_loaded(f) != 0) return -1;
+    f->pins++;                              /* (a program's buffer may have to come back from the swap area first) */
     memcpy(buf, f->content + off, len);
+    f->pins--;
     return (int)len;
 }
 
@@ -2327,6 +2394,16 @@ void fs_pin(int idx) {
 void fs_unpin(int idx) {
     fs_file_t* f = fs_file_info(idx);
     if (f && f->pins) f->pins--;
+}
+
+void fs_opened(int idx) {
+    fs_file_t* f = fs_file_info(idx);
+    if (f && f->used) f->opens++;
+}
+
+void fs_closed(int idx) {
+    fs_file_t* f = fs_file_info(idx);
+    if (f && f->opens) f->opens--;
 }
 
 /* in RAM, and its copy elsewhere is the same: it can be read in again */
@@ -2349,23 +2426,41 @@ static void drop(int i) {
     links_sync(i);
 }
 
-uint32_t fs_evict(uint32_t want, uint32_t min_idle_ms) {
-    uint32_t now = timer_ms(), dropped = 0;
-    while (kheap_largest_free() < want) {
-        int best = -1;
-        uint32_t best_age = 0;
+static uint32_t idle_for(int i, uint32_t now) {
+    uint32_t ms = now - F(i).last_use;
+    return (int32_t)ms < 0 ? 0 : ms;                       /* (another processor used it after now) */
+}
+
+/* The data not used for longest goes first, until there is a free block of
+ * block bytes (0: whatever there is) or want bytes were let go. Each pass over
+ * the files takes those idle for more than half as long as the idlest one:
+ * a few passes, however many files there are. */
+static uint32_t let_go(uint32_t block, uint32_t want, uint32_t min_idle_ms) {
+    uint32_t now = timer_ms(), dropped = 0, look = 0;      /* (look: when to see again whether there is one) */
+    for (;;) {
+        int64_t oldest = -1;
         for (int i = 0; i < g_fslots; i++) {
             if (!F(i).used || !F(i).loaded) continue;
-            uint32_t age = now - F(i).last_use;
-            if (age < min_idle_ms || (best >= 0 && age <= best_age) || !droppable(i)) continue;
-            best = i;
-            best_age = age;
+            uint32_t age = idle_for(i, now);
+            if (age >= min_idle_ms && (int64_t)age > oldest && droppable(i)) oldest = age;
         }
-        if (best < 0) break;                               /* nothing more to give */
-        dropped += F(best).cap;
-        drop(best);
+        if (oldest < 0) return dropped;                    /* nothing more to give */
+        uint32_t from = (uint32_t)(oldest / 2) > min_idle_ms ? (uint32_t)(oldest / 2) : min_idle_ms;
+        for (int i = 0; i < g_fslots; i++) {
+            if (!F(i).used || !F(i).loaded || idle_for(i, now) < from || !droppable(i)) continue;
+            if (dropped >= want) return dropped;
+            if (block && dropped >= look) {
+                if (kheap_largest_free() >= block) return dropped;
+                look = dropped + dropped / 4 + 65536;
+            }
+            dropped += F(i).cap;
+            drop(i);
+        }
     }
-    return dropped;
+}
+
+uint32_t fs_evict(uint32_t want, uint32_t min_idle_ms) {
+    return let_go(want == 0xFFFFFFFFu ? 0 : want, 0xFFFFFFFFu, min_idle_ms);
 }
 
 uint32_t fs_evictable_bytes(void) {
@@ -2406,21 +2501,7 @@ void fs_trim(void) {
     if (g_code_trim) g_code_trim(10000);
     free = total - kheap_used_bytes();
     if (free >= total / 8) return;
-    uint32_t want = total / 5 - free, now = timer_ms(), got = 0;
-    while (got < want) {
-        int best = -1;
-        uint32_t best_age = 0;
-        for (int i = 0; i < g_fslots; i++) {
-            if (!F(i).used || !F(i).loaded) continue;
-            uint32_t age = now - F(i).last_use;
-            if (age < 10000u || (best >= 0 && age <= best_age) || !droppable(i)) continue;
-            best = i;
-            best_age = age;
-        }
-        if (best < 0) break;
-        got += F(best).cap;
-        drop(best);
-    }
+    uint32_t got = let_go(0, total / 5 - free, 10000);
     if (got) klog("fs: memory low - %u KiB of file data dropped from RAM (still on the disk)\n", got / 1024u);
 }
 
@@ -2725,7 +2806,7 @@ int fs_link(const char* oldpath, const char* newpath) {
     f->used = 1;
     f->parent_dir = parent;
     f->mnt = 0;
-    f->pins = 0;
+    f->pins = f->opens = 0;
     tree_begin();
     f->lnext = in_ring(src) ? F(src).lnext : src;
     F(src).lnext = i;
@@ -2877,7 +2958,7 @@ static int cold(int d, uint32_t now, uint32_t idle, int depth) {
     if (now - D(d).last_use < idle || task_in_folder(d)) return 0;
     for (int i = D(d).kid_file; i >= 0; i = F(i).sib) {
         fs_file_t* f = &F(i);
-        if (f->pins || f->loading || now - f->last_use < idle) return 0;
+        if (f->pins || f->opens || f->loading || now - f->last_use < idle) return 0;
     }
     for (int i = D(d).kid_dir; i >= 0; i = D(i).sib) if (!cold(i, now, idle, depth + 1)) return 0;
     return 1;

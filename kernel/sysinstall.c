@@ -25,7 +25,7 @@
 #include "disk.h"
 #include "blockdev.h"
 #include "volume.h"
-#include "builtin_apps.h"
+#include "profiles.h"
 #include "kstring.h"
 #include "keyboard.h"
 #include "settings.h"

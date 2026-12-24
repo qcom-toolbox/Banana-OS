@@ -5,18 +5,15 @@
 #ifdef __x86_64__
 #include "repodev.h"
 #include "repo.h"
-#include "bpk.h"
 #include "app.h"
 #include "fs.h"
-#include "fsdisk.h"
 #include "kfile.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "serial.h"
 #include "task.h"
 #include "timer.h"
-#include "builtin_apps.h"
-#include "../crypto/sha256.h"
+#include "../gui/notification.h"
 
 #define CALLS    16
 #define REQ_MAX  640
@@ -193,11 +190,25 @@ int repodev_write(const char* p, uint32_t len) {
         call_t* c = given((uint32_t)id);
         return v >= 0 && c && c->stops && timer_ms() - c->seen_ms > 1500 ? -125 : 0;
     }
-    if (len > 7 && len < 7 + FS_PATH_LEN && !memcmp(p, "detach ", 7)) {
-        char w[FS_PATH_LEN];
+    if (len > 5 && len < 5 + 3 * FS_PATH_LEN && !memcmp(p, "swap ", 5)) {
+        char w[3][FS_PATH_LEN];
+        p += 5;
+        for (int i = 0; i < 3; i++) {
+            uint32_t n = 0;
+            while (p + n < end && p[n] != '\n') n++;
+            if (!n || n >= FS_PATH_LEN || p[0] != '/' || (i < 2 && p + n >= end)) return -22;
+            memcpy(w[i], p, n);
+            w[i][n] = 0;
+            p += n + (p + n < end);
+        }
+        return fs_replace(w[0], w[1], w[2]);
+    }
+    if (len > 7 && len < 7 + 256 && !memcmp(p, "notify ", 7)) {
+        char w[256];
         memcpy(w, p + 7, len - 7);
         w[len - 7] = 0;
-        return fsdisk_image_unmount_at(w) == 0 ? 0 : -2;
+        notify_post("system", "Apps", w, 0);
+        return 0;
     }
     return -22;
 }
@@ -239,6 +250,8 @@ int repo_upgrade(repo_log_t log, void* ctx, char* msg, int mcap) {
 int repo_remove(const char* name, char* msg, int mcap) { return ask(msg, mcap, "remove", name, NULL, NULL); }
 
 int repodev_install(const char* path, char* msg, int mcap) { return ask(msg, mcap, "installfile", path, NULL, NULL); }
+
+int repodev_settle(char* msg, int mcap) { return ask(msg, mcap, "settle", NULL, NULL, NULL); }
 
 int repo_is_auto(const char* name) {
     char p[FS_PATH_LEN];
@@ -295,35 +308,4 @@ int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg
 }
 
 int repo_remove_source(const char* which, char* msg, int mcap) { return ask(msg, mcap, "rmsource", which, NULL, NULL); }
-
-/* at boot: the index of the packages that come with the system, for the
- * program - from the skeletons the build made (tools/mkbuiltinmeta.py), else
- * from the package. Made again when they changed */
-void repo_builtin_refresh(void) {
-    char head[32];
-    int hl = ksnprintf(head, sizeof(head), "#stamp %x\n", builtin_packages_stamp());
-    int fi = fs_find_file(REPO_BUILTIN);
-    fs_file_t* f = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (f && f->content && f->size >= (uint32_t)hl && !memcmp(f->content, head, (size_t)hl)) return;
-    bpk_index_t x = { (char*)kmalloc(65536), (uint32_t)hl, 65536, 0 };
-    if (!x.text) return;
-    memcpy(x.text, head, (size_t)hl + 1);
-    for (int i = 0; i < builtin_package_count(); i++) {
-        char file[40];
-        const uint8_t* skel;
-        uint32_t skl, size;
-        uint8_t h[32];
-        kstrlcpy(file, builtin_package_file(i), sizeof(file));
-        if (builtin_package_meta(file, &size, h, &skel, &skl) == 0) { bpk_index_add(&x, skel, skl, size, h, file); continue; }
-        char* d;
-        uint32_t dl;
-        if (builtin_package(file, &d, &dl) != 0) continue;
-        sha256(d, dl, h);
-        bpk_index_add(&x, (const uint8_t*)d, dl, dl, h, file);
-        kfree(d);
-    }
-    fs_mkdir_p("/var/lib/pkg");
-    if (fs_write_path(REPO_BUILTIN, x.text, x.len) < 0) klog("repo: cannot write " REPO_BUILTIN "\n");
-    kfree(x.text);
-}
 #endif

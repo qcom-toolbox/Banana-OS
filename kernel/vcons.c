@@ -293,7 +293,6 @@ int vcons_start(void) {
         give_up(why);
         return -1;
     }
-    pkg_bin_sync();                                     /* (the apps installed: commands in /bin) */
     if (fs_find_file("/etc/profile") < 0) {
         fs_mkdir_p("/etc");
         fs_write_path("/etc/profile", PROFILE, (uint32_t)(sizeof(PROFILE) - 1));

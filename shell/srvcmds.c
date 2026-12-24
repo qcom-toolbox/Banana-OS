@@ -373,7 +373,7 @@ void services_boot(void) {
 #ifdef __x86_64__
     /* init, process 1: it starts the servers /etc/rc.conf has on (apps/init) */
     sshd_boot();
-    init_start();
+    init_go();
 #else
     uint16_t port = 80;
     char e[96];

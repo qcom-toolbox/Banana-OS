@@ -42,16 +42,10 @@ typedef struct {
 
 /* 0 on success; msg says what happened (or why not) */
 int pkg_install(const char* bpk_path, char* msg, int mcap);
-int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap);   /* a package in memory */
+int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap);   /* a package in memory (32-bit) */
 /* what a package in memory holds (0, or -1 with err) */
 int pkg_inspect_mem(const uint8_t* data, uint32_t size, pkg_info_t* out, char* err, int ecap);
 int pkg_remove(const char* name, char* msg, int mcap);
-/* the live system: built-in app name mounted read-only from the image's
- * /system (tools/mk_sysapps.py) where it would be installed, instead of
- * unpacked into RAM; crc and zcrc: the package's and the kernel copy's
- * CRC-32C it was made from (.builtin). 0, or -1 (not on the image, or it
- * is there already) */
-int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg, int mcap);
 /* what a .bpk file holds, without installing it */
 int pkg_inspect(const char* bpk_path, pkg_info_t* out, char* err, int ecap);
 /* installed apps: how many (fills out[] up to max) */
@@ -70,7 +64,7 @@ int pkg_verify(const char* name, int full, char* first, int fcap);   /* full 3: 
  * (or, from the desktop, in a new terminal window), a desktop app in a
  * task of its own. Returns the exit code (console, from a shell), 0, or
  * -1 with err. */
-/* /bin/<name> for every installed console app with no bin= of its own (boot) */
+/* /bin/<name> for every installed console app with no bin= of its own (32-bit, at boot) */
 void pkg_bin_sync(void);
 int pkg_run(const char* name, int argc, char** argv, int from_desktop, char* err, int ecap);
 

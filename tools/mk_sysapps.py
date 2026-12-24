@@ -1,38 +1,50 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""mk_sysapps.py OUT CRC32C_SUM NAME=PACKAGE.bpk.z ... - the built-in apps,
-installed, as a folder of the image (/system, tools/mkiso.sh).
+"""mk_sysapps.py OUT CRC32C_SUM [--opt NAME,...] [--extra FILE.bpk ...] -- PACKAGE...
+- the apps that come with the 64-bit system, installed, as the image's /system
+(tools/mkiso.sh). PACKAGE: a .bpk, or one compressed (.bpk.z).
 
-The live system mounts each app from there read-only where `pkg install`
-would have put it (kernel/pkg.c pkg_attach_image) instead of unpacking the
-kernel's copy into RAM: a file is read from the CD when it is used. Each
-package becomes exactly what pkg_install_mem makes of it:
+The kernel mounts that folder read-only at /system and init links each app to
+where `pkg install` would have put it (apps/init/image.c): nothing is unpacked
+at a start, and a file is read from the CD or the disk's boot area when it is
+used. On an installed system apps/repod then copies them, one after the other.
 
-  OUT/apps/<name>/      its files (app-*, driver-* and ELF programs 0755),
-                        .files (the list `pkg verify` checks: "crc32c size
-                        name", the unpacked files by their full paths) and
-                        .builtin ("crc zcrc": the package's and the kernel's
-                        compressed copy's CRC-32C - which kernel copy it is)
-  OUT/unpack/<name>/    its unpack= ZIP, unpacked (mounted at its folder)
-  OUT/packages/<NAME>.bpk.z  the compressed package itself, as given: the
-                        64-bit kernel has none of them, it reads one from
-                        here to install or repair the app (kernel/builtin_apps.c)
+  OUT/apps/NAME/      its files (app-*, driver-* and ELF programs 0755), .files
+                      (the list `pkg verify` checks: "crc32c size name", the
+                      unpacked files by their full paths) and .builtin
+                      ("tree ID": which build of it, the CRC-32C of .files)
+  OUT/unpack/NAME/    its unpack= ZIP, unpacked
+  OUT/extras/         the SDK's examples, as packages (/usr/share/extras)
+  OUT/trees           a line for each app: NAME ID VERSION FLAGS KB FOLDER
+                      (o: only when asked for; FOLDER: of its unpack=, or -)
+  OUT/links           the links they have: APP s|w LINK TARGET (w: only where
+                      nothing else is) - of commands, libraries and licences;
+                      APP -: the system's own
+  OUT/index           what the App Store shows of them, as a repository's
+
+mk_treeapp.py adds an app that is a folder already (Ladybird) to those lists.
 """
+import io
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import time
 import zipfile
 import zlib
-import io
 
 ENT = struct.Struct("<56sII")
+LICENCE = re.compile("(copying|license|licence|notice|copyright|third_party|third-party)", re.I)
+LINK_OK = re.compile(r"[A-Za-z0-9\-_.+\[]{1,32}$")
+# kernel/pkg.h pkg_info_t: the room each field has
+FIELDS = (("name", 25), ("title", 48), ("version", 16), ("type", 8), ("description", 96), ("author", 48), ("category", 24), ("depends", 128))
 
 
-def entries(data):
+def entries(data, what):
     if data[:4] != b"BPK1":
-        raise SystemExit("mk_sysapps: not a .bpk package")
+        raise SystemExit(f"mk_sysapps: {what} is not a .bpk package")
     (count,) = struct.unpack_from("<I", data, 4)
     for i in range(count):
         raw, off, size = ENT.unpack_from(data, 8 + i * ENT.size)
@@ -44,6 +56,15 @@ def mf_get(mf, key):
         if line.startswith(key + "="):
             return line[len(key) + 1:].strip()
     return ""
+
+
+def info(mf):
+    """a manifest's fields, as kernel/bpk.c bpk_manifest reads them"""
+    i = {k: mf_get(mf, k).encode()[:cap - 1].decode(errors="ignore") for k, cap in FIELDS}
+    i["title"] = i["title"] or i["name"]
+    if i["type"] not in ("gui", "driver"):
+        i["type"] = "console"
+    return i
 
 
 def is_prog(name, body):
@@ -61,69 +82,168 @@ def sums(tool, paths):
     return out
 
 
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o644)
+
+
+def kb(paths):
+    """what they take on a disk"""
+    return sum((os.path.getsize(p) + 4095) // 4096 * 4 for p in paths)
+
+
+def stanza(i, file, size, sha=""):
+    """a package in an index (kernel/bpk.c bpk_index_add)"""
+    return (f"Package: {i['name']}\nVersion: {i['version'] or '0'}\nTitle: {i['title']}\nType: {i['type']}\n"
+            f"Category: {i['category']}\nDescription: {i['description']}\nAuthor: {i['author']}\nDepends: {i['depends']}\n"
+            f"Arch: x86_64\nFilename: {file}\nSize: {size}\n" + (f"SHA256: {sha}\n" if sha else "") + "\n")
+
+
+def links(mf, i, top, udest, ulic):
+    """an app's links, as apps/repod/inst.c makes them (links_of, licences_add).
+    top: the files right in its folder; ulic: its unpacked folder has LICENSES"""
+    app, out = i["name"], []
+
+    def names(key):
+        return [n for n in (x.strip() for x in mf_get(mf, key).split(",")) if LINK_OK.match(n) and n not in (".", "..")]
+
+    def bins(ns, how):
+        for n in ns:
+            to = n if n in top else "app-x86_64"
+            if to in top:
+                out.append(f"{app} {how} /bin/{n} /apps/{app}/{to}")
+
+    cmds = names("bin")
+    bins(cmds, "s")
+    if not cmds and i["type"] == "console":
+        bins([app], "w")
+    out += [f"{app} s /lib/{n} /apps/{app}/{n}" for n in names("lib") if n in top]
+    for n in sorted(top):
+        if LICENCE.match(n):
+            if " " in n:
+                raise SystemExit(f"mk_sysapps: {app}: {n!r}: a space in a licence's name")
+            out.append(f"{app} s /usr/share/licenses/{app}/{n} /apps/{app}/{n}")
+    if ulic:
+        out.append(f"{app} s /usr/share/licenses/{app}/LICENSES {udest}/LICENSES")
+    return out
+
+
+def tree_line(i, tid, flags, size, udest):
+    for v in (i["version"], udest):
+        if " " in v:
+            raise SystemExit(f"mk_sysapps: {i['name']}: a space in {v!r}")
+    return f"{i['name']} {tid} {i['version'] or '-'} {flags or '-'} {size} {udest or '-'}"
+
+
+def write_lists(out, trees, lnk, index):
+    write(os.path.join(out, "trees"), "".join(t + "\n" for t in trees))
+    write(os.path.join(out, "links"), "".join(t + "\n" for t in lnk))
+    write(os.path.join(out, "index"), f"#stamp {zlib.crc32(index.encode()):x}\n{index}")
+
+
+def read_lists(d):
+    trees = open(os.path.join(d, "trees")).read().splitlines()
+    lnk = open(os.path.join(d, "links")).read().splitlines()
+    return trees, lnk, open(os.path.join(d, "index")).read().split("\n", 1)[1]
+
+
+def finish(tool, adir, lines):
+    """.files and .builtin of an app's folder: its build's ID"""
+    fl = os.path.join(adir, ".files")
+    write(fl, "".join(l + "\n" for l in lines))
+    tid = sums(tool, [fl])[fl][0]
+    write(os.path.join(adir, ".builtin"), f"tree {tid}\n")
+    return tid
+
+
+def unzip(body, udir):
+    got = []
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        z.extractall(udir)
+        for e in z.infolist():
+            if not e.is_dir():
+                t = time.mktime(e.date_time + (0, 0, -1))
+                os.utime(os.path.join(udir, e.filename), (t, t))
+    for root, dirs, fns in os.walk(udir):
+        for d in dirs:
+            os.chmod(os.path.join(root, d), 0o755)
+        for fn in fns:
+            got.append(os.path.join(root, fn))
+            os.chmod(got[-1], 0o644)
+    return sorted(got)
+
+
 def main():
-    out, tool, pkgs = sys.argv[1], sys.argv[2], sys.argv[3:]
+    out, tool, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+    cut = args.index("--")
+    head, pkgs = args[:cut], args[cut + 1:]
+    opt, extras = [], []
+    while head:
+        if head[0] == "--opt":
+            opt, head = head[1].split(","), head[2:]
+        elif head[0] == "--extra":
+            extras, head = extras + [head[1]], head[2:]
+        else:
+            raise SystemExit(f"mk_sysapps: {head[0]}?")
     shutil.rmtree(out, ignore_errors=True)
-    for spec in pkgs:
-        kname, zpath = spec.split("=", 1)
-        zdata = open(zpath, "rb").read()
-        os.makedirs(os.path.join(out, "packages"), exist_ok=True)
-        shutil.copyfile(zpath, os.path.join(out, "packages", kname + ".bpk.z"))
-        os.chmod(os.path.join(out, "packages", kname + ".bpk.z"), 0o644)
-        bpk = zlib.decompress(zdata)
-        files = list(entries(bpk))
+    os.makedirs(os.path.join(out, "apps"))
+    os.makedirs(os.path.join(out, "unpack"))
+    os.makedirs(os.path.join(out, "extras"))
+    trees, lnk, index = [], [], ""
+    for path in pkgs:
+        bpk = open(path, "rb").read()
+        if path.endswith(".z"):
+            bpk = zlib.decompress(bpk)
+        files = list(entries(bpk, path))
         mf = next((b for n, b in files if n == "manifest"), b"").decode(errors="replace")
-        name = mf_get(mf, "name")
+        i = info(mf)
+        name = i["name"]
         if not name:
-            raise SystemExit(f"mk_sysapps: {zpath} has no name= in its manifest")
+            raise SystemExit(f"mk_sysapps: {path} has no name= in its manifest")
         unpack = mf_get(mf, "unpack")
         ufile, udest = unpack.split(":", 1) if unpack else ("", "")
         udest = udest.rstrip("/")
         adir = os.path.join(out, "apps", name)
         os.makedirs(adir)
-        lines, written = [], []
+        written, got = [], []
         for n, body in files:
+            if n == ufile:
+                continue
             p = os.path.join(adir, n)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as f:
                 f.write(body)
             os.chmod(p, 0o755 if is_prog(n, body) else 0o644)
-            if n != ufile:
-                written.append((n, p))
-        s = sums(tool, [p for _, p in written])
-        lines = [f"{s[p][0]} {s[p][1]} {n}" for n, p in written]
+            written.append((n, p))
         if ufile:
-            os.remove(os.path.join(adir, ufile))
             udir = os.path.join(out, "unpack", name)
             os.makedirs(udir)
-            body = next(b for n, b in files if n == ufile)
-            with zipfile.ZipFile(io.BytesIO(body)) as z:
-                z.extractall(udir)
-            got = []
-            for root, dirs, fns in os.walk(udir):
-                for d in dirs:
-                    os.chmod(os.path.join(root, d), 0o755)
-                for fn in fns:
-                    p = os.path.join(root, fn)
-                    os.chmod(p, 0o644)
-                    got.append(p)
-            s = sums(tool, got)
-            for p in sorted(got):
-                rel = os.path.relpath(p, udir).replace(os.sep, "/")
-                lines.append(f"{s[p][0]} {s[p][1]} {udest}/{rel}")
-        with open(os.path.join(adir, ".files"), "w") as f:
-            f.write("".join(l + "\n" for l in lines))
-        bp = os.path.join(adir, ".bpk.tmp")
-        with open(bp, "wb") as f:
-            f.write(bpk)
-        crc = sums(tool, [bp])[bp][0]
-        os.remove(bp)
-        zcrc = sums(tool, [zpath])[zpath][0]
-        with open(os.path.join(adir, ".builtin"), "w") as f:
-            f.write(f"{crc} {zcrc}\n")
-        os.chmod(os.path.join(adir, ".files"), 0o644)
-        os.chmod(os.path.join(adir, ".builtin"), 0o644)
-    print(f"mk_sysapps: {len(pkgs)} apps into {out}")
+            got = unzip(next(b for n, b in files if n == ufile), udir)
+        s = sums(tool, [p for _, p in written] + got)
+        lines = [f"{s[p][0]} {s[p][1]} {n}" for n, p in written]
+        lines += [f"{s[p][0]} {s[p][1]} {udest}/{os.path.relpath(p, udir).replace(os.sep, '/')}" for p in got]
+        tid = finish(tool, adir, lines)
+        paths = [p for _, p in written] + got
+        trees.append(tree_line(i, tid, "o" if name in opt else "", kb(paths), udest))
+        lnk += links(mf, i, {n for n, _ in written if "/" not in n}, udest, bool(ufile) and os.path.isdir(os.path.join(udir, "LICENSES")))
+        index += stanza(i, name + ".bpk", sum(os.path.getsize(p) for p in paths))
+    for path in extras:
+        bpk = open(path, "rb").read()
+        file = os.path.basename(path)
+        mf = next((b for n, b in entries(bpk, path) if n == "manifest"), b"").decode(errors="replace")
+        p = os.path.join(out, "extras", file)
+        shutil.copyfile(path, p)
+        os.chmod(p, 0o644)
+        lnk.append(f"- s /usr/share/extras/{file} /system/extras/{file}")
+        r = subprocess.run(["sha256sum", p], check=True, capture_output=True, text=True)
+        index += stanza(info(mf), file, len(bpk), r.stdout.split()[0])
+    missing = [o for o in opt if o and not any(t.startswith(o + " ") for t in trees)]
+    if missing:
+        raise SystemExit(f"mk_sysapps: --opt {','.join(missing)}: no such package here")
+    write_lists(out, trees, lnk, index)
+    print(f"mk_sysapps: {len(trees)} apps, {len(extras)} examples, {len(lnk)} links into {out}")
 
 
-main()
+if __name__ == "__main__":
+    main()

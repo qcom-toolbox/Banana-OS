@@ -11,18 +11,26 @@
 
 #ifdef __x86_64__
 
-#define INIT_BIN "/apps/init/app-x86_64"
+#define INIT_APP "/apps/init/app-x86_64"
+#define INIT_SYS "/system" INIT_APP      /* (the image's own) */
 #define RUN      "/run/init"
 
 static volatile int g_wanted;           /* it runs, or is started again */
 static volatile int g_ended;            /* times it ended by itself */
 
-static int spawn_init(void) {
+/* at boot it is the image's: the one of the system that starts - in /apps
+ * there may still be the one before an update, or nothing. Later the one in
+ * /apps: the image may be replaced meanwhile (an update) */
+static int spawn_init(int boot) {
+    const char* const bin[2] = { boot ? INIT_SYS : INIT_APP, boot ? INIT_APP : INIT_SYS };
     char err[96];
     char* argv[] = { "init" };
-    if (app_spawn_init(INIT_BIN, 1, argv, err, sizeof(err)) < 0) { klog("init: %s: %s\n", INIT_BIN, err); return -1; }
-    klog("init: process 1 started\n");
-    return 0;
+    for (int i = 0; i < 2; i++) {
+        if (fs_find_file(bin[i]) < 0) continue;
+        if (app_spawn_init(bin[i], 1, argv, err, sizeof(err)) >= 0) { klog("init: process 1 started\n"); return 0; }
+        klog("init: %s: %s\n", bin[i], err);
+    }
+    return -1;
 }
 
 /* a kernel task: init, for as long as the system runs */
@@ -32,22 +40,31 @@ static void init_task(void) {
         int n = ++g_ended;
         klog("init: process 1 ended (%d) - started again\n", n);
         task_sleep_ms(n < 5 ? 50 : 10000);
-        spawn_init();
+        spawn_init(0);
     }
 }
 
 void init_start(void) {
     if (g_wanted) return;
-    if (fs_find_file(INIT_BIN) < 0) { klog("init: %s is not there - no services\n", INIT_BIN); return; }
+    if (fs_find_file(INIT_SYS) < 0 && fs_find_file(INIT_APP) < 0) { klog("init: %s is not there - no apps, no services\n", INIT_SYS); return; }
     /* (what the last boot left, on an installed system's disk: other processes) */
     if (fs_find_dir(RUN) >= 0) fs_delete(RUN, 1);
     fs_mkdir_p(RUN);
     fs_chown(RUN, 0, 0);
     fs_chmod(RUN, 0755);
-    if (spawn_init() != 0) return;
+    if (spawn_init(1) != 0) return;
     g_wanted = 1;
     task_create("init-watch", init_task);
+    /* the apps that come with the system are in place (apps/init/image.c) */
+    uint32_t t0 = timer_ms();
+    while (fs_find_file(RUN "/apps") < 0) {
+        if (timer_ms() - t0 > 30000) { klog("init: the system's apps are not in place after 30 s\n"); return; }
+        task_sleep_ms(2);
+    }
+    klog("init: the system's apps are in place (%u ms)\n", timer_ms() - t0);
 }
+
+void init_go(void) { if (g_wanted) fs_write_path(RUN "/go", "", 0); }
 
 static int small_file(const char* path, char* out, int cap) {
     out[0] = 0;

@@ -181,7 +181,7 @@ static void load_syms(libsyms_t* L) {
     L->tried = 1;
     char path[256];
     if (L->so[0] == '/') kstrlcpy(path, L->so, sizeof(path));               /* (an app's own file) */
-    else if (!find_file("/apps", L->so, 4, path, sizeof(path)) && !find_file("/lib", L->so, 2, path, sizeof(path)) &&
+    else if (!find_file("/apps", L->so, 4, path, sizeof(path)) && !find_file("/system/apps", L->so, 4, path, sizeof(path)) && !find_file("/lib", L->so, 2, path, sizeof(path)) &&
         !find_file("/usr/lib", L->so, 2, path, sizeof(path)) && !find_file("/bin", L->so, 0, path, sizeof(path))) return;
     int fi = fs_find_file(path);
     if (fi < 0) return;

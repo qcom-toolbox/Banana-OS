@@ -498,8 +498,7 @@ static const page_t PAGES[] = {
       "Installs apps built with the SDK (.bpk files), lists, describes, removes and runs them. Installed "
       "apps also run by their name, and appear in Apps on the desktop. Each install records its files' sizes and "
       "checksums (/apps/<app>/.files); pkg verify checks every file against them and puts a damaged built-in app "
-      "back (now on the live system, at the next start on an installed one). At every start the built-in apps' "
-      "files are checked by size and put back if one is missing or cut short.", NULL,
+      "back. The programs of the built-in apps are checked in the background after every start, too.", NULL,
       "pkg install /usr/share/extras/gears.bpk\npkg list\npkg verify\npkg verify mesa java", "apt, apps, update" },
     { "apt", "apps", "apt update | search <words> | show <app> | install <app>... | remove <app>... | upgrade | list | sources",
       "packages from repositories",

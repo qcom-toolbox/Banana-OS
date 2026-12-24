@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../apps/repod/files.h"
 #include "../../apps/repod/inst.h"
 #include "../../apps/repod/inflate.h"
 #include "types.h"
@@ -33,7 +34,7 @@ void  kfree(void* p) { free(p); }
 static int g_step, g_stop;
 void inst_step(void) { if (++g_step == g_stop) _exit(42); }
 
-int sys_detach(const char* where) { printf("detach %s\n", where); return -1; }
+int sys_swap(const char* neu, const char* at_, const char* old) { return move(at_, old) == 0 && move(neu, at_) == 0 ? 0 : -1; }
 int sys_driver(const char* name, char* err, int ecap) {
     printf("driver %s\n", name);
     if (!strcmp(name, "baddrv")) { snprintf(err, (size_t)ecap, "it does not start"); return -1; }

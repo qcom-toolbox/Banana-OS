@@ -4,17 +4,17 @@
 cores - as issue 54's machine):
   - installs --iso onto a blank disk (sysinstall), then boots the live CD
     of --update (default: the same ISO) with the disk and runs `sysinstall
-    update`: the system written again, the apps that changed unpacked at
-    the next start;
-  - the first start from the disk after it: the apps unpacked and read back
-    from the disk (none "did not read back"), no app crashed, no kernel
-    stop, the shell answers (build 472 stopped on every such start: the
-    desktop let in during the unpacking);
-  - with --update an all-in-one image (Banana_OS-full.iso): its Java, from
-    the image the update left in the disk's boot area, is installed at
-    that start (/usr/java, `java -version`) - before, only a system
-    updating itself got it ("java not found" in the Minecraft launcher);
-  - numbers: the install's, the update's and that start's time."""
+    update`;
+  - the first start from the disk after it: the apps are there at once, links
+    to the image in the disk's boot area (apps/init/image.c); in the
+    background each is copied to the disk and read back (apps/repod/image.c)
+    until none but one too big for the disk is a link; no app crashed, no
+    kernel stop, no task that kept a processor for seconds;
+  - the start after that: the copies used, nothing to put in place, every
+    file of theirs right (`pkg verify`);
+  - with --update an all-in-one image (Banana_OS-full.iso): its Java is one
+    of them (/usr/java, `java -version`);
+  - numbers: the install's, the update's and the starts' times."""
 import argparse, os, re, shutil, subprocess, sys
 from pathlib import Path
 
@@ -58,36 +58,45 @@ t1 = run('install', ['sysinstall scan', f's={US}; sysinstall install 0 "EN (Defa
 t2 = run('update', ['sysinstall scan', f's={US}; sysinstall update 0; until grep -q "^state 0 1 " {S} || '
                     f'[ $(( {US} - s )) -gt 1500000000 ]; do sleep 2; done; echo "update-us $(( {US} - s ))"',
                     f'grep -E "^result" {S} | sed "s/^/upd-/"'], cd=upd)
-t3 = run('first-start', ['echo first-start-alive', 'ls /usr/java 2>&1 | head -3 | sed "s/^/java-dir /"',
+LEFT = 'find /apps -maxdepth 1 -type l | wc -l'
+t3 = run('first-start', ['echo first-start-alive', f'echo "links $({LEFT}) of $(ls /apps | wc -l)"', 'bash --version | head -1', 'ls /usr/java 2>&1 | head -3 | sed "s/^/java-dir /"',
                          'java -version 2>&1 | head -1 | sed "s/^/java-ver /"',
-                         'grep -c "^" /proc/sysload | sed "s/^/sysload /"'])
+                         'grep -c "^" /proc/sysload | sed "s/^/sysload /"',
+                         f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; echo "copied-us $(( {US} - s ))"',
+                         'cat /var/log/repod.log', f'echo "links-left $({LEFT}): $(find /apps -maxdepth 1 -type l | tr "\\n" " ")"', 'df -h / | tail -1', 'sync',
+                         'sleep 5; dmesg | grep "sched:" | sed "s/.*sched:/held:/"'])
+t4 = run('second-start', ['echo second-start-alive', f'echo "links-left $({LEFT})"', 'pkg verify | tail -4', 'bash --version | head -1',
+                          'java -version 2>&1 | head -1 | sed "s/^/java-ver /"', 'dmesg | grep "init:"', 'cat /var/log/init.log | tail -5'])
 
 def has(t, rx): return re.search(rx, t) is not None
-import filecmp
-same = filecmp.cmp(a.iso, upd, shallow=False)
-full = 'EXTRAS/' in subprocess.run(['xorriso', '-indev', upd, '-find', '/EXTRAS'], capture_output=True, text=True).stdout
+def num(t, rx):
+    m = re.search(rx, t)
+    return int(m.group(1)) if m else -1
+full = 'java' in subprocess.run(['xorriso', '-indev', upd, '-find', '/system/apps', '-maxdepth', '1'], capture_output=True, text=True).stdout
+held = max([int(m) for m in re.findall(r'\nheld: .* ran (\d+) ms', t3)] or [0])
 checks = [
     ('installed onto the blank disk', has(t1, r'install-us \d+') and has(t1, r'inst-result\s*\n')),
     ('the live CD updated the installed system', has(t2, r'update-us \d+') and has(t2, r'upd-result\s*\n')),
-    # (the same image as installed: no app changed, nothing to unpack - the
-    #  start must still check them, quietly)
-    ('the first start: the apps unpacked again' if not same else 'the first start: the same apps, none unpacked',
-     (has(t3, r'apps: (installed|upgraded) ') or has(t3, r'apps: built-in apps checked .*unpacked')) if not same
-     else (has(t3, r'boot: built-in apps') and not has(t3, r'apps: .* (damaged|did not read back)'))),
-    ('... and every one read back as written', 'did not read back' not in t3 and 'STILL reads back wrong' not in t3),
-    ('no app crashed', 'app crashed' not in t3),
-    ('no kernel stop', 'STOP CODE' not in t3 and 'PANIC' not in t3),
+    ('the first start: the apps there at once, links to the image', num(t3, r'\nlinks (\d+) of') > 40 and has(t3, r"init: the system's apps are in place")),
+    ('... and running from it', has(t3, r'\nGNU bash, version')),
+    ('... then copied to the disk, all but one too big for it at most', has(t3, r'\d+ apps copied from the image to the disk') and 0 <= num(t3, r'\nlinks-left (\d+)') <= 1),
+    ('... every one read back as written', not has(t3, r'did not read back|could not be copied|is damaged')),
+    (f'... no task kept a processor for long meanwhile (at most {held} ms)', held < 5000),
+    ('the start after it: from the copies', has(t4, r'\nlinks-left [01]\n') and has(t4, r'\nGNU bash, version') and 'second-start-alive\n' in t4),
+    ('... every file of theirs right', has(t4, r', 0 damaged')),
+    ('no app crashed', 'app crashed' not in t3 + t4),
+    ('no kernel stop', not has(t3 + t4, r'STOP CODE|PANIC')),
     ('the shell answers after it', 'first-start-alive\n' in t3),
 ]
 if full:
-    checks += [('the all-in-one image\'s Java installed from the boot area', has(t3, r'java-dir (LICENSES|jdk|lib|lwjgl)')),
-               ('... and it runs', has(t3, r'java-ver openjdk version'))]
+    checks += [('the all-in-one image\'s Java, from the boot area', has(t3, r'java-dir (LICENSES|jdk|lib|lwjgl)')),
+               ('... it runs', has(t3, r'java-ver openjdk version')), ('... and from its copy', has(t4, r'java-ver openjdk version'))]
 fails = 0
 for name, ok in checks:
     print(('  ok    ' if ok else '  FAIL  ') + name)
     fails += not ok
-for t in (t1, t2, t3):
-    for rx in [r'install-us \d+', r'update-us \d+', r'apps: built-in apps checked in \d+ ms.*', r'extras: .*\(\d+ ms\)', r'boot: ready \(\d+ ms.*']:
+for t in (t1, t2, t3, t4):
+    for rx in [r'install-us \d+', r'update-us \d+', r'init: the system.s apps are in place.*', r'\d+ apps copied from the image to the disk.*', r'boot: ready \(\d+ ms.*']:
         m = re.search(rx, t)
         if m: print('  ' + m.group(0))
 print(f'update: {len(checks) - fails} passed, {fails} failed')

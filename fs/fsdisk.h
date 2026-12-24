@@ -27,26 +27,13 @@
 #define FSDISK_ERR_BAD_SOURCE -10 /* the CD / USB stick does not read back as built (fsdisk_medium_why) */
 #define FSDISK_ERR_NEEDS_LIVE -11 /* the installed system cannot update itself (old layout): use the live stick */
 #define FSDISK_ERR_SOURCE_READ -12 /* the stick / CD / file stopped reading (unplugged?) before anything was written */
-/* the all-in-one image's packages (/EXTRAS): fn(name "JAVA.BPK", data,
- * size, its BANANA.SUM line) installs one - 0 done; with data NULL first:
- * 0 if it is installed already (then it is not read). The live system's: at
- * the start (how many); the installed one's: after it updated itself */
-typedef int (*fsdisk_extra_fn)(const char* name, const uint8_t* data, uint32_t size, const char* sumline);
-void fsdisk_set_extras_fn(fsdisk_extra_fn fn);
-/* folder dir ("system/apps/vim") of the image this system started from (the
- * live CD or stick, or the installed disk's boot area) mounted read-only at
- * where; quiet - no line in the log. The mount, or -1 */
-int fsdisk_mount_image_dir(const char* dir, const char* where, int quiet);
-/* the image folder mounted at where unmounted: 0, or -1 (none there) */
-int fsdisk_image_unmount_at(const char* where);
+/* /system of the image this system started from (the live CD or stick, or the
+ * installed disk's boot area) mounted read-only at /system: its apps
+ * (tools/mk_sysapps.py). 0, or -1: it has none (a 32-bit one) */
+int fsdisk_mount_system(void);
 /* 1 if mount mnt is that folder of the image: read-only, its files never
  * change while it is mounted (kernel/app.c shares their programs' code) */
 int fsdisk_image_mount(int mnt);
-/* a file of the image this system runs from (the live medium, or the
- * installed disk's boot area): a kmalloc'd copy, or NULL */
-void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max);
-int  fsdisk_live_extras(void);
-int  fsdisk_installed_extras(void);   /* the installed system's: from the image in its boot area */
 #define FSDISK_ERR_WRONG_ARCH -13 /* the image has no kernel of the kind this computer runs (Banana_OS-32.iso on a 64-bit system, or the reverse) */
 
 /* Looks for exactly one non-ATAPI ATA disk attached (any bus/position).
@@ -90,11 +77,6 @@ int fsdisk_try_load(void);   /* (-1: a Banana OS disk, but no copy of it could b
 /* Whether this session has a remembered installed/loaded target disk
  * (used to decide whether shutdown/reboot/halt should auto-sync). */
 int fsdisk_is_installed(void);
-/* a file of the boot image (the CD, or the USB stick holding it) - where it
- * is in the image and its size; bytes of the image read */
-int fsdisk_boot_file(const char* path, uint64_t* offset, uint32_t* size);
-int fsdisk_boot_read(uint64_t offset, uint32_t len, void* buf);
-
 /* Saves by itself: a background task writes the filesystem to the
  * installed disk ~2 s after the last change (files, folders, settings). */
 void fsdisk_start_autosave(void);

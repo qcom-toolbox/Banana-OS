@@ -14,6 +14,7 @@
 #include "crc32c.h"
 #include "fsdisk.h"
 #include "repodev.h"
+#include "repo.h"
 #include "sysinfo.h"
 
 int pkg_inspect(const char* bpk_path, pkg_info_t* out, char* err, int ecap) {
@@ -31,6 +32,13 @@ static void app_dir(const char* name, char* out, int cap) {
     ksnprintf(out, (size_t)cap, "%s/%s", PKG_DIR, name);
 }
 
+/* ── the package's files, to check them later (pkg verify) ───────────
+ * /apps/<name>/.files: one line per file the package put in its folder,
+ * "<crc32c hex> <size> <name>" - the ZIP an unpack= package unpacks is
+ * left out (it is deleted once unpacked). */
+#define FILE_LIST ".files"
+
+#ifndef __x86_64__                  /* (the 64-bit system's installer is a program: apps/repod) */
 /* "unpack=<file>:<folder>" in a manifest: a ZIP in the package that is
  * unpacked into a folder of the system's (OpenJDK: hundreds of files in
  * folders, more than a package holds). The folder belongs to the package:
@@ -209,9 +217,6 @@ void pkg_bin_sync(void) {
 }
 
 int pkg_install(const char* bpk_path, char* msg, int mcap) {
-#ifdef __x86_64__
-    return repodev_install(bpk_path, msg, mcap);          /* (apps/repod) */
-#endif
     int fi = fs_find_file(bpk_path);
     if (fi < 0) { kstrlcpy(msg, "no such file", (size_t)mcap); return -1; }
     fs_file_t* f = fs_get_file(fi);
@@ -221,12 +226,6 @@ int pkg_install(const char* bpk_path, char* msg, int mcap) {
     fs_unpin(fi);
     return r;
 }
-
-/* ── the package's files, to check them later (pkg verify) ───────────
- * /apps/<name>/.files: one line per file the package put in its folder,
- * "<crc32c hex> <size> <name>" - the ZIP an unpack= package unpacks is
- * left out (it is deleted once unpacked). */
-#define FILE_LIST ".files"
 
 static void write_file_list(const char* dir, const uint8_t* d, uint32_t count, const char* skip) {
     uint32_t cap = count * (BPK_ENT_NAME + 32u) + 1u, n = 0;
@@ -281,12 +280,17 @@ static void append_unpacked(const char* dir, const char* udest) {
     kfree(stack);
 }
 
+#else
+int pkg_install(const char* bpk_path, char* msg, int mcap) { return repodev_install(bpk_path, msg, mcap); }
+int pkg_remove(const char* name, char* msg, int mcap) { return repo_remove(name, msg, mcap); }
+#endif
+
 /* how many files of package name are missing or not what it installed
  * (full: their contents too, else their sizes); -1: no list (installed
  * before there were lists), -2: not installed. The first damaged one's
  * name goes to first. */
 /* file fi's CRC, read 256 KiB at a time with a pause between (full 3: the
- * check in the background, kernel/builtin_apps.c). A big file is read from
+ * check in the background: kernel/builtin_apps.c). A big file is read from
  * the disk and not kept in RAM; the apps running meanwhile are not held up
  * by one long computation. ~0u: not readable */
 static uint32_t gentle_crc(int fi, uint32_t size) {
@@ -362,91 +366,7 @@ int pkg_verify(const char* name, int full, char* first, int fcap) {
     return bad;
 }
 
-/* an app (and its unpack= folder) mounted from the image: unmounted */
-static void detach_image(const char* dir, const char* udest) {
-    if (udest && udest[0]) fsdisk_image_unmount_at(udest);
-    fsdisk_image_unmount_at(dir);
-}
-
-static uint32_t hex32(const char* s, const char** end) {
-    uint32_t v = 0;
-    int n = 0;
-    for (; n < 8; n++, s++) {
-        char c = *s;
-        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-        if (d < 0) break;
-        v = v << 4 | (uint32_t)d;
-    }
-    if (end) *end = n == 8 ? s : NULL;
-    return v;
-}
-
-/* ── an app of the image (the live system) ─────────────────────────────
- * The image carries the built-in apps installed, in /system (tools/mkiso.sh,
- * tools/mk_sysapps.py): what pkg_install_mem would make of each package,
- * its .files list included. The live system mounts an app's folder from
- * there read-only at /apps/<name>, and its unpack= folder where it goes,
- * instead of unpacking the kernel's copy into RAM (some 250 MB: a 256 MB
- * machine could not start the live CD). A file is read from the CD or
- * stick when it is used, as Ladybird's. The rest - its /bin and /lib
- * links, its licences - is made as for any package. An update or removal
- * unmounts it first; installing the system copies what is in RAM only, so
- * the installed system installs the apps from the kernel at its first
- * start (they are not marked as installed: builtin_apps.c). */
-int pkg_attach_image(const char* name, uint32_t* crc, uint32_t* zcrc, char* msg, int mcap) {
-    if (!bpk_valid_name(name) || !sysinfo_live_boot()) return -1;
-    char dir[FS_PATH_LEN], src[FS_PATH_LEN], path[FS_PATH_LEN];
-    app_dir(name, dir, sizeof(dir));
-    if (fs_find_dir(dir) >= 0) return -1;                         /* (there already: the usual way) */
-    ksnprintf(src, sizeof(src), "system/apps/%s", name);
-    if (fsdisk_mount_image_dir(src, dir, 1) < 0) return -1;
-    /* which package it was made from (the caller compares it with its own copy) */
-    ksnprintf(path, sizeof(path), "%s/.builtin", dir);
-    int bi = fs_find_file(path);
-    fs_file_t* bf = bi >= 0 ? fs_get_file(bi) : NULL;
-    const char* e = NULL;
-    int tree = bf && bf->content && bf->size >= 6 && !memcmp(bf->content, "tree ", 5);   /* (kernel/imageapps.c) */
-    if (tree) { *crc = *zcrc = 0; e = bf->content; }
-    else if (bf && bf->content && bf->size >= 17) {
-        *crc = hex32(bf->content, &e);
-        if (e && *e == ' ') *zcrc = hex32(e + 1, &e);
-        else e = NULL;
-    }
-    pkg_info_t info;
-    int mine = 0;
-    if (e && pkg_get(name, &info) == 0) mine = tree ? BANANA_ARCH[0] == 'x' : BANANA_ARCH[0] == 'x' ? info.has_x86_64 : info.has_i686;
-    if (!mine) { detach_image(dir, NULL); return -1; }
-    ksnprintf(path, sizeof(path), "%s/manifest", dir);
-    int mfi = fs_find_file(path);
-    if (mfi < 0) { detach_image(dir, NULL); return -1; }
-    fs_pin(mfi);
-    fs_file_t* mff = fs_get_file(mfi);
-    char uf[BPK_ENT_NAME], ud[FS_PATH_LEN];
-    ud[0] = 0;
-    int unpack = mff && mff->content ? unpack_spec(mff->content, mff->size, uf, sizeof(uf), ud, sizeof(ud)) : -1;
-    int rc = unpack < 0 ? -1 : 0;
-    if (unpack > 0) {
-        /* (its folder: mounted where the ZIP would have been unpacked) */
-        if (fs_find_dir(ud) >= 0) fs_delete(ud, 1);
-        ksnprintf(src, sizeof(src), "system/unpack/%s", name);
-        if (fsdisk_mount_image_dir(src, ud, 1) < 0) rc = -1;
-    }
-    if (rc == 0) {
-        each_bin(mff->content, mff->size, name, bin_add);
-        bin_default(mff->content, mff->size, &info, 1);
-        each_lib(mff->content, mff->size, name, lib_add);
-        licence_links(name, ud, 1);
-    }
-    fs_unpin(mfi);
-    if (rc != 0) { detach_image(dir, unpack > 0 ? ud : NULL); return -1; }
-    if (!strcmp(info.type, "driver")) {
-        char err[96];
-        if (driver_load_package(name, err, sizeof(err)) != 0) klog("apps: %s: %s\n", name, err);
-    }
-    ksnprintf(msg, (size_t)mcap, "%s %s from the image (%s app)", info.title, info.version, info.type);
-    return 0;
-}
-
+#ifndef __x86_64__
 /* one file of a package. A big one goes to an installed disk in pieces, and
  * is not kept in RAM as well: the 60 MB of libjsworker, next to its package,
  * were more than a PC with 512 MB had in one block */
@@ -497,10 +417,6 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
         fs_file_t* of = ofi >= 0 ? fs_get_file(ofi) : NULL;
         if (of && of->content) each_bin(of->content, of->size, info.name, bin_remove);
         if (of && of->content) each_lib(of->content, of->size, info.name, bin_remove);
-        char oufile[BPK_ENT_NAME], oudest[FS_PATH_LEN];
-        oudest[0] = 0;
-        if (of && of->content) unpack_spec(of->content, of->size, oufile, sizeof(oufile), oudest, sizeof(oudest));
-        detach_image(dir, oudest);                 /* (one of the image's, on the live system: unmounted) */
         fs_delete(dir, 1);
     }
     if (fs_mkdir_p(dir) < 0) { kstrlcpy(msg, "cannot create the app folder in /apps", (size_t)mcap); kfree(d); return -1; }
@@ -585,6 +501,8 @@ int pkg_install_mem(const uint8_t* data, uint32_t size, char* msg, int mcap) {
     return 0;
 }
 
+#endif
+
 int pkg_get(const char* name, pkg_info_t* out) {
     if (!bpk_valid_name(name)) return -1;
     char path[FS_PATH_LEN];
@@ -605,24 +523,25 @@ int pkg_get(const char* name, pkg_info_t* out) {
 
 /* the apps (drivers: 1 for the driver packages instead) */
 static int list_kind(pkg_info_t* out, int max, int drivers) {
-    int idx[256];
-    int n = fs_list_dirs(PKG_DIR, idx, 256);
-    if (n < 0) return 0;
-    if (n > 256) n = 256;
-    int got = 0;
-    for (int i = 0; i < n; i++) {
-        const fs_dir_t* d = fs_get_dir(idx[i]);
-        pkg_info_t info;
-        if (!d || pkg_get(d->name, &info) != 0) continue;
-        if ((strcmp(info.type, "driver") == 0) != drivers) continue;
-        /* A-Z by title */
-        int at = got < max ? got : max;
-        while (at > 0 && strcasecmp(out[at - 1].title, info.title) > 0) {
-            if (at < max) out[at] = out[at - 1];
-            at--;
+    int idx[256], got = 0;
+    /* (a folder of the disk, or a link to one of the image's) */
+    for (int links = 0; links < 2; links++) {
+        int n = links ? fs_list_files(PKG_DIR, idx, 256) : fs_list_dirs(PKG_DIR, idx, 256);
+        for (int i = 0; i < n && i < 256; i++) {
+            const fs_file_t* l = links ? fs_file_info(idx[i]) : NULL;
+            const fs_dir_t* d = links ? NULL : fs_get_dir(idx[i]);
+            pkg_info_t info;
+            if (l ? (l->mode & 0170000u) != FS_S_IFLNK || pkg_get(l->name, &info) != 0 : !d || pkg_get(d->name, &info) != 0) continue;
+            if ((strcmp(info.type, "driver") == 0) != drivers) continue;
+            /* A-Z by title */
+            int at = got < max ? got : max;
+            while (at > 0 && strcasecmp(out[at - 1].title, info.title) > 0) {
+                if (at < max) out[at] = out[at - 1];
+                at--;
+            }
+            if (at < max) out[at] = info;
+            got++;
         }
-        if (at < max) out[at] = info;
-        got++;
     }
     return got;
 }
@@ -630,6 +549,7 @@ static int list_kind(pkg_info_t* out, int max, int drivers) {
 int pkg_list(pkg_info_t* out, int max) { return list_kind(out, max, 0); }
 int pkg_list_drivers(pkg_info_t* out, int max) { return list_kind(out, max, 1); }
 
+#ifndef __x86_64__
 int pkg_remove(const char* name, char* msg, int mcap) {
     if (banana_system_component(name)) {
         ksnprintf(msg, (size_t)mcap, "%s is an integrated OS component", name);
@@ -646,17 +566,17 @@ int pkg_remove(const char* name, char* msg, int mcap) {
     udest[0] = 0;
     int unpacked = f && unpack_spec(f->content, f->size, ufile, sizeof(ufile), udest, sizeof(udest)) > 0;
     licence_links(name, unpacked ? udest : NULL, 0);
-    if (unpacked) fsdisk_image_unmount_at(udest);      /* (one of the image's: unmounted) */
     if (unpacked && fs_find_dir(udest) >= 0)
         fs_delete(udest, 1);
     if (f && f->content) each_bin(f->content, f->size, name, bin_remove);       /* and its /bin links */
     if (f && f->content) bin_default(f->content, f->size, &info, 0);
     if (f && f->content) each_lib(f->content, f->size, name, bin_remove);
-    fsdisk_image_unmount_at(dir);
     if (fs_find_dir(dir) >= 0) fs_delete(dir, 1);
     ksnprintf(msg, (size_t)mcap, "removed %s", info.title);
     return 0;
 }
+
+#endif
 
 int pkg_run(const char* name, int argc, char** argv, int from_desktop, char* err, int ecap) {
     pkg_info_t info;

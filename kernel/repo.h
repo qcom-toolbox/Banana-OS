@@ -40,7 +40,7 @@
 #define REPO_SOURCES "/etc/pkg/sources.list"
 #define REPO_LISTS   "/var/lib/pkg/lists"
 #define REPO_ICONS   "/var/cache/pkg/icons"
-#define REPO_BUILTIN "/var/lib/pkg/builtin"     /* (64-bit) the index of the packages that come with the system */
+#define REPO_BUILTIN "/system/index"     /* (64-bit) the index of the packages that come with the system */
 
 typedef struct {
     char     name[PKG_NAME_MAX];

@@ -17,8 +17,11 @@
 #include "deflate.h"
 #include "meminfo.h"
 #include "sysinfo.h"
+#include "repodev.h"
 #include "espfat.h"
 #include "iowait.h"
+#include "rtc.h"
+#include "tz.h"
 
 #define FSDISK_MAGIC   0x414E4142u /* "BANA" */
 #define FSDISK_VERSION 3u   /* = FS_SNAPSHOT_V3; version 1 and 2 disks (Banana OS 0.4, 0.5) still load */
@@ -203,10 +206,12 @@ static int find_source_from(img_src_t* out, int allow_file) {
 static int find_source(img_src_t* out) { return find_source_from(out, 1); }
 
 /* ── a file of the boot image, read while the system runs (the live CD) ─
- * kernel/builtin_apps.c reads the built-in packages from the CD's
- * /boot/kernel64.bin instead of keeping them in RAM. ISO 9660 keeps a file
- * in one run of blocks: its first block and size are enough. */
+ * The apps are read from it (/system, below) instead of being kept in RAM.
+ * ISO 9660 keeps a file in one run of blocks: its first block and size are
+ * enough. */
 static img_src_t g_boot_src;
+/* how far the check or the copy is (the installer's progress bar): CD blocks, +1 for the files */
+static volatile uint32_t g_prog_done, g_prog_total;
 static char      g_medium_why[160];             /* what the last check of the CD / USB stick found */
 const char* fsdisk_medium_why(void) { return g_medium_why; }
 static int       g_boot_src_ok = -1;           /* -1: not looked for yet */
@@ -313,115 +318,14 @@ static int src_file(const img_src_t* src, const char* path, uint64_t* offset, ui
     return 0;
 }
 
-/* (the live system's own medium only: a system started from the disk never
- * reads programs from a stick or CD - see builtin_release) */
-int fsdisk_boot_file(const char* path, uint64_t* offset, uint32_t* size) {
-    if (!sysinfo_live_boot()) return -1;
-    return boot_src() ? src_file(&g_boot_src, path, offset, size) : -1;
-}
-
-/* ── the all-in-one image's packages: /EXTRAS (Java), listed in BANANA.SUM ──
- * Too big for the kernel, they are files of the image: the live system
- * installs them at the start (fsdisk_live_extras), the installed one when it
- * updated itself from such an image (fsdisk_update_on). fn gets each one's
- * name ("JAVA.BPK"), its data and its BANANA.SUM line (what changes with it). */
-static fsdisk_extra_fn g_extra_fn;
-void fsdisk_set_extras_fn(fsdisk_extra_fn fn) { g_extra_fn = fn; }
-
-static int src_extras(const img_src_t* src, fsdisk_extra_fn fn) {
-    uint64_t off;
-    uint32_t sz;
-    if (!fn || src_file(src, "BANANA.SUM", &off, &sz) != 0 || !sz || sz > 4096) return 0;
-    char* list = (char*)kzalloc(2048u * 2u + 1u);
-    if (!list || src_read(src, (uint32_t)(off / 2048u), (sz + 2047u) / 2048u, list) != 0) { kfree(list); return 0; }
-    list[sz] = 0;
-    int n = 0;
-    for (char* line = list; *line; ) {
-        char* nl = strchr(line, '\n');
-        if (nl) *nl = 0;
-        char* path = strstr(line, " EXTRAS/");
-        uint64_t foff;
-        uint32_t fsz;
-        /* (fn(name, NULL, ...): 0 when it is installed already - not read) */
-        if (path && src_file(src, path + 1, &foff, &fsz) == 0 && fsz && fsz < (512u << 20) && fn(path + 8, NULL, fsz, line) != 0) {
-            uint32_t blocks = (fsz + 2047u) / 2048u;
-            uint8_t* data = (uint8_t*)kmalloc(blocks * 2048u);
-            int ok = data != NULL;
-            for (uint32_t done = 0; ok && done < blocks; ) {
-                uint32_t k = blocks - done < 512u ? blocks - done : 512u;
-                ok = src_read(src, (uint32_t)(foff / 2048u) + done, k, data + done * 2048u) == 0;
-                done += k;
-                task_yield();
-            }
-            if (ok && fn(path + 8, data, fsz, line) == 0) n++;
-            else if (!ok) klog("fsdisk: %s could not be read from the %s\n", path + 1, src_kind(src));
-            kfree(data);
-        }
-        if (!nl) break;
-        line = nl + 1;
-    }
-    kfree(list);
-    return n;
-}
-
-int fsdisk_live_extras(void) {
-    if (!sysinfo_live_boot() || !boot_src()) return 0;
-    return src_extras(&g_boot_src, g_extra_fn);
-}
-
-/* The installed system's, from its own boot area: an update from a live
- * all-in-one image (the installer's Update) writes the whole image there -
- * /EXTRAS too - but only the system updating itself installed them, so a
- * disk updated from the live stick had no Java (issue 54: "java not found"
- * in the Minecraft launcher). Each start installs what is not yet. */
-int fsdisk_installed_extras(void) {
-    if (!g_have_target || sysinfo_live_boot()) return 0;
-    img_src_t s;
-    memset(&s, 0, sizeof(s));
-    s.disk = &g_target;
-    return src_extras(&s, g_extra_fn);
-}
-
-/* A file of the image this very system runs from - the live CD or stick it
- * started from, or the installed disk's boot area (the image it was
- * installed or updated from): a kmalloc'd copy, NULL if it is not there,
- * bigger than max or cannot be read. The 64-bit kernel's built-in packages
- * (/system/packages, kernel/builtin_apps.c). */
-void* fsdisk_own_image_read(const char* path, uint32_t* size, uint32_t max) {
-    img_src_t disk;
-    const img_src_t* src;
-    if (sysinfo_live_boot()) {
-        if (!boot_src()) return NULL;
-        src = &g_boot_src;
-    } else {
-        if (!g_have_target) return NULL;
-        memset(&disk, 0, sizeof(disk));
-        disk.disk = &g_target;
-        src = &disk;
-    }
-    uint64_t off;
-    uint32_t sz;
-    if (src_file(src, path, &off, &sz) != 0 || sz > max) return NULL;
-    uint32_t blocks = (sz + 2047u) / 2048u;
-    uint8_t* data = (uint8_t*)kmalloc(blocks ? blocks * 2048u : 1u);
-    if (!data) return NULL;
-    for (uint32_t done = 0; done < blocks; ) {
-        uint32_t k = blocks - done < 256u ? blocks - done : 256u;
-        if (src_read(src, (uint32_t)(off / 2048u) + done, k, data + done * 2048u) != 0) { kfree(data); return NULL; }
-        done += k;
-        task_yield();
-    }
-    *size = sz;
-    return data;
-}
-
 /* ── a folder of the image, read-only ──────────────────────────────────
- * The image's apps (/system/apps/<name>: kernel/pkg.c pkg_attach_image,
- * kernel/imageapps.c) are folders of it, mounted read-only where they are
- * used: on the live system from the CD or stick it started from, on the
- * installed one from its boot area (the image it was installed or updated
- * from). Nothing of one is copied into RAM: a file is read from there when it
- * is used. Rock Ridge (mkiso.sh: xorriso -R) gives the names and the modes -
+ * The apps that come with the system are its /system (tools/mk_sysapps.py),
+ * mounted read-only at /system: on the live system from the CD or stick it
+ * started from, on the installed one from its boot area (the image it was
+ * installed or updated from) - init links them to where they are used
+ * (apps/init/image.c). Nothing of it is copied into RAM: a folder is read
+ * from there the first time something looks in it, a file when it is used.
+ * Rock Ridge (mkiso.sh: xorriso -R) gives the names and the modes -
  * ISO 9660's own names are capitals. */
 /* size: on the image; usize and zlog: a zisofs file's own size and log2 of its
  * block size (zlog 0: stored as it is) - tools/mkiso.sh compresses /system */
@@ -433,17 +337,16 @@ typedef struct {
     isonode_t* nodes;
     uint32_t   n, cap;
     uint8_t*   buf;
-    uint32_t   files, dirs;
     int        mnt;
+    int        gone;                              /* another image is written over it: nothing is read any more */
 } isovol_t;
-/* each mount of a folder of the image (the image's apps), by mount id */
-static isovol_t* g_isos[FS_MAX_MOUNTS + 1];
+static isovol_t* g_sysvol;                        /* /system */
 
 /* bytes off..off+len of the run of blocks at lba (size bytes) */
 static int iso_raw(isovol_t* v, uint32_t lba, uint32_t size, uint32_t off, uint8_t* out, uint32_t len) {
     if (off >= size) return 0;
     if (len > size - off) len = size - off;
-    if (!v->buf && !(v->buf = (uint8_t*)kmalloc(ISO_BUF_BLOCKS * 2048u))) return -1;   /* (made when first read: ~60 mounts) */
+    if (!v->buf && !(v->buf = (uint8_t*)kmalloc(ISO_BUF_BLOCKS * 2048u))) return -1;
     /* (through the volume's own buffer: the caller's may not suit the device) */
     for (uint32_t done = 0; done < len; ) {
         uint32_t pos = off + done, at = pos % 2048u;
@@ -528,7 +431,7 @@ static int iso_zread(isovol_t* v, uint32_t ni, uint32_t off, uint8_t* out, uint3
 }
 
 static int iso_read_l(isovol_t* v, uint32_t node, uint32_t off, uint8_t* out, uint32_t len) {
-    if (node >= v->n) return -1;
+    if (node >= v->n || v->gone) return -1;
     const isonode_t* nd = &v->nodes[node];
     if (nd->zlog) return iso_zread(v, node, off, out, len);
     return iso_raw(v, nd->lba, nd->size, off, out, len);
@@ -553,20 +456,22 @@ static int iso_op_append(void* c, uint32_t n, uint32_t o, const void* d, uint32_
 static int iso_op_create(void* c, uint32_t p, const char* nm, int d, uint32_t* n) { (void)c; (void)p; (void)nm; (void)d; (void)n; return -1; }
 static int iso_op_remove(void* c, uint32_t n, int d) { (void)c; (void)n; (void)d; return -1; }
 static int iso_op_rename(void* c, uint32_t n, int d, uint32_t p, const char* nm) { (void)c; (void)n; (void)d; (void)p; (void)nm; return -1; }
-int fsdisk_image_mount(int mnt) { return mnt > 0 && mnt <= FS_MAX_MOUNTS && g_isos[mnt]; }
+int fsdisk_image_mount(int mnt) { return mnt > 0 && g_sysvol && g_sysvol->mnt == mnt; }
 
 static void iso_op_unmount(void* ctx) {
     isovol_t* v = (isovol_t*)ctx;
-    if (v->mnt > 0 && v->mnt <= FS_MAX_MOUNTS && g_isos[v->mnt] == v) g_isos[v->mnt] = NULL;
+    if (g_sysvol == v) g_sysvol = NULL;
     zc_forget(v);
     kfree(v->nodes);
     kfree(v->buf);
     kfree(v);
 }
+static int iso_op_load_dir(void* ctx, int dir, uint32_t node);
 static const fs_mount_ops_t g_iso_ops = {
     iso_op_read, iso_op_write, iso_op_append, iso_op_create, iso_op_remove, iso_op_rename, iso_op_unmount,
     NULL, NULL, iso_op_read_at, NULL, NULL, NULL, NULL, NULL, NULL,
     1,                                                     /* (read-only) */
+    iso_op_load_dir,
 };
 
 static int iso_node(isovol_t* v, uint32_t lba, uint32_t size) {
@@ -619,12 +524,15 @@ static void rr_parse(isovol_t* v, const uint8_t* su, uint32_t len, char* name, u
     }
 }
 
-/* the folder at lba (size bytes) into fs folder parent, and its folders under it */
-static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int depth) {
-    if (depth > 16 || !size || size > (4u << 20)) return;
-    uint8_t* d = (uint8_t*)kmalloc(size);
-    if (!d) return;
-    if (src_read(&v->src, lba, (size + 2047u) / 2048u, d) != 0) { kfree(d); return; }
+/* folder node's entries into the tables, at parent: one level (its own
+ * folders are read when something looks in them) */
+static int iso_load(isovol_t* v, int parent, uint32_t from) {
+    if (from >= v->n || v->gone) return -1;
+    uint32_t lba = v->nodes[from].lba, size = v->nodes[from].size;
+    if (!size || size > (4u << 20)) return -1;
+    uint8_t* d = (uint8_t*)kmalloc((size + 2047u) & ~2047u);
+    if (!d) return -1;
+    if (src_read(&v->src, lba, (size + 2047u) / 2048u, d) != 0) { kfree(d); return -1; }
     char name[FS_NAME_LEN];
     for (uint32_t i = 0; i < size; ) {
         uint32_t l = d[i];
@@ -655,33 +563,37 @@ static void iso_scan(isovol_t* v, uint32_t lba, uint32_t size, int parent, int d
         if (!name[0] || !strcmp(name, ".") || !strcmp(name, "..")) continue;
         int node = iso_node(v, flba, fsz);
         if (node < 0) break;
+        uint32_t when = tz_to_local(rtc_make_time(1900 + r[18], r[19], r[20], r[21], r[22], r[23]) - (uint32_t)((int8_t)r[24] * 900));
         if (!is_dir && zlog && zhdr >= 16) { v->nodes[node].zlog = zlog; v->nodes[node].zhdr = zhdr; v->nodes[node].usize = zsize; }
         if (is_dir) {
             int di = fs_mount_add_dir(v->mnt, parent, name, (uint32_t)node);
             if (di < 0) continue;
-            fs_set_meta(1, di, (mode & 07777u) & ~0222u, FS_UID_ROOT, FS_UID_ROOT, 0);
-            v->dirs++;
-            iso_scan(v, flba, fsz, di, depth + 1);
+            fs_set_meta(1, di, (mode & 07777u) & ~0222u, FS_UID_ROOT, FS_UID_ROOT, when);
+            fs_set_times(1, di, when, when);
+            fs_set_unread(di);
         } else {
             int fi = fs_mount_add_file(v->mnt, parent, name, (uint32_t)node, v->nodes[node].usize);
             if (fi < 0) continue;
-            fs_set_meta(0, fi, (mode & 07777u) & ~0222u, FS_UID_ROOT, FS_UID_ROOT, 0);
-            v->files++;
+            fs_set_meta(0, fi, (mode & 07777u) & ~0222u, FS_UID_ROOT, FS_UID_ROOT, when);
+            fs_set_times(0, fi, when, when);
         }
     }
     kfree(d);
+    return 0;
+}
+static int iso_op_load_dir(void* ctx, int dir, uint32_t node) {
+    isovol_t* v = (isovol_t*)ctx;
+    io_lock(&v->lock);                            /* (the table of nodes grows) */
+    int rc = iso_load(v, dir, node);
+    io_unlock(&v->lock);
+    return rc;
 }
 
 
-int fsdisk_image_unmount_at(const char* where) {
-    for (int m = 1; m <= FS_MAX_MOUNTS; m++)
-        if (g_isos[m] && !strcmp(fs_mount_point(m), where)) return fs_unmount(m) ? 0 : -1;
-    return -1;
-}
-
-int fsdisk_mount_image_dir(const char* dir, const char* where, int quiet) {
+int fsdisk_mount_system(void) {
     img_src_t s;
     memset(&s, 0, sizeof(s));
+    if (g_sysvol) return 0;
     if (sysinfo_live_boot()) {
         if (!boot_src()) return -1;
         s = g_boot_src;
@@ -691,33 +603,88 @@ int fsdisk_mount_image_dir(const char* dir, const char* where, int quiet) {
     }
     uint64_t off;
     uint32_t sz;
-    if (src_file(&s, dir, &off, &sz) != 0) return -1;
+    if (src_file(&s, "system/trees", &off, &sz) != 0 || src_file(&s, "system", &off, &sz) != 0) return -1;
     isovol_t* v = (isovol_t*)kzalloc(sizeof(isovol_t));
     if (!v) return -1;
     v->src = s;
-    if (s.disk) v->src.disk = &g_target;
-    int root = iso_node(v, (uint32_t)(off / 2048u), sz);
-    if (root != 0) { kfree(v->nodes); kfree(v); return -1; }
-    uint32_t t0 = timer_ms();
-    v->mnt = fs_mount(where, &g_iso_ops, v, 0);
+    if (iso_node(v, (uint32_t)(off / 2048u), sz) != 0) { kfree(v); return -1; }
+    v->mnt = fs_mount("/system", &g_iso_ops, v, 0);
+    for (int i = 0; v->mnt < 0 && i < 100; i++) {
+        /* (the place is the system's: what someone made there goes aside) */
+        char aside[32];
+        ksnprintf(aside, sizeof(aside), "/system.old%d", i);
+        if (fs_name_used(aside)) continue;
+        if (fs_rename("/system", aside) != 0) break;
+        v->mnt = fs_mount("/system", &g_iso_ops, v, 0);
+    }
     if (v->mnt < 0) {
-        klog("fsdisk: %s of the image could not be mounted at %s\n", dir, where);
-        kfree(v->buf); kfree(v->nodes); kfree(v);
+        klog("fsdisk: the image's /system could not be mounted\n");
+        kfree(v->nodes); kfree(v);
         return -1;
     }
-    g_isos[v->mnt] = v;
+    g_sysvol = v;
     fs_set_meta(1, fs_mount_root(v->mnt), 0555u, FS_UID_ROOT, FS_UID_ROOT, 0);
-    iso_scan(v, (uint32_t)(off / 2048u), sz, fs_mount_root(v->mnt), 0);
-    if (!quiet) klog("fsdisk: /%s of the %s mounted read-only at %s - %u files, %u folders (%u ms)\n", dir,
-         s.disk ? "boot area" : src_kind(&s), where, v->files, v->dirs, timer_ms() - t0);
-    return v->mnt;
+    fs_set_unread(fs_mount_root(v->mnt));
+    klog("fsdisk: the %s's /system mounted read-only\n", s.disk ? "boot area" : src_kind(&s));
+    return 0;
 }
 
+#ifdef __x86_64__
+/* another image is about to be written over the one /system is of */
+static void system_gone(void) {
+    if (!g_sysvol || g_sysvol->gone || !g_sysvol->src.disk) return;
+    io_lock(&g_sysvol->lock);                     /* (what is being read is read first) */
+    g_sysvol->gone = 1;
+    io_unlock(&g_sysvol->lock);
+    klog("fsdisk: /system cannot be read until the restart: the disk's image is being replaced\n");
+}
+#endif
+
+/* n blocks from block on: their CRC-32 goes on from *crc. 0, or -1 */
+static int sum_blocks(const img_src_t* src, uint32_t block, uint32_t n, uint8_t* buf, uint32_t* crc) {
+    for (uint32_t k = 0; k < n; k += 16) {                       /* (32 KB a read: the others get turns) */
+        uint32_t now = n - k < 16 ? n - k : 16;
+        if (src_read(src, block + k, now, buf) != 0) return -1;
+        *crc = crc32_update(*crc, buf, now * 2048u);
+        g_prog_done += now;
+        task_yield();
+    }
+    return 0;
+}
+
+static uint32_t next_number(char** p, uint32_t base) {
+    uint32_t v = 0;
+    while (**p == ' ') ++*p;
+    for (; **p > ' '; ++*p) v = v * base + (uint32_t)(**p <= '9' ? **p - '0' : (**p | 32) - 'a' + 10);
+    return v;
+}
+
+/* the apps, by SYSTEM.SUM: 0 (or there is none), -1 */
+static int check_system(const img_src_t* src, uint8_t* buf, char* why, int cap) {
+    uint64_t off;
+    uint32_t sz;
+    if (src_file(src, "SYSTEM.SUM", &off, &sz) != 0 || sz != 2048) return 0;
+    char* list = (char*)buf + 32u * 2048u;                       /* (sum_blocks uses 32 KB of it) */
+    if (src_read(src, (uint32_t)(off / 2048u), 1, (uint8_t*)list) != 0) { if (why) kstrlcpy(why, "its checksum list could not be read", (size_t)cap); return -1; }
+    list[2048] = 0;
+    uint32_t total = 0;
+    for (char* p = list; *p > ' '; p += *p == '\n') { next_number(&p, 16); next_number(&p, 10); total += next_number(&p, 10); }
+    g_prog_done = 0;
+    g_prog_total = total + 1;
+    for (char* p = list; *p > ' '; p += *p == '\n') {
+        uint32_t want = next_number(&p, 16), block = next_number(&p, 10), n = next_number(&p, 10), crc = 0;
+        int rc = sum_blocks(src, block, n, buf, &crc);
+        if (rc == 0 && crc == want) continue;
+        if (why) ksnprintf(why, (size_t)cap, "its apps %s (between %u and %u MB)", rc ? "could not be read" : "read back wrong", block >> 9, (block + n) >> 9);
+        return -1;
+    }
+    return 0;
+}
 
 /* ── the CD or USB stick checked before it is used ─────────────────────
  * The image carries BANANA.SUM (tools/iso_sums.py): "crc32 size path" of
- * its kernels and its EFI image - every built-in program is inside the
- * kernels. Update and install read each one back from the medium and
+ * its kernels and its EFI image, and SYSTEM.SUM: "crc32 block blocks" of the
+ * run of blocks its apps are in. Update and install read all of it back and
  * compare before writing anything to the disk: a stick that reads back
  * wrong (worn out, written badly, pulled halfway) is refused rather than
  * copied onto the installed system. 0: as built; 1: no list (an older
@@ -776,6 +743,7 @@ static int check_medium(const img_src_t* src, char* why, int cap) {
         }
         line = nl ? nl + 1 : NULL;
     }
+    if (rc == 0) rc = check_system(src, buf, why, cap);
     kfree(list);
     kfree(buf);
     if (rc == 0 && why) ksnprintf(why, (size_t)cap, "%d files as built, read back whole", files);
@@ -826,26 +794,6 @@ int fsdisk_check_medium(char* why, int cap) {
     img_src_t src;
     if (!find_source(&src)) { if (why) kstrlcpy(why, "no Banana OS CD or USB stick found", (size_t)cap); return -2; }
     return check_medium(&src, why, cap);
-}
-
-int fsdisk_boot_read(uint64_t offset, uint32_t len, void* buf) {
-    if (!sysinfo_live_boot()) return -1;
-    if (!boot_src() || !len) return len ? -1 : 0;
-    uint32_t first = (uint32_t)(offset / 2048u), last = (uint32_t)((offset + len - 1) / 2048u);
-    uint8_t* blk = (uint8_t*)kmalloc(64u * 2048u);
-    if (!blk) return -1;
-    uint8_t* out = (uint8_t*)buf;
-    int rc = 0;
-    for (uint32_t b = first; b <= last && !rc;) {
-        uint32_t n = last - b + 1u > 64u ? 64u : last - b + 1u;
-        if (src_read(&g_boot_src, b, n, blk) != 0) { rc = -1; break; }
-        uint64_t s = (uint64_t)b * 2048u, e = s + (uint64_t)n * 2048u;
-        uint64_t from = offset > s ? offset : s, to = offset + len < e ? offset + len : e;
-        memcpy(out + (from - offset), blk + (from - s), (size_t)(to - from));
-        b += n;
-    }
-    kfree(blk);
-    return rc;
 }
 
 /* ── the boot image on the disk: the CD's, with its own marker ─────────
@@ -952,9 +900,6 @@ static void patch_marker(uint8_t* b, uint32_t n) {
 
 /* reads the CD's image in chunks, patched, and hands them to sink(first block, blocks, data) */
 typedef int (*image_sink_t)(uint32_t blk, uint32_t nblk, const uint8_t* data, void* ctx);
-
-/* how far the copy is (the installer's progress bar): CD blocks, +1 for the files */
-static volatile uint32_t g_prog_done, g_prog_total;
 
 void fsdisk_progress(uint32_t* done, uint32_t* total) { *done = g_prog_done; *total = g_prog_total; }
 
@@ -3596,7 +3541,7 @@ int fsdisk_update_on(const ata_disk_t* dp) {
     /* the installed system updating itself: only its boot area is written -
      * the files after it are in use, so a layout that moves them (the old
      * 32 MB one) is the live stick's work. What runs stays in RAM until the
-     * restart, which starts the new system (and unpacks its apps). */
+     * restart, which starts the new system. */
     int self = g_have_target && disk_same(&dst, &g_target);
     v5_mark_t vm;
     if (self && !e4_detect(&dst) && !v5_detect(&dst, &vm)) return FSDISK_ERR_NEEDS_LIVE;
@@ -3605,7 +3550,6 @@ int fsdisk_update_on(const ata_disk_t* dp) {
     if (self && fsdisk_sync_durable() != FSDISK_OK) return FSDISK_ERR_IO;   /* (the files safe on the disk first) */
     if (stage_source(&src, iso_bytes, g_medium_why, sizeof(g_medium_why)) < 0) return FSDISK_ERR_SOURCE_READ;
     int rc = update_from(&src, &dst, iso_bytes, t_start);
-    if (rc == FSDISK_OK && self) src_extras(&src, g_extra_fn);   /* (the all-in-one's Java: the new one) */
     unstage(&src);
     return rc;
 }
@@ -3624,6 +3568,16 @@ static int update_from(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, 
         base = boot_partition(&dst, NULL);
         if (!base || !boot_image_fits(base, iso_bytes)) return FSDISK_ERR_IO;
     }
+#ifdef __x86_64__
+    if (g_have_target && disk_same(&dst, &g_target)) {
+        /* (what runs from that image is copied out of it first) */
+        char msg[160];
+        int left = repodev_settle(msg, sizeof(msg));
+        klog("fsdisk: before the image is replaced: %s%s\n", left == 0 ? "" : "the apps on it were not copied - ", msg);
+        if (fsdisk_sync_durable() != FSDISK_OK) return FSDISK_ERR_IO;
+        system_gone();
+    }
+#endif
     int rc = migrate_to_v4(&dst);
     if (rc != FSDISK_OK) return rc;
     esp_plan(&dst, base, iso_bytes);

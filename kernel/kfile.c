@@ -234,7 +234,7 @@ void kfile_put(kfile_t* f) {
     if (__sync_sub_and_fetch(&f->refs, 1) > 0) return;
     switch (f->type) {
     case KF_FILE:
-        if (f->fidx >= 0) fs_unpin(f->fidx);
+        if (f->fidx >= 0) fs_closed(f->fidx);
         break;
     case KF_SOCK:
         if (f->sock) usock_close_any(f->sock);      /* (another core: there, or netd) */

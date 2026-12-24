@@ -4,7 +4,11 @@
 #include "fs.h"
 #include "sysinfo.h"
 #include "hmem.h"
+#ifndef __x86_64__
 #include "builtin_apps.h"
+#else
+#define builtin_released_bytes() 0u     /* (the 64-bit kernel has no packages in it) */
+#endif
 
 extern char _kernel_end[];   /* boot/linker.ld: the image starts at 1 MB */
 

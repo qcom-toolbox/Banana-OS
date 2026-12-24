@@ -15,7 +15,10 @@
 #include "../kernel/kheap.h"
 #include "../usb/usbcore.h"
 #include "../kernel/pkg.h"
+#ifndef __x86_64__
 #include "../kernel/builtin_apps.h"
+#endif
+#include "../kernel/repo.h"
 #include "../kernel/app.h"
 #include "../gui/gui.h"
 #include "../kernel/users.h"
@@ -246,6 +249,16 @@ static void abs_path(const char* in, char* out, int cap) {
     ksnprintf(out, (size_t)cap, "%s%s%s", cwd, strcmp(cwd, "/") ? "/" : "", in);
 }
 
+/* a damaged app that comes with the system, its own again: 0; 1 at the next
+ * start; -1 it is none; -2 it failed (msg) */
+static int put_back(const char* name, char* msg, int cap) {
+#ifdef __x86_64__
+    return repo_install(name, 1, NULL, NULL, msg, cap) == 0 ? 0 : -2;
+#else
+    return builtin_app_reinstall(name, msg, cap);
+#endif
+}
+
 static void cmd_pkg(int argc, char** argv) {
     const char* sub = argc >= 2 ? argv[1] : "help";
     char msg[160];
@@ -294,7 +307,7 @@ static void cmd_pkg(int argc, char** argv) {
             if (bad == 0) { say("  %-14s ok\n", list[i].name); continue; }
             damaged++;
             say("  %-14s %d file%s damaged or missing (%s)\n", list[i].name, bad, bad == 1 ? "" : "s", first);
-            int rc = builtin_app_reinstall(list[i].name, msg, sizeof(msg));
+            int rc = put_back(list[i].name, msg, sizeof(msg));
             if (rc == 0) say("  %-14s repaired: %s\n", "", msg);
             else if (rc == 1) say("  %-14s %s\n", "", msg);
             else if (rc == -1) say("  %-14s install it again: apt install %s (or pkg install its .bpk)\n", "", list[i].name);
