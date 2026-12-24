@@ -256,6 +256,8 @@ CHECKS = [                                      # (command, text its output must
     ('sleep 9 & echo "$(ps -o comm= -p $! | wc -l) line $(ps -o comm= -p $!)"; kill $!', '1 line sleep'),
     # /proc: a program's own words and environment, another user's not; an id for a name, this start's
     ('cd /tmp; touch "x y"; env -i "V=b c" /bin/cat /proc/self/environ /proc/self/cmdline "x y" | tr "\\0" "+"; rm "x y"', 'V=b c+/bin/cat+/proc/self/environ+/proc/self/cmdline+x y+'),
+    ('(cd /etc; sleep 3 & readlink /proc/$!/cwd; kill $!)', '/etc'),
+    ('[ $(grep -c "^[0-9a-f]*-[0-9a-f]* \\\\(r.xp.*/app-x86_64\\\\|rw-p.*\\\\[stack\\\\]\\\\)$" /proc/$$/maps) -ge 2 ] && echo maps-""ok', 'maps-ok'),
     ('r=/proc/sys/kernel/random; [ $(cat $r/uuid) != $(cat $r/uuid) ] && [ $(cat $r/boot_id) = $(cat $r/boot_id) ] && cat $r/uuid | tr -d "\\n" | wc -c; stat -c %a /proc/self/environ', '36'),
     ('sleep 9 & p=$!; ps -p $p > /dev/null; a=$?; kill $p; wait $p 2> /dev/null; ps -p $p > /dev/null; echo "$a$? there"', '01 there'),
     ('cd /tmp; seq 5 > pa; seq 5 | sed s/3/three/ > pb; diff -u pa pb > pd; patch pa pd && cmp pa pb && patch -R pa < pd > /dev/null && sed -n 3p pa | tr 3 T; rm pa pb pd', 'T'),

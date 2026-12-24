@@ -468,7 +468,7 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             NULL };
 static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", "cputime",
 #ifdef __x86_64__
-                                           "environ",
+                                           "environ", "maps",
 #endif
                                            NULL };
 static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
@@ -621,6 +621,14 @@ int procfs_fd(const char* apath, int* fd) {
         }
     }
     if (fd) *fd = v;
+    int pid = pid_of(part[0], len[0]);
+    return pid > 0 ? pid : 0;
+}
+
+int procfs_maps(const char* apath) {
+    const char* part[3];
+    int len[3];
+    if (strncmp(apath, "/proc/", 6) || split(apath, part, len) != 2 || len[1] != 4 || strncmp(part[1], "maps", 4)) return 0;
     int pid = pid_of(part[0], len[0]);
     return pid > 0 ? pid : 0;
 }
@@ -994,6 +1002,12 @@ char* procfs_read(const char* apath, uint32_t* len) {
                                    (unsigned long long)own, (unsigned long long)kids, (unsigned long long)thread);
         return b;
     }
+    if (procfs_maps(apath)) {
+        int l;
+        char* b = app_proc_maps(procfs_maps(apath), &l);
+        *len = (uint32_t)(l > 0 ? l : 0);
+        return b;
+    }
     int env = procfs_environ(apath) > 0;
     if (env || (n == 2 && pl[1] == 7 && !strncmp(part[1], "cmdline", 7))) {
         int l, pid = pid_of(part[0], pl[0]);
@@ -1243,6 +1257,7 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         if (index == k) { kstrlcpy(name, "exe", (size_t)cap); *is_dir = 0; return 1; }
         if (index == k + 1) { kstrlcpy(name, "task", (size_t)cap); *is_dir = 1; return 1; }
         if (index == k + 2) { kstrlcpy(name, "fd", (size_t)cap); *is_dir = 1; return 1; }
+        if (index == k + 3) { kstrlcpy(name, "cwd", (size_t)cap); *is_dir = 0; return 1; }
         return 0;
     }
     if (n == 2) {
@@ -1302,7 +1317,7 @@ int procfs_link(const char* apath, char* out, int cap) {
     if (n == 2 && pl[1] == 3 && (!strncmp(part[1], "exe", 3) || !strncmp(part[1], "cwd", 3))) {
         int pid = pid_of(part[0], pl[0]);
         if (!strncmp(part[1], "cwd", 3)) {
-            if (pid != app_current_pid()) return -1;
+            if (pid != app_current_pid()) return app_proc_cwd(pid, out, cap) == 0 ? (int)strlen(out) : -1;
             fs_cwd_path(out, cap);
             return (int)strlen(out);
         }

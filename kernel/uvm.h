@@ -49,6 +49,9 @@ int       uvm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot);
 /* 1 if [p, p + n) is mapped and readable (a system call may use it) */
 int       uvm_owns(uspace_t* us, const void* p, uint64_t n);
 int       uvm_owns_str(uspace_t* us, const char* s);
+/* the ranges mapped, in order, from the i-th on: how many were put in out */
+typedef struct { uint64_t start, end; int prot; } uvm_range_t;
+int       uvm_ranges(uspace_t* us, int i, uvm_range_t* out, int max);
 /* n bytes of its memory at va, read from another task (prof): 0, or -1 if a page is not there */
 int       uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n);
 /* a page fault at addr (err: the CPU's error code): 1 if a page was put

@@ -31,6 +31,9 @@ int  app_cpu_times(int pid, uint64_t* own, uint64_t* kids, uint64_t* thread);
 int  app_fd_next(int pid, int fd, char* out, int cap);
 /* apath is /proc/PID/fd/N (*fd: N) or /proc/PID/fd (-1): PID, else 0 */
 int  procfs_fd(const char* apath, int* fd);
+int  procfs_maps(const char* apath);           /* /proc/PID/maps: PID, else 0 */
+char* app_proc_maps(int pid, int* len);        /* (kernel/app.c: its memory's ranges, as Linux lists them) */
+int  app_proc_cwd(int pid, char* out, int cap); /* (its current folder: 0; -1; -13: not the asker's to see) */
 int  procfs_environ(const char* apath);        /* /proc/PID/environ: PID, else 0 */
 char* app_proc_strings(int pid, int env, int* len);     /* (kernel/app.c: its arguments, its environment) */
 int  app_proc_snapshot(procfs_proc_t* out, int max);   /* how many */

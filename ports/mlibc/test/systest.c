@@ -233,6 +233,22 @@ static void test_unix(void) {
  * system without it, version 1 of proc_alarm: whole seconds, each program
  * guesses the rest) */
 static long long real_ns(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000000000ll + t.tv_nsec; }
+/* what one thread has read, no other reads less of afterwards */
+static long long clk_seen[2];
+static int clk_back;
+static void *clk_reader(void *arg) {
+	for (int i = 0; i < 50000; i++) {
+		int real = i & 1;
+		long long seen = __atomic_load_n(&clk_seen[real], __ATOMIC_SEQ_CST);
+		struct timespec s;
+		clock_gettime(real ? CLOCK_REALTIME : CLOCK_MONOTONIC, &s);
+		long long n = (long long)s.tv_sec * 1000000000 + s.tv_nsec;
+		if (n < seen) __atomic_fetch_add(&clk_back, 1, __ATOMIC_SEQ_CST);
+		while (n > seen && !__atomic_compare_exchange_n(&clk_seen[real], &seen, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) ;
+	}
+	return arg;
+}
+
 static void test_clock(void) {
 	long long t[2], a = real_ns(), b, d = 0;
 	if (__banana->proc_alarm(-1, 0, 0, t) != 0) {
@@ -248,6 +264,10 @@ static void test_clock(void) {
 		b = n;
 	}
 	CHECK("clock: never back, seldom the same", !back && same < 50000);
+	pthread_t th[4];
+	for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, clk_reader, NULL);
+	for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+	CHECK("clock: never back from one thread to another", clk_back == 0);
 	for (int i = 0; i < 5; i++) {
 		char s[64] = "";
 		a = real_ns();

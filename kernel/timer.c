@@ -164,11 +164,14 @@ static void tick_stamp(void) {
     g_tick_tsc = tsc;
     __atomic_add_fetch(&g_tick_seq, 1, __ATOMIC_ACQ_REL);
 }
-/* timer_counter() without a clock read, for a date that need not be exact (a
- * file's): the last tick's time and what the TSC says has gone by since - a
- * 256th less, so it is never ahead of the clock. The clock itself when that
- * tick is old or the TSC's rate not known. */
-uint64_t timer_counter_near(void) {
+/* timer_counter() without a clock read, for programs' clocks and files' dates:
+ * the last tick's time and what the TSC says has gone by since, a 1024th less
+ * (so the next tick, which reads the clock, is not behind it): at most some us
+ * behind the clock. The clock itself when that tick is old or the TSC's rate
+ * not known - and on a core whose TSC is not in step: each core compares the
+ * two once a second. What was given never goes back, on any core. */
+#ifdef __x86_64__
+static int near_now(uint64_t tsc, uint64_t* out) {
     uint64_t per = g_tsc_per_ms, t0, ns;
     uint32_t s;
     do {
@@ -177,10 +180,34 @@ uint64_t timer_counter_near(void) {
         ns = g_tick_ns;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
     } while (__atomic_load_n(&g_tick_seq, __ATOMIC_RELAXED) != s);
-    uint64_t gone = tsc_read() - t0;
-    if (!per || !t0 || gone >= 2 * per) return timer_counter();
-    return ns + gone * 996093ull / per;
+    /* (a tick between the reading of the TSC and here: that is its time) */
+    uint64_t gone = tsc - t0;
+    if ((int64_t)gone < 0 && (int64_t)gone > -(int64_t)(per / 16)) gone = 0;
+    if (!per || !t0 || gone >= 2 * per) return 0;
+    *out = ns + gone * 999023ull / per;
+    return 1;
 }
+static struct { uint64_t looked; int off; } __attribute__((aligned(64))) g_near_cpu[SMP_MAX_CPUS];
+static volatile uint64_t g_near_hi;
+uint64_t timer_counter_near(void) {
+    enum { SLACK_NS = 20000 };
+    int c = cpu_id();
+    uint64_t tsc = tsc_read(), per = g_tsc_per_ms, v = 0, before, after;
+    if (per && tsc - g_near_cpu[c].looked > 1000 * per) {
+        int ok = near_now(tsc, &before);
+        v = timer_counter();
+        ok = ok && before <= v && near_now(tsc_read(), &after) && after + SLACK_NS >= v;
+        g_near_cpu[c].off = !ok;
+        g_near_cpu[c].looked = tsc;
+    } else if (!per || g_near_cpu[c].off || !near_now(tsc, &v)) v = timer_counter();
+    for (uint64_t hi = g_near_hi; ; ) {
+        if (v <= hi) return hi;
+        if (__atomic_compare_exchange_n(&g_near_hi, &hi, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return v;
+    }
+}
+#else
+uint64_t timer_counter_near(void) { return timer_counter(); }
+#endif
 
 static void timer_irq(void) {
     if (latency_enabled) latency_timer();

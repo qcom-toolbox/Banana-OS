@@ -635,6 +635,14 @@ int uvm_owns(uspace_t* us, const void* p, uint64_t n) {
     return ok;
 }
 
+int uvm_ranges(uspace_t* us, int i, uvm_range_t* out, int max) {
+    int n = 0;
+    uintptr_t f = rw_read_lock_irq(&us->vm_lock);
+    for (; i < us->nvma && n < max; i++, n++) out[n] = (uvm_range_t){ us->vma[i].start, us->vma[i].end, us->vma[i].prot };
+    rw_read_unlock_irq(&us->vm_lock, f);
+    return n;
+}
+
 int uvm_owns_str(uspace_t* us, const char* s) {
     uint64_t a = (uint64_t)(uintptr_t)s;
     if (!us || !in_region(a, 1)) return 0;

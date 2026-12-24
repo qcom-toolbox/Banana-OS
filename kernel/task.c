@@ -1618,6 +1618,11 @@ int* task_cwd_slot(void) {
     return t ? &t->cwd : &g_boot_cwd;
 }
 
+/* the current folder of a task (/proc/PID/cwd); -1: no such task */
+int task_cwd_of(int pid) {
+    return pid >= 0 && pid < g_count && g_tasks[pid].state != TASK_UNUSED ? g_tasks[pid].cwd : -1;
+}
+
 int task_in_folder(int dir) {
     if (g_boot_cwd == dir) return 1;
     for (int i = 0; i < g_count; i++) if (g_tasks[i].cwd == dir && g_tasks[i].state != TASK_UNUSED) return 1;

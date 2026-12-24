@@ -124,6 +124,7 @@ uintptr_t task_get_fs(void);              /* (fork: the calling thread's, for it
  * for all it dates, in the tables (fs/fs.c) and on the disk (fs/ext4.c) */
 uint64_t* task_op_time(void);
 /* the calling task's current folder (fs/fs.c), its own */
+int  task_cwd_of(int pid);                /* a task's current folder (fs/fs.c's index), -1 */
 int* task_cwd_slot(void);
 /* is folder dir (fs/fs.c's index) some task's current one? */
 int  task_in_folder(int dir);

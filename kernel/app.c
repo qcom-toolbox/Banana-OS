@@ -996,10 +996,53 @@ int app_fd_next(int pid, int fd, char* out, int cap) {
     return -1;
 }
 
-/* the descriptors or the environment of a process that is not the asker's */
+int app_proc_cwd(int pid, char* out, int cap) {
+    app_proc_t* p = proc_by_pid(pid);
+    if (!p || p->zombie) return -1;
+    if (!may_look(p)) return -13;
+    fs_dir_path(task_cwd_of(p->pid), out, cap);
+    return out[0] ? 0 : -1;
+}
+
+/* /proc/PID/maps: the ranges of its memory region. The program's file is
+ * named at those its code is in, the stack at the one its arguments are in */
+char* app_proc_maps(int pid, int* len) {
+    app_proc_t* p = proc_by_pid(pid);
+    *len = 0;
+    if (!p) return NULL;
+    if (!may_look(p)) { *len = -13; return NULL; }
+#ifdef __x86_64__
+    enum { AT_ONCE = 64, LINE = 240 };
+    uvm_range_t* r = (uvm_range_t*)kmalloc(AT_ONCE * sizeof(*r));
+    char* b = NULL;
+    uint32_t n = 0, cap = 0;
+    for (int i = 0, k; r && !p->zombie && p->us && (k = uvm_ranges(p->us, i, r, AT_ONCE)) > 0; i += k) {
+        if (cap - n < (uint32_t)(k * LINE)) {
+            char* more = (char*)krealloc(b, cap = n + (uint32_t)(k * LINE) + 4096);
+            if (!more) { kfree(b); b = NULL; break; }
+            b = more;
+        }
+        for (int j = 0; j < k; j++) {
+            const char* name = r[j].start < p->code_hi && r[j].end > p->code_lo ? p->exe
+                             : p->args_at >= r[j].start && p->args_at < r[j].end ? "[stack]" : "";
+            n += (uint32_t)ksnprintf(b + n, LINE, "%llx-%llx %c%c%cp 00000000 00:00 0%s%s\n", (unsigned long long)r[j].start, (unsigned long long)r[j].end,
+                                     r[j].prot & UVM_READ ? 'r' : '-', r[j].prot & UVM_WRITE ? 'w' : '-', r[j].prot & UVM_EXEC ? 'x' : '-',
+                                     name[0] ? "                          " : "", name);
+        }
+    }
+    kfree(r);
+    if (b) *len = (int)n;
+    return b ? b : (char*)kzalloc(1);
+#else
+    return (char*)kzalloc(1);
+#endif
+}
+
+/* the descriptors, the memory or the environment of a process that is not the asker's */
 static int proc_hidden(const char* pp) {
     int pid = procfs_fd(pp, NULL);
     if (!pid) pid = procfs_environ(pp);
+    if (!pid) pid = procfs_maps(pp);
     return pid && app_fd_next(pid, 0, NULL, 0) == -13;
 }
 
@@ -2301,7 +2344,7 @@ static int a_proc_alarm(int sig, long long value_us, long long interval_us, long
     app_proc_t* p = cur();
     /* no signal, sig -1: the time (UTC) in ns, in old[0] - one clock for all
      * programs (mlibc's clock_gettime; systems before this one: EINVAL) */
-    if (sig == -1 && old) { old[0] = (long long)rtc_now_utc_ns(); old[1] = 0; return old[0] ? 0 : -5; }
+    if (sig == -1 && old) { old[0] = (long long)rtc_now_utc_ns_near(); old[1] = 0; return old[0] ? 0 : -5; }
     if (!p || sig < 1 || sig > 64 || value_us < -1 || interval_us < 0) return -22;
     uint32_t now = timer_ms();
     if (old) {
@@ -2586,7 +2629,7 @@ static unsigned int a_ticks(void) { return timer_ms(); }
 /* v33: nanoseconds since boot (any core: the counter is shared) */
 static int a_uptime_ns(unsigned long long* out) {
     if (!out) return -14;
-    *out = (unsigned long long)timer_counter();
+    *out = (unsigned long long)timer_counter_near();
     return 0;
 }
 

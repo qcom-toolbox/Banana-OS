@@ -278,7 +278,7 @@ uint32_t rtc_now_utc(void) { return (uint32_t)(rtc_now_utc_ns() / SEC_NS); }
  * boot core must do that first */
 int rtc_now_utc_ns_cached(uint64_t* out) {
     uint64_t looked;
-    return counted(out, &looked);
+    return counted_at(timer_counter_near, out, &looked);
 }
 
 int rtc_now_utc_cached(uint32_t* out) {
