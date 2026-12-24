@@ -133,41 +133,62 @@ void rtc_split_time(uint32_t t, rtc_datetime_t* out) {
 }
 
 /* ── the system's time ─────────────────────────────────────────────
- * The clock chip is read once, then counted with the timer (read again
- * every 10 minutes). What it holds - "raw" - is the local time (as Windows
- * keeps it: the default) or UTC (as Linux does: `date utc on`); the time
- * zone (kernel/tz.c) turns one into the other. */
+ * UTC, in nanoseconds: the clock chip is read once, then counted with the
+ * timer. What the chip holds - "raw", whole seconds - is the local time (as
+ * Windows keeps it: the default) or UTC (as Linux does: `date utc on`); the
+ * time zone (kernel/tz.c) turns one into the other.
+ * Every 10 minutes it is compared with the chip. Where in its second the chip
+ * is, nobody knows, nor where it was when it was set: up to two seconds apart
+ * is the same time. Further behind, the time jumps ahead; further ahead (up to
+ * 10 s: the timer runs a little fast), it runs slower for a while: it never
+ * goes back. More is somebody who set the chip. */
+#define SEC_NS   1000000000ull
+#define LOOK_NS  (600ull * SEC_NS)
+#define NEAR_NS  ((int64_t)(2 * SEC_NS))
+#define SLOWER   256u                    /* slower by a 256th */
 
-static uint32_t base, base_ms;                         /* raw seconds at timer_ms() base_ms */
-static int have, g_utc;
+static uint64_t g_base;                  /* the time at timer_counter() 0 */
+static uint64_t g_slew, g_slew_at;       /* so much too far ahead at timer_counter() g_slew_at */
+static uint64_t g_looked;                /* ... when the chip was last read or written */
+static int have, g_utc, g_off;           /* (g_off: the zone's offset then) */
+
+/* they change together: readers, on other cores too, read them between two
+ * equal, even values of this */
+static volatile uint32_t g_base_seq;
+
+static void set_time_ns(uint64_t utc_ns, uint64_t up, uint64_t slew) {
+    uintptr_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");   /* (no task that reads it in between) */
+    __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
+    g_base = utc_ns - up;
+    g_slew = slew;
+    g_slew_at = up;
+    have = 1;
+    __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
+    __asm__ volatile("push %0; popf" :: "r"(f) : "memory", "cc");
+}
+
+/* the time as counted: 1; 0: the chip has to be looked at first (any core) */
+static int counted(uint64_t* utc_ns, uint64_t* looked) {
+    for (;;) {
+        uint32_t s = __atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE);
+        if (s & 1) { __asm__ volatile("pause"); continue; }
+        int h = have;
+        uint64_t base = g_base, slew = g_slew, at = g_slew_at, up = timer_counter();
+        *looked = g_looked;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE) != s) continue;
+        uint64_t less = (up - at) / SLOWER;
+        *utc_ns = base + up - (less < slew ? less : slew);
+        return h && up - *looked <= LOOK_NS;
+    }
+}
 
 static uint8_t bin_to_bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 static void cmos_write(uint8_t reg, uint8_t v) {
     outb(CMOS_ADDR, reg);
     outb(CMOS_DATA, v);
-}
-
-/* base / base_ms change together: readers on other cores (rtc_now_utc_cached)
- * read them between two equal, even values of this */
-static volatile uint32_t g_base_seq;
-
-static uint32_t raw_now(void) {
-    uint32_t ms = timer_ms();
-    if (!have || ms - base_ms > 600000u) {
-        rtc_datetime_t dt;
-        if (cmos_datetime(&dt) == 0 && dt.year >= 1970) {
-            uint32_t nb = rtc_make_time(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
-            __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
-            base = nb;
-            base_ms = ms;
-            have = 1;
-            __atomic_add_fetch(&g_base_seq, 1, __ATOMIC_ACQ_REL);
-        } else if (!have) {
-            return 0;
-        }
-    }
-    return base + (ms - base_ms) / 1000u;
 }
 
 /* the chip set to raw (2000-2099): 0, -1 */
@@ -195,41 +216,74 @@ static int write_raw(uint32_t t) {
     cmos_write(0x09, V(dt.year % 100));
     cmos_write(0x0B, reg_b);
 #undef V
-    base = t;                                            /* counted from here */
-    base_ms = timer_ms();
-    have = 1;
     return 0;
 }
 
-uint32_t rtc_now_utc(void) {
-    uint32_t r = raw_now();
-    if (!r) return 0;
-    return g_utc ? r : tz_to_utc(r);
+/* the chip set to this time (UTC), as it keeps it */
+static int write_chip(uint32_t utc) {
+    if (write_raw(g_utc ? utc : tz_to_local(utc)) != 0) return -1;
+    g_off = tz_offset_at(tz_current(), utc);
+    g_looked = timer_counter();
+    return 0;
 }
 
-/* the same from the cached reading only (any core: no CMOS access); 0 if
- * the boot core must read the clock first */
-int rtc_now_utc_cached(uint32_t* out) {
-    for (int tries = 0; tries < 4; tries++) {
-        uint32_t s = __atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE);
-        if (s & 1) continue;
-        int h = have;
-        uint32_t b = base, bm = base_ms;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE) != s) continue;
-        uint32_t ms = timer_ms();
-        if (!h || ms - bm > 600000u) return 0;
-        uint32_t r = b + (ms - bm) / 1000u;
-        *out = g_utc ? r : tz_to_utc(r);
-        return 1;
+/* what the chip says, in UTC. An hour that comes twice (summer time's end) is
+ * the one the system is in */
+static uint32_t chip_utc(uint32_t raw, uint32_t now) {
+    if (g_utc) return raw;
+    uint32_t near = raw - (uint32_t)tz_offset_at(tz_current(), now);
+    return have && near - now + 7200u < 14400u ? near : tz_to_utc(raw);
+}
+
+/* (the boot core) the time compared with the chip's */
+static void look_at_chip(void) {
+    uint64_t now, looked;
+    counted(&now, &looked);
+    /* summer time began or ended: a chip that keeps the local time is an hour
+     * off, not the system */
+    if (have && !g_utc && tz_offset_at(tz_current(), (uint32_t)(now / SEC_NS)) != g_off && write_chip((uint32_t)(now / SEC_NS)) == 0) return;
+    rtc_datetime_t dt;
+    int ok = cmos_datetime(&dt) == 0 && dt.year >= 1970;
+    uint64_t up = timer_counter();
+    if (ok) {
+        counted(&now, &looked);
+        uint32_t utc = chip_utc(rtc_make_time(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second), (uint32_t)(now / SEC_NS));
+        uint64_t chip = utc * SEC_NS + SEC_NS / 2;        /* (the middle of its second) */
+        int64_t ahead = have ? (int64_t)(now - chip) : -(int64_t)LOOK_NS;
+        if (ahead > NEAR_NS && ahead < 5 * NEAR_NS) set_time_ns(now, up, (uint64_t)ahead);
+        else if (ahead > NEAR_NS || ahead < -NEAR_NS) set_time_ns(chip, up, 0);
+        g_off = tz_offset_at(tz_current(), utc);
     }
-    return 0;
+    g_looked = up;
+}
+
+uint64_t rtc_now_utc_ns(void) {
+    uint64_t t, looked;
+    if (counted(&t, &looked)) return t;
+    look_at_chip();
+    counted(&t, &looked);
+    return have ? t : 0;
+}
+
+uint32_t rtc_now_utc(void) { return (uint32_t)(rtc_now_utc_ns() / SEC_NS); }
+
+/* the same without looking at the chip (any core: no CMOS access); 0 if the
+ * boot core must do that first */
+int rtc_now_utc_ns_cached(uint64_t* out) {
+    uint64_t looked;
+    return counted(out, &looked);
+}
+
+int rtc_now_utc_cached(uint32_t* out) {
+    uint64_t t;
+    if (!rtc_now_utc_ns_cached(&t)) return 0;
+    *out = (uint32_t)(t / SEC_NS);
+    return 1;
 }
 
 uint32_t rtc_now(void) {
-    uint32_t r = raw_now();
-    if (!r) return 0;
-    return g_utc ? tz_to_local(r) : r;
+    uint32_t t = rtc_now_utc();
+    return t ? tz_to_local(t) : 0;
 }
 
 int rtc_read_hardware(rtc_datetime_t* out) { return cmos_datetime(out); }
@@ -241,17 +295,21 @@ int rtc_read_datetime(rtc_datetime_t* out) {
     return 0;
 }
 
-int rtc_set_utc(uint32_t utc) {
-    if (!utc) return -1;
-    return write_raw(g_utc ? utc : tz_to_local(utc));
+int rtc_set_utc_ns(uint64_t utc_ns) {
+    uint64_t up = timer_counter(), s = utc_ns / SEC_NS;
+    if (!s || s > 0xFFFFFFFFull || write_chip((uint32_t)s) != 0) return -1;
+    set_time_ns(utc_ns, up, 0);
+    return 0;
 }
+
+int rtc_set_utc(uint32_t utc) { return rtc_set_utc_ns(utc * SEC_NS); }
 
 int rtc_set_time(uint32_t t) {
     return t ? rtc_set_utc(tz_to_utc(t)) : -1;
 }
 
 void rtc_zone_changed(uint32_t utc) {
-    if (!g_utc) rtc_set_utc(utc);
+    if (!g_utc) write_chip(utc);
 }
 
 int rtc_keeps_utc(void) { return g_utc; }
@@ -260,7 +318,7 @@ void rtc_set_keeps_utc(int on) {
     uint32_t utc = rtc_now_utc();
     g_utc = on != 0;
     settings_set("rtc_utc", g_utc ? "1" : "0");
-    if (utc) rtc_set_utc(utc);                           /* (the same instant, kept the new way) */
+    if (utc) write_chip(utc);                            /* (the same instant, kept the new way) */
 }
 
 void rtc_boot(void) {

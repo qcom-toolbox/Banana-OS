@@ -9,7 +9,7 @@
  * and clock_settime (ports/mlibc).
  *
  * Orders, one a write to /proc/clock (root):
- *   utc SECONDS     the time, in seconds since 1970
+ *   utc SECONDS     the time, in seconds since 1970 (or SECONDS.FRACTION)
  *   zone ID         the time zone (Europe/Paris): the time does not change
  *   chip utc|local  what the clock chip keeps */
 void clockctl_clock(textbuf_t* tb);

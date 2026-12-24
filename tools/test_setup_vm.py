@@ -6,7 +6,8 @@ live CD, two blank disks: the medium checked; the questions cancelled (which
 disk, Continue); installed on the second disk; then `update` says it is the
 same, `repair` marks the apps; another user may not.
 the installed disk, started: it runs from it; `repair` on itself; `update`
-refuses a file that is no ISO; with --other ISO (another build) in the drive,
+refuses a file that is no ISO; a named pipe made on it is still one after a
+restart; with --other ISO (another build) in the drive,
 `update` compares and writes it.
 the live CD again, with that disk: `repair` marks its apps.
 
@@ -121,6 +122,7 @@ v = VM('installed', *drive(disks[1]), *(['-cdrom', a.other] if a.other else []),
 if v.boot():
     v.expect('grep live /proc/setup', r'live 0 installed 1')
     v.expect('df / | tail -1', r'/dev/')
+    v.expect('mkfifo -m 620 ~/pipe && ln ~/pipe ~/pipe2 && sync; stat -c "%F %a %h" ~/pipe', r'fifo 620 2', 'rc-0')
     v.expect('repair', r'every built-in app', r'Restart now', 'rc-0')
     v.expect('cat /etc/builtin-apps-repair', r'\*')
     v.expect('update /etc/passwd', r'not a Banana OS ISO', 'rc-1')
@@ -130,6 +132,13 @@ if v.boot():
                  talk=[(r'kept\. \[y/N\]', 'y')], secs=500)
         v.expect('update', r'already the same', 'rc-0', secs=300)
     else: v.expect('update', r'no Banana OS CD or USB stick found', 'rc-1', secs=60)
+    v.end()
+
+v = VM('restarted', *drive(disks[1]), '-boot', 'c')      # a named pipe is a file of the disk's
+if v.boot():
+    v.expect('ls -l ~/pipe', r'prw--w---- +2 banana', 'rc-0', secs=300)
+    v.expect('(echo through it > ~/pipe2) & cat ~/pipe; wait', r'\nthrough it')
+    v.expect('rm ~/pipe && stat -c "%F %h" ~/pipe2 && rm ~/pipe2; ls ~/pipe2', r'fifo 1', 'No such file')
     v.end()
 
 v = VM('again', '-cdrom', a.iso, '-boot', 'd', *drive(disks[1]))      # repair from the CD: the disk has started, its files are on ext4

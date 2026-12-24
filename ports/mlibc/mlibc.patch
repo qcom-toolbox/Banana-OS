@@ -1306,7 +1306,7 @@ index 219158e..b05ac8d 100644
  			errno = ENOMEM;
  			return -1;
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
-index d9fa169..c56b040 100644
+index d9fa169..1d25811 100644
 --- a/options/ansi/generic/stdlib.cpp
 +++ b/options/ansi/generic/stdlib.cpp
 @@ -1,3 +1,4 @@
@@ -1370,7 +1370,49 @@ index d9fa169..c56b040 100644
  }
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
-@@ -553,6 +578,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
+@@ -450,13 +475,16 @@ int mblen(const char *mbs, size_t mb_limit) {
+ 		return cc->has_shift_states;
+ 	}
+ 
++	// Banana OS: as glibc: each call begins anew, half a character is -1
++	mblen_state = __MLIBC_MBSTATE_INITIALIZER;
++	if(!*mbs)
++		return 0;
+ 	auto e = cc->decode_wtranscode(nseq, wseq, mblen_state);
+-	if(e == mlibc::transcode_status::input_exhausted || e == mlibc::transcode_status::output_exhausted) {
++	if(e == mlibc::transcode_status::output_exhausted || (e == mlibc::transcode_status::input_exhausted && mb_limit)) {
+ 		return nseq.it - mbs;
+-	} else if(e == mlibc::transcode_status::null_terminator) {
+-		return 0;
++	} else if(e != mlibc::transcode_status::illegal_input) {
++		return -1;
+ 	} else {
+-		__ensure(e == mlibc::transcode_status::illegal_input || e == mlibc::transcode_status::input_underflow);
+ 		errno = EILSEQ;
+ 		return -1;
+ 	}
+@@ -482,8 +510,10 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+ 			mlibc::code_seq<const char> nseq{mb, mb + frg::min(max_size, MB_CUR_MAX)};
+ 			auto e = cc->decode_wtranscode(nseq, wseq, mbtowc_state);
+ 			switch(e) {
+-				// We keep the state, so we can simply return here.
++				// Banana OS: half a character: not 1, as if it were one (the
++				// state is kept: the next call may bring the rest)
+ 				case mlibc::transcode_status::input_underflow:
++					return -1;
+ 				case mlibc::transcode_status::input_exhausted:
+ 				case mlibc::transcode_status::output_exhausted:
+ 				case mlibc::transcode_status::null_terminator: {
+@@ -503,7 +533,7 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+ 			return 0; // When mbs is a null byte, return 0
+ 		}
+ 	} else {
+-		mblen_state = __MLIBC_MBSTATE_INITIALIZER;
++		mbtowc_state = __MLIBC_MBSTATE_INITIALIZER;
+ 		return cc->has_shift_states;
+ 	}
+ }
+@@ -553,6 +583,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
  	return wcsrtombs(mb_string, &wcs, max_size, nullptr);
  }
  
@@ -1383,7 +1425,7 @@ index d9fa169..c56b040 100644
  void free(void *ptr) {
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc) {
-@@ -561,6 +592,10 @@ void free(void *ptr) {
+@@ -561,6 +597,10 @@ void free(void *ptr) {
  		if((uintptr_t)ptr & 1)
  			mlibc::infoLogger() << __builtin_return_address(0) << frg::endlog;
  	}
@@ -1394,7 +1436,7 @@ index d9fa169..c56b040 100644
  	getAllocator().free(ptr);
  }
  
-@@ -573,8 +608,11 @@ void *malloc(size_t size) {
+@@ -573,8 +613,11 @@ void *malloc(size_t size) {
  	return nptr;
  }
  
@@ -1407,7 +1449,7 @@ index d9fa169..c56b040 100644
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc)
  		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
-@@ -587,11 +625,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
+@@ -587,11 +630,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
  		return EINVAL;
  	if(align & (align - 1)) // Make sure that align is a power of two.
  		return EINVAL;
@@ -2503,6 +2545,45 @@ index 86146a6..0a501f8 100644
 +	gmtime_r(&secs, tm);
  	return secs;
  }
+diff --git a/options/ansi/generic/wchar.cpp b/options/ansi/generic/wchar.cpp
+index eaffcad..4068bcb 100644
+--- a/options/ansi/generic/wchar.cpp
++++ b/options/ansi/generic/wchar.cpp
+@@ -68,6 +68,8 @@ size_t mbrlen(const char *__restrict mbs, size_t mb_limit, mbstate_t *__restrict
+ 		*stp = __MLIBC_MBSTATE_INITIALIZER;
+ 		return 0;
+ 	}
++	if(!mb_limit) // Banana OS: no input is not the end of the text (0)
++		return static_cast<size_t>(-2);
+ 
+ 	mlibc::code_seq<const char> nseq{mbs, mbs + mb_limit};
+ 	mlibc::code_seq<wchar_t> wseq{&wc, &wc + 1};
+@@ -138,6 +140,7 @@ size_t mbsrtowcs(wchar_t *__restrict wcs, const char **__restrict mbsp, size_t w
+ 		return n;
+ 	} else {
+ 		__ensure(e == mlibc::transcode_status::input_underflow || e == mlibc::transcode_status::illegal_input);
++		*mbsp = nseq.it; // (Banana OS: where the bad character begins)
+ 		errno = EILSEQ;
+ 		return static_cast<size_t>(-1);
+ 	}
+@@ -178,6 +181,7 @@ size_t mbsnrtowcs(wchar_t *__restrict wcs, const char **__restrict mbsp, size_t
+ 		return n;
+ 	} else {
+ 		__ensure(e == mlibc::transcode_status::illegal_input);
++		*mbsp = nseq.it;
+ 		errno = EILSEQ;
+ 		return static_cast<size_t>(-1);
+ 	}
+@@ -212,7 +216,8 @@ size_t wcsrtombs(char *__restrict mbs, const wchar_t **__restrict wcsp, size_t m
+ 		if(n < mb_limit) // Null-terminate resulting wide string.
+ 			mbs[n] = 0;
+ 		return n;
+-	} else if (e == mlibc::transcode_status::input_underflow || e == mlibc::transcode_status::output_exhausted) {
++	} else if (e == mlibc::transcode_status::input_underflow || e == mlibc::transcode_status::output_exhausted
++			|| e == mlibc::transcode_status::output_overflow) { // (Banana OS: the next character does not fit)
+ 		size_t n = nseq.it - mbs;
+ 		*wcsp = wseq.it;
+ 		return n;
 diff --git a/options/bsd/generic/arpa-nameser.cpp b/options/bsd/generic/arpa-nameser.cpp
 index e89f2bb..4139b5b 100644
 --- a/options/bsd/generic/arpa-nameser.cpp
@@ -3270,10 +3351,64 @@ index f5e4d53..f325444 100644
  }
  
 diff --git a/options/internal/generic/charcode.cpp b/options/internal/generic/charcode.cpp
-index ef815a4..43b01d9 100644
+index ef815a4..832d669 100644
 --- a/options/internal/generic/charcode.cpp
 +++ b/options/internal/generic/charcode.cpp
-@@ -357,10 +357,9 @@ constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct ascii_charcode
+@@ -233,18 +233,21 @@ struct polymorphic_charcode_adapter : polymorphic_charcode {
+ 
+ 	// Decode the mb string `nseq` to a sequence of wchar_t `wseq`.
+ 	// This function advances `nseq` to one past the last transcoded char. This might point to the
+-	// middle of a multibyte sequence!
++	// middle of a multibyte sequence! (Banana OS: not after an error: then past the last good one)
+ 	// Nulls are not written into wseq; instead, `transcode_status::null_terminator` is returned.
+ 	transcode_status decode_wtranscode(code_seq<const char> &nseq, code_seq<wchar_t> &wseq,
+ 			__mlibc_mbstate &st) override {
+ 		// Enforce that no empty output buffers are passed.
+ 		__ensure(wseq);
+ 		typename G::decode_state ds(st.__progress, st.__cpoint);
++		auto good = nseq.it;
+ 
+ 		while(nseq && wseq) {
+ 			// Consume the next code unit.
+-			if(auto e = ds(nseq); e != transcode_status::input_exhausted)
++			if(auto e = ds(nseq); e != transcode_status::input_exhausted) {
++				nseq.it = good;
+ 				return e;
++			}
+ 
+ 			// Produce a new code point.
+ 			if(!ds.progress()) {
+@@ -252,6 +255,7 @@ struct polymorphic_charcode_adapter : polymorphic_charcode {
+ 				if(!ds.cpoint()) // Stop on null characters.
+ 					return transcode_status::null_terminator;
+ 				*wseq.it++ = ds.cpoint();
++				good = nseq.it;
+ 			}
+ 		}
+ 
+@@ -296,7 +300,10 @@ struct polymorphic_charcode_adapter : polymorphic_charcode {
+ 	// `transcode_status::null_terminator` is returned.
+ 	transcode_status encode_wtranscode(code_seq<char> &nseq, code_seq<const wchar_t> &wseq,
+ 			__mlibc_mbstate &st) override {
+-		__ensure(!st.__progress); // TODO: Update st with es.progress() and es.cpoint().
++		// Banana OS: half a character was read with this state: an error, as in
++		// glibc (which lets a null character through: it resets the state)
++		if(st.__progress && wseq && *wseq.it)
++			return transcode_status::illegal_input;
+ 
+ 		code_seq<char> encode_nseq = nseq;
+ 		typename G::encode_state es;
+@@ -329,7 +336,8 @@ struct polymorphic_charcode_adapter : polymorphic_charcode {
+ 	// returned.
+ 	transcode_status encode_wtranscode_length(code_seq<const wchar_t> &wseq, size_t *n,
+ 			__mlibc_mbstate &st) override {
+-		__ensure(!st.__progress); // TODO: Update st with es.progress() and es.cpoint().
++		if(st.__progress && wseq && *wseq.it) // (as above)
++			return transcode_status::illegal_input;
+ 
+ 		typename G::encode_state es;
+ 
+@@ -357,10 +365,9 @@ constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct ascii_charcode
  constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct utf8_charcode>> global_utf8_charcode;
  
  polymorphic_charcode *current_charcode() {
@@ -3287,6 +3422,15 @@ index ef815a4..43b01d9 100644
  	return &global_utf8_charcode.get();
  }
  
+@@ -388,6 +395,8 @@ size_t mbrtowc(wchar_t *__restrict wcp, const char *__restrict mbs, size_t mb_li
+ 	wchar_t temp = 0;
+ 	if(!wcp)
+ 		wcp = &temp;
++	if(!mb_limit) // Banana OS: no input is not the end of the text (0)
++		return static_cast<size_t>(-2);
+ 
+ 	mlibc::code_seq<const char> nseq{mbs, mbs + mb_limit};
+ 	mlibc::code_seq<wchar_t> wseq{wcp, wcp + 1};
 diff --git a/options/internal/generic/charset.cpp b/options/internal/generic/charset.cpp
 index 975f294..2b7e7d1 100644
 --- a/options/internal/generic/charset.cpp
@@ -4294,13 +4438,226 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..3103d95 100644
+index 868c54f..411e0f7 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
-@@ -357,6 +357,13 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
+@@ -179,6 +179,162 @@ int thread_detach(struct __mlibc_thread_data *thread) {
+ 	return 0;
+ }
+ 
++// ----------------------------------------------------------------------------
++// Banana OS: robust mutexes.
++// The state of one holds the *process* of its owner: thread ids are not unique
++// between processes. A thread that ends gives up what it still holds
++// (robust_exit); a process that ends or is killed tells nobody: whoever wants
++// the mutex looks now and then whether that process is still there (process
++// ids are not used twice).
++// ----------------------------------------------------------------------------
++
++extern "C" [[gnu::weak]] int __banana_process_gone(int pid);
++
++namespace {
++
++// __mlibc_robust_state: only the thread that holds the mutex changes it
++constexpr unsigned int robustFine = 0;
++constexpr unsigned int robustOwnerDied = 1;
++constexpr unsigned int robustLost = 2;
++
++// what this thread holds; of which process (the child of a fork holds nothing)
++thread_local __mlibc_mutex *robust_held = nullptr;
++thread_local unsigned int robust_pid = 0;
++
++// whether this thread holds it: the state says which process, the list the rest
++bool robust_mine(__mlibc_mutex *mutex) {
++	unsigned int pid = sysdep<GetPid>();
++	auto state = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
++	if ((state & __mlibc_mutex::mutex_owner_mask) != pid || robust_pid != pid)
++		return false;
++	for (auto m = robust_held; m; m = m->__mlibc_robust_next)
++		if (m == mutex)
++			return true;
++	return false;
++}
++
++// after this the mutex may be another thread's, or no longer there
++void robust_release(__mlibc_mutex *mutex) {
++	mutex->__mlibc_recursion = 0;
++	auto state = __atomic_exchange_n(&mutex->__mlibc_state, 0, __ATOMIC_RELEASE);
++	if (state & __mlibc_mutex::mutex_waiters_bit)
++		sysdep<FutexWake>((int *)&mutex->__mlibc_state, true);
++}
++
++// the state has our process: the rest of taking it
++int robust_taken(__mlibc_mutex *mutex, unsigned int pid) {
++	if (mutex->__mlibc_robust_state == robustLost) {
++		robust_release(mutex);
++		return ENOTRECOVERABLE;
++	}
++
++	if (robust_pid != pid) {
++		robust_pid = pid;
++		robust_held = nullptr;
++	}
++	mutex->__mlibc_robust_prev = nullptr;
++	mutex->__mlibc_robust_next = robust_held;
++	if (robust_held)
++		robust_held->__mlibc_robust_prev = mutex;
++	robust_held = mutex;
++
++	mutex->__mlibc_recursion = 1;
++	return mutex->__mlibc_robust_state == robustOwnerDied ? EOWNERDEAD : 0;
++}
++
++int robust_lock(__mlibc_mutex *mutex, bool wait, const struct timespec *abstime, clockid_t clockid) {
++	unsigned int pid = sysdep<GetPid>();
++	auto state = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
++	while (true) {
++		if (robust_mine(mutex)) {
++			if (!(mutex->__mlibc_flags & __mlibc_mutex::mutexRecursive))
++				return wait ? EDEADLK : EBUSY;
++			++mutex->__mlibc_recursion;
++			return 0;
++		}
++
++		unsigned int owner = state & __mlibc_mutex::mutex_owner_mask;
++		if (!owner || (owner != pid && __banana_process_gone && __banana_process_gone(owner))) {
++			// (others may sleep on it: their bit stays)
++			unsigned int desired = pid | (state & __mlibc_mutex::mutex_waiters_bit);
++			if (!__atomic_compare_exchange_n(&mutex->__mlibc_state, &state, desired, false,
++					__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++				continue;
++			if (owner && mutex->__mlibc_robust_state == robustFine)
++				mutex->__mlibc_robust_state = robustOwnerDied;
++			return robust_taken(mutex, pid);
++		}
++
++		if (!wait)
++			return EBUSY;
++
++		struct timespec slice = {0, 100'000'000};
++		if (abstime) {
++			struct timespec left;
++			if (!mlibc::time_absolute_to_relative(clockid, abstime, &left))
++				return EINVAL;
++			if (!left.tv_sec && !left.tv_nsec)
++				return ETIMEDOUT;
++			if (!left.tv_sec && left.tv_nsec < slice.tv_nsec)
++				slice = left;
++		}
++
++		if (!(state & __mlibc_mutex::mutex_waiters_bit)) {
++			unsigned int desired = state | __mlibc_mutex::mutex_waiters_bit;
++			if (!__atomic_compare_exchange_n(&mutex->__mlibc_state, &state, desired, false,
++					__ATOMIC_RELAXED, __ATOMIC_RELAXED))
++				continue;
++			state = desired;
++		}
++		// (whatever it answers: look again)
++		sysdep<FutexWait>((int *)&mutex->__mlibc_state, state, &slice);
++		state = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
++	}
++}
++
++int robust_unlock(__mlibc_mutex *mutex) {
++	if (!robust_mine(mutex))
++		return EPERM;
++	if (--mutex->__mlibc_recursion)
++		return 0;
++
++	// nobody said pthread_mutex_consistent(): it is of no use any more
++	if (mutex->__mlibc_robust_state == robustOwnerDied)
++		mutex->__mlibc_robust_state = robustLost;
++
++	if (mutex->__mlibc_robust_prev)
++		mutex->__mlibc_robust_prev->__mlibc_robust_next = mutex->__mlibc_robust_next;
++	else
++		robust_held = mutex->__mlibc_robust_next;
++	if (mutex->__mlibc_robust_next)
++		mutex->__mlibc_robust_next->__mlibc_robust_prev = mutex->__mlibc_robust_prev;
++	robust_release(mutex);
++	return 0;
++}
++
++// this thread ends: the next one to take what it holds is told
++void robust_exit() {
++	if (!robust_held || robust_pid != static_cast<unsigned int>(sysdep<GetPid>()))
++		return;
++	while (robust_held) {
++		auto mutex = robust_held;
++		robust_held = mutex->__mlibc_robust_next;
++		if (mutex->__mlibc_robust_state == robustFine)
++			mutex->__mlibc_robust_state = robustOwnerDied;
++		robust_release(mutex);
++	}
++}
++
++} // namespace
++
++int thread_mutex_consistent(struct __mlibc_mutex *mutex) {
++	if (!(mutex->__mlibc_flags & __mlibc_mutex::mutexRobust) || mutex->__mlibc_robust_state != robustOwnerDied
++			|| !robust_mine(mutex))
++		return EINVAL;
++	mutex->__mlibc_robust_state = robustFine;
++	return 0;
++}
++
+ namespace {
+ 
+ __attribute__ ((__noreturn__)) void do_exit() {
+@@ -219,6 +375,8 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+ 		}
+ 	}
+ 
++	robust_exit();
++
+ 	self->returnValue = ret_val;
+ 
+ 	__atomic_store_n(&self->didExit, 1, __ATOMIC_RELEASE);
+@@ -250,8 +408,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ 	if (pshared == __MLIBC_THREAD_PROCESS_SHARED)
+ 		mutex->__mlibc_flags |= __mlibc_mutex::mutexShared;
+ 
+-	// TODO: Other values aren't supported yet.
+-	__ensure(robust == __MLIBC_THREAD_MUTEX_STALLED);
++	if (robust == __MLIBC_THREAD_MUTEX_ROBUST)
++		mutex->__mlibc_flags |= __mlibc_mutex::mutexRobust;
+ 
+ 	if(protocol != __MLIBC_THREAD_PRIO_NONE)
+ 		infoLogger() << "mlibc: mutex priority " << protocol << " is not implemented" << frg::endlog;
+@@ -260,11 +418,16 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ }
+ 
+ int thread_mutex_destroy(struct __mlibc_mutex *mutex) {
++	if (mutex->__mlibc_flags & __mlibc_mutex::mutexRobust)
++		return 0;               // (its owner may have died)
+ 	__ensure(!mutex->__mlibc_state);
+ 	return 0;
+ }
+ 
+ int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *__restrict abstime, clockid_t clockid) {
++	if (mutex->__mlibc_flags & __mlibc_mutex::mutexRobust)
++		return robust_lock(mutex, true, abstime, clockid);
++
+ 	unsigned int this_tid = mlibc::this_tid();
+ 	unsigned int expected = 0;
+ 	while(true) {
+@@ -332,6 +495,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+ }
+ 
+ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
++	if (mutex->__mlibc_flags & __mlibc_mutex::mutexRobust)
++		return robust_lock(mutex, false, nullptr, 0);
++
+ 	unsigned int this_tid = mlibc::this_tid();
+ 	unsigned int expected = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
+ 	if(!expected) {
+@@ -357,6 +523,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
++	if (mutex->__mlibc_flags & __mlibc_mutex::mutexRobust)
++		return robust_unlock(mutex);
++
 +	// Banana OS: an error-checking or recursive mutex this thread does not
 +	// hold is EPERM (POSIX), not a panic
 +	if(mutex->__mlibc_flags & (__mlibc_mutex::mutexErrorCheck | __mlibc_mutex::mutexRecursive)) {
@@ -4311,6 +4668,51 @@ index 868c54f..3103d95 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
+@@ -444,6 +620,15 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 
+ 	auto seq = cond->__mlibc_seq.load(std::memory_order_acquire);
+ 
++	// Banana OS: the mutex taken again. Only a robust one can have an answer
++	// (its owner died), which the caller gets
++	auto lock_again = [mutex] {
++		int e = thread_mutex_lock(mutex);
++		if (e && !(mutex->__mlibc_flags & __mlibc_mutex::mutexRobust))
++			__ensure(!"Failed to lock the mutex");
++		return e;
++	};
++
+ 	// TODO: handle locking errors and cancellation properly.
+ 	while (true) {
+ 		if (thread_mutex_unlock(mutex))
+@@ -455,13 +640,11 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 			// pthread_cond_timedwait accepts an *absolute time*.
+ 			struct timespec timeout;
+ 			if (!mlibc::time_absolute_to_relative(clockid, abstime, &timeout)) {
+-				if (thread_mutex_lock(mutex))
+-					__ensure(!"Failed to lock the mutex");
+-				return EINVAL;
++				int l = lock_again();
++				return l ? l : EINVAL;
+ 			} else if (timeout.tv_sec == 0 && timeout.tv_nsec == 0) {
+-				if (thread_mutex_lock(mutex))
+-					__ensure(!"Failed to lock the mutex");
+-				return ETIMEDOUT;
++				int l = lock_again();
++				return l ? l : ETIMEDOUT;
+ 			}
+ 
+ 			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, &timeout);
+@@ -469,8 +652,8 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, nullptr);
+ 		}
+ 
+-		if (thread_mutex_lock(mutex))
+-			__ensure(!"Failed to lock the mutex");
++		if (int l = lock_again(); l)
++			return l;
+ 
+ 		// There are four cases to handle:
+ 		//   1. e == 0: this indicates a (potentially spurious) wakeup. The value of
 diff --git a/options/internal/include/bits/ensure.h b/options/internal/include/bits/ensure.h
 index 52221ec..35ed2c3 100644
 --- a/options/internal/include/bits/ensure.h
@@ -5965,10 +6367,33 @@ index 28858e3..0944bce 100644
  
  } // namespace mlibc
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
-index bd5bab1..874c08f 100644
+index bd5bab1..180f273 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
 +++ b/options/internal/include/mlibc/thread-types.hpp
-@@ -214,6 +214,7 @@ struct __mlibc_rwlockattr {
+@@ -63,6 +63,7 @@ struct __mlibc_mutex {
+ 	static constexpr unsigned int mutexRecursive = 1;
+ 	static constexpr unsigned int mutexErrorCheck = 2;
+ 	static constexpr unsigned int mutexShared = 4;
++	static constexpr unsigned int mutexRobust = 8;
+ 
+ 	// TODO: either use uint32_t or determine the bit based on sizeof(int).
+ 	static constexpr unsigned int mutex_owner_mask = (static_cast<__mlibc_uint32>(1) << 30) - 1;
+@@ -81,7 +82,13 @@ struct __mlibc_mutex {
+ 	unsigned int __mlibc_flags = 0;
+ 	int __mlibc_prioceiling = 0;
+ 
+-	char __reserved[__MLIBC_THREAD_MUTEX_SIZE - (sizeof(int) * 4)] = { 0 };
++	// Banana OS: of a robust mutex (generic/threads.cpp): how the last one left
++	// it, its place in the list of what the thread that has it holds
++	unsigned int __mlibc_robust_state = 0;
++	__mlibc_mutex *__mlibc_robust_next = nullptr;
++	__mlibc_mutex *__mlibc_robust_prev = nullptr;
++
++	char __reserved[__MLIBC_THREAD_MUTEX_SIZE - (sizeof(int) * 4) - (sizeof(void *) * 3)] = { 0 };
+ } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
+ 
+ struct __mlibc_mutexattr {
+@@ -214,6 +221,7 @@ struct __mlibc_rwlockattr {
  	}
  
  	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
@@ -5976,6 +6401,18 @@ index bd5bab1..874c08f 100644
  };
  
  struct __mlibc_once {
+diff --git a/options/internal/include/mlibc/threads.hpp b/options/internal/include/mlibc/threads.hpp
+index 8741e6c..2d84cee 100644
+--- a/options/internal/include/mlibc/threads.hpp
++++ b/options/internal/include/mlibc/threads.hpp
+@@ -28,6 +28,7 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex);
+ int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *__restrict abstime, clockid_t __clockid);
+ int thread_mutex_trylock(struct __mlibc_mutex *mutex);
+ int thread_mutex_unlock(struct __mlibc_mutex *mutex);
++int thread_mutex_consistent(struct __mlibc_mutex *mutex);
+ 
+ int thread_mutexattr_gettype(const struct __mlibc_mutexattr *__restrict attr, int *__restrict type);
+ int thread_mutexattr_settype(struct __mlibc_mutexattr *attr, int type);
 diff --git a/options/internal/include/mlibc/time.hpp b/options/internal/include/mlibc/time.hpp
 index 4dd6671..6f82a7f 100644
 --- a/options/internal/include/mlibc/time.hpp
@@ -7146,6 +7583,18 @@ index c57ff3d..5be4e13 100644
  
  #ifndef __MLIBC_ABI_ONLY
  
+diff --git a/options/linux/include/malloc.h b/options/linux/include/malloc.h
+index 382dac2..8a1f173 100644
+--- a/options/linux/include/malloc.h
++++ b/options/linux/include/malloc.h
+@@ -17,6 +17,7 @@ void free(void *__pointer);
+ void *malloc(size_t __size);
+ void *realloc(void *__pointer, size_t __size);
+ void *memalign(size_t __alignment, size_t __size);
++int malloc_trim(size_t __keep); /* Banana OS */
+ 
+ #if __MLIBC_GLIBC_OPTION
+ #include <bits/glibc/glibc_malloc.h>
 diff --git a/options/linux/include/mntent.h b/options/linux/include/mntent.h
 index 284c4b6..71046f9 100644
 --- a/options/linux/include/mntent.h
@@ -8711,7 +9160,7 @@ index a8ae649..8219f99 100644
  	return const_cast<char *>(s);
  }
 diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
-index 7e586f2..215dcd8 100644
+index 7e586f2..83ecafa 100644
 --- a/options/posix/generic/pthread.cpp
 +++ b/options/posix/generic/pthread.cpp
 @@ -227,7 +227,9 @@ int pthread_attr_setschedpolicy(pthread_attr_t *__restrict attr, int policy) {
@@ -8738,7 +9187,49 @@ index 7e586f2..215dcd8 100644
  }
  
  int pthread_key_delete(pthread_key_t key) {
-@@ -1475,10 +1481,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
+@@ -805,23 +811,15 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
+ 
+ int pthread_mutexattr_getrobust(const pthread_mutexattr_t *__restrict attr,
+ 		int *__restrict robust) {
+-	// *robust = attr->__mlibc_robust;
+-	// return 0;
+-	(void) attr;
+-	(void) robust;
+-	mlibc::infoLogger() << "mlibc: POSIX_ROBUST_MUTEXES are unsupported!" << frg::endlog;
+-	return ENOSYS;
++	*robust = __mlibc_mutexattr::from(attr)->__mlibc_robust;
++	return 0;
+ }
+ int pthread_mutexattr_setrobust(pthread_mutexattr_t *attr, int robust) {
+-	// if (robust != PTHREAD_MUTEX_STALLED && robust != PTHREAD_MUTEX_ROBUST)
+-	// 	return EINVAL;
++	if (robust != PTHREAD_MUTEX_STALLED && robust != PTHREAD_MUTEX_ROBUST)
++		return EINVAL;
+ 
+-	// attr->__mlibc_robust = robust;
+-	// return 0;
+-	(void) attr;
+-	(void) robust;
+-	mlibc::infoLogger() << "mlibc: POSIX_ROBUST_MUTEXES are unsupported!" << frg::endlog;
+-	return ENOSYS;
++	__mlibc_mutexattr::from(attr)->__mlibc_robust = robust;
++	return 0;
+ }
+ 
+ int pthread_mutexattr_getpshared(const pthread_mutexattr_t *attr, int *pshared) {
+@@ -911,9 +909,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+ 	return mlibc::thread_mutex_unlock(__mlibc_mutex::from(mutex));
+ }
+ 
+-int pthread_mutex_consistent(pthread_mutex_t *) {
+-	mlibc::infoLogger() << "mlibc: pthread_mutex_consistent is unsupported!" << frg::endlog;
+-	return ENOSYS;
++int pthread_mutex_consistent(pthread_mutex_t *mutex) {
++	return mlibc::thread_mutex_consistent(__mlibc_mutex::from(mutex));
+ }
+ 
+ // ----------------------------------------------------------------------------
+@@ -1475,10 +1472,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
  	}
  }
  
@@ -8754,7 +9245,7 @@ index 7e586f2..215dcd8 100644
  }
  
  int pthread_spin_init(pthread_spinlock_t *lock, int) {
-@@ -1534,12 +1541,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
+@@ -1534,12 +1532,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
  	return 0;
  }
  
@@ -8775,6 +9266,35 @@ index 7e586f2..215dcd8 100644
 +	*kind = __mlibc_rwlockattr::from(attr)->__mlibc_kind;
 +	return 0;
  }
+diff --git a/options/posix/generic/semaphore.cpp b/options/posix/generic/semaphore.cpp
+index b206da5..ea6b0b2 100644
+--- a/options/posix/generic/semaphore.cpp
++++ b/options/posix/generic/semaphore.cpp
+@@ -10,11 +10,9 @@ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 3
+ static constexpr unsigned int semaphoreCountMask = static_cast<uint32_t>(1 << 31) - 1;
+ 
+ int sem_init(sem_t *sem, int pshared, unsigned int initial_count) {
+-	if (pshared) {
+-		mlibc::infoLogger() << "mlibc: shared semaphores are unsuppored" << frg::endlog;
+-		errno = ENOSYS;
+-		return -1;
+-	}
++	// Banana OS: the same between processes: who waits looks at the count again
++	// every few milliseconds, also where the memory has another address
++	(void)pshared;
+ 
+ 	if (initial_count > SEM_VALUE_MAX) {
+ 		errno = EINVAL;
+@@ -157,7 +155,8 @@ int sem_trywait(sem_t *sem) {
+ 	while (true) {
+ 		auto state = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_ACQUIRE);
+ 
+-		if ((state & semaphoreHasWaiters) || !state) {
++		// (the waiters' bit stays when the count goes up again)
++		if (!(state & semaphoreCountMask)) {
+ 			errno = EAGAIN;
+ 			return -1;
+ 		}
 diff --git a/options/posix/generic/services.cpp b/options/posix/generic/services.cpp
 index 2db9ba2..d3d8e58 100644
 --- a/options/posix/generic/services.cpp
@@ -10330,6 +10850,21 @@ index c4cfded..265b102 100644
  #endif /* defined(_GNU_SOURCE) */
  
  #if defined(_DEFAULT_SOURCE) || (defined(__MLIBC_XOPEN) && __MLIBC_XOPEN < 700)
+diff --git a/options/posix/include/pthread.h b/options/posix/include/pthread.h
+index 38bcb85..371be5b 100644
+--- a/options/posix/include/pthread.h
++++ b/options/posix/include/pthread.h
+@@ -163,6 +163,10 @@ int pthread_attr_getstack(const pthread_attr_t *, void **__stackaddr, size_t *__
+ 
+ int pthread_getattr_np(pthread_t __thrd, pthread_attr_t *__attr);
+ 
++#if defined(_GNU_SOURCE)
++int pthread_yield(void); /* Banana OS */
++#endif /* defined(_GNU_SOURCE) */
++
+ int pthread_setschedparam(pthread_t __thrd, int __policy, const struct sched_param *__param);
+ int pthread_getschedparam(pthread_t __thrd, int *__policy, struct sched_param *__param);
+ 
 diff --git a/options/posix/include/spawn.h b/options/posix/include/spawn.h
 index 5085571..7643a11 100644
 --- a/options/posix/include/spawn.h
@@ -10347,7 +10882,7 @@ index 5085571..7643a11 100644
      posix_spawn_file_actions_t *__restrict __file_actions, const char *__restrict __path
  );
 diff --git a/options/posix/include/sys/time.h b/options/posix/include/sys/time.h
-index 45e0255..03f2909 100644
+index 45e0255..4650526 100644
 --- a/options/posix/include/sys/time.h
 +++ b/options/posix/include/sys/time.h
 @@ -8,9 +8,7 @@
@@ -10375,6 +10910,17 @@ index 45e0255..03f2909 100644
  
  #if defined(_DEFAULT_SOURCE)
  int settimeofday(const struct timeval *__result, const struct timezone *__zone);
+@@ -43,6 +40,10 @@ void timerclear(struct timeval *__tvp);
+ int timerisset(struct timeval *__tvp);
+ #endif /* defined(_DEFAULT_SOURCE) */
+ 
++#if defined(_GNU_SOURCE)
++int futimesat(int __fd, const char *__path, const struct timeval __times[2]); /* Banana OS */
++#endif /* defined(_GNU_SOURCE) */
++
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+ #if defined(_DEFAULT_SOURCE)
 diff --git a/options/posix/include/termios.h b/options/posix/include/termios.h
 index 41381e8..5a84531 100644
 --- a/options/posix/include/termios.h
@@ -10390,7 +10936,7 @@ index 41381e8..5a84531 100644
  int tcflow(int __fd, int __action);
  int tcflush(int __fd, int __queue_selector);
 diff --git a/options/posix/include/unistd.h b/options/posix/include/unistd.h
-index d72ddf3..1d6110d 100644
+index d72ddf3..5b9ba06 100644
 --- a/options/posix/include/unistd.h
 +++ b/options/posix/include/unistd.h
 @@ -129,8 +129,18 @@ extern "C" {
@@ -10412,6 +10958,27 @@ index d72ddf3..1d6110d 100644
  
  /* MISSING: remaining _SC_macros */
  #define _SC_ARG_MAX 0
+@@ -323,6 +333,12 @@ int execvpe(const char *__path, char *const __argv[], char *const __envp[]);
+ #endif /* defined(_GNU_SOURCE) */
+ 
+ int faccessat(int __fd, const char *__path, int __mode, int __flags);
++
++#if defined(_GNU_SOURCE)
++/* Banana OS: glibc's (ports/mlibc/extra/glibc.c) */
++int eaccess(const char *__path, int __mode);
++int euidaccess(const char *__path, int __mode);
++#endif /* defined(_GNU_SOURCE) */
+ int fchdir(int __fd);
+ int fchown(int __fd, uid_t __uid, gid_t __gid);
+ int fchownat(int __fd, const char *__path, uid_t __uid, gid_t __gid, int __flags);
+@@ -338,6 +354,7 @@ pid_t vfork(void);
+ typedef __mlibc_uint32 useconds_t;
+ 
+ int usleep(useconds_t __usec);
++useconds_t ualarm(useconds_t __usec, useconds_t __interval); /* Banana OS */
+ #endif /* defined(_DEFAULT_SOURCE) || (defined(__MLIBC_XOPEN) && __MLIBC_XOPEN < 700) */
+ 
+ long fpathconf(int __fd, int __name);
 diff --git a/options/posix/musl-generic-regex/glob.c b/options/posix/musl-generic-regex/glob.c
 index 411f6a8..309bfab 100644
 --- a/options/posix/musl-generic-regex/glob.c

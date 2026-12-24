@@ -47,7 +47,7 @@ mkdir -p "$HERE/src" "$OUT"
 
 if [ ! -d "$SRC" ]; then
     T=$HERE/src/mesa-$VER.tar.xz
-    [ -f "$T" ] || curl -fsSL -o "$T" https://archive.mesa3d.org/mesa-$VER.tar.xz
+    [ -f "$T" ] || { curl -fsSL --retry 4 -o "$T.part" https://archive.mesa3d.org/mesa-$VER.tar.xz && mv "$T.part" "$T"; }
     echo "$SHA  $T" | sha256sum -c -
     tar -C "$HERE/src" -xJf "$T"
 fi

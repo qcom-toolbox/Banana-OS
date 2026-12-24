@@ -150,7 +150,6 @@ int __fxstatat64(int v, int fd, const char *path, struct stat *st, int flags) { 
 
 int euidaccess(const char *path, int mode) { return faccessat(AT_FDCWD, path, mode, AT_EACCESS); }
 int eaccess(const char *path, int mode) { return faccessat(AT_FDCWD, path, mode, AT_EACCESS); }
-void fpurge(FILE *f) { __fpurge(f); }
 int futimesat(int fd, const char *path, const struct timeval t[2]) {
 	struct timespec n[2];
 	if (t) for (int i = 0; i < 2; i++) n[i] = (struct timespec){ t[i].tv_sec, t[i].tv_usec * 1000 };

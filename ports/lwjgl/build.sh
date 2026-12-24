@@ -181,7 +181,7 @@ done
 # (no --release: the class loader uses the JDK's own ASM, jdk.internal)
 L2=$W/lwjgl2
 rm -rf "$L2" && mkdir -p "$L2"
-"${JB}javac" -source 17 -target 17 --add-exports java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED \
+"${JB}javac" -encoding UTF-8 -source 17 -target 17 --add-exports java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED \
     -cp "$LW/lwjgl.jar:$LW/lwjgl-opengl.jar:$LW/lwjgl-glfw.jar:$LW/lwjgl-openal.jar" -d "$L2" $(find "$HERE/lwjgl2/java" -name '*.java')
 rm -f "$LW/lwjgl2.jar"
 "${JB}jar" cf "$LW/lwjgl2.jar" -C "$L2" .
@@ -190,7 +190,7 @@ rm -f "$LW/lwjgl2.jar"
 T=$W/test
 rm -rf "$T" && mkdir -p "$T/classes"
 CP=$LW/lwjgl.jar:$LW/lwjgl-opengl.jar:$LW/lwjgl-glfw.jar
-"${JB}javac" --release 17 -cp "$CP" -d "$T/classes" "$HERE"/test/*.java
+"${JB}javac" -encoding UTF-8 --release 17 -cp "$CP" -d "$T/classes" "$HERE"/test/*.java
 printf 'Main-Class: LwjglTriangle\nClass-Path: lwjgl/lwjgl.jar lwjgl/lwjgl-opengl.jar lwjgl/lwjgl-glfw.jar\n' > "$T/manifest"
 "${JB}jar" cfm "$OUT/lwjgltest.jar" "$T/manifest" -C "$T/classes" .
 

@@ -1594,6 +1594,17 @@ int* task_cwd_slot(void) {
     return t ? &t->cwd : &g_boot_cwd;
 }
 
+int task_in_folder(int dir) {
+    if (g_boot_cwd == dir) return 1;
+    for (int i = 0; i < g_count; i++) if (g_tasks[i].cwd == dir && g_tasks[i].state != TASK_UNUSED) return 1;
+    return 0;
+}
+
+void task_folder_gone(int dir) {
+    if (g_boot_cwd == dir) g_boot_cwd = 0;
+    for (int i = 0; i < g_count; i++) if (g_tasks[i].cwd == dir) g_tasks[i].cwd = -1;
+}
+
 /* the calling task's file rights (fs/fs.c, fs_cred_t*): set by an app's
  * file system calls for their duration, NULL - the kernel's - otherwise */
 const void** task_cred_slot(void) {

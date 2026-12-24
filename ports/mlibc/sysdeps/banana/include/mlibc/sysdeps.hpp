@@ -121,6 +121,8 @@ struct BananaSysdepTags :
 	Mkdirat,
 	Rmdir,
 	Unlinkat,
+	Mkfifoat,
+	Mknodat,
 	Rename,
 	Renameat,
 	Readlink,

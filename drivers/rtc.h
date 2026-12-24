@@ -26,12 +26,17 @@ int rtc_read_hardware(rtc_datetime_t* out); /* CMOS value, without cached elapse
 uint32_t rtc_now(void);
 uint32_t rtc_now_utc(void);
 int      rtc_now_utc_cached(uint32_t* out);   /* any core: 0 = the boot core must read the clock */
+/* UTC in nanoseconds, as fine as the timer: between two settings of the clock
+ * it never goes back. Every program reads the same (clock_gettime) */
+uint64_t rtc_now_utc_ns(void);
+int      rtc_now_utc_ns_cached(uint64_t* out);
 uint32_t rtc_make_time(int year, int month, int day, int hour, int minute, int second);
 void     rtc_split_time(uint32_t t, rtc_datetime_t* out);
 /* sets the clock to t - local time (rtc_set_time) or UTC (rtc_set_utc),
  * seconds since 1970: 0, or -1 (outside 2000-2099) */
 int      rtc_set_time(uint32_t t);
 int      rtc_set_utc(uint32_t utc);
+int      rtc_set_utc_ns(uint64_t utc_ns);
 /* whether the clock chip keeps UTC (as Linux does) or the local time (as
  * Windows does: the default - a PC that also starts Windows shows the same
  * time in both); changing it keeps the time */

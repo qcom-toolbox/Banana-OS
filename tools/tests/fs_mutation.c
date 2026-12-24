@@ -17,7 +17,10 @@ void kfree(void* p){if(p&&p==source_cache)evictions++;free(p);}
 uint32_t kheap_largest_free(void){return pressure?0:16u*1024*1024;}
 uint32_t timer_ms(void){return now;}
 uint32_t rtc_now(void){return 1700000000;}
-int* task_cwd_slot(void){static int slot;return &slot;}
+static int cwds[2];                             /* (two tasks: the first runs) */
+int* task_cwd_slot(void){return &cwds[0];}
+int task_in_folder(int d){return cwds[0]==d||cwds[1]==d;}
+void task_folder_gone(int d){for(int i=0;i<2;i++)if(cwds[i]==d)cwds[i]=-1;}
 const void** task_cred_slot(void){static const void* slot;return &slot;}
 void task_sleep_ms(uint32_t n){now+=n;}
 int task_current_pid(void){return 0;}
@@ -60,6 +63,21 @@ int main(int argc,char** argv){
   force_evict=1;int target=fs_move("/home/banana/source","/mnt/usb/moved");check_copy(target);
   CHECK(fs_find_file("/home/banana/source")<0&&disk_size==sizeof(pattern));
   CHECK(!memcmp(disk_bytes,pattern,sizeof(pattern)));
+ }else if(!strcmp(argv[1],"rmdir")){
+  /* the folder tasks are in: gone for both, its number may be another's */
+  char p[FS_PATH_LEN];int a=fs_mkdir_p("/home/banana/a/b"),up=fs_find_dir("/home/banana/a");CHECK(a>0&&up>0);
+  fs_cd("/home/banana/a/b");CHECK(cwds[0]==a);cwds[1]=up;
+  CHECK(fs_rmdir("/home/banana/a")==-39&&fs_rmdir("/")==-16&&fs_rmdir("/home/banana")==-16&&fs_rmdir("nowhere")==-2);
+  CHECK(fs_rmdir("/home/banana/a/b")==0&&cwds[0]==-1&&cwds[1]==up);
+  int n=fs_mkdir_p("/home/banana/new");CHECK(n==a);            /* (the entry, used again) */
+  fs_cwd_path(p,sizeof(p));CHECK(!p[0]&&!fs_cwd_name()[0]);
+  CHECK(fs_create("x")<0&&fs_mkdir("x")<0&&fs_mkdir_p("x/y")<0&&fs_find_file("x")<0&&fs_find_dir("..")<0&&fs_find_dir("")<0&&fs_find_dir(".")<0);
+  CHECK(fs_rename("x","/home/banana/y")==-2&&fs_symlink("t","x")<0&&fs_mkfifo("x",0600)==-2&&fs_rmdir("x")==-2);
+  CHECK(fs_create("/home/banana/new/x")>=0&&fs_find_dir("/home/banana/new")==n);
+  CHECK(fs_rename("/home/banana/a","/home/banana/c")==0&&cwds[1]==up);     /* (renamed: still in it) */
+  fs_delete("/home/banana/c",1);CHECK(cwds[1]==-1&&fs_find_dir("/home/banana/c")<0);
+  fs_cd("/home/banana");fs_cwd_path(p,sizeof(p));CHECK(!strcmp(p,"/home/banana"));
+  CHECK(fs_check(0,NULL)==0);
  }else if(!strcmp(argv[1],"overflow")){
   uint32_t old=F(source).size;char x='x';
   CHECK(fs_append(source,&x,0xffffffffu)<0);CHECK(F(source).size==old);

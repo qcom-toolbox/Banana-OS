@@ -10,7 +10,8 @@
 typedef struct {
     ip4_t server;
     uint8_t request[PACKET];
-    uint32_t sent_ms, local_utc;
+    uint32_t sent_ms;
+    uint64_t local_ms;      /* UTC then, as the system had it */
     int done;
     ntp_result_t result;
 } query_t;
@@ -44,7 +45,7 @@ static void reply(ip4_t src, uint16_t port, const uint8_t* p, uint32_t len, void
     q->result.stratum = p[1];
     q->result.roundtrip_ms = delay;
     q->result.offset_ms = (int64_t)((t2 + t3) / 2) -
-                         ((int64_t)q->local_utc * 1000 + elapsed / 2);
+                         ((int64_t)q->local_ms + elapsed / 2);
     q->done = 1;
 }
 static uint32_t remaining(uint32_t start, uint32_t budget) {
@@ -74,8 +75,8 @@ int ntp_query(const char* host, uint32_t timeout_ms, ntp_result_t* out) {
         if (!remaining(start, timeout_ms)) break;
         if (net_interrupted()) { rc = NET_ERR_INTR; break; }
         q.request[0] = (4 << 3) | 3;
-        q.local_utc = rtc_now_utc();
-        wr32(q.request + 40, (uint32_t)(q.local_utc + EPOCH));
+        q.local_ms = rtc_now_utc_ns() / 1000000ull;
+        wr32(q.request + 40, (uint32_t)(q.local_ms / 1000 + EPOCH));
         /* Correlate each attempt, including when the RTC is not set. The
          * random fraction is a cookie, not a claim of subsecond RTC accuracy. */
         wr32(q.request + 44, random_u32());

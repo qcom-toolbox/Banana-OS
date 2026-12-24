@@ -225,8 +225,41 @@ static void test_unix(void) {
 	close(c2), close(c), close(r), close(s), close(fd[0]), close(fd[1]);
 }
 
+/* one clock for all: what `date` says lies between two readings here. (A
+ * system without it, version 1 of proc_alarm: whole seconds, each program
+ * guesses the rest) */
+static long long real_ns(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000000000ll + t.tv_nsec; }
+static void test_clock(void) {
+	long long t[2], a = real_ns(), b, d = 0;
+	if (__banana->proc_alarm(-1, 0, 0, t) != 0) {
+		printf("the clock in nanoseconds: not on this system\n");
+		return;
+	}
+	int back = 0, same = 0, in = 0;
+	b = a;
+	for (int i = 0; i < 100000; i++) {
+		long long n = real_ns();
+		back += n < b;
+		same += n == b;
+		b = n;
+	}
+	CHECK("clock: never back, seldom the same", !back && same < 50000);
+	for (int i = 0; i < 5; i++) {
+		char s[64] = "";
+		a = real_ns();
+		FILE *f = popen("date +%s%N", "r");
+		if (f) { fgets(s, sizeof(s), f); pclose(f); }
+		b = real_ns();
+		d = atoll(s);
+		in += a < d && d < b;
+	}
+	CHECK("clock: the same in every program", in == 5);
+	if (in != 5) printf("%lld %lld %lld\n", a, d, b);
+}
+
 int main(void) {
 	test_fionbio();
+	test_clock();
 	test_unix();
 	memory();
 

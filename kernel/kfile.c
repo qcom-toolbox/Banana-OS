@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "fs.h"
 #include "usock.h"
+#include "smp.h"
 #include "task.h"
 #include "spinlock.h"
 #include "pty.h"
@@ -118,14 +119,114 @@ static void drop_in(kfile_t* f, kfds_t** gone) {
     f->in = NULL;
     if (--p->readers <= 0) {
         if (p->fds) { p->fds_last->next = *gone; *gone = p->fds; p->fds = p->fds_last = NULL; }
-        if (p->writers <= 0) { kfree(p->buf); p->buf = NULL; }
+        if (p->writers <= 0) { kfree(p->buf); p->buf = NULL; p->head = p->len = 0; }
     }
 }
 static void drop_out(kfile_t* f) {
     kpipe_t* p = f->out;
     if (!p) return;
     f->out = NULL;
-    if (--p->writers <= 0 && p->readers <= 0) { kfree(p->buf); p->buf = NULL; }
+    if (--p->writers <= 0 && p->readers <= 0) { kfree(p->buf); p->buf = NULL; p->head = p->len = 0; }
+}
+
+/* A named pipe while someone has it open: found by the mark its file has
+ * (fs_socket_id), with a number no bound socket has. */
+struct kfifo {
+    struct kpair      pair;        /* (dir[0] is the pipe; ends: who has it open) */
+    struct kfifo*     next;        /* in g_fifos, or g_fifo_old */
+    uint32_t          id;
+    int               fidx;
+    uint32_t          opened[2];   /* how often it was opened to read, to write (the pair's lock) */
+};
+#define FIFO_MARK 0x80000000u
+static struct kfifo* g_fifos;
+static struct kfifo* g_fifo_old;   /* closed on another core: the file's mark goes at the next open */
+static uint32_t      g_fifo_id;
+static spinlock_t    g_fifo_lock;  /* the two lists, and every fifo's ends */
+
+static void fifo_gone(struct kfifo* q) {
+    fs_socket_gone(q->fidx, q->id);
+    kfree(q);
+}
+
+static void fifo_put(struct kfifo* q) {
+    uintptr_t fl = spin_lock_irq(&g_fifo_lock);
+    int last = --q->pair.ends == 0;
+    if (last) {
+        struct kfifo** at = &g_fifos;
+        while (*at != q) at = &(*at)->next;
+        *at = q->next;
+        if (cpu_id() != 0) { q->next = g_fifo_old; g_fifo_old = q; last = 0; }    /* (the file tables are the boot core's) */
+    }
+    spin_unlock_irq(&g_fifo_lock, fl);
+    if (last) fifo_gone(q);
+}
+
+int kfifo_open(int fidx, int flags, kfile_t** out) {
+    int rd = (flags & KF_READ) != 0, wr = (flags & KF_WRITE) != 0;
+    uintptr_t fl = spin_lock_irq(&g_fifo_lock);
+    struct kfifo* old = g_fifo_old;
+    g_fifo_old = NULL;
+    spin_unlock_irq(&g_fifo_lock, fl);
+    while (old) { struct kfifo* nx = old->next; fifo_gone(old); old = nx; }
+
+    kfile_t* f = kfile_new(KF_PIPE, flags);
+    struct kfifo* n = (struct kfifo*)kmalloc(sizeof(*n));
+    if (!f || !n) {
+        if (f) __sync_fetch_and_sub(&g_open, 1);
+        kfree(f); kfree(n);
+        return -12;
+    }
+    memset(n, 0, sizeof(*n));
+    uint32_t id = fs_socket_id(fidx);
+    int rc = 0;
+    fl = spin_lock_irq(&g_fifo_lock);
+    struct kfifo* q = id ? g_fifos : NULL;
+    while (q && q->id != id) q = q->next;
+    int nobody = wr && !rd && (!q || q->pair.dir[0].readers <= 0);
+    if (nobody && (flags & KF_NONBLOCK)) rc = -6;      /* ENXIO */
+    else {
+        if (!q) {
+            q = n;
+            n = NULL;
+            q->id = FIFO_MARK | ++g_fifo_id;
+            q->fidx = fidx;
+            q->next = g_fifos;
+            g_fifos = q;
+        }
+        kpipe_t* p = &q->pair.dir[0];
+        q->pair.ends++;
+        spin_lock(&q->pair.lock);
+        /* (the other side open now counts as come after: once it closes, that is the end) */
+        f->seen = q->opened[rd] - ((rd ? p->writers : p->readers) > 0);
+        if (rd) { f->in = p; p->readers++; q->opened[0]++; }
+        if (wr) { f->out = p; p->writers++; q->opened[1]++; }
+        spin_unlock(&q->pair.lock);
+        f->pair = &q->pair;
+        f->fifo = q;
+    }
+    spin_unlock_irq(&g_fifo_lock, fl);
+    if (rc) {
+        __sync_fetch_and_sub(&g_open, 1);
+        kfree(f);
+    } else if (!n) fs_socket_mark(fidx, q->id);
+    kfree(n);
+    if (rc) return rc;
+    changed();                                         /* (who waits for this side to come) */
+    *out = f;
+    return 0;
+}
+
+int kfifo_met(kfile_t* f) {
+    if (f->in && f->out) return 1;
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
+    int r = f->fifo->opened[f->in != NULL] != f->seen;
+    spin_unlock_irq(&f->pair->lock, fl);
+    return r;
+}
+
+int kfifo_file(const kfile_t* f) {
+    return f->fifo && fs_socket_id(f->fifo->fidx) == f->fifo->id ? f->fifo->fidx : -1;
 }
 
 void kfile_put(kfile_t* f) {
@@ -186,7 +287,8 @@ void kfile_put(kfile_t* f) {
         spin_unlock_irq(&q->lock, fl);
         fds_put(gone);
         changed();
-        if (__sync_sub_and_fetch(&q->ends, 1) == 0) kfree(q);
+        if (f->fifo) fifo_put(f->fifo);
+        else if (__sync_sub_and_fetch(&q->ends, 1) == 0) kfree(q);
 #ifdef __x86_64__
         kunix_name_put(f->self_name);
         kunix_name_put(f->peer_name);
@@ -377,11 +479,14 @@ int kpipe_poll(kfile_t* f, int events) {
     kpipe_t* in = f->in, * out = f->out;
     if (in) {
         if (in->len) r |= KF_POLLIN;
-        else if (!in->writers) r |= KF_POLLIN | KF_POLLHUP;    /* (a read returns 0: the end) */
+        else if (!in->writers) {
+            if (!f->fifo) r |= KF_POLLIN | KF_POLLHUP;          /* (a read returns 0: the end) */
+            else if (f->fifo->opened[1] != f->seen) r |= KF_POLLHUP;   /* (no writer came yet: not its end) */
+        }
     } else if (f->is_sock) r |= KF_POLLIN | KF_POLLHUP;
     if (out) {
         if (out->readers <= 0) r |= KF_POLLERR | (f->is_sock ? KF_POLLHUP : 0);
-        else if (KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;
+        if ((out->readers > 0 || !f->is_sock) && KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;
     } else if (f->is_sock) r |= KF_POLLOUT;      /* (shut down: a write fails at once) */
     spin_unlock_irq(&f->pair->lock, fl);
     return r & (events | KF_POLLERR | KF_POLLHUP | KF_POLLNVAL);
@@ -510,6 +615,41 @@ void kfile_tests(void (*report)(const char*, int, const char*)) {
     kfile_put(a);
     kfile_put(x);
     kfile_put(y);
+    /* a named pipe: its two sides opened apart */
+    static const char FIFO[] = "/tmp/.kfifo-test";
+    if (fs_find_file(FIFO) >= 0) fs_delete_sys(FIFO);
+    CHECK(fs_mkfifo(FIFO, 0600) == 0);
+    CHECK(fs_mkfifo(FIFO, 0600) == -17);
+    int fi = fs_find_file(FIFO);
+    CHECK(fi >= 0 && (fs_file_mode(fi) & FS_S_IFMT) == FS_S_IFIFO);
+    if (fi < 0) return;
+    CHECK(fs_write(fi, "x", 1) != 0 && fs_file_info(fi)->size == 0);
+    CHECK(kfifo_open(fi, KF_WRITE | KF_NONBLOCK, &w) == -6);
+    CHECK(kfifo_open(fi, KF_READ, &r) == 0);
+    CHECK(!kfifo_met(r));
+    CHECK(kpipe_poll(r, KF_POLLIN) == 0 && kpipe_read(r, buf, 1) == 0);      /* (no writer came yet) */
+    CHECK(kfifo_open(fi, KF_WRITE | KF_NONBLOCK, &w) == 0);
+    CHECK(kfifo_met(r) && kfifo_met(w) && kfifo_file(w) == fi);
+    CHECK(kfifo_open(fi, KF_WRITE, &w2) == 0 && kfifo_met(w2));
+    CHECK(kpipe_write(w, "one", 3) == 3 && kpipe_write(w2, "two", 3) == 3);
+    CHECK(kpipe_read(r, buf, 8) == 6 && !memcmp(buf, "onetwo", 6));
+    kfile_put(w);
+    CHECK(kpipe_read(r, buf, 1) == -11);
+    kfile_put(w2);
+    CHECK(kpipe_read(r, buf, 1) == 0 && kpipe_poll(r, KF_POLLIN) == KF_POLLHUP);
+    CHECK(kfifo_open(fi, KF_WRITE, &w) == 0);                                /* another one: open again */
+    CHECK(kpipe_poll(r, KF_POLLIN) == 0 && kpipe_write(w, "left", 4) == 4);
+    kfile_put(r);
+    CHECK(kpipe_write(w, "z", 1) == -32 && kpipe_poll(w, KF_POLLOUT) == (KF_POLLOUT | KF_POLLERR));
+    fs_delete_sys(FIFO);                                                     /* (its name goes, not the pipe) */
+    CHECK(fs_find_file(FIFO) < 0 && kfifo_file(w) == -1);
+    kfile_put(w);
+    CHECK(fs_mkfifo(FIFO, 0600) == 0 && (fi = fs_find_file(FIFO)) >= 0);
+    CHECK(kfifo_open(fi, KF_READ | KF_WRITE, &w) == 0 && kfifo_met(w));      /* both sides: never waits */
+    CHECK(kpipe_read(w, buf, 8) == -11 && kpipe_write(w, "me", 2) == 2 && kpipe_read(w, buf, 8) == 2);
+    kfile_put(w);
+    CHECK(fs_socket_id(fi) == 0);
+    fs_delete_sys(FIFO);
     CHECK(kfile_count() == open0);
 #undef CHECK
 }

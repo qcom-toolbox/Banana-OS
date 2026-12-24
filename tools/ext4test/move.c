@@ -105,6 +105,8 @@ static void populate(void) {
     CHECK(ext4_link(P("/bin"), "sh", bash) == 0, "hard link");
     CHECK(ext4_link(home, "bash-too", bash) == 0, "hard link 2");
     CHECK(ext4_symlink(home, "short", "/home/banana/one", 1000, 1000), "short link");
+    uint32_t ff = ext4_create(home, "fifo", EXT4_S_IFIFO | 0620, 1000, 5);
+    CHECK(ff && ext4_link(home, "fifo-too", ff) == 0, "named pipe");
     char longt[300];
     memset(longt, 0, sizeof longt);
     for (int i = 0; i < 200; i++) longt[i] = (char)('a' + i % 26);
@@ -148,6 +150,8 @@ static void verify(const char* what) {
     ext4_stat_t st, st2;
     CHECK(ext4_stat(P("/bin/bash"), &st) == 0 && st.links == 3 && P("/bin/sh") == P("/bin/bash") &&
           P("/home/banana/bash-too") == P("/bin/bash"), "%s: hard links (%u)", what, st.links);
+    CHECK(ext4_stat(P("/home/banana/fifo"), &st) == 0 && st.mode == (EXT4_S_IFIFO | 0620) && st.links == 2 && st.gid == 5 && !st.blocks &&
+          P("/home/banana/fifo-too") == P("/home/banana/fifo"), "%s: named pipe (%o)", what, st.mode);
     char t[300];
     memset(t, 0, sizeof t);
     CHECK(ext4_read(P("/home/banana/short"), 0, t, 299) == 16 && !strcmp(t, "/home/banana/one"), "%s: short link", what);

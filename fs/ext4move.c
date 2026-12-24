@@ -194,7 +194,7 @@ static int walk(mctx_t* c, ext4move_info_t* info) {
             if (!idx) {
                 if (ext4_stat(ino, &st) != 0) { rc = EXT4MOVE_IO; break; }
                 uint32_t t = st.mode & EXT4_S_IFMT;
-                if (t != EXT4_S_IFDIR && t != EXT4_S_IFREG && t != EXT4_S_IFLNK) {
+                if (t != EXT4_S_IFDIR && t != EXT4_S_IFREG && t != EXT4_S_IFLNK && t != EXT4_S_IFIFO) {
                     klog("ext4move: %s: not a file, folder or link (mode %o) - left out\n", kids.k[i].name, st.mode);
                     info->skipped++;
                     continue;
@@ -222,6 +222,8 @@ static int walk(mctx_t* c, ext4move_info_t* info) {
                     }
                     kfree(r);
                     info->files++;
+                } else if (t == EXT4_S_IFIFO) {
+                    info->files++;                      /* (a named pipe: no data) */
                 } else {
                     info->dirs++;
                 }
@@ -258,8 +260,8 @@ static int make_tree(mctx_t* c) {
         if (t == EXT4_S_IFDIR) ino = ext4_mkdir(p, e->name, perm, n->uid, n->gid);
         else if (t == EXT4_S_IFLNK) ino = ext4_symlink(p, e->name, n->link, n->uid, n->gid);
         else {
-            ino = ext4_create(p, e->name, perm, n->uid, n->gid);
-            if (ino && ext4_adopt_runs(ino, n->size, c->run + n->run0, n->nrun) != 0) return EXT4MOVE_IO;
+            ino = ext4_create(p, e->name, t | perm, n->uid, n->gid);
+            if (ino && t == EXT4_S_IFREG && ext4_adopt_runs(ino, n->size, c->run + n->run0, n->nrun) != 0) return EXT4MOVE_IO;
         }
         if (!ino) return EXT4MOVE_FULL;
         n->new_ino = ino;

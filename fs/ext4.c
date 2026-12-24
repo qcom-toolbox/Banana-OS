@@ -450,7 +450,7 @@ static void init_inode(raw_inode_t* in, uint32_t mode, uint32_t uid, uint32_t gi
     p16(in->r + 0x1A, links);
     p16(in->r + 0x80, 32);                                    /* i_extra_isize */
     p32(in->r + 0x64, t ^ 0x5A5A5A5Au);                       /* i_generation */
-    if ((mode & EXT4_S_IFMT) != EXT4_S_IFLNK) {
+    if ((mode & EXT4_S_IFMT) != EXT4_S_IFLNK && (mode & EXT4_S_IFMT) != EXT4_S_IFIFO) {
         p32(in->r + 0x20, EXT4_EXTENTS_FL);
         uint8_t* h = in->r + 0x28;
         p16(h, EH_MAGIC);
@@ -1152,6 +1152,16 @@ int ext4_stat(uint32_t ino, ext4_stat_t* st) {
     return 0;
 }
 
+/* what a folder's entry says of an inode of this mode */
+static uint32_t ft_of(uint32_t mode) {
+    switch (mode & EXT4_S_IFMT) {
+    case EXT4_S_IFDIR: return EXT4_FT_DIR;
+    case EXT4_S_IFLNK: return EXT4_FT_LNK;
+    case EXT4_S_IFIFO: return EXT4_FT_FIFO;
+    }
+    return EXT4_FT_REG;
+}
+
 static uint32_t make_node(uint32_t dir, const char* name, uint32_t mode, uint32_t uid, uint32_t gid, const char* link) {
     if (!g_mounted || !name || !*name || strlen(name) > 255) return 0;
     lock();
@@ -1199,7 +1209,7 @@ static uint32_t make_node(uint32_t dir, const char* name, uint32_t mode, uint32_
         }
     }
     if (rc == 0) rc = iwrite(ino, &in);
-    if (rc == 0) rc = dir_add(dir, name, ino, isdir ? EXT4_FT_DIR : link ? EXT4_FT_LNK : EXT4_FT_REG);
+    if (rc == 0) rc = dir_add(dir, name, ino, ft_of(mode));
     if (rc != 0) { drop_inode(ino, &in); unlock(); return 0; }
     if (isdir) links_add(dir, 1);
     unlock();
@@ -1207,7 +1217,7 @@ static uint32_t make_node(uint32_t dir, const char* name, uint32_t mode, uint32_
 }
 
 uint32_t ext4_create(uint32_t dir, const char* name, uint32_t mode, uint32_t uid, uint32_t gid) {
-    return make_node(dir, name, EXT4_S_IFREG | (mode & 07777u), uid, gid, 0);
+    return make_node(dir, name, ((mode & EXT4_S_IFMT) == EXT4_S_IFIFO ? EXT4_S_IFIFO : EXT4_S_IFREG) | (mode & 07777u), uid, gid, 0);
 }
 uint32_t ext4_mkdir(uint32_t dir, const char* name, uint32_t mode, uint32_t uid, uint32_t gid) {
     return make_node(dir, name, EXT4_S_IFDIR | (mode & 07777u), uid, gid, 0);
@@ -1223,8 +1233,7 @@ int ext4_link(uint32_t dir, const char* name, uint32_t ino) {
     raw_inode_t in;
     int rc = -1;
     if (!lookup_locked(dir, name) && iread(ino, &in) == 0 && !is_dir_i(&in) && i_links(&in) < 65000) {
-        uint32_t t = (i_mode(&in) & EXT4_S_IFMT) == EXT4_S_IFLNK ? EXT4_FT_LNK : EXT4_FT_REG;
-        rc = dir_add(dir, name, ino, t);
+        rc = dir_add(dir, name, ino, ft_of(i_mode(&in)));
         if (rc == 0) links_add(ino, 1);
     }
     unlock();

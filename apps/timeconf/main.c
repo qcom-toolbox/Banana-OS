@@ -48,6 +48,8 @@ static int order(const char* text) {
     int fd = open("/proc/clock", O_WRONLY);
     if (fd < 0) { fprintf(stderr, "%s: /proc/clock: %s\n", me, strerror(errno)); return 1; }
     ssize_t n = (ssize_t)strlen(text), r = write(fd, text, (size_t)n);
+    const char* dot = strchr(text, '.');
+    if (r < 0 && errno == EINVAL && dot) { n = dot - text; r = write(fd, text, (size_t)n); }   /* (an older system: whole seconds) */
     int e = errno;
     close(fd);
     if (r == n) return 0;
@@ -248,7 +250,7 @@ static int ntp(int argc, char** argv) {
     printf("ntp: UTC %lld; stratum %d; delay %d ms; approximate offset %lld ms\n", (long long)(a.utc_ms / 1000), a.stratum, a.delay_ms, (long long)a.offset_ms);
     if (set) {
         char t[40];
-        snprintf(t, sizeof(t), "utc %lld", (long long)((a.utc_ms + 500) / 1000));
+        snprintf(t, sizeof(t), "utc %lld.%03d", (long long)(a.utc_ms / 1000), (int)(a.utc_ms % 1000));
         if (order(t)) return 1;
         puts("ntp: UTC clock set");
     }

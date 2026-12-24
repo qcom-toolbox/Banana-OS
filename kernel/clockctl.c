@@ -29,9 +29,15 @@ void clockctl_zones(textbuf_t* tb) {
 int clockctl_write(const char* order) {
     if (!strncmp(order, "utc ", 4)) {
         uint32_t t = 0;
+        uint64_t ns = 0;
         int n = k_parse_u32(order + 4, &t);
-        if (!n || order[4 + n]) return -22;
-        return rtc_set_utc(t) ? -34 : 0;
+        const char* f = order + 4 + n;
+        if (n && *f == '.') {                            /* (and a fraction: up to nine digits) */
+            uint32_t unit = 100000000u;
+            for (f++; *f >= '0' && *f <= '9' && unit; f++, unit /= 10) ns += (uint64_t)(*f - '0') * unit;
+        }
+        if (!n || *f) return -22;
+        return rtc_set_utc_ns(t * 1000000000ull + ns) ? -34 : 0;
     }
     if (!strncmp(order, "zone ", 5)) {
         int z = tz_find(order + 5);

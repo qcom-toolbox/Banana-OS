@@ -953,7 +953,8 @@ static void cmd_ntp(int argc, char** argv) {
     printf_line("ntp: UTC %u; stratum %u; delay %u ms; approximate offset %lld ms\n",
                 r.utc, (unsigned)r.stratum, r.roundtrip_ms, (long long)r.offset_ms);
     if (set) {
-        if (rtc_set_utc(r.utc)) terminal_writeln("ntp: could not set the clock");
+        /* (moved by the offset: the answer is some ms old, and holds whole seconds) */
+        if (rtc_set_utc_ns(rtc_now_utc_ns() + (uint64_t)(r.offset_ms * 1000000ll))) terminal_writeln("ntp: could not set the clock");
         else terminal_writeln("ntp: UTC clock set");
     }
 }

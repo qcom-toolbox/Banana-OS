@@ -41,19 +41,19 @@ mkdir -p "$DL" "$OUT"
 #  corresponding source, tools/collect_sources.py; the boot JDK is a build tool)
 if [ "${SOURCES_ONLY:-}" = 1 ]; then
     T=$DL/jdk17u-$VER.tar.gz
-    [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" https://github.com/openjdk/jdk17u/archive/refs/tags/jdk-$VER-ga.tar.gz
+    [ -f "$T" ] || { curl -fsSL --retry 4 -o "$T.part" https://github.com/openjdk/jdk17u/archive/refs/tags/jdk-$VER-ga.tar.gz && mv "$T.part" "$T"; }
     echo "$SRC_SHA  $T" | sha256sum -c -
     exit 0
 fi
 if [ ! -d "$SRC" ]; then
     T=$DL/jdk17u-$VER.tar.gz
-    [ -f "$T" ] || curl -fsSL -o "$T" https://github.com/openjdk/jdk17u/archive/refs/tags/jdk-$VER-ga.tar.gz
+    [ -f "$T" ] || { curl -fsSL --retry 4 -o "$T.part" https://github.com/openjdk/jdk17u/archive/refs/tags/jdk-$VER-ga.tar.gz && mv "$T.part" "$T"; }
     echo "$SRC_SHA  $T" | sha256sum -c -
     tar -C "$DL" -xzf "$T"
 fi
 if [ ! -d "$BOOT" ]; then
     T=$DL/temurin-$VER.tar.gz
-    [ -f "$T" ] || curl -fsSL -o "$T" "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-$VER%2B1/OpenJDK17U-jdk_x64_linux_hotspot_${VER}_1.tar.gz"
+    [ -f "$T" ] || { curl -fsSL --retry 4 -o "$T.part" "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-$VER%2B1/OpenJDK17U-jdk_x64_linux_hotspot_${VER}_1.tar.gz" && mv "$T.part" "$T"; }
     echo "$BOOT_SHA  $T" | sha256sum -c -
     tar -C "$DL" -xzf "$T"
 fi

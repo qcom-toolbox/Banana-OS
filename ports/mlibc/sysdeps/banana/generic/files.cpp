@@ -426,8 +426,8 @@ int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 	char tmp[1024];
-	if (__banana->getcwd(tmp, sizeof(tmp)) < 0)
-		return EIO;
+	if (int r = __banana->getcwd(tmp, sizeof(tmp)); r < 0)
+		return r == -ENOENT ? ENOENT : EIO;     // (ENOENT: deleted since)
 	if (strlen(tmp) + 1 > size)
 		return ERANGE;
 	strcpy(buffer, tmp);
@@ -507,6 +507,36 @@ int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
 int Sysdeps<Mkdirat>::operator()(int dirfd, const char *path, mode_t mode) {
 	banana::Path p{dirfd, path};
 	return p.e ? p.e : sysdep<Mkdir>(p.s, mode);
+}
+
+// a named pipe: fs_fdattr's 8, of no descriptor (an older system: EBADF)
+int Sysdeps<Mkfifoat>::operator()(int dirfd, const char *path, mode_t mode) {
+	banana::Path p{dirfd, path};
+	if (p.e)
+		return p.e;
+	int r = __banana->fs_fdattr(-1, 8, (long long)(uintptr_t)p.s, mode & ~__banana_umask() & 07777);
+	return r == -EBADF ? ENOSYS : r < 0 ? -r : 0;
+}
+
+// mknod: a named pipe, or an empty file; devices are the system's own
+int Sysdeps<Mknodat>::operator()(int dirfd, const char *path, int mode, int) {
+	switch (mode & S_IFMT) {
+	case S_IFIFO:
+		return sysdep<Mkfifoat>(dirfd, path, (mode_t)mode);
+	case 0:
+	case S_IFREG: {
+		int fd;
+		if (int e = sysdep<Openat>(dirfd, path, O_WRONLY | O_CREAT | O_EXCL, (mode_t)mode & 07777, &fd))
+			return e;
+		return sysdep<Close>(fd);
+	}
+	case S_IFCHR:
+	case S_IFBLK:
+	case S_IFSOCK:
+	case S_IFDIR:
+		return EPERM;
+	}
+	return EINVAL;
 }
 
 int Sysdeps<Rmdir>::operator()(const char *path) {

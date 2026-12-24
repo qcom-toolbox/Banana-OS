@@ -25,12 +25,14 @@
 
 #define EXT4_FT_REG     1u
 #define EXT4_FT_DIR     2u
+#define EXT4_FT_FIFO    5u
 #define EXT4_FT_LNK     7u
 
 #define EXT4_S_IFMT     0170000u
 #define EXT4_S_IFREG    0100000u
 #define EXT4_S_IFDIR    0040000u
 #define EXT4_S_IFLNK    0120000u
+#define EXT4_S_IFIFO    0010000u
 
 /* the device: whole 512-byte sectors from the start of the filesystem */
 typedef struct {
@@ -99,7 +101,8 @@ uint32_t ext4_lookup(uint32_t dir, const char* name, uint32_t* type);
 int  ext4_readdir(uint32_t dir, int (*fn)(void* arg, const char* name, uint32_t ino, uint32_t type), void* arg);
 int  ext4_stat(uint32_t ino, ext4_stat_t* st);
 
-/* a new file / folder / link in dir: its inode, or 0 (*err: why) */
+/* a new file / folder / link in dir: its inode, or 0 (*err: why).
+ * ext4_create: a named pipe if mode has EXT4_S_IFIFO's type */
 uint32_t ext4_create(uint32_t dir, const char* name, uint32_t mode, uint32_t uid, uint32_t gid);
 uint32_t ext4_mkdir(uint32_t dir, const char* name, uint32_t mode, uint32_t uid, uint32_t gid);
 uint32_t ext4_symlink(uint32_t dir, const char* name, const char* target, uint32_t uid, uint32_t gid);

@@ -4,6 +4,12 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The time of day has its fraction, and is the same for every program** (64-bit): `date +%N` always said half a second, and two programs could differ by up to a second. It no longer goes back by itself: every ten minutes it could, by a second, and UTC by an hour when summer time began. `ntp --set` sets it to the millisecond.
+- **`mkfifo` works** (64-bit): named pipes, between any programs, also in scripts.
+- **A folder that a program is in can be deleted**, as on Linux: `rmdir` refused. The program is in no folder then, until it goes to another; a new folder is not taken for the old one.
+- **A CD or DVD drive that stops answering is reset**, and the file is read again. Until now every later read of it waited 30 seconds and failed.
+- **`reboot` and `shutdown` say "now" only once the order is taken**: a user without the right to do it read "Rebooting now..." first, then the refusal.
+- **More of what programs ask of a C library** (mlibc): semaphores and robust mutexes shared between processes; text cut in the middle of a character no longer stops a program.
 - **Java, OpenGL and WebGL use mlibc** (64-bit): Mesa, the JDK and LWJGL are built with the same C library as the system's other programs. Packages made with an older SDK still open them (the Minecraft launcher). In the SDK, `mlibc.mk` knows `USE_GL`, `USE_GL3`, `USE_EGL` and `USE_CL`, and `DYNAMIC = 1`.
 - **Pages whose scripts need much memory go on in the classic browser** (64-bit): building a large list or reading a large JSON ended with "Page stopped" at about 100 MB, with memory left. Its script engine is linked with the same C library as the other programs now.
 - **Neovim's `:terminal` shows its output again** (64-bit): opening an empty buffer opened a list of the folder's files instead, and the first lines a command wrote were lost.

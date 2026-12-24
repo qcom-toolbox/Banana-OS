@@ -6,7 +6,7 @@ that ends at once, the kernel's built-in shell takes over.
 
     tools/test_console_vm.py [--iso Banana_OS.iso]
 """
-import argparse, re, socket, subprocess, sys, time
+import argparse, base64, re, socket, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +22,11 @@ q = subprocess.Popen(['qemu-system-x86_64', '-accel', 'tcg', '-cpu', 'Nehalem', 
                       '-display', 'none', '-nic', 'none', '-serial', f'unix:{ser},server=on,wait=off',
                       '-monitor', f'unix:{mon},server=on,wait=off'])
 raw = text = ''
+ASK = rb'''ask() { printf "$1" > /dev/tty; dd bs=32 count=1 2>/dev/null | od -An -c | tr -d ' \n'; echo; }
+old=$(stty -g); stty raw -echo min 0 time 30
+{ ask '\033[5n'; ask '\033[3;7H\033[6n'; ask '\033[c'; } > /tmp/qr
+stty "$old"
+'''
 
 
 def connect(path):
@@ -78,6 +83,11 @@ try:
     time.sleep(3)
     res.append(('Alt+F2: a shell on tty2, typed to', say('echo "on $(cat /tmp/t2)"; cat /run/init/consoles.run', r'^on /dev/tty2$')))
     res.append(('tty1, tty2 and ttyS0 have one each', wait(r'zzz', 1) or all(re.search(rf'^{t} \d+$', text, re.M) for t in ('tty1', 'tty2', 'ttyS0'))))
+    # a program there asks the console: its state, where the cursor is, what it is
+    say(f'echo {base64.b64encode(ASK).decode()} | base64 -d > /tmp/q; echo q-$?', r'^q-0$')
+    keys('s', 'h', 'spc', 'slash', 't', 'm', 'p', 'slash', 'q', 'ret')
+    time.sleep(4)
+    res.append(('ESC[5n, ESC[6n, ESC[c on tty2 are answered', say('cat /tmp/qr', r'^033\[0n\n033\[3;7R\n033\[\?62;22c$')))
     res.append(('a shell that ends at once: the built-in one', say('echo exit > ~/.bashrc; exit', r'the built-in shell takes over|this shell is part of the kernel', 90)))
     time.sleep(4)
     res.append(('which works', say('uname', r'^Banana', 30)))
@@ -86,7 +96,7 @@ finally:
 (out / 'serial.log').write_text(text)
 for name, ok in res:
     print('PASS' if ok else 'FAIL', name)
-bad = len(res) < 5 or not all(ok for _, ok in res)
+bad = len(res) < 6 or not all(ok for _, ok in res)
 if bad:
     print(text[-3000:])
 sys.exit(bad)

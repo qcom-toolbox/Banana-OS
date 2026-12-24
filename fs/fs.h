@@ -23,6 +23,7 @@
 #define FS_S_IFREG  0100000u
 #define FS_S_IFLNK  0120000u
 #define FS_S_IFSOCK 0140000u
+#define FS_S_IFIFO  0010000u
 #define FS_MODE_FILE (FS_S_IFREG | 0644u)
 #define FS_MODE_DIR  (FS_S_IFDIR | 0755u)
 #define FS_MODE_LINK (FS_S_IFLNK | 0777u)
@@ -51,7 +52,8 @@ typedef struct {
     uint32_t mode;       /* FS_S_IF* | permissions; 0 = not set yet (FS_MODE_FILE) */
     uint32_t uid, gid;
     int32_t  lnext;      /* hard links: the next name of the same file (a ring), -1 none */
-    uint32_t sock;       /* the socket bound to it now (kernel/kunix.c: its id), 0 none */
+    uint32_t sock;       /* the socket bound to it now (kernel/kunix.c: its id), a named pipe's
+                          * while it is open (kernel/kfile.c), 0 none */
 } fs_file_t;
 
 typedef struct {
@@ -99,6 +101,7 @@ fs_file_t* fs_get_file(int idx);
 /* the same without reading anything: name, size, parent (listings) */
 fs_file_t* fs_file_info(int idx);
 void fs_delete(const char* path, int recursive); /* rm [-r] */
+int  fs_rmdir(const char* path);                 /* rmdir(), also of a folder tasks are in; 0 or -errno */
 int  fs_copy(const char* src, const char* dst);  /* cp */
 int  fs_move(const char* src, const char* dst);  /* mv */
 int  fs_rename(const char* src, const char* dst); /* rename(): dst replaced, never gone into; 0 or -errno */
@@ -249,6 +252,8 @@ typedef struct {
     int (*symlink)(void* ctx, uint32_t parent, const char* name, const char* target, uint32_t* node);
     /* a hard link: name in parent, another name of file node */
     int (*link)(void* ctx, uint32_t parent, const char* name, uint32_t node);
+    /* a named pipe: *node */
+    int (*mkfifo)(void* ctx, uint32_t parent, const char* name, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t* node);
 } fs_mount_ops_t;
 
 /* The installed disk as the tree's own backing (fs/fsdisk.c, ext4):
@@ -369,6 +374,12 @@ int  fs_symlink(const char* target, const char* linkpath);
 int      fs_mksocket(const char* path, uint32_t perms, uint32_t id);
 uint32_t fs_socket_id(int idx);
 void     fs_socket_gone(int idx, uint32_t id);
+/* A named pipe (mkfifo): only its name, owner and mode are the file system's -
+ * on the ext4 disk an inode of its own kind; what goes through it is
+ * kernel/kfile.c's. 0, or -errno (-EEXIST, -EACCES, -EPERM: FAT has none).
+ * While it is open it has a mark, as a bound socket's file (above). */
+int      fs_mkfifo(const char* path, uint32_t perms);
+void     fs_socket_mark(int idx, uint32_t id);
 /* a link's target into out: its length, or -1 (not a link) */
 int  fs_readlink(const char* path, char* out, int cap);
 /* its last access's and last change's times, ~0u: as it is (follow:

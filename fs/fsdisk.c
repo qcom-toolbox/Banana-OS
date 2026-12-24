@@ -565,7 +565,7 @@ static void iso_op_unmount(void* ctx) {
 }
 static const fs_mount_ops_t g_iso_ops = {
     iso_op_read, iso_op_write, iso_op_append, iso_op_create, iso_op_remove, iso_op_rename, iso_op_unmount,
-    NULL, NULL, iso_op_read_at, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, iso_op_read_at, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
 static int iso_node(isovol_t* v, uint32_t lba, uint32_t size) {
@@ -2421,11 +2421,16 @@ static int op4_symlink(void* c, uint32_t parent, const char* name, const char* t
     *node = ext4_symlink(parent, name, target, uid, gid);
     return *node ? 0 : -1;
 }
+static int op4_mkfifo(void* c, uint32_t parent, const char* name, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t* node) {
+    (void)c;
+    *node = ext4_create(parent, name, EXT4_S_IFIFO | (perms & 07777u), uid, gid);
+    return *node ? 0 : -1;
+}
 
 static const fs_mount_ops_t g_e4ops = {
     op4_read, op4_write, op4_append, op4_create, op4_remove, op4_rename, op4_unmount,
     op4_remove_at, op4_rename_at, op4_read_at, op4_write_at, op4_truncate, op4_setattr, op4_symlink,
-    op4_link,
+    op4_link, op4_mkfifo,
 };
 
 /* ── loading the tree ── */
@@ -2470,7 +2475,7 @@ static int e4_load_dir(int idx, uint32_t ino) {
             if (d < 0) continue;
             e4_meta(1, d, &st);
             fs_set_unread(d);
-        } else if ((t == EXT4_S_IFREG || t == EXT4_S_IFLNK) && st.size <= FS_MAX_FILE_SIZE) {
+        } else if ((t == EXT4_S_IFREG || t == EXT4_S_IFLNK || t == EXT4_S_IFIFO) && st.size <= FS_MAX_FILE_SIZE) {
             int f = fs_mount_add_file(0, idx, e->name, e->ino, (uint32_t)st.size);
             if (f < 0) continue;
             e4_meta(0, f, &st);
@@ -2558,7 +2563,7 @@ static int e4_copy_dir(int idx, uint32_t ino, uint8_t* buf) {
                 t[n > 0 ? n : 0] = 0;
                 node = ext4_symlink(ino, ff->name, t, ff->uid, ff->gid);
             } else {
-                node = ext4_create(ino, ff->name, mode & 07777u, ff->uid, ff->gid);
+                node = ext4_create(ino, ff->name, mode, ff->uid, ff->gid);     /* (a named pipe: one there too) */
                 for (uint32_t off = 0; node && off < ff->size && rc == 0; ) {
                     uint32_t n = ff->size - off < COPY_CHUNK ? ff->size - off : COPY_CHUNK;
                     if (fs_read(f, off, buf, n) != (int)n || ext4_write(node, off, buf, n) != 0) rc = FSDISK_ERR_IO;

@@ -30,6 +30,8 @@ uint32_t timer_ms(void) { return now; }
 uint32_t rtc_now(void) { return 1795000000; }
 static int cwd_slot;
 int* task_cwd_slot(void) { return &cwd_slot; }
+int task_in_folder(int d) { return cwd_slot == d; }
+void task_folder_gone(int d) { if (cwd_slot == d) cwd_slot = -1; }
 static const void* cred_slot;
 const void** task_cred_slot(void) { return &cred_slot; }
 int task_current_pid(void) { return 3; }

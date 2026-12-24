@@ -5,14 +5,14 @@
 #include "ntp.h"
 static int checks;
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr,"FAIL %d: %s\n",__LINE__,#c); exit(1); } } while (0)
-static uint32_t now, utc, server_utc, dns_delay, config_delay, nonce, sends, sent_ms;
+static uint32_t now, utc, utc_ms, server_utc, dns_delay, config_delay, nonce, sends, sent_ms;
 static int mode, interrupted, wait_interrupt, bind_error, send_error, pending, bound;
 static udp_handler_t handler;
 static void* context;
 static uint8_t request[48], previous[48];
 static ip4_t server=IP4(10,0,2,2);
 uint32_t timer_ms(void) { return now; }
-uint32_t rtc_now_utc(void) { return utc; }
+uint64_t rtc_now_utc_ns(void) { return utc * 1000000000ull + utc_ms * 1000000ull; }
 uint32_t random_u32(void) { return ++nonce; }
 int net_wait_configured(uint32_t t) { CHECK(t>0); now+=config_delay; return mode!=20; }
 int net_interrupted(void) { return interrupted; }

@@ -13,6 +13,8 @@
 #include <mlibc/thread.hpp>
 #include <stdint.h>
 #include <sys/auxv.h>
+#include <stdio.h>
+#include <string.h>
 
 extern "C" const banana_api_t *__banana;
 extern "C" Tcb *__rtld_allocateTcb();
@@ -174,6 +176,27 @@ int Sysdeps<GetCurrentStackInfo>::operator()(void **stack_base, size_t *stack_si
 	*stack_base = reinterpret_cast<void *>(top - size);
 	*stack_size = size;
 	return 0;
+}
+
+// whether a process has ended, also one its parent has not waited for yet (a
+// zombie, which kill() still finds): whose robust mutex this was
+// (generic/threads.cpp)
+extern "C" int __banana_process_gone(int pid) {
+	int ids[4];
+	if (!BANANA_HAS(__banana, proc_ids))
+		return 0;
+	if (__banana->proc_ids(pid, ids) == -3)
+		return 1;
+	char path[40], s[128];                    // "PID (name) Z ..."
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	int fd = __banana->open(path, BANANA_O_READ);
+	if (fd < 0)
+		return 0;
+	long n = __banana->read(fd, s, sizeof(s) - 1);
+	__banana->close(fd);
+	s[n > 0 ? n : 0] = 0;
+	const char *e = strrchr(s, ')');
+	return e && e[1] == ' ' && (e[2] == 'Z' || e[2] == 'X');
 }
 
 void Sysdeps<Yield>::operator()() {

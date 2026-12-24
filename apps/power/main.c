@@ -46,6 +46,18 @@ static int ask(const char* order) {
     return 1;
 }
 
+/* "now" is in a second: once the order is taken - not before, it may be
+ * refused - there is time to say so, over ssh too */
+static int off_now(const char* what, const char* order) {
+    char o[24];
+    snprintf(o, sizeof(o), "%s 1", order);
+    if (ask(o)) return 1;
+    printf("%s now...\n", what);
+    fflush(stdout);
+    sleep(30);                                  /* (the machine goes off meanwhile) */
+    return 0;
+}
+
 /* what is pending: "off", "restart", "halt" and in how many seconds */
 static int pending(char* what, size_t cap, unsigned* secs) {
     char b[64] = "";
@@ -124,18 +136,14 @@ static int do_shutdown(int argc, char** argv) {
     }
     long s = when ? until(when) : 60;
     if (s < 0) { fprintf(stderr, "shutdown: not a time: %s\n", when); return usage(stderr); }
+    const char* what = restart ? "restart" : halt ? "halt" : "off";
+    if (s == 0) return off_now(restart ? "Rebooting" : halt ? "Stopping" : "Shutting down", what);
     char order[48];
-    snprintf(order, sizeof(order), "%s %ld", restart ? "restart" : halt ? "halt" : "off", s);
-    if (s == 0) { printf("%s now...\n", restart ? "Rebooting" : halt ? "Stopping" : "Shutting down"); fflush(stdout); usleep(100000); }
+    snprintf(order, sizeof(order), "%s %ld", what, s);
     if (ask(order)) return 1;
-    if (s) {
-        if (s < 120) printf("System will %s in %ld seconds.\n", restart ? "restart" : "shutdown", s);
-        else printf("System will %s in %ld minutes.\n", restart ? "restart" : "shutdown", (s + 30) / 60);
-        printf("Use 'shutdown -c' to cancel.\n");
-        return 0;
-    }
-    fflush(stdout);
-    sleep(30);                                  /* (the machine goes off meanwhile) */
+    if (s < 120) printf("System will %s in %ld seconds.\n", restart ? "restart" : "shutdown", s);
+    else printf("System will %s in %ld minutes.\n", restart ? "restart" : "shutdown", (s + 30) / 60);
+    printf("Use 'shutdown -c' to cancel.\n");
     return 0;
 }
 
@@ -158,10 +166,5 @@ int main(int argc, char** argv) {
     if (!order) { fprintf(stderr, "power: no such command: %s\n", me); return 2; }
     for (int i = 1; i < argc; i++)
         if (strcmp(argv[i], "now") && strcmp(argv[i], "-f") && strcmp(argv[i], "-p")) { fprintf(stderr, "usage: %s\n", me); return 2; }
-    printf("%s now...\n", !strcmp(me, "reboot") ? "Rebooting" : !strcmp(me, "halt") ? "Stopping" : "Shutting down");
-    fflush(stdout);
-    usleep(100000);                             /* (so that it is seen: the machine stops at once) */
-    if (ask(order)) return 1;
-    sleep(30);
-    return 0;
+    return off_now(!strcmp(me, "reboot") ? "Rebooting" : !strcmp(me, "halt") ? "Stopping" : "Shutting down", order);
 }

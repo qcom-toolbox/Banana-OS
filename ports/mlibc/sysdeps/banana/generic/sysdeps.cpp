@@ -46,8 +46,16 @@ unsigned long long uptime_ns() {
 	return (unsigned long long)__banana->ticks_ms() * 1000000ull;
 }
 
-// ns since 1970: the chip's seconds, kept steady by the uptime between them
+// ns since 1970: the system's (proc_alarm with signal -1). Systems before that
+// tell whole seconds only: those, kept steady by the uptime between them
 long long realtime_ns() {
+	static int none;
+	long long t[2];
+	if (!none && BANANA_HAS(__banana, proc_alarm) && __banana->proc_alarm) {
+		if (__banana->proc_alarm(-1, 0, 0, t) == 0)
+			return t[0];
+		none = 1;
+	}
 	static long long base;
 	static int anchored;
 	long long ns = (long long)uptime_ns();
@@ -155,6 +163,8 @@ int Sysdeps<Open>::operator()(const char *name, int flags, mode_t mode, int *fd)
 	if (flags & O_TRUNC) f |= BANANA_O_TRUNC;
 	if (flags & O_APPEND) f |= BANANA_O_APPEND;
 	if (flags & O_NOCTTY) f |= BANANA_O_NOCTTY;
+	if (flags & O_NONBLOCK) f |= O_NONBLOCK;     // (a named pipe: the open itself does not wait)
+	if (flags & O_PATH) f |= O_PATH | BANANA_O_READ;     // (a pipe or a socket: only its name)
 	banana_stat_t st;
 	int there = __banana->stat(path, &st) == 0;
 	if ((flags & O_DIRECTORY) && there && !st.is_dir)

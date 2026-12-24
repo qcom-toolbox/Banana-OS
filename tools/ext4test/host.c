@@ -69,6 +69,10 @@ int main(int argc, char** argv) {
     CHECK(ext4_symlink(ban, "short", "/home/banana/f3", 1000, 1000));
     char longt[200]; memset(longt, 0, 200); for (int i = 0; i < 150; i++) longt[i] = (char)(97 + i % 26);
     CHECK(ext4_symlink(ban, "long", longt, 1000, 1000));
+    /* a named pipe: an inode of its own kind, no blocks; another name of it, and one deleted */
+    uint32_t ff = ext4_create(ban, "fifo", EXT4_S_IFIFO | 0640, 1000, 1000);
+    CHECK(ff && ext4_link(ban, "fifo-too", ff) == 0 && ext4_setattr(ff, 0600, ~0u, ~0u, 1, 2, 3) == 0);
+    CHECK(ext4_create(ban, "fifo-gone", EXT4_S_IFIFO | 0600, 1000, 1000) && ext4_unlink(ban, "fifo-gone") == 0);
     uint32_t docs = ext4_mkdir(ban, "Documents", 0755, 1000, 1000), sub = ext4_mkdir(docs, "sub", 0755, 1000, 1000);
     CHECK(docs && sub);
     CHECK(ext4_rename(ban, "f5", docs, "renamed5") == 0);
@@ -93,6 +97,9 @@ int main(int argc, char** argv) {
     char t[256]; long n = ext4_read(P("/home/banana/long"), 0, t, 255); CHECK(n == 150 && !memcmp(t, longt, 150));
     n = ext4_read(P("/home/banana/short"), 0, t, 255); CHECK(n == 15 && !memcmp(t, "/home/banana/f3", 15));
     CHECK(P("/home/banana/f2") == 0);
+    ext4_stat_t st; uint32_t type = 0;
+    CHECK(ext4_stat(P("/home/banana/fifo"), &st) == 0 && st.mode == (EXT4_S_IFIFO | 0600) && st.links == 2 && !st.size && !st.blocks);
+    CHECK(ext4_lookup(P("/home/banana"), "fifo-too", &type) == st.ino && type == EXT4_FT_FIFO);
     CHECK(P("/home/banana/many/file-with-a-longer-name-1999.txt") != 0);
     CHECK(P("/home/banana/many/file-with-a-longer-name-1998.txt") == 0);
     CHECK(ext4_flush() == 0);

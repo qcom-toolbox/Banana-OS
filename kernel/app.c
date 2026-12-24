@@ -783,12 +783,13 @@ static int fd_type(app_proc_t* p, int fd) {
 static kfile_t* g_held[TASK_MAX][HELD_MAX];
 static uint8_t  g_nheld[TASK_MAX];
 
-static kfile_t* hold(int fd) {
-    kfile_t* f = fd_ref(cur(), fd);
+/* f, a reference the caller has: let go by held_drop from here on */
+static kfile_t* held(kfile_t* f) {
     int pid = task_current_pid();
     if (f && pid >= 0 && pid < TASK_MAX && g_nheld[pid] < HELD_MAX) g_held[pid][g_nheld[pid]++] = f;
     return f;
 }
+static kfile_t* hold(int fd) { return held(fd_ref(cur(), fd)); }
 
 static void unhold(kfile_t** pf) {
     kfile_t* f = *pf;
@@ -889,6 +890,7 @@ static void fd_text(kfile_t* f, char* out, int cap) {
 #endif
     case KF_PIPE:
         if (f->is_sock) ksnprintf(out, (size_t)cap, "socket:[%u]", kf_ino(f));
+        else if (kfifo_file(f) >= 0) fs_file_path(kfifo_file(f), out, cap);
         else ksnprintf(out, (size_t)cap, "pipe:[%u]", kf_ino(f->in ? f->in : f->out));     /* (both ends say the same) */
         break;
     case KF_CONS: kstrlcpy(out, "/dev/console", (size_t)cap); break;
@@ -968,6 +970,7 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     return fd < 0 ? -24 : fd;
 }
 
+static int fifo_open(app_proc_t* p, int idx, int flags);
 static int a_open(const char* path, int flags) {
     app_proc_t* p = cur();
     if (!p || !path || !*path) return -1;
@@ -1000,8 +1003,14 @@ static int a_open(const char* path, int flags) {
     } else {
         uint32_t want = ((flags & BANANA_O_WRITE) || (flags & (BANANA_O_TRUNC | BANANA_O_APPEND)) ? 2u : 0u) |
                         (!flags || (flags & BANANA_O_READ) ? 4u : 0u);
-        if (!fs_access_entry(0, idx, want)) return -13;              /* EACCES */
-        if ((fs_file_mode(idx) & FS_S_IFMT) == FS_S_IFSOCK) return -6;   /* ENXIO: a socket is connected to */
+        uint32_t kind = fs_file_mode(idx) & FS_S_IFMT;
+        /* only its name (fstat: chmod and cp ask so): neither read nor written,
+         * a pipe is not opened - nobody waits, nobody has a reader */
+        int name = (flags & KF_O_PATH) && (kind == FS_S_IFSOCK || kind == FS_S_IFIFO);
+        if (!fs_access_entry(0, idx, name ? 0 : want)) return -13;   /* EACCES */
+        if (name) flags = KF_O_PATH;
+        else if (kind == FS_S_IFSOCK) return -6;                     /* ENXIO: a socket is connected to */
+        else if (kind == FS_S_IFIFO) return fifo_open(p, idx, flags);
         if ((flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE) && fs_write(idx, "", 0) != 0) return fs_perm_error() ? -13 : -1;
     }
     kfile_t* f = kfile_new(KF_FILE, (flags ? flags : BANANA_O_READ) & (KF_READ | KF_WRITE | KF_APPEND));
@@ -1235,6 +1244,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
 
 static long a_seek(int fd, long off, int whence) {
     HOLD(f, fd);
+    if (f && f->fifo) return -29;                      /* ESPIPE (its fstat works, as a file's) */
     if (!f || (f->type != KF_FILE && f->type != KF_MEM && f->type != KF_SHM)) return -1;
 #ifdef __x86_64__
     long size = f->type == KF_SHM ? (long)kshm_size(f->shm) : f->type == KF_MEM ? (long)f->mem_len : (long)fs_file_info(f->fidx)->size;
@@ -1483,14 +1493,28 @@ static int a_sock_listen(int fd, int backlog) {
     return s ? usock_listen(s, backlog) : -88;
 }
 
-#ifdef __x86_64__
 /* until a pipe or a named socket changed (generation gen: before looking) */
 static void unix_sleep(app_proc_t* p, uint32_t gen) {
     if (!p->daemon) kpipe_sleep(gen, 20);
     else if (kpipe_park(gen, 500) < 0) kpipe_sleep(gen, 500);
     breathe(p, 1);
 }
-#endif
+
+/* open() of a named pipe (file idx): over when its other side is open too
+ * (kernel/kfile.h), at once with KF_NONBLOCK in flags (mlibc passes it) */
+static int fifo_open(app_proc_t* p, int idx, int flags) {
+    kfile_t* k;
+    int rc = kfifo_open(idx, (flags & (KF_READ | KF_WRITE) ? flags : KF_READ) & (KF_READ | KF_WRITE | KF_NONBLOCK), &k);
+    if (rc) return rc;
+    __attribute__((cleanup(unhold))) kfile_t* f = held(k);
+    while (!(f->flags & KF_NONBLOCK)) {
+        uint32_t gen = kpipe_generation();
+        if (kfifo_met(f)) break;
+        if (sig_waiting(p)) return -4;                  /* EINTR */
+        unix_sleep(p, gen);
+    }
+    return fd_install(p, kfile_ref(f), 0, 0);
+}
 
 static int a_sock_accept(int fd, void* sa, int* len) {
     app_proc_t* p = cur();
@@ -1719,7 +1743,7 @@ static int a_sock_opt(int fd, int set, int level, int name, void* val, int* len)
 #ifdef __x86_64__
     if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len)) ? -14 : kunix_opt(h, set, level, name, val, len);
 #endif
-    if (!s) return -88;
+    if (!s) return h ? -88 : -9;                       /* ENOTSOCK, EBADF */
     if (!len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len))) return -14;
     return usock_opt(s, set, level, name, val, len);
 }
@@ -1730,7 +1754,7 @@ static int a_sock_name(int fd, int peer, void* sa, int* len) {
 #ifdef __x86_64__
     if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len)) ? -14 : kunix_name(h, peer, sa, len);
 #endif
-    if (!s) return -88;
+    if (!s) return h ? -88 : -9;                       /* ENOTSOCK, EBADF */
     if (!len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len))) return -14;
     return usock_name(s, peer, sa, len);
 }
@@ -1933,6 +1957,9 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
     return 0;
 }
 
+/* the file a description is open on: its own, or a named pipe's; -1 none */
+static int kf_fidx(const kfile_t* h) { return h->type == KF_FILE ? h->fidx : kfifo_file(h); }
+
 static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     if (!u || !uok(u, sizeof(*u))) return -14;
     HOLD(h, fd);
@@ -1959,16 +1986,16 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
         ustat_fill(u, &ds);
         return 0;
     }
-    if (h->type != KF_FILE) return -9;
-    fs_file_t* ff = fs_file_info(h->fidx);
+    int fidx = kf_fidx(h);
+    fs_file_t* ff = fidx >= 0 ? fs_file_info(fidx) : NULL;
     if (!ff) return -9;
     fs_stat_t st;
     memset(&st, 0, sizeof(st));
-    st.index = h->fidx;
-    st.nlink = fs_nlink(h->fidx);
-    st.ino = h->fidx;
-    for (int j = ff->lnext; j >= 0 && j != h->fidx; j = fs_file_info(j)->lnext) if (j < st.ino) st.ino = j;
-    st.mode = fs_file_mode(h->fidx);
+    st.index = fidx;
+    st.nlink = fs_nlink(fidx);
+    st.ino = fidx;
+    for (int j = ff->lnext; j >= 0 && j != fidx; j = fs_file_info(j)->lnext) if (j < st.ino) st.ino = j;
+    st.mode = fs_file_mode(fidx);
     st.uid = ff->uid;
     st.gid = ff->gid;
     st.size = ff->size;
@@ -2065,6 +2092,9 @@ static void alarm_entry(void) {
  * was left and its interval (microseconds) */
 static int a_proc_alarm(int sig, long long value_us, long long interval_us, long long* old) {
     app_proc_t* p = cur();
+    /* no signal, sig -1: the time (UTC) in ns, in old[0] - one clock for all
+     * programs (mlibc's clock_gettime; systems before this one: EINVAL) */
+    if (sig == -1 && old) { old[0] = (long long)rtc_now_utc_ns(); old[1] = 0; return old[0] ? 0 : -5; }
     if (!p || sig < 1 || sig > 64 || value_us < -1 || interval_us < 0) return -22;
     uint32_t now = timer_ms();
     if (old) {
@@ -2115,7 +2145,7 @@ static int a_fs_unlink(const char* path, int dir) {
         if (!*leaf || !strcmp(leaf, ".")) return *leaf ? -22 : -16;       /* EINVAL, EBUSY (/) */
         int d[1], f[1];
         if (fs_list_dirs(path, d, 1) > 0 || fs_list_files(path, f, 1) > 0) return -39;   /* ENOTEMPTY */
-        fs_delete(path, 1);
+        return fs_rmdir(path);
     } else {
         if (st.is_dir) return -21;                                        /* EISDIR */
         if (n < whole) return -20;                                        /* ("file/") */
@@ -2249,8 +2279,15 @@ static int dir_seek(kfile_t* f, long long to) {
 }
 
 /* what: 1 mode, 2 owner and group, 3 and 4 times, 5 length; of a folder, 6:
- * its next entries, into the buffer a of b bytes, 7: back to the place a */
+ * its next entries, into the buffer a of b bytes, 7: back to the place a;
+ * of no descriptor (-1), 8: a named pipe made, its path a, its mode b (mkfifo) */
 static int a_fs_fdattr(int fd, int what, long long a, long long b) {
+    if (fd == -1 && what == 8) {
+        const char* path = (const char*)(uintptr_t)a;
+        if (!path || !ustr(path)) return -14;
+        int rc = fs_mkfifo(path, (uint32_t)b & 07777u);
+        return rc == -2 ? not_there(path, -2) : rc;
+    }
     HOLD(h, fd);
     if (h && h->type == KF_DIR && what == 6) return dir_entries(h, (char*)(uintptr_t)a, b);
     if (h && h->type == KF_DIR && what == 7) return dir_seek(h, a);
@@ -2261,13 +2298,14 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
         return kshm_resize(h->shm, (uint64_t)a);
     }
 #endif
-    if (!h || h->type != KF_FILE) return -9;
-    if (what == 1) return fs_file_setattr(h->fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
-    if (what == 2) return fs_file_setattr(h->fidx, ~0u, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b) == 0 ? 0 : -1;
-    if (what == 3) { fs_file_utime(h->fidx, ~0u, a < 0 ? rtc_now() : (uint32_t)a); return 0; }
-    if (what == 4) { fs_file_utime(h->fidx, utime_of(a), utime_of(b)); return 0; }
+    int fidx = h ? kf_fidx(h) : -1;
+    if (fidx < 0) return -9;
+    if (what == 1) return fs_file_setattr(fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
+    if (what == 2) return fs_file_setattr(fidx, ~0u, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b) == 0 ? 0 : -1;
+    if (what == 3) { fs_file_utime(fidx, ~0u, a < 0 ? rtc_now() : (uint32_t)a); return 0; }
+    if (what == 4) { fs_file_utime(fidx, utime_of(a), utime_of(b)); return 0; }
     if (what == 5) {                                                      /* ftruncate: the length a */
-        if (!(h->flags & KF_WRITE)) return -22;                           /* EINVAL (Linux's) */
+        if (!(h->flags & KF_WRITE) || h->fifo) return -22;                /* EINVAL (Linux's) */
         if (a < 0 || a > 0xFFFFFFFFll) return a < 0 ? -22 : -27;          /* EFBIG */
         return fs_truncate_opened(h->fidx, (uint32_t)a) == 0 ? 0 : -5;    /* EIO */
     }
@@ -2327,7 +2365,7 @@ static int a_readdir(const char* path, int index, banana_dirent_t* ent) {
 static int a_getcwd(char* buf, int size) {
     if (!buf || size <= 0) return -1;
     fs_cwd_path(buf, size);
-    return 0;
+    return buf[0] ? 0 : -2;                                               /* (ENOENT: it was deleted) */
 }
 
 static int a_chdir(const char* path) {
@@ -4654,6 +4692,7 @@ static void spec_init(void) {
     LOCAL(win_update, LOCAL_YES);         /* (syscall_here: the copy only, under winsrv.c's lock) */
     LOCAL(win_event, LOCAL_YES);        /* (syscall_here: the queue under that lock; a resize: the boot core) */
     LOCAL(time_utc, LOCAL_YES);         /* (syscall_here: the cached reading; a CMOS read: the boot core) */
+    LOCAL(proc_alarm, LOCAL_YES);       /* (syscall_here: the time, likewise; a timer: the boot core) */
     LOCAL(read, LOCAL_YES);               /* (pipe_here: a pipe, at once; anything else: home) */
     LOCAL(write, LOCAL_YES);
     LOCAL(fs_ustat, LOCAL_YES);           /* (fs_here: what the file tree has in memory; anything else: home) */
@@ -5261,7 +5300,7 @@ static int syscall_here(sysframe_t* r) {
  * home */
 static int drop_here(kfile_t* f) {
     /* (a socket pair's last end may close descriptors in flight - any kind: home) */
-    if ((f->type == KF_PIPE && !f->is_sock) || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR) return 1;
+    if ((f->type == KF_PIPE && !f->is_sock && !f->fifo) || f->type == KF_DEV || f->type == KF_MEM || f->type == KF_DIR) return 1;
     for (;;) {
         int n = f->refs;
         if (n <= 1) return 0;
@@ -5551,6 +5590,15 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         const fs_cred_t* oc = fs_cred_swap(&p->cred);    /* (ustat_fill: a FAT stick's owner is the caller) */
         ustat_fill(u, &st);
         fs_cred_swap(oc);
+        r->rax = 0;
+        return 1;
+    }
+    if (slot == API_SLOT(proc_alarm)) {                              /* (the time, as a_proc_alarm; a timer: home) */
+        uint64_t t;
+        long long* out = (long long*)(uintptr_t)a[3];
+        if ((int)a[0] != -1 || !out || !rtc_now_utc_ns_cached(&t)) return 0;
+        out[0] = (long long)t;
+        out[1] = 0;
         r->rax = 0;
         return 1;
     }

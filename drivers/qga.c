@@ -279,11 +279,11 @@ static void handle(const char* o, uint32_t len) {
         put("}}");
         send_out();
     } else if (strcmp(cmd, "guest-get-time") == 0) {
-        putf("{\"return\":%llu}", (unsigned long long)rtc_now_utc() * 1000000000ull);
+        putf("{\"return\":%llu}", (unsigned long long)rtc_now_utc_ns());
         send_out();
     } else if (strcmp(cmd, "guest-set-time") == 0) {
         /* no time: "set the clock from the hardware clock" - it already is */
-        if (get_num(o, len, "time", &n) && rtc_set_utc((uint32_t)((uint64_t)n / 1000000000ull)) != 0) {
+        if (get_num(o, len, "time", &n) && rtc_set_utc_ns((uint64_t)n) != 0) {
             error_reply("InvalidParameter", "the time is outside what the clock holds (2000-2099)");
             return;
         }

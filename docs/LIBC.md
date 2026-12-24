@@ -104,7 +104,7 @@ way the SDK links an app.
   - `files.cpp`: folders read (`readdir`, `.` and `..` added), pread /
     pwrite, dup, fcntl (`F_DUPFD`, flags; no locks between processes), pipes,
     terminal ioctls and termios, the working folder, mkdir, rmdir, unlink,
-    rename, symbolic and hard links, chmod, chown, access, ftruncate,
+    rename, symbolic and hard links, named pipes, chmod, chown, access, ftruncate,
     utimensat, umask - the `*at` forms through the folder descriptor's path;
   - `process.cpp`: fork, execve, waitpid, kill, the process ids and groups,
     the user and group ids (`proc_cred`), the host name (`/etc/hostname`),
@@ -289,6 +289,18 @@ way the SDK links an app.
     `open("x", O_CREAT | O_WRONLY, 0400)` can be written to, as `cp` and git do.
   On a system without these (before December 23, 2026) the two parts are
   skipped and the older ways used.
+  - Text that ends in the middle of a character: `mbtowc` said 1, as if it
+    were one; writing with the state of such a read (`wcrtomb`,
+    `wcsrtombs`) and `wcsrtombs` into too small a buffer stopped the
+    program.
+- **Semaphores and robust mutexes between processes** (`test/same.c shared`):
+  `sem_init` with `pshared`, in memory from `memfd_create`, and
+  `pthread_mutexattr_setrobust`: who takes the mutex of a thread or a process
+  that ended holding it gets `EOWNERDEAD`, also a killed one, within 0.1 s
+  (`generic/threads.cpp`: the kernel has no list of them, who waits looks
+  whether the owner's process is still there; a program that replaces itself
+  with `exec` while it holds one keeps it). `sem_open` stays `ENOSYS`: it
+  needs shared memory with a name (`shm_open`), which the system has not.
 - **A thread made with the system's own call** (`__banana->thread_create`, as
   apps do) gets mlibc's record of a thread too: without it `errno` in such a
   thread stopped the program.

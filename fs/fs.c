@@ -30,7 +30,8 @@ static int        g_dfree = 1, g_ffree;    /* no free entry below these */
 #define FHASH 65536
 static int32_t g_dhash[DHASH], g_fhash[FHASH];
 
-/* the current folder: each task's own (kernel/task.c) */
+/* the current folder: each task's own (kernel/task.c); -1: it was deleted -
+ * a path from there leads nowhere (ENOENT), one from / does as always */
 #define cwd (*task_cwd_slot())
 static int       home_dir = 0;   /* dir index of /home/banana */
 
@@ -412,6 +413,7 @@ static void links_sync(int i) {
         d->mode = s->mode;
         d->uid = s->uid;
         d->gid = s->gid;
+        d->sock = s->sock;
     }
 }
 
@@ -505,6 +507,7 @@ static int dir_writable(int d) {
 }
 
 static int file_writable(int i) {
+    if ((F(i).mode & FS_S_IFMT) == FS_S_IFIFO) return 0;    /* (nothing is ever in a named pipe's file) */
     const fs_cred_t* c = cred();
     if (c && F(i).mnt && searchable(c, F(i).parent_dir)) return 1;
     if (!c ? (fmode(i) & 0200u) != 0 : (searchable(c, F(i).parent_dir) && allowed(c, fmode(i), F(i).uid, F(i).gid, 2))) return 1;
@@ -630,6 +633,7 @@ static void dir_changed(int d) {
 static void free_dir(int i) {
     dir_changed(D(i).parent_dir);
     unlink_dir(i);
+    task_folder_gone(i);                            /* (its entry becomes another folder's) */
     D(i).used = 0;
     D(i).mnt = 0;
     D(i).node = 0;
@@ -1052,6 +1056,7 @@ static int resolve_dir_at(int start, const char* path, int depth) {
     int cur = (path && path[0] == '/') ? 0 : start;
     const char* p = path ? path : "";
     char comp[FS_NAME_LEN];
+    if (cur < 0) return -1;                         /* (the current folder, deleted) */
     while (next_component(&p, comp, sizeof(comp))) {
         if (!apply_component(&cur, comp, depth)) return -1;
     }
@@ -1071,6 +1076,7 @@ static int resolve_parent_leaf_at(int start, const char* path, char* leaf, int l
     char comp[FS_NAME_LEN];
     char pending[FS_NAME_LEN];
     int have = 0;
+    if (cur < 0) return -1;
 
     while (next_component(&p, comp, sizeof(comp))) {
         if (have) {
@@ -1228,6 +1234,7 @@ int fs_mkdir_p(const char* path) {
     g_perm_err = 0;
 
     int cur = (p[0] == '/') ? 0 : cwd;
+    if (cur < 0) return -1;
     const char* q = p;
     char comp[FS_NAME_LEN];
 
@@ -1258,7 +1265,7 @@ int fs_find_dir(const char* path) {
 /* "drwxr-xr-x" */
 static void mode_string(uint32_t mode, char out[11]) {
     uint32_t t = mode & FS_S_IFMT;
-    out[0] = t == FS_S_IFDIR ? 'd' : t == FS_S_IFLNK ? 'l' : t == FS_S_IFSOCK ? 's' : '-';
+    out[0] = t == FS_S_IFDIR ? 'd' : t == FS_S_IFLNK ? 'l' : t == FS_S_IFSOCK ? 's' : t == FS_S_IFIFO ? 'p' : '-';
     static const char RWX[] = "rwxrwxrwx";
     for (int k = 0; k < 9; k++) out[1 + k] = (mode & (0400u >> k)) ? RWX[k] : '-';
     if (mode & 04000u) out[3] = (mode & 0100u) ? 's' : 'S';
@@ -1495,6 +1502,21 @@ void fs_delete(const char* path, int recursive) {
     terminal_writeln(path);
 }
 
+/* rmdir(): an empty folder deleted, also one that tasks are in (they are in
+ * none then: see cwd). 0 or -errno */
+int fs_rmdir(const char* path) {
+    touched();
+    char p[FS_PATH_LEN];
+    expand_tilde(path, p, sizeof(p));
+    g_io_err = g_perm_err = 0;
+    int d = resolve_dir(p);
+    if (d < 0) return -2;
+    if (d == 0 || d == home_dir || has_mount_inside(d)) return -16;   /* EBUSY */
+    populate(d);
+    if (D(d).kid_file >= 0 || D(d).kid_dir >= 0) return -39;          /* ENOTEMPTY */
+    return delete_dir_recursive(d) == 0 ? 0 : g_perm_err ? -13 : -5;
+}
+
 /* Resolves a cp/mv destination: if it names an existing directory, the
  * target is <that dir>/<basename>; otherwise it's used as a literal path. */
 static int resolve_target(const char* dst, const char* basename,
@@ -1657,7 +1679,7 @@ int fs_rename(const char* src, const char* dst) {
         if (dd >= 0) {
             populate(dd);
             if (D(dd).kid_file >= 0 || D(dd).kid_dir >= 0) return -39;  /* ENOTEMPTY */
-            if (dd == cwd || has_mount_inside(dd)) return -16;
+            if (has_mount_inside(dd)) return -16;
             if (!may_unlink(sp, D(sd).uid)) return -13;
             if (delete_dir_recursive(dd) != 0) return g_perm_err ? -13 : -5;
         }
@@ -1712,6 +1734,7 @@ static void dir_abs_path(int idx, char* buf, int buflen) {
 }
 
 void fs_cwd_path(char* buf, int buflen) {
+    if (cwd < 0) { k_strcpy(buf, "", buflen); return; }
     dir_abs_path(cwd, buf, buflen);
 }
 
@@ -1778,7 +1801,7 @@ void fs_pwd(void) {
 }
 
 const char* fs_cwd_name(void) {
-    return D(cwd).name;
+    return cwd < 0 ? "" : D(cwd).name;
 }
 
 uint32_t fs_used_files(void) {
@@ -2412,7 +2435,7 @@ void fs_set_meta(int is_dir, int idx, uint32_t mode, uint32_t uid, uint32_t gid,
     } else {
         if (idx < 0 || idx >= g_fslots) return;
         uint32_t t = mode & FS_S_IFMT;
-        F(idx).mode = (t == FS_S_IFLNK ? FS_S_IFLNK : FS_S_IFREG) | (mode & 07777u);
+        F(idx).mode = (t == FS_S_IFLNK || t == FS_S_IFIFO ? t : FS_S_IFREG) | (mode & 07777u);
         F(idx).uid = uid;
         F(idx).gid = gid;
         F(idx).atime = atime;
@@ -2431,6 +2454,38 @@ int fs_mksocket(const char* path, uint32_t perms, uint32_t id) {
     return i;
 }
 
+int fs_mkfifo(const char* path, uint32_t perms) {
+    char p[FS_PATH_LEN], leaf[FS_NAME_LEN];
+    expand_tilde(path, p, sizeof(p));
+    g_io_err = g_perm_err = 0;
+    int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
+    if (parent < 0 || !leaf[0]) return -2;
+    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (wants_dir(p)) return -2;
+    if (D(parent).mnt || (g_sys.used && !g_sys.ops->mkfifo)) return -1;
+    if (!dir_writable(parent)) return -13;
+    const fs_cred_t* c = cred();
+    uint32_t node = 0, uid = c ? c->uid : D(parent).uid;
+    uint32_t gid = c && !(dmode(parent) & 02000u) ? c->gid : D(parent).gid;
+    if (g_sys.used && g_sys.ops->mkfifo(g_sys.ctx, D(parent).node, leaf, perms, uid, gid, &node) != 0) { g_io_err = 1; return -5; }
+    touched();
+    int i = g_sys.used ? fs_mount_add_file(0, parent, leaf, node, 0) : create_file_in(parent, leaf);
+    if (i < 0) return -12;
+    F(i).mode = FS_S_IFIFO | (perms & 07777u);
+    F(i).uid = uid;
+    F(i).gid = gid;
+    F(i).mtime = F(i).ctime = F(i).atime = rtc_now();
+    F(i).data_gen = g_fs_gen;
+    dir_changed(parent);
+    return 0;
+}
+
+void fs_socket_mark(int idx, uint32_t id) {
+    F(idx).sock = id;
+    links_sync(idx);
+    fs_pin(idx);
+}
+
 uint32_t fs_socket_id(int idx) {
     return idx >= 0 && idx < g_fslots && F(idx).used ? F(idx).sock : 0;
 }
@@ -2438,6 +2493,7 @@ uint32_t fs_socket_id(int idx) {
 void fs_socket_gone(int idx, uint32_t id) {
     if (!id || fs_socket_id(idx) != id) return;      /* (deleted: the entry may be another file's by now) */
     F(idx).sock = 0;
+    links_sync(idx);
     fs_unpin(idx);
 }
 
@@ -2801,10 +2857,10 @@ static int is_mount_point(int d) {
 }
 
 /* nothing under folder d in use: no file open, pinned or being read, the
- * current or home folder not in it, no mount, all of it idle */
+ * home folder or a task's current one not in it, no mount, all of it idle */
 static int cold(int d, uint32_t now, uint32_t idle, int depth) {
-    if (depth > 64 || d == cwd || d == home_dir || D(d).mnt || D(d).reader || is_mount_point(d)) return 0;
-    if (now - D(d).last_use < idle) return 0;
+    if (depth > 64 || d == home_dir || D(d).mnt || D(d).reader || is_mount_point(d)) return 0;
+    if (now - D(d).last_use < idle || task_in_folder(d)) return 0;
     for (int i = D(d).kid_file; i >= 0; i = F(i).sib) {
         fs_file_t* f = &F(i);
         if (f->pins || f->loading || now - f->last_use < idle) return 0;

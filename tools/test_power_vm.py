@@ -117,7 +117,9 @@ def power(v):
     v.expect('shutdown -x', r'usage', r'rc-2')
     v.expect('echo nonsense > /proc/power', r'Invalid argument', r'rc-1')
     v.expect('adduser --no-password bob | tail -1', r'uid 1001')
-    v.expect("doas su bob -c 'reboot'", r'not permitted', r'rc-1')
+    for c in ('reboot', 'shutdown now', 'poweroff'):
+        out = v.cmd(f"doas su bob -c '{c}'")
+        v.check(f'another user: {c} refused, and not announced before', re.search(r'not permitted[^\n]*\n(.*\n)*rc-1', out) and not re.search(r'(Rebooting|Shutting down) now', out), out)
     v.expect("doas su bob -c 'echo off > /proc/power'", r'Permission denied', r'rc-1')
     v.expect('cat /proc/power', r'none')
     at = len(v.buf)

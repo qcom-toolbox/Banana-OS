@@ -307,9 +307,13 @@ int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
 	int fd, e = sysdep<Open>("/proc/clock", O_WRONLY, 0, &fd);
 	if (e)
 		return e == EACCES ? EPERM : e == ENOENT ? ENOSYS : e;
-	char b[40];
-	ssize_t n = snprintf(b, sizeof(b), "utc %lld", (long long)secs + (nanos >= 500000000L)), done;
+	char b[48];
+	ssize_t n = snprintf(b, sizeof(b), "utc %lld.%09ld", (long long)secs, nanos), done;
 	e = sysdep<Write>(fd, b, (size_t)n, &done);
+	if (e == EINVAL) {      // (older systems: whole seconds)
+		n = snprintf(b, sizeof(b), "utc %lld", (long long)secs + (nanos >= 500000000L));
+		e = sysdep<Write>(fd, b, (size_t)n, &done);
+	}
 	sysdep<Close>(fd);
 	return e == ERANGE ? EINVAL : e;
 }

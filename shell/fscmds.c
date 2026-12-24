@@ -185,13 +185,13 @@ static void cmd_stat(int argc, char** argv) {
         else
             ksnprintf(b, sizeof(b), "  File: %s", argv[i]);
         terminal_writeln(b);
-        const char* kind = st.is_dir ? "directory" : st.is_link ? "symbolic link" : st.size ? "regular file" : "regular empty file";
+        const char* kind = st.is_dir ? "directory" : st.is_link ? "symbolic link" : (st.mode & FS_S_IFMT) == FS_S_IFIFO ? "fifo" : st.size ? "regular file" : "regular empty file";
         ksnprintf(b, sizeof(b), "  Size: %-12u Blocks: %-8u IO Block: 4096   %s", st.size, (st.size + 511u) / 512u, kind);
         terminal_writeln(b);
         ksnprintf(b, sizeof(b), "Device: %s   Inode: %d", st.mnt ? fs_mount_point(st.mnt) : "/", st.index);
         terminal_writeln(b);
         uint32_t ty = st.mode & FS_S_IFMT;
-        perm[0] = ty == FS_S_IFDIR ? 'd' : ty == FS_S_IFLNK ? 'l' : '-';
+        perm[0] = ty == FS_S_IFDIR ? 'd' : ty == FS_S_IFLNK ? 'l' : ty == FS_S_IFSOCK ? 's' : ty == FS_S_IFIFO ? 'p' : '-';
         for (int k = 0; k < 9; k++) perm[1 + k] = (st.mode & (0400u >> k)) ? "rwxrwxrwx"[k] : '-';
         perm[10] = 0;
         ksnprintf(b, sizeof(b), "Access: (%04o/%s)  Uid: (%5u/%7s)   Gid: (%5u/%7s)", st.mode & 07777u, perm,

@@ -1075,6 +1075,25 @@ static void t_time(void) {
     rtc_set_utc(t0 + (t1 - t0 - 86400u));
     ksnprintf(note, sizeof(note), "%d s on", (int)(t1 - t0));
     report("the clock set by hand, and back", set == 0 && t1 - t0 >= 86400u && t1 - t0 <= 86401u, note);
+
+    /* as fine as the timer, never back - also where summer time begins: the
+     * chip keeps the local time, which jumps there */
+    uint64_t start = rtc_now_utc_ns(), up = timer_counter(), last = start, now = start;
+    int back = 0, same = 0, many = 0;
+    for (; timer_counter() - up < 5000000u; many++) { now = rtc_now_utc_ns(); back += now < last; same += now == last; last = now; }
+    int64_t off = (int64_t)(now - start) - (int64_t)(timer_counter() - up);
+    ksnprintf(note, sizeof(note), "%d readings in %u us: %d went back, %d the same", many, (uint32_t)((now - start) / 1000u), back, same);
+    report("the clock in nanoseconds: it goes on with the timer", !back && now > start && off > -5000000 && off < 5000000, note);
+    uint64_t summer = rtc_make_time(2026, 3, 29, 1, 0, 0) * 1000000000ull;
+    set = rtc_set_utc_ns(summer - 200000000ull);
+    uint32_t before = rtc_now();
+    timer_sleep_ms(400);
+    now = rtc_now_utc_ns();
+    uint32_t after = rtc_now();
+    rtc_set_utc_ns(start + (timer_counter() - up));
+    ksnprintf(note, sizeof(note), "%d ms after it", (int)((int64_t)(now - summer) / 1000000));
+    report("the clock where summer time begins: UTC goes on, the local time jumps", set == 0 && now > summer && now - summer < 5000000000ull &&
+           before == rtc_make_time(2026, 3, 29, 1, 59, 59) && after >= rtc_make_time(2026, 3, 29, 3, 0, 0) && after < rtc_make_time(2026, 3, 29, 3, 0, 5), note);
     char err[96];
     int r1 = date_set_text("30/02/2026", NULL, err, sizeof(err)), r2 = date_set_text(NULL, "25:00", err, sizeof(err));
     report("dates and times that do not exist are refused", r1 != 0 && r2 != 0, "");

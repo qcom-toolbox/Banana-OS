@@ -883,9 +883,167 @@ static void do_folders(void) {
 	chdir("/tmp"); system("rm -rf same.d");
 }
 
+/* named pipes: who waits for whom, several writers, the end, what poll says */
+#define Y(x) (errno = 0, printf(" " #x "=%s", why((long)(x))))
+static int ready(int fd, int ev) { struct pollfd p = { fd, (short)ev, 0 }; poll(&p, 1, 0); return p.revents; }
+static long since(const struct timespec *t) { struct timespec n; clock_gettime(CLOCK_MONOTONIC, &n); return (n.tv_sec - t->tv_sec) * 1000 + (n.tv_nsec - t->tv_nsec) / 1000000; }
+static volatile sig_atomic_t rang;
+static void ring(int s) { rang = s; }
+static void do_fifo(void) {
+	static const char F[] = "/tmp/same.fifo";
+	char b[64] = ""; struct stat st, fs; struct timespec t; int r, w, w2, ws, i; pid_t k;
+	unlink(F);
+	if (mkfifo(F, 0640) && errno == ENOSYS) { puts("old system"); return; }
+	stat(F, &st); printf("fifo: %o size %d;", st.st_mode, (int)st.st_size);
+	Y(mkfifo(F, 0600)); Y(mknod("/tmp/same.fifo2", S_IFIFO | 0600, 0)); Y(mknod("/tmp/same.fifo3", S_IFREG | 0600, 0)); Y(mkfifo("/tmp/nothere/x", 0600)); Y(mkfifo("/tmp", 0600));
+	printf(" %d", lstat("/tmp/same.fifo2", &fs) == 0 && S_ISFIFO(fs.st_mode) && lstat("/tmp/same.fifo3", &fs) == 0 && S_ISREG(fs.st_mode)); unlink("/tmp/same.fifo2"); unlink("/tmp/same.fifo3");
+	printf("\nopen:"); Y(r = open(F, O_PATH)); printf(" %d %d;", fstat(r, &fs) == 0 && S_ISFIFO(fs.st_mode), (int)read(r, b, 9)); Y(shut(open(F, O_WRONLY | O_NONBLOCK))); close(r); Y(fchmodat(AT_FDCWD, F, 0620, 0)); stat(F, &fs); printf(" %o", fs.st_mode); Y(shut(open(F, O_WRONLY | O_NONBLOCK))); Y(r = open(F, O_RDONLY | O_NONBLOCK)); printf(" poll %x read %d", ready(r, POLLIN), (int)read(r, b, 9));
+	Y(w = open(F, O_WRONLY | O_NONBLOCK)); printf(" poll %x", ready(r, POLLIN)); Y(read(r, b, 9)); Y(w2 = open(F, O_WRONLY));
+	fstat(w, &fs); printf(" same file %d %o", fs.st_ino == st.st_ino && fs.st_dev == st.st_dev, fs.st_mode); Y(lseek(w, 0, SEEK_CUR)); Y(ftruncate(w, 0)); Y(fchmod(w, 0600)); stat(F, &fs); printf(" %o", fs.st_mode);
+	i = (int)(write(w, "one", 3) + write(w2, "two", 3)); printf("\nio: %d poll %x;", i, ready(r, POLLIN)); i = (int)read(r, b, 60); printf(" %d %.6s", i, b);
+	close(w); Y(read(r, b, 9)); close(w2); printf(" the end: poll %x read %d;", ready(r, POLLIN), (int)read(r, b, 9));
+	w = open(F, O_WRONLY); printf(" again: poll %x", ready(r, POLLIN)); i = (int)write(w, "left", 4); close(r);
+	signal(SIGPIPE, ring); rang = 0; Y(write(w, "x", 1)); printf(" signal %d poll %x", rang, ready(w, POLLOUT)); signal(SIGPIPE, SIG_DFL);
+	r = open(F, O_RDONLY); i = (int)read(r, b, 9); printf(" kept %d %.4s;", i, b); i = (int)write(w, "gone", 4); close(w); close(r);
+	r = open(F, O_RDWR); fcntl(r, F_SETFL, O_NONBLOCK); Y(read(r, b, 9)); i = (int)write(r, "me", 2); printf(" both %d %d\n", i, (int)read(r, b, 9)); close(r);
+	/* an open that waits: for the reader, for the writer, and one a signal ends */
+	for (int side = 0; side < 2; side++) {
+		fflush(stdout);
+		if (!(k = fork())) { usleep(300000); int c = open(F, side ? O_RDONLY : O_WRONLY); char x[8] = ""; _exit(side ? (read(c, x, 8) == 5 && !strcmp(x, "hello") ? 3 : 1) : (write(c, "hello", 5) == 5 ? 3 : 1)); }
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		int c = open(F, side ? O_WRONLY : O_RDONLY); long ms = since(&t); memset(b, 0, 9);
+		i = side ? (int)write(c, "hello", 5) : (int)read(c, b, 9); waitpid(k, &ws, 0);
+		printf("waited for the %s: %d, %d %s, %d;", side ? "reader" : "writer", ms >= 100 && ms < 5000, i, b, WEXITSTATUS(ws)); close(c);
+	}
+	struct sigaction sa = { .sa_handler = ring }; sigaction(SIGALRM, &sa, NULL); rang = 0;
+	struct itimerval tv = { { 0, 100000 }, { 0, 100000 } }, off = { { 0, 0 }, { 0, 0 } }; setitimer(ITIMER_REAL, &tv, NULL);
+	errno = 0; i = open(F, O_RDONLY); int e = errno; setitimer(ITIMER_REAL, &off, NULL); printf(" a signal: %d %d %d\n", i, e == EINTR, rang == SIGALRM);
+	/* four writers at once: whole lines, all of them, then the end */
+	fflush(stdout);
+	for (i = 0; i < 4; i++) if (!fork()) { int c = open(F, O_WRONLY); char x[32]; for (int j = 0; j < 500; j++) { memset(x, 'a' + i, 31); x[31] = '\n'; if (write(c, x, 32) != 32) _exit(1); } _exit(0); }
+	FILE *f = fopen(F, "r"); int n = 0, bad = 0; r = open(F, O_WRONLY); char l[64];
+	while (n < 2000 && fgets(l, 64, f)) { n++; if (strlen(l) != 32 || strspn(l, (char[2]){ l[0], 0 }) != 31) bad++; }
+	for (i = 0; i < 4; i++) { wait(&ws); bad += ws != 0; }
+	close(r); printf("four writers: %d lines, %d bad, then %s\n", n, bad, fgets(l, 64, f) ? "more" : "the end"); fclose(f);
+	/* its name gone, what is open goes on; through a shell */
+	r = open(F, O_RDONLY | O_NONBLOCK); w = open(F, O_WRONLY); unlink(F); i = (int)write(w, "on", 2); memset(b, 0, 9); read(r, b, 9); fstat(r, &fs);
+	printf("deleted: %d %s %d;", i, b, S_ISFIFO(fs.st_mode)); close(r); close(w); fflush(stdout);
+	system("cd /tmp; mkfifo same.fifo; ls -l same.fifo | cut -c1-10; test -p same.fifo && echo is a pipe; (sleep 0.1; echo by the shell > same.fifo) & cat same.fifo; wait; rm same.fifo; ls same.fifo 2>/dev/null; mkfifo -m 604 same.fifo && stat -c '%a %F' same.fifo; rm same.fifo");
+}
+/* the folder one is in, deleted: nothing can be found or made from there */
+static void do_gone(void) {
+	static const char D[] = "/tmp/same.gone";
+	char b[256]; struct stat st; int p[2], ws; pid_t k;
+	mkdir(D, 0755); chdir(D);
+	if (rmdir(D) && errno == EBUSY) { puts("old system"); chdir("/tmp"); rmdir(D); return; }
+	printf("gone:"); Y(stat(D, &st)); Y(getcwd(b, sizeof b) ? 0 : -1); Y(shut(open("x", O_CREAT | O_WRONLY, 0600))); Y(mkdir("x", 0700)); Y(stat("x", &st)); Y(symlink("a", "x")); Y(link("/etc/passwd", "x"));
+	Y(rename("x", "y")); Y(rename("/etc", "x/y")); Y(unlink("x")); Y(chdir("x")); Y(realpath(".", b) ? 0 : -1); mkdir(D, 0755); Y(getcwd(b, sizeof b) ? 0 : -1); fflush(stdout);
+	if (!(k = fork())) { Y(getcwd(b, sizeof b) ? 0 : -1); chdir("/"); puts(getcwd(b, sizeof b) ? b : "?"); fflush(stdout); _exit(0); }
+	waitpid(k, &ws, 0); printf("back:"); Y(chdir(D)); Y(getcwd(b, sizeof b) ? strcmp(b, D) : -1); Y(rmdir("/tmp/same.gone/")); chdir("/tmp");
+	/* another process's: it does not find itself in a new folder instead */
+	mkdir(D, 0755); pipe(p); fflush(stdout);
+	if (!(k = fork())) { chdir(D); write(p[1], "a", 1); usleep(200000); Y(getcwd(b, sizeof b) ? 0 : -1); Y(shut(open("x", O_CREAT | O_WRONLY, 0600))); puts(""); fflush(stdout); _exit(0); }
+	read(p[0], b, 1); rmdir(D);
+	for (int i = 0; i < 3; i++) { snprintf(b, sizeof b, "/tmp/same.gone%d", i); mkdir(b, 0755); }
+	waitpid(k, &ws, 0); chdir("/tmp/same.gone1"); printf("replaced:"); Y(rename("/tmp/same.gone0", "/tmp/same.gone1")); Y(getcwd(b, sizeof b) ? 0 : -1); chdir("/tmp"); Y(rmdir("same.gone1")); Y(rmdir("same.gone2")); puts(""); fflush(stdout);
+	system("mkdir -p /tmp/same.gone/a/b; cd /tmp/same.gone/a; rm -rf /tmp/same.gone; echo rm $?; ls /tmp/same.gone 2>/dev/null; touch x 2>/dev/null || echo no touch; echo y 2>/dev/null > y || echo no y; cd /tmp && pwd");
+}
+/* text that ends in the middle of a character (e2 82 ac is a euro) */
+static void do_cut(void) {
+	static const char HALF[] = "\xe2\x82", E[] = "ab\xc3", BAD[] = "x\xc3\xa9y\xff" "z";
+	mbstate_t st; wchar_t c = 0, w[16]; char b[32]; const char *s; const wchar_t *ws; long n;
+#define Z memset(&st, 0, sizeof(st))
+#define R(x) (errno = 0, n = (long)(x), printf(" " #x "=%ld%s", n, n < 0 && errno == EILSEQ ? "!" : ""))
+	printf("read:"); Z; R(mbrtowc(&c, HALF, 2, &st)); R(mbsinit(&st)); R(mbrtowc(&c, "\xac", 1, &st)); printf(" %x", (int)c); R(mbrtowc(&c, "a", 0, &st)); R(mbrlen("a", 0, &st)); R(mbrlen("\xc3", 1, &st)); R(mbrlen("\xa9", 1, &st)); R(mbsinit(&st));
+	printf("\nand write with the same state:"); Z; mbrtowc(&c, HALF, 2, &st); R(wcrtomb(b, L'A', &st)); R(mbsinit(&st)); R(wcrtomb(b, 0, &st)); R(mbsinit(&st)); R(wcrtomb(b, L'A', &st));
+	Z; mbrtowc(&c, HALF, 2, &st); ws = L"h\u00e9llo"; R(wcsrtombs(b, &ws, 32, &st)); R(wcsrtombs(NULL, &ws, 0, &st)); R(wcsnrtombs(b, &ws, 3, 32, &st));
+	printf("\nno room:"); Z; ws = L"h\u00e9llo"; const wchar_t *w0 = ws; R(wcsrtombs(b, &ws, 2, &st)); printf(" at %d", (int)(ws - w0)); R(wcsrtombs(b, &ws, 3, &st)); printf(" at %d", (int)(ws - w0)); ws = w0; R(wcsnrtombs(b, &ws, 9, 2, &st)); printf(" at %d", (int)(ws - w0)); R(wcstombs(b, w0, 2));
+	printf("\nmbtowc:"); R(mbtowc(NULL, NULL, 0)); R(mbtowc(&c, "\xc3", 1)); R(mbtowc(&c, "\xa9", 1)); printf(" %x", (int)c); R(mbtowc(&c, HALF, 2)); R(mbtowc(NULL, NULL, 0)); R(mbtowc(&c, "\xc3\xa9", 2)); R(mbtowc(&c, "", 1)); R(mbtowc(&c, "\xff", 1));
+	printf("\nmblen:"); R(mblen(NULL, 0)); R(mblen("\xc3", 1)); R(mblen("\xc3\xa9", 2)); R(mblen(HALF, 3)); R(mblen("a", 1)); R(mblen("", 1)); R(mblen("a", 0));
+	printf("\nstrings:"); R(mbstowcs(w, E, 16)); R(mbstowcs(NULL, E, 0)); R(mbstowcs(w, E, 2));
+	Z; s = E; R(mbsrtowcs(w, &s, 16, &st)); printf(" at %d", (int)(s - E)); R(mbsinit(&st)); s = E; R(mbsrtowcs(NULL, &s, 0, &st)); printf(" at %d", (int)(s - E));
+	Z; s = BAD; R(mbsrtowcs(w, &s, 16, &st)); printf(" at %d", (int)(s - BAD)); Z; s = BAD; R(mbsnrtowcs(w, &s, 6, 16, &st)); printf(" at %d", (int)(s - BAD));
+	Z; s = E; R(mbsnrtowcs(w, &s, 3, 16, &st)); printf(" at %d", (int)(s - E)); R(mbsinit(&st)); R(mbrtowc(&c, "\xa9", 1, &st)); printf(" %x", (int)c); Z; s = E; R(mbsnrtowcs(NULL, &s, 3, 0, &st)); R(mbsinit(&st));
+	puts("");
+#undef R
+#undef Z
+}
+/* semaphores and robust mutexes in memory that processes share */
+static struct shared { sem_t a, b, c; pthread_mutex_t m; pthread_cond_t cond; int n; } *sh;
+static int shfd = -1;
+static void *map_shared(void) { return mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shfd, 0); }
+/* (a child maps it itself: on Banana OS it has the descriptor, not the mapping) */
+static pid_t fork_shared(void) { pid_t k = fork(); if (!k && (sh = map_shared()) == MAP_FAILED) _exit(99); return k; }
+static void lock_new(int type) {
+	pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_SHARED); pthread_mutexattr_settype(&a, type);
+	int r = pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST); memset(&sh->m, 0, sizeof(sh->m)); if (r || (r = pthread_mutex_init(&sh->m, &a))) printf(" robust: %d", r);
+	pthread_mutexattr_destroy(&a);
+}
+static const char *lk(int e) { return !e ? "ok" : e == EOWNERDEAD ? "EOWNERDEAD" : e == ENOTRECOVERABLE ? "ENOTRECOVERABLE" : e == EBUSY ? "EBUSY" : e == EPERM ? "EPERM" : e == EDEADLK ? "EDEADLK" : e == ETIMEDOUT ? "ETIMEDOUT" : e == EINVAL ? "EINVAL" : strerror(e); }
+#define K(x) printf(" " #x "=%s", lk(pthread_mutex_##x))
+static void *holds(void *p) { pthread_mutex_lock(&sh->m); sem_post(&sh->a); usleep((long)p); return NULL; }
+/* a child that takes the mutex, says so and ends so many us later, still holding it */
+static pid_t holder(int us, int sig) { fflush(stdout); pid_t k = fork_shared(); if (!k) { holds((void *)(long)us); if (sig) kill(getpid(), sig); _exit(0); } sem_wait(&sh->a); return k; }
+static struct timespec in_ms(int ms) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_nsec += ms % 1000 * 1000000l; t.tv_sec += ms / 1000 + t.tv_nsec / 1000000000l; t.tv_nsec %= 1000000000l; return t; }
+static void do_shared(void) {
+	int i, v = -1, ws; pid_t k; struct timespec t; pthread_t th; pthread_mutexattr_t a;
+	shfd = memfd_create("same", MFD_CLOEXEC);
+	if (shfd < 0 || ftruncate(shfd, 4096) || (sh = map_shared()) == MAP_FAILED) { puts("old system"); return; }
+#define E(x) (errno = 0, printf(" " #x "=%s", (x) == 0 ? "ok" : errno == EAGAIN ? "EAGAIN" : errno == EOVERFLOW ? "EOVERFLOW" : lk(errno)))
+	printf("semaphores:"); E(sem_init(&sh->a, 1, 0)); E(sem_init(&sh->b, 1, 0)); E(sem_init(&sh->c, 1, 1)); E(sem_init(&sh->b, 1, 0x80000000u)); fflush(stdout);
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	if (!(k = fork_shared())) { for (i = 0; i < 300; i++) { sem_wait(&sh->a); sh->n++; sem_post(&sh->b); } _exit(0); }
+	for (i = 0; i < 300; i++) { v = sh->n; sem_post(&sh->a); sem_wait(&sh->b); if (sh->n != v + 1) break; }
+	waitpid(k, &ws, 0); printf(" there and back %d %d", i, since(&t) < 20000); fflush(stdout); sh->n = 0;
+	for (i = 0; i < 4; i++) if (!fork_shared()) { for (int j = 0; j < 2000; j++) { sem_wait(&sh->c); sh->n++; sem_post(&sh->c); } _exit(0); }
+	while (wait(&ws) > 0) ;
+	printf(" four at once %d\n", sh->n);
+	t = in_ms(50); E(sem_timedwait(&sh->a, &t)); E(sem_trywait(&sh->a)); E(sem_post(&sh->a)); sem_getvalue(&sh->a, &v); printf(" %d", v); E(sem_trywait(&sh->a)); E(sem_trywait(&sh->a)); fflush(stdout);
+	if (!(k = fork_shared())) { usleep(100000); sem_post(&sh->a); _exit(0); }
+	t = in_ms(10000); E(sem_timedwait(&sh->a, &t)); waitpid(k, &ws, 0); sem_init(&sh->b, 1, SEM_VALUE_MAX); E(sem_post(&sh->b)); E(sem_destroy(&sh->b)); puts("");
+
+	pthread_mutexattr_init(&a); pthread_mutexattr_getrobust(&a, &v); printf("robust: %d", v); printf(" %s", lk(pthread_mutexattr_setrobust(&a, 5))); printf(" %s", lk(pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST))); pthread_mutexattr_getrobust(&a, &v); printf(" %d", v); pthread_mutexattr_destroy(&a);
+	lock_new(PTHREAD_MUTEX_NORMAL); K(lock(&sh->m)); K(consistent(&sh->m)); fflush(stdout);
+	if (!(k = fork_shared())) { t = in_ms(50); K(trylock(&sh->m)); K(timedlock(&sh->m, &t)); K(unlock(&sh->m)); fflush(stdout); _exit(0); }
+	waitpid(k, &ws, 0); K(unlock(&sh->m)); K(unlock(&sh->m));
+	/* its owner ended, and nobody has waited for that process yet */
+	printf("\nended:"); k = holder(0, 0); usleep(200000); K(trylock(&sh->m)); K(consistent(&sh->m)); K(consistent(&sh->m)); K(unlock(&sh->m)); K(lock(&sh->m)); K(unlock(&sh->m)); waitpid(k, &ws, 0);
+	k = holder(0, 0); waitpid(k, &ws, 0); K(lock(&sh->m)); K(consistent(&sh->m)); K(unlock(&sh->m));
+	printf("\nkilled while others wait:"); k = holder(300000, SIGKILL); K(trylock(&sh->m)); t = in_ms(50); K(timedlock(&sh->m, &t)); K(lock(&sh->m)); K(unlock(&sh->m)); K(lock(&sh->m)); waitpid(k, &ws, 0); fflush(stdout);
+	if (!(k = fork_shared())) { K(lock(&sh->m)); fflush(stdout); _exit(0); }
+	waitpid(k, &ws, 0); K(trylock(&sh->m)); K(destroy(&sh->m));
+	printf("\na thread:"); lock_new(PTHREAD_MUTEX_ERRORCHECK); pthread_create(&th, NULL, holds, (void *)100000l); sem_wait(&sh->a); K(trylock(&sh->m)); K(unlock(&sh->m)); K(lock(&sh->m)); K(lock(&sh->m)); pthread_join(th, NULL); K(consistent(&sh->m)); K(unlock(&sh->m)); K(unlock(&sh->m));
+	/* left by one that died after EOWNERDEAD: the same again for the next */
+	printf("\ntwice:"); lock_new(PTHREAD_MUTEX_RECURSIVE); waitpid(holder(0, 0), &ws, 0); fflush(stdout); if (!(k = fork_shared())) { K(lock(&sh->m)); K(lock(&sh->m)); fflush(stdout); _exit(0); }
+	waitpid(k, &ws, 0); K(lock(&sh->m)); K(lock(&sh->m)); K(consistent(&sh->m)); K(unlock(&sh->m)); K(unlock(&sh->m)); K(unlock(&sh->m));
+	/* a condition: the one that signals dies with the mutex */
+	pthread_condattr_t ca; pthread_condattr_init(&ca); pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED); pthread_cond_init(&sh->cond, &ca); fflush(stdout);
+	pthread_mutex_lock(&sh->m); if (!(k = fork_shared())) { pthread_mutex_lock(&sh->m); pthread_cond_signal(&sh->cond); usleep(100000); _exit(0); }
+	printf("\ncondition: %s", lk(pthread_cond_wait(&sh->cond, &sh->m))); K(consistent(&sh->m)); K(unlock(&sh->m)); waitpid(k, &ws, 0);
+	/* four processes, each ends now and then while it holds the mutex */
+	lock_new(PTHREAD_MUTEX_NORMAL); sh->n = 0; int died = 0; fflush(stdout);
+	for (i = 0; i < 12; i++) { if (!fork_shared()) for (int j = 0;; j++) { v = pthread_mutex_lock(&sh->m); if (v == EOWNERDEAD) pthread_mutex_consistent(&sh->m); else if (v) _exit(2); sh->n++; if (j == 99) _exit(0); pthread_mutex_unlock(&sh->m); } if (i >= 3) { wait(&ws); died += WEXITSTATUS(ws); } }
+	while (wait(&ws) > 0) died += WEXITSTATUS(ws);
+	printf("\ntwelve: %d %d", sh->n, died); K(lock(&sh->m)); puts("");
+	munmap(sh, 4096); close(shfd);
+#undef E
+}
+#undef K
+/* socket calls on what is no socket, or nothing */
+static void do_nosock(void) {
+	struct sockaddr_in a = { .sin_family = AF_INET }; socklen_t n = sizeof(a), l = sizeof(int); int v = 1, f = open("/dev/null", O_RDWR), t[] = { -1, 999, f };
+	unlink("/tmp/same.fifo"); if (mkfifo("/tmp/same.fifo", 0600) && errno == ENOSYS) { puts("old system"); return; }
+	unlink("/tmp/same.fifo");
+#define E(x) (errno = 0, printf(" %s", (x) == 0 ? "ok" : errno == EBADF ? "EBADF" : errno == ENOTSOCK ? "ENOTSOCK" : strerror(errno)))
+	for (int i = 0; i < 3; i++) { printf("no socket %d:", i); E(getsockopt(t[i], SOL_SOCKET, SO_TYPE, &v, &l)); E(setsockopt(t[i], SOL_SOCKET, SO_REUSEADDR, &v, l)); E(getsockname(t[i], (void *)&a, &n)); E(getpeername(t[i], (void *)&a, &n)); puts(""); }
+	close(f);
+#undef E
+}
+#undef Y
+
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock),
 };
 
 /* same [PART...]: these parts, or all */

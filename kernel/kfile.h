@@ -44,6 +44,7 @@
 #define KF_WRITE    0x02
 #define KF_APPEND   0x10
 #define KF_NONBLOCK 0x800  /* (Linux's O_NONBLOCK) */
+#define KF_O_PATH   0x200000   /* open() only (Linux's O_PATH): the name, not what is behind it */
 
 /* poll events (Linux's numbers) */
 #define KF_POLLIN   0x001
@@ -85,6 +86,8 @@ typedef struct kfile {
     struct kunix* ux;              /* KF_UNIX */
     kucred_t      peer;            /* a socket pair's end: who has the other (made it, connected, listened) */
     struct kuname* self_name, * peer_name;   /* ... and the two ends' addresses, NULL: none */
+    struct kfifo* fifo;            /* KF_PIPE: the named pipe it was opened from, NULL: none */
+    uint32_t      seen;            /* ... how often its other side had been opened by then */
 } kfile_t;
 
 kfile_t* kfile_new(int type, int flags);       /* one reference; NULL if out of memory */
@@ -98,6 +101,16 @@ int      kfile_count(void);                    /* descriptions open (tests) */
 int  kfile_pipe(kfile_t** r, kfile_t** w, int flags);
 /* a connected pair of stream sockets (AF_UNIX socketpair); 0, or -errno */
 int  kfile_socketpair(kfile_t** a, kfile_t** b, int flags);
+/* Named pipes (mkfifo; the file: fs_mkfifo). kfifo_open: file fidx opened
+ * (flags KF_READ, KF_WRITE, KF_NONBLOCK) - everyone who has it open shares one
+ * pipe, made for the first and gone with the last, and what was in it; 0, or
+ * -errno (-6 ENXIO: KF_NONBLOCK, to write only, and no reader). Without
+ * KF_NONBLOCK the open is over when kfifo_met says so: the other side is
+ * open, or was meanwhile. kfifo_file: its file (fs/fs.c's index), -1: deleted.
+ * On the boot core only (reads and writes are a pipe's: on any). */
+int  kfifo_open(int fidx, int flags, kfile_t** out);
+int  kfifo_met(kfile_t* f);
+int  kfifo_file(const kfile_t* f);
 /* f, a KF_UNIX, connected: it becomes the end of a pair that a is (a's one
  * reference is the caller's; a is no more) */
 void kfile_become(kfile_t* f, kfile_t* a);

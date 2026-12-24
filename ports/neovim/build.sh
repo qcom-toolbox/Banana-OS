@@ -116,13 +116,15 @@ fi
 # Patch libuv after CMake extracts it, including on a fresh build.
 python3 - "$SRC/cmake.deps/cmake/BuildLibuv.cmake" "$PORT_DIR/patch_libuv.py" <<'PY'
 from pathlib import Path
-import sys
+import re, sys
 p = Path(sys.argv[1])
 s = p.read_text()
-if "# Banana OS libuv compatibility" not in s:
-    s = s.replace("ExternalProject_Add(libuv",
-                  'ExternalProject_Add(libuv\n  # Banana OS libuv compatibility\n  PATCH_COMMAND python3 "' + sys.argv[2] + '" <SOURCE_DIR>', 1)
-    p.write_text(s)
+MARK = "\n  # Banana OS libuv compatibility\n  PATCH_COMMAND python3 "
+# (sources that were moved or copied: the path of before goes)
+n = re.sub(re.escape(MARK) + '"[^"\n]*" <SOURCE_DIR>', "", s)
+n = n.replace("ExternalProject_Add(libuv", "ExternalProject_Add(libuv" + MARK + '"' + sys.argv[2] + '" <SOURCE_DIR>', 1)
+if n != s:
+    p.write_text(n)
 PY
 # A previous build may already have extracted libuv before this patch existed.
 if [ -f "$PORT_DIR/build/target/deps/build/src/libuv/src/unix/linux.c" ]; then
