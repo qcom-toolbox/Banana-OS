@@ -751,10 +751,6 @@ static void do_more(void) {
 	printf(" recvmmsg: %d %u %u %u %.7s %.7s %.7s\n", k, gm[0].msg_len, gm[1].msg_len, gm[2].msg_len, got[0], got[1], got[2]);
 	close(in); close(out);
 	/* small ones */
-	struct rlimit lim, was; getrlimit(RLIMIT_NOFILE, &lim);
-	k = prlimit(0, RLIMIT_NOFILE, NULL, &was);
-	printf("prlimit: %d %d", k, lim.rlim_cur == was.rlim_cur && lim.rlim_max == was.rlim_max);
-	k = prlimit(0x3ffffff0, RLIMIT_NOFILE, NULL, &was); printf(", no such process: %d %d\n", k, errno == ESRCH);
 	errno = 0; k = (int)confstr(99999, NULL, 0); printf("confstr: %d %d\n", k, errno == EINVAL);
 	pthread_rwlockattr_t ra; int kind = -1; pthread_rwlockattr_init(&ra);
 	printf("rwlock kind: %d", pthread_rwlockattr_getkind_np(&ra, &kind)); printf(" %d", kind);
@@ -1029,6 +1025,15 @@ static void do_shared(void) {
 #undef E
 }
 #undef K
+/* a process's limits */
+static void do_limits(void) {
+	struct rlimit lim, was; int k;
+	if (prlimit(0, RLIMIT_NOFILE, NULL, &was) && errno == ENOSYS) { puts("old system"); return; }
+	getrlimit(RLIMIT_NOFILE, &lim);
+	k = prlimit(0, RLIMIT_NOFILE, NULL, &was);
+	printf("prlimit: %d %d", k, lim.rlim_cur == was.rlim_cur && lim.rlim_max == was.rlim_max);
+	k = prlimit(0x3ffffff0, RLIMIT_NOFILE, NULL, &was); printf(", no such process: %d %d\n", k, errno == ESRCH);
+}
 /* socket calls on what is no socket, or nothing */
 static void do_nosock(void) {
 	struct sockaddr_in a = { .sin_family = AF_INET }; socklen_t n = sizeof(a), l = sizeof(int); int v = 1, f = open("/dev/null", O_RDWR), t[] = { -1, 999, f };
@@ -1043,7 +1048,7 @@ static void do_nosock(void) {
 
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits),
 };
 
 /* same [PART...]: these parts, or all */

@@ -449,7 +449,9 @@ int Sysdeps<SetRlimit>::operator()(int res, const struct rlimit *r) {
 }
 
 int Sysdeps<Prlimit>::operator()(int pid, int res, const struct rlimit *now, struct rlimit *was) {
-	return limit_of(pid, res, now, was);
+	int e = limit_of(pid, res, now, was);
+	// (reading a limit there is, refused: a system before them)
+	return e == EINVAL && !now && res >= 0 && res < 16 ? ENOSYS : e;
 }
 
 // (the time in the system is counted with the program's own)
