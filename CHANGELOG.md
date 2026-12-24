@@ -32,6 +32,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   (`ls -l`, `find -mmin`, `make`). Two files written in the same second had the
   same date, so `make` and `[ a -nt b ]` could take the newer one for the older.
   The installed disk keeps the nanoseconds, as Linux's ext4 does.
+- bash's `*` puts names with accents where `ls` does (they came first).
 - `/proc/PID/environ` and `/proc/sys/kernel/random/uuid` exist, and
   `/proc/PID/cmdline` has every argument whole (it was cut at 160 characters
   and split at spaces).

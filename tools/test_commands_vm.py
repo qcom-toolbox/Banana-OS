@@ -144,6 +144,7 @@ CHECKS = [                                      # (command, text its output must
     ('timezone', '(UTC, UTC+00:00)'),
     ('timezone list tokyo', 'Asia/Tokyo                      UTC+09:00'),
     ('timezone tokyo; date +%z; cat /etc/timezone', 'Time zone: Tokyo'),
+    ('mkdir -p /tmp/gs; cd /tmp/gs; touch \u00e9 z a B; echo *; [[ \u00e9 > z ]] && echo after; cd; rm -r /tmp/gs', 'B a z \u00e9'),
     ('date +%z; cat /etc/timezone', '+0900'),
     # files' dates in a time zone: now is now (they were hours ahead)
     ('cd /tmp; touch tzf; echo "$(( $(date +%s) - $(stat -c %Y tzf) < 5 )) $(( $(stat -c %Y tzf) <= $(date +%s) )) now"; rm tzf', '1 1 now'),

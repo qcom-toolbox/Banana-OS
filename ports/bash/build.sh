@@ -44,6 +44,7 @@ python3 "$PORT_DIR/../../tools/test_bash_exec.py" "$SRC"
 # what configure cannot find out by running a program (cross-compiling),
 # as it is on Banana OS
 bash_cv_getcwd_malloc=yes          # getcwd(NULL, 0) allocates (no lib/sh/getcwd.c)
+ac_cv_func_strcoll_works=yes       # (without it é came before a in `echo *`)
 bash_cv_dev_fd=standard            # /dev/fd/N: process substitution <(...)
 bash_cv_dev_stdin=present
 bash_cv_sys_named_pipes=missing
@@ -63,7 +64,7 @@ bash_cv_pgrp_pipe=no
 bash_cv_wexitstatus_offset=8
 bash_cv_dup2_broken=no
 bash_cv_fnmatch_equiv_fallback=no
-PORT_ENV=$(set | sed -n 's/^\(bash_cv_[a-z_0-9]*\)=.*/\1/p')
+PORT_ENV=$(set | sed -n 's/^\(bash_cv_[a-z_0-9]*\|ac_cv_func_[a-z_0-9]*\)=.*/\1/p')
 
 # every interactive bash reads /apps/bash/bashrc first (this package's)
 grep -q '^#define SYS_BASHRC "/apps/bash/bashrc"' "$SRC/config-top.h" ||
