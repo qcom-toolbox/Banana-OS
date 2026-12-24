@@ -19,11 +19,14 @@ def data_start(boot):
 
 def main():
     path = sys.argv[1]
-    large = os.path.getsize(path) >= 250 * 1024 * 1024
+    size = os.path.getsize(path)
+    large = size >= 250 * 1024 * 1024
+    # (with 4 KiB clusters one under 16 MB would be FAT12)
+    cluster = "4" if large or size < 32 * 1024 * 1024 else "8"
     for reserved in (range(32, 40) if large else range(1, 9)):
         # 2 KiB clusters keep FAT32 above its minimum cluster count even
         # at the FAT16/FAT32 transition; both choices align ISO extents.
-        args = ["mformat", "-i", path, "-v", "BANANA_EFI", "-c", "4" if large else "8", "-R", str(reserved)]
+        args = ["mformat", "-i", path, "-v", "BANANA_EFI", "-c", cluster, "-R", str(reserved)]
         if large:
             args.append("-F")
         subprocess.run(args + ["::"], check=True)

@@ -106,6 +106,21 @@ class SharedKernelTests(unittest.TestCase):
         self.assertEqual(off % 2048, 0)
         self.assertEqual(image[off:off + length], self.files["boot/kernel.bin"])
 
+    def test_small_esp_is_fat16(self):
+        # one kernel only (Banana_OS.iso): about 15 MB
+        for mb in (10, 15, 16, 17, 31, 32):
+            esp = self.root / ("fat16-%d.img" % mb)
+            with esp.open("wb") as f:
+                f.truncate(mb * 1024 * 1024)
+            self.run_tool(["python3", str(HERE / "format_efi.py"), str(esp)])
+            self.run_tool(["mmd", "-i", str(esp), "::/boot"])
+            src = self.root / "iso" / "boot" / "kernel64.bin"
+            self.run_tool(["mcopy", "-i", str(esp), str(src), "::/boot/"])
+            image = esp.read_bytes()
+            off, length = fat_file(image, 0, len(image), "boot/kernel64.bin")
+            self.assertEqual(off % 2048, 0)
+            self.assertEqual(image[off:off + length], self.files["boot/kernel64.bin"])
+
     def test_mismatched_kernel_is_rejected(self):
         bad = bytearray(self.raw)
         lba, _ = iso_find(bad, "boot/kernel.bin")
