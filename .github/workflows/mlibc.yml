@@ -17,6 +17,7 @@ on:
       - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
       - 'tools/gen_syscalls.py'
+      - 'tools/mksdk.sh'
       - 'abi/**'
       - '.github/workflows/mlibc.yml'
   push:
@@ -33,6 +34,7 @@ on:
       - 'sdk/tools/bpkg'
       - 'tools/test_mlibc_vm.py'
       - 'tools/gen_syscalls.py'
+      - 'tools/mksdk.sh'
       - 'abi/**'
       - '.github/workflows/mlibc.yml'
   workflow_dispatch: {}
@@ -61,6 +63,8 @@ jobs:
         run: ports/mlibc/test/getopt-vs-glibc.sh
       - name: Build GNU sed, grep, diffutils and gawk with it (banana-mlibc-cc)
         run: ports/mlibc/ports.sh
+      - name: The SDK's archive has it, and builds programs from anywhere
+        run: tools/mksdk.sh banana-sdk.tar.gz && tools/mksdk.sh --check banana-sdk.tar.gz
       - name: The newest release's image
         env:
           GH_TOKEN: ${{ github.token }}

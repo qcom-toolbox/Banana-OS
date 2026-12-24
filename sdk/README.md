@@ -218,25 +218,31 @@ form, ...)` (with `banana_url_encode()` for the form's values) and
 `banana_http_request(method, url, body, len, content_type, ...)` - what
 `apps/amethyst` uses to talk to a web API.
 
-### Building with mlibc instead (64-bit, being tried)
+### Building with mlibc (64-bit)
 
-Banana OS is moving its C library to [mlibc](https://github.com/managarm/mlibc)
-(`docs/LIBC.md` in the Banana OS tree). To try it, include `mlibc.mk`
-instead of `banana.mk` in the app's Makefile - the variables are the same:
+The system's own 64-bit programs use [mlibc](https://github.com/managarm/mlibc)
+as their C library (`docs/LIBC.md` in the Banana OS tree): more of POSIX than
+the SDK's own, one copy of it on the disk and in memory for all of them. The
+SDK has it in `mlibc/`. To build an app with it, include `mlibc.mk` instead
+of `banana.mk` in the app's Makefile - the variables are the same:
 
 ```make
-APP  = hello
-SRCS = hello.c
+APP     = hello
+SRCS    = hello.c
+DYNAMIC = 1
 include /path/to/banana-sdk/mlibc.mk
 ```
 
-`make` then builds the app for x86_64 only, against mlibc and `banana.h`,
-into `hello.bpk`. It needs mlibc built first (`ports/mlibc/build.sh` in the
-Banana OS tree; `make MLIBC=/path/to/sysroot` for one elsewhere).
-`USE_GL`, `USE_GL3`, `USE_EGL` and `USE_CL` work there too. An app with
-`USE_GL3` or `USE_EGL`, which load Mesa, is linked against the system's
-`/lib/libc.so`, so that Mesa finds all of the C library in it; `DYNAMIC = 1`
-does the same for any app that opens libraries with `dlopen`.
+`make` then builds the app for x86_64 only, against mlibc and `banana.h`, into
+`hello.bpk`. With `DYNAMIC = 1` it uses the system's `/lib/libc.so`: a few KB,
+but it needs a Banana OS of December 2026 or newer; without it the program has
+its own copy (about 1 MB) and runs on older ones too. `USE_GL`, `USE_GL3`,
+`USE_EGL` and `USE_CL` work there too; an app with `USE_GL3` or `USE_EGL`, which
+load Mesa, is always `DYNAMIC`, so that Mesa finds all of the C library.
+Software with its own build system: `mlibc/tools/banana-mlibc-cc` and
+`banana-mlibc-c++` take gcc's options, and `banana-mlibc-configure ./configure`
+runs an autoconf script with them. An app that is to run on the 32-bit system
+too is built with `banana.mk`.
 
 ### Porting Unix software: banana-cc (autoconf, plain make)
 

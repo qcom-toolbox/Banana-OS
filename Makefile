@@ -520,7 +520,7 @@ examples: $(EXAMPLE_BPKS)
 
 # banana-sdk.tar.gz: everything needed to build apps on another Linux machine
 sdk: $(EXAMPLE_BPKS)
-	tar czf banana-sdk.tar.gz --transform 's,^sdk,banana-sdk,' --exclude=build --exclude='*.bpk' sdk
+	sh tools/mksdk.sh banana-sdk.tar.gz
 	@echo "banana-sdk.tar.gz: unpack it anywhere, then see banana-sdk/README.md"
 -include $(DEPS)
 

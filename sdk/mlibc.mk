@@ -22,13 +22,13 @@
 # system's /lib/libc.so (package mlibc) instead, whole for such a library:
 # the default with USE_GL3 or USE_EGL, which load Mesa.
 #
-# Needs mlibc built: ports/mlibc/build.sh, in the Banana OS tree. MLIBC is
-# where it installed it (default: ../ports/mlibc/build/sysroot next to this
-# SDK): its headers (mlibc's and banana.h), crt1.o, libc.a and libbanana.a
-# (banana.h's API).
+# MLIBC is where mlibc is: its headers (mlibc's and banana.h), crt1.o, libc.a
+# and libbanana.a (banana.h's API). The released SDK has it, in mlibc/sysroot;
+# in the Banana OS tree it is what ports/mlibc/build.sh made
+# (ports/mlibc/build/sysroot).
 
 BANANA_SDK := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
-MLIBC       ?= $(BANANA_SDK)/../ports/mlibc/build/sysroot
+MLIBC       ?= $(firstword $(wildcard $(BANANA_SDK)/mlibc/sysroot) $(BANANA_SDK)/../ports/mlibc/build/sysroot)
 
 APP         ?= app
 TITLE       ?= $(APP)

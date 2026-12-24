@@ -26,8 +26,8 @@ libstdc++ into the program (it is static) and libc.so for the rest.
 its symbols left for the program that loads it - a dynamically linked
 program's libc.so, or a static one's own C library (dlopen).
 
-MLIBC is mlibc's sysroot (default: ../build/sysroot next to this tool,
-what ports/mlibc/build.sh makes). Environment as banana-cc's:
+MLIBC is mlibc's sysroot (default: ../sysroot next to this tool, as in the
+released SDK, or ../build/sysroot, what ports/mlibc/build.sh makes). Environment as banana-cc's:
 LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_LD (default ld),
 BANANA_CC_VERBOSE=1 prints the commands. banana-mlibc-configure runs a
 configure script with it.
@@ -44,7 +44,9 @@ import sys
 import tempfile
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
-SYSROOT = os.environ.get("MLIBC") or os.path.join(os.path.dirname(TOOLS), "build", "sysroot")
+SYSROOT = os.environ.get("MLIBC") or next(
+    (d for d in [os.path.join(os.path.dirname(TOOLS), "sysroot")] if os.path.isdir(d)),
+    os.path.join(os.path.dirname(TOOLS), "build", "sysroot"))
 CXX = "c++" in os.path.basename(sys.argv[0]) or "g++" in os.path.basename(sys.argv[0])
 GCC = os.environ.get("BANANA_CC_GXX" if CXX else "BANANA_CC_GCC", "g++" if CXX else "gcc")
 LD = os.environ.get("BANANA_CC_LD", "ld")
