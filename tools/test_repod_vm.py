@@ -39,7 +39,7 @@ def bpk(name, version, depends='', size=0, arch='x86_64', zipped=None, extra=Non
         z = io.BytesIO()
         with zipfile.ZipFile(z, 'w', zipfile.ZIP_DEFLATED) as f:
             for n, d in zipped.items(): f.writestr(n, d)
-        files['tree.zip'] = z.getvalue()
+        files['grove.zip'] = z.getvalue()
     at, table, body = 8 + 64 * len(files), b'', b''
     for n, d in files.items():
         table += struct.pack('<56sII', n.encode(), at + len(body), len(d))
@@ -254,25 +254,25 @@ try:
 
     # the installer (apps/repod/inst.c): a ZIP of a package unpacked, one of the image's
     # own apps replaced, a power cut's remains, a file that is no package
-    repo('add', D, bpk('tree', '1.0', zipped={'one.txt': b'first', 'sub/two.txt': b'second' * 20000, 'LICENSES/free.txt': b'free'}, extra={'COPYING': b'free too'}, unpack='tree.zip:/usr/share/tree', bin='tree,trunk'),
+    repo('add', D, bpk('grove', '1.0', zipped={'one.txt': b'first', 'sub/two.txt': b'second' * 20000, 'LICENSES/free.txt': b'free'}, extra={'COPYING': b'free too'}, unpack='grove.zip:/usr/share/grove', bin='grove,trunk'),
          bpk('music', '99.0'))
     e(f'doas apt remove-repo {H}; doas apt add-repo {H} key={PUB}; apt update', 'added', 'rc-0', no=['failed'])
-    e('doas apt install tree', 'installed Tree 1.0', '3 files in /usr/share/tree', 'rc-0')
-    e('cat /usr/share/tree/one.txt; wc -c < /usr/share/tree/sub/two.txt; readlink /bin/tree /bin/trunk /usr/share/licenses/tree/COPYING /usr/share/licenses/tree/LICENSES; ls /apps/tree', r'first120000\n/apps/tree/app-x86_64\n/apps/tree/app-x86_64\n/apps/tree/COPYING\n/usr/share/tree/LICENSES\n', no=['zip'])
-    e('pkg verify tree', '1 checked, 0 damaged', 'rc-0', no=['missing'])
+    e('doas apt install grove', 'installed Grove 1.0', '3 files in /usr/share/grove', 'rc-0')
+    e('cat /usr/share/grove/one.txt; wc -c < /usr/share/grove/sub/two.txt; readlink /bin/grove /bin/trunk /usr/share/licenses/grove/COPYING /usr/share/licenses/grove/LICENSES; ls /apps/grove', r'first120000\n/apps/grove/app-x86_64\n/apps/grove/app-x86_64\n/apps/grove/COPYING\n/usr/share/grove/LICENSES\n', no=['zip'])
+    e('pkg verify grove', '1 checked, 0 damaged', 'rc-0', no=['missing'])
     # (a link to a folder of the image: nothing in it can change, whoever asks)
     e('readlink /apps/music; touch /apps/music/x', '/system/apps/music', 'Read-only file system', 'rc-1')
     e('doas sh -c "mkdir /apps/music/d; rm /apps/music/manifest; mv /apps/music/manifest /apps/music/m; chmod 777 /apps/music/manifest; echo x > /apps/music/manifest" 2>&1 | grep -c Read-only', r'\n5\n')
     e('stat -c %U:%a /apps/music/manifest', r'root:444')
     e('doas apt install music; cat /apps/music/data.txt; readlink /apps/music; echo rl-$?', r'music 99\.0\nrl-1\n', secs=40)
-    e('doas apt remove tree music; ls -d /usr/share/tree /apps/music /apps/tree /bin/tree /bin/trunk 2>&1 | grep -c "No such"', 'removed Tree', 'removed Music', r'\n5\n')
+    e('doas apt remove grove music; ls -d /usr/share/grove /apps/music /apps/grove /bin/grove /bin/trunk 2>&1 | grep -c "No such"', 'removed Grove', 'removed Music', r'\n5\n')
     e('doas pkg remove notepad; ls -d /apps/notepad; ls /system/apps/notepad | grep -c app-', 'removed Notepad', 'No such file', r'\n1\n')
     e('doas apt install notepad; readlink /apps/notepad; cat /etc/builtin-apps-skip', 'installed Notepad', '/system/apps/notepad', no=[r'\nnotepad\n'], secs=40)
-    e(f'curl -s {H}/pool/tree_1.0.bpk -o t.bpk; doas pkg install t.bpk', 'installed Tree 1.0', 'rc-0')
-    e('head -c 900 t.bpk > cut.bpk; doas pkg install cut.bpk; pkg list | grep " tree "', 'damaged package', r'1\.0')
-    e('doas sh -c "mkdir /apps/.ghost.new /apps/.tree.old; echo x > /apps/.ghost.new/x; mv /apps/tree/* /apps/tree/.files /apps/.tree.old; rmdir /apps/tree"; doas service repod restart; '
-      'for i in $(seq 50); do [ -e /run/repod.pid ] && service repod status > /dev/null && break; sleep 0.1; done; sleep 0.5; ls -A /apps | grep "^[.]"; cat /apps/tree/data.txt', r'tree 1\.0', no=['ghost'])
-    e('doas pkg remove ../apps/tree; pkg list | grep " tree "', 'not installed', r'1\.0')
+    e(f'curl -s {H}/pool/grove_1.0.bpk -o t.bpk; doas pkg install t.bpk', 'installed Grove 1.0', 'rc-0')
+    e('head -c 900 t.bpk > cut.bpk; doas pkg install cut.bpk; pkg list | grep " grove "', 'damaged package', r'1\.0')
+    e('doas sh -c "mkdir /apps/.ghost.new /apps/.grove.old; echo x > /apps/.ghost.new/x; mv /apps/grove/* /apps/grove/.files /apps/.grove.old; rmdir /apps/grove"; doas service repod restart; '
+      'for i in $(seq 50); do [ -e /run/repod.pid ] && service repod status > /dev/null && break; sleep 0.1; done; sleep 0.5; ls -A /apps | grep "^[.]"; cat /apps/grove/data.txt', r'grove 1\.0', no=['ghost'])
+    e('doas pkg remove ../apps/grove; pkg list | grep " grove "', 'not installed', r'1\.0')
 
     # idle, it sleeps
     out = m.cmd('P=$(cat /run/repod.pid); u() { cut -d" " -f14,15 /proc/$P/stat; }; u; sleep 3; u')
