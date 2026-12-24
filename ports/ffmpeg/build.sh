@@ -120,5 +120,8 @@ if [ ! -f config.h ] || [ "$(cat .configured 2>/dev/null)" != "$SUM" ]; then
         --extra-cflags="$CFLAGS" --extra-ldflags="$LDF" --extra-libs="$LIBS" >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
     echo "$SUM" > .configured
 fi
+# (libavutil.a last: the apps look at that one to see whether FFmpeg is built -
+# one that started meanwhile found it, and linked before libavcodec.a was there)
 make -j"$(nproc)" libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a \
-    libswresample/libswresample.a libavutil/libavutil.a
+    libswresample/libswresample.a
+make -j"$(nproc)" libavutil/libavutil.a
