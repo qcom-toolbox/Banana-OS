@@ -512,7 +512,8 @@ executable (requires gcc-multilib).
 
 After the screenshot runner, `python3 tools/check_screenshot_png.py`
 independently decodes its output and checks chunk CRCs, dimensions and pixels.
-`sh tools/ext4test/run.sh` exercises ENOSPC/reclaim, device errors and journal
+`sh tools/ext4test/run.sh` exercises ENOSPC/reclaim, device errors, files deleted
+while they are open (also cut off before they are let go) and journal
 cut/replay cases, then checks disposable filesystems with `e2fsck`; any failed
 subtest stops the run.
 

@@ -65,6 +65,8 @@ int fsdisk_find_installed(ata_disk_t* out);
  * FSDISK_ERR_NO_TARGET if this session isn't associated with an
  * installed disk yet (call fsdisk_install() first). */
 int fsdisk_sync(void);
+/* the same as the machine goes off: deleted files still open go too */
+int fsdisk_last_sync(void);
 /* Same flush, but never reports deferred writes as completed. */
 int fsdisk_sync_durable(void);
 

@@ -124,8 +124,8 @@ uintptr_t task_get_fs(void);              /* (fork: the calling thread's, for it
 int* task_cwd_slot(void);
 /* is folder dir (fs/fs.c's index) some task's current one? */
 int  task_in_folder(int dir);
-/* folder dir is no more: the tasks in it are in none now (-1) */
-void task_folder_gone(int dir);
+/* folder dir, which was in parent, is no more: the tasks in it are in none now */
+void task_folder_gone(int dir, int parent);
 const void** task_cred_slot(void);
 
 /* 1 once the scheduler runs (task_init): tasks may sleep */

@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 extern char* u32_to_str(uint32_t, char*, int);
+#include "../../kernel/smp.h"
+#define cpu_id() 0                              /* (the boot core: Linux has a TSS of its own per core) */
 #include "../../fs/fs.c"
 #include "../../kernel/users.h"
 #include "../../kernel/passwd.h"
@@ -31,7 +33,7 @@ uint32_t rtc_now(void) { return 1795000000; }
 static int cwd_slot;
 int* task_cwd_slot(void) { return &cwd_slot; }
 int task_in_folder(int d) { return cwd_slot == d; }
-void task_folder_gone(int d) { if (cwd_slot == d) cwd_slot = -1; }
+void task_folder_gone(int d, int up) { if (cwd_slot == d || cwd_slot == -2 - d) cwd_slot = up < 0 ? -1 : -2 - up; }
 static const void* cred_slot;
 const void** task_cred_slot(void) { return &cred_slot; }
 int task_current_pid(void) { return 3; }

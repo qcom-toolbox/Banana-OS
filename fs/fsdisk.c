@@ -471,7 +471,7 @@ static const fs_mount_ops_t g_iso_ops = {
     iso_op_read, iso_op_write, iso_op_append, iso_op_create, iso_op_remove, iso_op_rename, iso_op_unmount,
     NULL, NULL, iso_op_read_at, NULL, NULL, NULL, NULL, NULL, NULL,
     1,                                                     /* (read-only) */
-    iso_op_load_dir,
+    iso_op_load_dir, NULL,
 };
 
 static int iso_node(isovol_t* v, uint32_t lba, uint32_t size) {
@@ -2043,7 +2043,7 @@ static int v5_sync(const ata_disk_t* d) {
     }
     for (int i = 0; i < nfs; i++) {
         fs_file_t* f = fs_file_info(i);
-        if (f && f->used && !f->mnt) need += V7_FILE_FIXED + pad4((uint32_t)strlen(f->name));
+        if (f && f->used && !f->mnt && !f->gone) need += V7_FILE_FIXED + pad4((uint32_t)strlen(f->name));
     }
     if (need > V7_BODY_MAX) return FSDISK_ERR_FULL;
     uint32_t body_sect = bytes_to_sectors((uint32_t)need);
@@ -2084,7 +2084,7 @@ static int v5_sync(const ata_disk_t* d) {
     for (int i = 0; i < nfs; i++) {
         fs_file_t* f = fs_file_info(i);
         v5_rec_t* n = &g_nrec[i];
-        if (!f || !f->used || f->mnt) continue;
+        if (!f || !f->used || f->mnt || f->gone) continue;
         if (g_rec[i].valid && (g_rec[i].gen == f->data_gen || !f->loaded)) {
             *n = g_rec[i];                                  /* unchanged: stays where it is */
         } else if (!f->loaded) {
@@ -2335,11 +2335,12 @@ static int op4_rename(void* c, uint32_t node, int is_dir, uint32_t np, const cha
 static void op4_unmount(void* c) { (void)c; }
 static int op4_remove_at(void* c, uint32_t parent, const char* name, uint32_t node, int is_dir) {
     (void)c; (void)node;
-    return is_dir ? ext4_rmdir(parent, name) : ext4_unlink(parent, name);
+    return is_dir ? ext4_rmdir(parent, name) : ext4_unlink_keep(parent, name);
 }
+static int op4_forget(void* c, uint32_t node) { (void)c; return ext4_forget(node); }
 static int op4_rename_at(void* c, uint32_t parent, const char* name, uint32_t node, int is_dir, uint32_t np, const char* nn) {
     (void)c; (void)node; (void)is_dir;
-    return ext4_rename(parent, name, np, nn);
+    return ext4_rename_keep(parent, name, np, nn);
 }
 static int op4_read_at(void* c, uint32_t node, uint32_t off, void* buf, uint32_t len) {
     (void)c;
@@ -2376,7 +2377,7 @@ static int op4_mkfifo(void* c, uint32_t parent, const char* name, uint32_t perms
 static const fs_mount_ops_t g_e4ops = {
     op4_read, op4_write, op4_append, op4_create, op4_remove, op4_rename, op4_unmount,
     op4_remove_at, op4_rename_at, op4_read_at, op4_write_at, op4_truncate, op4_setattr, op4_symlink,
-    op4_link, op4_mkfifo, 0,
+    op4_link, op4_mkfifo, 0, NULL, op4_forget,
 };
 
 /* ── loading the tree ── */
@@ -2650,7 +2651,7 @@ static int e4_migrate(const ata_disk_t* d) {
     }
     for (int i = 0; i < nfiles && rc == FSDISK_OK; i++) {
         fs_file_t* f = fs_file_info(i);
-        if (!f || !f->used || f->mnt) continue;
+        if (!f || !f->used || f->mnt || f->gone) continue;
         const fs_dir_t* p = fs_get_dir(f->parent_dir);
         uint32_t pino = f->parent_dir ? (p ? p->node : 0) : EXT4_ROOT_INO;
         if (!pino) continue;
@@ -2914,6 +2915,10 @@ static int sync_disk(int durable) {
 }
 
 int fsdisk_sync(void) { return sync_disk(0); }
+int fsdisk_last_sync(void) {
+    if (g_e4) ext4_forget_all();
+    return sync_disk(0);
+}
 int fsdisk_sync_durable(void) { return sync_disk(1); }
 
 /* a layout-5 disk just loaded: made ext4 (it stays layout 5 if that fails) */

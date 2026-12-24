@@ -23,6 +23,18 @@ gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie
 "$T/append" "$T/ap.img" 300
 "$E2FSCK" -fn "$T/ap.img"
 
+echo "== files deleted while they are open: kept, given back at the last close, or by the mount after a power cut"
+gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/orphan" orphan.c "$T/ext4.c"
+"$T/orphan" "$T/orph.img" end
+"$E2FSCK" -fn "$T/orph.img"
+"$T/orphan" "$T/orph.img" cut
+rc=0
+"$E2FSCK" -p "$T/orph.img" >"$T/orph.log" 2>&1 || rc=$?       # (Linux's own reading of the list)
+cat "$T/orph.log"
+test "$rc" -le 1
+test "$(grep -c "Clearing orphaned inode" "$T/orph.log")" = 4
+"$E2FSCK" -fn "$T/orph.img"
+
 echo "== a cut after the commit block (stage 4): replayed by the mount"
 "$T/crash" "$T/c.img" 0 4
 "$T/crash" "$T/c.img" 1 4

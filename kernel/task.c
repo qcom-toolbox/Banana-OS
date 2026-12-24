@@ -1600,9 +1600,11 @@ int task_in_folder(int dir) {
     return 0;
 }
 
-void task_folder_gone(int dir) {
+/* (what cwd is then: fs/fs.c. Also for those whose folder was in this one) */
+void task_folder_gone(int dir, int parent) {
     if (g_boot_cwd == dir) g_boot_cwd = 0;
-    for (int i = 0; i < g_count; i++) if (g_tasks[i].cwd == dir) g_tasks[i].cwd = -1;
+    for (int i = 0; i < g_count; i++)
+        if (g_tasks[i].cwd == dir || g_tasks[i].cwd == -2 - dir) g_tasks[i].cwd = parent < 0 ? -1 : -2 - parent;
 }
 
 /* the calling task's file rights (fs/fs.c, fs_cred_t*): set by an app's

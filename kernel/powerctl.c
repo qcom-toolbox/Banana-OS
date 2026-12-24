@@ -58,7 +58,7 @@ static void save_all(void) {
 #endif
     if (!fsdisk_is_installed()) return;
     terminal_write_color("Syncing filesystem to disk...\n", VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-    fsdisk_sync();
+    fsdisk_last_sync();
 }
 
 void shell_power(int restart) {

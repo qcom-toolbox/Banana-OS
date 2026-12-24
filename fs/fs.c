@@ -30,8 +30,9 @@ static int        g_dfree = 1, g_ffree;    /* no free entry below these */
 #define FHASH 65536
 static int32_t g_dhash[DHASH], g_fhash[FHASH];
 
-/* the current folder: each task's own (kernel/task.c); -1: it was deleted -
- * a path from there leads nowhere (ENOENT), one from / does as always */
+/* the current folder: each task's own (kernel/task.c); below 0: it was
+ * deleted - a path from there leads nowhere (ENOENT), but ".." does: to the
+ * folder it was in, -2 - cwd. One from / does as always */
 #define cwd (*task_cwd_slot())
 static int       home_dir = 0;   /* dir index of /home/banana */
 
@@ -435,11 +436,36 @@ static void ring_leave(int i) {
     tree_end();
 }
 
+/* ── files deleted while they are in use ──
+ * A file's entry stays while a program has it open (opens) or something works
+ * on its data (pins), as an inode does on Unix: without a name, in no folder
+ * (gone), read and written by its index as before. The last of them lets it
+ * go (done_with). Its number would be another file's otherwise, and what is
+ * written to the deleted file would go there.
+ * The ext4 disk keeps the data meanwhile; a volume that cannot (FAT): RAM. */
+#define NOWHERE 0xFFFFu                      /* F().mnt: on no volume, the data is in RAM only */
+static volatile int g_let_later;             /* one was closed on another core: fs_trim lets it go */
+
+static int in_use(int i)  { return F(i).opens || F(i).pins; }
+static int in_tree(int i) { return F(i).used && !F(i).gone; }
+
+/* names the file has (0: gone) */
+static uint32_t names(int i) {
+    uint32_t n = !F(i).gone;
+    int steps = 0;
+    for (int j = F(i).lnext; j >= 0 && j != i && steps++ < FS_MAX_FILES; j = F(j).lnext) n += !F(j).gone;
+    return n;
+}
+
 static int same_file(int a, int b) {
     if (a == b) return 1;
     if (!in_ring(a)) return 0;
     for (int j = F(a).lnext; j != a; j = F(j).lnext) if (j == b) return 1;
     return 0;
+}
+
+int fs_same_file(int a, int b) {
+    return a == b || (a >= 0 && b >= 0 && a < g_fslots && b < g_fslots && F(a).used && F(b).used && same_file(a, b));
 }
 
 static int file_index(const fs_file_t* f);
@@ -647,9 +673,10 @@ static void dir_changed(int d) {
 
 /* a folder is no more (its contents already gone) */
 static void free_dir(int i) {
-    dir_changed(D(i).parent_dir);
+    int up = D(i).parent_dir;
+    dir_changed(up);
     unlink_dir(i);
-    task_folder_gone(i);                            /* (its entry becomes another folder's) */
+    task_folder_gone(i, up >= 0 && D(up).used ? up : -1);   /* (its entry becomes another folder's) */
     D(i).used = 0;
     D(i).mnt = 0;
     D(i).node = 0;
@@ -676,20 +703,64 @@ static void free_file(int i) {
     F(i).node = 0;
     F(i).pins = F(i).opens = 0;
     F(i).sock = 0;
+    F(i).gone = 0;
     F(i).mode = F(i).uid = F(i).gid = F(i).atime = 0;
 }
+
+/* Entry i's name is no more (its volume knows; last: that was the last one,
+ * and the volume keeps the data until forget). done_with(i) comes next. */
+static void name_gone(int i, int last) {
+    mount_t* m = mount_of(F(i).mnt);
+    dir_changed(F(i).parent_dir);
+    unlink_file(i);
+    F(i).was_in = F(i).parent_dir;
+    F(i).parent_dir = -1;
+    F(i).gone = 1;
+    F(i).ctime = rtc_now();
+    links_sync(i);
+    if (names(i)) return;
+    int ram = m ? !m->ops->forget : g_disk_clean != NULL;     /* (no copy of it anywhere else) */
+    for (int j = i, n = 0; j >= 0 && n < FS_MAX_FILES; n++) {
+        if (last) F(j).gone = 2;
+        if (ram) {
+            F(j).mnt = NOWHERE;
+            F(j).node = 0;
+            if (!F(j).loaded) { F(j).size = 0; F(j).loaded = 1; }
+        }
+        j = F(j).lnext;
+        if (j == i) break;
+    }
+}
+
+/* a deleted file that nobody uses any more: its entry, and its data, go */
+static void done_with(int i) {
+    if (!F(i).gone || F(i).gone == 3 || in_use(i)) return;
+    if (on_ap()) { g_let_later = 1; return; }                 /* (the tables are the boot core's) */
+    mount_t* m = mount_of(F(i).mnt);
+    uint32_t node = F(i).gone == 2 && !in_ring(i) ? F(i).node : 0;
+    F(i).gone = 3;
+    free_file(i);
+    if (node && m && m->ops->forget) m->ops->forget(m->ctx, node);
+}
+
+static int ensure_loaded(fs_file_t* f);
 
 /* deletes a file, on its volume too */
 static int remove_file(int i) {
     touched();
     if (!may_unlink(F(i).parent_dir, F(i).uid)) return -1;
     mount_t* m = mount_of(F(i).mnt);
-    int parent = F(i).parent_dir;
-    if (m && (m->ops->remove_at ? m->ops->remove_at(m->ctx, D(parent).node, F(i).name, F(i).node, 0)
-                                : m->ops->remove(m->ctx, F(i).node, 0)) != 0) { g_io_err = 1; return -1; }
-    free_file(i);
-    dir_changed(parent);
-    return 0;
+    int rc = 0, keeps = m && m->ops->forget;
+    F(i).pins++;                                              /* (its data stays in RAM until the name is gone) */
+    if (!keeps && (F(i).opens || F(i).pins > 1) && names(i) == 1) rc = ensure_loaded(&F(i));
+    if (rc == 0 && m) rc = m->ops->remove_at ? m->ops->remove_at(m->ctx, D(F(i).parent_dir).node, F(i).name, F(i).node, 0)
+                                             : m->ops->remove(m->ctx, F(i).node, 0);
+    F(i).pins--;
+    int bad = rc < 0 || (rc && !keeps);
+    if (!bad && !F(i).gone) name_gone(i, rc == 1);            /* (gone: another task was faster) */
+    done_with(i);
+    if (bad) g_io_err = 1;
+    return bad ? -1 : 0;
 }
 
 /* makes room for `size` bytes + the NUL terminator */
@@ -771,13 +842,16 @@ static int create_file_in(int parent, const char* name_in) {
     F(i).loaded     = 1;
     F(i).node       = node;
     F(i).data_gen   = g_fs_gen;
-    F(i).pins       = F(i).opens = 0;
+    F(i).pins       = 1;
+    F(i).opens      = 0;
     used_now(&F(i));
     k_strcpy(F(i).name, name, FS_NAME_LEN);
     init_file_meta(i, parent);
     link_file(i);
     dir_changed(parent);
     new_owner_on_disk(0, i, parent);
+    F(i).pins--;
+    if (F(i).gone) { done_with(i); return -1; }    /* (deleted by another task while the disk was waited for) */
     return i;
 }
 
@@ -1071,13 +1145,20 @@ static int apply_component(int* cur, const char* name, int depth) {
     return 1;
 }
 
+/* where a path from the current folder, deleted, begins: past its "..", or -1 */
+static int from_gone(int start, const char** p) {
+    if (start > -2 || (*p)[0] != '.' || (*p)[1] != '.' || ((*p)[2] && (*p)[2] != '/')) return -1;
+    *p += 2;
+    return D(-2 - start).used ? -2 - start : -1;
+}
+
 /* Resolves a whole path (every component) from folder start to a
  * directory index. Returns -1 if any component doesn't exist. */
 static int resolve_dir_at(int start, const char* path, int depth) {
     int cur = (path && path[0] == '/') ? 0 : start;
     const char* p = path ? path : "";
     char comp[FS_NAME_LEN];
-    if (cur < 0) return -1;                         /* (the current folder, deleted) */
+    if (cur < 0 && (cur = from_gone(cur, &p)) < 0) return -1;   /* (the current folder, deleted) */
     while (next_component(&p, comp, sizeof(comp))) {
         if (!apply_component(&cur, comp, depth)) return -1;
     }
@@ -1097,7 +1178,7 @@ static int resolve_parent_leaf_at(int start, const char* path, char* leaf, int l
     char comp[FS_NAME_LEN];
     char pending[FS_NAME_LEN];
     int have = 0;
-    if (cur < 0) return -1;
+    if (cur < 0 && (cur = from_gone(cur, &p)) < 0) return -1;
 
     while (next_component(&p, comp, sizeof(comp))) {
         if (have) {
@@ -1255,8 +1336,8 @@ int fs_mkdir_p(const char* path) {
     g_perm_err = 0;
 
     int cur = (p[0] == '/') ? 0 : cwd;
-    if (cur < 0) return -1;
     const char* q = p;
+    if (cur < 0 && (cur = from_gone(cur, &q)) < 0) return -1;
     char comp[FS_NAME_LEN];
 
     while (next_component(&q, comp, sizeof(comp))) {
@@ -1648,8 +1729,25 @@ static int move_to(int sparent, int sfile, int sdir, int target_dir, const char*
             if (remove_file(sfile) != 0) return -1;
             return tidx;
         }
-        if (existing >= 0 && remove_file(existing) != 0) return -1;
         mount_t* m = mount_of(F(sfile).mnt);
+        if (m && m->ops->forget) {
+            /* the disk puts it in the other one's place in one step, and so do
+             * the tables: whoever looks finds the old file or the new one */
+            if (existing >= 0 && !may_unlink(target_dir, F(existing).uid)) return -1;
+            F(sfile).pins++;
+            int last = m->ops->rename_at(m->ctx, D(sparent).node, F(sfile).name, F(sfile).node, 0, D(target_dir).node, target_name);
+            F(sfile).pins--;
+            if (last < 0 || F(sfile).gone) { done_with(sfile); g_io_err = 1; return -1; }
+            tree_begin();
+            existing = find_file_in(target_dir, target_name);  /* (again: the disk was waited for) */
+            if (existing == sfile) existing = -1;
+            if (existing >= 0) name_gone(existing, last);
+            place(sfile, -1, target_dir, target_name);
+            tree_end();
+            if (existing >= 0) done_with(existing);
+            return sfile;
+        }
+        if (existing >= 0 && remove_file(existing) != 0) return -1;
         if (m && (m->ops->rename_at ? m->ops->rename_at(m->ctx, D(sparent).node, F(sfile).name, F(sfile).node, 0, D(target_dir).node, target_name)
                                     : m->ops->rename(m->ctx, F(sfile).node, 0, D(target_dir).node, target_name)) != 0) {
             g_io_err = 1;
@@ -1881,7 +1979,7 @@ const char* fs_cwd_name(void) {
 
 uint32_t fs_used_files(void) {
     uint32_t n = 0;
-    for (int i = 0; i < g_fslots; i++) if (F(i).used) n++;
+    for (int i = 0; i < g_fslots; i++) if (in_tree(i)) n++;
     return n;
 }
 
@@ -1918,8 +2016,13 @@ void fs_file_path(int idx, char* buf, int buflen) {
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) { k_strcpy(buf, "", buflen); return; }
     char dir[FS_PATH_LEN];
-    dir_abs_path(f->parent_dir, dir, sizeof(dir));
+    int d = f->gone ? f->was_in : f->parent_dir;
+    dir_abs_path(d >= 0 && D(d).used ? d : 0, dir, sizeof(dir));
     join_path(dir, f->name, buf, buflen);
+    if (!f->gone) return;
+    int n = 0;                                     /* (as Linux says it) */
+    while (buf[n]) n++;
+    k_strcpy(buf + n, " (deleted)", buflen - n);
 }
 
 int fs_io_error(void) {
@@ -2003,7 +2106,11 @@ int fs_unmount(int mnt) {
     if (!m) return 0;
     for (int a = cwd; a >= 0; a = D(a).parent_dir)
         if (D(a).mnt == mnt) { cwd = home_dir; break; }
-    for (int i = 0; i < g_fslots; i++) if (F(i).used && F(i).mnt == mnt) free_file(i);
+    for (int i = 0; i < g_fslots; i++) {
+        if (!F(i).used || F(i).mnt != mnt) continue;
+        name_gone(i, 0);                           /* (open: what of it was read in stays) */
+        done_with(i);
+    }
     int root = m->root;
     for (int i = 0; i < g_dslots; i++)
         if (D(i).used && D(i).mnt == mnt && i != root) free_dir(i);
@@ -2042,7 +2149,7 @@ const char* fs_mount_point(int mnt) {
 #define V2_DIRS 64u
 
 static int file_saved(int i) {
-    return F(i).used && !F(i).mnt;
+    return in_tree(i) && !F(i).mnt;
 }
 
 uint32_t fs_snapshot_size(void) {
@@ -2283,7 +2390,7 @@ static int in_home(int d) {
 static void finish_load(void) {
     /* anything not reachable from / (corrupt parent links) is dropped */
     for (int i = 0; i < g_fslots; i++)
-        if (F(i).used && (F(i).parent_dir < 0 || F(i).parent_dir >= g_dslots ||
+        if (in_tree(i) && (F(i).parent_dir < 0 || F(i).parent_dir >= g_dslots ||
                               !D(F(i).parent_dir).used))
             free_file(i);
     /* saved before modes and owners (layouts 1-4, metadata 5/6): the
@@ -2393,7 +2500,9 @@ void fs_pin(int idx) {
 
 void fs_unpin(int idx) {
     fs_file_t* f = fs_file_info(idx);
-    if (f && f->pins) f->pins--;
+    if (!f || !f->pins) return;
+    f->pins--;
+    done_with(idx);
 }
 
 void fs_opened(int idx) {
@@ -2403,15 +2512,18 @@ void fs_opened(int idx) {
 
 void fs_closed(int idx) {
     fs_file_t* f = fs_file_info(idx);
-    if (f && f->opens) f->opens--;
+    if (!f || !f->opens) return;
+    f->opens--;
+    done_with(idx);
 }
 
 /* in RAM, and its copy elsewhere is the same: it can be read in again */
 static int droppable(int i) {
     fs_file_t* f = &F(i);
     if (!f->used || !f->loaded || f->loading || f->pins || !f->content || f->cap < 4096) return 0;
-    for (int j = f->lnext; j >= 0 && j != i; j = F(j).lnext) if (F(j).pins) return 0;
+    for (int j = f->lnext; j >= 0 && j != i; j = F(j).lnext) if (F(j).pins || (F(j).gone && !g_sys.used)) return 0;
     if (f->mnt || g_sys.used) return mount_of(f->mnt) != NULL;   /* written through: sticks, the ext4 disk */
+    if (f->gone) return 0;                                       /* (not saved any more) */
     return g_disk_clean && g_disk_clean(i, f->data_gen);  /* the installed disk: once saved */
 }
 
@@ -2484,6 +2596,10 @@ void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms)) { g_code_trim = fn; }
 void fs_trim(void) {
     static int hooked;
     if (!hooked) { kheap_set_reclaim(reclaim); hooked = 1; }
+    if (g_let_later) {
+        g_let_later = 0;
+        for (int i = 0; i < g_fslots; i++) if (F(i).used) done_with(i);
+    }
     /* saved file data nobody used for a minute goes back to the heap, however
      * much is free: RAM holds what is in use, the disk the rest (it is read
      * in again when wanted). Checked every 5 s. */
@@ -2760,7 +2876,7 @@ void fs_file_utime(int idx, uint32_t atime, uint32_t mtime) {
 /* chmod / chown of an open file (by its index): 0 or -1 */
 int fs_file_setattr(int idx, uint32_t perms, uint32_t uid, uint32_t gid) {
     if (idx < 0 || idx >= g_fslots || !F(idx).used) return -1;
-    if (F(idx).mnt) { g_io_err = 1; return -1; }
+    if (F(idx).mnt && F(idx).mnt != NOWHERE) { g_io_err = 1; return -1; }
     touched();
     if (perms != ~0u) F(idx).mode = (fmode(idx) & FS_S_IFMT) | (perms & 07777u);
     if (uid != ~0u) F(idx).uid = uid;
@@ -2770,10 +2886,7 @@ int fs_file_setattr(int idx, uint32_t perms, uint32_t uid, uint32_t gid) {
 }
 
 uint32_t fs_nlink(int idx) {
-    if (idx < 0 || idx >= g_fslots || !F(idx).used) return 0;
-    uint32_t n = 1;
-    for (int j = F(idx).lnext; j >= 0 && j != idx && n < 65000; j = F(j).lnext) n++;
-    return n;
+    return idx < 0 || idx >= g_fslots || !F(idx).used ? 0 : names(idx);
 }
 
 int fs_link(const char* oldpath, const char* newpath) {
@@ -2879,7 +2992,7 @@ int fs_check(int fix, void (*out)(const char* line)) {
     }
     /* 2. every file in a used folder, with a sane size */
     for (int i = 0; i < g_fslots; i++) {
-        if (!F(i).used) continue;
+        if (!in_tree(i)) continue;
         int p = F(i).parent_dir;
         if (p < 0 || p >= g_dslots || !D(p).used) {
             check_say(out, &problems, "file '%s' (#%d) is in no folder", F(i).name, i);
@@ -2925,7 +3038,7 @@ int fs_check(int fix, void (*out)(const char* line)) {
             }
         listed_f += n;
     }
-    for (int i = 0; i < g_fslots; i++) if (F(i).used) used_f++;
+    for (int i = 0; i < g_fslots; i++) if (in_tree(i)) used_f++;
     if (listed_d != used_d) check_say(out, &problems, "the folder lists are off by %s%d folders", "", used_d - listed_d);
     if (listed_f != used_f) check_say(out, &problems, "the folder lists are off by %s%d files", "", used_f - listed_f);
     if (home_dir < 0 || home_dir >= g_dslots || !D(home_dir).used)

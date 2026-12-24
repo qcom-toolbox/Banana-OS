@@ -174,7 +174,11 @@ static cblk_t* cget(uint32_t blk, int fresh) {
     if (g_ncache > CACHE_MIN && total - kheap_used_bytes() < total / 16u) evict(64u * BS);
     c = (cblk_t*)kzalloc(sizeof(cblk_t));
     uint8_t* d = c ? (uint8_t*)kmalloc(BS) : 0;
-    if (!d) { kfree(c); evict(16u * BS); return 0; }
+    if (!d && evict(16u * BS)) {                    /* (none left: some of the cache's, then) */
+        if (!c) c = (cblk_t*)kzalloc(sizeof(cblk_t));
+        d = c ? (uint8_t*)kmalloc(BS) : 0;
+    }
+    if (!d) { kfree(c); return 0; }
     c->blk = blk;
     c->data = d;
     c->pins = 1;
@@ -1073,6 +1077,68 @@ static void drop_inode(uint32_t ino, raw_inode_t* in) {
     ifree(ino, dir);
 }
 
+/* ── files without a name that are still open ──
+ * Their blocks stay until ext4_forget. Meanwhile they are on the list ext4
+ * keeps for that: the superblock names the first, each one's i_dtime the
+ * next. Power gone before the last close: the next mount (e2fsck, Linux)
+ * gives them back. */
+#define SB_LAST_ORPHAN 0xE8
+
+static void orphan_add(uint32_t ino, raw_inode_t* in) {
+    p16(in->r + 0x1A, 0);
+    p32(in->r + 0x14, sb32(SB_LAST_ORPHAN));
+    set_times(in, 0, 0, 1);
+    iwrite(ino, in);
+    p32(g_sb + SB_LAST_ORPHAN, ino);
+    g_sb_dirty = 1;
+}
+
+/* given back already: what a program still writes to it goes nowhere */
+static int is_dropped(const raw_inode_t* in) { return !i_links(in) && g32(in->r + 0x14) > g_groups * g_ipg; }
+
+/* off the list: 0, or -1 (it is not on it) */
+static int orphan_take(uint32_t ino) {
+    raw_inode_t in, before;
+    uint32_t prev = 0, most = g_groups * g_ipg;
+    for (uint32_t at = sb32(SB_LAST_ORPHAN); at && most--; ) {
+        if (iread(at, &in) != 0) return -1;
+        uint32_t next = g32(in.r + 0x14);
+        if (at != ino) { prev = at; before = in; at = next; continue; }
+        if (prev) { p32(before.r + 0x14, next); return iwrite(prev, &before); }
+        p32(g_sb + SB_LAST_ORPHAN, next);
+        g_sb_dirty = 1;
+        return 0;
+    }
+    return -1;
+}
+
+/* all of them given back (a mount: nobody has them open any more) */
+static void orphans_drop(void) {
+    uint32_t n = 0, most = g_groups * g_ipg;
+    while (sb32(SB_LAST_ORPHAN) && most--) {
+        uint32_t ino = sb32(SB_LAST_ORPHAN), next = 0;
+        raw_inode_t in;
+        if (iread(ino, &in) == 0) {
+            next = g32(in.r + 0x14);
+            if (i_mode(&in) && !i_links(&in) && !is_dir_i(&in)) { drop_inode(ino, &in); n++; }
+        }
+        p32(g_sb + SB_LAST_ORPHAN, next);
+        g_sb_dirty = 1;
+    }
+    if (n) klog("ext4: %u files deleted while they were open given back\n", n);
+}
+
+int ext4_forget(uint32_t ino) {
+    if (!g_mounted) return -1;
+    lock();
+    raw_inode_t in;
+    int rc = orphan_take(ino);
+    if (rc == 0) rc = iread(ino, &in);
+    if (rc == 0) drop_inode(ino, &in);
+    unlock();
+    return rc;
+}
+
 static void links_add(uint32_t ino, int d) {
     raw_inode_t in;
     if (iread(ino, &in) != 0) return;
@@ -1240,8 +1306,9 @@ int ext4_link(uint32_t dir, const char* name, uint32_t ino) {
     return rc;
 }
 
-/* name out of dir; its inode loses a link (and goes with the last) */
-static int unlink_locked(uint32_t dir, const char* name, int want_dir) {
+/* name out of dir; its inode loses a link (and goes with the last - or, a
+ * file's with keep, stays until ext4_forget: 1) */
+static int unlink_locked(uint32_t dir, const char* name, int want_dir, int keep) {
     dir_t d;
     if (dir_open(dir, &d) != 0) return -1;
     uint32_t ino, type;
@@ -1260,6 +1327,7 @@ static int unlink_locked(uint32_t dir, const char* name, int want_dir) {
     }
     uint32_t l = i_links(&in);
     if (l > 1) { p16(in.r + 0x1A, l - 1); set_times(&in, 0, 0, 1); iwrite(ino, &in); }
+    else if (keep) { orphan_add(ino, &in); return 1; }
     else drop_inode(ino, &in);
     return 0;
 }
@@ -1267,7 +1335,15 @@ static int unlink_locked(uint32_t dir, const char* name, int want_dir) {
 int ext4_unlink(uint32_t dir, const char* name) {
     if (!g_mounted) return -1;
     lock();
-    int rc = unlink_locked(dir, name, 0);
+    int rc = unlink_locked(dir, name, 0, 0);
+    unlock();
+    return rc;
+}
+
+int ext4_unlink_keep(uint32_t dir, const char* name) {
+    if (!g_mounted) return -1;
+    lock();
+    int rc = unlink_locked(dir, name, 0, 1);
     unlock();
     return rc;
 }
@@ -1275,17 +1351,25 @@ int ext4_unlink(uint32_t dir, const char* name) {
 int ext4_rmdir(uint32_t dir, const char* name) {
     if (!g_mounted) return -1;
     lock();
-    int rc = unlink_locked(dir, name, 1);
+    int rc = unlink_locked(dir, name, 1, 0);
     unlock();
     return rc;
 }
 
+static int rename_to(uint32_t odir, const char* oname, uint32_t ndir, const char* nname, int keep);
 int ext4_rename(uint32_t odir, const char* oname, uint32_t ndir, const char* nname) {
+    return rename_to(odir, oname, ndir, nname, 0);
+}
+int ext4_rename_keep(uint32_t odir, const char* oname, uint32_t ndir, const char* nname) {
+    return rename_to(odir, oname, ndir, nname, 1);
+}
+
+static int rename_to(uint32_t odir, const char* oname, uint32_t ndir, const char* nname, int keep) {
     if (!g_mounted || !nname || !*nname || strlen(nname) > 255) return -1;
     lock();
     dir_t d;
     uint32_t ino = 0, type = 0, oino = 0, otype = 0;
-    int rc = -1;
+    int rc = -1, kept = 0;
     if (dir_open(odir, &d) == 0) {
         if (dir_find(&d, oname, &ino, &type, 0, 0, 0)) rc = 0;
         dir_close(&d);
@@ -1295,7 +1379,8 @@ int ext4_rename(uint32_t odir, const char* oname, uint32_t ndir, const char* nna
         int exists = dir_find(&d, nname, &oino, &otype, 0, 0, 0);
         dir_close(&d);
         if (exists && oino == ino) { unlock(); return 0; }
-        if (exists) rc = unlink_locked(ndir, nname, otype == EXT4_FT_DIR);    /* replaced */
+        if (exists) rc = unlink_locked(ndir, nname, otype == EXT4_FT_DIR, keep);    /* replaced */
+        if (rc == 1) { kept = 1; rc = 0; }
     }
     if (rc == 0) rc = dir_remove(odir, oname);
     if (rc == 0) rc = dir_add(ndir, nname, ino, type);
@@ -1319,7 +1404,7 @@ int ext4_rename(uint32_t odir, const char* oname, uint32_t ndir, const char* nna
         if (iread(ino, &in) == 0) { set_times(&in, 0, 0, 1); iwrite(ino, &in); }
     }
     unlock();
-    return rc;
+    return rc == 0 ? kept : rc;
 }
 
 long ext4_read(uint32_t ino, uint64_t off, void* buf, uint32_t len) {
@@ -1342,7 +1427,7 @@ int ext4_write(uint32_t ino, uint64_t off, const void* buf, uint32_t len) {
     raw_inode_t in;
     emap_t m;
     int rc = -1;
-    if (iread(ino, &in) == 0 && !is_dir_i(&in) && emap_load(&in, &m) == 0) {
+    if (iread(ino, &in) == 0 && !is_dir_i(&in) && !is_dropped(&in) && emap_load(&in, &m) == 0) {
         int changed = 0;
         rc = do_write(&in, &m, ino, off, (const uint8_t*)buf, len, &changed, 0);
         if (changed && emap_store(&in, &m) != 0) rc = -1;
@@ -1360,7 +1445,7 @@ int ext4_truncate(uint32_t ino, uint64_t size) {
     raw_inode_t in;
     emap_t m;
     int rc = -1;
-    if (iread(ino, &in) == 0 && !is_dir_i(&in) && emap_load(&in, &m) == 0) {
+    if (iread(ino, &in) == 0 && !is_dir_i(&in) && !is_dropped(&in) && emap_load(&in, &m) == 0) {
         int changed = 0;
         rc = do_truncate(&in, &m, size, &changed);
         if (changed && emap_store(&in, &m) != 0) rc = -1;
@@ -1377,6 +1462,7 @@ int ext4_setattr(uint32_t ino, uint32_t perms, uint32_t uid, uint32_t gid, uint3
     lock();
     raw_inode_t in;
     int rc = iread(ino, &in);
+    if (rc == 0 && is_dropped(&in)) rc = -1;
     if (rc == 0) {
         if (perms != ~0u) p16(in.r + 0x00, (i_mode(&in) & EXT4_S_IFMT) | (perms & 07777u));
         if (uid != ~0u) { p16(in.r + 0x02, uid); p16(in.r + 0x78, uid >> 16); }
@@ -2041,9 +2127,17 @@ static void unmount_state(void) {
 
 static int mount_sb(const ext4_dev_t* dev);
 
+void ext4_forget_all(void) {
+    if (!g_mounted) return;
+    lock();
+    orphans_drop();
+    unlock();
+}
+
 /* written out and let go (the live system's repair: another disk's ext4) */
 int ext4_unmount(void) {
     if (!g_mounted) return 0;
+    ext4_forget_all();
     int rc = ext4_flush();
     lock();
     unmount_state();
@@ -2092,6 +2186,7 @@ static int mount_sb(const ext4_dev_t* dev) {
     g_head = g_tail = 0;
     g_mounted = 1;
     if (journal_open() != 0) { klog("ext4: the journal could not be read or replayed\n"); unmount_state(); return -1; }
+    orphans_drop();
     /* mounted: counted and dated (as Linux does) */
     p16(g_sb + 0x34, g16(g_sb + 0x34) + 1);                  /* s_mnt_count */
     p32(g_sb + 0x2C, now());                                  /* s_mtime */

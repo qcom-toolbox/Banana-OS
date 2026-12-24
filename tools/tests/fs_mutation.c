@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 extern char* u32_to_str(uint32_t,char*,int);
+#include "../../kernel/smp.h"
+#define cpu_id() 0                              /* (the boot core: Linux has a TSS of its own per core) */
 #include "../../fs/fs.c"
 static int checks,source=-1,force_evict,pressure,evictions,read_fail,write_fail,alloc_fail;
 static uint32_t now=1000;
@@ -20,7 +22,7 @@ uint32_t rtc_now(void){return 1700000000;}
 static int cwds[2];                             /* (two tasks: the first runs) */
 int* task_cwd_slot(void){return &cwds[0];}
 int task_in_folder(int d){return cwds[0]==d||cwds[1]==d;}
-void task_folder_gone(int d){for(int i=0;i<2;i++)if(cwds[i]==d)cwds[i]=-1;}
+void task_folder_gone(int d,int up){for(int i=0;i<2;i++)if(cwds[i]==d||cwds[i]==-2-d)cwds[i]=up<0?-1:-2-up;}
 const void** task_cred_slot(void){static const void* slot;return &slot;}
 void task_sleep_ms(uint32_t n){now+=n;}
 int task_current_pid(void){return 0;}
@@ -39,6 +41,11 @@ static int mount_append(void* c,uint32_t n,uint32_t off,const void* p,uint32_t l
 static int mount_write_at(void* c,uint32_t n,uint32_t off,const void* p,uint32_t len){return mount_append(c,n,off,p,len);}
 static int mount_truncate(void* c,uint32_t n,uint32_t size){(void)c;(void)n;reclaim_now();CHECK(size<=sizeof(disk_bytes));if(size>disk_size)memset(disk_bytes+disk_size,0,size-disk_size);disk_size=size;return 0;}
 static int mount_remove(void* c,uint32_t n,int dir){(void)c;(void)n;(void)dir;return 0;}
+static uint32_t forgot;
+static int keep_remove(void* c,uint32_t p,const char* name,uint32_t n,int dir){(void)c;(void)p;(void)name;(void)n;return !dir;}
+static int keep_rename(void* c,uint32_t p,const char* name,uint32_t n,int dir,uint32_t np,const char* nn){(void)c;(void)p;(void)name;(void)n;(void)dir;(void)np;(void)nn;return 1;}
+static int keep_forget(void* c,uint32_t n){(void)c;forgot=n;return 0;}
+static int mount_read_at(void* c,uint32_t n,uint32_t off,void* p,uint32_t len){(void)c;(void)n;CHECK(off+len<=disk_size);memcpy(p,disk_bytes+off,len);return (int)len;}
 static const fs_mount_ops_t ops={.read=mount_read,.write=mount_write,.append=mount_append,.create=mount_create,.remove=mount_remove};
 static void setup(void){
  force_evict=pressure=alloc_fail=read_fail=write_fail=evictions=0;source=-1;source_cache=NULL;
@@ -68,15 +75,56 @@ int main(int argc,char** argv){
   char p[FS_PATH_LEN];int a=fs_mkdir_p("/home/banana/a/b"),up=fs_find_dir("/home/banana/a");CHECK(a>0&&up>0);
   fs_cd("/home/banana/a/b");CHECK(cwds[0]==a);cwds[1]=up;
   CHECK(fs_rmdir("/home/banana/a")==-39&&fs_rmdir("/")==-16&&fs_rmdir("/home/banana")==-16&&fs_rmdir("nowhere")==-2);
-  CHECK(fs_rmdir("/home/banana/a/b")==0&&cwds[0]==-1&&cwds[1]==up);
+  CHECK(fs_rmdir("/home/banana/a/b")==0&&cwds[0]==-2-up&&cwds[1]==up);
   int n=fs_mkdir_p("/home/banana/new");CHECK(n==a);            /* (the entry, used again) */
   fs_cwd_path(p,sizeof(p));CHECK(!p[0]&&!fs_cwd_name()[0]);
-  CHECK(fs_create("x")<0&&fs_mkdir("x")<0&&fs_mkdir_p("x/y")<0&&fs_find_file("x")<0&&fs_find_dir("..")<0&&fs_find_dir("")<0&&fs_find_dir(".")<0);
+  CHECK(fs_create("x")<0&&fs_mkdir("x")<0&&fs_mkdir_p("x/y")<0&&fs_mkdir_p("..")==up&&fs_find_file("x")<0&&fs_find_dir("..")==up&&fs_find_dir("")<0&&fs_find_dir(".")<0);
   CHECK(fs_rename("x","/home/banana/y")==-2&&fs_symlink("t","x")<0&&fs_mkfifo("x",0600)==-2&&fs_rmdir("x")==-2);
   CHECK(fs_create("/home/banana/new/x")>=0&&fs_find_dir("/home/banana/new")==n);
   CHECK(fs_rename("/home/banana/a","/home/banana/c")==0&&cwds[1]==up);     /* (renamed: still in it) */
-  fs_delete("/home/banana/c",1);CHECK(cwds[1]==-1&&fs_find_dir("/home/banana/c")<0);
+  fs_delete("/home/banana/c",1);CHECK(cwds[1]==cwds[0]&&cwds[0]<-1&&fs_find_dir("/home/banana/c")<0);
+  /* (".." leads out, to the nearest folder there still is) */
+  CHECK(fs_find_dir(".")<0&&fs_find_dir("...")<0&&fs_find_dir("..")==fs_find_dir("/home/banana")&&fs_find_dir("../..")==fs_find_dir("/home"));fs_cd("..");CHECK(cwds[0]==fs_find_dir("/home/banana"));
   fs_cd("/home/banana");fs_cwd_path(p,sizeof(p));CHECK(!strcmp(p,"/home/banana"));
+  CHECK(fs_check(0,NULL)==0);
+ }else if(!strcmp(argv[1],"deleted")){
+  /* open, deleted: the same file to whoever has it, its number nobody else's */
+  char b[16],p[FS_PATH_LEN];
+  int f=fs_create("/home/banana/t");CHECK(f>=0&&fs_write(f,"old\n",4)==0);fs_opened(f);
+  fs_delete("/home/banana/t",0);CHECK(fs_find_file("/home/banana/t")<0&&fs_nlink(f)==0&&fs_check(0,NULL)==0);
+  int g=fs_create("/home/banana/t");CHECK(g>=0&&g!=f&&fs_write(g,"new\n",4)==0);
+  CHECK(fs_write_opened(f,4,"more",4)==0&&fs_read(f,0,b,16)==8&&!memcmp(b,"old\nmore",8));
+  CHECK(fs_read(g,0,b,16)==4&&!memcmp(b,"new\n",4));
+  fs_file_path(f,p,sizeof(p));CHECK(!strcmp(p,"/home/banana/t (deleted)"));
+  CHECK(fs_file_setattr(f,0600,~0u,~0u)==0&&fs_truncate_opened(f,2)==0&&F(f).size==2);
+  fs_opened(f);fs_closed(f);CHECK(F(f).used);fs_closed(f);CHECK(!F(f).used);
+  /* the one replaced by a rename; pinned, not open */
+  fs_opened(g);int h=fs_create("/home/banana/n");CHECK(h>=0&&fs_write(h,"n",1)==0);
+  CHECK(fs_rename("/home/banana/n","/home/banana/t")==0&&fs_find_file("/home/banana/t")==h);
+  CHECK(fs_read(g,0,b,16)==4&&!memcmp(b,"new\n",4));fs_pin(g);fs_closed(g);CHECK(F(g).used);fs_unpin(g);CHECK(!F(g).used);
+  /* two names: the data goes with the last of name, name and descriptor */
+  int l=fs_link("/home/banana/t","/home/banana/l");CHECK(l>=0&&fs_nlink(l)==2);fs_opened(h);
+  fs_delete("/home/banana/t",0);CHECK(fs_nlink(h)==1&&fs_nlink(l)==1);
+  CHECK(fs_write_opened(h,1,"m",1)==0&&fs_read(l,0,b,16)==2&&!memcmp(b,"nm",2));
+  fs_opened(l);fs_delete("/home/banana/l",0);CHECK(fs_nlink(h)==0);
+  fs_closed(l);CHECK(!F(l).used&&fs_read(h,0,b,16)==2&&!memcmp(b,"nm",2));fs_closed(h);CHECK(!F(h).used);
+  /* a folder with it; a stick's (its data stays in RAM), and the stick gone */
+  CHECK(fs_mkdir("/home/banana/d")>=0);f=fs_create("/home/banana/d/x");fs_write(f,"in",2);fs_opened(f);
+  fs_delete("/home/banana/d",1);CHECK(fs_find_dir("/home/banana/d")<0&&fs_read(f,0,b,16)==2);
+  int again=fs_mkdir("/home/banana/e");CHECK(again>=0);fs_closed(f);CHECK(!F(f).used);
+  f=fs_create("/mnt/usb/s");CHECK(f>=0&&fs_write(f,"usb!",4)==0);drop(f);CHECK(!F(f).loaded);fs_opened(f);
+  fs_delete("/mnt/usb/s",0);memset(disk_bytes,'?',8);CHECK(fs_find_file("/mnt/usb/s")<0&&!droppable(f));
+  CHECK(fs_read(f,0,b,16)==4&&!memcmp(b,"usb!",4)&&fs_write_opened(f,4,"+",1)==0&&disk_bytes[4]=='?');fs_closed(f);CHECK(!F(f).used);
+  f=fs_create("/mnt/usb/u");CHECK(f>=0&&fs_write(f,"left",4)==0);fs_opened(f);int m=fs_path_mount("/mnt/usb");
+  CHECK(fs_unmount(m)==1&&F(f).used&&fs_read(f,0,b,16)==4&&!memcmp(b,"left",4));fs_closed(f);CHECK(!F(f).used);
+  /* a volume that keeps it: forget, once, with the last close (or at once) */
+  fs_mount_ops_t keeps=ops;keeps.remove_at=keep_remove;keeps.rename_at=keep_rename;keeps.forget=keep_forget;keeps.read_at=mount_read_at;
+  fs_set_system_backend(&keeps,NULL,1);
+  f=fs_create("/home/banana/k");CHECK(f>=0&&fs_write(f,"kept",4)==0);F(f).node=77;fs_opened(f);
+  fs_delete("/home/banana/k",0);CHECK(forgot==0);drop(f);CHECK(fs_read(f,0,b,16)==4&&!memcmp(b,"kept",4));fs_closed(f);CHECK(forgot==77&&!F(f).used);
+  f=fs_create("/home/banana/k");F(f).node=78;fs_delete("/home/banana/k",0);CHECK(forgot==78);
+  f=fs_create("/home/banana/k");F(f).node=79;fs_opened(f);g=fs_create("/home/banana/j");F(g).node=80;
+  CHECK(fs_rename("/home/banana/j","/home/banana/k")==0&&fs_find_file("/home/banana/k")==g&&F(f).used&&forgot==78);fs_closed(f);CHECK(forgot==79&&!F(f).used);
   CHECK(fs_check(0,NULL)==0);
  }else if(!strcmp(argv[1],"overflow")){
   uint32_t old=F(source).size;char x='x';

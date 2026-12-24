@@ -642,8 +642,9 @@ void kfile_tests(void (*report)(const char*, int, const char*)) {
     kfile_put(r);
     CHECK(kpipe_write(w, "z", 1) == -32 && kpipe_poll(w, KF_POLLOUT) == (KF_POLLOUT | KF_POLLERR));
     fs_delete_sys(FIFO);                                                     /* (its name goes, not the pipe) */
-    CHECK(fs_find_file(FIFO) < 0 && kfifo_file(w) == -1);
+    CHECK(fs_find_file(FIFO) < 0 && kfifo_file(w) == fi);                    /* (a deleted file, in use) */
     kfile_put(w);
+    CHECK(fs_socket_id(fi) == 0);
     CHECK(fs_mkfifo(FIFO, 0600) == 0 && (fi = fs_find_file(FIFO)) >= 0);
     CHECK(kfifo_open(fi, KF_READ | KF_WRITE, &w) == 0 && kfifo_met(w));      /* both sides: never waits */
     CHECK(kpipe_read(w, buf, 8) == -11 && kpipe_write(w, "me", 2) == 2 && kpipe_read(w, buf, 8) == 2);

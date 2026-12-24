@@ -939,6 +939,7 @@ static int proc_hidden(const char* pp) {
 }
 
 static int a_open(const char* path, int flags);
+static int file_open(app_proc_t* p, int idx, int flags, int made);
 /* open() of a /proc path (absolute, clean): -errno */
 static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
     if (proc_hidden(pp)) return -13;
@@ -949,6 +950,10 @@ static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
         if (own && fd_type(p, fd) != KF_FILE && fd_type(p, fd) != KF_DIR) {     /* (a pipe has no other name) */
             ksnprintf(full, sizeof(full), "/dev/fd/%d", fd);
             return dev_open(p, full, flags);
+        }
+        if (own && fd_type(p, fd) == KF_FILE) {          /* (deleted: it has no name to open it by) */
+            HOLD(h, fd);
+            if (h && h->type == KF_FILE && fs_file_info(h->fidx)->gone) return file_open(p, h->fidx, flags, 0);
         }
         if (depth > 2 || procfs_link(pp, t, sizeof(t)) < 0) return -2;
         if (t[0] != '/') { ksnprintf(full, sizeof(full), "/proc/%s", t); return proc_open(p, full, flags, depth + 1); }
@@ -1006,12 +1011,20 @@ static int a_open(const char* path, int flags) {
         int fd = fd_install(p, d, 0, 0);
         return fd < 0 ? -24 : fd;
     }
-    int idx = fs_find_file(path);
-    if (idx < 0) {
+    int idx = fs_find_file(path), made = idx < 0;
+    if (made) {
         if (!(flags & BANANA_O_CREATE)) return not_there(path, -1);
         idx = fs_create(path);
         if (idx < 0) return fs_perm_error() ? perm_errno() : not_there(path, -1);
-    } else {
+    }
+    return file_open(p, idx, flags, made);
+}
+
+/* a descriptor for file idx (made: by this open, so it may write it whatever
+ * the mode says), or -errno */
+static int file_open(app_proc_t* p, int idx, int flags, int made) {
+    int empty = !made && (flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE);
+    if (!made) {
         uint32_t want = ((flags & BANANA_O_WRITE) || (flags & (BANANA_O_TRUNC | BANANA_O_APPEND)) ? 2u : 0u) |
                         (!flags || (flags & BANANA_O_READ) ? 4u : 0u);
         uint32_t kind = fs_file_mode(idx) & FS_S_IFMT;
@@ -1019,16 +1032,20 @@ static int a_open(const char* path, int flags) {
          * a pipe is not opened - nobody waits, nobody has a reader */
         int name = (flags & KF_O_PATH) && (kind == FS_S_IFSOCK || kind == FS_S_IFIFO);
         if (!fs_access_entry(0, idx, name ? 0 : want)) return perm_errno();   /* EACCES, EROFS */
-        if (name) flags = KF_O_PATH;
+        if (name) { flags = KF_O_PATH; empty = 0; }
         else if (kind == FS_S_IFSOCK) return -6;                     /* ENXIO: a socket is connected to */
         else if (kind == FS_S_IFIFO) return fifo_open(p, idx, flags);
-        if ((flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE) && fs_write(idx, "", 0) != 0) return fs_perm_error() ? perm_errno() : -1;
     }
     kfile_t* f = kfile_new(KF_FILE, (flags ? flags : BANANA_O_READ) & (KF_READ | KF_WRITE | KF_APPEND));
     if (!f) return -1;
     f->fidx = idx;
+    fs_opened(idx);                    /* (its entry stays from here on, whoever deletes it: emptying it waits for the disk) */
+    if (empty && fs_write(idx, "", 0) != 0) {
+        int rc = fs_perm_error() ? perm_errno() : -1;
+        kfile_put(f);
+        return rc;
+    }
     f->pos = (flags & BANANA_O_APPEND) ? fs_file_info(idx)->size : 0;
-    fs_opened(idx);                    /* (its entry stays, fs/fs.c gives back no folder holding it) */
     int fd = fd_install(p, f, 0, 0);
     return fd < 0 ? -1 : fd;
 }
@@ -1914,7 +1931,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     /* (a FAT / exFAT stick has no owners: it is whoever asks - as fs/fs.c lets them write it) */
     const fs_cred_t* c = fs_cred_current();
     if (st->mnt && c && !fsdisk_image_mount(st->mnt)) { u->uid = c->uid; u->gid = c->gid; }
-    u->nlink = st->is_dir ? 2 : st->nlink ? st->nlink : 1;
+    u->nlink = st->is_dir ? 2 : st->nlink;       /* (0: deleted, and still open) */
     u->size = st->size;
     u->ino = st->is_dir ? (uint64_t)st->index * 2 + 1 : (uint64_t)st->ino * 2 + 2;
     u->dev = (uint64_t)st->mnt + 1;

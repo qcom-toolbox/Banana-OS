@@ -106,7 +106,8 @@ int  kfile_socketpair(kfile_t** a, kfile_t** b, int flags);
  * pipe, made for the first and gone with the last, and what was in it; 0, or
  * -errno (-6 ENXIO: KF_NONBLOCK, to write only, and no reader). Without
  * KF_NONBLOCK the open is over when kfifo_met says so: the other side is
- * open, or was meanwhile. kfifo_file: its file (fs/fs.c's index), -1: deleted.
+ * open, or was meanwhile. kfifo_file: its file (fs/fs.c's index; it may be
+ * a deleted one).
  * On the boot core only (reads and writes are a pipe's: on any). */
 int  kfifo_open(int fidx, int flags, kfile_t** out);
 int  kfifo_met(kfile_t* f);

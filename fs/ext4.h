@@ -110,10 +110,18 @@ uint32_t ext4_symlink(uint32_t dir, const char* name, const char* target, uint32
  * its last link. 0, or -1 */
 int  ext4_unlink(uint32_t dir, const char* name);
 int  ext4_rmdir(uint32_t dir, const char* name);
+/* the same for a file that may be open: 1 if that was its last name - its
+ * inode and data stay, on ext4's list of such files, until ext4_forget
+ * (or the next mount). ext4_forget_all: the machine goes off */
+int  ext4_unlink_keep(uint32_t dir, const char* name);
+int  ext4_forget(uint32_t ino);
+void ext4_forget_all(void);
 /* name in dir: another (hard) link to file ino. 0, or -1 */
 int  ext4_link(uint32_t dir, const char* name, uint32_t ino);
 /* moves / renames; a file of the new name is replaced. 0, or -1 */
 int  ext4_rename(uint32_t odir, const char* oname, uint32_t ndir, const char* nname);
+/* the same; 1: the file replaced lost its last name, kept as ext4_unlink_keep does */
+int  ext4_rename_keep(uint32_t odir, const char* oname, uint32_t ndir, const char* nname);
 
 /* len bytes at off: the bytes read (0 past the end), or -1 */
 long ext4_read(uint32_t ino, uint64_t off, void* buf, uint32_t len);

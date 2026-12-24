@@ -55,6 +55,9 @@ typedef struct {
     int32_t  lnext;      /* hard links: the next name of the same file (a ring), -1 none */
     uint32_t sock;       /* the socket bound to it now (kernel/kunix.c: its id), a named pipe's
                           * while it is open (kernel/kfile.c), 0 none */
+    uint8_t  gone;       /* deleted, but still in use (opens, pins): in no folder any more; 2: the
+                          * volume keeps it for that (fs_mount_ops_t's forget), 3: being let go */
+    int32_t  was_in;     /* gone: the folder it was in */
 } fs_file_t;
 
 typedef struct {
@@ -96,6 +99,7 @@ void fs_ls_long(const char* path);         /* ls -l style */
 /* file ops */
 int  fs_create(const char* path);          /* returns file index or -1 */
 int  fs_find_file(const char* path);       /* returns index or -1 */
+int  fs_same_file(int a, int b);           /* two indexes of one file (hard links); the boot core's to ask */
 /* the file, its content read in (a file on a mounted USB stick is read
  * on first use) - NULL if idx is out of range or it cannot be read */
 fs_file_t* fs_get_file(int idx);
@@ -205,7 +209,8 @@ int  fs_read(int idx, uint32_t off, void* buf, uint32_t len);
  * web server sending it) */
 void fs_pin(int idx);
 void fs_unpin(int idx);
-/* a program has it open: its entry stays in the tables. Not its data: what a
+/* a program has it open: its entry stays in the tables - also when the file is
+ * deleted, as on Unix: it goes with the last fs_closed. Not its data: what a
  * program writes to a big file goes to the disk only (APPEND_STREAM_MIN) */
 void fs_opened(int idx);
 void fs_closed(int idx);
@@ -243,7 +248,9 @@ typedef struct {
     /* the mount goes away: forget the volume */
     void (*unmount)(void* ctx);
     /* ── optional (the installed disk's ext4 has them; FAT leaves them NULL) ──
-     * remove / rename by the folder and the name, as Unix filesystems do */
+     * remove / rename by the folder and the name, as Unix filesystems do. With
+     * a forget (below) they say 1 when a file lost its last name (rename_at:
+     * the one replaced): its data stays, by its node, until forget */
     int (*remove_at)(void* ctx, uint32_t parent, const char* name, uint32_t node, int is_dir);
     int (*rename_at)(void* ctx, uint32_t parent, const char* name, uint32_t node, int is_dir,
                      uint32_t new_parent, const char* new_name);
@@ -266,6 +273,8 @@ typedef struct {
     /* a folder's entries (dir: its place in the tables, node) put there with
      * fs_mount_add_*, the first time something looks in it (fs_set_unread) */
     int (*load_dir)(void* ctx, int dir, uint32_t node);
+    /* a file without a name is not in use any more: its data goes */
+    int (*forget)(void* ctx, uint32_t node);
 } fs_mount_ops_t;
 
 /* The installed disk as the tree's own backing (fs/fsdisk.c, ext4):
