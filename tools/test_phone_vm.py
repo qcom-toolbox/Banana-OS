@@ -51,8 +51,8 @@ def text(at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', buf[at:].decode(error
 
 def wait(rx, secs, at):
     global buf
-    end = time.time() + secs * T
-    while time.time() < end:
+    end = time.monotonic() + secs * T
+    while time.monotonic() < end:
         try: buf += s.recv(65536)
         except socket.timeout: pass
         m = re.search(rx, text(at))

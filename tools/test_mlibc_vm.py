@@ -16,6 +16,10 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
+  - ports/mlibc/either's library for both C libraries, loaded by a program
+    built with the SDK's library and by one built with mlibc; libraries that
+    lack something, which dlopen must refuse and not end the program;
+  - with Mesa in the image: gl3test and glinfo built with mlibc;
   - the SDK's posixtest (an app package, with its libraries for dlopen):
     77 checks, section by section.
 Run ports/mlibc/build.sh and ports/mlibc/ports.sh first."""
@@ -41,6 +45,12 @@ progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'posixtest-dyn': build / 'posixtest-dyn.elf', 'cxxtest-dyn': build / 'cxxtest-dyn.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
     progs['sdk-' + n] = build / 'examples' / (n + '.elf')
+for n in ('libeithertest.so', 'badsym.so', 'badlib.so', 'fine-glibc.so'):
+    progs[n] = build / 'either' / n
+for n in ('eithertest-sdk', 'eithertest-mlibc'):
+    progs[n] = build / 'either' / (n + '.elf')
+for n in ('gl3test', 'glinfo'):
+    progs['ml-' + n] = build / 'examples' / (n + '.elf')
 # the SDK's POSIX test, as an app package (its dlopen checks need its libraries)
 progs['posixtest.bpk'] = build / 'examples' / 'posixtest.bpk'
 # GNU programs built with banana-mlibc-cc (ports/mlibc/ports.sh)
@@ -115,6 +125,14 @@ cmds = [
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
     *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; {{ diff {M}/same.{s} {M}/same.out || grep -q "^old system" {M}/same.out; }} && echo same-""{s} ## same-{s}' for s in SAME),
+    f"{M}/eithertest-sdk {M}/libeithertest.so ## either (the SDK's C library): 32 passed, 0 failed",
+    f'{M}/eithertest-sdk {M}/fine-glibc.so ## the SDK',
+    f'a=$(cat /proc/sys/kernel/banana_abi 2>/dev/null); if [ "${{a:-0}}" -ge 3 ]; then export LD_LIBRARY_PATH={M}; '
+    f'{M}/eithertest-mlibc {M}/libeithertest.so {M}/badsym.so {M}/badlib.so {M}/none.so > {M}/ei.txt; cat {M}/ei.txt; '
+    f'grep -q "undefined symbol: nobody_has_this" {M}/ei.txt && grep -q "cannot open a library it needs: libnobody.so" {M}/ei.txt && '
+    f'grep -q "none.so: cannot open shared object file" {M}/ei.txt && grep -q "either (mlibc): 32 passed, 0 failed" {M}/ei.txt && '
+    f'{M}/eithertest-mlibc {M}/fine-glibc.so && echo either""-ok; unset LD_LIBRARY_PATH; else echo either""-ok-old$a; fi ## either-ok',
+    f'if [ -e /lib/libOSMesa.so ]; then {M}/ml-gl3test && {M}/ml-glinfo && echo gl""-ok; else echo gl""-ok-none; fi 2>&1 | tail -6 ## gl-ok',
     f'{M}/sdk-hello ## Hello from a Banana OS app!',
     f'{M}/sdk-languages; echo rc=$? ## rc=0',
     f'{M}/sdk-threads 4 200000; echo rc=$? ## rc=0',

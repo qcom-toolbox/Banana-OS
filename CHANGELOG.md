@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Java, OpenGL and WebGL use mlibc** (64-bit): Mesa, the JDK and LWJGL are built with the same C library as the system's other programs. Packages made with an older SDK still open them (the Minecraft launcher). In the SDK, `mlibc.mk` knows `USE_GL`, `USE_GL3`, `USE_EGL` and `USE_CL`, and `DYNAMIC = 1`.
 - **Pages whose scripts need much memory go on in the classic browser** (64-bit): building a large list or reading a large JSON ended with "Page stopped" at about 100 MB, with memory left. Its script engine is linked with the same C library as the other programs now.
 - **Neovim's `:terminal` shows its output again** (64-bit): opening an empty buffer opened a list of the folder's files instead, and the first lines a command wrote were lost.
 - **`umask` applies to the programs a shell starts** (64-bit): after `umask 077`, `touch` and `mkdir` still made files everybody could read. New files get the permissions their program asks for, the right to run them too (scripts checked out by `git`).

@@ -4,10 +4,12 @@
 
 REFBUILD: the reference Linux build (meson + ninja) of the same source and
 options. Every object that libOSMesa.so is linked from is compiled again
-from REFBUILD/compile_commands.json with the Banana OS SDK's headers in
-place of the system's; the static archives are made again from those
-objects and libOSMesa.so is linked the way ninja links it, without the
-system's C library (its functions come from the app: the SDK's dlopen).
+from REFBUILD/compile_commands.json with mlibc's headers in place of the
+system's, as a library for either C library (ports/mlibc/either: programs
+built with mlibc and with the SDK's library load the same file); the static
+archives are made again from those objects and libOSMesa.so is linked the
+way ninja links it, with its own C++ runtime and without a C library (its
+functions come from the program that loads it).
 Objects go to OUT/objs, errors to OUT/logs/<object>.log; a summary is
 printed. EXTRA (environment): more compiler flags; JOBS: parallel jobs;
 KEEP=1: reuse objects whose compiler arguments, source and headers match."""
@@ -20,18 +22,26 @@ ONLY = sys.argv[3:]
 SDK = os.path.normpath(HERE + "/../../sdk")
 GCC = subprocess.run(["gcc", "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
 GCCINC = subprocess.run(["gcc", "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
-PRE = ["-nostdinc", "-isystem", SDK + "/include", "-isystem", HERE + "/include", "-fdiagnostics-color=never",
+MLIBC = os.environ.get("MLIBC") or os.path.normpath(HERE + "/../mlibc/build/sysroot")
+EITHER = os.path.normpath(HERE + "/../mlibc/either")
+LLVM_LIBRARY = os.environ.get("LLVM_LIBRARY")
+# (with LLVMpipe: the SDK's library only, as ports/llvm's libLLVM.so is built)
+HEADERS = [SDK + "/include"] if LLVM_LIBRARY else [EITHER + "/include", MLIBC + "/include"]
+PRE = ["-nostdinc"] + [x for d in HEADERS + [HERE + "/include"] for x in ("-isystem", d)] + ["-fdiagnostics-color=never",
        "-isystem", GCCINC, "-D__BANANA_OS__", "-mno-red-zone", "-fno-stack-protector"]
 TRIPLE = subprocess.check_output(["gcc", "-dumpmachine"], text=True).strip()
 CXX_DIRS = ["/usr/include/c++/" + GCC, "/usr/include/c++/" + GCC + "/" + TRIPLE,
             "/usr/include/" + TRIPLE + "/c++/" + GCC, "/usr/include/x86_64-linux-gnu/c++/" + GCC]
 PRE_CXX = ["-nostdinc++"] + [arg for directory in CXX_DIRS if os.path.isdir(directory) for arg in ["-isystem", directory]]
 
-LLVM_LIBRARY = os.environ.get("LLVM_LIBRARY")
 if LLVM_LIBRARY:
     llvm_include = os.path.join(HERE, "../llvm/include")
     PRE += ["-isystem", llvm_include]
     PRE_CXX += ["-include", os.path.join(llvm_include, "cxx_compat.h")]
+else:
+    # (banana_gpu.h: only the SDK has it; what libstdc++'s headers, made for glibc, expect of the C library's)
+    PRE += ["-idirafter", SDK + "/include"]
+    PRE_CXX += ["-include", MLIBC + "/include/banana-mlibc/cxx.h"]
 
 # what the build machine had and Banana OS has not: zlib (Mesa then uses its
 # own CRC-32), SPIRV-Tools (only for printing SPIR-V); plain diagnostics
@@ -46,13 +56,6 @@ POST_CXX = ["-fno-exceptions"]               # (nor a C++ unwinder)
 # the radeon winsys likewise: drmGetVersion, drmCommandWriteRead; radeonsi,
 # the amdgpu winsys and Mesa's AMD code: libdrm_amdgpu, drmGetDevice2.)
 LIBDRM_USERS = re.compile(r"(^|/)src/(intel/|amd/|gallium/drivers/(crocus|iris|r600|radeonsi)/|gallium/winsys/(crocus|iris|radeon|amdgpu)/)")
-# r600's shader compiler (sfn) is C++ with iostreams: libstdc++'s headers with
-# the LLVM port's compatibility (glibc's C-locale layout, what the SDK's C
-# library lacks), and libstdc++.a linked in as ports/llvm/link.py links it.
-# So for radeonsi's C++ - ACO, addrlib, its draw code - and the rest of it.
-CXX_STREAMS = re.compile(r"(^|/)src/(gallium/drivers/(r600|radeonsi)/|amd/)")
-LLVM_INC = os.path.normpath(HERE + "/../llvm/include")
-STREAMS_CXX = ["-isystem", LLVM_INC, "-include", LLVM_INC + "/cxx_compat.h"]
 EXTRA = os.environ.get("EXTRA", "").split()
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
 KEEP = os.environ.get("KEEP") == "1"         # objects already there are kept
@@ -132,14 +135,12 @@ def rewrite(cmd, out, directory="", source=""):
     post = POST
     if LIBDRM_USERS.search(os.path.normpath(os.path.join(directory, source))):
         post = [x for x in POST if x != "-UHAVE_LIBDRM"] + ["-DHAVE_LIBDRM"]
-    if cxx and not LLVM_LIBRARY and CXX_STREAMS.search(os.path.normpath(os.path.join(directory, source))):
-        res = res[:1] + STREAMS_CXX + res[1:]
     return res + post + (POST_CXX if cxx else []) + EXTRA
 
 
 # The reference build targets host headers. SDK or port header changes must
 # also invalidate the target cache, even when the source file stayed put.
-roots = [SDK + "/include", HERE + "/include", HERE + "/../llvm/include", os.path.abspath(REF + "/../../src"), REF]
+roots = [SDK + "/include", HERE + "/include"] + (HEADERS + [HERE + "/../llvm/include"] if LLVM_LIBRARY else HEADERS) + [os.path.abspath(REF + "/../../src"), REF]
 header_hash = hashlib.sha256()
 for base in roots:
     if not os.path.isdir(base): continue
@@ -226,69 +227,26 @@ for x in largs:
 cc = newargs[0]
 crt = [subprocess.run([cc, "-print-file-name=" + f], capture_output=True, text=True).stdout.strip() for f in ("crtbeginS.o", "crtendS.o")]
 libgcc = subprocess.run([cc, "-print-libgcc-file-name"], capture_output=True, text=True).stdout.strip()
-# std::unordered_map's growth policy: libstdc++'s own object (it needs nothing
-# else; the GCC Runtime Library Exception allows linking it in)
 libstdcxx = subprocess.run([cc, "-print-file-name=libstdc++.a"], capture_output=True, text=True).stdout.strip()
-subprocess.run(["ar", "x", "--output=" + OUT + "/lib", libstdcxx, "hashtable_c++0x.o"], check=True)
-final = [newargs[0], "-nostdlib", crt[0]] + newargs[1:] + [OUT + "/lib/hashtable_c++0x.o", libgcc, crt[1]]
-if LLVM_LIBRARY: final += [os.path.abspath(LLVM_LIBRARY)]
-streams = not LLVM_LIBRARY and any(CXX_STREAMS.search(o) and o.endswith(".cpp.o") for o in wanted)
-if streams:
-    # libstdc++.a for r600's iostreams. The SDK's own symbols (malloc, operator
-    # new, __cxa_atexit...) come first from a link-only stand-in for it, so that
-    # nothing of a second runtime is pulled out of libstdc++.a for them; the
-    # stand-in is taken out of the library's needs afterwards (as link.py).
-    sdk_objs = [os.path.join(HERE, "gl3test/build/x86_64", f) for f in sorted(os.listdir(HERE + "/gl3test/build/x86_64"))
-                if f.endswith(".o") and f not in ("__exports.o", "gl3test.o", "gl3.o", "sdk_crt0.o")] \
-        if os.path.isdir(HERE + "/gl3test/build/x86_64") else []
-    if not sdk_objs:
-        sys.exit("rebuild.py: build ports/mesa/gl3test first (the SDK's symbols, for r600's C++ runtime)")
-    syms = {}
-    for f in sdk_objs:
-        for line in subprocess.check_output(["nm", "-g", "--defined-only", f], text=True).splitlines():
-            x = line.split()
-            if len(x) == 3 and not x[2].startswith("_ZTVN10__cxxabiv1"):
-                syms[x[2]] = x[1]
-    open(OUT + "/lib/imports.S", "w").write("".join(
-        ".globl %s\n.type %s,@function\n%s: ret\n" % (n, n, n) if t.upper() in ("T", "W") else
-        ".globl %s\n.type %s,@object\n.size %s,8\n%s: .quad 0\n" % (n, n, n, n) for n, t in sorted(syms.items()))
-        + '.section .note.GNU-stack,"",@progbits\n')
-    subprocess.run(["gcc", "-shared", "-nostdlib", "-Wl,-soname,libbanana-import.so", "-o", OUT + "/lib/libbanana-import.so",
-                    OUT + "/lib/imports.S"], check=True)
-    gccinc = subprocess.check_output(["gcc", "-print-file-name=include"], text=True).strip()
-    subprocess.run(["gcc", "-c", "-fPIC", "-O2", "-mno-red-zone", "-nostdinc", "-isystem", SDK + "/include", "-isystem", LLVM_INC,
-                    "-isystem", gccinc, HERE + "/../llvm/compat.c", "-o", OUT + "/lib/cxx_compat.o"], check=True)
-    subprocess.run(["gcc", "-c", "-fPIC", "-O2", "-mno-red-zone", "-nostdinc", "-isystem", SDK + "/include", "-isystem", LLVM_INC,
-                    "-isystem", gccinc, HERE + "/banana/cxx_streams.c", "-o", OUT + "/lib/cxx_streams.o"], check=True)
-    lib = lambda f: subprocess.check_output(["g++", "-print-file-name=" + f], text=True).strip()
-    final = final[:-2] + ["-Wl,--no-as-needed", OUT + "/lib/libbanana-import.so", OUT + "/lib/cxx_compat.o", OUT + "/lib/cxx_streams.o",
-                          "-Wl,--start-group", lib("libstdc++.a"), lib("libgcc_eh.a"), libgcc, "-Wl,--end-group"] + final[-1:]
+final = [newargs[0], "-nostdlib", crt[0]] + newargs[1:]
+if LLVM_LIBRARY:
+    # std::unordered_map's growth policy: libstdc++'s own object (it needs nothing
+    # else; the GCC Runtime Library Exception allows linking it in)
+    subprocess.run(["ar", "x", "--output=" + OUT + "/lib", libstdcxx, "hashtable_c++0x.o"], check=True)
+    final += [OUT + "/lib/hashtable_c++0x.o", libgcc, crt[1], os.path.abspath(LLVM_LIBRARY)]
+else:
+    # its own C++ runtime (operator new, statics, r600's and radeonsi's
+    # iostreams): libstdc++.a over the names both C libraries have
+    # (as banana-mlibc-c++ links a program; version script: none of it is seen outside)
+    compat = []
+    for name, source in (("cxxcompat.o", "/../mlibc/cxx/cxxcompat.c"), ("either.o", "/../mlibc/either/compat.c")):
+        compat.append(OUT + "/lib/" + name)
+        subprocess.run(["gcc", "-c", "-fPIC", "-fvisibility=hidden", "-O2"] + PRE + ["-D_GNU_SOURCE", "-o", compat[-1], HERE + source], check=True)
+    eh = subprocess.run([cc, "-print-file-name=libgcc_eh.a"], capture_output=True, text=True).stdout.strip()
+    final += ["-Wl,--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale", "strtold_l", "strerror_r")]
+    final += compat + ["-Wl,--start-group", libstdcxx, eh, libgcc, "-Wl,--end-group", crt[1]]
 r = subprocess.run(final, cwd=REF, capture_output=True, text=True)
 if r.returncode:
     print(r.stderr[-4000:])
     sys.exit(1)
-if streams:
-    # take the stand-in out of DT_NEEDED: its symbols stay the app's (the SDK loader's) to give
-    import struct
-    p = OUT + "/libOSMesa.so"
-    b = bytearray(open(p, "rb").read())
-    phoff = struct.unpack_from("<Q", b, 32)[0]
-    phsize, phnum = struct.unpack_from("<HH", b, 54)
-    segs = [struct.unpack_from("<IIQQQQQQ", b, phoff + i * phsize) for i in range(phnum)]
-    dyn = next(ph for ph in segs if ph[0] == 2)
-    ents = [(j, *struct.unpack_from("<QQ", b, j)) for j in range(dyn[2], dyn[2] + dyn[5], 16)]
-    straddr = next(v for _, t, v in ents if t == 5)
-    load = next(ph for ph in segs if ph[0] == 1 and ph[3] <= straddr < ph[3] + ph[5])
-    strings = load[2] + straddr - load[3]
-    removed = 0
-    for off, tag, val in ents:
-        if tag == 1:
-            name = bytes(b[strings + val:]).split(b"\0", 1)[0]
-            if name != b"libbanana-import.so":
-                sys.exit("rebuild.py: libOSMesa.so needs " + name.decode())
-            struct.pack_into("<QQ", b, off, 21, 0)                 # (DT_DEBUG: nothing)
-            removed += 1
-    if removed != 1:
-        sys.exit("rebuild.py: the SDK stand-in was not linked")
-    open(p, "wb").write(b)
 print("linked " + OUT + "/libOSMesa.so")

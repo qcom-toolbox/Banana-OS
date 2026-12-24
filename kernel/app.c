@@ -848,7 +848,7 @@ static int fd_std(app_proc_t* p) {
     return 0;
 }
 
-/* what a GPU worker may read: Mesa's libraries and the GPU's device - the
+/* what a GPU worker may read: mlibc's and Mesa's libraries and the GPU's device - the
  * file's own path (as the filesystem has it: no "..", no link), read-only */
 static int gpu_path_ok(const char* path, int flags) {
     if (flags & (BANANA_O_WRITE | BANANA_O_CREATE | BANANA_O_TRUNC | BANANA_O_APPEND)) return 0;
@@ -857,7 +857,7 @@ static int gpu_path_ok(const char* path, int flags) {
     if (f < 0) return 0;
     char real[FS_PATH_LEN];
     fs_file_path(f, real, sizeof(real));
-    static const char* const dirs[] = { "/lib/", "/usr/lib/", "/apps/mesa/", "/usr/java/lib/", "/usr/share/drirc.d/" };
+    static const char* const dirs[] = { "/lib/", "/usr/lib/", "/apps/mlibc/", "/apps/mesa/", "/usr/java/lib/", "/usr/share/drirc.d/" };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         if (!strncmp(real, dirs[i], strlen(dirs[i]))) return 1;
     return 0;
@@ -4943,6 +4943,7 @@ static int gpu_syscall_allowed(uint64_t slot) {
     switch (slot) {
     case API_SLOT(open): case API_SLOT(read): case API_SLOT(seek): case API_SLOT(close):
     case API_SLOT(stat): case API_SLOT(fd_info): case API_SLOT(gpu_call): case API_SLOT(drm_ioctl):
+    case API_SLOT(vm_map_fd):   /* (ld.so maps the libraries it may read) */
     case API_SLOT(thread_create): case API_SLOT(thread_join): case API_SLOT(thread_exit):
     case API_SLOT(thread_start): case API_SLOT(thread_detach): case API_SLOT(wait): case API_SLOT(wake):
     case API_SLOT(cpu_count):

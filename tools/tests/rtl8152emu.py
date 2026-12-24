@@ -24,8 +24,8 @@ GW_MAC = bytes([0x52, 0x55, 0x0a, 0x00, 0x02, 0x02])
 GW_IP, CLIENT_IP, MASK = bytes([10, 0, 2, 2]), bytes([10, 0, 2, 15]), bytes([255, 255, 255, 0])
 
 def log(*a):
-    print("[%.3f]" % (time.time() - T0), *a, flush=True)
-T0 = time.time()
+    print("[%.3f]" % (time.monotonic() - T0), *a, flush=True)
+T0 = time.monotonic()
 
 # ── descriptors ──
 def dev_desc():
@@ -69,7 +69,7 @@ class Chip:
         m = self.mem[space]
         if space == 0x100:
             m[0xe84f] |= 0x02                      # OOB_CTRL: LINK_LIST_READY
-            if self.neg_at and time.time() - self.neg_at > 0.8:
+            if self.neg_at and time.monotonic() - self.neg_at > 0.8:
                 struct.pack_into("<H", m, 0xe908, 0x0002 | 0x0008 | 0x0001)   # PHYSTATUS: link, 100, full duplex
         return bytes(m[addr:addr + n])
     def write(self, space, addr, en, data):
@@ -94,7 +94,7 @@ class Chip:
                         val = struct.unpack_from("<H", bytes(data), i)[0]
                         if ocp == 0xa400 and val & 0x0200:   # BMCR: restart autonegotiation
                             log("phy: autonegotiation started")
-                            self.neg_at = time.time()
+                            self.neg_at = time.monotonic()
 
 # ── a tiny network behind the cable ──
 def csum(b):
@@ -298,7 +298,7 @@ def main():
     log("waiting for QEMU on port", PORT)
     c, _ = srv.accept()
     r = Redir(c); r.hello()
-    last = time.time()
+    last = time.monotonic()
     while True:
         rd, _, _ = select.select([c], [], [], 0.05)
         if rd:
@@ -306,8 +306,8 @@ def main():
             if not d: break
             r.feed(d)
         r.pump()
-        if time.time() - last > 5:
-            last = time.time()
+        if time.monotonic() - last > 5:
+            last = time.monotonic()
             log("stats: control %d, bulk out %d, bulk in %d, register writes %d, net %s" %
                 (r.ctl_n, r.bulk_out, r.bulk_in, r.chip.writes, r.net.stats))
     log("QEMU went away; net", r.net.stats)

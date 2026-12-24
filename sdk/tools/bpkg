@@ -85,6 +85,10 @@ def elf_check(name, content):
         p = phoff + i * phentsize
         ptype, = struct.unpack_from("<I", content, p)
         if ptype == 3:
+            # (the system's own runs a program linked with mlibc's libc.so)
+            off, = struct.unpack_from("<Q" if is64 else "<I", content, p + (8 if is64 else 4))
+            if is64 and content[off:].startswith(b"/lib/ld-banana.so\0"):
+                continue
             return f"{name}: asks for a dynamic linker (link with -pie --no-dynamic-linker)"
     return None
 

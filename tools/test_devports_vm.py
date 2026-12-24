@@ -272,8 +272,8 @@ class Machine:
     def text(self, at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:].decode(errors='replace')).replace('\r', '')
 
     def wait(self, rx, secs, at):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             try: self.buf += self.s.recv(65536)
             except socket.timeout: pass
             # as a terminal does: "are you there" is answered (Neovim waits 100 ms for it, then complains)

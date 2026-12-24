@@ -345,8 +345,10 @@ write(p,s)
 # crocus's Intel code: what the SDK's C library has not (INTEL_MEASURE's
 # control fifo: a debugging aid; memmem in the shader validator)
 p=root/'src/intel/common/intel_measure.c';s=p.read_text()
+no_fifos='#ifdef __BANANA_OS__ /* Banana: no fifos */\n#define mkfifoat(dir, path, mode) (errno = ENOSYS, -1)\n#endif\n'
+s=s.replace('#include "intel_measure.h"\n'+no_fifos, '#include "intel_measure.h"\n')   # (an older patch: before <sys/stat.h>, which declares it)
 if 'Banana: no fifos' not in s:
- s=s.replace('#include "intel_measure.h"\n', '#include "intel_measure.h"\n#ifdef __BANANA_OS__ /* Banana: no fifos */\n#define mkfifoat(dir, path, mode) (errno = ENOSYS, -1)\n#endif\n', 1)
+ s=s.replace('#include <unistd.h>\n', '#include <unistd.h>\n'+no_fifos, 1)
 # (openat is the SDK's since API version 28: a source patched before keeps it no more)
 s=s.replace('#define openat(dir, path, flags) open((path), (flags))\n', '')
 write(p, s)

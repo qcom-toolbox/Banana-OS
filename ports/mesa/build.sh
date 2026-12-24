@@ -10,8 +10,10 @@
 #
 # How: Mesa is first built for Linux with the same options (the reference
 # build); then every object of libOSMesa.so is compiled again from that
-# build's compile_commands.json with the SDK's headers (rebuild.py) and
-# the library is linked without the system's C library.
+# build's compile_commands.json with mlibc's headers (rebuild.py) and
+# the library is linked without a C library: programs built with mlibc and
+# with the SDK's library load the same file (ports/mlibc/either/README.md;
+# with LLVMPIPE=1 the SDK's only, as ports/llvm is).
 # Needs: gcc, meson, ninja, flex, bison, python3-mako, python3-yaml, mtools,
 # sfdisk (in /sbin); with CROCUS=1, IRIS=1, R600=1 or RADEONSI=1 also libdrm's headers (libdrm-dev);
 # with IRIS=1 also LLVM 17, clang, libclc and SPIRV-LLVM-Translator (llvm-17-dev,
@@ -114,8 +116,7 @@ if [ "$LLVMPIPE" != 0 ]; then
 fi
 
 # ── libOSMesa.so for Banana OS ────────────────────────────────────────
-# (r600's and radeonsi's C++ runtime is linked against the SDK's symbols: its objects first)
-[ "$R600" = 0 ] && [ "$RADEONSI" = 0 ] || make -C "$HERE/gl3test"
+[ -f "$HERE/../mlibc/build/sysroot/lib/dynamic/libc.so" ] || [ "$LLVMPIPE" != 0 ] || bash "$HERE/../mlibc/build.sh"
 KEEP=${KEEP:-1} JOBS=$JOBS python3 "$HERE/rebuild.py" "$REF" "$OUT/banana"
 cp "$OUT/banana/libOSMesa.so" "$OUT/libOSMesa.so"
 # the Intel drivers must ask banana/drm_shim.c which GPU this is, not
@@ -154,6 +155,8 @@ if [ "$LLVMPIPE" != 0 ]; then
     python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libLLVM.so" "$HERE"/gl3test/build/x86_64/*.o
     python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$OUT/libLLVM.so" "$HERE"/gl3test/build/x86_64/*.o
 else
+    python3 "$HERE/../mlibc/either/check.py" types
+    python3 "$HERE/../mlibc/either/check.py" imports "$OUT/libOSMesa.so"
     python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$HERE"/gl3test/build/x86_64/*.o
 fi
 IMG=$OUT/gl3disk.img

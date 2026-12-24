@@ -89,7 +89,8 @@ fi
 # (extra/libintl.c), syscall() with <sys/syscall.h>
 # (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
 # number; extra/syscall.c does the few the SDK does, the rest fail with
-# ENOSYS), and mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones)
+# ENOSYS), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
+# names of glibc that code compiled with its headers calls (extra/glibc.c)
 mkdir -p "$SRC/sysdeps/banana/include/sys"
 cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
 {
@@ -107,7 +108,7 @@ cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
     echo "#endif"
     echo "#endif"
 } > "$SRC/sysdeps/banana/include/sys/syscall.h"
-for x in iconv libintl syscall uchar16; do
+for x in glibc iconv libintl syscall uchar16; do
     cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
 done
 
@@ -183,12 +184,13 @@ done
 # program alone (tools/test_mlibc_vm.py runs them); then test/hello as the
 # package mlibc-hello.
 mkdir -p "$B/examples"
-for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest posixtest; do
-    sed "s|^include .*banana\\.mk|include $ROOT/sdk/mlibc.mk|" "$ROOT/sdk/examples/$n/Makefile" > "$B/examples/$n.mk"
-    make -s -C "$ROOT/sdk/examples/$n" -f "$B/examples/$n.mk" MLIBC="$SYSROOT" \
-        BUILD="$B/examples/$n" OUT="$B/examples/$n.bpk" > /dev/null
-    cp "$B/examples/$n/app-x86_64" "$B/examples/$n.elf"
-done
+example() {   # example NAME
+    sed "s|^include .*banana\\.mk|include $ROOT/sdk/mlibc.mk|" "$ROOT/sdk/examples/$1/Makefile" > "$B/examples/$1.mk"
+    make -s -C "$ROOT/sdk/examples/$1" -f "$B/examples/$1.mk" MLIBC="$SYSROOT" \
+        BUILD="$B/examples/$1" OUT="$B/examples/$1.bpk" > /dev/null
+    cp "$B/examples/$1/app-x86_64" "$B/examples/$1.elf"
+}
+for n in hello guess threads languages clock mandel mousetest paint tones webview systest shelltest posixtest gears; do example $n; done
 make -s -C "$ROOT/ports/mlibc/test" MLIBC="$SYSROOT" BUILD="$B/test-app" OUT="$B/mlibc-hello.bpk" > /dev/null
 # C++: test/cxxtest.cpp with banana-mlibc-c++
 "$D/tools/banana-mlibc-c++" -O2 -o "$B/cxxtest.elf" "$D/test/cxxtest.cpp"
@@ -263,3 +265,7 @@ echo "mlibc: $B/hello-cc-dyn.elf ($(stat -c %s "$B/hello-cc-dyn.elf") bytes, ban
 "$D/tools/banana-mlibc-cc" -dynamic -rdynamic -o "$B/posixtest-dyn.elf" "$B/examples/posixtest/mlibc/posixtest.o"
 "$D/tools/banana-mlibc-c++" -dynamic -O2 -o "$B/cxxtest-dyn.elf" "$D/test/cxxtest.cpp"
 echo "mlibc: $B/posixtest-dyn.elf ($(stat -c %s "$B/posixtest-dyn.elf") bytes), $B/cxxtest-dyn.elf ($(stat -c %s "$B/cxxtest-dyn.elf") bytes)"
+# the examples that load Mesa (linked against libc.so: sdk/mlibc.mk)
+for n in gl3test gles2 glinfo; do example $n; done
+# libraries for either C library, mlibc or the SDK's (either/README.md)
+sh "$D/either/test/build.sh"

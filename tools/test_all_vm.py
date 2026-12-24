@@ -80,7 +80,7 @@ def main():
         label, _, f, extra, takes_iso = r
         cmd = [sys.executable, str(f)] + (['--iso', iso] if takes_iso else []) + extra
         log = out / f'{label}.log'
-        t0 = time.time()
+        t0 = time.monotonic()
         with open(log, 'w') as lf:
             lf.write('$ ' + ' '.join(cmd) + '\n')
             lf.flush()
@@ -91,7 +91,7 @@ def main():
         text = log.read_text(errors='replace')
         fails = re.findall(r'^\s*FAIL\s+(.*)$', text, re.M)
         passes = len(re.findall(r'^\s*(?:PASS|ok)\s', text, re.M))
-        return label, rc, time.time() - t0, passes, fails, log
+        return label, rc, time.monotonic() - t0, passes, fails, log
 
     print(f'{len(runs)} tests on {iso}, {a.jobs} at a time; logs in {out.relative_to(ROOT)}', flush=True)
     results = []

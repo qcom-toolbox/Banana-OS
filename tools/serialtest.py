@@ -139,8 +139,8 @@ def main():
 
     def wait_text(since, expected, timeout):
         # A confirmation does not return to the shell until the next answer.
-        end = time.time() + timeout
-        while time.time() < end:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
             if expected in text[since:]: return True
             if proc.poll() is not None: return False
             pump()
@@ -148,9 +148,9 @@ def main():
 
     def wait_prompt(since, timeout):
         """the shell's prompt ("...$ " at the end, nothing more coming): True"""
-        end = time.time() + timeout
+        end = time.monotonic() + timeout
         quiet = None
-        while time.time() < end:
+        while time.monotonic() < end:
             got = pump()
             if got:
                 quiet = None
@@ -159,8 +159,8 @@ def main():
             # A line editor also echoes prompts while typing: accept only an
             # empty prompt or one followed by a daemon's "name:" prefix.
             if re.search(r"banana@banana-os[^$\n]*\$ (?=\n|$|[A-Za-z0-9_-]+:|browser worker:|app \S+ exited \()", text[since:]):
-                quiet = quiet or time.time()
-                if time.time() - quiet > 0.7:
+                quiet = quiet or time.monotonic()
+                if time.monotonic() - quiet > 0.7:
                     return True
             if proc.poll() is not None:
                 return False
@@ -197,8 +197,8 @@ def main():
             return 1
         for line in cmds:
             if line.startswith("#wait"):
-                end = time.time() + float(line.split()[1])
-                while time.time() < end:
+                end = time.monotonic() + float(line.split()[1])
+                while time.monotonic() < end:
                     pump()
                 continue
             c, _, expect = line.partition(" ## ")

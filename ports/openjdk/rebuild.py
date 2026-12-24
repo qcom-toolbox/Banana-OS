@@ -5,9 +5,9 @@ for Banana OS.
 
 REFOBJS: a folder of the reference Linux build holding *.o.cmdline files
 (hotspot/variant-zero/libjvm/objs, support/native/java.base/libjava...).
-The command lines are replayed with the Banana OS SDK's headers in place
-of the system's (C++: the compiler's libstdc++ headers, no library); objects
-go to OUT/objs, errors to OUT/logs/<name>.log and a summary is printed.
+The command lines are replayed with the headers of a library for either C
+library (ports/mlibc/either: EITHER_CFLAGS, EITHER_CXXFLAGS of its flags.sh,
+in the environment) in place of the system's; objects go to OUT/objs, errors to OUT/logs/<name>.log and a summary is printed.
 EXTRA (environment): more compiler flags, after the original ones."""
 import collections, glob, os, re, shlex, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -15,12 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 REF, OUT = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 NAMES = sys.argv[3:]
-SDK = os.path.normpath(HERE + "/../../sdk")
-GCC = subprocess.run(["gcc", "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
-GCCINC = subprocess.run(["gcc", "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
-PRE = ["-nostdinc", "-I" + SDK + "/include", "-I" + HERE + "/include",
-       "-isystem", GCCINC, "-D__BANANA_OS__", "-mno-red-zone", "-fno-stack-protector"]
-PRE_CXX = ["-nostdinc++", "-isystem", "/usr/include/c++/" + GCC, "-isystem", "/usr/include/x86_64-linux-gnu/c++/" + GCC]
+PRE = os.environ["EITHER_CFLAGS"].split() + ["-I" + HERE + "/include"]
+PRE_CXX = os.environ["EITHER_CXXFLAGS"].split() + ["-I" + HERE + "/include"]
 EXTRA = os.environ.get("EXTRA", "").split()
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
 os.makedirs(OUT + "/objs", exist_ok=True)
@@ -29,9 +25,7 @@ os.makedirs(OUT + "/logs", exist_ok=True)
 
 def rewrite(cmd, name):
     a = shlex.split(cmd)
-    cxx = a[0].endswith("++")
-    pre = PRE[:3] + (PRE_CXX if cxx else []) + PRE[3:]
-    out, i = [a[0]] + pre, 1
+    out, i = [a[0]] + (PRE_CXX if a[0].endswith("++") else PRE), 1
     while i < len(a):
         x = a[i]
         if x in ("-MMD", "-pipe") or x.startswith("-fstack-protector"):

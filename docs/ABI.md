@@ -307,8 +307,27 @@ open a file, nor handle signals, and mlibc now starts in such a process with
 threads linked in too (`GetCurrentStackInfo`, `Sigaction` in
 `ports/mlibc/sysdeps/banana`).
 
-Still on the SDK's library: `apps/webgl` (it loads Mesa), the SDK's examples,
-and the other large ports with C++ (Mesa, OpenJDK, Ladybird).
+**Mesa, Java and LWJGL** moved together: programs open their libraries with
+`dlopen`, and a process has one C library. Installed packages made with an older
+SDK open them too (the Minecraft launcher starts the JVM in its own process), so
+`libOSMesa.so`, the JDK's libraries and LWJGL's are built to run with **either**
+library, one file for both: with types that have room for both, and calling only
+what both have (`ports/mlibc/either/README.md`; its `check.py` runs in each
+build). The programs that open them are mlibc's now: `java`, `apps/webgl` and
+the Mesa package's `glinfo`, linked against `/lib/libc.so` - a static program
+has only the C functions it uses, not all that a library may want. For this
+
+- `dlopen` in mlibc says no (`dlerror`) where it ended the program: a library
+  or a symbol that is not there. glibc's own names (`libc.so.6`, `GLIBC_2.x`)
+  mean the C library, as in the SDK's `dlopen`;
+- `calloc` does not clear memory that is new from the system: Mesa's caches took
+  120 MB more than with the SDK's library;
+- `pread` and `pwrite` are one at a time: they move the descriptor's position,
+  and two threads of the JVM read each other's class files;
+- the browser's GPU worker may map files it may read (`vm_map_fd`), for `ld.so`.
+
+Still on the SDK's library: the SDK's examples as the SDK builds them
+(`banana.mk`; `mlibc.mk` builds them too), and Ladybird.
 
 ## Step 5: user space out of the kernel
 

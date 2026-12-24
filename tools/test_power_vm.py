@@ -47,8 +47,8 @@ class VM:
         self.buf += d
 
     def wait(self, rx, secs, at=0):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             self.read()
             m = re.search(rx, self.buf[at:])
             if m: return m
@@ -76,8 +76,8 @@ class VM:
         self.check(line, all(re.search(w, out) for w in want), out)
 
     def off(self, secs):
-        end = time.time() + secs * T
-        while time.time() < end and self.q.poll() is None: self.read()
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end and self.q.poll() is None: self.read()
         return self.q.poll() is not None
 
     def where(self, at):

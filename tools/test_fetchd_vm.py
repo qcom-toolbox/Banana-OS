@@ -121,8 +121,8 @@ class Machine:
     def text(self, at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:].decode(errors='replace')).replace('\r', '')
 
     def wait(self, rx, secs, at):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             try: self.buf += self.s.recv(65536)
             except socket.timeout: pass
             r = re.search(rx, self.text(at))
@@ -153,8 +153,8 @@ def e(line, *want, secs=20, no=()):
     return out
 
 def until(what, f, secs=10):
-    end = time.time() + secs * T
-    while time.time() < end and not f(): time.sleep(0.1)
+    end = time.monotonic() + secs * T
+    while time.monotonic() < end and not f(): time.sleep(0.1)
     check(what, f())
 
 CLIENTS = 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q -- "^fetchd --client" && echo client ${p#/proc/}; done'
@@ -218,13 +218,13 @@ try:
         at = len(m.buf)
         n = len(Web.seen)
         m.send(f'curl -s -o s {H}{path}\r')
-        end = time.time() + 10 * T
-        while time.time() < end and len(Web.seen) == n: time.sleep(0.05)
+        end = time.monotonic() + 10 * T
+        while time.monotonic() < end and len(Web.seen) == n: time.sleep(0.05)
         time.sleep(0.5)
-        t0 = time.time()
+        t0 = time.monotonic()
         m.send('\x03')
         check(f'Ctrl+C in {path}', m.wait(r'\^C[^$]*\$ $', 10, at), m.text(at))
-        check('   at once', time.time() - t0 < 1 * T, time.time() - t0)
+        check('   at once', time.monotonic() - t0 < 1 * T, time.monotonic() - t0)
         until('   the server sees it end', lambda: path in Web.cut)
     e(f'curl -s -o s {H}/silent & sleep 1; kill $!; wait; sleep 2; {CLIENTS} | sed s/client/still/', no=['still'])
 
@@ -235,9 +235,9 @@ try:
     # without it: said soon
     e('doas service fetchd stop; service fetchd status', r'fetchd +down')
     m.cmd('while [ $(cut -d. -f1 /proc/uptime) -lt 61 ]; do sleep 1; done', secs=61)
-    t0 = time.time()
+    t0 = time.monotonic()
     e(f'curl {H}/hello', 'does not run', 'service fetchd', 'rc-7')
-    check('   soon', time.time() - t0 < 4 * T, time.time() - t0)
+    check('   soon', time.monotonic() - t0 < 4 * T, time.monotonic() - t0)
     e(f'doas service fetchd start; for i in $(seq 50); do service fetchd status > /dev/null && break; sleep 0.1; done; curl {H}/hello', 'hello from the test', 'rc-0')
 
     # the browser's tabs: one process for them all, which keeps its connections, then goes

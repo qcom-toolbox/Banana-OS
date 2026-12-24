@@ -43,8 +43,8 @@ def clean(raw):
 def wait(rx, sec):
     """what came until rx is there: 1, or 0 after sec"""
     global raw, text
-    at, end = len(raw), time.time() + sec
-    while time.time() < end:
+    at, end = len(raw), time.monotonic() + sec
+    while time.monotonic() < end:
         try:
             raw += s.recv(65536).decode(errors='replace')
         except TimeoutError:

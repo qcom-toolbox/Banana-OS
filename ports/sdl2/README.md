@@ -62,6 +62,11 @@ The outputs are `build/{i686,x86_64}/libSDL2.a` beneath this directory and
 `ports/sdl2/test/sdl2_demo.bpk`. The demo is not automatically installed into
 the live image or the application's system package repository.
 
+`build/x86_64/libSDL2.a` serves programs built with the SDK's C library and with
+mlibc alike: it calls nothing that differs in the two. `make -C ports/sdl2/test
+sdl2_demo-x86_64.bpk` builds the 64-bit demo with mlibc (`apps/app.mk`; it
+builds `ports/mlibc` if that is not there).
+
 Copy the package to a disk visible in Banana OS, then:
 
 ```sh

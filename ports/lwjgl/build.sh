@@ -25,11 +25,12 @@
 # (-Dos.name=Linux: LWJGL knows Linux, macOS, Windows, FreeBSD - not "Banana OS")
 #
 # How: LWJGL's C sources (src/main/c and the generated src/generated/c, both
-# in its source tarball) are compiled with the SDK's headers and linked
-# without the system's C library: the SDK's dlopen gives them the java
-# app's C library. libffi is compiled the same way after a configure for
-# Linux (its fficonfig.h).
-# Needs: ports/openjdk/build.sh's output (JDK_OUT, default ports/openjdk/build:
+# in its source tarball) are compiled as libraries for either C library
+# (ports/mlibc/either): dlopen gives them the program's, mlibc's in the java
+# app and the SDK's in programs that start the JVM themselves (the Minecraft
+# launcher). libffi is compiled the same way after a configure for Linux (its
+# fficonfig.h).
+# Needs: ports/mlibc/build.sh's output (made if it is not there), ports/openjdk/build.sh's output (JDK_OUT, default ports/openjdk/build:
 # jdk/ and the java app), ports/mesa/build.sh's (MESA_OUT, default
 # ports/mesa/build: libOSMesa.so), a JDK 17 for javac and jar (JAVA_BIN, or
 # the PATH), gcc, mtools, sfdisk.
@@ -87,9 +88,11 @@ done
 # (jni.h of the OpenJDK port alone: its folder also has a libffi ffi.h)
 mkdir -p "$W/jni"
 cp "$HERE/../openjdk/include/jni.h" "$HERE/../openjdk/include/jni_md.h" "$W/jni/"
-BCFLAGS="-nostdinc -I$SDK/include -I$W/jni -isystem $(gcc -print-file-name=include) -D__BANANA_OS__
-         -mno-red-zone -fno-stack-protector -O2 -fPIC -fvisibility=hidden -D_GNU_SOURCE"
-LIBGCC=$(gcc -print-libgcc-file-name)
+EITHER=$HERE/../mlibc/either
+EITHER_OUT=$W/either
+[ -f "$EITHER/../build/sysroot/lib/dynamic/libc.so" ] || bash "$EITHER/../build.sh"
+. "$EITHER/flags.sh"
+BCFLAGS="$EITHER_CFLAGS -I$W/jni -O2 -fvisibility=hidden"
 cc_all() {   # cc_all OUTDIR flags... -- sources...: compile, list the failures
     d=$1; shift
     fl=
@@ -108,14 +111,15 @@ cc_all() {   # cc_all OUTDIR flags... -- sources...: compile, list the failures
 }
 so() {   # so NAME SONAME objects/flags...
     n=$1; s=$2; shift 2
-    gcc -shared -nostdlib -Wl,-soname,$s -Wl,--no-undefined-version -Wl,-z,noexecstack -o "$LW/$n" "$@" "$LIBGCC"
+    # shellcheck disable=SC2086
+    gcc -shared -Wl,-soname,$s -Wl,--no-undefined-version -o "$LW/$n" "$@" $EITHER_LIBS
 }
 
 # libffi (fficonfig.h from its configure for Linux; no static trampolines)
 if [ ! -f "$FS/ref/fficonfig.h" ]; then
     mkdir -p "$FS/ref"
     (cd "$FS/ref" && ../configure -q --disable-shared --enable-static --disable-exec-static-tramp --disable-docs)
-    # (closures in plain mmap'd memory: the SDK has no memfd_create)
+    # (closures in plain mmap'd memory: the SDK's library has no memfd_create)
     sed -i 's|^#define HAVE_MEMFD_CREATE 1|/* #undef HAVE_MEMFD_CREATE */|' "$FS/ref/fficonfig.h"
 fi
 cc_all "$W/ffi" -DHAVE_CONFIG_H -I"$FS/ref" -I"$FS/ref/include" -I"$FS/include" -I"$FS/src/x86" -- \
@@ -139,31 +143,26 @@ GLSRC=$(ls "$L"/opengl/src/generated/c/*.c | grep -v -e _WGL -e _GLX)
 cc_all "$W/opengl" $LCF -I"$L/opengl/src/main/c" -- $GLSRC
 so liblwjgl_opengl.so liblwjgl_opengl.so -Wl,--version-script="$VS" "$W"/opengl/*.o
 
-# liblwjgl_stb.so (stb's own sources, in the generated files)
+# liblwjgl_stb.so (stb's own sources, in the generated files; stb_dxt.h calls
+# memcpy without its header)
 # shellcheck disable=SC2086
-cc_all "$W/stb" $LCF -isystem "$L/stb/src/main/c" -- "$L"/stb/src/generated/c/*.c
+cc_all "$W/stb" $LCF -include string.h -isystem "$L/stb/src/main/c" -- "$L"/stb/src/generated/c/*.c
 so liblwjgl_stb.so liblwjgl_stb.so -Wl,--version-script="$VS" "$W"/stb/*.o
 
 # libglfw.so (GLFW on bwin + bgl3) and libGL.so.1
 cc_all "$W/glfw" -std=gnu11 -Wall -Wextra -- "$HERE/native/glfw.c" "$SDK/lib/gl3.c" "$HERE/native/libgl.c"
-so libglfw.so libglfw.so "$W/glfw/glfw.o" "$W/glfw/gl3.o"
+# shellcheck disable=SC2086
+so libglfw.so libglfw.so "$W/glfw/glfw.o" "$W/glfw/gl3.o" $EITHER_BANANA
 so libGL.so.1 libGL.so.1 "$W/glfw/libgl.o" -L"$LW" -l:libglfw.so
 
 # libopenal.so (OpenAL over banana_play)
 cc_all "$W/openal" -std=gnu11 -Wall -Wextra -- "$HERE/native/openal.c"
-so libopenal.so libopenal.so "$W/openal/openal.o"
+# shellcheck disable=SC2086
+so libopenal.so libopenal.so "$W/openal/openal.o" $EITHER_BANANA
 
-# what they (and Mesa) need from the java app: everything must be in its
-# export table - a java app built before the SDK had it cannot load them
-EXP=$HERE/../openjdk/launcher/build/x86_64/__exports.c
-if [ -f "$EXP" ]; then
-    for f in "$LW"/*.so* "$MESA_OUT/libOSMesa.so"; do
-        [ -f "$f" ] && nm -D --undefined-only "$f" | awk '$1 == "U" {print $2}'
-    done | sort -u | while read -r s; do
-        grep -q "\"$s\"" "$EXP" || nm -D --defined-only "$LW"/*.so* "$MESA_OUT/libOSMesa.so" 2>/dev/null | grep -q " $s\$" ||
-            echo "warning: $s is not in the java app (make -C ports/openjdk/launcher clean all)"
-    done
-fi
+# what they take from the program: in both C libraries
+python3 "$EITHER/check.py" types
+python3 "$EITHER/check.py" imports "$LW"/*.so*
 
 # the jars hold the SHA-1 of LWJGL's Linux libraries, which LWJGL compares
 # with the ones it loads ("Incompatible Java and native library versions"):
@@ -196,7 +195,7 @@ printf 'Main-Class: LwjglTriangle\nClass-Path: lwjgl/lwjgl.jar lwjgl/lwjgl-openg
 "${JB}jar" cfm "$OUT/lwjgltest.jar" "$T/manifest" -C "$T/classes" .
 
 JAVA_BPK=$JDK_OUT/disk/java.bpk
-[ -f "$JAVA_BPK" ] || JAVA_BPK=$HERE/../openjdk/launcher/java.bpk
+[ -f "$JAVA_BPK" ] || JAVA_BPK=$HERE/../openjdk/launcher/java-x86_64.bpk
 for need in "$JDK_OUT/jdk/lib/server/libjvm.so" "$JAVA_BPK" "$MESA_OUT/libOSMesa.so"; do
     [ -f "$need" ] || { echo "missing $need (ports/openjdk/build.sh, ports/mesa/build.sh; JDK_OUT, MESA_OUT)"; exit 1; }
 done

@@ -9,4 +9,7 @@ CATEGORY    = Developer Tools
 SRCS        = java.c
 CFLAGS      = -I../include
 
-include ../../../sdk/banana.mk
+# with mlibc (`make java-x86_64.bpk`): linked against /lib/libc.so, where the
+# JVM's libraries and those that programs load (LWJGL, Mesa, JNA) find the
+# whole C library
+include ../../../apps/app.mk

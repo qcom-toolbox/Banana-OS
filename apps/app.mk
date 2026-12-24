@@ -42,6 +42,7 @@ APP_LDFLAGS = -m elf_x86_64 -pie -dynamic-linker /lib/ld-banana.so -z noexecstac
               -z noseparate-code --hash-style=gnu --gc-sections -e _start -s $(LDFLAGS)
 endif
 
+include $(BANANA_SDK)/graphics.mk
 OBJS = $(patsubst %.c,$(O)/%.o,$(notdir $(SRCS)))
 vpath %.c $(sort $(dir $(SRCS)))
 

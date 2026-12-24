@@ -22,7 +22,7 @@ g = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); g.bind(("127.0.0.1", 9002)
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 9004))
 st = {"to_guest": 0, "dropped_to_guest": 0, "from_guest": 0, "dropped_from_guest": 0, "swapped": 0}
 held = None
-last = time.time()
+last = time.monotonic()
 while True:
     r, _, _ = select.select([g, s], [], [], 0.2)
     for sock in r:
@@ -38,5 +38,5 @@ while True:
                 held = d; st["swapped"] += 1; continue
             g.sendto(d, ("127.0.0.1", 9001))
             if held is not None: g.sendto(held, ("127.0.0.1", 9001)); held = None
-    if time.time() - last > 5:
-        last = time.time(); print(st, flush=True)
+    if time.monotonic() - last > 5:
+        last = time.monotonic(); print(st, flush=True)

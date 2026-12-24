@@ -1306,7 +1306,7 @@ index 219158e..b05ac8d 100644
  			errno = ENOMEM;
  			return -1;
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
-index d9fa169..2c165d3 100644
+index d9fa169..c56b040 100644
 --- a/options/ansi/generic/stdlib.cpp
 +++ b/options/ansi/generic/stdlib.cpp
 @@ -1,3 +1,4 @@
@@ -1314,7 +1314,34 @@ index d9fa169..2c165d3 100644
  #include <utility>
  #include <errno.h>
  #include <stdint.h>
-@@ -316,9 +317,25 @@ int system(const char *command) {
+@@ -140,6 +141,8 @@ void *aligned_alloc(size_t alignment, size_t size) {
+ 	return ptr;
+ 
+ }
++extern "C" [[gnu::visibility("hidden")]] void *__mlibc_malloc(size_t size);
++
+ void *calloc(size_t count, size_t size) {
+ 	// we want to ensure that count*size > SIZE_MAX doesn't happen
+ 	// to prevent overflowing, we divide both sides of the inequality by size and check with that
+@@ -148,10 +151,16 @@ void *calloc(size_t count, size_t size) {
+ 		return nullptr;
+ 	}
+ 
+-	// TODO: this could be done more efficient if the OS gives us already zero'd pages
+ 	void *ptr = malloc(count * size);
+ 	if(!ptr)
+ 		return nullptr;
++#if !MLIBC_DEBUG_ALLOCATOR
++	// Banana OS: a block above the slabs' sizes is a new mapping, zero already:
++	// clearing it would take memory for every page, used or not. (Not when malloc
++	// is the program's own.)
++	if(count * size > frg::slab_policy_traits<VirtualAllocator>::max_bucket_size && &malloc == &__mlibc_malloc)
++		return ptr;
++#endif
+ 	memset(ptr, 0, count * size);
+ 	return ptr;
+ }
+@@ -316,9 +325,25 @@ int system(const char *command) {
  	return status;
  }
  
@@ -1343,7 +1370,7 @@ index d9fa169..2c165d3 100644
  }
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
-@@ -553,6 +570,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
+@@ -553,6 +578,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
  	return wcsrtombs(mb_string, &wcs, max_size, nullptr);
  }
  
@@ -1356,7 +1383,7 @@ index d9fa169..2c165d3 100644
  void free(void *ptr) {
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc) {
-@@ -561,6 +584,10 @@ void free(void *ptr) {
+@@ -561,6 +592,10 @@ void free(void *ptr) {
  		if((uintptr_t)ptr & 1)
  			mlibc::infoLogger() << __builtin_return_address(0) << frg::endlog;
  	}
@@ -1367,9 +1394,12 @@ index d9fa169..2c165d3 100644
  	getAllocator().free(ptr);
  }
  
-@@ -574,7 +601,8 @@ void *malloc(size_t size) {
+@@ -573,8 +608,11 @@ void *malloc(size_t size) {
+ 	return nptr;
  }
  
++extern "C" [[gnu::alias("malloc")]] void *__mlibc_malloc(size_t size);
++
  void *realloc(void *ptr, size_t size) {
 -	auto nptr = getAllocator().reallocate(ptr, size);
 +	auto nptr = ptr && __mlibc_system_block(ptr) ? __mlibc_system_realloc(ptr, size)
@@ -1377,7 +1407,7 @@ index d9fa169..2c165d3 100644
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc)
  		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
-@@ -587,11 +615,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
+@@ -587,11 +625,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
  		return EINVAL;
  	if(align & (align - 1)) // Make sure that align is a power of two.
  		return EINVAL;
@@ -6995,10 +7025,22 @@ index 065de6c..8db913a 100644
 +	return p;
  }
 diff --git a/options/linux/generic/sched.cpp b/options/linux/generic/sched.cpp
-index c7db3e0..245520b 100644
+index c7db3e0..cb68de5 100644
 --- a/options/linux/generic/sched.cpp
 +++ b/options/linux/generic/sched.cpp
-@@ -37,12 +37,15 @@ int unshare(int flags) {
+@@ -7,6 +7,11 @@
+ int sched_getcpu(void) {
+ 	int cpu;
+ 	if(int e = mlibc::sysdep_or_enosys<Getcpu>(&cpu); e) {
++		// Banana OS: no call for it; 0, as the system's own library says (a
++		// thread may be on another by the time it looks, and Java ends if
++		// it gets no number).
++		if(e == ENOSYS)
++			return 0;
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -37,12 +42,15 @@ int unshare(int flags) {
  	return 0;
  }
  
@@ -10462,7 +10504,7 @@ index 411f6a8..309bfab 100644
  {
  	size_t i;
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee..90eca56 100644
+index cf503ee..46eab95 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
@@ -10473,7 +10515,15 @@ index cf503ee..90eca56 100644
  extern "C" size_t __init_array_start[];
  extern "C" size_t __init_array_end[];
  extern "C" size_t __fini_array_start[];
-@@ -246,6 +247,10 @@ SharedObject *ObjectRepository::injectStaticObject(frg::string_view name,
+@@ -197,6 +198,7 @@ uintptr_t alignUp(uintptr_t address, size_t align) {
+ ObjectRepository::ObjectRepository()
+ : loadedObjects{getAllocator()},
+ 	dependencyQueue{getAllocator()},
++	loadError{getAllocator()},
+ 	_nameMap{frg::hash<frg::string_view>{}, getAllocator()},
+ 	_destructQueue{getAllocator()} {}
+ 
+@@ -246,6 +248,10 @@ SharedObject *ObjectRepository::injectStaticObject(frg::string_view name,
  	auto object = frg::construct<SharedObject>(getAllocator(),
  		name.data(), std::move(path), true, globalScope.get(), rts);
  	_fetchFromPhdrs(object, phdr_pointer, phdr_entry_size, num_phdrs, entry_pointer);
@@ -10484,7 +10534,7 @@ index cf503ee..90eca56 100644
  
  #if MLIBC_STATIC_BUILD
  	object->initArray = reinterpret_cast<InitFuncPtr*>(__init_array_start);
-@@ -376,6 +381,14 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+@@ -376,6 +382,14 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
  		mlibc::infoLogger() << "rtld: no rpath set for object" << frg::endlog;
  	}
  
@@ -10499,7 +10549,7 @@ index cf503ee..90eca56 100644
  	for(size_t i = 0; i < libraryPaths->size() && !res; i++) {
  		auto ldPath = (*libraryPaths)[i];
  		auto path = frg::string<MemoryAllocator>{getAllocator(), ldPath} + '/' + name;
-@@ -546,6 +559,18 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+@@ -546,6 +560,18 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
  	frg::optional<ptrdiff_t> dynamic_offset;
  	frg::optional<ptrdiff_t> tls_offset;
  
@@ -10518,7 +10568,207 @@ index cf503ee..90eca56 100644
  	// segments are already mapped, so we just have to find the dynamic section
  	for(size_t i = 0; i < phdr_count; i++) {
  		auto phdr = (elf_phdr *)((uintptr_t)phdr_pointer + i * phdr_entry_size);
-@@ -1628,6 +1653,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
+@@ -661,6 +687,7 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 	}
+ 
+ 	object->baseAddress = reinterpret_cast<uintptr_t>(mappedAddr);
++	object->mappedSize = highest_address;
+ #else
+ 	object->baseAddress = libraryBase;
+ 	libraryBase += (highest_address + (hugeSize - 1)) & ~(hugeSize - 1);
+@@ -1024,6 +1051,16 @@ void ObjectRepository::_parseVerdef(SharedObject *object) {
+ 	}
+ }
+ 
++// Banana OS: the names glibc's own libraries have (mlibc's: libc.so, ld-banana.so)
++static bool isGlibcName(frg::string_view name) {
++	static constexpr const char *names[] = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2",
++			"librt.so.1", "libutil.so.1", "libresolv.so.2", "ld-linux-x86-64.so.2"};
++	for(auto glibc : names)
++		if(name == glibc)
++			return true;
++	return false;
++}
++
+ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 	if(!object->versionRequirementTableOffset) {
+ 		if(rtldConfig.debugVerbose)
+@@ -1053,6 +1090,19 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 				object->baseAddress
+ 				+ object->stringTableOffset + need.vn_file);
+ 
++		// Banana OS: glibc's versions of what mlibc has unversioned: any will do
++		if(isGlibcName(file)) {
++			uintptr_t auxAddr = address + need.vn_aux;
++			for(size_t j = 0; j < need.vn_cnt; j++) {
++				elf_vernaux aux;
++				memcpy(&aux, reinterpret_cast<void *>(auxAddr), sizeof(elf_vernaux));
++				object->knownVersions.insert(aux.vna_other & 0x7FFF, SymbolVersion{1});
++				auxAddr += aux.vna_next;
++			}
++			address += need.vn_next;
++			continue;
++		}
++
+ 		// Figure out the target object from file
+ 		SharedObject *target = nullptr;
+ 		for(auto dep : object->dependencies) {
+@@ -1065,12 +1115,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 				break;
+ 			}
+ 		}
+-		if(!target)
+-			mlibc::panicLogger()
+-				<< "mlibc: No object named \""
+-				<< file
+-				<< "\" found for VERNEED entry of object "
+-				<< object->name << frg::endlog;
++		if(!target) {
++			_fail(object, "needs versions of a library it does not name: ", file);
++			return;
++		}
+ 
+ 		if(rtldConfig.debugVerbose)
+ 			mlibc::infoLogger()
+@@ -1109,12 +1157,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 				}
+ 			}
+ 
+-			if(!ver)
+-				mlibc::panicLogger()
+-					<< "mlibc: Object " << target->name
+-					<< " does not define version \""
+-					<< name << "\" needed by object "
+-					<< object->name << frg::endlog;
++			if(!ver) {
++				_fail(object, "undefined symbol version: ", name);
++				return;
++			}
+ 
+ 			bool isDefault = !(aux.vna_other & 0x8000);
+ 			// Bit 15 indicates whether the static linker should ignore this version.
+@@ -1160,10 +1206,17 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ 		const char *library_str = (const char *)(object->baseAddress
+ 				+ object->stringTableOffset + dynamic->d_un.d_val);
+ 
++		// Banana OS: a library made for glibc: its libraries are all mlibc's
++		// libc, which the program has
++		if(!object->isMainObject && isGlibcName(library_str))
++			continue;
++
+ 		auto libraryResult = requestObjectWithName(frg::string_view{library_str},
+ 				object, localScope, false, rts);
+-		if(!libraryResult)
+-			mlibc::panicLogger() << "Could not satisfy dependency " << library_str << frg::endlog;
++		if(!libraryResult) {
++			_fail(object, "cannot open a library it needs: ", library_str);
++			return;
++		}
+ 
+ 		auto library = libraryResult.value();
+ 		object->dependencies.push(library);
+@@ -1174,6 +1227,100 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ 	}
+ }
+ 
++void ObjectRepository::beginLoad() {
++	_inDlopen = true;
++	loadError = frg::string<MemoryAllocator>{getAllocator()};
++}
++
++bool ObjectRepository::finishLoad(SharedObject *root, uint64_t rts) {
++	if(!loadError.size())
++		_checkSymbols(root, rts);
++	_inDlopen = false;
++	return !loadError.size();
++}
++
++void ObjectRepository::_fail(SharedObject *object, const char *what, frg::string_view name) {
++	if(!_inDlopen)
++		mlibc::panicLogger() << "rtld: " << object->name << ": " << what << name << frg::endlog;
++	if(!loadError.size())
++		loadError = object->path + ": " + what + name;
++}
++
++// The first symbol that linking these objects would not find. Only what is
++// bound when the library is loaded, which is everything (eagerBinding).
++void ObjectRepository::_checkSymbols(SharedObject *root, uint64_t rts) {
++	frg::vector<SharedObject *, MemoryAllocator> scope{getAllocator()};
++	scope.push(root);
++	for(size_t i = 0; i < scope.size(); i++) {
++		for(auto dep : scope[i]->dependencies) {
++			bool known = false;
++			for(auto other : scope)
++				known |= other == dep;
++			if(!known)
++				scope.push(dep);
++		}
++	}
++
++	for(auto object : scope) {
++		if(object->objectRts < rts || !object->dynamic)
++			continue;
++
++		uintptr_t tables[2] = {0, 0};
++		size_t sizes[2] = {0, 0};
++		for(size_t i = 0; object->dynamic[i].d_tag != DT_NULL; i++) {
++			auto entry = &object->dynamic[i];
++			if(entry->d_tag == DT_RELA)
++				tables[0] = entry->d_un.d_ptr;
++			else if(entry->d_tag == DT_RELASZ)
++				sizes[0] = entry->d_un.d_val;
++			else if(entry->d_tag == DT_JMPREL && eagerBinding)
++				tables[1] = entry->d_un.d_ptr;
++			else if(entry->d_tag == DT_PLTRELSZ)
++				sizes[1] = entry->d_un.d_val;
++		}
++
++		size_t last = 0; // (relocations for one symbol follow each other)
++		for(int t = 0; t < 2; t++) {
++			auto rela = reinterpret_cast<elf_rela *>(object->baseAddress + tables[t]);
++			for(size_t i = 0; tables[t] && i < sizes[t] / sizeof(elf_rela); i++) {
++				size_t index = ELF_R_SYM(rela[i].r_info);
++				if(!index || index == last)
++					continue;
++				last = index;
++
++				auto [sym, ver] = object->getSymbolByIndex(index);
++				if(sym.symbol()->st_shndx != SHN_UNDEF || ELF_ST_BIND(sym.symbol()->st_info) == STB_WEAK)
++					continue;
++				auto found = Scope::resolveGlobalOrLocal(*globalScope, object->localScope,
++						sym.getString(), object->objectRts, 0, ver);
++				for(size_t j = 0; !found && j < scope.size(); j++)
++					found = resolveInObject(scope[j], sym.getString(), ver);
++				if(!found) {
++					_fail(object, "undefined symbol: ", sym.getString());
++					return;
++				}
++			}
++		}
++	}
++}
++
++void ObjectRepository::unloadObjects(uint64_t rts) {
++	while(dependencyQueue.size() && dependencyQueue.back()->objectRts == rts)
++		dependencyQueue.pop();
++	while(loadedObjects.size() && loadedObjects.back()->objectRts == rts) {
++		auto object = loadedObjects.pop();
++		auto named = _nameMap.get(object->name);
++		if(named && *named == object)
++			_nameMap.remove(object->name);
++		if constexpr (mlibc::IsImplemented<VmUnmap>) {
++			if(object->mappedSize)
++				mlibc::sysdep<VmUnmap>(reinterpret_cast<void *>(object->baseAddress), object->mappedSize);
++		}
++		getAllocator().deallocate(object->phdrPointer, object->phdrCount * object->phdrEntrySize);
++		frg::destruct(getAllocator(), object);
++	}
++}
++
+ void ObjectRepository::_addLoadedObject(SharedObject *object) {
+ 	_nameMap.insert(object->name, object);
+ 	loadedObjects.push_back(object);
+@@ -1628,6 +1775,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
  		return *version == candVersion;
  	};
  
@@ -10529,11 +10779,103 @@ index cf503ee..90eca56 100644
  	if (object->hashStyle == HashStyle::systemV) {
  		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
  		Elf64_Word num_buckets = hash_table[0];
+diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
+index efa006e..29b52d6 100644
+--- a/options/rtld/generic/linker.hpp
++++ b/options/rtld/generic/linker.hpp
+@@ -33,7 +33,8 @@ enum class LinkerError {
+ 	notElf,
+ 	wrongElfType,
+ 	outOfMemory,
+-	invalidProgramHeader
++	invalidProgramHeader,
++	incomplete // (what it lacks: ObjectRepository::loadError)
+ };
+ 
+ uint32_t elf64Hash(frg::string_view string);
+@@ -74,6 +75,14 @@ struct ObjectRepository {
+ 
+ 	void discoverDependenciesFromLoadedObject(SharedObject *object);
+ 
++	// Banana OS: dlopen of a library that needs what is not there (a library, a
++	// version, a symbol) fails, as in glibc, instead of ending the program:
++	// between beginLoad() and linking, _fail() notes the first thing missing,
++	// and unloadObjects() takes back what this dlopen loaded.
++	void beginLoad();
++	bool finishLoad(SharedObject *root, uint64_t rts);
++	void unloadObjects(uint64_t rts);
++
+ 	SharedObject *findCaller(void *address);
+ 
+ 	SharedObject *findLoadedObject(frg::string_view name);
+@@ -90,6 +99,9 @@ struct ObjectRepository {
+ 	// Used for breadth-first searching dependencies.
+ 	frg::vector<SharedObject *, MemoryAllocator> dependencyQueue;
+ 
++	// Banana OS: what the last failed dlopen lacked, for dlerror.
++	frg::string<MemoryAllocator> loadError;
++
+ private:
+ 	void _fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 			size_t phdr_entry_size, size_t num_phdrs, void *entry_pointer);
+@@ -102,6 +114,9 @@ private:
+ 	void _parseVerneed(SharedObject *object);
+ 
+ 	void _discoverDependencies(SharedObject *object, Scope *localScope, uint64_t rts);
++	void _fail(SharedObject *object, const char *what, frg::string_view name);
++	void _checkSymbols(SharedObject *root, uint64_t rts);
++	bool _inDlopen = false;
+ 
+ 	void _addLoadedObject(SharedObject *object);
+ 
+@@ -179,6 +194,7 @@ struct SharedObject {
+ 
+ 	// base address this shared object was loaded to
+ 	uintptr_t baseAddress;
++	size_t mappedSize = 0;
+ 
+ 	Scope *localScope;
+ 
 diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
-index 106916a..5fe92f6 100644
+index 106916a..2f643bf 100644
 --- a/options/rtld/generic/main.cpp
 +++ b/options/rtld/generic/main.cpp
-@@ -1077,6 +1077,36 @@ int __dlapi_close(void *) {
+@@ -763,7 +763,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 			case LinkerError::success:
+ 				__builtin_unreachable();
+ 			case LinkerError::notFound:
+-				lastError = "Cannot locate requested DSO";
++				// (glibc's words: programs look for them)
++				initialRepository->loadError = frg::string<MemoryAllocator>{getAllocator(), file}
++						+ ": cannot open shared object file: No such file or directory";
++				lastError = initialRepository->loadError.data();
++				break;
++			case LinkerError::incomplete:
+ 				break;
+ 			case LinkerError::fileTooShort:
+ 				lastError = "File too short";
+@@ -785,6 +790,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		}
+ 
+ 		object = objectResult.value();
++		initialRepository->beginLoad();
+ 		initialRepository->discoverDependenciesFromLoadedObject(object);
+ 		for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
+ 			auto current = initialRepository->dependencyQueue[i];
+@@ -794,6 +800,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 			}
+ 		}
+ 
++		if(!initialRepository->finishLoad(object, rts)) {
++			lastError = initialRepository->loadError.data();
++			initialRepository->unloadObjects(rts);
++			return nullptr;
++		}
++
+ 		Loader linker{object->localScope, nullptr, false, rts};
+ 		linker.linkObjects(object);
+ 		linker.initObjects(initialRepository.get());
+@@ -1077,6 +1089,36 @@ int __dlapi_close(void *) {
  	return 0;
  }
  

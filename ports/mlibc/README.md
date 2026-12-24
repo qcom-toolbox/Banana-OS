@@ -22,11 +22,16 @@ kernel that reads the note.
 
 It also builds `libbanana.a` (the SDK's `banana.h` API: `sdk/lib/banana.c`
 and `banana-glue.c`), `extra/` into `libc.a` (`iconv`, `syscall()`,
-`mbrtoc16`), then 13 of the SDK's examples (posixtest among them) as apps with the SDK's
+`mbrtoc16`), then 17 of the SDK's examples (posixtest and those for OpenGL among them) as apps with the SDK's
 `sdk/mlibc.mk` (`build/examples/NAME.bpk`, and `NAME.elf` the program alone),
 and `test/hello.c` as the package `build/mlibc-hello.bpk` (`test/Makefile`). `tools/test_mlibc_vm.py --iso Banana_OS.iso`
 runs the tests and the examples on a live system in QEMU (CI:
 `.github/workflows/mlibc.yml`).
+
+**Libraries for either C library** (`either/`): what a shared library needs to
+load both in programs built with mlibc and in those built with the SDK's own
+library, as Mesa, the JDK and LWJGL do ([either/README.md](either/README.md)).
+`build.sh` makes its test too.
 
 **Compilers for ports** (`tools/`): `banana-mlibc-cc` takes gcc's options
 and builds against mlibc (`sdk/tools/banana-cc`'s counterpart; `MLIBC=`

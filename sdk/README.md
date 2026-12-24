@@ -232,8 +232,11 @@ include /path/to/banana-sdk/mlibc.mk
 
 `make` then builds the app for x86_64 only, against mlibc and `banana.h`,
 into `hello.bpk`. It needs mlibc built first (`ports/mlibc/build.sh` in the
-Banana OS tree; `make MLIBC=/path/to/sysroot` for one elsewhere). Not
-supported there yet: `USE_GL`, `USE_GL3`, `USE_EGL`, `USE_CL`.
+Banana OS tree; `make MLIBC=/path/to/sysroot` for one elsewhere).
+`USE_GL`, `USE_GL3`, `USE_EGL` and `USE_CL` work there too. An app with
+`USE_GL3` or `USE_EGL`, which load Mesa, is linked against the system's
+`/lib/libc.so`, so that Mesa finds all of the C library in it; `DYNAMIC = 1`
+does the same for any app that opens libraries with `dlopen`.
 
 ### Porting Unix software: banana-cc (autoconf, plain make)
 

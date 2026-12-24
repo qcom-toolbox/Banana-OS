@@ -65,22 +65,22 @@ for c in cmds: args += ['--cmd', c]
 
 host = {}
 def run(cmd, **kw):
-    t0 = time.time()
+    t0 = time.monotonic()
     r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=kw.pop('timeout', 120), **kw)
-    return r, time.time() - t0
+    return r, time.monotonic() - t0
 
 SSH = ['-p', str(a.ssh_port), '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
        '-o', 'PreferredAuthentications=password', '-o', 'PubkeyAuthentication=no', '-o', 'ConnectTimeout=60']
 def phases(cmd, marks):
     """run cmd, time stamping its stderr lines: [(mark, seconds)] for each mark seen"""
-    t0 = time.time()
+    t0 = time.monotonic()
     pr = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
     seen = []
     for line in pr.stderr:
         for m in marks:
-            if m in line and m not in [x for x, _ in seen]: seen.append((m, time.time() - t0))
+            if m in line and m not in [x for x, _ in seen]: seen.append((m, time.monotonic() - t0))
     pr.wait(timeout=120)
-    seen.append(('end', time.time() - t0))
+    seen.append(('end', time.monotonic() - t0))
     return seen
 
 SSH_MARKS = ['Connection established', 'Remote protocol version', 'kex: algorithm', 'SSH2_MSG_KEX_ECDH_REPLY received',
@@ -100,12 +100,12 @@ def host_side():
         host['dir'], _ = run(['curl', '-s', U + '/dir/'])
         host['404'], _ = run(['curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', U + '/nope'])
         host['php'], _ = run(['curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', U + '/x.php'])
-        t0 = time.time()
+        t0 = time.monotonic()
         ok = 0
         for _ in range(50):
             r, _ = run(['curl', '-s', U + '/t.txt'])
             ok += r.stdout == 'hello-apache'
-        host['http50'] = (ok, time.time() - t0)
+        host['http50'] = (ok, time.monotonic() - t0)
         host['curlw'] = [run(['curl', '-s', '-o', '/dev/null', '-w', '%{time_connect} %{time_starttransfer} %{time_total}',
                               U + '/t.txt'])[0].stdout for _ in range(3)]
         big = Path(tempfile.mkdtemp(dir=out)) / 'big.bin'

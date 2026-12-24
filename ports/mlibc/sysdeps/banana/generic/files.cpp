@@ -9,6 +9,8 @@
 #include <abi-bits/fcntl.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/lock.hpp>
+#include <frg/mutex.hpp>
 #include <dirent.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -235,7 +237,13 @@ int Sysdeps<Fstatfs>::operator()(int fd, struct statfs *s) {
 	return sysdep<Statfs>("/", s);
 }
 
+// a seek, a read or a write, and a seek back on the descriptor's one position:
+// one at a time (two threads would read at each other's offsets - Java's
+// class files came back as other ones)
+static FutexLock pos_lock;
+
 int Sysdeps<Pread>::operator()(int fd, void *buf, size_t n, off_t off, ssize_t *bytes_read) {
+	frg::unique_lock guard{pos_lock};
 	long at = __banana->seek(fd, 0, SEEK_CUR);
 	if (at < 0)
 		return ESPIPE;
@@ -250,6 +258,7 @@ int Sysdeps<Pread>::operator()(int fd, void *buf, size_t n, off_t off, ssize_t *
 }
 
 int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ssize_t *bytes_written) {
+	frg::unique_lock guard{pos_lock};
 	long at = __banana->seek(fd, 0, SEEK_CUR);
 	if (at < 0)
 		return ESPIPE;

@@ -56,8 +56,8 @@ class VM:
     def text(self, at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:].decode(errors='replace')).replace('\r', '')
 
     def wait(self, rx, secs, at):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             self.read()
             m = re.search(rx, self.text(at))
             if m or self.q.poll() is not None: return m

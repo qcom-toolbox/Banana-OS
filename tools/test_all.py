@@ -47,7 +47,7 @@ def picked(name, want, skip):
 
 def run_host(name, cmd, limit):
     log = OUT / f'host-{name}.log'
-    t0 = time.time()
+    t0 = time.monotonic()
     with open(log, 'w') as lf:
         lf.write('$ ' + ' '.join(cmd) + '\n')
         lf.flush()
@@ -57,7 +57,7 @@ def run_host(name, cmd, limit):
             rc = 'timeout'
     text = log.read_text(errors='replace')
     fails = re.findall(r'^\s*(?:FAIL|FAILED)[: ]\s*(.*)$', text, re.M)
-    return name, rc, time.time() - t0, fails, log
+    return name, rc, time.monotonic() - t0, fails, log
 
 
 def main():
@@ -91,7 +91,7 @@ def main():
             subprocess.run(vm_cmd + ['--list'], cwd=ROOT)
         return 0
     OUT.mkdir(parents=True, exist_ok=True)
-    t_start = time.time()
+    t_start = time.monotonic()
     host_res = []
     if hosts:
         print(f'== host tests: {len(hosts)}, {a.host_jobs} at a time', flush=True)
@@ -113,7 +113,7 @@ def main():
             vm_summary = s.read_text(errors='replace') if s.exists() else ''
     bad_host = [r for r in host_res if not r[1]]
     with open(OUT / 'report.md', 'w') as r:
-        r.write(f'# Banana OS: the whole OS tested\n\n{time.strftime("%Y-%m-%d %H:%M")}, {(time.time() - t_start) / 60:.0f} min\n\n')
+        r.write(f'# Banana OS: the whole OS tested\n\n{time.strftime("%Y-%m-%d %H:%M")}, {(time.monotonic() - t_start) / 60:.0f} min\n\n')
         if host_res:
             r.write(f'## Host tests: {len(host_res) - len(bad_host)} of {len(host_res)} passed\n\n| test | result | time |\n|---|---|---|\n')
             for name, ok, rc, sec, fails in host_res:

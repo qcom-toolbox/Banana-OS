@@ -13,10 +13,11 @@
 # How: OpenJDK is first built for Linux (configure + make images, the
 # reference build, ~1 h); then every C/C++ object of HotSpot and of
 # java.base's native libraries is compiled again from that build's command
-# lines with the Banana OS SDK's headers (rebuild.py), and linked into
-# shared libraries that the SDK's dlopen loads in the java app. The Java
-# classes (lib/modules) are the reference build's: java.base runs on the
-# SDK's Linux-like C library as it does on Linux.
+# lines (rebuild.py) and linked into shared libraries for either C library
+# (ports/mlibc/either): they load in the java app, built with mlibc, and in
+# programs built with the SDK's library that start the JVM themselves (the
+# Minecraft launcher). The Java classes (lib/modules) are the reference
+# build's: java.base runs on both Linux-like C libraries as it does on Linux.
 # Needs: the reference build's tools (gcc/g++, make, autoconf, zip, the X11,
 # CUPS, fontconfig, ALSA headers are not needed: headless), libffi-dev,
 # mtools and sfdisk for the disk.
@@ -62,7 +63,8 @@ fi
 FEATURES=
 [ "$VARIANT" = server ] && FEATURES="--with-jvm-features=-zgc,-shenandoahgc,-jfr,-jvmci,-cds,-dtrace --disable-cds-archive"
 if [ ! -f "$REFB/images/jdk/lib/modules" ]; then
-    (cd "$SRC" && sh configure --with-boot-jdk="$BOOT" --with-jvm-variants=$VARIANT --enable-headless-only \
+    # (--build: under WSL configure would take the machine for Windows)
+    (cd "$SRC" && sh configure --build=x86_64-unknown-linux-gnu --with-boot-jdk="$BOOT" --with-jvm-variants=$VARIANT --enable-headless-only \
         --with-debug-level=release --disable-warnings-as-errors --with-native-debug-symbols=none \
         --with-jobs="$JOBS" --with-version-opt=banana --with-conf-name=$CONF $FEATURES)
     make -C "$SRC" CONF=$CONF images
@@ -70,41 +72,52 @@ fi
 
 # ── HotSpot and java.base's native code, for Banana OS ────────────────
 W=$OUT/work
+EITHER=$HERE/../mlibc/either
+EITHER_OUT=$W/either
+[ -f "$EITHER/../build/sysroot/lib/dynamic/libc.so" ] || bash "$EITHER/../build.sh"
+. "$EITHER/flags.sh"
+export EITHER_CFLAGS EITHER_CXXFLAGS
 N=$REFB/support/native/java.base
 mkdir -p "$W" "$OUT/lib/server"
 JOBS=$JOBS python3 "$HERE/rebuild.py" "$REFB/hotspot/variant-$VARIANT/libjvm/objs" "$W/hotspot-$VARIANT"
 for l in libfdlibm libjava libnio libnet libjimage libverify libzip; do
     extra=
     [ $l = libzip ] && extra=-I$SRC/src/java.base/share/native/libzip/zlib
-    [ $l = libjimage ] && extra="-fno-exceptions -fno-rtti"       # (the SDK has no C++ unwinder)
+    # (glibc's <netdb.h> brings in <netinet/in.h>; off_t has 64 bits in both libraries)
+    case $l in libnet|libnio) extra="-include netinet/in.h -Dsendfile64=sendfile";; esac
+    [ $l = libjimage ] && extra="-fno-exceptions -fno-rtti"       # (no C++ runtime with it)
     echo "== $l"
     EXTRA="$extra" JOBS=$JOBS python3 "$HERE/rebuild.py" "$N/$l" "$W/$l"
 done
 # zlib (bundled with OpenJDK; libzip's own copy)
 mkdir -p "$W/zlib"
 for c in "$SRC"/src/java.base/share/native/libzip/zlib/*.c; do
-    gcc -nostdinc -I"$HERE/../../sdk/include" -isystem "$(gcc -print-file-name=include)" -D__BANANA_OS__ \
-        -mno-red-zone -fno-stack-protector -O2 -fPIC -fvisibility=hidden -DHAVE_UNISTD_H \
+    # shellcheck disable=SC2086
+    gcc $EITHER_CFLAGS -O2 -fvisibility=hidden -DHAVE_UNISTD_H \
         -c "$c" -o "$W/zlib/$(basename "$c" .c).o"
 done
 rm -f "$W/libfdlibm.a"
 ar rcs "$W/libfdlibm.a" "$W"/libfdlibm/objs/*.o
 
-LIBGCC=$(gcc -print-libgcc-file-name)
 L=$OUT/lib
-# libjvm: crtbeginS/crtendS give it its own __dso_handle (C++ statics' destructors)
-g++ -shared -nostdlib -Wl,-soname,libjvm.so \
+# libjvm: with its own copy of what it uses of the C++ runtime (EITHER_CXXLIBS:
+# __cxa_demangle, C++ statics; crtbeginS/crtendS, their destructors)
+# shellcheck disable=SC2086
+g++ -shared -Wl,-soname,libjvm.so \
     -Wl,--version-script="$REFB/hotspot/variant-$VARIANT/libjvm/mapfile" -o "$L/server/libjvm.so" \
-    "$(gcc -print-file-name=crtbeginS.o)" "$W"/hotspot-$VARIANT/objs/*.o /usr/lib/x86_64-linux-gnu/libffi.a "$LIBGCC" \
-    "$(gcc -print-file-name=crtendS.o)"
+    "$W"/hotspot-$VARIANT/objs/*.o /usr/lib/x86_64-linux-gnu/libffi.a $EITHER_CXXLIBS
 so() {   # so NAME objects/libraries...
     n=$1; shift
-    gcc -shared -nostdlib -Wl,-soname,$n.so -Wl,--exclude-libs,ALL -o "$L/$n.so" "$@" -L"$L" -L"$L/server" "$LIBGCC"
+    # shellcheck disable=SC2086
+    gcc -shared -Wl,-soname,$n.so -o "$L/$n.so" "$@" -L"$L" -L"$L/server" $RT
 }
+RT=$EITHER_LIBS
 so libjava "$W"/libjava/objs/*.o "$W/libfdlibm.a" -ljvm
 so libnet "$W"/libnet/objs/*.o -ljvm -ljava
 so libnio "$W"/libnio/objs/*.o -ljava -lnet
+RT=$EITHER_CXXLIBS      # (operator new)
 so libjimage "$W"/libjimage/objs/*.o -ljvm
+RT=$EITHER_LIBS
 so libverify "$W"/libverify/objs/*.o -ljvm
 so libzip "$W"/libzip/objs/*.o "$W"/zlib/*.o -ljvm -ljava
 # java.management's (the JVM's threads, memory and GC for java.lang.management):
@@ -132,6 +145,8 @@ so libawt "$W"/libawt/objs/*.o -ljvm -ljava
 so libawt_headless "$W"/libawt_headless/objs/*.o -lawt -ljvm -ljava
 so liblcms "$W"/liblcms/objs/*.o -lawt -ljvm -ljava
 so libjavajpeg "$W"/libjavajpeg/objs/*.o -ljava -ljvm
+python3 "$EITHER/check.py" types
+python3 "$EITHER/check.py" imports "$L"/*.so "$L/server/libjvm.so"
 
 # ── the image ─────────────────────────────────────────────────────────
 # java.base; jdk.unsupported (sun.misc.Unsafe: LWJGL); and for Minecraft:
@@ -155,11 +170,11 @@ cp "$L"/*.so "$OUT/jdk/lib/"
 cp "$L/server/libjvm.so" "$OUT/jdk/lib/server/"
 
 # ── the java app and a test disk ──────────────────────────────────────
-make -C "$HERE/launcher"
+make -C "$HERE/launcher" java-x86_64.bpk
 S=$OUT/disk
 rm -rf "$S" && mkdir -p "$S"
 cp -r "$OUT/jdk" "$S/jdk"
-cp "$HERE/launcher/java.bpk" "$S/"
+cp "$HERE/launcher/java-x86_64.bpk" "$S/java.bpk"
 "$BOOT/bin/javac" --release 17 -d "$S" "$HERE"/test/*.java
 IMG=$OUT/jdkdisk.img
 rm -f "$IMG"

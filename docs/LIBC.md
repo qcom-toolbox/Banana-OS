@@ -163,8 +163,8 @@ way the SDK links an app.
   `mlibc.mk` in `banana.mk`'s place), and `ports/mlibc/test/Makefile`
   makes `test/hello.c` the package `mlibc-hello`. The VM test installs
   that package with `pkg install`, finds it in `pkg list` and runs it by
-  name (22 commands, all passed on build 534). Not in `mlibc.mk` yet:
-  `USE_GL` / `USE_GL3` / `USE_EGL` / `USE_CL`.
+  name (22 commands, all passed on build 534). `USE_GL` / `USE_GL3` /
+  `USE_EGL` / `USE_CL` came later (`sdk/graphics.mk`).
 
   `banana.mk` and `banana-cc` themselves are unchanged on purpose for now:
   CI's caches (Ladybird's dependencies, Mesa, FFmpeg, the Unix ports) are
@@ -309,5 +309,11 @@ as fast (`ports/libjs/README.md`). It needed two things of mlibc:
   with `pthread_create` in it stopped before `main`, as mlibc could not install
   its handler for `pthread_cancel`.
 
-**Next:** the other large ports with C++ (Mesa, OpenJDK, Ladybird), then
+Mesa, OpenJDK and LWJGL are on it as well, as libraries that also load in
+programs built with the SDK's library (`docs/ABI.md`, step 4;
+`ports/mlibc/either`). Libraries that others compiled for glibc - what a Java
+program brings along - find glibc's `_FORTIFY_SOURCE` functions and a few more
+of its names in `libc.so` too (`ports/mlibc/extra/glibc.c`).
+
+**Next:** the last large port with C++ (Ladybird), then
 `banana-cc` itself; `signalfd` and `inotify` when a port needs them.

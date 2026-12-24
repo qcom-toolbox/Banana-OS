@@ -36,7 +36,10 @@ esac
 
 mesa_checks=()
 if [ "${MESA_ISO:-0}" = 1 ]; then
+    # (glinfo is built with mlibc, gl3test with the SDK's C library: both load /lib/libOSMesa.so)
     mesa_checks=(--cmd 'glinfo ## glinfo: every check passed'
+                 --cmd 'apt install gl3test'
+                 --cmd 'gl3test ## gl3test: PASS'
                  --cmd 'gpu3d on'
                  --cmd 'glinfo ## glinfo: every check passed'
                  --cmd 'gpu3d off'

@@ -33,8 +33,8 @@ def clean(t):
 
 def wait(rx, sec, at):
     global raw
-    end = time.time() + sec
-    while time.time() < end:
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
         try:
             raw += s.recv(65536).decode(errors='replace')
         except TimeoutError:

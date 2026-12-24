@@ -12,4 +12,4 @@ SRCS = ../../../sdk/examples/glinfo/glinfo.c
 USE_EGL = 1
 MESA_LIBRARY ?= ../build-crocus-iris-r600-radeonsi/libOSMesa.so
 DATA = $(abspath $(MESA_LIBRARY)) ../../../THIRD-PARTY-NOTICES ../src/mesa-24.3.4/docs/license.rst
-include ../../../sdk/banana.mk
+include ../../../apps/app.mk

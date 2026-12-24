@@ -38,7 +38,7 @@ rm -f "$OUT/java.zip"
 (cd "$S" && zip -qrX "$OUT/java.zip" .)
 
 # the java app with it (its own build folder: the plain java.bpk stays as it is)
-make -C "$HERE/launcher" BUILD=build-full DATA="$OUT/java.zip" UNPACK=java.zip:/usr/java java.bpk -B
-mv "$HERE/launcher/java.bpk" "$OUT/java.bpk"
+make -C "$HERE/launcher" BUILD=build-full DATA="$OUT/java.zip" UNPACK=java.zip:/usr/java java-x86_64.bpk -B
+mv "$HERE/launcher/java-x86_64.bpk" "$OUT/java.bpk"
 rm -rf "$HERE/launcher/build-full"
 echo "Java package for Banana OS: $OUT/java.bpk ($(du -h "$OUT/java.bpk" | cut -f1); /usr/java: $(du -sh "$S" | cut -f1))"

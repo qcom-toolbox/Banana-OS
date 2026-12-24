@@ -57,8 +57,8 @@ def run(name, gone):
 
     def wait(rx, secs, at=0):
         nonlocal buf
-        end = time.time() + secs
-        while time.time() < end:
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
             try: buf += s.recv(65536)
             except socket.timeout: pass
             except OSError: time.sleep(0.1)
@@ -70,8 +70,8 @@ def run(name, gone):
         m.settimeout(0.5)
         m.connect(str(mon))
         m.sendall(b'info registers -a\n')
-        t, end = '', time.time() + 3
-        while time.time() < end:
+        t, end = '', time.monotonic() + 3
+        while time.monotonic() < end:
             try: t += m.recv(65536).decode(errors='replace')
             except socket.timeout: pass
         return t.replace('\r', '')

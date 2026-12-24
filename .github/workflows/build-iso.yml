@@ -300,11 +300,27 @@ jobs:
 
   java:
     needs: [mesa]
-    # (the toolchain the OpenJDK reference build and LWJGL were made with:
-    #  ubuntu-latest moved to 26.04 / GCC 15, which fails LWJGL's stb_dxt)
+    # (the mesa job's toolchain: GCC 14, which mlibc needs - ports/mlibc)
     runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      # (the runner's large folders, emptied below: room for OpenJDK's reference build)
+      volumes:
+        - /usr/local/lib/android:/host/android
+        - /usr/share/dotnet:/host/dotnet
     timeout-minutes: 300
+    env:
+      LC_ALL: C.UTF-8
     steps:
+      - name: Install build dependencies
+        run: |
+          rm -rf /host/android/* /host/dotnet/*
+          df -h /
+          apt-get update -qq
+          apt-get install -y ca-certificates git curl patch gcc-multilib g++ binutils make python3 autoconf zip unzip \
+            file libffi-dev mtools fdisk meson ninja-build zlib1g-dev pkg-config libasound2-dev libcups2-dev \
+            libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -326,44 +342,24 @@ jobs:
         uses: actions/cache@v4
         with:
           path: java-parts
-          key: java-parts-v1-${{ hashFiles('ports/openjdk/*.sh', 'ports/openjdk/*.py', 'ports/openjdk/include/**', 'ports/openjdk/launcher/*.c', 'ports/openjdk/launcher/Makefile', 'ports/openjdk/test/**', 'ports/mesa/*.sh', 'ports/mesa/*.py', 'ports/mesa/gl3test/*.c', 'ports/mesa/gl3test/Makefile', 'ports/lwjgl/*.sh', 'ports/lwjgl/native/**', 'ports/lwjgl/test/**', 'sdk/lib/**', 'sdk/include/**', 'sdk/banana.mk', 'sdk/tools/**') }}
+          key: java-parts-v2-${{ hashFiles('ports/openjdk/*.sh', 'ports/openjdk/*.py', 'ports/openjdk/include/**', 'ports/openjdk/launcher/*.c', 'ports/openjdk/launcher/Makefile', 'ports/openjdk/test/**', 'ports/lwjgl/*.sh', 'ports/lwjgl/native/**', 'ports/lwjgl/lwjgl2/**', 'ports/lwjgl/test/**', 'ports/mlibc/build.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/banana.cross-file', 'ports/mlibc/either/**', 'ports/mlibc/cxx/**', 'ports/mlibc/extra/**', 'ports/mlibc/sysdeps/banana/include/**', 'ports/mlibc/sysdeps/banana/meson.build', 'apps/app.mk', 'sdk/lib/**', 'sdk/include/**', 'sdk/tools/**') }}
 
-      - name: Install build dependencies
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          # (room for OpenJDK's reference build)
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo python3 tools/ci_apt_mirrors.py
-          sudo apt-get update -qq
-          sudo apt-get install -y gcc-multilib g++ binutils make python3 autoconf zip unzip file libffi-dev \
-            mtools fdisk meson ninja-build flex bison python3-mako python3-yaml zlib1g-dev pkg-config \
-            libasound2-dev libcups2-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev \
-            libxrandr-dev libxtst-dev libxt-dev
-
-      # the reference Linux builds (OpenJDK ~1 h, Mesa): their command lines are
-      # replayed against the SDK. They depend only on the versions in the scripts:
-      # bump the -v suffix when a script's configure / meson options change
+      # the reference Linux build of OpenJDK (~1 h): its command lines are
+      # replayed for Banana OS. It depends only on the version in the script:
+      # bump the -v suffix when the script's configure options change
       - name: OpenJDK reference build cache
         if: steps.bundle.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ports/openjdk/src
-          key: openjdk-ref-17.0.20.1-server-v1
-      - name: Mesa reference build cache
-        if: steps.bundle.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ports/mesa/src
-            ports/mesa/build/ref
-          key: mesa-ref-24.3.4-${{ hashFiles('ports/mesa/build.sh', 'ports/mesa/patch.py') }}
+          key: openjdk-ref-17.0.20.1-server-trixie-v1
 
-      - name: Build OpenJDK, Mesa and LWJGL
+      # (LWJGL's test disk takes the mesa job's OpenGL)
+      - name: Build OpenJDK and LWJGL
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
           sh ports/openjdk/build.sh
-          sh ports/mesa/build.sh
-          JAVA_BIN=$PWD/ports/openjdk/src/jdk-17.0.20.1+1/bin sh ports/lwjgl/build.sh
+          MESA_OUT=$PWD/mesa-intel JAVA_BIN=$PWD/ports/openjdk/src/jdk-17.0.20.1+1/bin sh ports/lwjgl/build.sh
 
       - name: Keep the JDK and LWJGL builds
         if: steps.bundle.outputs.cache-hit != 'true'
@@ -371,16 +367,8 @@ jobs:
           rm -rf java-parts && mkdir -p java-parts/jdk-out java-parts/lwjgl-out
           cp -r ports/openjdk/build/jdk java-parts/jdk-out/
           cp -r ports/lwjgl/build/lwjgl java-parts/lwjgl-out/
-          # the reference builds' objects are not replayed: smaller caches
+          # the reference build's objects are not replayed: a smaller cache
           find ports/openjdk/src -path '*/build/*' -name '*.o' -delete
-          find ports/mesa/build/ref -name '*.o' -delete
-
-      - name: Install packaging tools
-        if: steps.bundle.outputs.cache-hit == 'true'
-        run: |
-          sudo python3 tools/ci_apt_mirrors.py
-          sudo apt-get update -qq
-          sudo apt-get install -y gcc-multilib binutils make python3 zip
 
       - name: Pack java.bpk
         env:
@@ -443,7 +431,7 @@ jobs:
       - name: Install toolchain
         run: |
           apt-get update -qq
-          apt-get install -y ca-certificates git gcc-multilib g++ make binutils python3 curl xz-utils cmake \
+          apt-get install -y ca-certificates git patch gcc-multilib g++ make binutils python3 curl xz-utils cmake \
             meson ninja-build flex bison python3-mako python3-yaml pkg-config libdrm-dev zlib1g-dev spirv-tools \
             llvm-17-dev libclang-17-dev libclang-cpp17-dev libclc-17-dev libllvmspirvlib-17-dev mtools fdisk
       - uses: actions/checkout@v4
@@ -453,7 +441,7 @@ jobs:
           path: |
             ports/mesa/src
             ports/mesa/build-crocus-iris-r600-radeonsi
-          key: mesa-intel-trixie-v2-${{ hashFiles('ports/mesa/**', '!ports/mesa/src/**', '!ports/mesa/build*/**', 'sdk/lib/**', 'sdk/include/**', 'sdk/banana.mk', 'sdk/tools/**') }}
+          key: mesa-intel-trixie-v3-${{ hashFiles('ports/mesa/**', '!ports/mesa/src/**', '!ports/mesa/build*/**', 'ports/mlibc/build.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/banana.cross-file', 'ports/mlibc/either/**', 'ports/mlibc/cxx/**', 'ports/mlibc/extra/**', 'ports/mlibc/sysdeps/banana/include/**', 'ports/mlibc/sysdeps/banana/meson.build', 'sdk/lib/**', 'sdk/include/**', 'sdk/banana.mk', 'sdk/graphics.mk', 'sdk/tools/**') }}
       - name: Build the GPU drivers and runtime package
         run: |
           CROCUS=1 IRIS=1 R600=1 RADEONSI=1 JOBS=4 sh ports/mesa/build.sh

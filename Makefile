@@ -310,7 +310,7 @@ APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad d
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 # mlibc, once it is there (apps/app.mk and ports/port.sh build it when it is not)
 MLIBC_LIBS = $(wildcard ports/mlibc/build/sysroot/lib/libc.a ports/mlibc/build/sysroot/lib/libbanana.a)
-APP_MLIBC  = apps/app.mk $(MLIBC_LIBS)
+APP_MLIBC  = apps/app.mk sdk/graphics.mk $(MLIBC_LIBS)
 define APP_RULE
 # (&: one recipe makes both - two at once raced in its folder. The 32-bit one
 # with the SDK's library; the 64-bit one with mlibc, where the app's Makefile
@@ -466,7 +466,7 @@ $(WEBMEDIA_BPKZ): $(wildcard apps/webmedia/*.c apps/webmedia/*.h) apps/webmedia/
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBMEDIA_BPKZ)
 # WebGL: a page's context played by the browser's GPU worker (apps/webgl, Mesa)
 WEBGL_BPKZ = apps/webgl/webgl-x86_64.bpk.z
-$(WEBGL_BPKZ): $(wildcard apps/webgl/*.c) apps/webgl/Makefile web/webgl_ops.h $(SDK_DEPS)
+$(WEBGL_BPKZ): $(wildcard apps/webgl/*.c) apps/webgl/Makefile web/webgl_ops.h $(SDK_DEPS) $(APP_MLIBC)
 	$(MAKE) -C apps/webgl webgl-x86_64.bpk.z
 kernel/appbin.o64 build/builtin-meta-x86_64.bin: $(WEBGL_BPKZ)
 # a Driver Kit driver runs in ring 3 in a process of its own: the driver host

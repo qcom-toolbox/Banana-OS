@@ -25,7 +25,7 @@ xv = subprocess.Popen(['Xvfb', a.display, '-screen', '0', f'{W}x{H}x24', '-nolis
 time.sleep(1.5)
 env = dict(os.environ, DISPLAY=a.display, HOME=str(out))
 log = out / (a.shot + '.log')
-t0 = time.time()
+t0 = time.monotonic()
 cl = subprocess.Popen(['xfreerdp3', f'/v:{a.server}', f'/u:{a.user}', f'/p:{a.password}', '/cert:ignore',
                        f'/size:{W}x{H}', '/bpp:32', '-grab-keyboard', '/log-level:INFO', '+f'],
                       env=env, stdout=open(log, 'w'), stderr=subprocess.STDOUT)
@@ -56,11 +56,11 @@ def busy(img):                              # share of the screen that is not on
 
 # the remote screen: when Xvfb's root is no longer all black
 connect_ms = None
-end = time.time() + a.wait
-while time.time() < end and cl.poll() is None:
+end = time.monotonic() + a.wait
+while time.monotonic() < end and cl.poll() is None:
     img = xwd()
     if img and busy(img) > 0.05 and connect_ms is None:
-        connect_ms = int((time.time() - t0) * 1000)
+        connect_ms = int((time.monotonic() - t0) * 1000)
         break
     time.sleep(0.5)
 def save(img, name):
@@ -99,7 +99,7 @@ if (a.type or a.dclick) and cl.poll() is None:
         xt.XTestFakeKeyEvent(dpy, kc, 1, 0); x.XFlush(dpy); time.sleep(0.08)
         xt.XTestFakeKeyEvent(dpy, kc, 0, 0); x.XFlush(dpy); time.sleep(0.12)
 
-while time.time() < end and cl.poll() is None:     # (connected until --wait is up)
+while time.monotonic() < end and cl.poll() is None:     # (connected until --wait is up)
     time.sleep(0.5)
 img = xwd()
 if img:

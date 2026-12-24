@@ -6,7 +6,7 @@
  *   java -version
  *
  * Loads the JVM (JAVA_HOME/lib/server/libjvm.so, a shared library opened
- * with the SDK's dlopen), creates it on a thread with a big stack and runs
+ * with dlopen), creates it on a thread with a big stack and runs
  * the main class. JAVA_HOME: the environment variable, else the first of
  * /usr/java/jdk (the java package), /jdk, /mnt/jdk, /home/banana/jdk that has the JVM. Options: -cp /
  * -classpath / --class-path, -D..., -X... (to the JVM), -verbose:..., -ea. */

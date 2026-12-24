@@ -169,51 +169,9 @@ long double __wrap_strtold_l(const char *s, char **e, locale_t l) {
 
 /* (iconv: in libc.a, extra/iconv.c) */
 
-/* glibc's _FORTIFY_SOURCE checks: a libstdc++.a built with it (Ubuntu's)
- * calls these - the bound checked, then the plain function */
-static void bounds(int ok) {
-	if (!ok) {
-		static const char m[] = "*** buffer overflow detected ***: terminated\n";
-		write(2, m, sizeof(m) - 1);
-		abort();
-	}
-}
-void *__memcpy_chk(void *d, const void *s, size_t n, size_t cap) { bounds(n <= cap); return memcpy(d, s, n); }
-void *__memmove_chk(void *d, const void *s, size_t n, size_t cap) { bounds(n <= cap); return memmove(d, s, n); }
-void *__memset_chk(void *d, int c, size_t n, size_t cap) { bounds(n <= cap); return memset(d, c, n); }
-char *__strcpy_chk(char *d, const char *s, size_t cap) { bounds(strlen(s) < cap); return strcpy(d, s); }
-ssize_t __read_chk(int fd, void *d, size_t n, size_t cap) { bounds(n <= cap); return read(fd, d, n); }
-wchar_t *__wmemcpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t cap) { bounds(n <= cap); return wmemcpy(d, s, n); }
-wchar_t *__wmemmove_chk(wchar_t *d, const wchar_t *s, size_t n, size_t cap) { bounds(n <= cap); return wmemmove(d, s, n); }
-wchar_t *__wmemset_chk(wchar_t *d, wchar_t c, size_t n, size_t cap) { bounds(n <= cap); return wmemset(d, c, n); }
-size_t __mbsrtowcs_chk(wchar_t *d, const char **s, size_t n, mbstate_t *st, size_t cap) {
-	bounds(!d || n <= cap); return mbsrtowcs(d, s, n, st);
-}
-size_t __mbsnrtowcs_chk(wchar_t *d, const char **s, size_t nms, size_t n, mbstate_t *st, size_t cap) {
-	bounds(!d || n <= cap); return mbsnrtowcs(d, s, nms, n, st);
-}
-size_t __wcsrtombs_chk(char *d, const wchar_t **s, size_t n, mbstate_t *st, size_t cap) {
-	bounds(!d || n <= cap); return wcsrtombs(d, s, n, st);
-}
-int __vsnprintf_chk(char *d, size_t n, int flags, size_t cap, const char *fmt, va_list a) {
-	(void)flags; bounds(n <= cap); return vsnprintf(d, n, fmt, a);
-}
-int __snprintf_chk(char *d, size_t n, int flags, size_t cap, const char *fmt, ...) {
-	va_list a; va_start(a, fmt); int r = __vsnprintf_chk(d, n, flags, cap, fmt, a); va_end(a); return r;
-}
-int __vsprintf_chk(char *d, int flags, size_t cap, const char *fmt, va_list a) {
-	(void)flags; int r = vsnprintf(d, cap, fmt, a); bounds(r >= 0 && (size_t)r < cap); return r;
-}
-int __sprintf_chk(char *d, int flags, size_t cap, const char *fmt, ...) {
-	va_list a; va_start(a, fmt); int r = __vsprintf_chk(d, flags, cap, fmt, a); va_end(a); return r;
-}
-int __fprintf_chk(FILE *f, int flags, const char *fmt, ...) {
-	(void)flags; va_list a; va_start(a, fmt); int r = vfprintf(f, fmt, a); va_end(a); return r;
-}
-
-/* glibc-internal names */
+/* glibc-internal names (its _FORTIFY_SOURCE functions, which Ubuntu's
+ * libstdc++.a calls: in libc, extra/glibc.c) */
 char __libc_single_threaded = 0;
-unsigned long __isoc23_strtoul(const char *s, char **e, int b) { return strtoul(s, e, b); }
 uint32_t arc4random(void) {
 	uint32_t n;
 	if (getrandom(&n, sizeof(n), 0) != sizeof(n))

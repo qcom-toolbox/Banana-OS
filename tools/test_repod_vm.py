@@ -105,8 +105,8 @@ class Machine:
     def text(self, at): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', self.buf[at:].decode(errors='replace')).replace('\r', '')
 
     def wait(self, rx, secs, at):
-        end = time.time() + secs * T
-        while time.time() < end:
+        end = time.monotonic() + secs * T
+        while time.monotonic() < end:
             try: self.buf += self.s.recv(65536)
             except socket.timeout: pass
             m = re.search(rx, self.text(at))
@@ -212,8 +212,8 @@ try:
     time.sleep(1)
     m.send('\x03')
     check('   Ctrl+C', m.wait(r'\^C[^$]*\$ $', 10, at), m.text(at))
-    end = time.time() + 10 * T
-    while time.time() < end and not Web.cut: time.sleep(0.1)
+    end = time.monotonic() + 10 * T
+    while time.monotonic() < end and not Web.cut: time.sleep(0.1)
     check('   the server sees it end', Web.cut, Web.seen[-3:])
     e('sleep 0.5; ls /apps/huge; tail -1 /var/log/repod.log', 'No such file', 'install huge: .*stopped')
     m.cmd('(doas apt install huge > out.txt 2>&1; echo rc-$? >> out.txt) & sleep 3')
@@ -228,9 +228,9 @@ try:
 
     # without it: said at once, and the list stays
     e('doas service repod stop; service repod status', r'repod +down')
-    t0 = time.time()
+    t0 = time.monotonic()
     e('apt update', 'does not run', 'service repod', 'rc-1', secs=15)
-    check('   soon', time.time() - t0 < 14 * T, time.time() - t0)         # (it waits 10 s in the first minute after the boot, then 1.5)
+    check('   soon', time.monotonic() - t0 < 14 * T, time.monotonic() - t0)         # (it waits 10 s in the first minute after the boot, then 1.5)
     e('apt list | grep "^huge "; doas apt remove huge', 'huge', 'rc-0')
     e('doas service repod start; for i in $(seq 50); do service repod status > /dev/null && break; sleep 0.1; done; doas apt install bad', 'rc-0')
     e('cat /apps/bad/data.txt', r'bad 1\.0')
