@@ -92,6 +92,12 @@ jobs:
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           JOBS=$(nproc) sh ports/ladybird/build-deps.sh
+      # (a step out of time leaves its processes in the container, and tar gives
+      # up on a folder that changes under it: all but this shell are ended)
+      - name: End what is left of the build
+        if: always() && steps.stage.outputs.cache-hit != 'true'
+        shell: sh
+        run: kill -KILL -1 || true
       - name: Keep vcpkg's packages
         if: always() && steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -115,6 +121,12 @@ jobs:
           ccache -z
           CCACHE=ccache JOBS=$(nproc) sh ports/ladybird/build-ladybird.sh
           ccache -s
+      # (a step out of time leaves its processes in the container, and tar gives
+      # up on a folder that changes under it: all but this shell are ended)
+      - name: End what is left of the build
+        if: always() && steps.stage.outputs.cache-hit != 'true' && steps.deps.outcome == 'success'
+        shell: sh
+        run: kill -KILL -1 || true
       - name: Keep the compiler's objects
         if: always() && steps.stage.outputs.cache-hit != 'true' && steps.deps.outcome == 'success'
         uses: actions/cache/save@v4
