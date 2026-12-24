@@ -74,13 +74,15 @@ Ctrl+Shift+T or the + (Ctrl+T is the desktop's Start menu); Ctrl+W closes
 one (the middle button or its x too), Ctrl+Tab / Ctrl+Shift+Tab and
 Ctrl+PgDn / PgUp go to the next / previous, Ctrl+1..8 to one, Ctrl+9 to
 the last; a link that opens a new window (target=_blank, window.open) opens
-a tab; Ctrl+N opens a window. The toolbar: back, forward, reload and an
+a tab; Ctrl+N opens a window, Ctrl+Shift+N (or `--new-window --private`) a
+private one: its tabs are in Ladybird's private session, which the last
+private window ends as it closes. The toolbar: back, forward, reload and an
 address bar (Ctrl+L, Enter; words that are no address go to the search
 engine); the mouse, the wheel and the keys go to the page. A character typed
 with AltGr (@ on a French or German keyboard) is text, not a shortcut, and a
 letter beyond ASCII (é, €), which the keyboard sends as UTF-8 bytes, is one
-character. The menu (the = button) has a new tab, a new window, the last tab
-closed again,
+character. The menu (the = button) has a new tab, a new window, a new private
+window, the last tab closed again,
 Ladybird's own pages - history, bookmarks, downloads, settings, about - find
 in page (Ctrl+F), zoom (Ctrl + / - / 0) and the page's source (Ctrl+U).
 `<audio>` and `<video>` play (`ladybird-media` decodes them with FFmpeg,
@@ -117,7 +119,8 @@ by patch_source.py). Without a window it runs Ladybird's own
 `tools/test_ladybird_vm.py` runs it in QEMU: the text and a screenshot of a
 page (headless), then the window: the page, Ctrl+L and an address to a
 second page, Page Down, about:history, a second tab and closing it, @ typed
-with AltGr (French keyboard), and a video with sound (a sound card in QEMU).
+with AltGr (French keyboard), a video with sound (a sound card in QEMU), a
+second start, a private window, and the end on a signal.
 
 ## Step 4: in the image, the system's browser (done)
 

@@ -37,6 +37,11 @@ static constexpr unsigned toolbar_color = 0xE8E8ECu;
 static constexpr unsigned toolbar_line_color = 0xB8B8C0u;
 static constexpr unsigned tab_strip_color = 0xD2D3DAu;
 static constexpr unsigned inactive_tab_color = 0xDCDDE3u;
+// (a private window: a dark strip)
+static constexpr unsigned private_strip_color = 0x4A3B6Bu;
+static constexpr unsigned private_tab_color = 0x5F4F85u;
+static constexpr unsigned private_text_color = 0xE6E0F2u;
+static constexpr char const* private_label = "Private";
 static constexpr unsigned address_color = 0xFFFFFFu;
 static constexpr unsigned address_focus_color = 0x3A7BD5u;
 static constexpr unsigned text_color = 0x1D232Cu;
@@ -58,6 +63,7 @@ static constexpr int menu_text_size = 14;
 enum class MenuAction {
     NewTab,
     NewWindow,
+    NewPrivateWindow,
     ReopenTab,
     History,
     Bookmarks,
@@ -81,6 +87,7 @@ struct MenuItem {
 static constexpr MenuItem menu_items[] = {
     { "New tab", "Ctrl+Shift+T", MenuAction::NewTab, false },
     { "New window", "Ctrl+N", MenuAction::NewWindow, false },
+    { "New private window", "Ctrl+Shift+N", MenuAction::NewPrivateWindow, false },
     { "Reopen closed tab", "", MenuAction::ReopenTab, true },
     { "History", "Ctrl+H", MenuAction::History, false },
     { "Bookmarks", "", MenuAction::Bookmarks, false },
@@ -106,7 +113,7 @@ ErrorOr<NonnullOwnPtr<Tab>> Tab::create(BrowserWindow& window, Core::AnonymousBu
 }
 
 Tab::Tab(BrowserWindow& window, Core::AnonymousBuffer theme, Web::DevicePixelSize size)
-    : HeadlessWebView(move(theme), size)
+    : HeadlessWebView(move(theme), size, window.is_private())
     , m_window(&window)
 {
     on_title_change = [this](Utf16String const&) {
@@ -190,9 +197,17 @@ void Tab::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
     WebView::ViewImplementation::insert_clipboard_item(move(item));
 }
 
-WebView::ViewImplementation* Tab::create_view_for_new_tab_or_window(WebView::IsPrivate)
+WebView::ViewImplementation* Tab::create_view_for_new_tab_or_window(WebView::IsPrivate is_private)
 {
-    auto tab = m_window->new_tab({}, true);
+    // (a link may ask for a private window from one that is not)
+    auto* window = m_window;
+    if (is_private != window->is_private()) {
+        auto other = BrowserWindow::create(m_window->theme(), 900, 650, is_private);
+        if (other.is_error())
+            return nullptr;
+        window = other.value();
+    }
+    auto tab = window->new_tab({}, true);
     if (tab.is_error()) {
         warnln("ladybird: could not open a tab: {}", tab.error());
         return nullptr;
@@ -219,9 +234,20 @@ BrowserWindow* BrowserWindow::last_active()
     return all().is_empty() ? nullptr : all().last().ptr();
 }
 
-ErrorOr<BrowserWindow*> BrowserWindow::create(Core::AnonymousBuffer theme, int width, int height)
+BrowserWindow* BrowserWindow::last_active(WebView::IsPrivate is_private)
 {
-    auto window = adopt_own(*new BrowserWindow(move(theme)));
+    if (auto* window = last_active(); window && window->m_is_private == is_private)
+        return window;
+    for (size_t i = all().size(); i-- > 0;) {
+        if (all()[i]->m_is_private == is_private)
+            return all()[i].ptr();
+    }
+    return nullptr;
+}
+
+ErrorOr<BrowserWindow*> BrowserWindow::create(Core::AnonymousBuffer theme, int width, int height, WebView::IsPrivate is_private)
+{
+    auto window = adopt_own(*new BrowserWindow(move(theme), is_private));
     if (bwin_open(&window->m_window, "Ladybird", width, height) != 0)
         return Error::from_string_literal("Could not open a window: is the desktop running (startx)?");
     bwin_resizable(&window->m_window, 360, 220);
@@ -241,9 +267,16 @@ ErrorOr<BrowserWindow*> BrowserWindow::create(Core::AnonymousBuffer theme, int w
     return pointer;
 }
 
-BrowserWindow::BrowserWindow(Core::AnonymousBuffer theme)
+BrowserWindow::BrowserWindow(Core::AnonymousBuffer theme, WebView::IsPrivate is_private)
     : m_theme(move(theme))
+    , m_is_private(is_private)
 {
+}
+
+void BrowserWindow::open_window_for_typing(WebView::IsPrivate is_private)
+{
+    if (auto window = BrowserWindow::create(m_theme, m_window.w, m_window.h, is_private); !window.is_error())
+        window.value()->open_tab_for_typing();
 }
 
 BrowserWindow::~BrowserWindow()
@@ -370,7 +403,10 @@ void BrowserWindow::close_window()
     // (this window goes after this event; the browser ends with its last window)
     auto* pointer = this;
     Core::deferred_invoke([pointer] {
+        bool was_private = pointer->m_is_private == WebView::IsPrivate::Yes;
         all().remove_first_matching([pointer](auto& window) { return window.ptr() == pointer; });
+        if (was_private && !last_active(WebView::IsPrivate::Yes))
+            WebView::Application::the().reset_private_browsing_session();
         if (all().is_empty())
             Core::EventLoop::current().quit(0);
     });
@@ -463,14 +499,24 @@ void BrowserWindow::update_title()
     auto* tab = active_tab();
     auto text = tab ? tab->title().to_utf8() : String {};
     auto window_title = text.is_empty() ? ByteString { "Ladybird" } : ByteString::formatted("{} - Ladybird", text);
+    if (m_is_private == WebView::IsPrivate::Yes)
+        window_title = ByteString::formatted("{} (private)", window_title);
     bwin_title(&m_window, window_title.characters());
 }
 
 // ── drawing ───────────────────────────────────────────────────────────
 
+static int private_label_width()
+{
+    static int width = banana_font_width(BANANA_FONT_SANS, tab_text_size, private_label) + 16;
+    return width;
+}
+
 int BrowserWindow::tab_width() const
 {
     int room = m_window.w - button_margin * 2 - button_width - 6;
+    if (m_is_private == WebView::IsPrivate::Yes)
+        room -= private_label_width();
     int count = max(1, static_cast<int>(m_tabs.size()));
     return clamp(room / count, min_tab_width, max_tab_width);
 }
@@ -490,7 +536,8 @@ Gfx::IntRect BrowserWindow::tab_close_rect(size_t index) const
 Gfx::IntRect BrowserWindow::new_tab_button_rect() const
 {
     int x = button_margin + static_cast<int>(m_tabs.size()) * tab_width() + 2;
-    x = min(x, max(0, m_window.w - button_width - button_margin));
+    int right = m_window.w - (m_is_private == WebView::IsPrivate::Yes ? private_label_width() : 0);
+    x = min(x, max(0, right - button_width - button_margin));
     return { x, 4, button_width - 4, tab_strip_height - 7 };
 }
 
@@ -601,8 +648,10 @@ void BrowserWindow::run_menu_item(int index)
         open_tab_for_typing();
         return;
     case MenuAction::NewWindow:
-        if (auto window = BrowserWindow::create(m_theme, m_window.w, m_window.h); !window.is_error())
-            window.value()->open_tab_for_typing();
+        open_window_for_typing(WebView::IsPrivate::No);
+        return;
+    case MenuAction::NewPrivateWindow:
+        open_window_for_typing(WebView::IsPrivate::Yes);
         return;
     case MenuAction::ReopenTab:
         if (!m_closed_tabs.is_empty())
@@ -835,14 +884,15 @@ void BrowserWindow::draw_tab_strip()
 {
     if (m_window.id < 0)
         return;
-    bwin_fill_rect(&m_window, 0, 0, m_window.w, tab_strip_height, tab_strip_color);
+    bool dark = m_is_private == WebView::IsPrivate::Yes;
+    bwin_fill_rect(&m_window, 0, 0, m_window.w, tab_strip_height, dark ? private_strip_color : tab_strip_color);
     for (size_t i = 0; i < m_tabs.size(); ++i) {
         auto rect = tab_rect(i);
         if (rect.x() >= m_window.w)
             break;
         bool active = i == m_active;
         // (the tab shown joins the toolbar below it)
-        bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height() + (active ? 1 : 0), active ? toolbar_color : inactive_tab_color);
+        bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height() + (active ? 1 : 0), active ? toolbar_color : dark ? private_tab_color : inactive_tab_color);
         if (!active)
             bwin_fill_rect(&m_window, rect.right(), rect.y() + 5, 1, rect.height() - 10, toolbar_line_color);
         auto& tab = *m_tabs[i];
@@ -867,12 +917,14 @@ void BrowserWindow::draw_tab_strip()
             label = ByteString::formatted("{}...", label);
         }
         if (room > 8)
-            bwin_font(&m_window, text_x, rect.y() + (rect.height() - tab_text_size) / 2 - 1, BANANA_FONT_SANS, tab_text_size, label.characters(), active ? text_color : dim_text_color);
+            bwin_font(&m_window, text_x, rect.y() + (rect.height() - tab_text_size) / 2 - 1, BANANA_FONT_SANS, tab_text_size, label.characters(), active ? text_color : dark ? private_text_color : dim_text_color);
         if (rect.width() >= 40)
-            bwin_font(&m_window, close.x() + 4, close.y() + 1, BANANA_FONT_SANS, tab_text_size, "x", dim_text_color);
+            bwin_font(&m_window, close.x() + 4, close.y() + 1, BANANA_FONT_SANS, tab_text_size, "x", dark && !active ? private_text_color : dim_text_color);
     }
     auto plus = new_tab_button_rect();
-    bwin_font(&m_window, plus.x() + 8, plus.y() + 2, BANANA_FONT_SANS, 16, "+", text_color);
+    bwin_font(&m_window, plus.x() + 8, plus.y() + 2, BANANA_FONT_SANS, 16, "+", dark ? private_text_color : text_color);
+    if (dark)
+        bwin_font(&m_window, m_window.w - private_label_width() + 8, (tab_strip_height - tab_text_size) / 2 - 1, BANANA_FONT_SANS, tab_text_size, private_label, private_text_color);
 }
 
 void BrowserWindow::draw_toolbar()
@@ -1664,8 +1716,7 @@ void BrowserWindow::handle_page_key(int key)
         return;
     }
     if (ctrl && is_control_letter(key, 'n')) {
-        if (auto window = BrowserWindow::create(m_theme, m_window.w, m_window.h); !window.is_error())
-            window.value()->open_tab_for_typing();
+        open_window_for_typing(shift ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);
         return;
     }
     if (ctrl && (key == 9 || key == BANANA_KEY_PGDN || key == BANANA_KEY_PGUP) && m_tabs.size() > 1) {

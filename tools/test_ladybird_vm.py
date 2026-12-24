@@ -155,6 +155,7 @@ def main():
         (serve / 'file.bin').write_bytes(bytes(range(256)) * 11718 + bytes(192))
         (serve / 'page3.html').write_text(PAGE3)
         (serve / 'page4.html').write_text(PAGE4)
+        (serve / 'private.html').write_text('<!DOCTYPE html><title>Private page</title><body style="background:#e0ffe0"><h1>Private</h1>')
         shutil.copy(ROOT / 'tools/tests/media/red-440.webm', serve / 'red-440.webm')
         program_bytes = None
     log = out / 'serial.log'
@@ -170,7 +171,7 @@ def main():
     lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/apps/ladybird/bin/ladybird') + ' --disable-sandbox'
     US = '${EPOCHREALTIME/./}'
     fetch = [f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}'] if a.ladybird else [
-        'echo "ladybird-is $(readlink /apps/ladybird)"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
+        'echo "ladybird-is $(readlink /apps/ladybird)"', 'echo "ladybird-command $(command -v ladybird)"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
         'echo "image-bytes $(cat /apps/ladybird/bin/* | wc -c)"']
     # (`browser` - the shell's command - starts the app and returns; the build's ladybird runs in the background)
     launch = (f's={US}; browser {url}/page1.html; ' if not a.ladybird else
@@ -264,6 +265,16 @@ def main():
         f's={US}; ({lb} {url}/page2.html >> /tmp/lb2.log 2>&1 &) ; page "Second page"; echo "reused-us $us, $(state)"; '
         'kill -0 $O && echo "reused: it goes on"; kill $O',
         f's={US}; timeout 200 {lb} {url}/page1.html; echo "third-rc $?"; page "Banana test"; echo "third-us $us, $(state)"',
+        # a private window: one of its own, its visits not in the history
+        f's={US}; timeout 200 {lb} --new-window --private {url}/private.html; echo "private-rc $?"; '
+        f'until grep -q "^win .* Private page - Ladybird (private)$" /proc/sysload || [ $(( {US} - s )) -gt 240000000 ]; do sleep 0.5; done; '
+        f'echo "private-us $(( {US} - s )) $(lbs | wc -l) browsers"',
+        'sleep 5', 'echo SHOT-private', 'sleep 3',
+        # ended by a signal, as Ctrl+C in a terminal does: with its windows open
+        'c0=$(dmesg | grep -c "app crashed"); kill -INT $(lbs); n=0; until [ -z "$(lbs)" ] || [ $n = 120 ]; do sleep 0.5; n=$((n + 1)); done; '
+        'sleep 2; echo "signal-left $(lbs | wc -l) listed $(ps -e | grep -c "[l]adybird") crashes $(( $(dmesg | grep -c "app crashed") - c0 ))"',
+        'H=$(find /home /root /tmp -name "History.db*" 2>/dev/null); echo "history files: "$H; '
+        'echo "history-private $(cat $H | grep -ac private.html) of $(cat $H | grep -ac page2.html)"',
         'sed "s/^/lb2: /" /tmp/lb2.log',
     ]
     args = [sys.executable, str(ROOT / 'tools/serialtest.py'), '--log', str(log), '--boot-timeout', '900',
@@ -336,6 +347,7 @@ def main():
               and (num(r'pkg-listed (\d+)') or 0) >= 1
               and num(r'image-bytes (\d+)') is not None and num(r'image-bytes (\d+)') > 100_000_000)
         program_bytes = num(r'image-bytes (\d+)') or 0
+        check('`ladybird` a command in /bin', re.search(r'\nladybird-command (/usr)?/bin/ladybird\n', text) is not None)
     check('headless text: the page\'s text, its script run', num(r'text-rc (\d+)') == 0
           and 'text: Hello from Ladybird on Banana OS' in text and 'text: JavaScript ran: 6 * 7 = 42' in text)
 
@@ -418,6 +430,17 @@ def main():
     handed('reused', 'started again, Ladybird.pid naming another program')
     check('... which was not touched', '\nreused: it goes on' in text)
     handed('third', 'second start after that')
+    m = re.search(r'private-us (\d+) (\d+) browsers', text)
+    check(f'private window: opened by the browser that runs, its title says so ({m.group(0) if m else "?"})',
+          m is not None and int(m.group(1)) < 240000000 and m.group(2) == '1' and num(r'private-rc (\d+)') == 0)
+    # (its tab strip is dark: the right end of it, on the screen from y 24)
+    private = shots.get('private')
+    dark = private is not None and any(near(pixel(private, x, 28), (0x4a, 0x3b, 0x6b), 12) for x in range(300, 800, 20))
+    check('private window: its dark tab strip', dark)
+    m = re.search(r'signal-left (\d+) listed (\d+) crashes (-?\d+)', text)
+    check(f'ended by SIGINT with its windows open: gone, nothing crashed ({m.group(0) if m else "?"})', m is not None and m.groups() == ('0', '0', '0'))
+    m = re.search(r'history-private (\d+) of (\d+)', text)
+    check(f'private window: not in the history kept ({m.group(0) if m else "?"})', m is not None and m.group(1) == '0' and int(m.group(2)) > 0)
     check('... each time the profile\'s browser, not one on its own', '\nlb2: ladybird: ' not in text and '\nlb2: ' in text)
 
     mem0 = re.search(r'mem0 Mem:\s+\d+\s+(\d+)', text)

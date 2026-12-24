@@ -8,6 +8,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   usual CD): the controller's DMA brings the data. Ladybird's page program, 134 MB,
   is read in 1.6 s instead of 7.2 (QEMU with KVM), and the other programs no longer
   wait half a second at a time meanwhile. A drive that cannot is read as before.
+- **Private windows in Ladybird** (64-bit): Ctrl+Shift+N, the menu, or `ladybird
+  --new-window --private`. What is visited there is not in the history, and its
+  cookies go when the last private window closes. The option opened an ordinary window.
 - **`ladybird` works in a terminal** (64-bit): the package was listed as a command that
   was not there. Ctrl+C there ends the browser without "app crashed".
 - A program that ended just after the one that started it no longer stays listed as

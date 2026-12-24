@@ -24,6 +24,8 @@ CA_COPYRIGHT=${CA_COPYRIGHT:-/usr/share/doc/ca-certificates/copyright}
 PROGRAMS="ladybird ladybird-render ladybird-net ladybird-image ladybird-gpu ladybird-hub ladybird-probe ladybird-audio ladybird-media ladybird-video"
 for p in $PROGRAMS; do
     [ -f "$B/bin/$p" ] || { echo "ladybird stage: no $B/bin/$p (build-ladybird.sh)" >&2; exit 1; }
+    # (ten programs, one C library: the system's /lib/libc.so)
+    LC_ALL=C grep -aq /lib/ld-banana.so "$B/bin/$p" || { echo "ladybird stage: $B/bin/$p is not linked with libc.so (build-ladybird.sh)" >&2; exit 1; }
 done
 rm -rf "$OUT"
 mkdir -p "$OUT/bin" "$OUT/share/licenses"
@@ -38,11 +40,10 @@ mkdir -p "$OUT/share/certs"
 cp "$CA_BUNDLE" "$OUT/share/certs/cacert.pem"
 [ -f "$CA_COPYRIGHT" ] && cp "$CA_COPYRIGHT" "$OUT/share/licenses/ca-certificates"
 cp "$LB/LICENSE" "$OUT/share/licenses/ladybird"
-if [ -d "$DEPS/x64-banana/share" ]; then
-    for c in "$DEPS"/x64-banana/share/*/copyright; do
-        [ -f "$c" ] || continue
-        cp "$c" "$OUT/share/licenses/$(basename "$(dirname "$c")")"
-    done
-fi
+[ -d "$DEPS/x64-banana/share" ] || { echo "ladybird stage: no licences of the libraries in $DEPS (LADYBIRD_DEPS)" >&2; exit 1; }
+for c in "$DEPS"/x64-banana/share/*/copyright; do
+    [ -f "$c" ] || continue
+    cp "$c" "$OUT/share/licenses/$(basename "$(dirname "$c")")"
+done
 chmod -R a+rX,go-w "$OUT"
 echo "ladybird stage: $OUT ($(du -sm "$OUT" | cut -f1) MB, $(find "$OUT" -type f | wc -l) files)"

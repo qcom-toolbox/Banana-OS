@@ -14,6 +14,7 @@
 #include "WebUIPages.h"
 
 #include <AK/LexicalPath.h>
+#include <AK/ScopeGuard.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
@@ -69,7 +70,8 @@ public:
 
     virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab activate, WebView::ViewImplementation const* source_view = nullptr) const override
     {
-        auto* window = BrowserWindow::last_active();
+        // (with no page that asks for it: never among the private ones)
+        auto* window = source_view ? BrowserWindow::last_active() : BrowserWindow::last_active(WebView::IsPrivate::No);
         for (auto& candidate : BrowserWindow::all()) {
             if (source_view && candidate->index_of(*static_cast<Tab const*>(source_view)).has_value())
                 window = candidate.ptr();
@@ -82,25 +84,25 @@ public:
         return *tab.value();
     }
 
-    virtual void open_url_in_new_window(URL::URL const& url, WebView::IsPrivate) override
+    virtual void open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private) override
     {
-        if (auto* tab = open_new_window())
+        if (auto* tab = open_new_window(is_private))
             tab->load_from_browser_ui(url);
     }
 
-    virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate) override
+    virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) override
     {
-        if (auto* tab = open_new_window())
+        if (auto* tab = open_new_window(is_private))
             tab->load(move(navigation));
     }
 
 private:
-    Tab* open_new_window()
+    Tab* open_new_window(WebView::IsPrivate is_private)
     {
         auto* last = BrowserWindow::last_active();
         if (!last)
             return nullptr;
-        auto window = BrowserWindow::create(last->theme(), 900, 650);
+        auto window = BrowserWindow::create(last->theme(), 900, 650, is_private);
         if (window.is_error())
             return nullptr;
         auto tab = window.value()->new_tab({}, true);
@@ -119,17 +121,17 @@ static void take_urls_of_later_starts(Application& app, Core::AnonymousBuffer th
         }
         window.raise();
     };
-    auto open_window = [open, theme](Vector<URL::URL> const& urls) {
-        if (auto window = BrowserWindow::create(theme, 900, 650); !window.is_error())
+    auto open_window = [open, theme](Vector<URL::URL> const& urls, WebView::IsPrivate is_private) {
+        if (auto window = BrowserWindow::create(theme, 900, 650, is_private); !window.is_error())
             open(*window.value(), urls);
     };
     app.browser_process().on_new_tab = [open, open_window](auto const& urls) {
-        if (auto* window = BrowserWindow::last_active())
+        if (auto* window = BrowserWindow::last_active(WebView::IsPrivate::No))
             open(*window, urls);
         else
-            open_window(urls);
+            open_window(urls, WebView::IsPrivate::No);
     };
-    app.browser_process().on_new_window = [open_window](auto const& urls, WebView::IsPrivate) { open_window(urls); };
+    app.browser_process().on_new_window = move(open_window);
 }
 
 // The browser that runs already did not take the URLs (it hangs), or it could not be found out whether there is one:
@@ -222,8 +224,12 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
+    // (a signal - Ctrl+C, a kill - ends the event loop with the windows open: they go before the application, which
+    // their tabs ask as they go)
+    ScopeGuard close_windows = [] { auto windows = move(Banana::BrowserWindow::all()); };
     Banana::take_urls_of_later_starts(*app, theme);
-    auto* window = TRY(Banana::BrowserWindow::create(move(theme), options.window_width, options.window_height));
+    auto is_private = options.new_window == WebView::NewWindow::Private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
+    auto* window = TRY(Banana::BrowserWindow::create(move(theme), options.window_width, options.window_height, is_private));
     // Each URL given is a tab, the last one shown. (On the first run Ladybird puts its welcome page before them: it
     // is shown only when none was given, rather than start a render process for a tab in the background.)
     Vector<URL::URL> urls;

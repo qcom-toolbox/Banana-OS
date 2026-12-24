@@ -68,12 +68,16 @@ class BrowserWindow {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    static ErrorOr<BrowserWindow*> create(Core::AnonymousBuffer theme, int width, int height);
+    // A private window's tabs have a session of their own, shared by the private windows: its cookies and what pages
+    // store go when the last of them closes, and what is visited there is not in the history.
+    static ErrorOr<BrowserWindow*> create(Core::AnonymousBuffer theme, int width, int height, WebView::IsPrivate = WebView::IsPrivate::No);
     ~BrowserWindow();
 
     static Vector<NonnullOwnPtr<BrowserWindow>>& all();
     // (the window last used: new pages from elsewhere go there)
     static BrowserWindow* last_active();
+    static BrowserWindow* last_active(WebView::IsPrivate);
+    WebView::IsPrivate is_private() const { return m_is_private; }
 
     Tab* active_tab() { return m_active < m_tabs.size() ? m_tabs[m_active].ptr() : nullptr; }
     ErrorOr<Tab*> new_tab(Optional<URL::URL> url, bool activate, Optional<WebView::CanonicalTraversable&> = {});
@@ -104,7 +108,9 @@ public:
     static constexpr int text_key_flag = 0x40000000;
 
 private:
-    explicit BrowserWindow(Core::AnonymousBuffer theme);
+    BrowserWindow(Core::AnonymousBuffer theme, WebView::IsPrivate);
+
+    void open_window_for_typing(WebView::IsPrivate);
 
     void close_window();
     void pump_window_events();
@@ -159,6 +165,7 @@ private:
     Web::UIEvents::KeyModifier modifiers() const;
 
     Core::AnonymousBuffer m_theme;
+    WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
     bwin_t m_window {};
     RefPtr<Core::Timer> m_event_timer;
 
