@@ -3,9 +3,10 @@
  * apt and the App Store ask the kernel (repo_install...: banana_api.h), which
  * checks who may and passes the call on in /dev/repo (kernel/repodev.h). This
  * fetches the lists, checks their signatures, works out what is needed,
- * downloads it and checks it; the kernel is given a file to install.
- * kernel/repo.c does that, the same source as in the 32-bit kernel; what it
- * calls is here. Each call has a thread; one lock for all of repo.c's data. */
+ * downloads it, checks it, and installs it (inst.c); it removes apps too.
+ * kernel/repo.c does the first part, the same source as in the 32-bit kernel;
+ * what it calls is here. Each call has a thread; one lock for all of repo.c's
+ * data, one for /apps (taken while the first is held, never the other way). */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -25,6 +26,7 @@
 #include "kstring.h"
 #include "repo.h"
 #include "sha256.h"
+#include "inst.h"
 #include "repod.h"
 
 #define ARCHIVES "/var/cache/pkg/archives"
@@ -33,7 +35,7 @@
 #define MAX_PKG  (1024u << 20)
 
 static int             g_dev = -1;
-static pthread_mutex_t g_big = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_big = PTHREAD_MUTEX_INITIALIZER, g_apps = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local unsigned t_id;             /* the call this thread does */
 static _Thread_local int      t_stop;
 static uint32_t        g_gen = 1;               /* moves when the lists or the sources did */
@@ -127,7 +129,62 @@ int pkg_list(pkg_info_t* out, int max) {
     return n;
 }
 
-int pkg_remove(const char* name, char* msg, int mcap) { return __banana->repo_remove(name, msg, mcap); }
+/* ── what is installed changes (inst.h) ── */
+
+void sys_log(const char* fmt, ...) {
+    char line[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    say("%s", line);
+}
+
+int sys_detach(const char* where) {
+    char b[FS_PATH_LEN + 16];
+    int n = snprintf(b, sizeof(b), "detach %s", where);
+    return n < (int)sizeof(b) && write(g_dev, b, (size_t)n) == n ? 0 : -1;
+}
+
+/* (its process is the kernel's to start: /proc/hw/ctl, kernel/hwctl.c) */
+int sys_driver(const char* name, char* err, int ecap) {
+    char b[FS_PATH_LEN];
+    int fd = open("/proc/hw/ctl", O_RDWR | O_CLOEXEC), n = snprintf(b, sizeof(b), "driver-load " PKG_DIR "/%s/driver-x86_64 %s", name, name);
+    int ok = fd >= 0 && write(fd, b, (size_t)n) == n;
+    snprintf(err, (size_t)ecap, "%s", strerror(errno));
+    if (fd >= 0 && !ok && lseek(fd, 0, SEEK_SET) == 0) {
+        ssize_t k = read(fd, b, sizeof(b) - 1);
+        if (k > 0) { b[k] = 0; b[strcspn(b, "\n")] = 0; snprintf(err, (size_t)ecap, "%s", b); }
+    }
+    if (fd >= 0) close(fd);
+    return ok ? 0 : -1;
+}
+
+int sys_in_ram(void) {
+    static int ram = -1;
+    char l[128];
+    if (ram >= 0) return ram;
+    FILE* f = fopen("/proc/mounts", "re");
+    ram = f && fgets(l, sizeof(l), f) && !strncmp(l, "rootfs ", 7);
+    if (f) fclose(f);
+    return ram;
+}
+
+static int install_file(const char* path, char* msg, int mcap) {
+    pthread_mutex_lock(&g_apps);
+    int rc = inst_package(path, msg, mcap);
+    pthread_mutex_unlock(&g_apps);
+    say("%s", msg);
+    return rc;
+}
+
+int pkg_remove(const char* name, char* msg, int mcap) {
+    pthread_mutex_lock(&g_apps);
+    int rc = inst_remove(name, msg, mcap);
+    pthread_mutex_unlock(&g_apps);
+    if (!rc) say("%s", msg);
+    return rc;
+}
 
 /* ── downloads ── */
 
@@ -218,10 +275,15 @@ int repod_get(const char* url, const char* what, uint32_t* len, uint8_t hash[32]
 }
 
 int repod_put(char* msg, int mcap) {
+    int rc;
     repod_unlock();
-    int rc = __banana->pkg_install(g_ours[0] ? g_ours : PART, msg, mcap);
+    if (g_ours[0]) {
+        pthread_mutex_lock(&g_apps);
+        rc = __banana->pkg_install(g_ours, msg, mcap);
+        pthread_mutex_unlock(&g_apps);
+        say("%s", msg);
+    } else rc = install_file(PART, msg, mcap);
     repod_lock();
-    say("%s", msg);
     repod_drop();
     return rc < 0 ? -1 : 0;
 }
@@ -278,6 +340,7 @@ static int call(char* verb, char** arg, char* out, int cap) {
     if (!strcmp(verb, "update")) return repo_update(step, NULL, out, cap);
     if (!strcmp(verb, "upgrade")) return repo_upgrade(step, NULL, out, cap);
     if (!strcmp(verb, "install")) return repo_install(arg[0], arg[1][0] == '1', step, NULL, out, cap);
+    if (!strcmp(verb, "remove")) return repo_remove(arg[0], out, cap);
     if (!strcmp(verb, "icon")) return repo_icon(arg[0], out, cap);
     if (!strcmp(verb, "addsource")) return repo_add_source(arg[0], arg[1][0] ? arg[1] : NULL, arg[2][0] == '1', out, cap);
     if (!strcmp(verb, "rmsource")) return repo_remove_source(arg[0], out, cap);
@@ -307,13 +370,17 @@ static void* work(void* p) {
     t_id = id;
     t_stop = 0;
     out[0] = 0;
-    repod_lock();
-    look();
-    int rc = call(verb, arg, out, sizeof(out));
-    if (rc < 0 && strcmp(verb, "icon")) say("%s %s: %s", verb, arg[0], out);
-    else if (!strcmp(verb, "update") || !strcmp(verb, "upgrade")) say("%s: %s", verb, out);
-    publish();
-    repod_unlock();
+    int rc;
+    if (!strcmp(verb, "installfile")) rc = install_file(arg[0], out, sizeof(out));       /* (nothing of a repository's) */
+    else {
+        repod_lock();
+        look();
+        rc = call(verb, arg, out, sizeof(out));
+        if (rc < 0 && strcmp(verb, "icon")) say("%s %s: %s", verb, arg[0], out);
+        else if (!strcmp(verb, "update") || !strcmp(verb, "upgrade")) say("%s: %s", verb, out);
+        publish();
+        repod_unlock();
+    }
     int n = snprintf(b, sizeof(b), "done %u %d\n%s", id, rc, out);
     if (write(g_dev, b, (size_t)n) < 0) say("%s: the answer: %s", verb, strerror(errno));
     free(rq);
@@ -331,6 +398,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     unlink(PART);
+    inst_recover();
     repod_lock();
     repo_builtin_refresh();
     look();

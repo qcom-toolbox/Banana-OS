@@ -866,6 +866,8 @@ static int gpu_path_ok(const char* path, int flags) {
 
 /* why nothing is at path: -ENOTDIR when a part before its end is a file,
  * -ELOOP when its links go round in circles, else what the caller says */
+/* why it was not allowed: EACCES, or EROFS (a folder of the image) */
+static int perm_errno(void) { int e = fs_perm_errno(); return e ? e : -13; }
 static int not_there(const char* path, int other) { int e = fs_through_file(path); return e ? e : other; }
 
 static app_proc_t* proc_by_pid(int pid);
@@ -999,7 +1001,7 @@ static int a_open(const char* path, int flags) {
     if (idx < 0) {
         if (!(flags & BANANA_O_CREATE)) return not_there(path, -1);
         idx = fs_create(path);
-        if (idx < 0) return fs_perm_error() ? -13 : not_there(path, -1);
+        if (idx < 0) return fs_perm_error() ? perm_errno() : not_there(path, -1);
     } else {
         uint32_t want = ((flags & BANANA_O_WRITE) || (flags & (BANANA_O_TRUNC | BANANA_O_APPEND)) ? 2u : 0u) |
                         (!flags || (flags & BANANA_O_READ) ? 4u : 0u);
@@ -1007,11 +1009,11 @@ static int a_open(const char* path, int flags) {
         /* only its name (fstat: chmod and cp ask so): neither read nor written,
          * a pipe is not opened - nobody waits, nobody has a reader */
         int name = (flags & KF_O_PATH) && (kind == FS_S_IFSOCK || kind == FS_S_IFIFO);
-        if (!fs_access_entry(0, idx, name ? 0 : want)) return -13;   /* EACCES */
+        if (!fs_access_entry(0, idx, name ? 0 : want)) return perm_errno();   /* EACCES, EROFS */
         if (name) flags = KF_O_PATH;
         else if (kind == FS_S_IFSOCK) return -6;                     /* ENXIO: a socket is connected to */
         else if (kind == FS_S_IFIFO) return fifo_open(p, idx, flags);
-        if ((flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE) && fs_write(idx, "", 0) != 0) return fs_perm_error() ? -13 : -1;
+        if ((flags & BANANA_O_TRUNC) && (flags & BANANA_O_WRITE) && fs_write(idx, "", 0) != 0) return fs_perm_error() ? perm_errno() : -1;
     }
     kfile_t* f = kfile_new(KF_FILE, (flags ? flags : BANANA_O_READ) & (KF_READ | KF_WRITE | KF_APPEND));
     if (!f) return -1;
@@ -1863,7 +1865,7 @@ static int a_remove(const char* path) {
 static int a_mkdir(const char* path) {
     if (!path || !*path) return path ? -2 : -14;
     if (fs_name_used(path)) return -17;                                   /* EEXIST */
-    return fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? -13 : not_there(path, -2);
+    return fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? perm_errno() : not_there(path, -2);
 }
 static int a_rename(const char* a, const char* b) { return a && b ? fs_rename(a, b) : -14; }
 
@@ -1891,7 +1893,7 @@ static int a_stat(const char* path, banana_stat_t* st) {
 /* ── Unix files (version 28) ───────────────────────────────────────── */
 
 /* why the last fs call failed for path: -EACCES, -ENOTDIR or -ENOENT */
-static int fs_errno(const char* path) { return fs_perm_error() ? -13 : not_there(path, -2); }
+static int fs_errno(const char* path) { return fs_perm_error() ? perm_errno() : not_there(path, -2); }
 
 static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     memset(u, 0, sizeof(*u));
@@ -1900,7 +1902,7 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     u->gid = st->gid;
     /* (a FAT / exFAT stick has no owners: it is whoever asks - as fs/fs.c lets them write it) */
     const fs_cred_t* c = fs_cred_current();
-    if (st->mnt && c) { u->uid = c->uid; u->gid = c->gid; }
+    if (st->mnt && c && !fsdisk_image_mount(st->mnt)) { u->uid = c->uid; u->gid = c->gid; }
     u->nlink = st->is_dir ? 2 : st->nlink ? st->nlink : 1;
     u->size = st->size;
     u->ino = st->is_dir ? (uint64_t)st->index * 2 + 1 : (uint64_t)st->ino * 2 + 2;
@@ -2010,6 +2012,7 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
 static int a_fs_chmod(const char* path, unsigned int mode) {
     if (!path) return -14;
     if (fs_chmod(path, mode & 07777u) == 0) return 0;
+    if (fs_perm_errno() == -30) return -30;
     fs_stat_t st;
     return fs_stat(path, 1, &st) != 0 ? not_there(path, -2) : !fs_access_entry(st.is_dir, st.index, 0) ? -13 : -1;     /* (not its owner, FAT: no modes - EPERM) */
 }
@@ -2017,6 +2020,7 @@ static int a_fs_chmod(const char* path, unsigned int mode) {
 static int a_fs_chown(const char* path, int uid, int gid) {
     if (!path) return -14;
     if (fs_chown(path, uid, gid) == 0) return 0;
+    if (fs_perm_errno() == -30) return -30;
     fs_stat_t st;
     return fs_stat(path, 1, &st) != 0 ? not_there(path, -2) : !fs_access_entry(st.is_dir, st.index, 0) ? -13 : -1;
 }
@@ -2026,7 +2030,7 @@ static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!*target || !*linkpath) return -2;
     if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    return fs_perm_error() ? -13 : not_there(linkpath, -2);
+    return fs_perm_error() ? perm_errno() : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -2152,7 +2156,7 @@ static int a_fs_unlink(const char* path, int dir) {
         fs_delete(path, 0);
     }
     fs_stat_t again;
-    if (fs_stat(path, 0, &again) == 0) return fs_perm_error() ? -13 : -16; /* (EBUSY: still there) */
+    if (fs_stat(path, 0, &again) == 0) return fs_perm_error() ? perm_errno() : -16; /* (EBUSY: still there) */
     return 0;
 }
 
@@ -3058,7 +3062,13 @@ static int a_pkg_install(const char* path, char* msg, int mcap) {
     if (fi < 0 || !fs_access_entry(0, fi, 4)) { kstrlcpy(msg, "cannot read that package", (size_t)mcap); return -1; }
     const fs_cred_t* sv;
     if (!admin_begin(cur(), "install an app", &sv, msg, mcap)) return -13;
+#ifdef __x86_64__
+    char whole[FS_PATH_LEN];
+    fs_file_path(fi, whole, sizeof(whole));
+    int rc = repodev_install(whole, msg, mcap) == 0 ? 0 : -1;
+#else
     int rc = pkg_install(path, msg, mcap) == 0 ? 0 : -1;
+#endif
     admin_end(sv);
     return rc;
 }

@@ -254,6 +254,7 @@ typedef struct {
     int (*link)(void* ctx, uint32_t parent, const char* name, uint32_t node);
     /* a named pipe: *node */
     int (*mkfifo)(void* ctx, uint32_t parent, const char* name, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t* node);
+    int read_only;          /* nothing on it can change (a folder of the image): EROFS, whoever asks */
 } fs_mount_ops_t;
 
 /* The installed disk as the tree's own backing (fs/fsdisk.c, ext4):
@@ -407,6 +408,8 @@ uint32_t fs_file_mode(int idx);
 uint32_t fs_dir_mode(int idx);
 /* 1 if the last failed call failed for want of permission (EACCES) */
 int  fs_perm_error(void);
+/* the same as an error number: -13 (EACCES), -30 (EROFS: on a read-only volume), 0 */
+int         fs_perm_errno(void);
 /* restoring a saved tree: everything but the name and the dates */
 void fs_set_meta(int is_dir, int idx, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t atime);
 /* checks the tree's own consistency (links, hash chains, parents, sizes);

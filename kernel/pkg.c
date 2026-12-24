@@ -13,6 +13,7 @@
 #include "serial.h"
 #include "crc32c.h"
 #include "fsdisk.h"
+#include "repodev.h"
 #include "sysinfo.h"
 
 int pkg_inspect(const char* bpk_path, pkg_info_t* out, char* err, int ecap) {
@@ -208,6 +209,9 @@ void pkg_bin_sync(void) {
 }
 
 int pkg_install(const char* bpk_path, char* msg, int mcap) {
+#ifdef __x86_64__
+    return repodev_install(bpk_path, msg, mcap);          /* (apps/repod) */
+#endif
     int fi = fs_find_file(bpk_path);
     if (fi < 0) { kstrlcpy(msg, "no such file", (size_t)mcap); return -1; }
     fs_file_t* f = fs_get_file(fi);

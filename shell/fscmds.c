@@ -20,7 +20,7 @@ static void err(const char* cmd, const char* what, const char* path) {
 
 /* why the last fs_* call failed, in the words ls / chmod use */
 static const char* why(void) {
-    if (fs_perm_error()) return "Permission denied";
+    if (fs_perm_error()) return fs_perm_errno() == -30 ? "Read-only file system" : "Permission denied";
     if (fs_io_error()) return "Operation not supported on this volume (FAT / exFAT keep no modes, owners or links)";
     return "No such file or directory";
 }

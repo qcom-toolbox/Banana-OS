@@ -8,6 +8,7 @@
 #include "bpk.h"
 #include "app.h"
 #include "fs.h"
+#include "fsdisk.h"
 #include "kfile.h"
 #include "kheap.h"
 #include "kstring.h"
@@ -192,6 +193,12 @@ int repodev_write(const char* p, uint32_t len) {
         call_t* c = given((uint32_t)id);
         return v >= 0 && c && c->stops && timer_ms() - c->seen_ms > 1500 ? -125 : 0;
     }
+    if (len > 7 && len < 7 + FS_PATH_LEN && !memcmp(p, "detach ", 7)) {
+        char w[FS_PATH_LEN];
+        memcpy(w, p + 7, len - 7);
+        w[len - 7] = 0;
+        return fsdisk_image_unmount_at(w) == 0 ? 0 : -2;
+    }
     return -22;
 }
 
@@ -229,11 +236,9 @@ int repo_upgrade(repo_log_t log, void* ctx, char* msg, int mcap) {
     return ask(msg, mcap, "upgrade", NULL, NULL, NULL);
 }
 
-/* (what is installed is the kernel's: no need of the program) */
-int repo_remove(const char* name, char* msg, int mcap) {
-    if (g_pct >= 0) { kstrlcpy(msg, "another install or update is running - try again when it is done", (size_t)mcap); return -1; }
-    return pkg_remove(name, msg, mcap);
-}
+int repo_remove(const char* name, char* msg, int mcap) { return ask(msg, mcap, "remove", name, NULL, NULL); }
+
+int repodev_install(const char* path, char* msg, int mcap) { return ask(msg, mcap, "installfile", path, NULL, NULL); }
 
 int repo_is_auto(const char* name) {
     char p[FS_PATH_LEN];

@@ -566,6 +566,7 @@ static void iso_op_unmount(void* ctx) {
 static const fs_mount_ops_t g_iso_ops = {
     iso_op_read, iso_op_write, iso_op_append, iso_op_create, iso_op_remove, iso_op_rename, iso_op_unmount,
     NULL, NULL, iso_op_read_at, NULL, NULL, NULL, NULL, NULL, NULL,
+    1,                                                     /* (read-only) */
 };
 
 static int iso_node(isovol_t* v, uint32_t lba, uint32_t size) {
@@ -2430,7 +2431,7 @@ static int op4_mkfifo(void* c, uint32_t parent, const char* name, uint32_t perms
 static const fs_mount_ops_t g_e4ops = {
     op4_read, op4_write, op4_append, op4_create, op4_remove, op4_rename, op4_unmount,
     op4_remove_at, op4_rename_at, op4_read_at, op4_write_at, op4_truncate, op4_setattr, op4_symlink,
-    op4_link, op4_mkfifo,
+    op4_link, op4_mkfifo, 0,
 };
 
 /* ── loading the tree ── */

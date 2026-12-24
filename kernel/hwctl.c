@@ -160,10 +160,10 @@ static int give(textbuf_t* tb, int n, char** a) {
         return laptop_usbc_role((unsigned)v, !strcmp(a[2], "source")) < 0 ? -11 : 0;
     if (!strcmp(w, "irq") && n == 3) return irq(tb, a[1], a[2]);
     if (!strcmp(w, "irq-bh") && n == 2 && on_off(a[1]) >= 0) { msi_bh_enable(on_off(a[1])); return 0; }
-    if (!strcmp(w, "driver-load") && n == 2) {
+    if (!strcmp(w, "driver-load") && (n == 2 || n == 3)) {                /* (its name: the file's, if not given) */
         const char* b = strrchr(a[1], '/');
         char name[32], err[96] = "";
-        kstrlcpy(name, b ? b + 1 : a[1], sizeof(name));
+        kstrlcpy(name, n == 3 ? a[2] : b ? b + 1 : a[1], sizeof(name));
         if (driver_load(a[1], name, err, sizeof(err)) == 0) return 0;
         tb_line(tb, err);
         return -5;

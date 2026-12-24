@@ -498,7 +498,16 @@ static int searchable(const fs_cred_t* c, int d) {
     return 1;
 }
 
+/* on a volume where nothing can change */
+static int read_only(int mnt) {
+    mount_t* m = mnt ? mount_of(mnt) : NULL;
+    if (!m || !m->ops->read_only) return 0;
+    g_perm_err = 2;
+    return 1;
+}
+
 static int dir_writable(int d) {
+    if (read_only(D(d).mnt)) return 0;
     const fs_cred_t* c = cred();
     if (c && D(d).mnt && searchable(c, d)) return 1;        /* (a FAT / exFAT stick: no owners - the user's) */
     if (!c ? (dmode(d) & 0200u) != 0 : (searchable(c, d) && allowed(c, dmode(d), D(d).uid, D(d).gid, 3))) return 1;
@@ -508,6 +517,7 @@ static int dir_writable(int d) {
 
 static int file_writable(int i) {
     if ((F(i).mode & FS_S_IFMT) == FS_S_IFIFO) return 0;    /* (nothing is ever in a named pipe's file) */
+    if (read_only(F(i).mnt)) return 0;
     const fs_cred_t* c = cred();
     if (c && F(i).mnt && searchable(c, F(i).parent_dir)) return 1;
     if (!c ? (fmode(i) & 0200u) != 0 : (searchable(c, F(i).parent_dir) && allowed(c, fmode(i), F(i).uid, F(i).gid, 2))) return 1;
@@ -531,11 +541,11 @@ int fs_access_entry(int is_dir, int idx, uint32_t want) {
         if (idx < 0 || idx >= g_dslots || !D(idx).used) return 0;
         int parent = idx ? D(idx).parent_dir : -1;
         if ((parent >= 0 && !searchable(c, parent)) || (!D(idx).mnt && !allowed(c, dmode(idx), D(idx).uid, D(idx).gid, want))) { g_perm_err = 1; return 0; }
-        return 1;
+        return !(want & 2u) || !read_only(D(idx).mnt);
     }
     if (idx < 0 || idx >= g_fslots || !F(idx).used) return 0;
     if (!searchable(c, F(idx).parent_dir) || (!F(idx).mnt && !allowed(c, fmode(idx), F(idx).uid, F(idx).gid, want))) { g_perm_err = 1; return 0; }
-    return 1;
+    return !(want & 2u) || !read_only(F(idx).mnt);
 }
 
 /* a new entry: the default mode; the creator's (a credential's uid and
@@ -1514,7 +1524,7 @@ int fs_rmdir(const char* path) {
     if (d == 0 || d == home_dir || has_mount_inside(d)) return -16;   /* EBUSY */
     populate(d);
     if (D(d).kid_file >= 0 || D(d).kid_dir >= 0) return -39;          /* ENOTEMPTY */
-    return delete_dir_recursive(d) == 0 ? 0 : g_perm_err ? -13 : -5;
+    return delete_dir_recursive(d) == 0 ? 0 : g_perm_err ? fs_perm_errno() : -5;
 }
 
 /* Resolves a cp/mv destination: if it names an existing directory, the
@@ -1681,10 +1691,10 @@ int fs_rename(const char* src, const char* dst) {
             if (D(dd).kid_file >= 0 || D(dd).kid_dir >= 0) return -39;  /* ENOTEMPTY */
             if (has_mount_inside(dd)) return -16;
             if (!may_unlink(sp, D(sd).uid)) return -13;
-            if (delete_dir_recursive(dd) != 0) return g_perm_err ? -13 : -5;
+            if (delete_dir_recursive(dd) != 0) return g_perm_err ? fs_perm_errno() : -5;
         }
     }
-    return move_to(sp, sf, sd, dp, dl) >= 0 ? 0 : g_perm_err ? -13 : -5;
+    return move_to(sp, sf, sd, dp, dl) >= 0 ? 0 : g_perm_err ? fs_perm_errno() : -5;
 }
 
 /* is there an entry of that name - a link itself, a slash at the end aside
@@ -2417,6 +2427,7 @@ void fs_trim(void) {
 /* ── Unix metadata, symbolic links, checking (see fs.h) ─────────────── */
 
 int fs_perm_error(void) { return g_perm_err; }
+int fs_perm_errno(void) { return g_perm_err == 2 ? -30 : g_perm_err ? -13 : 0; }
 
 int fs_is_symlink(int idx) {
     return idx >= 0 && idx < g_fslots && F(idx).used && is_link(idx);
@@ -2563,6 +2574,7 @@ int fs_chmod(const char* path, uint32_t perms) {
     int idx, k = lookup(path, 1, &idx);
     if (k < 0) return -1;
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
+    if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }   /* FAT / exFAT keep no modes */
     const fs_cred_t* c = cred();
     if (c && c->uid != 0) {
@@ -2581,6 +2593,7 @@ int fs_chown(const char* path, int uid, int gid) {
     int idx, k = lookup(path, 1, &idx);
     if (k < 0) return -1;
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
+    if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }
     const fs_cred_t* c = cred();
     if (c && c->uid != 0) {
@@ -2641,6 +2654,7 @@ int fs_utime(const char* path, int follow, uint32_t atime, uint32_t mtime) {
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     const fs_cred_t* c = cred();
     if (c && c->uid != 0 && (k ? D(idx).uid : F(idx).uid) != c->uid && !fs_access_entry(k, idx, 2)) return -1;   /* (not its owner: who may write it) */
+    if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
     touched();
     if (k) {
         if (atime != ~0u) D(idx).atime = atime;

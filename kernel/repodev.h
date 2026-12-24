@@ -20,13 +20,18 @@
  *     sources                    a line each: URL, tab, 1 if it has a key, tab, 1 if trusted
  *     addsource URL KEY TRUSTED
  *     rmsource URL
+ *     installfile PATH           a package, by its file
+ *     remove NAME
  * A write is one of
  *   done N RESULT\nTEXT          the answer (TEXT: the message)
  *   status N PERCENT TEXT        what call N is at (-1: nothing any more);
  *                                -ECANCELED: who asked is gone (Ctrl+C)
  *   list\nBYTES                  every package there is for this computer:
  *                                banana_pkg_t's, kept here for repo_list
+ *   detach FOLDER                a folder of the image's is mounted there:
+ *                                not any more (-ENOENT: there is none)
  *
+ * It is the installer as well: it writes /apps, the kernel does not.
  * (The 32-bit kernel has it all in it: kernel/repo.c, the same source.)
  */
 int  repodev_open(void);                       /* 0, or -EBUSY */
@@ -39,5 +44,8 @@ int  repodev_write(const char* p, uint32_t len);   /* 0, or -errno */
 int  repodev_count(void);
 int  repodev_at(int i, banana_pkg_t* out);
 int  repodev_find(const char* name, banana_pkg_t* out);
+
+/* a package's file (its whole path) installed: 0, or -1; msg either way */
+int  repodev_install(const char* path, char* msg, int mcap);
 
 #endif

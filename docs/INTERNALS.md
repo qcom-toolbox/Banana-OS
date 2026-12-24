@@ -14,8 +14,8 @@ Banana-OS/
 │                       #   (idt.c, isr*.asm), time (timer.c), memory (kheap, paging, umem, uvm, upage,
 │                       #   zswap), system calls and the app loader (app.c, appcall*.asm), /proc
 │                       #   (procfs.c, sysload.c), ttys and pipes, packages (pkg, bpk, builtin_apps;
-│                       #   repo.c: the repositories, in the 32-bit kernel and in apps/repod - 64-bit:
-│                       #   repodev.c, /dev/repo),
+│                       #   repo.c: the repositories, in the 32-bit kernel and in apps/repod, which also
+│                       #   installs and removes packages - 64-bit: repodev.c, /dev/repo),
 │                       #   users and passwords, the crash screen, boot steps
 ├── drivers/            # hardware: ACPI and sleep (uACPI: aml_host, laptop), PCI and MSI, storage
 │                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk / _scsi), input

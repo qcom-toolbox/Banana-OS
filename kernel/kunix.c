@@ -103,7 +103,7 @@ int kunix_bind(kfile_t* f, const void* sa, int len) {
         if (fs_stat(path, 0, &st) == 0) { kfree(nm); return -E_ADDRINUSE; }
         id = __sync_add_and_fetch(&g_id, 1);
         int idx = fs_mksocket(path, 0700, id);       /* (its owner's until the program widens it: chmod) */
-        if (idx < 0) { kfree(nm); return fs_perm_error() ? -E_ACCES : -E_NOENT; }
+        if (idx < 0) { kfree(nm); return fs_perm_error() ? (fs_perm_errno() == -30 ? -30 : -E_ACCES) : -E_NOENT; }
         u->fidx = idx;
     }
     uintptr_t fl = spin_lock_irq(&g_lock);

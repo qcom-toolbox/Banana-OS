@@ -388,8 +388,7 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
    - `play`, `beep`, `volume`, `mic`, `webcam` (`apps/soundtools`): the sound
      and camera calls every app has;
    - `pkg`, `apt` (`apps/pkgtools`): the package calls the App Store makes
-     (the installer itself is still the kernel's: it installs the built-in
-     apps before `init` runs);
+     (the installer is `repod`, below);
    - the desktop's: `settings`, `files`, `notepad`, `browser`, `taskmgr`,
      `diskmgmt.msc`, `devmgmt.msc`, `installer`, `apps`, `notify`, `theme`,
      `language`, `wallpaper`, `resolution`, `brightness`, `keyboardctl`,
@@ -447,7 +446,7 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
      kernel checks who may, and passes the call on in `/dev/repo`
      (`kernel/repodev.c`: root, one opener at a time). `repod` reads the
      indexes, checks their signatures, works out what is needed, downloads
-     and checks it, and has the kernel install the file. Each URL is
+     and checks it, and installs it. Each URL is
      fetched by a process of its own, `repod --get URL`, which is `nobody`
      and has nothing open but a pipe. The kernel keeps the list of
      packages `repod` gave it, so lists need no round trip and stay when it
@@ -475,8 +474,20 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
      What a tab may fetch, its cookies and its files are still decided in
      the kernel (`web/browser.c`, `web/remote_page.c`), until the classic
      browser goes or this becomes a program;
-   - **not yet**: the installer itself (`kernel/pkg.c`: it also installs the
-     built-in apps before `init` runs), the audio mixer.
+   - **done**: installing and removing packages (`apps/repod/inst.c`, in
+     `repod`). `pkg install FILE`, the App Store, Files and Banana Code make
+     the same call as before; the kernel passes it on (`installfile`,
+     `remove`). A package is read a piece at a time, its ZIP too
+     (`inflate.c`), made complete beside the version there is
+     (`/apps/.NAME.new`), written out, and put in its place by renames: a full
+     disk or a power cut leaves the old one or the new one, whole, and what
+     was cut short is finished or undone when `repod` starts. Two things stay
+     the kernel's: a folder of the image that a package replaces is unmounted
+     by it (`detach`), and so is a driver loaded. Tests:
+     `tools/test_inst.py` (on the build computer: a power cut at every step),
+     `tools/test_repod_vm.py`;
+   - **not yet**: the image's own apps, put in place before `init` runs
+     (`kernel/builtin_apps.c`, with `kernel/pkg.c`), the audio mixer.
 5. **A Unix file layout** for the system's own files (**done**): `/etc`,
    `/var/log`, `/run`, `/lib`, `/usr/lib` and `/usr/share`; the commands are
    in `/bin`, and `/usr/bin`, `/usr/sbin` and `/sbin` are links to it, so

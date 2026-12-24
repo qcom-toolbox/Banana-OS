@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Packages are installed by a program, no longer by the kernel** (64-bit): a big package does not need its whole size in memory any more, and a full disk or a power cut in the middle leaves the version there was, whole - before, it could leave half an app.
+- **Changing a file of an app the live system reads from the CD or stick says "Read-only file system"**, whoever asks: the answer was "No such file or directory".
 - **The time of day has its fraction, and is the same for every program** (64-bit): `date +%N` always said half a second, and two programs could differ by up to a second. It no longer goes back by itself: every ten minutes it could, by a second, and UTC by an hour when summer time began. `ntp --set` sets it to the millisecond.
 - **`mkfifo` works** (64-bit): named pipes, between any programs, also in scripts.
 - **A folder that a program is in can be deleted**, as on Linux: `rmdir` refused. The program is in no folder then, until it goes to another; a new folder is not taken for the old one.

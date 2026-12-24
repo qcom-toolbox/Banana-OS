@@ -852,7 +852,7 @@ static void op_unmount(void* ctx) {
 
 static const fs_mount_ops_t g_ops = {
     op_read, op_write, op_append, op_create, op_remove, op_rename, op_unmount,
-    NULL, NULL, op_read_at, NULL, NULL, NULL, NULL, NULL, NULL,  /* (FAT: no Unix calls; big files read in parts) */
+    NULL, NULL, op_read_at, NULL, NULL, NULL, NULL, NULL, NULL, 0,  /* (FAT: no Unix calls; big files read in parts) */
 };
 
 /* ── mounting ──────────────────────────────────────────────────────── */
