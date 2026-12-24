@@ -11,6 +11,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 - Programs that use buffers of more than 32 KB again and again (one for each
   file they read, one that grows) no longer ask the system for the memory each
   time (64-bit).
+- **Asking what time it is costs a program 0.2 us and not 11** (64-bit), and
+  opening a file from Python 31 us and not 270 (measured in QEMU with KVM).
 - **Python 3.13 is in the App Store** (`apt install python`), with its standard
   library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit).
 - **The classic browser and apps' web views run without the kernel's help** (64-bit): what looks after the pages - addresses, cookies, history, downloads' cookies, sound and video - was part of the kernel. It is the service `webhost` now, a process of your own while a page is open. If it stops, the open tabs say "Web engine stopped", and reloading brings the page back.
