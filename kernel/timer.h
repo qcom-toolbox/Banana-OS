@@ -15,6 +15,7 @@ uint32_t timer_ms_exact(void);      /* the clock read now, rounded up (where a w
 int      timer_passed(uint32_t end);
 uint32_t timer_ms(void);            /* milliseconds since init, excluding time in S3 */
 uint64_t timer_counter(void);       /* shared monotonic nanoseconds, including on other cores */
+uint64_t timer_counter_near(void);  /* the same, up to some us behind: no clock read (which exits to the hypervisor in a VM) */
 uint64_t timer_counter_per_ms(void);/* 1000000: counter units per millisecond */
 const char* timer_clock_source(void);
 int timer_has_hardware_clock(void);

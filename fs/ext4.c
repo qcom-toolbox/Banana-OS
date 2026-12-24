@@ -60,7 +60,7 @@ static void unlock(void) { g_lock = 0; }
  * (fs/fs.c), if any - the disk and the tables say the same */
 static uint64_t now_ns(void) {
     uint64_t t = *task_op_time();
-    if (!t) t = rtc_now_utc_ns();
+    if (!t) t = rtc_now_utc_ns_near();
     return t ? t : 1700000000ull * NS;
 }
 static uint32_t now(void) { return (uint32_t)(now_ns() / NS); }

@@ -133,6 +133,8 @@ uint32_t timer_irq_count(void) { return g_ms; }
  * that). g_ms_hi keeps what every core is given from going back. */
 static volatile uint32_t g_tick_ms, g_ms_hi;
 static volatile uint64_t g_tick_tsc, g_tsc_per_ms;
+static volatile uint64_t g_tick_ns;       /* ... in ns, for timer_counter_near (with g_tick_tsc under g_tick_seq) */
+static volatile uint32_t g_tick_seq;
 static uint64_t g_cal_tsc, g_cal_ns;
 static inline uint64_t tsc_read(void) {
     uint32_t lo, hi;
@@ -155,9 +157,29 @@ static void tick_stamp(void) {
         g_tsc_per_ms = per;
         g_cal_ns = ns; g_cal_tsc = tsc;
     }
+    __atomic_add_fetch(&g_tick_seq, 1, __ATOMIC_ACQ_REL);
+    g_tick_ns = ns;
     g_tick_ms = (uint32_t)(ns / 1000000ull);
     __asm__ volatile("" ::: "memory");                   /* (the time before its TSC: one read fresh is fresh) */
     g_tick_tsc = tsc;
+    __atomic_add_fetch(&g_tick_seq, 1, __ATOMIC_ACQ_REL);
+}
+/* timer_counter() without a clock read, for a date that need not be exact (a
+ * file's): the last tick's time and what the TSC says has gone by since - a
+ * 256th less, so it is never ahead of the clock. The clock itself when that
+ * tick is old or the TSC's rate not known. */
+uint64_t timer_counter_near(void) {
+    uint64_t per = g_tsc_per_ms, t0, ns;
+    uint32_t s;
+    do {
+        while ((s = __atomic_load_n(&g_tick_seq, __ATOMIC_ACQUIRE)) & 1) __asm__ volatile("pause");
+        t0 = g_tick_tsc;
+        ns = g_tick_ns;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    } while (__atomic_load_n(&g_tick_seq, __ATOMIC_RELAXED) != s);
+    uint64_t gone = tsc_read() - t0;
+    if (!per || !t0 || gone >= 2 * per) return timer_counter();
+    return ns + gone * 996093ull / per;
 }
 
 static void timer_irq(void) {

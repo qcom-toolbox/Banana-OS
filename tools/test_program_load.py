@@ -14,7 +14,8 @@ def function(sig):
         depth+=(s[end]=='{')-(s[end]=='}');end+=1
     return s[start:end]+'\n'
 (out/'program_pin.inc').write_text(function('static fs_file_t* pin_program('))
-(out/'program_prepare.inc').write_text(function('static int claim_slot(void) {')
+(out/'program_prepare.inc').write_text(function('static void name_of(char* name, size_t cap, const char* arg0) {')
+    +function('static int claim_slot(void) {')
     +'static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, int own_code, char* err, int ecap);\n'
     +function('static app_proc_t* prepare_as(')
     +function('static app_proc_t* prepare(')

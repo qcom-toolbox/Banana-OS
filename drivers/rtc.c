@@ -169,20 +169,21 @@ static void set_time_ns(uint64_t utc_ns, uint64_t up, uint64_t slew) {
 }
 
 /* the time as counted: 1; 0: the chip has to be looked at first (any core) */
-static int counted(uint64_t* utc_ns, uint64_t* looked) {
+static int counted_at(uint64_t (*clock)(void), uint64_t* utc_ns, uint64_t* looked) {
     for (;;) {
         uint32_t s = __atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE);
         if (s & 1) { __asm__ volatile("pause"); continue; }
         int h = have;
-        uint64_t base = g_base, slew = g_slew, at = g_slew_at, up = timer_counter();
+        uint64_t base = g_base, slew = g_slew, at = g_slew_at, up = clock();
         *looked = g_looked;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&g_base_seq, __ATOMIC_ACQUIRE) != s) continue;
-        uint64_t less = (up - at) / SLOWER;
+        uint64_t less = up > at ? (up - at) / SLOWER : 0;
         *utc_ns = base + up - (less < slew ? less : slew);
-        return h && up - *looked <= LOOK_NS;
+        return h && (up <= *looked || up - *looked <= LOOK_NS);
     }
 }
+static int counted(uint64_t* utc_ns, uint64_t* looked) { return counted_at(timer_counter, utc_ns, looked); }
 
 static uint8_t bin_to_bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
@@ -263,6 +264,12 @@ uint64_t rtc_now_utc_ns(void) {
     look_at_chip();
     counted(&t, &looked);
     return have ? t : 0;
+}
+
+/* a file's date: some us behind at most, without a clock read (timer_counter_near) */
+uint64_t rtc_now_utc_ns_near(void) {
+    uint64_t t, looked;
+    return counted_at(timer_counter_near, &t, &looked) ? t : rtc_now_utc_ns();
 }
 
 uint32_t rtc_now_utc(void) { return (uint32_t)(rtc_now_utc_ns() / SEC_NS); }

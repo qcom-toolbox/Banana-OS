@@ -31,6 +31,7 @@ uint32_t kheap_largest_free(void) { return 16u << 20; }
 uint32_t timer_ms(void) { return now; }
 uint32_t rtc_now(void) { return 1795000000; }
 uint64_t rtc_now_utc_ns(void) { return 1795000000ull * 1000000000u; }
+uint64_t rtc_now_utc_ns_near(void) { return rtc_now_utc_ns(); }
 uint32_t tz_to_local(uint32_t t) { return t; }
 uint64_t* task_op_time(void) { static uint64_t t; return &t; }
 static int cwd_slot;

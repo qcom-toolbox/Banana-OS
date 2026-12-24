@@ -21,6 +21,7 @@ uint32_t timer_ms(void){return now;}
 uint32_t rtc_now(void){return 1700000000;}
 static uint64_t clock_ns=1700000000ull*1000000000u;
 uint64_t rtc_now_utc_ns(void){return clock_ns+=1000;}
+uint64_t rtc_now_utc_ns_near(void) { return rtc_now_utc_ns(); }
 uint32_t tz_to_local(uint32_t t){return t;}
 uint64_t* task_op_time(void){static uint64_t t;return &t;}
 static int cwds[2];                             /* (two tasks: the first runs) */

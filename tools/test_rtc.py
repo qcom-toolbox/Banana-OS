@@ -9,7 +9,7 @@ from pathlib import Path
 R = Path(__file__).resolve().parent.parent
 STUBS = {
     'types.h': '#include <stdint.h>\n#include <stddef.h>\n',
-    'timer.h': '#include "types.h"\nuint64_t timer_counter(void);\nstatic inline uint32_t timer_ms(void) { return (uint32_t)(timer_counter() / 1000000u); }\n',
+    'timer.h': '#include "types.h"\nuint64_t timer_counter(void);\nuint64_t timer_counter_near(void);\nstatic inline uint32_t timer_ms(void) { return (uint32_t)(timer_counter() / 1000000u); }\n',
     'kstring.h': '#include <string.h>\n#include <strings.h>\n#include <stdio.h>\n#define ksnprintf snprintf\n',
     'settings.h': 'int settings_get(const char*, char*, int); int settings_set(const char*, const char*);\n',
     'fs.h': '#include "types.h"\nint fs_find_file(const char*); int fs_read(int, uint32_t, void*, uint32_t); int fs_write_path(const char*, const void*, uint32_t);\n',
@@ -33,6 +33,7 @@ static int ppm;                     /* how much faster the timer runs */
 static int reg, set, looks;
 static uint8_t held[16];
 uint64_t timer_counter(void) { up += 40; return up; }       /* (a reading takes a moment) */
+uint64_t timer_counter_near(void) { return up - (up % 1000000u) / 256u; }     /* (a little behind, no reading) */
 static void pass(int64_t ns) { up += ns; chip += ns - ns / 1000000 * ppm; }
 static uint8_t bcd(int v) { return (uint8_t)(v / 10 << 4 | v % 10); }
 static int bin(int v) { return (v >> 4) * 10 + (v & 15); }
@@ -65,13 +66,15 @@ static double sec(int64_t ns) { return (double)ns / 1e9; }
 
 /* for so long, read every step: the largest step back, and what it is off from truth (both in ns) */
 static int64_t truth;               /* UTC, as a good clock has it */
+static int nears;
 static void run(int64_t for_ns, int64_t step, int64_t* back, int64_t* off) {
     int64_t last = (int64_t)rtc_now_utc_ns();
     *back = *off = 0;
     for (int64_t t = 0; t < for_ns; t += step) {
         pass(step);
         truth += step - step / 1000000 * ppm;
-        int64_t n = (int64_t)rtc_now_utc_ns(), o = n - truth;
+        int64_t near = (int64_t)rtc_now_utc_ns_near(), n = (int64_t)rtc_now_utc_ns(), o = n - truth;
+        if (near > n || n - near > 5000) nears++;        /* (a file date: a little behind, never ahead) */
         if (last - n > *back) *back = last - n;
         if (llabs(o) > llabs(*off)) *off = o;
         last = n;
@@ -95,6 +98,7 @@ int main(void) {
         CHECK(back == 0 && llabs(off) < 3 * S, "%d ppm: back %.3f s, off %.3f s", ppm, sec(back), sec(off));
         CHECK(looks > 800 && looks < 1000, "the chip read %d times", looks);
     }
+    CHECK(nears == 0, "%d dates ahead of the clock or far behind it", nears);
     ppm = 0;
 
     /* set: to the nanosecond; the chip has its second */

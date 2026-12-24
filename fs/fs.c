@@ -408,7 +408,7 @@ typedef struct { uint64_t* at; uint64_t was; } op_t;
 static op_t op_begin(void) {
     op_t o = { task_op_time(), 0 };
     o.was = *o.at;
-    if (!o.was) *o.at = rtc_now_utc_ns();
+    if (!o.was) *o.at = rtc_now_utc_ns_near();
     return o;
 }
 static void op_end(op_t* o) { *o->at = o->was; }
@@ -416,7 +416,7 @@ static void op_end(op_t* o) { *o->at = o->was; }
 
 uint64_t fs_time_now(void) {
     uint64_t t = *task_op_time();
-    if (!t) t = rtc_now_utc_ns();
+    if (!t) t = rtc_now_utc_ns_near();
     return FS_TIME(t / 1000000000u, t % 1000000000u);
 }
 #define PUT(s, ns, when) do { uint64_t when_ = (when); (s) = FS_TIME_S(when_); (ns) = FS_TIME_NS(when_); } while (0)

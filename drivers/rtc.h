@@ -29,6 +29,7 @@ int      rtc_now_utc_cached(uint32_t* out);   /* any core: 0 = the boot core mus
 /* UTC in nanoseconds, as fine as the timer: between two settings of the clock
  * it never goes back. Every program reads the same (clock_gettime) */
 uint64_t rtc_now_utc_ns(void);
+uint64_t rtc_now_utc_ns_near(void);           /* for files' dates: some us behind at most, and cheap */
 int      rtc_now_utc_ns_cached(uint64_t* out);
 uint32_t rtc_make_time(int year, int month, int day, int hour, int minute, int second);
 void     rtc_split_time(uint32_t t, rtc_datetime_t* out);
