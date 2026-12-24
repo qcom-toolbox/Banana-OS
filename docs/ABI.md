@@ -1,8 +1,8 @@
 # A real ABI and a real user space: the plan
 
-Status: **steps 1 and 2 done** (2026-12-21: numbered calls,
-`abi/syscalls.list`; the System V start); steps 3 to 5 not started. The
-decisions they need are at the end.
+Status: **all five steps are done** in the 64-bit system (2026-12-21 to 24).
+Each step below says what was planned, then what is there now and which tests
+check it. What was decided on the way is at the end.
 
 Goal: Banana OS works like a Unix system from the program's side and from
 the system's own side:
@@ -19,7 +19,9 @@ the system's own side:
 The work here is long; each step below lands on its own, keeps every
 existing app running, and has its own tests.
 
-## Where it stands
+## Where it stood
+
+(Before the work, on 2026-12-20.)
 
 - **System calls already exist.** Every entry of `banana_api_t`
   (`sdk/include/banana_api.h`, version 39) is, in a 64-bit app, a 5-byte
@@ -132,9 +134,8 @@ auxiliary vector.
 
 ## Step 3: dynamic linking
 
-**Under way**: the image has a dynamic linker and a shared C library, and
-dynamically linked programs run; the system's own programs are still
-static. Done:
+**Done**: the image has a dynamic linker and a shared C library, and the
+system's own programs are linked with it (step 4). As follows:
 
 - **The kernel honours `PT_INTERP`** (64-bit, `load_program` in
   `kernel/app.c`), for ABI 2 programs only (a program linked for another
@@ -213,8 +214,7 @@ static. Done:
   (`tools/test_mlibc_vm.py`, `dyn-ok`).
 
 Left for later: libstdc++ as a shared library of its own (C++ programs
-carry theirs), and ports linked dynamically (step 4 moves the system's
-programs to mlibc).
+carry theirs).
 
 The plan:
 
@@ -236,14 +236,13 @@ Risk: medium (memory sharing, `fork` of a dynamically linked program,
 TLS of shared libraries). Test: posixtest's `dlopen` section, a program
 linked against `libc.so`, `fork` + `exec` of one, Ladybird's start time.
 
-## Step 4: one C library
+## Step 4: one C library (done, 64-bit)
 
-Ports move to mlibc one by one (`docs/LIBC.md`), then `banana-cc` and
-`banana.mk` (CI rebuilds hours of ports when those change, so this goes
-last and in one go). The SDK's library is kept only for apps built against
-it before; new SDKs ship mlibc.
+Ports moved to mlibc one by one (`docs/LIBC.md`), then the system's own
+programs, and last `banana-cc` and `banana.mk`. The SDK's library is kept for
+32-bit programs and for apps built against it before.
 
-**Under way.** A port's `build.sh` that sets `PORT_LIBC=mlibc` before it
+A port's `build.sh` that sets `PORT_LIBC=mlibc` before it
 sources `ports/port.sh` is configured with `banana-mlibc-configure` and
 linked statically with mlibc; `port.sh` builds mlibc first when it is not
 there (a lock, for `make -j`), its configure and relink checks follow
@@ -390,10 +389,10 @@ running on the 64-bit system.
    own small shell for a system whose bash or init does not run (`repair`).
    Tests: `tools/test_init_vm.py`, `tools/test_console_vm.py`. Not init's
    yet: the login screen (`gui/login.c`, in the kernel: [WINDOWS.md](WINDOWS.md)).
-2. **The shell** - in progress. The consoles run bash, started by `init`.
-   The system's own commands (`pkg`, `mount`, `ifconfig`...) are still
-   functions of the kernel's: `/bin/<name>` is a link to `apps/kcmd`, which
-   hands its line to the kernel (`shell/`). They become programs group by
+2. **The shell** - **done**. The consoles run bash, started by `init`.
+   The system's own commands (`pkg`, `mount`, `ifconfig`...) were still
+   functions of the kernel's then: `/bin/<name>` was a link to `apps/kcmd`, which
+   hands its line to the kernel (`shell/`). They became programs group by
    group, each replacing its link:
    - **done**: `help`, `man`, `apropos` (`apps/help`; `ps`, `free`, `curl`...
      were already); `netstat`, `arp`, `route`, `nslookup`, `host`
@@ -463,8 +462,8 @@ running on the 64-bit system.
    apps' API is unchanged. [WINDOWS.md](WINDOWS.md) has the details. Tests:
    `tools/test_desktop_program_vm.py`, `tools/test_mouse_capture.py`, and the
    desktop's other suites. The 32-bit kernel has the same `gui/` inside.
-4. **Services** - in progress. What the kernel does by itself in the
-   background becomes a process `init` starts:
+4. **Services** - **done**. What the kernel did by itself in the
+   background is a process `init` starts:
    - **done**: DHCP (`apps/dhcpc`, the service `dhcpc`; `dhcpc=no` in
      `/etc/rc.conf` turns it off). The kernel keeps the card and the
      address. `/dev/dhcp` (`net/dhcpdev.c`: root, one opener at a time)
@@ -551,21 +550,12 @@ Test: the OS test suite, the Ladybird test, the desktop's first-frame time
 and the input-latency measurements in `docs/latency.md`, before and after
 each stage.
 
-## Order
+## What was decided
 
-Steps 1 and 2 first (weeks, small risk, and they make every later step
-simpler); then 3 and 4 together; then 5, starting with `init` and the
-shell, the window system last.
-
-## Decisions needed
-
-1. **The order above**, or the user-space side (step 5) first?
-2. **Linux's system-call numbers** instead of Banana's own? That would let
-   programs built for Linux run unchanged, but every call would have to
-   behave exactly as Linux's (much more work, and the kernel's own calls
-   would need translating). The plan assumes Banana's own numbers.
-3. **The window system's protocol**: Banana's own (small, made for the
-   SDK's API), or Wayland (ports like GTK, Qt and SDL would speak it, but
-   it is a large protocol to implement)?
-4. **The 32-bit kernel**: does it follow (it has no paging, so no ring 3
-   isolation), or does it stay as it is and get only steps 1 and 2?
+1. **The order**: steps 1 to 5 as above, the window system last.
+2. **Banana's own system-call numbers** (`abi/syscalls.list`), not Linux's:
+   programs are compiled for Banana OS, and its calls need not behave
+   exactly as Linux's.
+3. **Banana's own window protocol**, the one the SDK's API has, not Wayland.
+4. **The 32-bit kernel stays as it is**: it has no paging, so no ring 3. It
+   compiles the same sources (`gui/`, `net/`, `kernel/repo.c`) into itself.

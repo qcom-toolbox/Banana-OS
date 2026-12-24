@@ -1,16 +1,18 @@
 # The C library: from Banana OS's own to mlibc
 
-**Status: steps 1 and 2 done, step 3 well under way; a first dynamically linked program runs (docs/ABI.md, step 3)** (see [Where it stands](#where-it-stands)):
-mlibc builds for Banana OS, and 12 of the SDK's examples built with it run
-there and pass their tests; the apps still use the old library. Banana OS's apps use a C library of
+**Status: done** in the 64-bit system (see [Where it stands](#where-it-stands)):
+the system's programs, the ports, Ladybird and what the SDK builds use mlibc.
+32-bit programs, and 64-bit ones built before, keep the older library.
+
+What follows is the plan as it was written. Banana OS's apps used a C library of
 its own, `sdk/lib/` (about 20,000 lines). It got bash, coreutils, vim,
 OpenSSH, FreeRDP, Mesa, Java's launcher and Ladybird running, but every port
 finds something missing or slightly different, and each fix is ours to write
-and keep. This document is the plan to replace it with
+and keep. This was the plan to replace it with
 [mlibc](https://github.com/managarm/mlibc), a complete C library made to be
 ported to new kernels.
 
-## What there is today
+## What there was
 
 - **The kernel's interface.** An app does not make system calls: the kernel
   hands it a table of functions (`sdk/include/banana_api.h`, `__banana`,
