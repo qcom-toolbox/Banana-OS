@@ -933,7 +933,7 @@ static void do_fifo(void) {
 /* the folder one is in, deleted: nothing can be found or made from there */
 static void do_gone(void) {
 	static const char D[] = "/tmp/same.gone";
-	char b[256]; struct stat st; int p[2], ws; pid_t k;
+	char b[4096]; struct stat st; int p[2], ws; pid_t k;
 	mkdir(D, 0755); chdir(D);
 	if (rmdir(D) && errno == EBUSY) { puts("old system"); chdir("/tmp"); rmdir(D); return; }
 	printf("gone:"); Y(stat(D, &st)); Y(getcwd(b, sizeof b) ? 0 : -1); Y(shut(open("x", O_CREAT | O_WRONLY, 0600))); Y(mkdir("x", 0700)); Y(stat("x", &st)); Y(symlink("a", "x")); Y(link("/etc/passwd", "x"));
