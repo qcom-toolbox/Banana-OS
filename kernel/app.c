@@ -6845,7 +6845,6 @@ static void proc_finish(app_proc_t* p) {
     p->wstatus = sig ? (sig & 0x7F) : ((p->exit_code & 0xFF) << 8);
     g_ended[g_ended_at] = (ended_t){ p->seq, sig ? 128 + sig : p->exit_code & 0xFF };
     g_ended_at = (g_ended_at + 1) % 16;
-    app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
     app_proc_t* init = proc_by_pid(1);
     int orphans = 0;
     for (int i = 0; i < APP_MAX; i++) {                 /* its children: init's now (without one, nobody's) */
@@ -6858,6 +6857,9 @@ static void proc_finish(app_proc_t* p) {
     }
     if (orphans) proc_signal(init, 17);
     teardown(p);
+    /* (now, not before: the parent may have ended while this waited for its
+     * threads or its files, and init is the one to hear of it) */
+    app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
     if (parent && parent->sig_disp[17] != BANANA_SIG_IGNORE) {
         p->zombie = 1;                                  /* (used stays: the slot is its status) */
         proc_signal(parent, 17);                        /* SIGCHLD - and a waitpid wakes */

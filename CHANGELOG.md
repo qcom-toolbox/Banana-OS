@@ -10,6 +10,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   wait half a second at a time meanwhile. A drive that cannot is read as before.
 - **`ladybird` works in a terminal** (64-bit): the package was listed as a command that
   was not there. Ctrl+C there ends the browser without "app crashed".
+- A program that ended just after the one that started it no longer stays listed as
+  `<defunct>` (64-bit): nobody was told of its end. Closing the browser left one now and then.
 - **An app built with the SDK has the system's own C library** (mlibc; 64-bit):
   `banana.mk`, `banana-cc`, `banana-c++` and `banana-cargo` use it by themselves,
   and `DYNAMIC = 1` links the app with the system's `/lib/libc.so`. 32-bit programs
