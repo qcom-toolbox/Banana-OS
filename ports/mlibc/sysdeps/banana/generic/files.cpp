@@ -98,6 +98,8 @@ int g_umask = -1;
 
 } // namespace
 
+int __banana_sock_chmod(int fd, mode_t mode);   // (sockets.cpp)
+
 mode_t __banana_umask() {
 	if (g_umask < 0) {
 		unsigned ask = ~0u;
@@ -629,6 +631,8 @@ int Sysdeps<Chmod>::operator()(const char *pathname, mode_t mode) {
 
 int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
 	int r = __banana->fs_fdattr(fd, 1, mode & 07777, 0);
+	if (r < 0 && __banana_sock_chmod(fd, mode) == 0)
+		return 0;
 	return r < 0 ? err(r, EBADF) : 0;
 }
 

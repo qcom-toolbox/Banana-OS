@@ -328,6 +328,16 @@ void BrowserWindow::activate_tab(size_t index)
     bwin_update(&m_window);
 }
 
+void BrowserWindow::raise()
+{
+    if (m_window.id < 0)
+        return;
+    // (what the Task Manager's "Switch to" does; the desktop's number of an app's window: 3 << 8 and the window's)
+    auto command = ByteString::formatted("taskctl activate {}", 3 << 8 | m_window.id);
+    if (__banana->kcmd)
+        __banana->kcmd(command.characters());
+}
+
 void BrowserWindow::close_tab(size_t index)
 {
     if (index >= m_tabs.size())

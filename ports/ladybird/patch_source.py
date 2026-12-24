@@ -69,7 +69,8 @@ PATCHES = [
      '#include <EGL/eglext_angle.h>\n}\n',
      '#include <EGL/eglext_angle.h>\n}\n#endif\n'),
     # Rust: the crates are built for x86_64-unknown-linux-musl and linked
-    # into the C++ programs, against the SDK's C library (as banana-cargo)
+    # into the C++ programs, against mlibc (its structs are laid out as
+    # musl's, which the crates' libc expects)
     ('Meta/CMake/rust_crate.cmake',
      'set(RUSTC_TARGET_FLAGS -Dwarnings ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})\n',
      'set(RUSTC_TARGET_FLAGS -Dwarnings ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})\n'
@@ -139,10 +140,34 @@ PATCHES = [
     ('Libraries/LibWebView/CMakeLists.txt',
      'elseif (LINUX)\n    list(APPEND SOURCES AudioDaemonSocket.cpp',
      'elseif (LINUX AND NOT BANANA_OS)\n    list(APPEND SOURCES AudioDaemonSocket.cpp'),
-    # Banana's sigjmp_buf is not its jmp_buf (glibc's are the same type)
-    ('Libraries/LibTest/AssertionHandler.h',
-     '#if defined(AK_OS_FREEBSD) || defined(AK_OS_OPENBSD)\nusing libtest_jmp_buf = sigjmp_buf;',
-     '#if defined(AK_OS_FREEBSD) || defined(AK_OS_OPENBSD) || defined(LADYBIRD_BANANA)\nusing libtest_jmp_buf = sigjmp_buf;'),
+    # A second ladybird and the browser that runs already: whose number is in
+    # Ladybird.pid? (EVERYWHERE below takes Linux's /proc out, but Banana's
+    # has what this asks: exe and stat.) After a crash or a reboot it can be
+    # any program's by now. One whose program cannot be read - another
+    # user's, one that ended - is no browser of ours, where upstream says it
+    # may be one, waits for its end and gives up.
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     '#    elif (defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA))\n    if (auto file = Core::File::open(ByteString::formatted("/proc/{}/stat", pid)',
+     '#    elif defined(LADYBIRD_BANANA)\n    if (auto file = Core::File::open(ByteString::formatted("/proc/{}/stat", pid)'),
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     '#        if (defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA))\n    auto executable_of =',
+     '#        if defined(LADYBIRD_BANANA)\n    auto executable_of ='),
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     '        return *our_executable == *its_executable;\n#        endif\n    return true;\n',
+     '        return *our_executable == *its_executable;\n    if (our_executable.has_value())\n        return false;\n#        endif\n    return true;\n'),
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     '#        if (defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA))\n        // NB: A crash can leave Ladybird.pid behind.',
+     '#        if defined(LADYBIRD_BANANA)\n        // NB: A crash can leave Ladybird.pid behind.'),
+    # `ladybird page.html`: a file in this process's folder, not in the
+    # running browser's
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     'hand_over(UIProcessClient& client, Vector<ByteString> const& raw_urls, NewWindow new_window, AK::Duration timeout)\n{\n',
+     'hand_over(UIProcessClient& client, Vector<ByteString> const& given_urls, NewWindow new_window, AK::Duration timeout)\n{\n'
+     '    Vector<ByteString> raw_urls;\n'
+     '    for (auto const& url : given_urls) {\n'
+     '        auto path = FileSystem::real_path(url);\n'
+     '        raw_urls.append(url.is_empty() || path.is_error() ? url : path.release_value());\n'
+     '    }\n'),
     # with no GL the compositor still names the EGL and GL types
     ('Services/Compositor/OpenGLContext.cpp',
      'struct OpenGLContext::ColorBuffer {',

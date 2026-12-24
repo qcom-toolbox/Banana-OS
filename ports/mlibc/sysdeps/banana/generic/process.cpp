@@ -4,6 +4,7 @@
 #include <sched.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/threads.hpp>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -44,6 +45,8 @@ int Sysdeps<Fork>::operator()(pid_t *child) {
 	if (r < 0)
 		return err(r, EAGAIN);
 	*child = r;
+	if (!r)
+		mlibc::threads_forked();
 	return 0;
 }
 

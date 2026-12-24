@@ -36,6 +36,16 @@ static void *poke(void *arg) {
 	return NULL;
 }
 
+/* opens the FIFO again after 100 ms, writes, and stays until it was read */
+static void *next_writer(void *arg) {
+	usleep(100 * 1000);
+	int w = open(arg, O_WRONLY);
+	write(w, "x", 1);
+	usleep(300 * 1000);
+	close(w);
+	return NULL;
+}
+
 int main(void) {
 	uint64_t v = 0;
 
@@ -144,6 +154,43 @@ int main(void) {
 	timerfd_settime(tf, 0, &off, NULL);
 	read(tf, &v, 8);
 	check("disarmed: nothing in 60 ms", epoll_wait(ep, out, 4, 60) == 0);
+
+	/* a set with nothing of the system's in it: the timeout ends the wait */
+	int ep2 = epoll_create1(EPOLL_CLOEXEC), efd2 = eventfd(0, EFD_NONBLOCK);
+	e.events = EPOLLIN;
+	e.data.u64 = 555;
+	epoll_ctl(ep2, EPOLL_CTL_ADD, efd2, &e);
+	alarm(20);                              /* (a wait without an end: killed, no "passed" line) */
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	n = epoll_wait(ep2, out, 4, 200);
+	took = ms_since(&t0);
+	check("epoll_wait, only an eventfd: 200 ms, then nothing", n == 0 && took >= 190 && took < 2000);
+	epoll_ctl(ep2, EPOLL_CTL_DEL, efd2, &e);
+
+	/* EPOLLET: a hang-up that was reported and is over (a FIFO's next writer) */
+	const char *ff = "/tmp/ufdtest.fifo";
+	unlink(ff);
+	if (mkfifo(ff, 0600) == 0) {
+		int r = open(ff, O_RDONLY | O_NONBLOCK), w = open(ff, O_WRONLY);
+		e.events = EPOLLIN | EPOLLET;
+		e.data.u64 = 666;
+		epoll_ctl(ep2, EPOLL_CTL_ADD, r, &e);
+		close(w);
+		n = epoll_wait(ep2, out, 4, 1000);
+		check("EPOLLET: a FIFO's writer gone", n == 1 && (out[0].events & EPOLLHUP));
+		pthread_t t2;
+		pthread_create(&t2, NULL, next_writer, (void *)ff);
+		n = epoll_wait(ep2, out, 4, 5000);
+		check("EPOLLET: its next writer's bytes", n == 1 && out[0].data.u64 == 666 && (out[0].events & EPOLLIN));
+		pthread_join(t2, NULL);
+		close(r);
+		unlink(ff);
+	} else {
+		printf("  skip  EPOLLET on a FIFO: none here\n");
+	}
+	alarm(0);
+	close(ep2);
+	close(efd2);
 
 	check("close: eventfd, timerfd, epoll", close(efd) == 0 && close(sfd) == 0 && close(tf) == 0 && close(ep) == 0);
 	errno = 0;

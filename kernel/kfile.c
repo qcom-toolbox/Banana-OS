@@ -73,14 +73,14 @@ static void changed(void) {
         int w = g_waiter[i];
         if (w) task_wake(w - 1);
     }
-    if (g_parked) task_unpark((volatile int*)&g_gen, 0);
+    if (g_parked) task_unpark((volatile int*)&g_gen, -1, 0);
 }
 
 /* an app thread on another core waits for the next change (gen: what
  * kpipe_generation said before it looked): task_park's result, -1 not here */
 int kpipe_park(uint32_t gen, int timeout_ms) {
     __sync_fetch_and_add(&g_parked, 1);
-    int rc = task_park((volatile int*)&g_gen, (volatile int*)&g_gen, (int)gen, timeout_ms);
+    int rc = task_park((volatile int*)&g_gen, (volatile int*)&g_gen, -1, (int)gen, timeout_ms);
     __sync_fetch_and_sub(&g_parked, 1);
     return rc;
 }

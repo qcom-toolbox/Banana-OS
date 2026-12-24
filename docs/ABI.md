@@ -351,8 +351,12 @@ has only the C functions it uses, not all that a library may want. For this
   and two threads of the JVM read each other's class files;
 - the browser's GPU worker may map files it may read (`vm_map_fd`), for `ld.so`.
 
+**Ladybird** is on mlibc too, linked with `/lib/libc.so`: it does not start
+slower than the browser shipped before and takes as much memory (measured:
+"Where it stands" in `docs/LIBC.md`).
+
 Still on the SDK's library: the SDK's examples as the SDK builds them
-(`banana.mk`; `mlibc.mk` builds them too), and Ladybird.
+(`banana.mk`; `mlibc.mk` builds them too).
 
 ## Step 5: user space out of the kernel
 

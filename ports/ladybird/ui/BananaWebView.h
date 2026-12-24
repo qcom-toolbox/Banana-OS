@@ -81,6 +81,8 @@ public:
     void open_tab_for_typing();
     void open_url(StringView);
     void activate_tab(size_t);
+    // (in front of the others, and back if it was minimized)
+    void raise();
     void close_tab(size_t);
     Optional<size_t> index_of(Tab const&) const;
 

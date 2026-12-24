@@ -335,5 +335,41 @@ programs built with the SDK's library (`docs/ABI.md`, step 4;
 program brings along - find glibc's `_FORTIFY_SOURCE` functions and a few more
 of its names in `libc.so` too (`ports/mlibc/extra/glibc.c`).
 
-**Next:** the last large port with C++ (Ladybird), then
-`banana-cc` itself; `signalfd` and `inotify` when a port needs them.
+**Ladybird** is built with mlibc: its 45 libraries, its C++ and its Rust
+crates (`ports/ladybird/README.md`). Its ten processes and their threads
+found what the smaller programs had not (`same threads` in `test/same.c`
+asks for it now, with the answers of glibc):
+- the kernel gave the addresses of a range that was being unmapped to
+  another thread's `mmap` before the old pages were gone (`vma_close` in
+  `kernel/uspace.c`): that thread lost what it had written. mlibc's `malloc`
+  maps every block over 32 KB on its own, so the browser crashed at each of
+  its first starts; the kernel did so to programs with the SDK's library too;
+- a thread that ended kept its stack and its record for good: the next
+  `pthread_create` gives them back (`threads.cpp`, the `ThreadGone` call);
+  one that cannot be started is EAGAIN, where its joiner waited for ever;
+- thread stacks have a guard page, and a mutex nobody waits for is unlocked
+  without a system call (locking and unlocking one took 315 ns, 14 now);
+- the kernel's `wake(address, 1)` could wake a thread of *another* process,
+  which waited at the same address, and the thread meant slept its 10 ms out
+  (`a_wake` in `kernel/app.c`): two threads handing a turn to and fro, in four
+  processes at once, took 11 ms a turn, 0.15 now. Programs with the SDK's
+  library waited as long;
+- `epoll_wait`, and `poll` with an eventfd or a timerfd, read the clock at
+  every look, also without a timeout (`ufd.cpp`): 10 us each in a virtual
+  machine, and more than half of the 3,200 clock readings of a start of the
+  browser;
+- `fchmod()` on a socket was EBADF; it is the mode of the file `bind()` makes
+  of it, as on Linux (the browser's socket, for its user alone).
+
+Its programs are linked with the system's `/lib/libc.so`. Against the browser
+shipped until then (the SDK's library, and the kernel without the fix of
+`wake` above), both images at the same moment in a VM each, KVM, two
+processors, 3 GB, medians: a page's text without a window after 1.91 s (1.93;
+120 starts each); a window with its page after 2.71 and 2.07 s (2.80 and 2.10;
+two rounds of 19 starts each); memory available with one tab 2,507 MB (2,508)
+and with two 2,487 MB (2,488). On the same kernel, before these last two
+fixes, it had been 6 % slower. The machine was busy: the times say "not
+slower", no more. With a libc of its own in each program it was 8 MB more
+memory with the browser open and 13 MB more on the disk.
+
+**Next:** `banana-cc` itself; `signalfd` and `inotify` when a port needs them.

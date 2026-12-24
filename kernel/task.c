@@ -74,6 +74,7 @@ typedef struct task {
     volatile int on_ap;                   /* a core other than the boot core runs it, or is still on its stack */
     spinlock_t   park_lk;                 /* its park state: the parker, wakers, its core */
     volatile int* park_addr;              /* what it waits on */
+    int          park_proc;               /* ... in this process (-1: the kernel's) */
     uint32_t     park_until;              /* when it is let go anyway (timer_ms) */
     uint32_t     park_timeout_at;         /* ... and when its own timeout is (if park_timed) */
     int          park_timed;
@@ -515,7 +516,7 @@ static void park_queue(task_t* t) {
     q_push(t);
 }
 
-int task_park(volatile int* addr, volatile int* word, int expected, int timeout_ms) {
+int task_park(volatile int* addr, volatile int* word, int proc, int expected, int timeout_ms) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS || g_sleep_pause) return -1;
     ap_t* a = &g_ap[c];
@@ -525,6 +526,7 @@ int task_park(volatile int* addr, volatile int* word, int expected, int timeout_
     uint32_t now = timer_ms();
     park_lock(t);
     t->park_addr = addr;
+    t->park_proc = proc;
     t->park_timed = timeout_ms > 0;
     t->park_timeout_at = now + (uint32_t)(timeout_ms > 0 ? timeout_ms : 0);
     t->park_until = now + (t->park_timed && (uint32_t)timeout_ms < PARK_SLICE_MS ? (uint32_t)timeout_ms : PARK_SLICE_MS);
@@ -547,7 +549,7 @@ int task_park(volatile int* addr, volatile int* word, int expected, int timeout_
     return t->park_result;
 }
 
-int task_unpark(volatile int* addr, int count) {
+int task_unpark(volatile int* addr, int proc, int count) {
     __sync_synchronize();                   /* (the caller's change to the word first: task_park) */
     if (!g_nparked || !addr) return 0;
     task_t* go[TASK_MAX];
@@ -558,9 +560,10 @@ int task_unpark(volatile int* addr, int count) {
         if ((t->park_state != PARK_GOING && t->park_state != PARK_PARKED) || t->park_addr != addr) continue;
         park_lock(t);
         int hit = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && t->park_addr == addr;
+        int mine = t->park_proc == proc;
         if (hit && park_release(t, 0)) go[q++] = t;
         park_unlock(t);
-        if (hit && ++n >= count && count > 0) break;
+        if (hit && mine && ++n >= count && count > 0) break;
     }
     for (int k = 0; k < q; k++) park_queue(go[k]);
     irq_restore(f);

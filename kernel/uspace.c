@@ -366,8 +366,7 @@ static int vma_at(uspace_t* us, uint64_t a) {
     return -1;
 }
 
-static int vma_room(uspace_t* us, int extra) {
-    if (us->vma_limit && us->nvma + extra > us->vma_limit) return -1;
+static int vma_grow(uspace_t* us, int extra) {
     if (us->nvma + extra <= us->vcap) return 0;
     int cap = us->vcap ? us->vcap * 2 : 64;
     while (cap < us->nvma + extra) cap *= 2;
@@ -379,6 +378,11 @@ static int vma_room(uspace_t* us, int extra) {
     us->vcap = cap;
     return 0;
 }
+/* (the same within the app's quota) */
+static int vma_room(uspace_t* us, int extra) {
+    if (us->vma_limit && us->nvma + extra > us->vma_limit) return -1;
+    return vma_grow(us, extra);
+}
 
 static void vma_del(uspace_t* us, int i) {
     memmove(&us->vma[i], &us->vma[i + 1], (size_t)(us->nvma - i - 1) * sizeof(uvma_t));
@@ -387,11 +391,12 @@ static void vma_del(uspace_t* us, int i) {
 
 /* [s, e) out of the ranges (one may split in two) */
 static int vma_cut(uspace_t* us, uint64_t s, uint64_t e) {
-    if (vma_room(us, 1)) return -1;
     for (int i = 0; i < us->nvma; ) {
         uvma_t* v = &us->vma[i];
         if (v->end <= s || v->start >= e) { i++; continue; }
-        if (v->start < s && v->end > e) {
+        if (v->start < s && v->end > e) {                   /* (the only one, then: nothing was cut before) */
+            if (vma_room(us, 1)) return -1;
+            v = &us->vma[i];
             memmove(&us->vma[i + 2], &us->vma[i + 1], (size_t)(us->nvma - i - 1) * sizeof(uvma_t));
             us->vma[i + 1] = (uvma_t){ e, v->end, v->prot };
             v->end = s;
@@ -431,10 +436,8 @@ static int vm_over(uspace_t* us, uint64_t s, uint64_t e, int prot) {
 void uvm_as_limit(uspace_t* us, uint64_t bytes) { if (us) us->as_limit = bytes; }
 
 /* a range where nothing is: joined to its neighbours of the same protection */
-static int vma_add(uspace_t* us, uint64_t s, uint64_t e, int prot) {
-    if (vm_over(us, s, e, prot)) return -1;
-    if (us->vm_limit && us->nvma >= us->vma_limit) return -1;
-    if (vma_room(us, 1)) return -1;
+static int vma_put(uspace_t* us, uint64_t s, uint64_t e, int prot) {
+    if (vma_grow(us, 1)) return -1;
     int i = 0;
     while (i < us->nvma && us->vma[i].start < s) i++;
     if (i > 0 && us->vma[i - 1].end == s && us->vma[i - 1].prot == prot) {
@@ -450,6 +453,13 @@ static int vma_add(uspace_t* us, uint64_t s, uint64_t e, int prot) {
     us->vma[i] = (uvma_t){ s, e, prot };
     us->nvma++;
     return 0;
+}
+/* (the same within the app's quotas) */
+static int vma_add(uspace_t* us, uint64_t s, uint64_t e, int prot) {
+    if (vm_over(us, s, e, prot)) return -1;
+    if (us->vm_limit && us->nvma >= us->vma_limit) return -1;
+    if (vma_room(us, 1)) return -1;
+    return vma_put(us, s, e, prot);
 }
 
 /* 1 if every byte of [s, e) is mapped (with all of need's protection bits) */
@@ -493,8 +503,12 @@ static void shootdown(uspace_t* us) {
 }
 
 /* the pages of [s, e) back to the system, their entries cleared - a piece
- * at a time: the lock is not held while the other cores forget them (the
- * range is out of the ranges already: nothing faults pages back in) */
+ * at a time: the lock is not held while the other cores forget them. The
+ * range is a closed one meanwhile (vma_close): nothing faults pages back in,
+ * and no other thread's mmap gets these addresses. (They were free from the
+ * start: a thread that got them had the old pages, then lost what it had
+ * written to them. A program that maps and unmaps all the time from several
+ * threads, as Ladybird does with mlibc's malloc, crashed at its start.) */
 #define REL_BATCH 256
 static void vm_release(uspace_t* us, uint64_t s, uint64_t e) {
     void* pg[REL_BATCH];
@@ -537,6 +551,22 @@ static void vm_release(uspace_t* us, uint64_t s, uint64_t e) {
     }
 }
 
+/* a closed range's pages, then its addresses, back */
+static void vm_release_free(uspace_t* us, uint64_t s, uint64_t e) {
+    vm_release(us, s, e);
+    uintptr_t f = rw_write_lock_irq(&us->vm_lock);
+    vma_cut(us, s, e);
+    rw_write_unlock_irq(&us->vm_lock, f);
+}
+
+/* [s, e) a range without any access, whatever was there: its addresses stay
+ * taken until vm_release is through and vma_cut gives them back. 0, or -1
+ * with nothing changed */
+static int vma_close(uspace_t* us, uint64_t s, uint64_t e) {
+    if (vma_grow(us, 2) || vma_cut(us, s, e)) return -1;
+    return vma_put(us, s, e, 0);                            /* (no quota: it is on its way out) */
+}
+
 int uvm_limit(uspace_t* us, umem_t* budget, uint64_t bytes, int ranges) {
     if (!us || !budget || !bytes || ranges<=0 || us->nvma>ranges) return -1;
     uintptr_t f=rw_write_lock_irq(&us->vm_lock);
@@ -564,7 +594,7 @@ uintptr_t uvm_map(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len, int pro
     if (flags & UVM_FIXED) {
         if (!(addr & 4095) && in_region(addr, len)) {
             uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-            int ok = !vm_over(us, addr, addr + len, prot) && vma_cut(us, addr, addr + len) == 0;
+            int ok = !vm_over(us, addr, addr + len, prot) && vma_close(us, addr, addr + len) == 0;
             rw_write_unlock_irq(&us->vm_lock, f);
             if (ok) {
                 vm_release(us, addr, addr + len);          /* (what was there is gone: fresh pages) */
@@ -573,7 +603,7 @@ uintptr_t uvm_map(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len, int pro
         }
         if (a) {
             uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-            if (vma_add(us, a, a + len, prot)) a = 0;
+            if (vma_cut(us, a, a + len) || vma_add(us, a, a + len, prot)) a = 0;
             rw_write_unlock_irq(&us->vm_lock, f);
         }
         return (uintptr_t)a;
@@ -591,9 +621,9 @@ int uvm_unmap(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len) {
     len = (len + 4095) & ~4095ull;
     if (!in_region(addr, len)) return -1;
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-    int rc = vma_cut(us, addr, addr + len);
+    int rc = vma_close(us, addr, addr + len);
     rw_write_unlock_irq(&us->vm_lock, f);
-    if (rc == 0) vm_release(us, addr, addr + len);
+    if (rc == 0) vm_release_free(us, addr, addr + len);
     return rc;
 }
 
@@ -796,10 +826,10 @@ int uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) 
     uint64_t len = (uint64_t)n * 4096u;
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
     uint64_t* pte = vm_pte(us, addr, 0, NULL);
-    int ok = pte && (*pte & P_DEV) && (*pte & ADDR_MASK) == (frame0 & ADDR_MASK) && vma_cut(us, addr, addr + len) == 0;
+    int ok = pte && (*pte & P_DEV) && (*pte & ADDR_MASK) == (frame0 & ADDR_MASK) && vma_close(us, addr, addr + len) == 0;
     rw_write_unlock_irq(&us->vm_lock, f);
     if (!ok) return -1;
-    vm_release(us, addr, addr + len);
+    vm_release_free(us, addr, addr + len);
     return 0;
 }
 

@@ -218,8 +218,8 @@ void task_smp_tick(void);
  * 0 woken, 1 the timeout passed, 2 only let go (every PARK_SLICE_MS: the
  * caller looks at the word again and parks again), -1 not here (the boot
  * core sleeps it instead). */
-int  task_park(volatile int* addr, volatile int* word, int expected, int timeout_ms);   /* (word: addr as the kernel reaches it) */
-int  task_unpark(volatile int* addr, int count);   /* how many it woke */
+int  task_park(volatile int* addr, volatile int* word, int proc, int expected, int timeout_ms);   /* (word: addr as the kernel reaches it) */
+int  task_unpark(volatile int* addr, int proc, int count);   /* how many of the process it woke (others' at the same address wake too, uncounted) */
 int  task_parked(int pid);
 int  task_ap_yield(void);   /* sched_yield on another core: behind the waiting threads, if any (1) */
 /* Park app cores with their task contexts saved before platform suspend. */

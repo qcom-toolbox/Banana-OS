@@ -23,6 +23,7 @@ extern "C" [[gnu::visibility("hidden")]] int __banana_thread_create_raw(int (*fn
 namespace {
 
 constexpr size_t default_stack = 2 * 1024 * 1024;
+constexpr size_t page = 4096;
 
 // what PrepareStack leaves on the new stack's top, in this order upwards
 struct StartWords {
@@ -73,6 +74,7 @@ int raw_main(void *p) {
 extern "C" [[gnu::visibility("hidden")]] int __banana_thread_create(int (*fn)(void *), void *arg) {
 	if (!fn)
 		return __banana_thread_create_raw(nullptr, arg);
+	mlibc::free_gone_threads();             // (the system has a place for so many threads)
 	auto r = static_cast<RawStart *>(getAllocator().allocate(sizeof(RawStart)));
 	if (!r)
 		return -1;
@@ -89,15 +91,20 @@ namespace mlibc {
 
 int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void *tcb,
 		size_t *stack_size, size_t *guard_size, void **stack_base) {
-	*guard_size = 0;
 	if (!*stack_size)
 		*stack_size = default_stack;
 	if (!*stack) {
-		void *p = __banana->vm_map(nullptr, *stack_size, BANANA_PROT_READ | BANANA_PROT_WRITE, 0);
+		*stack_size = (*stack_size + page - 1) & ~(page - 1);
+		*guard_size = (*guard_size + page - 1) & ~(page - 1);
+		auto p = static_cast<char *>(__banana->vm_map(nullptr, *guard_size + *stack_size,
+				BANANA_PROT_READ | BANANA_PROT_WRITE, 0));
 		if (!p)
-			return ENOMEM;
-		*stack_base = p;
+			return EAGAIN;
+		if (*guard_size)
+			__banana->vm_protect(p, *guard_size, 0);
+		*stack_base = p + *guard_size;
 	} else {
+		*guard_size = 0;
 		*stack_base = *stack;
 	}
 	uintptr_t top = (reinterpret_cast<uintptr_t>(*stack_base) + *stack_size) & ~uintptr_t(15);
@@ -130,9 +137,17 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 	int id = __banana->thread_start(thread_main, w, w->base, size);
 	if (id < 0)
 		return EAGAIN;
-	// mlibc joins through the thread's own memory (didExit), not the system
-	__banana->thread_detach(id);
 	*pid_out = tid_of(id);
+	return 0;
+}
+
+// mlibc joins through the thread's own memory (didExit); the system's
+// thread_join says when the thread really left its stack
+int Sysdeps<ThreadGone>::operator()(pid_t tid, void *stack_base, size_t stack_size, size_t guard_size) {
+	if (tid)
+		__banana->thread_join(tid & 511);
+	if (stack_base)
+		__banana->vm_unmap(static_cast<char *>(stack_base) - guard_size, guard_size + stack_size);
 	return 0;
 }
 

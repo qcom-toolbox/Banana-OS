@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A second `browser URL` opens a tab in the browser that is already open** (64-bit), as on other systems, instead of a second browser with its own memory. What a crash or a reboot leaves in `/tmp` does not keep it from starting.
+- **Programs with several threads no longer crash at random** (64-bit): memory one thread gave back while another asked for some could be handed out before it was really free, and what was written there was lost. And a Unix program that starts threads again and again no longer keeps the memory of those that ended.
+- **Programs made of several processes with threads (the browser) wait less** (64-bit): a thread that was to go on could stay asleep for 10 ms, because another process's was woken in its place.
 - **What a program writes to a file through `mmap(MAP_SHARED)` reaches the
   file** (64-bit): it was lost without a word. Other programs that map or read
   the file see it at once.

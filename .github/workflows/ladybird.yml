@@ -1,12 +1,14 @@
 name: Ladybird
-# The Ladybird browser for the image (ports/ladybird): its libraries
-# (build-deps.sh: vcpkg), its programs (build-ladybird.sh) and the folder
-# the image takes (stage.sh): the artifact `ladybird-stage` (a tar - the
-# programs keep their modes), which build-iso.yml gives make as LADYBIRD_DIR.
+# The Ladybird browser for the image (ports/ladybird): mlibc, the C library
+# it is built with (ports/mlibc), its libraries (build-deps.sh: vcpkg), its
+# programs (build-ladybird.sh) and the folder the image takes (stage.sh): the
+# artifact `ladybird-stage` (a tar - the programs keep their modes), which
+# build-iso.yml gives make as LADYBIRD_DIR.
 # From nothing it is hours, so every part is kept: the staged folder itself
 # (nothing it is built from changed: nothing is built), else vcpkg's built
 # packages and the compiler's objects (ccache) - saved even when the job
-# fails or runs out of time, so that the next run goes on from there.
+# fails or runs out of time, so that the next run goes on from there. (The
+# caches' v2: v1's have objects built with the SDK's C library.)
 # A build that fails or takes too long does not fail the job: no artifact -
 # the image is made without Ladybird (the kernel's browser alone), as before.
 on:
@@ -17,7 +19,7 @@ permissions:
 jobs:
   ladybird:
     runs-on: ubuntu-latest
-    # (Debian's gcc 14: banana-c++ links the build machine's libstdc++; the
+    # (Debian's gcc 14: banana-mlibc-c++ links the build machine's libstdc++; the
     # host's / mounted to make room - the build takes ~15 GB)
     container:
       image: debian:trixie
@@ -34,8 +36,8 @@ jobs:
         id: key
         shell: bash
         run: |
-          echo "stage=ladybird-stage-v1-${{ hashFiles('ports/ladybird/**', 'ports/libjs/sources.json', 'ports/libjs/prepare_source.py', 'ports/libjs/rust-toolchain.toml', 'sdk/lib/**', 'sdk/include/**', 'sdk/tools/**', 'ports/llvm/*.c', 'ports/llvm/include/**') }}" >> "$GITHUB_OUTPUT"
-          echo "deps=${{ hashFiles('ports/ladybird/vcpkg/**', 'ports/ladybird/build-deps.sh', 'sdk/lib/**', 'sdk/include/**', 'sdk/tools/**', 'ports/llvm/*.c', 'ports/llvm/include/**') }}" >> "$GITHUB_OUTPUT"
+          echo "stage=ladybird-stage-v2-${{ hashFiles('ports/ladybird/**', 'ports/libjs/sources.json', 'ports/libjs/prepare_source.py', 'ports/libjs/rust-toolchain.toml', 'ports/mlibc/mlibc.patch', 'ports/mlibc/sysdeps/**', 'ports/mlibc/cxx/**', 'ports/mlibc/extra/**', 'ports/mlibc/tools/**', 'ports/mlibc/build.sh', 'ports/mlibc/banana*', 'abi/syscalls.list', 'sdk/include/banana*.h', 'sdk/lib/banana.c') }}" >> "$GITHUB_OUTPUT"
+          echo "deps=${{ hashFiles('ports/ladybird/vcpkg/**', 'ports/ladybird/build-deps.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/sysdeps/**', 'ports/mlibc/cxx/**', 'ports/mlibc/extra/**', 'ports/mlibc/tools/**', 'ports/mlibc/build.sh', 'ports/mlibc/banana*', 'abi/syscalls.list', 'sdk/include/banana*.h', 'sdk/lib/banana.c') }}" >> "$GITHUB_OUTPUT"
       - name: The staged folder, when nothing it is made from changed
         id: stage
         uses: actions/cache/restore@v4
@@ -54,7 +56,7 @@ jobs:
           apt-get update -qq
           apt-get install -y --no-install-recommends ca-certificates curl git g++ make binutils nasm cmake \
             ninja-build python3 pkg-config gperf perl autoconf autoconf-archive automake libtool autopoint \
-            bison flex zip unzip tar xz-utils ccache file texinfo gettext
+            bison flex zip unzip tar xz-utils ccache file texinfo gettext patch meson linux-libc-dev
       - name: Install Rust
         if: steps.stage.outputs.cache-hit != 'true'
         shell: bash
@@ -70,18 +72,23 @@ jobs:
           path: ports/libjs/src
           key: libjs-sources-${{ hashFiles('ports/libjs/sources.json') }}
 
+      - name: mlibc (ports/mlibc/build.sh)
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: ports/mlibc/build.sh
       - name: vcpkg's packages (an older set is a start - vcpkg rebuilds what changed)
         if: steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: /github/home/.cache/vcpkg/archives
-          key: ladybird-vcpkg-v1-${{ steps.key.outputs.deps }}
-          restore-keys: ladybird-vcpkg-v1-
+          key: ladybird-vcpkg-v2-${{ steps.key.outputs.deps }}
+          restore-keys: ladybird-vcpkg-v2-
       - name: The libraries (build-deps.sh)
         id: deps
         if: steps.stage.outputs.cache-hit != 'true'
         continue-on-error: true
-        timeout-minutes: 200
+        # (this, the programs' 130 and ~20 for the rest: under the job's 350,
+        # so that a step out of time still has its cache kept)
+        timeout-minutes: 195
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           JOBS=$(nproc) sh ports/ladybird/build-deps.sh
@@ -90,15 +97,15 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /github/home/.cache/vcpkg/archives
-          key: ladybird-vcpkg-v1-${{ steps.key.outputs.deps }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ladybird-vcpkg-v2-${{ steps.key.outputs.deps }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: The compiler's objects (ccache)
         if: steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: /github/home/.ccache
-          key: ladybird-ccache-v1-${{ github.run_id }}
-          restore-keys: ladybird-ccache-v1-
+          key: ladybird-ccache-v2-${{ github.run_id }}
+          restore-keys: ladybird-ccache-v2-
       - name: The programs (build-ladybird.sh)
         id: programs
         if: steps.stage.outputs.cache-hit != 'true' && steps.deps.outcome == 'success'
@@ -113,7 +120,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /github/home/.ccache
-          key: ladybird-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ladybird-ccache-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: The image's folder (stage.sh)
         id: staged
         if: steps.stage.outputs.cache-hit != 'true' && steps.programs.outcome == 'success'

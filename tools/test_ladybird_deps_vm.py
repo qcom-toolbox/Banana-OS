@@ -54,7 +54,7 @@ def main():
 
     target = build(out / 'banana', [
         '-DCMAKE_TOOLCHAIN_FILE=' + str(Path(a.vcpkg) / 'scripts/buildsystems/vcpkg.cmake'),
-        '-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=' + str(ROOT / 'sdk/tools/banana-toolchain.cmake'),
+        '-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=' + str(ROOT / 'ports/mlibc/tools/mlibc-toolchain.cmake'),
         '-DVCPKG_TARGET_TRIPLET=x64-banana', '-DVCPKG_INSTALLED_DIR=' + a.deps,
         '-DVCPKG_MANIFEST_MODE=OFF', '-DPKG_CONFIG_EXECUTABLE=' + (shutil.which('pkg-config') or 'pkg-config')])
     expected = EXPECTED

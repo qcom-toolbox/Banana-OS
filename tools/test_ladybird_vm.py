@@ -15,6 +15,11 @@ image's /system), or with --ladybird a build of it fetched into the VM:
    it (the screen, by QEMU's screendump, checked at each step);
  - about:history in the window: the browser process answers the page, which
    lists the two pages visited (it no longer stays at "Loading history...");
+ - a second `ladybird URL` hands its address to the browser that runs: a tab
+   there, exit code 0, no second set of processes. What a browser that was
+   killed left behind (its number, its socket) does not keep the next from
+   starting, nor does a Ladybird.pid that names another program by now, which
+   goes on;
  - numbers: the time to the page's text; the time from the command to the
    window showing the page's title, against the kernel's browser (the same
    page, the same machine); the memory the browser takes.
@@ -170,6 +175,11 @@ def main():
     # (`browser` - the shell's command - starts the app and returns; the build's ladybird runs in the background)
     launch = (f's={US}; browser {url}/page1.html; ' if not a.ladybird else
               f's={US}; ({lb} {url}/page1.html > /tmp/lb.log 2>&1; echo "window-rc $?" >> /tmp/lb.log) & ')
+    # page TITLE: waits (4 minutes at most) for a window with it; us: since $s
+    def until(name):
+        return (f'{name}() {{ until grep -q "^win .* $1 - Ladybird$" /proc/sysload || [ $(( {US} - s )) -gt 240000000 ]; '
+                f'do sleep 0.5; done; us=$(( {US} - s )); }}; ')
+
     cmds = fetch + [
         'echo "mem0 $(free -m | sed -n 2p)"',
         # headless: text, then the page painted
@@ -241,6 +251,20 @@ def main():
         f'do sleep 0.5; done; echo "media-us $(( {US} - s ))"; grep "^win .* Ladybird$" /proc/sysload | sed "s/^/media-title: /"',
         'echo SHOT-video', 'sleep 3', 'echo "media-procs $(ps -e | grep -c "ladybird-\\(audio\\|media\\|video\\)")"',
         'cat /tmp/lb.log',
+        # a second start: a tab in the browser that runs. (lbs: the browser processes, without their helpers)
+        'RUN=$(ls -d /tmp/ladybird-$(id -u)/Ladybird/Profiles/* | head -n 1); '
+        'lbs() { for p in /proc/[0-9]*; do read -r n < $p/comm 2>/dev/null && [ "$n" = ladybird ] && echo ${p#/proc/}; done; }',
+        'state() { echo "$(lbs | wc -l) browsers $(grep -c "^win .* - Ladybird$" /proc/sysload) windows, its number $([ "$(cat $RUN/Ladybird.pid)" = "$(lbs)" ] && echo right || echo wrong)"; }',
+        until('page') + f's={US}; timeout 200 {lb} {url}/page2.html; echo "second-rc $?"; '
+        'page "Second page"; echo "second-us $us, $(state)"',
+        # killed, and started again at once
+        f'kill -9 $(lbs); s={US}; ({lb} {url}/page1.html > /tmp/lb2.log 2>&1 &) ; page "Banana test"; echo "killed-us $us, $(state)"',
+        # killed, and its number another program's
+        'kill -9 $(lbs); sleep 3; sleep 5000 & O=$!; echo -n $O > $RUN/Ladybird.pid; ls -l $RUN; '
+        f's={US}; ({lb} {url}/page2.html >> /tmp/lb2.log 2>&1 &) ; page "Second page"; echo "reused-us $us, $(state)"; '
+        'kill -0 $O && echo "reused: it goes on"; kill $O',
+        f's={US}; timeout 200 {lb} {url}/page1.html; echo "third-rc $?"; page "Banana test"; echo "third-us $us, $(state)"',
+        'sed "s/^/lb2: /" /tmp/lb2.log',
     ]
     args = [sys.executable, str(ROOT / 'tools/serialtest.py'), '--log', str(log), '--boot-timeout', '900',
             '--timeout', '400']
@@ -383,6 +407,18 @@ def main():
     red = video is not None and any(near(pixel(video, x, y), (0xff, 0x00, 0x00), 40) for x in range(40, 300, 20) for y in range(120, 280, 20))
     check(f'media: the video played (its title: {titles[-1] if titles else "?"}), its picture red on the screen',
           bool(titles) and titles[-1].startswith('played 160x120') and red)
+
+    # a second start, and what a browser that is gone left behind
+    def handed(name, what):
+        m = re.search(name + r'-us (\d+), (\d+) browsers (\d+) windows, its number (\w+)', text)
+        ok = m is not None and int(m.group(1)) < 240000000 and m.groups()[1:] == ('1', '1', 'right')
+        check(f'{what} ({m.group(0) if m else "?"})', ok and (name == 'killed' or name == 'reused' or num(name + r'-rc (\d+)') == 0))
+    handed('second', 'second start: its page a tab of the browser that runs, exit code 0')
+    handed('killed', 'started again after kill -9')
+    handed('reused', 'started again, Ladybird.pid naming another program')
+    check('... which was not touched', '\nreused: it goes on' in text)
+    handed('third', 'second start after that')
+    check('... each time the profile\'s browser, not one on its own', '\nlb2: ladybird: ' not in text and '\nlb2: ' in text)
 
     mem0 = re.search(r'mem0 Mem:\s+\d+\s+(\d+)', text)
     mem1 = re.search(r'mem1 Mem:\s+\d+\s+(\d+)', text)

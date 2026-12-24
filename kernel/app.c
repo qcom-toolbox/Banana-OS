@@ -4883,12 +4883,16 @@ static volatile int* wait_key(app_proc_t* p, volatile int* addr) {
     return addr;
 }
 
-#define WAITERS 256
-static struct { volatile int* addr; int pid; } g_waiters[WAITERS];
+/* whose wait it is, for a_wake's count: the process's - or, on a word in memory
+ * they share, anybody's */
+#define IN_SHARED (-2)
 
-static int waiter_add(volatile int* addr) {
+#define WAITERS 256
+static struct { volatile int* addr; int pid, proc; } g_waiters[WAITERS];
+
+static int waiter_add(volatile int* addr, int proc) {
     for (int i = 0; i < WAITERS; i++)
-        if (!g_waiters[i].addr) { g_waiters[i].addr = addr; g_waiters[i].pid = task_current_pid(); return i; }
+        if (!g_waiters[i].addr) { g_waiters[i].addr = addr; g_waiters[i].pid = task_current_pid(); g_waiters[i].proc = proc; return i; }
     return -1;
 }
 
@@ -4915,24 +4919,31 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
             int32_t left = (int32_t)(end - timer_ms());
             if (left < (int32_t)nap) nap = left > 0 ? (uint32_t)left : 1;
         }
-        int slot = waiter_add(key);
+        int slot = waiter_add(key, key == addr ? p->id : IN_SHARED);
         task_sleep_if(addr, expected, slot >= 0 ? nap : 1);
         if (slot >= 0) g_waiters[slot].addr = NULL;
     }
 }
 
+/* (the programs' addresses are the same in every process: one woken in
+ * another - it looks at its own word there and sleeps on - is not one of the count.
+ * The browser's processes took each other's wakes, and the thread meant
+ * slept until its nap was over) */
 static int a_wake(volatile int* addr, int count) {
-    int n = 0;
     app_proc_t* p = cur();
-    if (p) addr = wait_key(p, addr);
+    int n = 0, me = p ? p->id : -1;
+    if (p) {
+        volatile int* key = wait_key(p, addr);
+        if (key != addr) { addr = key; me = IN_SHARED; }
+    }
     __sync_synchronize();                   /* (the caller's change to the word first: task_sleep_if) */
     for (int i = 0; i < WAITERS; i++) {
         if (g_waiters[i].addr != addr) continue;
         task_wake(g_waiters[i].pid);
-        if (++n >= count && count > 0) return n;
+        if (g_waiters[i].proc == me && ++n >= count && count > 0) return n;
     }
     /* and the ones parked on other cores (task_park) */
-    return n + task_unpark(addr, count > 0 ? count - n : 0);
+    return n + task_unpark(addr, me, count > 0 ? count - n : 0);
 }
 
 /* kernel/idt.c, on every hardware interrupt: if it came while an app's
@@ -5733,7 +5744,7 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         /* it sleeps here, on this core (a signal for it: the boot core
          * delivers that first) */
         if (sig_waiting(p)) return 0;
-        int rc = task_park(shared ? w : (volatile int*)(uintptr_t)a[0], w, (int)a[1], left);
+        int rc = task_park(shared ? w : (volatile int*)(uintptr_t)a[0], w, shared ? IN_SHARED : p->id, (int)a[1], left);
         if (rc < 0) return 0;
         if (rc == 1 && to > 0 && !timer_passed(end)) continue;   /* (timed out by the tick: the rest) */
         if (rc != 2) { r->rax = (uint64_t)rc; return 1; }

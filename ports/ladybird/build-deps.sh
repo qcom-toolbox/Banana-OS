@@ -1,10 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
 # build-deps.sh - the libraries the Ladybird browser processes need, built for
-# Banana OS (64-bit) with vcpkg: static, with the SDK's banana-cc and
-# banana-c++ (triplet x64-banana). The versions are Ladybird's own (its
-# vcpkg.json's baseline and overrides; vcpkg/vcpkg.json here lists which).
+# Banana OS (64-bit) with vcpkg: static, with mlibc as the C library
+# (ports/mlibc/tools/banana-mlibc-cc and -c++; triplet x64-banana). The
+# versions are Ladybird's own (its vcpkg.json's baseline and overrides;
+# vcpkg/vcpkg.json here lists which).
 #
+#   ports/mlibc/build.sh           (first: the C library)
 #   ports/ladybird/build-deps.sh
 #
 # Environment: VCPKG_ROOT (a vcpkg checkout; default: build/vcpkg, cloned at
@@ -22,6 +24,7 @@ for tool in git cmake ninja nasm gperf pkg-config perl python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ladybird deps: install $tool" >&2; exit 1; }
 done
 command -v cargo >/dev/null 2>&1 || PATH=$HOME/.cargo/bin:$PATH
+[ -f "$ROOT/ports/mlibc/build/sysroot/lib/libc.a" ] || { echo "ladybird deps: no mlibc (run ports/mlibc/build.sh)" >&2; exit 1; }
 [ -d "$LB" ] || python3 "$ROOT/ports/libjs/prepare_source.py"
 BASELINE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["builtin-baseline"])' "$HERE/vcpkg/vcpkg.json")
 if [ -z "${VCPKG_ROOT:-}" ]; then

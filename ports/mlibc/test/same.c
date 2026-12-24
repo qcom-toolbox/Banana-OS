@@ -789,6 +789,15 @@ static int old_system(void) {
 	puts("old system");
 	return 1;
 }
+/* a release up to this one: /proc/version has its number ("dev" for an image of one's own) */
+static int old_build(int last) {
+	char s[256] = "", *b; int n;
+	FILE *f = fopen("/proc/version", "r");
+	if (f) { if (!fgets(s, sizeof(s), f)) *s = 0; fclose(f); }
+	if (!(b = strstr(s, "(build ")) || sscanf(b + 7, "%d", &n) != 1 || n > last) return 0;
+	puts("old system");
+	return 1;
+}
 #define Y(x) (errno = 0, printf(" " #x "=%s", why((long)(x))))
 static void lay_out(void) { system("cd /tmp && rm -rf same.d && mkdir same.d && cd same.d && mkdir d && echo hi > f && ln -s f l && ln -s nowhere dang && ln -s d dl && ln -s loop loop"); chdir("/tmp/same.d"); }
 static void do_paths(void) {
@@ -1043,12 +1052,115 @@ static void do_nosock(void) {
 	for (int i = 0; i < 3; i++) { printf("no socket %d:", i); E(getsockopt(t[i], SOL_SOCKET, SO_TYPE, &v, &l)); E(setsockopt(t[i], SOL_SOCKET, SO_REUSEADDR, &v, l)); E(getsockname(t[i], (void *)&a, &n)); E(getpeername(t[i], (void *)&a, &n)); puts(""); }
 	close(f);
 #undef E
+	/* the file of a named socket: fchmod() before bind() says its mode */
+	for (int i = 0; i < 2; i++) {
+		struct sockaddr_un u = { .sun_family = AF_UNIX, .sun_path = "/tmp/same.sock" }; struct stat st = { 0 };
+		int s = socket(AF_UNIX, SOCK_STREAM, 0); mode_t old = umask(022);
+		unlink(u.sun_path);
+		int c = i ? fchmod(s, 0600) : 0, b = bind(s, (void *)&u, sizeof(u));
+		stat(u.sun_path, &st); umask(old);
+		printf("socket file%s: %d %d %o\n", i ? ", fchmod 600" : "", c, b, (unsigned)st.st_mode);
+		close(s); unlink(u.sun_path);
+	}
 }
 #undef Y
+/* threads: their stacks, that ended ones give theirs back, more of them than
+ * the system starts, and memory mapped and unmapped by several at once (each
+ * must keep what it wrote, and get fresh pages) */
+static int stack_ok(size_t want, size_t guard) {
+	pthread_attr_t a; void *base = NULL; size_t n = 0, g = 0; char here;
+	if (pthread_getattr_np(pthread_self(), &a)) return -1;
+	pthread_attr_getstack(&a, &base, &n); pthread_attr_getguardsize(&a, &g); pthread_attr_destroy(&a);
+	return (want ? n == want : n >= 1 << 20) && g == guard && &here >= (char *)base && &here < (char *)base + n;
+}
+static volatile int go_on, running;
+static void *th_stack(void *a) { return (void *)(long)stack_ok((size_t)a, 4096); }
+static void *th_here(void *a) { char c; (void)a; return (void *)((uintptr_t)&c & ~(uintptr_t)4095); }
+static void *th_wait(void *a) { __sync_fetch_and_add(&running, 1); while (!go_on) usleep(1000); return a; }
+static void *th_start(void *a) {
+	for (int i = 0; i < 200; i++) {
+		pthread_t t;
+		if (pthread_create(&t, NULL, th_here, NULL)) { usleep(1000); i--; continue; }
+		if (i & 1) pthread_detach(t); else pthread_join(t, NULL);
+	}
+	return a;
+}
+static void *th_map(void *a) {
+	unsigned r = (unsigned)(uintptr_t)a * 7919u + 1; long bad = 0;
+	for (int k = 0; k < 1500; k++) {
+		r = r * 1103515245u + 12345u;
+		size_t n = ((r >> 8) % 60 + 1) * 512;
+		unsigned long *p = mmap(NULL, n * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p == MAP_FAILED) { bad++; continue; }
+		for (size_t i = 0; i < n; i += 512) bad += p[i] != 0;
+		for (size_t i = 0; i < n; i += 64) p[i] = r + i;
+		for (size_t i = 0; i < n; i += 64) bad += p[i] != r + i;
+		munmap(p, n * 8);
+	}
+	return (void *)bad;
+}
+/* two threads that hand a turn to and fro, in several processes with the same
+ * addresses: one's wake must not go to another's thread (ms for all) */
+static pthread_mutex_t tm_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tm_cond[2] = { PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static int tm_turn;
+static void *th_turns(void *a) {
+	int me = (int)(long)a;
+	for (int i = 0; i < 400; i++) {
+		pthread_mutex_lock(&tm_lock);
+		while (tm_turn != me) pthread_cond_wait(&tm_cond[me], &tm_lock);
+		tm_turn = !me; pthread_cond_signal(&tm_cond[!me]);
+		pthread_mutex_unlock(&tm_lock);
+	}
+	return NULL;
+}
+static long turns_in(int processes) {
+	struct timespec a, b; pthread_t t; int k;
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	for (int i = 0; i < processes; i++) if (!fork()) { pthread_create(&t, NULL, th_turns, (void *)1l); th_turns(NULL); pthread_join(t, NULL); _exit(0); }
+	while (wait(&k) > 0) ;
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	return (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+}
+static void do_threads(void) {
+	if (old_system() || old_build(592)) return;             /* (memory given back by one thread, given to another too early) */
+	static pthread_t t[300]; void *r; int n, k, wrong = 0;
+	pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);
+	pthread_create(&t[0], &a, th_stack, (void *)(8l << 20)); pthread_join(t[0], &r); pthread_attr_destroy(&a);
+	printf("stacks: %d %d\n", stack_ok(0, 0), (int)(long)r);
+	/* (a stack of the program's own: free to go once the thread is joined) */
+	for (n = 0; n < 200; n++) {
+		void *own = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		pthread_attr_init(&a); pthread_attr_setstack(&a, own, 1 << 16);
+		k = pthread_create(&t[0], &a, th_here, NULL); pthread_attr_destroy(&a);
+		if (k) break;
+		pthread_join(t[0], &r); munmap(own, 1 << 16); wrong += (char *)r < (char *)own || (char *)r >= (char *)own + (1 << 16);
+	}
+	printf("own stacks: %d, wrong %d\n", n, wrong);
+	void *seen[100]; for (n = k = 0; k < 100; k++) {
+		int i = 0; pthread_create(&t[0], NULL, th_here, NULL); pthread_join(t[0], &r);
+		while (i < n && seen[i] != r) i++;
+		if (i == n) seen[n++] = r;
+	}
+	printf("used again: %d\n", n < 10);
+	for (n = 0; n < 300 && !(k = pthread_create(&t[n], NULL, th_wait, (void *)(long)n)); n++) { }
+	go_on = 1; for (int i = 0; i < n; i++) { pthread_join(t[i], &r); wrong += r != (void *)(long)i; }
+	printf("many: %d %d, all ran: %d, wrong %d\n", n >= 60, k == 0 || k == EAGAIN, running == n, wrong);
+	for (int i = 0; i < 6; i++) pthread_create(&t[i], NULL, th_start, &t[i]);
+	for (n = 0; n < 6; n++) { pthread_join(t[n], &r); wrong += r != &t[n]; }
+	printf("started by threads: wrong %d\n", wrong);
+	pid_t p = fork(); if (!p) { th_start(NULL); _exit(7); }
+	waitpid(p, &k, 0); printf("in a fork's child: %d\n", WEXITSTATUS(k));
+	for (int i = 0; i < 6; i++) pthread_create(&t[i], NULL, th_map, (void *)(long)(i + 1));
+	long bad = 0; for (int i = 0; i < 6; i++) { pthread_join(t[i], &r); bad += (long)r; }
+	printf("mapped at once: %ld wrong\n", bad);
+	fflush(stdout); long ms = turns_in(4); printf("turns in four processes: in time %d\n", ms < 4000);
+	if (ms >= 4000) fprintf(stderr, "(%ld ms)\n", ms);
+}
 
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads),
 };
 
 /* same [PART...]: these parts, or all */

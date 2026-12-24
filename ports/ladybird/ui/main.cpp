@@ -32,6 +32,9 @@
 
 namespace Banana {
 
+// (set for a ladybird that takes no notice of one that runs already)
+static constexpr char const* on_its_own = "LADYBIRD_ON_ITS_OWN";
+
 class Application final : public WebView::Application {
     WEB_VIEW_APPLICATION(Application)
 
@@ -41,9 +44,10 @@ public:
     {
     }
 
-    // A second ladybird hands its URLs to the first over a named local socket, which Banana OS does not have yet
-    // (only socket pairs): each runs on its own.
-    virtual bool should_coordinate_browser_process() const override { return false; }
+    // A second ladybird hands its URLs to the first over a named local socket (LibWebView's BrowserProcess: its
+    // Ladybird.pid, Ladybird.socket and startup.lock in the profile's runtime folder), unless that did not work:
+    // start_on_its_own() below.
+    virtual bool should_coordinate_browser_process() const override { return !getenv(on_its_own); }
 
     // (a download goes to ~/Downloads: made if it is not there - else every download failed, "no download folder")
     virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override
@@ -104,43 +108,45 @@ private:
     }
 };
 
-// The environment the browser and its helpers (which inherit it) need on Banana OS.
-// The running browser's PID file and socket (LibWebView's BrowserProcess: Ladybird.pid, its .ui, Ladybird.socket)
-// stay in the runtime folder when it does not end by itself - a reboot, a crash. An installed Banana OS keeps /tmp,
-// and its processes get the same numbers again at every boot: the PID in the file was then a running process again,
-// often this one, and its socket answered nothing. Ladybird took that for a browser it could not reach and exited
-// at once, every time, until the folder was deleted. A PID that is not another Ladybird running now is a browser
-// that is gone: its files go.
-static void remove_files_of_a_browser_that_is_gone()
+// What the running browser does with the URLs of a second ladybird.
+static void take_urls_of_later_starts(Application& app, Core::AnonymousBuffer theme)
 {
-    auto const* runtime = getenv("XDG_RUNTIME_DIR");
-    if (!runtime)
-        return;
-    auto pid_path = ByteString::formatted("{}/Ladybird.pid", runtime);
-    FILE* file = fopen(pid_path.characters(), "r");
-    if (!file)
-        return;
-    long pid = 0;
-    if (fscanf(file, "%ld", &pid) != 1)
-        pid = 0;
-    fclose(file);
-    if (pid > 0 && pid != getpid()) {
-        char name[64] = {};
-        auto comm_path = ByteString::formatted("/proc/{}/comm", pid);
-        if (FILE* comm = fopen(comm_path.characters(), "r")) {
-            if (!fgets(name, sizeof(name), comm))
-                name[0] = 0;
-            fclose(comm);
+    auto open = [](BrowserWindow& window, Vector<URL::URL> const& urls) {
+        // (a new tab goes next to the tab shown: the first is shown, the others then the last one first)
+        for (size_t i = 0; i < urls.size(); ++i) {
+            if (auto tab = window.new_tab(urls[i == 0 ? 0 : urls.size() - i], i == 0); tab.is_error())
+                warnln("ladybird: no tab for {}: {}", urls[i], tab.error());
         }
-        name[strcspn(name, "\n")] = 0;
-        if (!strcmp(name, "ladybird"))
-            return;
-    }
-    unlink(ByteString::formatted("{}.ui", pid_path).characters());
-    unlink(pid_path.characters());
-    unlink(ByteString::formatted("{}/Ladybird.socket", runtime).characters());
+        window.raise();
+    };
+    auto open_window = [open, theme](Vector<URL::URL> const& urls) {
+        if (auto window = BrowserWindow::create(theme, 900, 650); !window.is_error())
+            open(*window.value(), urls);
+    };
+    app.browser_process().on_new_tab = [open, open_window](auto const& urls) {
+        if (auto* window = BrowserWindow::last_active())
+            open(*window, urls);
+        else
+            open_window(urls);
+    };
+    app.browser_process().on_new_window = [open_window](auto const& urls, WebView::IsPrivate) { open_window(urls); };
 }
 
+// The browser that runs already did not take the URLs (it hangs), or it could not be found out whether there is one:
+// nothing of that may keep the user from a browser. An installed Banana OS keeps /tmp, so what a crash or a reboot
+// left there once ended every ladybird at once, until the folder was deleted. This one starts again as a browser of
+// its own then, beside the other.
+static void start_on_its_own(Main::Arguments const& arguments)
+{
+    if (getenv(on_its_own))
+        return;
+    setenv(on_its_own, "1", 1);
+    if (auto executable = Core::System::current_executable_path(); !executable.is_error())
+        execv(executable.value().characters(), arguments.argv);
+    warnln("ladybird: could not start again: {}", strerror(errno));
+}
+
+// The environment the browser and its helpers (which inherit it) need on Banana OS.
 static void prepare_environment()
 {
     // Fonts: Banana's are built into the kernel, so the ones in share/Lagom/fonts, through the fontconfig
@@ -176,7 +182,6 @@ static void prepare_environment()
         mkdir(cache.characters(), 0700);
         setenv("XDG_CACHE_HOME", cache.characters(), 1);
     }
-    remove_files_of_a_browser_that_is_gone();
 }
 
 }
@@ -192,7 +197,22 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     }
 
     Banana::prepare_environment();
-    auto app = TRY(Banana::Application::create(arguments, OptionalNone {}));
+    auto app_or_error = Banana::Application::create(arguments, OptionalNone {});
+    if (app_or_error.is_error()) {
+        warnln("ladybird: {}", app_or_error.error());
+        Banana::start_on_its_own(arguments);
+        return app_or_error.release_error();
+    }
+    auto app = app_or_error.release_value();
+    if (app->browser_is_unresponsive()) {
+        warnln("ladybird: the browser that runs already does not answer: another one starts");
+        Banana::start_on_its_own(arguments);
+        return WebView::BrowserProcess::unresponsive_browser_exit_status;
+    }
+    if (app->should_exit_after_profile_coordination()) {
+        outln("Opening in the browser that runs already");
+        return 0;
+    }
     // (about:history and about:version: the browser process answers them)
     Banana::install_web_ui_pages(MUST(String::join(' ', arguments.strings)));
 
@@ -202,6 +222,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
+    Banana::take_urls_of_later_starts(*app, theme);
     auto* window = TRY(Banana::BrowserWindow::create(move(theme), options.window_width, options.window_height));
     // Each URL given is a tab, the last one shown. (On the first run Ladybird puts its welcome page before them: it
     // is shown only when none was given, rather than start a render process for a tab in the background.)

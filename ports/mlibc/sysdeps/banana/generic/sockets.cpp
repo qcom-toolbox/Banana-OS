@@ -47,12 +47,28 @@ size_t iov_total(const struct msghdr *h) {
 
 mode_t __banana_umask();        // (files.cpp)
 
+// the mode fchmod() gave a socket (+ 1; 0: none): that of the file bind()
+// makes of it, as on Linux - what a program that wants its socket for itself
+// alone does before bind()
+static uint16_t g_sock_mode[256];
+
+int __banana_sock_chmod(int fd, mode_t mode) {
+	banana_fdinfo_t fi;
+	if (fd < 0 || fd >= 256 || !BANANA_HAS(__banana, fd_info) || __banana->fd_info(fd, &fi) != 0 ||
+	    !(fi.is_sock || fi.type == BANANA_FD_SOCK))
+		return EBADF;
+	g_sock_mode[fd] = (uint16_t)((mode & 07777) + 1);
+	return 0;
+}
+
 namespace mlibc {
 
 int Sysdeps<Socket>::operator()(int family, int type, int protocol, int *fd) {
 	int r = __banana->sock_open(family, type, protocol);
 	if (r < 0)
 		return err(r, EAFNOSUPPORT);
+	if (r < 256)
+		g_sock_mode[r] = 0;
 	*fd = r;
 	return 0;
 }
@@ -79,7 +95,7 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t
 		char path[sizeof(sockaddr_un::sun_path) + 1] = {};
 		memcpy(path, reinterpret_cast<const char *>(addr_ptr) + head, addr_length - head);
 		if (path[0] && BANANA_HAS(__banana, fs_chmod))
-			__banana->fs_chmod(path, 0777 & ~__banana_umask());
+			__banana->fs_chmod(path, (fd < 256 && g_sock_mode[fd] ? g_sock_mode[fd] - 1 : 0777) & ~__banana_umask());
 	}
 	return 0;
 }

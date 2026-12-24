@@ -1,10 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
 # build-ladybird.sh - Ladybird's browser processes (ladybird-render, -net,
-# -image and the other helpers) for Banana OS (64-bit): static programs built
-# with the SDK's banana-c++, against the libraries build-deps.sh made.
+# -image and the other helpers) for Banana OS (64-bit): built with mlibc
+# (ports/mlibc/tools/banana-mlibc-c++), against the libraries build-deps.sh
+# made. All of it is in the programs but the C library: that is the system's,
+# /lib/libc.so (with a libc of its own in each, an open browser took 8 MB more
+# memory and the image 13 MB more).
 #
-#   ports/ladybird/build-deps.sh       (first: the libraries, a few hours)
+#   ports/mlibc/build.sh               (first: the C library)
+#   ports/ladybird/build-deps.sh       (the libraries, a few hours)
 #   ports/ladybird/build-ladybird.sh   (the programs: build/ladybird/bin)
 #   ports/ladybird/stage.sh DIR        (the image's folder: make LADYBIRD_DIR=DIR)
 #
@@ -24,6 +28,8 @@ OUT=${OUT:-$HERE/build/ladybird}
 command -v cargo >/dev/null 2>&1 || PATH=$HOME/.cargo/bin:$PATH
 export PATH
 [ -d "$LB" ] || python3 "$ROOT/ports/libjs/prepare_source.py"
+[ -f "$ROOT/ports/mlibc/build/sysroot/lib/dynamic/libc.so" ] || { echo "ladybird: no mlibc (run ports/mlibc/build.sh)" >&2; exit 1; }
+export BANANA_MLIBC_DYNAMIC=1      # (banana-mlibc-cc: link with libc.so)
 [ -d "$DEPS/x64-banana" ] || { echo "ladybird: no libraries in $DEPS (run build-deps.sh)" >&2; exit 1; }
 python3 "$HERE/patch_source.py"
 if [ -z "${CMAKE:-}" ]; then
@@ -41,7 +47,7 @@ LAUNCH=
 if [ ! -f "$OUT/build.ninja" ]; then
     "$CMAKE" -S "$LB" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-        -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ROOT/sdk/tools/banana-toolchain.cmake" \
+        -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ROOT/ports/mlibc/tools/mlibc-toolchain.cmake" \
         -DVCPKG_TARGET_TRIPLET=x64-banana -DVCPKG_INSTALLED_DIR="$DEPS" -DVCPKG_MANIFEST_MODE=OFF \
         -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)" -DBUILD_SHARED_LIBS=OFF \
         -DENABLE_GUI_TARGETS=ON -DLADYBIRD_SERVICES_ONLY=ON -DBUILD_TESTING=OFF \

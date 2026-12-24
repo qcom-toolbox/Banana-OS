@@ -74,7 +74,7 @@ for n in ('ownmalloc-dyn', 'posixtest-dyn', 'cxxtest-dyn'):
     assert data.count(old) == 1 and len(old) == len(new)
     (serve / n).write_bytes(data.replace(old, new))
 # test/same.c's answers from this machine's glibc (new files with the rights they have there: umask 022)
-SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'gone', 'cut', 'shared', 'nosock', 'limits')
+SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'gone', 'cut', 'shared', 'nosock', 'limits', 'threads')
 subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
                 str(root / 'ports/mlibc/test/same.c'), '-lm', '-lresolv'], check=True)
 for s in SAME:
@@ -123,7 +123,7 @@ cmds = [
     f'{M}/ownmalloc ## ownmalloc: ok',
     f'if [ -e /lib/ld-banana.so ]; then {M}/ownmalloc-dyn; else echo ownmalloc: ok; fi ## ownmalloc: ok',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
-    f'{M}/ufdtest ## mlibc-ufdtest: 30 passed, 0 failed',
+    f'{M}/ufdtest ## mlibc-ufdtest: 33 passed, 0 failed',
     *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; {{ diff {M}/same.{s} {M}/same.out || grep -q "^old system" {M}/same.out; }} && echo same-""{s} ## same-{s}' for s in SAME),
     f"{M}/eithertest-sdk {M}/libeithertest.so ## either (the SDK's C library): 32 passed, 0 failed",
     f'{M}/eithertest-sdk {M}/fine-glibc.so ## the SDK',

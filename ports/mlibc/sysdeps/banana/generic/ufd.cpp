@@ -96,6 +96,20 @@ int64_t now_ns(int clock) {
 	return (int64_t)s * 1000000000ll + ns;
 }
 
+// ms left of a wait of timeout ms (-1: no end) begun at start, which the first
+// call sets. (The clock is read only for a wait that has an end, and not
+// before its first look: in a virtual machine each read takes 10 us, and
+// Ladybird's threads look a thousand times while the browser starts.)
+int ms_left(int timeout, int64_t &start) {
+	if (timeout <= 0)
+		return timeout < 0 ? -1 : 0;
+	int64_t now = now_ns(CLOCK_MONOTONIC);
+	if (!start)
+		start = now;
+	int64_t took = (now - start) / 1000000;
+	return took >= timeout ? 0 : timeout - (int)took;
+}
+
 void *zalloc(size_t n) {
 	void *p = getAllocator().allocate(n);
 	if (p)
@@ -199,9 +213,9 @@ bool has_timer(Obj *o, int depth) {
 
 // poll() over ours and the system's: the system's in slices of SLICE_MS,
 // ours in between; or, with only ours, a wait for the next change (a
-// running timer: at most a slice)
-int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, bool seq_stop = false) {
-	int seq0 = g_seq;
+// running timer: at most a slice). looks: over after so many slices too, and
+// once one of ours changed since seq0 (epoll: its set may be another one then)
+int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, int looks = 0, int seq0 = 0) {
 	nfds_t nk = 0;
 	for (nfds_t i = 0; i < n; i++)
 		if (fds[i].fd >= 0 && !get(fds[i].fd))
@@ -212,7 +226,7 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, bool seq_stop =
 		if (!kf)
 			return ENOMEM;
 	}
-	int64_t start = now_ns(CLOCK_MONOTONIC);
+	int64_t start = 0;
 	for (;;) {
 		int nu = 0;
 		bool timers = false;
@@ -235,11 +249,7 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, bool seq_stop =
 			}
 		}
 		unlock();
-		int left = -1;
-		if (timeout >= 0) {
-			int64_t took = (now_ns(CLOCK_MONOTONIC) - start) / 1000000;
-			left = took >= timeout ? 0 : timeout - (int)took;
-		}
+		int left = ms_left(timeout, start);
 		int nkr = 0;
 		if (nk) {
 			int slice = nu ? 0 : (left < 0 || left > SLICE_MS) ? SLICE_MS : left;
@@ -258,7 +268,7 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, bool seq_stop =
 			*count = nu + nkr;
 			return 0;
 		}
-		if (seq_stop && g_seq != seq0) {
+		if (looks && (g_seq != seq0 || !--looks)) {
 			if (kf)
 				getAllocator().free(kf);
 			*count = 0;
@@ -266,6 +276,10 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, bool seq_stop =
 		}
 		if (!nk) {
 			int w = timers && (left < 0 || left > SLICE_MS) ? SLICE_MS : left;
+			if (looks && !timers) {        // (nothing to look at meanwhile: all the slices in one)
+				w = left < 0 || left > looks * SLICE_MS ? looks * SLICE_MS : left;
+				looks = 1;
+			}
 			if (g_seq == seq)
 				__banana->wait(&g_seq, seq, w);
 		}
@@ -631,7 +645,7 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 	sigset_t old;
 	if (sigmask)
 		sysdep<Sigprocmask>(SIG_SETMASK, sigmask, &old);
-	int64_t start = now_ns(CLOCK_MONOTONIC);
+	int64_t start = 0;
 	int e = 0;
 	unsigned rot = 0;
 	for (;;) {
@@ -645,7 +659,6 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 			break;
 		}
 		int seq = g_seq, m = s->nents;
-		bool et = false;
 		struct pollfd *pf = m ? static_cast<struct pollfd *>(zalloc(m * sizeof(struct pollfd))) : nullptr;
 		Ent *copy = m ? static_cast<Ent *>(zalloc(m * sizeof(Ent))) : nullptr;
 		if (m && (!pf || !copy)) {
@@ -675,22 +688,18 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 			pf[i].fd = x.off ? -1 : x.fd;
 			pf[i].events = (short)(x.events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP));
 			if (x.events & EPOLLET) {
-				et = true;
 				pf[i].events &= (short)~x.seen;
 				if (x.seen & (EPOLLERR | EPOLLHUP))
 					pf[i].fd = -1;           // (poll reports those always)
 			}
 		}
 		unlock();
-		int left = -1;
-		if (timeout >= 0) {
-			int64_t took = (now_ns(CLOCK_MONOTONIC) - start) / 1000000;
-			left = took >= timeout ? 0 : timeout - (int)took;
-		}
+		int left = ms_left(timeout, start);
 		int got = 0, count = 0;
 		if (m) {
-			// (a slice at a time, so a change to the set is seen)
-			e = upoll(pf, m, left < 0 || left > 50 ? 50 : left, &count, et);
+			// (a few slices at a time, so a change to the set, or a descriptor
+			// that was left out and is no longer ready, is seen)
+			e = upoll(pf, m, left < 0 || left > 5 * SLICE_MS ? -1 : left, &count, 5, seq);
 		} else if (left) {
 			if (g_seq == seq)
 				__banana->wait(&g_seq, seq, left < 0 || left > 50 ? 50 : left);

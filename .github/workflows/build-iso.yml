@@ -448,7 +448,7 @@ jobs:
   # Build the isolated renderer before embedding it in the 64-bit ISO.
   # Keep audited packages/notices as internal CI artifacts; the worker ships in the ISO.
   # Ladybird, the browser on the 64-bit images (ladybird.yml: hours from
-  # nothing, then kept - minutes while ports/ladybird and the SDK stay)
+  # nothing, then kept - minutes while ports/ladybird and mlibc stay)
   ladybird:
     uses: ./.github/workflows/ladybird.yml
     permissions:
@@ -834,6 +834,22 @@ jobs:
         with:
           pattern: boot-iso-*-${{ github.sha }}
           merge-multiple: true
+      # Ladybird is the system's browser: when its build ran out of time the
+      # images are made (and tested) without it, but are no release. Its
+      # caches are kept: run the whole workflow again, and it goes on.
+      - name: The 64-bit images have Ladybird
+        run: |
+          set -euo pipefail
+          sudo python3 repo/tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends xorriso
+          for iso in Banana_OS.iso Banana_OS-mesa.iso; do
+            found=$(xorriso -indev "$iso" -find /system/apps/ladybird/bin -name ladybird 2>/dev/null || true)
+            case "$found" in
+              *ladybird/bin/ladybird*) echo "$iso: has Ladybird" ;;
+              *) echo "::error::$iso has no Ladybird (/system/apps/ladybird): not published. Re-run all jobs - its build goes on from the caches it kept"; exit 1 ;;
+            esac
+          done
       - uses: actions/download-artifact@v4
         with:
           name: java-bundle

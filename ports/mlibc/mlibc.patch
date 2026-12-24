@@ -4510,13 +4510,141 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..45d455e 100644
+index 868c54f..8b4ddc6 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
-@@ -179,6 +179,162 @@ int thread_detach(struct __mlibc_thread_data *thread) {
- 	return 0;
+@@ -13,9 +13,32 @@
+ #include <stdlib.h>
+ 
+ extern "C" Tcb *__rtld_allocateTcb();
++extern "C" void __rtld_freeTcb(void *tcb);
+ 
+ namespace {
+ 
++// Banana OS: threads that ended and that nobody will ask about again (joined
++// or detached). A thread cannot free the stack it runs on: the next
++// pthread_create or pthread_join gives back their stacks and Tcbs.
++FutexLock gone_mutex_;
++Tcb *gone_list_;
++
++void free_thread(Tcb *tcb, pid_t tid) {
++	if constexpr (mlibc::IsImplemented<ThreadGone>) {
++		mlibc::sysdep<ThreadGone>(tid, tcb->ownStack ? nullptr : tcb->stackAddr,
++				tcb->stackSize, tcb->guardSize);
++		__rtld_freeTcb(tcb);
++	}
++}
++
++// (gone_mutex_ held)
++void add_gone(Tcb *tcb) {
++	if (!tcb->stackAddr)      // the main thread: the system's
++		return;
++	tcb->nextGone = gone_list_;
++	gone_list_ = tcb;
++}
++
+ struct key_global_info {
+ 	bool in_use;
+ 
+@@ -96,6 +119,7 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
  }
  
+ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int) {
++	free_gone_threads();
+ 	auto new_tcb = __rtld_allocateTcb();
+ 	pid_t tid;
+ 	struct __mlibc_threadattr attr = {};
+@@ -117,8 +141,11 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ 	}
+ 	int ret = sysdep_or_panic<PrepareStack>(&stack, entry,
+ 			user_arg, new_tcb, &attr.__stacksize, &attr.__guardsize, &new_tcb->stackAddr);
+-	if (ret)
++	if (ret) {
++		__rtld_freeTcb(new_tcb);
+ 		return ret;
++	}
++	new_tcb->ownStack = attr.__stackaddr;
+ 
+ 	if (!IsImplemented<Clone>) {
+ 		MLIBC_MISSING_SYSDEP();
+@@ -129,11 +156,23 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ 	new_tcb->returnValueType = (returns_int) ? TcbThreadReturnValue::Integer : TcbThreadReturnValue::Pointer;
+ 	new_tcb->isJoinable = (attr.__detachstate == __MLIBC_THREAD_CREATE_JOINABLE);
+ 	__atomic_store_n(&new_tcb->cancelBits, 0, __ATOMIC_RELAXED);
+-	sysdep_or_panic<Clone>(new_tcb, &tid, stack);
++	int e = sysdep_or_panic<Clone>(new_tcb, &tid, stack);
++	if (e) {
++		// (the system has a place for so many threads: those that ended meanwhile have theirs still)
++		free_gone_threads();
++		e = sysdep_or_panic<Clone>(new_tcb, &tid, stack);
++	}
++	if (e) {
++		free_thread(new_tcb, 0);
++		return e;
++	}
+ 	*thread = reinterpret_cast<struct __mlibc_thread_data *>(new_tcb);
+ 
++	// (locked: the thread may end, and another one free it, before the wake)
++	gone_mutex_.lock();
+ 	__atomic_store_n(&new_tcb->tid, tid, __ATOMIC_RELAXED);
+ 	mlibc::sysdep<FutexWake>(&new_tcb->tid, true);
++	gone_mutex_.unlock();
+ 
+ 	return 0;
+ }
+@@ -161,7 +200,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+ 	else if(ret && tcb->returnValueType == TcbThreadReturnValue::Integer)
+ 		*reinterpret_cast<int *>(ret) = tcb->returnValue.integer;
+ 
+-	// FIXME: destroy tcb here, currently we leak it
++	free_gone_threads();
++	gone_mutex_.lock();
++	if (!tcb->ownStack)
++		add_gone(tcb);
++	gone_mutex_.unlock();
++	// (a stack of the program's: it may free it now, so the thread has to be off it)
++	if (tcb->ownStack)
++		free_thread(tcb, tcb->tid);
+ 
+ 	return 0;
+ }
+@@ -171,11 +217,189 @@ int thread_detach(struct __mlibc_thread_data *thread) {
+ 	if (!__atomic_load_n(&tcb->isJoinable, __ATOMIC_RELAXED))
+ 		return EINVAL;
+ 
++	gone_mutex_.lock();
+ 	int expected = 1;
+-	if(!__atomic_compare_exchange_n(&tcb->isJoinable, &expected, 0, false, __ATOMIC_RELEASE,
+-				__ATOMIC_RELAXED))
+-		return EINVAL;
++	bool ok = __atomic_compare_exchange_n(&tcb->isJoinable, &expected, 0, false, __ATOMIC_RELEASE,
++				__ATOMIC_RELAXED);
++	if (ok && tcb->didExit)
++		add_gone(tcb);
++	gone_mutex_.unlock();
++
++	return ok ? 0 : EINVAL;
++}
+ 
++void free_gone_threads() {
++	gone_mutex_.lock();
++	auto list = gone_list_;
++	gone_list_ = nullptr;
++	gone_mutex_.unlock();
++	while (list) {
++		auto next = list->nextGone;
++		free_thread(list, list->tid);
++		list = next;
++	}
++}
++
++void threads_forked() {
++	// The child has this thread only: the others' ids mean nothing here, or
++	// another thread.
++	new (&gone_mutex_) FutexLock;
++	gone_list_ = nullptr;
++}
++
 +// ----------------------------------------------------------------------------
 +// Banana OS: robust mutexes.
 +// The state of one holds the *process* of its owner: thread ids are not unique
@@ -4670,13 +4798,10 @@ index 868c54f..45d455e 100644
 +			|| !robust_mine(mutex))
 +		return EINVAL;
 +	mutex->__mlibc_robust_state = robustFine;
-+	return 0;
-+}
-+
- namespace {
+ 	return 0;
+ }
  
- __attribute__ ((__noreturn__)) void do_exit() {
-@@ -219,6 +375,8 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+@@ -219,13 +443,17 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
  		}
  	}
  
@@ -4684,8 +4809,19 @@ index 868c54f..45d455e 100644
 +
  	self->returnValue = ret_val;
  
++	gone_mutex_.lock();
  	__atomic_store_n(&self->didExit, 1, __ATOMIC_RELEASE);
-@@ -250,8 +408,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
++	if (!__atomic_load_n(&self->isJoinable, __ATOMIC_RELAXED))
++		add_gone(self);
++	gone_mutex_.unlock();
+ 	sysdep<FutexWake>(&self->didExit, true);
+ 
+-	// TODO: clean up thread resources when we are detached.
+-
+ 	// TODO: do exit(0) when we're the only thread instead
+ 	mlibc::do_exit();
+ }
+@@ -250,8 +478,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  	if (pshared == __MLIBC_THREAD_PROCESS_SHARED)
  		mutex->__mlibc_flags |= __mlibc_mutex::mutexShared;
  
@@ -4696,7 +4832,7 @@ index 868c54f..45d455e 100644
  
  	if(protocol != __MLIBC_THREAD_PRIO_NONE)
  		infoLogger() << "mlibc: mutex priority " << protocol << " is not implemented" << frg::endlog;
-@@ -260,18 +418,26 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+@@ -260,18 +488,26 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  }
  
  int thread_mutex_destroy(struct __mlibc_mutex *mutex) {
@@ -4726,7 +4862,7 @@ index 868c54f..45d455e 100644
  				__ensure(!mutex->__mlibc_recursion);
  				mutex->__mlibc_recursion = 1;
  				return 0;
-@@ -332,6 +498,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+@@ -332,6 +568,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
@@ -4736,7 +4872,7 @@ index 868c54f..45d455e 100644
  	unsigned int this_tid = mlibc::this_tid();
  	unsigned int expected = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
  	if(!expected) {
-@@ -357,6 +526,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
+@@ -357,6 +596,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
@@ -4753,7 +4889,7 @@ index 868c54f..45d455e 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
-@@ -414,12 +593,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
+@@ -414,12 +663,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
  	return 0;
  }
  
@@ -4784,7 +4920,7 @@ index 868c54f..45d455e 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, false); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -427,7 +622,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
+@@ -427,7 +692,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
  }
  
  int thread_cond_broadcast(struct __mlibc_cond *cond) {
@@ -4795,7 +4931,7 @@ index 868c54f..45d455e 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, true); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -442,10 +639,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -442,10 +709,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second))
  		return EINVAL;
  
@@ -4820,7 +4956,7 @@ index 868c54f..45d455e 100644
  		if (thread_mutex_unlock(mutex))
  			__ensure(!"Failed to unlock the mutex");
  
-@@ -455,13 +665,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -455,13 +735,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			// pthread_cond_timedwait accepts an *absolute time*.
  			struct timespec timeout;
  			if (!mlibc::time_absolute_to_relative(clockid, abstime, &timeout)) {
@@ -4840,7 +4976,7 @@ index 868c54f..45d455e 100644
  			}
  
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, &timeout);
-@@ -469,8 +679,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -469,8 +749,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, nullptr);
  		}
  
@@ -4857,7 +4993,7 @@ index 868c54f..45d455e 100644
  
  		// There are four cases to handle:
  		//   1. e == 0: this indicates a (potentially spurious) wakeup. The value of
-@@ -482,11 +698,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -482,11 +768,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  		//      to match other libcs.
  		//   4. e == ETIMEDOUT: this should only happen if abstime is set.
  		if (e == 0) {
@@ -4871,7 +5007,7 @@ index 868c54f..45d455e 100644
  			return 0;
  		} else if (e == EINTR) {
  			mlibc::thread_testcancel();
-@@ -514,8 +729,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
+@@ -514,8 +799,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
  	if (key == PTHREAD_KEYS_MAX)
  		return EAGAIN;
  
@@ -4881,7 +5017,7 @@ index 868c54f..45d455e 100644
  
  	*out = key;
  
-@@ -528,23 +743,26 @@ int thread_key_delete(__mlibc_uintptr key) {
+@@ -528,23 +813,26 @@ int thread_key_delete(__mlibc_uintptr key) {
  	if (key >= PTHREAD_KEYS_MAX || !key_globals_[key].in_use)
  		return EINVAL;
  
@@ -4914,7 +5050,7 @@ index 868c54f..45d455e 100644
  	}
  
  	return (*self->localKeys)[key].value;
-@@ -552,13 +770,12 @@ void *thread_key_get(__mlibc_uintptr key) {
+@@ -552,13 +840,12 @@ void *thread_key_get(__mlibc_uintptr key) {
  
  int thread_key_set(__mlibc_uintptr key, const void *value) {
  	auto self = mlibc::get_current_tcb();
@@ -6584,10 +6720,18 @@ index 28858e3..0944bce 100644
  
  } // namespace mlibc
 diff --git a/options/internal/include/mlibc/sysdep-signatures.hpp b/options/internal/include/mlibc/sysdep-signatures.hpp
-index 20d8637..bc62baf 100644
+index 20d8637..8a6e6c7 100644
 --- a/options/internal/include/mlibc/sysdep-signatures.hpp
 +++ b/options/internal/include/mlibc/sysdep-signatures.hpp
-@@ -139,6 +139,7 @@ SYSDEP_FUNC(Pselect, int num_fds, fd_set *read_set, fd_set *write_set, fd_set *e
+@@ -61,6 +61,7 @@ SYSDEP_FUNC_NORETURN(Exit, int status);
+ SYSDEP_FUNC_NORETURN(ThreadExit);
+ SYSDEP_FUNC(PrepareStack, void **stack, void *entry, void *user_arg, void* tcb, size_t *stack_size, size_t *guard_size, void **stack_base);
+ SYSDEP_FUNC(Clone, void *tcb, pid_t *pid_out, void *stack);
++SYSDEP_FUNC(ThreadGone, pid_t tid, void *stack_base, size_t stack_size, size_t guard_size);
+ SYSDEP_FUNC(FutexWait, int *pointer, int expected, const struct timespec *time);
+ SYSDEP_FUNC(FutexWake, int *pointer, bool all);
+ SYSDEP_FUNC(Open, const char *pathname, int flags, mode_t mode, int *fd);
+@@ -139,6 +140,7 @@ SYSDEP_FUNC(Pselect, int num_fds, fd_set *read_set, fd_set *write_set, fd_set *e
  SYSDEP_FUNC(GetRusage, int scope, struct rusage *usage);
  SYSDEP_FUNC(GetRlimit, int resource, struct rlimit *limit);
  SYSDEP_FUNC(SetRlimit, int resource, const struct rlimit *limit);
@@ -6596,10 +6740,22 @@ index 20d8637..bc62baf 100644
  SYSDEP_FUNC(SetPriority, int which, id_t who, int prio);
  SYSDEP_FUNC(GetSchedparam, void *tcb, int *policy, struct sched_param *param);
 diff --git a/options/internal/include/mlibc/sysdep-tags.hpp b/options/internal/include/mlibc/sysdep-tags.hpp
-index 6630cd5..f810088 100644
+index 6630cd5..9df1da0 100644
 --- a/options/internal/include/mlibc/sysdep-tags.hpp
 +++ b/options/internal/include/mlibc/sysdep-tags.hpp
-@@ -294,6 +294,8 @@ struct GetRusage {};
+@@ -34,6 +34,11 @@ struct PrepareStack {};
+ // int sys_clone(void *tcb, pid_t *pid_out, void *stack);
+ struct Clone {};
+ 
++// Banana OS: waits until the thread tid (0: none) has left its stack for good, then
++// unmaps the stack PrepareStack made (stack_base NULL: the program's own, it stays).
++// int sys_thread_gone(pid_t tid, void *stack_base, size_t stack_size, size_t guard_size);
++struct ThreadGone {};
++
+ // int sys_futex_wait(int *pointer, int expected, const struct timespec *time);
+ struct FutexWait {};
+ // int sys_futex_wake(int *pointer, bool all);
+@@ -294,6 +299,8 @@ struct GetRusage {};
  struct GetRlimit {};
  // int sys_setrlimit(int resource, const struct rlimit *limit);
  struct SetRlimit {};
@@ -6608,6 +6764,22 @@ index 6630cd5..f810088 100644
  // int sys_getpriority(int which, id_t who, int *value);
  struct GetPriority {};
  // int sys_setpriority(int which, id_t who, int prio);
+diff --git a/options/internal/include/mlibc/tcb.hpp b/options/internal/include/mlibc/tcb.hpp
+index 67dcd1a..6419e3d 100644
+--- a/options/internal/include/mlibc/tcb.hpp
++++ b/options/internal/include/mlibc/tcb.hpp
+@@ -153,6 +153,11 @@ struct Tcb {
+ 
+ 	CxaThreadExitHandler *cxaThreadExitHandlers;
+ 
++	// Banana OS: what is given back once the thread is gone (threads.cpp)
++	void *allocation;   // the block this Tcb and its TLS segments are in
++	bool ownStack;      // the stack is the program's (pthread_attr_setstack)
++	Tcb *nextGone;
++
+ 	inline void invokeThreadFunc(void *entry, void *user_arg) {
+ 		if(returnValueType == TcbThreadReturnValue::Pointer) {
+ 			auto func = reinterpret_cast<void *(*)(void *)>(entry);
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
 index bd5bab1..73a2581 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
@@ -6656,10 +6828,19 @@ index bd5bab1..73a2581 100644
  
  struct __mlibc_once {
 diff --git a/options/internal/include/mlibc/threads.hpp b/options/internal/include/mlibc/threads.hpp
-index 8741e6c..2d84cee 100644
+index 8741e6c..77fd67e 100644
 --- a/options/internal/include/mlibc/threads.hpp
 +++ b/options/internal/include/mlibc/threads.hpp
-@@ -28,6 +28,7 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex);
+@@ -14,6 +14,8 @@ int thread_once(__mlibc_once *once, void (*func) (void));
+ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int);
+ int thread_join(struct __mlibc_thread_data *thread, void *res);
+ int thread_detach(struct __mlibc_thread_data *thread);
++void free_gone_threads();
++void threads_forked();
+ 
+ union thread_exit_return {
+ 	void *voidPtr;
+@@ -28,6 +30,7 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex);
  int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *__restrict abstime, clockid_t __clockid);
  int thread_mutex_trylock(struct __mlibc_mutex *mutex);
  int thread_mutex_unlock(struct __mlibc_mutex *mutex);
@@ -11627,7 +11808,7 @@ index 411f6a8..309bfab 100644
  {
  	size_t i;
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee..46eab95 100644
+index cf503ee..09363aa 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
@@ -11891,7 +12072,42 @@ index cf503ee..46eab95 100644
  void ObjectRepository::_addLoadedObject(SharedObject *object) {
  	_nameMap.insert(object->name, object);
  	loadedObjects.push_back(object);
-@@ -1628,6 +1775,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
+@@ -1467,6 +1614,7 @@ Tcb *allocateTcb() {
+ 
+ 	Tcb *tcb_ptr = new ((char *)tcbAddress) Tcb;
+ 	tcb_ptr->selfPointer = tcb_ptr;
++	tcb_ptr->allocation = reinterpret_cast<void *>(allocation);
+ 
+ 	tcb_ptr->stackCanary = __stack_chk_guard;
+ 	tcb_ptr->cancelBits = tcbCancelEnableBit;
+@@ -1500,6 +1648,26 @@ Tcb *allocateTcb() {
+ 	return tcb_ptr;
+ }
+ 
++// Banana OS: what allocateTcb made, once its thread is gone (upstream keeps it
++// for good: a program that starts threads all the time grew by it).
++void freeTcb(Tcb *tcb) {
++	frg::unique_lock lock{*runtimeTlsMapLock};
++	auto &tcbs = runtimeTlsMap->tcbs;
++	for (size_t i = 0; i < tcbs.size(); i++) {
++		if (tcbs[i] != tcb)
++			continue;
++		tcbs[i] = tcbs[tcbs.size() - 1];
++		tcbs.pop();
++		break;
++	}
++	for (size_t i = 0; i < tcb->dtvSize; i++)
++		if (runtimeTlsMap->indices[i]->tlsModel == TlsModel::dynamic)
++			getAllocator().free(tcb->dtvPointers[i]);
++	getAllocator().free(tcb->dtvPointers);
++	frg::destruct(getAllocator(), tcb->localKeys);
++	getAllocator().free(tcb->allocation);
++}
++
+ void *accessDtv(SharedObject *object) {
+ 	Tcb *tcb_ptr = mlibc::get_current_tcb();
+ 	size_t size = __atomic_load_n(&tcb_ptr->dtvSize, __ATOMIC_ACQUIRE);
+@@ -1628,6 +1796,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
  		return *version == candVersion;
  	};
  
@@ -11903,7 +12119,7 @@ index cf503ee..46eab95 100644
  		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
  		Elf64_Word num_buckets = hash_table[0];
 diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
-index efa006e..29b52d6 100644
+index efa006e..43bb227 100644
 --- a/options/rtld/generic/linker.hpp
 +++ b/options/rtld/generic/linker.hpp
 @@ -33,7 +33,8 @@ enum class LinkerError {
@@ -11959,11 +12175,30 @@ index efa006e..29b52d6 100644
  
  	Scope *localScope;
  
+@@ -362,6 +378,7 @@ extern frg::manual_box<FutexLock> runtimeTlsMapLock;
+ extern frg::manual_box<RuntimeTlsMap> runtimeTlsMap;
+ 
+ Tcb *allocateTcb();
++void freeTcb(Tcb *tcb);
+ void initTlsObjects(Tcb *tcb, const frg::vector<SharedObject *, MemoryAllocator> &objects, bool checkInitialized);
+ void *accessDtv(SharedObject *object);
+ // Tries to access the DTV, if not allocated, or object doesn't have
 diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
-index 106916a..2f643bf 100644
+index 106916a..546906d 100644
 --- a/options/rtld/generic/main.cpp
 +++ b/options/rtld/generic/main.cpp
-@@ -763,7 +763,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -234,6 +234,10 @@ extern "C" [[ gnu::visibility("default") ]] void *__rtld_allocateTcb() {
+ 	return tcb;
+ }
+ 
++extern "C" [[ gnu::visibility("default") ]] void __rtld_freeTcb(void *tcb) {
++	freeTcb(reinterpret_cast<Tcb *>(tcb));
++}
++
+ extern "C" {
+ 	[[ gnu::visibility("hidden") ]] void dl_debug_state() {
+ 		// This function is used to signal changes in the debugging link map,
+@@ -763,7 +767,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  			case LinkerError::success:
  				__builtin_unreachable();
  			case LinkerError::notFound:
@@ -11977,7 +12212,7 @@ index 106916a..2f643bf 100644
  				break;
  			case LinkerError::fileTooShort:
  				lastError = "File too short";
-@@ -785,6 +790,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -785,6 +794,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  		}
  
  		object = objectResult.value();
@@ -11985,7 +12220,7 @@ index 106916a..2f643bf 100644
  		initialRepository->discoverDependenciesFromLoadedObject(object);
  		for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
  			auto current = initialRepository->dependencyQueue[i];
-@@ -794,6 +800,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -794,6 +804,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  			}
  		}
  
@@ -11998,7 +12233,7 @@ index 106916a..2f643bf 100644
  		Loader linker{object->localScope, nullptr, false, rts};
  		linker.linkObjects(object);
  		linker.initObjects(initialRepository.get());
-@@ -1077,6 +1089,36 @@ int __dlapi_close(void *) {
+@@ -1077,6 +1093,36 @@ int __dlapi_close(void *) {
  	return 0;
  }
  

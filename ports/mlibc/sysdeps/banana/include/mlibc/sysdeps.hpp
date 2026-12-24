@@ -95,6 +95,7 @@ struct BananaSysdepTags :
 	Exit,
 	PrepareStack,
 	Clone,
+	ThreadGone,
 	ThreadExit,
 	GetTid,
 	FutexTid,
