@@ -106,9 +106,12 @@ fi
 mkdir -p "$REF" && echo "$CONF" > "$REF/.banana-conf"
 ninja -C "$REF" -j"$JOBS" src/gallium/targets/osmesa/libOSMesa.so.8.0.0
 
+# A program with the SDK's own C library (installed apps still have it): the
+# checks below, and LLVM's link, hold the libraries against its objects.
+make -C "$HERE/gl3test" BUILD=build/sdk BANANA_LIBC=sdk ARCHS=x86_64 bins
+
 if [ "$LLVMPIPE" != 0 ]; then
     # Native Mesa determines the exact LLVM symbol closure to cross-compile.
-    make -C "$HERE/gl3test"
     "$HERE/../llvm/build.sh" target "$REF/src/gallium/targets/osmesa/libOSMesa.so.8.0.0"
     LLVM_LIBRARY="${LLVM_BUILD:-$HERE/../llvm/build}/libLLVM.so"
     export LLVM_LIBRARY
@@ -152,12 +155,12 @@ for ex in glinfo gles2; do
     cp "$HERE/../../sdk/examples/$ex/$ex.bpk" "$OUT/"
 done
 if [ "$LLVMPIPE" != 0 ]; then
-    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libLLVM.so" "$HERE"/gl3test/build/x86_64/*.o
-    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$OUT/libLLVM.so" "$HERE"/gl3test/build/x86_64/*.o
+    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libLLVM.so" "$HERE"/gl3test/build/sdk/x86_64/*.o
+    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$OUT/libLLVM.so" "$HERE"/gl3test/build/sdk/x86_64/*.o
 else
     python3 "$HERE/../mlibc/either/check.py" types
     python3 "$HERE/../mlibc/either/check.py" imports "$OUT/libOSMesa.so"
-    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$HERE"/gl3test/build/x86_64/*.o
+    python3 "$HERE/../../tools/check_shared_imports.py" "$OUT/libOSMesa.so" "$HERE"/gl3test/build/sdk/x86_64/*.o
 fi
 IMG=$OUT/gl3disk.img
 rm -f "$IMG"

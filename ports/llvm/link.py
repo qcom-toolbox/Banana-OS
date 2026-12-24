@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 from pathlib import Path
 import subprocess,json,struct,sys,os
-root=Path(__file__).resolve().parents[2];out=Path(sys.argv[1]).resolve(); info=json.loads((out/'selected.json').read_text());sdk=Path(os.environ.get('LLVM_SDK_OBJECTS',str(root/'ports/mesa/gl3test/build/x86_64')))
+root=Path(__file__).resolve().parents[2];out=Path(sys.argv[1]).resolve(); info=json.loads((out/'selected.json').read_text());sdk=Path(os.environ.get('LLVM_SDK_OBJECTS',str(root/'ports/mesa/gl3test/build/sdk/x86_64')))
 if not list(sdk.glob('*.o')):raise SystemExit('Build ports/mesa/gl3test first to provide the SDK import ABI')
 def run(a,**k):return subprocess.run(a,check=True,**k)
 (out/'lib').mkdir(exist_ok=True)
