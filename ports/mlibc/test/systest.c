@@ -446,7 +446,32 @@ static long wakes(void) {
 	if (f) fclose(f);
 	return n;
 }
+/* a mutex and a key of their own for each thread, all at once */
+static pthread_key_t kt_key;
+static pthread_mutex_t kt_lock = PTHREAD_MUTEX_INITIALIZER;
+static long kt_sum, kt_bad, kt_freed;
+static void kt_free(void *v) { __atomic_fetch_add(&kt_freed, (long)v, __ATOMIC_SEQ_CST); }
+static void *kt_worker(void *arg) {
+	pthread_setspecific(kt_key, arg);
+	for (int i = 0; i < 20000; i++) {
+		if (pthread_getspecific(kt_key) != arg) __atomic_fetch_add(&kt_bad, 1, __ATOMIC_SEQ_CST);
+		pthread_mutex_lock(&kt_lock);
+		kt_sum++;
+		if (i % 1000 == 0) sched_yield();
+		pthread_mutex_unlock(&kt_lock);
+	}
+	return NULL;
+}
 static void test_cond(void) {
+	pthread_t kt[8];
+	pthread_key_create(&kt_key, kt_free);
+	CHECK("a new key is empty", pthread_getspecific(kt_key) == NULL);
+	for (long i = 0; i < 8; i++) pthread_create(&kt[i], NULL, kt_worker, (void *)(i + 1));
+	for (int i = 0; i < 8; i++) pthread_join(kt[i], NULL);
+	CHECK("eight threads, one mutex: 160000 turns", kt_sum == 160000);
+	CHECK("eight threads, one key: each its own value, given to its destructor", !kt_bad && kt_freed == 36);
+	pthread_key_delete(kt_key);
+	CHECK("a deleted key", pthread_setspecific(kt_key, &kt_bad) == EINVAL && pthread_getspecific(kt_key) == NULL);
 	pthread_t t[4];
 	for (long i = 0; i < 2; i++) pthread_create(&t[i], NULL, pingpong, (void *)i);
 	for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
@@ -487,6 +512,20 @@ static void test_cond(void) {
 	for (int i = 0; i < 100000; i++) pthread_cond_signal(&c);
 	if (before < 0) printf("a signal nobody waits for: not counted on this system\n");
 	else CHECK("a signal nobody waits for is no system call", wakes() - before < 50000);
+	before = wakes();
+	pthread_mutex_t recursive;
+	pthread_mutexattr_t ra;
+	pthread_mutexattr_init(&ra);
+	pthread_mutexattr_settype(&ra, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&recursive, &ra);
+	for (int i = 0; i < 100000; i++) {
+		pthread_mutex_lock(&pp_lock);
+		pthread_mutex_lock(&recursive);
+		pthread_mutex_unlock(&recursive);
+		pthread_mutex_unlock(&pp_lock);
+	}
+	if (before >= 0) CHECK("a mutex nobody waits for is no system call", wakes() - before < 50000);
+	pthread_mutex_destroy(&recursive);
 	pthread_cond_destroy(&c);
 }
 
