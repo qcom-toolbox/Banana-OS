@@ -101,7 +101,7 @@ class Machine:
         ser = TMP / 'ser'
         self.q = subprocess.Popen(['qemu-system-x86_64', '-m', '1024', '-smp', '2', '-display', 'none', '-no-reboot', '-cdrom', a.iso, '-boot', 'd', '-nic', 'user,model=e1000',
                                    '-monitor', 'none', '-chardev', f'socket,id=ser,path={ser},server=on,wait=off', '-serial', 'chardev:ser']
-                                  + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']), stdout=subprocess.DEVNULL, stderr=(OUT / 'qemu.log').open('wb'))
+                                  + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']), stdout=subprocess.DEVNULL, stderr=(OUT / 'qemu.log').open('wb'))
         self.s = socket.socket(socket.AF_UNIX)
         for _ in range(200):
             try: self.s.connect(str(ser)); break

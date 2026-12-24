@@ -30,7 +30,7 @@ class Machine:
         self.q = subprocess.Popen(['qemu-system-x86_64', '-m', '1024', '-smp', '2', '-display', 'none', '-no-reboot', '-cdrom', a.iso, '-boot', 'd', *net,
                                    '-device', 'e1000,netdev=n0,mac=52:54:00:12:34:56,id=nic0', '-monitor', f'unix:{mon},server=on,wait=off',
                                    '-chardev', f'socket,id=ser,path={ser},server=on,wait=off', '-serial', 'chardev:ser']
-                                  + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']),
+                                  + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']),
                                   stdout=subprocess.DEVNULL, stderr=(OUT / f'{name}-qemu.log').open('wb'))
         self.s, self.m = self.link(ser), self.link(mon)
         self.s.settimeout(0.1)

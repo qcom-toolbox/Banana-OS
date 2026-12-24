@@ -38,7 +38,7 @@ class VM:
         self.name, self.buf, self.n = name, b'', 0
         sock = OUT / f'{name}.sock'
         sock.unlink(missing_ok=True)
-        self.q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']), '-smp', '2', '-m', '2G',
+        self.q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']), '-smp', '2', '-m', '2G',
                                    '-vga', 'std', '-display', 'none', '-nic', 'none', '-monitor', 'none', '-serial', f'unix:{sock},server,nowait', *args])
         for _ in range(100):
             if sock.exists(): break

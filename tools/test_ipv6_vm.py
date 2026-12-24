@@ -17,6 +17,8 @@ ap.add_argument('--iso', default='Banana_OS.iso')
 a = ap.parse_args()
 OUT = ROOT / 'build/logs/ipv6'
 OUT.mkdir(parents=True, exist_ok=True)
+# (avx2=off without KVM: QEMU 8.2 emulates vinserti128 reading 32 bytes, not 16. A buffer hashed
+# with AVX2 that ends where its mapping does - sshd starts with one - was a page fault)
 KVM = os.access('/dev/kvm', os.R_OK | os.W_OK)
 T = 1 if KVM else 5
 RES = []
@@ -90,7 +92,7 @@ for s in servers: threading.Thread(target=s.serve_forever, daemon=True).start()
 # ── the guest ──
 sock = OUT / 's.sock'
 sock.unlink(missing_ok=True)
-q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']), '-smp', '2', '-m', '1G', '-vga', 'std', '-display', 'none',
+q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']), '-smp', '2', '-m', '1G', '-vga', 'std', '-display', 'none',
                       '-nic', 'user,model=virtio-net-pci,ipv4=on,ipv6=on,ipv6-prefix=2001:db8::,ipv6-prefixlen=64', '-cdrom', a.iso, '-boot', 'd', '-monitor', 'none',
                       '-serial', f'unix:{sock},server,nowait'])
 for _ in range(100):

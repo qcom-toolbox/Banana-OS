@@ -37,7 +37,7 @@ sock.unlink(missing_ok=True)
 q = subprocess.Popen(['qemu-system-x86_64', '-m', '1024', '-smp', '2', '-display', 'none', '-no-reboot', '-cdrom', a.iso, '-boot', 'd', '-nic', 'none',
                       '-chardev', f'socket,id=ur,host=127.0.0.1,port={port}', '-device', 'qemu-xhci,id=xh', '-device', 'usb-redir,chardev=ur,bus=xh.0',
                       '-chardev', f'socket,id=ser,path={sock},server=on,wait=off', '-serial', 'chardev:ser']
-                     + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max']), stdout=subprocess.DEVNULL, stderr=(OUT / 'qemu.log').open('wb'))
+                     + (['-enable-kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']), stdout=subprocess.DEVNULL, stderr=(OUT / 'qemu.log').open('wb'))
 s = socket.socket(socket.AF_UNIX)
 for _ in range(200):
     try: s.connect(str(sock)); break
