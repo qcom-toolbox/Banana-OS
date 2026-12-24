@@ -563,7 +563,7 @@ static int iso_load(isovol_t* v, int parent, uint32_t from) {
         if (!name[0] || !strcmp(name, ".") || !strcmp(name, "..")) continue;
         int node = iso_node(v, flba, fsz);
         if (node < 0) break;
-        uint32_t when = tz_to_local(rtc_make_time(1900 + r[18], r[19], r[20], r[21], r[22], r[23]) - (uint32_t)((int8_t)r[24] * 900));
+        uint32_t when = rtc_make_time(1900 + r[18], r[19], r[20], r[21], r[22], r[23]) - (uint32_t)((int8_t)r[24] * 900);
         if (!is_dir && zlog && zhdr >= 16) { v->nodes[node].zlog = zlog; v->nodes[node].zhdr = zhdr; v->nodes[node].usize = zsize; }
         if (is_dir) {
             int di = fs_mount_add_dir(v->mnt, parent, name, (uint32_t)node);
@@ -1463,6 +1463,9 @@ static void wipe_header(const ata_disk_t* d, uint32_t lba) {
 #define V5_DIR_REC      (4u + V5_NAME + 4u)                   /* idx, name, parent */
 #define V5_FILE_REC     (4u + V5_NAME + 4u + 4u * 3u)         /* idx, name, parent, size, lba, check */
 #define V5_TIMES_MAGIC  0x454D4954u    /* "TIME": the dates, after the records */
+/* (the layouts before ext4 kept local times; the tables have UTC) */
+static uint32_t to_utc(uint32_t local) { return local ? tz_to_utc(local) : 0; }
+static uint32_t to_local(uint32_t utc) { return utc ? tz_to_local(utc) : 0; }
 #define V5_TIME_REC     12u            /* idx, mtime, ctime */
 #define V5_BODY_MAX     (4u + V5_MAX_DIRS * V5_DIR_REC + 8u + V5_MAX_FILES * V5_FILE_REC + \
                          12u + (V5_MAX_DIRS + V5_MAX_FILES) * V5_TIME_REC)
@@ -1811,7 +1814,7 @@ static void v5_load_body(const uint8_t* b, uint32_t len) {
             uint32_t n = rd32(b + off);
             off += 4;
             for (uint32_t k = 0; k < n && off + V5_TIME_REC <= len; k++, off += V5_TIME_REC)
-                fs_set_times(kind, (int)rd32(b + off), rd32(b + off + 4), rd32(b + off + 8));
+                fs_set_times(kind, (int)rd32(b + off), to_utc(rd32(b + off + 4)), to_utc(rd32(b + off + 8)));
         }
     }
     ext_sort();
@@ -1861,8 +1864,8 @@ static void v7_load_body(const uint8_t* b) {
         memcpy(name, r + V7_DIR_FIXED, nl);
         name[nl] = '\0';
         fs_restore_dir((int)idx, name, (int32_t)rd32(r + 4));          /* (the root, #0, is there already) */
-        fs_set_times(1, (int)idx, rd32(r + 20), rd32(r + 24));
-        fs_set_meta(1, (int)idx, rd16(r + 8), rd32(r + 12), rd32(r + 16), rd32(r + 28));
+        fs_set_times(1, (int)idx, to_utc(rd32(r + 20)), to_utc(rd32(r + 24)));
+        fs_set_meta(1, (int)idx, rd16(r + 8), rd32(r + 12), rd32(r + 16), to_utc(rd32(r + 28)));
         off += V7_DIR_FIXED + pad4(nl);
     }
     uint32_t nf = rd32(b + off);
@@ -1877,8 +1880,8 @@ static void v7_load_body(const uint8_t* b) {
         name[nl] = '\0';
         uint32_t sectors = v5_sectors_for(size);
         if (rec_grow((int)idx + 1) != 0 || fs_restore_file_lazy((int)idx, name, (int32_t)rd32(r + 4), size) != 0) continue;
-        fs_set_times(0, (int)idx, rd32(r + 32), rd32(r + 36));
-        fs_set_meta(0, (int)idx, rd16(r + 20), rd32(r + 24), rd32(r + 28), rd32(r + 40));
+        fs_set_times(0, (int)idx, to_utc(rd32(r + 32)), to_utc(rd32(r + 36)));
+        fs_set_meta(0, (int)idx, rd16(r + 20), rd32(r + 24), rd32(r + 28), to_utc(rd32(r + 40)));
         v5_rec_t* rec = &g_rec[idx];
         rec->valid = 1;
         rec->crc = (rd32(r + V7_OFF_FLAGS) & V7_F_CRC) ? 1 : 0;
@@ -2071,9 +2074,9 @@ static int v5_sync(const ata_disk_t* d) {
         wr16(r + 10, (uint16_t)nl);
         wr32(r + 12, dir->uid);
         wr32(r + 16, dir->gid);
-        wr32(r + 20, dir->mtime);
-        wr32(r + 24, dir->ctime);
-        wr32(r + 28, dir->atime);
+        wr32(r + 20, to_local(dir->mtime));
+        wr32(r + 24, to_local(dir->ctime));
+        wr32(r + 28, to_local(dir->atime));
         memcpy(r + V7_DIR_FIXED, dir->name, nl);
         off += V7_DIR_FIXED + pad4(nl);
         nd++;
@@ -2104,9 +2107,9 @@ static int v5_sync(const ata_disk_t* d) {
         wr16(r + 22, (uint16_t)nl);
         wr32(r + 24, f->uid);
         wr32(r + 28, f->gid);
-        wr32(r + 32, f->mtime);
-        wr32(r + 36, f->ctime);
-        wr32(r + 40, f->atime);
+        wr32(r + 32, to_local(f->mtime));
+        wr32(r + 36, to_local(f->ctime));
+        wr32(r + 40, to_local(f->atime));
         memcpy(r + V7_FILE_FIXED, f->name, nl);
         rec_off[i] = off;
         off += V7_FILE_FIXED + pad4(nl);
@@ -2302,8 +2305,6 @@ static int e4_detect(const ata_disk_t* d) {
 
 /* ── the tree's backing: fs.c's changes, written through ── */
 
-static uint32_t to_utc(uint32_t local) { return local ? tz_to_utc(local) : 0; }
-static uint32_t to_local(uint32_t utc) { return utc ? tz_to_local(utc) : 0; }
 
 static int op4_read(void* c, uint32_t node, uint8_t* buf, uint32_t size) {
     (void)c;
@@ -2352,9 +2353,9 @@ static int op4_write_at(void* c, uint32_t node, uint32_t off, const void* data, 
 }
 static int op4_truncate(void* c, uint32_t node, uint32_t size) { (void)c; return ext4_truncate(node, size); }
 static int op4_setattr(void* c, uint32_t node, int is_dir, uint32_t perms, uint32_t uid, uint32_t gid,
-                       uint32_t atime, uint32_t mtime) {
+                       uint64_t atime, uint64_t mtime) {
     (void)c; (void)is_dir;
-    return ext4_setattr(node, perms, uid, gid, atime == ~0u ? ~0u : to_utc(atime), mtime == ~0u ? ~0u : to_utc(mtime), ~0u);
+    return ext4_setattr(node, perms, uid, gid, atime, mtime, ~0u);
 }
 static int op4_link(void* c, uint32_t parent, const char* name, uint32_t node) {
     (void)c;
@@ -2402,8 +2403,8 @@ static int e4_collect(void* arg, const char* name, uint32_t ino, uint32_t type) 
 }
 
 static void e4_meta(int is_dir, int idx, const ext4_stat_t* st) {
-    fs_set_meta(is_dir, idx, st->mode, st->uid, st->gid, to_local(st->atime));
-    fs_set_times(is_dir, idx, to_local(st->mtime), to_local(st->ctime));
+    fs_set_meta(is_dir, idx, st->mode, st->uid, st->gid, FS_TIME(st->atime, st->ans));
+    fs_set_times(is_dir, idx, FS_TIME(st->mtime, st->mns), st->ctime);
 }
 
 /* folder idx (inode ino): its entries into the tree, one level - its own
@@ -2520,7 +2521,7 @@ static int e4_copy_dir(int idx, uint32_t ino, uint8_t* buf) {
             }
             if (!node) rc = FSDISK_ERR_FULL;
             else {
-                ext4_setattr(node, ~0u, ~0u, ~0u, to_utc(ff->atime), to_utc(ff->mtime), to_utc(ff->ctime));
+                ext4_setattr(node, ~0u, ~0u, ~0u, FS_TIME(ff->atime, ff->ans), FS_TIME(ff->mtime, ff->mns), ff->ctime);
                 fs_set_node(0, f, node);
             }
         }
@@ -2535,7 +2536,7 @@ static int e4_copy_dir(int idx, uint32_t ino, uint8_t* buf) {
             else {
                 fs_set_node(1, d, node);
                 rc = e4_copy_dir(d, node, buf);
-                ext4_setattr(node, ~0u, ~0u, ~0u, to_utc(sd->atime), to_utc(sd->mtime), to_utc(sd->ctime));
+                ext4_setattr(node, ~0u, ~0u, ~0u, FS_TIME(sd->atime, sd->ans), FS_TIME(sd->mtime, sd->mns), sd->ctime);
             }
         }
         d = next;
@@ -2671,13 +2672,13 @@ static int e4_migrate(const ata_disk_t* d) {
                 rc = FSDISK_ERR_IO;
         }
         if (!node) { rc = FSDISK_ERR_FULL; break; }
-        ext4_setattr(node, ~0u, ~0u, ~0u, to_utc(f->atime), to_utc(f->mtime), to_utc(f->ctime));
+        ext4_setattr(node, ~0u, ~0u, ~0u, FS_TIME(f->atime, f->ans), FS_TIME(f->mtime, f->mns), f->ctime);
         fs_set_node(0, i, node);
     }
     for (int i = 1; i < ndirs && rc == FSDISK_OK; i++) {
         const fs_dir_t* dd = fs_get_dir(i);
         if (dd && !dd->mnt && dd->node)
-            ext4_setattr(dd->node, ~0u, ~0u, ~0u, to_utc(dd->atime), to_utc(dd->mtime), to_utc(dd->ctime));
+            ext4_setattr(dd->node, ~0u, ~0u, ~0u, FS_TIME(dd->atime, dd->ans), FS_TIME(dd->mtime, dd->mns), dd->ctime);
     }
     if (rc != FSDISK_OK) return rc;                        /* (still layout 5: its superblock has no magic) */
     /* 4. it is ext4 from here on; the old metadata body's blocks go back */

@@ -112,6 +112,7 @@ typedef struct task {
     const struct tlb_tag* tag;            /* ... and what the TLBs keep of them (kernel/tlb.c) */
     uintptr_t    rsp0;                    /* ... and the kernel stack ring 3 enters on (0: none) */
     uintptr_t    fs_base;                 /* ... and its thread pointer (TLS, 64-bit): task_set_fs */
+    uint64_t     op_time;                 /* the time of the file operation it is in (task_op_time) */
     int          cwd;                     /* its current folder (fs/fs.c's index): inherited from its creator */
     const void*  fs_cred;                 /* whose rights its file operations have now (fs/fs.c; NULL: the kernel's) */
 } task_t;
@@ -1604,6 +1605,12 @@ static task_t* calling_task(void) {
     int c = cpu_id();
     if (c > 0 && c < SMP_MAX_CPUS && g_ap[c].task) return g_ap[c].task;
     return g_current;
+}
+
+uint64_t* task_op_time(void) {
+    static uint64_t boot;
+    task_t* t = calling_task();
+    return t ? &t->op_time : &boot;
 }
 
 int* task_cwd_slot(void) {

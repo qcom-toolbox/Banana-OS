@@ -721,7 +721,9 @@ int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct
 			return -1;
 		if (times[i].tv_nsec == UTIME_OMIT)
 			return -2;
-		return times[i].tv_sec;
+		if (times[i].tv_sec < 0)
+			return 0;               // (before 1970: as early as it goes)
+		return (times[i].tv_sec & 0xFFFFFFFF) | (long long)times[i].tv_nsec << 32;
 	};
 	if (!pathname || (!pathname[0] && (flags & AT_EMPTY_PATH))) {
 		int r = __banana->fs_fdattr(dirfd, 4, t(0), t(1));

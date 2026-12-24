@@ -17,6 +17,9 @@ E2FSCK=$(command -v e2fsck || echo /sbin/e2fsck)
 echo "== made, used, mounted again (${1:-300} MB)"
 "$T/host" "$T/fs.img" "${1:-300}"
 "$E2FSCK" -fn "$T/fs.img"
+# (a date after 2038 as Linux writes it: 32 bits of seconds, then 123456789 ns << 2 | 1)
+"$(command -v debugfs || echo /sbin/debugfs)" -R "stat /home/banana/dated" "$T/fs.img" 2>/dev/null | tee "$T/dated.log" | grep "time:"
+grep -q "mtime: 0x9502f900:1d6f3455" "$T/dated.log"
 
 echo "== a download: 8 KiB writes at a file's end, another file growing beside it (issue 59)"
 gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/append" append.c "$T/ext4.c"

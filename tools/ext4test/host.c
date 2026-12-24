@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "ext4.h"
+#include "task.h"
 
 static int fd;
 static int rd(void* c, uint32_t s, uint32_t n, void* b) { (void)c; return pread(fd, b, (size_t)n * 512, (off_t)s * 512) == (ssize_t)n * 512 ? 0 : -1; }
@@ -72,6 +73,17 @@ int main(int argc, char** argv) {
     /* a named pipe: an inode of its own kind, no blocks; another name of it, and one deleted */
     uint32_t ff = ext4_create(ban, "fifo", EXT4_S_IFIFO | 0640, 1000, 1000);
     CHECK(ff && ext4_link(ban, "fifo-too", ff) == 0 && ext4_setattr(ff, 0600, ~0u, ~0u, 1, 2, 3) == 0);
+    /* dates to the nanosecond, past 2038 too; an operation's own time (fs/fs.c) */
+    ext4_stat_t ds;
+    uint32_t df = ext4_create(ban, "dated", 0644, 1000, 1000);
+    CHECK(ext4_stat(df, &ds) == 0 && ds.crtime == ds.mtime && (ds.mns || ds.ans));
+    CHECK(ext4_setattr(df, ~0u, ~0u, ~0u, 987654321ull << 32 | 1700000001u, 123456789ull << 32 | 2500000000u, ~0u) == 0 && ext4_stat(df, &ds) == 0);
+    CHECK(ds.atime == 1700000001u && ds.ans == 987654321u && ds.mtime == 2500000000u && ds.mns == 123456789u);
+    uint32_t dg = ext4_create(ban, "timed", 0644, 1000, 1000);
+    *task_op_time() = 1600000000ull * 1000000000u + 42;
+    CHECK(ext4_write(dg, 0, "x", 1) == 0 && ext4_stat(dg, &ds) == 0 && ds.mtime == 1600000000u && ds.mns == 42 && ds.cns == 42);
+    *task_op_time() = 0;
+    CHECK(ext4_write(dg, 0, "y", 1) == 0 && ext4_stat(dg, &ds) == 0 && ds.mtime > 1600000000u);
     CHECK(ext4_create(ban, "fifo-gone", EXT4_S_IFIFO | 0600, 1000, 1000) && ext4_unlink(ban, "fifo-gone") == 0);
     uint32_t docs = ext4_mkdir(ban, "Documents", 0755, 1000, 1000), sub = ext4_mkdir(docs, "sub", 0755, 1000, 1000);
     CHECK(docs && sub);

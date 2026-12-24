@@ -6,6 +6,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "rtc.h"
+#include "tz.h"
 #include "serial.h"
 #include "task.h"
 
@@ -876,10 +877,10 @@ static void sfn_to_name(const uint8_t* e, char* out) {
     out[n] = 0;
 }
 
-/* a FAT date and time (local time, 2-second steps) as rtc_now() counts */
+/* a FAT date and time (local time, 2-second steps) as the tables have it: UTC */
 static uint32_t fat_time(uint16_t date, uint16_t time) {
     if (!date) return 0;
-    return rtc_make_time(1980 + (date >> 9), (date >> 5) & 15, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2);
+    return tz_to_utc(rtc_make_time(1980 + (date >> 9), (date >> 5) & 15, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2));
 }
 
 static void scan_dir(fvol_t* v, uint32_t dnode, int fsdir, int depth) {

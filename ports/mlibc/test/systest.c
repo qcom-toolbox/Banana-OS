@@ -260,6 +260,35 @@ static void test_clock(void) {
 	if (in != 5) printf("%lld %lld %lld\n", a, d, b);
 }
 
+/* a file's dates: UTC, whatever the system's time zone, to the nanosecond */
+static void test_times(void) {
+	const char *p = "/tmp/mlibc-times";
+	struct stat a, b;
+	struct timespec ts[2] = { { 1700000001, 987654321 }, { 1700000002, 123456789 } }, c[2];
+	int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	int ok = write(fd, "1", 1) == 1 && fstat(fd, &a) == 0 && write(fd, "2", 1) == 1 && stat(p, &b) == 0;
+	if (futimens(fd, ts) == 0 && fstat(fd, &a) == 0 && !a.st_mtim.tv_nsec) {
+		printf("dates of files in nanoseconds: not on this system\n");
+		close(fd);
+		unlink(p);
+		return;
+	}
+	CHECK("files' dates: what is set is read back", a.st_atim.tv_sec == 1700000001 && a.st_atim.tv_nsec == 987654321 &&
+	      a.st_mtim.tv_sec == 1700000002 && a.st_mtim.tv_nsec == 123456789);
+	clock_gettime(CLOCK_REALTIME, &c[0]);
+	ok = ok && write(fd, "3", 1) == 1 && fstat(fd, &a) == 0 && write(fd, "4", 1) == 1 && fstat(fd, &b) == 0;
+	clock_gettime(CLOCK_REALTIME, &c[1]);
+#define NSOF(t) ((t).tv_sec * 1000000000LL + (t).tv_nsec)
+	CHECK("files' dates: the clock's time, each write's its own", ok && NSOF(c[0]) <= NSOF(a.st_mtim) &&
+	      NSOF(a.st_mtim) < NSOF(b.st_mtim) && NSOF(b.st_mtim) <= NSOF(c[1]));
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1].tv_nsec = UTIME_NOW;
+	CHECK("files' dates: one kept, one now", utimensat(AT_FDCWD, p, ts, 0) == 0 && stat(p, &a) == 0 &&
+	      a.st_atim.tv_sec == 1700000001 && a.st_atim.tv_nsec == 987654321 && NSOF(a.st_mtim) > NSOF(b.st_mtim));
+	close(fd);
+	unlink(p);
+}
+
 /* what stopped the program, or failed for no reason */
 static void test_small(void) {
 	/* a stream whose descriptor becomes a pipe: a shell's child, `echo | cat` */
@@ -381,6 +410,7 @@ static void test_locks(void) {
 
 int main(void) {
 	test_small();
+	test_times();
 	test_locks();
 	test_cpu();
 	test_fionbio();

@@ -11,6 +11,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "rtc.h"
+#include "tz.h"
 #include "task.h"
 #include "boottime.h"
 
@@ -222,7 +223,7 @@ int zip_extract(const char* zip, const char* dest, int flags, zip_cb_t cb, void*
         else if (e->encrypted) { st->skipped++; note = "skipped: encrypted"; }
         else if (e->is_dir) {
             if (fs_find_dir(path) < 0 && fs_mkdir_p(path) < 0) { st->failed++; note = "failed: cannot make the folder"; }
-            else { st->dirs++; int d = fs_find_dir(path); if (d >= 0 && e->mtime) fs_set_times(1, d, e->mtime, e->mtime); }
+            else { st->dirs++; int d = fs_find_dir(path); if (d >= 0 && e->mtime) fs_set_times(1, d, tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
         } else if (e->method != 0 && e->method != 8) { st->skipped++; note = "skipped: unsupported compression"; }
         else if (e->size == 0xFFFFFFFFu || e->csize == 0xFFFFFFFFu) { st->skipped++; note = "skipped: ZIP64 entry"; }
         else if (fs_find_dir(path) >= 0 || (fs_find_file(path) >= 0 && !(flags & ZIP_OVERWRITE))) { st->skipped++; note = "skipped: already there"; }
@@ -235,7 +236,7 @@ int zip_extract(const char* zip, const char* dest, int flags, zip_cb_t cb, void*
                 kfree(data);
             }
             if (fi < 0) { st->failed++; note = why; }
-            else { st->files++; st->bytes += e->size; if (e->mtime) fs_set_times(0, fi, e->mtime, e->mtime); }
+            else { st->files++; st->bytes += e->size; if (e->mtime) fs_set_times(0, fi, tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
         }
         if (note) { ksnprintf(msg, sizeof(msg), "%s: %s", e->name, note); seterr(err, cap, msg); }
         if (cb) cb(e, note, arg);
@@ -349,7 +350,7 @@ static int add_file(zw_t* z, const char* path, const char* name) {
         seterr(z->err, z->cap, m);
         return -1;
     }
-    int rc = add_entry(z, name, data, size, s.mtime ? s.mtime : rtc_now(), s.mode ? s.mode : (FS_S_IFREG | 0644u), 0);
+    int rc = add_entry(z, name, data, size, s.mtime ? tz_to_local(s.mtime) : rtc_now(), s.mode ? s.mode : (FS_S_IFREG | 0644u), 0);
     kfree(data);
     return rc;
 }
@@ -365,7 +366,7 @@ static int add_dir(zw_t* z, const char* path, const char* name, int depth) {
     fs_stat_t s;
     if (fs_stat(path, 1, &s) < 0) memset(&s, 0, sizeof(s));
     ksnprintf(ename, FS_PATH_LEN, "%s/", name);
-    if (add_entry(z, ename, NULL, 0, s.mtime ? s.mtime : rtc_now(), s.mode ? s.mode : (FS_S_IFDIR | 0755u), 1) < 0) { rc = -1; goto done; }
+    if (add_entry(z, ename, NULL, 0, s.mtime ? tz_to_local(s.mtime) : rtc_now(), s.mode ? s.mode : (FS_S_IFDIR | 0755u), 1) < 0) { rc = -1; goto done; }
 
     int nf = fs_list_files(path, idx, FS_LIST_MAX);
     /* (names first: adding to the archive may change the file table) */

@@ -19,6 +19,10 @@ void kfree(void* p){if(p&&p==source_cache)evictions++;free(p);}
 uint32_t kheap_largest_free(void){return pressure?0:16u*1024*1024;}
 uint32_t timer_ms(void){return now;}
 uint32_t rtc_now(void){return 1700000000;}
+static uint64_t clock_ns=1700000000ull*1000000000u;
+uint64_t rtc_now_utc_ns(void){return clock_ns+=1000;}
+uint32_t tz_to_local(uint32_t t){return t;}
+uint64_t* task_op_time(void){static uint64_t t;return &t;}
 static int cwds[2];                             /* (two tasks: the first runs) */
 int* task_cwd_slot(void){return &cwds[0];}
 int task_in_folder(int d){return cwds[0]==d||cwds[1]==d;}
@@ -87,6 +91,19 @@ int main(int argc,char** argv){
   CHECK(fs_find_dir(".")<0&&fs_find_dir("...")<0&&fs_find_dir("..")==fs_find_dir("/home/banana")&&fs_find_dir("../..")==fs_find_dir("/home"));fs_cd("..");CHECK(cwds[0]==fs_find_dir("/home/banana"));
   fs_cd("/home/banana");fs_cwd_path(p,sizeof(p));CHECK(!strcmp(p,"/home/banana"));
   CHECK(fs_check(0,NULL)==0);
+ }else if(!strcmp(argv[1],"times")){
+  /* two changes in one second: the later one is later; one time for an operation */
+  fs_stat_t a,b,d;
+  CHECK(fs_write_path("/home/banana/one","1",1)>=0&&fs_write_path("/home/banana/two","2",1)>=0);
+  CHECK(fs_stat("/home/banana/one",1,&a)==0&&fs_stat("/home/banana/two",1,&b)==0&&a.mtime==b.mtime&&a.mns<b.mns);
+  CHECK(fs_stat("/home/banana",1,&d)==0&&d.mtime==b.mtime&&d.mns&&d.mns<=b.mns&&!*task_op_time());
+  int f=fs_find_file("/home/banana/one");CHECK(fs_append(f,"x",1)==0&&fs_stat("/home/banana/one",1,&a)==0&&a.mns>b.mns);
+  /* set, kept, copied, the same by every name */
+  CHECK(fs_utime("/home/banana/one",1,FS_TIME(11,12),FS_TIME(21,22))==0);CHECK(fs_link("/home/banana/one","/home/banana/link")>=0);
+  CHECK(fs_stat("/home/banana/link",1,&a)==0&&a.atime==11&&a.ans==12&&a.mtime==21&&a.mns==22);
+  CHECK(fs_utime("/home/banana/link",1,~0u,FS_TIME(31,32))==0&&fs_stat("/home/banana/one",1,&a)==0&&a.atime==11&&a.ans==12&&a.mtime==31&&a.mns==32);
+  CHECK(fs_copy("/home/banana/one","/home/banana/copy")>=0&&fs_stat("/home/banana/copy",1,&a)==0&&a.mtime==31&&a.mns==32);
+  fs_file_utime(f,FS_TIME(41,0),~0u);CHECK(fs_stat("/home/banana/one",1,&a)==0&&a.atime==41&&a.ans==0&&a.mns==32);
  }else if(!strcmp(argv[1],"deleted")){
   /* open, deleted: the same file to whoever has it, its number nobody else's */
   char b[16],p[FS_PATH_LEN];

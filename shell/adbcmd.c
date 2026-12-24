@@ -450,7 +450,7 @@ static int do_push(const char* local, const char* remote_in) {
         off += c;
     }
     memcpy(buf, "DONE", 4);
-    put32(buf + 4, rtc_now());
+    put32(buf + 4, rtc_now_utc());
     if (stream_write(&s, buf, 8) < 0) goto done;
     if (sync_reply(&s, "push") < 0) goto done;
     {

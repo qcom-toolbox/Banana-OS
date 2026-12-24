@@ -49,6 +49,7 @@ typedef struct {
     uint32_t uid, gid;
     uint64_t size;
     uint32_t atime, mtime, ctime, crtime;   /* UTC, seconds since 1970 */
+    uint32_t ans, mns, cns;                 /* ... and nanoseconds */
     uint32_t links;
     uint64_t blocks;                        /* 512-byte sectors in use (data and tree) */
 } ext4_stat_t;
@@ -128,9 +129,10 @@ long ext4_read(uint32_t ino, uint64_t off, void* buf, uint32_t len);
 /* writes len bytes at off (the file grows as needed): 0, or -1 (full) */
 int  ext4_write(uint32_t ino, uint64_t off, const void* buf, uint32_t len);
 int  ext4_truncate(uint32_t ino, uint64_t size);
-/* sets what is not ~0u: mode's permission bits, uid, gid, the dates */
+/* sets what is not ~0u: mode's permission bits, uid, gid, the dates (seconds,
+ * and above their 32 bits nanoseconds: fs/fs.h's FS_TIME) */
 int  ext4_setattr(uint32_t ino, uint32_t perms, uint32_t uid, uint32_t gid,
-                  uint32_t atime, uint32_t mtime, uint32_t ctime);
+                  uint64_t atime, uint64_t mtime, uint64_t ctime);
 /* blocks for a file of size bytes, not written (read as zeros), in ONE run:
  * the longest free one if none is that long (the file is then that size).
  * For the swap file; ext4_first_run: where it is, in sectors */

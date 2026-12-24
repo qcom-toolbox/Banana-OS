@@ -5,6 +5,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "rtc.h"
+#include "tz.h"
 #include "serial.h"
 
 /*
@@ -421,10 +422,11 @@ static uint32_t stamp(uint32_t t) {
            ((uint32_t)d.hour << 11) | ((uint32_t)d.minute << 5) | (uint32_t)(d.second / 2);
 }
 
+/* ... and one as the tables have it: UTC */
 static uint32_t unstamp(uint32_t s) {
     if (!s) return 0;
-    return rtc_make_time(1980 + (int)(s >> 25), (int)((s >> 21) & 15), (int)((s >> 16) & 31),
-                         (int)((s >> 11) & 31), (int)((s >> 5) & 63), (int)(s & 31) * 2);
+    return tz_to_utc(rtc_make_time(1980 + (int)(s >> 25), (int)((s >> 21) & 15), (int)((s >> 16) & 31),
+                                   (int)((s >> 11) & 31), (int)((s >> 5) & 63), (int)(s & 31) * 2));
 }
 
 /* ── folders ───────────────────────────────────────────────────────── */

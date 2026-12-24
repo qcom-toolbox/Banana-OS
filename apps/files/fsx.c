@@ -40,6 +40,9 @@ int fx_is_dir(const char* p) { struct stat st; return stat(p, &st) == 0 && S_ISD
 int fx_exists(const char* p) { struct stat st; return lstat(p, &st) == 0; }
 uint32_t fx_mtime(const char* p) { struct stat st; return stat(p, &st) == 0 ? (uint32_t)st.st_mtime : 0; }
 
+/* a date as rtc_format writes it: the local time */
+static uint32_t local(time_t t) { return t > 0 ? (uint32_t)t + (uint32_t)__banana->utc_offset((unsigned)t) : 0; }
+
 int fx_list(const char* dir, fx_entry_t* out, int max) {
     DIR* d = opendir(dir);
     if (!d) return fail();
@@ -55,8 +58,8 @@ int fx_list(const char* dir, fx_entry_t* out, int max) {
         it->is_dir = S_ISDIR(st.st_mode);
         snprintf(it->name, sizeof(it->name), "%s", e->d_name);
         it->size = it->is_dir ? 0 : (uint32_t)st.st_size;
-        it->mtime = (uint32_t)st.st_mtime;
-        it->ctime = (uint32_t)st.st_ctime;
+        it->mtime = local(st.st_mtime);
+        it->ctime = local(st.st_ctime);
     }
     closedir(d);
     return n;

@@ -7,6 +7,7 @@
 #include "../fs/fs.h"
 #include "../fs/fsdisk.h"
 #include "../drivers/rtc.h"
+#include "tz.h"
 #include "../kernel/zip.h"
 #include "../gui/clipboard.h"
 #include "../gui/screenshot.h"
@@ -161,7 +162,7 @@ static void cmd_readlink(int argc, char** argv) {
 static void when(uint32_t t, char* out, int cap) {
     if (!t) { kstrlcpy(out, "-", (size_t)cap); return; }
     rtc_datetime_t d;
-    rtc_split_time(t, &d);
+    rtc_split_time(tz_to_local(t), &d);
     ksnprintf(out, (size_t)cap, "%04u-%02u-%02u %02u:%02u:%02u", d.year, d.month, d.day, d.hour, d.minute, d.second);
 }
 

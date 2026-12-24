@@ -27,6 +27,11 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   `fcntl()` with `F_SETLK`, `lockf()`) were told yes every time, so two could
   have the same lock. They now wait for each other, or are told no, as on
   Linux; a lock goes when its file is closed or its program ends.
+- **Files' dates are right with a time zone set, and finer than a second**
+  (64-bit): programs saw a new file one or two hours in the future in Europe
+  (`ls -l`, `find -mmin`, `make`). Two files written in the same second had the
+  same date, so `make` and `[ a -nt b ]` could take the newer one for the older.
+  The installed disk keeps the nanoseconds, as Linux's ext4 does.
 - `/proc/PID/environ` and `/proc/sys/kernel/random/uuid` exist, and
   `/proc/PID/cmdline` has every argument whole (it was cut at 160 characters
   and split at spaces).

@@ -64,12 +64,13 @@ t3 = run('first-start', ['echo first-start-alive', f'echo "links $({LEFT}) of $(
                          'grep -c "^" /proc/sysload | sed "s/^/sysload /"',
                          f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; echo "copied-us $(( {US} - s ))"',
                          'cat /var/log/repod.log', f'echo "links-left $({LEFT}): $(find /apps -maxdepth 1 -type l | tr "\\n" " ")"', 'df -h / | tail -1',
+                         'cd; mkdir when; echo a > when/a; echo b > when/b; ln -s a when/l; stat -c %y when when/* > when-was; cat when-was',
                          # (a file deleted while it is open, at the moment the power goes)
                          '(cd; head -c 3000000 /dev/zero > left; exec 5<>left; rm left; exec sleep 3000) & sleep 2; sync',
                          'sleep 5; dmesg | grep "sched:" | sed "s/.*sched:/held:/"'])
 t4 = run('second-start', ['echo second-start-alive', f'echo "links-left $({LEFT})"', 'pkg verify | tail -4', 'bash --version | head -1',
                           'java -version 2>&1 | head -1 | sed "s/^/java-ver /"', 'dmesg | grep "init:"', 'cat /var/log/init.log | tail -5',
-                          'dmesg | grep "deleted while"',
+                          'dmesg | grep "deleted while"', 'cd; stat -c %y when when/* | cmp - when-was && echo dates-same; rm -r when when-was',
                           '(cd; head -c 3000000 /dev/urandom > da; cp da db; exec 3<>da; rm da; echo secret > dc; cmp db /dev/fd/3 && echo del-same; echo into >&3; '
                           'echo new > dn; exec 4<db; mv dn db; stat -L -c %h:%s /dev/fd/4; cat db dc; rm db dc) | tr "\\n" "+" | sed "s/^/deleted /"; fsck; echo "fsck-rc $?"'])
 
@@ -91,6 +92,7 @@ checks = [
     ('... every file of theirs right', has(t4, r', 0 damaged')),
     ('... a file open and deleted when the power went is given back', has(t4, r'ext4: 1 files deleted while they were open given back')),
     ('... files deleted or replaced while open stay theirs who have them', 'deleted del-same+0:3000000+new+secret+' in t4),
+    ('... the dates of files are the same, to the nanosecond', '\ndates-same\n' in t4 and has(t3, r'\n20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\.\d*[1-9]\d* ')),
     ('... and the disk is right', 'fsck-rc 0' in t4),
     ('no app crashed', 'app crashed' not in t3 + t4),
     ('no kernel stop', not has(t3 + t4, r'STOP CODE|PANIC')),

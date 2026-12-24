@@ -258,7 +258,7 @@ static void gen_stat(sb_t* s, const procfs_proc_t* ps, int np) {
         for (int l = 0; l < IRQ_STAT_N; l++) { uint32_t n; uint64_t ns; irq_stat(c, l, &n, &ns); intr += n; }
     sb_printf(s, "intr %llu\nctxt %llu\nbtime %u\nprocesses %d\nprocs_running %d\nprocs_blocked 0\nap_home %llu\n",
               (unsigned long long)intr, (unsigned long long)task_ctxt_switches(),
-              rtc_now() - timer_ms() / 1000u, last, running ? running : 1,
+              rtc_now_utc() - timer_ms() / 1000u, last, running ? running : 1,
               (unsigned long long)task_ap_home_count());
     /* kernel work shared out (kernel/kwork.c): jobs, items on the caller's
      * core, items on the others */

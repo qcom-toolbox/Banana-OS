@@ -120,6 +120,9 @@ void task_set_user(uintptr_t cr3, const struct tlb_tag* tag, uintptr_t rsp0);
 /* the calling task's FS base from now on (an app thread's TLS; 64-bit) */
 void task_set_fs(uintptr_t base);
 uintptr_t task_get_fs(void);              /* (fork: the calling thread's, for its child) */
+/* the time (UTC, ns; 0: none) of the file operation the calling task is in: one
+ * for all it dates, in the tables (fs/fs.c) and on the disk (fs/ext4.c) */
+uint64_t* task_op_time(void);
 /* the calling task's current folder (fs/fs.c), its own */
 int* task_cwd_slot(void);
 /* is folder dir (fs/fs.c's index) some task's current one? */

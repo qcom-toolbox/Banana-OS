@@ -26,10 +26,13 @@ namespace {
 
 int err_of(long r) { return r < -1 ? (int)-r : EIO; }
 
-void put_ts(struct timespec *ts, long long secs) {
-	ts->tv_sec = secs;
-	ts->tv_nsec = 0;
+// a file's date: seconds, and above their 32 bits nanoseconds - if the system
+// was asked for them (ustat_ns in atime) and has them
+void put_ts(struct timespec *ts, long long t) {
+	ts->tv_sec = t & 0xFFFFFFFF;
+	ts->tv_nsec = t >> 32;
 }
+constexpr long long ustat_ns = 0x4E616E6F54696D65;       // (kernel/app.c)
 
 // a path's kind, for the errno of a call that said only -1
 int why_not(const char *path) {
@@ -376,6 +379,7 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	if (!BANANA_HAS(__banana, fs_ustat))
 		return ENOSYS;
 	banana_ustat_t st;
+	st.atime = ustat_ns;
 	int r;
 	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH))) {
 		if (banana::is_ufd(fd))

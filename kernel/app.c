@@ -2059,7 +2059,13 @@ static int a_stat(const char* path, banana_stat_t* st) {
 /* why the last fs call failed for path: -EACCES, -ENOTDIR or -ENOENT */
 static int fs_errno(const char* path) { return fs_perm_error() ? perm_errno() : not_there(path, -2); }
 
+/* Dates are UTC seconds. A library that knows of it asks for nanoseconds too,
+ * with this in atime before the call: they are above the seconds' 32 bits
+ * then (fs.h's FS_TIME; setting a date takes them always) */
+#define USTAT_NS 0x4E616E6F54696D65LL                    /* "NanoTime" */
+
 static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
+    int fine = u->atime == USTAT_NS;
     memset(u, 0, sizeof(*u));
     u->mode = st->mode;
     u->uid = st->uid;
@@ -2071,8 +2077,8 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     u->size = st->size;
     u->ino = st->is_dir ? (uint64_t)st->index * 2 + 1 : (uint64_t)st->ino * 2 + 2;
     u->dev = (uint64_t)st->mnt + 1;
-    u->atime = st->atime;
-    u->mtime = st->mtime;
+    u->atime = fine ? (long long)FS_TIME(st->atime, st->ans) : st->atime;
+    u->mtime = fine ? (long long)FS_TIME(st->mtime, st->mns) : st->mtime;
     u->ctime = st->ctime;
 }
 
@@ -2086,7 +2092,7 @@ static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t siz
     for (const char* c = pp; *c; c++) h = h * 33 + (uint8_t)*c;
     u->ino = h;
     u->dev = 0xFFFEu;                                  /* (a filesystem of its own) */
-    u->atime = u->mtime = u->ctime = rtc_now();
+    u->atime = u->mtime = u->ctime = rtc_now_utc();
     procfs_owner(pp, &u->uid, &u->gid);
 }
 
@@ -2168,6 +2174,8 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     st.atime = ff->atime;
     st.mtime = ff->mtime;
     st.ctime = ff->ctime;
+    st.ans = ff->ans;
+    st.mns = ff->mns;
     st.mnt = ff->mnt;
     ustat_fill(u, &st);
     return 0;
@@ -2225,10 +2233,12 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
     return n;
 }
 
+/* (version 29) -1 now, -2 as it is; else FS_TIME */
+static uint64_t utime_of(long long t) { return t == -2 ? ~0u : t < 0 ? fs_time_now() : FS_TIME_NS((uint64_t)t) < 1000000000u ? (uint64_t)t : FS_TIME_S(t); }
+
 static int a_fs_utime(const char* path, int follow, long long mtime) {
     if (!path) return -14;
-    uint32_t t = mtime < 0 ? rtc_now() : (uint32_t)mtime;
-    return fs_utime(path, follow, ~0u, t) == 0 ? 0 : fs_errno(path);
+    return fs_utime(path, follow, ~0u, utime_of(mtime < 0 ? -1 : mtime)) == 0 ? 0 : fs_errno(path);
 }
 
 /* ── timers (version 30): a process's alarm, a kernel task sends the signal ── */
@@ -2281,9 +2291,6 @@ static int a_proc_alarm(int sig, long long value_us, long long interval_us, long
     if (g_alarm_task < 0) g_alarm_task = task_create("alarms", alarm_entry);
     return 0;
 }
-
-/* (version 29) -1 now, -2 as it is */
-static uint32_t utime_of(long long t) { return t == -2 ? ~0u : t < 0 ? rtc_now() : (uint32_t)t; }
 
 static int a_fs_utimes(const char* path, int follow, long long atime, long long mtime) {
     if (!path) return -14;
@@ -2470,7 +2477,7 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (fidx < 0) return -9;
     if (what == 1) return fs_file_setattr(fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
     if (what == 2) return fs_file_setattr(fidx, ~0u, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b) == 0 ? 0 : -1;
-    if (what == 3) { fs_file_utime(fidx, ~0u, a < 0 ? rtc_now() : (uint32_t)a); return 0; }
+    if (what == 3) { fs_file_utime(fidx, ~0u, utime_of(a < 0 ? -1 : a)); return 0; }
     if (what == 4) { fs_file_utime(fidx, utime_of(a), utime_of(b)); return 0; }
     if (what == 5) {                                                      /* ftruncate: the length a */
         if (!(h->flags & KF_WRITE) || h->fifo) return -22;                /* EINVAL (Linux's) */

@@ -145,6 +145,10 @@ CHECKS = [                                      # (command, text its output must
     ('timezone list tokyo', 'Asia/Tokyo                      UTC+09:00'),
     ('timezone tokyo; date +%z; cat /etc/timezone', 'Time zone: Tokyo'),
     ('date +%z; cat /etc/timezone', '+0900'),
+    # files' dates in a time zone: now is now (they were hours ahead)
+    ('cd /tmp; touch tzf; echo "$(( $(date +%s) - $(stat -c %Y tzf) < 5 )) $(( $(stat -c %Y tzf) <= $(date +%s) )) now"; rm tzf', '1 1 now'),
+    ("cd /tmp; TZ=UTC0 touch -d '2026-07-01 12:00:00.123456789' tzf; stat -c %y tzf; rm tzf", '2026-07-01 21:00:00.123456789 +0900'),
+    ('cd /tmp; for i in 1 2 3 4 5; do echo > tza; echo > tzb; [ tzb -nt tza ] && [ tza -ot tzb ] && echo -n later-; done; echo; rm tza tzb', 'later-later-later-later-later-'),
     ('date -d @1767225600 +%F-%H-%Z', '2026-01-01-09-JST'),
     ('date -d "2026-07-01 12:00" +%s', '1782874800'),
     ('timezone paris; date -d @1782864000 +%F-%H-%Z-%z', '2026-07-01-02-CEST-+0200'),

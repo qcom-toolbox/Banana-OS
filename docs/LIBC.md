@@ -117,6 +117,10 @@ way the SDK links an app.
     yet), poll.
 
   Anything else fails with `ENOSYS`.
+- **Files' dates**: UTC, with nanoseconds. `stat` asks for them with a mark in
+  `banana_ustat_t.atime`; they then come, and are always set (`fs_utimes`,
+  `fs_fdattr` 4), as `seconds | nanoseconds << 32` (`USTAT_NS` in `kernel/app.c`).
+  A system without them answers whole seconds.
 - **Time zones**: mlibc reads `TZ=Europe/Zurich` from `/usr/share/zoneinfo`,
   which `ports/tzdata` fills (`zdump` comes with it).
 - **Two changes to mlibc** (`mlibc.patch`): its `meson.build` knows

@@ -10,7 +10,8 @@
 
 typedef struct {
     uint32_t old_ino, new_ino;
-    uint32_t mode, uid, gid, atime, mtime, ctime;
+    uint32_t mode, uid, gid;
+    uint64_t atime, mtime, ctime;                /* (as ext4_setattr takes them) */
     uint64_t size;
     uint32_t run0, nrun;                         /* its data: runs[run0 ...] (new block numbers) */
     char*    link;                               /* a symbolic link's target */
@@ -153,9 +154,9 @@ static int add_node(mctx_t* c, uint32_t ino, const ext4_stat_t* st) {
     n->mode = st->mode;
     n->uid = st->uid;
     n->gid = st->gid;
-    n->atime = st->atime;
-    n->mtime = st->mtime;
-    n->ctime = st->ctime;
+    n->atime = (uint64_t)st->ans << 32 | st->atime;
+    n->mtime = (uint64_t)st->mns << 32 | st->mtime;
+    n->ctime = (uint64_t)st->cns << 32 | st->ctime;
     n->size = st->size;
     if (hash_put(c, ino, c->nnode)) return -1;
     c->nnode++;

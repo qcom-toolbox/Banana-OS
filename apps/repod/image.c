@@ -114,7 +114,7 @@ static int copy_file(const char* from, const char* to, uint8_t* b, uint32_t size
     int in = open(AT(from), O_RDONLY | O_CLOEXEC), out = -1, rc = -1;
     if (in >= 0 && fstat(in, &st) == 0) out = open(AT(to), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (out >= 0) {
-        struct timespec ts[2] = { { st.st_mtime, 0 }, { st.st_mtime, 0 } };
+        struct timespec ts[2] = { st.st_mtim, st.st_mtim };
         rc = through(in, out, b, size == ~0u ? (uint32_t)st.st_size : size, crc);
         if (!rc) rc = fchmod(out, (st.st_mode & 0777) | 0200);
         if (!rc) futimens(out, ts);

@@ -55,7 +55,15 @@ static volatile int g_lock;                /* one operation at a time (they may 
 static void lock(void)   { while (g_lock) task_sleep_ms(1); g_lock = 1; }
 static void unlock(void) { g_lock = 0; }
 
-static uint32_t now(void) { uint32_t t = rtc_now_utc(); return t ? t : 1700000000u; }
+#define NS 1000000000u
+/* the time now (ns, UTC): that of the file operation this is part of
+ * (fs/fs.c), if any - the disk and the tables say the same */
+static uint64_t now_ns(void) {
+    uint64_t t = *task_op_time();
+    if (!t) t = rtc_now_utc_ns();
+    return t ? t : 1700000000ull * NS;
+}
+static uint32_t now(void) { return (uint32_t)(now_ns() / NS); }
 
 /* ── crc16 (the uninit_bg group descriptor checksum) ─────────────── */
 
@@ -438,21 +446,36 @@ static int      fast_link(const raw_inode_t* in) {
     return (i_mode(in) & EXT4_S_IFMT) == EXT4_S_IFLNK && !(g32(in->r + 0x20) & EXT4_EXTENTS_FL);
 }
 
+/* an inode's dates: seconds in 32 bits, and further on (inodes of 256 bytes)
+ * 30 bits of nanoseconds above 2 that carry the seconds past 2038 */
+enum { T_A = 0x08, T_C = 0x0C, T_M = 0x10, T_CR = 0x90 };
+static uint32_t time_more(uint32_t at) { return at == T_C ? 0x84 : at == T_M ? 0x88 : at == T_A ? 0x8C : 0x94; }
+static int has_more(const raw_inode_t* in, uint32_t at) { return 0x80u + g16(in->r + 0x80) >= time_more(at) + 4; }
+static void put_time(raw_inode_t* in, uint32_t at, uint32_t s, uint32_t ns) {
+    p32(in->r + at, s);
+    if (has_more(in, at)) p32(in->r + time_more(at), (ns < NS ? ns << 2 : 0) | s >> 31);
+}
+static uint32_t time_ns(const raw_inode_t* in, uint32_t at) {
+    uint32_t ns = has_more(in, at) ? g32(in->r + time_more(at)) >> 2 : 0;
+    return ns < NS ? ns : 0;
+}
+
 /* a fresh inode: its fields, the extent tree empty */
 static void init_inode(raw_inode_t* in, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t links) {
     memset(in, 0, sizeof(*in));
-    uint32_t t = now();
+    uint64_t when = now_ns();
+    uint32_t t = (uint32_t)(when / NS), ns = (uint32_t)(when % NS);
     p16(in->r + 0x00, mode);
     p16(in->r + 0x02, uid);
     p16(in->r + 0x78, uid >> 16);
     p16(in->r + 0x18, gid);
     p16(in->r + 0x7A, gid >> 16);
-    p32(in->r + 0x08, t);
-    p32(in->r + 0x0C, t);
-    p32(in->r + 0x10, t);
-    p32(in->r + 0x90, t);                                     /* i_crtime */
     p16(in->r + 0x1A, links);
     p16(in->r + 0x80, 32);                                    /* i_extra_isize */
+    put_time(in, T_A, t, ns);
+    put_time(in, T_C, t, ns);
+    put_time(in, T_M, t, ns);
+    put_time(in, T_CR, t, ns);
     p32(in->r + 0x64, t ^ 0x5A5A5A5Au);                       /* i_generation */
     if ((mode & EXT4_S_IFMT) != EXT4_S_IFLNK && (mode & EXT4_S_IFMT) != EXT4_S_IFIFO) {
         p32(in->r + 0x20, EXT4_EXTENTS_FL);
@@ -897,10 +920,11 @@ static int do_truncate(raw_inode_t* in, emap_t* m, uint64_t size, int* changed) 
 static uint32_t lookup_locked(uint32_t dir, const char* name);
 
 static void set_times(raw_inode_t* in, int a, int m, int c) {
-    uint32_t t = now();
-    if (a) p32(in->r + 0x08, t);
-    if (c) p32(in->r + 0x0C, t);
-    if (m) p32(in->r + 0x10, t);
+    uint64_t t = now_ns();
+    uint32_t s = (uint32_t)(t / NS), ns = (uint32_t)(t % NS);
+    if (a) put_time(in, T_A, s, ns);
+    if (c) put_time(in, T_C, s, ns);
+    if (m) put_time(in, T_M, s, ns);
 }
 
 /* ── directories ───────────────────────────────────────────────────
@@ -1213,6 +1237,9 @@ int ext4_stat(uint32_t ino, ext4_stat_t* st) {
     st->ctime = g32(in.r + 0x0C);
     st->mtime = g32(in.r + 0x10);
     st->crtime = g32(in.r + 0x90);
+    st->ans = time_ns(&in, T_A);
+    st->cns = time_ns(&in, T_C);
+    st->mns = time_ns(&in, T_M);
     st->links = i_links(&in);
     st->blocks = i_blocks(&in);
     return 0;
@@ -1457,7 +1484,7 @@ int ext4_truncate(uint32_t ino, uint64_t size) {
     return rc;
 }
 
-int ext4_setattr(uint32_t ino, uint32_t perms, uint32_t uid, uint32_t gid, uint32_t atime, uint32_t mtime, uint32_t ctime) {
+int ext4_setattr(uint32_t ino, uint32_t perms, uint32_t uid, uint32_t gid, uint64_t atime, uint64_t mtime, uint64_t ctime) {
     if (!g_mounted) return -1;
     lock();
     raw_inode_t in;
@@ -1467,9 +1494,9 @@ int ext4_setattr(uint32_t ino, uint32_t perms, uint32_t uid, uint32_t gid, uint3
         if (perms != ~0u) p16(in.r + 0x00, (i_mode(&in) & EXT4_S_IFMT) | (perms & 07777u));
         if (uid != ~0u) { p16(in.r + 0x02, uid); p16(in.r + 0x78, uid >> 16); }
         if (gid != ~0u) { p16(in.r + 0x18, gid); p16(in.r + 0x7A, gid >> 16); }
-        if (atime != ~0u) p32(in.r + 0x08, atime);
-        if (mtime != ~0u) p32(in.r + 0x10, mtime);
-        if (ctime != ~0u) p32(in.r + 0x0C, ctime);
+        if ((uint32_t)atime != ~0u) put_time(&in, T_A, (uint32_t)atime, (uint32_t)(atime >> 32));
+        if ((uint32_t)mtime != ~0u) put_time(&in, T_M, (uint32_t)mtime, (uint32_t)(mtime >> 32));
+        if ((uint32_t)ctime != ~0u) put_time(&in, T_C, (uint32_t)ctime, (uint32_t)(ctime >> 32));
         else set_times(&in, 0, 0, 1);
         rc = iwrite(ino, &in);
     }

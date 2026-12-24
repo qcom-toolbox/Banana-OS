@@ -47,9 +47,10 @@ typedef struct {
     uint32_t last_use;   /* timer_ms() it was last used (eviction takes the oldest first) */
     uint16_t pins;       /* its data is being used (fs_pin): never evicted */
     uint16_t opens;      /* descriptors on it (fs_opened): its entry stays, its data may leave RAM */
-    uint32_t mtime;      /* last change of its data, ctime: made (rtc_now(); 0 = not known) */
+    uint32_t mtime;      /* last change of its data, ctime: made (UTC, seconds since 1970; 0 = not known) */
     uint32_t ctime;
     uint32_t atime;      /* last read (relatime: at most once a day, or after a change) */
+    uint32_t mns, ans;   /* mtime's and atime's nanoseconds */
     uint32_t mode;       /* FS_S_IF* | permissions; 0 = not set yet (FS_MODE_FILE) */
     uint32_t uid, gid;
     int32_t  lnext;      /* hard links: the next name of the same file (a ring), -1 none */
@@ -76,6 +77,7 @@ typedef struct {
     uint32_t mtime;      /* last time something in it was added, removed or renamed; ctime: made */
     uint32_t ctime;
     uint32_t atime;
+    uint32_t mns, ans;   /* their nanoseconds */
     uint32_t mode;       /* FS_S_IFDIR | permissions; 0 = not set yet (FS_MODE_DIR) */
     uint32_t uid, gid;
 } fs_dir_t;
@@ -232,6 +234,13 @@ void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms));
  * contents are only read when first used. */
 #define FS_MAX_MOUNTS 128      /* (the live system mounts each built-in app from the image: ~60) */
 
+/* A file's date as one number: UTC seconds since 1970, the nanoseconds above
+ * them. A plain number of seconds is one too; seconds of ~0u: keep what is there */
+#define FS_TIME(s, ns)  ((uint64_t)(uint32_t)(ns) << 32 | (uint32_t)(s))
+#define FS_TIME_S(t)    ((uint32_t)(t))
+#define FS_TIME_NS(t)   ((uint32_t)((t) >> 32))
+uint64_t fs_time_now(void);
+
 typedef struct {
     /* fill buf with the file's size bytes */
     int (*read)(void* ctx, uint32_t node, uint8_t* buf, uint32_t size);
@@ -260,9 +269,9 @@ typedef struct {
     int (*write_at)(void* ctx, uint32_t node, uint32_t off, const void* data, uint32_t len);
     int (*truncate)(void* ctx, uint32_t node, uint32_t size);
     /* mode (permission bits), owner, group, the access and modification
-     * dates (local time); ~0u: as it is */
+     * dates (FS_TIME); ~0u: as it is */
     int (*setattr)(void* ctx, uint32_t node, int is_dir, uint32_t perms, uint32_t uid, uint32_t gid,
-                   uint32_t atime, uint32_t mtime);
+                   uint64_t atime, uint64_t mtime);
     /* a symbolic link named name in parent, to target: *node */
     int (*symlink)(void* ctx, uint32_t parent, const char* name, const char* target, uint32_t* node);
     /* a hard link: name in parent, another name of file node */
@@ -328,7 +337,7 @@ const char* fs_mount_point(int mnt);
  * error (full, unplugged...) rather than a bad name or path */
 int  fs_io_error(void);
 /* the dates of file (is_dir 0) or folder idx: loading a saved tree, a volume */
-void fs_set_times(int is_dir, int idx, uint32_t mtime, uint32_t ctime);
+void fs_set_times(int is_dir, int idx, uint64_t mtime, uint32_t ctime);
 /* touch: makes the file if needed, else its modification date becomes now */
 int  fs_touch(const char* path);
 /* 1 once the tree exists (fs_init() ran, or a disk was loaded) */
@@ -348,6 +357,7 @@ typedef struct {
     uint32_t mode, uid, gid;
     uint32_t size;
     uint32_t atime, mtime, ctime;
+    uint32_t ans, mns;       /* (atime's and mtime's nanoseconds) */
     uint16_t mnt;
     int      index;          /* fs_get_file / fs_get_dir index */
     uint32_t nlink;          /* a file's names (hard links) */
@@ -405,9 +415,9 @@ void     fs_socket_mark(int idx, uint32_t id);
 int  fs_readlink(const char* path, char* out, int cap);
 /* its last access's and last change's times, ~0u: as it is (follow:
  * through a link); 0 or -1 */
-int  fs_utime(const char* path, int follow, uint32_t atime, uint32_t mtime);
+int  fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime);
 /* an open file's (index): its times; chmod / chown (~0u: kept); 0 or -1 */
-void fs_file_utime(int idx, uint32_t atime, uint32_t mtime);
+void fs_file_utime(int idx, uint64_t atime, uint64_t mtime);
 int  fs_file_setattr(int idx, uint32_t perms, uint32_t uid, uint32_t gid);
 int  fs_is_symlink(int idx);
 /* Hard links: a file may have several names (in any folders of the same
@@ -431,7 +441,7 @@ int  fs_perm_error(void);
 /* the same as an error number: -13 (EACCES), -30 (EROFS: on a read-only volume), 0 */
 int         fs_perm_errno(void);
 /* restoring a saved tree: everything but the name and the dates */
-void fs_set_meta(int is_dir, int idx, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t atime);
+void fs_set_meta(int is_dir, int idx, uint32_t mode, uint32_t uid, uint32_t gid, uint64_t atime);
 /* checks the tree's own consistency (links, hash chains, parents, sizes);
  * fix: repairs what it can. Writes a line per problem with out(); the
  * number of problems found. */
