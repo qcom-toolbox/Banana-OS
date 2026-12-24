@@ -59,8 +59,10 @@ LW=$OUT/lwjgl
 mkdir -p "$DL" "$W" "$LW"
 
 # ── the sources and the jars ──────────────────────────────────────────
-get() {   # get URL FILE SHA256 (retried: Maven Central answers 429 to busy CI runners)
-    [ -f "$2" ] || { curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o "$2.part" "$1" && mv "$2.part" "$2"; }
+get() {   # get "URL..." FILE SHA256 (retried, from each address in turn: Maven Central answers 429 to busy CI runners)
+    for u in $1; do
+        [ -f "$2" ] || { curl -fsSL --retry 3 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o "$2.part" "$u" && mv "$2.part" "$2"; } || true
+    done
     echo "$3  $2" | sha256sum -c -
 }
 # (SOURCES_ONLY=1: the two source archives only, checked - the release's
@@ -80,7 +82,8 @@ if [ ! -d "$FS" ]; then
 fi
 for js in $JAR_SHA; do
     m=${js%%:*}
-    get https://repo1.maven.org/maven2/org/lwjgl/$m/$VER/$m-$VER.jar "$DL/$m-$VER.jar" ${js#*:}
+    f=maven2/org/lwjgl/$m/$VER/$m-$VER.jar          # (the first: Google's mirror of Maven Central)
+    get "https://maven-central.storage-download.googleapis.com/$f https://repo1.maven.org/$f" "$DL/$m-$VER.jar" ${js#*:}
     cp "$DL/$m-$VER.jar" "$LW/$m.jar"
 done
 
