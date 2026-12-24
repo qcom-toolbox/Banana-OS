@@ -5,9 +5,9 @@
 #     need-mlibc.sh FILE
 [ -f "$1" ] && exit 0
 P=$(cd "$(dirname "$0")/../ports/mlibc" && pwd)
-# (that make's options are not for mlibc's build: with -B it would refuse the
-# sysroot it has just made)
-unset MAKEFLAGS MFLAGS MAKELEVEL
-"$P/build.sh" > "$P/build/build.log" 2>&1 && exit 0
+# (an environment of its own: what make was given - its options, and an app's
+# BUILD=, DATA=, UNPACK= - would go to the programs mlibc's build makes too)
+env -i PATH="$PATH" HOME="${HOME:-/}" LC_ALL="${LC_ALL:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
+    "$P/build.sh" > "$P/build/build.log" 2>&1 && exit 0
 tail -30 "$P/build/build.log" >&2
 exit 1
