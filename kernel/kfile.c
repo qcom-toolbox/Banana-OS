@@ -393,6 +393,26 @@ static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, i
     return (long)take;
 }
 
+long kpipe_peek(kfile_t* f, void* buf, unsigned long n) {
+    if (!f || f->type != KF_PIPE) return -9;
+    uint8_t* b = (uint8_t*)kmalloc(n < KPIPE_SIZE ? n + 1 : KPIPE_SIZE);     /* (buf is the program's: not touched under the lock) */
+    if (!b) return -12;
+    uintptr_t fl = spin_lock_irq(&f->pair->lock);
+    kpipe_t* p = f->in;
+    long r = !p ? (f->is_sock ? 0 : -9) : p->len ? 0 : p->writers && n ? -11 : 0;
+    if (p && p->len) {
+        uint32_t take = p->len < n ? p->len : (uint32_t)n, first = KPIPE_SIZE - p->head;
+        if (first > take) first = take;
+        memcpy(b, p->buf + p->head, first);
+        if (take > first) memcpy(b + first, p->buf, take - first);
+        r = (long)take;
+    }
+    spin_unlock_irq(&f->pair->lock, fl);
+    if (r > 0) memcpy(buf, b, (size_t)r);
+    kfree(b);
+    return r;
+}
+
 long kpipe_read(kfile_t* f, void* buf, unsigned long n) { return pipe_read(f, buf, n, NULL, 0, NULL, NULL, 0); }
 long kpipe_read_now(kfile_t* f, void* buf, unsigned long n) { return pipe_read(f, buf, n, NULL, 0, NULL, NULL, 1); }
 long kpipe_read_fds(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc) {

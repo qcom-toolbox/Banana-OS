@@ -16,6 +16,10 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   `prlimit` shows and changes a process's, `taskset` its processors.
 - **Python's `multiprocessing`** (`Pool`, `Queue`, `Lock`, `shared_memory`):
   Python was built without it, for want of semaphores (64-bit).
+- **Unix sockets of messages** (`SOCK_DGRAM`, `SOCK_SEQPACKET`; 64-bit): they
+  were refused. What a program says to `syslog` is in `dmesg`, not printed in
+  the terminal any more; `logger` says something there. `MSG_PEEK` on a Unix
+  socket leaves the data there: it was gone.
 - `open` with `O_CREAT | O_EXCL` (lock files) lets one program make the file
   when several try at the same moment (64-bit).
 - **`ssh` knows RSA and ECDSA keys** (64-bit): it had Ed25519 only, so a server

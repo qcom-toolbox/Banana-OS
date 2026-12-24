@@ -6,7 +6,7 @@
 # changes nice values through setpriority, lscpu reads /proc/cpuinfo and
 # /sys/devices/system/cpu) - and what scripts use: flock, setsid, getopt,
 # column, rev, look, col, colrm, hexdump (hd), namei, mcookie, fallocate,
-# prlimit, taskset.
+# prlimit, taskset, logger.
 # Built into the 64-bit system.
 #     ports/util-linux/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
@@ -25,6 +25,8 @@ CPPFLAGS="-I$PORT_DIR/compat -DHAVE_COPY_FILE_RANGE=1"
 PORT_ENV="CPPFLAGS PKG_CONFIG"
 # (lscpu-virt.c keeps a sigsetjmp in a jmp_buf: glibc's are the same type, the SDK's not)
 sed -i 's/^static jmp_buf segv_handler_env;/static sigjmp_buf segv_handler_env;/' "$SRC/sys-utils/lscpu-virt.c"
+# (how many processors a mask has bits for: Linux's own call says it, else nobody)
+sed -i 's/^#ifdef SYS_sched_getaffinity$/\treturn CPU_SETSIZE;\n#if 0/' "$SRC/lib/cpuset.c"
 port_configure --disable-all-programs --enable-cal --enable-dmesg --enable-lscpu --enable-libsmartcols \
     --without-ncurses --without-ncursesw --without-tinfo --without-systemd --without-udev \
     --without-python --without-readline --without-libmagic --without-cap-ng --without-econf \
@@ -56,11 +58,12 @@ one colrm text-utils/colrm.c
 one column text-utils/column.c
 one prlimit sys-utils/prlimit.c
 one taskset schedutils/taskset.c
+one logger misc-utils/logger.c lib/strv.c
 one hexdump text-utils/hexdump-conv.c text-utils/hexdump-display.c text-utils/hexdump.c text-utils/hexdump-parse.c
-MORE="dmesg renice prlimit taskset lscpu flock fallocate setsid getopt look namei mcookie rev col colrm column hexdump"
+MORE="dmesg logger renice prlimit taskset lscpu flock fallocate setsid getopt look namei mcookie rev col colrm column hexdump"
 # (/bin/cal is the main program, the others their own; hd is hexdump -C)
 printf '#!/bin/sh\nexec hexdump -C "$@"\n' > "$B/hd"
 port_package "$OUT" name=util-linux title=util-linux version=$PORT_VER type=console \
-    "description=util-linux's cal, dmesg, renice, lscpu, flock, setsid, getopt, column, rev, hexdump and more (in /bin)" \
+    "description=util-linux's cal, dmesg, renice, lscpu, flock, setsid, getopt, column, rev, hexdump, logger and more (in /bin)" \
     "author=Karel Zak and the util-linux developers" "category=System" "bin=cal,$(echo $MORE hd | tr ' ' ,)" \
     -- cal $MORE hd

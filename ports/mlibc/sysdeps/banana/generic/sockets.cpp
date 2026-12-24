@@ -26,6 +26,16 @@ void nonblock_cloexec(int fd, int flags) {
 		__banana->fd_fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
+// what fd_sendfds and fd_recvfds take and give beside the descriptors, with
+// this flag: a message's address (AF_UNIX sockets of messages only: others,
+// and older systems, leave it as it is)
+#define FDS_NAMED 0x20000000
+struct fds_named {
+	int fds[BANANA_FDS_MAX];
+	int salen;
+	unsigned char sa[128];
+};
+
 size_t iov_total(const struct msghdr *h) {
 	size_t n = 0;
 	for (size_t i = 0; i < (size_t)h->msg_iovlen; i++)
@@ -51,8 +61,12 @@ int Sysdeps<Socketpair>::operator()(int domain, int type_and_flags, int proto, i
 	(void)proto;
 	if (domain != AF_UNIX)
 		return EAFNOSUPPORT;
-	int r = __banana->fd_socketpair(fds, type_and_flags & (SOCK_NONBLOCK | SOCK_CLOEXEC));
-	return r < 0 ? err(r, EMFILE) : 0;
+	int type = type_and_flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+	if (type != SOCK_STREAM && type != SOCK_DGRAM && type != SOCK_SEQPACKET)
+		return ESOCKTNOSUPPORT;
+	// (a stream is what an older system makes, which knows no other)
+	int r = __banana->fd_socketpair(fds, (type_and_flags & (SOCK_NONBLOCK | SOCK_CLOEXEC)) | (type == SOCK_STREAM ? 0 : type));
+	return r < 0 ? type != SOCK_STREAM && r == -EINVAL ? ESOCKTNOSUPPORT : err(r, EMFILE) : 0;
 }
 
 int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
@@ -112,7 +126,8 @@ static int rights_of(const struct msghdr *m, int *fds) {
 }
 
 int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
-	int fds[BANANA_FDS_MAX];
+	struct fds_named along;
+	int *fds = along.fds;
 	int nfds = rights_of(hdr, fds);
 	if (nfds < 0)
 		return EINVAL;
@@ -134,6 +149,11 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 		}
 		buf = joined.data();
 	}
+	if (nfds && hdr->msg_name && hdr->msg_namelen <= sizeof(along.sa)) {
+		along.salen = (int)hdr->msg_namelen;
+		memcpy(along.sa, hdr->msg_name, hdr->msg_namelen);
+		flags |= FDS_NAMED;
+	}
 	long r = nfds ? __banana->fd_sendfds(fd, buf, n, fds, nfds, flags)
 	              : __banana->sock_send(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
 	if (r < 0) {
@@ -149,7 +169,8 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	int salen = (int)hdr->msg_namelen;
 	long r;
 	// a socket pair's descriptors (SCM_RIGHTS), where the caller has room for some
-	int fds[BANANA_FDS_MAX], nfds = 0, room = 0;
+	struct fds_named along;
+	int *fds = along.fds, nfds = 0, room = 0;
 	if (hdr->msg_control && hdr->msg_controllen >= CMSG_LEN(sizeof(int)))
 		room = (int)((hdr->msg_controllen - CMSG_LEN(0)) / sizeof(int));
 	if (room > BANANA_FDS_MAX)
@@ -160,7 +181,8 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 		frg::vector<char, MemoryAllocator> joined{getAllocator()};
 		joined.resize(n ? n : 1);
 		nfds = room;
-		r = __banana->fd_recvfds(fd, joined.data(), n, fds, &nfds, flags & ~MSG_CMSG_CLOEXEC);
+		along.salen = sizeof(along.sa);
+		r = __banana->fd_recvfds(fd, joined.data(), n, fds, &nfds, (flags & ~MSG_CMSG_CLOEXEC) | MSG_TRUNC | FDS_NAMED);
 		if (r == -88 || r == -95) {
 			nfds = 0;
 			r = -88;            // (not a socket pair: as recv)
@@ -171,19 +193,21 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 				memcpy(hdr->msg_iov[i].iov_base, joined.data() + k, c);
 				k += c;
 			}
-			salen = 0;
+			salen = along.salen < (int)sizeof(along.sa) ? along.salen : 0;
+			if (hdr->msg_name && salen)
+				memcpy(hdr->msg_name, along.sa, salen < (int)hdr->msg_namelen ? salen : (int)hdr->msg_namelen);
 		}
 	}
 	if (r != -88) {
 		// (done above)
 	} else if (hdr->msg_iovlen == 1) {
-		r = __banana->sock_recv(fd, hdr->msg_iov[0].iov_base, hdr->msg_iov[0].iov_len, flags,
+		r = __banana->sock_recv(fd, hdr->msg_iov[0].iov_base, hdr->msg_iov[0].iov_len, flags | MSG_TRUNC,
 				hdr->msg_name, hdr->msg_name ? &salen : nullptr);
 	} else {
 		size_t n = iov_total(hdr);
 		frg::vector<char, MemoryAllocator> joined{getAllocator()};
 		joined.resize(n);
-		r = __banana->sock_recv(fd, joined.data(), n, flags, hdr->msg_name, hdr->msg_name ? &salen : nullptr);
+		r = __banana->sock_recv(fd, joined.data(), n, flags | MSG_TRUNC, hdr->msg_name, hdr->msg_name ? &salen : nullptr);
 		size_t k = 0;
 		for (size_t i = 0; r > 0 && i < (size_t)hdr->msg_iovlen && k < (size_t)r; i++) {
 			size_t c = hdr->msg_iov[i].iov_len < (size_t)r - k ? hdr->msg_iov[i].iov_len : (size_t)r - k;
@@ -199,6 +223,12 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	if (hdr->msg_name)
 		hdr->msg_namelen = (socklen_t)salen;
 	hdr->msg_flags = 0;
+	// (MSG_TRUNC: a message's whole length came, and it may be more than there was room for)
+	if (size_t room_there = iov_total(hdr); (size_t)r > room_there) {
+		hdr->msg_flags |= MSG_TRUNC;
+		if (!(flags & MSG_TRUNC))
+			r = (long)room_there;
+	}
 	// an echo reply's TTL or hop limit (ping): the system leaves it in a part
 	// of the address that is otherwise 0 (kernel/usock.c)
 	int hops = 0, hops_level = 0, hops_type = 0;

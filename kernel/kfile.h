@@ -130,6 +130,8 @@ void kfile_become(kfile_t* f, kfile_t* a);
 long kpipe_write_fds(kfile_t* f, const void* buf, unsigned long n, kfile_t** files, int nf);
 /* a read on another core (interrupts off): as kpipe_read, but -1000 when
  * descriptors come with its first byte - the boot core reads that */
+/* as much as n bytes of what a read would give, left there (MSG_PEEK) */
+long kpipe_peek(kfile_t* f, void* buf, unsigned long n);
 long kpipe_read_now(kfile_t* f, void* buf, unsigned long n);
 long kpipe_read_fds(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc);
 

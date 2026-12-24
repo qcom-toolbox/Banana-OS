@@ -228,8 +228,92 @@ static void test_unix(void) {
 	CHECK("unix: an abstract name", bind(s, (void *)&x, xl) == 0 && listen(s, 0) == 0 && connect(c, (void *)&x, xl) == 0);
 	CHECK("unix: the queue is full", connect(c2, (void *)&x, xl) == -1 && errno == EAGAIN);
 	CHECK("unix: poll, one waits", poll(&(struct pollfd){ s, POLLIN, 0 }, 1, 0) == 1 && (r = accept(s, NULL, NULL)) >= 0 && connect(c2, (void *)&x, xl) == 0);
-	CHECK("unix: other types are not there", socket(AF_UNIX, SOCK_DGRAM, 0) == -1 && errno == ESOCKTNOSUPPORT);
 	close(c2), close(c), close(r), close(s), close(fd[0]), close(fd[1]);
+}
+
+/* AF_UNIX sockets of messages: SOCK_DGRAM, SOCK_SEQPACKET */
+static void test_unix_messages(void) {
+	int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0), c = socket(AF_UNIX, SOCK_DGRAM, 0), sv[2], fd[2];
+	if (s < 0) { puts("     (no AF_UNIX messages on this system: not tried)"); return; }
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/tmp/systest.dg" }, b = { .sun_family = AF_UNIX, .sun_path = "/tmp/systest.dc" }, f;
+	socklen_t n = sizeof(f);
+	char t[64] = "";
+	unlink(a.sun_path), unlink(b.sun_path);
+	CHECK("messages: bind", !bind(s, (void *)&a, sizeof(a)) && !bind(c, (void *)&b, sizeof(b)));
+	CHECK("messages: sendto, one empty", sendto(c, "first", 5, 0, (void *)&a, sizeof(a)) == 5 && sendto(c, "", 0, 0, (void *)&a, sizeof(a)) == 0
+	      && sendto(c, "the third", 9, 0, (void *)&a, sizeof(a)) == 9);
+	CHECK("messages: looked at", recv(s, t, sizeof(t), MSG_PEEK) == 5 && recv(s, t, 2, MSG_PEEK | MSG_TRUNC) == 5);
+	CHECK("messages: recvfrom, who sent it", recvfrom(s, t, sizeof(t), 0, (void *)&f, &n) == 5 && !memcmp(t, "first", 5) && !strcmp(f.sun_path, b.sun_path));
+	CHECK("messages: the empty one", recv(s, t, sizeof(t), 0) == 0);
+	struct iovec v[2] = { { t, 3 }, { t + 10, 2 } };
+	struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+	CHECK("messages: cut to the room there is", recvmsg(s, &m, 0) == 5 && (m.msg_flags & MSG_TRUNC) && !memcmp(t, "the", 3) && !memcmp(t + 10, " t", 2));
+	CHECK("messages: none left", recv(s, t, sizeof(t), MSG_DONTWAIT) == -1 && errno == EAGAIN && poll(&(struct pollfd){ s, POLLIN, 0 }, 1, 0) == 0);
+	/* a descriptor along, to an address, and an answer to who asked */
+	int one = 1;
+	union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } u = { { 0 } };
+	v[0] = (struct iovec){ "fd", 2 };
+	m = (struct msghdr){ .msg_name = &a, .msg_namelen = sizeof(a), .msg_iov = v, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof(u.b) };
+	struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+	h->cmsg_len = CMSG_LEN(sizeof(int)), h->cmsg_level = SOL_SOCKET, h->cmsg_type = SCM_RIGHTS;
+	CHECK("messages: a descriptor sent", !pipe(fd) && (memcpy(CMSG_DATA(h), &fd[1], sizeof(int)), sendmsg(c, &m, 0) == 2));
+	memset(&f, 0, sizeof(f)), memset(&u, 0, sizeof(u));
+	v[0] = (struct iovec){ t, sizeof(t) };
+	m = (struct msghdr){ .msg_name = &f, .msg_namelen = sizeof(f), .msg_iov = v, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof(u.b) };
+	int got = recvmsg(s, &m, 0) == 2 && CMSG_FIRSTHDR(&m) && !strcmp(f.sun_path, b.sun_path) ? (memcpy(&one, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int)), one) : -1;
+	CHECK("messages: ... taken and used", got > 2 && write(got, "x", 1) == 1 && read(fd[0], t, 1) == 1);
+	close(got), close(fd[0]), close(fd[1]);
+	CHECK("messages: connected, answered", !connect(c, (void *)&a, sizeof(a)) && send(c, "q", 1, 0) == 1 && recvfrom(s, t, 9, 0, (void *)&f, (n = sizeof(f), &n)) == 1
+	      && sendto(s, "answer", 6, 0, (void *)&f, n) == 6 && read(c, t, sizeof(t)) == 6);
+	int who = -1;
+	n = sizeof(who);
+	CHECK("messages: SO_TYPE", !getsockopt(s, SOL_SOCKET, SO_TYPE, &who, &n) && who == SOCK_DGRAM);
+	/* full: a sender waits for the reader */
+	fcntl(c, F_SETFL, O_NONBLOCK);
+	int k = 0;
+	while (k < 100000 && send(c, "fill", 4, 0) == 4) k++;
+	CHECK("messages: no more room", k > 0 && k < 100000 && errno == EAGAIN && poll(&(struct pollfd){ c, POLLOUT, 0 }, 1, 0) == 0);
+	pid_t kid = fork();
+	if (!kid) {
+		for (usleep(50000); k; k--) if (read(s, t, sizeof(t)) != 4) _exit(1);
+		_exit(read(s, t, sizeof(t)) == 5 ? 0 : 2);
+	}
+	fcntl(c, F_SETFL, 0);
+	int st = -1;
+	CHECK("messages: ... until some are read", send(c, "after", 5, 0) == 5 && waitpid(kid, &st, 0) == kid && st == 0);
+	close(s);
+	CHECK("messages: nobody there now", send(c, "x", 1, 0) == -1 && errno == ECONNREFUSED);
+	close(c), unlink(a.sun_path), unlink(b.sun_path);
+	/* pairs */
+	CHECK("messages: a pair", !socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) && write(sv[0], "a", 1) == 1 && write(sv[0], "bc", 2) == 2 && read(sv[1], t, 9) == 1 && read(sv[1], t, 9) == 2);
+	close(sv[0]), close(sv[1]);
+	CHECK("SEQPACKET: a pair", !socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) && write(sv[0], "abc", 3) == 3 && write(sv[0], "de", 2) == 2 && read(sv[1], t, 2) == 2 && read(sv[1], t, 9) == 2 && t[0] == 'd');
+	close(sv[0]);
+	signal(SIGPIPE, SIG_IGN);
+	CHECK("SEQPACKET: the end", read(sv[1], t, 9) == 0 && write(sv[1], "x", 1) == -1 && errno == EPIPE);
+	signal(SIGPIPE, SIG_DFL);
+	close(sv[1]);
+	s = socket(AF_UNIX, SOCK_SEQPACKET, 0), c = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	CHECK("SEQPACKET: listen, connect", !bind(s, (void *)&a, sizeof(a)) && !listen(s, 4) && !connect(c, (void *)&a, sizeof(a)) && send(c, "one", 3, 0) == 3 && send(c, "two", 3, 0) == 3);
+	int r = accept(s, NULL, NULL);
+	CHECK("SEQPACKET: accept, one by one", r >= 0 && read(r, t, sizeof(t)) == 3 && read(r, t, sizeof(t)) == 3 && !memcmp(t, "two", 3));
+	int o = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK("SEQPACKET: not for a stream", connect(o, (void *)&a, sizeof(a)) == -1 && errno == EPROTOTYPE);
+	close(o), close(r), close(c), close(s), unlink(a.sun_path);
+	/* a stream's MSG_PEEK and MSG_WAITALL */
+	CHECK("stream: MSG_PEEK", !socketpair(AF_UNIX, SOCK_STREAM, 0, sv) && write(sv[0], "peek", 4) == 4 && recv(sv[1], t, 2, MSG_PEEK) == 2 && read(sv[1], t, 9) == 4);
+	kid = fork();
+	if (!kid) { write(sv[0], "ab", 2); usleep(50000); write(sv[0], "cd", 2); _exit(0); }
+	CHECK("stream: MSG_WAITALL", recv(sv[1], t, 4, MSG_WAITALL) == 4 && !memcmp(t, "abcd", 4) && waitpid(kid, &st, 0) == kid);
+	close(sv[0]), close(sv[1]);
+	/* a cut UDP message says so */
+	struct sockaddr_in in = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	s = socket(AF_INET, SOCK_DGRAM, 0), c = socket(AF_INET, SOCK_DGRAM, 0), n = sizeof(in);
+	v[0] = (struct iovec){ t, 3 };
+	m = (struct msghdr){ .msg_iov = v, .msg_iovlen = 1 };
+	CHECK("udp: MSG_TRUNC", !bind(s, (void *)&in, sizeof(in)) && !getsockname(s, (void *)&in, &n) && sendto(c, "too long", 8, 0, (void *)&in, n) == 8
+	      && recv(s, t, 1, MSG_PEEK | MSG_TRUNC) == 8 && recvmsg(s, &m, 0) == 3 && (m.msg_flags & MSG_TRUNC));
+	close(s), close(c);
 }
 
 /* one clock for all: what `date` says lies between two readings here. (A
@@ -727,6 +811,8 @@ static void test_limits(void) {
 	CHECK("prlimit: another process's", !prlimit(kid, RLIMIT_NOFILE, &r, &was) && was.rlim_cur == 256 && !prlimit(kid, RLIMIT_NOFILE, NULL, &was) && was.rlim_cur == 40 && was.rlim_max == 50);
 	kill(kid, SIGKILL);
 	waitpid(kid, &st, 0);
+	errno = 0;
+	CHECK("malloc: errno when there is none", !malloc((size_t)1 << 46) && errno == ENOMEM);
 	CHECK("prlimit: nobody's", prlimit(kid, RLIMIT_NOFILE, NULL, &was) == -1 && errno == ESRCH);
 }
 static void test_cond(void) {
@@ -804,6 +890,7 @@ int main(void) {
 	test_fionbio();
 	test_clock();
 	test_unix();
+	test_unix_messages();
 	test_blocks();
 	test_shared();
 	test_mapped_file();

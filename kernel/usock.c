@@ -40,6 +40,7 @@
 #define SO_ACCEPTCONN 30
 #define TCP_NODELAY  1
 #define MSG_PEEK     0x2
+#define MSG_TRUNC    0x20
 #define MSG_DONTWAIT 0x40
 #define MSG_WAITALL  0x100
 #define SHUT_RD      0
@@ -496,7 +497,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
             if (intr()) return -EINTR;
         }
         dgram_t* d = s->qh;
-        uint32_t n = d->len < len ? d->len : len;
+        uint32_t n = d->len < len ? d->len : len, whole = d->len;
         memcpy(buf, d->data, n);
         int room = salen ? *salen : 0;
         sa_put(s, sa, salen, &d->from);
@@ -509,7 +510,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
             s->qn--;
             kfree(d);
         }
-        return (long)n;
+        return (long)(flags & MSG_TRUNC ? whole : n);
     }
     if (s->state != S_CONN) return -ENOTCONN;
     if (s->shut_rd || !len) return 0;

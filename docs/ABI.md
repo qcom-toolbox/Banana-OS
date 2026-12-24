@@ -372,9 +372,10 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
    `httpd start`, `rdpd start` and Settings ask init too (`kernel/svc.c`).
    A request is a file, `/run/init/NAME.want`, and a SIGHUP; `NAME.state`
    is the answer. (That is from before the system had sockets with a name;
-   it has them now, `kernel/kunix.c`: streams, by a path or an abstract
-   name, with `SO_PEERCRED`. `kunix_tests` and `ports/mlibc/test/systest.c`
-   check them, and `ssh-agent` and Neovim's server use them.)
+   it has them now, `kernel/kunix.c`: streams and messages (`SOCK_DGRAM`,
+   `SOCK_SEQPACKET`), by a path or an abstract name, with `SO_PEERCRED`.
+   `/dev/log`, where `syslog()` writes, is the kernel's log (`dmesg`).
+   `kunix_tests` and `ports/mlibc/test/systest.c` check them, and `ssh-agent` and Neovim's server use them.)
    It also runs the consoles' shells: the kernel writes which consoles want
    one, and whose, in `/run/init/consoles` ("1000 tty1 ttyS0"); init opens
    `/dev/ttyN`, runs bash there as that user, and again when it ends. The

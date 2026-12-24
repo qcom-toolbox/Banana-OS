@@ -1201,6 +1201,52 @@ static long cons_read(app_proc_t* p, void* buf, unsigned long len) {
 
 /* a pipe, waiting as a blocking descriptor does: a read until there is
  * something (or the end), a write until all of it went in */
+static int  sig_waiting(app_proc_t* p);
+static void unix_sleep(app_proc_t* p, uint32_t gen);
+
+/* an AF_UNIX socket of messages (SOCK_DGRAM, SOCK_SEQPACKET: kernel/kunix.c):
+ * one is sent, or taken, whole - waiting for it unless the socket or the
+ * flags (MSG_DONTWAIT) say not to */
+static int is_msgs(const kfile_t* h) {
+#ifdef __x86_64__
+    return h && h->type == KF_UNIX && kunix_type(h) != KUNIX_STREAM;
+#else
+    (void)h;
+    return 0;
+#endif
+}
+static long msgs_send(app_proc_t* p, kfile_t* h, const void* buf, unsigned long len, kfile_t** files, int nf,
+                      int flags, const void* sa, int salen) {
+#ifdef __x86_64__
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        long r = kunix_send(h, buf, len, files, nf, sa, salen);
+        if (r == -32 && kunix_type(h) == KUNIX_SEQ && !(flags & 0x4000)) SIG_OR(p->sig_pending, 1ull << 12);   /* MSG_NOSIGNAL */
+        if (r != -11 || (flags & 0x40) || (h->flags & KF_NONBLOCK)) return r;
+        if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
+        unix_sleep(p, gen);
+    }
+#else
+    (void)p; (void)h; (void)buf; (void)len; (void)files; (void)nf; (void)flags; (void)sa; (void)salen;
+    return -88;
+#endif
+}
+static long msgs_recv(app_proc_t* p, kfile_t* h, void* buf, unsigned long len, int flags, kfile_t** files, int room,
+                      int* nf, int* lost, void* sa, int* salen) {
+#ifdef __x86_64__
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        long r = kunix_recv(h, buf, len, flags, files, room, nf, lost, sa, salen, NULL);
+        if (r != -11 || (flags & 0x40) || (h->flags & KF_NONBLOCK)) return r;
+        if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
+        unix_sleep(p, gen);
+    }
+#else
+    (void)p; (void)h; (void)buf; (void)len; (void)flags; (void)files; (void)room; (void)nf; (void)lost; (void)sa; (void)salen;
+    return -88;
+#endif
+}
+
 static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int wr) {
     unsigned long done = 0;
     for (;;) {
@@ -1343,7 +1389,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_CONS: return cons_read(p, buf, len);
     case KF_SOCK: return usock_recv(f->sock, buf, n32, 0, NULL, NULL);
     case KF_PIPE: return pipe_io(p, f, buf, n32, 0);
-    case KF_UNIX: return -107;                          /* ENOTCONN */
+    case KF_UNIX: return is_msgs(f) ? msgs_recv(p, f, buf, n32, 0, NULL, 0, NULL, NULL, NULL, NULL) : -107;     /* ENOTCONN */
     case KF_PTS:  return pts_read(p, f, buf, n32);
     case KF_PTM:  return ptm_read(p, f, buf, n32);
     case KF_DEV:  return dev_read(f, buf, n32);
@@ -1384,7 +1430,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_CONS: return cons_write(p, buf, len);
     case KF_SOCK: return usock_send(f->sock, buf, n32, 0, NULL, 0);
     case KF_PIPE: return (f->flags & KF_WRITE) ? pipe_io(p, f, (void*)buf, n32, 1) : -9;
-    case KF_UNIX: return -107;
+    case KF_UNIX: return is_msgs(f) ? msgs_send(p, f, buf, n32, NULL, 0, 0, NULL, 0) : -107;
     case KF_PTS:  return pts_write(p, f, buf, n32);
     case KF_PTM:  return ptm_write(p, f, buf, n32);
     case KF_DEV:  return dev_write(f, n32);
@@ -1528,11 +1574,25 @@ static kucred_t my_cred(app_proc_t* p) {
 static int pair_fds(int* fds, int flags, int sock) {
     app_proc_t* p = cur();
     if (!p || !uok(fds, 2 * sizeof(int))) return -14;
-    if (flags & ~(L_O_NONBLOCK | L_O_CLOEXEC)) return -22;
+    int type = sock ? flags & 0xF : 0;                  /* (SOCK_...; 0, what there was before: a stream) */
+    if (flags & ~(L_O_NONBLOCK | L_O_CLOEXEC | (sock ? 0xF : 0))) return -22;
     kfile_t* a, * b;
+#ifdef __x86_64__
+    if (type > 1) {
+        if (type != KUNIX_DGRAM && type != KUNIX_SEQ) return -94;        /* ESOCKTNOSUPPORT */
+        kucred_t me = my_cred(p);
+        int e = kunix_pair(&a, &b, type, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0, &me);
+        if (e) return e;
+        sock = 0;
+    } else
+#else
+    if (type > 1) return -94;
+#endif
+    {
     int rc = sock ? kfile_socketpair(&a, &b, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0)
                   : kfile_pipe(&a, &b, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0);
     if (rc) return rc;
+    }
     if (sock) a->peer = b->peer = my_cred(p);
     int x = fd_install(p, a, 0, flags & L_O_CLOEXEC);
     if (x < 0) { kfile_put(b); return x; }
@@ -1735,9 +1795,11 @@ static int a_sock_open(int family, int type, int proto) {
     if (!p) return -22;
 #ifdef __x86_64__
     if (family == 1) {                                  /* AF_UNIX */
-        if ((type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F)) != 1) return -94;   /* ESOCKTNOSUPPORT: streams only */
+        int kind = type & ~(SOCK_NONBLOCK_F | SOCK_CLOEXEC_F);
+        if (kind == 3) kind = KUNIX_DGRAM;              /* (SOCK_RAW: the same, as on Linux) */
+        if (kind != KUNIX_STREAM && kind != KUNIX_DGRAM && kind != KUNIX_SEQ) return -94;   /* ESOCKTNOSUPPORT */
         if (proto && proto != 1) return -93;            /* EPROTONOSUPPORT */
-        kfile_t* f = kunix_new(type & SOCK_NONBLOCK_F ? KF_NONBLOCK : 0);
+        kfile_t* f = kunix_new(type & SOCK_NONBLOCK_F ? KF_NONBLOCK : 0, kind);
         return f ? fd_install(p, f, 0, (type & SOCK_CLOEXEC_F) != 0) : -12;
     }
 #endif
@@ -1753,7 +1815,7 @@ static int a_sock_open(int family, int type, int proto) {
 static int a_sock_bind(int fd, const void* sa, int len) {
     HOLD(h, fd);
 #ifdef __x86_64__
-    if (is_unix(h)) return kunix_bind(h, sa, len);
+    if (is_unix(h)) return len > 0 && !uok(sa, (size_t)len) ? -14 : kunix_bind(h, sa, len);
 #endif
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     return s ? usock_bind(s, sa, len) : -88;            /* ENOTSOCK */
@@ -1829,6 +1891,7 @@ static int a_sock_connect(int fd, const void* sa, int len) {
     if (is_unix(h)) {
         app_proc_t* p = cur();
         kucred_t me = my_cred(p);
+        if (len > 0 && !uok(sa, (size_t)len)) return -14;
         for (;;) {                                      /* (as many wait there as may: until one is taken) */
             uint32_t gen = kpipe_generation();
             int r = kunix_connect(h, sa, len, &me);
@@ -1846,6 +1909,10 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
+        if (is_msgs(h)) {
+            if (sa && (salen < 0 || !uok(sa, (size_t)salen))) return -14;
+            return msgs_send(cur(), h, buf, len, NULL, 0, flags, sa, salen);
+        }
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
         if (!k) return h && h->type == KF_UNIX ? -107 : -88;    /* ENOTCONN, ENOTSOCK */
         if (flags & 0x40) { long r = kpipe_write(k, buf, len); if (r == -32 && !(flags & 0x4000)) SIG_OR(cur()->sig_pending, 1ull << 12); return r; }   /* MSG_DONTWAIT; MSG_NOSIGNAL */
@@ -1855,15 +1922,39 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
     return usock_send(s, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, flags, sa, salen);
 }
 
+/* what a read of a socket pair's end would give, left there */
+static long pair_peek(app_proc_t* p, kfile_t* k, void* buf, unsigned long len, int flags) {
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        long r = kpipe_peek(k, buf, len);
+        if (r != -11 || (flags & 0x40) || (k->flags & KF_NONBLOCK)) return r;
+        if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
+        unix_sleep(p, gen);
+    }
+}
+
 static long a_sock_recv(int fd, void* buf, unsigned long len, int flags, void* sa, int* salen) {
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
+        if (is_msgs(h)) {
+            if (salen && !uok(salen, sizeof(int))) return -14;
+            if (sa && (!salen || *salen < 0 || !uok(sa, (size_t)*salen))) return -14;
+            return msgs_recv(cur(), h, buf, len, flags, NULL, 0, NULL, NULL, sa, salen);
+        }
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
         if (!k) return h && h->type == KF_UNIX ? -107 : -88;    /* ENOTCONN, ENOTSOCK */
         if (salen && uok(salen, sizeof(int))) *salen = 0;
-        if (flags & 0x40) return kpipe_read(k, buf, len);                             /* MSG_DONTWAIT */
-        return pipe_io(cur(), k, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, 0);
+        if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
+        if (flags & 2) return pair_peek(cur(), k, buf, len, flags);                   /* MSG_PEEK */
+        unsigned long done = 0;
+        do {
+            long r = flags & 0x40 ? kpipe_read(k, (uint8_t*)buf + done, len - done)   /* MSG_DONTWAIT */
+                                  : pipe_io(cur(), k, (uint8_t*)buf + done, len - done, 0);
+            if (r <= 0) return done ? (long)done : r;
+            done += (unsigned long)r;
+        } while ((flags & 0x100) && done < len);                                      /* MSG_WAITALL */
+        return (long)done;
     }
     if (salen && !uok(salen, sizeof(int))) return -14;
     if (sa && (!salen || *salen < 0 || !uok(sa, (size_t)*salen))) return -14;
@@ -1957,13 +2048,21 @@ static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int 
 #endif
 }
 
-/* sendmsg / recvmsg with SCM_RIGHTS (version 39): a socket pair's only */
+/* sendmsg / recvmsg with SCM_RIGHTS (version 39): a socket pair's, or an
+ * AF_UNIX socket of messages. With FDS_NAMED in the flags fds is the
+ * beginning of this: a message's address (ports/mlibc's sockets.cpp) */
+#define FDS_NAMED 0x20000000
+typedef struct { int fds[KFD_MAX]; int salen; uint8_t sa[128]; } fds_named_t;
+
 static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* fds, int nfds, int flags) {
     app_proc_t* p = cur();
     HOLD(h, fd);
     if (!h) return -9;
-    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;   /* EOPNOTSUPP, ENOTCONN, ENOTSOCK */
-    if (nfds < 0 || nfds > KFD_MAX || !len) return -22;
+    int msgs = is_msgs(h);
+    if (!msgs && (h->type != KF_PIPE || !h->is_sock)) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;   /* EOPNOTSUPP, ENOTCONN, ENOTSOCK */
+    if (nfds < 0 || nfds > KFD_MAX || (!len && !msgs)) return -22;
+    const fds_named_t* named = msgs && (flags & FDS_NAMED) ? (const fds_named_t*)fds : NULL;
+    if (named && (!uok(named, sizeof(*named)) || named->salen < 0 || named->salen > (int)sizeof(named->sa))) return -14;
     if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
     if (nfds && (!fds || !uok(fds, (size_t)nfds * sizeof(int)))) return -14;
     kfile_t* send[KFD_MAX];
@@ -1973,6 +2072,11 @@ static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* 
     }
     int wait = !(flags & 0x40) && !(h->flags & KF_NONBLOCK);       /* MSG_DONTWAIT */
     long r;
+    if (msgs) {
+        r = msgs_send(p, h, buf, len, send, nfds, flags, named ? named->sa : NULL, named ? named->salen : 0);
+        if (r < 0) for (int i = 0; i < nfds; i++) kfile_put(send[i]);
+        return r;
+    }
     for (;;) {
         r = kpipe_write_fds(h, buf, len, send, nfds);
         if (r != -11 || !wait) break;
@@ -1995,8 +2099,11 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
     app_proc_t* p = cur();
     HOLD(h, fd);
     if (!h) return -9;
-    if (h->type != KF_PIPE || !h->is_sock) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;
+    int msgs = is_msgs(h);
+    if (!msgs && (h->type != KF_PIPE || !h->is_sock)) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;
     if (!nfds) return -14;
+    fds_named_t* named = msgs && (flags & FDS_NAMED) ? (fds_named_t*)fds : NULL;
+    if (named && (!uok(named, sizeof(*named)) || named->salen < 0 || named->salen > (int)sizeof(named->sa))) return -14;
     int cap = *nfds;
     if (cap < 0) return -22;
     if (cap > KFD_MAX) cap = KFD_MAX;
@@ -2006,7 +2113,11 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
     kfile_t* got[KFD_MAX];
     int ng = 0, trunc = 0;
     long r;
-    for (;;) {
+    if (msgs) {
+        r = msgs_recv(p, h, buf, len, flags, got, cap, &ng, &trunc, named ? named->sa : NULL, named ? &named->salen : NULL);
+        if (r < 0) return r;
+    } else if (flags & 2) r = pair_peek(p, h, buf, len, flags);    /* MSG_PEEK: its descriptors not looked at */
+    else for (;;) {
         r = kpipe_read_fds(h, buf, len, got, cap, &ng, &trunc);
         if (r != -11 || !wait) break;
         if (p->exit_req || p->kill_req) return -4;     /* EINTR */
@@ -2027,7 +2138,9 @@ static int a_sock_shutdown(int fd, int how) {
     HOLD(h, fd);
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s && h && h->type == KF_PIPE) return kpipe_shutdown(h, how);
-    if (h && h->type == KF_UNIX) return -107;           /* ENOTCONN */
+#ifdef __x86_64__
+    if (h && h->type == KF_UNIX) return kunix_shutdown(h, how);
+#endif
     return s ? usock_shutdown(s, how) : -88;
 }
 
@@ -2062,7 +2175,10 @@ static int a_sock_ctl(int fd, int op, int arg) {
         if (!k || (k->type != KF_PIPE && k->type != KF_UNIX)) return -88;
         if (op == 1) { if (arg) k->flags |= KF_NONBLOCK; else k->flags &= ~KF_NONBLOCK; return 0; }
         if (op == 2) return (k->flags & KF_NONBLOCK) != 0;
-        if (op == 3) return k->type == KF_UNIX ? 0 : kpipe_nread(k);
+#ifdef __x86_64__
+        if (op == 3 && k->type == KF_UNIX) return kunix_nread(k);
+#endif
+        if (op == 3) return kpipe_nread(k);
         return -22;
     }
     if (op == 1) { usock_set_nonblock(s, arg); return 0; }
@@ -5736,7 +5852,7 @@ static int syscall_here(sysframe_t* r) {
     /* send()/recv() with no flags but MSG_DONTWAIT and no address: a
      * connected TCP socket's, as read/write (pipe_here) */
     if (slot == API_SLOT(sock_send) || slot == API_SLOT(sock_recv)) {
-        if ((r->rcx & ~0x40ull) || r->r8 || r->r9) return 0;
+        if ((r->rcx & ~0x60ull) || r->r8 || r->r9) return 0;     /* (MSG_TRUNC, the C library's recvmsg: nothing to a stream) */
         return pipe_here(p, r, slot == API_SLOT(sock_send));
     }
     uint64_t a[SYS_ARGS];
@@ -5940,7 +6056,8 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
          * Replacing (BANANA_DUP_TO) an empty slot or what drop_here lets go
          * here - a file's or a terminal's last release is the boot core's */
         int fd = (int)a[0], to = (int)a[1], flags = (int)a[2];
-        if (fd < 0 || fd >= APP_FDS || to < 0 || to >= APP_FDS || to == fd) return 0;
+        uint64_t most = lim_of(p, LIM_NOFILE);
+        if (fd < 0 || fd >= APP_FDS || to < 0 || to >= APP_FDS || (uint64_t)to >= most || to == fd) return 0;
         int cx = (flags & BANANA_DUP_CLOEXEC) != 0;
         int rc = -1, drop = 0;
         kfile_t* old = NULL;
@@ -5954,7 +6071,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
                 else old = NULL;
             } else {
                 rc = -24;
-                for (int i = to; i < APP_FDS; i++)
+                for (int i = to; i < APP_FDS && (uint64_t)i < most; i++)
                     if (!p->fdt[i]) { p->fdt[i] = kfile_ref(f); p->cloexec[i] = (uint8_t)cx; rc = i; break; }
             }
         }

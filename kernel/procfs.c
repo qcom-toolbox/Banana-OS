@@ -564,8 +564,8 @@ static void gen_net(sb_t* s, const char* name) {
         char path[KUNIX_PATH + 1];
         const void* f;
         sb_puts(s, "Num       RefCount Protocol Flags    Type St Inode Path\n");
-        for (int i = 0, listens; (f = kunix_named(i, &listens, path)) != NULL; i++)
-            sb_printf(s, "0000000000000000: 00000002 00000000 %08X 0001 01 %5u %s\n", listens ? 0x10000u : 0u, app_file_number(f), path);
+        for (int i = 0, listens, type; (f = kunix_named(i, &listens, &type, path)) != NULL; i++)
+            sb_printf(s, "0000000000000000: 00000002 00000000 %08X %04X 01 %5u %s\n", listens ? 0x10000u : 0u, type, app_file_number(f), path);
     } else if (!strcmp(name, "route")) {
         sb_puts(s, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
         if (nif->configured) {

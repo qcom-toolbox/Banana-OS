@@ -161,6 +161,12 @@ pid_t Sysdeps<GetTid>::operator()() {
 	return tid_of(__banana->thread_id());
 }
 
+// who holds a mutex: a number no thread of another process has, as the mutex
+// may be in memory they share (without this every main thread is 1)
+pid_t Sysdeps<FutexTid>::operator()() {
+	return sysdep<GetTid>();
+}
+
 // the main thread's stack (pthread_getattr_np), as the kernel laid it out
 // (enter_user_sysv and elf_stack, kernel/app.c): AT_RANDOM's 16 bytes are its
 // top, and its size is 1 MiB or what the program asked for with ld -z

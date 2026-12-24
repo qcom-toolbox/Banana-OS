@@ -43,6 +43,12 @@ void Sysdeps<LibcPanic>::operator()() {
 	__builtin_trap();
 }
 
+// (the main thread is all there is: thread.cpp's GetTid)
+pid_t Sysdeps<FutexTid>::operator()() {              // (as thread.cpp, for the main thread)
+	int pid = __banana->app_id();
+	return pid < 1 ? 1 : pid;
+}
+
 int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
 	if ((flags & O_ACCMODE) != O_RDONLY)
 		return EROFS;
