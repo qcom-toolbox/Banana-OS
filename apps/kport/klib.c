@@ -40,8 +40,10 @@ int ksnprintf(char* b, size_t n, const char* f, ...) {
     va_end(ap);
     return r;
 }
+#ifndef BANANA_WEBHOST                 /* (apps/webhost: big blocks are memory files) */
 void* kmalloc(size_t n) { return malloc(n ? n : 1); }
 void* kzalloc(size_t n) { return calloc(1, n ? n : 1); }
 void* krealloc(void* p, size_t n) { return realloc(p, n); }
 void  kfree(void* p) { free(p); }
+#endif
 uint32_t timer_ms(void) { return __banana->ticks_ms(); }

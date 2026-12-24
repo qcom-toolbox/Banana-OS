@@ -6,6 +6,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 - **Python 3.13 is in the App Store** (`apt install python`), with its standard
   library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit).
+- **The classic browser and apps' web views run without the kernel's help** (64-bit): what looks after the pages - addresses, cookies, history, downloads' cookies, sound and video - was part of the kernel. It is the service `webhost` now, a process of your own while a page is open. If it stops, the open tabs say "Web engine stopped", and reloading brings the page back.
+- **Each user has their own cookies in the classic browser** (64-bit): until a restart, the next user to log in had those of the one before. Web views and tabs opened as root keep none.
 - **Eleven more programs come with the 64-bit system, two more are in the App
   Store.** `xz`, `bzip2` and `zstd` (so `tar xf` opens `.tar.xz`, `.tar.bz2` and
   `.tar.zst`), `make`, `rsync`, `tmux`, `tree`, `file`, `killall`, `pstree`,

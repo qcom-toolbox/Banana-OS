@@ -58,8 +58,8 @@ Banana-OS/
 │   ├── sshd.c          # SSH server (32-bit; 64-bit: sshd_svc.c starts OpenSSH)
 │   ├── rdpd.c rdp.h    # Remote Desktop server (RDP)
 │   └── ntlm.c credssp.c # NTLMv2 + CredSSP (the RDP client's NLA)
-├── web/                # Browser engine (64-bit: in apps/webworker, the kernel keeps browser.c, remote_page.c,
-│                       #   webview.c and media.c): html.c (parser + DOM), css.c, layout.c, render.c,
+├── web/                # Browser engine (64-bit: in apps/webworker; browser.c, remote_page.c, webview.c,
+│                       #   media.c and web_policy.c in apps/webhost): html.c (parser + DOM), css.c, layout.c, render.c,
 │                       #   script.c + script_lib.c + script_es.c (JavaScript and PHP interpreter),
 │                       #   regex.c (regular expressions), jsdom.c (the DOM, ES modules), page.c,
 │                       #   prelude.js (web APIs written in JavaScript; prelude.h is generated from it)

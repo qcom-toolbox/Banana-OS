@@ -68,6 +68,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "../net/dhcpdev.h"
 #include "repodev.h"
 #include "fetchdev.h"
+#include "webdev.h"
 #include "kfile.h"
 #include "filelock.h"
 #include "kshm.h"
@@ -1219,6 +1220,21 @@ static long fetch_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr)
     }
 }
 
+/* /dev/webhost: a user who needs a process; /dev/webhost/UID: its requests, and their answers (kernel/webdev.h) */
+static long web_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
+    if (wr) return webdev_write(f->dev, buf, len);
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        long r = webdev_read(f->dev, buf, len);
+        if (r != -11) { breathe(p, 0); return r; }
+        if (f->flags & KF_NONBLOCK) return r;
+        if (sig_waiting(p)) return -4;
+        if (f->dev) webdev_wait(f->dev, 100);
+        else kpipe_sleep(gen, 100);
+        breathe(p, 0);
+    }
+}
+
 /* /dev/dhcp: what the network wants, once a change; an order a write */
 static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
     char b[512];
@@ -1262,6 +1278,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_DHCP: return dhcp_io(p, f, buf, n32, 0);
     case KF_REPO: return repo_io(p, f, buf, n32, 0);
     case KF_FETCH: return fetch_io(p, f, buf, n32, 0);
+    case KF_WEB: return web_io(p, f, buf, n32, 0);
 #endif
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
@@ -1302,6 +1319,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_DHCP: return dhcp_io(p, f, (void*)buf, n32, 1);
     case KF_REPO: return repo_io(p, f, (void*)buf, n32, 1);
     case KF_FETCH: return fetch_io(p, f, (void*)buf, n32, 1);
+    case KF_WEB: return web_io(p, f, (void*)buf, n32, 1);
 #endif
     case KF_DIR:  return -9;
     case KF_MEM: {
@@ -1584,7 +1602,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN || f->type == KF_WEB ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     if (f->type == KF_UNIX) o->type = KF_SOCK;
     o->is_sock = f->type == KF_PIPE && f->is_sock;
@@ -1597,6 +1615,7 @@ static int a_fd_info(int fd, void* out) {
     if (f->type == KF_REPO) o->size = 25;
     if (f->type == KF_FETCH) o->size = 26 + (f->dev != 0);
     if (f->type == KF_SCREEN) o->size = 28;
+    if (f->type == KF_WEB) o->size = 29 + (f->dev != 0);
     if (f->type == KF_SHM) o->size = kshm_size(f->shm);
 #endif
     o->id = (uintptr_t)f;
@@ -1988,6 +2007,7 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             else if (f->type == KF_DHCP) r = APOLLOUT | (dhcpdev_news() ? APOLLIN : 0);
             else if (f->type == KF_REPO) r = APOLLOUT | (repodev_news() ? APOLLIN : 0);
             else if (f->type == KF_FETCH) r = APOLLOUT | (fetchdev_news(f->dev) ? APOLLIN : 0);
+            else if (f->type == KF_WEB) r = APOLLOUT | (webdev_news(f->dev) ? APOLLIN : 0);
 #endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
@@ -2810,6 +2830,12 @@ static int a_win_raw_keys(int win, int on) { app_proc_t* p = cur(); return p ? a
 static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur(); if (p) appwin_set_resizable(win, p->id, mw, mh); }
 
 /* web views (webview.c): each belongs to the app that opened it */
+#ifdef __x86_64__
+int app_user_rw(const void* ptr, size_t n) {
+    app_proc_t* p = cur();
+    return p && own(p, ptr, n) && (!n || umem_owns(p->mem, ptr, n) || uvm_user_writable(p->us, p->mem, (uintptr_t)ptr, n));
+}
+#endif
 static int  owner_id(void) { app_proc_t* p = cur(); return p ? p->id : -1; }
 static int  a_web_open(int w, int h) { int o = owner_id(); return o < 0 ? -1 : webview_open(o, w, h); }
 static void a_web_close(int v) { if (bview_is(v)) bview_close(owner_id(), v); else webview_close(owner_id(), v); }
@@ -2819,6 +2845,9 @@ static void a_web_resize(int v, int w, int h) { if (bview_is(v)) bview_resize(ow
 static int  a_web_poll(int v) { return bview_is(v) ? bview_poll(owner_id(), v) : webview_poll(owner_id(), v); }
 static void a_web_draw(int v, unsigned int* px, int stride, int x, int y, int w, int h) {
     if (!px || w <= 0 || h <= 0 || stride < w || !uok(px, (size_t)stride * (size_t)h * 4)) return;
+#ifdef __x86_64__
+    if (!app_user_rw(px, (size_t)stride * (size_t)h * 4)) return;     /* (copied to with the picture's lock held) */
+#endif
     if (bview_is(v)) bview_draw(owner_id(), v, px, stride, x, y, w, h); else webview_draw(owner_id(), v, px, stride, x, y, w, h);
 }
 static void a_web_event(int v, const banana_event_t* ev) { if (bview_is(v)) bview_event(owner_id(), v, ev); else webview_event(owner_id(), v, ev); }
@@ -7051,6 +7080,24 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         if (!f) { repodev_close(); return -12; }
         return fd_install(p, f, 0, 0);
     }
+    if (!strcmp(n, "fetch/new")) {                       /* a page's web request: the web engine's program (apps/webhost) */
+        if (!webdev_holds((uint32_t)p->seq)) return -13;
+        int which = fetchdev_call((uint32_t)p->seq);
+        if (which < 0) return which;
+        kfile_t* f = kfile_new(KF_FETCH, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { fetchdev_close(which); return -12; }
+        f->dev = which;
+        return fd_install(p, f, 0, (flags & L_O_CLOEXEC) != 0);
+    }
+    if (!strcmp(n, "webhost") || !strncmp(n, "webhost/", 8)) {   /* the web engine's (apps/webhost): root; its workers' half: any program */
+        if (p->web_restricted || (p->cred.uid != UID_ROOT && strcmp(n, "webhost/self"))) return -13;
+        int which = webdev_open(n[7] ? n + 8 : NULL, (uint32_t)p->seq);
+        if (which < 0) return which;
+        kfile_t* f = kfile_new(KF_WEB, KF_READ | KF_WRITE | (flags & L_O_NONBLOCK ? KF_NONBLOCK : 0));
+        if (!f) { webdev_close(which); return -12; }
+        f->dev = which;
+        return fd_install(p, f, 0, 0);
+    }
     if (!strcmp(n, "fetch") || !strncmp(n, "fetch/", 6)) {   /* the web requests' (apps/fetchd): root; one at a time each */
         if (p->cred.uid != UID_ROOT) return -13;
         int which = fetchdev_open(n[5] ? n + 6 : NULL);
@@ -7152,6 +7199,36 @@ static long screen_io(app_proc_t* p, unsigned long req, void* arg) {
     }
 }
 
+/* /dev/webhost/UID: a request (kernel/webdev.h); WD_WORK and WD_STOP wait */
+static long web_ioctl(app_proc_t* p, int dev, unsigned long req, void* arg) {
+    union { uint64_t room[40]; wd_work_t work; wd_stop_t stop; } k;
+    size_t n = WD_SIZE(req);
+    if (!WD_IS(req) || n > sizeof(k)) return -25;
+    if (!app_user_rw(arg, n)) return -14;
+    memcpy(&k, arg, n);
+    uint32_t limit = req == WD_WORK ? k.work.wait_ms : req == WD_STOP ? k.stop.wait_ms : 0;
+    int worker = req == WD_WORK ? k.work.worker : req == WD_STOP ? k.stop.worker : -1;
+    long rc;
+    for (uint32_t t0 = timer_ms();;) {
+        volatile int* seq = webdev_seq(dev, worker);
+        int was = *seq;
+        rc = webdev_ioctl(dev, req, &k, p->us);
+        if (rc != -11) break;
+        if (req == WD_WORK) k.work.give = WD_ONLY_WAIT;
+        if (timer_ms() - t0 >= limit) {
+            if (req == WD_WORK) { rc = 0; break; }
+            k.stop.wait_ms = 0;                      /* (it does not end: let go of) */
+            continue;
+        }
+        if (sig_waiting(p)) { rc = -4; break; }
+        task_sleep_if(seq, was, 20);
+        breathe(p, 0);
+    }
+    if (app_user_rw(arg, n)) memcpy(arg, &k, n);
+    breathe(p, 0);
+    return rc;
+}
+
 /* a memory file of the kernel's in the calling program's memory: where, or 0 */
 uintptr_t app_map_shared(struct kshm* s, uint64_t len) {
     app_proc_t* p = cur();
@@ -7165,6 +7242,7 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     if (!f) return -9;
 #ifdef __x86_64__
     if (f->type == KF_SCREEN) return (int)screen_io(p, req, arg);
+    if (f->type == KF_WEB) return (int)web_ioctl(p, f->dev, req, arg);
 #endif
     if (f->type == KF_CONS) {                            /* the console: a terminal with fixed modes */
         if (req == L_TIOCGWINSZ) {
@@ -7864,6 +7942,8 @@ static void teardown(app_proc_t* p) {
     stop_threads(p);
 #ifdef __x86_64__
     fetchdev_client_gone((uint32_t)p->seq); /* its web requests, and the process that did them */
+    fetchdev_client_gone((uint32_t)p->seq | FETCH_RESTRICTED);
+    if (p->web_restricted) webdev_worker_gone(p->id, (uint32_t)p->seq);
 #endif
     for (int i = 0; i < APP_FDS; i++) fd_close(p, i);   /* its descriptors: sockets close (connections end), pipes too */
     flk_waits(p->seq, 0);

@@ -6,23 +6,29 @@
 /*
  * Web requests on the 64-bit system: http_fetch() (http.h) asks a program,
  * apps/fetchd, a service of init's. HTTP and TLS are read there, by a
- * process without rights; the kernel passes bytes. Its callers - the app
- * API's http_* calls, the browser's tabs - see no difference.
+ * process without rights; the kernel passes bytes. Its callers, the app
+ * API's http_* calls, see no difference.
  *
  * /dev/fetch (root, one opener) is the service's: a read gives "K\n", a
  * client that has no process yet. It opens /dev/fetch/K, starts one that has
  * it as its descriptor 0, and forgets it. A client is an app (its process'
- * number), or the kernel's own (FETCH_KERNEL; FETCH_RESTRICTED: a browser
- * worker's; FETCH_NAMES: everyone's DNS queries), so that an app's requests
- * share connections with no other's.
+ * number), or the kernel's own (FETCH_KERNEL; FETCH_NAMES: everyone's DNS
+ * queries), so that an app's requests share connections with no other's.
+ * What pages ask for by themselves (http_request_t's restricted) is a client
+ * of its own for each app: FETCH_RESTRICTED and its number.
  *
  * /dev/fetch/K, both ways: frames, a fetch_frame_t and its len bytes. A
  * read gives bytes of the next ones, 0 when the client is gone; a write is
  * one whole frame, and waits while its request's caller is behind
  * (-ECANCELED: nobody waits for that request any more).
+ *
+ * /dev/fetch/new, for the web engine's program (apps/webhost), which decides
+ * where a page's request may go while it is under way: the caller's side of
+ * one request. Its FETCH_GET is written, whole; each read gives one frame,
+ * whole, 0 after the last; its FETCH_ANSWERs are written; closed: given up.
  */
 #define FETCH_KERNEL      0u
-#define FETCH_RESTRICTED  0xFFFFFFFFu
+#define FETCH_RESTRICTED  0x80000000u
 #define FETCH_NAMES       0xFFFFFFFEu
 #define FETCH_PIECE       65536u         /* a frame's bytes, at most (to the kernel) */
 
@@ -76,6 +82,7 @@ typedef struct {
 /* the devices (kernel/app.c). which: 0 the service's, else a client's: its
  * place + 1 (fetchdev_open gives it: > 0, or -errno) */
 int  fetchdev_open(const char* client);              /* NULL: the service's: 0, or -errno */
+int  fetchdev_call(uint32_t client);                 /* /dev/fetch/new: its number, or -errno */
 void fetchdev_close(int which);
 int  fetchdev_news(int which);                       /* 1: a read has something (or the end) */
 long fetchdev_read(int which, void* out, uint32_t cap);        /* bytes; 0: the end; -11: nothing yet */

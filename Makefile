@@ -54,10 +54,12 @@ kernel/licences.o kernel/licences.o64: build/licences.h
 # the boot object must come first: it carries the Multiboot2 header
 OBJS     = $(ASM_SRCS:.asm=.o) $(C_SRCS:.c=.o)
 # (64-bit: HTTP, TLS and their ciphers are apps/fetchd's and apps/repod's)
-# (and pages, their styles and scripts are apps/webworker's; the desktop is apps/desktop)
+# (and pages, their styles and scripts are apps/webworker's, what tabs and web views
+# are apps/webhost's; the desktop is apps/desktop)
 NOT64    = $(addprefix net/,http.c tls.c tls12.c ntlm.c credssp.c) $(addprefix crypto/,x25519.c p256.c rsa.c selftest.c) \
            $(addprefix web/,arena.c html.c css.c layout.c page.c render.c svg.c script.c script_es.c script_lib.c script_bigint.c \
-             script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c) \
+             script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c \
+             browser.c webview.c media.c remote_page.c web_policy.c) \
            $(addprefix gui/,gui.c appwin.c toast.c nettray.c calpanel.c emojipick.c startmenu.c popuphost.c ctxmenu.c \
              filechooser.c fileicons.c kbnav.c progicons.c textbuf.c winframe.c) \
            kernel/builtin_apps.c kernel/examples.c
@@ -408,7 +410,7 @@ ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.
 ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk ports/psmisc/build/psmisc-x86_64.bpk ports/tmux/build/tmux-x86_64.bpk ports/python/build/python-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
 # Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd desktop
+APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)
@@ -418,6 +420,8 @@ $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
 apps/dhcpc/dhcpc-x86_64.bpk.z: net/dhcp.c net/net.h net/netdev.h
 apps/fetchd/fetchd-x86_64.bpk.z: $(wildcard apps/kport/k*.c) kernel/spinlock.h $(addprefix net/,http.c http.h url.c dns.c fetchdev.h tls.c tls.h tls12.c tls12.h ntlm.c ntlm.h tcp.h net.h) \
     $(wildcard crypto/*.c) $(wildcard crypto/*.h)
+apps/webhost/webhost-x86_64.bpk.z: $(wildcard apps/kport/k*.c) $(wildcard web/*.h) $(addprefix web/,browser.c webview.c media.c remote_page.c web_policy.c browser_test.c) \
+    $(addprefix kernel/,webdev.h spinlock.h task.h image.c image.h) $(addprefix net/,url.c http.h fetchdev.h fetchcall.h)
 apps/repod/repod-x86_64.bpk.z: $(wildcard apps/kport/k*.c) $(addprefix kernel/,repo.c repo.h repodev.h bpk.c bpk.h pkg.h spinlock.h) \
     $(addprefix net/,http.c http.h url.c tls.c tls.h tls12.c tls12.h tcp.h net.h) $(wildcard crypto/*.c) $(wildcard crypto/*.h)
 apps/desktop/desktop-x86_64.bpk.z: $(wildcard gui/*.c) $(wildcard gui/*.h) $(wildcard apps/kport/k*) $(wildcard apps/files/fsx.*) \

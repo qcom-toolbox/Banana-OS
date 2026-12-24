@@ -83,6 +83,7 @@ uint32_t app_web_memory(int id, uint32_t generation);
 void app_web_end_note(int id, uint32_t generation, char* out, int cap);  /* exit code, pool (the log) */
 int app_web_stop_reason(int id, uint32_t generation); /* 1: CPU, 2: wall; 0: unknown */
 int app_web_alive(int id, uint32_t generation);
+int app_user_rw(const void* ptr, size_t n);     /* 64-bit: ... is the calling program's, may be written to, and is there now (app_user_ok: only that it is its own) */
 int app_web_kill(int id, uint32_t generation);
 void app_web_budget(int id, uint32_t generation, uint32_t wall_ms, uint32_t cpu_ms);
 

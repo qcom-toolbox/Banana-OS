@@ -8,7 +8,7 @@
  * program's memory is never touched with the lock held (a bad address ends
  * the program there): what is being copied is marked instead. */
 #ifdef __x86_64__
-#include "fetchdev.h"
+#include "fetchcall.h"
 #include "../kernel/app.h"
 #include "../kernel/kfile.h"
 #include "../kernel/procfs.h"
@@ -38,6 +38,7 @@ typedef struct {
 enum { J_FREE, J_ASKED, J_GIVEN, J_LOST, J_ENDED };  /* lost: its process ended; ended: only the write going on has it still */
 typedef struct {
     int      st, client, task, writing;
+    int      file;                                   /* its caller has it as a file (call_t): waits with poll(), kfile_changed() */
     uint32_t id, key;
     volatile int seq;                                /* moves with every frame */
     uint8_t* ring;                                   /* (and room for one frame after it: the reader's) */
@@ -123,7 +124,7 @@ void fetchdev_client_gone(uint32_t key) {
 }
 
 /* a job for this client, its request queued: its place, or -1 (no room now) */
-static int job_start(uint32_t key, msg_t* m, uint8_t* ring) {
+static int job_start(uint32_t key, msg_t* m, uint8_t* ring, int file) {
     int at = -1, c = -1;
     uintptr_t f = spin_lock_irq(&g_lock);
     for (int i = 0; i < JOBS && at < 0; i++) if (g_job[i].st == J_FREE) at = i;
@@ -142,6 +143,7 @@ static int job_start(uint32_t key, msg_t* m, uint8_t* ring) {
         j->client = c;
         j->key = key;
         j->task = task_current_pid();
+        j->file = file;
         j->ring = ring;
         do j->id = ++g_id; while (!j->id);
         ((fetch_frame_t*)m->d)->id = j->id;
@@ -170,14 +172,7 @@ static void ring_out(const job_t* j, uint32_t at, void* to, uint32_t n) {
     memcpy((uint8_t*)to + k, j->ring, n - k);
 }
 
-static uint32_t with0(const char* s) { return s ? (uint32_t)strlen(s) + 1 : 0; }
-
-static void answer(job_t* j, int yes, const char* text) {
-    uint32_t n = text ? (uint32_t)strlen(text) : 0;
-    msg_t* m = message(FETCH_ANSWER, j->id, 1 + n);
-    if (!m) return;                                  /* (it gives up by itself) */
-    body_of(m)[0] = (uint8_t)yes;
-    if (n) memcpy(body_of(m) + 1, text, n);
+static void reply(job_t* j, msg_t* m) {
     uintptr_t f = spin_lock_irq(&g_lock);
     client_t* c = &g_cl[j->client];
     if (j->st == J_GIVEN && c->st == C_OPEN) { queue(c, m); m = NULL; }
@@ -186,49 +181,14 @@ static void answer(job_t* j, int yes, const char* text) {
     kfile_changed();
 }
 
-static void ends(http_response_t* r) {
-#define END(x) r->x[sizeof(r->x) - 1] = 0
-    END(reason); END(content_type); END(location); END(final_url); END(tls_cipher);
-#undef END
-}
-
-/* a frame that came (not data): its bytes and a 0. 1: it was the last one */
-static int came(job_t* j, const http_request_t* rq, http_response_t* resp, uint32_t kind, const uint8_t* b, uint32_t n, int* rc, char* err, uint32_t errlen) {
-    switch (kind) {
-    case FETCH_HEAD:
-        if (n < sizeof(*resp)) break;
-        memcpy(resp, b, sizeof(*resp));
-        ends(resp);
-        if (rq->on_headers) rq->on_headers(rq->ctx, resp, (const char*)b + sizeof(*resp));
-        break;
-    case FETCH_INFO: if (rq->on_info) rq->on_info(rq->ctx, (const char*)b); break;
-    case FETCH_SENT: if (rq->on_request) rq->on_request(rq->ctx, (const char*)b); break;
-    case FETCH_ASK: {
-        const char* h = NULL;
-        int yes = 0;
-        if (n && b[0] == FETCH_ASK_HEADERS && rq->headers_for) { h = rq->headers_for(rq->ctx, (const char*)b + 1); yes = h != NULL; }
-        else if (n && b[0] == FETCH_ASK_URL && rq->allow_url) yes = rq->allow_url(rq->ctx, (const char*)b + 1) != 0;
-        else if (n == 1 + sizeof(fetch_addr_t) && b[0] == FETCH_ASK_ADDRESS && rq->allow_address) {
-            fetch_addr_t a;
-            memcpy(&a, b + 1, sizeof(a));
-            a.host[sizeof(a.host) - 1] = 0;
-            yes = rq->allow_address(rq->ctx, a.host, (uint16_t)a.port, a.family, a.addr) != 0;
-        }
-        answer(j, yes, h);
-        break;
-    }
-    case FETCH_DONE: {
-        const fetch_done_t* d = (const fetch_done_t*)b;
-        if (n < sizeof(*d)) { *rc = NET_ERR_PROTO; return 1; }
-        *rc = d->rc;
-        memcpy(resp, &d->resp, sizeof(*resp));
-        ends(resp);
-        kstrlcpy(err, d->err, errlen < sizeof(d->err) ? errlen : sizeof(d->err));
-        return 1;
-    }
-    default: break;
-    }
-    return 0;
+static void answer(void* at, int yes, const char* text) {
+    job_t* j = (job_t*)at;
+    uint32_t n = text ? (uint32_t)strlen(text) : 0;
+    msg_t* m = message(FETCH_ANSWER, j->id, 1 + n);
+    if (!m) return;                                  /* (it gives up by itself) */
+    body_of(m)[0] = (uint8_t)yes;
+    if (n) memcpy(body_of(m) + 1, text, n);
+    reply(j, m);
 }
 
 /* a request on its way to this client's process; NULL: err says why, m and ring are freed */
@@ -243,7 +203,7 @@ static job_t* job_new(uint32_t key, msg_t* m, uint8_t* ring, int* rc, char* err,
         *rc = NET_ERR_NOMEM;
         return NULL;
     }
-    while ((at = job_start(key, m, ring)) < 0) {
+    while ((at = job_start(key, m, ring, 0)) < 0) {
         /* (as the computer starts, init may not have come to it) */
         uint32_t limit = g_open ? 20000u : timer_ms() < 60000 ? 10000u : 1500u;
         int stop = nap(&never, 0);
@@ -300,38 +260,13 @@ int http_fetch(const char* url, const http_request_t* rq, http_response_t* resp,
     memset(resp, 0, sizeof(*resp));
     err[0] = 0;
     fetch_req_t q;
-    memset(&q, 0, sizeof(q));
-    q.follow = rq->follow_redirects;
-    q.max_redirects = rq->max_redirects;
-    q.family = rq->address_family;
-    q.ciphers = rq->tls_ciphers;
-    q.restricted = rq->restricted;
-    q.timeout_ms = rq->timeout_ms;
-    q.has = (rq->headers_for ? FETCH_HAS_HEADERS : 0) | (rq->allow_url ? FETCH_HAS_URL : 0) | (rq->allow_address ? FETCH_HAS_ADDRESS : 0) |
-            (rq->on_info ? FETCH_HAS_INFO : 0) | (rq->on_request ? FETCH_HAS_SENT : 0) | (rq->body ? FETCH_HAS_BODY : 0);
-    q.body_len = rq->body ? rq->body_len : 0;
-    q.method = with0(rq->method);
-    q.url = with0(url);
-    q.agent = with0(rq->user_agent);
-    q.type = with0(rq->content_type);
-    q.headers = with0(rq->extra_headers);
-    uint32_t strs = q.method + q.url + q.agent + q.type + q.headers;
-    msg_t* m = q.body_len <= BODY_MAX ? message(FETCH_GET, 0, (uint32_t)sizeof(q) + strs + q.body_len) : NULL;
+    uint32_t n = fetchcall_size(url, rq, &q);
+    msg_t* m = q.body_len <= BODY_MAX ? message(FETCH_GET, 0, n) : NULL;
     uint8_t* ring = (uint8_t*)kmalloc(RING + FETCH_PIECE + 1);
-    uint8_t *w = m ? body_of(m) : NULL, *b = ring + RING;
-    if (w) {
-#define PUT(p, n) do { if (n) memcpy(w, (p), (n)); w += (n); } while (0)
-    PUT(&q, sizeof(q));
-    PUT(rq->method, q.method);
-    PUT(url, q.url);
-    PUT(rq->user_agent, q.agent);
-    PUT(rq->content_type, q.type);
-    PUT(rq->extra_headers, q.headers);
-    PUT(rq->body, q.body_len);
-#undef PUT
-    }
+    uint8_t* b = ring + RING;
+    if (m) fetchcall_put(body_of(m), url, rq, &q);
     int rc = NET_ERR_NOTREADY, over = 0;
-    job_t* j = job_new(rq->restricted ? FETCH_RESTRICTED : (uint32_t)app_current_pid(), m, ring, &rc, err, errlen);
+    job_t* j = job_new((uint32_t)app_current_pid() | (rq->restricted ? FETCH_RESTRICTED : 0), m, ring, &rc, err, errlen);
     if (!j) return rc;
     /* (the program has its own limits: this one is for one that does nothing any more) */
     uint32_t quiet = 60000 + 10 * (rq->timeout_ms ? rq->timeout_ms : 20000);
@@ -342,10 +277,99 @@ int http_fetch(const char* url, const http_request_t* rq, http_response_t* resp,
             resp->body_bytes += h.len;
             if (rq->on_body && rq->on_body(rq->ctx, b, h.len) < 0) { ksnprintf(err, errlen, "transfer aborted"); rc = NET_ERR_INTR; break; }
             if (rq->on_progress) rq->on_progress(rq->ctx, resp->body_bytes, resp->content_length);
-        } else if (came(j, rq, resp, h.kind, b, h.len, &rc, err, errlen)) over = 1;
+        } else if (fetchcall_came(rq, resp, h.kind, b, h.len, &rc, err, errlen, answer, j)) over = 1;
     }
     job_end(j, !over);
     return rc;
+}
+
+/* ── a caller's request as a file: /dev/fetch/new ── */
+
+#define CALL0 1000                                   /* which, from here on: one of these */
+enum { CALL_FREE, CALL_NEW, CALL_ASKED, CALL_OVER };
+typedef struct { int st, job; uint32_t key, id, since; } call_t;
+static call_t g_call[JOBS];
+
+int fetchdev_call(uint32_t key) {
+    int at = -1;
+    uintptr_t f = spin_lock_irq(&g_lock);
+    for (int i = 0; i < JOBS && at < 0; i++) if (g_call[i].st == CALL_FREE) at = i;
+    if (at >= 0) { memset(&g_call[at], 0, sizeof(g_call[at])); g_call[at].st = CALL_NEW; g_call[at].key = key; }
+    spin_unlock_irq(&g_lock, f);
+    return at < 0 ? -11 : CALL0 + at;
+}
+
+/* its job, NULL: ended meanwhile (fetchdev_client_gone) */
+static job_t* call_job(const call_t* c) {
+    job_t* j = &g_job[c->job];
+    return (c->st == CALL_ASKED || c->st == CALL_OVER) && j->id == c->id && j->st != J_FREE && j->st != J_ENDED ? j : NULL;
+}
+
+static void call_close(call_t* c) {
+    job_t* j = call_job(c);
+    if (j) job_end(j, c->st == CALL_ASKED);
+    c->st = CALL_FREE;
+}
+
+static int call_news(const call_t* c) {
+    const job_t* j = call_job(c);
+    return c->st != CALL_NEW && (!j || c->st == CALL_OVER || j->st == J_LOST || j->head != j->tail);
+}
+
+static long call_write(call_t* c, const uint8_t* p, uint32_t len) {
+    fetch_frame_t h;
+    memcpy(&h, p, sizeof(h));
+    p += sizeof(h);
+    len -= (uint32_t)sizeof(h);
+    if (h.len != len) return -22;
+    if (h.kind == FETCH_ANSWER && c->st == CALL_ASKED) {
+        job_t* j = call_job(c);
+        if (!j || !len || len > FETCH_PIECE) return j ? -22 : -125;
+        msg_t* m = message(FETCH_ANSWER, c->id, len);
+        if (!m) return -12;
+        memcpy(body_of(m), p, len);
+        reply(j, m);
+        return (long)(len + sizeof(h));
+    }
+    fetch_req_t q;
+    if (h.kind != FETCH_GET || c->st != CALL_NEW || len < sizeof(q) || len > BODY_MAX) return -22;
+    msg_t* m = message(FETCH_GET, 0, len);
+    uint8_t* ring = (uint8_t*)kmalloc(RING);
+    if (!m || !ring) { kfree(m); kfree(ring); return -12; }
+    memcpy(body_of(m), p, len);
+    memcpy(&q, body_of(m), sizeof(q));
+    uint64_t strs = (uint64_t)q.method + q.url + q.agent + q.type + q.headers + q.body_len;
+    int at = strs + sizeof(q) != len || !q.url ? -2 : job_start(c->key | (q.restricted ? FETCH_RESTRICTED : 0), m, ring, 1);
+    if (at < 0) {
+        kfree(m);
+        kfree(ring);
+        if (at == -2) return -22;
+        if (!c->since) c->since = timer_ms();
+        return timer_ms() - c->since < (g_open ? 20000u : timer_ms() < 60000 ? 10000u : 1500u) ? -11 : g_open ? -105 : -111;
+    }
+    c->job = at;
+    c->id = g_job[at].id;
+    c->since = timer_ms();
+    c->st = CALL_ASKED;
+    return (long)(len + sizeof(h));
+}
+
+/* the next frame, whole */
+static long call_read(call_t* c, uint8_t* out, uint32_t cap) {
+    fetch_frame_t h;
+    if (c->st == CALL_OVER) return 0;
+    job_t* j = call_job(c);
+    if (!j) return c->st == CALL_NEW ? -22 : -5;
+    if (j->head - j->tail < sizeof(h)) return j->st == J_LOST ? -5 : j->st == J_ASKED && timer_ms() - c->since > 15000 ? -110 : -11;
+    ring_out(j, j->tail, &h, sizeof(h));
+    if (cap < sizeof(h) + h.len) return -22;
+    uint32_t n = (uint32_t)sizeof(h) + h.len, used = j->head - j->tail;
+    ring_out(j, j->tail, out, n);
+    __sync_synchronize();
+    j->tail += n;
+    if (h.kind == FETCH_DONE) c->st = CALL_OVER;
+    if (used + sizeof(h) + FETCH_PIECE > RING) kfile_changed();        /* (its process may wait for room) */
+    return n;
 }
 
 /* ── the program's side ── */
@@ -373,7 +397,7 @@ static void lose(int c, int asked) {
         if (j->client != c || !(j->st == J_GIVEN || (asked && j->st == J_ASKED))) continue;
         j->st = J_LOST;
         j->seq++;
-        task_wake(j->task);
+        if (!j->file) task_wake(j->task);            /* (fetchdev_close tells the files) */
     }
 }
 
@@ -384,6 +408,7 @@ static msg_t* empty(client_t* c, msg_t* left) {
 }
 
 void fetchdev_close(int which) {
+    if (which >= CALL0) { call_close(&g_call[which - CALL0]); return; }
     msg_t* left = NULL;
     void* rings[JOBS];
     int nr = 0;
@@ -433,6 +458,7 @@ void fetchdev_close(int which) {
 }
 
 int fetchdev_news(int which) {
+    if (which >= CALL0) return call_news(&g_call[which - CALL0]);
     if (which) return g_cl[which - 1].first != NULL || g_cl[which - 1].gone;
     for (int i = 0; i < CLIENTS; i++)
         if (g_cl[i].st == C_WANTED || (g_cl[i].st == C_TOLD && timer_ms() - g_cl[i].told > 10000)) return 1;
@@ -440,6 +466,7 @@ int fetchdev_news(int which) {
 }
 
 long fetchdev_read(int which, void* out, uint32_t cap) {
+    if (which >= CALL0) return call_read(&g_call[which - CALL0], (uint8_t*)out, cap);
     if (!which) {
         char w[16];
         int n = 0;
@@ -489,6 +516,7 @@ long fetchdev_read(int which, void* out, uint32_t cap) {
 long fetchdev_write(int which, const void* p, uint32_t len) {
     fetch_frame_t h;
     if (!which || len < sizeof(h)) return -22;
+    if (which >= CALL0) return call_write(&g_call[which - CALL0], (const uint8_t*)p, len);
     memcpy(&h, p, sizeof(h));
     if (h.len != len - sizeof(h) || h.len > FETCH_PIECE) return -22;
     job_t* j = NULL;
@@ -513,9 +541,11 @@ long fetchdev_write(int which, const void* p, uint32_t len) {
         __sync_synchronize();
         j->head += len;
         j->seq++;
-        task_wake(j->task);
+        if (!j->file) task_wake(j->task);
     }
+    int file = !ended && j->file;
     spin_unlock_irq(&g_lock, f);
+    if (file) kfile_changed();
     if (ended) kfree(r);
     return ended ? -125 : (long)len;
 }

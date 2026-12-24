@@ -11,7 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "fetchdev.h"
+#include "fetchcall.h"
 
 /* ── the kernel around it ── */
 static _Atomic long g_blocks;
@@ -219,7 +219,44 @@ static int c_body(void* c, const uint8_t* d, uint32_t n) {
     return k->stop_at && k->got >= k->stop_at ? -1 : 0;
 }
 
-static _Atomic int g_names, g_ok, g_stopped, g_lost, g_none;
+/* the same as http_fetch(), with the request as a file (/dev/fetch/new), as apps/webhost/fetch.c has it */
+static void f_answer(void* at, int yes, const char* text) {
+    uint8_t b[sizeof(fetch_frame_t) + 256];
+    uint32_t n = 1 + (text ? (uint32_t)strlen(text) : 0);
+    *(fetch_frame_t*)b = (fetch_frame_t){ FETCH_ANSWER, 0, n };
+    b[sizeof(fetch_frame_t)] = (uint8_t)yes;
+    if (text) memcpy(b + sizeof(fetch_frame_t) + 1, text, n - 1);
+    long r = fetchdev_write(*(int*)at, b, (uint32_t)sizeof(fetch_frame_t) + n);
+    assert(r > 0 || r == -125);
+}
+static int file_fetch(const char* url, const http_request_t* rq, http_response_t* resp, char* err, uint32_t errlen) {
+    fetch_req_t q;
+    uint32_t n = fetchcall_size(url, rq, &q);
+    static _Thread_local uint8_t b[sizeof(fetch_frame_t) + FETCH_PIECE + 1];
+    int which = fetchdev_call((uint32_t)t_app), rc = NET_ERR_PROTO, over = 0;
+    if (which < 0) { snprintf(err, errlen, "too many: stopped"); return rc; }
+    fetch_frame_t* f = (fetch_frame_t*)b;
+    *f = (fetch_frame_t){ FETCH_GET, 0, n };
+    fetchcall_put(b + sizeof(*f), url, rq, &q);
+    assert(fetchdev_read(which, b, sizeof(b)) == -22);          /* (nothing asked yet) */
+    long r;
+    while ((r = fetchdev_write(which, b, (uint32_t)sizeof(*f) + n)) == -11) usleep(100);
+    if (r < 0) { snprintf(err, errlen, r == -111 ? "does not run" : "%ld", r); fetchdev_close(which); return NET_ERR_NOTREADY; }
+    while (!over) {
+        r = fetchdev_read(which, b, sizeof(b) - 1);
+        if (r == -11) { usleep(50); continue; }
+        if (r < 0) { snprintf(err, errlen, "its process stopped"); break; }
+        assert(r >= (long)sizeof(*f) && f->len == r - (long)sizeof(*f));
+        b[r] = 0;
+        if (f->kind == FETCH_DATA) { if (rq->on_body(rq->ctx, b + sizeof(*f), f->len) < 0) { rc = NET_ERR_INTR; break; } }
+        else over = fetchcall_came(rq, resp, f->kind, b + sizeof(*f), f->len, &rc, err, errlen, f_answer, &which);
+    }
+    if (over) assert(fetchdev_read(which, b, sizeof(b)) == 0);
+    fetchdev_close(which);
+    return rc;
+}
+
+static _Atomic int g_files, g_names, g_ok, g_stopped, g_lost, g_none;
 static int g_rounds, g_restart;
 
 static void* app(void* a) {
@@ -258,7 +295,9 @@ static void* app(void* a) {
             q.body_len = (uint32_t)rand_r(&s) % 300;
             for (uint32_t i = 0; i < q.body_len; i++) sum ^= (uint8_t)(body[i] = (char)rand_r(&s));
         }
-        int rc = http_fetch(url, &q, &resp, err, sizeof(err));
+        int file = t_app && rand_r(&s) % 3 == 0;
+        int rc = (file ? file_fetch : http_fetch)(url, &q, &resp, err, sizeof(err));
+        g_files += file && rc == NET_OK;
         if (c.bad) { printf("FAIL wrong bytes: %s\n", url); exit(1); }
         if (rc == NET_OK) {
             if (c.got != c.n || c.heads != 1 || resp.body_bytes != c.n + sum || c.stop_at) { printf("FAIL %s: %u bytes, %d heads, %u\n", url, c.got, c.heads, resp.body_bytes); exit(1); }
@@ -296,7 +335,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 2000 && g_procs_n; i++) usleep(1000);
     g_over = 1;
     pthread_join(sv, NULL);
-    printf("%s %d names, %d whole, %d stopped, %d lost with their process, %d without the service; %ld blocks left\n",
-           g_blocks == 0 && g_procs_n == 0 && g_ok > n * g_rounds / 2 && g_names > n * g_rounds / 8 ? "PASS" : "FAIL", g_names, g_ok, g_stopped, g_lost, g_none, (long)g_blocks);
-    return g_blocks != 0 || g_procs_n != 0 || g_ok <= n * g_rounds / 2 || g_names <= n * g_rounds / 8;
+    printf("%s %d names, %d whole (%d as files), %d stopped, %d lost with their process, %d without the service; %ld blocks left\n",
+           g_blocks == 0 && g_procs_n == 0 && g_ok > n * g_rounds / 2 && g_files > n * g_rounds / 10 && g_names > n * g_rounds / 8 ? "PASS" : "FAIL", g_names, g_ok, g_files, g_stopped, g_lost, g_none, (long)g_blocks);
+    return g_blocks != 0 || g_procs_n != 0 || g_ok <= n * g_rounds / 2 || g_files <= n * g_rounds / 10 || g_names <= n * g_rounds / 8;
 }

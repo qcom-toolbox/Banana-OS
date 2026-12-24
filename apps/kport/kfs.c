@@ -145,7 +145,7 @@ int fs_write(int idx, const void* data, uint32_t len) {
     return bad ? -1 : 0;
 }
 
-#ifdef BANANA_DESKTOP                  /* (the other programs that need some of these have their own) */
+#if defined(BANANA_DESKTOP) || defined(BANANA_WEBHOST)      /* (the other programs that need some of these have their own) */
 int fs_append(int idx, const void* data, uint32_t len) {
     if (!g_f || idx < 0 || idx >= SLOTS || !g_f[idx].path[0]) return -1;
     int fd = open(g_f[idx].path, O_WRONLY | O_APPEND);
@@ -193,6 +193,13 @@ int fs_mkdir_p(const char* path) {
         *p = c;
         if (!c) return 0;
     }
+}
+#endif
+
+#ifdef BANANA_WEBHOST
+int fs_access_entry(int is_dir, int idx, uint32_t want) {
+    const char* path = is_dir ? (fs_get_dir(idx) ? g_d[idx].path : NULL) : fs_file_info(idx) ? g_f[idx].path : NULL;
+    return path && access(path, (want & 4 ? R_OK : 0) | (want & 2 ? W_OK : 0) | (want & 1 ? X_OK : 0)) == 0;
 }
 #endif
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define REMOTE_PAGE_IMPLEMENTATION
 #include "remote_page.h"
+#include "libjs_cpu.h"
 #include "web_worker.h"
 #include "web_policy.h"
 #include "app.h"
@@ -15,6 +16,9 @@
 #include "serial.h"
 #include "media.h"
 #include "../sdk/include/banana_web_worker.h"
+#ifdef BANANA_WEBHOST
+#include "webhost.h"
+#endif
 #define WORKERS 16                  /* pages, media streams' decoders, WebGL contexts' GPU workers */
 #define TRANSFER_BUDGET (64u << 20)
 typedef struct remote_page {
@@ -44,9 +48,22 @@ typedef struct remote_page {
 } remote_page_t;
 static remote_page_t* workers[WORKERS];
 static int terminated(const char* s,uint32_t n) { for(uint32_t i=0;i<n;i++)if(!s[i])return 1;return 0; }
-static remote_page_t* channel(int app,uint32_t generation) {
-    for(int i=0;i<WORKERS;i++)if(workers[i]&&workers[i]->app==app&&workers[i]->generation==generation&&!workers[i]->dead)return workers[i];
-    return NULL;
+/* what a worker says is checked before any of it is used: how a command ended ... */
+static int state_ok(const ww_state_t* s,uint32_t nav_used) {
+    if(s->version!=WW_VERSION||s->height<0||s->height>500000||s->nav_post_len>nav_used||
+       !terminated(s->title,sizeof(s->title))||!terminated(s->status,sizeof(s->status))||
+       !terminated(s->alert,sizeof(s->alert))||!terminated(s->nav,sizeof(s->nav))||
+       !terminated(s->nav_post_type,sizeof(s->nav_post_type)))return 0;
+    for(const char* t=s->nav_post_type;*t;t++)if((uint8_t)*t<32||*t==127)return 0;
+    return 1;
+}
+/* ... and what it asks for. 512 downloads, files and messages a page; its media
+ * streams' pictures and commands (no network, no files) are asked for many times a second */
+static int counted(const ww_resource_t* q) { return q->kind!=WW_MEDIA&&q->kind!=WW_GL; }
+static int resource_ok(const remote_page_t* r,const ww_resource_t* q) {
+    return q->length<=WW_REQUEST_BODY&&terminated(q->url,sizeof(q->url))&&
+           terminated(q->method,sizeof(q->method))&&terminated(q->type,sizeof(q->type))&&
+           (!counted(q)||r->requests<512);
 }
 /* a free slot for r, before its process starts; -1: none */
 static int claim(remote_page_t* r) {
@@ -57,6 +74,11 @@ static int claim(remote_page_t* r) {
 static void started(remote_page_t* r) {
     r->generation=app_web_generation(r->app);
     __sync_synchronize();r->starting=0;
+}
+#ifndef BANANA_WEBHOST                 /* (there the kernel has this half: kernel/webdev.c) */
+static remote_page_t* channel(int app,uint32_t generation) {
+    for(int i=0;i<WORKERS;i++)if(workers[i]&&workers[i]->app==app&&workers[i]->generation==generation&&!workers[i]->dead)return workers[i];
+    return NULL;
 }
 int web_worker_ipc(int app,uint32_t generation,int op,const void* in,uint32_t len,void* out,uint32_t cap) {
     remote_page_t* r=channel(app,generation);
@@ -98,24 +120,16 @@ int web_worker_ipc(int app,uint32_t generation,int op,const void* in,uint32_t le
     case WW_FINISH: {
         if(r->stage!=2||len!=sizeof(ww_state_t))return -1;
         ww_state_t s;memcpy(&s,in,sizeof(s));
-        if(s.version!=WW_VERSION||s.height<0||s.height>500000||s.nav_post_len>r->nav_used||
-           !terminated(s.title,sizeof(s.title))||!terminated(s.status,sizeof(s.status))||
-           !terminated(s.alert,sizeof(s.alert))||!terminated(s.nav,sizeof(s.nav))||
-           !terminated(s.nav_post_type,sizeof(s.nav_post_type)))return -1;
-        for(const char* t=s.nav_post_type;*t;t++)if((uint8_t)*t<32||*t==127)return -1;
+        if(!state_ok(&s,r->nav_used))return -1;
         r->state=s;__sync_synchronize();r->stage=3;return 0;
     }
     case WW_RESOURCE: {
         if(r->stage!=2||len!=sizeof(ww_resource_t)||r->resource_ready==1)return -1;
         ww_resource_t* q=kmalloc(sizeof(*q));if(!q)return -1;memcpy(q,in,sizeof(*q));
-        if(q->length>WW_REQUEST_BODY||!terminated(q->url,sizeof(q->url))||
-           !terminated(q->method,sizeof(q->method))||!terminated(q->type,sizeof(q->type))){kfree(q);return -1;}
-        /* 512 downloads, files and messages a page; its media streams' pictures
-         * and commands (no network, no files) are asked for many times a second */
-        if(q->kind!=WW_MEDIA&&q->kind!=WW_GL&&r->requests>=512){kfree(q);return -1;}
+        if(!resource_ok(r,q)){kfree(q);return -1;}
         if(r->request)kfree(r->request);if(r->resource_data)kfree(r->resource_data);
         r->resource_data=NULL;r->request=q;memset(&r->response,0,sizeof(r->response));
-        if(q->kind!=WW_MEDIA&&q->kind!=WW_GL)r->requests++;
+        if(counted(q))r->requests++;
         __sync_synchronize();r->resource_ready=1;return 0;
     }
     case WW_RESPONSE:
@@ -125,6 +139,7 @@ int web_worker_ipc(int app,uint32_t generation,int op,const void* in,uint32_t le
     default:return -1;
     }
 }
+#endif
 /* WebGL contexts: a GPU worker each (apps/webgl), owned by a page */
 #define GL_CONTEXTS 8
 typedef struct { int used; remote_page_t* owner; void* worker; uint8_t* cmds; uint32_t n, cap; int w, h; } glctx_t;
@@ -306,6 +321,61 @@ static void apply(remote_page_t* r) {
         p->nav_pending=0;kstrlcpy(p->status,"Blocked navigation to a local or privileged URL",sizeof(p->status));
     }
 }
+/* the command goes to the process, and what it asks for meanwhile is answered.
+ * 0: done; else why not: 1 its CPU time, 2 its time, 3 it ended */
+static int exchange(remote_page_t* r,uint32_t wall_ms,uint32_t cpu_ms) {
+    uint32_t start=timer_ms(),limit=wall_ms+5000u;
+#ifdef BANANA_WEBHOST
+    wd_work_t w;memset(&w,0,sizeof(w));
+    if(!r->request&&!(r->request=kmalloc(sizeof(*r->request))))return 3;
+    w.worker=r->app;w.give=WD_CALL;w.head=(uintptr_t)&r->cmd;w.in=(uintptr_t)r->input;
+    w.out=(uintptr_t)r->output;w.out_cap=r->out_cap;w.wall_ms=wall_ms;w.cpu_ms=cpu_ms;
+    w.state=(uintptr_t)&r->state;w.ask=(uintptr_t)r->request;
+    for(;;){
+        uint32_t past=timer_ms()-start;
+        w.wait_ms=past<limit?limit-past:0;
+        int rc=webhost_work(&w);
+        if(w.memory>r->peak_memory)r->peak_memory=w.memory;
+        if(rc==-4)continue;                              /* (a signal: it was given all the same, or is now) */
+        if(rc<0)return 3;
+        if(w.event==WD_ASKS){
+            if(r->resource_data)kfree(r->resource_data);
+            r->resource_data=NULL;memset(&r->response,0,sizeof(r->response));r->response.result=-1;
+            if(resource_ok(r,r->request)){if(counted(r->request))r->requests++;serve(r);}
+            w.give=WD_REPLY;w.head=(uintptr_t)&r->response;w.in=(uintptr_t)r->resource_data;
+            continue;
+        }
+        if(w.event==WD_DONE){
+            r->out_used=w.out_used;
+            if(w.body_used){
+                r->navbody=kmalloc(w.body_used+1);
+                if(!r->navbody||webhost_body(r->app,r->navbody,w.body_used)<0)return 3;
+                r->navbody[w.body_used]=0;r->nav_used=w.body_used;
+            }
+            return state_ok(&r->state,r->nav_used)?0:3;
+        }
+        int reason=app_web_stop_reason(r->app,r->generation);
+        return reason==1||reason==2?reason:w.event==WD_GONE?3:2;
+    }
+#else
+    app_web_budget(r->app,r->generation,wall_ms,cpu_ms);
+    __sync_synchronize();r->stage=1;
+    for(;;){
+        uint32_t memory=app_web_memory(r->app,r->generation);
+        if(memory>r->peak_memory)r->peak_memory=memory;
+        if(r->resource_ready==1)serve(r);
+        if(r->stage==3)break;
+        int timed_out=timer_ms()-start>limit;
+        if(!app_web_alive(r->app,r->generation)||timed_out){
+            int reason=app_web_stop_reason(r->app,r->generation);
+            return reason==1||reason==2?reason:timed_out?2:3;
+        }
+        task_sleep_ms(1);
+    }
+    app_web_budget(r->app,r->generation,0,0);
+    return 0;
+#endif
+}
 static int call(remote_page_t* r,unsigned int op,const int* args,const char* url,const void* data,
                 uint32_t n,void* out,uint32_t cap) {
     if(!r||r->dead||r->busy||n>(op==WW_MEDIA_OPEN?WW_MEDIA_BYTES:op==WW_GL_EXEC?WW_GL_COMMANDS:WW_DOCUMENT))return -1;
@@ -324,26 +394,15 @@ static int call(remote_page_t* r,unsigned int op,const int* args,const char* url
     int loading=op==WW_LOAD||op==WW_DECODE||op==WW_UPDATE;
     uint32_t cpu_ms=loading?120000u:op==WW_INIT?30000u:10000u;
     uint32_t wall_ms=loading?300000u:op==WW_INIT?90000u:30000u;
-    app_web_budget(r->app,r->generation,wall_ms,cpu_ms);
-    __sync_synchronize();r->stage=1;uint32_t start=timer_ms();
-    for(;;){
-        uint32_t memory=app_web_memory(r->app,r->generation);
-        if(memory>r->peak_memory)r->peak_memory=memory;
-        if(r->resource_ready==1)serve(r);
-        if(r->stage==3)break;
-        int timed_out=timer_ms()-start>wall_ms+5000u;
-        if(!app_web_alive(r->app,r->generation)||timed_out){
-            int reason=app_web_stop_reason(r->app,r->generation);
-            char why[128];
-            if(reason==1)ksnprintf(why,sizeof(why),"Page stopped: CPU limit exceeded (%u seconds)",cpu_ms/1000u);
-            else if(reason==2||timed_out)ksnprintf(why,sizeof(why),"Page stopped: wall time limit exceeded (%u seconds)",wall_ms/1000u);
-            else kstrlcpy(why,"Page stopped: renderer terminated unexpectedly (possible memory exhaustion)",sizeof(why));
-            crashed(r,why);r->busy=0;return -1;
-        }
-        task_sleep_ms(1);
+    int reason=exchange(r,wall_ms,cpu_ms);
+    if(reason){
+        char why[128];
+        if(reason==1)ksnprintf(why,sizeof(why),"Page stopped: CPU limit exceeded (%u seconds)",cpu_ms/1000u);
+        else if(reason==2)ksnprintf(why,sizeof(why),"Page stopped: wall time limit exceeded (%u seconds)",wall_ms/1000u);
+        else kstrlcpy(why,"Page stopped: renderer terminated unexpectedly (possible memory exhaustion)",sizeof(why));
+        crashed(r,why);r->busy=0;return -1;
     }
     __sync_synchronize();apply(r);r->stage=0;r->input=NULL;r->output=NULL;r->busy=0;
-    app_web_budget(r->app,r->generation,0,0);
     return r->state.result;
 }
 static page_t* remote_page_new_worker(page_env_t* env,uint32_t limit,const char* path) {
@@ -359,22 +418,7 @@ static page_t* remote_page_new_worker(page_env_t* env,uint32_t limit,const char*
     if(call(r,WW_INIT,NULL,NULL,NULL,0,NULL,0)<0){remote_page_free(&r->p);return NULL;}
     return &r->p;
 }
-/* Ladybird LibJS is built as upstream ships it, for x86-64-v2 processors
- * (about 2009 on): its generated interpreter uses SSE4.1/4.2 and POPCNT
- * directly. Older processors keep the legacy renderer. */
-int remote_libjs_supported(void) {
-#ifdef __x86_64__
-    uint32_t a,b,c,d;
-    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1u),"c"(0u));
-    /* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT */
-    uint32_t need=(1u<<0)|(1u<<9)|(1u<<13)|(1u<<19)|(1u<<20)|(1u<<23);
-    if((c&need)!=need)return 0;
-    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001u),"c"(0u));
-    return (c&1u)!=0;                                   /* LAHF/SAHF in 64-bit mode */
-#else
-    return 0;
-#endif
-}
+int remote_libjs_supported(void) { return libjs_cpu_ok(); }
 page_t* remote_page_new_libjs(page_env_t* env,uint32_t limit) {
     if(!remote_libjs_supported()){
         klog("browser worker: LibJS needs an x86-64-v2 processor (SSE4.2, POPCNT)\n");

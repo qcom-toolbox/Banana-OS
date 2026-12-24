@@ -22,7 +22,7 @@ struct kshm {
 };
 
 #define MAPS 2048
-typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages; uint64_t frame0; kshm_t* s; int w; } map_t;
+typedef struct { uspace_t* us; uintptr_t addr; uint32_t pages, first; uint64_t frame0; kshm_t* s; int w; } map_t;
 static map_t g_map[MAPS];
 static spinlock_t g_map_lock;
 static volatile uint64_t g_total;      /* bytes of pages all memory files hold */
@@ -226,7 +226,7 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
         for (int i = 0; i < MAPS && slot < 0; i++)
             if (!g_map[i].s) {
                 slot = i;
-                g_map[i] = (map_t){ us, a, pages, frame0, s, w };
+                g_map[i] = (map_t){ us, a, pages, first, frame0, s, w };
             }
         spin_unlock_irq(&g_map_lock, fl);
         if (slot < 0) { uvm_unmap_frames(us, a, pages, frame0); a = 0; }
@@ -240,6 +240,20 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
     }
     kshm_ref(s);                                      /* (the mapping's own reference) */
     return a;
+}
+
+kshm_t* kshm_at(uspace_t* us, uintptr_t addr, uint64_t len, uint64_t* off) {
+    kshm_t* s = NULL;
+    if (!us || !len || addr + len < addr) return NULL;
+    uintptr_t fl = spin_lock_irq(&g_map_lock);
+    for (int i = 0; i < MAPS && !s; i++) {
+        if (!g_map[i].s || g_map[i].us != us || addr < g_map[i].addr || addr + len > g_map[i].addr + (uintptr_t)g_map[i].pages * 4096u) continue;
+        s = g_map[i].s;
+        *off = (uint64_t)g_map[i].first * 4096u + (addr - g_map[i].addr);
+        kshm_ref(s);
+    }
+    spin_unlock_irq(&g_map_lock, fl);
+    return s;
 }
 
 /* a mapping let go: out of us's tables if it is still there (unmap), its reference dropped */

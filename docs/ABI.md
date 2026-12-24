@@ -470,10 +470,18 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
      Test: with DHCP's, `tools/test_dhcp_vm.py`;
    - **done**: the web engine (HTML, CSS, layout, scripts, SVG). It already ran in
      `apps/webworker`, a process without rights for each page; the 64-bit
-     kernel no longer has a copy for its tests (`webworker --selftest`).
-     What a tab may fetch, its cookies and its files are still decided in
-     the kernel (`web/browser.c`, `web/remote_page.c`), until the classic
-     browser goes or this becomes a program;
+     kernel no longer has a copy for its tests (`webworker --selftest`);
+   - **done**: what a page may fetch, its cookies, histories and files
+     (`web/browser.c`, `webview.c`, `remote_page.c`, `media.c`,
+     `web_policy.c`): `apps/webhost`, the service `webhost`. It starts a
+     process for each user with a tab or a web view open, as that user
+     (root's views: as `nobody`), which ends 30 s after the last one. The
+     API's `web_*` calls stay and are passed on over `/dev/webhost/UID`
+     (`kernel/webdev.c`, opened by the service alone); a page's picture is
+     shared memory. The kernel starts the pages' processes and keeps their
+     limits. If a user's process ends, its tabs say so and load again with a
+     reload; apps do not wait. The 32-bit kernel compiles the same files.
+     Test: `tools/test_webhost_vm.py`;
    - **done**: installing and removing packages (`apps/repod/inst.c`, in
      `repod`). `pkg install FILE`, the App Store, Files and Banana Code make
      the same call as before; the kernel passes it on (`installfile`,

@@ -37,8 +37,8 @@ static _Thread_local volatile int* g_stop;
 void knet_stop_at(volatile int* flag) { g_stop = flag; }
 int  knet_stopped(void) { return g_stop && *g_stop; }
 
-void klog(const char* fmt, ...) { (void)fmt; }
-void task_maybe_yield(void) { }
+__attribute__((weak)) void klog(const char* fmt, ...) { (void)fmt; }        /* (apps/webhost has its own) */
+__attribute__((weak)) void task_maybe_yield(void) { }
 
 void random_bytes(void* out, uint32_t len) {
     uint8_t* p = out;

@@ -11,6 +11,9 @@
 #include "../web/render.h"
 #include "../web/script.h"
 #include "remote_page.h"
+#ifdef BANANA_WEBHOST
+#include "webhost.h"
+#endif
 
 #define WV_MAX    32
 #define WV_CMDS   32
@@ -50,6 +53,9 @@ typedef struct {
     int       chead, ctail;
     char*     msgs[WV_MSGS];    /* from the page: banana.postMessage() */
     int       mhead, mtail;
+#ifdef BANANA_WEBHOST
+    webhost_tick_t tick;
+#endif
 } wv_t;
 
 static wv_t* g_wv[WV_MAX];
@@ -73,6 +79,9 @@ static int push(wv_t* v, wcmd_t c) {
     if (next == v->ctail) { if (c.str) kfree(c.str); if (c.base) kfree(c.base); return -1; }
     v->cmds[v->chead] = c;
     v->chead = next;
+#ifdef BANANA_WEBHOST
+    webhost_wake();
+#endif
     return 0;
 }
 
@@ -92,13 +101,20 @@ static void on_message(void* ctx, const char* msg) {
 
 static void ensure_picture(wv_t* v) {
     if (v->px && v->pw == v->w && v->ph == v->h) return;
+#ifdef BANANA_WEBHOST
+    uint32_t* np = (uint32_t*)webhost_pixels((uint32_t)v->w * (uint32_t)v->h * 4);
+#else
     uint32_t* np = (uint32_t*)kmalloc((uint32_t)v->w * (uint32_t)v->h * 4);
+#endif
     if (!np) return;
     memset32(np, 0xFFFFFF, (size_t)v->w * (size_t)v->h);
     uint32_t* old = v->px;
     v->px = np;
     v->pw = v->w;
     v->ph = v->h;
+#ifdef BANANA_WEBHOST
+    for (int i = 0; i < WV_MAX; i++) if (g_wv[i] == v) webhost_picture(i, np, v->pw, v->ph);
+#endif
     if (old) kfree(old);
     v->render_req = 1;
 }
@@ -129,6 +145,9 @@ static void load_doc(wv_t* v, const char* url, const char* html, const char* bas
     uint32_t len = 0;
     char final_url[WV_URL];
     v->loading = 1;
+#ifdef BANANA_WEBHOST
+    for (int i = 0; i < WV_MAX; i++) if (g_wv[i] == v) webhost_note(i, html ? "" : url, 1);
+#endif
     v->flags |= BANANA_WEB_LOADING;
     if (html) {
         len = (uint32_t)strlen(html);
@@ -286,31 +305,47 @@ static void webview_task(void) {
     static kjmp_buf_t recover;
     while (kjmp_set(&recover)) engine_crashed();      /* (and armed again) */
     for (;;) {
-        int any = 0;
+        uint32_t nap = 100;
         task_set_recover(&recover);
         for (int i = 0; i < WV_MAX; i++) {
             wv_t* v = g_wv[i];
             g_work = i;
             if (!v) continue;
             if (v->closing) { g_wv[i] = NULL; free_view(v); continue; }
-            any = 1;
+            int due = 1;
             while (v->ctail != v->chead && !v->closing) {
                 wcmd_t c = v->cmds[v->ctail];
                 v->ctail = (v->ctail + 1) % WV_CMDS;
                 run_cmd(v, &c);
                 if (c.str) kfree(c.str);
                 if (c.base) kfree(c.base);
+#ifdef BANANA_WEBHOST
+                v->tick.every = 0;
+#endif
             }
             if (v->closing) continue;
+#ifdef BANANA_WEBHOST
+            due = !tick_left(&v->tick);
+#endif
             page_t* p = v->page;
             if (p && !v->loading) {
-                if (page_tick(p)) p->dirty = 1;
-                if (p->dirty || p->nav_pending || p->status[0] || p->alert_pending) after_event(v);
+                if (due && page_tick(p)) p->dirty = 1;
+                int news = p->dirty || p->nav_pending || p->status[0] || p->alert_pending;
+                if (news) after_event(v);
+#ifdef BANANA_WEBHOST
+                if (due) tick_done(&v->tick, news, 1);
+#endif
             }
             if (v->render_req || v->pw != v->w || v->ph != v->h) render(v);
+#ifdef BANANA_WEBHOST
+            if (v->page) webhost_note(i, v->hist_pos >= 0 ? v->hist[v->hist_pos] : "", 1);
+            if (v->page && tick_left(&v->tick) < nap) nap = tick_left(&v->tick);
+#else
+            nap = 10;
+#endif
         }
         browser_cookies_save();
-        task_sleep_ms(any ? 10 : 100);
+        task_sleep_ms(nap < 5 ? 5 : nap);
     }
 }
 
@@ -465,3 +500,19 @@ int webview_post(int owner, int id, const char* msg) {
     if (!v || !msg) return -1;
     return push(v, (wcmd_t){ .kind = WC_POST, .str = dup_str(msg) });
 }
+
+#ifdef BANANA_WEBHOST
+void webview_back(int id, const char* url) {
+    wv_t* v = get(0, id);
+    if (!v) return;
+    uint32_t len = 0;
+    char* page = browser_ended_page(url, &len);
+    if (!page) return;
+    webview_load_html(0, id, page, "about:crashed");
+    kfree(page);
+    if (!url[0]) return;                                            /* (the app gave the page itself) */
+    kstrlcpy(v->hist[0], url, sizeof(v->hist[0]));                  /* (web_go(view, 0) loads it again) */
+    v->hist_n = 1;
+    v->hist_pos = 0;
+}
+#endif

@@ -54,6 +54,9 @@ uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot
 /* munmap of [addr, addr + len) in us: the memory files' mappings wholly
  * inside it taken out and let go; 1 if any was, 0 */
 int      kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len);
+/* the memory file mapped at [addr, addr + len) in us, one reference for the
+ * caller, and where in it that is; NULL: not (all) one mapping's */
+kshm_t*  kshm_at(uspace_t* us, uintptr_t addr, uint64_t len, uint64_t* off);
 /* us is gone (or going): every mapping of its let go */
 void     kshm_release(uspace_t* us);
 uint64_t kshm_total(void);                 /* bytes all memory files hold (tests, /proc) */

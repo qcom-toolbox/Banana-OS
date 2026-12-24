@@ -5,6 +5,7 @@
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
 #include "repodev.h"
+#include "webdev.h"
 #include "../net/fetchdev.h"
 #include "kheap.h"
 #include "kstring.h"
@@ -266,6 +267,9 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_SCREEN:
         screendev_close();
+        break;
+    case KF_WEB:
+        webdev_close(f->dev);
         break;
 #endif
     case KF_MEM:

@@ -32,6 +32,7 @@
 #define KF_FETCH 14        /* what the web requests' program reads and writes (/dev/fetch, /dev/fetch/N: net/fetchdev.c) - dev: which */
 #define KF_SCREEN 15       /* the screen, the desktop's program's (/dev/screen: kernel/screendev.c) */
 #define KF_UNIX 16         /* an AF_UNIX socket not connected yet (kernel/kunix.c); connected, it is a KF_PIPE */
+#define KF_WEB  17         /* what the web engine's program reads and writes (/dev/webhost, /dev/webhost/UID: kernel/webdev.c) - dev: which */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1

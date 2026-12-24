@@ -26,6 +26,9 @@
 #include "remote_page.h"
 #include "web_policy.h"
 #include "../sdk/include/banana_api.h"
+#ifdef BANANA_WEBHOST
+#include "webhost.h"
+#endif
 
 /*
  * The web browser's engine. Everything that touches a page (loading,
@@ -50,7 +53,7 @@
 #define MAX_DOC   (8u << 20)
 
 enum { CMD_NONE = 0, CMD_CLICK, CMD_GO, CMD_BACK, CMD_FWD, CMD_RELOAD, CMD_KEY, CMD_DOWNLOAD,
-       CMD_PICK, CMD_PASTE, CMD_LIVE, CMD_APPPAGE };
+       CMD_PICK, CMD_PASTE, CMD_LIVE, CMD_APPPAGE, CMD_ENDED };
 
 typedef struct { int kind, x, y; char* str; } cmd_t;
 #define TAB_CMDS 32
@@ -71,6 +74,9 @@ typedef struct {
     int      w, h, shown;
     uint32_t* px;
     int      pw, ph, render_req;
+#ifdef BANANA_WEBHOST
+    webhost_tick_t tick;
+#endif
     int      flags;                       /* BANANA_WEB_* for web_poll */
     cmd_t    cmds[TAB_CMDS];
     int      chead, ctail;
@@ -105,18 +111,18 @@ static tab_t*     g_work_tab;            /* whose page the engine works on (engi
 
 static page_env_t g_env;
 static uint32_t   g_page_mem = 48u << 20;
-#ifdef __x86_64__
-static int g_use_libjs=1;
+/* LibJS is the default where the processor runs it (remote_libjs_supported) */
+#ifdef BANANA_WEBHOST
+int browser_uses_libjs(void){return webhost_uses_libjs();}
 #else
 static int g_use_libjs;
-#endif
-/* LibJS is the default where the processor runs it (remote_libjs_supported) */
 int browser_uses_libjs(void){return g_use_libjs&&remote_libjs_supported();}
 int browser_use_libjs(int enabled){
     if(enabled&&fs_find_file("/apps/libjsworker/app-x86_64")<0)return -1;
     if(enabled&&!remote_libjs_supported())return -2;
     g_use_libjs=!!enabled;return 0;
 }
+#endif
 static page_t* browser_new_page(void){
     return browser_uses_libjs()?remote_page_new_libjs(&g_env,g_page_mem):remote_page_new(&g_env,g_page_mem);
 }
@@ -502,13 +508,8 @@ static void kernel_clock(script_tm_t* tm) {
     tm->wday = (h + 6) % 7;
 }
 
+void web_init(void) { script_clock = kernel_clock; }
 #endif
-
-void web_init(void) {
-#ifndef __x86_64__
-    script_clock = kernel_clock;
-#endif
-}
 
 /* ══ small helpers ════════════════════════════════════════════════════ */
 
@@ -1183,13 +1184,20 @@ static char g_load_btype[128];
 /* its picture follows the size asked for */
 static void ensure_picture(tab_t* t) {
     if (t->px && t->pw == t->w && t->ph == t->h) return;
+#ifdef BANANA_WEBHOST
+    uint32_t* np = (uint32_t*)webhost_pixels((uint32_t)t->w * (uint32_t)t->h * 4);
+#else
     uint32_t* np = (uint32_t*)kmalloc((uint32_t)t->w * (uint32_t)t->h * 4);
+#endif
     if (!np) return;
     memset32(np, 0xFFFFFF, (size_t)t->w * (size_t)t->h);
     uint32_t* old = t->px;
     t->px = np;                         /* pointer and size change together (no yield here) */
     t->pw = t->w;
     t->ph = t->h;
+#ifdef BANANA_WEBHOST
+    for (int i = 0; i < MAX_TABS; i++) if (g_tabs[i] == t) webhost_picture(BV_BASE + i, np, t->pw, t->ph);
+#endif
     if (old) kfree(old);
     t->render_req = 1;
 }
@@ -1223,6 +1231,13 @@ static void render(tab_t* t) {
     t->gen++;
 }
 
+#ifdef BANANA_WEBHOST
+static void tell_host(tab_t* t) {
+    for (int i = 0; i < MAX_TABS; i++)
+        if (g_tabs[i] == t) webhost_note(BV_BASE + i, t->hist_pos >= 0 && !t->loading ? t->hist[t->hist_pos] : t->addr, t->shown);
+}
+#endif
+
 static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_len, int add_history) {
     char url[URL_MAX], final_url[URL_MAX], ctype[96], err[200];
     g_work_tab = t;
@@ -1244,6 +1259,9 @@ static void load(tab_t* t, const char* url_in, const char* post, uint32_t post_l
     kstrlcpy(t->addr, url, sizeof(t->addr));
     t->sel_on = 0;
     t->loading = 1;
+#ifdef BANANA_WEBHOST
+    tell_host(t);
+#endif
     t->flags |= BANANA_WEB_TITLE;
     g_status_tab = t;
     set_status("Loading...", 0);
@@ -1444,6 +1462,25 @@ static void key_default(tab_t* t, int k) {
     t->render_req = 1;
 }
 
+/* the page there was is gone: a page that says why, in its place */
+static void show_ended(tab_t* t, const char* title, const char* status, char* data, uint32_t len) {
+    page_t* np = data ? browser_new_page() : NULL;
+    if (np) {
+        np->view_h = t->h;
+        page_load(np, "about:crashed", data, len, t->w);
+        t->page = np;
+        t->scroll = 0;
+        kstrlcpy(t->title, title, sizeof(t->title));
+        t->flags |= BANANA_WEB_TITLE;
+    }
+    if (data) kfree(data);
+    g_work_tab = t;
+    set_status(status, 1);
+    g_work_tab = NULL;
+    t->render_req = 1;
+    t->gen++;
+}
+
 /* ── the commands an app's calls leave for the task ─────────────────── */
 
 typedef struct {                       /* a command whose caller waits for its answer */
@@ -1500,6 +1537,15 @@ static void run_cmd(tab_t* t, cmd_t* c) {
         load(t, c->str ? c->str : "about:downloads", NULL, 0, c->x);
         t->app_page_go = 0;
         break;
+#ifdef BANANA_WEBHOST
+    case CMD_ENDED: {
+        uint32_t len = 0;
+        char* data = browser_ended_page(c->str, &len);
+        show_ended(t, "Web engine stopped", "The web engine stopped - reload the page", data, len);
+        t->loading = 0;
+        break;
+    }
+#endif
     case CMD_PICK:                     /* the file the window's chooser gave ("": none) */
         if (t->pick_on && p && !t->loading) {
             page_set_files(p, t->pick_node, c->str && c->str[0] ? c->str : NULL);
@@ -1539,6 +1585,9 @@ static int push(tab_t* t, int kind, int x, int y, const char* str) {
     t->cmds[t->chead] = (cmd_t){ kind, x, y, s };
     t->chead = next;
     spin_unlock(&g_tabs_lock);
+#ifdef BANANA_WEBHOST
+    webhost_wake();
+#endif
     return 0;
 }
 
@@ -1704,6 +1753,9 @@ static int sync_call(tab_t* t, int kind, int x, int y, char* out, int cap) {
     g_sync_tab = t; g_sync_kind = kind; g_sync_x = x; g_sync_y = y;
     g_sync = &w;
     spin_unlock(&g_sync_lock);
+#ifdef BANANA_WEBHOST
+    webhost_wake();
+#endif
     for (int i = 0; !w.done && i < 2500; i++) task_sleep_ms(2);   /* (the task answers within a pass) */
     spin_lock(&g_sync_lock);
     int done = w.done;
@@ -1913,21 +1965,7 @@ static void engine_crashed(void) {
               "Banana OS was not touched. (%s)", task_crash_msg());
     uint32_t len = 0;
     char* data = error_page(t->addr, why, &len);
-    page_t* np = data ? browser_new_page() : NULL;
-    if (np) {
-        np->view_h = t->h;
-        page_load(np, "about:crashed", data, len, t->w);
-        t->page = np;
-        t->scroll = 0;
-        kstrlcpy(t->title, "Page crashed", sizeof(t->title));
-        t->flags |= BANANA_WEB_TITLE;
-    }
-    if (data) kfree(data);
-    g_work_tab = t;
-    set_status("The page crashed and was closed", 1);
-    g_work_tab = NULL;
-    t->render_req = 1;
-    t->gen++;
+    show_ended(t, "Page crashed", "The page crashed and was closed", data, len);
 }
 
 static void browser_task(void) {
@@ -1935,7 +1973,7 @@ static void browser_task(void) {
     static kjmp_buf_t recover;
     while (kjmp_set(&recover)) engine_crashed();      /* (and armed again) */
     for (;;) {
-        int busy = 0;
+        uint32_t nap = 100;
         task_set_recover(&recover);         /* (engine_crashed used it) */
         run_sync();
         for (int i = 0; i < MAX_TABS; i++) {
@@ -1948,7 +1986,7 @@ static void browser_task(void) {
                 free_tab(t);
                 continue;
             }
-            busy = 1;
+            int due = 1;
             g_work_tab = t;
             const fs_cred_t* oc = fs_cred_swap(&t->cred);   /* (its files: as its app's user) */
             while (t->ctail != t->chead && !t->closing) {
@@ -1958,20 +1996,35 @@ static void browser_task(void) {
                 spin_unlock(&g_tabs_lock);
                 run_cmd(t, &c);
                 if (c.str) kfree(c.str);
+#ifdef BANANA_WEBHOST
+                t->tick.every = 0;
+#endif
                 run_sync();                 /* (a copy waits for the clicks before it) */
             }
+#ifdef BANANA_WEBHOST
+            due = !tick_left(&t->tick);
+#endif
             if (t->page && !t->loading && !t->closing) {   /* every tab's timers run */
-                if (page_tick(t->page)) t->page->dirty = 1;
-                if (t->page->dirty || t->page->nav_pending || t->page->alert_pending || t->page->status[0] ||
-                    t->page->file_pick_pending)
-                    after_page_event(t);
+                if (due && page_tick(t->page)) t->page->dirty = 1;
+                int news = t->page->dirty || t->page->nav_pending || t->page->alert_pending || t->page->status[0] ||
+                           t->page->file_pick_pending;
+                if (news) after_page_event(t);
+#ifdef BANANA_WEBHOST
+                if (due) tick_done(&t->tick, news, t->shown);
+#endif
             }
             if (t->shown && !t->closing && (t->render_req || t->pw != t->w || t->ph != t->h)) render(t);
             fs_cred_swap(oc);
             g_work_tab = NULL;
+#ifdef BANANA_WEBHOST
+            tell_host(t);
+            if (t->page && tick_left(&t->tick) < nap) nap = tick_left(&t->tick);
+#else
+            nap = 10;
+#endif
         }
         cookies_save();                 /* new long-lived cookies (no-op otherwise) */
-        task_sleep_ms(busy ? 10 : 100);
+        task_sleep_ms(nap < 5 ? 5 : nap);
     }
 }
 
@@ -2044,6 +2097,25 @@ int browser_fetch_document(const char* url_in, const char* post, uint32_t post_l
     return *data ? rc : -1;
 }
 
+#ifdef BANANA_WEBHOST
+char* browser_ended_page(const char* url, uint32_t* len) {
+    return error_page(url, "The web engine's program (webhost) stopped and was started again. The page can be loaded again: "
+                           "forms filled in and what its scripts kept in memory are lost.", len);
+}
+void bview_back(int id, const char* url, int shown, int page) {
+    tab_t* t = get_tab(0, id);
+    if (!t) return;
+    t->shown = shown;
+    if (!page) return;                                       /* (it had nothing yet) */
+    if (!url[0]) url = "about:blank";
+    kstrlcpy(t->addr, url, sizeof(t->addr));
+    kstrlcpy(t->hist[0], url, sizeof(t->hist[0]));
+    t->hist_n = 1;
+    t->hist_pos = 0;
+    t->loading = 1;
+    push(t, CMD_ENDED, 0, 0, url);
+}
+#else
 /* ── the desktop's requests to the open browser (apps/browser) ─────────
  * `browser URL`, a web shortcut, a link from another app: the window that
  * is open takes them from /proc/browserreq ("req N\tURL", the last 8; N
@@ -2076,3 +2148,4 @@ void browser_req_print(char* buf, uint32_t cap) {
     if (!last) ksnprintf(buf, cap, "req 0\t\n");
     spin_unlock(&g_req_lock);
 }
+#endif

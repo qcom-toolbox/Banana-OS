@@ -12,6 +12,8 @@ static inline uintptr_t spin_lock_irq(spinlock_t* l) {
     return 0;
 }
 static inline void spin_unlock_irq(spinlock_t* l, uintptr_t f) { (void)f; __sync_lock_release(&l->v); }
+static inline void spin_lock(spinlock_t* l) { spin_lock_irq(l); }
+static inline void spin_unlock(spinlock_t* l) { spin_unlock_irq(l, 0); }
 #else
 #include "latency.h"
 

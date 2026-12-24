@@ -263,9 +263,9 @@ kernel loses 2097 lines.
   what it suggests (its history, `bhist.c`), the toolbar, menus, the status
   line, the downloads button - drawn with the kernel's own drawing code as
   before. Each tab is a view of the system's web engine (`web/browser.c`,
-  now only the engine): the page is fetched, run and drawn there, as before
-  in its own restricted process; the app shows its picture and passes it
-  the mouse and the keys.
+  now only the engine; since then in `apps/webhost`, see below): the page is
+  fetched, run and drawn there, as before in its own restricted process; the
+  app shows its picture and passes it the mouse and the keys.
 - **What it asks for**: `web_ctl` (API 38), a call per thing a tab can do
   or ask (open, state, shown or not, an alert, a new tab, a file for an
   upload, the selection, the link under the mouse, a key for a game,
@@ -280,8 +280,18 @@ kernel loses 2097 lines.
   the engine passes it the address (`BANANA_WEBCTL_APPNAV`, its buttons
   too) and shows the HTML the window makes (`BANANA_WEBCTL_HTML`). The
   tab's cookies go with a download only to the address that tab handed
-  over, and stay in the kernel. Downloads still running when the window
-  closes finish without it. `kernel/dlmgr.c` (its kernel tasks) is gone.
+  over, and the window never sees them. Downloads still running when the
+  window closes finish without it. `kernel/dlmgr.c` (its kernel tasks) is gone.
+- **The rest of the engine** (64-bit): `web/browser.c`, `webview.c`,
+  `remote_page.c`, `media.c` and `web_policy.c` are in `apps/webhost`, a
+  service with a process for each user who has a tab or a web view open. The
+  `web_*` calls are the same; `kernel/webdev.c` passes them on, checks whose
+  view it is, copies the picture (a memory file of webhost's) into the
+  window, and starts and limits the pages' processes. `web_poll()`, which
+  apps call 60 times a second, is answered from what the process last said
+  of the view. A page's timers run every 10 ms while something comes of it,
+  else every 30 ms (a tab not shown: 100 ms). Formats:
+  `kernel/webdev.h`; who may do what: `docs/browser-isolation.md`.
 
 `tools/test_browser_window_vm.py`: its window at a page, an app; `browser
 B` while open: a new tab in it; keys (Ctrl+L, an address, Enter;
@@ -291,7 +301,7 @@ closes the tabs and the window; an SDK app's web view (web/webview.c,
 as Banana Code's) still opens. The window is up 429-796 ms after
 `browser`, the app uses 2.7 MB, 0-1% of a core while open.
 
-### Browser engine: Ladybird (the system's browser; the kernel's still there)
+### Browser engine: Ladybird (the system's browser; the classic one is still there)
 
 The engine itself leaves the kernel for Ladybird's processes, each an app:
 `ladybird-render` (a page: HTML, CSS, JavaScript, drawing),
@@ -313,9 +323,9 @@ browser, the app `/apps/ladybird`: a link to the image's own folder first,
 which an installed system copies to its disk in the background
 (apps/repod/image.c). `browser` opens it on
 an x86-64-v2 machine with
-2 GB, else the kernel's browser (`browser --classic`). Next:
-`web/browser.c` goes (its HTTP and TLS are `apps/fetchd`'s, its engine `apps/webworker`'s; Ladybird is slower than
-the kernel's browser under QEMU TCG: 49 s to a simple page against 4.8 s).
+2 GB, else the classic browser (`browser --classic`: `apps/browser`, `webhost`, `webworker`; nothing of it is in the
+64-bit kernel). It stays for smaller computers and web views, and Ladybird is slower under QEMU TCG: 49 s to a simple
+page against 4.8 s.
 
 ### Apps launcher (done)
 

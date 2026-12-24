@@ -1,0 +1,10 @@
+# The web engine's broker: the browser's tabs and the apps' web views
+# (/dev/webhost, kernel/webdev.h).
+# always: it runs whether /etc/rc.conf names it or not (webhost=no: it does not)
+always
+need /apps/webhost/app-x86_64 webhost
+dir /run
+dir /var/log
+fresh /var/log/webhost.log 0644 root
+ready /run/webhost.pid 20
+exec /apps/webhost/app-x86_64 webhost

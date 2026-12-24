@@ -1,5 +1,25 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "browser_test.h"
+#if defined(__x86_64__) && !defined(BANANA_USER_WORKER)
+/* the engine and what tabs and web views are, are programs': they check
+ * themselves, on the terminal */
+#include "kstring.h"
+#include "pkg.h"
+static void run(const char* program, const char* what, const char* name, void (*report)(const char*,int,const char*)) {
+    char* args[]={(char*)program,"--selftest",(char*)what};char msg[160]={0};
+    int rc=pkg_run(program,what?3:2,args,0,msg,sizeof(msg));
+    report(name,rc==0,rc<0?msg:"see the checks above");
+}
+void browser_test_run(void (*report)(const char*,int,const char*)) {
+    run("webworker",NULL,"web engine: frameworks, CSS, layout, DOM observers and pictures",report);
+}
+void browser_site_test_run(void (*report)(const char*,int,const char*)) {run("webhost","site","live website",report);}
+void browser_isolation_test_run(void (*report)(const char*,int,const char*)) {run("webhost","isolation","web engine: isolation and hostile inputs",report);}
+void browser_compatibility_test_run(int google,void (*report)(const char*,int,const char*)) {run("webhost",google?"google":"github","live website, isolated",report);}
+void browser_libjs_test_run(void (*report)(const char*,int,const char*)) {run("webhost","libjs","web engine: LibJS",report);}
+void browser_libjs_dom_test_run(void (*report)(const char*,int,const char*)) {run("webhost","libjsdom","web engine: LibJS and the DOM",report);}
+void browser_libjs_live_test_run(int google,void (*report)(const char*,int,const char*)) {run("webhost",google?"libjsgoogle":"libjsgithub","live website, LibJS",report);}
+#else
 #include "task.h"
 #include "kstring.h"
 #include "../web/framework_test.h"
@@ -8,9 +28,6 @@
 #include "browser.h"
 #include "remote_page.h"
 #include "kheap.h"
-#ifdef __x86_64__
-#include "pkg.h"
-#endif
 
 /* Keep engine recursion off the shell's small stack. Collect results here
  * and print them in the calling shell, preserving its terminal/SSH output. */
@@ -154,16 +171,7 @@ static void run_tests(void (*report)(const char*,int,const char*),int live) {
     }
     __atomic_store_n(&running,0,__ATOMIC_RELEASE);
 }
-#ifdef __x86_64__
-/* the engine is a program's (apps/webworker): it checks itself, on the terminal */
-void browser_test_run(void (*report)(const char*,int,const char*)) {
-    char* args[]={"webworker","--selftest"};char msg[160]={0};
-    int rc=pkg_run("webworker",2,args,0,msg,sizeof(msg));
-    report("web engine: frameworks, CSS, layout, DOM observers and pictures",rc==0,rc<0?msg:"see the checks above");
-}
-#else
 void browser_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,0);}
-#endif
 void browser_site_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,1);}
 
 void browser_isolation_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,2);}
@@ -175,3 +183,4 @@ void browser_libjs_test_run(void (*report)(const char*,int,const char*)) {run_te
 void browser_libjs_dom_test_run(void (*report)(const char*,int,const char*)) {run_tests(report,6);}
 
 void browser_libjs_live_test_run(int google,void (*report)(const char*,int,const char*)) {run_tests(report,google?7:8);}
+#endif
