@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "audio.h"
+#include "audiomix.h"
 #include "../kernel/textbuf.h"
 #include "audioin.h"
 #include "pci.h"
@@ -17,16 +18,14 @@
  * Sound: one output stream, 48 kHz, 16-bit, stereo.
  *
  * The card plays a 64 KiB ring (DMA) over and over. The part it has
- * already played is refilled - from the queue audio_play() fills, or with
- * silence - from the timer interrupt every 2 ms (audio_tick): it reads the
- * card's play position and copies. No task has to get the CPU for that, so
- * nothing the rest of the system does (a big save, opening the browser, a
- * busy desktop) can let the ring run dry; only an empty queue is silence.
- * (This used to be the "audiod" task: anything holding the CPU for more
- * than the ring's ~340 ms made the music stutter.)
- *
- * The queue: audio_play() (tasks) adds at g_qhead, the interrupt takes at
- * g_qtail; g_qcount changes with atomic adds on both sides.
+ * already played is refilled - from the programs' queues, added up
+ * (audiomix.c), or with silence - from the timer interrupt every 2 ms
+ * (audio_tick): it reads the card's play position and copies. No task has
+ * to get the CPU for that, so nothing the rest of the system does (a big
+ * save, opening the browser, a busy desktop) can let the ring run dry;
+ * only empty queues are silence. (This used to be the "audiod" task:
+ * anything holding the CPU for more than the ring's ~340 ms made the music
+ * stutter.)
  */
 
 #define RATE        48000
@@ -37,7 +36,6 @@
  * sound not heard yet (it skips: "speeds up"). With 1.36 s of ring that
  * takes a 1 s stall. AHEAD alone sets the latency (~300 ms). */
 #define RING        262144u                 /* the card's DMA ring (~1.36 s) */
-#define QUEUE       (RATE * FRAME * 4u)     /* 4 s queued at most */
 #define AHEAD       57344u                  /* how far ahead of the card we write (~300 ms) */
 #define CLEAR_AHEAD 32768u                  /* played sound turned to silence past our writes */
 
@@ -48,8 +46,6 @@ static char          g_card_name[112] = "none";
 static const card_t* g_builtin;             /* the computer's own card (while a USB one plays) */
 static char          g_builtin_name[112];
 static uint8_t*      g_ring;                /* RING bytes, DMA-able */
-static uint8_t*      g_queue;               /* QUEUE bytes of frames waiting */
-static volatile uint32_t g_qhead, g_qtail, g_qcount;
 static uint32_t      g_wp;                  /* next ring byte we write */
 static uint32_t      g_last_hw;
 static uint64_t      g_hw_abs, g_wr_abs, g_data_end;   /* absolute byte counts */
@@ -75,11 +71,10 @@ static void* dma_alloc(uint32_t size, uint32_t align) {
     return p;
 }
 
-/* the DMA ring and the queue, made the first time a card is there: 0 / -1 */
+/* the DMA ring, made the first time a card is there: 0 / -1 */
 static int alloc_bufs(void) {
     if (!g_ring) g_ring = (uint8_t*)dma_alloc(RING, 4096);
-    if (!g_queue) g_queue = (uint8_t*)kmalloc(QUEUE);
-    return g_ring && g_queue ? 0 : -1;
+    return g_ring ? 0 : -1;
 }
 
 /* ══ the feeder ═══════════════════════════════════════════════════════ */
@@ -110,6 +105,13 @@ static uint32_t g_late, g_gap_max, g_card_irqs;
 static uint32_t g_win_ms, g_last_feed_ms;
 static uint64_t g_win_hw;
 
+/* the next frame is written where the card is (at a whole frame of the ring) */
+static void write_from(uint32_t hw) {
+    uint32_t to = (FRAME - hw % FRAME) % FRAME;
+    g_wr_abs = g_hw_abs + to;
+    g_wp = (hw + to) % RING;
+}
+
 static void feed(void) {
     if (!g_card) return;
     if (g_card->tick) g_card->tick();
@@ -130,23 +132,16 @@ static void feed(void) {
     /* we are never more than AHEAD in front of the card */
     if (g_wr_abs < g_hw_abs) {                /* fell behind (a long stall) */
         if (g_hw_abs < g_data_end) g_late++;
-        g_wr_abs = g_hw_abs;
-        g_wp = hw;
+        write_from(hw);
     }
-    while (g_wr_abs - g_hw_abs < AHEAD) {
+    while (g_wr_abs - g_hw_abs <= AHEAD - FRAME) {
         uint32_t room = AHEAD - (uint32_t)(g_wr_abs - g_hw_abs);
         uint32_t chunk = RING - g_wp;           /* up to the end of the ring */
         if (chunk > room) chunk = room;
         if (chunk > 4096) chunk = 4096;
-        uint32_t take = g_qcount < chunk ? g_qcount : chunk;
-        take &= ~(FRAME - 1);
-        for (uint32_t i = 0; i < take; i++) {
-            g_ring[g_wp + i] = g_queue[g_qtail];
-            g_qtail = (g_qtail + 1) % QUEUE;
-        }
-        __sync_fetch_and_sub(&g_qcount, take);
-        if (take) g_data_end = g_wr_abs + take;
-        if (take < chunk) memset(g_ring + g_wp + take, 0, chunk - take);
+        chunk &= ~(FRAME - 1);
+        uint32_t sound = mix_take((int16_t*)(g_ring + g_wp), chunk / FRAME, g_wr_abs / FRAME, g_volume) * FRAME;
+        if (sound) g_data_end = g_wr_abs + sound;
         flush(g_ring + g_wp, chunk);
         g_wp = (g_wp + chunk) % RING;
         g_wr_abs += chunk;
@@ -852,7 +847,7 @@ const char* audio_device_name(void) { return g_card_name; }
 uint8_t* audio_ring(void) { return g_ring; }
 uint32_t audio_ring_bytes(void) { return RING; }
 
-/* another card takes over the ring: it starts on silence, the queue goes on */
+/* another card takes over the ring: it starts on silence, the queues go on */
 static void switch_card(const card_t* c, const char* name) {
     uintptr_t f = irq_off();
     g_running = 0;
@@ -867,8 +862,7 @@ static void switch_card(const card_t* c, const char* name) {
     if (c->start() != 0) { g_card = NULL; kstrlcpy(g_card_name, "none", sizeof(g_card_name)); return; }
     f = irq_off();
     g_last_hw = c->position() % RING;
-    g_wp = g_last_hw;
-    g_wr_abs = g_hw_abs;                    /* (what was in the ring for the old card is dropped) */
+    write_from(g_last_hw);                  /* (what was in the ring for the old card is dropped) */
     g_zero_abs = g_wr_abs;
     g_running = 1;
     irq_on(f);
@@ -893,76 +887,33 @@ void audio_card_unplug(const audio_card_t* c) {
 
 /* ══ playing ══════════════════════════════════════════════════════════ */
 
-static void queue_frame(int16_t l, int16_t r) {
-    uint8_t* q = g_queue;
-    q[g_qhead] = (uint8_t)l; q[(g_qhead + 1) % QUEUE] = (uint8_t)((uint16_t)l >> 8);
-    q[(g_qhead + 2) % QUEUE] = (uint8_t)r; q[(g_qhead + 3) % QUEUE] = (uint8_t)((uint16_t)r >> 8);
-    g_qhead = (g_qhead + 4) % QUEUE;
-    __sync_fetch_and_add(&g_qcount, 4);     /* (the interrupt takes from the other end) */
+static int card_on(void) { return g_card != NULL; }
+
+int audio_play_for(uint32_t who, const char* name, const void* pcm, uint32_t bytes, int rate, int channels, int bits, int (*on)(void)) {
+    return mix_play(who, name, pcm, bytes, rate, channels, bits, on);
 }
 
-static int16_t sample_at(const uint8_t* p, int bits) {
-    if (bits == 8) return (int16_t)(((int)p[0] - 128) << 8);
-    return (int16_t)(p[0] | (p[1] << 8));
-}
-
-int audio_play(const void* pcm, uint32_t bytes, int rate, int channels, int bits) {
-    if (!g_card) return -1;
-    if ((bits != 8 && bits != 16) || channels < 1 || channels > 2 || rate < 1000 || rate > 192000) return -1;
-    const uint8_t* src = (const uint8_t*)pcm;
-    uint32_t fsz = (uint32_t)(channels * bits / 8);
-    uint32_t frames = bytes / fsz;
-    if (!frames) return 0;
-    /* resample with linear interpolation: pos advances rate/48000 per output frame (16.16) */
-    uint64_t step = ((uint64_t)rate << 16) / RATE;
-    uint64_t pos = 0, end = (uint64_t)frames << 16;
-    int vol = g_volume;
-    while (pos < end) {
-        while (QUEUE - g_qcount < 4096) task_sleep_ms(10);   /* full: let it play */
-        for (int n = 0; n < 1024 && pos < end; n++, pos += step) {
-            uint32_t i = (uint32_t)(pos >> 16), fr = (uint32_t)(pos & 0xFFFF);
-            uint32_t j = i + 1 < frames ? i + 1 : i;
-            const uint8_t* a = src + i * fsz;
-            const uint8_t* b = src + j * fsz;
-            int l0 = sample_at(a, bits), l1 = sample_at(b, bits);
-            int r0 = channels == 2 ? sample_at(a + bits / 8, bits) : l0;
-            int r1 = channels == 2 ? sample_at(b + bits / 8, bits) : l1;
-            int l = l0 + (int)(((int64_t)(l1 - l0) * fr) >> 16);
-            int r = r0 + (int)(((int64_t)(r1 - r0) * fr) >> 16);
-            queue_frame((int16_t)(l * vol / 100), (int16_t)(r * vol / 100));
-        }
-    }
-    return 0;
+/* the frame the card plays now, counted since the start */
+static uint64_t played(void) {
+    uintptr_t f = irq_off();                /* (a 64-bit count the interrupt updates) */
+    uint64_t n = g_hw_abs / FRAME;
+    irq_on(f);
+    return n;
 }
 
 /* how long until what is queued (and in the card's ring) has played */
-uint32_t audio_queued_ms(void) {
-    if (!g_card) return 0;
-    uintptr_t f = irq_off();                /* (64-bit counts the interrupt updates) */
-    uint64_t pending = g_qcount + (g_data_end > g_hw_abs ? g_data_end - g_hw_abs : 0);
-    irq_on(f);
-    return (uint32_t)(pending / FRAME * 1000 / RATE);
-}
+uint32_t audio_queued_ms_for(uint32_t who) { return g_card ? (uint32_t)(mix_left(who, played()) * 1000 / RATE) : 0; }
+int audio_busy_for(uint32_t who) { return g_card && mix_left(who, played()) > 0; }
+void audio_stop_for(uint32_t who) { mix_stop(who); }
+void audio_end(uint32_t who, int drop) { mix_end(who, drop); }
 
-int audio_busy(void) {
-    if (!g_card) return 0;
-    uintptr_t f = irq_off();
-    int busy = g_qcount > 0 || g_hw_abs < g_data_end;
-    irq_on(f);
-    return busy;
+/* the kernel's own (its browser, its shell) */
+int audio_play(const void* pcm, uint32_t bytes, int rate, int channels, int bits) {
+    return audio_play_for(0, "", pcm, bytes, rate, channels, bits, card_on);
 }
-
-void audio_stop(void) {
-    uintptr_t f = irq_off();
-    g_qtail = g_qhead;
-    g_qcount = 0;
-    g_data_end = 0;
-    irq_on(f);
-}
-
-void audio_wait(void) {
-    while (audio_busy()) task_sleep_ms(20);
-}
+uint32_t audio_queued_ms(void) { return audio_queued_ms_for(0); }
+int audio_busy(void) { return audio_busy_for(0); }
+void audio_stop(void) { audio_stop_for(0); }
 
 void audio_set_volume(int pct) {
     if (pct < 0) pct = 0;
@@ -972,7 +923,7 @@ void audio_set_volume(int pct) {
 
 int audio_get_volume(void) { return g_volume; }
 
-void audio_beep(int hz, int ms) {
+void audio_beep_for(uint32_t who, const char* name, int hz, int ms, int (*on)(void)) {
     if (ms <= 0) return;
     if (ms > 5000) ms = 5000;
     if (!g_card) {
@@ -995,10 +946,12 @@ void audio_beep(int hz, int ms) {
         if (n - i < edge) a = a * (n - i) / edge;
         buf[i] = (int16_t)a;
     }
-    audio_play(buf, (uint32_t)n * 2, rate, 1, 16);
+    audio_play_for(who, name, buf, (uint32_t)n * 2, rate, 1, 16, on);
     kfree(buf);
-    audio_wait();
+    while (audio_busy_for(who) && on()) task_sleep_ms(20);
 }
+
+void audio_beep(int hz, int ms) { audio_beep_for(0, "", hz, ms, card_on); }
 
 /* ══ .wav files ═══════════════════════════════════════════════════════ */
 
@@ -1062,8 +1015,9 @@ void audio_print(textbuf_t* tb) {
     tb_line(tb, line);
     if (g_card) {
         ksnprintf(line, sizeof(line), "output:     48000 Hz, 16-bit stereo, volume %d%%%s", g_volume,
-                  audio_busy() ? ", playing" : "");
+                  g_hw_abs < g_data_end ? ", playing" : "");
         tb_line(tb, line);
+        mix_print(tb, g_hw_abs / FRAME);
         /* where trouble comes from: the card playing at the wrong speed, or
          * refills coming too late (see feed) */
         if (g_rate) ksnprintf(line, sizeof(line), "card speed: %u Hz measured (should be 48000)", g_rate / FRAME);

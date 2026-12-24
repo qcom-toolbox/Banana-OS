@@ -13,8 +13,9 @@
  * DACs - they take over while plugged in), and the PC speaker for beeps.
  *
  * Whatever the source format, sound is converted to the card's 16-bit
- * stereo stream (48 kHz) and queued in a ring the card plays from by DMA;
- * audio_play() returns as soon as the data is queued.
+ * stereo stream (48 kHz) and queued; the card plays from a ring by DMA.
+ * audio_play() returns as soon as the data is queued. Every program has a
+ * queue of its own, and what they play is heard together (audiomix.h).
  */
 
 void        audio_init(void);                  /* PCI probe (kernel_main) */
@@ -29,7 +30,15 @@ int  audio_play(const void* pcm, uint32_t bytes, int rate, int channels, int bit
 int  audio_busy(void);                        /* 1 while queued sound plays */
 uint32_t audio_queued_ms(void);               /* queued sound not yet played */
 void audio_stop(void);                        /* drop what is queued */
-void audio_wait(void);                        /* until the queue has played */
+/* those of a program: who is its process number (0: the kernel's own, above);
+ * on() says whether to go on waiting (is there a card? does it still run?) */
+int  audio_play_for(uint32_t who, const char* name, const void* pcm, uint32_t bytes, int rate, int channels, int bits, int (*on)(void));
+int  audio_busy_for(uint32_t who);
+uint32_t audio_queued_ms_for(uint32_t who);
+void audio_stop_for(uint32_t who);
+void audio_beep_for(uint32_t who, const char* name, int hz, int ms, int (*on)(void));
+/* it ended: what it queued is heard to its end, unless drop */
+void audio_end(uint32_t who, int drop);
 
 void audio_set_volume(int percent);           /* 0..100 */
 int  audio_get_volume(void);

@@ -2713,8 +2713,8 @@ static int a_font_draw(unsigned int* px, int stride, int w, int h, int x, int y,
 static int a_font_width(int font, int size, const char* text) {
     return text ? font_text_width(font, clamp_size(size), text, (uint32_t)strlen(text)) : 0;
 }
-static unsigned int a_audio_queued_ms(void) { return audio_queued_ms(); }
-static void a_audio_stop(void) { audio_stop(); }
+static unsigned int a_audio_queued_ms(void) { return audio_queued_ms_for(cur()->seq); }
+static void a_audio_stop(void) { audio_stop_for(cur()->seq); }
 static int a_audio_volume(int percent) {
     if (percent >= 0) audio_set_volume(percent > 100 ? 100 : percent);
     return audio_get_volume();
@@ -3290,6 +3290,7 @@ static int a_http_get(const char* url, char** data, unsigned long* len, char* ct
 
 /* ── the microphone and the camera (version 34) ── */
 static void av_release(app_proc_t* p) {
+    audio_end(p->seq, p->term_sig != 0);                 /* (what one that ended by itself queued is still heard) */
     if (p->mic_on) { p->mic_on = 0; audio_in_close(); }
     if (p->cam_on) { p->cam_on = 0; camera_close(); }
 }
@@ -3374,11 +3375,16 @@ static int a_camera(int op, void* buf, unsigned int len, banana_camframe_t* info
     return -22;
 }
 
-static int a_audio_play(const void* pcm, unsigned long bytes, int rate, int ch, int bits) {
-    return audio_play(pcm, (uint32_t)bytes, rate, ch, bits);
+/* (a program that is to end does not wait until its sound has played) */
+static int a_audio_on(void) {
+    app_proc_t* p = cur();
+    return audio_available() && !p->kill_req && !appwin_kill_requested(p->id);
 }
-static void a_audio_beep(int hz, int ms) { audio_beep(hz, ms); }
-static int a_audio_busy(void) { return audio_busy(); }
+static int a_audio_play(const void* pcm, unsigned long bytes, int rate, int ch, int bits) {
+    return audio_play_for(cur()->seq, cur()->name, pcm, (uint32_t)bytes, rate, ch, bits, a_audio_on);
+}
+static void a_audio_beep(int hz, int ms) { audio_beep_for(cur()->seq, cur()->name, hz, ms, a_audio_on); }
+static int a_audio_busy(void) { return audio_busy_for(cur()->seq); }
 static void a_clip_set(const char* t, unsigned long n) { if (t && at_desktop(cur())) clipboard_set(t, (uint32_t)n); }
 static const char* a_clip_get(unsigned long* n) {
     app_proc_t* p = cur();
@@ -6228,7 +6234,7 @@ static int resume_user(app_proc_t* p) {
 static void exec_switch(app_proc_t* p) {
     p->exec_next = 0;
     p->modern = 0;                          /* (the new program says it again at its start, or is an older one) */
-    av_release(p);                          /* (the old program's microphone and camera) */
+    av_release(p);                          /* (the old program's sound, microphone and camera) */
     gpu_virgl_release(p->id + 1);
     gem_release(p->id + 1);
     appwin_close_owner(p->id);              /* (their pictures were the old program's memory) */

@@ -492,7 +492,11 @@ Still on the SDK's library: the SDK's examples as the SDK builds them
      "The image". The kernel has no apps, no list of them and no installer;
      `/dev/repo` gives `repod` one more thing only the kernel can do: a
      folder in another's place in one step (`swap`);
-   - **not yet**: the audio mixer.
+   - **the audio mixer stays in the kernel** (decided): the card's driver is
+     there, and what several programs play is added up in its timer interrupt
+     (`drivers/audiomix.c`), as FreeBSD does it: nothing that waits for a
+     processor can make the sound stutter. Each program has a queue of its
+     own. Tests: `tools/test_audiomix.py`, `tools/test_sound_vm.py`.
 5. **A Unix file layout** for the system's own files (**done**): `/etc`,
    `/var/log`, `/run`, `/lib`, `/usr/lib` and `/usr/share`; the commands are
    in `/bin`, and `/usr/bin`, `/usr/sbin` and `/sbin` are links to it, so

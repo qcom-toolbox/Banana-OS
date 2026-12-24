@@ -144,6 +144,12 @@ PY
 
 port_configure --without-bash-malloc --disable-nls --enable-job-control --with-installed-readline=no \
     --without-curses --prefix=/usr --bindir=/bin
+# $OSTYPE, $MACHTYPE and what --version says: this system's name (configure
+# has the nearest one that its config.sub knows, linux-musl)
+if grep -q "^OS = linux" Makefile; then
+    sed -i "s/^OS = .*/OS = banana/; s/^MACHTYPE = .*/MACHTYPE = x86_64-pc-banana/" Makefile
+    rm -f ./*.o builtins/*.o
+fi
 # (bash's Makefile makes pathnames.h twice at once under -j: once first)
 make pathnames.h >/dev/null
 port_make bash

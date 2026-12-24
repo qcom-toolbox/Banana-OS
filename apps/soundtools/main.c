@@ -64,9 +64,7 @@ static void stop_players(void) {
 static int play(int argc, char** argv) {
     if (argc != 2) return usage("play <file.wav>     (play -s stops what is playing)");
     if (!strcmp(argv[1], "-s") || !strcmp(argv[1], "stop")) {
-        stop_players();
-        usleep(20000);
-        __banana->audio_stop();
+        stop_players();                   /* (what one that is killed had queued is dropped) */
         puts("stopped");
         return 0;
     }
@@ -89,10 +87,9 @@ static int play(int argc, char** argv) {
     }
     if (fmt != 1) return fail("only uncompressed PCM .wav files");
     if (!len || (bits != 8 && bits != 16) || ch < 1 || ch > 2) return fail("8/16-bit mono/stereo PCM only");
-    /* the first piece here (is there a sound card?), the rest in the background */
+    /* (nothing to play yet: is there a sound card? The background process plays: the sound is its own) */
     static uint8_t b[65536];
-    size_t n = fread(b, 1, len < sizeof(b) ? len : sizeof(b), f);
-    if (__banana->audio_play(b, n, (int)rate, (int)ch, (int)bits) < 0) return fail("no sound card (lsaudio)");
+    if (__banana->audio_play(b, 0, (int)rate, (int)ch, (int)bits) < 0) return fail("no sound card (lsaudio)");
     printf("playing %s - it goes on in the background; `play -s` stops it\n", argv[1]);
     fflush(stdout);
     pid_t p = fork();
@@ -100,7 +97,7 @@ static int play(int argc, char** argv) {
     setsid();
     int nul = open("/dev/null", O_RDWR);
     for (int i = 0; i < 3 && nul >= 0; i++) dup2(nul, i);
-    for (len -= (uint32_t)n; len; len -= (uint32_t)n) {
+    for (size_t n; len; len -= (uint32_t)n) {
         n = fread(b, 1, len < sizeof(b) ? len : sizeof(b), f);
         if (!n || __banana->audio_play(b, n, (int)rate, (int)ch, (int)bits) < 0) break;
     }

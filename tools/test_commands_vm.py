@@ -210,6 +210,7 @@ CHECKS = [                                      # (command, text its output must
     ('play -s', 'stopped'),
     ('pkg list | grep -c "^  [a-z]" | awk \'{print ($1 > 40) ? "many" : "few"}\'', 'many'),
     ('pkg info bash', 'programs: x86_64'),
+    ('echo $OSTYPE $MACHTYPE', 'banana x86_64-pc-banana'),
     ('pkg info /usr/share/extras/threads.bpk', 'bytes):'),
     ('pkg verify bash nosuch; echo rc-$?', 'bash           ok'),
     ('pkg install /etc/passwd 2>&1; echo rc-$?', 'rc-1'),

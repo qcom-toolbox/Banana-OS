@@ -4,6 +4,12 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Several programs can play sound at once.** The system had one queue for
+  all: two sounds at the same time were cut into pieces one after the other,
+  and pausing one program's silenced the others'. Each now has its own, and
+  they are mixed; the volume changes at once, also of what is already queued.
+  `lsaudio` lists who plays. (64-bit and 32-bit)
+- `bash --version`, `$OSTYPE` and `$MACHTYPE` say `banana`, not `linux-musl`.
 - **Writing a big file no longer takes as much RAM as its size.** On an
   installed system a program that downloaded or copied a file had all of it in
   memory until it closed it, and failed when that ran out. Past 1 MB it now goes
