@@ -173,8 +173,27 @@ static int cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf)
         return rc;
     }
     ata_lock(d->bus);
-    int rc = atapi_read_blocks(d->bus, d->is_slave, lba, count, buf);
+    int rc = 0, dma = atapi_dma(d->bus, d->is_slave);
+    if (!dma) rc = atapi_read_blocks(d->bus, d->is_slave, lba, count, buf);
     ata_unlock(d->bus);
+    if (!dma) return rc;
+    uint8_t* b = (uint8_t*)buf;
+    while (count && rc == 0) {
+        uint32_t n = count > ATAPI_DMA_BLOCKS ? ATAPI_DMA_BLOCKS : count;
+        int bounce = needs_bounce(d, b, n * 2048u) || ((uintptr_t)b & 1);
+        if (bounce && n > BOUNCE / 2048u) n = BOUNCE / 2048u;
+        if (bounce) io_lock(&g_bounce_lock);
+        ata_lock(d->bus);
+        rc = atapi_read_blocks_dma(d->bus, d->is_slave, lba, n, bounce ? g_bounce : b);
+        ata_unlock(d->bus);
+        if (bounce) {
+            if (rc == 0) memcpy(b, g_bounce, n * 2048u);
+            io_unlock(&g_bounce_lock);
+        }
+        lba += n;
+        count -= n;
+        b += n * 2048u;
+    }
     return rc;
 }
 

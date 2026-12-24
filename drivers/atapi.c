@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "atapi.h"
+#include "ata.h"
 #include "iowait.h"
 #include "serial.h"
 #include "timer.h"
@@ -31,6 +32,7 @@ static inline void     insw_n(uint16_t p, void* buf, uint32_t n) {
 
 #define ATA_CMD_DEVICE_RESET 0x08   /* (packet devices only; taken while BSY is set too) */
 #define ATA_CMD_PACKET 0xA0
+#define ATA_CMD_IDENTIFY_PACKET 0xA1
 
 static uint16_t bus_io(int bus)   { return (bus == 0) ? 0x1F0 : 0x170; }
 static uint16_t bus_ctrl(int bus) { return (bus == 0) ? 0x3F6 : 0x376; }
@@ -83,14 +85,12 @@ static int reset_drive(int bus, int is_slave) {
     return wait_not_busy_for(bus_io(bus), CD_RESET_MS);
 }
 
-static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+/* the drive gets READ(12): features 0 for PIO; 0, -1, CD_TIMEOUT */
+static int send_read(int bus, uint32_t lba, uint32_t count, uint8_t features) {
     uint16_t io = bus_io(bus);
 
-    select_drive(bus, is_slave);
-    if (wait_not_busy(io) < 0) return CD_TIMEOUT;
-
-    outb(io + ATA_REG_FEATURES, 0);   /* PIO, no DMA/overlap */
-    outb(io + ATA_REG_LBA1, 0xFE);    /* byte count limit ~64KB - the drive */
+    outb(io + ATA_REG_FEATURES, features);
+    outb(io + ATA_REG_LBA1, 0xFE);    /* PIO's byte count limit ~64KB - the drive */
     outb(io + ATA_REG_LBA2, 0xFF);    /* may still transfer smaller chunks, handled below */
     outb(io + ATA_REG_COMMAND, ATA_CMD_PACKET);
 
@@ -111,6 +111,15 @@ static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* 
 
     const uint16_t* pw = (const uint16_t*)(const void*)packet;
     for (int i = 0; i < 6; i++) outw(io + ATA_REG_DATA, pw[i]);
+    return 0;
+}
+
+static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    uint16_t io = bus_io(bus);
+    select_drive(bus, is_slave);
+    if (wait_not_busy(io) < 0) return CD_TIMEOUT;
+    int rc = send_read(bus, lba, count, 0);
+    if (rc < 0) return rc;
 
     uint8_t* out = (uint8_t*)buf;
     uint32_t total = count * 2048u;
@@ -132,18 +141,77 @@ static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* 
     return (got >= total) ? 0 : -1;
 }
 
-int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
-    if (count == 0 || !buf) return -1;
-    int rc = read_once(bus, is_slave, lba, count, buf);
-    if (rc != CD_TIMEOUT) return rc;
+/* the drive did not answer a read: once more, from a reset on */
+static int read_after_reset(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
     int back = reset_drive(bus, is_slave) == 0;
     klog("cd: no answer to a read of block %u for %u s: drive reset, %s\n", lba, CD_WAIT_MS / 1000u,
          back ? "read again" : "it stays busy");
     if (!back) return -1;
-    rc = read_once(bus, is_slave, lba, count, buf);
+    int rc = read_once(bus, is_slave, lba, count, buf);
     /* (the first command after a reset may only report the reset) */
     if (rc == -1) rc = read_once(bus, is_slave, lba, count, buf);
     return rc == 0 ? 0 : -1;
+}
+
+int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    if (count == 0 || !buf) return -1;
+    int rc = read_once(bus, is_slave, lba, count, buf);
+    return rc == CD_TIMEOUT ? read_after_reset(bus, is_slave, lba, count, buf) : rc;
+}
+
+/* ── by DMA ───────────────────────────────────────────────────────────
+ * PIO has the processor fetch every word: a virtual machine's CD came at
+ * 7 MB a second, and nothing else ran meanwhile. The controller's DMA is the
+ * disks' (drivers/ata.c): a drive that can do it, in a mode the firmware (or
+ * the hypervisor) has chosen. */
+enum { DMA_UNKNOWN, DMA_YES, DMA_NO };
+static uint8_t g_dma[2][2], g_dmadir[2][2], g_dma_fails[2][2], g_dma_ok[2][2];
+
+int atapi_dma(int bus, int is_slave) {
+    if (!ata_dma_available()) return 0;
+    uint8_t* st = &g_dma[bus & 1][is_slave & 1];
+    if (*st != DMA_UNKNOWN) return *st == DMA_YES;
+    *st = DMA_NO;
+    uint16_t io = bus_io(bus);
+    int done;
+    select_drive(bus, is_slave);
+    if (wait_not_busy(io) < 0) return 0;
+    outb(io + ATA_REG_COMMAND, ATA_CMD_IDENTIFY_PACKET);
+    settle_400ns(bus_ctrl(bus));
+    if (wait_drq_or_done(io, &done) < 0 || done) return 0;
+    uint16_t id[256];
+    insw_n(io + ATA_REG_DATA, id, 256);
+    int modes = (id[63] & 0x0700) || ((id[53] & 4) && (id[88] & 0x7F00));   /* (one is selected) */
+    /* (word 0, bits 5-6 = 1: it interrupts for the packet too, which would
+     * look like the end of the transfer) */
+    if (!(id[49] & 0x0100) || !modes || ((id[0] >> 5) & 3) == 1) return 0;
+    g_dmadir[bus & 1][is_slave & 1] = (id[62] & 0x8000) != 0;               /* (SATA bridges: they want the direction) */
+    *st = DMA_YES;
+    return 1;
+}
+
+static int read_dma_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    select_drive(bus, is_slave);
+    if (wait_not_busy(bus_io(bus)) < 0) return CD_TIMEOUT;
+    if (ata_bm_arm(bus, buf, count * 2048u) != 0) return -1;
+    int rc = send_read(bus, lba, count, g_dmadir[bus & 1][is_slave & 1] ? 5 : 1);
+    if (rc < 0) return rc;
+    return ata_bm_run(bus, 0, CD_WAIT_MS);                   /* (-2: CD_TIMEOUT) */
+}
+
+int atapi_read_blocks_dma(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    if (count == 0 || !buf) return -1;
+    uint8_t *fails = &g_dma_fails[bus & 1][is_slave & 1], *worked = &g_dma_ok[bus & 1][is_slave & 1];
+    int rc = read_dma_once(bus, is_slave, lba, count, buf);
+    if (rc == 0) { *fails = 0; *worked = 1; return 0; }
+    /* (a slow drive, a scratch, a disc just changed - or its DMA: what PIO reads says) */
+    int pio = rc == CD_TIMEOUT ? read_after_reset(bus, is_slave, lba, count, buf)
+                               : atapi_read_blocks(bus, is_slave, lba, count, buf);
+    if ((rc == CD_TIMEOUT && !*worked) || (pio == 0 && ++*fails >= 3)) {
+        g_dma[bus & 1][is_slave & 1] = DMA_NO;
+        klog("cd: DMA %s at block %u - PIO from now on\n", rc == CD_TIMEOUT ? "gets no answer" : "failed", lba);
+    }
+    return pio;
 }
 
 int atapi_iso_size(int bus, int is_slave, uint32_t* out_bytes) {

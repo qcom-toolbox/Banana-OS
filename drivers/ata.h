@@ -46,6 +46,10 @@ int  ata_dma_available(void);
  * use PIO) */
 int  ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, int write);
 void ata_dma_disable(void);
+/* the controller's part of it, for a CD's packet too: the table for buf, then
+ * - the drive has its command - start and wait (0, -1 failed, -2 no answer) */
+int  ata_bm_arm(int bus, void* buf, uint32_t bytes);
+int  ata_bm_run(int bus, int write, uint32_t ms);
 /* sectors one DMA command takes on that drive */
 uint32_t ata_dma_max(int bus, int is_slave);
 void ata_lock(int bus);

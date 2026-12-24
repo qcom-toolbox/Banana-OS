@@ -349,20 +349,21 @@ int ata_dma_available(void) {
     return g_bm && !g_dma_off;
 }
 
-/* count sectors at lba by DMA: 0, -1 (the drive failed), -2 (no DMA: the
- * caller uses PIO). buf: below 4 GiB, an even address, identity-mapped */
-int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, int write) {
-    if (!ata_dma_available() || !count || ((uintptr_t)buf & 1)) return -2;
-    int ext = g_has48[bus & 1][is_slave & 1];
-    if (count > (ext ? 65535u : 256u)) return -2;
+/* The controller's part of a DMA command, the same for a disk's and a CD's
+ * (drivers/atapi.c); the caller holds the channel. ata_bm_arm: the table for
+ * buf (below 4 GiB, an even address, identity-mapped), before the drive has its
+ * command; -1: it does not fit */
+int ata_bm_arm(int bus, void* buf, uint32_t bytes) {
     uint32_t ch = bus == ATA_BUS_PRIMARY ? 0 : 1;
+    uint16_t bm = bm_of(bus);
     /* the regions: no one across a 64 KiB boundary, each at most 64 KiB */
     uint32_t* prd = g_prd[ch];
-    uint32_t n = 0, bytes = count * 512u;
+    uint32_t n = 0;
     uintptr_t a = (uintptr_t)buf;
+    if (!bytes || (a & 1)) return -1;
     while (bytes) {
         uint32_t room = 0x10000u - (uint32_t)(a & 0xFFFFu), len = bytes < room ? bytes : room;
-        if (n == PRD_N) return -2;
+        if (n == PRD_N) return -1;
         prd[n * 2] = (uint32_t)a;
         prd[n * 2 + 1] = len & 0xFFFFu;                         /* (0: 64 KiB) */
         a += len;
@@ -370,13 +371,48 @@ int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, i
         n++;
     }
     prd[(n - 1) * 2 + 1] |= 0x80000000u;                        /* end of table */
-    uint16_t io = bus_io(bus), bm = bm_of(bus);          /* (the caller holds the channel: ata_lock) */
+    outb(bm + BM_CMD, 0);
+    outl(bm + BM_PRDT, (uint32_t)(uintptr_t)prd);
+    outb(bm + BM_STATUS, (uint8_t)(inb(bm + BM_STATUS) | BMS_IRQ | BMS_ERR));
+    g_irq_done[ch] = 0;
+    return 0;
+}
+
+/* the drive has its command: the controller starts, and the other tasks run
+ * until the drive's interrupt. 0, -1 (it failed), -2 (no answer within ms) */
+int ata_bm_run(int bus, int write, uint32_t ms) {
+    uint32_t ch = bus == ATA_BUS_PRIMARY ? 0 : 1;
+    uint16_t io = bus_io(bus), bm = bm_of(bus);
+    int rc = -2;
+    outb(bm + BM_CMD, (uint8_t)(write ? 0x01 : 0x09));         /* start (bit 3: towards memory) */
+    uint32_t t0 = timer_ms();
+    for (;;) {
+        uint8_t st = inb(bm + BM_STATUS);
+        if (g_irq_done[ch] || (st & (BMS_IRQ | BMS_ERR)) || !(st & BMS_ACTIVE)) {
+            /* (done: the drive may still be finishing - its status says) */
+            int ds = wait_not_busy(io, ms);
+            if (ds >= 0) rc = (st & BMS_ERR) || (ds & (ATA_SR_ERR | ATA_SR_DF)) ? -1 : 0;
+            break;
+        }
+        if (timer_ms() - t0 > ms) break;
+        io_wait_step();
+    }
+    outb(bm + BM_CMD, 0);
+    outb(bm + BM_STATUS, (uint8_t)(inb(bm + BM_STATUS) | BMS_IRQ | BMS_ERR));
+    inb(io + ATA_REG_STATUS);
+    return rc;
+}
+
+/* count sectors at lba by DMA: 0, -1 (the drive failed), -2 (no DMA: the
+ * caller uses PIO). buf: below 4 GiB, an even address, identity-mapped */
+int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, int write) {
+    if (!ata_dma_available() || !count || ((uintptr_t)buf & 1)) return -2;
+    int ext = g_has48[bus & 1][is_slave & 1];
+    if (count > (ext ? 65535u : 256u)) return -2;
+    uint16_t io = bus_io(bus);                           /* (the caller holds the channel: ata_lock) */
     int rc = -1;
     if (wait_not_busy(io, ATA_WAIT_MS) >= 0) {
-        outb(bm + BM_CMD, 0);
-        outl(bm + BM_PRDT, (uint32_t)(uintptr_t)prd);
-        outb(bm + BM_STATUS, (uint8_t)(inb(bm + BM_STATUS) | BMS_IRQ | BMS_ERR));
-        g_irq_done[ch] = 0;
+        if (ata_bm_arm(bus, buf, count * 512u) != 0) return -2;
         uint8_t cnt = (uint8_t)count;                           /* (256: 0, as ATA has it) */
         if (ext) {
             setup_lba48(bus, is_slave, lba, 0);
@@ -393,22 +429,7 @@ int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, i
             setup_lba28(bus, is_slave, lba, cnt);
             outb(io + ATA_REG_COMMAND, write ? ATA_CMD_WRITE_DMA : ATA_CMD_READ_DMA);
         }
-        outb(bm + BM_CMD, (uint8_t)(write ? 0x01 : 0x09));     /* start (bit 3: towards memory) */
-        uint32_t t0 = timer_ms();
-        for (;;) {
-            uint8_t st = inb(bm + BM_STATUS);
-            if (g_irq_done[ch] || (st & (BMS_IRQ | BMS_ERR)) || !(st & BMS_ACTIVE)) {
-                /* (done: the drive may still be finishing - its status says) */
-                int ds = wait_not_busy(io, ATA_WAIT_MS);
-                if (!(st & BMS_ERR) && ds >= 0 && !(ds & (ATA_SR_ERR | ATA_SR_DF))) rc = 0;
-                break;
-            }
-            if (timer_ms() - t0 > ATA_WAIT_MS) break;
-            io_wait_step();
-        }
-        outb(bm + BM_CMD, 0);
-        outb(bm + BM_STATUS, (uint8_t)(inb(bm + BM_STATUS) | BMS_IRQ | BMS_ERR));
-        inb(io + ATA_REG_STATUS);
+        if (ata_bm_run(bus, write, ATA_WAIT_MS) == 0) rc = 0;
     }
     return rc;
 }
