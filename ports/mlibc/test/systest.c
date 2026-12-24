@@ -482,6 +482,24 @@ static void *kt_worker(void *arg) {
 	}
 	return NULL;
 }
+/* blocks of their own mapping are kept for the next ones: calloc's are zero all the same */
+static void test_blocks(void) {
+	int zero = 1, same = 1;
+	for (int i = 0; i < 200; i++) {
+		size_t n = 40000 + (size_t)i * 1777 % 300000;
+		unsigned char *p = malloc(n), *c;
+		memset(p, 0xAA, n);
+		free(p);
+		c = calloc(1, n);
+		for (size_t k = 0; k < n; k++) zero &= !c[k];
+		memset(c, i, n);
+		c = realloc(c, n * 3);
+		for (size_t k = 0; k < n; k++) same &= c[k] == (unsigned char)i;
+		free(c);
+	}
+	CHECK("calloc: zero, also where a block was before", zero);
+	CHECK("realloc keeps what a big block holds", same);
+}
 static void test_cond(void) {
 	pthread_t kt[8];
 	pthread_key_create(&kt_key, kt_free);
@@ -557,6 +575,7 @@ int main(void) {
 	test_fionbio();
 	test_clock();
 	test_unix();
+	test_blocks();
 	test_cond();
 	memory();
 

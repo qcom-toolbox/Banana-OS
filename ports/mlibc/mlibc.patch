@@ -1355,7 +1355,7 @@ index 219158e..b05ac8d 100644
  			errno = ENOMEM;
  			return -1;
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
-index d9fa169..1d25811 100644
+index d9fa169..75e0d2f 100644
 --- a/options/ansi/generic/stdlib.cpp
 +++ b/options/ansi/generic/stdlib.cpp
 @@ -1,3 +1,4 @@
@@ -1372,7 +1372,7 @@ index d9fa169..1d25811 100644
  void *calloc(size_t count, size_t size) {
  	// we want to ensure that count*size > SIZE_MAX doesn't happen
  	// to prevent overflowing, we divide both sides of the inequality by size and check with that
-@@ -148,10 +151,16 @@ void *calloc(size_t count, size_t size) {
+@@ -148,10 +151,17 @@ void *calloc(size_t count, size_t size) {
  		return nullptr;
  	}
  
@@ -1381,16 +1381,17 @@ index d9fa169..1d25811 100644
  	if(!ptr)
  		return nullptr;
 +#if !MLIBC_DEBUG_ALLOCATOR
-+	// Banana OS: a block above the slabs' sizes is a new mapping, zero already:
-+	// clearing it would take memory for every page, used or not. (Not when malloc
-+	// is the program's own.)
-+	if(count * size > frg::slab_policy_traits<VirtualAllocator>::max_bucket_size && &malloc == &__mlibc_malloc)
++	// Banana OS: a block above the slabs' sizes is a new mapping, zero already
++	// (unless it was used before): clearing it would take memory for every page,
++	// used or not. (Not when malloc is the program's own.)
++	if(count * size > frg::slab_policy_traits<VirtualAllocator>::max_bucket_size && &malloc == &__mlibc_malloc
++			&& getAllocator().is_untouched(ptr))
 +		return ptr;
 +#endif
  	memset(ptr, 0, count * size);
  	return ptr;
  }
-@@ -316,9 +325,25 @@ int system(const char *command) {
+@@ -316,9 +326,25 @@ int system(const char *command) {
  	return status;
  }
  
@@ -1419,7 +1420,7 @@ index d9fa169..1d25811 100644
  }
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
-@@ -450,13 +475,16 @@ int mblen(const char *mbs, size_t mb_limit) {
+@@ -450,13 +476,16 @@ int mblen(const char *mbs, size_t mb_limit) {
  		return cc->has_shift_states;
  	}
  
@@ -1440,7 +1441,7 @@ index d9fa169..1d25811 100644
  		errno = EILSEQ;
  		return -1;
  	}
-@@ -482,8 +510,10 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+@@ -482,8 +511,10 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
  			mlibc::code_seq<const char> nseq{mb, mb + frg::min(max_size, MB_CUR_MAX)};
  			auto e = cc->decode_wtranscode(nseq, wseq, mbtowc_state);
  			switch(e) {
@@ -1452,7 +1453,7 @@ index d9fa169..1d25811 100644
  				case mlibc::transcode_status::input_exhausted:
  				case mlibc::transcode_status::output_exhausted:
  				case mlibc::transcode_status::null_terminator: {
-@@ -503,7 +533,7 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+@@ -503,7 +534,7 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
  			return 0; // When mbs is a null byte, return 0
  		}
  	} else {
@@ -1461,7 +1462,7 @@ index d9fa169..1d25811 100644
  		return cc->has_shift_states;
  	}
  }
-@@ -553,6 +583,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
+@@ -553,6 +584,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
  	return wcsrtombs(mb_string, &wcs, max_size, nullptr);
  }
  
@@ -1474,7 +1475,7 @@ index d9fa169..1d25811 100644
  void free(void *ptr) {
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc) {
-@@ -561,6 +597,10 @@ void free(void *ptr) {
+@@ -561,6 +598,10 @@ void free(void *ptr) {
  		if((uintptr_t)ptr & 1)
  			mlibc::infoLogger() << __builtin_return_address(0) << frg::endlog;
  	}
@@ -1485,7 +1486,7 @@ index d9fa169..1d25811 100644
  	getAllocator().free(ptr);
  }
  
-@@ -573,8 +613,11 @@ void *malloc(size_t size) {
+@@ -573,8 +614,11 @@ void *malloc(size_t size) {
  	return nptr;
  }
  
@@ -1498,7 +1499,7 @@ index d9fa169..1d25811 100644
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc)
  		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
-@@ -587,11 +630,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
+@@ -587,11 +631,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
  		return EINVAL;
  	if(align & (align - 1)) // Make sure that align is a power of two.
  		return EINVAL;
@@ -11769,15 +11770,15 @@ index 04de5e1..1cce0f1 100644
 +diff_files = frigg-slab.patch
 diff --git a/subprojects/packagefiles/frigg-slab.patch b/subprojects/packagefiles/frigg-slab.patch
 new file mode 100644
-index 0000000..8a42a8d
+index 0000000..736f6e2
 --- /dev/null
 +++ b/subprojects/packagefiles/frigg-slab.patch
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,351 @@
 +diff --git a/include/frg/slab.hpp b/include/frg/slab.hpp
-+index 4f5b01d..50e418f 100644
++index 4f5b01d..fe02421 100644
 +--- a/include/frg/slab.hpp
 ++++ b/include/frg/slab.hpp
-+@@ -186,6 +186,8 @@ public:
++@@ -186,9 +186,16 @@ public:
 + 	slab_pool &operator= (const slab_pool &) = delete;
 + 
 + 	void *allocate(size_t length);
@@ -11786,7 +11787,25 @@ index 0000000..8a42a8d
 + 	void *realloc(void *pointer, size_t new_length);
 + 	void free(void *pointer);
 + 	void deallocate(void *pointer, size_t size);
-+@@ -284,7 +286,7 @@ private:
+++	// Whether a block above max_bucket_size is as the system gave it: zero.
+++	bool is_untouched(void *pointer) {
+++		auto address = reinterpret_cast<uintptr_t>(pointer);
+++		return !reinterpret_cast<frame *>((address - 1) & ~(sb_size - 1))->reused;
+++	}
++ 	size_t get_size(void *pointer);
++ 
++ 	size_t numUsedPages() {
++@@ -275,6 +282,9 @@ private:
++ 
++ 		const uintptr_t address;
++ 		const size_t length;
+++
+++		// It was freed once and kept (see _keep()).
+++		bool reused = false;
++ #ifdef FRG_SLAB_TRACK_REGIONS
++ 		rbtree_hook frame_hook;
++ #endif
++@@ -284,7 +294,7 @@ private:
 + 	struct slab_frame : frame {
 + 		slab_frame(uintptr_t address_, size_t length_, int index_)
 + 		: frame{frame_type::slab, address_, length_},
@@ -11795,7 +11814,7 @@ index 0000000..8a42a8d
 + 
 + 		slab_frame(const slab_frame &) = delete;
 + 
-+@@ -293,6 +295,8 @@ private:
++@@ -293,6 +303,8 @@ private:
 + 		const int index;
 + 		unsigned int num_reserved;
 + 		freelist *available;
@@ -11804,7 +11823,7 @@ index 0000000..8a42a8d
 + 		rbtree_hook partial_hook;
 + 	};
 + 
-+@@ -334,6 +338,23 @@ private:
++@@ -334,6 +346,23 @@ private:
 + 
 + 	slab_frame *_construct_slab(int index);
 + 
@@ -11828,7 +11847,7 @@ index 0000000..8a42a8d
 + 	bool reallocate_in_slab_(slab_frame *slb, void *p, size_t new_size) {
 + 		size_t item_size = policy_traits::bucket_to_size(slb->index);
 + 		FRG_ASSERT(slb->contains(p));
-+@@ -386,7 +407,7 @@ private:
++@@ -386,7 +415,7 @@ private:
 + 	// Huge superblock handling.
 + 	//--------------------------------------------------------------------------------------
 + 
@@ -11837,7 +11856,100 @@ index 0000000..8a42a8d
 + 
 + 	bool reallocate_huge_(frame *sup, void *p, size_t new_size) {
 + 		FRG_ASSERT(sup->address == reinterpret_cast<uintptr_t>(p));
-+@@ -480,6 +501,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -402,6 +431,61 @@ private:
++ 		return true;
++ 	}
++ 
+++	// Some freed blocks are kept for the next ones of their size: a program that
+++	// allocates and frees a buffer again and again (one per file it reads) would
+++	// otherwise map, fault in and unmap it each time.
+++	static constexpr size_t kept_blocks = 8;
+++	static constexpr size_t kept_block_size = size_t{512} << 10;
+++	static constexpr size_t kept_total_size = size_t{1} << 20;
+++
+++	// The one that fits best and wastes no more than a quarter, or nullptr.
+++	frame *_take_kept(size_t area_size) {
+++		unique_lock<Mutex> tree_guard(_tree_mutex);
+++		size_t best = kept_blocks;
+++		for(size_t i = 0; i < kept_blocks; i++) {
+++			auto fra = _kept[i];
+++			if(!fra || fra->length < area_size || fra->length - area_size > area_size / 4)
+++				continue;
+++			if(best == kept_blocks || fra->length < _kept[best]->length)
+++				best = i;
+++		}
+++		if(best == kept_blocks)
+++			return nullptr;
+++		auto fra = _kept[best];
+++		_kept[best] = nullptr;
+++		_kept_size -= fra->length;
+++		return fra;
+++	}
+++
+++	// Takes the block (true), and gives the system back those that had to go for it.
+++	bool _keep(frame *sup) {
+++		// (one allocated with an alignment of its own is not like the others)
+++		if(sup->length > kept_block_size || sup->address != reinterpret_cast<uintptr_t>(sup) + huge_padding)
+++			return false;
+++		frame *gone[kept_blocks];
+++		size_t num_gone = 0;
+++		sup->reused = true;
+++		{
+++			unique_lock<Mutex> tree_guard(_tree_mutex);
+++			while(_kept[_kept_next] || _kept_size + sup->length > kept_total_size) {
+++				if(auto old = _kept[_kept_next]) {
+++					_kept[_kept_next] = nullptr;
+++					_kept_size -= old->length;
+++					gone[num_gone++] = old;
+++					if(_kept_size + sup->length <= kept_total_size)
+++						break;
+++				}
+++				_kept_next = (_kept_next + 1) % kept_blocks;
+++			}
+++			_kept[_kept_next] = sup;
+++			_kept_next = (_kept_next + 1) % kept_blocks;
+++			_kept_size += sup->length;
+++		}
+++		for(size_t i = 0; i < num_gone; i++)
+++			_plcy.unmap(gone[i]->sb_base, gone[i]->sb_reservation);
+++		return true;
+++	}
+++
++ 	void free_huge_(frame *sup, void *p) {
++ 		FRG_ASSERT(sup->address == reinterpret_cast<uintptr_t>(p));
++ 
++@@ -415,6 +499,11 @@ private:
++ 			_usedPages -= (sup->length + huge_padding) / page_size;
++ 		}
++ 
+++		if constexpr (!slab::has_poisoning_support<Policy>) {
+++			if(_keep(sup))
+++				return;
+++		}
+++
++ 		// Note: we cannot access sup after poison().
++ 		auto sb_base = sup->sb_base;
++ 		auto sb_reservation = sup->sb_reservation;
++@@ -440,6 +529,9 @@ private:
++ 	frame_tree_type _frame_tree;
++ #endif
++ 	size_t _usedPages;
+++	frame *_kept[kept_blocks];
+++	size_t _kept_size;
+++	size_t _kept_next;
++ 	bucket _bkts[policy_traits::num_buckets];
++ };
++ 
++@@ -449,7 +541,7 @@ private:
++ 
++ template<typename Policy, typename Mutex>
++ constexpr slab_pool<Policy, Mutex>::slab_pool(Policy &plcy)
++-: _plcy{plcy}, _usedPages{0} { }
+++: _plcy{plcy}, _usedPages{0}, _kept{}, _kept_size{0}, _kept_next{0} { }
++ 
++ template<typename Policy, typename Mutex>
++ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -480,6 +572,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
 + 			slb->available = object->link;
 + 			slb->num_reserved++;
@@ -11846,7 +11958,7 @@ index 0000000..8a42a8d
 + 
 + 			if(!slb->available) {
 + 				bkt->partial_tree.remove(slb);
-+@@ -500,6 +523,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -500,6 +594,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
 + 			slb->available = object->link;
 + 			slb->num_reserved++;
@@ -11855,7 +11967,18 @@ index 0000000..8a42a8d
 + 
 + 			unique_lock<Mutex> tree_guard(_tree_mutex);
 + #ifdef FRG_SLAB_TRACK_REGIONS
-+@@ -553,6 +578,37 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -532,7 +628,9 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++ 		return object;
++ 	}else{
++ 		auto area_size = (length + page_size - 1) & ~(page_size - 1);
++-		auto fra = _construct_large(area_size);
+++		auto fra = _take_kept(area_size);
+++		if(!fra)
+++			fra = _construct_large(area_size);
++ 		if(!fra)
++ 			return nullptr;
++ 
++@@ -553,6 +651,37 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 	}
 + }
 + 
@@ -11893,7 +12016,24 @@ index 0000000..8a42a8d
 + template<typename Policy, typename Mutex>
 + void *slab_pool<Policy, Mutex>::realloc(void *p, size_t new_size) {
 + 	if(enable_checking)
-+@@ -707,23 +763,14 @@ auto slab_pool<Policy, Mutex>::_construct_slab(int index)
++@@ -582,8 +711,14 @@ void *slab_pool<Policy, Mutex>::realloc(void *p, size_t new_size) {
++ 	}
++ 	FRG_ASSERT(current_size < new_size);
++ 
++-	// Fallback path that copies the memory region.
++-	void *new_p = allocate(new_size);
+++	// Fallback path that copies the memory region. A big block that grows gets a
+++	// quarter more than it asks for: one that grows by small steps would be copied
+++	// at each of them. (Pages never used are only addresses.)
+++	void *new_p = nullptr;
+++	if(current_size > policy_traits::max_bucket_size && new_size + new_size / 4 > new_size)
+++		new_p = allocate(new_size + new_size / 4);
+++	if(!new_p)
+++		new_p = allocate(new_size);
++ 	if(!new_p)
++ 		return nullptr;
++ 	memcpy(new_p, p, current_size);
++@@ -707,23 +842,14 @@ auto slab_pool<Policy, Mutex>::_construct_slab(int index)
 + 	//if(logAllocations)
 + 	//	std::cout << "frb/slab: New area at " << area << std::endl;
 + 
@@ -11920,7 +12060,7 @@ index 0000000..8a42a8d
 + -> frame * {
 + //	frg::infoLogger() << "Allocate new area for " << (void *)area_size << frg::endLog;
 + 
-+@@ -732,26 +779,34 @@ auto slab_pool<Policy, Mutex>::_construct_large(size_t area_size)
++@@ -732,26 +858,34 @@ auto slab_pool<Policy, Mutex>::_construct_large(size_t area_size)
 + 	size_t sb_reservation;
 + 	uintptr_t sb_base;
 + 	uintptr_t address;
@@ -11963,7 +12103,7 @@ index 0000000..8a42a8d
 + 	fra->sb_base = sb_base;
 + 	fra->sb_reservation = sb_reservation;
 + 
-+@@ -806,6 +861,10 @@ public:
++@@ -806,6 +940,10 @@ public:
 + 		return pool_->allocate(size);
 + 	}
 + 
@@ -11974,3 +12114,14 @@ index 0000000..8a42a8d
 + 	void deallocate(void *pointer, size_t size) {
 + 		pool_->deallocate(pointer, size);
 + 	}
++@@ -822,6 +960,10 @@ public:
++ 		return pool_->get_size(pointer);
++ 	}
++ 
+++	bool is_untouched(void *pointer) {
+++		return pool_->is_untouched(pointer);
+++	}
+++
++ private:
++ 	slab_pool<Policy, Mutex> *pool_;
++ };
