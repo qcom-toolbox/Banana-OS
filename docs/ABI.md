@@ -192,6 +192,15 @@ static. Done:
   - A wait on a word there (`wait`, `wake`) is known by the page and not by
     the address, which each process has its own of: a mutex or a semaphore
     in shared memory wakes the other process at once.
+- **Resource limits** (`setrlimit`, `prlimit`, `ulimit`, `/proc/PID/limits`)
+  are the kernel's: `proc_cred`'s operation 8, with Linux's numbers for the
+  limits. A process has its parent's. The kernel holds to these: open files
+  (256 at most), file size (SIGXFSZ, EFBIG), processor time (SIGXCPU each
+  second, SIGKILL at the hard limit), address space and data (both: what a
+  process maps with access; reservations are free), processes of a user
+  (`fork`; root is free), and the main thread's stack (the next program's:
+  1 MB, or what `ulimit -s` says up to 64 MB). The others are kept and
+  answered, no more.
 - **What libc.a had on the side** (iconv, `syscall()`, `mbrtoc16`) is now
   built into mlibc itself, so `libc.so` has it too.
 - **posixtest linked dynamically** passes every section (dlopen of

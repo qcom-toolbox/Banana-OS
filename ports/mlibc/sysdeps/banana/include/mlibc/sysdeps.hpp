@@ -36,6 +36,7 @@ struct BananaSysdepTags :
 	Prctl,
 	GetRlimit,
 	SetRlimit,
+	Prlimit,
 	GetRusage,
 	GetPriority,
 	SetPriority,

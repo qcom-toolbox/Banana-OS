@@ -402,8 +402,33 @@ int Sysdeps<TimerGetoverrun>::operator()(timer_t, int *out) {
 	return 0;
 }
 
-// resource limits: what the system holds to (the SDK's answers - ulimit)
+// resource limits (docs/ABI.md): the kernel's, proc_cred's operation 8. A system
+// before them (EINVAL) holds to these and takes no others.
+static int limit_of(int pid, int res, const struct rlimit *now, struct rlimit *was) {
+	if (res < 0 || res >= 16)
+		return EINVAL;
+	unsigned int ids[8] = {(unsigned int)pid, (unsigned int)res, now != nullptr, 0, 0, 0, 0, 0};
+	if (now) {
+		ids[4] = (unsigned int)now->rlim_cur;
+		ids[5] = (unsigned int)((unsigned long)now->rlim_cur >> 32);
+		ids[6] = (unsigned int)now->rlim_max;
+		ids[7] = (unsigned int)((unsigned long)now->rlim_max >> 32);
+	}
+	int r = BANANA_HAS(__banana, proc_cred) ? __banana->proc_cred(8, ids, sizeof(ids)) : -EINVAL;
+	if (r < 0)
+		return -r;
+	if (was) {
+		was->rlim_cur = ids[4] | (unsigned long)ids[5] << 32;
+		was->rlim_max = ids[6] | (unsigned long)ids[7] << 32;
+	}
+	return 0;
+}
+
 int Sysdeps<GetRlimit>::operator()(int res, struct rlimit *r) {
+	if (res < 0 || res >= 16)
+		return EINVAL;
+	if (limit_of(0, res, nullptr, r) == 0)
+		return 0;
 	r->rlim_cur = r->rlim_max = RLIM_INFINITY;
 	if (res == RLIMIT_NOFILE)
 		r->rlim_cur = r->rlim_max = 256;      // (kernel/app.c's descriptors)
@@ -414,8 +439,12 @@ int Sysdeps<GetRlimit>::operator()(int res, struct rlimit *r) {
 	return 0;
 }
 
-int Sysdeps<SetRlimit>::operator()(int, const struct rlimit *) {
-	return 0;                                // (accepted: nothing to change)
+int Sysdeps<SetRlimit>::operator()(int res, const struct rlimit *r) {
+	return limit_of(0, res, r, nullptr);
+}
+
+int Sysdeps<Prlimit>::operator()(int pid, int res, const struct rlimit *now, struct rlimit *was) {
+	return limit_of(pid, res, now, was);
 }
 
 // (the time in the system is counted with the program's own)

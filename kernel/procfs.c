@@ -378,6 +378,24 @@ static void gen_pid_stat(sb_t* s, const procfs_proc_t* p) {
               ut, kt, 20 + p->nice, p->nice, i->threads, st, i->mem, i->mem / 4096);
     sb_puts(s, "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
 }
+static void gen_pid_limits(sb_t* s, int pid) {
+    static const char* const name[][2] = {
+        { "cpu time", "seconds" }, { "file size", "bytes" }, { "data size", "bytes" }, { "stack size", "bytes" },
+        { "core file size", "bytes" }, { "resident set", "bytes" }, { "processes", "processes" }, { "open files", "files" },
+        { "locked memory", "bytes" }, { "address space", "bytes" }, { "file locks", "locks" }, { "pending signals", "signals" },
+        { "msgqueue size", "bytes" }, { "nice priority", "" }, { "realtime priority", "" }, { "realtime timeout", "us" } };
+    sb_puts(s, "Limit                     Soft Limit           Hard Limit           Units     \n");
+    for (int i = 0; i < (int)(sizeof(name) / sizeof(name[0])); i++) {
+        uint64_t v[2];
+        char c[2][24];
+        if (!app_proc_limit(pid, i, v)) return;
+        for (int k = 0; k < 2; k++) {
+            if (v[k] == ~0ull) kstrlcpy(c[k], "unlimited", sizeof(c[k]));
+            else ksnprintf(c[k], sizeof(c[k]), "%llu", (unsigned long long)v[k]);
+        }
+        sb_printf(s, "Max %-21s %-20s %-20s %-10s\n", name[i][0], c[0], c[1], name[i][1]);
+    }
+}
 static void gen_pid_status(sb_t* s, const procfs_proc_t* p) {
     const banana_procinfo_t* i = &p->i;
     sb_printf(s, "Name:\t%s\nUmask:\t0%u%u%u\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\n",
@@ -466,7 +484,7 @@ static const char* const g_root_files[] = { "cpuinfo", "meminfo", "stat", "uptim
                                             "deskctl",                      /* (deskctl.h) */
 #endif
                                             NULL };
-static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", "cputime",
+static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", "statm", "mounts", "cputime", "limits",
 #ifdef __x86_64__
                                            "environ", "maps",
 #endif
@@ -1182,6 +1200,7 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else if (!strcmp(name, "stat")) gen_pid_stat(&s, p);
         else if (!strcmp(name, "status")) gen_pid_status(&s, p);
         else if (!strcmp(name, "comm")) { sb_puts(&s, p->i.name); sb_puts(&s, "\n"); }
+        else if (!strcmp(name, "limits")) gen_pid_limits(&s, p->i.pid);
         else if (!strcmp(name, "statm"))
             sb_printf(&s, "%llu %llu 0 0 0 %llu 0\n", p->i.mem / 4096, p->i.mem / 4096, p->i.mem / 4096);
         else if (!strcmp(name, "mounts")) gen_mounts(&s);

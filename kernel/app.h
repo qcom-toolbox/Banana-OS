@@ -22,6 +22,11 @@
 
 #define APP_MAX 96      /* processes (apps) at once, zombies included */
 
+/* resource limits (getrlimit, setrlimit): Linux's numbers */
+enum { LIM_CPU, LIM_FSIZE, LIM_DATA, LIM_STACK, LIM_CORE, LIM_RSS, LIM_NPROC, LIM_NOFILE, LIM_MEMLOCK, LIM_AS, LIM_LOCKS,
+       LIM_SIGPENDING, LIM_MSGQUEUE, LIM_NICE, LIM_RTPRIO, LIM_RTTIME, LIM_N };
+#define LIM_NONE (~0ull)
+
 /* runs the app at path (an ELF file) in the calling task - a shell's -
  * and returns its exit code once it ends; -1 with err if it cannot start */
 int  app_exec(const char* path, int argc, char** argv, char* err, int ecap);

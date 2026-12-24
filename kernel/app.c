@@ -236,6 +236,9 @@ typedef struct {
     fs_cred_t cred;
     uint32_t  ruid, suid, rgid, sgid;
     uint32_t  umask;           /* what its C library leaves out of a new file's permissions; the programs it starts get it too */
+    uint64_t  lim[LIM_N][2];   /* its resource limits (setrlimit: now, at most), if lim_set; the programs it starts get them too */
+    int       lim_set;         /* (0: the system's - lim_default) */
+    uint32_t  cpu_told;        /* (RLIMIT_CPU: the second SIGXCPU was last sent at) */
     int       modern;          /* its start-up said it knows about users (else: /home/banana redirected) */
     int       abi;             /* its ELF note's ABI (docs/ABI.md): 1 calls by number, gets no table; 2 also starts as System V */
     uintptr_t at_phdr;         /* (ABI 2: its program headers where loaded, for the auxiliary vector) */
@@ -244,6 +247,19 @@ typedef struct {
     uint32_t  at_phnum;
     uint32_t  cam_seq;
 } app_proc_t;
+
+/* a resource limit of p as it is now (LIM_NONE: none) - docs/ABI.md */
+static uint64_t lim_default(int res, int most) {
+    switch (res) {
+    case LIM_STACK: return most ? LIM_NONE : APP_STACK;     /* (the main thread's, of the next program) */
+    case LIM_CORE: return most ? LIM_NONE : 0;              /* (none is ever written) */
+    case LIM_NPROC: return APP_MAX;
+    case LIM_NOFILE: return APP_FDS;
+    case LIM_NICE: case LIM_RTPRIO: return 0;
+    }
+    return LIM_NONE;
+}
+static uint64_t lim_of(const app_proc_t* p, int res) { return p->lim_set ? p->lim[res][0] : lim_default(res, 0); }
 
 /* pending signals change on several cores at once (a stop seen by the
  * child's, the parent taking its own): no update lost */
@@ -626,6 +642,7 @@ static int ustr(const char* s) {
 /* ── console ───────────────────────────────────────────────────────── */
 
 static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len);
+static void proc_signal(app_proc_t* t, int sig);
 
 /* writing to the terminal (a KF_CONS descriptor) */
 static long cons_write(app_proc_t* p, const void* buf, unsigned long len) {
@@ -832,8 +849,9 @@ static void held_drop(void) {
 /* f (a reference the caller gives) at the lowest free descriptor >= min:
  * its number, or -24 (EMFILE: f let go) */
 static int fd_install(app_proc_t* p, kfile_t* f, int min, int cloexec) {
+    int most = p->lim_set && p->lim[LIM_NOFILE][0] < APP_FDS ? (int)p->lim[LIM_NOFILE][0] : APP_FDS;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
-    for (int i = min < 0 ? 0 : min; i < APP_FDS; i++) {
+    for (int i = min < 0 ? 0 : min; i < most; i++) {
         if (p->fdt[i]) continue;
         p->fdt[i] = f;
         p->cloexec[i] = (uint8_t)(cloexec != 0);
@@ -1402,6 +1420,11 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     if (!ff || !ff->used) return -1;
     if (f->flags & KF_APPEND) f->pos = ff->size;
     if (len > 0xFFFFFFFFul - f->pos) return -27;       /* EFBIG */
+    uint64_t most = lim_of(p, LIM_FSIZE);
+    if (len && most != LIM_NONE && f->pos + (uint64_t)len > most) {     /* (up to the limit; then SIGXFSZ) */
+        if (f->pos >= most) { proc_signal(p, 25); return -27; }
+        len = (unsigned long)(most - f->pos);
+    }
     if (fs_write_opened(f->fidx, f->pos, buf, (uint32_t)len) != 0) return -1;
     f->pos += (uint32_t)len;
     breathe(p, 0);
@@ -1526,7 +1549,7 @@ static int a_fd_dup(int fd, int to, int flags) {
     app_proc_t* p = cur();
     HOLD(f, fd);
     if (!f) return -9;
-    if (to < 0 || to >= APP_FDS) return (flags & BANANA_DUP_TO) ? -9 : -22;
+    if (to < 0 || to >= APP_FDS || (uint64_t)to >= lim_of(p, LIM_NOFILE)) return (flags & BANANA_DUP_TO) ? -9 : -22;
     int cx = (flags & BANANA_DUP_CLOEXEC) != 0;
     if (!(flags & BANANA_DUP_TO)) return fd_install(p, kfile_ref(f), to, cx);
     if (to == fd) { p->cloexec[to] = (uint8_t)cx; return to; }
@@ -2399,13 +2422,25 @@ static int a_fs_utime(const char* path, int follow, long long mtime) {
 static int g_alarm_task = -1;
 static void proc_signal(app_proc_t* t, int sig);
 
+/* RLIMIT_CPU: SIGXCPU each second past the limit, SIGKILL at the most it may be */
+static uint64_t proc_cpu_us(app_proc_t* p);
+static void cpu_limit(app_proc_t* t) {
+    uint64_t s = proc_cpu_us(t) / 1000000u;
+    if (s >= t->lim[LIM_CPU][1]) { proc_signal(t, 9); return; }
+    if (s < (t->lim[LIM_CPU][0] ? t->lim[LIM_CPU][0] : 1) || (uint32_t)s == t->cpu_told) return;
+    t->cpu_told = (uint32_t)s;
+    proc_signal(t, 24);
+}
+
 static void alarm_entry(void) {
     for (;;) {
         uint32_t now = timer_ms();
         int armed = 0;
         for (int i = 0; i < APP_MAX; i++) {
             app_proc_t* t = &g_procs[i];
-            if (!t->used || t->zombie || !t->alarm_at) continue;
+            if (!t->used || t->zombie) continue;
+            if (t->lim_set && t->lim[LIM_CPU][0] != LIM_NONE) cpu_limit(t);
+            if (!t->alarm_at) continue;
             armed = 1;
             if ((int32_t)(now - t->alarm_at) < 0) continue;
             int sig = t->alarm_sig;
@@ -2653,6 +2688,8 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (what == 5) {                                                      /* ftruncate: the length a */
         if (!(h->flags & KF_WRITE) || h->fifo) return -22;                /* EINVAL (Linux's) */
         if (a < 0 || a > 0xFFFFFFFFll) return a < 0 ? -22 : -27;          /* EFBIG */
+        fs_file_t* had = fs_file_info(h->fidx);
+        if (had && (uint64_t)a > had->size && (uint64_t)a > lim_of(cur(), LIM_FSIZE)) { proc_signal(cur(), 25); return -27; }
         return fs_truncate_opened(h->fidx, (uint32_t)a) == 0 ? 0 : -5;    /* EIO */
     }
     return -22;
@@ -4192,6 +4229,18 @@ static int kcmd_stopping(app_proc_t* p) {
 static void creds_become(app_proc_t* p, uint32_t uid);
 
 /* ... and op 7: ids[0] is its umask from now on (~0: only asked), the old one is returned */
+/* RLIMIT_AS and RLIMIT_DATA: what it maps (kernel/uspace.c) */
+static void lim_memory(app_proc_t* t) {
+    uint64_t a = lim_of(t, LIM_AS), d = lim_of(t, LIM_DATA);
+    if (d < a) a = d;
+    uvm_as_limit(t->us, a == LIM_NONE ? 0 : a ? a : 1);
+}
+int app_proc_limit(int pid, int res, uint64_t out[2]) {
+    app_proc_t* p = proc_by_pid(pid);
+    if (!p || res < 0 || res >= LIM_N) return 0;
+    for (int k = 0; k < 2; k++) out[k] = p->lim_set ? p->lim[res][k] : lim_default(res, k);
+    return 1;
+}
 static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
     app_proc_t* p = cur();
     if (!p) return -1;
@@ -4209,6 +4258,31 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         uint32_t was = p->umask;
         if (ids[0] != ~0u) p->umask = ids[0] & 0777u;
         return (int)was;
+    }
+    case 8: {                                           /* a resource limit (ids: whose, which, set it?; from 4: now, at most) */
+        if (n < 8 || ids[1] >= LIM_N) return -22;
+        app_proc_t* t = ids[0] && (int)ids[0] != p->seq ? proc_by_pid((int)ids[0]) : p;
+        int res = (int)ids[1];
+        if (!t || t->zombie) return -3;
+        if (t != p && !root && (p->ruid != t->ruid || p->ruid != t->cred.uid || p->ruid != t->suid)) return -1;
+        uint64_t want[2] = { ids[4] | (uint64_t)ids[5] << 32, ids[6] | (uint64_t)ids[7] << 32 }, was[2];
+        for (int k = 0; k < 2; k++) {
+            was[k] = t->lim_set ? t->lim[res][k] : lim_default(res, k);
+            ids[4 + 2 * k] = (unsigned int)was[k];
+            ids[5 + 2 * k] = (unsigned int)(was[k] >> 32);
+        }
+        if (!ids[2]) return 0;
+        if (want[0] > want[1]) return -22;
+        if ((want[1] > was[1] && !root) || (res == LIM_NOFILE && want[1] > APP_FDS)) return -1;
+        if (!t->lim_set) {
+            for (int k = 0; k < LIM_N; k++) { t->lim[k][0] = lim_default(k, 0); t->lim[k][1] = lim_default(k, 1); }
+            t->lim_set = 1;
+        }
+        t->lim[res][0] = want[0];
+        t->lim[res][1] = want[1];
+        if (res == LIM_CPU && want[0] != LIM_NONE && g_alarm_task < 0) g_alarm_task = task_create("alarms", alarm_entry);
+        if (res == LIM_AS || res == LIM_DATA) lim_memory(t);
+        return 0;
     }
     case BANANA_CRED_GROUPS: {
         int k = 0;
@@ -6687,6 +6761,11 @@ static int a_proc_fork(void) {
     int me = task_current_pid();
     sysframe_t* r = me >= 0 && me < TASK_MAX ? (sysframe_t*)g_sysframe[me] : NULL;
     if (!p || !r || !p->us) return -38;
+    if (p->cred.uid && p->lim_set && p->lim[LIM_NPROC][0] < APP_MAX) {
+        uint64_t n = 0;
+        for (int i = 0; i < APP_MAX; i++) if (g_procs[i].used && g_procs[i].ruid == p->ruid) n++;
+        if (n >= p->lim[LIM_NPROC][0]) return -11;
+    }
     int id = claim_slot();
     if (id < 0) return -11;                              /* EAGAIN: too many processes */
     app_proc_t* c = &g_procs[id];
@@ -6709,6 +6788,8 @@ static int a_proc_fork(void) {
     c->cred = p->cred;
     c->ruid = p->ruid; c->suid = p->suid; c->rgid = p->rgid; c->sgid = p->sgid;
     c->umask = p->umask;
+    c->lim_set = p->lim_set;
+    memcpy(c->lim, p->lim, sizeof(c->lim));
     c->modern = p->modern;
     c->abi = p->abi;
     c->daemon = p->daemon;
@@ -6732,6 +6813,7 @@ static int a_proc_fork(void) {
         }
     }
     if (rc == 0 && kshm_fork(p->us, c->us)) rc = -12;     /* (what is mapped shared stays shared) */
+    if (c->lim_set) lim_memory(c);
     int pid = rc == 0 ? task_create(c->name, fork_entry) : -1;
     if (pid < 0) {
         teardown(c);
@@ -8812,6 +8894,9 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
         if (rc) { p->interp_entry = p->interp_base = 0; return rc; }
     }
     p->stack_bytes = elf_stack(f, size);
+    uint64_t sl = lim_of(p, LIM_STACK);                 /* (ulimit -s: more, if it was asked for) */
+    if (sl > APP_STACK_MAX) sl = APP_STACK_MAX;
+    if (sl > p->stack_bytes) p->stack_bytes = (uint32_t)((sl + 4095) & ~4095ull);
     p->abi = elf_banana_abi(f, size);
     if (p->abi >= 2) {                                  /* (its auxiliary vector: enter_user_sysv) */
         ehdr_t eh2;
@@ -8888,6 +8973,8 @@ static void creds_inherit(app_proc_t* p, const app_proc_t* parent) {
         p->rgid = parent->rgid; p->sgid = parent->sgid;
     } else creds_become(p, session_uid());
     p->umask = parent ? parent->umask : 022;
+    p->lim_set = parent && parent->lim_set;
+    if (p->lim_set) memcpy(p->lim, parent->lim, sizeof(p->lim));
 }
 
 /* the slots an app is being prepared in (prepare): not marked used until

@@ -6574,6 +6574,31 @@ index 28858e3..0944bce 100644
  }
  
  } // namespace mlibc
+diff --git a/options/internal/include/mlibc/sysdep-signatures.hpp b/options/internal/include/mlibc/sysdep-signatures.hpp
+index 20d8637..bc62baf 100644
+--- a/options/internal/include/mlibc/sysdep-signatures.hpp
++++ b/options/internal/include/mlibc/sysdep-signatures.hpp
+@@ -139,6 +139,7 @@ SYSDEP_FUNC(Pselect, int num_fds, fd_set *read_set, fd_set *write_set, fd_set *e
+ SYSDEP_FUNC(GetRusage, int scope, struct rusage *usage);
+ SYSDEP_FUNC(GetRlimit, int resource, struct rlimit *limit);
+ SYSDEP_FUNC(SetRlimit, int resource, const struct rlimit *limit);
++SYSDEP_FUNC(Prlimit, int pid, int resource, const struct rlimit *limit, struct rlimit *old);
+ SYSDEP_FUNC(GetPriority, int which, id_t who, int *value);
+ SYSDEP_FUNC(SetPriority, int which, id_t who, int prio);
+ SYSDEP_FUNC(GetSchedparam, void *tcb, int *policy, struct sched_param *param);
+diff --git a/options/internal/include/mlibc/sysdep-tags.hpp b/options/internal/include/mlibc/sysdep-tags.hpp
+index 6630cd5..f810088 100644
+--- a/options/internal/include/mlibc/sysdep-tags.hpp
++++ b/options/internal/include/mlibc/sysdep-tags.hpp
+@@ -294,6 +294,8 @@ struct GetRusage {};
+ struct GetRlimit {};
+ // int sys_setrlimit(int resource, const struct rlimit *limit);
+ struct SetRlimit {};
++// int sys_prlimit(pid_t pid, int resource, const struct rlimit *limit, struct rlimit *old);
++struct Prlimit {};
+ // int sys_getpriority(int which, id_t who, int *value);
+ struct GetPriority {};
+ // int sys_setpriority(int which, id_t who, int prio);
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
 index bd5bab1..73a2581 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
@@ -9881,7 +9906,7 @@ index 93b546f..1f997f2 100644
  
  int memfd_create(const char *name, unsigned int flags) {
 diff --git a/options/posix/generic/sys-resource.cpp b/options/posix/generic/sys-resource.cpp
-index 4ec13b1..78f38b6 100644
+index 4ec13b1..e3adc95 100644
 --- a/options/posix/generic/sys-resource.cpp
 +++ b/options/posix/generic/sys-resource.cpp
 @@ -6,6 +6,8 @@
@@ -9893,7 +9918,7 @@ index 4ec13b1..78f38b6 100644
  
  int getpriority(int which, id_t who) {
  	int value = 0;
-@@ -55,7 +57,17 @@ int setrlimit(int resource, const struct rlimit *limit) {
+@@ -55,7 +57,10 @@ int setrlimit(int resource, const struct rlimit *limit) {
  [[gnu::alias("setrlimit")]] int setrlimit64(int resource, const struct rlimit *limit);
  #endif /* !__MLIBC_LINUX_OPTION */
  
@@ -9901,17 +9926,10 @@ index 4ec13b1..78f38b6 100644
 -	__ensure(!"Not implemented");
 -	__builtin_unreachable();
 +int prlimit(pid_t pid, int resource, const struct rlimit *limits, struct rlimit *old) {
-+	if (pid && pid != getpid()) {                   // (another process's: not here)
-+		errno = kill(pid, 0) == 0 ? EPERM : ESRCH;
++	if (int e = mlibc::sysdep_or_enosys<Prlimit>(pid, resource, limits, old); e) {
++		errno = e;
 +		return -1;
 +	}
-+	struct rlimit was;
-+	if (old && getrlimit(resource, &was) != 0)
-+		return -1;
-+	if (limits && setrlimit(resource, limits) != 0)
-+		return -1;
-+	if (old)
-+		*old = was;
 +	return 0;
  }
 diff --git a/options/posix/generic/sys-sem.cpp b/options/posix/generic/sys-sem.cpp

@@ -5,7 +5,8 @@
 # 64-bit system before (dmesg reads the kernel's log through klogctl, renice
 # changes nice values through setpriority, lscpu reads /proc/cpuinfo and
 # /sys/devices/system/cpu) - and what scripts use: flock, setsid, getopt,
-# column, rev, look, col, colrm, hexdump (hd), namei, mcookie, fallocate.
+# column, rev, look, col, colrm, hexdump (hd), namei, mcookie, fallocate,
+# prlimit, taskset.
 # Built into the 64-bit system.
 #     ports/util-linux/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
@@ -37,7 +38,7 @@ one() {      # one NAME sources...
     local n=$1 f s=
     shift
     for f in "$@"; do s="$s $SRC/$f"; done
-    $PORT_CC -O2 -DHAVE_COPY_FILE_RANGE=1 -include "$B/config.h" -I"$B" -I"$SRC/include" -I"$PORT_DIR/compat" \
+    $PORT_CC -O2 -DHAVE_COPY_FILE_RANGE=1 -DHAVE_PRLIMIT=1 -include "$B/config.h" -I"$B" -I"$SRC/include" -I"$PORT_DIR/compat" \
         -I"$SRC/libsmartcols/src" -I"$B/libsmartcols/src" -o "$B/$n" $s \
         "$B/.libs/libsmartcols.a" "$B/.libs/libtcolors.a" "$B/.libs/libcommon.a"
 }
@@ -53,8 +54,10 @@ one rev text-utils/rev.c
 one col text-utils/col.c
 one colrm text-utils/colrm.c
 one column text-utils/column.c
+one prlimit sys-utils/prlimit.c
+one taskset schedutils/taskset.c
 one hexdump text-utils/hexdump-conv.c text-utils/hexdump-display.c text-utils/hexdump.c text-utils/hexdump-parse.c
-MORE="dmesg renice lscpu flock fallocate setsid getopt look namei mcookie rev col colrm column hexdump"
+MORE="dmesg renice prlimit taskset lscpu flock fallocate setsid getopt look namei mcookie rev col colrm column hexdump"
 # (/bin/cal is the main program, the others their own; hd is hexdump -C)
 printf '#!/bin/sh\nexec hexdump -C "$@"\n' > "$B/hd"
 port_package "$OUT" name=util-linux title=util-linux version=$PORT_VER type=console \

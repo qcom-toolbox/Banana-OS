@@ -33,6 +33,7 @@ int  app_fd_next(int pid, int fd, char* out, int cap);
 int  procfs_fd(const char* apath, int* fd);
 int  procfs_maps(const char* apath);           /* /proc/PID/maps: PID, else 0 */
 char* app_proc_maps(int pid, int* len);        /* (kernel/app.c: its memory's ranges, as Linux lists them) */
+int  app_proc_limit(int pid, int res, uint64_t out[2]); /* (its resource limit: now, at most; 0: no such process) */
 int  app_proc_cwd(int pid, char* out, int cap); /* (its current folder: 0; -1; -13: not the asker's to see) */
 int  procfs_environ(const char* apath);        /* /proc/PID/environ: PID, else 0 */
 char* app_proc_strings(int pid, int env, int* len);     /* (kernel/app.c: its arguments, its environment) */

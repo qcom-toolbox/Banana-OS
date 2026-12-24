@@ -54,6 +54,7 @@ struct uspace {
     umem_t*        vm_budget;
     uint32_t       vm_charged;
     uint64_t       vm_limit;
+    uint64_t       as_limit;            /* RLIMIT_AS (0: none) */
     int            vma_limit;
     uint64_t       vm_pages;
     uint64_t       vm_zpages;           /* of its pages, compressed away (kernel/zswap.c) */
@@ -419,17 +420,20 @@ static uint64_t vma_open(uspace_t* us, uint64_t s, uint64_t e) {
 /* 1 if giving [s, e) the protection prot would pass a restricted app's
  * address quota - checked before anything there is cut */
 static int vm_over(uspace_t* us, uint64_t s, uint64_t e, int prot) {
-    if (!us->vm_limit) return 0;
-    uint64_t total = vma_open(us, 0, ~0ull) - vma_open(us, s, e);
+    if (!us->vm_limit && !us->as_limit) return 0;
+    uint64_t was = vma_open(us, s, e), total = vma_open(us, 0, ~0ull) - was;
     if (prot & (UVM_READ | UVM_WRITE | UVM_EXEC)) total += e - s;
-    return total > us->vm_limit;
+    if (us->vm_limit && total > us->vm_limit) return 1;
+    /* (a limit set under what it has: it may have less, not more) */
+    return us->as_limit && total > us->as_limit && (prot & (UVM_READ | UVM_WRITE | UVM_EXEC)) && was < e - s;
 }
+
+void uvm_as_limit(uspace_t* us, uint64_t bytes) { if (us) us->as_limit = bytes; }
 
 /* a range where nothing is: joined to its neighbours of the same protection */
 static int vma_add(uspace_t* us, uint64_t s, uint64_t e, int prot) {
-    if (us->vm_limit) {
-        if (vm_over(us, s, e, prot) || us->nvma >= us->vma_limit) return -1;
-    }
+    if (vm_over(us, s, e, prot)) return -1;
+    if (us->vm_limit && us->nvma >= us->vma_limit) return -1;
     if (vma_room(us, 1)) return -1;
     int i = 0;
     while (i < us->nvma && us->vma[i].start < s) i++;
@@ -1340,6 +1344,7 @@ int       uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n) { (void)us
 int       uvm_owns_str(uspace_t* us, const char* s) { (void)us; (void)s; return 0; }
 int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* on_disk) { (void)us; (void)m; (void)addr; (void)err; (void)on_disk; return 0; }
 uint64_t  uvm_resident(uspace_t* us) { (void)us; return 0; }
+void      uvm_as_limit(uspace_t* us, uint64_t bytes) { (void)us; (void)bytes; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc) { (void)us; (void)frames; (void)n; (void)prot; (void)wc; return 0; }
 uintptr_t uvm_map_frames_at(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, int prot, int wc) { (void)us; (void)at; (void)frames; (void)n; (void)prot; (void)wc; return 0; }
 int       uvm_prot_at(uspace_t* us, uintptr_t addr) { (void)us; (void)addr; return -1; }

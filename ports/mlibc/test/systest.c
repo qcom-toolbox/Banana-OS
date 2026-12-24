@@ -640,6 +640,95 @@ static void test_mapped_file(void) {
 	}
 	CHECK("open: O_EXCL, four at once: one makes the file", won == 20);
 }
+/* limits: the system holds to them, not only remembers them */
+static int limit(int what, rlim_t now, rlim_t most) {
+	struct rlimit r = { now, most };
+	return setrlimit(what, &r);
+}
+static int xcpu_fd;
+static void on_xcpu(int sig) { (void)sig; write(xcpu_fd, "x", 1); }
+static void test_limits(void) {
+	if (access("/proc/self/limits", F_OK)) { puts("     (no limits on this system: not tried)"); return; }
+	struct rlimit r, was;
+	int st = -1;
+	CHECK("getrlimit: open files", !getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur == 256 && r.rlim_max == 256);
+	CHECK("setrlimit: more now than at most", limit(RLIMIT_NOFILE, 200, 100) == -1 && errno == EINVAL);
+	pid_t kid = fork();
+	if (!kid) {
+		if (limit(RLIMIT_NOFILE, 20, 100)) _exit(1);
+		int fd, last = 0;
+		while ((fd = dup(0)) >= 0) last = fd;
+		if (errno != EMFILE || last != 19) _exit(2);
+		if (dup2(0, 20) != -1 || errno != EBADF) _exit(3);
+		if (limit(RLIMIT_NOFILE, 30, 100) || dup(0) != 20) _exit(4);
+		if (geteuid() && (limit(RLIMIT_NOFILE, 30, 200) != -1 || errno != EPERM)) _exit(5);
+		_exit(0);
+	}
+	waitpid(kid, &st, 0);
+	CHECK("RLIMIT_NOFILE: EMFILE there, not before", st == 0);
+	if (st) printf("     status %#x\n", st);
+
+	const char *f = "/tmp/systest-limit";
+	for (int k = 0; k < 2; k++) {
+		if (!(kid = fork())) {
+			char b[4000];
+			memset(b, 'l', sizeof(b));
+			if (k) signal(SIGXFSZ, SIG_IGN);
+			int fd = open(f, O_RDWR | O_CREAT | O_TRUNC, 0600);
+			if (limit(RLIMIT_FSIZE, 1000, 1000) || write(fd, b, sizeof(b)) != 1000) _exit(1);
+			if (write(fd, b, 1) != -1 || errno != EFBIG) _exit(2);
+			if (ftruncate(fd, 1001) != -1 || errno != EFBIG || ftruncate(fd, 10)) _exit(3);
+			_exit(pwrite(fd, b, 10, 0) != 10);
+		}
+		waitpid(kid, &st, 0);
+		if (!k) CHECK("RLIMIT_FSIZE: SIGXFSZ ends a program", WIFSIGNALED(st) && WTERMSIG(st) == SIGXFSZ);
+		else CHECK("RLIMIT_FSIZE: up to the limit, then EFBIG", st == 0);
+	}
+	unlink(f);
+
+	int p[2];
+	if (pipe(p)) return;
+	if (!(kid = fork())) {
+		close(p[0]);
+		xcpu_fd = p[1];
+		signal(SIGXCPU, on_xcpu);
+		if (limit(RLIMIT_CPU, 1, 2)) _exit(1);
+		for (volatile long i = 0;; i++) { }
+	}
+	close(p[1]);
+	waitpid(kid, &st, 0);
+	char x[4];
+	CHECK("RLIMIT_CPU: SIGXCPU after a second, killed after two", WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && read(p[0], x, 4) == 1);
+	close(p[0]);
+
+	if (!(kid = fork())) {
+		void *m;
+		if (limit(RLIMIT_AS, 512l << 20, RLIM_INFINITY)) _exit(1);
+		if ((m = malloc(1l << 30)) || errno != ENOMEM) _exit(2);
+		if (!(m = malloc(1l << 20))) _exit(3);
+		free(m);
+		pid_t k = fork();                               /* (its children have it too) */
+		if (!k) _exit(malloc(1l << 30) != NULL);
+		waitpid(k, &st, 0);
+		if (st) _exit(4);
+		if (limit(RLIMIT_AS, RLIM_INFINITY, RLIM_INFINITY) || !malloc(1l << 30)) _exit(5);
+		_exit(0);
+	}
+	waitpid(kid, &st, 0);
+	CHECK("RLIMIT_AS: no more memory than that", st == 0);
+	if (st) printf("     status %#x\n", st);
+	if (geteuid()) {
+		if (!(kid = fork())) _exit(limit(RLIMIT_NPROC, 1, 1) || fork() != -1 || errno != EAGAIN);
+		waitpid(kid, &st, 0);
+		CHECK("RLIMIT_NPROC: fork says EAGAIN", st == 0);
+	}
+	if (!(kid = fork())) { pause(); _exit(0); }
+	r.rlim_cur = 40; r.rlim_max = 50;
+	CHECK("prlimit: another process's", !prlimit(kid, RLIMIT_NOFILE, &r, &was) && was.rlim_cur == 256 && !prlimit(kid, RLIMIT_NOFILE, NULL, &was) && was.rlim_cur == 40 && was.rlim_max == 50);
+	kill(kid, SIGKILL);
+	waitpid(kid, &st, 0);
+	CHECK("prlimit: nobody's", prlimit(kid, RLIMIT_NOFILE, NULL, &was) == -1 && errno == ESRCH);
+}
 static void test_cond(void) {
 	pthread_t kt[8];
 	pthread_key_create(&kt_key, kt_free);
@@ -718,6 +807,7 @@ int main(void) {
 	test_blocks();
 	test_shared();
 	test_mapped_file();
+	test_limits();
 	test_cond();
 	memory();
 

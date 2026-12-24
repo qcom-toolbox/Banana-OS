@@ -87,6 +87,8 @@ uint64_t  uvm_phys(uspace_t* us, uintptr_t va);
 /* unmaps such a range if addr still shows frame0 there (the app may have
  * unmapped it and put something else there): 0, -1 */
 int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0);
+/* RLIMIT_AS: what it maps (reservations without access left out) stays under bytes; 0: no limit */
+void      uvm_as_limit(uspace_t* us, uint64_t bytes);
 /* bytes of memory its mapped pages use now */
 uint64_t  uvm_resident(uspace_t* us);
 /* bytes of its pages compressed away now (kernel/zswap.c) */
