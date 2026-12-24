@@ -102,7 +102,7 @@ def stanza(i, file, size, sha=""):
 
 def links(mf, i, top, udest, ulic):
     """an app's links, as apps/repod/inst.c makes them (links_of, licences_add).
-    top: the files right in its folder; ulic: its unpacked folder has LICENSES"""
+    top: the files right in its folder, and those of its bin/ ("bin/x"); ulic: its unpacked folder has LICENSES"""
     app, out = i["name"], []
 
     def names(key):
@@ -110,7 +110,7 @@ def links(mf, i, top, udest, ulic):
 
     def bins(ns, how):
         for n in ns:
-            to = n if n in top else "app-x86_64"
+            to = n if n in top else "bin/" + n if "bin/" + n in top else "app-x86_64"
             if to in top:
                 out.append(f"{app} {how} /bin/{n} /apps/{app}/{to}")
 
@@ -120,7 +120,7 @@ def links(mf, i, top, udest, ulic):
         bins([app], "w")
     out += [f"{app} s /lib/{n} /apps/{app}/{n}" for n in names("lib") if n in top]
     for n in sorted(top):
-        if LICENCE.match(n):
+        if LICENCE.match(n) and "/" not in n:
             if " " in n:
                 raise SystemExit(f"mk_sysapps: {app}: {n!r}: a space in a licence's name")
             out.append(f"{app} s /usr/share/licenses/{app}/{n} /apps/{app}/{n}")

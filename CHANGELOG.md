@@ -8,6 +8,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   usual CD): the controller's DMA brings the data. Ladybird's page program, 134 MB,
   is read in 1.6 s instead of 7.2 (QEMU with KVM), and the other programs no longer
   wait half a second at a time meanwhile. A drive that cannot is read as before.
+- **`ladybird` works in a terminal** (64-bit): the package was listed as a command that
+  was not there. Ctrl+C there ends the browser without "app crashed".
 - **An app built with the SDK has the system's own C library** (mlibc; 64-bit):
   `banana.mk`, `banana-cc`, `banana-c++` and `banana-cargo` use it by themselves,
   and `DYNAMIC = 1` links the app with the system's `/lib/libc.so`. 32-bit programs

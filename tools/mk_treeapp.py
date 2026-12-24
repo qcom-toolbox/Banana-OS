@@ -38,7 +38,7 @@ def main():
     i = m.info(mf)
     trees, lnk, index = m.read_lists(base)
     trees.append(m.tree_line(i, tid, "", m.kb(paths), ""))
-    lnk += m.links(mf, i, {n for n, _ in names if "/" not in n}, "", False)
+    lnk += m.links(mf, i, {n for n, _ in names if "/" not in n or n.startswith("bin/")}, "", False)
     index += m.stanza(i, i["name"] + ".bpk", sum(os.path.getsize(p) for p in paths))
     m.write_lists(os.path.join(out, "lists"), trees, lnk, index)
     print(f"mk_treeapp: {i['name']}: {len(paths)} files, build {tid}")

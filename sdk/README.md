@@ -398,10 +398,10 @@ build rules are not part of the application SDK archive.
   (only relative relocations: `bpkg check` verifies it)
 - your `DATA` files, installed next to the program in `/apps/<name>/`
 - `bin=name,...` in the manifest (optional): commands in `/bin` - each
-  `/bin/<name>` is a link to `/apps/<pkg>/<name>` when the package has a
-  file of that name (a package of several programs: coreutils, diffutils),
-  otherwise to the program; made when the package is installed and removed
-  with it (bash: `bin=bash,sh`)
+  `/bin/<name>` is a link to `/apps/<pkg>/<name>` or `/apps/<pkg>/bin/<name>`
+  when the package has a file of that name (a package of several programs:
+  coreutils, diffutils), otherwise to the program; made when the package is
+  installed and removed with it (bash: `bin=bash,sh`)
 - `icon.png` - from `ICON = picture.png` in the Makefile: the app's picture
   on the desktop, the taskbar, the Start menu and in the App Store (square;
   its four corners' colour, when they agree, is see-through)

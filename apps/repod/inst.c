@@ -54,8 +54,9 @@ static int link_name_ok(const char* n, int l) {
 }
 
 /* the links a package has: "bin=<name>[,<name>...]" - /bin/<name>, to
- * /apps/<app>/<name> when the package has a file of that name (one of
- * several programs: findutils' xargs), else to /apps/<app>/app-x86_64 - and
+ * /apps/<app>/<name> or /apps/<app>/bin/<name> when the package has a file of
+ * that name (one of several programs: findutils' xargs, Ladybird's), else to
+ * /apps/<app>/app-x86_64 - and
  * "lib=" the same in /lib, only for a file the package has. A console app
  * without bin= is a command by its own name, if nothing else is (.weak) */
 typedef struct { char path[40]; int lib, weak; } lnk_t;
@@ -124,7 +125,7 @@ static void links_sync(const char* app, const char* mf, uint32_t len, const char
         if (l.v[i].weak && kind(l.v[i].path) && !ours(app, l.v[i].path)) continue;
         if (kind(put(t, PKG_DIR "/%s/%s", app, l.v[i].path + 5)) != 'f') {
             if (l.v[i].lib) continue;
-            put(t, PKG_DIR "/%s/app-x86_64", app);
+            if (kind(put(t, PKG_DIR "/%s/bin/%s", app, l.v[i].path + 5)) != 'f') put(t, PKG_DIR "/%s/app-x86_64", app);
         }
         chmod(AT(t), 0755);
         link_to(app, l.v[i].path, t);
