@@ -32,6 +32,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `killall <name>`, `pstree [-p]`, `fuser [-v] [-k] <file>` | End programs by name; the processes as a tree; who has a file open (64-bit: psmisc 23.7) |
 | `tmux` | Several terminals in one, which go on when it is closed: `tmux attach` comes back to them (64-bit: tmux 3.5a) |
 | `make`, `jq`, `bc`, `dc` | Build from a Makefile; read and change JSON; calculators of any precision (64-bit: GNU make 4.4.1, jq 1.8.1, GNU bc 1.08.2). `m4` and `lua`: `apt install m4`, `apt install lua` |
+| `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
 | `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |
 | `zip [-r] [-9] [-q] <archive>.zip <files...>`, `unzip [-l\|-t] [-o] <archive>.zip [-d <folder>]`, `zipinfo`, `funzip` | ZIP archives: Info-ZIP's zip 3.0 and unzip 6.0 with Debian's security fixes (64-bit; `ports/infozip`). The 32-bit system has its own smaller `zip` and `unzip` |

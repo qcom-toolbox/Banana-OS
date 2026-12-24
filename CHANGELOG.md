@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Python 3.13 is in the App Store** (`apt install python`), with its standard
+  library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit).
 - **Eleven more programs come with the 64-bit system, two more are in the App
   Store.** `xz`, `bzip2` and `zstd` (so `tar xf` opens `.tar.xz`, `.tar.bz2` and
   `.tar.zst`), `make`, `rsync`, `tmux`, `tree`, `file`, `killall`, `pstree`,

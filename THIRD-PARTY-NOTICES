@@ -319,8 +319,8 @@ License: MIT
 
 
 The Unix programs in /bin (ports/<name>/build.sh, built with the SDK's
-compiler; in every 64-bit image - neovim, git, m4 and lua installed on request, or
-built in on the all-in-one image Banana_OS-full.iso). Each package carries
+compiler; in every 64-bit image - neovim, git, m4, lua and python installed on
+request, or built in on the all-in-one image Banana_OS-full.iso). Each package carries
 its upstream licence file(s) in /apps/<name>/, linked from
 /usr/share/licenses/<name>/; the licence texts are in /usr/share/licenses/banana-os/
 (and /LICENSES on the installation medium).
@@ -349,6 +349,15 @@ its upstream licence file(s) in /apps/<name>/, linked from
   jq 1.8.1          Copyright (c) Stephen Dolan and the jq developers; with
                     Oniguruma, (c) K. Kosako. License: MIT; BSD (COPYING).
   Lua 5.4.8         Copyright (c) Lua.org, PUC-Rio. License: MIT (COPYRIGHT).
+  Python 3.13.7     Copyright (c) Python Software Foundation and others. License:
+                    PSF License Agreement (LICENSE); with pip 25.2 (MIT), and
+                    linked with OpenSSL 3.5.4, (c) The OpenSSL Project (Apache
+                    License 2.0, LICENSE.openssl), libffi 3.4.8, (c) Anthony
+                    Green, Red Hat, Inc. and others (MIT, LICENSE.libffi),
+                    bzip2 1.0.8 (LICENSE.bzip2), zlib 1.3.1, (c) Jean-loup
+                    Gailly and Mark Adler (zlib licence), liblzma 5.8.1 (BSD
+                    Zero Clause), SQLite 3.50.4 (public domain), ncurses;
+                    Mozilla's CA certificates (MPL 2.0).
   rsync 3.4.1       Copyright (c) Andrew Tridgell, Wayne Davison and others.
                     License: GPL version 3 or later (COPYING).
   tmux 3.5a         Copyright (c) Nicholas Marriott and others; with libevent

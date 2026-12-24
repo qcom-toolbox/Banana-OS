@@ -280,6 +280,8 @@ CHECKS = [                                      # (command, text its output must
     ('(tmux -L t new -d -x 60 -y 10 bash; sleep 1; tmux -L t send-keys "echo in-\\$((6*7))" Enter; sleep 1; tmux -L t capture-pane -p | grep ^in; tmux -L t split-window; tmux -L t list-panes | wc -l; grep -c tmux- /proc/net/unix; tmux -L t kill-server; echo $?) | tr "\\n" "+"', 'in-42+2+1+0+'),
     ('echo "price 42 eur" | grep -oP "(?<=price )\\d+(?= eur)"; zsh -fc "zmodload zsh/mathfunc zsh/stat zsh/regex zsh/net/tcp && echo \\$((int(sqrt(81))))" | sed s/^/mods-/', 'mods-9'),
     ('doas apt install lua m4 > /dev/null; (lua -e "for w in (\\"a b\\"):gmatch(\\"%a\\") do io.write(w, 7 // 2, \\",\\") end print()"; echo "eval(2**10)" | m4) | tr "\\n" "+"', 'a3,b3,+1024+'),
+    ('doas apt install python > /dev/null; python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, curses, asyncio, decimal; print(\\"py\\", 2**70, sqlite3.connect(\\":memory:\\").execute(\\"select 6*7\\").fetchone()[0], len(ssl.create_default_context().get_ca_certs()) > 100, ctypes.CDLL(None).abs(-5))"', 'py 1180591620717411303424 42 True 5'),
+    ('pip --version | cut -d" " -f1,2; printf "import threading, subprocess\\nt = [threading.Thread(target=lambda: subprocess.run([\\"true\\"])) for _ in range(5)]\\n[x.start() for x in t]; [x.join() for x in t]\\nprint(\\"threads ok\\")\\n" | python3 -', 'threads ok'),
     # (not sleep itself: coreutils is one program, which goes by its name)
     ('( (exec -a -bash bash -c "sleep 2; :") & sleep 0.7; cat /proc/$!/comm; ps -o comm=,args= -p $!; wait) 2> /dev/null | tr -s " " | tr "\\n" "+"', 'bash+bash -bash -c sleep 2; :+'),
     # (a shell child whose output becomes a pipe or a file after it wrote something)
