@@ -56,9 +56,13 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(w, "px")) {
             int n = 0;
-            for (int k = 0; k < W * H; k++) g_px[k] = 0xFFFFFF;
-            b->web_draw(v, g_px, W, 0, 0, W, H);
-            for (int k = 0; k < W * H; k++) n += (g_px[k] & 0xFFFFFF) != 0xFFFFFF;
+            while (!n && b->ticks_ms() - t0 < 5000) {      /* (its picture comes a moment after its title) */
+                b->web_poll(v);
+                for (int k = 0; k < W * H; k++) g_px[k] = 0xFFFFFF;
+                b->web_draw(v, g_px, W, 0, 0, W, H);
+                for (int k = 0; k < W * H; k++) n += (g_px[k] & 0xFFFFFF) != 0xFFFFFF;
+                if (!n) b->sleep_ms(20);
+            }
             printf("px %d\n", n);
         }
         else if (!strcmp(w, "state") && tab) {
