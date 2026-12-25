@@ -192,7 +192,9 @@ a Caicos) it also sets **modes**:
   must carry the AtomBIOS signature and this card's PCI ids.
 - Its command tables run in Linux's AtomBIOS interpreter, vendored in
   `third_party/radeon` (MIT, notices in `/usr/share/licenses/radeon`), with
-  every read bounded by the image's size. `gpu/radeon_atom.c` gives it
+  every read bounded by the image's size. It knows the opcodes only the later
+  cards' BIOSes use too (amdgpu's MUL32, DIV32, PROCESSDS), and says when it
+  meets one it does not know: the table fails. `gpu/radeon_atom.c` gives it
   the card's registers (MMIO, the I/O BAR, the memory controller's indirect
   ones) and reads what the BIOS describes: the display paths (connector,
   encoders, DDC line: `Object_Header`) and the pixel PLLs' limits
@@ -340,8 +342,9 @@ checked against a model first.
   is filled in memory, in the SMC's byte order, as Linux fills it with its
   default features (deep sleep, ULV, the clock stretcher; no overdrive).
   The leakage IDs among the voltages are worked out for this chip with the
-  BIOS's GetVoltageInfo (EVV; 2 V or more, or one left unknown, refuses the
-  table), the dependency tables patched, the lookup table sorted; the
+  BIOS's GetVoltageInfo (EVV, in 0.01 mV; 2 V or more, less than 0.5 V, or
+  one left unknown, refuses the table), the dependency tables patched, the
+  lookup table sorted; the
   rails' tables (VDDCI's GPIO patterns, the CAC voltages' VIDs); the
   engine, memory and PCIe levels - each engine level's PLL settings from the
   BIOS's ComputeMemoryEnginePLL (or Linux's own sums over the SMU_Info
@@ -428,9 +431,10 @@ checked against a model first.
     register (no doorbell), context switching on;
   - each proved with a ring test and an IB test; if one does not come up,
     the others (and the graphics ring) still run.
-  Jobs are framed on each as amdgpu_ib_schedule does there (the HDP flushed,
-  the context's TLB invalidated, the IBs, the HDP invalidated, the app's
-  fence: RELEASE_MEM on the compute queue, FENCE on SDMA). The amdgpu
+  Jobs are framed on each as amdgpu_ib_schedule does there (the ring's last
+  job waited for, the context's TLB invalidated, the HDP flushed, the IBs, the
+  HDP invalidated, the app's fence: RELEASE_MEM on the compute queue, FENCE on
+  SDMA). The amdgpu
   interface offers them (HW_IP_COMPUTE ring 0, HW_IP_DMA rings 0 and 1;
   their firmware versions); each ring has its own fences, and a job on one
   ring waits for what it depends on from the others - its dependencies,
@@ -507,6 +511,8 @@ checked against a model first.
   indirect buffer in system memory fetched through the GART whose
   WRITE_DATA lands. Any of them failing halts the engine again, stops the
   RLC and unbinds the pages, and says which (lsgpu, `gpu radeon dump`).
+  The ring is handed over in blocks of 256 dwords, padded with NOPs, as
+  Linux's amdgpu_ring_commit does: that is how much the CP fetches at a time.
   The register window is the whole 256 KiB BAR. `tools/tests/polaris_gfx.sh`
   checks it on a model command processor (32- and 64-bit, ASan and UBSan
   fatal): the real firmware taken word for word with its versions, the

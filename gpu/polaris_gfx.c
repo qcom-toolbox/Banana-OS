@@ -57,6 +57,7 @@ const char* pol_fw_notice(uint32_t* len) {
 #define RING_DW      (RING_BYTES / 4)
 #define GART_FIRST   0u                         /* (GART pages 0 .. 17: the kernel's) */
 #define NPAGES       (RING_BYTES / 4096 + 2)
+#define IX_CG_ACLK_CNTL 0xC05000DCu            /* (smu_7_1_3_d.h) */
 #define WB_RPTR      0                          /* (writeback dwords) */
 #define WB_FENCE     8
 #define WB_IB_TEST   16
@@ -165,7 +166,11 @@ static void cp_load(const ucode_t* pfp, const ucode_t* ce, const ucode_t* me) {
 }
 
 static void ring_put(uint32_t v) { g_ring[g_wptr] = v; g_wptr = (g_wptr + 1) & (RING_DW - 1); }
+/* amdgpu_ring_commit: padded with the one-dword NOP to a multiple of 256
+ * dwords - the CP fetches the ring in blocks that size */
+#define RING_ALIGN 256u
 static void ring_commit(void) {
+    while (g_wptr & (RING_ALIGN - 1)) ring_put(PKT3(PACKET3_NOP, 0x3FFF));
     __sync_synchronize();                       /* (the ring's words before the write pointer) */
     W(mmCP_RB0_WPTR, g_wptr);
 }
@@ -214,7 +219,8 @@ static void cp_gfx_resume(void) {
     t = SETF(t, CP_RB0_CNTL, RB_BLKSZ, bufsz - 2);
     t = SETF(t, CP_RB0_CNTL, MTYPE, 3);
     t = SETF(t, CP_RB0_CNTL, MIN_IB_AVAILSZ, 1);
-    W(mmCP_RB0_CNTL, t | CP_RB0_CNTL__RB_RPTR_WR_ENA_MASK);
+    W(mmCP_RB0_CNTL, t);
+    W(mmCP_RB0_CNTL, t | CP_RB0_CNTL__RB_RPTR_WR_ENA_MASK);   /* (the read pointer set to 0) */
     g_wptr = 0;
     W(mmCP_RB0_WPTR, 0);
     uint64_t rptr = g_wb_gpu + WB_RPTR * 4;
@@ -261,17 +267,22 @@ static int test_ring(void) {
     return 0;
 }
 
-/* gfx_v8_0_ring_emit_fence_gfx: the sequence number written back at the end of the pipe */
-static void emit_fence(uint32_t seq) {
-    uint64_t a = g_wb_gpu + WB_FENCE * 4;
-    ring_put(PKT3(PACKET3_EVENT_WRITE_EOP, 4));
-    ring_put(EOP_TCL1_ACTION_EN | EOP_TC_ACTION_EN | EOP_TC_WB_ACTION_EN |
-             EVENT_TYPE(CACHE_FLUSH_AND_INV_TS_EVENT) | EVENT_INDEX(5));
-    ring_put((uint32_t)a & 0xFFFFFFFCu);
-    ring_put(((uint32_t)(a >> 32) & 0xFFFF) | DATA_SEL(1) | INT_SEL(0));
-    ring_put(seq);
-    ring_put(0);
+/* gfx_v8_0_ring_emit_fence_gfx: the value written at the end of the pipe, the
+ * caches flushed - twice, the first time with the value one below (newer
+ * Linux's, 6.6 looked at: a "workaround for cache flush problems") */
+static void emit_eop(uint64_t a, uint64_t v, int wide) {
+    for (int last = 0; last < 2; last++) {
+        uint64_t x = last ? v : v - 1;
+        ring_put(PKT3(PACKET3_EVENT_WRITE_EOP, 4));
+        ring_put(EOP_TCL1_ACTION_EN | EOP_TC_ACTION_EN | EOP_TC_WB_ACTION_EN |
+                 EVENT_TYPE(CACHE_FLUSH_AND_INV_TS_EVENT) | EVENT_INDEX(5));
+        ring_put((uint32_t)a & 0xFFFFFFFCu);
+        ring_put(((uint32_t)(a >> 32) & 0xFFFF) | DATA_SEL(last && wide ? 2 : 1) | INT_SEL(0));
+        ring_put((uint32_t)x);
+        ring_put((uint32_t)(x >> 32));
+    }
 }
+static void emit_fence(uint32_t seq) { emit_eop(g_wb_gpu + WB_FENCE * 4, seq, 0); }
 static int test_fence(void) {
     g_wb[WB_FENCE] = 0;
     emit_fence(++g_seq);
@@ -369,10 +380,12 @@ static const uint32_t P11_GOLDEN[] = {
     0x31dd, 0xffffffff, 0x00000800,   0x31e6, 0xffffffff, 0x00ff7fbf,   0x31e7, 0xffffffff, 0x00ff7faf,
 };
 
-/* amdgpu_device_program_register_sequence */
+/* amdgpu_device_program_register_sequence: the value's bits outside its mask
+ * set too (Linux keeps to the mask from Vega on only) - the L2 cache's
+ * control (TCC_CTRL: mask 00100000, value f31fff7f) comes from them */
 static void golden(const uint32_t* t, uint32_t n) {
     for (uint32_t i = 0; i + 2 < n; i += 3) {
-        uint32_t v = t[i + 1] == 0xFFFFFFFFu ? t[i + 2] : ((R(t[i]) & ~t[i + 1]) | (t[i + 2] & t[i + 1]));
+        uint32_t v = t[i + 1] == 0xFFFFFFFFu ? t[i + 2] : ((R(t[i]) & ~t[i + 1]) | t[i + 2]);
         W(t[i], v);
     }
 }
@@ -438,8 +451,12 @@ static void gpu_setup(void) {
     g_cfg.rb_per_se = 2;
     g_cfg.tile_pipes = p10 ? 8 : 4;
     g_cfg.tcc = p10 ? 8 : 4;
-    if (p10) golden(P10_GOLDEN, sizeof(P10_GOLDEN) / 4);
-    else golden(P11_GOLDEN, sizeof(P11_GOLDEN) / 4);
+    if (p10) {
+        golden(P10_GOLDEN, sizeof(P10_GOLDEN) / 4);
+        rad_smc_wr(g_r, IX_CG_ACLK_CNTL, (rad_smc_rd(g_r, IX_CG_ACLK_CNTL) & ~0x7Fu) | 0x18u);   /* (ACLK_DIVIDER) */
+    } else {
+        golden(P11_GOLDEN, sizeof(P11_GOLDEN) / 4);
+    }
     /* the address configuration: the golden one, its row size the memory's */
     uint32_t gb = p10 ? 0x22011003u : 0x22011002u;     /* (TONGA_ / POLARIS11_GB_ADDR_CONFIG_GOLDEN) */
     g_cfg.mc_arb_ramcfg = R(mmMC_ARB_RAMCFG_);
@@ -618,14 +635,18 @@ int pol_gfx_ready(void) { return g_up; }
 const char* pol_gfx_status(void) { return g_status; }
 
 /* ── jobs (steps 4 and 5) ──
- * As Linux's amdgpu_ib_schedule on GFX 8: the HDP flushed (the CPU's writes
- * to video memory seen), the context's TLB invalidated and waited for,
+ * As Linux's amdgpu_ib_schedule on GFX 8: the ring's last job waited for, the
+ * context's TLB invalidated and waited for, the buffers switched twice (the
+ * constant engine kept behind), the HDP flushed (the CPU's writes to video
+ * memory seen),
  * CONTEXT_CONTROL (on a switch between apps' contexts: the VGT flushed and
  * the state reloaded), the IBs in that context, the HDP invalidated (the
  * GPU's writes seen by the CPU), the app's own fence (64-bit) if it asked,
  * the ring's fence. The context's page directory is set by polaris_vm.c. */
 #define VS_PARTIAL_FLUSH_EV 0x0f              /* (gfx_8_0_enum.h, VGT_EVENT_TYPE) */
 #define VGT_FLUSH_EV        0x07
+#define PACKET3_SWITCH_BUFFER_ 0x8B            /* (vid.h) */
+#define WAIT_REG_MEM_MEM_SPACE_(x) ((x) << 4)
 #define mmVM_INVALIDATE_REQUEST_ 0x51e         /* (gmc_8_1_d.h) */
 #define mmHDP_DEBUG0_       0xbcc              /* (oss_3_0_d.h) */
 #define mmGPU_HDP_FLUSH_REQ_  0x1537           /* (bif_5_0_d.h) */
@@ -633,8 +654,10 @@ const char* pol_gfx_status(void) { return g_status; }
 static uint64_t g_ctx_last;                    /* (the last job's context: a switch reloads the state) */
 static uint32_t g_ring_full;
 
-/* room for n dwords: the CP past what is overwritten (its read pointer written back) - 0, or -1 */
+/* room for n dwords and their padding: the CP past what is overwritten (its
+ * read pointer written back) - 0, or -1 */
 static int ring_room(uint32_t n) {
+    n += RING_ALIGN;
     uint32_t t0 = timer_ms();
     for (;;) {
         uint32_t used = (g_wptr - g_wb[WB_RPTR]) & (RING_DW - 1);
@@ -650,40 +673,49 @@ static void emit_wreg(uint32_t reg, uint32_t v) {
     ring_put(0);
     ring_put(v);
 }
-static void emit_wait_reg(uint32_t op_fn_eng, uint32_t reg0, uint32_t reg1, uint32_t ref, uint32_t mask) {
+static void emit_wait(uint32_t op_fn_eng, uint32_t reg0, uint32_t reg1, uint32_t ref, uint32_t mask, uint32_t interval) {
     ring_put(PKT3(PACKET3_WAIT_REG_MEM, 5));
     ring_put(op_fn_eng);
     ring_put(reg0);
     ring_put(reg1);
     ring_put(ref);
     ring_put(mask);
-    ring_put(0x20);
+    ring_put(interval);
 }
-static void emit_eop(uint64_t a, uint64_t v, int wide) {
-    ring_put(PKT3(PACKET3_EVENT_WRITE_EOP, 4));
-    ring_put(EOP_TCL1_ACTION_EN | EOP_TC_ACTION_EN | EOP_TC_WB_ACTION_EN |
-             EVENT_TYPE(CACHE_FLUSH_AND_INV_TS_EVENT) | EVENT_INDEX(5));
-    ring_put((uint32_t)a & 0xFFFFFFFCu);
-    ring_put(((uint32_t)(a >> 32) & 0xFFFF) | DATA_SEL(wide ? 2 : 1) | INT_SEL(0));
-    ring_put((uint32_t)v);
-    ring_put((uint32_t)(v >> 32));
+static void emit_wait_reg(uint32_t op_fn_eng, uint32_t reg0, uint32_t reg1, uint32_t ref, uint32_t mask) {
+    emit_wait(op_fn_eng, reg0, reg1, ref, mask, 0x20);
+}
+/* gfx_v8_0_ring_emit_pipeline_sync: the PFP waits for the ring's last fence -
+ * no job of the context is left running while its translations go */
+static void emit_pipeline_sync(void) {
+    uint64_t a = g_wb_gpu + WB_FENCE * 4;
+    emit_wait(WAIT_REG_MEM_MEM_SPACE_(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(1),
+              (uint32_t)a & 0xFFFFFFFCu, (uint32_t)(a >> 32), g_seq, 0xFFFFFFFFu, 4);
+}
+static void emit_switch_buffer(void) {          /* (gfx_v8_ring_emit_sb) */
+    ring_put(PKT3(PACKET3_SWITCH_BUFFER_, 0));
+    ring_put(0);
 }
 
 uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n, uint64_t user_fence, uint64_t uf_value) {
     if (!g_up || vmid > 15 || !n || n > POL_MAX_IBS) return 0;
     for (uint32_t i = 0; i < n; i++) if (!ib[i].ndw || ib[i].ndw > 0xFFFFF || (ib[i].va & 3)) return 0;
-    if (ring_room(64 + 4 * n) != 0) return 0;
-    int sw = ctx != g_ctx_last;
-    /* gfx_v8_0_ring_emit_hdp_flush: the PFP asks the HDP to flush and waits for it */
-    emit_wait_reg(WAIT_REG_MEM_OPERATION(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(1),
-                  mmGPU_HDP_FLUSH_REQ_, mmGPU_HDP_FLUSH_DONE_, 1, 1);
-    if (vmid) {                                   /* (gfx_v8_0_ring_emit_vm_flush) */
+    if (ring_room(96 + 4 * n) != 0) return 0;
+    int sw = ctx != g_ctx_last, preamble = 0;     /* (preamble 2: the context's first) */
+    for (uint32_t i = 0; i < n; i++) if ((int)ib[i].preamble > preamble) preamble = (int)ib[i].preamble;
+    if (vmid) {                                   /* (amdgpu_vm_flush: gfx_v8_0_ring_emit_vm_flush) */
+        emit_pipeline_sync();
         emit_wreg(mmVM_INVALIDATE_REQUEST_, 1u << vmid);
         emit_wait_reg(WAIT_REG_MEM_OPERATION(0) | WAIT_REG_MEM_FUNCTION(0) | WAIT_REG_MEM_ENGINE(0),
                       mmVM_INVALIDATE_REQUEST_, 0, 0, 0);
         ring_put(PKT3(PACKET3_PFP_SYNC_ME, 0));
         ring_put(0);
+        emit_switch_buffer();
+        emit_switch_buffer();
     }
+    /* gfx_v8_0_ring_emit_hdp_flush: the PFP asks the HDP to flush and waits for it */
+    emit_wait_reg(WAIT_REG_MEM_OPERATION(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(1),
+                  mmGPU_HDP_FLUSH_REQ_, mmGPU_HDP_FLUSH_DONE_, 1, 1);
     uint32_t dw2 = 0x80000000u;                   /* (gfx_v8_ring_emit_cntxcntl) */
     if (sw) {
         ring_put(PKT3(PACKET3_EVENT_WRITE, 0));
@@ -692,11 +724,12 @@ uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n
         ring_put(EVENT_TYPE(VGT_FLUSH_EV) | EVENT_INDEX(0));
         dw2 |= 0x8001u | 0x01000000u | 0x10002u;
     }
+    if (sw ? preamble : preamble == 2) dw2 |= 0x10000000u;   /* (load_ce_ram) */
     ring_put(PKT3(PACKET3_CONTEXT_CONTROL, 1));
     ring_put(dw2);
     ring_put(0);
     for (uint32_t i = 0; i < n; i++) {
-        if (ib[i].preamble && !sw) continue;      /* (a preamble only on a switch, as Linux) */
+        if (ib[i].preamble && !sw && preamble != 2) continue;   /* (a preamble on a switch, or a context's first) */
         ring_put(PKT3(PACKET3_INDIRECT_BUFFER, 2));
         ring_put((uint32_t)ib[i].va & 0xFFFFFFFCu);
         ring_put((uint32_t)(ib[i].va >> 32) & 0xFFFF);
@@ -705,6 +738,7 @@ uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n
     emit_wreg(mmHDP_DEBUG0_, 1);                  /* (vi_invalidate_hdp) */
     if (user_fence) emit_eop(user_fence, uf_value, 1);
     emit_fence(++g_seq);
+    if (vmid) emit_switch_buffer();
     ring_commit();
     g_ctx_last = ctx;
     return g_seq;
@@ -733,9 +767,9 @@ uint32_t pol_gfx_fill(uint64_t mc, uint64_t bytes, uint32_t value) {
         ring_put((uint32_t)a);
         ring_put((uint32_t)(a >> 32));
         ring_put(c);
-        ring_commit();
+        if (i % 32 == 31) ring_commit();         /* (32 packets: a block of the ring) */
     }
-    if (ring_room(8) != 0) return 0;
+    if (ring_room(16) != 0) return 0;
     emit_fence(++g_seq);
     ring_commit();
     return g_seq;

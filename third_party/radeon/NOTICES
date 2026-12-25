@@ -9,7 +9,10 @@ third_party/radeon/ holds, from Linux's drivers/gpu/drm/radeon (v6.12):
   pptable.h, radeon_family.h                  (Copyright 2006-2013 Advanced Micro Devices, Inc.)
 Changes for Banana OS: linux_compat.h stands in for the Linux kernel's
 headers; every read of the BIOS image is bounded by its size (atom-bits.h);
-atom_parse takes the image's size; the card's family comes from card_info.
+atom_parse takes the image's size; the card's family comes from card_info;
+the opcodes later cards' BIOSes use (PROCESSDS, MUL32, DIV32, DEBUG's operand)
+are from drivers/gpu/drm/amd/amdgpu/atom.c (the same file, authors and
+licence), and a table with an unknown opcode fails instead of ending quietly.
 
 evergreen_wm.c holds evergreen.c's display watermark arithmetic (Copyright
 2010 Advanced Micro Devices, Inc.), the priority mark computed in 64 bits.

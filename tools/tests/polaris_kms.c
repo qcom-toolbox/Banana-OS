@@ -347,10 +347,47 @@ static const edid_mode_t* mode_of(const edid_mode_t* m, int n, int w) {
     return NULL;
 }
 
+/* the interpreter's opcodes only amdgpu's cards' BIOSes use (MUL32, DIV32:
+ * 64 bits between them; PROCESSDS and DEBUG: their operands skipped), and one
+ * it does not know: the table fails, it does not pass for done */
+static void test_vi_opcodes(void) {
+    static uint8_t rom[256];
+    struct card_info card;
+    struct atom_context ctx;
+    memset(&card, 0, sizeof(card));
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.card = &card;
+    ctx.bios = rom;
+    ctx.bios_size = sizeof(rom);
+    ctx.cmd_table = 16;                                    /* (its entries from 20 on) */
+    static const uint8_t code[] = {
+        0, 0, 0, 0, 0, 16,                                 /* (size, revisions, no workspace, 16 bytes of parameters) */
+        122, 3, 0, 91, 91, 91,                             /* PROCESSDS: 3 bytes of data */
+        121, 0x5A,                                         /* DEBUG 5A */
+        123, 0x05, 0, 0xA0, 0x86, 0x01, 0x00,              /* MUL32 PS[0], 100000 */
+        2, 0x02, 1, 0x40,                                  /* MOVE PS[1], quotient (the product's low half) */
+        125, 0x05, 1, 0x00, 0x10, 0x00, 0x00,              /* DIV32 PS[1], 4096 */
+        2, 0x02, 2, 0x40,                                  /* MOVE PS[2], quotient */
+        2, 0x02, 3, 0x41,                                  /* MOVE PS[3], its high half */
+        91 };
+    memcpy(rom + 32, code, sizeof(code));
+    rom[32] = sizeof(code);
+    rom[20] = 32;
+    uint32_t ps[4] = { 0x92345678u, 0, 0, 0 };
+    uint64_t want = (uint64_t)0x92345678u * 100000u / 4096u;
+    CHECK(atom_execute_table(&ctx, 0, ps, 16) == 0);
+    CHECK(ps[1] == (uint32_t)((uint64_t)0x92345678u * 100000u) && ps[2] == (uint32_t)want && ps[3] == (uint32_t)(want >> 32));
+    static const uint8_t bad[] = { 8, 0, 0, 0, 0, 16, 200, 91 };
+    memcpy(rom + 128, bad, sizeof(bad));
+    rom[22] = 128;
+    CHECK(atom_execute_table(&ctx, 1, ps, 16) != 0);
+}
+
 int main(int argc, char** argv) {
     g_verbose = argc > 1;
     (void)argv;
     amdgpu_indices(A);
+    test_vi_opcodes();
     /* amdgpu's indices are radeon's (one BIOS format): the model's tables are found either way */
     CHECK(A[L_PIX] == GetIndexIntoMasterTable(COMMAND, SetPixelClock) && A[L_TX] == GetIndexIntoMasterTable(COMMAND, UNIPHYTransmitterControl));
     CHECK(A[L_AUX] == GetIndexIntoMasterTable(COMMAND, ProcessAuxChannelTransaction) && A[L_PG] == GetIndexIntoMasterTable(COMMAND, EnableDispPowerGating));

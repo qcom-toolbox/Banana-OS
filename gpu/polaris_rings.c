@@ -365,7 +365,7 @@ static void dma_ctx_switch(int on) {                         /* (sdma_v3_0_ctx_s
 static void dma_start(const ucode_t* fw, uint32_t gb_addr_config) {
     for (uint32_t i = 0; i + 2 < sizeof(DMA_GOLDEN) / 4; i += 3) {       /* (amdgpu_device_program_register_sequence) */
         uint32_t v = DMA_GOLDEN[i + 1] == 0xFFFFFFFFu ? DMA_GOLDEN[i + 2]
-                     : ((R(DMA_GOLDEN[i]) & ~DMA_GOLDEN[i + 1]) | (DMA_GOLDEN[i + 2] & DMA_GOLDEN[i + 1]));
+                     : ((R(DMA_GOLDEN[i]) & ~DMA_GOLDEN[i + 1]) | DMA_GOLDEN[i + 2]);
         W(DMA_GOLDEN[i], v);
     }
     dma_halt(1);
@@ -583,15 +583,18 @@ static int ib_ok(const pol_ib_t* ib, uint32_t n, uint32_t align) {
 /* amdgpu_ib_schedule on the compute queue */
 static uint32_t run_cp(uint32_t vmid, const pol_ib_t* ib, uint32_t n, uint64_t uf, uint64_t ufv) {
     if (!g_cp.up || vmid > 15 || !ib_ok(ib, n, 4) || room(&g_cp, 64 + 4 * n + 256, 0) != 0) return 0;
-    /* gfx_v8_0_ring_emit_hdp_flush: ME 1, pipe 0's bit, the ME (compute has no PFP) waits */
-    uint32_t mask = GPU_HDP_FLUSH_DONE__CP2_MASK << 0;
-    cp_wait_reg(WAIT_REG_MEM_OPERATION(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(0),
-                mmGPU_HDP_FLUSH_REQ, mmGPU_HDP_FLUSH_DONE, mask, mask, 0x20);
     if (vmid) {                                                  /* (gfx_v8_0_ring_emit_vm_flush: no PFP sync) */
+        uint64_t f = g_wb_gpu + WB_CP_FENCE * 4;                 /* (gfx_v8_0_ring_emit_pipeline_sync: the last job done) */
+        cp_wait_reg(1u << 4 | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(0),
+                    (uint32_t)f & 0xFFFFFFFCu, (uint32_t)(f >> 32), g_cp.seq, 0xFFFFFFFFu, 4);
         cp_wreg(mmVM_INVALIDATE_REQUEST_, 1u << vmid);
         cp_wait_reg(WAIT_REG_MEM_OPERATION(0) | WAIT_REG_MEM_FUNCTION(0) | WAIT_REG_MEM_ENGINE(0),
                     mmVM_INVALIDATE_REQUEST_, 0, 0, 0, 0x20);
     }
+    /* gfx_v8_0_ring_emit_hdp_flush: ME 1, pipe 0's bit, the ME (compute has no PFP) waits */
+    uint32_t mask = GPU_HDP_FLUSH_DONE__CP2_MASK << 0;
+    cp_wait_reg(WAIT_REG_MEM_OPERATION(1) | WAIT_REG_MEM_FUNCTION(3) | WAIT_REG_MEM_ENGINE(0),
+                mmGPU_HDP_FLUSH_REQ, mmGPU_HDP_FLUSH_DONE, mask, mask, 0x20);
     for (uint32_t i = 0; i < n; i++) {                           /* (gfx_v8_0_ring_emit_ib_compute) */
         put(&g_cp, PKT3(PACKET3_INDIRECT_BUFFER, 2));
         put(&g_cp, (uint32_t)ib[i].va & 0xFFFFFFFCu);
@@ -609,15 +612,14 @@ static uint32_t run_cp(uint32_t vmid, const pol_ib_t* ib, uint32_t n, uint64_t u
 static uint32_t run_dma(int i, uint32_t vmid, const pol_ib_t* ib, uint32_t n, uint64_t uf, uint64_t ufv) {
     ring_t* r = &g_dma[i];
     if (!r->up || vmid > 15 || !ib_ok(ib, n, 32) || room(r, 64 + 16 * n + 32, 1) != 0) return 0;
-    /* sdma_v3_0_ring_emit_hdp_flush */
-    uint32_t mask = i ? GPU_HDP_FLUSH_DONE__SDMA1_MASK : GPU_HDP_FLUSH_DONE__SDMA0_MASK;
-    put(r, SDMA_HDR(SDMA_OP_POLL_REGMEM, 0) | SDMA_POLL_HDP_FLUSH(1) | SDMA_POLL_FUNC(3));
-    put(r, mmGPU_HDP_FLUSH_DONE << 2);
-    put(r, mmGPU_HDP_FLUSH_REQ << 2);
-    put(r, mask);
-    put(r, mask);
-    put(r, SDMA_POLL_DW5(0xfff, 10));
     if (vmid) {                                                  /* (sdma_v3_0_ring_emit_vm_flush) */
+        uint64_t f = g_wb_gpu + r->fence_wb * 4;                 /* (sdma_v3_0_ring_emit_pipeline_sync: the last job done) */
+        put(r, SDMA_HDR(SDMA_OP_POLL_REGMEM, 0) | SDMA_POLL_HDP_FLUSH(0) | SDMA_POLL_FUNC(3) | 1u << 31);
+        put(r, (uint32_t)f & 0xFFFFFFFCu);
+        put(r, (uint32_t)(f >> 32));
+        put(r, r->seq);
+        put(r, 0xFFFFFFFFu);
+        put(r, SDMA_POLL_DW5(0xfff, 4));
         dma_wreg(r, mmVM_INVALIDATE_REQUEST_, 1u << vmid);
         put(r, SDMA_HDR(SDMA_OP_POLL_REGMEM, 0) | SDMA_POLL_HDP_FLUSH(0) | SDMA_POLL_FUNC(0));
         put(r, mmVM_INVALIDATE_REQUEST_ << 2);
@@ -626,6 +628,14 @@ static uint32_t run_dma(int i, uint32_t vmid, const pol_ib_t* ib, uint32_t n, ui
         put(r, 0);
         put(r, SDMA_POLL_DW5(0xfff, 10));
     }
+    /* sdma_v3_0_ring_emit_hdp_flush */
+    uint32_t mask = i ? GPU_HDP_FLUSH_DONE__SDMA1_MASK : GPU_HDP_FLUSH_DONE__SDMA0_MASK;
+    put(r, SDMA_HDR(SDMA_OP_POLL_REGMEM, 0) | SDMA_POLL_HDP_FLUSH(1) | SDMA_POLL_FUNC(3));
+    put(r, mmGPU_HDP_FLUSH_DONE << 2);
+    put(r, mmGPU_HDP_FLUSH_REQ << 2);
+    put(r, mask);
+    put(r, mask);
+    put(r, SDMA_POLL_DW5(0xfff, 10));
     for (uint32_t k = 0; k < n; k++) {                           /* (sdma_v3_0_ring_emit_ib: it ends on an 8-dword boundary) */
         uint32_t pad = (10 - (r->wptr & 7)) % 8;
         for (uint32_t p = 0; p < pad; p++) put(r, p == 0 ? SDMA_HDR(SDMA_OP_NOP, 0) | SDMA_NOP_COUNT(pad - 1) : SDMA_HDR(SDMA_OP_NOP, 0));

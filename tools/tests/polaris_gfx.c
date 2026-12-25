@@ -65,6 +65,9 @@ FW(pol_fw_licence, "LICENSE.amdgpu")
 static uint32_t g_regs[(256u << 10) / 4];
 uint32_t rad_rd(radeon_t* r, uint32_t reg) { return reg + 4 <= r->mmio_size ? g_regs[reg / 4] : 0; }
 void rad_wr(radeon_t* r, uint32_t reg, uint32_t v);
+static uint32_t g_aclk = 0x1FF1C;             /* (the SMC's CG_ACLK_CNTL) */
+uint32_t rad_smc_rd(radeon_t* r, uint32_t ix) { (void)r; return ix == 0xC05000DCu ? g_aclk : 0; }
+void rad_smc_wr(radeon_t* r, uint32_t ix, uint32_t v) { (void)r; if (ix == 0xC05000DCu) g_aclk = v; }
 #include "../../gpu/polaris_gfx.c"      /* (polaris_gmc.c: its own object, linked) */
 #include "../../third_party/amdgpu/gmc_8_1_d.h"
 #include "../../third_party/amdgpu/bif_5_0_d.h"
@@ -107,6 +110,11 @@ static uint32_t* host0(uint64_t gpu) {     /* context 0: video memory (MC from 0
 }
 static uint64_t g_fill_far;
 static uint32_t g_hdp_flush, g_hdp_inval, g_tlb_inval, g_vgt_flush, g_ctx_reload, g_pfp_sync, g_fills;
+/* how jobs are framed: waits for the ring's last fence, buffer switches, the
+ * constant engine's memory loaded; what is out of place - a write pointer off
+ * a fetch block, a TLB flush with a job left running or after the HDP's flush */
+static uint32_t g_pipe_sync, g_switch_buf, g_ce_load, g_unpadded, g_misordered, g_synced, g_hdp_open;
+static void saw_tlb_inval(void) { g_tlb_inval++; if (!g_synced || g_hdp_open) g_misordered++; g_synced = 0; }
 /* amdgpu_host: a driver's own jobs - draws (skipped), CP DMA, fences and
  * waits from inside an IB, chained IBs - taken, not checked as the kernel's */
 static int g_lenient;
@@ -172,7 +180,7 @@ static void cp_dma(uint32_t vmid, const uint32_t* b) {
 static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) {
     uint32_t h = p[0];
     if (h == CP_PACKET2) { *used = 1; return; }
-    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { if ((!g_lenient || !depth) && !g_on_compute) g_unknown++; *used = 1; return; }   /* (the ring's filler: never reached; a driver's IB padding) */
+    if (h == PKT3(PACKET3_NOP, 0x3FFF)) { if (!g_lenient && depth) g_unknown++; *used = 1; return; }   /* (a ring's padding, a driver's IB's) */
     if ((h >> 30) != 3) { g_unknown++; *used = 1; return; }
     uint32_t op = (h >> 8) & 0xFF, n = ((h >> 16) & 0x3FFF) + 1;
     const uint32_t* b = p + 1;
@@ -204,8 +212,8 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
         CHECK(dst == 5 || dst == 0);                    /* (memory, or a register: only the ring's) */
         if (dst == 0) {
             CHECK(depth == 0 && n == 4);
-            if (b[1] == mmVM_INVALIDATE_REQUEST) g_tlb_inval++;
-            else if (b[1] == 0xbcc) g_hdp_inval++;       /* (HDP_DEBUG0) */
+            if (b[1] == mmVM_INVALIDATE_REQUEST) saw_tlb_inval();
+            else if (b[1] == 0xbcc) { g_hdp_inval++; g_hdp_open = 0; }   /* (HDP_DEBUG0) */
             else CHECK(0);
             break;
         }
@@ -215,10 +223,18 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
     case PACKET3_WAIT_REG_MEM:
         if (g_lenient && depth) { g_ib_waits++; break; }   /* (everything before it is done: one CP, in order) */
         CHECK(depth == 0 && n == 6);
-        if (b[1] == mmGPU_HDP_FLUSH_REQ) g_hdp_flush++;
+        if ((b[0] >> 4) & 1) {                          /* (memory: the ring's last fence, there already) */
+            uint32_t* f = host((uint64_t)b[1] | (uint64_t)b[2] << 32);
+            CHECK(f && *f == b[3] && b[4] == 0xFFFFFFFFu && (b[0] & 7) == 3 && ((b[0] >> 8) & 1) == !g_on_compute);
+            g_pipe_sync++;
+            g_synced = 1;
+            break;
+        }
+        if (b[1] == mmGPU_HDP_FLUSH_REQ) { g_hdp_flush++; g_hdp_open = 1; }
         else CHECK(b[1] == mmVM_INVALIDATE_REQUEST);
         break;
     case PACKET3_PFP_SYNC_ME: CHECK(!g_on_compute); g_pfp_sync++; break;   /* (the MEC has no PFP) */
+    case 0x8B: CHECK(!g_on_compute && n == 1); if (!depth) g_switch_buf++; break;   /* (SWITCH_BUFFER) */
     case PACKET3_RELEASE_MEM: {                         /* (the compute queue's fences) */
         CHECK(n == 6 && (g_on_compute || g_lenient));
         uint32_t sel = (b[1] >> 29) & 7;
@@ -243,6 +259,7 @@ static void packet(const uint32_t* p, uint32_t* used, int depth, uint32_t vmid) 
         break;
     case PACKET3_CONTEXT_CONTROL:
         if (b[0] & 0x8001) g_ctx_reload++;
+        if (b[0] & 0x10000000) g_ce_load++;
         break;
     case PACKET3_PREAMBLE_CNTL: case PACKET3_CLEAR_STATE: case PACKET3_SET_BASE:
         break;
@@ -327,14 +344,19 @@ static void dma_packet(int e, const uint32_t* p, uint32_t* used, int depth, uint
         *used = 6;
         break;
     case 8:                                                               /* POLL_REGMEM */
-        if ((h >> 26) & 1) { CHECK(b[0] == (uint32_t)mmGPU_HDP_FLUSH_DONE << 2 && b[2] == (e ? 0x800u : 0x400u)); g_hdp_flush++; }
-        else CHECK(b[0] == (uint32_t)mmVM_INVALIDATE_REQUEST << 2 || ((h >> 31) & 1));
+        if ((h >> 26) & 1) { CHECK(b[0] == (uint32_t)mmGPU_HDP_FLUSH_DONE << 2 && b[2] == (e ? 0x800u : 0x400u)); g_hdp_flush++; g_hdp_open = 1; }
+        else if (((h >> 31) & 1) && !depth) {                             /* (memory: the ring's last fence) */
+            uint32_t* f = host((uint64_t)b[0] | (uint64_t)b[1] << 32);
+            CHECK(f && *f == b[2] && b[3] == 0xFFFFFFFFu && ((h >> 28) & 7) == 3);
+            g_pipe_sync++;
+            g_synced = 1;
+        } else CHECK(b[0] == (uint32_t)mmVM_INVALIDATE_REQUEST << 2 || ((h >> 31) & 1));
         *used = 6;
         break;
     case 14:                                                              /* SRBM_WRITE: only the ring's */
         CHECK(depth == 0);
-        if (b[0] == mmVM_INVALIDATE_REQUEST) g_tlb_inval++;
-        else if (b[0] == 0xbcc) g_hdp_inval++;
+        if (b[0] == mmVM_INVALIDATE_REQUEST) saw_tlb_inval();
+        else if (b[0] == 0xbcc) { g_hdp_inval++; g_hdp_open = 0; }
         else CHECK(0);
         *used = 3;
         break;
@@ -430,6 +452,7 @@ void rad_wr(radeon_t* r, uint32_t reg, uint32_t v) {
     uint64_t base = ((uint64_t)g_regs[mmCP_RB0_BASE] | (uint64_t)g_regs[mmCP_RB0_BASE_HI] << 32) << 8;
     uint32_t size_dw = 2u << (g_regs[mmCP_RB0_CNTL] & CP_RB0_CNTL__RB_BUFSZ_MASK);   /* (2^(BUFSZ+1) dwords) */
     uint32_t* ring = host(base);
+    if (v & 0xFF) g_unpadded++;                     /* (the CP fetches 256 dwords at a time) */
     while (ring && g_rptr != v) {
         uint32_t u;
         packet(ring + g_rptr, &u, 0, 0);
@@ -600,7 +623,7 @@ int main(void) {
     CHECK(g_wb[WB_RPTR] == g_wptr && g_regs[mmCP_RB_VMID] == 0 && g_regs[mmCP_MAX_CONTEXT] == 7);
     CHECK(!(g_regs[mmCP_RB_DOORBELL_CONTROL] & CP_RB_DOORBELL_CONTROL__DOORBELL_EN_MASK));
     /* what ran: the clear state (its context registers), the raster configuration, the proofs */
-    CHECK(g_unknown == 0 && g_fault == 0 && g_ctx_regs > 100);
+    CHECK(g_unknown == 0 && g_fault == 0 && g_ctx_regs > 100 && g_unpadded == 0 && g_wptr && !(g_wptr & 0xFF));
     CHECK(g_regs[mmPA_SC_RASTER_CONFIG] == (RB_MAP_PKR0(2) | RB_XSEL2(1) | SE_MAP(2) | SE_XSEL(1) | SE_YSEL(1)));
     CHECK(g_regs[mmSCRATCH_REG0] == 0xDEADBEEF && g_wb[WB_FENCE] == g_seq && g_seq == 2 && g_wb[WB_IB_TEST] == 0xDEADBEEF);
     /* step 5: set up for drawing first - Polaris 10's golden settings, its address
@@ -617,6 +640,10 @@ int main(void) {
     for (int i = 0; i < 32; i++) CHECK(cf->tile_mode[i] == g_regs[mmGB_TILE_MODE0 + i]);
     CHECK(g_regs[mmSQ_CONFIG] == 0x07180000 && g_regs[mmTCP_ADDR_CONFIG] == 0xf7 && g_regs[mmSPI_RESOURCE_RESERVE_EN_CU_1] == 0x00FF7FAF);
     CHECK(g_regs[mmPA_SC_RASTER_CONFIG] == 0x16000012 && g_regs[mmPA_SC_RASTER_CONFIG_1] == 0x2A);   /* (= Linux's golden) */
+    /* the golden values' bits outside their masks (the L2 cache's control), the SMC's ACLK divider,
+     * the memory controller's own golden settings */
+    CHECK(g_regs[mmTCC_CTRL] == 0xF31FFF7F && (g_regs[mmRLC_CGCG_CGLS_CTRL] & 0x0001003C) == 0x0001003C && g_aclk == 0x1FF18);
+    for (int i = 0; i < 4; i++) CHECK(g_regs[mmVM_PRT_APERTURE0_LOW_ADDR + i] == 0x0FFFFFFF);
     CHECK(g_regs[mmSH_MEM_BASES] == 0x2000 && g_regs[mmSRBM_GFX_CNTL] == 0 && (g_regs[mmSH_MEM_CONFIG] >> 3 & 3) == 3);
     /* 1 KiB -> 4 KiB rows; an RX 570: one compute unit and one render backend
      * of each shader engine fused off - the raster configuration steered round them */
@@ -749,11 +776,12 @@ int main(void) {
     CHECK(io(1, IOC(3, 0xBF, struct drm_syncobj_create), &sc) == 0 && sc.handle);
     uint32_t list[4] = { gtt, vis, ibo, fbo };
     uint64_t seq = 0;
-    uint32_t reload0 = g_ctx_reload, tlb0 = g_tlb_inval, hdp0 = g_hdp_flush;
+    uint32_t reload0 = g_ctx_reload, tlb0 = g_tlb_inval, hdp0 = g_hdp_flush, sync0 = g_pipe_sync, sb0 = g_switch_buf;
     CHECK(submit(1, c1, 0x1000000, n, 0, AMDGPU_HW_IP_GFX, list, 4, fbo, sc.handle, &seq) == 0 && seq == g_seq);
     CHECK(pg[4] == 0xCAFE0001 && pv[8] == 0xCAFE0002 && g_vm_faults == 1);
     CHECK(pf[2] == (uint32_t)seq && pf[3] == 0);                          /* (its fence: 64-bit, at offset 8) */
     CHECK(g_ctx_reload == reload0 + 1 && g_tlb_inval == tlb0 + 1 && g_hdp_flush == hdp0 + 1 && g_hdp_inval >= 1 && g_unknown == 0);
+    CHECK(g_pipe_sync == sync0 + 1 && g_switch_buf == sb0 + 3 && g_misordered == 0 && g_unpadded == 0);
     char st[200];
     amd_drm_stats(st, sizeof(st));
     CHECK(strstr(st, "5 buffers") && strstr(st, "1 submissions") && strstr(st, "1 faults"));

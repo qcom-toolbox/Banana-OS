@@ -71,6 +71,20 @@ static void hdp_flush(void) { W(mmHDP_MEM_COHERENCY_FLUSH_CNTL, 1); (void)R(mmHD
 /* context 0's translations forgotten (gmc_v8_0_flush_gpu_tlb, VMID 0) */
 static void tlb_flush(void) { hdp_flush(); W(mmVM_INVALIDATE_REQUEST, 1u << 0); }
 
+/* gmc_v8_0_init_golden_registers: the PRT apertures closed (their low end at
+ * the top), Polaris 10's read arbitration */
+static void golden(void) {
+    if (g_r->family == CHIP_POLARIS10) W(mmMC_ARB_WTM_GRPWT_RD, R(mmMC_ARB_WTM_GRPWT_RD) & ~3u);
+    for (uint32_t i = 0; i < 4; i++)
+        W(mmVM_PRT_APERTURE0_LOW_ADDR + i, (R(mmVM_PRT_APERTURE0_LOW_ADDR + i) & ~0x0FFFFFFFu) | 0x0FFFFFFFu);
+    /* the memory controller's microcode: Linux 4.19 loads its own unless this
+     * reads 0 (gmc_v8_0_polaris_mc_load_microcode). Only said here, for a real
+     * card's log: the video BIOS's runs, the memory at the clock it set */
+    W(mmMC_SEQ_IO_DEBUG_INDEX, 0x9F);
+    uint32_t v = R(mmMC_SEQ_IO_DEBUG_DATA) & 0xF;
+    klog("radeon: Polaris memory controller firmware: the video BIOS's (state %u%s)\n", v, v ? ": Linux would load its own" : "");
+}
+
 /* gmc_v8_0_mc_program, without the SR-IOV and VGA parts (the firmware's
  * screen is kept: its CRTC is not the VGA one) */
 static int mc_program(void) {
@@ -200,6 +214,7 @@ int pol_gmc_init(radeon_t* r, uintptr_t vram_cpu, uint64_t visible, uint64_t tab
     memset(g_dummy, 0, 4096);
     for (uint32_t i = 0; i < GART_PAGES; i++) g_table[i] = ((uint64_t)(uintptr_t)g_dummy & PTE_ADDR) | PTE_VALID | PTE_SYSTEM | PTE_SNOOPED;
     hdp_flush();
+    golden();
     if (mc_program() != 0) return fail("the memory controller stays busy", why, cap);
     gart_enable();
     /* what the card took: the registers as written */

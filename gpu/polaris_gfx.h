@@ -22,7 +22,7 @@ uint32_t pol_gfx_submit(uint32_t vmid, uint64_t ib_va, uint32_t ndw);
  * only then); user_fence, a GPU address in context 0 (0: none), gets uf_value
  * (64-bit) when it is done. Its fence, 0 (not up, a bad IB, the ring stuck) */
 #define POL_MAX_IBS 4
-typedef struct { uint64_t va; uint32_t ndw; uint32_t preamble; } pol_ib_t;
+typedef struct { uint64_t va; uint32_t ndw; uint32_t preamble; } pol_ib_t;   /* (preamble 1, or 2: its context's first) */
 uint32_t pol_gfx_run(uint32_t vmid, uint64_t ctx, const pol_ib_t* ib, uint32_t n, uint64_t user_fence, uint64_t uf_value);
 /* bytes of video memory from MC address mc set to value by the GPU: its fence, 0 */
 uint32_t pol_gfx_fill(uint64_t mc, uint64_t bytes, uint32_t value);

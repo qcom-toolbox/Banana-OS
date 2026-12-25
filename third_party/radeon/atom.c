@@ -691,6 +691,40 @@ static void atom_op_div(atom_exec_context *ctx, int *ptr, int arg)
 	}
 }
 
+/* (Banana OS: atom_op_div32, atom_op_mul32, atom_op_processds and
+ * atom_op_debug's operand from Linux's amdgpu/atom.c, the same file for the
+ * later cards: Polaris BIOSes use them, radeon's interpreter does not know
+ * them) */
+static void atom_op_div32(atom_exec_context *ctx, int *ptr, int arg)
+{
+	uint64_t val64;
+	uint8_t attr = U8((*ptr)++);
+	uint32_t dst, src;
+	SDEBUG("   src1: ");
+	dst = atom_get_dst(ctx, arg, attr, ptr, NULL, 1);
+	SDEBUG("   src2: ");
+	src = atom_get_src(ctx, attr, ptr);
+	if (src != 0) {
+		/* (do_div by hand: no 64-bit division on the 32-bit kernel) */
+		uint64_t rem = 0, quot = 0;
+		int i;
+		val64 = dst;
+		val64 |= ((uint64_t)ctx->ctx->divmul[1]) << 32;
+		for (i = 63; i >= 0; i--) {
+			rem = (rem << 1) | ((val64 >> i) & 1);
+			if (rem >= src) {
+				rem -= src;
+				quot |= 1ULL << i;
+			}
+		}
+		ctx->ctx->divmul[0] = (uint32_t)quot;
+		ctx->ctx->divmul[1] = (uint32_t)(quot >> 32);
+	} else {
+		ctx->ctx->divmul[0] = 0;
+		ctx->ctx->divmul[1] = 0;
+	}
+}
+
 static void atom_op_eot(atom_exec_context *ctx, int *ptr, int arg)
 {
 	/* functionally, a nop */
@@ -792,6 +826,20 @@ static void atom_op_mul(atom_exec_context *ctx, int *ptr, int arg)
 	SDEBUG("   src2: ");
 	src = atom_get_src(ctx, attr, ptr);
 	ctx->ctx->divmul[0] = dst * src;
+}
+
+static void atom_op_mul32(atom_exec_context *ctx, int *ptr, int arg)
+{
+	uint64_t val64;
+	uint8_t attr = U8((*ptr)++);
+	uint32_t dst, src;
+	SDEBUG("   src1: ");
+	dst = atom_get_dst(ctx, arg, attr, ptr, NULL, 1);
+	SDEBUG("   src2: ");
+	src = atom_get_src(ctx, attr, ptr);
+	val64 = (uint64_t)dst * (uint64_t)src;
+	ctx->ctx->divmul[0] = (uint32_t)val64;
+	ctx->ctx->divmul[1] = (uint32_t)(val64 >> 32);
 }
 
 static void atom_op_nop(atom_exec_context *ctx, int *ptr, int arg)
@@ -1028,7 +1076,16 @@ static void atom_op_xor(atom_exec_context *ctx, int *ptr, int arg)
 
 static void atom_op_debug(atom_exec_context *ctx, int *ptr, int arg)
 {
-	pr_info("unimplemented!\n");
+	uint8_t val = U8((*ptr)++);
+	SDEBUG("DEBUG output: 0x%02X\n", val);
+	(void)val;
+}
+
+static void atom_op_processds(atom_exec_context *ctx, int *ptr, int arg)
+{
+	uint16_t val = U16(*ptr);
+	(*ptr) += val + 2;
+	SDEBUG("PROCESSDS output: 0x%02X\n", val);
 }
 
 static struct {
@@ -1157,7 +1214,13 @@ static struct {
 	atom_op_shr, ATOM_ARG_FB}, {
 	atom_op_shr, ATOM_ARG_PLL}, {
 	atom_op_shr, ATOM_ARG_MC}, {
-atom_op_debug, 0},};
+	atom_op_debug, 0}, {
+	atom_op_processds, 0}, {
+	atom_op_mul32, ATOM_ARG_PS}, {
+	atom_op_mul32, ATOM_ARG_WS}, {
+	atom_op_div32, ATOM_ARG_PS}, {
+	atom_op_div32, ATOM_ARG_WS},
+};
 
 static int atom_execute_table_locked(struct atom_context *ctx, int index, uint32_t *params, int params_size)
 {
@@ -1209,7 +1272,15 @@ static int atom_execute_table_locked(struct atom_context *ctx, int index, uint32
 		if (op < ATOM_OP_CNT && op > 0)
 			opcode_table[op].func(&ectx, &ptr,
 					      opcode_table[op].arg);
-		else
+		else if (op) {
+			/* (Banana OS: said and failed - Linux ends the table here
+			 *  as if it had done its work) */
+			DRM_ERROR("atombios: unknown opcode %d in table %04X @ 0x%04X\n",
+				  op, base, ptr - 1);
+			debug_depth--;
+			ret = -EINVAL;
+			goto free;
+		} else
 			break;
 
 		if (op == ATOM_OP_EOT)

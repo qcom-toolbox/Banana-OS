@@ -4,6 +4,18 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **RX 400 / 500 (RX 580): the driver checked line by line against Linux's -
+  still UNTESTED on a card since.** What was wrong:
+  - *The voltages.* The program in the card's BIOS that gives them uses
+    instructions our interpreter did not know: it stopped there without a word,
+    which is what a real RX 580 showed ("42783234 mV"). It knows them now, and
+    says so if it meets another. The result was also read in the wrong unit.
+  - *3D.* The command ring is padded to the blocks the card reads. The second
+    level cache, a clock divider and the memory controller get all the settings
+    Linux gives them. Each job waits for the one before it, and flushes the
+    caches, in Linux's order.
+  - To try it: `gpu experimental on`, restart, `gpu radeon 3d`. If it fails,
+    `gpu radeon dump` saves a report in `~/radeon-report`.
 - **A program that starts others while its threads work no longer corrupts its own
   memory** (64-bit): what a thread wrote during `fork` could be lost, and a thread on
   another processor could go on reading a page as it was before. Such a program

@@ -102,7 +102,7 @@ typedef struct {
 
 typedef struct { int owner; uint32_t handle; uint32_t flags; uint64_t va, off; uint32_t pages; } va_t;
 typedef struct { int owner; pol_vm_t* vm; fset_t last; } space_t;
-typedef struct { int owner; fset_t last; uint64_t id; } ctx_t;
+typedef struct { int owner; fset_t last; uint64_t id; int preamble; } ctx_t;   /* (preamble: it has sent one) */
 typedef struct { int owner; uint32_t n; uint32_t* h; } list_t;
 typedef struct { int owner; int ring; uint32_t seq; int signaled; } sync_t;
 
@@ -558,7 +558,8 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
                 !c.ib_bytes || (c.ib_bytes & 3) || c.ib_bytes / 4 > 0xFFFFF || (c.va_start & 3) ||
                 (rg >= POL_RING_SDMA0 && (c.va_start & 31))) { r = -E_INVAL; break; }   /* (SDMA: 32-byte aligned) */
             ring = rg;
-            ib[nib++] = (pol_ib_t){ c.va_start, c.ib_bytes / 4, rg == POL_RING_GFX && (c.flags & AMDGPU_IB_FLAG_PREAMBLE) != 0 };
+            ib[nib++] = (pol_ib_t){ c.va_start, c.ib_bytes / 4,
+                                     rg != POL_RING_GFX || !(c.flags & AMDGPU_IB_FLAG_PREAMBLE) ? 0u : ctx->preamble ? 1u : 2u };
             break; }
         case AMDGPU_CHUNK_ID_FENCE: {
             struct drm_amdgpu_cs_chunk_fence f;
@@ -651,6 +652,7 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
         uint32_t seq = pol_ring_run(ring, pol_vm_id(s->vm), ctx->id, ib, nib, uf_gpu, next);
         if (!seq) { r = -E_IO; g_rejected++; }
         else {
+            for (uint32_t k = 0; k < nib; k++) if (ib[k].preamble) ctx->preamble = 1;
             for (uint32_t k = 0; k < nbo; k++) fset_put(&g_obj[bos[k] - 1].last, ring, seq);
             if (!have_list)                                  /* (no list: everything it has) */
                 for (uint32_t k = 0; k < g_nobj; k++) if (g_obj[k].owner == owner) fset_put(&g_obj[k].last, ring, seq);
@@ -899,7 +901,7 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
         switch (in.op) {
         case AMDGPU_CTX_OP_ALLOC_CTX:
             for (int i = 0; i < CTX_MAX; i++)
-                if (!g_ctx[i].owner) { g_ctx[i] = (ctx_t){ owner, { { 0 } }, ++g_ctx_ids }; c->out.alloc.ctx_id = (uint32_t)i + 1; return 0; }
+                if (!g_ctx[i].owner) { g_ctx[i] = (ctx_t){ owner, { { 0 } }, ++g_ctx_ids, 0 }; c->out.alloc.ctx_id = (uint32_t)i + 1; return 0; }
             return -E_NOMEM;
         case AMDGPU_CTX_OP_FREE_CTX: {
             ctx_t* x = ctx_get(owner, in.ctx_id);
