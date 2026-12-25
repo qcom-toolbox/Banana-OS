@@ -127,7 +127,8 @@ typedef struct {
     uint8_t*  kstack;          /* 64-bit: its system calls' stack (kstack_new) */
     uintptr_t saved_sp;        /* app_enter(): where app_leave() returns to */
     int       running;         /* in app code (between app_enter() and its return) */
-    int       done;
+    volatile int done;
+    int       joiner;          /* 1 + the task asleep in thread_join until it is done, or 0 */
     int       ret;
     sigstate_t sig;            /* its mask, signals sent to it, its alternate stack */
 } athread_t;
@@ -570,7 +571,7 @@ int app_vm_fault(uintptr_t addr, uint32_t err, int from_user, int ints_on) {
     /* (it gives up - out of memory - only once 400 rounds in a row freed nothing) */
     for (int idle = 0; idle < 400; ) {
         uint32_t idx = 0;
-        int r = uvm_fault(p->us, p->mem, addr, err, &idx);
+        int r = uvm_fault(p->us, p->mem, addr, err | (from_user || ints_on ? 0 : UVM_NOWAIT), &idx);
         if(r==4 && p->web_restricted){
             if(cpu_id()!=0){
                 if(!from_user)return 0;
@@ -4094,7 +4095,9 @@ static void thread_entry(void) {
     __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
     t->done = 1;
     int gone = t->detached;                 /* nobody will join it: its record goes now */
+    int joiner = t->joiner;
     __asm__ volatile("push %0; popf" :: "r"(f) : "memory", "cc");
+    if (joiner) task_wake(joiner - 1);
     if (gone) { thread_free(p, t); t->used = 0; }
 }
 
@@ -4793,8 +4796,9 @@ static int a_thread_join(int id) {
     athread_t* t = &p->threads[id - 1];
     if (!t->used || t == cur_thread(p)) return -1;
     while (!t->done) {
-        breathe(p, 1);
-        task_sleep_ms(1);
+        breathe(p, 0);
+        t->joiner = task_current_pid() + 1;
+        task_sleep_if(&t->done, 0, 10);                 /* (woken as it ends: thread_entry) */
     }
     int r = t->ret;
     thread_free(p, t);

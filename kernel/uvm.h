@@ -59,7 +59,9 @@ int       uvm_peek(uspace_t* us, uintptr_t va, void* out, uint32_t n);
  * page is in the swap area on the disk (*on_disk: its kernel/zswap.c entry,
  * to read in where the fault may wait - then this again); 3 if there was no
  * memory for the page (on_disk given: make some, then this again);
- * 4: hard restricted memory quota, 0 otherwise */
+ * 4: hard restricted memory quota, 0 otherwise. err with UVM_NOWAIT: a fault
+ * of the kernel's with interrupts off, which waits for no other core */
+#define UVM_NOWAIT 0x80000000u
 int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* on_disk);
 /* maps n given pages - not the app's memory: a GPU buffer's (gpu/gpu_gem.c)
  * - at a free place of the region: the address, or 0. They are never

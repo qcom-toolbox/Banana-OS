@@ -34,6 +34,9 @@
  *                          first core per second (/proc/stat); with "join"
  *                          the main thread waits for them for ever (Ctrl+C)
  *   systest affinity       a thread allowed one core at a time: it stays there
+ *   systest forkrace [N]   forks N times (100) while other threads read, write
+ *                          and allocate: every thread sees what the others
+ *                          wrote, no write is lost, no child waits for ever
  *   systest fsstat [MS]    a thread per core lists a folder and looks up its
  *                          files for MS ms (2000): lookups a second
  *   systest fdcalls [MS]   a thread per core: sigaction, pipe, write, fd_info,
@@ -60,6 +63,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 static unsigned xs(unsigned* x) {
     *x ^= *x << 13; *x ^= *x >> 17; *x ^= *x << 5;
@@ -1802,6 +1807,107 @@ static int t_fdrace(int ms) {
     return leak || !made || !looks;
 }
 
+/* forkrace: what fork() shares is copied at the next write - by one thread,
+ * while others use the page on other cores. (They went on reading the old
+ * page; and what they wrote while fork() was at work could be lost.) */
+#ifdef __x86_64__
+#define FK_PAGES 64
+#define FK_THR   3
+static volatile unsigned g_fk_x[1024] __attribute__((aligned(4096)));
+static volatile unsigned* g_fk_y;                /* (a page fork() copies for nobody) */
+static volatile unsigned g_fk_mem[FK_PAGES][1024] __attribute__((aligned(4096)));
+static volatile int g_fk_stop, g_fk_lost, g_fk_old;
+
+static int fk_reader(void* arg) {
+    (void)arg;
+    while (!g_fk_stop) {
+        unsigned y = g_fk_y[0], x = g_fk_x[0];   /* (x is written first) */
+        if ((int)(x - y) < 0) g_fk_old++;
+        g_fk_y[16] = y;
+    }
+    return 0;
+}
+
+static int fk_writer(void* arg) {
+    int me = (int)(long)arg * 64;
+    unsigned last[FK_PAGES] = { 0 };
+    for (unsigned n = 1; !g_fk_stop; n++)
+        for (int p = 0; p < FK_PAGES; p++) {
+            if (g_fk_mem[p][me] != last[p]) __atomic_fetch_add(&g_fk_lost, 1, __ATOMIC_RELAXED);
+            g_fk_mem[p][me] = last[p] = n;
+        }
+    return 0;
+}
+
+static int fk_alloc(void* arg) {
+    void* live[64] = { 0 };
+    unsigned x = 99u + (unsigned)(long)arg;
+    while (!g_fk_stop) {
+        unsigned k = xs(&x) % 64;
+        free(live[k]);
+        live[k] = malloc(16 + xs(&x) % 40000);
+        if (live[k]) *(char*)live[k] = 1;
+    }
+    for (int k = 0; k < 64; k++) free(live[k]);
+    return 0;
+}
+
+static int t_forkrace(int n) {
+    int ids[FK_THR], hung = 0, bad = 0, st;
+    unsigned t0 = banana_ticks();
+    /* a child that keeps the pages shared, a write, and a thread that waits to see it */
+    g_fk_y = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if ((void*)g_fk_y == MAP_FAILED) { printf("forkrace: no shared page\n"); return 1; }
+    g_fk_stop = 0;
+    ids[0] = banana_thread(fk_reader, 0);
+    for (int i = 1; i <= n; i++) {
+        int kid = fork();
+        if (!kid) for (;;) banana_sleep(1000);
+        if (kid < 0) { bad++; break; }
+        g_fk_x[0] = (unsigned)i;
+        g_fk_y[0] = (unsigned)i;
+        unsigned w = banana_ticks();
+        while (g_fk_y[16] != (unsigned)i && banana_ticks() - w < 500) { }
+        kill(kid, SIGKILL);
+        waitpid(kid, &st, 0);
+    }
+    g_fk_stop = 1;
+    if (ids[0] > 0) banana_join(ids[0]);
+    /* threads that write all the time */
+    g_fk_stop = 0;
+    for (int k = 0; k < FK_THR; k++) ids[k] = banana_thread(fk_writer, (void*)(long)k);
+    for (int i = 0; i < n; i++) {
+        int kid = fork();
+        if (!kid) { banana_sleep(1); _exit(0); }
+        if (kid < 0) { bad++; break; }
+        waitpid(kid, &st, 0);
+    }
+    g_fk_stop = 1;
+    for (int k = 0; k < FK_THR; k++) if (ids[k] > 0) banana_join(ids[k]);
+    /* threads that allocate all the time: the child can, too */
+    g_fk_stop = 0;
+    for (int k = 0; k < FK_THR; k++) ids[k] = banana_thread(fk_alloc, (void*)(long)k);
+    for (int i = 0; i < n && !hung; i++) {
+        int kid = fork();
+        if (!kid) {
+            for (int k = 0; k < 60; k++) { void* p = malloc(16 + (size_t)k * 600); if (!p) _exit(2); free(p); }
+            _exit(0);
+        }
+        if (kid < 0) { bad++; break; }
+        unsigned w = banana_ticks();
+        int got;
+        while (!(got = waitpid(kid, &st, WNOHANG)) && banana_ticks() - w < 10000) banana_sleep(1);
+        if (!got) { hung++; kill(kid, SIGKILL); waitpid(kid, &st, 0); }
+        else if (st) bad++;
+    }
+    g_fk_stop = 1;
+    for (int k = 0; k < FK_THR; k++) if (ids[k] > 0) banana_join(ids[k]);
+    printf("forkrace: %d forks with threads at work, %u ms: %d times an old page read, %d writes lost, %d children hung, %d failed\n",
+           3 * n, banana_ticks() - t0, g_fk_old, g_fk_lost, hung, bad);
+    return g_fk_old || g_fk_lost || hung || bad;
+}
+#endif
+
 int main(int argc, char** argv) {
     const char* m = argc > 1 ? argv[1] : "";
     int a = argc > 2 ? atoi(argv[2]) : 0;
@@ -1846,6 +1952,9 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "pipe")) return t_pipe(a > 0 ? a : 32);
     if (!strcmp(m, "pipes")) return t_pipes(a > 0 ? a : 2, argc > 3 && atoi(argv[3]) > 0 ? atoi(argv[3]) : 16);
     if (!strcmp(m, "affinity")) return t_affinity();
+#ifdef __x86_64__
+    if (!strcmp(m, "forkrace")) return t_forkrace(a > 0 ? a : 100);
+#endif
     if (!strcmp(m, "fsstat")) return t_fsstat(a > 0 ? a : 2000);
     if (!strcmp(m, "fdcalls")) return t_fdcalls(a > 0 ? a : 2000);
     if (!strcmp(m, "fdrace")) return t_fdrace(a > 0 ? a : 5000);
@@ -1855,7 +1964,7 @@ int main(int argc, char** argv) {
     if (!strcmp(m, "fetch") && argc > 3) return t_fetch(argv[2], atoi(argv[3]), argc > 4 && atoi(argv[4]) > 0 ? atoi(argv[4]) : 16);
     if (!strcmp(m, "wakelat")) return t_wakelat(a > 0 ? a : 2000, argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(m, "spin")) return t_spin(a > 0 ? a : 2000, argc > 3 && !strcmp(argv[3], "join"));
-    printf("usage: systest ring | parks [SECS [WAITERS [HOGS]]] | httpget URL [THREADS [ROUNDS]] | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | fsstat [MS] | fdcalls [MS] | fdrace [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
+    printf("usage: systest ring | parks [SECS [WAITERS [HOGS]]] | httpget URL [THREADS [ROUNDS]] | kread | kptr | mem N [high] | threads N | files N | cores | clock | suspend PATH | idle MS | swap N MS | malloc | avx | syscall | tlb | pool | pipe [MIB] | pipes [N [MIB]] | spin [MS [join]] | affinity | forkrace [N] | fsstat [MS] | fdcalls [MS] | fdrace [MS] | calls [MS] | smt [MS] | tcp [MIB] | fetch IP PORT [MIB] | wakelat [N [BUSY]] | hogN TEST...\n"
            "(the app half of the shell's `selftest`)\n");
     return 1;
 }

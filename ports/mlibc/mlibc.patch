@@ -1355,7 +1355,7 @@ index 219158e..b05ac8d 100644
  			errno = ENOMEM;
  			return -1;
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
-index d9fa169..82d34e9 100644
+index d9fa169..3e42f0b 100644
 --- a/options/ansi/generic/stdlib.cpp
 +++ b/options/ansi/generic/stdlib.cpp
 @@ -1,3 +1,4 @@
@@ -1363,7 +1363,15 @@ index d9fa169..82d34e9 100644
  #include <utility>
  #include <errno.h>
  #include <stdint.h>
-@@ -140,6 +141,8 @@ void *aligned_alloc(size_t alignment, size_t size) {
+@@ -17,6 +18,7 @@
+ 
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
++#include <mlibc/kept-blocks.hpp>
+ #include <mlibc/charcode.hpp>
+ #include <mlibc/strtofp.hpp>
+ #include <mlibc/strtol.hpp>
+@@ -140,6 +142,8 @@ void *aligned_alloc(size_t alignment, size_t size) {
  	return ptr;
  
  }
@@ -1372,7 +1380,7 @@ index d9fa169..82d34e9 100644
  void *calloc(size_t count, size_t size) {
  	// we want to ensure that count*size > SIZE_MAX doesn't happen
  	// to prevent overflowing, we divide both sides of the inequality by size and check with that
-@@ -148,10 +151,17 @@ void *calloc(size_t count, size_t size) {
+@@ -148,10 +152,17 @@ void *calloc(size_t count, size_t size) {
  		return nullptr;
  	}
  
@@ -1391,7 +1399,7 @@ index d9fa169..82d34e9 100644
  	memset(ptr, 0, count * size);
  	return ptr;
  }
-@@ -316,9 +326,25 @@ int system(const char *command) {
+@@ -316,9 +327,25 @@ int system(const char *command) {
  	return status;
  }
  
@@ -1420,7 +1428,7 @@ index d9fa169..82d34e9 100644
  }
  
  void *bsearch(const void *key, const void *base, size_t count, size_t size,
-@@ -450,13 +476,16 @@ int mblen(const char *mbs, size_t mb_limit) {
+@@ -450,13 +477,16 @@ int mblen(const char *mbs, size_t mb_limit) {
  		return cc->has_shift_states;
  	}
  
@@ -1441,7 +1449,7 @@ index d9fa169..82d34e9 100644
  		errno = EILSEQ;
  		return -1;
  	}
-@@ -482,8 +511,10 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+@@ -482,8 +512,10 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
  			mlibc::code_seq<const char> nseq{mb, mb + frg::min(max_size, MB_CUR_MAX)};
  			auto e = cc->decode_wtranscode(nseq, wseq, mbtowc_state);
  			switch(e) {
@@ -1453,7 +1461,7 @@ index d9fa169..82d34e9 100644
  				case mlibc::transcode_status::input_exhausted:
  				case mlibc::transcode_status::output_exhausted:
  				case mlibc::transcode_status::null_terminator: {
-@@ -503,7 +534,7 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
+@@ -503,7 +535,7 @@ int mbtowc(wchar_t *__restrict wc, const char *__restrict mb, size_t max_size) {
  			return 0; // When mbs is a null byte, return 0
  		}
  	} else {
@@ -1462,7 +1470,7 @@ index d9fa169..82d34e9 100644
  		return cc->has_shift_states;
  	}
  }
-@@ -553,6 +584,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
+@@ -553,6 +585,12 @@ size_t wcstombs(char *__restrict mb_string, const wchar_t *__restrict wc_string,
  	return wcsrtombs(mb_string, &wcs, max_size, nullptr);
  }
  
@@ -1475,25 +1483,27 @@ index d9fa169..82d34e9 100644
  void free(void *ptr) {
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc) {
-@@ -561,11 +598,17 @@ void free(void *ptr) {
+@@ -561,11 +599,17 @@ void free(void *ptr) {
  		if((uintptr_t)ptr & 1)
  			mlibc::infoLogger() << __builtin_return_address(0) << frg::endlog;
  	}
+-	getAllocator().free(ptr);
 +	if (ptr && __mlibc_system_block(ptr)) {
 +		__mlibc_system_realloc(ptr, 0);
 +		return;
 +	}
- 	getAllocator().free(ptr);
++	mlibc::free_block(ptr);
  }
  
  void *malloc(size_t size) {
- 	auto nptr = getAllocator().allocate(size);
+-	auto nptr = getAllocator().allocate(size);
++	auto nptr = mlibc::allocate_block(size);
 +	if(!nptr) [[unlikely]]
 +		errno = ENOMEM;
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc)
  		mlibc::infoLogger() << "mlibc (PID ?): malloc() returns "
-@@ -573,8 +616,13 @@ void *malloc(size_t size) {
+@@ -573,8 +617,13 @@ void *malloc(size_t size) {
  	return nptr;
  }
  
@@ -1502,18 +1512,18 @@ index d9fa169..82d34e9 100644
  void *realloc(void *ptr, size_t size) {
 -	auto nptr = getAllocator().reallocate(ptr, size);
 +	auto nptr = ptr && __mlibc_system_block(ptr) ? __mlibc_system_realloc(ptr, size)
-+			: getAllocator().reallocate(ptr, size);
++			: mlibc::reallocate_block(ptr, size);
 +	if(!nptr && size) [[unlikely]]
 +		errno = ENOMEM;
  	// TODO: Print PID only if POSIX option is enabled.
  	if (mlibc::globalConfig().debugMalloc)
  		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
-@@ -587,11 +635,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
+@@ -587,11 +636,9 @@ int posix_memalign(void **out, size_t align, size_t size) {
  		return EINVAL;
  	if(align & (align - 1)) // Make sure that align is a power of two.
  		return EINVAL;
 -	auto p = getAllocator().allocate(frg::max(align, size));
-+	auto p = getAllocator().allocate_aligned(size, align);
++	auto p = mlibc::allocate_aligned_block(size, align);
  	if(!p)
  		return ENOMEM;
 -	// Hope that the alignment was respected. This works on the current allocator.
@@ -3407,10 +3417,69 @@ index 14aa38e..cc36a1b 100644
  #define ADJ_FREQUENCY 0x0002
  #define ADJ_MAXERROR 0x0004
 diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
-index f5e4d53..f325444 100644
+index f5e4d53..fab0448 100644
 --- a/options/internal/generic/allocator.cpp
 +++ b/options/internal/generic/allocator.cpp
-@@ -34,7 +34,10 @@ MemoryAllocator &getAllocator() {
+@@ -5,6 +5,7 @@
+ #include <frg/eternal.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
++#include <mlibc/kept-blocks.hpp>
+ #include <internal-config.h>
+ 
+ #if !MLIBC_DEBUG_ALLOCATOR
+@@ -28,13 +29,61 @@ MemoryAllocator &getAllocator() {
+ 	return global_allocator_package.get().singleton;
+ }
+ 
++// --------------------------------------------------------
++// Banana OS: the blocks each thread keeps (kept-blocks.hpp)
++// --------------------------------------------------------
++
++namespace mlibc {
++
++void *refill_kept_blocks(Tcb *tcb, int bucket) {
++	unsigned int num = kept_count_max(bucket) / 2;
++	auto block = getAllocator().allocate_batch(bucket, num);
++	if (!block)
++		return nullptr;
++	auto &kept = tcb->keptBlocks[bucket];
++	kept.first = *static_cast<void **>(block);
++	kept.count = num - 1;
++	return block;
++}
++
++void trim_kept_blocks(Tcb *tcb, int bucket) {
++	auto &kept = tcb->keptBlocks[bucket];
++	unsigned int keep = kept_count_max(bucket) / 2;
++	auto last = static_cast<void **>(kept.first);
++	for (unsigned int i = 1; i < keep; i++)
++		last = static_cast<void **>(*last);
++	void *rest = *last;
++	*last = nullptr;
++	kept.count = keep;
++	getAllocator().free_batch(bucket, rest);
++}
++
++void give_kept_blocks() {
++	auto tcb = get_current_tcb();
++	tcb->keepsBlocks = false;
++	for (int bucket = 0; bucket < BlockSizes::num_buckets; bucket++) {
++		auto &kept = tcb->keptBlocks[bucket];
++		if (!kept.first)
++			continue;
++		void *list = kept.first;
++		kept.first = nullptr;
++		kept.count = 0;
++		getAllocator().free_batch(bucket, list);
++	}
++}
++
++} // namespace mlibc
++
+ // --------------------------------------------------------
+ // VirtualAllocator
+ // --------------------------------------------------------
  
  uintptr_t VirtualAllocator::map(size_t length) {
  	void *ptr;
@@ -3422,6 +3491,13 @@ index f5e4d53..f325444 100644
  	return (uintptr_t)ptr;
  }
  
+@@ -211,4 +260,6 @@ MemoryAllocator &getAllocator() {
+ 	return global_debug_allocator.get();
+ }
+ 
++void mlibc::give_kept_blocks() { }
++
+ #endif /* !MLIBC_DEBUG_ALLOCATOR */
 diff --git a/options/internal/generic/charcode.cpp b/options/internal/generic/charcode.cpp
 index ef815a4..832d669 100644
 --- a/options/internal/generic/charcode.cpp
@@ -4510,10 +4586,18 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..8b4ddc6 100644
+index 868c54f..3e42cdd 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
-@@ -13,9 +13,32 @@
+@@ -5,6 +5,7 @@
+ #include <frg/mutex.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
++#include <mlibc/kept-blocks.hpp>
+ #include <mlibc/debug.hpp>
+ #include <mlibc/lock.hpp>
+ #include <mlibc/threads.hpp>
+@@ -13,9 +14,32 @@
  #include <stdlib.h>
  
  extern "C" Tcb *__rtld_allocateTcb();
@@ -4546,7 +4630,7 @@ index 868c54f..8b4ddc6 100644
  struct key_global_info {
  	bool in_use;
  
-@@ -96,6 +119,7 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
+@@ -96,6 +120,7 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
  }
  
  int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int) {
@@ -4554,7 +4638,7 @@ index 868c54f..8b4ddc6 100644
  	auto new_tcb = __rtld_allocateTcb();
  	pid_t tid;
  	struct __mlibc_threadattr attr = {};
-@@ -117,8 +141,11 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+@@ -117,8 +142,11 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
  	}
  	int ret = sysdep_or_panic<PrepareStack>(&stack, entry,
  			user_arg, new_tcb, &attr.__stacksize, &attr.__guardsize, &new_tcb->stackAddr);
@@ -4567,7 +4651,7 @@ index 868c54f..8b4ddc6 100644
  
  	if (!IsImplemented<Clone>) {
  		MLIBC_MISSING_SYSDEP();
-@@ -129,11 +156,23 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+@@ -129,11 +157,23 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
  	new_tcb->returnValueType = (returns_int) ? TcbThreadReturnValue::Integer : TcbThreadReturnValue::Pointer;
  	new_tcb->isJoinable = (attr.__detachstate == __MLIBC_THREAD_CREATE_JOINABLE);
  	__atomic_store_n(&new_tcb->cancelBits, 0, __ATOMIC_RELAXED);
@@ -4592,7 +4676,7 @@ index 868c54f..8b4ddc6 100644
  
  	return 0;
  }
-@@ -161,7 +200,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+@@ -161,7 +201,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
  	else if(ret && tcb->returnValueType == TcbThreadReturnValue::Integer)
  		*reinterpret_cast<int *>(ret) = tcb->returnValue.integer;
  
@@ -4608,7 +4692,7 @@ index 868c54f..8b4ddc6 100644
  
  	return 0;
  }
-@@ -171,11 +217,189 @@ int thread_detach(struct __mlibc_thread_data *thread) {
+@@ -171,11 +218,189 @@ int thread_detach(struct __mlibc_thread_data *thread) {
  	if (!__atomic_load_n(&tcb->isJoinable, __ATOMIC_RELAXED))
  		return EINVAL;
  
@@ -4801,11 +4885,12 @@ index 868c54f..8b4ddc6 100644
  	return 0;
  }
  
-@@ -219,13 +443,17 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+@@ -219,13 +444,18 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
  		}
  	}
  
 +	robust_exit();
++	give_kept_blocks();
 +
  	self->returnValue = ret_val;
  
@@ -4821,7 +4906,7 @@ index 868c54f..8b4ddc6 100644
  	// TODO: do exit(0) when we're the only thread instead
  	mlibc::do_exit();
  }
-@@ -250,8 +478,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+@@ -250,8 +480,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  	if (pshared == __MLIBC_THREAD_PROCESS_SHARED)
  		mutex->__mlibc_flags |= __mlibc_mutex::mutexShared;
  
@@ -4832,7 +4917,7 @@ index 868c54f..8b4ddc6 100644
  
  	if(protocol != __MLIBC_THREAD_PRIO_NONE)
  		infoLogger() << "mlibc: mutex priority " << protocol << " is not implemented" << frg::endlog;
-@@ -260,18 +488,26 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+@@ -260,18 +490,26 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  }
  
  int thread_mutex_destroy(struct __mlibc_mutex *mutex) {
@@ -4862,7 +4947,7 @@ index 868c54f..8b4ddc6 100644
  				__ensure(!mutex->__mlibc_recursion);
  				mutex->__mlibc_recursion = 1;
  				return 0;
-@@ -332,6 +568,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+@@ -332,6 +570,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
@@ -4872,7 +4957,7 @@ index 868c54f..8b4ddc6 100644
  	unsigned int this_tid = mlibc::this_tid();
  	unsigned int expected = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
  	if(!expected) {
-@@ -357,6 +596,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
+@@ -357,6 +598,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
@@ -4889,7 +4974,7 @@ index 868c54f..8b4ddc6 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
-@@ -414,12 +663,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
+@@ -414,12 +665,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
  	return 0;
  }
  
@@ -4920,7 +5005,7 @@ index 868c54f..8b4ddc6 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, false); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -427,7 +692,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
+@@ -427,7 +694,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
  }
  
  int thread_cond_broadcast(struct __mlibc_cond *cond) {
@@ -4931,7 +5016,7 @@ index 868c54f..8b4ddc6 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, true); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -442,10 +709,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -442,10 +711,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second))
  		return EINVAL;
  
@@ -4956,7 +5041,7 @@ index 868c54f..8b4ddc6 100644
  		if (thread_mutex_unlock(mutex))
  			__ensure(!"Failed to unlock the mutex");
  
-@@ -455,13 +735,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -455,13 +737,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			// pthread_cond_timedwait accepts an *absolute time*.
  			struct timespec timeout;
  			if (!mlibc::time_absolute_to_relative(clockid, abstime, &timeout)) {
@@ -4976,7 +5061,7 @@ index 868c54f..8b4ddc6 100644
  			}
  
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, &timeout);
-@@ -469,8 +749,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -469,8 +751,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, nullptr);
  		}
  
@@ -4993,7 +5078,7 @@ index 868c54f..8b4ddc6 100644
  
  		// There are four cases to handle:
  		//   1. e == 0: this indicates a (potentially spurious) wakeup. The value of
-@@ -482,11 +768,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -482,11 +770,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  		//      to match other libcs.
  		//   4. e == ETIMEDOUT: this should only happen if abstime is set.
  		if (e == 0) {
@@ -5007,7 +5092,7 @@ index 868c54f..8b4ddc6 100644
  			return 0;
  		} else if (e == EINTR) {
  			mlibc::thread_testcancel();
-@@ -514,8 +799,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
+@@ -514,8 +801,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
  	if (key == PTHREAD_KEYS_MAX)
  		return EAGAIN;
  
@@ -5017,7 +5102,7 @@ index 868c54f..8b4ddc6 100644
  
  	*out = key;
  
-@@ -528,23 +813,26 @@ int thread_key_delete(__mlibc_uintptr key) {
+@@ -528,23 +815,26 @@ int thread_key_delete(__mlibc_uintptr key) {
  	if (key >= PTHREAD_KEYS_MAX || !key_globals_[key].in_use)
  		return EINVAL;
  
@@ -5050,7 +5135,7 @@ index 868c54f..8b4ddc6 100644
  	}
  
  	return (*self->localKeys)[key].value;
-@@ -552,13 +840,12 @@ void *thread_key_get(__mlibc_uintptr key) {
+@@ -552,13 +842,12 @@ void *thread_key_get(__mlibc_uintptr key) {
  
  int thread_key_set(__mlibc_uintptr key, const void *value) {
  	auto self = mlibc::get_current_tcb();
@@ -5896,6 +5981,140 @@ index 0000000..3abddda
 +} // namespace mlibc::fp
 +
 +#endif // MLIBC_FP_DECIMAL_HPP
+diff --git a/options/internal/include/mlibc/kept-blocks.hpp b/options/internal/include/mlibc/kept-blocks.hpp
+new file mode 100644
+index 0000000..a47f85e
+--- /dev/null
++++ b/options/internal/include/mlibc/kept-blocks.hpp
+@@ -0,0 +1,113 @@
++#ifndef MLIBC_KEPT_BLOCKS_HPP
++#define MLIBC_KEPT_BLOCKS_HPP
++
++// Banana OS: malloc() and free() with a few free blocks of each size kept by
++// every thread (in its Tcb). Without them each call takes the lock its size
++// has, and threads that allocate at the same time wait for each other in the
++// system. Blocks come from the allocator and go back to it several at a time.
++
++#include <string.h>
++
++#include <mlibc/allocator.hpp>
++#include <mlibc/tcb.hpp>
++#include <mlibc/thread.hpp>
++
++namespace mlibc {
++
++// all of this thread's go back: it ends (allocator.cpp)
++void give_kept_blocks();
++
++#if !MLIBC_DEBUG_ALLOCATOR
++
++using BlockSizes = frg::slab_policy_traits<VirtualAllocator>;
++
++inline constexpr size_t kept_size_max = BlockSizes::max_bucket_size;
++
++static_assert(sizeof(Tcb::keptBlocks) / sizeof(Tcb::KeptBlocks) == BlockSizes::num_buckets);
++
++// how many of a size: 16 KiB of them, but 2 at least and 64 at most
++constexpr unsigned int kept_count_max(int bucket) {
++	size_t n = 16384 / BlockSizes::bucket_to_size(bucket);
++	return n < 2 ? 2 : n > 64 ? 64 : n;
++}
++
++// (allocator.cpp) a block, and some more to keep
++void *refill_kept_blocks(Tcb *tcb, int bucket);
++// (allocator.cpp) the older half goes back
++void trim_kept_blocks(Tcb *tcb, int bucket);
++
++// this thread's Tcb if it keeps blocks, or nullptr
++inline Tcb *keeping_tcb() {
++	if (!tcb_available_flag) [[unlikely]]
++		return nullptr;
++	auto tcb = get_current_tcb();
++	return tcb->keepsBlocks ? tcb : nullptr;
++}
++
++inline void *allocate_block(size_t size) {
++	if (size <= kept_size_max) [[likely]] {
++		if (auto tcb = keeping_tcb()) [[likely]] {
++			int bucket = BlockSizes::size_to_bucket(size ? size : 1);
++			auto &kept = tcb->keptBlocks[bucket];
++			void *block = kept.first;
++			if (!block) [[unlikely]]
++				return refill_kept_blocks(tcb, bucket);
++			kept.first = *static_cast<void **>(block);
++			kept.count--;
++			return block;
++		}
++	}
++	return getAllocator().allocate(size);
++}
++
++inline void free_block(void *block) {
++	if (!block)
++		return;
++	if (int bucket = MemoryAllocator::bucket_of(block); bucket >= 0) {
++		if (auto tcb = keeping_tcb()) [[likely]] {
++			auto &kept = tcb->keptBlocks[bucket];
++			__ensure(kept.first != block && "free(): the block is free already");
++			*static_cast<void **>(block) = kept.first;
++			kept.first = block;
++			if (++kept.count > kept_count_max(bucket)) [[unlikely]]
++				trim_kept_blocks(tcb, bucket);
++			return;
++		}
++	}
++	getAllocator().free(block);
++}
++
++inline void *reallocate_block(void *block, size_t size) {
++	if (!block)
++		return allocate_block(size);
++	if (!size) {
++		free_block(block);
++		return nullptr;
++	}
++	size_t have = getAllocator().get_size(block);
++	if (size > have && (size > kept_size_max || have > kept_size_max))
++		return getAllocator().reallocate(block, size);
++	// it fits, and is not much too big for it: it stays
++	if (size <= have && (size > have / 2 || have <= 64))
++		return block;
++	void *moved = allocate_block(size);
++	if (!moved)
++		return size <= have ? block : nullptr;
++	memcpy(moved, block, size < have ? size : have);
++	free_block(block);
++	return moved;
++}
++
++inline void *allocate_aligned_block(size_t size, size_t align) {
++	// (the small sizes are powers of two, and a block is at a multiple of its size)
++	size_t need = size > align ? size : align;
++	if (need <= kept_size_max)
++		return allocate_block(need);
++	return getAllocator().allocate_aligned(size, align);
++}
++
++#endif // !MLIBC_DEBUG_ALLOCATOR
++
++} // namespace mlibc
++
++#endif // MLIBC_KEPT_BLOCKS_HPP
+diff --git a/options/internal/include/mlibc/lock.hpp b/options/internal/include/mlibc/lock.hpp
+index ab44667..d349706 100644
+--- a/options/internal/include/mlibc/lock.hpp
++++ b/options/internal/include/mlibc/lock.hpp
+@@ -71,6 +71,10 @@ struct alignas(4) FutexLockImpl {
+ 		}
+ 	}
+ 
++	bool held_by_this_thread() {
++		return (__atomic_load_n(&_state, __ATOMIC_RELAXED) & ownerMask) == mlibc::this_tid();
++	}
++
+ 	bool try_lock() {
+ 		unsigned int this_tid = mlibc::this_tid();
+ 		unsigned int expected = __atomic_load_n(&_state, __ATOMIC_RELAXED);
 diff --git a/options/internal/include/mlibc/scanf.hpp b/options/internal/include/mlibc/scanf.hpp
 new file mode 100644
 index 0000000..6bceb4b
@@ -6765,10 +6984,10 @@ index 6630cd5..9df1da0 100644
  struct GetPriority {};
  // int sys_setpriority(int which, id_t who, int prio);
 diff --git a/options/internal/include/mlibc/tcb.hpp b/options/internal/include/mlibc/tcb.hpp
-index 67dcd1a..6419e3d 100644
+index 67dcd1a..0671275 100644
 --- a/options/internal/include/mlibc/tcb.hpp
 +++ b/options/internal/include/mlibc/tcb.hpp
-@@ -153,6 +153,11 @@ struct Tcb {
+@@ -153,6 +153,20 @@ struct Tcb {
  
  	CxaThreadExitHandler *cxaThreadExitHandlers;
  
@@ -6776,6 +6995,15 @@ index 67dcd1a..6419e3d 100644
 +	void *allocation;   // the block this Tcb and its TLS segments are in
 +	bool ownStack;      // the stack is the program's (pthread_attr_setstack)
 +	Tcb *nextGone;
++
++	// Banana OS: the free blocks this thread keeps for its next malloc()s, for each
++	// of the allocator's sizes, linked through their first words (kept-blocks.hpp)
++	struct KeptBlocks {
++		void *first = nullptr;
++		unsigned int count = 0;
++	};
++	KeptBlocks keptBlocks[13] = {};
++	bool keepsBlocks = true;    // (no more once it is about to end)
 +
  	inline void invokeThreadFunc(void *entry, void *user_arg) {
  		if(returnValueType == TcbThreadReturnValue::Pointer) {
@@ -11283,7 +11511,7 @@ index 9413a78..37924bb 100644
 +	va_end(ap);
  }
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415..5311ce6 100644
+index 1810415..241b1c1 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
 @@ -1,6 +1,9 @@
@@ -11470,7 +11698,21 @@ index 1810415..5311ce6 100644
  			return 8;
  		default:
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf() call is not implemented, number: " << number << "\e[39m" << frg::endlog;
-@@ -1546,14 +1588,15 @@ int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
+@@ -1292,7 +1334,12 @@ pid_t fork(void) {
+ 		hand = hand->prev;
+ 	}
+ 
+-	if(int e = mlibc::sysdep_or_panic<Fork>(&child); e) {
++	// Banana OS: no other thread is in the allocator's middle when the memory is
++	// copied, or the child would wait for it for good at its first malloc()
++	auto locks = getAllocator().lock_all();
++	int e = mlibc::sysdep_or_panic<Fork>(&child);
++	getAllocator().unlock_all(locks);    // (the child's id here is its parent's still)
++	if(e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -1546,14 +1593,15 @@ int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
  	return 0;
  }
  
@@ -12292,15 +12534,15 @@ index 04de5e1..1cce0f1 100644
 +diff_files = frigg-slab.patch
 diff --git a/subprojects/packagefiles/frigg-slab.patch b/subprojects/packagefiles/frigg-slab.patch
 new file mode 100644
-index 0000000..736f6e2
+index 0000000..947d420
 --- /dev/null
 +++ b/subprojects/packagefiles/frigg-slab.patch
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,573 @@
 +diff --git a/include/frg/slab.hpp b/include/frg/slab.hpp
-+index 4f5b01d..fe02421 100644
++index 4f5b01d..5433f7b 100644
 +--- a/include/frg/slab.hpp
 ++++ b/include/frg/slab.hpp
-+@@ -186,9 +186,16 @@ public:
++@@ -186,9 +186,51 @@ public:
 + 	slab_pool &operator= (const slab_pool &) = delete;
 + 
 + 	void *allocate(size_t length);
@@ -12309,6 +12551,41 @@ index 0000000..736f6e2
 + 	void *realloc(void *pointer, size_t new_length);
 + 	void free(void *pointer);
 + 	void deallocate(void *pointer, size_t size);
+++
+++	// Several objects of one bucket at once, linked through their first words: for
+++	// callers that keep some of their own, and take the lock for all of them.
+++	// num: how many are wanted, then how many there are.
+++	void *allocate_batch(int index, unsigned int &num);
+++	void free_batch(int index, void *list);
+++	// The bucket an object came from; -1: it is larger than their sizes.
+++	static int bucket_of(void *pointer) {
+++		auto address = reinterpret_cast<uintptr_t>(pointer);
+++		auto sup = reinterpret_cast<frame *>((address - 1) & ~(sb_size - 1));
+++		return sup->type == frame_type::slab ? static_cast<slab_frame *>(sup)->index : -1;
+++	}
+++
+++	// Around a fork(): with every lock taken no other thread is half way through a
+++	// change, and the child's copy is whole. Returns which ones were taken (not
+++	// those this thread has already: a signal handler that forks).
+++	uint32_t lock_all() {
+++		static_assert(policy_traits::num_buckets < 32);
+++		uint32_t taken = 0;
+++		for(int i = 0; i <= policy_traits::num_buckets; i++) {
+++			auto &mutex = i < policy_traits::num_buckets ? _bkts[i].bucket_mutex : _tree_mutex;
+++			if(mutex.held_by_this_thread())
+++				continue;
+++			mutex.lock();
+++			taken |= uint32_t{1} << i;
+++		}
+++		return taken;
+++	}
+++	void unlock_all(uint32_t taken) {
+++		for(int i = 0; i <= policy_traits::num_buckets; i++) {
+++			if(taken & (uint32_t{1} << i))
+++				(i < policy_traits::num_buckets ? _bkts[i].bucket_mutex : _tree_mutex).unlock();
+++		}
+++	}
+++
 ++	// Whether a block above max_bucket_size is as the system gave it: zero.
 ++	bool is_untouched(void *pointer) {
 ++		auto address = reinterpret_cast<uintptr_t>(pointer);
@@ -12317,7 +12594,7 @@ index 0000000..736f6e2
 + 	size_t get_size(void *pointer);
 + 
 + 	size_t numUsedPages() {
-+@@ -275,6 +282,9 @@ private:
++@@ -275,6 +317,9 @@ private:
 + 
 + 		const uintptr_t address;
 + 		const size_t length;
@@ -12327,7 +12604,7 @@ index 0000000..736f6e2
 + #ifdef FRG_SLAB_TRACK_REGIONS
 + 		rbtree_hook frame_hook;
 + #endif
-+@@ -284,7 +294,7 @@ private:
++@@ -284,7 +329,7 @@ private:
 + 	struct slab_frame : frame {
 + 		slab_frame(uintptr_t address_, size_t length_, int index_)
 + 		: frame{frame_type::slab, address_, length_},
@@ -12336,16 +12613,19 @@ index 0000000..736f6e2
 + 
 + 		slab_frame(const slab_frame &) = delete;
 + 
-+@@ -293,6 +303,8 @@ private:
++@@ -293,7 +338,11 @@ private:
 + 		const int index;
 + 		unsigned int num_reserved;
 + 		freelist *available;
 ++		// The objects from here on were never handed out nor linked into available.
 ++		uintptr_t fresh;
 + 		rbtree_hook partial_hook;
+++		// (while it is given back to the system)
+++		slab_frame *next_gone = nullptr;
 + 	};
 + 
-+@@ -334,6 +346,23 @@ private:
++ 	struct frame_less {
++@@ -334,6 +383,93 @@ private:
 + 
 + 	slab_frame *_construct_slab(int index);
 + 
@@ -12366,10 +12646,103 @@ index 0000000..736f6e2
 ++		}
 ++	}
 ++
+++	// This many slabs without a single object in use are kept for the next ones, the
+++	// others' memory goes back to the system.
+++	static constexpr size_t kept_slabs = 8;
+++
+++	// An object of the bucket's first slab with room (there is one). Under its lock.
+++	freelist *_take_object(bucket *bkt) {
+++		auto slb = bkt->head_slb;
+++		auto object = slb->available;
+++		FRG_ASSERT(object);
+++		FRG_ASSERT(slb->contains(object));
+++		if(object->link && !slb->contains(object->link))
+++			FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
+++		slb->available = object->link;
+++		if(!slb->num_reserved++)
+++			__atomic_sub_fetch(&_num_empty, 1, __ATOMIC_RELAXED);
+++		if(!slb->available)
+++			_refill_slab(slb);
+++
+++		if(!slb->available) {
+++			bkt->partial_tree.remove(slb);
+++			bkt->head_slb = bkt->partial_tree.first();
+++		}
+++		return object;
+++	}
+++
+++	// Puts an object back into its slab, under the bucket's lock. Returns the slab if
+++	// it is to go back to the system (it is out of the bucket then), or nullptr.
+++	slab_frame *_put_object(bucket *bkt, slab_frame *slb, freelist *object) {
+++		bool reinsert_into_bucket = !slb->available;
+++		FRG_ASSERT(slb->num_reserved);
+++
+++		FRG_ASSERT(!slb->available || slb->contains(slb->available));
+++		object->link = slb->available;
+++		slb->available = object;
+++
+++		if(reinsert_into_bucket) {
+++			bkt->partial_tree.insert(slb);
+++			if(!bkt->head_slb || slb->address < bkt->head_slb->address)
+++				bkt->head_slb = slb;
+++		}
+++
+++		if(--slb->num_reserved)
+++			return nullptr;
+++		if(slab::has_poisoning_support<Policy>
+++				|| __atomic_load_n(&_num_empty, __ATOMIC_RELAXED) < kept_slabs) {
+++			__atomic_add_fetch(&_num_empty, 1, __ATOMIC_RELAXED);
+++			return nullptr;
+++		}
+++		bkt->partial_tree.remove(slb);
+++		if(bkt->head_slb == slb)
+++			bkt->head_slb = bkt->partial_tree.first();
+++		return slb;
+++	}
+++
+++	// Without locks.
+++	void _release_slabs(slab_frame *slb) {
+++		while(slb) {
+++			auto next = slb->next_gone;
+++			{
+++				unique_lock<Mutex> tree_guard(_tree_mutex);
+++#ifdef FRG_SLAB_TRACK_REGIONS
+++				_frame_tree.remove(slb);
+++#endif
+++				_usedPages -= (slb->length + huge_padding) / page_size;
+++			}
+++			_plcy.unmap(slb->sb_base, slb->sb_reservation);
+++			slb = next;
+++		}
+++	}
+++
 + 	bool reallocate_in_slab_(slab_frame *slb, void *p, size_t new_size) {
 + 		size_t item_size = policy_traits::bucket_to_size(slb->index);
 + 		FRG_ASSERT(slb->contains(p));
-+@@ -386,7 +415,7 @@ private:
++@@ -366,27 +502,16 @@ private:
++ 
++ 		auto bkt = &_bkts[slb->index];
++ 		unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
++-		{
++-			bool reinsert_into_bucket = !slb->available;
++-			FRG_ASSERT(slb->num_reserved);
++-
++-			FRG_ASSERT(!slb->available || slb->contains(slb->available));
++-			object->link = slb->available;
++-			slb->available = object;
++-
++-			if(reinsert_into_bucket) {
++-				bkt->partial_tree.insert(slb);
++-				if(!bkt->head_slb || slb->address < bkt->head_slb->address)
++-					bkt->head_slb = slb;
++-			}
++-		}
+++		auto gone = _put_object(bkt, slb, object);
+++		bucket_guard.unlock();
+++		_release_slabs(gone);
++ 	}
++ 
++ 	//--------------------------------------------------------------------------------------
 + 	// Huge superblock handling.
 + 	//--------------------------------------------------------------------------------------
 + 
@@ -12378,7 +12751,7 @@ index 0000000..736f6e2
 + 
 + 	bool reallocate_huge_(frame *sup, void *p, size_t new_size) {
 + 		FRG_ASSERT(sup->address == reinterpret_cast<uintptr_t>(p));
-+@@ -402,6 +431,61 @@ private:
++@@ -402,6 +527,61 @@ private:
 + 		return true;
 + 	}
 + 
@@ -12440,7 +12813,7 @@ index 0000000..736f6e2
 + 	void free_huge_(frame *sup, void *p) {
 + 		FRG_ASSERT(sup->address == reinterpret_cast<uintptr_t>(p));
 + 
-+@@ -415,6 +499,11 @@ private:
++@@ -415,6 +595,11 @@ private:
 + 			_usedPages -= (sup->length + huge_padding) / page_size;
 + 		}
 + 
@@ -12452,35 +12825,50 @@ index 0000000..736f6e2
 + 		// Note: we cannot access sup after poison().
 + 		auto sb_base = sup->sb_base;
 + 		auto sb_reservation = sup->sb_reservation;
-+@@ -440,6 +529,9 @@ private:
++@@ -440,6 +625,11 @@ private:
 + 	frame_tree_type _frame_tree;
 + #endif
 + 	size_t _usedPages;
+++	// Slabs without an object in use (about: each bucket has its own lock).
+++	size_t _num_empty;
 ++	frame *_kept[kept_blocks];
 ++	size_t _kept_size;
 ++	size_t _kept_next;
 + 	bucket _bkts[policy_traits::num_buckets];
 + };
 + 
-+@@ -449,7 +541,7 @@ private:
++@@ -449,7 +639,7 @@ private:
 + 
 + template<typename Policy, typename Mutex>
 + constexpr slab_pool<Policy, Mutex>::slab_pool(Policy &plcy)
 +-: _plcy{plcy}, _usedPages{0} { }
-++: _plcy{plcy}, _usedPages{0}, _kept{}, _kept_size{0}, _kept_next{0} { }
+++: _plcy{plcy}, _usedPages{0}, _num_empty{0}, _kept{}, _kept_size{0}, _kept_next{0} { }
 + 
 + template<typename Policy, typename Mutex>
 + void *slab_pool<Policy, Mutex>::allocate(size_t length) {
-+@@ -480,6 +572,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
-+ 				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
-+ 			slb->available = object->link;
-+ 			slb->num_reserved++;
-++			if(!slb->available)
-++				_refill_slab(slb);
++@@ -471,20 +661,7 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 
-+ 			if(!slb->available) {
-+ 				bkt->partial_tree.remove(slb);
-+@@ -500,6 +594,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++ 		freelist *object;
++ 		if(bkt->head_slb) {
++-			auto slb = bkt->head_slb;
++-
++-			object = slb->available;
++-			FRG_ASSERT(object);
++-			FRG_ASSERT(slb->contains(object));
++-			if(object->link && !slb->contains(object->link))
++-				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
++-			slb->available = object->link;
++-			slb->num_reserved++;
++-
++-			if(!slb->available) {
++-				bkt->partial_tree.remove(slb);
++-				bkt->head_slb = bkt->partial_tree.first();
++-			}
+++			object = _take_object(bkt);
++ 		}else{
++ 			// Call into the Policy without holding locks.
++ 			bucket_guard.unlock();
++@@ -500,6 +677,8 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
 + 			slb->available = object->link;
 + 			slb->num_reserved++;
@@ -12489,7 +12877,7 @@ index 0000000..736f6e2
 + 
 + 			unique_lock<Mutex> tree_guard(_tree_mutex);
 + #ifdef FRG_SLAB_TRACK_REGIONS
-+@@ -532,7 +628,9 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -532,7 +711,9 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 		return object;
 + 	}else{
 + 		auto area_size = (length + page_size - 1) & ~(page_size - 1);
@@ -12500,10 +12888,66 @@ index 0000000..736f6e2
 + 		if(!fra)
 + 			return nullptr;
 + 
-+@@ -553,6 +651,37 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
++@@ -553,6 +734,93 @@ void *slab_pool<Policy, Mutex>::allocate(size_t length) {
 + 	}
 + }
 + 
+++template<typename Policy, typename Mutex>
+++void *slab_pool<Policy, Mutex>::allocate_batch(int index, unsigned int &num) {
+++	auto bkt = &_bkts[index];
+++	freelist *list = nullptr;
+++	freelist **tail = &list;
+++	unsigned int n = 0;
+++	auto take = [&] {
+++		unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
+++		while(n < num && bkt->head_slb) {
+++			auto object = _take_object(bkt);
+++			*tail = object;
+++			tail = &object->link;
+++			n++;
+++		}
+++	};
+++	take();
+++	if(!n) {
+++		// No slab has room: this makes one.
+++		auto p = allocate(policy_traits::bucket_to_size(index));
+++		if(!p) {
+++			num = 0;
+++			return nullptr;
+++		}
+++		auto object = new (p) freelist;
+++		*tail = object;
+++		tail = &object->link;
+++		n = 1;
+++		take();
+++	}
+++	*tail = nullptr;
+++	num = n;
+++	return list;
+++}
+++
+++template<typename Policy, typename Mutex>
+++void slab_pool<Policy, Mutex>::free_batch(int index, void *list) {
+++	auto bkt = &_bkts[index];
+++	auto object = static_cast<freelist *>(list);
+++	slab_frame *gone = nullptr;
+++	{
+++		unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
+++		while(object) {
+++			auto next = object->link;
+++			auto address = reinterpret_cast<uintptr_t>(object);
+++			auto slb = reinterpret_cast<slab_frame *>((address - 1) & ~(sb_size - 1));
+++			FRG_ASSERT(slb->type == frame_type::slab && slb->index == index && slb->contains(object));
+++			if(auto out = _put_object(bkt, slb, object)) {
+++				out->next_gone = gone;
+++				gone = out;
+++			}
+++			object = next;
+++		}
+++	}
+++	_release_slabs(gone);
+++}
+++
 ++template<typename Policy, typename Mutex>
 ++void *slab_pool<Policy, Mutex>::allocate_aligned(size_t length, size_t align) {
 ++	// A small object's address is a multiple of its size when that is a power of two.
@@ -12538,7 +12982,7 @@ index 0000000..736f6e2
 + template<typename Policy, typename Mutex>
 + void *slab_pool<Policy, Mutex>::realloc(void *p, size_t new_size) {
 + 	if(enable_checking)
-+@@ -582,8 +711,14 @@ void *slab_pool<Policy, Mutex>::realloc(void *p, size_t new_size) {
++@@ -582,8 +850,14 @@ void *slab_pool<Policy, Mutex>::realloc(void *p, size_t new_size) {
 + 	}
 + 	FRG_ASSERT(current_size < new_size);
 + 
@@ -12555,7 +12999,7 @@ index 0000000..736f6e2
 + 	if(!new_p)
 + 		return nullptr;
 + 	memcpy(new_p, p, current_size);
-+@@ -707,23 +842,14 @@ auto slab_pool<Policy, Mutex>::_construct_slab(int index)
++@@ -707,23 +981,14 @@ auto slab_pool<Policy, Mutex>::_construct_slab(int index)
 + 	//if(logAllocations)
 + 	//	std::cout << "frb/slab: New area at " << area << std::endl;
 + 
@@ -12582,7 +13026,7 @@ index 0000000..736f6e2
 + -> frame * {
 + //	frg::infoLogger() << "Allocate new area for " << (void *)area_size << frg::endLog;
 + 
-+@@ -732,26 +858,34 @@ auto slab_pool<Policy, Mutex>::_construct_large(size_t area_size)
++@@ -732,26 +997,34 @@ auto slab_pool<Policy, Mutex>::_construct_large(size_t area_size)
 + 	size_t sb_reservation;
 + 	uintptr_t sb_base;
 + 	uintptr_t address;
@@ -12625,7 +13069,7 @@ index 0000000..736f6e2
 + 	fra->sb_base = sb_base;
 + 	fra->sb_reservation = sb_reservation;
 + 
-+@@ -806,6 +940,10 @@ public:
++@@ -806,6 +1079,10 @@ public:
 + 		return pool_->allocate(size);
 + 	}
 + 
@@ -12636,12 +13080,32 @@ index 0000000..736f6e2
 + 	void deallocate(void *pointer, size_t size) {
 + 		pool_->deallocate(pointer, size);
 + 	}
-+@@ -822,6 +960,10 @@ public:
++@@ -822,6 +1099,30 @@ public:
 + 		return pool_->get_size(pointer);
 + 	}
 + 
 ++	bool is_untouched(void *pointer) {
 ++		return pool_->is_untouched(pointer);
+++	}
+++
+++	void *allocate_batch(int index, unsigned int &num) {
+++		return pool_->allocate_batch(index, num);
+++	}
+++
+++	void free_batch(int index, void *list) {
+++		pool_->free_batch(index, list);
+++	}
+++
+++	static int bucket_of(void *pointer) {
+++		return slab_pool<Policy, Mutex>::bucket_of(pointer);
+++	}
+++
+++	uint32_t lock_all() {
+++		return pool_->lock_all();
+++	}
+++
+++	void unlock_all(uint32_t taken) {
+++		pool_->unlock_all(taken);
 ++	}
 ++
 + private:

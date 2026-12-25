@@ -264,6 +264,7 @@ static uint64_t g_core_busy[SMP_MAX_CPUS];  /* per core: milliseconds it ran tas
  * efficient one. The boot core counts as busy (it runs the kernel). */
 static int core_busy(int c) { return c == 0 || !g_ap[c].idle; }
 int task_ap_idle(int cpu) { return cpu > 0 && cpu < SMP_MAX_CPUS && g_ap[cpu].idle; }
+int task_core_waits(int cpu) { return cpu ? task_ap_idle(cpu) : *(task_t* volatile*)&g_current == &g_idle; }
 
 /* may t run app code on core c (its affinity, sched_setaffinity)? */
 static inline int aff_ok(const task_t* t, int c) { return !t->aff || ((t->aff >> c) & 1); }

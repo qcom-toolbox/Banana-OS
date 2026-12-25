@@ -234,5 +234,7 @@ void task_kick_idle(int max);
 /* another core halted in its idle loop (an interrupt there came from hlt:
  * no kernel lock held - drivers/msi.c runs bottom halves then) */
 int task_ap_idle(int cpu);
+/* the core has no task: what runs on it next loads its tables first (any core) */
+int task_core_waits(int cpu);
 
 #endif

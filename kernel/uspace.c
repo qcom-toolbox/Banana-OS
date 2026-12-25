@@ -59,6 +59,8 @@ struct uspace {
     uint64_t       vm_pages;
     uint64_t       vm_zpages;           /* of its pages, compressed away (kernel/zswap.c) */
     volatile int   zbusy;               /* the compressor is working on it: not freed yet */
+    volatile int   forking;             /* its pages became a fork's too, and other cores may still
+                                         * write to them: none is copied before they forgot (uvm_fork) */
     rwspin_t       vm_lock;             /* its threads fault pages in on any core; copies
                                          * and ownership checks only read (any number at once) */
     tlb_tag_t      tag;                 /* what the cores' TLBs keep of it (kernel/tlb.c) */
@@ -693,6 +695,7 @@ int uvm_owns_str(uspace_t* us, const char* s) {
 
 int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* on_disk) {
     if (!us || !m || !in_region(addr, 1)) return 0;
+    void *moved = NULL, *from = NULL;                  /* (its copy, still read-only; the page it had) */
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
     int ok = 0, i = vma_at(us, addr);
     int prot = i >= 0 ? us->vma[i].prot : 0;
@@ -704,20 +707,31 @@ int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* o
             /* a page a fork shares, written: its own copy now - or, the last
              * process holding it, simply its own */
             void* old = (void*)(uintptr_t)(*pte & ADDR_MASK);
-            if (upage_refs(old) <= 1) {
+            if (us->forking) {
+                ok = 1;                                     /* (the access is tried again until then) */
+            } else if (upage_refs(old) <= 1) {
                 *pte = (uint64_t)(uintptr_t)old | prot_bits(prot);
                 ok = 1;
             } else {
                 void* pg = upage_alloc();
                 if (pg) {
                     memcpy(pg, old, 4096);
-                    *pte = (uint64_t)(uintptr_t)pg | prot_bits(prot);
-                    upage_free(old);                        /* (one reference less) */
+                    *pte = (uint64_t)(uintptr_t)pg | pte_bits(prot, P_COW);
                     /* another frame: a core that still has the tables loaded
                      * (one that ran it and waits for work since, kernel/task.c)
                      * may still have the old one - it forgets it before it
-                     * runs the app again (tlb_load: another generation) */
+                     * runs the app again (tlb_load: another generation). One
+                     * that runs a thread of it now is asked to, below: the
+                     * copy stays read-only till then (a second reference: to
+                     * another thread's fault it is shared) */
                     tlb_space_changed(&us->tag);
+                    if (smp_space_running((uintptr_t)us->pml4) && upage_ref(pg) == 0) {
+                        moved = pg;
+                        from = old;
+                    } else {
+                        *pte = (uint64_t)(uintptr_t)pg | prot_bits(prot);
+                        upage_free(old);                    /* (one reference less) */
+                    }
                     ok = 1;
                 } else if (on_disk) ok = 3;
             }
@@ -765,6 +779,23 @@ int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* o
         }
     }
     rw_write_unlock_irq(&us->vm_lock, f);
+    if (moved) {
+        /* nobody writes to the copy before every thread sees it: one on
+         * another core went on reading the old page, and missed what the
+         * others wrote since - a lock taken twice, a list cut in half */
+        if (err & UVM_NOWAIT) smp_tlb_tell((uintptr_t)us->pml4);
+        else while (smp_tlb_shootdown((uintptr_t)us->pml4, 200) != 0) { }
+        f = rw_write_lock_irq(&us->vm_lock);
+        i = vma_at(us, addr);
+        uint64_t* pte = vm_pte(us, addr & ~4095ull, 0, NULL);
+        int still = i >= 0 && (us->vma[i].prot & UVM_WRITE) && pte && (*pte & P_PRESENT) && (*pte & P_COW) &&
+                    (*pte & ADDR_MASK) == (uint64_t)(uintptr_t)moved;
+        if (still && upage_refs(moved) == 2) *pte = (uint64_t)(uintptr_t)moved | prot_bits(us->vma[i].prot);
+        rw_write_unlock_irq(&us->vm_lock, f);
+        invlpg(addr);
+        upage_free(moved);
+        upage_free(from);
+    }
     return ok;
 }
 
@@ -979,6 +1010,7 @@ int uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) {
     if (!from || !to || to->nvma) return -1;
     int rc = 0;
     uintptr_t f = rw_write_lock_irq(&from->vm_lock);
+    __atomic_add_fetch(&from->forking, 1, __ATOMIC_SEQ_CST);
     if (vma_room(to, from->nvma)) rc = -1;
     for (int i = 0; !rc && i < from->nvma; i++) {
         uvma_t v = from->vma[i];
@@ -1002,7 +1034,14 @@ int uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) {
         }
     }
     rw_write_unlock_irq(&from->vm_lock, f);
-    shootdown(from);                                     /* (its pages read-only now, on every core) */
+    /* its pages read-only now, on every core. Until then other threads write
+     * to the pages both have: a copy made meanwhile (uvm_fault) would be
+     * without that. (No task_yield: a thread of its on this core would try
+     * its write again and again) */
+    tlb_space_changed(&from->tag);
+    if (is_current(from)) reload_cr3();
+    while (smp_tlb_shootdown((uintptr_t)from->pml4, 200) != 0) { }
+    __atomic_sub_fetch(&from->forking, 1, __ATOMIC_SEQ_CST);
     if (rc) {
         vm_release(to, UVM_BASE, UVM_BASE + UVM_SIZE);   /* (the references it took go back) */
         to->nvma = 0;

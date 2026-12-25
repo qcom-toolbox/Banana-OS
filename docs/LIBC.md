@@ -349,6 +349,15 @@ asks for it now, with the answers of glibc):
   one that cannot be started is EAGAIN, where its joiner waited for ever;
 - thread stacks have a guard page, and a mutex nobody waits for is unlocked
   without a system call (locking and unlocking one took 315 ns, 14 now);
+- `malloc` had one lock per size of block, and threads that allocate waited
+  for each other in the kernel. Each thread now keeps up to 16 KB of free
+  blocks of each size (`kept-blocks.hpp`), taken from and given back to the
+  shared pool several at a time, all of them when it ends. Slabs that are
+  empty go back to the system (8 per size stay), and `fork` takes the
+  allocator's locks, so that the child can allocate;
+- `fork` itself lost memory writes of the other threads, and a page copied
+  after it was still read as it was by threads on other cores (`uvm_fork` and
+  `uvm_fault` in `kernel/uspace.c`; `systest forkrace` asks for both);
 - the kernel's `wake(address, 1)` could wake a thread of *another* process,
   which waited at the same address, and the thread meant slept its 10 ms out
   (`a_wake` in `kernel/app.c`): two threads handing a turn to and fro, in four

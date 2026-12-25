@@ -226,6 +226,10 @@ static void t_cores(void) {
      * numbers up (poll, seek): a lookup's reference taken outside fd_lock
      * held a freed pipe - the kernel spun for ever on its lock (issue 54) */
     report("descriptors closed on other cores while the boot core looks them up", run("fdrace", "3000", NULL) == 0, "");
+#ifdef __x86_64__
+    /* fork() while its other threads read, write and allocate (kernel/uspace.c uvm_fork, uvm_fault) */
+    report("fork while threads work: no write lost, no old page read, no child stuck", run("forkrace", NULL, NULL) == 0, "");
+#endif
 }
 
 static void t_clock(void) {

@@ -9,6 +9,7 @@
 #include <elf.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
+#include <mlibc/kept-blocks.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <stdint.h>
@@ -66,6 +67,7 @@ int raw_main(void *p) {
 	getAllocator().free(p);                  // (its lock asks for the thread's id)
 	int ret = r.fn(r.arg);
 	mlibc::run_thread_local_destructors();
+	mlibc::give_kept_blocks();
 	return ret;
 }
 

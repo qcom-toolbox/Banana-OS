@@ -106,6 +106,22 @@ static void memory(void) {
 	for (unsigned i = 0; i < N; i++) free(b[i]);
 	CHECK("malloc: 20000 blocks, a third freed and taken again, three times", good);
 
+	/* many small blocks freed: their memory goes back to the system */
+	enum { M = 200000 };
+	static void *s200[M];
+	before = resident_kb();
+	for (int i = 0; i < M; i++) if ((s200[i] = malloc(200))) memset(s200[i], 1, 200);
+	long full = resident_kb();
+	for (int i = 0; i < M; i++) free(s200[i]);
+	after = resident_kb();
+	printf("  %ld KiB resident, %ld with 40 MB in small blocks, %ld without\n", before, full, after);
+	CHECK("free: the memory of 200000 small blocks goes back", full - before > 40000 && after - before < 8192);
+	char *shrunk = malloc(20 << 20);
+	if (shrunk) memset(shrunk, 7, 20 << 20);
+	shrunk = realloc(shrunk, 1000);
+	CHECK("realloc: a block made much smaller gives the rest back", shrunk && shrunk[999] == 7 && resident_kb() - before < 8192);
+	free(shrunk);
+
 	good = 1;
 	for (size_t align = 16; align <= (4u << 20); align <<= 1)
 		for (size_t n = 1; n <= 300000; n = n * 7 + 1) {

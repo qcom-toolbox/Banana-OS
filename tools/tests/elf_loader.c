@@ -151,7 +151,11 @@ int main(int argc,char** argv) {
         CHECK(argc==3);FILE* f=fopen(argv[2],"rb");CHECK(f);CHECK(!fseek(f,0,SEEK_END));
         long n=ftell(f);CHECK(n>0 && n<128L*1024*1024);rewind(f);
         uint8_t* b=malloc((size_t)n);CHECK(b && fread(b,1,(size_t)n,f)==(size_t)n);fclose(f);
-        CHECK(elf_span(b,(uint32_t)n)>0);load(b,(uint32_t)n,1);free(b);
+        /* one that names a dynamic linker: load_program only; one with thread
+         * variables may need load_elf_at (relocations of theirs) */
+        char ld[64];int tls=0;const ehdr_t* e=(const ehdr_t*)b;
+        for(int i=0;i<e->phnum;i++)tls|=((const phdr_t*)(b+e->phoff))[i].type==7;
+        CHECK(elf_span(b,(uint32_t)n)>0);load(b,(uint32_t)n,tls?-1:!elf_interp(b,(uint32_t)n,ld,sizeof(ld)));free(b);
         printf("ELF valid: %s\n",argv[2]);return 0;
     }
     if(!strcmp(mode,"all")||!strcmp(mode,"valid")){uint8_t* b=seed();CHECK(elf_span(b,4096)==4096);load(b,4096,1);free(b);}

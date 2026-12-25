@@ -925,6 +925,23 @@ int smp_space_gone(uintptr_t cr3, uint32_t timeout_ms) {
 }
 #endif
 
+void smp_tlb_tell(uintptr_t cr3) {
+    int self = cpu_id(), n = cpu_count();
+    __sync_synchronize();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) {
+        if (c == self || smp_cur_cr3[c] != cr3) continue;
+        __atomic_add_fetch(&g_tlb_req[c], 1, __ATOMIC_ACQ_REL);
+        smp_send_ipi(c, SMP_VEC_KICK);
+    }
+}
+
+int smp_space_running(uintptr_t cr3) {
+    int self = cpu_id(), n = cpu_count();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++)
+        if (c != self && smp_cur_cr3[c] == cr3 && !task_core_waits(c)) return 1;
+    return 0;
+}
+
 int smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms) {
     int self = cpu_id(), n = cpu_count(), rc = 0;
     uint32_t want[SMP_MAX_CPUS];

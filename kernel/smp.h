@@ -48,6 +48,12 @@ void smp_irq0_mask(int masked);
  * 0 once they all did, -1 if one did not within timeout_ms */
 extern volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
 int  smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms);
+/* only told: not waited for */
+void smp_tlb_tell(uintptr_t cr3);
+/* does another core run the space at cr3 - not only wait for work with its
+ * tables still loaded? After tlb_space_changed: one that starts to since
+ * looks at the generation first (kernel/tlb.c) */
+int  smp_space_running(uintptr_t cr3);
 void smp_tlb_service(void);
 /* the tables at cr3 are about to be freed: no core stays on them (a waiting
  * one keeps the last app's loaded: kernel/task.c) - 0, or -1 if one did not

@@ -4,6 +4,13 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A program that starts others while its threads work no longer corrupts its own
+  memory** (64-bit): what a thread wrote during `fork` could be lost, and a thread on
+  another processor could go on reading a page as it was before. Such a program
+  crashed at random, or waited for ever.
+- **`malloc` is faster in programs with several threads** (64-bit): each thread keeps a
+  few blocks of its own, so that they no longer wait for each other. And the memory of
+  many small blocks goes back to the system once they are freed.
 - **The live CD on an IDE drive is read four times as fast** (a virtual machine's
   usual CD): the controller's DMA brings the data. Ladybird's page program, 134 MB,
   is read in 1.6 s instead of 7.2 (QEMU with KVM), and the other programs no longer
