@@ -16,8 +16,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
     level cache, a clock divider and the memory controller get all the settings
     Linux gives them. Each job waits for the one before it, and flushes the
     caches, in Linux's order.
-  - To try it: `gpu experimental on`, then `gpu radeon 3d`. If it fails,
-    `gpu radeon dump` saves a report in `~/radeon-report`.
+  - To try it, with `Banana_OS-mesa.iso` or `Banana_OS-full.iso` (OpenGL on the
+    card is Mesa's): `doas gpu experimental on`, then `doas gpu radeon 3d`. If it
+    fails, `doas gpu radeon dump` saves a report and says in which folder.
 - **A program that starts others while its threads work no longer corrupts its own
   memory** (64-bit): what a thread wrote during `fork` could be lost, and a thread on
   another processor could go on reading a page as it was before. Such a program

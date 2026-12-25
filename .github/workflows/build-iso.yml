@@ -906,7 +906,7 @@ jobs:
           body: |
             - **Banana_OS.iso**: the standard image, 64-bit (BIOS and UEFI; CD, USB stick or disk).
             - **Banana_OS-32.iso**: the 32-bit system alone, for processors without 64-bit support (no Unix ports, Terminal, Java or Mesa: those are 64-bit).
-            - **Banana_OS-mesa.iso**: the 64-bit image with the Mesa runtime: Intel Crocus/Iris (Core 1st–10th generation), AMD r600, VirGL and software fallback. Tested with 1 GiB RAM.
+            - **Banana_OS-mesa.iso**: the 64-bit image with the Mesa runtime: Intel Crocus/Iris (Core 1st–10th generation), AMD r600 and radeonsi, VirGL and software fallback. Tested with 1 GiB RAM.
             - **Banana_OS-full.iso** (added when its build finishes - it does not hold the release up): everything in - the Mesa runtime, every Unix port (Neovim and Git too) and Java, installed from the image at the first start. 2 GiB RAM recommended.
             - **java.bpk**: Java (OpenJDK 17, LWJGL 3, OpenGL) for the 64-bit images: `pkg install java.bpk`.
             - **Banana_OS-sources.tar**: the corresponding source of everything above (every upstream source archive as built, checked by SHA-256 in its SOURCES.txt, and the repository at this tag).
@@ -914,7 +914,7 @@ jobs:
 
             LibJS is integrated in the 64-bit images. Each image's /LICENSES (and /usr/share/licenses on the system) has the licences and THIRD-PARTY-NOTICES. `update` refuses an image without the kernel the computer runs (Banana_OS-32.iso on a 64-bit system, or the reverse).
 
-            Intel acceleration is experimental: crocus has run on a real Sandy Bridge (HD Graphics 2000); other generations are tested on models only. Radeon HD 5450 - 7450 (TeraScale 2) OpenGL through Mesa r600 is experimental too, tested on a model only (needs `gpu experimental on`). A supported GPU is used by default; `gpu3d test` checks it, `glinfo` shows the renderer, and `gpu3d off` restores software rendering.
+            Intel acceleration is experimental: crocus has run on a real Sandy Bridge (HD Graphics 2000); other generations are tested on models only. Radeon HD 5450 - 7450 (TeraScale 2) OpenGL through Mesa r600 and RX 400 / 500 (Polaris) OpenGL through radeonsi are experimental too, tested on models only (need `doas gpu experimental on`, and Polaris `doas gpu radeon 3d` too). A supported GPU is used by default; `gpu3d test` checks it, `glinfo` shows the renderer, and `gpu3d off` restores software rendering.
 
             [Graphics setup and limits](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/GPU.md#mesa-iso-in-prereleases)
       # GitHub at times answers a large upload with an error page: sent again
