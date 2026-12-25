@@ -63,11 +63,15 @@ port_fetch() {
         mkdir -p "$PORT_DIR/src"
         # (retried: a site that does not answer once must not fail the build;
         #  then the mirrors, if any; a .part file, so a cut-off download is
-        #  never taken for the archive - and the checksum decides anyway)
-        for u in "$url" "$@"; do
+        #  never taken for the archive. What is not the archive - a site's
+        #  error page - is not kept: the next one, and once more from the start)
+        for u in "$url" "$@" again "$url" "$@"; do
             [ -f "$file" ] && break
+            [ "$u" = again ] && { sleep 20; continue; }
             curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
-                 -o "$file.part" "$u" && mv "$file.part" "$file"
+                 -o "$file.part" "$u" || continue
+            if echo "$sha  $file.part" | sha256sum -c - >/dev/null 2>&1; then mv "$file.part" "$file"
+            else echo "port.sh: $u: not the file expected ($(wc -c < "$file.part") bytes)" >&2; rm -f "$file.part"; fi
         done
         echo "$sha  $file" | sha256sum -c - >/dev/null
         tar -C "$PORT_DIR/src" -xf "$file"
