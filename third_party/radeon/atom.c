@@ -630,7 +630,8 @@ static void atom_op_calltable(atom_exec_context *ctx, int *ptr, int arg)
 	else
 		SDEBUG("   table: %d\n", idx);
 	if (U16(ctx->ctx->cmd_table + 4 + 2 * idx))
-		r = atom_execute_table_locked(ctx->ctx, idx, ctx->ps + ctx->ps_shift, ctx->ps_size - ctx->ps_shift);
+		r = atom_execute_table_locked(ctx->ctx, idx, ctx->ps + ctx->ps_shift,
+					      ctx->ps_size > ctx->ps_shift ? ctx->ps_size - ctx->ps_shift : 0);
 	if (r) {
 		ctx->abort = true;
 	}
@@ -1244,7 +1245,7 @@ static int atom_execute_table_locked(struct atom_context *ctx, int index, uint32
 	ectx.ps_shift = ps / 4;
 	ectx.start = base;
 	ectx.ps = params;
-	ectx.ps_size = params_size;
+	ectx.ps_size = params_size;	/* (Banana OS: in dwords, as it is compared) */
 	ectx.abort = false;
 	ectx.last_jump = 0;
 	if (ws) {

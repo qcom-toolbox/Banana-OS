@@ -307,12 +307,19 @@ int rad_atom_cmd_rev(radeon_t* r, int index, uint8_t* frev, uint8_t* crev) {
     return r->atom && atom_parse_cmd_header(r->atom, index, frev, crev) ? 0 : -1;
 }
 
+/* A table calls others with their parameters laid out past its own: they run
+ * in a space of their own, not in the caller's structure - Linux lets them
+ * write past it, on its stack */
+static uint32_t g_ps[256];
 int rad_atom_exec(radeon_t* r, int index, void* params, int size) {
-    if (!r->atom || !atom_parse_cmd_header(r->atom, index, NULL, NULL)) return -1;
+    if (!r->atom || size < 0 || size > (int)sizeof(g_ps) || !atom_parse_cmd_header(r->atom, index, NULL, NULL)) return -1;
     /* (tables wait in loops and may sleep briefly: a lock taken without
      *  interrupts off, from task context only) */
     spin_lock(&g_atom_lock);
-    int rc = atom_execute_table(r->atom, index, (uint32_t*)params, size);
+    memset(g_ps, 0, sizeof(g_ps));
+    memcpy(g_ps, params, (size_t)size);
+    int rc = atom_execute_table(r->atom, index, g_ps, (int)(sizeof(g_ps) / 4));
+    memcpy(params, g_ps, (size_t)size);
     spin_unlock(&g_atom_lock);
     return rc ? -1 : 0;
 }

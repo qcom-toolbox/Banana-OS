@@ -196,6 +196,7 @@ static void make_edid(uint8_t* e, const char* name, int big) {
 #define OP_MOVE_PS  2
 #define OP_MOVE_FB  4
 #define OP_EOT      91
+#define OP_CALL     82
 static uint32_t at, g_cmd_master, g_data_master;
 static void e8(uint8_t v) { B[at++] = v; }
 static void e16(uint16_t v) { e8((uint8_t)v); e8((uint8_t)(v >> 8)); }
@@ -375,12 +376,24 @@ static void test_vi_opcodes(void) {
     rom[20] = 32;
     uint32_t ps[4] = { 0x92345678u, 0, 0, 0 };
     uint64_t want = (uint64_t)0x92345678u * 100000u / 4096u;
-    CHECK(atom_execute_table(&ctx, 0, ps, 16) == 0);
+    CHECK(atom_execute_table(&ctx, 0, ps, 4) == 0);
     CHECK(ps[1] == (uint32_t)((uint64_t)0x92345678u * 100000u) && ps[2] == (uint32_t)want && ps[3] == (uint32_t)(want >> 32));
     static const uint8_t bad[] = { 8, 0, 0, 0, 0, 16, 200, 91 };
     memcpy(rom + 128, bad, sizeof(bad));
     rom[22] = 128;
-    CHECK(atom_execute_table(&ctx, 1, ps, 16) != 0);
+    CHECK(atom_execute_table(&ctx, 1, ps, 4) != 0);
+    /* a table calling another: that one's parameters lie past its own - not past the caller's structure */
+    static const uint8_t outer[] = { 20, 0, 0, 0, 0, 4, 2, 0x05, 1, 0x44, 0x33, 0x22, 0x11, OP_CALL, 3, 2, 0x01, 0, 1, 91 };
+    static const uint8_t inner[] = { 14, 0, 0, 0, 0, 4, 44, 0x05, 0, 1, 0, 0, 0, 91 };   /* (ADD PS[0], 1) */
+    memcpy(rom + 160, outer, sizeof(outer));
+    memcpy(rom + 200, inner, sizeof(inner));
+    rom[24] = 160;
+    rom[26] = 200;
+    radeon_t r;
+    memset(&r, 0, sizeof(r));
+    r.atom = &ctx;
+    uint32_t in[3] = { 7, 0xA5A5A5A5u, 0xA5A5A5A5u };
+    CHECK(rad_atom_exec_real(&r, 2, in, 4) == 0 && in[0] == 0x11223345u && in[1] == 0xA5A5A5A5u && in[2] == 0xA5A5A5A5u);
 }
 
 int main(int argc, char** argv) {

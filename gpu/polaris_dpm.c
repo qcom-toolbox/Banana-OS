@@ -160,9 +160,9 @@ static int gpio_pin(radeon_t* r, uint8_t id) {
  * (atomctrl_get_voltage_evv_on_sclk_ai): mV - the BIOS gives 0.01 mV, as
  * Linux's phm_get_voltage_evv_on_sclk takes it on Polaris - or 0 if it
  * failed; *ok 2: the table ran but left its parameters as they were (no
- * result. A real RX 580's did: the input read back, "42783234 mV" - its table
- * multiplies and divides in 64 bits, opcodes the interpreter did not know
- * then and ended the table at; they are in third_party/radeon/atom.c now) */
+ * result. A real RX 580's did: the input read back, "42783234 mV" - most likely
+ * at a 64-bit multiply or divide, opcodes the interpreter did not know then
+ * and ended the table at; they are in third_party/radeon/atom.c now) */
 static uint32_t evv(radeon_t* r, uint16_t id, uint32_t sclk, int* ok) {
     union { GET_VOLTAGE_INFO_INPUT_PARAMETER_V1_3 in; GET_EVV_VOLTAGE_INFO_OUTPUT_PARAMETER_V1_3 out; } p;
     memset(&p, 0, sizeof(p));
