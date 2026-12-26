@@ -31,6 +31,12 @@ concurrency:
   group: review-iso-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  # GCC for Banana OS, and the tools its own build uses (toolchain.yml)
+  toolchain:
+    uses: ./.github/workflows/toolchain.yml
+    permissions:
+      contents: read
+
   libjs:
     uses: ./.github/workflows/libjs-reference.yml
     with:
@@ -38,7 +44,7 @@ jobs:
     permissions:
       contents: read
   build:
-    needs: libjs
+    needs: [libjs, toolchain]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -161,10 +167,17 @@ jobs:
         working-directory: libjs-packages
         run: sha256sum -c LIBJS-SHA256SUMS
 
+      # GCC and what goes with it, for `apt install gcc` (toolchain.yml)
+      - name: Download the toolchain's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-packages
+          path: toolchain-packages
+
       - name: Build Banana_OS.iso
         run: |
           make clean
-          make -j2 LIBJS_WORKER_BPK="$GITHUB_WORKSPACE/libjs-packages/libjsworker-x86_64.bpk"
+          make -j2 LIBJS_WORKER_BPK="$GITHUB_WORKSPACE/libjs-packages/libjsworker-x86_64.bpk" TOOLCHAIN_DIR="$GITHUB_WORKSPACE/toolchain-packages"
 
       - name: Record artifact provenance
         run: |

@@ -359,6 +359,8 @@ static int unzip_one(job_t* j, uint32_t zoff, uint32_t zlen, const uint8_t* c) {
         if (n <= 0 || z_out(&z, j->buf, (uint32_t)n) != 0) r = INFLATE_IO;
     }
     if (!r && (z.got != us || z.crc32 != bpk_rd32(c + 16))) r = INFLATE_BAD;
+    /* (a program of the ZIP's - made on Unix, with the x bit: GCC's cc1 - can be run) */
+    if (!r && c[5] == 3 && (bpk_rd32(c + 38) >> 16 & 0111) && fchmod(z.out, 0755) != 0) r = INFLATE_IO;
     if (z.out >= 0) {
         time_t t = dos_time(le16(c + 12), le16(c + 14));
         struct timespec ts[2] = { { t, 0 }, { t, 0 } };

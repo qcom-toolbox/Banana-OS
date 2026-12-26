@@ -68,3 +68,7 @@ build/licences.o64
 # disk images from test runs (one was committed once: 64 MB)
 *.img
 *.qcow2
+
+# (CI: toolchain.yml)
+toolchain-packages/
+sources-toolchain/

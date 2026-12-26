@@ -9,6 +9,9 @@
 # when the CPU can.
 
 CC      = gcc
+# (for the few programs that run during the build)
+HOSTCC ?= gcc
+export HOSTCC
 .DEFAULT_GOAL := all
 WARN    = -Wall -Wextra
 INCS    = -I kernel -I drivers -I gpu -I fs -I gui -I shell -I net -I crypto -I usb -I web -I media
@@ -352,7 +355,14 @@ kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-me
 PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssl openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata xz bzip2 zstd make bc tree file psmisc jq rsync tmux
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
-OPTPORTS64 = neovim git m4 lua python
+OPTPORTS64 = neovim git m4 lua python $(TOOLPORTS64)
+# what compiles programs, and Banana OS itself, on Banana OS (docs/SELFHOST.md)
+TOOLPORTS64 = binutils libc-dev gcc nasm ninja meson mtools xorriso
+# TOOLCHAIN_DIR: a folder with those, built before (CI: toolchain.yml)
+TOOLCHAIN_DIR ?=
+.PHONY: print-toolports
+print-toolports:
+	@echo $(TOOLPORTS64)
 # The all-in-one image (FULL=1): every port installed (the optional ones
 # too), the Mesa runtime (MESA_BPK) and Java (JAVA_BPK: java.bpk, the java
 # job's), as the others.
@@ -379,12 +389,18 @@ override MLIBC_BPK := ports/mlibc/build/mlibc-x86_64.bpk
 endif
 PORTS64 += mlibc
 PORT_BPKZ  = $(foreach p,$(PORTS64) $(OPTPORTS64),ports/$(p)/build/$(p)-x86_64.bpk.z)
+# SYSTEM_PORTS=1 (Banana OS making itself: docs/SELFHOST.md): the ports and the
+# LibJS renderer are packed again from the running system's own
+# (tools/repack_app.py), not built from their sources
+SYSTEM_PORTS ?=
+SYSTEM_ROOT ?= /
+REPACK = python3 tools/repack_app.py --root $(SYSTEM_ROOT)
 CROSS_DEPS = sdk/tools/banana-cc sdk/tools/banana-configure sdk/tools/banana-config.site ports/port.sh
 # (a port built with mlibc - PORT_LIBC=mlibc in its build.sh - is made again
 #  when mlibc's library is: ports/port.sh builds mlibc first if needed)
 define PORT_RULE
 ports/$(1)/build/$(1)-x86_64.bpk: $$(filter-out %/src %/build,$$(wildcard ports/$(1)/*)) $$(SDK_DEPS) $$(CROSS_DEPS) $$(if $$(shell grep -l PORT_LIBC=mlibc ports/$(1)/build.sh 2>/dev/null),$$(MLIBC_LIBS) ports/mlibc/tools/banana-mlibc-cc)
-	ports/$(1)/build.sh $$@
+	$(if $(and $(TOOLCHAIN_DIR),$(filter $(1),$(TOOLPORTS64))),install -D -m 644 $(TOOLCHAIN_DIR)/$(1)-x86_64.bpk,$(if $(filter 1,$(SYSTEM_PORTS)),$(REPACK) $(1),ports/$(1)/build.sh)) $$@
 ports/$(1)/build/$(1)-x86_64.bpk.z: ports/$(1)/build/$(1)-x86_64.bpk
 	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $$< $$@
 endef
@@ -476,7 +492,7 @@ libjs-prebuilt-input:
 endif
 $(LIBJS_WORKER_BPKZ): $(LIBJS_WORKER_DEPS) Makefile
 	mkdir -p build
-	$(if $(strip $(LIBJS_WORKER_BPK)),python3 sdk/tools/bpkg check "$(LIBJS_WORKER_BPK)",bash ports/libjs/build.sh target)
+	$(if $(strip $(LIBJS_WORKER_BPK)),python3 sdk/tools/bpkg check "$(LIBJS_WORKER_BPK)",$(if $(filter 1,$(SYSTEM_PORTS)),$(REPACK) libjsworker apps/libjsworker/libjsworker-x86_64.bpk,bash ports/libjs/build.sh target))
 	python3 -c "import sys, zlib; from pathlib import Path; out=Path(sys.argv[2]); tmp=out.with_suffix('.tmp'); tmp.write_bytes(zlib.compress(Path(sys.argv[1]).read_bytes(), 9)); tmp.replace(out)" "$(if $(strip $(LIBJS_WORKER_BPK)),$(LIBJS_WORKER_BPK),apps/libjsworker/libjsworker-x86_64.bpk)" $@
 TERMINAL_BPKZ = apps/terminal/terminal-x86_64.bpk.z
 $(TERMINAL_BPKZ): $(wildcard apps/terminal/*.c apps/terminal/*.h) apps/terminal/Makefile apps/terminal/icon.png $(SDK_DEPS) $(APP_MLIBC)
@@ -499,7 +515,7 @@ comma := ,
 EXTRAS64  = $(filter-out sdk/examples/glinfo/% sdk/examples/gles2/% sdk/examples/languages/%,$(EXAMPLE_BPKS))
 build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
-	gcc -O2 -o $@ $<
+	$(HOSTCC) -O2 -o $@ $<
 build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum build/iso-kernels.txt $(SYSAPPS64) $(EXTRAS64)
 	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum --one-owner $(if $(strip $(OPTPORTS64)),--opt $(subst $() ,$(comma),$(strip $(OPTPORTS64)))) \
 	    $(foreach e,$(EXTRAS64),--extra $(e)) -- $(SYSAPPS64)

@@ -32,6 +32,12 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `killall <name>`, `pstree [-p]`, `fuser [-v] [-k] <file>` | End programs by name; the processes as a tree; who has a file open (64-bit: psmisc 23.7) |
 | `tmux` | Several terminals in one, which go on when it is closed: `tmux attach` comes back to them (64-bit: tmux 3.5a) |
 | `make`, `jq`, `bc`, `dc` | Build from a Makefile; read and change JSON; calculators of any precision (64-bit: GNU make 4.4.1, jq 1.8.1, GNU bc 1.08.2). `m4` and `lua`: `apt install m4`, `apt install lua` |
+| `gcc`, `cc`, `g++`, `c++`, `cpp`, `gcov` | Compile C and C++ programs that run here: GCC 14.3 (64-bit, `apt install gcc`: binutils and the C library's headers come with it). `gcc -o hello hello.c`, then `./hello`; `-static` for a program that carries its own C library ([more](SELFHOST.md)) |
+| `as`, `ld`, `ar`, `nm`, `objdump`, `objcopy`, `readelf`, `strip`, `size`, `strings`... | Assemble, link and look into programs: GNU Binutils 2.44 (64-bit, `apt install binutils`) |
+| `nasm`, `ndisasm` | The x86 assembler, and its disassembler: NASM (64-bit, `apt install nasm`) |
+| `ninja`, `meson` | Two build systems: `meson setup build`, then `ninja -C build` (64-bit, `apt install meson`) |
+| `mcopy`, `mdir`, `mformat`..., `xorriso` | FAT disk images without mounting them (GNU mtools); ISO 9660 images, made and changed (GNU xorriso). 64-bit: `apt install mtools`, `apt install xorriso` |
+| `getconf <name>` | A limit or setting of the system, as `getconf PAGESIZE` (64-bit, with `libc-dev`) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
 | `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |

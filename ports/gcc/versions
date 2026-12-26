@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# (read by cross.sh and build.sh) what GCC is made of, and how it is set up
+GCC=14.3.0
+BINUTILS=2.44
+GMP=6.3.0
+MPFR=4.2.2
+MPC=1.3.1
+GCC_OPTIONS="--enable-languages=c,c++ --enable-default-pie --enable-initfini-array --enable-threads=posix --enable-checking=release
+ --with-arch=x86-64 --with-tune=generic --disable-shared --disable-nls --disable-bootstrap --disable-lto --disable-plugin --disable-werror
+ --disable-libssp --disable-libgomp --disable-libquadmath --disable-libsanitizer --disable-libvtv --disable-libitm --disable-decimal-float
+ --without-isl --without-zstd"
+
+get() {   # get FILE SHA256 URL...: into src/, unpacked
+    local f=$1 sha=$2 u d
+    shift 2
+    d=$P/src/${f%.tar.*}
+    [ -d "$d" ] && return
+    for u in "$@"; do
+        [ -f "$P/src/$f" ] && break
+        curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 -o "$P/src/$f.part" "$u" || continue
+        echo "$sha  $P/src/$f.part" | sha256sum -c - > /dev/null 2>&1 && mv "$P/src/$f.part" "$P/src/$f"
+    done
+    echo "$sha  $P/src/$f" | sha256sum -c - > /dev/null
+    rm -rf "$P/src/.new"
+    mkdir "$P/src/.new"
+    tar -C "$P/src/.new" -xf "$P/src/$f"
+    case $f in
+        gcc-*) patch -d "$P/src/.new/${f%.tar.*}" -p1 < "$P/gcc.patch" > /dev/null ;;
+        binutils-*) patch -d "$P/src/.new/${f%.tar.*}" -p1 < "$P/../binutils/binutils.patch" > /dev/null ;;
+    esac
+    mv "$P/src/.new/${f%.tar.*}" "$d"
+    rmdir "$P/src/.new"
+}
+fetch_all() {
+    local g=https://ftp.gnu.org/gnu m=https://ftpmirror.gnu.org
+    get gcc-$GCC.tar.xz e0dc77297625631ac8e50fa92fffefe899a4eb702592da5c32ef04e2293aca3a $g/gcc/gcc-$GCC/gcc-$GCC.tar.xz $m/gcc/gcc-$GCC/gcc-$GCC.tar.xz
+    get binutils-$BINUTILS.tar.xz ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237 $g/binutils/binutils-$BINUTILS.tar.xz $m/binutils/binutils-$BINUTILS.tar.xz
+    get gmp-$GMP.tar.xz a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 $g/gmp/gmp-$GMP.tar.xz $m/gmp/gmp-$GMP.tar.xz
+    get mpfr-$MPFR.tar.xz b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01 $g/mpfr/mpfr-$MPFR.tar.xz $m/mpfr/mpfr-$MPFR.tar.xz
+    get mpc-$MPC.tar.gz ab642492f5cf882b74aa0cb730cd410a81edcdbec895183ce930e706c1c759b8 $g/mpc/mpc-$MPC.tar.gz $m/mpc/mpc-$MPC.tar.gz
+}

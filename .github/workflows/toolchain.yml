@@ -1,0 +1,62 @@
+name: Toolchain
+# The compiler that runs on Banana OS, and what goes with it to build Banana
+# OS there (docs/SELFHOST.md; the Makefile's TOOLPORTS64): GCC (ports/gcc: a
+# cross compiler first, then Banana OS's own made with it), binutils, the C
+# library's headers, nasm, ninja, meson, mtools and xorriso - the packages
+# build-iso.yml gives make as TOOLCHAIN_DIR (artifact `toolchain-packages`),
+# with their sources. Built once, then kept until something they are made
+# from changes.
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    container: debian:trixie       # (GCC 14, as the machines Banana OS is developed on)
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: The packages, when nothing they are made from changed
+        id: kept
+        uses: actions/cache@v4
+        with:
+          path: |
+            toolchain-packages
+            sources-toolchain
+          # (each file by name: this is worked out again at the end, with src/ and build/ full)
+          key: toolchain-v1-${{ hashFiles('ports/gcc/build.sh', 'ports/gcc/cross.sh', 'ports/gcc/gcc.patch', 'ports/gcc/versions', 'ports/binutils/build.sh', 'ports/binutils/binutils.patch', 'ports/libc-dev/build.sh', 'ports/libc-dev/getconf.c', 'ports/nasm/build.sh', 'ports/ninja/build.sh', 'ports/meson/build.sh', 'ports/meson/launcher.c', 'ports/mtools/build.sh', 'ports/xorriso/build.sh', 'ports/port.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/build.sh', 'ports/mlibc/banana*', 'ports/mlibc/sysdeps/**', 'ports/mlibc/extra/**', 'ports/mlibc/cxx/**', 'ports/mlibc/tools/**', 'sdk/include/**', 'sdk/lib/banana.c', 'sdk/tools/bpkg', 'abi/**', '.github/workflows/toolchain.yml') }}
+      - name: Install the build tools
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git gcc g++ gcc-multilib make binutils \
+            python3 meson ninja-build linux-libc-dev patch bzip2 xz-utils file m4 bison flex perl
+      - name: Build them
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ports/mlibc/build.sh > mlibc.log 2>&1 || { tail -50 mlibc.log; exit 1; }
+          mkdir -p toolchain-packages
+          for p in $(make -s print-toolports); do
+            echo "::group::$p"
+            "ports/$p/build.sh" "$PWD/toolchain-packages/$p-x86_64.bpk"
+            echo "::endgroup::"
+          done
+          SOURCES_JOB=toolchain python3 tools/collect_sources.py sources-toolchain binutils:archives gcc:archives nasm:archives ninja:archives meson:archives mtools:archives xorriso:archives
+      - name: Check them
+        run: for f in toolchain-packages/*.bpk; do python3 sdk/tools/bpkg check "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-packages
+          path: toolchain-packages/*.bpk
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-toolchain-${{ github.sha }}
+          path: sources-toolchain
+          if-no-files-found: error
+          retention-days: 3

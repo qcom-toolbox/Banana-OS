@@ -68,7 +68,7 @@ def numbers():
     with tempfile.TemporaryDirectory(dir=os.environ.get('GEN_SYSCALLS_TMP') or None) as d:
         c, exe = Path(d) / 'n.c', Path(d) / 'n'
         c.write_text(src)
-        subprocess.run(['gcc', '-m64', '-std=gnu11', '-I', str(API.parent), '-o', str(exe), str(c)], check=True)
+        subprocess.run([os.environ.get('HOSTCC', 'gcc'), '-m64', '-std=gnu11', '-I', str(API.parent), '-o', str(exe), str(c)], check=True)
         lines = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split('\n')
     slots = int(lines[0])
     num = {}

@@ -1,0 +1,205 @@
+--- a/config.sub
++++ b/config.sub
+@@ -1749,7 +1749,7 @@
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+ 	     | midnightbsd* | amdhsa* | unleashed* | emscripten* | wasi* \
+ 	     | nsk* | powerunix* | genode* | zvmoe* | qnx* | emx* | zephyr* \
+-	     | fiwix* )
++	     | fiwix* | banana* )
+ 		;;
+ 	# This one is extra strict with allowed versions
+ 	sco3.2v2 | sco3.2v[4-9]* | sco5v6*)
+--- a/fixincludes/mkfixinc.sh
++++ b/fixincludes/mkfixinc.sh
+@@ -20,7 +20,7 @@
+     powerpcle-*-eabisim* | \
+     powerpcle-*-eabi* | \
+     *-*-vxworks7* | \
+-    *-musl* )
++    *-musl* | *-banana* )
+ 	#  IF there is no include fixing,
+ 	#  THEN create a no-op fixer and exit
+ 	(echo "#! /bin/sh" ; echo "exit 0" ) > ${target}
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -878,6 +878,21 @@
+   rust_target_objs="${rust_target_objs} freebsd-rust.o"
+   target_has_targetrustm=yes
+   ;;
++*-*-banana*)
++  extra_options="$extra_options gnu-user.opt"
++  gas=yes
++  gnu_ld=yes
++  case ${enable_threads} in
++    "" | yes | posix) thread_file='posix' ;;
++  esac
++  tmake_file="t-slibgcc"
++  # (not glibc, for i386/gnu-user-common.h)
++  tm_defines="$tm_defines DEFAULT_LIBC=1"
++  default_use_cxa_atexit=yes
++  use_gcc_tgmath=no
++  use_gcc_stdint=wrap
++  gcc_cv_initfini_array=yes
++  ;;
+ *-*-fuchsia*)
+   native_system_header_dir=/include
+   tmake_file="t-fuchsia"
+@@ -2284,6 +2299,11 @@
+ 			;;
+ 	esac
+ 	;;
++x86_64-*-banana*)
++	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h gnu-user.h glibc-stdint.h \
++		 i386/x86-64.h i386/gnu-user-common.h i386/gnu-user64.h i386/banana64.h"
++	tmake_file="${tmake_file} i386/t-banana64"
++	;;
+ x86_64-*-fuchsia*)
+ 	tmake_file="${tmake_file} i386/t-x86_64-elf"
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
+--- /dev/null
++++ b/gcc/config/i386/banana64.h
+@@ -0,0 +1,54 @@
++/* Definitions for Banana OS (x86-64, mlibc).
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#undef GNU_USER_TARGET_OS_CPP_BUILTINS
++#define GNU_USER_TARGET_OS_CPP_BUILTINS()		\
++    do {					\
++	builtin_define ("__banana__");		\
++	builtin_define ("__BANANA_OS__");	\
++	builtin_define_std ("unix");		\
++	builtin_assert ("system=banana");	\
++	builtin_assert ("system=unix");		\
++	builtin_assert ("system=posix");	\
++    } while (0)
++
++/* Every program is position-independent: -static makes a static PIE, which
++   the kernel starts without a dynamic linker.  mlibc has no crti.o / crtn.o:
++   everything is in .init_array and .fini_array.  */
++#undef  STARTFILE_SPEC
++#define STARTFILE_SPEC \
++  "%{shared:;static|static-pie:crt1.o%s;:Scrt1.o%s} \
++   %{no-pie:crtbegin.o%s;:crtbeginS.o%s}"
++
++#undef  ENDFILE_SPEC
++#define ENDFILE_SPEC \
++  GNU_USER_TARGET_MATHFILE_SPEC " \
++   %{no-pie:crtend.o%s;:crtendS.o%s}"
++
++#undef  LINK_EH_SPEC
++#define LINK_EH_SPEC "--eh-frame-hdr "
++
++/* (the kernel gives a program 1 MB of stack if it asks for nothing: 8 MB,
++   as elsewhere; only the pages it touches are ever used)  */
++#undef  LINK_SPEC
++#define LINK_SPEC \
++  "%{" SPEC_64 ":-m elf_x86_64} %{" SPEC_32 ":-m elf_i386} \
++   -z noexecstack -z max-page-size=4096 \
++   %{shared:-shared} \
++   %{!shared:%{!r:-z stack-size=8388608} %{static|static-pie:-static -pie --no-dynamic-linker -z text -z norelro --hash-style=sysv; \
++     :%{rdynamic:-export-dynamic} -dynamic-linker /lib/ld-banana.so --hash-style=gnu}}"
+--- /dev/null
++++ b/gcc/config/i386/t-banana64
+@@ -0,0 +1,5 @@
++# Banana OS: programs are 64-bit; -m32 has a libgcc of its own (code without
++# a C library, as the 32-bit kernel's)
++MULTILIB_OPTIONS    = m64/m32
++MULTILIB_DIRNAMES   = 64 32
++MULTILIB_OSDIRNAMES = m64=../lib m32=../lib32
+--- a/gcc/configure
++++ b/gcc/configure
+@@ -33703,7 +33703,7 @@
+       gcc_cv_target_dl_iterate_phdr=no
+     fi
+     ;;
+-  *-linux-musl*)
++  *-linux-musl* | *-banana*)
+     gcc_cv_target_dl_iterate_phdr=yes
+     ;;
+ esac
+--- a/gcc/configure.ac
++++ b/gcc/configure.ac
+@@ -7199,7 +7199,7 @@
+       gcc_cv_target_dl_iterate_phdr=no
+     fi
+     ;;
+-  *-linux-musl*)
++  *-linux-musl* | *-banana*)
+     gcc_cv_target_dl_iterate_phdr=yes
+     ;;
+ esac
+--- a/gcc/gcc.cc
++++ b/gcc/gcc.cc
+@@ -4793,7 +4793,9 @@
+      decoded_options[0].arg.  */
+ 
+   gcc_libexec_prefix = standard_libexec_prefix;
+-#ifndef VMS
++#if !defined (VMS) && !defined (__banana__)
++  /* (On Banana OS /bin/gcc is a link to the package's folder, and the rest
++     is always in /usr/lib/gcc.)  */
+   /* FIXME: make_relative_prefix doesn't yet work for VMS.  */
+   if (!gcc_exec_prefix)
+     {
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -317,6 +317,10 @@
+     extra_parts="$extra_parts vtv_start.o vtv_end.o vtv_start_preinit.o vtv_end_preinit.o"
+   fi
+   ;;
++*-*-banana*)
++  tmake_file="$tmake_file t-crtstuff-pic t-libgcc-pic t-eh-dw2-dip"
++  extra_parts="crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o"
++  ;;
+ *-*-lynxos*)
+   tmake_file="$tmake_file t-lynx $cpu_type/t-crtstuff t-crtstuff-pic t-libgcc-pic"
+   extra_parts="crtbegin.o crtbeginS.o crtend.o crtendS.o"
+@@ -814,6 +818,11 @@
+ 	tmake_file="${tmake_file} i386/t-crtpc t-crtfm i386/t-crtstuff t-dfprules"
+ 	tm_file="${tm_file} i386/elf-lib.h"
+ 	;;
++x86_64-*-banana*)
++	extra_parts="$extra_parts crtprec32.o crtprec64.o crtprec80.o crtfastmath.o"
++	tmake_file="${tmake_file} i386/t-crtpc t-crtfm i386/t-crtstuff"
++	tm_file="${tm_file} i386/elf-lib.h"
++	;;
+ x86_64-*-gnu*)
+ 	extra_parts="$extra_parts crtprec32.o crtprec64.o crtprec80.o crtfastmath.o"
+ 	tmake_file="${tmake_file} i386/t-crtpc t-crtfm i386/t-crtstuff t-dfprules"
+--- a/libstdc++-v3/configure
++++ b/libstdc++-v3/configure
+@@ -38822,7 +38822,7 @@
+ 
+   fi
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris* | *-banana*)
+ 
+   # All these tests are for C++; save the language and the compiler flags.
+   # The CXXFLAGS thing is suspicious, but based on similar bits previously
+--- a/libstdc++-v3/crossconfig.m4
++++ b/libstdc++-v3/crossconfig.m4
+@@ -174,7 +174,7 @@
+ 
+     GCC_CHECK_TLS
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris* | *-banana*)
+     GLIBCXX_CHECK_COMPILER_FEATURES
+     GLIBCXX_CHECK_LINKER_FEATURES
+     GLIBCXX_CHECK_MATH_SUPPORT

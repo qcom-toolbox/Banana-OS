@@ -39,6 +39,7 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
 - Servers: SSH (password login, 2 sessions) and a web server with PHP pages, optionally started at boot
 - Web browser: tabs, HTML + CSS layout (selectors level 4, variables, `calc()`, media queries), images, forms, JavaScript (ES2020+ with classes, modules, promises, regular expressions) with a DOM, history, copy and paste
 - Notepad: a GUI text editor
+- GCC for C and C++ (`doas apt install gcc`), with which Banana OS compiles its own kernel ([how](docs/SELFHOST.md))
 - Microphones (HD Audio, AC'97, USB) and USB webcams (UVC), with the Camera app
 - Users and Unix permissions: `doas`, `su`, `adduser`, a gentle administrator prompt on the desktop ([how](docs/USER-GUIDE.md#users-and-administrator-rights))
 - One clipboard shared by the terminals, the editor, Notepad and the browser; resizable, maximizable windows
@@ -137,6 +138,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
 | [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, the image and the live CD, Secure Boot, technical notes |
 | [The C library](docs/LIBC.md) | the apps C library today, and the plan to move to mlibc |
 | [A real ABI and user space](docs/ABI.md) | the plan: numbered system calls, the standard start, dynamic linking, init and the window system out of the kernel |
+| [Building Banana OS on Banana OS](docs/SELFHOST.md) | GCC on Banana OS, and the kernel compiled there |
 | [Testing](docs/TESTING.md) | the tests inside Banana OS and on the build host |
 | [Roadmap](ROADMAP.md) · [GPU](GPU.md) | what comes next; the graphics work |
 | [Contributors](CONTRIBUTORS.md) | who made Banana OS |

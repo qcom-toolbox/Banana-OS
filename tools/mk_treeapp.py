@@ -29,7 +29,8 @@ def main():
         dirs.sort()
         for f in sorted(files):
             p = os.path.join(root, f)
-            if not os.path.islink(p):
+            # (a folder of a running system's /system: without what this wrote there)
+            if not os.path.islink(p) and not (root == src and f in ("manifest", ".files", ".builtin")):
                 names.append((os.path.relpath(p, src).replace(os.sep, "/"), p))
     names.append(("manifest", os.path.join(out, "manifest")))
     paths = [p for _, p in names]

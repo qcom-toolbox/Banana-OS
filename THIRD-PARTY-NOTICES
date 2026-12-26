@@ -358,6 +358,23 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     Gailly and Mark Adler (zlib licence), liblzma 5.8.1 (BSD
                     Zero Clause), SQLite 3.50.4 (public domain), ncurses;
                     Mozilla's CA certificates (MPL 2.0).
+  GCC 14.3.0        Copyright (c) Free Software Foundation, Inc. License: GPL
+                    version 3 or later (COPYING3), with the GCC Runtime Library
+                    Exception for what it puts in programs (COPYING.RUNTIME);
+                    linked with GMP 6.3.0, MPFR 4.2.2 and MPC 1.3.1, (c) Free
+                    Software Foundation, Inc. and others (LGPL version 3 or later).
+  GNU Binutils 2.44 Copyright (c) Free Software Foundation, Inc. License: GPL
+                    version 3 or later (COPYING3).
+  NASM 2.16.03      Copyright (c) The NASM Authors. License: BSD 2-Clause (LICENSE).
+  Ninja 1.12.1      Copyright (c) Google Inc. and others. License: Apache License
+                    2.0 (COPYING).
+  Meson 1.7.0       Copyright (c) The Meson development team. License: Apache
+                    License 2.0 (COPYING).
+  GNU mtools 4.0.48 Copyright (c) Alain Knaff, David Niemi and others. License:
+                    GPL version 3 or later (COPYING).
+  GNU xorriso 1.5.6 Copyright (c) Thomas Schmitt, Vreixo Formoso, Mario Danic and
+                    others. License: GPL version 3 or later (COPYING); with
+                    zlib 1.3.1, (c) Jean-loup Gailly and Mark Adler (zlib licence).
   rsync 3.4.1       Copyright (c) Andrew Tridgell, Wayne Davison and others.
                     License: GPL version 3 or later (COPYING).
   tmux 3.5a         Copyright (c) Nicholas Marriott and others; with libevent

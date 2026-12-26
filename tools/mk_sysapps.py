@@ -167,19 +167,22 @@ def finish(tool, adir, lines):
 
 
 def unzip(body, udir):
-    got = []
+    got, progs = [], set()
     with zipfile.ZipFile(io.BytesIO(body)) as z:
         z.extractall(udir)
         for e in z.infolist():
             if not e.is_dir():
                 t = time.mktime(e.date_time + (0, 0, -1))
                 os.utime(os.path.join(udir, e.filename), (t, t))
+                # (the x bit, from a ZIP made on Unix: as apps/repod/inst.c)
+                if e.create_system == 3 and e.external_attr >> 16 & 0o111:
+                    progs.add(os.path.join(udir, e.filename))
     for root, dirs, fns in os.walk(udir):
         for d in dirs:
             os.chmod(os.path.join(root, d), 0o755)
         for fn in fns:
             got.append(os.path.join(root, fn))
-            os.chmod(got[-1], 0o644)
+            os.chmod(got[-1], 0o755 if got[-1] in progs else 0o644)
     return sorted(got)
 
 

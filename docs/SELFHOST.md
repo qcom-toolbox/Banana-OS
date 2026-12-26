@@ -1,0 +1,70 @@
+# Building Banana OS on Banana OS
+
+The 64-bit system has a compiler of its own, and builds itself with it. Back to the [README](../README.md).
+
+## The compiler
+
+```sh
+doas apt install gcc        # GCC 14.3 (C and C++), with binutils and the C library's headers
+gcc -O2 -o hello hello.c && ./hello
+g++ -std=c++20 -o app app.cpp
+```
+
+GCC and what goes with it are optional packages of the image (the Makefile's `TOOLPORTS64`): nothing of
+them is installed, read or loaded until they are asked for.
+
+| Package | What it has |
+|---|---|
+| `gcc` | `gcc`, `cc`, `g++`, `c++`, `cpp`, `gcov`: GCC 14.3 with libgcc and libstdc++ (`/usr/lib/gcc`) |
+| `binutils` | `as`, `ld`, `ar`, `nm`, `objcopy`, `objdump`, `readelf`, `strip`...: GNU Binutils 2.44 |
+| `libc-dev` | mlibc's headers and Linux's user-space ones (`/usr/include`), the static library and the start files (`/lib`), `getconf` |
+| `nasm` | the assembler of the kernel's `.asm` files, and `ndisasm` |
+| `ninja`, `meson` | the build system of mlibc (`meson` needs `python`) |
+| `mtools`, `xorriso` | what makes the image: FAT file systems, ISO 9660 |
+
+`make`, `bash`, `sed`, `tar`, `patch`... come with the system; `git`, `python` and `m4` are optional packages too.
+
+**The target is `x86_64-pc-banana`**, a system of its own to GCC and binutils (`ports/gcc/gcc.patch`,
+`ports/binutils/binutils.patch`), not Linux:
+
+- `__banana__` and `__BANANA_OS__` are defined, `__linux__` is not.
+- A program is position-independent and linked with `/lib/libc.so` (mlibc) through `/lib/ld-banana.so`.
+  With `-static` it has its own copy of the C library.
+- `-lm`, `-lpthread`, `-ldl`, `-lrt` are all in the C library: they may be given, and add nothing.
+- `libstdc++` and `libgcc` are static: a C++ program carries what it uses of them.
+- `-m32` compiles and links code that needs no C library (the 32-bit kernel). There is no 32-bit mlibc.
+
+A `configure` script that is older than this system does not know its name. Give it the nearest one:
+`./configure --build=x86_64-pc-linux-musl`.
+
+## Building the system
+
+```sh
+doas apt install gcc nasm python git
+git clone https://github.com/qcom-toolbox/Banana-OS && cd Banana-OS
+make -j4 kernel64.bin
+```
+
+
+## How the compiler is made
+
+`ports/gcc/build.sh` is a Canadian cross, in two steps:
+
+1. `ports/gcc/cross.sh`: binutils and GCC for the build machine that make Banana OS programs, with mlibc's
+   sysroot (`ports/mlibc/build.sh`) as their C library; then `libgcc` (64 and 32 bits) and `libstdc++`.
+2. GCC again, compiled with the first one: the programs of this one run on Banana OS. Its `libgcc` and
+   `libstdc++` are those of the first step, the same sources with the same options.
+
+CI does it in a job of its own (`.github/workflows/toolchain.yml`), kept until one of its sources changes.
+`make TOOLCHAIN_DIR=folder` uses packages made before.
+
+## Tests
+
+- `tools/test_toolchain_vm.py`: in QEMU, C and C++ programs compiled and run in the live system: linked
+  dynamically and statically, threads, exceptions, shared libraries and `dlopen`, `-m32` objects, `make -j`,
+  Meson. And binutils, NASM, mtools, xorriso and Ninja by themselves.
+- `tools/test_selfhost_vm.py`: Banana OS installed on a disk compiles this tree's kernel. That kernel goes in
+  the image in the place of its own, and is started and tested. `--same FILE` also compares it with a kernel
+  the cross compiler made: the same compiler and sources give the same file, byte for byte.
+
+CI runs both on every image.

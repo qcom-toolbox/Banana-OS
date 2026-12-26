@@ -4,6 +4,23 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **GCC on Banana OS, which compiles its own kernel** (64-bit; `docs/SELFHOST.md`):
+  `doas apt install gcc` brings GCC 14.3 for C and C++, binutils, and the C library's
+  headers. Programs it makes run at once: `gcc -o hello hello.c && ./hello`.
+  - *The system is one of GCC's targets now*, `x86_64-pc-banana`: `__banana__` is
+    defined, `__linux__` is not.
+  - *New packages, too*: `nasm`, `ninja`, `meson`, `mtools`, `xorriso`. None of them is
+    installed, or takes memory, before it is asked for.
+  - *Banana OS builds its own kernel*: with the source tree, `make kernel64.bin`.
+    Each release's image does it in the tests, and starts with that kernel.
+- **`apt install` keeps the programs inside a package's archive executable.**
+- **Faster in a virtual machine on an AMD processor (KVM):** going from one program
+  to another and back cost 11 microseconds on GitHub's AMD servers, and costs 0.25 now.
+  The kernel read a register at each switch that KVM stops the machine for on AMD.
+- **The live CD stays readable** (a drive on an IDE controller) when it is taken out
+  and put back, and after the machine slept: every program not yet started failed with
+  "Input/output error" until a restart. After a sleep an IDE disk's transfers moved
+  nothing either.
 - **RX 400 / 500 (RX 580): the driver checked line by line against Linux's -
   still UNTESTED on a card since.** What was wrong:
   - *The voltages.* The programs in these cards' BIOS may use five instructions

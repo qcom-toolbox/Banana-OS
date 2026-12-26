@@ -32,7 +32,7 @@ jobs:
           fi
 
   build:
-    needs: [libjs, mesa, ladybird]
+    needs: [libjs, mesa, ladybird, toolchain]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -176,6 +176,12 @@ jobs:
         working-directory: libjs-packages
         run: sha256sum -c LIBJS-SHA256SUMS
 
+      # GCC and what goes with it, for `apt install gcc` (toolchain.yml)
+      - name: Download the toolchain's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-packages
+          path: toolchain-packages
       # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
@@ -226,7 +232,7 @@ jobs:
             images+=(Banana_OS-32.iso)       # (the 32-bit kernel alone: no Mesa, no ports - one build of it)
           fi
           # (in parallel: a clean build is 2.5 min on the runner's 4 cores instead of ~9)
-          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" "${mesa_args[@]}" "${images[@]}"
+          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" TOOLCHAIN_DIR="$PWD/toolchain-packages" "${mesa_args[@]}" "${images[@]}"
           rm -f ~/.banana-secureboot/banana-sb.key
 
       # the corresponding source of the ports built into the images (the
@@ -451,6 +457,12 @@ jobs:
   # nothing, then kept - minutes while ports/ladybird and mlibc stay)
   ladybird:
     uses: ./.github/workflows/ladybird.yml
+    permissions:
+      contents: read
+
+  # GCC for Banana OS, and the tools its own build uses (toolchain.yml)
+  toolchain:
+    uses: ./.github/workflows/toolchain.yml
     permissions:
       contents: read
 
@@ -704,12 +716,12 @@ jobs:
         run: |
           sudo python3 tools/ci_apt_mirrors.py
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3 xorriso
       - uses: actions/download-artifact@v4
         with:
           name: boot-iso-standard-${{ github.sha }}
       - name: The suites, two QEMUs at a time
-        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,fetchd,desktop_program,page_media,sound
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,desktop_program,page_media,sound
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -718,6 +730,42 @@ jobs:
             build/logs/**/*.log
             build/logs/**/*.txt
             build/logs/**/*.md
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Banana OS makes itself (docs/SELFHOST.md): the image's GCC compiles C and
+  # C++ there (tools/test_toolchain_vm.py), then, installed on a disk, this
+  # commit's kernel, which is started (tools/test_selfhost_vm.py)
+  selfhost:
+    name: Banana OS builds its own kernel
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the test's tools
+        timeout-minutes: 10
+        run: |
+          sudo python3 tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 qemu-utils python3 xorriso
+          sudo chmod 666 /dev/kvm || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-iso-standard-${{ github.sha }}
+      - name: C and C++, compiled and run there
+        run: python3 tools/test_toolchain_vm.py --iso Banana_OS.iso
+      - name: The kernel, compiled there and started
+        run: python3 tools/test_selfhost_vm.py --iso Banana_OS.iso
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selfhost-${{ github.sha }}
+          path: |
+            build/logs/toolchain/*.log
+            build/logs/selfhost/*.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -937,7 +985,7 @@ jobs:
   # is out all the same.
   build-full:
     name: Build and start the all-in-one ISO
-    needs: [libjs, mesa, java, ladybird]
+    needs: [libjs, mesa, java, ladybird, toolchain]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -1031,6 +1079,12 @@ jobs:
         with:
           name: java-bundle
           path: java-bundle
+      # GCC and what goes with it, for `apt install gcc` (toolchain.yml)
+      - name: Download the toolchain's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-packages
+          path: toolchain-packages
       # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
@@ -1066,7 +1120,7 @@ jobs:
       - name: Build Banana_OS-full.iso
         run: |
           make clean
-          make -j"$(nproc)" FULL=1 ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" \
+          make -j"$(nproc)" FULL=1 ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" TOOLCHAIN_DIR="$PWD/toolchain-packages" \
                MESA_BPK="$PWD/mesa-packages/mesa-x86_64.bpk" JAVA_BPK="$PWD/java-bundle/java.bpk" Banana_OS.iso
           rm -f ~/.banana-secureboot/banana-sb.key
           mv Banana_OS.iso Banana_OS-full.iso
