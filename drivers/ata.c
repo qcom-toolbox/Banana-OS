@@ -344,6 +344,12 @@ static void dma_probe(void) {
     irq_install(15, ide_irq);
 }
 
+/* awake again: the controller lost bus mastering, without which a transfer
+ * "succeeds" and moves nothing (drivers/acpi_sleep.c) */
+void ata_s3_resume(void) {
+    if (g_dma_probed && g_bm) pci_scan(find_ide, NULL);
+}
+
 int ata_dma_available(void) {
     if (!g_dma_probed) dma_probe();
     return g_bm && !g_dma_off;

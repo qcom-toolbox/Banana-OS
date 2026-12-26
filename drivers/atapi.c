@@ -85,8 +85,8 @@ static int reset_drive(int bus, int is_slave) {
     return wait_not_busy_for(bus_io(bus), CD_RESET_MS);
 }
 
-/* the drive gets READ(12): features 0 for PIO; 0, -1, CD_TIMEOUT */
-static int send_read(int bus, uint32_t lba, uint32_t count, uint8_t features) {
+/* the drive gets a command's 12 bytes: features 0 for PIO; 0, -1, CD_TIMEOUT */
+static int send_packet(int bus, const uint8_t packet[12], uint8_t features) {
     uint16_t io = bus_io(bus);
 
     outb(io + ATA_REG_FEATURES, features);
@@ -98,6 +98,11 @@ static int send_read(int bus, uint32_t lba, uint32_t count, uint8_t features) {
     int done = 0, rc = wait_drq_or_done(io, &done);
     if (rc < 0 || done) return rc < 0 ? rc : -1;
 
+    for (int i = 0; i < 12; i += 2) outw(io + ATA_REG_DATA, (uint16_t)(packet[i] | packet[i + 1] << 8));
+    return 0;
+}
+
+static int send_read(int bus, uint32_t lba, uint32_t count, uint8_t features) {
     uint8_t packet[12] = {0};
     packet[0] = 0xA8; /* READ(12) */
     packet[2] = (uint8_t)((lba >> 24) & 0xFF);
@@ -108,25 +113,17 @@ static int send_read(int bus, uint32_t lba, uint32_t count, uint8_t features) {
     packet[7] = (uint8_t)((count >> 16) & 0xFF);
     packet[8] = (uint8_t)((count >> 8) & 0xFF);
     packet[9] = (uint8_t)(count & 0xFF);
-
-    const uint16_t* pw = (const uint16_t*)(const void*)packet;
-    for (int i = 0; i < 6; i++) outw(io + ATA_REG_DATA, pw[i]);
-    return 0;
+    return send_packet(bus, packet, features);
 }
 
-static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+/* what the drive sends for a command, by PIO: how many bytes (at most
+ * total), or -1, CD_TIMEOUT */
+static int pio_in(int bus, uint8_t* out, uint32_t total) {
     uint16_t io = bus_io(bus);
-    select_drive(bus, is_slave);
-    if (wait_not_busy(io) < 0) return CD_TIMEOUT;
-    int rc = send_read(bus, lba, count, 0);
-    if (rc < 0) return rc;
-
-    uint8_t* out = (uint8_t*)buf;
-    uint32_t total = count * 2048u;
     uint32_t got = 0;
     while (got < total) {
         if (wait_not_busy(io) < 0) return CD_TIMEOUT;
-        int d = 0;
+        int d = 0, rc;
         if ((rc = wait_drq_or_done(io, &d)) < 0) return rc;
         if (d) break; /* device signalled finished */
 
@@ -138,7 +135,51 @@ static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* 
         insw_n(io + ATA_REG_DATA, out + got, words);
         got += words * 2;
     }
-    return (got >= total) ? 0 : -1;
+    return (int)got;
+}
+
+static int read_once(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    uint16_t io = bus_io(bus);
+    select_drive(bus, is_slave);
+    if (wait_not_busy(io) < 0) return CD_TIMEOUT;
+    int rc = send_read(bus, lba, count, 0);
+    if (rc < 0) return rc;
+    rc = pio_in(bus, (uint8_t*)buf, count * 2048u);
+    return rc < 0 ? rc : (uint32_t)rc == count * 2048u ? 0 : -1;
+}
+
+/* What the drive has against the last command: REQUEST SENSE. Key << 16 |
+ * code << 8 | qualifier, or -1. Some drives (and QEMU's) refuse every read
+ * until they were asked. */
+static int request_sense(int bus, int is_slave) {
+    uint8_t s[18] = {0};
+    static const uint8_t packet[12] = { 0x03, 0, 0, 0, sizeof(s) };
+    select_drive(bus, is_slave);
+    if (wait_not_busy(bus_io(bus)) < 0 || send_packet(bus, packet, 0) < 0 || pio_in(bus, s, sizeof(s)) < 14) return -1;
+    return (s[2] & 15) << 16 | s[12] << 8 | s[13];
+}
+
+/* The drive refused a read. It says "I was reset" or "the disc was changed"
+ * (unit attention) once, and is "becoming ready" while the disc spins up:
+ * neither is the disc's fault, and the read is made again. */
+#define CD_SPINUP_MS 20000u
+static int read_refused(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
+    uint32_t t0 = timer_ms();
+    int said = -1, rc = -1;
+    for (int attention = 0; rc == -1; ) {
+        int why = request_sense(bus, is_slave), key = why >> 16;
+        if (why != said) klog("cd: read of block %u refused: sense %x/%x/%x\n", lba, why < 0 ? 0 : key, why >> 8 & 255, why & 255);
+        said = why;
+        if (why < 0) return -1;
+        if (key == 2 && (why >> 8 & 255) == 4) {            /* not ready: becoming so */
+            if (timer_ms() - t0 > CD_SPINUP_MS) return -1;
+            for (uint32_t t = timer_ms(); timer_ms() - t < 250; ) io_wait_step();
+        } else if (key != 6 || ++attention > 3) {
+            return -1;
+        }
+        rc = read_once(bus, is_slave, lba, count, buf);
+    }
+    return rc == 0 ? 0 : -1;
 }
 
 /* the drive did not answer a read: once more, from a reset on */
@@ -148,15 +189,14 @@ static int read_after_reset(int bus, int is_slave, uint32_t lba, uint32_t count,
          back ? "read again" : "it stays busy");
     if (!back) return -1;
     int rc = read_once(bus, is_slave, lba, count, buf);
-    /* (the first command after a reset may only report the reset) */
-    if (rc == -1) rc = read_once(bus, is_slave, lba, count, buf);
-    return rc == 0 ? 0 : -1;
+    return rc == -1 ? read_refused(bus, is_slave, lba, count, buf) : rc == 0 ? 0 : -1;
 }
 
 int atapi_read_blocks(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf) {
     if (count == 0 || !buf) return -1;
     int rc = read_once(bus, is_slave, lba, count, buf);
-    return rc == CD_TIMEOUT ? read_after_reset(bus, is_slave, lba, count, buf) : rc;
+    if (rc == CD_TIMEOUT) return read_after_reset(bus, is_slave, lba, count, buf);
+    return rc == 0 ? 0 : read_refused(bus, is_slave, lba, count, buf);
 }
 
 /* ── by DMA ───────────────────────────────────────────────────────────

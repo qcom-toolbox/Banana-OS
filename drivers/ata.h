@@ -41,6 +41,7 @@ int ata_flush(int bus, int is_slave);
 
 /* bus-master DMA (the PCI IDE controller): 1 if there is one */
 int  ata_dma_available(void);
+void ata_s3_resume(void);
 /* count sectors (up to 256, or 65535 with 48-bit addressing) by DMA into /
  * out of buf (below 4 GiB, even): 0, -1 (the drive failed), -2 (no DMA here:
  * use PIO) */

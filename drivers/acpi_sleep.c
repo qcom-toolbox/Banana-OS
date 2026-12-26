@@ -22,6 +22,7 @@
 #include "audio.h"
 #include "fsdisk.h"
 #include "virtio_blk.h"
+#include "ata.h"
 #include "vmtools.h"
 #include "sysinfo.h"
 #include "../net/net.h"
@@ -227,6 +228,7 @@ int acpi_s3_suspend(unsigned seconds,char* reason,int cap) {
         net_if()->dev=nd;
         if(nd->set_multicast)nd->set_multicast(nd,ipv6_enabled());
     }
+    ata_s3_resume();
     if(virtio_blk_s3_resume())kernel_panic("S3: a disk failed to resume");
     if(!rc){resumes++;klog("acpi: resumed from S3 (%u), %d cores\n",resumes,cpu_count());kstrlcpy(reason,"resumed from ACPI S3",cap);}
     else fail(reason,cap,"firmware did not enter S3; state restored");
