@@ -29,6 +29,8 @@ typedef struct {
     uint64_t id;                        /* without PCIDs: the space loaded, */
     uint32_t gen;                       /* ... at this generation */
     int      dirty0;                    /* PCID 0 held tables that were not the kernel's */
+    int      pcid;                      /* CR4.PCIDE is on (tlb_cpu_init): remembered, since KVM on an AMD
+                                         * processor stops the guest at every read of CR4 */
     tlb_stats_t st;
 } __attribute__((aligned(64))) core_t;
 
@@ -72,11 +74,15 @@ void tlb_cpu_init(void) {
         k->id = (uint64_t)-1;
         k->dirty0 = 1;                  /* (and CR3 may be an app's, under PCID 0) */
         k->kgen = g_kgen;
+        k->pcid = (rd_cr4() & CR4_PCIDE) != 0;
     }
 }
 
 int tlb_has_global(void) { return g_global; }
-int tlb_has_pcid(void) { return g_pcid > 0 && (rd_cr4() & CR4_PCIDE); }
+int tlb_has_pcid(void) {
+    int cpu = cpu_id();
+    return g_pcid > 0 && cpu >= 0 && cpu < SMP_MAX_CPUS && g_core[cpu].pcid;
+}
 
 void tlb_tag_init(tlb_tag_t* t) {
     t->id = __atomic_fetch_add(&g_next_id, 1, __ATOMIC_RELAXED);
@@ -130,7 +136,7 @@ static void load(uintptr_t cr3, const tlb_tag_t* tag) {
         k->st.full++;
     }
     uintptr_t have = rd_cr3();
-    if (!tlb_has_pcid()) {
+    if (g_pcid <= 0 || !k->pcid) {
         /* loading CR3 forgets all but the global pages: only if it is
          * another space, or this one changed */
         uint64_t id = tag ? tag->id : 0;
