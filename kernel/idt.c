@@ -14,6 +14,7 @@
 #include "task.h"
 #include "timer.h"
 #include "uspace.h"
+#include "uvm.h"
 #include "paging.h"
 
 #ifdef __x86_64__
@@ -209,6 +210,19 @@ void isr_handler(registers_t* regs) {
     if (n < 32 && n != 2 && n != 8 && n != 18 && (regs->cs & 3) == 3 && app_signal_fault(regs)) return;
 #endif
 
+#ifdef __x86_64__
+    /* the kernel's own code, with interrupts off: it may hold a lock (the
+     * heap's, an app's memory's). Left behind with its app, the lock would
+     * stay taken and every core wait for it, one after the other, without a
+     * word: the system stops and says where instead. (Not for an address of
+     * the app's: the call it made ends with it.) */
+    if (n < 32 && n != 2 && !(regs->cs & 3) && !(regs->rflags & 0x200)) {
+        uintptr_t cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        if (n != 14 || cr2 < UVM_BASE || cr2 - UVM_BASE >= UVM_SIZE) fatal_exception(regs);
+    }
+#endif
+
     /* on another core it is app code that faulted: the app is stopped on
      * the boot core (kernel/task.c) - this returns only for a kernel bug */
     if (n < 32 && cpu_id() != 0) {
@@ -273,7 +287,7 @@ static inline void irq_count(int line, uint64_t t0) {
     int c = cpu_id();
     if (c < 0 || c >= SMP_MAX_CPUS) return;
     g_irqstat[c].n[line]++;
-    g_irqstat[c].ns[line] += timer_counter() - t0;
+    g_irqstat[c].ns[line] += timer_counter_near() - t0;
 }
 void irq_stat(int cpu, int line, uint32_t* count, uint64_t* ns) {
     *count = 0; *ns = 0;
@@ -343,7 +357,7 @@ void irq_handler(registers_t* regs) {
 
     if (irq == 0) prof_hit((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3);   /* (prof: the PIT's tick) */
     uint64_t service_start = latency_stamp();
-    uint64_t t0 = timer_counter();
+    uint64_t t0 = timer_counter_near();
     for (int i = 0; i < IRQ_CHAIN && irq_handlers[irq][i]; i++) irq_handlers[irq][i]();
     irq_count(irq, t0);
 
@@ -628,7 +642,7 @@ void msi_irq_handler(registers_t* regs) {
     crash_stop_secondary();
     int slot = (int)regs->int_no - IRQ_VEC_MSI;
     int bh = msi_bh_begin(slot, (regs->cs & 3) == 3);
-    uint64_t t0 = timer_counter();
+    uint64_t t0 = timer_counter_near();
     msi_run(slot);
     if (slot >= 0 && slot < 32) irq_count(IRQ_STAT_MSI + slot, t0);
     smp_eoi();
@@ -646,7 +660,7 @@ void ipi_handler(registers_t* regs) {
         prof_hit((uintptr_t)REG_IP(regs), (regs->cs & 3) == 3);          /* (prof: where this core was) */
     if (regs->int_no == SMP_VEC_TIMER) {
         uint64_t service_start = latency_stamp();
-        uint64_t t0 = timer_counter();
+        uint64_t t0 = timer_counter_near();
         /* the boot core's local APIC timer, standing in for the PIT (IRQ 0) */
         for (int i = 0; i < IRQ_CHAIN && irq_handlers[0][i]; i++) irq_handlers[0][i]();
         irq_count(IRQ_STAT_LOC, t0);
@@ -658,7 +672,7 @@ void ipi_handler(registers_t* regs) {
     }
     smp_eoi();
     if (regs->int_no == SMP_VEC_KICK) {
-        uint64_t t0 = timer_counter();
+        uint64_t t0 = timer_counter_near();
         smp_tlb_service();
         smp_call_service();
         irq_count(IRQ_STAT_IPI, t0);           /* (before task_ipi: it may switch tasks) */

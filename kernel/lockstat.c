@@ -5,6 +5,7 @@
 #include "smp.h"
 #include "timer.h"
 #include "kstring.h"
+#include "idt.h"
 
 /* Lock contention (docs/SMP.md): every time a spinlock is found taken, the
  * wait is timed (TSC) and counted against the lock - its address - with
@@ -13,6 +14,8 @@
  * has its own table, written with plain stores (it is counted while the
  * lock is held: atomics there lengthened the very waits being measured);
  * /proc/lockstat adds the cores up. */
+
+const char* prof_ksym(uintptr_t ip, uint32_t* off);    /* kernel/prof.c */
 
 #define LS_SLOTS 128
 typedef struct {
@@ -23,10 +26,34 @@ static ls_t g_ls[SMP_MAX_CPUS][LS_SLOTS];
 static uint64_t g_lost[SMP_MAX_CPUS];               /* (a core's table full) */
 static volatile uint64_t g_tsc0, g_ns0;
 
+/* A lock is held for moments: one waited for half a minute was left behind
+ * by code that ended while holding it, and nothing on this core would ever go
+ * on. The system stops and says which one, rather than freeze without a word.
+ * (A step of the counter counts as a millisecond at most: a machine that was
+ * paused in between did not wait.) */
+#define STUCK_MS 30000u
+static __attribute__((noinline)) void stuck(spinlock_t* l, uintptr_t site) {
+    static char msg[160];
+    uint32_t o1 = 0, o2 = 0;
+    const char* a = prof_ksym((uintptr_t)l, &o1);
+    const char* b = prof_ksym(site, &o2);
+    ksnprintf(msg, sizeof msg, "lock %p (%s+0x%x) was never given back - waited for at %p (%s+0x%x)", (void*)l, a ? a : "?", o1,
+              (void*)site, b ? b : "?", o2);
+    kernel_panic(msg);
+}
+
 __attribute__((noinline)) void spin_lock_slow(spinlock_t* l) {
-    uint64_t t0 = rdtsc();
+    uint64_t t0 = rdtsc(), last = t0, waited = 0;
+    uint32_t n = 0;
     do {
-        while (l->v) __asm__ volatile("pause");
+        while (l->v) {
+            __asm__ volatile("pause");
+            if (++n & 1023) continue;
+            uint64_t t = rdtsc(), ms = timer_tsc_per_ms(), d = t - last;
+            last = t;
+            waited += d < ms ? d : ms;
+            if (ms && waited > STUCK_MS * ms) stuck(l, (uintptr_t)__builtin_return_address(0));
+        }
     } while (__sync_lock_test_and_set(&l->v, 1));
     uint64_t w = rdtsc() - t0;
     int c = cpu_id();
@@ -52,7 +79,6 @@ void lockstat_reset(void) {
     memset(g_lost, 0, sizeof g_lost);
 }
 
-const char* prof_ksym(uintptr_t ip, uint32_t* off);    /* kernel/prof.c */
 
 /* the most waited-for locks first: the address, the place of the longest
  * wait (function+offset), times found taken, total and longest wait */

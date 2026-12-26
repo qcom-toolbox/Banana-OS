@@ -32,6 +32,15 @@ for root, dirs, files in os.walk(top):
         z.write(p, os.path.relpath(p, top))
 z.close()
 PY
+# What a configure script reads here (the environment's CONFIG_SITE): what this
+# system is, which its config.guess does not know, and its answers for ports
+{
+    echo "# Banana OS, for configure scripts (autoconf): read because CONFIG_SITE names this file."
+    echo "# The system's name in GNU's words: ELF, a Unix's calls, mlibc."
+    echo 'if test -z "$build_alias"; then ac_cv_build=${ac_cv_build=x86_64-pc-linux-mlibc}; fi'
+    echo
+    cat "$MLIBC/tools/mlibc-config.site"
+} > config.site
 # (port_package takes the symbols out of every ELF file: not of these two)
 strip() { case $3 in *.o) cp "$3" "$2" ;; *) command strip "$@" ;; esac; }
 A=
@@ -43,4 +52,4 @@ port_package "$OUT" name=libc-dev "title=C library headers" version=7.0.0 type=c
     "description=The C library's headers and static library, for GCC (/usr/include), and getconf" \
     "author=The mlibc and Banana OS authors" "category=Developer Tools" \
     bin=getconf "lib=${L}crt1.o,Scrt1.o" unpack=include.zip:/usr/include \
-    -- getconf include.zip crt1.o Scrt1.o $A
+    -- getconf config.site include.zip crt1.o Scrt1.o $A

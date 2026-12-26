@@ -59,6 +59,7 @@ struct BananaSysdepTags :
 	Fallocate,
 	Readv,
 	Sendfile,
+	Splice,
 	Mlock,
 	Munlock,
 	Mlockall,

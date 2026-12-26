@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kwork.h"
 #include "uspace.h"
+#include "app.h"
 #include "uvm.h"
 #include "paging.h"
 #include "kheap.h"
@@ -1006,10 +1007,13 @@ int uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n) {
 
 /* ── fork: the region shared copy-on-write; writing into another space ── */
 
-int uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) {
+int uvm_fork(uspace_t* from, uspace_t* to) {
     if (!from || !to || to->nvma) return -1;
     int rc = 0;
-    uintptr_t f = rw_write_lock_irq(&from->vm_lock);
+    uintptr_t f = rw_write_lock_irq(&to->vm_lock);        /* (page_move: leaves it alone till the end) */
+    to->forking = 1;
+    rw_write_unlock_irq(&to->vm_lock, f);
+    f = rw_write_lock_irq(&from->vm_lock);
     __atomic_add_fetch(&from->forking, 1, __ATOMIC_SEQ_CST);
     if (vma_room(to, from->nvma)) rc = -1;
     for (int i = 0; !rc && i < from->nvma; i++) {
@@ -1021,7 +1025,27 @@ int uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) {
             uint64_t* pte = vm_pte(from, a, 0, &next);
             if (next > v.end) next = v.end;
             if (!pte || !*pte) { a = next; continue; }
-            if (*pte & P_ZSW) { *zsw = (uintptr_t)a; rc = -2; break; }      /* (compressed: in first) */
+            if (*pte & P_ZSW) {
+                /* compressed: both have the entry (each its own copy once it
+                 * touches it) - or, only just being compressed, put back. (It
+                 * was brought back in for this, a page each time, and the
+                 * fork begun again: minutes for a big program, short of
+                 * memory as the system was) */
+                uint32_t idx = (uint32_t)((*pte & ADDR_MASK) >> 12);
+                zent_t* z = zswap_ent(idx);
+                if (z && z->state == ZS_PENDING) {
+                    *pte = (uint64_t)z->frame | prot_bits(v.prot);
+                    z->state = ZS_CANCELLED;
+                    from->vm_pages++;
+                } else {
+                    uint64_t* tpte = vm_pte(to, a, 1, NULL);
+                    if (!tpte || zswap_share(idx) != 0) { rc = -1; break; }
+                    *tpte = *pte;
+                    to->vm_zpages++;
+                    a = next;
+                    continue;
+                }
+            }
             if (!(*pte & (P_PRESENT | P_KEPT)) || (*pte & P_DEV)) { a = next; continue; }
             void* frame = (void*)(uintptr_t)(*pte & ADDR_MASK);
             uint64_t* tpte = vm_pte(to, a, 1, NULL);
@@ -1046,6 +1070,7 @@ int uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) {
         vm_release(to, UVM_BASE, UVM_BASE + UVM_SIZE);   /* (the references it took go back) */
         to->nvma = 0;
     }
+    to->forking = 0;
     return rc;
 }
 
@@ -1136,7 +1161,8 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
             while (a < end && n < OUT_BATCH && done + (uint32_t)n < max && seen++ < 1024) {   /* (the lock: not long) */
                 uint64_t next = a + 4096;
                 uint64_t* pte = vm_pte(us, a, 0, &next);
-                if (pte && (*pte & P_PRESENT) && (*pte & P_USER) && !(*pte & (P_DEV | P_COW))) {   /* (shared pages stay) */
+                if (pte && (*pte & (P_PRESENT | P_USER | P_DEV)) == (P_PRESENT | P_USER) &&
+                    (!(*pte & P_COW) || (!us->forking && upage_refs((void*)(uintptr_t)(*pte & ADDR_MASK)) == 1))) {   /* (shared pages stay) */
                     if (!force && (*pte & P_ACCESSED)) {
                         *pte &= ~P_ACCESSED;              /* used lately: its turn comes if it stays unused */
                         cleared = 1;
@@ -1232,10 +1258,107 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
     return done;
 }
 
+/* us's pages in chunks that are to be emptied (kernel/upage.c), into others.
+ * One of its own: taken out of its tables as if to be compressed, but copied -
+ * a touch meanwhile puts the page back where it was, as there. One it shares:
+ * the same copy for all who do, nobody writes to either (upage_move) */
+static void page_move(uspace_t* us) {
+    outpg_t b[OUT_BATCH];
+    void* old[OUT_BATCH];
+    for (int s = 0; s < UVM_SLOTS; s++) {
+        if (!us->vm_pdpt[s]) continue;
+        uint64_t a = UVM_BASE + ((uint64_t)s << 39), end = a + (1ull << 39);
+        while (a < end) {
+            int n = 0, nold = 0, full = 0, seen = 0;
+            uintptr_t f = rw_write_lock_irq(&us->vm_lock);
+            /* (a fork begun: other cores may still write to what is shared since) */
+            if (us->forking) { rw_write_unlock_irq(&us->vm_lock, f); return; }
+            while (a < end && n < OUT_BATCH && nold < OUT_BATCH && seen++ < 1024) {
+                uint64_t next = a + 4096;
+                uint64_t* pte = vm_pte(us, a, 0, &next);
+                if (pte && (*pte & (P_PRESENT | P_USER | P_DEV)) == (P_PRESENT | P_USER)) {
+                    uintptr_t frame = (uintptr_t)(*pte & ADDR_MASK);
+                    void* to = (*pte & (P_COW | P_WRITE)) == P_COW ? upage_move((void*)frame, 0) : NULL;
+                    if (to) {
+                        *pte = (*pte & ~ADDR_MASK) | (uint64_t)(uintptr_t)to;
+                        old[nold++] = (void*)frame;
+                    } else if (upage_draining((void*)frame)) {
+                        uint32_t idx = zswap_new(frame);
+                        if (!idx) { full = 1; break; }
+                        b[n++] = (outpg_t){ a, idx, frame };
+                        *pte = ((uint64_t)idx << 12) | P_ZSW;
+                        us->vm_pages--;
+                    }
+                }
+                a = next;
+            }
+            rw_write_unlock_irq(&us->vm_lock, f);
+            if (n || nold) shootdown(us);
+            for (int k = 0; k < nold; k++) upage_free(old[k]);
+            for (int k = 0; k < n; k++) {
+                void* to = upage_alloc_beside();
+                if (to) memcpy(to, (const void*)b[k].frame, 4096);
+                void* gone = to;                              /* (not used, unless the page moves) */
+                f = rw_write_lock_irq(&us->vm_lock);
+                uint64_t nx;
+                uint64_t* pte = vm_pte(us, b[k].va, 0, &nx);
+                zent_t* z = zswap_ent(b[k].idx);
+                if (z && z->state == ZS_PENDING && pte && *pte == (((uint64_t)b[k].idx << 12) | P_ZSW)) {
+                    int i = vma_at(us, b[k].va);
+                    *pte = (to ? (uint64_t)(uintptr_t)to : (uint64_t)b[k].frame) | prot_bits(i >= 0 ? us->vma[i].prot : UVM_READ | UVM_WRITE);
+                    us->vm_pages++;
+                    if (to) gone = (void*)b[k].frame;
+                }
+                zswap_free(b[k].idx);
+                rw_write_unlock_irq(&us->vm_lock, f);
+                if (gone) upage_free(gone);
+            }
+            if (full) return;
+            if (cpu_id() == 0) task_yield();
+        }
+    }
+}
+
 /* its work space: not from the heap - it runs when the heap is short */
 static uint8_t      g_po_buf[4096 + 64];
 static uint16_t     g_po_ht[4096];
 static volatile int g_po_busy;
+
+static int spaces(void) {
+    int n = 0;
+    uintptr_t f = spin_lock_irq(&g_lock);
+    for (uspace_t* u = g_all; u; u = u->next) n++;
+    spin_unlock_irq(&g_lock, f);
+    return n;
+}
+/* the i-th address space, kept until its zbusy is counted down again; NULL: none */
+static uspace_t* space_busy(int i) {
+    uintptr_t f = spin_lock_irq(&g_lock);
+    uspace_t* u = g_all;
+    while (u && i-- > 0) u = u->next;
+    if (u) u->zbusy++;
+    spin_unlock_irq(&g_lock, f);
+    return u;
+}
+
+uint32_t uvm_compact(void) {
+    if (__sync_lock_test_and_set(&g_po_busy, 1)) return 0;
+    uint64_t held = upage_held_bytes();
+    if (upage_drain()) {
+        int n = spaces();
+        for (int k = 0; k < n; k++) {
+            uspace_t* us = space_busy(k);
+            if (!us) break;
+            page_move(us);
+            __atomic_sub_fetch(&us->zbusy, 1, __ATOMIC_RELEASE);
+        }
+        app_code_move();
+        upage_drain_end();
+    }
+    __sync_lock_release(&g_po_busy);
+    uint64_t now = upage_held_bytes();
+    return now < held ? (uint32_t)((held - now) >> 10) : 0;
+}
 
 uint32_t uvm_page_out_all(int force, uint32_t max) {
     if (__sync_lock_test_and_set(&g_po_busy, 1)) return 0;      /* (another one is at it: wait for it) */
@@ -1243,17 +1366,9 @@ uint32_t uvm_page_out_all(int force, uint32_t max) {
     uint16_t* ht = g_po_ht;
     static uint32_t rr;                                   /* (a different app first each time) */
     uint32_t done = 0;
-    int n = 0;
-    uintptr_t f = spin_lock_irq(&g_lock);
-    for (uspace_t* u = g_all; u; u = u->next) n++;
-    spin_unlock_irq(&g_lock, f);
+    int n = spaces();
     for (int k = 0; k < n && done < max; k++) {
-        uspace_t* us = NULL;
-        f = spin_lock_irq(&g_lock);
-        int i = 0, want = (int)((rr + (uint32_t)k) % (uint32_t)n);
-        for (uspace_t* u = g_all; u; u = u->next, i++) if (i == want) { us = u; break; }
-        if (us) us->zbusy++;
-        spin_unlock_irq(&g_lock, f);
+        uspace_t* us = space_busy((int)((rr + (uint32_t)k) % (uint32_t)n));
         if (!us) continue;
         done += page_out(us, force, max - done, buf, ht);
         __atomic_sub_fetch(&us->zbusy, 1, __ATOMIC_RELEASE);
@@ -1422,13 +1537,14 @@ void      uvm_written_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint8_t* 
 int uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n) { (void)us; (void)va; (void)pages; (void)n; return -1; }
 int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) { (void)us; (void)addr; (void)n; (void)frame0; return -1; }
 uint32_t  uvm_page_out_all(int force, uint32_t max) { (void)force; (void)max; return 0; }
+uint32_t  uvm_compact(void) { return 0; }
 void      uvm_pack_init(void) {}
 uint64_t  uvm_compressed(uspace_t* us) { (void)us; return 0; }
 int       uvm_user_writable(uspace_t* us, umem_t* m, uintptr_t a, uint64_t n) { (void)us; (void)m; (void)a; (void)n; return 1; }
 int       uvm_copy_in_now(uspace_t* us, uintptr_t va, void* dst, uint32_t n, int need_write) { (void)us; (void)va; (void)dst; (void)n; (void)need_write; return -1; }
 int       uvm_copy_out_now(uspace_t* us, uintptr_t va, const void* src, uint32_t n) { (void)us; (void)va; (void)src; (void)n; return -1; }
 volatile int* uvm_int_now(uspace_t* us, uintptr_t va, int* shared) { (void)us; (void)va; (void)shared; return NULL; }
-int       uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw) { (void)from; (void)to; (void)zsw; return -1; }
+int       uvm_fork(uspace_t* from, uspace_t* to) { (void)from; (void)to; return -1; }
 int       uvm_write(uspace_t* us, uintptr_t va, const void* src, uint64_t n) { (void)us; (void)va; (void)src; (void)n; return -1; }
 
 #endif

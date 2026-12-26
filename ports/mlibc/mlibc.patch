@@ -381,14 +381,15 @@ index 42a474f..1970c75 100644
  	return &effective_lc;
  }
 diff --git a/options/ansi/generic/stdio.cpp b/options/ansi/generic/stdio.cpp
-index 219158e..b05ac8d 100644
+index 219158e..2c3a04d 100644
 --- a/options/ansi/generic/stdio.cpp
 +++ b/options/ansi/generic/stdio.cpp
-@@ -20,10 +20,12 @@
+@@ -20,10 +20,13 @@
  #include <mlibc/charcode.hpp>
  #include <mlibc/ctype.hpp>
  #include <mlibc/debug.hpp>
 +#include <mlibc/fp-decimal.hpp>
++#include <mlibc/int-print.hpp>
  #include <mlibc/file-io.hpp>
  #include <mlibc/global-config.hpp>
  #include <mlibc/locale.hpp>
@@ -397,11 +398,31 @@ index 219158e..b05ac8d 100644
  #include <mlibc/stdlib.hpp>
  #include <mlibc/strings.hpp>
  #include <mlibc/wide.hpp>
-@@ -82,25 +84,39 @@ struct PrintfAgent {
+@@ -68,6 +71,8 @@ struct PrintfAgent {
+ 			if (szmod == frg::printf_size_mod::long_size) {
+ 				auto c = static_cast<wchar_t>(frg::pop_arg<wint_t>(_vsp, &opts));
+ 
++				for (int i = 1; !opts.left_justify && i < opts.minimum_width; i++)
++					_formatter->append(Char(' '));
+ 				if constexpr (std::is_same_v<Char, char>) {
+ 					char c_buf[MB_LEN_MAX];
+ 					mbstate_t shift_state = {};
+@@ -78,29 +83,76 @@ struct PrintfAgent {
+ 				} else {
+ 					_formatter->append(c);
+ 				}
++				for (int i = 1; opts.left_justify && i < opts.minimum_width; i++)
++					_formatter->append(Char(' '));
+ 				break;
  			}
- 			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
+-			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
++			// (flags and a precision that mean nothing here are left out)
++			opts.fill_zeros = opts.alt_conversion = false;
++			opts.precision = frg::null_opt;
++			frg::do_printf_chars<Char, F>(*_formatter, t, opts, frg::printf_size_mod::default_size, _vsp);
  			break;
 -		case 'p': case 's':
+-			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
 +		case 's':
 +			if constexpr (std::is_same_v<Char, char>) {
 +				if (szmod == frg::printf_size_mod::long_size) {
@@ -409,13 +430,43 @@ index 219158e..b05ac8d 100644
 +					break;
 +				}
 +			}
-+			[[fallthrough]];
++			opts.fill_zeros = opts.alt_conversion = false;
++			frg::do_printf_chars<Char, F>(*_formatter, t, opts,
++					szmod == frg::printf_size_mod::long_size ? szmod : frg::printf_size_mod::default_size, _vsp);
++			break;
 +		case 'p':
- 			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
++			print_int(reinterpret_cast<uintptr_t>(frg::pop_arg<void *>(_vsp, &opts)), false, t, opts);
++			break;
++		case 'd': case 'i': {
++			intmax_t v;
++			switch(szmod) {
++			case frg::printf_size_mod::char_size: v = frg::pop_arg<signed char>(_vsp, &opts); break;
++			case frg::printf_size_mod::short_size: v = frg::pop_arg<short>(_vsp, &opts); break;
++			case frg::printf_size_mod::default_size: v = frg::pop_arg<int>(_vsp, &opts); break;
++			case frg::printf_size_mod::long_size: v = frg::pop_arg<long>(_vsp, &opts); break;
++			case frg::printf_size_mod::native_size: v = frg::pop_arg<ptrdiff_t>(_vsp, &opts); break;
++			case frg::printf_size_mod::intmax_size: v = frg::pop_arg<intmax_t>(_vsp, &opts); break;
++			default: v = frg::pop_arg<long long>(_vsp, &opts); break;
++			}
++			print_int(v < 0 ? 0 - static_cast<uintmax_t>(v) : static_cast<uintmax_t>(v), v < 0, Char('d'), opts);
  			break;
- 		case 'd': case 'i': case 'o': case 'x': case 'X': case 'b': case 'B': case 'u':
- 			frg::do_printf_ints<Char, F>(*_formatter, t, opts, szmod, _vsp, locale_opts);
+-		case 'd': case 'i': case 'o': case 'x': case 'X': case 'b': case 'B': case 'u':
+-			frg::do_printf_ints<Char, F>(*_formatter, t, opts, szmod, _vsp, locale_opts);
++		}
++		case 'o': case 'x': case 'X': case 'b': case 'B': case 'u': {
++			uintmax_t v;
++			switch(szmod) {
++			case frg::printf_size_mod::char_size: v = frg::pop_arg<unsigned char>(_vsp, &opts); break;
++			case frg::printf_size_mod::short_size: v = frg::pop_arg<unsigned short>(_vsp, &opts); break;
++			case frg::printf_size_mod::default_size: v = frg::pop_arg<unsigned int>(_vsp, &opts); break;
++			case frg::printf_size_mod::long_size: v = frg::pop_arg<unsigned long>(_vsp, &opts); break;
++			case frg::printf_size_mod::native_size: v = frg::pop_arg<size_t>(_vsp, &opts); break;
++			case frg::printf_size_mod::intmax_size: v = frg::pop_arg<uintmax_t>(_vsp, &opts); break;
++			default: v = frg::pop_arg<unsigned long long>(_vsp, &opts); break;
++			}
++			print_int(v, false, t, opts);
  			break;
++		}
  		case 'f': case 'F': case 'g': case 'G': case 'e': case 'E': case 'a': case 'A':
 -			frg::do_printf_floats<Char, F>(*_formatter, t, opts, szmod, _vsp, locale_opts);
 +			if (szmod == frg::printf_size_mod::longdouble_size)
@@ -448,7 +499,7 @@ index 219158e..b05ac8d 100644
  		case 'n': {
  			switch(szmod) {
  			case frg::printf_size_mod::default_size: {
-@@ -138,10 +154,9 @@ struct PrintfAgent {
+@@ -138,10 +190,9 @@ struct PrintfAgent {
  
  			break;
  		}
@@ -462,7 +513,7 @@ index 219158e..b05ac8d 100644
  		}
  
  		return {};
-@@ -161,20 +176,50 @@ struct PrintfAgent {
+@@ -161,20 +212,65 @@ struct PrintfAgent {
  			case 'd': case 'i': case 'b': case 'B': case 'o': case 'x': case 'X': case 'u':
  				return frg::printf_arg_type::INT;
  			default:
@@ -496,6 +547,21 @@ index 219158e..b05ac8d 100644
 +				[this](Char c) { _formatter->append(c); });
 +	}
 +
++	void print_int(uintmax_t v, bool negative, Char t, const frg::format_options &opts) {
++		mlibc::ints::format f;
++		f.conv = static_cast<char>(t);
++		f.width = opts.minimum_width;
++		f.precision = opts.precision ? *opts.precision : -1;
++		f.left = opts.left_justify;
++		f.zeros = opts.fill_zeros;
++		f.plus = opts.always_sign;
++		f.space = opts.plus_becomes_space;
++		f.alt = opts.alt_conversion;
++		f.group = opts.group_thousands && (t == 'd' || t == 'u');
++		mlibc::ints::print<Char>(v, negative, f, locale_opts.thousands_sep, locale_opts.grouping,
++				[this](Char c) { _formatter->append(c); });
++	}
++
 +	// %ls: whole characters, in as many bytes as the precision allows
 +	void print_wide(const wchar_t *s, const frg::format_options &opts) {
 +		if (!s)
@@ -522,7 +588,7 @@ index 219158e..b05ac8d 100644
  	F *_formatter;
  	frg::locale_options<Char> locale_opts;
  	frg::va_struct *_vsp;
-@@ -879,819 +924,10 @@ int printf(const char *__restrict format, ...) {
+@@ -879,819 +975,10 @@ int printf(const char *__restrict format, ...) {
  
  namespace {
  
@@ -1344,7 +1410,7 @@ index 219158e..b05ac8d 100644
  }
  
  } // namespace
-@@ -2372,7 +1608,8 @@ ssize_t getdelim(char **line, size_t *n, int delim, FILE *stream) {
+@@ -2372,7 +1659,8 @@ ssize_t getdelim(char **line, size_t *n, int delim, FILE *stream) {
  
  		// Double the size of the buffer (but make sure it's at least 1024)
  		capacity = (capacity >= 1024) ? capacity * 2 : 1024;
@@ -5981,6 +6047,104 @@ index 0000000..3abddda
 +} // namespace mlibc::fp
 +
 +#endif // MLIBC_FP_DECIMAL_HPP
+diff --git a/options/internal/include/mlibc/int-print.hpp b/options/internal/include/mlibc/int-print.hpp
+new file mode 100644
+index 0000000..c84d46e
+--- /dev/null
++++ b/options/internal/include/mlibc/int-print.hpp
+@@ -0,0 +1,92 @@
++#ifndef MLIBC_INT_PRINT_HPP
++#define MLIBC_INT_PRINT_HPP
++
++#include <stddef.h>
++#include <stdint.h>
++
++// printf's %d %i %u %o %x %X %b %B and %p, as C asks for them: every flag may
++// be given with every conversion (one that means nothing there is left out).
++
++namespace mlibc::ints {
++
++struct format {
++	char conv;          // d (also for i) u o x X b B p
++	int width;
++	int precision;      // < 0: none
++	bool left, zeros, plus, space, alt, group;
++};
++
++template<typename Char, typename Put>
++void print(uintmax_t v, bool negative, const format &f, const Char *thousands_sep, const char *grouping, Put put) {
++	const char *digits = f.conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
++	unsigned base = 10;
++	const char *prefix = "";
++	switch (f.conv) {
++	case 'o': base = 8; break;
++	case 'x': base = 16; if (f.alt && v) prefix = "0x"; break;
++	case 'X': base = 16; if (f.alt && v) prefix = "0X"; break;
++	case 'b': base = 2; if (f.alt && v) prefix = "0b"; break;
++	case 'B': base = 2; if (f.alt && v) prefix = "0B"; break;
++	case 'p': base = 16; prefix = "0x"; break;
++	}
++
++	char buf[sizeof(uintmax_t) * 8];         // the digits, the last one first
++	int n = 0;
++	while (v) {
++		buf[n++] = digits[v % base];
++		v /= base;
++	}
++	int zeros = (f.precision < 0 ? 1 : f.precision) - n;
++	if (zeros < 0)
++		zeros = 0;
++	if (f.conv == 'o' && f.alt && !zeros)
++		zeros = 1;
++
++	// (the places of the separators: from the right, the last number again and again)
++	bool cut[sizeof(uintmax_t) * 8 + 1] = {};
++	int seps = 0, sep_len = 0;
++	if (f.group && grouping && *grouping && thousands_sep) {
++		while (thousands_sep[sep_len])
++			sep_len++;
++		const char *g = grouping;
++		for (int at = 0; sep_len && *g > 0 && *g < 127;) {
++			at += *g;
++			if (at >= n)
++				break;
++			cut[at] = true;
++			seps++;
++			if (g[1])
++				g++;
++		}
++	}
++
++	char sign = 0;
++	if (f.conv == 'd')
++		sign = negative ? '-' : f.plus ? '+' : f.space ? ' ' : 0;
++
++	int len = (sign != 0) + (prefix[0] ? 2 : 0) + zeros + n + seps * sep_len;
++	int pad = f.width > len ? f.width - len : 0;
++	if (f.zeros && !f.left && f.precision < 0) {
++		zeros += pad;
++		pad = 0;
++	}
++	for (int i = 0; !f.left && i < pad; i++)
++		put(Char(' '));
++	if (sign)
++		put(Char(sign));
++	for (; *prefix; prefix++)
++		put(Char(*prefix));
++	for (int i = 0; i < zeros; i++)
++		put(Char('0'));
++	for (int i = n; i-- > 0;) {
++		put(Char(buf[i]));
++		for (int k = 0; i && cut[i] && k < sep_len; k++)
++			put(thousands_sep[k]);
++	}
++	for (int i = 0; f.left && i < pad; i++)
++		put(Char(' '));
++}
++
++} // namespace mlibc::ints
++
++#endif // MLIBC_INT_PRINT_HPP
 diff --git a/options/internal/include/mlibc/kept-blocks.hpp b/options/internal/include/mlibc/kept-blocks.hpp
 new file mode 100644
 index 0000000..a47f85e
@@ -12524,14 +12688,365 @@ index 0000000..5785461
 +	memalign; aligned_alloc; posix_memalign; valloc; pvalloc; malloc_usable_size;
 +};
 diff --git a/subprojects/frigg.wrap b/subprojects/frigg.wrap
-index 04de5e1..1cce0f1 100644
+index 04de5e1..31e58cb 100644
 --- a/subprojects/frigg.wrap
 +++ b/subprojects/frigg.wrap
 @@ -1,3 +1,4 @@
  [wrap-git]
  url = https://github.com/managarm/frigg.git
  revision = b0dbea66bc19f7c5546f0039a3be842feb02678c
-+diff_files = frigg-slab.patch
++diff_files = frigg-slab.patch, frigg-printf.patch
+diff --git a/subprojects/packagefiles/frigg-printf.patch b/subprojects/packagefiles/frigg-printf.patch
+new file mode 100644
+index 0000000..511d9b4
+--- /dev/null
++++ b/subprojects/packagefiles/frigg-printf.patch
+@@ -0,0 +1,345 @@
++--- a/include/frg/printf.hpp
+++++ b/include/frg/printf.hpp
++@@ -139,7 +139,6 @@
++ 			while(*p >= '0' && *p <= '9') {
++ 				val = val * 10 + (*p - '0');
++ 				++p;
++-				FRG_ASSERT(*p);
++ 			}
++ 
++ 			if (*p++ == '$' && val && val <= MaxArgs)
++@@ -165,25 +164,25 @@
++ 					break;
++ 				format_arg_pos = save_positional_argument(pos_arg->first, printf_arg_type::INT);
++ 				p1 += pos_arg->second;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			} else if(*p1 == '-') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else if(*p1 == '+') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else if(*p1 == ' ') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else if(*p1 == '#') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else if(*p1 == '0') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else if(*p1 == '\'') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else{
++ 				break;
++ 			}
++@@ -191,7 +190,7 @@
++ 
++ 		if(*p1 == '*') {
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 
++ 			if (*p1 >= '1' && *p1 <= '9') {
++ 				auto pos_arg = parse_positional_arg(p1);
++@@ -199,24 +198,24 @@
++ 					return frg::format_error::invalid_format;
++ 				save_positional_argument(pos_arg->first, printf_arg_type::INT);
++ 				p1 += pos_arg->second;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			} else {
++-				FRG_ASSERT(!dollar_arg_pos);
+++				if (dollar_arg_pos) return frg::format_error::invalid_format;
++ 			}
++ 		}else{
++ 			while(*p1 >= '0' && *p1 <= '9') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}
++ 		}
++ 
++ 		if(*p1 == '.') {
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 
++ 			if(*p1 == '*') {
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 
++ 				if (*p1 >= '1' && *p1 <= '9') {
++ 					auto pos_arg = parse_positional_arg(p1);
++@@ -224,14 +223,14 @@
++ 						return frg::format_error::invalid_format;
++ 					save_positional_argument(pos_arg->first, printf_arg_type::INT);
++ 					p1 += pos_arg->second;
++-					FRG_ASSERT(*p1);
+++					if (!*p1) return frg::format_error::invalid_format;
++ 				} else {
++-					FRG_ASSERT(!dollar_arg_pos);
+++					if (dollar_arg_pos) return frg::format_error::invalid_format;
++ 				}
++ 			}else{
++ 				while(*p1 >= '0' && *p1 <= '9') {
++ 					++p1;
++-					FRG_ASSERT(*p1);
+++					if (!*p1) return frg::format_error::invalid_format;
++ 				}
++ 			}
++ 		}
++@@ -239,42 +238,42 @@
++ 		auto szmod = printf_size_mod::default_size;
++ 		if(*p1 == 'l') {
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 			if(*p1 == 'l') {
++ 				szmod = printf_size_mod::longlong_size;
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else{
++ 				szmod = printf_size_mod::long_size;
++ 			}
++ 		}else if(*p1 == 'z') {
++ 			szmod = printf_size_mod::native_size;
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ #ifndef FRG_DONT_USE_LONG_DOUBLE
++ 		} else if(*p1 == 'L') {
++ 			szmod = printf_size_mod::longdouble_size;
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ #endif
++ 		} else if(*p1 == 'h') {
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 			if(*p1 == 'h') {
++ 				szmod = printf_size_mod::char_size;
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}else{
++ 				szmod = printf_size_mod::short_size;
++ 			}
++ 		} else if(*p1 == 't') {
++ 			szmod = printf_size_mod::native_size;
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 		} else if(*p1 == 'j') {
++ 			szmod = printf_size_mod::intmax_size;
++ 			++p1;
++-			FRG_ASSERT(*p1);
+++			if (!*p1) return frg::format_error::invalid_format;
++ 		} else if(*p1 == 'w') {
++ 			int bits = 0;
++ 			bool fastType = false;
++@@ -286,7 +285,7 @@
++ 			while(*p1 >= '0' && *p1 <= '9') {
++ 				bits = bits * 10 + (*p1 - '0');
++ 				++p1;
++-				FRG_ASSERT(*p1);
+++				if (!*p1) return frg::format_error::invalid_format;
++ 			}
++ 			switch(bits) {
++ 				case 8:
++@@ -338,7 +337,7 @@
++ 
++ 		// Determine the type of the conversion argument
++ 		if (dollar_arg_pos) {
++-			FRG_ASSERT(format_arg_pos);
+++			if (!format_arg_pos) return frg::format_error::invalid_format;
++ 			auto type_info = agent.format_type(*p1, szmod);
++ 			if (!type_info)
++ 				return frg::format_error::agent_error;
++@@ -430,7 +429,7 @@
++ 		}
++ 
++ 		++s;
++-		FRG_ASSERT(*s);
+++		if (!*s) return frg::format_error::invalid_format;
++ 
++ 		if(*s == '%') {
++ 			auto res = agent('%');
++@@ -448,31 +447,31 @@
++ 				opts.dollar_arg_pos = true;
++ 				dollar_arg_pos = true;
++ 				s += 2;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			} else if(*s == '-') {
++ 				opts.left_justify = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else if(*s == '+') {
++ 				opts.always_sign = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else if(*s == ' ') {
++ 				opts.plus_becomes_space = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else if(*s == '#') {
++ 				opts.alt_conversion = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else if(*s == '0') {
++ 				opts.fill_zeros = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else if(*s == '\'') {
++ 				opts.group_thousands = true;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else{
++ 				break;
++ 			}
++@@ -486,7 +485,7 @@
++ 
++ 		if(*s == '*') {
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 
++ 			if (*s >= '0' && *s <= '9' && s[1] && s[1] == '$') {
++ 				auto prev_arg_pos = opts.arg_pos;
++@@ -494,11 +493,11 @@
++ 				opts.dollar_arg_pos = true;
++ 				dollar_arg_pos = true;
++ 				s += 2;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 				opts.minimum_width = pop_arg<int>(vsp, &opts);
++ 				opts.arg_pos = prev_arg_pos;
++ 			} else {
++-				FRG_ASSERT(opts.arg_pos == -1);
+++				if (opts.arg_pos != -1) return frg::format_error::invalid_format;
++ 				opts.minimum_width = pop_arg<int>(vsp, &opts);
++ 			}
++ 
++@@ -511,18 +510,18 @@
++ 			while(*s >= '0' && *s <= '9') {
++ 				w = w * 10 + (*s - '0');
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}
++ 			opts.minimum_width = w;
++ 		}
++ 
++ 		if(*s == '.') {
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 
++ 			if(*s == '*') {
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 
++ 				if (*s >= '0' && *s <= '9' && s[1] && s[1] == '$') {
++ 					auto prev_arg_pos = opts.arg_pos;
++@@ -530,11 +529,11 @@
++ 					opts.dollar_arg_pos = true;
++ 					dollar_arg_pos = true;
++ 					s += 2;
++-					FRG_ASSERT(*s);
+++					if (!*s) return frg::format_error::invalid_format;
++ 					opts.precision = pop_arg<int>(vsp, &opts);
++ 					opts.arg_pos = prev_arg_pos;
++ 				} else {
++-					FRG_ASSERT(opts.arg_pos == -1);
+++					if (opts.arg_pos != -1) return frg::format_error::invalid_format;
++ 					opts.precision = pop_arg<int>(vsp, &opts);
++ 				}
++ 				// negative precision values are treated as if no precision was specified
++@@ -546,7 +545,7 @@
++ 				while(*s >= '0' && *s <= '9') {
++ 					value = value * 10 + (*s - '0');
++ 					++s;
++-					FRG_ASSERT(*s);
+++					if (!*s) return frg::format_error::invalid_format;
++ 				}
++ 				opts.precision = value;
++ 			}
++@@ -555,42 +554,42 @@
++ 		auto szmod = printf_size_mod::default_size;
++ 		if(*s == 'l') {
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 			if(*s == 'l') {
++ 				szmod = printf_size_mod::longlong_size;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else{
++ 				szmod = printf_size_mod::long_size;
++ 			}
++ 		}else if(*s == 'z') {
++ 			szmod = printf_size_mod::native_size;
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ #ifndef FRG_DONT_USE_LONG_DOUBLE
++ 		} else if(*s == 'L') {
++ 			szmod = printf_size_mod::longdouble_size;
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ #endif
++ 		} else if(*s == 'h') {
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 			if(*s == 'h') {
++ 				szmod = printf_size_mod::char_size;
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}else{
++ 				szmod = printf_size_mod::short_size;
++ 			}
++ 		} else if(*s == 't') {
++ 			szmod = printf_size_mod::native_size;
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 		} else if(*s == 'j') {
++ 			szmod = printf_size_mod::intmax_size;
++ 			++s;
++-			FRG_ASSERT(*s);
+++			if (!*s) return frg::format_error::invalid_format;
++ 		} else if(*s == 'w') {
++ 			int bits = 0;
++ 			bool fastType = false;
++@@ -602,7 +601,7 @@
++ 			while(*s >= '0' && *s <= '9') {
++ 				bits = bits * 10 + (*s - '0');
++ 				++s;
++-				FRG_ASSERT(*s);
+++				if (!*s) return frg::format_error::invalid_format;
++ 			}
++ 			switch(bits) {
++ 				case 8:
 diff --git a/subprojects/packagefiles/frigg-slab.patch b/subprojects/packagefiles/frigg-slab.patch
 new file mode 100644
 index 0000000..947d420

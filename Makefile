@@ -352,12 +352,12 @@ kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-me
 # forks): GNU bash (/bin/bash, /bin/sh), coreutils... - built with the SDK's
 # cross compiler, on the image as the other apps (SYSAPPS64), their
 # commands in /bin (bin= in their manifests).
-PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssl openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata xz bzip2 zstd make bc tree file psmisc jq rsync tmux
+PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssl openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata xz bzip2 zstd make bc tree file psmisc jq rsync tmux curl wget
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
 OPTPORTS64 = neovim git m4 lua python $(TOOLPORTS64)
 # what compiles programs, and Banana OS itself, on Banana OS (docs/SELFHOST.md)
-TOOLPORTS64 = binutils libc-dev gcc nasm ninja meson mtools xorriso
+TOOLPORTS64 = binutils libc-dev gcc nasm ninja meson mtools xorriso perl cmake
 # TOOLCHAIN_DIR: a folder with those, built before (CI: toolchain.yml)
 TOOLCHAIN_DIR ?=
 .PHONY: print-toolports
@@ -426,11 +426,14 @@ endif
 ports/bash/build/bash-x86_64.bpk: tools/test_bash_exec.py tools/tests/bash_exec.c
 # (less, zsh, nano, vim, htop, psmisc, tmux and python are linked with ncurses' library)
 ports/less/build/less-x86_64.bpk ports/zsh/build/zsh-x86_64.bpk ports/nano/build/nano-x86_64.bpk ports/vim/build/vim-x86_64.bpk ports/htop/build/htop-x86_64.bpk ports/psmisc/build/psmisc-x86_64.bpk ports/tmux/build/tmux-x86_64.bpk ports/python/build/python-x86_64.bpk: ports/ncurses/build/ncurses-x86_64.bpk
-# (openssh is linked with openssl's shared library)
-ports/openssh/build/openssh-x86_64.bpk: ports/openssl/build/openssl-x86_64.bpk
+# (openssh, curl, wget and cmake are linked with openssl's shared libraries)
+ports/openssh/build/openssh-x86_64.bpk ports/curl/build/curl-x86_64.bpk ports/wget/build/wget-x86_64.bpk: ports/openssl/build/openssl-x86_64.bpk
+ifeq ($(TOOLCHAIN_DIR)$(filter 1,$(SYSTEM_PORTS)),)
+ports/cmake/build/cmake-x86_64.bpk: ports/openssl/build/openssl-x86_64.bpk
+endif
 # Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd netget init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
+APPS64      = procps kcmd init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)

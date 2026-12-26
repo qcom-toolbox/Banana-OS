@@ -148,6 +148,7 @@ static uint64_t tick_ns(void) {
     if (g_pm_port) return g_ns_base + timer_pm_ns(g_elapsed);
     return g_ns_base + g_irq_ns;
 }
+uint64_t timer_tsc_per_ms(void) { return g_tsc_per_ms; }
 static void tick_forget(void) { g_tsc_per_ms = 0; g_tick_tsc = 0; g_cal_ns = 0; g_cal_tsc = 0; }
 static void tick_stamp(void) {
     uint64_t ns = tick_ns(), tsc = tsc_read();

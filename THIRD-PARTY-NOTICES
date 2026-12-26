@@ -328,7 +328,7 @@ its upstream licence file(s) in /apps/<name>/, linked from
   GNU Bash 5.2.37, GNU coreutils 9.5, GNU grep 3.11, GNU sed 4.9,
   GNU findutils 4.10.0, GNU diffutils 3.10, GNU awk 5.3.1, GNU nano 8.7.1,
   GNU tar 1.35, GNU gzip 1.14, GNU patch 2.8, GNU make 4.4.1, GNU bc 1.08.2,
-  GNU M4 1.4.20
+  GNU M4 1.4.20, GNU Wget 1.25.0
       Copyright (c) the Free Software Foundation, Inc. and the authors.
       License: GNU General Public License, version 3 or later (COPYING).
       nano's documentation: GNU Free Documentation License (COPYING.DOC).
@@ -375,6 +375,18 @@ its upstream licence file(s) in /apps/<name>/, linked from
   GNU xorriso 1.5.6 Copyright (c) Thomas Schmitt, Vreixo Formoso, Mario Danic and
                     others. License: GPL version 3 or later (COPYING); with
                     zlib 1.3.1, (c) Jean-loup Gailly and Mark Adler (zlib licence).
+  Perl 5.42.3       Copyright (c) Larry Wall and others. License: GPL version 1 or
+                    later, or the Artistic License, at your choice (COPYING,
+                    Artistic). Built with perl-cross 1.6.5, (c) Alex Suykov
+                    (the same licences).
+  CMake 3.31.10     Copyright (c) Kitware, Inc. and contributors. License: BSD
+                    3-Clause (Copyright.txt); with the curl, expat, jsoncpp,
+                    libarchive, liblzma, libuv, nghttp2, librhash, zlib and
+                    Zstandard sources it comes with, under their licences;
+                    linked with OpenSSL.
+  curl 8.24.0       Copyright (c) Daniel Stenberg and many contributors.
+                    License: the curl licence (COPYING); with zlib 1.3.1 (zlib
+                    licence), linked with OpenSSL. GNU Wget likewise.
   rsync 3.4.1       Copyright (c) Andrew Tridgell, Wayne Davison and others.
                     License: GPL version 3 or later (COPYING).
   tmux 3.5a         Copyright (c) Nicholas Marriott and others; with libevent

@@ -4,6 +4,7 @@
 #include "fs.h"
 #include "sysinfo.h"
 #include "hmem.h"
+#include "timer.h"
 #ifndef __x86_64__
 #include "builtin_apps.h"
 #else
@@ -20,8 +21,12 @@ void meminfo_get(meminfo_t* m) {
     m->total_kb = m->kernel_kb + (heap_total >> 10) + high_kb;
     m->used_kb = m->kernel_kb + ((heap_used + 1023u) >> 10) + high_used_kb;
     m->free_kb = ((heap_total - heap_used) >> 10) + (high_kb - high_used_kb);
-    m->files_kb = (fs_ram_used_bytes() + 1023u) >> 10;
-    m->cached_kb = fs_evictable_bytes() >> 10;
+    /* (these two look at every file: programs ask for the memory each time
+     * they start, and the answer of a moment ago will do) */
+    static uint32_t when, evictable, files;
+    if (!when || timer_ms() - when > 200) { evictable = fs_evictable_bytes(); files = fs_ram_used_bytes(); when = timer_ms() | 1; }
+    m->files_kb = (files + 1023u) >> 10;
+    m->cached_kb = evictable >> 10;
     m->avail_kb = m->free_kb + m->cached_kb;
     m->largest_kb = kheap_largest_free() >> 10;
     m->installed_kb = sysinfo_get()->mem_kb;

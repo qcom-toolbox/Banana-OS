@@ -207,6 +207,56 @@ int Sysdeps<Sendfile>::operator()(int outfd, int infd, off_t *offset, size_t cou
 	return 0;
 }
 
+// from a pipe or into one, by a copy: at least a byte, what one read gives at
+// most (grep, whose output is /dev/null, drains its input with it)
+int Sysdeps<Splice>::operator()(int in, off_t *in_off, int outfd, off_t *out_off, size_t size, unsigned int flags, ssize_t *out) {
+	struct stat a, b;
+	if (int e = sysdep<Stat>(fsfd_target::fd, in, "", 0, &a); e)
+		return e;
+	if (int e = sysdep<Stat>(fsfd_target::fd, outfd, "", 0, &b); e)
+		return e;
+	if (!S_ISFIFO(a.st_mode) && !S_ISFIFO(b.st_mode))
+		return EINVAL;
+	if ((S_ISFIFO(a.st_mode) && in_off) || (S_ISFIFO(b.st_mode) && out_off))
+		return ESPIPE;
+	*out = 0;
+	if (!size)
+		return 0;
+	auto ready = [&](int fd, short what) {
+		struct pollfd p = {fd, what, 0};
+		int k = 0;
+		return sysdep<Poll>(&p, 1, 0, &k) == 0 && k > 0;
+	};
+	if ((flags & SPLICE_F_NONBLOCK) && ((S_ISFIFO(a.st_mode) && !ready(in, POLLIN)) || (S_ISFIFO(b.st_mode) && !ready(outfd, POLLOUT))))
+		return EAGAIN;
+	char buf[16384];
+	size_t n = size < sizeof(buf) ? size : sizeof(buf);
+	ssize_t r = 0;
+	if (int e = in_off ? sysdep<Pread>(in, buf, n, *in_off, &r) : sysdep<Read>(in, buf, n, &r); e)
+		return e;
+	ssize_t done = 0;
+	while (done < r) {
+		ssize_t w = 0;
+		int e = out_off ? sysdep<Pwrite>(outfd, buf + done, (size_t)(r - done), *out_off + done, &w)
+		                : sysdep<Write>(outfd, buf + done, (size_t)(r - done), &w);
+		if (e == EINTR || e == EAGAIN) {        // (read already: it cannot be put back)
+			struct pollfd p = {outfd, POLLOUT, 0};
+			int k = 0;
+			sysdep<Poll>(&p, 1, -1, &k);
+			continue;
+		}
+		if (e)
+			return e;
+		done += w;
+	}
+	if (in_off)
+		*in_off += done;
+	if (out_off)
+		*out_off += done;
+	*out = done;
+	return 0;
+}
+
 // (memory is never paged out, and a mapping is written by munmap)
 int Sysdeps<Mlock>::operator()(const void *, size_t) { return 0; }
 int Sysdeps<Munlock>::operator()(const void *, size_t) { return 0; }

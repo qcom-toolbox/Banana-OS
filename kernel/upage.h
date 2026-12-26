@@ -25,4 +25,20 @@ uint32_t upage_refs(void* p);
 uint64_t upage_used_bytes(void);     /* pages handed out */
 uint64_t upage_held_bytes(void);     /* chunks taken for them */
 
+/* The pages of nearly empty chunks moved into others, so that those chunks
+ * go back (uvm_compact, kernel/uspace.c: one at a time). upage_drain picks
+ * the chunks: how many (0: none worth it); upage_drain_end: what is left in
+ * them stays where it is.
+ * upage_draining: p is in one of them and has one user, who moves it: to an
+ * upage_alloc_beside (a page of another chunk that is there already, or NULL).
+ * upage_move: p has several, and none writes to it (copy-on-write): the page
+ * with the same in it that all of them take instead, with a reference for the
+ * caller, who gives its own on p back; NULL: it stays. alone: also when the
+ * caller is the only one (who does not write to it either) */
+uint32_t upage_drain(void);
+void     upage_drain_end(void);
+int      upage_draining(void* p);
+void*    upage_alloc_beside(void);
+void*    upage_move(void* p, int alone);
+
 #endif

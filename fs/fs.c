@@ -414,6 +414,39 @@ static op_t op_begin(void) {
 static void op_end(op_t* o) { *o->at = o->was; }
 #define OPERATION() __attribute__((cleanup(op_end), unused)) op_t operation = op_begin()
 
+/* ── names being made ──
+ * An entry is in the tables only once the disk has it, and the disk is waited
+ * for: another task that asks for the same name meanwhile would find nothing
+ * there and make it too (two programs taking one lock file, two `mkdir -p`).
+ * It waits here instead, then finds what the first one made. A task's own
+ * calls inside each other go on. */
+#define MAKING 16
+static struct { int task, dir, depth; char name[FS_NAME_LEN]; } g_making[MAKING];
+static int making_begin(int dir, const char* name_in) {
+    int me = task_current_pid() + 1;
+    char name[FS_NAME_LEN];
+    k_strcpy(name, name_in, FS_NAME_LEN);
+    for (;;) {
+        int at = -1, busy = 0;
+        for (int i = 0; i < MAKING && !busy; i++) {
+            if (!g_making[i].task) { if (at < 0) at = i; continue; }
+            if (g_making[i].dir != dir || k_strcmp(g_making[i].name, name) != 0) continue;
+            if (g_making[i].task == me) { g_making[i].depth++; return i; }
+            busy = 1;
+        }
+        if (!busy && at >= 0) {
+            g_making[at].task = me;
+            g_making[at].dir = dir;
+            g_making[at].depth = 1;
+            k_strcpy(g_making[at].name, name, FS_NAME_LEN);
+            return at;
+        }
+        task_sleep_ms(1);
+    }
+}
+static void making_end(int* at) { if (--g_making[*at].depth == 0) g_making[*at].task = 0; }
+#define MAKE_NAME(dir, name) __attribute__((cleanup(making_end), unused)) int making = making_begin(dir, name)
+
 uint64_t fs_time_now(void) {
     uint64_t t = *task_op_time();
     if (!t) t = rtc_now_utc_ns_near();
@@ -666,6 +699,8 @@ static int mkdir_in(int parent, const char* name_in) {
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
     if (is_dots(name)) return -1;
+    MAKE_NAME(parent, name);
+    if (!D(parent).used) return -1;
     if (find_dir_in(parent, name) >= 0)  return -1; /* already exists */
     if (find_file_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
@@ -845,12 +880,17 @@ static int load_data(fs_file_t* f) {
     return 0;
 }
 
-static int create_file_in(int parent, const char* name_in) {
+/* (*there: another task made it a moment ago, and that one is the answer) */
+static int create_new_in(int parent, const char* name_in, int* there) {
     OPERATION();
     touched();
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
-    if (is_dots(name) || find_dir_in(parent, name) >= 0) return -1; /* name clash */
+    if (is_dots(name)) return -1;
+    MAKE_NAME(parent, name);
+    if (!D(parent).used || find_dir_in(parent, name) >= 0) return -1; /* name clash */
+    int other = find_file_in(parent, name);
+    if (other >= 0) { *there = 1; return other; }
     if (!dir_writable(parent)) return -1;
     uint32_t node = 0;
     mount_t* m = mount_of(D(parent).mnt);
@@ -887,6 +927,10 @@ static int create_file_in(int parent, const char* name_in) {
     F(i).pins--;
     if (F(i).gone) { done_with(i); return -1; }    /* (deleted by another task while the disk was waited for) */
     return i;
+}
+static int create_file_in(int parent, const char* name) {
+    int there = 0;
+    return create_new_in(parent, name, &there);
 }
 
 /* A caller may pass bytes from this file's own cache. Remember the offset
@@ -1406,7 +1450,7 @@ int fs_mkdir_p(const char* path) {
         if (nxt < 0) {
             if (find_file_in(cur, comp) >= 0) return -1; /* name clash */
             nxt = mkdir_in(cur, comp);
-            if (nxt < 0) return -1;
+            if (nxt < 0 && (nxt = find_dir_in(cur, comp)) < 0) return -1;   /* (made by another task meanwhile) */
         }
         cur = nxt;
     }
@@ -1529,6 +1573,11 @@ void fs_ls_long(const char* path) {
 
 /* ── file ops ───────────────────────────────────────────────────── */
 int fs_create(const char* path) {
+    int there;
+    return fs_create_new(path, &there);
+}
+int fs_create_new(const char* path, int* there) {
+    *there = 0;
     char p[FS_PATH_LEN];
     expand_tilde(path, p, sizeof(p));
     char leaf[FS_NAME_LEN];
@@ -1537,9 +1586,9 @@ int fs_create(const char* path) {
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
     int existing = follow_to(&parent, leaf);            /* (a dangling link: what it points at is made) */
-    if (existing != -1) return existing < 0 ? -1 : existing;
+    if (existing != -1) { *there = 1; return existing < 0 ? -1 : existing; }
     if (is_dots(leaf) || find_dir_in(parent, leaf) >= 0) return -1;
-    return create_file_in(parent, leaf);
+    return create_new_in(parent, leaf, there);
 }
 
 /* a mode, owner or date change on the ext4 disk too (entries on no mount) */
@@ -1770,6 +1819,8 @@ static void place(int f, int d, int to, const char* name) {
 /* the file sfile, or the folder sdir, of sparent goes to target_dir as target_name */
 static int move_to(int sparent, int sfile, int sdir, int target_dir, const char* target_name) {
     OPERATION();
+    MAKE_NAME(target_dir, target_name);
+    if (sfile >= 0 ? !F(sfile).used : !D(sdir).used) return -1;      /* (gone meanwhile) */
     if (!may_unlink(sparent, sfile >= 0 ? F(sfile).uid : D(sdir).uid) || !dir_writable(target_dir) || is_dots(target_name)) return -1;
 
     if (sfile >= 0) {
@@ -2729,7 +2780,9 @@ int fs_mkfifo(const char* path, uint32_t perms) {
     g_io_err = g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0]) return -2;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (is_dots(leaf)) return -17;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
     if (wants_dir(p)) return -2;
     if (D(parent).mnt || (g_sys.used && !g_sys.ops->mkfifo)) return -1;
     if (!dir_writable(parent)) return -13;
@@ -2879,7 +2932,9 @@ int fs_symlink(const char* target, const char* linkpath) {
     g_io_err = g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
+    if (is_dots(leaf)) return -1;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
     if (D(parent).mnt) { g_io_err = 1; return -1; }    /* FAT / exFAT have no links */
     if (!dir_writable(parent)) return -1;
     if (g_sys.used && g_sys.ops->symlink) {
@@ -2963,7 +3018,9 @@ int fs_link(const char* oldpath, const char* newpath) {
     char leaf[FS_NAME_LEN];
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0]) return -2;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (is_dots(leaf)) return -17;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
     if (wants_dir(p)) return -2;
     if (F(src).mnt || D(parent).mnt) return F(src).mnt == D(parent).mnt ? -1 : -18;   /* FAT / exFAT: no links */
     if (!dir_writable(parent)) return -13;

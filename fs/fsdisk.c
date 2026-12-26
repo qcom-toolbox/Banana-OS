@@ -3050,9 +3050,9 @@ static void autosave_task(void) {
             /* many entries in the tables, or RAM low: folders nobody looked in for
              * 10 minutes give theirs back (read again from the disk when used) */
             static uint32_t last_unload;
-            if ((low || fs_entries() > 50000u) && timer_ms() - last_unload > 10000u) {
+            if (timer_ms() - last_unload > 10000u) {
                 last_unload = timer_ms();
-                uint32_t n = fs_unload_idle(low ? 60000u : 600000u);
+                uint32_t n = low || fs_entries() > 50000u ? fs_unload_idle(low ? 60000u : 600000u) : 0;
                 if (n) klog("fsdisk: %u entries of folders not used lately given back\n", n);
             }
             klog_persist();

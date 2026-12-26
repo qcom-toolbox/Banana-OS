@@ -55,7 +55,7 @@ PORT_CONFV=$( (cat "$PORT_DIR"/patches/*.patch; find "$SSL/include" -type f | LC
 #  picks by its header, is not there - it still runs as the user sshd)
 port_configure --with-sandbox=no --with-ssl-dir="$SSL" --with-zlib="$Z" --prefix=/usr --bindir=/bin --sbindir=/bin \
     --libexecdir=/apps/openssh --sysconfdir=/etc/ssh --with-privsep-user=sshd --with-privsep-path=/var/empty \
-    --with-pid-dir=/run --with-default-path=/bin:/usr/bin --with-superuser-path=/bin:/usr/bin \
+    --with-pid-dir=/run --with-default-path=/usr/local/bin:/bin:/usr/bin:/apps --with-superuser-path=/usr/local/bin:/bin:/usr/bin:/apps \
     --without-pam --without-selinux --without-kerberos5 --without-ldns --without-libedit --without-security-key-builtin \
     --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-strip \
     --with-xauth=/bin/xauth

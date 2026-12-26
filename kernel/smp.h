@@ -47,6 +47,9 @@ void smp_irq0_mask(int masked);
  * before it loads them), and every other core on cr3 told to reload them -
  * 0 once they all did, -1 if one did not within timeout_ms */
 extern volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
+/* ... and, while a core goes from one to the next (kernel/tlb.c), the tables
+ * its CR3 still holds: nobody frees them before it is off them (0: none) */
+extern volatile uintptr_t smp_old_cr3[SMP_MAX_CPUS];
 int  smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms);
 /* only told: not waited for */
 void smp_tlb_tell(uintptr_t cr3);

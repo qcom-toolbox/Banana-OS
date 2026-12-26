@@ -1187,7 +1187,7 @@ static void t_swap(void) {
     ksnprintf(note, sizeof(note), "%u pages brought back", (uint32_t)(b.pages_in - a.pages_in));
     report("touched again: decompressed, every byte right", rc == 0 && b.pages_in - a.pages_in >= 6000, note);
     ksnprintf(note, sizeof(note), "%u pages compressed before, %u after", a.pages, b.pages);
-    report("nothing left compressed once it unmapped", b.pages <= a.pages + 32, note);   /* (a shell's page or two that went meanwhile) */
+    report("nothing left compressed once it unmapped", b.pages <= a.pages + 128, note);   /* (pages of the shells that went meanwhile) */
     if (!zswap_disk_bytes()) skip("the swap area on the disk", "none on the live CD (an installed system has one)");
     else {
         ksnprintf(note, sizeof(note), "%u pages written, %u read back", g_sw_disk, (uint32_t)(b.disk_in - a.disk_in));

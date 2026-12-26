@@ -11,14 +11,16 @@
 #include "fsdisk.h"
 #include "upage.h"
 
-/* ── the entries: blocks of 128 (a page) that never move (pointers stay good) ── */
+/* ── the entries: blocks of 128 (a page) that never move (pointers stay good) ──
+ * A block whose entries are all free goes back (blocks_back): a pointer to an
+ * entry is good while the entry is somebody's, or g_zlock is held */
 
 #define EBLK   128u
 #define NBLK   8192u                       /* up to 1M pages (4 GiB of app memory) */
 
 static zent_t*    g_blk[NBLK];
-static uint32_t   g_nblk;
-static uint32_t   g_free_head;             /* a free entry (its frame holds the next), 0: none */
+static uint32_t   g_nblk, g_holes;         /* blocks so far; those of them that went back */
+static uint32_t   g_free_head;             /* a free entry (its next, prev: the others), 0: none */
 /* every change of an entry's state is made holding it (after the app's
  * vm_lock, when that is held too) */
 static spinlock_t g_zlock = SPINLOCK_INIT;
@@ -38,7 +40,19 @@ static uint32_t nsect(uint32_t len) { return len ? (len + 511u) / 512u : 1u; }
 zent_t* zswap_ent(uint32_t idx) {
     if (!idx) return NULL;
     uint32_t b = idx / EBLK, i = idx % EBLK;
-    return b < g_nblk ? &g_blk[b][i] : NULL;
+    return b < g_nblk && g_blk[b] ? &g_blk[b][i] : NULL;
+}
+
+static void free_add(uint32_t idx, zent_t* e) {
+    e->state = ZS_FREE;
+    e->prev = 0;
+    e->next = g_free_head;
+    if (g_free_head) zswap_ent(g_free_head)->prev = idx;
+    g_free_head = idx;
+}
+static void free_del(zent_t* e) {
+    if (e->prev) zswap_ent(e->prev)->next = e->next; else g_free_head = e->next;
+    if (e->next) zswap_ent(e->next)->prev = e->prev;
 }
 
 static void lru_add(uint32_t idx, zent_t* e) {
@@ -85,10 +99,10 @@ static void slot_put(uint32_t s, uint32_t n) {
 
 /* a new block, its entries (but number 0) on the free list: 0, or -1 (no
  * memory). From the heap - or, short, a page of the pool's reserve (kernel/
- * upage.c), never given back: entries run out as pages go to the disk, and
- * without one nothing more could be compressed to make memory */
+ * upage.c): entries run out as pages go to the disk, and without one nothing
+ * more could be compressed to make memory */
 static int add_block(void) {
-    if (g_nblk == NBLK) return -1;
+    if (g_nblk == NBLK && !g_holes) return -1;
     int pooled = 0;
     (void)pooled;                                  /* (32-bit: no pool) */
     zent_t* blk = (zent_t*)kzalloc(EBLK * sizeof(zent_t));
@@ -100,7 +114,10 @@ static int add_block(void) {
 #endif
     if (!blk) return -1;
     uintptr_t f = spin_lock_irq(&g_zlock);
-    if (g_nblk == NBLK) {
+    uint32_t b = 0;
+    if (g_holes) { while (g_blk[b]) b++; g_holes--; }
+    else b = g_nblk;
+    if (b == NBLK) {
         spin_unlock_irq(&g_zlock, f);
 #ifdef __x86_64__
         if (pooled) upage_free(blk); else
@@ -108,17 +125,32 @@ static int add_block(void) {
         kfree(blk);
         return -1;
     }
-    uint32_t b = g_nblk++;
     g_blk[b] = blk;
-    for (uint32_t i = EBLK; i-- > 0; ) {
-        uint32_t idx = b * EBLK + i;
-        if (!idx) continue;
-        blk[i].state = ZS_FREE;
-        blk[i].frame = g_free_head;
-        g_free_head = idx;
-    }
+    if (b == g_nblk) g_nblk++;
+    for (uint32_t i = EBLK; i-- > 0; ) if (b * EBLK + i) free_add(b * EBLK + i, &blk[i]);
     spin_unlock_irq(&g_zlock, f);
     return 0;
+}
+
+/* the blocks of which no entry is in use, back (all but a few) */
+static void blocks_back(void) {
+#ifdef __x86_64__
+    uint32_t spare = 0;
+    for (uint32_t b = 1; b < g_nblk; b++) {
+        uintptr_t f = spin_lock_irq(&g_zlock);
+        zent_t* blk = g_blk[b];
+        for (uint32_t i = 0; blk && i < EBLK; i++) if (blk[i].state != ZS_FREE) blk = NULL;
+        if (blk && ++spare <= 4) blk = NULL;
+        if (blk) {
+            for (uint32_t i = 0; i < EBLK; i++) free_del(&blk[i]);
+            g_blk[b] = NULL;
+            g_holes++;
+        }
+        spin_unlock_irq(&g_zlock, f);
+        if (!blk) continue;
+        if (upage_refs(blk)) upage_free(blk); else kfree(blk);
+    }
+#endif
 }
 
 uint32_t zswap_new(uintptr_t frame) {
@@ -130,7 +162,7 @@ uint32_t zswap_new(uintptr_t frame) {
     }
     uint32_t idx = g_free_head;
     zent_t* e = zswap_ent(idx);
-    g_free_head = (uint32_t)e->frame;
+    free_del(e);
     memset(e, 0, sizeof(*e));
     e->state = ZS_PENDING;
     e->frame = frame;
@@ -141,12 +173,11 @@ uint32_t zswap_new(uintptr_t frame) {
 /* the entry back on the free list (the lock held); its data / slot: the caller's */
 static void put_entry(uint32_t idx, zent_t* e) {
     lru_del(idx, e);
-    e->state = ZS_FREE;
     e->data = NULL;
     e->len = 0;
     e->slot = 0;
-    e->frame = g_free_head;
-    g_free_head = idx;
+    e->frame = 0;
+    free_add(idx, e);
 }
 
 void zswap_free(uint32_t idx) {
@@ -169,11 +200,26 @@ void zswap_free(uint32_t idx) {
 
 /* its page unmapped or the app gone: the entry goes - or, while it is being
  * written or read, it is marked so the one doing that frees it */
+static int shared(const zent_t* e) {
+    return (e->state == ZS_STORED || e->state == ZS_WRITING || e->state == ZS_DISK || e->state == ZS_READING) && e->frame;
+}
+
+int zswap_share(uint32_t idx) {
+    zent_t* e = zswap_ent(idx);
+    if (!e) return -1;
+    uintptr_t f = spin_lock_irq(&g_zlock);
+    int ok = e->state == ZS_STORED || e->state == ZS_WRITING || e->state == ZS_DISK || e->state == ZS_READING;
+    if (ok) e->frame++;
+    spin_unlock_irq(&g_zlock, f);
+    return ok ? 0 : -1;
+}
+
 void zswap_release(uint32_t idx) {
     zent_t* e = zswap_ent(idx);
     if (!e) return;
     uint8_t* data = NULL;
     uintptr_t f = spin_lock_irq(&g_zlock);
+    if (shared(e)) { e->frame--; spin_unlock_irq(&g_zlock, f); return; }     /* (still another's) */
     switch (e->state) {
     case ZS_WRITING: g_st.pages--; g_st.bytes -= e->len; e->state = ZS_DEAD; break;
     case ZS_READING: g_st.disk_pages--; e->state = ZS_DEAD; break;
@@ -218,6 +264,13 @@ int zswap_take(uint32_t idx, uint8_t* page) {
     if (!e) return -1;
     uintptr_t f = spin_lock_irq(&g_zlock);
     int st = (int)e->state, rc;
+    if ((st == ZS_STORED || st == ZS_WRITING) && shared(e)) {
+        rc = unpack_into(e, page);               /* (a copy: the others' is still here) */
+        e->frame--;
+        g_st.pages_in++;
+        spin_unlock_irq(&g_zlock, f);
+        return rc;
+    }
     if (st == ZS_STORED) {
         rc = unpack_into(e, page);
         uint8_t* data = e->data;                 /* (freed here, under the lock: the writer must not take it) */
@@ -326,11 +379,10 @@ uint32_t zswap_writeback(uint32_t max) {
 }
 
 int zswap_disk_in(uint32_t idx) {
-    zent_t* e = zswap_ent(idx);
-    if (!e) return -1;
     for (;;) {
         uintptr_t f = spin_lock_irq(&g_zlock);
-        int st = (int)e->state;
+        zent_t* e = zswap_ent(idx);
+        int st = e ? (int)e->state : ZS_FREE;
         if (st == ZS_READING) { spin_unlock_irq(&g_zlock, f); task_sleep_ms(1); continue; }   /* (another thread reads it) */
         if (st != ZS_DISK) { spin_unlock_irq(&g_zlock, f); return 0; }                       /* (in RAM again, or gone) */
         e->state = ZS_READING;
@@ -379,7 +431,7 @@ void zswap_stats(zswap_stats_t* s) {
     uintptr_t f = spin_lock_irq(&g_zlock);
     *s = g_st;
     s->disk_used = (uint64_t)g_slots_used * 512u;
-    s->entries = g_nblk * EBLK;
+    s->entries = (g_nblk - g_holes) * EBLK;
     spin_unlock_irq(&g_zlock, f);
 }
 
@@ -393,7 +445,7 @@ void zswap_audit(uint32_t* disk_ents, uint32_t* disk_counted, uint64_t* held, ui
     uint64_t sect = 0;
     uintptr_t f = spin_lock_irq(&g_zlock);
     for (uint32_t b = 0; b < g_nblk; b++)
-        for (uint32_t i = 0; i < EBLK; i++) {
+        for (uint32_t i = 0; g_blk[b] && i < EBLK; i++) {
             const zent_t* e = &g_blk[b][i];
             if (e->state == ZS_FREE || !e->slot) continue;
             if (e->state == ZS_DISK || e->state == ZS_READING) n++;
@@ -511,12 +563,33 @@ static void ram(uint64_t* total, uint64_t* free) {
     *free = (uint64_t)(kheap_total_bytes() - kheap_used_bytes()) + (hmem_total_bytes() - hmem_used_bytes());
 }
 
+/* the RAM taken for apps' pages, but with none in it (kernel/upage.c): much
+ * of it, or any while memory is short, and the pages are moved together -
+ * before anything is compressed. (Nothing could be given back - shared pages,
+ * say: not tried again so soon.) */
+static void compact(int low) {
+    static uint32_t last, wait = 1000;
+    uint64_t held = upage_held_bytes(), spare = held - upage_used_bytes();
+    if (spare < (low ? 4u << 20 : 16u << 20) || (!low && spare < held / 4) || timer_ms() - last < wait) return;
+    uint32_t kib = uvm_compact();
+    last = timer_ms();
+    wait = kib ? 1000 : wait < 30000 ? wait * 2 : wait;
+    if (kib >= 1024) klog("upage: %u KiB given back - the pages in them moved together\n", kib);
+}
+
 static void zswap_task(void) {
     task_set_background();
     int busy = 0;
     for (;;) {
         task_sleep_ms(busy ? 10 : 100);                  /* (an app filling memory fast: kept up with) */
         busy = 0;
+        {
+            uint64_t total, free;
+            ram(&total, &free);
+            compact(free < total / 8);
+            static uint32_t last;
+            if (free >= total / 4 && timer_ms() - last >= 5000) { last = timer_ms(); blocks_back(); }
+        }
         if (!g_on) continue;
         uint64_t total, free;
         ram(&total, &free);

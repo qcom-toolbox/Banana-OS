@@ -36,6 +36,8 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `as`, `ld`, `ar`, `nm`, `objdump`, `objcopy`, `readelf`, `strip`, `size`, `strings`... | Assemble, link and look into programs: GNU Binutils 2.44 (64-bit, `apt install binutils`) |
 | `nasm`, `ndisasm` | The x86 assembler, and its disassembler: NASM (64-bit, `apt install nasm`) |
 | `ninja`, `meson` | Two build systems: `meson setup build`, then `ninja -C build` (64-bit, `apt install meson`) |
+| `perl`, `prove`, `perldoc`, `cpan` | Perl 5.42 with its modules (64-bit, `apt install perl`); modules in C compile with GCC |
+| `cmake`, `ctest` | CMake 3.31: `cmake -B build`, `cmake --build build`, `doas cmake --install build` (64-bit, `apt install cmake`) |
 | `mcopy`, `mdir`, `mformat`..., `xorriso` | FAT disk images without mounting them (GNU mtools); ISO 9660 images, made and changed (GNU xorriso). 64-bit: `apt install mtools`, `apt install xorriso` |
 | `getconf <name>` | A limit or setting of the system, as `getconf PAGESIZE` (64-bit, with `libc-dev`) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
@@ -143,8 +145,8 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `dhcp` | Request a new DHCP lease |
 | `ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>` | ICMP echo: replies with TTL and time, then loss and round trips. On the 64-bit system iputils' ping (until Ctrl+C unless `-c`; IPv4 only); the 32-bit system's own sends 4 |
 | `nslookup <host>` / `host <host>` | Resolve a name with DNS |
-| `curl [-L] [-o file\|-O] [-I] [-i] [-v] [-s] [-f] [-m sec] [-A ua] [--retry n] [--retry-delay sec] [--retry-all-errors] [--connect-timeout sec] [--tls13-ciphers ..] <url>` | HTTP/HTTPS client; `--retry` starts a download that failed again |
-| `wget [-q] [-O file] <url>` | Download a file (follows redirects) |
+| `curl [options] <url>` | [curl](https://curl.se) 8.24: HTTP, HTTPS (TLS 1.2 and 1.3), FTP; `-o file` or `-O` saves it, `-L` follows redirects, `-I` shows the headers, `curl --help all` says the rest |
+| `wget [options] <url>` | GNU Wget 1.25: downloads a file, continues it (`-c`), or takes a whole site (`-r`) |
 | `netstat` | TCP connections |
 | `arp` | ARP cache |
 | `cryptotest` | Run the crypto known-answer self-tests |

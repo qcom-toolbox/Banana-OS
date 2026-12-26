@@ -4,6 +4,34 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The system no longer restarts by itself, or freezes, while many programs start and end**
+  (64-bit, two processors or more): a processor going from one program to the next could
+  still be on the memory tables of one that had just ended, when they were freed and used
+  for something else. Compiling GCC on Banana OS in a virtual machine did it within ten
+  minutes; the bug is as old as several processors sharing the work.
+- **Compiling is not held up by a question about free memory**: each start of the compiler
+  asks how much there is, and the kernel looked through every block of memory, up to a
+  million of them, while all other programs waited.
+- **The real `curl` and `wget`** (64-bit): curl 8.24 and GNU Wget 1.25 take the place of the
+  system's own small ones. All their options are there, uploads, cookies, resumed
+  downloads. They open sites that speak TLS 1.2 only, which the old ones could not, and
+  check a site's certificate, which the old ones did not (`curl -k` and
+  `wget --no-check-certificate` go on without).
+- **Perl and CMake** (64-bit): `doas apt install perl` (Perl 5.42 with its modules; modules
+  in C compile with GCC), `doas apt install cmake` (CMake 3.31, `ctest`).
+- **Software compiles here the usual way** (64-bit; `docs/SELFHOST.md`): `./configure`, `make`,
+  `doas make install`. `/usr/local/bin` comes first in `PATH`, and libraries in
+  `/usr/local/lib` are found.
+- **`grep ... > /dev/null` at the end of a pipe works**: it said "Function not
+  implemented" and answered wrong, in `configure` scripts too. `egrep` and `fgrep` are there.
+- **Shared libraries written in C++** can be made with GCC on Banana OS (`g++ -shared`, CMake's
+  `BUILD_SHARED_LIBS=ON`): the linker refused.
+- **`printf` formats that ended the program**: `%#d`, `%p` with a width, `%lc` with a width, or
+  a format cut short. They do what they do on Linux now.
+- **`/tmp` is empty after each start**: what programs left there, pipes and sockets
+  included, stood in the way of new ones after a power cut (`make -j`: "File exists").
+- **Two programs that make the same folder or file at the same moment** no longer both
+  make it: one could fail (`mkdir -p` in `make -j`), or both take one lock file.
 - **Banana OS builds itself, whole** (64-bit; `docs/SELFHOST.md`): the kernel, the C
   library, the apps and the image are made on Banana OS, and `update Banana_OS.iso`
   puts what it made in its own place. The ports (bash, GCC...) and Ladybird are taken

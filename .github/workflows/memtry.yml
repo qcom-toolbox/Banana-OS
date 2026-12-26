@@ -1,0 +1,85 @@
+name: Memory trial
+# (branch ci/toolchain only. Not for main.)
+on:
+  push:
+    branches: ['ci/toolchain']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates git gcc g++ gcc-multilib make binutils nasm python3
+      - shell: bash
+        run: |
+          set -euo pipefail
+          mkdir new
+          make -j4 -o build/abi-check.stamp kernel64.bin > kernel.log 2>&1 || { tail -30 kernel.log; exit 1; }
+          cp kernel64.bin new/plain.bin
+          python3 .github/trial/heapwatch.py .
+          make -j4 -o build/abi-check.stamp kernel64.bin > kernel.log 2>&1 || { tail -30 kernel.log; exit 1; }
+          cp kernel64.bin new/watch.bin
+      - uses: actions/upload-artifact@v4
+        with: { name: watch-kernel, path: new, retention-days: 3 }
+  try:
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ['mem 1024 8 watch', 'mem 3072 10 plain', 'mem 5120 12 watch', 'gcc 5120 6 watch', 'gcc 5120 6 plain', 'gcc 3072 4 plain']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: watch-kernel, path: k }
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.what, 'gcc')
+        with: { name: new-packages, path: new, run-id: 51994852118, github-token: '${{ github.token }}' }
+      - run: |
+          sudo python3 tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 qemu-utils python3 xorriso gcc-multilib nasm
+          sudo chmod 666 /dev/kvm || true
+      - name: The last release's image with this kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download build-599 --repo "$GITHUB_REPOSITORY" --pattern Banana_OS.iso
+          xorriso -osirrox on -indev Banana_OS.iso -extract /BANANA.SUM sum.txt 2>/dev/null
+          chmod 644 sum.txt
+          set -- ${{ matrix.what }}
+          cp k/$4.bin k/kernel64.bin
+          python3 .github/trial/sums.py k/kernel64.bin
+          xorriso -dev Banana_OS.iso -boot_image any keep -update k/kernel64.bin /boot/kernel64.bin -update sum.txt /BANANA.SUM -commit 2>/dev/null
+      - name: Memory
+        if: startsWith(matrix.what, 'mem')
+        run: |
+          set -- ${{ matrix.what }}
+          free -m
+          for i in 1 2 3; do python3 tools/test_memory_vm.py --iso Banana_OS.iso --mem $2 --procs $3 --secs 400 || { tail -c 6000 build/logs/memory/serial-run.log; exit 1; }; done
+      - name: GCC
+        if: startsWith(matrix.what, 'gcc')
+        run: |
+          bpk=()
+          rm -f new/kernel64.bin
+          for f in new/*.bpk; do bpk+=(--bpk "$f"); done
+          set -- ${{ matrix.what }}
+          python3 .github/trial/tmp_ports_vm.py --iso Banana_OS.iso --mem $2 --jobs $3 --ports gcc "${bpk[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memtry-${{ matrix.what }}
+          path: |
+            build/logs/selfhost/*
+            build/logs/memory/*
+            !build/logs/*/disk.qcow2
+            !build/logs/selfhost/*.iso
+          if-no-files-found: warn
+          retention-days: 3

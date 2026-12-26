@@ -13,7 +13,7 @@ rm -rf "$B"
 cp -a "$SRC" "$B"
 cd "$B"
 # (zic, which compiles the rules, runs on the build machine)
-make -s CC="${HOSTCC:-gcc}" TZDIR=/usr/share/zoneinfo zic version.h tzdir.h > zic.log 2>&1 || { tail -20 zic.log; exit 1; }
+make -s CC="${HOSTCC:-gcc}" CFLAGS="-O2 -DHAVE_MEMPCPY=1" TZDIR=/usr/share/zoneinfo zic version.h tzdir.h > zic.log 2>&1 || { tail -20 zic.log; exit 1; }
 ./zic -b slim -d zoneinfo africa antarctica asia australasia europe northamerica southamerica etcetera factory backward
 cp iso3166.tab zone.tab zone1970.tab zoneinfo/
 python3 - <<'PY'

@@ -840,6 +840,7 @@ int smp_s3_resume(void) {
  * page tables it runs on (before it loads them), and those running on the
  * app's get a KICK asking them to reload CR3 - acknowledged by a counter. */
 volatile uintptr_t smp_cur_cr3[SMP_MAX_CPUS];
+volatile uintptr_t smp_old_cr3[SMP_MAX_CPUS];
 static volatile uint32_t g_tlb_req[SMP_MAX_CPUS], g_tlb_done[SMP_MAX_CPUS];
 /* tables about to be freed (smp_space_gone): a core still on them - only a
  * waiting one can be (kernel/task.c) - loads the kernel's instead */
@@ -904,6 +905,26 @@ void smp_tlb_service(void) {
     __atomic_store_n(&g_tlb_done[c], want, __ATOMIC_RELEASE);
 }
 
+/* cores on their way from the tables at cr3 to others: smp_cur_cr3 names the
+ * next ones already, CR3 not yet - and a core that forgets its whole TLB in
+ * between (kernel/tlb.c) reads the old tables again for its very next
+ * instruction. Freed and used for something else by then, it stops dead: the
+ * machine resets without a word. It takes a moment only (interrupts are off
+ * there); to be called after smp_cur_cr3 was looked at. */
+static int wait_left(uintptr_t cr3, uint32_t timeout_ms) {
+    int self = cpu_id(), n = cpu_count();
+    uint32_t t0 = timer_ms();
+    for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) {
+        if (c == self) continue;
+        while (smp_old_cr3[c] == cr3) {
+            if (timer_ms() - t0 > timeout_ms) return -1;
+            smp_tlb_service();
+            __asm__ volatile("pause");
+        }
+    }
+    return 0;
+}
+
 #ifdef __x86_64__
 /* the tables at cr3 are about to be freed: every core still on them (one
  * waiting for work keeps the last app's loaded) loads the kernel's first -
@@ -917,7 +938,7 @@ int smp_space_gone(uintptr_t cr3, uint32_t timeout_ms) {
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
     for (int c = 0; c < n && c < SMP_MAX_CPUS; c++)
         if (c != self && smp_cur_cr3[c] == cr3) { g_tlb_gone[c] = cr3; on = 1; }
-    if (!on) return 0;
+    if (!on) return wait_left(cr3, timeout_ms);
     if (smp_tlb_shootdown(cr3, timeout_ms) != 0) return -1;
     for (int c = 0; c < n && c < SMP_MAX_CPUS; c++)
         if (c != self && smp_cur_cr3[c] == cr3) return -1;
@@ -963,5 +984,6 @@ int smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms) {
             __asm__ volatile("pause");
         }
     }
+    if (wait_left(cr3, timeout_ms) != 0) rc = -1;
     return rc;
 }

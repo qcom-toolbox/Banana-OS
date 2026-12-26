@@ -70,7 +70,7 @@ static uint32_t kring_take(char* out, uint32_t cap) {
 static char g_termcap[] = "TERMCAP=" TERMCAP_XTERM;
 static char g_env_home[80] = "HOME=/home/banana", g_env_user[48] = "USER=banana", g_env_logname[48] = "LOGNAME=banana";
 static char* g_env[] = {
-    g_env_home, g_env_user, g_env_logname, "PATH=/bin:/usr/bin:/apps",
+    g_env_home, g_env_user, g_env_logname, "PATH=/usr/local/bin:/bin:/usr/bin:/apps", "CONFIG_SITE=/apps/libc-dev/config.site",
     "LANG=C.UTF-8", "SHELL=/bin/bash", "TMPDIR=/tmp", "TERM=xterm-256color", g_termcap, NULL
 };
 

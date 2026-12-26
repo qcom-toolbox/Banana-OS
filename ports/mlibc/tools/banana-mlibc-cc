@@ -28,7 +28,7 @@ program's libc.so, or a static one's own C library (dlopen).
 
 MLIBC is mlibc's sysroot (default: ../sysroot next to this tool, as in the
 released SDK, or ../build/sysroot, what ports/mlibc/build.sh makes). Environment as banana-cc's:
-LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_LD (default ld),
+LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_GXX (default g++, for C++), BANANA_CC_LD (default ld),
 BANANA_CC_VERBOSE=1 prints the commands. banana-mlibc-configure runs a
 configure script with it.
 
@@ -90,7 +90,9 @@ POST = ["-fno-stack-protector", "-isystem", os.path.join(SYSROOT, "include"),
         "-isystem", gcc_out(["-print-file-name=include"]), "-mno-red-zone"]
 NATIVE = gcc_out(["-dumpmachine"]).endswith("-banana")
 if NATIVE:
-    PRE += ["-D__linux__=1", "-D__gnu_linux__=1"]
+    PRE += ["-D__linux__=1", "-D__linux=1", "-D__gnu_linux__=1"]
+    if not any(a == "-ansi" or a.startswith("-std=") and "gnu" not in a for a in sys.argv[1:]):
+        PRE += ["-Dlinux=1", "-Dunix=1"]
 if CXX and NATIVE:
     # (in its own folder on Banana OS, in the cross compiler's prefix)
     _v, _t = gcc_out(["-dumpversion"]), gcc_out(["-dumpmachine"])

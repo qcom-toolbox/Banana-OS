@@ -130,6 +130,25 @@ port_toolchain() {
     fi
 }
 
+# port_zlib: zlib 1.3.1, static, for a port that is linked with it, in $Z
+# (include, lib), a folder of the port's; built again when the toolchain changes
+port_zlib() {
+    local v=1.3.1 f sum
+    f=$PORT_DIR/src/zlib-$v.tar.gz
+    Z=$PORT_DIR/build/zlib
+    [ -f "$f" ] || { mkdir -p "$PORT_DIR/src"; curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors \
+        -o "$f.part" "https://github.com/madler/zlib/releases/download/v$v/zlib-$v.tar.gz" && mv "$f.part" "$f"; }
+    echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  $f" | sha256sum -c - >/dev/null
+    sum=$( (echo 1; port_toolchain) | sha256sum | cut -d" " -f1)
+    [ "$(cat "$Z/.built" 2>/dev/null)" = "$sum" ] && return
+    rm -rf "$Z"
+    mkdir -p "$Z"
+    tar -C "$Z" -xzf "$f"
+    ( cd "$Z/zlib-$v" && CC=$PORT_CC CFLAGS="-O2 -g0" ./configure --static --prefix="$Z" && make -j"$(nproc)" libz.a && make install ) \
+        > "$Z/build.log" 2>&1 || { tail -30 "$Z/build.log"; exit 1; }
+    echo "$sum" > "$Z/.built"
+}
+
 # port_configure options...: configured in $B (cd there), when needed
 port_configure() {
     local sum configure=$SDK/tools/banana-configure

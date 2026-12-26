@@ -182,11 +182,21 @@ static void do_scanf(void) {
 
 /* ── printf ── */
 static void do_printf(void) {
-	static const char *const FI[] = { "%d", "%5d|", "%-5d|", "%05d", "%+d", "% d", "%.3d", "%8.3d|", "%-8.3d|", "%x", "%#x", "%X", "%#X", "%o", "%#o", "%u", "%08x", "%#010x", "%.0d|", "%+.2d", "%'d", "%hhd", "%hd", "%+5d|", "%-+5d|", "%0-5d|" };
+	static const char *const FI[] = { "%d", "%5d|", "%-5d|", "%05d", "%+d", "% d", "%.3d", "%8.3d|", "%-8.3d|", "%x", "%#x", "%X", "%#X", "%o", "%#o", "%u", "%08x", "%#010x", "%.0d|", "%+.2d", "%'d", "%hhd", "%hd", "%+5d|", "%-+5d|", "%0-5d|",
+		"%#d", "%#8d|", "%#u", "%#10x|", "%-#10X|", "%#.5x", "%#12.5x|", "%#.0o|", "%#8o|", "%#08o", "%#.4o", "%b", "%#b", "%#40b|", "%+x", "% o", "%Q", "%" };
 	static const int VI[] = { 0, 1, -1, 42, 255, -255, 123456, INT_MAX, INT_MIN };
 	for (size_t f = 0; f < sizeof(FI) / sizeof(*FI); f++) {
 		printf("printf %%%s:", FI[f] + 1);
 		for (size_t i = 0; i < sizeof(VI) / sizeof(*VI); i++) { putchar(' '); printf(FI[f], VI[i]); }
+		putchar('\n');
+	}
+	{	/* flags and precisions that mean nothing for these: no harm; a format cut short: -1 */
+		static const char *const FS[] = { "%010s|", "%-010s|", "%#s|", "%#10.2s|", "%5s|", "%hs|", "%10p|", "%-10p|", "%#p|" };
+		static const char *const FC[] = { "%05c|", "%#c|", "%.3c|", "%-5c|", "%5lc|", "%-5lc|", "%hc|" };
+		static const char *const FB[] = { "a%", "a%-", "a%5", "a%.", "a%l", "a%hh", "a%*", "a%.*" };
+		for (size_t f = 0; f < sizeof(FS) / sizeof(*FS); f++) { printf(FS[f], strchr(FS[f], 'p') ? (const char *)0x1234 : "abc"); putchar(' '); }
+		for (size_t f = 0; f < sizeof(FC) / sizeof(*FC); f++) { printf(FC[f], 'x'); putchar(' '); }
+		for (size_t f = 0; f < sizeof(FB) / sizeof(*FB); f++) { char b[64]; printf("%d ", snprintf(b, sizeof(b), FB[f], 3, 3)); }
 		putchar('\n');
 	}
 	static const char *const FD[] = { "%f", "%.0f", "%.1f", "%.2f", "%10.3f|", "%-10.2f|", "%010.2f", "%+.1f", "% .1f", "%e", "%.0e", "%.3E", "%g", "%.3g", "%.10g", "%G", "%.17g", "%.15g", "%a", "%.2a", "%A", "%#.0f", "%12e|", "%.20f", "%5.1f|" };
@@ -1158,9 +1168,47 @@ static void do_threads(void) {
 	if (ms >= 4000) fprintf(stderr, "(%ld ms)\n", ms);
 }
 
+/* a pipe's data moved without the program seeing it (GNU grep's input, when its
+ * output is /dev/null) */
+static void spl(const char *what, int in, off_t *io, int out, off_t *oo, size_t n, unsigned f) {
+	errno = 0;
+	ssize_t r = splice(in, io, out, oo, n, f);
+	printf("%s %zd %d\n", what, r, r < 0 ? errno : 0);
+}
+static void do_splice(void) {
+	int a[2], b[2];
+	char buf[64] = "";
+	char name[] = "/tmp/same-splXXXXXX";
+	int file = mkstemp(name), nul = open("/dev/null", O_WRONLY);
+	unlink(name);
+	if (pipe(a) || pipe(b) || file < 0 || nul < 0) { printf("no pipes\n"); return; }
+	if (write(a[1], "0123456789", 10) != 10 || pwrite(file, "abcdefgh", 8, 0) != 8) return;
+	spl("pipe to pipe", a[0], NULL, b[1], NULL, 4, 0);
+	printf("got %zd %.4s\n", read(b[0], buf, sizeof(buf)), buf);
+	spl("pipe to null", a[0], NULL, nul, NULL, 100, SPLICE_F_MOVE);
+	spl("empty", a[0], NULL, nul, NULL, 100, SPLICE_F_NONBLOCK);
+	spl("nothing asked", a[0], NULL, nul, NULL, 0, 0);
+	off_t o = 3;
+	spl("file to pipe", file, &o, b[1], NULL, 100, 0);
+	printf("offset %d, the file's own %d\n", (int)o, (int)lseek(file, 0, SEEK_CUR));
+	printf("got %zd %.5s\n", read(b[0], buf, sizeof(buf)), buf);
+	spl("file, at its end", file, &o, b[1], NULL, 100, 0);
+	if (write(a[1], "XY", 2) != 2) return;
+	o = 1;
+	spl("pipe to file", a[0], NULL, file, &o, 100, 0);
+	printf("offset %d file %zd %.8s\n", (int)o, pread(file, buf, sizeof(buf), 0), buf);
+	spl("no pipe", file, NULL, nul, NULL, 1, 0);
+	o = 0;
+	spl("a pipe's offset", a[0], &o, nul, NULL, 1, 0);
+	spl("not open", 99, NULL, a[1], NULL, 1, 0);
+	close(a[1]);
+	spl("the end", a[0], NULL, nul, NULL, 100, 0);
+	close(a[0]); close(b[0]); close(b[1]); close(file); close(nul);
+}
+
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(splice), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads),
 };
 
 /* same [PART...]: these parts, or all */

@@ -30,12 +30,14 @@
 
 typedef struct {                        /* (32 bytes: 128 to a page) */
     uint8_t*  data;
-    uintptr_t frame;
+    uintptr_t frame;                    /* PENDING: the page; else how many more page tables have
+                                         * the entry (zswap_share) */
     uint32_t  len : 16;
     uint32_t  state : 8;
     uint32_t  in_lru : 8;
     uint32_t  slot;                     /* ZS_DISK: its first sector in the swap area + 1 (as many as len needs) */
-    uint32_t  prev, next;               /* STORED with data: the oldest first (what goes to the disk) */
+    uint32_t  prev, next;               /* STORED with data: the oldest first (what goes to the disk);
+                                         * FREE: the other free ones */
 } zent_t;
 
 /* a new entry (PENDING, holding frame): its number (>= 1), or 0 */
@@ -47,7 +49,11 @@ void     zswap_release(uint32_t idx);
 /* a PENDING entry gets its compressed data (kmalloc'd, owned from now on;
  * NULL and 0 for a page of zeros): STORED */
 void     zswap_store(uint32_t idx, uint8_t* data, uint32_t len);
-/* an entry back into page, and the entry freed: 0; -1 (damaged); 2 if it
+/* a fork's page tables have the entry too: each brings its own copy of the
+ * page back when it touches it, the last one takes the entry with it. 0, or
+ * -1 (PENDING, or no such entry) */
+int      zswap_share(uint32_t idx);
+/* an entry back into page, and the entry freed (unless it is shared): 0; -1 (damaged); 2 if it
  * is on the disk (zswap_disk_in first: it may wait) */
 int      zswap_take(uint32_t idx, uint8_t* page);
 /* the swap area on the installed disk (64 MiB at least, the RAM's size at

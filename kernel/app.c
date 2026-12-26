@@ -293,7 +293,7 @@ static void cmdline_set(app_proc_t* p, int argc, char** argv) {
  * the first three are the logged-in user's (env_for_session) */
 static char g_env_home[80] = "HOME=/home/banana", g_env_user[48] = "USER=banana", g_env_logname[48] = "LOGNAME=banana";
 static const char* g_default_env[] = {
-    g_env_home, g_env_user, g_env_logname, "PATH=/bin:/usr/bin:/apps",
+    g_env_home, g_env_user, g_env_logname, "PATH=/usr/local/bin:/bin:/usr/bin:/apps", "CONFIG_SITE=/apps/libc-dev/config.site",
 #ifdef __x86_64__
     "LANG=C.UTF-8", "SHELL=/bin/bash", "TMPDIR=/tmp", "TERM=banana", NULL,     /* (GNU bash: ports/bash) */
 #else
@@ -1154,8 +1154,12 @@ static int a_open(const char* path, int flags) {
     int idx = fs_find_file(path), made = idx < 0;
     if (made) {
         if (!(flags & BANANA_O_CREATE)) return not_there(path, -1);
-        idx = fs_create(path);
+        int there;
+        idx = fs_create_new(path, &there);
         if (idx < 0) return fs_perm_error() ? perm_errno() : not_there(path, -1);
+        /* (another program made it while the disk was waited for: not this one's) */
+        if (there && (flags & L_O_EXCL)) return -17;
+        made = !there;
     }
     return file_open(p, idx, flags, made);
 }
@@ -2299,7 +2303,8 @@ static int a_remove(const char* path) {
 static int a_mkdir(const char* path) {
     if (!path || !*path) return path ? -2 : -14;
     if (fs_name_used(path)) return -17;                                   /* EEXIST */
-    return fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? perm_errno() : not_there(path, -2);
+    if (fs_mkdir(path) >= 0) return 0;
+    return fs_perm_error() ? perm_errno() : fs_name_used(path) ? -17 : not_there(path, -2);     /* (another program's, just now) */
 }
 static int a_rename(const char* a, const char* b) { return a && b ? fs_rename(a, b) : -14; }
 
@@ -2520,7 +2525,7 @@ static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!*target || !*linkpath) return -2;
     if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    return fs_perm_error() ? perm_errno() : not_there(linkpath, -2);
+    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -6971,14 +6976,11 @@ static int a_proc_fork(void) {
     c->mem = c->us ? umem_create(c->us) : NULL;
     c->kstack = kstack_new();
     c->fork_frame = kmalloc(sizeof(sysframe_t));
-    if (c->us && c->mem && c->kstack && c->fork_frame) {
-        for (int tries = 0; tries < 100000; tries++) {
-            uintptr_t zsw = 0;
-            rc = uvm_fork(p->us, c->us, &zsw);
-            if (rc != -2) break;
-            if (!app_vm_fault(zsw, 0, 1, 1)) { rc = -12; break; }    /* (compressed away: back in, then again) */
+    if (c->us && c->mem && c->kstack && c->fork_frame)
+        for (int tries = 0; tries < 8; tries++) {
+            rc = uvm_fork(p->us, c->us);
+            if (rc == 0 || !zswap_reclaim()) break;       /* (no memory for its tables: some made, then again) */
         }
-    }
     if (rc == 0 && kshm_fork(p->us, c->us)) rc = -12;     /* (what is mapped shared stays shared) */
     if (c->lim_set) lim_memory(c);
     int pid = rc == 0 ? task_create(c->name, fork_entry) : -1;
@@ -8743,6 +8745,27 @@ uint32_t app_code_trim(uint32_t idle_ms) {
         freed += gone.n * 4096u;
         xt_free(&gone);
     }
+}
+
+/* those in memory that is to go back (uvm_compact), to where the processes'
+ * tables have them by now */
+void app_code_move(void) {
+    for (int i = 0; i < XT_MAX; i++)
+        for (uint32_t k = 0, more = 1; more; ) {
+            void* old[64];
+            int n = 0;
+            uintptr_t fl = spin_lock_irq(&g_xt_lock);
+            xtext_t* x = &g_xt[i];
+            uint32_t end = k + 256;
+            more = x->used && end < x->n;
+            for (; x->used && k < x->n && k < end && n < 64; k++) {
+                void* to = x->pages[k] ? upage_move(x->pages[k], 1) : NULL;
+                if (to) { old[n++] = x->pages[k]; x->pages[k] = to; }
+            }
+            if (x->used && k < x->n) more = 1;
+            spin_unlock_irq(&g_xt_lock, fl);
+            while (n) upage_free(old[--n]);
+        }
 }
 
 /* [*s, *e) less [qs, qe): the bigger side of it that is left */

@@ -100,6 +100,7 @@ void fs_ls_long(const char* path);         /* ls -l style */
 
 /* file ops */
 int  fs_create(const char* path);          /* returns file index or -1 */
+int  fs_create_new(const char* path, int* there);   /* the same; *there: it was there already */
 int  fs_find_file(const char* path);       /* returns index or -1 */
 int  fs_same_file(int a, int b);           /* two indexes of one file (hard links); the boot core's to ask */
 /* the file, its content read in (a file on a mounted USB stick is read

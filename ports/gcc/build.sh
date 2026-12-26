@@ -19,7 +19,7 @@ T=x86_64-pc-banana
 X=$P/build/cross
 export PATH=$X/bin:$PATH
 JOBS=$(nproc)
-BUILD_TRIPLET=$("$P/src/gcc-$GCC/config.guess")
+BUILD_TRIPLET=$("$P/src/gcc-$GCC/config.guess" 2> /dev/null || echo x86_64-build-linux-gnu)      # (as cross.sh)
 quiet() {
     local log=$1; shift
     "$@" > "$log" 2>&1 || { echo "gcc: failed: $*" >&2; grep -E "error:|Error [0-9]|undefined reference|cannot find" "$log" | head -30 >&2; tail -20 "$log" >&2; exit 1; }

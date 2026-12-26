@@ -21,8 +21,10 @@ them is installed, read or loaded until they are asked for.
 | `nasm` | the assembler of the kernel's `.asm` files, and `ndisasm` |
 | `ninja`, `meson` | the build system of mlibc (`meson` needs `python`) |
 | `mtools`, `xorriso` | what makes the image: FAT file systems, ISO 9660 |
+| `perl` | Perl 5.42 with its modules, `prove`, `perldoc`, `cpan`: many programs' build scripts are written in it |
+| `cmake` | CMake 3.31 and `ctest` (makefiles, or `-G Ninja`) |
 
-`make`, `bash`, `sed`, `tar`, `patch`... come with the system; `git`, `python` and `m4` are optional packages too.
+`make`, `bash`, `sed`, `tar`, `patch`, `curl`... come with the system; `git`, `python` and `m4` are optional packages too.
 
 **The target is `x86_64-pc-banana`**, a system of its own to GCC and binutils (`ports/gcc/gcc.patch`,
 `ports/binutils/binutils.patch`), not Linux:
@@ -34,8 +36,25 @@ them is installed, read or loaded until they are asked for.
 - `libstdc++` and `libgcc` are static: a C++ program carries what it uses of them.
 - `-m32` compiles and links code that needs no C library (the 32-bit kernel). There is no 32-bit mlibc.
 
-A `configure` script that is older than this system does not know its name. Give it the nearest one:
-`./configure --build=x86_64-pc-linux-musl`.
+## Compiling other software
+
+What is written for Linux and distributed as sources usually builds the way its README says:
+
+```sh
+doas apt install gcc        # and cmake, ninja, meson, perl, python, m4... when it asks for them
+./configure && make -j4 && doas make install
+```
+
+- **`configure` scripts** do not know this system by name. They read `/apps/libc-dev/config.site`
+  (the environment's `CONFIG_SITE`), which says what to take it for, `x86_64-pc-linux-mlibc`, and gives the
+  answers they cannot find by themselves.
+- **CMake** calls the system `Banana` (`CMAKE_SYSTEM_NAME`), with `UNIX` set.
+- **`/usr/local`** is where `make install` puts things by default: `/usr/local/bin` comes first in `PATH`, and
+  libraries in `/usr/local/lib` are found when linking and when a program starts.
+- A source that has `#ifdef __linux__` around what it needs can be compiled with `-D__linux__`: mlibc has most of
+  Linux's calls (`epoll`, `eventfd`, `splice`..., not `inotify`).
+
+The ports of the image (`ports/*/build.sh`) are built the same way on the system: `ports/sed/build.sh sed.bpk`.
 
 ## Building the system
 
@@ -68,6 +87,18 @@ doas update ~/Banana-OS/Banana_OS.iso
 reboot
 ```
 
+## Compiling other software
+
+Most software compiles as on other Unix systems: `./configure && make && doas make install`, or CMake, Meson.
+It goes to `/usr/local`, whose programs and libraries the system finds.
+
+Banana OS is not Linux, and does not say it is: `uname` prints `Banana OS`, GCC defines `__banana__`. Some
+software lists the systems it knows, and leaves something out on others. When its Makefile asks `uname`, it can
+be told another answer: lz4 has no `make install` otherwise.
+
+```sh
+make && doas make install UNAME="echo Linux"
+```
 
 ## How the compiler is made
 
@@ -84,8 +115,9 @@ CI does it in a job of its own (`.github/workflows/toolchain.yml`), kept until o
 ## Tests
 
 - `tools/test_toolchain_vm.py`: in QEMU, C and C++ programs compiled and run in the live system: linked
-  dynamically and statically, threads, exceptions, shared libraries and `dlopen`, `-m32` objects, `make -j`,
-  Meson. And binutils, NASM, mtools, xorriso and Ninja by themselves.
+  dynamically and statically, threads, exceptions, shared libraries (C++ ones too) and `dlopen`, `-m32` objects, `make -j`,
+  Meson. And binutils, NASM, mtools, xorriso and Ninja by themselves; a Perl module in C, a CMake project,
+  what is installed in `/usr/local`.
 - `tools/test_selfhost_vm.py`: Banana OS installed on a disk compiles this tree's kernel. That kernel goes in
   the image in the place of its own, and is started and tested. `--same FILE` also compares it with a kernel
   the cross compiler made: the same compiler and sources give the same file, byte for byte.

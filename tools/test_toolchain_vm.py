@@ -3,9 +3,10 @@
 """GCC and what goes with it, inside Banana OS (ports/gcc, binutils, libc-dev,
 nasm, make): C and C++ programs compiled there, and run - dynamically linked,
 static, with threads, exceptions, shared libraries, -m32 objects. And the
-other tools of the system's own build: mtools, xorriso, ninja, meson.
+other tools of the system's own build: mtools, xorriso, ninja, meson. Then what
+other software is built with: Perl and its modules in C, CMake, /usr/local.
 
-  tools/test_toolchain_vm.py [--iso Banana_OS.iso] [--bpk X.bpk ...] [--only tools|gcc]
+  tools/test_toolchain_vm.py [--iso Banana_OS.iso] [--bpk X.bpk ...] [--only tools|gcc|build]
 
 --bpk: these packages instead of the image's own (the ones not given are
 installed from the image: apt install NAME)."""
@@ -17,7 +18,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--bpk', action='append', default=[])
 ap.add_argument('--mem', default='2048')
-ap.add_argument('--only', choices=['tools', 'gcc'])
+ap.add_argument('--only', choices=['tools', 'gcc', 'build'])
 a = ap.parse_args()
 OUT = ROOT / 'build/logs/toolchain'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -27,7 +28,8 @@ RES = []
 TMP = Path(tempfile.mkdtemp(prefix='tc-'))        # (sockets: a short path)
 WWW = TMP / 'www'
 # (in this order: what they depend on first)
-PACKAGES = {'tools': ['binutils', 'nasm', 'mtools', 'xorriso', 'ninja'], 'gcc': ['binutils', 'libc-dev', 'gcc', 'nasm', 'make', 'python', 'ninja', 'meson']}
+PACKAGES = {'tools': ['binutils', 'nasm', 'mtools', 'xorriso', 'ninja'], 'gcc': ['binutils', 'libc-dev', 'gcc', 'nasm', 'make', 'python', 'ninja', 'meson'],
+            'build': ['binutils', 'libc-dev', 'gcc', 'make', 'ninja', 'perl', 'cmake']}
 
 HEAD = r'''
 rm -rf /tmp/tc; mkdir -p /tmp/tc; cd /tmp/tc
@@ -172,6 +174,29 @@ is c++-run "$(./cxx)" '1 2 3 a1 b2 thrown range 7 a#b# 5 00ff
 dtor'
 t c++-static g++ -std=c++20 -static -o cxx-s cxx.cpp
 is c++-static-run "$(./cxx-s | head -1)" '1 2 3 a1 b2 thrown range 7 a#b# 5 00ff'
+cat > cl.cpp <<'E'
+#include <iostream>
+#include <stdexcept>
+#include <string>
+static thread_local int calls;
+std::string cl_say(int n) { calls++; if (n < 0) throw std::out_of_range("below " + std::to_string(calls)); return std::to_string(n * 2); }
+void cl_print(const std::string& s) { std::cout << s << std::endl; }
+E
+cat > cu.cpp <<'E'
+#include <iostream>
+#include <stdexcept>
+#include <string>
+std::string cl_say(int n);
+void cl_print(const std::string& s);
+int main() {
+    cl_print(cl_say(21));
+    try { cl_say(-1); } catch (const std::out_of_range& e) { std::cout << e.what() << std::endl; }
+}
+E
+t c++-shared g++ -shared -fPIC -O2 -o libcl.so cl.cpp
+t c++-shared-link g++ -O2 -o cu cu.cpp -L. -lcl -Wl,-rpath,/tmp/tc
+is c++-shared-run "$(./cu)" '42
+below 2'
 cat > div.c <<'E'
 unsigned long long q(unsigned long long a, unsigned long long b) { return a / b; }
 E
@@ -200,8 +225,62 @@ is meson-run "$(b/p)" 5
 echo gcc-end
 '''
 
-PARTS = {k: v for k, v in (('tools', TOOLS), ('gcc', GCC)) if a.only in (None, k)}
-LEAST = {'tools': 19, 'gcc': 32}
+BUILD = r'''
+is egrep "$(printf 'ab\ncd\n' | egrep 'a|x'; printf 'a.b\naxb\n' | fgrep a.b)" 'ab
+a.b'
+is grep-null "$(printf 'x\ny\n' | grep y > /dev/null; echo $?)" 0
+is perl "$(perl -MPOSIX=floor -MList::Util=sum -MDigest::SHA=sha1_hex -e 'print floor(sum(1.5, 2.6)), " ", substr(sha1_hex("abc"), 0, 8), " $^O"')" '4 a9993e36 banana'
+is perl-fork "$(perl -e 'pipe(R, W); if (!fork) { print W "child\n"; exit 3 } close W; print scalar <R>; wait; print $? >> 8')" 'child
+3'
+mkdir -p xs/t; cd xs
+printf 'use ExtUtils::MakeMaker;\nWriteMakefile(NAME => "Tw", VERSION => "1.0");\n' > Makefile.PL
+printf 'package Tw;\nour $VERSION = "1.0";\nrequire XSLoader;\nXSLoader::load("Tw", $VERSION);\n1;\n' > Tw.pm
+printf '#include "EXTERN.h"\n#include "perl.h"\n#include "XSUB.h"\nMODULE = Tw PACKAGE = Tw\nint\ntwice(x)\n int x\nCODE:\n RETVAL = 2 * x;\nOUTPUT:\n RETVAL\n' > Tw.xs
+printf 'use Test::More tests => 1;\nuse Tw;\nis(Tw::twice(21), 42);\n' > t/a.t
+t perl-module sh -c 'perl Makefile.PL && make'
+is perl-module-test "$(make test 2>&1 | grep -c '^All tests successful')" 1
+cd ..
+mkdir -p cm; cd cm
+cat > CMakeLists.txt <<'E'
+cmake_minimum_required(VERSION 3.16)
+project(cm VERSION 1.2 LANGUAGES C CXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Banana" OR NOT UNIX OR CMAKE_CROSSCOMPILING)
+  message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} ${UNIX} ${CMAKE_CROSSCOMPILING}")
+endif()
+find_package(Threads REQUIRED)
+include(CheckIncludeFile)
+check_include_file(sys/epoll.h HAVE_EPOLL)
+check_include_file(no/such.h HAVE_NOTHING)
+add_library(cmt SHARED t.c)
+add_executable(cmp p.cpp)
+target_compile_definitions(cmp PRIVATE SAYS="${HAVE_EPOLL} ${HAVE_NOTHING}")
+target_link_libraries(cmp cmt Threads::Threads)
+install(TARGETS cmp cmt)
+enable_testing()
+add_test(NAME runs COMMAND cmp)
+E
+echo 'int cmt(int x) { return 3 * x; }' > t.c
+printf '#include <iostream>\nextern "C" int cmt(int);\nint main() { std::cout << cmt(14) << " " << SAYS << std::endl; }\n' > p.cpp
+t cmake cmake -B b -DCMAKE_BUILD_TYPE=Release
+t cmake-make cmake --build b -j4
+is cmake-run "$(b/cmp)" '42 1 '
+t cmake-ninja sh -c 'cmake -G Ninja -B n && cmake --build n'
+is ctest "$(cd n && ctest 2>&1 | grep -c '100% tests passed')" 1
+# (installed where make install puts things: found by its name, its library too)
+t cmake-install doas cmake --install b
+cd /; is usr-local "$(command -v cmp; hash -r; cmp 2>/dev/null | head -1; /usr/local/bin/cmp)" '/usr/local/bin/cmp
+42 1 
+42 1 '; cd /tmp/tc/cm
+printf 'int cmt(int); int main(void) { return cmt(5); }\n' > l.c
+t link-usr-local gcc -o l l.c -lcmt
+./l; is link-usr-local-run $? 15
+doas rm -f /usr/local/bin/cmp /usr/local/lib/libcmt.so; cd ..
+is configure-site "$(build_alias=; . "$CONFIG_SITE"; echo $ac_cv_build $ac_cv_func_splice $ac_cv_func_inotify_init)" 'x86_64-pc-linux-mlibc no'
+echo build-end
+'''
+
+PARTS = {k: v for k, v in (('tools', TOOLS), ('gcc', GCC), ('build', BUILD)) if a.only in (None, k)}
+LEAST = {'tools': 19, 'gcc': 35, 'build': 16}
 
 
 class Web(http.server.SimpleHTTPRequestHandler):

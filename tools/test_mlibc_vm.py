@@ -74,7 +74,7 @@ for n in ('ownmalloc-dyn', 'posixtest-dyn', 'cxxtest-dyn'):
     assert data.count(old) == 1 and len(old) == len(new)
     (serve / n).write_bytes(data.replace(old, new))
 # test/same.c's answers from this machine's glibc (new files with the rights they have there: umask 022)
-SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'gone', 'cut', 'shared', 'nosock', 'limits', 'threads')
+SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'splice', 'gone', 'cut', 'shared', 'nosock', 'limits', 'threads')
 subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
                 str(root / 'ports/mlibc/test/same.c'), '-lm', '-lresolv'], check=True)
 for s in SAME:

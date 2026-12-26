@@ -99,6 +99,9 @@ uint64_t  uvm_compressed(uspace_t* us);
  * compressed and given back - those not used since the last pass, or all
  * of them (force); how many */
 uint32_t  uvm_page_out_all(int force, uint32_t max);
+/* apps' pages in nearly empty chunks (kernel/upage.c) moved together, the
+ * chunks given back: how many KiB. On the boot core, as the above */
+uint32_t  uvm_compact(void);
 /* 1 if the app may write every byte of [a, a + n) right now - its pages
  * present and writable in its tables (mapped ones are faulted in first):
  * what the kernel checks before it writes there from a fault handler,
@@ -115,9 +118,9 @@ volatile int* uvm_int_now(uspace_t* us, uintptr_t va, int* shared);
 
 /* fork: to (a new space, nothing mapped) gets from's ranges, every page of
  * them shared copy-on-write (read-only in both until written: uvm_fault
- * copies it then). 0; -1 out of memory (to emptied again); -2: the page at
- * *zsw is compressed away - bring it in (a fault), then call this again */
-int       uvm_fork(uspace_t* from, uspace_t* to, uintptr_t* zsw);
+ * copies it then); the compressed ones shared as they are (zswap_share).
+ * 0; -1 out of memory (to emptied again) */
+int       uvm_fork(uspace_t* from, uspace_t* to);
 /* copies n bytes to va in space us, which need not be the running one (a
  * program loaded into a new space): its pages are given now. 0, or -1 (not
  * mapped, no memory) */

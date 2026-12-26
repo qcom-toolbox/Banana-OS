@@ -322,8 +322,10 @@ static void* take_aligned(block_t* b, uintptr_t a, uint32_t need) {
 
 /* a free block holding `need` bytes that start at a multiple of `align`:
  * from the bins, a block that has room whatever its alignment (need +
- * align + a front block); else every free block is looked at (a smaller
- * one may happen to be aligned well) */
+ * align + a front block); else those from need's size on (a smaller one
+ * may happen to be aligned well). (That was a walk through every block of
+ * the heap, used ones too: with a million of them and little memory left,
+ * every page an app asked for took a tenth of a second, the lock held.) */
 static void* find_fit_aligned(uint32_t need, uint32_t align) {
     uint64_t room = (uint64_t)need + align + HDR + MIN_SPLIT;
     if (room < 0xF0000000u) {
@@ -334,13 +336,17 @@ static void* find_fit_aligned(uint32_t need, uint32_t align) {
             bin_insert(b);                          /* (cannot happen: it has room) */
         }
     }
-    for (block_t* b = g_head; b; b = b->next) {
-        if (b->used || b->size < need) continue;
-        uintptr_t a = aligned_spot(b, need, align);
-        if (!a) continue;
-        bin_remove(b);
-        return take_aligned(b, a, need);
-    }
+    unsigned fl, sl;
+    bin_of(need, &fl, &sl);
+    for (; fl < FL_N; fl++, sl = 0)
+        for (uint32_t m = g_slmap[fl] & (~0u << sl); m; m &= m - 1)
+            for (block_t* b = g_bin[fl][__builtin_ctz(m)]; b; b = LINKS(b)->next) {
+                if (b->size < need) continue;
+                uintptr_t a = aligned_spot(b, need, align);
+                if (!a) continue;
+                bin_remove(b);
+                return take_aligned(b, a, need);
+            }
     return NULL;
 }
 
@@ -536,12 +542,24 @@ void* krealloc(void* ptr, size_t size) {
     return np;
 }
 
+/* (it is in the highest bin that holds something: not a walk through every
+ * block, of which there are a million once many files are cached) */
+static uint32_t largest_locked(void) {
+    uint32_t best = 0;
+    if (g_flmap) {
+        unsigned fl = log2u(g_flmap), sl = log2u(g_slmap[fl]);
+        for (block_t* b = g_bin[fl][sl]; b; b = LINKS(b)->next)
+            if (b->size > best) best = b->size;
+    }
+    return best;
+}
+
 /* the heap's own check: every block's header, the list both ways, no two
  * free blocks side by side, every free block in its bin exactly once, the
  * bitmaps as the bins are. 0, or the number of problems (err: the first) */
 int kheap_check(char* err, int cap) {
     int bad = 0;
-    uint32_t nfree = 0, inbins = 0;
+    uint32_t nfree = 0, inbins = 0, largest = 0;
     uintptr_t f = spin_lock_irq(&g_lock);
     block_t* prev = NULL;
     for (block_t* b = g_head; b; prev = b, b = b->next) {
@@ -555,6 +573,7 @@ int kheap_check(char* err, int cap) {
         else if (prev && !prev->used && !b->used) why = "two free blocks side by side";
         else if (!b->used) {
             nfree++;
+            if (b->size > largest) largest = b->size;
             unsigned fl, sl;
             bin_of(b->size, &fl, &sl);
             block_t* x = g_bin[fl][sl];
@@ -575,6 +594,10 @@ int kheap_check(char* err, int cap) {
         }
     if (inbins != nfree) {
         if (!bad && err) ksnprintf(err, (size_t)cap, "%u blocks in the bins, %u free blocks", inbins, nfree);
+        bad++;
+    }
+    if (!bad && largest_locked() != largest) {
+        if (err) ksnprintf(err, (size_t)cap, "the largest free block: %u by the bins, %u by the list", largest_locked(), largest);
         bad++;
     }
     spin_unlock_irq(&g_lock, f);
@@ -599,10 +622,8 @@ uint32_t kheap_used_bytes(void) {
 }
 
 uint32_t kheap_largest_free(void) {
-    uint32_t best = 0;
     uintptr_t f = spin_lock_irq(&g_lock);
-    for (block_t* b = g_head; b; b = b->next)
-        if (!b->used && b->size > best) best = b->size;
+    uint32_t best = largest_locked();
     spin_unlock_irq(&g_lock, f);
     return best;
 }

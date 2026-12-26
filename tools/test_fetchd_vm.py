@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The web requests as a program (apps/fetchd, a service of init's): curl, wget
-and the API against servers this script plays (HTTP, HTTPS): whole files,
+"""The system's own web requests as a program (apps/fetchd, a service of init's):
+the API, through tools/tests/webget.c under the names curl and wget (the
+image's own have their own network code: test_curl_vm.py), against servers
+this script plays (HTTP, HTTPS): whole files,
 chunked, redirected, cut in the middle, silent; stopped with Ctrl+C or killed;
 who reads what a server sends; the program killed and stopped.
 
@@ -22,6 +24,11 @@ TMP = Path(tempfile.mkdtemp(prefix='fetchd-'))      # (sockets: a short path)
 BIG = os.urandom(1 << 20) * 24
 SMALL = os.urandom(3 << 20)
 sha = lambda b: hashlib.sha256(b).hexdigest()
+(TMP / 'app').mkdir()                              # (with the SDK's own small libc: CI has no mlibc here)
+shutil.copy(ROOT / 'tools/tests/webget.c', TMP / 'app')
+(TMP / 'app/Makefile').write_text(f'APP = webget\nTITLE = webget\nVERSION = 1.0\nTYPE = console\nDESCRIPTION = test\nAUTHOR = test\nSRCS = webget.c\nBANANA_LIBC = sdk\ninclude {ROOT}/sdk/banana.mk\n')
+subprocess.run(['make', '-s', '-C', str(TMP / 'app'), 'webget-x86_64.bpk'], check=True, stdout=subprocess.DEVNULL)
+TOOL = next((TMP / 'app').rglob('app-x86_64')).read_bytes()
 
 
 class Web(http.server.BaseHTTPRequestHandler):
@@ -46,7 +53,8 @@ class Web(http.server.BaseHTTPRequestHandler):
         p = self.path
         Web.seen.append((p, dict(self.headers)))
         Web.conns.add((p, self.client_address[1]))
-        if p == '/hello': self.answer(b'hello from the test\n', X_Test='yes')
+        if p == '/webget': self.answer(TOOL)
+        elif p == '/hello': self.answer(b'hello from the test\n', X_Test='yes')
         elif p == '/big': self.answer(BIG)
         elif p == '/small': self.answer(SMALL)
         elif p.startswith('/to/'): self.answer(b'', 302, Location='/' + p[4:])
@@ -165,6 +173,8 @@ try:
     e('for i in $(seq 100); do ifconfig | grep -q "inet 10.0.2.15" && break; sleep 0.1; done; service fetchd status', r'fetchd +up +process \d+ \(starts at boot\)')
     e('cat /dev/fetch; cat /dev/fetch/0', 'Permission denied[^$]*Permission denied', 'rc-1')
     e('doas cat /dev/fetch; doas cat /dev/fetch/0', 'busy[^$]*No such file', 'rc-1')
+    e(f'mkdir bin; curl -s -o bin/curl {H}/webget; chmod 755 bin/curl; cp bin/curl bin/wget; PATH=$HOME/bin:$PATH; hash -r; type curl wget',
+      r'curl is /home/banana/bin/curl', r'wget is /home/banana/bin/wget', 'rc-0')
     e('cryptotest', 'all crypto self-tests passed', 'rc-0', no=['FAIL'])
 
     # an answer, its headers, what is said on the way

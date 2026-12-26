@@ -17,7 +17,7 @@ if [ ! -f "$SRC/.banana" ]; then
     touch "$SRC/.banana"
 fi
 # (host and target the same: a native ld, which looks for libraries in /lib)
-port_configure --host=x86_64-pc-banana --target=x86_64-pc-banana --with-lib-path=/lib:/usr/lib \
+port_configure --host=x86_64-pc-banana --target=x86_64-pc-banana --with-lib-path=/lib:/usr/lib:/usr/local/lib \
     --disable-nls --disable-werror --disable-gdb --disable-gdbserver --disable-sim --disable-gprofng --disable-gprof --disable-gold \
     --disable-plugins --disable-multilib --enable-deterministic-archives --without-zstd --without-debuginfod --without-system-zlib --prefix=/usr MAKEINFO=true
 port_make MAKEINFO=true

@@ -161,7 +161,12 @@ static uint64_t* small_pte(uintptr_t addr) {
 int paging_guard(uintptr_t addr, uint32_t size, int guard) {
     for (uintptr_t a = addr & ~(uintptr_t)4095; a < addr + size; a += 4096) {
         uint64_t* pte = small_pte(a);
-        if (!pte) return 0;
+        if (!pte) {
+            /* (no memory for a table: none of it is guarded, as the caller
+             * is told - a page left out would fault once it is used again) */
+            if (guard && a > (addr & ~(uintptr_t)4095)) paging_guard(addr, (uint32_t)(a - (addr & ~(uintptr_t)4095)), 0);
+            return 0;
+        }
         if (guard) *pte &= ~P_PRESENT;
         else *pte |= P_PRESENT;
         __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");

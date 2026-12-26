@@ -16,5 +16,7 @@ PermitEmptyPasswords no
 PermitRootLogin prohibit-password
 
 PrintMotd no
+# (configure scripts of programs compiled here: ports/libc-dev)
+SetEnv CONFIG_SITE=/apps/libc-dev/config.site
 X11Forwarding no
 Subsystem sftp /apps/openssh/sftp-server

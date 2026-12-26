@@ -59,7 +59,7 @@ if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     # turns off errno, directories, fchmod... - the options here instead
     ( cd unzip60 && make -f unix/Makefile unzips CC="$CC" LD="$CC" AS="$CC -c" LF2="" \
           CF="-I. -O2 -DUNIX -DNO_ASM -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT -DUNICODE_WCHAR -DUTF8_MAYBE_NATIVE \
-              -DNO_LCHMOD -DHAVE_DIRENT_H -DHAVE_TERMIOS_H -D_MBCS -DNO_VALLOC" ) > unzip.log 2>&1 \
+              -DNO_LCHMOD -DGOT_UTIMBUF= -include utime.h -DHAVE_DIRENT_H -DHAVE_TERMIOS_H -D_MBCS -DNO_VALLOC" ) > unzip.log 2>&1 \
         || { grep -E "error:|Error [0-9]|undefined" unzip.log | head -30; exit 1; }
     echo "$SUM" > .built
 fi
