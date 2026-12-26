@@ -267,5 +267,6 @@ echo "mlibc: $B/hello-cc-dyn.elf ($(stat -c %s "$B/hello-cc-dyn.elf") bytes, ban
 echo "mlibc: $B/posixtest-dyn.elf ($(stat -c %s "$B/posixtest-dyn.elf") bytes), $B/cxxtest-dyn.elf ($(stat -c %s "$B/cxxtest-dyn.elf") bytes)"
 # the examples that load Mesa (linked against libc.so: sdk/mlibc.mk)
 for n in gl3test gles2 glinfo; do example $n; done
-# libraries for either C library, mlibc or the SDK's (either/README.md)
-sh "$D/either/test/build.sh"
+# libraries for either C library, mlibc or the SDK's (either/README.md): Mesa's and
+# Java's, made on another machine - not with Banana OS's own GCC, whose libstdc++ is mlibc's
+case $(gcc -dumpmachine) in *-banana) ;; *) sh "$D/either/test/build.sh" ;; esac

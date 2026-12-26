@@ -45,6 +45,29 @@ git clone https://github.com/qcom-toolbox/Banana-OS && cd Banana-OS
 make -j4 kernel64.bin
 ```
 
+The whole image needs more tools:
+
+```sh
+doas apt install ninja meson mtools xorriso m4
+make -j4 ISO_KERNELS=64 SYSTEM_PORTS=1 LADYBIRD_DIR=/system/apps/ladybird Banana_OS.iso
+```
+
+The kernel, mlibc, the apps, FFmpeg, TinyCC and the loaders are compiled from their sources (those that are
+not in the tree are downloaded). `SYSTEM_PORTS=1` takes the ports (`bash`, `coreutils`, `python`, GCC
+itself...) and the LibJS renderer from the running system instead of building each from its source:
+`tools/repack_app.py` makes an installed app the package it came in again. `SYSTEM_ROOT=/mnt/disk` takes them
+from another system's root. `LADYBIRD_DIR` is the running system's Ladybird; without it the image has the
+system's own browser alone.
+
+It takes 27 minutes on CI's machine: a virtual one with 4 processors and 8 GB of memory.
+
+**The system replaces itself with what it made**, and keeps the files, settings and passwords:
+
+```sh
+doas update ~/Banana-OS/Banana_OS.iso
+reboot
+```
+
 
 ## How the compiler is made
 
@@ -66,5 +89,6 @@ CI does it in a job of its own (`.github/workflows/toolchain.yml`), kept until o
 - `tools/test_selfhost_vm.py`: Banana OS installed on a disk compiles this tree's kernel. That kernel goes in
   the image in the place of its own, and is started and tested. `--same FILE` also compares it with a kernel
   the cross compiler made: the same compiler and sources give the same file, byte for byte.
+  With `--image` it makes the whole image, starts it, and updates the system that made it with it.
 
-CI runs both on every image.
+CI runs them on every image.

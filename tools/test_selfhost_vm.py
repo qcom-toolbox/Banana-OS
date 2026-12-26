@@ -4,10 +4,11 @@
 compiles this tree's 64-bit kernel; that kernel, put in the image in the
 place of its own, starts. With --image it makes the whole 64-bit image, which
 starts: mlibc, the apps, FFmpeg and the loaders from their sources, the ports
-and Ladybird from the running system (SYSTEM_PORTS=1, docs/SELFHOST.md).
+and Ladybird from the running system (SYSTEM_PORTS=1, docs/SELFHOST.md). Then
+the system on the disk updates itself with that image, and starts again.
 
   tools/test_selfhost_vm.py [--iso Banana_OS.iso] [--bpk X.bpk ...] [--make TARGET] [--image]
-                            [--same kernel64.bin] [--disk FILE] [--keep-disk]
+                            [--keep-going] [--same kernel64.bin] [--disk FILE] [--keep-disk]
 
 --bpk: these packages instead of the image's own (apt install NAME).
 --same: a kernel the cross compiler (ports/gcc/cross.sh) made of the same
@@ -21,6 +22,7 @@ ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--bpk', action='append', default=[])
 ap.add_argument('--make', default='kernel64.bin')
 ap.add_argument('--image', action='store_true')
+ap.add_argument('--keep-going', action='store_true')
 ap.add_argument('--same')
 ap.add_argument('--disk')
 ap.add_argument('--keep-disk', action='store_true')
@@ -148,9 +150,9 @@ try:
     m = Machine('build', '-drive', f'file={DISK},format=qcow2,if=virtio')
     if not m.prompt(): raise SystemExit
     m.cmd('cd; for i in $(seq 100); do ifconfig | grep -q "inet 10.0.2.15" && break; sleep 0.1; done')
-    for n in PACKAGES:
+    for n in PACKAGES + sorted(given - set(PACKAGES)):
         have = re.search(rf'^\W*{n}\b', m.cmd('pkg list'), re.M)
-        if have: continue
+        if have and n not in given: continue
         out = m.cmd(f'curl -s -o /tmp/{n}.bpk {H}/{n}.bpk && pkg install /tmp/{n}.bpk; rm -f /tmp/{n}.bpk' if n in given else f'apt install -y {n}', 300)
         check(f'{n} installs', re.search(rf'^\W*{n}\b', m.cmd('pkg list'), re.M), out)
     if 'gcc' in given:                    # (an image from before pkg kept a ZIP's x bits)
@@ -159,13 +161,27 @@ try:
     out = m.cmd(f'rm -rf ~/os; mkdir ~/os && cd ~/os && curl -s {H}/os.tar -o ../os.tar && tar -xf ../os.tar && rm ../os.tar && ls | wc -l', 300)
     check(f'the sources unpacked ({time.monotonic() - t0:.0f} s)', 'rc-0' in out, out)
     t0 = time.monotonic()
-    out = m.cmd(f'make -j{a.jobs} {a.make} > make.log 2>&1; echo made-$?; tail -n 3 make.log | cut -c1-300', 3600 * (3 if a.image else 1))
+    out = m.cmd(f'make -j{a.jobs}{" -k" if a.keep_going else ""} {a.make} > make.log 2>&1; echo made-$?; tail -n 3 make.log | cut -c1-300', 3600 * (3 if a.image else 1))
     check(f'make {a.make} ({time.monotonic() - t0:.0f} s, {a.jobs} jobs)', 'made-0' in out, m.cmd('grep -n -i "error\\|killed\\|signal" make.log | head -20 | cut -c1-300') + out)
     (WWW / 'put.py').write_text("import os, sys, urllib.request as u\nfor f in sys.argv[2:]:\n    u.urlopen(u.Request(sys.argv[1] + '/' + f, "
                                 "data=open(f, 'rb'), headers={'Content-Length': str(os.path.getsize(f))}, method='PUT'))\n")
     m.cmd(f'curl -s -o /tmp/put.py {H}/put.py; python3 /tmp/put.py {H} make.log kernel64.bin {MADE if a.image else ""}', 300)
     out = m.cmd('dmesg | grep -ci "crashed\\|panic"')
     check('no crash', re.search(r'^0$', out, re.M), m.cmd('dmesg | grep -i "crashed\\|panic" | tail'))
+    if a.image:
+        print('  ' + ' '.join(m.cmd('ls -l ~/os/Banana_OS.iso; du -sh ~/os; df -h / | tail -n 1', 120).split()), flush=True)
+        # the running system replaced with it, and started again
+        at = len(m.buf)
+        m.send('update /home/banana/os/Banana_OS.iso\r')
+        if (w := m.wait(r'\[y/N\]|update: [^\n]*(not|nothing|too big|bigger|could)', 600, at)) and 'y/N' in w[0]:
+            m.send('y\r')
+            m.wait(r'update: done|update: [^\n]*(could|stopped|fail)', 900, at)
+        if check('the system updates itself with it', 'update: done' in m.text(at), m.text(at)):
+            m.off()
+            m = Machine('itself', '-drive', f'file={DISK},format=qcow2,if=virtio')
+            if m.prompt():
+                out = m.cmd('build; gcc --version | head -n 1', 60)
+                check('... and starts as the one it made, its GCC there', re.search(r'\bdev\b', out) and '14.3' in out, out)
     m.off()
 
     k = OUT / 'kernel64.bin'

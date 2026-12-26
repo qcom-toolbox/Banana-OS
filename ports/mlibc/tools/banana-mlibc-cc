@@ -36,6 +36,11 @@ C++: called as banana-mlibc-c++ it is g++ with GNU libstdc++'s headers
 (the build machine's) ahead of mlibc's, and links its static libstdc++ and
 libgcc_eh with cxxcompat.o: what libstdc++, built for glibc, calls under
 glibc's names (its C locale, futexes through syscall()...; cxx/).
+
+When gcc is Banana OS's own (ports/gcc, x86_64-pc-banana: on Banana OS, or
+its cross compiler) its libstdc++ was built for mlibc and needs none of that.
+__linux__ is defined for it here, as the build machine's gcc does: the
+ports are the same made with either.
 """
 import os
 import shutil
@@ -83,7 +88,18 @@ PRE = AFLAGS + ["-ffreestanding", "-fpie", "-nostdinc", "-fno-asynchronous-unwin
                 "-D__BANANA_OS__"]
 POST = ["-fno-stack-protector", "-isystem", os.path.join(SYSROOT, "include"),
         "-isystem", gcc_out(["-print-file-name=include"]), "-mno-red-zone"]
-if CXX:
+NATIVE = gcc_out(["-dumpmachine"]).endswith("-banana")
+if NATIVE:
+    PRE += ["-D__linux__=1", "-D__gnu_linux__=1"]
+if CXX and NATIVE:
+    # (in its own folder on Banana OS, in the cross compiler's prefix)
+    _v, _t = gcc_out(["-dumpversion"]), gcc_out(["-dumpmachine"])
+    _top = next((d for d in (gcc_out(["-print-file-name=include/c++"]),
+                             os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which(GCC) or GCC))),
+                                          _t, "include", "c++", _v)) if os.path.isdir(d)), "")
+    PRE = [x for x in PRE if x != "-ffreestanding"] + ["-nostdinc++"]
+    POST = ["-fno-stack-protector", "-isystem", _top, "-isystem", os.path.join(_top, _t)] + POST[1:]
+elif CXX:
     # libstdc++'s <cstdlib>... include_next the C headers: its folders first;
     # it hides its hosted headers from -ffreestanding; the header that fills
     # in what its glibc-made configuration expects, before anything
@@ -97,6 +113,17 @@ if CXX:
     PRE = [x for x in PRE if x != "-ffreestanding"] + [
         "-nostdinc++", "-include", os.path.join(SYSROOT, "include", "banana-mlibc", "cxx.h")]
     POST = ["-fno-stack-protector"] + _dirs + POST[1:]
+
+
+def cxx_libs():
+    """(ld's options, libraries before the C library's, after them) that a C++ program needs"""
+    own = [gcc_out(["-print-file-name=libstdc++.a"])]
+    if NATIVE:
+        return [], own, []
+    # (libstdc++ hands its glibc-shaped C locale to these: they take it for
+    # what it is, and pass mlibc's on - cxxcompat.c)
+    return (["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale", "strtold_l")],
+            [os.path.join(SYSROOT, "lib", "cxxcompat.o")] + own, [gcc_out(["-print-file-name=libgcc_eh.a"])])
 
 
 def grouped(own, libs):
@@ -207,9 +234,9 @@ def main():
                 ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")]
             group = [os.path.join(lib, "libbanana.a")]
             if CXX:
-                cmd += ["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale", "strtold_l")]
-                group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
-                         group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
+                wraps, before, after = cxx_libs()
+                cmd += wraps
+                group = before + group + after
             cmd += grouped(ldargs + extra, group + ["-rpath-link", dyn, os.path.join(dyn, "libc.so"), libgcc])
             sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
@@ -224,12 +251,9 @@ def main():
             group = [os.path.join(lib, "libbanana.a"), os.path.join(lib, "libc.a"),
                      gcc_out(["-m64", "-print-libgcc-file-name"])]
             if CXX:
-                # (libstdc++ hands its glibc-shaped C locale to these: they
-                # take it for what it is, and pass mlibc's on - cxxcompat.c)
-                cmd += ["--wrap=" + f for f in ("newlocale", "uselocale", "freelocale", "duplocale",
-                                                 "strtold_l")]
-                group = ([os.path.join(lib, "cxxcompat.o"), gcc_out(["-print-file-name=libstdc++.a"])] +
-                         group + [gcc_out(["-print-file-name=libgcc_eh.a"])])
+                wraps, before, after = cxx_libs()
+                cmd += wraps
+                group = before + group + after
             cmd += ["-L" + lib, os.path.join(lib, "crt1.o")] + grouped(ldargs + extra, group)
         sys.exit(run(cmd))
     finally:

@@ -4,6 +4,16 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Banana OS builds itself, whole** (64-bit; `docs/SELFHOST.md`): the kernel, the C
+  library, the apps and the image are made on Banana OS, and `update Banana_OS.iso`
+  puts what it made in its own place. The ports (bash, GCC...) and Ladybird are taken
+  from the running system, not compiled again.
+- **`curl` tries again**: `--retry`, `--retry-delay`, `--retry-all-errors`,
+  `--retry-connrefused`; and gives up in time: `-m`, `--max-time`, `--connect-timeout`.
+- **`apt install` right after installing the system no longer waits for minutes**: it
+  stood behind the copy of the system's apps to the disk, Ladybird's 600 MB included.
+- **Python's `shutil.copy2` and `copytree` work**: they stopped with "Function not
+  implemented" where they ask for a file's extended attributes.
 - **GCC on Banana OS, which compiles its own kernel** (64-bit; `docs/SELFHOST.md`):
   `doas apt install gcc` brings GCC 14.3 for C and C++, binutils, and the C library's
   headers. Programs it makes run at once: `gcc -o hello hello.c && ./hello`.
