@@ -10,7 +10,7 @@ machine's own web server (httpd on 127.0.0.1:8080):
     exit 8 and no file left;
   - numbers: the time a 6 MB file takes with curl -o and with wget (run
     with --iso of an older build for the kernel's own curl and wget)."""
-import argparse, re, subprocess, sys
+import argparse, http.server, re, subprocess, sys, threading, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -21,6 +21,29 @@ a = ap.parse_args()
 out = root / 'build/logs/netget'
 out.mkdir(parents=True, exist_ok=True)
 
+tries = {}
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        n = tries[self.path] = tries.get(self.path, 0) + 1
+        if self.path == '/late': time.sleep(20)
+        ok = self.path != '/late' and n == (3 if self.path == '/busy' else 2)
+        body = b'here-now' if ok else b'not today, come back later'
+        try:
+            self.send_response(200 if ok else 503)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError: pass
+
+    def log_message(self, *a): pass
+
+
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
+srv.daemon_threads = True
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+HOST = f'http://10.0.2.2:{srv.server_port}'
 US = '${EPOCHREALTIME/./}'
 U = 'http://127.0.0.1:8080'
 D = '/home/banana/ng'
@@ -42,6 +65,11 @@ cmds = [
     f'wget -q {U}/big.bin; ls {D} | grep -c "^big.bin" | sed "s/^/w-files /"',
     f'cmp -s /var/www/big.bin {D}/big.bin.1 && echo w-same',
     f'wget -q {U}/nope; echo "w404-rc $?"; ls {D}/nope 2>/dev/null | wc -l | sed "s/^/w404-file /"',
+    # a server this script plays: 503 twice and then the page; no answer at all
+    f'curl -fsSL --retry 4 --retry-delay 1 --retry-all-errors --connect-timeout 30 -o{D}/r.txt {HOST}/busy; echo "retry-rc $? $(cat {D}/r.txt)"',
+    f'curl -s --retry 1 --retry-delay 1 -o {D}/r2.txt {HOST}/busy2; echo "retry2-rc $? $(cat {D}/r2.txt)"',
+    f's=$SECONDS; curl -s --retry 2 --retry-delay 1 --retry-connrefused http://127.0.0.1:9/x; echo "refused-again-rc $? $(( SECONDS - s >= 2 ))"',
+    f's=$SECONDS; curl -s -m 2 {HOST}/late; echo "late-rc $? $(( SECONDS - s <= 8 ))"',
 ]
 qemu = ['-accel', 'tcg,thread=multi', '-smp', a.smp, '-m', '2G', '-vga', 'std', '-cdrom', a.iso, '-boot', 'd']
 log = out / (Path(a.iso).stem + "-serial.log")
@@ -62,6 +90,10 @@ checks = [
     ('curl: binary to a terminal refused', has(r'bin-warn 1\n')),
     ('wget: by its name, then name.1', has(r'w-files 2\n') and 'w-same' in text),
     ('wget on a 404: exit 8, no file', has(r'w404-rc 8\n') and has(r'w404-file 0\n')),
+    ('curl --retry: again until it works, one answer in the file', has(r'retry-rc 0 here-now\n') and tries.get('/busy') == 3),
+    ('curl --retry without -f: the 503 page is not left in the file', has(r'retry2-rc 0 here-now\n') and tries.get('/busy2') == 2),
+    ('curl --retry-connrefused: two more tries, then exit 7', has(r'refused-again-rc 7 1\n')),
+    ('curl -m: exit 28 in time', has(r'late-rc 28 1\n')),
 ]
 bad = 0
 for name, ok in checks:

@@ -143,7 +143,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `dhcp` | Request a new DHCP lease |
 | `ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>` | ICMP echo: replies with TTL and time, then loss and round trips. On the 64-bit system iputils' ping (until Ctrl+C unless `-c`; IPv4 only); the 32-bit system's own sends 4 |
 | `nslookup <host>` / `host <host>` | Resolve a name with DNS |
-| `curl [-L] [-o file\|-O] [-I] [-i] [-v] [-s] [-A ua] [--tls13-ciphers ..] <url>` | HTTP/HTTPS client |
+| `curl [-L] [-o file\|-O] [-I] [-i] [-v] [-s] [-f] [-m sec] [-A ua] [--retry n] [--retry-delay sec] [--retry-all-errors] [--connect-timeout sec] [--tls13-ciphers ..] <url>` | HTTP/HTTPS client; `--retry` starts a download that failed again |
 | `wget [-q] [-O file] <url>` | Download a file (follows redirects) |
 | `netstat` | TCP connections |
 | `arp` | ARP cache |

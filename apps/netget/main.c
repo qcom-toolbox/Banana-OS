@@ -53,7 +53,9 @@ static int need_api(const char* tool) {
 /* ── curl ──────────────────────────────────────────────────────────── */
 
 static unsigned g_t0;
-static int g_silent;
+static int g_silent, g_show;
+static unsigned g_max_ms;                /* --max-time (0: none) */
+static volatile int g_late;              /* it ran out */
 
 static void curl_progress_line(int final) {
     unsigned long long got = g_p.got, total = g_p.total;
@@ -70,16 +72,56 @@ static void curl_progress_line(int final) {
 static int curl_progress(void* arg) {
     (void)arg;
     int shown = 0;
+    unsigned drawn = g_t0;
     while (!g_done) {
-        __banana->sleep_ms(250);
+        __banana->sleep_ms(g_max_ms ? 50 : 250);
         if (g_done) break;
-        if (g_p.got || g_p.status) { curl_progress_line(0); shown = 1; }
+        unsigned now = __banana->ticks_ms();
+        if (g_max_ms && now - g_t0 >= g_max_ms) { g_late = 1; g_p.cancel = 1; }
+        if (g_show && now - drawn >= 250 && (g_p.got || g_p.status)) { curl_progress_line(0); shown = 1; drawn = now; }
     }
     return shown;
 }
 
+/* one try, from the start: 0, or curl's exit code (g_p has the rest) */
+static int curl_try(banana_http_req_t* rq, int fd) {
+    g_p.cancel = 0;
+    g_p.status = g_p.code = 0;
+    g_p.got = g_p.total = 0;
+    g_p.err[0] = g_p.location[0] = 0;
+    g_done = g_late = 0;
+    if (g_max_ms && (unsigned)rq->timeout_ms > g_max_ms) rq->timeout_ms = (int)g_max_ms;      /* (a silence is not cut short by cancel) */
+    g_t0 = __banana->ticks_ms();
+    int th = g_show || g_max_ms ? __banana->thread_create(curl_progress, NULL) : -1;
+    int rc = __banana->http_save(rq, fd, &g_p, -1);
+    g_done = 1;
+    int shown = th >= 0 ? __banana->thread_join(th) : 0;
+    if (shown) curl_progress_line(1);
+    if (rc == 0) return 0;
+    if (g_late) {
+        g_p.code = 28;
+        snprintf(g_p.err, sizeof(g_p.err), "Operation timed out after %u ms with %llu bytes received", __banana->ticks_ms() - g_t0, g_p.got);
+    }
+    return g_p.code ? g_p.code : 56;
+}
+
+/* a failure that may be gone in a moment, as curl's --retry has it */
+static int curl_transient(int code) {
+    int s = g_p.status;
+    return code == 6 || code == 28 ||
+           ((code == 0 || code == 22) && (s == 408 || s == 429 || s == 500 || s == 502 || s == 503 || s == 504 || s == 522 || s == 524));
+}
+
+/* "30", "0.5": seconds, in ms; -1: not a number */
+static long curl_ms(const char* v) {
+    char* end;
+    double s = strtod(v, &end);
+    return end == v || *end || s < 0 || s > 2000000 ? -1 : (long)(s * 1000);
+}
+
 static const char CURL_USAGE[] =
-    "usage: curl [-4|-6] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-f] [-A agent] [-H header] [-d data] [-X method] <url>";
+    "usage: curl [-4|-6] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-f] [-A agent] [-H header] [-d data] [-X method]\n"
+    "            [-m seconds] [--connect-timeout seconds] [--retry n] [--retry-delay seconds] [--retry-all-errors] <url>";
 
 static int curl_main(int argc, char** argv) {
     const char* url = NULL;
@@ -88,6 +130,8 @@ static int curl_main(int argc, char** argv) {
     const char* method = NULL;
     static char headers[2048];
     int remote_name = 0, follow = 0, head = 0, include = 0, verbose = 0, fail = 0;
+    long tries = 0, delay = 0, wait_ms = 0, ms, retry_for = 0;
+    int retry_all = 0, retry_refused = 0;
     memset(&g_p, 0, sizeof(g_p));
     g_p.user_agent = "curl/8.0 (BananaOS)";
     for (int i = 1; i < argc; i++) {
@@ -105,9 +149,13 @@ static int curl_main(int argc, char** argv) {
                 else if (f == 'f') fail = 1;
                 else if (f == 'S' || f == 'k') {}       /* accepted, no-op */
                 else if (f == 'O') remote_name = 1;
-                else if (strchr("oAdXH", f) && !a[j + 1] && i + 1 < argc) {
-                    const char* v = argv[++i];
+                else if (strchr("oAdXHm", f) && (a[j + 1] || i + 1 < argc)) {
+                    const char* v = a[j + 1] ? a + j + 1 : argv[++i];      /* (-ofile, or -o file) */
                     if (f == 'o') out_path = v;
+                    else if (f == 'm') {
+                        if ((ms = curl_ms(v)) < 0) { fprintf(stderr, "curl: -m: not a number of seconds: %s\n", v); return 2; }
+                        g_max_ms = (unsigned)ms;
+                    }
                     else if (f == 'A') g_p.user_agent = v;
                     else if (f == 'd') data = v;
                     else if (f == 'X') method = v;
@@ -122,7 +170,19 @@ static int curl_main(int argc, char** argv) {
         else if (!strcmp(a, "--include")) include = 1;
         else if (!strcmp(a, "--silent")) g_silent = 1;
         else if (!strcmp(a, "--fail")) fail = 1;
-        else if (!strcmp(a, "--insecure")) {}
+        else if (!strcmp(a, "--insecure") || !strcmp(a, "--show-error")) {}
+        else if (!strcmp(a, "--retry-all-errors")) retry_all = 1;
+        else if (!strcmp(a, "--retry-connrefused")) retry_refused = 1;
+        else if ((!strcmp(a, "--retry") || !strcmp(a, "--retry-delay") || !strcmp(a, "--retry-max-time") || !strcmp(a, "--connect-timeout") ||
+                  !strcmp(a, "--max-time")) && i + 1 < argc) {
+            const char* v = argv[++i];
+            if ((ms = curl_ms(v)) < 0) { fprintf(stderr, "curl: %s: not a number: %s\n", a, v); return 2; }
+            if (!strcmp(a, "--retry")) tries = ms / 1000;
+            else if (!strcmp(a, "--retry-delay")) delay = ms;
+            else if (!strcmp(a, "--retry-max-time")) retry_for = ms;
+            else if (!strcmp(a, "--max-time")) g_max_ms = (unsigned)ms;
+            else wait_ms = ms;
+        }
         else if (!strcmp(a, "--remote-name")) remote_name = 1;
         else if (!strcmp(a, "--verbose")) verbose = 1;
         else if (!strcmp(a, "--output") && i + 1 < argc) out_path = argv[++i];
@@ -147,6 +207,7 @@ static int curl_main(int argc, char** argv) {
     char name[256];
     if (remote_name && !out_path) { url_basename(url, name, sizeof(name)); out_path = name; }
     int fd = 1;
+    if (out_path && !strcmp(out_path, "-")) out_path = NULL;
     if (out_path && !head) {
         fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd < 0) { fprintf(stderr, "curl: (23) cannot create output file '%s'\n", out_path); return 23; }
@@ -158,24 +219,38 @@ static int curl_main(int argc, char** argv) {
     rq.method = method ? method : head ? "HEAD" : data ? "POST" : "GET";
     rq.headers = headers[0] ? headers : NULL;
     if (data) { rq.body = data; rq.body_len = strlen(data); rq.content_type = "application/x-www-form-urlencoded"; }
-    rq.timeout_ms = 20000;
+    rq.timeout_ms = wait_ms > 20000 ? (int)wait_ms : 20000;     /* (one limit for the connection and for each silence after it) */
     g_p.flags = (fail ? 0 : BANANA_XFER_ANY) | (follow ? 0 : BANANA_XFER_NOFOLLOW) |
                 (include || head ? BANANA_XFER_INCLUDE : 0) | (fd == 1 && isatty(1) ? BANANA_XFER_TEXT : 0);
     g_p.trace_fd = verbose ? 2 : 0;
-    g_t0 = __banana->ticks_ms();
-    int th = fd != 1 && !g_silent ? __banana->thread_create(curl_progress, NULL) : -1;
-    int rc = __banana->http_save(&rq, fd, &g_p, -1);
-    g_done = 1;
-    int shown = th >= 0 ? __banana->thread_join(th) : 0;
-    if (shown) curl_progress_line(1);
+    g_show = fd != 1 && !g_silent;
+    int code;
+    unsigned began = __banana->ticks_ms();
+    for (long nap = delay ? delay : 1000;; nap = delay ? delay : nap >= 300000 ? 600000 : nap * 2) {
+        code = curl_try(&rq, fd);
+        int again = curl_transient(code) || (code && retry_all) || (code == 7 && retry_refused);
+        if (!again || code == 23 || tries <= 0 || (retry_for && __banana->ticks_ms() - began + (unsigned long)nap > (unsigned long)retry_for)) break;
+        if (!g_silent) {
+            if (code == 0 || code == 22) fprintf(stderr, "curl: the server answered %d", g_p.status);
+            else fprintf(stderr, "curl: (%d) %s", code, g_p.err);
+            fprintf(stderr, " - again in %ld s (%ld %s left)\n", (nap + 999) / 1000, tries, tries == 1 ? "try" : "tries");
+        }
+        tries--;
+        __banana->sleep_ms((int)nap);
+        if (fd != 1 && (lseek(fd, 0, SEEK_SET) < 0 || ftruncate(fd, 0) < 0)) {      /* (from the start again) */
+            code = 23;
+            snprintf(g_p.err, sizeof(g_p.err), "cannot empty '%s'", out_path);
+            break;
+        }
+    }
     if (fd != 1) close(fd);
-    if (rc != 0) {
-        if (g_p.code == 23 && !strcmp(g_p.err, "binary"))
+    if (code) {
+        if (code == 23 && !strcmp(g_p.err, "binary"))
             fputs("\nWarning: Binary output can mess up your terminal. Use \"--output <FILE>\" (-o)\n"
                   "Warning: to save it to a file instead.\n", stderr);
-        else if (g_p.code == 22) fprintf(stderr, "curl: (22) The requested URL returned error: %d\n", g_p.status);
-        else fprintf(stderr, "curl: (%d) %s\n", g_p.code ? g_p.code : 56, g_p.err);
-        return g_p.code ? g_p.code : 56;
+        else if (code == 22) fprintf(stderr, "curl: (22) The requested URL returned error: %d\n", g_p.status);
+        else fprintf(stderr, "curl: (%d) %s\n", code, g_p.err);
+        return code;
     }
     if (!follow && g_p.status >= 300 && g_p.status < 400 && g_p.location[0] && !g_silent && !head)
         fprintf(stderr, "\n(curl: %d redirect to %s - use -L to follow)\n", g_p.status, g_p.location);
