@@ -38,6 +38,7 @@
 
 /* one copies at a time; /apps itself is changed with repod_apps_lock held */
 static pthread_mutex_t g_copying = PTHREAD_MUTEX_INITIALIZER;
+static int g_all, g_more;                   /* all the apps are being copied; one was installed meanwhile: one more pass (atomic) */
 
 static const tree_t* tree_named(const tree_t* t, int n, const char* name) {
     for (int i = 0; i < n; i++) if (!strcmp(t[i].name, name)) return &t[i];
@@ -316,6 +317,8 @@ static int copy_in(const char* only, int gently) {
     batch_t c = { t, n, 0, 0 };
     double t0 = secs();
     pthread_mutex_lock(&g_copying);
+pass:
+    if (!only) __atomic_store_n(&g_all, 1, __ATOMIC_SEQ_CST);
     for (int i = 0; i < n;) {
         char* argv[BATCH_APPS + 4] = { "repod", "--copy", gently ? "1" : "0" };
         int k = 0;
@@ -333,6 +336,10 @@ static int copy_in(const char* only, int gently) {
         }
         if (!k) break;
         if (run(argv, copied, &c) != 0) { sys_log("the apps could not be copied from the image"); break; }
+    }
+    if (!only) {
+        __atomic_store_n(&g_all, 0, __ATOMIC_SEQ_CST);
+        if (__atomic_exchange_n(&g_more, 0, __ATOMIC_SEQ_CST)) goto pass;
     }
     pthread_mutex_unlock(&g_copying);
     done = c.copied;
@@ -416,6 +423,14 @@ int image_settle(char* msg, int mcap) {
     return 0;
 }
 
+/* an app just linked to the image, copied - or left to the copy of all of
+ * them if that is running (after the first start: minutes): it runs from the
+ * image until then */
+static void copy_soon(const char* name) {
+    __atomic_store_n(&g_more, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&g_all, __ATOMIC_SEQ_CST)) copy_in(name, 0);
+}
+
 int image_install(const char* name, char* msg, int mcap) {
     char p[PATHN];
     int n, rc;
@@ -441,7 +456,7 @@ int image_install(const char* name, char* msg, int mcap) {
     }
     repod_apps_unlock();
     if (t && !rc) {
-        copy_in(name, 0);
+        copy_soon(name);
         repod_apps_lock();
         wipe(beside(p, put((char[PATHN]){ "" }, PKG_DIR "/%s", name), ".was"));
         if (t->folder[0]) wipe(beside(p, t->folder, ".was"));

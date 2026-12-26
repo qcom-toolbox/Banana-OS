@@ -62,8 +62,9 @@ LEFT = 'find /apps -maxdepth 1 -type l | wc -l'
 t3 = run('first-start', ['echo first-start-alive', f'echo "links $({LEFT}) of $(ls /apps | wc -l)"', 'bash --version | head -1', 'ls /usr/java 2>&1 | head -3 | sed "s/^/java-dir /"',
                          'java -version 2>&1 | head -1 | sed "s/^/java-ver /"',
                          'grep -c "^" /proc/sysload | sed "s/^/sysload /"',
+                         f'sleep 20; s={US}; apt install -y m4 > /dev/null; echo "apt-rc $? before-the-end $(grep -c "copied from the image to the disk" /var/log/repod.log) us $(( {US} - s ))"; echo "len(abc)" | m4',
                          f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; echo "copied-us $(( {US} - s ))"',
-                         'cat /var/log/repod.log', f'echo "links-left $({LEFT}): $(find /apps -maxdepth 1 -type l | tr "\\n" " ")"', 'df -h / | tail -1',
+                         'cat /var/log/repod.log', 'test -d /apps/m4 -a ! -L /apps/m4 && echo m4-copied', f'echo "links-left $({LEFT}): $(find /apps -maxdepth 1 -type l | tr "\\n" " ")"', 'df -h / | tail -1',
                          'cd; mkdir when; echo a > when/a; echo b > when/b; ln -s a when/l; stat -c %y when when/* > when-was; cat when-was',
                          # (a file deleted while it is open, at the moment the power goes)
                          '(cd; head -c 3000000 /dev/zero > left; exec 5<>left; rm left; exec sleep 3000) & sleep 2; sync',
@@ -86,6 +87,7 @@ checks = [
     ('the first start: the apps there at once, links to the image', num(t3, r'\nlinks (\d+) of') > 40 and has(t3, r"init: the system's apps are in place")),
     ('... and running from it', has(t3, r'\nGNU bash, version')),
     ('... then copied to the disk, all but one too big for it at most', has(t3, r'\d+ apps copied from the image to the disk') and 0 <= num(t3, r'\nlinks-left (\d+)') <= 1),
+    ('... `apt install` meanwhile does not wait for the end of it, and its app is copied too', has(t3, r'\napt-rc 0 before-the-end 0 us \d+\n+3\n') and '\nm4-copied\n' in t3),
     ('... every one read back as written', not has(t3, r'did not read back|could not be copied|is damaged')),
     (f'... no task kept a processor for long meanwhile (at most {held} ms)', held < 5000),
     ('the start after it: from the copies', has(t4, r'\nlinks-left [01]\n') and has(t4, r'\nGNU bash, version') and 'second-start-alive\n' in t4),
@@ -106,7 +108,7 @@ for name, ok in checks:
     print(('  ok    ' if ok else '  FAIL  ') + name)
     fails += not ok
 for t in (t1, t2, t3, t4):
-    for rx in [r'install-us \d+', r'update-us \d+', r'init: the system.s apps are in place.*', r'\d+ apps copied from the image to the disk.*', r'boot: ready \(\d+ ms.*']:
+    for rx in [r'install-us \d+', r'update-us \d+', r'apt-rc \d.*', r'init: the system.s apps are in place.*', r'\d+ apps copied from the image to the disk.*', r'boot: ready \(\d+ ms.*']:
         m = re.search(rx, t)
         if m: print('  ' + m.group(0))
 print(f'update: {len(checks) - fails} passed, {fails} failed')
