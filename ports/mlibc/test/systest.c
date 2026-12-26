@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <grp.h>
 #include <sys/file.h>
 #include <sys/resource.h>
@@ -1203,6 +1204,12 @@ int main(void) {
 	struct tm past = { .tm_year = 126, .tm_mon = 13, .tm_mday = 0, .tm_isdst = -1 };
 	CHECK("mktime: month 13, day 0", mktime(&past) == 1801350000 && past.tm_year == 127 && past.tm_mon == 0 && past.tm_mday == 31);
 	unsetenv("TZ");
+
+	/* extended attributes: none, said the way programs understand */
+	char attr[8];
+	CHECK("listxattr: ENOTSUP", listxattr("/", attr, sizeof attr) == -1 && errno == ENOTSUP);
+	CHECK("fgetxattr: ENOTSUP", fgetxattr(0, "user.x", attr, sizeof attr) == -1 && errno == ENOTSUP);
+	CHECK("setxattr: ENOENT", setxattr("/tmp/no-such-file", "user.x", "1", 1, 0) == -1 && errno == ENOENT);
 
 	printf("mlibc-systest: %d passed, %d failed\n", passed, failed);
 	return failed != 0;

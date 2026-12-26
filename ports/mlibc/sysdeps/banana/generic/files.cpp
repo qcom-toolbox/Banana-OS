@@ -239,6 +239,31 @@ int Sysdeps<Fstatfs>::operator()(int fd, struct statfs *s) {
 	return sysdep<Statfs>("/", s);
 }
 
+// Extended attributes: none here, on any file system. ENOTSUP is what Linux
+// says of such a one, and programs go on without (Python's shutil.copy2);
+// ENOSYS stops them.
+static int noXattr(int e) { return e ? e : ENOTSUP; }
+static int noXattr(const char *path, int flags) {
+	struct stat st;
+	return noXattr(sysdep<Stat>(fsfd_target::path, AT_FDCWD, path, flags, &st));
+}
+static int noXattr(int fd, const char *) {
+	struct stat st;
+	return noXattr(sysdep<Stat>(fsfd_target::fd, fd, "", 0, &st));
+}
+int Sysdeps<Setxattr>::operator()(const char *path, const char *, const void *, size_t, int) { return noXattr(path, 0); }
+int Sysdeps<Lsetxattr>::operator()(const char *path, const char *, const void *, size_t, int) { return noXattr(path, AT_SYMLINK_NOFOLLOW); }
+int Sysdeps<Fsetxattr>::operator()(int fd, const char *name, const void *, size_t, int) { return noXattr(fd, name); }
+int Sysdeps<Getxattr>::operator()(const char *path, const char *, void *, size_t, ssize_t *) { return noXattr(path, 0); }
+int Sysdeps<Lgetxattr>::operator()(const char *path, const char *, void *, size_t, ssize_t *) { return noXattr(path, AT_SYMLINK_NOFOLLOW); }
+int Sysdeps<Fgetxattr>::operator()(int fd, const char *name, void *, size_t, ssize_t *) { return noXattr(fd, name); }
+int Sysdeps<Listxattr>::operator()(const char *path, char *, size_t, ssize_t *) { return noXattr(path, 0); }
+int Sysdeps<Llistxattr>::operator()(const char *path, char *, size_t, ssize_t *) { return noXattr(path, AT_SYMLINK_NOFOLLOW); }
+int Sysdeps<Flistxattr>::operator()(int fd, char *, size_t, ssize_t *) { return noXattr(fd, nullptr); }
+int Sysdeps<Removexattr>::operator()(const char *path, const char *) { return noXattr(path, 0); }
+int Sysdeps<Lremovexattr>::operator()(const char *path, const char *) { return noXattr(path, AT_SYMLINK_NOFOLLOW); }
+int Sysdeps<Fremovexattr>::operator()(int fd, const char *name) { return noXattr(fd, name); }
+
 // a seek, a read or a write, and a seek back on the descriptor's one position:
 // one at a time (two threads would read at each other's offsets - Java's
 // class files came back as other ones)
