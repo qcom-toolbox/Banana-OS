@@ -89,7 +89,8 @@ fi
 # (extra/libintl.c), syscall() with <sys/syscall.h>
 # (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
 # number; extra/syscall.c does the few the SDK does, the rest fail with
-# ENOSYS), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
+# ENOSYS; extra/linuxcall.c: many more, for a language's runtime that makes
+# them itself, Go's), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
 # names of glibc that code compiled with its headers calls (extra/glibc.c)
 mkdir -p "$SRC/sysdeps/banana/include/sys"
 cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
@@ -108,7 +109,7 @@ cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
     echo "#endif"
     echo "#endif"
 } > "$SRC/sysdeps/banana/include/sys/syscall.h"
-for x in glibc iconv libintl syscall uchar16; do
+for x in glibc iconv libintl linuxcall syscall uchar16; do
     cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
 done
 

@@ -6943,6 +6943,7 @@ int app_current_pid(void) { app_proc_t* p = cur(); return p ? p->seq : 0; }
  * status - until the parent waits for it. */
 
 #define WNOHANG_F 1
+#define WNOWAIT_F 0x01000000                            /* the child stays to be waited for again (waitid) */
 
 
 static void teardown(app_proc_t* p);
@@ -7442,24 +7443,26 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
                   (pid < -1 && c->pgid == -pid))) continue;
             found = 1;
             if ((options & 2) && c->stopped && !c->stop_reported && !c->zombie) {     /* WUNTRACED */
-                c->stop_reported = 1;
+                if (!(options & WNOWAIT_F)) c->stop_reported = 1;
                 if (status) *status = 0x7F | (c->stopped << 8);
                 return c->seq;
             }
             if ((options & 8) && c->cont_report && !c->zombie) {                       /* WCONTINUED */
-                c->cont_report = 0;
+                if (!(options & WNOWAIT_F)) c->cont_report = 0;
                 if (status) *status = 0xFFFF;
                 return c->seq;
             }
             if (c->zombie) {
                 int st = c->wstatus, id = c->seq;
                 uint64_t us = c->cpu_done_us + c->cpu_kids_us;
-                p->cpu_kids_us += us;
+                if (!(options & WNOWAIT_F)) p->cpu_kids_us += us;
 #ifdef __x86_64__
                 if (ru) { ((uint64_t*)ru)[0] = us / 1000000u; ((uint64_t*)ru)[1] = us % 1000000u; }   /* ru_utime */
 #endif
-                c->zombie = 0;
-                c->used = 0;
+                if (!(options & WNOWAIT_F)) {
+                    c->zombie = 0;
+                    c->used = 0;
+                }
                 if (status) *status = st;
                 return id;
             }

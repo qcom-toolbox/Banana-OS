@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <netdb.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -682,6 +683,21 @@ static void test_shared(void) {
 	for (int i = 0; i < 20000; i++) { pthread_mutex_lock(&s->lock); s->count++; pthread_mutex_unlock(&s->lock); }
 	waitpid(kid, &st, 0);
 	CHECK("fork: shared memory stays shared, private does not", st == 0 && s->ready == 1 && *own == 1);
+	/* waitid: WNOWAIT leaves the child to be waited for again */
+	siginfo_t si;
+	kid = fork();
+	if (!kid)
+		_exit(7);
+	memset(&si, 0, sizeof(si));
+	int w = waitid(P_PID, kid, &si, WEXITED | WNOWAIT);
+	if (w < 0 && errno == ENOSYS) {
+		printf("     (waitid: this kernel has no WNOWAIT)\n");
+		waitpid(kid, &st, 0);
+	} else {
+		CHECK("waitid: WNOWAIT tells", !w && si.si_pid == kid && si.si_code == CLD_EXITED && si.si_status == 7);
+		CHECK("waitid: ... and leaves the child", waitpid(kid, &st, 0) == kid && WEXITSTATUS(st) == 7);
+		CHECK("waitid: ... once waited for, it is gone", waitid(P_PID, kid, &si, WEXITED | WNOWAIT) < 0 && errno == ECHILD);
+	}
 	CHECK("a mutex between processes", s->count == 40000);
 	/* (a wake that did not reach the other process: 5 ms and more each) */
 	printf("     semaphores between processes: %lld us there and back\n", each / 1000);
@@ -1111,6 +1127,17 @@ int main(void) {
 		CHECK("TCP: the server thread got the message", sr == 0);
 	}
 	close(ls);
+
+	/* hosts by name and by address (Python asks for its server's own) */
+	struct hostent he, *hr;
+	struct in_addr lo = { htonl(INADDR_LOOPBACK) };
+	char hb[512];
+	int herr;
+	CHECK("gethostbyaddr_r: 127.0.0.1 is localhost", !gethostbyaddr_r(&lo, 4, AF_INET, &he, hb, sizeof hb, &hr, &herr) && hr == &he && !strcmp(he.h_name, "localhost") &&
+	      he.h_addrtype == AF_INET && !memcmp(he.h_addr_list[0], &lo, 4) && !he.h_addr_list[1] && !he.h_aliases[0]);
+	CHECK("gethostbyname_r: localhost is 127.0.0.1", !gethostbyname_r("localhost", &he, hb, sizeof hb, &hr, &herr) && hr == &he && he.h_length == 4 && !memcmp(he.h_addr_list[0], &lo, 4));
+	CHECK("gethostbyname_r: a short buffer, ERANGE", gethostbyname_r("localhost", &he, hb, 8, &hr, &herr) == ERANGE && !hr);
+	CHECK("gethostbyaddr", (hr = gethostbyaddr(&lo, 4, AF_INET)) && !strcmp(hr->h_name, "localhost") && !gethostbyaddr(&lo, 3, AF_INET));
 
 	/* who the process runs as (sshd, httpd give root up with these) */
 	uid_t ru, eu, su;

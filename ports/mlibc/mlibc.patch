@@ -9320,7 +9320,7 @@ index 7febd68..f5a0d84 100644
  	buf.buf.push_back(addr_buf);
  	return 1;
 diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
-index 198b2ad..9ae1935 100644
+index 198b2ad..a0f49d3 100644
 --- a/options/posix/generic/netdb.cpp
 +++ b/options/posix/generic/netdb.cpp
 @@ -1,4 +1,5 @@
@@ -9460,7 +9460,151 @@ index 198b2ad..9ae1935 100644
  	if (ret <= 0) {
  		h_errno = HOST_NOT_FOUND;
  		return nullptr;
-@@ -529,7 +579,7 @@ struct protoent *getprotobyname(const char *name) {
+@@ -507,29 +557,141 @@ struct hostent *gethostbyname(const char *name) {
+ 	return &h;
+ }
+ 
+-struct hostent *gethostbyname2(const char *, int) {
+-	return nullptr;
++namespace {
++
++// what gethostbyname_r() and the like fill: the addresses and the name in the caller's buffer
++int fillHostent(const char *name, int family, const void *const *addrs, size_t n, struct hostent *ret,
++		char *buf, size_t size, struct hostent **res, int *herr) {
++	size_t len = family == AF_INET ? 4 : 16;
++	size_t shift = -reinterpret_cast<uintptr_t>(buf) & (alignof(char *) - 1);
++	size_t name_len = strlen(name) + 1;
++	if (size < shift + (n + 2) * sizeof(char *) + n * len + name_len) {
++		*herr = NETDB_INTERNAL;
++		return ERANGE;
++	}
++	auto list = reinterpret_cast<char **>(buf + shift);
++	char *at = reinterpret_cast<char *>(list + n + 2);
++	for (size_t i = 0; i < n; i++, at += len) {
++		memcpy(at, addrs[i], len);
++		list[i] = at;
++	}
++	list[n] = nullptr;
++	list[n + 1] = nullptr; // (no aliases)
++	memcpy(at, name, name_len);
++	ret->h_name = at;
++	ret->h_aliases = list + n + 1;
++	ret->h_addrtype = family;
++	ret->h_length = len;
++	ret->h_addr_list = list;
++	*res = ret;
++	return 0;
+ }
+ 
+-struct hostent *gethostbyaddr(const void *, socklen_t, int) {
+-	return nullptr;
++// a getaddrinfo() error as h_errno, and what the _r functions return: no such host is not an error
++int hostError(int e, int *herr) {
++	switch (e) {
++		case EAI_NONAME:
++			*herr = HOST_NOT_FOUND;
++			return 0;
++		case EAI_NODATA:
++			*herr = NO_DATA;
++			return 0;
++		case EAI_AGAIN:
++			*herr = TRY_AGAIN;
++			return EAGAIN;
++		case EAI_SYSTEM:
++			*herr = NETDB_INTERNAL;
++			return errno;
++		default:
++			*herr = NO_RECOVERY;
++			return EBADMSG;
++	}
++}
++
++} // namespace
++
++int gethostbyname2_r(const char *__restrict name, int family, struct hostent *__restrict ret, char *__restrict buf,
++		size_t size, struct hostent **__restrict res, int *__restrict herr) {
++	*res = nullptr;
++	*herr = NETDB_SUCCESS;
++	if (family != AF_INET && family != AF_INET6) {
++		*herr = NO_RECOVERY;
++		return EAFNOSUPPORT;
++	}
++	struct addrinfo hints{}, *list;
++	hints.ai_family = family;
++	hints.ai_socktype = SOCK_STREAM;
++	hints.ai_flags = AI_CANONNAME;
++	if (int e = getaddrinfo(name, nullptr, &hints, &list); e)
++		return hostError(e, herr);
++	const void *addrs[64];
++	size_t n = 0;
++	for (auto a = list; a && n < 64; a = a->ai_next) {
++		if (a->ai_family != family)
++			continue;
++		addrs[n++] = family == AF_INET
++			? static_cast<const void *>(&reinterpret_cast<struct sockaddr_in *>(a->ai_addr)->sin_addr)
++			: static_cast<const void *>(&reinterpret_cast<struct sockaddr_in6 *>(a->ai_addr)->sin6_addr);
++	}
++	int e = 0;
++	if (!n)
++		*herr = NO_DATA;
++	else
++		e = fillHostent(list->ai_canonname ? list->ai_canonname : name, family, addrs, n, ret, buf, size, res, herr);
++	freeaddrinfo(list);
++	return e;
++}
++
++int gethostbyname_r(const char *__restrict name, struct hostent *__restrict ret, char *__restrict buf, size_t size,
++		struct hostent **__restrict res, int *__restrict herr) {
++	return gethostbyname2_r(name, AF_INET, ret, buf, size, res, herr);
++}
++
++int gethostbyaddr_r(const void *__restrict addr, socklen_t len, int family, struct hostent *__restrict ret,
++		char *__restrict buf, size_t size, struct hostent **__restrict res, int *__restrict herr) {
++	*res = nullptr;
++	*herr = NETDB_SUCCESS;
++	struct sockaddr_storage at{};
++	socklen_t at_len;
++	at.ss_family = family;
++	if (family == AF_INET && len == 4) {
++		memcpy(&reinterpret_cast<struct sockaddr_in *>(&at)->sin_addr, addr, 4);
++		at_len = sizeof(struct sockaddr_in);
++	} else if (family == AF_INET6 && len == 16) {
++		memcpy(&reinterpret_cast<struct sockaddr_in6 *>(&at)->sin6_addr, addr, 16);
++		at_len = sizeof(struct sockaddr_in6);
++	} else {
++		*herr = NO_RECOVERY;
++		return EINVAL;
++	}
++	char name[NI_MAXHOST];
++	if (int e = getnameinfo(reinterpret_cast<struct sockaddr *>(&at), at_len, name, sizeof(name), nullptr, 0, NI_NAMEREQD); e)
++		return hostError(e, herr);
++	const void *one = addr;
++	return fillHostent(name, family, &one, 1, ret, buf, size, res, herr);
+ }
+ 
+-int gethostbyaddr_r(const void *__restrict, socklen_t, int, struct hostent *__restrict,
+-					char *__restrict, size_t, struct hostent **__restrict, int *__restrict) {
+-	return -1;
++struct hostent *gethostbyname2(const char *name, int family) {
++	static struct hostent h;
++	static char buf[4096];
++	struct hostent *res;
++	gethostbyname2_r(name, family, &h, buf, sizeof(buf), &res, &h_errno);
++	return res;
+ }
+ 
+-int gethostbyname_r(const char *__restrict, struct hostent *__restrict, char *__restrict, size_t,
+-					struct hostent **__restrict, int *__restrict) {
+-	return -1;
++struct hostent *gethostbyaddr(const void *addr, socklen_t len, int family) {
++	static struct hostent h;
++	static char buf[NI_MAXHOST + 64];
++	struct hostent *res;
++	gethostbyaddr_r(addr, len, family, &h, buf, sizeof(buf), &res, &h_errno);
++	return res;
+ }
+ 
+ struct protoent *getprotobyname(const char *name) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -9469,7 +9613,7 @@ index 198b2ad..9ae1935 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
-@@ -550,7 +600,7 @@ struct protoent *getprotobynumber(int num) {
+@@ -550,7 +712,7 @@ struct protoent *getprotobynumber(int num) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -11966,7 +12110,7 @@ index a64805a..665003f 100644
  
  struct lookup_result {
 diff --git a/options/posix/include/netdb.h b/options/posix/include/netdb.h
-index c4cfded..265b102 100644
+index c4cfded..8a23775 100644
 --- a/options/posix/include/netdb.h
 +++ b/options/posix/include/netdb.h
 @@ -23,7 +23,7 @@
@@ -11978,7 +12122,7 @@ index c4cfded..265b102 100644
  
  #if defined(_GNU_SOURCE)
  #define NI_IDN 32
-@@ -35,20 +35,20 @@
+@@ -35,24 +35,26 @@
  #define NI_MAXHOST 1025
  #endif /* defined(_DEFAULT_SOURCE) */
  
@@ -12011,6 +12155,21 @@ index c4cfded..265b102 100644
  #endif /* defined(_GNU_SOURCE) */
  
  #if defined(_DEFAULT_SOURCE) || (defined(__MLIBC_XOPEN) && __MLIBC_XOPEN < 700)
+ #define HOST_NOT_FOUND 1
++#define NETDB_INTERNAL (-1)
++#define NETDB_SUCCESS  0
+ #define TRY_AGAIN      2
+ #define NO_RECOVERY    3
+ #define NO_DATA        4
+@@ -155,6 +157,8 @@ int gethostbyaddr_r(const void *__restrict __addr, socklen_t __len, int __type,
+ 					char *__restrict __buf, size_t __buflen, struct hostent **__restrict __res, int *__restrict __h_errnump);
+ int gethostbyname_r(const char *__restrict __name, struct hostent *__restrict __ret, char *__restrict __buf, size_t __buflen,
+ 					struct hostent **__restrict __res, int *__restrict __h_errnump);
++int gethostbyname2_r(const char *__restrict __name, int __type, struct hostent *__restrict __ret, char *__restrict __buf, size_t __buflen,
++					struct hostent **__restrict __res, int *__restrict __h_errnump);
+ 
+ /* Deprecated GNU extension */
+ const char *hstrerror(int __err);
 diff --git a/options/posix/include/pthread.h b/options/posix/include/pthread.h
 index 38bcb85..371be5b 100644
 --- a/options/posix/include/pthread.h

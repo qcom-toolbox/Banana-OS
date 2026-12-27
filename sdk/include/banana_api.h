@@ -652,7 +652,8 @@ typedef struct banana_api {
      * ended; a #! script runs its interpreter) - it returns only if it
      * cannot (-errno). The new program finds envp after argv's NULL.
      * wait: Linux's wait4 - pid (-1 any child, 0 its group, < -1 the group
-     * -pid), status (or NULL), options (WNOHANG 1), rusage (or NULL: zeroed);
+     * -pid), status (or NULL), options (WNOHANG 1; WNOWAIT 0x01000000: the
+     * child stays to be waited for again), rusage (or NULL: zeroed);
      * the pid of a child that ended, 0 (WNOHANG: none yet), -errno.
      * ids: process pid's (0: the caller) pid, ppid, pgid, sid into out[4].
      * setpgid, setsid, kill: as POSIX's; errors -errno. */

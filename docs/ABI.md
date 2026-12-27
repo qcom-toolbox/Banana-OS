@@ -144,7 +144,8 @@ system's own programs are linked with it (step 4). As follows:
   it relocates itself), and starts the interpreter with the System V stack:
   `AT_BASE` is the interpreter's load address, `AT_ENTRY` the program's
   entry, `AT_PHDR` the program's headers. The kernel's own relocation code
-  still runs for static programs. `/proc/sys/kernel/banana_abi` is `3`.
+  still runs for static programs. `/proc/sys/kernel/banana_abi` is `3`
+  (`4` since `proc_wait` knows `WNOWAIT`).
 - **mlibc's `ld.so` and `libc.so`** are built (`ports/mlibc/build.sh`, a
   second, shared meson build; into `build/sysroot/lib/dynamic` with
   `Scrt1.o`, the start of a dynamically linked program). `ld.so` has only

@@ -346,13 +346,33 @@ int Sysdeps<Ppoll>::operator()(struct pollfd *fds, nfds_t count, const struct ti
 	return banana_poll_masked(fds, count, ms, mask, num_events);
 }
 
+// is the kernel's /proc/sys/kernel/banana_abi (docs/ABI.md) at least that?
+static bool banana_abi_is(int least) {
+	static int abi;
+	int v = __atomic_load_n(&abi, __ATOMIC_RELAXED);
+	if (!v) {
+		int fd;
+		char b[8] = {};
+		ssize_t n;
+		v = 1;
+		if (!sysdep<Open>("/proc/sys/kernel/banana_abi", O_RDONLY | O_CLOEXEC, 0, &fd)) {
+			if (!sysdep<Read>(fd, b, sizeof(b) - 1, &n))
+				for (int i = 0; b[i] >= '0' && b[i] <= '9'; i++)
+					v = (i ? v * 10 : 0) + b[i] - '0';
+			sysdep<Close>(fd);
+		}
+		__atomic_store_n(&abi, v, __ATOMIC_RELAXED);
+	}
+	return v >= least;
+}
+
 int Sysdeps<Waitid>::operator()(idtype_t type, id_t id, siginfo_t *info, int options) {
 	pid_t pid = type == P_ALL ? -1 : type == P_PGID ? -(pid_t)id : (pid_t)id, r = 0;
 	int st = 0;
-	// (WNOWAIT cannot be kept: said, not ignored - the child would be gone)
-	if (options & WNOWAIT)
-		return EINVAL;
-	if (int e = sysdep<Waitpid>(pid, &st, options & (WNOHANG | WUNTRACED | WCONTINUED), nullptr, &r); e)
+	// (WNOWAIT: an older kernel would not keep the child - said, not ignored)
+	if ((options & WNOWAIT) && !banana_abi_is(4))
+		return ENOSYS;
+	if (int e = sysdep<Waitpid>(pid, &st, options & (WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT), nullptr, &r); e)
 		return e;
 	if (info) {
 		memset(info, 0, sizeof(*info));
