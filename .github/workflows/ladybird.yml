@@ -82,6 +82,13 @@ jobs:
           path: /github/home/.cache/vcpkg/archives
           key: ladybird-vcpkg-v2-${{ steps.key.outputs.deps }}
           restore-keys: ladybird-vcpkg-v2-
+      - name: The archives from other servers than GitHub's (build-deps.sh)
+        if: steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ports/ladybird/build/downloads
+          key: ladybird-downloads-${{ steps.key.outputs.deps }}
+          restore-keys: ladybird-downloads-
       - name: The libraries (build-deps.sh)
         id: deps
         if: steps.stage.outputs.cache-hit != 'true'
@@ -98,6 +105,12 @@ jobs:
         if: always() && steps.stage.outputs.cache-hit != 'true'
         shell: sh
         run: kill -KILL -1 || true
+      - name: Keep those archives
+        if: always() && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ports/ladybird/build/downloads
+          key: ladybird-downloads-${{ steps.key.outputs.deps }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep vcpkg's packages
         if: always() && steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
