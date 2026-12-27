@@ -319,9 +319,10 @@ int appwin_event(int id, int owner, banana_event_t* ev) {
     uintptr_t f = lock();
     win_t* w = get(id, owner);
     if (!w || w->qh == w->qt) { unlock(f); return 0; }
-    *ev = w->q[w->qt];
+    banana_event_t e = w->q[w->qt];
     w->qt = (w->qt + 1) % EVQ;
     unlock(f);
+    *ev = e;                                 /* (the program's memory: not under the lock, kernel/ubuf.h) */
     took(owner, ev);
     /* only now, with the app inside this call, can its buffer change */
     if (ev->type == BANANA_EV_RESIZE) {

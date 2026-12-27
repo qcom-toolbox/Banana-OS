@@ -130,6 +130,25 @@ port_toolchain() {
     fi
 }
 
+# port_zlib: zlib 1.3.1, static, for a port that is linked with it, in $Z
+# (include, lib), a folder of the port's; built again when the toolchain changes
+port_zlib() {
+    local v=1.3.1 f sum
+    f=$PORT_DIR/src/zlib-$v.tar.gz
+    Z=$PORT_DIR/build/zlib
+    [ -f "$f" ] || { mkdir -p "$PORT_DIR/src"; curl -fsSL --retry 4 --retry-delay 10 --retry-all-errors \
+        -o "$f.part" "https://github.com/madler/zlib/releases/download/v$v/zlib-$v.tar.gz" && mv "$f.part" "$f"; }
+    echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  $f" | sha256sum -c - >/dev/null
+    sum=$( (echo 1; port_toolchain) | sha256sum | cut -d" " -f1)
+    [ "$(cat "$Z/.built" 2>/dev/null)" = "$sum" ] && return
+    rm -rf "$Z"
+    mkdir -p "$Z"
+    tar -C "$Z" -xzf "$f"
+    ( cd "$Z/zlib-$v" && CC=$PORT_CC CFLAGS="-O2 -g0" ./configure --static --prefix="$Z" && make -j"$(nproc)" libz.a && make install ) \
+        > "$Z/build.log" 2>&1 || { tail -30 "$Z/build.log"; exit 1; }
+    echo "$sum" > "$Z/.built"
+}
+
 # port_configure options...: configured in $B (cd there), when needed
 port_configure() {
     local sum configure=$SDK/tools/banana-configure
@@ -169,6 +188,42 @@ port_relink() {
 port_make() {
     port_relink
     make -j"$(nproc)" "$@" >make.log 2>&1 || { grep -E "error:|Error [0-9]|undefined reference|cannot find" make.log | head -40; exit 1; }
+}
+
+# port_zip OUT.zip DIR: what is in DIR (links followed), for a package's unpack=
+port_zip() {
+    rm -f "$1"
+    python3 - "$1" "$2" <<'PY'
+import os, sys, zipfile
+out, top = sys.argv[1:]
+z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
+for root, dirs, files in os.walk(top, followlinks=True):
+    dirs.sort()
+    for f in sorted(files):
+        p = os.path.join(root, f)
+        z.write(p, os.path.relpath(p, top))
+z.close()
+PY
+}
+
+# port_scripts CONFIGURE-OPTIONS: a program that is scripts, the same on every
+# system: configured and installed (into $B/inst) with the build machine's own
+port_scripts() {
+    rm -rf "$B"
+    mkdir -p "$B"
+    cd "$B"
+    # (its scripts name these: where Banana OS has them)
+    PERL=/usr/bin/perl M4=/usr/bin/m4 SHELL=/bin/sh CONFIG_SHELL=/bin/sh "$SRC/configure" "$@" > configure.log 2>&1 &&
+        make -j"$(nproc)" MAKEINFO=true > make.log 2>&1 && make install MAKEINFO=true DESTDIR="$B/inst" > install.log 2>&1 ||
+        { tail -n 30 "$(ls -t ./*.log | head -n 1)"; exit 1; }
+}
+
+# port_launcher NAME: $B/launcher, the program of a package whose /bin/NAME is a
+# script: it runs /apps/<package>/NAME.sh
+port_launcher() {
+    printf '#include <stdio.h>\n#include <unistd.h>\nint main(int argc, char** argv) {\n    (void)argc;\n    argv[0] = "%s";\n    execv(argv[0], argv);\n    perror(argv[0]);\n    return 127;\n}\n' \
+        "/apps/$(basename "$PORT_DIR")/$1.sh" > launcher.c
+    "$PORT_CC" -dynamic -O2 -Wall -o launcher launcher.c
 }
 
 # port_package out.bpk "key=value"... -- program [name=file...]: a package

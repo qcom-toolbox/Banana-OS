@@ -4,14 +4,15 @@
 cores - as issue 54's machine):
   - installs --iso onto a blank disk (sysinstall), then boots the live CD
     of --update (default: the same ISO) with the disk and runs `sysinstall
-    update`;
+    update`; with --update the disk is started once before, until its apps
+    are copies on it;
   - the first start from the disk after it: the apps are there at once, links
     to the image in the disk's boot area (apps/init/image.c); in the
     background each is copied to the disk and read back (apps/repod/image.c)
     until none but one too big for the disk is a link; no app crashed, no
     kernel stop, no task that kept a processor for seconds;
   - the start after that: the copies used, nothing to put in place, every
-    file of theirs right (`pkg verify`);
+    file of theirs right (`pkg verify`); what was left in /tmp is gone;
   - with --update an all-in-one image (Banana_OS-full.iso): its Java is one
     of them (/usr/java, `java -version`);
   - numbers: the install's, the update's and the starts' times."""
@@ -55,23 +56,31 @@ def run(name, cmds, cd=None):
 t1 = run('install', ['sysinstall scan', f's={US}; sysinstall install 0 "EN (Default)" 1 0 0 0 0; until grep -q "^state 0 1 " {S} || '
                      f'[ $(( {US} - s )) -gt 1500000000 ]; do sleep 2; done; echo "install-us $(( {US} - s ))"',
                      f'grep -E "^result" {S} | sed "s/^/inst-/"'], cd=a.iso)
+t0 = run('before', [f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; sync; echo "before-alive"']) if a.update else ''
 t2 = run('update', ['sysinstall scan', f's={US}; sysinstall update 0; until grep -q "^state 0 1 " {S} || '
                     f'[ $(( {US} - s )) -gt 1500000000 ]; do sleep 2; done; echo "update-us $(( {US} - s ))"',
                     f'grep -E "^result" {S} | sed "s/^/upd-/"'], cd=upd)
 LEFT = 'find /apps -maxdepth 1 -type l | wc -l'
 t3 = run('first-start', ['echo first-start-alive', f'echo "links $({LEFT}) of $(ls /apps | wc -l)"', 'bash --version | head -1', 'ls /usr/java 2>&1 | head -3 | sed "s/^/java-dir /"',
                          'java -version 2>&1 | head -1 | sed "s/^/java-ver /"',
+                         # (each command and library is that of the image's app which has it last)
+                         'declare -A W; while read -r a h l t; do [ "$h" = s ] && [ -e "/apps/$a" -o "$a" = - ] && W[$l]=$t; done < /system/links; n=0; '
+                         'for l in "${!W[@]}"; do [ "$(readlink "$l")" = "${W[$l]}" ] || { echo "wrong-link $l"; n=$((n+1)); }; done; echo "links-wrong $n of ${#W[@]}"',
                          'grep -c "^" /proc/sysload | sed "s/^/sysload /"',
                          f'sleep 20; s={US}; apt install -y m4 > /dev/null; echo "apt-rc $? before-the-end $(grep -c "copied from the image to the disk" /var/log/repod.log) us $(( {US} - s ))"; echo "len(abc)" | m4',
                          f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; echo "copied-us $(( {US} - s ))"',
                          'cat /var/log/repod.log', 'test -d /apps/m4 -a ! -L /apps/m4 && echo m4-copied', f'echo "links-left $({LEFT}): $(find /apps -maxdepth 1 -type l | tr "\\n" " ")"', 'df -h / | tail -1',
+                         # (what a crash leaves in /tmp: gone after the start)
+                         'mkfifo /tmp/left-pipe; mkdir -p /tmp/left/dir; echo x > /tmp/left/dir/f; ln -s /etc/passwd /tmp/left/l; stat -c %a:%u:%g /tmp > ~/tmp-was; cat ~/tmp-was',
                          'cd; mkdir when; echo a > when/a; echo b > when/b; ln -s a when/l; stat -c %y when when/* > when-was; cat when-was',
                          # (a file deleted while it is open, at the moment the power goes)
                          '(cd; head -c 3000000 /dev/zero > left; exec 5<>left; rm left; exec sleep 3000) & sleep 2; sync',
                          'sleep 5; dmesg | grep "sched:" | sed "s/.*sched:/held:/"'])
 t4 = run('second-start', ['echo second-start-alive', f'echo "links-left $({LEFT})"', 'pkg verify | tail -4', 'bash --version | head -1',
                           'java -version 2>&1 | head -1 | sed "s/^/java-ver /"', 'dmesg | grep "init:"', 'cat /var/log/init.log | tail -5',
-                          'dmesg | grep "deleted while"', 'cd; stat -c %y when when/* | cmp - when-was && echo dates-same; rm -r when when-was',
+                          'dmesg | grep "deleted while"',
+                          'ls -A /tmp | grep -c "^left" | sed "s/^/tmp-left /"; stat -c %a:%u:%g /tmp | cmp - ~/tmp-was && echo tmp-same; rm ~/tmp-was; sleep 3; ls -d /var/old-tmp 2>&1 | sed "s/^/old-tmp /"; '
+                          'grep -c root /etc/passwd | sed "s/^/passwd /"', 'cd; stat -c %y when when/* | cmp - when-was && echo dates-same; rm -r when when-was',
                           '(cd; head -c 3000000 /dev/urandom > da; cp da db; exec 3<>da; rm da; echo secret > dc; cmp db /dev/fd/3 && echo del-same; echo into >&3; '
                           'echo new > dn; exec 4<db; mv dn db; stat -L -c %h:%s /dev/fd/4; cat db dc; rm db dc) | tr "\\n" "+" | sed "s/^/deleted /"; fsck; echo "fsck-rc $?"'])
 
@@ -85,6 +94,7 @@ checks = [
     ('installed onto the blank disk', has(t1, r'install-us \d+') and has(t1, r'inst-result\s*\n')),
     ('the live CD updated the installed system', has(t2, r'update-us \d+') and has(t2, r'upd-result\s*\n')),
     ('the first start: the apps there at once, links to the image', num(t3, r'\nlinks (\d+) of') > 40 and has(t3, r"init: the system's apps are in place")),
+    ('... their commands and libraries are the image\'s', num(t3, r'\nlinks-wrong (\d+) of \d\d\d') == 0),
     ('... and running from it', has(t3, r'\nGNU bash, version')),
     ('... then copied to the disk, all but one too big for it at most', has(t3, r'\d+ apps copied from the image to the disk') and 0 <= num(t3, r'\nlinks-left (\d+)') <= 1),
     ('... `apt install` meanwhile does not wait for the end of it, and its app is copied too', has(t3, r'\napt-rc 0 before-the-end 0 us \d+\n+3\n') and '\nm4-copied\n' in t3),
@@ -95,6 +105,7 @@ checks = [
     ('... a file open and deleted when the power went is given back', has(t4, r'ext4: 1 files deleted while they were open given back')),
     ('... files deleted or replaced while open stay theirs who have them', 'deleted del-same+0:3000000+new+secret+' in t4),
     ('... the dates of files are the same, to the nanosecond', '\ndates-same\n' in t4 and has(t3, r'\n20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\.\d*[1-9]\d* ')),
+    ('... /tmp starts empty, with the same owner and mode', '\ntmp-left 0\n' in t4 and '\ntmp-same\n' in t4 and has(t4, r'old-tmp .*No such file') and has(t4, r'\npasswd [1-9]')),
     ('... and the disk is right', 'fsck-rc 0' in t4),
     ('no app crashed', 'app crashed' not in t3 + t4),
     ('no kernel stop', not has(t3 + t4, r'STOP CODE|PANIC')),
@@ -107,7 +118,7 @@ fails = 0
 for name, ok in checks:
     print(('  ok    ' if ok else '  FAIL  ') + name)
     fails += not ok
-for t in (t1, t2, t3, t4):
+for t in (t1, t0, t2, t3, t4):
     for rx in [r'install-us \d+', r'update-us \d+', r'apt-rc \d.*', r'init: the system.s apps are in place.*', r'\d+ apps copied from the image to the disk.*', r'boot: ready \(\d+ ms.*']:
         m = re.search(rx, t)
         if m: print('  ' + m.group(0))

@@ -107,7 +107,10 @@ if [ ! -x "$H/inst/bin/python3.13" ]; then
     cd "$H"
     B=$H
     logged configure "$SRC/configure" --prefix="$H/inst" --without-ensurepip --disable-test-modules
+    # (it names a folder after uname's answer, and its Makefile has no place for the space in "Banana OS")
+    export _PYTHON_HOST_PLATFORM=host
     make -j"$JOBS" > make.log 2>&1 && make install > install.log 2>&1 || { tail -30 make.log; exit 1; }
+    unset _PYTHON_HOST_PLATFORM
 fi
 
 B=$top
@@ -143,12 +146,13 @@ rm -rf "$L/idlelib" "$L/turtledemo" "$L/tkinter" "$L/turtle.py" "$L"/config-3.13
 find "$L" -name __pycache__ -type d -prune -exec rm -rf {} +
 mkdir -p "$L/lib-dynload" "$L/site-packages"
 echo "Extension modules: all of them are linked into python3 itself." > "$L/lib-dynload/README"
-# (pip too: the wheel that comes with it)
-"$H/inst/bin/python3.13" -m zipfile -e "$L"/ensurepip/_bundled/pip-*.whl "$L/site-packages"
+# (pip too: the wheel that comes with it. The machine's python3 for the
+# archives: the one just built has no zlib where its headers are missing)
+python3 -m zipfile -e "$L"/ensurepip/_bundled/pip-*.whl "$L/site-packages"
 "$H/inst/bin/python3.13" -m compileall -q -j "$JOBS" --invalidation-mode unchecked-hash -s "$B/inst" -p / "$L" > compile.log 2>&1 ||
     { tail -20 compile.log; exit 1; }
 rm -f stdlib.zip
-"$H/inst/bin/python3.13" - "$L" <<'PY'
+python3 - "$L" <<'PY'
 import os, sys, zipfile
 top = sys.argv[1]
 z = zipfile.ZipFile("stdlib.zip", "w", zipfile.ZIP_DEFLATED)

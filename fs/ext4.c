@@ -104,15 +104,39 @@ typedef struct cblk {
     uint32_t     used;                     /* timer_ms() */
     struct cblk* hnext;
     struct cblk* prev, *next;              /* the list, most recently used first */
+    struct cblk* dprev, *dnext;            /* the list of changed ones */
 } cblk_t;
 
-#define HBUCKETS 4096u
-static cblk_t*  g_hash[HBUCKETS];
-static cblk_t*  g_head, *g_tail;
+#define HBITS0   12u
+#define HBITS_MAX 18u
+static cblk_t*  g_hash0[1u << HBITS0];
+static cblk_t** g_hash = g_hash0;           /* 2^g_hbits lists: more as the cache grows (hash_grow) */
+static uint32_t g_hbits = HBITS0;
+static cblk_t*  g_head, *g_tail, *g_dirty;
 static uint32_t g_ncache, g_ndirty;
 #define CACHE_MIN 64u                       /* blocks always allowed */
 
-static uint32_t hb(uint32_t blk) { return (blk * 2654435761u) >> 20 & (HBUCKETS - 1); }
+static uint32_t hb(uint32_t blk) { return (blk * 2654435761u) >> (32u - g_hbits); }
+
+/* (a flush finds the changed blocks without a look at all the others, of
+ * which there are hundreds of thousands on a machine with some memory) */
+static void set_dirty(cblk_t* c) {
+    if (c->dirty) return;
+    c->dirty = 1;
+    g_ndirty++;
+    c->dprev = 0;
+    c->dnext = g_dirty;
+    if (g_dirty) g_dirty->dprev = c;
+    g_dirty = c;
+}
+static void set_clean(cblk_t* c) {
+    if (!c->dirty) return;
+    c->dirty = 0;
+    g_ndirty--;
+    if (c->dprev) c->dprev->dnext = c->dnext; else g_dirty = c->dnext;
+    if (c->dnext) c->dnext->dprev = c->dprev;
+    c->dprev = c->dnext = 0;
+}
 
 static void lru_unlink(cblk_t* c) {
     if (c->prev) c->prev->next = c->next; else g_head = c->next;
@@ -131,12 +155,26 @@ static cblk_t* cfind(uint32_t blk) {
     return 0;
 }
 
+/* two blocks a list and more: four times the lists */
+static void hash_grow(void) {
+    static uint32_t next_try;
+    if (g_ncache <= 2u << g_hbits || g_hbits >= HBITS_MAX) { next_try = 0; return; }
+    if (g_ncache < next_try) return;                         /* (there was no memory for it) */
+    uint32_t bits = g_hbits + 2u > HBITS_MAX ? HBITS_MAX : g_hbits + 2u;
+    cblk_t** h = (cblk_t**)kzalloc(sizeof(cblk_t*) << bits);
+    if (!h) { next_try = g_ncache + g_ncache / 4u; return; }
+    if (g_hash != g_hash0) kfree(g_hash);
+    g_hash = h;
+    g_hbits = bits;
+    for (cblk_t* c = g_head; c; c = c->next) { c->hnext = h[hb(c->blk)]; h[hb(c->blk)] = c; }
+}
+
 static void cdrop(cblk_t* c) {
     cblk_t** pp = &g_hash[hb(c->blk)];
     while (*pp != c) pp = &(*pp)->hnext;
     *pp = c->hnext;
     lru_unlink(c);
-    if (c->dirty) g_ndirty--;
+    set_clean(c);
     kfree(c->data);
     kfree(c);
     g_ncache--;
@@ -148,8 +186,7 @@ static int dev_write(uint32_t blk, uint32_t n, const void* buf) { return g_dev.w
 static int write_back(cblk_t* c) {
     if (!c->dirty) return 0;
     if (dev_write(c->blk, 1, c->data) != 0) return -1;
-    c->dirty = 0;
-    g_ndirty--;
+    set_clean(c);
     return 0;
 }
 
@@ -197,6 +234,7 @@ static cblk_t* cget(uint32_t blk, int fresh) {
     g_hash[hb(blk)] = c;
     lru_front(c);
     g_ncache++;
+    hash_grow();
     return c;
 }
 
@@ -208,13 +246,13 @@ static cblk_t* cmeta(uint32_t blk, int fresh) {
 }
 
 static void cput(cblk_t* c) { if (c && c->pins) c->pins--; }
-static void cdirty(cblk_t* c) { if (!c->dirty) { c->dirty = 1; g_ndirty++; } }
+static void cdirty(cblk_t* c) { set_dirty(c); }
 
 /* a freed block: its cached copy (written or not) means nothing any more */
 static void cforget(uint32_t blk) {
     cblk_t* c = cfind(blk);
     if (c && !c->pins) cdrop(c);
-    else if (c && c->dirty) { c->dirty = 0; g_ndirty--; }
+    else if (c) set_clean(c);
 }
 
 /* ── superblock fields ────────────────────────────────────────────── */
@@ -860,7 +898,7 @@ static int do_write(raw_inode_t* in, emap_t* m, uint32_t ino, uint64_t off, cons
                 cblk_t* c = cfind(pblk + k);
                 if (c) {
                     memcpy(c->data, buf + done + k * BS, BS);
-                    if (c->dirty) { c->dirty = 0; g_ndirty--; }
+                    set_clean(c);
                 }
             }
             done += whole * BS;
@@ -2087,7 +2125,7 @@ static int write_runs(cblk_t** a, uint32_t n) {
         else {
             for (uint32_t j = 0; j < k; j++) memcpy(g_run + j * BS, a[i + j]->data, BS);
             rc = dev_write(a[i]->blk, k, g_run);
-            if (rc == 0) for (uint32_t j = 0; j < k; j++) if (a[i + j]->dirty) { a[i + j]->dirty = 0; g_ndirty--; }
+            if (rc == 0) for (uint32_t j = 0; j < k; j++) set_clean(a[i + j]);
         }
         i += k;
     }
@@ -2101,14 +2139,14 @@ static int flush_locked(void) {
     int rc = 0;
     if (!a) {
         /* (no memory for the lists: written in place, one at a time - as ext2) */
-        for (cblk_t* c = g_head; c && rc == 0; c = c->next) rc = write_back(c);
+        while (g_dirty && rc == 0) rc = write_back(g_dirty);
         return rc == 0 ? g_dev.flush(g_dev.ctx) : rc;
     }
     /* the files' data first (ordered mode), then the metadata */
     uint32_t nd = 0, nm = 0, total = g_ndirty;
-    for (cblk_t* c = g_head; c; c = c->next) if (c->dirty && !c->meta) a[nd++] = c;
+    for (cblk_t* c = g_dirty; c; c = c->dnext) if (!c->meta && nd < total) a[nd++] = c;
     cblk_t** m = a + nd;
-    for (cblk_t* c = g_head; c; c = c->next) if (c->dirty && c->meta && nd + nm < total) m[nm++] = c;
+    for (cblk_t* c = g_dirty; c; c = c->dnext) if (c->meta && nd + nm < total) m[nm++] = c;
     sort_blocks(a, nd);
     sort_blocks(m, nm);
     rc = write_runs(a, nd);
@@ -2209,8 +2247,11 @@ static int mount_sb(const ext4_dev_t* dev) {
     g_label[16] = 0;
     g_sb_dirty = 0;
     g_ncache = g_ndirty = 0;
-    memset(g_hash, 0, sizeof(g_hash));
-    g_head = g_tail = 0;
+    if (g_hash != g_hash0) kfree(g_hash);
+    g_hash = g_hash0;
+    g_hbits = HBITS0;
+    memset(g_hash0, 0, sizeof(g_hash0));
+    g_head = g_tail = g_dirty = 0;
     g_mounted = 1;
     if (journal_open() != 0) { klog("ext4: the journal could not be read or replayed\n"); unmount_state(); return -1; }
     orphans_drop();

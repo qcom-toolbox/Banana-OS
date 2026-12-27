@@ -372,7 +372,11 @@ shorter.
 
 ### curl and wget (done, 64-bit)
 
-`apps/netget` gives `/bin/curl` and `/bin/wget` (they were the kernel's
+`/bin/curl` and `/bin/wget` are the real ones now (`ports/curl`,
+`ports/wget`), with sockets and OpenSSL: the kernel's TLS, which speaks
+1.3 only, has no part in them. What follows is the step before.
+
+`apps/netget` gave `/bin/curl` and `/bin/wget` (they were the kernel's
 commands through `kcmd`). The request is still the kernel's network
 stack's, through the new `http_save` call (API 38): the answer's body goes
 straight to a descriptor of the program's (a file, a pipe, the terminal)
@@ -383,7 +387,7 @@ headers in the output, binary refused on a terminal) and curl's exit codes
 The 32-bit kernel keeps its own curl and wget until its apps run in ring 3
 (step 3).
 
-`tools/test_netget_vm.py` (against the machine's own httpd): 10 checks.
+`tools/test_curl_vm.py` tests what `/bin/curl` and `/bin/wget` are now.
 A 6 MB file: curl -o 416 ms, wget 545 ms (the kernel's own: 824 ms and 656 ms,
 one run each, QEMU TCG). The browser's download of the same file: 1223 ms.
 

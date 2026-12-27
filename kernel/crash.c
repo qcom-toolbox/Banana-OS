@@ -138,6 +138,32 @@ void crash_abort_nested(void) {
         __asm__ volatile("cli; hlt");
 }
 
+#ifdef __x86_64__
+/* which calls led here: the return addresses on the stack, by name (some
+ * may be of calls that are over) - on the serial port only */
+extern char __ktext_end[];                             /* boot/linker64.ld */
+const char* prof_ksym(uintptr_t ip, uint32_t* off);    /* kernel/prof.c */
+static void crash_trace(const crash_report_t* r) {
+    char name[24], line[96];
+    uintptr_t bottom, top;
+    task_crash_context(name, &bottom, &top);
+    uintptr_t sp = r->sp;
+    if (!top || sp < bottom || sp >= top || (sp & 7)) return;
+    serial_panic_write("Calls:\n");
+    for (int n = 0, k = 0; n < 40 && k < 1024 && sp < top; k++, sp += 8) {
+        uintptr_t a = *(volatile uintptr_t*)sp;
+        uint32_t off = 0;
+        const char* s = a >= 0x100000 && a < (uintptr_t)__ktext_end ? prof_ksym(a, &off) : NULL;
+        if (!s || !off) continue;
+        ksnprintf(line, sizeof line, "  %p %s+0x%x\n", (void*)a, s, off);
+        serial_panic_write(line);
+        n++;
+    }
+}
+#else
+static void crash_trace(const crash_report_t* r) { (void)r; }
+#endif
+
 void crash_fatal(crash_report_t* r) {
     __asm__ volatile("cli" ::: "memory");
     int cpu = cpu_id();
@@ -151,6 +177,7 @@ void crash_fatal(crash_report_t* r) {
     smp_panic_stop_others();
     serial_panic_write("\n*** PANIC: collecting kernel diagnostics ***\n");
     crash_capture_context(r);
+    crash_trace(r);
     crash_show(r, 1);
     for (;;)
         __asm__ volatile("cli; hlt");

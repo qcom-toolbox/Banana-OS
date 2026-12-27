@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* curl and wget, in ring 3 (they were the kernel's shell commands,
- * shell/netcmds.c): the request is the kernel's network stack's, through
- * http_save (API 38) - the answer's body goes straight to the output (a
- * file, a pipe, the terminal) as it comes, as the user who runs them; a
- * thread of this program shows how far it is. */
+/* webget: web requests through the system's API (http_save, API 38: the body
+ * goes straight to the output as it comes), with curl's and wget's options.
+ * They were Banana OS's curl and wget until ports/curl and ports/wget;
+ * tools/test_fetchd_vm.py asks apps/fetchd with it, under their names. */
 #include <banana.h>
 #include <stdio.h>
 #include <stdlib.h>

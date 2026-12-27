@@ -312,9 +312,14 @@ static int select_mask(int n, fd_set* rd, fd_set* wr, fd_set* ex, int ms, const 
     }
     int r = poll_with_mask(pf, (nfds_t)k, ms, mask);
     if (r < 0) return -1;
-    if (rd) FD_ZERO(rd);
-    if (wr) FD_ZERO(wr);
-    if (ex) FD_ZERO(ex);
+    for (int i = 0; i < k; i++) if (pf[i].revents & POLLNVAL) { errno = EBADF; return -1; }
+    /* only the words n needs, as Linux does: a program's sets may be no longer than that */
+    unsigned bits = 8 * sizeof(rd->fds_bits[0]), words = ((unsigned)(n < 0 ? 0 : n > FD_SETSIZE ? FD_SETSIZE : n) + bits - 1) / bits;
+    for (unsigned i = 0; i < words; i++) {
+        if (rd) rd->fds_bits[i] = 0;
+        if (wr) wr->fds_bits[i] = 0;
+        if (ex) ex->fds_bits[i] = 0;
+    }
     int count = 0;
     for (int i = 0; i < k; i++) {
         int fd = map[i];

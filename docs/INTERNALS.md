@@ -120,6 +120,8 @@ Banana-OS/
 
 **A program's code is in RAM once**, however many processes run it: the pages of its image that nothing writes are made when it is first started and mapped copy-on-write into each process (`xt_get` in `kernel/app.c`), as `/lib/libc.so`'s are when `ld-banana.so` maps it. A start then copies the program's data only. The pages of a program nobody runs any more go a minute after its last start, or at once when memory runs short. A program that is written again gets new ones; who runs the old one keeps the old. The browser's restricted processes have copies of their own, because their memory is counted.
 
+**A program's file is read in pieces** (`prog_t` in `kernel/app.c`) when it is 2 MB or more and not in memory yet: its headers, then the parts its segments name, up to 1 MB at a time, straight into the pages of its image. No block of memory as big as the file is needed (GCC's `cc1plus` as Banana OS compiles it is 342 MB), what no segment names - symbols, debug information - is never read, and the file does not stay in memory beside the program. The pages are the image as the file has it: a program with a dynamic linker has all of them mapped copy-on-write, a static one has those its relocations change copied. The file is held as it is meanwhile (`fs_hold_on_disk`).
+
 **The kernel holds no apps**, no list of them and no installer (64-bit): 13 MB. Up to build 528 the packages were inside `kernel64.bin` (114 MB). The 32-bit kernel still has its apps inside and installs them itself (`kernel/builtin_apps.c`, `kernel/pkg.c`): it is 26 MB in all.
 
 ## Secure Boot

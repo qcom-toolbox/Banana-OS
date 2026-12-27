@@ -98,6 +98,16 @@ static void before(const tree_t* t, int n) {
     if (!others) wipe("/home/banana/Examples");
 }
 
+/* an app of earlier images whose commands another one has now: gone, or they
+ * would stay its (a copy of it on the disk is as an app from elsewhere) */
+static void replaced(const tree_t* t, int n) {
+    static const char* const BY[][2] = { { "netget", "curl" } };     /* (curl and wget, until build 599) */
+    char p[PATHN];
+    for (unsigned i = 0; i < sizeof(BY) / sizeof(BY[0]); i++)
+        for (int k = 0; k < n; k++)
+            if (!strcmp(t[k].name, BY[i][1]) && kind(put(p, PKG_DIR "/%s", BY[i][0])) && wipe(p) == 0) sys_log("%s: %s has its place", BY[i][0], BY[i][1]);
+}
+
 /* the links the apps had with the image before, and with this one do not: gone
  * (its app here is this image's; another version has its own) */
 static void old_links(const tree_t* t, int n) {
@@ -147,7 +157,7 @@ void image_apps(void) {
             unlink(AT(o[i].folder));
     }
     make_dirs("/var/lib/pkg");
-    if (t) { tree_links(t, n, NULL); old_links(t, n); }
+    if (t) { replaced(t, n); tree_links(t, n, NULL); old_links(t, n); }
     /* the CA certificates (ports/openssl), where programs from elsewhere look for them */
     if (kind("/usr/lib/ssl") && !kind("/etc/ssl") && symlink("/usr/lib/ssl", AT("/etc/ssl")) != 0) sys_log("/etc/ssl cannot be made");
     sync();

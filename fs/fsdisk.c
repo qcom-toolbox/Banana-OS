@@ -531,7 +531,8 @@ static int iso_load(isovol_t* v, int parent, uint32_t from) {
     uint32_t lba = v->nodes[from].lba, size = v->nodes[from].size;
     if (!size || size > (4u << 20)) return -1;
     uint8_t* d = (uint8_t*)kmalloc((size + 2047u) & ~2047u);
-    if (!d) return -1;
+    if (!d) return -2;                           /* (no memory now: read again later) */
+    int rc = 0;
     if (src_read(&v->src, lba, (size + 2047u) / 2048u, d) != 0) { kfree(d); return -1; }
     char name[FS_NAME_LEN];
     for (uint32_t i = 0; i < size; ) {
@@ -562,7 +563,7 @@ static int iso_load(isovol_t* v, int parent, uint32_t from) {
         }
         if (!name[0] || !strcmp(name, ".") || !strcmp(name, "..")) continue;
         int node = iso_node(v, flba, fsz);
-        if (node < 0) break;
+        if (node < 0) { rc = -2; break; }
         uint32_t when = rtc_make_time(1900 + r[18], r[19], r[20], r[21], r[22], r[23]) - (uint32_t)((int8_t)r[24] * 900);
         if (!is_dir && zlog && zhdr >= 16) { v->nodes[node].zlog = zlog; v->nodes[node].zhdr = zhdr; v->nodes[node].usize = zsize; }
         if (is_dir) {
@@ -579,7 +580,7 @@ static int iso_load(isovol_t* v, int parent, uint32_t from) {
         }
     }
     kfree(d);
-    return 0;
+    return rc;
 }
 static int iso_op_load_dir(void* ctx, int dir, uint32_t node) {
     isovol_t* v = (isovol_t*)ctx;
@@ -2384,14 +2385,14 @@ static const fs_mount_ops_t g_e4ops = {
 /* ── loading the tree ── */
 
 typedef struct { char name[256]; uint32_t ino, type; } e4ent_t;
-typedef struct { e4ent_t* e; int n, cap; } e4list_t;
+typedef struct { e4ent_t* e; int n, cap, none; } e4list_t;      /* (none: no memory for more) */
 
 static int e4_collect(void* arg, const char* name, uint32_t ino, uint32_t type) {
     e4list_t* l = (e4list_t*)arg;
     if (l->n == l->cap) {
         int cap = l->cap ? l->cap * 2 : 32;
         e4ent_t* e = (e4ent_t*)krealloc(l->e, (size_t)cap * sizeof(e4ent_t));
-        if (!e) return 1;
+        if (!e) { l->none = 1; return 1; }
         l->e = e;
         l->cap = cap;
     }
@@ -2408,10 +2409,12 @@ static void e4_meta(int is_dir, int idx, const ext4_stat_t* st) {
 }
 
 /* folder idx (inode ino): its entries into the tree, one level - its own
- * folders marked unread, read when something looks in them (fs.c) */
+ * folders marked unread, read when something looks in them (fs.c). 0, or -1;
+ * -2: no memory for all of them now */
 static int e4_load_dir(int idx, uint32_t ino) {
-    e4list_t l = { 0, 0, 0 };
-    if (ext4_readdir(ino, e4_collect, &l) != 0) { kfree(l.e); return -1; }
+    e4list_t l = { 0, 0, 0, 0 };
+    if (ext4_readdir(ino, e4_collect, &l) != 0) { kfree(l.e); return l.none ? -2 : -1; }
+    int rc = l.none ? -2 : 0;
     for (int i = 0; i < l.n; i++) {
         e4ent_t* e = &l.e[i];
         ext4_stat_t st;
@@ -2431,7 +2434,7 @@ static int e4_load_dir(int idx, uint32_t ino) {
         }
     }
     kfree(l.e);
-    return 0;
+    return rc;
 }
 
 /* the time zone (and whether the clock keeps UTC) from the settings file,
@@ -3029,8 +3032,19 @@ static void klog_persist(void) {
     kfree(b);
 }
 
+/* The heap has no block of need bytes: some of the disk's cached blocks go,
+ * those used longest ago first. A big one needs its bytes in one piece, and
+ * they lie anywhere: a quarter of the cache at a time. (Their data is on the
+ * disk; in the middle of a disk operation none go) */
+static uint32_t block_trim(uint32_t need) {
+    if (!g_e4) return 0;
+    uint32_t some = need >= 65536u ? ext4_cache_bytes() / 4u : 0;
+    return ext4_cache_trim(some > need ? some : need);
+}
+
 static void autosave_task(void) {
     task_set_background();
+    fs_set_block_trim(block_trim);
     uint32_t seen = 0, changed_at = 0, retry_at = 0;
     int warned = 0;
     for (;;) {
@@ -3050,9 +3064,9 @@ static void autosave_task(void) {
             /* many entries in the tables, or RAM low: folders nobody looked in for
              * 10 minutes give theirs back (read again from the disk when used) */
             static uint32_t last_unload;
-            if ((low || fs_entries() > 50000u) && timer_ms() - last_unload > 10000u) {
+            if (timer_ms() - last_unload > 10000u) {
                 last_unload = timer_ms();
-                uint32_t n = fs_unload_idle(low ? 60000u : 600000u);
+                uint32_t n = low || fs_entries() > 50000u ? fs_unload_idle(low ? 60000u : 600000u) : 0;
                 if (n) klog("fsdisk: %u entries of folders not used lately given back\n", n);
             }
             klog_persist();

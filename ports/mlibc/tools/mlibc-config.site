@@ -24,7 +24,6 @@
 : ${ac_cv_func_signalfd=no}
 : ${ac_cv_func_sigtimedwait=no}
 : ${ac_cv_func_sigwaitinfo=no}
-: ${ac_cv_func_splice=no}
 : ${ac_cv_func_copy_file_range=no}
 
 # It works here (the cross-compiling guess is no: `id` then showed the

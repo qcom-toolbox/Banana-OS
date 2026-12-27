@@ -56,7 +56,7 @@ int shell_split_args(char* buf, char** argv, int max_args) {
     return argc;
 }
 
-#ifndef __x86_64__          /* (64-bit: programs - apps/netconf, netget, timeconf, desktools, hwinfo, fetchd) */
+#ifndef __x86_64__          /* (64-bit: programs - apps/netconf, timeconf, desktools, hwinfo, fetchd) */
 
 static void err(const char* cmd, const char* msg) {
     terminal_write_color(cmd, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
@@ -490,8 +490,8 @@ static void cmd_nslookup(int argc, char** argv) {
 }
 
 
-/* curl and wget: on the 64-bit system they are programs in ring 3 (apps/netget,
- * http_save); the 32-bit one, whose apps still run in ring 0, keeps these */
+/* curl and wget: on the 64-bit system they are programs in ring 3 (ports/curl, ports/wget);
+ * the 32-bit one, whose apps still run in ring 0, keeps these */
 /* ── shared transfer helpers ────────────────────────────────────── */
 
 static void fmt_size(uint32_t bytes, char* out, uint32_t cap) {

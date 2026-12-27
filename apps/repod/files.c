@@ -162,8 +162,9 @@ int write_file(const char* path, const void* d, uint32_t len) {
 /* "unpack=<file>:<folder>": a ZIP of the package's that is unpacked into a
  * folder of the system's (OpenJDK: hundreds of files in folders, more than a
  * package holds). The folder is the package's: replaced on an upgrade,
- * deleted with it - so only one of its own under /usr. 1 (file, dest),
- * 0 (none), -1 (not allowed) */
+ * deleted with it - so only one of its own under /usr, not one that others
+ * have theirs in (inst.c looks at those installed). 1 (file, dest), 0 (none),
+ * -1 (not allowed) */
 int unpack_spec(const char* mf, uint32_t len, char file[BPK_ENT_NAME], char dest[PATHN]) {
     char v[FS_PATH_LEN];
     file[0] = dest[0] = 0;
@@ -183,6 +184,7 @@ int unpack_spec(const char* mf, uint32_t len, char file[BPK_ENT_NAME], char dest
     const char* sub = dest + 5;
     int l = !strncmp(sub, "sbin", 4) ? 4 : !strncmp(sub, "bin", 3) ? 3 : 0;
     if (l && (!sub[l] || sub[l] == '/')) return -1;
+    if (!strcmp(sub, "share") || !strcmp(sub, "lib") || !strcmp(sub, "local") || !strcmp(sub, "share/licenses")) return -1;
     return 1;
 }
 

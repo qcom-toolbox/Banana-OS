@@ -17,7 +17,7 @@
     (QEMU's sendkey) reach it; an address nobody answers on: no window left;
   - numbers: connect times, the server's and the client's memory, and CPU.
 --iso picks the build."""
-import argparse, os, re, signal, socket, subprocess, sys, threading, time
+import argparse, os, re, shutil, signal, socket, subprocess, sys, threading, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -27,6 +27,8 @@ ap.add_argument('--smp', default='2')
 ap.add_argument('--port', default='3391', help="the shadow server's port here")
 ap.add_argument('--fwd', default='13389', help="the guest's rdpd, forwarded here")
 a = ap.parse_args()
+missing = [t for t in ('Xvfb', 'xterm', 'xwd', 'xfreerdp3', 'freerdp-shadow-cli3') if not shutil.which(t)]
+if missing: sys.exit(f'not on this machine: {" ".join(missing)} (Debian: xvfb xterm x11-apps freerdp3-x11 freerdp3-shadow-x11)')
 out = root / 'build/logs/rdp'
 out.mkdir(parents=True, exist_ok=True)
 stem = Path(a.iso).stem
@@ -114,7 +116,7 @@ def view(name, user, pw, typ='', dclick='', wait=30):
     if typ: cmd += ['--type', typ]
     if dclick: cmd += ['--dclick', dclick]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    views[name] = r.stdout
+    views[name] = r.stdout + ''.join(f'{l}\n' for l in r.stderr.splitlines()[-1:])
 def watcher(proc):
     seen = set()
     while proc.poll() is None:

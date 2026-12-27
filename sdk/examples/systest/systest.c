@@ -227,6 +227,12 @@ static int core_id(void) {
 }
 
 #define ROUNDS 20000
+static unsigned g_cores_t0;
+
+static void core_seen(void) {
+    int id = core_id();
+    if (id >= 0 && id < 64) __sync_fetch_and_or(&g_seen, 1ull << id);
+}
 
 static int core_worker(void* arg) {
     (void)arg;
@@ -250,10 +256,13 @@ static int core_worker(void* arg) {
         banana_lock(&g_lock);
         g_total++;
         banana_unlock(&g_lock);
-        if (i % 1000 == 0) {
-            int id = core_id();
-            if (id < 64) __sync_fetch_and_or(&g_seen, 1ull << id);
-        }
+        if (i % 1000 == 0) core_seen();
+    }
+    /* (all of that takes 4 ms on a fast processor, less than the system needs
+     * to see that the threads are worth another core each) */
+    while (banana_ticks() - g_cores_t0 < 150) {
+        free(malloc(64));
+        core_seen();
     }
     return bad;
 }
@@ -263,7 +272,7 @@ static int t_cores(void) {
     if (n < 2) n = 2;
     if (n > 16) n = 16;
     int ids[16], bad = 0;
-    unsigned t0 = banana_ticks();
+    unsigned t0 = g_cores_t0 = banana_ticks();
     for (int i = 0; i < n; i++) ids[i] = banana_thread(core_worker, NULL);
     for (int i = 0; i < n; i++) {
         int got = ids[i] > 0 ? banana_join(ids[i]) : -1;

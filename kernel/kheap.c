@@ -26,6 +26,7 @@ typedef struct block {
 #define HEAP_MAGIC 0xB16B00B5u
 #define HEAP_CACHED 0xCAC4EB10u  /* freed, kept in a core's cache (pc_t): used for the heap */
 #define HDR        ((uint32_t)sizeof(block_t))
+_Static_assert(sizeof(block_t) == KHEAP_HEADER, "kheap.h");
 #define ALIGN      16u
 #define MIN_SPLIT  64u   /* don't leave slivers smaller than this */
 
@@ -241,7 +242,13 @@ static void merge_next(block_t* b) {
 
 static void* find_fit(uint32_t need) {
     block_t* b = bin_take(need);
-    if (!b) return NULL;
+    if (!b) {                                   /* (in need's own bin some are big enough, some not) */
+        unsigned fl, sl;
+        bin_of(need, &fl, &sl);
+        for (b = g_bin[fl][sl]; b && b->size < need; b = LINKS(b)->next) { }
+        if (!b) return NULL;
+        bin_remove(b);
+    }
     split(b, need);
     b->used = HEAP_MAGIC;
     g_used += b->size;
@@ -253,12 +260,43 @@ static uint32_t (*g_reclaim)(uint32_t need);
 static int g_reclaiming;
 void kheap_set_reclaim(uint32_t (*reclaim)(uint32_t need)) { g_reclaim = reclaim; }
 
+static int (*g_mover)(uint32_t need);
+void kheap_set_mover(int (*mover)(uint32_t need)) { g_mover = mover; }
+
 /* only from ordinary kernel code on the boot core: not in an interrupt
  * handler (interrupts off), where the file tables may be half-changed */
 static int may_reclaim(void) {
     uintptr_t fl;
     __asm__ volatile("pushf; pop %0" : "=r"(fl));
     return g_reclaim && !g_reclaiming && (fl & 0x200) && cpu_id() == 0;
+}
+
+static void* find_fit_aligned(uint32_t need, uint32_t align);
+static void* look(uint32_t need, uint32_t align) {
+    uintptr_t f = spin_lock_irq(&g_lock);
+    void* p = align <= ALIGN ? find_fit(need) : find_fit_aligned(need, align);
+    spin_unlock_irq(&g_lock, f);
+    return p;
+}
+
+/* nothing found (unlocked: what makes room frees heap blocks). With enough
+ * free, but in pieces, apps' pages are moved out of the way before cached
+ * files are let go */
+static void* make_and_look(uint32_t need, uint32_t align) {
+    void* p = NULL;
+    uint32_t room = need + (align <= ALIGN ? 0 : align + MIN_SPLIT) + HDR, rest = g_total - g_used;
+    if (room < need) return NULL;
+    g_reclaiming = 1;
+    if (g_mover && rest > room && rest - room > g_total / 16u && g_mover(room)) p = look(need, align);
+    /* (some of what is cached each time: a small part is often enough) */
+    for (int i = 0; i < 6 && !p; i++) {
+        uint32_t got = g_reclaim(room);
+        p = look(need, align);
+        if (!p && g_mover && g_mover(room)) p = look(need, align);
+        if (!got) break;
+    }
+    g_reclaiming = 0;
+    return p;
 }
 
 static void* pc_alloc(uint32_t need);
@@ -268,24 +306,12 @@ void* kmalloc(size_t size) {
     uint32_t need = align_up((uint32_t)size, ALIGN);
     void* p = need <= 256 ? pc_alloc(need) : NULL;
     if (p) return p;
-    uintptr_t f = spin_lock_irq(&g_lock);
-    p = find_fit(need);
-    spin_unlock_irq(&g_lock, f);
+    p = look(need, 0);
     if (!p) {
         kheap_drain_cpu();
-        f = spin_lock_irq(&g_lock);
-        p = find_fit(need);
-        spin_unlock_irq(&g_lock, f);
+        p = look(need, 0);
     }
-    if (!p && may_reclaim()) {
-        /* (unlocked: dropping cached files frees heap blocks) */
-        g_reclaiming = 1;
-        g_reclaim(need + HDR);
-        g_reclaiming = 0;
-        f = spin_lock_irq(&g_lock);
-        p = find_fit(need);
-        spin_unlock_irq(&g_lock, f);
-    }
+    if (!p && may_reclaim()) p = make_and_look(need, 0);
     return p;
 }
 
@@ -322,8 +348,10 @@ static void* take_aligned(block_t* b, uintptr_t a, uint32_t need) {
 
 /* a free block holding `need` bytes that start at a multiple of `align`:
  * from the bins, a block that has room whatever its alignment (need +
- * align + a front block); else every free block is looked at (a smaller
- * one may happen to be aligned well) */
+ * align + a front block); else those from need's size on (a smaller one
+ * may happen to be aligned well). (That was a walk through every block of
+ * the heap, used ones too: with a million of them and little memory left,
+ * every page an app asked for took a tenth of a second, the lock held.) */
 static void* find_fit_aligned(uint32_t need, uint32_t align) {
     uint64_t room = (uint64_t)need + align + HDR + MIN_SPLIT;
     if (room < 0xF0000000u) {
@@ -334,13 +362,17 @@ static void* find_fit_aligned(uint32_t need, uint32_t align) {
             bin_insert(b);                          /* (cannot happen: it has room) */
         }
     }
-    for (block_t* b = g_head; b; b = b->next) {
-        if (b->used || b->size < need) continue;
-        uintptr_t a = aligned_spot(b, need, align);
-        if (!a) continue;
-        bin_remove(b);
-        return take_aligned(b, a, need);
-    }
+    unsigned fl, sl;
+    bin_of(need, &fl, &sl);
+    for (; fl < FL_N; fl++, sl = 0)
+        for (uint32_t m = g_slmap[fl] & (~0u << sl); m; m &= m - 1)
+            for (block_t* b = g_bin[fl][__builtin_ctz(m)]; b; b = LINKS(b)->next) {
+                if (b->size < need) continue;
+                uintptr_t a = aligned_spot(b, need, align);
+                if (!a) continue;
+                bin_remove(b);
+                return take_aligned(b, a, need);
+            }
     return NULL;
 }
 
@@ -348,17 +380,8 @@ void* kmalloc_aligned(size_t size, size_t align) {
     if (align <= ALIGN) return kmalloc(size);
     if (!g_head || size == 0 || size > 0xF0000000u || (align & (align - 1))) return NULL;
     uint32_t need = align_up((uint32_t)size, ALIGN);
-    uintptr_t f = spin_lock_irq(&g_lock);
-    void* p = find_fit_aligned(need, (uint32_t)align);
-    spin_unlock_irq(&g_lock, f);
-    if (!p && may_reclaim()) {
-        g_reclaiming = 1;
-        g_reclaim(need + (uint32_t)align + HDR);
-        g_reclaiming = 0;
-        f = spin_lock_irq(&g_lock);
-        p = find_fit_aligned(need, (uint32_t)align);
-        spin_unlock_irq(&g_lock, f);
-    }
+    void* p = look(need, (uint32_t)align);
+    if (!p && may_reclaim()) p = make_and_look(need, (uint32_t)align);
     return p;
 }
 
@@ -536,12 +559,24 @@ void* krealloc(void* ptr, size_t size) {
     return np;
 }
 
+/* (it is in the highest bin that holds something: not a walk through every
+ * block, of which there are a million once many files are cached) */
+static uint32_t largest_locked(void) {
+    uint32_t best = 0;
+    if (g_flmap) {
+        unsigned fl = log2u(g_flmap), sl = log2u(g_slmap[fl]);
+        for (block_t* b = g_bin[fl][sl]; b; b = LINKS(b)->next)
+            if (b->size > best) best = b->size;
+    }
+    return best;
+}
+
 /* the heap's own check: every block's header, the list both ways, no two
  * free blocks side by side, every free block in its bin exactly once, the
  * bitmaps as the bins are. 0, or the number of problems (err: the first) */
 int kheap_check(char* err, int cap) {
     int bad = 0;
-    uint32_t nfree = 0, inbins = 0;
+    uint32_t nfree = 0, inbins = 0, largest = 0;
     uintptr_t f = spin_lock_irq(&g_lock);
     block_t* prev = NULL;
     for (block_t* b = g_head; b; prev = b, b = b->next) {
@@ -555,6 +590,7 @@ int kheap_check(char* err, int cap) {
         else if (prev && !prev->used && !b->used) why = "two free blocks side by side";
         else if (!b->used) {
             nfree++;
+            if (b->size > largest) largest = b->size;
             unsigned fl, sl;
             bin_of(b->size, &fl, &sl);
             block_t* x = g_bin[fl][sl];
@@ -577,8 +613,43 @@ int kheap_check(char* err, int cap) {
         if (!bad && err) ksnprintf(err, (size_t)cap, "%u blocks in the bins, %u free blocks", inbins, nfree);
         bad++;
     }
+    if (!bad && largest_locked() != largest) {
+        if (err) ksnprintf(err, (size_t)cap, "the largest free block: %u by the bins, %u by the list", largest_locked(), largest);
+        bad++;
+    }
     spin_unlock_irq(&g_lock, f);
     return bad;
+}
+
+/* (upage_drain_for) */
+int kheap_reach(void* at, uint32_t need, int (*cost)(void* p), void** own, int max, int* nown, uintptr_t* lo, uintptr_t* hi) {
+    int sum = 0, nfree = 0, ok = 0;
+    uintptr_t f = spin_lock_irq(&g_lock);
+    if (cost(at) >= 0) {                        /* (still a block of theirs) */
+        block_t* b = (block_t*)((uint8_t*)at - HDR);
+        if (b->prev && !b->prev->used) b = b->prev;
+        block_t* first = b;
+        for (; b; b = b->next) {
+            int c = !b->used ? 0 : b->used == HEAP_MAGIC && b->size ? cost((uint8_t*)b + HDR) : -1;
+            if (c < 0) break;
+            sum += c;
+            nfree += !b->used;
+            if ((uintptr_t)b + b->size - (uintptr_t)first >= need) { ok = !own || nfree <= max; break; }
+        }
+        if (ok) {
+            *lo = (uintptr_t)first;
+            *hi = (uintptr_t)b + HDR + b->size;
+            for (block_t* e = b->next, *x = first; own && x != e; x = x->next) {
+                if (x->used) continue;
+                bin_remove(x);
+                x->used = HEAP_MAGIC;
+                g_used += x->size;
+                own[(*nown)++] = (uint8_t*)x + HDR;
+            }
+        }
+    }
+    spin_unlock_irq(&g_lock, f);
+    return ok ? sum : -1;
 }
 
 /* the free blocks (how fragmented the heap is) */
@@ -599,10 +670,8 @@ uint32_t kheap_used_bytes(void) {
 }
 
 uint32_t kheap_largest_free(void) {
-    uint32_t best = 0;
     uintptr_t f = spin_lock_irq(&g_lock);
-    for (block_t* b = g_head; b; b = b->next)
-        if (!b->used && b->size > best) best = b->size;
+    uint32_t best = largest_locked();
     spin_unlock_irq(&g_lock, f);
     return best;
 }

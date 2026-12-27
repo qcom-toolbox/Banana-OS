@@ -21,6 +21,9 @@ port_fetch grep 3.11 1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a9512
     https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz
 port_configure --disable-nls --enable-perl-regexp --prefix=/usr --bindir=/bin
 port_make
+# (egrep, fgrep: the commands of before POSIX, which scripts still call)
+printf '#!/bin/sh\nexec grep -E "$@"\n' > egrep
+printf '#!/bin/sh\nexec grep -F "$@"\n' > fgrep
 port_package "$OUT" name=grep "title=GNU grep" version=$PORT_VER type=console \
-    "description=Searches files for lines that match a pattern (/bin/grep)" \
-    "author=Free Software Foundation" "category=Developer Tools" bin=grep -- src/grep "LICENCE.pcre2=$PORT_DIR/src/pcre2-10.45/LICENCE.md"
+    "description=Searches files for lines that match a pattern (/bin/grep, egrep, fgrep)" \
+    "author=Free Software Foundation" "category=Developer Tools" bin=grep,egrep,fgrep -- src/grep egrep fgrep "LICENCE.pcre2=$PORT_DIR/src/pcre2-10.45/LICENCE.md"

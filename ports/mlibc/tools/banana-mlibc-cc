@@ -28,7 +28,7 @@ program's libc.so, or a static one's own C library (dlopen).
 
 MLIBC is mlibc's sysroot (default: ../sysroot next to this tool, as in the
 released SDK, or ../build/sysroot, what ports/mlibc/build.sh makes). Environment as banana-cc's:
-LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_LD (default ld),
+LIBRARY_PATH, BANANA_CC_GCC (default gcc), BANANA_CC_GXX (default g++, for C++), BANANA_CC_LD (default ld),
 BANANA_CC_VERBOSE=1 prints the commands. banana-mlibc-configure runs a
 configure script with it.
 
@@ -88,9 +88,15 @@ PRE = AFLAGS + ["-ffreestanding", "-fpie", "-nostdinc", "-fno-asynchronous-unwin
                 "-D__BANANA_OS__"]
 POST = ["-fno-stack-protector", "-isystem", os.path.join(SYSROOT, "include"),
         "-isystem", gcc_out(["-print-file-name=include"]), "-mno-red-zone"]
+# (the kernel gives a program that asks for nothing 1 MB of stack: 8 MB, as this
+# software has elsewhere and as Banana OS's own gcc asks for. Only the pages it
+# touches are ever used; a -z stack-size of the program's own comes later)
+STACK = ["-z", "stack-size=8388608"]
 NATIVE = gcc_out(["-dumpmachine"]).endswith("-banana")
 if NATIVE:
-    PRE += ["-D__linux__=1", "-D__gnu_linux__=1"]
+    PRE += ["-D__linux__=1", "-D__linux=1", "-D__gnu_linux__=1"]
+    if not any(a == "-ansi" or a.startswith("-std=") and "gnu" not in a for a in sys.argv[1:]):
+        PRE += ["-Dlinux=1", "-Dunix=1"]
 if CXX and NATIVE:
     # (in its own folder on Banana OS, in the cross compiler's prefix)
     _v, _t = gcc_out(["-dumpversion"]), gcc_out(["-dumpmachine"])
@@ -137,8 +143,9 @@ def grouped(own, libs):
 def main():
     args = sys.argv[1:]
     info = ("--version", "--help", "-dumpversion", "-dumpfullversion", "-dumpmachine")
-    if (len(args) == 1 and (args[0] in ("-v", "-###") or args[0] in info or args[0].startswith("-print-"))) or \
-       (any(a in info or a.startswith("-print-") for a in args) and not any(a.endswith(SOURCE) for a in args)):
+    asks = ("-print-", "--print-")
+    if (len(args) == 1 and (args[0] in ("-v", "-###") or args[0] in info or args[0].startswith(asks))) or \
+       (any(a in info or a.startswith(asks) for a in args) and not any(a.endswith(SOURCE) for a in args)):
         os.execvp(GCC, [GCC] + AFLAGS + args)
     if not args:
         die("no input files")
@@ -229,8 +236,8 @@ def main():
             if not os.path.exists(os.path.join(dyn, "libc.so")):
                 die("mlibc's libc.so is not built in %s (ports/mlibc/build.sh)" % dyn)
             cmd = [LD] + emul + ["-nostdlib", "-pie", "-dynamic-linker", "/lib/ld-banana.so", "--eh-frame-hdr",
-                                 "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu",
-                                 "-e", "_start", "-o", out] + (["--export-dynamic"] if export else []) + \
+                                 "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu"] + STACK + \
+                                ["-e", "_start", "-o", out] + (["--export-dynamic"] if export else []) + \
                 ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")]
             group = [os.path.join(lib, "libbanana.a")]
             if CXX:
@@ -240,7 +247,7 @@ def main():
             cmd += grouped(ldargs + extra, group + ["-rpath-link", dyn, os.path.join(dyn, "libc.so"), libgcc])
             sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
-                             "-z", "noexecstack",
+                             "-z", "noexecstack"] + STACK + [
                              "-z", "norelro", "-z", "max-page-size=4096", "-z", "noseparate-code",
                              "--hash-style=sysv", "-e", "_banana_start",
                              "--allow-multiple-definition", "-o", out]

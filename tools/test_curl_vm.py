@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""curl and wget in ring 3 (apps/netget, http_save), in QEMU, against this
+"""curl and wget (ports/curl, ports/wget), in QEMU, against this
 machine's own web server (httpd on 127.0.0.1:8080):
-  - /bin/curl and /bin/wget are netget's (no longer the kernel's kcmd);
+  - /bin/curl and /bin/wget are those ports' programs;
   - curl: a page to the terminal, -o a file (whole, as the user), -I the
     headers, a pipe (binary is fine there), -f on a 404 (exit 22), a
     refused port (exit 7), binary to a terminal refused;
   - wget: the file by its name, then name.1 (never over another); a 404:
-    exit 8 and no file left;
+    exit 8 and no file left; -c goes on with a file cut short;
+  - HTTPS with a server of this script that speaks TLS 1.2 and nothing newer:
+    refused without its certificate (curl: exit 60, wget: 5), taken with it;
   - numbers: the time a 6 MB file takes with curl -o and with wget (run
     with --iso of an older build for the kernel's own curl and wget)."""
-import argparse, http.server, re, subprocess, sys, threading, time
+import argparse, http.server, re, ssl, subprocess, sys, threading, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -18,7 +20,7 @@ ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--smp', default='2')
 a = ap.parse_args()
-out = root / 'build/logs/netget'
+out = root / 'build/logs/curl'
 out.mkdir(parents=True, exist_ok=True)
 
 tries = {}
@@ -44,6 +46,31 @@ srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
 srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 HOST = f'http://10.0.2.2:{srv.server_port}'
+
+
+class Old(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = f'tls {self.connection.version()}'.encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a): pass
+
+
+subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=10.0.2.2',
+                '-addext', 'subjectAltName=IP:10.0.2.2', '-keyout', str(out / 'key.pem'), '-out', str(out / 'cert.pem')],
+               check=True, stderr=subprocess.DEVNULL)
+tls = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Old)
+tls.daemon_threads = True
+tls.handle_error = lambda *_: None               # (a client that refuses its certificate)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(out / 'cert.pem', out / 'key.pem')
+ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+tls.socket = ctx.wrap_socket(tls.socket, server_side=True, do_handshake_on_connect=False)
+threading.Thread(target=tls.serve_forever, daemon=True).start()
+TLS = f'https://10.0.2.2:{tls.server_port}/x'
 US = '${EPOCHREALTIME/./}'
 U = 'http://127.0.0.1:8080'
 D = '/home/banana/ng'
@@ -65,6 +92,12 @@ cmds = [
     f'wget -q {U}/big.bin; ls {D} | grep -c "^big.bin" | sed "s/^/w-files /"',
     f'cmp -s /var/www/big.bin {D}/big.bin.1 && echo w-same',
     f'wget -q {U}/nope; echo "w404-rc $?"; ls {D}/nope 2>/dev/null | wc -l | sed "s/^/w404-file /"',
+    f'cp /var/www/big.bin {D}/cut.bin; doas cp /var/www/big.bin /var/www/cut.bin; truncate -s 1000000 {D}/cut.bin; wget -q -c {U}/cut.bin; cmp /var/www/big.bin {D}/cut.bin && echo cut-same',
+    # TLS 1.2 only, with a certificate nobody signed
+    f'curl -sk {TLS} | sed "s/^/no-check /"; echo; curl -s {TLS}; echo "unknown-rc $?"',
+    f'echo | openssl s_client -connect {TLS[8:-2]} 2>/dev/null | openssl x509 > {D}/ca.pem; curl -s --cacert {D}/ca.pem {TLS} | sed "s/^/checked /"; echo',
+    f'wget -q -O - --ca-certificate={D}/ca.pem {TLS} | sed "s/^/wget-checked /"; echo; wget -q -O - {TLS}; echo "wget-unknown-rc $?"',
+    'curl --version | head -3; wget --version | head -1',
     # a server this script plays: 503 twice and then the page; no answer at all
     f'curl -fsSL --retry 4 --retry-delay 1 --retry-all-errors --connect-timeout 30 -o{D}/r.txt {HOST}/busy; echo "retry-rc $? $(cat {D}/r.txt)"',
     f'curl -s --retry 1 --retry-delay 1 -o {D}/r2.txt {HOST}/busy2; echo "retry2-rc $? $(cat {D}/r2.txt)"',
@@ -80,7 +113,7 @@ text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(errors='replace')).re
 
 def has(rx): return re.search(rx, text) is not None
 checks = [
-    ('/bin/curl and /bin/wget are netget\'s', has(r'bin .*/bin/curl.*netget') and has(r'bin .*/bin/wget.*netget')),
+    ('/bin/curl and /bin/wget are the ports\'', has(r'bin .*/bin/curl -> /apps/curl/') and has(r'bin .*/bin/wget -> /apps/wget/')),
     ('curl: a page to the terminal', 'hello-netget' in text),
     ('curl -o: the whole file, as the user', 'c-same' in text and has(r'c-uid 1000\n')),
     ('curl -I: the headers', has(r'head HTTP/1\.[01] 200')),
@@ -90,6 +123,10 @@ checks = [
     ('curl: binary to a terminal refused', has(r'bin-warn 1\n')),
     ('wget: by its name, then name.1', has(r'w-files 2\n') and 'w-same' in text),
     ('wget on a 404: exit 8, no file', has(r'w404-rc 8\n') and has(r'w404-file 0\n')),
+    ('wget -c: the rest of a file', 'cut-same\n' in text),
+    ('TLS 1.2 only: curl -k', has(r'no-check tls TLSv1\.2')),
+    ('a certificate nobody signed: curl 60, wget 5', has(r'unknown-rc 60\n') and has(r'wget-unknown-rc 5\n')),
+    ('given its certificate, both take it', has(r'\nchecked tls TLSv1\.2') and has(r'wget-checked tls TLSv1\.2')),
     ('curl --retry: again until it works, one answer in the file', has(r'retry-rc 0 here-now\n') and tries.get('/busy') == 3),
     ('curl --retry without -f: the 503 page is not left in the file', has(r'retry2-rc 0 here-now\n') and tries.get('/busy2') == 2),
     ('curl --retry-connrefused: two more tries, then exit 7', has(r'refused-again-rc 7 1\n')),

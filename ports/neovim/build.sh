@@ -62,16 +62,38 @@ for d in libuv luv lua_compat53 unibilium utf8proc treesitter treesitter_c trees
 done
 DEPS_OPTS="-DUSE_BUNDLED_LUAJIT=OFF -DUSE_BUNDLED_LUA=ON -DDEPS_IGNORE_SHA=ON -DCMAKE_BUILD_TYPE=Release $URLS"
 
+# Patch libuv after CMake extracts it, including on a fresh build.
+python3 - "$SRC/cmake.deps/cmake/BuildLibuv.cmake" "$PORT_DIR/patch_libuv.py" <<'PY'
+from pathlib import Path
+import re, sys
+p = Path(sys.argv[1])
+s = p.read_text()
+MARK = "\n  # Banana OS libuv compatibility\n  PATCH_COMMAND python3 "
+# (sources that were moved or copied: the path of before goes)
+n = re.sub(re.escape(MARK) + '"[^"\n]*" <SOURCE_DIR>', "", s)
+n = n.replace("ExternalProject_Add(libuv", "ExternalProject_Add(libuv" + MARK + '"' + sys.argv[2] + '" <SOURCE_DIR>', 1)
+if n != s:
+    p.write_text(n)
+PY
+
 # ── for the build machine: nlua0 (and a Lua to run it); nvim itself, which
 # makes :help's tags ─────────────────────────────────────────────────────
 H=$PORT_DIR/build/host
 NLUA0=$H/nvim/lib/libnlua0.so
 NVIM_HOST=$H/nvim/bin/nvim
+# (on Banana OS they are made as for Linux, like the rest: libuv and
+# tree-sitter do not know its name)
+HOST_OPTS=
+case $(gcc -dumpmachine) in *-banana)
+    mkdir -p "$H"
+    printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\nset(CMAKE_CROSSCOMPILING FALSE)\nset(CMAKE_C_FLAGS_INIT -D__linux__=1)\n' > "$H/banana.cmake"
+    HOST_OPTS=-DCMAKE_TOOLCHAIN_FILE=$H/banana.cmake ;;
+esac
 if [ ! -f "$NLUA0" ] || [ ! -x "$NVIM_HOST" ]; then
-    cmake -S "$SRC/cmake.deps" -B "$H/deps" -G "Unix Makefiles" $DEPS_OPTS -DUSE_BUNDLED_TS_PARSERS=OFF >"$PORT_DIR/build/host-deps.log" 2>&1 \
+    cmake -S "$SRC/cmake.deps" -B "$H/deps" -G "Unix Makefiles" $DEPS_OPTS $HOST_OPTS -DUSE_BUNDLED_TS_PARSERS=OFF >"$PORT_DIR/build/host-deps.log" 2>&1 \
         && make -C "$H/deps" -j"$JOBS" >>"$PORT_DIR/build/host-deps.log" 2>&1 || { tail -30 "$PORT_DIR/build/host-deps.log"; exit 1; }
     cmake -S "$SRC" -B "$H/nvim" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DDEPS_PREFIX="$H/deps/usr" -DPREFER_LUA=ON \
-        -DLUA_PRG="$H/deps/usr/bin/lua" -DENABLE_LIBINTL=OFF >"$PORT_DIR/build/host-nvim.log" 2>&1 \
+        -DLUA_PRG="$H/deps/usr/bin/lua" -DENABLE_LIBINTL=OFF $HOST_OPTS >"$PORT_DIR/build/host-nvim.log" 2>&1 \
         && make -C "$H/nvim" -j"$JOBS" nlua0 nvim_bin >>"$PORT_DIR/build/host-nvim.log" 2>&1 || { tail -30 "$PORT_DIR/build/host-nvim.log"; exit 1; }
 fi
 [ -f "$NLUA0" ] || { echo "neovim: no nlua0 for the build machine"; exit 1; }
@@ -113,19 +135,6 @@ if ! grep -q BANANA_PARSERS "$f"; then
     printf '\n# Banana OS: the tree-sitter parsers, linked in (ports/neovim/build.sh); nlua0 is\n# the build machine'"'"'s (NLUA0_HOST_PRG), not made for Banana OS\nif(BANANA_PARSERS)\n  target_link_libraries(nvim_bin PRIVATE ${BANANA_PARSERS})\n  set_target_properties(nlua0 PROPERTIES EXCLUDE_FROM_ALL TRUE)\nendif()\n' >> "$f"
 fi
 
-# Patch libuv after CMake extracts it, including on a fresh build.
-python3 - "$SRC/cmake.deps/cmake/BuildLibuv.cmake" "$PORT_DIR/patch_libuv.py" <<'PY'
-from pathlib import Path
-import re, sys
-p = Path(sys.argv[1])
-s = p.read_text()
-MARK = "\n  # Banana OS libuv compatibility\n  PATCH_COMMAND python3 "
-# (sources that were moved or copied: the path of before goes)
-n = re.sub(re.escape(MARK) + '"[^"\n]*" <SOURCE_DIR>', "", s)
-n = n.replace("ExternalProject_Add(libuv", "ExternalProject_Add(libuv" + MARK + '"' + sys.argv[2] + '" <SOURCE_DIR>', 1)
-if n != s:
-    p.write_text(n)
-PY
 # A previous build may already have extracted libuv before this patch existed.
 if [ -f "$PORT_DIR/build/target/deps/build/src/libuv/src/unix/linux.c" ]; then
     python3 "$PORT_DIR/patch_libuv.py" "$PORT_DIR/build/target/deps/build/src/libuv"

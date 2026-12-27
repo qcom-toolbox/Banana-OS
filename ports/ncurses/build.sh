@@ -21,12 +21,18 @@ port_make libs
 port_make -C progs
 
 # the terminals' descriptions, compiled by the build machine's tic
-# (ncurses 6's format either way) from this version's source
-rm -rf terminfo terminfo.zip
-mkdir terminfo
-tic -x -o terminfo -e xterm-256color,xterm,xterm-color,xterm-16color,linux,vt100,vt102,vt220,screen,screen-256color,tmux,tmux-256color,dumb,ansi,rxvt,rxvt-unicode,putty,cons25 \
-    "$SRC/misc/terminfo.src" 2>/dev/null
-[ -f terminfo/x/xterm-256color ] || { echo "ncurses: tic made no xterm-256color"; exit 1; }
+# (ncurses 6's format either way) from this version's source: all of them -
+# this version's own tic does not pick some out - and the usual ones kept
+rm -rf terminfo terminfo.all terminfo.zip
+mkdir terminfo terminfo.all
+tic -x -o terminfo.all "$SRC/misc/terminfo.src" 2>tic.log || { cat tic.log; exit 1; }
+for t in ansi ansi80x25 ansis cons25 dumb linux nxterm putty rxvt rxvt-color screen screen-256color \
+         tmux tmux-256color vt100 vt100-am vt102 vt200 vt220 xterm xterm-16color xterm-256color xterm-color; do
+    d=$(printf %.1s "$t")
+    mkdir -p "terminfo/$d"
+    cp -L "terminfo.all/$d/$t" "terminfo/$d/$t"
+done
+rm -rf terminfo.all
 python3 -c "
 import os, sys, zipfile
 z = zipfile.ZipFile('terminfo.zip', 'w', zipfile.ZIP_DEFLATED)

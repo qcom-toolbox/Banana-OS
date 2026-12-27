@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifdef __x86_64__
 #include "kshm.h"
+#include "ubuf.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
@@ -128,7 +129,7 @@ int kshm_resize(kshm_t* s, uint64_t size) {
     if (!np) return -12;
     uint32_t got = 0;
     for (; got < add; got++) {
-        void* pg = upage_alloc();
+        void* pg = upage_alloc_fixed();
         if (!pg) break;
         memset(pg, 0, 4096);
         np[got] = (uint64_t)(uintptr_t)pg;
@@ -167,7 +168,7 @@ int kshm_resize(kshm_t* s, uint64_t size) {
     return rc;
 }
 
-static long copy(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int wr) {
+static long copy_part(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int wr) {
     uintptr_t fl = spin_lock_irq(&s->lock);
     if (pos >= s->size) { spin_unlock_irq(&s->lock, fl); return 0; }
     if (n > s->size - pos) n = (unsigned long)(s->size - pos);
@@ -182,6 +183,26 @@ static long copy(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int wr) {
         done += chunk;
     }
     spin_unlock_irq(&s->lock, fl);
+    return (long)done;
+}
+
+/* (a program's buffer: a page at a time through the kernel's memory, kernel/ubuf.h) */
+static long copy(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int wr) {
+    if (!n || !ubuf_is(buf)) return copy_part(s, pos, buf, n, wr);
+    uint32_t room = n < 4096 ? (uint32_t)n : 4096;
+    uint8_t* k = ubuf_alloc(&room, 1);
+    if (!k) return -12;
+    unsigned long done = 0;
+    while (done < n) {
+        uint32_t m = n - done < room ? (uint32_t)(n - done) : room;
+        if (wr) memcpy(k, (const uint8_t*)buf + done, m);
+        long r = copy_part(s, pos + done, k, m, wr);
+        if (r <= 0) break;
+        if (!wr) memcpy((uint8_t*)buf + done, k, (size_t)r);
+        done += (unsigned long)r;
+        if ((uint32_t)r < m) break;
+    }
+    kfree(k);
     return (long)done;
 }
 

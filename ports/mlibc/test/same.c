@@ -182,11 +182,21 @@ static void do_scanf(void) {
 
 /* ── printf ── */
 static void do_printf(void) {
-	static const char *const FI[] = { "%d", "%5d|", "%-5d|", "%05d", "%+d", "% d", "%.3d", "%8.3d|", "%-8.3d|", "%x", "%#x", "%X", "%#X", "%o", "%#o", "%u", "%08x", "%#010x", "%.0d|", "%+.2d", "%'d", "%hhd", "%hd", "%+5d|", "%-+5d|", "%0-5d|" };
+	static const char *const FI[] = { "%d", "%5d|", "%-5d|", "%05d", "%+d", "% d", "%.3d", "%8.3d|", "%-8.3d|", "%x", "%#x", "%X", "%#X", "%o", "%#o", "%u", "%08x", "%#010x", "%.0d|", "%+.2d", "%'d", "%hhd", "%hd", "%+5d|", "%-+5d|", "%0-5d|",
+		"%#d", "%#8d|", "%#u", "%#10x|", "%-#10X|", "%#.5x", "%#12.5x|", "%#.0o|", "%#8o|", "%#08o", "%#.4o", "%b", "%#b", "%#40b|", "%+x", "% o", "%Q", "%" };
 	static const int VI[] = { 0, 1, -1, 42, 255, -255, 123456, INT_MAX, INT_MIN };
 	for (size_t f = 0; f < sizeof(FI) / sizeof(*FI); f++) {
 		printf("printf %%%s:", FI[f] + 1);
 		for (size_t i = 0; i < sizeof(VI) / sizeof(*VI); i++) { putchar(' '); printf(FI[f], VI[i]); }
+		putchar('\n');
+	}
+	{	/* flags and precisions that mean nothing for these: no harm; a format cut short: -1 */
+		static const char *const FS[] = { "%010s|", "%-010s|", "%#s|", "%#10.2s|", "%5s|", "%hs|", "%10p|", "%-10p|", "%#p|" };
+		static const char *const FC[] = { "%05c|", "%#c|", "%.3c|", "%-5c|", "%5lc|", "%-5lc|", "%hc|" };
+		static const char *const FB[] = { "a%", "a%-", "a%5", "a%.", "a%l", "a%hh", "a%*", "a%.*" };
+		for (size_t f = 0; f < sizeof(FS) / sizeof(*FS); f++) { printf(FS[f], strchr(FS[f], 'p') ? (const char *)0x1234 : "abc"); putchar(' '); }
+		for (size_t f = 0; f < sizeof(FC) / sizeof(*FC); f++) { printf(FC[f], 'x'); putchar(' '); }
+		for (size_t f = 0; f < sizeof(FB) / sizeof(*FB); f++) { char b[64]; printf("%d ", snprintf(b, sizeof(b), FB[f], 3, 3)); }
 		putchar('\n');
 	}
 	static const char *const FD[] = { "%f", "%.0f", "%.1f", "%.2f", "%10.3f|", "%-10.2f|", "%010.2f", "%+.1f", "% .1f", "%e", "%.0e", "%.3E", "%g", "%.3g", "%.10g", "%G", "%.17g", "%.15g", "%a", "%.2a", "%A", "%#.0f", "%12e|", "%.20f", "%5.1f|" };
@@ -341,9 +351,12 @@ static void do_patterns(void) {
 		printf("fnmatch %zu: %d %d %d %d\n", i, !fnmatch(F[i][0], F[i][1], 0), !fnmatch(F[i][0], F[i][1], FNM_PATHNAME), !fnmatch(F[i][0], F[i][1], FNM_PERIOD), !fnmatch(F[i][0], F[i][1], FNM_CASEFOLD));
 	static const struct { const char *re, *s; int fl; } R[] = {
 		{ "a.c", "xabcx", REG_EXTENDED }, { "^(a|b)+$", "abab", REG_EXTENDED }, { "([0-9]+)-([0-9]+)", "tel 12-345", REG_EXTENDED }, { "\\(a\\)\\1", "baa", 0 }, { "a{2,3}", "caaaa", REG_EXTENDED }, { "a\\{2\\}", "aaa", 0 },
-		{ "HELLO", "say hello", REG_EXTENDED | REG_ICASE }, { "x*", "aaa", REG_EXTENDED }, { "[[:space:]]+", "a \tb", REG_EXTENDED }, { "^b", "a\nb", REG_EXTENDED | REG_NEWLINE }, { "(a)|(b)", "b", REG_EXTENDED }, { "foo$", "foobar", 0 }, { "[^a-z]", "abc9", 0 }, { "a+", "a+", 0 }, { "\\.", "a.b", 0 }, { "\xc3\xa9.", "t\xc3\xa9t", REG_EXTENDED }, { ".", "\xc3\xa9", REG_EXTENDED } };
+		{ "HELLO", "say hello", REG_EXTENDED | REG_ICASE }, { "x*", "aaa", REG_EXTENDED }, { "[[:space:]]+", "a \tb", REG_EXTENDED }, { "^b", "a\nb", REG_EXTENDED | REG_NEWLINE }, { "(a)|(b)", "b", REG_EXTENDED }, { "foo$", "foobar", 0 }, { "[^a-z]", "abc9", 0 }, { "a+", "a+", 0 }, { "\\.", "a.b", 0 }, { "\xc3\xa9.", "t\xc3\xa9t", REG_EXTENDED }, { ".", "\xc3\xa9", REG_EXTENDED },
+		/* (from here in the C locale, as file does: bytes that are no UTF-8) */
+		{ "ab", "x\x8a\xffyab", REG_EXTENDED }, { "ab$", "\xe2\x82yab", 0 }, { "^[=.<>|!^\x8a]{3}", "=\x8a.x", REG_EXTENDED }, { "a\x8a+", "ba\x8a\x8a\xc3\xa9", REG_EXTENDED }, { "[^a]b", "ab\x90" "b", REG_EXTENDED } };
 	for (size_t i = 0; i < sizeof(R) / sizeof(*R); i++) {
 		regex_t r; regmatch_t m[4];
+		if (i == 17) setlocale(LC_ALL, "C");
 		int c = regcomp(&r, R[i].re, R[i].fl);
 		if (c) { printf("regex %zu: not compiled\n", i); continue; }
 		int x = regexec(&r, R[i].s, 4, m, 0);
@@ -351,6 +364,7 @@ static void do_patterns(void) {
 		for (int k = 0; !x && k < 3; k++) printf(" %d-%d", (int)m[k].rm_so, (int)m[k].rm_eo);
 		putchar('\n'); regfree(&r);
 	}
+	setlocale(LC_ALL, "");
 	regex_t r;
 	printf("regex bad: %d %d %d\n", regcomp(&r, "(", REG_EXTENDED) != 0, regcomp(&r, "[a", REG_EXTENDED) != 0, regcomp(&r, "a{2,1}", REG_EXTENDED) != 0);
 }
@@ -475,6 +489,13 @@ static void do_files(void) {
 	char t[] = "tmpXXXXXX"; int fd = mkstemp(t); struct stat st; fstat(fd, &st);
 	printf("files mkstemp: %d %o %d", fd >= 0, st.st_mode & 0777, (int)strlen(t)); close(fd); unlink(t);
 	char u[] = "dXXXXXX", bad[] = "badXXX"; printf(" %d", mkdtemp(u) != NULL); printf(" %d", rmdir(u)); errno = 0; printf(" %d", mkstemp(bad)); printf(" %d\n", errno == EINVAL);
+	/* (a stream opened again keeps its number: what is started then writes to it as descriptor 1) */
+	FILE *a = fopen("/tmp/same.re1", "w"); int was = a ? fileno(a) : -1; a = freopen("/tmp/same.re2", "w+", a);
+	printf("files freopen: %d", a && fileno(a) == was); if (a) fclose(a);
+	fflush(stdout); pid_t kid = fork();
+	if (!kid) { if (!freopen("/tmp/same.re1", "w", stdout)) _exit(9); printf("one "); fflush(stdout); int k = dup(1); if (k < 0 || write(k, "two ", 4) != 4) _exit(8); system("echo three"); _exit(fileno(stdout) == 1 ? 7 : 6); }
+	int ks = 0; waitpid(kid, &ks, 0); printf(" %d", WIFEXITED(ks) ? WEXITSTATUS(ks) : -1); char got[64] = ""; a = fopen("/tmp/same.re1", "r"); if (a && fgets(got, sizeof(got), a)) printf(" %s", got); else putchar('\n'); if (a) fclose(a);
+	unlink("/tmp/same.re1"); unlink("/tmp/same.re2");
 	f = tmpfile(); printf("files tmpfile: %d %d\n", f != NULL, fputs("x", f) >= 0); fclose(f);
 	mkdir("d", 0755); mkdir("d/e", 0700); close(open("d/e/x1.c", O_CREAT | O_WRONLY, 0644)); close(open("d/e/x2.c", O_CREAT | O_WRONLY, 0600)); close(open("d/y.h", O_CREAT | O_WRONLY, 0644)); symlink("e/x1.c", "d/link");
 	static const char *const G[] = { "d/*", "d/*/x?.c", "d/[!y]*", "none*", "d/{e,y.h}", "*/e/", "d/\\*", "~none", "d/.*", "{none,d/y}*", "d/{y.h,{e,none}}", "{}", "d/{e", "{a,b}", "d/{,y.h}" };
@@ -1158,9 +1179,73 @@ static void do_threads(void) {
 	if (ms >= 4000) fprintf(stderr, "(%ld ms)\n", ms);
 }
 
+/* a pipe's data moved without the program seeing it (GNU grep's input, when its
+ * output is /dev/null) */
+static void spl(const char *what, int in, off_t *io, int out, off_t *oo, size_t n, unsigned f) {
+	errno = 0;
+	ssize_t r = splice(in, io, out, oo, n, f);
+	printf("%s %zd %d\n", what, r, r < 0 ? errno : 0);
+}
+static void do_splice(void) {
+	int a[2], b[2];
+	char buf[64] = "";
+	char name[] = "/tmp/same-splXXXXXX";
+	int file = mkstemp(name), nul = open("/dev/null", O_WRONLY);
+	unlink(name);
+	if (pipe(a) || pipe(b) || file < 0 || nul < 0) { printf("no pipes\n"); return; }
+	if (write(a[1], "0123456789", 10) != 10 || pwrite(file, "abcdefgh", 8, 0) != 8) return;
+	spl("pipe to pipe", a[0], NULL, b[1], NULL, 4, 0);
+	printf("got %zd %.4s\n", read(b[0], buf, sizeof(buf)), buf);
+	spl("pipe to null", a[0], NULL, nul, NULL, 100, SPLICE_F_MOVE);
+	spl("empty", a[0], NULL, nul, NULL, 100, SPLICE_F_NONBLOCK);
+	spl("nothing asked", a[0], NULL, nul, NULL, 0, 0);
+	off_t o = 3;
+	spl("file to pipe", file, &o, b[1], NULL, 100, 0);
+	printf("offset %d, the file's own %d\n", (int)o, (int)lseek(file, 0, SEEK_CUR));
+	printf("got %zd %.5s\n", read(b[0], buf, sizeof(buf)), buf);
+	spl("file, at its end", file, &o, b[1], NULL, 100, 0);
+	if (write(a[1], "XY", 2) != 2) return;
+	o = 1;
+	spl("pipe to file", a[0], NULL, file, &o, 100, 0);
+	printf("offset %d file %zd %.8s\n", (int)o, pread(file, buf, sizeof(buf), 0), buf);
+	spl("no pipe", file, NULL, nul, NULL, 1, 0);
+	o = 0;
+	spl("a pipe's offset", a[0], &o, nul, NULL, 1, 0);
+	spl("not open", 99, NULL, a[1], NULL, 1, 0);
+	close(a[1]);
+	spl("the end", a[0], NULL, nul, NULL, 100, 0);
+	close(a[0]); close(b[0]); close(b[1]); close(file); close(nul);
+}
+
+/* getaddrinfo without the network: the addresses of a host given as one, or not at all */
+static void host(const char *node, const char *serv, int fam, int type, int flags) {
+	struct addrinfo h = { .ai_family = fam, .ai_socktype = type, .ai_flags = flags }, *r = NULL;
+	int e = getaddrinfo(node, serv, &h, &r);
+	printf("%s %s, family %d type %d flags %s%s%s%s:", node ? node : "-", serv ? serv : "-", fam == AF_INET6 ? 6 : 4, type,
+	       flags & AI_PASSIVE ? "p" : "", flags & AI_NUMERICHOST ? "h" : "", flags & AI_NUMERICSERV ? "s" : "", flags & AI_V4MAPPED ? "m" : "");
+	if (e) { puts(e == EAI_NONAME ? " no name" : e == EAI_FAMILY ? " family" : e == EAI_SERVICE ? " service" : " fails"); return; }
+	for (struct addrinfo *a = r; a; a = a->ai_next) {
+		char b[100] = "?", p[40] = "?";
+		getnameinfo(a->ai_addr, a->ai_addrlen, b, sizeof(b), p, sizeof(p), NI_NUMERICHOST | NI_NUMERICSERV);
+		printf(" %s port %s type %d", b, p, a->ai_socktype);
+	}
+	puts("");
+	freeaddrinfo(r);
+}
+static void do_hosts(void) {
+	for (int fam = 0; fam < 2; fam++)
+		for (int pas = 0; pas < 2; pas++) host(NULL, "54321", fam ? AF_INET6 : AF_INET, SOCK_STREAM, pas ? AI_PASSIVE : 0);
+	host("127.0.0.1", "80", AF_INET, SOCK_STREAM, 0);
+	host("127.0.0.1", "80", AF_INET, SOCK_DGRAM, AI_NUMERICHOST | AI_NUMERICSERV);
+	host("::1", "80", AF_INET6, SOCK_DGRAM, AI_NUMERICHOST);
+	host("abc", "80", AF_INET, SOCK_STREAM, AI_NUMERICHOST);
+	host("127.0.0.1", "abc", AF_INET, SOCK_STREAM, AI_NUMERICSERV);
+	host(NULL, NULL, AF_INET, SOCK_STREAM, 0);
+}
+
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(splice), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads), PART(hosts),
 };
 
 /* same [PART...]: these parts, or all */

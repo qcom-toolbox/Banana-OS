@@ -379,74 +379,108 @@ static int type_char(pty_t* t, uint8_t c) {
     return 1;
 }
 
+/* What programs read and write goes through a piece of the kernel's, a
+ * piece at a time: buf may be a program's, and the lock is not held while
+ * its memory is touched (kernel/ubuf.h). */
+#define PIECE 512
+
 long pty_master_write(pty_t* t, const uint8_t* buf, unsigned long n) {
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uint8_t k[PIECE];
     unsigned long i = 0;
-    for (; i < n; i++) if (!type_char(t, buf[i])) break;
-    spin_unlock_irq(&g_lock, fl);
+    while (i < n) {
+        uint32_t m = n - i < PIECE ? (uint32_t)(n - i) : PIECE, j = 0;
+        memcpy(k, buf + i, m);
+        uintptr_t fl = spin_lock_irq(&g_lock);
+        while (j < m && type_char(t, k[j])) j++;
+        spin_unlock_irq(&g_lock, fl);
+        i += j;
+        if (j < m) break;
+    }
     if (i) kfile_changed();
     return i ? (long)i : (n ? -11 : 0);
 }
 
 long pty_master_read(pty_t* t, uint8_t* buf, unsigned long n) {
-    uintptr_t fl = spin_lock_irq(&g_lock);
-    if (!t->out_len) {
-        int gone = t->slave_seen && !t->slaves;
+    uint8_t k[PIECE];
+    unsigned long done = 0;
+    do {
+        uint32_t take = n - done < PIECE ? (uint32_t)(n - done) : PIECE;
+        uintptr_t fl = spin_lock_irq(&g_lock);
+        if (!t->out_len) {
+            int gone = t->slave_seen && !t->slaves;
+            spin_unlock_irq(&g_lock, fl);
+            if (done) break;
+            return gone ? -5 : -11;                      /* (every program closed it: EIO, as Linux) */
+        }
+        if (take > t->out_len) take = t->out_len;
+        for (uint32_t i = 0; i < take; i++) k[i] = t->out[(t->out_head + i) % OUTQ];
+        t->out_head = (t->out_head + take) % OUTQ;
+        t->out_len -= take;
         spin_unlock_irq(&g_lock, fl);
-        return gone ? -5 : -11;                          /* (every program closed it: EIO, as Linux) */
-    }
-    uint32_t take = t->out_len < n ? t->out_len : (uint32_t)n;
-    for (uint32_t i = 0; i < take; i++) buf[i] = t->out[(t->out_head + i) % OUTQ];
-    t->out_head = (t->out_head + take) % OUTQ;
-    t->out_len -= take;
-    spin_unlock_irq(&g_lock, fl);
+        memcpy(buf + done, k, take);
+        done += take;
+    } while (done < n);
     kfile_changed();
-    return (long)take;
+    return (long)done;
 }
 
 long pty_slave_read(pty_t* t, uint8_t* buf, unsigned long n) {
-    uintptr_t fl = spin_lock_irq(&g_lock);
+    uint8_t k[PIECE];
+    unsigned long done = 0;
     long r;
-    if (t->tio.c_lflag & ICANON) {
-        if (!t->nrec) r = t->hung ? 0 : -11;
-        else {
-            uint32_t* len = &t->rec[t->rec_head];
-            if (!*len) {                                     /* ^D on an empty line: the end */
-                t->rec_head = (t->rec_head + 1) % RECS;
-                t->nrec--;
-                r = 0;
-            } else {
-                uint32_t take = *len < n ? *len : (uint32_t)n;
-                for (uint32_t i = 0; i < take; i++) buf[i] = t->in[(t->in_head + i) % INQ];
+    int line = -1;                                       /* (line editing: the line it reads, one a call) */
+    for (;;) {
+        uint32_t take = n - done < PIECE ? (uint32_t)(n - done) : PIECE;
+        int more = 0;
+        uintptr_t fl = spin_lock_irq(&g_lock);
+        if (t->tio.c_lflag & ICANON) {
+            if (!t->nrec || (done && line != (int)t->rec_head)) r = t->hung ? 0 : -11;
+            else {
+                uint32_t* len = &t->rec[t->rec_head];
+                line = (int)t->rec_head;
+                if (take > *len) take = *len;
+                for (uint32_t i = 0; i < take; i++) k[i] = t->in[(t->in_head + i) % INQ];
                 t->in_head = (t->in_head + take) % INQ;
                 t->in_len -= take;
                 *len -= take;
-                if (!*len) { t->rec_head = (t->rec_head + 1) % RECS; t->nrec--; }
+                more = *len != 0;
+                if (!more) { t->rec_head = (t->rec_head + 1) % RECS; t->nrec--; }   /* (none in it - ^D on an empty line: the end) */
                 r = (long)take;
             }
-        }
-    } else {
-        if (!t->in_len) r = t->hung ? 0 : -11;
+        } else if (!t->in_len) r = t->hung ? 0 : -11;
         else {
-            uint32_t take = t->in_len < n ? t->in_len : (uint32_t)n;
-            for (uint32_t i = 0; i < take; i++) buf[i] = t->in[(t->in_head + i) % INQ];
+            if (take > t->in_len) take = t->in_len;
+            for (uint32_t i = 0; i < take; i++) k[i] = t->in[(t->in_head + i) % INQ];
             t->in_head = (t->in_head + take) % INQ;
             t->in_len -= take;
+            more = t->in_len != 0;
             r = (long)take;
         }
+        spin_unlock_irq(&g_lock, fl);
+        if (r <= 0) break;
+        memcpy(buf + done, k, (size_t)r);
+        done += (unsigned long)r;
+        if (!more || done >= n) break;
     }
-    spin_unlock_irq(&g_lock, fl);
-    if (r > 0) kfile_changed();
-    return r;
+    if (!done) return r;
+    kfile_changed();
+    return (long)done;
 }
 
 long pty_slave_write(pty_t* t, const uint8_t* buf, unsigned long n) {
-    uintptr_t fl = spin_lock_irq(&g_lock);
-    if (t->hung) { spin_unlock_irq(&g_lock, fl); return -5; }
-    if (t->stopped) { spin_unlock_irq(&g_lock, fl); return -11; }
+    uint8_t k[PIECE];
     unsigned long i = 0;
-    for (; i < n; i++) if (!out_char(t, buf[i])) break;
-    spin_unlock_irq(&g_lock, fl);
+    do {
+        uint32_t m = n - i < PIECE ? (uint32_t)(n - i) : PIECE, j = 0;
+        memcpy(k, buf + i, m);
+        uintptr_t fl = spin_lock_irq(&g_lock);
+        int no = t->hung ? -5 : t->stopped ? -11 : 0;
+        while (!no && j < m && out_char(t, k[j])) j++;
+        spin_unlock_irq(&g_lock, fl);
+        if (no && !i) return no;
+        i += j;
+        if (no || j < m) break;
+    } while (i < n);
     if (i) kfile_changed();
     return i ? (long)i : (n ? -11 : 0);
 }

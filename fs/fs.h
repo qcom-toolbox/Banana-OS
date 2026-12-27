@@ -46,6 +46,7 @@ typedef struct {
     int32_t  sib;        /* next file in the same folder */
     uint32_t last_use;   /* timer_ms() it was last used (eviction takes the oldest first) */
     uint16_t pins;       /* its data is being used (fs_pin): never evicted */
+    uint16_t held;       /* ... and must not change or move meanwhile (fs_hold): who writes to it waits */
     uint16_t opens;      /* descriptors on it (fs_opened): its entry stays, its data may leave RAM */
     uint32_t mtime;      /* last change of its data, ctime: made (UTC, seconds since 1970; 0 = not known) */
     uint32_t ctime;
@@ -100,6 +101,7 @@ void fs_ls_long(const char* path);         /* ls -l style */
 
 /* file ops */
 int  fs_create(const char* path);          /* returns file index or -1 */
+int  fs_create_new(const char* path, int* there);   /* the same; *there: it was there already */
 int  fs_find_file(const char* path);       /* returns index or -1 */
 int  fs_same_file(int a, int b);           /* two indexes of one file (hard links); the boot core's to ask */
 /* the file, its content read in (a file on a mounted USB stick is read
@@ -218,6 +220,14 @@ int  fs_read(int idx, uint32_t off, void* buf, uint32_t len);
  * web server sending it) */
 void fs_pin(int idx);
 void fs_unpin(int idx);
+/* its copy in RAM (fs_file_info()->content) is used while the caller waits for
+ * something else - a program's memory: nobody writes to it until fs_unhold.
+ * -1: it cannot be read, -12: no memory for it - nothing to undo */
+int  fs_hold(int idx);
+void fs_unhold(int idx);
+/* the same for one of at least `from` bytes that is not in RAM and can be read in
+ * pieces (fs_read), without reading it in: 0; -1: not such a file, nothing to undo */
+int  fs_hold_on_disk(int idx, uint32_t from);
 /* a program has it open: its entry stays in the tables - also when the file is
  * deleted, as on Unix: it goes with the last fs_closed. Not its data: what a
  * program writes to a big file goes to the disk only (APPEND_STREAM_MIN) */
@@ -233,6 +243,9 @@ uint32_t fs_evictable_bytes(void);
 /* what else gives memory back when fs_trim does (kernel/app.c: programs'
  * shared code): fn(idle_ms) frees what was not used for that long */
 void fs_set_code_trim(uint32_t (*fn)(uint32_t idle_ms));
+/* and the disk's own cached blocks (fs/fsdisk.c): fn(need) lets some go when
+ * the heap has no block of need bytes */
+void fs_set_block_trim(uint32_t (*fn)(uint32_t need));
 
 /* ── mounts (fs/fat32.c) ─────────────────────────────────────────
  * Another filesystem's tree is mirrored under a directory: its folders
@@ -306,6 +319,8 @@ int  fs_write_at(int idx, uint32_t off, const void* data, uint32_t len);
 /* the same through a descriptor opened for writing: the right to write was
  * asked at its opening, the file's mode now does not matter */
 int  fs_write_opened(int idx, uint32_t off, const void* data, uint32_t len);
+/* at its end, wherever that is by then; *end: the new one */
+int  fs_append_opened(int idx, const void* data, uint32_t len, uint32_t* end);
 int  fs_truncate_opened(int idx, uint32_t size);
 /* the file cut to (or grown to, with zeros) size bytes: 0, or -1 */
 int  fs_truncate(int idx, uint32_t size);

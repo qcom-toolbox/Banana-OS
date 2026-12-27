@@ -230,7 +230,7 @@ typedef struct ap {
 #define AP_PARK    3              /* waiting (task_park): parked until woken */
 
 /* the shared counter in microseconds (32 bits: differences only) */
-static uint32_t now_us(void) { return (uint32_t)(timer_counter() / 1000u); }
+static uint32_t now_us(void) { return (uint32_t)(timer_counter_near() / 1000u); }
 #define AP_SLICE_MS 20            /* a core's turn when more tasks than cores want one */
 #define AP_HOME_MS  100           /* a thread the boot core may have work for (app_wants_home 1) goes home this often */
 #define AP_HOME_MAX_MS 1000       /* ... and any thread at least this often, even with nothing for it */
@@ -618,7 +618,7 @@ int task_parked(int pid) {
 
 /* the time since it got the CPU: its statistics and its virtual run time */
 static void account(task_t* t) {
-    uint64_t now = timer_counter();
+    uint64_t now = timer_counter_near();
     uint64_t d = now - t->run_start;
     t->run_start = now;
     if (t == &g_idle) return;
@@ -650,7 +650,7 @@ static void wake_expired(uint32_t now_ms) {
         if (t->state != TASK_SLEEPING) continue;
         if ((int32_t)(now_ms - t->sleep_until_tick) >= 0) {
             catch_up(t);
-            if (!tsc) tsc = timer_counter();
+            if (!tsc) tsc = timer_counter_near();
             t->ready_tsc = tsc;
             t->state = TASK_READY;
         } else {
@@ -698,7 +698,7 @@ static void after_switch(task_t* self) {
     fpu_restore(self->fpu);
     if (cpu_id() != 0) return;
     finish_switch();
-    self->run_start = timer_counter();
+    self->run_start = timer_counter_near();
     self->switched_in = self->run_start;
     /* every task has its own idea of which terminal it writes to */
     terminal_vt_set_active(self->vt);
@@ -773,7 +773,7 @@ uint64_t task_ctxt_switches(void) {
 static void switch_to(task_t* cur, task_t* nxt) {
     g_ctxt[0].n++;
     if (nxt->on_ap) sched_bug("run on the boot core while another core has it", nxt);
-    uint64_t now = timer_counter();
+    uint64_t now = timer_counter_near();
     int invol = g_involuntary;
     g_involuntary = 0;
     nxt->state = TASK_RUNNING;
@@ -820,7 +820,7 @@ static void task_trampoline(void) {
     /* a fresh task starts with clean FPU/SSE/AVX registers - nothing of
      * the task that ran before it (fninit alone left the SSE ones) */
     fpu_reset();
-    g_current->run_start = timer_counter();
+    g_current->run_start = timer_counter_near();
     g_current->switched_in = g_current->run_start;
     terminal_vt_set_active(g_current->vt);
     __asm__ volatile("sti");
@@ -868,7 +868,7 @@ void task_init(const char* main_task_name) {
     set_nice(t, nice_of(TASK_PRIO_HIGH));   /* the desktop and the main shell */
     t->pinned = 1;
     t->no_kpreempt = 1;                     /* (see task_kpreempt) */
-    t->run_start = timer_counter();
+    t->run_start = timer_counter_near();
     t->switched_in = t->run_start;
     t->stack_top = (uintptr_t)stack_bottom + 65536;
     t->cwd = g_boot_cwd;                    /* (where fs/fs.c put it before the tasks: $HOME) */
@@ -930,7 +930,7 @@ int task_create_stack(const char* name, void (*entry)(void), uint32_t stack_byte
     set_nice(t, t->nice_set ? g_current->nice : 0);
     t->switched_in = 0;
     t->longest_cyc = 0;
-    t->ready_tsc = timer_counter();
+    t->ready_tsc = timer_counter_near();
     t->lat_sum_cyc = t->lat_max_cyc = 0;
     t->lat_n = t->vcsw = t->icsw = t->kpreempts = 0;
     t->ap_vr = 0;
@@ -970,7 +970,7 @@ int task_create_stack(const char* name, void (*entry)(void), uint32_t stack_byte
 void task_yield(void) {
     task_t* cur = g_current;
     account(cur);
-    if (cur->state == TASK_RUNNING) { cur->state = TASK_READY; cur->ready_tsc = timer_counter(); }
+    if (cur->state == TASK_RUNNING) { cur->state = TASK_READY; cur->ready_tsc = timer_counter_near(); }
 
     task_t* nxt;
     for (;;) {
@@ -1040,6 +1040,12 @@ int task_crash_context(char name[TASK_NAME_MAX], uintptr_t* bottom, uintptr_t* t
     name[TASK_NAME_MAX-1]=0;
     *bottom=(uintptr_t)t->guard+GUARD_WORDS*sizeof(uintptr_t);
     *top=t->stack_top;
+#ifdef __x86_64__
+    /* (an app's: a system call or a fault of its runs on that stack) */
+    uintptr_t sp;
+    __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
+    if (t->rsp0 && sp < t->rsp0 && t->rsp0 - sp < (128u << 10)) { *bottom = sp; *top = t->rsp0; }
+#endif
     return (int)t->pid;
 }
 
@@ -1116,7 +1122,7 @@ uint64_t task_cpu_us(int pid) {
         task_t* t = &g_tasks[i];
         if ((int)t->pid != pid || t->state == TASK_UNUSED) continue;
         uint64_t us = t->life_cyc / per_us + t->away_life_ms * 1000ull + t->away_life_us + t->away_window_us;
-        if (t == g_current) return us + (timer_counter() - t->run_start) / per_us;
+        if (t == g_current) return us + (timer_counter_near() - t->run_start) / per_us;
         for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++) {
             if (g_ap[c].task != t) continue;
             uint32_t now = now_us(), since = g_ap[c].since_us;
@@ -1327,7 +1333,7 @@ int task_get_unice(int pid) {
 int task_should_yield(void) {
     task_t* t = g_current;
     if (!t || t == &g_idle) return 0;
-    uint64_t ran = timer_counter() - t->run_start;
+    uint64_t ran = timer_counter_near() - t->run_start;
     /* the slice: 16 ms shared by the tasks that want the processor, 2 to 8 ms each */
     uint32_t slice = 16u / (uint32_t)g_nr_ready;
     if (slice < 2) slice = 2;
@@ -1377,7 +1383,7 @@ int task_offload(void) {
          * after its slice, it goes into the queue if a waiting task has
          * had less processor time (else the busy threads stuck here would
          * share one core while the others share the rest) */
-        if (!q_waiting() || cur->here_cyc + (timer_counter() - cur->run_start) < (uint64_t)ap_slice(cur) * g_counter_per_ms) return 0;
+        if (!q_waiting() || cur->here_cyc + (timer_counter_near() - cur->run_start) < (uint64_t)ap_slice(cur) * g_counter_per_ms) return 0;
         if (!q_any_less(cur->ap_vr)) return 0;
     }
     /* (interrupts stay on, as in task_yield: the task switched to expects them) */
@@ -1542,7 +1548,7 @@ int task_smp_pause(void) {
     }
 }
 void task_smp_unpause(void) {
-    g_current->run_start=timer_counter();g_current->switched_in=g_current->run_start;
+    g_current->run_start=timer_counter_near();g_current->switched_in=g_current->run_start;
     g_sleep_pause=0;__sync_synchronize();
     for(int c=1;c<cpu_count();c++){g_sleep_parked[c]=0;smp_send_ipi(c,SMP_VEC_KICK);}
 }
@@ -1552,7 +1558,7 @@ static void ap_fault_landing(void) {
     finish_switch();
     fpu_reset();
     task_t* self = g_current;
-    self->run_start = timer_counter();
+    self->run_start = timer_counter_near();
     terminal_vt_set_active(self->vt);
     app_fault(self->fault_vec, self->fault_err, self->fault_ip, self->fault_addr);
     for (;;) task_yield();                  /* (app_fault does not return for an app) */

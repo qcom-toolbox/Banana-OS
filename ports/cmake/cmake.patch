@@ -1,0 +1,124 @@
+--- a/Modules/CMakeDetermineSystem.cmake
++++ b/Modules/CMakeDetermineSystem.cmake
+@@ -51,7 +51,7 @@
+         OUTPUT_STRIP_TRAILING_WHITESPACE
+         ERROR_QUIET)
+     endif()
+-    if(CMAKE_HOST_SYSTEM_NAME MATCHES "Linux|CYGWIN.*|MSYS.*|^GNU$|Android")
++    if(CMAKE_HOST_SYSTEM_NAME MATCHES "Linux|CYGWIN.*|MSYS.*|^GNU$|Android|^Banana$")
+       execute_process(COMMAND ${CMAKE_UNAME} -m
+         OUTPUT_VARIABLE CMAKE_HOST_SYSTEM_PROCESSOR
+         RESULT_VARIABLE val
+--- a/Modules/Platform/Banana-GNU-ASM.cmake
++++ b/Modules/Platform/Banana-GNU-ASM.cmake
+@@ -0,0 +1,2 @@
++include(Platform/Banana-GNU)
++__banana_compiler_gnu(ASM)
+--- a/Modules/Platform/Banana-GNU-C.cmake
++++ b/Modules/Platform/Banana-GNU-C.cmake
+@@ -0,0 +1,2 @@
++include(Platform/Banana-GNU)
++__banana_compiler_gnu(C)
+--- a/Modules/Platform/Banana-GNU-CXX.cmake
++++ b/Modules/Platform/Banana-GNU-CXX.cmake
+@@ -0,0 +1,2 @@
++include(Platform/Banana-GNU)
++__banana_compiler_gnu(CXX)
+--- a/Modules/Platform/Banana-GNU.cmake
++++ b/Modules/Platform/Banana-GNU.cmake
+@@ -0,0 +1,13 @@
++# Distributed under the OSI-approved BSD 3-Clause License.  See accompanying
++# file Copyright.txt or https://cmake.org/licensing for details.
++
++
++# This module is shared by multiple languages; use include blocker.
++include_guard()
++
++macro(__banana_compiler_gnu lang)
++  set(CMAKE_SHARED_LIBRARY_LINK_${lang}_FLAGS "-rdynamic")
++  set(CMAKE_${lang}_VERBOSE_LINK_FLAG "-Wl,-v")
++  set(CMAKE_${lang}_USING_LINKER_SYSTEM "")
++  set(CMAKE_${lang}_USING_LINKER_BFD "-fuse-ld=bfd")
++endmacro()
+--- a/Modules/Platform/Banana.cmake
++++ b/Modules/Platform/Banana.cmake
+@@ -0,0 +1,23 @@
++# Distributed under the OSI-approved BSD 3-Clause License.  See accompanying
++# file Copyright.txt or https://cmake.org/licensing for details.
++
++# Banana OS: ELF programs and shared libraries, GNU ld. dlopen, the math
++# functions and threads are in the C library.
++set(CMAKE_DL_LIBS "")
++set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG "-Wl,-rpath,")
++set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG_SEP ":")
++set(CMAKE_SHARED_LIBRARY_RPATH_ORIGIN_TOKEN "\$ORIGIN")
++set(CMAKE_SHARED_LIBRARY_RPATH_LINK_C_FLAG "-Wl,-rpath-link,")
++set(CMAKE_SHARED_LIBRARY_SONAME_C_FLAG "-Wl,-soname,")
++set(CMAKE_EXE_EXPORTS_C_FLAG "-Wl,--export-dynamic")
++set(CMAKE_PLATFORM_USES_PATH_WHEN_NO_SONAME 1)
++
++foreach(type SHARED_LIBRARY SHARED_MODULE EXE)
++  set(CMAKE_${type}_LINK_STATIC_C_FLAGS "-Wl,-Bstatic")
++  set(CMAKE_${type}_LINK_DYNAMIC_C_FLAGS "-Wl,-Bdynamic")
++endforeach()
++
++set(CMAKE_LINK_GROUP_USING_RESCAN "LINKER:--start-group" "LINKER:--end-group")
++set(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED TRUE)
++
++include(Platform/UnixPaths)
+--- a/Source/CMakeLists.txt
++++ b/Source/CMakeLists.txt
+@@ -1309,8 +1309,10 @@
+ 
+ 
+ # Build CMake executable
+-add_executable(cmake cmakemain.cxx cmcmd.cxx cmcmd.h)
+-target_link_libraries(cmake PRIVATE CMakeLib ManifestLib)
++# (Banana OS: ctest is this program under its other name, half the size of two)
++add_executable(cmake cmakemain.cxx cmcmd.cxx cmcmd.h ctest.cxx)
++target_link_libraries(cmake PRIVATE CTestLib CMakeLib ManifestLib)
++set_source_files_properties(ctest.cxx PROPERTIES COMPILE_DEFINITIONS main=ctest_main)
+ list(APPEND _tools cmake)
+ 
+ # Build CTest executable
+--- a/Source/cmakemain.cxx
++++ b/Source/cmakemain.cxx
+@@ -1125,8 +1125,13 @@
+ }
+ } // namespace
+ 
++int ctest_main(int argc, char const* const* argv);
++
+ int main(int ac, char const* const* av)
+ {
++  if (ac > 0 && cmSystemTools::GetFilenameName(av[0]) == "ctest") {
++    return ctest_main(ac, av);
++  }
+   cmSystemTools::EnsureStdPipes();
+ 
+   // Replace streambuf so we can output Unicode to console
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -2577,6 +2577,10 @@
+     // remove symlinks
+     exe = cmSystemTools::GetRealPath(exe);
+     exe_dir = cmSystemTools::GetFilenamePath(exe);
++    // (Banana OS: commands are links into the folder of the app they are of)
++    if (cmSystemTools::GetFilenameName(exe) == "app-x86_64") {
++      exe_dir = "/usr/bin";
++    }
+   } else {
+     // ???
+   }
+@@ -3761,6 +3765,11 @@
+     initialized = true;
+     systemName = uts_name.sysname;
+ 
++    // (uname says "Banana OS": a name without a space, for Modules/Platform)
++    if (systemName == "Banana OS") {
++      systemName = "Banana";
++    }
++
+     if (cmIsOff(systemName)) {
+       systemName = "UnknownOS";
+     }

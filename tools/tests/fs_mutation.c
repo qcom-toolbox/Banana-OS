@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdio.h>
 #include <stdlib.h>
+#include <ucontext.h>
 #include <string.h>
 extern char* u32_to_str(uint32_t,char*,int);
 #include "../../kernel/smp.h"
@@ -29,8 +30,13 @@ int* task_cwd_slot(void){return &cwds[0];}
 int task_in_folder(int d){return cwds[0]==d||cwds[1]==d;}
 void task_folder_gone(int d,int up){for(int i=0;i<2;i++)if(cwds[i]==d||cwds[i]==-2-d)cwds[i]=up<0?-1:-2-up;}
 const void** task_cred_slot(void){static const void* slot;return &slot;}
-void task_sleep_ms(uint32_t n){now+=n;}
-int task_current_pid(void){return 0;}
+/* two tasks taking turns: whoever sleeps lets the other run (the case "race") */
+static ucontext_t main_ctx,task_ctx[2];static int running_task,tasks_on,task_done[2],disk_waits,disk_made;
+void task_sleep_ms(uint32_t n){
+ now+=n;if(!tasks_on||task_done[!running_task])return;
+ int me=running_task;running_task=!me;swapcontext(&task_ctx[me],&task_ctx[!me]);
+}
+int task_current_pid(void){return running_task;}
 const char* hostname_get(void){return "test";}
 void klog(const char* fmt,...){(void)fmt;}
 void terminal_write(const char* s){(void)s;}
@@ -39,10 +45,10 @@ void terminal_write_color(const char* s,uint8_t a,uint8_t b){(void)s;(void)a;(vo
 void terminal_putchar(char c){(void)c;}
 static int disk_read_mock(int idx,uint8_t* p,uint32_t n){CHECK(idx==source&&n==sizeof(pattern));if(read_fail)return -1;memcpy(p,pattern,n);return 0;}
 static int clean_mock(int idx,uint32_t gen){(void)gen;return idx==source;}
-static int mount_create(void* c,uint32_t p,const char* name,int dir,uint32_t* node){(void)c;(void)p;(void)name;(void)dir;*node=1;return 0;}
-static int mount_read(void* c,uint32_t n,uint8_t* p,uint32_t len){(void)c;(void)n;if(read_fail)return -1;CHECK(len<=disk_size);memcpy(p,disk_bytes,len);return 0;}
+static int mount_create(void* c,uint32_t p,const char* name,int dir,uint32_t* node){(void)c;(void)p;(void)name;(void)dir;*node=1;disk_made++;for(int i=0;i<disk_waits;i++)task_sleep_ms(1);return 0;}
+static int mount_read(void* c,uint32_t n,uint8_t* p,uint32_t len){(void)c;(void)n;if(read_fail)return -1;for(int i=0;i<disk_waits;i++)task_sleep_ms(1);CHECK(len<=disk_size);memcpy(p,disk_bytes,len);return 0;}
 static int mount_write(void* c,uint32_t n,const void* p,uint32_t len){(void)c;(void)n;if(write_fail)return -1;reclaim_now();CHECK(len<=sizeof(disk_bytes));memcpy(disk_bytes,p,len);disk_size=len;return 0;}
-static int mount_append(void* c,uint32_t n,uint32_t off,const void* p,uint32_t len){(void)c;(void)n;reclaim_now();CHECK(off+len<=sizeof(disk_bytes));memcpy(disk_bytes+off,p,len);disk_size=off+len;return 0;}
+static int mount_append(void* c,uint32_t n,uint32_t off,const void* p,uint32_t len){(void)c;(void)n;for(int i=0;i<disk_waits;i++)task_sleep_ms(1);reclaim_now();CHECK(off+len<=sizeof(disk_bytes));memcpy(disk_bytes+off,p,len);disk_size=off+len;return 0;}
 static int mount_write_at(void* c,uint32_t n,uint32_t off,const void* p,uint32_t len){return mount_append(c,n,off,p,len);}
 static int mount_truncate(void* c,uint32_t n,uint32_t size){(void)c;(void)n;reclaim_now();CHECK(size<=sizeof(disk_bytes));if(size>disk_size)memset(disk_bytes+disk_size,0,size-disk_size);disk_size=size;return 0;}
 static int mount_remove(void* c,uint32_t n,int dir){(void)c;(void)n;(void)dir;return 0;}
@@ -51,7 +57,7 @@ static int keep_remove(void* c,uint32_t p,const char* name,uint32_t n,int dir){(
 static int keep_rename(void* c,uint32_t p,const char* name,uint32_t n,int dir,uint32_t np,const char* nn){(void)c;(void)p;(void)name;(void)n;(void)dir;(void)np;(void)nn;return 1;}
 static int keep_forget(void* c,uint32_t n){(void)c;forgot=n;return 0;}
 static int mount_read_at(void* c,uint32_t n,uint32_t off,void* p,uint32_t len){(void)c;(void)n;CHECK(off+len<=disk_size);memcpy(p,disk_bytes+off,len);return (int)len;}
-static const fs_mount_ops_t ops={.read=mount_read,.write=mount_write,.append=mount_append,.create=mount_create,.remove=mount_remove};
+static fs_mount_ops_t ops={.read=mount_read,.write=mount_write,.append=mount_append,.create=mount_create,.remove=mount_remove};
 static void setup(void){
  force_evict=pressure=alloc_fail=read_fail=write_fail=evictions=0;source=-1;source_cache=NULL;
  fs_init();
@@ -61,6 +67,33 @@ static void setup(void){
  CHECK(fs_mount("/mnt/usb",&ops,NULL,1)>0);
 }
 static void check_copy(int idx){CHECK(idx>=0&&F(idx).size==sizeof(pattern));CHECK(!memcmp(F(idx).content,pattern,sizeof(pattern)));CHECK(F(idx).content[sizeof(pattern)]==0);}
+static int raced[2],raced_there[2];
+static void (*race_body)(int me);
+static void race_task(int me){
+ race_body(me);task_done[me]=1;
+ if(task_done[!me]){running_task=0;swapcontext(&task_ctx[me],&main_ctx);}
+ running_task=!me;swapcontext(&task_ctx[me],&task_ctx[!me]);
+}
+static void race(void (*body)(int)){
+ static char stacks[2][1<<18];race_body=body;disk_made=0;disk_waits=5;
+ static int i;for(i=0;i<2;i++){task_done[i]=0;getcontext(&task_ctx[i]);task_ctx[i].uc_stack.ss_sp=stacks[i];task_ctx[i].uc_stack.ss_size=sizeof(stacks[i]);task_ctx[i].uc_link=NULL;makecontext(&task_ctx[i],(void(*)(void))race_task,1,i);}
+ tasks_on=1;running_task=0;swapcontext(&main_ctx,&task_ctx[0]);tasks_on=0;disk_waits=0;
+}
+static void race_mkdir(int me){raced[me]=fs_mkdir("/mnt/usb/d");}
+static void race_mkdir_p(int me){raced[me]=fs_mkdir_p("/mnt/usb/x/y");}
+static void race_file(int me){raced[me]=fs_create_new("/mnt/usb/lock",&raced_there[me]);}
+static void race_two(int me){raced[me]=fs_create(me?"/mnt/usb/one":"/mnt/usb/two");}
+/* one log, two writers: every line of both in it, whole, whatever order they come in */
+static int log_file;static char lines_of[2][40];
+static void race_log(int me){raced[me]=0;for(int i=0;i<20;i++)raced[me]|=fs_append(log_file,lines_of[me],(uint32_t)(me?40:17));}
+static void race_load(int me){if(me)raced[1]=fs_get_file(log_file)?0:-1;else race_log(0);}
+static void race_end(int me){uint32_t end=0;raced[me]=0;for(int i=0;i<20;i++){raced[me]|=fs_append_opened(log_file,lines_of[me],(uint32_t)(me?40:17),&end);CHECK(end>=17u*(uint32_t)(i+1));}}
+static void log_whole(int a,int b){
+ fs_file_t* f=&F(log_file);int n[2]={0,0};CHECK(f->size==(uint32_t)(a*17+b*40)&&disk_size==f->size);
+ CHECK(!f->loaded||(f->cap>f->size&&!memcmp(f->content,disk_bytes,f->size)));
+ for(uint32_t at=0;at<disk_size;){int w=disk_bytes[at]=='b';uint32_t l=w?40:17;CHECK(at+l<=disk_size&&!memcmp(disk_bytes+at,lines_of[w],l));n[w]++;at+=l;}
+ CHECK(n[0]==a&&n[1]==b);for(int k=0;k<WRITING;k++)CHECK(!g_writing[k].task);CHECK(!g_nwriting&&!f->pins);
+}
 int main(int argc,char** argv){
  CHECK(argc==2);setup();
  if(!strcmp(argv[1],"copy")){
@@ -75,6 +108,23 @@ int main(int argc,char** argv){
   force_evict=1;int target=fs_move("/home/banana/source","/mnt/usb/moved");check_copy(target);
   CHECK(fs_find_file("/home/banana/source")<0&&disk_size==sizeof(pattern));
   CHECK(!memcmp(disk_bytes,pattern,sizeof(pattern)));
+ }else if(!strcmp(argv[1],"race")){
+  /* one name asked for by two tasks while the disk is waited for: made once */
+  race(race_mkdir);CHECK(disk_made==1&&(raced[0]>=0)!=(raced[1]>=0));CHECK(fs_find_dir("/mnt/usb/d")>=0);
+  race(race_mkdir_p);CHECK(disk_made==2&&raced[0]>=0&&raced[0]==raced[1]);
+  race(race_file);CHECK(disk_made==1&&raced[0]>=0&&raced[0]==raced[1]&&raced_there[0]!=raced_there[1]);
+  race(race_two);CHECK(disk_made==2&&raced[0]>=0&&raced[1]>=0&&raced[0]!=raced[1]);
+  for(int i=0;i<MAKING;i++)CHECK(!g_making[i].task);
+  memset(lines_of[0],'a',40);memset(lines_of[1],'b',40);
+  for(int at=0;at<2;at++){                        /* (a volume that writes a file whole, one that writes at an offset) */
+   ops.write_at=at?mount_write_at:NULL;
+   log_file=fs_create(at?"/mnt/usb/log2":"/mnt/usb/log1");CHECK(log_file>=0);disk_size=0;
+   race(race_log);CHECK(!raced[0]&&!raced[1]);log_whole(20,20);
+   race(race_end);CHECK(!raced[0]&&!raced[1]);log_whole(40,40);
+   /* read in while it grows: as long as it is */
+   F(log_file).loaded=0;race(race_load);CHECK(!raced[0]&&!raced[1]);log_whole(60,40);
+  }
+  ops.write_at=NULL;
  }else if(!strcmp(argv[1],"rmdir")){
   /* the folder tasks are in: gone for both, its number may be another's */
   char p[FS_PATH_LEN];int a=fs_mkdir_p("/home/banana/a/b"),up=fs_find_dir("/home/banana/a");CHECK(a>0&&up>0);

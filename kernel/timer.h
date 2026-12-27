@@ -18,6 +18,8 @@ uint64_t timer_counter(void);       /* shared monotonic nanoseconds, including o
 /* the same without a clock read (which exits to the hypervisor in a VM), up to
  * some us behind; never goes back, on any core. Programs' clocks, files' dates */
 uint64_t timer_counter_near(void);
+/* the time stamp counter's cycles in a millisecond (0: not known yet) */
+uint64_t timer_tsc_per_ms(void);
 uint64_t timer_counter_per_ms(void);/* 1000000: counter units per millisecond */
 const char* timer_clock_source(void);
 int timer_has_hardware_clock(void);

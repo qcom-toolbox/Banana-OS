@@ -20,6 +20,7 @@
 #include "../driver-sdk/banana_driver_ext.h"
 #include "../sdk/include/banana_drvhost.h"
 #include "drvhost.h"
+#include "ubuf.h"
 #include "driver.h"
 #include "driver_ext.h"
 #include "app.h"
@@ -109,6 +110,17 @@ int drvhost_call(int mod, dh_req_t* r) {
     hmod_t* m = mod_of(mod);
     if (!m || m->dead || !r->fn || r->in_len > DH_SLOT_BYTES || r->out_len > DH_SLOT_BYTES) return -1;
     if (!r->async && !io_can_sleep()) return -1;          /* (nowhere to wait: a caller with interrupts off) */
+    if ((r->in_len && ubuf_is(r->in)) || (r->out_len && ubuf_is(r->out))) {      /* (a program's memory: kernel/ubuf.h) */
+        dh_req_t k = *r;
+        uint8_t* b = (uint8_t*)kmalloc(r->in_len + r->out_len);
+        if (!b) return -1;
+        if (r->in_len) { memcpy(b, r->in, r->in_len); k.in = b; }
+        if (r->out_len) { memcpy(b + r->in_len, r->out, r->out_len); k.out = b + r->in_len; }
+        int rc = drvhost_call(mod, &k);
+        if (r->out_len) memcpy(r->out, b + r->in_len, r->out_len);
+        kfree(b);
+        return rc;
+    }
     uintptr_t f = spin_lock_irq(&m->lock);
     if (r->async && r->tag)
         for (int i = 0; i < DH_SLOTS; i++)

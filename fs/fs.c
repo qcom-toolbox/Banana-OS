@@ -349,7 +349,9 @@ static void populate(int d) {
     if (!D(d).unread) return;
     D(d).reader = me;
     D(d).unread = 0;                                 /* (first: the loader's own lookups must not come back here) */
-    if (load_dir(d) != 0) g_io_err = 1;
+    int r = load_dir(d);
+    if (r != 0) g_io_err = 1;
+    if (r == -2) D(d).unread = 1;                    /* (no memory for all of it: read again the next time) */
     D(d).reader = 0;
 }
 
@@ -414,6 +416,39 @@ static op_t op_begin(void) {
 static void op_end(op_t* o) { *o->at = o->was; }
 #define OPERATION() __attribute__((cleanup(op_end), unused)) op_t operation = op_begin()
 
+/* ── names being made ──
+ * An entry is in the tables only once the disk has it, and the disk is waited
+ * for: another task that asks for the same name meanwhile would find nothing
+ * there and make it too (two programs taking one lock file, two `mkdir -p`).
+ * It waits here instead, then finds what the first one made. A task's own
+ * calls inside each other go on. */
+#define MAKING 16
+static struct { int task, dir, depth; char name[FS_NAME_LEN]; } g_making[MAKING];
+static int making_begin(int dir, const char* name_in) {
+    int me = task_current_pid() + 1;
+    char name[FS_NAME_LEN];
+    k_strcpy(name, name_in, FS_NAME_LEN);
+    for (;;) {
+        int at = -1, busy = 0;
+        for (int i = 0; i < MAKING && !busy; i++) {
+            if (!g_making[i].task) { if (at < 0) at = i; continue; }
+            if (g_making[i].dir != dir || k_strcmp(g_making[i].name, name) != 0) continue;
+            if (g_making[i].task == me) { g_making[i].depth++; return i; }
+            busy = 1;
+        }
+        if (!busy && at >= 0) {
+            g_making[at].task = me;
+            g_making[at].dir = dir;
+            g_making[at].depth = 1;
+            k_strcpy(g_making[at].name, name, FS_NAME_LEN);
+            return at;
+        }
+        task_sleep_ms(1);
+    }
+}
+static void making_end(int* at) { if (--g_making[*at].depth == 0) g_making[*at].task = 0; }
+#define MAKE_NAME(dir, name) __attribute__((cleanup(making_end), unused)) int making = making_begin(dir, name)
+
 uint64_t fs_time_now(void) {
     uint64_t t = *task_op_time();
     if (!t) t = rtc_now_utc_ns_near();
@@ -468,7 +503,74 @@ static void ring_leave(int i) {
 #define NOWHERE 0xFFFFu                      /* F().mnt: on no volume, the data is in RAM only */
 static volatile int g_let_later;             /* one was closed on another core: fs_trim lets it go */
 
-static int in_use(int i)  { return F(i).opens || F(i).pins; }
+/* ── one writer at a time ──
+ * A change to a file's data waits for the disk, and the other tasks run: one
+ * that changed the same file meanwhile - a log that several programs write,
+ * `make -j4 > log` - found its end where it had been. It put its text over the
+ * first one's or, in the copy in RAM, past the room made for that, into
+ * whatever the kernel's heap had there. Every name of a file is the file; a
+ * task's own calls inside each other go on. (A program's memory is not touched
+ * meanwhile - kernel/app.c copies it first: a program stopped there, for want
+ * of a page, would never let go.) What maps a file shared comes first
+ * (share_write), then this. */
+#define WRITING 32
+static struct { int task, idx, depth; } g_writing[WRITING];
+static int g_nwriting;
+
+static int written_now(int i) {
+    for (int k = 0; g_nwriting && k < WRITING; k++) if (g_writing[k].task && g_writing[k].idx == i) return 1;
+    return 0;
+}
+/* another task writes to file i, by this name or another */
+static int other_writes(int i) {
+    int me = task_current_pid() + 1;
+    for (int k = 0; g_nwriting && k < WRITING; k++)
+        if (g_writing[k].task && g_writing[k].task != me && fs_same_file(g_writing[k].idx, i)) return 1;
+    return 0;
+}
+/* its copy in RAM is being used as it is (fs_hold), by a name of it */
+static int held_now(int i) {
+    int j = i;
+    do {
+        if (F(j).held) return 1;
+        j = F(j).lnext;
+    } while (j >= 0 && j != i);
+    return 0;
+}
+static int write_begin(int i, int moves) {           /* moves: 0 - its copy in RAM is only read in, or looked at */
+    int me = task_current_pid() + 1;
+    if (i < 0 || me <= 0) return -1;                 /* (the start, before there are tasks) */
+    for (;;) {
+        int at = -1, busy = moves && held_now(i);
+        for (int k = 0; k < WRITING && !busy; k++) {
+            if (!g_writing[k].task) { if (at < 0) at = k; continue; }
+            if (!fs_same_file(g_writing[k].idx, i)) continue;
+            if (g_writing[k].task == me) { g_writing[k].depth++; return k; }
+            busy = 1;
+        }
+        if (!busy && at >= 0) {
+            g_writing[at].task = me;
+            g_writing[at].idx = i;
+            g_writing[at].depth = 1;
+            g_nwriting++;
+            return at;
+        }
+        F(i).pins++;                                 /* (its number stays its own meanwhile) */
+        task_sleep_ms(1);
+        F(i).pins--;
+    }
+}
+static void done_with(int i);
+static void write_end(int* at) {
+    if (*at < 0 || --g_writing[*at].depth) return;
+    g_writing[*at].task = 0;
+    g_nwriting--;
+    done_with(g_writing[*at].idx);                   /* (deleted meanwhile) */
+}
+#define WRITES(i) __attribute__((cleanup(write_end), unused)) int writes = write_begin(i, 1)
+#define LOADS(i)  __attribute__((cleanup(write_end), unused)) int loads = write_begin(i, 0)
+
+static int in_use(int i)  { return F(i).opens || F(i).pins || written_now(i); }
 static int in_tree(int i) { return F(i).used && !F(i).gone; }
 
 /* names the file has (0: gone) */
@@ -666,6 +768,8 @@ static int mkdir_in(int parent, const char* name_in) {
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
     if (is_dots(name)) return -1;
+    MAKE_NAME(parent, name);
+    if (!D(parent).used) return -1;
     if (find_dir_in(parent, name) >= 0)  return -1; /* already exists */
     if (find_file_in(parent, name) >= 0) return -1; /* name clash */
     if (!dir_writable(parent)) return -1;
@@ -826,10 +930,16 @@ static int load_data(fs_file_t* f) {
     if (!f->used) return 0;
     settle(f);
     if (f->loaded) return 0;
+    LOADS(file_index(f));                 /* (its length stays what it is until it is in) */
+    settle(f);
+    if (!f->used || f->loaded) return 0;
     mount_t* m = mount_of(f->mnt);
     if (!m && (f->mnt || !g_disk_read)) return -1;
     used_now(f);
-    if (reserve(f, f->size) != 0) return -1;
+    if (!f->cap && f->size >= (1u << 20) && f->size <= FS_MAX_FILE_SIZE) {   /* (just its size: what is only read never grows) */
+        if (!(f->content = (char*)kmalloc((size_t)f->size + 1))) return -12;
+        f->cap = f->size + 1;
+    } else if (reserve(f, f->size) != 0) return -12;
     f->loading = 1;                       /* (the read lets the other tasks run) */
     if (f->lnext >= 0) links_sync(file_index(f));
     int rc = m ? m->ops->read(m->ctx, f->node, (uint8_t*)f->content, f->size)
@@ -845,12 +955,17 @@ static int load_data(fs_file_t* f) {
     return 0;
 }
 
-static int create_file_in(int parent, const char* name_in) {
+/* (*there: another task made it a moment ago, and that one is the answer) */
+static int create_new_in(int parent, const char* name_in, int* there) {
     OPERATION();
     touched();
     char name[FS_NAME_LEN];
     k_strcpy(name, name_in, FS_NAME_LEN);
-    if (is_dots(name) || find_dir_in(parent, name) >= 0) return -1; /* name clash */
+    if (is_dots(name)) return -1;
+    MAKE_NAME(parent, name);
+    if (!D(parent).used || find_dir_in(parent, name) >= 0) return -1; /* name clash */
+    int other = find_file_in(parent, name);
+    if (other >= 0) { *there = 1; return other; }
     if (!dir_writable(parent)) return -1;
     uint32_t node = 0;
     mount_t* m = mount_of(D(parent).mnt);
@@ -888,6 +1003,10 @@ static int create_file_in(int parent, const char* name_in) {
     if (F(i).gone) { done_with(i); return -1; }    /* (deleted by another task while the disk was waited for) */
     return i;
 }
+static int create_file_in(int parent, const char* name) {
+    int there = 0;
+    return create_new_in(parent, name, &there);
+}
 
 /* A caller may pass bytes from this file's own cache. Remember the offset
  * before reserve can move that cache, and reject ranges outside its contents. */
@@ -908,11 +1027,16 @@ static int share_write(int idx, int whole) { return g_fs_share_write ? g_fs_shar
 static int data_write(int idx, const void* data, uint32_t len);
 /* (every name of the file sees the change) */
 int fs_write(int idx, const void* data, uint32_t len) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->used) return -1;
     fs_pin(idx);
-    int shared = share_write(idx, 1);
-    int rc = data_write(idx, data, len);
+    int shared = share_write(idx, 1), rc;
+    {
+        WRITES(idx);
+        rc = data_write(idx, data, len);
+        links_sync(idx);
+    }
     if (shared) g_fs_share_wrote(idx, 0, ~0u);
-    if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
 }
@@ -970,15 +1094,23 @@ static void drop(int i);
 static int data_append(int idx, const void* data, uint32_t len, int opened);
 static int buffered_append(int idx, const void* data, uint32_t len);
 /* (every name of the file sees the change) */
-static int append_to(int idx, const void* data, uint32_t len, int opened) {
-    int shared = share_write(idx, 0);
-    uint32_t at = shared ? fs_file_info(idx)->size : 0;
-    int rc = data_append(idx, data, len, opened);
+static int append_to(int idx, const void* data, uint32_t len, int opened, uint32_t* end) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->used) return -1;
+    int shared = share_write(idx, 0), rc;
+    uint32_t at;
+    {
+        WRITES(idx);
+        at = f->size;                                /* (where it ends now, whoever wrote to it meanwhile) */
+        rc = data_append(idx, data, len, opened);
+        links_sync(idx);
+    }
+    if (end && rc == 0) *end = at + len;
     if (shared) g_fs_share_wrote(idx, at, len);
-    if (idx >= 0 && idx < g_fslots) links_sync(idx);
     return rc;
 }
-int fs_append(int idx, const void* data, uint32_t len) { return append_to(idx, data, len, 0); }
+int fs_append(int idx, const void* data, uint32_t len) { return append_to(idx, data, len, 0, NULL); }
+int fs_append_opened(int idx, const void* data, uint32_t len, uint32_t* end) { return append_to(idx, data, len, 1, end); }
 
 static int data_append(int idx, const void* data, uint32_t len, int opened) {
     OPERATION();
@@ -1039,15 +1171,22 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
 /* (every name of the file sees the change) */
 static int write_at_to(int idx, uint32_t off, const void* data, uint32_t len, int opened) {
     fs_file_t* f = fs_file_info(idx);
-    /* Keep append's deliberate disk-streaming transition available. */
-    if (f && f->used && off == f->size) return append_to(idx, data, len, opened);
-    fs_pin(idx);
-    int shared = share_write(idx, 0);
-    uint32_t from = shared && f && f->size < off ? f->size : off;
-    int rc = data_write_at(idx, off, data, len, opened);
+    if (!f || !f->used) return -1;
+    int shared = share_write(idx, 0), rc;
+    uint32_t from;
+    {
+        WRITES(idx);
+        from = f->size < off ? f->size : off;
+        /* (not kept in RAM for an append: that may leave RAM on purpose) */
+        if (off == f->size) rc = data_append(idx, data, len, opened);
+        else {
+            fs_pin(idx);
+            rc = data_write_at(idx, off, data, len, opened);
+            f->pins--;
+        }
+        links_sync(idx);
+    }
     if (shared) g_fs_share_wrote(idx, from, off - from + len);
-    if (idx >= 0 && idx < g_fslots) links_sync(idx);
-    fs_unpin(idx);
     return rc;
 }
 int fs_write_at(int idx, uint32_t off, const void* data, uint32_t len) { return write_at_to(idx, off, data, len, 0); }
@@ -1057,7 +1196,6 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
     OPERATION();
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -1;
-    if (off == f->size) return append_to(idx, data, len, opened);
     touched();
     g_perm_err = 0;
     if (!opened && !file_writable(idx)) return -1;
@@ -1104,12 +1242,18 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
 static int data_truncate(int idx, uint32_t size, int opened);
 /* (every name of the file sees the change) */
 static int truncate_to(int idx, uint32_t size, int opened) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->used) return -1;
     fs_pin(idx);
-    int shared = share_write(idx, 1);
-    uint32_t was = shared ? fs_file_info(idx)->size : 0;
-    int rc = data_truncate(idx, size, opened);
+    int shared = share_write(idx, 1), rc;
+    uint32_t was;
+    {
+        WRITES(idx);
+        was = f->size;
+        rc = data_truncate(idx, size, opened);
+        links_sync(idx);
+    }
     if (shared) g_fs_share_wrote(idx, was < size ? was : size, ~0u);
-    if (idx >= 0 && idx < g_fslots) links_sync(idx);
     fs_unpin(idx);
     return rc;
 }
@@ -1406,7 +1550,7 @@ int fs_mkdir_p(const char* path) {
         if (nxt < 0) {
             if (find_file_in(cur, comp) >= 0) return -1; /* name clash */
             nxt = mkdir_in(cur, comp);
-            if (nxt < 0) return -1;
+            if (nxt < 0 && (nxt = find_dir_in(cur, comp)) < 0) return -1;   /* (made by another task meanwhile) */
         }
         cur = nxt;
     }
@@ -1529,6 +1673,11 @@ void fs_ls_long(const char* path) {
 
 /* ── file ops ───────────────────────────────────────────────────── */
 int fs_create(const char* path) {
+    int there;
+    return fs_create_new(path, &there);
+}
+int fs_create_new(const char* path, int* there) {
+    *there = 0;
     char p[FS_PATH_LEN];
     expand_tilde(path, p, sizeof(p));
     char leaf[FS_NAME_LEN];
@@ -1537,9 +1686,9 @@ int fs_create(const char* path) {
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
     int existing = follow_to(&parent, leaf);            /* (a dangling link: what it points at is made) */
-    if (existing != -1) return existing < 0 ? -1 : existing;
+    if (existing != -1) { *there = 1; return existing < 0 ? -1 : existing; }
     if (is_dots(leaf) || find_dir_in(parent, leaf) >= 0) return -1;
-    return create_file_in(parent, leaf);
+    return create_new_in(parent, leaf, there);
 }
 
 /* a mode, owner or date change on the ext4 disk too (entries on no mount) */
@@ -1770,6 +1919,8 @@ static void place(int f, int d, int to, const char* name) {
 /* the file sfile, or the folder sdir, of sparent goes to target_dir as target_name */
 static int move_to(int sparent, int sfile, int sdir, int target_dir, const char* target_name) {
     OPERATION();
+    MAKE_NAME(target_dir, target_name);
+    if (sfile >= 0 ? !F(sfile).used : !D(sdir).used) return -1;      /* (gone meanwhile) */
     if (!may_unlink(sparent, sfile >= 0 ? F(sfile).uid : D(sdir).uid) || !dir_writable(target_dir) || is_dots(target_name)) return -1;
 
     if (sfile >= 0) {
@@ -2564,6 +2715,34 @@ void fs_unpin(int idx) {
     f->pins--;
     done_with(idx);
 }
+int fs_hold(int idx) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->used) return -1;
+    LOADS(idx);                              /* (who writes to it now is done first) */
+    int rc = ensure_loaded(f);
+    if (rc != 0 || !f->loaded || !f->content) return rc == -12 ? rc : -1;
+    f->pins++;
+    f->held++;
+    return 0;
+}
+int fs_hold_on_disk(int idx, uint32_t from) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->used) return -1;
+    LOADS(idx);
+    settle(f);
+    if (!f->used || f->loaded || f->size < from || f->size <= STREAM_MIN) return -1;
+    mount_t* m = mount_of(f->mnt);
+    if (m ? !m->ops->read_at : (f->mnt || !g_disk_read_range)) return -1;
+    f->pins++;
+    f->held++;
+    return 0;
+}
+void fs_unhold(int idx) {
+    fs_file_t* f = fs_file_info(idx);
+    if (!f || !f->held) return;
+    f->held--;
+    fs_unpin(idx);
+}
 
 void fs_opened(int idx) {
     fs_file_t* f = fs_file_info(idx);
@@ -2580,7 +2759,7 @@ void fs_closed(int idx) {
 /* in RAM, and its copy elsewhere is the same: it can be read in again */
 static int droppable(int i) {
     fs_file_t* f = &F(i);
-    if (!f->used || !f->loaded || f->loading || f->pins || !f->content || f->cap < 4096) return 0;
+    if (!f->used || !f->loaded || f->loading || f->pins || !f->content || f->cap < 4096 || other_writes(i)) return 0;
     for (int j = f->lnext; j >= 0 && j != i; j = F(j).lnext) if (F(j).pins || (F(j).gone && !g_sys.used)) return 0;
     if (f->mnt || g_sys.used) return mount_of(f->mnt) != NULL;   /* written through: sticks, the ext4 disk */
     if (f->gone) return 0;                                       /* (not saved any more) */
@@ -2644,8 +2823,12 @@ uint32_t fs_evictable_bytes(void) {
 /* Out of memory (kheap.c, nothing found for an allocation): files not used
  * for a few seconds make room. Not the ones just used: their data may be
  * what the caller is working with right now. */
+static uint32_t (*g_block_trim)(uint32_t need);
+void fs_set_block_trim(uint32_t (*fn)(uint32_t need)) { g_block_trim = fn; }
 static uint32_t reclaim(uint32_t need) {
-    return fs_evict(need, 3000);
+    uint32_t got = fs_evict(need, 3000);
+    if (g_block_trim) got += g_block_trim(need);
+    return got;
 }
 
 /* what else gives memory back with the cached files (kernel/app.c: programs'
@@ -2668,7 +2851,7 @@ void fs_trim(void) {
     if (t - last_scan >= 5000u) {
         last_scan = t;
         for (int i = 0; i < g_fslots; i++)
-            if (F(i).used && F(i).loaded && t - F(i).last_use >= CACHE_IDLE_MS && droppable(i)) drop(i);
+            if (F(i).used && F(i).loaded && (int32_t)(t - F(i).last_use) >= (int32_t)CACHE_IDLE_MS && droppable(i)) drop(i);
         if (g_code_trim) g_code_trim(CACHE_IDLE_MS);
     }
     /* below 1/8 of the RAM free: files idle for 10 s go until 1/5 is free */
@@ -2722,6 +2905,16 @@ int fs_mksocket(const char* path, uint32_t perms, uint32_t id) {
     return i;
 }
 
+/* the name leaf in parent, just made on the system's disk, in the tables:
+ * its entry, or -1. No room for it there now: the folder is read again. */
+static int made_on_disk(int parent, const char* leaf, uint32_t node, uint32_t size) {
+    int i = fs_mount_add_file(0, parent, leaf, node, size);
+    if (i >= 0) return i;
+    if (find_file_in(parent, leaf) < 0 && g_dir_loader) D(parent).unread = 1;
+    i = find_file_in(parent, leaf);
+    return i >= 0 && F(i).node == node ? i : -1;
+}
+
 int fs_mkfifo(const char* path, uint32_t perms) {
     OPERATION();
     char p[FS_PATH_LEN], leaf[FS_NAME_LEN];
@@ -2729,7 +2922,9 @@ int fs_mkfifo(const char* path, uint32_t perms) {
     g_io_err = g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0]) return -2;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (is_dots(leaf)) return -17;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
     if (wants_dir(p)) return -2;
     if (D(parent).mnt || (g_sys.used && !g_sys.ops->mkfifo)) return -1;
     if (!dir_writable(parent)) return -13;
@@ -2738,7 +2933,7 @@ int fs_mkfifo(const char* path, uint32_t perms) {
     uint32_t gid = c && !(dmode(parent) & 02000u) ? c->gid : D(parent).gid;
     if (g_sys.used && g_sys.ops->mkfifo(g_sys.ctx, D(parent).node, leaf, perms, uid, gid, &node) != 0) { g_io_err = 1; return -5; }
     touched();
-    int i = g_sys.used ? fs_mount_add_file(0, parent, leaf, node, 0) : create_file_in(parent, leaf);
+    int i = g_sys.used ? made_on_disk(parent, leaf, node, 0) : create_file_in(parent, leaf);
     if (i < 0) return -12;
     F(i).mode = FS_S_IFIFO | (perms & 07777u);
     F(i).uid = uid;
@@ -2879,7 +3074,9 @@ int fs_symlink(const char* target, const char* linkpath) {
     g_io_err = g_perm_err = 0;
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0] || wants_dir(p)) return -1;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
+    if (is_dots(leaf)) return -1;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
     if (D(parent).mnt) { g_io_err = 1; return -1; }    /* FAT / exFAT have no links */
     if (!dir_writable(parent)) return -1;
     if (g_sys.used && g_sys.ops->symlink) {
@@ -2887,7 +3084,7 @@ int fs_symlink(const char* target, const char* linkpath) {
         uint32_t node = 0;
         if (g_sys.ops->symlink(g_sys.ctx, D(parent).node, leaf, target, &node) != 0) { g_io_err = 1; return -1; }
         touched();
-        int i = fs_mount_add_file(0, parent, leaf, node, k_strlen(target));
+        int i = made_on_disk(parent, leaf, node, k_strlen(target));
         if (i < 0) return -1;
         F(i).mode = FS_MODE_LINK;
         F(i).uid = D(parent).uid;
@@ -2963,7 +3160,9 @@ int fs_link(const char* oldpath, const char* newpath) {
     char leaf[FS_NAME_LEN];
     int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
     if (parent < 0 || !leaf[0]) return -2;
-    if (is_dots(leaf) || find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
+    if (is_dots(leaf)) return -17;
+    MAKE_NAME(parent, leaf);
+    if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
     if (wants_dir(p)) return -2;
     if (F(src).mnt || D(parent).mnt) return F(src).mnt == D(parent).mnt ? -1 : -18;   /* FAT / exFAT: no links */
     if (!dir_writable(parent)) return -13;
@@ -2972,10 +3171,15 @@ int fs_link(const char* oldpath, const char* newpath) {
     if (g_sys.used) {
         /* the ext4 disk: another directory entry for the inode */
         if (!g_sys.ops->link || !F(src).node) return -1;
-        if (g_sys.ops->link(g_sys.ctx, D(parent).node, leaf, F(src).node) != 0) { g_io_err = 1; return -5; }
-    }
+        fs_pin(src);                                     /* (the disk is waited for: still this file after) */
+        if (g_sys.ops->link(g_sys.ctx, D(parent).node, leaf, F(src).node) != 0) { fs_unpin(src); g_io_err = 1; return -5; }
+    } else fs_pin(src);
     int i = new_file_slot();
-    if (i < 0) return -5;
+    if (i < 0) {                                         /* (no memory for one: not half made) */
+        if (g_sys.used && g_sys.ops->remove_at) g_sys.ops->remove_at(g_sys.ctx, D(parent).node, leaf, F(src).node, 0);
+        fs_unpin(src);
+        return -12;
+    }
     touched();
     fs_file_t* f = &F(i);
     k_strcpy(f->name, leaf, FS_NAME_LEN);
@@ -2991,6 +3195,7 @@ int fs_link(const char* oldpath, const char* newpath) {
     links_sync(src);                                     /* (the data and the rest: the file's) */
     link_file(i);
     dir_changed(parent);
+    fs_unpin(src);
     return i;
 }
 
@@ -3127,14 +3332,19 @@ static int is_mount_point(int d) {
     return 0;
 }
 
+#define HOLD_MS 10000u
+/* (another processor may have used it after now) */
+static int used_within(uint32_t at, uint32_t now, uint32_t ms) { return (int32_t)(now - at) < 0 || now - at < ms; }
+
 /* nothing under folder d in use: no file open, pinned or being read, the
  * home folder or a task's current one not in it, no mount, all of it idle */
 static int cold(int d, uint32_t now, uint32_t idle, int depth) {
     if (depth > 64 || d == home_dir || D(d).mnt || D(d).reader || is_mount_point(d)) return 0;
-    if (now - D(d).last_use < idle || task_in_folder(d)) return 0;
+    if (used_within(D(d).last_use, now, idle) || task_in_folder(d)) return 0;
+    for (int i = 0; i < MAKING; i++) if (g_making[i].task && g_making[i].dir == d) return 0;   /* (a name being made in it) */
     for (int i = D(d).kid_file; i >= 0; i = F(i).sib) {
         fs_file_t* f = &F(i);
-        if (f->pins || f->opens || f->loading || now - f->last_use < idle) return 0;
+        if (in_use(i) || f->loading || used_within(f->last_use, now, idle)) return 0;
     }
     for (int i = D(d).kid_dir; i >= 0; i = D(i).sib) if (!cold(i, now, idle, depth + 1)) return 0;
     return 1;
@@ -3160,6 +3370,13 @@ static uint32_t forget_children(int d) {
 
 uint32_t fs_unload_idle(uint32_t idle_ms) {
     if (!g_dir_loader || !g_sys.used) return 0;
+    /* A call that waits for the disk has folders and files of its path in
+     * hand, by their number: what was used a moment ago stays, whatever is
+     * asked. (All of it went at the first start of an installed system, once
+     * its programs were copied: a link just being made was then read in from
+     * the disk again before it had its entry, and `ln` said it was there
+     * already - which stopped a build.) */
+    if (idle_ms < HOLD_MS) idle_ms = HOLD_MS;
     uint32_t now = timer_ms(), n = 0;
     for (int d = 1; d < g_dslots; d++) {
         if (!D(d).used || D(d).unread || D(d).mnt) continue;

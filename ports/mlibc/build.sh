@@ -117,13 +117,14 @@ sed "s|@ROOT@|$ROOT|g" "$D/banana.cross-file" > "$B.cross-file"
 mkdir -p "$B"
 mv "$B.cross-file" "$B/cross-file"
 # (a build folder copied along with its tree would still build the tree it came from)
-builds_this() { [ -f "$1/build.ninja" ] && grep -qF "\"source\": \"$SRC\"" "$1/meson-info/meson-info.json"; }
-if ! builds_this "$B/meson"; then
-    rm -rf "$B/meson"
-    meson setup "$B/meson" "$SRC" --cross-file "$B/cross-file" \
-        --prefix=/ -Ddefault_library=static -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
-        -Dbuildtype=release -Db_staticpic=true
-fi
+configured() {      # configured FOLDER options...: set up with these, now or before
+    local d=$1; shift
+    [ -f "$d/build.ninja" ] && grep -qF "\"source\": \"$SRC\"" "$d/meson-info/meson-info.json" && [ "$(cat "$d/.options" 2>/dev/null)" = "$*" ] && return
+    rm -rf "$d"
+    meson setup "$d" "$SRC" --cross-file "$B/cross-file" --prefix=/ -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" -Dbuildtype=release "$@"
+    echo "$*" > "$d/.options"
+}
+configured "$B/meson" -Ddefault_library=static -Db_staticpic=true
 ninja -C "$B/meson"
 rm -rf "$SYSROOT"
 DESTDIR="$SYSROOT" meson install -C "$B/meson" --quiet
@@ -203,12 +204,7 @@ echo "mlibc: the SDK's examples in $B/examples ($(ls "$B"/examples/*.bpk | wc -l
 # a dynamically linked program - into $SYSROOT/lib/dynamic (beside libc.a,
 # -lc would pick libc.so). Then test/hello.c linked against them, with
 # /tmp/mx/ld.so as its interpreter (tools/test_mlibc_vm.py puts it there).
-if ! builds_this "$B/meson-shared"; then
-    rm -rf "$B/meson-shared"
-    meson setup "$B/meson-shared" "$SRC" --cross-file "$B/cross-file" \
-        --prefix=/ -Ddefault_library=shared -Dlinux_option=enabled -Dlinux_kernel_headers="$KH" \
-        -Dbuildtype=release -Dld_library_name=ld-banana
-fi
+configured "$B/meson-shared" -Ddefault_library=shared -Dld_library_name=ld-banana -Ddefault_library_paths=/lib,/usr/lib,/usr/local/lib
 ninja -C "$B/meson-shared"
 DYN=$SYSROOT/lib/dynamic
 rm -rf "$DYN"

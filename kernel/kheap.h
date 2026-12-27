@@ -26,6 +26,17 @@ uint32_t kheap_largest_free(void);
 /* called when an allocation finds no room, to free some (need: bytes in
  * one block) before it tries again - fs.c drops cached file data */
 void kheap_set_reclaim(uint32_t (*reclaim)(uint32_t need));
+/* the same for a block bigger than any that is free, by moving what may move
+ * (uvm_make_room): 1 if there may be one now */
+void kheap_set_mover(int (*mover)(uint32_t need));
+/* the heap's bytes in front of each block: blocks of n x 4096 - this, at
+ * multiples of 4096, lie side by side with nothing between them */
+#define KHEAP_HEADER (sizeof(void*) == 8 ? 32u : 16u)
+/* from block at on, need bytes of free blocks and of ones that can be
+ * emptied: cost(p) says what that takes, -1: p stays (called with the heap's
+ * lock held). What it takes in all, and where (lo, hi), or -1. With own: the
+ * free ones are taken (up to max, nown of them): the caller frees them */
+int kheap_reach(void* at, uint32_t need, int (*cost)(void* p), void** own, int max, int* nown, uintptr_t* lo, uintptr_t* hi);
 /* the heap checked through (selftest heap): 0, or how many problems, the
  * first one in err; and how many free blocks it has */
 int      kheap_check(char* err, int cap);

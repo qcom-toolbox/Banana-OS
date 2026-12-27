@@ -115,16 +115,27 @@ void tlb_kernel_changed(int others_only) {
     irq_restore(f);
 }
 
+static void load_on(core_t* k, uintptr_t cr3, uintptr_t have, const tlb_tag_t* tag);
+
 /* (interrupts off: a task switch in the middle could give the PCID chosen
  * here to another space) */
 static void load(uintptr_t cr3, const tlb_tag_t* tag) {
     int cpu = cpu_id();
+    uintptr_t have = rd_cr3();
     if (cpu < 0 || cpu >= SMP_MAX_CPUS) {
-        if ((rd_cr3() & CR3_ADDR) != cr3) wr_cr3(cr3);
+        if ((have & CR3_ADDR) != cr3) wr_cr3(cr3);
         return;
     }
-    core_t* k = &g_core[cpu];
+    /* (the tables this core is on stay until it is off them: said before
+     * smp_cur_cr3 names the next ones - kernel/smp.c, wait_left) */
+    smp_old_cr3[cpu] = have & CR3_ADDR;
+    __asm__ volatile("" ::: "memory");
     smp_cur_cr3[cpu] = cr3;
+    load_on(&g_core[cpu], cr3, have, tag);
+    __atomic_store_n(&smp_old_cr3[cpu], 0, __ATOMIC_RELEASE);
+}
+
+static void load_on(core_t* k, uintptr_t cr3, uintptr_t have, const tlb_tag_t* tag) {
     /* (before the generation is read: a core changing the space sees this
      * one on it and asks it to forget - or this one sees the change) */
     __asm__ volatile("mfence" ::: "memory");
@@ -135,7 +146,6 @@ static void load(uintptr_t cr3, const tlb_tag_t* tag) {
         tlb_flush_all();
         k->st.full++;
     }
-    uintptr_t have = rd_cr3();
     if (g_pcid <= 0 || !k->pcid) {
         /* loading CR3 forgets all but the global pages: only if it is
          * another space, or this one changed */

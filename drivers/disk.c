@@ -114,9 +114,9 @@ static int disk_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf,
 static uint64_t g_io_rd, g_io_wr, g_io_busy_ns;
 
 static int counted_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf, int write) {
-    uint64_t t0 = timer_counter();
+    uint64_t t0 = timer_counter_near();
     int rc = disk_rw(d, lba, count, buf, write);
-    g_io_busy_ns += timer_counter() - t0;
+    g_io_busy_ns += timer_counter_near() - t0;
     if (write) g_io_wr += (uint64_t)count * 512u;
     else g_io_rd += (uint64_t)count * 512u;
     return rc;
@@ -148,9 +148,9 @@ static int cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf)
 
 /* (counted like the disks: Task Manager) */
 int disk_cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf) {
-    uint64_t t0 = timer_counter();
+    uint64_t t0 = timer_counter_near();
     int rc = cd_read(d, lba, count, buf);
-    g_io_busy_ns += timer_counter() - t0;
+    g_io_busy_ns += timer_counter_near() - t0;
     g_io_rd += (uint64_t)count * 2048u;
     return rc;
 }

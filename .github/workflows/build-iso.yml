@@ -242,7 +242,7 @@ jobs:
         run: |
           python3 tools/collect_sources.py sources-ports bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch neovim git ffmpeg tcc \
             tar gzip patch util-linux htop infozip openssl openssh apache2 freerdp pciutils iputils tzdata mlibc \
-            bc bzip2 file jq lua m4 make psmisc python rsync tmux tree xz zstd
+            bc bzip2 curl file jq lua m4 make psmisc python rsync tmux tree wget xz zstd
       - name: Retain the ports' sources
         if: matrix.variant == 'standard'
         uses: actions/upload-artifact@v4
@@ -721,7 +721,7 @@ jobs:
         with:
           name: boot-iso-standard-${{ github.sha }}
       - name: The suites, two QEMUs at a time
-        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,desktop_program,page_media,sound
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,curl,desktop_program,page_media,sound
       - uses: actions/upload-artifact@v4
         if: always()
         with:

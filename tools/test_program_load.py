@@ -13,7 +13,11 @@ def function(sig):
     while depth:
         depth+=(s[end]=='{')-(s[end]=='}');end+=1
     return s[start:end]+'\n'
-(out/'program_pin.inc').write_text(function('static fs_file_t* pin_program('))
+start=s.index('#define PROG_HEAD');end=s.index('/* n bytes at off (the caller checked',start)
+decl=s[start:end].rsplit('#ifdef',1)[0]
+(out/'program_pin.inc').write_text(decl+function('static int prog_read(')
+    +'static int prog_head_enough(const uint8_t* f, uint32_t size);\n'
+    +function('static int prog_open(')+function('static void prog_close('))
 (out/'program_prepare.inc').write_text(function('static void name_of(char* name, size_t cap, const char* arg0) {')
     +function('static int claim_slot(void) {')
     +'static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, char** envp, int own_code, char* err, int ecap);\n'

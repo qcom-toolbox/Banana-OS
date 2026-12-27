@@ -341,8 +341,8 @@ int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t 
 // signal mask set around the wait
 int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_set, fd_set *except_set,
                                  const struct timespec *timeout, const sigset_t *sigmask, int *num_events) {
-	struct pollfd pf[64];
-	int map[64], k = 0;
+	struct pollfd pf[256]; // (kernel/app.c: APP_FD_MAX, and what ufd.cpp makes)
+	int map[256], k = 0;
 	for (int fd = 0; fd < num_fds && fd < FD_SETSIZE; fd++) {
 		short ev = 0;
 		if (read_set && FD_ISSET(fd, read_set))
@@ -353,7 +353,7 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
 			ev |= POLLPRI;
 		if (!ev)
 			continue;
-		if (k == 64)
+		if (k == 256)
 			return EINVAL;
 		pf[k] = {fd, ev, 0};
 		map[k++] = fd;
@@ -366,12 +366,15 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
 	int r = 0, e = banana_poll_masked(pf, (nfds_t)k, ms, sigmask, &r);
 	if (e)
 		return e;
-	if (read_set)
-		FD_ZERO(read_set);
-	if (write_set)
-		FD_ZERO(write_set);
-	if (except_set)
-		FD_ZERO(except_set);
+	for (int i = 0; i < k; i++)
+		if (pf[i].revents & POLLNVAL)
+			return EBADF;
+	// only the words num_fds needs, as Linux does: Perl's sets are no longer
+	// than that, and what lay behind them was cleared too
+	int words = num_fds < FD_SETSIZE ? (num_fds + NFDBITS - 1) / NFDBITS : FD_SETSIZE / NFDBITS;
+	for (fd_set *s : {read_set, write_set, except_set})
+		for (int i = 0; s && i < words; i++)
+			s->fds_bits[i] = 0;
 	int count = 0;
 	for (int i = 0; i < k; i++) {
 		short rv = pf[i].revents;

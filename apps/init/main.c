@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -478,7 +479,7 @@ static void con_note(void) {
 
 static void con_child(const char* tty) {
     char path[24], home[128], user[64], logname[64], shell[] = "SHELL=" SHELL;
-    char* env[] = { home, user, logname, "PATH=/bin:/usr/bin:/apps", "LANG=C.UTF-8", shell, "TMPDIR=/tmp",
+    char* env[] = { home, user, logname, "PATH=/usr/local/bin:/bin:/usr/bin:/apps", "CONFIG_SITE=/apps/libc-dev/config.site", "LANG=C.UTF-8", shell, "TMPDIR=/tmp",
                     "TERM=xterm-256color", "TERMCAP=" TERMCAP_XTERM, NULL };
     char* argv[] = { "-bash", NULL };                   /* (a login shell: /etc/profile, ~/.bash_profile) */
     struct passwd* pw = getpwuid(g_con_uid);
@@ -681,6 +682,55 @@ static void on_signal(int sig) {
     else g_chld = 1;
 }
 
+/* a folder and all that is in it, links not followed */
+static void remove_all(const char* path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (!S_ISDIR(st.st_mode)) { unlink(path); return; }
+    DIR* d = opendir(path);
+    for (struct dirent* e; d && (e = readdir(d)) != NULL; ) {
+        char b[PATH_MAX];
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(b, sizeof(b), "%s/%s", path, e->d_name) < (int)sizeof(b)) remove_all(b);
+    }
+    if (d) closedir(d);
+    rmdir(path);
+}
+
+/* /tmp starts empty, as on other Unix systems: what is in it are the pipes,
+ * sockets and half-written files of programs that no longer run - and in the
+ * way of new ones with the same number ("make: jobserver mkfifo: File
+ * exists", after the power was cut). Set aside at once, removed by a process
+ * of its own: nothing waits for it, however much there is. */
+#define OLD_TMP "/var/old-tmp"
+static void empty_tmp(void) {
+    char to[64];
+    struct stat st;
+    int any = 0;
+    DIR* d = opendir("/tmp");
+    for (struct dirent* e; d && !any && (e = readdir(d)) != NULL; ) any = strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+    if (d) closedir(d);
+    if (any && lstat("/tmp", &st) == 0 && S_ISDIR(st.st_mode)) {
+        mkdirs(OLD_TMP);
+        chmod(OLD_TMP, 0700);
+        snprintf(to, sizeof(to), OLD_TMP "/%lld", (long long)time(NULL));
+        if (rename("/tmp", to) != 0) logf_("init: /tmp could not be emptied: %s", strerror(errno));
+        else {
+            mkdir("/tmp", 0777);
+            if (chown("/tmp", st.st_uid, st.st_gid) != 0 || chmod("/tmp", st.st_mode & 07777) != 0) logf_("init: /tmp: %s", strerror(errno));
+        }
+    }
+    if (access(OLD_TMP, F_OK) != 0) return;      /* (also what a boot before did not finish) */
+    if (fork() == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        nice(10);
+        remove_all(OLD_TMP);
+        _exit(0);
+    }
+}
+
 static void init_main(void) {
     struct sigaction sa;
     sigset_t block, none;
@@ -701,6 +751,7 @@ static void init_main(void) {
     mkdirs(RUN);
     mkdirs("/var/log");
     logf_("init: started");
+    if (access(RUN "/apps", F_OK) != 0) empty_tmp();      /* (not when it was only started again) */
     image_apps();
     put_file(RUN "/apps", "");                       /* (the kernel's start waits for it, */
     for (int i = 0; i < 12000 && access(RUN "/go", F_OK) != 0; i++) usleep(5000);      /* and it for this: kernel/svc.c) */

@@ -17,6 +17,7 @@
 #include "pty.h"
 #include "kshm.h"
 #include "kunix.h"
+#include "ubuf.h"
 
 /* one direction of a pipe or socket pair: a ring of KPIPE_SIZE bytes */
 typedef struct kfds {              /* descriptors in flight (a socket pair: SCM_RIGHTS) */
@@ -348,23 +349,36 @@ void kfile_become(kfile_t* f, kfile_t* a) {
     kfree(a);
 }
 
+/* (buf a program's: through memory of the kernel's, kernel/ubuf.h) */
 static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int cap, int* nf, int* trunc, int here) {
     if (nf) *nf = 0;
     if (trunc) *trunc = 0;
     if (!f || f->type != KF_PIPE) return -9;           /* EBADF */
-    uintptr_t fl = spin_lock_irq(&f->pair->lock);
-    kpipe_t* p = f->in;
-    if (!p) { spin_unlock_irq(&f->pair->lock, fl); return f->is_sock ? 0 : -9; }   /* (shut down: the end) */
-    if (!p->len) {
-        int writers = p->writers;
+    uint8_t *k = NULL, *to = (uint8_t*)buf;
+    uint32_t room = 0, take;
+    uintptr_t fl;
+    kpipe_t* p;
+    for (;;) {
+        fl = spin_lock_irq(&f->pair->lock);
+        p = f->in;
+        if (!p) { spin_unlock_irq(&f->pair->lock, fl); kfree(k); return f->is_sock ? 0 : -9; }   /* (shut down: the end) */
+        if (!p->len) {
+            int writers = p->writers;
+            spin_unlock_irq(&f->pair->lock, fl);
+            kfree(k);
+            return writers ? (n ? -11 : 0) : 0;
+        }
+        take = p->len < n ? p->len : (uint32_t)n;
+        if (!take || k || !ubuf_is(buf)) break;
         spin_unlock_irq(&f->pair->lock, fl);
-        return writers ? (n ? -11 : 0) : 0;
+        room = take;
+        if (!(to = k = ubuf_alloc(&room, 1))) return -12;
     }
-    uint32_t take = p->len < n ? p->len : (uint32_t)n;
+    if (k && take > room) take = room;
     kfds_t* got = NULL;
     int given = 0;
     if (take && p->fds && p->fds->at == p->rtot) {     /* a batch with this read's first byte */
-        if (here) { spin_unlock_irq(&f->pair->lock, fl); return -1000; }
+        if (here) { spin_unlock_irq(&f->pair->lock, fl); kfree(k); return -1000; }
         got = p->fds;
         p->fds = got->next;
         if (!p->fds) p->fds_last = NULL;
@@ -378,8 +392,8 @@ static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, i
     p->rtot += take;
     uint32_t first = KPIPE_SIZE - p->head;
     if (first > take) first = take;
-    memcpy(buf, p->buf + p->head, first);
-    if (take > first) memcpy((uint8_t*)buf + first, p->buf, take - first);
+    memcpy(to, p->buf + p->head, first);
+    if (take > first) memcpy(to + first, p->buf, take - first);
     p->head = (p->head + take) % KPIPE_SIZE;
     p->len -= take;
     spin_unlock_irq(&f->pair->lock, fl);
@@ -390,6 +404,7 @@ static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, i
         kfree(got);
     }
     changed();
+    if (k) { memcpy(buf, k, take); kfree(k); }
     return (long)take;
 }
 
@@ -422,27 +437,41 @@ long kpipe_read_fds(kfile_t* f, void* buf, unsigned long n, kfile_t** files, int
 static long pipe_write(kfile_t* f, const void* buf, unsigned long n, kfds_t* b) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!n) return 0;
-    uintptr_t fl = spin_lock_irq(&f->pair->lock);
-    kpipe_t* p = f->out;
-    if (!p) { spin_unlock_irq(&f->pair->lock, fl); return f->is_sock ? -32 : -9; }
-    if (p->readers <= 0) { spin_unlock_irq(&f->pair->lock, fl); return -32; }     /* EPIPE */
-    if (!p->buf) {
-        spin_unlock_irq(&f->pair->lock, fl);
-        uint8_t* b = (uint8_t*)kmalloc(KPIPE_SIZE);
-        if (!b) return -12;
+    const uint8_t* from = (const uint8_t*)buf;
+    uint8_t *k = NULL, *ring = NULL;                   /* (a program's bytes, copied: kernel/ubuf.h; the pipe's memory, made) */
+    uint32_t have = 0, put;
+    uintptr_t fl;
+    kpipe_t* p;
+    long rc = 0;
+    for (;;) {
         fl = spin_lock_irq(&f->pair->lock);
-        if (f->out != p) { spin_unlock_irq(&f->pair->lock, fl); kfree(b); return -32; }
-        if (!p->buf) p->buf = b;
-        else kfree(b);
+        p = f->out;
+        if (!p) rc = f->is_sock ? -32 : -9;
+        else if (p->readers <= 0) rc = -32;                /* EPIPE */
+        else if (!p->buf && ring) { p->buf = ring; ring = NULL; }
+        if (rc) break;
+        if (!p->buf) {
+            spin_unlock_irq(&f->pair->lock, fl);
+            if (!(ring = (uint8_t*)kmalloc(KPIPE_SIZE))) { kfree(k); return -12; }
+            continue;
+        }
+        uint32_t room = KPIPE_SIZE - p->len;
+        if (!room || (n <= KPIPE_ATOMIC && room < n)) { rc = -11; break; }
+        put = room < n ? room : (uint32_t)n;
+        if (k || !ubuf_is(buf)) break;
+        spin_unlock_irq(&f->pair->lock, fl);
+        have = put;
+        if (!(k = ubuf_alloc(&have, n <= KPIPE_ATOMIC ? (uint32_t)n : 1))) { kfree(ring); return -12; }
+        memcpy(k, buf, have);
+        from = k;
     }
-    uint32_t room = KPIPE_SIZE - p->len;
-    if (!room || (n <= KPIPE_ATOMIC && room < n)) { spin_unlock_irq(&f->pair->lock, fl); return -11; }
-    uint32_t put = room < n ? room : (uint32_t)n;
+    if (rc) { spin_unlock_irq(&f->pair->lock, fl); kfree(ring); kfree(k); return rc; }
+    if (k && put > have) put = have;
     uint32_t at = (p->head + p->len) % KPIPE_SIZE;
     uint32_t first = KPIPE_SIZE - at;
     if (first > put) first = put;
-    memcpy(p->buf + at, buf, first);
-    if (put > first) memcpy(p->buf, (const uint8_t*)buf + first, put - first);
+    memcpy(p->buf + at, from, first);
+    if (put > first) memcpy(p->buf, from + first, put - first);
     p->len += put;
     if (b) {
         b->at = p->wtot;
@@ -452,6 +481,8 @@ static long pipe_write(kfile_t* f, const void* buf, unsigned long n, kfds_t* b) 
     }
     p->wtot += put;
     spin_unlock_irq(&f->pair->lock, fl);
+    kfree(ring);
+    kfree(k);
     changed();
     return (long)put;
 }
@@ -474,7 +505,7 @@ long kpipe_write_fds(kfile_t* f, const void* buf, unsigned long n, kfile_t** fil
 /* all n bytes, or nothing (-11: not that much room now; -32 no reader;
  * -9 not a write end) - for a write on another core, which must either be
  * done or leave everything as it was for the boot core. The ring must be
- * there already (no allocation). */
+ * there already (no allocation), and buf the kernel's or always there. */
 long kpipe_write_all_now(kfile_t* f, const void* buf, unsigned long n) {
     if (!f || f->type != KF_PIPE) return -9;
     if (!n) return 0;

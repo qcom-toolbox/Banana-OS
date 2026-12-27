@@ -4,6 +4,76 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The system no longer restarts by itself, or freezes, while many programs start and end**
+  (64-bit, two processors or more): a processor going from one program to the next could
+  still be on the memory tables of one that had just ended, when they were freed and used
+  for something else. Compiling GCC on Banana OS in a virtual machine did it within ten
+  minutes; the bug is as old as several processors sharing the work.
+- **Compiling is not held up by a question about free memory**: each start of the compiler
+  asks how much there is, and the kernel looked through every block of memory, up to a
+  million of them, while all other programs waited.
+- **Memory is there again after big programs end** (64-bit): when they had asked for more than
+  there is, a few pages of the shell and other small programs, spread all over, kept most of
+  it from being given back. The system moves them together now.
+- **A program whose memory is compressed starts others without a pause**: the system brought
+  all of it back first, a piece at a time, and could stand still for minutes.
+- **Programs that write to the same file no longer lose lines, or stop the system**
+  (`make -j4 > log`, a log with several writers): while the first waited for the disk, the
+  second wrote to the same place, or past the memory kept for the file. Two programs that
+  have the same open file write one after the other now.
+- **Big programs start when memory is in pieces** (64-bit): the system read a program's whole
+  file into one block first. For GCC's compiler as Banana OS compiles it, 342 MB, there was
+  often none so big, and it said "cannot execute: Input/output error". Programs are read a
+  piece at a time now, without a second copy of them in memory: right after its window opens,
+  the system uses about 500 MB with Ladybird instead of 1 GB.
+- **What the system answers a program always reaches it** (64-bit, two processors or more): in a
+  program with several threads, when one of them started another program at the wrong
+  moment, or when memory was being compressed, the result of a call made by the others
+  could be lost - the size of a file, what a pipe had brought. The call said it had
+  worked, and the program went on with whatever was in its memory before.
+- **A program that has just started no longer stops for no reason** (64-bit, two processors
+  or more): when many programs start and end at once, as in a build, one in many thousands
+  was ended with "ran data as code" though it had done nothing wrong. A processor still had
+  a note about the program that ended before it, and took the new one's memory away.
+- **Reading from a pipe, a terminal or a socket while memory is short** no longer ends the
+  program, or freezes the system: that happened when the memory to read into had been
+  compressed or written to the disk.
+- **Making a link or a file on the first start after an installation** could answer "File
+  exists" though the system had just made it: it was tidying its memory at that moment.
+- **A processor stopped by an error in the kernel shows the error**: other processors could
+  wait for it without end, and the system froze without a word.
+- **The real `curl` and `wget`** (64-bit): curl 8.24 and GNU Wget 1.25 take the place of the
+  system's own small ones. All their options are there, uploads, cookies, resumed
+  downloads. They open sites that speak TLS 1.2 only, which the old ones could not, and
+  check a site's certificate, which the old ones did not (`curl -k` and
+  `wget --no-check-certificate` go on without).
+- **Perl and CMake** (64-bit): `doas apt install perl` (Perl 5.42 with its modules; modules
+  in C compile with GCC), `doas apt install cmake` (CMake 3.31, `ctest`).
+- **`bison`, `flex`, `pkg-config`, `autoconf`, `automake` and `libtool`** (64-bit, `apt install`):
+  what sources from a repository need before `./configure`.
+- **Software compiles here the usual way** (64-bit; `docs/SELFHOST.md`): `./configure`, `make`,
+  `doas make install`. `/usr/local/bin` comes first in `PATH`, and libraries in
+  `/usr/local/lib` are found.
+- **`grep ... > /dev/null` at the end of a pipe works**: it said "Function not
+  implemented" and answered wrong, in `configure` scripts too. `egrep` and `fgrep` are there.
+- **Shared libraries written in C++** can be made with GCC on Banana OS (`g++ -shared`, CMake's
+  `BUILD_SHARED_LIBS=ON`): the linker refused. An exception thrown in one can be caught by
+  the program that uses it.
+- **`getaddrinfo` without a host name gives 127.0.0.1** (64-bit): it gave 1.0.0.127, and a
+  program that looked for a server on this computer that way did not find it.
+- **`printf` formats that ended the program**: `%#d`, `%p` with a width, `%lc` with a width, or
+  a format cut short. They do what they do on Linux now.
+- **Programs from the ports have the 8 MB of stack they are written for** (64-bit; it was 1 MB):
+  `ld` stopped with "stack overflow" on some of Perl's modules.
+- **`select()` with a table just long enough for the program's descriptors**, as Perl's
+  `IO::Select` makes them: 128 bytes were cleared all the same, whatever lay behind the
+  table with them. A closed descriptor in it gives EBADF now, as on Linux.
+- **`freopen` on the standard output or input** (64-bit): the programs started afterwards write
+  to the new file, or read it, too.
+- **`/tmp` is empty after each start**: what programs left there, pipes and sockets
+  included, stood in the way of new ones after a power cut (`make -j`: "File exists").
+- **Two programs that make the same folder or file at the same moment** no longer both
+  make it: one could fail (`mkdir -p` in `make -j`), or both take one lock file.
 - **Banana OS builds itself, whole** (64-bit; `docs/SELFHOST.md`): the kernel, the C
   library, the apps and the image are made on Banana OS, and `update Banana_OS.iso`
   puts what it made in its own place. The ports (bash, GCC...) and Ladybird are taken

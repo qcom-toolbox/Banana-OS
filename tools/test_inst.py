@@ -3,7 +3,7 @@
 """The package installer (apps/repod/inst.c) tested on this computer: what an
 install, an upgrade and a removal leave, damaged packages, no room, and a
 power cut at every step of them; its inflate (inflate.c) against zlib's."""
-import argparse, io, os, random, shutil, struct, subprocess, sys, zipfile, zlib
+import argparse, io, os, random, re, shutil, struct, subprocess, sys, zipfile, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,6 +219,7 @@ refused = [
     ('another CPU', bpk('demo', {'app-i686': b'x'}, '6'), 'has no x86_64 program'),
     ('unpack= out of /usr', bpk('demo', {**G, 'z': Z}, '7', unpack='z:/etc/x'), 'bad unpack='),
     ('unpack= over /usr/bin', bpk('demo', {**G, 'z': Z}, '8', unpack='z:/usr/bin'), 'bad unpack='),
+    ('unpack= over all of /usr/share', bpk('demo', {**G, 'z': Z}, '8', unpack='z:/usr/share/'), 'bad unpack='),
     ('unpack= of nothing', bpk('demo', G, '9', unpack='z:/usr/x'), 'has no z to unpack'),
     ('no ZIP', bpk('demo', {**G, 'z': b'PK' * 99}, '10', unpack='z:/usr/x'), 'not a ZIP'),
     ('a ZIP cut short', bpk('demo', {**G, 'z': Z[:-30]}, '11', unpack='z:/usr/x'), 'not a ZIP'),
@@ -230,6 +231,23 @@ refused = [
 for what, p, why in refused:
     rc, out = install(p)
     check(f'refused: {what}', rc == 1 and why in out and tree() == was, (out, set(tree()) ^ set(was)))
+# (a folder of another package's)
+other = bpk('other', {**G, 'z': zipped({'o': b'o'})}, unpack='z:/usr/x/their', bin='other')
+install(other)
+with_other = tree()
+for folder in ('/usr/x/their', '/usr/x', '/usr/x/their/in'):
+    rc, out = install(bpk('demo', {**G, 'z': Z}, '17', unpack=f'z:{folder}'))
+    check(f'refused: {folder}, another package has /usr/x/their', rc == 1 and 'would replace files of other' in out and tree() == with_other, out)
+rc, out = install(bpk('demo', {**G, 'z': Z}, '17', unpack='z:/usr/x/their2'))
+check('a folder beside it', rc == 0, out)
+rc, out = install(other)
+check('its own folder again', rc == 0, out)
+fresh(OUT / 'was')
+folders = {}
+for sh in sorted((ROOT / 'ports').glob('*/*.sh')):
+    for d in re.findall(r'unpack=[\w.-]+:(/usr/[\w./-]+)', sh.read_text()): folders.setdefault(d.rstrip('/'), sh.parent.name)
+clash = [(a_, b_) for a_ in folders for b_ in folders if a_ != b_ and (b_ + '/').startswith(a_ + '/')]
+check(f'the folders of {len(folders)} ports are apart', len(folders) > 15 and not clash, clash)
 rnd.seed(8)
 odd = []
 for i in range(120):

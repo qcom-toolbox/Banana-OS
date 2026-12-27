@@ -70,6 +70,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "fetchdev.h"
 #include "webdev.h"
 #include "kfile.h"
+#include "ubuf.h"
 #include "filelock.h"
 #include "kshm.h"
 #include "fshare.h"
@@ -293,7 +294,7 @@ static void cmdline_set(app_proc_t* p, int argc, char** argv) {
  * the first three are the logged-in user's (env_for_session) */
 static char g_env_home[80] = "HOME=/home/banana", g_env_user[48] = "USER=banana", g_env_logname[48] = "LOGNAME=banana";
 static const char* g_default_env[] = {
-    g_env_home, g_env_user, g_env_logname, "PATH=/bin:/usr/bin:/apps",
+    g_env_home, g_env_user, g_env_logname, "PATH=/usr/local/bin:/bin:/usr/bin:/apps", "CONFIG_SITE=/apps/libc-dev/config.site",
 #ifdef __x86_64__
     "LANG=C.UTF-8", "SHELL=/bin/bash", "TMPDIR=/tmp", "TERM=banana", NULL,     /* (GNU bash: ports/bash) */
 #else
@@ -617,6 +618,62 @@ int app_vm_fault(uintptr_t addr, uint32_t err, int from_user, int ints_on) {
 #endif
     return 0;
 }
+
+#ifdef __x86_64__
+/* The program's pages at [a, a + n) can be written to: 1, each brought in if
+ * it was not there - from the disk too, which waits. back: on the way back
+ * to its code (on another core it goes to the boot core to wait); else in a
+ * system call: one made on another core, with interrupts off, cannot wait. */
+static int user_pages(app_proc_t* p, uintptr_t a, uint64_t n, int back) {
+    uintptr_t fl;
+    __asm__ volatile("pushf; pop %0" : "=r"(fl));
+    int ints = (fl & 0x200) != 0, ok = 1;
+    if (!back && (!ints || cpu_id() != 0)) return uvm_user_writable(p->us, p->mem, a, n);
+    for (uint64_t pg = a & ~4095ull; ok && pg < (uint64_t)a + n; pg += 4096) {
+        if (uvm_user_writable(p->us, p->mem, (uintptr_t)pg, 1)) continue;
+        ok = in_uvm(pg) && app_vm_fault((uintptr_t)pg, 2, back, ints);
+        if (ints) __asm__ volatile("sti" ::: "memory");
+    }
+    return ok;
+}
+static int user_writable(app_proc_t* p, uintptr_t a, uint64_t n) { return n && user_pages(p, a, n, 0); }
+
+/* n bytes put in the program's memory on the way back to its code: 1, or 0
+ * (not its own, or not to be written) */
+static int user_put(app_proc_t* p, uintptr_t to, const void* from, uint32_t n) {
+    if (!in_uvm(to)) {                                     /* (its older heap: always there) */
+        if (!uvm_user_writable(p->us, p->mem, to, n)) return 0;
+        memcpy((void*)to, from, n);
+        return 1;
+    }
+    for (int i = 0; i < 1000; i++) {
+        if (uvm_copy_out_now(p->us, to, from, n) == 0) return 1;
+        if (!user_pages(p, to, n, 1)) return 0;
+        if (i < 8) continue;
+        if (cpu_id() != 0) task_ap_go_home();              /* (who has the page may wait for this core) */
+        uintptr_t fl;                                      /* (another thread forks: its pages are shared meanwhile) */
+        __asm__ volatile("pushf; pop %0; sti" : "=r"(fl) :: "memory");
+        task_sleep_ms(1);
+        if (!(fl & 0x200)) __asm__ volatile("cli" ::: "memory");
+    }
+    return 0;
+}
+/* ... and from it: n bytes a program has at `from`, 0 if it has none there */
+static int user_get(app_proc_t* p, void* to, uintptr_t from, uint32_t n) {
+    if (!in_uvm(from)) { memcpy(to, (const void*)from, n); return 1; }
+    for (int i = 0; i < 1000; i++) {
+        if (uvm_copy_in_now(p->us, from, to, n, 0) == 0) return 1;
+        for (uint64_t pg = from & ~4095ull; pg < (uint64_t)from + n; pg += 4096) {
+            if (uvm_copy_in_now(p->us, (uintptr_t)pg, NULL, 1, 0) == 0) continue;
+            int ok = in_uvm(pg) && app_vm_fault((uintptr_t)pg, 0, 1, 1);
+            __asm__ volatile("sti" ::: "memory");
+            if (!ok) return 0;
+        }
+        if (i >= 8) task_sleep_ms(1);                      /* (taken again each time: others need memory too) */
+    }
+    return 0;
+}
+#endif
 
 /* 1 if [ptr, ptr + n) is the calling app's memory (64-bit: what a system
  * call may touch on its behalf; the 32-bit kernel does not check) */
@@ -1154,8 +1211,12 @@ static int a_open(const char* path, int flags) {
     int idx = fs_find_file(path), made = idx < 0;
     if (made) {
         if (!(flags & BANANA_O_CREATE)) return not_there(path, -1);
-        idx = fs_create(path);
+        int there;
+        idx = fs_create_new(path, &there);
         if (idx < 0) return fs_perm_error() ? perm_errno() : not_there(path, -1);
+        /* (another program made it while the disk was waited for: not this one's) */
+        if (there && (flags & L_O_EXCL)) return -17;
+        made = !there;
     }
     return file_open(p, idx, flags, made);
 }
@@ -1399,6 +1460,95 @@ static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) 
 }
 #endif
 
+/* A file's place belongs to all who have the descriptor - `make -j4 > log`:
+ * make, its compilers - and reading or writing there waits for the disk: one
+ * at a time, or two write to the same place. */
+static void pos_take(kfile_t* f) {
+    while (f->pos_task) task_sleep_ms(1);
+    f->pos_task = task_current_pid() + 1;
+}
+static void pos_give(kfile_t** f) { (*f)->pos_task = 0; }
+#define AT_ITS_PLACE(f) __attribute__((cleanup(pos_give), unused)) kfile_t* placed = (pos_take(f), f)
+
+/* A program's memory may have to be brought back first, which waits - and the
+ * file system holds the file meanwhile, or what it copies from is moved by
+ * who writes to it. So it goes through memory of the kernel's, this much at
+ * a time (kernel/ubuf.h). */
+#define FILE_STEP (256u << 10)
+
+/* the part asked for only: a big file on the disk is not read whole */
+static long file_read(app_proc_t* p, kfile_t* f, uint8_t* buf, uint32_t len) {
+    AT_ITS_PLACE(f);
+#ifdef __x86_64__
+    if (ubuf_is(buf)) {
+        fs_file_t* ff = fs_file_info(f->fidx);
+        if (!ff || !ff->used) return -1;
+        uint32_t left = f->pos < ff->size ? ff->size - f->pos : 0;
+        if (len > left) len = left;
+        if (!len) return fs_read(f->fidx, f->pos, buf, 0) < 0 ? -1 : 0;
+        uint32_t step = len < FILE_STEP ? len : FILE_STEP;
+        uint8_t* k = ubuf_alloc(&step, 512);
+        if (!k) return -12;
+        uint32_t got = 0;
+        long rc = 0;
+        while (got < len && !rc) {
+            uint32_t n = len - got < step ? len - got : step;
+            int r = fs_read(f->fidx, f->pos, k, n);
+            if (r <= 0) { rc = r < 0 ? -1 : 0; break; }
+            if (!user_put(p, (uintptr_t)buf + got, k, (uint32_t)r)) { rc = -14; break; }
+            f->pos += (uint32_t)r;
+            got += (uint32_t)r;
+            if ((uint32_t)r < n) break;
+        }
+        kfree(k);
+        return got ? (long)got : rc;
+    }
+#endif
+    (void)p;
+    int n = fs_read(f->fidx, f->pos, buf, len);
+    if (n < 0) return -1;
+    f->pos += (uint32_t)n;
+    return n;
+}
+
+/* n bytes of the kernel's, at the file's place or its end: 0 or -1 */
+static int file_put(kfile_t* f, const void* data, uint32_t n) {
+    if (f->flags & KF_APPEND) return fs_append_opened(f->fidx, data, n, &f->pos) ? -1 : 0;
+    if (fs_write_opened(f->fidx, f->pos, data, n) != 0) return -1;
+    f->pos += n;
+    return 0;
+}
+
+static long file_write(app_proc_t* p, kfile_t* f, const uint8_t* buf, unsigned long len) {
+    AT_ITS_PLACE(f);
+    fs_file_t* ff = fs_file_info(f->fidx);             /* (its data is not read in for a write) */
+    if (!ff || !ff->used) return -1;
+    if (f->flags & KF_APPEND) f->pos = ff->size;
+    if (len > 0xFFFFFFFFul - f->pos) return -27;       /* EFBIG */
+    uint64_t most = lim_of(p, LIM_FSIZE);
+    if (len && most != LIM_NONE && f->pos + (uint64_t)len > most) {     /* (up to the limit; then SIGXFSZ) */
+        if (f->pos >= most) { proc_signal(p, 25); return -27; }
+        len = (unsigned long)(most - f->pos);
+    }
+#ifdef __x86_64__
+    if (len && ubuf_is(buf)) {
+        uint32_t step = len < FILE_STEP ? (uint32_t)len : FILE_STEP, done = 0;
+        uint8_t* k = ubuf_alloc(&step, 512);
+        if (!k) return -12;
+        long rc = 0;
+        while (done < len && !rc) {
+            uint32_t n = len - done < step ? (uint32_t)(len - done) : step;
+            if (!user_get(p, k, (uintptr_t)buf + done, n)) rc = -14;
+            else if (file_put(f, k, n) != 0) rc = -1;
+            else done += n;
+        }
+        kfree(k);
+        return done ? (long)done : rc;
+    }
+#endif
+    return file_put(f, buf, (uint32_t)len) ? -1 : (long)len;
+}
+
 static long a_read(int fd, void* buf, unsigned long len) {
     app_proc_t* p = cur();
     HOLD(f, fd);
@@ -1434,12 +1584,9 @@ static long a_read(int fd, void* buf, unsigned long len) {
     }
 #endif
     }
-    /* the part asked for only: a big file on the disk is not read whole */
-    int n = fs_read(f->fidx, f->pos, buf, n32);
-    if (n < 0) return -1;
-    f->pos += (uint32_t)n;
-    breathe(p, 0);
-    return (long)n;
+    long r = file_read(p, f, (uint8_t*)buf, n32);
+    if (r >= 0) breathe(p, 0);
+    return r;
 }
 
 static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) {
@@ -1482,19 +1629,9 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
 #endif
     }
     if (!(f->flags & (KF_WRITE | KF_APPEND))) return -9;
-    fs_file_t* ff = fs_file_info(f->fidx);             /* (its data is not read in for a write) */
-    if (!ff || !ff->used) return -1;
-    if (f->flags & KF_APPEND) f->pos = ff->size;
-    if (len > 0xFFFFFFFFul - f->pos) return -27;       /* EFBIG */
-    uint64_t most = lim_of(p, LIM_FSIZE);
-    if (len && most != LIM_NONE && f->pos + (uint64_t)len > most) {     /* (up to the limit; then SIGXFSZ) */
-        if (f->pos >= most) { proc_signal(p, 25); return -27; }
-        len = (unsigned long)(most - f->pos);
-    }
-    if (fs_write_opened(f->fidx, f->pos, buf, (uint32_t)len) != 0) return -1;
-    f->pos += (uint32_t)len;
-    breathe(p, 0);
-    return (long)len;
+    long r = file_write(p, f, (const uint8_t*)buf, len);
+    if (r >= 0) breathe(p, 0);
+    return r;
 }
 
 static long a_seek(int fd, long off, int whence) {
@@ -1526,7 +1663,7 @@ static int a_web_ipc(int op, const void* in, unsigned int len, void* out, unsign
     /* Buffer ownership alone is not enough: a hostile worker can protect
      * its own output mapping read-only. Never fault in the kernel while
      * copying a response into such a mapping. */
-    if(cap && !uvm_user_writable(p->us,p->mem,(uintptr_t)out,cap))return -1;
+    if(cap && !user_writable(p,(uintptr_t)out,cap))return -1;
 #endif
     return web_worker_ipc(p->id, (uint32_t)p->seq, op, in, len, out, cap);
 }
@@ -2002,7 +2139,7 @@ static int a_memfd_create(const char* name, unsigned int flags) {
 }
 
 #ifdef __x86_64__
-static void** xt_get_file(int fi, const fs_file_t* file, uintptr_t off, uint32_t n);
+static void** xt_get_file(int fi, uintptr_t off, uint32_t n);
 static void xt_release(void** hold, uint32_t n);
 
 /* a file mapped read-only (and private): its pages shared, copy-on-write,
@@ -2014,18 +2151,15 @@ static long map_file_shared(app_proc_t* p, kfile_t* f, uintptr_t addr, unsigned 
     if (!(f->flags & KF_READ)) return -13;
     if ((off & 4095) || (addr & 4095)) return -22;
     if (prot & UVM_WRITE) return -19;               /* (a process with a memory budget: uvm_share_pages says no) */
-    fs_file_t* file = fs_get_file(f->fidx);
-    if (!file || !file->used || !file->loaded || !file->content || off >= 0x100000000ull) return -19;
+    if (off >= 0x100000000ull) return -19;
     uint64_t span = ((uint64_t)len + 4095) & ~4095ull;
     if (span > (1ull << 30)) return -19;
     uint32_t n = (uint32_t)(span / 4096u);
     uintptr_t a = uvm_map(p->us, p->mem, addr, span, prot ? prot : UVM_READ, flags & UVM_FIXED);
     if (!a) return -12;
-    fs_pin(f->fidx);
-    void** pages = xt_get_file(f->fidx, file, (uintptr_t)off, n);
-    fs_unpin(f->fidx);
+    void** pages = xt_get_file(f->fidx, (uintptr_t)off, n);
     int rc = pages ? uvm_share_pages(p->us, a, pages, n) : -1;
-    xt_release(pages, n);
+    if (pages) xt_release(pages, n);
     if (rc != 0) {
         uvm_unmap(p->us, p->mem, a, span);
         return rc == -2 ? -12 : -19;
@@ -2299,7 +2433,8 @@ static int a_remove(const char* path) {
 static int a_mkdir(const char* path) {
     if (!path || !*path) return path ? -2 : -14;
     if (fs_name_used(path)) return -17;                                   /* EEXIST */
-    return fs_mkdir(path) >= 0 ? 0 : fs_perm_error() ? perm_errno() : not_there(path, -2);
+    if (fs_mkdir(path) >= 0) return 0;
+    return fs_perm_error() ? perm_errno() : fs_name_used(path) ? -17 : not_there(path, -2);     /* (another program's, just now) */
 }
 static int a_rename(const char* a, const char* b) { return a && b ? fs_rename(a, b) : -14; }
 
@@ -2520,7 +2655,7 @@ static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!*target || !*linkpath) return -2;
     if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    return fs_perm_error() ? perm_errno() : not_there(linkpath, -2);
+    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -3170,7 +3305,7 @@ static void a_win_set_resizable(int win, int mw, int mh) { app_proc_t* p = cur()
 #ifdef __x86_64__
 int app_user_rw(const void* ptr, size_t n) {
     app_proc_t* p = cur();
-    return p && own(p, ptr, n) && (!n || umem_owns(p->mem, ptr, n) || uvm_user_writable(p->us, p->mem, (uintptr_t)ptr, n));
+    return p && own(p, ptr, n) && (!n || umem_owns(p->mem, ptr, n) || user_writable(p, (uintptr_t)ptr, n));
 }
 #endif
 static int  owner_id(void) { app_proc_t* p = cur(); return p ? p->id : -1; }
@@ -3200,18 +3335,18 @@ static int  a_web_eval(int v, const char* js, char* out, int cap) { return webvi
 static int  a_web_message(int v, char* out, int cap) { return webview_message(owner_id(), v, out, cap); }
 static int  a_web_post(int v, const char* m) { return webview_post(owner_id(), v, m); }
 
+static fs_file_t* pin_program(int fi);
 /* ── pictures ── */
 static unsigned int* a_image_load(const char* path, int* w, int* h, char* err, int ecap) {
     char e[96];
     if (!err || ecap <= 0) { err = e; ecap = sizeof(e); }
     err[0] = 0;
     int idx = path ? fs_find_file(path) : -1;
-    fs_file_t* f = idx >= 0 ? fs_get_file(idx) : NULL;
+    fs_file_t* f = pin_program(idx);
     if (!f) { ksnprintf(err, (uint32_t)ecap, "no such file"); return NULL; }
     image_t img;
-    fs_pin(idx);
     int bad = image_decode((const uint8_t*)f->content, f->size, &img, err, (uint32_t)ecap) != 0;
-    fs_unpin(idx);
+    fs_unhold(idx);
     if (bad) return NULL;
     unsigned int* px = (unsigned int*)a_malloc((unsigned long)img.w * (unsigned long)img.h * 4ul);
     if (!px) { image_free(&img); ksnprintf(err, (uint32_t)ecap, "out of memory"); return NULL; }
@@ -3475,7 +3610,7 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
     if (pg) {
         if (!uok(pg, sizeof(*pg)) || (pg->user_agent && !ustr(pg->user_agent))) return -1;
 #ifdef __x86_64__
-        if (!uvm_user_writable(p->us, p->mem, (uintptr_t)pg, sizeof(*pg))) return -1;
+        if (!user_writable(p, (uintptr_t)pg, sizeof(*pg))) return -1;
 #endif
         pg->status = 0;
         pg->code = 0;
@@ -4924,7 +5059,13 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
             if (left < (int32_t)nap) nap = left > 0 ? (uint32_t)left : 1;
         }
         int slot = waiter_add(key, key == addr ? p->id : IN_SHARED);
-        task_sleep_if(addr, expected, slot >= 0 ? nap : 1);
+        /* (its last look at the word is with interrupts off: where the page
+         * is, not through the program's address - it may just have gone) */
+        volatile int* w = addr;
+#ifdef __x86_64__
+        if (in_uvm((uintptr_t)addr)) w = uvm_int_now(p->us, (uintptr_t)addr, NULL);
+#endif
+        if (w) task_sleep_if(w, expected, slot >= 0 ? nap : 1);
         if (slot >= 0) g_waiters[slot].addr = NULL;
     }
 }
@@ -5464,9 +5605,11 @@ static int sig_deliver(app_proc_t* p, sysframe_t* r, int sig, int code, uintptr_
     else sp -= 128;                                      /* (past any red zone) */
     uint64_t body_at = (sp - sizeof(sigbody_t)) & ~15ull;
     uint64_t top = body_at - 8;                          /* the return address: as after a call */
-    if (!uvm_user_writable(p->us, p->mem, (uintptr_t)top, sizeof(sigbody_t) + 8)) return 0;
-    sigbody_t* b = (sigbody_t*)(uintptr_t)body_at;
-    memset(b, 0, sizeof(*b));
+    /* (made here, then put on its stack whole: that may have to come back
+     * from the disk first - a program was ended by a signal it handles) */
+    struct { uint8_t pad[8]; uint64_t ret; sigbody_t b; } __attribute__((aligned(16))) k;
+    sigbody_t *b = &k.b, *ub = (sigbody_t*)(uintptr_t)body_at;
+    memset(&k, 0, sizeof(k));
     b->info.si_signo = sig;
     b->info.si_code = code;
     b->info.si_addr = (void*)addr;
@@ -5479,19 +5622,20 @@ static int sig_deliver(app_proc_t* p, sysframe_t* r, int sig, int code, uintptr_
     g[G_RDX] = (long long)r->rdx; g[G_RAX] = (long long)r->rax; g[G_RCX] = (long long)r->rcx; g[G_RSP] = (long long)r->rsp;
     g[G_RIP] = (long long)r->rip; g[G_EFL] = (long long)r->rflags; g[G_CSGSFS] = (long long)r->cs;
     g[G_ERR] = (long long)r->err_code; g[G_TRAPNO] = trapno; g[G_CR2] = (long long)addr;
-    b->uc.uc_mcontext.fpregs = (void*)b->uc.fpregs_mem;
+    b->uc.uc_mcontext.fpregs = (void*)ub->uc.fpregs_mem;
     b->uc.uc_sigmask[0] = st->blocked;
     b->uc.uc_stack.ss_sp = (void*)st->alt_sp;
     b->uc.uc_stack.ss_size = st->alt_size;
     b->uc.uc_stack.ss_flags = st->alt_size ? (on_alt ? 1 : 0) : 2;     /* SS_ONSTACK / SS_DISABLE */
     __asm__ volatile("fxsave64 (%0)" :: "r"(b->uc.fpregs_mem) : "memory");   /* (the app's: the kernel has no FPU code) */
-    *(uint64_t*)(uintptr_t)top = p->sigret_stub;
+    k.ret = p->sigret_stub;
+    if (!user_put(p, (uintptr_t)top, &k.ret, sizeof(sigbody_t) + 8)) return 0;
     st->blocked |= 1ull << (sig - 1);                    /* (the SDK's entry sets sa_mask) */
     r->rip = p->sig_entry;
     r->rsp = top;
     r->rdi = (uint64_t)sig;
-    r->rsi = (uint64_t)(uintptr_t)&b->info;
-    r->rdx = (uint64_t)(uintptr_t)&b->uc;
+    r->rsi = (uint64_t)(uintptr_t)&ub->info;
+    r->rdx = (uint64_t)(uintptr_t)&ub->uc;
     r->rax = 0;
     r->rflags &= ~0x500ull;                              /* TF and DF off, as the ABI wants */
     return 1;
@@ -5713,8 +5857,33 @@ static int here_in(app_proc_t* p, const sysspec_t* sp, uint64_t* a, here_buf_t* 
     }
     return 1;
 }
-static void here_out(app_proc_t* p, here_buf_t* hb) {
-    for (int i = 0; i < hb->n; i++) uvm_copy_out_now(p->us, (uintptr_t)hb->va[i], hb->k[i], hb->len[i]);
+/* A page that was there before the call may be gone after it: moved,
+ * compressed, shared by a fork another thread made. It is brought back then,
+ * which may wait on the boot core - so what is written must not be in this
+ * core's buffer any more: the next call here has that one. 1, or 0: the
+ * program has no such memory now */
+static __attribute__((noinline)) int here_out_wait(app_proc_t* p, here_buf_t* hb, int from) {
+    uint8_t mine[HERE_BUF];
+    const uint8_t* core = hb->k[0];
+    memcpy(mine, core, HERE_BUF);
+    int ok = 1;
+    for (int i = from; i < hb->n; i++) ok &= user_put(p, (uintptr_t)hb->va[i], mine + (hb->k[i] - core), hb->len[i]);
+    return ok;
+}
+static int here_out(app_proc_t* p, here_buf_t* hb) {
+    for (int i = 0; i < hb->n; i++)
+        if (uvm_copy_out_now(p->us, (uintptr_t)hb->va[i], hb->k[i], hb->len[i]) != 0) return here_out_wait(p, hb, i);
+    return 1;
+}
+/* ... and what is in core c's pipe buffer (pipe_here) */
+static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
+static int pipe_out(app_proc_t* p, int c, uintptr_t to, uint32_t n) {
+    uint8_t* k = g_pipe_buf[c];
+    if (uvm_copy_out_now(p->us, to, k, n) == 0) return 1;
+    g_pipe_buf[c] = NULL;                                  /* (the next one makes another) */
+    int ok = user_put(p, to, k, n);
+    kfree(k);
+    return ok;
 }
 
 /* a wait on another core: it sleeps there (task_park). The word is read
@@ -5771,7 +5940,6 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
  * Memory in the mapped region goes through this core's buffer, by the page
  * tables (it may be swapped out: then home too). */
 #define PIPE_HERE (16u << 10)
-static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
 typedef struct { uint64_t n[2]; } __attribute__((aligned(64))) here_n_t;   /* (a core's own cache line) */
 static here_n_t g_pipe_here[SMP_MAX_CPUS];   /* reads, writes done here */
 
@@ -5821,14 +5989,13 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
                 if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
                 if (!g_pipe_buf[c]) goto out;
                 memset(g_pipe_buf[c], 0, n);
-                uvm_copy_out_now(p->us, buf, g_pipe_buf[c], n);
-            } else memset((void*)buf, 0, n);
-            rc = (long)n;
+                rc = pipe_out(p, c, buf, n) ? (long)n : -14;
+            } else { memset((void*)buf, 0, n); rc = (long)n; }
         } else {
             uint32_t at = mem_claim(f, &n);
-            if (mapped) uvm_copy_out_now(p->us, buf, f->mem + at, n);
-            else memcpy((void*)buf, f->mem + at, n);
             rc = (long)n;
+            if (!mapped) memcpy((void*)buf, f->mem + at, n);
+            else if (n && !user_put(p, buf, f->mem + at, n)) rc = -14;
         }
         done = 1;
         goto out;
@@ -5845,7 +6012,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
         }
         rc = wr ? usock_send_now(f->sock, k, n, usock_nonblock(f->sock) || (f->flags & KF_NONBLOCK)) : usock_recv_now(f->sock, k, n);
         if (rc < 0) goto out;
-        if (!wr && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+        if (!wr && mapped && rc > 0 && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
         g_sock_here[c].n[wr]++;
         done = 1;
         goto out;
@@ -5869,7 +6036,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
         else {
             rc = kpipe_read_now(f, k, n);
             if (rc == -1000) goto out;                  /* (descriptors come with it: the boot core's) */
-            if (rc > 0 && mapped) uvm_copy_out_now(p->us, buf, k, (uint32_t)rc);
+            if (rc > 0 && mapped && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
         }
         if (rc != -11 || (f->flags & KF_NONBLOCK)) {
             if (rc == -32 || (rc < 0 && rc != -11 && wr)) goto out;     /* (SIGPIPE and the like: home) */
@@ -5941,7 +6108,7 @@ static int syscall_here(sysframe_t* r) {
     here_buf_t hb;
     if (!here_in(p, &g_spec[slot], a, &hb)) return 0;
     int done = call_here(p, slot, r, a);
-    if (done) here_out(p, &hb);
+    if (done && !here_out(p, &hb)) r->rax = (uint64_t)-14;     /* EFAULT */
     return done;
 }
 
@@ -6093,9 +6260,13 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         if (v[0] < 0) { kfile_put(wr); r->rax = (uint64_t)(int64_t)v[0]; return 1; }
         v[1] = fd_install(p, wr, 0, flags & L_O_CLOEXEC);
         if (v[1] < 0) { fd_close(p, v[0]); r->rax = (uint64_t)(int64_t)v[1]; return 1; }
-        if (mapped) uvm_copy_out_now(p->us, fds, v, sizeof(v));
-        else memcpy((void*)fds, v, sizeof(v));
         r->rax = 0;
+        if (!mapped) memcpy((void*)fds, v, sizeof(v));
+        else if (!user_put(p, fds, v, sizeof(v))) {
+            fd_close(p, v[0]);
+            fd_close(p, v[1]);
+            r->rax = (uint64_t)-14;
+        }
         return 1;
     }
     if (slot == API_SLOT(fd_dup)) {
@@ -6464,7 +6635,7 @@ void app_syscall(sysframe_t* r) {
     uint64_t a[SYS_ARGS];
     if (!gather_args(p, &g_spec[slot], r, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
     if(p->web_restricted && slot==API_SLOT(localtime) &&
-       !uvm_user_writable(p->us,p->mem,(uintptr_t)a[0],sizeof(banana_time_t))){
+       !user_writable(p,(uintptr_t)a[0],sizeof(banana_time_t))){
         r->rax=(uint64_t)-1;
         __asm__ volatile("cli");
         return;
@@ -6777,8 +6948,8 @@ int app_current_pid(void) { app_proc_t* p = cur(); return p ? p->seq : 0; }
 static void teardown(app_proc_t* p);
 static void stop_threads(app_proc_t* p);
 #ifdef __x86_64__
-static int  load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
-                         char** envp, char* err, int ecap, int fi);
+struct prog;
+static int  load_program(app_proc_t* p, struct prog* s, int argc, char** argv, char** envp, char* err, int ecap);
 static uint64_t elf_span(const uint8_t* f, uint32_t size);
 #endif
 
@@ -6971,14 +7142,11 @@ static int a_proc_fork(void) {
     c->mem = c->us ? umem_create(c->us) : NULL;
     c->kstack = kstack_new();
     c->fork_frame = kmalloc(sizeof(sysframe_t));
-    if (c->us && c->mem && c->kstack && c->fork_frame) {
-        for (int tries = 0; tries < 100000; tries++) {
-            uintptr_t zsw = 0;
-            rc = uvm_fork(p->us, c->us, &zsw);
-            if (rc != -2) break;
-            if (!app_vm_fault(zsw, 0, 1, 1)) { rc = -12; break; }    /* (compressed away: back in, then again) */
+    if (c->us && c->mem && c->kstack && c->fork_frame)
+        for (int tries = 0; tries < 8; tries++) {
+            rc = uvm_fork(p->us, c->us);
+            if (rc == 0 || !zswap_reclaim()) break;       /* (no memory for its tables: some made, then again) */
         }
-    }
     if (rc == 0 && kshm_fork(p->us, c->us)) rc = -12;     /* (what is mapped shared stays shared) */
     if (c->lim_set) lim_memory(c);
     int pid = rc == 0 ? task_create(c->name, fork_entry) : -1;
@@ -7053,13 +7221,91 @@ static int copy_strv(char* const* v, char*** out, int* n) {
  * allocation can reclaim the disk cache. fs_get_file returns an unloaded,
  * zero-filled entry after an I/O error: that is EIO, not a shell script. */
 static fs_file_t* pin_program(int fi) {
-    fs_pin(fi);
-    fs_file_t* f = fi >= 0 ? fs_get_file(fi) : NULL;
-    if (!f || !f->used || !f->loaded || !f->content) {
-        fs_unpin(fi);
-        return NULL;
+    return fi >= 0 && fs_hold(fi) == 0 ? fs_get_file(fi) : NULL;
+}
+
+/* A program's file, as what starts it reads it: its copy in RAM, if it is
+ * there already or not big. A bigger one is read from its volume in pieces -
+ * its first PROG_HEAD bytes (the headers and the notes) are kept here, the
+ * rest goes to where the program has it. (It was read whole into one block
+ * first: 41 MB for GCC's C++ compiler, 134 for Ladybird. With no free block
+ * that big it did not start - an I/O error - and it was in RAM twice.) */
+#define PROG_HEAD   (64u << 10)
+#define PROG_AHEAD  (1u << 20)
+#define PROG_PIECES (2u << 20)
+typedef struct prog {
+    const uint8_t* f;                   /* the file, or (pieces) its first PROG_HEAD bytes */
+    uint32_t size;
+    int fi, pieces, bad;                /* bad: a piece could not be read (-5), or no memory (-12) */
+    uint8_t* ahead;                     /* pieces: `have` bytes of it from `at`, read ahead */
+    uint32_t cap, at, have;
+    void** pages;                       /* its image's pages as the file has them, np from pg_lo (load_elf_at) */
+    uintptr_t pg_lo;
+    uint32_t np;
+} prog_t;
+
+#ifdef __x86_64__
+/* n bytes at off (the caller checked that the file has them): 0, or s->bad */
+static int prog_read(prog_t* s, uint32_t off, void* to, uint32_t n) {
+    uint8_t* out = (uint8_t*)to;
+    if (!s->pieces) { memcpy(out, s->f + off, n); return 0; }
+    while (n && !s->bad) {
+        uint32_t take = n;
+        if (off < PROG_HEAD) {
+            if (take > PROG_HEAD - off) take = PROG_HEAD - off;
+            memcpy(out, s->f + off, take);
+        } else if (off >= s->at && off - s->at < s->have) {
+            if (take > s->have - (off - s->at)) take = s->have - (off - s->at);
+            memcpy(out, s->ahead + (off - s->at), take);
+        } else if (n >= PROG_AHEAD) {
+            if (fs_read(s->fi, off, out, take) != (int)take) s->bad = -5;
+        } else {
+            for (s->cap = s->ahead ? s->cap : PROG_AHEAD; !s->ahead && s->cap >= 4096u; )
+                if (!(s->ahead = (uint8_t*)kmalloc(s->cap))) s->cap /= 2;
+            if (!s->ahead) { s->bad = -12; break; }
+            uint32_t want = s->size - off < s->cap ? s->size - off : s->cap;
+            s->have = 0;
+            if (fs_read(s->fi, off, s->ahead, want) != (int)want) s->bad = -5;
+            else { s->at = off; s->have = want; }
+            continue;
+        }
+        off += take; out += take; n -= take;
     }
-    return f;
+    return s->bad;
+}
+static int prog_head_enough(const uint8_t* f, uint32_t size);
+#endif
+
+/* 0, or -2, -5, -12: then nothing to close */
+static int prog_open(prog_t* s, int fi) {
+    memset(s, 0, sizeof(*s));
+    s->fi = fi;
+    if (fi < 0) return -2;
+#ifdef __x86_64__
+    if (fs_hold_on_disk(fi, PROG_PIECES) == 0) {
+        s->size = fs_file_info(fi)->size;
+        uint8_t* head = (uint8_t*)kmalloc(PROG_HEAD);
+        if (head && fs_read(fi, 0, head, PROG_HEAD) == (int)PROG_HEAD && prog_head_enough(head, s->size)) {
+            s->f = head;
+            s->pieces = 1;
+            return 0;
+        }
+        kfree(head);
+        fs_unhold(fi);
+    }
+#endif
+    int rc = fs_hold(fi);
+    fs_file_t* f = rc == 0 ? fs_get_file(fi) : NULL;
+    if (!f) return rc == -12 ? rc : -5;
+    s->f = (const uint8_t*)f->content;
+    s->size = f->size;
+    return 0;
+}
+static void prog_close(prog_t* s) {
+    if (s->pieces) kfree((void*)s->f);
+    kfree(s->ahead);
+    s->f = NULL; s->ahead = NULL;
+    fs_unhold(s->fi);
 }
 
 static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
@@ -7080,15 +7326,14 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         /* chmod +x - but not asked of a program with the SDK's older library:
          * that gives the files it makes no such right, whatever is asked */
         if (p->abi && !fs_access_entry(0, fi, 1)) { rc = -13; break; }
-        fs_file_t* f = fs_get_file(fi);
-        if (!f || !f->loaded || !f->content) { rc = -5; break; }
-        const char* c = (const char*)f->content;
-        if (f->size < 2 || c[0] != '#' || c[1] != '!') break;
+        char c[320], line[256];                         /* (its first line: not the whole file) */
+        int got = fs_read(fi, 0, c, sizeof(c));
+        if (got < 0) { rc = -5; break; }
+        if (got < 2 || c[0] != '#' || c[1] != '!') break;
         if (depth == 4) { rc = -40; break; }            /* ELOOP */
-        char line[256];
-        uint32_t k = 2, n = 0;
-        while (k < f->size && (c[k] == ' ' || c[k] == '\t')) k++;
-        while (k < f->size && c[k] != '\n' && n < sizeof(line) - 1) line[n++] = c[k++];
+        uint32_t k = 2, n = 0, size = (uint32_t)got;
+        while (k < size && (c[k] == ' ' || c[k] == '\t')) k++;
+        while (k < size && c[k] != '\n' && n < sizeof(line) - 1) line[n++] = c[k++];
         line[n] = 0;
         while (n && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r')) line[--n] = 0;
         char* arg = line;
@@ -7122,13 +7367,10 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         kstrlcpy(file, kargv[0], sizeof(file));
     }
     if (rc) { kfree(kargv); kfree(kenv); return rc; }
-    int fi = fs_find_file(file);
-    fs_file_t* f = pin_program(fi);
-    if (!f) { kfree(kargv); kfree(kenv); return fi < 0 ? -2 : -5; }
-    if (elf_span((const uint8_t*)f->content, f->size) == 0) {
-        fs_unpin(fi);
-        kfree(kargv); kfree(kenv); return -8;
-    }
+    prog_t prog;
+    rc = prog_open(&prog, fs_find_file(file));
+    if (!rc && elf_span(prog.f, prog.size) == 0) { prog_close(&prog); rc = -8; }
+    if (rc) { kfree(kargv); kfree(kenv); return rc; }
     /* the new program into a new space, the old one kept until it is loaded */
     struct {
         uspace_t* us; umem_t* mem; banana_entry_t entry; uintptr_t base, code_lo, code_hi;
@@ -7142,8 +7384,8 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->stack = NULL;
     char err[96];
     int old_abi = p->abi;
-    int load_rc = !p->mem ? -12 : load_program(p, (const uint8_t*)f->content, f->size, argc, kargv, kenv, err, sizeof(err), fi);
-    fs_unpin(fi);
+    int load_rc = !p->mem ? -12 : load_program(p, &prog, argc, kargv, kenv, err, sizeof(err));
+    prog_close(&prog);
     kfree(kenv);
     if (load_rc) {
         umem_destroy(p->mem);
@@ -7175,7 +7417,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->msig.alt_sp = 0; p->msig.alt_size = 0; p->msig.alt_flags = 0;
     p->clip = NULL;
     name_of(p->name, sizeof(p->name), argc ? kargv[0] : file);
-    exe_path(fi, p->exe, sizeof(p->exe));
+    exe_path(prog.fi, p->exe, sizeof(p->exe));
     kfree(kargv);
     p->old_us = old.us;
     p->old_mem = old.mem;
@@ -7435,7 +7677,17 @@ static long dev_read(kfile_t* f, void* buf, unsigned long len) {
     switch (f->dev) {
     case KF_DEV_NULL: return 0;
     case KF_DEV_ZERO: case KF_DEV_FULL: memset(buf, 0, len); return (long)len;
-    case KF_DEV_RANDOM: random_bytes(buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len); return (long)len;
+    case KF_DEV_RANDOM:
+        /* (a piece at a time: the generator's lock is not held over the program's memory, kernel/ubuf.h) */
+        for (unsigned long at = 0; at < len; ) {
+            uint8_t k[512];
+            uint32_t m = len - at < sizeof(k) ? (uint32_t)(len - at) : (uint32_t)sizeof(k);
+            random_bytes(k, m);
+            memcpy((uint8_t*)buf + at, k, m);
+            at += m;
+            if (!(at & 0xFFFFF)) breathe(cur(), 0);
+        }
+        return (long)len;
     }
     return -5;
 }
@@ -7736,10 +7988,13 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     pty_t* t = f->pty;
     int master = f->type == KF_PTM;
     switch (req) {
-    case L_TCGETS:
+    case L_TCGETS: {
         if (!uok(arg, sizeof(pty_termios_t))) return -14;
-        pty_get_termios(t, (pty_termios_t*)arg);
+        pty_termios_t now;                               /* (not arg: the program's memory, kernel/ubuf.h) */
+        pty_get_termios(t, &now);
+        memcpy(arg, &now, sizeof(now));
         return 0;
+    }
     case L_TCSETS: case L_TCSETSW: case L_TCSETSF: {
         if (!uok(arg, sizeof(pty_termios_t))) return -14;
         int r = master ? 0 : bg_check(p, t, 22);
@@ -8679,19 +8934,47 @@ static uint32_t elf_stack(const uint8_t* f, uint32_t size) {
     return (uint32_t)((want + 4095) & ~4095ull);
 }
 
-/* bytes [va, va + n) of ELF file f's image as load_elf builds it before
+/* whether what the functions above read of an ELF file is in its first
+ * PROG_HEAD bytes: its headers, the interpreter's name, the notes. (Yes for
+ * a file that is no program: they see that in its first bytes.) */
+static int prog_head_enough(const uint8_t* f, uint32_t size) {
+    ehdr_t e;
+    memcpy(&e, f, sizeof(e));
+    if (memcmp(e.ident, "\177ELF", 4) || e.phoff >= size) return 1;
+    if (e.phoff + (uint64_t)e.phnum * sizeof(phdr_t) > PROG_HEAD) return 0;
+    for (unsigned i = 0; i < e.phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
+        if ((ph.type == 3u || ph.type == 4u) && ph.offset < size && ph.filesz <= size - ph.offset &&
+            ph.offset + ph.filesz > PROG_HEAD) return 0;
+    }
+    return 1;
+}
+
+/* bytes [va, va + n) of program s's image as load_elf builds it before
  * relocating (va: a link-time address): the segments' file parts, zeros
- * elsewhere. The caller checked that the range is in the image. */
-static void elf_image_read(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uintptr_t n, void* out) {
+ * elsewhere (and where the file cannot be read: s->bad). The caller checked
+ * that the range is in the image. */
+static void elf_image_read(prog_t* s, const ehdr_t* eh, uintptr_t va, uintptr_t n, void* out) {
+    const uint8_t* f = s->f;
     memset(out, 0, n);
+    if (s->pages) {
+        for (uintptr_t a = va, len; a < va + n; a += len) {
+            uintptr_t in = a & 4095, k = (a - in - s->pg_lo) / 4096u;
+            len = 4096 - in < va + n - a ? 4096 - in : va + n - a;
+            if (a - in >= s->pg_lo && k < s->np && s->pages[k])
+                memcpy((uint8_t*)out + (a - va), (const uint8_t*)s->pages[k] + in, len);
+        }
+        return;
+    }
     for (unsigned i = 0; i < eh->phnum; i++) {
         phdr_t ph;
         memcpy(&ph, f + eh->phoff + i * sizeof(ph), sizeof(ph));
         if (ph.type != PT_LOAD || !ph.filesz) continue;
-        uintptr_t s = va > (uintptr_t)ph.vaddr ? va : (uintptr_t)ph.vaddr;
+        uintptr_t from = va > (uintptr_t)ph.vaddr ? va : (uintptr_t)ph.vaddr;
         uintptr_t fe = (uintptr_t)(ph.vaddr + ph.filesz);
         uintptr_t e = va + n < fe ? va + n : fe;
-        if (s < e) memcpy((uint8_t*)out + (s - va), f + ph.offset + (s - (uintptr_t)ph.vaddr), e - s);
+        if (from < e) prog_read(s, (uint32_t)(ph.offset + (from - (uintptr_t)ph.vaddr)), (uint8_t*)out + (from - va), (uint32_t)(e - from));
     }
 }
 
@@ -8745,6 +9028,27 @@ uint32_t app_code_trim(uint32_t idle_ms) {
     }
 }
 
+/* those in memory that is to go back (uvm_compact), to where the processes'
+ * tables have them by now */
+void app_code_move(void) {
+    for (int i = 0; i < XT_MAX; i++)
+        for (uint32_t k = 0, more = 1; more; ) {
+            void* old[64];
+            int n = 0;
+            uintptr_t fl = spin_lock_irq(&g_xt_lock);
+            xtext_t* x = &g_xt[i];
+            uint32_t end = k + 256;
+            more = x->used && end < x->n;
+            for (; x->used && k < x->n && k < end && n < 64; k++) {
+                void* to = x->pages[k] ? upage_move(x->pages[k], 1) : NULL;
+                if (to) { old[n++] = x->pages[k]; x->pages[k] = to; }
+            }
+            if (x->used && k < x->n) more = 1;
+            spin_unlock_irq(&g_xt_lock, fl);
+            while (n) upage_free(old[--n]);
+        }
+}
+
 /* [*s, *e) less [qs, qe): the bigger side of it that is left */
 static void xt_cut(uintptr_t* s, uintptr_t* e, uintptr_t qs, uintptr_t qe) {
     if (qe <= *s || qs >= *e) return;
@@ -8768,24 +9072,34 @@ static void xt_release(void** hold, uint32_t n) {
     kfree(hold);
 }
 
-/* the shared pages of file fi's link range first..first+n pages (made now if
- * no process has them): the caller's hold on them (xt_release it), or NULL
- * (then each gets a copy) */
-static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr_t* eh, uintptr_t first, uint32_t n, int raw) {
-    void** hold = (void**)kmalloc(n * sizeof(void*));
-    if (!hold) return NULL;
+/* the pages of file fi's range first..first+n there are already, held in `hold`: 1; else 0 */
+static int xt_find(int fi, uintptr_t first, uint32_t n, int raw, void** hold) {
+    const fs_file_t* file = fs_file_info(fi);
     uintptr_t fl = spin_lock_irq(&g_xt_lock);
-    for (int i = 0; i < XT_MAX; i++) {
+    int found = 0;
+    for (int i = 0; file && !found && i < XT_MAX; i++) {
         xtext_t* x = &g_xt[i];
         if (x->used && x->fi == fi && x->mnt == file->mnt && x->node == file->node && x->size == file->size &&
             x->gen == file->data_gen && x->first == first && x->n == n && x->raw == raw) {
             x->last = timer_ms();
             xt_hold(hold, x->pages, n);
-            spin_unlock_irq(&g_xt_lock, fl);
-            return hold;
+            found = 1;
         }
     }
     spin_unlock_irq(&g_xt_lock, fl);
+    return found;
+}
+
+/* the shared pages of program s's link range first..first+n pages (made now if
+ * no process has them; raw: of the file's bytes from `first`): the caller's
+ * hold on them (xt_release it), or NULL (then each gets a copy) */
+static void** xt_get(prog_t* s, const ehdr_t* eh, uintptr_t first, uint32_t n, int raw) {
+    int fi = s->fi;
+    void** hold = (void**)kmalloc(n * sizeof(void*));
+    if (!hold) return NULL;
+    if (xt_find(fi, first, n, raw, hold)) return hold;
+    const fs_file_t* file = fs_file_info(fi);
+    uintptr_t fl;
     fs_set_code_trim(app_code_trim);                      /* (fs_trim: unused ones give their pages back) */
     xtext_t x = { 1, fi, file->mnt, raw, file->node, file->size, file->data_gen, n, timer_ms(), first, NULL };
     x.pages = (void**)kmalloc(n * sizeof(void*));
@@ -8797,10 +9111,11 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
         if (!pg) { xt_free(&x); kfree(hold); return NULL; }
         if (raw) {
             uintptr_t at = first + (uintptr_t)k * 4096u;
-            uint32_t have = at < file->size ? (file->size - at > 4096u ? 4096u : (uint32_t)(file->size - at)) : 0;
-            if (have) memcpy(pg, f + at, have);
+            uint32_t have = at < s->size ? (s->size - at > 4096u ? 4096u : (uint32_t)(s->size - at)) : 0;
+            if (have) prog_read(s, (uint32_t)at, pg, have);
             if (have < 4096u) memset(pg + have, 0, 4096u - have);
-        } else elf_image_read(f, eh, first + (uintptr_t)k * 4096u, 4096, pg);
+        } else elf_image_read(s, eh, first + (uintptr_t)k * 4096u, 4096, pg);
+        if (s->bad) { upage_free(pg); xt_free(&x); kfree(hold); return NULL; }
         const uint64_t* q = (const uint64_t*)pg;
         int zero = 1;
         for (int w = 0; w < 512; w++) if (q[w]) { zero = 0; break; }
@@ -8832,13 +9147,22 @@ static void** xt_get(int fi, const fs_file_t* file, const uint8_t* f, const ehdr
 }
 
 /* the shared pages of file fi's bytes off..off+n pages (zeros past its end) */
-static void** xt_get_file(int fi, const fs_file_t* file, uintptr_t off, uint32_t n) {
-    return xt_get(fi, file, (const uint8_t*)file->content, NULL, off, n, 1);
+static void** xt_get_file(int fi, uintptr_t off, uint32_t n) {
+    void** hold = (void**)kmalloc(n * sizeof(void*));
+    if (hold && xt_find(fi, off, n, 1, hold)) return hold;
+    kfree(hold);
+    prog_t s;
+    if (prog_open(&s, fi) != 0) return NULL;
+    hold = xt_get(&s, NULL, off, n, 1);
+    prog_close(&s);
+    return hold;
 }
 
-/* bytes [va, va + n) of ELF file f's image where they are in the file (all in
- * one segment's file part), or NULL */
-static const uint8_t* elf_file_at(const uint8_t* f, const ehdr_t* eh, uintptr_t va, uintptr_t n) {
+/* bytes [va, va + n) of program s's image where its file has them in RAM (all
+ * in one segment's file part), or NULL */
+static const uint8_t* elf_file_at(const prog_t* s, const ehdr_t* eh, uintptr_t va, uintptr_t n) {
+    const uint8_t* f = s->f;
+    if (s->pieces) return NULL;
     for (unsigned i = 0; i < eh->phnum; i++) {
         phdr_t ph;
         memcpy(&ph, f + eh->phoff + i * sizeof(ph), sizeof(ph));
@@ -8848,13 +9172,14 @@ static const uint8_t* elf_file_at(const uint8_t* f, const ehdr_t* eh, uintptr_t 
     return NULL;
 }
 
-/* 64-bit: ELF file f into p's space at `at` (where its lowest segment
+/* 64-bit (load_elf_at): program s into p's space at `at` (where its lowest segment
  * goes), relocated as load_elf does - LOAD_WINDOW bytes of the image at a
  * time, so a big program (the 60 MB LibJS renderer) needs no image-sized
  * block of kernel memory, and pages that stay zero are not written (the
  * space's fresh pages are zero). Sets p's entry, base and code range. */
-static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t at, char* err, int ecap, int fi,
-                       int relocate) {
+static int load_elf_image(app_proc_t* p, prog_t* s, uintptr_t at, char* err, int ecap, int relocate) {
+    const uint8_t* f = s->f;
+    uint32_t size = s->size;
     ehdr_t eh;
     uintptr_t lo, hi;
     if (!f || size < sizeof(eh) || !elf_layout(f, size, &lo, &hi)) {
@@ -8879,7 +9204,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         if (!IN_IMAGE(dyn_va, dyn_size)) bad = 1;
         for (uintptr_t off = 0; !bad && off + sizeof(dyn_t) <= dyn_size; off += sizeof(dyn_t)) {
             dyn_t d;
-            elf_image_read(f, &eh, dyn_va + off, sizeof(d), &d);
+            elf_image_read(s, &eh, dyn_va + off, sizeof(d), &d);
             if (d.tag == DT_NULL) { terminated = 1; break; }
             switch (d.tag) {
             case DT_RELA: rela = (uintptr_t)d.val; break;
@@ -8905,10 +9230,17 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         if (tabs[t][0] && (tabs[t][1] % 24 || !IN_IMAGE(tabs[t][0], tabs[t][1]))) bad = 1;
     if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
     const uint8_t* rtab[2];                             /* (the tables in the file: read there) */
-    for (int t = 0; t < 2; t++) rtab[t] = tabs[t][0] ? elf_file_at(f, &eh, tabs[t][0], tabs[t][1]) : NULL;
+    uint8_t* rcopy[2] = { NULL, NULL };                 /* (read in pieces: a copy of them - they are gone through again and again) */
+    for (int t = 0; t < 2; t++) {
+        rtab[t] = tabs[t][0] ? elf_file_at(s, &eh, tabs[t][0], tabs[t][1]) : NULL;
+        if (!s->pieces || !tabs[t][0] || !tabs[t][1] || !(rcopy[t] = (uint8_t*)kmalloc(tabs[t][1]))) continue;
+        elf_image_read(s, &eh, tabs[t][0], tabs[t][1], rcopy[t]);
+        rtab[t] = rcopy[t];
+    }
 #define READ_RELOC(t, o, r, n) do { \
         if (rtab[t]) memcpy((r), rtab[t] + (o), (n)); \
-        else elf_image_read(f, &eh, tabs[t][0] + (o), (n), (r)); } while (0)
+        else elf_image_read(s, &eh, tabs[t][0] + (o), (n), (r)); } while (0)
+#define UNREADABLE() (kstrlcpy(err, s->bad == -12 ? "out of memory" : "cannot read it", (size_t)ecap), s->bad)
     /* where the relocations write: a window outside it needs no look at them
      * (they were read again for every window: 35 times over 200,000 of them
      * for Ladybird's 140 MB browser) */
@@ -8923,13 +9255,17 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
             if ((uintptr_t)r[0] < rlo) rlo = (uintptr_t)r[0];
             if ((uintptr_t)r[0] + n > rhi) rhi = (uintptr_t)r[0] + n;
         }
-    if (bad) { kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap); return -8; }
+    if (bad || s->bad) {
+        kfree(rcopy[0]); kfree(rcopy[1]);
+        if (s->bad) return UNREADABLE();
+        kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap);
+        return -8;
+    }
     /* the code shared with the other processes running it (xt_get): the
      * image's pages that no writable segment and no relocation touches (the
      * bigger side of them) - put now, and the windows below leave them be */
     uintptr_t sh_lo = 0, sh_hi = 0;
-    fs_file_t* file = fi >= 0 && !p->own_code ? fs_get_file(fi) : NULL;
-    if (file && !((at - lo) & 4095) && !(lo & 4095)) {
+    if (!p->own_code && !((at - lo) & 4095) && !(lo & 4095)) {
         sh_lo = lo; sh_hi = hi & ~(uintptr_t)4095;
         for (unsigned i = 0; i < eh.phnum; i++) {
             phdr_t ph;
@@ -8939,14 +9275,26 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
                    ((uintptr_t)(ph.vaddr + ph.memsz) + 4095) & ~(uintptr_t)4095);
         }
         if (rhi > rlo) xt_cut(&sh_lo, &sh_hi, rlo & ~(uintptr_t)4095, (rhi + 4095) & ~(uintptr_t)4095);
+        if (s->pages) {
+            /* (a big one: all of it, when its dynamic linker does the
+             * relocating - a page is copied when that writes to it) */
+            uintptr_t end = s->pg_lo + (uintptr_t)s->np * 4096u;
+            if (!relocate) { sh_lo = lo; sh_hi = end; }
+            else if (sh_hi > end) sh_hi = end;
+        }
         if (sh_hi < sh_lo + 4 * 4096u) sh_lo = sh_hi = 0;       /* (a few pages: copied) */
     }
     if (sh_hi > sh_lo) {
         uint32_t n = (uint32_t)((sh_hi - sh_lo) / 4096u);
-        void** pages = xt_get(fi, file, f, &eh, sh_lo, n, 0);
+        void** pages = s->pages ? s->pages + (sh_lo - lo) / 4096u : xt_get(s, &eh, sh_lo, n, 0);
         int rc = pages ? uvm_share_pages(p->us, at + (sh_lo - lo), pages, n) : -1;
-        xt_release(pages, n);
-        if (rc == -2) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+        if (!s->pages) xt_release(pages, n);
+        if (rc == -2 || s->bad) {
+            kfree(rcopy[0]); kfree(rcopy[1]);
+            if (s->bad) return UNREADABLE();
+            kstrlcpy(err, "out of memory", (size_t)ecap);
+            return -12;
+        }
         if (rc != 0) sh_lo = sh_hi = 0;                          /* (each process its own copy, as before) */
     }
     /* the program's thread variables lie just below the thread pointer (one
@@ -8959,16 +9307,19 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
         uint64_t al = ph.align && !(ph.align & (ph.align - 1)) && ph.align <= 4096 ? ph.align : 1;
         if (ph.memsz <= span) tls = (ph.memsz + al - 1) & ~(al - 1);
     }
-    uint8_t* win = (uint8_t*)kmalloc(span < LOAD_WINDOW ? span : LOAD_WINDOW);
-    if (!win) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+    uintptr_t window = LOAD_WINDOW;
+    uint8_t* win;
+    while (!(win = (uint8_t*)kmalloc(span < window ? span : window)) && window > 65536) window /= 2;
+    if (!win) { kfree(rcopy[0]); kfree(rcopy[1]); kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     char why[96] = "";
     int oom = 0;
-    for (uintptr_t w = 0, len; w < span && !bad && !oom; w += len) {
+    for (uintptr_t w = 0, len; w < span && !bad && !oom && !s->bad; w += len) {
         uintptr_t wva = lo + w;
         if (wva >= sh_lo && wva < sh_hi) { len = sh_hi - wva; continue; }      /* (shared: there already) */
-        len = span - w < LOAD_WINDOW ? span - w : LOAD_WINDOW;
+        if (s->pages && wva >= s->pg_lo + (uintptr_t)s->np * 4096u && wva >= rhi) break;     /* (zeros from here on) */
+        len = span - w < window ? span - w : window;
         if (wva < sh_lo && wva + len > sh_lo) len = sh_lo - wva;
-        elf_image_read(f, &eh, wva, len, win);
+        elf_image_read(s, &eh, wva, len, win);
         int relocs_here = rhi > rlo && rlo < wva + len && rhi > wva;
         for (int t = 0; t < 2 && !bad && relocs_here; t++) {
             for (uintptr_t o = 0; tabs[t][0] && o < tabs[t][1]; o += 24) {
@@ -8987,7 +9338,7 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
                     uintptr_t sa = symtab + (uintptr_t)si * syment;
                     if (!IN_IMAGE(sa, 24)) { bad = 1; break; }
                     uint8_t sym[24];
-                    elf_image_read(f, &eh, sa, sizeof(sym), sym);
+                    elf_image_read(s, &eh, sa, sizeof(sym), sym);
                     uint16_t shndx; uint64_t val;
                     memcpy(&shndx, sym + 6, 2); memcpy(&val, sym + 8, 8);
                     if (!shndx) {
@@ -9017,6 +9368,9 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
 #undef IN_IMAGE
 #undef READ_RELOC
     kfree(win);
+    kfree(rcopy[0]); kfree(rcopy[1]);
+    if (s->bad) return UNREADABLE();
+#undef UNREADABLE
     if (bad) {
         if (bad == 1) kstrlcpy(err, "damaged relocations (link it with the SDK or tcc)", (size_t)ecap);
         else kstrlcpy(err, why, (size_t)ecap);
@@ -9028,12 +9382,41 @@ static int load_elf_at(app_proc_t* p, const uint8_t* f, uint32_t size, uintptr_t
     return 0;
 }
 
-/* 64-bit: the program in file f, into p's (new, empty) space - everything
+/* The same, a big program's image first made in pages of its own, as its file
+ * has it: they are kept for its next starts (xt_get), so only the first one
+ * reads the file. */
+static int load_elf_at(app_proc_t* p, prog_t* s, uintptr_t at, char* err, int ecap, int relocate) {
+    uintptr_t lo, hi, end = 0;
+    if (s->f && s->size >= PROG_PIECES && elf_layout(s->f, s->size, &lo, &hi) && !((at - lo) & 4095)) {
+        ehdr_t eh;
+        memcpy(&eh, s->f, sizeof(eh));
+        for (unsigned i = 0; i < eh.phnum; i++) {
+            phdr_t ph;
+            memcpy(&ph, s->f + eh.phoff + i * sizeof(ph), sizeof(ph));
+            if (ph.type == PT_LOAD && ph.filesz && ph.vaddr + ph.filesz > end) end = (uintptr_t)(ph.vaddr + ph.filesz);
+        }
+        if (end > lo) {
+            s->np = (uint32_t)((end - lo + 4095) / 4096u);
+            s->pg_lo = lo;
+            void** pages = xt_get(s, &eh, lo, s->np, 0);       /* (NULL, no memory: read from the file, a copy of its own) */
+            s->pages = pages;
+        }
+    }
+    int rc = s->bad;
+    if (rc) kstrlcpy(err, rc == -12 ? "out of memory" : "cannot read it", (size_t)ecap);
+    else rc = load_elf_image(p, s, at, err, ecap, relocate);
+    if (s->pages) xt_release(s->pages, s->np);
+    s->pages = NULL;
+    return rc;
+}
+
+/* 64-bit: program s, into p's (new, empty) space - everything
  * its code can point at is in its mmap region, so a fork shares all of it
  * copy-on-write: the image (relocated for where it runs: load_elf_at), its
  * stack, argv, the call table. 0, or -1 with err */
-static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc, char** argv,
-                        char** envp, char* err, int ecap, int fi) {
+static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** envp, char* err, int ecap) {
+    const uint8_t* f = s->f;                            /* (what the elf_ functions read: its headers and notes) */
+    uint32_t size = s->size;
     /* a dynamically linked program (docs/ABI.md, step 3): its dynamic
      * linker (PT_INTERP) is loaded beside it and starts first, and
      * relocates it, its libraries and itself; only an ABI 2 program may */
@@ -9049,33 +9432,32 @@ static int load_program(app_proc_t* p, const uint8_t* f, uint32_t size, int argc
     uintptr_t at = span ? uvm_map(p->us, p->mem, 0, span, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0x1000;
     if (!at) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
-    int load_rc = load_elf_at(p, f, size, at, err, ecap, fi, !has_interp);
+    int load_rc = load_elf_at(p, s, at, err, ecap, !has_interp);
     if (load_rc) return load_rc;
     uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
     if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (has_interp) {
-        int ii = fs_find_file(interp);
-        fs_file_t* inf = ii >= 0 ? pin_program(ii) : NULL;
-        if (!inf) {
-            ksnprintf(err, (size_t)ecap, "its dynamic linker %s is missing", interp);
-            return -2;
+        prog_t in;
+        int irc = prog_open(&in, fs_find_file(interp));
+        if (irc) {
+            ksnprintf(err, (size_t)ecap, irc == -2 ? "its dynamic linker %s is missing" : "its dynamic linker %s cannot be read", interp);
+            return irc;
         }
         banana_entry_t pe = p->entry;
         uintptr_t pb = p->base, pl = p->code_lo, ph = p->code_hi;
-        const uint8_t* lf = (const uint8_t*)inf->content;
-        uint64_t ispan = elf_span(lf, inf->size);
+        uint64_t ispan = elf_span(in.f, in.size);
         uintptr_t iat = ispan ? uvm_map(p->us, p->mem, 0, ispan, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0;
-        int rc = !ispan ? -8 : !iat ? -12 : load_elf_at(p, lf, inf->size, iat, err, ecap, ii, 0);
+        int rc = !ispan ? -8 : !iat ? -12 : load_elf_at(p, &in, iat, err, ecap, 0);
         if (!ispan) ksnprintf(err, (size_t)ecap, "its dynamic linker %s is no program", interp);
         else if (!iat) kstrlcpy(err, "out of memory", (size_t)ecap);
-        if (!rc && paging_nx() && elf_protect(p, lf, iat, p->code_lo - p->base, ispan) != 0) {
+        if (!rc && paging_nx() && elf_protect(p, in.f, iat, p->code_lo - p->base, ispan) != 0) {
             kstrlcpy(err, "out of memory", (size_t)ecap);
             rc = -12;
         }
         p->interp_entry = (uintptr_t)p->entry;
         p->interp_base = p->base;
         p->entry = pe; p->base = pb; p->code_lo = pl; p->code_hi = ph;      /* (the program's: AT_ENTRY, crash reports) */
-        fs_unpin(ii);
+        prog_close(&in);
         if (rc) { p->interp_entry = p->interp_base = 0; return rc; }
     }
     p->stack_bytes = elf_stack(f, size);
@@ -9209,26 +9591,27 @@ static app_proc_t* prepare_in(int id, const char* path, int argc, char** argv, c
     p->pgid = p->sid = p->seq;                          /* (its own group and session; no parent) */
     creds_inherit(p, parent);
     exe_path(fi, p->exe, sizeof(p->exe));
-    fs_file_t* f = pin_program(fi);
-    if (!f) { kstrlcpy(err, "cannot read it", (size_t)ecap); return NULL; }
+    prog_t prog;
+    int rc = prog_open(&prog, fi);
+    if (rc) { kstrlcpy(err, rc == -12 ? "out of memory" : "cannot read it", (size_t)ecap); return NULL; }
 #ifdef __x86_64__
     p->us = uspace_create();
-    if (!p->us) { fs_unpin(fi); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
+    if (!p->us) { prog_close(&prog); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
 #else
     p->us = uspace_create();                            /* (NULL without paging: ring 0 as before) */
 #endif
     p->mem = umem_create(p->us);
-    if (!p->mem) { fs_unpin(fi); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
-    if (fd_std(p) != 0) { fs_unpin(fi); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
+    if (!p->mem) { prog_close(&prog); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
+    if (fd_std(p) != 0) { prog_close(&prog); discard(p); kstrlcpy(err, "out of memory", (size_t)ecap); return NULL; }
 #ifdef __x86_64__
-    int bad = load_program(p, (const uint8_t*)f->content, f->size, argc, argv, envp, err, ecap, fi) != 0;
-    fs_unpin(fi);
+    int bad = load_program(p, &prog, argc, argv, envp, err, ecap) != 0;
+    prog_close(&prog);
     if (bad) { discard(p); return NULL; }
 #else
     (void)envp;
     uint8_t* image;
-    int bad = load_elf(p->mem, (const uint8_t*)f->content, f->size, &image, &p->entry, &p->base, &p->code_lo, &p->code_hi, 0, err, ecap) != 0;
-    fs_unpin(fi);
+    int bad = load_elf(p->mem, prog.f, prog.size, &image, &p->entry, &p->base, &p->code_lo, &p->code_hi, 0, err, ecap) != 0;
+    prog_close(&prog);
     if (bad) { discard(p); return NULL; }
     /* its stack (a canary at its bottom: the 32-bit kernel has no guard pages) */
     p->stack = (uint8_t*)umem_alloc_pages(p->mem, APP_STACK, APP_GUARD);
@@ -9322,7 +9705,7 @@ static app_proc_t* drv_host(void) { app_proc_t* p = cur(); return p && p->drv_mo
 int app_driver_user_ok(const void* ptr, size_t n, int write) {
     app_proc_t* p = drv_host();
     if (!p || !n || !own(p, ptr, n)) return 0;
-    return !write || umem_owns(p->mem, ptr, n) || uvm_user_writable(p->us, p->mem, (uintptr_t)ptr, n);
+    return !write || umem_owns(p->mem, ptr, n) || user_writable(p, (uintptr_t)ptr, n);
 }
 void* app_driver_pages(size_t size) {
     app_proc_t* p = drv_host();
@@ -9354,14 +9737,13 @@ int app_driver_load_image(const char* path, uintptr_t* entry, char* err, int eca
     if (!p) return -1;
     int fi = fs_find_file(path);
     if (fi < 0) { kstrlcpy(err, "no such file", (size_t)ecap); return -1; }
-    fs_pin(fi);
-    fs_file_t* f = fs_get_file(fi);
-    if (!f || !f->content) { fs_unpin(fi); kstrlcpy(err, "cannot read it", (size_t)ecap); return -1; }
+    fs_file_t* f = pin_program(fi);
+    if (!f) { kstrlcpy(err, "cannot read it", (size_t)ecap); return -1; }
     uint8_t* image = NULL;
     banana_entry_t e;
     uintptr_t base, lo, hi;
     int r = load_elf(p->mem, (const uint8_t*)f->content, f->size, &image, &e, &base, &lo, &hi, 0, err, ecap);
-    fs_unpin(fi);
+    fs_unhold(fi);
     if (r < 0) return -1;
     if (uspace_exec(p->us, lo, hi - lo, 1) != 0) { kstrlcpy(err, "cannot make its code runnable", (size_t)ecap); return -1; }
     *entry = (uintptr_t)e;

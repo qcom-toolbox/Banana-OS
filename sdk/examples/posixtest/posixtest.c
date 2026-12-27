@@ -584,6 +584,17 @@ static void t_sockets(void) {
     int sel2 = select(c + 1, &rs, NULL, NULL, &wait1);
     int avail = 0;
     ioctl(c, FIONREAD, &avail);
+    unsigned long few[4] = { 0, 77, 77, 77 };
+    few[0] = c < 32 ? 1ul << c : 0;                  /* (a set just long enough: nothing behind it changes) */
+    int sel3 = select(c + 1, (fd_set*)few, NULL, NULL, &zero), nofd = dup(c);
+    close(nofd);
+    FD_ZERO(&rs);
+    FD_SET(nofd, &rs);
+    errno = 0;
+    int sel4 = select(nofd + 1, &rs, NULL, NULL, &zero), sel4e = errno;
+    FD_ZERO(&rs);
+    if (sel2 == 1) FD_SET(c, &rs);
+    check("select: a short set, a closed descriptor", c < 32 && sel3 == 1 && few[0] == 1ul << c && few[1] == 77 && few[2] == 77 && few[3] == 77 && sel4 == -1 && sel4e == EBADF, "");
     check("select and FIONREAD", sel == 0 && sel2 == 1 && FD_ISSET(c, &rs) && avail == 1 && read(c, b, 1) == 1, "");
 
     shutdown(c, SHUT_WR);

@@ -205,6 +205,24 @@ static int reserved(const char* n) {
     return 0;
 }
 
+/* another package's unpack= folder is this one's, has it in it, or is in it:
+ * installing one, or removing it, would delete what the other put there */
+static int folder_taken(job_t* j) {
+    char p[PATHN], his[PATHN];
+    DIR* d = opendir(AT(PKG_DIR));
+    struct dirent* e;
+    int taken = 0;
+    while (d && !taken && (e = readdir(d))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, j->info.name) || !unpacked_of(put(p, PKG_DIR "/%s", e->d_name), his)) continue;
+        size_t a = strlen(his), b = strlen(j->udest), n = a < b ? a : b;
+        if (strncmp(his, j->udest, n) || (a > n && his[n] != '/') || (b > n && j->udest[n] != '/')) continue;
+        fail(j, "it would replace files of %s (%s)", e->d_name, his);
+        taken = 1;
+    }
+    if (d) closedir(d);
+    return taken;
+}
+
 /* the package's table and manifest, checked */
 static int open_package(job_t* j, const char* bpk) {
     struct stat st;
@@ -238,6 +256,7 @@ static int open_package(job_t* j, const char* bpk) {
     if (j->unpack < 0) { j->unpack = 0; return fail(j, "bad unpack= in the manifest (a file of the package : a folder under /usr)"); }
     for (uint32_t i = 0; j->unpack && i < j->count; i++) zip |= !strcmp((const char*)entry(j, i), j->ufile);
     if (j->unpack && !zip) return fail(j, "the package has no %s to unpack", j->ufile);
+    if (j->unpack && folder_taken(j)) return -1;
     put(j->dir, PKG_DIR "/%s", j->info.name);
     put(j->ndir, PKG_DIR "/.%s.new", j->info.name);
     put(j->odir, PKG_DIR "/.%s.old", j->info.name);

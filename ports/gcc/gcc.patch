@@ -58,7 +58,7 @@
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
 --- /dev/null
 +++ b/gcc/config/i386/banana64.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,63 @@
 +/* Definitions for Banana OS (x86-64, mlibc).
 +
 +This file is part of GCC.
@@ -87,6 +87,15 @@
 +	builtin_assert ("system=unix");		\
 +	builtin_assert ("system=posix");	\
 +    } while (0)
++
++/* The kernel runs position-independent programs only (what lies below the
++   first 4 GB is its own): a makefile's -no-pie, or the -fno-pie that goes
++   with it, changes nothing.  Code for no operating system - a kernel's -
++   gets what it asks for.  */
++#undef  DRIVER_SELF_SPECS
++#define DRIVER_SELF_SPECS \
++  "%{!m32:%{!ffreestanding:%{!nostdlib: \
++     %<no-pie %<fno-pie %<fno-PIE %<fno-pic %<fno-PIC}}}"
 +
 +/* Every program is position-independent: -static makes a static PIE, which
 +   the kernel starts without a dynamic linker.  mlibc has no crti.o / crtn.o:
@@ -181,6 +190,29 @@
  x86_64-*-gnu*)
  	extra_parts="$extra_parts crtprec32.o crtprec64.o crtprec80.o crtfastmath.o"
  	tmake_file="${tmake_file} i386/t-crtpc t-crtfm i386/t-crtstuff t-dfprules"
+--- a/libgcc/unwind-dw2-fde-dip.c
++++ b/libgcc/unwind-dw2-fde-dip.c
+@@ -59,7 +59,7 @@
+ 
+ #if !defined(inhibit_libc) && defined(HAVE_LD_EH_FRAME_HDR) \
+     && defined(TARGET_DL_ITERATE_PHDR) \
+-    && defined(__linux__)
++    && (defined(__linux__) || (defined(__BANANA_OS__) && defined(__x86_64__)))
+ # define USE_PT_GNU_EH_FRAME
+ #endif
+ 
+--- a/libgcc/crtstuff.c
++++ b/libgcc/crtstuff.c
+@@ -98,7 +98,8 @@
+     && !defined(OBJECT_FORMAT_FLAT) \
+     && defined(HAVE_LD_EH_FRAME_HDR) && defined(TARGET_DL_ITERATE_PHDR) \
+     && !defined(inhibit_libc) && !defined(CRTSTUFFT_O) \
+-    && defined(__sun__) && defined(__svr4__)
++    && ((defined(__sun__) && defined(__svr4__)) \
++	|| (defined(__BANANA_OS__) && defined(__x86_64__)))
+ #include <link.h>
+ # define USE_PT_GNU_EH_FRAME
+ #endif
 --- a/libstdc++-v3/configure
 +++ b/libstdc++-v3/configure
 @@ -38822,7 +38822,7 @@
