@@ -161,7 +161,7 @@ void image_apps(void) {
     /* the CA certificates (ports/openssl), where programs from elsewhere look for them */
     if (kind("/usr/lib/ssl") && !kind("/etc/ssl") && symlink("/usr/lib/ssl", AT("/etc/ssl")) != 0) sys_log("/etc/ssl cannot be made");
     /* the names programs with a resolver of their own look for (Go's); one's own are added to it */
-    static const char HOSTS[] = "127.0.0.1\tlocalhost\n::1\tip6-localhost ip6-loopback\n";
+    static const char HOSTS[] = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
     if (!kind("/etc/hosts") && write_file(AT("/etc/hosts"), HOSTS, sizeof(HOSTS) - 1) != 0) sys_log("/etc/hosts cannot be made");
     sync();
     if (keep && t && write_file(STATE, keep, len) == 0) unlink(AT(REPAIRS));
