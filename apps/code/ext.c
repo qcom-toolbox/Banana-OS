@@ -39,10 +39,10 @@ ext_t g_ext[MAX_EXT];
 int   g_next;
 int   g_ext_open = -1;
 
-#define USER_EXT_DIR "/home/banana/.bcode/extensions"
-#define STATE_DIR    "/home/banana/.bcode/state"
+#define USER_EXT_DIR in_home("/.bcode/extensions")
+#define STATE_DIR    in_home("/.bcode/state")
 #define BUILTIN_DIR  "/apps/code/extensions"
-#define DISABLED     "/home/banana/.bcode/disabled"
+#define DISABLED     in_home("/.bcode/disabled")
 
 static unsigned parse_color(const char* s) {
     if (!s || s[0] != '#') return 0x3A7BD5u;
@@ -115,7 +115,9 @@ void ext_load_all(void) {
     g_next = 0;
     g_ext_open = -1;
     load_dir(BUILTIN_DIR, 1);
-    load_dir(USER_EXT_DIR, 0);
+    char own[PATH_MAX_];                /* (each one read asks for DISABLED) */
+    snprintf(own, sizeof(own), "%s", USER_EXT_DIR);
+    load_dir(own, 0);
 }
 
 void ext_set_enabled(int i, int on) {
@@ -125,7 +127,7 @@ void ext_set_enabled(int i, int on) {
     sbuf_t b;
     sb_init(&b);
     for (int k = 0; k < g_next; k++) if (!g_ext[k].enabled) { sb_add(&b, g_ext[k].id); sb_add(&b, "\n"); }
-    mkdir_p("/home/banana/.bcode");
+    mkdir_p(in_home("/.bcode"));
     write_file(DISABLED, b.s ? b.s : "", b.len);
     sb_free(&b);
 }
@@ -415,7 +417,7 @@ static void handle(int i, const char* msg) {
         char p[PATH_MAX_];
         if (strstr(name, "..")) name = "untitled.c";
         if (name[0] == '/') snprintf(p, sizeof(p), "%s", name);
-        else join_path(p, sizeof(p), g_folder[0] ? g_folder : "/home/banana", name);
+        else join_path(p, sizeof(p), g_folder[0] ? g_folder : in_home(""), name);
         write_file(p, t, (int)strlen(t));
         open_file(p);
         set_status("%s: made %s", g_ext[i].name, name);

@@ -474,6 +474,16 @@ its source for Banana OS; it is not certified as compatible with the Java SE
 specification (it has not passed the Java Compatibility Kit), and Banana OS is
 not affiliated with or endorsed by Oracle.
 
+Go and C# (go-x86_64.bpk and mono-x86_64.bpk, files of
+the release that the 64-bit images list; ports/go, ports/mono,
+each with the changes in its .patch):
+  Go 1.27.5         Copyright (c) The Go Authors. License: BSD 3-Clause
+                    (/apps/go/LICENSE, PATENTS).
+  Mono 6.14.1       Copyright (c) the Mono contributors, Novell, Xamarin,
+                    Microsoft and others. License: MIT; the parts under other
+                    licences are listed in /apps/mono/LICENSE. Its csc is
+                    Roslyn, (c) .NET Foundation and Contributors (MIT).
+
 LibJS (the browser's JavaScript engine, from the Ladybird browser; BSD
 2-Clause) and the libraries built with it: their notices are in its package,
 /apps/libjsworker/THIRD_PARTY_NOTICES.txt.

@@ -37,6 +37,9 @@ static const struct { const char* ext; fileicon_t kind; const char* type; } EXT[
     { "pdf", FI_PDF, "PDF document" },
     { "c", FI_CODE, "C source" }, { "h", FI_CODE, "C header" }, { "cpp", FI_CODE, "C++ source" }, { "py", FI_CODE, "Python script" },
     { "js", FI_CODE, "JavaScript" }, { "asm", FI_CODE, "Assembly source" }, { "rs", FI_CODE, "Rust source" },
+    { "java", FI_CODE, "Java source" }, { "go", FI_CODE, "Go source" }, { "cs", FI_CODE, "C# source" }, { "cc", FI_CODE, "C++ source" },
+    { "cxx", FI_CODE, "C++ source" }, { "hpp", FI_CODE, "C++ header" }, { "lua", FI_CODE, "Lua script" }, { "pl", FI_CODE, "Perl script" },
+    { "jar", FI_ARCHIVE, "Java program" },
 };
 #define NEXT (int)(sizeof(EXT) / sizeof(EXT[0]))
 

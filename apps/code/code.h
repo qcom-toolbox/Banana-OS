@@ -48,7 +48,8 @@ void sb_free(sbuf_t* b);
 /* ── editor.c ───────────────────────────────────────────────────────── */
 typedef struct { char* s; int len, cap; unsigned char state; } line_t;   /* state: in a comment at its start */
 
-enum { LANG_TEXT, LANG_C, LANG_JS, LANG_HTML, LANG_CSS, LANG_PY, LANG_JSON, LANG_SH, LANG_MAKE, LANG_MD };
+enum { LANG_TEXT, LANG_C, LANG_JS, LANG_HTML, LANG_CSS, LANG_PY, LANG_JSON, LANG_SH, LANG_MAKE, LANG_MD,
+       LANG_JAVA, LANG_GO, LANG_RUST, LANG_CS, LANG_PERL };
 
 typedef struct {
     char*   text;
@@ -140,6 +141,10 @@ void out_printf(const char* fmt, ...);
 
 int  project_exists(void);
 int  build_project(void);                   /* 0 if it built */
+int  can_run_file(const char* path);          /* a program run.sh runs (64-bit): its language is not a Banana OS app's C */
+int  run_file(const char* path);              /* compiled and run in a terminal: 0 or -1 */
+/* a new program from apps/code/templates/KIND, in parent/name; main_file: what to open */
+int  new_program(const char* parent, const char* name, const char* kind, char* out_dir, int cap, char* main_file, int mcap);
 int  run_project(void);                     /* build, install, start */
 /* a new app in folder/name from a template (console / gui); 0 or -1 */
 int  new_project(const char* parent, const char* name, int gui, char* out_dir, int cap);
@@ -184,6 +189,7 @@ void   run_builtin_command(const char* id);
 char*  read_file(const char* path, int* len);       /* malloc'd, NUL-terminated */
 int    write_file(const char* path, const char* data, int len);
 void   join_path(char* out, int cap, const char* dir, const char* name);
+const char* in_home(const char* rest);      /* "/x": the user's x */
 int    is_dir(const char* path);
 int    mkdir_p(const char* path);
 extern int g_ui_dirty;

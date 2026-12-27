@@ -44,6 +44,9 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `mcopy`, `mdir`, `mformat`..., `xorriso` | FAT disk images without mounting them (GNU mtools); ISO 9660 images, made and changed (GNU xorriso). 64-bit: `apt install mtools`, `apt install xorriso` |
 | `getconf <name>` | A limit or setting of the system, as `getconf PAGESIZE` (64-bit, with `libc-dev`) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
+| `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |
+| `go`, `gofmt` | The Go language 1.27 (64-bit, `apt install go`, downloaded): `go run hello.go`, `go build`, `go test` |
+| `mcs`, `csc`, `mono`, `csharp` | C#: Mono 6.14 (64-bit, `apt install mono`, downloaded). `mcs hello.cs`, then `mono hello.exe`; `csharp` is a prompt ([all the languages](LANGUAGES.md)) |
 | `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
 | `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |
 | `zip [-r] [-9] [-q] <archive>.zip <files...>`, `unzip [-l\|-t] [-o] <archive>.zip [-d <folder>]`, `zipinfo`, `funzip` | ZIP archives: Info-ZIP's zip 3.0 and unzip 6.0 with Debian's security fixes (64-bit; `ports/infozip`). The 32-bit system has its own smaller `zip` and `unzip` |
@@ -107,7 +110,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `usbctl` | Show USB legacy handoff state |
 | `shutdown [now\|-c]` | Schedule shutdown (60s), immediate shutdown, or cancel - powers off the ACPI way (the firmware's FADT and `\_S5_`), which VMware, VirtualBox, QEMU and real PCs all accept |
 | `lsgpu` | Graphics cards: driver, mode, video memory, hardware pointer, backlight |
-| `code [folder\|file]` | Banana Code, the code editor (also its desktop icon) |
+| `code [folder\|file]` | Banana Code, the code editor (also its desktop icon): F5 compiles and runs programs in [many languages](LANGUAGES.md) |
 | `resolution [WxH\|auto]` | The screen's modes, or switch to one (without a graphics driver: the size from the next start) |
 | `brightness [0-100]` | A laptop panel's backlight (Intel graphics) |
 | `drivers` / `driver load <file>` | Drivers and driver modules (Driver Kit) / load one |

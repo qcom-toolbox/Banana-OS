@@ -1,6 +1,11 @@
 # /apps/bash/bashrc - read by every interactive bash first (SYS_BASHRC,
 # ports/bash/build.sh), then ~/.bashrc. A prompt and colours by default.
 [ -z "$PS1" ] && return
+# programs installed for oneself: pip's, `go install`'s and cargo's
+for d in "$HOME/.local/bin" "$HOME/go/bin" "$HOME/.cargo/bin"; do
+    case :$PATH: in *":$d:"*) ;; *) PATH=$PATH:$d ;; esac
+done
+unset d
 # (the prompt: bash's own default replaced, one given by the caller kept)
 case $PS1 in
     '\s-\v\$ ') PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ ' ;;
@@ -13,12 +18,17 @@ alias la='ls -A'
 enable -n help
 HISTSIZE=1000
 HISTFILESIZE=2000
-# a command that comes as an optional package: how to get it
+# a command of an optional package: how to get it (/system/commands, made with
+# the image by tools/mk_sysapps.py: a line for each, "COMMAND PACKAGE")
 command_not_found_handle() {
-    case $1 in
-        nvim) printf '%s: not installed - apt install neovim\n' "$1" >&2 ;;
-        git) printf '%s: not installed - apt install git\n' "$1" >&2 ;;
-        *) printf 'bash: %s: command not found\n' "$1" >&2 ;;
-    esac
+    local c p
+    if [ -r /system/commands ]; then
+        while read -r c p; do
+            [ "$c" = "$1" ] || continue
+            printf '%s: not installed - apt install %s\n' "$1" "$p" >&2
+            return 127
+        done < /system/commands
+    fi
+    printf 'bash: %s: command not found\n' "$1" >&2
     return 127
 }

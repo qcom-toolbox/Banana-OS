@@ -32,7 +32,7 @@ jobs:
           fi
 
   build:
-    needs: [libjs, mesa, ladybird, toolchain]
+    needs: [libjs, mesa, ladybird, toolchain, java, languages]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -182,6 +182,25 @@ jobs:
         with:
           name: toolchain-packages
           path: toolchain-packages
+      # Go and C#, and Java: too big for the CD, so files of the release, which
+      # the images list with their SHA-256 (`apt install go`; the Makefile's REMOTE_DIR)
+      - name: Download the languages' packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: language-*
+          path: language-packages
+          merge-multiple: true
+      - name: Download java.bpk
+        uses: actions/download-artifact@v4
+        with:
+          name: java-bundle
+          path: language-packages
+      - name: Say which languages are missing
+        run: |
+          mkdir -p language-packages && ls -la language-packages
+          for l in go mono; do
+            [ -f "language-packages/$l-x86_64.bpk" ] || echo "::warning::no $l this time (languages.yml did not build it): the images do not list it"
+          done
       # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
@@ -232,7 +251,8 @@ jobs:
             images+=(Banana_OS-32.iso)       # (the 32-bit kernel alone: no Mesa, no ports - one build of it)
           fi
           # (in parallel: a clean build is 2.5 min on the runner's 4 cores instead of ~9)
-          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" TOOLCHAIN_DIR="$PWD/toolchain-packages" "${mesa_args[@]}" "${images[@]}"
+          make -j"$(nproc)" ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" TOOLCHAIN_DIR="$PWD/toolchain-packages" \
+            REMOTE_DIR="$PWD/language-packages" REMOTE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/build-$GITHUB_RUN_NUMBER" "${mesa_args[@]}" "${images[@]}"
           rm -f ~/.banana-secureboot/banana-sb.key
 
       # the corresponding source of the ports built into the images (the
@@ -399,7 +419,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ports/openjdk/src
-          key: openjdk-ref-17.0.20.1-server-trixie-v1
+          key: openjdk-ref-17.0.20.1-server-trixie-v2
 
       # (LWJGL's test disk takes the mesa job's OpenGL)
       - name: Build OpenJDK and LWJGL
@@ -465,6 +485,55 @@ jobs:
     uses: ./.github/workflows/toolchain.yml
     permissions:
       contents: read
+
+  # Go and C# for Banana OS (languages.yml: hours from nothing, then kept)
+  languages:
+    uses: ./.github/workflows/languages.yml
+    permissions:
+      contents: read
+
+  # Programs written, compiled and run in the image, in every language Banana
+  # Code offers (docs/LANGUAGES.md)
+  languages-vm:
+    name: Programs in each language
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the test's tools
+        timeout-minutes: 10
+        run: |
+          sudo python3 tools/ci_apt_mirrors.py
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 python3
+          sudo chmod 666 /dev/kvm || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-iso-standard-${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: language-*
+          path: language-packages
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: java-bundle
+          path: language-packages
+      - name: Written, compiled and run there
+        run: |
+          args=()
+          for f in language-packages/*.bpk; do args+=(--bpk "$f"); done
+          python3 tools/test_languages_vm.py --iso Banana_OS.iso --mem 6144 "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: languages-vm-${{ github.sha }}
+          path: build/logs/languages/*
+          if-no-files-found: ignore
+          retention-days: 14
 
   libjs:
     uses: ./.github/workflows/libjs-reference.yml
@@ -895,7 +964,7 @@ jobs:
     name: Publish the validated ISOs, java.bpk and the sources
     # (java is required: a release always has its java.bpk; the all-in-one
     #  image is not - publish-full adds it when it is ready)
-    needs: [release-tag, build, boot, java, mesa, network, network-host, power, power-host, command-host, driver-sdk-host, driver-sdk-vm, os-regression, userspace]
+    needs: [release-tag, build, boot, java, mesa, network, network-host, power, power-host, command-host, driver-sdk-host, driver-sdk-vm, os-regression, userspace, languages-vm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -933,6 +1002,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: java-bundle
+      # (the ones the images list: languages.yml)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: language-*
+          merge-multiple: true
+      - name: The languages' packages there are
+        id: languages
+        run: |
+          {
+            echo 'files<<END'
+            for l in go mono; do if [ -f "$l-x86_64.bpk" ]; then echo "$l-x86_64.bpk"; fi; done
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: application-sdk-${{ github.sha }}
@@ -980,6 +1062,7 @@ jobs:
             Banana_OS-32.iso
             Banana_OS-mesa.iso
             java.bpk
+            ${{ steps.languages.outputs.files }}
             Banana_OS-sources.tar
             banana-sdk.tar.gz
             banana-driver-sdk.tar.gz
@@ -988,7 +1071,8 @@ jobs:
             - **Banana_OS-32.iso**: the 32-bit system alone, for processors without 64-bit support (no Unix ports, Terminal, Java or Mesa: those are 64-bit).
             - **Banana_OS-mesa.iso**: the 64-bit image with the Mesa runtime: Intel Crocus/Iris (Core 1st–10th generation), AMD r600 and radeonsi, VirGL and software fallback. Tested with 1 GiB RAM.
             - **Banana_OS-full.iso** (added when its build finishes - it does not hold the release up): everything in - the Mesa runtime, every Unix port (Neovim and Git too) and Java, installed from the image at the first start. 2 GiB RAM recommended.
-            - **java.bpk**: Java (OpenJDK 17, LWJGL 3, OpenGL) for the 64-bit images: `pkg install java.bpk`.
+            - **java.bpk**: Java (OpenJDK 17 with its compiler, LWJGL 3, OpenGL) for the 64-bit images: `apt install java` downloads it.
+            - **go-x86_64.bpk**, **mono-x86_64.bpk**: Go and C# for the 64-bit images. `apt install go` or `mono` downloads them; Python, C and C++ are on the image itself ([languages](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/docs/LANGUAGES.md)).
             - **Banana_OS-sources.tar**: the corresponding source of everything above (every upstream source archive as built, checked by SHA-256 in its SOURCES.txt, and the repository at this tag).
             - **banana-sdk.tar.gz**: application SDK. **banana-driver-sdk.tar.gz**: independent hardware Driver SDK.
 
@@ -1006,7 +1090,8 @@ jobs:
           for n in 1 2 3 4; do
             sleep $((n * 30))
             gh release upload "build-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --clobber \
-              Banana_OS.iso Banana_OS-32.iso Banana_OS-mesa.iso java.bpk Banana_OS-sources.tar banana-sdk.tar.gz banana-driver-sdk.tar.gz && exit 0
+              Banana_OS.iso Banana_OS-32.iso Banana_OS-mesa.iso java.bpk $(ls go-x86_64.bpk mono-x86_64.bpk 2> /dev/null) \
+              Banana_OS-sources.tar banana-sdk.tar.gz banana-driver-sdk.tar.gz && exit 0
           done
           exit 1
 
@@ -1017,7 +1102,7 @@ jobs:
   # is out all the same.
   build-full:
     name: Build and start the all-in-one ISO
-    needs: [libjs, mesa, java, ladybird, toolchain]
+    needs: [libjs, mesa, java, ladybird, toolchain, languages]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -1117,6 +1202,14 @@ jobs:
         with:
           name: toolchain-packages
           path: toolchain-packages
+      # Go and C#: too big for the CD, so files of the release, which
+      # the images list with their SHA-256 (`apt install go`; the Makefile's REMOTE_DIR)
+      - name: Download the languages' packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: language-*
+          path: language-packages
+          merge-multiple: true
       # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
       # its build did not finish (the image then has the kernel's browser alone)
       - name: Download Ladybird
@@ -1152,7 +1245,9 @@ jobs:
       - name: Build Banana_OS-full.iso
         run: |
           make clean
+          mkdir -p language-packages
           make -j"$(nproc)" FULL=1 ISO_KERNELS=64 LIBJS_WORKER_BPK="$PWD/libjs-packages/libjsworker-x86_64.bpk" LADYBIRD_DIR="${LADYBIRD_DIR:-}" MLIBC_BPK="${MLIBC_BPK:-}" TOOLCHAIN_DIR="$PWD/toolchain-packages" \
+               REMOTE_DIR="$PWD/language-packages" REMOTE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/build-$GITHUB_RUN_NUMBER" \
                MESA_BPK="$PWD/mesa-packages/mesa-x86_64.bpk" JAVA_BPK="$PWD/java-bundle/java.bpk" Banana_OS.iso
           rm -f ~/.banana-secureboot/banana-sb.key
           mv Banana_OS.iso Banana_OS-full.iso

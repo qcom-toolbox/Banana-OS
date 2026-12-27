@@ -710,7 +710,10 @@ static void open_picture(const char* path, const char* name) {
     fx_cmd_path("browser", path, NULL);
 }
 
-/* Banana Code (the built-in editor app): a folder or a file */
+/* Banana Code (the built-in editor app): a folder or a file. Programs open
+ * in it: F5 runs them there (apps/code/run.sh) */
+static const char* const PROGRAM_EXT[] = { "c", "cc", "cpp", "cxx", "cs", "go", "java", "lua", "pl", "py", "rs", "sh", NULL };
+static int is_program(const char* name) { return ext_in(name, PROGRAM_EXT); }
 static int has_code(void) { return fx_app_installed("code"); }
 static void open_in_code(const char* path) {
     char err[96], msg[112];
@@ -746,6 +749,7 @@ static void open_item(int i) {
     }
     if (is_image_file(it)) { open_picture(path, item_name(it)); return; }
     if (is_font_name(item_name(it))) { install_font(path); return; }
+    if (is_program(item_name(it)) && has_code()) { open_in_code(path); return; }
     fx_cmd_path("notepad", path, NULL);          /* text: the desktop's Notepad */
 }
 

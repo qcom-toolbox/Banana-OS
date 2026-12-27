@@ -98,20 +98,26 @@ int doc_lang_for(const char* name) {
     if (!strcmp(b, "Makefile") || !strcmp(b, "makefile") || (e && !strcmp(e, ".mk"))) return LANG_MAKE;
     if (!e) return LANG_TEXT;
     e++;
-    if (!strcasecmp(e, "c") || !strcasecmp(e, "h") || !strcasecmp(e, "cpp") || !strcasecmp(e, "cc") || !strcasecmp(e, "hpp")) return LANG_C;
+    if (!strcasecmp(e, "c") || !strcasecmp(e, "h") || !strcasecmp(e, "cpp") || !strcasecmp(e, "cc") || !strcasecmp(e, "cxx") || !strcasecmp(e, "hpp")) return LANG_C;
     if (!strcasecmp(e, "js") || !strcasecmp(e, "mjs") || !strcasecmp(e, "ts")) return LANG_JS;
     if (!strcasecmp(e, "html") || !strcasecmp(e, "htm") || !strcasecmp(e, "svg") || !strcasecmp(e, "xml")) return LANG_HTML;
     if (!strcasecmp(e, "css")) return LANG_CSS;
     if (!strcasecmp(e, "py")) return LANG_PY;
     if (!strcasecmp(e, "json")) return LANG_JSON;
-    if (!strcasecmp(e, "sh")) return LANG_SH;
+    if (!strcasecmp(e, "sh") || !strcasecmp(e, "bash")) return LANG_SH;
     if (!strcasecmp(e, "md")) return LANG_MD;
+    if (!strcasecmp(e, "java")) return LANG_JAVA;
+    if (!strcasecmp(e, "go")) return LANG_GO;
+    if (!strcasecmp(e, "rs")) return LANG_RUST;
+    if (!strcasecmp(e, "cs")) return LANG_CS;
+    if (!strcasecmp(e, "pl") || !strcasecmp(e, "pm")) return LANG_PERL;
     return LANG_TEXT;
 }
 
 const char* doc_lang_name(int lang) {
-    static const char* const N[] = { "Plain Text", "C", "JavaScript", "HTML", "CSS", "Python", "JSON", "Shell Script", "Makefile", "Markdown" };
-    return lang >= 0 && lang <= LANG_MD ? N[lang] : "Plain Text";
+    static const char* const N[] = { "Plain Text", "C", "JavaScript", "HTML", "CSS", "Python", "JSON", "Shell Script", "Makefile", "Markdown",
+                                       "Java", "Go", "Rust", "C#", "Perl" };
+    return lang >= 0 && lang <= LANG_PERL ? N[lang] : "Plain Text";
 }
 
 doc_t* doc_new(const char* path) {
@@ -385,8 +391,9 @@ void doc_indent(doc_t* d, int out) {
 }
 
 void doc_toggle_comment(doc_t* d) {
-    const char* mark = d->lang == LANG_PY || d->lang == LANG_SH || d->lang == LANG_MAKE ? "#" :
-                       d->lang == LANG_C || d->lang == LANG_JS || d->lang == LANG_CSS ? "//" : NULL;
+    const char* mark = d->lang == LANG_PY || d->lang == LANG_SH || d->lang == LANG_MAKE || d->lang == LANG_PERL ? "#" :
+                       d->lang == LANG_C || d->lang == LANG_JS || d->lang == LANG_CSS || d->lang == LANG_JAVA || d->lang == LANG_GO ||
+                       d->lang == LANG_RUST || d->lang == LANG_CS ? "//" : NULL;
     if (!mark) return;
     int ml = (int)strlen(mark);
     int y0 = d->cy, y1 = d->cy, x0, x1;
@@ -618,6 +625,29 @@ static const char* const PY_KW[] = { "def", "class", "return", "if", "elif", "el
 static const char* const SH_KW[] = { "if", "then", "else", "elif", "fi", "for", "do", "done", "while", "case", "esac",
     "function", "return", "echo", "export", "local", "in", 0 };
 
+static const char* const JAVA_KW[] = { "abstract", "assert", "class", "enum", "extends", "final", "implements", "import", "instanceof",
+    "interface", "native", "new", "package", "private", "protected", "public", "record", "static", "strictfp", "super",
+    "synchronized", "this", "throws", "transient", "var", "volatile", "yield", "true", "false", "null", 0 };
+static const char* const JAVA_TYPES[] = { "void", "boolean", "byte", "char", "short", "int", "long", "float", "double", 0 };
+static const char* const GO_KW[] = { "chan", "const", "defer", "fallthrough", "func", "go", "import", "interface", "map", "package",
+    "range", "select", "struct", "type", "var", "true", "false", "nil", "iota", 0 };
+static const char* const GO_TYPES[] = { "any", "bool", "byte", "complex64", "complex128", "error", "float32", "float64", "int", "int8",
+    "int16", "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", 0 };
+static const char* const RS_KW[] = { "as", "async", "await", "const", "crate", "dyn", "enum", "extern", "fn", "impl", "in", "let",
+    "loop", "match", "mod", "move", "mut", "pub", "ref", "self", "Self", "static", "struct", "super", "trait", "type",
+    "union", "unsafe", "use", "where", "true", "false", 0 };
+static const char* const RS_TYPES[] = { "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "str", "u8", "u16",
+    "u32", "u64", "u128", "usize", 0 };
+static const char* const CS_KW[] = { "abstract", "as", "async", "await", "base", "checked", "class", "const", "delegate", "enum",
+    "event", "explicit", "extern", "false", "fixed", "foreach", "get", "implicit", "in", "interface", "internal", "is", "lock",
+    "namespace", "new", "null", "operator", "out", "override", "params", "private", "protected", "public", "readonly", "ref",
+    "sealed", "set", "sizeof", "static", "struct", "this", "true", "typeof", "unchecked", "unsafe", "using", "var", "virtual",
+    "volatile", "where", "yield", 0 };
+static const char* const CS_TYPES[] = { "void", "bool", "byte", "char", "decimal", "double", "dynamic", "float", "int", "long", "object",
+    "sbyte", "short", "string", "uint", "ulong", "ushort", 0 };
+static const char* const PL_KW[] = { "my", "our", "local", "sub", "use", "no", "package", "if", "elsif", "else", "unless", "for", "foreach",
+    "while", "until", "last", "next", "return", "print", "printf", "die", "and", "or", "not", "eq", "ne", 0 };
+
 static int in_list(const char* const* l, const char* s, int n) {
     for (; *l; l++) if ((int)strlen(*l) == n && !strncmp(*l, s, (size_t)n)) return 1;
     return 0;
@@ -660,8 +690,10 @@ static void hl_c_like(doc_t* d, const line_t* l, unsigned char* c, int lang, int
         char ch = s[i];
         if (ch == '/' && i + 1 < n && s[i + 1] == '/') { for (; i < n; i++) c[i] = HL_COMMENT; break; }
         if (ch == '/' && i + 1 < n && s[i + 1] == '*') { c[i] = c[i + 1] = HL_COMMENT; i += 2; *st = 1; continue; }
-        if (ch == '"' || ch == '\'' || (ch == '`' && lang == LANG_JS)) {
+        if (ch == '"' || ch == '\'' || (ch == '`' && (lang == LANG_JS || lang == LANG_GO))) {
             char q = ch;
+            /* (Rust: 'a is a lifetime, not the start of a string) */
+            if (lang == LANG_RUST && q == '\'' && !(i + 2 < n && (s[i + 1] == '\\' || s[i + 2] == '\''))) { c[i++] = HL_TYPE; continue; }
             c[i++] = HL_STRING;
             while (i < n) {
                 c[i] = HL_STRING;
@@ -682,15 +714,17 @@ static void hl_c_like(doc_t* d, const line_t* l, unsigned char* c, int lang, int
                 if (is_control(s + a, len)) col = HL_CONTROL;
                 else if (in_list(JS_KW, s + a, len)) col = HL_KEYWORD;
             } else {
+                const char* const* ty = lang == LANG_JAVA ? JAVA_TYPES : lang == LANG_GO ? GO_TYPES : lang == LANG_RUST ? RS_TYPES : lang == LANG_CS ? CS_TYPES : C_TYPES;
+                const char* const* kw = lang == LANG_JAVA ? JAVA_KW : lang == LANG_GO ? GO_KW : lang == LANG_RUST ? RS_KW : lang == LANG_CS ? CS_KW : C_KW;
                 if (is_control(s + a, len)) col = HL_CONTROL;
-                else if (in_list(C_TYPES, s + a, len)) col = HL_TYPE;
-                else if (in_list(C_KW, s + a, len)) col = HL_KEYWORD;
+                else if (in_list(ty, s + a, len)) col = HL_TYPE;
+                else if (in_list(kw, s + a, len)) col = HL_KEYWORD;
             }
             if (col == HL_TEXT) {
                 int k = i;
                 while (k < n && s[k] == ' ') k++;
                 if (k < n && s[k] == '(') col = HL_FUNC;
-                else if (len > 2 && s[a] >= 'A' && s[a] <= 'Z' && lang == LANG_JS) col = HL_TYPE;
+                else if (len > 2 && s[a] >= 'A' && s[a] <= 'Z' && lang != LANG_C) col = HL_TYPE;
             }
             for (int j = a; j < i; j++) c[j] = (unsigned char)col;
             continue;
@@ -814,9 +848,10 @@ static void hl_line(doc_t* d, int y, unsigned char* c, int* st) {
     const line_t* l = &d->lines[y];
     memset(c, HL_TEXT, (size_t)l->len + 1);
     switch (d->lang) {
-    case LANG_C: case LANG_JS: hl_c_like(d, l, c, d->lang, st); break;
+    case LANG_C: case LANG_JS: case LANG_JAVA: case LANG_GO: case LANG_RUST: case LANG_CS: hl_c_like(d, l, c, d->lang, st); break;
     case LANG_PY: hl_hash(l, c, PY_KW); break;
     case LANG_SH: case LANG_MAKE: hl_hash(l, c, SH_KW); break;
+    case LANG_PERL: hl_hash(l, c, PL_KW); break;
     case LANG_HTML: hl_html(l, c, st); break;
     case LANG_CSS: hl_css(l, c, st); break;
     case LANG_JSON: hl_json(l, c); break;

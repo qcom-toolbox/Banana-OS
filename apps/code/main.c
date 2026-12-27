@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Banana Code - the window. See code.h for the parts. */
 #include "code.h"
+#include <unistd.h>
 #include <stdarg.h>
 
 /* ── colours (VS Code's dark theme) ── */
@@ -62,6 +63,16 @@ static unsigned g_status_ms;
 
 /* ── small helpers ── */
 static int inside(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
+
+/* a file of the user's folder: in a buffer good for the next three calls */
+const char* in_home(const char* rest) {
+    static char b[4][PATH_MAX_];
+    static int at;
+    const char* h = getenv("HOME");
+    char* p = b[at++ & 3];
+    snprintf(p, PATH_MAX_, "%s%s", h && h[0] == '/' ? h : "/home/banana", rest);
+    return p;
+}
 
 void join_path(char* out, int cap, const char* dir, const char* name) {
     if (!dir || !dir[0]) snprintf(out, (size_t)cap, "%s", name);
@@ -267,7 +278,7 @@ static void open_folder(const char* p) {
     const char* b = strrchr(p, '/');
     snprintf(t, sizeof(t), "%s - Banana Code", b && b[1] ? b + 1 : p);
     bwin_title(&win, t);
-    write_file("/home/banana/.bcode/last-folder", p, (int)strlen(p));
+    write_file(in_home("/.bcode/last-folder"), p, (int)strlen(p));
     g_view = 0;
     g_side_on = 1;
 }
@@ -363,8 +374,9 @@ static const cmd_t CMDS[] = {
     { "view.problems", "View: Show Problems", "Ctrl+Shift+M" },
     { "view.output", "View: Show Output", "Ctrl+Shift+U" },
     { "build.build", "Build: Build the App", "F7" },
-    { "build.run", "Build: Build, Install and Run", "F5" },
-    { "build.newApp", "Banana OS: New App...", "" },
+    { "build.run", "Run: Compile and Run", "F5" },
+    { "build.runFile", "Run: This File in a Terminal", "Ctrl+F5" },
+    { "build.newApp", "New Program or App...", "" },
     { "build.port", "Banana OS: Port a Program (make banana.json)", "" },
     { "ext.install", "Extensions: Install from Folder...", "" },
     { "ext.reload", "Developer: Reload Extensions", "" },
@@ -434,6 +446,23 @@ static void list_dirs(void) {
     q_filter();
 }
 
+#ifdef __x86_64__
+/* a language in New App, when it can be had: its command is there, or its
+ * package is in the image's list (tools/mk_sysapps.py - an image can be
+ * without one that is too big for the CD) */
+static void add_lang(const char* label, const char* id, const char* cmd, const char* package) {
+    char p[64];
+    snprintf(p, sizeof(p), "/bin/%s", cmd);
+    FILE* f = access(p, F_OK) == 0 ? NULL : fopen("/system/index", "r");
+    int there = !f;
+    char l[256];
+    snprintf(p, sizeof(p), "Package: %s\n", package);
+    while (!there && fgets(l, sizeof(l), f)) there = !strcmp(l, p);
+    if (f) fclose(f);
+    if (there) add_item(label, id, "");
+}
+#endif
+
 static void q_open(int mode, const char* title, const char* initial) {
     g_q = mode;
     snprintf(g_qtitle, sizeof(g_qtitle), "%s", title);
@@ -447,11 +476,21 @@ static void q_open(int mode, const char* title, const char* initial) {
     } else if (mode == Q_FILES) {
         if (g_folder[0]) list_files(g_folder, 0);
     } else if (mode == Q_OPENFOLDER || mode == Q_EXTFOLDER) {
-        snprintf(g_qdir, sizeof(g_qdir), "%s", g_folder[0] ? g_folder : "/home/banana");
+        snprintf(g_qdir, sizeof(g_qdir), "%s", g_folder[0] ? g_folder : in_home(""));
         list_dirs();
     } else if (mode == Q_NEWAPP_KIND) {
-        add_item("Desktop app - a window (banana.h)", "gui", "");
-        add_item("Console app - runs in a terminal (stdio)", "console", "");
+#ifdef __x86_64__
+        add_lang("Python program", "python", "python3", "python");
+        add_lang("Java program", "java", "javac", "java");
+        add_lang("C program", "c", "gcc", "gcc");
+        add_lang("C++ program", "cpp", "g++", "gcc");
+        add_lang("Go program", "go", "go", "go");
+        add_lang("Rust program", "rust", "cargo", "rust");
+        add_lang("C# program", "csharp", "mcs", "mono");
+        add_item("Bash script", "bash", "");
+#endif
+        add_item("Banana OS desktop app in C - a window (banana.h)", "gui", "");
+        add_item("Banana OS console app in C - an app package", "console", "");
     } else if (mode == Q_CLOSE) {
         add_item("Save", "save", "");
         add_item("Don't Save", "discard", "");
@@ -527,6 +566,16 @@ void run_builtin_command(const char* id) {
     else if (!strcmp(id, "view.panel")) g_panel_on = !g_panel_on;
     else if (!strcmp(id, "view.problems")) { g_panel_on = 1; g_panel_tab = 0; }
     else if (!strcmp(id, "view.output")) show_output();
+    else if (!strcmp(id, "build.runFile") || ((!strcmp(id, "build.run") || !strcmp(id, "run")) && d && can_run_file(d->path) &&
+             !(d->lang == LANG_C && project_exists()))) {
+        /* a program in a file: run.sh runs it, by its language (a Banana OS app's C: below) */
+        for (int i = 0; i < g_ndocs; i++) if (g_docs[i]->dirty && g_docs[i]->path[0]) doc_save(g_docs[i]);
+        out_clear();
+        if (!d || !d->path[0]) set_status("Save the file first (Ctrl+S)");
+        else if (!can_run_file(d->path)) set_status("%s is not a program this can run", d->name);
+        else if (run_file(d->path) == 0) set_status("Running %s", d->name);
+        else { show_output(); set_status("Could not open a terminal"); }
+    }
     else if (!strcmp(id, "build.build") || !strcmp(id, "build") || !strcmp(id, "build.run") || !strcmp(id, "run")) {
         for (int i = 0; i < g_ndocs; i++) if (g_docs[i]->dirty && g_docs[i]->path[0]) doc_save(g_docs[i]);
         show_output();
@@ -540,7 +589,7 @@ void run_builtin_command(const char* id) {
         set_status(rc ? "Build failed - see Problems" : run ? "Built and started" : "Build succeeded");
         refresh_tree();
     }
-    else if (!strcmp(id, "build.newApp")) q_open(Q_NEWAPP, "Name of the new app (a-z, 0-9, - _)", "");
+    else if (!strcmp(id, "build.newApp")) q_open(Q_NEWAPP, "Name of the new program (a-z, 0-9, - _)", "");
     else if (!strcmp(id, "build.port")) {
         if (!g_folder[0]) { set_status("Open the program's folder first"); q_open(Q_OPENFOLDER, "Open the folder of the program to port", NULL); }
         else { port_project(); show_output(); refresh_tree(); char p[PATH_MAX_]; join_path(p, sizeof(p), g_folder, "banana.json"); open_file(p); }
@@ -551,7 +600,8 @@ void run_builtin_command(const char* id) {
         show_output();
         out_clear();
         out_printf("Banana Code 1.0 - an editor for Banana OS in the spirit of VS Code.\n"
-                   "C compiler: TinyCC %s (built in). Projects: banana.json, built into a .bpk for this computer.\n"
+                   "F5 runs programs in Python, Java, C, C++, Go, C#, Bash, Lua and Perl, in a terminal (64-bit Banana OS).\n"
+                   "Banana OS apps: C, with TinyCC %s (built in); banana.json, built into a .bpk for this computer.\n"
                    "Extensions: HTML + JavaScript views (see /apps/code/extensions/claude for an example).\n", "0.9.28rc");
     }
     else ext_command(id);
@@ -579,7 +629,7 @@ static void q_accept(void) {
         if (text[0] == '/') snprintf(p, sizeof(p), "%s", text);
         else {
             /* in the folder selected in the explorer, else the open one */
-            const char* base = g_folder[0] ? g_folder : "/home/banana";
+            const char* base = g_folder[0] ? g_folder : in_home("");
             char selp[PATH_MAX_];
             if (g_tree_sel >= 0 && g_tree_sel < g_nnodes) {
                 snprintf(selp, sizeof(selp), "%s", g_nodes[g_tree_sel].path);
@@ -605,14 +655,24 @@ static void q_accept(void) {
     }
     if (mode == Q_NEWAPP) {
         snprintf(g_qarg, sizeof(g_qarg), "%s", text);
-        q_open(Q_NEWAPP_KIND, "What kind of app?", NULL);
+        q_open(Q_NEWAPP_KIND, "What kind of program?", NULL);
         return;
     }
     if (mode == Q_NEWAPP_KIND) {
         q_close();
         char dir[PATH_MAX_];
-        mkdir_p("/home/banana/Projects");
-        if (item < 0 || new_project("/home/banana/Projects", g_qarg, !strcmp(g_items[item], "gui"), dir, sizeof(dir)) != 0) {
+        mkdir_p(in_home("/Projects"));
+        const char* kind = item >= 0 ? g_items[item] : "";
+        if (kind[0] && strcmp(kind, "gui") && strcmp(kind, "console")) {
+            char p[PATH_MAX_];
+            int rc = new_program(in_home("/Projects"), g_qarg, kind, dir, sizeof(dir), p, sizeof(p));
+            if (rc != 0) { set_status(rc == -2 ? "Projects/%s is there already" : "Could not make %s (name: a-z, 0-9, - and _)", g_qarg); return; }
+            open_folder(dir);
+            open_file(p);
+            set_status("New program in %s - F5 runs it", dir);
+            return;
+        }
+        if (item < 0 || new_project(in_home("/Projects"), g_qarg, !strcmp(g_items[item], "gui"), dir, sizeof(dir)) != 0) {
             set_status("Could not make the app (name: a-z, 0-9, - and _)");
             return;
         }
@@ -822,7 +882,7 @@ static void draw_side(void) {
             ui_text(r.x + 20, ry + 15, h->text, 12, C_DIM, r.w - 28);
         }
     } else if (g_view == 2) {
-        const char* b[4] = { "Build (F7)", "Build and Run (F5)", "New Banana OS App", "Port a Program" };
+        const char* b[4] = { "Run (F5)", "New Program or App", "Build an App (F7)", "Port a Program" };
         for (int i = 0; i < 4; i++) {
             fill(r.x + 16, y + i * 34, r.w - 32, 26, i < 2 ? C_ACCENT : 0x3A3D41u);
             int tw = ui_w(b[i], 13);
@@ -849,8 +909,12 @@ static void draw_side(void) {
             ui_text(r.x + 16, y, "No banana.json here: \"Port a Program\" makes one.", 12, C_DIM, r.w - 24); y += 18;
         }
         y += 10;
-        ui_text(r.x + 16, y, "The compiler is TinyCC, inside Banana Code.", 12, C_DIM, r.w - 24); y += 16;
-        ui_text(r.x + 16, y, "Apps get the SDK's C library and banana.h.", 12, C_DIM, r.w - 24);
+        static const char* const T[] = {
+#ifdef __x86_64__
+            "F5 runs the open file: Python, Java, C, C++,", "Go, C#, Bash, Lua, Perl. A language that", "is not installed yet: it offers to install it.", "",
+#endif
+            "Apps (banana.json) are built by TinyCC, inside", "Banana Code, with the SDK's banana.h." };
+        for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++, y += 16) ui_text(r.x + 16, y, T[i], 12, C_DIM, r.w - 24);
     } else {
         fill(r.x + 16, y, r.w - 32, 26, 0x3A3D41u);
         const char* lb = "Install from Folder...";
@@ -1293,7 +1357,7 @@ static void on_key(int k) {
     int ctrl = mods & BANANA_MOD_CTRL;
     doc_t* d = cur_doc();
     if (k == BANANA_KEY_F1) { q_open(Q_PALETTE, "Command Palette", ""); return; }
-    if (k == BANANA_KEY_F1 + 4) { run_builtin_command("build.run"); return; }       /* F5 */
+    if (k == BANANA_KEY_F1 + 4) { run_builtin_command(ctrl ? "build.runFile" : "build.run"); return; }       /* F5 */
     if (k == BANANA_KEY_F1 + 6) { run_builtin_command("build.build"); return; }     /* F7 */
     if (k == BANANA_KEY_F1 + 2) { if (d && g_find[0]) doc_find(d, g_find, (mods & BANANA_MOD_SHIFT) ? -1 : 1, 0); return; }   /* F3 */
 
@@ -1384,7 +1448,7 @@ static void click_side(int x, int y, int button) {
             if (d) { doc_goto(d, g_hits[i].line - 1, 0, 0); d->top = d->cy - 8 > 0 ? d->cy - 8 : 0; int n = (int)strlen(g_search); char* f = strstr(d->lines[d->cy].s, g_search); if (f) { d->sy = d->cy; d->sx = (int)(f - d->lines[d->cy].s); d->cx = d->sx + n; } }
         }
     } else if (g_view == 2) {
-        const char* c[4] = { "build.build", "build.run", "build.newApp", "build.port" };
+        const char* c[4] = { "build.run", "build.newApp", "build.build", "build.port" };
         for (int i = 0; i < 4; i++) if (inside(x, y, r.x + 16, top + i * 34, r.w - 32, 26)) run_builtin_command(c[i]);
     } else {
         if (inside(x, y, r.x + 16, top, r.w - 32, 26)) { run_builtin_command("ext.install"); return; }
@@ -1578,7 +1642,7 @@ int main(int argc, char** argv) {
     g_shown = calloc(MAX_ITEMS, sizeof(int));
     if (!g_nodes || !g_hits || !g_items || !g_item_label || !g_item_key || !g_shown) return 1;
     glyphs_init();
-    mkdir_p("/home/banana/.bcode/extensions");
+    mkdir_p(in_home("/.bcode/extensions"));
     ext_load_all();
 
     /* a folder or a file given, else the last folder */
@@ -1592,7 +1656,7 @@ int main(int argc, char** argv) {
             open_file(argv[1]);
         }
     } else {
-        char* last = read_file("/home/banana/.bcode/last-folder", NULL);
+        char* last = read_file(in_home("/.bcode/last-folder"), NULL);
         if (last && is_dir(last)) open_folder(last);
         free(last);
     }

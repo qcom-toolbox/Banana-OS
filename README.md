@@ -39,7 +39,8 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
 - Servers: SSH (password login, 2 sessions) and a web server with PHP pages, optionally started at boot
 - Web browser: tabs, HTML + CSS layout (selectors level 4, variables, `calc()`, media queries), images, forms, JavaScript (ES2020+ with classes, modules, promises, regular expressions) with a DOM, history, copy and paste
 - Notepad: a GUI text editor
-- GCC for C and C++ (`doas apt install gcc`), with which Banana OS builds itself, from the kernel to the image ([how](docs/SELFHOST.md))
+- **Programming, on Banana OS itself**: Python, Java, Go, C#, C, C++ and Bash - written in Banana Code, compiled and run with F5, or from a terminal (`apt install python`...; [how](docs/LANGUAGES.md))
+- GCC for C and C++, with which Banana OS builds itself, from the kernel to the image ([how](docs/SELFHOST.md))
 - Microphones (HD Audio, AC'97, USB) and USB webcams (UVC), with the Camera app
 - Users and Unix permissions: `doas`, `su`, `adduser`, a gentle administrator prompt on the desktop ([how](docs/USER-GUIDE.md#users-and-administrator-rights))
 - One clipboard shared by the terminals, the editor, Notepad and the browser; resizable, maximizable windows
@@ -92,7 +93,8 @@ Each prerelease (GitHub Releases, `build-N`) has:
 | `Banana_OS-32.iso` | the 32-bit system alone, for processors without 64-bit support (no Unix ports, Terminal, Java or Mesa) |
 | `Banana_OS-mesa.iso` | the 64-bit image with the Mesa OpenGL runtime (GPU.md) |
 | `Banana_OS-full.iso` | all-in-one: Mesa, every Unix port (Neovim and Git too) and Java, installed from the image at the first start; 2 GiB RAM recommended. Added when its build finishes - it never holds a release up |
-| `java.bpk` | Java (OpenJDK 17, LWJGL, OpenGL) for the 64-bit images: `pkg install java.bpk` - a release always has it |
+| `java.bpk` | Java (OpenJDK 17 with its compiler, LWJGL, OpenGL) for the 64-bit images, which download it with `apt install java` - a release always has it |
+| `go-x86_64.bpk`, `mono-x86_64.bpk` | Go and C# for the 64-bit images, which download them with `apt install go` or `mono` |
 | `Banana_OS-sources.tar` | the corresponding source of everything in them (upstream archives with their SHA-256, the repository at the tag) |
 
 Every image carries the licences in `/LICENSES` (and the system in `/usr/share/licenses`; each package's at `/usr/share/licenses/<name>`); THIRD-PARTY-NOTICES says which applies to what. `update` refuses an image without the kernel the computer runs.
@@ -138,6 +140,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
 | [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, the image and the live CD, Secure Boot, technical notes |
 | [The C library](docs/LIBC.md) | the apps C library today, and the plan to move to mlibc |
 | [A real ABI and user space](docs/ABI.md) | the plan: numbered system calls, the standard start, dynamic linking, init and the window system out of the kernel |
+| [Programming on Banana OS](docs/LANGUAGES.md) | Python, Java, Go, C#, C and C++: installing them, writing and running programs |
 | [Building Banana OS on Banana OS](docs/SELFHOST.md) | GCC on Banana OS, and the system built there |
 | [Testing](docs/TESTING.md) | the tests inside Banana OS and on the build host |
 | [Roadmap](ROADMAP.md) · [GPU](GPU.md) | what comes next; the graphics work |

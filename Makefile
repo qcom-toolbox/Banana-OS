@@ -519,9 +519,23 @@ EXTRAS64  = $(filter-out sdk/examples/glinfo/% sdk/examples/gles2/% sdk/examples
 build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
 	$(HOSTCC) -O2 -o $@ $<
-build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum build/iso-kernels.txt $(SYSAPPS64) $(EXTRAS64)
+# The packages too big for the CD (Java, Go, C#: ports/openjdk, go,
+# mono): files of the release the image is in. REMOTE_DIR: a folder with them
+# (NAME-x86_64.bpk or NAME.bpk); REMOTE_URL: where they will be. The image lists
+# them with their SHA-256, and `apt install go` downloads and checks the file.
+# (SYSTEM_PORTS=1: the ones the running system lists)
+REMOTE_DIR ?=
+REMOTE_URL ?=
+ifneq ($(strip $(REMOTE_DIR)),)
+ifeq ($(strip $(REMOTE_URL)),)
+$(error REMOTE_DIR needs REMOTE_URL=https://.../releases/download/TAG)
+endif
+endif
+REMOTE_BPKS = $(if $(strip $(REMOTE_DIR)),$(filter-out $(if $(JAVA_PKG),%/java.bpk),$(sort $(wildcard $(REMOTE_DIR)/*.bpk))))
+build/sysapps64.stamp: tools/mk_sysapps.py build/crc32c_sum build/iso-kernels.txt $(SYSAPPS64) $(EXTRAS64) $(REMOTE_BPKS)
 	python3 tools/mk_sysapps.py build/sysapps64 build/crc32c_sum --one-owner $(if $(strip $(OPTPORTS64)),--opt $(subst $() ,$(comma),$(strip $(OPTPORTS64)))) \
-	    $(foreach e,$(EXTRAS64),--extra $(e)) -- $(SYSAPPS64)
+	    $(foreach e,$(EXTRAS64),--extra $(e)) $(foreach r,$(REMOTE_BPKS),--remote $(REMOTE_URL)/$(notdir $(r)) $(r)) \
+	    $(if $(filter 1,$(SYSTEM_PORTS)),--remote-as /system) -- $(SYSAPPS64)
 	touch $@
 
 # the Driver Kit's examples (driver-sdk/examples): packages, not in the kernel

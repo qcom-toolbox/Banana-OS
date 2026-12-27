@@ -244,6 +244,66 @@ int run_project(void) {
     return 0;
 }
 
+/* ── programs in other languages: run.sh compiles and runs them, in a terminal ── */
+#define CODE_DIR "/apps/code"
+
+int can_run_file(const char* path) {
+#ifdef __x86_64__
+    static const char* const E[] = { ".py", ".java", ".go", ".rs", ".cs", ".cpp", ".cc", ".cxx", ".c", ".sh", ".bash", ".lua", ".pl" };
+    const char* e = path ? strrchr(path, '.') : NULL;
+    for (unsigned i = 0; e && !strchr(e, '/') && i < sizeof(E) / sizeof(E[0]); i++) if (!strcmp(e, E[i])) return 1;
+#else
+    (void)path;                                 /* (no compilers there, nor a shell to run it) */
+#endif
+    return 0;
+}
+
+int run_file(const char* path) {
+    char msg[200] = "";
+    char* argv[6] = { "terminal", "-e", "/bin/bash", CODE_DIR "/run.sh", "--wait", (char*)path };
+    if (banana_app_run("terminal", 6, argv, msg, sizeof(msg)) != 0) { out_printf("Run: %s\n", msg); return -1; }
+    out_printf("Running %s in a terminal.\n", path);
+    return 0;
+}
+
+/* a template's folder copied, @NAME@ in its files replaced */
+static int copy_template(const char* from, const char* to, const char* name, char* first, int cap) {
+    if (mkdir_p(to) != 0) return -1;
+    banana_dirent_t e;
+    int rc = 0;
+    for (int i = 0; __banana->readdir(from, i, &e) == 0; i++) {
+        char a[PATH_MAX_], b[PATH_MAX_];
+        join_path(a, sizeof(a), from, e.name);
+        join_path(b, sizeof(b), to, e.name);
+        if (e.is_dir) { if (copy_template(a, b, name, first, cap) != 0) rc = -1; continue; }
+        char* t = read_file(a, NULL);
+        if (!t) { rc = -1; continue; }
+        sbuf_t s;
+        sb_init(&s);
+        const char* p = t;
+        for (const char* q; (q = strstr(p, "@NAME@")); p = q + 6) { sb_addn(&s, p, (int)(q - p)); sb_add(&s, name); }
+        sb_add(&s, p);
+        if (write_file(b, s.s, s.len) != 0) rc = -1;
+        if (can_run_file(b)) snprintf(first, (size_t)cap, "%s", b);
+        sb_free(&s);
+        free(t);
+    }
+    return rc;
+}
+
+int new_program(const char* parent, const char* name, const char* kind, char* out_dir, int cap, char* main_file, int mcap) {
+    if (!valid_name(name)) return -1;
+    char dir[PATH_MAX_], from[PATH_MAX_];
+    join_path(dir, sizeof(dir), parent, name);
+    banana_stat_t st;
+    if (__banana->stat(dir, &st) == 0) return -2;               /* (somebody's work) */
+    join_path(from, sizeof(from), CODE_DIR "/templates", kind);
+    main_file[0] = 0;
+    if (copy_template(from, dir, name, main_file, mcap) != 0 || !main_file[0]) return -1;
+    snprintf(out_dir, (size_t)cap, "%s", dir);
+    return 0;
+}
+
 /* ── new projects ── */
 static const char* CONSOLE_MAIN =
     "/* %s - a Banana OS console app (it runs in a terminal) */\n"

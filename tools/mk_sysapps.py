@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""mk_sysapps.py OUT CRC32C_SUM [--opt NAME,...] [--extra FILE.bpk ...] -- PACKAGE...
+"""mk_sysapps.py OUT CRC32C_SUM [--opt NAME,...] [--extra FILE.bpk ...] [--remote URL FILE.bpk ...] [--remote-as DIR] -- PACKAGE...
 - the apps that come with the 64-bit system, installed, as the image's /system
 (tools/mkiso.sh). PACKAGE: a .bpk, or one compressed (.bpk.z).
 
@@ -21,6 +21,12 @@ used. On an installed system apps/repod then copies them, one after the other.
                       nothing else is) - of commands, libraries and licences;
                       APP -: the system's own
   OUT/index           what the App Store shows of them, as a repository's
+  OUT/commands        the commands of the packages that are not installed, a line for each:
+                      COMMAND PACKAGE (the shells say how to get one: ports/bash/bashrc)
+
+--remote: a package too big for the CD. Only its description is on the image, with
+the URL it is downloaded from and its SHA-256: `apt install` fetches and checks it.
+--remote-as: the ones a system has already (DIR: its /system), as it has them.
 
 mk_treeapp.py adds an app that is a folder already (Ladybird) to those lists.
 """
@@ -145,6 +151,13 @@ def one_owner(lnk):
             raise SystemExit(f"mk_sysapps: {link} is {seen[link]}'s and {app}'s")
 
 
+def read(path):
+    try:
+        return open(path).read()
+    except FileNotFoundError:
+        return ""
+
+
 def write_lists(out, trees, lnk, index):
     write(os.path.join(out, "trees"), "".join(t + "\n" for t in trees))
     write(os.path.join(out, "links"), "".join(t + "\n" for t in lnk))
@@ -190,7 +203,7 @@ def main():
     out, tool, args = sys.argv[1], sys.argv[2], sys.argv[3:]
     cut = args.index("--")
     head, pkgs = args[:cut], args[cut + 1:]
-    opt, extras, strict = [], [], False
+    opt, extras, remote, remote_as, strict = [], [], [], None, False
     while head:
         if head[0] == "--one-owner":
             strict, head = True, head[1:]
@@ -199,13 +212,17 @@ def main():
             opt, head = head[1].split(","), head[2:]
         elif head[0] == "--extra":
             extras, head = extras + [head[1]], head[2:]
+        elif head[0] == "--remote":
+            remote, head = remote + [(head[1], head[2])], head[3:]
+        elif head[0] == "--remote-as":
+            remote_as, head = head[1], head[2:]
         else:
             raise SystemExit(f"mk_sysapps: {head[0]}?")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.join(out, "apps"))
     os.makedirs(os.path.join(out, "unpack"))
     os.makedirs(os.path.join(out, "extras"))
-    trees, lnk, index = [], [], ""
+    trees, lnk, index, cmds = [], [], "", {}
     for path in pkgs:
         bpk = open(path, "rb").read()
         if path.endswith(".z"):
@@ -241,7 +258,13 @@ def main():
         tid = finish(tool, adir, lines)
         paths = [p for _, p in written] + got
         trees.append(tree_line(i, tid, "o" if name in opt else "", kb(paths), udest))
-        lnk += links(mf, i, {n for n, _ in written if "/" not in n}, udest, bool(ufile) and os.path.isdir(os.path.join(udir, "LICENSES")))
+        its = links(mf, i, {n for n, _ in written if "/" not in n}, udest, bool(ufile) and os.path.isdir(os.path.join(udir, "LICENSES")))
+        lnk += its
+        if name in opt:
+            for t in its:
+                link = t.split(" ")[2]
+                if link.startswith("/bin/"):
+                    cmds.setdefault(link[5:], name)
         index += stanza(i, name + ".bpk", sum(os.path.getsize(p) for p in paths))
     for path in extras:
         bpk = open(path, "rb").read()
@@ -253,12 +276,36 @@ def main():
         lnk.append(f"- s /usr/share/extras/{file} /system/extras/{file}")
         r = subprocess.run(["sha256sum", p], check=True, capture_output=True, text=True)
         index += stanza(info(mf), file, len(bpk), r.stdout.split()[0])
+    for url, path in remote:
+        bpk = open(path, "rb").read()
+        mf = next((b for n, b in entries(bpk, path) if n == "manifest"), b"").decode(errors="replace")
+        i = info(mf)
+        if len(url) >= 160:
+            raise SystemExit(f"mk_sysapps: {url}: too long (kernel/repo.h repo_pkg_t)")
+        r = subprocess.run(["sha256sum", path], check=True, capture_output=True, text=True)
+        index += stanza(i, url, len(bpk), r.stdout.split()[0])
+        for c in (mf_get(mf, "bin") or i["name"]).split(","):
+            cmds.setdefault(c.strip(), i["name"])
+    if remote_as:
+        here = {l.split(": ", 1)[1] for l in index.split("\n") if l.startswith("Package: ")}
+        took = set()
+        for st in read(os.path.join(remote_as, "index")).split("\n\n"):
+            f = dict(l.split(": ", 1) for l in st.split("\n") if ": " in l)
+            if "://" in f.get("Filename", "") and f.get("Package") not in here:
+                index += st.split("\n", 1)[1] + "\n\n" if st.startswith("#") else st.strip("\n") + "\n\n"
+                took.add(f["Package"])
+        for l in read(os.path.join(remote_as, "commands")).splitlines():
+            c, _, n = l.partition(" ")
+            if n in took:
+                cmds.setdefault(c, n)
     missing = [o for o in opt if o and not any(t.startswith(o + " ") for t in trees)]
     if missing:
         raise SystemExit(f"mk_sysapps: --opt {','.join(missing)}: no such package here")
     if strict:
         one_owner(lnk)
     write_lists(out, trees, lnk, index)
+    have = {t.split(" ")[2][5:] for t in lnk if " /bin/" in t and t.split(" ", 1)[0] not in opt}
+    write(os.path.join(out, "commands"), "".join(f"{c} {p}\n" for c, p in sorted(cmds.items()) if c not in have))
     print(f"mk_sysapps: {len(trees)} apps, {len(extras)} examples, {len(lnk)} links into {out}")
 
 

@@ -1,0 +1,1272 @@
+--- a/src/archive/tar/stat_unix.go
++++ b/src/archive/tar/stat_unix.go
+@@ -59,7 +59,7 @@
+ 			major = uint32((dev & 0x3fffffff00000000) >> 32)
+ 			minor = uint32((dev & 0x00000000ffffffff) >> 0)
+ 			h.Devmajor, h.Devminor = int64(major), int64(minor)
+-		case "linux":
++		case "linux", "banana":
+ 			// Copied from golang.org/x/sys/unix/dev_linux.go.
+ 			major := uint32((dev & 0x00000000000fff00) >> 8)
+ 			major |= uint32((dev & 0xfffff00000000000) >> 32)
+--- a/src/cmd/dist/build.go
++++ b/src/cmd/dist/build.go
+@@ -96,6 +96,7 @@
+ 	"wasip1",
+ 	"linux",
+ 	"android",
++	"banana",
+ 	"solaris",
+ 	"freebsd",
+ 	"nacl", // keep;
+@@ -1081,6 +1082,7 @@
+ var unixOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
++	"banana":    true,
+ 	"darwin":    true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+@@ -1099,7 +1101,7 @@
+ 	case "gc", "cmd_go_bootstrap", "go1.1":
+ 		return true
+ 	case "linux":
+-		return goos == "linux" || goos == "android"
++		return goos == "linux" || goos == "android" || goos == "banana"
+ 	case "solaris":
+ 		return goos == "solaris" || goos == "illumos"
+ 	case "darwin":
+@@ -1124,7 +1126,7 @@
+ 	name := filepath.Base(file)
+ 	excluded := func(list []string, ok string) bool {
+ 		for _, x := range list {
+-			if x == ok || (ok == "android" && x == "linux") || (ok == "illumos" && x == "solaris") || (ok == "ios" && x == "darwin") {
++			if x == ok || ((ok == "android" || ok == "banana") && x == "linux") || (ok == "illumos" && x == "solaris") || (ok == "ios" && x == "darwin") {
+ 				continue
+ 			}
+ 			i := strings.Index(name, x)
+@@ -1810,6 +1812,7 @@
+ 	"android/amd64":   true,
+ 	"android/arm":     true,
+ 	"android/arm64":   true,
++	"banana/amd64":    true,
+ 	"ios/arm64":       true,
+ 	"ios/amd64":       true,
+ 	"js/wasm":         false,
+--- a/src/cmd/dist/buildruntime.go
++++ b/src/cmd/dist/buildruntime.go
+@@ -67,7 +67,13 @@
+ 	fmt.Fprintf(&buf, "const defaultGOOS = runtime.GOOS\n")
+ 	fmt.Fprintf(&buf, "const defaultGOARCH = runtime.GOARCH\n")
+ 	fmt.Fprintf(&buf, "const DefaultGOFIPS140 = `%s`\n", gofips140)
+-	fmt.Fprintf(&buf, "const DefaultCGO_ENABLED = %s\n", quote(os.Getenv("CGO_ENABLED")))
++	cgo := os.Getenv("CGO_ENABLED")
++	if goos == "banana" {
++		// Built without a C compiler, on another machine:
++		// the go command looks for one where it runs.
++		cgo = ""
++	}
++	fmt.Fprintf(&buf, "const DefaultCGO_ENABLED = %s\n", quote(cgo))
+ 
+ 	writefile(buf.String(), file, writeSkipSame)
+ }
+--- a/src/cmd/go/internal/imports/build.go
++++ b/src/cmd/go/internal/imports/build.go
+@@ -208,7 +208,7 @@
+ 
+ 	switch name {
+ 	case "linux":
+-		return tags["android"]
++		return tags["android"] || tags["banana"]
+ 	case "solaris":
+ 		return tags["illumos"]
+ 	case "darwin":
+--- a/src/cmd/go/internal/modindex/build.go
++++ b/src/cmd/go/internal/modindex/build.go
+@@ -680,7 +680,7 @@
+ 	if name == ctxt.GOOS || name == ctxt.GOARCH || name == ctxt.Compiler {
+ 		return true
+ 	}
+-	if ctxt.GOOS == "android" && name == "linux" {
++	if (ctxt.GOOS == "android" || ctxt.GOOS == "banana") && name == "linux" {
+ 		return true
+ 	}
+ 	if ctxt.GOOS == "illumos" && name == "solaris" {
+--- a/src/cmd/go/internal/work/exec.go
++++ b/src/cmd/go/internal/work/exec.go
+@@ -3628,7 +3628,7 @@
+ // systems that normally use gold or the GNU linker.
+ func (b *Builder) disableBuildID(ldflags []string) []string {
+ 	switch cfg.Goos {
+-	case "android", "dragonfly", "linux", "netbsd":
++	case "android", "banana", "dragonfly", "linux", "netbsd":
+ 		ldflags = append(ldflags, "-Wl,--build-id=none")
+ 	}
+ 	return ldflags
+--- a/src/cmd/go/internal/work/init.go
++++ b/src/cmd/go/internal/work/init.go
+@@ -235,7 +235,7 @@
+ 					codegenArg = "-shared"
+ 				}
+ 
+-			case "dragonfly", "freebsd", "illumos", "linux", "netbsd", "openbsd", "solaris":
++			case "banana", "dragonfly", "freebsd", "illumos", "linux", "netbsd", "openbsd", "solaris":
+ 				// Use -shared so that the result is
+ 				// suitable for inclusion in a PIE or
+ 				// shared library.
+@@ -250,7 +250,7 @@
+ 			codegenArg = "-fPIC"
+ 		} else {
+ 			switch cfg.Goos {
+-			case "linux", "android", "freebsd":
++			case "linux", "android", "banana", "freebsd":
+ 				codegenArg = "-shared"
+ 			case "windows":
+ 				// Do not add usual .exe suffix to the .dll file.
+--- a/src/cmd/internal/bio/buf_mmap.go
++++ b/src/cmd/internal/bio/buf_mmap.go
+@@ -27,7 +27,7 @@
+ 
+ func init() {
+ 	// Linux is the only practically concerning OS.
+-	if runtime.GOOS == "linux" {
++	if runtime.GOOS == "linux" || runtime.GOOS == "banana" {
+ 		mmapLimit = 30000
+ 	}
+ }
+--- a/src/cmd/internal/obj/x86/asm6.go
++++ b/src/cmd/internal/obj/x86/asm6.go
+@@ -2498,6 +2498,7 @@
+ }
+ 
+ var isAndroid = buildcfg.GOOS == "android"
++var isBanana = buildcfg.GOOS == "banana"
+ 
+ func prefixof(ctxt *obj.Link, a *obj.Addr) int {
+ 	if a.Reg < REG_CS && a.Index < REG_CS { // fast path
+--- a/src/cmd/internal/obj/x86/obj6.go
++++ b/src/cmd/internal/obj/x86/obj6.go
+@@ -70,6 +70,17 @@
+ }
+ 
+ func progedit(ctxt *obj.Link, p *obj.Prog, newprog obj.ProgAlloc) {
++	// Banana OS has its own system calls, made by its C library. Assembly
++	// for linux (Banana OS builds it: this library's, golang.org/x/sys's)
++	// makes Linux's with SYSCALL: banana_linuxcall stands in for the
++	// instruction - the same registers in and out, the others kept.
++	if isBanana && p.As == ASYSCALL {
++		p.As = obj.ACALL
++		p.To.Type = obj.TYPE_BRANCH
++		p.To.Name = obj.NAME_EXTERN
++		p.To.Sym = ctxt.Lookup("banana_linuxcall")
++	}
++
+ 	// Thread-local storage references use the TLS pseudo-register.
+ 	// As a register, TLS refers to the thread-local storage base, and it
+ 	// can only be loaded into another register:
+--- a/src/cmd/internal/objabi/head.go
++++ b/src/cmd/internal/objabi/head.go
+@@ -63,7 +63,7 @@
+ 		*h = Hfreebsd
+ 	case "js":
+ 		*h = Hjs
+-	case "linux", "android":
++	case "linux", "android", "banana":
+ 		*h = Hlinux
+ 	case "netbsd":
+ 		*h = Hnetbsd
+--- a/src/cmd/link/internal/ld/data.go
++++ b/src/cmd/link/internal/ld/data.go
+@@ -44,6 +44,7 @@
+ 	"encoding/binary"
+ 	"fmt"
+ 	"internal/abi"
++	"internal/buildcfg"
+ 	"log"
+ 	"math/rand"
+ 	"os"
+@@ -252,7 +253,7 @@
+ 
+ 		// We need to be able to reference dynimport symbols when linking against
+ 		// shared libraries, and AIX, Darwin, OpenBSD and Solaris always need it.
+-		if !target.IsAIX() && !target.IsDarwin() && !target.IsSolaris() && !target.IsOpenbsd() && rs != 0 && rst == sym.SDYNIMPORT && !target.IsDynlinkingGo() && !ldr.AttrSubSymbol(rs) {
++		if !target.IsAIX() && !target.IsDarwin() && !target.IsSolaris() && !target.IsOpenbsd() && buildcfg.GOOS != "banana" && rs != 0 && rst == sym.SDYNIMPORT && !target.IsDynlinkingGo() && !ldr.AttrSubSymbol(rs) {
+ 			if !(target.IsPPC64() && target.IsExternal() && ldr.SymName(rs) == ".TOC.") {
+ 				st.err.Errorf(s, "unhandled relocation for %s (type %d (%s) rtype %d (%s))", ldr.SymName(rs), rst, rst, rt, sym.RelocName(target.Arch, rt))
+ 			}
+--- a/src/cmd/link/internal/ld/elf.go
++++ b/src/cmd/link/internal/ld/elf.go
+@@ -805,6 +805,32 @@
+ 	return int(sh.Size)
+ }
+ 
++// Banana OS signature: the program makes its calls by number and starts at
++// its entry with the System V stack (ABI 2)
++const (
++	ELF_NOTE_BANANA_NAMESZ  = 7
++	ELF_NOTE_BANANA_DESCSZ  = 4
++	ELF_NOTE_BANANA_TAG     = 1
++	ELF_NOTE_BANANA_VERSION = 2
++)
++
++var ELF_NOTE_BANANA_NAME = []byte("Banana\x00\x00") // (padded to 4 bytes)
++
++func elfbananasig(sh *ElfShdr, startva uint64, resoff uint64) int {
++	n := len(ELF_NOTE_BANANA_NAME) + ELF_NOTE_BANANA_DESCSZ
++	return elfnote(sh, startva, resoff, n)
++}
++
++func elfwritebananasig(out *OutBuf) int {
++	sh := elfwritenotehdr(out, ".note.banana", ELF_NOTE_BANANA_NAMESZ, ELF_NOTE_BANANA_DESCSZ, ELF_NOTE_BANANA_TAG)
++	if sh == nil {
++		return 0
++	}
++	out.Write(ELF_NOTE_BANANA_NAME)
++	out.Write32(ELF_NOTE_BANANA_VERSION)
++	return int(sh.Size)
++}
++
+ // FreeBSD Signature (as per sys/elf_common.h)
+ const (
+ 	ELF_NOTE_FREEBSD_NAMESZ            = 8
+@@ -1825,7 +1851,9 @@
+ 		if interpreter == "" {
+ 			switch ctxt.HeadType {
+ 			case objabi.Hlinux:
+-				if buildcfg.GOOS == "android" {
++				if buildcfg.GOOS == "banana" {
++					interpreter = "/lib/ld-banana.so"
++				} else if buildcfg.GOOS == "android" {
+ 					interpreter = thearch.ELF.Androiddynld
+ 					if interpreter == "" {
+ 						Exitf("ELF interpreter not set")
+@@ -1891,6 +1919,15 @@
+ 		phsh(pnotei, sh)
+ 	}
+ 
++	if buildcfg.GOOS == "banana" {
++		sh := elfshname(".note.banana")
++		resoff -= int64(elfbananasig(sh, uint64(startva), uint64(resoff)))
++		pnotei := newElfPhdr()
++		pnotei.Type = elf.PT_NOTE
++		pnotei.Flags = elf.PF_R
++		phsh(pnotei, sh)
++	}
++
+ 	if len(buildinfo) > 0 {
+ 		sh := elfshname(".note.gnu.build-id")
+ 		resoff -= int64(elfbuildinfo(sh, uint64(startva), uint64(resoff)))
+@@ -2286,6 +2323,9 @@
+ 		if ctxt.HeadType == objabi.Hfreebsd {
+ 			a += int64(elfwritefreebsdsig(ctxt.Out))
+ 		}
++		if buildcfg.GOOS == "banana" {
++			a += int64(elfwritebananasig(ctxt.Out))
++		}
+ 		if len(buildinfo) > 0 {
+ 			a += int64(elfwritebuildinfo(ctxt.Out))
+ 		}
+--- a/src/go/build/build.go
++++ b/src/go/build/build.go
+@@ -1956,7 +1956,7 @@
+ 	if name == ctxt.GOOS || name == ctxt.GOARCH || name == ctxt.Compiler {
+ 		return true
+ 	}
+-	if ctxt.GOOS == "android" && name == "linux" {
++	if (ctxt.GOOS == "android" || ctxt.GOOS == "banana") && name == "linux" {
+ 		return true
+ 	}
+ 	if ctxt.GOOS == "illumos" && name == "solaris" {
+--- a/src/internal/goos/gengoos.go
++++ b/src/internal/goos/gengoos.go
+@@ -42,7 +42,7 @@
+ 		}
+ 		var tags []string
+ 		if target == "linux" {
+-			tags = append(tags, "!android") // must explicitly exclude android for linux
++			tags = append(tags, "!android", "!banana") // must explicitly exclude android and banana for linux
+ 		}
+ 		if target == "solaris" {
+ 			tags = append(tags, "!illumos") // must explicitly exclude illumos for solaris
+--- a/src/internal/goos/zgoos_aix.go
++++ b/src/internal/goos/zgoos_aix.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 1
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_android.go
++++ b/src/internal/goos/zgoos_android.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 1
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_banana.go
++++ b/src/internal/goos/zgoos_banana.go
+@@ -0,0 +1,27 @@
++// Code generated by gengoos.go using 'go generate'. DO NOT EDIT.
++
++//go:build banana
++
++package goos
++
++const GOOS = `banana`
++
++const IsAix = 0
++const IsAndroid = 0
++const IsBanana = 1
++const IsDarwin = 0
++const IsDragonfly = 0
++const IsFreebsd = 0
++const IsHurd = 0
++const IsIllumos = 0
++const IsIos = 0
++const IsJs = 0
++const IsLinux = 0
++const IsNacl = 0
++const IsNetbsd = 0
++const IsOpenbsd = 0
++const IsPlan9 = 0
++const IsSolaris = 0
++const IsWasip1 = 0
++const IsWindows = 0
++const IsZos = 0
+--- a/src/internal/goos/zgoos_darwin.go
++++ b/src/internal/goos/zgoos_darwin.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 1
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_dragonfly.go
++++ b/src/internal/goos/zgoos_dragonfly.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 1
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_freebsd.go
++++ b/src/internal/goos/zgoos_freebsd.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 1
+--- a/src/internal/goos/zgoos_hurd.go
++++ b/src/internal/goos/zgoos_hurd.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_illumos.go
++++ b/src/internal/goos/zgoos_illumos.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_ios.go
++++ b/src/internal/goos/zgoos_ios.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_js.go
++++ b/src/internal/goos/zgoos_js.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_linux.go
++++ b/src/internal/goos/zgoos_linux.go
+@@ -1,6 +1,6 @@
+ // Code generated by gengoos.go using 'go generate'. DO NOT EDIT.
+ 
+-//go:build !android && linux
++//go:build !android && !banana && linux
+ 
+ package goos
+ 
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_netbsd.go
++++ b/src/internal/goos/zgoos_netbsd.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_openbsd.go
++++ b/src/internal/goos/zgoos_openbsd.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_plan9.go
++++ b/src/internal/goos/zgoos_plan9.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_solaris.go
++++ b/src/internal/goos/zgoos_solaris.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_wasip1.go
++++ b/src/internal/goos/zgoos_wasip1.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_windows.go
++++ b/src/internal/goos/zgoos_windows.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/goos/zgoos_zos.go
++++ b/src/internal/goos/zgoos_zos.go
+@@ -8,6 +8,7 @@
+ 
+ const IsAix = 0
+ const IsAndroid = 0
++const IsBanana = 0
+ const IsDarwin = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+--- a/src/internal/platform/supported.go
++++ b/src/internal/platform/supported.go
+@@ -77,7 +77,7 @@
+ // ('go test -fuzz=.').
+ func FuzzSupported(goos, goarch string) bool {
+ 	switch goos {
+-	case "darwin", "freebsd", "linux", "openbsd", "windows":
++	case "banana", "darwin", "freebsd", "linux", "openbsd", "windows":
+ 		return true
+ 	default:
+ 		return false
+@@ -158,6 +158,8 @@
+ 		switch goos {
+ 		case "aix", "darwin", "ios", "windows":
+ 			return true
++		case "banana":
++			return true
+ 		case "linux":
+ 			switch goarch {
+ 			case "386", "amd64", "arm", "armbe", "arm64", "arm64be", "loong64", "ppc64", "ppc64le", "riscv64", "s390x":
+@@ -197,7 +199,7 @@
+ 	case "pie":
+ 		switch platform {
+ 		case "linux/386", "linux/amd64", "linux/arm", "linux/arm64", "linux/loong64", "linux/ppc64", "linux/ppc64le", "linux/riscv64", "linux/s390x",
+-			"android/amd64", "android/arm", "android/arm64", "android/386",
++			"banana/amd64", "android/amd64", "android/arm", "android/arm64", "android/386",
+ 			"freebsd/amd64",
+ 			"darwin/amd64", "darwin/arm64",
+ 			"ios/amd64", "ios/arm64",
+@@ -234,6 +236,7 @@
+ 	switch goos + "/" + goarch {
+ 	case "android/arm64",
+ 		"darwin/amd64", "darwin/arm64",
++		"banana/amd64",
+ 		"linux/amd64", "linux/arm64", "linux/loong64", "linux/ppc64", "linux/ppc64le", "linux/s390x",
+ 		"windows/386", "windows/amd64", "windows/arm64":
+ 		return true
+@@ -246,7 +249,7 @@
+ // so force the caller to pass that in to centralize that choice.
+ func DefaultPIE(goos, goarch string, isRace bool) bool {
+ 	switch goos {
+-	case "android", "ios":
++	case "android", "banana", "ios":
+ 		return true
+ 	case "windows":
+ 		if isRace {
+--- a/src/internal/platform/zosarch.go
++++ b/src/internal/platform/zosarch.go
+@@ -13,6 +13,7 @@
+ 	{"android", "amd64"},
+ 	{"android", "arm"},
+ 	{"android", "arm64"},
++	{"banana", "amd64"},
+ 	{"darwin", "amd64"},
+ 	{"darwin", "arm64"},
+ 	{"dragonfly", "amd64"},
+@@ -65,6 +66,7 @@
+ 	{"android", "amd64"}:   {CgoSupported: true},
+ 	{"android", "arm"}:     {CgoSupported: true},
+ 	{"android", "arm64"}:   {CgoSupported: true},
++	{"banana", "amd64"}:    {CgoSupported: true},
+ 	{"darwin", "amd64"}:    {CgoSupported: true, FirstClass: true},
+ 	{"darwin", "arm64"}:    {CgoSupported: true, FirstClass: true},
+ 	{"dragonfly", "amd64"}: {CgoSupported: true},
+--- a/src/internal/poll/sendfile_unix.go
++++ b/src/internal/poll/sendfile_unix.go
+@@ -28,7 +28,7 @@
+ // has not modified the source or destination,
+ // and the caller should perform the copy using a fallback implementation.
+ func SendFile(dstFD *FD, src uintptr, size int64) (n int64, err error, handled bool) {
+-	if goos := runtime.GOOS; goos == "linux" || goos == "android" {
++	if goos := runtime.GOOS; goos == "linux" || goos == "android" || goos == "banana" {
+ 		// Linux's sendfile doesn't require any setup:
+ 		// It sends from the current position of the source file and
+ 		// updates the position of the source after sending.
+@@ -132,7 +132,7 @@
+ 
+ func sendFileChunk(dst, src int, offset *int64, size int, written int64) (n int, err error) {
+ 	switch runtime.GOOS {
+-	case "linux", "android":
++	case "linux", "android", "banana":
+ 		// The offset is always nil on Linux.
+ 		n, err = syscall.Sendfile(dst, src, offset, size)
+ 	case "solaris", "illumos":
+--- a/src/internal/syslist/syslist.go
++++ b/src/internal/syslist/syslist.go
+@@ -17,6 +17,7 @@
+ var KnownOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
++	"banana":    true,
+ 	"darwin":    true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+@@ -41,6 +42,7 @@
+ var UnixOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
++	"banana":    true,
+ 	"darwin":    true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+--- a/src/net/cgo_linux.go
++++ b/src/net/cgo_linux.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !android && cgo && !netgo
++//go:build !banana && !android && cgo && !netgo
+ 
+ package net
+ 
+--- a/src/net/cgo_resnew.go
++++ b/src/net/cgo_resnew.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build cgo && !netgo && ((linux && !android) || netbsd || solaris)
++//go:build !banana && cgo && !netgo && ((linux && !android) || netbsd || solaris)
+ 
+ package net
+ 
+--- a/src/net/cgo_socknew.go
++++ b/src/net/cgo_socknew.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build cgo && !netgo && (android || linux || solaris)
++//go:build !banana && cgo && !netgo && (android || linux || solaris)
+ 
+ package net
+ 
+--- a/src/net/cgo_stub.go
++++ b/src/net/cgo_stub.go
+@@ -9,7 +9,7 @@
+ //   (Darwin always provides the cgo functions, in cgo_unix_syscall.go)
+ // - on wasip1, where cgo is never available
+ 
+-//go:build (netgo && unix) || (unix && !cgo && !darwin) || js || wasip1
++//go:build banana || (netgo && unix) || (unix && !cgo && !darwin) || js || wasip1
+ 
+ package net
+ 
+--- a/src/net/cgo_unix.go
++++ b/src/net/cgo_unix.go
+@@ -7,7 +7,7 @@
+ // Instead of C.foo it uses _C_foo, which is defined in either
+ // cgo_unix_cgo.go or cgo_unix_syscall.go
+ 
+-//go:build !netgo && ((cgo && unix) || darwin)
++//go:build !banana && !netgo && ((cgo && unix) || darwin)
+ 
+ package net
+ 
+--- a/src/net/cgo_unix_cgo.go
++++ b/src/net/cgo_unix_cgo.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build cgo && !netgo && unix && !darwin
++//go:build !banana && cgo && !netgo && unix && !darwin
+ 
+ package net
+ 
+--- a/src/net/cgo_unix_cgo_res.go
++++ b/src/net/cgo_unix_cgo_res.go
+@@ -4,7 +4,7 @@
+ 
+ // res_search, for cgo systems where that is thread-safe.
+ 
+-//go:build cgo && !netgo && (linux || openbsd)
++//go:build !banana && cgo && !netgo && (linux || openbsd)
+ 
+ package net
+ 
+--- a/src/net/cgo_unix_test.go
++++ b/src/net/cgo_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !netgo && ((cgo && unix) || darwin)
++//go:build !banana && !netgo && ((cgo && unix) || darwin)
+ 
+ package net
+ 
+--- a/src/net/dnsclient_unix.go
++++ b/src/net/dnsclient_unix.go
+@@ -365,8 +365,20 @@
+ 
+ var resolvConf resolverConfig
+ 
++// resolvConfPath is where the name servers are: on Banana OS, what the
++// network says, unless there is an /etc/resolv.conf.
++func resolvConfPath() string {
++	const path = "/etc/resolv.conf"
++	if runtime.GOOS == "banana" {
++		if _, err := os.Stat(path); err != nil {
++			return "/proc/net/pnp"
++		}
++	}
++	return path
++}
++
+ func getSystemDNSConfig() *dnsConfig {
+-	return getSystemDNSConfigNamed("/etc/resolv.conf")
++	return getSystemDNSConfigNamed(resolvConfPath())
+ }
+ 
+ func getSystemDNSConfigNamed(path string) *dnsConfig {
+@@ -378,7 +390,7 @@
+ func (conf *resolverConfig) init() {
+ 	// Set dnsConfig and lastChecked so we don't parse
+ 	// resolv.conf twice the first time.
+-	conf.dnsConfig.Store(dnsReadConfig("/etc/resolv.conf"))
++	conf.dnsConfig.Store(dnsReadConfig(resolvConfPath()))
+ 	conf.lastChecked = time.Now()
+ 
+ 	// Prepare ch so that only one update of resolverConfig may
+@@ -447,7 +459,7 @@
+ 		if fi, err := os.Stat(name); err == nil {
+ 			mtime = fi.ModTime()
+ 		}
+-		if mtime.Equal(conf.dnsConfig.Load().mtime) {
++		if mtime.Equal(conf.dnsConfig.Load().mtime) && name != "/proc/net/pnp" {
+ 			return
+ 		}
+ 	}
+--- a/src/net/http/cgi/host.go
++++ b/src/net/http/cgi/host.go
+@@ -39,7 +39,7 @@
+ 	switch runtime.GOOS {
+ 	case "darwin", "ios":
+ 		return []string{"DYLD_LIBRARY_PATH"}
+-	case "android", "linux", "freebsd", "netbsd", "openbsd":
++	case "android", "banana", "linux", "freebsd", "netbsd", "openbsd":
+ 		return []string{"LD_LIBRARY_PATH"}
+ 	case "hpux":
+ 		return []string{"LD_LIBRARY_PATH", "SHLIB_PATH"}
+--- a/src/os/dir_unix.go
++++ b/src/os/dir_unix.go
+@@ -113,7 +113,7 @@
+ 		// of inodes. Therefore, we cannot make the assumption that it is safe
+ 		// to skip entries with zero inodes.
+ 		// Some Linux filesystems (old XFS, FUSE) can return valid files with zero inodes.
+-		if ino == 0 && runtime.GOOS != "linux" && runtime.GOOS != "wasip1" {
++		if ino == 0 && runtime.GOOS != "linux" && runtime.GOOS != "banana" && runtime.GOOS != "wasip1" {
+ 			continue
+ 		}
+ 		const namoff = uint64(unsafe.Offsetof(syscall.Dirent{}.Name))
+--- a/src/os/executable_procfs.go
++++ b/src/os/executable_procfs.go
+@@ -17,7 +17,7 @@
+ 	switch runtime.GOOS {
+ 	default:
+ 		return "", errors.New("Executable not implemented for " + runtime.GOOS)
+-	case "linux", "android":
++	case "linux", "android", "banana":
+ 		procfn = "/proc/self/exe"
+ 	}
+ 	path, err := Readlink(procfn)
+--- a/src/os/root_openat.go
++++ b/src/os/root_openat.go
+@@ -109,7 +109,7 @@
+ func rootMkdir(r *Root, name string, perm FileMode) error {
+ 	flags := uint(doInRootCreatingDirectory)
+ 	switch runtime.GOOS {
+-	case "linux", "windows", "openbsd":
++	case "banana", "linux", "windows", "openbsd":
+ 		// These platforms do not follow "symlink" on "mkdir symlink/".
+ 		// (POSIX.1-2024 4.16 says that the trailing slash should cause
+ 		// resolution to follow the symlink, but we're trying to match
+@@ -185,7 +185,7 @@
+ 	}
+ 	flags := uint(doInRootCreatingDirectory)
+ 	switch runtime.GOOS {
+-	case "linux", "windows", "openbsd":
++	case "banana", "linux", "windows", "openbsd":
+ 		flags |= doInRootNoHandleTerminalSlash // see rootMkdir
+ 	}
+ 	_, err := doInRoot(r, fullname, flags, openDirFunc, openLastComponentFunc)
+--- a/src/os/user/cgo_listgroups_unix.go
++++ b/src/os/user/cgo_listgroups_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (cgo || darwin) && !osusergo && unix && !android && !aix
++//go:build !banana && (cgo || darwin) && !osusergo && unix && !android && !aix
+ 
+ package user
+ 
+--- a/src/os/user/cgo_lookup_cgo.go
++++ b/src/os/user/cgo_lookup_cgo.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build cgo && !osusergo && unix && !android && !darwin
++//go:build !banana && cgo && !osusergo && unix && !android && !darwin
+ 
+ package user
+ 
+--- a/src/os/user/cgo_lookup_unix.go
++++ b/src/os/user/cgo_lookup_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (cgo || darwin) && !osusergo && unix && !android
++//go:build !banana && (cgo || darwin) && !osusergo && unix && !android
+ 
+ package user
+ 
+--- a/src/os/user/cgo_lookup_unix_test.go
++++ b/src/os/user/cgo_lookup_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (cgo || darwin) && !osusergo && unix && !android
++//go:build !banana && (cgo || darwin) && !osusergo && unix && !android
+ 
+ package user
+ 
+--- a/src/os/user/getgrouplist_unix.go
++++ b/src/os/user/getgrouplist_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build cgo && !osusergo && unix && !android && !aix && !darwin
++//go:build !banana && cgo && !osusergo && unix && !android && !aix && !darwin
+ 
+ package user
+ 
+--- a/src/os/user/listgroups_unix.go
++++ b/src/os/user/listgroups_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)) || aix
++//go:build banana || (((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)) || aix
+ 
+ package user
+ 
+--- a/src/os/user/listgroups_unix_test.go
++++ b/src/os/user/listgroups_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)) || aix
++//go:build banana || (((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)) || aix
+ 
+ package user
+ 
+--- a/src/os/user/lookup_stubs.go
++++ b/src/os/user/lookup_stubs.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build (!cgo && !darwin && !windows && !plan9) || android || (osusergo && !windows && !plan9)
++//go:build banana || (!cgo && !darwin && !windows && !plan9) || android || (osusergo && !windows && !plan9)
+ 
+ package user
+ 
+--- a/src/os/user/lookup_unix.go
++++ b/src/os/user/lookup_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build ((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)
++//go:build banana || ((unix && !android) || (js && wasm) || wasip1) && ((!cgo && !darwin) || osusergo)
+ 
+ package user
+ 
+--- a/src/runtime/asm_amd64.s
++++ b/src/runtime/asm_amd64.s
+@@ -241,6 +241,10 @@
+ 	// skip TLS setup on OpenBSD
+ 	JMP ok
+ #endif
++#ifdef GOOS_banana
++	// skip TLS setup on Banana OS: the C library has done it
++	JMP ok
++#endif
+ 
+ #ifdef GOOS_windows
+ 	CALL	runtime·wintls(SB)
+--- a/src/runtime/malloc.go
++++ b/src/runtime/malloc.go
+@@ -616,6 +616,9 @@
+ 			case randomizeHeapBase:
+ 				prefix := uintptr(randHeapBasePrefix+byte(i)) << (randHeapAddrBits - 8)
+ 				p = prefix | (randHeapBase & randHeapBasePrefixMask)
++			case GOOS == "banana":
++				// (what a program maps itself is at 0x640000000000 to 0x6c0000000000)
++				p = uintptr(i)<<34 | 0x680000000000
+ 			case GOARCH == "arm64" && GOOS == "ios":
+ 				p = uintptr(i)<<40 | uintptrMask&(0x0013<<28)
+ 			case GOARCH == "arm64":
+--- a/src/runtime/mem_linux.go
++++ b/src/runtime/mem_linux.go
+@@ -5,6 +5,7 @@
+ package runtime
+ 
+ import (
++	"internal/goos"
+ 	"internal/runtime/atomic"
+ 	"unsafe"
+ )
+@@ -35,7 +36,8 @@
+ 	return p
+ }
+ 
+-var adviseUnused = uint32(_MADV_FREE)
++// (Banana OS: madvise frees nothing there, memory is mapped anew)
++var adviseUnused = uint32(_MADV_FREE * (1 - goos.IsBanana))
+ 
+ const madviseUnsupported = 0
+ 
+--- a/src/runtime/os_banana.go
++++ b/src/runtime/os_banana.go
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package runtime
++
++import (
++	"internal/abi"
++	"unsafe"
++)
++
++// Banana OS: programs are dynamically linked to the C library (mlibc),
++// which knows Linux's system calls by number (__linux_syscall) - the rest of
++// the runtime, and of the standard library, is Linux's. The assembler makes
++// each SYSCALL instruction a call of banana_linuxcall (sys_banana_amd64.s; a name without a dot: any package may). Threads are the library's.
++
++//go:cgo_import_dynamic libc___linux_syscall __linux_syscall "libc.so"
++//go:cgo_import_dynamic libc___linux_thread __linux_thread "libc.so"
++//go:cgo_import_dynamic libc___mlibc_banana_start __mlibc_banana_start "libc.so"
++//go:cgo_import_dynamic _ _ "libc.so"
++
++
++//go:noescape
++func libcthread(fn, arg unsafe.Pointer, stacksize uintptr) int32
++
++func mstart_stub()
++
++const osStackSize = 2 << 20
++
++// May run with m.p==nil, so write barriers are not allowed.
++//
++//go:nowritebarrier
++func newosprocBanana(mp *m) {
++	// (what the C library keeps at the top of the stack, before mstart_stub)
++	mp.g0.stack.hi = osStackSize - 64<<10 // for mstart
++
++	// Disable signals during the start, so that the new thread starts
++	// with signals disabled. It will enable them in minit.
++	var oset sigset
++	sigprocmask(_SIG_SETMASK, &sigset_all, &oset)
++	err := retryOnEAGAIN(func() int32 {
++		return -libcthread(unsafe.Pointer(abi.FuncPCABI0(mstart_stub)), unsafe.Pointer(mp), osStackSize)
++	})
++	sigprocmask(_SIG_SETMASK, &oset, nil)
++	if err != 0 {
++		print("runtime: failed to create new OS thread (have ", mcount(), " already; errno=", err, ")\n")
++		throw("newosproc")
++	}
++}
+--- a/src/runtime/os_linux.go
++++ b/src/runtime/os_linux.go
+@@ -168,6 +168,10 @@
+ //
+ //go:nowritebarrier
+ func newosproc(mp *m) {
++	if GOOS == "banana" {
++		newosprocBanana(mp)
++		return
++	}
+ 	stk := unsafe.Pointer(mp.g0.stack.hi)
+ 	/*
+ 	 * note: strace gets confused if we use CLONE_PTRACE here.
+@@ -204,6 +208,9 @@
+ //
+ //go:nosplit
+ func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
++	if GOOS == "banana" {
++		throw("bad newosproc0")
++	}
+ 	stack := sysAlloc(stacksize, &memstats.stacks_sys, "OS thread stack")
+ 	if stack == nil {
+ 		writeErrStr(failallocatestack)
+--- a/src/runtime/os_nonbanana.go
++++ b/src/runtime/os_nonbanana.go
+@@ -0,0 +1,9 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build linux && !banana
++
++package runtime
++
++func newosprocBanana(mp *m) {}
+--- a/src/runtime/pprof/pprof_rusage.go
++++ b/src/runtime/pprof/pprof_rusage.go
+@@ -17,7 +17,7 @@
+ func addMaxRSS(w io.Writer) {
+ 	var rssToBytes uintptr
+ 	switch runtime.GOOS {
+-	case "aix", "android", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
++	case "aix", "android", "banana", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+ 		rssToBytes = 1024
+ 	case "darwin", "ios":
+ 		rssToBytes = 1
+--- a/src/runtime/proc.go
++++ b/src/runtime/proc.go
+@@ -807,7 +807,7 @@
+ 	const prefix = "GODEBUG="
+ 	var env string
+ 	switch GOOS {
+-	case "aix", "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd", "illumos", "solaris", "linux":
++	case "aix", "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd", "illumos", "solaris", "linux", "banana":
+ 		// Similar to goenv_unix but extracts the environment value for
+ 		// GODEBUG directly.
+ 		// TODO(moehrmann): remove when general goenvs() can be called before cpuinit()
+@@ -1853,7 +1853,7 @@
+ // system-allocated stack.
+ func mStackIsSystemAllocated() bool {
+ 	switch GOOS {
+-	case "aix", "darwin", "plan9", "illumos", "ios", "openbsd", "solaris", "windows":
++	case "aix", "banana", "darwin", "plan9", "illumos", "ios", "openbsd", "solaris", "windows":
+ 		return true
+ 	}
+ 	return false
+--- a/src/runtime/rt0_banana_amd64.s
++++ b/src/runtime/rt0_banana_amd64.s
+@@ -0,0 +1,19 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++#include "textflag.h"
++
++// The dynamic linker jumps here with the System V stack (argc, argv, NULL,
++// envp, NULL, the auxiliary vector). The C library starts first, then calls
++// main(argc, argv, envp): runtime.rt0_go, as in a program with cgo.
++TEXT _rt0_amd64_banana(SB),NOSPLIT|NOFRAME,$0
++	MOVQ	$0, BP
++	MOVQ	SP, DI
++	LEAQ	main(SB), SI
++	ANDQ	$~15, SP
++	CALL	libc___mlibc_banana_start(SB)
++	INT	$3
++
++TEXT _rt0_amd64_banana_lib(SB),NOSPLIT,$0
++	JMP	_rt0_amd64_lib(SB)
+--- a/src/runtime/rt0_linux_amd64.s
++++ b/src/runtime/rt0_linux_amd64.s
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
++//go:build !banana
++
+ #include "textflag.h"
+ 
+ TEXT _rt0_amd64_linux(SB),NOSPLIT,$-8
+--- a/src/runtime/runtime1.go
++++ b/src/runtime/runtime1.go
+@@ -395,7 +395,7 @@
+ 	debug.cgocheck = 1
+ 	debug.invalidptr = 1
+ 	debug.adaptivestackstart = 1 // set this to 0 to turn larger initial goroutine stacks off
+-	if GOOS == "linux" {
++	if GOOS == "linux" || GOOS == "banana" {
+ 		// On Linux, MADV_FREE is faster than MADV_DONTNEED,
+ 		// but doesn't affect many of the statistics that
+ 		// MADV_DONTNEED does until the memory is actually
+--- a/src/runtime/signal_unix.go
++++ b/src/runtime/signal_unix.go
+@@ -163,7 +163,7 @@
+ 		}
+ 	}
+ 
+-	if (GOOS == "linux" || GOOS == "android") && !iscgo && sig == sigPerThreadSyscall {
++	if (GOOS == "linux" || GOOS == "android" || GOOS == "banana") && !iscgo && sig == sigPerThreadSyscall {
+ 		// sigPerThreadSyscall is the same signal used by glibc for
+ 		// per-thread syscalls on Linux. We use it for the same purpose
+ 		// in non-cgo binaries.
+@@ -679,7 +679,7 @@
+ 		return
+ 	}
+ 
+-	if (GOOS == "linux" || GOOS == "android") && sig == sigPerThreadSyscall {
++	if (GOOS == "linux" || GOOS == "android" || GOOS == "banana") && sig == sigPerThreadSyscall {
+ 		// sigPerThreadSyscall is the same signal used by glibc for
+ 		// per-thread syscalls on Linux. We use it for the same purpose
+ 		// in non-cgo binaries. Since this signal is not _SigNotify,
+@@ -1262,7 +1262,7 @@
+ 	// Apply GOOS-specific overrides here, rather than in osinit,
+ 	// because osinit may be called before sigsetAllExiting is
+ 	// initialized (#51913).
+-	if GOOS == "linux" && iscgo {
++	if (GOOS == "linux" || GOOS == "banana") && iscgo {
+ 		// #42494 glibc and musl reserve some signals for
+ 		// internal use and require they not be blocked by
+ 		// the rest of a normal C runtime. When the go runtime
+--- a/src/runtime/sys_banana_amd64.s
++++ b/src/runtime/sys_banana_amd64.s
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++#include "go_asm.h"
++#include "go_tls.h"
++#include "textflag.h"
++#include "cgo/abi_amd64.h"
++
++// banana_linuxcall does what the instruction SYSCALL does on Linux: the call AX with
++// the arguments DI, SI, DX, R10, R8, R9; its result, or minus the error's
++// number, in AX. Every other register but CX and R11 is kept (X0-X14 are
++// not: no caller here counts on them). The assembler puts a call of it in
++// the instruction's place.
++//
++// The C library's function needs a real stack: on a goroutine's it runs on
++// g0's, as a vDSO call does. (Its return address is all that is put on the
++// goroutine's stack.)
++TEXT banana_linuxcall(SB),NOSPLIT|NOFRAME,$0-0
++	get_tls(CX)
++	MOVQ	g(CX), CX
++	TESTQ	CX, CX
++	JZ	here
++	MOVQ	g_m(CX), CX
++	TESTQ	CX, CX
++	JZ	here
++	MOVQ	m_curg(CX), R11
++	TESTQ	R11, R11
++	JZ	here
++	CMPQ	SP, (g_stack+stack_lo)(R11)
++	JCS	here
++	CMPQ	SP, (g_stack+stack_hi)(R11)
++	JHI	here
++	MOVQ	m_g0(CX), CX
++	MOVQ	SP, R11
++	MOVQ	(g_sched+gobuf_sp)(CX), SP
++	JMP	go
++here:
++	MOVQ	SP, R11
++go:
++	ANDQ	$~15, SP
++	SUBQ	$64, SP
++	MOVQ	R9, 0(SP)	// the C function's seventh argument
++	MOVQ	DI, 8(SP)
++	MOVQ	SI, 16(SP)
++	MOVQ	DX, 24(SP)
++	MOVQ	R10, 32(SP)
++	MOVQ	R8, 40(SP)
++	MOVQ	R11, 48(SP)
++	MOVQ	R8, R9
++	MOVQ	R10, R8
++	MOVQ	DX, CX
++	MOVQ	SI, DX
++	MOVQ	DI, SI
++	MOVQ	AX, DI
++	CALL	libc___linux_syscall(SB)
++	MOVQ	0(SP), R9
++	MOVQ	8(SP), DI
++	MOVQ	16(SP), SI
++	MOVQ	24(SP), DX
++	MOVQ	32(SP), R10
++	MOVQ	40(SP), R8
++	MOVQ	48(SP), SP
++	PXOR	X15, X15
++	RET
++
++// func libcthread(fn, arg unsafe.Pointer, stacksize uintptr) int32
++// On g0's stack.
++TEXT runtime·libcthread(SB),NOSPLIT,$0-28
++	MOVQ	fn+0(FP), DI
++	MOVQ	arg+8(FP), SI
++	MOVQ	stacksize+16(FP), DX
++	MOVQ	SP, BX	// callee-saved
++	ANDQ	$~15, SP
++	CALL	libc___linux_thread(SB)
++	MOVQ	BX, SP
++	MOVL	AX, ret+24(FP)
++	RET
++
++// mstart_stub is the first function executed on a new thread started by the
++// C library. It just does some low-level setup and then calls mstart.
++// Note: called with the C calling convention.
++TEXT runtime·mstart_stub(SB),NOSPLIT,$0
++	// DI points to the m.
++	// We are already on m's g0 stack.
++
++	// Transition from C ABI to Go ABI.
++	PUSH_REGS_HOST_TO_ABI0()
++
++	// Load g and save to TLS entry.
++	MOVQ	m_g0(DI), DX // g
++	get_tls(CX)
++	MOVQ	DX, g(CX)
++
++	CALL	runtime·mstart(SB)
++
++	POP_REGS_HOST_TO_ABI0()
++
++	// Go is all done with this OS thread (nobody joins it).
++	XORL	AX, AX
++	RET
+--- a/src/runtime/sys_linux_amd64.s
++++ b/src/runtime/sys_linux_amd64.s
+@@ -653,6 +653,10 @@
+ 
+ // set tls base to DI
+ TEXT runtime·settls(SB),NOSPLIT,$32
++#ifdef GOOS_banana
++	// Nothing to do, the C library has set thread-local storage up.
++	RET
++#endif
+ #ifdef GOOS_android
+ 	// Android stores the TLS offset in runtime·tls_g.
+ 	SUBQ	runtime·tls_g(SB), DI
+--- a/src/syscall/dirent.go
++++ b/src/syscall/dirent.go
+@@ -74,7 +74,7 @@
+ 		}
+ 		// See src/os/dir_unix.go for the reason why this condition is
+ 		// excluded on wasip1 and linux.
+-		if ino == 0 && runtime.GOOS != "linux" && runtime.GOOS != "wasip1" { // File absent in directory.
++		if ino == 0 && runtime.GOOS != "linux" && runtime.GOOS != "banana" && runtime.GOOS != "wasip1" { // File absent in directory.
+ 			continue
+ 		}
+ 		const namoff = uint64(unsafe.Offsetof(Dirent{}.Name))
+--- a/src/syscall/netlink_linux.go
++++ b/src/syscall/netlink_linux.go
+@@ -7,6 +7,7 @@
+ package syscall
+ 
+ import (
++	"runtime"
+ 	"sync"
+ 	"unsafe"
+ )
+@@ -58,6 +59,15 @@
+ // NetlinkRIB returns routing information base, as known as RIB, which
+ // consists of network facility information, states and parameters.
+ func NetlinkRIB(proto, family int) ([]byte, error) {
++	if runtime.GOOS == "banana" {
++		// (no such sockets there: the C library answers as one)
++		b := make([]byte, 64<<10)
++		n, _, e := Syscall(0x42414e01, uintptr(proto), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
++		if e != 0 {
++			return nil, e
++		}
++		return b[:n], nil
++	}
+ 	s, err := Socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_ROUTE)
+ 	if err != nil {
+ 		return nil, err

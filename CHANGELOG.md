@@ -4,6 +4,20 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Write, compile and run programs in Python, Java, Go, C#, C, C++ and Bash, on Banana OS**
+  (64-bit; [how](docs/LANGUAGES.md)): in Banana Code, *New App* asks for the language and makes a
+  small program, and F5 compiles and runs the open file in a terminal. It offers to install a
+  language that is not there yet.
+- **Banana Code works for every user**: it kept its settings and new projects in the first
+  user's folder, whoever was logged in.
+- **New: Go 1.27 and C#** (Mono 6.14): `apt install go`, `apt install mono`. **Java has its
+  compiler** and the rest of the JDK now (`javac`, `jar`, `jshell`, the debugger...):
+  `apt install java`. They are too big for the CD, so `apt` downloads them from the release
+  the image came with, and checks them.
+- **A command that is not installed says how to get it**: `python3` answers "not installed - apt
+  install python" (Python has been on the CD all along, but nothing said so).
+- **Python no longer crashes in a program that starts a web server** (`http.server`): the C
+  library did not know the name of an address, and answered nonsense.
 - **The system no longer restarts by itself, or freezes, while many programs start and end**
   (64-bit, two processors or more): a processor going from one program to the next could
   still be on the memory tables of one that had just ended, when they were freed and used

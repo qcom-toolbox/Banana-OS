@@ -1,0 +1,84 @@
+name: Languages
+# The compilers of the languages that are too big for the CD (docs/LANGUAGES.md):
+# Go and C# (Mono) for Banana OS, each a package of the release. The
+# images list them (the Makefile's REMOTE_DIR): `apt install go` downloads it.
+# Built once, then kept until something they are made from changes. One that
+# cannot be built is left out of the images' list: it does not hold them up.
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: The package, when nothing it is made from changed
+        id: kept
+        uses: actions/cache@v4
+        with:
+          path: |
+            go-x86_64.bpk
+            sources-go
+          key: go-v1-${{ hashFiles('ports/go/build.sh', 'ports/go/go.patch', 'sdk/tools/bpkg') }}
+      - name: Build it
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl patch python3 bash
+          ports/go/build.sh "$PWD/go-x86_64.bpk"
+          SOURCES_JOB=go python3 tools/collect_sources.py sources-go go:archives
+      - uses: actions/upload-artifact@v4
+        with: { name: language-go, path: go-x86_64.bpk, if-no-files-found: error, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'sources-go-${{ github.sha }}', path: sources-go, if-no-files-found: error, retention-days: 3, compression-level: 0 }
+
+  mono:
+    name: C# (Mono)
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 120
+    continue-on-error: true
+    env:
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+      - name: The package, when nothing it is made from changed
+        id: kept
+        uses: actions/cache@v4
+        with:
+          path: |
+            mono-x86_64.bpk
+            sources-mono
+          key: mono-v1-${{ hashFiles('ports/mono/build.sh', 'ports/mono/mono.patch', 'sdk/tools/bpkg', 'ports/mlibc/build.sh', 'ports/mlibc/mlibc.patch', 'ports/mlibc/banana.cross-file', 'ports/mlibc/cxx/**', 'ports/mlibc/extra/**', 'ports/mlibc/tools/**', 'ports/mlibc/sysdeps/banana/include/**', 'ports/mlibc/sysdeps/banana/meson.build') }}
+      - name: The class libraries
+        id: classes
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ports/mono/build/classes
+          key: mono-classes-v1-${{ hashFiles('ports/mono/mono.patch') }}
+      - name: Build it
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl patch gcc g++ gcc-multilib binutils make python3 autoconf automake \
+            libtool gettext cmake zip file bc xz-utils bzip2 git meson ninja-build linux-libc-dev
+          ports/mlibc/build.sh > mlibc.log 2>&1 || { tail -50 mlibc.log; exit 1; }
+          ports/mono/build.sh "$PWD/mono-x86_64.bpk"
+          SOURCES_JOB=mono python3 tools/collect_sources.py sources-mono mono:archives
+      - name: Keep the class libraries, whatever came after them
+        if: always() && steps.kept.outputs.cache-hit != 'true' && steps.classes.outputs.cache-hit != 'true' && hashFiles('ports/mono/build/classes/.done') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ports/mono/build/classes
+          key: mono-classes-v1-${{ hashFiles('ports/mono/mono.patch') }}
+      - uses: actions/upload-artifact@v4
+        with: { name: language-mono, path: mono-x86_64.bpk, if-no-files-found: error, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'sources-mono-${{ github.sha }}', path: sources-mono, if-no-files-found: error, retention-days: 3, compression-level: 0 }

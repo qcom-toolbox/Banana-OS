@@ -1,5 +1,8 @@
 # /apps/zsh/zshrc - read by every interactive zsh (its etcdir: ports/zsh/build.sh),
 # then ~/.zshrc. A prompt, history and colours by default.
+# programs installed for oneself: pip's, `go install`'s and cargo's
+typeset -U path
+path+=(~/.local/bin ~/go/bin ~/.cargo/bin)
 PROMPT='%B%F{green}%n@%m%f%b:%B%F{blue}%~%f%b%# '
 HISTFILE=~/.zsh_history
 HISTSIZE=1000
@@ -18,12 +21,16 @@ autoload -Uz promptinit && promptinit      # (prompt -l: the themes)
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 alias ll='ls -l'
-# a command that comes as an optional package: how to get it
+# a command of an optional package: how to get it (/system/commands: "COMMAND PACKAGE")
 command_not_found_handler() {
-    case $1 in
-        nvim) print -u2 "$1: not installed - apt install neovim" ;;
-        git) print -u2 "$1: not installed - apt install git" ;;
-        *) print -u2 "zsh: command not found: $1" ;;
-    esac
+    local c p
+    if [[ -r /system/commands ]]; then
+        while read -r c p; do
+            [[ $c == $1 ]] || continue
+            print -u2 "$1: not installed - apt install $p"
+            return 127
+        done < /system/commands
+    fi
+    print -u2 "zsh: command not found: $1"
     return 127
 }

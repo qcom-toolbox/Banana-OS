@@ -4,7 +4,7 @@
 # HotSpot's template interpreter and its C1 / C2 JIT compilers) or VARIANT=zero
 # (the portable C++ interpreter, no JIT):
 #     ports/openjdk/build.sh [output dir]      (default: ports/openjdk/build)
-# Out: <output>/jdk - a JDK image with the modules Minecraft needs (MODULES below; copy it to /jdk, or a
+# Out: <output>/jdk - a JDK: Java SE, javac, jar, jshell... (MODULES below; copy it to /jdk, or a
 # disk's jdk folder: the java app finds /jdk, /mnt/usb/jdk, /mnt/virtio/jdk,
 # /mnt/sata/jdk, or JAVA_HOME) - and <output>/jdkdisk.img, a FAT32 disk with
 # jdk/, java.bpk and the test classes (Hello, NetTest) for QEMU
@@ -62,6 +62,13 @@ fi
 # (server: no ZGC / Shenandoah (memory mapped several times), JFR, JVMCI, CDS)
 FEATURES=
 [ "$VARIANT" = server ] && FEATURES="--with-jvm-features=-zgc,-shenandoahgc,-jfr,-jvmci,-cds,-dtrace --disable-cds-archive"
+# (os.name is "Banana OS" here; what the JDK does by its name it does as on Linux:
+# ProcessBuilder, jdk.net's socket options)
+for f in java.base/unix/classes/java/lang/ProcessImpl.java jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java; do
+    sed -i -e 's/osName\.equals("Linux"))/osName.equals("Linux") || osName.equals("Banana OS"))/' \
+        -e 's/"Linux"\.equals(osname))/"Linux".equals(osname) || "Banana OS".equals(osname))/' "$SRC/src/$f"
+    grep -q '"Banana OS"' "$SRC/src/$f" || { echo "build.sh: could not patch $f"; exit 1; }
+done
 if [ ! -f "$REFB/images/jdk/lib/modules" ]; then
     # (--build: under WSL configure would take the machine for Windows)
     (cd "$SRC" && sh configure --build=x86_64-unknown-linux-gnu --with-boot-jdk="$BOOT" --with-jvm-variants=$VARIANT --enable-headless-only \
@@ -145,21 +152,46 @@ so libawt "$W"/libawt/objs/*.o -ljvm -ljava
 so libawt_headless "$W"/libawt_headless/objs/*.o -lawt -ljvm -ljava
 so liblcms "$W"/liblcms/objs/*.o -lawt -ljvm -ljava
 so libjavajpeg "$W"/libjavajpeg/objs/*.o -ljava -ljvm
+# what other programs than Minecraft use: agents, preferences, more socket
+# options, the memory and processor figures of com.sun.management, RMI's GC,
+# the debugger's side of a program (jshell runs what is typed in one)
+for l in java.instrument/libinstrument java.prefs/libprefs jdk.net/libextnet jdk.management/libmanagement_ext java.rmi/librmi \
+         jdk.jdwp.agent/libjdwp jdk.jdwp.agent/libdt_socket; do
+    n=${l#*/}
+    extra=
+    # (its jar and manifest reading: libjli's, compiled into it)
+    [ $n = libinstrument ] && extra="-I$SRC/src/java.base/share/native/libjli -I$SRC/src/java.base/unix/native/libjli"
+    echo "== $n"
+    EXTRA="$extra" JOBS=$JOBS python3 "$HERE/rebuild.py" "$REFB/support/native/$l" "$W/$n"
+done
+echo "== libjli's part of libinstrument"
+mkdir -p "$W/jli"
+for c in share/native/libjli/parse_manifest share/native/libjli/jli_util share/native/libjli/wildcard; do
+    # shellcheck disable=SC2086
+    gcc $EITHER_CFLAGS -O2 -w -fvisibility=hidden -D_LP64=1 -DLINUX -D__linux__ -DLIBARCHNAME='"amd64"' -DVERSION_STRING='""' -DHAVE_UNISTD_H \
+        -I"$SRC/src/java.base/share/native/libjli" -I"$SRC/src/java.base/unix/native/libjli" -I"$SRC/src/java.base/share/native/libzip/zlib" \
+        -I"$REFB/images/jdk/include" -I"$REFB/images/jdk/include/linux" -I"$SRC/src/hotspot/share/include" -I"$SRC/src/hotspot/os/posix/include" \
+        -c "$SRC/src/java.base/$c.c" -o "$W/jli/$(basename $c).o"
+done
+so libinstrument "$W"/libinstrument/objs/*.o "$W"/jli/*.o "$W"/zlib/*.o -ljvm -ljava
+so libprefs "$W"/libprefs/objs/*.o -ljvm -ljava
+so libextnet "$W"/libextnet/objs/*.o -ljava
+so libmanagement_ext "$W"/libmanagement_ext/objs/*.o -lmanagement -ljvm -ljava
+so librmi "$W"/librmi/objs/*.o -ljvm
+so libjdwp "$W"/libjdwp/objs/*.o -ljvm -ljava
+so libdt_socket "$W"/libdt_socket/objs/*.o -ljvm -ljava
 python3 "$EITHER/check.py" types
 python3 "$EITHER/check.py" imports "$L"/*.so "$L/server/libjvm.so"
 
 # ── the image ─────────────────────────────────────────────────────────
-# java.base; jdk.unsupported (sun.misc.Unsafe: LWJGL); and for Minecraft:
-# java.logging, java.management (its MXBeans), java.naming + jdk.naming.dns
-# (server address lookups), java.desktop (javax.sound.sampled.AudioFormat
-# for its sounds; and, headless, ImageIO and BufferedImage - their native code built above),
-# jdk.zipfs (it opens its own jar as a file system: 1.16+), java.scripting
-# (log4j 2.8's ScriptManager: 1.13-1.17) and java.sql (gson 2.8's dates).
-# Checked with Minecraft 1.13 to 1.20.4 on a desktop JDK jlinked with these.
-# jdk.crypto.ec: elliptic curves for TLS (ECDHE) - without it Java's HTTPS
-# fails its handshake with most servers (pure Java since JDK 16).
-MODULES=java.base,jdk.unsupported,java.logging,java.management,java.naming,jdk.naming.dns,java.desktop
-MODULES=$MODULES,jdk.zipfs,java.scripting,java.sql,jdk.crypto.ec
+# Java SE and what the JDK adds to it: the compiler (javac), jar, javadoc,
+# javap and jshell; jdk.unsupported (sun.misc.Unsafe: LWJGL), jdk.naming.dns
+# (server address lookups), jdk.zipfs (Minecraft 1.16+ opens its own jar as a
+# file system), jdk.crypto.ec (without it Java's HTTPS fails its handshake with
+# most servers), jdk.httpserver, jdk.charsets... jdk.jdi and jdk.jdwp.agent: the
+# debugger (jdb). Not in it: jlink's jmods, jconsole, Flight Recorder.
+MODULES=java.se,jdk.unsupported,jdk.naming.dns,jdk.zipfs,jdk.crypto.ec,jdk.compiler,jdk.jartool,jdk.javadoc,jdk.jdeps,jdk.jshell,jdk.jdi,jdk.jdwp.agent
+MODULES=$MODULES,jdk.net,jdk.httpserver,jdk.charsets,jdk.management,jdk.security.auth,jdk.xml.dom,jdk.nio.mapmode,jdk.dynalink
 rm -rf "$OUT/jdk"
 "$REFB/images/jdk/bin/jlink" --add-modules $MODULES --strip-debug --no-header-files --no-man-pages --output "$OUT/jdk"
 rm -rf "$OUT/jdk/bin" "$OUT/jdk/lib/jexec" "$OUT/jdk/lib/jspawnhelper"
@@ -168,6 +200,7 @@ rm -rf "$OUT/jdk/bin" "$OUT/jdk/lib/jexec" "$OUT/jdk/lib/jspawnhelper"
 find "$OUT/jdk/lib" -name '*.so' -delete
 cp "$L"/*.so "$OUT/jdk/lib/"
 cp "$L/server/libjvm.so" "$OUT/jdk/lib/server/"
+sh "$HERE/programs.sh" "$SRC" "$OUT/jdk" "$REFB/images/jdk/include"
 
 # ── the java app and a test disk ──────────────────────────────────────
 make -C "$HERE/launcher" java-x86_64.bpk

@@ -1,0 +1,27 @@
+--- a/mono/mini/mini-posix.c
++++ b/mono/mini/mini-posix.c
+@@ -860,7 +860,7 @@
+ #if defined(HOST_ANDROID)
+ 	/* SYS_fork is defined to be __NR_fork which is not defined in some ndk versions */
+ 	g_assert_not_reached ();
+-#elif !defined(HOST_DARWIN) && defined(SYS_fork)
++#elif !defined(HOST_DARWIN) && defined(SYS_fork) && !defined(__BANANA_OS__)
+ 	pid = (pid_t) syscall (SYS_fork);
+ #elif HAVE_FORK
+ 	pid = (pid_t) fork ();
+--- a/mono/metadata/assembly.c
++++ b/mono/metadata/assembly.c
+@@ -4473,6 +4473,13 @@
+ 	result = mono_assembly_request_open (fullpath, &req, status);
+ 	g_free (fullpath);
+ 
++	/* Banana OS: the class libraries are in mono/4.5 alone */
++	if (!result) {
++		fullpath = g_build_path (G_DIR_SEPARATOR_S, mono_assembly_getrootdir (), "mono", "4.5", filename, (const char*)NULL);
++		result = mono_assembly_request_open (fullpath, &req, status);
++		g_free (fullpath);
++	}
++
+ 	if (result)
+ 		result->in_gac = TRUE;
+ 	

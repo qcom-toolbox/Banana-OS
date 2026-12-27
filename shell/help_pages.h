@@ -522,7 +522,10 @@ static const page_t PAGES[] = {
     { "apt-get", "apps", "apt-get ...", "the same as apt", NULL, NULL, NULL, "apt" },
     { "apps", "apps", "apps", "open Apps on the desktop", NULL, NULL, NULL, "pkg" },
     { "store", "apps", "store", "the App Store", NULL, NULL, NULL, "apt" },
-    { "code", "apps", "code [folder|file]", "Banana Code, the code editor with a C compiler", NULL, NULL, NULL, NULL },
+    { "code", "apps", "code [folder|file]", "Banana Code, the code editor",
+      "Writes and runs programs in Python, Java, Go, C#, C++, C and Bash: New App makes one, F5 compiles and "
+      "runs the open file in a terminal, and offers to install its language when it is not there.", NULL,
+      "code\ncode ~/Projects/hello\ncode hello.py", "apt" },
     { "mediaplayer", "apps", "mediaplayer [file]", "the Media Player (video and music)", NULL, NULL, NULL, "music" },
     { "music", "apps", "music [file...]", "the Music app", NULL, NULL, NULL, "amethyst" },
     { "amethyst", "apps", "amethyst [server]", "Amethyst Music: stream from a server", NULL, NULL, NULL, "music" },
