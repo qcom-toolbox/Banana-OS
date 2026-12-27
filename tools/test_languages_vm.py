@@ -300,7 +300,7 @@ TOOLS = {
             '&& printf "package main\\n\\nimport \\"gm/twice\\"\\n\\nfunc main() { println(twice.Twice(4)) }\\n" > main.go && go vet ./... && go test ./... && go build -o gm . && ./gm 2>&1 && gofmt -l . | wc -l',
             r'(?s)ok\s+gm/twice.*^8\n0$', 240),
            ('C in a Go program (cgo), and names', 'command -v gcc > /dev/null || apt install -y gcc > /dev/null; cd ~/lang && curl -s -O $H/c.go && go run c.go',
-            r'(?s)^42 hello from C 12 true\n10\nno such file or directory\n2450\ntrue <nil>\n\[127\.0\.0\.1\] <nil>$', 300)],
+            r'(?s)^42 hello from C 12 true\n10\nno such file or directory\n2450\ntrue <nil>\n\[127\.0\.0\.1 ::1\] <nil>$', 300)],
     'rust': [('cargo new, build, test, fmt and clippy', 'cd ~/lang && rm -rf rm && cargo new --lib rm 2>&1 | tail -1 && cd rm && cargo test 2>&1 | grep "test result" | head -1 && cargo fmt --check && cargo clippy 2>&1 | tail -1',
               r'(?s)test result: ok\. 1 passed.*Finished', 300),
              ('a crate with a procedural macro', 'cd ~/lang && mkdir -p pm/m/src pm/src && cd pm && printf "[package]\\nname = \\"pm\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n[dependencies]\\nm = { path = \\"m\\" }\\n" > Cargo.toml '
