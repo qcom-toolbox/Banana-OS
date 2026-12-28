@@ -355,7 +355,9 @@ def main():
     m = re.search(r'\nB64BEGIN\n(.*?)\nB64END', text, re.S)
     if m:
         try:
-            shot = Image.open(io.BytesIO(base64.b64decode(re.sub(r'\s', '', m.group(1))))).convert('RGB')
+            # (its lines only: the kernel's messages are on the same console)
+            lines = re.findall(r'^[A-Za-z0-9+/]+=*$', m.group(1), re.M)
+            shot = Image.open(io.BytesIO(base64.b64decode(''.join(lines)))).convert('RGB')
             shot.save(out / 'headless.png')
         except Exception as e:
             print('headless screenshot:', e)
