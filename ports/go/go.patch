@@ -1118,7 +1118,7 @@
  		// the rest of a normal C runtime. When the go runtime
 --- a/src/runtime/sys_banana_amd64.s
 +++ b/src/runtime/sys_banana_amd64.s
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,116 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -1186,12 +1186,27 @@
 +	RET
 +
 +// func libcthread(fn, arg unsafe.Pointer, stacksize uintptr) int32
-+// On g0's stack.
++//
++// On g0's stack, whoever calls: LockOSThread starts the template thread from
++// its goroutine's (newm), a few KB that the C library would run out of.
 +TEXT runtime·libcthread(SB),NOSPLIT,$0-28
 +	MOVQ	fn+0(FP), DI
 +	MOVQ	arg+8(FP), SI
 +	MOVQ	stacksize+16(FP), DX
 +	MOVQ	SP, BX	// callee-saved
++	get_tls(CX)
++	MOVQ	g(CX), CX
++	MOVQ	g_m(CX), CX
++	MOVQ	m_curg(CX), R11
++	TESTQ	R11, R11
++	JZ	here
++	CMPQ	SP, (g_stack+stack_lo)(R11)
++	JCS	here
++	CMPQ	SP, (g_stack+stack_hi)(R11)
++	JHI	here
++	MOVQ	m_g0(CX), CX
++	MOVQ	(g_sched+gobuf_sp)(CX), SP
++here:
 +	ANDQ	$~15, SP
 +	CALL	libc___linux_thread(SB)
 +	MOVQ	BX, SP

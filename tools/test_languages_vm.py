@@ -290,6 +290,71 @@ func main() {
 	a, err := net.LookupHost("localhost")
 	fmt.Println(a, err)
 }
+''', 'lock.go': r'''
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+)
+
+// (the first LockOSThread of a program starts a thread from a goroutine's own small stack)
+//
+//go:noinline
+func hold(n int, start, stop chan bool) (ok bool) {
+	var a [40]int
+	for i := range a {
+		a[i] = n*1000 + i
+	}
+	start <- true
+	<-stop
+	for i := range a {
+		if a[i] != n*1000+i {
+			return false
+		}
+	}
+	return true
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		const N = 200
+		start, stop, end := make(chan bool), make(chan bool), make(chan bool)
+		for n := 0; n < N; n++ {
+			go func() {
+				if n == N/2 {
+					start <- true
+					runtime.LockOSThread()
+					end <- true
+				} else {
+					end <- hold(n, start, stop)
+				}
+			}()
+		}
+		for n := 0; n < N; n++ {
+			<-start
+		}
+		for n := 0; n < 100; n++ {
+			runtime.Gosched()
+		}
+		close(stop)
+		for n := 0; n < N; n++ {
+			if !<-end {
+				os.Exit(1)
+			}
+		}
+		return
+	}
+	bad := 0
+	for i := 0; i < 20; i++ {
+		if exec.Command(os.Args[0], "one").Run() != nil {
+			bad++
+		}
+	}
+	fmt.Println(bad, "of 20 failed")
+}
 '''}
 TOOLS = {
     'java': [('jar', 'cd ~/lang && mkdir -p cl && javac -d cl T.java && jar cfe t.jar T -C cl . && java -jar t.jar | head -1', r'^ONE,TWO$', 120),
@@ -300,7 +365,8 @@ TOOLS = {
             '&& printf "package main\\n\\nimport \\"gm/twice\\"\\n\\nfunc main() { println(twice.Twice(4)) }\\n" > main.go && go vet ./... && go test ./... && go build -o gm . && ./gm 2>&1 && gofmt -l . | wc -l',
             r'(?s)ok\s+gm/twice.*^8\n0$', 240),
            ('C in a Go program (cgo), and names', 'command -v gcc > /dev/null || apt install -y gcc > /dev/null; cd ~/lang && curl -s -O $H/c.go && go run c.go',
-            r'(?s)^42 hello from C 12 true\n10\nno such file or directory\n2450\ntrue <nil>\n\[127\.0\.0\.1 ::1\] <nil>$', 300)],
+            r'(?s)^42 hello from C 12 true\n10\nno such file or directory\n2450\ntrue <nil>\n\[127\.0\.0\.1 ::1\] <nil>$', 300),
+           ('goroutines keep their stacks while a thread starts', 'cd ~/lang && curl -s -O $H/lock.go && go build -o lock lock.go && ./lock', r'^0 of 20 failed$', 200)],
     'rust': [('cargo new, build, test, fmt and clippy', 'cd ~/lang && rm -rf rm && cargo new --lib rm 2>&1 | tail -1 && cd rm && cargo test 2>&1 | grep "test result" | head -1 && cargo fmt --check && cargo clippy 2>&1 | tail -1',
               r'(?s)test result: ok\. 1 passed.*Finished', 300),
              ('a crate with a procedural macro', 'cd ~/lang && mkdir -p pm/m/src pm/src && cd pm && printf "[package]\\nname = \\"pm\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n[dependencies]\\nm = { path = \\"m\\" }\\n" > Cargo.toml '
