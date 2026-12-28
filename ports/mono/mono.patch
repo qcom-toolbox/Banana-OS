@@ -27,7 +27,7 @@
  	
 --- a/mono/metadata/threadpool-worker-default.c
 +++ b/mono/metadata/threadpool-worker-default.c
-@@ -384,7 +384,27 @@
+@@ -384,7 +384,31 @@
  			new_ = old + 1;
  		} while (mono_atomic_cas_i32 (&worker.parked_threads_count, new_, old) != old);
  
@@ -35,8 +35,9 @@
 +		/* Banana OS: when the runtime shuts down, a signal ends this wait - but
 +		 * one that comes between the last look at mono_runtime_is_shutting_down
 +		 * and the wait ends nothing, and the program stayed for up to a minute.
-+		 * Short waits, each with another look */
-+		guint32 left = rand_next (5 * 1000, 60 * 1000), slice = 50;
++		 * Short waits, each with another look. It leaves once it was asked to
++		 * (abort_threads: that fails, and says so, for a thread that is leaving) */
++		guint32 left = rand_next (5 * 1000, 60 * 1000), slice = 50, late = 0;
 +		MonoSemTimedwaitRet parked;
 +		for (;;) {
 +			guint32 const ms = MIN (slice, left);
@@ -45,11 +46,14 @@
 +			if (parked != MONO_SEM_TIMEDWAIT_RET_TIMEDOUT || !left)
 +				break;
 +			if (mono_runtime_is_shutting_down ()) {
-+				parked = MONO_SEM_TIMEDWAIT_RET_ALERTED;
-+				break;
-+			}
-+			if (slice < 400)
++				if ((mono_thread_internal_current ()->state & ThreadState_AbortRequested) || ++late > 50) {
++					parked = MONO_SEM_TIMEDWAIT_RET_ALERTED;
++					break;
++				}
++				slice = 10;
++			} else if (slice < 400) {
 +				slice *= 2;
++			}
 +		}
 +
 +		switch (parked) {
