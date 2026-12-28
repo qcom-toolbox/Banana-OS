@@ -4,6 +4,7 @@
 #include "app.h"
 #include "uvm.h"
 #include "paging.h"
+#include "uaccess.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
@@ -961,7 +962,7 @@ static int vm_span(uspace_t* us, uintptr_t va, uint32_t n, int write, uint8_t* i
         uint64_t base = e & ADDR_MASK;
         uint32_t in = (uint32_t)(va & 4095u), k = 4096u - in < n ? 4096u - in : n;
         uint8_t* ph = (uint8_t*)(uintptr_t)(base + in);
-        if (io) { if (out) memcpy(ph, io, k); else memcpy(io, ph, k); io += k; }
+        if (io) { if (out) copy_few(ph, io, k); else copy_few(io, ph, k); io += k; }
         if (io && out && (e & P_DEV)) {                    /* (a file's page: written, as by the program itself) */
             uint64_t* pte = vm_pte(us, va, 0, NULL);
             if (pte) __sync_fetch_and_or(pte, P_DIRTY);

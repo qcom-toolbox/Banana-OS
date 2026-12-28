@@ -2,6 +2,7 @@
 #ifdef __x86_64__
 #include "kshm.h"
 #include "ubuf.h"
+#include "uaccess.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
@@ -178,8 +179,8 @@ static long copy_part(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int w
         uint32_t in = (uint32_t)(at & 4095), chunk = 4096 - in;
         if (chunk > n - done) chunk = (uint32_t)(n - done);
         uint8_t* k = (uint8_t*)(uintptr_t)s->phys[at >> 12] + in;
-        if (wr) memcpy(k, (const uint8_t*)buf + done, chunk);
-        else memcpy((uint8_t*)buf + done, k, chunk);
+        if (wr) user_copy(k, (const uint8_t*)buf + done, chunk);
+        else user_copy((uint8_t*)buf + done, k, chunk);
         done += chunk;
     }
     spin_unlock_irq(&s->lock, fl);
@@ -195,10 +196,10 @@ static long copy(kshm_t* s, uint64_t pos, void* buf, unsigned long n, int wr) {
     unsigned long done = 0;
     while (done < n) {
         uint32_t m = n - done < room ? (uint32_t)(n - done) : room;
-        if (wr) memcpy(k, (const uint8_t*)buf + done, m);
+        if (wr) user_copy(k, (const uint8_t*)buf + done, m);
         long r = copy_part(s, pos + done, k, m, wr);
         if (r <= 0) break;
-        if (!wr) memcpy((uint8_t*)buf + done, k, (size_t)r);
+        if (!wr) user_copy((uint8_t*)buf + done, k, (size_t)r);
         done += (unsigned long)r;
         if ((uint32_t)r < m) break;
     }

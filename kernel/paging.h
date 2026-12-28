@@ -55,6 +55,17 @@ uint64_t paging_nx(void);
 /* 1 if the kernel's tables let code at addr run (mapped, no no-execute bit) */
 int      paging_runnable(uintptr_t addr);
 
+/* SMEP and SMAP (64-bit kernel, a processor with them): ring 0 cannot run a
+ * program's page, nor read or write one but where kernel/uaccess.h opens it.
+ * On the boot core, before the others start (they and S3 resume copy its
+ * CR4); "nosmep" and "nosmap" on the kernel's command line leave them off. */
+void     paging_user_init(const char* cmdline);
+void     paging_user_core(void);
+/* what is on: bit 0 SMEP, bit 1 SMAP */
+int      paging_user_guard(void);
+/* 1 if addr is on a page a program may touch, in the tables loaded now */
+int      paging_user_page(uintptr_t addr);
+
 /* the kernel's own page tables: what CR3 holds outside of apps
  * (kernel/uspace.c); 0 on a 32-bit processor without PSE (no paging) */
 uintptr_t paging_kernel_cr3(void);

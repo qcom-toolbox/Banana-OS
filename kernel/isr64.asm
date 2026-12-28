@@ -124,10 +124,22 @@ IRQ 15
 extern isr_handler
 extern irq_handler
 
+; AC off (kernel/uaccess.h): what was interrupted may have it on - a program,
+; which can set it, or the kernel copying a program's memory - and iretq gives
+; it back. (The flags are saved already: the compare may change them.)
+extern g_smap
+%macro USER_SHUT 0
+    cmp byte [rel g_smap], 0
+    je %%no_smap
+    clac
+%%no_smap:
+%endmacro
+
 section .text
 isr_common_stub:
     PUSH_ALL
     cld
+    USER_SHUT
     mov rdi, rsp                    ; registers_t*
     call isr_handler
     POP_ALL
@@ -137,6 +149,7 @@ isr_common_stub:
 irq_common_stub:
     PUSH_ALL
     cld
+    USER_SHUT
     mov rdi, rsp
     call irq_handler
     POP_ALL
@@ -175,6 +188,7 @@ spurious_stub:
 ipi_common_stub:
     PUSH_ALL
     cld
+    USER_SHUT
     mov rdi, rsp
     call ipi_handler
     POP_ALL
@@ -227,6 +241,7 @@ extern msi_irq_handler
 msi_common_stub:
     PUSH_ALL
     cld
+    USER_SHUT
     mov rdi, rsp
     call msi_irq_handler
     POP_ALL
@@ -247,6 +262,7 @@ syscall_stub:
     push qword 0x80
     PUSH_ALL
     cld
+    USER_SHUT                       ; (syscall_entry: the processor did it, FMASK)
     mov rdi, rsp
     call app_syscall
     POP_ALL

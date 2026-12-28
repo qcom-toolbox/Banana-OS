@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "usbcore.h"
 #include "adbdev.h"
+#include "uaccess.h"
 #include "kstring.h"
 #include "kheap.h"
 #include "timer.h"
@@ -155,7 +156,7 @@ int adbdev_write(int h, const void* buf, uint32_t len) {
     if (a->tx.dev == a->dev && a->tx.status == USB_XFER_PENDING) return -1;     /* (one that timed out: still the controller's) */
     while (done < len) {
         uint32_t c = len - done > CHUNK ? CHUNK : len - done;
-        memcpy(a->txbuf, p + done, c);
+        user_copy(a->txbuf, p + done, c);
         memset(&a->tx, 0, sizeof(a->tx));
         a->tx.dev = a->dev;
         a->tx.ep = a->ep_out;
@@ -199,7 +200,7 @@ int adbdev_read(int h, void* buf, uint32_t len, uint32_t timeout_ms) {
         if (!a->have) return 0;          /* (a zero-length packet) */
     }
     uint32_t n = len < a->have ? len : a->have;
-    memcpy(buf, a->rxbuf + a->at, n);
+    user_copy(buf, a->rxbuf + a->at, n);
     a->at += n;
     a->have -= n;
     return (int)n;

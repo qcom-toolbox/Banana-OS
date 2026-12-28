@@ -123,7 +123,12 @@ app_resume_user:
     pop rax
     add rsp, 16                     ; int_no, err_code
     iretq
+extern g_smap
 app_leave:
+    cmp byte [rel g_smap], 0        ; (out of the middle of a call: its window on the program's memory shut)
+    je .shut
+    clac
+.shut:
     mov rsp, rdi
     mov eax, esi
     pop r15
@@ -191,6 +196,10 @@ kjmp_set:
     ret
 
 kjmp_jump:
+    cmp byte [rel g_smap], 0
+    je .shut
+    clac
+.shut:
     mov eax, esi
     mov rbx, [rdi]
     mov rbp, [rdi + 8]

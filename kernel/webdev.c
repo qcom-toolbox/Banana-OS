@@ -11,6 +11,7 @@
  * a bad address ends the program there. */
 #ifdef __x86_64__
 #include "webdev.h"
+#include "uaccess.h"
 #include "app.h"
 #include "fs.h"
 #include "image.h"
@@ -464,7 +465,7 @@ static int part_set(part_t* p, uspace_t* us, uint64_t at, uint32_t n, int out) {
     if (n > WD_PLAIN) { p->size = 0; return -22; }
     p->own = (uint8_t*)kmalloc(n);
     if (!p->own) { p->size = 0; return -12; }
-    if (!out) memcpy(p->own, (const void*)(uintptr_t)at, n);
+    if (!out) user_copy(p->own, (const void*)(uintptr_t)at, n);
     p->mem = p->own;
     return 0;
 }
@@ -547,7 +548,7 @@ static int chan_call(int slot, uspace_t* us, const wd_work_t* w) {
     chan_t* c = g_ch[slot];
     if (c->stage == 1 || c->stage == 2) return -16;
     if (us && !app_user_ok((const void*)(uintptr_t)w->head, sizeof(c->cmd))) return -14;
-    memcpy(&c->cmd, (const void*)(uintptr_t)w->head, sizeof(c->cmd));
+    user_copy(&c->cmd, (const void*)(uintptr_t)w->head, sizeof(c->cmd));
     int rc = part_set(&c->in, us, w->in, c->cmd.length, 0);
     if (!rc) rc = part_set(&c->out, us, w->out, w->out_cap, 1);
     if (rc) return rc;
@@ -563,7 +564,7 @@ static int chan_reply(int slot, uspace_t* us, const wd_work_t* w) {
     chan_t* c = g_ch[slot];
     if (c->stage != 2 || c->asking != 2) return -16;
     if (us && !app_user_ok((const void*)(uintptr_t)w->head, sizeof(c->reply))) return -14;
-    memcpy(&c->reply, (const void*)(uintptr_t)w->head, sizeof(c->reply));
+    user_copy(&c->reply, (const void*)(uintptr_t)w->head, sizeof(c->reply));
     int rc = part_set(&c->res, us, w->in, c->reply.length, 0);
     if (rc) { c->reply.length = 0; c->reply.result = -1; }       /* (no memory for it: denied) */
     c->asking = 3;
@@ -579,15 +580,15 @@ static int chan_event(int slot, uspace_t* us, wd_work_t* w) {
     if (m > c->peak) c->peak = m;
     w->memory = c->peak;
     if (c->stage == 2 && c->asking == 1) {
-        if (w->ask && us && app_user_rw((const void*)(uintptr_t)w->ask, sizeof(*c->ask))) memcpy((void*)(uintptr_t)w->ask, c->ask, sizeof(*c->ask));
+        if (w->ask && us && app_user_rw((const void*)(uintptr_t)w->ask, sizeof(*c->ask))) user_copy((void*)(uintptr_t)w->ask, c->ask, sizeof(*c->ask));
         c->asking = 2;
         w->event = WD_ASKS;
     } else if (c->stage == 3) {
         app_web_budget(c->app, c->gen, 0, 0);
-        if (w->state && us && app_user_rw((const void*)(uintptr_t)w->state, sizeof(c->state))) memcpy((void*)(uintptr_t)w->state, &c->state, sizeof(c->state));
+        if (w->state && us && app_user_rw((const void*)(uintptr_t)w->state, sizeof(c->state))) user_copy((void*)(uintptr_t)w->state, &c->state, sizeof(c->state));
         w->out_used = c->out_used;
         w->body_used = c->body_used;
-        if (us && c->out.own && c->out_used && app_user_rw((const void*)(uintptr_t)c->out_to, c->out_used)) memcpy((void*)(uintptr_t)c->out_to, c->out.own, c->out_used);
+        if (us && c->out.own && c->out_used && app_user_rw((const void*)(uintptr_t)c->out_to, c->out_used)) user_copy((void*)(uintptr_t)c->out_to, c->out.own, c->out_used);
         part_drop(&c->in);
         part_drop(&c->out);
         part_drop(&c->res);
@@ -849,7 +850,7 @@ long webdev_read(int which, void* out, uint32_t cap) {
             g_host[i].told = timer_ms();
             uint32_t n = (uint32_t)ksnprintf(w, sizeof(w), "%u\n", g_host[i].uid);
             if (n > cap) n = cap;
-            memcpy(out, w, n);
+            user_copy(out, w, n);
             return n;
         }
         return -11;
@@ -869,7 +870,7 @@ long webdev_read(int which, void* out, uint32_t cap) {
         }
     }
     uint32_t n = m->len - m->at < cap ? m->len - m->at : cap;
-    memcpy(out, (const uint8_t*)&m->h + m->at, n);
+    user_copy(out, (const uint8_t*)&m->h + m->at, n);
     m->at += n;
     h->reading = NULL;
     if (m->at < m->len) { m->next = h->first; h->first = m; if (!h->last) h->last = m; }     /* the rest of it: first again */
@@ -890,11 +891,11 @@ void webdev_wait(int which, uint32_t ms) {
 long webdev_write(int which, const void* p, uint32_t len) {
     wh_answer_t w;
     if (!which || len < sizeof(w)) return -22;
-    memcpy(&w, p, sizeof(w));
+    user_copy(&w, p, sizeof(w));
     if (w.len != len - sizeof(w) || w.len > WH_TEXT) return -22;
     uint8_t* b = (uint8_t*)kmalloc(w.len + 1);
     if (!b) return -12;
-    memcpy(b, (const uint8_t*)p + sizeof(w), w.len);
+    user_copy(b, (const uint8_t*)p + sizeof(w), w.len);
     b[w.len] = 0;
     for (ask_t* a = g_asks; a; a = a->next) {
         if (a->id != w.id || a->host != which - 1 || !a->given || a->done) continue;
@@ -945,7 +946,7 @@ long webdev_ioctl(int which, unsigned long req, void* arg, uspace_t* us) {
         if ((slot = chan_slot(host, b->worker)) < 0) return -3;
         if (g_ch[slot]->stage || b->len > g_ch[slot]->body_used) return -22;
         if (b->len && !app_user_rw((const void*)(uintptr_t)b->to, b->len)) return -14;
-        if (b->len) memcpy((void*)(uintptr_t)b->to, g_ch[slot]->body, b->len);
+        if (b->len) user_copy((void*)(uintptr_t)b->to, g_ch[slot]->body, b->len);
         return 0;
     }
     case WD_WORKER: {
@@ -989,7 +990,7 @@ long webdev_ioctl(int which, unsigned long req, void* arg, uspace_t* us) {
         if (p->len > WH_NOTE || !app_user_ok((const void*)(uintptr_t)p->from, p->len)) return -22;
         uint8_t* b = (uint8_t*)kmalloc(p->len + 1);
         if (!b) return -12;
-        memcpy(b, (const void*)(uintptr_t)p->from, p->len);
+        user_copy(b, (const void*)(uintptr_t)p->from, p->len);
         b[p->len] = 0;
         kfree(v->note);
         v->note = b;

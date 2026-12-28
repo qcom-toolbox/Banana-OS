@@ -71,6 +71,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "webdev.h"
 #include "kfile.h"
 #include "ubuf.h"
+#include "uaccess.h"
 #include "filelock.h"
 #include "kshm.h"
 #include "fshare.h"
@@ -491,7 +492,10 @@ static int own(app_proc_t* p, const void* ptr, size_t n) {
 }
 
 static int own_str(app_proc_t* p, const char* s) {
-    return umem_owns_str(p->mem, s) || uvm_owns_str(p->us, s);
+    uintptr_t w = user_open();
+    int ok = umem_owns_str(p->mem, s) || uvm_owns_str(p->us, s);
+    user_close(w);
+    return ok;
 }
 
 /* ── mmap (version 16) ─────────────────────────────────────────────────
@@ -644,7 +648,7 @@ static int user_writable(app_proc_t* p, uintptr_t a, uint64_t n) { return n && u
 static int user_put(app_proc_t* p, uintptr_t to, const void* from, uint32_t n) {
     if (!in_uvm(to)) {                                     /* (its older heap: always there) */
         if (!uvm_user_writable(p->us, p->mem, to, n)) return 0;
-        memcpy((void*)to, from, n);
+        user_copy((void*)to, from, n);
         return 1;
     }
     for (int i = 0; i < 1000; i++) {
@@ -661,7 +665,7 @@ static int user_put(app_proc_t* p, uintptr_t to, const void* from, uint32_t n) {
 }
 /* ... and from it: n bytes a program has at `from`, 0 if it has none there */
 static int user_get(app_proc_t* p, void* to, uintptr_t from, uint32_t n) {
-    if (!in_uvm(from)) { memcpy(to, (const void*)from, n); return 1; }
+    if (!in_uvm(from)) { user_copy(to, (const void*)from, n); return 1; }
     for (int i = 0; i < 1000; i++) {
         if (uvm_copy_in_now(p->us, from, to, n, 0) == 0) return 1;
         for (uint64_t pg = from & ~4095ull; pg < (uint64_t)from + n; pg += 4096) {
@@ -676,11 +680,159 @@ static int user_get(app_proc_t* p, void* to, uintptr_t from, uint32_t n) {
 }
 #endif
 
-/* 1 if [ptr, ptr + n) is the calling app's memory (64-bit: what a system
- * call may touch on its behalf; the 32-bit kernel does not check) */
+#ifdef __x86_64__
+/* ── the pointers of a call ────────────────────────────────────────────
+ * A system call does not work in the program's memory: what its arguments
+ * point at is copied into the kernel's before the call (call_in, by the
+ * letters of g_spec), the call gets the copy, and what it changed there is
+ * put back after it (call_out). So nothing another thread of the program
+ * writes meanwhile can change what was checked, a page that is gone is an
+ * error (EFAULT) instead of a fault in the middle of something, and with
+ * SMAP (kernel/uaccess.h) the call has no way to the program's memory at
+ * all. A pointer the letters do not know of - in a structure, or of a size
+ * only the call knows - is copied by the call itself: call_copy, call_str.
+ *
+ * Not copied: what may be big (read, write, send, recv, a picture to draw
+ * in). Those calls copy it themselves, a piece at a time or straight to
+ * where it goes, with the window open for the copy only (user_copy). And
+ * the few of g_open have it open from their beginning to their end. */
+#define CALL_MEM  9216                  /* its copies, on the kernel stack (a path's buffer fits, twice); the rest: the heap */
+#define CALL_PTRS 24
+typedef struct {
+    int n;
+    uint32_t used;
+    struct { uintptr_t va; uint8_t* k; uint32_t len; uint8_t back, heap; } c[CALL_PTRS];
+    uint8_t mem[CALL_MEM] __attribute__((aligned(16)));
+} callmem_t;
+static callmem_t* g_callmem[TASK_MAX];
+
+static callmem_t* callmem(void) {
+    int pid = task_current_pid();
+    return pid >= 0 && pid < TASK_MAX ? g_callmem[pid] : NULL;
+}
+/* the call is over, or its thread is (leave): its copies go */
+static void callmem_drop(void) {
+    callmem_t* cm = callmem();
+    if (!cm) return;
+    g_callmem[task_current_pid()] = NULL;
+    for (int i = 0; i < cm->n; i++) if (cm->c[i].heap) kfree(cm->c[i].k);
+}
+/* block k of the heap's: freed with the call. 0: no place in its list (freed now) */
+static int callmem_keep(callmem_t* cm, void* k) {
+    if (cm->n == CALL_PTRS) { kfree(k); return 0; }
+    cm->c[cm->n].va = 0; cm->c[cm->n].k = (uint8_t*)k; cm->c[cm->n].len = 0;
+    cm->c[cm->n].back = 0; cm->c[cm->n++].heap = 1;
+    return 1;
+}
+
+/* a copy of the n bytes at ptr for the rest of the call - back: put back
+ * after it where it changed; NULL: not the program's memory (or no memory
+ * for it) */
+static void* copy_for_call(const void* ptr, size_t n, int back) {
+    app_proc_t* p = cur();
+    callmem_t* cm = callmem();
+    if (!p || !cm || !ptr || !n || n > (64u << 20) || cm->n == CALL_PTRS) return NULL;
+    /* (back: twice - as the call gets it, and as it was) */
+    uint32_t one = ((uint32_t)n + 15u) & ~15u, both = back ? 2 * one : one;
+    int heap = both > CALL_MEM - cm->used;
+    uint8_t* k = heap ? (uint8_t*)kmalloc(both) : cm->mem + cm->used;
+    if (!k) return NULL;
+    /* (there now, by its own tables: its own - else whose it is is looked up) */
+    if ((!in_uvm((uintptr_t)ptr) || uvm_copy_in_now(p->us, (uintptr_t)ptr, k, (uint32_t)n, 0) != 0) &&
+        (!own(p, ptr, n) || !user_get(p, k, (uintptr_t)ptr, (uint32_t)n))) { if (heap) kfree(k); return NULL; }
+    if (back) copy_few(k + one, k, n);
+    if (!heap) cm->used += both;
+    cm->c[cm->n].va = (uintptr_t)ptr; cm->c[cm->n].k = k; cm->c[cm->n].len = (uint32_t)n;
+    cm->c[cm->n].back = (uint8_t)back; cm->c[cm->n++].heap = (uint8_t)heap;
+    return k;
+}
+static void* call_copy(const void* ptr, size_t n) { return copy_for_call(ptr, n, 1); }
+
+/* the length of the text at s, n if it does not end in there */
+static uint32_t text_len(const char* s, uint32_t n) {
+    uint32_t i = 0;
+    while (i < n && s[i]) i++;
+    return i;
+}
+
+/* ... of the string at s (not put back) */
+static char* call_str(const char* s) {
+    app_proc_t* p = cur();
+    callmem_t* cm = callmem();
+    if (!p || !cm || !s || cm->n == CALL_PTRS) return NULL;
+    char* d = (char*)cm->mem + cm->used, *heap = NULL;
+    uint32_t cap = CALL_MEM - cm->used, got = 0, step = 128;      /* (most are short) */
+    for (;;) {
+        while (got < cap) {                             /* (up to the end of a page: the next may not be there) */
+            uintptr_t at = (uintptr_t)s + got;
+            uint32_t n = 4096u - (uint32_t)(at & 4095u);
+            if (n > cap - got) n = cap - got;
+            if (n > step) n = step;
+            step = 4096;
+            if ((!in_uvm(at) || uvm_copy_in_now(p->us, at, d + got, n, 0) != 0) &&
+                (!own(p, (const void*)at, n) || !user_get(p, d + got, at, n))) { kfree(heap); return NULL; }
+            uint32_t len = text_len(d + got, n);
+            got += len;
+            if (len == n) continue;
+            cm->c[cm->n].va = 0; cm->c[cm->n].k = (uint8_t*)d; cm->c[cm->n].len = got + 1;
+            cm->c[cm->n].back = 0; cm->c[cm->n++].heap = heap != NULL;
+            if (!heap) cm->used += (got + 16u) & ~15u;
+            return d;
+        }
+        cap = cap < 4096u ? 8192u : cap * 2;
+        char* nb = cap > (64u << 20) ? NULL : (char*)kmalloc(cap);
+        if (!nb) { kfree(heap); return NULL; }
+        memcpy(nb, d, got);
+        kfree(heap);
+        d = heap = nb;
+    }
+}
+
+/* 1 if what the copy k was made of may be written: for a call that must
+ * know before it does anything (call_out says so after it) */
+static int call_writable(const void* k) {
+    app_proc_t* p = cur();
+    const callmem_t* cm = callmem();
+    for (int i = 0; p && cm && i < cm->n; i++)
+        if (cm->c[i].k == (const uint8_t*)k) return cm->c[i].back && user_writable(p, cm->c[i].va, cm->c[i].len);
+    return 0;
+}
+
+/* what the call changed in its copies, put in the program's memory; 0: it
+ * has none there any more, or may not write it */
+static int call_out(app_proc_t* p, callmem_t* cm) {
+    int ok = 1;
+    for (int i = 0; i < cm->n; i++) {
+        if (!cm->c[i].back) continue;
+        const uint8_t* k = cm->c[i].k, *was = k + ((cm->c[i].len + 15u) & ~15u);
+        uint32_t len = cm->c[i].len;
+        for (uint32_t at = 0; at < len; ) {
+            if (!((at | (uintptr_t)k) & 7) && len - at >= 8 && *(const uint64_t*)(k + at) == *(const uint64_t*)(was + at)) { at += 8; continue; }
+            if (k[at] == was[at]) { at++; continue; }
+            uint32_t end = at + 1;                      /* (one piece, up to 16 bytes that are as they were) */
+            for (uint32_t j = end; j < len && j < end + 16; j++) if (k[j] != was[j]) end = j + 1;
+            ok &= user_put(p, cm->c[i].va + at, k + at, end - at);
+            at = end;
+        }
+    }
+    return ok;
+}
+#else
+#define call_copy(ptr, n) ((void*)(ptr))
+#define copy_for_call(ptr, n, back) ((void*)(ptr))
+#define call_str(s) ((char*)(s))
+#endif
+
+/* 1 if [ptr, ptr + n) is the calling app's memory, or a copy of it its call
+ * was given (64-bit: what a system call may touch on its behalf; the 32-bit
+ * kernel does not check) */
 static int uok(const void* ptr, size_t n) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
+    const callmem_t* cm = callmem();
+    for (int i = 0; cm && i < cm->n; i++)
+        if ((const uint8_t*)ptr >= cm->c[i].k && (const uint8_t*)ptr < cm->c[i].k + cm->c[i].len)
+            return n <= cm->c[i].len - (size_t)((const uint8_t*)ptr - cm->c[i].k);
     return p && own(p, ptr, n);
 #else
     (void)ptr; (void)n;
@@ -688,12 +840,14 @@ static int uok(const void* ptr, size_t n) {
 #endif
 }
 
-static int ustr(const char* s) {
+/* n bytes put at `to`, an address a program gave: 1, 0 if that is not its
+ * memory (or not to be written) */
+static int give(void* to, const void* k, size_t n) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
-    return p && own_str(p, s);
+    return p && own(p, to, n) && user_put(p, (uintptr_t)to, k, (uint32_t)n);
 #else
-    (void)s;
+    memcpy(to, k, n);
     return 1;
 #endif
 }
@@ -710,10 +864,12 @@ static long cons_write(app_proc_t* p, const void* buf, unsigned long len) {
     unsigned long i = 0;
     while (i < len) {
         int n = 0;
+        uintptr_t w = user_open();
         while (i < len && n < 256) {
             char c = s[i++];
             if (c) chunk[n++] = c;
         }
+        user_close(w);
         chunk[n] = 0;
         terminal_write(chunk);
     }
@@ -899,6 +1055,9 @@ static void unhold(kfile_t** pf) {
 }
 
 static void held_drop(void) {
+#ifdef __x86_64__
+    callmem_drop();
+#endif
     int pid = task_current_pid();
     if (pid < 0 || pid >= TASK_MAX) return;
     while (g_nheld[pid]) kfile_put(g_held[pid][--g_nheld[pid]]);
@@ -1256,9 +1415,11 @@ static int file_open(app_proc_t* p, int idx, int flags, int made) {
 static long cons_read(app_proc_t* p, void* buf, unsigned long len) {
     if (!p || !len) return 0;
     char* b = (char*)buf;
-    int n = a_readline(b, (int)(len > 1024 ? 1024 : len));
+    char line[1024];                                    /* (the kernel's: the keys may take their time) */
+    int n = a_readline(line, (int)(len > 1024 ? 1024 : len));
     if (n < 0) return 0;
-    if ((unsigned long)n < len) b[n++] = '\n';
+    user_copy(b, line, (size_t)n + 1);
+    if ((unsigned long)n < len) user_copy(b + n++, "\n", 1);
     return n;
 }
 
@@ -1399,14 +1560,20 @@ static long phone_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr)
 static long repo_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) {
     char b[700];
     if (wr) {
-        int rc = repodev_write((const char*)buf, len);
+        if (len > REPO_MOST) return -22;
+        char* k = (char*)kmalloc(len + 1);
+        if (!k) return -12;
+        user_copy(k, buf, len);
+        k[len] = 0;
+        int rc = repodev_write(k, len);
+        kfree(k);
         return rc ? rc : (long)len;
     }
     for (;;) {
         int n = repodev_read(b, sizeof(b));
         if (n > 0) {
             if ((uint32_t)n > len) n = (int)len;
-            memcpy(buf, b, (size_t)n);
+            user_copy(buf, b, (size_t)n);
             return n;
         }
         if (f->flags & KF_NONBLOCK) return -11;
@@ -1449,7 +1616,7 @@ static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) 
     char b[512];
     if (wr) {
         if (!len || len >= sizeof(b)) return -22;
-        memcpy(b, buf, len);
+        user_copy(b, buf, len);
         b[len] = 0;
         int rc = dhcpdev_write(b);
         return rc ? rc : (long)len;
@@ -1458,7 +1625,7 @@ static long dhcp_io(app_proc_t* p, kfile_t* f, void* buf, uint32_t len, int wr) 
         int n = dhcpdev_read(b, sizeof(b));
         if (n > 0) {
             if ((uint32_t)n > len) n = (int)len;
-            memcpy(buf, b, (size_t)n);
+            user_copy(buf, b, (size_t)n);
             return n;
         }
         if (f->flags & KF_NONBLOCK) return -11;
@@ -1485,10 +1652,17 @@ static void pos_give(kfile_t** f) { (*f)->pos_task = 0; }
 #define FILE_STEP (256u << 10)
 
 /* the part asked for only: a big file on the disk is not read whole */
+#ifdef __x86_64__
+/* 1: buf is the program's (the kernel reads and writes files for it too) */
+static int prog_buf(app_proc_t* p, const void* buf, unsigned long n) {
+    return ubuf_is(buf) || (p && umem_owns(p->mem, buf, n));
+}
+#endif
+
 static long file_read(app_proc_t* p, kfile_t* f, uint8_t* buf, uint32_t len) {
     AT_ITS_PLACE(f);
 #ifdef __x86_64__
-    if (ubuf_is(buf)) {
+    if (prog_buf(p, buf, len)) {
         fs_file_t* ff = fs_file_info(f->fidx);
         if (!ff || !ff->used) return -1;
         uint32_t left = f->pos < ff->size ? ff->size - f->pos : 0;
@@ -1539,7 +1713,7 @@ static long file_write(app_proc_t* p, kfile_t* f, const uint8_t* buf, unsigned l
         len = (unsigned long)(most - f->pos);
     }
 #ifdef __x86_64__
-    if (len && ubuf_is(buf)) {
+    if (len && prog_buf(p, buf, len)) {
         uint32_t step = len < FILE_STEP ? (uint32_t)len : FILE_STEP, done = 0;
         uint8_t* k = ubuf_alloc(&step, 512);
         if (!k) return -12;
@@ -1581,7 +1755,7 @@ static long a_read(int fd, void* buf, unsigned long len) {
     case KF_DIR:  return -21;                           /* EISDIR */
     case KF_MEM: {
         uint32_t at = mem_claim(f, &n32);
-        memcpy(buf, f->mem + at, n32);
+        user_copy(buf, f->mem + at, n32);
         return (long)n32;
     }
 #ifdef __x86_64__
@@ -1622,7 +1796,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
         if (n32 > PROCFS_ORDER) return -22;
         char* b = (char*)kmalloc(n32 + 1);              /* (a copy: the program could change it meanwhile) */
         if (!b) return -12;
-        memcpy(b, buf, n32);
+        user_copy(b, buf, n32);
         long r = procfs_write(f->path, b, n32);
         kfree(b);
         return r;
@@ -1669,9 +1843,9 @@ static int a_web_ipc(int op, const void* in, unsigned int len, void* out, unsign
     if (!p || !p->web_restricted || len > 65536u || cap > 65536u) return -1;
 #ifdef __x86_64__
     /* Buffer ownership alone is not enough: a hostile worker can protect
-     * its own output mapping read-only. Never fault in the kernel while
-     * copying a response into such a mapping. */
-    if(cap && !user_writable(p,(uintptr_t)out,cap))return -1;
+     * its own output mapping read-only. Refused before it takes a command
+     * that could not be handed over. */
+    if (cap && !call_writable(out)) return -1;
 #endif
     return web_worker_ipc(p->id, (uint32_t)p->seq, op, in, len, out, cap);
 }
@@ -1738,7 +1912,7 @@ static kucred_t my_cred(app_proc_t* p) {
 
 static int pair_fds(int* fds, int flags, int sock) {
     app_proc_t* p = cur();
-    if (!p || !uok(fds, 2 * sizeof(int))) return -14;
+    if (!p || !(fds = (int*)call_copy(fds, 2 * sizeof(int)))) return -14;
     int type = sock ? flags & 0xF : 0;                  /* (SOCK_...; 0, what there was before: a stream) */
     if (flags & ~(L_O_NONBLOCK | L_O_CLOEXEC | (sock ? 0xF : 0))) return -22;
     kfile_t* a, * b;
@@ -1829,7 +2003,7 @@ static int file_flock(app_proc_t* p, kfile_t* f, int op) {
 static int file_lock(app_proc_t* p, kfile_t* f, int cmd, void* arg) {
     struct { int16_t type, whence; int64_t start, len; int32_t pid; } l;     /* (struct flock) */
     int ofd = cmd >= 36, what = ofd ? cmd - 31 : cmd;
-    if (!uok(arg, sizeof(l))) return -14;
+    if (!(arg = call_copy(arg, sizeof(l)))) return -14;
     memcpy(&l, arg, sizeof(l));
     if (l.type < 0 || l.type > 2 || (ofd && l.pid)) return -22;
     if (what != 5 && ((l.type == 0 && !(f->flags & KF_READ)) || (l.type == 1 && !(f->flags & (KF_WRITE | KF_APPEND))))) return -9;
@@ -1937,6 +2111,23 @@ static int a_fd_info(int fd, void* out) {
 #define SOCK_NONBLOCK_F 04000
 #define SOCK_CLOEXEC_F  02000000
 
+/* a socket's address a call is given: *sa a copy of it (NULL stays). in: of
+ * len bytes; else *len says how many it has room for, and is copied too: 0,
+ * -EINVAL, or -EFAULT */
+#define SA_MOST 128                     /* (struct sockaddr_storage) */
+static int sa_copy(const void** sa, int len) {
+    if (!*sa || !len) return 0;
+    if (len < 0 || len > SA_MOST) return -22;
+    return (*sa = call_copy(*sa, (size_t)len)) ? 0 : -14;
+}
+static int sa_room(void** sa, int** len) {
+    if (*len && !(*len = (int*)call_copy(*len, sizeof(int)))) return -14;
+    if (!*sa) return 0;
+    if (!*len || **len < 0) return -14;
+    if (**len > SA_MOST) **len = SA_MOST;
+    return !**len || (*sa = call_copy(*sa, (size_t)**len)) ? 0 : -14;
+}
+
 /* waiting in a socket call: the app can be stopped, the desktop paints */
 static void sock_breathe(void) { breathe(cur(), 1); }
 static int sig_waiting(app_proc_t* p);
@@ -2028,8 +2219,8 @@ static int a_sock_accept(int fd, void* sa, int* len) {
     int ux = 0;
 #endif
     if (!p || (!s && !ux)) return -88;
-    if (len && !uok(len, sizeof(int))) return -14;      /* EFAULT */
-    if (sa && (!len || *len < 0 || !uok(sa, (size_t)*len))) return -14;
+    int bad = sa_room(&sa, &len);
+    if (bad) return bad;
 #ifdef __x86_64__
     if (ux) {
         kfile_t* c;
@@ -2077,7 +2268,8 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
         if (is_msgs(h)) {
-            if (sa && (salen < 0 || !uok(sa, (size_t)salen))) return -14;
+            int bad = sa_copy(&sa, salen);
+            if (bad) return bad;
             return msgs_send(cur(), h, buf, len, NULL, 0, flags, sa, salen);
         }
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
@@ -2085,7 +2277,8 @@ static long a_sock_send(int fd, const void* buf, unsigned long len, int flags, c
         if (flags & 0x40) { long r = kpipe_write(k, buf, len); if (r == -32 && !(flags & 0x4000)) SIG_OR(cur()->sig_pending, 1ull << 12); return r; }   /* MSG_DONTWAIT; MSG_NOSIGNAL */
         return pipe_io(cur(), k, (void*)buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, 1);
     }
-    if (sa && (salen < 0 || !uok(sa, (size_t)salen))) return -14;
+    int bad = sa_copy(&sa, salen);
+    if (bad) return bad;
     return usock_send(s, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, flags, sa, salen);
 }
 
@@ -2106,13 +2299,13 @@ static long a_sock_recv(int fd, void* buf, unsigned long len, int flags, void* s
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
     if (!s) {
         if (is_msgs(h)) {
-            if (salen && !uok(salen, sizeof(int))) return -14;
-            if (sa && (!salen || *salen < 0 || !uok(sa, (size_t)*salen))) return -14;
+            int bad = sa_room(&sa, &salen);
+            if (bad) return bad;
             return msgs_recv(cur(), h, buf, len, flags, NULL, 0, NULL, NULL, sa, salen);
         }
         kfile_t* k = h && h->type == KF_PIPE && h->is_sock ? h : NULL;
         if (!k) return h && h->type == KF_UNIX ? -107 : -88;    /* ENOTCONN, ENOTSOCK */
-        if (salen && uok(salen, sizeof(int))) *salen = 0;
+        if (salen && (salen = (int*)call_copy(salen, sizeof(int)))) *salen = 0;
         if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
         if (flags & 2) return pair_peek(cur(), k, buf, len, flags);                   /* MSG_PEEK */
         unsigned long done = 0;
@@ -2124,8 +2317,8 @@ static long a_sock_recv(int fd, void* buf, unsigned long len, int flags, void* s
         } while ((flags & 0x100) && done < len);                                      /* MSG_WAITALL */
         return (long)done;
     }
-    if (salen && !uok(salen, sizeof(int))) return -14;
-    if (sa && (!salen || *salen < 0 || !uok(sa, (size_t)*salen))) return -14;
+    int bad = sa_room(&sa, &salen);
+    if (bad) return bad;
     return usock_recv(s, buf, len > 0x7FFFFFFFul ? 0x7FFFFFFFu : (uint32_t)len, flags, sa, salen);
 }
 
@@ -2226,10 +2419,13 @@ static long a_fd_sendfds(int fd, const void* buf, unsigned long len, const int* 
     int msgs = is_msgs(h);
     if (!msgs && (h->type != KF_PIPE || !h->is_sock)) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;   /* EOPNOTSUPP, ENOTCONN, ENOTSOCK */
     if (nfds < 0 || nfds > KFD_MAX || (!len && !msgs)) return -22;
-    const fds_named_t* named = msgs && (flags & FDS_NAMED) ? (const fds_named_t*)fds : NULL;
-    if (named && (!uok(named, sizeof(*named)) || named->salen < 0 || named->salen > (int)sizeof(named->sa))) return -14;
+    const fds_named_t* named = NULL;
+    if (msgs && (flags & FDS_NAMED)) {
+        named = (const fds_named_t*)call_copy(fds, sizeof(*named));
+        if (!named || named->salen < 0 || named->salen > (int)sizeof(named->sa)) return -14;
+        fds = named->fds;
+    } else if (nfds && !(fds = (const int*)call_copy(fds, (size_t)nfds * sizeof(int)))) return -14;
     if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
-    if (nfds && (!fds || !uok(fds, (size_t)nfds * sizeof(int)))) return -14;
     kfile_t* send[KFD_MAX];
     for (int i = 0; i < nfds; i++) {
         send[i] = fd_ref(p, fds[i]);
@@ -2268,12 +2464,15 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
     int msgs = is_msgs(h);
     if (!msgs && (h->type != KF_PIPE || !h->is_sock)) return h->type == KF_SOCK ? -95 : h->type == KF_UNIX ? -107 : -88;
     if (!nfds) return -14;
-    fds_named_t* named = msgs && (flags & FDS_NAMED) ? (fds_named_t*)fds : NULL;
-    if (named && (!uok(named, sizeof(*named)) || named->salen < 0 || named->salen > (int)sizeof(named->sa))) return -14;
     int cap = *nfds;
     if (cap < 0) return -22;
     if (cap > KFD_MAX) cap = KFD_MAX;
-    if (cap && (!fds || !uok(fds, (size_t)cap * sizeof(int)))) return -14;
+    fds_named_t* named = NULL;
+    if (msgs && (flags & FDS_NAMED)) {
+        named = (fds_named_t*)call_copy(fds, sizeof(*named));
+        if (!named || named->salen < 0 || named->salen > (int)sizeof(named->sa)) return -14;
+        fds = named->fds;
+    } else if (cap && !(fds = (int*)call_copy(fds, (size_t)cap * sizeof(int)))) return -14;
     if (len > 0x7FFFFFFFul) len = 0x7FFFFFFFul;
     int wait = !(flags & 0x40) && !(h->flags & KF_NONBLOCK);
     kfile_t* got[KFD_MAX];
@@ -2314,23 +2513,29 @@ static int a_sock_shutdown(int fd, int how) {
 
 static int a_sock_opt(int fd, int set, int level, int name, void* val, int* len) {
     HOLD(h, fd);
+    if (!h) return -9;                                 /* EBADF */
+    if (!len || !(len = (int*)call_copy(len, sizeof(int))) || *len < 0) return -14;
+    if (*len > 1024) *len = 1024;                      /* (no option has that much) */
+    if (val && *len && !(val = call_copy(val, (size_t)*len))) return -14;
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
 #ifdef __x86_64__
-    if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len)) ? -14 : kunix_opt(h, set, level, name, val, len);
+    if (is_unix(h)) return kunix_opt(h, set, level, name, val, len);
 #endif
-    if (!s) return h ? -88 : -9;                       /* ENOTSOCK, EBADF */
-    if (!len || !uok(len, sizeof(int)) || *len < 0 || (val && !uok(val, (size_t)*len))) return -14;
+    if (!s) return -88;                                /* ENOTSOCK */
     return usock_opt(s, set, level, name, val, len);
 }
 
 static int a_sock_name(int fd, int peer, void* sa, int* len) {
     HOLD(h, fd);
+    if (!h) return -9;                                 /* EBADF */
+    int bad = !len ? -14 : sa_room(&sa, &len);
+    if (!bad && *len < 0) bad = -14;
+    if (bad) return bad;
     usock_t* s = h && h->type == KF_SOCK ? h->sock : NULL;
 #ifdef __x86_64__
-    if (is_unix(h)) return !len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len)) ? -14 : kunix_name(h, peer, sa, len);
+    if (is_unix(h)) return kunix_name(h, peer, sa, len);
 #endif
-    if (!s) return h ? -88 : -9;                       /* ENOTSOCK, EBADF */
-    if (!len || !uok(len, sizeof(int)) || *len < 0 || (sa && !uok(sa, (size_t)*len))) return -14;
+    if (!s) return -88;                                /* ENOTSOCK */
     return usock_name(s, peer, sa, len);
 }
 
@@ -2366,11 +2571,20 @@ static int sig_waiting(app_proc_t* p);
 static int poll_waiter(app_proc_t* p, volatile int* word);
 static void poll_waiter_gone(int slot);
 
+/* a word a thread waits on, where the program has it (never a copy: it is
+ * its place that says who is woken) */
+static int word_now(const volatile int* word) {
+    uintptr_t w = user_open();
+    int v = *word;
+    user_close(w);
+    return v;
+}
+
 /* word: it ends (0) once *word is no longer val too, looked at after the
  * descriptors and once more as it falls asleep: a_wake(word) ends the sleep */
 static int poll_fds(void* fds, int n, int timeout_ms, volatile int* word, int val) {
     app_proc_t* p = cur();
-    if (!p || n < 0 || n > 4096 || (n && !uok(fds, (size_t)n * sizeof(apollfd_t)))) return -22;
+    if (!p || n < 0 || n > 4096 || (n && !(fds = call_copy(fds, (size_t)n * sizeof(apollfd_t))))) return -22;
     apollfd_t* pf = (apollfd_t*)fds;
     uint32_t start = timer_ms();
     for (;;) {
@@ -2405,7 +2619,7 @@ static int poll_fds(void* fds, int n, int timeout_ms, volatile int* word, int va
             if (r) ready++;
         }
         if (ready || !timeout_ms) return ready;
-        if (word && *word != val) return 0;
+        if (word && word_now(word) != val) return 0;
         if (timeout_ms > 0 && timer_ms() - start >= (uint32_t)timeout_ms) return 0;
         if (sig_waiting(p)) return -4;                   /* EINTR, as Linux (even with SA_RESTART) */
         /* (a timeout due sooner: then). A service sleeps until woken: a
@@ -2418,7 +2632,7 @@ static int poll_fds(void* fds, int n, int timeout_ms, volatile int* word, int va
             if (!nap) nap = 1;
         }
         int slot = word ? poll_waiter(p, word) : -1;
-        if (word && *word != val) { poll_waiter_gone(slot); return 0; }
+        if (word && word_now(word) != val) { poll_waiter_gone(slot); return 0; }
         if (word && slot < 0 && nap > 10) nap = 10;      /* (no wake can find it) */
         if (p->daemon) { if (kpipe_park(gen, (int)nap) < 0) kpipe_sleep(gen, nap); }
         else if (socks) net_wait_gen(gen, nap);          /* (what came in since it looked ends it at once) */
@@ -2434,7 +2648,7 @@ static int a_poll_word(void* fds, int n, int timeout_ms, volatile int* word, int
 /* a host name (or a dotted address, or localhost): its IPv4 address in
  * ip[4] (network order); 0, or -1 if it could not be found */
 static int a_resolve(const char* name, unsigned char* ip) {
-    if (!name || !ip || !uok(ip, 4)) return -1;
+    if (!name || !(ip = (unsigned char*)call_copy(ip, 4))) return -1;
     ip4_t a = 0;
     if (dns_resolve(name, &a, 5000) != NET_OK) return -1;   /* (dotted and localhost too) */
     ip[0] = (unsigned char)(a >> 24); ip[1] = (unsigned char)(a >> 16);
@@ -2935,7 +3149,7 @@ static int dir_entries(kfile_t* f, char* buf, long long cap) {
     uint32_t at = f->pos, end = at;
     while (end < f->mem_len && end + ((kdirent_t*)(f->mem + end))->len - at <= (uint32_t)cap) end += ((kdirent_t*)(f->mem + end))->len;
     if (end == at) return at < f->mem_len ? -22 : 0;          /* (EINVAL: no room for one) */
-    memcpy(buf, f->mem + at, end - at);
+    user_copy(buf, f->mem + at, end - at);
     f->pos = end;
     return (int)(end - at);
 }
@@ -2961,8 +3175,8 @@ static int dir_seek(kfile_t* f, long long to) {
  * of no descriptor (-1), 8: a named pipe made, its path a, its mode b (mkfifo) */
 static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (fd == -1 && what == 8) {
-        const char* path = (const char*)(uintptr_t)a;
-        if (!path || !ustr(path)) return -14;
+        const char* path = call_str((const char*)(uintptr_t)a);
+        if (!path) return -14;
         int rc = fs_mkfifo(path, (uint32_t)b & 07777u);
         return rc == -2 ? not_there(path, -2) : rc;
     }
@@ -3045,8 +3259,10 @@ static int a_readdir(const char* path, int index, banana_dirent_t* ent) {
 
 static int a_getcwd(char* buf, int size) {
     if (!buf || size <= 0) return -1;
-    fs_cwd_path(buf, size);
-    return buf[0] ? 0 : -2;                                               /* (ENOENT: it was deleted) */
+    char k[FS_PATH_LEN];                                                  /* (programs give 4 KB for it) */
+    fs_cwd_path(k, size < (int)sizeof(k) ? size : (int)sizeof(k));
+    if (!give(buf, k, strlen(k) + 1)) return -14;
+    return k[0] ? 0 : -2;                                                 /* (ENOENT: it was deleted) */
 }
 
 static int a_chdir(const char* path) {
@@ -3166,7 +3382,7 @@ static void a_win_popup_done(int win) { app_proc_t* p = cur(); if (p) appwin_pop
 static int a_screen_size(int* w, int* h) {
     app_proc_t* p = cur();
     if (!p || p->cred.uid != 0) return -1;
-    if (!w || !h || !uok(w, sizeof(int)) || !uok(h, sizeof(int))) return -1;
+    if (!(w = (int*)call_copy(w, sizeof(int))) || !(h = (int*)call_copy(h, sizeof(int)))) return -1;
     int stride, fw, fh;
     if (!fb_shown(&stride, &fw, &fh)) return -1;
     *w = fw; *h = fh;
@@ -3182,7 +3398,7 @@ static int a_screen_read(int x, int y, int w, int h, void* dst, int stride) {
         stride < 0 || (long)stride < (long)w * 4) return -1;
     if (!dst || !uok(dst, (size_t)stride * (size_t)(h - 1) + (size_t)w * 4)) return -1;
     for (int r = 0; r < h; r++)
-        memcpy((uint8_t*)dst + (size_t)r * (size_t)stride, fb + (size_t)(y + r) * (size_t)fs + x, (size_t)w * 4);
+        user_copy((uint8_t*)dst + (size_t)r * (size_t)stride, fb + (size_t)(y + r) * (size_t)fs + x, (size_t)w * 4);
     return 0;
 }
 /* statfs: the file system path is on - "/" (the installed disk, or RAM on
@@ -3342,7 +3558,9 @@ static void a_web_draw(int v, unsigned int* px, int stride, int x, int y, int w,
 #ifdef __x86_64__
     if (!app_user_rw(px, (size_t)stride * (size_t)h * 4)) return;     /* (copied to with the picture's lock held) */
 #endif
+    uintptr_t open = user_open();
     if (bview_is(v)) bview_draw(owner_id(), v, px, stride, x, y, w, h); else webview_draw(owner_id(), v, px, stride, x, y, w, h);
+    user_close(open);
 }
 static void a_web_event(int v, const banana_event_t* ev) { if (bview_is(v)) bview_event(owner_id(), v, ev); else webview_event(owner_id(), v, ev); }
 static void a_web_scroll(int v, int dy) { if (bview_is(v)) bview_scroll(owner_id(), v, dy); else webview_scroll(owner_id(), v, dy); }
@@ -3372,8 +3590,10 @@ static unsigned int* a_image_load(const char* path, int* w, int* h, char* err, i
     if (bad) return NULL;
     unsigned int* px = (unsigned int*)a_malloc((unsigned long)img.w * (unsigned long)img.h * 4ul);
     if (!px) { image_free(&img); ksnprintf(err, (uint32_t)ecap, "out of memory"); return NULL; }
+    uintptr_t open = user_open();
     for (int i = 0; i < img.w * img.h; i++)
         px[i] = (unsigned int)img.rgb[i * 3] << 16 | (unsigned int)img.rgb[i * 3 + 1] << 8 | img.rgb[i * 3 + 2];
+    user_close(open);
     if (w) *w = img.w;
     if (h) *h = img.h;
     image_free(&img);
@@ -3400,7 +3620,10 @@ static int a_font_draw(unsigned int* px, int stride, int w, int h, int x, int y,
     size = clamp_size(size);
     int asc;
     font_metrics(font, size, &asc, NULL, NULL);
-    return font_draw(px, stride, 0, 0, w, h, font, size, x, y + asc, text, (uint32_t)strlen(text), color, 0);
+    uintptr_t open = user_open();
+    int end = font_draw(px, stride, 0, 0, w, h, font, size, x, y + asc, text, (uint32_t)strlen(text), color, 0);
+    user_close(open);
+    return end;
 }
 static int a_font_width(int font, int size, const char* text) {
     return text ? font_text_width(font, clamp_size(size), text, (uint32_t)strlen(text)) : 0;
@@ -3419,6 +3642,7 @@ static void a_font_metrics(int font, int size, int* ascent, int* descent, int* l
 static void a_draw_text(unsigned int* px, int stride, int w, int h, int x, int y,
                         const char* s, unsigned int fg, unsigned int bg) {
     if (!px || !s || w <= 0 || h <= 0 || stride < w || !uok(px, (size_t)stride * (size_t)h * 4)) return;
+    uintptr_t open = user_open();
     for (; *s; s++, x += 8) {
         uint8_t c = (uint8_t)*s;
         if (c >= 128) c = '?';
@@ -3434,6 +3658,7 @@ static void a_draw_text(unsigned int* px, int stride, int w, int h, int x, int y
             }
         }
     }
+    user_close(open);
 }
 
 /* ── network ───────────────────────────────────────────────────────── */
@@ -3450,9 +3675,25 @@ static int h_body(void* ctx, const uint8_t* d, uint32_t n) {
         b->buf = nb;
         b->cap = cap;
     }
-    memcpy(b->buf + b->n, d, n);
+    user_copy(b->buf + b->n, d, n);
     b->n += n;
-    b->buf[b->n] = 0;
+    user_copy(b->buf + b->n, "", 1);
+    return 0;
+}
+/* an answer without a body: an empty text of the program's */
+static char* h_nothing(void) {
+    char* t = (char*)a_malloc(1);
+    if (t) user_copy(t, "", 1);
+    return t;
+}
+/* what a request points at, the program's too: in *q, a copy of the request
+ * whose pointers are to copies. 0, or -1 */
+static int h_copy(const banana_http_req_t* rq, banana_http_req_t* q) {
+    if (!(rq = (const banana_http_req_t*)call_copy(rq, sizeof(*rq)))) return -1;
+    *q = *rq;
+    if (!q->url || !(q->url = call_str(q->url)) || (q->method && !(q->method = call_str(q->method))) ||
+        (q->headers && !(q->headers = call_str(q->headers))) || (q->content_type && !(q->content_type = call_str(q->content_type))) ||
+        (q->body && !(q->body = (const char*)copy_for_call(q->body, q->body_len ? q->body_len : 1, 0)))) return -1;
     return 0;
 }
 
@@ -3491,7 +3732,7 @@ static int a_http_request(const char* method, const char* url, const char* body,
         return -1;
     }
     kfree(resp);
-    if (!b.buf) { b.buf = (char*)a_malloc(1); if (!b.buf) return -1; b.buf[0] = 0; }
+    if (!b.buf && !(b.buf = h_nothing())) return -1;
     *data = b.buf;
     if (len) *len = b.n;
     return 0;
@@ -3499,11 +3740,9 @@ static int a_http_request(const char* method, const char* url, const char* body,
 
 /* any request, any answer (version 10) */
 static int a_http_fetch(const banana_http_req_t* rq, banana_http_resp_t* out) {
-    if (!rq || !out || !uok(rq, sizeof(*rq)) || !uok(out, sizeof(*out))) return -1;
-    /* (what the request points at must be the app's too) */
-    if (!rq->url || !ustr(rq->url) || (rq->method && !ustr(rq->method)) || (rq->headers && !ustr(rq->headers)) ||
-        (rq->content_type && !ustr(rq->content_type)) || (rq->body && !uok(rq->body, rq->body_len ? rq->body_len : 1)))
-        return -1;
+    banana_http_req_t q;
+    if (h_copy(rq, &q) || !(out = (banana_http_resp_t*)call_copy(out, sizeof(*out)))) return -1;
+    rq = &q;
     memset(out, 0, sizeof(*out));
     hbody_t b = { 0, 0, 0, 0 };
     http_request_t req;
@@ -3534,7 +3773,7 @@ static int a_http_fetch(const banana_http_req_t* rq, banana_http_resp_t* out) {
     out->status = resp->status;
     kstrlcpy(out->content_type, resp->content_type, sizeof(out->content_type));
     kfree(resp);
-    if (!b.buf) { b.buf = (char*)a_malloc(1); if (b.buf) b.buf[0] = 0; }
+    if (!b.buf) b.buf = h_nothing();
     out->data = b.buf;
     out->len = b.n;
     return 0;
@@ -3596,22 +3835,34 @@ static void hs_head(void* ctx, const http_response_t* r, const char* raw) {
         hs_out(h, h->fd, "\n", 1);
     }
     if (!h->pg) return;
+    uintptr_t w = user_open();
     h->pg->status = r->status;
     h->pg->total = r->content_length > 0 ? (unsigned long long)r->content_length : 0;
     kstrlcpy(h->pg->reason, r->reason, sizeof(h->pg->reason));
     kstrlcpy(h->pg->content_type, r->content_type, sizeof(h->pg->content_type));
     kstrlcpy(h->pg->location, r->location, sizeof(h->pg->location));
+    user_close(w);
+}
+
+/* another thread of the program's set pg->cancel */
+static int hs_cancelled(hsave_t* h) {
+    if (!h->pg) return 0;
+    uintptr_t w = user_open();
+    int c = h->pg->cancel != 0;
+    user_close(w);
+    return c;
 }
 
 static int hs_body(void* ctx, const uint8_t* d, uint32_t n) {
     hsave_t* h = (hsave_t*)ctx;
-    if ((h->pg && h->pg->cancel) || h->p->kill_req) return -1;
+    if (hs_cancelled(h) || h->p->kill_req) return -1;
     if (!h->final_ok && !(h->flags & BANANA_XFER_ANY)) return 0;    /* (an error's page: not wanted - read to its end, not written) */
     if (h->flags & BANANA_XFER_TEXT)
         for (uint32_t i = 0; i < n; i++) if (!d[i]) { h->binary = 1; return -1; }
     if (fd_write(h->p, h->fd, d, n) != (long)n) { h->werr = 1; return -1; }
     h->got += n;
     if (!h->pg) return 0;
+    uintptr_t w = user_open();
     h->pg->got = h->got;
     uint32_t now = timer_ms();
     if (now - h->t0 >= 1000) {                           /* the speed: over the last second or so */
@@ -3620,20 +3871,29 @@ static int hs_body(void* ctx, const uint8_t* d, uint32_t n) {
         h->t0 = now;
         h->b0 = h->got;
     }
+    user_close(w);
     return 0;
 }
 
 static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* pg, int cookie_view) {
     app_proc_t* p = cur();
-    if (!p || p->web_restricted || !rq || !uok(rq, sizeof(*rq)) || !rq->url || !ustr(rq->url) ||
-        (rq->method && !ustr(rq->method)) || (rq->headers && !ustr(rq->headers)) ||
-        (rq->content_type && !ustr(rq->content_type)) || (rq->body && !uok(rq->body, rq->body_len ? rq->body_len : 1)))
-        return -1;
+    banana_http_req_t q;
+    if (!p || p->web_restricted || h_copy(rq, &q)) return -1;
+    rq = &q;
+    /* (the program looks at *pg while it fills: it is written where it is,
+     * and what it asks for there is read once) */
+    banana_http_prog_t ask;
+    memset(&ask, 0, sizeof(ask));
+    uintptr_t open;
+#define PG(what) do { if (pg) { open = user_open(); what; user_close(open); } } while (0)
     if (pg) {
-        if (!uok(pg, sizeof(*pg)) || (pg->user_agent && !ustr(pg->user_agent))) return -1;
+        if (!uok(pg, sizeof(*pg))) return -1;
 #ifdef __x86_64__
         if (!user_writable(p, (uintptr_t)pg, sizeof(*pg))) return -1;
 #endif
+        user_copy(&ask, pg, sizeof(ask));
+        if (ask.user_agent && !(ask.user_agent = call_str(ask.user_agent))) return -1;
+        open = user_open();
         pg->status = 0;
         pg->code = 0;
         pg->got = 0;
@@ -3643,8 +3903,9 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
         pg->content_type[0] = 0;
         pg->location[0] = 0;
         pg->err[0] = 0;
+        user_close(open);
     }
-#define HS_FAIL(c, m) do { if (pg) { pg->code = (c); kstrlcpy(pg->err, (m), sizeof(pg->err)); } } while (0)
+#define HS_FAIL(c, m) PG(pg->code = (c); kstrlcpy(pg->err, (m), sizeof(pg->err)))
     kfile_t* f = fd_ref(p, fd);
     int unwritable = !f || f->type == KF_DIR || ((f->type == KF_FILE || f->type == KF_MEM) && !(f->flags & (KF_WRITE | KF_APPEND)));
     kfile_put(f);
@@ -3665,10 +3926,10 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
     h->fd = fd;
     h->pg = pg;
     h->t0 = timer_ms();
-    h->flags = pg ? pg->flags : 0;
-    h->trace_fd = pg && pg->trace_fd > 0 ? pg->trace_fd : -1;
+    h->flags = ask.flags;
+    h->trace_fd = ask.trace_fd > 0 ? ask.trace_fd : -1;
     h->follow = !(h->flags & BANANA_XFER_NOFOLLOW);
-    kstrlcpy(h->ua, pg && pg->user_agent ? pg->user_agent : "Mozilla/5.0 (Banana OS) BananaBrowser/1.0", sizeof(h->ua));
+    kstrlcpy(h->ua, ask.user_agent ? ask.user_agent : "Mozilla/5.0 (Banana OS) BananaBrowser/1.0", sizeof(h->ua));
     /* the tab's cookies, only for the address its engine handed this app */
     h->cookies = cookie_view >= 0 && bview_dl_allowed(p->id, cookie_view, rq->url);
     http_request_t req;
@@ -3680,11 +3941,11 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
         req.content_type = rq->content_type && rq->content_type[0] ? rq->content_type : "application/x-www-form-urlencoded";
     }
     req.follow_redirects = h->follow;
-    req.max_redirects = pg && pg->max_redirects > 0 ? (pg->max_redirects > 50 ? 50 : pg->max_redirects) : 10;
+    req.max_redirects = ask.max_redirects > 0 ? (ask.max_redirects > 50 ? 50 : ask.max_redirects) : 10;
     req.timeout_ms = rq->timeout_ms > 0 ? (uint32_t)rq->timeout_ms : 30000;
     req.user_agent = h->ua;
-    req.address_family = pg && (pg->family == 4 || pg->family == 6) ? pg->family : 0;
-    req.tls_ciphers = pg && pg->ciphers >= 0 && pg->ciphers <= 2 ? pg->ciphers : 0;
+    req.address_family = ask.family == 4 || ask.family == 6 ? ask.family : 0;
+    req.tls_ciphers = ask.ciphers >= 0 && ask.ciphers <= 2 ? ask.ciphers : 0;
     if (rq->headers) kstrlcpy(h->extra, rq->headers, sizeof(h->extra));
     if (h->cookies) req.headers_for = hs_headers;      /* (replaces extra_headers: both in it) */
     else req.extra_headers = h->extra[0] ? h->extra : NULL;
@@ -3694,23 +3955,24 @@ static int a_http_save(const banana_http_req_t* rq, int fd, banana_http_prog_t* 
     if (h->trace_fd >= 0) { req.on_info = hs_info; req.on_request = hs_request; }
     char e[160] = "";
     int rc = http_fetch(rq->url, &req, resp, e, sizeof(e));
-    int cancelled = (pg && pg->cancel) || p->kill_req;
+    int cancelled = hs_cancelled(h) || p->kill_req;
     int ok = rc == NET_OK && !h->werr && !h->binary && !cancelled && (h->final_ok || (h->flags & BANANA_XFER_ANY));
     if (!ok && pg) {
         if (cancelled) HS_FAIL(42, "cancelled");
         else if (h->binary) HS_FAIL(23, "binary");
         else if (h->werr) HS_FAIL(23, "the output could not be written (is the disk full?)");
         else if (rc == NET_OK) {
-            pg->code = 22;
-            ksnprintf(pg->err, sizeof(pg->err), "HTTP %d %s", resp->status, resp->reason);
+            ksnprintf(e, sizeof(e), "HTTP %d %s", resp->status, resp->reason);
+            HS_FAIL(22, e);
         } else {
-            pg->code = strstr(e, "TLS") ? 35 : rc == NET_ERR_DNS ? 6 : rc == NET_ERR_TIMEOUT ? 28 : rc == NET_ERR_INTR ? 42 :
+            int code = strstr(e, "TLS") ? 35 : rc == NET_ERR_DNS ? 6 : rc == NET_ERR_TIMEOUT ? 28 : rc == NET_ERR_INTR ? 42 :
                        rc == NET_ERR_REFUSED || rc == NET_ERR_NOROUTE || rc == NET_ERR_NOTREADY || rc == NET_ERR_NODEV ? 7 : 56;
-            kstrlcpy(pg->err, e[0] ? e : "network error", sizeof(pg->err));
+            HS_FAIL(code, e[0] ? e : "network error");
         }
     }
 #undef HS_FAIL
-    if (pg) pg->rate = ok ? 0 : pg->rate;
+    if (ok) PG(pg->rate = 0);
+#undef PG
     kfree(resp);
     kfree(h);
     return ok ? 0 : -1;
@@ -3815,7 +4077,7 @@ static void add_installed(banana_pkg_t* o, const pkg_info_t* in) {
 }
 
 static int a_repo_list(banana_pkg_t* out, int max) {
-    if (!out || max <= 0 || !uok(out, (size_t)max * sizeof(banana_pkg_t))) return 0;
+    if (!out || max <= 0 || !uok(out, (size_t)max * sizeof(banana_pkg_t))) return 0;     /* (each copied there as it is known) */
     static pkg_info_t inst[256];
     static uint8_t seen[256];
     int ni = pkg_list(inst, 256);
@@ -3826,14 +4088,14 @@ static int a_repo_list(banana_pkg_t* out, int max) {
     for (int i = 0, r; n < max && (r = repo_row(i, &o)) >= 0; i++) {
         if (!r) continue;
         for (int k = 0; k < ni; k++) if (!strcmp(inst[k].name, o.name)) { seen[k] = 1; add_installed(&o, &inst[k]); }
-        out[n++] = o;
+        user_copy(&out[n++], &o, sizeof(o));
     }
     for (int k = 0; k < ni && n < max; k++) {            /* installed, in no repository */
         if (seen[k]) continue;
         memset(&o, 0, sizeof(o));
         kstrlcpy(o.name, inst[k].name, sizeof(o.name));
         add_installed(&o, &inst[k]);
-        out[n++] = o;
+        user_copy(&out[n++], &o, sizeof(o));
     }
     return n;
 }
@@ -3887,10 +4149,12 @@ static int a_repo_sources(banana_repo_source_t* out, int max) {
     if (!out || max <= 0) return n;
     if (!uok(out, (size_t)max * sizeof(banana_repo_source_t))) return -1;
     for (int i = 0; i < n && i < max; i++) {
-        memset(&out[i], 0, sizeof(out[i]));
-        kstrlcpy(out[i].url, src[i].url, sizeof(out[i].url));
-        out[i].has_key = src[i].has_key;
-        out[i].trusted = src[i].trusted;
+        banana_repo_source_t o;
+        memset(&o, 0, sizeof(o));
+        kstrlcpy(o.url, src[i].url, sizeof(o.url));
+        o.has_key = src[i].has_key;
+        o.trusted = src[i].trusted;
+        user_copy(&out[i], &o, sizeof(o));
     }
     return n;
 }
@@ -3966,11 +4230,19 @@ static int a_key_down(int key) {
     return keyboard_held_char(key);
 }
 
+#ifdef __x86_64__
+static int copy_strv(char* const* v, int most, char*** out, int* n);
+#endif
 static int a_app_run(const char* name, int argc, char** argv, char* err, int ecap) {
     char e[128];
     if (!err || ecap <= 0) { err = e; ecap = sizeof(e); }
-    if (!name || argc < 0 || argc > 256 || (argc && !uok(argv, (size_t)argc * sizeof(char*)))) return -1;
-    for (int i = 0; i < argc; i++) if (!argv[i] || !ustr(argv[i])) return -1;
+    if (!name || argc < 0 || argc > 256 || (argc && !argv)) return -1;
+#ifdef __x86_64__
+    char** kargv = NULL;
+    if (copy_strv(argv, argc, &kargv, &argc) != 0) return -1;
+    if (!callmem_keep(callmem(), kargv)) return -1;
+    argv = kargv;
+#endif
     return pkg_run(name, argc, argv, 1, err, ecap) < 0 ? -1 : 0;
 }
 
@@ -4087,8 +4359,8 @@ static const char* a_clip_get(unsigned long* n) {
     /* the app gets its own copy (the kernel's is not its to read), kept until the next call */
     char* c = (char*)umem_realloc(p->mem, p->clip, (size_t)l + 1);
     if (!c) return NULL;
-    memcpy(c, s, l);
-    c[l] = 0;
+    user_copy(c, s, l);
+    user_copy(c + l, "", 1);
     p->clip = c;
     return c;
 }
@@ -4126,7 +4398,7 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
      * as after a call) */
     uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 8;
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
-    *(uintptr_t*)usp = p->ret_stub;         /* (a stack it mapped: its tables are loaded now) */
+    user_copy((void*)usp, &p->ret_stub, sizeof(uintptr_t));     /* (a stack it mapped: its tables are loaded now) */
     int rc = app_enter_user(fn, a0, a1, a2, usp, saved_sp);
     task_set_user(0, NULL, 0);              /* the kernel's tables: the app's may go now */
     task_set_fs(0);
@@ -4338,7 +4610,9 @@ static int a_thread_detach(int id) {
 /* the calling thread's thread pointer: FS base (64-bit TLS, <pthread.h>) */
 static int a_tls_set(void* tp) {
 #ifdef __x86_64__
-    if (!cur()) return -1;
+    /* (one that is no address: loading it faults, in the kernel and again at
+     * every switch to this thread) */
+    if (!cur() || (uintptr_t)tp >> 47) return -1;
     task_set_fs((uintptr_t)tp);
     return 0;
 #else
@@ -4868,7 +5142,7 @@ static int a_sig_send(int thread, int sig) {
 
 static int a_sig_altstack(const void* ss, void* old) {
     app_proc_t* p = cur();
-    if (!p || (ss && !uok(ss, sizeof(banana_stack_t))) || (old && !uok(old, sizeof(banana_stack_t)))) return -1;
+    if (!p || (ss && !(ss = call_copy(ss, sizeof(banana_stack_t)))) || (old && !(old = call_copy(old, sizeof(banana_stack_t))))) return -1;
     sigstate_t* st = sig_state(p);
     if (old) {
         banana_stack_t* o = (banana_stack_t*)old;
@@ -5074,11 +5348,11 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
     breathe(p, 1);                          /* paints, notices Ctrl+C / End task (may not return) */
     for (;;) {
         /* woken: straight back to the app (breathing first would yield) */
-        if (*addr != expected) return 0;
+        if (word_now(addr) != expected) return 0;
         if (timeout_ms >= 0 && timer_passed(end)) return 1;
         breathe(p, 0);                      /* (every 20 ms) */
         if (sig_waiting(p)) return 0;       /* a signal for it: it goes to the handler first */
-        if (*addr != expected) return 0;
+        if (word_now(addr) != expected) return 0;
         /* registered only while asleep: if the app is stopped in breathe()
          * no stale entry is left behind; a wake in between costs <= 10 ms.
          * A timeout due sooner ends the sleep then: a 1 ms wait (Java's
@@ -5205,9 +5479,13 @@ _Static_assert(API_SLOTS <= API_SLOTS_MAX, "API_SLOTS_MAX too small");
 #define SYS_ARGS   12                   /* the most a call takes (http_request: 11) */
 
 /* What each argument is, one letter per argument:
- *   i  a number (or a pointer the call checks itself: x)
- *   s  a string            b / B  a buffer, its size the next argument (int / unsigned long)
- *   I  int*   L  a pointer or unsigned long out   o  a struct of the slot's osize */
+ *   i  a number (or a pointer the call checks itself)
+ *   s  a string            b / C  a buffer, its size the next argument (int / unsigned long)
+ *   R  as C, only read     B  as C, not copied: the call copies it itself
+ *   I  int*   L  a pointer or unsigned long out   o  a struct of the slot's osize
+ *   W  a word the call waits on: checked, never copied
+ * (64-bit: the call gets a copy of what they point at, but for B and W -
+ * "the pointers of a call") */
 typedef struct { const char* args; uint16_t osize; const char* name; } sysspec_t;
 static sysspec_t g_spec[API_SLOTS];
 
@@ -5233,6 +5511,10 @@ int app_cpu_times(int pid, uint64_t* own, uint64_t* kids, uint64_t* thread) {
     return 1;
 }
 
+/* calls that have the window on the program's memory open for their whole
+ * length (64-bit: "the pointers of a call") */
+static uint8_t g_open[API_SLOTS];
+#define OPEN(f) (g_open[__builtin_offsetof(banana_api_t, f) / sizeof(void*)] = 1)
 #define SPEC(f, a, o) (g_spec[__builtin_offsetof(banana_api_t, f) / sizeof(void*)] = (sysspec_t){ a, o, #f })
 
 /* ── ps (version 30): the processes as the system sees them ── */
@@ -5276,7 +5558,9 @@ static int a_proc_list(banana_procinfo_t* out, int max) {
     for (int i = 0; i < APP_MAX && n < max; i++) {
         app_proc_t* t = &g_procs[i];
         if (!t->used) continue;
-        procinfo_fill(&out[n++], t);
+        banana_procinfo_t o;
+        procinfo_fill(&o, t);
+        user_copy(&out[n++], &o, sizeof(o));
     }
     return n;
 }
@@ -5342,7 +5626,7 @@ static void spec_init(void) {
     SPEC(rename, "ss", 0);
     SPEC(stat, "so", sizeof(banana_stat_t));
     SPEC(readdir, "sio", sizeof(banana_dirent_t));
-    SPEC(getcwd, "bi", 0);
+    SPEC(getcwd, "ii", 0);                /* (buf: given it in there) */
     SPEC(chdir, "s", 0);
     SPEC(ticks_ms, "", 0);
     SPEC(sleep_ms, "i", 0);
@@ -5358,10 +5642,10 @@ static void spec_init(void) {
     SPEC(win_size, "iII", 0);
     SPEC(draw_text, "iiiiiisii", 0);    /* px: checked in it */
     SPEC(http_get, "sLLbibi", 0);
-    SPEC(audio_play, "Biiii", 0);
+    SPEC(audio_play, "Riiii", 0);
     SPEC(audio_beep, "ii", 0);
     SPEC(audio_busy, "", 0);
-    SPEC(clipboard_set, "Bi", 0);
+    SPEC(clipboard_set, "Ri", 0);
     SPEC(clipboard_get, "L", 0);
     SPEC(interrupted, "", 0);
     SPEC(win_set_resizable, "iii", 0);
@@ -5371,7 +5655,7 @@ static void spec_init(void) {
     SPEC(thread_exit, "i", 0);
     SPEC(cpu_count, "", 0);
     SPEC(gpu_call, "ibibi", 0);
-    SPEC(wait, "Iii", 0);
+    SPEC(wait, "Wii", 0);
     SPEC(wake, "ii", 0);                /* (addr is only compared) */
     SPEC(web_open, "ii", 0);
     SPEC(web_close, "i", 0);
@@ -5394,7 +5678,7 @@ static void spec_init(void) {
     SPEC(audio_stop, "", 0);
     SPEC(audio_volume, "i", 0);
     SPEC(win_media_keys, "i", 0);
-    SPEC(http_request, "ssBisLLbibi", 0);
+    SPEC(http_request, "ssRisLLbibi", 0);
     SPEC(image_load, "sIIbi", 0);
     SPEC(set_wallpaper, "sibi", 0);
     SPEC(http_fetch, "ii", 0);          /* checked in it (the request points at more) */
@@ -5438,12 +5722,12 @@ static void spec_init(void) {
     SPEC(web_ipc, "ibibi", 0);
     SPEC(poll_mask, "iiiL", 0);           /* fds: checked in a_poll */
     SPEC(uptime_ns, "o", sizeof(unsigned long long));
-    SPEC(mic, "iBi", 0);
-    SPEC(proc_cred, "iB", 0);
+    SPEC(mic, "iCi", 0);
+    SPEC(proc_cred, "iC", 0);
     SPEC(auth, "isss", 0);
     SPEC(sched_affinity, "iiL", 0);
     SPEC(drv_call, "iiiiii", 0);        /* (its pointers: checked in drivers/drvhost.c) */
-    SPEC(web_ctl, "iiBiBi", 0);
+    SPEC(web_ctl, "iiRiCi", 0);
     SPEC(http_save, "iiii", 0);         /* checked in it (the request and prog) */
     SPEC(win_popup, "ii", 0);
     SPEC(win_popup_done, "i", 0);
@@ -5461,7 +5745,7 @@ static void spec_init(void) {
     SPEC(fd_recvfds, "iBiiIi", 0);
     SPEC(memfd_create, "si", 0);
     SPEC(vm_map_fd, "iiiiii", 0);
-    SPEC(camera, "iBio", sizeof(banana_camframe_t));
+    SPEC(camera, "iCio", sizeof(banana_camframe_t));
     SPEC(pkg_install, "sbi", 0);
     SPEC(app_run, "siibi", 0);          /* argv: checked in it */
     SPEC(repo_update, "bi", 0);
@@ -5497,7 +5781,7 @@ static void spec_init(void) {
     SPEC(sock_name, "iiii", 0);           /* sa, len: checked in it */
     SPEC(sock_ctl, "iii", 0);
     SPEC(poll, "iii", 0);                 /* fds: checked in it */
-    SPEC(poll_word, "iiiIi", 0);
+    SPEC(poll_word, "iiiWi", 0);
     SPEC(resolve, "si", 0);               /* ip: checked in it */
     SPEC(sig_entry, "i", 0);              /* checked in it */
     SPEC(sig_action, "iii", 0);
@@ -5505,6 +5789,11 @@ static void spec_init(void) {
     SPEC(sig_send, "ii", 0);
     SPEC(sig_altstack, "ii", 0);          /* checked in it */
     SPEC(sig_pending, "", 0);
+
+    /* A graphics driver's requests are structures of pointers to more, all
+     * checked as they are followed (gpu/gpu_gem.c, gpu/virtio_gpu.c), and a
+     * driver host's (drivers/drvhost.c) likewise */
+    OPEN(drm_ioctl); OPEN(gpu_call); OPEN(drv_call);
 
     LOCAL(ticks_ms, LOCAL_YES);
     LOCAL(uptime_ns, LOCAL_YES);
@@ -5548,38 +5837,79 @@ static void spec_init(void) {
     LOCAL(stat, LOCAL_YES);               /* (call_here: as fs_ustat - fs_stat_now) */
 }
 
-/* the pointers of a call, against the app's memory (NULL is left to the call) */
-static int args_ok(app_proc_t* p, const sysspec_t* sp, const uint64_t* a) {
+/* the pointers of a call, against the app's memory (NULL is left to the
+ * call). later: not those that are copied, which is where they are looked at (call_in) */
+static int args_ok(app_proc_t* p, const sysspec_t* sp, const uint64_t* a, int later) {
     for (int i = 0; sp->args[i]; i++) {
         const void* ptr = (const void*)(uintptr_t)a[i];
         if (!ptr) continue;
         size_t n;
         switch (sp->args[i]) {
+#ifdef __x86_64__
+        case 's': continue;                             /* (as it is copied: call_in, here_str) */
+#else
         case 's': if (!own_str(p, (const char*)ptr)) return 0; continue;
+#endif
         case 'b': n = (int32_t)a[i + 1] > 0 ? (size_t)(int32_t)a[i + 1] : 1; break;
-        case 'B': n = a[i + 1] ? (size_t)a[i + 1] : 1; if (a[i + 1] >> 32) return 0; break;
+        case 'B': case 'C': case 'R': n = a[i + 1] ? (size_t)a[i + 1] : 1; if (a[i + 1] >> 32) return 0; break;
+        case 'I': case 'W': n = 4; break;
+        case 'L': n = 8; break;
+        case 'o': n = sp->osize; break;
+        default: continue;
+        }
+        if (later && sp->args[i] != 'B' && sp->args[i] != 'W') continue;
+        if (!own(p, ptr, n)) return 0;
+    }
+    return 1;
+}
+
+#ifdef __x86_64__
+/* what the arguments point at, copied for the call ("the pointers of a
+ * call"): 1; 0: it is not the program's; -14 (EFAULT): it is, but cannot be
+ * read. *open: the call needs the window on the program's memory for its
+ * whole length - one of g_open, or no memory for the copies */
+static int call_in(app_proc_t* p, const sysspec_t* sp, uint64_t* a, int* open) {
+    for (int i = 0; sp->args[i] && i < SYS_ARGS; i++) {
+        const void* ptr = (const void*)(uintptr_t)a[i];
+        if (!ptr) continue;
+        size_t n;
+        void* k;
+        int back = 1;
+        switch (sp->args[i]) {
+        case 's':
+            if (!*open && (k = call_str((const char*)ptr)) != NULL) { a[i] = (uint64_t)(uintptr_t)k; continue; }
+            if (!own_str(p, (const char*)ptr)) return 0;
+            *open = 1;
+            continue;
+        case 'b': n = (int32_t)a[i + 1] > 0 ? (size_t)(int32_t)a[i + 1] : 1; break;
+        case 'R': back = 0;                             /* fall through */
+        case 'C': n = a[i + 1] ? (size_t)a[i + 1] : 1; break;
         case 'I': n = 4; break;
         case 'L': n = 8; break;
         case 'o': n = sp->osize; break;
         default: continue;
         }
+        if (!*open && (k = copy_for_call(ptr, n, back)) != NULL) { a[i] = (uint64_t)(uintptr_t)k; continue; }
         if (!own(p, ptr, n)) return 0;
+        if (*open) continue;
+        if (n <= 4096) return -14;
+        *open = 1;                                      /* (no memory: as it was done before) */
     }
     return 1;
 }
+#endif
 
 /* ── older programs and other users (users.h: home_redirect_wanted) ──
  * A program built before users (its start-up never said BANANA_AUTH_MODERN)
  * may have /home/banana written into it - or its old C library tells it
  * so. Run by another user, its path arguments under /home/banana are
  * moved to that user's home, unless Settings > Users says not to (for all,
- * or for that app). The strings are the kernel's copies for the call: what
- * kfree takes back after it. How many. */
+ * or for that app). The strings are the kernel's copies for the call. */
 #ifdef __x86_64__
-static int home_redirect(app_proc_t* p, const sysspec_t* sp, uint64_t* a, char** moved) {
-    if (p->ruid == UID_FIRST || p->web_restricted) return 0;
+static void home_redirect(app_proc_t* p, const sysspec_t* sp, uint64_t* a) {
+    if (p->ruid == UID_FIRST || p->web_restricted) return;
     const user_t* u = NULL;
-    int n = 0, asked = 0;
+    int asked = 0;
     for (int i = 0; sp->args[i] && i < SYS_ARGS; i++) {
         if (sp->args[i] != 's' || !a[i]) continue;
         const char* s = (const char*)(uintptr_t)a[i];
@@ -5589,16 +5919,14 @@ static int home_redirect(app_proc_t* p, const sysspec_t* sp, uint64_t* a, char**
             u = user_by_uid(p->ruid);
             if (!u || !u->home[0] || !strcmp(u->home, "/home/banana") || !home_redirect_wanted(p->name)) u = NULL;
         }
-        if (!u) return n;
+        if (!u) return;
         size_t need = strlen(u->home) + strlen(s + 12) + 1;
         if (need > FS_PATH_LEN) continue;
         char* c = (char*)kmalloc(need);
         if (!c) continue;
         ksnprintf(c, need, "%s%s", u->home, s + 12);
-        moved[n++] = c;
-        a[i] = (uint64_t)(uintptr_t)c;
+        if (callmem_keep(callmem(), c)) a[i] = (uint64_t)(uintptr_t)c;
     }
-    return n;
 }
 
 /* what kernel/isr64.asm saved (the layout of idt.c's registers_t) */
@@ -5684,9 +6012,13 @@ static int sig_deliver(app_proc_t* p, sysframe_t* r, int sig, int code, uintptr_
 
 /* the registers back from a handler's frame (sigreturn) */
 static void sig_return(app_proc_t* p, sysframe_t* r) {
-    sigbody_t* b = (sigbody_t*)(uintptr_t)r->rsp;        /* (the handler's ret popped the stub's address) */
-    if (!own(p, b, sizeof(*b))) bad_call(p, SYS_SIGRETURN, "a signal frame that is not its own");
+    /* (a copy: another thread could change it once it was looked at) */
+    sigbody_t k __attribute__((aligned(16))), *b = &k;   /* (the handler's ret popped the stub's address) */
+    if (!own(p, (const void*)(uintptr_t)r->rsp, sizeof(k)) || !user_get(p, &k, (uintptr_t)r->rsp, sizeof(k)))
+        bad_call(p, SYS_SIGRETURN, "a signal frame that is not its own");
     const long long* g = b->uc.uc_mcontext.gregs;
+    /* (iretq to an address no program has faults in the kernel) */
+    if ((uint64_t)g[G_RIP] >> 47) bad_call(p, SYS_SIGRETURN, "a signal frame that goes back to no address of its own");
     r->r8 = (uint64_t)g[G_R8];   r->r9 = (uint64_t)g[G_R9];   r->r10 = (uint64_t)g[G_R10]; r->r11 = (uint64_t)g[G_R11];
     r->r12 = (uint64_t)g[G_R12]; r->r13 = (uint64_t)g[G_R13]; r->r14 = (uint64_t)g[G_R14]; r->r15 = (uint64_t)g[G_R15];
     r->rdi = (uint64_t)g[G_RDI]; r->rsi = (uint64_t)g[G_RSI]; r->rbp = (uint64_t)g[G_RBP]; r->rbx = (uint64_t)g[G_RBX];
@@ -5809,7 +6141,7 @@ static void __attribute__((noreturn)) bad_call(app_proc_t* p, uint64_t slot, con
 
 /* the arguments of a call: the first six from the registers, the rest
  * from the app's stack; 0 if they are not what its spec says */
-static int gather_args(app_proc_t* p, const sysspec_t* sp, const sysframe_t* r, uint64_t* a) {
+static int gather_args(app_proc_t* p, const sysspec_t* sp, const sysframe_t* r, uint64_t* a, int later) {
     a[0] = r->rdi; a[1] = r->rsi; a[2] = r->rdx; a[3] = r->rcx; a[4] = r->r8; a[5] = r->r9;
     for (int i = 6; i < SYS_ARGS; i++) a[i] = 0;
     uint32_t nargs = (uint32_t)strlen(sp->args);
@@ -5817,9 +6149,9 @@ static int gather_args(app_proc_t* p, const sysspec_t* sp, const sysframe_t* r, 
         /* above the return address of the app's call */
         const uint64_t* st = (const uint64_t*)(uintptr_t)(r->rsp + 8);
         if (!own(p, st, (nargs - 6) * 8)) return 0;
-        for (uint32_t i = 6; i < nargs; i++) a[i] = st[i - 6];
+        if (!user_get(p, &a[6], (uintptr_t)st, (nargs - 6) * 8)) return 0;
     }
-    return args_ok(p, sp, a);
+    return args_ok(p, sp, a, later);
 }
 
 #define API_SLOT(f) (__builtin_offsetof(banana_api_t, f) / sizeof(void*))
@@ -5862,7 +6194,24 @@ static int web_syscall_allowed(uint64_t slot) {
 typedef struct { int n; uint64_t va[HERE_MAX]; uint32_t len[HERE_MAX]; uint8_t* k[HERE_MAX]; } here_buf_t;
 static uint8_t g_here_buf[SMP_MAX_CPUS][HERE_BUF] __attribute__((aligned(64)));
 
-static int here_typed(char c) { return c == 'I' || c == 'L' || c == 'o' || c == 'b' || c == 'B'; }
+static int here_typed(char c) { return c == 'I' || c == 'L' || c == 'o' || c == 'b' || c == 'B' || c == 'C'; }
+
+/* n bytes of the program's at va into k (NULL: only looked at - are they
+ * there, and with wr may they be written?), now: 0, or -1 when that has to
+ * wait. Its older heap is always there (kernel/umem.c): only looked at whose
+ * it is */
+static int now_in(app_proc_t* p, uint64_t va, void* k, uint32_t n, int wr) {
+    if (in_uvm(va)) return uvm_copy_in_now(p->us, (uintptr_t)va, k, n, wr);
+    if (!umem_owns(p->mem, (const void*)(uintptr_t)va, n)) return -1;
+    if (k) user_copy(k, (const void*)(uintptr_t)va, n);
+    return 0;
+}
+static int now_out(app_proc_t* p, uint64_t va, const void* k, uint32_t n) {
+    if (in_uvm(va)) return uvm_copy_out_now(p->us, (uintptr_t)va, k, n);
+    if (!umem_owns(p->mem, (const void*)(uintptr_t)va, n)) return -1;
+    user_copy((void*)(uintptr_t)va, k, n);
+    return 0;
+}
 
 /* a string argument (a path) in the mapped region - the app's image, a
  * thread's stack: copied into this core's string buffer k, a page at a
@@ -5878,7 +6227,7 @@ static char* here_str(app_proc_t* p, int c, int k, uint64_t va) {
     while (got < FS_PATH_LEN) {
         uint32_t n = 4096u - (uint32_t)((va + got) & 4095u);
         if (n > FS_PATH_LEN - got) n = FS_PATH_LEN - got;
-        if (uvm_copy_in_now(p->us, (uintptr_t)(va + got), d + got, n, 0) != 0) return NULL;
+        if (now_in(p, va + got, d + got, n, 0) != 0) return NULL;
         for (uint32_t i = got; i < got + n; i++) if (!d[i]) return d;
         got += n;
     }
@@ -5891,18 +6240,18 @@ static int here_in(app_proc_t* p, const sysspec_t* sp, uint64_t* a, here_buf_t* 
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
     for (int i = 0; sp->args[i] && i < SYS_ARGS; i++) {
-        if (!a[i] || !in_uvm(a[i]) || !here_typed(sp->args[i])) continue;
+        if (!a[i] || !here_typed(sp->args[i])) continue;
         uint64_t n;
         switch (sp->args[i]) {
         case 'b': n = (int32_t)a[i + 1] > 0 ? (uint64_t)(int32_t)a[i + 1] : 1; break;
-        case 'B': n = a[i + 1] ? a[i + 1] : 1; break;
+        case 'B': case 'C': n = a[i + 1] ? a[i + 1] : 1; break;
         case 'I': n = 4; break;
         case 'L': n = 8; break;
         default:  n = sp->osize; break;
         }
         if (hb->n == HERE_MAX || n > HERE_BUF - off) return 0;
         uint8_t* k = g_here_buf[c] + off;
-        if (uvm_copy_in_now(p->us, (uintptr_t)a[i], k, (uint32_t)n, 1) != 0) return 0;
+        if (now_in(p, a[i], k, (uint32_t)n, 1) != 0) return 0;
         hb->va[hb->n] = a[i]; hb->len[hb->n] = (uint32_t)n; hb->k[hb->n] = k; hb->n++;
         a[i] = (uint64_t)(uintptr_t)k;
         off += ((uint32_t)n + 15u) & ~15u;
@@ -5924,14 +6273,14 @@ static __attribute__((noinline)) int here_out_wait(app_proc_t* p, here_buf_t* hb
 }
 static int here_out(app_proc_t* p, here_buf_t* hb) {
     for (int i = 0; i < hb->n; i++)
-        if (uvm_copy_out_now(p->us, (uintptr_t)hb->va[i], hb->k[i], hb->len[i]) != 0) return here_out_wait(p, hb, i);
+        if (now_out(p, hb->va[i], hb->k[i], hb->len[i]) != 0) return here_out_wait(p, hb, i);
     return 1;
 }
 /* ... and what is in core c's pipe buffer (pipe_here) */
 static uint8_t* g_pipe_buf[SMP_MAX_CPUS];
 static int pipe_out(app_proc_t* p, int c, uintptr_t to, uint32_t n) {
     uint8_t* k = g_pipe_buf[c];
-    if (uvm_copy_out_now(p->us, to, k, n) == 0) return 1;
+    if (now_out(p, to, k, n) == 0) return 1;
     g_pipe_buf[c] = NULL;                                  /* (the next one makes another) */
     int ok = user_put(p, to, k, n);
     kfree(k);
@@ -5964,7 +6313,7 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         volatile int* w = in_uvm(a[0]) ? uvm_int_now(p->us, (uintptr_t)a[0], &shared) : (volatile int*)(uintptr_t)a[0];
         if (!w) return 0;
         /* the value changed already: nothing to wait for */
-        if (*w != (int)a[1]) { r->rax = 0; return 1; }
+        if (word_now(w) != (int)a[1]) { r->rax = 0; return 1; }
         if (to > 0 && left == 0) { r->rax = 1; return 1; }
         /* it sleeps here, on this core (a signal for it: the boot core
          * delivers that first) */
@@ -5989,8 +6338,8 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
  * anything changed. The
  * pipe has its own lock, shared by its two ends (kernel/kfile.c); the descriptor is taken under the
  * process's fd_lock, so a close by another thread cannot free it under us.
- * Memory in the mapped region goes through this core's buffer, by the page
- * tables (it may be swapped out: then home too). */
+ * The program's memory goes through this core's buffer, by the page tables
+ * (it may be swapped out: then home too). */
 #define PIPE_HERE (16u << 10)
 typedef struct { uint64_t n[2]; } __attribute__((aligned(64))) here_n_t;   /* (a core's own cache line) */
 static here_n_t g_pipe_here[SMP_MAX_CPUS];   /* reads, writes done here */
@@ -6030,68 +6379,53 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr, int sock, int now) {
     int done = 0;
     long rc = 0;
     uint32_t n = (uint32_t)len;
-    int mapped = in_uvm(buf);
     if (f->type == KF_DEV || f->type == KF_MEM) {
         /* a device's, a /proc text's: as a_read / fd_write do it (the
          * app's buffer looked at first: what is taken must reach it) */
         if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
-        if (!mapped && !own(p, (const void*)buf, n)) goto out;
-        if (mapped && !wr && uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;   /* (a write: nothing of it is read) */
+        if (wr ? !own(p, (const void*)buf, n) : now_in(p, buf, NULL, n, 1) != 0) goto out;     /* (a write: nothing of it is read) */
         if (wr) rc = f->dev == KF_DEV_FULL ? -28 : (long)n;
         else if (f->type == KF_DEV && f->dev == KF_DEV_NULL) rc = 0;
         else if (f->type == KF_DEV) {
-            if (mapped) {
-                if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
-                if (!g_pipe_buf[c]) goto out;
-                memset(g_pipe_buf[c], 0, n);
-                rc = pipe_out(p, c, buf, n) ? (long)n : -14;
-            } else { memset((void*)buf, 0, n); rc = (long)n; }
+            if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+            if (!g_pipe_buf[c]) goto out;
+            memset(g_pipe_buf[c], 0, n);
+            rc = pipe_out(p, c, buf, n) ? (long)n : -14;
         } else {
             uint32_t at = mem_claim(f, &n);
             rc = (long)n;
-            if (!mapped) memcpy((void*)buf, f->mem + at, n);
-            else if (n && !user_put(p, buf, f->mem + at, n)) rc = -14;
+            if (n && !user_put(p, buf, f->mem + at, n)) rc = -14;
         }
         done = 1;
         goto out;
     }
     if (f->type == KF_SOCK) {
         /* a socket: what finishes now (kernel/usock.c), else home */
-        uint8_t* k = (uint8_t*)buf;
-        if (!mapped && !own(p, (const void*)buf, n)) goto out;
-        if (mapped) {
-            if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
-            if (!g_pipe_buf[c]) goto out;
-            k = g_pipe_buf[c];
-            if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
-        }
+        if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+        uint8_t* k = g_pipe_buf[c];
+        if (!k || (wr ? now_in(p, buf, k, n, 0) : now_in(p, buf, NULL, n, 1)) != 0) goto out;
         rc = wr ? usock_send_now(f->sock, k, n, usock_nonblock(f->sock) || (f->flags & KF_NONBLOCK)) : usock_recv_now(f->sock, k, n);
         if (rc < 0) goto out;
-        if (!wr && mapped && rc > 0 && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
+        if (!wr && rc > 0 && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
         g_sock_here[c].n[wr]++;
         done = 1;
         goto out;
     }
     if (!(f->flags & (wr ? KF_WRITE : KF_READ))) goto out;
-    if (!mapped && !own(p, (const void*)buf, n)) goto out;
     for (;;) {
         c = cpu_id();                                /* (after a sleep: maybe another core) */
         if (c <= 0 || c >= SMP_MAX_CPUS) goto out;
         uint32_t gen = kpipe_generation();
-        uint8_t* k = (uint8_t*)buf;
-        if (mapped) {
-            if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
-            if (!g_pipe_buf[c]) goto out;
-            k = g_pipe_buf[c];
-            /* (a read: every page there and writable first - what is taken
-             * from the pipe must reach the app) */
-            if (wr ? uvm_copy_in_now(p->us, buf, k, n, 0) != 0 : uvm_copy_in_now(p->us, buf, NULL, n, 1) != 0) goto out;
-        }
+        if (!g_pipe_buf[c]) g_pipe_buf[c] = (uint8_t*)kmalloc(PIPE_HERE);
+        uint8_t* k = g_pipe_buf[c];
+        /* (a read: every page there and writable first - what is taken
+         * from the pipe must reach the app) */
+        if (!k || (wr ? now_in(p, buf, k, n, 0) : now_in(p, buf, NULL, n, 1)) != 0) goto out;
         if (wr) rc = kpipe_write_all_now(f, k, n);
         else {
             rc = kpipe_read_now(f, k, n);
             if (rc == -1000) goto out;                  /* (descriptors come with it: the boot core's) */
-            if (rc > 0 && mapped && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
+            if (rc > 0 && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
         }
         if (rc != -11 || now || (f->flags & KF_NONBLOCK)) {
             if (rc == -32 || (rc < 0 && rc != -11 && wr)) goto out;     /* (SIGPIPE and the like: home) */
@@ -6129,11 +6463,11 @@ static int syscall_here(sysframe_t* r) {
     /* App memory in its mmap region (thread stacks, big mallocs) may be in
      * the swap area on the disk, and a fault may not happen here (interrupts
      * off). Numbers: never looked at (the vm_* calls' addresses, tls_set's, wake's and
-     * wait's). Typed pointers (I L o b B): through this core's buffer,
-     * copied in and out by the tables (here_in / here_out). Anything else
-     * there - strings, pointers a call checks itself - goes to the boot
+     * wait's). Strings and typed pointers (I L o b B C): through this core's
+     * buffers, copied in and out by the tables (here_str, here_in / here_out).
+     * Anything else there - pointers a call checks itself - goes to the boot
      * core, where a fault may wait. Checked before the arguments are read
-     * (that reads strings, the stack) */
+     * (that reads the stack) */
     const char* sp = g_spec[slot].args;
     int numbers = slot == API_SLOT(vm_map) || slot == API_SLOT(vm_unmap) || slot == API_SLOT(vm_protect) ||
                   slot == API_SLOT(wake) || slot == API_SLOT(wait) || slot == API_SLOT(tls_set) ||
@@ -6144,20 +6478,21 @@ static int syscall_here(sysframe_t* r) {
     char* str[6] = { 0 };
     int nstr = 0;
     for (uint32_t i = 0; i < nargs && i < 6; i++) {
-        if (in_uvm(reg[i]) && sp[i] == 's') {
+        if (reg[i] && sp[i] == 's') {
             if (!(str[i] = here_str(p, cpu_id(), nstr++, reg[i]))) return 0;
             continue;
         }
-        if (in_uvm(reg[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
+        if (in_uvm(reg[i]) && !here_typed(sp[i]) && !(numbers && (sp[i] == 'i' || sp[i] == 'W'))) return 0;
     }
     /* the copied strings: not checked again (no app memory is read for them) */
     sysframe_t rr = *r;
     uint64_t* rp[6] = { &rr.rdi, &rr.rsi, &rr.rdx, &rr.rcx, &rr.r8, &rr.r9 };
     for (int i = 0; i < 6; i++) if (str[i]) *rp[i] = 0;
-    if (!gather_args(p, &g_spec[slot], &rr, a)) return 0;
+    if (!gather_args(p, &g_spec[slot], &rr, a, 0)) return 0;
     for (int i = 0; i < 6; i++) if (str[i]) a[i] = (uint64_t)(uintptr_t)str[i];
     for (uint32_t i = 6; i < nargs && i < SYS_ARGS; i++)
-        if (in_uvm(a[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
+        if (a[i] && sp[i] == 's') { if (!(a[i] = (uint64_t)(uintptr_t)here_str(p, cpu_id(), nstr++, a[i]))) return 0; }
+        else if (in_uvm(a[i]) && !here_typed(sp[i]) && !(numbers && sp[i] == 'i')) return 0;
     if (g_local[slot] == LOCAL_WAIT) return wait_here(p, r, a);
     if ((slot == API_SLOT(vm_unmap) || (slot == API_SLOT(vm_map) && (a[3] & UVM_FIXED))) && kshm_tracked_at(p->us, (uintptr_t)a[0], a[1])) return 0;
     here_buf_t hb;
@@ -6306,8 +6641,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         uintptr_t fds = (uintptr_t)a[0];
         int flags = (int)a[1];
         if (!fds || (flags & ~(L_O_NONBLOCK | L_O_CLOEXEC))) return 0;
-        int mapped = in_uvm(fds);
-        if (mapped ? uvm_copy_in_now(p->us, fds, NULL, 2 * sizeof(int), 1) != 0 : !own(p, (const void*)fds, 2 * sizeof(int))) return 0;
+        if (now_in(p, fds, NULL, 2 * sizeof(int), 1) != 0) return 0;
         kfile_t* rd, * wr;
         if (kfile_pipe(&rd, &wr, flags & L_O_NONBLOCK ? KF_NONBLOCK : 0) != 0) return 0;
         int v[2];
@@ -6316,8 +6650,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         v[1] = fd_install(p, wr, 0, flags & L_O_CLOEXEC);
         if (v[1] < 0) { fd_close(p, v[0]); r->rax = (uint64_t)(int64_t)v[1]; return 1; }
         r->rax = 0;
-        if (!mapped) memcpy((void*)fds, v, sizeof(v));
-        else if (!user_put(p, fds, v, sizeof(v))) {
+        if (!user_put(p, fds, v, sizeof(v))) {
             fd_close(p, v[0]);
             fd_close(p, v[1]);
             r->rax = (uint64_t)-14;
@@ -6663,6 +6996,7 @@ void app_syscall(sysframe_t* r) {
         sc_count(here, SC_HOME, r->rax);
         task_ap_go_home();
     } else sc_count(0, SC_BOOT, r->rax);
+    uint32_t tick = timer_ms();
     __asm__ volatile("sti");
     app_proc_t* p = cur();
     uint64_t slot = r->rax;
@@ -6708,25 +7042,42 @@ void app_syscall(sysframe_t* r) {
     uint64_t offload_at = SYSCALL_OFFLOAD_NS;
     uint64_t ran_user = mine ? sys_stamp(&offload_at) - g_sysexit_at[me] : 0;
     uint64_t a[SYS_ARGS];
-    if (!gather_args(p, &g_spec[slot], r, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
+    if (!gather_args(p, &g_spec[slot], r, a, 1)) bad_call(p, slot, "it passed memory that is not its own to the system");
     if(p->web_restricted && slot==API_SLOT(localtime) &&
        !user_writable(p,(uintptr_t)a[0],sizeof(banana_time_t))){
         r->rax=(uint64_t)-1;
         __asm__ volatile("cli");
         return;
     }
+    /* what they point at, copied ("the pointers of a call") */
+    callmem_t cm;
+    cm.n = 0;
+    cm.used = 0;
+    if (mine) g_callmem[me] = &cm;
+    int open = g_open[slot], in = call_in(p, &g_spec[slot], a, &open);
+    if (!in) bad_call(p, slot, "it passed memory that is not its own to the system");
     sysfn_t fn = (sysfn_t)((void* const*)&g_api)[slot];
     if (mine) { g_insys[me] = (uint16_t)(slot + 1); g_lastip[me] = r->rip; }     /* (ps: what it is in, where) */
     /* an older program run by another user: /home/banana in its paths is that user's home */
-    char* moved[SYS_ARGS];
-    int nmoved = p->modern ? 0 : home_redirect(p, &g_spec[slot], a, moved);
+    if (!p->modern && !open) home_redirect(p, &g_spec[slot], a);
     /* the call has the app's rights: its files, its user's (fs/fs.c) */
     const fs_cred_t* oc = fs_cred_swap(&p->cred);
-    r->rax = fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+    if (in < 0) r->rax = (uint64_t)(int64_t)in;
+    else {
+        uintptr_t w = open ? user_open() : 0;
+        r->rax = fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+        if (open) user_close(w);
+        if (cm.n && !call_out(p, &cm)) r->rax = (uint64_t)-14;     /* EFAULT */
+    }
+    callmem_drop();
     fs_cred_swap(oc);
-    for (int k = 0; k < nmoved; k++) kfree(moved[k]);
     if (mine) g_insys[me] = 0;
     sig_check(p, r, cut_short(p, slot, r, fd0), slot);     /* signals sent to it go to their handlers now */
+    /* The timer came during the call: it lets another task run only where it
+     * finds app code (app_preempt), so a thread that does little but call -
+     * looks at the clock until something changes - kept the others waiting
+     * for the next one, or the one after */
+    if (timer_ms() != tick) task_maybe_yield();
     /* Back to a free core now if it ran app code for a while before this
      * call: the timer only moves app code it catches in user mode (app_preempt),
      * and a thread that makes many calls is mostly caught in the kernel - it
@@ -6918,7 +7269,7 @@ void app_syscall(sysframe_t* r) {
         a[i] = w[k++];
         if ((wide >> i) & 1) a[i] |= (uint64_t)w[k++] << 32;
     }
-    if (!args_ok(p, sp, a)) bad_call(p, slot, "it passed memory that is not its own to the system");
+    if (!args_ok(p, sp, a, 0)) bad_call(p, slot, "it passed memory that is not its own to the system");
     const fs_cred_t* oc = fs_cred_swap(&p->cred);   /* the call has the app's rights */
     uint64_t v = ((sysfn_t)f)(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
     fs_cred_swap(oc);
@@ -7262,34 +7613,67 @@ static int a_proc_fork(void) {
 }
 
 #ifdef __x86_64__
-/* a NULL-ended array of strings from the app (argv, envp) into kernel memory:
- * *out (one block: the pointers then the strings), *n; 0 or -errno */
-static int copy_strv(char* const* v, char*** out, int* n) {
+/* n bytes of the calling program's at `from`, or fewer: up to the end of
+ * from's page. How many; 0: it has none there */
+static uint32_t get_some(app_proc_t* p, void* to, uintptr_t from, uint32_t n) {
+    uint32_t left = 4096u - (uint32_t)(from & 4095u);
+    if (n > left) n = left;
+    return own(p, (const void*)from, n) && user_get(p, to, from, n) ? n : 0;
+}
+/* an array of strings from the app (argv, envp) into kernel memory - of
+ * `most`, all there, or (-1) ended by a NULL: *out (one block: the pointers
+ * then the strings), *n; 0 or -errno. It is read once: another thread of the
+ * program's may be changing it */
+#define STRV_BYTES (2u << 20)
+static int copy_strv(char* const* v, int most, char*** out, int* n) {
+    app_proc_t* p = cur();
     *out = NULL;
     *n = 0;
-    int count = 0;
-    uint64_t bytes = 0;
-    for (; v; count++) {
-        if (count > 65536 || !uok(&v[count], sizeof(char*))) return -14;
-        const char* s = v[count];
-        if (!s) break;
-        if (!ustr(s)) return -14;
-        bytes += strlen(s) + 1;
-        if (bytes > (2u << 20)) return -7;              /* E2BIG */
+    uint32_t cap = 4096, len = 0;                       /* the strings, their places from the block's start */
+    char* text = (char*)kmalloc(cap);
+    uint32_t room = 64, count = 0;
+    uint32_t* at = (uint32_t*)kmalloc(room * sizeof(uint32_t));
+    int rc = text && at ? 0 : -12;
+    while (!rc && v && (most < 0 || (int)count < most)) {
+        uintptr_t s = 0;
+        if (count > 65536 || !own(p, &v[count], sizeof(char*)) || !user_get(p, &s, (uintptr_t)&v[count], sizeof(s))) { rc = -14; break; }
+        if (!s) { if (most >= 0) rc = -14; break; }
+        if (count == room) {
+            uint32_t* na = (uint32_t*)krealloc(at, 2 * room * sizeof(uint32_t));
+            if (!na) { rc = -12; break; }
+            at = na;
+            room *= 2;
+        }
+        at[count] = len;
+        for (;;) {                                      /* (a page's part of it at a time) */
+            if (len == cap) {
+                char* nt = cap >= STRV_BYTES ? NULL : (char*)krealloc(text, cap * 2);
+                if (!nt) { rc = cap >= STRV_BYTES ? -7 : -12; break; }       /* E2BIG */
+                text = nt;
+                cap *= 2;
+            }
+            uint32_t got = get_some(p, text + len, s, cap - len);
+            if (!got) { rc = -14; break; }
+            uint32_t l = text_len(text + len, got);
+            len += l;
+            s += l;
+            if (l < got) { len++; break; }              /* (its end) */
+        }
+        if (!rc) count++;
     }
-    char** blk = (char**)kmalloc((size_t)(count + 1) * sizeof(char*) + (size_t)bytes + 1);
-    if (!blk) return -12;
-    char* s = (char*)(blk + count + 1);
-    for (int i = 0; i < count; i++) {
-        size_t l = strlen(v[i]) + 1;
-        memcpy(s, v[i], l);
-        blk[i] = s;
-        s += l;
+    size_t head = (size_t)(count + 1) * sizeof(char*);
+    char** blk = rc ? NULL : (char**)kmalloc(head + len + 1);
+    if (!rc && !blk) rc = -12;
+    if (!rc) {
+        memcpy((char*)blk + head, text, len);
+        for (uint32_t i = 0; i < count; i++) blk[i] = (char*)blk + head + at[i];
+        blk[count] = NULL;
+        *out = blk;
+        *n = (int)count;
     }
-    blk[count] = NULL;
-    *out = blk;
-    *n = count;
-    return 0;
+    kfree(text);
+    kfree(at);
+    return rc;
 }
 #endif
 
@@ -7391,8 +7775,8 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     if (cur_thread(p)) return -38;                      /* (from its main thread only, for now) */
     char** kargv = NULL;
     char** kenv = NULL;
-    int argc = 0, envc = 0, rc = copy_strv(argv, &kargv, &argc);
-    if (!rc) rc = copy_strv(envp, &kenv, &envc);
+    int argc = 0, envc = 0, rc = copy_strv(argv, -1, &kargv, &argc);
+    if (!rc) rc = copy_strv(envp, -1, &kenv, &envc);
     char file[FS_PATH_LEN];
     kstrlcpy(file, path, sizeof(file));
     /* #!: the interpreter runs, given the script (up to 4 levels) */
@@ -7754,14 +8138,19 @@ static long ptm_write(app_proc_t* p, kfile_t* f, const void* buf, unsigned long 
 static long dev_read(kfile_t* f, void* buf, unsigned long len) {
     switch (f->dev) {
     case KF_DEV_NULL: return 0;
-    case KF_DEV_ZERO: case KF_DEV_FULL: memset(buf, 0, len); return (long)len;
+    case KF_DEV_ZERO: case KF_DEV_FULL: {
+        uintptr_t w = user_open();
+        memset(buf, 0, len);
+        user_close(w);
+        return (long)len;
+    }
     case KF_DEV_RANDOM:
         /* (a piece at a time: the generator's lock is not held over the program's memory, kernel/ubuf.h) */
         for (unsigned long at = 0; at < len; ) {
             uint8_t k[512];
             uint32_t m = len - at < sizeof(k) ? (uint32_t)(len - at) : (uint32_t)sizeof(k);
             random_bytes(k, m);
-            memcpy((uint8_t*)buf + at, k, m);
+            user_copy((uint8_t*)buf + at, k, m);
             at += m;
             if (!(at & 0xFFFFF)) breathe(cur(), 0);
         }
@@ -7959,17 +8348,10 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
  * is at it (10 otherwise), as the console's loop does without a desktop */
 static long screen_io(app_proc_t* p, unsigned long req, void* arg) {
     if (!SD_IS(req)) return -25;
-    if (!uok(arg, SD_SIZE(req))) return -14;
+    /* (a copy: another thread of the program's cannot change it once it was checked) */
+    if (!(arg = call_copy(arg, SD_SIZE(req)))) return -14;
     if (req != SD_LOOK) {
-        /* a copy: another thread of the program's cannot change it once it was checked */
-        uint8_t few[256];
-        size_t n = SD_SIZE(req);
-        void* k = n <= sizeof(few) ? (void*)few : kmalloc(n);
-        if (!k) return -12;
-        memcpy(k, arg, n);
-        long rc = screendev_request(req, k);
-        memcpy(arg, k, n);
-        if (k != (void*)few) kfree(k);
+        long rc = screendev_request(req, arg);
         breathe(p, 0);
         return rc;
     }
@@ -7993,7 +8375,7 @@ static long web_ioctl(app_proc_t* p, int dev, unsigned long req, void* arg) {
     union { uint64_t room[40]; wd_work_t work; wd_stop_t stop; } k;
     size_t n = WD_SIZE(req);
     if (!WD_IS(req) || n > sizeof(k)) return -25;
-    if (!app_user_rw(arg, n)) return -14;
+    if (!(arg = call_copy(arg, n))) return -14;
     memcpy(&k, arg, n);
     uint32_t limit = req == WD_WORK ? k.work.wait_ms : req == WD_STOP ? k.stop.wait_ms : 0;
     int worker = req == WD_WORK ? k.work.worker : req == WD_STOP ? k.stop.worker : -1;
@@ -8013,7 +8395,7 @@ static long web_ioctl(app_proc_t* p, int dev, unsigned long req, void* arg) {
         task_sleep_if(seq, was, 20);
         breathe(p, 0);
     }
-    if (app_user_rw(arg, n)) memcpy(arg, &k, n);
+    memcpy(arg, &k, n);
     breathe(p, 0);
     return rc;
 }
@@ -8035,7 +8417,7 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
 #endif
     if (f->type == KF_CONS) {                            /* the console: a terminal with fixed modes */
         if (req == L_TIOCGWINSZ) {
-            if (!uok(arg, sizeof(pty_winsize_t))) return -14;
+            if (!(arg = call_copy(arg, sizeof(pty_winsize_t)))) return -14;
             int c = 80, r = 25;
             a_term_size(&c, &r);
             pty_winsize_t* w = (pty_winsize_t*)arg;
@@ -8047,7 +8429,7 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
          * end. One of the desktop's or of init's has nobody typing */
         if (p->has_term || !p->own_task) switch (req) {
         case L_TCGETS: {
-            if (!uok(arg, sizeof(pty_termios_t))) return -14;
+            if (!(arg = call_copy(arg, sizeof(pty_termios_t)))) return -14;
             pty_termios_t tio;
             pty_default_termios(&tio);
             memcpy(arg, &tio, sizeof(tio));
@@ -8055,7 +8437,7 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
         }
         case L_TCSETS: case L_TCSETSW: case L_TCSETSF: return uok(arg, sizeof(pty_termios_t)) ? 0 : -14;
         case L_TIOCGPGRP:
-            if (!uok(arg, sizeof(int))) return -14;
+            if (!(arg = call_copy(arg, sizeof(int)))) return -14;
             *(int*)arg = p->pgid;
             return 0;
         case L_TIOCSPGRP: return 0;
@@ -8067,14 +8449,14 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     int master = f->type == KF_PTM;
     switch (req) {
     case L_TCGETS: {
-        if (!uok(arg, sizeof(pty_termios_t))) return -14;
+        if (!(arg = call_copy(arg, sizeof(pty_termios_t)))) return -14;
         pty_termios_t now;                               /* (not arg: the program's memory, kernel/ubuf.h) */
         pty_get_termios(t, &now);
         memcpy(arg, &now, sizeof(now));
         return 0;
     }
     case L_TCSETS: case L_TCSETSW: case L_TCSETSF: {
-        if (!uok(arg, sizeof(pty_termios_t))) return -14;
+        if (!(arg = call_copy(arg, sizeof(pty_termios_t)))) return -14;
         int r = master ? 0 : bg_check(p, t, 22);
         if (r) return r;
         pty_termios_t tio;
@@ -8083,11 +8465,11 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
         return 0;
     }
     case L_TIOCGWINSZ:
-        if (!uok(arg, sizeof(pty_winsize_t))) return -14;
+        if (!(arg = call_copy(arg, sizeof(pty_winsize_t)))) return -14;
         pty_get_winsize(t, (pty_winsize_t*)arg);
         return 0;
     case L_TIOCSWINSZ: {
-        if (!uok(arg, sizeof(pty_winsize_t))) return -14;
+        if (!(arg = call_copy(arg, sizeof(pty_winsize_t)))) return -14;
         pty_winsize_t ws;
         memcpy(&ws, arg, sizeof(ws));
         pty_set_winsize(t, &ws);
@@ -8095,7 +8477,7 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
         return 0;
     }
     case L_FIONREAD: case L_TIOCOUTQ:
-        if (!uok(arg, sizeof(int))) return -14;
+        if (!(arg = call_copy(arg, sizeof(int)))) return -14;
         *(int*)arg = req == L_FIONREAD ? pty_nread(t, master) : 0;
         return 0;
     case L_TCFLSH:
@@ -8106,12 +8488,12 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
         return 0;
     case L_TIOCGPTN:
         if (!master) return -25;
-        if (!uok(arg, sizeof(int))) return -14;
+        if (!(arg = call_copy(arg, sizeof(int)))) return -14;
         *(int*)arg = pty_index(t);
         return 0;
     case L_TIOCSPTLCK:
         if (!master) return -25;
-        if (!uok(arg, sizeof(int))) return -14;
+        if (!(arg = call_copy(arg, sizeof(int)))) return -14;
         pty_set_locked(t, *(int*)arg != 0);
         return 0;
     case L_TIOCSCTTY:                                    /* a session leader takes it */
@@ -8136,12 +8518,12 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
         }
         return 0;
     case L_TIOCGPGRP: case L_TIOCGSID:
-        if (!uok(arg, sizeof(int))) return -14;
+        if (!(arg = call_copy(arg, sizeof(int)))) return -14;
         if (!master && p->ctty != t) return -25;
         *(int*)arg = req == L_TIOCGPGRP ? pty_fg(t) : pty_session(t);
         return req == L_TIOCGSID && !pty_session(t) ? -25 : 0;
     case L_TIOCSPGRP: {
-        if (!uok(arg, sizeof(int))) return -14;
+        if (!(arg = call_copy(arg, sizeof(int)))) return -14;
         if (p->ctty != t || pty_session(t) != p->sid) return -25;
         int pg = *(int*)arg, ok = 0;
         if (pg <= 0) return -22;

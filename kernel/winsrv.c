@@ -10,6 +10,7 @@
 #include "mouse_capture.h"
 #include "theme.h"
 #include "timer.h"
+#include "uaccess.h"
 
 #define EVQ      64
 #define DROP_MAX 64
@@ -233,7 +234,9 @@ static int open_win(int owner, const char* title, int w, int h, int app, int pop
     uint32_t* shown = (uint32_t*)kmalloc(n * 4);
     if (!px || !shown) { if (px) px_free(app, owner, px); kfree(shown); return -1; }
     uint32_t bg = popup ? BANANA_CLEAR : TC(0xFFFFFF);        /* (a popup: nothing shown until it draws) */
+    uintptr_t open = user_open();
     memset32(px, bg, n);
+    user_close(open);
     memset32(shown, bg, n);
     win_t* a = &g_win[id];
     uintptr_t f = lock();
@@ -280,7 +283,7 @@ void appwin_update(int id, int owner) {
     uintptr_t f = lock();
     win_t* w = get(id, owner);
     if (w) {
-        if (w->shown) memcpy(w->shown, w->px, (size_t)w->i.cw * (size_t)w->i.ch * 4);
+        if (w->shown) user_copy(w->shown, w->px, (size_t)w->i.cw * (size_t)w->i.ch * 4);
         w->i.gen++;                 /* (its pixels only: not a `change`) */
     }
     unlock(f);
@@ -298,10 +301,10 @@ static void apply_resize(win_t* w) {
     uint32_t* np = px_alloc(i->app_mem, i->owner, n * 4);
     uint32_t* ns = (uint32_t*)kmalloc(n * 4);
     if (!np || !ns) { if (np) px_free(i->app_mem, i->owner, np); kfree(ns); return; }   /* no memory: stays as it is */
-    memset32(np, TC(0xFFFFFF), n);
+    memset32(ns, TC(0xFFFFFF), n);
     int cw = i->cw < i->pw ? i->cw : i->pw, ch = i->ch < i->ph ? i->ch : i->ph;
-    for (int y = 0; y < ch; y++) memcpy(np + (size_t)y * (size_t)i->pw, w->shown + (size_t)y * (size_t)i->cw, (size_t)cw * 4);
-    memcpy(ns, np, n * 4);
+    for (int y = 0; y < ch; y++) memcpy(ns + (size_t)y * (size_t)i->pw, w->shown + (size_t)y * (size_t)i->cw, (size_t)cw * 4);
+    user_copy(np, ns, n * 4);
     uintptr_t f = lock();
     uint32_t* op = w->px;
     uint32_t* os = w->shown;

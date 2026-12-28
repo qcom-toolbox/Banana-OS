@@ -149,7 +149,8 @@ static __attribute__((unused)) void build_cmdline(char* out, int entry, const ch
     out[0] = 0;
     c_strcat(out, "medium=");
     c_strcat(out, medium);
-    if (entry == 1) c_strcat(out, " nosmp");
+    /* (the entry for a machine that does not start as it should: the plainest) */
+    if (entry == 1) c_strcat(out, " nosmp nosmep nosmap");
     if (entry == 3 || entry == 4) c_strcat(out, " verbose");
 }
 

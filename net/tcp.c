@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "tcp.h"
+#include "uaccess.h"
 #include "../kernel/kfile.h"
 #include "kstring.h"
 #include "kheap.h"
@@ -1050,7 +1051,7 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
                 c->sb_off = 0;
             }
             uint32_t n = min_u32(space, len - done);
-            memcpy(SB(c) + c->sb_len, p + done, n);
+            user_copy(SB(c) + c->sb_len, p + done, n);
             c->sb_len += n;
             done += n;
             tcp_output(c);
@@ -1068,8 +1069,8 @@ int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms)
 static int take_rx(tcp_conn_t* c, void* buf, uint32_t max) {
             uint32_t n = min_u32(max, c->rb_len);
             uint32_t first = min_u32(n, c->rb_size - c->rb_head);
-            memcpy(buf, c->rbuf + c->rb_head, first);
-            if (n > first) memcpy((uint8_t*)buf + first, c->rbuf, n - first);
+            user_copy(buf, c->rbuf + c->rb_head, first);
+            if (n > first) user_copy((uint8_t*)buf + first, c->rbuf, n - first);
             c->rb_head = (c->rb_head + n) % c->rb_size;
             c->rb_len -= n;
             /* the window reopened noticeably: tell the sender now rather
@@ -1115,7 +1116,7 @@ int tcp_send_now(tcp_conn_t* c, const void* data, uint32_t len) {
         memmove(c->sbuf, SB(c), c->sb_len);
         c->sb_off = 0;
     }
-    memcpy(SB(c) + c->sb_len, data, len);
+    user_copy(SB(c) + c->sb_len, data, len);
     c->sb_len += len;
     tcp_output(c);
     return (int)len;
@@ -1343,8 +1344,8 @@ int tcp_peek(const tcp_conn_t* c, void* buf, uint32_t max) {
     NET_GUARD;
     uint32_t n = min_u32(max, c->rb_len);
     uint32_t first = min_u32(n, c->rb_size - c->rb_head);
-    memcpy(buf, c->rbuf + c->rb_head, first);
-    if (n > first) memcpy((uint8_t*)buf + first, c->rbuf, n - first);
+    user_copy(buf, c->rbuf + c->rb_head, first);
+    if (n > first) user_copy((uint8_t*)buf + first, c->rbuf, n - first);
     return (int)n;
 }
 

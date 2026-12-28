@@ -2,6 +2,7 @@
 /* The screen, as the desktop's program has it (screendev.h). */
 #ifdef __x86_64__
 #include "screendev.h"
+#include "uaccess.h"
 #include "acpi_sleep.h"
 #include "app.h"
 #include "audio.h"
@@ -445,7 +446,7 @@ static long do_message(sd_message_t* q) {
     q->len = 0;
     if (!m) return 0;
     if (q->cap <= m->len || !app_user_ok((void*)(uintptr_t)q->buf, q->cap)) return -14;
-    memcpy((void*)(uintptr_t)q->buf, m->text, m->len + 1);
+    user_copy((void*)(uintptr_t)q->buf, m->text, m->len + 1);
     q->len = m->len;
     q->id = m->id;
     q->wants = m->wait;
@@ -479,7 +480,9 @@ long screendev_request(unsigned long req, void* arg) {
             !app_user_ok((void*)(uintptr_t)w->px, (size_t)w->stride * (size_t)w->h * 4u)) return -14;
         sd_wallpaper_t k = *w;
         c = fs_cred_swap(NULL);        /* (the system's setting, wherever the picture is) */
+        uintptr_t open = user_open();
         wallpaper_render((uint32_t*)(uintptr_t)k.px, k.w, k.h, k.stride);
+        user_close(open);
         fs_cred_swap(c);
         return 0;
     }
@@ -495,7 +498,12 @@ long screendev_request(unsigned long req, void* arg) {
     case SD_DROP: {
         sd_drop_t* d = (sd_drop_t*)arg;
         if (d->n <= 0 || d->n > 64 || !app_user_ok((void*)(uintptr_t)d->paths, (size_t)d->n * FS_PATH_LEN)) return -14;
-        d->rc = winsrv_drop(d->id, d->serial, d->x, d->y, (const char (*)[FS_PATH_LEN])(uintptr_t)d->paths, d->n);
+        char (*k)[FS_PATH_LEN] = (char (*)[FS_PATH_LEN])kmalloc((size_t)d->n * FS_PATH_LEN);
+        if (!k) return -12;
+        user_copy(k, (const void*)(uintptr_t)d->paths, (size_t)d->n * FS_PATH_LEN);
+        for (int i = 0; i < d->n; i++) k[i][FS_PATH_LEN - 1] = 0;
+        d->rc = winsrv_drop(d->id, d->serial, d->x, d->y, (const char (*)[FS_PATH_LEN])k, d->n);
+        kfree(k);
         return 0;
     }
     case SD_ORDER: {
@@ -533,7 +541,11 @@ long screendev_request(unsigned long req, void* arg) {
     case SD_PKGS: {
         sd_pkgs_t* p = (sd_pkgs_t*)arg;
         if (p->max <= 0 || p->max > 4096 || !app_user_ok((void*)(uintptr_t)p->out, (size_t)p->max * sizeof(pkg_info_t))) return -14;
-        p->n = pkg_list((pkg_info_t*)(uintptr_t)p->out, p->max);
+        pkg_info_t* k = (pkg_info_t*)kmalloc((size_t)p->max * sizeof(pkg_info_t));
+        if (!k) return -12;
+        p->n = pkg_list(k, p->max);
+        if (p->n > 0) user_copy((void*)(uintptr_t)p->out, k, (size_t)(p->n < p->max ? p->n : p->max) * sizeof(pkg_info_t));
+        kfree(k);
         return 0;
     }
     case SD_WINDOWS: return do_windows((const sd_windows_t*)arg);

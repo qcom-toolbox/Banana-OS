@@ -17,7 +17,7 @@
 
 #define CALLS    16
 #define REQ_MAX  640
-#define LIST_MAX 2048
+#define LIST_MAX REPO_LIST_MAX
 #define TEXT_MAX 8192
 
 enum { FREE, ASKED, GIVEN, DONE };

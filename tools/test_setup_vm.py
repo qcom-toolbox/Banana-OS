@@ -131,7 +131,7 @@ if v.boot():
         v.expect('update', r'update: from the CD', r'compared \d+ MB', r'Replace the Banana OS system', r'update: wrote \d+ MB', r'It starts\s+at the next restart', 'rc-0',
                  talk=[(r'kept\. \[y/N\]', 'y')], secs=500)
         v.expect('update', r'already the same', 'rc-0', secs=300)
-    else: v.expect('update', r'no Banana OS CD or USB stick found', 'rc-1', secs=60)
+    else: v.expect('update', r'no Banana OS CD or USB stick found|no answer from the Internet', 'rc-1', secs=60)    # (since build 609 it looks there)
     v.end()
 
 v = VM('restarted', *drive(disks[1]), '-boot', 'c')      # a named pipe is a file of the disk's

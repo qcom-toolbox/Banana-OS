@@ -10,6 +10,7 @@
 
 #define P_PRESENT 0x001ull
 #define P_WRITE   0x002ull
+#define P_USER    0x004ull
 #define P_PWT     0x008ull
 #define P_PCD     0x010ull
 #define P_LARGE   0x080ull
@@ -247,6 +248,51 @@ void paging_nx_init(void) {
     klog("paging: no-execute on: code below %llx, %u MiB of data not runnable\n", code_end, pages * 2u);
 }
 
+/* ── the programs' memory, out of ring 0's reach (kernel/uaccess.h) ── */
+uint8_t g_smap;
+static uint8_t g_smep;
+
+void paging_user_init(const char* cmdline) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+    if (a >= 7) __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    else b = 0;
+    int smep = (b >> 7) & 1, smap = (b >> 20) & 1;
+    if (smep && strstr(cmdline, "nosmep")) smep = 0;
+    if (smap && strstr(cmdline, "nosmap")) smap = 0;
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 = (cr4 & ~(3ull << 20)) | (uint64_t)smep << 20 | (uint64_t)smap << 21;
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    g_smep = (uint8_t)smep;
+    if (smap) __asm__ volatile("clac" ::: "cc");
+    g_smap = (uint8_t)smap;
+    klog("paging: programs' memory: %s\n", smep && smap ? "the kernel neither runs it (SMEP) nor touches it unasked (SMAP)" :
+         smep ? "the kernel does not run it (SMEP); no SMAP" : smap ? "the kernel does not touch it unasked (SMAP); no SMEP" :
+         "no SMEP, no SMAP");
+}
+
+/* another core, as it starts: as the boot core has them */
+void paging_user_core(void) {
+    uint64_t cr4, want = (uint64_t)g_smep << 20 | (uint64_t)g_smap << 21;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    if ((cr4 & (3ull << 20)) != want) __asm__ volatile("mov %0, %%cr4" :: "r"((cr4 & ~(3ull << 20)) | want) : "memory");
+    if (g_smap) __asm__ volatile("clac" ::: "cc");
+}
+
+int paging_user_guard(void) { return (g_smep ? 1 : 0) | (g_smap ? 2 : 0); }
+
+int paging_user_page(uintptr_t addr) {
+    uint64_t e;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(e));
+    for (int shift = 39; ; shift -= 9) {
+        const uint64_t* t = (const uint64_t*)(uintptr_t)(e & ADDR_MASK);
+        e = t[(addr >> shift) & 511];
+        if (!(e & P_PRESENT) || !(e & P_USER)) return 0;
+        if (shift == 12 || (shift < 39 && (e & P_LARGE))) return 1;
+    }
+}
+
 #else
 
 /* The 32-bit kernel: paging on at boot, every address mapped to itself
@@ -287,6 +333,10 @@ uintptr_t paging_kernel_cr3(void) { return g_kernel_cr3; }
 int paging_map_ram(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
 void paging_guard_null(void) {}     /* no paging on the 32-bit kernel */
 void paging_nx_init(void) {}        /* (no PAE: no no-execute bit) */
+void paging_user_init(const char* cmdline) { (void)cmdline; }
+void paging_user_core(void) {}
+int  paging_user_guard(void) { return 0; }
+int  paging_user_page(uintptr_t addr) { (void)addr; return 0; }
 uint64_t paging_nx(void) { return 0; }
 int paging_runnable(uintptr_t addr) { (void)addr; return 1; }
 

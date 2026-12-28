@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "usock.h"
+#include "uaccess.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "timer.h"
@@ -531,22 +532,20 @@ int usock_connect(usock_t* s, const void* sa, int len) {
     return rc;
 }
 
+static long send_dgram(usock_t* s, const void* buf, uint32_t len, const void* sa, int salen);
+
 long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void* sa, int salen) {
     NET_GUARD;
     if (s->shut_wr) return -EPIPE;
     if (s->type == SOCK_DGRAM) {
-        addr_t a = s->ra;
-        if (sa) { int rc = sa_get(s, sa, salen, &a); if (rc) return rc; any_is_self(&a); }
-        else if (!s->has_peer) return s->v6 ? -EDESTADDRREQ : -ENOTCONN;
-        if (len > (a.v6 ? IP6_MAX_PAYLOAD - 8 : 1472) + (s->icmp ? 8u : 0u)) return -EMSGSIZE;
-        if (!s->udp_bound) { int rc = udp_bind_port(s, 0); if (rc) return rc; }
-        if (s->icmp) {                                /* (an echo request, and only that - as Linux) */
-            if (len < 8 || ((const uint8_t*)buf)[0] != (a.v6 ? 128 : 8) || ((const uint8_t*)buf)[1] != 0) return -EINVAL;
-            int rc = a.v6 ? icmp6_sock_send(&a.ip6, s->lport, (const uint8_t*)buf, len) : icmp_sock_send(a.ip, s->lport, (const uint8_t*)buf, len);
-            return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
-        }
-        int rc = a.v6 ? udp6_send(&a.ip6, s->lport, a.port, buf, len) : udp_send(a.ip, s->lport, a.port, buf, len);
-        return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
+        /* (a copy: what is looked at, summed and sent is the same) */
+        if (len > 65535) return -EMSGSIZE;
+        uint8_t* k = (uint8_t*)kmalloc(len + 1);
+        if (!k) return -ENOMEM;
+        user_copy(k, buf, len);
+        long rc = send_dgram(s, k, len, sa, salen);
+        kfree(k);
+        return rc;
     }
     { int rc = connected(s, s->nonblock || (flags & MSG_DONTWAIT)); if (rc) return rc; }
     if (!len) return 0;
@@ -558,6 +557,21 @@ long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void
     int rc = tcp_send(s->c, buf, len, s->sndtimeo ? s->sndtimeo : 60000);
     if (rc < 0) return rc == NET_ERR_TIMEOUT ? -EAGAIN : net_errno(rc) == -EPIPE ? -EPIPE : net_errno(rc);
     return rc;
+}
+
+static long send_dgram(usock_t* s, const void* buf, uint32_t len, const void* sa, int salen) {
+    addr_t a = s->ra;
+    if (sa) { int rc = sa_get(s, sa, salen, &a); if (rc) return rc; any_is_self(&a); }
+    else if (!s->has_peer) return s->v6 ? -EDESTADDRREQ : -ENOTCONN;
+    if (len > (a.v6 ? IP6_MAX_PAYLOAD - 8 : 1472) + (s->icmp ? 8u : 0u)) return -EMSGSIZE;
+    if (!s->udp_bound) { int rc = udp_bind_port(s, 0); if (rc) return rc; }
+    if (s->icmp) {                                /* (an echo request, and only that - as Linux) */
+        if (len < 8 || ((const uint8_t*)buf)[0] != (a.v6 ? 128 : 8) || ((const uint8_t*)buf)[1] != 0) return -EINVAL;
+        int rc = a.v6 ? icmp6_sock_send(&a.ip6, s->lport, (const uint8_t*)buf, len) : icmp_sock_send(a.ip, s->lport, (const uint8_t*)buf, len);
+        return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
+    }
+    int rc = a.v6 ? udp6_send(&a.ip6, s->lport, a.port, buf, len) : udp_send(a.ip, s->lport, a.port, buf, len);
+    return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
 }
 
 long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* salen) {
@@ -577,7 +591,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
         }
         dgram_t* d = s->qh;
         uint32_t n = d->len < len ? d->len : len, whole = d->len;
-        memcpy(buf, d->data, n);
+        user_copy(buf, d->data, n);
         int room = salen ? *salen : 0;
         sa_put(s, sa, salen, &d->from);
         /* an echo reply's TTL or hop limit: in sin_zero[0] or the flow label's first byte, for

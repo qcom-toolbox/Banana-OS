@@ -8,9 +8,14 @@
 ; stores rsp through old_sp_store (rdi), switches to new_sp (rsi) and
 ; restores the incoming task's registers - returning into it, or for a new
 ; task into task_trampoline via the frame task_create() built.
+;
+; The AC flag goes with the task (kernel/uaccess.h): a system call copying a
+; program's memory may have to wait in the middle - for a page from the
+; disk - and the task that runs meanwhile must not have that memory open.
 
 bits 64
 global task_switch
+extern g_smap
 
 section .text
 task_switch:
@@ -20,10 +25,21 @@ task_switch:
     push r13
     push r14
     push r15
+    pushfq
 
     mov [rdi], rsp
     mov rsp, rsi
 
+    pop rax
+    cmp byte [rel g_smap], 0
+    je .flags_done
+    test eax, 1 << 18
+    jz .shut
+    stac
+    jmp .flags_done
+.shut:
+    clac
+.flags_done:
     pop r15
     pop r14
     pop r13

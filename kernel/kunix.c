@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifdef __x86_64__
 #include "kunix.h"
+#include "uaccess.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
@@ -297,6 +298,14 @@ static int full(const struct kunix* t, unsigned long len) {
     return t->qn >= MSG_MANY || (t->qn && t->qbytes + len > MSG_HELD);
 }
 
+/* (a program's text: its beginning, which is all the log shows of one) */
+static void log_line(const void* buf, unsigned long len) {
+    char k[512];
+    uint32_t n = len > sizeof(k) ? (uint32_t)sizeof(k) : (uint32_t)len;
+    user_copy(k, buf, n);
+    to_log(k, n);
+}
+
 long kunix_send(kfile_t* f, const void* buf, unsigned long len, kfile_t** files, int nf, const void* sa, int salen) {
     struct kunix* u = f->ux;
     char path[KUNIX_PATH + 1];
@@ -306,11 +315,11 @@ long kunix_send(kfile_t* f, const void* buf, unsigned long len, kfile_t** files,
     if (u->type == KUNIX_SEQ || salen <= 0) sa = NULL;           /* (who it is connected to) */
     if (sa) {
         if ((n = address(sa, salen, path)) < 0) return n;
-        if (is_log(u, path)) { to_log((const char*)buf, (uint32_t)(len > 4096 ? 4096 : len)); return (long)len; }
+        if (is_log(u, path)) { log_line(buf, len); return (long)len; }
         if ((rc = path_id(path, &id)) != 0) return rc;
     }
     if (len > MSG_MOST) return -E_MSGSIZE;
-    if (!sa && u->tolog && !nf) { to_log((const char*)buf, (uint32_t)(len > 4096 ? 4096 : len)); return (long)len; }
+    if (!sa && u->tolog && !nf) { log_line(buf, len); return (long)len; }
     kumsg_t* m = (kumsg_t*)kmalloc(sizeof(*m) + len);
     if (!m) return -E_NOMEM;
     m->next = NULL;
@@ -319,7 +328,7 @@ long kunix_send(kfile_t* f, const void* buf, unsigned long len, kfile_t** files,
     m->len = (uint32_t)len;
     m->nfds = nf;
     for (int i = 0; i < nf; i++) m->fds[i] = files[i];
-    if (len) memcpy(m->data, buf, len);
+    if (len) user_copy(m->data, buf, len);
     uintptr_t fl = spin_lock_irq(&g_lock);
     struct kunix* t = sa ? bound_to(id, path, n) : by_number(u->peer);
     if (u->shut & 2) rc = -E_PIPE;
@@ -377,7 +386,7 @@ long kunix_recv(kfile_t* f, void* buf, unsigned long cap, int flags, kfile_t** f
     }
     spin_unlock_irq(&g_lock, fl);
     uint32_t take = m->len < cap ? m->len : (uint32_t)cap;
-    if (take) memcpy(buf, m->data, take);
+    if (take) user_copy(buf, m->data, take);
     if (cut) *cut = take < m->len;
     if (salen) { if (m->from) say(m->from, sa, salen); else *salen = 0; }
     long r = flags & 0x20 ? (long)m->len : (long)take;

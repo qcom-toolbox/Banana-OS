@@ -3,6 +3,7 @@
 #include "fs.h"
 #include "kheap.h"
 #include "kstring.h"
+#include "uaccess.h"
 #include "serial.h"
 #include "hmem.h"
 #include "spinlock.h"
@@ -467,7 +468,7 @@ static void* realloc_l(umem_t* m, void* p, size_t size) {
     if (size <= old && (old <= SMALL || size > old / 2)) return p;
     void* n = alloc_l(m, size);
     if (!n) return NULL;
-    memcpy(n, p, old < size ? old : size);
+    user_copy(n, p, old < size ? old : size);
     free_l(m, p);
     return n;
 }
@@ -575,8 +576,9 @@ uint32_t umem_used(umem_t* m) { return m ? m->used : 0; }
 int umem_owns(umem_t* m, const void* p, size_t n) {
     uintptr_t a = (uintptr_t)p;
     if (!m || !n) n = 1;
-    if (!m || (uint64_t)a + n > LIMIT) return 0;
-    for (uintptr_t f = a / BLOCK; f <= (uintptr_t)(((uint64_t)a + n - 1) / BLOCK); f++)
+    uint64_t end = (uint64_t)a + n;
+    if (!m || end < a || end > LIMIT) return 0;             /* (one that wraps is no small one) */
+    for (uintptr_t f = a / BLOCK; f <= (uintptr_t)((end - 1) / BLOCK); f++)
         if (!frame_get(f) || frame_get(f)->m != m) return 0;
     return 1;
 }

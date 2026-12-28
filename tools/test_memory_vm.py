@@ -128,7 +128,8 @@ try:
         m.s.sendall(b'install\r')
         m.wait(r'\[y/N\]', 60, at)
         m.s.sendall(b'y\r')
-        if not check('installs on the disk', m.wait(r'install: done', 600, at), m.text(at)): raise SystemExit
+        d = m.wait(r'install: (done|the CD / USB stick does not|the boot image no longer)', 600, at)      # (or it refuses the image)
+        if not check('installs on the disk', d and d[1] == 'done', m.text(at)): raise SystemExit
         m.end()
     m = Machine('run')
     if not check('starts from the disk', m.wait(PROMPT, 180), m.text()): raise SystemExit

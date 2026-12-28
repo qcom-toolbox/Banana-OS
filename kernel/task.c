@@ -834,12 +834,13 @@ static void task_trampoline(void) {
  * arguments, on the stack below top */
 static uintptr_t* fake_frame(uintptr_t* sp, void (*to)(void)) {
 #ifdef __x86_64__
-    /* r15 r14 r13 r12 rbx rbp, then the return addresses; the slot
-     * after `to`'s address sits at 8 mod 16, like after a call */
+    /* the flags (AC off), r15 r14 r13 r12 rbx rbp, then the return addresses;
+     * the slot after `to`'s address sits at 8 mod 16, like after a call */
     sp -= 8;
     for (int i = 0; i < 6; i++) sp[i] = 0;
     sp[6] = (uintptr_t)to;                  /* task_switch's `ret` target */
     sp[7] = (uintptr_t)task_exit_stub;      /* `to`'s own `ret` target */
+    *--sp = 2;                              /* (rflags with nothing set) */
 #else
     sp -= 6;
     for (int i = 0; i < 4; i++) sp[i] = 0;  /* edi esi ebx ebp */

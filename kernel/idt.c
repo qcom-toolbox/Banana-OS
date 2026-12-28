@@ -14,6 +14,8 @@
 #include "task.h"
 #include "timer.h"
 #include "uspace.h"
+#include "uaccess.h"
+#include "sysinfo.h"
 #include "uvm.h"
 #include "paging.h"
 
@@ -177,6 +179,72 @@ static void fatal_exception(registers_t* regs) {
     crash_fatal(&r);
 }
 
+extern char __ktext_end[];                             /* boot/linker64.ld */
+
+#ifdef __x86_64__
+/* A page fault of the kernel's own code on a program's memory it had no
+ * window open on (SMAP), or that it tried to run (SMEP): 1, a bug - said,
+ * then treated as any bad pointer in a system call; 0: something else.
+ * With "smaplog" on the kernel's command line, 2: the access is noted, once
+ * for each place, and goes on - to find what still needs a window. */
+#define TRESPASS_MAX 256
+static struct { uintptr_t ip, from; } g_trespass[TRESPASS_MAX];
+static int g_ntrespass, g_smaplog = -1;
+const char* prof_ksym(uintptr_t ip, uint32_t* off);    /* kernel/prof.c */
+
+/* one such access on purpose (selftest): 1 if the processor refused it */
+static volatile uintptr_t g_probe;
+extern char user_probe_rd[], user_probe_rd_end[], user_probe_wr[], user_probe_wr_end[];
+__attribute__((noinline, noclone)) int user_probe(uintptr_t addr, int how) {
+    int refused = 0;
+    g_probe = addr;
+    if (how == 0) __asm__ volatile("user_probe_rd: movb (%1), %%cl; user_probe_rd_end:" : "+a"(refused) : "r"(addr) : "rcx", "memory");
+    else if (how == 1) __asm__ volatile("user_probe_wr: movb $0xC3, (%1); user_probe_wr_end:" : "+a"(refused) : "r"(addr) : "memory");
+    else __asm__ volatile("call *%1" : "+a"(refused) : "r"(addr) : "memory", "cc");       /* (a ret there) */
+    g_probe = 0;
+    return refused;
+}
+
+static int user_trespass(uintptr_t addr, registers_t* regs) {
+    int run = (regs->err_code & 0x10) != 0;
+    if (!run && (!g_smap || (regs->rflags & EFLAGS_AC))) return 0;
+    if (addr - UVM_BASE >= UVM_SIZE && !((regs->err_code & 1) && paging_user_page(addr))) return 0;
+    if (g_probe == addr && (run || regs->rip == (uintptr_t)user_probe_rd || regs->rip == (uintptr_t)user_probe_wr)) {
+        if (run) { regs->rip = *(const uintptr_t*)regs->rsp; regs->rsp += 8; }
+        else regs->rip = regs->rip == (uintptr_t)user_probe_rd ? (uintptr_t)user_probe_rd_end : (uintptr_t)user_probe_wr_end;
+        regs->rax = 1;
+        return 2;
+    }
+    if (g_smaplog < 0) g_smaplog = strstr(sysinfo_get()->cmdline, "smaplog") != NULL;
+    /* who called: what looks like return addresses on the stack */
+    uint32_t off = 0;
+    char from[200];
+    int len = 0, n = 0;
+    uintptr_t first = 0;
+    from[0] = 0;
+    for (const uintptr_t* sp = (const uintptr_t*)regs->rsp; n < 5 && sp < (const uintptr_t*)regs->rsp + 160 && ((uintptr_t)sp & 0xFFFu) >= 8; sp++) {
+        const char* s = *sp >= 0x100000 && *sp < (uintptr_t)__ktext_end ? prof_ksym(*sp, &off) : NULL;
+        if (!s || !off) continue;
+        if (!first) first = *sp;
+        len += ksnprintf(from + len, sizeof(from) - (size_t)len, " < %s+%x", s, off);
+        if (len >= (int)sizeof(from) - 40) break;
+        n++;
+    }
+    int seen = 0;
+    for (int i = 0; i < g_ntrespass && i < TRESPASS_MAX; i++) if (g_trespass[i].ip == regs->rip && g_trespass[i].from == first) seen = 1;
+    if (!seen) {
+        int i = __sync_fetch_and_add(&g_ntrespass, 1);
+        if (i < TRESPASS_MAX) { g_trespass[i].ip = regs->rip; g_trespass[i].from = first; }
+        const char* s = prof_ksym(regs->rip, &off);
+        klog("kernel: %s a program's memory (%p) with no window on it: %s+%x%s%s\n", run ? "ran" : regs->err_code & 2 ? "wrote" : "read",
+             (void*)addr, s ? s : "?", s ? off : 0, from, regs->rflags & 0x200 ? "" : " (interrupts off)");
+    }
+    if (!g_smaplog || run) return 1;
+    regs->rflags |= EFLAGS_AC;
+    return 2;
+}
+#endif
+
 void isr_handler(registers_t* regs) {
     crash_stop_secondary();
     uint32_t n = regs->int_no;
@@ -191,6 +259,13 @@ void isr_handler(registers_t* regs) {
         int ints_on = (regs->rflags & 0x200) != 0;
 #else
         int ints_on = (regs->eflags & 0x200) != 0;
+#endif
+#ifdef __x86_64__
+        /* the kernel on a program's memory, with no window open on it or to
+         * run it (kernel/uaccess.h): never mended, the page is not what is wrong */
+        int trespass = (regs->cs & 3) != 3 ? user_trespass(cr2, regs) : 0;
+        if (trespass == 2) return;
+        if (!trespass)
 #endif
         if (app_vm_fault(cr2, (uint32_t)regs->err_code, (regs->cs & 3) == 3, ints_on)) return;
         /* (it may have waited - for the disk, for memory - while other faults came:
@@ -219,7 +294,7 @@ void isr_handler(registers_t* regs) {
     if (n < 32 && n != 2 && !(regs->cs & 3) && !(regs->rflags & 0x200)) {
         uintptr_t cr2;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        if (n != 14 || cr2 < UVM_BASE || cr2 - UVM_BASE >= UVM_SIZE) fatal_exception(regs);
+        if (n != 14 || (regs->err_code & 0x10) || ((cr2 < UVM_BASE || cr2 - UVM_BASE >= UVM_SIZE) && !paging_user_page(cr2))) fatal_exception(regs);
         klog("kernel: a program's page (%p) was needed with interrupts off, at %p\n", (void*)cr2, (void*)(uintptr_t)REG_IP(regs));
     }
 #endif

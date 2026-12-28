@@ -4,6 +4,9 @@
 #include "types.h"
 #include "../sdk/include/banana_api.h"
 
+#define REPO_LIST_MAX 2048                                      /* packages in a "list" */
+#define REPO_MOST (5 + REPO_LIST_MAX * sizeof(banana_pkg_t))    /* the longest write there is: that list */
+
 /*
  * The 64-bit kernel's side of the package repositories: /dev/repo, which
  * the program that reads them has open (apps/repod, a service of init's).

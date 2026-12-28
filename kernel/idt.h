@@ -53,4 +53,9 @@ void tss_set_rsp0(int cpu, uintptr_t rsp0);
  * the apps' call stubs use it - faster than int 0x80, which stays too) */
 int idt_has_syscall(void);
 
+/* selftest (64-bit): one access of the kernel's to a program's byte, with no
+ * window on it (kernel/uaccess.h) - how: 0 read, 1 write, 2 call it, a `ret`.
+ * With interrupts off and the tables loaded that have it. 1: refused */
+int user_probe(uintptr_t addr, int how);
+
 #endif

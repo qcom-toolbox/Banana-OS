@@ -19,6 +19,7 @@
 #include "../gui/terminal.h"
 #include "kheap.h"
 #include "kstring.h"
+#include "uaccess.h"
 
 #define JOBS     48
 #define CLIENTS  32
@@ -168,8 +169,8 @@ static int nap(volatile int* seq, int was) {
 
 static void ring_out(const job_t* j, uint32_t at, void* to, uint32_t n) {
     uint32_t o = at % RING, k = RING - o < n ? RING - o : n;
-    memcpy(to, j->ring + o, k);
-    memcpy((uint8_t*)to + k, j->ring, n - k);
+    user_copy(to, j->ring + o, k);                      /* (a program's, for a read of a call of its own) */
+    user_copy((uint8_t*)to + k, j->ring, n - k);
 }
 
 static void reply(job_t* j, msg_t* m) {
@@ -318,7 +319,7 @@ static int call_news(const call_t* c) {
 
 static long call_write(call_t* c, const uint8_t* p, uint32_t len) {
     fetch_frame_t h;
-    memcpy(&h, p, sizeof(h));
+    user_copy(&h, p, sizeof(h));
     p += sizeof(h);
     len -= (uint32_t)sizeof(h);
     if (h.len != len) return -22;
@@ -327,7 +328,7 @@ static long call_write(call_t* c, const uint8_t* p, uint32_t len) {
         if (!j || !len || len > FETCH_PIECE) return j ? -22 : -125;
         msg_t* m = message(FETCH_ANSWER, c->id, len);
         if (!m) return -12;
-        memcpy(body_of(m), p, len);
+        user_copy(body_of(m), p, len);
         reply(j, m);
         return (long)(len + sizeof(h));
     }
@@ -336,7 +337,7 @@ static long call_write(call_t* c, const uint8_t* p, uint32_t len) {
     msg_t* m = message(FETCH_GET, 0, len);
     uint8_t* ring = (uint8_t*)kmalloc(RING);
     if (!m || !ring) { kfree(m); kfree(ring); return -12; }
-    memcpy(body_of(m), p, len);
+    user_copy(body_of(m), p, len);
     memcpy(&q, body_of(m), sizeof(q));
     uint64_t strs = (uint64_t)q.method + q.url + q.agent + q.type + q.headers + q.body_len;
     int at = strs + sizeof(q) != len || !q.url ? -2 : job_start(c->key | (q.restricted ? FETCH_RESTRICTED : 0), m, ring, 1);
@@ -482,7 +483,7 @@ long fetchdev_read(int which, void* out, uint32_t cap) {
         spin_unlock_irq(&g_lock, f);
         if (!n) return -11;
         if ((uint32_t)n > cap) n = (int)cap;
-        memcpy(out, w, (size_t)n);
+        user_copy(out, w, (size_t)n);
         return n;
     }
     client_t* c = &g_cl[which - 1];
@@ -498,7 +499,7 @@ long fetchdev_read(int which, void* out, uint32_t cap) {
     spin_unlock_irq(&g_lock, f);
     if (!m) return gone && !busy ? 0 : -11;
     uint32_t n = m->len - m->at < cap ? m->len - m->at : cap;
-    memcpy(out, m->d + m->at, n);
+    user_copy(out, m->d + m->at, n);
     f = spin_lock_irq(&g_lock);
     m->at += n;
     c->reading = NULL;
@@ -517,7 +518,7 @@ long fetchdev_write(int which, const void* p, uint32_t len) {
     fetch_frame_t h;
     if (!which || len < sizeof(h)) return -22;
     if (which >= CALL0) return call_write(&g_call[which - CALL0], (const uint8_t*)p, len);
-    memcpy(&h, p, sizeof(h));
+    user_copy(&h, p, sizeof(h));
     if (h.len != len - sizeof(h) || h.len > FETCH_PIECE) return -22;
     job_t* j = NULL;
     uintptr_t f = spin_lock_irq(&g_lock);
@@ -530,8 +531,8 @@ long fetchdev_write(int which, const void* p, uint32_t len) {
     uint32_t o = j->head % RING, k = RING - o < len ? RING - o : len;
     /* (its own header, not the program's: that memory could have changed since) */
     uint8_t* r = j->ring;
-    memcpy(r + o, p, k);
-    memcpy(r, (const uint8_t*)p + k, len - k);
+    user_copy(r + o, p, k);
+    user_copy(r, (const uint8_t*)p + k, len - k);
     for (uint32_t i = 0; i < sizeof(h); i++) r[(o + i) % RING] = ((const uint8_t*)&h)[i];
     f = spin_lock_irq(&g_lock);
     j->writing = 0;

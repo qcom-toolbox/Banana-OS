@@ -422,6 +422,7 @@ static void smp_ap_entry(uint32_t cpu) {
     paging_pat_init();                      /* the same page attributes as the boot core (write-combining) */
     fpu_cpu_init();                         /* x87 / SSE / AVX as the boot core has them (kernel/fpu.c) */
     tlb_cpu_init();                         /* global pages, PCIDs (kernel/tlb.c) */
+    paging_user_core();                     /* SMEP, SMAP */
     uint32_t lo, hi;
     rdmsr(0x1B, &lo, &hi);
     if (!(lo & (1u << 11))) { lo |= 1u << 11; wrmsr(0x1B, lo, hi); }           /* off -> xAPIC */

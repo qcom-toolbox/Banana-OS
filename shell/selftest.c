@@ -24,6 +24,8 @@
 #include "../drivers/pci.h"
 #include "../kernel/uspace.h"
 #include "../kernel/uvm.h"
+#include "../kernel/umem.h"
+#include "../kernel/uaccess.h"
 #include "../kernel/upage.h"
 #include "../drivers/mouse_capture.h"
 #include "../kernel/usb.h"
@@ -160,6 +162,46 @@ static void t_nx(void) {
     kfree(heap);
     report("the kernel's code is runnable", paging_runnable((uintptr_t)&t_nx), "");
 }
+
+#ifdef __x86_64__
+/* A program's page of its own, made for this, in tables loaded for a moment:
+ * the kernel's accesses to it with no window open must be refused, those with
+ * one not (kernel/uaccess.h) */
+static void t_user_guard(void) {
+    section("programs' memory is out of the kernel's reach (SMEP, SMAP)");
+    int on = paging_user_guard(), theirs = 0, refused[3] = { 0, 0, 0 }, opened = 0;
+    if (!on) { skip("the kernel cannot touch or run a program's page", "a processor without them, or turned off"); return; }
+    uspace_t* us = uspace_create();
+    umem_t* m = us ? umem_create(us) : NULL;
+    uint8_t* pg = m ? (uint8_t*)umem_alloc_pages(m, 4096, 0) : NULL;
+    if (pg) {
+        uspace_exec(us, (uintptr_t)pg, 4096, 1);
+        uintptr_t f, old, space = uspace_cr3(us) & ~(uintptr_t)4095;
+        __asm__ volatile("pushfq; pop %0; cli; mov %%cr3, %1" : "=r"(f), "=r"(old) :: "memory");
+        __asm__ volatile("mov %0, %%cr3; invlpg (%1)" :: "r"(space), "r"(pg) : "memory");
+        theirs = paging_user_page((uintptr_t)pg);
+        uintptr_t w = user_open();
+        *(volatile uint8_t*)pg = 0xC3;
+        opened = *(volatile uint8_t*)pg == 0xC3;
+        user_close(w);
+        for (int how = 0; theirs && how < 3; how++) refused[how] = user_probe((uintptr_t)pg, how);
+        /* (what this core kept of those tables goes first: nobody else's tag is on them) */
+        __asm__ volatile("mov %0, %%cr3; invlpg (%1); mov %2, %%cr3" :: "r"(paging_kernel_cr3()), "r"(pg), "r"(old) : "memory");
+        if (f & 0x200) __asm__ volatile("sti");
+    }
+    umem_destroy(m);
+    if (us) uspace_destroy(us);
+    report("a page of a program's to try it on", theirs, "");
+    if (!theirs) return;
+    report("with a window open, the kernel reads and writes it", opened, "");
+    if (on & 2) {
+        report("with none, a read is refused", refused[0], "");
+        report("with none, a write is refused", refused[1], "");
+    } else skip("a read or a write with no window is refused", "no SMAP here");
+    if (on & 1) report("running it is refused", refused[2], "");
+    else skip("running it is refused", "no SMEP here");
+}
+#endif
 
 static void t_memory(void) {
     section("memory above 4 GiB (build 142)");
@@ -1373,7 +1415,12 @@ int selftest_cmd(int argc, char** argv) {
         ipv6test_run(argc > 2 ? argv[2] : NULL, ipv6_port, report);
     } else if (install() == 0) {
         if (!only || !strcmp(only, "ring3")) t_ring3();
-        if (!only || !strcmp(only, "memory")) { t_memory(); t_uvmdev(); t_nx(); }
+        if (!only || !strcmp(only, "memory")) {
+            t_memory(); t_uvmdev(); t_nx();
+#ifdef __x86_64__
+            t_user_guard();
+#endif
+        }
         if (!only || !strcmp(only, "limits")) t_limits();
         if (!only || !strcmp(only, "cores")) t_cores();
         if (!only || !strcmp(only, "clock")) t_clock();

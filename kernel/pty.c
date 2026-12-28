@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pty.h"
+#include "uaccess.h"
 #include "kfile.h"
 #include "kheap.h"
 #include "kstring.h"
@@ -389,7 +390,7 @@ long pty_master_write(pty_t* t, const uint8_t* buf, unsigned long n) {
     unsigned long i = 0;
     while (i < n) {
         uint32_t m = n - i < PIECE ? (uint32_t)(n - i) : PIECE, j = 0;
-        memcpy(k, buf + i, m);
+        user_copy(k, buf + i, m);
         uintptr_t fl = spin_lock_irq(&g_lock);
         while (j < m && type_char(t, k[j])) j++;
         spin_unlock_irq(&g_lock, fl);
@@ -417,7 +418,7 @@ long pty_master_read(pty_t* t, uint8_t* buf, unsigned long n) {
         t->out_head = (t->out_head + take) % OUTQ;
         t->out_len -= take;
         spin_unlock_irq(&g_lock, fl);
-        memcpy(buf + done, k, take);
+        user_copy(buf + done, k, take);
         done += take;
     } while (done < n);
     kfile_changed();
@@ -458,7 +459,7 @@ long pty_slave_read(pty_t* t, uint8_t* buf, unsigned long n) {
         }
         spin_unlock_irq(&g_lock, fl);
         if (r <= 0) break;
-        memcpy(buf + done, k, (size_t)r);
+        user_copy(buf + done, k, (size_t)r);
         done += (unsigned long)r;
         if (!more || done >= n) break;
     }
@@ -472,7 +473,7 @@ long pty_slave_write(pty_t* t, const uint8_t* buf, unsigned long n) {
     unsigned long i = 0;
     do {
         uint32_t m = n - i < PIECE ? (uint32_t)(n - i) : PIECE, j = 0;
-        memcpy(k, buf + i, m);
+        user_copy(k, buf + i, m);
         uintptr_t fl = spin_lock_irq(&g_lock);
         int no = t->hung ? -5 : t->stopped ? -11 : 0;
         while (!no && j < m && out_char(t, k[j])) j++;

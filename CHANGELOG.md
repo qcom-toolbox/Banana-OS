@@ -4,6 +4,17 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The kernel is shut out of programs' memory** (64-bit, processors with SMEP and SMAP: Intel since
+  about 2014, AMD Ryzen): it can no longer run a program's code by mistake, nor read or write a
+  program's memory except where it copies something for it. Many attacks on a kernel, and some of its
+  own bugs, need one or the other. If a computer has trouble with it, the boot menu's "one CPU core"
+  entry starts without. `selftest memory` checks that both work.
+- **System calls work on a copy** of what a program gives them (64-bit; all but three, for graphics
+  cards and drivers): a program can no longer change it from another thread between the check and
+  the use.
+- **Programs that make many system calls hold up the others less** (64-bit): when the timer came in the
+  middle of a call, nothing else got a turn until a later one. A test with four threads that keep
+  looking at the clock while a fifth works takes 19 s instead of 54 (QEMU, two cores).
 - **New: updates from the Internet** (64-bit): **Settings > System update** says when there is a newer
   build, downloads it while you go on working and installs it; the new system starts at the next
   restart, with your files, settings and password. In a terminal: `update`, or `update --check` to

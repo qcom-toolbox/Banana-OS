@@ -18,6 +18,7 @@
 #include "kshm.h"
 #include "kunix.h"
 #include "ubuf.h"
+#include "uaccess.h"
 
 /* one direction of a pipe or socket pair: a ring of KPIPE_SIZE bytes */
 typedef struct kfds {              /* descriptors in flight (a socket pair: SCM_RIGHTS) */
@@ -392,8 +393,8 @@ static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, i
     p->rtot += take;
     uint32_t first = KPIPE_SIZE - p->head;
     if (first > take) first = take;
-    memcpy(to, p->buf + p->head, first);
-    if (take > first) memcpy(to + first, p->buf, take - first);
+    user_copy(to, p->buf + p->head, first);             /* (the kernel's, or a program's that is always there) */
+    if (take > first) user_copy(to + first, p->buf, take - first);
     p->head = (p->head + take) % KPIPE_SIZE;
     p->len -= take;
     spin_unlock_irq(&f->pair->lock, fl);
@@ -404,7 +405,7 @@ static long pipe_read(kfile_t* f, void* buf, unsigned long n, kfile_t** files, i
         kfree(got);
     }
     changed();
-    if (k) { memcpy(buf, k, take); kfree(k); }
+    if (k) { user_copy(buf, k, take); kfree(k); }
     return (long)take;
 }
 
@@ -423,7 +424,7 @@ long kpipe_peek(kfile_t* f, void* buf, unsigned long n) {
         r = (long)take;
     }
     spin_unlock_irq(&f->pair->lock, fl);
-    if (r > 0) memcpy(buf, b, (size_t)r);
+    if (r > 0) user_copy(buf, b, (size_t)r);
     kfree(b);
     return r;
 }
@@ -462,7 +463,7 @@ static long pipe_write(kfile_t* f, const void* buf, unsigned long n, kfds_t* b) 
         spin_unlock_irq(&f->pair->lock, fl);
         have = put;
         if (!(k = ubuf_alloc(&have, n <= KPIPE_ATOMIC ? (uint32_t)n : 1))) { kfree(ring); return -12; }
-        memcpy(k, buf, have);
+        user_copy(k, buf, have);
         from = k;
     }
     if (rc) { spin_unlock_irq(&f->pair->lock, fl); kfree(ring); kfree(k); return rc; }
@@ -470,8 +471,8 @@ static long pipe_write(kfile_t* f, const void* buf, unsigned long n, kfds_t* b) 
     uint32_t at = (p->head + p->len) % KPIPE_SIZE;
     uint32_t first = KPIPE_SIZE - at;
     if (first > put) first = put;
-    memcpy(p->buf + at, from, first);
-    if (put > first) memcpy(p->buf, from + first, put - first);
+    user_copy(p->buf + at, from, first);
+    if (put > first) user_copy(p->buf, from + first, put - first);
     p->len += put;
     if (b) {
         b->at = p->wtot;
