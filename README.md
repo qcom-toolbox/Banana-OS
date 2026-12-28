@@ -1,6 +1,6 @@
 # 🍌 Banana OS 0.6
 
-Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux kernel, no external OS kernel) - a **64-bit (x86_64) kernel with a 32-bit fallback**, booting on **UEFI and BIOS** machines and in VirtualBox/QEMU with **its own boot loader** (Banana Boot, Multiboot2) - now with **real networking**: its own drivers for the Intel e1000, AMD PCnet, virtio-net and Realtek RTL8139 network cards (every card VirtualBox offers) and its own TCP/IP stack, so `ping`, `curl` and `wget` talk to the actual Internet (HTTP and HTTPS).
+Banana OS is an operating system written from scratch: its own 64-bit kernel, boot loader, drivers, TCP/IP stack and desktop (no Linux kernel, no external OS kernel). It starts on **UEFI and BIOS** computers and in QEMU, VirtualBox and VMware, runs real programs - the Ladybird browser, Bash, Git, Python, Java, Go, Rust, GCC - and builds itself.
 
 ```
   ____                                   ___  ____
@@ -10,44 +10,43 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
  |____/ \__,_|_| |_|\__,_|_| |_|\__,_|  \___/|____/
 ```
 
-![Banana OS desktop](assets/screenshots/gui-desktop.png)
+![The desktop: the Start menu, Files and the Task Manager](assets/screenshots/gui-desktop.png)
+
+| | |
+|---|---|
+| ![Ladybird showing a page of this repository on GitHub](assets/screenshots/browser.png) | ![Banana Code with a Python program and what it printed](assets/screenshots/code.png) |
+| **Ladybird**, a complete web browser | **Banana Code**: write a program, F5 runs it |
+| ![The App Store's developer tools](assets/screenshots/store.png) | ![Settings > System update with a newer build available](assets/screenshots/update.png) |
+| **App Store**: over 100 packages, also with `apt` | **System update**: new builds from the Internet |
 
 ## Highlights
 
-- Bare-metal x86 kernel (freestanding C + NASM)
-- Multiboot2 boot flow with framebuffer mode
-- IDT-based exception handling with a panic screen instead of silent triple-faults
-- Interrupt-driven timer; the CPU sleeps (`hlt`) whenever every task is idle
-- Kernel heap over all available RAM
-- Dual terminal backend:
-  - VGA text mode
-  - Framebuffer-rendered console
-- GUI desktop (started on demand with `startx`)
-- PS/2 keyboard + PS/2 mouse support, plus touchpads:
-  - **Synaptics PS/2** (most laptops until ~2015, e.g. the HP Folio 13): absolute mode, ClickPads (the whole pad is the button; bottom-right corner or two fingers = right click), TrackPoint pass-through, palm detection
-  - **I2C HID touchpads** (most laptops since ~2015: Synaptics, ELAN, ALPS, Cirque... on the Intel LPSS I2C controllers, Skylake and later): found from the ACPI tables, switched to precision-touchpad mode
-  - gestures on both: tap to click, tap-and-drag, double tap, two-finger tap = right click, three-finger tap = middle click, two-finger scrolling; *Settings > Mouse* turns tap-to-click and natural scrolling on/off; `usbctl` shows which touchpad was found
-- Ctrl+Alt+Delete closes the GUI, from anywhere
-- The integrated tabbed Terminal uses Bash by default, with independent PTYs, shell processes and scrollback for each tab (64-bit)
-- Fluxbox-inspired dark desktop theme, with network status in the taskbar
-- Wallpaper app with 10 built-in presets plus your own pictures from `~/Pictures`
-- In-memory Unix-style filesystem (`/bin`, `/etc`, `/home/banana`, `/usr`, `/var`, `/tmp`, `/dev`, `/root`) with absolute/relative path resolution, `.`/`..`/`~`, files up to 32 MiB (text or binary)
-- POSIX-flavored shell utilities (`ls -l`, `mkdir -p`, `rm -r`, `cp`, `mv`, `touch`, `whoami`, `hostname`, `date`, `time`, ...)
-- Two shell personas sharing one command engine - stock `sh` (default) and a bash-compatible `bash` (aliases, `export`/`$VAR`, `!!`) - selectable per-session with `chsh`
-- Built-in editor and live system monitor
-- Networking: e1000, PCnet, virtio-net, RTL8139 + RTL8111/8168 drivers, USB adapters (RTL8152/8152B, CDC-ECM), TCP/IP stack, DHCP, DNS, HTTP + HTTPS (TLS 1.3), saved configuration
-- Servers: SSH (password login, 2 sessions) and a web server with PHP pages, optionally started at boot
-- Web browser: tabs, HTML + CSS layout (selectors level 4, variables, `calc()`, media queries), images, forms, JavaScript (ES2020+ with classes, modules, promises, regular expressions) with a DOM, history, copy and paste
-- Notepad: a GUI text editor
+**The desktop**
+- Windows with the keyboard and the mouse (snapping, resizing, four virtual desktops), a taskbar with network status and a Start menu that searches programs and files; in English, French, German, Italian and Romansh
+- Files, Terminal (tabs), Notepad, Task Manager, Settings, App Store, Banana Code, music and video players, Photos, Camera; one clipboard with a history for all of them
+- **Ladybird**, each page in its own processes, on 64-bit computers with 2 GB of memory; a small classic browser below that
+- Remote desktop in both directions (RDP)
+
+**Programs**
 - **Programming, on Banana OS itself**: Python, Java, Go, Rust, C#, C, C++ and Bash - written in Banana Code, compiled and run with F5, or from a terminal (`apt install python`...; [how](docs/LANGUAGES.md))
-- GCC for C and C++, with which Banana OS builds itself, from the kernel to the image ([how](docs/SELFHOST.md))
-- Microphones (HD Audio, AC'97, USB) and USB webcams (UVC), with the Camera app
+- GCC for C and C++, with which **Banana OS builds itself**, from the kernel to the image ([how](docs/SELFHOST.md))
+- Unix programs: Bash, Zsh, Git, Neovim, Vim, tmux, OpenSSH, curl, rsync, Perl, FFmpeg, the GNU tools, and `./configure`, `make`, CMake or Meson to build others
+- OpenGL with Mesa and OpenCL; an [SDK](sdk/README.md) to make apps on a PC
+
+**The system**
+- A kernel in C and NASM that uses every core; programs, the desktop and most services run in user mode (ring 3), each in its own memory, with [numbered system calls](docs/ABI.md) and the [mlibc](docs/LIBC.md) C library (64-bit)
+- Installs onto an IDE, SATA or NVMe disk, and **updates itself from the Internet** (*Settings > System update*, or `update`) with your files and settings kept
 - Users and Unix permissions: `doas`, `su`, `adduser`, a gentle administrator prompt on the desktop ([how](docs/USER-GUIDE.md#users-and-administrator-rights))
-- One clipboard shared by the terminals, the editor, Notepad and the browser; resizable, maximizable windows
-- File explorer window with text/picture previews
-- Real bootable disk install (`install`/`sync`) - installs onto a dedicated IDE or SATA hard disk so Banana OS boots on its own, with a persistent filesystem, no CD required
-- Storage: IDE (ATA/ATAPI) and SATA (AHCI) disks and CD/DVD drives
-- Serial console on COM1 (output mirror + input)
+- Networking: DHCP, DNS, IPv6, HTTPS; an SSH server and a web server with PHP pages ([how](docs/NETWORKING.md))
+
+**Hardware**
+- Network cards: Intel e1000, AMD PCnet, virtio-net, Realtek RTL8139 and RTL8111/8168, USB adapters (RTL8152/8152B, CDC-ECM), some Wi-Fi cards ([status per device](docs/driver-status.md))
+- Disks and drives: IDE, SATA (AHCI), NVMe, USB sticks, CD and DVD
+- Keyboards, mice and touchpads (PS/2, USB, Synaptics PS/2, I2C HID precision touchpads) with taps, two-finger scrolling and gestures
+- Sound and microphones (HD Audio, AC'97, USB), USB webcams
+- A panic screen instead of silent reboots, and a serial console on COM1
+
+It is experimental, and tested mostly in virtual machines: expect surprises on real hardware.
 
 ## Requirements
 
@@ -55,7 +54,7 @@ Banana OS 0.6 is a minimal x86 operating system written from scratch (no Linux k
 - Firmware : UEFI or BIOS (legacy/CSM not required on UEFI machines; Secure Boot must be off - the ISO is not signed)
 - RAM : 256 MB (the live CD reads its apps from the CD: about 55 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
 - GPU : any sort of graphics accelerator should do it
-- Keyboard / Mouse : PS/2
+- Keyboard / Mouse : PS/2 or USB; most laptop touchpads
 - Network : Intel e1000 (82540EM/82543GC/82545EM), AMD PCnet (PCnet-PCI II, PCnet-FAST III), virtio-net, Realtek RTL8139, Realtek RTL8111/8168/8169/8101, or a USB adapter (Realtek RTL8152/8152B such as the Lanberg NC-0100-01, CDC-ECM) - optional
 - USB : xHCI or EHCI controller for USB devices - optional
 - Not hating AI slop

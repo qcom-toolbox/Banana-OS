@@ -4,22 +4,18 @@ The desktop, its apps and the shell. Back to the [README](../README.md).
 
 ## GUI Overview (`startx`)
 
-- 800x600 framebuffer desktop, Azure Flow wallpaper by default
-- Taskbar with:
-  - `Start` button
-  - network status (`eth0 10.0.2.15`)
-  - `Quit` button
-  - live clock
+- The desktop takes the screen's own size (`resolution` and *Settings > Screen* change it); its wallpaper is Azure Flow until you choose another
+- Taskbar: the Start button, Browser, Files and App Store next to it, a button for each window, the four virtual desktops, the network status and the clock with the date
 - Start menu, Windows 7 style (the round orb on the taskbar, the Windows key or Ctrl+T): on the left the programs with big icons (Browser and Files pinned on top, then Terminal, Notepad, Task Manager and the installed apps), **All Programs** (every program A-Z, scrolls with the wheel) and the **search box** - just type: programs and files of the home folder show up as you type, Enter opens the first; on the right the user's picture (it shows the icon of the place under the pointer), *banana* (home), Documents, Pictures, Music, Downloads, Computer, Settings, Task Manager, Apps (and *Install Banana OS* on the live CD), and **Shut down** with its arrow (*Restart*, *Lock*, *Exit to the shell*)
 - Desktop icons like on Windows: the icon with its name under it, straight on the wallpaper (no box behind the text, a shadow keeps it readable); every installed app gets its own icon too. Click selects, double-click opens, right-click an app's icon for *Open* / *Remove this app*
 - Files - the file explorer (below)
 - Browser - the web browser (below)
 - Notepad - a text editor window: click to place the cursor, drag to select, double-click selects a word; Ctrl+A/C/X/V, Ctrl+S save, Ctrl+O open, Ctrl+N new, Ctrl+F find and Ctrl+G find next, right-click pastes; closing it with unsaved changes asks whether to save them
-- Wallpaper app - pick one of 10 built-in presets, or one of your own pictures from `~/Pictures`
+- Settings > Wallpaper - one of the built-in presets, or any of your own pictures
 - Resizable Terminal windows with tabs, Bash by default and a shell selectable through chsh; all use the original Terminal icon
 - Every window resizes from its bottom-right corner; double-click a title bar to maximize it (and again to restore)
 - Copy and paste: drag over a terminal's text to select and copy it, right-click to paste it (into the shell, or whatever runs there); Notepad, the editor (Ctrl+C / Ctrl+V) and the browser share the same clipboard
-- PS/2 mouse, Synaptics PS/2 and I2C HID touchpads (gestures, see above) all work for pointing
+- PS/2 and USB mice, Synaptics PS/2 and I2C HID touchpads all work for pointing; on touchpads: tap to click, two-finger tap for a right click, two fingers to scroll
 - Ctrl+Alt+Delete quits the GUI immediately, from anywhere
 
 ## The desktop: taskbar, Task Manager, right-click
@@ -188,16 +184,16 @@ Banana OS has users the Unix way: `/etc/passwd`, `/etc/group`, `/etc/shadow` (ro
 
 ## Installing to a Hard Disk (`install` / `sync`)
 
-By default Banana OS boots from the CD/ISO every time and its filesystem is in-memory only, reset on every reboot. `install` does a real install onto a **second, dedicated IDE or SATA hard disk** attached to the VM (never the boot CD - optical drives are detected and skipped; `disks` shows what was found):
+By default Banana OS boots from the CD/ISO every time and its filesystem is in-memory only, reset on every reboot. `install` does a real install onto a **dedicated IDE, SATA or NVMe disk** of the computer or the VM, which it erases (never the boot CD - optical drives are detected and skipped; `disks` shows what was found):
 
 ```bash
-# QEMU: create a blank disk image (256 MB or more: the first 128 MB hold the
-# boot image, the rest of the disk holds your files)
-qemu-img create -f raw disk.img 1G
-qemu-system-i386 -cdrom Banana_OS.iso -m 256 -nic user,model=e1000 -drive file=disk.img,format=raw,if=ide
+# QEMU: create a blank disk image (8 GB or more is comfortable: the system's
+# image takes the first 2 GB, the rest of the disk holds the apps and your files)
+qemu-img create -f raw disk.img 8G
+qemu-system-x86_64 -cdrom Banana_OS.iso -m 256 -nic user,model=e1000 -drive file=disk.img,format=raw,if=ide
 ```
 
-In VirtualBox or VMware, attach a second blank virtual hard disk (IDE or SATA, 256 MB or more) to the same VM that boots `Banana_OS.iso`.
+In VirtualBox or VMware, attach a blank virtual hard disk (IDE, SATA or NVMe, 8 GB or more) to the same VM that boots `Banana_OS.iso`. The installer says when a disk is too small.
 
 SATA (AHCI) works the same way - in QEMU with the q35 machine, whose disk controller is AHCI:
 
@@ -211,20 +207,20 @@ Or, inside Banana OS:
 
 ```
 install     # copies the boot image onto the disk and writes the current filesystem to it
-sync        # saves right away (changes are also saved by themselves, ~2 s after each one)
+sync        # writes everything to the disk right away (it happens by itself within a second or so)
 ```
 
-`install` works because `Banana_OS.iso` is a "hybrid" image - a CD and a disk at once, like Linux live ISOs that can be `dd`'d straight onto a USB stick: its first sector is Banana Boot's MBR, with one partition, the EFI system partition. `install` raw-copies that already-bootable image from the CD (or the USB stick) onto the target disk, with the boot loaders' `set banana_medium=live-cd` line changed to `install` (so the kernel knows which copy started), then writes the filesystem after it.
+`install` works because `Banana_OS.iso` is a "hybrid" image - a CD and a disk at once, like Linux live ISOs that can be `dd`'d straight onto a USB stick: its first sector is Banana Boot's MBR, with one partition, the EFI system partition. `install` raw-copies that already-bootable image from the CD (or the USB stick) onto the target disk, with the boot loaders' `set banana_medium=live-cd` line changed to `install` (so the kernel knows which copy started), then makes the filesystem after it.
 
-Disk layout: the first **128 MB** are the boot area (room for the system to grow); the rest of the disk holds your files, each in a place of its own, with an index of them (names, folders, where each file is, a checksum) at the end of the disk. A save writes **only the files that changed** - each into a new place, never over the saved copy - and then the index, in the one of its two copies that does not hold the newest: a power cut during a save leaves the previous save intact. Renaming, moving or deleting writes nothing but the index. Saving happens in the background in 64 KiB pieces with the other tasks running in between, so the desktop never freezes while it saves. (Changing one line in a small file with 33 MB of other files on the disk: 5.9 s of frozen system before, a few ms now.) Disks installed by earlier versions are moved to this layout at their first boot, the old copy kept until the new one is complete. Settings > About, `sync` and `df` show how much of the disk your files use. A file is read from the disk the first time it is used and kept in RAM as a cache: when memory runs low, saved files not used for a while are dropped from RAM again, and big files are read in pieces (apps, `play`) - the RAM does not limit how much you can store or play. When the index outgrows its place at the end of the disk (thousands of files), it is written among the files, copy-on-write like them. Up to 65,536 files and 16,384 folders; disks up to 2 TB.
+Disk layout: the first 1 or 2 GB are the **boot area** (the system's image, with room for bigger ones; its size follows the image's and the disk's), the rest is an **ext4** partition with the apps and your files. It is ext4's own format: Linux mounts it and `e2fsck` checks it. A journal keeps it whole through a power cut. Files are read when they are used, and the memory that is left is their cache. On disks with room to spare, a swap file takes over when memory runs low. `df` and *Settings > About* show how much is used. More: [the disk's format](ext4-format.md).
 
 Once installed, the disk boots Banana OS **on its own** - drop `-cdrom Banana_OS.iso` entirely:
 
 ```bash
-qemu-system-i386 -m 256 -nic user,model=e1000 -drive file=disk.img,format=raw,if=ide
+qemu-system-x86_64 -m 256 -nic user,model=e1000 -drive file=disk.img,format=raw,if=ide
 ```
 
-Every boot after that loads the filesystem back from disk instead of reseeding the defaults, so your files persist too.
+Your files, settings and apps are on the disk from then on.
 
 Started from the CD, Banana OS is always the **live** system - fresh, with nothing loaded from or saved onto an installed disk ("Running the LIVE CD" at boot and a LIVE CD badge on the taskbar).
 
@@ -238,4 +234,4 @@ Started from the CD, Banana OS is always the **live** system - fresh, with nothi
 | `check=no` | the desktop does not look once a day (the switch in Settings) |
 | `url=https://...` | another server that answers as GitHub's list of releases does |
 
-**Updating from a CD or USB stick:** boot the new CD with the installed disk attached and type `update`. It compares the disk's system with the CD's and rewrites only the system - your files, settings and password stay. Installs made with the earlier layout (a 32 MB boot area) are moved to the current one on the way. (`install` would erase the disk; it says so when the disk already holds Banana OS.)
+**Updating from a CD or USB stick:** boot the new CD with the installed disk attached and type `update`. It compares the disk's system with the CD's and rewrites only the system - your files, settings and password stay. The boot area of an older install grows when the new image needs it. (`install` would erase the disk; it says so when the disk already holds Banana OS.)
