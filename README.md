@@ -10,7 +10,7 @@ Banana OS is an operating system written from scratch: its own 64-bit kernel, bo
  |____/ \__,_|_| |_|\__,_|_| |_|\__,_|  \___/|____/
 ```
 
-![The desktop: the Start menu, Files and the Task Manager](assets/screenshots/gui-desktop.png)
+![The desktop, with neofetch in a terminal](assets/screenshots/gui-desktop.png)
 
 | | |
 |---|---|
