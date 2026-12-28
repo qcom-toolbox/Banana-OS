@@ -41,9 +41,11 @@ fi
 # CMake configures again by itself when a CMake file changes.)
 PKG_CONFIG_LIBDIR=$DEPS/x64-banana/lib/pkgconfig:$DEPS/x64-banana/share/pkgconfig
 export PKG_CONFIG_LIBDIR
-# (CCACHE: a compiler launcher - the CI's ccache)
-LAUNCH=
-[ -z "${CCACHE:-}" ] || LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE"
+# (CCACHE: a compiler launcher - the CI's ccache. Ladybird's setup_ccache.cmake
+# puts it before the compiler, by its full path; without LADYBIRD_ENABLE_CCACHE
+# it takes away a launcher given as CMAKE_CXX_COMPILER_LAUNCHER)
+LAUNCH=-DLADYBIRD_ENABLE_CCACHE=OFF
+[ -z "${CCACHE:-}" ] || LAUNCH="-DLADYBIRD_ENABLE_CCACHE=ON -DCCACHE_PROGRAM=$(command -v "$CCACHE")"
 if [ ! -f "$OUT/build.ninja" ]; then
     "$CMAKE" -S "$LB" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
@@ -53,7 +55,7 @@ if [ ! -f "$OUT/build.ninja" ]; then
         -DENABLE_GUI_TARGETS=ON -DLADYBIRD_SERVICES_ONLY=ON -DBUILD_TESTING=OFF \
         -DLADYBIRD_BANANA_UI="$ROOT/ports/ladybird/ui" \
         -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,stack-size=8388608" \
-        -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DENABLE_VAAPI=OFF -DLADYBIRD_ENABLE_CCACHE=OFF \
+        -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DENABLE_VAAPI=OFF \
         -DLADYBIRD_ENABLE_CPPTRACE=OFF -DENABLE_JS_JIT=OFF -DBANANA_OS=ON \
         -DRUST_TARGET_TRIPLE=x86_64-unknown-linux-musl \
         $LAUNCH \
