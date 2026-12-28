@@ -1,0 +1,5 @@
+# The system replaced with the newest one on the Internet: Settings > System
+# update asks for it (`sysadm update online`); in a terminal, `update` alone does
+once
+fresh /var/log/update.log 0644
+exec /bin/update update --online --yes

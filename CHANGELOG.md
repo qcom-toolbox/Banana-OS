@@ -4,6 +4,17 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **New: updates from the Internet** (64-bit): **Settings > System update** says when there is a newer
+  build, downloads it while you go on working and installs it; the new system starts at the next
+  restart, with your files, settings and password. In a terminal: `update`, or `update --check` to
+  only look. The download goes on from where it was if it is cut, and is used only if its SHA-256 is
+  the published one. Once a day the desktop looks for a new build and shows a notification; the same
+  page turns that off. This works from this build on: to get here, update once more from a USB stick,
+  a CD or an ISO file.
+- **Restarting during an update**: if you restart or switch off from the menu or with `reboot` while
+  the new system is being written to the disk, the machine now waits until it is there whole. Do not
+  cut the power then, the disk might not start.
+- **Settings > System update** showed the commit in the place of the build number.
 - **New: Rust 1.101** (64-bit): `apt install rust` brings `cargo`, `rustc`, `rustfmt` and `clippy`,
   and `cargo` downloads crates from crates.io. Banana Code makes, compiles and runs Rust programs
   too. Like Go and C#, it is too big for the CD, so `apt` downloads it from the release.

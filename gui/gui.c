@@ -74,7 +74,7 @@ static int g_screenshot_requested;
  * down, Lock, Exit to shell). */
 /* (About and Wallpaper live in Settings now: reached from the desktop's menu) */
 enum { ACT_TERMINAL = 0, ACT_FILES, ACT_BROWSER, ACT_NOTEPAD, ACT_APPS, ACT_TASKMGR, ACT_SETTINGS, ACT_QUIT, ACT_ABOUT,
-       ACT_WALLPAPER, ACT_LOCK, ACT_INSTALL, ACT_PROGRAMS, ACT_POWER, ACT_RESTART, ACT_SHUTDOWN, ACT_RUN_APP, ACT_SLEEP, ACT_DEVMGR, ACT_DISKMGR, ACT_SWITCH };
+       ACT_WALLPAPER, ACT_LOCK, ACT_INSTALL, ACT_PROGRAMS, ACT_POWER, ACT_RESTART, ACT_SHUTDOWN, ACT_RUN_APP, ACT_SLEEP, ACT_DEVMGR, ACT_DISKMGR, ACT_SWITCH, ACT_UPDATE };
 /* slots: the installer's ("Install Banana OS") is there only on the live CD */
 #define MENU_ITEMS_MAX 10
 #define MENU_SLOT_INSTALL 8
@@ -577,8 +577,13 @@ static void do_action(int act);
 
 static void notification_action(int action, void* ctx) {
     (void)ctx;
-    if (action >= ACT_TERMINAL && action <= ACT_RUN_APP && action != ACT_RUN_APP)
-        do_action(action);
+    if (action == ACT_UPDATE) gui_open_settings_page(SETTINGS_PAGE_UPDATE);
+    else if (action >= ACT_TERMINAL && action < ACT_RUN_APP) do_action(action);
+}
+void gui_new_version(int build) {
+    char title[40];
+    ksnprintf(title, sizeof(title), "Banana OS build %d", build);
+    notify_post("Update", title, _("A new version is available"), ACT_UPDATE);
 }
 
 void gui_init(void) {

@@ -53,6 +53,7 @@ static void do_reboot(void) {
 /* the files saved, whatever turns the machine off; the services stopped
  * first */
 static void save_all(void) {
+    fsdisk_power_wait();
 #ifdef __x86_64__
     svc_shutdown();                          /* (by init) */
 #endif

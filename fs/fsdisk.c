@@ -3286,6 +3286,16 @@ static int src_has_my_kernel(const img_src_t* src) {
 static int g_grows;                             /* the last comparison: the boot area must grow (below) */
 static int can_grow(const ata_disk_t* d);
 
+uint32_t fsdisk_image_room(void) {
+    ata_disk_t d;
+    if (!fsdisk_find_install(&d)) return 0;
+    uint32_t base = boot_partition(&d, NULL);
+    if (!base) return 0;
+    uint64_t area = (uint64_t)boot_table_lba(base) * FSDISK_SECTOR, table = (uint64_t)HTAB_MAX * HASH_BLOCKS * 2048u;
+    if (table < area) area = table;
+    return area > 0xFFFFF800u ? 0xFFFFF800u : (uint32_t)area;
+}
+
 int fsdisk_compare_boot(void) {
     memset(&g_tm, 0, sizeof(g_tm));
     g_cmp_ok = 0;
@@ -3574,7 +3584,34 @@ int fsdisk_update_on(const ata_disk_t* dp) {
     return rc;
 }
 
+/* The boot area is being written over: a disk half done does not start.
+ * What turns the machine off waits for its end (kernel/powerctl.c). */
+static volatile int g_replacing, g_power_off;
+static int replace_begin(void) {
+    g_replacing = 1;
+    __sync_synchronize();
+    if (!g_power_off) return 0;
+    g_replacing = 0;
+    return -1;
+}
+void fsdisk_power_wait(void) {
+    g_power_off = 1;
+    __sync_synchronize();
+    if (!g_replacing) return;
+    klog("power: the new system is being written to the disk: off when it is there whole\n");
+    for (uint32_t t = timer_ms(); g_replacing && timer_ms() - t < 1800000u; ) task_sleep_ms(20);      /* (a disk that never answers: half an hour) */
+}
+
+static int replace_image(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, uint32_t t_start);
 static int update_from(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, uint32_t t_start) {
+    /* (the running system's own disk: once its apps are out of the image) */
+    if (!(g_have_target && disk_same(dp, &g_target)) && replace_begin() != 0) return FSDISK_ERR_IO;
+    int rc = replace_image(sp, dp, iso_bytes, t_start);
+    g_replacing = 0;
+    return rc;
+}
+
+static int replace_image(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, uint32_t t_start) {
     img_src_t src = *sp;
     ata_disk_t dst = *dp;
     if (check_medium(&src, g_medium_why, sizeof(g_medium_why)) < 0) return FSDISK_ERR_BAD_SOURCE;
@@ -3592,12 +3629,14 @@ static int update_from(img_src_t* sp, const ata_disk_t* dp, uint32_t iso_bytes, 
     if (g_have_target && disk_same(&dst, &g_target)) {
         /* (what runs from that image is copied out of it first) */
         char msg[160];
+        g_prog_done = g_prog_total = 0;                     /* (as long as it takes: not "100%") */
         int left = repodev_settle(msg, sizeof(msg));
         klog("fsdisk: before the image is replaced: %s%s\n", left == 0 ? "" : "the apps on it were not copied - ", msg);
-        if (fsdisk_sync_durable() != FSDISK_OK) return FSDISK_ERR_IO;
+        if (fsdisk_sync_durable() != FSDISK_OK || replace_begin() != 0) return FSDISK_ERR_IO;
         system_gone();
     }
 #endif
+    if (!g_replacing && replace_begin() != 0) return FSDISK_ERR_IO;
     int rc = migrate_to_v4(&dst);
     if (rc != FSDISK_OK) return rc;
     esp_plan(&dst, base, iso_bytes);

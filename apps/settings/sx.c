@@ -8,7 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include "kport.h"
@@ -449,12 +452,12 @@ static void parse(void) {
     g_has_gpu = 0;
     if ((l = find("gpu", 0))) {
         g_has_gpu = 1;
-        tabf(l, 1, g_gpu.name, sizeof(g_gpu.name));
-        tabf(l, 2, g_gpu_driver, sizeof(g_gpu_driver));
+        tabf(l, 0, g_gpu.name, sizeof(g_gpu.name));             /* (find() is past the first tab) */
+        tabf(l, 1, g_gpu_driver, sizeof(g_gpu_driver));
         g_gpu.driver = g_gpu_driver;
     }
     if ((l = find("disk", 0))) sscanf(l, "%u %u", &g_disk_used, &g_disk_cap);
-    if ((l = find("build", 0))) { tabf(l, 1, g_build, sizeof(g_build)); tabf(l, 2, g_commit, sizeof(g_commit)); }
+    if ((l = find("build", 0))) { tabf(l, 0, g_build, sizeof(g_build)); tabf(l, 1, g_commit, sizeof(g_commit)); }
 
     /* System update */
     if ((l = find("upd", 0))) {
@@ -869,6 +872,67 @@ int  sx_up_busy(void) { return g_up_busy; }
 int  sx_up_result(void) { return g_up_result; }
 const char* sx_up_where(void) { return g_up_where; }
 const char* sx_up_build(void) { return g_up_build; }
+
+static sx_newest_t g_new = { .got = -2 };
+static struct timespec g_new_at;                /* the last look began: what the service said before it is old */
+const sx_newest_t* sx_newest(void) { return &g_new; }
+
+static void newest_line(void* ctx, const char* s) {
+    sx_newest_t* n = (sx_newest_t*)ctx;
+    char what[8];
+    if (sscanf(s, "%7s %d %d %11s", what, &n->build, &n->mb, n->date) == 4 && (!strcmp(what, "newer") || !strcmp(what, "same"))) n->got = what[0] == 'n';
+    else if (!strcmp(s, "none")) n->got = 0;
+    else if (!strncmp(s, "error ", 6)) kstrlcpy(n->text, s + 6, sizeof(n->text));
+}
+static int newest_worker(void* arg) {
+    (void)arg;
+    static char* const argv[] = { "/bin/update", "--check", "--plain", NULL };
+    sx_newest_t n = { .got = -1 };
+    if (kport_run(argv, NULL, newest_line, &n) < 0) kstrlcpy(n.text, "/bin/update does not start", sizeof(n.text));
+    g_new = n;
+    return 0;
+}
+void sx_newest_look(void) {
+    if (g_new.looking) return;
+    clock_gettime(CLOCK_REALTIME, &g_new_at);
+    g_new.looking = 1;
+    if (banana_thread(newest_worker, NULL) < 0) { g_new.looking = 0; g_new.got = -1; }
+}
+
+/* (apps/setup/main.c, state(): "STAGE DONE TOTAL BUILD PID<tab>TEXT") */
+int sx_net_up(sx_net_up_t* s) {
+    char b[400];
+    int pid = 0, fd = open("/run/update/state", O_RDONLY);
+    struct stat st;
+    memset(s, 0, sizeof(*s));
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, b, sizeof(b) - 1);
+    int bad = n <= 0 || fstat(fd, &st) != 0;
+    close(fd);
+    if (bad) return 0;
+    b[n] = 0;
+    b[strcspn(b, "\n")] = 0;
+    char* t = strchr(b, '\t');
+    if (!t) return 0;
+    *t++ = 0;
+    if (sscanf(b, "%11s %d %d %d %d", s->stage, &s->done, &s->total, &s->build, &pid) != 5) return 0;
+    kstrlcpy(s->text, t, sizeof(s->text));
+    int ended = !strcmp(s->stage, "done") || !strcmp(s->stage, "error") || !strcmp(s->stage, "stopped") || !strcmp(s->stage, "same");
+    if (!strcmp(s->stage, "done")) return s->build > atoi(g_build);          /* (until the restart it asks for) */
+    if (ended) return st.st_mtim.tv_sec > g_new_at.tv_sec || (st.st_mtim.tv_sec == g_new_at.tv_sec && st.st_mtim.tv_nsec > g_new_at.tv_nsec);
+    s->running = pid > 0 && (kill(pid, 0) == 0 || errno == EPERM);
+    return s->running;
+}
+
+int sx_update_daily(void) {
+    char b[400];
+    int fd = open("/etc/update.conf", O_RDONLY);
+    ssize_t n = fd < 0 ? 0 : read(fd, b, sizeof(b) - 1);
+    if (fd >= 0) close(fd);
+    b[n > 0 ? n : 0] = 0;
+    for (char* p = b; (p = strstr(p, "check=no")); p++) if (p == b || p[-1] == '\n') return 0;
+    return 1;
+}
 void fsdisk_progress(uint32_t* done, uint32_t* total) { *done = g_up_done; *total = g_up_total; }
 
 /* Power & USB-C */

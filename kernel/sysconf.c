@@ -18,6 +18,8 @@
  */
 #include "settings.h"
 #include "sysconf.h"
+#include "setupctl.h"
+#include "svc.h"
 #include "../net/firewall.h"
 #include "../net/ipv6.h"
 #include "../net/wifi.h"
@@ -891,6 +893,25 @@ static void cmd_sysadm(int argc, char** argv) {
             if (repo_remove(argv[3], err, sizeof(err)) == 0) say("ok"); else say("sysadm: %s", err);
             return;
         }
+    } else if (!strcmp(w, "update") && !strcmp(x, "online")) {      /* init's service `update`: apps/init/update.svc */
+#ifdef __x86_64__
+        if (svc_ask("update", 1, 0, 10000, err, sizeof(err)) == 0) say("ok"); else say("sysadm: %s", err);
+#else
+        say("sysadm: the 32-bit system is updated from its USB stick, CD or ISO file");
+#endif
+        return;
+    } else if (!strcmp(w, "update") && !strcmp(x, "stop")) {
+#ifdef __x86_64__
+        if (setupctl_running()) say("sysadm: the new system is being written to the disk: it cannot be stopped now");
+        else if (svc_ask("update", 0, 0, 15000, err, sizeof(err)) == 0) say("ok");
+        else say("sysadm: %s", err);
+#endif
+        return;
+    } else if (!strcmp(w, "update") && !strcmp(x, "check") && argc == 4) {      /* once a day, by the desktop: on | off */
+        cfg_set(CFG_UPDATE, "check", strcmp(argv[3], "off") ? NULL : "no", UPDATE_CONF_HEADER);
+        cfg_persist();
+        say("ok");
+        return;
     } else if (!strcmp(w, "update") && !strcmp(x, "start")) {
         if (g_up_busy || g_up_found != 1) { say("sysadm: nothing to update from"); return; }
         g_up_busy = 1;

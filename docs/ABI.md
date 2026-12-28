@@ -377,6 +377,8 @@ running on the 64-bit system.
    command, and the file that says it listens. `service` lists them,
    `doas service sshd restart` and the like change them; `sshd start`,
    `httpd start`, `rdpd start` and Settings ask init too (`kernel/svc.c`).
+   One with the line `once` is a job: it ends by itself and is not started
+   again (`update`, the download and installation of a newer system).
    A request is a file, `/run/init/NAME.want`, and a SIGHUP; `NAME.state`
    is the answer. (That is from before the system had sockets with a name;
    it has them now, `kernel/kunix.c`: streams and messages (`SOCK_DGRAM`,
@@ -444,7 +446,11 @@ running on the 64-bit system.
    - `doas` and `su` have their own program (`apps/doas`);
    - `install`, `update`, `repair`, `checkmedium` (`apps/setup`): the
      questions and the words are the program's, the disk work stays in the
-     kernel, started and followed through `/proc/setup` (`kernel/setupctl.c`);
+     kernel, started and followed through `/proc/setup` (`kernel/setupctl.c`).
+     `update` also finds and downloads the newest build
+     (`apps/setup/online.c`): `curl` talks to the server, as nobody, and
+     root only reads what it writes into a pipe; the file is used if its
+     SHA-256 is the one GitHub's list of releases gives;
    - `adb` and `fastboot` (`apps/phonetools`): the protocols are the
      program's; the kernel gives the bytes, `/dev/usb/android0` to `3`
      (`usb/adbdev.c`: one opener at a time, root or who sits at the

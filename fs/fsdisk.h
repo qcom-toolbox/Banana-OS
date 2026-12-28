@@ -132,6 +132,12 @@ typedef struct {
     uint32_t image_bytes, written_bytes;
 } fsdisk_timing_t;
 void fsdisk_timing(fsdisk_timing_t* out);
+/* the biggest image (in bytes) the installed disk's boot area takes without
+ * growing; 0: nothing installed */
+uint32_t fsdisk_image_room(void);
+/* before the machine goes off or restarts: waits until a system that is being
+ * written over the one on the disk is there whole; none is begun after it */
+void fsdisk_power_wait(void);
 /* the swap area (kernel/zswap.c): up to want sectors (at least min) at the
  * top of the installed disk's free space, not saved - 0 and where, or -1;
  * and its sectors read (0) or written (1) */

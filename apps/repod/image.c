@@ -38,6 +38,7 @@
 
 /* one copies at a time; /apps itself is changed with repod_apps_lock held */
 static pthread_mutex_t g_copying = PTHREAD_MUTEX_INITIALIZER;
+static int g_hurry, g_copier;               /* an update waits for them; the process that copies (atomic) */
 static int g_all, g_more;                   /* all the apps are being copied; one was installed meanwhile: one more pass (atomic) */
 
 static const tree_t* tree_named(const tree_t* t, int n, const char* name) {
@@ -53,7 +54,8 @@ static double secs(void) {
 
 /* ── the process that copies, and the one that checks ──────────────── */
 
-static int g_gently;                      /* (nobody waits for it) */
+static volatile sig_atomic_t g_gently;    /* (nobody waits for it) */
+static void hurry(int sig) { (void)sig; g_gently = 0; }
 
 /* a file read to its end, its CRC-32C; out: written there as well. 0, or -1 */
 static int through(int in, int out, uint8_t* b, uint32_t size, uint32_t* crc) {
@@ -238,6 +240,7 @@ static int check_main(void) {
 
 int image_main(int argc, char** argv) {
     int check = !strcmp(argv[0], "--check");
+    signal(SIGUSR1, hurry);                   /* (repod: somebody waits now) */
     g_gently = check || (argc > 1 && argv[1][0] == '1');
     if (g_gently) setpriority(PRIO_PROCESS, 0, 19);
     return check ? check_main() : copy_main(argc - 2, argv + 2);
@@ -245,10 +248,19 @@ int image_main(int argc, char** argv) {
 
 /* ── repod's side ──────────────────────────────────────────────────── */
 
+/* the copying in the background is waited for: as fast as it goes */
+static void speed_up(void) {
+    int pid = __atomic_load_n(&g_copier, __ATOMIC_SEQ_CST);
+    if (pid <= 0) return;
+    setpriority(PRIO_PROCESS, (id_t)pid, 0);
+    kill(pid, SIGUSR1);
+}
+
 /* that program run; each line it says to said(). 0, or -1 */
 static int run(char* const argv[], void (*said)(void* ctx, int ok, const char* name, const char* more), void* ctx) {
     int fd[2], st = -1;
     if (pipe2(fd, O_CLOEXEC) != 0) return -1;
+    signal(SIGUSR1, SIG_IGN);                     /* (the child has this too, until it listens: speed_up) */
     pid_t pid = fork();
     if (pid == 0) {
         dup2(fd[1], 1);
@@ -262,6 +274,8 @@ static int run(char* const argv[], void (*said)(void* ctx, int ok, const char* n
         _exit(127);
     }
     close(fd[1]);
+    __atomic_store_n(&g_copier, pid > 0 ? pid : 0, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_hurry, __ATOMIC_SEQ_CST)) speed_up();
     FILE* f = pid > 0 ? fdopen(fd[0], "r") : NULL;
     char l[400];
     while (f && fgets(l, sizeof(l), f)) {
@@ -270,6 +284,7 @@ static int run(char* const argv[], void (*said)(void* ctx, int ok, const char* n
     }
     if (f) fclose(f);
     else close(fd[0]);
+    __atomic_store_n(&g_copier, 0, __ATOMIC_SEQ_CST);        /* (before its number can be another's) */
     while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
     return pid > 0 && WIFEXITED(st) && !WEXITSTATUS(st) ? 0 : -1;
 }
@@ -415,7 +430,11 @@ void image_start(void) {
 }
 
 int image_settle(char* msg, int mcap) {
-    int n, left = 0, done = copy_in(NULL, 0);
+    int n, left = 0;
+    __atomic_store_n(&g_hurry, 1, __ATOMIC_SEQ_CST);
+    speed_up();
+    int done = copy_in(NULL, 0);
+    __atomic_store_n(&g_hurry, 0, __ATOMIC_SEQ_CST);
     tree_t* t = trees_now(&n);
     for (int i = 0; i < n; i++) left += tree_linked(t[i].name);
     free(t);

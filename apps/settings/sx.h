@@ -41,6 +41,14 @@ int  sx_up_busy(void);
 int  sx_up_result(void);
 const char* sx_up_where(void);
 const char* sx_up_build(void);
+/* the newest version on the Internet (`update --check`, in a thread) */
+typedef struct { int looking, got, build, mb; char date[12], text[300]; } sx_newest_t;      /* got: 1 a newer one, 0 none, -1 why, -2 not asked yet */
+const sx_newest_t* sx_newest(void);
+void sx_newest_look(void);
+/* its download and installation (the service `update`): 1, or 0 none since the last look */
+typedef struct { char stage[12], text[300]; int done, total, build, running; } sx_net_up_t;
+int  sx_net_up(sx_net_up_t* s);
+int  sx_update_daily(void);              /* the desktop looks once a day */
 const char* sx_usbc_error(void);
 
 typedef struct {

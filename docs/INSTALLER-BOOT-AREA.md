@@ -51,6 +51,10 @@ filesystem's start moves there (`grow_boot_area` in fs/fsdisk.c,
 fs/ext4move.c). The installed system updating itself (`update` from
 the desktop, Settings > System update) cannot move the filesystem it runs
 from: it says to update once from the live stick (`FSDISK_ERR_NEEDS_LIVE`).
+An update from the Internet knows it before it downloads anything: the line
+`room` of `/proc/setup` is the biggest image the boot area takes. While the
+boot area is written over, switching off or restarting waits for the end
+(`fsdisk_power_wait`).
 
 How the filesystem moves, delta blocks further in:
 

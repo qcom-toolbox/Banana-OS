@@ -62,6 +62,7 @@ int gui_open_devmgr(void);
 int gui_open_diskmgr(void);
 int gui_open_settings_page(int page);   /* SETTINGS_PAGE_* */
 int gui_open_settings(void);   /* the Settings window (0 without the desktop) */
+void gui_new_version(int build);                /* a notification that opens Settings > System update */
 int gui_open_settings_app(const char* name);   /* Settings > Apps (name selected, or NULL) */
 int  gui_open_installer(void);       /* the live CD's installer window; 0 if not here */
 /* what the Start menu (apps/startmenu) asks for, through deskctl: done by

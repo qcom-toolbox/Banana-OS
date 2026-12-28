@@ -235,13 +235,17 @@ static const page_t PAGES[] = {
       "install\ninstall --full      # the same as install alone\ninstall 2 --standard\ninstall --minimal",
       "installer, update, lsblk, apt" },
     { "installer", "disks", "installer", "the graphical installer (live CD)", NULL, NULL, NULL, "install" },
-    { "update", "disks", "update [number | FILE.iso]", "update Banana OS from a newer USB stick, CD or ISO file",
+    { "update", "disks", "update [number | FILE.iso] | --check | --online", "update Banana OS from the Internet, a newer USB stick, CD or ISO file",
       "Writes the new system over the installed one; your files, settings and password are kept. From the "
       "live stick: it updates the disk (with several disks holding Banana OS it asks which one, or give its "
       "number: update 2). On the installed system: from a Banana OS USB stick or CD plugged in, or a "
-      "Banana_OS.iso file (update ~/Downloads/Banana_OS.iso) - the new system starts at the next restart. "
-      "Settings > System update does the same with buttons.",
-      NULL, "update ~/Downloads/Banana_OS.iso", "install, repair, build, checkmedium" },
+      "Banana_OS.iso file (update ~/Downloads/Banana_OS.iso); with none of them it looks for the newest "
+      "version on the Internet, says how big it is and asks. The new system starts at the next restart. "
+      "A download that was stopped goes on from there. Settings > System update does the same with buttons.",
+      "--check|only says if there is a newer version on the Internet\n"
+      "--online|from the Internet, even with a stick or CD plugged in\n"
+      "--yes|do not ask",
+      "update\nupdate --check\nupdate ~/Downloads/Banana_OS.iso", "install, repair, build, checkmedium" },
     { "repair", "disks", "repair [number]", "install every built-in app again (bash, Terminal...)",
       "For a system that no longer starts right (\"not an ELF program\", a broken bash or app): writes this "
       "CD's system over the installed one as update does - also when it is already the same - and has every "

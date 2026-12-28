@@ -228,4 +228,14 @@ Every boot after that loads the filesystem back from disk instead of reseeding t
 
 Started from the CD, Banana OS is always the **live** system - fresh, with nothing loaded from or saved onto an installed disk ("Running the LIVE CD" at boot and a LIVE CD badge on the taskbar).
 
-**Updating an install:** boot the new CD with the installed disk attached and type `update`. It compares the disk's system with the CD's and rewrites only the system - your files, settings and password stay. Installs made with the earlier layout (a 32 MB boot area) are moved to the current one on the way. (`install` would erase the disk; it says so when the disk already holds Banana OS.)
+**Updating from the Internet (64-bit):** in **Settings > System update**, *Check now* says whether there is a newer build, and *Download and install* gets it; in a terminal, `update` does the same (`update --check` only looks). You can go on working meanwhile: the new system starts at the next restart, and your files, settings and password stay. It downloads the whole image (about 1 GB), which is deleted afterwards; a download that was stopped or cut goes on from where it was. The image is the one of your kind (standard, `-mesa` or `-full`), comes over HTTPS from the [releases](https://github.com/qcom-toolbox/Banana-OS/releases) of this repository, and is used only if its SHA-256 is the published one. On an installed system the desktop also looks once a day and shows a notification when there is a new build; nothing is downloaded by itself, and a switch on the same page turns it off. The live CD does not update itself.
+
+`/etc/update.conf` (root's) changes where it looks:
+
+| Line | Meaning |
+|---|---|
+| `channel=stable` | only the release GitHub marks as *Latest*, not every build |
+| `check=no` | the desktop does not look once a day (the switch in Settings) |
+| `url=https://...` | another server that answers as GitHub's list of releases does |
+
+**Updating from a CD or USB stick:** boot the new CD with the installed disk attached and type `update`. It compares the disk's system with the CD's and rewrites only the system - your files, settings and password stay. Installs made with the earlier layout (a 32 MB boot area) are moved to the current one on the way. (`install` would erase the disk; it says so when the disk already holds Banana OS.)

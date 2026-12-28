@@ -21,6 +21,7 @@ static uint8_t      g_holds[DISK_MAX];
 static int          g_n, g_has_self, g_profile;
 static char         g_where[120], g_build[48], g_why[200];
 static int          g_source;
+static uint32_t     g_room;
 /* the work (one at a time, in a task of its own) */
 static volatile int g_running, g_ran, g_job, g_result;
 
@@ -61,6 +62,7 @@ void setupctl_text(textbuf_t* tb) {
         disk_line(tb, "disk", n, g_holds[i], &g_disks[i]);
     }
     if (g_has_self) disk_line(tb, "self", "-", 1, &g_self);
+    if (g_room) line(tb, "room %u", g_room);
 }
 
 static int scan(const char* file) {
@@ -69,6 +71,7 @@ static int scan(const char* file) {
     g_n = fsdisk_targets(g_disks, DISK_MAX);
     for (int i = 0; i < g_n; i++) g_holds[i] = fsdisk_holds_banana(&g_disks[i]) ? 1 : fsdisk_banana_unreadable(&g_disks[i]) ? 2 : 0;
     g_has_self = fsdisk_is_installed() && !sysinfo_live_boot() && fsdisk_find_install(&g_self) > 0;
+    g_room = fsdisk_image_room();
     g_source = fsdisk_source_info(g_where, sizeof(g_where), g_build, sizeof(g_build));
     return 0;
 }

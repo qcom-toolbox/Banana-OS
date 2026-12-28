@@ -9,10 +9,14 @@
  * the apps' windows, and the picture it draws into. */
 #include <banana.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "kstring.h"
 #include "gui.h"
 #include "gfx.h"
@@ -123,6 +127,48 @@ static void tell(void) {
     told = 1;
 }
 
+/* ── a newer Banana OS? ──
+ * `update --daily` (apps/setup), a process of its own, some time after the
+ * start and then every hour: it asks the Internet once a day, unless
+ * /etc/update.conf says no, and prints the number of a new version. */
+extern char** environ;
+static void new_version(void) {
+    static pid_t pid;
+    static int fd = -1, n;
+    static uint32_t from, wait = 120000;
+    static char b[16];
+    uint32_t t = timer_ms();
+    if (!from) from = t ? t : 1;
+    if (!pid) {
+        if (t - from < wait) return;
+        from = t;
+        wait = 3600000;
+        int p[2];
+        if (pipe2(p, O_CLOEXEC | O_NONBLOCK) != 0) return;
+        static char* const argv[] = { "update", "--daily", NULL };
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDWR, 0);
+        posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+        posix_spawn_file_actions_adddup2(&fa, 0, 2);
+        if (posix_spawn(&pid, "/bin/update", &fa, NULL, argv, environ) != 0) pid = 0;
+        posix_spawn_file_actions_destroy(&fa);
+        close(p[1]);
+        if (!pid) { close(p[0]); return; }
+        fd = p[0];
+        n = 0;
+        return;
+    }
+    ssize_t r;
+    while (n < (int)sizeof(b) - 1 && (r = read(fd, b + n, sizeof(b) - 1 - (size_t)n)) > 0) n += (int)r;
+    if (waitpid(pid, NULL, WNOHANG) != pid) return;
+    while (n < (int)sizeof(b) - 1 && (r = read(fd, b + n, sizeof(b) - 1 - (size_t)n)) > 0) n += (int)r;
+    close(fd);
+    pid = 0;
+    b[n] = 0;
+    if (atoi(b) > 0) gui_new_version(atoi(b));
+}
+
 /* no window has the keys: the desktop's own (the icons, the Start menu's
  * letters...), as the console's task gave them to it in the kernel */
 static void keys(void) {
@@ -188,5 +234,6 @@ int main(void) {
         desk_frame();
         keys();
         tell();
+        new_version();
     }
 }

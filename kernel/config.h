@@ -12,6 +12,8 @@
 
 #define CFG_NETWORK  "/etc/network.conf"   /* ifconfig/dhcp: interface + addresses */
 #define CFG_SERVICES "/etc/rc.conf"        /* services started at boot */
+#define CFG_UPDATE   "/etc/update.conf"    /* where new versions come from (apps/setup/online.h) */
+#define UPDATE_CONF_HEADER "# Banana OS: new versions (docs/USER-GUIDE.md: url=, channel=stable, check=no)\n"
 #define RC_CONF_HEADER "# Banana OS: started at boot (Settings > Startup, `httpd boot on`, `sshd boot on`)\n"
 
 /* 1 and the value in out if `key` is set, 0 otherwise */

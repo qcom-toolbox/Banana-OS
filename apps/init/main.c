@@ -64,6 +64,7 @@ typedef struct {
     /* its file */
     char user[32], ready[128], log[128], path[128];
     int  ready_ms;
+    int  once;                  /* it does a piece of work and ends: it is down then, not started again */
     char argbuf[512];
     char* argv[MAXARG];
 } svc_t;
@@ -313,6 +314,7 @@ static int prepare(svc_t* s, int fresh) {
     s->ready[0] = s->log[0] = s->path[0] = 0;
     s->argv[0] = NULL;
     s->ready_ms = 15000;
+    s->once = 0;
     if (!svc_file(s->name, path, sizeof(path)) || read_file(path, b, sizeof(b)) <= 0) {
         snprintf(s->msg, sizeof(s->msg), "no such service");
         return -1;
@@ -321,6 +323,7 @@ static int prepare(svc_t* s, int fresh) {
         e = strchr(l, '\n');
         if (e) *e++ = 0;
         if (*l == '#') continue;
+        if (!strcmp(l, "once")) { s->once = 1; continue; }
         if (!strncmp(l, "exec ", 5)) {                  /* exec PROGRAM ARGV0 ARGS..., %p the port */
             int o = 0, cap = (int)sizeof(s->argbuf);
             for (char* p = l + 5; *p && o < cap - 8; p++) {
@@ -411,7 +414,7 @@ static void start(svc_t* s, int fresh) {
         _exit(127);
     }
     s->pid = p;
-    set(s, STARTING, "");
+    set(s, s->once ? UP : STARTING, "");
 }
 
 static void stop(svc_t* s) {
@@ -434,6 +437,12 @@ static void ended(svc_t* s, int st) {
     }
     kill(-pid, SIGKILL);                                /* (what it left of its own: they keep its port) */
     last_line(s->log, line, sizeof(line));
+    if (s->once) {
+        logf_("%s: %s", s->name, why);
+        if (WIFEXITED(st) && !WEXITSTATUS(st)) set(s, DOWN, "");
+        else set(s, FAILED, line[0] ? line : why);
+        return;
+    }
     if (s->st == STARTING && !s->restarts) {            /* asked for, and it does not start: said, not tried again */
         logf_("%s: does not start: %s - %s", s->name, why, line);
         set(s, FAILED, line[0] ? line : why);
@@ -751,7 +760,10 @@ static void init_main(void) {
     mkdirs(RUN);
     mkdirs("/var/log");
     logf_("init: started");
-    if (access(RUN "/apps", F_OK) != 0) empty_tmp();      /* (not when it was only started again) */
+    if (access(RUN "/apps", F_OK) != 0) {            /* (not when it was only started again) */
+        empty_tmp();
+        unlink("/run/update/state");                 /* (an update's: done, or cut short by the restart) */
+    }
     image_apps();
     put_file(RUN "/apps", "");                       /* (the kernel's start waits for it, */
     for (int i = 0; i < 12000 && access(RUN "/go", F_OK) != 0; i++) usleep(5000);      /* and it for this: kernel/svc.c) */

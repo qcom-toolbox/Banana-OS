@@ -1,16 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* install, update, repair, checkmedium: the system copied from the CD, the
  * USB stick or an ISO file to a disk. The questions and the words are here;
- * the work is the kernel's (/proc/setup, kernel/setupctl.h). */
+ * the work is the kernel's (/proc/setup, kernel/setupctl.h). update also
+ * finds the newest version on the Internet and downloads it (online.h); in
+ * Settings that is the service `update` (apps/init/update.svc), this program. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include "online.h"
 
 #define CTL "/proc/setup"
 #define RED    "\033[1;31m"
@@ -28,6 +36,7 @@ typedef struct { int n, holds; unsigned mb; char where[64], model[80]; } disk_t;
 typedef struct {
     int live, installed, running, ran, result, grows, layout, ndisks, has_self, has_source;
     unsigned done, total, t[6];
+    long long room;                          /* the biggest image the installed system's boot area takes; 0: not said */
     char build[32], job[16], why[220], where[140], from[60], profile[3][2][160];
     disk_t disk[32], self;
 } setup_t;
@@ -40,6 +49,7 @@ static setup_t S;
 static void say(const char* color, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 static void say(const char* color, const char* fmt, ...) {
     va_list ap;
+    if (!isatty(1)) color = "";                      /* (the service's log) */
     fputs(color, stdout);
     va_start(ap, fmt);
     vprintf(fmt, ap);
@@ -70,6 +80,7 @@ static int load(void) {
         sscanf(l, "state %d %d %15s %d %u %u", &S.running, &S.ran, S.job, &S.result, &S.done, &S.total);
         sscanf(l, "timing %u %u %u %u %u %u", &S.t[0], &S.t[1], &S.t[2], &S.t[3], &S.t[4], &S.t[5]);
         sscanf(l, "grows %d layout %d", &S.grows, &S.layout);
+        sscanf(l, "room %lld", &S.room);
         if (!strncmp(l, "why ", 4)) snprintf(S.why, sizeof(S.why), "%s", l + 4);
         if (!b) continue;
         if (sscanf(l, "profile %d", &k) == 1 && k >= 0 && k < 3) {
@@ -117,7 +128,12 @@ static int order(const char* fmt, ...) {
     if (e == EACCES && geteuid() != 0) as_root();
     return e;
 }
-static int refused(int e) { return fail(e == EBUSY ? "the system is being installed, updated or checked already" : strerror(e)); }
+static void state(const char* stage, long long done, long long total, const char* text);
+static int refused(int e) {
+    const char* t = e == EBUSY ? "the system is being installed, updated or checked already" : strerror(e);
+    state("error", 0, 0, t);
+    return fail(t);
+}
 
 /* until the work ends, its progress on a terminal: the result */
 static int finish(void) {
@@ -127,6 +143,7 @@ static int finish(void) {
     for (;;) {
         if (load()) return DISK_IO;
         if (!S.running) break;
+        state(!strcmp(S.job, "update") ? "write" : "compare", S.done / 512, S.total / 512, "");
         if (bar && S.total) {
             printf("\r  %3u%%  (%u of %u MB) ", (unsigned)((unsigned long long)S.done * 100 / S.total), S.done / 512, S.total / 512);
             fflush(stdout);
@@ -393,22 +410,255 @@ static int update_failed(int r) {
     return 1;
 }
 
-static int update(int argc, char** argv, int repair) {
-    const char* arg = argc > 1 ? argv[1] : "";
-    static char file[4096];
-    if (argc > 2 || *arg == '-') { fprintf(stderr, "usage: %s\n", repair ? "repair [number]" : "update [number | FILE.iso]"); return 2; }
-    if (load()) return 1;
-    int self = S.installed;                          /* the installed system updating itself */
-    if (repair && self) return repair_self();
-    if (*arg && (*arg < '0' || *arg > '9' || !access(arg, R_OK))) {
-        if (!realpath(arg, file)) { fprintf(stderr, "%s: %s: %s\n", me, arg, strerror(errno)); return 1; }
-        arg = "";
+/* ── update, from the Internet (online.h) ── */
+
+#define CACHE  "/var/cache/update"           /* root's: the image, whole or not yet */
+#define STATUS "/run/update"                 /* what Settings shows: "STAGE DONE TOTAL BUILD PID<tab>TEXT" (MB) */
+
+static const char* g_stage;                  /* one is being done (Settings may want to know) */
+static int g_build;
+
+static void state(const char* stage, long long done, long long total, const char* text) {
+    static const char* last;
+    static long at;
+    if (!g_stage || (last && !strcmp(stage, last) && now_ms() - at < 500)) return;
+    g_stage = last = stage;
+    at = now_ms();
+    FILE* f = fopen(STATUS "/new", "we");
+    if (!f) return;
+    fprintf(f, "%s %lld %lld %d %d\t%s\n", stage, done, total, g_build, (int)getpid(), text);
+    if (fclose(f) == 0) rename(STATUS "/new", STATUS "/state");
+}
+
+static void on_stop(int sig) { (void)sig; online_stop = 1; }
+
+/* what this system would be updated from: the image of its kind */
+static const char* my_image(void) {
+    /* (/system is gone once its image began to be replaced: then what the disk has of it) */
+    if (!access("/system/apps/java", F_OK) || !access("/apps/java/.builtin", F_OK)) return "Banana_OS-full.iso";
+    if (!access("/system/apps/mesa", F_OK) || !access("/apps/mesa/.builtin", F_OK)) return "Banana_OS-mesa.iso";
+    return "Banana_OS.iso";
+}
+
+static long long g_from, g_from_ms;          /* where this download began, for its speed */
+static void downloading(long long at, long long total) {
+    static long shown;
+    long t = now_ms();
+    if (!g_from_ms) { g_from = at; g_from_ms = t; }
+    state("download", at >> 20, total >> 20, "");
+    if (!isatty(1) || (t - shown < 500 && at < total)) return;
+    shown = t;
+    long long ms = t - g_from_ms, rate = ms > 2000 ? (at - g_from) * 1000 / ms : 0;
+    printf("\r\033[K  %3d%%  (%lld of %lld MB", (int)(at * 100 / total), at >> 20, total >> 20);
+    if (rate > 0) {
+        long long left = (total - at) / rate;
+        printf(", %lld.%lld MB/s, ", rate >> 20, (rate & 1048575) * 10 >> 20);
+        if (left >= 90) printf("%lld min left", (left + 30) / 60);
+        else printf("%lld s left", left);
+    }
+    printf(") ");
+    fflush(stdout);
+}
+static void checking(long long at, long long total) {
+    static int pct = -1;
+    int p = (int)(at * 100 / total);
+    state("verify", at >> 20, total >> 20, "");
+    if (!isatty(1) || p == pct) return;
+    pct = p;
+    printf("\r\033[K  %3d%% ", p);
+    fflush(stdout);
+}
+static void line_end(void) { if (isatty(1)) printf("\r\033[K"); }
+
+/* a failure, said here and in Settings */
+static int gone_wrong(const char* text) {
+    state(online_stop ? "stopped" : "error", 0, 0, text);
+    return fail(text);
+}
+
+static int image(const char* file, const char* arg, int repair, int asked);
+
+/* what is on the disk already of a build that starts at the next restart; 0: none */
+static int waiting_build(void) {
+    char st[16];
+    long long a, b;
+    int n = 0;
+    FILE* f = fopen(STATUS "/state", "re");
+    if (!f) return 0;
+    if (fscanf(f, "%15s %lld %lld %d", st, &a, &b, &n) != 4 || strcmp(st, "done")) n = 0;
+    fclose(f);
+    return n > atoi(S.build) ? n : 0;
+}
+
+/* is there a newer one? For a person, for Settings (plain: one line) or for
+ * the desktop, once a day (daily: its number, and only when it is news) */
+enum { PERSON, PLAIN, DAILY };
+#define DAY (20 * 3600)
+static int look(int how) {
+    release_t r;
+    char err[400], path[200];
+    int mine = atoi(S.build), told = 0;
+    long long when = 0, now = time(NULL);
+    if (how == DAILY) {
+        /* (a system of one's own making, a live one: nothing to offer) */
+        const char* home = getenv("HOME");
+        if (!mine || !S.installed || !online_daily() || !home || snprintf(path, sizeof(path), "%s/.cache/update-check", home) >= (int)sizeof(path)) return 0;
+        FILE* f = fopen(path, "re");
+        if (f) { if (fscanf(f, "%lld %d", &when, &told) != 2) when = 0; fclose(f); }
+        if (when && now >= when && now - when < DAY) return 0;
+    }
+    int got = online_find(my_image(), &r, err, sizeof(err));
+    if (how == DAILY) {
+        if (got < 0) return 1;                       /* (asked again in an hour) */
+        int news = got > 0 && r.n > mine && r.n != told && waiting_build() < r.n;
+        if (news) { printf("%d\n", r.n); told = r.n; }
+        *strrchr(path, '/') = 0;
+        mkdir(path, 0700);
+        path[strlen(path)] = '/';
+        FILE* f = fopen(path, "we");
+        if (f) { fprintf(f, "%lld %d\n", now, told); fclose(f); }
+        return 0;
+    }
+    if (how == PLAIN) {
+        if (got < 0) printf("error %s\n", err);
+        else if (!got) puts("none");
+        else printf("%s %d %lld %s\n", r.n > mine ? "newer" : "same", r.n, r.size >> 20, r.date[0] ? r.date : "-");
+        return got < 0;
+    }
+    if (got < 0) return fail(err);
+    if (!got) { printf("update: no build with %s was found.\n", my_image()); return 0; }
+    printf("update: this system is build %s; the newest is build %d (%s, %s, %lld MB).\n", S.build, r.n, r.date, r.file, r.size >> 20);
+    if (r.n <= mine) say(GREEN, "        This system is up to date.\n");
+    else if (waiting_build() >= r.n) say(GREEN, "        It is on the disk already: it starts at the next restart.\n");
+    else if (S.installed) puts("        update --online downloads and installs it.");
+    else puts("        Download it from https://github.com/qcom-toolbox/Banana-OS/releases");
+    return 0;
+}
+
+/* downloads that were never finished, or are of no use any more (this system
+ * was updated from a stick since): deleted, but this one */
+static void others(const char* but) {
+    char p[400];
+    DIR* d = opendir(CACHE);
+    for (struct dirent* e; d && (e = readdir(d)); ) {
+        snprintf(p, sizeof(p), CACHE "/%s", e->d_name);
+        if (!strncmp(e->d_name, "build-", 6) && strcmp(p, but)) unlink(p);
+    }
+    if (d) closedir(d);
+}
+
+static int online(int asked) {
+    static release_t r;
+    static char path[128];
+    char err[400], q[400];
+    struct stat st;
+    if (!S.installed) {
+        say(RED, "update: --online updates the installed system from itself: start it from its disk.\n"
+                 "        This one runs from a CD or USB stick ('update' alone updates the disk from that).\n");
+        return 1;
     }
     if (geteuid() != 0) as_root();
+    umask(022);
+    mkdir("/var", 0755);
+    mkdir("/var/cache", 0755);
+    mkdir("/run", 0755);
+    mkdir(STATUS, 0755);
+    if ((mkdir(CACHE, 0700) && errno != EEXIST) || lstat(CACHE, &st) || !S_ISDIR(st.st_mode) || st.st_uid) return fail(CACHE ": no folder of root's");
+    int lock = open(CACHE "/lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return fail("an update is being downloaded already");
+    int done = waiting_build();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+
+    if (!done) g_stage = "";                                     /* (else Settings goes on saying "restart now") */
+    state("look", 0, 0, "");
+    puts("update: looking for a newer version on the Internet...");
+    int got = online_find(my_image(), &r, err, sizeof(err)), mine = atoi(S.build);
+    if (got < 0) return gone_wrong(err);
+    if (got && r.n > mine) g_build = r.n;
+    if (!got || r.n <= mine) {
+        state("same", 0, 0, "");
+        if (got) others("");
+        if (got) say(GREEN, "update: this system is up to date (build %s; the newest is build %d).\n", S.build, r.n);
+        else printf("update: no build with %s was found.\n", my_image());
+        return 0;
+    }
+    if (done >= r.n) {
+        say(GREEN, "update: build %d is on the disk already: it starts at the next restart.\n", r.n);
+        return 0;
+    }
+    g_stage = "";
+    /* before anything big: does it fit? (the scan says how big an image can be) */
+    int bad = order("scan");
+    if (bad) return refused(bad);
+    if (load()) return 1;
+    if (S.room && r.size > S.room) {
+        state("error", 0, 0, "The new system is bigger than the disk's boot area: update once from its USB stick or CD.");
+        return compare_failed(NEEDS_LIVE);
+    }
+    snprintf(path, sizeof(path), CACHE "/build-%d.iso", r.n);
+    others(path);
+    long long have = lstat(path, &st) == 0 && S_ISREG(st.st_mode) ? st.st_size : 0;
+    struct statvfs vfs;
+    if (statvfs(CACHE, &vfs) == 0) {
+        long long avail = (long long)vfs.f_bavail * (long long)vfs.f_frsize, need = r.size - have + (64ll << 20);
+        if (avail < need) {
+            snprintf(q, sizeof(q), "not enough room on the disk: %lld MB are free, the download needs %lld MB (it is deleted afterwards)", avail >> 20, need >> 20);
+            return gone_wrong(q);
+        }
+    }
+    if (!asked) {
+        if (mine) snprintf(q, sizeof(q), "Banana OS build %d (%s) is available; this is build %d.\n", r.n, r.date, mine);
+        else snprintf(q, sizeof(q), "Banana OS build %d (%s) is available; this system is one built by hand (%s).\n", r.n, r.date, S.build);
+        size_t k = strlen(q);
+        snprintf(q + k, sizeof(q) - k, "Download it (%lld MB%s) and replace the system with it?\nYour files, settings and password are kept. [y/N] ",
+                 (r.size - (have < r.size ? have : 0)) >> 20, have > 0 && have < r.size ? " are left" : "");
+        if (!yes(q)) { state("stopped", 0, 0, ""); puts("update: cancelled."); return 1; }
+    }
+    for (int again = 0; ; again++) {
+        printf("update: downloading build %d...\n", r.n);
+        fflush(stdout);
+        int e = online_get(&r, path, downloading, err, sizeof(err));
+        line_end();
+        if (e == -2) {
+            state("stopped", 0, 0, "");
+            puts("update: stopped. `update --online` goes on from there.");
+            return 1;
+        }
+        if (e) return gone_wrong(err);
+        puts("update: checking what was downloaded...");
+        int ok = online_check(&r, path, checking);
+        line_end();
+        if (ok == 1) break;
+        if (ok == -2) { state("stopped", 0, 0, ""); puts("update: stopped."); return 1; }
+        unlink(path);
+        if (ok < 0) return gone_wrong("the download could not be read back from the disk");
+        /* (a part from another time may be of another file: once more, from its start) */
+        if (again || have <= 0) return gone_wrong("the download is not the image that was published (its SHA-256 differs): it was deleted, nothing was changed");
+        have = 0;
+        g_from_ms = 0;
+    }
+    int e = image(path, "", 0, 1);
+    if (!e) {
+        order("scan");                                           /* (the system lets go of the file) */
+        unlink(path);
+        state("done", 0, 0, "");
+    }
+    return e;
+}
+
+/* the installed system replaced with the image in file ("": on the CD or the
+ * stick). arg: the number of the disk; asked: it was agreed to already */
+static int image(const char* file, const char* arg, int repair, int asked) {
+    int self = S.installed;                          /* the installed system updating itself */
     int e = order(*file ? "scan %s" : "scan", file);
     if (e == EINVAL && *file) return fail("that file is not a Banana OS ISO (Banana_OS.iso from the releases).");
     if (e) return refused(e);
     if (load()) return 1;
+    if (!S.has_source && self && !*file && !*arg) return online(asked);
     if (S.has_source) printf("update: from the %s - build %s; this system is build %s\n", S.where, S.from[0] ? S.from : "(older, no number)", S.build);
     disk_t inst[32];
     int ni = 0, broken = 0;
@@ -436,7 +686,7 @@ static int update(int argc, char** argv, int repair) {
         e = order("compare");
         if (e) return refused(e);
         same = finish();
-        if (same < 0) return compare_failed(same);
+        if (same < 0) { state("error", 0, 0, same == NEEDS_LIVE ? "The new system is bigger than the disk's boot area: update once from its USB stick or CD." : "The disk could not be read."); return compare_failed(same); }
         timing("compared");
     }
     if (S.grows)
@@ -448,10 +698,10 @@ static int update(int argc, char** argv, int repair) {
              "        moved to the new one: a 128 MB boot area, your files using the whole disk.");
     if (same == 1 && !repair) {
         say(GREEN, "update: the installed system is already the same as this CD - nothing to do.\n"
-                   "        (repair: install every built-in app on it again)\n");
+                   "        (repair: install every built-in app on it again%s)\n", self && !asked ? "; update --online: look for\n        a newer one on the Internet" : "");
         return 0;
     }
-    if (!yes(repair
+    if (!asked && !yes(repair
         ? "Repair Banana OS on this disk: write the system from the CD again and install\n"
           "every built-in app again at the next start (bash, Terminal, the App Store...)?\n"
           "Your files, settings and password are kept. [y/N] "
@@ -462,7 +712,7 @@ static int update(int argc, char** argv, int repair) {
         e = self ? order("update self") : order("update %d", inst[k].n);
         if (e) return refused(e);
         int r = finish();
-        if (r != OK) return update_failed(r);
+        if (r != OK) { state("error", 0, 0, S.why[0] ? S.why : "The new system could not be written to the disk: try again."); return update_failed(r); }
         timing("wrote");
     }
     if (repair) {
@@ -476,8 +726,8 @@ static int update(int argc, char** argv, int repair) {
     }
     if (self) {
         say(GREEN, "update: done - the new system on the disk was read back and checked. It starts\n"
-                   "        at the next restart (the apps are updated then); until then this one runs.\n"
-                   "        Unplug the USB stick before restarting, or the PC may start it instead.\n");
+                   "        at the next restart (the apps are updated then); until then this one runs.\n%s",
+            *file ? "" : "        Unplug the USB stick before restarting, or the PC may start it instead.\n");
         return 0;
     }
     say(GREEN, "update: done - the new system on the disk was read back and checked.\n");
@@ -485,6 +735,36 @@ static int update(int argc, char** argv, int repair) {
                 "        the PC may start this live stick again instead of your installed system\n"
                 "        (its programs then come from the stick, your files and settings are not used).\n");
     return 0;
+}
+
+static int update(int argc, char** argv, int repair) {
+    const char* arg = "";
+    static char file[4096];
+    int net = 0, how = -1, sure = 0, bad = 0;
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (!repair && !strcmp(a, "--online")) net = 1;
+        else if (!repair && !strcmp(a, "--check")) how = how < 0 ? PERSON : how;
+        else if (!repair && !strcmp(a, "--plain")) how = PLAIN;
+        else if (!repair && !strcmp(a, "--daily")) how = DAILY;
+        else if (!repair && (!strcmp(a, "--yes") || !strcmp(a, "-y"))) sure = 1;
+        else if (*a == '-' || *arg) bad = 1;
+        else arg = a;
+    }
+    if (bad || (*arg && (net || how >= 0))) {
+        fprintf(stderr, "usage: %s\n", repair ? "repair [number]" : "update [number | FILE.iso] [--yes]\n       update --check | --online [--yes]");
+        return 2;
+    }
+    if (load()) return 1;
+    if (how >= 0) return look(how);
+    if (net) return online(sure);
+    if (repair && S.installed) return repair_self();
+    if (*arg && (*arg < '0' || *arg > '9' || !access(arg, R_OK))) {
+        if (!realpath(arg, file)) { fprintf(stderr, "%s: %s: %s\n", me, arg, strerror(errno)); return 1; }
+        arg = "";
+    }
+    if (geteuid() != 0) as_root();
+    return image(file, arg, repair, sure);
 }
 
 /* ── checkmedium: the CD / USB stick read back whole ── */

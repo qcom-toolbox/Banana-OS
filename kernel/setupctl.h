@@ -24,6 +24,7 @@
  *   grows G layout N
  *   profile N<tab>NAME<tab>APPS
  *   source<tab>WHERE<tab>BUILD
+ *   room BYTES                                   (the biggest image the installed boot area takes, once scanned)
  *   disk N HOLDS MB<tab>WHERE<tab>MODEL          (HOLDS: 0 no Banana OS, 1 it
  *   self - 1 MB<tab>WHERE<tab>MODEL               does, 2 files unreadable) */
 int setupctl_write(const char* order);

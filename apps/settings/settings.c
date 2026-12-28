@@ -1578,7 +1578,8 @@ static void draw_about(void) {
         label(x, ly, _("Running: not installed - changes are lost at shutdown"), TC(0xFFB060));
 }
 
-/* ── System update: the installed system from a Banana OS USB stick / CD,
+/* ── System update: the installed system from the Internet (the newest
+ * version, downloaded by a service of init's), from a Banana OS USB stick / CD,
  * or a Banana_OS.iso file (downloaded, or on a stick holding files) - the
  * live stick updates the install too. Only the system's boot area is
  * written, checked as it goes; the files, settings and password stay.
@@ -1653,22 +1654,121 @@ static const char* up_result_text(int rc, uint32_t* color) {
     }
 }
 
+/* a text on up to rows lines of the page's width, cut between words; the lines used */
+static int label_rows(int x, int y, int rows, const char* s, uint32_t color) {
+    char l[120];
+    int r = 0;
+    while (*s && r < rows) {
+        int n = 0, cut = 0;
+        for (; s[n] && s[n] != '\n' && n < (int)sizeof(l) - 1; n++) {
+            l[n] = s[n];
+            l[n + 1] = 0;
+            if (gfx_text_width(l) > cw()) break;
+            if (s[n] == ' ') cut = n;
+        }
+        if (s[n] && s[n] != '\n') n = cut ? cut : n ? n : 1;
+        memcpy(l, s, (uint32_t)n);
+        l[n] = 0;
+        label(x, y + 16 * r++, l, color);
+        s += n;
+        while (*s == ' ' || *s == '\n') s++;
+    }
+    return r;
+}
+
+static void progress_bar(int x, int y, int w, int pct) {
+    char p[8];
+    w -= 46;
+    bevel(x, y, w, 18, TC(0x141920), TC(0x10141C), TC(0x404B5C));
+    gfx_fill_rect(x + 2, y + 2, (w - 4) * (pct > 100 ? 100 : pct) / 100, 14, C_ACCENT);
+    ksnprintf(p, sizeof(p), "%d%%", pct);
+    label(x + w + 10, y + 5, p, C_HEAD);
+}
+
+/* what the page's buttons do now: the first one's, the second one's */
+enum { UB_NONE, UB_LOOK, UB_GET, UB_STOP, UB_RESTART };
+static int g_ub[2];
+#define UP_NET_Y   74
+#define UP_DISK_Y  204
+#define UP_RESTART_W 190
+static int g_un_active;                         /* something of the Internet's part changes by itself: drawn again */
+
+#ifdef __x86_64__
+/* the newest version on the Internet: `update --check`, then `update --online` as init's service */
+static void draw_update_net(int x, int y, int installed) {
+    char line[320];
+    sx_net_up_t s;
+    const sx_newest_t* n = sx_newest();
+    if (n->got == -2 && !n->looking) sx_newest_look();          /* (the page was opened: that asks for it) */
+    int on = sx_net_up(&s), pct = s.total > 0 ? (int)((int64_t)s.done * 100 / s.total) : 0;
+    g_un_active = n->looking || s.running;
+    label(x, y, _("On the Internet"), C_HEAD);
+    y += 20;
+    if (on && s.running) {
+        int stop = 1;
+        line[0] = 0;
+        if (!strcmp(s.stage, "download")) ksnprintf(line, sizeof(line), _("Downloading build %d: %d of %d MB"), s.build, s.done, s.total);
+        else if (!strcmp(s.stage, "verify")) ksnprintf(line, sizeof(line), "%s", _("Checking what was downloaded..."));
+        else if (!strcmp(s.stage, "look")) ksnprintf(line, sizeof(line), "%s", _("Looking for a newer version..."));
+        else {
+            ksnprintf(line, sizeof(line), "%s", strcmp(s.stage, "write") || s.total ? _("Comparing, then writing - do not switch off.")
+                                                                                   : _("Preparing the disk - do not switch off."));
+            stop = 0;
+        }
+        label(x, y, line, stop ? C_TEXT : TC(0xFFB060));
+        if (s.total > 0) progress_bar(x, y + 18, cw(), pct);
+        if (stop) { g_ub[0] = UB_STOP; button(x, y + 44, 150, _("Stop"), 0); }
+        return;
+    }
+    if (on && !strcmp(s.stage, "done")) {
+        ksnprintf(line, sizeof(line), _("Build %d is on the disk: it starts at the next restart."), s.build);
+        label(x, y, line, TC(0x80E080));
+        label(x, y + 16, _("Until then this system goes on running."), C_DIM);
+        g_ub[0] = UB_RESTART;
+        button(x, y + 44, UP_RESTART_W, _("Restart now"), 1);
+        return;
+    }
+    g_ub[0] = UB_LOOK;
+    button(x, y + 44, 150, n->looking ? _("Looking...") : _("Check now"), 0);
+    if (n->looking) { label(x, y, _("Looking for a newer version..."), C_DIM); return; }
+    int newer = n->got == 1;
+    if (on && !strcmp(s.stage, "error")) label_rows(x, y, 2, s.text[0] ? s.text : _("It did not work."), TC(0xFF8A80));
+    else if (on && !strcmp(s.stage, "stopped")) label_rows(x, y, 2, _("Stopped. The next time the download goes on from there."), C_TEXT);
+    else if (newer) {
+        ksnprintf(line, sizeof(line), _("Build %d (%s) is available: %d MB."), n->build, n->date, n->mb);
+        label(x, y, line, TC(0x80E080));
+        label(x, y + 16, installed && !sysinfo_live_boot() ? _("You can go on working while it is downloaded.")
+                                                           : _("It is installed from its own stick or CD: this one is live."), C_DIM);
+    } else if (n->got == 0) label(x, y, _("This is the newest version."), TC(0x80E080));
+    else label_rows(x, y, 2, n->text[0] ? n->text : _("It did not work."), TC(0xFF8A80));
+    if (newer && installed && !sysinfo_live_boot()) { g_ub[1] = UB_GET; button(x + 160, y + 44, 210, _("Download and install"), 1); }
+    checkbox(x, y + 74, sx_update_daily());
+    label(x + 24, y + 77, _("Look once a day, and say when there is a new version"), C_TEXT);
+}
+#endif
+
 static void draw_update(void) {
     int x = cx0(), y = cy0();
     up_sync();
     if (g_up_found < 0) up_scan();
     char line[200];
-    ksnprintf(line, sizeof(line), "This system: build %s (commit %s)", banana_build(), banana_commit());
-    label(x, y + 32, line, C_TEXT);
     int installed = fsdisk_find_install(NULL);
-    label(x, y + 50, sysinfo_live_boot() ? (installed ? "Running the live stick / CD: it updates the install."
-                                                      : "Running the live stick / CD: not installed here.")
-                                         : "Running the installed system.", C_DIM);
-    label(x, y + 80, _("The new version"), C_HEAD);
+    ksnprintf(line, sizeof(line), _("This system: build %s (commit %s)"), banana_build(), banana_commit());
+    label(x, y + 22, line, C_TEXT);
+    label(x, y + 40, sysinfo_live_boot() ? (installed ? _("Running the live stick / CD: it updates the install.")
+                                                      : _("Running the live stick / CD: not installed here."))
+                                         : _("Running the installed system."), C_DIM);
+    g_ub[0] = g_ub[1] = UB_NONE;
+#ifdef __x86_64__
+    draw_update_net(x, y + UP_NET_Y, installed);
+#endif
+
+    y += UP_DISK_Y;
+    label(x, y, _("From a USB stick, a CD or an ISO file"), C_HEAD);
     if (g_up_found == 1) {
         ksnprintf(line, sizeof(line), "%s", g_up_where);
         if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
-        label(x, y + 100, line, C_TEXT);
+        label(x, y + 20, line, C_TEXT);
         char num[24];
         int k = 0;
         for (; g_up_build[k] && g_up_build[k] != ' ' && k < (int)sizeof(num) - 1; k++) num[k] = g_up_build[k];
@@ -1676,52 +1776,58 @@ static void draw_update(void) {
         if (!g_up_build[0]) ksnprintf(line, sizeof(line), "Build: older (no number on it)");
         else if (g_up_build[k] == ' ') ksnprintf(line, sizeof(line), "Build %s (commit %s)", num, g_up_build + k + 1);
         else ksnprintf(line, sizeof(line), "Build %s", num);
-        label(x, y + 118, line, C_TEXT);
+        label(x, y + 38, line, C_TEXT);
     } else {
-        label(x, y + 100, _("No Banana OS USB stick, CD or ISO file found."), TC(0xFFB060));
-        label(x, y + 118, _("Plug in the stick with the new version, or choose Banana_OS.iso."), C_DIM);
+        label(x, y + 20, _("No Banana OS USB stick, CD or ISO file found."), C_DIM);
+        label(x, y + 38, _("Plug in the stick with the new version, or choose Banana_OS.iso."), C_DIM);
     }
-    kbnav_add(&g_nav, x, y + 144, 110, 20);
-    button(x, y + 144, 110, _("Look again"), 0);
-    kbnav_add(&g_nav, x + 120, y + 144, 150, 20);
-    button(x + 120, y + 144, 150, _("Choose ISO file..."), 0);
+    button(x, y + 60, 160, _("Look again"), 0);
+    button(x + 170, y + 60, 180, _("Choose ISO file..."), 0);
     int can = g_up_found == 1 && installed && !g_up_busy;
-    kbnav_add(&g_nav, x, y + 184, 150, 24);
-    button(x, y + 184, 150, g_up_busy ? _("Updating...") : _("Update now"), can);
+    button(x + 360, y + 60, 170, g_up_busy ? _("Updating...") : _("Update now"), can);
     if (g_up_busy) {
         uint32_t done = 0, total = 0;
         fsdisk_progress(&done, &total);
-        int bw = cw() - 170, pct = total ? (int)((uint64_t)done * 100u / total) : 0;
-        bevel(x + 160, y + 186, bw, 20, TC(0x141920), TC(0x10141C), TC(0x404B5C));
-        gfx_fill_rect(x + 162, y + 188, (bw - 4) * pct / 100, 16, C_ACCENT);
-        ksnprintf(line, sizeof(line), "%d%%", pct);
-        label(x + 160 + bw / 2 - 12, y + 192, line, C_HEAD);
-        label(x, y + 220, _("Comparing, then writing - do not switch off."), TC(0xFFB060));
+        progress_bar(x, y + 88, cw(), total ? (int)((uint64_t)done * 100u / total) : 0);
+        label(x, y + 112, _("Comparing, then writing - do not switch off."), TC(0xFFB060));
     } else if (g_up_result != 1) {
         uint32_t c = 0;
         const char* t = up_result_text(g_up_result, &c);
-        label(x, y + 220, t, c);
-        if (g_up_result == FSDISK_OK && !sysinfo_live_boot()) {
-            kbnav_add(&g_nav, x, y + 244, 130, 20);
-            button(x, y + 244, 130, _("Restart now"), 1);
-        }
+        label(x, y + 92, t, c);
+        if (g_up_result == FSDISK_OK && !sysinfo_live_boot()) button(x, y + 110, UP_RESTART_W, _("Restart now"), 1);
     } else if (g_up_msg[0]) {
-        label(x, y + 220, g_up_msg, g_up_msg_color);
+        label(x, y + 92, g_up_msg, g_up_msg_color);
     }
-    label(x, y + 280, _("Your files, settings and password are kept: only"), C_DIM);
-    label(x, y + 296, _("the system is replaced, and checked as it is written."), C_DIM);
-    label(x, y + 312, _("Terminal: 'update' or 'update FILE.iso'; 'build'."), C_DIM);
+    label(x, y + 140, _("Your files, settings and password are kept: only"), C_DIM);
+    label(x, y + 156, _("the system is replaced, and checked as it is written."), C_DIM);
 }
 
 static void click_update(int mx, int my) {
-    int x = cx0(), y = cy0();
-    if (inside(mx, my, x, y + 144, 110, 20)) { sx_cmd(NULL, 0, "sysconf update scan again"); up_sync(); g_up_msg[0] = 0; g_gen++; return; }
-    if (inside(mx, my, x + 120, y + 144, 150, 20) && !g_up_busy) {
+    int x = cx0(), y = cy0() + UP_NET_Y + 20;
+#ifdef __x86_64__
+    int what = inside(mx, my, x, y + 44, g_ub[0] == UB_RESTART ? UP_RESTART_W : 150, 20) ? g_ub[0] : inside(mx, my, x + 160, y + 44, 210, 20) ? g_ub[1] : UB_NONE;
+    char m[160];
+    if (what == UB_LOOK) { sx_newest_look(); g_gen++; return; }
+    if (what == UB_RESTART) { shell_power(1); return; }
+    if (what == UB_GET || what == UB_STOP) {
+        if (sx_cmd(m, sizeof(m), what == UB_GET ? "sysadm update online" : "sysadm update stop")) kstrlcpy(g_status, m, sizeof(g_status));
+        g_gen++;
+        return;
+    }
+    if (g_ub[0] == UB_LOOK && !sx_newest()->looking && inside(mx, my, x, y + 72, 420, 18)) {
+        if (sx_cmd(m, sizeof(m), "sysadm update check %s", sx_update_daily() ? "off" : "on")) kstrlcpy(g_status, m, sizeof(g_status));
+        g_gen++;
+        return;
+    }
+#endif
+    y = cy0() + UP_DISK_Y;
+    if (inside(mx, my, x, y + 60, 160, 20)) { sx_cmd(NULL, 0, "sysconf update scan again"); up_sync(); g_up_msg[0] = 0; g_gen++; return; }
+    if (inside(mx, my, x + 170, y + 60, 180, 20) && !g_up_busy) {
         fc_open(_("Choose the Banana OS ISO file (Banana_OS.iso)"), fs_home_join("/Downloads"), is_iso, iso_chosen);
         return;
     }
-    if (inside(mx, my, x, y + 184, 150, 24)) { up_start(); return; }
-    if (g_up_result == FSDISK_OK && !sysinfo_live_boot() && inside(mx, my, x, y + 244, 130, 20)) shell_power(1);
+    if (inside(mx, my, x + 360, y + 60, 170, 20)) { up_start(); return; }
+    if (g_up_result == FSDISK_OK && !g_up_busy && !sysinfo_live_boot() && inside(mx, my, x, y + 110, UP_RESTART_W, 20)) shell_power(1);
 }
 
 /* ── Apps: the installed apps, with Open, Stop, Update and Uninstall ─ */
@@ -2781,7 +2887,7 @@ uint32_t settings_signature(void) {
     /* the clock, uptime and network status change by themselves */
     if (g_page == PG_APPS && timer_ms() - g_al_scanned > 2000) apps_scan();     /* installed or removed meanwhile */
     if (g_page == PG_POWER || g_page == PG_WIFI || g_page == PG_TIME || g_page == PG_NETWORK || g_page == PG_ABOUT || g_page == PG_STARTUP || g_page == PG_APPS ||
-        (g_page == PG_UPDATE && g_up_busy)) {
+        (g_page == PG_UPDATE && (g_up_busy || g_un_active))) {
         uint32_t s = timer_ms() / (g_page == PG_STARTUP || g_page == PG_ABOUT ? 500 : 1000);
         if (s != g_tick_s) { g_tick_s = s; g_gen++; }
     }

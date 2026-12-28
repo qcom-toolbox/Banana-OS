@@ -120,7 +120,9 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `autologin [on\|off]` | Log in without the password at boot (also in Settings > Startup) |
 | `reboot` | Immediate reboot |
 | `halt` | Hard CPU halt |
-| `install [number] [--full\|--standard\|--minimal]` | Install Banana OS onto the IDE, SATA, NVMe or virtio disk you choose: it lists the disks and, with several, asks *Which disk?* (or `install 2`), then asks to confirm (`y`), then installs - the others are left alone. `--standard` puts on only the everyday apps, `--minimal` only the App Store (the rest installs from it). `update [number]` works the same way. Bootable, with a persistent filesystem (live CD/USB only: `install` and `update` do not exist on an installed system) |
+| `install [number] [--full\|--standard\|--minimal]` | Install Banana OS onto the IDE, SATA, NVMe or virtio disk you choose: it lists the disks and, with several, asks *Which disk?* (or `install 2`), then asks to confirm (`y`), then installs - the others are left alone. `--standard` puts on only the everyday apps, `--minimal` only the App Store (the rest installs from it). Bootable, with a persistent filesystem (live CD/USB only: `install` does not exist on an installed system) |
+| `update [number \| FILE.iso] [--yes]` | Replace the installed system with a newer one; files, settings and password are kept. From the live CD or stick: the disk's system (with several disks it asks which one, or `update 2`). On the installed system: from a stick or CD plugged in, an ISO file, else the newest build on the Internet (64-bit) |
+| `update --check` / `update --online [--yes]` | Is there a newer build on the Internet? / Download and install it (64-bit). A download that was stopped goes on from there |
 | `disks` | List the IDE, SATA (AHCI) and NVMe disks and CD/DVD drives |
 | `sync` | Write the installed disk out now (64-bit: GNU coreutils' `sync [-d] [-f] [FILE...]`) |
 | **Storage** | |
