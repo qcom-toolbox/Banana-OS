@@ -131,6 +131,18 @@ size_t kstrlcpy(char* dst, const char* src, size_t n) {
     return len;
 }
 
+size_t kstrlcpy_utf8(char* dst, const char* src, size_t n) {
+    size_t len = kstrlcpy(dst, src, n);
+    if (len < n || !n) return len;
+    size_t c = n - 1;
+    if (((unsigned char)src[c] & 0xC0) == 0x80) {        /* (the first byte left out goes on with a letter) */
+        while (c && ((unsigned char)dst[c - 1] & 0xC0) == 0x80) c--;
+        if (c) c--;
+        dst[c] = '\0';
+    }
+    return len;
+}
+
 size_t kstrlcat(char* dst, const char* src, size_t n) {
     size_t dl = 0;
     while (dl < n && dst[dl]) dl++;

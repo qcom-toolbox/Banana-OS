@@ -15,6 +15,10 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   the new system is being written to the disk, the machine now waits until it is there whole. Do not
   cut the power then, the disk might not start.
 - **Settings > System update** showed the commit in the place of the build number.
+- **Start menu**: Browser, Files, Notepad, Settings and the other programs of the system were in it
+  twice. Once is enough.
+- A **window title** or a notification too long for its place could end in a "�": it is now cut
+  between two letters.
 - **New: Rust 1.101** (64-bit): `apt install rust` brings `cargo`, `rustc`, `rustfmt` and `clippy`,
   and `cargo` downloads crates from crates.io. Banana Code makes, compiles and runs Rust programs
   too. Like Go and C#, it is too big for the CD, so `apt` downloads it from the release.
@@ -710,8 +714,6 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   palette; Windows 11 uses charcoal surfaces. Both use anti-aliased proportional
   text, quieter controls and readable resource columns. The memory tint now
   represents a percentage of available RAM rather than treating MiB as percent.
-  [Windows 10 preview](assets/screenshots/task-manager-windows10.png) ·
-  [Windows 11 preview](assets/screenshots/task-manager-windows11.png).
 
 - **Wallpaper fault handling:** unreadable images leave the current background
   intact; the saved configuration stays pinned while decoding can allocate or

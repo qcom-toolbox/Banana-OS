@@ -92,6 +92,12 @@ static const struct { int sm; const char* label; } BUILTIN[] = {
 };
 #define NBUILTIN (int)(sizeof(BUILTIN) / sizeof(BUILTIN[0]))
 
+/* the menu has this program itself: its package is not a second entry */
+int startmenu_own(const char* title) {
+    for (int i = 0; i < NBUILTIN; i++) if (!strcmp(BUILTIN[i].label, title)) return 1;
+    return 0;
+}
+
 static entry_t* add(int kind) {
     if (g_ne >= MAX_ENTRIES) return NULL;
     entry_t* e = &g_e[g_ne++];

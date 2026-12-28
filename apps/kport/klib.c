@@ -16,6 +16,19 @@ size_t kstrlcpy(char* d, const char* s, size_t n) {
     if (n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = 0; }
     return l;
 }
+
+size_t kstrlcpy_utf8(char* dst, const char* src, size_t n) {
+    size_t len = kstrlcpy(dst, src, n);
+    if (len < n || !n) return len;
+    size_t c = n - 1;
+    if (((unsigned char)src[c] & 0xC0) == 0x80) {        /* (the first byte left out goes on with a letter) */
+        while (c && ((unsigned char)dst[c - 1] & 0xC0) == 0x80) c--;
+        if (c) c--;
+        dst[c] = '\0';
+    }
+    return len;
+}
+
 size_t kstrlcat(char* d, const char* s, size_t n) {
     size_t a = strlen(d);
     if (a >= n) return a + strlen(s);

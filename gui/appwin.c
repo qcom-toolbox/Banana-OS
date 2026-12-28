@@ -698,7 +698,7 @@ void appwin_key_esc(void) {
 
 int appwin_info(int id, char* title, int cap, int* minimized) {
     if (id < 0 || id >= APPWIN_MAX || !g_w[id].used || g_w[id].popup) return 0;
-    if (title) kstrlcpy(title, g_w[id].title, (size_t)cap);
+    if (title) kstrlcpy_utf8(title, g_w[id].title, (size_t)cap);
     if (minimized) *minimized = g_w[id].min;
     return 1;
 }

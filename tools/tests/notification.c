@@ -8,6 +8,7 @@
 #define THEME_H
 #define TC(c) (c)
 size_t kstrlcpy(char* d,const char* s,size_t n) {size_t z=strlen(s);if(n){size_t k=z<n-1?z:n-1;memcpy(d,s,k);d[k]=0;}return z;}
+size_t kstrlcpy_utf8(char* d,const char* s,size_t n) {return kstrlcpy(d,s,n);}
 int ksnprintf(char* b,size_t n,const char* f,...) {va_list a;va_start(a,f);int r=vsnprintf(b,n,f,a);va_end(a);return r;}
 
 #include "../../web/test/shim/types.h"

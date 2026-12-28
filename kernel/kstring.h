@@ -23,6 +23,8 @@ char*  strstr(const char* hay, const char* needle);
 
 /* strlcpy semantics: always NUL-terminates (if n > 0), returns strlen(src). */
 size_t kstrlcpy(char* dst, const char* src, size_t n);
+/* the same for text to show: cut before the letter that does not fit (UTF-8), never in the middle of one */
+size_t kstrlcpy_utf8(char* dst, const char* src, size_t n);
 size_t kstrlcat(char* dst, const char* src, size_t n);
 
 /* 32-bit fill (framebuffer rows etc.) */

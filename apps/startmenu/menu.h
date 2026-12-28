@@ -17,6 +17,7 @@ extern int g_installer, g_sleep_ok, g_users;
 extern launcher_app_t g_pkgs[48];
 extern int g_npkgs;
 
+int  startmenu_own(const char* title);          /* a program the menu lists itself (not from its package) */
 void startmenu_reset(void);                     /* opening: the programs, no search */
 void startmenu_draw(const fb_info_t* fi);
 int  startmenu_contains(const fb_info_t* fi, int mx, int my);

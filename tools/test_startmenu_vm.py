@@ -9,6 +9,7 @@
   - deskctl pin / menu (what the menu pins and reads);
   - ended, the desktop starts it again; a copy of its program elsewhere
     gets no Start menu window;
+  - a window title too long for the taskbar's list is cut between two letters;
   - numbers: Ctrl+T, "notepad", Enter to Notepad's window; its memory and
     CPU while hidden; the screens are kept (build/logs/startmenu) to
     compare with an older build's (--iso)."""
@@ -51,6 +52,7 @@ cmds = [
     'sleep 15', 'grep "^task .* startmenu$" /proc/sysload | sed "s/^/idle /"',
     f'id0=$({APP} | cut -d" " -f2); p0=$({APP} | cut -d" " -f3); taskctl end $id0; sleep 8; p1=$({APP} | cut -d" " -f3); echo "restart $p0 $p1"',
     'cp /apps/startmenu/app-x86_64 /home/banana/smcopy; chmod 755 /home/banana/smcopy; /home/banana/smcopy; echo "copy-rc $?"',
+    'f=/tmp/$(printf "\\303\\251%.0s" $(seq 40)); echo x > $f; notepad $f & sleep 6; echo "title $(grep -a "^win .*$(printf "\\303\\251\\303")" /proc/sysload | tail -c 3 | od -An -tx1)"',
 ]
 qemu = ['-accel', 'tcg,thread=multi', '-smp', a.smp, '-m', '2G', '-vga', 'std', '-cdrom', a.iso, '-boot', 'd',
         '-monitor', f'unix:{sock},server,nowait']
@@ -125,6 +127,7 @@ checks = [
     # (the task numbers come round again: the end is in the log, then it is there again)
     ('ended: started again', has(r'app startmenu exited \(137\)') and bool(rs)),
     ('a copy elsewhere: no Start menu window', has(r'copy-rc 1\n')),
+    ('a long title is cut between two letters', has(r'\ntitle +c3 a9 0a')),
 ]
 bad = 0
 for name, ok in checks:

@@ -53,7 +53,10 @@ static int rescan(void) {
     int n = __banana->repo_list(g_all, MAX_PKGS);
     if (n > MAX_PKGS) n = MAX_PKGS;
     memset(g_pkgs, 0, sizeof(g_pkgs));
-    g_npkgs = n > 0 ? launcher_pick(g_all, n, g_pkgs, 48) : 0;
+    int k = n > 0 ? launcher_pick(g_all, n, g_pkgs, 48) : 0;
+    g_npkgs = 0;
+    for (int i = 0; i < k; i++) if (!startmenu_own(g_pkgs[i].title)) g_pkgs[g_npkgs++] = g_pkgs[i];
+    memset(g_pkgs + g_npkgs, 0, (size_t)(48 - g_npkgs) * sizeof(g_pkgs[0]));
     for (int i = 1; i < g_npkgs; i++)                        /* A-Z by their names, as the kernel's list was */
         for (int j = i; j > 0 && strcasecmp(g_pkgs[j].title, g_pkgs[j - 1].title) < 0; j--) {
             launcher_app_t t = g_pkgs[j]; g_pkgs[j] = g_pkgs[j - 1]; g_pkgs[j - 1] = t;

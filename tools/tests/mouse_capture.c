@@ -21,6 +21,17 @@ void* app_mem_alloc(int owner,size_t n) { (void)owner;return malloc(n); }
 void app_mem_free(int owner,void* p) { (void)owner;free(p); }
 void memset32(void* dst,uint32_t value,size_t n) { uint32_t* p=dst;while(n--)*p++=value; }
 size_t kstrlcpy(char* dst,const char* src,size_t size) { size_t n=strlen(src);if(size){size_t c=n<size-1?n:size-1;memcpy(dst,src,c);dst[c]=0;}return n; }
+size_t kstrlcpy_utf8(char* dst, const char* src, size_t n) {
+    size_t len = kstrlcpy(dst, src, n);
+    if (len < n || !n) return len;
+    size_t c = n - 1;
+    if (((unsigned char)src[c] & 0xC0) == 0x80) {        /* (the first byte left out goes on with a letter) */
+        while (c && ((unsigned char)dst[c - 1] & 0xC0) == 0x80) c--;
+        if (c) c--;
+        dst[c] = '\0';
+    }
+    return len;
+}
 const fb_info_t* fb_info(void) { static fb_info_t f={.width=1280,.height=720};return &f; }
 uint32_t keyboard_escape_sequence(void) { return escape_sequence; }
 int keyboard_held_char(int c) { return c==27 && escape_held; }
@@ -68,6 +79,11 @@ static void windows(void) {
     /* a new size: asked, then taken by the app */
     appwin_set_title(c,9,"Renamed");appwin_set_resizable(c,9,100,50);appwin_sync();
     report("a new title is seen",appwin_info(c,title,64,&min) && !strcmp(title,"Renamed"),"");
+    char longt[201];for(int i=0;i<200;i+=2){longt[i]=(char)0xC3;longt[i+1]=(char)0xA9;}longt[200]=0;
+    appwin_set_title(c,9,longt);appwin_sync();appwin_info(c,title,64,&min);
+    report("a title too long is cut between two letters",strlen(title)==62 && !memcmp(title,longt,62),"");
+    char sm[48];appwin_info(c,sm,48,&min);
+    report("... and again where there is less room",strlen(sm)==46 && !memcmp(sm,longt,46),"");
     win_rect_t r={0,0,640,480};appwin_snap(c,&r,SNAP_HALF);appwin_sync();
     int cw,ch;appwin_size(c,9,&cw,&ch);
     report("the app keeps its size until it has read the event",cw==200 && ch==100 && appwin_get_rect(c,&x,&y,&w,&h) && w==640 && h==480,"");

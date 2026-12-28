@@ -115,8 +115,8 @@ int notify_post(const char* app, const char* title, const char* body, int action
     memset(&item, 0, sizeof(item));
     item.id = id;
     kstrlcpy(item.app, source, NOTIFY_APP_MAX);
-    kstrlcpy(item.title, title ? title : "", NOTIFY_TITLE_MAX);
-    kstrlcpy(item.body, body ? body : "", NOTIFY_BODY_MAX);
+    kstrlcpy_utf8(item.title, title ? title : "", NOTIFY_TITLE_MAX);
+    kstrlcpy_utf8(item.body, body ? body : "", NOTIFY_BODY_MAX);
     item.action_id = action_id;
     item.timestamp_ms = now;
     item.read = 0;

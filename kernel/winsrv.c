@@ -249,7 +249,7 @@ static int open_win(int owner, const char* title, int w, int h, int app, int pop
     a->i.popup = popup;
     a->used = 1;
     unlock(f);
-    kstrlcpy(a->i.title, title && *title ? title : "App", sizeof(a->i.title));
+    kstrlcpy_utf8(a->i.title, title && *title ? title : "App", sizeof(a->i.title));
     if (app) kstrlcpy(a->i.app, app_name_of(owner), sizeof(a->i.app));
     changed(a);
     return id;
@@ -397,7 +397,7 @@ void appwin_close_owner(int owner) {
 
 void appwin_set_title(int id, int owner, const char* title) {
     win_t* w = get(id, owner);
-    if (w && title) { kstrlcpy(w->i.title, title, sizeof(w->i.title)); changed(w); }
+    if (w && title) { kstrlcpy_utf8(w->i.title, title, sizeof(w->i.title)); changed(w); }
 }
 
 void appwin_size(int id, int owner, int* wp, int* hp) {

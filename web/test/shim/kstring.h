@@ -7,6 +7,7 @@
 #include <stdio.h>
 #define ksnprintf snprintf
 #define kvsnprintf vsnprintf
+size_t kstrlcpy_utf8(char* dst, const char* src, size_t n);     /* (the test that needs it has it) */
 static inline size_t kstrlcpy(char* d, const char* s, size_t n) {
     size_t l = strlen(s);
     if (n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = 0; }
