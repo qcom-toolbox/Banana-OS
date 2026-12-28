@@ -9,6 +9,8 @@
 extern "C" const banana_api_t *__banana;
 // signal handlers run so far (signals.cpp): a sleep they cut short is EINTR
 extern "C" volatile unsigned long __banana_sig_handled;
+// ... those of this thread, and which of them have no SA_RESTART (semaphore.cpp)
+extern __thread volatile unsigned int __banana_sig_mine, __banana_sig_cuts;
 
 namespace banana {
 

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 // The descriptors this library makes itself, where the system has none of
 // its own (as the SDK's library does: sdk/lib/ufd.c): eventfd counters,
-// timerfd timers and epoll sets over the system's poll. They are numbered
+// timerfd timers and epoll sets over the system's poll (poll_word, which a
+// change to one of ours ends at once; every 10 ms on a system without it). They are numbered
 // from UFD_BASE up, above the system's (3..255); read, write, close, poll,
 // fcntl, fstat, ioctl and dup know them (the hooks in sysdeps.cpp, files.cpp
 // and sockets.cpp call in through ufd.hpp). EPOLLONESHOT and EPOLLET as
 // Linux; EPOLLET over poll(), as sdk/lib/ufd.c: what was reported is left
 // out of the wait while it stays ready, and reported again once it went
-// away, once one of ours changed, or once a read or write on a system
-// descriptor found nothing to do (__banana_ufd_rearm).
+// away, once one of ours changed, or once a read, write or accept on a system
+// descriptor found nothing to do, or less than it asked for (as programs that
+// use EPOLLET take that for "wait now"; __banana_ufd_rearm).
 #include <banana_api.h>
 #include "common.hpp"
 #include "ufd.hpp"
@@ -29,7 +31,8 @@
 namespace {
 
 constexpr int UFD_BASE = 256, UFD_MAX = 128;
-constexpr int SLICE_MS = 10;            // how often a wait on system fds looks at ours too
+constexpr int SLICE_MS = 10;            // how often a wait on system fds looks at ours too, on a system without poll_word
+constexpr int LOOK_MS = 50;             // EPOLLET: how often what was reported is looked at while it may end unseen
 constexpr uint64_t EV_MAX = 0xfffffffffffffffeull;
 
 enum { U_EVENT = 1, U_TIMER, U_EPOLL };
@@ -40,13 +43,15 @@ struct Ent {
 	uint64_t data;
 	bool off;                            // an EPOLLONESHOT that fired: quiet until EPOLL_CTL_MOD
 	uint32_t seen;                       // EPOLLET: what was reported and has stayed ready since
-	int seq;                             // (g_seq then: one of ours changed since - reported again)
-	unsigned arm;                        // (g_arm[fd] then: a system fd ran dry since - again)
+	int seq;                             // (stamp() then: one of ours changed since - reported again)
+	unsigned arm[2];                     // (g_arm[..][fd] then: a system fd ran dry since - again)
+	unsigned gen;                        // (g_gen[fd] as it was put in: closed since - not this one)
 };
 
 struct Obj {
 	int type, refs;
 	bool nonblock;
+	int chg;                             // how often it was written, read or set
 	uint64_t count;                      // U_EVENT
 	bool semaphore;
 	int clock;                           // U_TIMER: the clock, the next expiry (0: off), the period
@@ -58,8 +63,13 @@ struct Obj {
 Obj *g_fd[UFD_MAX];
 bool g_cloexec[UFD_MAX];
 volatile int g_lk;                       // 0 free, 1 taken, 2 taken and waited for
-volatile int g_seq;                      // bumped (and woken) on every change
-volatile unsigned g_arm[UFD_BASE];       // a system fd's read or write found nothing to do
+volatile int g_seq;                      // bumped on every change
+volatile int g_kick;                     // bumped then too, and when an epoll_wait must look at its set again: what all sleep on
+volatile int g_sleepers;                 // threads asleep on it, or about to
+volatile unsigned g_arm[2][UFD_BASE];    // a system fd's read [0] or write [1] found nothing to do
+volatile unsigned char g_left[2][UFD_BASE]; // an epoll_wait leaves reading [0] or writing [1] of it out: kick it if it runs dry
+volatile unsigned g_gen[UFD_BASE];       // how often this number was closed (no lock: a fork's child closes too)
+constexpr uint32_t ARM_BITS[2] = {EPOLLIN | EPOLLPRI | EPOLLRDHUP | EPOLLERR | EPOLLHUP, EPOLLOUT | EPOLLERR | EPOLLHUP};
 
 void lock() {
 	int c = __sync_val_compare_and_swap(&g_lk, 0, 1);
@@ -80,13 +90,34 @@ void unlock() {
 	}
 }
 
+void kick() {
+	__sync_fetch_and_add(&g_kick, 1);
+	if (g_sleepers)
+		__banana->wake(&g_kick, 0);
+}
+
 void changed() {
 	__sync_fetch_and_add(&g_seq, 1);
-	__banana->wake(&g_seq, 0);
+	kick();
+}
+
+// until a kick after kick0 was read, or ms passed
+void sleep_on(int kick0, int ms) {
+	__sync_fetch_and_add(&g_sleepers, 1);
+	if (g_kick == kick0)
+		__banana->wait(&g_kick, kick0, ms);
+	__sync_fetch_and_sub(&g_sleepers, 1);
 }
 
 Obj *get(int fd) {
 	return fd >= UFD_BASE && fd < UFD_BASE + UFD_MAX ? g_fd[fd - UFD_BASE] : nullptr;
+}
+
+// (the lock held) takes out the entries of descriptors that were closed
+void drop_closed(Obj *e) {
+	for (int i = 0; i < e->nents; i++)
+		if (int fd = e->ents[i].fd; fd >= 0 && fd < UFD_BASE && e->ents[i].gen != g_gen[fd])
+			e->ents[i--] = e->ents[--e->nents];
 }
 
 int64_t now_ns(int clock) {
@@ -201,21 +232,36 @@ int epoll_ready(Obj *e, int depth) {
 	return 0;
 }
 
-bool has_timer(Obj *o, int depth) {
-	if (o->type == U_TIMER)
-		return o->next != 0;
+int stamp(const Obj *o) { return o->type == U_EPOLL ? g_seq : o->chg; }
+
+// (the lock held) ms until one of ours may be ready by itself (-1: never): a
+// timer; an epoll set with system descriptors in it is looked at often
+int alone(Obj *o, int depth) {
+	if (o->type == U_TIMER) {
+		if (!o->next)
+			return -1;
+		int64_t d = (o->next - now_ns(o->clock) + 999999) / 1000000;
+		return d < 0 ? 0 : d > 0x7fffffff ? 0x7fffffff : (int)d;
+	}
+	int ms = -1;
 	if (o->type == U_EPOLL && depth < 4)
-		for (int i = 0; i < o->nents; i++)
-			if (Obj *p = get(o->ents[i].fd); p && has_timer(p, depth + 1))
-				return true;
-	return false;
+		for (int i = 0; i < o->nents; i++) {
+			Obj *p = get(o->ents[i].fd);
+			int k = p ? alone(p, depth + 1) : SLICE_MS;
+			if (k >= 0 && (ms < 0 || k < ms))
+				ms = k;
+		}
+	return ms;
 }
 
-// poll() over ours and the system's: the system's in slices of SLICE_MS,
-// ours in between; or, with only ours, a wait for the next change (a
-// running timer: at most a slice). looks: over after so many slices too, and
-// once one of ours changed since seq0 (epoll: its set may be another one then)
-int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, int looks = 0, int seq0 = 0) {
+inline int sooner(int a, int b) { return a < 0 ? b : b < 0 || a < b ? a : b; }
+
+bool g_no_word;                          // the system has no poll_word (it said ENOSYS)
+
+// poll() over ours and the system's. once (epoll_wait): over after one sleep
+// too, at most cap ms, or once kicked since *once was read - its set may be
+// another one then
+int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, const int *once = nullptr, int cap = -1) {
 	nfds_t nk = 0;
 	for (nfds_t i = 0; i < n; i++)
 		if (fds[i].fd >= 0 && !get(fds[i].fd))
@@ -227,11 +273,10 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, int looks = 0, 
 			return ENOMEM;
 	}
 	int64_t start = 0;
+	int e = 0;
 	for (;;) {
-		int nu = 0;
-		bool timers = false;
+		int nu = 0, self = -1, kick0 = once ? *once : g_kick;
 		lock();
-		int seq = g_seq;
 		for (nfds_t i = 0; i < n; i++) {
 			Obj *o = fds[i].fd >= 0 ? get(fds[i].fd) : nullptr;
 			if (kf) {
@@ -243,47 +288,43 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, int looks = 0, 
 				fds[i].revents = (short)ready(o, fds[i].events, 0);
 				if (fds[i].revents)
 					nu++;
-				timers = timers || has_timer(o, 0);
+				else
+					self = sooner(self, alone(o, 0));
 			} else if (fds[i].fd < 0) {
 				fds[i].revents = 0;
 			}
 		}
 		unlock();
-		int left = ms_left(timeout, start);
-		int nkr = 0;
+		int left = ms_left(timeout, start), nkr = 0;
+		int ms = nu ? 0 : sooner(left, sooner(self, cap));
 		if (nk) {
-			int slice = nu ? 0 : (left < 0 || left > SLICE_MS) ? SLICE_MS : left;
-			nkr = __banana->poll(kf, (int)n, slice);
+			nkr = -ENOSYS;
+			if (!g_no_word && BANANA_HAS(__banana, poll_word)) {
+				__sync_fetch_and_add(&g_sleepers, 1);
+				nkr = __banana->poll_word(kf, (int)n, ms, &g_kick, kick0);
+				__sync_fetch_and_sub(&g_sleepers, 1);
+				g_no_word = nkr == -ENOSYS;
+			}
+			if (nkr == -ENOSYS)
+				nkr = __banana->poll(kf, (int)n, sooner(ms, SLICE_MS));
 			if (nkr < 0) {
-				getAllocator().free(kf);
-				return banana::err(nkr, EINVAL);
+				e = banana::err(nkr, EINVAL);
+				break;
 			}
 			for (nfds_t i = 0; i < n; i++)
 				if (kf[i].fd >= 0)
 					fds[i].revents = kf[i].revents;
+		} else if (ms) {
+			sleep_on(kick0, ms);
 		}
-		if (nu + nkr || !left) {
-			if (kf)
-				getAllocator().free(kf);
+		if (nu + nkr || !left || once) {
 			*count = nu + nkr;
-			return 0;
-		}
-		if (looks && (g_seq != seq0 || !--looks)) {
-			if (kf)
-				getAllocator().free(kf);
-			*count = 0;
-			return 0;
-		}
-		if (!nk) {
-			int w = timers && (left < 0 || left > SLICE_MS) ? SLICE_MS : left;
-			if (looks && !timers) {        // (nothing to look at meanwhile: all the slices in one)
-				w = left < 0 || left > looks * SLICE_MS ? looks * SLICE_MS : left;
-				looks = 1;
-			}
-			if (g_seq == seq)
-				__banana->wait(&g_seq, seq, w);
+			break;
 		}
 	}
+	if (kf)
+		getAllocator().free(kf);
+	return e;
 }
 
 void unref(Obj *o) {
@@ -326,7 +367,9 @@ int __banana_ufd_read(int fd, void *buf, size_t size, ssize_t *ret) {
 			v = o->count + timer_fired(o);
 			o->count = 0;
 		}
-		int seq = g_seq;
+		if (v)
+			o->chg++;
+		int kick0 = g_kick;
 		bool nb = o->nonblock;
 		int64_t next = o->type == U_TIMER ? o->next : 0;
 		int clock = o->clock;
@@ -344,8 +387,7 @@ int __banana_ufd_read(int fd, void *buf, size_t size, ssize_t *ret) {
 			int64_t d = (next - now_ns(clock) + 999999) / 1000000;
 			ms = d < 1 ? 1 : d > 0x7fffffff ? 0x7fffffff : (int)d;
 		}
-		if (g_seq == seq)
-			__banana->wait(&g_seq, seq, ms);
+		sleep_on(kick0, ms);
 	}
 }
 
@@ -369,18 +411,18 @@ int __banana_ufd_write(int fd, const void *buf, size_t size, ssize_t *ret) {
 		}
 		if (EV_MAX - o->count >= v) {
 			o->count += v;
+			o->chg++;
 			unlock();
 			changed();
 			*ret = 8;
 			return 0;
 		}
-		int seq = g_seq;
+		int kick0 = g_kick;
 		bool nb = o->nonblock;
 		unlock();
 		if (nb)
 			return EAGAIN;
-		if (g_seq == seq)
-			__banana->wait(&g_seq, seq, -1);
+		sleep_on(kick0, -1);
 	}
 }
 
@@ -421,9 +463,20 @@ int __banana_ufd_poll(struct pollfd *fds, nfds_t n, int timeout, int *count) {
 	return upoll(fds, n, timeout, count);
 }
 
-void __banana_ufd_rearm(int fd) {
+void __banana_ufd_rearm(int fd, int dir) {
+	if (fd >= 0 && fd < UFD_BASE) {
+		int d = dir == POLLOUT;
+		__sync_fetch_and_add(&g_arm[d][fd], 1);
+		if (g_left[d][fd]) {
+			g_left[d][fd] = 0;
+			kick();
+		}
+	}
+}
+
+void __banana_ufd_gone(int fd) {
 	if (fd >= 0 && fd < UFD_BASE)
-		__atomic_fetch_add(&g_arm[fd], 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&g_gen[fd], 1, __ATOMIC_RELAXED);
 }
 
 int __banana_ufd_any(const struct pollfd *fds, nfds_t n) {
@@ -596,6 +649,8 @@ int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event
 		unlock();
 		return e ? EINVAL : EBADF;
 	}
+	drop_closed(e);
+	unsigned gen = fd < UFD_BASE ? g_gen[fd] : 0;
 	int i = 0;
 	while (i < e->nents && e->ents[i].fd != fd)
 		i++;
@@ -618,13 +673,13 @@ int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event
 				e->ents = n;
 				e->cap = cap;
 			}
-			e->ents[e->nents++] = Ent{fd, ev->events | EPOLLERR | EPOLLHUP, ev->data.u64, false, 0, 0, 0};
+			e->ents[e->nents++] = Ent{fd, ev->events | EPOLLERR | EPOLLHUP, ev->data.u64, false, 0, 0, {0, 0}, gen};
 		}
 	} else if (mode == EPOLL_CTL_MOD) {
 		if (i == e->nents)
 			r = ENOENT;
 		else
-			e->ents[i] = Ent{fd, ev->events | EPOLLERR | EPOLLHUP, ev->data.u64, false, 0, 0, 0};
+			e->ents[i] = Ent{fd, ev->events | EPOLLERR | EPOLLHUP, ev->data.u64, false, 0, 0, {0, 0}, gen};
 	} else if (mode == EPOLL_CTL_DEL) {
 		if (i == e->nents)
 			r = ENOENT;
@@ -649,8 +704,7 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 	int e = 0;
 	unsigned rot = 0;
 	for (;;) {
-		// the set as poll() descriptors (EPOLLET: without what was reported
-		// and is still ready), then a short poll of them all
+		int kick0 = g_kick;                  // (what changes from here on ends the sleep below)
 		lock();
 		Obj *s = get(epfd);
 		if (!s || s->type != U_EPOLL) {
@@ -658,52 +712,73 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 			e = s ? EINVAL : EBADF;
 			break;
 		}
-		int seq = g_seq, m = s->nents;
+		drop_closed(s);
+		int m = s->nents;
 		struct pollfd *pf = m ? static_cast<struct pollfd *>(zalloc(m * sizeof(struct pollfd))) : nullptr;
 		Ent *copy = m ? static_cast<Ent *>(zalloc(m * sizeof(Ent))) : nullptr;
 		if (m && (!pf || !copy)) {
 			unlock();
+			if (pf)
+				getAllocator().free(pf);
 			e = ENOMEM;
 			break;
 		}
+		// EPOLLET: what was reported is left out of the wait while it stays
+		// ready. Room to write ends by a write alone (it runs dry then); the
+		// rest may end otherwise: a look, no wait
+		int k = 0;
 		for (int i = 0; i < m; i++) {
 			Ent &x = s->ents[i];
-			if ((x.events & EPOLLET) && x.seen) {
-				if (Obj *o = get(x.fd)) {
-					if (x.seq != seq)
-						x.seen = 0;
-					else
-						x.seen &= (uint32_t)ready(o, (int)x.events, 0);
-				} else if (x.fd < UFD_BASE && x.arm != g_arm[x.fd]) {
+			if (Obj *o = get(x.fd)) {
+				if (x.seen && x.seq != stamp(o))
 					x.seen = 0;
-				} else {                 // (still ready? a look, no wait)
-					struct pollfd q = {x.fd, (short)(x.events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP)), 0};
-					if (__banana->poll(&q, 1, 0) >= 0 && !(q.revents & POLLNVAL))
-						x.seen &= (uint32_t)q.revents;
-				}
+				x.seen &= (uint32_t)ready(o, (int)x.events, 0);
+				x.seq = stamp(o);
+				continue;
 			}
+			if (x.fd < 0 || x.fd >= UFD_BASE)
+				continue;
+			for (int d = 0; d < 2; d++) {
+				if (x.seen & ARM_BITS[d])
+					g_left[d][x.fd] = 1;
+				__sync_synchronize();        // (then the count: a read that runs dry now is seen here, or kicks)
+				unsigned arm = g_arm[d][x.fd];
+				if (arm != x.arm[d])
+					x.seen &= ~ARM_BITS[d];
+				x.arm[d] = arm;
+			}
+			if (x.seen & ~(uint32_t)EPOLLOUT) {
+				pf[k].fd = x.fd;
+				pf[k].events = (short)(x.events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP));
+				copy[k++].fd = i;
+			}
+		}
+		if (k && __banana->poll(pf, k, 0) >= 0)
+			for (int j = 0; j < k; j++)
+				if (!(pf[j].revents & POLLNVAL))
+					s->ents[copy[j].fd].seen &= (uint32_t)pf[j].revents;
+		int cap = -1;
+		for (int i = 0; i < m; i++) {
+			Ent &x = s->ents[i];
 			copy[i] = x;
-			if (x.fd >= 0 && x.fd < UFD_BASE)
-				copy[i].arm = g_arm[x.fd];   // (as the wait starts: one meanwhile counts)
 			pf[i].fd = x.off ? -1 : x.fd;
 			pf[i].events = (short)(x.events & (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP));
+			pf[i].revents = 0;
 			if (x.events & EPOLLET) {
 				pf[i].events &= (short)~x.seen;
 				if (x.seen & (EPOLLERR | EPOLLHUP))
 					pf[i].fd = -1;           // (poll reports those always)
+				if (x.seen & ~(uint32_t)EPOLLOUT)
+					cap = LOOK_MS;
 			}
 		}
 		unlock();
 		int left = ms_left(timeout, start);
 		int got = 0, count = 0;
-		if (m) {
-			// (a few slices at a time, so a change to the set, or a descriptor
-			// that was left out and is no longer ready, is seen)
-			e = upoll(pf, m, left < 0 || left > 5 * SLICE_MS ? -1 : left, &count, 5, seq);
-		} else if (left) {
-			if (g_seq == seq)
-				__banana->wait(&g_seq, seq, left < 0 || left > 50 ? 50 : left);
-		}
+		if (m)
+			e = upoll(pf, m, left, &count, &kick0, cap);
+		else if (left)
+			sleep_on(kick0, left);
 		if (!e && count) {
 			lock();
 			if (Obj *s2 = get(epfd); s2 && s2->type == U_EPOLL) {
@@ -712,10 +787,10 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 					int rev = pf[i].revents;
 					if (pf[i].fd < 0 || !rev)
 						continue;
-					int at = 0;
+					int at = i < s2->nents && s2->ents[i].fd == copy[i].fd ? i : 0;
 					while (at < s2->nents && s2->ents[at].fd != copy[i].fd)
 						at++;
-					if (at == s2->nents || s2->ents[at].off)
+					if (at == s2->nents || s2->ents[at].off || s2->ents[at].gen != copy[i].gen)
 						continue;           // (taken out meanwhile)
 					if (rev & POLLNVAL) {   // closed: no longer watched
 						s2->ents[at] = s2->ents[--s2->nents];
@@ -726,8 +801,8 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 					if (x.events & EPOLLET) {   // (only what is new)
 						bits &= ~x.seen;
 						x.seen |= (uint32_t)rev;
-						x.seq = seq;
-						x.arm = copy[i].arm;
+						if (x.fd >= UFD_BASE)
+							x.seq = copy[i].seq;
 					}
 					if (!bits)
 						continue;

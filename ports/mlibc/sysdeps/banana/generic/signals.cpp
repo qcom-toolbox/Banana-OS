@@ -10,6 +10,7 @@
 #include <signal.h>
 
 extern "C" volatile unsigned long __banana_sig_handled = 0;
+__thread volatile unsigned int __banana_sig_mine, __banana_sig_cuts;
 
 namespace {
 
@@ -44,6 +45,9 @@ void entry(int sig, void *binfo, void *uc) {
 		return;
 	__atomic_fetch_add(&__banana_sig_handled, 1, __ATOMIC_RELAXED);
 	struct sigaction a = g_act[sig];
+	__banana_sig_mine = __banana_sig_mine + 1;
+	if (!(a.sa_flags & SA_RESTART))
+		__banana_sig_cuts = __banana_sig_cuts + 1;
 	if (a.sa_handler == SIG_DFL || a.sa_handler == SIG_IGN)
 		return;
 	unsigned long long add = low(&a.sa_mask);
@@ -84,6 +88,15 @@ void entry(int sig, void *binfo, void *uc) {
 
 namespace mlibc {
 
+// whether the system wants to know of SA_RESTART: one with poll_word. An older
+// one says ENOSYS, and would take these bits for SA_ONSTACK
+static bool asks_restart() {
+	static int known;
+	if (!known)
+		known = BANANA_HAS(__banana, poll_word) && __banana->poll_word(nullptr, 0, 0, nullptr, 0) != -ENOSYS ? 1 : 2;
+	return known == 1;
+}
+
 int Sysdeps<Sigaction>::operator()(int sig, const struct sigaction *__restrict act, struct sigaction *__restrict old) {
 	if (sig < 1 || sig > 64 || (act && (sig == SIGKILL || sig == SIGSTOP)))
 		return EINVAL;
@@ -100,7 +113,10 @@ int Sysdeps<Sigaction>::operator()(int sig, const struct sigaction *__restrict a
 	// (refused with everything above right: a process that has no signals, one
 	// of the browser's workers. ENOSYS: mlibc then goes without its handler
 	// for pthread_cancel, where EINVAL stops the program before main)
-	return __banana->sig_action(sig, d, (act->sa_flags & SA_ONSTACK) != 0) == 0 ? 0 : ENOSYS;
+	int how = (act->sa_flags & SA_ONSTACK) != 0;
+	if (asks_restart())                      // (what becomes of a read it cuts short)
+		how |= act->sa_flags & SA_RESTART ? 6 : 4;
+	return __banana->sig_action(sig, d, how) == 0 ? 0 : ENOSYS;
 }
 
 int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, sigset_t *__restrict retrieve) {

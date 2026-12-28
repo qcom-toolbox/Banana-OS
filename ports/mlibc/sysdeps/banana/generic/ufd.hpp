@@ -15,7 +15,10 @@ extern "C" {
 [[gnu::weak]] int __banana_ufd_close(int fd);
 [[gnu::weak]] int __banana_ufd_dup(int fd, int from, int cloexec, int *newfd);
 [[gnu::weak]] int __banana_ufd_poll(struct pollfd *fds, nfds_t n, int timeout, int *count);
-[[gnu::weak]] void __banana_ufd_rearm(int fd);
+// (EPOLLET) a call on a system descriptor took or gave all it could: POLLIN / POLLOUT
+[[gnu::weak]] void __banana_ufd_rearm(int fd, int dir);
+// a system descriptor is about to close: no epoll set watches that number any more
+[[gnu::weak]] void __banana_ufd_gone(int fd);
 [[gnu::weak]] int __banana_ufd_any(const struct pollfd *fds, nfds_t n);
 [[gnu::weak]] int __banana_ufd_fcntl(int fd, int cmd, long arg, int *result);
 [[gnu::weak]] int __banana_ufd_ioctl(int fd, unsigned long req, void *arg, int *result);
@@ -23,5 +26,11 @@ extern "C" {
 }
 
 namespace banana {
+// a read (dir POLLIN) or write (POLLOUT) of n bytes gave r: nothing left there now?
+// (0, the end of a file: it stays ready, and is told once)
+inline void ran_dry(int fd, int dir, long r, size_t n, bool again) {
+	if ((again || (r > 0 && (size_t)r < n)) && __banana_ufd_rearm)
+		__banana_ufd_rearm(fd, dir);
+}
 inline bool is_ufd(int fd) { return fd >= 256 && __banana_ufd_is && __banana_ufd_is(fd); }
 }

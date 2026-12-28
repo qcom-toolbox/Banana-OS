@@ -188,6 +188,7 @@ typedef struct {
     sigstate_t msig;
     uint8_t   sig_disp[65];    /* BANANA_SIG_* */
     uint64_t  sig_onstack;     /* bit sig - 1: on the alternate stack */
+    uint64_t  sig_told, sig_again;   /* ... the C library said how a call it cuts short goes on; it is made again (SA_RESTART) */
     uint64_t  sig_pending;     /* sent to the app: the first thread not blocking one takes it */
     uintptr_t sig_entry;       /* the SDK's entry(sig, info, uc) */
     uintptr_t sigret_stub;     /* ... returns there: sigreturn */
@@ -1325,6 +1326,12 @@ static long msgs_recv(app_proc_t* p, kfile_t* h, void* buf, unsigned long len, i
 #endif
 }
 
+/* (inside the kernel only) a read or a write of a pipe or a pair of sockets a
+ * signal cut short: its handler runs now, then the call is made again - or it
+ * is EINTR, when the C library said so (sig_check). A program from before it
+ * could say never sees it: a handler ran only once the bytes were there */
+#define CUT_READ (-512)
+
 static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int wr) {
     unsigned long done = 0;
     uint32_t since = timer_ms();
@@ -1332,6 +1339,7 @@ static long pipe_io(app_proc_t* p, kfile_t* f, void* buf, unsigned long len, int
         long r = wr ? kpipe_write(f, (const uint8_t*)buf + done, len - done) : kpipe_read(f, buf, len);
         uint32_t left = r == -11 ? sock_left(f, wr, since) : 0;
         if (r == -11 && left && !(f->flags & KF_NONBLOCK)) {
+            if (sig_waiting(p)) return done ? (long)done : CUT_READ;
             uint32_t nap = p->daemon ? 500 : 20;
             kpipe_wait(f, wr ? KF_POLLOUT : KF_POLLIN, left < nap ? left : nap);
             breathe(p, 0);
@@ -2280,6 +2288,7 @@ static long a_fd_recvfds(int fd, void* buf, unsigned long len, int* fds, int* nf
         uint32_t left = sock_left(h, 0, since), nap = p->daemon ? 500 : 20;
         if (r != -11 || !wait || !left) break;
         if (p->exit_req || p->kill_req) return -4;     /* EINTR */
+        if (sig_waiting(p)) return CUT_READ;
         kpipe_wait(h, KF_POLLIN, left < nap ? left : nap);
         breathe(p, 0);
     }
@@ -2354,7 +2363,12 @@ static int sig_waiting(app_proc_t* p);
 #define APOLLOUT  0x4
 #define APOLLNVAL 0x20
 
-static int a_poll(void* fds, int n, int timeout_ms) {
+static int poll_waiter(app_proc_t* p, volatile int* word);
+static void poll_waiter_gone(int slot);
+
+/* word: it ends (0) once *word is no longer val too, looked at after the
+ * descriptors and once more as it falls asleep: a_wake(word) ends the sleep */
+static int poll_fds(void* fds, int n, int timeout_ms, volatile int* word, int val) {
     app_proc_t* p = cur();
     if (!p || n < 0 || n > 4096 || (n && !uok(fds, (size_t)n * sizeof(apollfd_t)))) return -22;
     apollfd_t* pf = (apollfd_t*)fds;
@@ -2391,6 +2405,7 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             if (r) ready++;
         }
         if (ready || !timeout_ms) return ready;
+        if (word && *word != val) return 0;
         if (timeout_ms > 0 && timer_ms() - start >= (uint32_t)timeout_ms) return 0;
         if (sig_waiting(p)) return -4;                   /* EINTR, as Linux (even with SA_RESTART) */
         /* (a timeout due sooner: then). A service sleeps until woken: a
@@ -2402,12 +2417,19 @@ static int a_poll(void* fds, int n, int timeout_ms) {
             if ((uint32_t)timeout_ms - gone < nap) nap = (uint32_t)timeout_ms - gone;
             if (!nap) nap = 1;
         }
+        int slot = word ? poll_waiter(p, word) : -1;
+        if (word && *word != val) { poll_waiter_gone(slot); return 0; }
+        if (word && slot < 0 && nap > 10) nap = 10;      /* (no wake can find it) */
         if (p->daemon) { if (kpipe_park(gen, (int)nap) < 0) kpipe_sleep(gen, nap); }
-        else if (socks) net_wait(nap);
+        else if (socks) net_wait_gen(gen, nap);          /* (what came in since it looked ends it at once) */
         else kpipe_sleep(gen, nap);                      /* (a pipe's other end wakes it) */
+        poll_waiter_gone(slot);
         breathe(p, 1);
     }
 }
+
+static int a_poll(void* fds, int n, int timeout_ms) { return poll_fds(fds, n, timeout_ms, NULL, 0); }
+static int a_poll_word(void* fds, int n, int timeout_ms, volatile int* word, int val) { return word ? poll_fds(fds, n, timeout_ms, word, val) : -14; }
 
 /* a host name (or a dotted address, or localhost): its IPv4 address in
  * ip[4] (network order); 0, or -1 if it could not be found */
@@ -4339,13 +4361,21 @@ static int a_sig_entry(void (*entry)(int, void*, void*)) {
     return 0;
 }
 
-static int a_sig_action(int sig, int disp, int onstack) {
+static void sig_bit(uint64_t* w, int sig, int on) {
+    if (on) __sync_fetch_and_or(w, 1ull << (sig - 1));
+    else __sync_fetch_and_and(w, ~(1ull << (sig - 1)));
+}
+
+/* how: 1 on the alternate stack; 4 with 2 (SA_RESTART) or without it: what
+ * becomes of a call its handler cut short (CUT_READ) */
+static int a_sig_action(int sig, int disp, int how) {
     app_proc_t* p = cur();
     if (!p || sig < 1 || sig > 64 || disp < 0 || disp > 2) return -1;
     if ((sig == 9 || sig == 19) && disp) return -1;             /* SIGKILL, SIGSTOP: never */
     p->sig_disp[sig] = (uint8_t)disp;
-    if (onstack) __sync_fetch_and_or(&p->sig_onstack, 1ull << (sig - 1));
-    else __sync_fetch_and_and(&p->sig_onstack, ~(1ull << (sig - 1)));
+    sig_bit(&p->sig_onstack, sig, how & 1);
+    sig_bit(&p->sig_again, sig, how & 2);
+    sig_bit(&p->sig_told, sig, how & 4);
     return 0;
 }
 
@@ -5025,6 +5055,7 @@ static volatile int* wait_key(app_proc_t* p, volatile int* addr) {
 /* whose wait it is, for a_wake's count: the process's - or, on a word in memory
  * they share, anybody's */
 #define IN_SHARED (-2)
+#define IN_POLL   (-3)                      /* a poll_word: asleep for its descriptors too, by the pipes' generation */
 
 #define WAITERS 256
 static struct { volatile int* addr; int pid, proc; } g_waiters[WAITERS];
@@ -5070,6 +5101,13 @@ static int a_wait(volatile int* addr, int expected, int timeout_ms) {
     }
 }
 
+static int poll_waiter(app_proc_t* p, volatile int* word) {
+    int slot = waiter_add(wait_key(p, word), IN_POLL);
+    __sync_synchronize();                   /* (then the word again: a change is seen there, or its a_wake sees us) */
+    return slot;
+}
+static void poll_waiter_gone(int slot) { if (slot >= 0) g_waiters[slot].addr = NULL; }
+
 /* (the programs' addresses are the same in every process: one woken in
  * another - it looks at its own word there and sleeps on - is not one of the count.
  * The browser's processes took each other's wakes, and the thread meant
@@ -5082,8 +5120,10 @@ static int a_wake(volatile int* addr, int count) {
         if (key != addr) { addr = key; me = IN_SHARED; }
     }
     __sync_synchronize();                   /* (the caller's change to the word first: task_sleep_if) */
+    for (int i = 0; i < WAITERS; i++)
+        if (g_waiters[i].addr == addr && g_waiters[i].proc == IN_POLL) { kfile_changed(); break; }
     for (int i = 0; i < WAITERS; i++) {
-        if (g_waiters[i].addr != addr) continue;
+        if (g_waiters[i].addr != addr || g_waiters[i].proc == IN_POLL) continue;
         task_wake(g_waiters[i].pid);
         if (g_waiters[i].proc == me && ++n >= count && count > 0) return n;
     }
@@ -5457,6 +5497,7 @@ static void spec_init(void) {
     SPEC(sock_name, "iiii", 0);           /* sa, len: checked in it */
     SPEC(sock_ctl, "iii", 0);
     SPEC(poll, "iii", 0);                 /* fds: checked in it */
+    SPEC(poll_word, "iiiIi", 0);
     SPEC(resolve, "si", 0);               /* ip: checked in it */
     SPEC(sig_entry, "i", 0);              /* checked in it */
     SPEC(sig_action, "iii", 0);
@@ -5672,14 +5713,25 @@ static int sig_take(app_proc_t* p, sigstate_t* st) {
     return sig;
 }
 
-/* the thread goes back to ring 3 with registers r: its pending signals now */
-static void sig_check(app_proc_t* p, sysframe_t* r) {
+/* the call in r once more: back at its instruction (syscall or int 0x80, two bytes) */
+static void call_again(sysframe_t* r, uint64_t slot) { r->rip -= 2; r->rax = slot; }
+
+/* the thread goes back to ring 3 with registers r: its pending signals now
+ * (cut: the call that ends here was cut short by one - cut_short) */
+static void sig_check(app_proc_t* p, sysframe_t* r, int cut, uint64_t slot) {
     for (int guard = 0; guard < 64; guard++) {
         if (p->stopped) stop_wait(p);                  /* (stopped: not back to its code until SIGCONT) */
         sigstate_t* st = sigst(p);
         int sig = sig_take(p, st);
-        if (!sig) return;
+        if (!sig) {                                    /* (stopped and gone on, or another thread took it: no handler ran) */
+            if (cut == 2 || (cut && guard)) call_again(r, slot);
+            return;
+        }
         int d = p->sig_disp[sig];
+        if (d == BANANA_SIG_CATCH && cut && ((p->sig_told >> (sig - 1)) & 1 ? (p->sig_again >> (sig - 1)) & 1 : cut == 2)) {
+            call_again(r, slot);
+            cut = 0;
+        }
         if (d == BANANA_SIG_CATCH && sig_deliver(p, r, sig, -6 /* SI_TKILL */, 0, 0)) return;
         if (d == BANANA_SIG_IGNORE) continue;
         /* the default: these are ignored, the rest end the app */
@@ -5743,7 +5795,7 @@ static void sig_preempt(app_proc_t* p, void* regs) {
     sysframe_t* r = (sysframe_t*)regs;
     if (!r || (r->cs & 3) != 3) return;
     sigstate_t* st = sigst(p);
-    if ((st->pending | p->sig_pending) & ~st->blocked) sig_check(p, r);
+    if ((st->pending | p->sig_pending) & ~st->blocked) sig_check(p, r, 0, 0);
 }
 
 typedef uint64_t (*sysfn_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -5960,7 +6012,8 @@ static int rw_anywhere(const kfile_t* f, int wr, int sock) {
     return f->type == KF_DEV && f->dev != KF_DEV_RANDOM;     /* (random: its pool is the boot core's) */
 }
 
-static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
+/* sock: send() or recv(), now: with MSG_DONTWAIT */
+static int pipe_here(app_proc_t* p, sysframe_t* r, int wr, int sock, int now) {
     int c = cpu_id();
     if (c <= 0 || c >= SMP_MAX_CPUS) return 0;
     int fd = (int)r->rdi;
@@ -5969,7 +6022,9 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
     if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
     kfile_t* f = NULL;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
-    if (rw_anywhere(p->fdt[fd], wr, 1)) f = kfile_ref(p->fdt[fd]);
+    f = p->fdt[fd];
+    if (sock && f && f->type != KF_SOCK && !(f->type == KF_PIPE && f->is_sock)) f = NULL;     /* (ENOTSOCK: home) */
+    f = rw_anywhere(f, wr, 1) ? kfile_ref(f) : NULL;
     spin_unlock_irq(&p->fd_lock, fl);
     if (!f) return 0;
     int done = 0;
@@ -6038,7 +6093,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr) {
             if (rc == -1000) goto out;                  /* (descriptors come with it: the boot core's) */
             if (rc > 0 && mapped && !pipe_out(p, c, buf, (uint32_t)rc)) rc = -14;
         }
-        if (rc != -11 || (f->flags & KF_NONBLOCK)) {
+        if (rc != -11 || now || (f->flags & KF_NONBLOCK)) {
             if (rc == -32 || (rc < 0 && rc != -11 && wr)) goto out;     /* (SIGPIPE and the like: home) */
             break;
         }
@@ -6063,12 +6118,12 @@ static int syscall_here(sysframe_t* r) {
     if (slot >= API_SLOTS || !g_local[slot] || !g_spec[slot].args) return 0;
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
-    if (slot == API_SLOT(read) || slot == API_SLOT(write)) return pipe_here(p, r, slot == API_SLOT(write));
+    if (slot == API_SLOT(read) || slot == API_SLOT(write)) return pipe_here(p, r, slot == API_SLOT(write), 0, 0);
     /* send()/recv() with no flags but MSG_DONTWAIT and no address: a
-     * connected TCP socket's, as read/write (pipe_here) */
+     * connected TCP socket's, a pair's, as read/write (pipe_here) */
     if (slot == API_SLOT(sock_send) || slot == API_SLOT(sock_recv)) {
         if ((r->rcx & ~0x60ull) || r->r8 || r->r9) return 0;     /* (MSG_TRUNC, the C library's recvmsg: nothing to a stream) */
-        return pipe_here(p, r, slot == API_SLOT(sock_send));
+        return pipe_here(p, r, slot == API_SLOT(sock_send), 1, (r->rcx & 0x40) != 0);
     }
     uint64_t a[SYS_ARGS];
     /* App memory in its mmap region (thread stacks, big mallocs) may be in
@@ -6576,6 +6631,26 @@ static uint64_t sys_stamp(uint64_t* offload) {
 }
 
 /* kernel/isr64.asm: int 0x80 (or syscall) from an app, on its thread's kernel stack */
+/* A signal cut the call short (it says EINTR, or CUT_READ): 1 if it is one
+ * SA_RESTART makes again, 2 for CUT_READ, 0 if not. As on Linux: not one
+ * with a time limit (that would begin again too), nor poll() and the sleeps */
+static int cut_short(app_proc_t* p, uint64_t slot, sysframe_t* r, int fd) {
+    int64_t rc = (int64_t)r->rax;
+    int cut = rc == CUT_READ ? 2 : 0;
+    if (cut) r->rax = (uint64_t)-4;
+    else if (rc != -4 && r->rax != 0xFFFFFFFCull) return 0;     /* (a long, an int) */
+    if (p->exit_req || p->kill_req) return 0;
+    if (slot == API_SLOT(proc_wait) || slot == API_SLOT(fd_fcntl) || slot == API_SLOT(open)) return 1;
+    if (!cut && slot != API_SLOT(read) && slot != API_SLOT(write) && slot != API_SLOT(sock_accept) &&
+        slot != API_SLOT(sock_send) && slot != API_SLOT(sock_recv) && slot != API_SLOT(fd_sendfds) &&
+        slot != API_SLOT(fd_recvfds)) return 0;
+    uintptr_t fl = spin_lock_irq(&p->fd_lock);
+    kfile_t* f = fd >= 0 && fd < APP_FDS ? p->fdt[fd] : NULL;
+    int timed = f && (f->type == KF_SOCK ? f->sock && usock_timed(f->sock) : f->tmo[0] || f->tmo[1]);
+    spin_unlock_irq(&p->fd_lock, fl);
+    return timed ? 0 : cut ? cut : 1;
+}
+
 void app_syscall(sysframe_t* r) {
     /* the kernel runs on the boot core: a call made elsewhere moves there,
      * unless it may run where it was made (interrupts are still off, as the
@@ -6613,7 +6688,7 @@ void app_syscall(sysframe_t* r) {
     if (slot == SYS_SIGRETURN) {                /* a signal handler returned */
         sig_return(p, r);
         r->int_no = 0x81;                       /* back by iretq: rcx / r11 too (sysret would not) */
-        sig_check(p, r);
+        sig_check(p, r, 0, 0);
         __asm__ volatile("cli");
         return;
     }
@@ -6651,7 +6726,7 @@ void app_syscall(sysframe_t* r) {
     fs_cred_swap(oc);
     for (int k = 0; k < nmoved; k++) kfree(moved[k]);
     if (mine) g_insys[me] = 0;
-    sig_check(p, r);                            /* signals sent to it go to their handlers now */
+    sig_check(p, r, cut_short(p, slot, r, fd0), slot);     /* signals sent to it go to their handlers now */
     /* Back to a free core now if it ran app code for a while before this
      * call: the timer only moves app code it catches in user mode (app_preempt),
      * and a thread that makes many calls is mostly caught in the kernel - it
@@ -7133,7 +7208,7 @@ static int a_proc_fork(void) {
     c->abi = p->abi;
     c->daemon = p->daemon;
     memcpy(c->sig_disp, p->sig_disp, sizeof(c->sig_disp));
-    c->sig_onstack = p->sig_onstack;
+    c->sig_onstack = p->sig_onstack; c->sig_told = p->sig_told; c->sig_again = p->sig_again;
     c->sig_entry = p->sig_entry;
     sigstate_t* st = sig_state(p);
     c->msig.blocked = st->blocked;
@@ -7414,7 +7489,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     for (int i = 0; i < APP_FDS; i++) if (p->fdt[i] && p->cloexec[i]) fd_close(p, i);
     for (int s = 1; s <= 64; s++) if (p->sig_disp[s] == BANANA_SIG_CATCH) p->sig_disp[s] = BANANA_SIG_DEFAULT;
     p->sig_entry = 0;
-    p->sig_onstack = 0;
+    p->sig_onstack = p->sig_told = p->sig_again = 0;
     p->msig.alt_sp = 0; p->msig.alt_size = 0; p->msig.alt_flags = 0;
     p->clip = NULL;
     name_of(p->name, sizeof(p->name), argc ? kargv[0] : file);
@@ -8301,6 +8376,7 @@ static void api_init(void) {
     g_api.sock_name = G(a_sock_name);
     g_api.sock_ctl = G(a_sock_ctl);
     g_api.poll = G(a_poll);
+    g_api.poll_word = G(a_poll_word);
     g_api.resolve = G(a_resolve);
     g_api.sig_entry = G(a_sig_entry);
     g_api.sig_action = G(a_sig_action);

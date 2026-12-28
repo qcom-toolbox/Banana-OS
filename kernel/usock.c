@@ -35,6 +35,7 @@
 #define SO_SNDBUF    7
 #define SO_RCVBUF    8
 #define SO_KEEPALIVE 9
+#define SO_LINGER    13
 #define SO_RCVTIMEO  20
 #define SO_SNDTIMEO  21
 #define SO_ACCEPTCONN 30
@@ -50,6 +51,7 @@
 #define POLLOUT      0x4
 #define POLLERR      0x8
 #define POLLHUP      0x10
+#define POLLRDHUP    0x2000
 
 #define EPIPE        32
 #define EAGAIN       11
@@ -72,9 +74,11 @@
 #define ETIMEDOUT    110
 #define ECONNREFUSED 111
 #define EHOSTUNREACH 113
+#define EALREADY     114
+#define EINPROGRESS  115
 #define EPROTO       71
 
-enum { S_NEW, S_BOUND, S_LISTEN, S_CONN };
+enum { S_NEW, S_BOUND, S_LISTEN, S_CONN, S_CONNECTING };   /* (the last: a non-blocking connect goes on) */
 
 /* one end of a socket */
 typedef struct {
@@ -108,6 +112,10 @@ struct usock {
     addr_t          ra;                   /* the peer */
     int             has_peer;
     int             err;                  /* SO_ERROR */
+    int             err_told;             /* ... that of the connection (tcp_err) was asked for */
+    int             failed;               /* its connect() came to nothing */
+    int             fresh;                /* connected meanwhile: connect() says so once (0), then EISCONN */
+    int             rst_close;            /* SO_LINGER, no time: close() resets the connection */
     uint32_t        rcvtimeo, sndtimeo;   /* ms (0: none) */
     int             shut_rd, shut_wr;
     int             reuse, nodelay, keepalive, broadcast;
@@ -155,6 +163,42 @@ static int net_errno(int e) {
 
 static int is_any6(const ip6_t* a) { for (int i = 0; i < 16; i++) if (a->b[i]) return 0; return 1; }
 static int is_any(const addr_t* a) { return a->v6 ? is_any6(&a->ip6) : !a->ip; }
+
+/* a non-blocking connect(): 1 while it goes on; else it is S_CONN, or it
+ * failed (s->err says why) and the socket is as new */
+static int still_connecting(usock_t* s) {
+    if (s->state != S_CONNECTING) return 0;
+    tcp_state_t t = tcp_state(s->c);
+    if (t == TCP_SYN_SENT) return 1;
+    if (t == TCP_CLOSED) {
+        int e = tcp_err(s->c);
+        s->err = -net_errno(e ? e : NET_ERR_REFUSED);
+        tcp_close(s->c);
+        s->c = NULL;
+        s->state = S_NEW;
+        s->has_peer = 0;
+        s->failed = 1;
+        return 0;
+    }
+    s->state = S_CONN;
+    s->fresh = 1;
+    return 0;
+}
+
+/* a send or receive on a socket that is still connecting: 0 connected, or -errno */
+static int connected(usock_t* s, int nb) {
+    while (s->state == S_CONNECTING) {
+        uint32_t gen = kpipe_generation();
+        if (!still_connecting(s)) break;
+        if (nb) return -EAGAIN;
+        net_wait_gen(gen, net_nap(500));
+        step();
+        if (intr()) return -EINTR;
+    }
+    if (s->state == S_CONN) return 0;
+    if (s->failed && s->err) { int e = s->err; s->err = 0; return -e; }
+    return s->failed ? -EPIPE : -ENOTCONN;
+}
 
 /* struct sockaddr_in: family (host order), port and address (network order);
  * sockaddr_in6: family, port, flow label, address, scope. An IPv4 address in
@@ -327,7 +371,8 @@ static int udp_bind_port(usock_t* s, uint16_t port) {
 void usock_close(usock_t* s) {
     NET_GUARD;
     if (!s) return;
-    if (s->c) tcp_close(s->c);                       /* (graceful: the stack finishes it) */
+    if (s->c && s->rst_close && s->state == S_CONN) tcp_abort(s->c);
+    else if (s->c) tcp_close(s->c);                  /* (graceful: the stack finishes it) */
     if (s->l) tcp_unlisten(s->l);
     if (s->l6) tcp_unlisten(s->l6);
     udp_let_go(s);
@@ -367,10 +412,13 @@ int usock_bind(usock_t* s, const void* sa, int len) {
 
 int usock_listen(usock_t* s, int backlog) {
     NET_GUARD;
-    (void)backlog;
     if (s->type != SOCK_STREAM) return -EOPNOTSUPP;
-    if (s->state == S_LISTEN) return 0;
-    if (s->state == S_CONN) return -EINVAL;
+    if (s->state == S_LISTEN) {
+        tcp_listen_backlog(s->l, backlog);
+        tcp_listen_backlog(s->l6, backlog);
+        return 0;
+    }
+    if (s->state == S_CONN || s->state == S_CONNECTING) return -EINVAL;
     int err = 0, want = sides(s);
     for (int tries = 0; tries < 64; tries++) {
         uint16_t p = s->lport && (!s->auto_port || !tries) ? s->lport : ephemeral();
@@ -378,6 +426,8 @@ int usock_listen(usock_t* s, int backlog) {
         if (want & 2) s->l6 = tcp_listen6(p, &err);
         if ((!(want & 1) || s->l) && (!(want & 2) || s->l6)) {
             if (!is_any(&s->la)) tcp_listen_only(s->la.v6 ? s->l6 : s->l, s->la.ip, &s->la.ip6);
+            tcp_listen_backlog(s->l, backlog);
+            tcp_listen_backlog(s->l6, backlog);
             s->lport = p;
             s->state = S_LISTEN;
             return 0;
@@ -414,6 +464,7 @@ usock_t* usock_accept(usock_t* s, void* sa, int* len, int* err) {
         }
         if (s->nonblock || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) { *err = -EAGAIN; return NULL; }
         step();
+        if (s->state != S_LISTEN) { *err = -EINVAL; return NULL; }       /* (shut down by another thread) */
         if (intr()) { *err = -EINTR; return NULL; }
     }
 }
@@ -437,20 +488,47 @@ int usock_connect(usock_t* s, const void* sa, int len) {
         s->has_peer = 1;
         return 0;
     }
-    if (s->state == S_CONN) return -EISCONN;
+    int went_on = s->state == S_CONNECTING;
+    if (went_on && !still_connecting(s) && s->state != S_CONN) { rc = -s->err; s->err = 0; return rc; }
+    if (s->state == S_CONN) { rc = s->fresh ? 0 : -EISCONN; s->fresh = 0; return rc; }
     if (s->state == S_LISTEN) return -EINVAL;
+    if (went_on && s->nonblock) return -EALREADY;
     int err = 0;
-    uint32_t wait = s->sndtimeo ? s->sndtimeo : 30000;
+    uint32_t wait = s->sndtimeo ? s->sndtimeo : 30000, start = timer_ms();
     ip6_t from;
     if (a.v6 && ipv6_source(&a.ip6, &from) != NET_OK) return -ENETUNREACH;             /* (a program then tries IPv4) */
-    tcp_conn_t* c = a.v6 ? tcp_connect6(&a.ip6, a.port, wait, &err) : tcp_connect(a.ip, a.port, wait, &err);
-    if (!c) { s->err = -net_errno(err); return net_errno(err); }
-    s->c = c;
-    s->state = S_CONN;
-    s->ra = a;
-    s->has_peer = 1;
-    s->lport = tcp_local_port(c);
-    return 0;
+    if (!went_on) {
+        tcp_conn_t* c = tcp_connect_start(a.ip, a.v6 ? &a.ip6 : NULL, a.port, s->lport, s->nonblock ? 0 : wait, &err);
+        if (!c) return s->nonblock && err == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(err);
+        s->c = c;
+        s->state = S_CONNECTING;
+        s->failed = s->fresh = s->err = s->err_told = 0;
+        s->ra = a;
+        s->has_peer = 1;
+        s->lport = tcp_local_port(c);
+        net_poll();                                 /* (this machine's own answer is there at once) */
+    }
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        if (!still_connecting(s)) break;
+        if (s->nonblock) return -EINPROGRESS;
+        uint32_t gone = timer_ms() - start;
+        if (gone >= wait) {
+            tcp_abort(s->c);
+            s->c = NULL;
+            s->state = S_NEW;
+            s->has_peer = 0;
+            return -ETIMEDOUT;
+        }
+        net_wait_gen(gen, net_nap(wait - gone));
+        step();
+        if (intr()) return -EINTR;                  /* (it goes on: poll() and SO_ERROR tell, as on Linux) */
+    }
+    s->fresh = 0;
+    if (s->state == S_CONN) return 0;
+    rc = -s->err;
+    s->err = 0;
+    return rc;
 }
 
 long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void* sa, int salen) {
@@ -470,10 +548,10 @@ long usock_send(usock_t* s, const void* buf, uint32_t len, int flags, const void
         int rc = a.v6 ? udp6_send(&a.ip6, s->lport, a.port, buf, len) : udp_send(a.ip, s->lport, a.port, buf, len);
         return rc < 0 ? (a.v6 && rc == NET_ERR_NOTREADY ? -ENETUNREACH : net_errno(rc)) : (long)len;
     }
-    if (s->state != S_CONN) return -ENOTCONN;
+    { int rc = connected(s, s->nonblock || (flags & MSG_DONTWAIT)); if (rc) return rc; }
     if (!len) return 0;
     if ((s->nonblock || (flags & MSG_DONTWAIT))) {
-        uint32_t room = tcp_send_space(s->c);
+        uint32_t room = tcp_send_room(s->c, len);
         if (!room) return tcp_state(s->c) == TCP_CLOSED ? -EPIPE : -EAGAIN;
         if (len > room) len = room;
     }
@@ -492,6 +570,7 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
             uint32_t gen = kpipe_generation();
             if (s->qh) break;
             if (nb || (s->rcvtimeo && timer_ms() - start >= s->rcvtimeo)) return -EAGAIN;
+            if (s->shut_rd) return 0;
             net_wait_gen(gen, net_nap(block_ms(s, start)));
             step();
             if (intr()) return -EINTR;
@@ -512,10 +591,11 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
         }
         return (long)(flags & MSG_TRUNC ? whole : n);
     }
-    if (s->state != S_CONN) return -ENOTCONN;
-    if (s->shut_rd || !len) return 0;
+    { int rc = connected(s, nb); if (rc) return rc; }
+    if (!len) return 0;
     uint32_t got = 0;
     for (;;) {
+        if (s->shut_rd && tcp_readable(s->c) <= 0) return (long)got;       /* (what had come is still there to read) */
         if (flags & MSG_PEEK) {
             int r = tcp_readable(s->c);
             if (r > 0) return tcp_peek(s->c, buf, len);
@@ -541,11 +621,35 @@ long usock_recv(usock_t* s, void* buf, uint32_t len, int flags, void* sa, int* s
 
 int usock_shutdown(usock_t* s, int how) {
     NET_GUARD;
-    if (s->state != S_CONN && s->type == SOCK_STREAM) return -ENOTCONN;
-    if (how == SHUT_RD || how == SHUT_RDWR) s->shut_rd = 1;
-    if (how == SHUT_WR || how == SHUT_RDWR) s->shut_wr = 1;
-    if (how == SHUT_RDWR && s->c) { tcp_close(s->c); s->c = NULL; s->state = S_BOUND; }
-    return 0;
+    if (how < SHUT_RD || how > SHUT_RDWR) return -EINVAL;
+    if (s->state == S_LISTEN) {                      /* no more connections; accept() in another thread ends */
+        if (how == SHUT_WR) return 0;
+        tcp_unlisten(s->l);
+        tcp_unlisten(s->l6);
+        s->l = s->l6 = NULL;
+        s->state = S_BOUND;
+        net_wake_waiters();
+        return 0;
+    }
+    if (s->type == SOCK_STREAM) {
+        if (still_connecting(s)) {
+            tcp_abort(s->c);
+            s->c = NULL;
+            s->state = S_NEW;
+            s->has_peer = 0;
+            s->failed = 1;
+            net_wake_waiters();
+            return 0;
+        }
+        if (s->state != S_CONN) return -ENOTCONN;
+    }
+    if (how != SHUT_WR) s->shut_rd = 1;
+    if (how != SHUT_RD) {
+        s->shut_wr = 1;
+        if (s->c) tcp_shutdown(s->c);
+    }
+    net_wake_waiters();                              /* (a thread that waits in recv, or in poll) */
+    return s->type == SOCK_DGRAM && !s->has_peer ? -ENOTCONN : 0;
 }
 
 static int opt_int(void* val, int* len, int v) {
@@ -568,9 +672,12 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
         case SO_TYPE:  return set ? -ENOPROTOOPT : opt_int(val, len, s->type);
         case SO_PROTOCOL: return set ? -ENOPROTOOPT : opt_int(val, len, s->icmp ? (s->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP) : s->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
         case SO_ERROR: {
+            if (set) return -ENOPROTOOPT;
+            (void)still_connecting(s);
             int e = s->err;
+            if (!e && s->c && !s->err_told && tcp_err(s->c)) { e = -net_errno(tcp_err(s->c)); s->err_told = 1; }
             s->err = 0;
-            return set ? -ENOPROTOOPT : opt_int(val, len, e);
+            return opt_int(val, len, e);
         }
         case SO_BROADCAST:
             if (set) { s->broadcast = iv != 0; return 0; }
@@ -578,6 +685,17 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
         case SO_KEEPALIVE:
             if (set) { s->keepalive = iv != 0; return 0; }
             return opt_int(val, len, s->keepalive);
+        case SO_LINGER:                              /* struct linger: on, seconds */
+            if (set) {
+                if (*len < 8 || !val) return -EINVAL;
+                s->rst_close = ((int*)val)[0] && !((int*)val)[1];
+                return 0;
+            }
+            if (*len < 8 || !val) return -EINVAL;
+            ((int*)val)[0] = s->rst_close;
+            ((int*)val)[1] = 0;
+            *len = 8;
+            return 0;
         case SO_SNDBUF: case SO_RCVBUF:
             return set ? 0 : opt_int(val, len, 65536);
         case SO_ACCEPTCONN: return set ? -ENOPROTOOPT : opt_int(val, len, s->state == S_LISTEN);
@@ -593,7 +711,7 @@ int usock_opt(usock_t* s, int set, int level, int name, void* val, int* len) {
             return 0;
         }
         default:
-            return set ? 0 : opt_int(val, len, 0);  /* (linger and the rest: accepted, no effect) */
+            return set ? 0 : opt_int(val, len, 0);  /* (the rest: accepted, no effect) */
         }
     }
     if (level == IPPROTO_TCP) {
@@ -632,6 +750,7 @@ int usock_name(usock_t* s, int peer, void* sa, int* len) {
 }
 
 void usock_set_nonblock(usock_t* s, int on) { s->nonblock = on != 0; }
+int usock_timed(const usock_t* s) { return s->rcvtimeo || s->sndtimeo; }
 int  usock_nonblock(usock_t* s) { return s->nonblock; }
 
 int usock_nread(usock_t* s) {
@@ -644,20 +763,24 @@ int usock_nread(usock_t* s) {
 
 int usock_poll(usock_t* s, int events) {
     NET_GUARD;
-    int r = 0;
+    int r = 0, connecting = s->type == SOCK_STREAM && still_connecting(s);
     if (s->type == SOCK_DGRAM) {
         if (s->qh) r |= POLLIN;
         r |= POLLOUT;
     } else if (s->state == S_LISTEN) {
         if (tcp_pending(s->l) || tcp_pending(s->l6)) r |= POLLIN;
     } else if (s->state == S_CONN) {
-        int n = tcp_readable(s->c);
-        if (n) r |= POLLIN;                             /* data, or the end (read gives 0) */
-        if (n < 0) r |= POLLHUP;
-        if (tcp_send_space(s->c)) r |= POLLOUT;
-        if (tcp_state(s->c) == TCP_CLOSED && n <= 0) r |= POLLERR;
-    } else {
-        r |= POLLOUT;
+        /* (as Linux: the end of what the other side sends is POLLIN - read
+         * gives 0 - and POLLRDHUP; POLLHUP, that both ways are over) */
+        int over = tcp_state(s->c) == TCP_CLOSED, done = s->shut_rd || tcp_peer_done(s->c);
+        if (done || tcp_readable(s->c)) r |= POLLIN;
+        if (done) r |= POLLRDHUP;
+        if (over || (done && s->shut_wr)) r |= POLLHUP;
+        if (over || s->shut_wr || tcp_send_space(s->c)) r |= POLLOUT;
+        if (tcp_err(s->c) && !s->err_told) r |= POLLERR;
+    } else if (!connecting) {
+        r |= POLLOUT | POLLHUP;                         /* (not connected) */
+        if (s->failed) r |= POLLIN | POLLRDHUP | (s->err ? POLLERR : 0);
     }
     return r & (events | POLLERR | POLLHUP);
 }
@@ -672,7 +795,7 @@ long usock_send_now(usock_t* s, const void* buf, uint32_t len, int nb) {
     if (!net_trylock()) return -11;
     long rc = -11;
     if (s->type == SOCK_STREAM && s->state == S_CONN && s->c && !s->shut_wr && len) {
-        uint32_t room = tcp_send_space(s->c);
+        uint32_t room = tcp_send_room(s->c, len);
         if (room < len && nb && room) len = room;
         if (room >= len) rc = tcp_send_now(s->c, buf, len) == (int)len ? (long)len : -11;
         if (rc > 0) net_local_deliver();

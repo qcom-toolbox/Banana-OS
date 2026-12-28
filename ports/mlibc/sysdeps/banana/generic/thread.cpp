@@ -97,6 +97,8 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void
 		*stack_size = default_stack;
 	if (!*stack) {
 		*stack_size = (*stack_size + page - 1) & ~(page - 1);
+		if (*stack_size < 5 * page)     // (the least the system takes, 16 KB, and the words below)
+			*stack_size = 5 * page;
 		*guard_size = (*guard_size + page - 1) & ~(page - 1);
 		auto p = static_cast<char *>(__banana->vm_map(nullptr, *guard_size + *stack_size,
 				BANANA_PROT_READ | BANANA_PROT_WRITE, 0));

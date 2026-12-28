@@ -166,10 +166,10 @@ int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *re
 		return __banana_ufd_write(fd, buf, size, ret);
 	long r = __banana->write(fd, buf, size);
 	if (r < 0) {
-		if (err_of(r) == EAGAIN && __banana_ufd_rearm)
-			__banana_ufd_rearm(fd);
+		banana::ran_dry(fd, POLLOUT, 0, 0, err_of(r) == EAGAIN);
 		return err_of(r);
 	}
+	banana::ran_dry(fd, POLLOUT, r, size, false);
 	*ret = r;
 	return 0;
 }
@@ -179,10 +179,10 @@ int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
 		return __banana_ufd_read(fd, buf, size, ret);
 	long r = __banana->read(fd, buf, size);
 	if (r < 0) {
-		if (err_of(r) == EAGAIN && __banana_ufd_rearm)
-			__banana_ufd_rearm(fd);
+		banana::ran_dry(fd, POLLIN, 0, 0, err_of(r) == EAGAIN);
 		return err_of(r);
 	}
+	banana::ran_dry(fd, POLLIN, r, size, false);
 	*ret = r;
 	return 0;
 }
@@ -243,6 +243,8 @@ int Sysdeps<Close>::operator()(int fd) {
 	if (banana::is_ufd(fd))
 		return __banana_ufd_close(fd);
 	__banana_dir_closed(fd);
+	if (__banana_ufd_gone)
+		__banana_ufd_gone(fd);
 	int r = __banana->close(fd);
 	return r < 0 ? (r < -1 ? -r : EBADF) : 0;
 }
@@ -641,6 +643,8 @@ int Sysdeps<Dup2>::operator()(int fd, int flags, int newfd) {
 		return fd == newfd ? 0 : EINVAL;
 	if (!BANANA_HAS(__banana, fd_dup))
 		return ENOSYS;
+	if (fd != newfd && __banana_ufd_gone)
+		__banana_ufd_gone(newfd);
 	int r = __banana->fd_dup(fd, newfd, BANANA_DUP_TO | ((flags & O_CLOEXEC) ? BANANA_DUP_CLOEXEC : 0));
 	return r < 0 ? -r : 0;
 }

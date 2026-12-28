@@ -25,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <grp.h>
@@ -571,6 +572,57 @@ static void test_locks(void) {
 	unlink(path);
 }
 
+static void *small_stack(void *arg) {
+	char b[64];
+	snprintf(b, sizeof(b), "%d", 42);
+	return arg;
+}
+
+static void test_types(void) {
+	/* the thread types: no more is written than the C libraries of Linux have
+	 * room for (Rust's libc crate brings musl's sizes) */
+	union { pthread_mutexattr_t m; pthread_condattr_t c; pthread_barrierattr_t b; unsigned char w[64]; } at;
+	union { pthread_mutex_t m; pthread_cond_t c; pthread_rwlock_t r; pthread_barrier_t b; unsigned char w[64]; } ty;
+	int past = 0;
+#define PAST(u, n) do { for (int i_ = (n); i_ < 64; i_++) past |= (u).w[i_] ^ 0x5a; memset(&(u), 0x5a, sizeof(u)); } while (0)
+	memset(&at, 0x5a, sizeof(at)), memset(&ty, 0x5a, sizeof(ty));
+	pthread_mutexattr_init(&at.m), pthread_mutexattr_settype(&at.m, PTHREAD_MUTEX_RECURSIVE), pthread_mutexattr_setpshared(&at.m, PTHREAD_PROCESS_SHARED);
+	int mt = 0, mp = 0;
+	pthread_mutexattr_gettype(&at.m, &mt), pthread_mutexattr_getpshared(&at.m, &mp);
+	pthread_mutex_init(&ty.m, &at.m), pthread_mutexattr_destroy(&at.m);
+	int twice = !pthread_mutex_lock(&ty.m) && !pthread_mutex_lock(&ty.m) && !pthread_mutex_unlock(&ty.m) && !pthread_mutex_unlock(&ty.m);
+	CHECK("a mutex with attributes", mt == PTHREAD_MUTEX_RECURSIVE && mp == PTHREAD_PROCESS_SHARED && twice);
+	PAST(at, 4);
+	PAST(ty, 40);
+	clockid_t ck = CLOCK_REALTIME;
+	pthread_condattr_init(&at.c), pthread_condattr_setclock(&at.c, CLOCK_MONOTONIC), pthread_condattr_getclock(&at.c, &ck);
+	pthread_cond_init(&ty.c, &at.c), pthread_cond_signal(&ty.c), pthread_condattr_destroy(&at.c);
+	PAST(at, 4);
+	PAST(ty, 48);
+	pthread_rwlock_init(&ty.r, NULL), pthread_rwlock_rdlock(&ty.r), pthread_rwlock_unlock(&ty.r);
+	PAST(ty, 56);
+	pthread_barrierattr_init(&at.b), pthread_barrierattr_setpshared(&at.b, PTHREAD_PROCESS_SHARED);
+	pthread_barrier_init(&ty.b, &at.b, 1), pthread_barrier_wait(&ty.b), pthread_barrierattr_destroy(&at.b);
+	PAST(at, 4);
+	PAST(ty, 32);
+	CHECK("a condition variable's clock", ck == CLOCK_MONOTONIC);
+	CHECK("thread types: nothing is written past musl's", !past);
+	pthread_attr_t sa;
+	pthread_t small;
+	pthread_attr_init(&sa);
+	CHECK("a thread with the least stack", !pthread_attr_setstacksize(&sa, 2048) && !pthread_create(&small, &sa, small_stack, NULL) && !pthread_join(small, NULL));
+	pthread_attr_destroy(&sa);
+	/* syscall(): Linux's calls by number, as languages' libraries make them */
+	struct statx sx;
+	memset(&sx, 0, sizeof(sx));
+	int by = (int)syscall(SYS_openat, AT_FDCWD, "/proc/version", O_RDONLY | O_CLOEXEC, 0);
+	CHECK("syscall: openat", by >= 0 && syscall(SYS_read, by, &sx, (size_t)4) == 4 && !close(by));
+	CHECK("syscall: statx", !syscall(SYS_statx, AT_FDCWD, "/bin", 0, STATX_BASIC_STATS, &sx) && S_ISDIR(sx.stx_mode));
+	CHECK("syscall: an error is in errno", syscall(SYS_openat, AT_FDCWD, "/no/such", O_RDONLY, 0) == -1 && errno == ENOENT);
+	CHECK("syscall: one there is not", syscall(9999) == -1 && errno == ENOSYS);
+	CHECK("syscall: gettid", syscall(SYS_gettid) == gettid());
+}
+
 /* condition variables: every signal arrives, a condition freed as soon as its
  * waiters are out of it, and a signal nobody waits for costs next to nothing */
 static pthread_mutex_t pp_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -982,6 +1034,115 @@ static void test_cond(void) {
 	pthread_cond_destroy(&c);
 }
 
+/* a signal while a call waits: its handler runs then, not once the call is
+ * over; with SA_RESTART the call goes on, without it is EINTR - as on Linux */
+static volatile int cut_ran, cut_early;
+static pthread_t cut_main;
+static int cut_pipe[2], cut_pair[2], cut_seq[2], cut_what;
+static sem_t cut_sem;
+static const char *const cut_name[] = { "read of a pipe", "recv", "recvmsg", "recv (a message)", "waitpid", "a lock", "sem_wait", "sem_timedwait", "open of a FIFO", "accept", "recv with a time limit" };
+static void cut_handler(int s) { (void)s; cut_ran++; }
+static pid_t cut_kid;
+static void *cut_thread(void *p) {
+	(void)p;
+	usleep(40000);
+	pthread_kill(cut_main, SIGUSR1);
+	for (int i = 0; i < 300 && !cut_ran; i++) usleep(5000);
+	cut_early = cut_ran;
+	usleep(20000);
+	struct sockaddr_un un = { .sun_family = AF_UNIX, .sun_path = "/tmp/cut.sock" };
+	int f;
+	switch (cut_what) {
+	case 0: (void)!write(cut_pipe[1], "x", 1); break;
+	case 1: case 2: case 10: (void)!write(cut_pair[1], "x", 1); break;
+	case 3: (void)!write(cut_seq[1], "x", 1); break;
+	case 4: case 5: kill(cut_kid, SIGTERM); break;
+	case 6: case 7: sem_post(&cut_sem); break;
+	case 8: f = open("/tmp/cut.fifo", O_RDWR); usleep(50000); close(f); break;
+	case 9: f = socket(AF_UNIX, SOCK_STREAM, 0); connect(f, (struct sockaddr *)&un, sizeof(un)); close(f); break;
+	}
+	return NULL;
+}
+
+static void test_cut(void) {
+	if (__banana->poll_word(NULL, 0, 0, NULL, 0) == -ENOSYS) { puts("(a system from before poll_word: signals wait for the data there, left out)"); return; }
+	cut_main = pthread_self();
+	struct sockaddr_un un = { .sun_family = AF_UNIX, .sun_path = "/tmp/cut.sock" };
+	int l = socket(AF_UNIX, SOCK_STREAM, 0), lf = open("/tmp/cut.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	unlink(un.sun_path), unlink("/tmp/cut.fifo");
+	bind(l, (struct sockaddr *)&un, sizeof(un)), listen(l, 4), mkfifo("/tmp/cut.fifo", 0600);
+	(void)!pipe(cut_pipe), socketpair(AF_UNIX, SOCK_STREAM, 0, cut_pair), socketpair(AF_UNIX, SOCK_SEQPACKET, 0, cut_seq), sem_init(&cut_sem, 0, 0);
+	char late[200] = "", wrong[200] = "";
+	for (int again = 0; again < 2; again++) {
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = cut_handler, sa.sa_flags = again ? SA_RESTART : 0;
+		sigaction(SIGUSR1, &sa, NULL);
+		for (cut_what = 0; cut_what < 11; cut_what++) {
+			int go[2], r = -2, e, st;
+			char c = 0;
+			struct flock fl = { .l_type = F_WRLCK };
+			(void)!pipe(go);
+			cut_kid = -1;
+			if (cut_what == 4 || cut_what == 5) {       /* (a child: there until it is told, the lock its own) */
+				if (!(cut_kid = fork())) { signal(SIGUSR1, SIG_DFL), fcntl(lf, F_SETLK, &fl); (void)!write(go[1], "x", 1); for (;;) pause(); }
+				(void)!read(go[0], &c, 1);
+			}
+			cut_ran = cut_early = 0;
+			struct timeval tv = { cut_what == 10 ? 5 : 0, 0 };
+			setsockopt(cut_pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+			struct timespec ts;
+			clock_gettime(CLOCK_REALTIME, &ts), ts.tv_sec += 10;
+			struct iovec io = { &c, 1 };
+			struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1 };
+			pthread_t t;
+			pthread_create(&t, NULL, cut_thread, NULL);
+			errno = 0;
+			switch (cut_what) {
+			case 0: r = (int)read(cut_pipe[0], &c, 1); break;
+			case 1: case 10: r = (int)recv(cut_pair[0], &c, 1, 0); break;
+			case 2: r = (int)recvmsg(cut_pair[0], &m, 0); break;
+			case 3: r = (int)recv(cut_seq[0], &c, 1, 0); break;
+			case 4: r = waitpid(cut_kid, &st, 0); break;
+			case 5: r = fcntl(lf, F_SETLKW, &fl); break;
+			case 6: r = sem_wait(&cut_sem); break;
+			case 7: r = sem_timedwait(&cut_sem, &ts); break;
+			case 8: r = open("/tmp/cut.fifo", O_RDONLY); break;
+			case 9: r = accept(l, NULL, NULL); break;
+			}
+			e = errno;
+			int goes_on = again && cut_what != 7 && cut_what != 10;
+			if (goes_on ? r < 0 : r != -1 || e != EINTR) snprintf(wrong + strlen(wrong), sizeof(wrong) - strlen(wrong), " %s%s (%d, %s)", cut_name[cut_what], again ? ", SA_RESTART" : "", r, strerror(e));
+			/* (what was sent all the same: taken) */
+			if (r < 0 && cut_what == 8) close(open("/tmp/cut.fifo", O_RDONLY | O_NONBLOCK));
+			pthread_join(t, NULL);
+			if (!cut_early) snprintf(late + strlen(late), sizeof(late) - strlen(late), " %s", cut_name[cut_what]);
+			if (r >= 0 && cut_what >= 8 && cut_what < 10) close(r);
+			if (r >= 0 && cut_what == 5) fl.l_type = F_UNLCK, fcntl(lf, F_SETLK, &fl);
+			if (cut_kid > 0 && (cut_what != 4 || r < 0)) waitpid(cut_kid, &st, 0);
+			if (r < 0 && cut_what == 9) close(accept(l, NULL, NULL));
+			while (recv(cut_pair[0], &c, 1, MSG_DONTWAIT) > 0) { }
+			while (recv(cut_seq[0], &c, 1, MSG_DONTWAIT) > 0) { }
+			struct pollfd q = { cut_pipe[0], POLLIN, 0 };
+			while (poll(&q, 1, 0) > 0) (void)!read(cut_pipe[0], &c, 1);
+			while (!sem_trywait(&cut_sem)) { }
+			close(go[0]), close(go[1]);
+		}
+	}
+	/* (on any core: a thread that has worked for a while is not on the first) */
+	char c;
+	int now = 1, plain = 1;
+	for (int i = 0; i < 2000; i++) now &= recv(cut_pair[0], &c, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN, plain &= recv(cut_pipe[0], &c, 1, MSG_DONTWAIT) == -1 && errno == ENOTSOCK;
+	CHECK("recv with MSG_DONTWAIT does not wait, and a pipe is no socket", now && plain);
+	signal(SIGUSR1, SIG_DFL);
+	close(l), close(lf), close(cut_pipe[0]), close(cut_pipe[1]), close(cut_pair[0]), close(cut_pair[1]), close(cut_seq[0]), close(cut_seq[1]);
+	unlink(un.sun_path), unlink("/tmp/cut.fifo"), unlink("/tmp/cut.lock");
+	CHECK("a signal's handler runs while a call waits", !late[0]);
+	if (late[0]) printf("  only after it:%s\n", late);
+	CHECK("... and the call goes on with SA_RESTART, or is EINTR", !wrong[0]);
+	if (wrong[0]) printf("  not so:%s\n", wrong);
+}
+
 int main(void) {
 	test_small();
 	test_times();
@@ -989,11 +1150,13 @@ int main(void) {
 	test_cpu();
 	test_fionbio();
 	test_clock();
+	test_cut();
 	test_unix();
 	test_unix_messages();
 	test_unix_timeouts();
 	test_blocks();
 	test_shared();
+	test_types();
 	test_mapped_file();
 	test_limits();
 	test_affinity();

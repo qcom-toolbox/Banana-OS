@@ -10,18 +10,19 @@
 #include "task.h"
 #include "netlock.h"
 
-#define TCP_MAX_CONN  64
-#define TCP_MAX_LISTEN 16
-#define TCP_BACKLOG   8                 /* handshaking + not yet accepted, per listener */
+#define TCP_MAX_CONN  512
+#define TCP_MAX_LISTEN 64
+#define TCP_BACKLOG   16                /* handshaking + not yet accepted, per listener (tcp_listen_backlog: up to _MAX) */
+#define TCP_BACKLOG_MAX 128
 #define TCP6_MSS      1220              /* 1280-byte minimum IPv6 MTU - 40 - 20 */
 #define TCP_MSS       1460              /* what we accept: 1500 - IP - TCP headers */
-#define RBUF_SIZE     524288u           /* receive ring: the window, with window scaling (RFC 7323) */
-#define RBUF_SMALL    65536u            /* ... if the heap has no room for that */
+#define RBUF_SIZE     524288u           /* receive ring at most: the window, with window scaling (RFC 7323) */
+#define RBUF_FIRST    65536u            /* ... at first: doubled as data comes in (rbuf_grow) */
 #define RCV_WSCALE    4                 /* our window in 16-byte units: up to 1 MiB */
 #ifndef SBUF_SIZE
-#define SBUF_SIZE     262144u           /* send buffer: what may be in flight */
+#define SBUF_SIZE     262144u           /* send buffer at most: what may be in flight */
 #endif
-#define SBUF_SMALL    32768u            /* ... if the heap has no room for that */
+#define SBUF_FIRST    32768u            /* ... at first: bigger once a write asks for more (sbuf_room) */
 #define OOO_MAX       256               /* out-of-order segments held per conn */
 #define SB_MAX        8                 /* SACK ranges remembered per conn (RFC 2018) */
 #define MAX_OPT       40                /* TCP options: at most 40 bytes */
@@ -53,6 +54,7 @@ typedef struct ooo_seg {
 
 struct tcp_conn {
     int         used;
+    uint32_t    born;                   /* (tcp_accept: the first that came goes first) */
     tcp_state_t state;
     ip4_t       rip;
     int         ipv6;
@@ -79,6 +81,7 @@ struct tcp_conn {
     uint32_t recover, rexmit_next;
     uint8_t* sbuf;
     uint32_t sb_size, sb_off, sb_len;
+    uint32_t sb_max;                    /* what it may grow to */
     int      fin_pending, fin_sent;
     uint32_t fin_seq;
 
@@ -86,6 +89,7 @@ struct tcp_conn {
     uint32_t irs, rcv_nxt;
     uint8_t* rbuf;
     uint32_t rb_size, rb_head, rb_len;
+    uint32_t rb_got;                    /* came in since the ring has this size */
     ooo_seg_t* ooo;
     int      ooo_count;
     uint32_t last_ooo;                  /* the newest out-of-order segment: its SACK block goes first */
@@ -113,7 +117,7 @@ struct tcp_conn {
 };
 
 struct tcp_listener {
-    int      used, ipv6;
+    int      used, ipv6, backlog;
     uint16_t port;
     ip4_t    ip;                         /* only for this address of ours (0, ::: any) */
     ip6_t    ip6;
@@ -122,6 +126,8 @@ struct tcp_listener {
 #define SB(c) ((c)->sbuf + (c)->sb_off)
 
 static tcp_conn_t g_conns[TCP_MAX_CONN];
+static int g_top;                           /* the ones in use are below this */
+static uint32_t g_born;
 static tcp_stats_t g_stats;
 static uint32_t g_loss_every, g_loss_n;     /* tcp_test_loss */
 static tcp_listener_t g_listeners[TCP_MAX_LISTEN];
@@ -147,6 +153,7 @@ static void conn_free(tcp_conn_t* c) {
         c->ooo = n;
     }
     memset(c, 0, sizeof(*c));
+    while (g_top && !g_conns[g_top - 1].used) g_top--;
 }
 
 /* the window we offer: the room in the ring, as far as the window field
@@ -313,6 +320,40 @@ static uint32_t rbuf_put(tcp_conn_t* c, const uint8_t* data, uint32_t len) {
     return len;
 }
 
+/* a connection that carries much gets a bigger ring, so a bigger window: twice
+ * the size each time half of it came in (512 KiB after 224: slow start is no
+ * faster). The many that carry little keep 64 KiB */
+static void rbuf_grow(tcp_conn_t* c) {
+    uint32_t size = c->rb_size * 2;
+    c->rb_got = 0;
+    uint8_t* b = size <= RBUF_SIZE ? (uint8_t*)kmalloc(size) : NULL;
+    if (!b) return;
+    uint32_t first = min_u32(c->rb_len, c->rb_size - c->rb_head);
+    memcpy(b, c->rbuf + c->rb_head, first);
+    memcpy(b + first, c->rbuf, c->rb_len - first);
+    kfree(c->rbuf);
+    c->rbuf = b;
+    c->rb_size = size;
+    c->rb_head = 0;
+}
+
+/* the room to queue len bytes more, in a bigger buffer if it takes one: what there is */
+static uint32_t sbuf_room(tcp_conn_t* c, uint32_t len) {
+    if (c->sb_size - c->sb_len < len && c->sb_size < c->sb_max) {
+        uint32_t size = c->sb_size;
+        while (size < c->sb_max && size - c->sb_len < len) size *= 2;
+        uint8_t* b = (uint8_t*)kmalloc(size);
+        if (b) {
+            memcpy(b, SB(c), c->sb_len);
+            kfree(c->sbuf);
+            c->sbuf = b;
+            c->sb_size = size;
+            c->sb_off = 0;
+        } else c->sb_max = c->sb_size;       /* (no memory: this must do) */
+    }
+    return c->sb_size - c->sb_len;
+}
+
 static void fin_received(tcp_conn_t* c) {
     c->rcv_nxt++;
     c->fin_rcvd = 1;
@@ -337,6 +378,8 @@ static void fin_received(tcp_conn_t* c) {
 static uint32_t deliver(tcp_conn_t* c, const uint8_t* data, uint32_t len) {
     uint32_t n = c->user_closed ? len : rbuf_put(c, data, len);   /* closed: discard, still ack */
     c->rcv_nxt += n;
+    c->rb_got += n;
+    if (c->rb_got >= c->rb_size / 2 && c->rb_size < RBUF_SIZE && c->ws_ok && !c->user_closed) rbuf_grow(c);
     return n;
 }
 
@@ -590,17 +633,20 @@ static void ack_processing(tcp_conn_t* c, uint32_t seq, uint32_t ack, uint32_t w
 }
 
 static tcp_conn_t* conn_alloc(void) {
-    tcp_conn_t* c = NULL;
-    for (int i = 0; i < TCP_MAX_CONN; i++)
-        if (!g_conns[i].used) { c = &g_conns[i]; break; }
+    tcp_conn_t* c = NULL, * old = NULL;
+    for (int i = 0; i < TCP_MAX_CONN && !c; i++) {
+        tcp_conn_t* k = &g_conns[i];
+        if (!k->used) c = k;
+        else if (k->state == TCP_TIME_WAIT && k->user_closed && (!old || SEQ_LT(k->tw_deadline, old->tw_deadline))) old = k;
+    }
+    if (!c && old) { conn_free(old); c = old; }     /* (all taken: the one that is over the longest) */
     if (!c) return NULL;
     memset(c, 0, sizeof(*c));
-    c->sb_size = SBUF_SIZE;
-    c->sbuf = (uint8_t*)kmalloc(SBUF_SIZE);
-    if (!c->sbuf) { c->sb_size = SBUF_SMALL; c->sbuf = (uint8_t*)kmalloc(SBUF_SMALL); }
-    c->rb_size = RBUF_SIZE;
-    c->rbuf = (uint8_t*)kmalloc(RBUF_SIZE);
-    if (!c->rbuf) { c->rb_size = RBUF_SMALL; c->rbuf = (uint8_t*)kmalloc(RBUF_SMALL); }
+    c->sb_max = SBUF_SIZE;
+    c->sb_size = min_u32(SBUF_FIRST, SBUF_SIZE);
+    c->sbuf = (uint8_t*)kmalloc(c->sb_size);
+    c->rb_size = RBUF_FIRST;
+    c->rbuf = (uint8_t*)kmalloc(c->rb_size);
     if (!c->sbuf || !c->rbuf) {
         kfree(c->sbuf);
         kfree(c->rbuf);
@@ -608,6 +654,8 @@ static tcp_conn_t* conn_alloc(void) {
         return NULL;
     }
     c->used = 1;
+    c->born = ++g_born;
+    if (c - g_conns >= g_top) g_top = (int)(c - g_conns) + 1;
     c->iss = random_u32();
     c->snd_una = c->iss;
     c->snd_nxt = c->iss + 1;
@@ -636,9 +684,9 @@ static int passive_open(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* ds
         if (g_listeners[i].used && g_listeners[i].port == dport && listens_at(&g_listeners[i], dst, dst6)) { l = &g_listeners[i]; break; }
     if (!l) return 0;
     int pending = 0;
-    for (int i = 0; i < TCP_MAX_CONN; i++)
+    for (int i = 0; i < g_top; i++)
         if (g_conns[i].used && g_conns[i].listener == l && g_conns[i].state != TCP_CLOSED) pending++;
-    if (pending >= TCP_BACKLOG) return 1;       /* busy: drop, the client retries */
+    if (pending >= l->backlog) return 1;       /* busy: drop, the client retries */
 
     tcp_conn_t* c = conn_alloc();
     if (!c) return 1;
@@ -684,7 +732,7 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
     uint32_t dlen = len - hl;
 
     tcp_conn_t* c = NULL;
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* k = &g_conns[i];
         if (k->used && k->state != TCP_CLOSED && k->lport == dport &&
             k->rport == sport && k->ipv6 == (src6 != NULL) &&
@@ -751,6 +799,7 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
             }
             c->retries = 0;
             c->timer_on = 0;
+            c->cwnd = 4 * c->peer_mss;
             c->state = TCP_ESTABLISHED;
             send_seg(c, c->snd_nxt, F_ACK, NULL, 0);
             tcp_output(c);
@@ -830,7 +879,7 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
 /* ── timers / flush ─────────────────────────────────────────────── */
 
 void tcp_flush(void) {
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (c->used && c->ack_pending && c->state != TCP_CLOSED && c->state != TCP_SYN_SENT &&
             c->state != TCP_SYN_RCVD)
@@ -886,7 +935,7 @@ static void on_timeout(tcp_conn_t* c) {
 
 void tcp_timer(void) {
     uint32_t now = timer_ms();
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used) continue;
         if (c->state == TCP_TIME_WAIT && (int32_t)(now - c->tw_deadline) >= 0)
@@ -910,7 +959,7 @@ static uint16_t pick_port(void) {
     for (;;) {
         uint16_t p = (uint16_t)(49152u + random_u32() % 16384u);
         int used = 0;
-        for (int i = 0; i < TCP_MAX_CONN; i++)
+        for (int i = 0; i < g_top; i++)
             if (g_conns[i].used && g_conns[i].lport == p) used = 1;
         if (!used) return p;
     }
@@ -923,9 +972,8 @@ void tcp_rx6(const ip6_t* src, const ip6_t* dst, const uint8_t* seg, uint32_t le
     tcp_input(0, 0, src, dst, seg, len);
 }
 
-static tcp_conn_t* connect_to(ip4_t ip, const ip6_t* ip6, uint16_t port, uint32_t timeout_ms, int* err) {
-    int e = NET_OK;
-    if (!err) err = &e;
+/* the SYN is out (lport 0: any port here); the caller waits for what comes of it */
+static tcp_conn_t* connect_start(ip4_t ip, const ip6_t* ip6, uint16_t port, uint16_t lport, uint32_t timeout_ms, int* err) {
     netif_t* nif = net_if();
     *err = NET_OK;
     ip6_t src6;
@@ -943,7 +991,7 @@ static tcp_conn_t* connect_to(ip4_t ip, const ip6_t* ip6, uint16_t port, uint32_
     c->ipv6 = ip6 != NULL;
     if (ip6) { c->rip6 = *ip6; c->lip6 = src6; c->peer_mss = TCP6_MSS; }
     c->rport = port;
-    c->lport = pick_port();
+    c->lport = lport ? lport : pick_port();
     c->state = TCP_SYN_SENT;
 
     send_seg(c, c->iss, F_SYN, NULL, 0);
@@ -951,17 +999,21 @@ static tcp_conn_t* connect_to(ip4_t ip, const ip6_t* ip6, uint16_t port, uint32_
     c->rtt_seq = c->iss;
     c->rtt_start = timer_ms();
     arm_timer(c);
+    return c;
+}
 
+static tcp_conn_t* connect_to(ip4_t ip, const ip6_t* ip6, uint16_t port, uint32_t timeout_ms, int* err) {
+    int e = NET_OK;
+    if (!err) err = &e;
+    tcp_conn_t* c = connect_start(ip, ip6, port, 0, timeout_ms, err);
+    if (!c) return NULL;
     uint32_t start = timer_ms();
     while (c->state == TCP_SYN_SENT) {
         if (timer_ms() - start >= timeout_ms) { *err = NET_ERR_TIMEOUT; break; }
         if (net_interrupted()) { *err = NET_ERR_INTR; break; }
         net_wait(20);
     }
-    if (c->state == TCP_ESTABLISHED) {
-        c->cwnd = 4 * c->peer_mss;
-        return c;
-    }
+    if (c->state == TCP_ESTABLISHED) return c;
     if (*err == NET_OK) *err = c->err ? c->err : NET_ERR_REFUSED;
     conn_free(c);
     return NULL;
@@ -977,14 +1029,21 @@ tcp_conn_t* tcp_connect6(const ip6_t* ip, uint16_t port, uint32_t timeout_ms, in
     return connect_to(0, ip, port, timeout_ms, err);
 }
 
+tcp_conn_t* tcp_connect_start(ip4_t ip, const ip6_t* ip6, uint16_t port, uint16_t lport, uint32_t timeout_ms, int* err) {
+    NET_GUARD;
+    return connect_start(ip, ip6, port, lport, timeout_ms, err);
+}
+
+int tcp_err(const tcp_conn_t* c) { return c->err; }
+
 int tcp_send(tcp_conn_t* c, const void* data, uint32_t len, uint32_t timeout_ms) {
     NET_GUARD;
     const uint8_t* p = (const uint8_t*)data;
     uint32_t done = 0, start = timer_ms();
     while (done < len) {
         if (c->err) return c->err;
-        if (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) return NET_ERR_CLOSED;
-        uint32_t space = c->sb_size - c->sb_len;
+        if ((c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) || c->fin_pending) return NET_ERR_CLOSED;
+        uint32_t space = sbuf_room(c, len - done);
         if (space) {
             if (c->sb_off + c->sb_len + min_u32(space, len - done) > c->sb_size) {
                 memmove(c->sbuf, SB(c), c->sb_len);        /* (once per buffer's worth: room at the end) */
@@ -1050,8 +1109,8 @@ int tcp_recv(tcp_conn_t* c, void* buf, uint32_t max, uint32_t timeout_ms) {
  * (else -1), and what has arrived (0: nothing) */
 int tcp_send_now(tcp_conn_t* c, const void* data, uint32_t len) {
     NET_GUARD;
-    if (c->err || (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT)) return -1;
-    if (c->sb_size - c->sb_len < len) return -1;
+    if (c->err || c->fin_pending || (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT)) return -1;
+    if (sbuf_room(c, len) < len) return -1;
     if (c->sb_off + c->sb_len + len > c->sb_size) {
         memmove(c->sbuf, SB(c), c->sb_len);
         c->sb_off = 0;
@@ -1066,6 +1125,15 @@ int tcp_recv_now(tcp_conn_t* c, void* buf, uint32_t max) {
     NET_GUARD;
     if (!c->rb_len || !max) return 0;
     return take_rx(c, buf, max);
+}
+
+/* nothing more to send (shutdown): the FIN goes out after what is queued, what
+ * the other side sends still comes in; tcp_close is still to come */
+void tcp_shutdown(tcp_conn_t* c) {
+    NET_GUARD;
+    if (!c || !c->used || c->fin_pending || (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT)) return;
+    c->fin_pending = 1;
+    tcp_output(c);
 }
 
 void tcp_close(tcp_conn_t* c) {
@@ -1125,7 +1193,7 @@ void tcp_dump(void) {
     terminal_writeln("Proto Local                 Foreign               State        Recv-Q Send-Q");
     int any = 0;
     netif_t* nif = net_if();
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used) continue;
         char lip[48], rip[48], l[56], r[56], line[180];
@@ -1164,6 +1232,7 @@ static tcp_listener_t* listen_on(uint16_t port, int ipv6, int* err) {
         g_listeners[i].port = port;
         g_listeners[i].ipv6 = ipv6;
         g_listeners[i].ip = 0;
+        g_listeners[i].backlog = TCP_BACKLOG;
         memset(&g_listeners[i].ip6, 0, sizeof(ip6_t));
         *err = NET_OK;
         return &g_listeners[i];
@@ -1181,6 +1250,11 @@ void tcp_listen_only(tcp_listener_t* l, ip4_t ip, const ip6_t* ip6) {
     if (ip6) l->ip6 = *ip6;
 }
 
+void tcp_listen_backlog(tcp_listener_t* l, int n) {
+    NET_GUARD;
+    if (l) l->backlog = n < 1 ? 1 : n > TCP_BACKLOG_MAX ? TCP_BACKLOG_MAX : n;
+}
+
 tcp_conn_t* tcp_accept(tcp_listener_t* l, uint32_t timeout_ms) { return tcp_accept2(l, NULL, timeout_ms); }
 
 tcp_conn_t* tcp_accept2(tcp_listener_t* l, tcp_listener_t* l2, uint32_t timeout_ms) {
@@ -1191,13 +1265,15 @@ tcp_conn_t* tcp_accept2(tcp_listener_t* l, tcp_listener_t* l2, uint32_t timeout_
     uint32_t start = timer_ms();
     for (;;) {
         uint32_t gen = kpipe_generation();      /* (before looking: net_wait_gen) */
-        for (int i = 0; i < TCP_MAX_CONN; i++) {
-            tcp_conn_t* c = &g_conns[i];
-            if (c->used && c->listener && (c->listener == l || c->listener == l2) &&
-                (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT)) {
-                c->listener = NULL;             /* the caller owns it now */
-                return c;
-            }
+        tcp_conn_t* c = NULL;
+        for (int i = 0; i < g_top; i++) {
+            tcp_conn_t* k = &g_conns[i];
+            if (k->used && k->listener && (k->listener == l || k->listener == l2) &&
+                (k->state == TCP_ESTABLISHED || k->state == TCP_CLOSE_WAIT) && (!c || SEQ_LT(k->born, c->born))) c = k;
+        }
+        if (c) {
+            c->listener = NULL;                 /* the caller owns it now */
+            return c;
         }
         uint32_t gone = timer_ms() - start;
         if (gone >= timeout_ms) return NULL;
@@ -1209,7 +1285,7 @@ tcp_conn_t* tcp_accept2(tcp_listener_t* l, tcp_listener_t* l2, uint32_t timeout_
 void tcp_unlisten(tcp_listener_t* l) {
     NET_GUARD;
     if (!l || !l->used) return;
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (c->used && c->listener == l) {
             if (c->state != TCP_CLOSED) send_seg(c, c->snd_nxt, F_RST | F_ACK, NULL, 0);
@@ -1233,7 +1309,7 @@ int tcp_peer6(const tcp_conn_t* c, ip6_t* ip, uint16_t* port) {
 
 void tcp6_disable(void) {
     NET_GUARD;
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used || !c->ipv6) continue;
         if (c->listener || c->user_closed) { conn_free(c); continue; }
@@ -1248,9 +1324,17 @@ int tcp_readable(const tcp_conn_t* c) {
 }
 
 uint32_t tcp_send_space(const tcp_conn_t* c) {
-    if (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) return 0;
-    return c->sb_size - c->sb_len;
+    if ((c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) || c->fin_pending) return 0;
+    return c->sb_max - c->sb_len;
 }
+
+uint32_t tcp_send_room(tcp_conn_t* c, uint32_t len) {
+    NET_GUARD;
+    if ((c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) || c->fin_pending) return 0;
+    return sbuf_room(c, len);
+}
+
+int tcp_peer_done(const tcp_conn_t* c) { return c->fin_rcvd || c->err || c->state == TCP_CLOSED; }
 
 /* ── for sockets (kernel/usock.c) ─────────────────────────────────── */
 
@@ -1269,7 +1353,7 @@ int tcp_pending(const tcp_listener_t* l) {
     NET_GUARD;
     int n = 0;
     if (!l || !l->used) return 0;
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         const tcp_conn_t* c = &g_conns[i];
         if (c->used && c->listener == l && (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT)) n++;
     }
@@ -1298,7 +1382,7 @@ void tcp_test_loss(uint32_t every) { g_loss_every = every; g_loss_n = 0; }
  * Never free a connection still held by its application. */
 void tcp_network_changed(void) {
     NET_GUARD;
-    for (int i = 0; i < TCP_MAX_CONN; i++) {
+    for (int i = 0; i < g_top; i++) {
         tcp_conn_t* c = &g_conns[i];
         if (!c->used || (c->ipv6 ? ip6_is_loopback(&c->rip6) : (c->rip >> 24) == 127)) continue;
         if (c->listener || c->user_closed) { conn_free(c); continue; }

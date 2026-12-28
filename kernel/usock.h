@@ -16,7 +16,7 @@
  * The calls that wait (connect, accept, recv, send) wait in short steps,
  * calling the wait callback between them: it lets the app be stopped
  * (Ctrl+C, End task) and the desktop paint. A non-blocking socket never
- * waits (-EAGAIN) - except connect, which completes before it returns.
+ * waits (-EAGAIN; connect: -EINPROGRESS, then poll() and SO_ERROR tell).
  */
 
 typedef struct usock usock_t;
@@ -41,8 +41,9 @@ int      usock_opt(usock_t* s, int set, int level, int name, void* val, int* len
 int      usock_name(usock_t* s, int peer, void* sa, int* len);
 void     usock_set_nonblock(usock_t* s, int on);
 int      usock_nonblock(usock_t* s);
+int      usock_timed(const usock_t* s);     /* it has a time limit of its own (SO_RCVTIMEO, SO_SNDTIMEO) */
 int      usock_nread(usock_t* s);                  /* FIONREAD: bytes there to read */
-/* POLLIN / POLLOUT / POLLERR / POLLHUP of events that are true now */
+/* POLLIN / POLLOUT / POLLRDHUP / POLLERR / POLLHUP of events that are true now */
 int      usock_poll(usock_t* s, int events);
 
 /* another core (kernel/app.c): a stream socket's send or receive that

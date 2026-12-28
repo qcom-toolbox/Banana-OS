@@ -2102,7 +2102,9 @@ static void t_libc(void) {
     ok = sm != MAP_FAILED && sm != NULL;
     if (ok) { sm[8191] = 1; ok = syscall(SYS_munmap, sm, 8192) == 0; }
     errno = 0;
-    ok = ok && syscall(SYS_rt_sigprocmask, ~0, NULL, NULL, 8) == -1 && errno == EINVAL;
+    sigset_t none;
+    sigemptyset(&none);
+    ok = ok && syscall(SYS_rt_sigprocmask, ~0, &none, NULL, 8) == -1 && errno == EINVAL;
     check("syscall(): mmap, munmap, rt_sigprocmask (EINVAL)", ok, NULL);
 
     check("ElfW(), the auxiliary vector and version types; <linux/version.h>",

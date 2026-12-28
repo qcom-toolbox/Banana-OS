@@ -593,9 +593,12 @@ typedef struct banana_api {
      * thread next leaves a system call or is interrupted. 32-bit: only
      * raise() reaches a handler (the SDK calls it itself). */
     int   (*sig_entry)(void (*entry)(int sig, void* info, void* uc));
-    /* what sig does: BANANA_SIG_DEFAULT / IGNORE / CATCH; onstack: on the
-     * alternate stack (SA_ONSTACK) */
-    int   (*sig_action)(int sig, int disposition, int onstack);
+    /* what sig does: BANANA_SIG_DEFAULT / IGNORE / CATCH; how: 1 on the
+     * alternate stack (SA_ONSTACK). A system with poll_word: and 4, with 2 a
+     * read, a wait for a child... its handler cut short is made again
+     * (SA_RESTART), without 2 it is EINTR. Without 4 a pipe's or a socket's
+     * is made again, the rest is EINTR */
+    int   (*sig_action)(int sig, int disposition, int how);
     /* the calling thread's blocked signals (bit sig - 1): how 0 block, 1
      * unblock, 2 set; old gets the previous mask (either may be NULL) */
     int   (*sig_mask)(int how, const unsigned long long* set, unsigned long long* old);
@@ -872,6 +875,10 @@ typedef struct banana_api {
      * it; munmap (vm_unmap) lets go. The address, or -errno (-19 ENODEV:
      * fd is not a memory file) */
     long (*vm_map_fd)(void* addr, unsigned long len, int prot, int flags, int fd, unsigned long long off);
+    /* poll, over (0) too once *word is not val: looked at after the
+     * descriptors, and wake(word) ends the wait - for a library that has
+     * descriptors of its own beside the system's (mlibc's epoll, eventfd) */
+    int  (*poll_word)(void* fds, int n, int timeout_ms, volatile int* word, int val);
 } banana_api_t;
 
 #define BANANA_FDS_MAX    32

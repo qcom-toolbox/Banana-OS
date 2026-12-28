@@ -2982,6 +2982,25 @@ index c9add31..617ae0b 100644
  
  #endif /* !__MLIBC_ABI_ONLY */
  
+diff --git a/options/elf/include/elf.h b/options/elf/include/elf.h
+index 70ebc97..c60339a 100644
+--- a/options/elf/include/elf.h
++++ b/options/elf/include/elf.h
+@@ -492,12 +492,14 @@ enum {
+ 	/* For DT_FLAGS. */
+ 	DF_SYMBOLIC = 0x02,
+ 	DF_TEXTREL = 0x04,
++	DF_ORIGIN = 0x01,
+ 	DF_BIND_NOW = 0x08,
+ 	DF_STATIC_TLS = 0x10,
+ 
+ 	/* For DT_FLAGS_1. */
+ 	DF_1_NOW = 0x00000001,
+ 	DF_1_NODELETE = 0x00000008,
++	DF_1_ORIGIN = 0x80,
+ 	DF_1_PIE = 0x08000000
+ };
+ 
 diff --git a/options/glibc/generic/dlfcn.cpp b/options/glibc/generic/dlfcn.cpp
 index 47f37a5..c767494 100644
 --- a/options/glibc/generic/dlfcn.cpp
@@ -4669,7 +4688,7 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..3e42cdd 100644
+index 868c54f..6596bb2 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
 @@ -5,6 +5,7 @@
@@ -4989,6 +5008,15 @@ index 868c54f..3e42cdd 100644
  	// TODO: do exit(0) when we're the only thread instead
  	mlibc::do_exit();
  }
+@@ -237,7 +467,7 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ 	auto protocol = attr ? attr->__mlibc_protocol : __MLIBC_THREAD_PRIO_NONE;
+ 	auto pshared = attr ? attr->__mlibc_pshared : __MLIBC_THREAD_PROCESS_PRIVATE;
+ 
+-	new (mutex) __mlibc_mutex();
++	new (mutex) __mlibc_mutex;
+ 
+ 	if(type == __MLIBC_THREAD_MUTEX_RECURSIVE) {
+ 		mutex->__mlibc_flags |= __mlibc_mutex::mutexRecursive;
 @@ -250,8 +480,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  	if (pshared == __MLIBC_THREAD_PROCESS_SHARED)
  		mutex->__mlibc_flags |= __mlibc_mutex::mutexShared;
@@ -5057,6 +5085,15 @@ index 868c54f..3e42cdd 100644
  	// Decrement the recursion level and unlock if we hit zero.
  	__ensure(mutex->__mlibc_recursion);
  	if(--mutex->__mlibc_recursion)
+@@ -404,7 +655,7 @@ int thread_mutexattr_settype(struct __mlibc_mutexattr *attr, int type) {
+ }
+ 
+ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_condattr *__restrict attr) {
+-	new (cond) __mlibc_cond();
++	new (cond) __mlibc_cond;
+ 
+ 	if (attr) {
+ 		cond->__mlibc_clock = attr->__mlibc_clock;
 @@ -414,12 +665,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
  	return 0;
  }
@@ -7190,7 +7227,7 @@ index 67dcd1a..0671275 100644
  		if(returnValueType == TcbThreadReturnValue::Pointer) {
  			auto func = reinterpret_cast<void *(*)(void *)>(entry);
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
-index bd5bab1..73a2581 100644
+index bd5bab1..b14047a 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
 +++ b/options/internal/include/mlibc/thread-types.hpp
 @@ -63,6 +63,7 @@ struct __mlibc_mutex {
@@ -7201,7 +7238,7 @@ index bd5bab1..73a2581 100644
  
  	// TODO: either use uint32_t or determine the bit based on sizeof(int).
  	static constexpr unsigned int mutex_owner_mask = (static_cast<__mlibc_uint32>(1) << 30) - 1;
-@@ -81,7 +82,13 @@ struct __mlibc_mutex {
+@@ -81,9 +82,19 @@ struct __mlibc_mutex {
  	unsigned int __mlibc_flags = 0;
  	int __mlibc_prioceiling = 0;
  
@@ -7212,11 +7249,43 @@ index bd5bab1..73a2581 100644
 +	__mlibc_mutex *__mlibc_robust_next = nullptr;
 +	__mlibc_mutex *__mlibc_robust_prev = nullptr;
 +
-+	char __reserved[__MLIBC_THREAD_MUTEX_SIZE - (sizeof(int) * 4) - (sizeof(void *) * 3)] = { 0 };
++	char __reserved[__MLIBC_THREAD_MUTEX_SIZE - (sizeof(int) * 4) - (sizeof(void *) * 3)];
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
++// Banana OS: the attributes of mutexes, condition variables and barriers are in
++// the caller's object itself, in the 4 bytes that Linux's C libraries have for
++// them (as here, programs may bring another one's sizes: Rust's libc crate has
++// musl's). Likewise what is __reserved below is never written.
  struct __mlibc_mutexattr {
-@@ -116,8 +123,10 @@ struct __mlibc_cond {
+ 	template <typename T>
+ 	    requires std::is_same_v<std::remove_cv_t<T>, pthread_mutexattr_t>
+@@ -91,18 +102,16 @@ struct __mlibc_mutexattr {
+ 		using TargetType =
+ 		    std::conditional_t<std::is_const_v<T>, const __mlibc_mutexattr, __mlibc_mutexattr>;
+ 
+-		if (!s)
+-			return static_cast<TargetType *>(nullptr);
+-
+-		return std::launder(reinterpret_cast<TargetType *>(s->__heap_ptr));
++		return reinterpret_cast<TargetType *>(s);
+ 	}
+ 
+-	int __mlibc_type = __MLIBC_THREAD_MUTEX_DEFAULT;
+-	int __mlibc_robust = __MLIBC_THREAD_MUTEX_STALLED;
+-	int __mlibc_protocol = __MLIBC_THREAD_PRIO_NONE;
+-	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
+-	int __mlibc_prioceiling = 0;
++	__mlibc_uint32 __mlibc_type : 4 = __MLIBC_THREAD_MUTEX_DEFAULT;
++	__mlibc_uint32 __mlibc_robust : 2 = __MLIBC_THREAD_MUTEX_STALLED;
++	__mlibc_uint32 __mlibc_protocol : 2 = __MLIBC_THREAD_PRIO_NONE;
++	__mlibc_uint32 __mlibc_pshared : 2 = __MLIBC_THREAD_PROCESS_PRIVATE;
++	__mlibc_uint32 __unused_bits : 22 = 0;
+ };
++static_assert(sizeof(__mlibc_mutexattr) == 4);
+ 
+ struct __mlibc_cond {
+ 	static __mlibc_cond *from(pthread_cond_t *cond) {
+@@ -116,8 +125,10 @@ struct __mlibc_cond {
  	std::atomic<__mlibc_uint32> __mlibc_seq = 0;
  	__mlibc_uint32 __mlibc_flags = __MLIBC_THREAD_PROCESS_PRIVATE;
  	clockid_t __mlibc_clock = CLOCK_REALTIME;
@@ -7224,11 +7293,61 @@ index bd5bab1..73a2581 100644
 +	std::atomic<__mlibc_uint32> __mlibc_waiters = 0;
  
 -	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(clockid_t))] = {0};
-+	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 3 + sizeof(clockid_t))] = {0};
++	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 3 + sizeof(clockid_t))];
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
  struct __mlibc_condattr {
-@@ -214,6 +223,7 @@ struct __mlibc_rwlockattr {
+@@ -127,15 +138,13 @@ struct __mlibc_condattr {
+ 		using TargetType =
+ 		    std::conditional_t<std::is_const_v<T>, const __mlibc_condattr, __mlibc_condattr>;
+ 
+-		if (!s)
+-			return static_cast<TargetType *>(nullptr);
+-
+-		return std::launder(reinterpret_cast<TargetType *>(s->__heap_ptr));
++		return reinterpret_cast<TargetType *>(s);
+ 	}
+ 
+-	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
+-	clockid_t __mlibc_clock = CLOCK_REALTIME;
++	__mlibc_uint32 __mlibc_pshared : 2 = __MLIBC_THREAD_PROCESS_PRIVATE;
++	__mlibc_uint32 __mlibc_clock : 30 = CLOCK_REALTIME;
+ };
++static_assert(sizeof(__mlibc_condattr) == 4);
+ 
+ struct __mlibc_barrier {
+ 	__mlibc_barrier() = delete;
+@@ -155,7 +164,7 @@ struct __mlibc_barrier {
+ 	std::atomic<unsigned int> __mlibc_seq = 0;
+ 	unsigned int __mlibc_flags;
+ 
+-	char __reserved[__MLIBC_THREAD_BARRIER_SIZE - (sizeof(unsigned int) * 5)] = { 0 };
++	char __reserved[__MLIBC_THREAD_BARRIER_SIZE - (sizeof(unsigned int) * 5)];
+ } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
+ 
+ struct __mlibc_barrierattr_struct {
+@@ -165,10 +174,7 @@ struct __mlibc_barrierattr_struct {
+ 		using TargetType =
+ 		    std::conditional_t<std::is_const_v<T>, const __mlibc_barrierattr_struct, __mlibc_barrierattr_struct>;
+ 
+-		if (!s)
+-			return static_cast<TargetType *>(nullptr);
+-
+-		return std::launder(reinterpret_cast<TargetType *>(s->__heap_ptr));
++		return reinterpret_cast<TargetType *>(s);
+ 	}
+ 
+ 	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
+@@ -197,7 +203,7 @@ struct __mlibc_fair_rwlock {
+ 	std::atomic<__mlibc_uint32> __mlibc_rc = 0; /* Reader count (not reference count). */
+ 	int __mlibc_flags;
+ 
+-	char __reserved[__MLIBC_THREAD_RWLOCK_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(int))] = { 0 };
++	char __reserved[__MLIBC_THREAD_RWLOCK_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(int))];
+ } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
+ 
+ struct __mlibc_rwlockattr {
+@@ -214,6 +220,7 @@ struct __mlibc_rwlockattr {
  	}
  
  	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
@@ -9320,7 +9439,7 @@ index 7febd68..f5a0d84 100644
  	buf.buf.push_back(addr_buf);
  	return 1;
 diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
-index 198b2ad..a0f49d3 100644
+index 198b2ad..e2f16ac 100644
 --- a/options/posix/generic/netdb.cpp
 +++ b/options/posix/generic/netdb.cpp
 @@ -1,4 +1,5 @@
@@ -9386,7 +9505,16 @@ index 198b2ad..a0f49d3 100644
  	return buffer;
  }
  
-@@ -264,7 +304,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+@@ -227,6 +267,8 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 		protocol = hints->ai_protocol;
+ 		family = hints->ai_family;
+ 		flags = hints->ai_flags;
++		if (flags & 0x400)      // (Linux's AI_NUMERICSERV)
++			flags = (flags & ~0x400) | AI_NUMERICSERV;
+ 
+ 		int mask = AI_V4MAPPED | AI_ADDRCONFIG | AI_NUMERICHOST | AI_PASSIVE |
+ 			AI_CANONNAME | AI_ALL | AI_NUMERICSERV;
+@@ -264,7 +306,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
  	mlibc::service_result serv_buf{getAllocator()};
  	int serv_count = mlibc::lookup_serv_by_name(serv_buf, service, protocol, socktype, flags);
  	if (serv_count < 0)
@@ -9395,7 +9523,7 @@ index 198b2ad..a0f49d3 100644
  
  	struct mlibc::lookup_result addr_buf;
  	int addr_count = 1;
-@@ -272,13 +312,13 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+@@ -272,13 +314,13 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
  	if (node) {
  		if ((addr_count = mlibc::lookup_name_ip(addr_buf, node, family)) <= 0) {
  			if (flags & AI_NUMERICHOST)
@@ -9411,7 +9539,7 @@ index 198b2ad..a0f49d3 100644
  		if (!addr_count)
  			return EAI_NONAME;
  	} else {
-@@ -326,6 +366,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+@@ -326,6 +368,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
  					out[k].sa.sin6.sin6_port = htons(serv_buf[j].port);
  					out[k].sa.sin6.sin6_family = AF_INET6;
  					memcpy(&out[k].sa.sin6.sin6_addr, addr_buf.buf[i].addr, 16);
@@ -9419,7 +9547,7 @@ index 198b2ad..a0f49d3 100644
  					break;
  			}
  		}
-@@ -361,7 +402,6 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+@@ -361,7 +404,6 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
  			break;
  		}
  		case AF_INET6: {
@@ -9427,7 +9555,7 @@ index 198b2ad..a0f49d3 100644
  			if (addr_len < sizeof(struct sockaddr_in6))
  				return EAI_FAMILY;
  			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
-@@ -394,10 +434,20 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+@@ -394,10 +436,20 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
  						return EAI_FAIL;
  				}
  			}
@@ -9449,7 +9577,7 @@ index 198b2ad..a0f49d3 100644
  	}
  
  	if (serv && serv_len) {
-@@ -445,8 +495,8 @@ struct hostent *gethostbyname(const char *name) {
+@@ -445,8 +497,8 @@ struct hostent *gethostbyname(const char *name) {
  	frg::string<MemoryAllocator> canon{getAllocator()};
  	int ret = 0;
  	if ((ret = mlibc::lookup_name_ip(buf, name, AF_INET)) <= 0)
@@ -9460,7 +9588,7 @@ index 198b2ad..a0f49d3 100644
  	if (ret <= 0) {
  		h_errno = HOST_NOT_FOUND;
  		return nullptr;
-@@ -507,29 +557,141 @@ struct hostent *gethostbyname(const char *name) {
+@@ -507,29 +559,141 @@ struct hostent *gethostbyname(const char *name) {
  	return &h;
  }
  
@@ -9613,7 +9741,7 @@ index 198b2ad..a0f49d3 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
-@@ -550,7 +712,7 @@ struct protoent *getprotobynumber(int num) {
+@@ -550,7 +714,7 @@ struct protoent *getprotobynumber(int num) {
  	if (!protoFd)
  		openProtoFd(0);
  	if (!protoFd)
@@ -10189,10 +10317,38 @@ index a8ae649..8219f99 100644
  	return const_cast<char *>(s);
  }
 diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
-index 7e586f2..83ecafa 100644
+index 7e586f2..ca7b1af 100644
 --- a/options/posix/generic/pthread.cpp
 +++ b/options/posix/generic/pthread.cpp
-@@ -227,7 +227,9 @@ int pthread_attr_setschedpolicy(pthread_attr_t *__restrict attr, int policy) {
+@@ -116,7 +116,8 @@ int pthread_attr_getstacksize(const pthread_attr_t *__restrict attr, size_t *__r
+ }
+ 
+ int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize) {
+-	if (stacksize < PTHREAD_STACK_MIN)
++	// (musl's least; pthread_create gives it what a thread takes here)
++	if (stacksize < 2048)
+ 		return EINVAL;
+ 	auto a = __mlibc_threadattr::from(attr);
+ 	a->__stacksize = stacksize;
+@@ -197,7 +198,7 @@ int pthread_attr_setinheritsched(pthread_attr_t *attr, int inheritsched) {
+ 
+ int pthread_attr_getschedparam(const pthread_attr_t *__restrict attr, struct sched_param *__restrict schedparam) {
+ 	auto a = __mlibc_threadattr::from(attr);
+-	memcpy(schedparam, &a->__schedparam, sizeof(*schedparam));
++	schedparam->sched_priority = a->__schedparam.sched_priority;
+ 	return 0;
+ }
+ 
+@@ -205,7 +206,7 @@ int pthread_attr_setschedparam(pthread_attr_t *__restrict attr, const struct sch
+ 	// TODO: this is supposed to return EINVAL for when the schedparam doesn't make sense
+ 	// for the given schedpolicy.
+ 	auto a = __mlibc_threadattr::from(attr);
+-	memcpy(&a->__schedparam, schedparam, sizeof(a->__schedparam));
++	a->__schedparam.sched_priority = schedparam->sched_priority;
+ 	return 0;
+ }
+ 
+@@ -227,7 +228,9 @@ int pthread_attr_setschedpolicy(pthread_attr_t *__restrict attr, int policy) {
  namespace {
  	int get_own_stackinfo(void **stack_addr, size_t *stack_size) {
  		if constexpr (mlibc::IsImplemented<GetCurrentStackInfo>) {
@@ -10203,7 +10359,7 @@ index 7e586f2..83ecafa 100644
  		}
  
  #if __MLIBC_LINUX_OPTION
-@@ -744,7 +746,11 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
+@@ -744,7 +747,11 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
  int pthread_key_create(pthread_key_t *out, void (*destructor)(void *)) {
  	SCOPE_TRACE();
  
@@ -10216,7 +10372,26 @@ index 7e586f2..83ecafa 100644
  }
  
  int pthread_key_delete(pthread_key_t key) {
-@@ -805,23 +811,15 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
+@@ -782,16 +789,12 @@ int pthread_once(pthread_once_t *once, void (*function) (void)) {
+ // pthread_mutexattr functions
+ int pthread_mutexattr_init(pthread_mutexattr_t *attr) {
+ 	SCOPE_TRACE();
+-	attr->__heap_ptr = frg::construct<__mlibc_mutexattr>(getAllocator());
++	new (attr) __mlibc_mutexattr;
+ 	return 0;
+ }
+ 
+ int pthread_mutexattr_destroy(pthread_mutexattr_t *attr) {
+-	SCOPE_TRACE();
+-	if (attr && attr->__heap_ptr) {
+-		frg::destruct<__mlibc_mutexattr>(getAllocator(), __mlibc_mutexattr::from(attr));
+-		attr->__heap_ptr = nullptr;
+-	}
++	(void)attr;
+ 	return 0;
+ }
+ 
+@@ -805,23 +808,15 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
  
  int pthread_mutexattr_getrobust(const pthread_mutexattr_t *__restrict attr,
  		int *__restrict robust) {
@@ -10246,7 +10421,7 @@ index 7e586f2..83ecafa 100644
  }
  
  int pthread_mutexattr_getpshared(const pthread_mutexattr_t *attr, int *pshared) {
-@@ -911,9 +909,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+@@ -911,9 +906,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
  	return mlibc::thread_mutex_unlock(__mlibc_mutex::from(mutex));
  }
  
@@ -10258,7 +10433,48 @@ index 7e586f2..83ecafa 100644
  }
  
  // ----------------------------------------------------------------------------
-@@ -1475,10 +1472,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
+@@ -921,15 +915,12 @@ int pthread_mutex_consistent(pthread_mutex_t *) {
+ // ----------------------------------------------------------------------------
+ 
+ int pthread_condattr_init(pthread_condattr_t *attr) {
+-	attr->__heap_ptr = frg::construct<__mlibc_condattr>(getAllocator());
++	new (attr) __mlibc_condattr;
+ 	return 0;
+ }
+ 
+ int pthread_condattr_destroy(pthread_condattr_t *attr) {
+-	if (attr && attr->__heap_ptr) {
+-		frg::destruct<__mlibc_condattr>(getAllocator(), __mlibc_condattr::from(attr));
+-		attr->__heap_ptr = nullptr;
+-	}
++	(void)attr;
+ 	return 0;
+ }
+ 
+@@ -1011,7 +1002,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond) {
+ // ----------------------------------------------------------------------------
+ 
+ int pthread_barrierattr_init(pthread_barrierattr_t *attr) {
+-	attr->__heap_ptr = frg::construct<__mlibc_barrierattr_struct>(getAllocator());
++	new (attr) __mlibc_barrierattr_struct;
+ 	return 0;
+ }
+ 
+@@ -1032,12 +1023,7 @@ int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared) {
+ }
+ 
+ int pthread_barrierattr_destroy(pthread_barrierattr_t *attr) {
+-	if (attr && attr->__heap_ptr) {
+-		frg::destruct<__mlibc_barrierattr_struct>(
+-		    getAllocator(), __mlibc_barrierattr_struct::from(attr)
+-		);
+-		attr->__heap_ptr = nullptr;
+-	}
++	(void)attr;
+ 	return 0;
+ }
+ 
+@@ -1475,10 +1461,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
  	}
  }
  
@@ -10274,7 +10490,7 @@ index 7e586f2..83ecafa 100644
  }
  
  int pthread_spin_init(pthread_spinlock_t *lock, int) {
-@@ -1534,12 +1532,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
+@@ -1534,12 +1521,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
  	return 0;
  }
  
@@ -10296,7 +10512,7 @@ index 7e586f2..83ecafa 100644
 +	return 0;
  }
 diff --git a/options/posix/generic/semaphore.cpp b/options/posix/generic/semaphore.cpp
-index b206da5..d189e8f 100644
+index b206da5..5e0a981 100644
 --- a/options/posix/generic/semaphore.cpp
 +++ b/options/posix/generic/semaphore.cpp
 @@ -1,5 +1,14 @@
@@ -10314,9 +10530,15 @@ index b206da5..d189e8f 100644
  
  #include <bits/ensure.h>
  #include <mlibc/all-sysdeps.hpp>
-@@ -10,11 +19,9 @@ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 3
+@@ -9,12 +18,15 @@
+ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 31);
  static constexpr unsigned int semaphoreCountMask = static_cast<uint32_t>(1 << 31) - 1;
  
++// Banana OS (sysdeps/banana/generic/signals.cpp): how many signal handlers this
++// thread ran, and how many without SA_RESTART. The system's wait only ends when
++// one ran; EINTR, as on Linux, for one without it, and for any with a time limit
++extern __thread volatile unsigned int __banana_sig_mine, __banana_sig_cuts;
++
  int sem_init(sem_t *sem, int pshared, unsigned int initial_count) {
 -	if (pshared) {
 -		mlibc::infoLogger() << "mlibc: shared semaphores are unsuppored" << frg::endlog;
@@ -10329,7 +10551,42 @@ index b206da5..d189e8f 100644
  
  	if (initial_count > SEM_VALUE_MAX) {
  		errno = EINVAL;
-@@ -132,14 +139,144 @@ int sem_post(sem_t *sem) {
+@@ -32,12 +44,16 @@ int sem_destroy(sem_t *) {
+ 
+ int sem_wait(sem_t *sem) {
+ 	unsigned int state = 0;
++	unsigned int cuts = __banana_sig_cuts;     // (from here on: also a signal just before the wait)
+ 
+ 	while (1) {
+ 		if (!(state & semaphoreCountMask)) {
+ 			if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, semaphoreHasWaiters,
+ 						false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+ 				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, nullptr);
++				if (!e && __banana_sig_cuts != cuts
++						&& !(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
++					e = EINTR;
+ 				if (e == 0 || e == EAGAIN) {
+ 					continue;
+ 				} else if (e == EINTR) {
+@@ -62,6 +78,7 @@ int sem_timedwait(sem_t *sem, const struct timespec *abstime) {
+ 
+ int sem_clockwait(sem_t *sem, clockid_t clockid, const struct timespec *abstime) {
+ 	unsigned int state = 0;
++	unsigned int mine = __banana_sig_mine;     // (from here on: also a signal just before the wait)
+ 
+ 	while (1) {
+ 		if (!(state & semaphoreCountMask)) {
+@@ -87,6 +104,9 @@ int sem_clockwait(sem_t *sem, clockid_t clockid, const struct timespec *abstime)
+ 				}
+ 
+ 				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, &timeout);
++				if (!e && __banana_sig_mine != mine
++						&& !(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
++					e = EINTR;
+ 
+ 				if (e == 0 || e == EAGAIN) {
+ 					continue;
+@@ -132,14 +152,144 @@ int sem_post(sem_t *sem) {
  	return 0;
  }
  
@@ -10480,7 +10737,7 @@ index b206da5..d189e8f 100644
  }
  
  int sem_getvalue(sem_t *sem, int *sval) {
-@@ -148,16 +285,17 @@ int sem_getvalue(sem_t *sem, int *sval) {
+@@ -148,16 +298,17 @@ int sem_getvalue(sem_t *sem, int *sval) {
  	return 0;
  }
  
@@ -10612,9 +10869,27 @@ index 2db9ba2..d3d8e58 100644
  	return lookup_serv_file_name(buf, name, proto);
  }
 diff --git a/options/posix/generic/spawn.cpp b/options/posix/generic/spawn.cpp
-index 6b0f4a6..e21a257 100644
+index 6b0f4a6..0414958 100644
 --- a/options/posix/generic/spawn.cpp
 +++ b/options/posix/generic/spawn.cpp
+@@ -366,7 +366,7 @@ int posix_spawnattr_getschedparam(
+     const posix_spawnattr_t *__restrict attr, struct sched_param *__restrict schedparam
+ ) {
+ 	auto a = __mlibc_spawnattr::from(attr);
+-	memcpy(schedparam, &a->__schedparam, sizeof(*schedparam));
++	schedparam->sched_priority = reinterpret_cast<const sched_param *>(&a->__schedparam)->sched_priority;
+ 	return 0;
+ }
+ 
+@@ -374,7 +374,7 @@ int posix_spawnattr_setschedparam(
+     posix_spawnattr_t *__restrict attr, const struct sched_param *__restrict sp
+ ) {
+ 	auto a = __mlibc_spawnattr::from(attr);
+-	memcpy(&a->__schedparam, sp, sizeof(a->__schedparam));
++	reinterpret_cast<sched_param *>(&a->__schedparam)->sched_priority = sp->sched_priority;
+ 	return 0;
+ }
+ 
 @@ -499,3 +499,13 @@ int posix_spawnp(pid_t *__restrict pid, const char *__restrict file,
  		char *const argv[], char *const envp[]) {
  	return posix_spawn_impl(pid, file, file_actions, attrp, argv, envp, execvpe);
@@ -12472,7 +12747,7 @@ index 030ad54..177e6a0 100644
  /* Wide characters. */
  typedef wint_t tre_cint_t;
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee..09363aa 100644
+index cf503ee..4848053 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -57,6 +57,7 @@ extern frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIB
@@ -12544,7 +12819,26 @@ index cf503ee..09363aa 100644
  #else
  	object->baseAddress = libraryBase;
  	libraryBase += (highest_address + (hugeSize - 1)) & ~(hugeSize - 1);
-@@ -1024,6 +1051,16 @@ void ObjectRepository::_parseVerdef(SharedObject *object) {
+@@ -844,7 +871,8 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+ 			if(dynamic->d_un.d_val & DF_BIND_NOW)
+ 				object->eagerBinding = true;
+ 
+-			auto ignored = DF_BIND_NOW | DF_SYMBOLIC | DF_STATIC_TLS;
++			// ($ORIGIN in the paths is known: the flag only says that there is one)
++			auto ignored = DF_BIND_NOW | DF_SYMBOLIC | DF_STATIC_TLS | DF_ORIGIN;
+ #ifdef __riscv
+ 			// Work around https://sourceware.org/bugzilla/show_bug.cgi?id=24673.
+ 			ignored |= DF_TEXTREL;
+@@ -863,7 +891,7 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+ 			// The DF_1_PIE flag is informational only. It is used by e.g file(1).
+ 			// The DF_1_NODELETE flag has a similar effect to RTLD_NODELETE, both of which we
+ 			// ignore because we don't implement dlclose().
+-			if(dynamic->d_un.d_val & ~(DF_1_NOW | DF_1_PIE | DF_1_NODELETE))
++			if(dynamic->d_un.d_val & ~(DF_1_NOW | DF_1_PIE | DF_1_NODELETE | DF_1_ORIGIN))
+ 				mlibc::infoLogger() << "\e[31mrtld: DT_FLAGS_1(" << frg::hex_fmt{dynamic->d_un.d_val}
+ 						<< ") is not implemented correctly!\e[39m"
+ 						<< frg::endlog;
+@@ -1024,6 +1052,16 @@ void ObjectRepository::_parseVerdef(SharedObject *object) {
  	}
  }
  
@@ -12561,7 +12855,7 @@ index cf503ee..09363aa 100644
  void ObjectRepository::_parseVerneed(SharedObject *object) {
  	if(!object->versionRequirementTableOffset) {
  		if(rtldConfig.debugVerbose)
-@@ -1053,6 +1090,19 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1053,6 +1091,19 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				object->baseAddress
  				+ object->stringTableOffset + need.vn_file);
  
@@ -12581,7 +12875,7 @@ index cf503ee..09363aa 100644
  		// Figure out the target object from file
  		SharedObject *target = nullptr;
  		for(auto dep : object->dependencies) {
-@@ -1065,12 +1115,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1065,12 +1116,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				break;
  			}
  		}
@@ -12598,7 +12892,7 @@ index cf503ee..09363aa 100644
  
  		if(rtldConfig.debugVerbose)
  			mlibc::infoLogger()
-@@ -1109,12 +1157,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1109,12 +1158,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				}
  			}
  
@@ -12615,7 +12909,7 @@ index cf503ee..09363aa 100644
  
  			bool isDefault = !(aux.vna_other & 0x8000);
  			// Bit 15 indicates whether the static linker should ignore this version.
-@@ -1160,10 +1206,17 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+@@ -1160,10 +1207,17 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
  		const char *library_str = (const char *)(object->baseAddress
  				+ object->stringTableOffset + dynamic->d_un.d_val);
  
@@ -12635,7 +12929,7 @@ index cf503ee..09363aa 100644
  
  		auto library = libraryResult.value();
  		object->dependencies.push(library);
-@@ -1174,6 +1227,100 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+@@ -1174,6 +1228,100 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
  	}
  }
  
@@ -12736,7 +13030,7 @@ index cf503ee..09363aa 100644
  void ObjectRepository::_addLoadedObject(SharedObject *object) {
  	_nameMap.insert(object->name, object);
  	loadedObjects.push_back(object);
-@@ -1467,6 +1614,7 @@ Tcb *allocateTcb() {
+@@ -1467,6 +1615,7 @@ Tcb *allocateTcb() {
  
  	Tcb *tcb_ptr = new ((char *)tcbAddress) Tcb;
  	tcb_ptr->selfPointer = tcb_ptr;
@@ -12744,7 +13038,7 @@ index cf503ee..09363aa 100644
  
  	tcb_ptr->stackCanary = __stack_chk_guard;
  	tcb_ptr->cancelBits = tcbCancelEnableBit;
-@@ -1500,6 +1648,26 @@ Tcb *allocateTcb() {
+@@ -1500,6 +1649,26 @@ Tcb *allocateTcb() {
  	return tcb_ptr;
  }
  
@@ -12771,7 +13065,7 @@ index cf503ee..09363aa 100644
  void *accessDtv(SharedObject *object) {
  	Tcb *tcb_ptr = mlibc::get_current_tcb();
  	size_t size = __atomic_load_n(&tcb_ptr->dtvSize, __ATOMIC_ACQUIRE);
-@@ -1628,6 +1796,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
+@@ -1628,6 +1797,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
  		return *version == candVersion;
  	};
  

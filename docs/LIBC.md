@@ -113,7 +113,10 @@ way the SDK links an app.
     random bytes, sysconf's processors and memory;
   - `signals.cpp`: sigaction, the masks, sigpending, sigsuspend, the
     alternate stack - as `sdk/lib/signal.c`: one entry function the system
-    starts for every handled signal, which calls the handler;
+    starts for every handled signal, which calls the handler. The library
+    says which handlers have `SA_RESTART`; the system then ends a waiting
+    `read`, `accept`, `waitpid`... with `EINTR` or makes the call again, as
+    Linux does;
   - `sockets.cpp`: sockets (TCP, UDP, Unix sockets: pairs, streams and messages, with a name), their options and
     names, sendmsg / recvmsg (several buffers joined; no control messages
     yet), poll.
@@ -206,11 +209,20 @@ way the SDK links an app.
   as the SDK's library does (`sdk/lib/ufd.c`), descriptors the library
   makes itself, numbered from 256 up above the system's; `read`, `write`,
   `close`, `poll`, `fcntl`, `fstat`, `ioctl` and `dup` know them, and an
-  epoll set mixes them with the system's (pipes, sockets, files: polled in
-  10 ms slices). `EPOLLONESHOT` is kept; `EPOLLET` is reported as
-  level-triggered (more wake-ups, never fewer). `test/ufdtest.c` (30
-  checks: counters, semaphores, a thread waking an `epoll_wait`, a 20 ms
-  periodic timer in an epoll set...) passes; the VM test is 32 commands.
+  epoll set mixes them with the system's (pipes, sockets, files).
+  - One wait covers both: `poll_word` is the system's `poll`, over as soon
+    as a word in the program's memory changes, and every change to a
+    descriptor of the library's changes that word. (On a system without
+    the call: 10 ms slices.)
+  - `EPOLLONESHOT` is kept. `EPOLLET` reports a descriptor once, and again
+    when a read or write of it ran dry since (`EAGAIN`, or less than was
+    asked for) or when it was not ready in between - what event loops such
+    as Rust's tokio count on.
+  - `test/ufdtest.c` checks counters, semaphores, a thread waking an
+    `epoll_wait`, a 20 ms periodic timer in an epoll set, `EPOLLET` on
+    sockets, and TCP as such programs use it (100 connections at once,
+    `connect` without waiting, `shutdown` of one way). Its checks pass on
+    Linux too.
 
 - **The SDK's posixtest runs on mlibc** (the 13th example): its 77 checks
   pass, section by section, on build 540 - shared libraries (`dlopen`),

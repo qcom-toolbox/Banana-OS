@@ -102,6 +102,8 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t
 
 int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
 	int r = __banana->sock_connect(fd, addr_ptr, (int)addr_length);
+	for (int d : {POLLIN, POLLOUT})      // (an epoll set that watched it before: ready anew)
+		banana::ran_dry(fd, d, 0, 0, true);
 	return r < 0 ? -r : 0;
 }
 
@@ -113,8 +115,10 @@ int Sysdeps<Listen>::operator()(int fd, int backlog) {
 int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_length, int flags) {
 	int l = addr_length ? (int)*addr_length : 0;
 	int r = __banana->sock_accept(fd, addr_ptr, addr_length ? &l : nullptr);
-	if (r < 0)
+	if (r < 0) {
+		banana::ran_dry(fd, POLLIN, 0, 0, err(r, EINVAL) == EAGAIN);
 		return err(r, EINVAL);
+	}
 	if (addr_length)
 		*addr_length = (socklen_t)l;
 	nonblock_cloexec(r, flags);
@@ -173,10 +177,10 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 	long r = nfds ? __banana->fd_sendfds(fd, buf, n, fds, nfds, flags)
 	              : __banana->sock_send(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
 	if (r < 0) {
-		if (err(r, EPIPE) == EAGAIN && __banana_ufd_rearm)
-			__banana_ufd_rearm(fd);
+		banana::ran_dry(fd, POLLOUT, 0, 0, err(r, EPIPE) == EAGAIN);
 		return err(r, EPIPE);
 	}
+	banana::ran_dry(fd, POLLOUT, r, n, false);
 	*length = r;
 	return 0;
 }
@@ -232,10 +236,10 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 		}
 	}
 	if (r < 0) {
-		if (err(r, ECONNRESET) == EAGAIN && __banana_ufd_rearm)
-			__banana_ufd_rearm(fd);
+		banana::ran_dry(fd, POLLIN, 0, 0, err(r, ECONNRESET) == EAGAIN);
 		return err(r, ECONNRESET);
 	}
+	banana::ran_dry(fd, POLLIN, r, iov_total(hdr), false);
 	if (hdr->msg_name)
 		hdr->msg_namelen = (socklen_t)salen;
 	hdr->msg_flags = 0;

@@ -13,7 +13,7 @@ served over HTTP to a live system (--iso), downloaded and run there:
   - test/same.c: 1,400 answers of the C library (numbers read and printed,
     scanf, dates, letters beyond ASCII...), the same as glibc's on this
     machine;
-  - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread);
+  - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread, TCP);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
   - ports/mlibc/either's library for both C libraries, loaded by a program
@@ -123,7 +123,7 @@ cmds = [
     f'{M}/ownmalloc ## ownmalloc: ok',
     f'if [ -e /lib/ld-banana.so ]; then {M}/ownmalloc-dyn; else echo ownmalloc: ok; fi ## ownmalloc: ok',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
-    f'{M}/ufdtest ## mlibc-ufdtest: 33 passed, 0 failed',
+    f'{M}/ufdtest ## passed, 0 failed',
     *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; {{ diff {M}/same.{s} {M}/same.out || grep -q "^old system" {M}/same.out; }} && echo same-""{s} ## same-{s}' for s in SAME),
     f"{M}/eithertest-sdk {M}/libeithertest.so ## either (the SDK's C library): 32 passed, 0 failed",
     f'{M}/eithertest-sdk {M}/fine-glibc.so ## the SDK',

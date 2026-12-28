@@ -3,7 +3,7 @@
  * own functions: __linux_syscall(number, six arguments) answers as that
  * kernel does - the result, or minus the error's number - and leaves errno
  * alone. For languages whose own runtime makes system calls itself instead
- * of asking the C library (Go: ports/go). What is not here is -ENOSYS, as
+ * of asking the C library (Go: ports/go), and for syscall(). What is not here is -ENOSYS, as
  * on a kernel older than the call; what the system has no such thing for
  * fails as its own function does.
  *
@@ -204,7 +204,6 @@ static long rib(int what, char *out, size_t max) {
 }
 
 static long call(long nr, long a, long b, long c, long d, long e, long f) {
-	(void)f;
 	switch (nr) {
 	/* files */
 	case SYS_read: return read((int)a, (void *)b, (size_t)c);
@@ -216,6 +215,8 @@ static long call(long nr, long a, long b, long c, long d, long e, long f) {
 	case SYS_lstat: return lstat((const char *)a, (struct stat *)b);
 	case SYS_fstat: return fstat((int)a, (struct stat *)b);
 	case SYS_newfstatat: return fstatat((int)a, (const char *)b, (struct stat *)c, (int)d);
+	case SYS_statx: return statx((int)a, (const char *)b, (int)c, (unsigned)d, (struct statx *)e);
+	case SYS_copy_file_range: return copy_file_range((int)a, (off_t *)b, (int)c, (off_t *)d, (size_t)e, (unsigned)f);
 	case SYS_lseek: return lseek((int)a, (off_t)b, (int)c);
 	case SYS_pread64: return pread((int)a, (void *)b, (size_t)c, (off_t)d);
 	case SYS_pwrite64: return pwrite((int)a, (const void *)b, (size_t)c, (off_t)d);

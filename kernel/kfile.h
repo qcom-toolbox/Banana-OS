@@ -52,6 +52,7 @@
 #define KF_POLLOUT  0x004
 #define KF_POLLERR  0x008
 #define KF_POLLHUP  0x010
+#define KF_POLLRDHUP 0x2000
 #define KF_POLLNVAL 0x020
 
 #define KPIPE_SIZE  65536

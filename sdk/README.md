@@ -626,9 +626,10 @@ it. `<netdb.h>` resolves names through the system's DNS (`getaddrinfo`,
 `gethostbyname`, `getnameinfo` with numbers), `<arpa/inet.h>` converts
 addresses (IPv4 and IPv6 text). Not there yet: IPv6 sockets (`AF_INET6`
 gives `EAFNOSUPPORT`, so Java uses IPv4), named Unix-domain sockets (a path
-to `bind` / `connect`), half-closing a TCP socket (`shutdown(SHUT_WR)`
-sends no FIN until `close`). `socketpair(AF_UNIX, SOCK_STREAM)` works (both
-ways, `shutdown`). The system handles 64 TCP connections and 16 listening
+to `bind` / `connect`). A `connect` on a non-blocking socket goes on by itself
+(`EINPROGRESS`, then `POLLOUT` and `SO_ERROR`), and `shutdown(SHUT_WR)` ends
+one way only, as on Linux. `socketpair(AF_UNIX, SOCK_STREAM)` works (both
+ways, `shutdown`). The system handles 512 TCP connections and 64 listening
 ports at once. `selftest posix sockets` checks them.
 
 ### Descriptors along socket pairs, memory files (API version 39, 64-bit)

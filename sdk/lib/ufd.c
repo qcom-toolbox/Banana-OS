@@ -586,6 +586,8 @@ int epoll_wait(int ep, struct epoll_event* evs, int max, int timeout_ms) {
                 int at = find_ent(e, snap[i].fd);
                 if (at < 0 || e->ents[at].off) continue;                   /* (taken out meanwhile) */
                 if (rev & POLLNVAL) {                                     /* closed: no longer watched */
+                    struct pollfd q = { e->ents[at].fd, 0, 0 };           /* (unless its number is another's by now) */
+                    if (__kpoll(&q, 1, 0) >= 0 && !(q.revents & POLLNVAL)) continue;
                     e->ents[at] = e->ents[--e->nents];
                     e->gen++;
                     continue;

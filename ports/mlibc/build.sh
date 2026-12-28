@@ -88,9 +88,8 @@ fi
 # UTF-8, ASCII, Latin-1, UTF-16, UTF-32), gettext without catalogs
 # (extra/libintl.c), syscall() with <sys/syscall.h>
 # (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
-# number; extra/syscall.c does the few the SDK does, the rest fail with
-# ENOSYS; extra/linuxcall.c: many more, for a language's runtime that makes
-# them itself, Go's), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
+# number; extra/syscall.c, over extra/linuxcall.c, which a language's
+# runtime that makes them itself calls too, Go's), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
 # names of glibc that code compiled with its headers calls (extra/glibc.c)
 mkdir -p "$SRC/sysdeps/banana/include/sys"
 cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"

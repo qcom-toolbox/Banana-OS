@@ -20,7 +20,7 @@ int main(void) {
     g_conns[3].ipv6=1; g_conns[3].rip6.b[15]=1;
     g_conns[4].listener=&g_listeners[0];
     g_conns[5].user_closed=1;
-    g_listeners[0].used=1;
+    g_listeners[0].used=1; g_top=6;
     tcp_network_changed();
     for(int i=0;i<4;i++) {
         tcp_conn_t* c=&g_conns[i]; CHECK(c->used);

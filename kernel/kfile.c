@@ -534,17 +534,25 @@ int kpipe_poll(kfile_t* f, int events) {
     int r = 0;
     uintptr_t fl = spin_lock_irq(&f->pair->lock);
     kpipe_t* in = f->in, * out = f->out;
+    if (f->is_sock) {                            /* (as Linux: POLLHUP, that both ways are over) */
+        int in_over = !in || !in->writers, out_over = !out || out->readers <= 0;
+        if (in_over || in->len) r |= KF_POLLIN;                 /* (a read returns 0: the end) */
+        if (in_over) r |= KF_POLLRDHUP;
+        if (in_over && out_over) r |= KF_POLLHUP;
+        if (out_over || KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;   /* (over: a write fails at once) */
+        in = out = NULL;
+    }
     if (in) {
         if (in->len) r |= KF_POLLIN;
         else if (!in->writers) {
             if (!f->fifo) r |= KF_POLLIN | KF_POLLHUP;          /* (a read returns 0: the end) */
             else if (f->fifo->opened[1] != f->seen) r |= KF_POLLHUP;   /* (no writer came yet: not its end) */
         }
-    } else if (f->is_sock) r |= KF_POLLIN | KF_POLLHUP;
+    }
     if (out) {
-        if (out->readers <= 0) r |= KF_POLLERR | (f->is_sock ? KF_POLLHUP : 0);
-        if ((out->readers > 0 || !f->is_sock) && KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;
-    } else if (f->is_sock) r |= KF_POLLOUT;      /* (shut down: a write fails at once) */
+        if (out->readers <= 0) r |= KF_POLLERR;
+        if (KPIPE_SIZE - out->len >= KPIPE_ATOMIC) r |= KF_POLLOUT;
+    }
     spin_unlock_irq(&f->pair->lock, fl);
     return r & (events | KF_POLLERR | KF_POLLHUP | KF_POLLNVAL);
 }
