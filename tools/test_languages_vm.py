@@ -15,7 +15,7 @@ import argparse, http.server, os, re, socket, subprocess, sys, tempfile, threadi
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LANGS = ['bash', 'python', 'c', 'cpp', 'java', 'go', 'csharp']
+LANGS = ['bash', 'python', 'c', 'cpp', 'java', 'go', 'rust', 'csharp']
 ap = argparse.ArgumentParser()
 ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--bpk', action='append', default=[])
@@ -458,7 +458,7 @@ try:
     m = Machine()
     check('starts', m.wait(r'banana@[\w-]+:[^\n]*\$ ', 120, 0), m.text(0))
     m.cmd('cd; for i in $(seq 100); do ifconfig | grep -q "inet 10.0.2.15" && break; sleep 0.1; done; mkdir -p ~/lang')
-    m.cmd(f'export H={H}')
+    m.cmd(f'export H={H}; set +H')          # (+H: a ! is only a !)
 
     def install(n):
         t0 = time.monotonic()
@@ -476,6 +476,7 @@ try:
                 out, rc = m.cmd('python3')
                 check('the prompt says how to get Python', 'apt install python' in out, out)
             install(n)
+            if n == 'rust' and n in given: m.cmd('command -v gcc > /dev/null || apt install -y gcc', 300)     # (apt brings it with the package)
             done.add(n)
         t0 = time.monotonic()
         out, rc = m.cmd(f'cd ~/lang && rm -rf p-{l} && cp -r --no-preserve=mode /apps/code/templates/{l} p-{l} && find p-{l} -type f -exec sed -i s/@NAME@/hello/ {{}} + && echo Ada | bash /apps/code/run.sh p-{l}/{FILE[l]}', 240)

@@ -474,11 +474,16 @@ its source for Banana OS; it is not certified as compatible with the Java SE
 specification (it has not passed the Java Compatibility Kit), and Banana OS is
 not affiliated with or endorsed by Oracle.
 
-Go and C# (go-x86_64.bpk and mono-x86_64.bpk, files of
-the release that the 64-bit images list; ports/go, ports/mono,
+Go, Rust and C# (go-x86_64.bpk, rust-x86_64.bpk and mono-x86_64.bpk, files of
+the release that the 64-bit images list; ports/go, ports/rust, ports/mono,
 each with the changes in its .patch):
   Go 1.27.5         Copyright (c) The Go Authors. License: BSD 3-Clause
                     (/apps/go/LICENSE, PATENTS).
+  Rust 1.101.0      Copyright (c) The Rust Project Contributors. License:
+                    Apache License 2.0 or MIT, at your choice; with LLVM
+                    (Apache License 2.0 with LLVM exceptions), OpenSSL (Apache
+                    License 2.0) and the crates it is built with: their licences
+                    are in /usr/lib/rust/THIRD-PARTY.txt.
   Mono 6.14.1       Copyright (c) the Mono contributors, Novell, Xamarin,
                     Microsoft and others. License: MIT; the parts under other
                     licences are listed in /apps/mono/LICENSE. Its csc is

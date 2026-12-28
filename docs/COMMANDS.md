@@ -46,6 +46,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |
 | `go`, `gofmt` | The Go language 1.27 (64-bit, `apt install go`, downloaded): `go run hello.go`, `go build`, `go test` |
+| `cargo`, `rustc`, `rustfmt`, `cargo-clippy`, `rustdoc` | The Rust language 1.101 (64-bit, `apt install rust`, downloaded; `gcc` comes with it): `cargo new hello`, `cargo run` |
 | `mcs`, `csc`, `mono`, `csharp` | C#: Mono 6.14 (64-bit, `apt install mono`, downloaded). `mcs hello.cs`, then `mono hello.exe`; `csharp` is a prompt ([all the languages](LANGUAGES.md)) |
 | `patch -p1 < <file>.patch` | apply a diff's changes: GNU patch 2.8 (64-bit; `ports/patch`) |
 | `xxd [-r] [-p] <file>`, `hexdump`, `hd` | A file's bytes in hexadecimal; `xxd -r` makes the file of them again (64-bit: vim's `xxd`, util-linux's `hexdump`) |

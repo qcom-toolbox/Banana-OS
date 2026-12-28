@@ -1,6 +1,6 @@
 name: Languages
 # The compilers of the languages that are too big for the CD (docs/LANGUAGES.md):
-# Go and C# (Mono) for Banana OS, each a package of the release. The
+# Go, Rust and C# (Mono) for Banana OS, each a package of the release. The
 # images list them (the Makefile's REMOTE_DIR): `apt install go` downloads it.
 # Built once, then kept until something they are made from changes. One that
 # cannot be built is left out of the images' list: it does not hold them up.
@@ -82,3 +82,60 @@ jobs:
         with: { name: language-mono, path: mono-x86_64.bpk, if-no-files-found: error, retention-days: 3, compression-level: 0 }
       - uses: actions/upload-artifact@v4
         with: { name: 'sources-mono-${{ github.sha }}', path: sources-mono, if-no-files-found: error, retention-days: 3, compression-level: 0 }
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      # (the runner's large folders, emptied below: room for two LLVMs and three rustcs)
+      volumes:
+        - /usr/local/lib/android:/host/android
+        - /usr/share/dotnet:/host/dotnet
+        - /opt/hostedtoolcache:/host/toolcache
+    timeout-minutes: 350
+    continue-on-error: true
+    env:
+      LC_ALL: C.UTF-8
+      RUST_CCACHE: 'true'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-rust
+      CCACHE_MAXSIZE: 1500M
+    steps:
+      - uses: actions/checkout@v4
+      # (not when only the C library changed: the package uses the system's own, /lib/libc.so, and this takes hours)
+      - name: The package, when nothing it is made from changed
+        id: kept
+        uses: actions/cache@v4
+        with:
+          path: |
+            rust-x86_64.bpk
+            sources-rust
+          key: rust-v1-${{ hashFiles('ports/rust/build.sh', 'ports/rust/rust.patch', 'ports/gcc/cross.sh', 'ports/gcc/gcc.patch', 'ports/gcc/versions', 'ports/binutils/binutils.patch', 'ports/openssl/build.sh', 'sdk/tools/bpkg') }}
+      - name: What compiling LLVM gave the last time
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache-rust
+          key: rust-ccache-${{ github.run_id }}
+          restore-keys: rust-ccache-
+      - name: Build it
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /host/android/* /host/dotnet/* /host/toolcache/*
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git gcc g++ gcc-multilib make binutils python3 meson ninja-build \
+            linux-libc-dev patch bzip2 xz-utils file m4 bison flex perl cmake zip autoconf ccache pkg-config
+          ports/mlibc/build.sh > mlibc.log 2>&1 || { tail -50 mlibc.log; exit 1; }
+          # (ended in time to keep what is compiled: the job goes on from there the next time)
+          timeout -k 60 315m ports/rust/build.sh "$PWD/rust-x86_64.bpk"
+          SOURCES_JOB=rust python3 tools/collect_sources.py sources-rust rust:archives gcc:archives openssl:archives
+      - name: Keep what compiling LLVM gave
+        if: always() && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache-rust
+          key: rust-ccache-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with: { name: language-rust, path: rust-x86_64.bpk, if-no-files-found: error, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'sources-rust-${{ github.sha }}', path: sources-rust, if-no-files-found: error, retention-days: 3, compression-level: 0 }

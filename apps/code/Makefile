@@ -3,7 +3,7 @@ APP         = code
 TITLE       = Banana Code
 VERSION     = 1.0
 TYPE        = gui
-DESCRIPTION = Write and run programs: Python, Java, C, C++, Go, C#... and Banana OS apps
+DESCRIPTION = Write and run programs: Python, Java, C, C++, Go, Rust, C#... and Banana OS apps
 AUTHOR      = Banana OS
 SRCS        = main.c editor.c build.c ext.c json.c tcclib.c
 

@@ -182,7 +182,7 @@ jobs:
         with:
           name: toolchain-packages
           path: toolchain-packages
-      # Go and C#, and Java: too big for the CD, so files of the release, which
+      # Go, Rust and C#, and Java: too big for the CD, so files of the release, which
       # the images list with their SHA-256 (`apt install go`; the Makefile's REMOTE_DIR)
       - name: Download the languages' packages
         uses: actions/download-artifact@v4
@@ -198,7 +198,7 @@ jobs:
       - name: Say which languages are missing
         run: |
           mkdir -p language-packages && ls -la language-packages
-          for l in go mono; do
+          for l in go rust mono; do
             [ -f "language-packages/$l-x86_64.bpk" ] || echo "::warning::no $l this time (languages.yml did not build it): the images do not list it"
           done
       # Ladybird, the browser (ladybird.yml): the image's app /system/apps/ladybird - none when
@@ -486,7 +486,7 @@ jobs:
     permissions:
       contents: read
 
-  # Go and C# for Banana OS (languages.yml: hours from nothing, then kept)
+  # Go, Rust and C# for Banana OS (languages.yml: hours from nothing, then kept)
   languages:
     uses: ./.github/workflows/languages.yml
     permissions:
@@ -1012,7 +1012,7 @@ jobs:
         run: |
           {
             echo 'files<<END'
-            for l in go mono; do if [ -f "$l-x86_64.bpk" ]; then echo "$l-x86_64.bpk"; fi; done
+            for l in go rust mono; do if [ -f "$l-x86_64.bpk" ]; then echo "$l-x86_64.bpk"; fi; done
             echo END
           } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
@@ -1072,7 +1072,7 @@ jobs:
             - **Banana_OS-mesa.iso**: the 64-bit image with the Mesa runtime: Intel Crocus/Iris (Core 1st–10th generation), AMD r600 and radeonsi, VirGL and software fallback. Tested with 1 GiB RAM.
             - **Banana_OS-full.iso** (added when its build finishes - it does not hold the release up): everything in - the Mesa runtime, every Unix port (Neovim and Git too) and Java, installed from the image at the first start. 2 GiB RAM recommended.
             - **java.bpk**: Java (OpenJDK 17 with its compiler, LWJGL 3, OpenGL) for the 64-bit images: `apt install java` downloads it.
-            - **go-x86_64.bpk**, **mono-x86_64.bpk**: Go and C# for the 64-bit images. `apt install go` or `mono` downloads them; Python, C and C++ are on the image itself ([languages](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/docs/LANGUAGES.md)).
+            - **go-x86_64.bpk**, **rust-x86_64.bpk**, **mono-x86_64.bpk**: Go, Rust and C# for the 64-bit images. `apt install go`, `rust` or `mono` downloads them; Python, C and C++ are on the image itself ([languages](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/docs/LANGUAGES.md)).
             - **Banana_OS-sources.tar**: the corresponding source of everything above (every upstream source archive as built, checked by SHA-256 in its SOURCES.txt, and the repository at this tag).
             - **banana-sdk.tar.gz**: application SDK. **banana-driver-sdk.tar.gz**: independent hardware Driver SDK.
 
@@ -1090,7 +1090,7 @@ jobs:
           for n in 1 2 3 4; do
             sleep $((n * 30))
             gh release upload "build-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --clobber \
-              Banana_OS.iso Banana_OS-32.iso Banana_OS-mesa.iso java.bpk $(ls go-x86_64.bpk mono-x86_64.bpk 2> /dev/null) \
+              Banana_OS.iso Banana_OS-32.iso Banana_OS-mesa.iso java.bpk $(ls go-x86_64.bpk rust-x86_64.bpk mono-x86_64.bpk 2> /dev/null) \
               Banana_OS-sources.tar banana-sdk.tar.gz banana-driver-sdk.tar.gz && exit 0
           done
           exit 1
@@ -1202,7 +1202,7 @@ jobs:
         with:
           name: toolchain-packages
           path: toolchain-packages
-      # Go and C#: too big for the CD, so files of the release, which
+      # Go, Rust and C#: too big for the CD, so files of the release, which
       # the images list with their SHA-256 (`apt install go`; the Makefile's REMOTE_DIR)
       - name: Download the languages' packages
         uses: actions/download-artifact@v4

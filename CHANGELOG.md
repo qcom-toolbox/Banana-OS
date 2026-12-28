@@ -4,6 +4,26 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **New: Rust 1.101** (64-bit): `apt install rust` brings `cargo`, `rustc`, `rustfmt` and `clippy`,
+  and `cargo` downloads crates from crates.io. Banana Code makes, compiles and runs Rust programs
+  too. Like Go and C#, it is too big for the CD, so `apt` downloads it from the release.
+- **Network programs with many connections work** (64-bit; servers written in Rust, Go, Java,
+  Python...): the whole system could hold 64 TCP connections and now holds 512, and as many
+  as a program asks for (up to 128) wait for it to accept them, not 8.
+- **Programs that wait for the network are woken at once**: those with an event loop looked
+  every 10 ms. A question and its answer between two programs on the same machine took 9.5 ms
+  in a test and takes under 5.
+- **A program with an event loop no longer hangs now and then**: when it closed a file or a pipe
+  and opened another at that very moment, it could miss all that happened to the new one. `go vet`
+  hung so once in some thousands; servers in Go, Rust or Java could too.
+- **A signal reaches a program that waits on a pipe or a socket** (64-bit): its handler ran only
+  once something came to read. The wait ends or goes on afterwards as on Linux (`SA_RESTART`).
+- **C# programs end at once**: one that had used the thread pool (`async`, `Task`, a web server)
+  could stay for up to a minute after its last line.
+- **Sockets do what they do on Linux in more cases**: a connection made without waiting no
+  longer stops the program until it is there, `shutdown` ends one direction only, and an event
+  loop that asks to be told once (`EPOLLET`) hears of every new connection. A read that
+  asks not to wait (`MSG_DONTWAIT`) on a pair of sockets could wait for ever.
 - **Write, compile and run programs in Python, Java, Go, C#, C, C++ and Bash, on Banana OS**
   (64-bit; [how](docs/LANGUAGES.md)): in Banana Code, *New App* asks for the language and makes a
   small program, and F5 compiles and runs the open file in a terminal. It offers to install a

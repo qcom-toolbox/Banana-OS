@@ -600,7 +600,7 @@ void run_builtin_command(const char* id) {
         show_output();
         out_clear();
         out_printf("Banana Code 1.0 - an editor for Banana OS in the spirit of VS Code.\n"
-                   "F5 runs programs in Python, Java, C, C++, Go, C#, Bash, Lua and Perl, in a terminal (64-bit Banana OS).\n"
+                   "F5 runs programs in Python, Java, C, C++, Go, Rust, C#, Bash, Lua and Perl, in a terminal (64-bit Banana OS).\n"
                    "Banana OS apps: C, with TinyCC %s (built in); banana.json, built into a .bpk for this computer.\n"
                    "Extensions: HTML + JavaScript views (see /apps/code/extensions/claude for an example).\n", "0.9.28rc");
     }
@@ -911,7 +911,7 @@ static void draw_side(void) {
         y += 10;
         static const char* const T[] = {
 #ifdef __x86_64__
-            "F5 runs the open file: Python, Java, C, C++,", "Go, C#, Bash, Lua, Perl. A language that", "is not installed yet: it offers to install it.", "",
+            "F5 runs the open file: Python, Java, C, C++,", "Go, Rust, C#, Bash, Lua, Perl. A language that", "is not installed yet: it offers to install it.", "",
 #endif
             "Apps (banana.json) are built by TinyCC, inside", "Banana Code, with the SDK's banana.h." };
         for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++, y += 16) ui_text(r.x + 16, y, T[i], 12, C_DIM, r.w - 24);

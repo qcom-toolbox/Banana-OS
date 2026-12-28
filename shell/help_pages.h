@@ -523,7 +523,7 @@ static const page_t PAGES[] = {
     { "apps", "apps", "apps", "open Apps on the desktop", NULL, NULL, NULL, "pkg" },
     { "store", "apps", "store", "the App Store", NULL, NULL, NULL, "apt" },
     { "code", "apps", "code [folder|file]", "Banana Code, the code editor",
-      "Writes and runs programs in Python, Java, Go, C#, C++, C and Bash: New App makes one, F5 compiles and "
+      "Writes and runs programs in Python, Java, Go, Rust, C#, C++, C and Bash: New App makes one, F5 compiles and "
       "runs the open file in a terminal, and offers to install its language when it is not there.", NULL,
       "code\ncode ~/Projects/hello\ncode hello.py", "apt" },
     { "mediaplayer", "apps", "mediaplayer [file]", "the Media Player (video and music)", NULL, NULL, NULL, "music" },

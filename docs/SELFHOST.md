@@ -1,7 +1,7 @@
 # Building Banana OS on Banana OS
 
 The 64-bit system has a compiler of its own, and builds itself with it. Back to the [README](../README.md).
-Other languages (Python, Java, Go, C#): [Programming on Banana OS](LANGUAGES.md).
+Other languages (Python, Java, Go, Rust, C#): [Programming on Banana OS](LANGUAGES.md).
 
 ## The compiler
 

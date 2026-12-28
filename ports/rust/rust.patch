@@ -1,0 +1,118 @@
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/x86_64_banana_linux_musl.rs
+@@ -0,0 +1,36 @@
++use crate::spec::{
++    Arch, Cc, Env, LinkerFlavor, Lld, StackProbeType, Target, TargetMetadata, TargetOptions, base,
++};
++
++/// Banana OS, 64-bit. Its C library is mlibc with Linux's types, structures and
++/// numbers, so to crates it is a Linux with musl (what they know of a Linux whose
++/// C library is not glibc); its kernel is not Linux: everything goes through the
++/// C library (rustc_session gives `rustix_use_libc` for that).
++pub(crate) fn target() -> Target {
++    Target {
++        llvm_target: "x86_64-unknown-linux-musl".into(),
++        metadata: TargetMetadata {
++            description: Some("64-bit Banana OS".into()),
++            tier: Some(3),
++            host_tools: Some(true),
++            std: Some(true),
++        },
++        pointer_width: 64,
++        arch: Arch::X86_64,
++        data_layout:
++            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128".into(),
++        options: TargetOptions {
++            env: Env::Musl,
++            vendor: "banana".into(),
++            cpu: "x86-64".into(),
++            plt_by_default: false,
++            pre_link_args: TargetOptions::link_args(LinkerFlavor::Gnu(Cc::Yes, Lld::No), &["-m64"]),
++            max_atomic_width: Some(64),
++            stack_probes: StackProbeType::Inline,
++            static_position_independent_executables: true,
++            // (programs use the system's libc.so, as C programs do)
++            crt_static_default: false,
++            ..base::linux::opts()
++        },
++    }
++}
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1359,6 +1359,7 @@
+     ("aarch64-unknown-linux-pauthtest", aarch64_unknown_linux_pauthtest),
+     ("aarch64_be-unknown-linux-musl", aarch64_be_unknown_linux_musl),
+     ("x86_64-unknown-linux-musl", x86_64_unknown_linux_musl),
++    ("x86_64-banana-linux-musl", x86_64_banana_linux_musl),
+     ("i686-unknown-linux-musl", i686_unknown_linux_musl),
+     ("i586-unknown-linux-musl", i586_unknown_linux_musl),
+     ("mips-unknown-linux-musl", mips_unknown_linux_musl),
+--- a/compiler/rustc_session/src/config/cfg.rs
++++ b/compiler/rustc_session/src/config/cfg.rs
+@@ -226,6 +226,12 @@
+         ins_none!(sym::proc_macro);
+     }
+ 
++    // Banana OS: rustix (tempfile, rustc and cargo use it) through the C library
++    if sess.target.vendor_symbol().as_str() == "banana" {
++        let name = "rustix_use_libc";
++        ins_none!(Symbol::intern(name));
++    }
++
+     if sess.is_nightly_build() {
+         ins_sym!(sym::relocation_model, sess.target.relocation_model.desc_symbol());
+     }
+--- a/library/unwind/src/lib.rs
++++ b/library/unwind/src/lib.rs
+@@ -61,6 +61,10 @@
+ 
+ #[cfg(all(target_env = "musl", not(target_abi = "pauthtest")))]
+ cfg_select! {
++    all(target_vendor = "banana", not(target_feature = "crt-static")) => {
++        #[link(name = "gcc", kind = "dylib")]
++        unsafe extern "C" {}
++    }
+     all(feature = "llvm-libunwind", feature = "system-llvm-libunwind") => {
+         compile_error!(
+             "`llvm-libunwind` and `system-llvm-libunwind` cannot be enabled at the same time"
+--- a/src/bootstrap/src/core/config/target_selection.rs
++++ b/src/bootstrap/src/core/config/target_selection.rs
+@@ -105,7 +105,7 @@
+     }
+ 
+     pub fn needs_crt_begin_end(&self) -> bool {
+-        self.contains("musl") && !self.contains("unikraft")
++        self.contains("musl") && !self.contains("unikraft") && !self.contains("banana")
+     }
+ 
+     /// Path to the file defining the custom target, if any.
+--- a/src/bootstrap/src/core/sanity.rs
++++ b/src/bootstrap/src/core/sanity.rs
+@@ -37,6 +37,7 @@
+ const STAGE0_MISSING_TARGETS: &[&str] = &[
+     // just a dummy comment so the list doesn't get onelined
+     "aarch64-unknown-qtee",
++    "x86_64-banana-linux-musl",
+ ];
+ 
+ /// Minimum version threshold for libstdc++ required when using prebuilt LLVM
+@@ -351,7 +352,7 @@
+         }
+ 
+         // Make sure musl-root is valid.
+-        if target.contains("musl") && !target.contains("unikraft") {
++        if target.contains("musl") && !target.contains("unikraft") && !target.contains("banana") {
+             match sess.musl_libdir(*target) {
+                 Some(libdir) => {
+                     if fs::metadata(libdir.join("libc.a")).is_err() {
+--- a/src/llvm-project/llvm/lib/TargetParser/Host.cpp
++++ b/src/llvm-project/llvm/lib/TargetParser/Host.cpp
+@@ -576,7 +576,7 @@
+ }
+ 
+ StringRef sys::detail::getHostCPUNameForBPF() {
+-#if !defined(__linux__) || !defined(__x86_64__)
++#if !defined(__linux__) || !defined(__x86_64__) || defined(__banana__) || defined(__BANANA_OS__)
+   return "generic";
+ #else
+   uint8_t v3_insns[40] __attribute__ ((aligned (8))) =

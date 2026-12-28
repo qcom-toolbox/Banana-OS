@@ -519,7 +519,7 @@ EXTRAS64  = $(filter-out sdk/examples/glinfo/% sdk/examples/gles2/% sdk/examples
 build/crc32c_sum: tools/crc32c_sum.c
 	mkdir -p build
 	$(HOSTCC) -O2 -o $@ $<
-# The packages too big for the CD (Java, Go, C#: ports/openjdk, go,
+# The packages too big for the CD (Java, Go, Rust, C#: ports/openjdk, go, rust,
 # mono): files of the release the image is in. REMOTE_DIR: a folder with them
 # (NAME-x86_64.bpk or NAME.bpk); REMOTE_URL: where they will be. The image lists
 # them with their SHA-256, and `apt install go` downloads and checks the file.
