@@ -11,7 +11,7 @@ PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 
 port_fetch coreutils 9.5 cd328edeac92f6a665de9f323c93b712af1858bc2e0d88f3f7100469470a1b8a \
-    https://ftp.gnu.org/gnu/coreutils/coreutils-9.5.tar.xz
+    https://ftp.gnu.org/gnu/coreutils/coreutils-9.5.tar.xz https://ftpmirror.gnu.org/coreutils/coreutils-9.5.tar.xz
 
 # (uname -o: "Banana OS" - configure would say GNU/Linux, the cross
 #  compiler's target)

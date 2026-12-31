@@ -10,7 +10,7 @@ SRCS        = main.c
 
 # every command of the system's help (shell/help_pages.h), less those bash, GNU
 # coreutils and the other ports give, and Banana OS's own programs (procps,
-# curl, wget, rdp, htop: top, Info-ZIP: zip, unzip, coreutils: df, hostname, util-linux: cal, dmesg, renice, lscpu, nano: edit, pciutils: lspci, iputils: ping, ping6, help: man, apropos, nettools: netstat, arp, route, nslookup, host, hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks, sched, build, netconf: ifconfig, dhcp, ipv6, toggle6, firewall, usertools: passwd, adduser, deluser, usermod, lsusers, timeconf: timezone, ntp, srvtools: sshd, httpd, rdpd, autologin,
+# curl, wget, rdp, htop: top, Info-ZIP: zip, unzip, coreutils: df, hostname, util-linux: cal, dmesg, renice, lscpu, nano: edit, pciutils: lspci, iputils: ping, ping6, help: man, apropos, nettools: netstat, arp, route, nslookup, host, hwtest, hwinfo: lsusb, lsblk, sensors, boottime, sysinfo, proc_info, ram_info, gpu_info, hw_info, lsgpu, lsaudio, lscam, lsinput, disks, sched, build, netconf: ifconfig, dhcp, ipv6, toggle6, firewall, usertools: passwd, adduser, deluser, usermod, lsusers, timeconf: timezone, ntp, srvtools: sshd, httpd, rdpd, autologin,
 # disktools: diskmgr, mkfs, mount, umount, fsck, swap, drop_caches, devmgr,
 # soundtools: play, beep, volume, mic, webcam, pkgtools: pkg, apt,
 # desktools: settings, files, theme, startx, store, code, clip, chsh..., power:
@@ -19,7 +19,7 @@ SRCS        = main.c
 NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink stat cat grep wc head tail \
               echo uname whoami date sleep nice time clear history type alias unalias export unset \
               env exit run which kill nano vim vi nvim neofetch curl wget free uptime rdp top htop zip unzip df hostname cal dmesg renice edit lscpu sync lspci ping ping6 \
-              help man apropos netstat arp route nslookup host lsusb lsblk sensors boottime \
+              help man apropos netstat arp route nslookup host lsusb lsblk sensors boottime hwtest \
               sysinfo proc_info ram_info gpu_info hw_info lsgpu lsaudio lscam lsinput disks sched build \
               ifconfig dhcp ipv6 toggle6 firewall passwd adduser useradd deluser userdel usermod lsusers timezone ntp sshd httpd rdpd autologin \
               diskmgr diskpart mkfs.fat mkfs.vfat mkfs.exfat mount umount eject fsck e2fsck swap drop_caches devmgr lsdev \

@@ -18,7 +18,7 @@ PCRE_CFLAGS="-I$PORT_DIR/build/pcre2/src -DPCRE2_STATIC"
 PCRE_LIBS="$PORT_DIR/build/pcre2/.libs/libpcre2-8.a"
 PORT_ENV="PCRE_CFLAGS PCRE_LIBS"
 port_fetch grep 3.11 1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab \
-    https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz
+    https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz https://ftpmirror.gnu.org/grep/grep-3.11.tar.xz
 port_configure --disable-nls --enable-perl-regexp --prefix=/usr --bindir=/bin
 port_make
 # (egrep, fgrep: the commands of before POSIX, which scripts still call)

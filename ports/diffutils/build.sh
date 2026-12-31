@@ -7,7 +7,7 @@ OUT=$(realpath -m "$1")
 PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch diffutils 3.10 90e5e93cc724e4ebe12ede80df1634063c7a855692685919bfe60b556c9bd09e \
-    https://ftp.gnu.org/gnu/diffutils/diffutils-3.10.tar.xz
+    https://ftp.gnu.org/gnu/diffutils/diffutils-3.10.tar.xz https://ftpmirror.gnu.org/diffutils/diffutils-3.10.tar.xz
 # (diff3 and sdiff run diff: where it is)
 port_configure --disable-nls --prefix=/usr --bindir=/bin
 port_make

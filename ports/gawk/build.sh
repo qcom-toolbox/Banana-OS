@@ -7,7 +7,7 @@ OUT=$(realpath -m "$1")
 PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch gawk 5.3.1 694db764812a6236423d4ff40ceb7b6c4c441301b72ad502bb5c27e00cd56f78 \
-    https://ftp.gnu.org/gnu/gawk/gawk-5.3.1.tar.xz
+    https://ftp.gnu.org/gnu/gawk/gawk-5.3.1.tar.xz https://ftpmirror.gnu.org/gawk/gawk-5.3.1.tar.xz
 port_configure --disable-nls --disable-extensions --disable-mpfr --without-readline --without-libsigsegv-prefix \
     --prefix=/usr --bindir=/bin
 port_make -C support

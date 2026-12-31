@@ -11,7 +11,7 @@ OUT=$(realpath -m "$1")
 PORT_LIBC=mlibc   # (built with mlibc - docs/LIBC.md)
 . "$(dirname "$0")/../port.sh"
 port_fetch ncurses 6.5 136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6 \
-    https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz
+    https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz https://ftpmirror.gnu.org/ncurses/ncurses-6.5.tar.gz
 
 port_configure --without-shared --with-normal --without-debug --without-ada --without-cxx --without-cxx-binding \
     --without-manpages --without-tests --enable-widec --enable-pc-files=no --with-build-cc=gcc \
