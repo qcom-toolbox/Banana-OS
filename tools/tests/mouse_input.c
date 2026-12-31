@@ -10,6 +10,7 @@ static int integrate=1;
 void usb_poll(void){}
 void klog(const char* f,...){(void)f;}
 void i2chid_poll(void){}
+uint32_t timer_ms(void){static uint32_t ms;return ms+=5;}      /* (each look at the port is one: ps2_status) */
 void vmtools_poll_pointer(void){if(integrate)mouse_set_abs(32000,16000);}
 void tp_tick(touchpad_t* t){(void)t;}
 void tp_frame(touchpad_t* t,int fingers,int x,int y,int buttons,int flags){(void)t;(void)fingers;(void)x;(void)y;(void)buttons;(void)flags;}

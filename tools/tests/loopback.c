@@ -43,11 +43,9 @@ int ipv6_send(const ip6_t* s,const ip6_t* d,uint8_t p,const void* b,uint32_t n) 
 uint16_t ip6_checksum(const ip6_t* s,const ip6_t* d,uint8_t p,const void* b,uint32_t n) {(void)s;(void)d;(void)p;(void)b;(void)n;return 0;}
 void ip6_format(const ip6_t* a,char* b,int n) {(void)a;if(n)b[0]=0;}
 int ip6_is_loopback(const ip6_t* a) {for(int i=0;i<15;i++)if(a->b[i])return 0;return a->b[15]==1;}
-void fw_out_udp(uint16_t port) {(void)port;}
 int fw_enabled(void) {return 0;}
-int fw_in_tcp(const char* s,uint16_t port,int syn) {(void)s;(void)port;(void)syn;return 1;}
-int fw_in_udp(const char* s,uint16_t sport,uint16_t dport) {(void)s;(void)sport;(void)dport;return 1;}
-int fw_in_ping(const char* s) {(void)s;return 1;}
+int fw_in(ip4_t a,const ip6_t* b,int p,uint16_t s,uint16_t d,int o) {(void)a;(void)b;(void)p;(void)s;(void)d;(void)o;return 1;}
+int fw_out(ip4_t a,const ip6_t* b,int p,uint16_t s,uint16_t d) {(void)a;(void)b;(void)p;(void)s;(void)d;return 1;}
 void icmp_rx(ip4_t ip,const uint8_t* p,uint32_t n,uint8_t ttl) {(void)ip;(void)p;(void)n;(void)ttl;icmp_packets++;}
 /* (waits: the pipes' change counter - kernel/kfile.c - and whether the caller is a service) */
 static uint32_t pipe_gen;

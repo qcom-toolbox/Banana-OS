@@ -4,7 +4,7 @@
 #ifndef BOOT_UI_H
 #define BOOT_UI_H
 #include "boot_font.h"
-#define BOOT_UI_MAX_ENTRIES 9
+#define BOOT_UI_MAX_ENTRIES 10
 #define BOOT_BG 0x10141cu
 #define BOOT_PANEL 0x171d28u
 #define BOOT_SURFACE 0x202938u
@@ -38,6 +38,7 @@ static const char* boot_ui_kernel_label(int i) {
     case 1:return "Start with one CPU core (64-bit)";
     case 2:return "Start Banana OS (32-bit)";
     case 3:return "Show boot messages (64-bit)";
+    case 5:return "Test this computer's hardware";
     default:return "Show boot messages (32-bit)";
     }
 }
@@ -82,7 +83,7 @@ static void boot_ui_text(const boot_ui_fb* f,int x,int y,const char* s,int scale
 static boot_ui_layout boot_ui_geometry(const boot_ui_fb* f,int count) {
     boot_ui_layout l; l.compact=f->h<650;
     l.w=f->w-64;if(l.w>760)l.w=760;l.x=(f->w-l.w)/2;
-    l.row=l.compact?27:44;l.top=l.compact?84:116;
+    l.row=l.compact?(count>9?25:27):count>9?40:44;l.top=l.compact?84:116;
     l.footer=l.top+count*l.row+16;l.h=l.footer+100;
     l.y=(f->h-l.h)/2;if(l.y<12)l.y=12;
     return l;

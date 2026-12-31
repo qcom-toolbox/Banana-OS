@@ -4,6 +4,54 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Does it work on this computer?** The boot menu has a new entry, *Test this computer's hardware*
+  (or type `hwtest`). In about a minute it tries the processors, the memory, the clock, the drives
+  (only read), graphics, sound, the network, the keyboard and the mouse, and lists what has no
+  driver. The report has no serial number, address or name in it, and nothing is sent by itself:
+  it offers a QR code for your phone, the browser or a USB stick. 64-bit only
+- **Touchscreens, laptops' own too**: the ones on I2C now have a driver, and so do the I2C touchpads of
+  AMD Ryzen laptops. A tap clicks, a moving finger drags, a resting one is a right click, and two
+  fingers scroll - on USB touchscreens too, which only moved the pointer and pressed its button.
+  Tested with simulated screens, not yet on a real laptop: `hwtest` says what yours has
+- **Harder to break into** (64-bit):
+  - A rule for one command in `/etc/doas.conf` (`permit nopass bob cmd reboot`) let that user run
+    anything as root: any file of that name, or a program that asked the way `doas` does. Now only
+    that command gets the rights, from the system's folders and with a clean environment, and
+    `args` holds for its arguments. Computers without such a rule were not affected
+  - Programs, their libraries and their stacks are at another place in memory each time they start
+  - The kernel notices when something is written past an array on its stack, and stops there
+  - Many programs at once can no longer try passwords faster than one: one a second for each user
+- **Ladybird sends files** (issue 62): a click on a page's file button opens a chooser with your folders,
+  one or several files, only the kinds the page takes unless you ask for all. Pages' lists
+  (`<select>`), colours and questions (alert, confirm, prompt) work too: they did nothing before.
+- **A real firewall**, with a page of its own in *Settings > Firewall*. It now has rules, the first that
+  fits decides: by port or range, by address or network (IPv4 and IPv6), and by program, for what
+  comes in and for what goes out (`firewall allow tcp 22 from 192.168.1.0/24`,
+  `firewall deny out app java`). `limit` lets one address try six times in 30 seconds. A UDP answer
+  comes in only from whoever was asked, `firewall log` says what was refused, with how often, and
+  everything is kept in `/etc/firewall.conf`. Still off until you turn it on; ports allowed before
+  stay allowed. See [NETWORKING.md](docs/NETWORKING.md#the-firewall).
+- **Far fewer interruptions in a virtual machine** (issue 56: the Start menu and windows that crawl under
+  VMware). The desktop with Settings open left the virtual machine 10,000 times a second, now about
+  1,300; each time can cost tens of microseconds on a Windows with Hyper-V or WSL 2 on. Under VMware
+  the host also no longer watches every page of the screen for writes. Measured in QEMU; not yet
+  tried on VMware itself.
+- **Sound tests and players no longer hang** when the computer has a sound card that plays nothing (a
+  virtual machine without sound): Settings stayed stuck after "Test sound", and could not even be
+  ended. What plays goes on, unheard, and the kernel's log says so.
+- **The apps are copied to the disk quietly** after an installation or an update: 10 MB a second at most,
+  and never more than half of one processor's time. Settings > System update says how far it is. They
+  were also read back whole at every start; now once a week, and a start only looks for ones that are
+  missing or cut short.
+- **Settings > About says how much memory is in use** without the files that are only kept at hand: that
+  number went up with every file read, and looked like a leak.
+- **A copy of a whole drive**: as root, `/dev/<drive>` (the names `lsblk` gives) reads it from beginning to
+  end - `doas dd if=/dev/usb0 of=copy.img bs=1M`. It cannot be written that way. 64-bit only.
+- **An empty CD drive** no longer fills the kernel's log with errors.
+- **The official app repository by its name**: `apt remove-repo official` takes it out, `apt add-repo official`
+  (or the button in the App Store, Servers) puts it back. When its address changes - the GitHub name of its
+  owner is in it - `apt update` finds the new one by itself, and takes it only if it is signed with the same
+  key. The updates of the system no longer depend on that name either.
 - **An official package repository** (64-bit): the App Store and `apt` get new versions of apps from
   [Banana-Packages](https://github.com/qcom-toolbox/Banana-Packages), without an update of the system.
   Go, Java, Rust, C# and the Minecraft launcher (`apt install mclauncher`) are the first. It is

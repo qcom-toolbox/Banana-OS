@@ -47,6 +47,7 @@ const char* net_strerror(int err) {
     case NET_ERR_NODEV:    return "no network card found";
     case NET_ERR_PROTO:    return "protocol error";
     case NET_ERR_INTR:     return "interrupted";
+    case NET_ERR_FIREWALL: return "refused by this computer's firewall";
     default:               return "unknown error";
     }
 }
@@ -167,6 +168,8 @@ void net_rx(netdev_t* nd, const uint8_t* frame, uint32_t len) {
          * particular, a physical packet must not bypass the firewall by
          * pretending to originate from 127/8. */
         if (len >= 34 && (frame[26] == 127 || frame[30] == 127)) return;
+        /* (nor from this computer's own address, which the firewall trusts) */
+        if (len >= 34 && g_if.configured && rd32(frame + 26) == g_if.ip) return;
         ip_rx(frame + 14, len - 14);
     } else if (type == 0x86DD) {
         if (len >= 54 &&

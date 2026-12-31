@@ -61,6 +61,7 @@
 
 #define SIG_ATA   0x00000101u
 #define SIG_ATAPI 0xEB140101u
+#define ATAPI_SENSE 18
 
 typedef struct __attribute__((packed)) {
     uint16_t flags;       /* CFL (FIS length in dwords) | A (ATAPI) bit 5 | W (write) bit 6 */
@@ -264,7 +265,7 @@ static int exec_locked(port_t* p, uint8_t fis_cmd, uint64_t lba, uint16_t count,
         return -1;
     }
     if (rd(r, PX_TFD) & TFD_ERR || (rd(r, PX_IS) | p->is_seen) & (1u << 30)) {
-        klog("ahci: port %d: command %x failed (tfd %x)\n", p->port, fis_cmd, rd(r, PX_TFD));
+        if (!packet) klog("ahci: port %d: command %x failed (tfd %x)\n", p->port, fis_cmd, rd(r, PX_TFD));   /* (a CD's: cd_sense) */
         stop_port(r);
         wr(r, PX_SERR, 0xFFFFFFFFu);
         wr(r, PX_IS, 0xFFFFFFFFu);
@@ -485,6 +486,15 @@ int ahci_flush(int port) {
     return p ? exec(p, 0xEA, 0, 0, NULL, NULL, 0, 0) : -1;
 }
 
+/* why a CD drive refused a command (REQUEST SENSE): key << 16 | code << 8 | qualifier; ~0: it does not say */
+static uint32_t cd_sense(port_t* p) {
+    static uint8_t s[ATAPI_SENSE] __attribute__((aligned(16)));
+    uint8_t pkt[12] = { 0x03, 0, 0, 0, sizeof(s), 0 };
+    memset(s, 0, sizeof(s));
+    if (exec(p, 0xA0, 0, 0, pkt, s, sizeof(s), 0) != 0) return ~0u;
+    return (s[2] & 0x0Fu) << 16 | (uint32_t)s[12] << 8 | s[13];
+}
+
 int ahci_atapi_read(int port, uint32_t lba, uint32_t count, void* buf) {
     port_t* p = get(port, 1);
     if (!p) return -1;
@@ -494,8 +504,13 @@ int ahci_atapi_read(int port, uint32_t lba, uint32_t count, void* buf) {
         uint8_t pkt[12] = { 0xA8, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
                             (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n, 0, 0 };   /* READ(12) */
         int ok = -1;
-        for (int tries = 0; tries < 3 && ok != 0; tries++)          /* the first command may report a media change */
+        for (int tries = 0; tries < 3 && ok != 0; tries++) {        /* the first command may report a media change */
             ok = exec(p, 0xA0, 0, 0, pkt, b, n * 2048, 0);
+            if (ok == 0) break;
+            uint32_t why = cd_sense(p);
+            if ((why >> 8 & 0xFF) == 0x3A) return -1;               /* no disc in it: nothing went wrong */
+            if (tries == 2) klog("ahci: port %d: the CD's block %u cannot be read (sense %05x)\n", port, lba, why);
+        }
         if (ok != 0) return -1;
         lba += n;
         count -= n;

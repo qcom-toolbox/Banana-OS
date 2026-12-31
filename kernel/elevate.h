@@ -31,6 +31,19 @@ void elevate_set_remember_minutes(int minutes);
  * 1 permitted (*nopass: without a password, *persist: remembered), 0 not */
 int  elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopass, int* persist);
 
+/* The rule that permits it is for one command (`permit nopass bob cmd NAME
+ * [args ...]`): then the caller does not become target - any program can ask,
+ * not only doas - but that command does, once it is started (kernel/app.c). */
+typedef struct {
+    char cmd[64];                               /* "": every command */
+    int  nargs;                                 /* -1: with any arguments */
+    char args[128];                             /* nargs of them, each ended by a NUL */
+} elevate_only_t;
+/* 1: only what o says, 0: every command, -1: not permitted */
+int  elevate_only(uint32_t uid, uint32_t target, const char* cmd, elevate_only_t* o);
+/* is starting the file at path with these arguments what o says? */
+int  elevate_only_fits(const elevate_only_t* o, const char* path, int argc, char* const* argv);
+
 /* may uid become target here (session: a terminal's or the desktop's key)
  * without being asked now: root, nopass, no password set, or remembered */
 int  elevate_silent(uint32_t uid, uint32_t target, uint32_t session, const char* cmd);

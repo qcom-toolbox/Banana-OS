@@ -486,11 +486,21 @@ static void con_note(void) {
     put_file(RUN "/consoles.run", b);
 }
 
-static void con_child(const char* tty) {
+/* started by the boot menu's "Test this computer's hardware": the first shell
+ * on the screen runs it (apps/hwtest), once */
+static int hw_test(const char* tty) {
+    static int done;
+    char b[512];
+    if (done || strcmp(tty, "tty1") || read_file("/proc/cmdline", b, sizeof(b)) <= 0 || !strstr(b, " hwtest")) return 0;
+    return done = 1;
+}
+
+static void con_child(const char* tty, int test) {
     char path[24], home[128], user[64], logname[64], shell[] = "SHELL=" SHELL;
     char* env[] = { home, user, logname, "PATH=/usr/local/bin:/bin:/usr/bin:/apps", "CONFIG_SITE=/apps/libc-dev/config.site", "LANG=C.UTF-8", shell, "TMPDIR=/tmp",
                     "TERM=xterm-256color", "TERMCAP=" TERMCAP_XTERM, NULL };
-    char* argv[] = { "-bash", NULL };                   /* (a login shell: /etc/profile, ~/.bash_profile) */
+    char* argv[] = { "-bash", NULL, NULL, NULL };       /* (a login shell: /etc/profile, ~/.bash_profile) */
+    if (test) { argv[1] = "-c"; argv[2] = "/bin/hwtest; exec " SHELL " -l"; }
     struct passwd* pw = getpwuid(g_con_uid);
     snprintf(path, sizeof(path), "/dev/%s", tty);
     setsid();
@@ -511,8 +521,9 @@ static void con_child(const char* tty) {
 }
 
 static void con_start(con_t* c) {
+    int test = hw_test(c->tty);
     pid_t p = fork();
-    if (!p) con_child(c->tty);
+    if (!p) con_child(c->tty, test);
     c->t = now_ms();
     if (p < 0) { logf_("%s: %s", c->tty, strerror(errno)); c->next = c->t + 5000; return; }
     c->pid = p;

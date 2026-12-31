@@ -216,6 +216,22 @@ static void doas_rules(void) {
     CHECK(elevate_permitted(1002, 1001, NULL, &np, &ps) && !elevate_permitted(1002, 0, NULL, &np, &ps));
     CHECK(!elevate_permitted(UID_FIRST, 0, "rm", &np, &ps) && elevate_permitted(UID_FIRST, 0, "ls", &np, &ps));
     CHECK(!elevate_permitted(UID_FIRST, 1001, NULL, &np, &ps));            /* (no "as": root only) */
+    CHECK(!elevate_permitted(UID_FIRST, 0, "/tmp/rm", &np, &ps));          /* (deny: any file of that name) */
+    CHECK(!elevate_permitted(1001, 0, "/tmp/pkg", &np, &ps) && !elevate_permitted(1001, 0, "../bin/pkg", &np, &ps));
+    /* what such a rule lets start, and nothing else (kernel/app.c a_proc_exec) */
+    elevate_only_t o;
+    char* two[] = { "pkg", "list", NULL };
+    CHECK(elevate_only(1001, 0, "pkg", &o) == 1 && elevate_only(1001, 0, "vim", &o) == -1 && elevate_only(UID_FIRST, 0, "ls", &o) == 0);
+    CHECK(elevate_only(1001, 0, "pkg", &o) == 1 && elevate_only_fits(&o, "/bin/pkg", 2, two) && elevate_only_fits(&o, "/usr/local/bin/pkg", 1, two));
+    CHECK(!elevate_only_fits(&o, "/tmp/pkg", 1, two) && !elevate_only_fits(&o, "pkg", 1, two) && !elevate_only_fits(&o, "/bin/../tmp/pkg", 1, two) && !elevate_only_fits(&o, "/bin/bash", 1, two));
+    conf = "permit bob cmd /opt/x/tool args \"a b\" c   # (a note)\npermit alice cmd date args\npermit alice cmd ls arguments\n";
+    fs_write_path("/etc/doas.conf", conf, (uint32_t)strlen(conf));
+    char *good[] = { "tool", "a b", "c", NULL }, *bad[] = { "tool", "a", "b", "c", NULL };
+    CHECK(elevate_only(1002, 0, "/opt/x/tool", &o) == 1 && o.nargs == 2 && elevate_only(1002, 0, "tool", &o) == -1);
+    CHECK(elevate_only(1002, 0, "/opt/x/tool", &o) == 1 && elevate_only_fits(&o, "/opt/x/tool", 3, good) && !elevate_only_fits(&o, "/opt/x/tool", 4, bad) &&
+          !elevate_only_fits(&o, "/opt/x/tool", 1, good) && !elevate_only_fits(&o, "/bin/tool", 3, good));
+    CHECK(elevate_only(1001, 0, "date", &o) == 1 && o.nargs == 0 && elevate_only_fits(&o, "/bin/date", 1, good) && !elevate_only_fits(&o, "/bin/date", 2, good));
+    CHECK(!elevate_permitted(1001, 0, "ls", &np, &ps));                    /* (not a word of doas.conf) */
     /* no doas.conf: administrators */
     fs_delete("/etc/doas.conf", 0);
     CHECK(elevate_permitted(UID_FIRST, 0, NULL, &np, &ps) && !elevate_permitted(1001, 0, NULL, &np, &ps));

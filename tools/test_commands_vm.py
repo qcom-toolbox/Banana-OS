@@ -115,7 +115,7 @@ CHECKS = [                                      # (command, text its output must
     (r'sleep 9 | sleep 8 & P=$!; sleep 0.3; echo p-$(readlink /proc/$P/fd/0 | tr -d "0-9")-$(doas ls /proc/$P/fd | tr "\n" " "); kill $P', 'p-pipe:[]-0 1 2'),
     ('echo t-$(echo through | cat /proc/self/fd/0)-$(stat -L -c %F /proc/self/fd/0 < /etc)', 't-through-directory'),
     ('id -u; echo on > /proc/net/firewall; echo rc-$?', 'rc-1'),            # (a user, not by doas: refused)
-    ('firewall allow tcp 2222', 'allowed in, TCP: 2222'),
+    ('firewall allow tcp 2222', 'rule 1: allow in tcp 2222'),
     ('firewall on', 'Firewall: on'),
     ('firewall log', 'Nothing blocked yet'),
     ("doas sh -c 'echo nonsense > /proc/net/firewall'; echo rc-$?", 'write error: Invalid argument'),
@@ -133,7 +133,8 @@ CHECKS = [                                      # (command, text its output must
     ("doas su bob -c 'firewall on'; echo rc-$?; firewall", 'bob is not an administrator'),
     ("doas su bob -c 'firewall on; dhcp; ifconfig reset; toggle6' 2> /dev/null; firewall; ipv6", 'IPv6: off'),
     ("doas su bob -c 'echo on > /proc/net/ipv6'; echo rc-$?", 'rc-1'),
-    ('firewall deny tcp 2222', 'allowed in, TCP: none'),
+    ('firewall deny tcp 2222', 'rule 1: deny in tcp 2222'),
+    ('firewall delete 1 > /dev/null; firewall | grep -c rule.1:', '0'),
     ('ipv6 on; ipv6', 'scope link'),
     ('toggle6', 'IPv6: off'),
     ('ifconfig 10.0.2.77 gw 10.0.2.2 dns 10.0.2.3', '(static)'),

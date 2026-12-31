@@ -36,6 +36,7 @@
 #define SETTINGS_PAGE_POWER   15
 #define SETTINGS_PAGE_UPDATE  16
 #define SETTINGS_PAGE_USERS   17
+#define SETTINGS_PAGE_FIREWALL 18
 /* a .ttf file becomes an installed font (copied to FONT_DIR); 0, or -1 -
  * msg says what happened either way */
 int  settings_install_font(const char* path, char* msg, int cap);

@@ -26,6 +26,10 @@ def build(name, tcp_c, tcp_h, new):
         shutil.copy(h, d / h.name)
     (out / "kernel").mkdir(exist_ok=True)                # (what tcp.c needs of "../kernel/kfile.h")
     (out / "kernel/kfile.h").write_text('#pragma once\n#include "types.h"\nuint32_t kpipe_generation(void);\n')
+    # (the firewall has a test of its own, test_firewall.py: this one lets everything out)
+    (d / "firewall.h").write_text('#pragma once\n#include "net.h"\n#define FW_TCP 6\n'
+        'static inline int fw_out(ip4_t ip, const ip6_t* ip6, int proto, uint16_t from, uint16_t to) '
+        '{ (void)ip; (void)ip6; (void)proto; (void)from; (void)to; return 1; }\n')
     exe = d / "sim"
     subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Wno-unused-function", "-I", str(d), *(["-DNEW_TCP"] if new else []),
                     str(d / "tcp.c"), str(root / "tools/tests/tcp_sim.c"), "-o", str(exe)], check=True)

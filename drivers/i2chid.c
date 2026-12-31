@@ -1,19 +1,21 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * HID over I2C touchpads (Microsoft's "HID over I2C protocol" 1.0) on the
- * Intel LPSS DesignWare I2C controllers (Skylake and later laptops), by
- * polling.
+ * HID over I2C touchpads and touchscreens (Microsoft's "HID over I2C
+ * protocol" 1.0) on the DesignWare I2C controllers of Intel (LPSS: Skylake
+ * and later) and AMD (Ryzen) laptops, by polling.
  *
  *  - the ACPI tables say whether there is an I2C HID device at all
  *    (PNP0C50 / ACPI0C50) and at which I2C addresses devices sit
  *    (I2cSerialBus resource descriptors) - nothing is probed otherwise;
  *  - the controllers are the PCI functions of class 0C80 whose DesignWare
- *    component type reads "DW" 0x0140 (taken out of reset, powered on);
+ *    component type reads "DW" 0x0140 (taken out of reset, powered on), and
+ *    on AMD the ones ACPI names (AMDI0010), where it says they are;
  *  - at each address the HID descriptor is looked for at register 0x20
  *    (Synaptics, Cirque...) and 0x01 (ELAN, ALPS...), and checked;
  *  - a precision touchpad is switched to touchpad mode (feature Input
  *    Mode = 3) and its fingers go to the gesture engine (touchpad.c);
- *    otherwise its mouse reports are used.
+ *    otherwise its mouse reports are used;
+ *  - a touchscreen's fingers go to touchscreen.c.
  *
  * References: Microsoft "HID over I2C Protocol Specification" 1.0,
  * Microsoft "Precision Touchpad Required HID Top-Level Collections",
@@ -24,8 +26,10 @@
 #include "i2chid.h"
 #include "hidparse.h"
 #include "touchpad.h"
+#include "touchscreen.h"
 #include "usb.h"
 #include "pci.h"
+#include "paging.h"
 #include "smp.h"
 #include "kstring.h"
 #include "kheap.h"
@@ -38,6 +42,8 @@ static int      g_acpi_hid;          /* PNP0C50 / ACPI0C50 named somewhere */
 static uint8_t  g_addrs[24];
 static int      g_naddr;
 static uint32_t g_speed;             /* the fastest bus speed asked for */
+static uint32_t g_amd[6];            /* AMD's I2C controllers: their registers */
+static int      g_namd;
 
 static uint32_t rd32le(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -46,12 +52,27 @@ static void add_addr(uint8_t a) {
     if (g_naddr < (int)sizeof(g_addrs)) g_addrs[g_naddr++] = a;
 }
 
+/* an AMDI0010 device: the Memory32Fixed of its _CRS (large item 0x86), 4 KiB
+ * in the chipset's part of the address space, is behind its name */
+static void amd_i2c(const uint8_t* a, uint32_t n) {
+    for (uint32_t i = 8; i + 12 <= n && i < 600; i++) {
+        if (a[i] == 'A' && i + 8 <= n && !memcmp(a + i, "AMDI", 4)) return;          /* (the next device) */
+        if (a[i] != 0x86 || a[i + 1] != 9 || a[i + 2]) continue;
+        uint32_t base = rd32le(a + i + 4), len = rd32le(a + i + 8);
+        if (len != 0x1000 || (base & 0xFFF) || base < 0xFE000000u || base >= 0xFEE00000u) continue;
+        for (int k = 0; k < g_namd; k++) if (g_amd[k] == base) return;
+        if (g_namd < (int)(sizeof(g_amd) / sizeof(g_amd[0]))) g_amd[g_namd++] = base;
+        return;
+    }
+}
+
 static void scan_aml(const uint8_t* a, uint32_t n) {
     static const uint8_t EISA_PNP0C50[5] = { 0x0C, 0x41, 0xD0, 0x0C, 0x50 };   /* DWordConst EisaId("PNP0C50") */
     for (uint32_t i = 0; i + 20 < n; i++) {
         if ((a[i] == 'P' && memcmp(a + i, "PNP0C50", 7) == 0) || (a[i] == 'A' && memcmp(a + i, "ACPI0C50", 8) == 0) ||
             (a[i] == 0x0C && memcmp(a + i, EISA_PNP0C50, 5) == 0))
             g_acpi_hid = 1;
+        if (a[i] == 'A' && memcmp(a + i, "AMDI0010", 8) == 0) amd_i2c(a + i, n - i);
         /* I2cSerialBus(V2): large item 0x8E, serial bus type 1 */
         if (a[i] != 0x8E) continue;
         uint32_t len = a[i + 1] | (uint32_t)a[i + 2] << 8;
@@ -250,6 +271,20 @@ static void pci_power_on(const pci_dev_t* d) {
     }
 }
 
+/* the controller at b, if it answers as one (AMD's: off, all its bits read 1) */
+static void dw_add(volatile uint8_t* b, int mhz, uint16_t pci_dev) {
+    if (g_ndw == 8 || *(volatile uint32_t*)(b + IC_COMP_TYPE) != DW_COMP_TYPE) return;
+    dw_t* c = &g_dw[g_ndw++];
+    c->base = b;
+    c->clk_mhz = mhz;
+    c->pci_dev = pci_dev;
+    uint32_t p1 = *(volatile uint32_t*)(b + IC_COMP_PARAM_1);
+    c->txd = (int)((p1 >> 16) & 0xFF) + 1;
+    c->rxd = (int)((p1 >> 8) & 0xFF) + 1;
+    if (p1 == 0 || p1 == 0xFFFFFFFFu || c->txd < 2 || c->rxd < 2) c->txd = c->rxd = 16;
+    klog("i2c: DesignWare controller %04x at %p, %d MHz, FIFO %d/%d\n", pci_dev, (void*)(uintptr_t)b, mhz, c->txd, c->rxd);
+}
+
 static int find_dw(const pci_dev_t* d, void* ctx) {
     (void)ctx;
     if (d->vendor != 0x8086 || d->class_code != 0x0C || d->subclass != 0x80 || g_ndw == 8) return 0;
@@ -270,23 +305,18 @@ static int find_dw(const pci_dev_t* d, void* ctx) {
     }
     if (*(volatile uint32_t*)(b + IC_COMP_TYPE) != DW_COMP_TYPE) return 0;
     if (!(pci_read16(d->bus, d->dev, d->fn, 0x04) & 2)) pci_enable(d);
-    dw_t* c = &g_dw[g_ndw++];
-    c->base = b;
-    c->clk_mhz = mhz;
-    c->pci_dev = d->device;
-    uint32_t p1 = *(volatile uint32_t*)(b + IC_COMP_PARAM_1);
-    c->txd = (int)((p1 >> 16) & 0xFF) + 1;
-    c->rxd = (int)((p1 >> 8) & 0xFF) + 1;
-    if (p1 == 0 || p1 == 0xFFFFFFFFu || c->txd < 2 || c->rxd < 2) c->txd = c->rxd = 16;
-    klog("i2c: DesignWare controller %04x at %p, %d MHz, FIFO %d/%d\n", d->device, (void*)bar, mhz, c->txd, c->rxd);
+    dw_add(b, mhz, d->device);
     return 0;
 }
 
 #ifdef I2CHID_HOST_TEST              /* (a simulated touchpad instead of the bus: host-side tests) */
 int i2chid_test_xfer(uint8_t addr, const uint8_t* w, int wl, uint8_t* r, int rl);
+volatile uint8_t* i2chid_test_regs(uint32_t base);
+#define bus_regs i2chid_test_regs
 #define bus_xfer(c, a, w, wl, r, rl) i2chid_test_xfer(a, w, wl, r, rl)
 #else
 #define bus_xfer dw_xfer
+#define bus_regs(a) ((volatile uint8_t*)(uintptr_t)(a))
 #endif
 
 /* ── HID over I2C devices ────────────────────────────────────────────── */
@@ -313,6 +343,8 @@ typedef struct {
     /* mouse mode */
     int      m_rid, mb[3], mx, my, mw;
     int      src;                     /* its own buttons (kernel/usb.h) */
+    int      is_ts;                   /* a touchscreen */
+    touchscreen_t ts;
 } ihid_t;
 
 static ihid_t* g_dev[4];
@@ -355,6 +387,35 @@ static int set_feature(ihid_t* h, uint8_t rid, const uint8_t* data, int n) {
     return bus_xfer(h->bus, h->addr, w, k, NULL, 0);
 }
 
+/* the feature Input Mode, 2: every finger of a touchscreen (3: of a touchpad); 0 = it has none */
+static int input_mode(ihid_t* h, int mode) {
+    int im = find_field(h, HID_U(0x0D, 0x0E), HID_U(0x0D, 0x52), -2, HID_FEATURE, -1);
+    if (im < 0) im = find_field(h, 0, HID_U(0x0D, 0x52), -2, HID_FEATURE, -1);
+    if (im < 0) return 0;
+    uint8_t rep[64];
+    int n = hid_report_len(h->f, h->nf, h->f[im].rid, HID_FEATURE);
+    if (n <= 0 || n > 64) return 0;
+    memset(rep, 0, sizeof(rep));
+    hid_set_value(rep, n, &h->f[im], (uint32_t)mode);
+    return set_feature(h, h->f[im].rid, rep, n) >= 0;
+}
+
+/* reads the feature report usage is in (some touchscreens say nothing before
+ * they were asked how many fingers they know, or for Windows 8's certificate) */
+static void ask_feature(ihid_t* h, uint32_t usage) {
+    int i = find_field(h, 0, usage, -2, HID_FEATURE, -1);
+    if (i < 0) return;
+    int rid = h->f[i].rid, n = hid_report_len(h->f, h->nf, (uint8_t)rid, HID_FEATURE), k = 0;
+    if (n <= 0 || n + 3 > h->max_input) return;
+    uint8_t w[8];
+    w[k++] = (uint8_t)h->reg_cmd; w[k++] = (uint8_t)(h->reg_cmd >> 8);
+    w[k++] = (uint8_t)(0x30 | (rid < 15 ? rid : 15));
+    w[k++] = 0x02;                                    /* GET_REPORT */
+    if (rid >= 15) w[k++] = (uint8_t)rid;
+    w[k++] = (uint8_t)h->reg_data; w[k++] = (uint8_t)(h->reg_data >> 8);
+    bus_xfer(h->bus, h->addr, w, k, h->buf, n + 3);
+}
+
 /* precision touchpad: its fields, and touchpad mode on */
 static int setup_ptp(ihid_t* h) {
     const uint32_t TP = HID_U(0x0D, 0x05);
@@ -377,15 +438,9 @@ static int setup_ptp(ihid_t* h) {
     for (int b = 0; b < 3; b++) h->btn[b] = find_field(h, TP, HID_U(0x09, b + 1), -1, HID_INPUT, rid);
 
     /* Input Mode (feature, Device Configuration collection) = 3: touchpad */
-    int im = find_field(h, HID_U(0x0D, 0x0E), HID_U(0x0D, 0x52), -2, HID_FEATURE, -1);
-    if (im < 0) im = find_field(h, 0, HID_U(0x0D, 0x52), -2, HID_FEATURE, -1);
-    if (im < 0) return 0;
+    if (!input_mode(h, 3)) return 0;
     uint8_t rep[64];
-    int n = hid_report_len(h->f, h->nf, h->f[im].rid, HID_FEATURE);
-    if (n <= 0 || n > 64) return 0;
-    memset(rep, 0, sizeof(rep));
-    hid_set_value(rep, n, &h->f[im], 3);
-    if (set_feature(h, h->f[im].rid, rep, n) < 0) return 0;
+    int n;
     /* surface and button reporting on (when the device has the switches) */
     int sw = find_field(h, 0, HID_U(0x0D, 0x57), -2, HID_FEATURE, -1);
     int bw = find_field(h, 0, HID_U(0x0D, 0x58), -2, HID_FEATURE, -1);
@@ -424,6 +479,7 @@ static void setup_mouse(ihid_t* h) {
 
 static int probe(dw_t* bus, uint8_t addr, uint16_t desc_reg) {
     ihid_t tmp, *h = &tmp;
+    for (int i = 0; i < g_ndev; i++) if (g_dev[i]->bus == bus && g_dev[i]->addr == addr) return -1;     /* (ours already) */
     memset(h, 0, sizeof(*h));
     h->bus = bus;
     h->addr = addr;
@@ -459,25 +515,32 @@ static int probe(dw_t* bus, uint8_t addr, uint16_t desc_reg) {
     h->buf = buf;
 
     int is_tp = 0, is_mouse = 0;
+    h->is_ts = tsc_setup(&h->ts, f, nf);
     for (int i = 0; i < nf; i++) {
         if (f[i].app == HID_U(0x0D, 0x05)) is_tp = 1;
         if (f[i].app == HID_U(0x01, 0x02)) is_mouse = 1;
     }
-    klog("i2c-hid: %04x:%04x at %02x (descriptor at %04x): %d fields%s%s\n", h->vid, h->pid, addr, desc_reg, nf,
-         is_tp ? ", touchpad" : "", is_mouse ? ", mouse" : "");
-    if (!is_tp && !is_mouse) {                                     /* a touchscreen, a keyboard...: not ours */
+    if (is_tp) h->is_ts = 0;
+    klog("i2c-hid: %04x:%04x at %02x (descriptor at %04x): %d fields%s%s%s\n", h->vid, h->pid, addr, desc_reg, nf,
+         is_tp ? ", touchpad" : "", h->is_ts ? ", touchscreen" : "", is_mouse ? ", mouse" : "");
+    if (!is_tp && !is_mouse && !h->is_ts) {                        /* a keyboard, sensors...: not ours */
         command(h, 0x01, 0x08);                                    /* (back to sleep) */
         kfree(buf); kfree(f);
         return 0;
     }
     if (is_tp) h->ptp = setup_ptp(h);
-    if (!h->ptp) setup_mouse(h);
-    klog("i2c-hid: %04x:%04x in %s mode\n", h->vid, h->pid, h->ptp ? "touchpad" : "mouse");
+    if (h->is_ts) {
+        ask_feature(h, HID_U(0x0D, 0x55));
+        ask_feature(h, HID_U(0xFF00, 0xC5));
+        input_mode(h, 2);
+    }
+    else if (!h->ptp) setup_mouse(h);
+    klog("i2c-hid: %04x:%04x in %s mode\n", h->vid, h->pid, h->is_ts ? "touchscreen" : h->ptp ? "touchpad" : "mouse");
     ihid_t* keep = (ihid_t*)kmalloc(sizeof(ihid_t));
     if (!keep || g_ndev == 4) { kfree(buf); kfree(f); kfree(keep); return 0; }
     *keep = *h;
     g_dev[g_ndev++] = keep;
-    return 1;
+    return h->is_ts ? 2 : 1;
 }
 
 static int probe_all(void) {
@@ -492,7 +555,7 @@ static int probe_all(void) {
                 for (unsigned r = 0; r < sizeof(REGS) / sizeof(REGS[0]); r++) {
                     int rc = probe(&g_dw[b], a, REGS[r]);
                     if (rc < 0) break;                             /* no answer at all: next address */
-                    if (rc > 0) { found++; break; }
+                    if (rc > 0) { found += rc == 1; break; }       /* (a touchscreen: the touchpad is still looked for) */
                 }
             }
         }
@@ -505,6 +568,7 @@ void i2chid_init(void) {
     if (!g_acpi_hid) return;                                       /* no I2C HID device here */
     klog("i2c-hid: ACPI names an I2C HID device; %d I2C addresses, up to %u Hz\n", g_naddr, g_speed);
     pci_scan(find_dw, NULL);
+    for (int i = 0; i < g_namd; i++) if (mmio_map(g_amd[i], 0x1000)) dw_add(bus_regs(g_amd[i]), 150, 0);
     if (!g_ndw) { klog("i2c-hid: no I2C controller we can drive\n"); return; }
     int fast = g_speed >= 400000;
     for (int b = 0; b < g_ndw; b++) dw_setup(&g_dw[b], fast);
@@ -513,7 +577,7 @@ void i2chid_init(void) {
         for (int b = 0; b < g_ndw; b++) dw_setup(&g_dw[b], 0);
         probe_all();
     }
-    if (!g_ndev) klog("i2c-hid: no touchpad found\n");
+    if (!g_ndev) klog("i2c-hid: no touchpad or touchscreen found\n");
 }
 
 /* ── reports ─────────────────────────────────────────────────────────── */
@@ -571,6 +635,7 @@ void i2chid_poll(void) {
     for (int i = 0; i < g_ndev; i++) {
         ihid_t* h = g_dev[i];
         if (h->ptp) tp_tick(&h->tp);
+        if (h->is_ts) tsc_tick(&h->ts);
         uint32_t now = timer_ms();
         if (now - h->last_poll < 7) continue;
         h->last_poll = now;
@@ -583,18 +648,19 @@ void i2chid_poll(void) {
             int n = len - 2;
             int rid = 0;
             if (h->ids) { rid = r[0]; r++; n--; }
-            if (h->ptp && rid == h->tp_rid) ptp_report(h, r, n);
+            if (h->is_ts) tsc_report(&h->ts, h->f, rid, r, n);
+            else if (h->ptp && rid == h->tp_rid) ptp_report(h, r, n);
             else if (!h->ptp && rid == h->m_rid) mouse_report(h, r, n);
         }
     }
 }
 
-int i2chid_describe(char* out, int cap) {
-    if (!g_ndev) return 0;
-    ihid_t* h = g_dev[0];
+int i2chid_describe(int i, char* out, int cap) {
+    if (i < 0 || i >= g_ndev) return 0;
+    ihid_t* h = g_dev[i];
     const char* v = h->vid == 0x06CB ? "Synaptics" : h->vid == 0x04F3 ? "ELAN" : h->vid == 0x044E ? "ALPS" :
                     h->vid == 0x0488 ? "Cirque" : h->vid == 0x2808 ? "FocalTech" : h->vid == 0x093A ? "PixArt" :
-                    h->vid == 0x27C6 ? "Goodix" : "I2C";
-    ksnprintf(out, (size_t)cap, "%s %s (I2C HID %04x:%04x)", v, h->ptp ? "precision touchpad" : "touchpad", h->vid, h->pid);
-    return 1;
+                    h->vid == 0x27C6 ? "Goodix" : h->vid == 0x056A || h->vid == 0x2D1F ? "Wacom" : "I2C";
+    ksnprintf(out, (size_t)cap, "%s %s (I2C HID %04x:%04x)", v, h->is_ts ? "touchscreen" : h->ptp ? "precision touchpad" : "touchpad", h->vid, h->pid);
+    return h->is_ts ? 2 : 1;
 }

@@ -8,6 +8,7 @@
 #include "usb.h"
 #include "hidparse.h"
 #include "gamepad.h"
+#include "touchscreen.h"
 
 /*
  * USB HID keyboards, mice, tablets, touchscreens and game controllers.
@@ -19,8 +20,9 @@
  * Keyboards and boot mice use the boot protocol (every one supports it);
  * other pointers are read through their report descriptor (hidparse.c):
  * absolute X / Y - a tablet (VirtualBox's and QEMU's "USB tablet", the
- * pointer that follows the host's mouse) or a touchscreen - move the
- * pointer to a place (mouse_inject_abs), relative ones move it by.
+ * pointer that follows the host's mouse) - move the pointer to a place
+ * (mouse_inject_abs), relative ones move it by. A touchscreen's fingers and
+ * their gestures are touchscreen.c's.
  * Joysticks and gamepads (their application collection says so) become
  * game controllers (gamepad.c): X / Y the left stick, Z / Rz or Rx / Ry
  * the right one, the hat switch the d-pad, buttons 1-13 in the usual
@@ -30,9 +32,12 @@
 
 #define HID_SET_IDLE     0x0A
 #define HID_SET_PROTOCOL 0x0B
+#define HID_GET_REPORT   0x01
+#define HID_SET_REPORT   0x09
+#define HID_REPORT_FEATURE (3 << 8)
 #define HID_DT_HID       0x21
 #define HID_DT_REPORT    0x22
-#define MAX_FIELDS       96
+#define MAX_FIELDS       300        /* (ten fingers of a touchscreen: 60 and more) */
 
 #define MAX_IFACES 2
 #define REPEAT_DELAY_MS 500
@@ -73,6 +78,8 @@ typedef struct {
     int        apple;            /* an Apple keyboard (vendor 05ac) */
     int        report_mode;      /* a pointer read through its report descriptor */
     int        absolute;         /* ... with absolute X / Y */
+    int        is_ts;            /* a touchscreen */
+    touchscreen_t ts;
     uint8_t    ep;
     usb_xfer_t xfer;
     uint8_t    prev[8];          /* keyboard: previous report */
@@ -171,6 +178,28 @@ static int pad_setup(hid_iface_t* h, hid_field_t* f, int n) {
     return 1;
 }
 
+/* a touchscreen: every finger from now on (the feature Input Mode, 2), after
+ * the two reports some say nothing without having been asked for */
+static void touch_setup(usb_device_t* d, hid_iface_t* h, uint8_t iface) {
+    static const uint32_t ASK[2] = { HID_U(0x0D, 0x55), HID_U(0xFF00, 0xC5) };
+    uint8_t* b = (uint8_t*)kmalloc(1024);
+    if (!b) return;
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < h->nfields; i++) {
+            const hid_field_t* f = &h->fields[i];
+            if (f->type != HID_FEATURE || f->usage != (k < 2 ? ASK[k] : HID_U(0x0D, 0x52))) continue;
+            int n = hid_report_len(h->fields, h->nfields, f->rid, HID_FEATURE), at = f->rid ? 1 : 0;
+            if (n <= 0 || n + at > 1024) break;
+            memset(b, 0, (size_t)(n + at));
+            if (at) b[0] = f->rid;
+            if (k == 2) hid_set_value(b + at, n, f, 2);
+            usb_control(d, (uint8_t)((k < 2 ? USB_DIR_IN : 0) | USB_TYPE_CLASS | USB_RECIP_IFACE), k < 2 ? HID_GET_REPORT : HID_SET_REPORT,
+                        (uint16_t)(HID_REPORT_FEATURE | f->rid), iface, b, (uint16_t)(n + at));
+            break;
+        }
+    kfree(b);
+}
+
 /* the fields of a pointer's report descriptor: 0 if it is one we can read
  * (1: it is a game controller - pad_setup) */
 static int pointer_setup(usb_device_t* d, hid_iface_t* h, uint8_t iface, uint16_t rlen) {
@@ -190,6 +219,14 @@ static int pointer_setup(usb_device_t* d, hid_iface_t* h, uint8_t iface, uint16_
             kfree(f);
             return -1;
         }
+    if (tsc_setup(&h->ts, f, n)) {
+        for (int i = 0; i < n; i++) if (f[i].rid) h->uses_rid = 1;
+        h->is_ts = h->absolute = h->report_mode = 1;
+        h->fields = f;
+        h->nfields = n;
+        touch_setup(d, h, iface);
+        return 0;
+    }
     h->fx = h->fy = h->fwheel = h->ftip = h->frange = -1;
     h->fbtn[0] = h->fbtn[1] = h->fbtn[2] = -1;
     for (int i = 0; i < n; i++) {
@@ -220,6 +257,12 @@ static int field_val(hid_iface_t* h, int i, const uint8_t* r, int len, uint8_t r
 static void pointer_report(hid_iface_t* h, const uint8_t* buf, int len) {
     uint8_t rid = 0;
     if (h->uses_rid) { if (len < 1) return; rid = buf[0]; buf++; len--; }
+    if (h->is_ts) {
+        tsc_report(&h->ts, h->fields, rid, buf, len);
+        h->last_x = h->ts.x;
+        h->last_y = h->ts.y;
+        return;
+    }
     if (h->fields[h->fx].rid != rid) return;       /* (another report of the device) */
     int b = 0;
     for (int k = 0; k < 3; k++) if (field_val(h, h->fbtn[k], buf, len, rid)) b |= 1 << k;
@@ -345,7 +388,6 @@ static int walk_cb(const uint8_t* desc, void* ctx) {
                 h->ep = ep->bEndpointAddress;
                 h->xfer.dev = d;
                 h->xfer.ep = h->ep;
-                h->xfer.buf = (uint8_t*)usb_dma_alloc(64);
                 /* one packet per transfer: a report never spans packets (it is at
                  * most wMaxPacketSize), and asking for more holds a full-size
                  * report back until the next one fills the rest - a mouse with
@@ -354,6 +396,11 @@ static int walk_cb(const uint8_t* desc, void* ctx) {
                  * the transfer packet by packet). A boot keyboard needs its 8. */
                 uint16_t mps = ep->wMaxPacketSize & 0x7FF;
                 h->xfer.len = mps > 64 ? 64 : mps ? mps : 8;
+                if (h->is_ts) {                /* (its fingers may take several packets) */
+                    int most = hid_report_len(h->fields, h->nfields, (uint8_t)h->ts.rid, HID_INPUT) + h->uses_rid;
+                    h->xfer.len = most > 512 ? 512 : most < 8 ? 8 : (uint32_t)most;
+                }
+                h->xfer.buf = (uint8_t*)usb_dma_alloc(h->xfer.len > 64 ? h->xfer.len : 64);
                 if (h->is_kbd && h->xfer.len < 8) h->xfer.len = 8;
                 h->pad = h->is_pad ? gamepad_add(d->product) : -1;
                 if (h->xfer.buf) usb_submit(&h->xfer);
@@ -383,7 +430,7 @@ static int hid_attach(usb_device_t* d) {
     d->drvdata = hid;
     for (int i = 0; i < hid->count; i++)
         klog("usbhid: %s on endpoint %02x\n", hid->ifs[i].is_kbd ? "keyboard" : hid->ifs[i].is_pad ? "game controller" :
-             hid->ifs[i].report_mode ? (hid->ifs[i].absolute ? "tablet (absolute pointer)" : "mouse (report protocol)") : "mouse",
+             hid->ifs[i].is_ts ? "touchscreen" : hid->ifs[i].report_mode ? (hid->ifs[i].absolute ? "tablet (absolute pointer)" : "mouse (report protocol)") : "mouse",
              hid->ifs[i].ep);
     return 0;
 }
@@ -396,8 +443,8 @@ void usbhid_describe(usb_device_t* d, char* out, int cap) {
     if (cap > 0) out[0] = 0;
     for (int i = 0; hid && i < hid->count && n < cap; i++) {
         hid_iface_t* h = &hid->ifs[i];
-        const char* role = h->is_kbd ? "keyboard" : h->is_pad ? "game controller" :
-                           h->report_mode ? (h->absolute ? "absolute pointer (tablet / touch)" : "mouse (report protocol)") : "mouse (boot protocol)";
+        const char* role = h->is_kbd ? "keyboard" : h->is_pad ? "game controller" : h->is_ts ? "touchscreen" :
+                           h->report_mode ? (h->absolute ? "absolute pointer (tablet)" : "mouse (report protocol)") : "mouse (boot protocol)";
         n += ksnprintf(out + n, (size_t)(cap - n), "%s    endpoint %02x: %s, %u reports", n ? "\n" : "", h->ep, role, h->reports);
         if (h->report_mode && h->absolute && n < cap)
             n += ksnprintf(out + n, (size_t)(cap - n), ", last at %d,%d of 65535", h->last_x, h->last_y);
@@ -419,6 +466,7 @@ static void hid_poll(usb_device_t* d) {
             send_sc(g_usage_sc[h->repeat_usage], 0);       /* typematic repeat */
             h->repeat_at = timer_ms() + REPEAT_RATE_MS;
         }
+        if (h->is_ts) tsc_tick(&h->ts);
         if (h->xfer.status == USB_XFER_PENDING || h->xfer.status == USB_XFER_GONE) continue;
         if (h->xfer.status == USB_XFER_OK) {
             h->reports++;

@@ -43,11 +43,11 @@ int net_trylock(void) {
     int m = me();
     if (g_owner == m) { g_depth++; return 1; }
     if (__sync_lock_test_and_set(&g_v, 1)) {
-        uint64_t end = timer_counter() + TRY_US * 1000ull;      /* (nanoseconds, any core) */
+        uint64_t end = timer_counter_near() + TRY_US * 1000ull;      /* (nanoseconds, any core) */
         for (;;) {
-            while (g_v && timer_counter() < end) __asm__ volatile("pause");
+            while (g_v && timer_counter_near() < end) __asm__ volatile("pause");
             if (!__sync_lock_test_and_set(&g_v, 1)) break;
-            if (timer_counter() >= end) { __sync_fetch_and_add(&g_busy, 1); return 0; }
+            if (timer_counter_near() >= end) { __sync_fetch_and_add(&g_busy, 1); return 0; }
         }
     }
     g_owner = m;

@@ -120,6 +120,36 @@ For the guest to sit directly on your LAN instead of behind NAT, bridge it with 
 
 Use the default network adapter: **Settings → Network → Adapter 1 → Attached to: NAT** (or *Bridged Adapter* to join your LAN), adapter type **Intel PRO/1000 MT Desktop (82540EM)**. The *Intel PRO/1000 T Server* and *MT Server* types work too; the PCnet and virtio adapters are not supported.
 
+## The firewall
+
+Off by default: *Settings > Firewall*, or `firewall on`. Turned on, nobody can connect to this computer or ping it, and what it starts itself works as before. Rules change that; **the first one that fits decides**, and what fits none goes by the defaults (in refused, out allowed).
+
+```
+firewall                                      # on or off, the rules with how often each was used, what was refused last
+firewall allow tcp 22 from 192.168.1.0/24     # SSH, for the local network only
+firewall limit tcp 22                         # SSH for everybody, six connections in 30 seconds from one address
+firewall allow udp 5000-5010
+firewall deny out to 203.0.113.7              # an address this computer may not reach
+firewall deny out app java                    # a program that may not use the network
+firewall insert 1 deny in from 192.168.1.66   # before the others
+firewall delete 2                             # by its number, or by its words: firewall delete limit tcp 22
+firewall default out deny                     # only what a rule allows may go out
+firewall ping on                              # answer pings
+firewall log                                  # everything it remembers refusing (the last 32, with counts)
+firewall reset                                # off, without rules
+```
+
+A rule is `allow|deny|limit [in|out] [tcp|udp|ping] [PORT[-PORT]] [from|to ADDRESS[/BITS]] [app NAME|PATH]`, `in` when it does not say; addresses are IPv4 or IPv6. At most 64.
+
+- **Connections, not packets.** A connection that was let in or started here goes on, whatever the rules become. Over UDP, whoever was asked may answer for three minutes.
+- **Refused from outside** means no answer at all: a scan sees neither open nor closed ports. **Refused going out**, the program is told at once ("Permission denied").
+- **Programs** are known by the file that runs, not by the name they give themselves. An `allow` by name fits only installed programs, so a copy elsewhere under the same name does not pass.
+- DHCP always passes, or there would be no address.
+- The rules are in `/etc/firewall.conf`, one order a line, read at start and by `firewall reload`. Changing them takes an administrator.
+- Turned on over SSH, it warns if no new session could come in.
+
+The 32-bit system has the same rules and `firewall` command.
+
 ## Servers: SSH and web
 
 ### SSH (`sshd`, `ssh`)

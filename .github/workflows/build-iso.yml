@@ -775,7 +775,7 @@ jobs:
     name: init, consoles, commands and passwords
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -790,7 +790,7 @@ jobs:
         with:
           name: boot-iso-standard-${{ github.sha }}
       - name: The suites, two QEMUs at a time
-        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --timeout 900 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,curl,desktop_program,page_media,sound
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --timeout 900 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,curl,desktop_program,page_media,sound,sound_still,firewall,ping,hardening,hwtest,touchscreen,settings
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -908,7 +908,7 @@ jobs:
     name: Ladybird in the image
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -928,11 +928,14 @@ jobs:
             echo "::warning::this image has no Ladybird - not tested"; exit 0
           fi
           python3 tools/test_ladybird_vm.py --iso Banana_OS.iso
+          python3 tools/test_ladybird_forms_vm.py --iso Banana_OS.iso
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ladybird-vm-${{ github.sha }}
-          path: build/logs/ladybird/*
+          path: |
+            build/logs/ladybird/*
+            build/logs/ladybird-forms/*
           if-no-files-found: ignore
           retention-days: 14
 

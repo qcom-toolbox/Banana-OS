@@ -489,7 +489,11 @@ static const char* const g_pid_files[] = { "stat", "status", "cmdline", "comm", 
                                            "environ", "maps",
 #endif
                                            NULL };
-static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi", NULL };
+static const char* const g_kernel_files[] = { "hostname", "ostype", "osrelease", "pid_max", "banana_abi",
+#ifdef __x86_64__
+                                              "randomize_va_space",
+#endif
+                                              NULL };
 
 /* /proc/net, as Linux has it: addresses as the hex of their bytes in memory
  * (pnp: the name server, as its boot-time DHCP leaves it) */
@@ -1165,6 +1169,9 @@ char* procfs_read(const char* apath, uint32_t* len) {
         else if (!strcmp(name, "osrelease")) sb_puts(&s, "0.6\n");
         else if (!strcmp(name, "banana_abi")) sb_puts(&s, "4\n");      /* (docs/ABI.md: numbered calls, the System V start, PT_INTERP, WNOWAIT) */
         else if (!strcmp(name, "pid_max")) sb_puts(&s, "32768\n");
+#ifdef __x86_64__
+        else if (!strcmp(name, "randomize_va_space")) sb_puts(&s, app_aslr() ? "2\n" : "0\n");     /* (any_place, kernel/app.c) */
+#endif
         else ok = 0;
     } else if (n == 2 && is_net(part[0], pl[0])) {
         kstrlcpy(name, part[1], (size_t)(pl[1] + 1 < (int)sizeof(name) ? pl[1] + 1 : (int)sizeof(name)));

@@ -2,6 +2,20 @@
 
 What Banana OS drives, and the Driver Kit for what it does not yet. Back to the [README](../README.md). The per-device status is in [driver-status.md](driver-status.md).
 
+## Does it work on this computer?
+
+Start the Banana OS CD or USB stick and choose **Test this computer's hardware** in the boot menu, or type `hwtest` in a terminal. Nothing is installed, and the drives are only read. In about a minute it tries:
+
+- the processors (all at once, the same result on each), the memory, the clock;
+- every drive: its size and how fast it reads;
+- graphics, sound (a short tone), the network cards, and the way to the Internet;
+- the keyboard and the mouse or touchpad;
+- and it lists the devices that have no driver.
+
+It ends with a report, `hardware-report.txt` in your home folder: the results, the devices and their drivers, and what the kernel complained about. Serial numbers, network addresses and the names of networks, users and the computer are taken out.
+
+**Nothing is sent by itself.** If you want to help, it offers three ways: a **QR code** (a phone opens a new report on GitHub with the results in short - for a computer whose network does not work), the **browser** (the same, with the report in it), or a **USB stick**. In each you see what is sent before you send it, and it takes a GitHub account. `hwtest --send` offers them again later.
+
 ## USB
 
 Banana OS 0.6 has its own USB stack: **xHCI** (USB 3.x) and **EHCI** (USB 2.0) host controllers, device enumeration and hot-plug (`usb rescan`), and these drivers:
@@ -11,6 +25,7 @@ Banana OS 0.6 has its own USB stack: **xHCI** (USB 3.x) and **EHCI** (USB 2.0) h
 | `r8152` | **Realtek RTL8152 / RTL8152B** USB 2.0 Fast Ethernet (`0bda:8152`): **Lanberg NC-0100-01**, TP-Link UE200 and most "USB 2.0 to RJ45" dongles |
 | `cdc_ecm` | Class-compliant USB Ethernet (CDC-ECM): QEMU `usb-net`, many adapters, phone USB tethering |
 | `usbhid` | USB keyboards and mice (boot protocol), tablets and touchscreens, HID gamepads and joysticks |
+| `i2chid` | Touchpads and touchscreens of laptops on I2C (HID over I2C), behind Intel's controllers (6th generation Core and later) and AMD's (Ryzen) |
 | `xpad` | Xbox 360 controllers (and the pads that copy them), Xbox One / Series controllers |
 | `adb` | Android phones and tablets: their USB debugging (adb) and bootloader (fastboot) interfaces, any maker |
 | `uaudio` | USB Audio Class 1 headsets, speakers and DACs (48 kHz 16-bit stereo, on xHCI): sound goes to them while they are plugged in |

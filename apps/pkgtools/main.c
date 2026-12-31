@@ -488,7 +488,7 @@ static int apt_sources(void) {
 static int apt_add(int argc, char** argv) {
     char msg[200] = "", keys[3 * 65 + 1] = "";
     const char* key = NULL;
-    int trusted = !strncmp(argv[2], "file://", 7);
+    int official = !strcmp(argv[2], "official"), trusted = !strncmp(argv[2], "file://", 7);
     for (int i = 3; i < argc; i++) {
         if (!strncmp(argv[i], "key=", 4)) {                /* (key=A key=B, or key=A,B: signed with either) */
             size_t l = strlen(keys);
@@ -498,7 +498,7 @@ static int apt_add(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "trusted")) trusted = 1;
     }
-    if (!key && !trusted) return fail("", "a repository on the network needs its key: apt add-repo <url> key=<64 hex digits> (banana-repo key prints it)");
+    if (!key && !trusted && !official) return fail("", "a repository on the network needs its key: apt add-repo <url> key=<64 hex digits> (banana-repo key prints it)");
     as_root();
     return said("", __banana->repo_add_source(argv[2], key, trusted, msg, sizeof(msg)), msg);
 }
@@ -527,6 +527,7 @@ static int apt_usage(void) {
           "       apt list [--installed|--upgradable]\n"
           "       apt sources                      the repositories (/etc/pkg/sources.list)\n"
           "       apt add-repo <url> [key=<hex>|trusted]   apt remove-repo <url|number>\n"
+          "       apt add-repo official            Banana OS's own again (apt remove-repo official: without it)\n"
           "The App Store does the same with the mouse. Make a repository: tools/repo/banana-repo.\n", stderr);
     return 2;
 }

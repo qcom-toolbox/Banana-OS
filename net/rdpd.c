@@ -83,6 +83,7 @@ static int load_key(void) {
         if (idx >= 0) {
             fs_file_t* f = fs_get_file(idx);
             if (f && f->size == sizeof(rsa_key_t)) { memcpy(&g_key, f->content, sizeof(rsa_key_t)); g_have_key = 1; }
+            fs_chmod(KEY_FILE, 0600);                   /* (everybody could read the ones made before build 613) */
         }
     }
     if (!g_have_key) {
@@ -93,6 +94,7 @@ static int load_key(void) {
             klog("rdpd: could not save %s\n", KEY_FILE);
             return -1;
         }
+        fs_chmod(KEY_FILE, 0600);
         cfg_persist();
         g_have_key = 1;
         klog("rdpd: key ready\n");

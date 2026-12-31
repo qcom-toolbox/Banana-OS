@@ -65,9 +65,9 @@ uint16_t udp_ephemeral_port(void) {
 
 int udp_send(ip4_t dst, uint16_t sport, uint16_t dport, const void* data, uint32_t len) {
     NET_GUARD;
-    fw_out_udp(sport);                     /* (answers to it may come in through the firewall) */
     netif_t* nif = net_if();
     if (len > IP_MAX_PAYLOAD - 8) return NET_ERR_PROTO;
+    if (!fw_out(dst, NULL, FW_UDP, sport, dport)) return NET_ERR_FIREWALL;   /* (else answers to it may come in) */
     uint8_t d[IP_MAX_PAYLOAD];
     wr16(d, sport);
     wr16(d + 2, dport);
@@ -156,12 +156,12 @@ int udp6_send(const ip6_t* dst, uint16_t sport, uint16_t dport, const void* data
     ip6_t src;
     int rc = ipv6_source(dst, &src);
     if (rc != NET_OK) return rc;
+    if (!fw_out(0, dst, FW_UDP, sport, dport)) return NET_ERR_FIREWALL;
     uint8_t d[IP6_MAX_PAYLOAD];
     wr16(d, sport); wr16(d + 2, dport); wr16(d + 4, (uint16_t)(8 + len)); wr16(d + 6, 0);
     memcpy(d + 8, data, len);
     uint16_t sum = ip6_checksum(&src, dst, IP_PROTO_UDP, d, 8 + len);
     wr16(d + 6, sum ? sum : 0xFFFF);
-    fw_out_udp(sport);
     return ipv6_send(&src, dst, IP_PROTO_UDP, d, 8 + len);
 }
 

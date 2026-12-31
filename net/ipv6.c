@@ -363,6 +363,7 @@ int icmp6_sock_send(const ip6_t* dst, uint16_t id, const uint8_t* in, uint32_t l
     NET_GUARD;
     static uint8_t m[IP6_MAX_PAYLOAD];
     if (len < 8 || len > sizeof(m)) return NET_ERR_PROTO;
+    if (!fw_out(0, dst, FW_PING, 0, 0)) return NET_ERR_FIREWALL;
     memcpy(m, in, len);
     wr16(m + 4, id);
     return icmp6_send(dst, m, len);
@@ -415,12 +416,12 @@ static void ipv6_input(const uint8_t* p, uint32_t len, int local) {
     }
     if ((nh == IP_PROTO_TCP || nh == IP_PROTO_UDP) &&
         (is_zero(&src) || is_mcast(&dst))) return;
-    if (fw_enabled() && !ip6_is_loopback(&src) &&
-        !eq(&src, &g_ll) && !(g_have_global && eq(&src, &g_global))) {
-        char from[48]; ip6_format(&src, from, sizeof(from));
+    /* (from outside, but with one of our own addresses: nobody's) */
+    if (!local && nh != NH_ICMP6 && is_ours(&src)) return;
+    if (fw_enabled() && !local) {
         if (nh == IP_PROTO_TCP && plen >= 20 &&
-            !fw_in_tcp(from, rd16(m + 2), (m[13] & 0x12) == 0x02)) return;
-        if (nh == IP_PROTO_UDP && plen >= 8 && !fw_in_udp(from, rd16(m), rd16(m + 2))) return;
+            !fw_in(0, &src, FW_TCP, rd16(m), rd16(m + 2), (m[13] & 0x12) == 0x02)) return;
+        if (nh == IP_PROTO_UDP && plen >= 8 && !fw_in(0, &src, FW_UDP, rd16(m), rd16(m + 2), 1)) return;
     }
     if (nh == IP_PROTO_TCP) { tcp_rx6(&src, &dst, m, plen); return; }
     if (nh == IP_PROTO_UDP) { udp6_rx(&src, &dst, m, plen); return; }
@@ -429,11 +430,7 @@ static void ipv6_input(const uint8_t* p, uint32_t len, int local) {
     switch (m[0]) {
     case 128: {                                /* echo request: answered */
         if (is_mcast(&dst) && !eq(&dst, &ALL_NODES)) break;
-        if (fw_enabled()) {
-            char from[48];
-            ip6_format(&src, from, sizeof(from));
-            if (!fw_in_ping(from)) break;
-        }
+        if (!local && !fw_in(0, &src, FW_PING, 0, 0, 1)) break;
         static uint8_t r[1500];
         if (plen > sizeof(r)) break;
         memcpy(r, m, plen);

@@ -136,6 +136,22 @@ static volatile uint64_t g_tick_tsc, g_tsc_per_ms;
 static volatile uint64_t g_tick_ns;       /* ... in ns, for timer_counter_near (with g_tick_tsc under g_tick_seq) */
 static volatile uint32_t g_tick_seq;
 static uint64_t g_cal_tsc, g_cal_ns;
+/* how old a tick may be, in ms, for the TSC to tell the time since: where it
+ * runs at one rate whatever the processor does (it says so, or a VM), a tick
+ * that is late - another core of the VM had its turn - costs no clock read,
+ * which would make it later still */
+static int g_tick_good = 2;
+static void tsc_look(void) {
+#ifdef __x86_64__
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    int vm = (c >> 31) & 1;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0));
+    if (a >= 0x80000007u) __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000007u), "c"(0));
+    else d = 0;
+    if (vm || (d & (1u << 8))) g_tick_good = 32;
+#endif
+}
 static inline uint64_t tsc_read(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
@@ -150,9 +166,13 @@ static uint64_t tick_ns(void) {
 }
 uint64_t timer_tsc_per_ms(void) { return g_tsc_per_ms; }
 static void tick_forget(void) { g_tsc_per_ms = 0; g_tick_tsc = 0; g_cal_ns = 0; g_cal_tsc = 0; }
-static void tick_stamp(void) {
-    uint64_t ns = tick_ns(), tsc = tsc_read();
-    if (!g_cal_ns || tsc <= g_cal_tsc || ns <= g_cal_ns) { g_cal_ns = ns; g_cal_tsc = tsc; }
+/* (read: the clock was, for this tick - else its time is told by the TSC) */
+static void tick_stamp(int read) {
+    uint64_t tsc = tsc_read(), ns;
+    if (!read) ns = g_tick_ns + (tsc - g_tick_tsc) * 999023ull / g_tsc_per_ms;
+    else { ns = tick_ns(); tsc = tsc_read(); }
+    if (!read) { }
+    else if (!g_cal_ns || tsc <= g_cal_tsc || ns <= g_cal_ns) { g_cal_ns = ns; g_cal_tsc = tsc; }
     else if (ns - g_cal_ns >= 1000000000ull) {           /* (the TSC's rate, again every second) */
         uint64_t per = (tsc - g_cal_tsc) / ((ns - g_cal_ns) / 1000000ull);
         g_tsc_per_ms = per;
@@ -172,7 +192,7 @@ static void tick_stamp(void) {
  * not known - and on a core whose TSC is not in step: each core compares the
  * two once a second. What was given never goes back, on any core. */
 #ifdef __x86_64__
-static int near_now(uint64_t tsc, uint64_t* out) {
+static int near_now(uint64_t tsc, uint64_t* out, uint64_t* since) {
     uint64_t per = g_tsc_per_ms, t0, ns;
     uint32_t s;
     do {
@@ -184,23 +204,24 @@ static int near_now(uint64_t tsc, uint64_t* out) {
     /* (a tick between the reading of the TSC and here: that is its time) */
     uint64_t gone = tsc - t0;
     if ((int64_t)gone < 0 && (int64_t)gone > -(int64_t)(per / 16)) gone = 0;
-    if (!per || !t0 || gone >= 2 * per) return 0;
+    if (!per || !t0 || gone >= (uint64_t)g_tick_good * per) return 0;
+    *since = gone * 1000000ull / per;
     *out = ns + gone * 999023ull / per;
     return 1;
 }
 static struct { uint64_t looked; int off; } __attribute__((aligned(64))) g_near_cpu[SMP_MAX_CPUS];
 static volatile uint64_t g_near_hi;
 uint64_t timer_counter_near(void) {
-    enum { SLACK_NS = 20000 };
+    enum { SLACK_NS = 25000 };      /* (and the 1024th left out of the time since the tick) */
     int c = cpu_id();
-    uint64_t tsc = tsc_read(), per = g_tsc_per_ms, v = 0, before, after;
+    uint64_t tsc = tsc_read(), per = g_tsc_per_ms, v = 0, before, after, since = 0;
     if (per && tsc - g_near_cpu[c].looked > 1000 * per) {
-        int ok = near_now(tsc, &before);
+        int ok = near_now(tsc, &before, &since);
         v = timer_counter();
-        ok = ok && before <= v && near_now(tsc_read(), &after) && after + SLACK_NS >= v;
+        ok = ok && before <= v && near_now(tsc_read(), &after, &since) && after + SLACK_NS + since / 1000 >= v;
         g_near_cpu[c].off = !ok;
         g_near_cpu[c].looked = tsc;
-    } else if (!per || g_near_cpu[c].off || !near_now(tsc, &v)) v = timer_counter();
+    } else if (!per || g_near_cpu[c].off || !near_now(tsc, &v, &since)) v = timer_counter();
     for (uint64_t hi = g_near_hi; ; ) {
         if (v <= hi) return hi;
         if (__atomic_compare_exchange_n(&g_near_hi, &hi, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return v;
@@ -210,15 +231,25 @@ uint64_t timer_counter_near(void) {
 uint64_t timer_counter_near(void) { return timer_counter(); }
 #endif
 
+/* The clock is read on every 4th tick only where the TSC can be trusted (and
+ * the last tick was not long ago): in a VM that read is an exit to the host,
+ * a thousand a second with nothing to do. */
+static int tick_reads(void) {
+    static uint32_t n;
+    uint64_t per = g_tsc_per_ms, gone = tsc_read() - g_tick_tsc;
+    return !(++n & 3) || g_tick_good <= 2 || !per || !g_tick_tsc || (!g_hpet && !g_hpet64 && !g_pm_port) || gone >= (uint64_t)g_tick_good * per;
+}
+
 static void timer_irq(void) {
     if (latency_enabled) latency_timer();
+    int read = tick_reads();
     __atomic_add_fetch(&g_seq,1,__ATOMIC_ACQ_REL);
-    if(!g_hpet64 && (g_hpet || g_pm_port)) {
+    if(read && !g_hpet64 && (g_hpet || g_pm_port)) {
         uint32_t now=narrow_read();g_elapsed+=timer_wrap_delta(now,g_last,g_mask);g_last=now;
     }
     g_irq_ns+=1000000ull;
     __atomic_add_fetch(&g_seq,1,__ATOMIC_RELEASE);
-    tick_stamp();
+    tick_stamp(read);
     g_ms++;
     serial_kick();      /* drain the serial console's output queue */
     task_smp_tick();    /* app code on the other cores takes turns (kernel/task.c) */
@@ -232,6 +263,7 @@ static void timer_irq(void) {
 
 void timer_init(void) {
     choose_clock();clock_reset(0);
+    tsc_look();
     klog("clock: %s (shared across cores)\n",timer_clock_source());
     uint32_t divisor = PIT_BASE / PIT_HZ;
     outb(PIT_CMD, 0x34);                 /* channel 0, lo/hi byte, mode 2 */
@@ -254,20 +286,22 @@ uint32_t timer_ms(void) {
     __asm__ volatile("" ::: "memory");
     uint32_t snap = g_tick_ms;
     if (per && tsc_read() - t0 < 2 * per) return ms_given(snap);
-    return ms_given((uint32_t)(timer_counter()/1000000ull));
+    return ms_given((uint32_t)(timer_counter_near() / 1000000ull));
 }
-/* the clock read now, rounded up to the next whole ms: where a wait begins.
+/* (timer_counter_near: every sleep begins and ends here, over a thousand a
+ * second on an idle desktop, and a clock read costs a VM exit - issue 56)
+ * the time now, rounded up to the next whole ms: where a wait begins.
  * Rounded down, a 1 ms wait begun at x.9 ms ended at x+1, 0.1 ms on (100 of
  * them took 99 ms); rounded up its end is never earlier than asked, and
  * timer_ms (a tick behind at most) is what ends it. The shared clock
  * (ms_given) still gets the whole ms gone by, not the rounded-up one. */
 int timer_passed(uint32_t end) {
     if ((int32_t)(timer_ms() - end) < 0) return 0;
-    return (int32_t)((uint32_t)(timer_counter() / 1000000ull) - end) >= 0;
+    return (int32_t)((uint32_t)(timer_counter_near() / 1000000ull) - end) >= 0;
 }
 
 uint32_t timer_ms_exact(void) {
-    uint64_t ns = timer_counter();
+    uint64_t ns = timer_counter_near();
     uint32_t whole = (uint32_t)(ns / 1000000ull), v = ms_given(whole);
     return v == whole && ns % 1000000ull ? v + 1 : v;
 }

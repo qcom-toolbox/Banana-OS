@@ -56,6 +56,7 @@
 
 #define EPIPE        32
 #define EAGAIN       11
+#define EACCES       13
 #define EINVAL       22
 #define ENOMEM       12
 #define EINTR        4
@@ -158,6 +159,7 @@ static int net_errno(int e) {
     case NET_ERR_CLOSED:   return -EPIPE;
     case NET_ERR_NOTREADY: case NET_ERR_NODEV: return -ENETDOWN;
     case NET_ERR_INTR:     return -EINTR;
+    case NET_ERR_FIREWALL: return -EACCES;                    /* (not EPERM: -1 is "it failed" to the C library) */
     default:               return -EPROTO;
     }
 }

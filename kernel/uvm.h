@@ -42,6 +42,8 @@
  * UVM_FIXED): the address, or 0 */
 int uvm_limit(uspace_t* us, umem_t* budget, uint64_t bytes, int ranges);
 uintptr_t uvm_map(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len, int prot, int flags);
+/* where the search for free addresses starts from now on (nothing free there: from UVM_BASE) */
+void      uvm_first(uspace_t* us, uint64_t at);
 /* unmaps [addr, addr + len): its pages go back to the app's memory; 0, -1 */
 int       uvm_unmap(uspace_t* us, umem_t* m, uintptr_t addr, uint64_t len);
 /* new protection for [addr, addr + len), which must be mapped: 0, -1 */

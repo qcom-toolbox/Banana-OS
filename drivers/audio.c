@@ -112,14 +112,42 @@ static void write_from(uint32_t hw) {
     g_wp = (hw + to) % RING;
 }
 
+/* A card that stands still - a virtual machine whose host has no sound, a
+ * codec that lost its clock - would never play what is queued, and all who
+ * wait for that would wait for ever. After STUCK ms without a move the
+ * sound goes on with the clock, unheard, until the card moves again. */
+#define STUCK       500u
+static uint32_t g_moved_ms, g_clock_ms;
+static int      g_stuck;
+
+static uint32_t stood_still(uint32_t moved, uint32_t hw, uint32_t now) {
+    if (moved || !g_moved_ms) {
+        g_moved_ms = now ? now : 1;
+        if (!g_stuck) return moved;
+        g_stuck = 0;
+        klog("audio: the card plays again\n");
+        write_from(hw);
+        return 0;
+    }
+    if (!g_stuck) {
+        if (now - g_moved_ms < STUCK) return 0;
+        g_stuck = 1;
+        g_clock_ms = now;
+        klog("audio: the card stands still (no sound on the host?) - what plays goes on unheard\n");
+    }
+    uint32_t ms = now - g_clock_ms;
+    g_clock_ms = now;
+    return (ms < 1000 ? ms : 1000) * (RATE / 1000) * FRAME;
+}
+
 static void feed(void) {
     if (!g_card) return;
     if (g_card->tick) g_card->tick();
     uint32_t hw = g_card->position() % RING;
     uint32_t moved = (hw - g_last_hw + RING) % RING;
     g_last_hw = hw;
-    g_hw_abs += moved;
     uint32_t now = timer_ms();
+    g_hw_abs += stood_still(moved, hw, now);
     int playing = g_hw_abs < g_data_end;
     if (playing && g_last_feed_ms && now - g_last_feed_ms > g_gap_max) g_gap_max = now - g_last_feed_ms;
     g_last_feed_ms = now;
@@ -132,7 +160,7 @@ static void feed(void) {
     /* we are never more than AHEAD in front of the card */
     if (g_wr_abs < g_hw_abs) {                /* fell behind (a long stall) */
         if (g_hw_abs < g_data_end) g_late++;
-        write_from(hw);
+        write_from(g_stuck ? g_wp : hw);
     }
     while (g_wr_abs - g_hw_abs <= AHEAD - FRAME) {
         uint32_t room = AHEAD - (uint32_t)(g_wr_abs - g_hw_abs);
@@ -861,6 +889,8 @@ static void switch_card(const card_t* c, const char* name) {
     flush(g_ring, RING);
     if (c->start() != 0) { g_card = NULL; kstrlcpy(g_card_name, "none", sizeof(g_card_name)); return; }
     f = irq_off();
+    g_moved_ms = 0;
+    g_stuck = 0;
     g_last_hw = c->position() % RING;
     write_from(g_last_hw);                  /* (what was in the ring for the old card is dropped) */
     g_zero_abs = g_wr_abs;
@@ -948,7 +978,7 @@ void audio_beep_for(uint32_t who, const char* name, int hz, int ms, int (*on)(vo
     }
     audio_play_for(who, name, buf, (uint32_t)n * 2, rate, 1, 16, on);
     kfree(buf);
-    while (audio_busy_for(who) && on()) task_sleep_ms(20);
+    for (uint32_t t0 = timer_ms(); audio_busy_for(who) && on() && timer_ms() - t0 < (uint32_t)ms + 2000;) task_sleep_ms(20);
 }
 
 void audio_beep(int hz, int ms) { audio_beep_for(0, "", hz, ms, card_on); }
@@ -1015,7 +1045,7 @@ void audio_print(textbuf_t* tb) {
     tb_line(tb, line);
     if (g_card) {
         ksnprintf(line, sizeof(line), "output:     48000 Hz, 16-bit stereo, volume %d%%%s", g_volume,
-                  g_hw_abs < g_data_end ? ", playing" : "");
+                  g_stuck ? ", stands still: unheard" : g_hw_abs < g_data_end ? ", playing" : "");
         tb_line(tb, line);
         mix_print(tb, g_hw_abs / FRAME);
         /* where trouble comes from: the card playing at the wrong speed, or

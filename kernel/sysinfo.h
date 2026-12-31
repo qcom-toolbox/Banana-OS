@@ -20,6 +20,7 @@ typedef struct {
     int      has_biosdev;
     uint8_t  rsdp[36];          /* GRUB's copy of the ACPI RSDP (kernel/smp.c), if has_rsdp */
     int      has_rsdp;
+    char     names[4][96];      /* by the firmware: the computer's maker and model, its version, its board, the firmware's own */
     uint32_t s3_wake_page;      /* available conventional RAM reserved for the wake trampoline */
 } sysinfo_t;
 

@@ -37,6 +37,8 @@ static const EFI_GUID SIMPLE_FS_GUID    = { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 
 static const EFI_GUID FILE_INFO_GUID    = { 0x09576E92, 0x6D3F, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const EFI_GUID GOP_GUID          = { 0x9042A9DE, 0x23DC, 0x4A38, { 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A } };
 static const EFI_GUID ACPI20_GUID       = { 0x8868E871, 0xE4F1, 0x11D3, { 0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81 } };
+static const EFI_GUID SMBIOS3_GUID      = { 0xF2FD1544, 0x9794, 0x4A2C, { 0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94 } };
+static const EFI_GUID SMBIOS_GUID       = { 0xEB9D2D31, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } };
 static const EFI_GUID ACPI10_GUID       = { 0xEB9D2D30, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } };
 static const EFI_GUID GLOBAL_VAR_GUID   = { 0x8BE4DF61, 0x93CA, 0x11D2, { 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C } };
 static const EFI_GUID IMAGE_SECURITY_DB_GUID = { 0xD719B2CB, 0x3D3A, 0x4596, { 0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F } };
@@ -508,6 +510,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* st) {
         if (guid_eq(&c->VendorGuid, &ACPI10_GUID)) rsdp = (const u8*)c->VendorTable;
     }
     if (rsdp) mb2_rsdp(&m, rsdp);
+    const u8* smbios = 0;
+    for (UINTN i = 0; i < st->NumberOfTableEntries; i++) {
+        EFI_CONFIGURATION_TABLE* c = &st->ConfigurationTable[i];
+        if (guid_eq(&c->VendorGuid, &SMBIOS3_GUID)) { smbios = (const u8*)c->VendorTable; break; }
+        if (guid_eq(&c->VendorGuid, &SMBIOS_GUID)) smbios = (const u8*)c->VendorTable;
+    }
+    mb2_names(&m, smbios);
     mb2_modes(&m, g_modes, g_nmodes);
     EFI_GOP* gop;
     if (BS->LocateProtocol(&GOP_GUID, 0, (void**)&gop) == EFI_SUCCESS && gop->Mode && gop->Mode->Info &&

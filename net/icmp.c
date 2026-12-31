@@ -2,6 +2,7 @@
 #include "net.h"
 #include "kstring.h"
 #include "timer.h"
+#include "firewall.h"
 #include "netlock.h"
 
 /* ICMP (RFC 792): answers echo requests, and records echo replies (plus
@@ -66,6 +67,7 @@ int icmp_sock_send(ip4_t dst, uint16_t id, const uint8_t* in, uint32_t len) {
     NET_GUARD;
     uint8_t msg[IP_MAX_PAYLOAD];
     if (len < 8 || len > sizeof(msg)) return NET_ERR_PROTO;
+    if (!fw_out(dst, NULL, FW_PING, 0, 0)) return NET_ERR_FIREWALL;
     memcpy(msg, in, len);
     wr16(msg + 4, id);
     wr16(msg + 2, 0);

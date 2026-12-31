@@ -26,14 +26,15 @@ enum {
     R_ID = 0, R_ENABLE = 1, R_WIDTH = 2, R_HEIGHT = 3, R_MAX_WIDTH = 4, R_MAX_HEIGHT = 5, R_DEPTH = 6,
     R_BPP = 7, R_BYTES_PER_LINE = 12, R_FB_START = 13, R_FB_OFFSET = 14, R_VRAM_SIZE = 15, R_FB_SIZE = 16,
     R_CAPS = 17, R_MEM_START = 18, R_MEM_SIZE = 19, R_CONFIG_DONE = 20, R_SYNC = 21, R_BUSY = 22,
-    R_GUEST_ID = 23, R_CURSOR_ID = 24, R_CURSOR_X = 25, R_CURSOR_Y = 26, R_CURSOR_ON = 27,
+    R_GUEST_ID = 23, R_CURSOR_ID = 24, R_CURSOR_X = 25, R_CURSOR_Y = 26, R_CURSOR_ON = 27, R_TRACES = 45,
 };
 #define CAP_CURSOR          0x00000020u
 #define CAP_CURSOR_BYPASS_2 0x00000080u
 #define CAP_ALPHA_CURSOR    0x00000200u
 #define CAP_EXTENDED_FIFO   0x00008000u
+#define CAP_TRACES          0x00200000u
 
-enum { F_MIN = 0, F_MAX = 1, F_NEXT_CMD = 2, F_STOP = 3 };
+enum { F_MIN = 0, F_MAX = 1, F_NEXT_CMD = 2, F_STOP = 3, F_BUSY = 290 };
 #define FIFO_NUM_REGS 293
 
 #define CMD_UPDATE               1
@@ -45,7 +46,8 @@ static uint16_t g_io;
 static volatile uint32_t* g_fifo;
 static uintptr_t g_fb;
 static uint32_t g_caps, g_vram, g_fifo_size, g_max_w, g_max_h;
-static int g_cursor_ok;
+static int g_cursor_ok, g_quiet;        /* (g_quiet: the host clears F_BUSY once it has worked the FIFO off) */
+static uint32_t g_kicks, g_kicks_saved;
 /* The pointer as last defined and placed. A mode change (VMware's own
  * window following the guest's new size, or autofit) drops the host's
  * pointer image: it is defined again after each one, or the pointer stays
@@ -108,6 +110,26 @@ static void fifo_cmd_locked(const uint32_t* w, int n) {
     g_fifo[F_NEXT_CMD] = next;
 }
 
+/* The host told that there is work. While F_BUSY is set it still is at the
+ * last one and finds the new command by itself: no need for the register,
+ * an exit to the host's own program each time (vmwgfx does the same). Not
+ * relied on for more than 10 ms, nor with a host never seen to clear it. */
+static void kick(void) {
+    static uint32_t at;
+    uint32_t now = timer_ms();
+    if (g_fifo[F_MIN] > F_BUSY * 4) {
+        if (g_fifo[F_BUSY]) {
+            if (g_quiet && now - at < 10) { g_kicks_saved++; return; }
+        } else {
+            if (g_kicks) g_quiet = 1;
+            g_fifo[F_BUSY] = 1;
+        }
+    }
+    at = now;
+    g_kicks++;
+    wr(R_SYNC, 1);
+}
+
 /* Nonblocking updates: a full FIFO keeps the damage queued for next tick. */
 static void svga_flush(gpu_t* g, int x, int y, int w, int h) {
     (void)g;
@@ -127,7 +149,7 @@ static void svga_flush(gpu_t* g, int x, int y, int w, int h) {
         __asm__ volatile("sfence" ::: "memory");
         g_fifo[F_NEXT_CMD] = next;
     }
-    wr(R_SYNC, 1); /* kick the host, without waiting for R_BUSY */
+    kick();        /* (without waiting for R_BUSY) */
     if (fl & 0x200) __asm__ volatile("sti" ::: "memory");
     if (!crash_in_progress()) {
         if (queued) gpu_note_command(0, 0);
@@ -169,11 +191,19 @@ static int svga_modes(gpu_t* g, display_mode_t* out, int max) {
     return n;
 }
 
+/* The host can watch the framebuffer's pages for writes: each page written
+ * between two of its looks is then a fault it has to handle - over 2000 for
+ * one full-HD picture, seconds of them where a fault is dear (VMware
+ * Workstation on a Windows with Hyper-V on; issue 56). It has no use here:
+ * every change is told with CMD_UPDATE. Linux turns it off too. */
+static void no_traces(void) { if (g_caps & CAP_TRACES) wr(R_TRACES, 0); }
+
 static int program(int w, int h) {
     wr(R_WIDTH, (uint32_t)w);
     wr(R_HEIGHT, (uint32_t)h);
     wr(R_BPP, 32);
     wr(R_ENABLE, 1);
+    no_traces();
     if (rd(R_WIDTH) != (uint32_t)w || rd(R_HEIGHT) != (uint32_t)h || rd(R_BPP) != 32) return -1;
     return 0;
 }
@@ -265,10 +295,12 @@ static void svga_cursor_move(gpu_t* g, int x, int y, int visible) {
 static void svga_info(gpu_t* g, char* buf, int cap) {
     (void)g;
     ksnprintf(buf, (size_t)cap, "SVGA II, I/O 0x%x, framebuffer 0x%x, command FIFO %u KiB, largest mode %ux%u\ncapabilities 0x%x%s\n"
-              "mode changes: %u; pointer images: %u, put back after a mode change: %u; pointer %s at %d,%d",
+              "mode changes: %u; pointer images: %u, put back after a mode change: %u; pointer %s at %d,%d\n"
+              "host told of updates %u times, %u times not needed; write tracing %s",
               g_io, (uint32_t)g_fb, g_fifo_size >> 10, g_max_w, g_max_h, g_caps,
               g_caps & CAP_ALPHA_CURSOR ? " (alpha cursor)" : g_caps & CAP_CURSOR ? " (cursor)" : "",
-              g_modesets, g_cur_defs, g_cur_restores, g_cur_vis ? "shown" : "hidden", g_cur_x, g_cur_y);
+              g_modesets, g_cur_defs, g_cur_restores, g_cur_vis ? "shown" : "hidden", g_cur_x, g_cur_y,
+              g_kicks, g_kicks_saved, !(g_caps & CAP_TRACES) ? "not there" : rd(R_TRACES) ? "on" : "off");
 }
 
 int gpu_vmsvga_probe(const pci_dev_t* d) {
@@ -305,7 +337,9 @@ int gpu_vmsvga_probe(const pci_dev_t* d) {
     g_fifo[F_NEXT_CMD] = min;
     g_fifo[F_STOP] = min;
     wr(R_GUEST_ID, 0x5010);                /* "other 64-bit" (an OS the host does not know) */
+    if (min > F_BUSY * 4) g_fifo[F_BUSY] = 0;
     wr(R_CONFIG_DONE, 1);
+    no_traces();
     g_cursor_ok = (g_caps & (CAP_ALPHA_CURSOR | CAP_CURSOR)) && (g_caps & CAP_CURSOR_BYPASS_2);
 
     memset(&g_gpu, 0, sizeof(g_gpu));

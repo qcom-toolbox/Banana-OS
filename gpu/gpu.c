@@ -301,7 +301,7 @@ static int list_cb(const pci_dev_t* d, void* ctx) {
               g->backlight && g->backlight(g, -1) >= 0 ? "yes" : "no");
     tb_line(tb, line);
     if (g->info) {
-        char more[400];
+        char more[640];
         more[0] = 0;
         g->info(g, more, sizeof(more));
         char* s = more;

@@ -57,19 +57,20 @@ void bootmenu_tests_run(void (*report)(const char*,int,const char*)) {
     if(!memory){report("boot menu test buffer",0,"not enough memory");return;}
     memset(memory,0xa5,size);
     boot_ui_fb fb={memory+32,640,height,pitch,16,8,0};
-    boot_ui_menu menu={.count=9,.selected=0,.seconds=3,.firmware="UEFI / 64-bit",
+    boot_ui_menu menu={.count=10,.selected=0,.seconds=3,.firmware="UEFI / 64-bit",
         .status="Secure Boot: setup",.video="Display: 1920 x 1080"};
     for(int i=0;i<5;i++)menu.labels[i]=boot_ui_kernel_label(i);
     menu.labels[5]="Boot next device";menu.labels[6]="Firmware settings";
     menu.labels[7]="Enroll Secure Boot keys";menu.labels[8]="Restart computer";
+    menu.labels[9]=boot_ui_kernel_label(5);
     report("graphical boot menu at 640x480",!boot_ui_draw(&fb,&menu),"");
     boot_ui_layout l=boot_ui_geometry(&fb,menu.count);
     uint32_t* first=(uint32_t*)(fb.pixels+(size_t)(l.y+l.top+1)*pitch)+l.x+1;
-    uint32_t* last=(uint32_t*)(fb.pixels+(size_t)(l.y+l.top+8*l.row+1)*pitch)+l.x+1;
+    uint32_t* last=(uint32_t*)(fb.pixels+(size_t)(l.y+l.top+9*l.row+1)*pitch)+l.x+1;
     report("selection is a visible full-row highlight",*first==BOOT_ACCENT && *last==BOOT_PANEL,"");
     report("all boot choices and hints fit the minimum screen",l.x>=0 && l.x+l.w<=fb.w && l.y+l.footer+84<=fb.h,"");
     report("framebuffer stride and guard bytes stay intact",guards(memory,pitch,height),"");
-    menu.selected=8;menu.seconds=-1;boot_ui_draw(&fb,&menu);
+    menu.selected=9;menu.seconds=-1;boot_ui_draw(&fb,&menu);
     report("last firmware action can be highlighted",*first==BOOT_PANEL && *last==BOOT_ACCENT,"");
     uint32_t* bar=(uint32_t*)(fb.pixels+(size_t)(l.y+l.footer+80)*pitch)+l.x;
     report("paused countdown clears the old progress bar",*bar==BOOT_BG,"");
@@ -84,7 +85,7 @@ void bootmenu_tests_run(void (*report)(const char*,int,const char*)) {
     report("unsupported color layouts use the text fallback",boot_ui_draw(&fb,&menu)<0,"");
     fb.rp=16;fb.bp=0;fb.w=320;
     report("small firmware screens use the text fallback",boot_ui_draw(&fb,&menu)<0,"");fb.w=640;
-    menu.count=10;report("invalid entry counts are rejected",boot_ui_draw(&fb,&menu)<0,"");menu.count=9;
+    menu.count=BOOT_UI_MAX_ENTRIES+1;report("invalid entry counts are rejected",boot_ui_draw(&fb,&menu)<0,"");menu.count=9;
     menu.selected=9;report("invalid selections are rejected",boot_ui_draw(&fb,&menu)<0,"");
     boot_ui_rect(&fb,-15,-8,30,16,BOOT_ACCENT);
     report("clipped drawing stays inside the framebuffer",*(uint32_t*)fb.pixels==BOOT_ACCENT && guards(memory,pitch,height),"");

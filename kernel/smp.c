@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "smp.h"
+#include "vmtools.h"
 #include "fpu.h"
 #include "tlb.h"
 #include "paging.h"
@@ -724,10 +725,12 @@ void smp_init(void) {
     g_found = n;
     if (n < 2) { klog("smp: one processor core\n"); return; }
 
-    /* x2APIC when the firmware used it (or locked it), or ids need it */
+    /* x2APIC when the firmware used it (or locked it), or ids need it - and
+     * in a VM: a wake-up sent to another core is one exit there, not three,
+     * and the end of an interrupt a cheaper one (issue 56) */
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
     int x2_ok = (c >> 21) & 1;
-    g_x2 = x2_ok && (lapic_boot_x2apic() || lapic_x2apic_locked() || big);
+    g_x2 = x2_ok && (lapic_boot_x2apic() || lapic_x2apic_locked() || big || vmtools_x2apic());
     if (lapic_x2apic_locked()) g_x2 = 1;
     for (int i = 0; i < nio; i++) ioapic_save(ioapic[i], ioapic_gsi[i]);
     if (!lapic_on(lapic_addr)) {

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "tcp.h"
+#include "firewall.h"
 #include "uaccess.h"
 #include "../kernel/kfile.h"
 #include "kstring.h"
@@ -712,6 +713,16 @@ static int passive_open(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* ds
     return 1;
 }
 
+int tcp_known(ip4_t ip, const ip6_t* ip6, uint16_t rport, uint16_t lport) {
+    NET_GUARD;
+    for (int i = 0; i < g_top; i++) {
+        const tcp_conn_t* k = &g_conns[i];
+        if (k->used && k->state != TCP_CLOSED && k->lport == lport && k->rport == rport && k->ipv6 == (ip6 != NULL) &&
+            (ip6 ? !memcmp(&k->rip6, ip6, 16) : k->rip == ip)) return 1;
+    }
+    return 0;
+}
+
 static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6, const uint8_t* seg, uint32_t len) {
     if (len < 20) return;
     if (src6) {
@@ -986,6 +997,7 @@ static tcp_conn_t* connect_start(ip4_t ip, const ip6_t* ip6, uint16_t port, uint
         if (!net_wait_configured(timeout_ms)) { *err = NET_ERR_NOTREADY; return NULL; }
     }
 
+    if (!fw_out(ip, ip6, FW_TCP, 0, port)) { *err = NET_ERR_FIREWALL; return NULL; }
     tcp_conn_t* c = conn_alloc();
     if (!c) { *err = NET_ERR_NOMEM; return NULL; }
     c->rip = ip;

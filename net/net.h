@@ -41,6 +41,7 @@ typedef uint32_t ip4_t;
 #define NET_ERR_NODEV     (-9)
 #define NET_ERR_PROTO     (-10)
 #define NET_ERR_INTR      (-11)
+#define NET_ERR_FIREWALL  (-12)   /* a rule of this computer's own */
 
 const char* net_strerror(int err);
 

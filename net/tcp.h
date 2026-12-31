@@ -99,6 +99,8 @@ typedef struct {
     uint32_t    rxq, txq;
 } tcp_row_t;
 int  tcp_row(int i, tcp_row_t* r);      /* /proc/net/tcp: 1 there, 0 free, -1 the end */
+/* the firewall: a segment from that address (ip6 NULL: IPv4) and port to our port lport belongs to a connection */
+int  tcp_known(ip4_t ip, const ip6_t* ip6, uint16_t rport, uint16_t lport);
 
 /* for sockets (kernel/usock.c): received bytes copied without taking them;
  * connections waiting for tcp_accept(); the local port */

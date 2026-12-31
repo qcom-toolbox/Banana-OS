@@ -5,7 +5,7 @@ makes the image's /system, init links them (apps/init/image.c), repod copies
 them to the disk (apps/repod/image.c). A first start, an update to another
 image, what the user removed or upgraded, a disk from before, damaged files,
 and a power cut at every step."""
-import argparse, io, os, shutil, struct, subprocess, sys, zipfile
+import argparse, io, os, shutil, struct, subprocess, sys, time, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,7 +153,11 @@ check('--one-owner: two apps with one command make no image', r.returncode == 1 
 check('... and nothing else', not [k for k in ta if '/.' in k and not k.endswith(('/.files', '/.builtin'))] and links(ta, '/bin/', '/lib/', '/usr/share/') == links(t, '/bin/', '/lib/', '/usr/share/'), sorted(ta))
 disk = saved('disk')
 rc, out = repod('later')
-check('the next time: checked', '0 damaged' in out and 'notify' not in out and tree(True) == ta, out)
+check('the next time: looked at, nothing read of them', 'checked' not in out and 'damaged' not in out and tree(True) == ta, out)
+CHECKED = SYS / 'var/lib/pkg/checked'
+os.utime(CHECKED, (time.time() - 8 * 86400,) * 2)
+rc, out = repod('later')
+check('a week later: checked', 'checked in the background - 0 damaged' in out and 'notify' not in out and tree(True) == ta and time.time() - CHECKED.stat().st_mtime < 60, out)
 rc, out = boot()
 check('... and init has nothing to do', out == '' and tree(True) == ta, out)
 
@@ -165,9 +169,10 @@ rc, out = repod('later')
 check('an app of 1500 files copied', (M / 'apps/many/.files').stat().st_size > 256 << 10 and same('many', M, '/usr/many'), out)
 
 # ── damaged files ──
-for what, hurt in (('a program', lambda p: p.write_bytes(ELF[:-1] + b'!')), ('a file cut short', lambda p: (p.parent / 'data/d.txt').write_bytes(b'd')), ('a program gone', lambda p: p.unlink())):
+for what, hurt in (('a program', lambda p: p.write_bytes(ELF[:-1] + b'!')), ('a program cut short', lambda p: p.write_bytes(ELF[:-9])), ('a program gone', lambda p: p.unlink())):
     fresh(A, disk)
     hurt(SYS / 'apps/alpha/app-x86_64')
+    if what == 'a program': (SYS / 'var/lib/pkg/checked').unlink()      # (its size is right: the weekly check finds it)
     rc, out = repod('later')
     check(f'{what} damaged: the image\'s again', same('alpha', A) and 'notify' in out and '1 damaged' in out and tree(True) == ta, out)
 fresh(A, disk)

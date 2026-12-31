@@ -26,6 +26,9 @@
  * the next start.
  */
 
+/* the host lets the local APIC be used as an x2APIC (usable before vmtools_init) */
+int vmtools_x2apic(void);
+
 /* at boot, after the network and the disks */
 void vmtools_init(void);
 void vmtools_s3_resume(void); /* renegotiate the QEMU pointer after device reset */

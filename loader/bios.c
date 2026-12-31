@@ -24,6 +24,8 @@ extern void boot_kernel(u32 entry, u32 info) __attribute__((noreturn));
 #define CF(r) ((r).eflags & 1u)
 
 #define BUF_SEG    0x1000u                 /* 0x10000: VBE info, mode info, DAP, E820 */
+#define HEAD_BUF   ((u8*)0x12000)          /* the start of the kernel file (its ELF headers) */
+#define HEAD_SIZE  8192u
 #define DISK_BUF   ((u8*)0x20000)          /* up to 64 KiB, to MB2_INFO */
 #define DISK_SEG   0x2000u
 #define MB2_INFO   ((u8*)0x30000)
@@ -375,6 +377,23 @@ static const u8* find_rsdp(void) {
     return 0;
 }
 
+/* ── the SMBIOS tables' entry point: 0xF0000-0xFFFFF ─────────────────── */
+static const u8* find_smbios(void) {
+    const u8* old = 0;
+    for (u32 a = 0xF0000; a < 0x100000; a += 16) {
+        const u8* p = (const u8*)a;
+        int v3 = c_memeq(p, "_SM3_", 5);
+        if (!v3 && !c_memeq(p, "_SM_", 4)) continue;
+        u8 sum = 0;
+        u32 n = v3 ? p[6] : p[5];
+        for (u32 i = 0; i < n && a + i < 0x100000; i++) sum = (u8)(sum + p[i]);
+        if (sum || n < 0x18) continue;
+        if (v3) return p;
+        if (!old) old = p;
+    }
+    return old;
+}
+
 /* The line `install` rewrites in the disk's copy of this file (see common.h). */
 static const char MEDIUM_LINE[] = "set banana_medium=live-cd";
 /* ... and the screen size (common.h): the value is padded to 12 characters */
@@ -457,7 +476,6 @@ static int menu(int def) {
 }
 
 /* ── loading the kernel ───────────────────────────────────────────────── */
-static u8 g_head[8192];
 
 void loader_main(u32 drive, u32 cd) {
     u64 tsc[4] = { loader_tsc(), 0, 0, 0 };     /* (boottime: start, menu, menu done, kernel loaded) */
@@ -526,11 +544,11 @@ void loader_main(u32 drive, u32 cd) {
     int rc = iso_find(entry_is64(entry) ? "boot/kernel64.bin" : "boot/kernel.bin", &lba, &size);
     if (rc == -1) fail("Banana Boot: cannot read the boot drive");
     if (rc != 0) fail("Banana Boot: the kernel is not on this drive (/boot/kernel*.bin)");
-    u32 hlen = size < sizeof(g_head) ? size : sizeof(g_head);
-    if (read_file(lba, 0, hlen, g_head) != 0) fail("Banana Boot: cannot read the kernel");
+    u32 hlen = size < HEAD_SIZE ? size : HEAD_SIZE;
+    if (read_file(lba, 0, hlen, HEAD_BUF) != 0) fail("Banana Boot: cannot read the kernel");
     seg_t segs[16];
     u64 entry_addr;
-    int ns = elf_segments(g_head, hlen, segs, 16, &entry_addr);
+    int ns = elf_segments(HEAD_BUF, hlen, segs, 16, &entry_addr);
     if (ns <= 0) fail("Banana Boot: the kernel file is not an ELF program");
     for (int i = 0; i < ns; i++) {
         seg_t* s = &segs[i];
@@ -565,10 +583,11 @@ void loader_main(u32 drive, u32 cd) {
     *(u32*)(basic + 12) = upper;
     const u8* rsdp = find_rsdp();
     if (rsdp) mb2_rsdp(&m, rsdp);
+    mb2_names(&m, find_smbios());
     mb2_modes(&m, g_modes, g_nmodes);
     /* the graphics mode last: no more text after it */
     u32 fw = 800, fh = 600, fd = 32;
-    mb2_fb_request(g_head, hlen, &fw, &fh, &fd);
+    mb2_fb_request(HEAD_BUF, hlen, &fw, &fh, &fd);
     if (g_vsel >= 0) { fw = g_modes[g_vsel].w; fh = g_modes[g_vsel].h; }
     fbinfo_t fb;
     set_video(fw ? fw : 800, fh ? fh : 600, &fb);

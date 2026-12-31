@@ -16,6 +16,8 @@ int  repod_stopped(void);
 /* a URL (http, https, file) in memory, malloc'd and NUL-terminated: 0, or -1
  * with err. what: its name in the status */
 int  repod_fetch(const char* url, const char* what, char** data, uint32_t* len, char* err, int ecap);
+/* a short answer of an HTTPS server, its certificate checked: 0, or -1 (get.c) */
+int  repod_ask(const char* url, char* out, int cap);
 /* a package in a file only root can write: 0 with its size and SHA-256, or
  * -1; then installed, or thrown away. (builtin:/NAME.bpk: the kernel's) */
 int  repod_get(const char* url, const char* what, uint32_t* len, uint8_t hash[32], char* err, int ecap);

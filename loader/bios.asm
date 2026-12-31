@@ -9,7 +9,8 @@
 ; segment 0.
 ;
 ; Memory below 1 MiB:  0x0600-0x4FFF real-mode stack, 0x5000-0x7BFF stack,
-; 0x8000-0xFFFF this, 0x10000 BIOS call buffers, 0x20000 disk buffer,
+; 0x8000-0xFFFF this, 0x10000 BIOS call buffers, 0x12000 the kernel's
+; ELF headers, 0x20000 disk buffer,
 ; 0x30000 the Multiboot2 information.
 
 ; ── the CD entry: El Torito ("no emulation") loads 2 KiB of this file at

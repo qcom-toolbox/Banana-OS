@@ -27,6 +27,10 @@ const fb_info_t* sx_screen(void);
 void sx_volume_done(void);
 void sx_speed_done(void);
 int  sx_net_static(ip4_t ip, ip4_t mask, ip4_t gw, ip4_t dns, char* msg, int cap);
+/* the firewall, as /proc/net/firewall shows it (read again after a second) */
+typedef struct { int on, ping, nrules, nlog; char rule[64][160]; char log[6][160]; } sx_fw_t;
+const sx_fw_t* sx_firewall(void);
+int  sx_fw_order(char* msg, int cap, const char* order);
 int  sx_radios(void);
 wifi_radio_t* sx_radio(int i);
 int  sx_wifi_connect(wifi_radio_t* r, const wifi_ap_t* ap, const char* password);
@@ -49,6 +53,7 @@ void sx_newest_look(void);
 typedef struct { char stage[12], text[300]; int done, total, build, running; } sx_net_up_t;
 int  sx_net_up(sx_net_up_t* s);
 int  sx_update_daily(void);              /* the desktop looks once a day */
+int  sx_copying(int* done, int* all);    /* repod copies the apps to the disk: how far, in MB */
 const char* sx_usbc_error(void);
 
 typedef struct {

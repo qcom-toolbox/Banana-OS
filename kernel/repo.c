@@ -294,7 +294,33 @@ int repo_sources(repo_source_t* out, int max) {
     return n;
 }
 
+#ifdef BANANA_USER_WORKER
+/* the official repository, by its key: its address may change */
+static int is_official(const repo_source_t* s) {
+    uint8_t key[32];
+    if (unhex(REPO_OFFICIAL_KEYS, key, 32) != 0) return 0;
+    for (int k = 0; k < s->has_key; k++) if (!memcmp(s->key[k], key, 32)) return 1;
+    return 0;
+}
+/* its address among the sources, or NULL */
+static const char* official_there(void) {
+    static repo_source_t src[MAX_SOURCES];
+    int n = repo_sources(src, MAX_SOURCES);
+    for (int i = 0; i < n; i++) if (is_official(&src[i])) return src[i].url;
+    return NULL;
+}
+#endif
+
 int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg, int mcap) {
+#ifdef BANANA_USER_WORKER
+    if (!strcmp(url, "official")) {
+        const char* at = official_there();
+        if (at) { ksnprintf(msg, (size_t)mcap, "the official repository is already a source (%s)", at); return -1; }
+        url = REPO_OFFICIAL;
+        key_hex = REPO_OFFICIAL_KEYS;
+        trusted = 0;
+    }
+#endif
     if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8) && strncmp(url, "file://", 7) &&
         strcmp(url, BUILTIN_URL)) {
         kstrlcpy(msg, "the address must start with https://, http:// or file:// (or be builtin:)", (size_t)mcap);
@@ -336,6 +362,12 @@ int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg
 
 int repo_remove_source(const char* which, char* msg, int mcap) {
     ensure_sources();
+#ifdef BANANA_USER_WORKER
+    if (!strcmp(which, "official")) {
+        which = official_there();
+        if (!which) { kstrlcpy(msg, "the official repository is not a source", (size_t)mcap); return -1; }
+    }
+#endif
     char* d;
     uint32_t len;
     if (read_file(REPO_SOURCES, &d, &len) != 0) { kstrlcpy(msg, "cannot read " REPO_SOURCES, (size_t)mcap); return -1; }
@@ -1044,7 +1076,7 @@ static void official_source(void) {
     char msg[200];
     if (fs_find_file(OFFICIAL_ONCE) >= 0) return;
     int n = repo_sources(src, MAX_SOURCES), there = 0;
-    for (int i = 0; i < n; i++) there |= !strcmp(src[i].url, REPO_OFFICIAL);
+    for (int i = 0; i < n; i++) there |= !strcmp(src[i].url, REPO_OFFICIAL) || is_official(&src[i]);
     if (!there && repo_add_source(REPO_OFFICIAL, REPO_OFFICIAL_KEYS, 0, msg, sizeof(msg)) != 0) return;
     fs_mkdir_p("/var/lib/pkg");
     fs_write_path(OFFICIAL_ONCE, "", 0);
@@ -1084,6 +1116,111 @@ void repo_builtin_refresh(void) {
     kfree(idx);
 }
 
+/* a source's index, its signature checked: 0 (*d kmalloc'd), or -1 with err.
+ * *flat: made here, of packages that need no signature */
+static int read_index(const repo_source_t* s, char** d, uint32_t* len, int* flat, char* err, int ecap) {
+    char url[512];
+    *d = NULL;
+    *len = 0;
+    *flat = 0;
+    if (!strcmp(s->url, BUILTIN_URL)) {                     /* the kernel's own packages */
+        int count = 0;
+        *d = builtin_index(&count);
+        if (!*d) { kstrlcpy(err, "its list is not there", (size_t)ecap); return -1; }
+        *len = (uint32_t)strlen(*d);
+        *flat = 1;
+        return 0;
+    }
+    join_url(s->url, "Packages", url, sizeof(url));
+    if (fetch(url, "the package list", d, len, err, ecap) != 0) {
+        *d = NULL;
+        /* a plain local folder of .bpk files */
+        if (!strncmp(s->url, "file://", 7) && fs_find_dir(s->url + 7) >= 0) {
+            int count = 0;
+            *d = flat_index(s->url + 7, &count);
+            if (*d) { *len = (uint32_t)strlen(*d); *flat = 1; return 0; }
+        }
+        return -1;
+    }
+    if (s->has_key && !signed_inside(s, *d, len)) {
+        char* sig = NULL;
+        uint32_t sl = 0;
+        uint8_t sb[64];
+        join_url(s->url, "Packages.sig", url, sizeof(url));
+        int good = fetch(url, "the signature", &sig, &sl, err, ecap) == 0 && sl >= 128 &&
+                   unhex(sig, sb, 64) == 0 && signed_by(s, sb, *d, *len);
+        if (sig) kfree(sig);
+        if (good) return 0;
+        kstrlcpy(err, "the signature does not match its key: ignored", (size_t)ecap);
+    } else if (!s->has_key && !s->trusted) {
+        ksnprintf(err, (size_t)ecap, "not signed: add key=<its key> (or trusted) in %s", REPO_SOURCES);
+    } else return 0;
+    kfree(*d);
+    *d = NULL;
+    return -1;
+}
+
+#ifdef BANANA_USER_WORKER
+/* sources.list with one address in place of another */
+static int change_source(const char* from, const char* to) {
+    char *d, *out;
+    uint32_t len, o = 0, tl = (uint32_t)strlen(to), fl = (uint32_t)strlen(from);
+    if (read_file(REPO_SOURCES, &d, &len) != 0) return -1;
+    out = (char*)kmalloc(len + tl + 1);
+    if (!out) { kfree(d); return -1; }
+    int changed = 0;
+    for (char* line = d; *line;) {
+        char* e = strchr(line, '\n');
+        uint32_t ll = e ? (uint32_t)(e - line) + 1 : (uint32_t)strlen(line);
+        const char* s = line;
+        char w[8], url[200];
+        if (!changed && next_word(&s, w, sizeof(w)) && (!strcmp(w, "repo") || !strcmp(w, "deb")) && next_word(&s, url, sizeof(url)) && !strcmp(url, from)) {
+            uint32_t at = (uint32_t)(s - line) - fl;
+            memcpy(out + o, line, at);
+            memcpy(out + o + at, to, tl);
+            memcpy(out + o + at + tl, s, ll - at - fl);
+            o += ll - fl + tl;
+            changed = 1;
+        } else { memcpy(out + o, line, ll); o += ll; }
+        line += ll;
+    }
+    int rc = changed ? fs_write_path(REPO_SOURCES, out, o) : -1;
+    kfree(out);
+    kfree(d);
+    return rc < 0 ? -1 : 0;
+}
+
+/* The official repository does not answer, or not with its key: its owner's
+ * name on GitHub may have changed, and its address with it. GitHub is asked
+ * for the one it has now (by its number, which nobody else can get; by curl,
+ * which makes sure that it is GitHub), and what is there counts only with the
+ * same keys. 0: *s has the new address, and its
+ * index is in *d */
+static int official_moved(repo_source_t* s, repo_log_t log, void* ctx, char** d, uint32_t* len) {
+    static char j[32768];
+    char err[160], owner[64], name[104];
+    int flat, o = 0, n = 0;
+    if (!is_official(s) || repod_ask(REPO_OFFICIAL_NOW, j, sizeof(j)) != 0) return -1;
+    const char* p = strstr(j, "\"full_name\"");
+    if (p) p = strchr(p + 11, '"');
+    if (p) p++;
+    for (; p && *p && *p != '/' && *p != '"' && o < (int)sizeof(owner) - 1; p++) owner[o++] = (char)(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
+    if (p && *p == '/') for (p++; *p && *p != '"' && n < (int)sizeof(name) - 1; p++) name[n++] = *p;
+    int whole = p && *p == '"';
+    owner[o] = name[n] = 0;
+    for (int i = 0; i < o; i++) whole &= owner[i] == '-' || (owner[i] >= '0' && owner[i] <= '9') || (owner[i] >= 'a' && owner[i] <= 'z');
+    for (int i = 0; i < n; i++) whole &= name[i] == '-' || name[i] == '.' || name[i] == '_' || (name[i] >= '0' && name[i] <= '9') || ((name[i] | 32) >= 'a' && (name[i] | 32) <= 'z');
+    if (!whole || !o || !n) return -1;
+    static repo_source_t t;
+    t = *s;
+    ksnprintf(t.url, sizeof(t.url), "https://%s.github.io/%s", owner, name);
+    if (!strcmp(t.url, s->url) || read_index(&t, d, len, &flat, err, sizeof(err)) != 0) return -1;
+    say(log, ctx, "The official repository is at %s now", t.url);
+    *s = t;
+    return 0;
+}
+#endif
+
 int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
     if (lock(msg, mcap)) return -1;
     static repo_source_t src[MAX_SOURCES];
@@ -1096,48 +1233,22 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
     for (int i = 0; i < n && !stopped(); i++) {
         repo_source_t* s = &src[i];
         status(i * 100 / (n ? n : 1), NULL);
-        char url[512], err[160];
-        char* d = NULL;
-        uint32_t len = 0;
-        int flat = 0;
-        join_url(s->url, "Packages", url, sizeof(url));
+        char err[160], before[sizeof(s->url)];
+        char* d;
+        uint32_t len;
+        int flat;
+        kstrlcpy(before, s->url, sizeof(before));
         say(log, ctx, "Get:%d %s", i + 1, s->url);
-        if (!strcmp(s->url, BUILTIN_URL)) {                 /* the kernel's own packages */
-            int count = 0;
-            d = builtin_index(&count);
-            if (d) { len = (uint32_t)strlen(d); flat = 1; }
-            else { FAILED("%s - its list is not there", s->url); continue; }
-        } else if (fetch(url, "the package list", &d, &len, err, sizeof(err)) != 0) {
-            /* a plain local folder of .bpk files */
-            if (!strncmp(s->url, "file://", 7) && fs_find_dir(s->url + 7) >= 0) {
-                int count = 0;
-                d = flat_index(s->url + 7, &count);
-                if (d) { len = (uint32_t)strlen(d); flat = 1; }
-            }
-            if (!d) { FAILED("%s - %s", s->url, err); continue; }
-        }
-        if (s->has_key && !flat && !signed_inside(s, d, &len)) {
-            char* sig = NULL;
-            uint32_t sl = 0;
-            uint8_t sb[64];
-            join_url(s->url, "Packages.sig", url, sizeof(url));
-            int good = fetch(url, "the signature", &sig, &sl, err, sizeof(err)) == 0 && sl >= 128 &&
-                       unhex(sig, sb, 64) == 0 && signed_by(s, sb, d, len);
-            if (sig) kfree(sig);
-            if (!good) {
-                FAILED("%s - the signature does not match its key: ignored", s->url);
-                kfree(d);
-                continue;
-            }
-        } else if (!s->has_key && !s->trusted) {
-            FAILED("%s - not signed: add key=<its key> (or trusted) in %s", s->url, REPO_SOURCES);
-            kfree(d);
-            continue;
+        if (read_index(s, &d, &len, &flat, err, sizeof(err)) != 0) {
+#ifdef BANANA_USER_WORKER
+            if (official_moved(s, log, ctx, &d, &len) != 0)
+#endif
+            { FAILED("%s - %s", s->url, err); continue; }
         }
         /* (signed once, but not today's: what it had wrong could come back) */
         char* old;
         uint32_t ol, was = 0;
-        if (s->has_key && !flat && kept_list(s->url, &old, &ol, 0) == 0) {
+        if (s->has_key && !flat && kept_list(before, &old, &ol, 0) == 0) {
             was = serial_of(old);
             kfree(old);
         }
@@ -1151,6 +1262,9 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
         if (keep_list(s->url, "", d, len) == 0) ok++;
         else FAILED("%s - its list cannot be written", s->url);
         kfree(d);
+#ifdef BANANA_USER_WORKER
+        if (strcmp(before, s->url) && change_source(before, s->url) == 0) kept_list(before, &old, &ol, 1);
+#endif
     }
 #undef FAILED
     g_loaded = 0;

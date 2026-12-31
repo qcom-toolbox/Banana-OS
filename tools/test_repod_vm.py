@@ -168,7 +168,11 @@ try:
     restart = 'doas service repod restart; for i in $(seq 50); do [ -e /run/repod.pid ] && service repod status > /dev/null && break; sleep 0.1; done; '
     e(f'doas apt remove-repo {OFFICIAL}; {restart}apt sources; ls /var/lib/pkg', 'source removed', 'builtin:', 'official', no=[re.escape(OFFICIAL) + ' '])
     e(f'doas rm /var/lib/pkg/official; {restart}apt sources', re.escape(OFFICIAL) + r'  \(signed\)')
-    e(f'doas apt remove-repo {OFFICIAL}; apt sources', 'source removed', no=[re.escape(OFFICIAL) + ' '])
+    e(f'doas apt remove-repo official; apt sources', 'source removed', no=[re.escape(OFFICIAL) + ' '])
+    e('doas apt remove-repo official', 'is not a source', 'rc-1')
+    e('doas apt add-repo official; apt sources', 'added ' + re.escape(OFFICIAL), re.escape(OFFICIAL) + r'  \(signed\)')
+    e('doas apt add-repo official', 'is already a source', 'rc-1')
+    e('doas apt remove-repo official; apt sources', 'source removed', no=[re.escape(OFFICIAL) + ' '])
     e('apt list | grep -c "^[a-z]" | awk \'{print ($1 > 40) ? "many" : "few"}\'', 'many')
 
     # a source with its key

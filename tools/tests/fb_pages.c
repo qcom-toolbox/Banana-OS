@@ -16,6 +16,7 @@ void* kmalloc(size_t n) { return malloc(n); }
 void kfree(void* p) { free(p); }
 void memset32(uint32_t* d, uint32_t v, size_t n) { while (n--) *d++ = v; }
 uint64_t timer_counter(void) { return 0; }
+uint64_t timer_counter_near(void) { return 0; }
 void gpu_note_present(uint64_t bytes, uint64_t ns) { (void)bytes; (void)ns; }
 void gpu_note_damage(uint64_t a, uint64_t b) { (void)a; (void)b; }
 void gpu_wait_vblank(void) {}

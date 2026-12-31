@@ -438,6 +438,15 @@ static void field(int x, int y, int w, const char* text, const char* hint, int f
     }
 }
 
+/* (Banana OS's own, which the user may have removed) */
+static int official_there(void) {
+    for (int i = 0; i < nsrcs; i++) {
+        const char* n = strrchr(srcs[i].url, '/');
+        if (srcs[i].has_key && n && !strcmp(n, "/Banana-Packages")) return 1;
+    }
+    return 0;
+}
+
 static void draw_servers(void) {
     int x = srv_x(), w = srv_w();
     if (nsrcs < 0) {
@@ -475,6 +484,7 @@ static void draw_servers(void) {
     text_fit(x + 24, y + 158, SANS, 13, "No key: trust it anyway - anyone on the way to it could change its apps", w - 24,
              f_trust ? C_WARN : C_TEXT);
     pill(x, y + 188, 100, 32, "Add", C_ACCENT, 0xFFFFFFu);
+    if (!official_there()) pill(x + 112, y + 188, 190, 32, "Add the official server", C_LINE, C_TEXT);
 }
 
 static void add_server(void) {
@@ -516,6 +526,11 @@ static void servers_click(int mx, int my) {
     else if (my >= y + 116 && my < y + 146) f_focus = 2;
     else if (my >= y + 154 && my < y + 178) f_trust = !f_trust;
     else if (mx < x + 100 && my >= y + 188 && my < y + 220) add_server();
+    else if (!official_there() && mx >= x + 112 && mx < x + 302 && my >= y + 188 && my < y + 220) {
+        strcpy(f_url, "official");
+        f_key[0] = 0;
+        add_server();
+    }
 }
 
 static void servers_key(int k) {

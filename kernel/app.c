@@ -17,6 +17,8 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "../usb/uvc.h"
 #include "fs.h"
 #include "fsdisk.h"
+#include "blockdev.h"
+#include "disk.h"
 #include "kheap.h"
 #include "kstring.h"
 #include "task.h"
@@ -29,6 +31,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "rtc.h"
 #include "tz.h"
 #include "random.h"
+#include "sysinfo.h"
 #include "clipboard.h"
 #include "serial.h"
 #include "font8x8.h"
@@ -135,6 +138,9 @@ typedef struct {
     sigstate_t sig;            /* its mask, signals sent to it, its alternate stack */
 } athread_t;
 
+/* doas by a rule for one command (kernel/elevate.h) */
+typedef struct { uint32_t uid; char by[USER_NAME_MAX]; elevate_only_t only; } doas_once_t;
+
 typedef struct {
     int       used;
     int       id;              /* slot index: the window owner id */
@@ -202,6 +208,7 @@ typedef struct {
     int       wstatus;         /* as waitpid gives it */
     int       term_sig;        /* the signal that ended it (0: exit) */
     int       waiting;         /* in waitpid: the terminal's keys are not for it */
+    doas_once_t* once;         /* doas, a rule for one command: who that becomes once it starts, or NULL */
     void*     fork_frame;      /* a fork's child: the registers it goes on with (sysframe_t) */
     uintptr_t fork_fs;         /* ... and its thread pointer */
     int       exec_next;       /* execve: the new program is ready - run() starts it */
@@ -455,6 +462,11 @@ int app_cur_terminal(void) { app_proc_t* p = cur(); return p && (p->has_term || 
 
 /* the calling task is a service's (gui_poll: nothing to do for it) */
 int app_cur_daemon(void) { app_proc_t* p = cur(); return p && p->daemon; }
+int app_cur_exe(char* out, int cap) {
+    app_proc_t* p = cur();
+    kstrlcpy(out, p ? p->exe : "", (size_t)cap);
+    return p != NULL;
+}
 
 /* ── memory ────────────────────────────────────────────────────────── */
 
@@ -3604,6 +3616,7 @@ static int a_set_wallpaper(const char* path, int mode, char* err, int ecap) {
     char e[96];
     if (!err || ecap <= 0) { err = e; ecap = sizeof(e); }
     if (!path) return -1;
+    if (!at_desktop(cur())) { ksnprintf(err, (uint32_t)ecap, "somebody else is at the desktop"); return -1; }
     if (mode < 0 || mode >= IMAGE_MODE_COUNT) mode = IMAGE_FILL;
     char abs[FS_PATH_LEN];
     int idx = fs_find_file(path);
@@ -4164,7 +4177,7 @@ static int a_repo_add_source(const char* url, const char* key_hex, int trusted, 
     if (!msg || mcap <= 0) { msg = m; mcap = sizeof(m); }
     if (!url) return -1;
     if (key_hex && !key_hex[0]) key_hex = NULL;
-    if (!key_hex && !trusted && strncmp(url, "file://", 7)) {
+    if (!key_hex && !trusted && strncmp(url, "file://", 7) && strcmp(url, "official")) {
         kstrlcpy(msg, "give the server's key, or choose to trust it without one", (size_t)mcap);
         return -1;
     }
@@ -4916,8 +4929,37 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
     return -22;
 }
 
-/* a wrong password costs a second (guessing) */
-static void auth_failed(void) { task_sleep_ms(1000); }
+/* A wrong password costs a second, and whoever asks has one try at a time for
+ * each user: many programs at once guess no faster than one. (By asker and
+ * user: nobody can keep somebody else from their own password.) */
+static int pw_try(uint32_t asker, const char* name, const char* secret) {
+    static struct { uint32_t asker, uid, free_at; } turn[16];
+    static spinlock_t lock = SPINLOCK_INIT;
+    if (!secret) { task_sleep_ms(1000); return 0; }
+    const user_t* u = user_by_name(name);
+    uint32_t uid = u ? u->uid : ~0u, now = timer_ms(), at = now;
+    int k = -1, old = 0;
+    uintptr_t f = spin_lock_irq(&lock);
+    for (int i = 0; i < 16; i++) {
+        if (turn[i].free_at && turn[i].asker == asker && turn[i].uid == uid) k = i;
+        if ((int32_t)(turn[i].free_at - turn[old].free_at) < 0) old = i;
+    }
+    if (k < 0) { k = old; turn[k].asker = asker; turn[k].uid = uid; turn[k].free_at = now; }
+    if ((int32_t)(turn[k].free_at - now) > 0) at = turn[k].free_at;
+    int full = at - now > 10000;                        /* (ten in the queue already: not even looked at) */
+    if (!full) turn[k].free_at = (at + 1000) | 1;
+    spin_unlock_irq(&lock, f);
+    if (full) { task_sleep_ms(1000); return 0; }
+    if (at != now) task_sleep_ms(at - now);
+    if (passwd_check(name, secret)) {
+        f = spin_lock_irq(&lock);                       /* (right: the next one need not wait) */
+        if (turn[k].asker == asker && turn[k].uid == uid && turn[k].free_at == ((at + 1000) | 1)) turn[k].free_at = at | 1;
+        spin_unlock_irq(&lock, f);
+        return 1;
+    }
+    task_sleep_ms(1000);
+    return 0;
+}
 
 static int a_auth(int op, const char* user, const char* secret, const char* cmd) {
     app_proc_t* p = cur();
@@ -4938,12 +4980,25 @@ static int a_auth(int op, const char* user, const char* secret, const char* cmd)
         int silent = elevate_silent(who, target, session, cmd);
         if (op == BANANA_AUTH_DOAS_CHECK) return silent ? 0 : 1;
         if (!silent) {
-            if (!secret || !passwd_check(myname, secret)) { auth_failed(); return -13; }
+            if (!pw_try(p->ruid, myname, secret)) return -13;
             int np, persist;
             elevate_permitted(who, target, cmd, &np, &persist);
             if (persist) elevate_remember(who, session);
         }
         klog("doas: %s -> %s (%s)\n", myname, t->name, cmd ? cmd : "");
+#ifdef __x86_64__
+        /* (a rule for one command: that command becomes target when it starts, not whoever asked) */
+        doas_once_t* once = (doas_once_t*)kzalloc(sizeof(doas_once_t));
+        if (!once) return -12;
+        if (elevate_only(who, target, cmd, &once->only)) {
+            once->uid = target;
+            kstrlcpy(once->by, myname, sizeof(once->by));
+            kfree(p->once);
+            p->once = once;
+            return 0;
+        }
+        kfree(once);
+#endif
         creds_become(p, target);
         return 0;
     }
@@ -4951,7 +5006,7 @@ static int a_auth(int op, const char* user, const char* secret, const char* cmd)
         if (!t) return -2;
         if (me != 0) {
             if (passwd_locked(t->name)) return -1;
-            if (passwd_is_set(t->name) && (!secret || !passwd_check(t->name, secret))) { auth_failed(); return -13; }
+            if (passwd_is_set(t->name) && !pw_try(p->ruid, t->name, secret)) return -13;
         }
         klog("su: %s -> %s\n", myname, t->name);
         creds_become(p, t->uid);
@@ -4963,15 +5018,13 @@ static int a_auth(int op, const char* user, const char* secret, const char* cmd)
         const user_t* u = user ? t : user_by_uid(p->ruid);
         if (!u) return 0;
         if (u->uid != p->ruid && me != 0) return -1;
-        int ok = secret && passwd_check(u->name, secret);
-        if (!ok) auth_failed();
-        return ok;
+        return pw_try(p->ruid, u->name, secret);
     }
     case BANANA_AUTH_PASSWD: {
         const user_t* u = user ? t : user_by_uid(p->ruid);
         if (!u) return -2;
         if (u->uid != p->ruid && me != 0) return -1;
-        if (me != 0 && passwd_is_set(u->name) && (!cmd || !passwd_check(u->name, cmd))) { auth_failed(); return -13; }
+        if (me != 0 && passwd_is_set(u->name) && !pw_try(p->ruid, u->name, cmd)) return -13;
         if (secret && secret[0] && strlen(secret) < PASSWD_MIN) return -22;
         int r = secret && secret[0] ? passwd_set(u->name, secret) : passwd_clear(u->name);
         return r == 0 ? 0 : -1;
@@ -6369,7 +6422,7 @@ static int rw_anywhere(const kfile_t* f, int wr, int sock) {
     if (f->type == KF_PIPE) return 1;
     if (f->type == KF_SOCK) return sock && f->sock;
     if (f->type == KF_MEM) return !wr;
-    return f->type == KF_DEV && f->dev != KF_DEV_RANDOM;     /* (random: its pool is the boot core's) */
+    return f->type == KF_DEV && f->dev < KF_DEV_RANDOM;      /* (random: its pool is the boot core's; a drive waits) */
 }
 
 /* sock: send() or recv(), now: with MSG_DONTWAIT */
@@ -7779,6 +7832,40 @@ static void prog_close(prog_t* s) {
     fs_unhold(s->fi);
 }
 
+#ifdef __x86_64__
+/* The environment of a command that a doas.conf rule lets somebody run with
+ * rights that are not theirs: the target's own, and only what cannot change what the
+ * command does (no LD_PRELOAD, no BASH_ENV, no PATH of theirs) */
+static char** once_env(const doas_once_t* o, char** env, int envc) {
+    static const char* const KEEP[] = { "TERM", "COLORTERM", "LANG", "DISPLAY", "TZ", "COLUMNS", "LINES" };
+    const user_t* u = user_by_uid(o->uid);
+    enum { ROOM = 2048, MOST = 16 };
+    char** v = (char**)kzalloc(MOST * sizeof(char*) + ROOM);
+    if (!v || !u) { kfree(v); return NULL; }
+    char* s = (char*)(v + MOST);
+    size_t at = 0;
+    int n = 0;
+#define PUT(...) do { v[n++] = s + at; at += (size_t)ksnprintf(s + at, (uint32_t)(ROOM - at), __VA_ARGS__) + 1; } while (0)
+    PUT("PATH=/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin");
+    PUT("HOME=%s", u->home);
+    PUT("USER=%s", u->name);
+    PUT("LOGNAME=%s", u->name);
+    PUT("SHELL=/bin/bash");
+    PUT("DOAS_USER=%s", o->by);
+    for (int i = 0; i < envc; i++)
+        for (unsigned k = 0; k < sizeof(KEEP) / sizeof(KEEP[0]); k++) {
+            size_t l = strlen(KEEP[k]);
+            if (strncmp(env[i], KEEP[k], l) || env[i][l] != '=' || n >= MOST - 1) continue;
+            const char* c = env[i] + l + 1;
+            while ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || (*c && strchr("_.:@-", *c))) c++;
+            if (*c || c - env[i] > 64) continue;            /* (a path, or odd) */
+            PUT("%s", env[i]);
+        }
+#undef PUT
+    return v;
+}
+#endif
+
 static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
 #ifdef __x86_64__
     app_proc_t* p = cur();
@@ -7790,6 +7877,30 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     if (!rc) rc = copy_strv(envp, -1, &kenv, &envc);
     char file[FS_PATH_LEN];
     kstrlcpy(file, path, sizeof(file));
+    if (!rc && p->once) {                               /* (doas, a rule for one command: that one, or nothing) */
+        if (fs_find_file(file) < 0) rc = -2;            /* (execvp looks on in the next folder) */
+        else if (strlen(path) >= sizeof(file) || !argc || !elevate_only_fits(&p->once->only, file, argc, kargv)) rc = -13;
+        else {
+            char** e = once_env(p->once, kenv, envc);
+            const char* base = strrchr(file, '/') + 1;      /* (its name is its own: some programs are several, by it) */
+            size_t bytes = strlen(base) + 1;
+            for (int i = 1; i < argc; i++) bytes += strlen(kargv[i]) + 1;
+            char** v = e ? (char**)kmalloc((size_t)(argc + 1) * sizeof(char*) + bytes) : NULL;
+            if (!v) { kfree(e); rc = -12; }
+            else {
+                char* s = (char*)(v + argc + 1);
+                for (int i = 0; i < argc; i++) {
+                    size_t l = strlen(i ? kargv[i] : base) + 1;
+                    memcpy(s, i ? kargv[i] : base, l);
+                    v[i] = s;
+                    s += l;
+                }
+                v[argc] = NULL;
+                kfree(kargv); kfree(kenv);
+                kargv = v; kenv = e;
+            }
+        }
+    }
     /* #!: the interpreter runs, given the script (up to 4 levels) */
     for (int depth = 0; !rc; depth++) {
         int fi = fs_find_file(file);
@@ -7890,6 +8001,11 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     name_of(p->name, sizeof(p->name), argc ? kargv[0] : file);
     exe_path(prog.fi, p->exe, sizeof(p->exe));
     kfree(kargv);
+    if (p->once) {                                      /* (nothing of the program that asked runs any more) */
+        creds_become(p, p->once->uid);
+        kfree(p->once);
+        p->once = NULL;
+    }
     p->old_us = old.us;
     p->old_mem = old.mem;
     p->exec_next = 1;
@@ -8146,6 +8262,54 @@ static long ptm_write(app_proc_t* p, kfile_t* f, const void* buf, unsigned long 
     return (long)done;
 }
 
+/* the system's disk (IDE / SATA): no block device of its own */
+static int disk_dev_system(ata_disk_t* d) { return fsdisk_is_installed() && fsdisk_find_installed(d) && !disk_blockdev(d); }
+
+/* /dev/NAME, a whole drive as lsblk names it: read only - who writes there
+ * goes through diskmgr, dd's target would be the end of somebody's files */
+static int disk_dev_open(app_proc_t* p, const char* name, int flags) {
+    int n = -1;
+    ata_disk_t sys;
+    for (int i = 0; i < BLOCKDEV_MAX && n < 0; i++) {
+        blockdev_t* bd = blockdev_get(i);
+        if (bd && bd->present && !strcmp(bd->name, name)) n = i;
+    }
+    if (n < 0 && !strcmp(name, "system") && disk_dev_system(&sys)) n = BLOCKDEV_MAX;
+    if (n < 0) return -2;
+    if (p->cred.uid) return -13;
+    if (flags & (BANANA_O_WRITE | BANANA_O_TRUNC | BANANA_O_APPEND)) return -30;
+    kfile_t* f = kfile_new(KF_DEV, KF_READ);
+    if (!f) return -12;
+    f->dev = KF_DEV_DISK + n;
+    f->pos = 0;
+    return fd_install(p, f, 0, 0);
+}
+
+static long disk_dev_read(kfile_t* f, void* buf, unsigned long len) {
+    enum { PIECE = 64 * 1024 };
+    int n = f->dev - KF_DEV_DISK;
+    blockdev_t* bd = n < BLOCKDEV_MAX ? blockdev_get(n) : NULL;
+    ata_disk_t sys;
+    if (n < BLOCKDEV_MAX ? !bd || !bd->present : !disk_dev_system(&sys)) return -5;     /* (pulled out) */
+    uint32_t ss = bd ? bd->sector_size : 512, all = bd ? bd->sectors : sys.sectors;
+    if (!ss || ss > PIECE || len % ss) return -22;
+    uint8_t* b = (uint8_t*)kmalloc(PIECE);
+    if (!b) return -12;
+    unsigned long at = 0;
+    while (at < len && f->pos < all) {
+        uint32_t c = (uint32_t)((len - at < PIECE ? len - at : PIECE) / ss);
+        if (c > all - f->pos) c = all - f->pos;
+        if (bd && !bd->present) break;
+        if (bd ? bd->read(bd, f->pos, c, b) : disk_read(&sys, f->pos, c, b)) { if (!at) { kfree(b); return -5; } break; }
+        user_copy((uint8_t*)buf + at, b, c * ss);
+        f->pos += c;
+        at += c * ss;
+        breathe(cur(), 0);
+    }
+    kfree(b);
+    return (long)at;
+}
+
 static long dev_read(kfile_t* f, void* buf, unsigned long len) {
     switch (f->dev) {
     case KF_DEV_NULL: return 0;
@@ -8167,10 +8331,11 @@ static long dev_read(kfile_t* f, void* buf, unsigned long len) {
         }
         return (long)len;
     }
-    return -5;
+    return f->dev >= KF_DEV_DISK ? disk_dev_read(f, buf, len) : -5;
 }
 
 static long dev_write(kfile_t* f, unsigned long len) {
+    if (f->dev >= KF_DEV_DISK) return -9;
     return f->dev == KF_DEV_FULL ? -28 : (long)len;       /* (/dev/full: ENOSPC) */
 }
 
@@ -8330,7 +8495,7 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         kfile_t* f = fd_ref(p, fd);                      /* (the reference the new descriptor keeps) */
         return f ? fd_install(p, f, 0, 0) : -9;
     }
-    return -2;
+    return disk_dev_open(p, n, flags);
 }
 
 /* ioctl on a terminal (Linux's request numbers; termios: the SDK's struct) */
@@ -9173,6 +9338,8 @@ static void teardown(app_proc_t* p) {
     p->old_us = NULL;
     kfree(p->fork_frame);
     p->fork_frame = NULL;
+    kfree(p->once);
+    p->once = NULL;
 #endif
 }
 
@@ -9882,6 +10049,37 @@ static int load_elf_at(app_proc_t* p, prog_t* s, uintptr_t at, char* err, int ec
     return rc;
 }
 
+/* The next piece of p goes to another place each time, at most a TiB into the
+ * mmap region (the garbage collectors that reserve terabytes find them after
+ * it): who finds a hole in a program does not know where its code, its
+ * libraries and its stack are. `noaslr` on the kernel's command line: always
+ * the same places. */
+int app_aslr(void) {
+    static int on = -1;
+    if (on < 0) on = strstr(sysinfo_get()->cmdline, "noaslr") == NULL;
+    return on;
+}
+static void any_place(app_proc_t* p, uint64_t align) {
+    if (!app_aslr()) return;
+    uint64_t at = (uint64_t)(random_u32() & 0x0FFFFFFFu) << 12;
+    if (align > 4096 && align <= (1ull << 30) && !(align & (align - 1))) at &= ~(align - 1);
+    uvm_first(p->us, UVM_BASE + at);
+}
+
+/* the largest alignment its segments ask for */
+static uint64_t elf_align(const uint8_t* f, uint32_t size) {
+    ehdr_t eh;
+    uint64_t most = 4096;
+    if (size < sizeof(eh)) return most;
+    memcpy(&eh, f, sizeof(eh));
+    for (unsigned i = 0; i < eh.phnum && eh.phoff + (uint64_t)(i + 1) * sizeof(phdr_t) <= size; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == PT_LOAD && ph.align > most) most = ph.align;
+    }
+    return most;
+}
+
 /* 64-bit: program s, into p's (new, empty) space - everything
  * its code can point at is in its mmap region, so a fork shares all of it
  * copy-on-write: the image (relocated for where it runs: load_elf_at), its
@@ -9901,6 +10099,8 @@ static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** 
         return -8;
     }
     uint64_t span = elf_span(f, size);
+    uint64_t align = elf_align(f, size);
+    any_place(p, align);
     uintptr_t at = span ? uvm_map(p->us, p->mem, 0, span, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0x1000;
     if (!at) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (!span) { kstrlcpy(err, "no loadable code", (size_t)ecap); return -8; }
@@ -9918,6 +10118,7 @@ static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** 
         banana_entry_t pe = p->entry;
         uintptr_t pb = p->base, pl = p->code_lo, ph = p->code_hi;
         uint64_t ispan = elf_span(in.f, in.size);
+        any_place(p, elf_align(in.f, in.size));
         uintptr_t iat = ispan ? uvm_map(p->us, p->mem, 0, ispan, UVM_READ | UVM_WRITE | UVM_EXEC, 0) : 0;
         int rc = !ispan ? -8 : !iat ? -12 : load_elf_at(p, &in, iat, err, ecap, 0);
         if (!ispan) ksnprintf(err, (size_t)ecap, "its dynamic linker %s is no program", interp);
@@ -9944,8 +10145,10 @@ static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** 
         p->at_phdr = va ? p->base + va : 0;
         p->at_phnum = eh2.phnum;
     }
+    any_place(p, 4096);
     p->stack = stack_map(p, p->stack_bytes, APP_GUARD);
     p->guard = p->stack ? p->stack - APP_GUARD : NULL;
+    any_place(p, 4096);                                 /* (argv, and all it maps from now on) */
     if (p->stack && paging_nx() && elf_exec_stack(f) &&
         uvm_protect(p->us, (uintptr_t)p->stack, p->stack_bytes, UVM_READ | UVM_WRITE | UVM_EXEC) != 0) {
         kstrlcpy(err, "out of memory", (size_t)ecap);

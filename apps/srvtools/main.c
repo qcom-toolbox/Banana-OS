@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../netconf/fwport.h"
 #include "upnp.h"
 
 #define RUN     "/run/init"
@@ -258,16 +259,9 @@ static int status(void) {
 
 /* the firewall is on and lets no one in on that port: said */
 static void walled(int port) {
-    char b[4096], n[16];
+    static char b[16384];
     read_file("/proc/net/firewall", b, sizeof(b));
-    if (strncmp(b, "Firewall: on", 12)) return;
-    char* l = strstr(b, "TCP:");
-    snprintf(n, sizeof(n), "%d", port);
-    if (l) {
-        l[strcspn(l, "\n")] = 0;
-        for (char* t = strtok(l + 4, " ,"); t; t = strtok(NULL, " ,")) if (!strcmp(t, n)) return;
-    }
-    printf("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
+    if (!fw_port_open(b, port)) printf("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
 }
 
 /* ── httpd expose ── */

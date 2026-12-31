@@ -364,31 +364,16 @@ static void cmd_ping(int argc, char** argv) {
 
 /* ── the firewall ─────────────────────────────────────────────── */
 
-static void fw_status(void) { show_net(netctl_firewall); }
-
 static void cmd_firewall(int argc, char** argv) {
-    const char* usage = "usage: firewall [on|off] | allow|deny tcp|udp PORT | ping on|off | log";
-    if (argc < 2) { fw_status(); return; }
-    const char* c = argv[1];
-    if (!strcmp(c, "on")) { fw_enable(1); fw_status(); return; }
-    if (!strcmp(c, "off")) { fw_enable(0); printf_line("Firewall off\n"); return; }
-    if (!strcmp(c, "ping") && argc >= 3) { fw_set_ping(!strcmp(argv[2], "on")); fw_status(); return; }
-    if (!strcmp(c, "log")) {
-        char lines[16][64];
-        int n = fw_log(lines, 16);
-        if (!n) printf_line("Nothing blocked yet.\n");
-        for (int i = 0; i < n; i++) printf_line("blocked: %s\n", lines[i]);
-        return;
-    }
-    if ((!strcmp(c, "allow") || !strcmp(c, "deny")) && argc >= 4) {
-        int proto = !strcmp(argv[2], "udp") ? FW_UDP : !strcmp(argv[2], "tcp") ? FW_TCP : 0;
-        uint32_t port = 0;
-        if (!proto || !k_parse_u32(argv[3], &port) || !port || port > 65535) { terminal_writeln(usage); return; }
-        if (fw_allow(proto, (uint16_t)port, c[0] == 'a') < 0) { err("firewall", "too many ports allowed"); return; }
-        fw_status();
-        return;
-    }
-    terminal_writeln(usage);
+    if (argc < 2 || (argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "log")))) { show_net(netctl_firewall); return; }
+    char o[200];
+    o[0] = 0;
+    for (int i = 1; i < argc; i++) { if (i > 1) kstrlcat(o, " ", sizeof(o)); kstrlcat(o, argv[i], sizeof(o)); }
+    int rc = fw_order(o);
+    if (rc == -22) terminal_writeln("usage: firewall [on|off|status|reload|reset] | ping on|off | default in|out allow|deny | delete N|RULE | [insert N] RULE\n"
+                                    "RULE: allow|deny|limit [in|out] [tcp|udp|ping] [PORT[-PORT]] [from|to ADDRESS[/BITS]] [app NAME]");
+    else if (rc) err("firewall", rc == -28 ? "there are too many rules" : rc == -2 ? "there is no such rule" : "done, but it could not be saved");
+    else show_net(netctl_firewall);
 }
 
 /* ── IPv6 ───────────────────────────────────────────────────────── */

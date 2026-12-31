@@ -12,6 +12,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "fwport.h"
+
+#define FW_USAGE "firewall [status|on|off|log|reload|reset] | ping on|off | default in|out allow|deny |\n" \
+                 "                [insert N] RULE | delete N|RULE\n" \
+                 "RULE: allow|deny|limit [in|out] [tcp|udp|ping] [PORT[-PORT]] [from|to ADDRESS[/BITS]] [app NAME]\n" \
+                 "  firewall allow tcp 22 from 192.168.1.0/24     let the local network in by SSH\n" \
+                 "  firewall limit tcp 22                         six tries in 30 seconds from one address\n" \
+                 "  firewall deny out app java                    keep a program off the network"
+
 static const char* me;
 static int g_argc;
 static char** g_argv;
@@ -48,7 +57,11 @@ static int order(const char* name, const char* fmt, ...) {
     close(fd);
     if (r == n) return 0;
     if (r < 0 && e == ENODEV) return fail("no such network card");
-    if (r < 0 && e == ENOSPC) return fail("too many ports allowed");
+    if (!strcmp(name, "firewall") && r < 0) {
+        if (e == EINVAL) { fprintf(stderr, "usage: %s\n", FW_USAGE); return 1; }
+        return fail(e == ENOSPC ? "there are too many rules" : e == ENOENT ? "there is no such rule" :
+                    e == EIO ? "done, but it could not be saved: it lasts until the computer restarts" : strerror(e));
+    }
     if (r < 0 && e == EBUSY) return fail("disconnect before scanning, or wait for the current operation");
     if (r < 0 && e == EAGAIN) return fail("join could not start; scan first and select WPA2-CCMP or an explicitly open network");
     return fail(r < 0 && e != EINVAL ? strerror(e) : "the system refused these settings");
@@ -216,23 +229,30 @@ static int ipv6(int argc, char** argv, int toggle) {
 
 /* ── firewall ── */
 
+/* (what an order means is the kernel's to say: net/firewall.c) */
 static int firewall(int argc, char** argv) {
-    const char* u = "firewall [on|off] | allow|deny tcp|udp PORT | ping on|off | log";
     const char* c = argc > 1 ? argv[1] : "status";
-    int log = !strcmp(c, "log") && argc == 2, bad = 0;
-    if ((!strcmp(c, "on") || !strcmp(c, "off")) && argc == 2) bad = order("firewall", "%s", c);
-    else if (!strcmp(c, "ping") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) bad = order("firewall", "ping %s", argv[2]);
-    else if ((!strcmp(c, "allow") || !strcmp(c, "deny")) && argc == 4 && (!strcmp(argv[2], "tcp") || !strcmp(argv[2], "udp"))) {
-        char* end;
-        long port = strtol(argv[3], &end, 10);
-        if (*end || port < 1 || port > 65535) return usage(u);
-        bad = order("firewall", "%s %s %ld", c, argv[2], port);
-    } else if (!log && (strcmp(c, "status") || argc > 2)) return usage(u);
-    if (bad || load("firewall")) return 1;
-    int n = 0;
+    int log = !strcmp(c, "log") && argc == 2;
+    if (!strcmp(c, "help") || !strcmp(c, "-h") || !strcmp(c, "--help")) { puts("usage: " FW_USAGE); return 0; }
+    if (!log && !(argc < 2 || (argc == 2 && !strcmp(c, "status")))) {
+        char o[200] = "";
+        size_t n = 0;
+        for (int i = 1; i < argc; i++) {
+            n += (size_t)snprintf(o + n, sizeof(o) - n, i > 1 ? " %s" : "%s", argv[i]);
+            if (n >= sizeof(o)) return fail("too long");
+        }
+        const char* ssh = getenv("SSH_CONNECTION");         /* (its last word: the port here) */
+        if (order("firewall", "%s", o)) return 1;
+        if (ssh && (ssh = strrchr(ssh, ' ')) && !load("firewall") && !fw_port_open(g_text, atoi(ssh + 1)))
+            printf("note: this SSH session goes on, but no new one can come in - `firewall allow tcp %d` lets them\n", atoi(ssh + 1));
+    }
+    if (load("firewall")) return 1;
+    int n = 0, more = 0;
     for (char* l = g_text; *l;) {
         size_t k = strcspn(l, "\n");
-        if ((strncmp(l, "blocked: ", 9) == 0) == log) { printf("%.*s\n", (int)k, l); n++; }
+        int blocked = !strncmp(l, "blocked: ", 9);
+        if (blocked && !log && more++ >= 5) { puts("(more: firewall log)"); break; }
+        if (blocked || !log) { printf("%.*s\n", (int)k, l); n++; }
         l += k + (l[k] != 0);
     }
     if (!n) puts("Nothing blocked yet.");

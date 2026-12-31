@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "kport.h"
 #include "sx.h"
+#include "timer.h"
 #include "kstring.h"
 #include "wallpaper.h"
 #include "wallpaper_gallery.h"
@@ -252,7 +253,7 @@ static int  g_elev_pw, g_elev_min, g_home_redir;
 static char g_host[64], g_build[24], g_commit[24];
 static sysinfo_t g_si;
 static int  g_sleep_ok, g_has_gpu;
-static uint32_t g_heap_u, g_heap_t, g_fs[4], g_disk_used, g_disk_cap;
+static uint32_t g_heap_u, g_heap_t, g_heap_c, g_fs[4], g_disk_used, g_disk_cap;
 static gpu_t g_gpu;
 static char g_gpu_driver[24];
 
@@ -447,7 +448,7 @@ static void parse(void) {
         sscanf(l, "%d %u %d", &g_si.uefi, &g_si.mem_kb, &g_sleep_ok);
         tabf(l, 1, g_si.cpu_brand, sizeof(g_si.cpu_brand));
     }
-    if ((l = find("heap", 0))) sscanf(l, "%u %u", &g_heap_u, &g_heap_t);
+    if ((l = find("heap", 0))) sscanf(l, "%u %u %u", &g_heap_u, &g_heap_t, &g_heap_c);
     if ((l = find("fsuse", 0))) sscanf(l, "%u %u %u %u", &g_fs[0], &g_fs[1], &g_fs[2], &g_fs[3]);
     g_has_gpu = 0;
     if ((l = find("gpu", 0))) {
@@ -705,6 +706,30 @@ int  netconf_set_priority(int priority) {
 const char* dhcp_state_str(void) { return g_dhcp_state; }
 int  fw_enabled(void) { return g_fw; }
 void fw_enable(int on) { sx_cmd(NULL, 0, "sysadm net firewall %s", on ? "on" : "off"); }
+static uint32_t g_fw_read;
+const sx_fw_t* sx_firewall(void) {
+    static sx_fw_t f;
+    if (g_fw_read && timer_ms() - g_fw_read < 1000) return &f;
+    g_fw_read = timer_ms() | 1;
+    memset(&f, 0, sizeof(f));
+    FILE* in = fopen("/proc/net/firewall", "r");
+    char l[256];
+    while (in && fgets(l, sizeof(l), in)) {
+        l[strcspn(l, "\n")] = 0;
+        char* t;
+        if (!strncmp(l, "Firewall: on", 12)) f.on = 1;
+        else if (!strcmp(l, "  ping from outside: answered")) f.ping = 1;
+        else if (!strncmp(l, "  rule ", 7) && (t = strstr(l, ": ")) && f.nrules < 64) snprintf(f.rule[f.nrules++], sizeof(f.rule[0]), "%s", t + 2);
+        else if (!strncmp(l, "blocked: ", 9) && f.nlog < 6) snprintf(f.log[f.nlog++], sizeof(f.log[0]), "%s", l + 9);
+    }
+    if (in) fclose(in);
+    return &f;
+}
+int sx_fw_order(char* msg, int cap, const char* order) {
+    int rc = sx_cmd(msg, cap, "sysadm net firewall %s", order);
+    g_fw_read = 0;
+    return rc;
+}
 int  ipv6_enabled(void) { return g_ipv6; }
 void ipv6_enable(int on) { sx_cmd(NULL, 0, "sysadm net ipv6 %s", on ? "on" : "off"); }
 /* the manual address: 1 if it is kept for the next boots, -1 if refused (msg) */
@@ -852,6 +877,7 @@ const sysinfo_t* sysinfo_get(void) { return &g_si; }
 int  sysinfo_live_boot(void) { return g_live; }
 uint32_t kheap_used_bytes(void) { return g_heap_u; }
 uint32_t kheap_total_bytes(void) { return g_heap_t; }
+uint32_t fs_evictable_bytes(void) { return g_heap_c; }
 uint32_t fs_used_files(void) { return g_fs[0]; }
 uint32_t fs_max_files(void) { return g_fs[1]; }
 uint32_t fs_used_dirs(void) { return g_fs[2]; }
@@ -924,6 +950,16 @@ int sx_net_up(sx_net_up_t* s) {
     return s->running;
 }
 
+/* repod copies the system's apps to the disk (apps/repod/image.c): how far,
+ * in MB; 0: it does not */
+int sx_copying(int* done, int* all) {
+    char b[32];
+    int fd = open("/var/lib/pkg/copying", O_RDONLY);
+    ssize_t n = fd < 0 ? 0 : read(fd, b, sizeof(b) - 1);
+    if (fd >= 0) close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return sscanf(b, "%d %d", done, all) == 2;
+}
 int sx_update_daily(void) {
     char b[400];
     int fd = open("/etc/update.conf", O_RDONLY);

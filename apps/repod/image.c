@@ -5,8 +5,10 @@
  * copied beside (/apps/.NAME.img), read back from the disk, and only then
  * in the link's place - in one step, so nothing that starts meanwhile
  * misses a program or /lib/libc.so. The copying is a process of its own at
- * the lowest priority: `repod --copy`, below. An app there is no room for
- * stays a link: it runs from the image. */
+ * the lowest priority, no faster than RATE nor more than half of the time:
+ * `repod --copy`, below;
+ * Settings > System update says how far it is (COPYING). An app there is no
+ * room for stays a link: it runs from the image. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +32,10 @@
 #define SELF        PKG_DIR "/repod/app-x86_64"
 #define START_AFTER 45                    /* s: the start and the login's first things are over */
 #define CHECK_AFTER 15                    /* s more, when there was nothing to copy */
+#define CHECK_EVERY (7 * 86400)           /* s: all of them read back that often */
+#define CHECKED     "/var/lib/pkg/checked"    /* (its time: when that was) */
+#define COPYING     "/var/lib/pkg/copying"    /* "DONE ALL", in MB, while they are copied */
+#define RATE        (10u << 20)           /* bytes a second at most, while nobody waits for it */
 #define BATCH_APPS  16
 #define BATCH_KB    (128u << 10)
 /* room left on the disk: by a big app at least this, or an eighth of it */
@@ -59,6 +65,7 @@ static void hurry(int sig) { (void)sig; g_gently = 0; }
 
 /* a file read to its end, its CRC-32C; out: written there as well. 0, or -1 */
 static int through(int in, int out, uint8_t* b, uint32_t size, uint32_t* crc) {
+    static double due, woke;                  /* (when what was moved so far should have been, at RATE) */
     uint32_t got = 0;
     *crc = 0;
     for (ssize_t n; (n = read(in, b, PIECE)) != 0;) {
@@ -66,7 +73,14 @@ static int through(int in, int out, uint8_t* b, uint32_t size, uint32_t* crc) {
         *crc = crc32c(*crc, b, (uint32_t)n);
         got += (uint32_t)n;
         if (out >= 0 && write_all(out, b, (uint32_t)n) != 0) return -1;
-        if (g_gently) usleep(1000);
+        if (!g_gently) continue;
+        /* (and half of the time at most: a slow computer keeps the rest) */
+        double now = secs(), rest;
+        due = (due > now ? due : now) + (double)n / RATE;
+        rest = now - woke < 0.1 ? now - woke : 0.1;
+        if (due - now > rest) rest = due - now;
+        if (rest > 0.001) usleep((useconds_t)(rest * 1e6));
+        woke = secs();
     }
     if (got != size) { errno = EIO; return -1; }
     return 0;
@@ -205,8 +219,9 @@ static int copy_main(int argc, char** argv) {
 }
 
 /* `repod --check`: the programs and libraries of the image's apps that are
- * on the disk; "no NAME FILE" for each app with one that is not right */
-static int check_main(void) {
+ * on the disk; "no NAME FILE" for each app with one that is not right.
+ * `repod --check look`: only that they are there, and whole by their size */
+static int check_main(int look) {
     int n;
     tree_t* t = trees_now(&n);
     uint8_t* b = malloc(PIECE);
@@ -224,6 +239,7 @@ static int check_main(void) {
             if (name[0] == '/') put(p, "%s", name);
             else put(p, PKG_DIR "/%s/%s", t[i].name, name);
             int code = !strncmp(base, "app-", 4) || !strncmp(base, "driver-", 7) || (bl > 3 && !strcmp(base + bl - 3, ".so")) || strstr(base, ".so.");
+            if (look) { bad = code && (stat(AT(p), &st) != 0 || (uint32_t)st.st_size != size); continue; }
             int fd = open(AT(p), O_RDONLY | O_CLOEXEC);
             bad = fd < 0 || fstat(fd, &st) != 0 || (uint32_t)st.st_size != size || (code && (through(fd, -1, b, size, &got) != 0 || got != crc));
             if (fd >= 0) close(fd);
@@ -243,7 +259,7 @@ int image_main(int argc, char** argv) {
     signal(SIGUSR1, hurry);                   /* (repod: somebody waits now) */
     g_gently = check || (argc > 1 && argv[1][0] == '1');
     if (g_gently) setpriority(PRIO_PROCESS, 0, 19);
-    return check ? check_main() : copy_main(argc - 2, argv + 2);
+    return check ? check_main(argc > 1 && !strcmp(argv[1], "look")) : copy_main(argc - 2, argv + 2);
 }
 
 /* ── repod's side ──────────────────────────────────────────────────── */
@@ -323,6 +339,17 @@ static uint64_t disk(uint64_t* all) {
     return (uint64_t)v.f_bavail * v.f_frsize / 1024;
 }
 
+/* how far the copying is, for Settings (all 0: it is over) */
+static void tell(uint32_t kb, uint32_t all) {
+    char s[32];
+    int n = snprintf(s, sizeof(s), "%u %u\n", kb >> 10, all >> 10);
+    if (!all) { unlink(AT(COPYING)); return; }
+    int fd = open(AT(COPYING), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, s, (size_t)n) != n) unlink(AT(COPYING));
+    close(fd);
+}
+
 /* those of the image's apps that are links to it, copied (only: this one):
  * how many. gently: in the background */
 static int copy_in(const char* only, int gently) {
@@ -334,6 +361,8 @@ static int copy_in(const char* only, int gently) {
     pthread_mutex_lock(&g_copying);
 pass:
     if (!only) __atomic_store_n(&g_all, 1, __ATOMIC_SEQ_CST);
+    uint32_t todo = c.kb;
+    for (int i = 0; i < n && !only; i++) if (tree_linked(t[i].name)) todo += t[i].kb;
     for (int i = 0; i < n;) {
         char* argv[BATCH_APPS + 4] = { "repod", "--copy", gently ? "1" : "0" };
         int k = 0;
@@ -350,11 +379,13 @@ pass:
             kb += t[i].kb;
         }
         if (!k) break;
+        if (!only) tell(c.kb, todo);
         if (run(argv, copied, &c) != 0) { sys_log("the apps could not be copied from the image"); break; }
     }
     if (!only) {
         __atomic_store_n(&g_all, 0, __ATOMIC_SEQ_CST);
         if (__atomic_exchange_n(&g_more, 0, __ATOMIC_SEQ_CST)) goto pass;
+        tell(0, 0);
     }
     pthread_mutex_unlock(&g_copying);
     done = c.copied;
@@ -402,19 +433,35 @@ static void damaged(void* ctx, int ok, const char* name, const char* more) {
     if (image_install(name, msg, sizeof(msg)) != 0) sys_log("%s: %s", name, msg);
 }
 
+/* all the image's apps were just read back: 1 to say so, 0 to ask if that is
+ * still so (not after CHECK_EVERY, nor with a clock that went back) */
+static int fresh(int now) {
+    struct stat st;
+    if (now) {
+        int fd = open(AT(CHECKED), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) { futimens(fd, NULL); close(fd); }
+        return 1;
+    }
+    double age = stat(AT(CHECKED), &st) == 0 ? difftime(time(NULL), st.st_mtime) : -1;
+    return age >= 0 && age < CHECK_EVERY;
+}
+
 static void* later(void* arg) {
     (void)arg;
     int bad = 0;
+    tell(0, 0);                                   /* (cut short last time) */
     sleep(START_AFTER);
     pthread_mutex_lock(&g_copying);
     sweep();
     pthread_mutex_unlock(&g_copying);
-    if (copy_in(NULL, 1)) return NULL;            /* (read back already) */
+    if (copy_in(NULL, 1)) { fresh(1); return NULL; }    /* (read back already) */
+    int look = fresh(0);                          /* (nothing is read of them, but the weekly time) */
     sleep(CHECK_AFTER);
     double t0 = secs();
-    char* argv[] = { "repod", "--check", NULL };
+    char* argv[] = { "repod", "--check", look ? "look" : NULL, NULL };
     run(argv, damaged, &bad);
-    sys_log("the system's apps checked in the background - %d damaged (%.0f s)", bad, secs() - t0);
+    if (!look || bad) sys_log("the system's apps %s in the background - %d damaged (%.0f s)", look ? "looked at" : "checked", bad, secs() - t0);
+    if (!look) fresh(1);
     if (bad) sys_notify("An app's files were damaged on the disk: they were put back.");
     return NULL;
 }

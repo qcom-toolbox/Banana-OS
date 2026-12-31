@@ -163,7 +163,7 @@ static void cmd_sshd(int argc, char** argv) {
         if (!users_any_password()) terminal_writeln("      nobody has a password yet: `passwd`");
     } else if (strcmp(sub, "start") == 0 || strcmp(sub, "enable") == 0) {
         if (sshd_start(port, e, sizeof(e)) != 0) { fail("sshd", e); return; }
-        if (fw_enabled() && !fw_allowed(FW_TCP, (uint16_t)port)) say("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
+        if (!fw_tcp_open((uint16_t)port)) say("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
         if (strcmp(sub, "enable") == 0) boot_setting("sshd", 1, port);
         sshd_print_status();
     } else if (strcmp(sub, "stop") == 0 || strcmp(sub, "disable") == 0) {
@@ -193,7 +193,7 @@ static void cmd_rdpd(int argc, char** argv) {
         terminal_writeln("rdpd: starting (the first start generates an RSA key - a moment)...");
         terminal_flush();
         if (rdpd_start(port, e, sizeof(e)) != 0) { fail("rdpd", e); return; }
-        if (fw_enabled() && !fw_allowed(FW_TCP, (uint16_t)port)) say("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
+        if (!fw_tcp_open((uint16_t)port)) say("note: the firewall keeps port %d closed - `firewall allow tcp %d` opens it\n", port, port);
         if (strcmp(sub, "enable") == 0) boot_setting("rdpd", 1, port);
         rdpd_print_status();
     } else if (strcmp(sub, "stop") == 0 || strcmp(sub, "disable") == 0) {
@@ -391,5 +391,6 @@ void services_boot(void) {
 /* Settings > Startup: the desktop instead of the text console (after the login) */
 int services_desktop_at_boot(void) {
     char d[8];
+    if (strstr(sysinfo_get()->cmdline, " hwtest")) return 0;       /* (its questions are on the console: apps/hwtest) */
     return cfg_get(CFG_SERVICES, "desktop", d, sizeof(d)) && strcmp(d, "yes") == 0;
 }

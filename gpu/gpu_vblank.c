@@ -16,16 +16,16 @@ int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*frame_count)(void)) {
     /* most of the frame asleep: the counter stepped at c->at_ns, and steps
      * every period_ns since (when that was seen, not guessed) */
     if ((fl & 0x200) && c->known && c->period_ns) {
-        uint64_t now = timer_counter();
+        uint64_t now = timer_counter_near();
         uint64_t next = c->at_ns + c->period_ns * ((now - c->at_ns) / c->period_ns + 1);
         uint64_t left = next - now;
         if (left > 3500000u && left < 60000000u) task_sleep_ms((uint32_t)((left - 2500000u) / 1000000u));
     }
     /* the last stretch spun, as before (bounded) */
-    uint64_t start = timer_counter();
+    uint64_t start = timer_counter_near();
     uint32_t spins = 0;
     while (frame_count() == f) {
-        if (!(++spins & 255) && timer_counter() - start >= 20000000u) break;
+        if (!(++spins & 255) && timer_counter_near() - start >= 20000000u) break;
         __asm__ volatile("pause");
     }
     uint32_t f2 = frame_count();
@@ -33,7 +33,7 @@ int gpu_vblank_wait(gpu_vblank_clock_t* c, uint32_t (*frame_count)(void)) {
     if (!timeout && spins) {
         /* the step was seen as it happened: the clock re-anchored, the period
          * learned (a step that came during the sleep says nothing precise) */
-        uint64_t t = timer_counter();
+        uint64_t t = timer_counter_near();
         uint32_t frames = f2 - c->frame;
         if (c->known && frames >= 1 && frames <= 8) {
             uint64_t p = (t - c->at_ns) / frames;

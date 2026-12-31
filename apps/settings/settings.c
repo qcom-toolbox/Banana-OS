@@ -91,8 +91,8 @@ void shell_power(int reboot);
 #define C_LINE   TC(0x2A313C)
 #define C_FIELD  TC(0x141920)
 
-enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_COUNT };
-static const char* const PAGE_NAMES[PG_COUNT] = { "Wallpaper", "Themes", "Fonts", "Screen", "Taskbar", "Sound", "Keyboard", "Language", "Mouse", "Network", "Date & time", "Startup", "Apps", "About", "Wi-Fi", "Power & USB-C", "System update", "Users" };
+enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_FIREWALL, PG_COUNT };
+static const char* const PAGE_NAMES[PG_COUNT] = { "Wallpaper", "Themes", "Fonts", "Screen", "Taskbar", "Sound", "Keyboard", "Language", "Mouse", "Network", "Date & time", "Startup", "Apps", "About", "Wi-Fi", "Power & USB-C", "System update", "Users", "Firewall" };
 /* what each page is for: the line under its title */
 static const char* const PAGE_DESC[PG_COUNT] = {
     "The picture behind your desktop - a preset, or one of your own",
@@ -104,7 +104,7 @@ static const char* const PAGE_DESC[PG_COUNT] = {
     "The layout your keys type in",
     "The language of the desktop",
     "Pointer speed and touchpad gestures",
-    "Wired network, address, firewall and IPv6",
+    "Wired network, address and IPv6",
     "Clock, date and time zone",
     "What starts with the system, servers and your password",
     "Installed apps: open, stop, update, remove",
@@ -113,6 +113,7 @@ static const char* const PAGE_DESC[PG_COUNT] = {
     "Battery, brightness, sleep and USB-C",
     "Check for and install a new Banana OS",
     "Accounts, administrators and passwords",
+    "Who may connect here, and which programs may go out",
 };
 
 /* the sidebar: groups of pages (a group: -1 then its name's index) */
@@ -124,7 +125,7 @@ static const struct { int group; int page; } NAV[] = {
     { GR_SYSTEM, -1 }, { GR_SYSTEM, PG_SCREEN }, { GR_SYSTEM, PG_SOUND }, { GR_SYSTEM, PG_POWER }, { GR_SYSTEM, PG_STARTUP },
     { GR_SYSTEM, PG_TIME }, { GR_SYSTEM, PG_LANGUAGE },
     { GR_DEVICES, -1 }, { GR_DEVICES, PG_KEYBOARD }, { GR_DEVICES, PG_MOUSE },
-    { GR_NETWORK, -1 }, { GR_NETWORK, PG_NETWORK }, { GR_NETWORK, PG_WIFI },
+    { GR_NETWORK, -1 }, { GR_NETWORK, PG_NETWORK }, { GR_NETWORK, PG_WIFI }, { GR_NETWORK, PG_FIREWALL },
     { GR_ACCOUNTS, -1 }, { GR_ACCOUNTS, PG_USERS }, { GR_ACCOUNTS, PG_APPS },
     { GR_COMPUTER, -1 }, { GR_COMPUTER, PG_UPDATE }, { GR_COMPUTER, PG_ABOUT },
 };
@@ -145,7 +146,7 @@ static const struct { int page; const char* words; } SEARCH_WORDS[] = {
     { PG_KEYBOARD, "keyboard layout azerty qwerty qwertz keys typing" },
     { PG_LANGUAGE, "language translation locale francais deutsch espanol" },
     { PG_MOUSE,    "mouse pointer cursor speed touchpad trackpad tap scroll natural" },
-    { PG_NETWORK,  "network ethernet ip address dhcp dns gateway subnet mask static firewall ipv6 internet" },
+    { PG_NETWORK,  "network ethernet ip address dhcp dns gateway subnet mask static ipv6 internet" },
     { PG_TIME,     "date time clock timezone zone ntp utc hour" },
     { PG_STARTUP,  "startup boot autostart ssh sshd httpd web server rdp remote password login autologin" },
     { PG_APPS,     "apps applications programs packages install uninstall update remove" },
@@ -154,6 +155,7 @@ static const struct { int page; const char* words; } SEARCH_WORDS[] = {
     { PG_POWER,    "power battery brightness backlight sleep suspend usb-c charging laptop" },
     { PG_UPDATE,   "update upgrade new version release download system" },
     { PG_USERS,    "users accounts administrator admin password doas su" },
+    { PG_FIREWALL, "firewall security port block allow ping connections rules" },
 };
 #define SEARCH_MAX 8
 static char g_q[32];                        /* what is being searched */
@@ -216,6 +218,7 @@ static void label(int x, int y, const char* s, uint32_t c) {
     gfx_draw_text(x, y, s, c, C_PANEL);
 }
 static int  ipf_key(char c);
+static int  fw_key(char c);
 
 static void save_setting(const char* key, const char* value) { (void)key; (void)value; }   /* (the commands save it) */
 
@@ -517,6 +520,7 @@ static void click_fonts(int mx, int my) {
 }
 
 static void apps_wheel(int dz);
+static int  g_fw_top, g_fw_focus;
 void settings_wheel(int mx, int my, int dz) {
     (void)mx; (void)my;
     if (!g_open) return;
@@ -526,6 +530,7 @@ void settings_wheel(int mx, int my, int dz) {
     }
     if (g_page == PG_FONTS) { g_font_top += dz; g_gen++; }
     if (g_page == PG_APPS) { apps_wheel(dz); g_gen++; }
+    if (g_page == PG_FIREWALL) { g_fw_top += dz; g_gen++; }
 }
 
 static void draw_sound(void) {
@@ -1251,6 +1256,7 @@ void settings_key(char c) {
     }
     if (users_key(c)) { g_gen++; return; }           /* the Users page's fields */
     if (ipf_key(c)) return;                          /* the manual address fields (Network) */
+    if (fw_key(c)) return;                           /* a new rule (Firewall) */
     if (g_page != PG_STARTUP || g_pw_focus < 0) {
         if (c == 27) settings_close();              /* Esc closes, as in the other windows */
         else if (c == '/') search_focus(0);        /* /: search, as in many tools */
@@ -1269,13 +1275,13 @@ void settings_key(char c) {
 
 /* Network: the card, how it gets its address - automatic (DHCP), or a
  * manual one typed here (IP address, subnet mask, gateway, DNS server: saved
- * in /etc/network.conf as `ifconfig` does) - the firewall and IPv6 */
+ * in /etc/network.conf as `ifconfig` does) - and IPv6 */
 static int  g_net_manual = -1;                   /* the form shown: -1 as the card is set up, 0 auto, 1 manual */
 static int  g_ipf_focus = -1;                    /* the field being typed in */
 static char g_ipf[4][16];                        /* IP address, subnet mask, gateway, DNS server */
 static const char* const IPF_NAME[4] = { "IP address:", "Subnet mask:", "Gateway:", "DNS server:" };
 #define NET_FX   140                             /* where the fields begin */
-#define NET_LOW  (g_net_manual == 1 ? 250 : 220) /* the firewall's row */
+#define NET_LOW  (g_net_manual == 1 ? 250 : 220) /* IPv6's row */
 
 /* the fields, filled from what the card has now */
 static void ipf_fill(netif_t* nf) {
@@ -1338,13 +1344,10 @@ static void draw_network(void) {
         label(x + NET_FX + 170, y + 144, _(" may stay empty)"), C_DIM);
         button(x + NET_FX, y + 204, 100, _("Apply"), 1);
     }
-    /* the firewall and IPv6: both off unless turned on here */
+    /* IPv6: off unless turned on here */
     int ly = y + NET_LOW;
-    label(x, ly + 4, _("Firewall: refuses connections from outside"), C_TEXT);
-    button(x + 360, ly, 64, fw_enabled() ? "On" : "Off", fw_enabled());
-    label(x, ly + 26, _("(ports to open: `firewall allow tcp PORT`)"), C_DIM);
-    label(x, ly + 54, _("IPv6"), C_TEXT);
-    button(x + 360, ly + 50, 64, ipv6_enabled() ? "On" : "Off", ipv6_enabled());
+    label(x, ly + 4, _("IPv6"), C_TEXT);
+    button(x + 360, ly, 64, ipv6_enabled() ? "On" : "Off", ipv6_enabled());
 }
 
 /* Apply: the manual address, at once and for the next boots */
@@ -1367,6 +1370,109 @@ static void ipf_apply(void) {
     if (disk < 0) return;
     g_ipf_focus = -1;
     kstrlcpy(g_status, disk ? "Address set, and kept for the next boots" : "Address set (kept until the computer restarts)", sizeof(g_status));
+}
+
+/* Firewall: on or off, its rules in order (each with a button that takes it out), the usual
+ * ones a click each and any other typed as `firewall` takes it, and what was refused last */
+#define FW_ROW 20
+static char g_fw_text[120];
+static const struct { const char* name; const char* order; int w; } FW_USUAL[] = {
+    { "SSH", "limit in tcp 22", 50 }, { "Web server", "allow in tcp 80", 96 }, { "Remote desktop", "allow in tcp 3389", 128 },
+};
+static int fw_list_y(void) { return cy0() + 92; }
+static int fw_rows(void) { int n = (g_win.y + g_win.h - FOOT_H - 170 - fw_list_y()) / FW_ROW; return n < 3 ? 3 : n; }
+static void fw_clamp(const sx_fw_t* f) {
+    if (g_fw_top > f->nrules - fw_rows()) g_fw_top = f->nrules - fw_rows();
+    if (g_fw_top < 0) g_fw_top = 0;
+}
+
+static void draw_firewall(void) {
+    int x = cx0(), y = cy0(), w = cw();
+    const sx_fw_t* f = sx_firewall();
+    label(x, y + 4, _("Firewall: refuses connections from outside"), C_TEXT);
+    button(x + 360, y, 64, f->on ? "On" : "Off", f->on);
+    label(x, y + 32, _("Answer when others ping this computer"), C_TEXT);
+    button(x + 360, y + 28, 64, f->ping ? "On" : "Off", f->ping);
+
+    int ly = fw_list_y(), rows = fw_rows();
+    fw_clamp(f);
+    label(x, ly - 18, _("Rules (the first that fits decides)"), C_DIM);
+    bevel(x, ly - 2, w, rows * FW_ROW + 4, TC(0x141920), TC(0x10141C), TC(0x404B5C));
+    if (!f->nrules) gfx_draw_text(x + 10, ly + 6, _("None: nobody can connect, programs can"), C_DIM, TC(0x141920));
+    for (int r = 0; r < rows && g_fw_top + r < f->nrules; r++) {
+        const char* t = f->rule[g_fw_top + r];
+        gfx_draw_text_clip(x + 10, ly + r * FW_ROW + 6, t, w - 100, strncmp(t, "deny", 4) ? TC(0x80E080) : TC(0xE0A060), TC(0x141920));
+        button(x + w - 76, ly + r * FW_ROW + 1, 68, _("Remove"), 0);
+    }
+    if (f->nrules > rows) {
+        int th = rows * FW_ROW, kh = th * rows / f->nrules;
+        gfx_fill_rect(x + w - 4, ly + (th - kh) * g_fw_top / (f->nrules - rows), 3, kh < 8 ? 8 : kh, TC(0x505D72));
+    }
+
+    int ay = ly + rows * FW_ROW + 14, bx = x + 64;
+    label(x, ay + 4, _("Let in:"), C_TEXT);
+    for (int i = 0; i < (int)(sizeof(FW_USUAL) / sizeof(*FW_USUAL)); i++) { button(bx, ay, FW_USUAL[i].w, _(FW_USUAL[i].name), 0); bx += FW_USUAL[i].w + 8; }
+    kbnav_add(&g_nav, x, ay + 28, w - 84, 20);
+    bevel(x, ay + 28, w - 84, 20, TC(0x141920), TC(0x10141C), g_fw_focus ? C_ACCENT : TC(0x404B5C));
+    const char* s = g_fw_text;
+    while (*s && gfx_text_width(s) > w - 104) s++;
+    if (g_fw_text[0] || g_fw_focus) gfx_draw_text(x + 6, ay + 34, s, C_TEXT, TC(0x141920));
+    else gfx_draw_text_clip(x + 6, ay + 34, "allow in tcp 5000-5010 from 192.168.1.0/24", w - 100, TC(0x6E7A8C), TC(0x141920));
+    if (g_fw_focus && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(x + 6 + gfx_text_width(s), ay + 32, 2, 12, C_TEXT);
+    button(x + w - 76, ay + 28, 76, _("Add"), 1);
+
+    label(x, ay + 60, f->nlog ? _("Refused last:") : _("Nothing was refused yet."), C_DIM);
+    for (int i = 0; i < f->nlog && i < 4; i++) gfx_draw_text_clip(x, ay + 76 + i * 14, f->log[i], w, C_TEXT, C_PANEL);
+}
+
+static void fw_do(const char* order, const char* done) {
+    char m[112];
+    if (sx_fw_order(m, sizeof(m), order)) kstrlcpy(g_status, m, sizeof(g_status));
+    else kstrlcpy(g_status, m[0] ? m : done, sizeof(g_status));
+}
+
+static void fw_add(void) {
+    if (!g_fw_text[0]) { g_fw_focus = 1; return; }
+    char m[112];
+    if (sx_fw_order(m, sizeof(m), g_fw_text)) { kstrlcpy(g_status, m, sizeof(g_status)); g_fw_focus = 1; return; }
+    kstrlcpy(g_status, "Rule added", sizeof(g_status));
+    g_fw_text[0] = 0;
+    g_fw_focus = 0;
+}
+
+static void click_firewall(int mx, int my) {
+    int x = cx0(), y = cy0(), w = cw(), ly = fw_list_y(), rows = fw_rows(), ay = ly + rows * FW_ROW + 14, bx = x + 64;
+    const sx_fw_t* f = sx_firewall();
+    g_fw_focus = 0;
+    if (inside(mx, my, x + 360, y, 64, 20)) { fw_do(f->on ? "off" : "on", f->on ? "Firewall off" : "Firewall on"); return; }
+    if (inside(mx, my, x + 360, y + 28, 64, 20)) { fw_do(f->ping ? "ping off" : "ping on", f->ping ? "Pings are not answered" : "Pings are answered"); return; }
+    if (inside(mx, my, x + w - 76, ly, 68, rows * FW_ROW)) {
+        int i = g_fw_top + (my - ly) / FW_ROW;
+        if (i >= f->nrules) return;
+        char o[176];                                  /* (by its words: the list may have changed meanwhile) */
+        ksnprintf(o, sizeof(o), "delete %s", f->rule[i]);
+        char* times = strstr(o, "  (");
+        if (times) *times = 0;
+        fw_do(o, "Rule removed");
+        return;
+    }
+    for (int i = 0; i < (int)(sizeof(FW_USUAL) / sizeof(*FW_USUAL)); i++) {
+        if (inside(mx, my, bx, ay, FW_USUAL[i].w, 20)) { fw_do(FW_USUAL[i].order, "Rule added"); return; }
+        bx += FW_USUAL[i].w + 8;
+    }
+    if (inside(mx, my, x, ay + 28, w - 84, 20)) { g_fw_focus = 1; return; }
+    if (inside(mx, my, x + w - 76, ay + 28, 76, 20)) fw_add();
+}
+
+static int fw_key(char c) {
+    if (g_page != PG_FIREWALL || !g_fw_focus) return 0;
+    int n = (int)strlen(g_fw_text);
+    if (c == '\n') fw_add();
+    else if (c == 27 || c == '\t') g_fw_focus = 0;
+    else if (c == '\b') { if (n) g_fw_text[n - 1] = 0; }
+    else if ((unsigned char)c >= 32 && (unsigned char)c < 127 && n < (int)sizeof(g_fw_text) - 1) { g_fw_text[n] = c; g_fw_text[n + 1] = 0; }
+    g_gen++;
+    return 1;
 }
 
 /* typing in the address fields: digits and dots, Tab / Enter to the next, Enter on the last applies */
@@ -1547,7 +1653,9 @@ static void draw_about(void) {
         ksnprintf(line, sizeof(line), "Memory: %u MB", si->mem_kb / 1024);
         label(x, ly, line, C_TEXT); ly += 18;
     }
-    ksnprintf(line, sizeof(line), "Kernel heap: %u of %u MB used", kheap_used_bytes() >> 20, kheap_total_bytes() >> 20);
+    uint32_t cache = fs_evictable_bytes(), used = kheap_used_bytes();
+    ksnprintf(line, sizeof(line), "In use: %u of %u MB, and %u MB of files kept at hand", (used > cache ? used - cache : 0) >> 20,
+              kheap_total_bytes() >> 20, cache >> 20);
     label(x, ly, line, C_TEXT); ly += 18;
     ksnprintf(line, sizeof(line), "Files: %u of %u, folders %u of %u", fs_used_files(), fs_max_files(), fs_used_dirs(), fs_max_dirs());
     label(x, ly, line, C_TEXT); ly += 18;
@@ -1755,12 +1863,22 @@ static void draw_update(void) {
     int installed = fsdisk_find_install(NULL);
     ksnprintf(line, sizeof(line), _("This system: build %s (commit %s)"), banana_build(), banana_commit());
     label(x, y + 22, line, C_TEXT);
-    label(x, y + 40, sysinfo_live_boot() ? (installed ? _("Running the live stick / CD: it updates the install.")
+    int copying = 0;
+#ifdef __x86_64__
+    int done, all;
+    copying = !sysinfo_live_boot() && sx_copying(&done, &all);
+    if (copying) {
+        ksnprintf(line, sizeof(line), _("Its apps are being copied to the disk, once: %d of %d MB."), done, all);
+        label(x, y + 40, line, C_DIM);
+    }
+#endif
+    if (!copying) label(x, y + 40, sysinfo_live_boot() ? (installed ? _("Running the live stick / CD: it updates the install.")
                                                       : _("Running the live stick / CD: not installed here."))
                                          : _("Running the installed system."), C_DIM);
     g_ub[0] = g_ub[1] = UB_NONE;
 #ifdef __x86_64__
     draw_update_net(x, y + UP_NET_Y, installed);
+    g_un_active |= copying;
 #endif
 
     y += UP_DISK_Y;
@@ -2084,6 +2202,7 @@ void settings_draw(const fb_info_t* fi) {
         case PG_APPS:     draw_apps(); break;
         case PG_UPDATE:   draw_update(); break;
         case PG_USERS:    draw_users(); break;
+        case PG_FIREWALL: draw_firewall(); break;
         default:          draw_about(); break;
         }
     }
@@ -2109,6 +2228,7 @@ int settings_navkey(int code) {
     if (g_page == PG_ABOUT && g_pc_focus) return 0;
     if (g_pw_focus >= 0) return 0;                 /* typing a password: Tab and Enter are its own */
     if (g_page == PG_NETWORK && g_net_manual == 1 && g_ipf_focus >= 0) return 0;   /* (the address fields: theirs too) */
+    if (g_page == PG_FIREWALL && g_fw_focus) return 0;
     int cx, cy;
     int r = kbnav_key(&g_nav, code, &cx, &cy);
     if (r == 1) {
@@ -2134,7 +2254,7 @@ static int  g_u_admin;                           /* the new user: an administrat
 static char g_u_text[4][64];
 
 static int page_needs_admin(int page) {
-    return page == PG_NETWORK || page == PG_TIME || page == PG_STARTUP || page == PG_APPS || page == PG_UPDATE || page == PG_USERS;
+    return page == PG_NETWORK || page == PG_TIME || page == PG_STARTUP || page == PG_APPS || page == PG_UPDATE || page == PG_USERS || page == PG_FIREWALL;
 }
 
 static void unlocked_cb(void* ctx, int allowed) {
@@ -2410,6 +2530,7 @@ static void blur_fields(void) {
     if (g_pw_focus >= 0) { memset(g_pw, 0, sizeof(g_pw)); g_pw_focus = -1; }
     g_ipf_focus = -1;
     g_u_focus = -1;
+    g_fw_focus = 0;
 }
 
 static void search_focus(char first) {
@@ -2621,6 +2742,7 @@ void settings_click(int mx, int my) {
     (void)lx;
     if (fc_active()) { fc_click(mx, my); return; }
     if (g_page == PG_USERS) { click_users(mx, my); g_gen++; return; }
+    if (g_page == PG_FIREWALL) { click_firewall(mx, my); g_gen++; return; }
     /* a page that changes the system: an administrator's (asked once, then unlocked while it is shown) -
      * the password fields of Startup are one's own */
     if (page_needs_admin(g_page) && !(g_page == PG_STARTUP && my >= su_pw_y(cy0())) && !admin_ok(mx, my)) return;
@@ -2811,11 +2933,6 @@ void settings_click(int mx, int my) {
             return;
         }
         if (inside(mx, my, x + 360, y + NET_LOW, 64, 20)) {
-            fw_enable(!fw_enabled());
-            kstrlcpy(g_status, fw_enabled() ? "Firewall on" : "Firewall off", sizeof(g_status));
-            return;
-        }
-        if (inside(mx, my, x + 360, y + NET_LOW + 50, 64, 20)) {
             ipv6_enable(!ipv6_enabled());
             kstrlcpy(g_status, ipv6_enabled() ? "IPv6 on" : "IPv6 off", sizeof(g_status));
             return;
@@ -2886,7 +3003,7 @@ uint32_t settings_signature(void) {
     if (!g_open) return 0;
     /* the clock, uptime and network status change by themselves */
     if (g_page == PG_APPS && timer_ms() - g_al_scanned > 2000) apps_scan();     /* installed or removed meanwhile */
-    if (g_page == PG_POWER || g_page == PG_WIFI || g_page == PG_TIME || g_page == PG_NETWORK || g_page == PG_ABOUT || g_page == PG_STARTUP || g_page == PG_APPS ||
+    if (g_page == PG_POWER || g_page == PG_WIFI || g_page == PG_TIME || g_page == PG_NETWORK || g_page == PG_FIREWALL || g_page == PG_ABOUT || g_page == PG_STARTUP || g_page == PG_APPS ||
         (g_page == PG_UPDATE && (g_up_busy || g_un_active))) {
         uint32_t s = timer_ms() / (g_page == PG_STARTUP || g_page == PG_ABOUT ? 500 : 1000);
         if (s != g_tick_s) { g_tick_s = s; g_gen++; }

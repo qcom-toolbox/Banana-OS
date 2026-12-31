@@ -184,7 +184,8 @@ static const page_t PAGES[] = {
     { "lsblk", "disks", "lsblk", "the drives, their partitions and where they are mounted",
       "Lists every drive - the installed disk, CD drives, extra IDE / SATA / NVMe / virtio / SCSI disks, eMMC, USB "
       "sticks, SD cards - and under each its partitions (MBR primary and logical, or GPT) with their "
-      "size, filesystem, mount point and type. Names like sata1p2 are what mount and umount take.",
+      "size, filesystem, mount point and type. Names like sata1p2 are what mount and umount take. As root, "
+      "/dev/<drive> is the whole drive, to read only: dd if=/dev/usb0 of=copy.img bs=1M (64-bit).",
       NULL, "lsblk", "mount, umount, df, disks" },
     { "mount", "disks", "mount [-a] | mount <drive>[p<N>] [folder]", "mounted volumes, or mount one",
       "Without arguments, lists the mounted volumes (FAT32, exFAT) with their device, size and mount point "
@@ -495,9 +496,11 @@ static const page_t PAGES[] = {
     { "arp", "network", "arp", "the ARP cache", NULL, NULL, NULL, "netstat" },
     { "ipv6", "network", "ipv6 [on|off]", "IPv6: addresses and router, or switch it", NULL, NULL, NULL, "toggle6, ping6" },
     { "toggle6", "network", "toggle6 [on|off]", "switch IPv6 (off by default, saved)", NULL, NULL, NULL, "ipv6" },
-    { "firewall", "network", "firewall [on|off|allow|deny|ping|log]", "the firewall",
-      "Off by default. On, connections from outside are refused except the ports allowed; what you start works as before.",
-      NULL, "firewall on\nfirewall allow tcp 22\nfirewall log", "sshd, httpd" },
+    { "firewall", "network", "firewall [on|off|status|log|reload|reset] | ping on|off | default in|out allow|deny | [insert N] RULE | delete N|RULE", "the firewall",
+      "Off by default. On, connections from outside are refused and what you start works as before - but for the rules, the first that fits decides. "
+      "A rule: allow|deny|limit [in|out] [tcp|udp|ping] [PORT[-PORT]] [from|to ADDRESS[/BITS]] [app NAME]. limit: six tries in 30 seconds from one address. "
+      "Kept in /etc/firewall.conf.",
+      NULL, "firewall on\nfirewall allow tcp 22 from 192.168.1.0/24\nfirewall limit tcp 22\nfirewall deny out app java\nfirewall delete 2\nfirewall log", "sshd, httpd" },
     { "cryptotest", "network", "cryptotest", "the TLS crypto self-tests", NULL, NULL, NULL, "selftest" },
     /* ── servers ── */
     { "sshd", "servers", "sshd [status|start [port]|stop|enable [port]|disable]", "the SSH server",
@@ -598,7 +601,7 @@ static const page_t PAGES[] = {
       "Types TEXT into the window in front, as if from the keyboard - for testing the desktop's apps. "
       "\\n is Enter, \\e Esc, \\t Tab, \\b Backspace, \\xNN any byte (\\x13 is Ctrl+S). The desktop's user or root only.",
       NULL, "guikeys 'hello\\n'", "taskctl" },
-    { "settings", "desktop", "settings [apps [name] | time | keyboard | about]", "open Settings (or its Apps, Date & time or Keyboard page)",
+    { "settings", "desktop", "settings [apps [name] | network | wifi | firewall | update | users | ...]", "open Settings (or one of its pages)",
       "Opens Settings. `settings apps` opens its Apps page: every installed app with its version, size and "
       "whether it is running or has an update; select one to open it, stop it, update it or uninstall it "
       "(Uninstall asks for a second click). The Apps launcher's Details opens the same page. Settings > About changes the PC name.",
@@ -639,6 +642,14 @@ static const page_t PAGES[] = {
       "menu (All Programs) and the desktop's right-click menu.",
       "-c|by connection\nshow N|one device's properties (its number, part of its name, or its driver)\nproblems|the devices without a driver\nrescan|look for USB devices plugged in or out first\ngui|the window",
       "devmgr\ndevmgr -c\ndevmgr show e1000\ndevmgr gui", "lspci, lsusb, lsblk, drivers" },
+#ifdef __x86_64__
+    { "hwtest", "hardware", "hwtest [-n] [--send] [REPORT]", "try this computer's hardware and write a report",
+      "Tries the processors, the memory, the clock, the drives (they are only read), graphics, sound, the network, the "
+      "keyboard and the mouse, looks for devices without a driver, and writes hardware-report.txt in your home folder. "
+      "No serial number, address, network or user name is in it, and nothing is sent by itself: at the end it offers a QR "
+      "code for a phone, the browser or a USB stick. The boot menu has it too: Test this computer's hardware.",
+      "-n|ask nothing: no questions, no keyboard and mouse\n--send|send the report written before", "hwtest", "devmgr, lsusb, lsgpu, dmesg" },
+#endif
     { "lsdev", "hardware", "lsdev", "the same as devmgr", NULL, NULL, NULL, "devmgr" },
     { "devmgmt.msc", "hardware", "devmgmt.msc", "the Device Manager window", NULL, NULL, NULL, "devmgr" },
     { "gpu", "hardware", "gpu experimental [on | off] | gpu radeon dump [folder] | gpu radeon 3d | gpu radeon power on|limit|fan-target|level", "experimental graphics drivers",

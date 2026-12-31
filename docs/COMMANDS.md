@@ -88,7 +88,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `lscpu [-e] [-p] [-J]` | Processors: model, physical cores, hardware threads (Hyper-Threading), packages, flags; `-e` a table a CPU, `-p` for scripts, `-J` JSON. On the 64-bit system util-linux's (each core's load: `htop`); the 32-bit system's own also shows performance / efficient cores and each one's load |
 | `adb devices / shell / exec-out / push / pull / install / logcat / reboot` | Android phones over USB (USB debugging on) |
 | `fastboot devices / getvar / flash / erase / boot / reboot` | a phone in its bootloader |
-| `firewall [on/off] / allow / deny / ping / log` | the firewall (off by default) |
+| `firewall [on/off] / allow / deny / limit / delete / default / ping / log` | the firewall (off by default): rules by port, address and program ([NETWORKING.md](NETWORKING.md#the-firewall)) |
 | `toggle6 [on\|off]` / `ipv6 [on\|off]` | IPv6 switch (off by default; saved), or address/router information |
 | `ping6 HOST` / `nslookup -6 HOST` | IPv6 echo / AAAA DNS lookup |
 | `crashtest [preview\|report\|panic\|ud2\|pagefault]` | Safe crash-screen preview/report; the last three modes intentionally halt the OS |
@@ -127,7 +127,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `sync` | Write the installed disk out now (64-bit: GNU coreutils' `sync [-d] [-f] [FILE...]`) |
 | **Storage** | |
 | `mount [-a]` / `mount <drive>[p<N>] [folder]` | Mounted volumes (USB sticks in `/mnt/usb`, extra disks in `/mnt/sata`, `/mnt/ide`, `/mnt/nvme`, `/mnt/virtio`, a folder per partition); `-a` retries unmounted ones; with a drive or partition name (`sata1`, `sata1p2`) mounts it |
-| `lsblk` | The drives as a tree: partitions (MBR primary and logical, GPT), sizes, filesystems, mount points, types |
+| `lsblk` | The drives as a tree: partitions (MBR primary and logical, GPT), sizes, filesystems, mount points, types. As root, `/dev/<drive>` is the whole drive, to read only (64-bit): `doas dd if=/dev/usb0 of=copy.img bs=1M` |
 | `umount [path\|drive]` / `eject` | Unmount a volume, or all of a drive's (`umount sata1`), so it can be pulled out |
 | **Apps** | |
 | `pkg install <file.bpk>...` | Install (or upgrade) apps built with the SDK |
@@ -150,6 +150,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `ifconfig <if> up` | Make `eth0` or `usb0` the active interface |
 | `lspci [-v] [-k] [-nn] [-t]` | The PCI devices: address, class, maker and name; `-v` regions and capabilities (all of them as root: `doas lspci -vv`), `-k` the driver in use, `-t` a tree. On the 64-bit system pciutils' lspci, reading `/proc/bus/pci` |
 | `lsusb` | List USB controllers and devices |
+| `hwtest` | Try this computer's hardware and write a report ([HARDWARE.md](HARDWARE.md#does-it-work-on-this-computer)) |
 | `usb rescan` | Detect USB devices plugged in or removed since boot |
 | `dhcp` | Request a new DHCP lease |
 | `ping [-c N] [-s size] [-i sec] [-W sec] [-q] <host>` | ICMP echo: replies with TTL and time, then loss and round trips. On the 64-bit system iputils' ping (until Ctrl+C unless `-c`; IPv4 only); the 32-bit system's own sends 4 |

@@ -474,7 +474,7 @@ int devices_scan(device_t* out, int max) {
     }
     {
         char ih[64];
-        if (i2chid_describe(ih, sizeof(ih)) > 0 && ih[0]) {
+        for (int i = 0; i2chid_describe(i, ih, sizeof(ih)); i++) {
             d = add(&s, DC_MICE, DK_MOUSE, ih);
             if (d) { set_driver(d, "i2chid"); ksnprintf(d->loc, sizeof(d->loc), "%s", "I2C bus"); }
         }

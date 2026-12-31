@@ -19,7 +19,7 @@ Banana-OS/
 │                       #   users and passwords, the crash screen, boot steps
 ├── drivers/            # hardware: ACPI and sleep (uACPI: aml_host, laptop), PCI and MSI, storage
 │                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk / _scsi), input
-│                       #   (keyboard, touchpad, i2chid, gamepad), audio, serial, RTC, sensors, virtio,
+│                       #   (keyboard, touchpad, touchscreen, i2chid, gamepad), audio, serial, RTC, sensors, virtio,
 │                       #   guest tools (vmtools, qga), the driver module interfaces (driver*, drvhost)
 ├── gpu/                # graphics: the display (gpu.c, display.c, edid.c), Bochs, virtio-gpu, VMware
 │                       #   SVGA, Intel (gpu_intel, gpu_i915*), Radeon and Polaris, the DRM interfaces Mesa
@@ -149,6 +149,8 @@ Building: the Makefile signs with `sbsign` when the private key is at `~/.banana
   - `kernel/uaccess.h` is the only way in: `user_copy()`, or `user_open()` ... `user_close()` around a copy or a loop. Interrupts, faults and system calls enter the kernel with it shut, and each task has its own state (`kernel/task_switch64.asm`), as a copy may wait for a page from the disk
   - A system call does not work in the program's memory: what its arguments point at is copied before it and what it changed is put back after it ("the pointers of a call" in `kernel/app.c`), so another thread cannot change what was checked. Big buffers (`read`, `write`, sockets, pictures) are copied by the call, straight to where they go. Three calls have the memory open from beginning to end: `drm_ioctl`, `gpu_call` and `drv_call`
   - A new call: give its arguments the right letters in `spec_init()`; a pointer inside a structure needs `call_copy()` or `call_str()`
+  - **Places in memory**: a program's code, its dynamic linker, its stack and what it maps start at random pages of the first TiB of its mmap region (`any_place()` in `kernel/app.c`, `vm_find()` in `kernel/uspace.c`); a fork keeps its parent's. `/proc/sys/kernel/randomize_va_space` says `2`, or `0` with `noaslr` on the kernel's command line
+  - **The kernel's stacks**: functions with arrays check a random canary before they return (gcc's `-fstack-protector-strong`, `kernel/stackguard.c`); a changed one stops the system with "stack overrun in the function at ..."
   - `smaplog` on the kernel's command line logs a forgotten access (what, where, from where) and lets it through, to find them all in one run; `nosmep` and `nosmap` turn them off, which the boot menu's "one CPU core" entry does
 - **Input**:
   - PS/2 keyboard (`0x60` / `0x64`)

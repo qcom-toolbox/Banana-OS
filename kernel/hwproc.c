@@ -135,6 +135,8 @@ void hwproc_sysinfo(char* out, int cap) {
     ADD("desktop: %s\n\n", gui_is_enabled() ? "on" : "off");
     ADD("build: Banana OS build %s (commit %s, %s%s)\n", banana_build(), banana_commit(), BANANA_ARCH,
         sysinfo_live_boot() ? ", running the live USB stick / CD" : fsdisk_is_installed() ? ", installed" : "");
+    static const char* const NAMES[] = { "machine", "machine_version", "board", "firmware" };
+    for (int i = 0; i < 4; i++) if (si->names[i][0]) ADD("%s: %s\n", NAMES[i], si->names[i]);
     ADD("cpu_vendor: %s\ncpu_cores: %u\ncpu_threads: %u\ncpu_family: %u\ncpu_model: %u\ncpu_stepping: %u\ncpu_ht: %s\n",
         si->cpu_vendor[0] ? si->cpu_vendor : "Unknown", si->cpu_cores, si->cpu_threads, si->cpu_family, si->cpu_model, si->cpu_stepping,
         si->cpu_has_ht ? "yes" : "no");

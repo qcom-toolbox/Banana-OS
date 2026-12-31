@@ -6,6 +6,7 @@
 #define GPU_H
 typedef struct { uint32_t frame; uint64_t at_ns, period_ns; int known; } gpu_vblank_clock_t;
 uint64_t timer_counter(void);
+uint64_t timer_counter_near(void);
 void task_sleep_ms(uint32_t ms);
 void gpu_note_vblank(int timeout);
 #include "../../gpu/gpu_vblank.c"
@@ -17,6 +18,7 @@ static uint64_t now = 5000000;                 /* (the simulated clock, ns) */
 static uint64_t spun_ns, slept_ns;
 static int timeouts, in_sleep;
 uint64_t timer_counter(void) { if (!in_sleep) { now += 2000; spun_ns += 2000; } return now; }   /* (each read: 2 us of spinning) */
+uint64_t timer_counter_near(void) { return timer_counter(); }
 void task_sleep_ms(uint32_t ms) { uint64_t d = (uint64_t)ms * 1000000u + 600000u; now += d; slept_ns += d; }   /* (wakes up to a tick late) */
 void gpu_note_vblank(int t) { timeouts += t; }
 static uint32_t frame(void) { return (uint32_t)(now / PERIOD); }

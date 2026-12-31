@@ -66,6 +66,7 @@ const char* vmtools_hypervisor(void) { return g_hv_name; }
 #define BD_MOUSE_STAT 40
 #define BD_MOUSE_CMD  41
 #define BD_MESSAGE    30
+#define BD_VCPU_INFO  68
 
 typedef struct { uint32_t ax, bx, cx, dx, si, di; } bd_t;
 
@@ -85,6 +86,23 @@ static void bd(uint32_t cmd, uint32_t arg, bd_t* r) {
     r->dx = BD_PORT;
     r->si = r->di = 0;
     bd_io(r);
+}
+
+/* Whether the local APIC may be used through its registers' MSRs (x2APIC)
+ * though nothing remaps interrupts: the host has to say so (as Linux asks).
+ * Called before anything else here, by smp_init. */
+int vmtools_x2apic(void) {
+    uint32_t a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    if (!(c & (1u << 31)) || !(c & (1u << 21))) return 0;
+    cpuid(0x40000000u, &a, &b, &c, &d);
+    if (b == 0x4B4D564Bu && c == 0x564B4D56u && d == 0x4Du) return 1;          /* "KVMKVMKVM" */
+    if (b != 0x61774D56u || c != 0x4D566572u || d != 0x65726177u) return 0;    /* "VMwareVMware" */
+    bd_t r;
+    bd(BD_GETVERSION, ~BD_MAGIC, &r);
+    if (r.bx != BD_MAGIC || r.ax == 0xFFFFFFFFu) return 0;
+    bd(BD_VCPU_INFO, 0, &r);
+    return !(r.ax & (1u << 31)) && (r.ax & (1u << 3));      /* (known; "legacy x2APIC" there) */
 }
 
 static void bd_detect(void) {

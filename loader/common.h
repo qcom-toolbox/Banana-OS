@@ -28,17 +28,18 @@ static void c_strcat(char* d, const char* s) { d += c_strlen(d); while (*s) *d++
 
 /* ── the menu: the entries GRUB's menu had (each loader adds its own after
  *    these: the next boot device, the firmware's settings...) ──────── */
-#define KERNEL_ENTRIES 5
+#define KERNEL_ENTRIES 6
 static __attribute__((unused)) const char* entry_label(int i) {
     switch (i) {
     case 0: return "Banana OS 0.6 (64-bit)";
     case 1: return "Banana OS 0.6 (64-bit, one CPU core)";
     case 2: return "Banana OS 0.6 (32-bit)";
     case 3: return "Banana OS 0.6 (64-bit, boot messages)";
+    case 5: return "Test this computer's hardware (64-bit)";
     default: return "Banana OS 0.6 (32-bit, boot messages)";
     }
 }
-static int entry_is64(int i) { return i == 0 || i == 1 || i == 3; }
+static int entry_is64(int i) { return i == 0 || i == 1 || i == 3 || i == 5; }
 
 /* An image may carry one kernel only (Banana_OS-32.iso: the 32-bit one; the
  * release's Banana_OS.iso, -mesa, -full: the 64-bit one). The entry started
@@ -152,6 +153,7 @@ static __attribute__((unused)) void build_cmdline(char* out, int entry, const ch
     /* (the entry for a machine that does not start as it should: the plainest) */
     if (entry == 1) c_strcat(out, " nosmp nosmep nosmap");
     if (entry == 3 || entry == 4) c_strcat(out, " verbose");
+    if (entry == 5) c_strcat(out, " hwtest");             /* (apps/init runs hwtest on the screen) */
 }
 
 /* the boot's timeline (kernel/boottime.c, `boottime`): the TSC when the
@@ -290,6 +292,48 @@ static __attribute__((unused)) void mb2_modes(mb2_t* m, const vmode_t* v, int n)
         *(u16*)(t + 12 + 4 * i) = (u16)v[i].w;
         *(u16*)(t + 14 + 4 * i) = (u16)v[i].h;
     }
+}
+
+/* Banana OS's own tag: what the computer is, by its firmware's SMBIOS tables
+ * (ep: their entry point, "_SM3_" or "_SM_") - four texts, each ended by a
+ * NUL: the computer's maker and model, its board's, its firmware's version and
+ * date. Serial numbers and the like are not looked at. */
+#define MB2_TAG_BANANA_NAMES 0xBA01u
+#define NAME_MAX_LEN 95
+static __attribute__((unused)) void smbios_word(char* out, const u8* s, const u8* strings, const u8* end, u32 at) {
+    u32 k = at < s[1] ? s[at] : 0, n = c_strlen(out);
+    if (!k) return;
+    while (--k && strings < end) { while (strings < end && *strings) strings++; strings++; }
+    if (n && n < NAME_MAX_LEN) out[n++] = ' ';
+    for (; strings < end && *strings && n < NAME_MAX_LEN; strings++) {
+        char c = *strings >= 32 && *strings < 127 ? (char)*strings : ' ';
+        if (c != ' ' || (n && out[n - 1] != ' ')) out[n++] = c;
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = 0;
+}
+static __attribute__((unused)) void mb2_names(mb2_t* m, const u8* ep) {
+    static char names[4][NAME_MAX_LEN + 1];
+    u64 at; u32 len;
+    if (!ep) return;
+    if (ep[0] == '_' && ep[1] == 'S' && ep[2] == 'M' && ep[3] == '3') { at = rd32(ep + 16) | (u64)rd32(ep + 20) << 32; len = rd32(ep + 12); }
+    else { at = rd32(ep + 24); len = rd16(ep + 22); }
+    if (!at || len < 8 || len > 0x40000 || (sizeof(void*) == 4 && at + len > 0xFFFFFFFFull)) return;
+    const u8 *p = (const u8*)(__UINTPTR_TYPE__)at, *end = p + len;
+    for (int k = 0; k < 4; k++) names[k][0] = 0;
+    while (p + 4 < end && p[1] >= 4 && p + p[1] < end && p[0] != 127) {
+        const u8* strings = p + p[1];
+        if (p[0] == 1 && !names[0][0]) { smbios_word(names[0], p, strings, end, 4); smbios_word(names[0], p, strings, end, 5); smbios_word(names[1], p, strings, end, 6); }
+        if (p[0] == 2 && !names[2][0]) { smbios_word(names[2], p, strings, end, 4); smbios_word(names[2], p, strings, end, 5); }
+        if (p[0] == 0 && !names[3][0]) for (u32 k = 0; k < 3; k++) smbios_word(names[3], p, strings, end, k < 2 ? 4 + k : 8);
+        p = strings;                                       /* (its strings end with an empty one) */
+        while (p + 1 < end && (p[0] || p[1])) p++;
+        p += 2;
+    }
+    u32 n = 0;
+    for (int k = 0; k < 4; k++) n += c_strlen(names[k]) + 1;
+    u8* t = mb2_tag(m, MB2_TAG_BANANA_NAMES, 8 + n) + 8;
+    for (int k = 0; k < 4; k++) for (u32 i = 0; i <= c_strlen(names[k]); i++) *t++ = (u8)names[k][i];
 }
 
 /* the ACPI RSDP: tag 14 (version 1, 20 bytes) or 15 (version 2+, 36) */

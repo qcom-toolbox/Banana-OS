@@ -63,7 +63,30 @@ static int identity_matches(const char* id, uint32_t uid) {
     return u && u->uid == uid;
 }
 
-int elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopass, int* persist) {
+/* a rule's command, and one given: by the same name or path, or by where the
+ * system's commands are (/tmp/NAME is not NAME) */
+static int cmd_named(const char* rule, const char* given) {
+    static const char* const DIRS[] = { "/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/", "/usr/local/bin/" };
+    if (!strcmp(rule, given)) return 1;
+    if (strchr(rule, '/')) return 0;
+    for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); i++) {
+        size_t n = strlen(DIRS[i]);
+        if (!strncmp(given, DIRS[i], n) && !strcmp(given + n, rule)) return 1;
+    }
+    return 0;
+}
+
+int elevate_only_fits(const elevate_only_t* o, const char* path, int argc, char* const* argv) {
+    if (!strchr(path, '/') || !cmd_named(o->cmd, path)) return 0;
+    if (o->nargs < 0) return 1;
+    if (argc - 1 != o->nargs) return 0;
+    const char* a = o->args;
+    for (int i = 1; i < argc; i++, a += strlen(a) + 1) if (strcmp(a, argv[i])) return 0;
+    return 1;
+}
+
+static int permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopass, int* persist, elevate_only_t* only) {
+    if (only) { memset(only, 0, sizeof(*only)); only->nargs = -1; }
     if (nopass) *nopass = 0;
     if (persist) *persist = 0;
     if (uid == UID_ROOT) { if (nopass) *nopass = 1; return 1; }
@@ -81,6 +104,9 @@ int elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopas
         int permit = !strcmp(w, "permit"), deny = !strcmp(w, "deny");
         if (permit || deny) {
             int r_np = 0, r_ps = 0, match = 1;
+            elevate_only_t r_only;
+            memset(&r_only, 0, sizeof(r_only));
+            r_only.nargs = -1;
             p = word(p, w, sizeof(w));
             while (!strcmp(w, "nopass") || !strcmp(w, "persist") || !strcmp(w, "keepenv") || !strcmp(w, "nolog") || !strncmp(w, "setenv", 6)) {
                 if (!strcmp(w, "nopass")) r_np = 1;
@@ -99,12 +125,28 @@ int elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopas
                 match = 0;                                     /* (no "as": root only) */
             }
             if (match && !strcmp(w, "cmd")) {
-                p = word(p, w, sizeof(w));
+                p = word(p, r_only.cmd, sizeof(r_only.cmd));
+                /* (deny: any file of that name) */
                 const char* base = strrchr(cmdname, '/');
-                base = base ? base + 1 : cmdname;
-                if (!cmd || (strcmp(w, cmdname) && strcmp(w, base))) match = 0;
+                int named = cmd_named(r_only.cmd, cmdname) || (!permit && base && !strcmp(r_only.cmd, base + 1));
+                /* (cut short: no name is that long) */
+                if (!cmd || !r_only.cmd[0] || strlen(r_only.cmd) == sizeof(r_only.cmd) - 1 || !named) match = 0;
+                p = word(p, w, sizeof(w));
+                if (!strcmp(w, "args")) {
+                    size_t at = 0;
+                    for (r_only.nargs = 0;; r_only.nargs++) {
+                        while (*p == ' ' || *p == '\t') p++;
+                        if (!*p || *p == '\n' || *p == '#') break;
+                        if (at + 1 >= sizeof(r_only.args)) { match = 0; break; }
+                        p = word(p, r_only.args + at, (int)(sizeof(r_only.args) - at));
+                        at += strlen(r_only.args + at) + 1;
+                        if (at >= sizeof(r_only.args)) { match = 0; break; }        /* (too long to keep: no rule) */
+                    }
+                } else if (w[0]) {
+                    match = 0;                                     /* (not doas.conf's language) */
+                }
             }
-            if (match) { found = 1; ok = permit; np = r_np; ps = r_ps; }   /* (the last match decides) */
+            if (match) { found = 1; ok = permit; np = r_np; ps = r_ps; if (only) *only = r_only; }   /* (the last match decides) */
         }
         line = nl ? nl + 1 : NULL;
     }
@@ -112,6 +154,15 @@ int elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopas
     if (nopass) *nopass = np;
     if (persist) *persist = ps;
     return 1;
+}
+
+int elevate_permitted(uint32_t uid, uint32_t target, const char* cmd, int* nopass, int* persist) {
+    return permitted(uid, target, cmd, nopass, persist, NULL);
+}
+
+int elevate_only(uint32_t uid, uint32_t target, const char* cmd, elevate_only_t* o) {
+    if (!permitted(uid, target, cmd, NULL, NULL, o)) return -1;
+    return o->cmd[0] != 0;
 }
 
 /* ── remembered ─────────────────────────────────────────────────────── */

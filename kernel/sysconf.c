@@ -413,7 +413,7 @@ void sysconf_print(char* buf, uint32_t cap) {
     put(&o, "host\t%s\n", hostname_get());
     put(&o, "si %d %u %d\t%s\n", si ? si->uefi : 0, si ? si->mem_kb : 0, !acpi_s3_status(reason, sizeof(reason)),
         si ? clean(si->cpu_brand[0] ? si->cpu_brand : si->cpu_vendor, a, sizeof(a)) : "");
-    put(&o, "heap %u %u\n", kheap_used_bytes(), kheap_total_bytes());
+    put(&o, "heap %u %u %u\n", kheap_used_bytes(), kheap_total_bytes(), fs_evictable_bytes());
     put(&o, "fsuse %u %u %u %u\n", fs_used_files(), fs_max_files(), fs_used_dirs(), fs_max_dirs());
     gpu_t* gp = gpu_active();
     if (gp) put(&o, "gpu\t%s\t%s\n", clean(gp->name, a, sizeof(a)), gp->driver);
@@ -804,6 +804,15 @@ static void cmd_sysadm(int argc, char** argv) {
     int v = 0;
     char err[112];
     err[0] = 0;
+    if (!strcmp(w, "net") && !strcmp(x, "firewall") && argc >= 4) {      /* (an order: net/firewall.h; with or without a card) */
+        char o[200];
+        o[0] = 0;
+        for (int i = 3; i < argc; i++) { if (i > 3) kstrlcat(o, " ", sizeof(o)); kstrlcat(o, argv[i], sizeof(o)); }
+        int rc = fw_order(o);
+        say(!rc ? "ok" : rc == -5 ? "ok (until the computer restarts: it could not be saved)" : rc == -28 ? "sysadm: there are too many rules" :
+            rc == -2 ? "sysadm: there is no such rule" : "sysadm: this rule is not understood");
+        return;
+    }
     if (!strcmp(w, "net")) {
         if (!strcmp(x, "priority") && argc == 4 && num(argv[3], &v) && v >= NET_PRIORITY_AUTO && v <= NET_PRIORITY_WIFI) {
             say(netconf_set_priority(v) < 0 ? "ok (applied; could not be saved)" : "ok");
@@ -820,7 +829,6 @@ static void cmd_sysadm(int argc, char** argv) {
             return;
         }
         if (!strcmp(x, "dhcp")) { if (!nf->dhcp) netconf_use_dhcp(); nf->configured = 0; dhcp_start(); say("ok"); return; }
-        if (!strcmp(x, "firewall") && argc == 4) { fw_enable(!strcmp(argv[3], "on")); say("ok"); return; }
         if (!strcmp(x, "ipv6") && argc == 4) { ipv6_enable(!strcmp(argv[3], "on")); say("ok"); return; }
     } else if (!strcmp(w, "time")) {
         if (!strcmp(x, "set") && argc == 4) {            /* the local time, seconds */

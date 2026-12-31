@@ -83,6 +83,40 @@ int get_main(const char* url) {
 
 /* ── repod's side ── */
 
+/* A short answer of an HTTPS server that has to be the one it says it is: curl
+ * checks its certificate (the downloads' own code does not - what they bring
+ * is signed). 0 with it in out, or -1 */
+int repod_ask(const char* url, char* out, int cap) {
+    int fd[2], n = 0, st = -1;
+    if (pipe2(fd, O_CLOEXEC) != 0) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDWR);
+        dup2(nul, 0);
+        dup2(fd[1], 1);
+        dup2(nul, 2);
+        for (int i = 3; i < 64; i++) close(i);
+        char* const argv[] = { "curl", "-qsfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3", "--connect-timeout", "10", "--max-time", "20",
+                               "-A", "BananaOS-apt", "--url", (char*)url, NULL };
+        char* const env[] = { "PATH=/bin", NULL };
+        if (geteuid() == 0 && (setgroups(0, NULL) || setgid(NOBODY) || setuid(NOBODY) || geteuid() == 0)) _exit(126);
+        execve("/bin/curl", argv, env);
+        _exit(127);
+    }
+    close(fd[1]);
+    repod_unlock();                                     /* (others are served meanwhile) */
+    for (ssize_t k; pid > 0 && n < cap - 1; n += (int)k) {
+        k = read(fd[0], out + n, (size_t)(cap - 1 - n));
+        if (k < 0 && errno == EINTR) k = 0;
+        else if (k <= 0) break;
+    }
+    out[n] = 0;
+    close(fd[0]);                                       /* (more than that: curl ends) */
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
+    repod_lock();
+    return pid > 0 && WIFEXITED(st) && !WEXITSTATUS(st) ? 0 : -1;
+}
+
 /* n bytes of the pipe: 0; -1: it ended; -2: stopped. The status is said
  * again meanwhile, which also tells whether who asked is still there */
 static int take(int fd, void* p, uint32_t n, const char* what, uint32_t got, int32_t total) {

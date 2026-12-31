@@ -65,6 +65,7 @@ struct uspace {
     volatile int   fixed;               /* a driver's: a device was given its pages' addresses (uvm_phys) - they stay */
     volatile int   forking;             /* its pages became a fork's too, and other cores may still
                                          * write to them: none is copied before they forgot (uvm_fork) */
+    uint64_t       vm_first;            /* its search for free addresses starts there (uvm_first; 0: UVM_BASE) */
     rwspin_t       vm_lock;             /* its threads fault pages in on any core; copies
                                          * and ownership checks only read (any number at once) */
     tlb_tag_t      tag;                 /* what the cores' TLBs keep of it (kernel/tlb.c) */
@@ -488,13 +489,18 @@ static int vma_overlaps(uspace_t* us, uint64_t s, uint64_t e) {
 /* free addresses for len bytes: the hint if it is free, else the first gap */
 static uint64_t vm_find(uspace_t* us, uint64_t len, uint64_t hint) {
     if (hint && !(hint & 4095) && in_region(hint, len) && !vma_overlaps(us, hint, hint + len)) return hint;
-    uint64_t a = UVM_BASE;
-    for (int i = 0; i < us->nvma; i++) {
-        if (us->vma[i].start >= a && us->vma[i].start - a >= len) break;
-        if (us->vma[i].end > a) a = us->vma[i].end;
+    for (uint64_t a = us->vm_first > UVM_BASE ? us->vm_first : UVM_BASE;; a = UVM_BASE) {
+        uint64_t from = a;
+        for (int i = 0; i < us->nvma; i++) {
+            if (us->vma[i].start >= a && us->vma[i].start - a >= len) break;
+            if (us->vma[i].end > a) a = us->vma[i].end;
+        }
+        if (in_region(a, len)) return a;
+        if (from == UVM_BASE) return 0;
     }
-    return in_region(a, len) ? a : 0;
 }
+
+void uvm_first(uspace_t* us, uint64_t at) { if (us && !(at & 4095) && in_region(at, 4096)) us->vm_first = at; }
 
 /* the other cores forget us's old translations: until they did, the pages
  * just taken out of its tables are not given to anyone (kernel/smp.c) */
@@ -1023,6 +1029,7 @@ int uvm_fork(uspace_t* from, uspace_t* to) {
     f = rw_write_lock_irq(&from->vm_lock);
     __atomic_add_fetch(&from->forking, 1, __ATOMIC_SEQ_CST);
     if (vma_room(to, from->nvma)) rc = -1;
+    to->vm_first = from->vm_first;
     for (int i = 0; !rc && i < from->nvma; i++) {
         uvma_t v = from->vma[i];
         if (v.prot & UVM_DEV) continue;                  /* (a device's pages - a GPU buffer - stay the parent's) */

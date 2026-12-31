@@ -76,23 +76,8 @@ void netctl_ipv6(textbuf_t* tb) {
     if (ipv6_dns(&a)) { ip6_format(&a, t, sizeof(t)); line(tb, "        dns %s", t); }
 }
 
-void netctl_firewall(textbuf_t* tb) {
-    uint16_t p[32];
-    line(tb, "Firewall: %s", fw_enabled() ? "on - new connections from outside are refused but for the ports below"
-                                          : "off (firewall on turns it on)");
-    for (int k = 0; k < 2; k++) {
-        int n = fw_ports(k ? FW_UDP : FW_TCP, p, 32);
-        char l[240];
-        int o = ksnprintf(l, sizeof(l), "  allowed in, %s:%s", k ? "UDP" : "TCP", n ? "" : " none");
-        for (int i = 0; i < n && o < (int)sizeof(l) - 8; i++) o += ksnprintf(l + o, sizeof(l) - (size_t)o, " %u", p[i]);
-        tb_line(tb, l);
-    }
-    line(tb, "  ping from outside: %s", fw_ping_allowed() ? "answered" : "not answered");
-    line(tb, "  blocked so far: %u", fw_blocked_count());
-    char log[16][64];
-    int n = fw_log(log, 16);
-    for (int i = 0; i < n; i++) line(tb, "blocked: %s", log[i]);
-}
+static void fw_line(void* tb, const char* s) { tb_line((textbuf_t*)tb, s); }
+void netctl_firewall(textbuf_t* tb) { fw_status(fw_line, tb); }
 
 /* ── orders ── */
 
@@ -142,18 +127,6 @@ static int interfaces(int argc, char** a) {
         net_set_static(v[0], v[1], v[2], v[3]);
         g_saved = netconf_save_static(net_if()->dev, v[0], v[1], v[2], net_if()->dns);
         return 0;
-    }
-    return -22;
-}
-
-static int firewall(int argc, char** a) {
-    if (argc == 1 && on_off(a[0]) >= 0) { fw_enable(on_off(a[0])); return 0; }
-    if (argc == 2 && !strcmp(a[0], "ping") && on_off(a[1]) >= 0) { fw_set_ping(on_off(a[1])); return 0; }
-    if (argc == 3 && (!strcmp(a[0], "allow") || !strcmp(a[0], "deny"))) {
-        int proto = !strcmp(a[1], "udp") ? FW_UDP : !strcmp(a[1], "tcp") ? FW_TCP : 0;
-        uint32_t port = 0;
-        if (!proto || !k_parse_u32(a[2], &port) || !port || port > 65535) return -22;
-        return fw_allow(proto, (uint16_t)port, a[0][0] == 'a') < 0 ? -28 : 0;
     }
     return -22;
 }
@@ -220,6 +193,7 @@ int netctl_write(const char* name, const char* order) {
     char b[256], *a[8];
     int n = 0;
     if (kstrlcpy(b, order, sizeof(b)) >= sizeof(b)) return -22;
+    if (!strcmp(name, "firewall")) return fw_order(b);           /* (net/firewall.h) */
     for (char* p = b; *p;) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
@@ -230,7 +204,6 @@ int netctl_write(const char* name, const char* order) {
     }
     if (!n) return -22;
     if (!strcmp(name, "interfaces")) return interfaces(n, a);
-    if (!strcmp(name, "firewall")) return firewall(n, a);
     if (!strcmp(name, "wifi")) return wifi(n, a);
     if (!strcmp(name, "ipv6") && n == 1 && on_off(a[0]) >= 0) { ipv6_enable(on_off(a[0])); return 0; }
     return -22;

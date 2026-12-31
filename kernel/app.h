@@ -34,6 +34,7 @@ int  app_exec(const char* path, int argc, char** argv, char* err, int ecap);
 /* starts it in a task of its own (desktop apps); 0, or -1 with err */
 int  app_spawn(const char* path, int argc, char** argv, char* err, int ecap);
 int  app_cur_daemon(void);   /* the caller is init, a service or a child of one */
+int  app_cur_exe(char* out, int cap);   /* the calling program's file; 0: the kernel itself calls */
 /* init, process 1 (kernel/svc.c): its slot, or -1; a signal to it; is there a process pid */
 int  app_spawn_init(const char* path, int argc, char** argv, char* err, int ecap);
 int  app_signal_init(int sig);
@@ -156,6 +157,8 @@ void     app_code_move(void);
 
 /* the calling process is root, or its user (asked on the desktop: kernel/elevate.c) lets it do that */
 int app_may_administer(const char* what);
+/* 1: programs are at another place in memory each time they start (64-bit; `noaslr` turns it off) */
+int app_aslr(void);
 #ifdef __x86_64__
 /* the calling process: its user, and a number no other one ever has */
 uint32_t app_caller_uid(void);

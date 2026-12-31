@@ -280,10 +280,17 @@ int ps2_controller_present(void) {
     return g_ps2_present;
 }
 
+/* Asked for every pass of the desktop and of a shell's wait, ~1000 times a
+ * second, and in a VM each look at the port is an exit to the host's own
+ * program (issue 56): with nothing from it for 50 ms, every 4 ms is enough. */
 uint8_t ps2_status(void) {
+    static uint32_t looked, had;
     if (g_ps2_present == 0) return 0;
+    uint32_t now = timer_ms();
+    if (now - had > 50 && now - looked < 4) return 0;
+    looked = now;
     uint8_t st = inb(PS2_STATUS);
-    if (st != 0xFF) { g_ps2_ff = 0; return st; }
+    if (st != 0xFF) { g_ps2_ff = 0; if (st & 1) had = now; return st; }
     if (++g_ps2_ff >= 3) {
         g_ps2_present = 0;
         mouse_enabled = 0;
@@ -433,7 +440,8 @@ static void synaptics_enable_absolute_mode(void) {
 /* "Synaptics ClickPad (firmware 7.5)", "PS/2 mouse", ... for usb_status() */
 void touchpad_describe(char* out, int cap) {
     char i2c[64];
-    if (i2chid_describe(i2c, sizeof(i2c))) { ksnprintf(out, (size_t)cap, " | Touchpad: %s", i2c); return; }
+    for (int i = 0, kind; (kind = i2chid_describe(i, i2c, sizeof(i2c))) != 0; i++)
+        if (kind == 1) { ksnprintf(out, (size_t)cap, " | Touchpad: %s", i2c); return; }
     if (syn_detected)
         ksnprintf(out, (size_t)cap, " | Touchpad: Synaptics %s (firmware %d.%d)",
                   g_syn_tp.clickpad ? "ClickPad" : "TouchPad", syn_fw_major, syn_fw_minor);

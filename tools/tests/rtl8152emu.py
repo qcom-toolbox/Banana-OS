@@ -17,7 +17,6 @@ for 10.0.2.2. Everything the guest does is logged.
 """
 import socket, struct, sys, select, time
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 7777
 VERSION_REG = 0x4c10                       # RTL8152B
 MAC = bytes([0x00, 0xe0, 0x4c, 0x68, 0x01, 0x52])
 GW_MAC = bytes([0x52, 0x55, 0x0a, 0x00, 0x02, 0x02])
@@ -293,6 +292,7 @@ class Redir:
             self.packet(t, id_, body)
 
 def main():
+    PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 7777
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", PORT)); srv.listen(1)
     log("waiting for QEMU on port", PORT)
@@ -312,4 +312,4 @@ def main():
                 (r.ctl_n, r.bulk_out, r.bulk_in, r.chip.writes, r.net.stats))
     log("QEMU went away; net", r.net.stats)
 
-main()
+if __name__ == '__main__': main()

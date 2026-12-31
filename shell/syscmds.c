@@ -594,8 +594,10 @@ int syscmd_dispatch(const char* line) {
                    argc > 1 && !strcmp(argv[1], "update") ? SETTINGS_PAGE_UPDATE :
                    argc > 1 && !strcmp(argv[1], "screen") ? SETTINGS_PAGE_SCREEN :
                    argc > 1 && !strcmp(argv[1], "mouse") ? SETTINGS_PAGE_MOUSE :
-                   argc > 1 && !strcmp(argv[1], "network") ? SETTINGS_PAGE_NETWORK : -1;
-        if (argc > 1 && !apps && page < 0) { terminal_writeln("usage: settings [apps [name] | time | keyboard | themes | about | wifi | power | update | screen | mouse | network]"); return 1; }
+                   argc > 1 && !strcmp(argv[1], "network") ? SETTINGS_PAGE_NETWORK :
+                   argc > 1 && !strcmp(argv[1], "firewall") ? SETTINGS_PAGE_FIREWALL :
+                   argc > 1 && !strcmp(argv[1], "users") ? SETTINGS_PAGE_USERS : -1;
+        if (argc > 1 && !apps && page < 0) { terminal_writeln("usage: settings [apps [name] | time | keyboard | themes | about | wifi | power | update | screen | mouse | network | firewall | users]"); return 1; }
         if (!(apps ? gui_open_settings_app(argc > 2 ? argv[2] : NULL) : page >= 0 ? gui_open_settings_page(page) : gui_open_settings()))
             terminal_writeln("settings: Settings is part of the desktop - run `startx` first");
         return 1;

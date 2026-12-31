@@ -1179,3 +1179,38 @@ apps, with either build) does not show the problem; one earlier run
 measured 1.8 s after the apps on the old build, and it did not happen
 again. `tools/test_startmenu_load_vm.py` checks that it stays under twice
 the first time. Not measured on VMware or on a Hyper-V host yet.
+
+#### What still left the virtual machine (build-612, issue 56 again)
+
+The lag was still there with only Settings open, then Files. Counted from
+QEMU's traces (each device register read or written is an exit to the
+host's own program, the dearest kind; 4 CPUs, `-M q35 -vga vmware`, an
+installed system):
+
+| exits a second | build-612 | now | with x2APIC |
+|---|---|---|---|
+| desktop, nothing open | 3,739 | 1,302 | 658 |
+| Settings open | 10,001 | 1,271 | 608 |
+| Settings and Files open | 5,324 | 1,564 | 625 |
+
+(The last column leaves out what an x2APIC does through its MSRs: about 650
+interrupts ended and 20 to 90 wake-ups sent. Those still exit, but the host
+need not decode an instruction, and a wake-up is one exit, not three.)
+
+- **The clock**: 150 HPET reads a second are left, of 1,900 to 4,800.
+  `timer_ms_exact()` and `timer_passed()`, where every sleep begins and
+  ends, use the TSC since the last tick (`timer_counter_near`). In a VM, or
+  with an invariant TSC, a tick may be 32 ms late before the clock is read
+  instead (2 ms before: a late tick made every caller read it, which made
+  the next tick later), and only every 4th tick reads it.
+- **The keyboard's port** (0x64): 800 looks a second for the desktop and
+  the shells; every 4 ms is enough when nothing came for 50 ms.
+- **x2APIC in a VM** where the host allows it without interrupt remapping:
+  KVM, and VMware when its backdoor says so (`vmtools_x2apic`).
+- **VMware's write tracing** is not in the table, for QEMU has none: the
+  host watches the framebuffer's pages for writes, and each page written
+  between two of its looks faults into it. A full-HD picture is over 2,000
+  pages. The driver tells the host about every change anyway, so it turns
+  that off (`SVGA_REG_TRACES`), as Linux does, and does not write the "new
+  work" register while the host is still busy with the last one.
+  `lsgpu` says how often it was told and whether tracing is off.

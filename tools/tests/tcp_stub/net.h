@@ -16,6 +16,7 @@ typedef uint32_t ip4_t;
 #define NET_ERR_NOTREADY  (-8)
 #define NET_ERR_NODEV     (-9)
 #define NET_ERR_PROTO     (-10)
+#define NET_ERR_FIREWALL  (-12)
 #define NET_ERR_INTR      (-11)
 typedef struct { void* dev; ip4_t ip; int configured; } netif_t;
 netif_t* net_if(void);

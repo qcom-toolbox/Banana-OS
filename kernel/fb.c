@@ -243,9 +243,9 @@ void fb_present_rect(int x, int y, int w, int h) {
     int width = dst.width < src.width ? dst.width : src.width;
     int height = dst.height < src.height ? dst.height : src.height;
     if (!gpu_rect_clip(&r, width, height)) return;
-    uint64_t t = timer_counter();
+    uint64_t t = timer_counter_near();
     uint64_t bytes = gpu_surface_copy(dst, src, r);
-    gpu_note_present(bytes, timer_counter() - t);
+    gpu_note_present(bytes, timer_counter_near() - t);
     gpu_flush(r.x, r.y, r.w, r.h);
 }
 
@@ -255,9 +255,9 @@ static void present_from(const uint32_t* px, int sw, int sh, int x, int y, int w
     gpu_surface_t src = {(uint32_t*)px, sw, sh, sw};
     gpu_rect_t r = {x, y, w, h};
     if (!gpu_rect_clip(&r, dst.width < sw ? dst.width : sw, dst.height < sh ? dst.height : sh)) return;
-    uint64_t t = timer_counter();
+    uint64_t t = timer_counter_near();
     uint64_t bytes = gpu_surface_copy(dst, src, r);
-    gpu_note_present(bytes, timer_counter() - t);
+    gpu_note_present(bytes, timer_counter_near() - t);
     gpu_flush(r.x, r.y, r.w, r.h);
 }
 
@@ -304,9 +304,9 @@ typedef struct {
 static void present_damage(gpu_rect_t r, void* opaque) {
     present_t* p = opaque;
     if (p->flipping) {
-        uint64_t start = timer_counter();
+        uint64_t start = timer_counter_near();
         uint64_t bytes = gpu_surface_copy(p->target, p->source, r);
-        gpu_note_present(bytes, timer_counter() - start);
+        gpu_note_present(bytes, timer_counter_near() - start);
         if (p->count < PRESENT_RECTS) p->rects[p->count++] = r;
         else p->overflow = 1;
     } else fb_present_rect(r.x, r.y, r.w, r.h);
@@ -336,9 +336,9 @@ void fb_present_damage(void) {
          * (Ladybird's page was there, then the old one again, for the
          * comparison found nothing changed) */
         if (g_behind.w) {
-            uint64_t start = timer_counter();
+            uint64_t start = timer_counter_near();
             uint64_t bytes = gpu_surface_copy(p.target, p.source, g_behind);
-            gpu_note_present(bytes, timer_counter() - start);
+            gpu_note_present(bytes, timer_counter_near() - start);
             g_behind.w = 0;
         }
         if (p.overflow) { p.rects[0] = (gpu_rect_t){0, 0, (int)w, (int)h}; p.count = 1; }

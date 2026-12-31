@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "stackguard.h"
 #include "i2chid.h"
 #include "terminal.h"
 #include "keyboard.h"
@@ -52,6 +53,9 @@
  * reported natively, every exception masked). */
 static void fpu_init(void) { fpu_cpu_init(); }
 
+#ifdef __x86_64__
+__attribute__((no_stack_protector))
+#endif
 void kernel_main(uint32_t magic, uint32_t mb_info) {
 #ifdef __x86_64__
     /* the kernel's own writes obey read-only pages too (CR0.WP): a write into
@@ -109,6 +113,10 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     web_init();       /* clock for JavaScript Date / PHP date() */
     STEP("fonts");
     fonts_init();     /* the built-in TrueType fonts (DejaVu) */
+    random_init();
+#ifdef __x86_64__
+    __stack_chk_guard = stackguard_pick();      /* (before there is another task or core) */
+#endif
     STEP("tasks");
     task_init("banana-sh");   /* boot stack becomes the shell's real thread */
     task_start_sysmon();      /* real background stats-sampling thread */
@@ -122,7 +130,6 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     mouse_init();     /* enable PS/2 AUX port for USB/PS2 mice */
     i2chid_init();    /* I2C touchpads (laptops since ~2015), when ACPI lists one */
     keyboard_init();  /* drain buffer after USB init */
-    random_init();
     STEP("network");
     net_init();       /* NIC probe + netd task; DHCP runs in the background */
     STEP("sound");

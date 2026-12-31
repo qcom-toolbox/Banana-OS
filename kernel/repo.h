@@ -54,6 +54,9 @@
  * source of every 64-bit system, once (one that the user removes stays out).
  * Its CI signs with the first key; the second is kept offline */
 #define REPO_OFFICIAL      "https://qcom-toolbox.github.io/Banana-Packages"
+/* ... wherever it is by then: GitHub's number for it, which stays when its
+ * owner's name or its own changes (the address above does not) */
+#define REPO_OFFICIAL_NOW  "https://api.github.com/repositories/1519482853"
 #define REPO_OFFICIAL_KEYS "1e14c68e1adaf10b20c717976d198b2dd60a1e2bbe6d636ad43527d0bb75718c," \
                            "c0e010790e7a1c770e4adc8be57f540917b61651cb363b09c9fb4ec5a88ae10c"
 #define REPO_BUILTIN "/system/index"     /* (64-bit) the index of the packages that come with the system */
@@ -90,9 +93,9 @@ typedef void (*repo_log_t)(void* ctx, const char* line);
 /* the sources (re-read from sources.list each time) */
 int  repo_sources(repo_source_t* out, int max);
 /* adds a line to sources.list (key_hex: a key, or more with commas): 0, or -1
- * with msg */
+ * with msg. "official" (64-bit) is the official repository, with its keys */
 int  repo_add_source(const char* url, const char* key_hex, int trusted, char* msg, int mcap);
-/* removes the source with this URL (or number, 1-based): 0, or -1 */
+/* removes the source with this URL (or number, 1-based; or "official"): 0, or -1 */
 int  repo_remove_source(const char* which, char* msg, int mcap);
 
 /* fetches every source's index: how many packages are known, or -1 */

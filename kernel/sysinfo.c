@@ -184,6 +184,15 @@ void sysinfo_init_mb2(uint32_t mb2_info_addr) {
             for (uint32_t i = 0; i < sizeof(info.rsdp); i++) info.rsdp[i] = i < n ? s[i] : 0;
             info.has_rsdp = 1;
         }
+        if (t->type == 0xBA01) {                 /* what the computer is (loader/common.h mb2_names) */
+            const char *s = (const char*)t + 8, *e = (const char*)t + t->size;
+            for (int k = 0; k < 4; k++) {
+                uint32_t i = 0;
+                for (; s < e && *s; s++) if (i < sizeof(info.names[k]) - 1) info.names[k][i++] = *s;
+                info.names[k][i] = 0;
+                s++;
+            }
+        }
         uint32_t advance = (t->size + 7u) & ~7u;
         if (advance > total-o) break;
         o += advance;

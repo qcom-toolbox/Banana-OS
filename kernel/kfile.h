@@ -39,6 +39,8 @@
 #define KF_DEV_ZERO   2
 #define KF_DEV_FULL   3
 #define KF_DEV_RANDOM 4
+#define KF_DEV_DISK   16   /* + n: a whole drive, read from its beginning on, whole sectors (root only) -
+                            * blockdev_get(n); n = BLOCKDEV_MAX: the installed system's. pos: the next sector */
 
 /* status flags (BANANA_O_READ / WRITE / APPEND are the same bits) */
 #define KF_READ     0x01

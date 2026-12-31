@@ -25,8 +25,11 @@ LDFLAGS = -m elf_i386 -nostdlib -T boot/linker.ld
 # 64-bit: no red zone (interrupts run on the same stack), small code model
 # (everything below 2 GiB), no SSE (so interrupt handlers need not save it)
 # x86-64-v1 baseline (any 64-bit x86): newer features only through CPUID
-# checks at run time (kernel/fpu.c XSAVE/AVX with OSXSAVE+XGETBV, RDRAND, PCID)
-CFLAGS64  = -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP
+# checks at run time (kernel/fpu.c XSAVE/AVX with OSXSAVE+XGETBV, RDRAND, PCID).
+# A function with an array or a variable whose address goes round checks at its
+# end that nothing was written past it (kernel/stackguard.c)
+CFLAGS64  = -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP \
+            -fstack-protector-strong -mstack-protector-guard=global
 LDFLAGS64 = -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T boot/linker64.ld
 AS      = nasm
 
@@ -433,7 +436,7 @@ ports/cmake/build/cmake-x86_64.bpk: ports/openssl/build/openssl-x86_64.bpk
 endif
 # Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd init help nettools hwinfo netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
+APPS64      = procps kcmd init help nettools hwinfo hwtest netconf usertools timeconf srvtools disktools soundtools pkgtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)

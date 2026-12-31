@@ -27,6 +27,12 @@ if [ "$(cat "$B/.built" 2>/dev/null)" != "$SUM" ]; then
     mkdir -p "$B"
     cp -a "$SRC/." "$B/"
     cd "$B"
+    # a request the system refuses to send (the firewall): said, not only counted as lost -
+    # an empty error queue is not an error of its own
+    for f in ping/ping.c ping/ping6_common.c; do
+        sed -i 's/if (errno == EAGAIN || errno == EINTR)/if (errno == EINTR)/' "$f"
+    done
+    [ "$(cat ping/ping.c ping/ping6_common.c | grep -c 'if (errno == EINTR)')" = 2 ] || { echo "iputils: ping's error queue code changed"; exit 1; }
     cat > config.h <<'H'
 #define PACKAGE_NAME "iputils"
 #define HAVE_NANOSLEEP 1
