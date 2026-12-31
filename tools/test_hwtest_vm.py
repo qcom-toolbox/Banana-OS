@@ -7,7 +7,7 @@
   - a broken sound card and a cut network are reported as such;
   - the boot menu's "Test this computer's hardware" runs it on the screen, with its
     questions: keys and a moved mouse are seen."""
-import argparse, json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import argparse, codecs, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -32,10 +32,11 @@ class Machine:
     def __init__(self, name, *extra):
         self.tmp = tempfile.mkdtemp(prefix='hwt', dir=out)
         self.name, self.buf, self.n = name, '', 0
+        self.text = codecs.getincrementaldecoder("utf-8")("replace")     # (a character cut in two between reads)
         os.chdir(self.tmp)                                       # (short paths for the sockets)
         disk = f'{self.tmp}/d.img'
         with open(disk, 'wb') as f: f.truncate(1 << 30)
-        self.q = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'host' if KVM else 'max', '-smp', '2', '-m', '2G', '-display', 'none',
+        self.q = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'host' if KVM else 'max,avx2=off', '-smp', '2', '-m', '2G', '-display', 'none',
                                    '-chardev', f'socket,id=s,path=s,server=on,wait=off,logfile={out}/{name}.log', '-serial', 'chardev:s', '-qmp', 'unix:q,server=on,wait=off',
                                    '-smbios', 'type=0,vendor=Fruit Firmware,version=7.1,date=01/02/2020', '-smbios', 'type=1,manufacturer=Banana Works,product=Yellow 9000,version=B,serial=SECRET123',
                                    '-smbios', 'type=2,manufacturer=Peel Inc,product=Board 5,serial=SECRET456', '-device', 'usb-ehci', '-device', 'usb-tablet',
@@ -66,7 +67,7 @@ class Machine:
             try: x = self.s.recv(65536)
             except socket.timeout: x = b''
             if time.time() > end or self.q.poll() is not None: return None
-            self.buf = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\r', '', self.buf + x.decode(errors='replace'))
+            self.buf = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\r', '', self.buf + self.text.decode(x))
         return m
 
     def sh(self, cmd, secs=60):

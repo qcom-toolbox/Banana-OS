@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Clicks and drags begin where you pressed**, on a touchscreen, a tablet, a mouse or in a virtual machine, also while the desktop is busy.
 - **Does it work on this computer?** The boot menu has a new entry, *Test this computer's hardware*
   (or type `hwtest`). In about a minute it tries the processors, the memory, the clock, the drives
   (only read), graphics, sound, the network, the keyboard and the mouse, and lists what has no

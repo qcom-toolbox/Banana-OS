@@ -642,6 +642,10 @@ static int g_usb_dx, g_usb_dy, g_usb_dz;
  * VirtualBox sends its reports in bursts) is still two clicks */
 #define USB_BTNQ 16
 static int g_usb_btnq[USB_BTNQ], g_usb_btnq_n, g_usb_btn_last = -1;
+/* ... and where it was: the motion before it (of g_usb_dx, g_usb_dy), or the
+ * place itself (x -1: not told). A press or a release counts there, not where
+ * the pointer got to until a busy desktop looked */
+static struct { int dx, dy, x, y; } g_usb_btnp[USB_BTNQ];
 
 void mouse_inject_wheel(int dz) { g_usb_dz += dz; }
 
@@ -683,13 +687,18 @@ int mouse_source(void) {
     return s;
 }
 
-/* the buttons of every source together, queued when they change (interrupts off) */
-static void buttons_changed(void) {
+/* the buttons of every source together, queued when they change, at x, y (interrupts off) */
+static void buttons_changed(int x, int y) {
     int b = 0;
     for (int i = 0; i < MSRC_MAX; i++) b |= g_src_btn[i];
     if (b != g_usb_btn_last) {
-        if (g_usb_btnq_n < USB_BTNQ) g_usb_btnq[g_usb_btnq_n++] = b;
-        else g_usb_btnq[USB_BTNQ - 1] = b;
+        if (g_usb_btnq_n < USB_BTNQ) g_usb_btnq_n++;
+        int i = g_usb_btnq_n - 1;
+        g_usb_btnq[i] = b;
+        g_usb_btnp[i].dx = g_usb_dx;
+        g_usb_btnp[i].dy = g_usb_dy;
+        g_usb_btnp[i].x = x;
+        g_usb_btnp[i].y = y;
         g_usb_btn_last = b;
     }
 }
@@ -712,7 +721,7 @@ void mouse_source_free(int src) {
     g_src_btn[src] = 0;                     /* (unplugged with a button down: let go) */
     g_src_used &= ~(1u << src);
     g_src_abs_seen &= ~(1u << src);
-    buttons_changed();
+    buttons_changed(-1, -1);
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
@@ -732,7 +741,7 @@ void mouse_inject_abs_src(int src, int x, int y, int buttons) {
         g_src_abs_seen |= 1u << src;
     } else g_st_abs_same[src]++;
     g_src_btn[src] = buttons & 7;
-    buttons_changed();
+    buttons_changed(x, y);
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
@@ -746,7 +755,7 @@ void mouse_inject_src(int src, int dx, int dy, int buttons) {
     g_usb_dx += dx;
     g_usb_dy += dy;
     g_src_btn[src] = buttons & 7;
-    buttons_changed();
+    buttons_changed(-1, -1);
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
@@ -859,7 +868,8 @@ static mouse_state_t read_pointer(int raw) {
     /* VirtualBox supplies position through VMMDev but buttons through PS/2.
      * Apply the position only after consuming packets: a fresh absolute
      * sample every frame must never starve button presses and releases. */
-    if (g_abs_new) {
+    if (m.abs) m.dx = m.dy = 0;              /* (where a button changed: the newest place next time) */
+    else if (g_abs_new) {
         m.abs = 1;
         m.ax = g_abs_x;
         m.ay = g_abs_y;
@@ -891,9 +901,22 @@ static mouse_state_t mouse_read_locked(void) {
         m.dy = g_usb_dy;
         m.dz = g_usb_dz;
         g_usb_dz = 0;
-        if (g_usb_btnq_n) {                       /* the oldest change; the others next time */
+        if (g_usb_btnq_n) {                       /* the oldest change; the others next time, and the motion after it */
             int b = g_usb_btnq[0];
-            for (int i = 1; i < g_usb_btnq_n; i++) g_usb_btnq[i - 1] = g_usb_btnq[i];
+            m.dx = g_usb_btnp[0].dx;
+            m.dy = g_usb_btnp[0].dy;
+            if (g_usb_btnp[0].x >= 0) {
+                m.abs = 1;
+                m.ax = g_usb_btnp[0].x;
+                m.ay = g_usb_btnp[0].y;
+                if (m.ax == g_abs_x && m.ay == g_abs_y) g_abs_new = 0;
+            }
+            for (int i = 1; i < g_usb_btnq_n; i++) {
+                g_usb_btnq[i - 1] = g_usb_btnq[i];
+                g_usb_btnp[i - 1] = g_usb_btnp[i];
+                g_usb_btnp[i - 1].dx -= m.dx;
+                g_usb_btnp[i - 1].dy -= m.dy;
+            }
             g_usb_btnq_n--;
             m.btn_left = b & 1;
             m.btn_right = (b >> 1) & 1;
@@ -902,7 +925,8 @@ static mouse_state_t mouse_read_locked(void) {
             last_mouse.btn_right = m.btn_right;
             last_mouse.btn_middle = m.btn_middle;
         }
-        g_usb_dx = g_usb_dy = 0;
+        g_usb_dx -= m.dx;
+        g_usb_dy -= m.dy;
         return m;
     }
     if (!mouse_enabled) return last_mouse;
@@ -956,6 +980,8 @@ void mouse_source_tests(void (*report)(const char*, int, const char*)) {
     uintptr_t f = irq_off();
     int q[USB_BTNQ], n = g_usb_btnq_n, last = g_usb_btn_last, dx = g_usb_dx, dy = g_usb_dy;
     memcpy(q, g_usb_btnq, sizeof(q));
+    char where[sizeof(g_usb_btnp)];
+    memcpy(where, g_usb_btnp, sizeof(where));
     int base = 0;
     for (int i = 0; i < MSRC_MAX; i++) if (i != a && i != b) base |= g_src_btn[i];
     g_usb_btnq_n = 0;
@@ -981,6 +1007,7 @@ void mouse_source_tests(void (*report)(const char*, int, const char*)) {
     mouse_source_free(a);
 
     memcpy(g_usb_btnq, q, sizeof(q));
+    memcpy(g_usb_btnp, where, sizeof(where));
     g_usb_btnq_n = n;
     g_usb_btn_last = last;
     g_usb_dx = dx;

@@ -50,6 +50,21 @@ int main(void){
  mouse_inject_abs_src(src,51000,20000,0);m=mouse_read();CHECK(m.abs&&m.ax==51000);  /* (it moved: it wins) */
  mouse_inject_abs_src(src,51000,20000,1);m=mouse_read();CHECK(m.btn_left);          /* (its buttons still count) */
  mouse_inject_abs_src(src,51000,20000,0);m=mouse_read();CHECK(!m.btn_left);
+ /* a button counts where it was pressed or let go, however far the pointer
+  * is when the desktop looks; the motion after it comes with the next look */
+ mouse_inject_abs_src(src,10000,10000,0);m=mouse_read();CHECK(m.abs&&m.ax==10000);
+ mouse_inject_abs_src(src,10000,10000,1);mouse_inject_abs_src(src,20000,12000,1);mouse_inject_abs_src(src,30000,15000,1);
+ m=mouse_read();CHECK(m.abs&&m.ax==10000&&m.ay==10000&&m.btn_left);
+ m=mouse_read();CHECK(m.abs&&m.ax==30000&&m.ay==15000&&m.btn_left);
+ mouse_inject_abs_src(src,31000,15000,0);mouse_inject_abs_src(src,40000,15000,0);
+ m=mouse_read();CHECK(m.abs&&m.ax==31000&&!m.btn_left);
+ m=mouse_read();CHECK(m.abs&&m.ax==40000&&!m.btn_left);
+ m=mouse_read();CHECK(!m.abs);
+ mouse_inject_src(rel,10,0,0);mouse_inject_src(rel,0,0,1);mouse_inject_src(rel,30,5,1);mouse_inject_src(rel,2,0,0);mouse_inject_src(rel,-7,1,0);
+ m=mouse_read();CHECK(!m.abs&&m.dx==10&&m.dy==0&&m.btn_left);
+ m=mouse_read();CHECK(m.dx==32&&m.dy==5&&!m.btn_left);
+ m=mouse_read();CHECK(m.dx==-7&&m.dy==1&&!m.btn_left);
+ m=mouse_read();CHECK(!m.dx&&!m.dy);
  mouse_source_free(rel);
  integrate=1;
  mouse_source_free(src);

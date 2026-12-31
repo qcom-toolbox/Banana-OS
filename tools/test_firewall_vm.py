@@ -104,7 +104,8 @@ class Net:
 
 net = Net()
 sp = str(out / 's')
-vm = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'max' if not KVM else 'host', '-smp', '2', '-m', '2G', '-display', 'none', *net.args(),
+# (avx2=off: QEMU 8's own emulation reads past the end of memory in it - OpenSSL's SHA-512)
+vm = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'max,avx2=off' if not KVM else 'host', '-smp', '2', '-m', '2G', '-display', 'none', *net.args(),
                        '-chardev', f'socket,id=s,path={sp},server=on,wait=off,logfile={out}/serial.log', '-serial', 'chardev:s', '-cdrom', a.iso, '-boot', 'd'],
                       cwd=out, stderr=open(out / 'qemu.txt', 'w'))
 for _ in range(100):
@@ -227,7 +228,7 @@ try:
     t = sh('firewall off')
     check('off again: everything as before', 'Firewall: off' in t and [net.knock(22), net.knock(24)] == ['open', 'closed'], t)
     t = sh('dmesg | grep -ic "page fault\\|panic"')
-    check('the kernel has nothing to say', t.startswith('0'), t)
+    check('the kernel has nothing to say', re.search(r'^0$', t, re.M), t)
 finally:
     vm.kill(); vm.wait()
 print(f'{good} ok, {bad} failed; log: {out}/serial.log')

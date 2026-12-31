@@ -34,7 +34,7 @@ with open(f'{tmp}/d.img', 'wb') as f: f.seek(512); f.write(b'hello drive'); f.tr
 web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(type('Q', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *x: None}), directory=tmp))
 threading.Thread(target=web.serve_forever, daemon=True).start()
 os.chdir(tmp)
-q = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'host' if KVM else 'max', '-smp', '2', '-m', '1G', '-display', 'none',
+q = subprocess.Popen(['qemu-system-x86_64', '-accel', a.accel, '-cpu', 'host' if KVM else 'max,avx2=off', '-smp', '2', '-m', '1G', '-display', 'none',
                       '-chardev', f'socket,id=s,path=s,server=on,wait=off,logfile={out}/serial.log', '-serial', 'chardev:s', '-monitor', 'none',
                       '-nic', 'user,model=e1000', '-drive', 'file=d.img,format=raw,if=ide', '-cdrom', a.iso, '-boot', 'd'], stderr=open(out / 'qemu.err', 'w'))
 s = socket.socket(socket.AF_UNIX)
