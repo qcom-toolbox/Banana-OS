@@ -196,12 +196,15 @@ def main():
               '__attribute__((visibility("hidden"))) int __banana_thread_create_raw(int (*fn)(void*), void* arg) {',
               '    return ((int (*)(int (*)(void*), void*))(void*)__bsys_thread_create)(fn, arg);', '}',
               'extern const unsigned char __banana_font8x8[128][8];', '',
+              '/* the release: filled in at the start (entry.cpp). Not a pointer set there: a',
+              ' * static program\'s start relocates this table once more */',
+              '__attribute__((visibility("hidden"))) char __banana_release[16];', '',
               'banana_api_t __banana_own = {',
               '    .magic = BANANA_API_MAGIC,',
               '    .version = BANANA_API_VERSION,',
               '    .size = sizeof(banana_api_t),',
               '    .arch = "x86_64",',
-              '    .os_version = "",',
+              '    .os_version = __banana_release,',
               '    .font8x8 = &__banana_font8x8[0][0],']
         for k, n in live:
             stub = '__banana_thread_create' if n == 'thread_create' else '__bsys_' + n

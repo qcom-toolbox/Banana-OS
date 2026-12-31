@@ -19,20 +19,20 @@ extern char **environ;
 extern "C" {
 extern banana_api_t __banana_own;      // abi_table.c
 const banana_api_t *__banana = &__banana_own;   // (the system's, if it gives one: the starts below)
+extern char __banana_release[16];      // its os_version (hidden there)
 [[gnu::visibility("default")]] int __banana_tableless;   // 1: the system gave no table (docs/ABI.md)
 }
 
 // the program's own table: the release the kernel's would have said
 static void own_table() {
-	static char release[16];
+	char *release = __banana_release;
 	int fd = __banana_own.open("/proc/sys/kernel/osrelease", BANANA_O_READ);
-	long n = fd >= 0 ? __banana_own.read(fd, release, sizeof(release) - 1) : -1;
+	long n = fd >= 0 ? __banana_own.read(fd, release, sizeof(__banana_release) - 1) : -1;
 	if (fd >= 0)
 		__banana_own.close(fd);
 	while (n > 0 && (release[n - 1] == '\n' || release[n - 1] == ' '))
 		n--;
 	release[n > 0 ? n : 0] = 0;
-	__banana_own.os_version = release;
 }
 
 // (built for users: the system need not move /home/banana for it -

@@ -6321,7 +6321,18 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
         int rc = task_park(shared ? w : (volatile int*)(uintptr_t)a[0], w, shared ? IN_SHARED : p->id, (int)a[1], left);
         if (rc < 0) return 0;
         if (rc == 1 && to > 0 && !timer_passed(end)) continue;   /* (timed out by the tick: the rest) */
-        if (rc != 2) { r->rax = (uint64_t)rc; return 1; }
+        if (rc != 2) {
+            /* (a signal too: its handler runs before the program goes on. It
+             * went back without, looked whether one had run, waited again -
+             * and slept on, the handler run just before: sem_timedwait was
+             * not EINTR now and then) */
+            if (sig_waiting(p)) {
+                if (rc == 1) r->rdx = 0;        /* (its time is over: no second wait there) */
+                return 0;
+            }
+            r->rax = (uint64_t)rc;
+            return 1;
+        }
         /* only let go: look again (a wake lost in between shows in the word) */
     }
 }

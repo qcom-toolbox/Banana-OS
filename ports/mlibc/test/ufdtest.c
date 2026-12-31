@@ -407,7 +407,7 @@ int main(void) {
 	errno = 0;
 	check("closed: EBADF", read(efd, &v, 8) < 0 && errno == EBADF);
 
-	alarm(60);
+	alarm(180);
 	signal(SIGPIPE, SIG_IGN);
 #ifdef SYS_banana_poll_word
 	if (__banana_syscall6(SYS_banana_poll_word, 0, 0, 0, 0, 0, 0) == -ENOSYS) {

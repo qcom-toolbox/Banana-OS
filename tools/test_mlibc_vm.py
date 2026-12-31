@@ -96,6 +96,7 @@ cmds = [
     # run with the image's, leaves the folder of the new libc.so)
     f'mkdir -p {M}/i && mv {M}/hello-cc-dyn {M}/i/ && cp {M}/ld-banana.so /tmp/ && echo own""-ok ## own-ok',
     f'{M}/hello a b ## mlibc-hello: ok',
+    f'{M}/hello | grep -c "^uname: .* $(cat /proc/sys/kernel/osrelease) x86_64$" ## 1',
     # (a system that reads the abi note - ABI 2, docs/ABI.md - gives these
     # programs no table: they call by number, an unknown number answers
     # -ENOSYS, and they start with the System V stack and its auxiliary

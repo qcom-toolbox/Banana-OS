@@ -1143,6 +1143,52 @@ static void test_cut(void) {
 	if (wrong[0]) printf("  not so:%s\n", wrong);
 }
 
+/* what a call is given, where it is easy to copy too much or too little of
+ * it: a path whose end is the last byte of the memory there is, a path and a
+ * structure across two pages, one in memory that may only be read */
+static void test_edges(void) {
+	enum { P = 4096 };
+	static const char NAME[] = "/etc/hostname";
+	static const int LONG[] = { 13, 14, 63, 64, 126, 127, 128, 129, 255, 256, 257, 500 };
+	char *m = mmap(NULL, 5 * P, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *end = m + 4 * P;
+	munmap(end, P);
+	int last = 1, across = 1;
+	for (size_t i = 0; i < sizeof LONG / sizeof *LONG; i++) {        /* ("////etc/hostname") */
+		int n = LONG[i];
+		char *s = end - n - 1;
+		memset(s, '/', n);
+		memcpy(s + n - 13, NAME, sizeof NAME);
+		int fd = open(s, O_RDONLY);
+		last = last && fd >= 0;
+		if (fd >= 0) close(fd);
+		for (int off = -3; off <= 3; off++) {
+			s = m + P - n / 2 + off;
+			memset(s, '/', n);
+			memcpy(s + n - 13, NAME, sizeof NAME);
+			struct stat *st = (struct stat *)(m + 2 * P - 40 + off * 8);
+			memset(st, 0, sizeof *st);
+			across = across && stat(s, st) == 0 && S_ISREG(st->st_mode);
+		}
+	}
+	CHECK("a path that ends where the memory does", last);
+	CHECK("a path and a structure across two pages", across);
+	char was[PATH_MAX];
+	int cwd = getcwd(was, sizeof was) && chdir("/usr/share") == 0;
+	memset(m, 'x', 3 * P);
+	cwd = cwd && getcwd(end - 11, 11) && !strcmp(end - 11, "/usr/share");
+	cwd = cwd && getcwd(m + P - 6, P) && !strcmp(m + P - 6, "/usr/share") && m[P - 7] == 'x' && m[P + 5] == 'x';
+	CHECK("getcwd: no byte more than its own", cwd && chdir(was) == 0);
+	memcpy(m, NAME, sizeof NAME);
+	mprotect(m, P, PROT_READ);
+	CHECK("a path in memory that may only be read", access(m, R_OK) == 0);
+	struct pollfd pf[70];
+	for (int i = 0; i < 70; i++) pf[i] = (struct pollfd){ 1, POLLOUT, 0 };
+	int all = poll(pf, 70, 0) == 70;
+	for (int i = 0; i < 70; i++) all = all && pf[i].revents == POLLOUT && pf[i].fd == 1;
+	CHECK("poll: 70 at once", all);
+	munmap(m, 4 * P);
+}
+
 int main(void) {
 	test_small();
 	test_times();
@@ -1343,6 +1389,8 @@ int main(void) {
 	sigprocmask(SIG_UNBLOCK, &usr, NULL);
 	CHECK("flock", flock(pv[0], LOCK_EX) == 0);
 	close(pv[0]); close(pv[1]);
+
+	test_edges();
 
 	/* the rest */
 	char host[64];

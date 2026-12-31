@@ -78,7 +78,7 @@ typedef struct task {
     uint32_t     park_until;              /* when it is let go anyway (timer_ms) */
     uint32_t     park_timeout_at;         /* ... and when its own timeout is (if park_timed) */
     int          park_timed;
-    volatile int park_result;             /* 0 woken, 1 its timeout passed */
+    volatile int park_result;             /* 0 woken, 1 its timeout passed, 2 only let go */
     uint32_t     cpu_pct;
     uint64_t     vruntime;                /* weighted cycles: who runs next */
     uint32_t     weight;                  /* from nice: 1024 at 0 */
@@ -571,12 +571,12 @@ int task_unpark(volatile int* addr, int proc, int count) {
     return n;
 }
 
-/* (task_wake: a kill, a signal - the thread comes back through its system call) */
+/* (task_wake: a kill, a signal - only let go: it looks at those itself) */
 static void unpark_task(task_t* t) {
     if (!g_nparked) return;
     uintptr_t f = irq_save();
     park_lock(t);
-    int go = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && park_release(t, 0);
+    int go = (t->park_state == PARK_GOING || t->park_state == PARK_PARKED) && park_release(t, 2);
     park_unlock(t);
     if (go) park_queue(t);
     irq_restore(f);

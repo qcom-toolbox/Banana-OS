@@ -4,6 +4,11 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **`uname -r` says the version again** (64-bit): it was empty in many programs, so `neofetch` left the
+  kernel's version out too.
+- **A signal always ends a wait that it should end** (64-bit): a thread waiting on another core than the
+  first could go back to sleep right after the signal's handler had run, until something else woke
+  it (`sem_timedwait`, now and then).
 - **The kernel is shut out of programs' memory** (64-bit, processors with SMEP and SMAP: Intel since
   about 2014, AMD Ryzen): it can no longer run a program's code by mistake, nor read or write a
   program's memory except where it copies something for it. Many attacks on a kernel, and some of its

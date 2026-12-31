@@ -215,8 +215,8 @@ void task_smp_tick(void);
 /* An app thread's wait on another core sleeps there (kernel/app.c a_wait,
  * from a system call made there, interrupts off): while *addr == expected,
  * until task_unpark(addr) - from any core - or the timeout (-1: none).
- * 0 woken, 1 the timeout passed, 2 only let go (every PARK_SLICE_MS: the
- * caller looks at the word again and parks again), -1 not here (the boot
+ * 0 woken, 1 the timeout passed, 2 only let go (every PARK_SLICE_MS, and by
+ * task_wake: the caller looks at the word and its signals again and parks again), -1 not here (the boot
  * core sleeps it instead). */
 int  task_park(volatile int* addr, volatile int* word, int proc, int expected, int timeout_ms);   /* (word: addr as the kernel reaches it) */
 int  task_unpark(volatile int* addr, int proc, int count);   /* how many of the process it woke (others' at the same address wake too, uncounted) */
