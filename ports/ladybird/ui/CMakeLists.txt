@@ -1,6 +1,6 @@
 # Banana OS front end for Ladybird (ports/ladybird/ui), added by the BANANA_OS
 # build in place of the Qt window.
-add_executable(ladybird main.cpp BananaWebView.cpp WebUIPages.cpp)
+add_executable(ladybird main.cpp BananaWebView.cpp PagePopup.cpp WebUIPages.cpp)
 target_link_libraries(ladybird PRIVATE AK LibCore LibDatabase LibGfx LibIPC LibMain LibURL LibWeb LibWebView)
 add_dependencies(ladybird ${ladybird_helper_processes})
 

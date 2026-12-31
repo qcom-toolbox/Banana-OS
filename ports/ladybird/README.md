@@ -85,6 +85,12 @@ character. The menu (the = button) has a new tab, a new window, a new private
 window, the last tab closed again,
 Ladybird's own pages - history, bookmarks, downloads, settings, about - find
 in page (Ctrl+F), zoom (Ctrl + / - / 0) and the page's source (Ctrl+U).
+What a page asks the person for opens over it (`PagePopup.cpp`), and the tab
+waits for the answer: files to send (`<input type="file">`, a
+chooser with the places on the left, several at once where the page takes
+them, only the kinds it asks for unless "All files" is chosen; the page gets
+the files chosen and no path), `alert`, `confirm` and `prompt`, a
+`<select>`'s list, a colour.
 `<audio>` and `<video>` play (`ladybird-media` decodes them with FFmpeg,
 `ladybird-video` the pictures, `ladybird-audio` mixes the tabs' sound into
 Banana's sound queue: `audio/PlaybackStreamBanana.cpp`, copied into the tree
@@ -116,6 +122,8 @@ by patch_source.py). Without a window it runs Ladybird's own
   and stops on an older one; in QEMU use `-cpu Nehalem` or newer (the
   default `qemu64` is not).
 
+`tools/test_ladybird_forms_vm.py` sends files to a server on the build machine
+and compares them, and answers the other questions of a page.
 `tools/test_ladybird_vm.py` runs it in QEMU: the text and a screenshot of a
 page (headless), then the window: the page, Ctrl+L and an address to a
 second page, Page Down, about:history, a second tab and closing it, @ typed

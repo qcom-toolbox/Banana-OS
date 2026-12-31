@@ -20,6 +20,7 @@
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebView/URL.h>
+#include <LibWebView/Utilities.h>
 
 namespace Banana {
 
@@ -47,6 +48,7 @@ static constexpr unsigned address_focus_color = 0x3A7BD5u;
 static constexpr unsigned text_color = 0x1D232Cu;
 static constexpr unsigned dim_text_color = 0x808890u;
 static constexpr unsigned selection_color = 0xB8D4F8u;
+static constexpr unsigned hint_color = 0xFFF8D8u;
 
 static constexpr int button_width = 30;
 static constexpr int button_margin = 4;
@@ -146,9 +148,189 @@ Tab::Tab(BrowserWindow& window, Core::AnonymousBuffer theme, Web::DevicePixelSiz
     on_close = [this] {
         Core::deferred_invoke([this] { m_window->tab_wants_close(*this); });
     };
+    take_requests();
 }
 
 Tab::~Tab() = default;
+
+// ── what a page asks ──────────────────────────────────────────────────
+
+static constexpr size_t most_popups = 8;
+static constexpr int messages_before_the_way_out = 2;
+
+static ByteString text_of(Utf16String const& text)
+{
+    return text.to_utf8().to_byte_string();
+}
+
+void Tab::take_requests()
+{
+    // (each answers the page once: it waits until then)
+    on_request_alert = [this](Utf16String const& message) {
+        open_message(MessagePopup::Kind::Alert, message, {}, [this](auto) { alert_closed(); });
+    };
+    on_request_confirm = [this](Utf16String const& message) {
+        open_message(MessagePopup::Kind::Confirm, message, {}, [this](auto answer) { confirm_closed(answer.accepted); });
+    };
+    on_request_prompt = [this](Utf16String const& message, Utf16String const& prompt_text) {
+        open_message(MessagePopup::Kind::Prompt, message, prompt_text, [this](auto answer) {
+            prompt_closed(answer.accepted ? Utf16String::from_utf8_with_replacement_character(answer.text) : Optional<Utf16String> {});
+        });
+    };
+    // (a program that drives the browser answers in the person's place)
+    on_request_set_prompt_text = [this](Utf16String const& text) {
+        if (auto* front = popup(); front && front->is_message())
+            static_cast<MessagePopup&>(*front).set_prompt_text(text_of(text));
+    };
+    on_request_accept_dialog = [this] { end_message(true); };
+    on_request_dismiss_dialog = [this] { end_message(false); };
+
+    on_request_before_unload = [this](String const&, Function<void(bool)> on_complete) {
+        auto question = make<MessagePopup>(MessagePopup::Kind::Confirm, "Leave this page?", "What you typed or changed on it may not be saved.", ByteString {}, false,
+            [on_complete = move(on_complete)](auto answer) { on_complete(answer.accepted); });
+        question->set_labels("Leave", "Stay");
+        open_popup(move(question));
+    };
+    on_request_paste_confirmation = [this](Function<void(bool)> on_complete) {
+        auto question = make<MessagePopup>(MessagePopup::Kind::Confirm, "The clipboard", "This page wants to read what you copied last.", ByteString {}, false,
+            [on_complete = move(on_complete)](auto answer) { on_complete(answer.accepted); });
+        question->set_labels("Allow", "Don't allow");
+        question->set_tag(&on_request_paste_confirmation);
+        open_popup(move(question));
+    };
+    on_cancel_paste_confirmation = [this] {
+        for (size_t i = 0; i < m_popups.size(); ++i) {
+            if (!m_popups[i]->is_message() || !static_cast<MessagePopup&>(*m_popups[i]).is_question_with(&on_request_paste_confirmation))
+                continue;
+            // (it is answered already)
+            auto question = m_popups.take(i);
+            m_window->tab_popup_changed(*this);
+            return;
+        }
+    };
+
+    on_request_select_dropdown = [this](Gfx::IntPoint position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
+        open_popup(make<SelectPopup>(position, minimum_width, items, [this](Optional<u32> choice) { select_dropdown_closed(choice); }));
+    };
+    on_request_file_picker = [this](Web::HTML::FileFilter const& filter, Web::HTML::AllowMultipleFiles several) {
+        open_popup(make<FilePopup>(filter, several == Web::HTML::AllowMultipleFiles::Yes, [this](Vector<ByteString> paths) {
+            Vector<Web::HTML::SelectedFile> files;
+            for (auto const& path : paths) {
+                if (auto file = WebView::create_selected_file(path); file.is_error())
+                    warnln("ladybird: could not open {}: {}", path, file.error());
+                else
+                    files.append(file.release_value());
+            }
+            file_picker_closed(move(files));
+        }));
+    };
+    on_request_color_picker = [this](Gfx::Color current) {
+        open_popup(make<ColorPopup>(current, [this](Optional<Gfx::Color> color) {
+            color_picker_update(color, Web::HTML::ColorPickerUpdateState::Closed);
+        }));
+    };
+    on_show_validation_message = [this](Gfx::IntPoint position, Utf16String const& message) {
+        m_hint = text_of(message);
+        m_hint_position = position;
+        m_window->tab_popup_changed(*this);
+    };
+
+    // (what the last page asked goes with it)
+    on_top_level_navigation_commit = [this] {
+        end_popups();
+        m_messages = 0;
+        m_no_more_messages = false;
+        m_hint = {};
+    };
+
+    // A page that wants the whole screen has the whole page area; one that wants another size or place for its window
+    // is told what it has: a tab is not its own window.
+    on_fullscreen_window = [this] { set_is_fullscreen(Web::ViewportIsFullscreen::Yes); };
+    on_exit_fullscreen_window = [this] { set_is_fullscreen(Web::ViewportIsFullscreen::No); };
+    on_maximize_window = [this] { set_window_size(page_size().to_type<int>()); };
+    on_resize_window = [this](Gfx::IntSize) { set_window_size(page_size().to_type<int>()); };
+    on_reposition_window = [this](Gfx::IntPoint) { set_window_position({ 0, 0 }); };
+    on_minimize_window = [] { };
+    on_restore_window = [] { };
+}
+
+void Tab::open_popup(NonnullOwnPtr<PagePopup> popup)
+{
+    if (m_popups.size() >= most_popups) {
+        popup->answer();
+        return;
+    }
+    m_hint = {};
+    m_popups.append(move(popup));
+    m_window->tab_popup_changed(*this);
+}
+
+void Tab::end_popup()
+{
+    if (m_popups.is_empty())
+        return;
+    auto popup = m_popups.take_last();
+    popup->answer();
+    m_window->tab_popup_changed(*this);
+}
+
+void Tab::end_popups()
+{
+    while (!m_popups.is_empty())
+        end_popup();
+}
+
+void Tab::end_message(bool accepted)
+{
+    auto* front = popup();
+    if (!front || !front->is_message())
+        return;
+    if (accepted)
+        static_cast<MessagePopup&>(*front).accept();
+    end_popup();
+}
+
+void Tab::open_message(MessagePopup::Kind kind, Utf16String const& message, Utf16String const& prompt_text, Function<void(MessagePopup::Answer)> on_answer)
+{
+    if (m_no_more_messages) {
+        on_answer({});
+        return;
+    }
+    // (whose words these are: the page's address, never the browser's own)
+    auto const& address = url();
+    auto host = address.host().has_value() ? address.serialized_host().to_byte_string() : ByteString {};
+    auto title = host.is_empty() ? ByteString { "This page says" } : ByteString::formatted("{} says", host);
+    open_popup(make<MessagePopup>(kind, move(title), text_of(message), text_of(prompt_text), m_messages++ >= messages_before_the_way_out,
+        [this, on_answer = move(on_answer)](MessagePopup::Answer answer) {
+            if (answer.no_more)
+                m_no_more_messages = true;
+            on_answer(move(answer));
+        }));
+}
+
+void Tab::drop_files(Gfx::IntPoint position, Vector<ByteString> const& paths)
+{
+    auto send = [&](Web::DragEvent::Type type) {
+        Web::DragEvent event {};
+        event.type = type;
+        event.position = position.to_type<Web::DevicePixels>();
+        event.screen_position = event.position;
+        event.button = MouseButton::Primary;
+        if (type == Web::DragEvent::Type::DragStart) {
+            for (auto const& path : paths) {
+                if (auto file = WebView::create_selected_file(path); !file.is_error())
+                    event.files.append(file.release_value());
+            }
+        }
+        enqueue_input_event(move(event));
+    };
+    // (Banana OS tells of the drop only: the page sees the files come in, over the place, and let go)
+    send(Web::DragEvent::Type::DragStart);
+    send(Web::DragEvent::Type::DragMove);
+    send(Web::DragEvent::Type::Drop);
+}
+
+// ── a tab's frames, history and clipboard ─────────────────────────────
 
 void Tab::did_accept_presented_backing_store(i32, Gfx::IntRect damage_rect)
 {
@@ -357,6 +539,7 @@ void BrowserWindow::activate_tab(size_t index)
     clear_page();
     draw_chrome();
     draw_page({});
+    draw_over_page();
     update_title();
     bwin_update(&m_window);
 }
@@ -431,8 +614,58 @@ void BrowserWindow::tab_presented(Tab& tab, Gfx::IntRect damage)
     if (&tab != active_tab() || m_closing)
         return;
     draw_page(damage);
-    draw_menu();
+    draw_over_page();
     bwin_update(&m_window);
+}
+
+Gfx::IntRect BrowserWindow::page_rect() const
+{
+    return { 0, chrome_height, m_window.w, max(0, m_window.h - chrome_height) };
+}
+
+void BrowserWindow::draw_over_page()
+{
+    auto* tab = active_tab();
+    if (tab && m_window.id >= 0) {
+        if (auto* popup = tab->popup()) {
+            popup->draw(m_window, page_rect());
+        } else if (!tab->m_hint.is_empty()) {
+            auto page = page_rect();
+            int width = min(banana_font_width(BANANA_FONT_SANS, tab_text_size, tab->m_hint.characters()) + 16, page.width());
+            int x = clamp(tab->m_hint_position.x(), 0, page.width() - width);
+            int y = page.y() + clamp(tab->m_hint_position.y() + 4, 0, max(0, page.height() - 24));
+            bwin_fill_rect(&m_window, x, y, width, 24, hint_color);
+            bwin_rect(&m_window, x, y, width, 24, toolbar_line_color);
+            bwin_font(&m_window, x + 8, y + 5, BANANA_FONT_SANS, tab_text_size, tab->m_hint.characters(), text_color);
+        }
+    }
+    draw_menu();
+}
+
+void BrowserWindow::tab_popup_changed(Tab& tab)
+{
+    if (&tab != active_tab() || m_closing || m_window.id < 0)
+        return;
+    draw_page({});
+    draw_over_page();
+    bwin_update(&m_window);
+}
+
+void BrowserWindow::clear_hint(Tab& tab)
+{
+    if (tab.m_hint.is_empty())
+        return;
+    tab.m_hint = {};
+    tab_popup_changed(tab);
+}
+
+// (after a key or a click in what the page asks: it is over, or drawn again)
+void BrowserWindow::popup_handled(Tab& tab, PagePopup::Is state)
+{
+    if (state == PagePopup::Is::Over)
+        tab.end_popup();
+    else
+        tab_popup_changed(tab);
 }
 
 void BrowserWindow::tab_changed(Tab& tab)
@@ -627,6 +860,7 @@ void BrowserWindow::close_menu()
     bwin_fill_rect(&m_window, rect.x(), rect.y(), rect.width(), rect.height(), 0xFFFFFFu);
     draw_toolbar();
     draw_page({});
+    draw_over_page();
     bwin_update(&m_window);
 }
 
@@ -1168,6 +1402,12 @@ void BrowserWindow::handle_event(banana_event_t const& event)
             draw_toolbar();
             bwin_update(&m_window);
         }
+        clear_hint(*tab);
+        if (auto* popup = tab->popup()) {
+            auto held = modifiers();
+            popup_handled(*tab, popup->mouse_down({ event.x, event.y }, has_flag(held, KeyModifier::Mod_Ctrl), has_flag(held, KeyModifier::Mod_Shift)));
+            return;
+        }
         auto button = mouse_button(event.button);
         auto now = MonotonicTime::now();
         auto distance = max(abs(in_page.x() - m_last_press_position.x()), abs(in_page.y() - m_last_press_position.y()));
@@ -1216,6 +1456,11 @@ void BrowserWindow::handle_event(banana_event_t const& event)
             }
             m_address_dragging = m_address_drag_pending = false;
         }
+        if (auto* popup = tab->popup(); popup && m_held_mouse_buttons == MouseButton::None) {
+            popup->mouse_move({ event.x, event.y }, (event.buttons & 1) != 0);
+            tab_popup_changed(*tab);
+            return;
+        }
         // A drag that leaves the page keeps going at its edge.
         if (in_page.y() < 0 && m_held_mouse_buttons == MouseButton::None)
             return;
@@ -1224,6 +1469,12 @@ void BrowserWindow::handle_event(banana_event_t const& event)
         return;
 
     case BANANA_EV_WHEEL: {
+        clear_hint(*tab);
+        if (auto* popup = tab->popup()) {
+            popup->wheel(event.y);
+            tab_popup_changed(*tab);
+            return;
+        }
         if (in_page.y() < 0)
             return;
         auto page_event = mouse_event(Web::MouseEvent::Type::MouseWheel, clamped, MouseButton::None, m_held_mouse_buttons, modifiers());
@@ -1260,6 +1511,7 @@ void BrowserWindow::handle_event(banana_event_t const& event)
         }
         m_key_is_altgr_text = (banana_key_mods() & BANANA_MOD_ALTGR) != 0 && text_code_point(key) != 0;
         ScopeGuard reset_altgr = [this] { m_key_is_altgr_text = false; };
+        clear_hint(*tab);
         if (m_menu_open)
             handle_menu_key(key);
         else if (m_find_active && !m_address_focused)
@@ -1268,6 +1520,18 @@ void BrowserWindow::handle_event(banana_event_t const& event)
             handle_address_key(key);
         else
             handle_page_key(key);
+        return;
+    }
+
+    case BANANA_EV_DROP: {
+        Vector<ByteString> paths;
+        char path[1024];
+        for (int i = 0; i < event.key; ++i) {
+            if (bwin_dropped(&m_window, i, path, sizeof(path)) == 0)
+                paths.append(ByteString { path, strlen(path) });
+        }
+        if (!paths.is_empty() && in_page.y() >= 0 && !tab->popup())
+            tab->drop_files(clamped, paths);
         return;
     }
 
@@ -1780,6 +2044,16 @@ void BrowserWindow::handle_page_key(int key)
     if (m_address_focused)
         return;
 
+    // (what the page asks has the keyboard; the browser's own keys, above, go on)
+    if (auto* popup = tab->popup()) {
+        popup_handled(*tab, popup->key({ key, ctrl ? 0 : text_code_point(key), ctrl, shift }));
+        return;
+    }
+    if (key == 27 && tab->is_fullscreen() == Web::ViewportIsFullscreen::Yes) {
+        tab->exit_fullscreen();
+        return;
+    }
+
     u32 code_point = 0;
     auto key_code = key_code_for(key, code_point);
     if (key_code == KeyCode::Key_Invalid && code_point == 0)
@@ -1808,7 +2082,7 @@ void BrowserWindow::page_resized()
     if (auto* tab = active_tab(); tab && tab->page_size() != page_size())
         tab->reset_viewport_size(page_size());
     draw_page({});
-    draw_menu();
+    draw_over_page();
     bwin_update(&m_window);
 }
 

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "PagePopup.h"
+
 #include <AK/ByteString.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Time.h>
@@ -44,8 +46,25 @@ public:
     ByteString m_address;
     bool m_loading { false };
 
+    // What the page asks (a message, a list, files...), drawn over it; the last asked is in front.
+    PagePopup* popup() { return m_popups.is_empty() ? nullptr : m_popups.last().ptr(); }
+    // (the one in front is over: it goes, then tells the page)
+    void end_popup();
+    void end_popups();
+    // Files dropped on the window, at a point of the page.
+    void drop_files(Gfx::IntPoint, Vector<ByteString> const& paths);
+
+    // (a form's "Please fill out this field": at a point of the page, until the next key or click)
+    ByteString m_hint;
+    Gfx::IntPoint m_hint_position;
+
 private:
     Tab(BrowserWindow&, Core::AnonymousBuffer theme, Web::DevicePixelSize);
+
+    void take_requests();
+    void open_popup(NonnullOwnPtr<PagePopup>);
+    void open_message(MessagePopup::Kind, Utf16String const& message, Utf16String const& prompt_text, Function<void(MessagePopup::Answer)>);
+    void end_message(bool accepted);
 
     // ^ViewImplementation
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
@@ -60,6 +79,10 @@ private:
     virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 
     BrowserWindow* m_window { nullptr };
+    Vector<NonnullOwnPtr<PagePopup>> m_popups;
+    // (messages from the page shown now: from the third on, it can be told to stop)
+    int m_messages { 0 };
+    bool m_no_more_messages { false };
 };
 
 // A Banana OS window: the tabs above, a toolbar (back, forward, reload, the address, the menu), the page of the
@@ -96,6 +119,7 @@ public:
     void tab_url_changed(Tab&, URL::URL const&);
     void tab_title_changed(Tab&);
     void tab_wants_close(Tab&);
+    void tab_popup_changed(Tab&);
     void find_result(Tab&, size_t current_match_index, Optional<size_t> const& total_match_count);
 
     Web::DevicePixelSize page_size() const;
@@ -126,6 +150,11 @@ private:
     void draw_tab_strip();
     void draw_toolbar();
     void draw_page(Optional<Gfx::IntRect> damage);
+    // (what is over the page: what it asks, then the browser's menu)
+    void draw_over_page();
+    void clear_hint(Tab&);
+    void popup_handled(Tab&, PagePopup::Is);
+    Gfx::IntRect page_rect() const;
     void clear_page();
     Gfx::IntRect address_rect() const;
 

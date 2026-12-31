@@ -150,14 +150,14 @@ def main():
         if serve.exists():
             shutil.rmtree(serve)
         serve.mkdir()
-        (serve / 'page1.html').write_text(PAGE1)
-        (serve / 'page2.html').write_text(PAGE2)
-        (serve / 'file.bin').write_bytes(bytes(range(256)) * 11718 + bytes(192))
-        (serve / 'page3.html').write_text(PAGE3)
-        (serve / 'page4.html').write_text(PAGE4)
-        (serve / 'private.html').write_text('<!DOCTYPE html><title>Private page</title><body style="background:#e0ffe0"><h1>Private</h1>')
-        shutil.copy(ROOT / 'tools/tests/media/red-440.webm', serve / 'red-440.webm')
         program_bytes = None
+    (serve / 'page1.html').write_text(PAGE1)
+    (serve / 'page2.html').write_text(PAGE2)
+    (serve / 'file.bin').write_bytes(bytes(range(256)) * 11718 + bytes(192))
+    (serve / 'page3.html').write_text(PAGE3)
+    (serve / 'page4.html').write_text(PAGE4)
+    (serve / 'private.html').write_text('<!DOCTYPE html><title>Private page</title><body style="background:#e0ffe0"><h1>Private</h1>')
+    shutil.copy(ROOT / 'tools/tests/media/red-440.webm', serve / 'red-440.webm')
     log = out / 'serial.log'
     sock = out / 'qmon.sock'
     for f in (log, sock):
