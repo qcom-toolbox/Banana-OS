@@ -6,7 +6,7 @@ with what they need, upgraded, tampered with, stopped halfway; the service
 killed and stopped; who may do what.
 
   tools/test_repod_vm.py [--iso Banana_OS.iso]"""
-import argparse, http.server, io, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile
+import argparse, http.server, importlib.machinery, importlib.util, io, json, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +24,11 @@ TMP = Path(tempfile.mkdtemp(prefix='repod-'))      # (sockets: a short path)
 # ── the repository ──
 
 D = TMP / 'repo'
+sys.dont_write_bytecode = True
+_l = importlib.machinery.SourceFileLoader('banana_repo', str(ROOT / 'tools/repo/banana-repo'))
+BR = importlib.util.module_from_spec(importlib.util.spec_from_loader('banana_repo', _l))
+_l.exec_module(BR)
+OFFICIAL = re.search(r'define REPO_OFFICIAL +"([^"]+)"', (ROOT / 'kernel/repo.h').read_text())[1]
 def repo(*args):
     r = subprocess.run([sys.executable, str(ROOT / 'tools/repo/banana-repo'), *map(str, args)], capture_output=True, text=True)
     if r.returncode: raise SystemExit(f'banana-repo {args}: {r.stdout}{r.stderr}')
@@ -157,7 +162,13 @@ try:
     e('cat /dev/repo', 'Permission denied', 'rc-1')
     e('doas cat /dev/repo', 'busy', 'rc-1')
     e('cat /var/log/repod.log', r'\d\d packages known')
-    e('apt sources', 'builtin:')
+    e('apt sources', 'builtin:', re.escape(OFFICIAL) + r'  \(signed\)')
+
+    # the official repository: a source once, and only once (this test does without it)
+    restart = 'doas service repod restart; for i in $(seq 50); do [ -e /run/repod.pid ] && service repod status > /dev/null && break; sleep 0.1; done; '
+    e(f'doas apt remove-repo {OFFICIAL}; {restart}apt sources; ls /var/lib/pkg', 'source removed', 'builtin:', 'official', no=[re.escape(OFFICIAL) + ' '])
+    e(f'doas rm /var/lib/pkg/official; {restart}apt sources', re.escape(OFFICIAL) + r'  \(signed\)')
+    e(f'doas apt remove-repo {OFFICIAL}; apt sources', 'source removed', no=[re.escape(OFFICIAL) + ' '])
     e('apt list | grep -c "^[a-z]" | awk \'{print ($1 > 40) ? "many" : "few"}\'', 'many')
 
     # a source with its key
@@ -168,7 +179,7 @@ try:
     e(f'doas apt add-repo {H} key={PUB}', 'already a source', 'rc-1')
     e('apt sources', re.escape(H))
     e('apt update', r'\d\d packages from 2 sources', 'rc-0', no=['failed'])
-    check('   it says who it is', ('/Packages', 'BananaOS-apt/1.0') in Web.seen and '/Packages.sig' in [p for p, _ in Web.seen], Web.seen)
+    check('   it says who it is', ('/Packages', 'BananaOS-apt/1.0') in Web.seen, Web.seen)
     e('apt show demo', r'1\.0', 'demo of the test', 'demolib')
     e('apt list | grep -c "^other "', r'\n?0\n')
 
@@ -202,6 +213,54 @@ try:
     (D / 'Packages').write_bytes(idx.replace(b'demo_1.10', b'evil_6.66'))
     e('apt update', 'the signature does not match its key', no=['rc-1'])
     (D / 'Packages').write_bytes(idx)
+
+    # the signature in it does, and the older way: Packages.sig alone
+    (D / 'Packages.sig').write_text('0' * 128 + '\n')
+    e('apt update', 'from 2 sources', no=['failed'])
+    secret = bytes.fromhex(key.read_text().strip())
+    old = idx[:idx.rindex(b'#signature ')]
+    (D / 'Packages').write_bytes(old)
+    e('apt update', 'the signature does not match its key')
+    (D / 'Packages.sig').write_text(BR.ed25519_sign(secret, old).hex() + '\n')
+    e('apt update', 'from 2 sources', no=['failed'])
+    (D / 'Packages.sig').write_text(BR.ed25519_sign(secret, idx).hex() + '\n')
+    (D / 'Packages').write_bytes(idx)
+
+    # yesterday's list, well signed, once more: not taken (what is there stays)
+    repo('add', D, bpk('future', '1.0'), bpk('future', '2.0', 'demolib, banana-os (>= 999999999)'), bpk('later', '1.0', 'banana-os (>= 999999999)'), bpk('soon', '1.0', 'banana-os (>= 5), later'))
+    e('apt update; apt list | grep -c "^future "', 'from 2 sources', r'\n1\n', no=['failed'])
+    new = (D / 'Packages').read_bytes(), (D / 'Packages.sig').read_bytes()
+    (D / 'Packages').write_bytes(idx)
+    e('apt update; apt list | grep -c "^future "; ls /var/lib/pkg/lists', 'from 2 sources', r'\n1\n', no=['failed', 'source[0-9]'])      # (a cache's, of a minute ago)
+    old = re.sub(rb'# Serial: \d+', b'# Serial: 1700000000', old)
+    (D / 'Packages').write_bytes(old + b'#signature ' + BR.ed25519_sign(secret, old).hex().encode() + b'\n')
+    e('apt update; apt list | grep -c "^future "', 'its list is older than the one there is', r'\n1\n')
+    (D / 'Packages').write_bytes(new[0])
+
+    # what needs a newer system: said, or the version before it
+    e('doas apt install future; cat /apps/future/data.txt', 'installed Future 1.0', r'future 1\.0\n', no=[r'2\.0'])
+    e('doas apt install later', 'later needs a newer Banana OS than this one', 'update', 'rc-1')
+    e('doas apt install soon', 'soon needs later, which needs a newer Banana OS', 'rc-1')
+    repo('remove', D, 'soon')
+    repo('add', D, bpk('soon', '1.1', 'banana-os (>= 5) , demolib'))
+    e('apt update; apt show soon; doas apt install soon', r'Depends: demolib\n', 'installed Soon 1.1', 'rc-0', no=['failed'])
+    e('doas apt remove soon future; doas apt autoremove; ls /apps | grep -c "soon\\|future"', 'removed Soon', 'removed Future', r'\n0\n')
+
+    # two keys: the repository's, and one for the day that is lost
+    spare, third = os.urandom(32), os.urandom(32)
+    pub = BR.ed25519_public(spare).hex()
+    e(f'doas apt remove-repo {H}; doas apt add-repo {H} key={PUB},{pub[:-1]}', 'a key is 64 hex digits', 'rc-1')
+    e(f'doas apt add-repo {H} key={PUB} key={pub}; grep {H} /etc/pkg/sources.list; apt update', f'key={PUB},{pub}', 'from 2 sources', no=['failed'])
+    for k, what in (spare, 'from 2 sources'), (third, 'the signature does not match its key'):
+        (TMP / 'k').write_text(k.hex() + '\n')
+        conf = json.loads((D / '.banana-repo.json').read_text())
+        (D / '.banana-repo.json').write_text(json.dumps({**conf, 'key': str(TMP / 'k')}))
+        repo('index', D)
+        e('apt update', what)
+        (D / '.banana-repo.json').write_text(json.dumps(conf))
+    repo('index', D)
+    e(f'doas apt remove-repo {H}; doas apt add-repo {H} key={PUB}; apt update', 'from 2 sources', no=['failed'])
+
     Web.down = True
     e('apt update', 'one failed: ' + re.escape(H) + r' - HTTP 503')
     Web.down = False

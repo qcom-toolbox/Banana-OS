@@ -23,8 +23,11 @@ The signing key is kept OUT of the served folder: by default
 publish packages your users will trust - back it up, never put it online.
 
 Repository layout (what Banana OS fetches):
-  DIR/Packages       the index: one "Key: value" stanza per package
-  DIR/Packages.sig   Ed25519 signature of Packages (128 hex digits)
+  DIR/Packages       the index: one "Key: value" stanza per package. Its last
+                     line is its Ed25519 signature, and "# Serial: N" at its
+                     top grows each time: Banana OS takes no older one
+  DIR/Packages.sig   the signature of the whole file (128 hex digits), for
+                     systems before build 612
   DIR/repo.pub       the public key (64 hex digits)
   DIR/pool/          name_version.bpk files
   DIR/icons/         name.png pictures for the App Store (from the packages' icon.png)
@@ -283,6 +286,31 @@ def one_line(s):
     return " ".join((s or "").split())
 
 
+def serial_of(d):
+    """the serial of the index there is, or 0"""
+    try:
+        with open(os.path.join(d, "Packages"), encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                if line.startswith("# Serial: "):
+                    return int(line[10:])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def sign_index(secret, name, stanzas, serial=0):
+    """the index of these stanzas ([(key, value)...] each), and its Packages.sig"""
+    now = int(time.time())
+    text = "# %s - Banana OS packages, %s\n# Serial: %d\n\n" % (name, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now)), max(now, serial + 1))
+    for st in stanzas:
+        text += "".join("%s: %s\n" % (k, v) for k, v in st if v != "") + "\n"
+    body = text.encode("utf-8")
+    body += b"#signature " + ed25519_sign(secret, body).hex().encode() + b"\n"
+    return body, ed25519_sign(secret, body).hex() + "\n"
+
+
 def build_index(d, quiet=False):
     conf = load_conf(d)
     secret = load_key(conf)
@@ -324,14 +352,10 @@ def build_index(d, quiet=False):
     for f in os.listdir(icons):                       # pictures of packages that are gone
         if f.endswith(".png") and f not in used_icons:
             os.remove(os.path.join(icons, f))
-    text = "# %s - Banana OS packages, %s\n\n" % (conf.get("name", "repository"), time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
-    for st in entries:
-        text += "".join("%s: %s\n" % (k, v) for k, v in st if v != "") + "\n"
-    body = text.encode("utf-8")
-    sig = ed25519_sign(secret, body)
+    body, sig = sign_index(secret, conf.get("name", "repository"), entries, serial_of(d))
     tmp = os.path.join(d, ".Packages.tmp")
     open(tmp, "wb").write(body)
-    open(tmp + ".sig", "w").write(sig.hex() + "\n")
+    open(tmp + ".sig", "w").write(sig)
     os.replace(tmp, os.path.join(d, "Packages"))       # the index and its signature together
     os.replace(tmp + ".sig", os.path.join(d, "Packages.sig"))
     open(os.path.join(d, "repo.pub"), "w").write(ed25519_public(secret).hex() + "\n")
@@ -574,6 +598,10 @@ def main(argv):
     if cmd == "selftest":
         sk = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
         assert ed25519_public(sk).hex() == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        body, whole = sign_index(sk, "x", [[("Package", "a"), ("Filename", "")]], 1 << 40)
+        text, mark, last = body.rpartition(b"#signature ")
+        assert b"# Serial: %d\n" % ((1 << 40) + 1) in text and text.endswith(b"Package: a\n\n") and ed25519_verify(ed25519_public(sk), text, bytes.fromhex(last.decode()))
+        assert ed25519_verify(ed25519_public(sk), body, bytes.fromhex(whole))
         sig = ed25519_sign(sk, b"")
         assert sig.hex().startswith("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bac")
         assert ed25519_verify(ed25519_public(sk), b"", sig) and not ed25519_verify(ed25519_public(sk), b"x", sig)

@@ -7,6 +7,8 @@
  * has one lock, the program's, held by whoever is in repo.c and let go
  * while a server is waited for or a package is installed. */
 
+/* the system's build number ("611"), or "dev" */
+const char* repod_system_build(void);
 /* a step of the install or update going on, for repo_status (-1: over) */
 void repod_status(int pct, const char* text);
 /* 1: who asked for it is gone (Ctrl+C): stop */

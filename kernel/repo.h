@@ -20,12 +20,19 @@
  *
  *     Packages        the index: one stanza per package ("Key: value"
  *                     lines, a blank line between them - see below)
- *     Packages.sig    its Ed25519 signature, 128 hex digits
+ *                     (its last line: "#signature <128 hex digits>", the
+ *                     Ed25519 signature of all before it)
+ *     Packages.sig    the whole file's signature, for older systems - and
+ *                     for an index without that line
  *     pool/...        the .bpk files
  *     icons/...       pictures for the App Store (optional)
  *
  * made by tools/repo/banana-repo on Linux. A source with key= must have
- * a good signature; one marked trusted needs none (local folders). A
+ * a good signature - of any of its keys, when there are more (key=A,B: one
+ * in use, one kept away for the day that one is lost). "# Serial: N" at the
+ * top is when it was made (seconds since 1970): an older index than the last
+ * one is not taken. One
+ * marked trusted needs none of it (local folders). A
  * local folder without an index is read as a flat repository: its .bpk
  * files are the packages.
  *
@@ -35,11 +42,20 @@
  *     Author: ...               Depends: libfoo (>= 1.0), bar | baz
  *     Filename: pool/paint_1.2.bpk   Size: 41234   SHA256: <hex>
  *     Icon: icons/paint.png
+ *
+ * "banana-os (>= 612)" in Depends is the system itself: the build it needs
+ * at least. A package this system is too old for is not offered.
  */
 
 #define REPO_SOURCES "/etc/pkg/sources.list"
 #define REPO_LISTS   "/var/lib/pkg/lists"
 #define REPO_ICONS   "/var/cache/pkg/icons"
+/* the official repository, https://github.com/qcom-toolbox/Banana-Packages: a
+ * source of every 64-bit system, once (one that the user removes stays out).
+ * Its CI signs with the first key; the second is kept offline */
+#define REPO_OFFICIAL      "https://qcom-toolbox.github.io/Banana-Packages"
+#define REPO_OFFICIAL_KEYS "1e14c68e1adaf10b20c717976d198b2dd60a1e2bbe6d636ad43527d0bb75718c," \
+                           "c0e010790e7a1c770e4adc8be57f540917b61651cb363b09c9fb4ec5a88ae10c"
 #define REPO_BUILTIN "/system/index"     /* (64-bit) the index of the packages that come with the system */
 
 typedef struct {
@@ -57,12 +73,15 @@ typedef struct {
     char     sha256[65];
     uint32_t size;
     int      source;             /* index in the sources */
+    int      newer;              /* 1: it needs a newer Banana OS than this one */
 } repo_pkg_t;
+
+#define REPO_KEYS 3
 
 typedef struct {
     char    url[200];
-    uint8_t key[32];
-    int     has_key, trusted;
+    uint8_t key[REPO_KEYS][32];
+    int     has_key, trusted;    /* has_key: how many */
 } repo_source_t;
 
 /* lines of what is going on (apt prints them), may be NULL */
@@ -70,7 +89,8 @@ typedef void (*repo_log_t)(void* ctx, const char* line);
 
 /* the sources (re-read from sources.list each time) */
 int  repo_sources(repo_source_t* out, int max);
-/* adds a line to sources.list: 0, or -1 with msg */
+/* adds a line to sources.list (key_hex: a key, or more with commas): 0, or -1
+ * with msg */
 int  repo_add_source(const char* url, const char* key_hex, int trusted, char* msg, int mcap);
 /* removes the source with this URL (or number, 1-based): 0, or -1 */
 int  repo_remove_source(const char* which, char* msg, int mcap);
@@ -78,7 +98,8 @@ int  repo_remove_source(const char* which, char* msg, int mcap);
 /* fetches every source's index: how many packages are known, or -1 */
 int  repo_update(repo_log_t log, void* ctx, char* msg, int mcap);
 /* at boot: the builtin: source (the kernel's own apps and examples) is listed
- * and its package list is up to date - no apt update needed for it */
+ * and its package list is up to date - no apt update needed for it. (And the
+ * official one is a source, the first time) */
 void repo_builtin_refresh(void);
 /* the known packages (from the last update): count, and each by index */
 int  repo_count(void);

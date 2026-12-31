@@ -486,11 +486,16 @@ static int apt_sources(void) {
 }
 
 static int apt_add(int argc, char** argv) {
+    char msg[200] = "", keys[3 * 65 + 1] = "";
     const char* key = NULL;
-    char msg[200] = "";
     int trusted = !strncmp(argv[2], "file://", 7);
     for (int i = 3; i < argc; i++) {
-        if (!strncmp(argv[i], "key=", 4)) { key = argv[i] + 4; trusted = 0; }
+        if (!strncmp(argv[i], "key=", 4)) {                /* (key=A key=B, or key=A,B: signed with either) */
+            size_t l = strlen(keys);
+            snprintf(keys + l, sizeof(keys) - l, "%s%s", l ? "," : "", argv[i] + 4);
+            key = keys;
+            trusted = 0;
+        }
         else if (!strcmp(argv[i], "trusted")) trusted = 1;
     }
     if (!key && !trusted) return fail("", "a repository on the network needs its key: apt add-repo <url> key=<64 hex digits> (banana-repo key prints it)");

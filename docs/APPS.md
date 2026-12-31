@@ -30,19 +30,22 @@ The examples are built into the system: `pkg install /usr/share/extras/paint.bpk
 
 **The App Store** (its desktop icon, Apps > *Get apps...*, or `store` in a terminal): *Discover* (everything, and the categories), *Updates* (with *Update all*), *Installed*; type to search; click an app for its page - *Install* (with what it needs), *Open* / *Run*, *Update*, *Remove*. Esc goes back, Up / Down / Enter pick an app, F5 refreshes.
 
+**The official repository** (64-bit) - [Banana-Packages](https://github.com/qcom-toolbox/Banana-Packages) - is a source from the start: apps get new versions there without waiting for a new version of the system. It is read when the App Store opens or `apt update` is run, never at a start of the computer. `apt remove-repo https://qcom-toolbox.github.io/Banana-Packages` takes it out, for good. The packages that come with the system (`builtin:`) stay installable without the Internet; of two with the same version, that one is taken. An update of the system keeps an app that is newer than its own.
+
 **Sources** - `/etc/pkg/sources.list`, one repository per line:
 
 ```
 repo https://packages.example.org/banana key=<the repository's public key, 64 hex digits>
+repo https://packages.example.org/two key=<one key>,<another>      # signed with either
 repo file:///mnt/usb/repo trusted
 repo file:///usr/share/extras trusted      # (there from the start)
 ```
 
-A repository on the network must be signed: `apt update` checks the index's Ed25519 signature against the `key=` and ignores the repository if it does not match; each package downloaded must then have the size and SHA-256 the signed index says, or it is not installed. `trusted` (no signature) is for local folders - a folder of `.bpk` files without an index works too: its packages are read from the files.
+A repository on the network must be signed: `apt update` checks the index's Ed25519 signature against the `key=` and ignores the repository if it does not match; each package downloaded must then have the size and SHA-256 the signed index says, or it is not installed. An index that is older than the last one read is not taken either, however well it is signed: nobody can bring back a version with a known fault. `trusted` (no signature) is for local folders - a folder of `.bpk` files without an index works too: its packages are read from the files.
 
 On the 64-bit system the repositories are read, and packages installed and removed, by a program, `repod`, that `init` runs: `service repod` shows it and `/var/log/repod.log` says what it fetched and installed. A package takes the place of the version there is only once it is whole on the disk: a full disk or a power cut leaves the old one. What comes from the network is read by a separate process without rights.
 
-**The index** (`Packages`) has one paragraph per package - `Package`, `Version`, `Title`, `Type`, `Category`, `Description`, `Author`, `Depends` (`libfoo (>= 1.2), bar | baz`), `Arch` (`i686 x86_64`), `Filename`, `Size`, `SHA256`, `Icon` - and versions compare the way Debian's do (`1.10` > `1.9`, `1.0~rc1` < `1.0`). An app says its category, what it needs and its picture in its Makefile:
+**The index** (`Packages`) has one paragraph per package - `Package`, `Version`, `Title`, `Type`, `Category`, `Description`, `Author`, `Depends` (`libfoo (>= 1.2), bar | baz`; `banana-os (>= 612)` is the system itself, by its build number: an older one is not offered the package), `Arch` (`i686 x86_64`), `Filename`, `Size`, `SHA256`, `Icon` - and versions compare the way Debian's do (`1.10` > `1.9`, `1.0~rc1` < `1.0`). An app says its category, what it needs and its picture in its Makefile:
 
 ```make
 CATEGORY = Games
@@ -199,4 +202,4 @@ sudo tools/repo/install-server.sh --owner alice --no-nginx --port 8080
 # --dry-run shows what it would do
 ```
 
-The signing key never goes in the served folder - keep a copy somewhere safe: whoever has it can publish packages your users will trust. In QEMU's user network the host is `10.0.2.2` (`apt add-repo http://10.0.2.2:8080 key=...`).
+The index carries its signature in its last line, and the time it was made (`# Serial:`) at its top; `Packages.sig` is the same for systems before build 612. The signing key never goes in the served folder - keep a copy somewhere safe, or give your users two keys from the start (`key=A,B`) and keep the second one offline for the day the first is lost: whoever has it can publish packages your users will trust. In QEMU's user network the host is `10.0.2.2` (`apt add-repo http://10.0.2.2:8080 key=...`).

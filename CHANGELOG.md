@@ -4,6 +4,15 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **An official package repository** (64-bit): the App Store and `apt` get new versions of apps from
+  [Banana-Packages](https://github.com/qcom-toolbox/Banana-Packages), without an update of the system.
+  Go, Java, Rust, C# and the Minecraft launcher (`apt install mclauncher`) are the first. It is
+  a source from the start, also on a system that is updated; `apt sources` shows it, and
+  `apt remove-repo` takes it out for good. What comes with the system stays installable without the
+  Internet.
+- **Repositories are safer** (64-bit and 32-bit): a repository can have two keys, one of them kept for the
+  day the other is lost (`key=A,B`); a list that is older than the last one read is refused, even
+  well signed; a package that needs a newer Banana OS says so, instead of being installed.
 - **`uname -r` says the version again** (64-bit): it was empty in many programs, so `neofetch` left the
   kernel's version out too.
 - **A signal always ends a wait that it should end** (64-bit): a thread waiting on another core than the

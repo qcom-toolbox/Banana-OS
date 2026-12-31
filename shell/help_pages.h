@@ -521,7 +521,8 @@ static const page_t PAGES[] = {
     { "apt", "apps", "apt update | search <words> | show <app> | install <app>... | remove <app>... | upgrade | list | sources",
       "packages from repositories",
       "Like Debian's apt: package lists from signed repositories, search, install with what an app needs, "
-      "upgrade, remove. apt add-repo <url> key=<hex> adds a repository. apt-get is the same.", NULL,
+      "upgrade, remove. apt add-repo <url> key=<hex> adds a repository. apt-get is the same. New versions of apps come from "
+      "github.com/qcom-toolbox/Banana-Packages, without an update of the system.", NULL,
       "apt update\napt search game\napt install gears", "pkg, store" },
     { "apt-get", "apps", "apt-get ...", "the same as apt", NULL, NULL, NULL, "apt" },
     { "apps", "apps", "apps", "open Apps on the desktop", NULL, NULL, NULL, "pkg" },

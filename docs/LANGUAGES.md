@@ -22,7 +22,8 @@ python3: not installed - apt install python
 
 Python, GCC, Lua and Perl are on the image: they install without a network. Java, Go, Rust and C# are too
 big for it: `apt` downloads them from the release the image belongs to, and checks them against the
-SHA-256 that the image has.
+SHA-256 that the image has. Newer versions of them come from the
+[official repository](APPS.md#packages-apt-and-the-app-store) (`apt update`, `apt upgrade`).
 
 ## In Banana Code
 

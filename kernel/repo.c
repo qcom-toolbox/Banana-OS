@@ -12,6 +12,8 @@
 #include "../crypto/sha256.h"
 #include "../crypto/ed25519.h"
 #include "builtin_apps.h"
+#include "buildinfo.h"
+#include "crc32c.h"
 #ifdef BANANA_USER_WORKER
 #include "repod.h"
 #endif
@@ -25,13 +27,20 @@ static const char* DEFAULT_SOURCES =
     "# Banana OS package sources - `apt update` after changing this file.\n"
     "#\n"
     "#   repo <url> key=<public key, 64 hex digits>   a signed repository\n"
+    "#   repo <url> key=<key>,<key>                   ... with either of two keys\n"
     "#   repo <url> trusted                           no signature (local folders)\n"
     "#\n"
     "# Make your own repository on Linux with tools/repo/banana-repo (see\n"
     "# docs/APPS.md): `banana-repo key` prints the line to put here.\n"
     "\n"
     "# the apps and the examples that come with Banana OS (built into it: no network)\n"
-    "repo builtin: trusted\n";
+    "repo builtin: trusted\n"
+#ifdef BANANA_USER_WORKER
+    "\n"
+    "# the official repository: github.com/qcom-toolbox/Banana-Packages\n"
+    "repo " REPO_OFFICIAL " key=" REPO_OFFICIAL_KEYS "\n"
+#endif
+    ;
 
 /* the built-in packages' source (kernel/builtin_apps.c) */
 #define BUILTIN_URL "builtin:"
@@ -227,6 +236,8 @@ static void join_url(const char* base, const char* rel, char* out, int cap) {
 
 /* ── sources.list ────────────────────────────────────────────────── */
 
+static int kept_list(const char* url, char** d, uint32_t* len, int drop);
+
 static void ensure_sources(void) {
     if (fs_find_file(REPO_SOURCES) >= 0) return;
     fs_mkdir_p("/etc/pkg");
@@ -244,6 +255,17 @@ static int next_word(const char** ps, char* out, int cap) {
     return 1;
 }
 
+/* "HEX" or "HEX,HEX": r's keys too. 0, or -1 (no keys, or too many) */
+static int add_keys(repo_source_t* r, const char* s) {
+    for (;; s++) {
+        if (r->has_key >= REPO_KEYS || unhex(s, r->key[r->has_key], 32) != 0) return -1;
+        s += 64;
+        if (*s && *s != ',') return -1;
+        r->has_key++;
+        if (!*s) return 0;
+    }
+}
+
 int repo_sources(repo_source_t* out, int max) {
     ensure_sources();
     char* d;
@@ -254,13 +276,13 @@ int repo_sources(repo_source_t* out, int max) {
         char* e = strchr(line, '\n');
         if (e) *e = 0;
         const char* s = line;
-        char w[200];
+        char w[8 + 65 * REPO_KEYS];
         if (next_word(&s, w, sizeof(w)) && (!strcmp(w, "repo") || !strcmp(w, "deb"))) {
             repo_source_t* r = &out[n];
             memset(r, 0, sizeof(*r));
             if (next_word(&s, r->url, sizeof(r->url))) {
                 while (next_word(&s, w, sizeof(w))) {
-                    if (!strncmp(w, "key=", 4) && strlen(w + 4) == 64 && unhex(w + 4, r->key, 32) == 0) r->has_key = 1;
+                    if (!strncmp(w, "key=", 4)) add_keys(r, w + 4);
                     else if (!strcmp(w, "trusted") || !strcmp(w, "[trusted=yes]")) r->trusted = 1;
                 }
                 n++;
@@ -281,8 +303,9 @@ int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg
     if (strlen(url) >= sizeof(((repo_source_t*)0)->url)) { kstrlcpy(msg, "the address is too long", (size_t)mcap); return -1; }
     for (const char* c = url; *c; c++)                   /* one word on its line of sources.list */
         if ((unsigned char)*c <= ' ' || *c == 0x7F) { kstrlcpy(msg, "the address has a space in it", (size_t)mcap); return -1; }
-    uint8_t k[32];
-    if (key_hex && (strlen(key_hex) != 64 || unhex(key_hex, k, 32) != 0)) {
+    static repo_source_t k;
+    k.has_key = 0;
+    if (key_hex && add_keys(&k, key_hex) != 0) {
         kstrlcpy(msg, "a key is 64 hex digits (banana-repo key prints it)", (size_t)mcap);
         return -1;
     }
@@ -291,7 +314,7 @@ int repo_add_source(const char* url, const char* key_hex, int trusted, char* msg
     for (int i = 0; i < n; i++)
         if (!strcmp(src[i].url, url)) { ksnprintf(msg, (size_t)mcap, "%s is already a source", url); return -1; }
     if (n >= MAX_SOURCES) { kstrlcpy(msg, "too many sources", (size_t)mcap); return -1; }
-    char line[320];
+    char line[sizeof(k.url) + 65 * REPO_KEYS + 24];
     ksnprintf(line, sizeof(line), "repo %s%s%s%s\n", url, key_hex ? " key=" : "", key_hex ? key_hex : "",
               trusted ? " trusted" : "");
     char* d;
@@ -336,8 +359,12 @@ int repo_remove_source(const char* which, char* msg, int mcap) {
             idx++;
             if ((by_num && (uint32_t)idx == num) || (!by_num && !strcmp(url, which))) drop = 1;
         }
-        if (drop) removed++;
-        else { memcpy(out + o, line, ll); o += ll; }
+        if (drop) {                              /* (added again, it starts anew) */
+            char* old;
+            uint32_t ol;
+            kept_list(url, &old, &ol, 1);
+            removed++;
+        } else { memcpy(out + o, line, ll); o += ll; }
         line = e ? e + 1 : NULL;
     }
     if (removed) fs_write_path(REPO_SOURCES, out, o);
@@ -355,7 +382,89 @@ static int         g_npkgs;
 static int         g_loaded;
 static uint32_t    g_lists_gen;            /* fs generation when the lists were read */
 
-static void list_path(int i, char* out, int cap) { ksnprintf(out, (size_t)cap, "%s/source%d", REPO_LISTS, i); }
+/* a source's list: named by its URL (until build 611 by its number, "source3",
+ * which moved when a source before it was removed) */
+static void list_path(const char* url, char* out, int cap) {
+    ksnprintf(out, (size_t)cap, "%s/%08x", REPO_LISTS, crc32c(0, url, (uint32_t)strlen(url)));
+}
+
+/* the list kept of a source, read: 0, or -1. "#source <url>" is on top: it
+ * belongs to the source it came from. drop: deleted instead */
+static int kept_list(const char* url, char** d, uint32_t* len, int drop) {
+    char want[220], path[FS_PATH_LEN];
+    ksnprintf(want, sizeof(want), "#source %s\n", url);
+    for (int k = -1; k < MAX_SOURCES; k++) {
+        if (k < 0) list_path(url, path, sizeof(path));
+        else ksnprintf(path, sizeof(path), "%s/source%d", REPO_LISTS, k);
+        if (read_file(path, d, len) != 0) continue;
+        int his = !strncmp(*d, want, strlen(want));
+        if (his && !drop) return 0;
+        kfree(*d);
+        if (his) fs_delete(path, 0);
+    }
+    return -1;
+}
+
+/* ... written, with that on top: 0, or -1 */
+static int keep_list(const char* url, const char* more, const char* d, uint32_t len) {
+    char head[280], path[FS_PATH_LEN], *old;
+    uint32_t ol;
+    ksnprintf(head, sizeof(head), "#source %s\n%s", url, more);
+    uint32_t hl = (uint32_t)strlen(head);
+    char* out = (char*)kmalloc(hl + len + 1);
+    if (!out) return -1;
+    memcpy(out, head, hl);
+    memcpy(out + hl, d, len);
+    kept_list(url, &old, &ol, 1);
+    fs_mkdir_p(REPO_LISTS);
+    list_path(url, path, sizeof(path));
+    int rc = fs_write_path(path, out, hl + len);
+    kfree(out);
+    return rc < 0 ? -1 : 0;
+}
+
+/* "# Serial: N" among the comments at an index's top: N, or 0 */
+static uint32_t serial_of(const char* d) {
+    uint32_t v = 0;
+    while (d && *d == '#') {
+        if (!strncmp(d, "# Serial: ", 10)) { k_parse_u32(d + 10, &v); return v; }
+        d = strchr(d, '\n');
+        if (d) d++;
+    }
+    return 0;
+}
+
+static int signed_by(const repo_source_t* s, const uint8_t sig[64], const char* d, uint32_t len) {
+    for (int k = 0; k < s->has_key; k++) if (ed25519_verify(sig, (const uint8_t*)d, len, s->key[k]) == 0) return 1;
+    return 0;
+}
+
+/* an index with its signature in it, its last line - or two of them, by two
+ * keys. (One file: a server's caches can give today's list with yesterday's
+ * Packages.sig.) 1: good, and d is what they sign, without them */
+static int signed_inside(const repo_source_t* s, char* d, uint32_t* len) {
+    static const char MARK[] = "#signature ";
+    uint32_t at = *len;
+    for (int lines = 0; lines < 4 && at; lines++) {
+        uint32_t l = at - 1;
+        while (l && d[l - 1] != '\n') l--;
+        if (strncmp(d + l, MARK, sizeof(MARK) - 1)) break;
+        at = l;
+    }
+    for (const char* p = d + at; p && *p;) {
+        uint8_t sig[64];
+        if (!strncmp(p, MARK, sizeof(MARK) - 1) && unhex(p + sizeof(MARK) - 1, sig, 64) == 0 && signed_by(s, sig, d, at)) {
+            d[at] = 0;
+            *len = at;
+            return 1;
+        }
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    return 0;
+}
+
+static int newer_system(repo_pkg_t* p);
 
 static void field(repo_pkg_t* p, const char* k, const char* v) {
 #define F(key, dst) if (!strcasecmp(k, key)) { kstrlcpy(p->dst, v, sizeof(p->dst)); return; }
@@ -380,6 +489,7 @@ static void parse_index(char* text, int source) {
                 if (!cur.title[0]) kstrlcpy(cur.title, cur.name, sizeof(cur.title));
                 if (!cur.type[0]) kstrlcpy(cur.type, "console", sizeof(cur.type));
                 cur.source = source;
+                cur.newer = newer_system(&cur);
                 g_pkgs[g_npkgs++] = cur;
             }
             memset(&cur, 0, sizeof(cur));
@@ -415,15 +525,10 @@ static void load_index(void) {
     static repo_source_t src[MAX_SOURCES];
     int n = repo_sources(src, MAX_SOURCES);
     for (int i = 0; i < n; i++) {
-        char path[FS_PATH_LEN];
-        list_path(i, path, sizeof(path));
         char* d;
         uint32_t len;
-        if (read_file(path, &d, &len) != 0) continue;
-        /* "#source <url>": the list belongs to the source it came from */
-        char want[220];
-        ksnprintf(want, sizeof(want), "#source %s\n", src[i].url);
-        if (!strncmp(d, want, strlen(want))) parse_index(d, i);
+        if (kept_list(src[i].url, &d, &len, 0) != 0) continue;
+        parse_index(d, i);
         kfree(d);
     }
     g_lists_gen = fs_generation();
@@ -444,7 +549,7 @@ const repo_pkg_t* repo_candidate(const char* name) {
     const repo_pkg_t* best = NULL;
     for (int i = 0; i < g_npkgs; i++) {
         const repo_pkg_t* p = &g_pkgs[i];
-        if (strcmp(p->name, name) || !arch_ok(p)) continue;
+        if (strcmp(p->name, name) || !arch_ok(p) || p->newer) continue;
         if (!best || repo_vercmp(p->version, best->version) > 0) best = p;
     }
     return best;
@@ -527,6 +632,42 @@ static int parse_alts(const char* s, dep_t* alts, int max) {
     return n;
 }
 
+/* ── the system a package needs ──────────────────────────────────── */
+
+#define SYSTEM "banana-os"
+
+/* this system, as a package's version: its build ("dev": newer than any) */
+static const char* system_version(void) {
+#ifdef BANANA_USER_WORKER
+    const char* b = repod_system_build();
+#else
+    const char* b = banana_build();
+#endif
+    return k_isdigit((unsigned char)b[0]) ? b : "99999999";
+}
+
+/* p's "banana-os (>= N)" taken out of its Depends, as no package is called
+ * that: 1 when this system is not what it asks for */
+static int newer_system(repo_pkg_t* p) {
+    if (!strstr(p->depends, SYSTEM)) return 0;
+    char left[sizeof(p->depends)] = "";
+    int newer = 0;
+    for (const char* s = p->depends; *s;) {
+        char part[128];
+        dep_t d;
+        int k = 0;
+        while (*s == ' ') s++;
+        while (*s && *s != ',') { if (k < (int)sizeof(part) - 1) part[k++] = *s; s++; }
+        part[k] = 0;
+        if (*s == ',') s++;
+        if (parse_alts(part, &d, 1) == 1 && !strcmp(d.name, SYSTEM)) { newer |= !constraint_ok(system_version(), d.op, d.ver); continue; }
+        if (left[0]) kstrlcat(left, ", ", sizeof(left));
+        kstrlcat(left, part, sizeof(left));
+    }
+    kstrlcpy(p->depends, left, sizeof(p->depends));
+    return newer;
+}
+
 /* ── installing ──────────────────────────────────────────────────── */
 
 typedef struct { repo_pkg_t p; int as_dep; } plan_t;   /* copies: the index is re-read as files change */
@@ -534,6 +675,13 @@ typedef struct { repo_pkg_t p; int as_dep; } plan_t;   /* copies: the index is r
 static int in_plan(plan_t* plan, int n, const char* name) {
     for (int i = 0; i < n; i++) if (!strcmp(plan[i].p.name, name)) return 1;
     return 0;
+}
+
+/* there is a package of that name, but this system is too old for it */
+static int only_newer(const char* name) {
+    int newer = 0;
+    for (int i = 0; i < g_npkgs; i++) newer |= !strcmp(g_pkgs[i].name, name) && arch_ok(&g_pkgs[i]) && g_pkgs[i].newer;
+    return newer && !repo_candidate(name);
 }
 
 /* adds what p needs (first) and p to the plan; -1 with msg if it cannot */
@@ -563,6 +711,10 @@ static int plan_add(const repo_pkg_t* p, int as_dep, plan_t* plan, int* n, int d
                 if (plan_add(c, 1, plan, n, depth + 1, msg, mcap) != 0) return -1;
                 ok = 1;
             }
+        }
+        if (!ok && only_newer(alts[0].name)) {
+            ksnprintf(msg, (size_t)mcap, "%s needs %s, which needs a newer Banana OS than this one (build %s): `update` gets it", p->name, alts[0].name, system_version());
+            return -1;
         }
         if (!ok) {
             ksnprintf(msg, (size_t)mcap, "%s needs %s%s%s%s%s, which no source has (apt update?)", p->name, alts[0].name,
@@ -671,7 +823,8 @@ static int install_locked(const char* name, int reinstall, repo_log_t log, void*
         load_index();
         int other = 0;
         for (int i = 0; i < g_npkgs; i++) if (!strcmp(g_pkgs[i].name, name)) other = 1;
-        if (other) ksnprintf(msg, (size_t)mcap, "%s is not made for this computer (%s)", name, BANANA_ARCH);
+        if (only_newer(name)) ksnprintf(msg, (size_t)mcap, "%s needs a newer Banana OS than this one (build %s): `update` gets it", name, system_version());
+        else if (other) ksnprintf(msg, (size_t)mcap, "%s is not made for this computer (%s)", name, BANANA_ARCH);
         else if (repo_never_updated()) ksnprintf(msg, (size_t)mcap, "unknown package %s - run apt update first", name);
         else ksnprintf(msg, (size_t)mcap, "unknown package %s (apt search finds packages)", name);
         return -1;
@@ -882,45 +1035,52 @@ static char* builtin_index(int* count) {
 }
 #endif
 
+#ifdef BANANA_USER_WORKER
+/* the official repository is a source from the start; on a system that was
+ * there before it, once. One that the user takes out stays out */
+#define OFFICIAL_ONCE "/var/lib/pkg/official"
+static void official_source(void) {
+    static repo_source_t src[MAX_SOURCES];
+    char msg[200];
+    if (fs_find_file(OFFICIAL_ONCE) >= 0) return;
+    int n = repo_sources(src, MAX_SOURCES), there = 0;
+    for (int i = 0; i < n; i++) there |= !strcmp(src[i].url, REPO_OFFICIAL);
+    if (!there && repo_add_source(REPO_OFFICIAL, REPO_OFFICIAL_KEYS, 0, msg, sizeof(msg)) != 0) return;
+    fs_mkdir_p("/var/lib/pkg");
+    fs_write_path(OFFICIAL_ONCE, "", 0);
+}
+#endif
+
 /* At boot: the builtin: source is in sources.list (systems from before
  * build 159 get it; their ~/Examples source goes, the same packages being
  * built in), and its list is made again when this kernel's packages
  * changed - so the App Store shows them without an `apt update`. */
 void repo_builtin_refresh(void) {
     static repo_source_t src[MAX_SOURCES];
-    int n = repo_sources(src, MAX_SOURCES), at = -1;
-    for (int i = 0; i < n; i++) if (!strcmp(src[i].url, BUILTIN_URL)) at = i;
-    if (at < 0) {
+#ifdef BANANA_USER_WORKER
+    official_source();
+#endif
+    int n = repo_sources(src, MAX_SOURCES), there = 0;
+    for (int i = 0; i < n; i++) there |= !strcmp(src[i].url, BUILTIN_URL);
+    if (!there) {
         char msg[96];
         repo_remove_source("file:///home/banana/Examples", msg, sizeof(msg));
         if (repo_add_source(BUILTIN_URL, NULL, 1, msg, sizeof(msg)) != 0) return;
-        n = repo_sources(src, MAX_SOURCES);
-        for (int i = 0; i < n; i++) if (!strcmp(src[i].url, BUILTIN_URL)) at = i;
-        if (at < 0) return;
     }
-    char path[FS_PATH_LEN], head[96];
-    list_path(at, path, sizeof(path));
-    ksnprintf(head, sizeof(head), "#source %s\n#stamp %x\n", BUILTIN_URL, builtin_packages_stamp());
+    char stamp[40];
+    ksnprintf(stamp, sizeof(stamp), "#stamp %x\n", builtin_packages_stamp());
     char* d;
     uint32_t len;
-    if (read_file(path, &d, &len) == 0) {
-        int same = len >= strlen(head) && !strncmp(d, head, strlen(head));
+    if (kept_list(BUILTIN_URL, &d, &len, 0) == 0) {
+        const char* second = strchr(d, '\n');
+        int same = second && !strncmp(second + 1, stamp, strlen(stamp));
         kfree(d);
         if (same) return;                              /* (made from these packages already) */
     }
     int count = 0;
     char* idx = builtin_index(&count);
     if (!idx) return;
-    uint32_t hl = (uint32_t)strlen(head), il = (uint32_t)strlen(idx);
-    char* out = (char*)kmalloc(hl + il + 1);
-    if (out) {
-        memcpy(out, head, hl);
-        memcpy(out + hl, idx, il + 1);
-        fs_mkdir_p(REPO_LISTS);
-        fs_write_path(path, out, hl + il);
-        kfree(out);
-        g_loaded = 0;
-    }
+    if (keep_list(BUILTIN_URL, stamp, idx, (uint32_t)strlen(idx)) == 0) g_loaded = 0;
     kfree(idx);
 }
 
@@ -956,47 +1116,43 @@ int repo_update(repo_log_t log, void* ctx, char* msg, int mcap) {
             }
             if (!d) { FAILED("%s - %s", s->url, err); continue; }
         }
-        if (s->has_key && !flat) {
+        if (s->has_key && !flat && !signed_inside(s, d, &len)) {
             char* sig = NULL;
             uint32_t sl = 0;
             uint8_t sb[64];
             join_url(s->url, "Packages.sig", url, sizeof(url));
             int good = fetch(url, "the signature", &sig, &sl, err, sizeof(err)) == 0 && sl >= 128 &&
-                       unhex(sig, sb, 64) == 0 && ed25519_verify(sb, (const uint8_t*)d, len, s->key) == 0;
+                       unhex(sig, sb, 64) == 0 && signed_by(s, sb, d, len);
             if (sig) kfree(sig);
             if (!good) {
                 FAILED("%s - the signature does not match its key: ignored", s->url);
                 kfree(d);
                 continue;
             }
-        } else if (!s->trusted && !(s->has_key && flat)) {
+        } else if (!s->has_key && !s->trusted) {
             FAILED("%s - not signed: add key=<its key> (or trusted) in %s", s->url, REPO_SOURCES);
             kfree(d);
             continue;
         }
-        /* saved with the source it came from on top */
-        char head[240];
-        ksnprintf(head, sizeof(head), "#source %s\n", s->url);
-        uint32_t hl = (uint32_t)strlen(head);
-        char* out = (char*)kmalloc(hl + len + 1);
-        if (out) {
-            memcpy(out, head, hl);
-            memcpy(out + hl, d, len);
-            char path[FS_PATH_LEN];
-            list_path(i, path, sizeof(path));
-            fs_write_path(path, out, hl + len);
-            kfree(out);
-            ok++;
+        /* (signed once, but not today's: what it had wrong could come back) */
+        char* old;
+        uint32_t ol, was = 0;
+        if (s->has_key && !flat && kept_list(s->url, &old, &ol, 0) == 0) {
+            was = serial_of(old);
+            kfree(old);
         }
+        if (serial_of(d) < was) {
+            /* (the serial is a time. A server's caches can give the one of some minutes ago) */
+            if (was - serial_of(d) > 86400) FAILED("%s - its list is older than the one there is: ignored", s->url);
+            else { say(log, ctx, "Hit:%d %s", i + 1, s->url); ok++; }
+            kfree(d);
+            continue;
+        }
+        if (keep_list(s->url, "", d, len) == 0) ok++;
+        else FAILED("%s - its list cannot be written", s->url);
         kfree(d);
     }
 #undef FAILED
-    /* lists of sources that are gone */
-    for (int i = n; i < MAX_SOURCES; i++) {
-        char path[FS_PATH_LEN];
-        list_path(i, path, sizeof(path));
-        if (fs_find_file(path) >= 0) fs_delete(path, 0);
-    }
     g_loaded = 0;
     load_index();
     int avail = 0;

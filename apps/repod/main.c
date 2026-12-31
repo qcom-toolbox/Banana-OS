@@ -198,6 +198,19 @@ int pkg_remove(const char* name, char* msg, int mcap) {
     return rc;
 }
 
+/* "Banana OS version 0.6 (...) (build 611, 6ac10d4) ..." */
+const char* repod_system_build(void) {
+    static char b[24];
+    char l[300] = "";
+    if (b[0]) return b;
+    FILE* f = fopen("/proc/version", "r");
+    if (f && !fgets(l, sizeof(l), f)) l[0] = 0;
+    if (f) fclose(f);
+    const char* p = strstr(l, "(build ");
+    snprintf(b, sizeof(b), "%.*s", p ? (int)strcspn(p + 7, ",) ") : 3, p ? p + 7 : "dev");
+    return b;
+}
+
 /* ── downloads ── */
 
 /* a file of this computer (file://): its bytes to sink */
@@ -342,12 +355,13 @@ static void look(void) {
     long long now = 0;
     char p[FS_PATH_LEN];
     struct stat st;
-    for (int i = -1; i < 16; i++) {
-        if (i < 0) snprintf(p, sizeof(p), REPO_SOURCES);
-        else snprintf(p, sizeof(p), REPO_LISTS "/source%d", i);
-        now *= 1000003;
-        if (stat(p, &st) == 0) now += (long long)st.st_mtime * 31 + (long long)st.st_size * 7 + (long long)st.st_ino + 1;
+    if (stat(REPO_SOURCES, &st) == 0) now = (long long)st.st_mtime * 31 + (long long)st.st_size * 7 + (long long)st.st_ino + 1;
+    DIR* d = opendir(REPO_LISTS);
+    for (struct dirent* e; d && (e = readdir(d));) {
+        if (e->d_name[0] == '.' || snprintf(p, sizeof(p), REPO_LISTS "/%s", e->d_name) >= (int)sizeof(p) || stat(p, &st) != 0) continue;
+        now += (long long)st.st_mtime * 1000003 + (long long)st.st_size * 7919 + (long long)st.st_ino * 31 + 1;
     }
+    if (d) closedir(d);
     if (now != was) { was = now; g_gen++; }
 }
 
@@ -365,7 +379,7 @@ static int call(char* verb, char** arg, char* out, int cap) {
     if (!strcmp(verb, "sources")) {
         static repo_source_t s[16];
         int n = repo_sources(s, 16), at = 0;
-        for (int i = 0; i < n && at < cap; i++) at += snprintf(out + at, (size_t)(cap - at), "%s\t%d\t%d\n", s[i].url, s[i].has_key, s[i].trusted);
+        for (int i = 0; i < n && at < cap; i++) at += snprintf(out + at, (size_t)(cap - at), "%s\t%d\t%d\n", s[i].url, s[i].has_key > 0, s[i].trusted);
         return n;
     }
     snprintf(out, (size_t)cap, "unknown call %s", verb);
