@@ -20,6 +20,7 @@
 #include "audio.h"
 #include "audioin.h"
 #include "blockdev.h"
+#include "iowait.h"
 #include "gamepad.h"
 #include "usb.h"
 #include "net.h"
@@ -92,6 +93,8 @@ blockdev_t* blockdev_register(const char* model, uint32_t sectors, uint32_t ss, 
         }
     return NULL;
 }
+void io_lock(iowait_t* w) { if (w->busy) fail("a drive's lock taken twice"); w->busy = 1; }
+void io_unlock(iowait_t* w) { w->busy = 0; }
 void blockdev_unregister(blockdev_t* b) { b->present = 0; b->used = 0; }
 static struct { int used; int (*read)(void*, uint32_t, uint32_t, void*); void* ctx; } cds[4];
 int disk_cd_add(const char* model, const char* driver, int (*rd)(void*, uint32_t, uint32_t, void*), void* ctx) {
@@ -204,6 +207,8 @@ static void make_models(void) {
 
     m = model("USB stick", "usb-storage", 0x0781, 0x5567, 0, USB_SPEED_HIGH, 1);
     PUT(&m->cfg, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0);
+    m = model("card reader", "usb-storage", 0x058f, 0x6366, 0, USB_SPEED_HIGH, 1);
+    PUT(&m->cfg, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0);
     m = model("DVD drive", "usb-storage", 0x0e8d, 0x1887, 0, USB_SPEED_HIGH, 1);
     PUT(&m->cfg, 9, 4, 0, 0, 2, 8, 2, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0);
     m = model("hub", "usb-hub", 0x05e3, 0x0608, 9, USB_SPEED_HIGH, 1);
@@ -238,7 +243,8 @@ typedef struct {
     uint8_t probe[48];                      /* webcam */
     int fid, sent;
     uint8_t cdb[16];                        /* stick */
-    int phase, dir_in;
+    int phase, dir_in, lun, refused;
+    int cards, sense[4];                    /* card reader: which slots have a card (bits), what each last said */
     uint32_t dlen, tag;
     uint8_t* regs;                          /* (adapters: what was written is read back) */
     int port_on[16];
@@ -311,6 +317,7 @@ static int answer(toy_t* v, const usb_setup_t* s, uint8_t* r) {
         memcpy(r, &st, 4);
         return 4;
     }
+    if (s->bmRequestType == 0xA1 && s->bRequest == 0xFE && !strcmp(m->name, "card reader")) { r[0] = 2; return 1; }
     if (s->bmRequestType == 0xA1 && s->bRequest == 0x81) {  /* webcam: GET_CUR */
         memcpy(r, v->probe, 48);
         r[22] = 0x20; r[23] = 3; r[24] = r[25] = 0;
@@ -385,22 +392,25 @@ static uint32_t says(toy_t* v, usb_xfer_t* x, int* status) {
     *status = USB_XFER_OK;
     if (v->spoil && !R(40)) { *status = R(2) ? USB_XFER_STALL : USB_XFER_ERROR; return 0; }
     if (!n) return 0;
-    if (!strcmp(drv, "usb-storage") || !strcmp(v->m->name, "USB stick")) {
+    int reader = !strcmp(v->m->name, "card reader"), slot = v->lun & 3;
+    if (!strcmp(drv, "usb-storage") || !strcmp(v->m->name, "USB stick") || reader) {
         if (v->phase == 1 && v->dir_in && v->dlen) {
             v->phase = 2;
             memset(b, 0, n);
             if (n > v->dlen) n = v->dlen;
             uint32_t ss = !strcmp(v->m->name, "DVD drive") ? 2048 : 512;
             if (v->cdb[0] == 0x12 && ss == 2048) { b[0] = 5; b[1] = 0x80; }
+            if (v->cdb[0] == 0x12 && reader) { b[0] = slot > 2 ? 0x7F : 0; b[1] = 0x80; }
+            if (v->cdb[0] == 0x03 && reader && n >= 14) { b[2] = (uint8_t)(v->sense[slot] >> 8); b[12] = (uint8_t)v->sense[slot]; v->sense[slot] = 0; }
             if (v->cdb[0] == 0x12 && n >= 36) memcpy(b + 8, "Banana  Stick           ", 24);
             else if (v->cdb[0] == 0x25 && n >= 8) { b[2] = 0x10; b[6] = 2; }
-            else if (v->cdb[0] == 0x28) for (uint32_t i = 0; i < n; i++) b[i] = (uint8_t)(v->cdb[5] + i / ss);
+            else if (v->cdb[0] == 0x28) for (uint32_t i = 0; i < n; i++) b[i] = (uint8_t)(v->cdb[5] + i / ss + (uint32_t)slot * 100);
         } else {
             v->phase = 0;
             if (n > 13) n = 13;
             static const uint8_t ok[4] = { 'U', 'S', 'B', 'S' };
             memset(b, 0, n);
-            if (n == 13) { memcpy(b, ok, 4); memcpy(b + 4, &v->tag, 4); if (v->spoil && !R(6)) b[12] = (uint8_t)R(3); if (v->spoil && !R(20)) b[4]++; }
+            if (n == 13) { memcpy(b, ok, 4); memcpy(b + 4, &v->tag, 4); b[12] = (uint8_t)v->refused; if (v->spoil && !R(6)) b[12] = (uint8_t)R(3); if (v->spoil && !R(20)) b[4]++; }
         }
     } else if (v->m->cls == 0xEF && x->ep == 0x81) {        /* a picture in packets */
         b[0] = 2; b[1] = (uint8_t)(0x80 | v->fid);
@@ -432,6 +442,13 @@ static void take_command(toy_t* v, const uint8_t* b, uint32_t n) {
     if (n == 31 && !memcmp(b, "USBC", 4)) {
         memcpy(&v->tag, b + 4, 4); memcpy(&v->dlen, b + 8, 4); memcpy(v->cdb, b + 15, 16);
         v->dir_in = b[12] >> 7; v->phase = 1;
+        v->lun = b[13] & 15; v->refused = 0;
+        if (!strcmp(v->m->name, "card reader") && v->cdb[0] != 0x12 && v->cdb[0] != 0x03) {
+            int s = v->lun & 3;
+            if (!(v->cards >> s & 1)) { v->sense[s] = 0x23A; v->refused = 1; }
+            else if (v->sense[s] == 0x23A) v->sense[s] = 0;
+            else if (v->sense[s]) v->refused = 1;
+        }
     }
 }
 
@@ -575,6 +592,11 @@ static void use(void) {
             cds[i].read(cds[i].ctx, R(1u << 20), n, b);
             free(b);
         }
+        for (int i = 0; i < NDEV; i++) if (devs[i] && !strcmp(devs[i]->m->name, "card reader") && R(2)) {
+            int s = (int)R(3);
+            devs[i]->cards ^= 1 << s;
+            devs[i]->sense[s] = 0x628;
+        }
         for (int i = 0; i < 8; i++) if (disks[i].used && R(2)) {
             uint32_t n = 1 + R(140);
             uint8_t* b = malloc(n * 512);
@@ -655,7 +677,26 @@ static void good(const model_t* m) {
     if (!strcmp(m->name, "keyboard and mouse") && (keys == k || moves == mv)) fail("no keys, or no moves");
     if (!strcmp(m->name, "tablet") && moves == mv) fail("no moves");
     if (!strcmp(m->name, "touchscreen") && moves == mv) fail("no touches");
-    if (!strcmp(m->name, "DVD drive")) {
+    if (!strcmp(m->name, "card reader")) {
+        uint8_t* b = malloc(200 * 512);
+        #define WAIT for (int i = 0; i < 500; i++) { clock_ms += 10; usb_poll(); }
+        if (disks[0].used) fail("an empty reader has a drive");
+        v->cards = 2; v->sense[1] = 0x628;
+        WAIT
+        if (!disks[0].used || disks[1].used || disks[0].read(&disks[0], 3, 200, b) || b[0] != 103 || b[512] != 104) fail("the card put in the second slot is not read");
+        v->cards = 3; v->sense[0] = 0x628;
+        WAIT
+        if (!disks[1].used || disks[1].read(&disks[1], 3, 200, b) || b[0] != 3) fail("the card put in the first slot too is not read");
+        if (disks[0].read(&disks[0], 3, 200, b) || b[0] != 103) fail("the other one is not read any more");
+        v->sense[1] = 0x628;                                /* another card, too fast to be seen empty */
+        if (!disks[0].read(&disks[0], 3, 200, b)) fail("another card is read as the one that was there");
+        WAIT
+        if (!disks[0].used || disks[0].read(&disks[0], 3, 200, b) || b[0] != 103) fail("the other card is not read");
+        v->cards = 1;
+        WAIT
+        if (disks[0].used || !disks[1].used) fail("the card that was taken out is still there, or the other one is not");
+        free(b);
+    } else if (!strcmp(m->name, "DVD drive")) {
         uint8_t* b = malloc(200 * 2048);
         if (disks[0].used || !cds[0].used || cds[0].read(cds[0].ctx, 16, 200, b)) fail("the DVD drive is not read");
         if (b[0] != 16 || b[2047] != 16 || b[2048] != 17) fail("the DVD's sectors are wrong");

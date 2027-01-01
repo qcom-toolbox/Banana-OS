@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **USB card readers**: every slot works, not only the first, and a card put in after the reader was plugged in shows up within a few seconds. Until now only a card that was in the first slot from the start was seen. Taking a card out removes its drive.
 - **A rare stop, or damage to a program's memory, on computers with several cores**: a thread that had waited on one core and was woken on another could go back to its program with interrupts still on. One that came within that single instruction wrote over the program's stack, or stopped the whole system ("DOUBLE_FAULT"). It was there in every release that runs programs on all cores.
 - **SCSI disks of VMware and VirtualBox work.** A virtual machine whose disk was on an *LSI Logic*, *LSI Logic SAS* or *Paravirtual* controller showed no disk at all: the installer had nothing to install on. They are found now, like IDE, SATA and NVMe disks, for the installation and for extra disks. (Only *BusLogic* is missing.)
 - **The system starts faster and takes 10 MB less memory.** Its fonts, those with the Chinese, Japanese and Korean characters and the emoji too, were all unpacked at every start; now each is when a text first needs it. In QEMU the kernel is ready after 0.6 seconds instead of 0.9.

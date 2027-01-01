@@ -22,8 +22,10 @@ blockdev_t* blockdev_register_kind(const char* kind, const char* model, uint32_t
                                    int (*read)(blockdev_t*, uint32_t, uint32_t, void*),
                                    int (*write)(blockdev_t*, uint32_t, uint32_t, const void*),
                                    void* priv) {
-    int same = 0;
-    for (int i = 0; i < BLOCKDEV_MAX; i++) if (g_bd[i].used && strcmp(g_bd[i].kind, kind) == 0) same++;
+    /* the first number no other has (not how many there are: usb0 may be gone, and usb1 still there) */
+    char name[16];
+    int k = 0;
+    do ksnprintf(name, sizeof(name), "%s%d", kind, k++); while (blockdev_find(name));
     for (int i = 0; i < BLOCKDEV_MAX; i++) {
         blockdev_t* bd = &g_bd[i];
         if (bd->used) continue;
@@ -31,7 +33,7 @@ blockdev_t* blockdev_register_kind(const char* kind, const char* model, uint32_t
         bd->used = 1;
         bd->present = 1;
         kstrlcpy(bd->kind, kind, sizeof(bd->kind));
-        ksnprintf(bd->name, sizeof(bd->name), "%s%d", kind, same);
+        kstrlcpy(bd->name, name, sizeof(bd->name));
         kstrlcpy(bd->model, model, sizeof(bd->model));
         bd->sectors = sectors;
         bd->sector_size = sector_size;
