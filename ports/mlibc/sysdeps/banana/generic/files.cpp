@@ -634,7 +634,7 @@ int Sysdeps<Symlinkat>::operator()(const char *target_path, int dirfd, const cha
 	if (p.e)
 		return p.e;
 	int r = __banana->fs_symlink(target_path, p.s);
-	return r < 0 ? err(r, EEXIST) : 0;
+	return r < 0 ? err(r, EPERM) : 0;
 }
 
 int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
