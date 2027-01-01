@@ -1299,13 +1299,12 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         return 0;
     }
     if (fonts_path(apath)) {
-        uint32_t l;
         int k = 0;
         if (*fonts_path(apath)) return 0;
         *is_dir = 0;
         for (; g_font_files[k]; k++) if (index == k) { kstrlcpy(name, g_font_files[k], (size_t)cap); return 1; }
         ksnprintf(name, (size_t)cap, "%d", index - k);
-        return index >= k && font_file(index - k, 1, &l) != NULL;
+        return index >= k && font_file(index - k, 1, NULL) != NULL;
     }
     if (random_path(apath)) {
         for (int k = 0; g_random_files[k]; k++) if (index == k && !*random_path(apath)) { kstrlcpy(name, g_random_files[k], (size_t)cap); *is_dir = 0; return 1; }

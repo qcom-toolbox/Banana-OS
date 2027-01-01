@@ -554,9 +554,9 @@ driver-examples:
 	for d in $(DRIVER_EXAMPLES); do $(MAKE) -C driver-sdk/examples/$$d; done
 # the kernels' fonts, compressed (gui/fontzbin.asm; font.c inflates them)
 FONTS_Z = $(patsubst fonts/%.ttf,build/fonts/%.ttf.z,$(wildcard fonts/*.ttf))
-build/fonts/%.ttf.z: fonts/%.ttf
+build/fonts/%.ttf.z: fonts/%.ttf tools/fontz.py
 	mkdir -p build/fonts
-	python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" $< $@
+	python3 tools/fontz.py $< $@ $(@:.z=.cov)
 gui/fontzbin.o gui/fontzbin.o64: $(FONTS_Z)
 
 .PHONY: examples sdk driver-sdk

@@ -63,7 +63,8 @@ int  font_draw(uint32_t* buf, int stride, int cx0, int cy0, int cx1, int cy1,
                int face, int px, int x, int y, const char* s, uint32_t n, uint32_t color, int italic);
 
 /* a loaded font's file, as it is (/proc/fonts); which: what it is for
- * (FONT_SANS .. FONT_MONO_BOLD: as it is drawn now), or the which-th of all. NULL: none */
+ * (FONT_SANS .. FONT_MONO_BOLD: as it is drawn now), or the which-th of all.
+ * NULL: none (len NULL: only whether there is one) */
 const uint8_t* font_file(int which, int all, uint32_t* len);
 
 /* the next code point of UTF-8 text (bad bytes come back as U+FFFD) */

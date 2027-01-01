@@ -603,10 +603,9 @@ static void t_utf8(void) {
     } else {
         skip("beyond Latin-1 drawn with DejaVu Sans Mono", "the font is not loaded");
     }
-    /* the built-in faces (kept compressed in the kernel, inflated at boot):
-     * every one loaded, and the fallbacks draw what DejaVu lacks */
+    /* the built-in faces (kept compressed in the kernel, inflated when a text
+     * needs them): the fallbacks draw what DejaVu lacks, every one loads */
     int faces = 0;
-    for (int f = 0; f < FONT_FACES; f++) faces += font_available(f) != 0;
     static const char* const wide[] = { "\xE4\xB8\xAD", "\xED\x95\x9C", "\xF0\x9F\x98\x80" };   /* CJK, Hangul, emoji */
     int drawn_wide = 0;
     for (unsigned g = 0; g < 3; g++) {
@@ -619,6 +618,8 @@ static void t_utf8(void) {
     }
     {
         char note[64];
+        uint32_t len;
+        for (int f = 0; f < FONT_FACES; f++) faces += font_file(f, 1, &len) != NULL;
         ksnprintf(note, sizeof(note), "%d of %d faces, %d of 3 drawn", faces, FONT_FACES, drawn_wide);
         report("the built-in fonts inflated: CJK, Hangul and emoji drawn by the fallbacks", faces == FONT_FACES && drawn_wide == 3, note);
     }

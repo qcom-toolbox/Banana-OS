@@ -11,6 +11,7 @@
 #else
 #include "kheap.h"
 #include "kstring.h"
+#include "timer.h"
 #endif
 
 /* the built-in faces, then the user's (the glyph cache keys a face in 4 bits) */
@@ -18,6 +19,27 @@
 
 static ttf_t g_face[MAX_FACES];
 static int   g_ok[MAX_FACES];
+
+/* ── a built-in font nobody has needed yet ──
+ * z..end: its file, compressed; cov: the blocks of 256 code points it has
+ * something in, one bit each (tools/fontz.py), so that a text is not a reason
+ * to inflate a font that lacks it too. All of them are 10 MB. */
+static struct { const uint8_t *z, *end, *cov; uint32_t again; } g_later[FONT_FACES];
+#ifdef FONT_HOST
+static void inflate(int face) { (void)face; }
+#else
+static void inflate(int face);
+#endif
+
+static int waits(int face) { return face < FONT_FACES && !g_ok[face] && g_later[face].z; }
+/* 1: the face is there to draw with (now) */
+static int there(int face) {
+    if (waits(face)) inflate(face);
+    return g_ok[face];
+}
+static int waits_with(int face, uint32_t cp) {
+    return waits(face) && cp < 0x110000u && (g_later[face].cov[cp >> 11] >> (cp >> 8 & 7) & 1);
+}
 static int   g_ui = FONT_SANS, g_doc = -1;
 
 void font_register(int face, const uint8_t* data, uint32_t len) {
@@ -31,17 +53,17 @@ static int resolve(int face) {
     if (face == FONT_UI) face = g_ui;
     else if ((face == FONT_SANS || face == FONT_SANS_BOLD) && g_doc >= 0) face = g_doc;
     if (face < 0 || face >= MAX_FACES) face = FONT_SANS;
-    if (g_ok[face]) return face;
-    if (face >= FONT_FACES && g_ok[FONT_MONO]) return FONT_MONO;     /* a removed user font */
-    if (face == FONT_MONO_BOLD && g_ok[FONT_MONO]) return FONT_MONO;
-    if (face == FONT_SANS_BOLD && g_ok[FONT_SANS]) return FONT_SANS;
+    if (there(face)) return face;
+    if (face >= FONT_FACES && there(FONT_MONO)) return FONT_MONO;     /* a removed user font */
+    if (face == FONT_MONO_BOLD && there(FONT_MONO)) return FONT_MONO;
+    if (face == FONT_SANS_BOLD && there(FONT_SANS)) return FONT_SANS;
     for (int i = 0; i < FONT_FACES; i++) if (g_ok[i]) return i;
     return -1;
 }
 
 int font_available(int face) {
     if (face == FONT_UI) return resolve(face) >= 0;
-    return face >= 0 && face < MAX_FACES && g_ok[face];
+    return face >= 0 && face < MAX_FACES && (g_ok[face] || waits(face));
 }
 
 static const ttf_t* face_of(int face) {
@@ -51,8 +73,10 @@ static const ttf_t* face_of(int face) {
 
 const uint8_t* font_file(int which, int all, uint32_t* len) {
     if (!all) which = resolve(which);
-    else for (int f = 0, n = which, k = -1; ; f++) { if (f >= MAX_FACES) { which = k; break; } if (g_ok[f] && n-- == 0) { which = f; break; } }
+    else for (int f = 0, n = which, k = -1; ; f++) { if (f >= MAX_FACES) { which = k; break; } if ((g_ok[f] || waits(f)) && n-- == 0) { which = f; break; } }
     if (which < 0) return NULL;
+    if (!len) return waits(which) ? g_later[which].z : g_face[which].d;
+    if (!there(which)) return NULL;
     *len = g_face[which].len;
     return g_face[which].d;
 }
@@ -125,7 +149,7 @@ static int pick(int face, uint32_t cp, int* g) {
     *g = ttf_glyph(&g_face[face], cp);
     if (*g || cp < 0x80) return face;
     for (int i = 0; i < MAX_FACES; i++) {
-        if (i == face || !g_ok[i]) continue;
+        if (i == face || !(g_ok[i] || (waits_with(i, cp) && there(i)))) continue;
         int gg = ttf_glyph(&g_face[i], cp);
         if (gg) { *g = gg; return i; }
     }
@@ -338,28 +362,34 @@ int  font_doc(void) { return g_doc; }
 /* ── the built-in fonts ── */
 #ifndef FONT_HOST
 /* kept zlib-compressed in the kernel (gui/fontzbin.asm: 5 MB less in each
- * kernel, so the ISO fits older installs' boot area) and inflated here, once:
- * the faces read them in place from then on */
-#define FONTZ(n) extern const uint8_t fontz_##n[], fontz_##n##_end[];
+ * kernel, so the ISO fits older installs' boot area) and inflated when a text
+ * first needs one: the face reads it in place from then on */
+#define FONTZ(n) extern const uint8_t fontz_##n[], fontz_##n##_end[], fontz_##n##_cov[];
 FONTZ(sans) FONTZ(sans_bold) FONTZ(mono) FONTZ(mono_bold) FONTZ(emoji) FONTZ(cjk) FONTZ(hangul)
 #undef FONTZ
 char* stbi_zlib_decode_malloc(const char* buffer, int len, int* outlen);
 
-static void register_z(int face, const uint8_t* z, const uint8_t* z_end) {
+static void inflate(int face) {
+    if (g_later[face].again && (int32_t)(timer_ms() - g_later[face].again) < 0) return;
     int len = 0;
-    uint8_t* data = (uint8_t*)stbi_zlib_decode_malloc((const char*)z, (int)(z_end - z), &len);
-    if (!data || len <= 0) { kfree(data); return; }       /* (no memory: drawn with the next face) */
-    font_register(face, data, (uint32_t)len);
-    if (!g_ok[face]) kfree(data);
+    uint8_t* data = (uint8_t*)stbi_zlib_decode_malloc((const char*)g_later[face].z, (int)(g_later[face].end - g_later[face].z), &len);
+    if (data && len > 0) font_register(face, data, (uint32_t)len);
+    if (g_ok[face]) return;
+    kfree(data);                                          /* (no memory: drawn with the next face for a while) */
+    g_later[face].again = timer_ms() + 10000u;
+}
+
+static void later(int face, const uint8_t* z, const uint8_t* end, const uint8_t* cov) {
+    g_later[face].end = end;
+    g_later[face].cov = cov;
+    g_later[face].z = z;
 }
 
 void fonts_init(void) {
-    register_z(FONT_SANS, fontz_sans, fontz_sans_end);
-    register_z(FONT_SANS_BOLD, fontz_sans_bold, fontz_sans_bold_end);
-    register_z(FONT_MONO, fontz_mono, fontz_mono_end);
-    register_z(FONT_MONO_BOLD, fontz_mono_bold, fontz_mono_bold_end);
-    register_z(FONT_EMOJI, fontz_emoji, fontz_emoji_end);
-    register_z(FONT_CJK, fontz_cjk, fontz_cjk_end);
-    register_z(FONT_HANGUL, fontz_hangul, fontz_hangul_end);
+#define FONTZ(f, n) later(f, fontz_##n, fontz_##n##_end, fontz_##n##_cov);
+    FONTZ(FONT_SANS, sans) FONTZ(FONT_SANS_BOLD, sans_bold) FONTZ(FONT_MONO, mono) FONTZ(FONT_MONO_BOLD, mono_bold)
+    FONTZ(FONT_EMOJI, emoji) FONTZ(FONT_CJK, cjk) FONTZ(FONT_HANGUL, hangul)
+#undef FONTZ
+    (void)there(FONT_MONO);                               /* (the console's: a crash must not be what loads it) */
 }
 #endif
