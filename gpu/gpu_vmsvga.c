@@ -54,6 +54,7 @@ static uint32_t g_kicks, g_kicks_saved;
  * invisible until its shape happens to change. */
 static uint32_t g_cur_cmd[6 + 64 * 64 * 2 + 64 * 2];
 static int g_cur_n, g_cur_x, g_cur_y, g_cur_vis;
+static int g_cur_late;                  /* there was no room for it: with the next update */
 static uint32_t g_cur_defs, g_cur_restores, g_modesets;
 
 /* (an index then a value: the pointer moves from the timer interrupt too) */
@@ -71,43 +72,45 @@ static uint32_t rd(uint32_t r) {
     return v;
 }
 
-/* waits for the host to work the FIFO off */
-static void fifo_sync(void) {
+/* Waits for the host to work the FIFO off, ms at most. By the clock: each
+ * look is a trip to the host's own program, and one that stands still (its
+ * window minimised, its computer busy) would hold the whole system with it. */
+static void fifo_sync(uint32_t ms) {
+    uint64_t until = timer_counter() + ms * timer_counter_per_ms();
     wr(R_SYNC, 1);
-    for (int i = 0; i < 10000000 && rd(R_BUSY); i++) ;
+    for (int i = 0; i < 100000 && rd(R_BUSY) && (int64_t)(timer_counter() - until) < 0; i++) ;
 }
 
-/* one whole command into the FIFO: the host sees it only once it is complete */
-static void fifo_cmd_locked(const uint32_t* w, int n);
-
-/* (the flusher task and the desktop both write commands: one at a time) */
-static void fifo_cmd(const uint32_t* w, int n) {
-    uintptr_t fl;
-    __asm__ volatile("pushf; pop %0; cli" : "=r"(fl) :: "memory");
-    fifo_cmd_locked(w, n);
-    if (fl & 0x200) __asm__ volatile("sti" ::: "memory");
-}
-
-static void fifo_cmd_locked(const uint32_t* w, int n) {
-    if (!g_fifo) return;
+/* one whole command into the FIFO: the host sees it only once it is complete.
+ * 1, or 0: there is no room (interrupts are off: the flusher task and the
+ * desktop both write commands) */
+static int fifo_put(const uint32_t* w, int n) {
+    if (!g_fifo) return 0;
     uint32_t min = g_fifo[F_MIN], max = g_fifo[F_MAX];
-    uint32_t bytes = (uint32_t)n * 4u;
-    if (bytes > max - min - 4) return;
-    for (int tries = 0;; tries++) {
-        uint32_t next = g_fifo[F_NEXT_CMD], stop = g_fifo[F_STOP];
-        uint32_t free_b = next >= stop ? (max - next) + (stop - min) : stop - next;
-        if (free_b > bytes) break;
-        fifo_sync();
-        if (tries > 4) return;
-    }
-    uint32_t next = g_fifo[F_NEXT_CMD];
+    uint32_t next = g_fifo[F_NEXT_CMD], stop = g_fifo[F_STOP];
+    uint32_t free_b = next >= stop ? (max - next) + (stop - min) : stop - next;
+    if (free_b <= (uint32_t)n * 4u) return 0;
     for (int i = 0; i < n; i++) {
         g_fifo[next / 4] = w[i];
         next += 4;
         if (next >= max) next = min;
     }
-    __asm__ volatile("" ::: "memory");
+    __asm__ volatile("sfence" ::: "memory");
     g_fifo[F_NEXT_CMD] = next;
+    return 1;
+}
+
+/* ... with a short wait for room, the interrupts on meanwhile */
+static int fifo_cmd(const uint32_t* w, int n) {
+    for (int tries = 0; tries < 4; tries++) {
+        uintptr_t fl;
+        __asm__ volatile("pushf; pop %0; cli" : "=r"(fl) :: "memory");
+        int ok = fifo_put(w, n);
+        if (fl & 0x200) __asm__ volatile("sti" ::: "memory");
+        if (ok) return 1;
+        fifo_sync(5);
+    }
+    return 0;
 }
 
 /* The host told that there is work. While F_BUSY is set it still is at the
@@ -137,18 +140,8 @@ static void svga_flush(gpu_t* g, int x, int y, int w, int h) {
     uint32_t c[5] = {CMD_UPDATE, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h};
     uintptr_t fl;
     __asm__ volatile("pushf; pop %0; cli" : "=r"(fl) :: "memory");
-    uint32_t min = g_fifo[F_MIN], max = g_fifo[F_MAX];
-    uint32_t next = g_fifo[F_NEXT_CMD], stop = g_fifo[F_STOP];
-    uint32_t free_b = next >= stop ? (max - next) + (stop - min) : stop - next;
-    int queued = free_b > sizeof(c);
-    if (queued) {
-        for (unsigned i = 0; i < 5; i++) {
-            g_fifo[next / 4] = c[i]; next += 4;
-            if (next >= max) next = min;
-        }
-        __asm__ volatile("sfence" ::: "memory");
-        g_fifo[F_NEXT_CMD] = next;
-    }
+    int queued = fifo_put(c, 5);
+    if (g_cur_late && g_cur_n && fifo_put(g_cur_cmd, g_cur_n)) g_cur_late = 0;
     kick();        /* (without waiting for R_BUSY) */
     if (fl & 0x200) __asm__ volatile("sti" ::: "memory");
     if (!crash_in_progress()) {
@@ -160,7 +153,7 @@ static void svga_flush(gpu_t* g, int x, int y, int w, int h) {
 static void svga_tests(void (*report)(const char*, int, const char*)) {
     uint64_t start = timer_counter();
     for (int i = 0; i < 64; i++) svga_flush(&g_gpu, i, i, 1, 1);
-    fifo_sync();
+    fifo_sync(2000);
     int ok = !rd(R_BUSY) && g_fifo[F_NEXT_CMD] == g_fifo[F_STOP];
     if (!ok) gpu_note_command(timer_counter() - start, 1);
     report("SVGA asynchronous updates drain without a busy FIFO", ok, "64 queued pixel updates");
@@ -237,7 +230,7 @@ static int svga_set_mode(gpu_t* g, int w, int h) {
     gpu_set_framebuffer(g_fb + rd(R_FB_OFFSET), w, h, (int)pitch);
     svga_flush(g, 0, 0, w, h);
     if (g_cursor_ok && g_cur_n) {               /* the pointer back: its image, then its place */
-        fifo_cmd(g_cur_cmd, g_cur_n);
+        g_cur_late = !fifo_cmd(g_cur_cmd, g_cur_n);
         cursor_regs();
         g_cur_restores++;
     }
@@ -277,7 +270,7 @@ static int svga_cursor_image(gpu_t* g, const uint32_t* argb, int w, int h, int h
             }
         for (int i = 0; i < w * h; i++) cmd[n++] = (argb[i] >> 24) >= 128 ? argb[i] & 0xFFFFFFu : 0;
     }
-    fifo_cmd(cmd, n);
+    g_cur_late = !fifo_cmd(cmd, n);
     g_cur_n = n;
     g_cur_defs++;
     return 0;
