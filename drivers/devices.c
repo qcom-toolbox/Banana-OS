@@ -9,6 +9,7 @@
 #include "fb.h"
 #include "audio.h"
 #include "disk.h"
+#include "scsi.h"
 #include "ata.h"
 #include "blockdev.h"
 #include "usb.h"
@@ -53,7 +54,7 @@ static const struct { uint16_t id; const char* name; } VENDORS[] = {
     { 0x1217, "O2 Micro, Inc." }, { 0x1180, "Ricoh Co Ltd" }, { 0x104C, "Texas Instruments" },
     { 0x11AB, "Marvell Technology Group Ltd." }, { 0x1B4B, "Marvell Technology Group Ltd." },
     { 0x1912, "Renesas Technology Corp." }, { 0x1414, "Microsoft Corporation (Hyper-V)" },
-    { 0x5853, "XenSource, Inc." }, { 0x106B, "Apple Inc." }, { 0x1274, "Ensoniq" }, { 0x1102, "Creative Labs" },
+    { 0x5853, "XenSource, Inc." }, { 0x1000, "Broadcom / LSI" }, { 0x106B, "Apple Inc." }, { 0x1274, "Ensoniq" }, { 0x1102, "Creative Labs" },
     { 0x13F6, "C-Media Electronics Inc" }, { 0x8087, "Intel Corporation" }, { 0x0E8D, "MediaTek Inc." },
     { 0x14C3, "MediaTek Inc." }, { 0x17CB, "Qualcomm" }, { 0x1814, "Ralink corp." }, { 0x10B5, "PLX Technology, Inc." },
 };
@@ -82,6 +83,9 @@ static const struct { uint16_t v, d; const char* name; } NAMES[] = {
     { 0x8086, 0x1E20, "7 Series / C216 chipset family HD Audio controller" }, { 0x8086, 0x8C20, "8 Series / C220 Series HD Audio controller" },
     { 0x8086, 0xA170, "100 Series / C230 Series HD Audio controller" }, { 0x8086, 0x9D70, "Sunrise Point-LP HD Audio" },
     { 0x1234, 0x1111, "QEMU standard VGA (Bochs)" }, { 0x15AD, 0x0405, "SVGA II adapter" },
+    { 0x15AD, 0x07C0, "PVSCSI SCSI controller" }, { 0x1000, 0x0030, "53C1030 PCI-X Fusion-MPT Dual Ultra320 SCSI" },
+    { 0x1000, 0x0050, "SAS1064 PCI-X Fusion-MPT SAS" }, { 0x1000, 0x0054, "SAS1068 PCI-X Fusion-MPT SAS" },
+    { 0x1000, 0x0056, "SAS1064E PCI-Express Fusion-MPT SAS" }, { 0x1000, 0x0058, "SAS1068E PCI-Express Fusion-MPT SAS" },
     { 0x15AD, 0x0740, "Virtual Machine Communication Interface" }, { 0x15AD, 0x07A0, "PCI Express root port" },
     { 0x80EE, 0xBEEF, "VirtualBox graphics adapter" }, { 0x80EE, 0xCAFE, "VirtualBox guest service" },
     { 0x1AF4, 0x1000, "Virtio network device" }, { 0x1AF4, 0x1001, "Virtio block device" },
@@ -382,7 +386,7 @@ static void scan_disks(scan_t* s) {
         else ksnprintf(name, sizeof(name), "%s (%s)", a->model[0] ? a->model : "Disk", sz);
         device_t* d = add(s, a->is_atapi ? DC_CDROM : DC_DISK, a->is_atapi ? DK_CDROM : DK_DISK, name);
         if (!d) break;
-        const char* drv = a->nvme ? "nvme" : a->vblk ? "virtio_blk" : a->scsi ? "virtio_scsi" : a->mmc ? "sdhci" : a->cd ? disk_cd_driver(a) :
+        const char* drv = a->nvme ? "nvme" : a->vblk ? "virtio_blk" : a->scsi ? scsi_driver(a->scsi - 1) : a->mmc ? "sdhci" : a->cd ? disk_cd_driver(a) :
                           a->ahci_port >= 0 ? "ahci" : "ata";
         set_driver(d, drv);
         ksnprintf(d->loc, sizeof(d->loc), "%s", where);

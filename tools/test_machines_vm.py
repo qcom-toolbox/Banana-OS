@@ -25,12 +25,14 @@ NET = '-netdev user,id=n -device '
 # {d}: the folder of the images
 M = {
     'old-pc': ('a PC of 2006: one processor, BIOS, IDE, PS/2, AC97',
-               '-M pc -cpu Conroe -smp 1 -m 1G -vga std ' + AUDIO + '-device AC97,audiodev=a ' + NET + 'rtl8139,netdev=n -drive file={d}/ide.img,format=raw,if=ide -cdrom {iso}',
-               {'ide': 300}, [r'ok +sound', r'ok +eth0 +.*8139']),
+               '-M pc -cpu Conroe -smp 1 -m 1G -vga std ' + AUDIO + '-device AC97,audiodev=a ' + NET + 'rtl8139,netdev=n -drive file={d}/ide.img,format=raw,if=ide -cdrom {iso} '
+               '-device mptsas1068,id=h -drive file={d}/lsi.img,format=raw,if=none,id=l -device scsi-hd,bus=h.0,scsi-id=3,drive=l',
+               {'ide': 300, 'lsi': 200}, [r'ok +sound', r'ok +eth0 +.*8139']),
     'first-64-bit': ('the first 64-bit processors of AMD, UHCI keyboard and mouse, ES1370',
                      '-M pc -cpu Opteron_G1 -smp 2 -m 1G -vga std ' + AUDIO + '-device ES1370,audiodev=a ' + NET + 'pcnet,netdev=n -device piix3-usb-uhci,id=u -device usb-kbd,bus=u.0 -device usb-mouse,bus=u.0 '
-                     '-drive file={d}/ide.img,format=raw,if=ide -cdrom {iso}',
-                     {'ide': 300}, [r'ok +sound', r'ok +eth0 +.*(PCnet|79C97)']),
+                     '-drive file={d}/ide.img,format=raw,if=ide -cdrom {iso} '
+                     '-device pvscsi,id=h -drive file={d}/pv.img,format=raw,if=none,id=l -device scsi-hd,bus=h.0,scsi-id=5,drive=l',
+                     {'ide': 300, 'pv': 200}, [r'ok +sound', r'ok +eth0 +.*(PCnet|79C97)']),
     'uefi-nvme': ('a computer of today: UEFI, a DVD drive on USB, NVMe, HD Audio, xHCI with everything on it',
                   '-M q35 {uefi} -cpu {max} -smp 4 -m 1G -vga std ' + AUDIO + '-device ich9-intel-hda -device hda-duplex,audiodev=a ' + NET + 'e1000e,netdev=n -device qemu-xhci,id=x,p2=8,p3=8 -device usb-kbd,bus=x.0 '
                   '-device usb-tablet,bus=x.0 -drive file={d}/stick.img,format=raw,if=none,id=s -device usb-storage,bus=x.0,drive=s -drive file={d}/nvme.img,format=raw,if=none,id=d '

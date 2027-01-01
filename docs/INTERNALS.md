@@ -18,7 +18,7 @@ Banana-OS/
 │                       #   installs and removes packages - 64-bit: repodev.c, /dev/repo),
 │                       #   users and passwords, the crash screen, boot steps
 ├── drivers/            # hardware: ACPI and sleep (uACPI: aml_host, laptop), PCI and MSI, storage
-│                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk / _scsi), input
+│                       #   controllers (ahci, ata, atapi, nvme, sdhci, virtio_blk, scsi: virtio, LSI, PVSCSI), input
 │                       #   (keyboard, touchpad, touchscreen, i2chid, gamepad), audio, serial, RTC, sensors, virtio,
 │                       #   guest tools (vmtools, qga), the driver module interfaces (driver*, drvhost)
 ├── gpu/                # graphics: the display (gpu.c, display.c, edid.c), Bochs, virtio-gpu, VMware

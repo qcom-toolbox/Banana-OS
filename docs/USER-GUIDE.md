@@ -243,7 +243,7 @@ qemu-img create -f raw disk.img 8G
 qemu-system-x86_64 -cdrom Banana_OS.iso -m 256 -nic user,model=e1000 -drive file=disk.img,format=raw,if=ide
 ```
 
-In VirtualBox or VMware, attach a blank virtual hard disk (IDE, SATA or NVMe, 8 GB or more) to the same VM that boots `Banana_OS.iso`. The installer says when a disk is too small.
+In VirtualBox or VMware, attach a blank virtual hard disk (IDE, SATA, NVMe or SCSI - there *LSI Logic*, *LSI Logic SAS* or *Paravirtual*, not *BusLogic* -, 8 GB or more) to the same VM that boots `Banana_OS.iso`. The installer says when a disk is too small.
 
 SATA (AHCI) works the same way - in QEMU with the q35 machine, whose disk controller is AHCI:
 

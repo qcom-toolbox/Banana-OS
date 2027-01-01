@@ -5,7 +5,7 @@
 #include "ahci.h"
 #include "nvme.h"
 #include "virtio_blk.h"
-#include "virtio_scsi.h"
+#include "scsi.h"
 #include "sdhci.h"
 #include "kstring.h"
 #include "blockdev.h"
@@ -66,7 +66,7 @@ int disk_probe(ata_disk_t* out, int max) {
     n += ahci_probe(out + n, max - n);
     n += nvme_probe(out + n, max - n);
     n += virtio_blk_probe(out + n, max - n);
-    n += virtio_scsi_probe(out + n, max - n);
+    n += scsi_probe(out + n, max - n);
     n += sdhci_probe(out + n, max - n);
     n += disk_cd_others(out + n, max - n);
     return n;
@@ -87,7 +87,7 @@ static iowait_t g_bounce_lock = IOWAIT_INIT;
 static int below_4g(const void* p, uint32_t bytes) { return (uint64_t)(uintptr_t)p + bytes <= 0x100000000ull; }
 
 static int needs_bounce(const ata_disk_t* d, const void* p, uint32_t bytes) {
-    if (d->vblk || d->scsi) return 0;                   /* (virtio copies through its own) */
+    if (d->vblk || d->scsi) return 0;                   /* (copied through buffers of their own) */
     if (d->mmc) return 0;                               /* (the processor copies: any address) */
 #ifdef __x86_64__
     if ((uint64_t)(uintptr_t)p >= UVM_HOLE) return 1;
@@ -126,7 +126,7 @@ static int ide_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, uint8_t* b,
 static int raw_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf, int write) {
     if (d->nvme) return write ? nvme_write(d->nvme - 1, lba, count, buf) : nvme_read(d->nvme - 1, lba, count, buf);
     if (d->vblk) return write ? virtio_blk_write(d->vblk - 1, lba, count, buf) : virtio_blk_read(d->vblk - 1, lba, count, buf);
-    if (d->scsi) return write ? virtio_scsi_write(d->scsi - 1, lba, count, buf) : virtio_scsi_read(d->scsi - 1, lba, count, buf);
+    if (d->scsi) return write ? scsi_write(d->scsi - 1, lba, count, buf) : scsi_read(d->scsi - 1, lba, count, buf);
     if (d->mmc) return write ? sdhci_write(d->mmc - 1, lba, count, buf) : sdhci_read(d->mmc - 1, lba, count, buf);
     if (d->ahci_port >= 0) return write ? ahci_write(d->ahci_port, lba, count, buf) : ahci_read(d->ahci_port, lba, count, buf);
     return ide_rw(d, lba, count, (uint8_t*)buf, write);
@@ -176,7 +176,7 @@ int disk_write(const ata_disk_t* d, uint32_t lba, uint32_t count, const void* bu
 int disk_flush(const ata_disk_t* d) {
     if (d->nvme) return nvme_flush(d->nvme - 1);
     if (d->vblk) return virtio_blk_flush(d->vblk - 1);
-    if (d->scsi) return virtio_scsi_flush(d->scsi - 1);
+    if (d->scsi) return scsi_flush(d->scsi - 1);
     if (d->mmc || d->cd) return 0;                      /* (no write cache turned on) */
     if (d->ahci_port >= 0) return ahci_flush(d->ahci_port);
     if (d->is_atapi) return 0;
@@ -303,7 +303,7 @@ int disk_same(const ata_disk_t* a, const ata_disk_t* b) {
 
 blockdev_t* disk_blockdev(const ata_disk_t* d) {
     char name[16];
-    if (d->scsi) return virtio_scsi_blockdev(d->scsi - 1);
+    if (d->scsi) return scsi_blockdev(d->scsi - 1);
     if (d->mmc) return sdhci_blockdev(d->mmc - 1);
     if (d->cd) return NULL;
     if (d->nvme) ksnprintf(name, sizeof(name), "nvme%d", d->nvme - 1);
