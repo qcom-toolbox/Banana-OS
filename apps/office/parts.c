@@ -419,6 +419,7 @@ static void pdf_as(void) {
     char* dot = strrchr(n, '.');
     if (dot && dot != n) *dot = 0;
     strncat(n, ".pdf", sizeof(n) - strlen(n) - 1);
+    fc_types("PDF", ".pdf");
     fc_save(_("Export as PDF"), folder(g_path), n, pdf_done);
     g_gen++;
 }
@@ -438,6 +439,7 @@ static void save_as(void) {
     char n[300];
     snprintf(n, sizeof(n), "%s", named());
     if (!strchr(n, '.')) strncat(n, FILES.type, sizeof(n) - strlen(n) - 1);
+    fc_types(FILES.unnamed, FILES.type);
     fc_save(_("Save As"), folder(g_path), n, save_done);
     g_gen++;
 }

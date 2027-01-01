@@ -49,6 +49,7 @@
 #include "kheap.h"
 #include "ctxmenu.h"
 #include "timer.h"
+#include "nameorder.h"
 #include "fileicons.h"
 
 #define HOME      fs_home_path()
@@ -268,7 +269,7 @@ static int before(const item_t* a, const item_t* b) {
         uint32_t sa = item_size(a), sb = item_size(b);
         c = sa < sb ? -1 : sa > sb ? 1 : 0;
     }
-    if (!c) c = strcasecmp(item_name(a), item_name(b));
+    if (!c) c = name_order(item_name(a), item_name(b));
     return g_sort_desc ? c > 0 : c < 0;
 }
 

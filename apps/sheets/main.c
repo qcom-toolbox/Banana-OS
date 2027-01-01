@@ -802,6 +802,7 @@ static void right_down(int x, int y) {
     else open_at(x, y, M_CELL, N(M_CELL));
 }
 static void moved(int x, int y) {
+    if (fc_active()) { g_mx = x; g_my = y; if (fc_mouse(x, y, g_left)) g_gen++; return; }
     int low = g_my >= H - TABS_H;
     if (over_moved(x, y) || low || y >= H - TABS_H) g_gen++;
     if (!g_left) { charts_over(x, y); return; }
@@ -873,7 +874,7 @@ int main(int argc, char** argv) {
                 g_mx = ev.x; g_my = ev.y;
                 if (ev.button == 1) { g_left = 1; left_down(ev.x, ev.y); } else if (ev.button == 2) right_down(ev.x, ev.y);
                 break;
-            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) { moved(ev.x, ev.y); charts_up(); grid_up(); } g_left = 0; } break;
+            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) { moved(ev.x, ev.y); charts_up(); grid_up(); } g_left = 0; fc_mouse(ev.x, ev.y, 0); } break;
             case BANANA_EV_MOUSE_MOVE: moved(ev.x, ev.y); break;
             case BANANA_EV_WHEEL:
                 if (fc_active()) { fc_wheel(ev.y); g_gen++; }

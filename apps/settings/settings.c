@@ -2941,7 +2941,7 @@ void settings_click(int mx, int my) {
 }
 
 void settings_mouse(int mx, int my, int left) {
-    (void)my;
+    if (fc_active()) { if (fc_mouse(mx, my, left)) g_gen++; return; }
     if (g_dragging_vol) {
         if (left) { set_volume_at(mx); g_gen++; }
         else { g_dragging_vol = 0; save_volume(); g_gen++; }

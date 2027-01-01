@@ -7,6 +7,11 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 - **Charts in Sheets**: columns, bars, lines, areas, pies and points. Click a cell of a table, then the chart button
   or Ctrl+K: the chart follows its cells, can be dragged, resized and undone, and says its numbers under the
   mouse. Charts are kept in `.xlsx` files, also those other programs made, and are in the PDF.
+- **Opening and saving files** has a new window, in Notepad, Writer, Sheets, Settings and the classic browser: each
+  part of the folder's path is a button, the list has dates and sizes and is sorted by them with a click, drives have
+  a place each on the left, a new folder is named as it is made, and the name can be changed anywhere, not only
+  at its end. It is all in the desktop's language now.
+- **Files' names with numbers** are in the order of the numbers: `note 9` is before `note 10`, in Files and in those windows.
 - **Writer and Sheets make PDFs**: *File > Export as PDF*, or Ctrl+P. The text can be selected and searched in it,
   the fonts are in the file, and Writer's links and headings work. In Sheets every sheet is put on A4 pages: one
   that is too wide lies on its side, then gets smaller, then goes on over several pages, each with the frozen

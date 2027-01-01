@@ -820,6 +820,7 @@ static void right_down(int x, int y) {
     if (look_now().link) open_at(x, y, M_LINK, N(M_LINK)); else if (in_table()) open_at(x, y, M_CELL, N(M_CELL)); else open_at(x, y, M_HERE, N(M_HERE));
 }
 static void moved(int x, int y) {
+    if (fc_active()) { g_mx = x; g_my = y; if (fc_mouse(x, y, g_left != 0)) g_gen++; return; }
     int low = g_my >= H - STATUS_H;
     if (over_moved(x, y) || low || y >= H - STATUS_H) g_gen++;
     if (g_pop == P_TABLE) { g_tr = y < g_ty + 7 ? 0 : least((y - g_ty - 7) / 22 + 1, 8); g_tc = x < g_tx + 7 ? 0 : least((x - g_tx - 7) / 22 + 1, 8); if (!g_tc) g_tr = 0; g_gen++; }
@@ -855,7 +856,7 @@ int main(int argc, char** argv) {
                 g_mx = ev.x; g_my = ev.y;
                 if (ev.button == 1) { g_left = 1; left_down(ev.x, ev.y); } else if (ev.button == 2) right_down(ev.x, ev.y);
                 break;
-            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) moved(ev.x, ev.y); page_up(); g_left = 0; } break;
+            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) moved(ev.x, ev.y); page_up(); g_left = 0; fc_mouse(ev.x, ev.y, 0); } break;
             case BANANA_EV_MOUSE_MOVE: moved(ev.x, ev.y); break;
             case BANANA_EV_WHEEL:
                 if (fc_active()) { fc_wheel(ev.y); g_gen++; }

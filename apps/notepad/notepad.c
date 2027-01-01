@@ -345,7 +345,7 @@ static void save_dialog(void) {
     start_dir(dir, sizeof(dir));
     const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled.txt";
     g_fc = 1;
-    fc_save("Save As", dir, name, np_save_done);
+    fc_save(_("Save As"), dir, name, np_save_done);
     g_gen++;
 }
 
@@ -736,6 +736,7 @@ static void notepad_click_inner(int mx, int my) {
 
 void notepad_mouse(int mx, int my, int left) {
     if (!g_open) return;
+    if (chooser_on() && fc_mouse(mx, my, left)) g_gen++;
     if (!left) { g_selecting = 0; g_sb_drag = 0; return; }
     if (g_sb_drag) {
         int ty, th;
