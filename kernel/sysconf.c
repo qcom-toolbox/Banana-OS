@@ -431,7 +431,7 @@ void sysconf_print(char* buf, uint32_t cap) {
     {
         uint32_t done = 0, total = 0;
         if (g_up_busy) fsdisk_progress(&done, &total);
-        put(&o, "upd %d %d %d %u %u\t%s\t%s\n", g_up_found, g_up_busy, g_up_result, done, total,
+        put(&o, "upd %d %d %d %u %u\t%s\t%s\n", g_up_found, g_up_busy && fsdisk_copies_apps() ? 2 : g_up_busy, g_up_result, done, total,
             clean(g_up_where, a, sizeof(a)), clean(g_up_build, b, sizeof(b)));
     }
 

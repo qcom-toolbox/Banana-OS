@@ -322,5 +322,6 @@ const i18n_row_t I18N_OWN[] = {
     { "Show the keyboard", "Afficher le clavier", "Tastatur zeigen", "Mostra la tastiera", "Mussar la tastatura" },
     { "Hide the keyboard", "Masquer le clavier", "Tastatur ausblenden", "Nascondi la tastiera", "Zuppentar la tastatura" },
     { "Printers", "Imprimantes", "Drucker", "Stampanti", "Stampadras" },
+    { "Copying its apps to the disk: %d of %d MB", "Copie de ses applications sur le disque : %d sur %d Mo", "Seine Apps werden auf die Festplatte kopiert: %d von %d MB", "Copia delle sue app sul disco: %d di %d MB", "Copiar sias apps sin il disc: %d da %d MB" },
 };
 const int I18N_OWN_N = (int)(sizeof(I18N_OWN) / sizeof(I18N_OWN[0]));

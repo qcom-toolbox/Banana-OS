@@ -1711,7 +1711,7 @@ static void draw_about(void) {
 
 static char     g_up_where[120], g_up_build[48], g_up_msg[160];
 static int      g_up_found = -1;                /* -1: not looked yet */
-static int      g_up_busy;                      /* the kernel's update task: comparing / writing */
+static int      g_up_busy;                      /* the kernel's update task: 1 comparing / writing, 2 copying the apps */
 static int      g_up_result = 1;                /* 1 none yet, 2 already the same, else an FSDISK_ code */
 static uint32_t g_up_msg_color;
 
@@ -1834,7 +1834,10 @@ static void draw_update_net(int x, int y, int installed) {
         if (!strcmp(s.stage, "download")) ksnprintf(line, sizeof(line), _("Downloading build %d: %d of %d MB"), s.build, s.done, s.total);
         else if (!strcmp(s.stage, "verify")) ksnprintf(line, sizeof(line), "%s", _("Checking what was downloaded..."));
         else if (!strcmp(s.stage, "look")) ksnprintf(line, sizeof(line), "%s", _("Looking for a newer version..."));
-        else {
+        else if (!strcmp(s.stage, "apps")) {
+            ksnprintf(line, sizeof(line), _("Copying its apps to the disk: %d of %d MB"), s.done, s.total);
+            stop = 0;
+        } else {
             ksnprintf(line, sizeof(line), "%s", strcmp(s.stage, "write") || s.total ? _("Comparing, then writing - do not switch off.")
                                                                                    : _("Preparing the disk - do not switch off."));
             stop = 0;
@@ -1882,7 +1885,8 @@ static void draw_update(void) {
     int copying = 0;
 #ifdef __x86_64__
     int done, all;
-    copying = !sysinfo_live_boot() && sx_copying(&done, &all);
+    sx_net_up_t up;
+    copying = !sysinfo_live_boot() && !g_up_busy && !(sx_net_up(&up) && up.running) && sx_copying(&done, &all);
     if (copying) {
         ksnprintf(line, sizeof(line), _("Its apps are being copied to the disk, once: %d of %d MB."), done, all);
         label(x, y + 40, line, C_DIM);
@@ -1923,7 +1927,10 @@ static void draw_update(void) {
         uint32_t done = 0, total = 0;
         fsdisk_progress(&done, &total);
         progress_bar(x, y + 88, cw(), total ? (int)((uint64_t)done * 100u / total) : 0);
-        label(x, y + 112, _("Comparing, then writing - do not switch off."), TC(0xFFB060));
+        if (g_up_busy == 2) {
+            ksnprintf(line, sizeof(line), _("Copying its apps to the disk: %d of %d MB"), (int)(done / 512u), (int)(total / 512u));
+            label(x, y + 112, line, C_TEXT);
+        } else label(x, y + 112, _("Comparing, then writing - do not switch off."), TC(0xFFB060));
     } else if (g_up_result != 1) {
         uint32_t c = 0;
         const char* t = up_result_text(g_up_result, &c);

@@ -74,12 +74,12 @@ def tree(hidden=False):
     """the disk: files with their contents and x bit, links with where they go"""
     t = {}
     for d, ds, fs in os.walk(SYS):
-        if Path(d) == SYS: ds.remove('system')
+        if Path(d) == SYS: ds[:] = [x for x in ds if x not in ('system', 'run')]
         for n in ds + fs:
             p = Path(d) / n
             k = '/' + str(p.relative_to(SYS))
             t[k] = '->' + os.readlink(p) if p.is_symlink() else 'dir' if p.is_dir() else (p.read_bytes(), oct(p.stat().st_mode & 0o777))
-    left = ('.was', '.img', '.lnk', '.new')
+    left = ('.was', '.img', '.lnk', '.new', '.next')
     return t if hidden else {k: v for k, v in t.items() if not any(x.startswith('.') and x.endswith(left) for x in k.split('/'))}
 
 
@@ -98,7 +98,7 @@ def fresh(img, state=None):
 def saved(name):
     d = OUT / f'state-{name}'
     shutil.rmtree(d, ignore_errors=True)
-    shutil.copytree(SYS, d, symlinks=True, ignore=lambda p, ns: ['system'] if Path(p) == SYS else [])
+    shutil.copytree(SYS, d, symlinks=True, ignore=lambda p, ns: ['system', 'run'] if Path(p) == SYS else [])
     (d / 'system').mkdir()
     return d
 
@@ -206,6 +206,56 @@ fresh(B, live)
 boot()
 check('an app this image has not, while it was a link: gone', '/apps/beta' not in tree() and after_update(tree()), sorted(tree()))
 
+# ── an update the system makes of itself: the next image's apps are copied before the restart ──
+def put_next(img):
+    shutil.rmtree(SYS / 'run', ignore_errors=True)
+    shutil.copytree(img, SYS / 'run/next-system')
+def staged(t): return sorted({k.split('/')[2] for k in t if k.startswith('/apps/.') and k.split('/')[2].endswith('.next')})
+fresh(A, disk)
+put_next(B)
+rc, out = repod('next')
+t = tree(True)
+check('the next image\'s apps, beside', rc == 0 and '4 of the new image\'s apps copied for the next start, 1 are the same as now' in out and staged(t) == ['.alpha.next', '.delta.next', '.gamma.next', '.init.next']
+      and '/usr/.gam2.next/two' in t, (out, staged(t)))
+check('... and the ones that run as they were', tree() == {k: v for k, v in ta.items()}, sorted(set(tree()) ^ set(ta)))
+check('... said how far', 'copying 0 ' in out and out.rstrip().splitlines()[-1] != '' and 'copying 0 0' in out and not (SYS / 'var/lib/pkg/copying').exists(), out)
+rc, out = repod('next')
+check('... once', '0 of the new image\'s apps copied' in out and tree(True) == t, out)
+next_ = saved('next')
+put_image(B)
+rc, out = boot()
+check('the next start: in their places, nothing is a link', '4 apps the update had copied are in their places' in out and '0 linked' in out and not links(tree(), '/apps/') and all(same(n, B, '/usr/gam2' if n == 'gamma' else '') for n in ('init', 'alpha', 'gamma', 'delta'))
+      and after_update(tree()), (out, links(tree(), '/apps/')))
+rc, out = repod('later')
+check('... nothing left to copy, nothing of the old ones', 'copied' not in out and tree(True) == tb, (out, sorted(set(tree(True)) ^ set(tb))))
+fresh(A, disk)
+repod('remove', 'alpha')
+shutil.copy(bpk('gamma', {**G, 'mine': b'm'}, '9.0', bin='gam'), SYS / 'p.bpk')
+repod('install', '/p.bpk')
+put_next(B)
+rc, out = repod('next')
+check('one removed, one newer from a repository: not copied', staged(tree(True)) == ['.delta.next', '.init.next'], (out, staged(tree(True))))
+put_image(B)
+rc, out = boot()
+check('... and left as they are', '/apps/alpha' not in tree() and 'mine' in app(tree(), 'gamma') and '1 newer from a repository' in out, out)
+fresh(A, next_)                                   # (written, then the same image as before again: update taken back)
+rc, out = boot()
+rc, out = repod('later')
+check('copies for an image that never started: gone', tree(True) == ta, sorted(set(tree(True)) ^ set(ta)))
+fresh(A, next_)
+(SYS / 'apps/.alpha.next/.builtin').unlink()
+shutil.rmtree(SYS / 'usr/.gam2.next')
+put_image(B)
+rc, out = boot()
+check('two that were cut off: links, the others in their places', links(tree(), '/apps/') == {f'/apps/{n}': f'/system/apps/{n}' for n in ('alpha', 'gamma')} and '2 linked' in out, out)
+repod('later')
+check('... copied later', tree(True) == tb, sorted(set(tree(True)) ^ set(tb)))
+fresh(A, disk)
+put_next(B)
+(SYS / 'run/next-system/apps/delta/app-x86_64').write_bytes(ELF[:-1] + b'?')
+rc, out = repod('next')
+check('a damaged file of the next image is not copied', '.delta.next' not in staged(tree(True)) and "the image's is damaged" in out, out)
+
 # ── removed, or newer ──
 for state in (live, disk):
     fresh(A, state)
@@ -261,7 +311,7 @@ repod('later')
 check('... and then folders of the disk', all(same(n, A, '/usr/gam' if n == 'gamma' else '') for n in ('init', 'alpha', 'gamma', 'plain')) and tree(True) == tree(), [k for k in tree(True) if k not in tree()])
 
 # ── a power cut at each step ──
-def cut(what, img, state, act, ends):
+def cut(what, img, state, act, ends, least=5):
     """act() stopped at every step; the next start, and then repod: one of ends"""
     n = 0
     while True:
@@ -277,13 +327,23 @@ def cut(what, img, state, act, ends):
         if t not in ends:
             check(f'{what}, cut at step {n}', False, [sorted(set(t) ^ set(e)) or [k for k in t if t[k] != e[k]] for e in ends] + [missing, log, sorted(half)])
             return
-    check(f'{what}, cut at each of {n - 1} steps', n > 5, n)
+    check(f'{what}, cut at each of {n - 1} steps', n > least, n)
 
 fresh(B, disk); boot(); repod('later'); end = tree(True)
 cut('the start after an update', B, disk, lambda n: boot(STEP=n), [end])
 fresh(A, None); boot(); repod('later'); end = tree(True)
 cut('the first start', A, None, lambda n: boot(STEP=n), [end])
 cut('the copying', A, live, lambda n: repod('settle', STEP=n), [end])
+def next_then_start(n):
+    """the copies for the next start, cut; that start"""
+    put_image(A)
+    put_next(B)
+    r = repod('next', STEP=n)
+    put_image(B)
+    return r
+fresh(B, disk); boot(); repod('later'); end = tree(True)
+cut('the copying for the next start', A, disk, next_then_start, [end], 3)
+cut('the next start after it', B, next_, lambda n: boot(STEP=n), [end])
 fresh(B, disk); boot(); b1 = saved('b1')
 repod('later'); end = tree(True)
 cut('the copying after an update', B, b1, lambda n: repod('later', STEP=n), [end])

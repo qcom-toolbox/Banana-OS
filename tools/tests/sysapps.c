@@ -2,7 +2,7 @@
 /* The apps that come with the system put in place, on this computer, in a
  * folder: tools/test_sysapps.py runs it. Two programs:
  *   init ROOT                       apps/init/image.c, as at a start
- *   repod ROOT later | settle | builtin NAME | install FILE | remove NAME
+ *   repod ROOT later | settle | next | builtin NAME | install FILE | remove NAME
  * STEP=n: gone at the n-th change of a name, as in a power cut. */
 #include <errno.h>
 #include <stdarg.h>
@@ -52,6 +52,7 @@ void inst_step(void) {}
 void repod_apps_lock(void) {}
 void repod_apps_unlock(void) {}
 void sys_notify(const char* text) { printf("notify %s\n", text); }
+void sys_copying(uint32_t done, uint32_t all) { printf("copying %u %u\n", (unsigned)done, (unsigned)all); }
 int  sys_driver(const char* name, char* err, int ecap) { (void)name; snprintf(err, (size_t)ecap, "none here"); return -1; }
 int  sys_in_ram(void) { return getenv("RAM") != NULL; }
 int  sys_swap(const char* neu, const char* at_, const char* old) {
@@ -90,6 +91,10 @@ int main(int argc, char** argv) {
     inst_recover();
     if (!strcmp(argv[2], "later")) later(NULL);
     else if (!strcmp(argv[2], "settle")) rc = image_settle(msg, sizeof(msg));
+    else if (!strcmp(argv[2], "next")) {
+        rc = image_next(msg, sizeof(msg));
+        later(NULL);                              /* (the start was just before the update: its copies stay) */
+    }
     else if (argc < 4) return 2;
     else if (!strcmp(argv[2], "builtin")) rc = image_install(argv[3], msg, sizeof(msg));
     else if (!strcmp(argv[2], "install")) rc = inst_package(argv[3], msg, sizeof(msg));

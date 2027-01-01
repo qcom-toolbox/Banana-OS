@@ -10,6 +10,9 @@ releases does, named in the system's /etc/update.conf:
   - the download is stopped, then goes on from there, with connections that
     are cut twice, as init's service `update` (what Settings starts); the
     system is written; asked again, it says to restart;
+  - the apps: none is a link to the image after the installation, and those of
+    the new image that differ (two are made to) are copied before the restart:
+    the next start has them at once and nothing is copied after it;
   - the next start is the new system, with the old one's files; no newer one;
   - `update --daily`, the desktop's: once, then not again, nor when switched off.
 --update: the newer image (default: --iso with another number on it)."""
@@ -129,13 +132,18 @@ def run(name, cmds, cd=None):
     return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', log.read_text(errors='replace')).replace('\r', '')
 
 
+LEFT = 'echo "links $(find /apps -maxdepth 1 -type l | wc -l) beside $(ls -A /apps | grep -c "^[.].*[.]next$")"'
+
+
 def conf(what): return f"echo 'url=http://10.0.2.2:{port}/{what}/releases' | doas tee /etc/update.conf > /dev/null"
 def go(what): return f'{conf(what)}; update --online --yes > /tmp/o 2>&1; echo "rc-{what} $?"; sed "s/^/{what}: /" /tmp/o'
 
 
 t1 = run('install', ['sysinstall scan', f'sysinstall install 0 "EN (Default)" 1 0 0 0 0; for i in $(seq 700); do grep -q "^state 0 1 " {S} && break; sleep 1; done; grep -E "^result" {S} | sed "s/^/inst-/"'], cd=a.iso)
 t2 = run('update', [
-    'uname -a; echo mine > ~/kept; ls /var/cache/update 2>&1 | sed "s/^/no-cache /"',
+    'uname -a; echo mine > ~/kept; ls /var/cache/update 2>&1 | sed "s/^/no-cache /"', f'{LEFT} | sed "s/^/installed-/"',
+    # (two apps are as if they were another image's: camera, and openssl with its folder /usr/lib/ssl)
+    'doas sh -c "for n in camera openssl; do echo tree 0 > /apps/$n/.builtin; done; echo x >> /var/lib/pkg/image"',
     conf('good'), 'update --check; echo "rc-check $?"', 'update --check --plain | sed "s/^/plain /"',
     'doas sh -c "mkdir -m 700 -p /var/cache/update; echo x > /var/cache/update/build-5.iso"',
     go('old') + '; echo "stale $(doas ls /var/cache/update | tr "\\n" " ")"', go('gone'), go('bad'), go('big'),
@@ -151,10 +159,11 @@ t2 = run('update', [
     # ... then the service, to the end
     'doas sysadm update online; service update status; for i in $(seq 1200); do grep -q "^done\\|^error\\|^stopped" /run/update/state && ! service update status | grep -q " up" && break; sleep 1; done; '
     'cat /run/update/state | tr "\\t" "|"; service update status; sed "s/^/service: /" /var/log/update.log; doas ls /var/cache/update | sed "s/^/cache /"; echo service-end',
-    'update --online --yes; echo "rc-again $?"', 'update --check', 'sync; dmesg | grep -i "app crashed\\|STOP" | head -3; echo alive-2'])
+    f'{LEFT} | sed "s/^/written-/"; dmesg | grep "fsdisk: updated"', 'update --online --yes; echo "rc-again $?"', 'update --check', 'sync; dmesg | grep -i "app crashed\\|STOP" | head -3; echo alive-2'])
 iso = [g for g in gets if g[0] == '/new.iso']
 # (the same kernel under another number: it would be asked for again)
-t3 = run('new', ['uname -a', 'cat ~/kept', 'update --check' + ('' if same_kernel else '; update --online --yes; echo "rc-new $?"'), 'fsck; echo "fsck-rc $?"', 'df -h / | tail -1', 'echo alive-3'])
+t3 = run('new', ['uname -a', 'cat ~/kept', f'{LEFT}; grep "apps the update had copied" /var/log/init.log | tail -n 1; for n in camera openssl; do cat /apps/$n/.builtin; done; '
+                 'ls /usr/lib/ssl | head -n 2; echo | openssl sha256 | cut -c1-30; pkg verify | tail -n 1', 'update --check' + ('' if same_kernel else '; update --online --yes; echo "rc-new $?"'), 'fsck; echo "fsck-rc $?"', 'df -h / | tail -1', 'echo alive-3'])
 web.shutdown()
 
 
@@ -180,6 +189,9 @@ checks = [
     ('the service writes the new system', has(t2, rf'^done 0 0 {new} \d+\|$') and has(t2, r'^service: update: done') and has(t2, r'^update +down')),
     ('... and deletes the download', not has(t2, r'^cache build') and 'service-end\n' in t2),
     ('asked again: it starts at the next restart', has(t2, r'^rc-again 0') and has(t2, rf'build {new} is on the disk already')),
+    ('the installed system: no app is left on the image', has(t2, r'^installed-links 0 beside 0$')),
+    ('the new image\'s apps that differ are copied before the restart', has(t2, r"fsdisk: updated: [1-9]\d* of the new image's apps copied for the next start, \d+ are the same") and has(t2, r'^written-links 0 beside [1-9]')),
+    ('... the next start has them in their places, nothing to copy', has(t3, r'^links 0 beside 0$') and has(t3, r'[1-9]\d* apps the update had copied are in their places') and not has(t3, r'^tree 0$') and has(t3, r', 0 damaged')),
     ('the next start is the new system', same_kernel or has(t3, rf'build {new} ')),
     ('... with the files of before', has(t3, r'^mine$')),
     ('... up to date', same_kernel or has(t3, r'^rc-new 0') and has(t3, r'up to date')),

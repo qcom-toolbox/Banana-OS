@@ -19,8 +19,9 @@
  *   live L installed I build B
  *   state RUNNING RAN JOB RESULT DONE TOTAL      (2 KB blocks; RESULT: FSDISK_*, or the
  *                                                 job's own number)
+ *   apps 1                                       (RUNNING, at the last part: the apps are copied to the disk)
  *   why TEXT
- *   timing IMAGE WRITTEN TOTAL READ DISK FILES   (bytes, then ms)
+ *   timing IMAGE WRITTEN TOTAL READ DISK FILES APPS   (bytes, then ms)
  *   grows G layout N
  *   profile N<tab>NAME<tab>APPS
  *   source<tab>WHERE<tab>BUILD

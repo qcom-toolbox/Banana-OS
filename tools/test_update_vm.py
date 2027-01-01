@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """An installed system updated from the live CD, in QEMU (UEFI, NVMe, 4
 cores - as issue 54's machine):
-  - installs --iso onto a blank disk (sysinstall), then boots the live CD
-    of --update (default: the same ISO) with the disk and runs `sysinstall
-    update`; with --update the disk is started once before, until its apps
-    are copies on it;
+  - installs --iso onto a blank disk (sysinstall), whose apps are copied to it
+    as the last part; it is started once;
+  - then boots the live CD of --update (default: the same ISO, with the apps
+    on the disk made to look like another image's) with the disk and runs
+    `sysinstall update`;
   - the first start from the disk after it: the apps are there at once, links
     to the image in the disk's boot area (apps/init/image.c); in the
     background each is copied to the disk and read back (apps/repod/image.c)
@@ -56,7 +57,9 @@ def run(name, cmds, cd=None):
 t1 = run('install', ['sysinstall scan', f's={US}; sysinstall install 0 "EN (Default)" 1 0 0 0 0; until grep -q "^state 0 1 " {S} || '
                      f'[ $(( {US} - s )) -gt 1500000000 ]; do sleep 2; done; echo "install-us $(( {US} - s ))"',
                      f'grep -E "^result" {S} | sed "s/^/inst-/"'], cd=a.iso)
-t0 = run('before', [f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; sync; echo "before-alive"']) if a.update else ''
+t0 = run('before', [f's={US}; until grep -q "copied from the image to the disk" /var/log/repod.log || [ $(( {US} - s )) -gt 1200000000 ]; do sleep 3; done; sync; echo "before-alive"'] if a.update else [
+    'echo "before-links $(find /apps -maxdepth 1 -type l | wc -l)"', 'grep "copied from the image" /var/log/repod.log',
+    'doas sh -c \'for d in /apps/*/; do echo "tree 0" > $d/.builtin; done; echo x >> /var/lib/pkg/image\'; sync; echo "before-alive"'])
 t2 = run('update', ['sysinstall scan', f's={US}; sysinstall update 0; until grep -q "^state 0 1 " {S} || '
                     f'[ $(( {US} - s )) -gt 1500000000 ]; do sleep 2; done; echo "update-us $(( {US} - s ))"',
                     f'grep -E "^result" {S} | sed "s/^/upd-/"'], cd=upd)
@@ -92,6 +95,7 @@ full = 'java' in subprocess.run(['xorriso', '-indev', upd, '-find', '/system/app
 held = max([int(m) for m in re.findall(r'\nheld: .* ran (\d+) ms', t3)] or [0])
 checks = [
     ('installed onto the blank disk', has(t1, r'install-us \d+') and has(t1, r'inst-result\s*\n')),
+    ('... with its apps: nothing to copy after its first start', a.update or has(t0, r'\nbefore-links 0\n')),
     ('the live CD updated the installed system', has(t2, r'update-us \d+') and has(t2, r'upd-result\s*\n')),
     ('the first start: the apps there at once, links to the image', num(t3, r'\nlinks (\d+) of') > 40 and has(t3, r"init: the system's apps are in place")),
     ('... their commands and libraries are the image\'s', num(t3, r'\nlinks-wrong (\d+) of \d\d\d') == 0),

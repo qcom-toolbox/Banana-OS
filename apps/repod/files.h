@@ -60,6 +60,9 @@ int   names_set(const char* path, const char* name, int in);
 #define SYS_APPS    "/system/apps"
 #define SYS_UNPACK  "/system/unpack"
 #define SYS_EXTRAS  "/system/extras"
+/* the same of the image that starts next: an update just wrote it over this
+ * one's (fs/fsdisk.c mounts it there until its apps are copied) */
+#define SYS_NEXT    "/run/next-system"
 /* those the user removed: they stay out, whatever image comes */
 #define IMAGE_SKIPS "/etc/builtin-apps-skip"
 
@@ -73,11 +76,21 @@ typedef struct {
 /* the apps of a list (SYS_TREES' text, which is changed): malloc'd */
 tree_t* trees_of(char* text, int* n);
 tree_t* trees_now(int* n);                        /* (NULL, 0: /system cannot be read) */
+tree_t* trees_next(int* n);                       /* SYS_NEXT's */
 /* is /apps/NAME a link to the image's? */
 int     tree_linked(const char* name);
 /* /apps/NAME is the image's app t (linked to it, or copied): 1; another
  * version of it: 0; none: -1 */
 int     tree_here(const tree_t* t);
+/* ... and that other one is newer than t (from a repository): it stays */
+int     tree_newer(const tree_t* t);
+/* an app t that is not there stays out: the user removed it, or it is only there when asked for */
+int     tree_out(const tree_t* t, const char* skips);
+/* t is there already for the next start, beside (/apps/.NAME.next, its unpack=
+ * folder's too): an update copied it (image.c). tree_take_next: in its place,
+ * what was there beside as .was: 0, or -1 */
+int     tree_next(const tree_t* t);
+int     tree_take_next(const tree_t* t);
 /* the links (commands, libraries, licences) of the apps in t that are here,
  * and of the system itself ("-"): made; those to their files that they no
  * longer have, or no longer are there for: gone. only: that app's alone */

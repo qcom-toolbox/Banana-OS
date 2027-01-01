@@ -177,7 +177,8 @@ void sysinstall_print(char* out, uint32_t cap) {
         P("disk %d %d %d %d\t%s\t%s\n", i, g_list_banana[i], big_enough(&g_list[i]), g_list_warn[i], g_list_desc[i], g_list_note[i]);
     uint32_t done = 0, total = 0;
     if (g_running) fsdisk_progress(&done, &total);
-    P("state %d %d %d %u %u\t%s\n", g_running, g_ran, g_result, done, total, g_phase ? (const char*)g_phase : "");
+    const char* phase = g_running && fsdisk_copies_apps() ? "Copying the apps to the disk..." : (const char*)g_phase;
+    P("state %d %d %d %u %u\t%s\n", g_running, g_ran, g_result, done, total, phase ? phase : "");
     P("result\t%s\n", g_ran ? result_text(g_result) : "");
 #undef P
     if (n >= cap && cap) out[cap - 1] = 0;

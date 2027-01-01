@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "bpk.h"
 #include "files.h"
+#include "repo.h"
 
 const char* inst_root = "";
 
@@ -291,6 +292,23 @@ int tree_here(const tree_t* t) {
     return yes;
 }
 
+/* its version, when it is no folder an image had */
+int tree_newer(const tree_t* t) {
+    char p[PATHN];
+    uint32_t len;
+    pkg_info_t info;
+    if (kind(put(p, PKG_DIR "/%s/.builtin", t->name))) return 0;
+    char* mf = slurp(put(p, PKG_DIR "/%s/manifest", t->name), &len);
+    memset(&info, 0, sizeof(info));
+    if (mf) bpk_manifest(mf, len, &info);
+    free(mf);
+    return mf && repo_vercmp(info.version, t->version) > 0;
+}
+
+int tree_out(const tree_t* t, const char* skips) {
+    return t->opt || (skips && names_have(skips, t->name) && !banana_system_component(t->name));
+}
+
 /* the app a path in /apps is of ("": it is not) */
 static void app_of(const char* path, char name[PKG_NAME_MAX]) {
     name[0] = 0;
@@ -402,23 +420,48 @@ static int link_in(const char* path, const char* target) {
     return -1;
 }
 
-int tree_link(const tree_t* t) {
-    char dir[PATHN], to[PATHN], old[PATHN], was[PATHN];
-    put(dir, PKG_DIR "/%s", t->name);
+/* the unpack= folder of the version in dir, when t has its elsewhere: aside */
+static void old_folder(const tree_t* t, const char* dir) {
+    char old[PATHN], was[PATHN];
     unpacked_of(dir, old);
-    if (old[0] && strcmp(old, t->folder) && kind(old)) {      /* (the version there had it elsewhere) */
-        if (kind(old) != 'd') unlink(AT(old));
-        else if (wipe(beside(was, old, ".was")) != 0 || move(old, was) != 0) wipe(old);
-    }
+    if (!old[0] || !strcmp(old, t->folder) || !kind(old)) return;
+    if (kind(old) != 'd') unlink(AT(old));
+    else if (wipe(beside(was, old, ".was")) != 0 || move(old, was) != 0) wipe(old);
+}
+
+int tree_next(const tree_t* t) {
+    char p[PATHN], want[24];
+    uint32_t len;
+    if (t->folder[0] && kind(beside(p, t->folder, ".next")) != 'd') return 0;
+    char* b = slurp(put(p, PKG_DIR "/.%s.next/.builtin", t->name), &len);      /* (written last) */
+    snprintf(want, sizeof(want), "tree %s", t->id);
+    int yes = b && names_have(b, want);
+    free(b);
+    return yes;
+}
+
+int tree_take_next(const tree_t* t) {
+    char dir[PATHN], p[PATHN];
+    if (!tree_next(t)) return -1;
+    old_folder(t, put(dir, PKG_DIR "/%s", t->name));
+    if (t->folder[0] && take_place(beside(p, t->folder, ".next"), t->folder) != 0) return -1;
+    return take_place(put(p, PKG_DIR "/.%s.next", t->name), dir);
+}
+
+int tree_link(const tree_t* t) {
+    char dir[PATHN], to[PATHN];
+    old_folder(t, put(dir, PKG_DIR "/%s", t->name));
     if (t->folder[0] && link_in(t->folder, put(to, SYS_UNPACK "/%s", t->name)) != 0) return -1;
     return link_in(dir, put(to, SYS_APPS "/%s", t->name));
 }
 
-tree_t* trees_now(int* n) {
+static tree_t* trees_in(const char* path, int* n) {
     uint32_t len;
-    char* text = slurp(SYS_TREES, &len);
+    char* text = slurp(path, &len);
     tree_t* t = text ? trees_of(text, n) : NULL;
     if (!t) *n = 0;
     free(text);
     return t;
 }
+tree_t* trees_now(int* n)  { return trees_in(SYS_TREES, n); }
+tree_t* trees_next(int* n) { return trees_in(SYS_NEXT "/trees", n); }

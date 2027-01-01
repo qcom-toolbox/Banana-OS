@@ -38,6 +38,7 @@ const i18n_row_t I18N_OWN[] = {
     { "Saving your settings...", "Enregistrement de vos réglages...", "Einstellungen werden gespeichert...", "Salvataggio delle impostazioni...", "Memorisar las configuraziuns..." },
     { "Choosing the apps...", "Choix des applications...", "Apps werden ausgewählt...", "Scelta delle app...", "Tscherner las apps..." },
     { "Copying Banana OS onto the disk...", "Copie de Banana OS sur le disque...", "Banana OS wird auf die Festplatte kopiert...", "Copia di Banana OS sul disco...", "Copiar Banana OS sin il disc..." },
+    { "Copying the apps to the disk...", "Copie des applications sur le disque...", "Apps werden auf die Festplatte kopiert...", "Copia delle app sul disco...", "Copiar las apps sin il disc..." },
     { "The update failed", "La mise à jour a échoué", "Das Update ist fehlgeschlagen", "L'aggiornamento non è riuscito", "L'actualisaziun n'è betg reussida" },
     { "The installation failed", "L'installation a échoué", "Die Installation ist fehlgeschlagen", "L'installazione non è riuscita", "L'installaziun n'è betg reussida" },
     { "Banana OS is updated", "Banana OS est à jour", "Banana OS ist aktualisiert", "Banana OS è aggiornato", "Banana OS è actualisà" },

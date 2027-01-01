@@ -4,12 +4,14 @@
 
 live CD, two blank disks: the medium checked; the questions cancelled (which
 disk, Continue); installed on the second disk; then `update` says it is the
-same, `repair` marks the apps; another user may not.
+same, `repair` marks the apps; another user may not. The CD taken out after
+that: its commands still run, they are the disk's.
 the installed disk, started: it runs from it; `repair` on itself; `update`
 refuses a file that is no ISO; a named pipe made on it is still one after a
 restart; with --other ISO (another build) in the drive,
 `update` compares and writes it.
-the live CD again, with that disk: `repair` marks its apps.
+the live CD again, with that disk: `repair` marks its apps; restarted from
+there with the CD left in the drive, the disk starts.
 
   tools/test_setup_vm.py [--iso Banana_OS.iso] [--other OTHER.iso]"""
 import argparse, os, re, socket, subprocess, sys, time
@@ -39,13 +41,19 @@ class VM:
         sock = OUT / f'{name}.sock'
         sock.unlink(missing_ok=True)
         self.q = subprocess.Popen(['qemu-system-x86_64', *(['-accel', 'kvm', '-cpu', 'host'] if KVM else ['-cpu', 'max,avx2=off']), '-smp', '2', '-m', '2G',
-                                   '-vga', 'std', '-display', 'none', '-nic', 'none', '-monitor', 'none', '-serial', f'unix:{sock},server,nowait', *args])
+                                   '-vga', 'std', '-display', 'none', '-nic', 'none', '-monitor', f'unix:{sock}-m,server,nowait', '-serial', f'unix:{sock},server,nowait', *args])
         for _ in range(100):
             if sock.exists(): break
             time.sleep(0.1)
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(str(sock))
         self.s.settimeout(0.1)
+
+    def monitor(self, line):
+        with socket.socket(socket.AF_UNIX) as m:
+            m.connect(str(OUT / f'{self.name}.sock-m'))
+            m.sendall(line.encode() + b'\n')
+            time.sleep(1)
 
     def read(self):
         try: d = self.s.recv(65536)
@@ -116,6 +124,9 @@ if v.boot():
     v.expect("doas su lea -c 'install 1'", r'doas: ', 'rc-1')
     v.expect("doas su lea -c 'echo install 0 0 > /proc/setup'", 'ermission denied')
     v.cmd('doas deluser lea')                                # (what a live session changes after it installed goes to that disk too)
+    v.expect('ls -l /apps | grep -c " -> "', r'\n0\n')
+    v.monitor('eject -f ide1-cd0')
+    v.expect('cal 2 2027; factor 2027; uptime', r'February 2027', r'2027: 2027', r'load average', 'rc-0')
     v.end()
 
 v = VM('installed', *drive(disks[1]), *(['-cdrom', a.other] if a.other else []), '-boot', 'c')
@@ -141,9 +152,14 @@ if v.boot():
     v.expect('rm ~/pipe && stat -c "%F %h" ~/pipe2 && rm ~/pipe2; ls ~/pipe2', r'fifo 1', 'No such file')
     v.end()
 
-v = VM('again', '-cdrom', a.iso, '-boot', 'd', *drive(disks[1]))      # repair from the CD: the disk has started, its files are on ext4
+v = VM('again', '-cdrom', a.iso, '-boot', 'once=d,order=c', *drive(disks[1]))      # repair from the CD: the disk has started, its files are on ext4
 if v.boot():
     v.expect('repair', r'Repair Banana OS on this disk', r'will be installed again at the next start from the disk', 'rc-0', talk=[(r'kept\. \[y/N\]', 'y')], secs=500)
+    at = len(v.buf)
+    v.s.sendall(b'reboot\r')
+    m = v.wait(r'boot: kernel', 60, at)
+    if check('again: reboot: the machine starts again', m, v.text(at)) and check('again: to a prompt', v.wait(r'boot: kernel(?s:.*)banana@[\w-]+:[^\n]*\$ ', 180, at), v.text(at)):
+        v.expect('grep live /proc/setup', r'live 0 installed 1')
     v.end()
 
 for d in disks: d.unlink(missing_ok=True)

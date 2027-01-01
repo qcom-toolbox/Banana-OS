@@ -173,13 +173,19 @@ int sys_driver(const char* name, char* err, int ecap) {
 }
 
 int sys_in_ram(void) {
-    static int ram = -1;
+    static int ram = 1;                           /* (the live system's files go to the disk once it has installed one) */
     char l[128];
-    if (ram >= 0) return ram;
+    if (!ram) return 0;
     FILE* f = fopen("/proc/mounts", "re");
     ram = f && fgets(l, sizeof(l), f) && !strncmp(l, "rootfs ", 7);
     if (f) fclose(f);
     return ram;
+}
+
+void sys_copying(uint32_t done, uint32_t all) {
+    char b[48];
+    int n = snprintf(b, sizeof(b), "copying %u %u\n", (unsigned)done, (unsigned)all);
+    if (write(g_dev, b, (size_t)n) < 0) return;   /* (the bar stands still) */
 }
 
 static int install_file(const char* path, char* msg, int mcap) {
@@ -405,6 +411,7 @@ static void* work(void* p) {
     int rc;
     if (!strcmp(verb, "installfile")) rc = install_file(arg[0], out, sizeof(out));       /* (nothing of a repository's) */
     else if (!strcmp(verb, "settle")) { rc = image_settle(out, sizeof(out)); say("%s", out); }
+    else if (!strcmp(verb, "next")) { rc = image_next(out, sizeof(out)); say("%s", out); }
     else {
         repod_lock();
         look();
@@ -423,7 +430,7 @@ static void* work(void* p) {
 int main(int argc, char** argv) {
     char b[1024];
     if (argc == 3 && !strcmp(argv[1], "--get")) return get_main(argv[2]);
-    if (argc >= 2 && (!strcmp(argv[1], "--copy") || !strcmp(argv[1], "--check"))) return image_main(argc - 1, argv + 1);
+    if (argc >= 2 && (!strcmp(argv[1], "--copy") || !strcmp(argv[1], "--next") || !strcmp(argv[1], "--check"))) return image_main(argc - 1, argv + 1);
     signal(SIGPIPE, SIG_IGN);
     umask(022);
     g_dev = open("/dev/repo", O_RDWR | O_CLOEXEC);

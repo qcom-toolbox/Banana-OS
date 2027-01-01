@@ -1,14 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* image.h. An app that comes with the system is a link to its folder of the
  * image first (init made it: apps/init/image.c). On an installed system it
- * becomes a folder of the disk, like any other app, a while after the start:
- * copied beside (/apps/.NAME.img), read back from the disk, and only then
- * in the link's place - in one step, so nothing that starts meanwhile
- * misses a program or /lib/libc.so. The copying is a process of its own at
- * the lowest priority, no faster than RATE nor more than half of the time:
- * `repod --copy`, below;
- * Settings > System update says how far it is (COPYING). An app there is no
- * room for stays a link: it runs from the image. */
+ * becomes a folder of the disk, like any other app: copied beside
+ * (/apps/.NAME.img), read back from the disk, and only then in the link's
+ * place - in one step, so nothing that starts meanwhile misses a program or
+ * /lib/libc.so. The copying is a process of its own (`repod --copy`, below).
+ *
+ * It is done while somebody waits for it anyway: as the last part of an
+ * installation (the live system has the new disk's files by then), and of an
+ * update the system makes of itself (image_next: for the next start). What is
+ * a link all the same - an update from a stick or a CD, no repod then - is
+ * copied in the background, a while after the start: at the lowest priority,
+ * no faster than RATE nor more than a quarter of the time; Settings > System
+ * update says how far it is (COPYING). An app there is no room for stays a
+ * link: it runs from the image. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +51,8 @@
 static pthread_mutex_t g_copying = PTHREAD_MUTEX_INITIALIZER;
 static int g_hurry, g_copier;               /* an update waits for them; the process that copies (atomic) */
 static int g_all, g_more;                   /* all the apps are being copied; one was installed meanwhile: one more pass (atomic) */
+static int g_next;                          /* an update put apps beside for the next start (atomic) */
+static uint32_t g_told, g_to_tell;          /* KB: those copied before these, and all there are (0: nobody is told) */
 
 static const tree_t* tree_named(const tree_t* t, int n, const char* name) {
     for (int i = 0; i < n; i++) if (!strcmp(t[i].name, name)) return &t[i];
@@ -63,9 +70,13 @@ static double secs(void) {
 static volatile sig_atomic_t g_gently;    /* (nobody waits for it) */
 static void hurry(int sig) { (void)sig; g_gently = 0; }
 
+static const char *g_sys = "/system", *g_ext = ".img";     /* (--next: SYS_NEXT, ".next") */
+static int g_says;                        /* how far it is (copied, then read back: each KB twice): "at KB" */
+
 /* a file read to its end, its CRC-32C; out: written there as well. 0, or -1 */
 static int through(int in, int out, uint8_t* b, uint32_t size, uint32_t* crc) {
     static double due, woke;                  /* (when what was moved so far should have been, at RATE) */
+    static uint64_t moved, said;
     uint32_t got = 0;
     *crc = 0;
     for (ssize_t n; (n = read(in, b, PIECE)) != 0;) {
@@ -73,11 +84,13 @@ static int through(int in, int out, uint8_t* b, uint32_t size, uint32_t* crc) {
         *crc = crc32c(*crc, b, (uint32_t)n);
         got += (uint32_t)n;
         if (out >= 0 && write_all(out, b, (uint32_t)n) != 0) return -1;
+        moved += (uint32_t)n;
+        if (g_says && moved - said >= 16u << 20) { said = moved; printf("at %u\n", (unsigned)(moved >> 11)); fflush(stdout); }
         if (!g_gently) continue;
-        /* (and half of the time at most: a slow computer keeps the rest) */
+        /* (and a quarter of the time at most: a slow computer keeps the rest) */
         double now = secs(), rest;
         due = (due > now ? due : now) + (double)n / RATE;
-        rest = now - woke < 0.1 ? now - woke : 0.1;
+        rest = now - woke < 0.1 ? 3 * (now - woke) : 0.3;
         if (due - now > rest) rest = due - now;
         if (rest > 0.001) usleep((useconds_t)(rest * 1e6));
         woke = secs();
@@ -118,11 +131,11 @@ static void both(const tree_t* t, const char* name, char from[PATHN], char to[PA
     size_t l = strlen(t->folder);
     char d[PATHN];
     if (name[0] == '/' && l && !strncmp(name, t->folder, l) && name[l] == '/') {
-        put(from, SYS_UNPACK "/%s%s", t->name, name + l);
-        put(to, "%s%s", beside(d, t->folder, ".img"), name + l);
+        put(from, "%s/unpack/%s%s", g_sys, t->name, name + l);
+        put(to, "%s%s", beside(d, t->folder, g_ext), name + l);
     } else {
-        put(from, SYS_APPS "/%s/%s", t->name, name);
-        put(to, PKG_DIR "/.%s.img/%s", t->name, name);
+        put(from, "%s/apps/%s/%s", g_sys, t->name, name);
+        put(to, PKG_DIR "/.%s%s/%s", t->name, g_ext, name);
     }
 }
 
@@ -149,17 +162,17 @@ static int copy_app(const tree_t* t, uint8_t* b, int again, char why[256]) {
     uint32_t len, crc, size, got = 0;
     int rc = 0, files = 0;
     if (!again) {
-        put(from, SYS_APPS "/%s", t->name);
-        put(to, PKG_DIR "/.%s.img", t->name);
+        put(from, "%s/apps/%s", g_sys, t->name);
+        put(to, PKG_DIR "/.%s%s", t->name, g_ext);
         if (wipe(to) != 0 || mirror_dirs(from, to) != 0) rc = -1;
         if (!rc && t->folder[0]) {
-            put(from, SYS_UNPACK "/%s", t->name);
-            beside(to, t->folder, ".img");
+            put(from, "%s/unpack/%s", g_sys, t->name);
+            beside(to, t->folder, g_ext);
             if (wipe(to) != 0 || mirror_dirs(from, to) != 0) rc = -1;
         }
         if (rc) { snprintf(why, 256, "%.150s: %s", to, strerror(errno)); return -1; }
     }
-    char *list = slurp(put(from, SYS_APPS "/%s/.files", t->name), &len), *at_ = list;
+    char *list = slurp(put(from, "%s/apps/%s/.files", g_sys, t->name), &len), *at_ = list;
     if (!list) { snprintf(why, 256, "its list of files: %s", strerror(errno)); return -1; }
     while (!rc && next_file(&at_, &crc, &size, &name)) {
         both(t, name, from, to);
@@ -198,7 +211,7 @@ static void drop_caches(void) {
  * a line for each: "ok NAME FILES", "no NAME WHY" */
 static int copy_main(int argc, char** argv) {
     int n, bad[BATCH_APPS] = { 0 };
-    tree_t* t = trees_now(&n);
+    tree_t* t = !strcmp(g_sys, SYS_NEXT) ? trees_next(&n) : trees_now(&n);
     uint8_t* b = malloc(PIECE);
     char why[256];
     if (!t || !b || argc > BATCH_APPS) return 1;
@@ -257,6 +270,8 @@ static int check_main(int look) {
 int image_main(int argc, char** argv) {
     int check = !strcmp(argv[0], "--check");
     signal(SIGUSR1, hurry);                   /* (repod: somebody waits now) */
+    if (!strcmp(argv[0], "--next")) { g_sys = SYS_NEXT; g_ext = ".next"; }
+    g_says = !check;
     g_gently = check || (argc > 1 && argv[1][0] == '1');
     if (g_gently) setpriority(PRIO_PROCESS, 0, 19);
     return check ? check_main(argc > 1 && !strcmp(argv[1], "look")) : copy_main(argc - 2, argv + 2);
@@ -270,6 +285,18 @@ static void speed_up(void) {
     if (pid <= 0) return;
     setpriority(PRIO_PROCESS, (id_t)pid, 0);
     kill(pid, SIGUSR1);
+}
+
+/* how far the copying is, for Settings (all 0: it is over) and for who waits */
+static void tell(uint32_t kb, uint32_t all) {
+    char s[32];
+    int n = snprintf(s, sizeof(s), "%u %u\n", kb >> 10, all >> 10);
+    sys_copying(kb >> 10, all >> 10);
+    if (!all) { unlink(AT(COPYING)); return; }
+    int fd = open(AT(COPYING), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, s, (size_t)n) != n) unlink(AT(COPYING));
+    close(fd);
 }
 
 /* that program run; each line it says to said(). 0, or -1 */
@@ -296,7 +323,10 @@ static int run(char* const argv[], void (*said)(void* ctx, int ok, const char* n
     char l[400];
     while (f && fgets(l, sizeof(l), f)) {
         char *s, *how = strtok_r(l, " ", &s), *name = strtok_r(NULL, " ", &s), *more = strtok_r(NULL, "\n", &s);
-        if (how && name) said(ctx, !strcmp(how, "ok"), name, more ? more : "");
+        if (how && name && !strcmp(how, "at")) {
+            uint32_t kb = g_told + (uint32_t)strtoul(name, NULL, 10);
+            if (g_to_tell) tell(kb < g_to_tell ? kb : g_to_tell, g_to_tell);
+        } else if (how && name) said(ctx, !strcmp(how, "ok"), name, more ? more : "");
     }
     if (f) fclose(f);
     else close(fd[0]);
@@ -305,7 +335,16 @@ static int run(char* const argv[], void (*said)(void* ctx, int ok, const char* n
     return pid > 0 && WIFEXITED(st) && !WEXITSTATUS(st) ? 0 : -1;
 }
 
-typedef struct { const tree_t* t; int n, copied; uint32_t kb; } batch_t;
+typedef struct { const tree_t* t; int n, copied; uint32_t kb; const char *only, *skips; int next; } batch_t;
+
+/* app t is to be copied: a link to this image, or what the next one has of it */
+static int wanted(const batch_t* c, const tree_t* t) {
+    if (c->only && strcmp(c->only, t->name)) return 0;
+    if (!c->next) return tree_linked(t->name);
+    int is = tree_here(t);
+    if (is < 0 ? tree_out(t, c->skips) : is == 1 ? !tree_linked(t->name) : tree_newer(t)) return 0;
+    return !tree_next(t);                         /* (an update before, not started yet) */
+}
 
 /* a copy is there and right: it takes the link's place */
 static void copied(void* ctx, int ok, const char* name, const char* more) {
@@ -313,9 +352,10 @@ static void copied(void* ctx, int ok, const char* name, const char* more) {
     const tree_t* t = tree_named(c->t, c->n, name);
     char img[PATHN], uimg[PATHN], p[PATHN];
     if (!t) return;
-    put(img, PKG_DIR "/.%s.img", name);
+    put(img, PKG_DIR "/.%s%s", name, c->next ? ".next" : ".img");
     uimg[0] = 0;
-    if (t->folder[0]) beside(uimg, t->folder, ".img");
+    if (t->folder[0]) beside(uimg, t->folder, c->next ? ".next" : ".img");
+    if (c->next && ok) { c->copied++; c->kb += t->kb; return; }        /* (init's, at the next start) */
     repod_apps_lock();
     /* (upgraded or removed meanwhile: it is not a link to the image any more) */
     int still = tree_linked(name), in = 0;
@@ -327,7 +367,7 @@ static void copied(void* ctx, int ok, const char* name, const char* more) {
     } else if (!ok) sys_log("%s: could not be copied from the image (it runs from it): %s", name, more);
     repod_apps_unlock();
     if (in) { c->copied++; c->kb += t->kb; return; }
-    wipe(put(img, PKG_DIR "/.%s.img", name));
+    wipe(img);
     if (uimg[0]) wipe(uimg);
 }
 
@@ -339,37 +379,29 @@ static uint64_t disk(uint64_t* all) {
     return (uint64_t)v.f_bavail * v.f_frsize / 1024;
 }
 
-/* how far the copying is, for Settings (all 0: it is over) */
-static void tell(uint32_t kb, uint32_t all) {
-    char s[32];
-    int n = snprintf(s, sizeof(s), "%u %u\n", kb >> 10, all >> 10);
-    if (!all) { unlink(AT(COPYING)); return; }
-    int fd = open(AT(COPYING), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return;
-    if (write(fd, s, (size_t)n) != n) unlink(AT(COPYING));
-    close(fd);
-}
-
 /* those of the image's apps that are links to it, copied (only: this one):
- * how many. gently: in the background */
-static int copy_in(const char* only, int gently) {
+ * how many. gently: in the background. next: the apps of the image that
+ * starts next, beside them */
+static int copy_in(const char* only, int gently, int next) {
     int n, done = 0;
+    uint32_t len;
     if (sys_in_ram()) return 0;                   /* (the live system runs from the image) */
-    tree_t* t = trees_now(&n);
-    batch_t c = { t, n, 0, 0 };
+    tree_t* t = next ? trees_next(&n) : trees_now(&n);
+    char* skips = next ? slurp(IMAGE_SKIPS, &len) : NULL;
+    batch_t c = { t, n, 0, 0, only, skips, next };
     double t0 = secs();
     pthread_mutex_lock(&g_copying);
 pass:
-    if (!only) __atomic_store_n(&g_all, 1, __ATOMIC_SEQ_CST);
+    if (!only && !next) __atomic_store_n(&g_all, 1, __ATOMIC_SEQ_CST);
     uint32_t todo = c.kb;
-    for (int i = 0; i < n && !only; i++) if (tree_linked(t[i].name)) todo += t[i].kb;
+    for (int i = 0; i < n && !only; i++) if (wanted(&c, &t[i])) todo += t[i].kb;
     for (int i = 0; i < n;) {
-        char* argv[BATCH_APPS + 4] = { "repod", "--copy", gently ? "1" : "0" };
+        char* argv[BATCH_APPS + 4] = { "repod", next ? "--next" : "--copy", gently ? "1" : "0" };
         int k = 0;
         uint32_t kb = 0;
         for (; i < n && k < BATCH_APPS && (!k || kb + t[i].kb <= BATCH_KB); i++) {
             uint64_t all, room = disk(&all), keep = t[i].kb < KEEP_KB / 4 ? KEEP_SMALL : all / 8 > KEEP_KB ? all / 8 : KEEP_KB;
-            if ((only && strcmp(only, t[i].name)) || !tree_linked(t[i].name)) continue;
+            if (!wanted(&c, &t[i])) continue;
             if (room < kb + t[i].kb + keep) {
                 sys_log("%s: not copied from the image (it runs from it): it needs %u MB, the disk has %u MB free and keeps %u MB",
                         t[i].name, t[i].kb >> 10, (unsigned)(room >> 10), (unsigned)(keep >> 10));
@@ -379,17 +411,24 @@ pass:
             kb += t[i].kb;
         }
         if (!k) break;
+        g_told = c.kb;
+        g_to_tell = only ? 0 : todo;
         if (!only) tell(c.kb, todo);
         if (run(argv, copied, &c) != 0) { sys_log("the apps could not be copied from the image"); break; }
     }
+    g_to_tell = 0;
     if (!only) {
-        __atomic_store_n(&g_all, 0, __ATOMIC_SEQ_CST);
-        if (__atomic_exchange_n(&g_more, 0, __ATOMIC_SEQ_CST)) goto pass;
+        if (!next) {
+            __atomic_store_n(&g_all, 0, __ATOMIC_SEQ_CST);
+            if (__atomic_exchange_n(&g_more, 0, __ATOMIC_SEQ_CST)) goto pass;
+        }
         tell(0, 0);
     }
     pthread_mutex_unlock(&g_copying);
     done = c.copied;
-    if (done && !only) sys_log("%d apps copied from the image to the disk - %u MB (%.0f s)", done, c.kb >> 10, secs() - t0);
+    if (done && next) sys_log("%d apps of the next start's image copied - %u MB (%.0f s)", done, c.kb >> 10, secs() - t0);
+    else if (done && !only) sys_log("%d apps copied from the image to the disk - %u MB (%.0f s)", done, c.kb >> 10, secs() - t0);
+    free(skips);
     free(t);
     return done;
 }
@@ -397,13 +436,14 @@ pass:
 /* what was replaced, or a copy cut short: deleted. (all: also what the kernel
  * of an older system left there) */
 static void sweep(void) {
-    static const char* const EXT[] = { ".was", ".img", ".lnk", "-image", "-new", "-old" };
+    static const char* const EXT[] = { ".was", ".img", ".lnk", ".next", "-image", "-new", "-old" };
     char p[PATHN], u[PATHN], w[PATHN];
     int n;
     repod_apps_lock();
+    int next = __atomic_load_n(&g_next, __ATOMIC_SEQ_CST);
     tree_t* t = trees_now(&n);
     for (int i = 0; i < n; i++)
-        for (int k = 0; k < 3; k++) if (t[i].folder[0]) wipe(beside(p, t[i].folder, EXT[k]));
+        for (int k = 0; k < 4 - next; k++) if (t[i].folder[0]) wipe(beside(p, t[i].folder, EXT[k]));
     free(t);
     for (int again = 1; again;) {
         DIR* d = opendir(AT(PKG_DIR));
@@ -413,9 +453,9 @@ static void sweep(void) {
             if (e->d_name[0] != '.') continue;
             for (unsigned k = 0; k < sizeof(EXT) / sizeof(EXT[0]) && !again; k++) {
                 size_t x = strlen(EXT[k]);
-                if (l <= x + 1 || strcmp(e->d_name + l - x, EXT[k])) continue;
+                if (l <= x + 1 || strcmp(e->d_name + l - x, EXT[k]) || (next && k == 3)) continue;
                 put(p, PKG_DIR "/%s", e->d_name);
-                if (!k && unpacked_of(p, u)) wipe(beside(w, u, ".was"));
+                if ((!k || k == 3) && unpacked_of(p, u)) wipe(beside(w, u, EXT[k]));
                 again = wipe(p) == 0;
             }
         }
@@ -454,7 +494,7 @@ static void* later(void* arg) {
     pthread_mutex_lock(&g_copying);
     sweep();
     pthread_mutex_unlock(&g_copying);
-    if (copy_in(NULL, 1)) { fresh(1); return NULL; }    /* (read back already) */
+    if (copy_in(NULL, 1, 0)) { fresh(1); return NULL; }    /* (read back already) */
     int look = fresh(0);                          /* (nothing is read of them, but the weekly time) */
     sleep(CHECK_AFTER);
     double t0 = secs();
@@ -480,12 +520,25 @@ int image_settle(char* msg, int mcap) {
     int n, left = 0;
     __atomic_store_n(&g_hurry, 1, __ATOMIC_SEQ_CST);
     speed_up();
-    int done = copy_in(NULL, 0);
+    int done = copy_in(NULL, 0, 0);
     __atomic_store_n(&g_hurry, 0, __ATOMIC_SEQ_CST);
+    if (done) fresh(1);                           /* (read back already) */
     tree_t* t = trees_now(&n);
     for (int i = 0; i < n; i++) left += tree_linked(t[i].name);
     free(t);
     snprintf(msg, (size_t)mcap, "%d apps copied from the image, %d stay on it", done, left);
+    return 0;
+}
+
+int image_next(char* msg, int mcap) {
+    int n, there = 0;
+    tree_t* t = trees_next(&n);
+    if (!t) { snprintf(msg, (size_t)mcap, "the new image's apps cannot be read"); return -1; }
+    __atomic_store_n(&g_next, 1, __ATOMIC_SEQ_CST);
+    int done = copy_in(NULL, 0, 1);
+    for (int i = 0; i < n; i++) there += tree_here(&t[i]) == 1 && !tree_linked(t[i].name);
+    free(t);
+    snprintf(msg, (size_t)mcap, "%d of the new image's apps copied for the next start, %d are the same as now", done, there);
     return 0;
 }
 
@@ -494,7 +547,7 @@ int image_settle(char* msg, int mcap) {
  * image until then */
 static void copy_soon(const char* name) {
     __atomic_store_n(&g_more, 1, __ATOMIC_SEQ_CST);
-    if (!__atomic_load_n(&g_all, __ATOMIC_SEQ_CST)) copy_in(name, 0);
+    if (!__atomic_load_n(&g_all, __ATOMIC_SEQ_CST)) copy_in(name, 0, 0);
 }
 
 int image_install(const char* name, char* msg, int mcap) {

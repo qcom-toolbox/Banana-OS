@@ -378,6 +378,7 @@ typedef struct {
     int        gone;                              /* another image is written over it: nothing is read any more */
 } isovol_t;
 static isovol_t* g_sysvol;                        /* /system */
+static isovol_t* g_nextvol;                       /* ... of the image that starts next, while its apps are copied */
 
 /* bytes off..off+len of the run of blocks at lba (size bytes) */
 static int iso_raw(isovol_t* v, uint32_t lba, uint32_t size, uint32_t off, uint8_t* out, uint32_t len) {
@@ -493,11 +494,12 @@ static int iso_op_append(void* c, uint32_t n, uint32_t o, const void* d, uint32_
 static int iso_op_create(void* c, uint32_t p, const char* nm, int d, uint32_t* n) { (void)c; (void)p; (void)nm; (void)d; (void)n; return -1; }
 static int iso_op_remove(void* c, uint32_t n, int d) { (void)c; (void)n; (void)d; return -1; }
 static int iso_op_rename(void* c, uint32_t n, int d, uint32_t p, const char* nm) { (void)c; (void)n; (void)d; (void)p; (void)nm; return -1; }
-int fsdisk_image_mount(int mnt) { return mnt > 0 && g_sysvol && g_sysvol->mnt == mnt; }
+int fsdisk_image_mount(int mnt) { return mnt > 0 && ((g_sysvol && g_sysvol->mnt == mnt) || (g_nextvol && g_nextvol->mnt == mnt)); }
 
 static void iso_op_unmount(void* ctx) {
     isovol_t* v = (isovol_t*)ctx;
     if (g_sysvol == v) g_sysvol = NULL;
+    if (g_nextvol == v) g_nextvol = NULL;
     zc_forget(v);
     kfree(v->nodes);
     kfree(v->buf);
@@ -628,6 +630,34 @@ static int iso_op_load_dir(void* ctx, int dir, uint32_t node) {
 }
 
 
+/* the /system of image s at path: its volume, or NULL */
+static isovol_t* image_folder(const img_src_t* s, const char* path) {
+    uint64_t off;
+    uint32_t sz;
+    if (src_file(s, "system/trees", &off, &sz) != 0 || src_file(s, "system", &off, &sz) != 0) return NULL;
+    isovol_t* v = (isovol_t*)kzalloc(sizeof(isovol_t));
+    if (!v) return NULL;
+    v->src = *s;
+    if (iso_node(v, (uint32_t)(off / 2048u), sz) != 0) { kfree(v); return NULL; }
+    v->mnt = fs_mount(path, &g_iso_ops, v, 0);
+    for (int i = 0; v->mnt < 0 && i < 100; i++) {
+        /* (the place is the system's: what someone made there goes aside) */
+        char aside[48];
+        ksnprintf(aside, sizeof(aside), "%s.old%d", path, i);
+        if (fs_name_used(aside)) continue;
+        if (fs_rename(path, aside) != 0) break;
+        v->mnt = fs_mount(path, &g_iso_ops, v, 0);
+    }
+    if (v->mnt < 0) {
+        klog("fsdisk: the image's /system could not be mounted at %s\n", path);
+        kfree(v->nodes); kfree(v);
+        return NULL;
+    }
+    fs_set_meta(1, fs_mount_root(v->mnt), 0555u, FS_UID_ROOT, FS_UID_ROOT, 0);
+    fs_set_unread(fs_mount_root(v->mnt));
+    return v;
+}
+
 int fsdisk_mount_system(void) {
     img_src_t s;
     memset(&s, 0, sizeof(s));
@@ -639,30 +669,9 @@ int fsdisk_mount_system(void) {
         if (!g_have_target) return -1;
         s.disk = &g_target;
     }
-    uint64_t off;
-    uint32_t sz;
-    if (src_file(&s, "system/trees", &off, &sz) != 0 || src_file(&s, "system", &off, &sz) != 0) return -1;
-    isovol_t* v = (isovol_t*)kzalloc(sizeof(isovol_t));
+    isovol_t* v = image_folder(&s, "/system");
     if (!v) return -1;
-    v->src = s;
-    if (iso_node(v, (uint32_t)(off / 2048u), sz) != 0) { kfree(v); return -1; }
-    v->mnt = fs_mount("/system", &g_iso_ops, v, 0);
-    for (int i = 0; v->mnt < 0 && i < 100; i++) {
-        /* (the place is the system's: what someone made there goes aside) */
-        char aside[32];
-        ksnprintf(aside, sizeof(aside), "/system.old%d", i);
-        if (fs_name_used(aside)) continue;
-        if (fs_rename("/system", aside) != 0) break;
-        v->mnt = fs_mount("/system", &g_iso_ops, v, 0);
-    }
-    if (v->mnt < 0) {
-        klog("fsdisk: the image's /system could not be mounted\n");
-        kfree(v->nodes); kfree(v);
-        return -1;
-    }
     g_sysvol = v;
-    fs_set_meta(1, fs_mount_root(v->mnt), 0555u, FS_UID_ROOT, FS_UID_ROOT, 0);
-    fs_set_unread(fs_mount_root(v->mnt));
     klog("fsdisk: the %s's /system mounted read-only\n", s.disk ? "boot area" : src_kind(&s));
     return 0;
 }
@@ -939,10 +948,50 @@ static void patch_marker(uint8_t* b, uint32_t n) {
 /* reads the CD's image in chunks, patched, and hands them to sink(first block, blocks, data) */
 typedef int (*image_sink_t)(uint32_t blk, uint32_t nblk, const uint8_t* data, void* ctx);
 
-void fsdisk_progress(uint32_t* done, uint32_t* total) { *done = g_prog_done; *total = g_prog_total; }
-
 static fsdisk_timing_t g_tm;
 void fsdisk_timing(fsdisk_timing_t* out) { *out = g_tm; }
+
+static volatile int g_apps_part;
+int fsdisk_copies_apps(void) { return g_apps_part; }
+
+void fsdisk_progress(uint32_t* done, uint32_t* total) {
+    *done = g_prog_done;
+    *total = g_prog_total;
+#ifdef __x86_64__
+    if (!g_apps_part) return;
+    repodev_copying(done, total);
+    *done *= 512u;                                          /* (MB: the others are blocks of 2 KB) */
+    *total *= 512u;
+#endif
+}
+
+#ifdef __x86_64__
+/* The apps that come with the system, from links to the image to folders of
+ * the disk, while the installation or the update is waited for: nothing is
+ * left to copy after the next start. Not done (no repod, no room): it is then
+ * (apps/repod/image.c). */
+static void copy_apps(int (*how)(char* msg, int mcap), const char* what) {
+    char msg[200] = "";
+    uint32_t t0 = timer_ms();
+    g_apps_part = 1;
+    int rc = how(msg, sizeof(msg));
+    fsdisk_sync_durable();
+    g_apps_part = 0;
+    g_tm.apps_ms = timer_ms() - t0;
+    g_tm.total_ms += g_tm.apps_ms;
+    klog("fsdisk: %s%s: %s (%u ms)\n", what, rc == 0 ? "" : ", the apps were not copied", msg, g_tm.apps_ms);
+}
+
+/* this system's image was replaced: the new one's apps, for the next start */
+static void next_apps(void) {
+    img_src_t s;
+    memset(&s, 0, sizeof(s));
+    s.disk = &g_target;
+    if (!(g_nextvol = image_folder(&s, "/run/next-system"))) return;
+    copy_apps(repodev_next, "updated");
+    fs_unmount(g_nextvol->mnt);
+}
+#endif
 
 /* The image is read 1 MB at a time (READ_BLOCKS), with the block before
  * and the block after it: a name the patch renames may cross a chunk's
@@ -2924,6 +2973,10 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     g_have_target = 1;
     g_just_installed = 1;
     g_fi_state = -1;
+#ifdef __x86_64__
+    /* (this live system's files are the disk's from here on) */
+    copy_apps(repodev_settle, "installed");
+#endif
     return FSDISK_OK;
 }
 
@@ -3618,6 +3671,9 @@ int fsdisk_update_on(const ata_disk_t* dp) {
     if (stage_source(&src, iso_bytes, g_medium_why, sizeof(g_medium_why)) < 0) return FSDISK_ERR_SOURCE_READ;
     int rc = update_from(&src, &dst, iso_bytes, t_start);
     unstage(&src);
+#ifdef __x86_64__
+    if (rc == FSDISK_OK && self) next_apps();
+#endif
     return rc;
 }
 

@@ -34,8 +34,8 @@ enum { OK = 0, NO_SOURCE = -3, TOO_SMALL = -4, ISO_TOO_BIG = -5, DISK_IO = -6, F
 
 typedef struct { int n, holds; unsigned mb; char where[64], model[80]; } disk_t;
 typedef struct {
-    int live, installed, running, ran, result, grows, layout, ndisks, has_self, has_source;
-    unsigned done, total, t[6];
+    int live, installed, running, ran, result, grows, layout, ndisks, has_self, has_source, apps;
+    unsigned done, total, t[7];
     long long room;                          /* the biggest image the installed system's boot area takes; 0: not said */
     char build[32], job[16], why[220], where[140], from[60], profile[3][2][160];
     disk_t disk[32], self;
@@ -78,7 +78,8 @@ static int load(void) {
         int k;
         sscanf(l, "live %d installed %d build %31s", &S.live, &S.installed, S.build);
         sscanf(l, "state %d %d %15s %d %u %u", &S.running, &S.ran, S.job, &S.result, &S.done, &S.total);
-        sscanf(l, "timing %u %u %u %u %u %u", &S.t[0], &S.t[1], &S.t[2], &S.t[3], &S.t[4], &S.t[5]);
+        sscanf(l, "timing %u %u %u %u %u %u %u", &S.t[0], &S.t[1], &S.t[2], &S.t[3], &S.t[4], &S.t[5], &S.t[6]);
+        sscanf(l, "apps %d", &S.apps);
         sscanf(l, "grows %d layout %d", &S.grows, &S.layout);
         sscanf(l, "room %lld", &S.room);
         if (!strncmp(l, "why ", 4)) snprintf(S.why, sizeof(S.why), "%s", l + 4);
@@ -137,13 +138,17 @@ static int refused(int e) {
 
 /* until the work ends, its progress on a terminal: the result */
 static int finish(void) {
-    int bar = isatty(1), shown = 0;
+    int bar = isatty(1), shown = 0, apps = 0;
     struct timespec t = { 0, 250000000 };
     fflush(stdout);
     for (;;) {
         if (load()) return DISK_IO;
         if (!S.running) break;
-        state(!strcmp(S.job, "update") ? "write" : "compare", S.done / 512, S.total / 512, "");
+        state(S.apps ? "apps" : !strcmp(S.job, "update") ? "write" : "compare", S.done / 512, S.total / 512, "");
+        if (S.apps && !apps) {
+            printf("%s%s: copying the apps to the disk...\n", shown ? "\r\033[K" : "", me);
+            apps = 1;
+        }
         if (bar && S.total) {
             printf("\r  %3u%%  (%u of %u MB) ", (unsigned)((unsigned long long)S.done * 100 / S.total), S.done / 512, S.total / 512);
             fflush(stdout);
@@ -155,12 +160,13 @@ static int finish(void) {
     return S.ran ? S.result : DISK_IO;
 }
 
-/* "install: wrote 41 MB in 12.3 s (CD / stick 8.1 s, disk 3.9 s, files 0.4 s)" */
+/* "install: wrote 41 MB in 72.3 s (CD / stick 8.1 s, disk 3.9 s, files 0.4 s, apps 60.0 s)" */
 static void timing(const char* what) {
     unsigned* t = S.t;
     printf("%s: %s %u MB in %u.%u s (CD / stick %u.%u s, disk %u.%u s", me, what, ((t[1] ? t[1] : t[0]) + 524287u) >> 20,
            t[2] / 1000, t[2] % 1000 / 100, t[3] / 1000, t[3] % 1000 / 100, t[4] / 1000, t[4] % 1000 / 100);
     if (t[5]) printf(", files %u.%u s", t[5] / 1000, t[5] % 1000 / 100);
+    if (t[6]) printf(", apps %u.%u s", t[6] / 1000, t[6] % 1000 / 100);
     puts(")");
 }
 

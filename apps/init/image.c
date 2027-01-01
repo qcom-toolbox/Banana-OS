@@ -5,7 +5,9 @@
  * /apps/NAME is a link to one, its unpack= folder another; their commands
  * and libraries are links as for any app. So the first start of a system,
  * live or installed or updated, has them all at once. On an installed one
- * repod then makes each a folder of its own on the disk (apps/repod/image.c).
+ * each is a folder of its own on the disk: the installation copies them, an
+ * update puts the new ones beside (.NAME.next) and here they take their places.
+ * Where neither did, repod copies them later (apps/repod/image.c).
  *
  * This looks at them once for each image: STATE is the list they were last
  * linked from, and LINKED the links they had. A newer version from a
@@ -46,19 +48,6 @@ static void put_back(const tree_t* t, int n) {
     } while (moved);
     for (int i = 0; i < n; i++)
         if (t[i].folder[0] && !kind(t[i].folder) && kind(beside(was, t[i].folder, ".was"))) move(was, t[i].folder);
-}
-
-/* its version, when it is no folder an image had */
-static int newer(const tree_t* t) {
-    char p[PATHN];
-    uint32_t len;
-    pkg_info_t info;
-    if (kind(put(p, PKG_DIR "/%s/.builtin", t->name))) return 0;
-    char* mf = slurp(put(p, PKG_DIR "/%s/manifest", t->name), &len);
-    memset(&info, 0, sizeof(info));
-    if (mf) bpk_manifest(mf, len, &info);
-    free(mf);
-    return mf && repo_vercmp(info.version, t->version) > 0;
 }
 
 /* ── a disk from before (until build 583) ──
@@ -132,7 +121,7 @@ void image_apps(void) {
     char *last = slurp(STATE, &wlen), *repair = slurp(REPAIRS, &rlen);
     char* keep = malloc(len + 1);
     if (keep) memcpy(keep, text, len + 1);
-    int n, m = 0, linked = 0, kept = 0, out = 0, all = repair && names_have(repair, "*");
+    int n, m = 0, linked = 0, copies = 0, kept = 0, out = 0, all = repair && names_have(repair, "*");
     tree_t* t = trees_of(text, &n);
     if (t) put_back(t, n);
     if (last && keep && !repair && wlen == len && !memcmp(last, keep, len)) { free(t); free(keep); free(text); free(last); return; }
@@ -142,9 +131,10 @@ void image_apps(void) {
     for (int i = 0; t && i < n; i++) {
         const tree_t* a = &t[i];
         int is = tree_here(a), named = repair && names_have(repair, a->name), again = all || named;
-        if (is < 0 && !named && (a->opt || (skips && names_have(skips, a->name) && !banana_system_component(a->name)))) { out++; continue; }
-        if (is == 1 && (!again || tree_linked(a->name))) continue;
-        if (is == 0 && !again && newer(a)) { kept++; continue; }
+        if (is < 0 && !named && tree_out(a, skips)) { out++; continue; }
+        if (is == 1 && (tree_linked(a->name) ? !tree_next(a) : !again)) continue;
+        if (is == 0 && !again && tree_newer(a)) { kept++; continue; }
+        if (!again && tree_take_next(a) == 0) { copies++; continue; }
         if (tree_link(a) == 0) linked++;
     }
     /* what the image before had and this one has not, while it was a link only */
@@ -165,6 +155,7 @@ void image_apps(void) {
     if (!kind("/etc/hosts") && write_file(AT("/etc/hosts"), HOSTS, sizeof(HOSTS) - 1) != 0) sys_log("/etc/hosts cannot be made");
     sync();
     if (keep && t && write_file(STATE, keep, len) == 0) unlink(AT(REPAIRS));
+    if (copies) sys_log("%d apps the update had copied are in their places", copies);
     sys_log("%d apps come with the system: %d linked to its image, %d newer from a repository, %d left out", n, linked, kept, out);
     free(o);
     free(t);

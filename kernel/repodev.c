@@ -35,6 +35,7 @@ static uint32_t      g_id;
 static int           g_open;
 static char          g_stat[160];
 static int           g_pct = -1;
+static volatile uint32_t g_copied, g_to_copy;   /* MB */
 static banana_pkg_t* g_list;
 static int           g_n;
 
@@ -109,6 +110,7 @@ void repodev_close(void) {
     static const char GONE[] = "the program for it stopped (service repod)";
     g_open = 0;
     g_pct = -1;
+    g_copied = g_to_copy = 0;
     g_stat[0] = 0;
     for (int i = 0; i < CALLS; i++)
         if (g_call[i].st == ASKED || g_call[i].st == GIVEN) answer(&g_call[i], -1, GONE, sizeof(GONE) - 1);
@@ -203,6 +205,13 @@ int repodev_write(const char* p, uint32_t len) {
         }
         return fs_replace(w[0], w[1], w[2]);
     }
+    if (len > 8 && !memcmp(p, "copying ", 8)) {
+        p += 8;
+        if (!number(&p, end, ' ', &id) || !number(&p, end, '\n', &v) || id < 0 || v < id || v > 1 << 20) return -22;
+        g_copied = (uint32_t)id;
+        g_to_copy = (uint32_t)v;
+        return 0;
+    }
     if (len > 7 && len < 7 + 256 && !memcmp(p, "notify ", 7)) {
         char w[256];
         memcpy(w, p + 7, len - 7);
@@ -252,6 +261,10 @@ int repo_remove(const char* name, char* msg, int mcap) { return ask(msg, mcap, "
 int repodev_install(const char* path, char* msg, int mcap) { return ask(msg, mcap, "installfile", path, NULL, NULL); }
 
 int repodev_settle(char* msg, int mcap) { return ask(msg, mcap, "settle", NULL, NULL, NULL); }
+
+int repodev_next(char* msg, int mcap) { return ask(msg, mcap, "next", NULL, NULL, NULL); }
+
+void repodev_copying(uint32_t* done, uint32_t* all) { *done = g_copied; *all = g_to_copy; }
 
 int repo_is_auto(const char* name) {
     char p[FS_PATH_LEN];

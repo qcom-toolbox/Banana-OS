@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The CD can be taken out as soon as the installation is done.** The window says to remove it and restart; without it nothing could be opened any more until the restart ("Input/output error"). Now the live system goes on from the new disk
+- **Nothing is copied behind your back after an installation or an update.** The apps that come with the system were put on the disk in the background after the first start: for minutes `repod` kept the processor and the disk busy, most of all in a virtual machine. Now they are copied as the last part of the installation, which takes longer for it, and an update from *Settings* or `update` prepares the new ones before it asks for the restart. Updating from a USB stick or a CD still copies them in the background, with a quarter of one processor at most
 - **Web pages are shut in** (64-bit). In Ladybird, what reads a page - its text and scripts, pictures, sound, video - and what speaks with the servers now gives up its rights before it starts: no file of yours, no other program, no network but through the browser's own. Until now a mistake in one of them gave a hostile page everything you can do. The classic browser already worked so.
 - **`confine` runs any command with fewer rights** (64-bit): `confine -r notes.zip -w out unzip -d out notes.zip` can open no other file of yours and has no network. Programs can do it for themselves (`<confine.h>`). See [Security](docs/SECURITY.md).
 - **Downloads in Ladybird no longer stand still** (64-bit). Now and then one stopped half way for a minute or two, or for good: the browser was not told that more had arrived. Pages could wait for the same reason.

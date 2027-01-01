@@ -50,9 +50,10 @@ void setupctl_text(textbuf_t* tb) {
     line(tb, "live %d installed %d build %s", live, fsdisk_is_installed() && !live, banana_build());
     if (g_running) fsdisk_progress(&done, &total);
     line(tb, "state %d %d %s %d %u %u", g_running, g_ran, JOBS[g_job], g_result, done, total);
+    if (g_running && fsdisk_copies_apps()) line(tb, "apps 1");
     line(tb, "why %s", g_running ? "" : g_why);
     fsdisk_timing(&t);
-    line(tb, "timing %u %u %u %u %u %u", t.image_bytes, t.written_bytes, t.total_ms, t.read_ms, t.disk_ms, t.files_ms);
+    line(tb, "timing %u %u %u %u %u %u %u", t.image_bytes, t.written_bytes, t.total_ms, t.read_ms, t.disk_ms, t.files_ms, t.apps_ms);
     line(tb, "grows %d layout %d", fsdisk_update_grows(), fsdisk_install_layout());
     for (int i = 0; i < PROFILE_COUNT; i++) line(tb, "profile %d\t%s\t%s", i, builtin_profile_name(i), builtin_profile_apps(i));
     if (g_source) line(tb, "source\t%s\t%s", g_where, g_build);

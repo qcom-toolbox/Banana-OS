@@ -27,7 +27,11 @@
  *     remove NAME
  *     settle                     the apps that run from the image (links to
  *                                /system) copied to the disk now: another
- *                                image is about to be written over it
+ *                                image is about to be written over it, or
+ *                                the live system installed itself just now
+ *     next                       another image was written over it: the apps
+ *                                of that one (/run/next-system) copied for
+ *                                the next start
  * A write is one of
  *   done N RESULT\nTEXT          the answer (TEXT: the message)
  *   status N PERCENT TEXT        what call N is at (-1: nothing any more);
@@ -38,6 +42,7 @@
  *                                AT, with no moment without an AT: an app
  *                                nothing may miss meanwhile, /lib/libc.so's
  *                                among them (fs_replace)
+ *   copying DONE ALL\n           how far settle or next is, in MB (0 0: over)
  *   notify TEXT                  a notification on the desktop
  *
  * It is the installer as well: it writes /apps, the kernel does not.
@@ -58,5 +63,9 @@ int  repodev_find(const char* name, banana_pkg_t* out);
 int  repodev_install(const char* path, char* msg, int mcap);
 /* the apps that still run from the image copied to the disk (settle) */
 int  repodev_settle(char* msg, int mcap);
+/* the apps of the image that starts next copied beside them (next) */
+int  repodev_next(char* msg, int mcap);
+/* how far either is, in MB (all 0: not known) */
+void repodev_copying(uint32_t* done, uint32_t* all);
 
 #endif
