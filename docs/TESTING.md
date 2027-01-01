@@ -29,7 +29,9 @@ selftest memory          RAM above 4 GiB: an app gets 64 MiB from there, every b
                          system's malloc memory stops it; code in a PROT_EXEC
                          mapping, or made runnable with mprotect (malloc'd and
                          system memory too), runs; the kernel's heap is not
-                         runnable and its code is; SMEP and SMAP (a processor with
+                         runnable and its code is; an app that writes its own code
+                         or constants is stopped, and the kernel's are not
+                         writable; SMEP and SMAP (a processor with
                          them; QEMU: -cpu Nehalem,+smep,+smap): the kernel reading,
                          writing or running a program's page is refused, and not
                          with a window open on it

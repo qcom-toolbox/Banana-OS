@@ -172,10 +172,10 @@ gcc -c $CFLAGS -D_GNU_SOURCE -fno-stack-protector -o "$SYSROOT/lib/cxxcompat.o" 
 GCCINC=$(gcc -print-file-name=include)
 for c in "$D"/test/*.c; do
     n=$(basename "$c" .c)
-    gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding \
+    gcc -c -O2 -m64 -march=x86-64 -mtune=generic -mno-red-zone -fpie -ffreestanding -fstack-protector-strong \
         -nostdinc -isystem "$SYSROOT/include" -isystem "$GCCINC" \
         -o "$B/$n.o" "$c"
-    ld -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+    ld -pie --no-dynamic-linker -z noexecstack -z relro -z now -z max-page-size=4096 \
         -z noseparate-code --hash-style=sysv -e _banana_start \
         -o "$B/$n.elf" "$SYSROOT/lib/crt1.o" "$B/$n.o" \
         --start-group "$SYSROOT/lib/libc.a" "$(gcc -print-libgcc-file-name)" --end-group
@@ -216,7 +216,7 @@ cp "$B/meson-shared/ld-banana.so" "$B/meson-shared/libc.so" "$B/meson-shared/sys
 dynlink() {     # dynlink out.elf interpreter objects...
     local out=$1 interp=$2
     shift 2
-    ld -pie -z noexecstack -z max-page-size=4096 --hash-style=gnu -dynamic-linker "$interp" -e _start \
+    ld -pie -z noexecstack -z relro -z now -z max-page-size=4096 --hash-style=gnu -dynamic-linker "$interp" -e _start \
         -o "$out" "$DYN/Scrt1.o" "$@" -L"$DYN" -rpath-link "$DYN" -lc "$(gcc -print-libgcc-file-name)"
 }
 dynlink "$B/hello-dyn.elf" /tmp/mx/ld-banana.so "$B/hello.o"
@@ -255,6 +255,8 @@ echo "mlibc: $B/mlibc-x86_64.bpk ($(stat -c %s "$B/mlibc-x86_64.bpk") bytes)"
 "$D/tools/banana-mlibc-cc" -dynamic -O2 -o "$B/hello-cc-dyn.elf" "$D/test/hello.c"
 readelf -lW "$B/hello-cc-dyn.elf" | grep -q "interpreter: /lib/ld-banana.so]" ||
     { echo "mlibc: banana-mlibc-cc -dynamic made no dynamically linked program" >&2; exit 1; }
+# what a program may not write (same.c's "shut"), by the image's ld.so and libc.so
+"$D/tools/banana-mlibc-cc" -dynamic -O2 -w -o "$B/same-dyn.elf" "$D/test/same.c"
 # a program with its own malloc, both ways
 "$D/tools/banana-mlibc-cc" -O2 -fno-builtin -o "$B/ownmalloc.elf" "$D/test/own/malloc.c"
 "$D/tools/banana-mlibc-cc" -dynamic -O2 -fno-builtin -o "$B/ownmalloc-dyn.elf" "$D/test/own/malloc.c"

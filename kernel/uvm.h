@@ -77,8 +77,9 @@ uintptr_t uvm_map_frames_at(uspace_t* us, uintptr_t at, const uint64_t* frames, 
  * until uvm_fill_frames gives n of them frames: 0, -1 (nothing done) */
 uintptr_t uvm_map_frames_past(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, uint32_t past, int prot, int wc);
 int       uvm_fill_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot);
-/* new protection (UVM_READ, UVM_WRITE or none) for n such pages: 0, -1 */
-int       uvm_protect_frames(uspace_t* us, uintptr_t addr, uint32_t n, int prot);
+/* new protection (UVM_READ, UVM_WRITE or none) for those of n such pages that
+ * still show their own of the frames: 0, -1 (none does, or no room) */
+int       uvm_protect_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot);
 int       uvm_prot_at(uspace_t* us, uintptr_t addr);      /* the protection there (UVM_*), -1: not mapped */
 /* out[k] = 1 for each of the n that us has written to since it was mapped
  * (the others' stay as they are) */
@@ -94,9 +95,11 @@ int       uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32
 /* the physical address of va in us (0: not mapped), for a device: us's pages
  * stay where they are from then on (none compressed or moved) */
 uint64_t  uvm_phys(uspace_t* us, uintptr_t va);
-/* unmaps such a range if addr still shows frame0 there (the app may have
- * unmapped it and put something else there): 0, -1 */
-int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0);
+/* unmaps them, before the n frames are given to anyone else: each page that
+ * still shows its own. What the app unmapped itself, or put something else
+ * over, stays as it is. 0, or -1: some are still there (no room for one more
+ * range) - the frames must not be freed */
+int       uvm_forget_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n);
 /* RLIMIT_AS: what it maps (reservations without access left out) stays under bytes; 0: no limit */
 void      uvm_as_limit(uspace_t* us, uint64_t bytes);
 /* bytes of memory its mapped pages use now */

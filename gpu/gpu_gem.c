@@ -47,7 +47,8 @@ __attribute__((weak)) void amd_drm_release(int owner) { (void)owner; }
 #ifdef __x86_64__
 
 /* kernel/app.c: the calling app's memory */
-int app_user_ok(const void* p, uint64_t n);
+int app_user_read(void* k, uint64_t from, uint64_t n);      /* 1, 0: not its memory */
+int app_user_write(uint64_t to, const void* k, uint64_t n);
 uspace_t* app_user_space(void);
 
 #define E_PERM     1
@@ -77,7 +78,8 @@ typedef struct {
     uint64_t* phys;
     uint32_t  last_read, last_write;
     uint32_t  tiling, stride;
-    struct { uintptr_t addr; uint32_t pages; uint64_t frame0; } map[MAPS];   /* its mappings in the app */
+    uint32_t  pins;                 /* requests using it, maybe waiting: closed meanwhile, it is freed after them */
+    struct { uintptr_t addr; uint32_t pages, first; } map[MAPS];   /* its mappings in the app (first: its page there) */
 } obj_t;
 
 typedef struct {
@@ -115,6 +117,13 @@ static ctx_t   g_ctx[CTX_MAX];
 static sync_t* g_sync;
 static uint64_t g_bytes;            /* buffers' memory */
 static uint32_t g_submits;
+
+/* (one app's request at a time; waiting for the GPU lets the others go on:
+ * what a request holds across a wait - buffers - is pinned, the rest looked
+ * up again after it) */
+static volatile int g_lock;
+static void lock(void) { while (__sync_lock_test_and_set(&g_lock, 1)) task_yield(); }
+static void unlock(void) { __sync_lock_release(&g_lock); }
 
 static void on_reset(uint32_t done, uint32_t submitted);
 
@@ -164,7 +173,7 @@ static void obj_free(obj_t* o) {
 /* closed buffers the GPU is done with: freed */
 static void retire(void) {
     for (uint32_t i = 0; i < g_nobj; i++)
-        if (g_obj[i].owner == -1 && i915_done(g_obj[i].last_read)) obj_free(&g_obj[i]);
+        if (g_obj[i].owner == -1 && !g_obj[i].pins && i915_done(g_obj[i].last_read)) obj_free(&g_obj[i]);
     while (g_nobj && !g_obj[g_nobj - 1].owner) g_nobj--;
 }
 
@@ -211,30 +220,47 @@ static int obj_create(int owner, uint64_t size, uint32_t* handle) {
     return 0;
 }
 
-/* its mappings in the app gone (only those still showing it: the app may have unmapped one) */
-static void obj_unmap(obj_t* o, uspace_t* us) {
+/* its mappings in the app gone (the pages still showing it: the app may have
+ * unmapped some, and not others). -1: not all of them - it must not be freed */
+static int obj_unmap(obj_t* o, uspace_t* us) {
     for (int k = 0; k < MAPS; k++) {
         if (!o->map[k].addr) continue;
-        if (us) uvm_unmap_frames(us, o->map[k].addr, o->map[k].pages, o->map[k].frame0);
+        if (us && uvm_forget_frames(us, o->map[k].addr, o->phys + o->map[k].first, o->map[k].pages)) return -1;
         o->map[k].addr = 0;
     }
+    return 0;
 }
 
-static void obj_close(obj_t* o, uspace_t* us) {
-    obj_unmap(o, us);
-    if (i915_done(o->last_read)) obj_free(o);
+static int obj_close(obj_t* o, uspace_t* us) {
+    if (obj_unmap(o, us)) return -E_NOMEM;
+    if (!o->pins && i915_done(o->last_read)) obj_free(o);
     else o->owner = -1;
+    return 0;
 }
 
-/* the GPU done with it (for reading: done writing; for writing: done with it altogether) */
+/* the GPU done with it (for reading: done writing; for writing: done with it
+ * altogether). Other requests run meanwhile: o is the caller's only if
+ * pinned, and they may have given the GPU more to do with it */
 static int obj_wait(obj_t* o, int write, int timeout_ms) {
-    uint32_t s = write ? o->last_read : o->last_write;
-    int r = i915_wait(s, timeout_ms);
-    return r == -1 ? -E_TIME : r == -2 ? -E_IO : 0;
+    for (uint32_t s; !i915_done(s = write ? o->last_read : o->last_write); ) {
+        unlock();
+        int r = i915_wait(s, timeout_ms);
+        lock();
+        if (r) return r == -1 ? -E_TIME : -E_IO;
+        if (timeout_ms >= 0) break;
+    }
+    return 0;
 }
 
 /* ── user memory ───────────────────────────────────────────────────── */
-static int u_ok(uint64_t p, uint64_t n) { return n == 0 || (p && app_user_ok((const void*)(uintptr_t)p, n)); }
+/* n bytes the app has at `from`, copied (kfree): read once, so that what is
+ * checked is what is used. NULL: *rc says why */
+static void* u_array(uint64_t from, uint64_t n, int* rc) {
+    void* k = kmalloc((size_t)n);
+    if (!k) { *rc = -E_NOMEM; return NULL; }
+    if (!app_user_read(k, from, n)) { kfree(k); *rc = -E_FAULT; return NULL; }
+    return k;
+}
 
 /* ── contexts and resets ───────────────────────────────────────────── */
 static ctx_t* ctx_get(int owner, uint32_t id) {
@@ -284,7 +310,12 @@ static void on_reset(uint32_t done, uint32_t submitted) {
     }
 }
 
+static sync_t* sync_get(int owner, uint32_t h) {
+    return h && h <= SYNC_MAX && g_sync[h - 1].owner == owner ? &g_sync[h - 1] : NULL;
+}
+
 /* ── execbuffer2 ───────────────────────────────────────────────────── */
+#define RELOCS 32                       /* relocations read from the app at a time */
 static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
     uint64_t ring = eb->flags & I915_EXEC_RING_MASK;
     if (ring != I915_EXEC_DEFAULT && ring != I915_EXEC_RENDER) return -E_INVAL;
@@ -296,18 +327,17 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
     ctx_t* ctx = ctx_id ? ctx_get(owner, ctx_id) : ctx_default(owner);
     if (!ctx) return ctx_id ? -E_NOENT : -E_NOMEM;
     if (ctx->banned) return -E_IO;
-    if (!u_ok(eb->buffers_ptr, (uint64_t)n * sizeof(struct drm_i915_gem_exec_object2))) return -E_FAULT;
-    struct drm_i915_gem_exec_object2* uex = (struct drm_i915_gem_exec_object2*)(uintptr_t)eb->buffers_ptr;
-    struct drm_i915_gem_exec_object2* ex = (struct drm_i915_gem_exec_object2*)kmalloc(sizeof(*ex) * n);
-    obj_t** ob = (obj_t**)kmalloc(sizeof(obj_t*) * n);
-    if (!ex || !ob) { kfree(ex); kfree(ob); return -E_NOMEM; }
-    memcpy(ex, uex, sizeof(*ex) * n);
     int rc = 0;
+    struct drm_i915_gem_exec_object2* ex = (struct drm_i915_gem_exec_object2*)u_array(eb->buffers_ptr, (uint64_t)n * sizeof(*ex), &rc);
+    if (!ex) return rc;
+    obj_t** ob = (obj_t**)kzalloc(sizeof(obj_t*) * n);
+    if (!ob) { kfree(ex); return -E_NOMEM; }
     int full = i915_full_ppgtt();
     for (uint32_t i = 0; i < n && !rc; i++) {
         ob[i] = lookup(owner, ex[i].handle);
-        if (!ob[i]) rc = -E_NOENT;
-        else if ((ex[i].flags & EXEC_OBJECT_PINNED) && !full) rc = -E_INVAL;   /* (gen 5 - 7.5: offsets are the kernel's) */
+        if (!ob[i]) { rc = -E_NOENT; break; }
+        ob[i]->pins++;
+        if ((ex[i].flags & EXEC_OBJECT_PINNED) && !full) rc = -E_INVAL;   /* (gen 5 - 7.5: offsets are the kernel's) */
     }
     /* an alignment its place does not have: moved (once it is idle) */
     for (uint32_t i = 0; i < n && !rc; i++) {
@@ -342,12 +372,14 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
     for (uint32_t i = 0; i < n && !rc; i++) {
         uint32_t nr = ex[i].relocation_count;
         if (!nr) continue;
-        if (nr > (1u << 20) || !u_ok(ex[i].relocs_ptr, (uint64_t)nr * sizeof(struct drm_i915_gem_relocation_entry))) { rc = -E_FAULT; break; }
-        struct drm_i915_gem_relocation_entry* rl = (struct drm_i915_gem_relocation_entry*)(uintptr_t)ex[i].relocs_ptr;
+        if (nr > (1u << 20)) { rc = -E_FAULT; break; }
+        struct drm_i915_gem_relocation_entry rl[RELOCS];
         obj_t* o = ob[i];
         int waited = 0;
         for (uint32_t k = 0; k < nr; k++) {
-            struct drm_i915_gem_relocation_entry r = rl[k];
+            uint64_t at = ex[i].relocs_ptr + (uint64_t)k * sizeof(rl[0]);
+            if (k % RELOCS == 0 && !app_user_read(rl, at, (uint64_t)(nr - k < RELOCS ? nr - k : RELOCS) * sizeof(rl[0]))) { rc = -E_FAULT; break; }
+            struct drm_i915_gem_relocation_entry r = rl[k % RELOCS];
             obj_t* t = NULL;
             if (eb->flags & I915_EXEC_HANDLE_LUT) { if (r.target_handle < n) t = ob[r.target_handle]; }
             else for (uint32_t j = 0; j < n && !t; j++) if (ex[j].handle == r.target_handle) t = ob[j];
@@ -366,7 +398,7 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
             w[0] = (uint32_t)v;
             if (wide == 8) w[1] = (uint32_t)(v >> 32);
             if (!i915_llc()) clflush(w, wide);
-            rl[k].presumed_offset = off;
+            if (!app_user_write(at + __builtin_offsetof(struct drm_i915_gem_relocation_entry, presumed_offset), &off, sizeof(off))) { rc = -E_FAULT; break; }
         }
     }
     /* fences */
@@ -374,14 +406,15 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
     uint32_t nf = 0;
     if (!rc && (eb->flags & I915_EXEC_FENCE_ARRAY)) {
         nf = eb->num_cliprects;
-        if (nf > 4096 || !u_ok(eb->cliprects_ptr, (uint64_t)nf * sizeof(*fe))) rc = -E_FAULT;
-        else {
-            fe = (struct drm_i915_gem_exec_fence*)(uintptr_t)eb->cliprects_ptr;
-            for (uint32_t k = 0; k < nf && !rc; k++) {
-                uint32_t h = fe[k].handle;
-                if (!h || h > SYNC_MAX || g_sync[h - 1].owner != owner) rc = -E_NOENT;
-            }
-        }
+        if (nf > 4096) rc = -E_FAULT;
+        else if (nf) fe = (struct drm_i915_gem_exec_fence*)u_array(eb->cliprects_ptr, (uint64_t)nf * sizeof(*fe), &rc);
+        for (uint32_t k = 0; k < nf && !rc; k++) if (!sync_get(owner, fe[k].handle)) rc = -E_NOENT;
+    }
+    /* (the waits above: another thread of the app's may have ended the context) */
+    if (!rc) {
+        ctx = ctx_id ? ctx_get(owner, ctx_id) : ctx_default(owner);
+        if (!ctx) rc = -E_NOENT;
+        else if (ctx->banned) rc = -E_IO;
     }
     uint32_t bi = (eb->flags & I915_EXEC_BATCH_FIRST) ? 0 : n - 1;
     if (!rc && ((eb->batch_start_offset & 7) || eb->batch_start_offset >= (uint64_t)ob[bi]->pages * 4096u)) rc = -E_INVAL;
@@ -397,8 +430,10 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
                 if (ex[i].flags & EXEC_OBJECT_WRITE) ob[i]->last_write = s;
             }
             ctx->last = s;
-            for (uint32_t k = 0; k < nf; k++)
-                if (fe[k].flags & I915_EXEC_FENCE_SIGNAL) { sync_t* y = &g_sync[fe[k].handle - 1]; y->seqno = s; y->signaled = 0; }
+            for (uint32_t k = 0; k < nf; k++) {
+                sync_t* y = fe[k].flags & I915_EXEC_FENCE_SIGNAL ? sync_get(owner, fe[k].handle) : NULL;
+                if (y) { y->seqno = s; y->signaled = 0; }
+            }
         }
     }
     /* the offsets, for the next time */
@@ -406,8 +441,11 @@ static int execbuffer(int owner, struct drm_i915_gem_execbuffer2* eb) {
         for (uint32_t i = 0; i < n; i++) {
             if (full && (ex[i].flags & EXEC_OBJECT_PINNED)) continue;    /* (the app's own: left as it gave it) */
             uint64_t at = full ? ob[i]->va : (uint64_t)ob[i]->gtt * 4096u;
-            if (uex[i].offset != at) uex[i].offset = at;
+            if (ex[i].offset != at)                                      /* (sent already: not an error) */
+                app_user_write(eb->buffers_ptr + (uint64_t)i * sizeof(*ex) + __builtin_offsetof(struct drm_i915_gem_exec_object2, offset), &at, sizeof(at));
         }
+    for (uint32_t i = 0; i < n; i++) if (ob[i]) ob[i]->pins--;
+    kfree(fe);
     kfree(ex);
     kfree(ob);
     return rc;
@@ -485,10 +523,60 @@ static int getparam(int32_t param, int* v) {
 static int copy_str(uint64_t len, uint64_t ptr, const char* s) {
     uint64_t n = strlen(s);
     if (len && ptr) {
-        if (!u_ok(ptr, len)) return -E_FAULT;
-        memcpy((void*)(uintptr_t)ptr, s, n < len ? n : len);
+        if (!app_user_write(ptr, s, n < len ? n : len)) return -E_FAULT;
     }
     return (int)n;
+}
+
+static int sync_wait(int owner, struct drm_syncobj_wait* w) {
+    if (!w->count_handles || w->count_handles > 4096) return -E_FAULT;
+    int rc = 0;
+    uint32_t* hs = (uint32_t*)u_array(w->handles, (uint64_t)w->count_handles * 4, &rc);
+    if (!hs) return rc;
+    int all = (w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
+    for (;;) {
+        int ready_n = 0, first = -1, unsubmitted = 0;
+        uint32_t busy = 0;
+        for (uint32_t k = 0; k < w->count_handles; k++) {
+            sync_t* y = sync_get(owner, hs[k]);
+            if (!y) { rc = -E_INVAL; goto out; }              /* (or destroyed meanwhile) */
+            int ok = y->signaled || (y->seqno && i915_done(y->seqno));
+            if (!y->signaled && !y->seqno) unsubmitted = 1;
+            if (ok) { ready_n++; if (first < 0) first = (int)k; }
+            else if (y->seqno && !busy) busy = y->seqno;
+        }
+        if (all ? ready_n == (int)w->count_handles : ready_n > 0) { w->first_signaled = first < 0 ? 0 : (uint32_t)first; break; }
+        if (unsubmitted && !(w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) && (all || ready_n == 0)) { rc = -E_INVAL; break; }
+        if (w->timeout_nsec <= (int64_t)timer_ms() * 1000000) { rc = -E_TIME; break; }
+        unlock();
+        if (busy) i915_wait(busy, 1);                         /* (the hang check runs in the wait) */
+        task_sleep_ms(1);
+        lock();
+    }
+out:
+    kfree(hs);
+    return rc;
+}
+
+/* PREAD, PWRITE: a part of a buffer copied out to the app, or in from it */
+static int rw(int owner, const struct drm_i915_gem_pread* p, int write) {
+    obj_t* o = lookup(owner, p->handle);
+    if (!o) return -E_NOENT;
+    if (p->offset > (uint64_t)o->pages * 4096u || p->size > (uint64_t)o->pages * 4096u - p->offset) return -E_INVAL;
+    o->pins++;
+    int r = obj_wait(o, write, -1);
+    for (uint64_t done = 0; !r && done < p->size; ) {
+        uint64_t at = p->offset + done;
+        uint32_t in = (uint32_t)(at & 4095), chunk = 4096 - in;
+        if (chunk > p->size - done) chunk = (uint32_t)(p->size - done);
+        uint8_t* k = (uint8_t*)(uintptr_t)o->phys[at >> 12] + in;
+        if (!i915_llc()) clflush(k, chunk);
+        if (!(write ? app_user_read(k, p->data_ptr + done, chunk) : app_user_write(p->data_ptr + done, k, chunk))) r = -E_FAULT;
+        if (!i915_llc() && write) clflush(k, chunk);
+        done += chunk;
+    }
+    o->pins--;
+    return r;
 }
 
 static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
@@ -505,9 +593,7 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
     }
     case DRM_NR_GEM_CLOSE: {
         obj_t* o = lookup(owner, ((struct drm_gem_close*)arg)->handle);
-        if (!o) return -E_NOENT;
-        obj_close(o, us);
-        return 0;
+        return o ? obj_close(o, us) : -E_NOENT;
     }
     case DRM_NR_GET_CAP: {
         struct drm_get_cap* c = (struct drm_get_cap*)arg;
@@ -526,49 +612,27 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
         return -E_NOMEM;
     }
     case DRM_NR_SYNCOBJ_DESTROY: {
-        uint32_t h = ((struct drm_syncobj_destroy*)arg)->handle;
-        if (!h || h > SYNC_MAX || g_sync[h - 1].owner != owner) return -E_INVAL;
-        memset(&g_sync[h - 1], 0, sizeof(sync_t));
+        sync_t* y = sync_get(owner, ((struct drm_syncobj_destroy*)arg)->handle);
+        if (!y) return -E_INVAL;
+        memset(y, 0, sizeof(*y));
         return 0;
     }
     case DRM_NR_SYNCOBJ_RESET: case DRM_NR_SYNCOBJ_SIGNAL: {
         struct drm_syncobj_array* a = (struct drm_syncobj_array*)arg;
-        if (a->count_handles > 4096 || !u_ok(a->handles, (uint64_t)a->count_handles * 4)) return -E_FAULT;
-        const uint32_t* hs = (const uint32_t*)(uintptr_t)a->handles;
-        for (uint32_t k = 0; k < a->count_handles; k++) {
-            uint32_t h = hs[k];
-            if (!h || h > SYNC_MAX || g_sync[h - 1].owner != owner) return -E_INVAL;
-            g_sync[h - 1].seqno = 0;
-            g_sync[h - 1].signaled = nr == DRM_NR_SYNCOBJ_SIGNAL;
+        if (a->count_handles > 4096) return -E_FAULT;
+        if (!a->count_handles) return 0;
+        int rc = 0;
+        uint32_t* hs = (uint32_t*)u_array(a->handles, (uint64_t)a->count_handles * 4, &rc);
+        for (uint32_t k = 0; hs && !rc && k < a->count_handles; k++) {
+            sync_t* y = sync_get(owner, hs[k]);
+            if (!y) { rc = -E_INVAL; break; }
+            y->seqno = 0;
+            y->signaled = nr == DRM_NR_SYNCOBJ_SIGNAL;
         }
-        return 0;
+        kfree(hs);
+        return rc;
     }
-    case DRM_NR_SYNCOBJ_WAIT: {
-        struct drm_syncobj_wait* w = (struct drm_syncobj_wait*)arg;
-        if (!w->count_handles || w->count_handles > 4096 || !u_ok(w->handles, (uint64_t)w->count_handles * 4)) return -E_FAULT;
-        const uint32_t* hs = (const uint32_t*)(uintptr_t)w->handles;
-        for (uint32_t k = 0; k < w->count_handles; k++)
-            if (!hs[k] || hs[k] > SYNC_MAX || g_sync[hs[k] - 1].owner != owner) return -E_INVAL;
-        int all = (w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
-        for (;;) {
-            int ready_n = 0, first = -1, unsubmitted = 0;
-            for (uint32_t k = 0; k < w->count_handles; k++) {
-                sync_t* y = &g_sync[hs[k] - 1];
-                int ok = y->signaled || (y->seqno && i915_done(y->seqno));
-                if (!y->signaled && !y->seqno) unsubmitted = 1;
-                if (ok) { ready_n++; if (first < 0) first = (int)k; }
-            }
-            if (all ? ready_n == (int)w->count_handles : ready_n > 0) { w->first_signaled = first < 0 ? 0 : (uint32_t)first; return 0; }
-            if (unsubmitted && !(w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) && (all || ready_n == 0)) return -E_INVAL;
-            int64_t now = (int64_t)timer_ms() * 1000000;
-            if (w->timeout_nsec <= now) return -E_TIME;
-            for (uint32_t k = 0; k < w->count_handles; k++) {         /* (the hang check runs in the wait) */
-                sync_t* y = &g_sync[hs[k] - 1];
-                if (y->seqno && !i915_done(y->seqno)) { i915_wait(y->seqno, 1); break; }
-            }
-            task_sleep_ms(1);
-        }
-    }
+    case DRM_NR_SYNCOBJ_WAIT: return sync_wait(owner, (struct drm_syncobj_wait*)arg);
     case DRM_NR_GET_MAGIC: case DRM_NR_GEM_FLINK: case DRM_NR_GEM_OPEN:
     case DRM_NR_PRIME_TO_FD: case DRM_NR_PRIME_TO_HANDLE: case DRM_NR_SYNCOBJ_TO_FD: case DRM_NR_SYNCOBJ_FROM_FD:
         return -E_OPNOTSUPP;
@@ -583,9 +647,7 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
         int v;
         int r = getparam(g->param, &v);
         if (r) return r;
-        if (!u_ok(g->value, 4)) return -E_FAULT;
-        *(int*)(uintptr_t)g->value = v;
-        return 0;
+        return app_user_write(g->value, &v, sizeof(v)) ? 0 : -E_FAULT;
     }
     case I915_NR_SETPARAM: return -E_INVAL;
     case I915_NR_GEM_THROTTLE: retire(); return 0;
@@ -598,27 +660,7 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
         c->size = (c->size + 4095) & ~4095ull;
         return 0;
     }
-    case I915_NR_GEM_PREAD: case I915_NR_GEM_PWRITE: {
-        struct drm_i915_gem_pread* p = (struct drm_i915_gem_pread*)arg;
-        obj_t* o = lookup(owner, p->handle);
-        if (!o) return -E_NOENT;
-        if (p->offset > (uint64_t)o->pages * 4096u || p->size > (uint64_t)o->pages * 4096u - p->offset) return -E_INVAL;
-        if (!u_ok(p->data_ptr, p->size)) return -E_FAULT;
-        int r = obj_wait(o, nr == I915_NR_GEM_PWRITE, -1);
-        if (r) return r;
-        uint8_t* u = (uint8_t*)(uintptr_t)p->data_ptr;
-        for (uint64_t done = 0; done < p->size; ) {
-            uint64_t at = p->offset + done;
-            uint32_t in = (uint32_t)(at & 4095), chunk = 4096 - in;
-            if (chunk > p->size - done) chunk = (uint32_t)(p->size - done);
-            uint8_t* k = (uint8_t*)(uintptr_t)o->phys[at >> 12] + in;
-            if (!i915_llc()) clflush(k, chunk);
-            if (nr == I915_NR_GEM_PWRITE) memcpy(k, u + done, chunk); else memcpy(u + done, k, chunk);
-            if (!i915_llc() && nr == I915_NR_GEM_PWRITE) clflush(k, chunk);
-            done += chunk;
-        }
-        return 0;
-    }
+    case I915_NR_GEM_PREAD: case I915_NR_GEM_PWRITE: return rw(owner, (struct drm_i915_gem_pread*)arg, nr == I915_NR_GEM_PWRITE);
     case I915_NR_GEM_MMAP: {
         if (size != sizeof(struct drm_i915_gem_mmap)) return -E_INVAL;
         struct drm_i915_gem_mmap* m = (struct drm_i915_gem_mmap*)arg;
@@ -638,7 +680,7 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
         if (!a) return -E_NOMEM;
         o->map[slot].addr = a;
         o->map[slot].pages = pages;
-        o->map[slot].frame0 = o->phys[first];
+        o->map[slot].first = first;
         m->addr_ptr = a;
         return 0;
     }
@@ -714,8 +756,8 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
         /* its parameters as SETPARAM extensions (iris: recoverable, the address space) */
         uint64_t e = size >= sizeof(*c) && (c->flags & I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS) ? c->extensions : 0;
         for (int k = 0; e && k < 16; k++) {
-            if (!u_ok(e, sizeof(struct drm_i915_gem_context_create_ext_setparam))) { ctx_free(x); return -E_FAULT; }
-            struct drm_i915_gem_context_create_ext_setparam sp = *(struct drm_i915_gem_context_create_ext_setparam*)(uintptr_t)e;
+            struct drm_i915_gem_context_create_ext_setparam sp;
+            if (!app_user_read(&sp, e, sizeof(sp))) { ctx_free(x); return -E_FAULT; }
             int r = sp.base.name != I915_CONTEXT_CREATE_EXT_SETPARAM ? -E_INVAL : ctx_param(owner, x, 1, &sp.param);
             if (r) { ctx_free(x); return r; }
             e = sp.base.next_extension;
@@ -753,10 +795,17 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
     }
     case I915_NR_QUERY: {
         struct drm_i915_query* q = (struct drm_i915_query*)arg;
-        if (q->flags || q->num_items > 64 || !u_ok(q->items_ptr, (uint64_t)q->num_items * sizeof(struct drm_i915_query_item))) return -E_INVAL;
-        struct drm_i915_query_item* it = (struct drm_i915_query_item*)(uintptr_t)q->items_ptr;
+        if (q->flags || q->num_items > 64) return -E_INVAL;
         for (uint32_t k = 0; k < q->num_items; k++) {
-            if (it[k].query_id != DRM_I915_QUERY_TOPOLOGY_INFO || i915_hw()->gen < 8) { it[k].length = -E_INVAL; continue; }
+            struct drm_i915_query_item it;
+            uint64_t at = q->items_ptr + (uint64_t)k * sizeof(it);
+            if (!app_user_read(&it, at, sizeof(it))) return -E_INVAL;
+            int32_t given = it.length, length = -E_INVAL;
+            at += __builtin_offsetof(struct drm_i915_query_item, length);
+            if (it.query_id != DRM_I915_QUERY_TOPOLOGY_INFO || i915_hw()->gen < 8) {
+                if (!app_user_write(at, &length, sizeof(length))) return -E_FAULT;
+                continue;
+            }
             /* the slices, subslices and EUs (from gen 8: iris needs it on gen 11) */
             i915_topology_t t;
             i915_topology(&t);
@@ -770,8 +819,6 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
             h.eu_offset = (uint16_t)(h.subslice_offset + t.max_slices * h.subslice_stride);
             h.eu_stride = (uint16_t)((t.max_eus + 7) / 8);
             uint32_t len = (uint32_t)sizeof(h) + h.eu_offset + (uint32_t)(t.max_slices * t.max_subslices) * h.eu_stride;
-            if (it[k].length == 0) { it[k].length = (int32_t)len; continue; }
-            if ((uint32_t)it[k].length < len || !u_ok(it[k].data_ptr, len)) { it[k].length = -E_INVAL; continue; }
             uint8_t buf[sizeof(h) + 64];
             memset(buf, 0, sizeof(buf));
             memcpy(buf, &h, sizeof(h));
@@ -782,8 +829,9 @@ static int ioctl_i915(int owner, unsigned nr, unsigned size, void* arg, uspace_t
                 for (int ss = 0; ss < t.max_subslices; ss++)
                     d[h.eu_offset + (sl * t.max_subslices + ss) * h.eu_stride] = t.eu_mask[sl][ss];
             }
-            memcpy((void*)(uintptr_t)it[k].data_ptr, buf, len);
-            it[k].length = (int32_t)len;
+            /* (length 0: how long it would be) */
+            if (!given || ((uint32_t)given >= len && len <= sizeof(buf) && app_user_write(it.data_ptr, buf, len))) length = (int32_t)len;
+            if (!app_user_write(at, &length, sizeof(length))) return -E_FAULT;
         }
         return 0;
     }
@@ -806,17 +854,18 @@ int gem_ioctl(int owner, unsigned long req, void* arg) {
         return gem_enabled() ? rad_drm_ioctl(owner, req, arg) : -19;  /* (ENODEV: apps draw on the processor) */
     if (DRM_TYPE(req) != 'd') return -E_NOTTY;
     unsigned nr = DRM_NR(req), size = DRM_SIZE(req);
-    if (size > 256 || (size && !u_ok((uint64_t)(uintptr_t)arg, size))) return -E_FAULT;
-    int r = ready();
-    if (r) return r;
-    /* (the request is copied: the app's other threads may change their copy meanwhile) */
+    /* (the request is copied: the app's other threads may change theirs meanwhile) */
     uint64_t k[32];
     memset(k, 0, sizeof(k));
-    if (size) memcpy(k, arg, size);
+    if (size > sizeof(k) || !app_user_read(k, (uint64_t)(uintptr_t)arg, size)) return -E_FAULT;
     uspace_t* us = app_user_space();
+    lock();
+    int r = ready();
+    if (r) { unlock(); return r; }
     if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_BASE + 0x40) r = ioctl_i915(owner, nr - DRM_COMMAND_BASE, size, k, us);
     else r = ioctl_core(owner, nr, k, us);
-    if (size && ((req >> 30) & 2)) memcpy(arg, k, size);           /* _IOC_READ: the answer back */
+    unlock();
+    if (((req >> 30) & 2) && !app_user_write((uint64_t)(uintptr_t)arg, k, size)) return -E_FAULT;   /* _IOC_READ: the answer back */
     return r;
 }
 
@@ -824,6 +873,7 @@ void gem_release(int owner) {
     rad_drm_release(owner);
     amd_drm_release(owner);
     if (!g_obj) return;
+    lock();
     for (uint32_t i = 0; i < g_nobj; i++)
         if (g_obj[i].owner == owner) {
             memset(g_obj[i].map, 0, sizeof(g_obj[i].map));      /* (its address space is going away) */
@@ -840,6 +890,7 @@ void gem_release(int owner) {
             i915_vm_destroy(g_vms[i].vm);
             g_vms[i].owner = 0;
         }
+    unlock();
 }
 
 void gem_stats(char* buf, int cap) {

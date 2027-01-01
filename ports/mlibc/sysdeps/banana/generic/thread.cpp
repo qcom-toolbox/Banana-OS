@@ -46,7 +46,8 @@ unsigned long long hold_signals() {
 	return old;
 }
 
-int thread_main(void *p) {
+// (the stack's canary is in the Tcb: no function may use it before TcbSet)
+[[gnu::no_stack_protector]] int thread_main(void *p) {
 	auto w = static_cast<StartWords *>(p);  // (a copy: Clone)
 	auto fn = reinterpret_cast<void *(*)(void *)>(w->entry);
 	auto tcb = static_cast<Tcb *>(w->tcb);
@@ -75,7 +76,7 @@ struct RawStart {
 	unsigned long long mask;
 };
 
-int raw_main(void *p) {
+[[gnu::no_stack_protector]] int raw_main(void *p) {
 	RawStart r = *static_cast<RawStart *>(p);
 	r.tcb->tid = mlibc::sysdep<GetTid>();
 	if (mlibc::sysdep<TcbSet>(r.tcb))

@@ -27,14 +27,15 @@ extern int pthread_mutex_unlock(void*);
 static uint64_t g_mx[8];                    /* (a pthread_mutex_t: 40 bytes on x86_64) */
 
 static uspace_t* fake_us = (uspace_t*)(uintptr_t)0x1000;
-int app_user_ok(const void* p, uint64_t n) { (void)n; return p != NULL; }
+int app_user_read(void* k, uint64_t from, uint64_t n) { if (!n) return 1; if (!from) return 0; memcpy(k, (const void*)(uintptr_t)from, n); return 1; }
+int app_user_write(uint64_t to, const void* k, uint64_t n) { if (!n) return 1; if (!to) return 0; memcpy((void*)(uintptr_t)to, k, n); return 1; }
 uspace_t* app_user_space(void) { return fake_us; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, int wc) {
     (void)us; (void)prot; (void)wc;
     for (uint32_t i = 1; i < n; i++) if (f[i] != f[0] + i * 4096ull) { printf("preload: a buffer's pages are not contiguous\n"); return 0; }
     return (uintptr_t)f[0];
 }
-int uvm_unmap_frames(uspace_t* us, uintptr_t a, uint32_t n, uint64_t f0) { (void)us; (void)n; return a == f0 ? 0 : -1; }
+int uvm_forget_frames(uspace_t* us, uintptr_t a, const uint64_t* f, uint32_t n) { (void)us; (void)n; return a == f[0] ? 0 : -1; }
 
 /* ── the device ────────────────────────────────────────────────────── */
 static int g_ready;

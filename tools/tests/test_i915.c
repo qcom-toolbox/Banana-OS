@@ -17,7 +17,16 @@
 
 /* ── the app side ──────────────────────────────────────────────────── */
 static uspace_t* fake_us = (uspace_t*)(uintptr_t)0x1000;
-int app_user_ok(const void* p, uint64_t n) { (void)n; return p != NULL; }
+/* "another thread of the app's", between two reads of its memory and while a request waits for the GPU */
+static void (*meanwhile)(uint64_t just_read);
+int app_user_read(void* k, uint64_t from, uint64_t n) {
+    if (!n) return 1;
+    if (!from) return 0;
+    memcpy(k, (const void*)(uintptr_t)from, n);
+    if (meanwhile) meanwhile(from);
+    return 1;
+}
+int app_user_write(uint64_t to, const void* k, uint64_t n) { if (!n) return 1; if (!to) return 0; memcpy((void*)(uintptr_t)to, k, n); return 1; }
 uspace_t* app_user_space(void) { return fake_us; }
 static int maps_live;
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, int wc) {
@@ -26,7 +35,7 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, 
     maps_live++;
     return (uintptr_t)f[0];
 }
-int uvm_unmap_frames(uspace_t* us, uintptr_t a, uint32_t n, uint64_t f0) { (void)us; (void)n; if (a != f0) return -1; maps_live--; return 0; }
+int uvm_forget_frames(uspace_t* us, uintptr_t a, const uint64_t* f, uint32_t n) { (void)us; (void)n; if (a != f[0]) return -1; maps_live--; return 0; }
 
 #define IOC(dir, nr, size) ((unsigned long)(dir) << 30 | (unsigned long)(size) << 16 | 'd' << 8 | (nr))
 #define W 1
@@ -73,6 +82,38 @@ static int pc_write(uint32_t* b, int k, uint32_t v, int* rel) {
         *rel = k; b[k++] = 0xDEAD0000u; b[k++] = v;
     }
     return k;
+}
+
+/* what the other thread does: a value the kernel just read and checked made
+ * a wild one, a buffer closed (and the closed ones swept up) */
+static uint64_t spoil_at;
+static void* spoil;
+static uint32_t spoil_n, spoiled;
+static void do_spoil(uint64_t from) { if (from == spoil_at) { memset(spoil, 0x7F, spoil_n); spoiled++; } }
+#define SPOIL(at, what) do { spoil_at = (uint64_t)(uintptr_t)(at); spoil = &(what); spoil_n = sizeof(what); spoiled = 0; meanwhile = do_spoil; } while (0)
+static int closer_app, closer_rc;
+static uint32_t closer_h, closer_pages;
+static void do_close(void) {
+    hung = 0;                                                             /* (the GPU, slow until now, goes on) */
+    if (closer_h) {
+        struct drm_gem_close c = { closer_h, 0 };
+        closer_h = 0;
+        closer_rc = io(closer_app, W, DRM_NR_GEM_CLOSE, &c, sizeof c);
+    }
+    io(closer_app, 0, I915(I915_NR_GEM_THROTTLE), NULL, 0);
+    if (pages_out < closer_pages) closer_pages = pages_out;
+}
+
+/* ... more work sent for the buffer this one waits for, the moment it was done */
+static struct drm_i915_gem_execbuffer2* more_eb;
+static int more_step, more_rc;
+static void do_more(void) {
+    asleep = NULL;
+    if (more_step++ == 0) {
+        hung = 0; task_sleep_ms(1); task_sleep_ms(1);
+        hung = 1; more_rc = io(closer_app, W, I915(I915_NR_GEM_EXECBUFFER2), more_eb, sizeof *more_eb);
+    } else hung = 0;
+    asleep = do_more;
 }
 
 static void one(int g, int is_hsw, uint16_t devid) {
@@ -201,6 +242,11 @@ static void one(int g, int is_hsw, uint16_t devid) {
         struct drm_i915_query_topology_info* ti = (struct drm_i915_query_topology_info*)topo;
         check("QUERY topology", io(A, WR, I915(I915_NR_QUERY), &q, sizeof q) == 0 && qi.length > 16 && topo[16] == 1 &&
               topo[16 + ti->subslice_offset] == (g == 9 ? 0x7 : g == 8 ? 0x7 : 0xFF) && topo[16 + ti->eu_offset] == (g == 11 ? 0xF0 : 0xFF));
+        memset(topo, 0, sizeof topo);
+        SPOIL(&qi, qi.data_ptr);
+        check("QUERY: the address changed after it was read: the one read is used", io(A, WR, I915(I915_NR_QUERY), &q, sizeof q) == 0 &&
+              spoiled == 1 && qi.length > 16 && topo[16] == 1);
+        meanwhile = NULL;
         struct drm_i915_gem_context_param vp = { 0, 0, I915_CONTEXT_PARAM_VM, 0 };
         check("CONTEXT_GETPARAM vm (the app's address space)", io(A, WR, I915(I915_NR_CONTEXT_GETPARAM), &vp, sizeof vp) == 0 && vp.value);
         /* a context made with extensions: recoverable off, that address space */
@@ -312,6 +358,56 @@ static void one(int g, int is_hsw, uint16_t devid) {
     for (int i = 0; i < 3000 && !r; i++) { r = io(A, W, I915(I915_NR_GEM_EXECBUFFER2), &eb, sizeof eb); t++; }
     check("3000 submissions", r == 0 && gem_wait(A, ht, -1) == 0);
     check("the model ran every batch", g_ran == 3003 + (g >= 6 ? 7 : 0) + (g >= 8 ? 2 : 0));
+
+    /* another thread of the app's at work while a request runs */
+    struct drm_syncobj_create sx = { 0, 0 };
+    io(A, WR, DRM_NR_SYNCOBJ_CREATE, &sx, sizeof sx);
+    uint32_t hx = sx.handle, hx2 = sx.handle;
+    fe.handle = hx;
+    SPOIL(&fe, fe.handle);
+    check("EXECBUFFER2: a fence changed after it was read", io(A, W, I915(I915_NR_GEM_EXECBUFFER2), &eb, sizeof eb) == 0 && spoiled == 1);
+    fe.handle = sc.handle;
+    struct drm_syncobj_wait sy = { (uint64_t)(uintptr_t)&hx2, (int64_t)(now_ms + 1000) * 1000000, 1, 0, 0, 0 };
+    SPOIL(&hx2, hx2);
+    check("... the one read is signalled (and the waits read theirs once)", io(A, WR, DRM_NR_SYNCOBJ_WAIT, &sy, sizeof sy) == 0 && spoiled == 1);
+    hx2 = hx;
+    struct drm_syncobj_array sa = { (uint64_t)(uintptr_t)&hx2, 1, 0 };
+    spoiled = 0;
+    check("SYNCOBJ_RESET: the same", io(A, W, DRM_NR_SYNCOBJ_RESET, &sa, sizeof sa) == 0 && spoiled == 1);
+    meanwhile = NULL;
+    uint32_t hz = create(A, 4096);
+    uint32_t* zm = map(A, hz, 4096);
+    zm[0] = 0x0Au << 23; zm[1] = 0;
+    struct drm_i915_gem_relocation_entry rz = { ht, 0, 64, 0, 2, 2 };     /* (past the batch's end: only to be written) */
+    struct drm_i915_gem_exec_object2 xz[2];
+    memset(xz, 0, sizeof xz);
+    xz[0].handle = ht;
+    xz[1].handle = hz; xz[1].relocation_count = 1; xz[1].relocs_ptr = (uint64_t)(uintptr_t)&rz;
+    struct drm_i915_gem_execbuffer2 ez;
+    memset(&ez, 0, sizeof ez);
+    ez.buffers_ptr = (uint64_t)(uintptr_t)xz; ez.buffer_count = 2; ez.batch_len = 8; ez.flags = I915_EXEC_RENDER;
+    uint32_t word = 0x600D600Du;
+    struct drm_i915_gem_pread pw = { hz, 0, 128, 4, (uint64_t)(uintptr_t)&word };
+    closer_app = A;
+    hung = 1;
+    io(A, W, I915(I915_NR_GEM_EXECBUFFER2), &ez, sizeof ez);
+    more_eb = &ez; more_step = 0; more_rc = -1;
+    asleep = do_more;
+    check("GEM_PWRITE: waits for what was sent while it waited, too", io(A, W, I915(I915_NR_GEM_PWRITE), &pw, sizeof pw) == 0 &&
+          more_rc == 0 && more_step >= 2 && gem_wait(A, hz, 0) == 0 && zm[32] == word);
+    asleep = NULL;
+    hung = 1;
+    check("EXECBUFFER2 of a buffer about to be closed", io(A, W, I915(I915_NR_GEM_EXECBUFFER2), &ez, sizeof ez) == 0);
+    rz.presumed_offset = ~0ull;                                           /* (wrong: its buffer is written again, once idle) */
+    uint32_t zpages = closer_pages = pages_out;
+    closer_app = A; closer_h = hz; closer_rc = -1;
+    asleep = do_close;
+    check("... closed while the next submission waits for it", io(A, W, I915(I915_NR_GEM_EXECBUFFER2), &ez, sizeof ez) == 0 && closer_rc == 0 && !closer_h);
+    asleep = NULL;
+    check("... its memory was kept until then", closer_pages == zpages && zm[16] == (uint32_t)xz[0].offset);
+    task_sleep_ms(5);
+    io(A, 0, I915(I915_NR_GEM_THROTTLE), NULL, 0);
+    check("... and freed once it was done", pages_out == zpages - 1 && gem_wait(A, hz, 0) == -2);
 
     /* a big buffer away from the 64 KiB-aligned place: alignment asked for */
     struct drm_i915_gem_exec_object2 ex2[2];

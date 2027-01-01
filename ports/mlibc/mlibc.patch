@@ -88,10 +88,25 @@ index 0210d42..cb78c08 100644
  
  #define sa_handler __sa_handler.sa_handler
 diff --git a/meson.build b/meson.build
-index 8e981a3..b183f68 100644
+index 8e981a3..3f793e4 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -320,6 +320,21 @@ elif host_machine.system() == 'ethereal'
+@@ -124,6 +124,14 @@ if not headers_only
+ 
+ 	mlibc_c_args = ['-Wno-unused-function', '-D__MLIBC_BUILDING_MLIBC', '-fno-builtin', '-ffreestanding']
+ 	mlibc_link_args = ['-nostdlib']
++	# Banana OS: the tables of addresses are only read once the program is bound,
++	# and libc.so's functions with arrays check their stacks (ld.so's and the
++	# static library's run before there is a canary)
++	own_stack_args = []
++	if host_machine.system() == 'banana'
++		mlibc_link_args += ['-Wl,-z,relro,-z,now']
++		own_stack_args += ['-fstack-protector-strong', '-fstack-clash-protection']
++	endif
+ 	add_project_arguments('-Werror=misleading-indentation', language: ['c', 'cpp'])
+ 	add_project_arguments('-fno-rtti', '-fno-exceptions', language: 'cpp')
+ 
+@@ -320,6 +328,21 @@ elif host_machine.system() == 'ethereal'
  	internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
  	internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', true)
  	subdir('sysdeps/ethereal')
@@ -113,7 +128,7 @@ index 8e981a3..b183f68 100644
  # ANCHOR: demo-sysdeps
  elif host_machine.system() == 'demo'
  	subdir('sysdeps/demo')
-@@ -666,7 +681,7 @@ if not headers_only
+@@ -666,7 +689,7 @@ if not headers_only
  		ld_shared_lib = shared_library(ld_library_name, rtld_sources + rtld_dso_sources,
  			name_prefix: '',
  			cpp_args: mlibc_c_args + ld_cpp_args,
@@ -122,7 +137,15 @@ index 8e981a3..b183f68 100644
  			include_directories: rtld_include_dirs,
  			dependencies: rtld_deps + rtlib_deps,
  			install: true
-@@ -680,8 +695,12 @@ if not headers_only
+@@ -674,14 +697,18 @@ if not headers_only
+ 		hide_everything_ld = (meson.current_source_dir()
+ 				      / 'scripts/hide-everything.ld')
+ 		libc_shared = shared_library('c', libc_all_sources,
+-			c_args: [mlibc_c_args],
+-			cpp_args: [libc_cpp_args],
++			c_args: [mlibc_c_args, own_stack_args],
++			cpp_args: [libc_cpp_args, own_stack_args],
+ 			include_directories: libc_include_dirs,
  			dependencies: libc_deps + rtlib_deps,
  			link_with: [ld_shared_lib],
  			link_whole: libc_sublibs,
@@ -3821,6 +3844,18 @@ index 14aa38e..cc36a1b 100644
  #define ADJ_OFFSET 0x0001
  #define ADJ_FREQUENCY 0x0002
  #define ADJ_MAXERROR 0x0004
+diff --git a/options/internal/gcc/stack_protector.cpp b/options/internal/gcc/stack_protector.cpp
+index e5e50f0..0903958 100644
+--- a/options/internal/gcc/stack_protector.cpp
++++ b/options/internal/gcc/stack_protector.cpp
+@@ -10,6 +10,7 @@ namespace mlibc {
+ void initStackGuard(void *entropy) {
+ 	if(entropy != nullptr) {
+ 		memcpy(&__stack_chk_guard, entropy, sizeof(__stack_chk_guard));
++		__stack_chk_guard &= ~uintptr_t{0xFF}; // (a string that is too long ends before it)
+ 	} else {
+ 		// If no entropy is available, set it to the terminator canary
+ 		__stack_chk_guard = 0;
 diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
 index f5e4d53..fab0448 100644
 --- a/options/internal/generic/allocator.cpp
@@ -14610,7 +14645,7 @@ index 030ad54..177e6a0 100644
  /* Wide characters. */
  typedef wint_t tre_cint_t;
 diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee..5013b57 100644
+index cf503ee..bab6cff 100644
 --- a/options/rtld/generic/linker.cpp
 +++ b/options/rtld/generic/linker.cpp
 @@ -56,7 +56,10 @@ extern mlibc::RtldConfig rtldConfig;
@@ -14677,7 +14712,18 @@ index cf503ee..5013b57 100644
  	// segments are already mapped, so we just have to find the dynamic section
  	for(size_t i = 0; i < phdr_count; i++) {
  		auto phdr = (elf_phdr *)((uintptr_t)phdr_pointer + i * phdr_entry_size);
-@@ -661,6 +689,7 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+@@ -561,6 +589,10 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 		case PT_DYNAMIC:
+ 			dynamic_offset = phdr->p_vaddr;
+ 			break;
++		case PT_GNU_RELRO:
++			object->relroAddress = phdr->p_vaddr;
++			object->relroSize = phdr->p_memsz;
++			break;
+ 		case PT_TLS: {
+ 			object->tlsSegmentSize = phdr->p_memsz;
+ 			object->tlsAlignment = phdr->p_align;
+@@ -661,6 +693,7 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
  	}
  
  	object->baseAddress = reinterpret_cast<uintptr_t>(mappedAddr);
@@ -14685,7 +14731,23 @@ index cf503ee..5013b57 100644
  #else
  	object->baseAddress = libraryBase;
  	libraryBase += (highest_address + (hugeSize - 1)) & ~(hugeSize - 1);
-@@ -844,7 +873,8 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+@@ -752,12 +785,14 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 			object->tlsImagePtr = (void *)(object->baseAddress + phdr->p_vaddr);
+ 		}else if(phdr->p_type == PT_DYNAMIC) {
+ 			object->dynamic = (elf_dyn *)(object->baseAddress + phdr->p_vaddr);
++		}else if(phdr->p_type == PT_GNU_RELRO) {
++			object->relroAddress = phdr->p_vaddr;
++			object->relroSize = phdr->p_memsz;
+ 		}else if(phdr->p_type == PT_INTERP
+ 				|| phdr->p_type == PT_PHDR
+ 				|| phdr->p_type == PT_NOTE
+ 				|| phdr->p_type == PT_RISCV_ATTRIBUTES
+ 				|| phdr->p_type == PT_GNU_EH_FRAME
+-				|| phdr->p_type == PT_GNU_RELRO
+ 				|| phdr->p_type == PT_GNU_STACK
+ 				|| phdr->p_type == PT_GNU_PROPERTY) {
+ 			// ignore the phdr
+@@ -844,7 +879,8 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
  			if(dynamic->d_un.d_val & DF_BIND_NOW)
  				object->eagerBinding = true;
  
@@ -14695,7 +14757,7 @@ index cf503ee..5013b57 100644
  #ifdef __riscv
  			// Work around https://sourceware.org/bugzilla/show_bug.cgi?id=24673.
  			ignored |= DF_TEXTREL;
-@@ -863,7 +893,7 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+@@ -863,7 +899,7 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
  			// The DF_1_PIE flag is informational only. It is used by e.g file(1).
  			// The DF_1_NODELETE flag has a similar effect to RTLD_NODELETE, both of which we
  			// ignore because we don't implement dlclose().
@@ -14704,7 +14766,7 @@ index cf503ee..5013b57 100644
  				mlibc::infoLogger() << "\e[31mrtld: DT_FLAGS_1(" << frg::hex_fmt{dynamic->d_un.d_val}
  						<< ") is not implemented correctly!\e[39m"
  						<< frg::endlog;
-@@ -1024,6 +1054,16 @@ void ObjectRepository::_parseVerdef(SharedObject *object) {
+@@ -1024,6 +1060,16 @@ void ObjectRepository::_parseVerdef(SharedObject *object) {
  	}
  }
  
@@ -14721,7 +14783,7 @@ index cf503ee..5013b57 100644
  void ObjectRepository::_parseVerneed(SharedObject *object) {
  	if(!object->versionRequirementTableOffset) {
  		if(rtldConfig.debugVerbose)
-@@ -1053,6 +1093,19 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1053,6 +1099,19 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				object->baseAddress
  				+ object->stringTableOffset + need.vn_file);
  
@@ -14741,7 +14803,7 @@ index cf503ee..5013b57 100644
  		// Figure out the target object from file
  		SharedObject *target = nullptr;
  		for(auto dep : object->dependencies) {
-@@ -1065,12 +1118,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1065,12 +1124,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				break;
  			}
  		}
@@ -14758,7 +14820,7 @@ index cf503ee..5013b57 100644
  
  		if(rtldConfig.debugVerbose)
  			mlibc::infoLogger()
-@@ -1109,12 +1160,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+@@ -1109,12 +1166,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
  				}
  			}
  
@@ -14775,7 +14837,7 @@ index cf503ee..5013b57 100644
  
  			bool isDefault = !(aux.vna_other & 0x8000);
  			// Bit 15 indicates whether the static linker should ignore this version.
-@@ -1160,10 +1209,17 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+@@ -1160,10 +1215,17 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
  		const char *library_str = (const char *)(object->baseAddress
  				+ object->stringTableOffset + dynamic->d_un.d_val);
  
@@ -14795,7 +14857,7 @@ index cf503ee..5013b57 100644
  
  		auto library = libraryResult.value();
  		object->dependencies.push(library);
-@@ -1174,6 +1230,100 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+@@ -1174,6 +1236,100 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
  	}
  }
  
@@ -14896,7 +14958,7 @@ index cf503ee..5013b57 100644
  void ObjectRepository::_addLoadedObject(SharedObject *object) {
  	_nameMap.insert(object->name, object);
  	loadedObjects.push_back(object);
-@@ -1342,6 +1492,13 @@ void processLateRelocations(SharedObject *object) {
+@@ -1342,6 +1498,13 @@ void processLateRelocations(SharedObject *object) {
  	}
  }
  
@@ -14910,7 +14972,7 @@ index cf503ee..5013b57 100644
  void doInitialize(SharedObject *object) {
  	__ensure(object->wasLinked);
  	__ensure(!object->wasInitialized);
-@@ -1352,13 +1509,13 @@ void doInitialize(SharedObject *object) {
+@@ -1352,13 +1515,13 @@ void doInitialize(SharedObject *object) {
  	if(rtldConfig.debugVerbose)
  		mlibc::infoLogger() << "rtld: Running DT_INIT function" << frg::endlog;
  	if(object->initPtr != nullptr)
@@ -14926,7 +14988,7 @@ index cf503ee..5013b57 100644
  
  	if(rtldConfig.debugVerbose)
  		mlibc::infoLogger() << "rtld: Object initialization complete" << frg::endlog;
-@@ -1467,6 +1624,7 @@ Tcb *allocateTcb() {
+@@ -1467,6 +1630,7 @@ Tcb *allocateTcb() {
  
  	Tcb *tcb_ptr = new ((char *)tcbAddress) Tcb;
  	tcb_ptr->selfPointer = tcb_ptr;
@@ -14934,7 +14996,7 @@ index cf503ee..5013b57 100644
  
  	tcb_ptr->stackCanary = __stack_chk_guard;
  	tcb_ptr->cancelBits = tcbCancelEnableBit;
-@@ -1500,6 +1658,26 @@ Tcb *allocateTcb() {
+@@ -1500,6 +1664,26 @@ Tcb *allocateTcb() {
  	return tcb_ptr;
  }
  
@@ -14961,7 +15023,7 @@ index cf503ee..5013b57 100644
  void *accessDtv(SharedObject *object) {
  	Tcb *tcb_ptr = mlibc::get_current_tcb();
  	size_t size = __atomic_load_n(&tcb_ptr->dtvSize, __ATOMIC_ACQUIRE);
-@@ -1628,6 +1806,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
+@@ -1628,6 +1812,10 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
  		return *version == candVersion;
  	};
  
@@ -14972,7 +15034,32 @@ index cf503ee..5013b57 100644
  	if (object->hashStyle == HashStyle::systemV) {
  		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
  		Elf64_Word num_buckets = hash_table[0];
-@@ -2060,7 +2242,7 @@ void Loader::initObjects(ObjectRepository *repository) {
+@@ -1807,6 +1995,14 @@ void Loader::_buildLinkBfs(SharedObject *root) {
+ 	}
+ }
+ 
++void protectRelro(uintptr_t address, size_t size) {
++	// (whole pages: the linker pads the end, and nothing of the segment is before it)
++	uintptr_t start = address & ~(mlibc::page_size - 1);
++	uintptr_t end = (address + size) & ~(mlibc::page_size - 1);
++	if(size && end > start && mlibc::sysdep_or_panic<VmProtect>(reinterpret_cast<void *>(start), end - start, PROT_READ))
++		mlibc::infoLogger() << "rtld: RELRO was not applied" << frg::endlog;
++}
++
+ void Loader::linkObjects(SharedObject *root) {
+ 	_buildLinkBfs(root);
+ 	auto previousTlsMapSize = _buildTlsMaps();
+@@ -1877,6 +2073,9 @@ void Loader::linkObjects(SharedObject *root) {
+ #endif
+ 
+ 	for(auto object : _linkBfs) {
++		// Banana OS: the tables of addresses, all bound by now, are only read from here on
++		if(!object->wasLinked)
++			protectRelro(object->baseAddress + object->relroAddress, object->relroSize);
+ 		object->wasLinked = true;
+ 
+ 		if(object->inLinkMap)
+@@ -2060,7 +2259,7 @@ void Loader::initObjects(ObjectRepository *repository) {
  		__ensure(!_mainExecutable->wasInitialized);
  		__ensure((_mainExecutable->preInitArraySize % sizeof(InitFuncPtr)) == 0);
  		for(size_t i = 0; i < _mainExecutable->preInitArraySize / sizeof(InitFuncPtr); i++)
@@ -14982,7 +15069,7 @@ index cf503ee..5013b57 100644
  
  	// Convert the breadth-first representation to a depth-first post-order representation,
 diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
-index efa006e..43bb227 100644
+index efa006e..fc25d40 100644
 --- a/options/rtld/generic/linker.hpp
 +++ b/options/rtld/generic/linker.hpp
 @@ -33,7 +33,8 @@ enum class LinkerError {
@@ -15030,7 +15117,18 @@ index efa006e..43bb227 100644
  
  	void _addLoadedObject(SharedObject *object);
  
-@@ -179,6 +194,7 @@ struct SharedObject {
+@@ -166,6 +181,10 @@ struct SharedObject {
+ 	frg::string<MemoryAllocator> interpreterPath;
+ 	const char *soName;
+ 
++	// Banana OS: PT_GNU_RELRO, what only the relocations write (a link address)
++	uintptr_t relroAddress = 0;
++	size_t relroSize = 0;
++
+ 	dev_t fileDev = 0;
+ 	ino_t fileIno = 0;
+ 	bool hasFileId = false;
+@@ -179,6 +198,7 @@ struct SharedObject {
  
  	// base address this shared object was loaded to
  	uintptr_t baseAddress;
@@ -15038,7 +15136,15 @@ index efa006e..43bb227 100644
  
  	Scope *localScope;
  
-@@ -362,6 +378,7 @@ extern frg::manual_box<FutexLock> runtimeTlsMapLock;
+@@ -337,6 +357,7 @@ private:
+ };
+ 
+ void processCopyRelocations(SharedObject *object);
++void protectRelro(uintptr_t address, size_t size);      // (Banana OS)
+ 
+ // --------------------------------------------------------
+ // RuntimeTlsMap
+@@ -362,6 +383,7 @@ extern frg::manual_box<FutexLock> runtimeTlsMapLock;
  extern frg::manual_box<RuntimeTlsMap> runtimeTlsMap;
  
  Tcb *allocateTcb();
@@ -15047,7 +15153,7 @@ index efa006e..43bb227 100644
  void *accessDtv(SharedObject *object);
  // Tries to access the DTV, if not allocated, or object doesn't have
 diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
-index 106916a..546906d 100644
+index 106916a..50724df 100644
 --- a/options/rtld/generic/main.cpp
 +++ b/options/rtld/generic/main.cpp
 @@ -234,6 +234,10 @@ extern "C" [[ gnu::visibility("default") ]] void *__rtld_allocateTcb() {
@@ -15061,7 +15167,21 @@ index 106916a..546906d 100644
  extern "C" {
  	[[ gnu::visibility("hidden") ]] void dl_debug_state() {
  		// This function is used to signal changes in the debugging link map,
-@@ -763,7 +767,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -666,6 +670,13 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 	Loader linker{globalScope.get(), executableSO, true, 1};
+ 	linker.linkObjects(executableSO);
+ 
++#ifndef MLIBC_STATIC_BUILD
++	// (ld.so relocated itself at the start)
++	for(size_t i = 0; i < ldso->phdrCount; i++)
++		if(ldso_phdr[i].p_type == PT_GNU_RELRO)
++			protectRelro(ldso_base + ldso_phdr[i].p_vaddr, ldso_phdr[i].p_memsz);
++#endif
++
+ 	mlibc::initStackGuard(stack_entropy);
+ 
+ 	auto tcb = allocateTcb();
+@@ -763,7 +774,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  			case LinkerError::success:
  				__builtin_unreachable();
  			case LinkerError::notFound:
@@ -15075,7 +15195,7 @@ index 106916a..546906d 100644
  				break;
  			case LinkerError::fileTooShort:
  				lastError = "File too short";
-@@ -785,6 +794,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -785,6 +801,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  		}
  
  		object = objectResult.value();
@@ -15083,7 +15203,7 @@ index 106916a..546906d 100644
  		initialRepository->discoverDependenciesFromLoadedObject(object);
  		for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
  			auto current = initialRepository->dependencyQueue[i];
-@@ -794,6 +804,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+@@ -794,6 +811,12 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
  			}
  		}
  
@@ -15096,7 +15216,7 @@ index 106916a..546906d 100644
  		Loader linker{object->localScope, nullptr, false, rts};
  		linker.linkObjects(object);
  		linker.initObjects(initialRepository.get());
-@@ -1077,6 +1093,36 @@ int __dlapi_close(void *) {
+@@ -1077,6 +1100,36 @@ int __dlapi_close(void *) {
  	return 0;
  }
  

@@ -248,6 +248,48 @@ void paging_nx_init(void) {
     klog("paging: no-execute on: code below %llx, %u MiB of data not runnable\n", code_end, pages * 2u);
 }
 
+/* ── the kernel's own pages ── */
+extern char __kdata_start[];            /* (boot/linker64.ld: the end of its code and constants) */
+
+int paging_writable(uintptr_t addr) {
+    const uint64_t* t = (const uint64_t*)(paging_kernel_cr3() & ADDR_MASK);
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t e = t[(addr >> shift) & 511];
+        if (!(e & P_PRESENT) || !(e & P_WRITE)) return 0;
+        if (shift == 12 || (shift < 39 && (e & P_LARGE))) return 1;
+        t = (const uint64_t*)(uintptr_t)(e & ADDR_MASK);
+    }
+    return 1;
+}
+
+/* A pointer gone wrong, or led astray by a program, changes neither the
+ * kernel's code nor its constants (CR0.WP: ring 0 obeys too), and the data
+ * in the 2 MiB pages they end in does not run either. Big pages stay big
+ * where one is all code or all constants. */
+void paging_kernel_shut(const char* cmdline) {
+    if (strstr(cmdline, "rodata=off")) { klog("paging: the kernel's code can be written (rodata=off)\n"); return; }
+    uintptr_t code = ((uintptr_t)__ktext_end + 4095) & ~(uintptr_t)4095, constants = (uintptr_t)__kdata_start;
+    uintptr_t end = (constants + 0x1FFFFF) & ~(uintptr_t)0x1FFFFF;
+    uint64_t* pml4 = (uint64_t*)(paging_kernel_cr3() & ADDR_MASK);
+    uint64_t* pdpt = (uint64_t*)(uintptr_t)(pml4[0] & ADDR_MASK);
+    for (uintptr_t a = 0x100000; a < end; ) {
+        uint64_t* e2 = &((uint64_t*)(uintptr_t)(pdpt[(a >> 30) & 3] & ADDR_MASK))[(a >> 21) & 511];
+        uintptr_t big = a + 0x200000;
+        if (!(a & 0x1FFFFF) && (*e2 & P_LARGE) && (big <= code || (a >= code && big <= constants))) {
+            *e2 = (*e2 & ~P_WRITE) | (a >= code ? g_nx : 0);
+            a = big;
+            continue;
+        }
+        uint64_t* pte = small_pte(a);
+        if (!pte) { klog("paging: no memory to shut the kernel's code\n"); break; }
+        *pte = (*pte & ~(a < constants ? P_WRITE : 0)) | (a >= code ? g_nx : 0);
+        a += 4096;
+    }
+    kernel_tables_changed();
+    klog("paging: the kernel's code (%u KiB) and constants (%u KiB) are not written\n",
+         (uint32_t)((code - 0x100000) >> 10), (uint32_t)((constants - code) >> 10));
+}
+
 /* ── the programs' memory, out of ring 0's reach (kernel/uaccess.h) ── */
 uint8_t g_smap;
 static uint8_t g_smep;
@@ -339,6 +381,8 @@ int  paging_user_guard(void) { return 0; }
 int  paging_user_page(uintptr_t addr) { (void)addr; return 0; }
 uint64_t paging_nx(void) { return 0; }
 int paging_runnable(uintptr_t addr) { (void)addr; return 1; }
+int paging_writable(uintptr_t addr) { (void)addr; return 1; }
+void paging_kernel_shut(const char* cmdline) { (void)cmdline; }
 
 int paging_guard(uintptr_t addr, uint32_t size, int guard) {
     (void)addr; (void)size; (void)guard;

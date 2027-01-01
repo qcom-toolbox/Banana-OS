@@ -481,7 +481,19 @@ uint32_t kheap_total_bytes(void) { return MODEL_KHEAP; }
 uint64_t hmem_total_bytes(void) { return 0; }
 void* upage_alloc(void) { return kmalloc_aligned(4096, 4096); }
 void upage_free(void* p) { (void)p; }
-int app_user_ok(const void* p, uint64_t n) { (void)n; return p != 0; }
+static void (*g_meanwhile)(uint64_t just_read);     /* ("another thread of the app's", right after each read of its memory) */
+int app_user_read(void* k, uint64_t from, uint64_t n) {
+    if (!n) return 1;
+    if (!from) return 0;
+    memcpy(k, (const void*)(uintptr_t)from, (size_t)n);
+    if (g_meanwhile) g_meanwhile(from);
+    return 1;
+}
+int app_user_write(uint64_t to, const void* k, uint64_t n) { if (!n) return 1; if (!to) return 0; memcpy((void*)(uintptr_t)to, k, (size_t)n); return 1; }
+/* what was just read made a wild value, by "the other thread" */
+static uint32_t* g_spoil;
+static int g_spoiled;
+static void spoil(uint64_t from) { if (from == (uint64_t)(uintptr_t)g_spoil) { *g_spoil = 0x7FFFFFF0u; g_spoiled++; } }
 uspace_t* app_user_space(void) { return (uspace_t*)&g_fake_us[g_app & 1]; }
 static uint32_t g_maps, g_unmaps;
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, int wc) {
@@ -490,9 +502,10 @@ uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* f, uint32_t n, int prot, 
     g_maps++;
     return (uintptr_t)f[0];
 }
-int uvm_unmap_frames(uspace_t* us, uintptr_t a, uint32_t n, uint64_t f0) { (void)us; (void)a; (void)n; (void)f0; g_unmaps++; return 0; }
+int uvm_forget_frames(uspace_t* us, uintptr_t a, const uint64_t* f, uint32_t n) { (void)us; (void)a; (void)n; (void)f; g_unmaps++; return 0; }
 void task_yield(void) {}
-void task_sleep_ms(uint32_t ms) { g_ms += ms; }
+static void (*g_asleep)(void);                     /* ("another thread of the app's", while this one waits) */
+void task_sleep_ms(uint32_t ms) { g_ms += ms; if (g_asleep) g_asleep(); }
 static uint64_t g_tick;                     /* (a counter that moves on each read: busy-wait delays end) */
 uint64_t timer_counter(void) { g_tick += 1000; return (uint64_t)g_ms * 1000000 + g_tick; }
 int mmio_map(uint64_t p, uint64_t n) { (void)p; (void)n; return 1; }
@@ -528,6 +541,17 @@ static int query(int owner, uint32_t what, void* out, uint32_t size, uint32_t a,
     q.read_mmr_reg.dword_offset = a; q.read_mmr_reg.count = b;           /* (the union's first words) */
     if (what == AMDGPU_INFO_READ_MMR_REG) q.read_mmr_reg.instance = 0xFFFF;
     return io(owner, DRM_IOCTL_AMDGPU_INFO, &q);
+}
+/* the other thread gives a buffer's handle to a smaller one while the first waits to map it */
+static uint32_t g_swap_h, g_swap_new;
+static radeon_t* g_swap_card;
+static void swap_bo(void) {
+    g_asleep = NULL;
+    g_alive = 1;                                                              /* (the stalled ring moves on) */
+    rad_wr(g_swap_card, mmCP_RB0_WPTR * 4, g_regs[mmCP_RB0_WPTR]);
+    struct drm_gem_close c = { g_swap_h, 0 };
+    CHECK(io(1, IOC(1, 0x09, struct drm_gem_close), &c) == 0);
+    g_swap_new = bo_new(1, 4096, AMDGPU_GEM_DOMAIN_GTT, 0);
 }
 /* a job: one IB (va, ndw), the buffers it names, optionally its own fence and a syncobj */
 static uint32_t g_sub_ring, g_sub_in;              /* (the next submit's ring and syncobj in) */
@@ -903,6 +927,17 @@ int main(void) {
     CHECK(io(1, DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE, &fth) == 0 && fth.out.handle);
     memset(&sw, 0, sizeof(sw)); sw.handles = (uint64_t)(uintptr_t)&fth.out.handle; sw.count_handles = 1;
     CHECK(io(1, IOC(3, 0xC3, struct drm_syncobj_wait), &sw) == 0);
+    /* a handle, a fence's context changed by another thread once they were read: what was read is used */
+    uint32_t so_h = fth.out.handle;
+    struct drm_syncobj_array sar;
+    memset(&sar, 0, sizeof(sar)); sar.handles = (uint64_t)(uintptr_t)&so_h; sar.count_handles = 1;
+    g_spoil = &so_h; g_spoiled = 0; g_meanwhile = spoil;
+    CHECK(io(1, IOC(3, DRM_NR_SYNCOBJ_SIGNAL, struct drm_syncobj_array), &sar) == 0 && g_spoiled == 1);
+    memset(&wf, 0, sizeof(wf)); wf.in.fences = (uint64_t)(uintptr_t)&fe; wf.in.fence_count = 1; wf.in.wait_all = 1;
+    fe.seq_no = 1; g_spoil = &fe.ctx_id; g_spoiled = 0;
+    CHECK(io(1, DRM_IOCTL_AMDGPU_WAIT_FENCES, &wf) == 0 && wf.out.status == 1 && g_spoiled == 1);
+    g_meanwhile = NULL;
+    fe.ctx_id = c1;
     /* across rings: a compute job naming a buffer the graphics ring has not finished with waits for it */
     g_sub_ring = 0;
     g_alive = 0;                                                              /* (the graphics ring stalls) */
@@ -918,6 +953,17 @@ int main(void) {
     CHECK(pg[9] == 0x6F780001);
     CHECK(submit(1, c1, 0x1000080, n, 0, AMDGPU_HW_IP_COMPUTE, list2, 4, 0, 0, &seq) == 0 && pg[10] == 0xC0DE0002);
     g_sub_ring = 0;
+
+    /* mapped over a place in use: waits for the app's jobs, and the handle is another buffer's after that */
+    g_swap_h = bo_new(1, 65536, AMDGPU_GEM_DOMAIN_GTT, 0);
+    g_swap_card = &r;
+    g_alive = 0;
+    n = write_ib(pib, 0x400024, 0x6F780003);
+    CHECK(submit(1, c1, 0x1000000, n, 0, AMDGPU_HW_IP_GFX, list2, 4, 0, 0, NULL) == 0);
+    g_asleep = swap_bo;
+    CHECK(va(1, g_swap_h, AMDGPU_VA_OP_REPLACE, 0x3000000, 0, 65536, AMDGPU_VM_PAGE_READABLE) == -22 && !g_asleep && g_swap_new == g_swap_h);
+    struct drm_gem_close gc_swap = (struct drm_gem_close){ g_swap_new, 0 };
+    CHECK(io(1, IOC(1, 0x09, struct drm_gem_close), &gc_swap) == 0);
 
     /* a buffer closed: out of the app's space; an app gone: everything back */
     struct drm_gem_close gc = { gtt, 0 };

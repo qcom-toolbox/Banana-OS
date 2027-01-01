@@ -6,6 +6,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
+#include "umem.h"
 #include "upage.h"
 #include "uvm.h"
 
@@ -249,8 +250,8 @@ static int more(int had) {
     return 0;
 }
 
-/* places in g_map for the n of m (1 or 2): 0, or -1 (full, or us has its share) */
-static int map_note(const map_t* m, int n) {
+/* places in g_map for the n of m (1 or 2): 0, or -1 (full, or us has its share: most) */
+static int map_note(const map_t* m, int n, int most) {
     for (;;) {
         int at[2], k = 0, own = 0;
         uintptr_t fl = spin_lock_irq(&g_map_lock);
@@ -259,12 +260,12 @@ static int map_note(const map_t* m, int n) {
             if (!g_map[i].s) { if (k < n) at[k++] = i; }
             else if (g_map[i].us == m->us) own++;
         }
-        for (int i = 0; k == n && own + n <= OWN && i < n; i++) {
+        for (int i = 0; k == n && own + n <= most && i < n; i++) {
             g_map[at[i]] = m[i];
             if (at[i] >= g_top) g_top = at[i] + 1;
         }
         spin_unlock_irq(&g_map_lock, fl);
-        if (own + n > OWN) return -1;
+        if (own + n > most) return -1;
         if (k == n) return 0;
         if (more(had)) return -1;
     }
@@ -311,9 +312,9 @@ static uintptr_t map_it(kshm_t* s, uspace_t* us, uintptr_t at, uint64_t off, uin
             rest->pages = pages - there;
             rest->past = 1;
         }
-        if (a && map_note(m, parts)) {
-            if (there) uvm_unmap_frames(us, a, there, list[0]);
+        if (a && map_note(m, parts, OWN)) {
             if (there != pages) uvm_unmap(us, NULL, rest->addr, (uint64_t)rest->pages * 4096u);
+            if (there && uvm_forget_frames(us, a, list, there)) kshm_ref(s);    /* (they stay there: never given back) */
             a = 0;
         }
         kfree(list);
@@ -404,25 +405,52 @@ static int take(uspace_t* us, uintptr_t lo, uintptr_t hi, map_t* out) {
     }
 }
 
-/* a mapping taken off the list goes: out of us's tables if it is still there (unmap) */
-static void let_go(map_t m, int unmap) {
-    if (unmap && m.past) uvm_unmap(m.us, NULL, m.addr, (uint64_t)m.pages * 4096u);
+/* A mapping's pages, each looked at before it is touched: the program's other
+ * threads may have unmapped some, or mapped something else there, behind the
+ * list's back. Out of us's tables (prot -1), or with new protection. How many
+ * were gone through: fewer than all if that failed */
+#define PART 256
+static uint32_t each_page(const map_t* m, int prot) {
+    uint64_t part[PART];
+    uint32_t k = 0;
+    for (uint32_t n; k < m->pages; k += n) {
+        n = m->pages - k < PART ? m->pages - k : PART;
+        uintptr_t fl = spin_lock_irq(&m->s->lock);          /* (its list moves when it grows) */
+        memcpy(part, m->s->phys + m->first + k, sizeof(uint64_t) * n);
+        spin_unlock_irq(&m->s->lock, fl);
+        uintptr_t at = m->addr + (uintptr_t)k * 4096u;
+        if (prot < 0 ? uvm_forget_frames(m->us, at, part, n) : uvm_protect_frames(m->us, at, part, n, prot)) break;
+    }
+    return k;
+}
+
+/* a mapping taken off the list goes: out of us's tables if it is still there
+ * (unmap). -1: some of it could not be (no room for one more range): that
+ * part is on the list again, its pages are not anybody else's yet */
+static int let_go(map_t m, int unmap) {
+    uint32_t done = m.pages;
+    if (unmap && m.past) { if (uvm_unmap(m.us, NULL, m.addr, (uint64_t)m.pages * 4096u)) done = 0; }
     else if (unmap) {
-        uintptr_t fl = spin_lock_irq(&m.s->lock);
-        uint64_t frame0 = m.s->phys[m.first];
-        spin_unlock_irq(&m.s->lock, fl);
         if (m.s->dirty && m.w) uvm_written_frames(m.us, m.addr, m.pages, m.s->dirty + m.first);
-        uvm_unmap_frames(m.us, m.addr, m.pages, frame0);
+        done = each_page(&m, -1);
+    }
+    if (done < m.pages) {
+        m.addr += (uintptr_t)done * 4096u;
+        m.first += done;
+        m.pages -= done;
+        map_note(&m, 1, MAPS);                              /* (no place at all: then they are never given back) */
+        return -1;
     }
     count(m.s, -1, -m.w);
     kshm_put(m.s);
+    return 0;
 }
 
 int kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len) {
     if (!us || !len || addr + len < addr || !g_top) return 0;
     uintptr_t lo = addr & ~(uintptr_t)4095, hi = addr + (uintptr_t)((len + 4095) & ~4095ull);
     int any = 0, rc;
-    for (map_t m; (rc = take(us, lo, hi, &m)) > 0; any = 1) let_go(m, 1);
+    for (map_t m; (rc = take(us, lo, hi, &m)) > 0; any = 1) if (let_go(m, 1)) return -1;
     return rc < 0 ? -1 : any;
 }
 
@@ -446,19 +474,16 @@ int kshm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot) {
             if (any > 0 && lo == m.addr && end == m.addr + (uintptr_t)m.pages * 4096u && g_map[i].s == m.s && g_map[i].us == us && g_map[i].addr == lo)
                 g_map[i].prot = (uint8_t)(prot & (UVM_READ | UVM_WRITE));
             spin_unlock_irq(&g_map_lock, fl);
-        } else if (any > 0 && uvm_protect_frames(us, lo, (uint32_t)((end - lo) / 4096u), prot)) any = -12;
+        } else if (any > 0) {
+            map_t part = m;
+            part.addr = lo;
+            part.first += (uint32_t)((lo - m.addr) / 4096u);
+            part.pages = (uint32_t)((end - lo) / 4096u);
+            if (each_page(&part, prot & (UVM_READ | UVM_WRITE)) < part.pages) any = -12;
+        }
         kshm_put(m.s);
     }
     return any;
-}
-
-void kshm_readonly(uspace_t* us, uintptr_t addr) {
-    map_t m;
-    int i = next_map(us, addr, addr + 4096, 0, &m, 0);
-    if (i < 0) return;
-    uintptr_t fl = spin_lock_irq(&g_map_lock);
-    if (g_map[i].s == m.s && g_map[i].us == us) g_map[i].ro = 1;
-    spin_unlock_irq(&g_map_lock, fl);
 }
 
 int kshm_fork(uspace_t* from, uspace_t* to) {
@@ -470,7 +495,8 @@ int kshm_fork(uspace_t* from, uspace_t* to) {
         int prot = m.past ? -1 : uvm_prot_at(from, m.addr);
         if (!map_it(m.s, to, m.addr, (uint64_t)m.first * 4096u, (uint64_t)m.pages * 4096u,
                     m.past ? m.prot : (m.w ? UVM_WRITE : 0) | UVM_READ, m.ro, m.past)) rc = -1;
-        if (!rc && prot >= 0 && (prot & (UVM_READ | UVM_WRITE)) != ((m.w ? UVM_WRITE : 0) | UVM_READ)) uvm_protect_frames(to, m.addr, m.pages, prot);
+        m.us = to;
+        if (!rc && prot >= 0 && (prot & (UVM_READ | UVM_WRITE)) != ((m.w ? UVM_WRITE : 0) | UVM_READ)) each_page(&m, prot & (UVM_READ | UVM_WRITE));
         kshm_put(m.s);
     }
     return rc;
@@ -622,6 +648,35 @@ void kshm_tests(void (*report)(const char*, int, const char*)) {
     CHECK(kshm_add_seals(s, KSHM_SEAL_GROW) == -1 && kshm_add_seals(s, 64) == -22);
     kshm_put(s);
     CHECK(kshm_total() == t0);
+    /* mapped by a program at its limit of ranges: a part in the middle cannot
+     * be taken out (one more range), so its pages are still the program's */
+    uspace_t* us = uspace_create();
+    umem_t* mem = us ? umem_create(us) : NULL;
+    s = kshm_new("ranges");
+    int rw = UVM_READ | UVM_WRITE, limit = 1;
+    uintptr_t a = mem && s && kshm_resize(s, 5 * 4096) == 0 ? kshm_map(s, us, 0, 5 * 4096, rw) : 0;
+    CHECK(a && uvm_owns(us, (void*)a, 5 * 4096));
+    while (a && limit < 64 && uvm_limit(us, mem, 64u << 20, limit)) limit++;
+    CHECK(limit < 64 && kshm_unmap(us, a + 4096, 4096) == -1);
+    kshm_put(s);                                                        /* (only its mapping holds it now) */
+    CHECK(kshm_total() == t0 + 5 * 4096 && uvm_owns(us, (void*)a, 5 * 4096));
+    CHECK(a && kshm_unmap(us, a, 5 * 4096) == 1 && !uvm_owns(us, (void*)(a + 4096), 4096) && kshm_total() == t0);
+    /* a page of a mapping gone, or something else in its place, behind the list's back */
+    if (mem) umem_destroy(mem);                                         /* (a program without that limit) */
+    if (us) uspace_destroy(us);
+    us = uspace_create();
+    mem = us ? umem_create(us) : NULL;
+    s = kshm_new("holes");
+    a = a && s && kshm_resize(s, 3 * 4096) == 0 ? kshm_map(s, us, 0, 3 * 4096, rw) : 0;
+    CHECK(a && uvm_unmap(us, NULL, a, 4096) == 0 && uvm_owns(us, (void*)(a + 4096), 8192));
+    kshm_t* other = kshm_new("read-only");
+    CHECK(a && other && kshm_resize(other, 4096) == 0 && kshm_map_past(other, us, a, 0, 4096, UVM_READ, 1) == a);
+    CHECK(a && kshm_protect(us, a, 3 * 4096, rw) == -13 && !uvm_user_writable(us, NULL, a, 4096));      /* (not made writable by the first's) */
+    kshm_put(s);
+    kshm_put(other);
+    CHECK(a && kshm_unmap(us, a, 3 * 4096) == 1 && !uvm_owns(us, (void*)a, 4096) && !uvm_owns(us, (void*)(a + 4096), 4096) && kshm_total() == t0);
+    if (mem) umem_destroy(mem);
+    if (us) uspace_destroy(us);
 #undef CHECK
 }
 #endif

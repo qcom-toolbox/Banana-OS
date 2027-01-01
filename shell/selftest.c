@@ -164,6 +164,20 @@ static void t_nx(void) {
 }
 
 #ifdef __x86_64__
+static void t_readonly(void) {
+    static const char text[] = "a constant";
+    static char data[16] = "data";
+    section("code and constants are not written");
+    report("an app that writes its own code is stopped", run("nx", "code", NULL) == 139, "");
+    report("an app that writes its constants is stopped", run("nx", "const", NULL) == 139, "");
+    if (strstr(sysinfo_get()->cmdline, "rodata=off")) { skip("the kernel's code is not written", "rodata=off"); return; }
+    report("the kernel's code is not written", !paging_writable((uintptr_t)&t_readonly) && !paging_writable(0x100000), "");
+    report("the kernel's constants are not written, and do not run", !paging_writable((uintptr_t)text) && (!paging_nx() || !paging_runnable((uintptr_t)text)), "");
+    report("the kernel's data is written, and does not run", paging_writable((uintptr_t)data) && (!paging_nx() || !paging_runnable((uintptr_t)data)), "");
+}
+#endif
+
+#ifdef __x86_64__
 /* A program's page of its own, made for this, in tables loaded for a moment:
  * the kernel's accesses to it with no window open must be refused, those with
  * one not (kernel/uaccess.h) */
@@ -1185,8 +1199,19 @@ static void t_uvmdev(void) {
         report("three pages mapped into an address space", a && uvm_owns(us, (void*)a, 3 * 4096) &&
                uvm_user_writable(us, NULL, a, 3 * 4096), "");
         report("their protection cannot be changed", a && uvm_protect(us, a, 4096, UVM_READ) != 0, "");
-        report("unmapping them with another page's frame is refused", a && uvm_unmap_frames(us, a, 3, fr[1]) != 0, "");
-        report("unmapped: gone from the address space", a && uvm_unmap_frames(us, a, 3, fr[0]) == 0 && !uvm_owns(us, (void*)a, 4096), "");
+        uint64_t others[3] = { fr[1], fr[2], fr[0] };
+        report("other pages' unmapping leaves them", a && uvm_forget_frames(us, a, others, 3) == 0 && uvm_owns(us, (void*)a, 3 * 4096), "");
+        report("unmapped: gone from the address space", a && uvm_forget_frames(us, a, fr, 3) == 0 && !uvm_owns(us, (void*)a, 4096), "");
+        /* (a program that lets go of the first page only, or puts something else there, loses the others too) */
+        a = uvm_map_frames(us, fr, 3, UVM_READ | UVM_WRITE, 0);
+        int cut = a && uvm_unmap(us, NULL, a, 4096) == 0 && uvm_owns(us, (void*)(a + 4096), 8192);
+        report("the rest of a part-unmapped buffer is taken back", cut && uvm_forget_frames(us, a, fr, 3) == 0 &&
+               !uvm_owns(us, (void*)(a + 4096), 4096) && !uvm_owns(us, (void*)(a + 8192), 4096), "");
+        a = uvm_map_frames(us, fr, 3, UVM_READ | UVM_WRITE, 0);
+        uintptr_t own = a ? uvm_map(us, NULL, a + 4096, 4096, UVM_READ | UVM_WRITE, UVM_FIXED) : 0;
+        report("... and what the program put over a page of it stays", own && own == a + 4096 && uvm_forget_frames(us, a, fr, 3) == 0 &&
+               !uvm_owns(us, (void*)a, 4096) && uvm_owns(us, (void*)own, 4096) && !uvm_owns(us, (void*)(a + 8192), 4096), "");
+        if (own) uvm_unmap(us, NULL, own, 4096);
         uint64_t used = upage_used_bytes();
         a = uvm_map_frames(us, fr, 3, UVM_READ | UVM_WRITE, 1);
         uspace_destroy(us);
@@ -1417,6 +1442,9 @@ int selftest_cmd(int argc, char** argv) {
         if (!only || !strcmp(only, "ring3")) t_ring3();
         if (!only || !strcmp(only, "memory")) {
             t_memory(); t_uvmdev(); t_nx();
+#ifdef __x86_64__
+            t_readonly();
+#endif
 #ifdef __x86_64__
             t_user_guard();
 #endif

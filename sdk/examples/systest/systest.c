@@ -1716,7 +1716,8 @@ static int hog_worker(void* arg) {
 /* no-execute (64-bit kernel, a processor with NX): code bytes put in data
  * must not run - "stack" and "data" stop the app (139) - while memory
  * mapped with PROT_EXEC ("exec") or made so with mprotect ("mprotect") runs
- * them: 0. (Where they did run anyway: 2.) */
+ * them: 0. (Where they did run anyway: 2.) "code" and "const": its own code
+ * and constants are not written - stopped (139), 2 if they were */
 static const unsigned char k_ret42[] = { 0xB8, 42, 0, 0, 0, 0xC3 };   /* mov eax, 42; ret */
 static int t_nx(const char* how) {
     typedef int (*fn_t)(void);
@@ -1724,6 +1725,11 @@ static int t_nx(const char* how) {
         volatile unsigned char buf[16];
         memcpy((void*)buf, k_ret42, sizeof(k_ret42));
         return ((fn_t)(uintptr_t)buf)() == 42 ? 2 : 3;
+    }
+    if (!strcmp(how, "code") || !strcmp(how, "const")) {
+        volatile unsigned char* at = how[2] == 'd' ? (volatile unsigned char*)(uintptr_t)&t_pipe : (volatile unsigned char*)k_ret42;
+        *at = (unsigned char)(*at + 1);
+        return 2;
     }
     if (!strcmp(how, "malloc") || !strcmp(how, "mallocx")) {           /* the SDK's malloc */
         unsigned char* b = aligned_alloc(4096, 8192);

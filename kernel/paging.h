@@ -54,6 +54,12 @@ void     paging_nx_init(void);
 uint64_t paging_nx(void);
 /* 1 if the kernel's tables let code at addr run (mapped, no no-execute bit) */
 int      paging_runnable(uintptr_t addr);
+/* 64-bit: the kernel's code and constants are only read from now on (after
+ * paging_nx_init(), before the other cores start; "rodata=off" on its
+ * command line leaves them be). paging_writable(): 1 if ring 0 may write
+ * at addr. */
+void     paging_kernel_shut(const char* cmdline);
+int      paging_writable(uintptr_t addr);
 
 /* SMEP and SMAP (64-bit kernel, a processor with them): ring 0 cannot run a
  * program's page, nor read or write one but where kernel/uaccess.h opens it.

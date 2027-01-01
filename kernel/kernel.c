@@ -89,6 +89,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info) {
     klog("heap: %u KiB free\n", kheap_total_bytes() / 1024u);
     paging_guard_null();      /* NULL pointers fault (64-bit), after every Multiboot2 reader */
     paging_nx_init();         /* data is not runnable (64-bit, NX): before the other cores start */
+    paging_kernel_shut(sysinfo_get()->cmdline); /* its code and constants are not written (64-bit) */
     paging_user_init(sysinfo_get()->cmdline);   /* programs' memory is out of the kernel's reach (SMEP, SMAP): likewise */
     hmem_init(magic == MULTIBOOT2_MAGIC ? mb_info : 0);   /* RAM above 4 GiB, for apps (64-bit) */
     STEP("graphics");

@@ -85,13 +85,15 @@ def gcc_out(args):
 AFLAGS = ["-m64", "-mno-red-zone", "-mcmodel=small"]
 # before the program's flags: what it may change; after: what Banana OS needs
 PRE = AFLAGS + ["-ffreestanding", "-fpie", "-nostdinc", "-fno-asynchronous-unwind-tables",
-                "-D__BANANA_OS__"]
-POST = ["-fno-stack-protector", "-isystem", os.path.join(SYSROOT, "include"),
+                "-D__BANANA_OS__", "-fstack-protector-strong", "-fstack-clash-protection"]
+POST = ["-isystem", os.path.join(SYSROOT, "include"),
         "-isystem", gcc_out(["-print-file-name=include"]), "-mno-red-zone"]
 # (the kernel gives a program that asks for nothing 1 MB of stack: 8 MB, as this
 # software has elsewhere and as Banana OS's own gcc asks for. Only the pages it
 # touches are ever used; a -z stack-size of the program's own comes later)
 STACK = ["-z", "stack-size=8388608"]
+# (ld.so binds everything at the start, then only reads the tables of addresses)
+RELRO = ["-z", "relro", "-z", "now"]
 NATIVE = gcc_out(["-dumpmachine"]).endswith("-banana")
 if NATIVE:
     PRE += ["-D__linux__=1", "-D__linux=1", "-D__gnu_linux__=1"]
@@ -104,7 +106,7 @@ if CXX and NATIVE:
                              os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which(GCC) or GCC))),
                                           _t, "include", "c++", _v)) if os.path.isdir(d)), "")
     PRE = [x for x in PRE if x != "-ffreestanding"] + ["-nostdinc++"]
-    POST = ["-fno-stack-protector", "-isystem", _top, "-isystem", os.path.join(_top, _t)] + POST[1:]
+    POST = ["-isystem", _top, "-isystem", os.path.join(_top, _t)] + POST
 elif CXX:
     # libstdc++'s <cstdlib>... include_next the C headers: its folders first;
     # it hides its hosted headers from -ffreestanding; the header that fills
@@ -118,7 +120,7 @@ elif CXX:
             _dirs += ["-isystem", d]
     PRE = [x for x in PRE if x != "-ffreestanding"] + [
         "-nostdinc++", "-include", os.path.join(SYSROOT, "include", "banana-mlibc", "cxx.h")]
-    POST = ["-fno-stack-protector"] + _dirs + POST[1:]
+    POST = _dirs + POST
 
 
 def cxx_libs():
@@ -229,14 +231,14 @@ def main():
         libgcc = gcc_out(["-m64", "-print-libgcc-file-name"])
         extra = ["-L" + d for d in os.environ.get("LIBRARY_PATH", "").split(":") if d]
         if shared:
-            cmd = [LD] + emul + ["-shared", "--eh-frame-hdr", "-z", "noexecstack", "-z", "max-page-size=4096",
+            cmd = [LD] + emul + ["-shared", "--eh-frame-hdr", "-z", "noexecstack"] + RELRO + ["-z", "max-page-size=4096",
                                  "--hash-style=gnu", "-o", out, "-L" + dyn, "-L" + lib] + ldargs + extra
             sys.exit(run(cmd + ([] if nostdlib else [libgcc])))
         if dynamic and not nostdlib:
             if not os.path.exists(os.path.join(dyn, "libc.so")):
                 die("mlibc's libc.so is not built in %s (ports/mlibc/build.sh)" % dyn)
             cmd = [LD] + emul + ["-nostdlib", "-pie", "-dynamic-linker", "/lib/ld-banana.so", "--eh-frame-hdr",
-                                 "-z", "noexecstack", "-z", "max-page-size=4096", "--hash-style=gnu"] + STACK + \
+                                 "-z", "noexecstack"] + RELRO + ["-z", "max-page-size=4096", "--hash-style=gnu"] + STACK + \
                                 ["-e", "_start", "-o", out] + (["--export-dynamic"] if export else []) + \
                 ["-L" + dyn, "-L" + lib, os.path.join(dyn, "Scrt1.o")]
             group = [os.path.join(lib, "libbanana.a")]
@@ -248,7 +250,7 @@ def main():
             sys.exit(run(cmd))
         cmd = [LD] + emul + ["-nostdlib", "-pie", "--no-dynamic-linker", "--eh-frame-hdr",
                              "-z", "noexecstack"] + STACK + [
-                             "-z", "norelro", "-z", "max-page-size=4096", "-z", "noseparate-code",
+                             *RELRO, "-z", "max-page-size=4096", "-z", "noseparate-code",
                              "--hash-style=sysv", "-e", "_banana_start",
                              "--allow-multiple-definition", "-o", out]
         if nostdlib:

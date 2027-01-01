@@ -424,7 +424,8 @@ static void pump(void) {
 
 uint32_t timer_ms(void) { pump(); return now_ms++; }
 uint64_t timer_counter(void) { return (uint64_t)now_ms * 1000000ull; }
-void task_sleep_ms(uint32_t ms) { now_ms += ms ? ms : 1; pump(); }
+static void (*asleep)(void);            /* ("another thread of the app's", while this one sleeps) */
+void task_sleep_ms(uint32_t ms) { now_ms += ms ? ms : 1; pump(); if (asleep) asleep(); }
 void task_yield(void) { pump(); }
 
 /* the settings: gpu3d on */

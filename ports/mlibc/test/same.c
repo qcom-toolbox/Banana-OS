@@ -956,6 +956,33 @@ static void do_fifo(void) {
 	printf("deleted: %d %s %d;", i, b, S_ISFIFO(fs.st_mode)); close(r); close(w); fflush(stdout);
 	system("cd /tmp; mkfifo same.fifo; ls -l same.fifo | cut -c1-10; test -p same.fifo && echo is a pipe; (sleep 0.1; echo by the shell > same.fifo) & cat same.fifo; wait; rm same.fifo; ls same.fifo 2>/dev/null; mkfifo -m 604 same.fifo && stat -c '%a %F' same.fifo; rm same.fifo");
 }
+/* what a program may not write: its code, its constants, the addresses its
+ * loader wrote; and a function that writes past its array does not return */
+static int shut_code(int n) { return n * 3 + 1; }
+static const char SHUT_TEXT[64] = "constant";
+static const void *const SHUT_LIST[4] = { SHUT_TEXT, "a", "b", "c" };
+static void *volatile shut_at;
+static volatile int shut_n;
+static void shut_write(void) { *(volatile char *)shut_at = 1; }
+static void __attribute__((noinline)) shut_long(void) { char b[16]; memset(b, 'x', shut_n); shut_at = b; }
+static int shut_ends(void (*f)(void), const void *at, int n) {
+	int ws; pid_t k; fflush(stdout);
+	if (!(k = fork())) { struct rlimit no = { 0, 0 }; setrlimit(RLIMIT_CORE, &no); freopen("/dev/null", "w", stderr); shut_at = (void *)at; shut_n = n; f(); _exit(0); }
+	waitpid(k, &ws, 0);
+	return WIFSIGNALED(ws) ? WTERMSIG(ws) : WEXITSTATUS(ws) ? -1 : 0;
+}
+static void do_shut(void) {
+	static char own[8]; int k_open;
+	void *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (old_build(628)) return;
+	printf("writing: own %d code %d text %d list %d; an array %d %d;", shut_ends(shut_write, own, 0), shut_ends(shut_write, (void *)shut_code, 0), shut_ends(shut_write, SHUT_TEXT, 0),
+	       shut_ends(shut_write, SHUT_LIST, 0), shut_ends(shut_long, NULL, 16), shut_ends(shut_long, NULL, 64));
+	*(unsigned char *)page = 0xc3; printf(" running data %d", shut_ends((void (*)(void))page, NULL, 0));
+	printf(", after mprotect %d", mprotect(page, 4096, PROT_READ | PROT_EXEC)); printf(" %d\n", shut_ends((void (*)(void))page, NULL, 0));
+	/* (a program may open its own code to writing, as a debugger does) */
+	page = (void *)((uintptr_t)shut_code & ~4095ul); k_open = mprotect(page, 8192, PROT_READ | PROT_WRITE | PROT_EXEC);
+	printf("its code opened %d %d, %d\n", k_open, shut_ends(shut_write, (void *)((uintptr_t)page + 1), 0), shut_code(2));
+}
 /* the folder one is in, deleted: nothing can be found or made from there */
 static void do_gone(void) {
 	static const char D[] = "/tmp/same.gone";
@@ -1246,7 +1273,7 @@ static void do_hosts(void) {
 
 #define PART(x) { #x, do_##x }
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(splice), PART(gone), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads), PART(hosts),
+	PART(scanf), PART(printf), PART(numbers), PART(math), PART(strings), PART(wide), PART(patterns), PART(time), PART(getopt), PART(letters), PART(files), PART(tables), PART(locale), PART(abi), PART(more), PART(paths), PART(folders), PART(fifo), PART(splice), PART(gone), PART(shut), PART(cut), PART(shared), PART(nosock), PART(limits), PART(threads), PART(hosts),
 };
 
 /* same [PART...]: these parts, or all */

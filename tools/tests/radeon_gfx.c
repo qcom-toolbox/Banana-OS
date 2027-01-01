@@ -79,14 +79,15 @@ uint16_t pci_read16(uint8_t b, uint8_t d, uint8_t f, uint8_t o) { (void)b; (void
 void pci_write16(uint8_t b, uint8_t d, uint8_t f, uint8_t o, uint16_t v) { (void)b; (void)d; (void)f; if (o == 4) g_pcicmd = v; }
 int mmio_map(uint64_t p, uint64_t n) { (void)p; (void)n; return 1; }
 /* (gpu/radeon_drm.c's: the app's memory is the test's, pages from the arena) */
-int app_user_ok(const void* p, uint64_t n) { (void)p; (void)n; return 1; }
+int app_user_read(void* k, uint64_t from, uint64_t n) { if (!n) return 1; if (!from) return 0; memcpy(k, (const void*)(uintptr_t)from, n); return 1; }
+int app_user_write(uint64_t to, const void* k, uint64_t n) { if (!n) return 1; if (!to) return 0; memcpy((void*)(uintptr_t)to, k, n); return 1; }
 uspace_t* app_user_space(void) { return (uspace_t*)1; }
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc) {
     (void)us; (void)n; (void)prot; (void)wc;
     if (frames[0] >= ARENA_PHYS && frames[0] < ARENA_PHYS + sizeof(g_arena)) return (uintptr_t)RAD_VIRT(frames[0]);
     return (uintptr_t)frames[0];                       /* (video memory: the model's, through its "BAR") */
 }
-int uvm_unmap_frames(uspace_t* us, uintptr_t a, uint32_t n, uint64_t f0) { (void)us; (void)a; (void)n; (void)f0; return 0; }
+int uvm_forget_frames(uspace_t* us, uintptr_t a, const uint64_t* f, uint32_t n) { (void)us; (void)a; (void)n; (void)f; return 0; }
 void* upage_alloc(void) { return kmalloc_aligned(4096, 4096); }
 void upage_free(void* p) { (void)p; }
 void task_yield(void) { g_ns += 100000; }
@@ -300,6 +301,9 @@ int main(int argc, char** argv) {
         CHECK(rad_drm_ioctl(1, IOC(3, 0x40 + RD_GEM_MMAP, sizeof(mv)), &mv) == 0 && mv.addr_ptr, "GEM_MMAP of the video memory buffer");
         struct gem_mmap_k mg2 = { cg.handle, 0, 0, 4096, 0 };
         CHECK(rad_drm_ioctl(1, IOC(3, 0x40 + RD_GEM_MMAP, sizeof(mg2)), &mg2) == 0 && mg2.addr_ptr == mg.addr_ptr, "GEM_MMAP again: the same mapping");
+        struct gem_mmap_k mw = { cg.handle, 0, 0xFFFFFFFF000ull, 0ull - 0xFFFFFFFF000ull, 0 }, me = { cg.handle, 0, 8192, 0, 0 };
+        CHECK(rad_drm_ioctl(1, IOC(3, 0x40 + RD_GEM_MMAP, sizeof(mw)), &mw) == -E_INVAL, "GEM_MMAP: an offset and a size that wrap around are refused");
+        CHECK(rad_drm_ioctl(1, IOC(3, 0x40 + RD_GEM_MMAP, sizeof(me)), &me) == -E_INVAL, "GEM_MMAP: past the buffer's end is refused");
         volatile uint32_t* pg = (volatile uint32_t*)(uintptr_t)mg.addr_ptr;
         volatile uint32_t* pv = (volatile uint32_t*)(uintptr_t)mv.addr_ptr;
         CHECK(pv == (volatile uint32_t*)(VR + (64ull << 20)) && pg[0] == 0 && pv[0] == 0, "video memory buffers above the display (64 MiB), cleared");

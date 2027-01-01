@@ -45,7 +45,8 @@
 
 #if defined(__x86_64__) || defined(RADEON_MODEL)
 
-int app_user_ok(const void* p, uint64_t n);
+int app_user_read(void* k, uint64_t from, uint64_t n);      /* 1, 0: not its memory (kernel/app.c) */
+int app_user_write(uint64_t to, const void* k, uint64_t n);
 uspace_t* app_user_space(void);
 
 #define E_NOENT    2
@@ -143,7 +144,7 @@ typedef struct {
     uint32_t  last_read, last_write;    /* fences */
     uint32_t  tiling, pitch;
     struct radeon_bo bo;                /* (its size, for the checker) */
-    struct { uintptr_t addr; uint32_t pages; uint64_t frame0; } map[MAPS];
+    struct { uintptr_t addr; uint32_t pages, first; } map[MAPS];   /* in its app (first: the buffer's page there) */
 } obj_t;
 
 static obj_t*    g_obj;
@@ -187,8 +188,6 @@ static int64_t find_run(const uint8_t* m, uint32_t lo, uint32_t hi, uint32_t n, 
     }
     return -1;
 }
-
-static int u_ok(uint64_t p, uint64_t n) { return n == 0 || (p && app_user_ok((const void*)(uintptr_t)p, n)); }
 
 static int ready(void) {
     if (g_rd) return 0;
@@ -336,18 +335,22 @@ static int obj_create(int owner, struct gem_create_k* c) {
     return 0;
 }
 
-static void obj_unmap(obj_t* o, uspace_t* us) {
+/* out of its app, page by page (the app may have unmapped some, and not
+ * others). -1: some are still there - it must not be freed */
+static int obj_unmap(obj_t* o, uspace_t* us) {
     for (int k = 0; k < MAPS; k++) {
         if (!o->map[k].addr) continue;
-        if (us) uvm_unmap_frames(us, o->map[k].addr, o->map[k].pages, o->map[k].frame0);
+        if (us && uvm_forget_frames(us, o->map[k].addr, o->phys + o->map[k].first, o->map[k].pages)) return -1;
         o->map[k].addr = 0;
     }
+    return 0;
 }
 
-static void obj_close(obj_t* o, uspace_t* us) {
-    obj_unmap(o, us);
+static int obj_close(obj_t* o, uspace_t* us) {
+    if (obj_unmap(o, us)) return -E_NOMEM;
     if (rad_gfx_seq_done(o->last_read) && rad_gfx_seq_done(o->last_write)) obj_free(o);
     else o->owner = -1;
+    return 0;
 }
 
 static int obj_busy(const obj_t* o) { return !rad_gfx_seq_done(o->last_read) || !rad_gfx_seq_done(o->last_write); }
@@ -381,30 +384,27 @@ static int64_t ib_alloc(uint32_t n) {
 }
 
 static int cs_submit(int owner, struct cs_k* cs) {
-    if (!cs->num_chunks || cs->num_chunks > 8 || !u_ok(cs->chunks, (uint64_t)cs->num_chunks * 8)) return -E_INVAL;
     uint64_t ptrs[8];
-    memcpy(ptrs, (const void*)(uintptr_t)cs->chunks, (size_t)cs->num_chunks * 8);
+    if (!cs->num_chunks || cs->num_chunks > 8 || !app_user_read(ptrs, cs->chunks, (uint64_t)cs->num_chunks * 8)) return -E_INVAL;
     struct cs_chunk_k ch[8];
     struct cs_chunk_k *ib = NULL, *rel = NULL, *fl = NULL;
     for (uint32_t i = 0; i < cs->num_chunks; i++) {
-        if (!u_ok(ptrs[i], sizeof(ch[i]))) return -E_FAULT;
-        memcpy(&ch[i], (const void*)(uintptr_t)ptrs[i], sizeof(ch[i]));
+        if (!app_user_read(&ch[i], ptrs[i], sizeof(ch[i]))) return -E_FAULT;
         if (ch[i].chunk_id == CHUNK_IB) ib = &ch[i];
         else if (ch[i].chunk_id == CHUNK_RELOCS) rel = &ch[i];
         else if (ch[i].chunk_id == CHUNK_FLAGS) fl = &ch[i];
         else if (ch[i].chunk_id == CHUNK_CONST_IB) return -E_INVAL;     /* (SI+) */
     }
-    if (!ib || !ib->length_dw || ib->length_dw > IB_MAX_DW || !u_ok(ib->chunk_data, (uint64_t)ib->length_dw * 4)) return -E_INVAL;
+    if (!ib || !ib->length_dw || ib->length_dw > IB_MAX_DW) return -E_INVAL;
     uint32_t flags[3] = { 0, CS_RING_GFX, 0 };
     if (fl) {
         uint32_t n = fl->length_dw < 3 ? fl->length_dw : 3;
-        if (!u_ok(fl->chunk_data, (uint64_t)n * 4)) return -E_FAULT;
-        memcpy(flags, (const void*)(uintptr_t)fl->chunk_data, (size_t)n * 4);
+        if (!app_user_read(flags, fl->chunk_data, (uint64_t)n * 4)) return -E_FAULT;
     }
     if (flags[1] != CS_RING_GFX) return -E_INVAL;              /* (the 3D ring only: no DMA, no UVD) */
     if (flags[0] & RADEON_CS_USE_VM) return -E_INVAL;          /* (no virtual memory on TeraScale 2) */
     uint32_t nrel = rel ? rel->length_dw / 4 : 0;
-    if (nrel > RELOC_MAX || (nrel && !u_ok(rel->chunk_data, (uint64_t)nrel * 16))) return -E_INVAL;
+    if (nrel > RELOC_MAX) return -E_INVAL;
 
     uint32_t* kib = (uint32_t*)kmalloc((size_t)ib->length_dw * 4);
     uint32_t* krel = nrel ? (uint32_t*)kmalloc((size_t)nrel * 16) : NULL;
@@ -412,8 +412,8 @@ static int cs_submit(int owner, struct cs_k* cs) {
     obj_t** ob = nrel ? (obj_t**)kzalloc(sizeof(obj_t*) * nrel) : NULL;
     int rc = 0;
     if (!kib || (nrel && (!krel || !rl || !ob))) { rc = -E_NOMEM; goto out; }
-    memcpy(kib, (const void*)(uintptr_t)ib->chunk_data, (size_t)ib->length_dw * 4);
-    if (nrel) memcpy(krel, (const void*)(uintptr_t)rel->chunk_data, (size_t)nrel * 16);
+    if (!app_user_read(kib, ib->chunk_data, (uint64_t)ib->length_dw * 4) ||
+        (nrel && !app_user_read(krel, rel->chunk_data, (uint64_t)nrel * 16))) { rc = -E_INVAL; goto out; }
 
     lock();
     for (uint32_t i = 0; i < nrel && !rc; i++) {
@@ -501,8 +501,8 @@ static int info(struct info_k* in) {
     case INFO_CURRENT_GPU_TEMP: case INFO_CURRENT_GPU_SCLK: case INFO_CURRENT_GPU_MCLK: v = 0; break;
     case INFO_TIMESTAMP: v = timer_counter(); wide = 1; break;
     case INFO_READ_REG: {
-        if (!u_ok(in->value, 4)) return -E_FAULT;
-        uint32_t reg = *(uint32_t*)(uintptr_t)in->value;
+        uint32_t reg;
+        if (!app_user_read(&reg, in->value, sizeof(reg))) return -E_FAULT;
         /* (as Linux's evergreen_get_allowed_info_register: status registers only) */
         if (reg != 0x8010 && reg != 0x8014 && reg != 0x8018 && reg != 0x0E50 && reg != 0x0EC4 && reg != 0xD034 && reg != 0xD834)
             return -E_INVAL;
@@ -512,18 +512,13 @@ static int info(struct info_k* in) {
     /* no virtual memory, no rings but the 3D one, no SI / CIK tables */
     default: return -E_INVAL;
     }
-    if (!u_ok(in->value, wide ? 8 : 4)) return -E_FAULT;
-    if (wide) *(uint64_t*)(uintptr_t)in->value = v;
-    else *(uint32_t*)(uintptr_t)in->value = (uint32_t)v;
-    return 0;
+    return app_user_write(in->value, &v, wide ? 8 : 4) ? 0 : -E_FAULT;      /* (little-endian: its low half) */
 }
 
 static int copy_str(uint64_t len, uint64_t dst, const char* s) {
     uint64_t n = strlen(s);
     if (dst && len) {
-        uint64_t c = n < len ? n : len;
-        if (!u_ok(dst, c)) return -1;
-        memcpy((void*)(uintptr_t)dst, s, (size_t)c);
+        if (!app_user_write(dst, s, n < len ? n : len)) return -1;
     }
     return (int)n;
 }
@@ -543,13 +538,15 @@ static int ioctl_radeon(int owner, unsigned nr, void* arg, uspace_t* us) {
         obj_t* o = lookup(owner, m->handle);
         if (!o) return -E_NOENT;
         if (o->domain == DOMAIN_VRAM && o->vram_off + (uint64_t)o->pages * PAGE > g_vis_hi) return -E_INVAL;   /* (past the window) */
-        uint64_t off = m->offset, size = m->size ? m->size : (uint64_t)o->pages * PAGE - off;
-        if ((off & (PAGE - 1)) || off + size > (uint64_t)o->pages * PAGE || !us) return -E_INVAL;
+        uint64_t off = m->offset, bytes = (uint64_t)o->pages * PAGE;
+        if ((off & (PAGE - 1)) || off >= bytes || !us) return -E_INVAL;
+        uint64_t size = m->size ? m->size : bytes - off;
+        if (size > bytes - off) return -E_INVAL;
         uint32_t first = (uint32_t)(off / PAGE), pages = (uint32_t)((size + PAGE - 1) / PAGE);
         /* (Mesa maps a buffer again each time it needs it after an unmap the
          *  kernel never sees: the mapping there already is given back) */
         for (int k = 0; k < MAPS; k++)
-            if (o->map[k].addr && o->map[k].frame0 == o->phys[first] && o->map[k].pages == pages) {
+            if (o->map[k].addr && o->map[k].first == first && o->map[k].pages == pages) {
                 m->addr_ptr = (uint64_t)o->map[k].addr;
                 return 0;
             }
@@ -558,7 +555,7 @@ static int ioctl_radeon(int owner, unsigned nr, void* arg, uspace_t* us) {
         if (slot < 0) return -E_NOMEM;                              /* (every mapping is kept: none lost) */
         uintptr_t a = uvm_map_frames(us, o->phys + first, pages, UVM_READ | UVM_WRITE, o->domain == DOMAIN_VRAM);
         if (!a) return -E_NOMEM;
-        { o->map[slot].addr = a; o->map[slot].pages = pages; o->map[slot].frame0 = o->phys[first]; }
+        o->map[slot].addr = a; o->map[slot].pages = pages; o->map[slot].first = first;
         m->addr_ptr = (uint64_t)a;
         return 0;
     }
@@ -614,12 +611,13 @@ static int ioctl_radeon(int owner, unsigned nr, void* arg, uspace_t* us) {
 int rad_drm_ioctl(int owner, unsigned long req, void* arg) {
     if (DRM_TYPE(req) != 'd') return -E_NOTTY;
     unsigned nr = DRM_NR(req), size = DRM_SIZE(req);
-    if (size > 256 || (size && !u_ok((uint64_t)(uintptr_t)arg, size))) return -E_FAULT;
-    int r = ready();
-    if (r) return r;
     uint64_t k[32];
     memset(k, 0, sizeof(k));
-    if (size) memcpy(k, arg, size);
+    if (size > sizeof(k) || !app_user_read(k, (uint64_t)(uintptr_t)arg, size)) return -E_FAULT;
+    lock();
+    int r = ready();
+    unlock();
+    if (r) return r;
     uspace_t* us = app_user_space();
     if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_BASE + 0x40) {
         if (nr - DRM_COMMAND_BASE == RD_CS) r = ioctl_radeon(owner, nr - DRM_COMMAND_BASE, k, us);
@@ -639,8 +637,7 @@ int rad_drm_ioctl(int owner, unsigned long req, void* arg) {
     case NR_GEM_CLOSE: {
         lock();
         obj_t* o = lookup(owner, (uint32_t)k[0]);                 /* (struct drm_gem_close: its handle) */
-        if (!o) r = -E_NOENT;
-        else { obj_close(o, us); r = 0; }
+        r = o ? obj_close(o, us) : -E_NOENT;
         unlock();
         break;
     }
@@ -648,7 +645,7 @@ int rad_drm_ioctl(int owner, unsigned long req, void* arg) {
     case NR_SET_CLIENT_CAP: r = 0; break;
     default: r = -E_INVAL;
     }
-    if (size && ((req >> 30) & 2)) memcpy(arg, k, size);
+    if (((req >> 30) & 2) && !app_user_write((uint64_t)(uintptr_t)arg, k, size)) return -E_FAULT;
     return r;
 }
 

@@ -846,8 +846,9 @@ uintptr_t uvm_map_frames_past(uspace_t* us, uintptr_t at, const uint64_t* frames
         for (uint32_t k = 0; k < i; k++) { uint64_t* pte = vm_pte(us, a + (uint64_t)k * 4096u, 0, NULL); if (pte) *pte = 0; }
         vma_cut(us, a, a + all);
         a = 0;
-    }
+    } else i = 0;
     rw_write_unlock_irq(&us->vm_lock, f);
+    if (i) shootdown(us);                                 /* (another thread may have looked there meanwhile) */
     return (uintptr_t)a;
 }
 
@@ -888,34 +889,54 @@ int uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n) 
     return rc;
 }
 
-int uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) {
+/* the next pages from *a on that still show their own of frames[] (addr's: the
+ * first): where they start, and *a where they end; 0: none before end. The
+ * app may have unmapped some, or put something else there. vm_lock held */
+static uint64_t own_run(uspace_t* us, uint64_t addr, const uint64_t* frames, uint64_t* a, uint64_t end) {
+    uint64_t from = 0, next;
+    for (; *a < end; *a = next) {
+        next = *a + 4096;
+        uint64_t* pte = vm_pte(us, *a, 0, &next);
+        int is = pte && (*pte & P_DEV) && (*pte & ADDR_MASK) == (frames[(*a - addr) >> 12] & ADDR_MASK);
+        if (is && !from) from = *a;
+        if (!is && from) break;
+    }
+    if (*a > end) *a = end;
+    return from;
+}
+
+int uvm_forget_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n) {
     if (!us || !n || (addr & 4095) || !in_region(addr, (uint64_t)n * 4096u)) return -1;
-    uint64_t len = (uint64_t)n * 4096u;
-    uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-    uint64_t* pte = vm_pte(us, addr, 0, NULL);
-    int ok = pte && (*pte & P_DEV) && (*pte & ADDR_MASK) == (frame0 & ADDR_MASK) && vma_close(us, addr, addr + len) == 0;
-    rw_write_unlock_irq(&us->vm_lock, f);
-    if (!ok) return -1;
-    vm_release_free(us, addr, addr + len);
+    uint64_t end = addr + (uint64_t)n * 4096u;
+    for (uint64_t a = addr; a < end; ) {
+        uintptr_t f = rw_write_lock_irq(&us->vm_lock);
+        uint64_t from = own_run(us, addr, frames, &a, end);
+        int rc = from ? vma_close(us, from, a) : 0;
+        rw_write_unlock_irq(&us->vm_lock, f);
+        if (rc) return -1;
+        if (from) vm_release_free(us, from, a);
+    }
     return 0;
 }
 
-int uvm_protect_frames(uspace_t* us, uintptr_t addr, uint32_t n, int prot) {
-    uint64_t len = (uint64_t)n * 4096u;
-    if (!us || !n || (addr & 4095) || !in_region(addr, len)) return -1;
+int uvm_protect_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot) {
+    uint64_t end = addr + (uint64_t)n * 4096u;
+    if (!us || !n || (addr & 4095) || !in_region(addr, end - addr)) return -1;
     prot = (prot & (UVM_READ | UVM_WRITE)) | UVM_DEV;
     uintptr_t f = rw_write_lock_irq(&us->vm_lock);
-    int rc = -1;
-    if (vma_covers(us, addr, addr + len, UVM_DEV) && vma_cut(us, addr, addr + len) == 0 && vma_add(us, addr, addr + len, prot) == 0) {
-        for (uint64_t a = addr; a < addr + len; a += 4096) {
-            uint64_t* pte = vm_pte(us, a, 0, NULL);
-            if (pte && (*pte & P_DEV)) *pte = (*pte & (ADDR_MASK | P_DIRTY | 0x18ull)) | frame_bits(prot);
+    int rc = vm_over(us, addr, end, prot) ? -1 : 0, some = 0;
+    for (uint64_t a = addr, from; !rc && a < end && (from = own_run(us, addr, frames, &a, end)) != 0; ) {
+        if (vma_room(us, 2) || vma_cut(us, from, a)) { rc = -1; break; }     /* (room first: nothing fails half way) */
+        vma_put(us, from, a, prot);
+        for (uint64_t v = from; v < a; v += 4096) {
+            uint64_t* pte = vm_pte(us, v, 0, NULL);
+            *pte = (*pte & (ADDR_MASK | P_DIRTY | 0x18ull)) | frame_bits(prot);
         }
-        rc = 0;
+        some = 1;
     }
     rw_write_unlock_irq(&us->vm_lock, f);
-    if (rc == 0) shootdown(us);
-    return rc;
+    if (some) shootdown(us);
+    return some ? rc : -1;
 }
 
 int uvm_prot_at(uspace_t* us, uintptr_t addr) {
@@ -1649,10 +1670,10 @@ uintptr_t uvm_map_frames_at(uspace_t* us, uintptr_t at, const uint64_t* frames, 
 uintptr_t uvm_map_frames_past(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, uint32_t past, int prot, int wc) { (void)us; (void)at; (void)frames; (void)n; (void)past; (void)prot; (void)wc; return 0; }
 int       uvm_fill_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot) { (void)us; (void)addr; (void)frames; (void)n; (void)prot; return -1; }
 int       uvm_prot_at(uspace_t* us, uintptr_t addr) { (void)us; (void)addr; return -1; }
-int       uvm_protect_frames(uspace_t* us, uintptr_t addr, uint32_t n, int prot) { (void)us; (void)addr; (void)n; (void)prot; return -1; }
+int       uvm_protect_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot) { (void)us; (void)addr; (void)frames; (void)n; (void)prot; return -1; }
 void      uvm_written_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint8_t* out) { (void)us; (void)addr; (void)n; (void)out; }
 int uvm_share_pages(uspace_t* us, uintptr_t va, void* const* pages, uint32_t n) { (void)us; (void)va; (void)pages; (void)n; return -1; }
-int       uvm_unmap_frames(uspace_t* us, uintptr_t addr, uint32_t n, uint64_t frame0) { (void)us; (void)addr; (void)n; (void)frame0; return -1; }
+int       uvm_forget_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n) { (void)us; (void)addr; (void)frames; (void)n; return -1; }
 uint32_t  uvm_page_out_all(int force, uint32_t max) { (void)force; (void)max; return 0; }
 uint32_t  uvm_compact(void) { return 0; }
 int       uvm_make_room(uint32_t need) { (void)need; return 0; }

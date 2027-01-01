@@ -44,6 +44,7 @@ progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'libc.so': build / 'sysroot/lib/dynamic/libc.so',
          # banana-mlibc-cc -dynamic: its interpreter is the image's /lib/ld-banana.so
          'hello-cc-dyn': build / 'hello-cc-dyn.elf',
+         'same-dyn': build / 'same-dyn.elf',
          'ownmalloc': build / 'ownmalloc.elf', 'ownmalloc-dyn': build / 'ownmalloc-dyn.elf',
          'posixtest-dyn': build / 'posixtest-dyn.elf', 'cxxtest-dyn': build / 'cxxtest-dyn.elf'}
 for n in ('hello', 'languages', 'threads', 'systest', 'shelltest'):
@@ -77,8 +78,8 @@ for n in ('ownmalloc-dyn', 'posixtest-dyn', 'cxxtest-dyn'):
     assert data.count(old) == 1 and len(old) == len(new)
     (serve / n).write_bytes(data.replace(old, new))
 # test/same.c's answers from this machine's glibc (new files with the rights they have there: umask 022)
-SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'splice', 'gone', 'cut', 'shared', 'nosock', 'limits', 'threads', 'hosts')
-subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-w', '-o', str(build / 'same-host'),
+SAME = ('scanf', 'printf', 'numbers', 'math', 'strings', 'wide', 'patterns', 'time', 'getopt', 'letters', 'files', 'tables', 'locale', 'abi', 'more', 'paths', 'folders', 'fifo', 'splice', 'gone', 'shut', 'cut', 'shared', 'nosock', 'limits', 'threads', 'hosts')
+subprocess.run(['gcc', '-std=gnu11', '-O1', '-fno-builtin', '-fstack-protector-strong', '-w', '-o', str(build / 'same-host'),
                 str(root / 'ports/mlibc/test/same.c'), '-lm', '-lresolv'], check=True)
 for s in SAME:
     (serve / ('same.' + s)).write_bytes(subprocess.run([str(build / 'same-host'), s], stdout=subprocess.PIPE, umask=0o022, check=True,
@@ -172,6 +173,7 @@ cmds += [
     'posixtest tty bash ## posixtest: 19 passed, 0 failed',
     'posixtest mmap threads sockets epoll signals ## passed, 0 failed',
     f'if [ -e /lib/ld-banana.so ]; then {M}/posixtest-dyn mmap threads sockets epoll signals; else echo "passed, 0"" failed"; fi ## passed, 0 failed',
+    f'if [ -e /lib/ld-banana.so ]; then {M}/same-dyn shut > {M}/sd.txt; fi; {{ cmp {M}/sd.txt {M}/same.shut || grep -q "^old system" {M}/sd.txt; }} && echo shut""-dyn-ok; cat {M}/sd.txt ## shut-dyn-ok',
     # the same, and the C++ test, linked dynamically
     # (banana-mlibc-cc -dynamic): every section passes
     'if [ -e /lib/ld-banana.so ]; then for s in dlopen "files time memory" proc "ipc libc" "tty bash"; do '

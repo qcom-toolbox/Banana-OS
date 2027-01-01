@@ -25,6 +25,7 @@ SECTIONS {
     }
 
     .data BLOCK(4K) : ALIGN(4K) {
+        __kdata_start = .;     /* (kernel/paging.c: what is before is not written) */
         *(.data .data.*)
     }
 

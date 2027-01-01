@@ -27,18 +27,18 @@ O          := $(BUILD)/mlibc
 # gcc's own (the intrinsics), not the build machine's; from the SDK what
 # mlibc has not (banana_components.h...)
 APP_CFLAGS  = -m64 -march=x86-64 -mtune=generic -mno-red-zone -mcmodel=small \
-              -ffreestanding -fno-stack-protector -fstack-clash-protection -fpie -fvisibility=hidden -nostdinc \
+              -ffreestanding -fstack-protector-strong -fstack-clash-protection -fpie -fvisibility=hidden -nostdinc \
               -isystem $(MLIBC)/include -isystem $(shell $(CC) -print-file-name=include) -idirafter $(BANANA_SDK)/include \
               -fno-asynchronous-unwind-tables -fno-exceptions -fno-builtin-malloc -fno-math-errno \
               -ffunction-sections -fdata-sections -D_GNU_SOURCE -D__BANANA_OS__ -O2 -Wall -Wextra $(CFLAGS)
 STATIC     ?= 0
 ifeq ($(strip $(STATIC)),1)
 MLIBC_FILES = $(addprefix $(MLIBC)/lib/,crt1.o libc.a libbanana.a)
-APP_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+APP_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z relro -z now -z max-page-size=4096 \
               -z noseparate-code --hash-style=sysv --gc-sections -e _banana_start -s $(LDFLAGS)
 else
 MLIBC_FILES = $(addprefix $(MLIBC)/lib/,dynamic/Scrt1.o dynamic/libc.so libbanana.a)
-APP_LDFLAGS = -m elf_x86_64 -pie -dynamic-linker /lib/ld-banana.so -z noexecstack -z max-page-size=4096 \
+APP_LDFLAGS = -m elf_x86_64 -pie -dynamic-linker /lib/ld-banana.so -z noexecstack -z relro -z now -z max-page-size=4096 \
               -z noseparate-code --hash-style=gnu --gc-sections -e _start -s $(LDFLAGS)
 endif
 

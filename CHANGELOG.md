@@ -4,6 +4,10 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A bug in a program is harder to turn into an attack** (64-bit). A program could write over its own code, and the kernel over its own: both are now closed to writing, like their constants and the tables of addresses made when a program starts. A function of the system's programs that writes past the end of an array now ends its program instead of returning to a place an attacker chose. Nothing changes for programs that make code as they run (Java, JavaScript, C#).
+- **Security: two ways for a program into memory that is not its own are closed** (64-bit).
+  - Through the 3D drivers, on computers with Intel graphics, and with Radeon cards turned on by `gpu experimental on`: a program with two threads could change a request after it was checked, or close a buffer still in use, and so read or write the system's memory.
+  - Through shared memory, on any computer: a program could keep pages it had given back, and see or change what was put there next.
 - **Printing** (64-bit): *Print...* (Ctrl+P) in Writer, Sheets, Notepad and Photos, and in the menu of PDFs, pictures and texts
   in Files. The printers of your network are found by themselves, without a driver; *Printers* in the Start menu lists them.
   In a terminal: `lp`, `lpstat`, `cancel` and `printers`. Printers that take no PDF, only pictures of the pages, need `apt install mupdf`.

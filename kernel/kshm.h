@@ -64,15 +64,14 @@ int      kshm_past(uspace_t* us, uintptr_t addr, int write);
  * its end would show (0: there are none), and those it has now, into them */
 uint32_t kshm_beyond(kshm_t* s);
 void     kshm_reach(kshm_t* s);
-/* the mapping at addr may never be written (its descriptor was read-only) */
-void     kshm_readonly(uspace_t* us, uintptr_t addr);
 /* mprotect of [addr, addr + len) in us, what is a memory file's there: 1, 0
  * (none is), -13 (EACCES: not to be written), -12 */
 int      kshm_protect(uspace_t* us, uintptr_t addr, uint64_t len, int prot);
 /* fork: every mapping of from's in to as well, at the same address: 0, -1 */
 int      kshm_fork(uspace_t* from, uspace_t* to);
 /* munmap of [addr, addr + len) in us: the memory files' pages there taken
- * out and let go; 1 if any was, 0; -1: no room to note what stays */
+ * out and let go; 1 if any was, 0; -1: no room to note what stays (what
+ * could not be taken out is still mapped, and still held) */
 int      kshm_unmap(uspace_t* us, uintptr_t addr, uint64_t len);
 /* the memory file mapped at [addr, addr + len) in us, one reference for the
  * caller, and where in it that is; NULL: not (all) one mapping's */

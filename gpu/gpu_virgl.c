@@ -4,6 +4,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "serial.h"
+#include "task.h"
 #include "terminal.h"
 
 #define CONTEXTS 32
@@ -20,6 +21,26 @@ static uint32_t next_context = 1, next_resource = 16, memory_used;
 static banana_gpu_info_t info;
 static uint8_t caps[4096];
 static int has_context_init;
+
+/* (one app's request at a time: a command may wait for the host) */
+static volatile int g_lock;
+static void lock(void) { while (__sync_lock_test_and_set(&g_lock, 1)) task_yield(); }
+static void unlock(void) { __sync_lock_release(&g_lock); }
+
+/* kernel/app.c: the calling app's memory copied; 1, 0: not its own */
+int app_user_read(void* k, uint64_t from, uint64_t n);
+int app_user_write(uint64_t to, const void* k, uint64_t n);
+/* user: the other side is the app's, not the kernel's (the release, the tests) */
+static int take(void* k, const void* from, unsigned n, int user) {
+    if (user) return app_user_read(k, (uint64_t)(uintptr_t)from, n);
+    memcpy(k, from, n);
+    return 1;
+}
+static int give(void* to, const void* k, unsigned n, int user) {
+    if (user) return app_user_write((uint64_t)(uintptr_t)to, k, n);
+    memcpy(to, k, n);
+    return 1;
+}
 
 static int command(void* req, unsigned n) {
     header_t response;
@@ -67,14 +88,12 @@ static int destroy_resource(resource_t* r) {
     kfree(r->memory); memory_used -= r->bytes; memset(r, 0, sizeof(*r)); return 0;
 }
 
-int gpu_virgl_call(int owner, unsigned op, const void* request, unsigned request_size, void* data, unsigned size) {
-    if (!gpu_virgl_available() || owner <= 0 || request_size != sizeof(banana_gpu_request_t) || !request || (!data && size)) return -1;
-    banana_gpu_request_t q; memcpy(&q, request, sizeof(q));
-    if (op == BGPU_INFO) { if (size != sizeof(info)) return -1; memcpy(data, &info, size); return 0; }
+static int request(int owner, unsigned op, banana_gpu_request_t q, void* data, unsigned size, int user) {
+    if (op == BGPU_INFO) return size == sizeof(info) && give(data, &info, size, user) ? 0 : -1;
     if (op == BGPU_CAPS) {
         if (size > sizeof(caps)) return -1;
         unsigned n = size < info.cap_bytes ? size : info.cap_bytes;
-        memcpy(data, caps, n); return (int)n;
+        return give(data, caps, n, user) ? (int)n : -1;
     }
     if (op == BGPU_CONTEXT_CREATE) {
         int c; for (c = 0; c < CONTEXTS; c++) if (!contexts[c].id) break;
@@ -123,17 +142,15 @@ int gpu_virgl_call(int owner, unsigned op, const void* request, unsigned request
     }
     if (op == BGPU_WRITE || op == BGPU_READ) {
         if (!r || q.offset > r->bytes || size > r->bytes - q.offset) return -1;
-        if (op == BGPU_WRITE) memcpy((uint8_t*)r->memory + q.offset, data, size);
-        else memcpy(data, (uint8_t*)r->memory + q.offset, size);
-        return 0;
+        uint8_t* at = (uint8_t*)r->memory + q.offset;
+        return (op == BGPU_WRITE ? take(at, data, size, user) : give(data, at, size, user)) ? 0 : -1;
     }
     if (op == BGPU_SUBMIT) {
         if (c < 0 || !size || size > SUBMIT_LIMIT || (size & 3)) return -1;
         struct { header_t h; uint32_t bytes, pad; }* req = kmalloc(sizeof(*req) + size);
         if (!req) return -1;
         *req = (typeof(*req)){.h = {.type = 0x207, .ctx = q.context}, .bytes = size};
-        memcpy(req + 1, data, size);
-        int rc = command(req, sizeof(*req) + size);
+        int rc = take(req + 1, data, size, user) ? command(req, sizeof(*req) + size) : -1;
         /* The transport retains its own DMA copy on an unacknowledged reset. */
         kfree(req);
         return rc;
@@ -155,13 +172,32 @@ int gpu_virgl_call(int owner, unsigned op, const void* request, unsigned request
     return -1;
 }
 
+int gpu_virgl_call(int owner, unsigned op, const void* req, unsigned request_size, void* data, unsigned size) {
+    banana_gpu_request_t q;
+    if (!gpu_virgl_available() || owner <= 0 || request_size != sizeof(q) || !req || (!data && size)) return -1;
+    if (!take(&q, req, sizeof(q), 1)) return -1;
+    lock();
+    int rc = request(owner, op, q, data, size, 1);
+    unlock();
+    return rc;
+}
+/* the kernel's own (the tests) */
+static int call(int owner, unsigned op, const banana_gpu_request_t* q, void* data, unsigned size) {
+    lock();
+    int rc = request(owner, op, *q, data, size, 0);
+    unlock();
+    return rc;
+}
+
 void gpu_virgl_release(int owner) {
     if (!gpu_virgl_available()) return; /* retained storage is quarantined after device failure */
+    lock();
     for (int i = 0; i < RESOURCES; i++) if (resources[i].id && resources[i].owner == owner) destroy_resource(&resources[i]);
     for (int i = 0; i < CONTEXTS; i++) if (contexts[i].id && contexts[i].owner == owner) {
         banana_gpu_request_t q = {.context = contexts[i].id};
-        gpu_virgl_call(owner, BGPU_CONTEXT_DESTROY, &q, sizeof(q), NULL, 0);
+        request(owner, BGPU_CONTEXT_DESTROY, q, NULL, 0, 0);
     }
+    unlock();
 }
 
 void gpu_virgl_diagnostics(textbuf_t* tb) {
@@ -180,32 +216,32 @@ void gpu_virgl_tests(void (*report)(const char*, int, const char*)) {
     const int owner = 0x7ffffffe;
     banana_gpu_request_t q = {0};
     banana_gpu_info_t description;
-    report("virgl host capabilities are available", !gpu_virgl_call(owner, BGPU_INFO, &q, sizeof(q), &description, sizeof(description)) && description.cap_bytes, "");
-    int context = gpu_virgl_call(owner, BGPU_CONTEXT_CREATE, &q, sizeof(q), NULL, 0);
+    report("virgl host capabilities are available", !call(owner, BGPU_INFO, &q, &description, sizeof(description)) && description.cap_bytes, "");
+    int context = call(owner, BGPU_CONTEXT_CREATE, &q, NULL, 0);
     report("virgl creates an application context", context > 0, "");
     if (context <= 0) return;
     q.context = (unsigned)context;
     q.p[0] = 0; q.p[1] = 64; q.p[2] = 1 << 4; q.p[3] = 4096; q.p[4] = q.p[5] = q.p[6] = 1; q.p[10] = 4096;
-    int id = gpu_virgl_call(owner, BGPU_RESOURCE_CREATE, &q, sizeof(q), NULL, 0);
+    int id = call(owner, BGPU_RESOURCE_CREATE, &q, NULL, 0);
     q.resource = (unsigned)id;
-    int ok = id > 0 && !gpu_virgl_call(owner, BGPU_ATTACH, &q, sizeof(q), NULL, 0);
+    int ok = id > 0 && !call(owner, BGPU_ATTACH, &q, NULL, 0);
     report("virgl creates and attaches an owned buffer", ok, "");
     if (ok) {
         uint8_t a[4096], b[4096];
         for (unsigned i = 0; i < sizeof(a); i++) a[i] = (uint8_t)(i ^ (i >> 3));
-        ok = !gpu_virgl_call(owner, BGPU_WRITE, &q, sizeof(q), a, sizeof(a));
+        ok = !call(owner, BGPU_WRITE, &q, a, sizeof(a));
         memset(q.p, 0, sizeof(q.p)); q.p[3] = 4096; q.p[4] = q.p[5] = 1;
-        ok &= !gpu_virgl_call(owner, BGPU_TRANSFER_PUT, &q, sizeof(q), NULL, 0);
-        memset(b, 0, sizeof(b)); gpu_virgl_call(owner, BGPU_WRITE, &q, sizeof(q), b, sizeof(b));
-        ok &= !gpu_virgl_call(owner, BGPU_TRANSFER_GET, &q, sizeof(q), NULL, 0);
-        ok &= !gpu_virgl_call(owner, BGPU_READ, &q, sizeof(q), b, sizeof(b));
+        ok &= !call(owner, BGPU_TRANSFER_PUT, &q, NULL, 0);
+        memset(b, 0, sizeof(b)); call(owner, BGPU_WRITE, &q, b, sizeof(b));
+        ok &= !call(owner, BGPU_TRANSFER_GET, &q, NULL, 0);
+        ok &= !call(owner, BGPU_READ, &q, b, sizeof(b));
         report("virgl host upload/readback preserves every byte", ok && !memcmp(a, b, sizeof(a)), "4 KiB through the host 3D resource");
-        report("another application cannot access GPU resources", gpu_virgl_call(owner - 1, BGPU_READ, &q, sizeof(q), b, sizeof(b)) < 0 &&
-               gpu_virgl_call(owner - 1, BGPU_CONTEXT_DESTROY, &q, sizeof(q), NULL, 0) < 0, "");
+        report("another application cannot access GPU resources", call(owner - 1, BGPU_READ, &q, b, sizeof(b)) < 0 &&
+               call(owner - 1, BGPU_CONTEXT_DESTROY, &q, NULL, 0) < 0, "");
         q.offset = 0; q.p[0] = 4096; q.p[3] = 1;
-        report("GPU resource boxes reject coordinates beyond their allocation", gpu_virgl_call(owner, BGPU_TRANSFER_GET, &q, sizeof(q), NULL, 0) < 0, "");
+        report("GPU resource boxes reject coordinates beyond their allocation", call(owner, BGPU_TRANSFER_GET, &q, NULL, 0) < 0, "");
         q.offset = 4090;
-        report("GPU buffer transfers reject out-of-bounds access", gpu_virgl_call(owner, BGPU_WRITE, &q, sizeof(q), a, 16) < 0, "");
+        report("GPU buffer transfers reject out-of-bounds access", call(owner, BGPU_WRITE, &q, a, 16) < 0, "");
     }
     gpu_virgl_release(owner);
     report("GPU resources are released with their application", !resource(owner, (unsigned)id) && context_index(owner, context) < 0, "");

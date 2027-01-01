@@ -163,16 +163,16 @@ else
 # position-independent code, no red zone, mlibc's headers and gcc's own
 # (float.h, the intrinsics) instead of the build machine's; from include/
 # what mlibc has not.
-MLIBC_CFLAGS = $(CFLAGS_x86_64) -ffreestanding -fno-stack-protector -fstack-clash-protection -fpie -nostdinc \
+MLIBC_CFLAGS = $(CFLAGS_x86_64) -ffreestanding -fstack-protector-strong -fstack-clash-protection -fpie -nostdinc \
                -isystem $(MLIBC)/include -isystem $(shell $(CC) -print-file-name=include) -idirafter $(BANANA_SDK)/include \
                -fno-asynchronous-unwind-tables -D_GNU_SOURCE -D__BANANA_OS__ -O2 -Wall -Wextra $(CFLAGS)
 DYNAMIC     ?= $(if $(filter 1,$(USE_GL3) $(USE_EGL)),1,0)
 ifeq ($(strip $(DYNAMIC)),1)
-MLIBC_LDFLAGS = -m elf_x86_64 -pie -dynamic-linker /lib/ld-banana.so -z noexecstack -z max-page-size=4096 \
+MLIBC_LDFLAGS = -m elf_x86_64 -pie -dynamic-linker /lib/ld-banana.so -z noexecstack -z relro -z now -z max-page-size=4096 \
                 -z noseparate-code --hash-style=gnu -e _start -s $(LDFLAGS)
 MLIBC_FILES   = $(addprefix $(MLIBC)/lib/,dynamic/Scrt1.o dynamic/libc.so libbanana.a exports.syms)
 else
-MLIBC_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z norelro -z max-page-size=4096 \
+MLIBC_LDFLAGS = -m elf_x86_64 -pie --no-dynamic-linker -z noexecstack -z relro -z now -z max-page-size=4096 \
                 -z noseparate-code --hash-style=sysv -e _banana_start -s $(LDFLAGS)
 MLIBC_FILES   = $(addprefix $(MLIBC)/lib/,crt1.o libc.a libbanana.a exports.syms)
 endif

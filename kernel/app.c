@@ -239,6 +239,7 @@ typedef struct {
     uint32_t  start_ms;
     int       web_restricted;
     int       own_code;                /* its code is a copy of its own, not shared (load_elf_at) */
+    int       textrel;                 /* its dynamic linker writes in its code (load_elf_image, elf_protect) */
     int       drv_mod1;        /* a Driver Kit module's host (drivers/drvhost.c): its module + 1 */
     uint32_t  web_deadline, web_cpu_start, web_cpu_limit;
     uint32_t  web_stop_reason, web_stop_cpu;
@@ -527,7 +528,9 @@ static void* a_vm_map(void* addr, unsigned long len, int prot, int flags) {
     if (!p || !len) return NULL;
 #ifdef __x86_64__
     /* (over a file or shared memory mapped there: that mapping ends) */
-    if ((flags & UVM_FIXED) && kshm_unmap(p->us, (uintptr_t)addr, len) > 0 && cpu_id() == 0) fshare_idle();
+    int shm = flags & UVM_FIXED ? kshm_unmap(p->us, (uintptr_t)addr, len) : 0;
+    if (shm > 0 && cpu_id() == 0) fshare_idle();
+    if (shm < 0) return NULL;
     return (void*)uvm_map(p->us, p->mem, (uintptr_t)addr, len, prot, flags);
 #else
     (void)prot;
@@ -5478,6 +5481,26 @@ static void a_thread_exit(int ret) {
     for (;;) task_sleep_ms(1000);
 }
 
+/* A graphics driver's requests are structures that point at more. Each
+ * piece is copied once, here, and it is the copy that is checked and used:
+ * what another thread of the program's writes meanwhile changes nothing. 1,
+ * or 0: [from, from + n) is not the program's */
+int app_user_read(void* k, uint64_t from, uint64_t n) {
+    if (!n) return 1;
+    if (!from || n > 0xFFFFFFFFull) return 0;
+#ifdef __x86_64__
+    app_proc_t* p = cur();
+    return p && own(p, (const void*)(uintptr_t)from, (size_t)n) && user_get(p, k, (uintptr_t)from, (uint32_t)n);
+#else
+    memcpy(k, (const void*)(uintptr_t)from, (size_t)n);
+    return 1;
+#endif
+}
+int app_user_write(uint64_t to, const void* k, uint64_t n) {
+    if (!n) return 1;
+    return to && n <= 0xFFFFFFFFull && give((void*)(uintptr_t)to, k, (size_t)n);
+}
+
 static int a_gpu_call(unsigned op, const void* request, unsigned request_size, void* data, unsigned size) {
     app_proc_t* p = cur();
     return p ? gpu_virgl_call(p->id + 1, op, request, request_size, data, size) : -1;
@@ -5485,7 +5508,7 @@ static int a_gpu_call(unsigned op, const void* request, unsigned request_size, v
 static int a_cpu_count(void) { return cpu_count(); }
 
 /* v24: an Intel GPU's 3D - Linux's i915 requests (gpu/gpu_gem.c, which
- * checks every pointer in them with app_user_ok) */
+ * copies what they point at with app_user_read) */
 static int a_drm_ioctl(unsigned long req, void* arg) {
     app_proc_t* p = cur();
     return p ? gem_ioctl(p->id + 1, req, arg) : -19;
@@ -5871,7 +5894,7 @@ static void spec_init(void) {
     SPEC(thread_id, "", 0);
     SPEC(thread_exit, "i", 0);
     SPEC(cpu_count, "", 0);
-    SPEC(gpu_call, "ibibi", 0);
+    SPEC(gpu_call, "iiiii", 0);          /* (its request, its data: copied in gpu/gpu_virgl.c) */
     SPEC(wait, "Wii", 0);
     SPEC(wake, "ii", 0);                /* (addr is only compared) */
     SPEC(web_open, "ii", 0);
@@ -5906,7 +5929,7 @@ static void spec_init(void) {
     SPEC(time_utc, "", 0);
     SPEC(utc_offset, "i", 0);
     SPEC(language, "bi", 0);
-    SPEC(drm_ioctl, "ii", 0);            /* (its structure: checked in gpu/gpu_gem.c, by its size) */
+    SPEC(drm_ioctl, "ii", 0);            /* (its structure: copied in gpu/gpu_gem.c, by its size) */
     SPEC(fd_pipe, "i", 0);              /* fds: checked in it */
     SPEC(fd_socketpair, "i", 0);
     SPEC(fd_dup, "iii", 0);
@@ -6008,10 +6031,9 @@ static void spec_init(void) {
     SPEC(sig_altstack, "ii", 0);          /* checked in it */
     SPEC(sig_pending, "", 0);
 
-    /* A graphics driver's requests are structures of pointers to more, all
-     * checked as they are followed (gpu/gpu_gem.c, gpu/virtio_gpu.c), and a
-     * driver host's (drivers/drvhost.c) likewise */
-    OPEN(drm_ioctl); OPEN(gpu_call); OPEN(drv_call);
+    /* A driver host's requests are structures of pointers to more, all
+     * checked as they are followed (drivers/drvhost.c) */
+    OPEN(drv_call);
 
     LOCAL(ticks_ms, LOCAL_YES);
     LOCAL(uptime_ns, LOCAL_YES);
@@ -9176,8 +9198,7 @@ static long sv_attach(app_proc_t* p, banana_ipc_t* q, const ipc_who_t* me) {
         if (kshm_unmap(p->us, at, len) < 0) { kshm_put(s); return -12; }
         uvm_unmap(p->us, p->mem, at, len);
     }
-    uintptr_t a = kshm_map_at(s, p->us, at, 0, len, UVM_READ | (rd ? 0 : UVM_WRITE));
-    if (a && rd) kshm_readonly(p->us, a);
+    uintptr_t a = kshm_map_past(s, p->us, at, 0, len, UVM_READ | (rd ? 0 : UVM_WRITE), rd);     /* (never to be written, if so) */
     if (a) sv_shm_used(s, p->seq, 1);
     kshm_put(s);
     return a ? (long)a : at ? -22 : -12;
@@ -10076,20 +10097,41 @@ static uint64_t elf_span(const uint8_t* f, uint32_t size) {
     return ((uint64_t)(hi - lo) + 4095) & ~4095ull;
 }
 
-/* No-execute (paging_nx()): the image's pages run only where a segment
- * with PF_X is (its code), the rest is data. (They stay writable, as
- * before: relocations wrote them, and RELRO is not applied.) 0, -1 */
-static int elf_protect(app_proc_t* p, const uint8_t* f, uintptr_t at, uintptr_t lo, uint64_t span) {
+static int seg_rights(uint32_t flags) {                 /* (PF_X 1, PF_W 2, PF_R 4; what runs or is written is read too) */
+    return UVM_READ | ((flags & 2u) ? UVM_WRITE : 0) | ((flags & 1u) ? UVM_EXEC : 0);
+}
+/* what the segments that touch the page at link address va allow there */
+static int page_rights(const uint8_t* f, const ehdr_t* e, uintptr_t va) {
+    int r = 0;
+    for (unsigned i = 0; i < e->phnum; i++) {
+        phdr_t ph;
+        memcpy(&ph, f + e->phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.type == PT_LOAD && ph.memsz && va + 4096 > (uintptr_t)ph.vaddr && va < (uintptr_t)(ph.vaddr + ph.memsz)) r |= seg_rights(ph.flags);
+    }
+    return r;
+}
+/* The image's pages have the rights of their segments: code runs and is not
+ * written, constants are only read, data does not run (a processor without
+ * NX: it does). A page of two segments: both's. What no segment covers is
+ * not the program's. A program whose code has relocations (p->textrel) has
+ * it written by its dynamic linker: that one's stays writable. 0, -1 */
+static int elf_protect(app_proc_t* p, const uint8_t* f, uintptr_t at, uintptr_t lo, uint64_t span, int textrel) {
     ehdr_t e;
     memcpy(&e, f, sizeof(e));
-    if (uvm_protect(p->us, at, span, UVM_READ | UVM_WRITE) != 0) return -1;
+    if (uvm_protect(p->us, at, span, 0) != 0) return -1;
     for (unsigned i = 0; i < e.phnum; i++) {
         phdr_t ph;
         memcpy(&ph, f + e.phoff + i * sizeof(ph), sizeof(ph));
-        if (ph.type != PT_LOAD || !ph.memsz || !(ph.flags & 1u)) continue;     /* PF_X */
+        if (ph.type != PT_LOAD || !ph.memsz) continue;
         uintptr_t s = (uintptr_t)ph.vaddr & ~(uintptr_t)4095;
         uintptr_t end = ((uintptr_t)(ph.vaddr + ph.memsz) + 4095) & ~(uintptr_t)4095;
-        if (uvm_protect(p->us, at + (s - lo), end - s, UVM_READ | UVM_WRITE | UVM_EXEC) != 0) return -1;
+        while (s < end) {                               /* (its first and last pages may be another's too) */
+            int r = page_rights(f, &e, s);
+            uintptr_t n = s + 4096;
+            if (n < end && r == seg_rights(ph.flags)) n = page_rights(f, &e, end - 4096) == r ? end : end - 4096;
+            if (uvm_protect(p->us, at + (s - lo), n - s, r | (textrel ? UVM_WRITE : 0)) != 0) return -1;
+            s = n;
+        }
     }
     return 0;
 }
@@ -10436,7 +10478,16 @@ static int load_elf_image(app_proc_t* p, prog_t* s, uintptr_t at, char* err, int
         memcpy(&ph, f + eh.phoff + i * sizeof(ph), sizeof(ph));
         if (ph.type == PT_DYNAMIC) { dyn_va = (uintptr_t)ph.vaddr; dyn_size = (uintptr_t)ph.memsz; have_dyn = 1; }
     }
-    if (!relocate) have_dyn = 0;                        /* (its dynamic linker relocates it - and itself) */
+    p->textrel = 0;
+    if (!relocate) {                                    /* (its dynamic linker relocates it - and itself) */
+        for (uintptr_t off = 0; have_dyn && IN_IMAGE(dyn_va, dyn_size) && off + sizeof(dyn_t) <= dyn_size; off += sizeof(dyn_t)) {
+            dyn_t d;
+            elf_image_read(s, &eh, dyn_va + off, sizeof(d), &d);
+            if (d.tag == DT_NULL) break;
+            if (d.tag == 22 || (d.tag == 30 && (d.val & 4u))) p->textrel = 1;       /* DT_TEXTREL, DT_FLAGS with DF_TEXTREL */
+        }
+        have_dyn = 0;
+    }
     uintptr_t rela = 0, relasz = 0, relaent = 0, rel = 0, relsz = 0;
     uintptr_t symtab = 0, syment = 0, jmprel = 0, pltrelsz = 0, pltrel = 0;
     if (have_dyn) {
@@ -10708,7 +10759,7 @@ static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** 
     int load_rc = load_elf_at(p, s, at, err, ecap, !has_interp);
     if (load_rc) return load_rc;
     uintptr_t lo = p->code_lo - p->base;                /* (load_elf_at: the image's lowest link address) */
-    if (paging_nx() && elf_protect(p, f, at, lo, span) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
+    if (elf_protect(p, f, at, lo, span, p->textrel) != 0) { kstrlcpy(err, "out of memory", (size_t)ecap); return -12; }
     if (has_interp) {
         prog_t in;
         int irc = prog_open(&in, fs_find_file(interp));
@@ -10724,7 +10775,7 @@ static int load_program(app_proc_t* p, prog_t* s, int argc, char** argv, char** 
         int rc = !ispan ? -8 : !iat ? -12 : load_elf_at(p, &in, iat, err, ecap, 0);
         if (!ispan) ksnprintf(err, (size_t)ecap, "its dynamic linker %s is no program", interp);
         else if (!iat) kstrlcpy(err, "out of memory", (size_t)ecap);
-        if (!rc && paging_nx() && elf_protect(p, in.f, iat, p->code_lo - p->base, ispan) != 0) {
+        if (!rc && elf_protect(p, in.f, iat, p->code_lo - p->base, ispan, p->textrel) != 0) {
             kstrlcpy(err, "out of memory", (size_t)ecap);
             rc = -12;
         }

@@ -47,7 +47,8 @@
 
 #if defined(__x86_64__) || defined(AMDGPU_MODEL)
 
-int app_user_ok(const void* p, uint64_t n);
+int app_user_read(void* k, uint64_t from, uint64_t n);      /* 1, 0: not its memory (kernel/app.c) */
+int app_user_write(uint64_t to, const void* k, uint64_t n);
 uspace_t* app_user_space(void);
 
 #define E_PERM     1
@@ -129,7 +130,14 @@ static volatile int g_lock;
 static void lock(void) { while (__sync_lock_test_and_set(&g_lock, 1)) task_yield(); }
 static void unlock(void) { __sync_lock_release(&g_lock); }
 
-static int u_ok(uint64_t p, uint64_t n) { return n == 0 || (p && app_user_ok((const void*)(uintptr_t)p, n)); }
+/* n bytes the app has at `from`, copied (kfree): read once, so that what is
+ * checked is what is used. NULL: *rc says why */
+static void* u_array(uint64_t from, uint64_t n, int* rc) {
+    void* k = kmalloc((size_t)n);
+    if (!k) { *rc = -E_NOMEM; return NULL; }
+    if (!app_user_read(k, from, n)) { kfree(k); *rc = -E_FAULT; return NULL; }
+    return k;
+}
 static int bit(const uint8_t* m, uint32_t i) { return (m[i >> 3] >> (i & 7)) & 1; }
 static void set_bits(uint8_t* m, uint32_t i, uint32_t n, int v) {
     for (uint32_t k = i; k < i + n; k++) { if (v) m[k >> 3] |= (uint8_t)(1u << (k & 7)); else m[k >> 3] &= (uint8_t)~(1u << (k & 7)); }
@@ -404,8 +412,6 @@ static int gem_va(int owner, struct drm_amdgpu_gem_va* a) {
             o = lookup(owner, a->handle);
             if (!o && !(prt && !a->handle)) return -E_NOENT;
         }
-        if (o && op != AMDGPU_VA_OP_UNMAP && (a->offset_in_bo > obj_bytes(o) || a->map_size > obj_bytes(o) - a->offset_in_bo))
-            return -E_INVAL;
     }
     space_t* s = space_of(owner, 1);
     if (!s) return -E_NOSPC;                                    /* (all 15 contexts taken) */
@@ -415,6 +421,9 @@ static int gem_va(int owner, struct drm_amdgpu_gem_va* a) {
         if (had && !(o = lookup(owner, had))) return -E_NOENT;
         if (!(s = space_of(owner, 0))) return -E_NOENT;
     }
+    /* (looked at after the wait: another, smaller buffer may have the handle now) */
+    if (o && op != AMDGPU_VA_OP_UNMAP && (a->offset_in_bo > obj_bytes(o) || a->map_size > obj_bytes(o) - a->offset_in_bo))
+        return -E_INVAL;
     uint64_t lo = a->va_address, hi = a->va_address + a->map_size;
     uint32_t pages = (uint32_t)(a->map_size / PAGE);
     switch (op) {
@@ -447,7 +456,10 @@ static int gem_va(int owner, struct drm_amdgpu_gem_va* a) {
 
 /* a buffer let go: its mappings out of the app's space, its memory freed once
  * every job the app sent so far is done (whatever lists it gave) */
-static void obj_close(int owner, obj_t* o, uspace_t* us) {
+static int obj_close(int owner, obj_t* o, uspace_t* us) {
+    /* (page by page: the app may have unmapped some, and not others. Some still there: it must not be freed) */
+    if (o->map && us && uvm_forget_frames(us, o->map, o->phys, o->pages)) return -E_NOMEM;
+    o->map = 0;
     space_t* s = space_of(owner, 0);
     uint32_t h = (uint32_t)(o - g_obj) + 1;
     for (uint32_t i = 0; s && i < g_nva; i++)
@@ -456,12 +468,11 @@ static void obj_close(int owner, obj_t* o, uspace_t* us) {
             memset(&g_va[i], 0, sizeof(va_t));
         }
     while (g_nva && !g_va[g_nva - 1].owner) g_nva--;
-    if (o->map && us) uvm_unmap_frames(us, o->map, o->pages, o->phys[0]);
-    o->map = 0;
     o->free_after = o->last;
     if (s) fset_merge(&o->free_after, &s->last);
     if (fset_done(&o->free_after)) obj_free(o);
     else o->owner = -1;
+    return 0;
 }
 
 /* ── contexts, lists, syncobjs ────────────────────────────────────── */
@@ -482,10 +493,13 @@ static int sync_done(const sync_t* y) { return y->signaled || (y->seq && done(y-
 
 /* n handles read from an app's array of entries (size bytes each, the handle first) */
 static int read_handles(int owner, uint64_t ptr, uint32_t n, uint32_t size, uint32_t* out) {
-    if (n > LIST_BOS || size < 4 || size > 64 || !u_ok(ptr, (uint64_t)n * size)) return -E_FAULT;
+    if (n > LIST_BOS || size < 4 || size > 64) return -E_FAULT;
+    uint8_t part[1024];                                 /* (as many entries at a time as fit) */
+    uint32_t fit = (uint32_t)sizeof(part) / size;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t h;
-        memcpy(&h, (const void*)(uintptr_t)(ptr + (uint64_t)i * size), 4);
+        if (i % fit == 0 && !app_user_read(part, ptr + (uint64_t)i * size, (uint64_t)(n - i < fit ? n - i : fit) * size)) return -E_FAULT;
+        memcpy(&h, part + (i % fit) * size, 4);
         if (!lookup(owner, h)) return -E_NOENT;
         out[i] = h;
     }
@@ -523,6 +537,7 @@ static int bo_list(int owner, union drm_amdgpu_bo_list* l) {
 
 /* ── submissions ───────────────────────────────────────────────────── */
 #define CHUNKS_MAX 16
+#define CHUNK_BYTES 65536u              /* (a list of dependencies or syncobjs: a few entries) */
 /* a job: 0 (sent), < 0 (refused), or 1 - it must wait for *need first (jobs
  * on the other rings it depends on: its dependencies, its syncobjs, the last
  * jobs on the buffers it names - as amdgpu's implicit sync), nothing done */
@@ -530,9 +545,8 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
     struct drm_amdgpu_cs_in in = cs->in;
     ctx_t* ctx = ctx_get(owner, in.ctx_id);
     if (!ctx) return -E_INVAL;
-    if (!in.num_chunks || in.num_chunks > CHUNKS_MAX || !u_ok(in.chunks, (uint64_t)in.num_chunks * 8)) return -E_INVAL;
     uint64_t ptrs[CHUNKS_MAX];
-    memcpy(ptrs, (const void*)(uintptr_t)in.chunks, (size_t)in.num_chunks * 8);
+    if (!in.num_chunks || in.num_chunks > CHUNKS_MAX || !app_user_read(ptrs, in.chunks, (uint64_t)in.num_chunks * 8)) return -E_INVAL;
     pol_ib_t ib[POL_MAX_IBS];
     uint32_t nib = 0, nbo = 0, nsin = 0, nsout = 0;
     uint32_t* bos = NULL;
@@ -543,16 +557,14 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
     memset(need, 0, sizeof(*need));
     for (uint32_t i = 0; i < in.num_chunks && !r; i++) {
         struct drm_amdgpu_cs_chunk ch;
-        if (!u_ok(ptrs[i], sizeof(ch))) { r = -E_FAULT; break; }
-        memcpy(&ch, (const void*)(uintptr_t)ptrs[i], sizeof(ch));
-        uint64_t bytes = (uint64_t)ch.length_dw * 4;
-        if (!u_ok(ch.chunk_data, bytes)) { r = -E_FAULT; break; }
-        const void* d = (const void*)(uintptr_t)ch.chunk_data;
+        if (!app_user_read(&ch, ptrs[i], sizeof(ch))) { r = -E_FAULT; break; }
+        uint64_t bytes = (uint64_t)ch.length_dw * 4, d = ch.chunk_data;
+        if (bytes > CHUNK_BYTES) { r = -E_INVAL; break; }
         switch (ch.chunk_id) {
         case AMDGPU_CHUNK_ID_IB: {
             struct drm_amdgpu_cs_chunk_ib c;
             if (bytes < sizeof(c) || nib == POL_MAX_IBS) { r = -E_INVAL; break; }
-            memcpy(&c, d, sizeof(c));
+            if (!app_user_read(&c, d, sizeof(c))) { r = -E_FAULT; break; }
             int rg = ring_of(c.ip_type, c.ip_instance, c.ring);
             if (rg < 0 || (ring >= 0 && rg != ring) || (c.flags & AMDGPU_IB_FLAG_CE) ||
                 !c.ib_bytes || (c.ib_bytes & 3) || c.ib_bytes / 4 > 0xFFFFF || (c.va_start & 3) ||
@@ -564,7 +576,7 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
         case AMDGPU_CHUNK_ID_FENCE: {
             struct drm_amdgpu_cs_chunk_fence f;
             if (bytes < sizeof(f)) { r = -E_INVAL; break; }
-            memcpy(&f, d, sizeof(f));
+            if (!app_user_read(&f, d, sizeof(f))) { r = -E_FAULT; break; }
             uf = lookup(owner, f.handle);
             if (!uf) { r = -E_NOENT; break; }
             if ((f.offset & 7) || (uint64_t)f.offset + 8 > obj_bytes(uf)) { r = -E_INVAL; break; }
@@ -573,7 +585,7 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
         case AMDGPU_CHUNK_ID_BO_HANDLES: {
             struct drm_amdgpu_bo_list_in l;
             if (bytes < sizeof(l) || bos) { r = -E_INVAL; break; }
-            memcpy(&l, d, sizeof(l));
+            if (!app_user_read(&l, d, sizeof(l))) { r = -E_FAULT; break; }
             if (l.bo_number > LIST_BOS) { r = -E_INVAL; break; }
             bos = (uint32_t*)kmalloc(4u * (l.bo_number ? l.bo_number : 1));
             if (!bos) { r = -E_NOMEM; break; }
@@ -584,17 +596,20 @@ static int cs_try(int owner, union drm_amdgpu_cs* cs, fset_t* need) {
         case AMDGPU_CHUNK_ID_DEPENDENCIES: case AMDGPU_CHUNK_ID_SCHEDULED_DEPENDENCIES: {
             uint32_t n = (uint32_t)(bytes / sizeof(struct drm_amdgpu_cs_chunk_dep));
             for (uint32_t k = 0; k < n && !r; k++) {
-                const struct drm_amdgpu_cs_chunk_dep* dp = (const struct drm_amdgpu_cs_chunk_dep*)d + k;
-                int rg = ring_of(dp->ip_type, dp->ip_instance, dp->ring);
-                if (rg < 0 || !ctx_get(owner, dp->ctx_id)) { r = -E_INVAL; break; }
-                fset_put(need, rg, (uint32_t)dp->handle);
+                struct drm_amdgpu_cs_chunk_dep dp;
+                if (!app_user_read(&dp, d + (uint64_t)k * sizeof(dp), sizeof(dp))) { r = -E_FAULT; break; }
+                int rg = ring_of(dp.ip_type, dp.ip_instance, dp.ring);
+                if (rg < 0 || !ctx_get(owner, dp.ctx_id)) { r = -E_INVAL; break; }
+                fset_put(need, rg, (uint32_t)dp.handle);
             }
             break; }
         case AMDGPU_CHUNK_ID_SYNCOBJ_IN: case AMDGPU_CHUNK_ID_SYNCOBJ_OUT: {
             uint32_t n = (uint32_t)(bytes / sizeof(struct drm_amdgpu_cs_chunk_sem));
             int out = ch.chunk_id == AMDGPU_CHUNK_ID_SYNCOBJ_OUT;
             for (uint32_t k = 0; k < n && !r; k++) {
-                uint32_t h = ((const struct drm_amdgpu_cs_chunk_sem*)d)[k].handle;
+                struct drm_amdgpu_cs_chunk_sem sem;
+                if (!app_user_read(&sem, d + (uint64_t)k * sizeof(sem), sizeof(sem))) { r = -E_FAULT; break; }
+                uint32_t h = sem.handle;
                 sync_t* y = sync_get(owner, h);
                 if (!y || (out ? nsout : nsin) >= 64) { r = -E_INVAL; break; }
                 if (!out && !y->signaled && !y->seq) { r = -E_INVAL; break; }   /* (nothing will ever signal it) */
@@ -680,10 +695,7 @@ static int cs_submit(int owner, union drm_amdgpu_cs* cs) {
 /* ── INFO ──────────────────────────────────────────────────────────── */
 static int put(const struct drm_amdgpu_info* q, const void* v, uint32_t n) {
     uint32_t c = q->return_size < n ? q->return_size : n;
-    if (!c) return 0;
-    if (!u_ok(q->return_pointer, c)) return -E_FAULT;
-    memcpy((void*)(uintptr_t)q->return_pointer, v, c);
-    return 0;
+    return app_user_write(q->return_pointer, v, c) ? 0 : -E_FAULT;
 }
 
 static void dev_info(struct drm_amdgpu_info_device* d) {
@@ -824,19 +836,24 @@ static int info(struct drm_amdgpu_info* q) {
 static int wait_fences(int owner, union drm_amdgpu_wait_fences* w) {
     struct drm_amdgpu_wait_fences_in in = w->in;
     if (!in.fence_count || in.fence_count > 1024) return -E_INVAL;
-    if (!u_ok(in.fences, (uint64_t)in.fence_count * sizeof(struct drm_amdgpu_fence))) return -E_FAULT;
-    const struct drm_amdgpu_fence* f = (const struct drm_amdgpu_fence*)(uintptr_t)in.fences;
-    for (uint32_t i = 0; i < in.fence_count; i++)
-        if (!ctx_get(owner, f[i].ctx_id) || ring_of(f[i].ip_type, f[i].ip_instance, f[i].ring) < 0) return -E_INVAL;
+    int rc = 0;
+    struct drm_amdgpu_fence* f = (struct drm_amdgpu_fence*)u_array(in.fences, (uint64_t)in.fence_count * sizeof(*f), &rc);
+    if (!f) return rc;
+    for (uint32_t i = 0; i < in.fence_count; i++) {
+        int rg = ring_of(f[i].ip_type, f[i].ip_instance, f[i].ring);
+        if (!ctx_get(owner, f[i].ctx_id) || rg < 0) { kfree(f); return -E_INVAL; }
+        f[i].ring = (uint32_t)rg;                            /* (from here on: POL_RING_*) */
+    }
     uint32_t ms = ms_until(in.timeout_ns), t0 = timer_ms();
     for (;;) {
         uint32_t ready_n = 0, first = 0xFFFFFFFFu;
         for (uint32_t i = 0; i < in.fence_count; i++)
-            if (done(ring_of(f[i].ip_type, f[i].ip_instance, f[i].ring), (uint32_t)f[i].seq_no)) { ready_n++; if (first == 0xFFFFFFFFu) first = i; }
+            if (done((int)f[i].ring, (uint32_t)f[i].seq_no)) { ready_n++; if (first == 0xFFFFFFFFu) first = i; }
         int ok = in.wait_all ? ready_n == in.fence_count : ready_n > 0;
         if (ok || (ms != WAIT_FOREVER_MS && timer_ms() - t0 >= ms)) {
             w->out.status = (uint32_t)ok;                    /* (1: signaled - as Linux) */
             w->out.first_signaled = ok && first != 0xFFFFFFFFu ? first : 0;
+            kfree(f);
             return 0;
         }
         unlock();
@@ -846,35 +863,37 @@ static int wait_fences(int owner, union drm_amdgpu_wait_fences* w) {
 }
 
 static int sync_wait(int owner, struct drm_syncobj_wait* w) {
-    if (!w->count_handles || w->count_handles > 1024 || !u_ok(w->handles, (uint64_t)w->count_handles * 4)) return -E_FAULT;
-    const uint32_t* hs = (const uint32_t*)(uintptr_t)w->handles;
-    for (uint32_t k = 0; k < w->count_handles; k++) if (!sync_get(owner, hs[k])) return -E_INVAL;
+    if (!w->count_handles || w->count_handles > 1024) return -E_FAULT;
+    int rc = 0;
+    uint32_t* hs = (uint32_t*)u_array(w->handles, (uint64_t)w->count_handles * 4, &rc);
+    if (!hs) return rc;
     int all = (w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
     uint32_t ms = w->timeout_nsec < 0 ? 0 : ms_until((uint64_t)w->timeout_nsec), t0 = timer_ms();
     for (;;) {
         uint32_t n = 0, first = 0, unsubmitted = 0;
         for (uint32_t k = 0; k < w->count_handles; k++) {
             sync_t* y = sync_get(owner, hs[k]);
-            if (!y) return -E_INVAL;                         /* (destroyed meanwhile) */
+            if (!y) { rc = -E_INVAL; goto out; }             /* (or destroyed meanwhile) */
             if (!y->signaled && !y->seq) unsubmitted = 1;
             if (sync_done(y)) { if (!n) first = k; n++; }
         }
-        if (all ? n == w->count_handles : n > 0) { w->first_signaled = first; return 0; }
-        if (unsubmitted && !(w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)) return -E_INVAL;
-        if (ms != WAIT_FOREVER_MS && timer_ms() - t0 >= ms) return -E_TIME;
+        if (all ? n == w->count_handles : n > 0) { w->first_signaled = first; break; }
+        if (unsubmitted && !(w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)) { rc = -E_INVAL; break; }
+        if (ms != WAIT_FOREVER_MS && timer_ms() - t0 >= ms) { rc = -E_TIME; break; }
         unlock();
         task_sleep_ms(1);
         lock();
     }
+out:
+    kfree(hs);
+    return rc;
 }
 
 /* ── the requests ──────────────────────────────────────────────────── */
 static int copy_str(uint64_t len, uint64_t dst, const char* s) {
     uint64_t n = strlen(s);
     if (dst && len) {
-        uint64_t c = n < len ? n : len;
-        if (!u_ok(dst, c)) return -1;
-        memcpy((void*)(uintptr_t)dst, s, (size_t)c);
+        if (!app_user_write(dst, s, n < len ? n : len)) return -1;
     }
     return (int)n;
 }
@@ -973,11 +992,9 @@ static int ioctl_amdgpu(int owner, unsigned nr, void* arg, uspace_t* us) {
         obj_t* o = lookup(owner, op->handle);
         if (!o) return -E_NOENT;
         if (op->op == AMDGPU_GEM_OP_GET_GEM_CREATE_INFO) {
-            if (!u_ok(op->value, sizeof(o->made))) return -E_FAULT;
             struct drm_amdgpu_gem_create_in c = o->made;
             c.bo_size = obj_bytes(o);
-            memcpy((void*)(uintptr_t)op->value, &c, sizeof(c));
-            return 0;
+            return app_user_write(op->value, &c, sizeof(c)) ? 0 : -E_FAULT;
         }
         if (op->op == AMDGPU_GEM_OP_SET_PLACEMENT) {
             if (op->value & ~(uint64_t)(AMDGPU_GEM_DOMAIN_CPU | AMDGPU_GEM_DOMAIN_GTT | AMDGPU_GEM_DOMAIN_VRAM)) return -E_INVAL;
@@ -1028,8 +1045,7 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
         if (!o) return -E_NOENT;
         if (wait_fset(&o->last, 10000) != 0) return -E_BUSY;    /* (its mappings go: its jobs done first) */
         if (!(o = lookup(owner, h))) return -E_NOENT;           /* (another thread of the app's closed it meanwhile) */
-        obj_close(owner, o, us);
-        return 0;
+        return obj_close(owner, o, us);
     }
     case DRM_NR_GET_CAP: {
         struct drm_get_cap* c = (struct drm_get_cap*)arg;
@@ -1049,10 +1065,14 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
     }
     case DRM_NR_SYNCOBJ_RESET: case DRM_NR_SYNCOBJ_SIGNAL: {
         struct drm_syncobj_array* a = (struct drm_syncobj_array*)arg;
-        if (a->count_handles > 1024 || !u_ok(a->handles, (uint64_t)a->count_handles * 4)) return -E_FAULT;
-        const uint32_t* hs = (const uint32_t*)(uintptr_t)a->handles;
-        for (uint32_t k = 0; k < a->count_handles; k++) if (!sync_get(owner, hs[k])) return -E_INVAL;
+        if (a->count_handles > 1024) return -E_FAULT;
+        if (!a->count_handles) return 0;
+        int rc = 0;
+        uint32_t* hs = (uint32_t*)u_array(a->handles, (uint64_t)a->count_handles * 4, &rc);
+        if (!hs) return rc;
+        for (uint32_t k = 0; k < a->count_handles; k++) if (!sync_get(owner, hs[k])) { kfree(hs); return -E_INVAL; }
         for (uint32_t k = 0; k < a->count_handles; k++) { g_sync[hs[k] - 1].seq = 0; g_sync[hs[k] - 1].signaled = nr == DRM_NR_SYNCOBJ_SIGNAL; }
+        kfree(hs);
         return 0;
     }
     case DRM_NR_SYNCOBJ_WAIT: return sync_wait(owner, (struct drm_syncobj_wait*)arg);
@@ -1066,14 +1086,13 @@ static int ioctl_core(int owner, unsigned nr, void* arg, uspace_t* us) {
 int amd_drm_ioctl(int owner, unsigned long req, void* arg) {
     if (DRM_TYPE(req) != 'd') return -E_NOTTY;
     unsigned nr = DRM_NR(req), size = DRM_SIZE(req);
-    if (size > 512 || (size && !u_ok((uint64_t)(uintptr_t)arg, size))) return -E_FAULT;
+    /* (the request is copied: the app's other threads may change theirs meanwhile) */
+    uint64_t k[64];
+    memset(k, 0, sizeof(k));
+    if (size > sizeof(k) || !app_user_read(k, (uint64_t)(uintptr_t)arg, size)) return -E_FAULT;
     lock();
     int r = ready();
     if (r) { unlock(); return r; }
-    /* (the request is copied: the app's other threads may change their copy meanwhile) */
-    uint64_t k[64];
-    memset(k, 0, sizeof(k));
-    if (size) memcpy(k, arg, size);
     uspace_t* us = app_user_space();
     if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_BASE + 0x40) r = ioctl_amdgpu(owner, nr - DRM_COMMAND_BASE, k, us);
     else r = ioctl_core(owner, nr, k, us);
@@ -1083,7 +1102,7 @@ int amd_drm_ioctl(int owner, unsigned long req, void* arg) {
         klog("amdgpu drm: a job in VM context %u reached %llx, outside its mappings\n", vmid, (unsigned long long)va);
     }
     unlock();
-    if (size && ((req >> 30) & 2)) memcpy(arg, k, size);    /* (_IOC_READ: the answer back) */
+    if (((req >> 30) & 2) && !app_user_write((uint64_t)(uintptr_t)arg, k, size)) return -E_FAULT;    /* (_IOC_READ: the answer back) */
     return r;
 }
 
