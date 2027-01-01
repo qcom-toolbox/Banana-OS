@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Charts in Sheets**: columns, bars, lines, areas, pies and points. Click a cell of a table, then the chart button
+  or Ctrl+K: the chart follows its cells, can be dragged, resized and undone, and says its numbers under the
+  mouse. Charts are kept in `.xlsx` files, also those other programs made, and are in the PDF.
 - **Writer and Sheets make PDFs**: *File > Export as PDF*, or Ctrl+P. The text can be selected and searched in it,
   the fonts are in the file, and Writer's links and headings work. In Sheets every sheet is put on A4 pages: one
   that is too wide lies on its side, then gets smaller, then goes on over several pages, each with the frozen
@@ -44,7 +47,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   comments are not there yet: when a file has some, Writer says so, and asks before saving over it.
 - **Sheets, a spreadsheet**: formulas (about 170 functions, by their English, French, German or Italian names),
   several sheets, number formats, colors, borders, merged cells, sorting and frozen rows. It opens and saves `.xlsx`, `.csv` and
-  `.tsv` files; double-click one in Files. Charts and pictures are not there yet: when a file has
+  `.tsv` files; double-click one in Files. Pictures are not there yet: when a file has
   some, Sheets says so, and asks before saving over it.
 - **Save As** (Notepad, Writer, Sheets): the name proposed is selected, so typing a new one replaces it.
 - **More of POSIX, the standard of Unix systems** (64-bit), so that more programs from elsewhere compile and

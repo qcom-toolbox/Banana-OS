@@ -48,6 +48,29 @@ typedef struct {
 
 typedef struct { int sheet, r0, c0, r1, c1; } area_t;
 
+/* ── charts ── (what they look like: chart.h) */
+enum { CH_COLUMN, CH_BAR, CH_LINE, CH_AREA, CH_PIE, CH_POINTS, CH_KINDS };
+enum { LEG_NONE, LEG_BOTTOM, LEG_RIGHT, LEG_TOP, LEG_LEFT };
+#define SERIES_MAX 32
+#define CHARTS_MAX 256           /* in a sheet */
+#define CHART_LEAST_W 120
+#define CHART_LEAST_H 80
+typedef struct {
+    area_t   name, cats, vals;   /* its name, what each number is called (of points: how far across), its numbers; sheet -1: nowhere */
+    char     text[64];           /* its name where no cell has it */
+    uint32_t color;              /* or NO_COLOR: by its place */
+    uint8_t  kind;               /* (lines may go over columns) */
+} series_t;
+typedef struct {
+    int      row, col, dx, dy, w, h;                                 /* its corner: in this cell, so many pixels further; its size */
+    uint8_t  kind, stacked;      /* stacked: 1 on each other, 2 as parts of 100 % */
+    uint8_t  legend, hole, joined, upward;                           /* LEG_*; of a pie; points with a line through them; bars from below */
+    char     title[120], cat_title[80], num_title[80];               /* ... and its axes' */
+    double   lo, hi;             /* where the numbers' axis begins and ends; NAN: as they ask for */
+    int      n;
+    series_t s[SERIES_MAX];
+} chart_t;
+
 typedef struct {
     char     name[SHEET_NAME];
     row_t*   block[ROWS_MAX / ROW_BLOCK];
@@ -58,6 +81,8 @@ typedef struct {
     int      frozen_rows, frozen_cols;
     area_t*  merges;             /* cells shown as one: the first has what they hold */
     int      nmerges;
+    chart_t* charts;
+    int      ncharts;
 } sheet_t;
 
 typedef struct undo undo_t;
@@ -96,6 +121,7 @@ int      book_find_sheet(const book_t* b, const char* name, size_t n);
 /* cells. Pointers hold until the next change */
 cell_t*  sheet_at(const sheet_t* s, int row, int col);                /* NULL: nothing there */
 cell_t*  sheet_make(sheet_t* s, int row, int col);
+void     cell_empty(cell_t* c);
 /* what a person typed: a number, a date, 50%, TRUE, 'text, =formula. 0, or -1
  * a formula that cannot be read: why in err, and where (a byte) in *at */
 int      book_type(book_t* b, int s, int row, int col, const char* text, char* err, size_t cap, int* at);
@@ -131,7 +157,13 @@ area_t   sheet_widen(const sheet_t* s, area_t a);                      /* a, wit
 #define MERGES_MAX 20000
 void     sheet_add_merge(sheet_t* s, area_t a);                        /* a file's: nothing is emptied, nothing to undo */
 
-/* rows and columns (n of them at `at`): formulas follow. 0, -1: no room */
+/* charts: a new one's number, -1: no more in this sheet */
+int      book_add_chart(book_t* b, int s, const chart_t* c);
+void     book_set_chart(book_t* b, int s, int i, const chart_t* c);
+void     book_remove_chart(book_t* b, int s, int i);
+int      sheet_add_chart(sheet_t* s, const chart_t* c);                /* a file's: nothing to undo */
+
+/* rows and columns (n of them at `at`): formulas and charts follow. 0, -1: no room */
 int      book_insert_rows(book_t* b, int s, int at, int n);
 int      book_insert_cols(book_t* b, int s, int at, int n);
 int      book_delete_rows(book_t* b, int s, int at, int n);
@@ -148,7 +180,7 @@ int      book_find(book_t* b, int s, const char* text, int whole, int* row, int*
 /* undo: what changes between book_begin and book_end is taken back at once */
 void     book_begin(book_t* b);
 void     book_end(book_t* b);
-int      book_undo(book_t* b, area_t* where);                          /* 1; 0 nothing to take back */
+int      book_undo(book_t* b, area_t* where);                          /* 1; 0 nothing to take back. where r0 is -1: no cell changed */
 int      book_redo(book_t* b, area_t* where);
 void     book_saved(book_t* b);                                       /* it is in its file as it is now: not dirty, also when undo comes back here */
 void     book_touched(book_t* b);                                     /* changed, and undo does not know */

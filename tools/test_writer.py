@@ -7,7 +7,7 @@ import struct, subprocess, sys, tempfile, xml.dom.minidom, zipfile, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pdfcheck
+import bent, pdfcheck
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'apps/writer'
@@ -19,6 +19,9 @@ with tempfile.TemporaryDirectory(prefix='writer-') as d:
                     str(ROOT / 'tools/tests/writer.c'), *(str(APP / f'{n}.c') for n in ('doc', 'layout', 'docx', 'files')), str(ROOT / 'apps/office/pack.c'), str(ROOT / 'apps/repod/inflate.c'), '-o', str(exe), '-lm',
                     '-include', str(ROOT / 'web/test/shim/types.h'), '-I' + str(APP), '-I' + str(ROOT / 'kernel'), str(ROOT / 'kernel/deflate.c')], check=True)
     if subprocess.run([str(exe), str(d)]).returncode: raise SystemExit(1)
+    (d / 'bent').mkdir()
+    bent.bend(d / 'word.docx', d / 'bent', r'\.(xml|rels)$', 400)
+    if subprocess.run([str(exe), str(d / 'bent'), 'bent']).returncode: raise SystemExit(1)
     # what it writes, looked at by somebody else: sound ZIPs of sound XML
     n = 0
     for f in sorted(d.glob('*.docx')):

@@ -2,6 +2,7 @@
 /* Workbooks as PDFs: tools/test_sheets.py has other programs read them.
  * sheets_pdf FONTS FOLDER */
 #include "../../apps/sheets/files.h"
+#include "../../apps/sheets/chart.h"
 #include "pdf_host.h"
 
 static int  wide(int bold, int px, const char* s, int n) { return width_of(bold ? 1 : 0, px, s, n); }
@@ -43,6 +44,23 @@ int main(int argc, char** argv) {
     B->sheet[0]->frozen_cols = 1;
     out(argv[2], "wider.pdf");
     out(argv[2], "nothing.pdf");
+    /* charts: one of each kind, two beside each other; one where a page would end goes to the next whole */
+    static const char* const MONTHS[] = { "Month", "January", "February", "March", "April", "May", "June", "July" };
+    static const double SOLD[] = { 1250, 1480, 990.5, 1720, 2105, 1890, 2240 }, SPENT[] = { 900, 1100, 1050, 980, 1400, 1310, 1275 }, LEFT[] = { 350, 380, -59.5, 740, 705, 580, 965 };
+    for (int r = 0; r < 8; r++) put(0, r, 0, MONTHS[r]);
+    put(0, 0, 1, "Sold"); put(0, 0, 2, "Spent"); put(0, 0, 3, "Left over");
+    for (int r = 0; r < 7; r++) { book_set_num(B, 0, r + 1, 1, SOLD[r]); book_set_num(B, 0, r + 1, 2, SPENT[r]); book_set_num(B, 0, r + 1, 3, LEFT[r]); }
+    for (int k = 0; k < 8; k++) {
+        chart_t c;
+        int kind = k < CH_KINDS ? k : k == 6 ? CH_COLUMN : CH_PIE;
+        if (chart_of(B, (area_t){ 0, 0, kind == CH_POINTS ? 1 : 0, 7, kind == CH_PIE || kind == CH_BAR ? 1 : 3 }, kind, -1, &c)) return 1;
+        snprintf(c.title, sizeof(c.title), "Chart %d of this year", k);
+        c.row = 9 + k / 2 * 14; c.col = k % 2 * 4; c.w = 340; c.h = 250;
+        if (k == 6) { c.stacked = 1; c.s[2].kind = CH_LINE; snprintf(c.num_title, sizeof(c.num_title), "CHF"); snprintf(c.cat_title, sizeof(c.cat_title), "First half of the year"); }
+        if (k == 7) c.hole = 1;
+        book_add_chart(B, 0, &c);
+    }
+    out(argv[2], "charts.pdf");
     book_free(B);
     fonts_done();
     return 0;

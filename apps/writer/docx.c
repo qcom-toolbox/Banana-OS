@@ -304,7 +304,7 @@ static void read_picture(rd_t* r, xml_t* x, par_t* a, look_t l) {     /* <w:draw
         if (k == X_CLOSE) { deep--; continue; }
         if (k != X_OPEN) continue;
         deep++;
-        if (xml_is(x, "extent")) { cx = (int)(xml_attr_num(x, "cx", 0) / 9525 + 0.5); cy = (int)(xml_attr_num(x, "cy", 0) / 9525 + 0.5); }
+        if (xml_is(x, "extent")) { cx = xml_attr_round(x, "cx", 1.0 / 9525); cy = xml_attr_round(x, "cy", 1.0 / 9525); }
         else if (xml_is(x, "txbxContent")) { lose(r, "text boxes"); got = 1; skip(x); deep--; }
         else if (xml_is(x, "chart")) { lose(r, "charts"); got = 1; }
         else if ((xml_is(x, "blip") && xml_attr(x, "embed", id, sizeof(id))) || (xml_is(x, "imagedata") && xml_attr(x, "id", id, sizeof(id)))) {

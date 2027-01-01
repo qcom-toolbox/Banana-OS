@@ -39,6 +39,7 @@ void   xml_text(out_t* o, const char* s, size_t n, int esc);         /* &lt; and
 int    xml_attr(const xml_t* x, const char* want, char* t, size_t cap);
 int    xml_attr_int(const xml_t* x, const char* want, int none);
 double xml_attr_num(const xml_t* x, const char* want, double none);
+int    xml_attr_round(const xml_t* x, const char* want, double scale);  /* times `scale`, 0: it is not there */
 int    xml_attr_yes(const xml_t* x, const char* want, int none);
 void   put_esc(out_t* o, const char* s);                             /* as XML has it */
 void   put_f(out_t* o, const char* f, ...) __attribute__((format(printf, 2, 3)));

@@ -17,7 +17,7 @@ static int most(int a, int b) { return a > b ? a : b; }
 
 /* ── what can be taken back ── */
 
-enum { R_CELL, R_STYLE, R_WIDTH, R_HEIGHT, R_COLSTYLE, R_NAME, R_SHEETS, R_MERGES };
+enum { R_CELL, R_STYLE, R_WIDTH, R_HEIGHT, R_COLSTYLE, R_NAME, R_SHEETS, R_MERGES, R_CHARTS };
 typedef struct {
     uint8_t kind, was;                                               /* was: there was a cell */
     int sheet, row, col;
@@ -27,6 +27,7 @@ typedef struct {
         char* name;
         struct { sheet_t** s; int n, active; } all;
         struct { area_t* m; int n; } merges;
+        struct { chart_t* c; int n; } charts;
     };
 } rec_t;
 struct undo {
@@ -41,7 +42,7 @@ struct undo {
 
 /* ── cells ── */
 
-static void cell_empty(cell_t* c) {
+void cell_empty(cell_t* c) {
     if (c->type == V_STR) free(c->str);
     formula_free(c->f);
     c->type = V_EMPTY;
@@ -113,6 +114,7 @@ static void sheet_free(sheet_t* s) {
     free(s->heights);
     free(s->colstyle);
     free(s->merges);
+    free(s->charts);
     free(s);
 }
 static sheet_t* sheet_new(const char* name) {
@@ -125,6 +127,12 @@ static area_t* merges_copy(const sheet_t* s) {
     area_t* m = (area_t*)need((size_t)s->nmerges * sizeof(area_t));
     memcpy(m, s->merges, (size_t)s->nmerges * sizeof(area_t));
     return m;
+}
+static chart_t* charts_copy(const sheet_t* s) {
+    if (!s->ncharts) return NULL;
+    chart_t* c = (chart_t*)need((size_t)s->ncharts * sizeof(chart_t));
+    memcpy(c, s->charts, (size_t)s->ncharts * sizeof(chart_t));
+    return c;
 }
 static sheet_t* sheet_copy(const sheet_t* s) {
     sheet_t* c = (sheet_t*)need(sizeof(sheet_t));
@@ -144,10 +152,11 @@ static sheet_t* sheet_copy(const sheet_t* s) {
     if (s->colstyle) { c->colstyle = (uint16_t*)need(COLS_MAX * 2); memcpy(c->colstyle, s->colstyle, COLS_MAX * 2); }
     if (s->heights) { c->heights = (uint8_t*)need(ROWS_MAX); memcpy(c->heights, s->heights, ROWS_MAX); }
     c->merges = merges_copy(s);
+    c->charts = charts_copy(s);
     return c;
 }
 static size_t sheet_size(const sheet_t* s) {
-    size_t n = sizeof(*s) + (s->heights ? ROWS_MAX : 0) + (s->widths ? COLS_MAX * 2 : 0);
+    size_t n = sizeof(*s) + (s->heights ? ROWS_MAX : 0) + (s->widths ? COLS_MAX * 2 : 0) + (size_t)s->ncharts * sizeof(chart_t);
     for (int i = 0; i < ROWS_MAX / ROW_BLOCK; i++) if (s->block[i]) for (int k = 0; k < ROW_BLOCK; k++) n += sizeof(row_t) + s->block[i][k].cap * sizeof(cell_t) * 2;
     return n;
 }
@@ -180,6 +189,7 @@ static void undo_free(undo_t* u) {
             if (u->r[i].kind == R_CELL) cell_empty(&u->r[i].cell);
             if (u->r[i].kind == R_NAME) free(u->r[i].name);
             if (u->r[i].kind == R_MERGES) free(u->r[i].merges.m);
+            if (u->r[i].kind == R_CHARTS) free(u->r[i].charts.c);
             if (u->r[i].kind == R_SHEETS) { for (int k = 0; k < u->r[i].all.n; k++) sheet_free(u->r[i].all.s[k]); free(u->r[i].all.s); }
         }
         free(u->r);
@@ -246,7 +256,8 @@ static rec_t* keep(book_t* b, int kind, int s, int row, int col) {   /* NULL: no
     r->row = row;
     r->col = col;
     if (kind == R_SHEETS || kind == R_NAME) return r;
-    if (g->where.sheet != s) g->where = (area_t){ s, row, col, row, col };
+    if (kind == R_CHARTS) { if (g->where.sheet < 0) g->where = (area_t){ s, -1, -1, -1, -1 }; return r; }
+    if (g->where.sheet != s || g->where.r0 < 0) g->where = (area_t){ s, row, col, row, col };
     else {
         g->where.r0 = least(g->where.r0, row); g->where.r1 = most(g->where.r1, row);
         g->where.c0 = least(g->where.c0, col); g->where.c1 = most(g->where.c1, col);
@@ -301,6 +312,13 @@ static void apply(book_t* b, rec_t* r) {                             /* what was
         s->merges = r->merges.m;
         r->merges.m = m;
         swap_int(&s->nmerges, &r->merges.n);
+        return;
+    }
+    if (r->kind == R_CHARTS) {
+        chart_t* c = s->charts;
+        s->charts = r->charts.c;
+        r->charts.c = c;
+        swap_int(&s->ncharts, &r->charts.n);
         return;
     }
     int is = r->kind == R_CELL || r->kind == R_STYLE ? sheet_at(s, r->row, r->col) != NULL : 1;
@@ -441,6 +459,111 @@ static void merges_follow(sheet_t* s, int columns, int at, int n) {
     s->nmerges = k;
 }
 
+/* ── charts ── */
+
+static void keep_charts(book_t* b, int s) {
+    rec_t* r = keep(b, R_CHARTS, s, -1, -1);
+    if (!r) return;
+    r->charts.c = charts_copy(b->sheet[s]);
+    r->charts.n = b->sheet[s]->ncharts;
+    b->group->bytes += (size_t)r->charts.n * sizeof(chart_t);
+}
+int sheet_add_chart(sheet_t* s, const chart_t* c) {
+    if (s->ncharts == CHARTS_MAX) return -1;
+    s->charts = (chart_t*)grown(s->charts, (size_t)(s->ncharts + 1) * sizeof(chart_t));
+    s->charts[s->ncharts] = *c;
+    return s->ncharts++;
+}
+int book_add_chart(book_t* b, int s, const chart_t* c) {
+    if (b->sheet[s]->ncharts == CHARTS_MAX) return -1;
+    book_begin(b);
+    keep_charts(b, s);
+    int i = sheet_add_chart(b->sheet[s], c);
+    book_end(b);
+    return i;
+}
+void book_set_chart(book_t* b, int s, int i, const chart_t* c) {
+    sheet_t* t = b->sheet[s];
+    if (i < 0 || i >= t->ncharts) return;
+    book_begin(b);
+    keep_charts(b, s);
+    t->charts[i] = *c;
+    book_end(b);
+}
+void book_remove_chart(book_t* b, int s, int i) {
+    sheet_t* t = b->sheet[s];
+    if (i < 0 || i >= t->ncharts) return;
+    book_begin(b);
+    keep_charts(b, s);
+    memmove(&t->charts[i], &t->charts[i + 1], (size_t)(t->ncharts - i - 1) * sizeof(chart_t));
+    t->ncharts--;
+    book_end(b);
+}
+static int line_follows(int* lo, int* hi, int at, int n, int last) { /* 0: none of them is left */
+    if (!*lo && *hi == last) return 1;                               /* (all of them) */
+    if (n > 0) { if (*lo >= at) *lo += n; if (*hi >= at && *hi < last) *hi += n; }
+    else {
+        int end = at - n;
+        if (*lo >= at && *hi < end) return 0;
+        *lo = *lo >= end ? *lo + n : least(*lo, at);
+        *hi = *hi >= end ? *hi + n : least(*hi, at - 1);
+    }
+    *hi = least(*hi, last);
+    return *lo <= last;
+}
+static void area_follows(area_t* a, int s, int columns, int at, int n) {
+    if (a->sheet == s && !line_follows(columns ? &a->c0 : &a->r0, columns ? &a->c1 : &a->r1, at, n, columns ? COLS_MAX - 1 : ROWS_MAX - 1)) a->sheet = -1;
+}
+/* a series whose numbers are gone is gone too */
+static void series_left(chart_t* c) {
+    int k = 0;
+    for (int i = 0; i < c->n; i++) if (c->s[i].vals.sheet >= 0) { if (k != i) c->s[k] = c->s[i]; k++; }
+    c->n = k;
+}
+/* n rows (or columns) came (n > 0) or went (n < 0) at `at` of sheet s */
+static void charts_follow(book_t* b, int s, int columns, int at, int n) {
+    for (int i = 0; i < b->nsheets; i++) for (int k = 0; k < b->sheet[i]->ncharts; k++) {
+        chart_t* c = &b->sheet[i]->charts[k];
+        for (int j = 0; j < c->n; j++) { area_follows(&c->s[j].name, s, columns, at, n); area_follows(&c->s[j].cats, s, columns, at, n); area_follows(&c->s[j].vals, s, columns, at, n); }
+        series_left(c);
+        if (i != s) continue;
+        int *p = columns ? &c->col : &c->row, *d = columns ? &c->dx : &c->dy, last = columns ? COLS_MAX - 1 : ROWS_MAX - 1;
+        if (n > 0) { if (*p >= at) *p = least(*p + n, last); }
+        else if (*p >= at - n) *p += n;
+        else if (*p >= at) { *p = at; *d = 0; }
+    }
+}
+/* sheet `from` was removed (to -1) or moved; or one came at `to` (from -1) */
+static void area_sheets(area_t* a, int from, int to) {
+    if (a->sheet < 0) return;
+    if (a->sheet == from) { a->sheet = to; return; }
+    if (from >= 0 && a->sheet > from) a->sheet--;
+    if (to >= 0 && a->sheet >= to) a->sheet++;
+}
+static void charts_sheets(book_t* b, int from, int to) {
+    for (int i = 0; i < b->nsheets; i++) for (int k = 0; k < b->sheet[i]->ncharts; k++) {
+        chart_t* c = &b->sheet[i]->charts[k];
+        for (int j = 0; j < c->n; j++) { area_sheets(&c->s[j].name, from, to); area_sheets(&c->s[j].cats, from, to); area_sheets(&c->s[j].vals, from, to); }
+        series_left(c);
+    }
+}
+/* the cells of `from` went to sheet s, drow and dcol away */
+static int area_went(area_t* a, area_t from, int s, int drow, int dcol) {
+    if (a->sheet != from.sheet || a->r0 < from.r0 || a->r1 > from.r1 || a->c0 < from.c0 || a->c1 > from.c1) return 0;
+    *a = (area_t){ s, a->r0 + drow, a->c0 + dcol, a->r1 + drow, a->c1 + dcol };
+    return 1;
+}
+static void charts_went(book_t* b, area_t from, int s, int drow, int dcol) {
+    for (int i = 0; i < b->nsheets; i++) for (int k = 0, kept = 0; k < b->sheet[i]->ncharts; k++) {
+        chart_t c = b->sheet[i]->charts[k];
+        int did = 0;
+        for (int j = 0; j < c.n; j++) did |= area_went(&c.s[j].name, from, s, drow, dcol) | area_went(&c.s[j].cats, from, s, drow, dcol) | area_went(&c.s[j].vals, from, s, drow, dcol);
+        if (!did) continue;
+        if (!kept++) keep_charts(b, i);
+        b->sheet[i]->charts[k] = c;
+    }
+}
+
 /* ── sheets ── */
 
 int book_find_sheet(const book_t* b, const char* name, size_t n) {
@@ -491,7 +614,7 @@ int book_add_sheet(book_t* b, const char* name, int at) {
     memmove(&b->sheet[at + 1], &b->sheet[at], (size_t)(b->nsheets - at) * sizeof(b->sheet[0]));
     b->sheet[at] = sheet_new(u);
     b->nsheets++;
-    if (at < b->nsheets - 1) sheets_all(b, put_in, at, 0);
+    if (at < b->nsheets - 1) { sheets_all(b, put_in, at, 0); charts_sheets(b, -1, at); }
     if (!b->quiet) b->active = at;
     book_end(b);
     return at;
@@ -504,6 +627,7 @@ int book_remove_sheet(book_t* b, int s) {
     memmove(&b->sheet[s], &b->sheet[s + 1], (size_t)(b->nsheets - s - 1) * sizeof(b->sheet[0]));
     b->nsheets--;
     sheets_all(b, formula_sheets, s, -1);
+    charts_sheets(b, s, -1);
     if (b->active > s || b->active == b->nsheets) b->active--;
     book_end(b);
     return 0;
@@ -518,6 +642,7 @@ int book_move_sheet(book_t* b, int s, int to) {
     memmove(&b->sheet[to + 1], &b->sheet[to], (size_t)(b->nsheets - 1 - to) * sizeof(b->sheet[0]));
     b->sheet[to] = m;
     sheets_all(b, formula_sheets, s, to);
+    charts_sheets(b, s, to);
     b->active = to;
     book_end(b);
     return 0;
@@ -781,6 +906,7 @@ int book_insert_rows(book_t* b, int s, int at, int n) {
     if (t->heights) { memmove(t->heights + at + n, t->heights + at, (size_t)(ROWS_MAX - at - n)); memset(t->heights + at, 0, (size_t)n); }
     follow_all(b, s, 0, at, n);
     merges_follow(t, 0, at, n);
+    charts_follow(b, s, 0, at, n);
     if (at) {                                                        /* they look as the row above does */
         for (int c = 0; c < t->cols; c++) {
             int st = style_no(t, at - 1, c);
@@ -807,6 +933,7 @@ int book_delete_rows(book_t* b, int s, int at, int n) {
     if (t->heights) { memmove(t->heights + at, t->heights + at + n, (size_t)(ROWS_MAX - at - n)); memset(t->heights + ROWS_MAX - n, 0, (size_t)n); }
     follow_all(b, s, 0, at, -n);
     merges_follow(t, 0, at, -n);
+    charts_follow(b, s, 0, at, -n);
     if (b->group) b->group->where = (area_t){ s, at, 0, at + n - 1, COLS_MAX - 1 };
     book_end(b);
     return 0;
@@ -830,6 +957,7 @@ int book_insert_cols(book_t* b, int s, int at, int n) {
     }
     follow_all(b, s, 1, at, n);
     merges_follow(t, 1, at, n);
+    charts_follow(b, s, 1, at, n);
     if (at) for (int r = 0; r < t->rows; r++) {
         int st = style_no(t, r, at - 1);
         if (st != (t->colstyle ? t->colstyle[at] : 0)) for (int i = 0; i < n; i++) sheet_make(t, r, at + i)->style = (uint16_t)st;
@@ -858,6 +986,7 @@ int book_delete_cols(book_t* b, int s, int at, int n) {
     for (int i = 0; i < 2; i++) if (v[i]) { memmove(v[i] + at, v[i] + at + n, (size_t)(COLS_MAX - at - n) * 2); memset(v[i] + COLS_MAX - n, 0, (size_t)n * 2); }
     follow_all(b, s, 1, at, -n);
     merges_follow(t, 1, at, -n);
+    charts_follow(b, s, 1, at, -n);
     if (b->group) b->group->where = (area_t){ s, 0, at, ROWS_MAX - 1, at + n - 1 };
     book_end(b);
     return 0;
@@ -919,6 +1048,7 @@ void book_paste(book_t* b, const book_t* src, area_t from, area_t to, int cut) {
                 if (formula_moved(g, i, from, to.sheet, dr, dc)) change(b, i, r, q->c[k].col)->f = g; else formula_free(g);
             }
         }
+        charts_went(b, from, to.sheet, dr, dc);
     }
     for (int y = 0; y < down; y++) for (int x = 0; x < over; x++) {
         int r0 = to.r0 + y * h, c0 = to.c0 + x * w, dr = r0 - from.r0, dc = c0 - from.c0;

@@ -13,11 +13,13 @@
 #include "kbnav.h"
 #include "font.h"
 #include "files.h"
+#include "chart.h"
 #include "../office/pdf.h"
 
 book_t*   B;
 area_t    g_clip_area;                   /* what was copied, and whether its frame still shows */
 int       g_clip_on;
+int       g_clip_chart;                  /* it was a chart (charts.c) */
 static book_t*  g_clip;                  /* ... as a book of its own */
 static char*    g_clip_text;             /* what other programs get of it */
 static int      g_clip_cut;
@@ -32,7 +34,7 @@ static sheet_t* sheet(void) { return B->sheet[B->active]; }
 
 /* ── fields, what is over the window (../office/parts.h) ── */
 static field_t g_name, g_rename;
-static enum { F_GRID, F_NAME, F_FIND, F_RENAME } g_focus;
+static enum { F_GRID, F_NAME, F_FIND, F_RENAME, F_TITLE } g_focus;
 
 /* ── files ── */
 static double local_now(void) {
@@ -51,6 +53,7 @@ static void take(book_t* b) {                                        /* the book
     memset(V, 0, sizeof(V));
     g_edit = 0; g_clip_on = g_clip_cut = 0; g_tab_first = 0; g_tabbed = -1;
     g_focus = F_GRID;
+    chart_leave();
     book_changed(B);
     grid_layout();
     g_gen++;
@@ -68,7 +71,7 @@ static void open_file(const char* path) {
 static int more_than_values(void) {                                  /* a text file would not keep it all */
     if (B->nsheets > 1) return 1;
     const sheet_t* s = B->sheet[0];
-    if (s->nmerges) return 1;
+    if (s->nmerges || s->ncharts) return 1;
     for (int r = 0; r < s->rows; r++) {
         const row_t* w = s->block[r / ROW_BLOCK] ? &s->block[r / ROW_BLOCK][r % ROW_BLOCK] : NULL;
         for (uint32_t i = 0; w && i < w->n; i++) if (w->c[i].f || w->c[i].style) return 1;
@@ -82,19 +85,19 @@ static void fresh(void) { take(book_new()); }
 static const char* lost(void) { return B->lost; }
 static const char* const TYPES[] = { ".xlsx", ".xlsm", ".csv", ".tsv", ".txt", NULL };
 const files_t FILES = {
-    "Workbook", ".xlsx", TYPES, "Open a spreadsheet", "%s keeps only the values of one sheet: no formulas, colors or other sheets.", "Saving removes from this file what Sheets does not keep: %s.",
+    "Workbook", ".xlsx", TYPES, "Open a spreadsheet", "%s keeps only the values of one sheet: no formulas, colors, charts or other sheets.", "Saving removes from this file what Sheets does not keep: %s.",
     dirty, fresh, open_file, save, pdf, more_than_values, lost,
 };
 
 /* ── copying ── */
-static void copy(int cut) {
-    area_t a = chosen(), u = a;
-    u.r1 = least(a.r1, most(a.r0, sheet()->rows - 1));
-    u.c1 = least(a.c1, most(a.c0, sheet()->cols - 1));
+void copy_cells(area_t a, int cut) {
+    area_t u = a;
+    u.r1 = least(a.r1, most(a.r0, B->sheet[a.sheet]->rows - 1));
+    u.c1 = least(a.c1, most(a.c0, B->sheet[a.sheet]->cols - 1));
     char *t = NULL, v[4096];
     size_t n = 0, cap = 0;
     for (int r = u.r0; r <= u.r1 && n < 4u << 20; r++) for (int c = u.c0; c <= u.c1; c++) {
-        book_show(B, B->active, r, c, v, sizeof(v));                 /* (worked out by this too) */
+        book_show(B, a.sheet, r, c, v, sizeof(v));                   /* (worked out by this too) */
         size_t l = strlen(v);
         if (n + 2 * l + 8 > cap) { cap = (n + 2 * l + 8) * 2; char* m = realloc(t, cap); if (!m) { free(t); return; } t = m; }
         if (strpbrk(v, "\t\n\"")) { t[n++] = '"'; for (char* p = v; *p; p++) { if (*p == '"') t[n++] = '"'; t[n++] = *p; } t[n++] = '"'; }
@@ -110,10 +113,16 @@ static void copy(int cut) {
     g_clip_text = t;
     g_clip_area = a;
     g_clip_on = 1;
+    g_clip_chart = 0;
     g_clip_cut = cut;
     g_clip_now = B->now;
     __banana->clipboard_set(t, n);
     g_gen++;
+}
+int copied_here(void) {
+    unsigned long n = 0;
+    const char* c = __banana->clipboard_get(&n);
+    return g_clip && (!c || !n || (strlen(g_clip_text) == n && !memcmp(c, g_clip_text, n)));
 }
 static void paste(int values) {
     unsigned long n = 0;
@@ -121,7 +130,7 @@ static void paste(int values) {
     area_t to = chosen(), from;
     book_t *src = NULL, *made = NULL;
     int cut = 0;
-    if (g_clip && (!c || !n || (strlen(g_clip_text) == n && !memcmp(c, g_clip_text, n)))) {
+    if (copied_here()) {
         from = g_clip_area;
         src = g_clip;
         cut = g_clip_cut && g_clip_now == B->now && !values;
@@ -241,7 +250,7 @@ static void total(const char* fn) {                                  /* of the n
 }
 /* the cells around the active one, up to an empty row and column */
 static int part_of(int r, int c) { return there(r, c) && !sheet_merge(sheet(), r, c); }                            /* (a title over several columns is none) */
-static area_t around(void) {
+area_t table_around(void) {
     area_t a = chosen();
     if (!one_chosen(a)) { a.r1 = least(a.r1, most(a.r0, sheet()->rows - 1)); a.c1 = least(a.c1, most(a.c0, sheet()->cols - 1)); return a; }
     for (int grew = 1; grew; ) {
@@ -258,7 +267,7 @@ static area_t around(void) {
 }
 static int any_merge(area_t a) { const sheet_t* s = sheet(); for (int i = 0; i < s->nmerges; i++) { const area_t* m = &s->merges[i]; if (m->r0 <= a.r1 && m->r1 >= a.r0 && m->c0 <= a.c1 && m->c1 >= a.c0) return 1; } return 0; }
 static void sort(int down) {
-    area_t a = around();
+    area_t a = table_around();
     int key = view()->c, texts = 1, numbers = 0;
     if (a.r0 == a.r1) { say(_("Choose a cell of the table to sort"), 1); return; }
     for (int c = a.c0; c <= a.c1; c++) { texts &= !number_at(a.r0, c); numbers |= number_at(a.r0 + 1, c); }          /* (titles over numbers stay on top) */
@@ -303,16 +312,20 @@ static void remove_answer(int i) {
 static void taken_back(int ok, const area_t* w) {
     if (!ok) return;
     if (B->active >= B->nsheets) B->active = B->nsheets - 1;
-    if (w->sheet >= 0 && w->sheet < B->nsheets) { B->active = w->sheet; grid_choose(w->r0, w->c0, most(w->r0, w->r1), most(w->c0, w->c1), 1); }
+    if (w->sheet >= 0 && w->sheet < B->nsheets) { B->active = w->sheet; if (w->r0 >= 0) grid_choose(w->r0, w->c0, most(w->r0, w->r1), most(w->c0, w->c1), 1); else grid_layout(); }
     g_clip_on = 0;
     g_gen++;
 }
+static void title_done(int keep) { g_focus = F_GRID; chart_titled(keep); g_gen++; }
 static void lines_changed(int bad) { if (bad) say(_("There is no room for that"), 1); g_clip_on = 0; grid_layout(); g_gen++; }
 
 void do_it(int cmd) {
     if (g_edit && !edit_end(1)) return;
     if (g_focus == F_RENAME) rename_done(1);
+    if (g_focus == F_TITLE) title_done(1);
     if (file_do(cmd)) return;
+    if (chart_do(cmd)) { g_gen++; return; }
+    if (cmd != CMD_UNDO && cmd != CMD_REDO && cmd != CMD_CH_TITLE && cmd != CMD_CHART && cmd != CMD_ABOUT_KEYS) chart_leave();
     area_t a = chosen(), w;
     int rows = a.r1 - a.r0 + 1, cols = a.c1 - a.c0 + 1, s = B->active;
     if (cmd >= 1000 && cmd < 1000 + NFORMATS) { restyle(SF_FMT, 0, FORMATS[cmd - 1000].fmt); return; }
@@ -320,8 +333,8 @@ void do_it(int cmd) {
     switch (cmd) {
     case CMD_UNDO: taken_back(book_undo(B, &w), &w); break;
     case CMD_REDO: taken_back(book_redo(B, &w), &w); break;
-    case CMD_CUT: copy(1); break;
-    case CMD_COPY: copy(0); break;
+    case CMD_CUT: copy_cells(a, 1); break;
+    case CMD_COPY: copy_cells(a, 0); break;
     case CMD_PASTE: paste(0); break;
     case CMD_PASTE_VALUES: paste(1); break;
     case CMD_CLEAR: case CMD_CLEAR_ALL: book_begin(B); book_clear(B, a, cmd == CMD_CLEAR_ALL); book_end(B); break;
@@ -434,6 +447,8 @@ void do_it(int cmd) {
         g_clip_on = 0;
         break;
     }
+    case CMD_CHART: { static const int m[] = { CMD_CH_COLUMN, CMD_CH_BAR, CMD_CH_LINE, CMD_CH_AREA, CMD_CH_PIE, CMD_CH_POINTS }; int x = 8; for (int i = 0; i < W; i += 4) if (tool_at(i, MENU_H + TOOL_H / 2) == CMD_CHART) { x = i; break; } open_at(x, MENU_H + TOOL_H, m, 6); break; }
+    case CMD_CH_TITLE: if (chart_on() >= 0) { field_set(&g_title, sheet()->charts[chart_on()].title); g_focus = F_TITLE; } break;
     case CMD_ABOUT_KEYS: g_pop = P_KEYS; break;
     }
     g_gen++;
@@ -454,10 +469,12 @@ const item_t ITEMS[] = {
     { CMD_ROW_ABOVE, "Insert rows above", NULL }, { CMD_ROW_BELOW, "Insert rows below", NULL }, { CMD_COL_LEFT, "Insert columns left", NULL }, { CMD_COL_RIGHT, "Insert columns right", NULL }, { CMD_DEL_ROWS, "Delete rows", NULL }, { CMD_DEL_COLS, "Delete columns", NULL },
     { CMD_MERGE, "Merge cells", NULL }, { CMD_SORT_UP, "Sort A to Z", NULL }, { CMD_SORT_DOWN, "Sort Z to A", NULL }, { CMD_FREEZE, "Freeze above and left of the cell", NULL }, { CMD_FREEZE_ROW, "Freeze the first row", NULL }, { CMD_FREEZE_COL, "Freeze the first column", NULL }, { CMD_UNFREEZE, "Unfreeze", NULL },
     { CMD_SHEET_NEW, "New sheet", NULL }, { CMD_SHEET_RENAME, "Rename", NULL }, { CMD_SHEET_REMOVE, "Delete", NULL }, { CMD_SHEET_LEFT, "Move left", NULL }, { CMD_SHEET_RIGHT, "Move right", NULL }, { CMD_ABOUT_KEYS, "Keys", "F1" },
+    { CMD_CHART, "Chart...", "Ctrl+K" }, { CMD_CH_COLUMN, "Columns", NULL }, { CMD_CH_BAR, "Bars", NULL }, { CMD_CH_LINE, "Lines", NULL }, { CMD_CH_AREA, "Areas", NULL }, { CMD_CH_PIE, "Pie", NULL }, { CMD_CH_POINTS, "Points (X and Y)", NULL },
+    { CMD_CH_TITLE, "Title...", "F2" }, { CMD_CH_STACKED, "Stacked", NULL }, { CMD_CH_LEGEND, "Legend", NULL }, { CMD_CH_TURN, "Swap rows and columns", NULL }, { CMD_CH_DELETE, "Delete the chart", "Delete" },
 };
 static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_VALUES, 0, CMD_CLEAR, CMD_CLEAR_ALL, CMD_FILL_DOWN, CMD_FILL_RIGHT, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_GOTO };
-static const int M_INSERT[] = { CMD_ROW_ABOVE, CMD_ROW_BELOW, CMD_COL_LEFT, CMD_COL_RIGHT, 0, CMD_DEL_ROWS, CMD_DEL_COLS, 0, CMD_SUM, CMD_AVERAGE, CMD_COUNT, CMD_MIN, CMD_MAX, CMD_FUNCTIONS, CMD_TODAY, 0, CMD_SHEET_NEW };
+static const int M_INSERT[] = { CMD_ROW_ABOVE, CMD_ROW_BELOW, CMD_COL_LEFT, CMD_COL_RIGHT, 0, CMD_DEL_ROWS, CMD_DEL_COLS, 0, CMD_SUM, CMD_AVERAGE, CMD_COUNT, CMD_MIN, CMD_MAX, CMD_FUNCTIONS, CMD_TODAY, 0, CMD_CHART, CMD_SHEET_NEW };
 static const int M_FORMAT[] = { CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_BIGGER, CMD_SMALLER, 0, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_WRAP, CMD_MERGE, 0, CMD_COLOR, CMD_FILL, CMD_BORDERS, 0, CMD_FORMATS, CMD_MORE_DIGITS, CMD_LESS_DIGITS, CMD_F_CURRENCY, 0, CMD_AUTO_WIDTH, CMD_PLAIN };
 static const int M_DATA[] = { CMD_SORT_UP, CMD_SORT_DOWN, 0, CMD_FREEZE, CMD_FREEZE_ROW, CMD_FREEZE_COL, CMD_UNFREEZE };
 static const int M_CELL[] = { CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_VALUES, 0, CMD_MERGE, CMD_ROW_ABOVE, CMD_COL_LEFT, CMD_DEL_ROWS, CMD_DEL_COLS, 0, CMD_CLEAR, CMD_CLEAR_ALL, 0, CMD_SORT_UP, CMD_SORT_DOWN, 0, CMD_FORMATS, CMD_AUTO_WIDTH };
@@ -481,7 +498,7 @@ int off(int cmd) {                                            /* nothing it coul
     case CMD_SHEET_LEFT: return !B->active;
     case CMD_SHEET_RIGHT: return B->active == B->nsheets - 1;
     }
-    return 0;
+    return chart_off(cmd);
 }
 int on(int cmd) {
     const style_t* st = style();
@@ -497,13 +514,13 @@ int on(int cmd) {
     case CMD_MERGE: return any_merge(chosen());
     case CMD_F_CURRENCY: return B->decimal == ',';
     }
-    return 0;
+    return chart_is(cmd);
 }
 int menu_ready(void) { return !g_edit || edit_end(1); }
 
 /* ── the buttons ── */
 const int TOOLS[] = { CMD_NEW, CMD_OPEN, CMD_SAVE, 0, CMD_UNDO, CMD_REDO, 0, CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_COLOR, CMD_FILL, CMD_BORDERS, 0, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_WRAP, CMD_MERGE, 0,
-                             CMD_FORMATS, CMD_F_PERCENT, CMD_MORE_DIGITS, CMD_LESS_DIGITS, 0, CMD_SUM, CMD_FUNCTIONS, CMD_SORT_UP, CMD_SORT_DOWN };
+                             CMD_FORMATS, CMD_F_PERCENT, CMD_MORE_DIGITS, CMD_LESS_DIGITS, 0, CMD_SUM, CMD_FUNCTIONS, CMD_CHART, CMD_SORT_UP, CMD_SORT_DOWN };
 const int NTOOLS = N(TOOLS);
 int tool_text(int cmd, char* t, size_t cap) { (void)cmd; (void)t; (void)cap; return 0; }
 uint32_t ink_now(void) { return style()->color; }
@@ -521,6 +538,7 @@ int icon_own(int cmd, int x, int y, uint32_t c) {
     case CMD_LESS_DIGITS: letter(x, y - 3, ".0", 0, 0, 11, c); LN(3, 13, 13, 13); LN(3, 13, 6, 11); LN(3, 13, 6, 15); break;
     case CMD_SUM: LN(13, 2, 3, 2); LN(3, 2, 9, 8); LN(9, 8, 3, 14); LN(3, 14, 13, 14); break;
     case CMD_FUNCTIONS: letter(x, y, "fx", 0, 1, 14, c); break;
+    case CMD_CHART: box(x + 1, y + 14, x + 15, y + 15, c); box(x + 2, y + 8, x + 5, y + 13, c); box(x + 7, y + 2, x + 10, y + 13, c); box(x + 12, y + 5, x + 15, y + 13, c); break;
     case CMD_SORT_UP: case CMD_SORT_DOWN: letter(x - 4, y - 4, cmd == CMD_SORT_UP ? "A" : "Z", 0, 0, 10, c); letter(x - 4, y + 4, cmd == CMD_SORT_UP ? "Z" : "A", 0, 0, 10, c); LN(12, 2, 12, 14); LN(12, 14, 9, 11); LN(12, 14, 15, 11); break;
     default: return 0;
     }
@@ -617,18 +635,21 @@ static int find_click(int x, int y) {
 static const char* const KEYS[][2] = {
     { "F2", "Change the cell" }, { "Enter / Tab", "Keep it, and go down / right" }, { "Esc", "Leave it as it was" }, { "Alt+Enter", "A new line in the cell" }, { "Ctrl+arrows", "To the end of what is there" },
     { "Shift+arrows", "Choose more cells" }, { "Ctrl+Home / End", "To the first / last cell" }, { "Ctrl+Page Up / Down", "The other sheets" }, { "F4", "In a formula: A1, $A$1, A$1, $A1" },
-    { "Ctrl+D / Ctrl+R", "Fill down / right" }, { "Ctrl+;", "Today's date" }, { "Ctrl+F, F3", "Find, find next" }, { "Ctrl+G", "Go to a cell" }, { "Ctrl+Z / Ctrl+Y", "Undo / redo" },
+    { "Ctrl+D / Ctrl+R", "Fill down / right" }, { "Ctrl+;", "Today's date" }, { "Ctrl+F, F3", "Find, find next" }, { "Ctrl+G", "Go to a cell" }, { "Ctrl+K", "A chart of these cells" }, { "Ctrl+Z / Ctrl+Y", "Undo / redo" },
 };
 
 /* ── the window ── */
 static void draw(void) {
+    int tx, ty, tw;
     grid_draw();
     edit_draw_cell();
+    if (g_focus == F_TITLE) { if (chart_title_box(&tx, &ty, &tw)) field_draw(&g_title, tx, ty, tw, 26, 1); else if (chart_on() < 0) g_focus = F_GRID; }
     find_box(GRID_R - 10, GRID_Y + HEAD_H + 8, g_focus == F_FIND);
     menus_draw();
     tools_draw();
     bar_draw();
     tabs_draw();
+    if (!over_any() && g_focus == F_GRID) charts_tip();
     over_draw(KEYS, N(KEYS));
 }
 static void target(void) {
@@ -656,6 +677,7 @@ static int ctrl_key(int k, int mods) {                               /* the same
     case 23: do_it(CMD_CLOSE); return 1;
     case 6:  do_it(CMD_FIND); return 1;
     case 7:  do_it(CMD_GOTO); return 1;
+    case 11: if (menu_ready()) { do_it(CMD_CHART); ctxmenu_select_first(); } return 1;
     }
     return 0;
 }
@@ -675,7 +697,9 @@ static void key(int k) {
     }
     if (g_focus == F_RENAME) { if (code == KB_ENTER || code == KB_ESC) rename_done(code == KB_ENTER); else field_key(&g_rename, k); return; }
     if (g_focus == F_FIND) { if (code == KB_ENTER) find_next(); else if (code == KB_ESC) { g_finding = 0; g_focus = F_GRID; } else if (code == KB_TAB) g_focus = F_GRID; else field_key(&g_find, k); return; }
+    if (g_focus == F_TITLE) { if (code == KB_ENTER || code == KB_ESC) title_done(code == KB_ENTER); else field_key(&g_title, k); return; }
     if (g_edit) { edit_key(k, mods); return; }
+    if (chart_key(k, mods, code)) return;
     if (k != '\t' && k != '\r' && k != '\n' && k < 32) g_tabbed = -1;
     switch (k) {
     case BANANA_KEY_UP: g_tabbed = -1; grid_move(-1, 0, shift, ctrl); return;
@@ -712,6 +736,7 @@ static void key(int k) {
         }
         return;
     }
+    chart_leave();
     if (k == ' ' && shift) { grid_choose(view()->r, 0, view()->r, COLS_MAX - 1, 0); return; }
     if (k >= 32 && k < 256) { edit_begin(1, ""); edit_key(k, mods); }
 }
@@ -729,6 +754,7 @@ static void left_down(int x, int y) {
     *g_say = 0;
     g_tabbed = -1;
     if (g_focus == F_RENAME && y < H - TABS_H) rename_done(1);
+    if (g_focus == F_TITLE) title_done(1);
     if ((i = menu_at(x, y)) >= 0) { menu_open(i); return; }
     if ((i = tool_at(x, y))) { if (!off(i)) { g_menu = -1; do_it(i); } return; }
     if (find_click(x, y)) return;
@@ -754,6 +780,7 @@ static void left_down(int x, int y) {
         if (x >= g_plus_x && x < g_plus_x + 24) do_it(CMD_SHEET_NEW);
         return;
     }
+    if (x < GRID_R && y < GRID_B && !edit_points()) { if (x < grid_left() || y < GRID_Y + HEAD_H) chart_leave(); else if (charts_down(x, y, twice)) return; }
     grid_down(x, y, shift, twice);
 }
 static void right_down(int x, int y) {
@@ -766,6 +793,8 @@ static void right_down(int x, int y) {
         for (int i = g_tab_first; i < g_tab_end; i++) if (x >= g_tab_x[i] && x < g_tab_x[i + 1]) { if (g_edit && !edit_end(1)) return; to_sheet(i); open_at(x, y, M_TAB, N(M_TAB)); }
         return;
     }
+    if (g_focus == F_TITLE) title_done(1);
+    if (x < GRID_R && y < GRID_B) { if (x < grid_left() || y < GRID_Y + HEAD_H) chart_leave(); else if (charts_menu(x, y)) return; }
     if (!grid_menu(x, y)) return;
     area_t a = chosen();
     if (SEL_ALL_COLS(a) && !SEL_ALL_ROWS(a)) open_at(x, y, M_ROWS, N(M_ROWS));
@@ -775,8 +804,8 @@ static void right_down(int x, int y) {
 static void moved(int x, int y) {
     int low = g_my >= H - TABS_H;
     if (over_moved(x, y) || low || y >= H - TABS_H) g_gen++;
-    if (!g_left) return;
-    if (grid_busy()) grid_drag(x, y); else edit_drag(x, y);
+    if (!g_left) { charts_over(x, y); return; }
+    if (charts_busy()) charts_drag(x, y); else if (grid_busy()) grid_drag(x, y); else edit_drag(x, y);
 }
 
 /* 1,5 or 1.5: as the language has it (Switzerland: a point), or as chosen before */
@@ -812,10 +841,12 @@ static void keep_decimal(void) {
 static int  on_paper(int bold, int px, const char* s, int n) { return text_n(s, n, bold ? FONT_SANS_BOLD : FONT_SANS, px); }
 static void letters(int px, int* above, int* line) { *above = text_up(px); *line = text_h(px); }
 
+static const char* translated(const char* s) { return _(s); }
 int main(int argc, char** argv) {
     paper_width = on_paper;
     paper_tall = letters;
     pdf_font = system_font;
+    chart_word = translated;
     g_win = __banana->win_open("Sheets", 900, 580);
     if (g_win < 0) { fputs("sheets: Sheets needs the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 460, 300);
@@ -842,11 +873,11 @@ int main(int argc, char** argv) {
                 g_mx = ev.x; g_my = ev.y;
                 if (ev.button == 1) { g_left = 1; left_down(ev.x, ev.y); } else if (ev.button == 2) right_down(ev.x, ev.y);
                 break;
-            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) { moved(ev.x, ev.y); grid_up(); } g_left = 0; } break;
+            case BANANA_EV_MOUSE_UP: if (ev.button == 1) { if (g_left) { moved(ev.x, ev.y); charts_up(); grid_up(); } g_left = 0; } break;
             case BANANA_EV_MOUSE_MOVE: moved(ev.x, ev.y); break;
             case BANANA_EV_WHEEL:
                 if (fc_active()) { fc_wheel(ev.y); g_gen++; }
-                else if (!g_pop && !ctxmenu_is_open()) { if (__banana->key_mods() & BANANA_MOD_SHIFT) grid_scroll(0, ev.y); else grid_scroll(ev.y * 3, 0); }
+                else if (!g_pop && !ctxmenu_is_open()) { if (__banana->key_mods() & BANANA_MOD_SHIFT) grid_scroll(0, ev.y); else grid_scroll(ev.y * 3, 0); charts_over(g_mx, g_my); }
                 break;
             case BANANA_EV_DROP:
                 if (!g_pop && !fc_active()) { char p[1024]; if (__banana->win_dropped(g_win, 0, p, sizeof(p)) == 0) file_open(p); }
@@ -860,7 +891,7 @@ int main(int argc, char** argv) {
         uint32_t now = __banana->ticks_ms();
         if (now - refreshed >= 1000) {
             refreshed = now;
-            if (kport_refresh()) { num_language(i18n_lang()); g_gen++; }
+            if (kport_refresh()) { num_language(i18n_lang()); charts_stale(); g_gen++; }
             keep_decimal();
         }
         file_title(g_win, "Sheets");

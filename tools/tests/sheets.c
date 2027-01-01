@@ -204,6 +204,7 @@ static void cells(void) {
 }
 
 #include "sheets_files.h"
+#include "sheets_charts.h"
 
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
@@ -212,6 +213,7 @@ int main(int argc, char** argv) {
     numbers();
     cells();
     files(argc > 1 ? argv[1] : ".");
+    charts();
     book_free(B);
     printf("sheets: %d passed, %d failed\n", g_ok, g_bad);
     return g_bad != 0;

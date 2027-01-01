@@ -31,6 +31,8 @@ enum {
     CMD_SUM, CMD_AVERAGE, CMD_COUNT, CMD_MIN, CMD_MAX, CMD_FUNCTIONS, CMD_TODAY,
     CMD_ROW_ABOVE, CMD_ROW_BELOW, CMD_COL_LEFT, CMD_COL_RIGHT, CMD_DEL_ROWS, CMD_DEL_COLS, CMD_SORT_UP, CMD_SORT_DOWN, CMD_FREEZE, CMD_FREEZE_ROW, CMD_FREEZE_COL, CMD_UNFREEZE, CMD_MERGE,
     CMD_SHEET_NEW, CMD_SHEET_RENAME, CMD_SHEET_REMOVE, CMD_SHEET_LEFT, CMD_SHEET_RIGHT,
+    CMD_CHART, CMD_CH_COLUMN, CMD_CH_BAR, CMD_CH_LINE, CMD_CH_AREA, CMD_CH_PIE, CMD_CH_POINTS,                /* (as CH_COLUMN and on) */
+    CMD_CH_TITLE, CMD_CH_STACKED, CMD_CH_LEGEND, CMD_CH_TURN, CMD_CH_DELETE,
 };
 
 /* ── the cells (grid.c) ── */
@@ -57,6 +59,32 @@ int    grid_busy(void);                  /* the button is held on it: call grid_
 int    grid_menu(int x, int y);          /* the right button: 1 */
 void   grid_fit(int c);                  /* a column as wide as what is in it */
 int    grid_cursor(int x, int y);        /* 1: a border that can be dragged */
+int    grid_place(int r, int c, int* x, int* y, int* x0, int* y0);     /* a cell's corner, in view or not; what is right of x0 and below y0 can be seen: 0 it is far away */
+int    grid_left(void);                  /* where the cells begin */
+void   grid_frame(area_t a, uint32_t color);
+
+/* ── charts (charts.c) ── one may be chosen: keys and commands are for it then */
+extern field_t g_title;                  /* its title, while it is being typed */
+int    chart_on(void);                   /* its number, -1 none */
+void   chart_leave(void);
+void   charts_draw(void);                /* over the cells */
+void   charts_tip(void);                 /* what is under the mouse, over all */
+void   charts_stale(void);               /* the language is another one */
+int    chart_title_box(int* x, int* y, int* w);                        /* where its title is typed: 0 not in view */
+void   chart_titled(int keep);
+int    charts_down(int x, int y, int twice);                           /* 1: it was on one */
+int    charts_busy(void);
+void   charts_drag(int x, int y);
+void   charts_up(void);
+void   charts_over(int x, int y);
+int    charts_menu(int x, int y);
+int    chart_do(int cmd);                /* 1: the command was for a chart */
+int    chart_off(int cmd), chart_is(int cmd);
+int    chart_key(int k, int mods, int code);
+/* ... and what it asks main.c for */
+area_t table_around(void);               /* what is chosen, or all around the active cell */
+void   copy_cells(area_t a, int cut);    /* to the clipboard */
+int    copied_here(void);                /* what the clipboard has is from here */
 
 /* ── what is typed (edit.c) ── */
 extern int g_edit;                       /* 0 not, 1 typed over the cell (arrows end it), 2 within it (F2) */

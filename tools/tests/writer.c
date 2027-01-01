@@ -164,8 +164,29 @@ static void saved(void) {
     doc_free(d);
 }
 
+/* damaged ones (tools/bent.py): refused, or a sound document that can be laid out and saved */
+static int bent(const char* dir) {
+    int read = 0, bad = 0;
+    for (int i = 0; ; i++) {
+        char path[600], err[300];
+        doc_t* x;
+        snprintf(path, sizeof(path), "%s/bent-%d.docx", dir, i);
+        FILE* f = fopen(path, "rb");
+        if (!f) break;
+        fclose(f);
+        if (doc_load(&x, path, err, sizeof(err))) continue;
+        read++;
+        const char* w = wrong(x);
+        if (!w) { snprintf(path, sizeof(path), "%s/out.docx", dir); if (doc_save(x, path, err, sizeof(err))) w = err; else { doc_t* y; if (doc_load(&y, path, err, sizeof(err))) w = err; else { w = wrong(y); doc_free(y); } } }
+        if (w) { bad++; printf("FAIL damaged file %d: %s\n", i, w); }
+        doc_free(x);
+    }
+    printf("damaged files: %d read\n", read);
+    return bad || read < 50;
+}
 int main(int argc, char** argv) {
     setlocale(LC_CTYPE, "C.UTF-8");
+    if (argc > 2) return bent(argv[1]);
     edits();
     tables();
     anything();

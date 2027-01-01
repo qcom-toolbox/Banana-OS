@@ -72,6 +72,25 @@ void pdf_box(pdf_t* p, double x, double y, double w, double h, uint32_t color) {
     num(o, x); num(o, y); num(o, w); num(o, h);
     put_s(o, "re f\n");
 }
+static void path(out_t* o, const double* q, int n) {
+    for (int i = 0; i < n; i++) { num(o, q[i * 2]); num(o, q[i * 2 + 1]); put_s(o, i ? "l\n" : "m\n"); }
+}
+void pdf_shape(pdf_t* p, const double* q, int n, uint32_t color) {
+    out_t* o = on(p);
+    if (n < 3) return;
+    paint(p, o, color);
+    path(o, q, n);
+    put_s(o, "h f*\n");
+}
+void pdf_line(pdf_t* p, const double* q, int n, double wide, uint32_t color) {
+    out_t* o = on(p);
+    if (n < 2 || wide <= 0) return;
+    put_s(o, "q 1 J 1 j ");
+    num(o, wide); put_s(o, "w ");
+    num(o, (color >> 16 & 255) / 255.0); num(o, (color >> 8 & 255) / 255.0); num(o, (color & 255) / 255.0); put_s(o, "RG\n");
+    path(o, q, n);
+    put_s(o, "S Q\n");
+}
 void pdf_picture(pdf_t* p, int picture, double x, double y, double w, double h) {
     out_t* o = on(p);
     if (picture < 1 || picture > p->npic) return;

@@ -280,7 +280,9 @@ int xml_attr(const xml_t* x, const char* want, char* t, size_t cap) {
     }
     return 0;
 }
-int xml_attr_int(const xml_t* x, const char* want, int none) { char t[24]; return xml_attr(x, want, t, sizeof(t)) ? atoi(t) : none; }
+static int within(double v) { return v >= 1e9 ? 1000000000 : v > -1e9 ? (int)v : -1000000000; }  /* (so that what is added to it still fits) */
+int xml_attr_int(const xml_t* x, const char* want, int none) { char t[24]; return xml_attr(x, want, t, sizeof(t)) ? within((double)strtoll(t, NULL, 10)) : none; }
+int xml_attr_round(const xml_t* x, const char* want, double scale) { return within(xml_attr_num(x, want, 0) * scale + 0.5); }
 double xml_attr_num(const xml_t* x, const char* want, double none) { char t[40]; return xml_attr(x, want, t, sizeof(t)) ? num_in(t) : none; }
 int xml_attr_yes(const xml_t* x, const char* want, int none) { char t[8]; return xml_attr(x, want, t, sizeof(t)) ? *t == '1' || *t == 't' || *t == 'o' : none; }
 

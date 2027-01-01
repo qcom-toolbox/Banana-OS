@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* .xlsx (ECMA-376, Office Open XML): a ZIP of XML files. What is kept: cells,
  * formulas, how they look, widths, sheets, the rows and columns that stay in
- * view. What a file has besides is named in the book's `lost`, for the person
+ * view, charts (xchart.c). What a file has besides is named in the book's `lost`, for the person
  * to know before saving over it. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -27,14 +27,18 @@ typedef struct {
     uint32_t theme[12]; int nindexed;
     shared_t* sh; int nsh;
     int date1904, unread;
+    char drawing[SHEETS_MAX][64];                                    /* each sheet's: its name in the sheet's .rels */
     char lost[200];
 } rd_t;
 
 static void lose(rd_t* r, const char* what) {
-    if (strstr(r->lost, what)) return;
+    size_t l = strlen(what);
+    for (const char* p = r->lost; (p = strstr(p, what)); p++) if ((p == r->lost || p[-1] == ' ') && (!p[l] || p[l] == ',')) return;
     size_t n = strlen(r->lost);
     snprintf(r->lost + n, sizeof(r->lost) - n, "%s%s", n ? ", " : "", what);
 }
+
+static void lose_it(void* r, const char* what) { lose((rd_t*)r, what); }
 
 static uint32_t tinted(uint32_t c, double t) {                       /* lighter (t > 0) or darker, as a theme's colour is asked for */
     if (t < -1) t = -1;
@@ -133,7 +137,7 @@ static void read_styles(rd_t* r) {
             if (xml_is(&x, "i") && xml_attr_yes(&x, "val", 1)) f->flags |= ST_ITALIC;
             if (xml_is(&x, "strike") && xml_attr_yes(&x, "val", 1)) f->flags |= ST_STRIKE;
             if (xml_is(&x, "u") && !(xml_attr(&x, "val", t, sizeof(t)) && !strcmp(t, "none"))) f->flags |= ST_UNDERLINE;
-            if (xml_is(&x, "sz")) f->size = (int)(xml_attr_num(&x, "val", 0) + 0.5);
+            if (xml_is(&x, "sz")) f->size = xml_attr_round(&x, "val", 1);
             if (xml_is(&x, "color")) { char u[8]; if (!(xml_attr(&x, "theme", u, sizeof(u)) && !strcmp(u, "1") && !xml_attr(&x, "tint", u, sizeof(u)))) f->color = color_of(r, &x, NO_COLOR); }
         } else if (in == FILLS) {
             if (xml_is(&x, "fill")) { MORE(fill, nfill, cfill); fill[nfill++] = NO_COLOR; }
@@ -193,6 +197,7 @@ static void cell_done(rd_t* r, int s, one_t* c) {
     int style = c->style >= 0 && c->style < r->nxf ? r->xf[c->style] : 0;
     cell_t* x = sheet_make(b->sheet[s], c->row, c->col);
     if (!x) return;
+    cell_empty(x);                                                  /* (a file may say one twice) */
     x->style = (uint16_t)style;
     const char* v = c->v.s && c->v.n ? c->v.s : NULL;
     if (v || !strcmp(c->t, "inlineStr") || !strcmp(c->t, "str")) {
@@ -203,7 +208,7 @@ static void cell_done(rd_t* r, int s, one_t* c) {
         else if (!strcmp(c->t, "e")) { x->type = V_ERR; x->err = (uint8_t)err_of(v, strlen(v)); if (!x->err) x->err = E_VALUE; }
         else if (!strcmp(c->t, "d")) {                                 /* 2026-12-31T10:30:00 */
             int y = 0, m = 0, d = 0, hh = 0, mm = 0; double ss = 0;
-            sscanf(v, "%d-%d-%dT%d:%d:%lf", &y, &m, &d, &hh, &mm, &ss);
+            sscanf(v, "%5d-%2d-%2dT%2d:%2d:%lf", &y, &m, &d, &hh, &mm, &ss);
             x->type = V_NUM;
             x->num = date_serial(y, m, d) + (hh * 3600 + mm * 60 + ss) / 86400;
         } else {
@@ -277,8 +282,8 @@ static void read_sheet(rd_t* r, int s, const char* path) {
         } else if (xml_is(&x, "row")) {
             row = xml_attr_int(&x, "r", row + 2) - 1;
             col = -1;
-            double ht = xml_attr_num(&x, "ht", 0);
-            if (ht > 0 && row >= 0 && row < ROWS_MAX && xml_attr_yes(&x, "customHeight", 0)) book_set_height(b, s, row, (int)(ht / 0.75 + 0.5));
+            int ht = xml_attr_round(&x, "ht", 1 / 0.75);
+            if (ht > 0 && row >= 0 && row < ROWS_MAX && xml_attr_yes(&x, "customHeight", 0)) book_set_height(b, s, row, ht);
         } else if (xml_is(&x, "col")) {
             int a = xml_attr_int(&x, "min", 1) - 1, z = xml_attr_int(&x, "max", a + 1) - 1, st = xml_attr_int(&x, "style", 0);
             double w = xml_attr_num(&x, "width", 0);
@@ -291,8 +296,8 @@ static void read_sheet(rd_t* r, int s, const char* path) {
             }
         } else if (xml_is(&x, "pane")) {
             if (xml_attr(&x, "state", t, sizeof(t)) && !strncmp(t, "frozen", 6)) {
-                sh->frozen_cols = (int)xml_attr_num(&x, "xSplit", 0);
-                sh->frozen_rows = (int)xml_attr_num(&x, "ySplit", 0);
+                sh->frozen_cols = xml_attr_round(&x, "xSplit", 1);
+                sh->frozen_rows = xml_attr_round(&x, "ySplit", 1);
                 if (sh->frozen_cols < 0 || sh->frozen_cols > 100) sh->frozen_cols = 0;
                 if (sh->frozen_rows < 0 || sh->frozen_rows > 1000) sh->frozen_rows = 0;
             }
@@ -306,12 +311,17 @@ static void read_sheet(rd_t* r, int s, const char* path) {
         else if (xml_is(&x, "dataValidation")) lose(r, "lists of allowed values");
         else if (xml_is(&x, "autoFilter")) lose(r, "filters");
         else if (xml_is(&x, "hyperlink")) lose(r, "links");
+        else if (xml_is(&x, "drawing")) xml_attr(&x, "id", r->drawing[s], sizeof(r->drawing[s]));
     }
     free(c.v.s); free(c.f.s); free(text);
 }
 
-/* where an entry of a .rels file leads, from the folder `base` */
-static int target(const char* rels, size_t n, const char* id, const char* type, const char* base, char* out, size_t cap) {
+void rels_of(const char* file, char* out, size_t cap) {
+    const char* s = strrchr(file, '/');
+    int dir = s ? (int)(s + 1 - file) : 0;
+    snprintf(out, cap, "%.*s_rels/%s.rels", dir, file, file + dir);
+}
+int rel_target(const char* rels, size_t n, const char* id, const char* type, const char* file, char* out, size_t cap) {
     xml_t x = xml(rels, n);
     char t[256];
     int k;
@@ -319,9 +329,11 @@ static int target(const char* rels, size_t n, const char* id, const char* type, 
         if (k != X_OPEN || !xml_is(&x, "Relationship")) continue;
         if (id ? !xml_attr(&x, "Id", t, sizeof(t)) || strcmp(t, id) : !xml_attr(&x, "Type", t, sizeof(t)) || !strrchr(t, '/') || strcmp(strrchr(t, '/') + 1, type)) continue;
         if (!xml_attr(&x, "Target", t, sizeof(t))) continue;
-        if (*t == '/') snprintf(out, cap, "%s", t + 1);
-        else if (!strncmp(t, "../", 3)) snprintf(out, cap, "%s", t + 3);
-        else snprintf(out, cap, "%s%s", base, t);
+        if (*t == '/') { snprintf(out, cap, "%s", t + 1); return 1; }
+        const char *s = strrchr(file, '/'), *p = t;
+        int dir = s ? (int)(s + 1 - file) : 0;
+        for (; !strncmp(p, "./", 2) || !strncmp(p, "../", 3); p += p[1] == '/' ? 2 : 3) if (p[1] == '.') { if (dir) dir--; while (dir && file[dir - 1] != '/') dir--; }
+        snprintf(out, cap, "%.*s%s", dir, file, p);
         return 1;
     }
     return 0;
@@ -330,10 +342,10 @@ static int target(const char* rels, size_t n, const char* id, const char* type, 
 int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
     rd_t r = { 0 };
     size_t wn, rn = 0, at = 0, e;
-    char name[256], path[256] = "xl/workbook.xml", t[256], base[256];
+    char name[256], path[256] = "xl/workbook.xml", t[256];
     if (zip_open(&r.z, d, n)) { snprintf(err, cap, "The file is damaged: its end is missing."); return -1; }
     char* top = zip_take(&r.z, "_rels/.rels", &rn);
-    if (top) target(top, rn, NULL, "officeDocument", "", path, sizeof(path));
+    if (top) rel_target(top, rn, NULL, "officeDocument", "", path, sizeof(path));
     free(top);
     char* wb = zip_take(&r.z, path, &wn);
     if (!wb || !memmem(wb, wn, "<", 1) || !(memmem(wb, wn, "workbook", 8))) {
@@ -344,12 +356,8 @@ int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
         free(wb);
         return -1;
     }
-    snprintf(base, sizeof(base), "%s", path);
-    char* slash = strrchr(base, '/');
-    const char* file = slash ? slash + 1 : path;
     char rel[520];
-    snprintf(rel, sizeof(rel), "%.*s_rels/%s.rels", (int)(file - (slash ? base : path)), path, file);
-    if (slash) slash[1] = 0; else *base = 0;
+    rels_of(path, rel, sizeof(rel));
     char* rels = zip_take(&r.z, rel, &rn);
     if (!rels) rn = 0;
 
@@ -357,7 +365,7 @@ int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
     b->quiet = 1;
     read_theme(&r);
     read_styles(&r);
-    if (rels && target(rels, rn, NULL, "sharedStrings", base, name, sizeof(name))) read_strings(&r, name);
+    if (rels && rel_target(rels, rn, NULL, "sharedStrings", path, name, sizeof(name))) read_strings(&r, name);
 
     /* the sheets first, all of them: formulas name them */
     char (*from)[256] = (char(*)[256])need(SHEETS_MAX * 256);
@@ -372,7 +380,7 @@ int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
             char id[64], where[256];
             xml_attr(&x, "name", t, sizeof(t));
             xml_attr(&x, "id", id, sizeof(id));
-            if (!rels || !target(rels, rn, id, NULL, base, where, sizeof(where))) continue;
+            if (!rels || !rel_target(rels, rn, id, NULL, path, where, sizeof(where))) continue;
             if (!strstr(where, "worksheets/")) { lose(&r, "charts"); continue; }
             if (ns == SHEETS_MAX) { lose(&r, "sheets after the 64th"); break; }
             if (!ns) book_rename_sheet(b, 0, t); else if (book_add_sheet(b, t, ns) < 0) continue;
@@ -380,9 +388,17 @@ int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
         }
     }
     for (int s = 0; s < ns; s++) read_sheet(&r, s, from[s]);
+    for (int s = 0; s < ns; s++) {                                   /* (after all of them: a chart may speak of any) */
+        if (!*r.drawing[s]) continue;
+        size_t dn;
+        rels_of(from[s], rel, sizeof(rel));
+        char* d = zip_take(&r.z, rel, &dn);
+        charts_in_t in = { b, &r.z, r.theme, lose_it, &r };
+        if (d && rel_target(d, dn, r.drawing[s], NULL, from[s], name, sizeof(name))) charts_read(&in, s, name);
+        free(d);
+    }
     while (zip_next(&r.z, &at, name, sizeof(name), &e)) {
-        if (strstr(name, "/charts/")) lose(&r, "charts");
-        else if (strstr(name, "/media/")) lose(&r, "pictures");
+        if (strstr(name, "/media/")) lose(&r, "pictures");
         else if (strstr(name, "pivotTable")) lose(&r, "pivot tables");
         else if (strstr(name, "/comments")) lose(&r, "notes on cells");
         else if (strstr(name, "vbaProject")) lose(&r, "macros");
@@ -405,6 +421,7 @@ int xlsx_load(book_t** out, const uint8_t* d, size_t n, char* err, size_t cap) {
 #define HEAD "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
 #define MAIN "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 #define DOCS "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+#define RELS "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
 
 /* functions Excel 2007 did not have are marked as such in the file */
 static void put_formula(out_t* o, const char* f) {
@@ -478,7 +495,7 @@ static void write_styles(const book_t* b, out_t* o) {
 static void write_sheet(book_t* b, int s, out_t* o) {
     sheet_t* t = b->sheet[s];
     char n[40];
-    put_s(o, HEAD "<worksheet xmlns=\"" MAIN "\"><sheetViews>");
+    put_s(o, HEAD "<worksheet xmlns=\"" MAIN "\" xmlns:r=\"" DOCS "\"><sheetViews>");
     put_f(o, "<sheetView workbookViewId=\"0\"%s>", s == b->active ? " tabSelected=\"1\"" : "");
     if (t->frozen_rows || t->frozen_cols) {
         cell_name(t->frozen_rows, t->frozen_cols, n, sizeof(n));
@@ -548,7 +565,9 @@ static void write_sheet(book_t* b, int s, out_t* o) {
         cell_name(m->r1, m->c1, n, sizeof(n));
         put_f(o, "%s\"/>", n);
     }
-    put_s(o, t->nmerges ? "</mergeCells></worksheet>" : "</worksheet>");
+    if (t->nmerges) put_s(o, "</mergeCells>");
+    if (t->ncharts) put_s(o, "<drawing r:id=\"rId1\"/>");
+    put_s(o, "</worksheet>");
 }
 
 int xlsx_text(book_t* b, out_t* out) {
@@ -560,6 +579,8 @@ int xlsx_text(book_t* b, out_t* out) {
           "<Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
           "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
     for (int i = 0; i < b->nsheets; i++) put_f(&o, "<Override PartName=\"/xl/worksheets/sheet%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", i + 1);
+    for (int i = 0; i < b->nsheets; i++) if (b->sheet[i]->ncharts) put_f(&o, "<Override PartName=\"/xl/drawings/drawing%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>", i + 1);
+    for (int i = 0, n = 0; i < b->nsheets; i++) for (int k = 0; k < b->sheet[i]->ncharts; k++) put_f(&o, "<Override PartName=\"/xl/charts/chart%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>", ++n);
     put_s(&o, "</Types>");
     PUT("[Content_Types].xml");
     put_s(&o, HEAD "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"" DOCS "/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
@@ -575,11 +596,30 @@ int xlsx_text(book_t* b, out_t* out) {
     PUT("xl/_rels/workbook.xml.rels");
     write_styles(b, &o);
     PUT("xl/styles.xml");
-    for (int i = 0; i < b->nsheets; i++) {
-        char name[40];
+    for (int i = 0, charts = 0; i < b->nsheets; i++) {
+        char name[60];
         write_sheet(b, i, &o);
         snprintf(name, sizeof(name), "xl/worksheets/sheet%d.xml", i + 1);
         PUT(name);
+        const sheet_t* t = b->sheet[i];
+        if (!t->ncharts) continue;
+        put_s(&o, HEAD RELS);
+        put_f(&o, "<Relationship Id=\"rId1\" Type=\"" DOCS "/drawing\" Target=\"../drawings/drawing%d.xml\"/></Relationships>", i + 1);
+        snprintf(name, sizeof(name), "xl/worksheets/_rels/sheet%d.xml.rels", i + 1);
+        PUT(name);
+        drawing_write(&o, t);
+        snprintf(name, sizeof(name), "xl/drawings/drawing%d.xml", i + 1);
+        PUT(name);
+        put_s(&o, HEAD RELS);
+        for (int k = 0; k < t->ncharts; k++) put_f(&o, "<Relationship Id=\"rId%d\" Type=\"" DOCS "/chart\" Target=\"../charts/chart%d.xml\"/>", k + 1, charts + k + 1);
+        put_s(&o, "</Relationships>");
+        snprintf(name, sizeof(name), "xl/drawings/_rels/drawing%d.xml.rels", i + 1);
+        PUT(name);
+        for (int k = 0; k < t->ncharts; k++) {
+            chart_write(&o, b, &t->charts[k]);
+            snprintf(name, sizeof(name), "xl/charts/chart%d.xml", ++charts);
+            PUT(name);
+        }
     }
 #undef PUT
     zip_end(&z);

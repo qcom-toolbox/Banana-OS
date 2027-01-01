@@ -14,6 +14,8 @@ typedef struct pdf pdf_t;
 pdf_t* pdf_new(void);
 void   pdf_page(pdf_t* p, int w, int h);                             /* the next one: what follows is on it */
 void   pdf_box(pdf_t* p, double x, double y, double w, double h, uint32_t color);
+void   pdf_shape(pdf_t* p, const double* xy, int n, uint32_t color); /* filled: n corners, each at x, y */
+void   pdf_line(pdf_t* p, const double* xy, int n, double wide, uint32_t color);      /* through n points, round at its ends and bends */
 /* n bytes of UTF-8 with the letters' foot there, px high */
 void   pdf_text(pdf_t* p, int face, double px, double x, double foot, const char* s, int n, int italic, uint32_t color);
 int    pdf_jpeg(pdf_t* p, const uint8_t* d, size_t n);               /* a picture: its number; 0: not one that can be taken as it is */

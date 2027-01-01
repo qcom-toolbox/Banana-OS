@@ -83,6 +83,23 @@ int grid_cell_at(int x, int y, int* r, int* c) {
     return in;
 }
 
+int grid_left(void) { return g_head; }
+static int far_to(const sheet_t* s, int cols, int from, int to) {    /* in pixels; no further than 30000 */
+    int px = 0;
+    for (int i = least(from, to); i < most(from, to) && px < 30000; i++) px += cols ? col_width(s, i) : row_height(s, i);
+    return to < from ? -px : px;
+}
+int grid_place(int r, int c, int* x, int* y, int* x0, int* y0) {
+    const sheet_t* s = sheet();
+    int fr = frozen(0), fc = frozen(1);
+    *x0 = g_head; *y0 = GRID_Y + HEAD_H;
+    if (c >= fc) *x0 += far_to(s, 1, 0, fc);
+    if (r >= fr) *y0 += far_to(s, 0, 0, fr);
+    *x = *x0 + (c >= fc ? far_to(s, 1, view()->left, c) : far_to(s, 1, 0, c));
+    *y = *y0 + (r >= fr ? far_to(s, 0, view()->top, r) : far_to(s, 0, 0, r));
+    return abs(*x) < 20000 && abs(*y) < 20000;
+}
+
 area_t chosen(void) {
     const view_t* v = view();
     area_t a = { B->active, least(v->r, v->r2), least(v->c, v->c2), most(v->r, v->r2), most(v->c, v->c2) };
@@ -321,6 +338,13 @@ static void dashes(int x0, int y0, int x1, int y1, uint32_t c, int cx0, int cy0)
     }
 }
 
+void grid_frame(area_t a, uint32_t color) {
+    int x0, y0, x1, y1, top = GRID_Y + HEAD_H;
+    if (!area_rect(a, &x0, &y0, &x1, &y1)) return;
+    shade(x0, y0, least(x1, GRID_R), least(y1, GRID_B), color, 26);
+    frame(x0, y0, x1, y1, 2, color, g_head, top);
+}
+
 void grid_draw(void) {
     grid_layout();
     const sheet_t* s = sheet();
@@ -389,6 +413,8 @@ void grid_draw(void) {
         int n = edit_refs(ref, color, 16);
         for (int i = 0; i < n; i++) if (area_rect(ref[i], &x0, &y0, &x1, &y1)) { shade(x0, y0, least(x1, GRID_R), least(y1, GRID_B), color[i], 34); frame(x0, y0, x1, y1, 2, color[i], g_head, top); }
     }
+
+    charts_draw();
 
     /* the letters and the numbers */
     box(0, GRID_Y, W, top, C_BAR);

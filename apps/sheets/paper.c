@@ -3,6 +3,7 @@
  * too wide lies on its side, then gets smaller, then goes on beside; frozen
  * rows and columns are on each of its pages */
 #include "files.h"
+#include "chart.h"
 #include "../office/pdf.h"
 #include <math.h>
 #include <stdio.h>
@@ -176,6 +177,65 @@ static void page(paper_t* q) {
     }
 }
 
+/* ── charts ── */
+typedef struct { pen_t pen; const paper_t* q; double x, y; } paper_pen_t;            /* x, y: the chart's corner on the page */
+static double* there_on(const paper_pen_t* k, const double* xy, int n, double few[128]) {
+    double* o = n > 64 ? malloc((size_t)n * 2 * sizeof(double)) : few;
+    for (int i = 0; o && i < n; i++) { o[i * 2] = MARGIN + (k->x + xy[i * 2]) * k->q->z; o[i * 2 + 1] = MARGIN + (k->y + xy[i * 2 + 1]) * k->q->z; }
+    return o;
+}
+static void k_shape(pen_t* p, const double* xy, int n, uint32_t c) {
+    const paper_pen_t* k = (const paper_pen_t*)p;
+    double few[128], *o = there_on(k, xy, n, few);
+    if (o) pdf_shape(k->q->p, o, n, c);
+    if (o != few) free(o);
+}
+static void k_line(pen_t* p, const double* xy, int n, double wide, uint32_t c) {
+    const paper_pen_t* k = (const paper_pen_t*)p;
+    double few[128], *o = there_on(k, xy, n, few);
+    if (o) pdf_line(k->q->p, o, n, wide * k->q->z, c);
+    if (o != few) free(o);
+}
+static void k_text(pen_t* p, double x, double foot, const char* s, int bold, int px, uint32_t c) {
+    const paper_pen_t* k = (const paper_pen_t*)p;
+    pdf_text(k->q->p, bold ? PDF_BOLD : PDF_SANS, px * k->q->z, MARGIN + (k->x + x) * k->q->z, MARGIN + (k->y + foot) * k->q->z, s, (int)strlen(s), 0, c);
+}
+static void charts(const paper_t* q) {
+    int fx = (int)q->x[q->fc], fy = (int)q->y[q->fr];
+    for (int i = 0; i < q->s->ncharts; i++) {
+        const chart_t* c = &q->s->charts[i];
+        if (c->row >= q->rows || c->col >= q->cols) continue;
+        int x = X(q, c->col) + c->dx, y = Y(q, c->row) + c->dy;
+        if (x >= q->w || y >= q->h) continue;
+        int x0 = most(x, c->col < q->fc ? 0 : fx), y0 = most(y, c->row < q->fr ? 0 : fy), x1 = least(x + c->w, q->w + 1), y1 = least(y + c->h, q->h + 1);
+        if (x1 <= x0 || y1 <= y0) continue;
+        paper_pen_t k = { { k_shape, k_line, k_text, paper_width, WHITE, 0x191919, 0x5C5C5C, 0xE2E2E2, 0 }, q, x, y };
+        pdf_clip(q->p, MARGIN + x0 * q->z, MARGIN + y0 * q->z, (x1 - x0) * q->z, (y1 - y0) * q->z);
+        chart_draw(q->b, c, c->w, c->h, &k.pen);
+        pdf_unclip(q->p);
+    }
+}
+/* as far as the charts go: n more rows (or columns) at most */
+static int reach(const sheet_t* s, int columns, int at, int px) {
+    for (px = most(px, 1); px > 0 && at < (columns ? COLS_MAX : ROWS_MAX); at++) px -= columns ? col_width(s, at) : row_height(s, at);
+    return at;
+}
+/* a page that ends at `end` would cut a chart in two: it ends above it (or beside it), if that is not its beginning */
+static int uncut(const paper_t* q, int columns, int from, int end, double room) {
+    const long long* at = columns ? q->x : q->y;
+    for (int again = 1; again; ) {
+        again = 0;
+        for (int i = 0; i < q->s->ncharts; i++) {
+            const chart_t* c = &q->s->charts[i];
+            int a = columns ? c->col : c->row, d = columns ? c->dx : c->dy, l = columns ? c->w : c->h;
+            if (a <= from || a >= end || at[a] + d + l <= at[end] + 1 || d + l > room) continue;
+            end = a;
+            again = 1;
+        }
+    }
+    return end;
+}
+
 /* how far it has something to be seen */
 static void extent(paper_t* q) {
     const sheet_t* s = q->s;
@@ -211,6 +271,11 @@ static void extent(paper_t* q) {
         far = most(far, c);
     }
     q->cols = far;
+    for (int i = 0; i < s->ncharts; i++) {
+        const chart_t* c = &s->charts[i];
+        q->rows = most(q->rows, reach(s, 0, c->row, c->dy + c->h));
+        q->cols = most(q->cols, reach(s, 1, c->col, c->dx + c->w));
+    }
 }
 /* as many from `at` as there is room for, one at least */
 static int fits(const long long* at, int from, int end, double room) { int n = from + 1; while (n < end && at[n + 1] - at[from] <= room) n++; return n; }
@@ -236,15 +301,16 @@ static int sheet_out(paper_t* q, int* pages) {
     if (q->fc < 0 || q->x[q->fc] > rw / 2) q->fc = 0;
     if (q->fr < 0 || q->y[q->fr] > rh / 2) q->fr = 0;
     for (q->c0 = q->fc; q->c0 < q->cols; q->c0 = q->c1) {
-        q->c1 = fits(q->x, q->c0, q->cols, rw - (double)q->x[q->fc]);
+        q->c1 = uncut(q, 1, q->c0, fits(q->x, q->c0, q->cols, rw - (double)q->x[q->fc]), rw - (double)q->x[q->fc]);
         for (q->r0 = q->fr; q->r0 < q->rows; q->r0 = q->r1) {
-            q->r1 = fits(q->y, q->r0, q->rows, rh - (double)q->y[q->fr]);
+            q->r1 = uncut(q, 0, q->r0, fits(q->y, q->r0, q->rows, rh - (double)q->y[q->fr]), rh - (double)q->y[q->fr]);
             if (++*pages > PAGES_MAX) return -2;
             q->w = X(q, q->c0) + (int)(q->x[q->c1] - q->x[q->c0]);
             q->h = Y(q, q->r0) + (int)(q->y[q->r1] - q->y[q->r0]);
             pdf_page(q->p, w, h);
             if (q->r0 == q->fr && q->c0 == q->fc) pdf_mark(q->p, 0, 0, s->name, (int)strlen(s->name));
             page(q);
+            charts(q);
         }
     }
     return 0;

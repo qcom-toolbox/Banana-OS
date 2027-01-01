@@ -38,6 +38,11 @@ cmds = a.first + [
     r"guikeys '2\n3\n=A1*A2+1\n'", 'sleep 1', r"guikeys '\x13'", until('[ -s ~/sh2.xlsx ]'), 'sleep 1',
     'unzip -t ~/sh2.xlsx | tail -1', 'echo "xlsx: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh2.pdf ]'), 'sleep 1', 'echo; echo sh2-begin; base64 ~/sh2.pdf; echo sh2-end',
+    # a chart of a table: on paper too, and gone again with Ctrl+Z
+    'cut -d, -f1-3 ~/sh1.csv | head -3 > ~/sh3.csv; (sheets ~/sh3.csv &); ' + TITLE('sh3.csv - Sheets'), 'sleep 1',
+    r"guikeys '\x07B2\n\x0b'", 'sleep 1', r"guikeys '\n'", TITLE(r'\*sh3.csv'),
+    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh3.pdf ]'), 'sleep 1', 'echo; echo sh3-begin; base64 ~/sh3.pdf; echo sh3-end',
+    r"guikeys '\x1a'", 'sleep 2', f'echo "chart undone: $({W} | grep -c "sh3.csv") $({W} | grep -c "[*]sh3.csv")"', r"guikeys '\x17'", 'sleep 3',
     r"guikeys '\x07A1\n10\n\x13'", 'sleep 3', 'echo "changed: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x1a\x13'", 'sleep 3', 'echo "undone: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x07B1\nx\n\x17'", 'sleep 2', f'echo "asking: $({W} | grep -c "[*]sh2.xlsx") $(grep -c "^app .* sheets$" /proc/sysload)"',
@@ -58,6 +63,7 @@ checks = [
     ('formulas typed in a .csv: saved as their values', r'\ncsv: Item,Qty,Price, ;Paper,3,4\.5,13\.5 ;Pens,12,0\.8,9\.6 ;,,,23\.1 ;\n'),
     ('a new .xlsx: a sound archive', r'No errors detected in compressed data'),
     ('... with the formula and its result', r'xlsx: <f>A1\*A2\+1</f><v>7</v>'),
+    ('a chart, and Ctrl+Z: as it was', r'chart undone: 1 0'),
     ('a number changed: the result follows', r'changed: <f>A1\*A2\+1</f><v>31</v>'),
     ('Ctrl+Z: as it was', r'undone: <f>A1\*A2\+1</f><v>7</v>'),
     ('closing with changes: it asks', r'asking: 1 2'),
@@ -65,9 +71,9 @@ checks = [
 ]
 def pdf(name):
     """the file the system made, brought here as text on its serial line, and read"""
-    m = re.search(rf'\n{name}-begin\n([A-Za-z0-9+/=\n]+)\n{name}-end', text)
+    m = re.search(rf'\n{name}-begin\n((?:[A-Za-z0-9+/=\n]|sched: .*)+)\n{name}-end', text)     # (the kernel may have said something meanwhile)
     try:
-        (out / f'{name}.pdf').write_bytes(base64.b64decode(m.group(1).replace('\n', '')))
+        (out / f'{name}.pdf').write_bytes(base64.b64decode(re.sub(r'sched: .*\n|\n', '', m.group(1))))
         return pdfcheck.read(out / f'{name}.pdf')
     except Exception as e: print(f'  {name}: {type(e).__name__} {e}')
     return [], None, []
@@ -80,6 +86,11 @@ pages, title, _ = pdf('sh2')
 ok = len(pages) == 1 and title == 'sh2' and pages[0][2].split('\n') == ['2', '3', '7']
 bad += not ok
 print(('PASS ' if ok else 'FAIL ') + 'Ctrl+P: a PDF with its cells')
+pages, _, _ = pdf('sh3')
+said = pages[0][2] if pages else ''
+ok = len(pages) == 1 and [said.count(w) for w in ('Qty', 'Price', 'Paper', 'Pens')] == [2, 2, 2, 2]
+bad += not ok
+print(('PASS ' if ok else 'FAIL ') + 'a chart in a PDF: what its columns and its legend say')
 for rx in [r'sh-start-us \d+', r'app \d+ \d+ \d+ \d+ sheets', r'idle task .*']:
     m = re.search(rx, text)
     if m: print('  ' + m.group(0))
