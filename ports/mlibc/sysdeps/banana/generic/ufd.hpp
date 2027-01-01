@@ -17,6 +17,10 @@ extern "C" {
 [[gnu::weak]] int __banana_ufd_poll(struct pollfd *fds, nfds_t n, int timeout, int *count);
 // (EPOLLET) a call on a system descriptor took or gave all it could: POLLIN / POLLOUT
 [[gnu::weak]] void __banana_ufd_rearm(int fd, int dir);
+// ... and a poll() of system descriptors has answered
+[[gnu::weak]] void __banana_ufd_polled(const struct pollfd *fds, nfds_t n);
+// newfd is a dup() of fd (both the system's)
+[[gnu::weak]] void __banana_ufd_same(int fd, int newfd);
 // a system descriptor is about to close: no epoll set watches that number any more
 [[gnu::weak]] void __banana_ufd_gone(int fd);
 [[gnu::weak]] int __banana_ufd_any(const struct pollfd *fds, nfds_t n);

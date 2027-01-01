@@ -8,7 +8,8 @@
   - what only root may read or do is refused to another user;
   - a terminal is its user's: what is typed there, its settings; another writes text there
     once it is opened to others, and no control codes;
-  - no hard link to another's file, no symbolic link of another's followed in /tmp."""
+  - no hard link to another's file, no symbolic link of another's followed in /tmp;
+  - `confine`: a command gets what it is given - files, network - and nothing else."""
 import argparse, functools, http.server, os, re, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
@@ -166,6 +167,19 @@ try:
     sh('mkdir -p /tmp/own/in; cp /tmp/p.bmp /tmp/own/; cp /tmp/p.bmp /tmp/shut.bmp; chmod 600 /tmp/shut.bmp; chmod 700 /tmp/own')
     t = bob('/tmp/ask_root img /tmp/p.bmp /tmp; /tmp/ask_root img /tmp/own/p.bmp /tmp/own/in; /tmp/ask_root img /tmp/shut.bmp /tmp/own')
     check('a picture one may not read is not decoded, a closed folder not looked into', 'image 2 folder 0' in t and 'image -1 folder -1' in t and 'image -1 folder 0 no permission' in t, t)
+    # a command with fewer rights
+    sh('mkdir -p ~/c/in ~/c/out; echo mine > ~/c/secret; echo read > ~/c/in/a; cd ~/c')
+    t = sh('confine cat secret in/a; confine -r in cat secret in/a; confine -r in ls in; confine -r in sh -c "echo x > in/b; echo x > out/b"; ls in out', 90)
+    check('confine: no file but what it is given', len(re.findall('(?i)permission denied', t)) == 5 and 'mine' not in t and len(re.findall(r'^read$', t, re.M)) == 1 and len(re.findall(r'^a$', t, re.M)) == 2 and not re.search(r'^b$', t, re.M), t)
+    t = sh('confine -r in -w out sh -c "cp in/a out/c && mv out/c out/d && mkdir out/e && echo x > out/e/f && ln -s ../secret out/l; cat out/l out/d"; ls -R out')
+    check('... and what it may write', re.search(r'(?i)out/l: permission denied', t) and re.search(r'^read$', t, re.M) and re.search(r'^f$', t, re.M) and 'mine' not in t, t)
+    t = sh('confine curl -sS -m 9 http://10.0.2.2:%d/p.bmp | wc -c; confine -k net curl -sS -m 9 http://10.0.2.2:%d/p.bmp | wc -c; confine -k net sh -c "cat secret; curl -sS -m 9 -o out/p http://10.0.2.2:%d/p.bmp"; ls out' % ((web.server_port,) * 3), 90)
+    check('... no network but with -k net, which opens no file', re.search(r'^0$', t, re.M) and re.search(r'^70$', t, re.M) and 'mine' not in t and not re.search(r'^p$', t, re.M), t)
+    t = sh('sleep 300 & P=$!; confine sh -c "ps aux | wc -l; kill $P; ls /proc/$P; doas -n id; cat /etc/shadow; grep Confined /proc/self/status; echo off > /proc/clock"; kill -0 $P && echo alive; kill $P; grep Confined /proc/self/status', 90)
+    check('... nobody else\'s processes, no root', re.search(r'^[1-5]$', t, re.M) and 'alive' in t and 'uid=0' not in t and 'root:' not in t and re.search(r'Confined:\s+1', t) and re.search(r'Confined:\s+0', t), t)
+    t = sh('confine -k nothing ls; echo r-$?; confine -r /nosuch ls; echo r-$?; confine; echo r-$?; confine nosuch; echo r-$?; confine sh -c "exit 7"; echo r-$?')
+    check('... what it says when it cannot', re.findall(r'^r-(\d+)$', t, re.M) == ['125', '125', '125', '127', '7'], t)
+    sh('cd; rm -r ~/c')
     t = sh('ls -l /etc /home/banana 2>/dev/null | grep -c "^-......rw"')
     check('nothing in /etc is for everybody to write', re.search(r'^0$', t, re.M), t)
     t = sh('dmesg | grep -ic "page fault\\|panic\\|overrun"')

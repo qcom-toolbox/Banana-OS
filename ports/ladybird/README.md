@@ -54,9 +54,15 @@ with one of its own in each, an open browser took 8 MB more memory.
 runs them once; a second run changes nothing):
 
 - Banana OS is Linux-like to it (`AK_OS_LINUX`), but the Linux-only parts are
-  left out: the sandbox (seccomp, Landlock), `clone`, pidfds, `/proc`, the
-  desktop portals, PipeWire and PulseAudio. Banana takes the code the other
-  systems use.
+  left out: seccomp and Landlock, `clone`, pidfds, `/proc`, the desktop
+  portals, PipeWire and PulseAudio. Banana takes the code the other systems
+  use.
+- The sandbox is Banana's own: each helper process (pages, pictures, network,
+  sound, video...) calls `confine()` once it has opened what it needs, and
+  keeps only what Ladybird's policy for it names (`sandbox/SandboxBanana.cpp`,
+  docs/SECURITY.md). A page's process reads the browser's own fonts and pages
+  and nothing else: no file of yours, no network but through `ladybird-net`,
+  no other program. `--disable-sandbox` turns it off, to look for a fault.
 - No OpenGL (no ANGLE): pages draw on the CPU with Skia; no WebGL yet.
 - Only the processes (`LADYBIRD_SERVICES_ONLY`): no Qt or AppKit window
   (the Banana one is `ui/`, below).
@@ -97,7 +103,7 @@ Banana's sound queue: `audio/PlaybackStreamBanana.cpp`, copied into the tree
 by patch_source.py). Without a window it runs Ladybird's own
 `--headless=text|screenshot|layout-tree` modes.
 
-    ladybird --disable-sandbox https://example.org
+    ladybird https://example.org
 
 - Fonts: DejaVu Sans and Sans Mono come with it (`share/Lagom/fonts`, found
   through `fonts.conf`: Ladybird stops without a default font).
@@ -148,7 +154,7 @@ apps/repod/image.c). The kernel keeps one copy of a program's code for all
 the processes that run it (kernel/app.c), as with every program.
 
 `browser [ADDRESS]` (the desktop's, the start menu's) opens Ladybird where
-it can run: `/apps/ladybird` there, an x86-64-v2 processor and 2 GB of
+it can run: `/apps/ladybird` there, an x86-64-v2 processor and 1 GB of
 memory (its processes take ~600 MB). Elsewhere, and with `browser
 --classic` (or `BANANA_CLASSIC_BROWSER` set), the kernel's browser as before.
 

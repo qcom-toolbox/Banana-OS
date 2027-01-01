@@ -1,5 +1,8 @@
 # Browser isolation: first milestone
 
+(The classic browser and the web views of apps. Ladybird's processes confine
+themselves: [SECURITY.md](SECURITY.md).)
+
 The 64-bit browser and SDK web views now create restricted user processes for
 untrusted HTML, CSS, JavaScript, SVG, fonts and raster image decoding. The
 resource broker between them, the network and the user's files is a program too,

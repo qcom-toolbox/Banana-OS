@@ -886,7 +886,29 @@ typedef struct banana_api {
      * timers (timer_create): what op is and what io has for it, BANANA_IPC_*
      * below. 0 or more, or -errno */
     long (*ipc)(int op, void* io);
+
+    /* give up this process's rights but these, for good: what the
+     * BANANA_KEEP_* bits say, and the paths of `rules` - len bytes of texts,
+     * each ended by a NUL: 'r' (may be read), 'x' (read, and run) or 'w' (read
+     * and written, and things made and removed in it), then an absolute path,
+     * with all that is in it. Its children are born with the same. It may be
+     * called again, to give up more: nothing comes back. 0, or -errno
+     * (docs/SECURITY.md; C: confine() in <confine.h>) */
+    int  (*confine)(unsigned int keep, const char* rules, unsigned long len);
 } banana_api_t;
+
+/* confine()'s */
+#define BANANA_KEEP_NET       0x001u   /* the network */
+#define BANANA_KEEP_UDP       0x002u   /* ... only to send and receive datagrams, and to look names up */
+#define BANANA_KEEP_EXEC      0x004u   /* to start the programs its 'x' paths name */
+#define BANANA_KEEP_JIT       0x008u   /* to run code it makes, or loads (dlopen); with _EXEC too */
+#define BANANA_KEEP_WINDOW    0x010u   /* windows, and what is typed and clicked in them */
+#define BANANA_KEEP_CLIPBOARD 0x020u
+#define BANANA_KEEP_AUDIO     0x040u   /* to be heard */
+#define BANANA_KEEP_MIC       0x080u
+#define BANANA_KEEP_CAMERA    0x100u
+#define BANANA_KEEP_GPU       0x200u
+#define BANANA_KEEP_IPC       0x400u   /* memory, semaphores, queues and sockets that others find by their name */
 
 #define BANANA_FDS_MAX    32
 #define BANANA_FDS_TRUNC  0x40000000

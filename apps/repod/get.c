@@ -7,6 +7,7 @@
  *   'e' N  N bytes      it failed: why
  *   'k' 0               that was all of it
  * (N: 4 bytes, the lowest first). */
+#include <confine.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -65,6 +66,8 @@ int get_main(const char* url) {
     char e[200], b[260];
     signal(SIGPIPE, SIG_DFL);
     if (geteuid() == 0 && (setgroups(0, NULL) || setgid(NOBODY) || setuid(NOBODY) || geteuid() == 0)) return why("cannot give up root's rights");
+    static const char* const READS[] = { "r/etc", NULL };
+    if (confine(CONFINE_NET, READS) != 0 && errno != ENOSYS) return why("cannot give up its rights");
     http_request_t rq;
     http_response_t* r = calloc(1, sizeof(*r));
     if (!r) return why("out of memory");
@@ -101,6 +104,8 @@ int repod_ask(const char* url, char* out, int cap) {
                                "-A", "BananaOS-apt", "--url", (char*)url, NULL };
         char* const env[] = { "PATH=/bin", NULL };
         if (geteuid() == 0 && (setgroups(0, NULL) || setgid(NOBODY) || setuid(NOBODY) || geteuid() == 0)) _exit(126);
+        static const char* const CURL[] = { "x/bin", "x/usr", "x/lib", "x/system", "x/apps", "r/etc", NULL };
+        if (confine(CONFINE_NET | CONFINE_EXEC, CURL) != 0 && errno != ENOSYS) _exit(126);
         execve("/bin/curl", argv, env);
         _exit(127);
     }

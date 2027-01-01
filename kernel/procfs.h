@@ -21,6 +21,7 @@ typedef struct {
     int      nice;                  /* -20 .. 19 */
     uint64_t sigblk, sigign, sigcgt; /* the main thread's mask; the ignored, caught signals */
     uint32_t umask;
+    int      confined;             /* it gave up rights (kernel/confined.h) */
     uint64_t kids_us;               /* processor time of its children that ended (i.cpu_ms: its own) */
 } procfs_proc_t;
 /* processor times in us: process pid's, its children's (ended and waited

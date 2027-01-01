@@ -82,6 +82,7 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "kshm.h"
 #include "fshare.h"
 #include "kunix.h"
+#include "confined.h"
 #include "pty.h"
 #include "vcons.h"
 #include "random.h"
@@ -1191,6 +1192,41 @@ static void name_of(char* name, size_t cap, const char* arg0) {
 }
 
 static app_proc_t* proc_by_pid(int pid);
+
+/* ── a confined program (kernel/confined.h) ── */
+
+int app_keeps(uint32_t what) {
+    const app_proc_t* p = cur();
+    return !p || !p->cred.only || (p->cred.only->keep & what) != 0;
+}
+
+/* may p know of t, signal it? A confined one: only who is confined with it (its
+ * children, who gave up more) */
+static int confine_sees(const app_proc_t* p, const app_proc_t* t) {
+    if (!p || !p->cred.only || t == p) return 1;
+    for (const confine_t* c = t->cred.only; c; c = c->up) if (c == p->cred.only) return 1;
+    return 0;
+}
+
+/* the same of a path in /dev (as the program says it), and in /proc (clean:
+ * procfs_path); want as confine_path's */
+static int confine_dev(const app_proc_t* p, const char* path, uint32_t want) {
+    return !p || !p->cred.only || (!strstr(path, "..") && confine_path(p->cred.only, path, want));
+}
+static int confine_proc(const app_proc_t* p, const char* pp, uint32_t want) {
+    if (!p || !p->cred.only || confine_path(p->cred.only, pp, want)) return 1;
+    if ((want & 2u) || pp[5] != '/') return 0;
+    int pid = 0;
+    const char* c = pp + 6;
+    for (; *c >= '0' && *c <= '9' && pid < 100000000; c++) pid = pid * 10 + (*c - '0');
+    if (c == pp + 6 || (*c && *c != '/')) return 0;
+    const app_proc_t* t = proc_by_pid(pid);
+    return t && confine_sees(p, t);
+}
+static uint32_t want_of(int flags) {
+    return (flags & (BANANA_O_WRITE | BANANA_O_TRUNC | BANANA_O_APPEND | BANANA_O_CREATE) ? 2u : 0u) | (!flags || (flags & BANANA_O_READ) ? 4u : 0u);
+}
+
 /* a number for an open description that has no file: the same each time it
  * is asked for, and not its address */
 static uint32_t kf_ino(const void* p) {
@@ -1323,7 +1359,7 @@ static int a_open(const char* path, int flags);
 static int file_open(app_proc_t* p, int idx, int flags, int made);
 /* open() of a /proc path (absolute, clean): -errno */
 static int proc_open(app_proc_t* p, const char* pp, int flags, int depth) {
-    if (proc_hidden(pp)) return -13;
+    if (proc_hidden(pp) || !confine_proc(p, pp, want_of(flags) ? want_of(flags) : 4)) return -13;
     int k = procfs_kind(pp);
     if (k == 3) {                                       /* self, exe: what it points to */
         char t[FS_PATH_LEN], full[FS_PATH_LEN];
@@ -1373,7 +1409,7 @@ static int a_open(const char* path, int flags) {
     app_proc_t* p = cur();
     if (!p || !path || !*path) return -1;
     if (p->web_restricted && (p->web_restricted != 2 || !gpu_path_ok(path, flags))) return -13;
-    if (!strncmp(path, "/dev/", 5)) return dev_open(p, path, flags);   /* (-errno) */
+    if (!strncmp(path, "/dev/", 5)) return confine_dev(p, path, want_of(flags) ? want_of(flags) : 4) ? dev_open(p, path, flags) : -13;   /* (-errno) */
     /* (asked here too: two programs making one lock file at the same moment) */
     if ((flags & BANANA_O_CREATE) && (flags & L_O_EXCL) && fs_name_used(path)) return -17;
     {   /* /proc: made now (kernel/procfs.c) */
@@ -2709,7 +2745,7 @@ static int a_stat(const char* path, banana_stat_t* st) {
     {
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
-            int k = procfs_kind(pp);
+            int k = confine_proc(sp, pp, 0) ? procfs_kind(pp) : 0;
             if (!k) return -1;
             st->size = 0;
             st->is_dir = k != 1;
@@ -2852,6 +2888,7 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
     if (!path || !u || !uok(u, sizeof(*u))) return -14;
 #ifdef __x86_64__
     const char* sn = shm_name(path);
+    if (sn && !confine_dev(cur(), "/dev/shm", 4)) return -13;
     if (sn && !*sn) { shm_dir_stat(u); return 0; }
     if (sn && !strcmp(sn, "..")) return a_fs_ustat("/dev", 1, u);
     if (sn) {
@@ -2866,6 +2903,7 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
             int k = procfs_kind(pp);
+            if (!confine_proc(cur(), pp, 0)) return -13;
             if (k == 3 && follow) {
                 char t[FS_PATH_LEN], full[FS_PATH_LEN];
                 int fd;
@@ -2994,7 +3032,7 @@ static int a_fs_readlink(const char* path, char* buf, int cap) {
     {
         char pp[FS_PATH_LEN], t[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
-            if (proc_hidden(pp)) return -13;
+            if (proc_hidden(pp) || !confine_proc(cur(), pp, 4)) return -13;
             int k = procfs_kind(pp);
             if (!k) return -2;
             if (k != 3) return -22;
@@ -3120,6 +3158,7 @@ static int a_fs_unlink(const char* path, int dir) {
     if (!path || !*path) return -2;
 #ifdef __x86_64__
     const char* sn = shm_name(path);
+    if (sn && !confine_dev(cur(), "/dev/shm", 6)) return -13;
     if (sn && *sn) return dir ? -20 : cur() ? shmname_unlink(sn, cur()->cred.uid) : -1;
 #endif
     fs_stat_t st;
@@ -3329,6 +3368,7 @@ static int a_readdir(const char* path, int index, banana_dirent_t* ent) {
         char pp[FS_PATH_LEN];
         if (procfs_path(path, pp, sizeof(pp))) {
             int is_dir = 0;
+            if (!confine_proc(cur(), pp, 4)) return -13;
             if (procfs_kind(pp) == 3) {                 /* (/proc/self: its folder) */
                 char t[32];
                 if (procfs_link(pp, t, sizeof(t)) < 0) return -1;
@@ -3524,6 +3564,7 @@ static int a_fs_statfs(const char* path, banana_statfs_t* o) {
     if (!path || !o || !uok(o, sizeof(*o))) return -14;
 #ifdef __x86_64__
     const char* sn = shm_name(path);
+    if (sn && !confine_dev(cur(), "/dev/shm", 4)) return -13;
     if (sn && strcmp(sn, "..")) {                           /* /dev/shm: in memory */
         shmname_t st;
         int rc = *sn ? shmname_stat(sn, &st) : 0;
@@ -3606,7 +3647,7 @@ static int a_proc_nice(int pid, int set, int nice, int* out) {
     if (!p) return -3;
     if (!out) return -14;
     app_proc_t* t = pid == 0 ? p : proc_by_pid(pid);
-    if (!t || t->pid < 0) return -3;
+    if (!t || t->pid < 0 || !confine_sees(p, t)) return -3;
     int old = task_get_unice(t->pid);
     *out = old;
     if (!set) return 0;
@@ -4969,6 +5010,29 @@ int app_proc_limit(int pid, int res, uint64_t out[2]) {
     for (int k = 0; k < 2; k++) out[k] = p->lim_set ? p->lim[res][k] : lim_default(res, k);
     return 1;
 }
+/* confine(): see banana_api.h, kernel/confined.h */
+static int a_confine(unsigned int keep, const char* rules, unsigned long len) {
+#ifdef __x86_64__
+    app_proc_t* p = cur();
+    if (!p) return -22;
+    if (len > CONFINE_TEXT) return -7;                  /* E2BIG */
+    const char* r = len ? (const char*)copy_for_call(rules, len, 0) : "";
+    if (!r) return -14;
+    for (;;) {
+        confine_t* up = (confine_t*)p->cred.only;
+        int err;
+        confine_t* c = confine_new(up, keep, r, (uint32_t)len, &err);
+        if (!c) return err;
+        if (p->cred.only == up) { p->cred.only = c; return 0; }
+        c->up = NULL;                                   /* (another thread gave up something while the disk was read: on top of that) */
+        confine_put(c);
+    }
+#else
+    (void)keep; (void)rules; (void)len;
+    return -38;                                          /* ENOSYS: the 32-bit kernel has no address spaces */
+#endif
+}
+
 static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
     app_proc_t* p = cur();
     if (!p) return -1;
@@ -4991,7 +5055,7 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         if (n < 8 || ids[1] >= LIM_N) return -22;
         app_proc_t* t = ids[0] && (int)ids[0] != p->seq ? proc_by_pid((int)ids[0]) : p;
         int res = (int)ids[1];
-        if (!t || t->zombie) return -3;
+        if (!t || t->zombie || !confine_sees(p, t)) return -3;
         if (t != p && !root && (p->ruid != t->ruid || p->ruid != t->cred.uid || p->ruid != t->suid)) return -1;
         uint64_t want[2] = { ids[4] | (uint64_t)ids[5] << 32, ids[6] | (uint64_t)ids[7] << 32 }, was[2];
         for (int k = 0; k < 2; k++) {
@@ -5454,7 +5518,7 @@ static int a_sched_affinity(int id, int set, unsigned long long* mask) {
         /* another process's main thread (an older system: no such thread): anybody
          * may look, who runs it or root may change it - as proc_nice */
         app_proc_t* t = proc_by_pid(id - AFF_PROC);
-        if (!t || t->pid < 0) return -3;
+        if (!t || t->pid < 0 || !confine_sees(p, t)) return -3;
         if (set && p->cred.uid != 0 && t->cred.uid != p->cred.uid && t->cred.uid != p->ruid && t->ruid != p->cred.uid) return -1;
         pid = t->pid;
     }
@@ -5797,7 +5861,7 @@ static int a_proc_list(banana_procinfo_t* out, int max) {
     int n = 0;
     for (int i = 0; i < APP_MAX && n < max; i++) {
         app_proc_t* t = &g_procs[i];
-        if (!t->used) continue;
+        if (!t->used || !confine_sees(cur(), t)) continue;
         banana_procinfo_t o;
         procinfo_fill(&o, t);
         user_copy(&out[n++], &o, sizeof(o));
@@ -5823,6 +5887,7 @@ int app_proc_snapshot(procfs_proc_t* out, int max) {
         o->sigblk = t->msig.blocked;
         o->sigign = o->sigcgt = 0;
         o->umask = t->umask;
+        o->confined = t->cred.only != NULL;
         for (int s = 1; s <= 64; s++) {
             if (t->sig_disp[s] == BANANA_SIG_IGNORE) o->sigign |= 1ull << (s - 1);
             else if (t->sig_disp[s] == BANANA_SIG_CATCH) o->sigcgt |= 1ull << (s - 1);
@@ -5844,7 +5909,13 @@ enum { LOCAL_NO = 0, LOCAL_YES, LOCAL_WAIT };
 static uint8_t g_local[API_SLOTS];
 #define LOCAL(f, how) (g_local[__builtin_offsetof(banana_api_t, f) / sizeof(void*)] = (how))
 
+#ifdef __x86_64__
+static void confine_table(void);
+#endif
 static void spec_init(void) {
+#ifdef __x86_64__
+    confine_table();
+#endif
     SPEC(exit, "i", 0);
     SPEC(write, "iBi", 0);
     SPEC(getchar, "", 0);
@@ -6023,6 +6094,7 @@ static void spec_init(void) {
     SPEC(poll, "iii", 0);                 /* fds: checked in it */
     SPEC(poll_word, "iiiWi", 0);
     SPEC(ipc, "io", sizeof(banana_ipc_t));
+    SPEC(confine, "iii", 0);
     SPEC(resolve, "si", 0);               /* ip: checked in it */
     SPEC(sig_entry, "i", 0);              /* checked in it */
     SPEC(sig_action, "iii", 0);
@@ -6456,6 +6528,104 @@ static int gpu_syscall_allowed(uint64_t slot) {
     default: return 0;
     }
 }
+/* ── what a confined program may call ──
+ * Only what is named here: a call added later is refused until somebody
+ * thought of it. CF_LOOK: it depends on what it asks (confine_denies); CF_BIT + n:
+ * with bit n of what it keeps */
+enum { CF_NO = 0, CF_YES, CF_LOOK, CF_BIT };
+static uint8_t g_cf[API_SLOTS];
+static void confine_table(void) {
+#define CF(f) g_cf[__builtin_offsetof(banana_api_t, f) / sizeof(void*)]
+#define MAY(f) CF(f) = CF_YES
+#define WITH(bit, f) CF(f) = (uint8_t)(CF_BIT + __builtin_ctz(bit))
+    /* itself: its memory, threads, time, signals */
+    MAY(exit); MAY(malloc); MAY(free); MAY(realloc); MAY(vm_unmap); MAY(mem_info); MAY(memfd_create);
+    MAY(thread_create); MAY(thread_join); MAY(thread_id); MAY(thread_exit); MAY(thread_start); MAY(thread_detach);
+    MAY(tls_set); MAY(wait); MAY(wake); MAY(cpu_count); MAY(sched_affinity); MAY(proc_nice);
+    MAY(ticks_ms); MAY(sleep_ms); MAY(yield); MAY(localtime); MAY(time_utc); MAY(utc_offset); MAY(uptime_ns); MAY(proc_alarm);
+    MAY(random); MAY(language); MAY(app_id); MAY(interrupted); MAY(confine);
+    MAY(sig_entry); MAY(sig_action); MAY(sig_mask); MAY(sig_send); MAY(sig_altstack); MAY(sig_pending); MAY(sig_suspend);
+    /* who is confined with it (confine_sees) */
+    MAY(proc_fork); MAY(proc_wait); MAY(proc_ids); MAY(proc_setpgid); MAY(proc_setsid); MAY(proc_kill); MAY(proc_list);
+    /* its descriptors, its terminal */
+    MAY(read); MAY(write); MAY(seek); MAY(close); MAY(poll); MAY(poll_mask); MAY(poll_word);
+    MAY(fd_pipe); MAY(fd_socketpair); MAY(fd_dup); MAY(fd_fcntl); MAY(fd_info); MAY(fd_sync); MAY(fd_sendfds); MAY(fd_recvfds);
+    MAY(sock_bind); MAY(sock_listen); MAY(sock_accept); MAY(sock_connect); MAY(sock_send); MAY(sock_recv);
+    MAY(sock_shutdown); MAY(sock_opt); MAY(sock_name); MAY(sock_ctl);
+    MAY(getchar); MAY(trygetchar); MAY(readline); MAY(set_color); MAY(clear_screen); MAY(term_size); MAY(set_cursor); MAY(tty_ioctl);
+    /* files: where its paths say (fs/fs.c within()) */
+    MAY(open); MAY(remove); MAY(mkdir); MAY(rename); MAY(getcwd); MAY(chdir);
+    MAY(fs_fdstat); MAY(fs_chmod); MAY(fs_chown); MAY(fs_symlink); MAY(fs_readlink); MAY(fs_utime); MAY(fs_utimes);
+    MAY(fs_unlink); MAY(fs_fdattr); MAY(fs_fdpath); MAY(fs_link); MAY(fs_statfs);
+    /* drawing into its own memory */
+    MAY(draw_text); MAY(font_draw); MAY(font_width); MAY(font_metrics);
+    CF(stat) = CF(readdir) = CF(fs_ustat) = CF_LOOK;    /* (as open, but never on another core: syscall_here) */
+    CF(vm_map) = CF(vm_protect) = CF(vm_map_fd) = CF_LOOK;
+    CF(sock_open) = CF(resolve) = CF(proc_cred) = CF(ipc) = CF(auth) = CF_LOOK;
+    WITH(BANANA_KEEP_EXEC, proc_exec);
+    WITH(BANANA_KEEP_NET, http_get); WITH(BANANA_KEEP_NET, http_request); WITH(BANANA_KEEP_NET, http_fetch); WITH(BANANA_KEEP_NET, http_save);
+    WITH(BANANA_KEEP_WINDOW, win_open); WITH(BANANA_KEEP_WINDOW, win_pixels); WITH(BANANA_KEEP_WINDOW, win_update);
+    WITH(BANANA_KEEP_WINDOW, win_event); WITH(BANANA_KEEP_WINDOW, win_close); WITH(BANANA_KEEP_WINDOW, win_set_title);
+    WITH(BANANA_KEEP_WINDOW, win_size); WITH(BANANA_KEEP_WINDOW, win_set_resizable); WITH(BANANA_KEEP_WINDOW, win_media_keys);
+    WITH(BANANA_KEEP_WINDOW, win_wheel); WITH(BANANA_KEEP_WINDOW, win_dropped); WITH(BANANA_KEEP_WINDOW, win_capture_mouse);
+    WITH(BANANA_KEEP_WINDOW, win_mouse_captured); WITH(BANANA_KEEP_WINDOW, win_popup); WITH(BANANA_KEEP_WINDOW, win_popup_done);
+    WITH(BANANA_KEEP_WINDOW, win_raw_keys); WITH(BANANA_KEEP_WINDOW, key_mods); WITH(BANANA_KEEP_WINDOW, key_down);
+    WITH(BANANA_KEEP_WINDOW, gamepad); WITH(BANANA_KEEP_WINDOW, screen_size); WITH(BANANA_KEEP_WINDOW, image_load);      /* (decoded in the kernel) */
+    WITH(BANANA_KEEP_CLIPBOARD, clipboard_set); WITH(BANANA_KEEP_CLIPBOARD, clipboard_get);
+    WITH(BANANA_KEEP_AUDIO, audio_play); WITH(BANANA_KEEP_AUDIO, audio_beep); WITH(BANANA_KEEP_AUDIO, audio_busy);
+    WITH(BANANA_KEEP_AUDIO, audio_queued_ms); WITH(BANANA_KEEP_AUDIO, audio_stop); WITH(BANANA_KEEP_AUDIO, audio_volume);
+    WITH(BANANA_KEEP_MIC, mic); WITH(BANANA_KEEP_CAMERA, camera);
+    WITH(BANANA_KEEP_GPU, gpu_call); WITH(BANANA_KEEP_GPU, drm_ioctl);
+#undef CF
+#undef MAY
+#undef WITH
+}
+
+/* p, confined, makes call slot with these arguments: 0 it may; else what the
+ * call gives back (EPERM, or no pointer) in *no */
+static int confine_denies(const app_proc_t* p, uint64_t slot, const uint64_t* a, int64_t* no) {
+    confine_t* c = (confine_t*)p->cred.only;
+    uint32_t how = g_cf[slot], keep = c->keep;
+    int ok = how == CF_YES || (how >= CF_BIT && (keep >> (how - CF_BIT) & 1u));
+    if (how == CF_LOOK) {
+        if (slot == API_SLOT(sock_open))
+            ok = a[0] == 1 || (keep & BANANA_KEEP_NET) || ((keep & BANANA_KEEP_UDP) && (a[1] & 0xFu) == 2);      /* (AF_UNIX; SOCK_DGRAM) */
+        else if (slot == API_SLOT(resolve)) ok = (keep & (BANANA_KEEP_NET | BANANA_KEEP_UDP)) != 0;
+        else if (slot == API_SLOT(vm_map) || slot == API_SLOT(vm_protect) || slot == API_SLOT(vm_map_fd))
+            ok = !(a[2] & UVM_EXEC) || (keep & (BANANA_KEEP_JIT | BANANA_KEEP_EXEC));
+        else if (slot == API_SLOT(auth)) ok = a[0] == BANANA_AUTH_MODERN;           /* (what every program says as it starts) */
+        else if (slot == API_SLOT(proc_cred)) ok = a[0] == BANANA_CRED_GET || a[0] == BANANA_CRED_GROUPS || a[0] == 7 || a[0] == 8;     /* (the umask, limits) */
+        else if (slot == API_SLOT(ipc))                 /* (signals, timers, the clock; the rest is found by its name) */
+            ok = (keep & BANANA_KEEP_IPC) || a[0] == BANANA_IPC_NONE || (a[0] >= BANANA_IPC_SIGSEND && a[0] <= BANANA_IPC_CPUTIME);
+        else ok = 1;
+    }
+    if (ok) return 0;
+    /* (-13, EACCES, where a call says why; -1 is some other error there) */
+    *no = slot == API_SLOT(vm_map) || slot == API_SLOT(win_pixels) ? 0
+        : slot == API_SLOT(sock_open) || slot == API_SLOT(proc_exec) || slot == API_SLOT(ipc) || slot == API_SLOT(proc_cred) ? -13 : -1;
+    if (c->said < 8) {
+        c->said++;
+        klog("confine: %s (%d) may not call %s\n", p->name, p->seq, g_spec[slot].name);
+    }
+    return 1;
+}
+
+/* ... and made it, without success: an error that would tell it of a file
+ * that is none of its business (EEXIST, ENOENT, ENOTDIR) is EACCES */
+static int confine_hides(uint64_t slot, const uint64_t* a) {
+    if (slot == API_SLOT(fs_fdattr)) return (int)a[0] == -1;
+    if (slot == API_SLOT(fs_symlink)) return !fs_known((const char*)(uintptr_t)a[1]);
+    if (slot != API_SLOT(open) && slot != API_SLOT(stat) && slot != API_SLOT(readdir) && slot != API_SLOT(remove) && slot != API_SLOT(mkdir) &&
+        slot != API_SLOT(rename) && slot != API_SLOT(chdir) && slot != API_SLOT(fs_ustat) && slot != API_SLOT(fs_chmod) && slot != API_SLOT(fs_chown) &&
+        slot != API_SLOT(fs_readlink) && slot != API_SLOT(fs_utime) && slot != API_SLOT(fs_utimes) && slot != API_SLOT(fs_unlink) &&
+        slot != API_SLOT(fs_link) && slot != API_SLOT(fs_statfs) && slot != API_SLOT(proc_exec)) return 0;
+    for (int i = 0; g_spec[slot].args[i] == 's'; i++) {
+        const char* s = (const char*)(uintptr_t)a[i];
+        if (s && strncmp(s, "/dev/", 5) && strncmp(s, "/proc/", 6) && !fs_known(s)) return 1;      /* (those two said so themselves) */
+    }
+    return 0;
+}
+
 static int web_syscall_allowed(uint64_t slot) {
     switch (slot) {
     case API_SLOT(exit): case API_SLOT(malloc): case API_SLOT(free):
@@ -6750,6 +6920,7 @@ static int syscall_here(sysframe_t* r) {
     if (slot >= API_SLOTS || !g_local[slot] || !g_spec[slot].args) return 0;
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
+    if (p->cred.only && g_cf[slot] != CF_YES) return 0;  /* (confined: looked at there) */
     if (slot == API_SLOT(read) || slot == API_SLOT(write)) return pipe_here(p, r, slot == API_SLOT(write), 0, 0);
     /* send()/recv() with no flags but MSG_DONTWAIT and no address: a
      * connected TCP socket's, a pair's, as read/write (pipe_here) */
@@ -7370,12 +7541,15 @@ void app_syscall(sysframe_t* r) {
     if (!p->modern && !open) home_redirect(p, &g_spec[slot], a);
     /* the call has the app's rights: its files, its user's (fs/fs.c) */
     const fs_cred_t* oc = fs_cred_swap(&p->cred);
+    int64_t no;
     if (in < 0) r->rax = (uint64_t)(int64_t)in;
+    else if (p->cred.only && confine_denies(p, slot, a, &no)) r->rax = (uint64_t)no;
     else {
         uintptr_t w = open ? user_open() : 0;
         r->rax = fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
         if (open) user_close(w);
         if (cm.n && !call_out(p, &cm)) r->rax = (uint64_t)-14;     /* EFAULT */
+        if (p->cred.only && (int)r->rax < 0 && confine_hides(slot, a)) r->rax = (uint64_t)-13;
     }
     callmem_drop();
     fs_cred_swap(oc);
@@ -7889,6 +8063,7 @@ static int a_proc_fork(void) {
     c->vt = p->vt; c->has_term = p->has_term; c->handles_int = p->handles_int;
     c->own_task = 1;
     c->cred = p->cred;
+    confine_ref((confine_t*)c->cred.only);
     c->ruid = p->ruid; c->suid = p->suid; c->rgid = p->rgid; c->sgid = p->sgid;
     c->umask = p->umask;
     c->lim_set = p->lim_set;
@@ -8182,7 +8357,7 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
         if (fi < 0) { rc = fs_find_dir(file) >= 0 ? -13 : -2; break; }       /* EACCES, ENOENT */
         /* chmod +x - but not asked of a program with the SDK's older library:
          * that gives the files it makes no such right, whatever is asked */
-        if (p->abi && !fs_access_entry(0, fi, 1)) { rc = -13; break; }
+        if ((p->abi || p->cred.only) && !fs_access_entry(0, fi, 1)) { rc = -13; break; }
         char c[320], line[256];                         /* (its first line: not the whole file) */
         int got = fs_read(fi, 0, c, sizeof(c));
         if (got < 0) { rc = -5; break; }
@@ -8343,7 +8518,7 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
 static int a_proc_ids(int pid, int* out) {
     app_proc_t* p = cur();
     app_proc_t* t = pid ? proc_by_pid(pid) : p;
-    if (!t) return -3;                                  /* ESRCH */
+    if (!t || !confine_sees(p, t)) return -3;           /* ESRCH */
     out[0] = t->seq; out[1] = t->ppid; out[2] = t->pgid; out[3] = t->sid;
     return 0;
 }
@@ -8388,7 +8563,7 @@ static int a_proc_kill(int pid, int sig) {
         app_proc_t* t = &g_procs[i];
         if (!t->used || t->zombie || t->pid < 0) continue;
         if (!(pid > 0 ? t->seq == pid : pid == 0 ? t->pgid == p->pgid : pid == -1 ? t->seq != 1 : t->pgid == -pid)) continue;
-        if (!may_signal(p, t) && !(sig == 18 && t->sid == p->sid)) {     /* (SIGCONT: to all of its session) */
+        if (!confine_sees(p, t) || (!may_signal(p, t) && !(sig == 18 && t->sid == p->sid))) {     /* (SIGCONT: to all of its session) */
             others = 1;
             continue;
         }
@@ -9237,7 +9412,7 @@ static long sig_send_call(app_proc_t* p, banana_ipc_t* q) {
     if (sig < 0 || sig > 64 || thread < -1 || thread > APP_THREADS) return -22;
     app_proc_t* t = proc_by_pid(pid);
     if (!t) return -3;
-    if (t != p && !may_signal(p, t)) return -1;
+    if (t != p && (!may_signal(p, t) || !confine_sees(p, t))) return -1;
     if (t != p && (code >= 0 || code == SIGQ_TKILL || thread != -1)) return -1;      /* (what only the system says of others) */
     if (thread > 0 && (!p->threads[thread - 1].used || p->threads[thread - 1].done)) return -3;
     sigq_info_t i = { sig, code, p->seq, p->ruid, 0, (uint64_t)q->a[2] };
@@ -9523,6 +9698,7 @@ static void api_init(void) {
     g_api.poll = G(a_poll);
     g_api.poll_word = G(a_poll_word);
     g_api.ipc = G(a_ipc);
+    g_api.confine = G(a_confine);
     g_api.resolve = G(a_resolve);
     g_api.sig_entry = G(a_sig_entry);
     g_api.sig_action = G(a_sig_action);
@@ -9931,6 +10107,9 @@ static void teardown(app_proc_t* p) {
     p->fork_frame = NULL;
     kfree(p->once);
     p->once = NULL;
+    confine_t* only = (confine_t*)p->cred.only;
+    p->cred.only = NULL;
+    confine_put(only);
     sigq_forget(p->seq, 0);
     sv_sweep();                             /* (shared memory that was removed: with its last user) */
 #endif
@@ -10854,7 +11033,9 @@ static void env_for_session(void) {
 
 /* a process's ids: all of uid's (a login, the system starting it, su) */
 static void creds_become(app_proc_t* p, uint32_t uid) {
+    const confine_t* only = p->cred.only;                /* (that stays, whoever it is) */
     users_make_cred(uid, &p->cred);
+    p->cred.only = only;
     p->ruid = p->suid = uid;
     p->rgid = p->sgid = p->cred.gid;
 }
@@ -10863,6 +11044,7 @@ static void creds_become(app_proc_t* p, uint32_t uid) {
 static void creds_inherit(app_proc_t* p, const app_proc_t* parent) {
     if (parent) {
         p->cred = parent->cred;
+        confine_ref((confine_t*)p->cred.only);
         p->ruid = parent->ruid; p->suid = parent->suid;
         p->rgid = parent->rgid; p->sgid = parent->sgid;
     } else creds_become(p, session_uid());
@@ -11416,7 +11598,7 @@ int app_uid(int id) {
 
 /* the rights app id's file calls have (a browser tab's files: web/browser.c); 0, -1 */
 int app_fs_cred(int id, fs_cred_t* out) {
-    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie) return -1;
+    if (id < 0 || id >= APP_MAX || !g_procs[id].used || g_procs[id].zombie || g_procs[id].cred.only) return -1;
     *out = g_procs[id].cred;
     return 0;
 }

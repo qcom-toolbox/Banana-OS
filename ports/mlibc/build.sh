@@ -111,7 +111,7 @@ cp "$D"/extra/*.h "$SRC/sysdeps/banana/include/"
     echo "#endif"
     echo "#endif"
 } > "$SRC/sysdeps/banana/include/sys/syscall.h"
-for x in aio crypt glibc iconv ipc libintl linuxcall ndbm syscall uchar16 xsi; do
+for x in aio confine crypt glibc iconv ipc libintl linuxcall ndbm syscall uchar16 xsi; do
     cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
 done
 

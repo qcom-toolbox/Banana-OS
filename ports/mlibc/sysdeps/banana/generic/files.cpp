@@ -305,6 +305,8 @@ int Sysdeps<Dup>::operator()(int fd, int flags, int *newfd) {
 	int r = __banana->fd_dup(fd, 0, (flags & O_CLOEXEC) ? BANANA_DUP_CLOEXEC : 0);
 	if (r < 0)
 		return err(r, EBADF);
+	if (__banana_ufd_same)
+		__banana_ufd_same(fd, r);
 	*newfd = r;
 	return 0;
 }
@@ -323,6 +325,8 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 		int r = __banana->fd_dup(fd, (int)arg, request == F_DUPFD_CLOEXEC ? BANANA_DUP_CLOEXEC : 0);
 		if (r < 0)
 			return err(r, EBADF);
+		if (__banana_ufd_same)
+			__banana_ufd_same(fd, r);
 		*result = r;
 		return 0;
 	}
@@ -658,7 +662,7 @@ int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
 	int r = __banana->fs_fdattr(fd, 1, mode & 07777, 0);
 	if (r < 0 && __banana_sock_chmod(fd, mode) == 0)
 		return 0;
-	return r < 0 ? err(r, EBADF) : 0;
+	return r < 0 ? err(r, EPERM) : 0;     // (EBADF comes as itself)
 }
 
 int Sysdeps<Fchmodat>::operator()(int fd, const char *pathname, mode_t mode, int flags) {
@@ -675,7 +679,7 @@ int Sysdeps<Fchmodat>::operator()(int fd, const char *pathname, mode_t mode, int
 int Sysdeps<Fchownat>::operator()(int dirfd, const char *pathname, uid_t owner, gid_t group, int flags) {
 	if ((flags & AT_EMPTY_PATH) && (!pathname || !pathname[0])) {
 		int r = __banana->fs_fdattr(dirfd, 2, (int)owner, (int)group);
-		return r < 0 ? err(r, EBADF) : 0;
+		return r < 0 ? err(r, EPERM) : 0;
 	}
 	banana::Path p{dirfd, pathname};
 	if (p.e)

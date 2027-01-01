@@ -164,6 +164,7 @@ int app_aslr(void);
 #ifdef __x86_64__
 /* the calling process: its user, and a number no other one ever has */
 uint32_t app_caller_uid(void);
+int app_keeps(uint32_t what);      /* may the calling program still do this (BANANA_KEEP_*; kernel/confined.h)? */
 int app_caller_seq(void);
 /* a line of the system's shell, run with the calling process's rights: its status, what it wrote in out */
 int app_kcmd_text(const char* line, char* out, uint32_t cap);

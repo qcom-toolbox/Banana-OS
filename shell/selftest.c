@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kunix.h"
+#include "confined.h"
 #include "selftest.h"
 #include "../kernel/kfile.h"
 #include "../kernel/kshm.h"
@@ -1393,6 +1394,7 @@ int selftest_cmd(int argc, char** argv) {
         section("kernel pipes and socket pairs");kfile_tests(report);
 #ifdef __x86_64__
         section("named sockets");kunix_tests(report);
+        section("confined programs");report("confined programs: paths, levels, what is refused", confine_selftest() == 0, NULL);
 #endif
 #ifdef __x86_64__
         section("memory files");kshm_tests(report);
@@ -1470,6 +1472,7 @@ int selftest_cmd(int argc, char** argv) {
             kfile_tests(report);
 #ifdef __x86_64__
             kunix_tests(report);
+            report("confined programs: paths, levels, what is refused", confine_selftest() == 0, NULL);
             kshm_tests(report);
 #endif
             pty_tests(report);

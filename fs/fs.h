@@ -399,6 +399,7 @@ typedef struct {
     uint32_t uid, gid;
     int      ngroups;
     uint32_t groups[FS_CRED_GROUPS];
+    const struct confine* only;    /* and no more than these paths (kernel/confined.h); NULL: all */
 } fs_cred_t;
 const fs_cred_t* fs_cred_swap(const fs_cred_t* c);
 const fs_cred_t* fs_cred_current(void);
@@ -417,6 +418,7 @@ int  fs_stat(const char* path, int follow, fs_stat_t* st);
 /* on another core (kernel/app.c): fs_stat with the caller's right to see it,
  * and a folder's entry - 0 when it must be done on the boot core instead */
 int fs_stat_now(const char* path, int follow, fs_stat_t* st);   /* (1 found, 2 not there, 3 not there: a file on the way, 4: links in circles, 0 ask the boot core) */
+int fs_known(const char* path);                    /* may the caller know whether there is something at path (kernel/confined.h)? */
 int fs_through_file(const char* path);             /* (why nothing can be at path: -20 a file on the way, -40 links in circles, 0) */
 int fs_readdir_now(const char* path, int index, char* name, int cap, int* is_dir, uint64_t* size);
 int fs_fdstat_now(int idx, fs_stat_t* st);

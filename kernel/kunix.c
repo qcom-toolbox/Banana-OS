@@ -6,6 +6,8 @@
 #include "kstring.h"
 #include "spinlock.h"
 #include "fs.h"
+#include "app.h"
+#include "../sdk/include/banana_api.h"
 #include "serial.h"
 #include "timer.h"
 
@@ -134,7 +136,7 @@ static int address(const void* sa, int len, char path[KUNIX_PATH + 1]) {
     if (n <= 0 || n > KUNIX_PATH) return -E_INVAL;
     memcpy(path, a + 2, (size_t)n);
     path[n] = '\0';
-    if (!path[0]) return n;                          /* (abstract: every byte counts) */
+    if (!path[0]) return app_keeps(BANANA_KEEP_IPC) ? n : -E_PERM;      /* (abstract: every byte counts) */
     return (int)strlen(path) + 1;
 }
 

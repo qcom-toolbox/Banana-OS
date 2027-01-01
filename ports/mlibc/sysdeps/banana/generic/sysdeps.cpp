@@ -15,6 +15,7 @@
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,7 +170,16 @@ void Sysdeps<LibcPanic>::operator()() {
 	}
 	log_on = 1;
 	sysdep<LibcLog>("mlibc: panic");
-	__banana->exit(127);
+	// Ends as abort() does, so that whoever waits for it knows - but by the
+	// system's default, not the program's own handler: its memory may be
+	// anybody's by now (__stack_chk_fail)
+	if (BANANA_HAS(__banana, sig_action)) {
+		unsigned long long set = 1ull << (SIGABRT - 1), old;
+		__banana->sig_action(SIGABRT, BANANA_SIG_DEFAULT, 0);
+		__banana->sig_mask(SIG_UNBLOCK, &set, &old);
+		__banana->proc_kill(__banana->app_id(), SIGABRT);
+	}
+	__banana->exit(128 + SIGABRT);
 	__builtin_trap();
 }
 
@@ -756,6 +766,8 @@ int Sysdeps<Dup2>::operator()(int fd, int flags, int newfd) {
 	if (fd != newfd && __banana_ufd_gone)
 		__banana_ufd_gone(newfd);
 	int r = __banana->fd_dup(fd, newfd, BANANA_DUP_TO | ((flags & O_CLOEXEC) ? BANANA_DUP_CLOEXEC : 0));
+	if (r >= 0 && __banana_ufd_same)
+		__banana_ufd_same(fd, newfd);
 	return r < 0 ? -r : 0;
 }
 

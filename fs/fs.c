@@ -2,6 +2,7 @@
 #include "smp.h"
 #include "hostname.h"
 #include "fs.h"
+#include "confined.h"
 #include "rtc.h"
 #include "tz.h"
 #include "terminal.h"
@@ -650,6 +651,20 @@ static int allowed(const fs_cred_t* c, uint32_t mode, uint32_t uid, uint32_t gid
 
 int fs_cred_may(const fs_cred_t* c, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t want) { return allowed(c, mode, uid, gid, want); }
 
+/* does entry idx lie where the caller may still go (kernel/confined.h)? A folder
+ * is searched by who may read it. want as fs_access_entry's */
+static int within(const fs_cred_t* c, int is_dir, int idx, uint32_t want) {
+    if (!c || !c->only) return 1;
+    char at[FS_PATH_LEN];
+    if (is_dir) {
+        dir_abs_path(idx, at, sizeof(at));
+        if (want & 1u) want = (want & ~1u) | 4u;
+    } else fs_file_path(idx, at, sizeof(at));
+    if (at[0] && confine_path(c->only, at, want)) return 1;
+    g_perm_err = 1;
+    return 0;
+}
+
 /* every folder from d up to / searchable */
 static int searchable(const fs_cred_t* c, int d) {
     for (int n = 0; d >= 0 && n < FS_MAX_DIRS; n++) {
@@ -669,8 +684,8 @@ static int read_only(int mnt) {
 }
 
 static int dir_writable(int d) {
-    if (read_only(D(d).mnt)) return 0;
     const fs_cred_t* c = cred();
+    if (!within(c, 1, d, 2) || read_only(D(d).mnt)) return 0;
     if (c && D(d).mnt && searchable(c, d)) return 1;        /* (a FAT / exFAT stick: no owners - the user's) */
     if (!c ? (dmode(d) & 0200u) != 0 : (searchable(c, d) && allowed(c, dmode(d), D(d).uid, D(d).gid, 3))) return 1;
     g_perm_err = 1;
@@ -679,8 +694,8 @@ static int dir_writable(int d) {
 
 static int file_writable(int i) {
     if ((F(i).mode & FS_S_IFMT) == FS_S_IFIFO) return 0;    /* (nothing is ever in a named pipe's file) */
-    if (read_only(F(i).mnt)) return 0;
     const fs_cred_t* c = cred();
+    if (!within(c, 0, i, 2) || read_only(F(i).mnt)) return 0;
     if (c && F(i).mnt && searchable(c, F(i).parent_dir)) return 1;
     if (!c ? (fmode(i) & 0200u) != 0 : (searchable(c, F(i).parent_dir) && allowed(c, fmode(i), F(i).uid, F(i).gid, 2))) return 1;
     g_perm_err = 1;
@@ -715,6 +730,7 @@ static int may_follow(int i) {
 static int may_link(int i) {
     const fs_cred_t* c = cred();
     uint32_t m = fmode(i);
+    if (!within(c, 0, i, 6)) return 0;                   /* (a second name in a folder it may write would give it more) */
     if (!c || c->uid == 0 || c->uid == F(i).uid) return 1;
     return ((m & FS_S_IFMT) == FS_S_IFREG || !(m & FS_S_IFMT)) && !(m & 04000u) && (m & 02010u) != 02010u && allowed(c, m, F(i).uid, F(i).gid, 6);
 }
@@ -723,12 +739,12 @@ int fs_access_entry(int is_dir, int idx, uint32_t want) {
     const fs_cred_t* c = cred();
     if (!c) return 1;
     if (is_dir) {
-        if (idx < 0 || idx >= g_dslots || !D(idx).used) return 0;
+        if (idx < 0 || idx >= g_dslots || !D(idx).used || !within(c, 1, idx, want)) return 0;
         int parent = idx ? D(idx).parent_dir : -1;
         if ((parent >= 0 && !searchable(c, parent)) || (!D(idx).mnt && !allowed(c, dmode(idx), D(idx).uid, D(idx).gid, want))) { g_perm_err = 1; return 0; }
         return !(want & 2u) || !read_only(D(idx).mnt);
     }
-    if (idx < 0 || idx >= g_fslots || !F(idx).used) return 0;
+    if (idx < 0 || idx >= g_fslots || !F(idx).used || !within(c, 0, idx, want)) return 0;
     if (!searchable(c, F(idx).parent_dir) || (!F(idx).mnt && !allowed(c, fmode(idx), F(idx).uid, F(idx).gid, want))) { g_perm_err = 1; return 0; }
     return !(want & 2u) || !read_only(F(idx).mnt);
 }
@@ -3066,6 +3082,7 @@ int fs_stat(const char* path, int follow, fs_stat_t* st) {
  * any; but not give it away, nor to a group it is not in */
 static int may_setattr(int is_dir, int idx, uint32_t* perms, uint32_t uid, uint32_t gid) {
     const fs_cred_t* c = cred();
+    if (!within(c, is_dir, idx, 2)) return 0;
     if (!c || c->uid == 0) return 1;
     uint32_t owner = is_dir ? D(idx).uid : F(idx).uid, group = is_dir ? D(idx).gid : F(idx).gid;
     if (owner != c->uid || (uid != ~0u && uid != owner) || (gid != ~0u && gid != group && !in_groups(c, gid))) { g_perm_err = 1; return 0; }
@@ -3077,6 +3094,7 @@ static int may_setattr(int is_dir, int idx, uint32_t* perms, uint32_t uid, uint3
  * link's own: its owner (everybody may "write" a link: lrwxrwxrwx) */
 static int may_settime(int is_dir, int idx, int to_now) {
     const fs_cred_t* c = cred();
+    if (!within(c, is_dir, idx, 2)) return 0;
     uint32_t uid = is_dir ? D(idx).uid : F(idx).uid, mnt = is_dir ? D(idx).mnt : F(idx).mnt;
     if (!c || c->uid == 0 || uid == c->uid || (mnt && mnt != NOWHERE)) return 1;      /* (a FAT / exFAT stick: no owners - the user's) */
     if ((is_dir || !is_link(idx)) && to_now && allowed(c, is_dir ? dmode(idx) : fmode(idx), uid, is_dir ? D(idx).gid : F(idx).gid, 2)) return 1;
@@ -3469,6 +3487,29 @@ void fs_delete_sys(const char* path) {
 /* why nothing can be at path: -20 (ENOTDIR), a part of it before a slash is a
  * file; -40 (ELOOP), links on the way go round in circles; -13 (EACCES), the
  * caller may not look into a folder on the way, or follow a link; 0, none of these */
+int fs_known(const char* path) {
+    const fs_cred_t* c = cred();
+    if (!c || !c->only) return 1;
+    char p[FS_PATH_LEN], leaf[FS_NAME_LEN], at[FS_PATH_LEN];
+    expand_tilde(path, p, sizeof(p));
+    int idx, k = lookup(p, 0, &idx);
+    if (k >= 0) return within(c, k, idx, 0);
+    for (;;) {                                          /* (not there: would it lie where it may go? The first part that is missing) */
+        int parent = resolve_parent_leaf(p, leaf, sizeof(leaf));
+        if (parent >= 0) {
+            dir_abs_path(parent, at, sizeof(at));
+            if (leaf[0]) join_path(at, leaf, at, sizeof(at));
+            return confine_path(c->only, at, 0);
+        }
+        int n = (int)k_strlen(p);
+        while (n && p[n - 1] == '/') n--;
+        while (n && p[n - 1] != '/') n--;
+        while (n && p[n - 1] == '/') n--;
+        if (!n) return 0;
+        p[n] = 0;
+    }
+}
+
 int fs_through_file(const char* path) {
     char t[FS_PATH_LEN], p[FS_PATH_LEN], leaf[FS_NAME_LEN];
     k_strcpy(t, path, (int)sizeof(t));

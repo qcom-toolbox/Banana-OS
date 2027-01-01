@@ -9,6 +9,7 @@
  * The service only starts processes: one for each app with requests, without
  * rights, whose descriptor 0 is that app's /dev/fetch/K. What a server sends
  * is read there; the process ends when its app does, or is idle for a while. */
+#include <confine.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -276,6 +277,9 @@ static int client(void) {
     signal(SIGPIPE, SIG_IGN);
     if (geteuid() == 0) { fprintf(stderr, "fetchd: a client's process is not root's\n"); return 1; }
     tls_own_roots();
+    /* what servers answer is read from here on, with the network and no file but the settings */
+    static const char* const READS[] = { "r/etc", NULL };
+    if (confine(CONFINE_NET, READS) != 0 && errno != ENOSYS) return 1;
     for (;;) {
         struct pollfd p = { 0, POLLIN, 0 };
         int r = poll(&p, 1, IDLE_MS);

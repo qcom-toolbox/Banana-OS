@@ -37,6 +37,7 @@ libc_sources += files(
 	'generic/ufd.cpp',
 	# (build.sh: from extra/)
 	'generic/extra_aio.c',
+	'generic/extra_confine.c',
 	'generic/extra_crypt.c',
 	'generic/extra_glibc.c',
 	'generic/extra_iconv.c',

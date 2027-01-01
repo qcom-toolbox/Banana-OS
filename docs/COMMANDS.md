@@ -51,6 +51,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `at <time>`, `batch`, `atq`, `atrm <job>` | Commands to run once: `at 17:30 tomorrow`, `at now + 2 hours`, then the commands and Ctrl+D; `batch`: when the computer is not busy; the list of them, and how to cancel one (64-bit) |
 | `mail`, `mail -s <subject> <user>` | Read the messages of your tasks and of this computer's other users, or write to one of them (64-bit) |
 | `compress`, `uncompress` | The `.Z` files of old Unix systems (64-bit; `tar xf` and `gunzip` read them too) |
+| `confine [-r <path>] [-w <path>] [-k net] <command>` | Run a program that may read only the system's files and the paths you name: no other file of yours, no network, no windows unless you say so. `confine -h` lists the rest (64-bit; [more](SECURITY.md)) |
 | `time <command>` | How long a command took, and how much processor time. In a script without a shell: `env time` (64-bit) |
 | `uuencode`, `uudecode` | A file as text, and back (`-m`: Base64; 64-bit) |
 | `locale`, `gencat` | The language settings in use; make a message catalogue for `catgets` (64-bit) |

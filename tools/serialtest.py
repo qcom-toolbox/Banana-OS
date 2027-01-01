@@ -62,6 +62,11 @@ def command_failure(output, expected_worker_fault=False):
     # ipctest lets a child die of SIGBUS: once, when it says all passed
     if re.search(r"ipctest: \d+ passed, 0 failed", output):
         output = re.sub(r"app crashed: ipctest: bus error \(past the end of a file it has mapped\) at address [^\n]+", "", output, count=1)
+    # `same shut` lets children write where nothing may be written, run data and
+    # smash their stack: five end, when what it printed was right
+    if re.search(r"^(same-shut|shut-dyn-ok)$", output, re.M):
+        output = re.sub(r"app crashed: same(-dyn)?: (ended by signal 6|segmentation fault \(bad memory access\) at address [^\n]+"
+                        r"|ran data as code \(no-execute: not a code page\) at address [^\n]+)", "", output, count=5)
     # Successful signal tests name the fault they intentionally recovered
     # from. Actual crash messages and failing checks must still fail the run.
     diagnostics = "\n".join(l for l in output.splitlines() if not re.match(r"\s*ok\s", l))

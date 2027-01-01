@@ -831,6 +831,11 @@ static const page_t PAGES[] = {
     { "mesg", "users", "mesg [y | n]", "whether others may write to this terminal", NULL, NULL, "mesg y", "write, talk" },
     { "newgrp", "users", "newgrp [group]", "a shell with another of your groups", "New files belong to that group. exit goes back.", NULL, NULL, "sg, id" },
     { "sg", "users", "sg <group> -c <command>", "one command with another of your groups", NULL, NULL, NULL, "newgrp" },
+    { "confine", "system", "confine [-k what,...] [-r path] [-x path] [-w path] <command>", "run a program with fewer rights",
+      "It may read the system's files and use this terminal, and nothing else of yours: no other file, no network, no window. "
+      "-r lets it read a path, -w change it, -x run programs there; -k keeps net, udp, window, clipboard, audio, mic, camera, gpu or ipc. "
+      "It cannot get more afterwards, nor can what it starts.", NULL,
+      "confine -r notes.zip -w out unzip -d out notes.zip\nconfine -k net curl https://example.org\nconfine sh", "doas, ps" },
     { "ctags", "text", "ctags [-a] [-x] [-f file] <file>...", "where each function is, for vi and vim", "Writes ./tags; then Ctrl+] in vim goes to what is under the cursor. "
       "C, C++, Python, shell, Go, Rust, Fortran.", NULL, "ctags *.c", "vi, vim, cxref" },
     { "cxref", "text", "cxref [-c] [-s] [-o file] [-w columns] [-D name[=value]] [-U name] <file>...", "where each name of a C program is used",

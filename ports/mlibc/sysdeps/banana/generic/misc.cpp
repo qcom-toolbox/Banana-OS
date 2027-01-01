@@ -347,8 +347,11 @@ int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t 
 		m &= ~(1ull << (SIGCANCEL - 1));
 		int r = BCAN(poll_mask)(fds, (int)count, ms, &m);
 		e = r < 0 ? err(r, EINVAL) : 0;
-		if (!e)
+		if (!e) {
 			*num_events = r;
+			if (__banana_ufd_polled)
+				__banana_ufd_polled(fds, count);
+		}
 	} else {
 		bool came = BANANA_HAS(__banana, sig_pending) && (__banana->sig_pending() & ~m);
 		sysdep<Sigprocmask>(SIG_SETMASK, mask, nullptr);    // (its handler runs here)

@@ -268,6 +268,10 @@ Risk: medium (memory sharing, `fork` of a dynamically linked program,
 TLS of shared libraries). Test: posixtest's `dlopen` section, a program
 linked against `libc.so`, `fork` + `exec` of one, Ladybird's start time.
 
+Call 189, `confine`, lets a program give up the rights it does not need: the
+paths it keeps, and bits for the network, windows and the rest
+(`<confine.h>`; [SECURITY.md](SECURITY.md)). `test/conftest.c` checks it.
+
 ## Step 4: one C library (done, 64-bit)
 
 Ports moved to mlibc one by one (`docs/LIBC.md`), then the system's own

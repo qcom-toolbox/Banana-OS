@@ -10,7 +10,8 @@
 // out of the wait while it stays ready, and reported again once it went
 // away, once one of ours changed, or once a read, write or accept on a system
 // descriptor found nothing to do, or less than it asked for (as programs that
-// use EPOLLET take that for "wait now"; __banana_ufd_rearm).
+// use EPOLLET take that for "wait now"; __banana_ufd_rearm) - on that one or a
+// dup() of it - or once a poll() said so.
 #include <banana_api.h>
 #include "common.hpp"
 #include "ufd.hpp"
@@ -66,10 +67,18 @@ volatile int g_lk;                       // 0 free, 1 taken, 2 taken and waited 
 volatile int g_seq;                      // bumped on every change
 volatile int g_kick;                     // bumped then too, and when an epoll_wait must look at its set again: what all sleep on
 volatile int g_sleepers;                 // threads asleep on it, or about to
-volatile unsigned g_arm[2][UFD_BASE];    // a system fd's read [0] or write [1] found nothing to do
+volatile unsigned g_arm[2][UFD_BASE];    // a system fd's read [0] or write [1] found nothing to do (by id_of)
+volatile unsigned short g_same[UFD_BASE]; // what this number is a dup() of, plus one (0: of none)
+volatile bool g_epoll;                   // the program has made an epoll set
 volatile unsigned char g_left[2][UFD_BASE]; // an epoll_wait leaves reading [0] or writing [1] of it out: kick it if it runs dry
 volatile unsigned g_gen[UFD_BASE];       // how often this number was closed (no lock: a fork's child closes too)
 constexpr uint32_t ARM_BITS[2] = {EPOLLIN | EPOLLPRI | EPOLLRDHUP | EPOLLERR | EPOLLHUP, EPOLLOUT | EPOLLERR | EPOLLHUP};
+
+// the same for every dup() of a descriptor: curl reads from one while
+// Ladybird's epoll set has another, and what one finds holds for both. (A
+// number that is used again may share one with what it was: told once more
+// than needed, never less)
+int id_of(int fd) { return g_same[fd] ? g_same[fd] - 1 : fd; }
 
 void lock() {
 	int c = __sync_val_compare_and_swap(&g_lk, 0, 1);
@@ -468,23 +477,44 @@ int __banana_ufd_dup(int fd, int from, int cloexec, int *newfd) {
 }
 
 int __banana_ufd_poll(struct pollfd *fds, nfds_t n, int timeout, int *count) {
-	return upoll(fds, n, timeout, count);
+	int e = upoll(fds, n, timeout, count);
+	if (!e)
+		__banana_ufd_polled(fds, n);
+	return e;
+}
+
+// a poll() that said "not ready" counts as a read that found nothing: the
+// program takes it for that, and waits for what comes after it
+void __banana_ufd_polled(const struct pollfd *fds, nfds_t n) {
+	if (!g_epoll)
+		return;
+	for (nfds_t i = 0; i < n; i++)
+		for (int ev : {POLLIN, POLLOUT})
+			if ((fds[i].events & ev) && !(fds[i].revents & (ev | POLLERR | POLLHUP | POLLNVAL)))
+				__banana_ufd_rearm(fds[i].fd, ev);
+}
+
+void __banana_ufd_same(int fd, int newfd) {
+	if (fd >= 0 && fd < UFD_BASE && newfd >= 0 && newfd < UFD_BASE && fd != newfd)
+		g_same[newfd] = (unsigned short)(id_of(fd) + 1);
 }
 
 void __banana_ufd_rearm(int fd, int dir) {
 	if (fd >= 0 && fd < UFD_BASE) {
-		int d = dir == POLLOUT;
-		__sync_fetch_and_add(&g_arm[d][fd], 1);
-		if (g_left[d][fd]) {
-			g_left[d][fd] = 0;
+		int d = dir == POLLOUT, id = id_of(fd);
+		__sync_fetch_and_add(&g_arm[d][id], 1);
+		if (g_left[d][id]) {
+			g_left[d][id] = 0;
 			kick();
 		}
 	}
 }
 
 void __banana_ufd_gone(int fd) {
-	if (fd >= 0 && fd < UFD_BASE)
+	if (fd >= 0 && fd < UFD_BASE) {
 		__atomic_fetch_add(&g_gen[fd], 1, __ATOMIC_RELAXED);
+		g_same[fd] = 0;
+	}
 }
 
 int __banana_ufd_any(const struct pollfd *fds, nfds_t n) {
@@ -640,6 +670,7 @@ int Sysdeps<EpollCreate>::operator()(int flags, int *fd) {
 	if (flags & ~EPOLL_CLOEXEC)
 		return EINVAL;
 	Obj *o;
+	g_epoll = true;
 	return make(U_EPOLL, false, flags & EPOLL_CLOEXEC, &o, fd);
 }
 
@@ -746,11 +777,11 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 			}
 			if (x.fd < 0 || x.fd >= UFD_BASE)
 				continue;
-			for (int d = 0; d < 2; d++) {
+			for (int d = 0, id = id_of(x.fd); d < 2; d++) {
 				if (x.seen & ARM_BITS[d])
-					g_left[d][x.fd] = 1;
+					g_left[d][id] = 1;
 				__sync_synchronize();        // (then the count: a read that runs dry now is seen here, or kicks)
-				unsigned arm = g_arm[d][x.fd];
+				unsigned arm = g_arm[d][id];
 				if (arm != x.arm[d])
 					x.seen &= ~ARM_BITS[d];
 				x.arm[d] = arm;

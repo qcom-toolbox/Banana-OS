@@ -27,7 +27,7 @@ NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink 
               deskctl taskctl guikeys sysconf sysadm fileop notify apps settings files browser notepad installer \
               taskmgr diskmgmt.msc devmgmt.msc theme language wallpaper resolution brightness keyboardctl loadctl \
               elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst sheets writer \
-              lp lpstat cancel printers crontab at atq atrm batch mail write talk mesg newgrp sg ctags cxref iconv uuencode uudecode \
+              lp lpstat cancel printers crontab at atq atrm batch mail write talk mesg newgrp sg ctags cxref confine iconv uuencode uudecode \
               shutdown poweroff reboot halt wifi doas su \
               laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof \
               install update repair checkmedium sysinstall adb fastboot cryptotest \

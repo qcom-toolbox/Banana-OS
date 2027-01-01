@@ -136,6 +136,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
 | [Networking](docs/NETWORKING.md) | network cards, Wi-Fi, SSH and web servers, remote desktop |
 | [Hardware](docs/HARDWARE.md) | USB, storage, graphics drivers, the Driver Kit ([status per device](docs/driver-status.md)) |
 | [Apps and the SDK](docs/APPS.md) | apt and the App Store, OpenGL, OpenCL, hosting a repository ([SDK](sdk/README.md)) |
+| [Security](docs/SECURITY.md) | who may do what, programs with fewer rights (`confine`), what is missing |
 | [How it works](docs/INTERNALS.md) | the source tree, Banana Boot, 64-bit, the image and the live CD, Secure Boot, technical notes |
 | [The C library](docs/LIBC.md) | the apps C library today, and the plan to move to mlibc |
 | [A real ABI and user space](docs/ABI.md) | the plan: numbered system calls, the standard start, dynamic linking, init and the window system out of the kernel |

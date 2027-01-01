@@ -162,14 +162,23 @@ static void urf_page(FILE* f, const sheet_t* g) {
 }
 
 static FILE* drawn(const char* pdf, const options_t* o, int dpi, int gray, pid_t* pid) {
-    char res[16], pages[32], *a[16];
+    char res[16], pages[32], *a[24];
     int n = 0, p[2];
     posix_spawn_file_actions_t fa;
     snprintf(res, sizeof(res), "%d", dpi);
     if (o->from) snprintf(pages, sizeof(pages), o->to >= 99999 ? "%d-N" : "%d-%d", o->from, o->to); else strcpy(pages, "1-N");
     const char* m = mutool();
     if (!m || pipe(p)) return NULL;
-    a[n++] = (char*)"mutool"; a[n++] = (char*)"draw"; a[n++] = (char*)"-q"; a[n++] = (char*)"-F"; a[n++] = (char*)(gray ? "pgm" : "ppm");
+#ifdef __BANANA_OS__
+    /* the document is a stranger's as often as not: mutool gets this one file and nothing else */
+    static const char CONFINE[] = "/bin/confine";
+    if (!access(CONFINE, X_OK)) {
+        a[n++] = (char*)"confine"; a[n++] = (char*)"-x"; a[n++] = (char*)m; a[n++] = (char*)"-r"; a[n++] = (char*)pdf; a[n++] = (char*)m;
+        m = CONFINE;
+    }
+#endif
+    if (!n) a[n++] = (char*)"mutool";
+    a[n++] = (char*)"draw"; a[n++] = (char*)"-q"; a[n++] = (char*)"-F"; a[n++] = (char*)(gray ? "pgm" : "ppm");
     a[n++] = (char*)"-c"; a[n++] = (char*)(gray ? "gray" : "rgb"); a[n++] = (char*)"-r"; a[n++] = res; a[n++] = (char*)"-o"; a[n++] = (char*)"-"; a[n++] = (char*)pdf; a[n++] = pages; a[n] = NULL;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, p[1], 1);

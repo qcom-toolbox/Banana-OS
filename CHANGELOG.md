@@ -4,6 +4,9 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Web pages are shut in** (64-bit). In Ladybird, what reads a page - its text and scripts, pictures, sound, video - and what speaks with the servers now gives up its rights before it starts: no file of yours, no other program, no network but through the browser's own. Until now a mistake in one of them gave a hostile page everything you can do. The classic browser already worked so.
+- **`confine` runs any command with fewer rights** (64-bit): `confine -r notes.zip -w out unzip -d out notes.zip` can open no other file of yours and has no network. Programs can do it for themselves (`<confine.h>`). See [Security](docs/SECURITY.md).
+- **Downloads in Ladybird no longer stand still** (64-bit). Now and then one stopped half way for a minute or two, or for good: the browser was not told that more had arrived. Pages could wait for the same reason.
 - **A bug in a program is harder to turn into an attack** (64-bit). A program could write over its own code, and the kernel over its own: both are now closed to writing, like their constants and the tables of addresses made when a program starts. A function of the system's programs that writes past the end of an array now ends its program instead of returning to a place an attacker chose. Nothing changes for programs that make code as they run (Java, JavaScript, C#).
 - **Security: two ways for a program into memory that is not its own are closed** (64-bit).
   - Through the 3D drivers, on computers with Intel graphics, and with Radeon cards turned on by `gpu experimental on`: a program with two threads could change a request after it was checked, or close a buffer still in use, and so read or write the system's memory.

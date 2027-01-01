@@ -224,6 +224,33 @@ static void edges(void) {
 		ok = ok && n == 1 && (out[0].events & EPOLLIN) && recv(s[0], b, 5, 0) == 5 && recv(s[0], b, 5, 0) < 0 && errno == EAGAIN;
 	}
 	check("EPOLLET: 20 times, until there is no more", ok);
+	/* the set has a dup() of what is read, as Ladybird's has of curl's socket:
+	 * its downloads stood still when more came between the look and the wait */
+	int ep2 = epoll_create1(0), d = dup(s[0]);
+	struct pollfd look = { .fd = d, .events = POLLIN };
+	struct pollfd came = { .fd = s[0], .events = POLLIN };     /* (it is there before the wait begins) */
+	e.data.fd = d;
+	epoll_ctl(ep2, EPOLL_CTL_ADD, d, &e);
+	epoll_wait(ep2, out, 8, 200);
+	ok = 1;
+	for (int i = 0; i < 20; i++) {
+		write(c[0], "hello", 5);
+		poll(&came, 1, 2000);
+		n = epoll_wait(ep2, out, 8, 500);
+		ok = ok && n == 1 && (out[0].events & EPOLLIN) && recv(s[0], b, 5, 0) == 5 && recv(s[0], b, 5, 0) < 0 && errno == EAGAIN;
+	}
+	check("EPOLLET: a dup() of the socket that is read", ok);
+	ok = 1;
+	for (int i = 0; i < 20; i++) {
+		write(c[0], "hello", 5);
+		poll(&came, 1, 2000);
+		n = epoll_wait(ep2, out, 8, 500);
+		ok = ok && n == 1 && (out[0].events & EPOLLIN) && recv(s[0], b, 5, 0) == 5 && poll(&look, 1, 0) == 0;
+	}
+	check("EPOLLET: poll() says there is no more", ok);
+	close(d);
+	close(ep2);
+	epoll_wait(ep, out, 8, 50);
 	shutdown(c[0], SHUT_WR);
 	n = epoll_wait(ep, out, 8, 2000);
 	check("EPOLLET: the other side is done, told once", n == 1 && (out[0].events & EPOLLRDHUP) && read(s[0], b, sizeof(b)) == 0 && epoll_wait(ep, out, 8, 50) == 0);

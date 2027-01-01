@@ -168,7 +168,7 @@ def main():
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f'http://10.0.2.2:{port}'
-    lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/apps/ladybird/bin/ladybird') + ' --disable-sandbox'
+    lb = ('/tmp/lb/bin/ladybird' if a.ladybird else '/apps/ladybird/bin/ladybird')
     US = '${EPOCHREALTIME/./}'
     fetch = [f'curl -s -o /tmp/get.sh {url}/get.sh', f'bash /tmp/get.sh {port}'] if a.ladybird else [
         'echo "ladybird-is $(readlink /apps/ladybird)"', 'echo "ladybird-command $(command -v ladybird)"', 'pkg list | grep -ci ladybird | sed "s/^/pkg-listed /"',
@@ -250,6 +250,9 @@ def main():
         'sleep 15', "guikeys ' '",
         f's={US}; until grep -q "^win .* \\(played\\|media error\\|play refused\\)" /proc/sysload || [ $(( {US} - s )) -gt 180000000 ]; '
         f'do sleep 0.5; done; echo "media-us $(( {US} - s ))"; grep "^win .* Ladybird$" /proc/sysload | sed "s/^/media-title: /"',
+        # which of its processes gave up their rights (confine(): docs/SECURITY.md)
+        'echo "confined $(for p in /proc/[0-9]*; do read -r n < $p/comm 2>/dev/null || continue; case $n in ladybird-*) '
+        'echo $n=$(sed -n "s/^Confined:[^0-9]*//p" $p/status);; esac; done | sort -u | tr "\\n" " ")"',
         'echo SHOT-video', 'sleep 3', 'echo "media-procs $(ps -e | grep -c "ladybird-\\(audio\\|media\\|video\\)")"',
         'cat /tmp/lb.log',
         # a second start: a tab in the browser that runs. (lbs: the browser processes, without their helpers)
@@ -385,6 +388,13 @@ def main():
     ink = sum(1 for x in range(20, 220) for y in range(140, 330) if sum(pixel(history, x, y)) < 3 * 170) if history else 0
     check(f'window: about:history lists the pages visited, not "Loading history..." ({ink} dark pixels at the left)',
           num(r'history-us (\d+)') is not None and num(r'history-us (\d+)') < 120000000 and ink > 60)
+    # (comm has 15 characters; the hub and the probe keep the browser's rights: they read nothing a page sent.
+    # ladybird-image is there only while there is a picture: its =0 would show when it is)
+    confined = re.search(r'\nconfined (.*)', text)
+    confined = confined.group(1).split() if confined else []
+    check(f'each process that reads what a page sent is confined ({" ".join(confined)})',
+          all(f'ladybird-{n}=1'[:17] in confined for n in ('render', 'net', 'gpu', 'audio', 'media', 'video'))
+          and not any(c.endswith('=0') and not c.startswith(('ladybird-hub', 'ladybird-probe')) for c in confined))
     check('window: no script errors', 'Unhandled JavaScript exception' not in text)
     # tabs: the tab strip (the 28 pixels above the toolbar: from y 24 on the screen) has the two tabs' titles in it
     def strip_ink(name):

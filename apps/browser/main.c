@@ -1608,7 +1608,7 @@ int main(int argc, char** argv) {
         const char* why = ladybird_cannot_run();
         if (!why) {
             const char* lb = ladybird_path();
-            char* av[] = { (char*)lb, "--disable-sandbox", (char*)url, NULL };
+            char* av[] = { (char*)lb, (char*)url, NULL };
             execv(lb, av);
             why = N_("Ladybird did not start");
         }

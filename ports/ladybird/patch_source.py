@@ -77,8 +77,15 @@ PATCHES = [
      'if (BANANA_OS)\n'
      '    list(APPEND RUSTC_TARGET_FLAGS -Crelocation-model=pic -Ctarget-feature=+crt-static -Clink-self-contained=no)\n'
      'endif()\n'),
-    # The sandbox: Banana OS has no seccomp or Landlock; each process is an
-    # app in an address space of its own. LibSandbox takes its generic path.
+    # The sandbox: Banana OS has no seccomp or Landlock, but confine(): a
+    # process gives up what its policy does not name (sandbox/SandboxBanana.cpp,
+    # copied in, in place of the generic enter(), which does nothing)
+    ('Libraries/LibSandbox/Sandbox.cpp',
+     '#if !(defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA)) && !defined(AK_OS_MACOS) && !defined(AK_OS_WINDOWS)\nErrorOr<void> enter(Policy const&)',
+     '#if !(defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA)) && !defined(AK_OS_MACOS) && !defined(AK_OS_WINDOWS) && !defined(LADYBIRD_BANANA)\nErrorOr<void> enter(Policy const&)'),
+    ('Libraries/LibSandbox/CMakeLists.txt',
+     'ladybird_lib(LibSandbox sandbox)\n',
+     'if (BANANA_OS)\n    list(APPEND SOURCES SandboxBanana.cpp)\nendif()\nladybird_lib(LibSandbox sandbox)\n'),
     ('Libraries/LibSandbox/CMakeLists.txt',
      'if (LINUX)\n    list(APPEND SOURCES\n        FileBroker.cpp',
      'if (LINUX AND NOT BANANA_OS)\n    list(APPEND SOURCES\n        FileBroker.cpp'),
@@ -208,6 +215,7 @@ EVERYWHERE = [
 # (Banana's file, where it goes in the tree)
 FILES = [
     ('audio/PlaybackStreamBanana.cpp', 'Services/AudioServer/PlaybackStreamBanana.cpp'),
+    ('sandbox/SandboxBanana.cpp', 'Libraries/LibSandbox/SandboxBanana.cpp'),
 ]
 
 

@@ -334,6 +334,8 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 	int r = BCAN(poll)(fds, (int)count, timeout);
 	if (r < 0)
 		return err(r, EINVAL);
+	if (__banana_ufd_polled)
+		__banana_ufd_polled(fds, count);
 	*num_events = r;
 	return 0;
 }
