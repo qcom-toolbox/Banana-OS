@@ -681,7 +681,7 @@ void pty_tests(void (*report)(const char*, int, const char*)) {
     pty_who(t, &who);
     CHECK(who.uid == 7 && who.gid == 0 && who.mode == 0622);
     int c2 = 0;
-    uint32_t pn = pty_plain((const uint8_t*)"a\x1b[2J\r\xc3\xa9\n\x7f\xc2", 12, b, &c2);
+    uint32_t pn = pty_plain((const uint8_t*)"a\x1b[2J\r\xc3\xa9\n\x7f\xc2", 11, b, &c2);
     CHECK(pn == 11 && c2 == 1 && !memcmp(b, "a^[[2J\xc3\xa9\n^?", 11));
     pn = pty_plain((const uint8_t*)"\x9b" "1m\xc2\xa0", 5, b, &c2);
     CHECK(pn == 5 && c2 == 0 && !memcmp(b, "?1m\xc2\xa0", 5));
