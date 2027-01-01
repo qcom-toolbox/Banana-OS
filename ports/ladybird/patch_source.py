@@ -165,6 +165,12 @@ PATCHES = [
     ('Libraries/LibWebView/BrowserProcess.cpp',
      '#        if (defined(AK_OS_LINUX) && !defined(LADYBIRD_BANANA))\n        // NB: A crash can leave Ladybird.pid behind.',
      '#        if defined(LADYBIRD_BANANA)\n        // NB: A crash can leave Ladybird.pid behind.'),
+    # A slow or busy computer takes longer than 5 seconds to open the window a
+    # second start asks for: the page then came twice, in that window and in
+    # another browser.
+    ('Libraries/LibWebView/BrowserProcess.cpp',
+     'static constexpr auto handover_timeout = AK::Duration::from_seconds(5);',
+     'static constexpr auto handover_timeout = AK::Duration::from_seconds(20);'),
     # `ladybird page.html`: a file in this process's folder, not in the
     # running browser's
     ('Libraries/LibWebView/BrowserProcess.cpp',
