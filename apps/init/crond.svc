@@ -1,0 +1,9 @@
+# Scheduled tasks: crontab, at and batch (apps/cron).
+# always: it runs whether /etc/rc.conf names it or not (crond=no: it does not)
+always
+need /apps/cron/app-x86_64 cron
+dir /run
+dir /var/log
+fresh /var/log/crond.log 0640 root
+ready /run/crond.pid 10
+exec /apps/cron/app-x86_64 crond

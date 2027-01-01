@@ -440,7 +440,7 @@ ports/cmake/build/cmake-x86_64.bpk: ports/openssl/build/openssl-x86_64.bpk
 endif
 # Banana OS's own Unix programs (apps/<name>, apps/app.mk), 64-bit, built
 # in the same way: ps & co. (apps/procps)
-APPS64      = procps kcmd init help nettools hwinfo hwtest netconf usertools timeconf srvtools disktools soundtools pkgtools unixtools desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
+APPS64      = procps kcmd init help nettools hwinfo hwtest netconf usertools timeconf srvtools disktools soundtools pkgtools unixtools cron desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
 apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)

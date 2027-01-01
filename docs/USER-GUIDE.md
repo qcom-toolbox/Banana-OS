@@ -189,6 +189,28 @@ Banana OS has users the Unix way: `/etc/passwd`, `/etc/group`, `/etc/shadow` (ro
 - **SSH** starts once any user has a password (`passwd`) - not only banana - and logs in as that user.
 - **What it does not cover yet**: on the 32-bit kernel apps run in ring 0, so the rights are advisory there.
 
+## Scheduled tasks
+
+On the 64-bit system, `crontab -e` opens your table of tasks: a line for each, with the minute, hour, day of the month,
+month and day of the week (`*`: any), then the command.
+
+```text
+# Every day at 20:00, a copy of the documents:
+0 20 * * * rsync -a $HOME/Documents/ $HOME/Backup/
+# Every ten minutes, Monday to Friday:
+*/10 * * * 1-5 $HOME/check.sh
+# When the computer starts:
+@reboot $HOME/start.sh
+```
+
+For something to do once, `at` takes the time, then the commands, then Ctrl+D: `at 17:30`, `at noon fri`,
+`at now + 2 hours`. `atq` lists what waits and `atrm 3` cancels job 3.
+
+Tasks run as you, also when you are not logged in, as long as the computer is on. What one prints is in `mail`; a line
+`MAILTO=""` at the top of the table drops it. The system's own tasks go in `/etc/crontab` and `/etc/cron.d`, with a
+user's name before the command; `/etc/cron.allow` and `/etc/cron.deny` (or `at.`) say who may have any. `crond` runs them
+all: its log is `/var/log/crond.log`, and `crond=no` in `/etc/rc.conf` turns it off.
+
 ## Installing to a Hard Disk (`install` / `sync`)
 
 By default Banana OS boots from the CD/ISO every time and its filesystem is in-memory only, reset on every reboot. `install` does a real install onto a **dedicated IDE, SATA or NVMe disk** of the computer or the VM, which it erases (never the boot CD - optical drives are detected and skipped; `disks` shows what was found):

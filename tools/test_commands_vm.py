@@ -178,7 +178,7 @@ CHECKS = [                                      # (command, text its output must
     ('sshd status', 'at boot: disabled (`sshd enable`)'),
     ('sshd nonsense; echo rc-$?', 'rc-2'),
     ('sshd start 99999; echo rc-$?', 'bad port number'),
-    ("doas su bob -c 'sshd start; httpd enable; autologin on' > /dev/null 2>&1; service | grep -v 'dhcpc\\|repod\\|fetchd\\|webhost' | grep -c ' up '; cat /etc/rc.conf; echo", '0'),
+    ("doas su bob -c 'sshd start; httpd enable; autologin on' > /dev/null 2>&1; service | grep -v 'crond\\|dhcpc\\|repod\\|fetchd\\|webhost' | grep -c ' up '; cat /etc/rc.conf; echo", '0'),
     ('sshd enable 2222', 'sshd: running on port 2222'),
     ('sshd', 'host key: ED25519 SHA256:'),
     ('grep sshd /etc/rc.conf | tr "\\n" " "', 'sshd=yes sshd_port=2222'),
@@ -281,6 +281,12 @@ CHECKS = [                                      # (command, text its output must
     ('(cd /tmp; head -c 5000 /bin/bash > uu.a; for m in "" -m; do uuencode $m uu.a uu.b | uudecode && cmp uu.a uu.b && echo "same$m"; done; rm uu.a uu.b) | tr "\\n" "+"', 'same+same-m+'),
     ('(q=$(ipcmk -Q | grep -o "[0-9]*$"); ipcs -q | grep -c " $q "; ipcrm -q $q; ipcs -q | grep -c " $q ") | tr "\\n" "+"', '1+0+'),
     ('(m=$(ipcmk -M 8192 | grep -o "[0-9]*$"); ipcs -m | grep " $m " | grep -o 8192; ipcrm -m $m; s=$(ipcmk -S 3 | grep -o "[0-9]*$"); ipcs -s -i $s | grep nsems; ipcrm -s $s; ipcrm -s $s 2>&1 | wc -l) | tr "\\n" "+"', '8192+nsems = 3+1+'),
+    # apps/cron: a job of at's now and one for later; a crontab's line at its minute, with its input; mail between users
+    (r"""(cd /tmp; echo 'echo at-$((6*7)); pwd' | at now 2> /dev/null; echo true | at now + 2 hours 2> /dev/null; sleep 3; mail -H | grep -c 'at job'; grep -A1 ^at- /var/mail/$(id -un); atq | wc -l; atrm $(atq | cut -f1); atq | wc -l) | tr "\n" "+" """.strip(), '1+at-42+/tmp+1+0+'),
+    (r"""(printf '# mine\nW=a\\%%b\n* * * * * cat - /etc/hostname > /tmp/cr.o; echo $W >> /tmp/cr.o%%one%%two\n' | crontab -; doas date -s "$(date '+%F %H:%M'):57" > /dev/null 2>&1; for i in $(seq 30); do grep -q a /tmp/cr.o 2> /dev/null && break; sleep 1; done; sleep 1; head -n 2 /tmp/cr.o; crontab -l | grep -c mine; crontab -r; crontab -l 2>&1 | sed "s/ for.*//"; rm -f /tmp/cr.o) | tr "\n" "+" """.strip(), 'one+two+1+crontab: no crontab+'),
+    (r"""(echo 'From here' | mail -s 'su bj' $(id -un); mail -H | grep -c 'su bj'; mail -H | grep 'su bj' | cut -c3-5 > /tmp/mn; printf "$(cat /tmp/mn)\nd\nq\n" | mail | grep '^>From'; mail -H | grep -c 'su bj'; rm /tmp/mn; echo x | mail nosuch; printf '61 * * * * x\n' | crontab -; echo | at 25:00; cat /var/log/crond.log) 2>&1 | tr "\n" "+" """.strip(), '1+>From here+0+mail: there is no user nosuch+crontab: line 1: bad minute+at: I do not understand that time: 25:00+cat: /var/log/crond.log: Permission denied+'),
+    # apps/unixtools: compress (gzip and tar read what it makes), the line printer's first column, time without a shell
+    (r"""(cd /tmp; seq 9000 > cw; for b in 9 12 16; do compress -c -b $b cw | gzip -dc | cmp - cw && echo $b; done; compress cw && ls cw*; uncompress cw.Z && wc -l < cw; printf ' a\n+b\n0c\n' | asa | od -An -c | tr -d ' '; env time -p sleep 0.3 2>&1 | sed -n 's/\.[0-9]*$//p'; rm cw) | tr "\n" "+" """.strip(), r'9+12+16+cw.Z+9000+a\rb\n\nc\n+real 0+user 0+sys 0+'),
     # the other compressors, and tar with them; make, rsync, tmux, jq and the rest of the everyday programs
     ('cd /tmp; seq 5000 > cz; for c in xz bzip2 zstd; do $c -q -k cz; done; xzcat cz.xz | cmp - cz && bzcat cz.bz2 | cmp - cz && zstdcat cz.zst | cmp - cz && echo "same3 $(xzgrep -c 77 cz.xz)"; rm cz*', 'same3 95'),
     ('(cd /tmp; mkdir -p tz/d; echo hi > tz/d/f; for e in xz bz2 zst; do tar caf t.tar.$e tz && file -b t.tar.$e | cut -d" " -f1; rm -r tz; tar xf t.tar.$e; cat tz/d/f; done; rm -r tz t.tar.*) | tr "\\n" "+"', 'XZ+hi+bzip2+hi+Zstandard+hi+'),

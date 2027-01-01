@@ -47,6 +47,11 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `ed <file>` | The line editor, for scripts too (64-bit) |
 | `pax`, `cpio` | POSIX's archiver: `pax -wf <archive> <files...>` makes one, `pax -rf <archive>` takes it apart, `pax -rw <files...> <folder>` copies; `cpio` for its older archives (64-bit) |
 | `iconv -f <from> -t <to> <file>` | A text from one character set to another; `iconv -l` lists them (64-bit) |
+| `crontab [-e\|-l\|-r]` | Your table of tasks to run at set times: `crontab -e` edits it, `30 7 * * 1-5 <command>` runs one at 7:30, Monday to Friday. What they print arrives in `mail` (64-bit; [more](USER-GUIDE.md#scheduled-tasks)) |
+| `at <time>`, `batch`, `atq`, `atrm <job>` | Commands to run once: `at 17:30 tomorrow`, `at now + 2 hours`, then the commands and Ctrl+D; `batch`: when the computer is not busy; the list of them, and how to cancel one (64-bit) |
+| `mail`, `mail -s <subject> <user>` | Read the messages of your tasks and of this computer's other users, or write to one of them (64-bit) |
+| `compress`, `uncompress` | The `.Z` files of old Unix systems (64-bit; `tar xf` and `gunzip` read them too) |
+| `time <command>` | How long a command took, and how much processor time. In a script without a shell: `env time` (64-bit) |
 | `uuencode`, `uudecode` | A file as text, and back (`-m`: Base64; 64-bit) |
 | `locale`, `gencat` | The language settings in use; make a message catalogue for `catgets` (64-bit) |
 | `ipcs`, `ipcrm`, `ipcmk` | System V's message queues, semaphores and shared memory: list, remove, make (64-bit) |

@@ -9,6 +9,7 @@ int main(int argc, char** argv) {
     static const struct { const char* name; int (*run)(int, char**); } T[] = {
         { "getconf", getconf_main }, { "gencat", gencat_main }, { "iconv", iconv_main }, { "locale", locale_main },
         { "uuencode", uuencode_main }, { "uudecode", uudecode_main },
+        { "compress", compress_main }, { "uncompress", uncompress_main }, { "time", time_main }, { "asa", asa_main },
     };
     for (int pass = 0; pass < 2 && argc > 0; pass++) {          /* (unixtools getconf ... too) */
         const char* n = strrchr(argv[0], '/');
@@ -18,6 +19,6 @@ int main(int argc, char** argv) {
         argc--;
         argv++;
     }
-    fputs("usage: getconf, gencat, iconv, locale, uuencode or uudecode\n", stderr);
+    fputs("usage: getconf, gencat, iconv, locale, uuencode, uudecode, compress, uncompress, time or asa\n", stderr);
     return 2;
 }
