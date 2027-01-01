@@ -35,6 +35,21 @@ static int usage(FILE* to) {
     return to == stderr ? 125 : 0;
 }
 
+/* is there such a command? Asked while everything can still be looked at: PATH
+ * names folders of the user's own (~/.local/bin), and a command that is nowhere
+ * would be one it may not run */
+static int exists(const char* name) {
+    const char* p = getenv("PATH");
+    char b[4096];
+    if (strchr(name, '/') || !p) return 1;
+    for (;;) {
+        size_t n = strcspn(p, ":");
+        if (snprintf(b, sizeof(b), "%.*s/%s", n ? (int)n : 1, n ? p : ".", name) < (int)sizeof(b) && access(b, F_OK) == 0) return 1;
+        if (!p[n]) return 0;
+        p += n + 1;
+    }
+}
+
 int confine_main(int argc, char** argv) {
     static const char* const SYSTEM[] = { "x/bin", "x/usr", "x/lib", "x/apps", "x/system", "r/etc" };
     enum { NSYS = sizeof(SYSTEM) / sizeof(SYSTEM[0]) };
@@ -64,11 +79,13 @@ int confine_main(int argc, char** argv) {
         paths[n++] = p;
     }
     if (optind >= argc) return usage(stderr);
+    int known = exists(argv[optind]);
     if (confine(keep, paths) != 0) {
         fprintf(stderr, "confine: %s\n", errno == ENOSYS ? "this system cannot (it is older, or the 32-bit one): nothing was started" : strerror(errno));
         return 125;
     }
     execvp(argv[optind], argv + optind);
+    if (errno == EACCES && !known) errno = ENOENT;
     fprintf(stderr, "confine: %s: %s\n", argv[optind], strerror(errno));
     return errno == ENOENT ? 127 : 126;
 }

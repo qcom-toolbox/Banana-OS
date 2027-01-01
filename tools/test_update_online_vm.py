@@ -143,7 +143,7 @@ t1 = run('install', ['sysinstall scan', f'sysinstall install 0 "EN (Default)" 1 
 t2 = run('update', [
     'uname -a; echo mine > ~/kept; ls /var/cache/update 2>&1 | sed "s/^/no-cache /"', f'{LEFT} | sed "s/^/installed-/"',
     # (two apps are as if they were another image's: camera, and openssl with its folder /usr/lib/ssl)
-    'doas sh -c "for n in camera openssl; do echo tree 0 > /apps/$n/.builtin; done; echo x >> /var/lib/pkg/image"',
+    'doas sh -c "for n in camera openssl; do echo tree 0 > /apps/\\$n/.builtin; done; echo x >> /var/lib/pkg/image; grep -c . /apps/camera/.builtin"',
     conf('good'), 'update --check; echo "rc-check $?"', 'update --check --plain | sed "s/^/plain /"',
     'doas sh -c "mkdir -m 700 -p /var/cache/update; echo x > /var/cache/update/build-5.iso"',
     go('old') + '; echo "stale $(doas ls /var/cache/update | tr "\\n" " ")"', go('gone'), go('bad'), go('big'),
