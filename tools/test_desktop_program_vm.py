@@ -119,6 +119,7 @@ try:
     check('one, as the user who is logged in', re.search(r'^banana +', t, re.M) and re.search(r'^1$', t, re.M))
     t = run('head -c 1 /dev/screen; cp /apps/desktop/app-x86_64 ~/copy; ~/copy; /apps/desktop/app-x86_64; rm -f ~/copy')
     check('/dev/screen is for that one only', re.search(r'head: .*Permission denied', t) and t.count('desktop: the system starts this') == 2)
+    check('who says who is at the desktop', until('who | grep -q "^banana *:0"', 15))
 
     # ended by force: started again, the windows still there
     run("echo -n > ~/w.txt; notepad ~/w.txt")
@@ -181,6 +182,7 @@ try:
     check('startx brings it back', until(f'{PID} > /dev/null'))
     run('stopx; sleep 2')
     check('stopx ends it', 'no-one' in run(f'{PID} || echo no-one'))
+    check('and who no longer does', until('! who | grep -q "^banana *:0"', 15))
     run('startx; sleep 6; deskctl action lock; sleep 4')
     s.sendall(b'reboot\r')
     for _ in range(120):

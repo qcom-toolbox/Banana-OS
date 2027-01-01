@@ -54,7 +54,12 @@ cmds = [
     f'for i in 1 2 3; do s={US}; sha256sum /var/www/big.bin > /dev/null; echo "cpu-on-us $(( {US} - s ))"; done',
     'echo SERVERS-UP; sleep 240',
     'tail -4 /var/log/apache2/access.log | sed "s/^/acc /"',
-    'doas tail -6 /var/log/sshd.log | sed "s/^/slog /"',
+    # another user, with a terminal of their own: theirs, and noted while they are on it
+    f'doas adduser --no-password bob > /dev/null 2>&1; doas sh -c "mkdir -p /home/bob/.ssh; cp {H}/.ssh/id_ed25519.pub /home/bob/.ssh/authorized_keys; '
+    'chown -R bob /home/bob/.ssh; chmod 700 /home/bob/.ssh; chmod 600 /home/bob/.ssh/authorized_keys"; '
+    'ssh -tt -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null bob@localhost '
+    '"stat -c \'%U %a\' \\$(tty); echo open > \\$(tty); who; id -un" 2>&1 | sed "s/^/bt /"; who | sed "s/^/after /"; who -b | sed "s/^/boot /"',
+    'doas grep Accepted /var/log/sshd.log | sed "s/^/slog /"',
     f'doas sshd stop; s={US}; doas httpd stop; echo "httpd-stop-us $(( {US} - s ))"; doas tail -4 /var/log/apache2/error.log | sed "s/^/elog /"',
     f'cmp -s {H}/up.bin /var/www/big.bin && echo scp-up-same',
     'sleep 1; cat /proc/[0-9]*/comm 2>/dev/null | grep -cE "^(sshd|httpd)" | sed "s/^/left /"',
@@ -166,6 +171,8 @@ checks = [
     ('scp: up and down', host.get('scpup', (1,))[0] == 0 and 'scp-up-same' in text and host.get('scpdown', (1, 0, False))[0] == 0 and host['scpdown'][2]),
     ('sftp: a folder listed', 'big.bin' in hs('sftp') and 't.txt' in hs('sftp')),
     ('host key: the fingerprint sshd status shows', bool(fpm) and fpm.group(1) in host.get('fp', '')),
+    ('ssh: another user, on a terminal of their own', has(r'\nbt bob 600\n') and has(r'\nbt open\n') and has(r'\nbt bob\n')),
+    ('who: the one on ssh, and from where; not after', has(r'\nbt bob +pts/\d+ .*\((127\.0\.0\.1|::1|localhost)\)') and has(r'\nafter banana +ttyS0 ') and not has(r'\nafter bob ') and has(r'\nboot +system boot +\d{4}-')),
     ('sshd log: the login', has(r'slog .*Accepted password for banana')),
     ('stopped: no server left', has(r'left 0\n')),
 ]

@@ -312,10 +312,23 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offse
 namespace {
 // what fstat says of a descriptor that is no file (as the SDK's own library:
 // sdk/lib/ufs.c) - gawk, grep... look at their input that way
+int dev_stat(const char *path, struct stat *st);
 int fd_stat_other(int fd, struct stat *st) {
 	banana_fdinfo_t fi;
 	if (!BANANA_HAS(__banana, fd_info) || __banana->fd_info(fd, &fi) != 0)
 		return EBADF;
+	if (fi.type == BANANA_FD_PTS) {
+		char name[32];
+		unsigned m = (unsigned)fi.size & 0xFF;
+		if (!(fi.size & BANANA_TTY_CONSOLE))
+			snprintf(name, sizeof(name), "/dev/pts/%u", (unsigned)fi.size);
+		else if (m == 64)
+			strcpy(name, "/dev/ttyS0");
+		else
+			snprintf(name, sizeof(name), "/dev/tty%u", m);
+		if (dev_stat(name, st) == 0)
+			return 0;
+	}
 	memset(st, 0, sizeof(*st));
 	st->st_blksize = 4096;
 	static const unsigned dev_minor[] = {0, 3, 5, 7, 8};   // /dev/null, zero, full, random
@@ -389,6 +402,22 @@ int dev_stat(const char *path, struct stat *st) {
 		rdev = (136u << 8) | (unsigned)strtol(n + 4, nullptr, 10);
 	else
 		return -1;
+	banana_ustat_t u;
+	u.atime = u.ctime = ustat_ns;
+	u.dev = 0;
+	if (__banana->fs_ustat(path, 1, &u) == 0) {
+		st->st_mode = u.mode;
+		st->st_uid = u.uid;
+		st->st_gid = u.gid;
+		put_ts(&st->st_atim, u.atime);
+		put_ts(&st->st_mtim, u.mtime);
+		put_ts(&st->st_ctim, u.ctime);
+		st->st_rdev = rdev;
+		st->st_ino = 1000 + rdev;
+		st->st_dev = 5;
+		return 0;
+	}
+	// (a system from before terminals had an owner)
 	int fd = __banana->open(path, BANANA_O_READ | BANANA_O_WRITE | BANANA_O_NOCTTY);
 	if (fd < 0)
 		return -1;

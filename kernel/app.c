@@ -5036,6 +5036,16 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         }
         return 0;
     }
+    case BANANA_CRED_NEWGRP: {                          /* (newgrp: on Linux a program that runs as root) */
+        if (n < 1) return -22;
+        uint32_t g = ids[0], was = p->cred.gid;
+        int kept = was == g;
+        if (!root && (p->web_restricted || p->ruid != p->cred.uid || (g != p->rgid && !user_in_group(p->ruid, g)))) return -1;
+        for (int i = 0; i < p->cred.ngroups; i++) kept |= p->cred.groups[i] == was;
+        if (!kept && p->cred.ngroups < FS_CRED_GROUPS) p->cred.groups[p->cred.ngroups++] = was;     /* (its files stay open to it) */
+        p->rgid = p->sgid = p->cred.gid = g;
+        return 0;
+    }
     case BANANA_CRED_SETUID: case BANANA_CRED_SETGID: {
         if (n < 1) return -22;
         int u = op == BANANA_CRED_SETUID;

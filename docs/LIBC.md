@@ -400,4 +400,14 @@ makes it, at the first build that wants it. 32-bit programs have the SDK's own
 library as before, and `BANANA_LIBC=sdk` builds 64-bit ones with it. Rust's
 standard library (built for musl) runs over mlibc unchanged.
 
+**Terminals and logins.** `stat` of a terminal, by its name or open, asks the
+system whose it is, its mode and when it was last typed on or written to
+(`dev_stat`); it used to open it and answer uid 1000, mode 0620, for every one,
+so `mesg` said *yes* and `sshd` left another user's terminal to root.
+`pututxline` of mlibc added a record each time; it now replaces the one with
+the same `ut_id`, as POSIX has it. `/var/run/utmp` is written by `init` (the
+start, the text consoles, `:0` for the desktop) and by `sshd`; `newgrp` uses
+`proc_cred(BANANA_CRED_NEWGRP)`, which takes a group the user is in and no
+other, where other systems have a program that runs as root.
+
 **Next:** `signalfd` and `inotify` when a port needs them.

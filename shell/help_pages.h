@@ -601,7 +601,7 @@ static const page_t PAGES[] = {
       NULL, NULL, "deskctl" },
     { "guikeys", "desktop", "guikeys TEXT", "type keys into the desktop's front window",
       "Types TEXT into the window in front, as if from the keyboard - for testing the desktop's apps. "
-      "\\n is Enter, \\e Esc, \\t Tab, \\b Backspace, \\xNN any byte (\\x13 is Ctrl+S). The desktop's user or root only.",
+      "\\n is Enter, \\e Esc, \\t Tab, \\b Backspace, \\xNN any byte (\\x13 is Ctrl+S); '\\F10' alone is that key. The desktop's user or root only.",
       NULL, "guikeys 'hello\\n'", "taskctl" },
     { "settings", "desktop", "settings [apps [name] | network | wifi | firewall | update | users | ...]", "open Settings (or one of its pages)",
       "Opens Settings. `settings apps` opens its Apps page: every installed app with its version, size and "

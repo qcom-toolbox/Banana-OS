@@ -67,6 +67,7 @@ uint32_t keyboard_escape_sequence(void);
 char keyboard_us_char(int code, int shift);
 /* queues text as typed input for whoever reads the keyboard next */
 void keyboard_inject(const char* s);
+void keyboard_inject_fkey(int n);        /* F1..F12 pressed */
 /* only task `pid` reads the keyboard from now on (-1: everyone again) - the lock screen */
 void keyboard_set_owner(int pid);
 

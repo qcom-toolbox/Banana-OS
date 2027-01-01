@@ -18,6 +18,7 @@
 #include "task.h"
 #include "fs.h"
 #include "pkg.h"
+#include "../gui/gui.h"
 
 #ifdef __x86_64__
 
@@ -169,8 +170,10 @@ char** vcons_env_for(const void* user) {
 /* Which consoles want a shell, and whose: init (process 1, apps/init) runs
  * bash there, and again when it ends. */
 static uint32_t g_uid;
+static int      g_desk;                                /* ":0": the desktop is on (init notes who is logged in) */
 static void ask_init(void) {
     char b[80];
+    g_desk = gui_is_enabled();
     g_uid = session_uid();                             /* (bash as the one logged in: the console's user) */
     int n = ksnprintf(b, sizeof(b), "%u", g_uid);
     for (int i = 0; i < VC_ALL && g_on; i++) {
@@ -178,6 +181,7 @@ static void ask_init(void) {
         if (i == VC_SERIAL) n += ksnprintf(b + n, sizeof(b) - (size_t)n, " ttyS0");
         else n += ksnprintf(b + n, sizeof(b) - (size_t)n, " tty%d", i + 1);
     }
+    if (g_desk) ksnprintf(b + n, sizeof(b) - (size_t)n, " :0");
     init_consoles(b);
 }
 
@@ -188,7 +192,7 @@ static void watch(void) {
     uint32_t now = timer_ms();
     if (now - last < 250) return;
     last = now;
-    if (g_uid != session_uid()) ask_init();
+    if (g_uid != session_uid() || g_desk != gui_is_enabled()) ask_init();
     char why[96];
     if (init_console_broken(why, sizeof(why))) { give_up(why); return; }
     for (int i = 0; i < VC_ALL; i += VC_SERIAL) {

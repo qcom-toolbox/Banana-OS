@@ -35,6 +35,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmpx.h>
 
 static int passed, failed;
 #define CHECK(name, cond) do { if (cond) { passed++; printf("ok   %s\n", name); } \
@@ -1448,6 +1449,39 @@ int main(void) {
 	CHECK("listxattr: ENOTSUP", listxattr("/", attr, sizeof attr) == -1 && errno == ENOTSUP);
 	CHECK("fgetxattr: ENOTSUP", fgetxattr(0, "user.x", attr, sizeof attr) == -1 && errno == ENOTSUP);
 	CHECK("setxattr: ENOENT", setxattr("/tmp/no-such-file", "user.x", "1", 1, 0) == -1 && errno == ENOENT);
+
+	/* login records: one with the same id takes the other's place */
+	struct utmpx rec;
+	memset(&rec, 0, sizeof rec);
+	close(creat("/tmp/mlibc-utmp", 0600));
+	utmpxname("/tmp/mlibc-utmp");
+	rec.ut_type = BOOT_TIME;
+	CHECK("pututxline: the start", pututxline(&rec) != NULL);
+	rec.ut_type = USER_PROCESS;
+	strcpy(rec.ut_line, "pts/1");
+	memcpy(rec.ut_id, "ts/1", 4);
+	strcpy(rec.ut_user, "one");
+	CHECK("pututxline: a login", pututxline(&rec) != NULL);
+	strcpy(rec.ut_line, "pts/2");
+	memcpy(rec.ut_id, "ts/2", 4);
+	strcpy(rec.ut_user, "two");
+	pututxline(&rec);
+	memcpy(rec.ut_id, "ts/1", 4);
+	rec.ut_type = DEAD_PROCESS;
+	pututxline(&rec);
+	struct utmpx *got;
+	char kinds[8] = "";
+	setutxent();
+	for (int i = 0; i < 7 && (got = getutxent()); i++) kinds[i] = (char)('0' + got->ut_type);
+	CHECK("getutxent: what is left of them", kinds[0] == '0' + BOOT_TIME && kinds[1] == '0' + DEAD_PROCESS && kinds[2] == '0' + USER_PROCESS && !kinds[3]);
+	setutxent();
+	strcpy(rec.ut_line, "pts/2");
+	CHECK("getutxline", (got = getutxline(&rec)) && !strcmp(got->ut_user, "two"));
+	setutxent();
+	rec.ut_type = USER_PROCESS;
+	CHECK("getutxid", (got = getutxid(&rec)) && got->ut_type == DEAD_PROCESS);
+	endutxent();
+	unlink("/tmp/mlibc-utmp");
 
 	printf("mlibc-systest: %d passed, %d failed\n", passed, failed);
 	return failed != 0;

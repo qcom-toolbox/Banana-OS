@@ -10,7 +10,7 @@ sshd, httpd, rdpd, autologin (apps/srvtools); and who may use them.
     python3 tools/test_commands_vm.py --iso Banana_OS.iso
 
 QEMU's own network (10.0.2.0/24) is enough: nothing is asked of the Internet."""
-import argparse, http.server, os, re, socket, struct, subprocess, sys, threading
+import argparse, base64, http.server, os, re, socket, struct, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -287,6 +287,14 @@ CHECKS = [                                      # (command, text its output must
     (r"""(echo 'From here' | mail -s 'su bj' $(id -un); mail -H | grep -c 'su bj'; mail -H | grep 'su bj' | cut -c3-5 > /tmp/mn; printf "$(cat /tmp/mn)\nd\nq\n" | mail | grep '^>From'; mail -H | grep -c 'su bj'; rm /tmp/mn; echo x | mail nosuch; printf '61 * * * * x\n' | crontab -; echo | at 25:00; cat /var/log/crond.log) 2>&1 | tr "\n" "+" """.strip(), '1+>From here+0+mail: there is no user nosuch+crontab: line 1: bad minute+at: I do not understand that time: 25:00+cat: /var/log/crond.log: Permission denied+'),
     # apps/unixtools: compress (gzip and tar read what it makes), the line printer's first column, time without a shell
     (r"""(cd /tmp; seq 9000 > cw; for b in 9 12 16; do compress -c -b $b cw | gzip -dc | cmp - cw && echo $b; done; compress cw && ls cw*; uncompress cw.Z && wc -l < cw; printf ' a\n+b\n0c\n' | asa | od -An -c | tr -d ' '; env time -p sleep 0.3 2>&1 | sed -n 's/\.[0-9]*$//p'; rm cw) | tr "\n" "+" """.strip(), r'9+12+16+cw.Z+9000+a\rb\n\nc\n+real 0+user 0+sys 0+'),
+    # ... newgrp and sg: a group one is in, no other; a terminal's owner and mode, and mesg; a date that may not be set
+    (r"""(cd /tmp; rm -f ng; sg users 'touch ng; id -g; id -G | tr " " "\n" | grep -cx 1000'; stat -c %G ng; rm ng; echo 'id -gn; id -un' | newgrp wheel; sg root true; echo $?; echo id | newgrp nosuch; localedef -i x y 2> /dev/null; echo $?) 2>&1 | tr "\n" "+" """.strip(), '100+1+users+wheel+banana+sg: banana is not in the group root+1+newgrp: there is no group nosuch+3+'),
+    ('(who | grep -c "banana *ttyS0"; who | grep -c "banana *tty1"; users | tr " " "\\n" | sort -u; who -b | grep -c "system boot") | tr "\\n" "+"', '1+1+banana+1+'),
+    (r"""T=$(tty); (stat -c '%U %a %F' $T; mesg; echo $?; mesg y; mesg; echo $?; stat -c %a $T; mesg n; stat -L -c %a /dev/stdin; stat -c '%t:%T' /dev/null; touch -c -d yesterday /etc/hostname) < $T 2>&1 | tr "\n" "+" """.strip(), 'banana 600 character special file+is n+1+is y+0+620+600+1:3+touch: setting times of \'/etc/hostname\': Operation not permitted+'),
+    # ... write and talk: bob's terminal is closed to banana until he says mesg y; then a line arrives, and a conversation
+    ('echo %s | base64 -d > /tmp/wt.sh; bash /tmp/wt.sh 2>&1 | tr "\\n" "+"; rm /tmp/wt.sh' % base64.b64encode(open(os.path.join(HERE, 'tests/two_users.sh'), 'rb').read()).decode(),
+     'write: bob takes no message+op-42+rc 0+Message from banana@banana-os+bonjour é^[[2J+answer with:  talk banana+bob above, banana below+banana above, bob below+salut bob+salut banana+0+The other one has left+write: bob is not logged in+'),
+    (r"""(cd /tmp; printf 'int one(void) {\n}\nstruct two { int a; };\n' > t.c; ctags -f t.tags t.c && cut -f1 t.tags; vim -u NONE -es -c 'set tags=/tmp/t.tags' -c 'tag two' -c 'call writefile([line(".")], "/tmp/t.at")' -c 'q!' < /dev/null > /dev/null 2>&1; cat t.at; rm t.c t.tags t.at) | tr "\n" "+" """.strip(), 'one+two+3+'),
     # the other compressors, and tar with them; make, rsync, tmux, jq and the rest of the everyday programs
     ('cd /tmp; seq 5000 > cz; for c in xz bzip2 zstd; do $c -q -k cz; done; xzcat cz.xz | cmp - cz && bzcat cz.bz2 | cmp - cz && zstdcat cz.zst | cmp - cz && echo "same3 $(xzgrep -c 77 cz.xz)"; rm cz*', 'same3 95'),
     ('(cd /tmp; mkdir -p tz/d; echo hi > tz/d/f; for e in xz bz2 zst; do tar caf t.tar.$e tz && file -b t.tar.$e | cut -d" " -f1; rm -r tz; tar xf t.tar.$e; cat tz/d/f; done; rm -r tz t.tar.*) | tr "\\n" "+"', 'XZ+hi+bzip2+hi+Zstandard+hi+'),
@@ -321,12 +329,14 @@ CHECKS = [                                      # (command, text its output must
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--iso', default='Banana_OS.iso')
 ap.add_argument('--log', default='build/logs/commands/serial.log')
+ap.add_argument('--only', help='the checks whose command this regular expression finds')
 a = ap.parse_args()
 os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
 stick = os.path.join(os.path.dirname(os.path.abspath(a.log)), 'stick.img')
 with open(stick, 'wb') as f: f.truncate(8 << 20)
 cmd = [sys.executable, os.path.join(HERE, 'serialtest.py'), '--log', a.log, '--boot-timeout', '300', '--timeout', '90']
 for c, want in CHECKS:
+    if a.only and not re.search(a.only, c): continue
     cmd += ['--cmd', '%s ## %s' % (c, want)]
 cmd += ['--', '-accel', 'tcg', '-cpu', 'Nehalem', '-m', '1G', '-smp', '2', '-nic', 'user,model=e1000', '-cdrom', a.iso, '-boot', 'd',
         '-device', 'qemu-xhci', '-device', 'usb-tablet', '-drive', 'if=none,id=stick,format=raw,file=' + stick, '-device', 'usb-storage,drive=stick']

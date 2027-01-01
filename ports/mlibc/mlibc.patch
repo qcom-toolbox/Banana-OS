@@ -9045,6 +9045,80 @@ index 0000000..a5570c4
 +};
 +
 +} // namespace mlibc
+diff --git a/options/internal/include/mlibc/utmp.hpp b/options/internal/include/mlibc/utmp.hpp
+index 153ace9..c59f1b0 100644
+--- a/options/internal/include/mlibc/utmp.hpp
++++ b/options/internal/include/mlibc/utmp.hpp
+@@ -55,6 +55,10 @@ int getUtmpEntry(int fd, U *res) {
+ 	return ESRCH;
+ }
+ 
++inline bool isUtmpProcess(int type) {
++	return type == INIT_PROCESS || type == LOGIN_PROCESS || type == USER_PROCESS || type == DEAD_PROCESS;
++}
++
+ template <UtmpStruct U>
+ int getUtmpEntryById(int fd, const U *id, U *res) {
+ 	while(true) {
+@@ -68,8 +72,9 @@ int getUtmpEntryById(int fd, const U *id, U *res) {
+ 				memcpy(res, &tmp, sizeof(U));
+ 				return 0;
+ 			}
+-		} else if(id->ut_type == INIT_PROCESS || id->ut_type == LOGIN_PROCESS
+-		|| id->ut_type == USER_PROCESS || id->ut_type == DEAD_PROCESS) {
++		} else if(!isUtmpProcess(id->ut_type)) {
++			return EINVAL;
++		} else if(isUtmpProcess(tmp.ut_type)) {
+ 			if(!memcmp(tmp.ut_id, id->ut_id, sizeof(U::ut_id))) {
+ 				memcpy(res, &tmp, sizeof(U));
+ 				return 0;
+@@ -85,7 +90,7 @@ int getUtmpEntryByType(int fd, const U *id, U *res) {
+ 		if(int e = getUtmpEntry(fd, &tmp); e)
+ 			return e;
+ 
+-		if(id->ut_type == USER_PROCESS || id->ut_type == LOGIN_PROCESS) {
++		if(tmp.ut_type == USER_PROCESS || tmp.ut_type == LOGIN_PROCESS) {
+ 			if(!strncmp(tmp.ut_line, id->ut_line, sizeof(U::ut_line))) {
+ 				memcpy(res, &tmp, sizeof(U));
+ 				return 0;
+@@ -99,9 +104,19 @@ int putUtmpEntry(int fd, const U *ut) {
+ 	size_t progress = 0;
+ 	char *ptr = (char *) ut;
+ 
+-	off_t discard;
+-	if(int e = sysdep<Seek>(fd, 0, SEEK_END, &discard); e)
++	// in the place of the one with its id, else at the end
++	off_t at;
++	U old;
++	if(int e = sysdep<Seek>(fd, 0, SEEK_SET, &at); e)
++		return e;
++	if(int e = getUtmpEntryById(fd, ut, &old); !e) {
++		if(e = sysdep<Seek>(fd, -(off_t)sizeof(U), SEEK_CUR, &at); e)
++			return e;
++	} else if(e != ESRCH) {
++		return e;
++	} else if(e = sysdep<Seek>(fd, 0, SEEK_END, &at); e) {
+ 		return e;
++	}
+ 
+ 	while(progress < sizeof(U)) {
+ 		ssize_t written = 0;
+@@ -113,6 +128,15 @@ int putUtmpEntry(int fd, const U *ut) {
+ 	return 0;
+ }
+ 
++// at the end of a file of them all (wtmp)
++template <UtmpStruct U>
++int appendUtmpEntry(int fd, const U *ut) {
++	ssize_t written = 0;
++	if(int e = sysdep<Write>(fd, ut, sizeof(U), &written); e)
++		return e;
++	return written == (ssize_t)sizeof(U) ? 0 : ENOSPC;
++}
++
+ struct utmpx *getutxline_r(const struct utmpx *__ut, struct utmpx *__buffer);
+ 
+ } // namespace mlibc
 diff --git a/options/linux-epoll/generic/epoll.cpp b/options/linux-epoll/generic/epoll.cpp
 index e67cdb1..23fd58f 100644
 --- a/options/linux-epoll/generic/epoll.cpp
@@ -13865,6 +13939,46 @@ index 1810415..3ed6fa3 100644
  }
  
  int getresuid(uid_t *ruid, uid_t *euid, uid_t *suid) {
+diff --git a/options/posix/generic/utmpx.cpp b/options/posix/generic/utmpx.cpp
+index 049c036..57987d4 100644
+--- a/options/posix/generic/utmpx.cpp
++++ b/options/posix/generic/utmpx.cpp
+@@ -47,14 +47,12 @@ struct utmpx *getutxline_r(const struct utmpx *ut, struct utmpx *buffer) {
+ 
+ void updwtmpx(const char *file, const struct utmpx *ut) {
+ 	int fd;
+-	int err = mlibc::sysdep<Open>(file, O_RDWR | O_CREAT | O_CLOEXEC | O_APPEND, 0644, &fd);
+-	if(err) {
+-		mlibc::infoLogger() << "\e[31mmlibc: updwtmpx() failed to open " << file << ": "
+-							<< strerror(err) << "\e[39m" << frg::endlog;
++	// (no such file: nobody wants the records)
++	int err = mlibc::sysdep<Open>(file, O_WRONLY | O_CLOEXEC | O_APPEND, 0, &fd);
++	if(err)
+ 		return;
+-	}
+ 
+-	mlibc::putUtmpEntry(fd, ut);
++	mlibc::appendUtmpEntry(fd, ut);
+ 
+ 	mlibc::sysdep<Close>(fd);
+ }
+@@ -80,14 +78,12 @@ void setutxent(void) {
+ 		//
+ 		// The operations that need writing like updates will naturally fail
+ 		// because of the underlying sysdep failing.
+-		int err = mlibc::sysdep<Open>(utmpxPath, O_RDWR | O_CREAT | O_CLOEXEC, 0644, &fd);
+-		if(err == EACCES) {
++		int err = mlibc::sysdep<Open>(utmpxPath, O_RDWR | O_CLOEXEC, 0, &fd);
++		if(err == EACCES || err == EROFS) {
+ 			err = mlibc::sysdep<Open>(utmpxPath, O_RDONLY | O_CLOEXEC, 0644, &fd);
+ 		}
+ 
+ 		if(err) {
+-			mlibc::infoLogger() << "\e[31mmlibc: setutxent() failed to open " << utmpxPath << ": "
+-			                    << strerror(err) << "\e[39m" << frg::endlog;
+ 			utmpxFd = frg::null_opt;
+ 		} else {
+ 			utmpxFd = fd;
 diff --git a/options/posix/include/aio.h b/options/posix/include/aio.h
 index 0e278ec..3c7fbc6 100644
 --- a/options/posix/include/aio.h

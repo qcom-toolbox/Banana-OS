@@ -57,7 +57,7 @@ port_configure --with-sandbox=no --with-ssl-dir="$SSL" --with-zlib="$Z" --prefix
     --libexecdir=/apps/openssh --sysconfdir=/etc/ssh --with-privsep-user=sshd --with-privsep-path=/var/empty \
     --with-pid-dir=/run --with-default-path=/usr/local/bin:/bin:/usr/bin:/apps --with-superuser-path=/usr/local/bin:/bin:/usr/bin:/apps \
     --without-pam --without-selinux --without-kerberos5 --without-ldns --without-libedit --without-security-key-builtin \
-    --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-strip \
+    --disable-lastlog --disable-utmp --disable-wtmp --disable-wtmpx --disable-strip \
     --with-xauth=/bin/xauth
 port_make
 port_package "$OUT" name=openssh "title=OpenSSH" version=$PORT_VER type=console \

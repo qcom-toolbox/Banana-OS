@@ -3212,8 +3212,6 @@ int fs_link(const char* oldpath, const char* newpath) {
     int src, k = lookup(oldpath, 0, &src);
     if (k < 0) return -2;
     if (!fs_access_entry(k, src, 0)) return -13;         /* (no way out of a closed folder) */
-    if (k) return -1;                                    /* (no links to folders) */
-    if (!F(src).mnt && !may_link(src)) return -1;
     char p[FS_PATH_LEN];
     expand_tilde(newpath, p, sizeof(p));
     char leaf[FS_NAME_LEN];
@@ -3223,8 +3221,11 @@ int fs_link(const char* oldpath, const char* newpath) {
     MAKE_NAME(parent, leaf);
     if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -17;
     if (wants_dir(p)) return -2;
-    if (F(src).mnt || D(parent).mnt) return F(src).mnt == D(parent).mnt ? -1 : -18;   /* FAT / exFAT: no links */
+    /* (what is wrong with the new name comes before what is with the file, as on Linux) */
+    if (!k && (F(src).mnt || D(parent).mnt)) return F(src).mnt == D(parent).mnt ? -1 : -18;   /* FAT / exFAT: no links */
+    if (!k && !may_link(src)) return -1;
     if (!dir_writable(parent)) return -13;
+    if (k) return -1;                                    /* (no links to folders) */
     if (fs_nlink(src) >= 65000) return -31;              /* (EMLINK) */
     settle(&F(src));
     if (g_sys.used) {

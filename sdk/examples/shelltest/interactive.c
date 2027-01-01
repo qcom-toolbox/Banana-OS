@@ -45,10 +45,13 @@ static void trace_print(FILE* out,const unsigned char* bytes,unsigned capacity,u
     fputc('\n',out);
 }
 
+/* (since the first call: a computer's own count does not fit 32 bits after 24 days) */
 static long now_ms(void) {
+    static time_t first;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+    if (!first) first = t.tv_sec - 1;
+    return (long)(t.tv_sec - first) * 1000L + t.tv_nsec / 1000000L;
 }
 
 /* the shell's output, without CSI / OSC escapes and \r (the text a person reads) */

@@ -616,11 +616,13 @@ int syscmd_dispatch(const char* line) {
     }
     /* guikeys TEXT: keys typed into the desktop's front window, as if from
      * the keyboard (the tests of the desktop's apps; its user or root). In TEXT
-     * \n Enter, \e Esc, \t Tab, \b Backspace, \xNN any byte (\x13 Ctrl+S) */
+     * \n Enter, \e Esc, \t Tab, \b Backspace, \xNN any byte (\x13 Ctrl+S);
+     * \F10 alone: that key (they have a queue of their own) */
     if (strcmp(argv[0], "guikeys") == 0) {
         const fs_cred_t* c = fs_cred_current();
         if (c && c->uid != UID_ROOT && c->uid != session_uid()) { terminal_writeln("guikeys: only the desktop's user or root"); return 1; }
-        if (argc != 2) { terminal_writeln("usage: guikeys TEXT   (\\n \\e \\t \\b \\xNN)"); return 1; }
+        if (argc != 2) { terminal_writeln("usage: guikeys TEXT   (\\n \\e \\t \\b \\xNN), or guikeys '\\F10'"); return 1; }
+        if (argv[1][0] == '\\' && argv[1][1] == 'F' && argv[1][2] >= '1' && argv[1][2] <= '9') { keyboard_inject_fkey(argv[1][3] >= '0' && argv[1][3] <= '9' ? (argv[1][2] - '0') * 10 + argv[1][3] - '0' : argv[1][2] - '0'); return 1; }
         char out[256];
         int n = 0;
         for (const char* s = argv[1]; *s && n < (int)sizeof(out) - 1; s++) {

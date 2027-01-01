@@ -1021,6 +1021,10 @@ void keyboard_inject(const char* s) {
     if (*s) g_last_press_ms = timer_ms();          /* (typed for the person: guikeys, a paste) */
     while (*s) q_push(*s++);
 }
+void keyboard_inject_fkey(int n) {
+    g_last_press_ms = timer_ms();
+    if (n >= 1 && n <= 12) fkey(KEYF_F1 + n - 1);
+}
 
 /* (8: AltGr - the right Alt, or Ctrl+Alt as some keyboards and remote desktops send it - which types the
  * layout's third character, as @ on a French or German keyboard: an app takes that as text, not as a shortcut) */

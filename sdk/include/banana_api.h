@@ -770,8 +770,9 @@ typedef struct banana_api {
      * group id (bytes >= 24). BANANA_CRED_GROUPS: its supplementary groups
      * into ids, how many. BANANA_CRED_SETRESUID / _SETRESGID: ids[0..2]
      * (-1: kept) - root any, others only to ids they have; _SETUID /
-     * _SETGID: ids[0] (root: all three); _SETGROUPS: root only. 0, or -1
-     * (EPERM). */
+     * _SETGID: ids[0] (root: all three); _SETGROUPS: root only; _NEWGRP:
+     * all three group ids become ids[0], one the user is in (an older
+     * system: -EINVAL). 0, or -1 (EPERM). */
     int (*proc_cred)(int op, unsigned int* ids, unsigned long bytes);
     /* auth: acting as another user. BANANA_AUTH_DOAS_CHECK (user: the
      * target, NULL root; cmd: what will run): 0 permitted now without a
@@ -980,6 +981,7 @@ typedef struct banana_ucontext {
 #define BANANA_CRED_SETGROUPS  4
 #define BANANA_CRED_SETUID     5
 #define BANANA_CRED_SETGID     6
+#define BANANA_CRED_NEWGRP     9          /* (7: the umask, 8: a resource limit - the C library's) */
 #define BANANA_AUTH_DOAS_CHECK 0
 #define BANANA_AUTH_DOAS       1
 #define BANANA_AUTH_SU         2

@@ -36,10 +36,12 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmpx.h>
 #include "../terminal/termcap.h"
 #include "image.h"
 
@@ -458,6 +460,49 @@ static void ended(svc_t* s, int st) {
 
 /* ── the consoles' shells ───────────────────────────────────────────── */
 
+/* who is logged in, for `who` and the like: /var/run/utmp (sshd adds its own).
+ * line: the console's name, or ":0", the desktop */
+#define UTMP "/var/run/utmp"
+static void log_in(const char* line, int pid, uid_t uid, int in) {
+    struct utmpx u;
+    struct timeval tv;
+    struct passwd* pw = in ? getpwuid(uid) : NULL;
+    size_t n = strlen(line);
+    memset(&u, 0, sizeof(u));
+    u.ut_type = in ? USER_PROCESS : DEAD_PROCESS;
+    u.ut_pid = pid;
+    snprintf(u.ut_line, sizeof(u.ut_line), "%s", line);
+    memcpy(u.ut_id, line + (n > sizeof(u.ut_id) ? n - sizeof(u.ut_id) : 0), n > sizeof(u.ut_id) ? sizeof(u.ut_id) : n);
+    if (pw) snprintf(u.ut_user, sizeof(u.ut_user), "%s", pw->pw_name);
+    gettimeofday(&tv, NULL);
+    u.ut_tv.tv_sec = tv.tv_sec;
+    u.ut_tv.tv_usec = tv.tv_usec;
+    setutxent();
+    pututxline(&u);
+    endutxent();
+}
+
+/* the computer started: nobody is logged in */
+static void log_boot(void) {
+    struct utmpx u;
+    struct timeval tv;
+    struct timespec up;
+    mkdirs("/var/run");
+    put_file(UTMP, "");
+    chmod(UTMP, 0644);
+    memset(&u, 0, sizeof(u));
+    u.ut_type = BOOT_TIME;
+    strcpy(u.ut_line, "~");
+    strcpy(u.ut_id, "~~");
+    strcpy(u.ut_user, "reboot");
+    gettimeofday(&tv, NULL);
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    u.ut_tv.tv_sec = tv.tv_sec - up.tv_sec;
+    setutxent();
+    pututxline(&u);
+    endutxent();
+}
+
 #define SHELL "/bin/bash"
 typedef struct {
     char tty[8];
@@ -466,7 +511,8 @@ typedef struct {
 } con_t;
 static con_t g_con[8];
 static int   g_ncon, g_con_broken;
-static uid_t g_con_uid;
+static uid_t g_con_uid, g_desk_uid;
+static int   g_desk;            /* the desktop is on, g_desk_uid's */
 
 static con_t* con(const char* tty) {
     for (int i = 0; i < g_ncon; i++) if (!strcmp(g_con[i].tty, tty)) return &g_con[i];
@@ -528,6 +574,7 @@ static void con_start(con_t* c) {
     c->t = now_ms();
     if (p < 0) { logf_("%s: %s", c->tty, strerror(errno)); c->next = c->t + 5000; return; }
     c->pid = p;
+    log_in(c->tty, p, g_con_uid, 1);
     con_note();
 }
 
@@ -537,6 +584,7 @@ static void con_ended(con_t* c, int st) {
     long long t = now_ms();
     char path[24], why[96];
     int first = !strcmp(c->tty, "tty1") || !strcmp(c->tty, "ttyS0");
+    log_in(c->tty, c->pid, 0, 0);
     c->pid = 0;
     c->quick = t - c->t < 2000 ? c->quick + 1 : 0;
     c->next = c->quick >= 3 ? t + 10000 : t;
@@ -564,7 +612,15 @@ static void con_wanted(void) {
     if (n < 1) return;
     g_con_uid = (uid_t)strtoul(v[0], NULL, 10);
     for (int i = 0; i < g_ncon; i++) g_con[i].want = 0;
-    for (int i = 1; i < n; i++) { con_t* c = con(v[i]); if (c) c->want = 1; }
+    int desk = 0;
+    for (int i = 1; i < n; i++) {
+        if (!strcmp(v[i], ":0")) { desk = 1; continue; }
+        con_t* c = con(v[i]);
+        if (c) c->want = 1;
+    }
+    if (desk != g_desk || (desk && g_desk_uid != g_con_uid)) log_in(":0", 1, g_con_uid, desk);
+    g_desk = desk;
+    g_desk_uid = g_con_uid;
 }
 
 /* starts those that are due; ms to the next look, 0: none */
@@ -774,6 +830,7 @@ static void init_main(void) {
     logf_("init: started");
     if (access(RUN "/apps", F_OK) != 0) {            /* (not when it was only started again) */
         empty_tmp();
+        log_boot();
         unlink("/run/update/state");                 /* (an update's: done, or cut short by the restart) */
     }
     image_apps();

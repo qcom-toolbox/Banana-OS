@@ -55,7 +55,11 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `uuencode`, `uudecode` | A file as text, and back (`-m`: Base64; 64-bit) |
 | `locale`, `gencat` | The language settings in use; make a message catalogue for `catgets` (64-bit) |
 | `ipcs`, `ipcrm`, `ipcmk` | System V's message queues, semaphores and shared memory: list, remove, make (64-bit) |
-| `mesg [y\|n]` | May others write to this terminal (64-bit) |
+| `who`, `users` | Who is logged in, where and since when: `:0` is the desktop, `tty1`... a text console, `pts/0`... a login over `ssh`. `who -b`: when the computer started (64-bit) |
+| `mesg [y\|n]` | May others write to this terminal: not before `mesg y` (64-bit) |
+| `write <user>`, `talk <user>` | Send lines to the terminal of another user of this computer, or type to each other, each in half of the screen. They have said `mesg y` first (64-bit) |
+| `newgrp <group>`, `sg <group> <command>` | A shell, or one command, whose new files belong to another group you are in (64-bit) |
+| `ctags <files...>` | Writes `tags`: where each function and type is, for `vim` (Ctrl+]) and `vi`. C, C++, Python, shell, Go, Fortran and Rust; `ctags -x` prints them (64-bit) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |
 | `go`, `gofmt` | The Go language 1.27 (64-bit, `apt install go`, downloaded): `go run hello.go`, `go build`, `go test` |

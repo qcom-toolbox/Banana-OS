@@ -762,7 +762,7 @@ int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct
 	if (p.e)
 		return p.e;
 	int r = __banana->fs_utimes(p.s, !(flags & AT_SYMLINK_NOFOLLOW), t(0), t(1));
-	return r < 0 ? err(r, ENOENT) : 0;
+	return r < 0 ? err(r, EPERM) : 0;
 }
 
 int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {

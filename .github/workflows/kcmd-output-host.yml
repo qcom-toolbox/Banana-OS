@@ -67,6 +67,7 @@ jobs:
           python3 tools/test_volume_fuzz.py --rounds 600
           python3 tools/test_ext4_fuzz.py --rounds 1000
           python3 tools/test_cron.py
+          python3 tools/test_ctags.py
           python3 tools/test_fileops.py --sanitize
           python3 tools/test_fileops.py --32 --sanitize
           python3 tools/test_kcmd_output.py --32

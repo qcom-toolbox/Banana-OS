@@ -3,10 +3,10 @@ APP         = unixtools
 TITLE       = Unix commands
 VERSION     = 1.0
 TYPE        = console
-DESCRIPTION = getconf, gencat, iconv, locale, uuencode, compress, time and asa, as POSIX has them
+DESCRIPTION = getconf, gencat, iconv, locale, uuencode, compress, time, ctags, write, talk, newgrp and asa, as POSIX has them
 AUTHOR      = Banana OS
 CATEGORY    = System
-SRCS        = main.c getconf.c gencat.c iconv.c locale.c uucode.c small.c compress.c
-BIN         = getconf,gencat,iconv,locale,uuencode,uudecode,compress,uncompress,time,asa
+SRCS        = main.c getconf.c gencat.c iconv.c locale.c uucode.c small.c compress.c write.c talk.c newgrp.c ctags.c
+BIN         = getconf,gencat,iconv,locale,uuencode,uudecode,compress,uncompress,time,asa,write,talk,newgrp,sg,localedef,ctags
 
 include ../app.mk
