@@ -365,6 +365,11 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     (MIT), zlib, Brotli (MIT), the URW++ base fonts (AGPL with
                     an exception for documents) and Droid Sans Fallback
                     (Apache License 2.0).
+  GNU CSSC 1.4.1    Copyright (c) Free Software Foundation, Inc. and others.
+                    License: GNU GPL version 3 or later (COPYING); its `sccs`
+                    Copyright (c) Regents of the University of California (BSD).
+  GNU cflow 1.8     Copyright (c) Sergey Poznyakoff. License: GNU GPL version 3
+                    or later (COPYING).
   Lua 5.4.8         Copyright (c) Lua.org, PUC-Rio. License: MIT (COPYRIGHT).
   Python 3.13.7     Copyright (c) Python Software Foundation and others. License:
                     PSF License Agreement (LICENSE); with pip 25.2 (MIT), and

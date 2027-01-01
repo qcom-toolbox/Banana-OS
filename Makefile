@@ -364,7 +364,7 @@ kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-me
 PORTS64    = bash coreutils grep sed findutils diffutils gawk ncurses less zsh nano vim vi neofetch openssl openssh apache2 freerdp htop infozip tar gzip patch util-linux pciutils iputils tzdata xz bzip2 zstd make bc tree file psmisc jq rsync tmux ed pax curl wget
 # optional ones: built in the same way, but installed only when asked for
 # (`apt install neovim`, the App Store: the builtin: source)
-OPTPORTS64 = neovim git m4 lua python mupdf $(TOOLPORTS64)
+OPTPORTS64 = neovim git m4 lua python mupdf cssc cflow $(TOOLPORTS64)
 # what compiles programs, and Banana OS itself, on Banana OS (docs/SELFHOST.md)
 TOOLPORTS64 = binutils libc-dev gcc nasm ninja meson mtools xorriso perl cmake bison flex pkgconf autoconf automake libtool
 # TOOLCHAIN_DIR: a folder with those, built before (CI: toolchain.yml)

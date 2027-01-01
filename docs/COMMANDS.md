@@ -64,6 +64,9 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `mutool` | Draws the pages of a PDF as pictures (`mutool draw -o p%d.png letter.pdf`), takes one apart, puts several together: MuPDF 1.28 (64-bit, `apt install mupdf`) |
 | `printers`, `printers find`, `printers add <name> <address>`, `printers usual <name>` | The printers of this computer: those of the network, one more by its address, the one used when none is named, `remove` (64-bit) |
 | `ctags <files...>` | Writes `tags`: where each function and type is, for `vim` (Ctrl+]) and `vi`. C, C++, Python, shell, Go, Fortran and Rust; `ctags -x` prints them (64-bit) |
+| `cxref <files...>` | Where each name of a C program is declared (`*`) and used: file, function, lines (64-bit) |
+| `cflow <files...>` | Which function of a C program calls which: GNU cflow 1.8 (64-bit, `apt install cflow`) |
+| `admin`, `get`, `delta`, `prs`, `unget`, `sact`, `rmdel`, `val`, `what`, `sccs` | SCCS, the version control of UNIX: GNU CSSC 1.4 (64-bit, `apt install cssc`). For a project of today, use `git` |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |
 | `go`, `gofmt` | The Go language 1.27 (64-bit, `apt install go`, downloaded): `go run hello.go`, `go build`, `go test` |

@@ -15,7 +15,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
   computer starts; `at` and `batch` run them once. What they print arrives in `mail`, which also carries messages between
   the users of the computer. See the [user guide](docs/USER-GUIDE.md#scheduled-tasks).
 - `who` and `users` show who is logged in (64-bit): at the desktop, on a text console or over `ssh`. They always said nobody.
-- New commands from POSIX: `write` and `talk` between the users of the computer, `newgrp` and `sg`, `ctags`, `compress`, `uncompress`, `asa`, and `time` for programs without a shell.
+- New commands from POSIX: `write` and `talk` between the users of the computer, `newgrp` and `sg`, `ctags`, `cxref`, `compress`, `uncompress`, `asa`, and `time` for programs without a shell. `apt install cssc cflow` adds SCCS (`get`, `delta`, `what`...) and `cflow`.
 - **A damaged system disk no longer takes the system with it.** When the disk's file system had wrong values in it (a bad sector, a cut in the middle of a write), its driver could follow them: read or write outside its own partition, overflow the kernel's stack, or search a folder that never ends. It now refuses what cannot be right, and the rest of the disk stays usable. Checked on thousands of file systems damaged on purpose.
 - **On-screen keyboard**, for a touchscreen, or a mouse when the keyboard is missing. Its button is on the taskbar when
   there is a touchscreen, and in the corner of the login screen; *Settings > Keyboard* shows it on any computer. It has

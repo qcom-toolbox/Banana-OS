@@ -832,7 +832,11 @@ static const page_t PAGES[] = {
     { "newgrp", "users", "newgrp [group]", "a shell with another of your groups", "New files belong to that group. exit goes back.", NULL, NULL, "sg, id" },
     { "sg", "users", "sg <group> -c <command>", "one command with another of your groups", NULL, NULL, NULL, "newgrp" },
     { "ctags", "text", "ctags [-a] [-x] [-f file] <file>...", "where each function is, for vi and vim", "Writes ./tags; then Ctrl+] in vim goes to what is under the cursor. "
-      "C, C++, Python, shell, Go, Rust, Fortran.", NULL, "ctags *.c", "vi, vim" },
+      "C, C++, Python, shell, Go, Rust, Fortran.", NULL, "ctags *.c", "vi, vim, cxref" },
+    { "cxref", "text", "cxref [-c] [-s] [-o file] [-w columns] [-D name[=value]] [-U name] <file>...", "where each name of a C program is used",
+      "For each name: the files, the functions and the lines it is on; * marks where it is declared. The headers are not read: name them too.",
+      "-c|one table for all the files\n-s|without the files' names above\n-D NAME=VALUE|as if it were #defined\n-U NAME|as if it were not",
+      "cxref main.c\ncxref -c *.c *.h | less", "ctags" },
     { "iconv", "text", "iconv [-f from] [-t to] [file...]", "a text in another encoding", "-l lists the encodings.", NULL, "iconv -f latin1 -t utf-8 old.txt", NULL },
     { "uuencode", "text", "uuencode [-m] [file] <name>", "a file as text, to send by mail", "-m: in base64.", NULL, NULL, "uudecode" },
     { "uudecode", "text", "uudecode [-o file] [file]", "the file back from what uuencode made", NULL, NULL, NULL, "uuencode" },

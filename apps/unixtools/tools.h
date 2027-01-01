@@ -17,6 +17,7 @@ int newgrp_main(int argc, char** argv);
 int sg_main(int argc, char** argv);
 int localedef_main(int argc, char** argv);
 int ctags_main(int argc, char** argv);
+int cxref_main(int argc, char** argv);
 
 /* write.c, for talk: a user's terminal that takes messages, and text on it */
 #include <stdio.h>
