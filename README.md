@@ -24,7 +24,7 @@ Banana OS is an operating system written from scratch: its own 64-bit kernel, bo
 **The desktop**
 - Windows with the keyboard and the mouse (snapping, resizing, four virtual desktops), a taskbar with network status and a Start menu that searches programs and files; in English, French, German, Italian and Romansh
 - Files, Terminal (tabs), Notepad, Task Manager, Settings, Writer (letters and documents), Sheets (a spreadsheet), App Store, Banana Code, music and video players, Photos, Camera; one clipboard with a history for all of them
-- **Ladybird**, each page in its own processes, on 64-bit computers with 2 GB of memory; a small classic browser below that
+- **Ladybird**, each page in its own processes, on 64-bit computers with 1 GB of memory; a small classic browser below that
 - Remote desktop in both directions (RDP)
 
 **Programs**
@@ -52,7 +52,7 @@ It is experimental, and tested mostly in virtual machines: expect surprises on r
 
 - CPU : Yes (any x86-64 CPU runs the 64-bit kernel; an i686 runs the 32-bit one)
 - Firmware : UEFI or BIOS (legacy/CSM not required on UEFI machines; Secure Boot must be off - the ISO is not signed)
-- RAM : 256 MB (the live CD reads its apps from the CD: about 55 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 2 GB for the Ladybird browser, which falls back to the classic one below that)
+- RAM : 256 MB (the live CD reads its apps from the CD: about 55 MB used after the start; decoding a large photo for a wallpaper needs width x height x 3 bytes; 1 GB for the Ladybird browser, better 2, which falls back to the classic one below that)
 - GPU : any sort of graphics accelerator should do it
 - Keyboard / Mouse : PS/2 or USB; most laptop touchpads
 - Network : Intel e1000 (82540EM/82543GC/82545EM), AMD PCnet (PCnet-PCI II, PCnet-FAST III), virtio-net, Realtek RTL8139, Realtek RTL8111/8168/8169/8101, or a USB adapter (Realtek RTL8152/8152B such as the Lanberg NC-0100-01, CDC-ECM) - optional
@@ -119,7 +119,7 @@ The boot menu has both entries - **Banana OS 0.6 (64-bit)** and **(32-bit)**; th
    - Name: `Banana OS 0.6`
    - Type: `Other`
    - Version: `Other/Unknown (64-bit)`
-2. Assign at least **256 MB RAM** (2 GB for Ladybird)
+2. Assign at least **256 MB RAM** (1 GB for Ladybird, better 2)
 3. Network: Adapter 1, **NAT**, **Intel PRO/1000 MT Desktop**
 4. No virtual disk required (add one to use `install`)
 5. Attach `Banana_OS.iso` as optical media

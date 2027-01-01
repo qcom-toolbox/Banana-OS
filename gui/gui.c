@@ -1295,6 +1295,8 @@ static int tb_button_at(const fb_info_t* fi, int mx, int my) {
 }
 
 /* a little glyph per kind of window */
+static int  builtin_act(const char* name);
+static void desk_icon(int act, int x, int y, const char* app);
 static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
     int k = h >> 8, i = h & 0xFF;
     if (k == WK_TERM) { progicon_terminal(x, y, bg); return; }
@@ -1310,8 +1312,10 @@ static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
         else progicon_taskmgr(x, y, bg);
         return;
     }
-    if (k == WK_APPWIN && appwin_is_terminal(i)) {
-        progicon_terminal(x, y, bg);
+    const char* app = k == WK_APPWIN ? appwin_app(i) : "";
+    if (*app) {                                        /* (its own icon) */
+        int act = builtin_act(app);
+        desk_icon(act >= 0 ? act : ACT_RUN_APP, x, y, app);
         return;
     }
     progicon_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);

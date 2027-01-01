@@ -712,9 +712,7 @@ int appwin_of_app(const char* name) {
     return -1;
 }
 
-int appwin_is_terminal(int id) {
-    return id >= 0 && id < APPWIN_MAX && g_w[id].used && g_w[id].app_mem && !strcmp(g_w[id].app, "terminal");
-}
+const char* appwin_app(int id) { return id >= 0 && id < APPWIN_MAX && g_w[id].used && g_w[id].app_mem ? g_w[id].app : ""; }
 
 int appwin_front_id(void) {
     awin_t* w = front();

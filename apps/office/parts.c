@@ -399,7 +399,32 @@ static int save_now(void) {
     return write_to(g_path);
 }
 static void replace_answer(int i) { if (i) { g_after = A_NONE; return; } g_told = 1; if (write_to(g_wanted)) go_on(); }
+/* ── as a PDF: a file beside it, which is not the one in the window ── */
+static void pdf_write(const char* path) {
+    char err[200] = "", t[1300];
+    int bad = FILES.pdf(path, err, sizeof(err));
+    if (bad) snprintf(t, sizeof(t), "%s: %s", base(path), _(err)); else snprintf(t, sizeof(t), _("Saved: %s"), base(path));
+    say(t, bad);
+}
+static void pdf_answer(int i) { if (!i) pdf_write(g_wanted); }
+static void pdf_done(const char* path) {
+    int has = ends(path, ".pdf");
+    snprintf(g_wanted, sizeof(g_wanted), "%s%s", path, has ? "" : ".pdf");
+    if (!has && !access(g_wanted, F_OK)) ask(pdf_answer, _("Replace"), _("Cancel"), NULL, _("%s already exists. Replace it?"), base(g_wanted));
+    else pdf_write(g_wanted);
+}
+static void pdf_as(void) {
+    char n[300];
+    snprintf(n, sizeof(n), "%s", named());
+    char* dot = strrchr(n, '.');
+    if (dot && dot != n) *dot = 0;
+    strncat(n, ".pdf", sizeof(n) - strlen(n) - 1);
+    fc_save(_("Export as PDF"), folder(g_path), n, pdf_done);
+    g_gen++;
+}
+
 static void save_done(const char* path) {
+    if (ends(path, ".pdf")) { g_after = A_NONE; pdf_done(path); return; }      /* (that is what is meant) */
     snprintf(g_wanted, sizeof(g_wanted), "%s", path);
     if (!file_ours(path)) {
         snprintf(g_wanted, sizeof(g_wanted), "%s%s", path, FILES.type);
@@ -447,6 +472,7 @@ int file_do(int cmd) {
     case CMD_CLOSE: leave_for(A_CLOSE); return 1;
     case CMD_SAVE: g_after = A_NONE; save_now(); return 1;
     case CMD_SAVE_AS: g_after = A_NONE; save_as(); return 1;
+    case CMD_PDF: g_after = A_NONE; pdf_as(); return 1;
     }
     return 0;
 }

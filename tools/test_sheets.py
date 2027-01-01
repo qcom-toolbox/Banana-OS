@@ -3,8 +3,11 @@
 """Sheets' workbook (apps/sheets) on the build machine: formulas, formats, what
 is typed, undo, copies, rows and columns; .xlsx and .csv files there and back,
 and a file as Excel writes them, made here."""
-import subprocess, tempfile, xml.dom.minidom, zipfile
+import subprocess, sys, tempfile, xml.dom.minidom, zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pdfcheck
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -64,3 +67,25 @@ with tempfile.TemporaryDirectory(prefix='sheets-') as d:
         for n in z.namelist(): xml.dom.minidom.parseString(z.read(n))
         assert '_xlfn.CONCAT(' in z.read('xl/worksheets/sheet1.xml').decode() and {'[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/styles.xml', 'xl/worksheets/sheet2.xml'} <= set(z.namelist())
 print('its .xlsx is a sound ZIP of sound XML')
+
+# as PDFs, read by pdfcheck.py: every sheet, frozen rows and columns on each page, a wide one on its side
+with tempfile.TemporaryDirectory(prefix='sheets-') as d:
+    d = Path(d)
+    exe = d / 'pdf'
+    app = ROOT / 'apps/sheets'
+    subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-format-truncation', '-Wno-stringop-truncation', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DFONT_HOST',
+                    str(ROOT / 'tools/tests/sheets_pdf.c'), *(str(app / f'{n}.c') for n in ('book', 'formula', 'funcs', 'numfmt', 'files', 'xlsx', 'paper')), *(str(ROOT / f) for f in ('apps/office/pack.c', 'apps/office/pdf.c', 'apps/repod/inflate.c', 'gui/ttf.c', 'kernel/deflate.c')),
+                    '-o', str(exe), '-lm', '-include', str(ROOT / 'web/test/shim/types.h'), '-I' + str(ROOT / 'kernel'), '-I' + str(ROOT / 'gui')], check=True)
+    subprocess.run([str(exe), str(ROOT / 'fonts'), str(d)], check=True)
+    pages, title, marks = pdfcheck.read(d / 'small.pdf')
+    assert title == 'small' and len(marks) == len(pages) == 2 and marks[1] == 'Autre', (title, marks)
+    for want in ('Dépenses du mois', '850,50', '900,00', 'Un commentaire qui dépasse sur les voisines', '#DIV/0!', 'Une ligne beaucoup trop longue'): assert want in pages[0][2], want
+    assert pages[1][2] == 'Une autre feuille', pages[1]
+    pages, _, _ = pdfcheck.read(d / 'long.pdf')
+    assert len(pages) > 3 and all(p[2].startswith('Col0Col1Col2Col3Col4') for p in pages) and [int(l) for p in pages for l in p[2].split('\n')[1:] for l in [l[:len(l) // 5]]] == [r * 10 for r in range(1, 200)], pages[0][2][:200]
+    pages, _, _ = pdfcheck.read(d / 'wide.pdf')
+    assert len(pages) == 1 and pages[0][:2] == (842.25, 595.5) and pages[0][2].endswith('W13'), pages
+    pages, _, _ = pdfcheck.read(d / 'wider.pdf')
+    assert len(pages) > 2 and all('Nom0' in p[2] and 'Nom2' in p[2] for p in pages) and ''.join(p[2] for p in pages).count('R1C') == 59, [p[2][:60] for p in pages]
+    assert len(pdfcheck.read(d / 'nothing.pdf')[0]) == 1
+print('its PDFs have every cell, once')

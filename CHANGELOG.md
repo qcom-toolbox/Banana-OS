@@ -4,6 +4,14 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Writer and Sheets make PDFs**: *File > Export as PDF*, or Ctrl+P. The text can be selected and searched in it,
+  the fonts are in the file, and Writer's links and headings work. In Sheets every sheet is put on A4 pages: one
+  that is too wide lies on its side, then gets smaller, then goes on over several pages, each with the frozen
+  rows and columns.
+- **Ladybird starts from 1 GB of memory on** (it was 2): such computers got the small classic browser. Measured with
+  Wikipedia and GitHub open side by side: 730 MB used by the whole system.
+- **The taskbar and Alt+Tab show each program's own icon**; the windows of most of them had the same yellow box.
+- A theme made by somebody else could show, as the wallpaper, a picture its user is not allowed to read.
 - **Starting from a USB stick works again.** Since build-586, a computer started from a stick came up without a single
   program, only with the kernel's small emergency shell: the programs were looked for before the stick had been
   found. Starting from a CD, and systems installed on a disk, were not affected. It can now also start from a

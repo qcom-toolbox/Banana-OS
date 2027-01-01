@@ -323,7 +323,7 @@ browser, the app `/apps/ladybird`: a link to the image's own folder first,
 which an installed system copies to its disk in the background
 (apps/repod/image.c). `browser` opens it on
 an x86-64-v2 machine with
-2 GB, else the classic browser (`browser --classic`: `apps/browser`, `webhost`, `webworker`; nothing of it is in the
+1 GB, else the classic browser (`browser --classic`: `apps/browser`, `webhost`, `webworker`; nothing of it is in the
 64-bit kernel). It stays for smaller computers and web views, and Ladybird is slower under QEMU TCG: 49 s to a simple
 page against 4.8 s.
 

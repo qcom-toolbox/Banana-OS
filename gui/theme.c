@@ -237,7 +237,9 @@ int theme_apply(int i) {
                 char* sl = strrchr(path, '/');
                 if (sl) { sl[1] = 0; kstrlcat(path, w, sizeof(path)); }
             } else kstrlcpy(path, w, sizeof(path));
-            wallpaper_set_file(path, IMAGE_FILL, err, sizeof(err));
+            /* (who made the theme names it: only one that who chooses it may read) */
+            int fi = fs_find_file(path);
+            if (fi >= 0 && fs_access_entry(0, fi, 4)) wallpaper_set_file(path, IMAGE_FILL, err, sizeof(err));
         }
     }
     g_gen++;

@@ -10,7 +10,7 @@ ICON        = icon.png
 K           = ../../gui
 # the document (doc.h, layout.h: plain C, tried by tools/test_writer.py), its
 # window, and the desktop's drawing code compiled as it is (../kport)
-SRCS        = main.c page.c picture.c doc.c layout.c docx.c files.c ../office/pack.c ../office/parts.c \
+SRCS        = main.c page.c print.c picture.c doc.c layout.c docx.c files.c ../office/pack.c ../office/parts.c ../office/pdf.c ../office/pdffont.c $(K)/ttf.c \
               ../repod/inflate.c ../../kernel/deflate.c ../kport/kport.c ../kport/kfs.c \
               $(K)/filechooser.c $(K)/fileicons.c $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c $(K)/font8x8.c $(K)/i18n.c \
               $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c

@@ -11,6 +11,7 @@
 #include "font.h"
 #include "filechooser.h"
 #include "kbnav.h"
+#include "../office/pdf.h"
 
 doc_t* D;
 pos_t  g_at, g_from;
@@ -68,6 +69,7 @@ static void load(const char* path) {
     if (*D->lost) { snprintf(t, sizeof(t), _("Not shown: %s"), lost_text(D->lost)); say(t, 0); } else say("", 0);
 }
 static int  save(const char* path, char* err, size_t cap) { int rc = doc_save(D, path, err, cap); if (!rc) doc_saved(D); return rc; }
+static int  pdf(const char* path, char* err, size_t cap) { return doc_pdf(D, path, err, cap); }
 static int  dirty(void) { return D->dirty; }
 static const char* lost(void) { return D->lost; }
 static int  more(void) {                                             /* than its letters */
@@ -81,7 +83,7 @@ static int  more(void) {                                             /* than its
 static const char* const TYPES[] = { ".docx", ".txt", ".md", ".log", NULL };
 const files_t FILES = {
     "Document", ".docx", TYPES, "Open a document", "%s keeps only the text: no bold, pictures or tables.", "Saving removes from this file what Writer does not keep: %s.",
-    dirty, fresh, load, save, more, lost,
+    dirty, fresh, load, save, pdf, more, lost,
 };
 
 /* ── copying ── */
@@ -373,7 +375,7 @@ void do_it(int cmd) {
 
 /* ── menus ── */
 const item_t ITEMS[] = {
-    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S" }, { CMD_CLOSE, "Close", "Ctrl+W" },
+    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S" }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_TEXT, "Paste text only", "Ctrl+Shift+V" },
     { CMD_CLEAR, "Delete", "Delete" }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_REPLACE, "Replace...", "Ctrl+Shift+F" },
     { CMD_BOLD, "Bold", "Ctrl+B" }, { CMD_ITALIC, "Italic", "Ctrl+I" }, { CMD_UNDERLINE, "Underline", "Ctrl+U" }, { CMD_STRIKE, "Strikethrough", NULL }, { CMD_MONO, "Fixed-width letters", NULL }, { CMD_SUPER, "Superscript", NULL }, { CMD_SUB, "Subscript", NULL },
@@ -390,7 +392,7 @@ const item_t ITEMS[] = {
     { CMD_ZOOM_IN, "Zoom in", "Ctrl++" }, { CMD_ZOOM_OUT, "Zoom out", "Ctrl+-" }, { CMD_ZOOM_100, "100%", NULL }, { CMD_ZOOM_WIDE, "As wide as the window", NULL }, { CMD_ABOUT_KEYS, "Keys", "F1" },
 };
 const int NITEMS = N(ITEMS);
-static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
+static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_TEXT, CMD_CLEAR, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_REPLACE };
 static const int M_INSERT[] = { CMD_PICTURE, CMD_TABLE, CMD_LINK, CMD_DATE, 0, CMD_PAGE_BREAK, CMD_LINE_BREAK };
 static const int M_TEXT[] = { CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_MONO, CMD_SUPER, CMD_SUB, 0, CMD_COLOR, CMD_MARK, CMD_BIGGER, CMD_SMALLER, CMD_PLAIN };
@@ -668,6 +670,7 @@ static void key(int k) {
     case 14: do_it(CMD_NEW); return;
     case 15: do_it(CMD_OPEN); return;
     case 19: do_it(shift ? CMD_SAVE_AS : CMD_SAVE); return;
+    case 16: do_it(CMD_PDF); return;
     case 23: do_it(CMD_CLOSE); return;
     case 6:  do_it(shift ? CMD_REPLACE : CMD_FIND); return;
     case '+': case '=': do_it(CMD_ZOOM_IN); return;
@@ -834,6 +837,7 @@ int main(int argc, char** argv) {
     gfx_init();
     lay_width = width_of;
     lay_face = face_of;
+    pdf_font = system_font;
     take(doc_new());
     if (argc > 1) file_first(argv[1]);
     if (D->page_w > VIEW_R) page_zoom(0);                            /* (a narrow window: all of the page's width) */

@@ -227,13 +227,25 @@ void progicon_app(const char* name, int x, int y, uint32_t bg) {
     const uint32_t* pic = app_picture(name);
     if (pic) {
         int n = 14 * progicon_scale;                          /* 14 or 28 pixels */
+        uint32_t half[14 * 14];
+        if (n * 2 == PIC_N) {                           /* (four pixels into one, not every second one) */
+            for (int yy = 0; yy < n; yy++) for (int xx = 0; xx < n; xx++) {
+                uint32_t r = 0, g = 0, b = 0, k = 0;
+                for (int i = 0; i < 4; i++) {
+                    uint32_t c = pic[(yy * 2 + i / 2) * PIC_N + xx * 2 + i % 2];
+                    if (c != PIC_CLEAR) { r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; k++; }
+                }
+                half[yy * n + xx] = k < 2 ? PIC_CLEAR : (r / k) << 16 | (g / k) << 8 | b / k;
+            }
+        }
         for (int yy = 0; yy < n; yy++) {
-            const uint32_t* row = pic + (yy * PIC_N / n) * PIC_N;
+            const uint32_t* row = n * 2 == PIC_N ? half + yy * n : pic + (yy * PIC_N / n) * PIC_N;
+            int wide = n * 2 == PIC_N ? n : PIC_N;
             int xx = 0;
             while (xx < n) {                        /* runs of one colour: one rectangle */
-                uint32_t c = row[xx * PIC_N / n];
+                uint32_t c = row[xx * wide / n];
                 int run = 1;
-                while (xx + run < n && row[(xx + run) * PIC_N / n] == c) run++;
+                while (xx + run < n && row[(xx + run) * wide / n] == c) run++;
                 if (c != PIC_CLEAR) gfx_fill_rect(x + xx, y + yy, run, 1, c);
                 xx += run;
             }

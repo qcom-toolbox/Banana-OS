@@ -349,7 +349,7 @@ apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.
     apps/devmgr/devdata.c drivers/devices.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c \
     gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/notepad/notepad-i686.bpk.z apps/notepad/notepad-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/notepad/notepad.h     gui/textbuf.c gui/filechooser.c gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
-OFFICE   = apps/office/pack.c apps/office/pack.h apps/office/parts.c apps/office/parts.h apps/repod/inflate.c kernel/deflate.c apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c \
+OFFICE   = $(wildcard apps/office/*.c apps/office/*.h) gui/ttf.c gui/ttf.h apps/repod/inflate.c kernel/deflate.c apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c \
     gui/filechooser.c gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/sheets/sheets-i686.bpk.z apps/sheets/sheets-x86_64.bpk.z: $(wildcard apps/sheets/*.h) apps/sheets/icon.png $(OFFICE)
 apps/writer/writer-i686.bpk.z apps/writer/writer-x86_64.bpk.z: $(wildcard apps/writer/*.h) apps/writer/icon.png $(wildcard third_party/stb/*.h) $(OFFICE)

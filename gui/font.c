@@ -49,6 +49,14 @@ static const ttf_t* face_of(int face) {
     return r >= 0 ? &g_face[r] : NULL;
 }
 
+const uint8_t* font_file(int which, int all, uint32_t* len) {
+    if (!all) which = resolve(which);
+    else for (int f = 0, n = which, k = -1; ; f++) { if (f >= MAX_FACES) { which = k; break; } if (g_ok[f] && n-- == 0) { which = f; break; } }
+    if (which < 0) return NULL;
+    *len = g_face[which].len;
+    return g_face[which].d;
+}
+
 uint32_t utf8_next(const char** sp, const char* end) {
     const unsigned char* s = (const unsigned char*)*sp;
     if ((const char*)s >= end) return 0;

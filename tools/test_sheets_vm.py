@@ -8,8 +8,11 @@
   - that one opened again, a number changed: what depends on it follows;
   - Ctrl+Z takes it back; closing with changes asks.
 What it works out and every file's details: tools/test_sheets.py (no QEMU)."""
-import argparse, re, subprocess, sys
+import argparse, base64, re, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pdfcheck
 
 root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__)
@@ -34,6 +37,7 @@ cmds = a.first + [
     f'(sheets ~/sh2.xlsx &); ' + TITLE('sh2.xlsx - Sheets'), 'sleep 2',
     r"guikeys '2\n3\n=A1*A2+1\n'", 'sleep 1', r"guikeys '\x13'", until('[ -s ~/sh2.xlsx ]'), 'sleep 1',
     'unzip -t ~/sh2.xlsx | tail -1', 'echo "xlsx: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
+    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh2.pdf ]'), 'sleep 1', 'echo; echo sh2-begin; base64 ~/sh2.pdf; echo sh2-end',
     r"guikeys '\x07A1\n10\n\x13'", 'sleep 3', 'echo "changed: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x1a\x13'", 'sleep 3', 'echo "undone: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x07B1\nx\n\x17'", 'sleep 2', f'echo "asking: $({W} | grep -c "[*]sh2.xlsx") $(grep -c "^app .* sheets$" /proc/sysload)"',
@@ -59,11 +63,23 @@ checks = [
     ('closing with changes: it asks', r'asking: 1 2'),
     ("Don't Save: closed, the file as saved", r'closed: apps=1 0'),
 ]
+def pdf(name):
+    """the file the system made, brought here as text on its serial line, and read"""
+    m = re.search(rf'\n{name}-begin\n([A-Za-z0-9+/=\n]+)\n{name}-end', text)
+    try:
+        (out / f'{name}.pdf').write_bytes(base64.b64decode(m.group(1).replace('\n', '')))
+        return pdfcheck.read(out / f'{name}.pdf')
+    except Exception as e: print(f'  {name}: {type(e).__name__} {e}')
+    return [], None, []
 bad = 0
 for name, rx in checks:
     ok = re.search(rx, text) is not None
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
+pages, title, _ = pdf('sh2')
+ok = len(pages) == 1 and title == 'sh2' and pages[0][2].split('\n') == ['2', '3', '7']
+bad += not ok
+print(('PASS ' if ok else 'FAIL ') + 'Ctrl+P: a PDF with its cells')
 for rx in [r'sh-start-us \d+', r'app \d+ \d+ \d+ \d+ sheets', r'idle task .*']:
     m = re.search(rx, text)
     if m: print('  ' + m.group(0))

@@ -105,11 +105,11 @@ static int zr_open(zr_t* z, const char* zip, char* err, int cap) {
 /* the entry at *pos of the central directory into e (and its local header
  * offset): 1, 0 at the end, -1 if damaged */
 static int zr_next(zr_t* z, uint32_t* pos, zip_entry_t* e, uint32_t* local_off) {
-    if (*pos + 46 > z->cd_len) return 0;
+    if (*pos > z->cd_len || z->cd_len - *pos < 46) return 0;
     const uint8_t* p = z->cd + *pos;
     if (get32(p) != SIG_CENTRAL) return -1;
     uint16_t flags = get16(p + 8), nlen = get16(p + 28), xlen = get16(p + 30), clen = get16(p + 32);
-    if (*pos + 46u + nlen + xlen + clen > z->cd_len) return -1;
+    if (z->cd_len - *pos - 46u < (uint32_t)nlen + xlen + clen) return -1;
     memset(e, 0, sizeof(*e));
     e->method = get16(p + 10);
     e->mtime = from_dos(get16(p + 12), get16(p + 14));
@@ -181,7 +181,9 @@ static int make_parent(const char* path) {
 static uint8_t* entry_data(zr_t* z, const zip_entry_t* e, uint32_t local_off, char* why, int cap) {
     uint8_t h[30];
     if (read_at(z->idx, local_off, h, 30) < 0 || get32(h) != SIG_LOCAL) { kstrlcpy(why, "damaged (no local header)", (size_t)cap); return NULL; }
-    uint32_t data_off = local_off + 30u + get16(h + 26) + get16(h + 28);
+    uint64_t at = (uint64_t)local_off + 30u + get16(h + 26) + get16(h + 28);
+    if (at + e->csize > 0xFFFFFFFFu) { kstrlcpy(why, "damaged (out of the file)", (size_t)cap); return NULL; }
+    uint32_t data_off = (uint32_t)at;
     uint8_t* in = (uint8_t*)kmalloc(e->csize ? e->csize : 1);
     uint8_t* out = e->method == 0 ? in : (uint8_t*)kmalloc(e->size ? e->size : 1);
     if (!in || !out) { kfree(in); if (out != in) kfree(out); kstrlcpy(why, "too big for the memory", (size_t)cap); return NULL; }

@@ -11,6 +11,9 @@
 #include "kport.h"
 #include "filechooser.h"
 #include "kbnav.h"
+#include "font.h"
+#include "files.h"
+#include "../office/pdf.h"
 
 book_t*   B;
 area_t    g_clip_area;                   /* what was copied, and whether its frame still shows */
@@ -73,13 +76,14 @@ static int more_than_values(void) {                                  /* a text f
     return 0;
 }
 static int  save(const char* path, char* err, size_t cap) { int rc = book_save(B, path, err, cap); if (!rc) book_saved(B); return rc; }
+static int  pdf(const char* path, char* err, size_t cap) { return book_pdf(B, path, err, cap); }
 static int  dirty(void) { return B->dirty; }
 static void fresh(void) { take(book_new()); }
 static const char* lost(void) { return B->lost; }
 static const char* const TYPES[] = { ".xlsx", ".xlsm", ".csv", ".tsv", ".txt", NULL };
 const files_t FILES = {
     "Workbook", ".xlsx", TYPES, "Open a spreadsheet", "%s keeps only the values of one sheet: no formulas, colors or other sheets.", "Saving removes from this file what Sheets does not keep: %s.",
-    dirty, fresh, open_file, save, more_than_values, lost,
+    dirty, fresh, open_file, save, pdf, more_than_values, lost,
 };
 
 /* ── copying ── */
@@ -437,7 +441,7 @@ void do_it(int cmd) {
 
 /* ── menus ── */
 const item_t ITEMS[] = {
-    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", NULL }, { CMD_CLOSE, "Close", "Ctrl+W" },
+    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", NULL }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_VALUES, "Paste values only", "Ctrl+Shift+V" },
     { CMD_CLEAR, "Clear", "Delete" }, { CMD_CLEAR_ALL, "Clear with formats", NULL }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_GOTO, "Go to...", "Ctrl+G" },
     { CMD_FILL_DOWN, "Fill down", "Ctrl+D" }, { CMD_FILL_RIGHT, "Fill right", "Ctrl+R" },
@@ -451,7 +455,7 @@ const item_t ITEMS[] = {
     { CMD_MERGE, "Merge cells", NULL }, { CMD_SORT_UP, "Sort A to Z", NULL }, { CMD_SORT_DOWN, "Sort Z to A", NULL }, { CMD_FREEZE, "Freeze above and left of the cell", NULL }, { CMD_FREEZE_ROW, "Freeze the first row", NULL }, { CMD_FREEZE_COL, "Freeze the first column", NULL }, { CMD_UNFREEZE, "Unfreeze", NULL },
     { CMD_SHEET_NEW, "New sheet", NULL }, { CMD_SHEET_RENAME, "Rename", NULL }, { CMD_SHEET_REMOVE, "Delete", NULL }, { CMD_SHEET_LEFT, "Move left", NULL }, { CMD_SHEET_RIGHT, "Move right", NULL }, { CMD_ABOUT_KEYS, "Keys", "F1" },
 };
-static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
+static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_VALUES, 0, CMD_CLEAR, CMD_CLEAR_ALL, CMD_FILL_DOWN, CMD_FILL_RIGHT, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_GOTO };
 static const int M_INSERT[] = { CMD_ROW_ABOVE, CMD_ROW_BELOW, CMD_COL_LEFT, CMD_COL_RIGHT, 0, CMD_DEL_ROWS, CMD_DEL_COLS, 0, CMD_SUM, CMD_AVERAGE, CMD_COUNT, CMD_MIN, CMD_MAX, CMD_FUNCTIONS, CMD_TODAY, 0, CMD_SHEET_NEW };
 static const int M_FORMAT[] = { CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_BIGGER, CMD_SMALLER, 0, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_WRAP, CMD_MERGE, 0, CMD_COLOR, CMD_FILL, CMD_BORDERS, 0, CMD_FORMATS, CMD_MORE_DIGITS, CMD_LESS_DIGITS, CMD_F_CURRENCY, 0, CMD_AUTO_WIDTH, CMD_PLAIN };
@@ -648,6 +652,7 @@ static int ctrl_key(int k, int mods) {                               /* the same
     case 14: do_it(CMD_NEW); return 1;
     case 15: do_it(CMD_OPEN); return 1;
     case 19: do_it(shift ? CMD_SAVE_AS : CMD_SAVE); return 1;
+    case 16: do_it(CMD_PDF); return 1;
     case 23: do_it(CMD_CLOSE); return 1;
     case 6:  do_it(CMD_FIND); return 1;
     case 7:  do_it(CMD_GOTO); return 1;
@@ -804,7 +809,13 @@ static void keep_decimal(void) {
     g_comma_set = 0;
 }
 
+static int  on_paper(int bold, int px, const char* s, int n) { return text_n(s, n, bold ? FONT_SANS_BOLD : FONT_SANS, px); }
+static void letters(int px, int* above, int* line) { *above = text_up(px); *line = text_h(px); }
+
 int main(int argc, char** argv) {
+    paper_width = on_paper;
+    paper_tall = letters;
+    pdf_font = system_font;
     g_win = __banana->win_open("Sheets", 900, 580);
     if (g_win < 0) { fputs("sheets: Sheets needs the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 460, 300);

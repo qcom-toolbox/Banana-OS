@@ -7,11 +7,15 @@
     and each is there;
   - that one opened again and changed: saved, then Ctrl+Z and saved;
   - a text file: opened, added to, saved as text;
+  - Ctrl+P: a PDF, brought here and read: its text, in the system's fonts;
   - closing with changes asks.
 The document itself, its lines and every file's details: tools/test_writer.py
 (no QEMU)."""
-import argparse, re, subprocess, sys
+import argparse, base64, re, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pdfcheck
 
 root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__)
@@ -38,6 +42,8 @@ cmds = a.first + [
     r"guikeys '\x13'", until('[ -s ~/wr1.docx ]'), 'sleep 1',
     'unzip -t ~/wr1.docx | tail -1', f'echo "docx: {TEXT}"',
     f'echo "bold: $({XML} | grep -o "<w:b/>[^/]*/w:rPr><w:t[^<]*" | sed "s/.*>//")"', f'echo "list: $({XML} | grep -o "<w:numPr>" | wc -l)"',
+    'echo "fonts: $(ls /proc/fonts | tr "\\n" " ") $(head -c 4 /proc/fonts/sans | od -An -tx1)"',
+    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/wr1.pdf ]'), 'sleep 1', f'echo "title: $({W})"', 'echo; echo wr1-begin; base64 ~/wr1.pdf; echo wr1-end',
     r"guikeys '\x01\x18\x13'", 'sleep 3', f'echo "cut: {TEXT}"',
     r"guikeys '\x1a\x13'", 'sleep 3', f'echo "undone: {TEXT}"',
     r"guikeys 'x\x17'", 'sleep 2', f'echo "asking: $({W} | grep -c "[*]wr1.docx") $(grep -c "^app .* writer$" /proc/sysload)"',
@@ -61,17 +67,31 @@ checks = [
     ('... with what was typed', r'\ndocx: ' + ALL),
     ('... the bold word, and only it', r'\nbold: bold\n'),
     ('"* ": a list of it and what follows', r'\nlist: [23]\n'),
+    ('/proc/fonts: the files of the system\'s fonts', r'\nfonts: .*mono .*sans-bold.* 00 01 00 00\n'),
+    ('Export as PDF: the document stays the one in the window', r'\ntitle: .* wr1\.docx - Writer'),
     ('all cut, saved', r'\ncut: \|?\n'),
     ('Ctrl+Z: as it was', r'\nundone: ' + ALL),
     ('closing with changes: it asks', r'\nasking: 1 1'),
     ("Don't Save: closed, the file as saved", r'\nclosed: 0 ' + ALL),
     ('a text file: added to, still text', r'\ntxt: the first line\|second line\|'),
 ]
+def pdf(name):
+    """the file the system made, brought here as text on its serial line, and read"""
+    m = re.search(rf'\n{name}-begin\n([A-Za-z0-9+/=\n]+)\n{name}-end', text)
+    try:
+        (out / f'{name}.pdf').write_bytes(base64.b64decode(m.group(1).replace('\n', '')))
+        return pdfcheck.read(out / f'{name}.pdf')
+    except Exception as e: print(f'  {name}: {type(e).__name__} {e}')
+    return [], None, []
 bad = 0
 for name, rx in checks:
     ok = re.search(rx, text) is not None
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
+pages, title, _ = pdf('wr1')
+ok = len(pages) == 1 and title == 'wr1' and all(w in pages[0][2] for w in ('Hello there', 'Some bold words', 'one', 'two'))
+bad += not ok
+print(('PASS ' if ok else 'FAIL ') + 'Ctrl+P: a PDF that says what the document does')
 for rx in [r'wr-start-us \d+', r'app \d+ \d+ \d+ \d+ writer', r'idle task .*']:
     m = re.search(rx, text)
     if m: print('  ' + m.group(0))

@@ -42,6 +42,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "filesinfo.h"
 #include "sysconf.h"
 #include "users.h"
+#include "../gui/font.h"
 #include "pci.h"
 #include "passwd.h"
 #include "hwproc.h"
@@ -700,6 +701,31 @@ static char* random_read(const char* name, uint32_t* len) {
     return b;
 }
 
+/* ── /proc/fonts (Banana OS's own): the files of the fonts the system draws
+ * with, for programs that put them in a file (a PDF): what sans, mono and their
+ * bold ones are now, then each that is loaded, 0, 1, 2 ... ── */
+static const char* const g_font_files[] = { "sans", "sans-bold", "mono", "mono-bold", NULL };
+
+/* its file's name, "" the folder itself, NULL: another path */
+static const char* fonts_path(const char* apath) {
+    if (strncmp(apath, "/proc/fonts", 11) || (apath[11] && apath[11] != '/')) return NULL;
+    return apath[11] ? apath + 12 : "";
+}
+static const uint8_t* font_of(const char* name, uint32_t* len) {
+    for (int k = 0; g_font_files[k]; k++) if (!strcmp(name, g_font_files[k])) return font_file(FONT_SANS + k, 0, len);
+    int n = 0;
+    for (const char* c = name; *c; c++) { if (*c < '0' || *c > '9' || n > 99) return NULL; n = n * 10 + *c - '0'; }
+    return *name ? font_file(n, 1, len) : NULL;
+}
+static char* fonts_read(const char* name, uint32_t* len) {
+    uint32_t n = 0;
+    char* b = font_of(name, &n) ? (char*)kmalloc(n ? n : 1) : NULL;
+    const uint8_t* d = b ? font_of(name, len) : NULL;       /* (asked again: one the user added may be gone by now) */
+    if (!d || *len != n) { kfree(b); return NULL; }
+    memcpy(b, d, n);
+    return b;
+}
+
 /* ── /proc/sysvipc, as Linux has it: the queues, semaphores and memories
  * programs share by a key (kernel/ipc.c; the ipcs command) ── */
 #ifdef __x86_64__
@@ -886,6 +912,9 @@ int procfs_kind(const char* apath) {
     }
     int sysv = sysv_path(apath);
     if (sysv > -3) return sysv == -1 ? 2 : sysv >= 0;
+    const char* fnt = fonts_path(apath);
+    uint32_t font_len;
+    if (fnt) return !*fnt ? 2 : font_of(fnt, &font_len) ? 1 : 0;
     const char* rnd = random_path(apath);
     if (rnd) return !*rnd ? 2 : in_list(g_random_files, rnd, (int)strlen(rnd)) ? 1 : 0;
     {   /* /proc/PID/fd, /proc/PID/fd/N */
@@ -1032,6 +1061,7 @@ static void (*text_file(const char* name))(textbuf_t*) {
 char* procfs_read(const char* apath, uint32_t* len) {
     if (!strncmp(apath, "/proc/bus", 9) && (!apath[9] || apath[9] == '/')) return pci_proc_read(apath, len);
     if (random_path(apath)) return random_read(random_path(apath), len);
+    if (fonts_path(apath)) return fonts_read(fonts_path(apath), len);
 #ifdef __x86_64__
     if (sysv_path(apath) >= 0) {
         char* b = (char*)kmalloc(65536);
@@ -1268,6 +1298,15 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         for (int k = 0; g_sysv_files[k]; k++) if (index == k) { kstrlcpy(name, g_sysv_files[k], (size_t)cap); *is_dir = 0; return 1; }
         return 0;
     }
+    if (fonts_path(apath)) {
+        uint32_t l;
+        int k = 0;
+        if (*fonts_path(apath)) return 0;
+        *is_dir = 0;
+        for (; g_font_files[k]; k++) if (index == k) { kstrlcpy(name, g_font_files[k], (size_t)cap); return 1; }
+        ksnprintf(name, (size_t)cap, "%d", index - k);
+        return index >= k && font_file(index - k, 1, &l) != NULL;
+    }
     if (random_path(apath)) {
         for (int k = 0; g_random_files[k]; k++) if (index == k && !*random_path(apath)) { kstrlcpy(name, g_random_files[k], (size_t)cap); *is_dir = 0; return 1; }
         return 0;
@@ -1278,7 +1317,8 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         if (index == k) { kstrlcpy(name, "sys", (size_t)cap); *is_dir = 1; return 1; }
         if (index == k + 1) { kstrlcpy(name, "self", (size_t)cap); *is_dir = 1; return app_current_pid() > 0; }
         if (index == k + 2) { kstrlcpy(name, "bus", (size_t)cap); *is_dir = 1; return 1; }
-        k += 3;
+        if (index == k + 3) { kstrlcpy(name, "fonts", (size_t)cap); *is_dir = 1; return 1; }
+        k += 4;
         if (g_net_files[0]) { if (index == k) { kstrlcpy(name, "net", (size_t)cap); *is_dir = 1; return 1; } k++; }
         if (g_hw_files[0]) { if (index == k) { kstrlcpy(name, "hw", (size_t)cap); *is_dir = 1; return 1; } k++; }
         if (g_sysv_files[0]) { if (index == k) { kstrlcpy(name, "sysvipc", (size_t)cap); *is_dir = 1; return 1; } k++; }

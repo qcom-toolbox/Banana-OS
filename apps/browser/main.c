@@ -1562,7 +1562,7 @@ static void target(void) {
 
 /* Ladybird (ports/ladybird) is the system's browser where it can run: its
  * app is installed (/apps/ladybird - the image carries it), an
- * x86-64-v2 processor (2009 on: its JavaScript lexer uses SSE4.1) and 2 GB
+ * x86-64-v2 processor (2009 on: its JavaScript lexer uses SSE4.1) and 1 GB
  * of memory (its processes take ~600 MB). Elsewhere - and with `browser
  * --classic` - this window, on the kernel's engine. */
 #define LADYBIRD_APP "/apps/ladybird/bin/ladybird"
@@ -1579,7 +1579,7 @@ static const char* ladybird_cannot_run(void) {
     if (access(ladybird_path(), X_OK) != 0)
         return "Ladybird is not installed (no " LADYBIRD_APP " - an image without it, or the app was removed: update from an image that has it)";
     long pages = sysconf(_SC_PHYS_PAGES);
-    if (pages > 0 && (unsigned long long)pages * 4096ull < (1900ull << 20)) return "Ladybird needs 2 GB of memory";
+    if (pages > 0 && (unsigned long long)pages * 4096ull < (900ull << 20)) return "Ladybird needs 1 GB of memory";
     return NULL;
 #else
     return "Ladybird runs on the 64-bit system only";

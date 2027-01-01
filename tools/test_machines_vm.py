@@ -173,9 +173,13 @@ class Machine:
     def all(self):
         if not self.check('it starts', self.wait(r'banana@banana-os.*\$ $', 600), self.buf[-900:]): return
         # the drives, each of its size: a pattern in, looked for in the file, and read back
-        t = self.sh('cat /proc/block')
+        drive = lambda mb: next((m for m in re.finditer(r'^(\S+)\s+(\d+)\s+disk', t, re.M) if int(m[2]) == mb << 20), None)
+        for _ in range(60):                                           # (one behind two hubs comes seconds after the prompt)
+            t = self.sh('cat /proc/block')
+            if all(map(drive, self.disks.values())): break
+            time.sleep(0.5)
         for k, mb in self.disks.items():
-            m = next((m for m in re.finditer(r'^(\S+)\s+(\d+)\s+disk', t, re.M) if int(m[2]) == mb << 20), None)
+            m = drive(mb)
             if not self.check(f'drive {k}: found', m, t): continue
             r = self.sh(f'head -c 5000000 /dev/urandom > /tmp/p; doas umount {m[1]} 2>/dev/null; doas mkfs.fat -n TRY {m[1]}; doas umount {m[1]}; doas mount {m[1]} /mnt/try && doas cp /tmp/p /mnt/try/p && sync && '
                         f'doas umount /mnt/try && doas mount {m[1]} /mnt/try && md5sum < /mnt/try/p; md5sum < /tmp/p; head -c 512 /tmp/p | md5sum; doas umount /mnt/try', 200)
@@ -197,6 +201,7 @@ class Machine:
         (self.d / 'hwtest.txt').write_text(r + self.sh('cat ~/hardware-report.txt', 60))
 
         # the keyboard: a shell on tty2; the pointer: what its driver counted
+        count = lambda s: sum(map(int, re.findall(r'(\d+) (?:packets|samples|relative reports|used)', s)))
         was = self.sh('cat /proc/pointers')
         for i in range(12):
             self.qmp('input-send-event', events=[{'type': 'abs', 'data': {'axis': x, 'value': 4000 + i * 900}} for x in ('x', 'y')])
@@ -204,8 +209,7 @@ class Machine:
             time.sleep(0.1)
         time.sleep(1)
         now = self.sh('cat /proc/pointers')
-        moved = [re.sub(r'rc-.*', '', x, flags=re.S) for x in (was, now)]
-        self.check('the pointer moves', moved[0] != moved[1], was + now)
+        self.check('the pointer moves', count(now) > count(was), was + now)
         self.qmp('send-key', keys=[{'type': 'qcode', 'data': x} for x in ('alt', 'f2')])
         time.sleep(3 if KVM else 6)
         self.type('tty > /tmp/t2\n')
