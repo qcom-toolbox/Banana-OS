@@ -300,7 +300,10 @@ syscall_entry:
     PUSH_ALL
     cld
     mov rdi, rsp
-    call app_syscall                ; (returns with interrupts off)
+    call app_syscall
+    cli                             ; (a wait begun on another core and woken on this one comes back with them
+                                    ; on - and between "the app's stack" and sysret an interrupt would put
+                                    ; its frame on the app's stack: into its data, or, with SMAP, a full stop)
     mov rax, [rsp + 17 * 8]         ; where it returns to (rax comes back from the frame)
     sar rax, 47
     jz .app_half
