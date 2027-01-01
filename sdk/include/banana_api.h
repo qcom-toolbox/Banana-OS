@@ -879,6 +879,12 @@ typedef struct banana_api {
      * descriptors, and wake(word) ends the wait - for a library that has
      * descriptors of its own beside the system's (mlibc's epoll, eventfd) */
     int  (*poll_word)(void* fds, int n, int timeout_ms, volatile int* word, int val);
+
+    /* message queues, semaphores and memory by name or by key (mq_open; msgget,
+     * semget, shmget), signals that carry a number (sigqueue, sigtimedwait) and
+     * timers (timer_create): what op is and what io has for it, BANANA_IPC_*
+     * below. 0 or more, or -errno */
+    long (*ipc)(int op, void* io);
 } banana_api_t;
 
 #define BANANA_FDS_MAX    32
@@ -888,6 +894,40 @@ typedef struct banana_api {
 #define BANANA_INJECT_KEY   1
 #define BANANA_INJECT_MOUSE 2
 #define BANANA_INJECT_WHEEL 3
+
+/* ipc()'s: a[] in and out (ns: nanoseconds), p and n a buffer. Numbers are Linux's */
+typedef struct { long long a[8]; void* p; unsigned long n; } banana_ipc_t;
+#define BANANA_IPC_NONE       0        /* 1: the system has these */
+/* POSIX message queues: p the name, a: flags, mode, how many, how long -> a descriptor */
+#define BANANA_IPC_MQ_OPEN    1
+#define BANANA_IPC_MQ_UNLINK  2        /* p: the name */
+#define BANANA_IPC_MQ_SEND    3        /* a: descriptor, priority, until (UTC ns; -1: no end; -2: not a time) */
+#define BANANA_IPC_MQ_RECV    4        /* ... -> bytes; a[1] the priority */
+#define BANANA_IPC_MQ_ATTR    5        /* a: descriptor, set?, flags -> a[2] flags, how many, how long, there now */
+#define BANANA_IPC_MQ_NOTIFY  6        /* a: descriptor, how (0 no more, 1 signal, 2 nothing, 3 thread), signal, value -> a number */
+#define BANANA_IPC_MQ_NOTED   7        /* a: descriptor, that number: waits - 1 a message came, 0 no more */
+/* System V: kind 0 messages, 1 semaphores, 2 memory */
+#define BANANA_IPC_SV_GET    10        /* a: kind, key, size, flags -> id */
+#define BANANA_IPC_SV_RM     11        /* a: kind, id */
+#define BANANA_IPC_SV_STAT   12        /* a: kind, id; p: 16 long long (kernel/ipc.h) */
+#define BANANA_IPC_SV_SET    13        /* a: kind, id, uid, gid, mode, a queue's most bytes */
+#define BANANA_IPC_MSGSND    14        /* a: id, type, flags; p, n: the text */
+#define BANANA_IPC_MSGRCV    15        /* ... -> bytes; a[1] its type */
+#define BANANA_IPC_SEMOP     16        /* a: id, ns at most (-1: no end); p: n struct sembuf */
+#define BANANA_IPC_SEMCTL    17        /* a: id, which, command, value; p: all the values */
+#define BANANA_IPC_SHMAT     18        /* a: id, where (0: anywhere), flags -> the address */
+#define BANANA_IPC_SHMDT     19        /* a: the address */
+/* signals */
+#define BANANA_IPC_SIGSEND   20        /* a: process, signal, value, si_code, thread (-1: any) */
+#define BANANA_IPC_SIGWAIT   21        /* a: the set, ns at most (-1: no end); p: a banana_siginfo_t, or NULL -> the signal */
+/* timers: clock 0 the time of day, 1 since the start, 2 the processors' for this process */
+#define BANANA_IPC_TIMER_NEW  22       /* a: clock, how (1 signal, 2 nothing, 3 thread), signal, value, thread -> id */
+#define BANANA_IPC_TIMER_SET  23       /* a: id, absolute?, ns, every ns -> a[2], a[3] as they were */
+#define BANANA_IPC_TIMER_GET  24       /* a: id -> a[2], a[3] */
+#define BANANA_IPC_TIMER_OVER 25       /* a: id -> how often it was up unheard */
+#define BANANA_IPC_TIMER_DEL  26
+#define BANANA_IPC_TIMER_WAIT 27       /* a: id: waits until it is up -> how often it was */
+#define BANANA_IPC_CPUTIME    28       /* -> a: processor time in us: this process's, its children's (waited for), this thread's */
 
 #define BANANA_SIG_DEFAULT 0
 #define BANANA_SIG_IGNORE  1

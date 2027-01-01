@@ -27,6 +27,16 @@ void fpu_restore(uint8_t* area);
 /* clean registers for a task starting: nothing of another task's left */
 void fpu_reset(void);
 
+/* A signal's frame has the fxsave part always, and an xsave image after it
+ * when the program has something in the wide halves of its registers (AVX,
+ * AVX-512): the handler's memcpy would leave its own there. fpu_wide: how many
+ * bytes that image takes now, 0 if there is nothing in them. fpu_wide_save: it
+ * (64-byte aligned, FPU_AREA). fpu_signal_back: the registers from a frame a
+ * program may have written anything into; wide: its image of n bytes, or NULL */
+uint32_t fpu_wide(void);
+void fpu_wide_save(uint8_t* area);
+void fpu_signal_back(const uint8_t* fx, const uint8_t* wide, uint32_t n);
+
 /* what is on, for selftest and lscpu: "x87 SSE AVX AVX-512 (xsave, 2688 bytes)" */
 void fpu_describe(char* out, int cap);
 /* 1 if apps can use AVX (the processor has it and it is turned on) */

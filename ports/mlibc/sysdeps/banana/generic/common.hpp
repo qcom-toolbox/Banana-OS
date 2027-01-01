@@ -12,6 +12,21 @@ extern "C" volatile unsigned long __banana_sig_handled;
 // ... those of this thread, and which of them have no SA_RESTART (semaphore.cpp)
 extern __thread volatile unsigned int __banana_sig_mine, __banana_sig_cuts;
 
+extern "C" int __banana_tableless;      // (entry.cpp)
+
+// a call that may wait, in a function that may be a cancellation point
+// (cancel.cpp). The dynamic linker has a table alone, and no use for them
+extern "C" {
+#define BCAN_STUB(name) [[gnu::visibility("hidden")]] extern const char __bcan_##name[];
+BCAN_STUB(write) BCAN_STUB(open) BCAN_STUB(read) BCAN_STUB(wait) BCAN_STUB(sleep_ms) BCAN_STUB(poll) BCAN_STUB(poll_mask)
+BCAN_STUB(poll_word) BCAN_STUB(proc_wait) BCAN_STUB(sig_suspend) BCAN_STUB(fd_fcntl) BCAN_STUB(sock_connect)
+BCAN_STUB(sock_accept) BCAN_STUB(sock_send) BCAN_STUB(sock_recv) BCAN_STUB(fd_sendfds) BCAN_STUB(fd_recvfds) BCAN_STUB(ipc)
+#undef BCAN_STUB
+[[gnu::visibility("hidden")]] bool __banana_cancelled(void);
+[[gnu::visibility("hidden")]] long __banana_ipc_wait(int op, banana_ipc_t *q);
+}
+#define BCAN(name) (__banana_tableless ? reinterpret_cast<decltype(__banana->name)>(const_cast<char *>(__bcan_##name)) : __banana->name)
+
 namespace banana {
 
 // fd_fcntl's own request for flock(2): its operation, or 0 to ask whether
@@ -20,6 +35,10 @@ constexpr int fcntl_flock = 0x4C4B;
 
 // a newer call's -errno, or an older one's -1 (then: dflt)
 inline int err(long r, int dflt = EIO) { return r < -1 && r > -4096 ? (int)-r : dflt; }
+
+// `ipc`, the system's call for queues, timers and signals with a number: 0 or
+// more, or -errno (-ENOSYS: a system from before it)
+inline long ipc(int op, banana_ipc_t *q) { return BANANA_HAS(__banana, ipc) ? __banana->ipc(op, q) : -ENOSYS; }
 
 // why a path could not be used, for the calls that say only -1
 inline int why_not(const char *path) {
@@ -59,3 +78,10 @@ struct Path {
 };
 
 } // namespace banana
+
+namespace mlibc {
+// whether so much may not be locked in memory (RLIMIT_MEMLOCK; process.cpp), and
+// whether what is mapped from now on counts: mlockall(MCL_FUTURE)
+bool lock_over(size_t size);
+extern int locks_new;
+}

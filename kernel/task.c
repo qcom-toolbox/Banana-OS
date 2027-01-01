@@ -64,6 +64,7 @@ typedef struct task {
     uint64_t     life_cyc;                /* ... for the task's life */
     volatile uint32_t away_window_us;     /* time on other cores (added by them), in microseconds */
     uint32_t     away_life_ms, away_life_us;  /* (_us: what is not yet a whole ms) */
+    volatile uint32_t adding, added;      /* those changing these now, and how often it was done (task_cpu_us) */
     /* parked on another core: a wait (kernel/app.c, the SDK's semaphores and
      * condition variables) that sleeps there - no trip to the boot core */
     volatile int park_state;              /* PARK_* (under park_lk) */
@@ -616,14 +617,20 @@ int task_parked(int pid) {
 
 /* ── the boot core's scheduler ───────────────────────────────────── */
 
+/* between these, its times do not add up: whoever reads them on another core looks again */
+static inline void times_begin(task_t* t) { __sync_fetch_and_add(&t->adding, 1); }
+static inline void times_end(task_t* t)   { __sync_fetch_and_add(&t->added, 1); __sync_fetch_and_sub(&t->adding, 1); }
+
 /* the time since it got the CPU: its statistics and its virtual run time */
 static void account(task_t* t) {
     uint64_t now = timer_counter_near();
     uint64_t d = now - t->run_start;
+    if (t == &g_idle) { t->run_start = now; return; }
+    times_begin(t);
     t->run_start = now;
-    if (t == &g_idle) return;
-    t->window_cyc += d;
     t->life_cyc += d;
+    times_end(t);
+    t->window_cyc += d;
     t->here_cyc += d;
     t->vruntime += d * 1024u / t->weight;
     uint64_t per_us = g_counter_per_ms / 1000u ? g_counter_per_ms / 1000u : 1;
@@ -1122,12 +1129,21 @@ uint64_t task_cpu_us(int pid) {
     for (int i = 0; i < g_count; i++) {
         task_t* t = &g_tasks[i];
         if ((int)t->pid != pid || t->state == TASK_UNUSED) continue;
-        uint64_t us = t->life_cyc / per_us + t->away_life_ms * 1000ull + t->away_life_us + t->away_window_us;
-        if (t == g_current) return us + (timer_counter_near() - t->run_start) / per_us;
-        for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++) {
-            if (g_ap[c].task != t) continue;
-            uint32_t now = now_us(), since = g_ap[c].since_us;
-            if ((int32_t)(now - since) > 0) us += now - since;
+        uint64_t us = 0;
+        for (int tries = 0; tries < 1000; tries++) {
+            uint32_t was = t->added;
+            int busy = t->adding != 0;
+            __sync_synchronize();
+            us = t->life_cyc / per_us + t->away_life_ms * 1000ull + t->away_life_us + t->away_window_us;
+            if (t == g_current) us += (timer_counter_near() - t->run_start) / per_us;
+            else for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++) {
+                if (g_ap[c].task != t) continue;
+                uint32_t now = now_us(), since = g_ap[c].since_us;
+                if ((int32_t)(now - since) > 0) us += now - since;
+            }
+            __sync_synchronize();
+            if (!busy && !t->adding && t->added == was) break;
+            __asm__ volatile("pause");
         }
         return us;
     }
@@ -1160,10 +1176,12 @@ static void recompute_cpu_window(void) {
     uint32_t boot_ms = 0;
     for (int i = 0; i < g_count; i++) {
         task_t* t = &g_tasks[i];
+        times_begin(t);
         uint32_t away_us = __sync_fetch_and_and(&t->away_window_us, 0);
         t->away_life_us += away_us;
         t->away_life_ms += t->away_life_us / 1000u;
         t->away_life_us %= 1000u;
+        times_end(t);
         uint64_t per_us = g_counter_per_ms / 1000u ? g_counter_per_ms / 1000u : 1;
         uint32_t here_us = (uint32_t)(t->window_cyc / per_us);
         boot_ms += here_us / 1000u;
@@ -1456,11 +1474,13 @@ void task_ap_loop(int cpu) {
          * whole TLB at every CR3 load). Before they go, uspace_destroy has
          * every core still on them load the kernel's: smp_space_gone) */
         /* t stopped: a system call, its turn ended, or a fault */
-        a->task = NULL;
-        __sync_lock_release(&t->on_ap);     /* (off its stack: it may be queued again from here on) */
         uint32_t end = now_us();
-        t->ap_vr += (end - a->since_us) * 1024u / t->weight + 1;
+        times_begin(t);
+        a->task = NULL;
         __sync_fetch_and_add(&t->away_window_us, end - a->since_us);
+        times_end(t);
+        __sync_lock_release(&t->on_ap);     /* (off its stack: it may be queued again from here on) */
+        t->ap_vr += (end - a->since_us) * 1024u / t->weight + 1;
         __sync_fetch_and_add(&a->busy_us, end - a->counted_us);
         if (a->reason == AP_REQUEUE) {
             /* its turn is over because others wait: it goes behind them in
@@ -1514,6 +1534,15 @@ void task_ipi(void) {
     if (ap_due_home(t, ran)) { __sync_fetch_and_add(&g_ap_home_n, 1); ap_switch_out(a, t, AP_HOME); }
     else if (!aff_ok(t, c)) ap_switch_out(a, t, AP_REQUEUE);   /* (its affinity changed: q_push finds it a core) */
     else if (q_waiting() && (ran >= ap_slice(t) || wake_preempt(a, t, ran))) ap_switch_out(a, t, AP_REQUEUE);
+}
+
+void task_tell(int pid) {
+    if (pid < 0 || pid >= g_count) return;
+    const task_t* t = &g_tasks[pid];
+    int me = cpu_id();
+    if (me != 0 && t == g_current) { smp_send_ipi(0, SMP_VEC_KICK); return; }
+    for (int c = 1; c < cpu_count() && c < SMP_MAX_CPUS; c++)
+        if (c != me && g_ap[c].task == t) { smp_send_ipi(c, SMP_VEC_KICK); return; }
 }
 
 void task_smp_tick(void) {

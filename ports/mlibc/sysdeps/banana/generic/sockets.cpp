@@ -101,7 +101,7 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t
 }
 
 int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
-	int r = __banana->sock_connect(fd, addr_ptr, (int)addr_length);
+	int r = BCAN(sock_connect)(fd, addr_ptr, (int)addr_length);
 	for (int d : {POLLIN, POLLOUT})      // (an epoll set that watched it before: ready anew)
 		banana::ran_dry(fd, d, 0, 0, true);
 	return r < 0 ? -r : 0;
@@ -114,7 +114,7 @@ int Sysdeps<Listen>::operator()(int fd, int backlog) {
 
 int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_length, int flags) {
 	int l = addr_length ? (int)*addr_length : 0;
-	int r = __banana->sock_accept(fd, addr_ptr, addr_length ? &l : nullptr);
+	int r = BCAN(sock_accept)(fd, addr_ptr, addr_length ? &l : nullptr);
 	if (r < 0) {
 		banana::ran_dry(fd, POLLIN, 0, 0, err(r, EINVAL) == EAGAIN);
 		return err(r, EINVAL);
@@ -174,8 +174,8 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 		memcpy(along.sa, hdr->msg_name, hdr->msg_namelen);
 		flags |= FDS_NAMED;
 	}
-	long r = nfds ? __banana->fd_sendfds(fd, buf, n, fds, nfds, flags)
-	              : __banana->sock_send(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
+	long r = nfds ? BCAN(fd_sendfds)(fd, buf, n, fds, nfds, flags)
+	              : BCAN(sock_send)(fd, buf, n, flags, hdr->msg_name, (int)hdr->msg_namelen);
 	if (r < 0) {
 		banana::ran_dry(fd, POLLOUT, 0, 0, err(r, EPIPE) == EAGAIN);
 		return err(r, EPIPE);
@@ -202,7 +202,7 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 		joined.resize(n ? n : 1);
 		nfds = room;
 		along.salen = sizeof(along.sa);
-		r = __banana->fd_recvfds(fd, joined.data(), n, fds, &nfds, (flags & ~MSG_CMSG_CLOEXEC) | MSG_TRUNC | FDS_NAMED);
+		r = BCAN(fd_recvfds)(fd, joined.data(), n, fds, &nfds, (flags & ~MSG_CMSG_CLOEXEC) | MSG_TRUNC | FDS_NAMED);
 		if (r == -88 || r == -95) {
 			nfds = 0;
 			r = -88;            // (not a socket pair: as recv)
@@ -221,13 +221,13 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	if (r != -88) {
 		// (done above)
 	} else if (hdr->msg_iovlen == 1) {
-		r = __banana->sock_recv(fd, hdr->msg_iov[0].iov_base, hdr->msg_iov[0].iov_len, flags | MSG_TRUNC,
+		r = BCAN(sock_recv)(fd, hdr->msg_iov[0].iov_base, hdr->msg_iov[0].iov_len, flags | MSG_TRUNC,
 				hdr->msg_name, hdr->msg_name ? &salen : nullptr);
 	} else {
 		size_t n = iov_total(hdr);
 		frg::vector<char, MemoryAllocator> joined{getAllocator()};
 		joined.resize(n);
-		r = __banana->sock_recv(fd, joined.data(), n, flags | MSG_TRUNC, hdr->msg_name, hdr->msg_name ? &salen : nullptr);
+		r = BCAN(sock_recv)(fd, joined.data(), n, flags | MSG_TRUNC, hdr->msg_name, hdr->msg_name ? &salen : nullptr);
 		size_t k = 0;
 		for (size_t i = 0; r > 0 && i < (size_t)hdr->msg_iovlen && k < (size_t)r; i++) {
 			size_t c = hdr->msg_iov[i].iov_len < (size_t)r - k ? hdr->msg_iov[i].iov_len : (size_t)r - k;
@@ -331,7 +331,7 @@ int Sysdeps<Peername>::operator()(int fd, struct sockaddr *addr_ptr, socklen_t m
 int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {
 	if (__banana_ufd_any && __banana_ufd_any(fds, count))
 		return __banana_ufd_poll(fds, count, timeout, num_events);
-	int r = __banana->poll(fds, (int)count, timeout);
+	int r = BCAN(poll)(fds, (int)count, timeout);
 	if (r < 0)
 		return err(r, EINVAL);
 	*num_events = r;

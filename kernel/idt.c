@@ -753,6 +753,7 @@ void ipi_handler(registers_t* regs) {
         smp_call_service();
         irq_count(IRQ_STAT_IPI, t0);           /* (before task_ipi: it may switch tasks) */
         task_ipi();
+        if ((regs->cs & 3) == 3) app_told((uintptr_t)REG_IP(regs), regs);
     }
 }
 

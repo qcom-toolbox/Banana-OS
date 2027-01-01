@@ -11,7 +11,6 @@
 
 #define PG       4096u
 #define RUN      64u                       /* pages looked at at a time */
-#define PAST_END (16u << 20)               /* a mapping may go this far past the file's end */
 
 typedef struct {
     int      idx;                          /* the file (kept: fs_opened) */
@@ -22,7 +21,7 @@ typedef struct {
     uint8_t  failed;                       /* (said once) */
 } fshare_t;
 
-#define FILES 128
+#define FILES 1024
 static fshare_t g_sh[FILES];
 static int g_used;
 
@@ -65,7 +64,7 @@ static int load(fshare_t* h, uint32_t k, uint32_t n) {
         while (m < RUN && i + m < n && !h->have[k + i + m]) m++;
         if (at < size) {
             uint32_t len = size - at < (uint64_t)m * PG ? (uint32_t)(size - at) : m * PG;
-            if (!b && !(b = (uint8_t*)kmalloc(RUN * PG))) return -12;
+            if (!b && !(b = (uint8_t*)kmalloc((n < RUN ? n : RUN) * PG))) return -12;
             if (fs_read(h->idx, (uint32_t)at, b, len) != (int)len) rc = -5;
             else if (kshm_write(h->s, at, b, len) != (long)len) rc = -12;
         }
@@ -95,8 +94,9 @@ static int flush(fshare_t* h, uint32_t off, uint32_t len) {
         uint32_t m = 1;
         while (i + m < n && w[k + i + m]) m++;
         if (!mem) {
-            mem = (uint8_t*)kmalloc(RUN * PG);
-            was = (uint8_t*)kmalloc(RUN * PG);
+            uint32_t room = last - k < RUN ? last - k : RUN;      /* (no more than it takes: memory may be in small pieces) */
+            mem = (uint8_t*)kmalloc(room * PG);
+            was = (uint8_t*)kmalloc(room * PG);
             if (!mem || !was) { rc = -12; break; }
         }
         uint32_t p = k + i, at = p * PG, bytes = size - at < m * PG ? size - at : m * PG;
@@ -149,17 +149,21 @@ static int grow(fshare_t* h, uint32_t n) {
 }
 
 long fshare_map(uspace_t* us, int idx, uintptr_t at, uint64_t off, uint64_t len, int prot, int ro) {
-    if (!len || (off & (PG - 1)) || off + len < off) return -22;
+    if (!len || (off & (PG - 1))) return -22;
+    if (off + len < off || off + len > UVM_SIZE) return -12;
     fs_file_t* f = fs_file_info(idx);
     if (!f || !f->used) return -9;
     uint64_t end = (off + len + PG - 1) & ~(uint64_t)(PG - 1), size = ((uint64_t)f->size + PG - 1) & ~(uint64_t)(PG - 1);
-    if (end > KSHM_MAX_BYTES || (end > size && end - size > PAST_END)) return -12;
+    /* (past the file's end: nothing yet - wrote() when it is longer) */
+    uint64_t upto = end < size ? end : size > off ? size : off;
+    if (upto > off && upto > KSHM_MAX_BYTES) return -12;
     fshare_t* h = find(idx);
     if (!h) {
         for (int i = 0; i < FILES && !h; i++) if (!g_sh[i].s) h = &g_sh[i];
         if (!h) return -23;
         kshm_t* s = kshm_new("");
         if (!s) return -12;
+        if (kshm_track(s)) { kshm_put(s); return -12; }
         memset(h, 0, sizeof(*h));
         h->s = s;
         h->idx = idx;
@@ -171,10 +175,10 @@ long fshare_map(uspace_t* us, int idx, uintptr_t at, uint64_t off, uint64_t len,
     }
     int mine = enter(h);
     if (!h->s) return -11;
-    int rc = grow(h, (uint32_t)(end / PG));
-    if (!rc) rc = load(h, (uint32_t)(off / PG), (uint32_t)((end - off) / PG));
-    uintptr_t a = rc ? 0 : kshm_map_at(h->s, us, at, off, end - off, prot);
-    if (a && ro) kshm_readonly(us, a);
+    int rc = upto > off ? grow(h, (uint32_t)(upto / PG)) : 0;
+    uint64_t have = (uint64_t)h->pages * PG < end ? (uint64_t)h->pages * PG : end;       /* (more, if it was longer once) */
+    if (!rc && have > off) rc = load(h, (uint32_t)(off / PG), (uint32_t)((have - off) / PG));
+    uintptr_t a = rc ? 0 : kshm_map_past(h->s, us, at, off, end - off, prot, ro);
     if (mine) h->owner = 0;
     if (!a && !kshm_maps(h->s)) drop(h);
     return a ? (long)a : rc ? rc : -12;
@@ -238,17 +242,36 @@ static void wrote(int idx, uint32_t off, uint32_t len) {
         at += n;
     }
     kfree(b);
+    /* longer: the mappings that went past its end show what is there now */
+    uint32_t most = kshm_beyond(h->s), now = (uint32_t)(((uint64_t)size + PG - 1) / PG), had = h->pages;
+    if (now > most) now = most;
+    if (now > had && grow(h, now) == 0 && load(h, had, now - had) == 0) kshm_reach(h->s);
     h->owner = 0;
 }
 
 /* ── shared memory by name ─────────────────────────────────────────── */
 
-#define NAMES 128
+#define NAMES 4096                      /* at most: the table begins with 64 and doubles */
 typedef struct { char name[128]; kshm_t* s; uint32_t uid, gid, mode, made; } shment_t;
-static shment_t g_names[NAMES];
+static shment_t* g_names;
+static int g_nnames;                    /* the places in it */
+
+/* a free place, or NULL */
+static shment_t* name_place(void) {
+    for (int i = 0; i < g_nnames; i++) if (!g_names[i].s) return &g_names[i];
+    int n = g_nnames ? g_nnames * 2 : 64;
+    shment_t* t = n <= NAMES ? (shment_t*)kzalloc((size_t)n * sizeof(*t)) : NULL;
+    if (!t) return NULL;
+    if (g_nnames) memcpy(t, g_names, (size_t)g_nnames * sizeof(*t));
+    kfree(g_names);
+    g_names = t;
+    shment_t* e = &t[g_nnames];
+    g_nnames = n;
+    return e;
+}
 
 static shment_t* named(const char* name) {
-    for (int i = 0; i < NAMES; i++) if (g_names[i].s && !strcmp(g_names[i].name, name)) return &g_names[i];
+    for (int i = 0; i < g_nnames; i++) if (g_names[i].s && !strcmp(g_names[i].name, name)) return &g_names[i];
     return NULL;
 }
 
@@ -260,7 +283,7 @@ int shmname_open(const char* name, int flags, uint32_t mode, uint32_t uid, uint3
     if (e && (flags & 0100) && (flags & 0200)) return -17;                 /* O_CREAT | O_EXCL: EEXIST */
     if (!e) {
         if (!(flags & 0100)) return -2;
-        for (int i = 0; i < NAMES && !e; i++) if (!g_names[i].s) e = &g_names[i];
+        e = name_place();
         if (!e) return -28;                                                /* ENOSPC */
         kshm_t* s = kshm_new(name);
         if (!s) return -12;
@@ -288,7 +311,7 @@ int shmname_open(const char* name, int flags, uint32_t mode, uint32_t uid, uint3
 int shmname_unlink(const char* name, uint32_t uid) {
     shment_t* e = named(name);
     if (!e) return -2;
-    if (uid && uid != e->uid) return -1;                                   /* EPERM: as in a folder with the sticky bit */
+    if (uid && uid != e->uid) return -13;                                  /* EACCES: what shm_unlink and sem_unlink say */
     kshm_t* s = e->s;
     memset(e, 0, sizeof(*e));
     kshm_put(s);                                                           /* (who has it open or mapped keeps it) */
@@ -312,12 +335,12 @@ int shmname_stat(const char* name, shmname_t* st) {
 }
 
 int shmname_of(const kshm_t* s, shmname_t* st) {
-    for (int i = 0; i < NAMES; i++) if (s && g_names[i].s == s) { about(&g_names[i], st); return 1; }
+    for (int i = 0; i < g_nnames; i++) if (s && g_names[i].s == s) { about(&g_names[i], st); return 1; }
     return 0;
 }
 
 const char* shmname_next(int* at, shmname_t* st) {
-    while (*at < NAMES) {
+    while (*at < g_nnames) {
         shment_t* e = &g_names[(*at)++];
         if (e->s) { about(e, st); return e->name; }
     }
@@ -325,6 +348,6 @@ const char* shmname_next(int* at, shmname_t* st) {
 }
 
 void shmname_chmod(kshm_t* s, uint32_t mode, uint32_t uid) {
-    for (int i = 0; i < NAMES; i++) if (g_names[i].s == s && (!uid || uid == g_names[i].uid)) g_names[i].mode = mode & 0777u;
+    for (int i = 0; i < g_nnames; i++) if (g_names[i].s == s && (!uid || uid == g_names[i].uid)) g_names[i].mode = mode & 0777u;
 }
 #endif

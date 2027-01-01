@@ -333,7 +333,7 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 	case F_OFD_SETLK:
 	case F_OFD_SETLKW: {
 		auto lk = va_arg(args, struct flock *);
-		int r = __banana->fd_fcntl(fd, request, (long)lk);
+		int r = BCAN(fd_fcntl)(fd, request, (long)lk);
 		*result = 0;
 		if (r != -EINVAL || __banana->fd_fcntl(fd, banana::fcntl_flock, 0) == 0)
 			return r < 0 ? -r : 0;

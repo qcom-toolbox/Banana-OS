@@ -1453,7 +1453,8 @@ static void t_ipc(void) {
         m2[100] = 'Z';
         ok = ok && m1[4096 + 100] == 'Z';
     }
-    ok = ok && mmap(NULL, 4096, PROT_READ, MAP_SHARED, mf, 3 * 4096) == MAP_FAILED;   /* (past its end) */
+    char* past = mmap(NULL, 4096, PROT_READ, MAP_SHARED, mf, 3 * 4096);               /* past its end: addresses only (none before build 616) */
+    if (past != MAP_FAILED) munmap(past, 4096);
     ok = ok && ftruncate(mf, 4096) == -1 && errno == EBUSY;                           /* (mapped: no smaller) */
     check("MAP_SHARED: two mappings of a memory file are the same pages", ok, "");
     if (m2 != MAP_FAILED) munmap(m2, 4096);

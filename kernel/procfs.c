@@ -45,6 +45,7 @@ void app_sock_here(uint64_t* rd, uint64_t* wrn);
 #include "pci.h"
 #include "passwd.h"
 #include "hwproc.h"
+#include "ipc.h"
 #include "netctl.h"
 #include "clockctl.h"
 #include "diskctl.h"
@@ -699,6 +700,24 @@ static char* random_read(const char* name, uint32_t* len) {
     return b;
 }
 
+/* ── /proc/sysvipc, as Linux has it: the queues, semaphores and memories
+ * programs share by a key (kernel/ipc.c; the ipcs command) ── */
+#ifdef __x86_64__
+static const char* const g_sysv_files[] = { "msg", "sem", "shm", NULL };
+#else
+static const char* const g_sysv_files[] = { NULL };
+#endif
+
+/* its file's number, -1 the folder itself, -2 no such file, -3 another path */
+static int sysv_path(const char* apath) {
+    const char* dir = "/proc/sysvipc";
+    size_t n = strlen(dir);
+    if (!g_sysv_files[0] || strncmp(apath, dir, n) || (apath[n] && apath[n] != '/')) return -3;
+    if (!apath[n]) return -1;
+    for (int k = 0; g_sysv_files[k]; k++) if (!strcmp(apath + n + 1, g_sysv_files[k])) return k;
+    return -2;
+}
+
 /* ── /proc/bus/pci, as Linux has it: pciutils' lspci reads it (its "linux-proc" way) ──
  * /proc/bus/pci/devices: a line per function - bus and devfn, vendor and
  * device, the interrupt, the six BARs and the ROM (their address with the
@@ -865,6 +884,8 @@ int procfs_kind(const char* apath) {
         int pk = pci_proc(apath, NULL, NULL, NULL);
         if (pk >= 0) return pk;
     }
+    int sysv = sysv_path(apath);
+    if (sysv > -3) return sysv == -1 ? 2 : sysv >= 0;
     const char* rnd = random_path(apath);
     if (rnd) return !*rnd ? 2 : in_list(g_random_files, rnd, (int)strlen(rnd)) ? 1 : 0;
     {   /* /proc/PID/fd, /proc/PID/fd/N */
@@ -1011,6 +1032,13 @@ static void (*text_file(const char* name))(textbuf_t*) {
 char* procfs_read(const char* apath, uint32_t* len) {
     if (!strncmp(apath, "/proc/bus", 9) && (!apath[9] || apath[9] == '/')) return pci_proc_read(apath, len);
     if (random_path(apath)) return random_read(random_path(apath), len);
+#ifdef __x86_64__
+    if (sysv_path(apath) >= 0) {
+        char* b = (char*)kmalloc(65536);
+        if (b) *len = (uint32_t)sv_text(sysv_path(apath), b, 65536);
+        return b;
+    }
+#endif
     const char* part[3];
     int pl[3];
     int n = split(apath, part, pl);
@@ -1236,6 +1264,10 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         int r = pci_proc_entry(apath, index, name, cap, is_dir);
         if (r >= 0) return r;
     }
+    if (sysv_path(apath) == -1) {
+        for (int k = 0; g_sysv_files[k]; k++) if (index == k) { kstrlcpy(name, g_sysv_files[k], (size_t)cap); *is_dir = 0; return 1; }
+        return 0;
+    }
     if (random_path(apath)) {
         for (int k = 0; g_random_files[k]; k++) if (index == k && !*random_path(apath)) { kstrlcpy(name, g_random_files[k], (size_t)cap); *is_dir = 0; return 1; }
         return 0;
@@ -1249,6 +1281,7 @@ int procfs_entry(const char* apath, int index, char* name, int cap, int* is_dir)
         k += 3;
         if (g_net_files[0]) { if (index == k) { kstrlcpy(name, "net", (size_t)cap); *is_dir = 1; return 1; } k++; }
         if (g_hw_files[0]) { if (index == k) { kstrlcpy(name, "hw", (size_t)cap); *is_dir = 1; return 1; } k++; }
+        if (g_sysv_files[0]) { if (index == k) { kstrlcpy(name, "sysvipc", (size_t)cap); *is_dir = 1; return 1; } k++; }
         index -= k;
         procfs_proc_t* ps = (procfs_proc_t*)kmalloc(sizeof(procfs_proc_t) * PROC_MAX);
         if (!ps) return 0;

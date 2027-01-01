@@ -1,3 +1,77 @@
+diff --git a/abis/linux/msg.h b/abis/linux/msg.h
+index 20cce43..e79bbb1 100644
+--- a/abis/linux/msg.h
++++ b/abis/linux/msg.h
+@@ -10,6 +10,13 @@
+ extern "C" {
+ #endif
+ 
++#define MSG_NOERROR 010000
++#define MSG_EXCEPT 020000
++
++#define MSG_STAT 11
++#define MSG_INFO 12
++#define MSG_STAT_ANY 13
++
+ typedef unsigned long msglen_t;
+ typedef unsigned long msgqnum_t;
+ 
+@@ -31,6 +38,17 @@ struct msqid_ds {
+ 
+ #define msqid64_ds msqid_ds
+ 
++struct msginfo {
++	int msgpool;
++	int msgmap;
++	int msgmax;
++	int msgmnb;
++	int msgmni;
++	int msgssz;
++	int msgtql;
++	unsigned short msgseg;
++};
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/abis/linux/sem.h b/abis/linux/sem.h
+index 3944d9a..4057c30 100644
+--- a/abis/linux/sem.h
++++ b/abis/linux/sem.h
+@@ -7,9 +7,15 @@
+ #define GETPID 11
+ #define GETVAL 12
+ #define GETALL 13
++#define GETNCNT 14
++#define GETZCNT 15
+ #define SETVAL 16
+ #define SETALL 17
+ 
++#define SEM_STAT 18
++#define SEM_INFO 19
++#define SEM_STAT_ANY 20
++
+ #define SEM_UNDO 0x1000
+ 
+ struct sembuf {
+@@ -27,4 +33,17 @@ struct semid_ds {
+ 	unsigned long   __unused[2];
+ };
+ 
++struct seminfo {
++	int semmap;
++	int semmni;
++	int semmns;
++	int semmnu;
++	int semmsl;
++	int semopm;
++	int semume;
++	int semusz;
++	int semvmx;
++	int semaem;
++};
++
+ #endif /* _ABIBITS_SEM_H */
 diff --git a/abis/linux/signal.h b/abis/linux/signal.h
 index 0210d42..cb78c08 100644
 --- a/abis/linux/signal.h
@@ -397,6 +471,36 @@ index 42a474f..1970c75 100644
  
  	return &effective_lc;
  }
+diff --git a/options/ansi/generic/signal.cpp b/options/ansi/generic/signal.cpp
+index 7e3d363..c8f4d66 100644
+--- a/options/ansi/generic/signal.cpp
++++ b/options/ansi/generic/signal.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
++#include <mlibc/tid.hpp>
+ 
+ __sighandler signal(int sn, __sighandler handler) {
+ 	struct sigaction sa;
+@@ -23,6 +24,17 @@ int raise(int sig) {
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::IsImplemented<GetPid> && mlibc::IsImplemented<Kill>, -1);
+ 	pid_t pid = mlibc::sysdep_or_panic<GetPid>();
+ 
++	// Banana OS: to this thread (POSIX): it has the signal before this is over
++	if constexpr (mlibc::IsImplemented<Tgkill>) {
++		int e = mlibc::sysdep_or_panic<Tgkill>(pid, mlibc::this_tid(), sig);
++		if (!e)
++			return 0;
++		if (e == EINVAL) {
++			errno = e;
++			return -1;
++		}
++	}
++
+ 	if (int e = mlibc::sysdep_or_panic<Kill>(pid, sig)) {
+ 		errno = e;
+ 		return -1;
 diff --git a/options/ansi/generic/stdio.cpp b/options/ansi/generic/stdio.cpp
 index 219158e..2c3a04d 100644
 --- a/options/ansi/generic/stdio.cpp
@@ -1946,10 +2050,18 @@ index cb8f070..2f366df 100644
 +	return strerror_r(e, buffer, bufsz);
 +}
 diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
-index 86146a6..0a501f8 100644
+index 86146a6..0ebbabe 100644
 --- a/options/ansi/generic/time.cpp
 +++ b/options/ansi/generic/time.cpp
-@@ -68,10 +68,6 @@ double difftime(time_t a, time_t b) {
+@@ -18,6 +18,7 @@
+ #include <mlibc/debug.hpp>
+ #include <mlibc/file-window.hpp>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/lock.hpp>
+ #include <mlibc/locale.hpp>
+@@ -68,10 +69,6 @@ double difftime(time_t a, time_t b) {
  	return a - b;
  }
  
@@ -1960,7 +2072,7 @@ index 86146a6..0a501f8 100644
  /* There is no other implemented value than TIME_UTC; all other values
   * are considered erroneous. */
  // Function taken from musl
-@@ -101,7 +97,6 @@ struct tm *gmtime(const time_t *unix_gmt) {
+@@ -101,7 +98,6 @@ struct tm *gmtime(const time_t *unix_gmt) {
  }
  
  struct tm *localtime(const time_t *unix_gmt) {
@@ -1968,7 +2080,7 @@ index 86146a6..0a501f8 100644
  	static thread_local struct tm per_thread_tm;
  	return localtime_r(unix_gmt, &per_thread_tm);
  }
-@@ -191,7 +186,6 @@ const char *getoffset(const char *str, long *offset) {
+@@ -191,7 +187,6 @@ const char *getoffset(const char *str, long *offset) {
  }
  
  enum RuleType {
@@ -1976,7 +2088,7 @@ index 86146a6..0a501f8 100644
  	JULIAN_DAY, // Jn = Julian day
  	DAY_OF_YEAR, // n = day of year
  	MONTH_NTH_DAY_OF_WEEK, // Mm.n.d = month, week, day of week
-@@ -462,93 +456,155 @@ frg::string<MemoryAllocator> parse_tzfile_path(const char *tz) {
+@@ -462,93 +457,155 @@ frg::string<MemoryAllocator> parse_tzfile_path(const char *tz) {
  	return path;
  }
  
@@ -2081,10 +2193,10 @@ index 86146a6..0a501f8 100644
 +// the file itself, are never freed: a struct tm may point to them.
 +bool parse_tzfile(const char *path, size_t size, char *tz_name, char *tz_name_dst, size_t tz_name_max) {
 +	if (size < sizeof(tzfile))
- 		return true;
++		return true;
 +	unsigned char *data = static_cast<unsigned char *>(malloc(size + 1));
 +	if (!data)
-+		return true;
+ 		return true;
 +	{
 +		// FIXME: Make this fallible.
 +		file_window window {path};
@@ -2204,7 +2316,7 @@ index 86146a6..0a501f8 100644
  
  	size_t tz_name_max = TZNAME_MAX;
  #if __MLIBC_POSIX_OPTION
-@@ -557,27 +613,35 @@ void do_tzset(void) {
+@@ -557,27 +614,35 @@ void do_tzset(void) {
  #endif
  
  	// 1 byte for null
@@ -2257,7 +2369,108 @@ index 86146a6..0a501f8 100644
  }
  
  } // namespace
-@@ -684,7 +748,7 @@ namespace {
+@@ -602,7 +667,7 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
+ 
+ 	struct timespec tmp = *req;
+ 
+-	int e = mlibc::sysdep_or_panic<Sleep>(&tmp.tv_sec, &tmp.tv_nsec);
++	int e = mlibc::cancellable<Sleep>(&tmp.tv_sec, &tmp.tv_nsec);
+ 	if (!e)
+ 		return 0;
+ 	else if (e == EINTR && rem)
+@@ -628,36 +693,67 @@ int clock_gettime(clockid_t clock, struct timespec *time) {
+ 	return 0;
+ }
+ 
++// Banana OS: its answer is the error's number. To a time of the day it looks at
++// the clock again now and then: somebody may set it. The time a process used
++// goes by as fast as it has processors, at most
+ int clock_nanosleep(clockid_t clockid, int flags, const struct timespec *req, struct timespec *rem) {
+-	__ensure(clockid == CLOCK_REALTIME || clockid == CLOCK_MONOTONIC);
+-
+-	if (flags & TIMER_ABSTIME) {
+-		time_t secs = 0;
+-		long nanos = 0;
+-		if(int e = mlibc::sysdep<ClockGet>(clockid, &secs, &nanos); e) {
+-			errno = e;
+-			return -1;
++	constexpr long long nanos_per_second = 1'000'000'000;
++	bool absolute = flags & TIMER_ABSTIME, used = clockid == CLOCK_PROCESS_CPUTIME_ID;
++	if (clockid == CLOCK_THREAD_CPUTIME_ID || req->tv_nsec < 0 || req->tv_nsec >= nanos_per_second
++			|| (req->tv_sec < 0 && !absolute))
++		return EINVAL;
++	if (clockid < 0)                        // (another process's processor time)
++		return ENOTSUP;
++
++	struct timespec end = *req, now;
++	if (int e = mlibc::sysdep<ClockGet>(clockid, &now.tv_sec, &now.tv_nsec); e)
++		return e;
++	if (!absolute) {
++		if (!used) {                    // (however the clock is set meanwhile)
++			clockid = CLOCK_MONOTONIC;
++			mlibc::sysdep<ClockGet>(clockid, &now.tv_sec, &now.tv_nsec);
+ 		}
+-
+-		struct timespec relativeTime;
+-
+-		if (secs > req->tv_sec)
+-			return 0;
+-		else if (secs == req->tv_sec && nanos >= req->tv_nsec)
++		if (__builtin_add_overflow(end.tv_sec, now.tv_sec, &end.tv_sec))
++			end.tv_sec = LONG_MAX - 1;
++		end.tv_nsec += now.tv_nsec;
++		if (end.tv_nsec >= nanos_per_second) {
++			end.tv_nsec -= nanos_per_second;
++			end.tv_sec++;
++		}
++	}
++	bool settable = clockid == CLOCK_REALTIME || clockid == CLOCK_REALTIME_COARSE || clockid == CLOCK_TAI;
++	while (true) {
++		struct timespec left = {end.tv_sec - now.tv_sec, end.tv_nsec - now.tv_nsec};
++		if (left.tv_nsec < 0) {
++			left.tv_nsec += nanos_per_second;
++			left.tv_sec--;
++		}
++		if (left.tv_sec < 0 || (!left.tv_sec && !left.tv_nsec))
+ 			return 0;
+-		else {
+-			relativeTime.tv_sec = req->tv_sec - secs;
+-			relativeTime.tv_nsec = req->tv_nsec - nanos;
+-			if (relativeTime.tv_nsec < 0) {
+-				relativeTime.tv_sec -= 1;
+-				relativeTime.tv_nsec += 1e9;
++		struct timespec part = left;
++		if (used) {
++			long cpus = sysconf(_SC_NPROCESSORS_ONLN);
++			long long ns = (left.tv_sec > 3600 ? 3600 : left.tv_sec) * nanos_per_second + left.tv_nsec;
++			ns = ns / (cpus > 0 ? cpus : 1) + 100'000;
++			part = {static_cast<time_t>(ns / nanos_per_second), static_cast<long>(ns % nanos_per_second)};
++		} else if (settable && part.tv_sec > 0) {
++			part = {1, 0};
++		}
++		int e = mlibc::cancellable<Sleep>(&part.tv_sec, &part.tv_nsec);
++		mlibc::sysdep<ClockGet>(clockid, &now.tv_sec, &now.tv_nsec);
++		if (!e)
++			continue;
++		if (e == EINTR && !absolute && rem) {
++			*rem = {end.tv_sec - now.tv_sec, end.tv_nsec - now.tv_nsec};
++			if (rem->tv_nsec < 0) {
++				rem->tv_nsec += nanos_per_second;
++				rem->tv_sec--;
+ 			}
++			if (rem->tv_sec < 0)
++				*rem = {0, 0};
+ 		}
+-
+-		return nanosleep(&relativeTime, rem);
++		return e;
+ 	}
+-
+-	return nanosleep(req, rem);
+ }
+ 
+ int clock_settime(clockid_t clock, const struct timespec *time) {
+@@ -684,7 +780,7 @@ namespace {
  
  void civil_from_days(time_t days_since_epoch, int *year, unsigned int *month, unsigned int *day) {
  	time_t time = days_since_epoch + 719468;
@@ -2266,7 +2479,7 @@ index 86146a6..0a501f8 100644
  	unsigned int doe = static_cast<unsigned int>(time - era * 146097);
  	unsigned int yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
  	int y = static_cast<int>(yoe) + era * 400;
-@@ -703,80 +767,73 @@ void weekday_from_days(time_t days_since_epoch, unsigned int *weekday) {
+@@ -703,80 +799,73 @@ void weekday_from_days(time_t days_since_epoch, unsigned int *weekday) {
  			(days_since_epoch+4) % 7 : (days_since_epoch+5) % 7 + 6);
  }
  
@@ -2381,14 +2594,14 @@ index 86146a6..0a501f8 100644
  bool is_in_dst(time_t unix_gmt) {
 -	if (rules[0].type == TZFILE)
 -	    __ensure(!"is_in_dst() called with invalid rules");
--
++	struct tm t;
++	tm_from_seconds(unix_gmt + tt_infos[tznameNormal].tt_gmtoff, &t);
+ 
 -	int year;
 -	unsigned int _month;
 -	unsigned int _day;
 -	civil_from_days(unix_gmt / (60 * 60 * 24), &year, &_month, &_day);
-+	struct tm t;
-+	tm_from_seconds(unix_gmt + tt_infos[tznameNormal].tt_gmtoff, &t);
- 
+-
 -	// Get the start and end transition days of the year
 -	int start_time = time_from_rule(rules[0], year);
 -	int end_time = time_from_rule(rules[1], year);
@@ -2398,7 +2611,7 @@ index 86146a6..0a501f8 100644
  
  	// Check if the unix_gmt falls within the DST period
  	if (start_time <= end_time) {
-@@ -787,189 +844,92 @@ bool is_in_dst(time_t unix_gmt) {
+@@ -787,189 +876,92 @@ bool is_in_dst(time_t unix_gmt) {
  	}
  }
  
@@ -2649,7 +2862,7 @@ index 86146a6..0a501f8 100644
  // This implementation of asctime_r is taken from sortix
  char *asctime_r(const struct tm *tm, char *buf) {
  	static char weekday_names[7][4] =
-@@ -992,24 +952,34 @@ char *ctime_r(const time_t *clock, char *buf) {
+@@ -992,24 +984,34 @@ char *ctime_r(const time_t *clock, char *buf) {
  	return asctime_r(localtime(clock), buf);
  }
  
@@ -2749,6 +2962,96 @@ index eaffcad..0c6c747 100644
  		size_t n = nseq.it - mbs;
  		*wcsp = wseq.it;
  		return n;
+diff --git a/options/ansi/include/limits.h b/options/ansi/include/limits.h
+index 40d36c7..0c1b666 100644
+--- a/options/ansi/include/limits.h
++++ b/options/ansi/include/limits.h
+@@ -70,6 +70,9 @@
+ #define PATH_MAX 4096
+ #define LINE_MAX 4096
+ #define PIPE_BUF 4096
++#define MQ_PRIO_MAX 32768
++#define SEM_VALUE_MAX 0x7FFFFFFF
++#define DELAYTIMER_MAX 0x7FFFFFFF
+ 
+ #define FILESIZEBITS 64
+ 
+diff --git a/options/ansi/include/time.h b/options/ansi/include/time.h
+index 0e085b7..5a56e8f 100644
+--- a/options/ansi/include/time.h
++++ b/options/ansi/include/time.h
+@@ -46,6 +46,7 @@ double difftime(time_t __a, time_t __b);
+ time_t mktime(struct tm *__ptr);
+ time_t time(time_t *__timer);
+ int timespec_get(struct timespec *__ptr, int __base);
++int timespec_getres(struct timespec *__ptr, int __base);
+ 
+ /* [7.27.3] Time conversion functions */
+ 
+diff --git a/options/ansi/include/wchar.h b/options/ansi/include/wchar.h
+index 1dc4063..fe065da 100644
+--- a/options/ansi/include/wchar.h
++++ b/options/ansi/include/wchar.h
+@@ -144,6 +144,10 @@ size_t wcsxfrm_l(wchar_t *__restrict __dest, const wchar_t *__restrict __src, si
+ 
+ #endif /* __MLIBC_POSIX_OPTION */
+ 
++#if __MLIBC_POSIX_OPTION && __MLIBC_POSIX2008
++FILE *open_wmemstream(wchar_t **__bufp, size_t *__sizep);
++#endif
++
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+ #ifdef __cplusplus
+diff --git a/options/bsd-procdesc/generic/sys-procdesc.cpp b/options/bsd-procdesc/generic/sys-procdesc.cpp
+index 38f98d4..d09c556 100644
+--- a/options/bsd-procdesc/generic/sys-procdesc.cpp
++++ b/options/bsd-procdesc/generic/sys-procdesc.cpp
+@@ -7,6 +7,7 @@
+ #include <mlibc/debug.hpp>
+ #include <mlibc/tid.hpp>
+ #include <mlibc/thread.hpp>
++#include <mlibc/threads.hpp>
+ 
+ pid_t pdfork(int *fdp, int flags) {
+ 	auto self = mlibc::get_current_tcb();
+@@ -14,15 +15,10 @@ pid_t pdfork(int *fdp, int flags) {
+ 
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::IsImplemented<Pdfork>, -1);
+ 
+-	auto hand = self->atforkEnd;
+-	while (hand) {
+-		if (hand->prepare)
+-			hand->prepare();
+-
+-		hand = hand->prev;
+-	}
++	auto handlers = mlibc::atfork_prepare();
+ 
+ 	if(int e = mlibc::sysdep_or_panic<Pdfork>(fdp, flags, &child); e) {
++		mlibc::atfork_done(handlers, false);
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -31,17 +27,7 @@ pid_t pdfork(int *fdp, int flags) {
+ 	if (!child)
+ 		__atomic_store_n(&self->tid, mlibc::refetch_tid(), __ATOMIC_RELAXED);
+ 
+-	hand = self->atforkBegin;
+-	while (hand) {
+-		if (!child) {
+-			if (hand->child)
+-				hand->child();
+-		} else {
+-			if (hand->parent)
+-				hand->parent();
+-		}
+-		hand = hand->next;
+-	}
++	mlibc::atfork_done(handlers, !child);
+ 
+ 	return child;
+ }
 diff --git a/options/bsd/generic/arpa-nameser.cpp b/options/bsd/generic/arpa-nameser.cpp
 index e89f2bb..4139b5b 100644
 --- a/options/bsd/generic/arpa-nameser.cpp
@@ -4688,18 +4991,19 @@ index 05c03b9..095bc90 100644
  		if(int e = mlibc::sysdep<Open>(pattern, O_RDWR | O_CREAT | O_EXCL | flags, S_IRUSR | S_IWUSR, fd); !e) {
  			return 0;
 diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
-index 868c54f..6596bb2 100644
+index 868c54f..2857492 100644
 --- a/options/internal/generic/threads.cpp
 +++ b/options/internal/generic/threads.cpp
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  #include <frg/mutex.hpp>
  #include <mlibc/all-sysdeps.hpp>
  #include <mlibc/allocator.hpp>
++#include <mlibc/cancel.hpp>
 +#include <mlibc/kept-blocks.hpp>
  #include <mlibc/debug.hpp>
  #include <mlibc/lock.hpp>
  #include <mlibc/threads.hpp>
-@@ -13,9 +14,32 @@
+@@ -13,9 +15,32 @@
  #include <stdlib.h>
  
  extern "C" Tcb *__rtld_allocateTcb();
@@ -4732,7 +5036,57 @@ index 868c54f..6596bb2 100644
  struct key_global_info {
  	bool in_use;
  
-@@ -96,6 +120,7 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
+@@ -45,7 +70,9 @@ extern "C" int __cxa_thread_atexit_impl(void (*function)(void *), void *argument
+ }
+ 
+ extern "C" void __mlibc_do_cancel() {
+-	//TODO(geert): for now the same as pthread_exit()
++	// (once: nothing that runs from here on is cancelled)
++	auto self = mlibc::get_current_tcb();
++	__atomic_fetch_or(&self->cancelBits, tcbCancelingBit, __ATOMIC_RELAXED);
+ 	mlibc::thread_exit({__MLIBC_THREAD_CANCELED});
+ }
+ 
+@@ -66,14 +93,36 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
+ 
+ 	// fast path: the function was already run.
+ 	while(!(expected & __mlibc_once::onceComplete)) {
+-		if(!expected) {
++		auto self = get_current_tcb();
++		auto depth = self->onceDepth;
++		// Banana OS: this thread's own already: a C++ exception left the function
++		// (std::call_once lets it through), and it is to be run again.
++		bool mine = false;
++		for(unsigned int i = 0; expected && i < depth && i < Tcb::mostOnces && !mine; i++) {
++			if(self->onces[i].once == once) {
++				mine = true;
++				depth = i;
++			}
++		}
++		if(!expected || mine) {
+ 			// try to acquire the mutex.
+-			if (!once->__mlibc_done.compare_exchange_weak(
++			if (!mine && !once->__mlibc_done.compare_exchange_weak(
+ 			        expected, __mlibc_once::onceLocked, std::memory_order_acquire, std::memory_order_acquire
+ 			    ))
+ 				continue;
+ 
++			auto frame = __builtin_frame_address(0);
++			// (full of those exceptions left: they are under this function by now)
++			while(depth >= Tcb::mostOnces && self->onces[Tcb::mostOnces - 1].frame <= frame) {
++				depth = Tcb::mostOnces - 1;
++				while(depth && self->onces[depth - 1].frame <= frame)
++					depth--;
++			}
++			if(depth < Tcb::mostOnces)
++				self->onces[depth] = {once, frame};
++			self->onceDepth = depth + 1;
+ 			func();
++			self->onceDepth = depth;
+ 
+ 			// unlock the mutex.
+ 			once->__mlibc_done.exchange(__mlibc_once::onceComplete, std::memory_order_release);
+@@ -96,6 +145,7 @@ int thread_once(__mlibc_once *once, void (*func) (void)) {
  }
  
  int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int) {
@@ -4740,7 +5094,17 @@ index 868c54f..6596bb2 100644
  	auto new_tcb = __rtld_allocateTcb();
  	pid_t tid;
  	struct __mlibc_threadattr attr = {};
-@@ -117,8 +142,11 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+@@ -106,6 +156,9 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ 		mlibc::infoLogger() << "pthread_create(): cpuset is ignored!" << frg::endlog;
+ 	if (attr.__sigmaskset)
+ 		mlibc::infoLogger() << "pthread_create(): sigmask is ignored!" << frg::endlog;
++	// Banana OS: a real-time policy asked for, not only named: refused, as by Linux to all but root
++	if (attr.__inheritsched && attr.__schedpolicy != SCHED_OTHER)
++		return EPERM;
+ 
+ 	// TODO: due to alignment guarantees, the stackaddr and stacksize might change
+ 	// when the stack is allocated. Currently this isn't propagated to the TCB,
+@@ -117,8 +170,11 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
  	}
  	int ret = sysdep_or_panic<PrepareStack>(&stack, entry,
  			user_arg, new_tcb, &attr.__stacksize, &attr.__guardsize, &new_tcb->stackAddr);
@@ -4753,11 +5117,12 @@ index 868c54f..6596bb2 100644
  
  	if (!IsImplemented<Clone>) {
  		MLIBC_MISSING_SYSDEP();
-@@ -129,11 +157,23 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+@@ -129,11 +185,25 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
  	new_tcb->returnValueType = (returns_int) ? TcbThreadReturnValue::Integer : TcbThreadReturnValue::Pointer;
  	new_tcb->isJoinable = (attr.__detachstate == __MLIBC_THREAD_CREATE_JOINABLE);
  	__atomic_store_n(&new_tcb->cancelBits, 0, __ATOMIC_RELAXED);
 -	sysdep_or_panic<Clone>(new_tcb, &tid, stack);
++	__atomic_fetch_add(&threads_there, 1, __ATOMIC_RELAXED);
 +	int e = sysdep_or_panic<Clone>(new_tcb, &tid, stack);
 +	if (e) {
 +		// (the system has a place for so many threads: those that ended meanwhile have theirs still)
@@ -4765,6 +5130,7 @@ index 868c54f..6596bb2 100644
 +		e = sysdep_or_panic<Clone>(new_tcb, &tid, stack);
 +	}
 +	if (e) {
++		__atomic_fetch_sub(&threads_there, 1, __ATOMIC_RELAXED);
 +		free_thread(new_tcb, 0);
 +		return e;
 +	}
@@ -4778,7 +5144,20 @@ index 868c54f..6596bb2 100644
  
  	return 0;
  }
-@@ -161,7 +201,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+@@ -151,9 +221,10 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+ 
+ 	mlibc::thread_testcancel();
+ 
++	mlibc::thread_testcancel();
+ 	while (!__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE)) {
+-		if (int e = sysdep<FutexWait>(&tcb->didExit, 0, nullptr); e == EINTR)
+-			mlibc::thread_testcancel();
++		CancelPoint point;
++		sysdep<FutexWait>(&tcb->didExit, 0, nullptr);
+ 	}
+ 
+ 	if(ret && tcb->returnValueType == TcbThreadReturnValue::Pointer)
+@@ -161,7 +232,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
  	else if(ret && tcb->returnValueType == TcbThreadReturnValue::Integer)
  		*reinterpret_cast<int *>(ret) = tcb->returnValue.integer;
  
@@ -4794,7 +5173,7 @@ index 868c54f..6596bb2 100644
  
  	return 0;
  }
-@@ -171,11 +218,189 @@ int thread_detach(struct __mlibc_thread_data *thread) {
+@@ -171,11 +249,197 @@ int thread_detach(struct __mlibc_thread_data *thread) {
  	if (!__atomic_load_n(&tcb->isJoinable, __ATOMIC_RELAXED))
  		return EINVAL;
  
@@ -4811,7 +5190,7 @@ index 868c54f..6596bb2 100644
 +
 +	return ok ? 0 : EINVAL;
 +}
- 
++
 +void free_gone_threads() {
 +	gone_mutex_.lock();
 +	auto list = gone_list_;
@@ -4824,11 +5203,19 @@ index 868c54f..6596bb2 100644
 +	}
 +}
 +
++int threads_there = 1;
++
++void thread_leaves() {
++	if (__atomic_sub_fetch(&threads_there, 1, __ATOMIC_ACQ_REL) == 0)
++		exit(0);
++}
++
 +void threads_forked() {
 +	// The child has this thread only: the others' ids mean nothing here, or
 +	// another thread.
 +	new (&gone_mutex_) FutexLock;
 +	gone_list_ = nullptr;
++	threads_there = 1;
 +}
 +
 +// ----------------------------------------------------------------------------
@@ -4943,7 +5330,7 @@ index 868c54f..6596bb2 100644
 +		state = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
 +	}
 +}
-+
+ 
 +int robust_unlock(__mlibc_mutex *mutex) {
 +	if (!robust_mine(mutex))
 +		return EPERM;
@@ -4987,11 +5374,45 @@ index 868c54f..6596bb2 100644
  	return 0;
  }
  
-@@ -219,13 +444,18 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+@@ -194,9 +458,11 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+ 	if (__atomic_load_n(&self->cancelBits, __ATOMIC_RELAXED) & tcbExitingBit)
+ 		mlibc::do_exit();
+ 
++	// (a thread that ends is not cancelled any more: it would begin to end again
++	// in the middle of what follows)
+ 	__atomic_fetch_or(&self->cancelBits, tcbExitingBit, __ATOMIC_RELAXED);
+-
+-	run_thread_local_destructors();
++	__atomic_fetch_and(&self->cancelBits, ~(tcbCancelEnableBit | tcbCancelAsyncBit | tcbCancelTriggerBit), __ATOMIC_RELAXED);
++	self->cancelPoint = 0;
+ 
+ 	while (!self->cleanupHandlers.empty()) {
+ 		auto hand = self->cleanupHandlers.pop_back();
+@@ -204,6 +470,18 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+ 		frg::destruct(getAllocator(), hand);
+ 	}
+ 
++	// what it was running for pthread_once was not run
++	for (unsigned int i = self->onceDepth; i-- > 0;) {
++		if (i >= Tcb::mostOnces || self->onces[i].frame <= __builtin_frame_address(0))
++			continue;
++		unsigned int locked = __mlibc_once::onceLocked;
++		if (self->onces[i].once->__mlibc_done.compare_exchange_strong(locked, 0, std::memory_order_release))
++			sysdep<FutexWake>((int *)&self->onces[i].once->__mlibc_done, true);
++	}
++	self->onceDepth = 0;
++
++	run_thread_local_destructors();
++
+ 	for (size_t j = 0; j < __MLIBC_THREAD_DESTRUCTOR_ITERATIONS; j++) {
+ 		for (size_t i = 0; i < PTHREAD_KEYS_MAX; i++) {
+ 			if (auto v = thread_key_get(i)) {
+@@ -219,14 +497,19 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
  		}
  	}
  
 +	robust_exit();
++	thread_leaves();
 +	give_kept_blocks();
 +
  	self->returnValue = ret_val;
@@ -5005,10 +5426,11 @@ index 868c54f..6596bb2 100644
  
 -	// TODO: clean up thread resources when we are detached.
 -
- 	// TODO: do exit(0) when we're the only thread instead
+-	// TODO: do exit(0) when we're the only thread instead
  	mlibc::do_exit();
  }
-@@ -237,7 +467,7 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ 
+@@ -237,12 +520,14 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  	auto protocol = attr ? attr->__mlibc_protocol : __MLIBC_THREAD_PRIO_NONE;
  	auto pshared = attr ? attr->__mlibc_pshared : __MLIBC_THREAD_PROCESS_PRIVATE;
  
@@ -5017,7 +5439,14 @@ index 868c54f..6596bb2 100644
  
  	if(type == __MLIBC_THREAD_MUTEX_RECURSIVE) {
  		mutex->__mlibc_flags |= __mlibc_mutex::mutexRecursive;
-@@ -250,8 +480,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ 	}else if(type == __MLIBC_THREAD_MUTEX_ERRORCHECK) {
+ 		mutex->__mlibc_flags |= __mlibc_mutex::mutexErrorCheck;
++	}else if(type == __mlibc_mutexattr::normalAsked) {
++		mutex->__mlibc_flags |= __mlibc_mutex::mutexNormal;
+ 	}else{
+ 		__ensure(type == __MLIBC_THREAD_MUTEX_NORMAL);
+ 	}
+@@ -250,8 +535,8 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  	if (pshared == __MLIBC_THREAD_PROCESS_SHARED)
  		mutex->__mlibc_flags |= __mlibc_mutex::mutexShared;
  
@@ -5028,7 +5457,7 @@ index 868c54f..6596bb2 100644
  
  	if(protocol != __MLIBC_THREAD_PRIO_NONE)
  		infoLogger() << "mlibc: mutex priority " << protocol << " is not implemented" << frg::endlog;
-@@ -260,18 +490,26 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+@@ -260,31 +545,42 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
  }
  
  int thread_mutex_destroy(struct __mlibc_mutex *mutex) {
@@ -5054,11 +5483,31 @@ index 868c54f..6596bb2 100644
 +			// does not get the mutex sets the flag again before it waits.)
  			if(__atomic_compare_exchange_n(&mutex->__mlibc_state,
 -					&expected, this_tid | __mlibc_mutex::mutex_waiters_bit, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+-				__ensure(!mutex->__mlibc_recursion);
 +					&expected, this_tid, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
- 				__ensure(!mutex->__mlibc_recursion);
  				mutex->__mlibc_recursion = 1;
  				return 0;
-@@ -332,6 +570,9 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+ 			}
+ 		}else{
+ 			// If this (recursive) mutex is already owned by us, increment the recursion level.
+ 			if((expected & __mlibc_mutex::mutex_owner_mask) == this_tid) {
+-				if(!(mutex->__mlibc_flags & __mlibc_mutex::mutexRecursive)) {
+-					return EDEADLK;
+-				} else {
++				if(mutex->__mlibc_flags & __mlibc_mutex::mutexRecursive) {
+ 					++mutex->__mlibc_recursion;
+ 					return 0;
+ 				}
++				// (Banana OS: one of the type NORMAL waits for itself, as POSIX has it,
++				// and so does any with a time limit. One of no type in particular says
++				// so instead: POSIX leaves it open, and nobody is stuck)
++				if((mutex->__mlibc_flags & __mlibc_mutex::mutexErrorCheck)
++						|| (!abstime && !(mutex->__mlibc_flags & __mlibc_mutex::mutexNormal)))
++					return EDEADLK;
+ 			}
+ 
+ 			// Wait on the futex if the waiters flag is set.
+@@ -332,13 +628,15 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
@@ -5068,24 +5517,74 @@ index 868c54f..6596bb2 100644
  	unsigned int this_tid = mlibc::this_tid();
  	unsigned int expected = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED);
  	if(!expected) {
-@@ -357,6 +598,16 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
+ 		// Try to take the mutex here.
+ 		if(__atomic_compare_exchange_n(&mutex->__mlibc_state,
+ 						&expected, this_tid, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+-			__ensure(!mutex->__mlibc_recursion);
+ 			mutex->__mlibc_recursion = 1;
+ 			return 0;
+ 		}
+@@ -357,12 +655,22 @@ int thread_mutex_trylock(struct __mlibc_mutex *mutex) {
  }
  
  int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
+-	// Decrement the recursion level and unlock if we hit zero.
+-	__ensure(mutex->__mlibc_recursion);
+-	if(--mutex->__mlibc_recursion)
+-		return 0;
+-
+-	auto flags = mutex->__mlibc_flags;
 +	if (mutex->__mlibc_flags & __mlibc_mutex::mutexRobust)
 +		return robust_unlock(mutex);
 +
 +	// Banana OS: an error-checking or recursive mutex this thread does not
-+	// hold is EPERM (POSIX), not a panic
++	// hold is EPERM (POSIX), not a panic. Any other is unlocked, whoever
++	// holds it, and one that is not locked stays so (as with other libcs)
 +	if(mutex->__mlibc_flags & (__mlibc_mutex::mutexErrorCheck | __mlibc_mutex::mutexRecursive)) {
 +		unsigned int owner = __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED) & __mlibc_mutex::mutex_owner_mask;
 +		if(!mutex->__mlibc_recursion || owner != mlibc::this_tid())
 +			return EPERM;
++		// Decrement the recursion level and unlock if we hit zero.
++		if(--mutex->__mlibc_recursion)
++			return 0;
++	} else {
++		mutex->__mlibc_recursion = 0;
 +	}
- 	// Decrement the recursion level and unlock if we hit zero.
- 	__ensure(mutex->__mlibc_recursion);
- 	if(--mutex->__mlibc_recursion)
-@@ -404,7 +655,7 @@ int thread_mutexattr_settype(struct __mlibc_mutexattr *attr, int type) {
+ 
+ 	// Reset the mutex to the unlocked state.
+ 	auto state = __atomic_exchange_n(&mutex->__mlibc_state, 0, __ATOMIC_RELEASE);
+@@ -370,15 +678,6 @@ int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
+ 	// After this point the mutex is unlocked, and therefore we cannot access its contents as it
+ 	// may have been destroyed by another thread.
+ 
+-	unsigned int this_tid = mlibc::this_tid();
+-	if ((flags & __mlibc_mutex::mutexErrorCheck) && (state & __mlibc_mutex::mutex_owner_mask) != this_tid)
+-		return EPERM;
+-
+-	if ((flags & __mlibc_mutex::mutexErrorCheck) && !(state & __mlibc_mutex::mutex_owner_mask))
+-		return EINVAL;
+-
+-	__ensure((state & __mlibc_mutex::mutex_owner_mask) == this_tid);
+-
+ 	if(state & __mlibc_mutex::mutex_waiters_bit) {
+ 		// Wake the futex if there were waiters. Since the mutex might not exist at this location
+ 		// anymore, we must conservatively ignore EACCES and EINVAL which may occur as a result.
+@@ -390,7 +689,7 @@ int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
+ }
+ 
+ int thread_mutexattr_gettype(const struct __mlibc_mutexattr *__restrict attr, int *__restrict type) {
+-	*type = attr->__mlibc_type;
++	*type = attr->__mlibc_type == __mlibc_mutexattr::normalAsked ? __MLIBC_THREAD_MUTEX_NORMAL : attr->__mlibc_type;
+ 	return 0;
+ }
+ 
+@@ -399,12 +698,12 @@ int thread_mutexattr_settype(struct __mlibc_mutexattr *attr, int type) {
+ 			&& type != __MLIBC_THREAD_MUTEX_RECURSIVE)
+ 		return EINVAL;
+ 
+-	attr->__mlibc_type = type;
++	attr->__mlibc_type = type == __MLIBC_THREAD_MUTEX_NORMAL ? __mlibc_mutexattr::normalAsked : type;
+ 	return 0;
  }
  
  int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_condattr *__restrict attr) {
@@ -5094,7 +5593,7 @@ index 868c54f..6596bb2 100644
  
  	if (attr) {
  		cond->__mlibc_clock = attr->__mlibc_clock;
-@@ -414,12 +665,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
+@@ -414,12 +713,28 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
  	return 0;
  }
  
@@ -5125,7 +5624,7 @@ index 868c54f..6596bb2 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, false); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -427,7 +694,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
+@@ -427,7 +742,9 @@ int thread_cond_signal(struct __mlibc_cond *cond) {
  }
  
  int thread_cond_broadcast(struct __mlibc_cond *cond) {
@@ -5136,7 +5635,7 @@ index 868c54f..6596bb2 100644
  	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, true); e)
  		__ensure(!"sys_futex_wake() failed");
  
-@@ -442,10 +711,23 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -442,12 +759,27 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second))
  		return EINVAL;
  
@@ -5154,14 +5653,21 @@ index 868c54f..6596bb2 100644
 +		return e;
 +	};
  
- 	// TODO: handle locking errors and cancellation properly.
+-	// TODO: handle locking errors and cancellation properly.
  	while (true) {
+-		if (thread_mutex_unlock(mutex))
+-			__ensure(!"Failed to unlock the mutex");
 +		if (!counted)
 +			cond->__mlibc_waiters.fetch_add(1, std::memory_order_seq_cst);
- 		if (thread_mutex_unlock(mutex))
- 			__ensure(!"Failed to unlock the mutex");
++		// (Banana OS: EPERM: a mutex of a kind that knows, and is not this thread's)
++		if (int l = thread_mutex_unlock(mutex); l) {
++			cond->__mlibc_waiters.fetch_sub(1, std::memory_order_release);
++			return l;
++		}
  
-@@ -455,13 +737,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 		int e;
+ 		if (abstime) {
+@@ -455,22 +787,40 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  			// pthread_cond_timedwait accepts an *absolute time*.
  			struct timespec timeout;
  			if (!mlibc::time_absolute_to_relative(clockid, abstime, &timeout)) {
@@ -5180,13 +5686,25 @@ index 868c54f..6596bb2 100644
 +				return l ? l : ETIMEDOUT;
  			}
  
++			CancelPoint point{false};
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, &timeout);
-@@ -469,8 +751,14 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 		} else {
++			CancelPoint point{false};
  			e = sysdep<FutexWait>((int *)&cond->__mlibc_seq, seq, nullptr);
  		}
  
 -		if (thread_mutex_lock(mutex))
 -			__ensure(!"Failed to lock the mutex");
++		// Banana OS: cancelled: the thread's cleanup handlers have the mutex, and
++		// a signal that may have been for this thread goes to another
++		if (thread_cancel_wanted()) {
++			if (cond->__mlibc_seq.load(std::memory_order_seq_cst) != seq)
++				thread_cond_signal(cond);
++			cond->__mlibc_waiters.fetch_sub(1, std::memory_order_release);
++			lock_again();
++			thread_testcancel();
++		}
++
 +		// (Banana OS: the last this thread touches of it: once all are off the
 +		// count, the one that woke them may destroy and free it)
 +		auto cur_seq = cond->__mlibc_seq.load(std::memory_order_acquire);
@@ -5198,7 +5716,7 @@ index 868c54f..6596bb2 100644
  
  		// There are four cases to handle:
  		//   1. e == 0: this indicates a (potentially spurious) wakeup. The value of
-@@ -482,11 +770,10 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+@@ -482,14 +832,12 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
  		//      to match other libcs.
  		//   4. e == ETIMEDOUT: this should only happen if abstime is set.
  		if (e == 0) {
@@ -5211,8 +5729,11 @@ index 868c54f..6596bb2 100644
 +			__ensure(cur_seq != seq);
  			return 0;
  		} else if (e == EINTR) {
- 			mlibc::thread_testcancel();
-@@ -514,8 +801,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
+-			mlibc::thread_testcancel();
+ 			continue;
+ 		} else if (e == ETIMEDOUT) {
+ 			__ensure(abstime);
+@@ -514,8 +862,8 @@ int thread_key_create(__mlibc_uintptr *out, void (*destructor)(void *)) {
  	if (key == PTHREAD_KEYS_MAX)
  		return EAGAIN;
  
@@ -5222,7 +5743,7 @@ index 868c54f..6596bb2 100644
  
  	*out = key;
  
-@@ -528,23 +815,26 @@ int thread_key_delete(__mlibc_uintptr key) {
+@@ -528,23 +876,26 @@ int thread_key_delete(__mlibc_uintptr key) {
  	if (key >= PTHREAD_KEYS_MAX || !key_globals_[key].in_use)
  		return EINVAL;
  
@@ -5255,7 +5776,7 @@ index 868c54f..6596bb2 100644
  	}
  
  	return (*self->localKeys)[key].value;
-@@ -552,13 +842,12 @@ void *thread_key_get(__mlibc_uintptr key) {
+@@ -552,21 +903,23 @@ void *thread_key_get(__mlibc_uintptr key) {
  
  int thread_key_set(__mlibc_uintptr key, const void *value) {
  	auto self = mlibc::get_current_tcb();
@@ -5271,6 +5792,20 @@ index 868c54f..6596bb2 100644
  
  	return 0;
  }
+ 
++bool thread_cancel_wanted(void) {
++	int value = __atomic_load_n(&mlibc::get_current_tcb()->cancelBits, __ATOMIC_RELAXED);
++	return tcb_cancelled(value) && !(value & (tcbExitingBit | tcbCancelingBit));
++}
++
+ void thread_testcancel(void) {
+-	auto self = mlibc::get_current_tcb();
+-	int value = __atomic_load_n(&self->cancelBits, __ATOMIC_RELAXED);
+-	if ((value & tcbCancelEnableBit) && (value & tcbCancelTriggerBit)) {
++	if (thread_cancel_wanted()) {
+ 		__mlibc_do_cancel();
+ 		__builtin_unreachable();
+ 	}
 diff --git a/options/internal/include/bits/ensure.h b/options/internal/include/bits/ensure.h
 index 52221ec..35ed2c3 100644
 --- a/options/internal/include/bits/ensure.h
@@ -5330,6 +5865,73 @@ index 545a803..3424d87 100644
  		return ENOSYS;
  	}
  }
+diff --git a/options/internal/include/mlibc/cancel.hpp b/options/internal/include/mlibc/cancel.hpp
+new file mode 100644
+index 0000000..a5c5917
+--- /dev/null
++++ b/options/internal/include/mlibc/cancel.hpp
+@@ -0,0 +1,61 @@
++#pragma once
++
++#include <utility>
++
++#include <mlibc/all-sysdeps.hpp>
++#include <mlibc/tcb.hpp>
++#include <mlibc/thread.hpp>
++#include <mlibc/threads.hpp>
++
++// Banana OS: where pthread_cancel() ends a thread that waits in a call.
++//
++// The thread always ends in the library's own code, never in the middle of it
++// (it may hold a lock, or have just been given bytes nobody would get then):
++// a function that is a cancellation point says so for as long as it is in the
++// system's call (CancelPoint). While it does, and only then, a request cuts
++// the call short, or keeps it from being made at all, and it answers EINTR
++// (sysdeps/banana/generic/cancel.cpp) - unless it was done already: then the
++// next cancellation point sees the request. After EINTR, and after every wake
++// in a loop that waits again, thread_testcancel() is where the thread ends.
++
++namespace mlibc {
++
++struct CancelPoint {
++	CancelPoint() : CancelPoint{true} {}
++
++	// test: end here already if it was asked before
++	explicit CancelPoint(bool test) {
++		auto self = get_current_tcb();
++		if (test)
++			thread_testcancel();
++		_was = self->cancelPoint;
++		self->cancelPoint = !(__atomic_load_n(&self->cancelBits, __ATOMIC_RELAXED) & (tcbExitingBit | tcbCancelingBit));
++		__atomic_signal_fence(__ATOMIC_SEQ_CST);
++	}
++
++	CancelPoint(const CancelPoint &) = delete;
++	CancelPoint &operator=(const CancelPoint &) = delete;
++
++	~CancelPoint() {
++		__atomic_signal_fence(__ATOMIC_SEQ_CST);
++		get_current_tcb()->cancelPoint = _was;
++	}
++
++private:
++	int _was;
++};
++
++// the system's call Tag, as a cancellation point
++template <typename Tag, typename... Args>
++int cancellable(Args &&...args) {
++	int e;
++	{
++		CancelPoint point;
++		e = sysdep_or_enosys<Tag>(std::forward<Args>(args)...);
++	}
++	if (e == EINTR)
++		thread_testcancel();
++	return e;
++}
++
++} // namespace mlibc
 diff --git a/options/internal/include/mlibc/dlapi.hpp b/options/internal/include/mlibc/dlapi.hpp
 index ca62b29..e791d60 100644
 --- a/options/internal/include/mlibc/dlapi.hpp
@@ -7202,10 +7804,34 @@ index 6630cd5..9df1da0 100644
  struct GetPriority {};
  // int sys_setpriority(int which, id_t who, int prio);
 diff --git a/options/internal/include/mlibc/tcb.hpp b/options/internal/include/mlibc/tcb.hpp
-index 67dcd1a..0671275 100644
+index 67dcd1a..b97ea01 100644
 --- a/options/internal/include/mlibc/tcb.hpp
 +++ b/options/internal/include/mlibc/tcb.hpp
-@@ -153,6 +153,20 @@ struct Tcb {
+@@ -99,22 +99,11 @@ struct Tcb {
+ #endif
+ 	uintptr_t stackCanary;
+ 	int cancelBits;
++	int cancelPoint;    // Banana OS: in a call that a cancellation cuts short (cancel.hpp)
+ 
+ 	mlibc::thread_exit_return returnValue;
+ 	TcbThreadReturnValue returnValueType;
+ 
+-	struct AtforkHandler {
+-		void (*prepare)(void);
+-		void (*parent)(void);
+-		void (*child)(void);
+-
+-		AtforkHandler *next;
+-		AtforkHandler *prev;
+-	};
+-
+-	AtforkHandler *atforkBegin;
+-	AtforkHandler *atforkEnd;
+-
+ 	struct CleanupHandler {
+ 		void (*func)(void *);
+ 		void *arg;
+@@ -153,6 +142,30 @@ struct Tcb {
  
  	CxaThreadExitHandler *cxaThreadExitHandlers;
  
@@ -7223,22 +7849,42 @@ index 67dcd1a..0671275 100644
 +	KeptBlocks keptBlocks[13] = {};
 +	bool keepsBlocks = true;    // (no more once it is about to end)
 +
++	// Banana OS: whose functions this thread is in, and where on its stack: a
++	// thread that ends there leaves them to be run by another (thread_exit)
++	struct Once {
++		__mlibc_once *once;
++		void *frame;
++	};
++	static constexpr unsigned int mostOnces = 8;
++	Once onces[mostOnces] = {};
++	unsigned int onceDepth = 0;
++
  	inline void invokeThreadFunc(void *entry, void *user_arg) {
  		if(returnValueType == TcbThreadReturnValue::Pointer) {
  			auto func = reinterpret_cast<void *(*)(void *)>(entry);
+@@ -170,6 +183,8 @@ struct Tcb {
+ static_assert(offsetof(Tcb, stackCanary) == 0x28);
+ // sysdeps/linux/x86_64/cp_syscall.S uses the offset of cancelBits.
+ static_assert(offsetof(Tcb, cancelBits) == 0x30);
++// Banana OS: and so do the stubs tools/gen_syscalls.py --cancel makes
++static_assert(offsetof(Tcb, cancelPoint) == 0x34);
+ // options/linker/x86_64/runtime.S uses the offset of dtvPointers.
+ static_assert(offsetof(Tcb, dtvPointers) == 16);
+ #elif defined(__i386__)
 diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
-index bd5bab1..b14047a 100644
+index bd5bab1..3759215 100644
 --- a/options/internal/include/mlibc/thread-types.hpp
 +++ b/options/internal/include/mlibc/thread-types.hpp
-@@ -63,6 +63,7 @@ struct __mlibc_mutex {
+@@ -63,6 +63,8 @@ struct __mlibc_mutex {
  	static constexpr unsigned int mutexRecursive = 1;
  	static constexpr unsigned int mutexErrorCheck = 2;
  	static constexpr unsigned int mutexShared = 4;
 +	static constexpr unsigned int mutexRobust = 8;
++	static constexpr unsigned int mutexNormal = 16;     // Banana OS: asked for by name (below)
  
  	// TODO: either use uint32_t or determine the bit based on sizeof(int).
  	static constexpr unsigned int mutex_owner_mask = (static_cast<__mlibc_uint32>(1) << 30) - 1;
-@@ -81,9 +82,19 @@ struct __mlibc_mutex {
+@@ -81,9 +83,19 @@ struct __mlibc_mutex {
  	unsigned int __mlibc_flags = 0;
  	int __mlibc_prioceiling = 0;
  
@@ -7259,7 +7905,7 @@ index bd5bab1..b14047a 100644
  struct __mlibc_mutexattr {
  	template <typename T>
  	    requires std::is_same_v<std::remove_cv_t<T>, pthread_mutexattr_t>
-@@ -91,18 +102,16 @@ struct __mlibc_mutexattr {
+@@ -91,18 +103,21 @@ struct __mlibc_mutexattr {
  		using TargetType =
  		    std::conditional_t<std::is_const_v<T>, const __mlibc_mutexattr, __mlibc_mutexattr>;
  
@@ -7275,17 +7921,22 @@ index bd5bab1..b14047a 100644
 -	int __mlibc_protocol = __MLIBC_THREAD_PRIO_NONE;
 -	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
 -	int __mlibc_prioceiling = 0;
++	// the type PTHREAD_MUTEX_NORMAL when it was set: the same number as the default,
++	// but one of the two has to wait when its owner locks it again
++	static constexpr __mlibc_uint32 normalAsked = 15;
++
 +	__mlibc_uint32 __mlibc_type : 4 = __MLIBC_THREAD_MUTEX_DEFAULT;
 +	__mlibc_uint32 __mlibc_robust : 2 = __MLIBC_THREAD_MUTEX_STALLED;
 +	__mlibc_uint32 __mlibc_protocol : 2 = __MLIBC_THREAD_PRIO_NONE;
 +	__mlibc_uint32 __mlibc_pshared : 2 = __MLIBC_THREAD_PROCESS_PRIVATE;
-+	__mlibc_uint32 __unused_bits : 22 = 0;
++	__mlibc_uint32 __mlibc_prioceiling : 8 = 0;     // (0: not set)
++	__mlibc_uint32 __unused_bits : 14 = 0;
  };
 +static_assert(sizeof(__mlibc_mutexattr) == 4);
  
  struct __mlibc_cond {
  	static __mlibc_cond *from(pthread_cond_t *cond) {
-@@ -116,8 +125,10 @@ struct __mlibc_cond {
+@@ -116,8 +131,10 @@ struct __mlibc_cond {
  	std::atomic<__mlibc_uint32> __mlibc_seq = 0;
  	__mlibc_uint32 __mlibc_flags = __MLIBC_THREAD_PROCESS_PRIVATE;
  	clockid_t __mlibc_clock = CLOCK_REALTIME;
@@ -7297,7 +7948,7 @@ index bd5bab1..b14047a 100644
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
  struct __mlibc_condattr {
-@@ -127,15 +138,13 @@ struct __mlibc_condattr {
+@@ -127,15 +144,13 @@ struct __mlibc_condattr {
  		using TargetType =
  		    std::conditional_t<std::is_const_v<T>, const __mlibc_condattr, __mlibc_condattr>;
  
@@ -7317,7 +7968,7 @@ index bd5bab1..b14047a 100644
  
  struct __mlibc_barrier {
  	__mlibc_barrier() = delete;
-@@ -155,7 +164,7 @@ struct __mlibc_barrier {
+@@ -155,7 +170,7 @@ struct __mlibc_barrier {
  	std::atomic<unsigned int> __mlibc_seq = 0;
  	unsigned int __mlibc_flags;
  
@@ -7326,7 +7977,7 @@ index bd5bab1..b14047a 100644
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
  struct __mlibc_barrierattr_struct {
-@@ -165,10 +174,7 @@ struct __mlibc_barrierattr_struct {
+@@ -165,10 +180,7 @@ struct __mlibc_barrierattr_struct {
  		using TargetType =
  		    std::conditional_t<std::is_const_v<T>, const __mlibc_barrierattr_struct, __mlibc_barrierattr_struct>;
  
@@ -7338,16 +7989,18 @@ index bd5bab1..b14047a 100644
  	}
  
  	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
-@@ -197,7 +203,7 @@ struct __mlibc_fair_rwlock {
+@@ -196,8 +208,9 @@ struct __mlibc_fair_rwlock {
+ 	std::atomic<__mlibc_uint32> __mlibc_m = 0; /* Mutex. */
  	std::atomic<__mlibc_uint32> __mlibc_rc = 0; /* Reader count (not reference count). */
  	int __mlibc_flags;
++	std::atomic<__mlibc_uint32> __mlibc_writer = 0; // Banana OS: the thread that has it to write
  
 -	char __reserved[__MLIBC_THREAD_RWLOCK_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(int))] = { 0 };
-+	char __reserved[__MLIBC_THREAD_RWLOCK_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(int))];
++	char __reserved[__MLIBC_THREAD_RWLOCK_SIZE - (sizeof(__mlibc_uint32) * 3 + sizeof(int))];
  } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));
  
  struct __mlibc_rwlockattr {
-@@ -214,6 +220,7 @@ struct __mlibc_rwlockattr {
+@@ -214,6 +227,7 @@ struct __mlibc_rwlockattr {
  	}
  
  	int __mlibc_pshared = __MLIBC_THREAD_PROCESS_PRIVATE;
@@ -7356,19 +8009,23 @@ index bd5bab1..b14047a 100644
  
  struct __mlibc_once {
 diff --git a/options/internal/include/mlibc/threads.hpp b/options/internal/include/mlibc/threads.hpp
-index 8741e6c..77fd67e 100644
+index 8741e6c..ed17724 100644
 --- a/options/internal/include/mlibc/threads.hpp
 +++ b/options/internal/include/mlibc/threads.hpp
-@@ -14,6 +14,8 @@ int thread_once(__mlibc_once *once, void (*func) (void));
+@@ -14,6 +14,12 @@ int thread_once(__mlibc_once *once, void (*func) (void));
  int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int);
  int thread_join(struct __mlibc_thread_data *thread, void *res);
  int thread_detach(struct __mlibc_thread_data *thread);
 +void free_gone_threads();
 +void threads_forked();
++// Banana OS: how many threads the process has; when the last of them ends, that
++// is exit(0) (POSIX: atexit()'s functions run, what stdio holds is written)
++extern int threads_there;
++void thread_leaves();
  
  union thread_exit_return {
  	void *voidPtr;
-@@ -28,6 +30,7 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex);
+@@ -28,6 +34,7 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex);
  int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *__restrict abstime, clockid_t __clockid);
  int thread_mutex_trylock(struct __mlibc_mutex *mutex);
  int thread_mutex_unlock(struct __mlibc_mutex *mutex);
@@ -7376,6 +8033,47 @@ index 8741e6c..77fd67e 100644
  
  int thread_mutexattr_gettype(const struct __mlibc_mutexattr *__restrict attr, int *__restrict type);
  int thread_mutexattr_settype(struct __mlibc_mutexattr *attr, int type);
+@@ -54,9 +61,14 @@ int thread_key_set(__mlibc_uintptr key, const void *value);
+ //   options/internal/include/mlibc/tcb.hpp). `sys_read` is one such example; the linux sysdeps
+ //   just end up using their syscall helper `do_syscall_cp`. In other cases, you might want to keep
+ //   the cancellation point itself in the functions; see `pthread_cond_*wait` for an example.
+-//   There, it is desired that we check for cancellation on entry, and then handle it just like any
+-//   other syscall cancellation by a signal; we check the return of `sys_futex_wait` for EINTR, and
+-//   insert a cancellation point there.
++// - Banana OS: around a call that waits, a CancelPoint (mlibc/cancel.hpp).
+ void thread_testcancel(void);
++// whether it would end the thread now
++bool thread_cancel_wanted(void);
++
++// what pthread_atfork() was given (options/posix/generic/pthread.cpp): before a
++// fork, and after it with what the first said, in the parent and in the child
++void *atfork_prepare();
++void atfork_done(void *last, bool child);
+ 
+ } // namespace mlibc
+diff --git a/options/internal/include/mlibc/time-helpers.hpp b/options/internal/include/mlibc/time-helpers.hpp
+index 01faf65..e3a2416 100644
+--- a/options/internal/include/mlibc/time-helpers.hpp
++++ b/options/internal/include/mlibc/time-helpers.hpp
+@@ -16,15 +16,13 @@ namespace mlibc {
+ inline bool time_absolute_to_relative(const clockid_t clock, const struct timespec *__restrict abstime, struct timespec *reltime) {
+ 	constexpr long nanos_per_second = 1'000'000'000;
+ 
+-	if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) {
+-		mlibc::infoLogger() << "mlibc: time_absolute_to_relative() only supports CLOCK_REALTIME and CLOCK_MONOTONIC"
+-			<< frg::endlog;
++	// Banana OS: any clock the system has; and what is no time is told as one
++	if (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second)
+ 		return false;
+-	}
+ 
+ 	struct timespec now;
+ 	if (mlibc::sysdep<ClockGet>(clock, &now.tv_sec, &now.tv_nsec))
+-		__ensure(!"sys_clock_get() failed");
++		return false;
+ 
+ 	if (!frg::checked_sub(abstime->tv_sec, now.tv_sec, reltime->tv_sec))
+ 		return false;
 diff --git a/options/internal/include/mlibc/time.hpp b/options/internal/include/mlibc/time.hpp
 index 4dd6671..6f82a7f 100644
 --- a/options/internal/include/mlibc/time.hpp
@@ -8347,6 +9045,66 @@ index 0000000..a5570c4
 +};
 +
 +} // namespace mlibc
+diff --git a/options/linux-epoll/generic/epoll.cpp b/options/linux-epoll/generic/epoll.cpp
+index e67cdb1..23fd58f 100644
+--- a/options/linux-epoll/generic/epoll.cpp
++++ b/options/linux-epoll/generic/epoll.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <stddef.h>
+ 
+ int epoll_create(int) {
+@@ -16,7 +17,7 @@ int epoll_create(int) {
+ 
+ int epoll_pwait(int epfd, struct epoll_event *evnts, int n, int timeout, const sigset_t *sigmask) {
+ 	int raised;
+-	if (int e = mlibc::sysdep_or_enosys<EpollPwait>(epfd, evnts, n, timeout, sigmask, &raised)) {
++	if (int e = mlibc::cancellable<EpollPwait>(epfd, evnts, n, timeout, sigmask, &raised)) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -42,7 +43,7 @@ int epoll_ctl(int epfd, int mode, int fd, struct epoll_event *ev) {
+ 
+ int epoll_wait(int epfd, struct epoll_event *evnts, int n, int timeout) {
+ 	int raised;
+-	if (int e = mlibc::sysdep_or_enosys<EpollPwait>(epfd, evnts, n, timeout, nullptr, &raised)) {
++	if (int e = mlibc::cancellable<EpollPwait>(epfd, evnts, n, timeout, nullptr, &raised)) {
+ 		errno = e;
+ 		return -1;
+ 	}
+diff --git a/options/linux-eventfd/generic/sys-eventfd.cpp b/options/linux-eventfd/generic/sys-eventfd.cpp
+index c70fbd3..99ca9f3 100644
+--- a/options/linux-eventfd/generic/sys-eventfd.cpp
++++ b/options/linux-eventfd/generic/sys-eventfd.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ 
+ int eventfd(unsigned int initval, int flags) {
+ 	int fd = 0;
+@@ -16,7 +17,7 @@ int eventfd(unsigned int initval, int flags) {
+ 
+ int eventfd_read(int fd, eventfd_t *value) {
+ 	ssize_t bytes_read;
+-	if (int e = mlibc::sysdep<Read>(fd, value, 8, &bytes_read); e) {
++	if (int e = mlibc::cancellable<Read>(fd, value, 8, &bytes_read); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -30,7 +31,7 @@ int eventfd_read(int fd, eventfd_t *value) {
+ 
+ int eventfd_write(int fd, eventfd_t value) {
+ 	ssize_t bytes_written;
+-	if (int e = mlibc::sysdep<Write>(fd, &value, 8, &bytes_written); e) {
++	if (int e = mlibc::cancellable<Write>(fd, &value, 8, &bytes_written); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
 diff --git a/options/linux/generic/fcntl.cpp b/options/linux/generic/fcntl.cpp
 index 9cc2811..81ff3b6 100644
 --- a/options/linux/generic/fcntl.cpp
@@ -9098,6 +9856,50 @@ index 91a426e..7980f27 100644
  		dir->__ent_next = 0;
  		if(!dir->__ent_limit) {
  			*result = nullptr;
+diff --git a/options/posix/generic/fcntl.cpp b/options/posix/generic/fcntl.cpp
+index 9e44631..bcde9be 100644
+--- a/options/posix/generic/fcntl.cpp
++++ b/options/posix/generic/fcntl.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/debug.hpp>
+ 
+ int creat(const char *pathname, mode_t mode) {
+@@ -16,7 +17,12 @@ int fcntl(int fd, int command, ...) {
+ 	va_list args;
+ 	va_start(args, command);
+ 	int result;
+-	if(int e = mlibc::sysdep_or_enosys<Fcntl>(fd, command, args, &result); e) {
++	bool waits = command == F_SETLKW;
++#ifdef F_OFD_SETLKW
++	waits |= command == F_OFD_SETLKW;
++#endif
++	if(int e = waits ? mlibc::cancellable<Fcntl>(fd, command, args, &result)
++			: mlibc::sysdep_or_enosys<Fcntl>(fd, command, args, &result); e) {
+ 		va_end(args);
+ 		errno = e;
+ 		return -1;
+@@ -34,7 +40,7 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
+ 	if((flags & O_CREAT || (flags & O_TMPFILE) == O_TMPFILE))
+ 		mode = va_arg(args, mode_t);
+ 
+-	if(int e = mlibc::sysdep_or_enosys<Openat>(dirfd, pathname, flags, mode, &fd); e) {
++	if(int e = mlibc::cancellable<Openat>(dirfd, pathname, flags, mode, &fd); e) {
+ 		va_end(args);
+ 		errno = e;
+ 		return -1;
+@@ -64,7 +70,7 @@ int open(const char *pathname, int flags, ...) {
+ 	}
+ 
+ 	int fd;
+-	if(int e = mlibc::sysdep<Open>(pathname, flags, mode, &fd); e) {
++	if(int e = mlibc::cancellable<Open>(pathname, flags, mode, &fd); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
 diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
 index 7febd68..f5a0d84 100644
 --- a/options/posix/generic/lookup.cpp
@@ -9750,6 +10552,33 @@ index 198b2ad..e2f16ac 100644
  
  	auto e = mlibc::sysdep<Seek>(*protoFd, 0, SEEK_SET, &protoFdOffset);
  	__ensure(e == 0);
+diff --git a/options/posix/generic/poll.cpp b/options/posix/generic/poll.cpp
+index c484cde..9f797c6 100644
+--- a/options/posix/generic/poll.cpp
++++ b/options/posix/generic/poll.cpp
+@@ -4,11 +4,12 @@
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/debug.hpp>
+ 
+ int poll(struct pollfd *fds, nfds_t count, int timeout) {
+ 	int num_events;
+-	if(int e = mlibc::sysdep_or_enosys<Poll>(fds, count, timeout, &num_events); e) {
++	if(int e = mlibc::cancellable<Poll>(fds, count, timeout, &num_events); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -18,7 +19,7 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
+ int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout_ts, const sigset_t *sigmask) {
+ 	if constexpr (mlibc::IsImplemented<Ppoll>) {
+ 		int num_events;
+-		if(int e = mlibc::sysdep_or_panic<Ppoll>(fds, nfds, timeout_ts, sigmask, &num_events); e) {
++		if(int e = mlibc::cancellable<Ppoll>(fds, nfds, timeout_ts, sigmask, &num_events); e) {
+ 			errno = e;
+ 			return -1;
+ 		}
 diff --git a/options/posix/generic/posix-file-io.cpp b/options/posix/generic/posix-file-io.cpp
 index 3b81f22..8d340df 100644
 --- a/options/posix/generic/posix-file-io.cpp
@@ -9772,10 +10601,54 @@ index 3b81f22..8d340df 100644
  
  int memstream_mem_file::io_read(char *buffer, size_t max_size, size_t *actual_size) {
 diff --git a/options/posix/generic/posix_signal.cpp b/options/posix/generic/posix_signal.cpp
-index 28ac433..e2dc1d8 100644
+index 28ac433..91f3952 100644
 --- a/options/posix/generic/posix_signal.cpp
 +++ b/options/posix/generic/posix_signal.cpp
-@@ -305,3 +305,8 @@ void psignal(int signum, const char *message) {
+@@ -8,11 +8,12 @@
+ #include <bits/ensure.h>
+ 
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/tcb.hpp>
+ 
+ int sigsuspend(const sigset_t *sigmask) {
+ 	// This is guaranteed to return an error (EINTR most probably)
+-	errno = mlibc::sysdep_or_enosys<Sigsuspend>(sigmask);
++	errno = mlibc::cancellable<Sigsuspend>(sigmask);
+ 	return -1;
+ }
+ 
+@@ -75,10 +76,13 @@ int killpg(pid_t pgrp, int sig) {
+ 
+ int sigtimedwait(const sigset_t *__restrict set, siginfo_t *__restrict info, const struct timespec *__restrict timeout) {
+ 	int signo;
+-	if (int e = mlibc::sysdep_or_enosys<Sigtimedwait>(set, info, timeout, &signo)) {
++	if (int e = mlibc::cancellable<Sigtimedwait>(set, info, timeout, &signo)) {
+ 		errno = e;
+ 		return -1;
+ 	}
++	// raise() is a signal to its own thread: SI_USER here, as POSIX has it (and glibc)
++	if (info && info->si_code == -6 /* SI_TKILL */)
++		info->si_code = SI_USER;
+ 
+ 	return signo;
+ }
+@@ -89,8 +93,12 @@ int sigwaitinfo(const sigset_t *__restrict set, siginfo_t *__restrict info) {
+ }
+ 
+ int sigwait(const sigset_t *__restrict set, int *__restrict sig) {
+-	if (int e = sigwaitinfo(set, nullptr); e < 0) {
+-		return e;
++	int e;
++	do                                      // (a signal's handler does not end it: it has no EINTR)
++		e = sigwaitinfo(set, nullptr);
++	while (e < 0 && errno == EINTR);
++	if (e < 0) {
++		return errno;
+ 	} else {
+ 		if (sig)
+ 			*sig = e;
+@@ -305,3 +313,8 @@ void psignal(int signum, const char *message) {
  	stderr->__io_mode = save_mode;
  	funlockfile(stderr);
  }
@@ -10317,20 +11190,40 @@ index a8ae649..8219f99 100644
  	return const_cast<char *>(s);
  }
 diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
-index 7e586f2..ca7b1af 100644
+index 7e586f2..00c813f 100644
 --- a/options/posix/generic/pthread.cpp
 +++ b/options/posix/generic/pthread.cpp
-@@ -116,7 +116,8 @@ int pthread_attr_getstacksize(const pthread_attr_t *__restrict attr, size_t *__r
+@@ -5,6 +5,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <pthread.h>
++#include <sched.h>
+ #include <unistd.h>
+ #include <errno.h>
+ #include <inttypes.h>
+@@ -19,8 +20,10 @@
+ #include <frg/scope_exit.hpp>
+ #include <frg/spinlock.hpp>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/debug.hpp>
++#include <mlibc/lock.hpp>
+ #include <mlibc/thread.hpp>
+ #include <mlibc/tcb.hpp>
+ #include <mlibc/tid.hpp>
+@@ -116,7 +119,9 @@ int pthread_attr_getstacksize(const pthread_attr_t *__restrict attr, size_t *__r
  }
  
  int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize) {
 -	if (stacksize < PTHREAD_STACK_MIN)
-+	// (musl's least; pthread_create gives it what a thread takes here)
-+	if (stacksize < 2048)
++	// (or musl's least, 2048, and what is made of whole ones: Rust's threads take
++	// its answer to that for certain. pthread_create gives what a thread takes here)
++	if (stacksize < PTHREAD_STACK_MIN && (stacksize < 2048 || stacksize % 2048))
  		return EINVAL;
  	auto a = __mlibc_threadattr::from(attr);
  	a->__stacksize = stacksize;
-@@ -197,7 +198,7 @@ int pthread_attr_setinheritsched(pthread_attr_t *attr, int inheritsched) {
+@@ -197,15 +202,17 @@ int pthread_attr_setinheritsched(pthread_attr_t *attr, int inheritsched) {
  
  int pthread_attr_getschedparam(const pthread_attr_t *__restrict attr, struct sched_param *__restrict schedparam) {
  	auto a = __mlibc_threadattr::from(attr);
@@ -10339,16 +11232,20 @@ index 7e586f2..ca7b1af 100644
  	return 0;
  }
  
-@@ -205,7 +206,7 @@ int pthread_attr_setschedparam(pthread_attr_t *__restrict attr, const struct sch
- 	// TODO: this is supposed to return EINVAL for when the schedparam doesn't make sense
- 	// for the given schedpolicy.
+ int pthread_attr_setschedparam(pthread_attr_t *__restrict attr, const struct sched_param *__restrict schedparam) {
+-	// TODO: this is supposed to return EINVAL for when the schedparam doesn't make sense
+-	// for the given schedpolicy.
  	auto a = __mlibc_threadattr::from(attr);
 -	memcpy(&a->__schedparam, schedparam, sizeof(a->__schedparam));
++	// Banana OS: a priority the policy has
++	if (schedparam->sched_priority < sched_get_priority_min(a->__schedpolicy)
++			|| schedparam->sched_priority > sched_get_priority_max(a->__schedpolicy))
++		return EINVAL;
 +	a->__schedparam.sched_priority = schedparam->sched_priority;
  	return 0;
  }
  
-@@ -227,7 +228,9 @@ int pthread_attr_setschedpolicy(pthread_attr_t *__restrict attr, int policy) {
+@@ -227,7 +234,9 @@ int pthread_attr_setschedpolicy(pthread_attr_t *__restrict attr, int policy) {
  namespace {
  	int get_own_stackinfo(void **stack_addr, size_t *stack_size) {
  		if constexpr (mlibc::IsImplemented<GetCurrentStackInfo>) {
@@ -10359,7 +11256,150 @@ index 7e586f2..ca7b1af 100644
  		}
  
  #if __MLIBC_LINUX_OPTION
-@@ -744,7 +747,11 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
+@@ -496,6 +505,8 @@ int pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *par
+ 
+ //pthread cancel functions
+ 
++extern "C" bool __banana_cancel_cut(ucontext_t *uc);    // (sysdeps/banana/generic/cancel.cpp)
++
+ namespace {
+ 
+ 	void sigcancel_handler(int signal, siginfo_t *info, void *ucontext) {
+@@ -509,25 +520,12 @@ namespace {
+ 		auto tcb = mlibc::get_current_tcb();
+ 		int old_value = __atomic_load_n(&tcb->cancelBits, __ATOMIC_RELAXED);
+ 
+-		/*
+-		 * When a thread is marked with deferred cancellation and performs a blocking syscall,
+-		 * the spec mandates that the syscall can get interrupted before it has caused any side
+-		 * effects (e.g. before a read() has read any bytes from disk). If the syscall has
+-		 * already caused side effects it should return its partial work, and set the program
+-		 * counter just after the syscall. If the syscall hasn't caused any side effects, it
+-		 * should fail with EINTR and set the program counter to the syscall instruction.
+-		 *
+-		 *	cancellable_syscall:
+-		 *		test whether_a_cancel_is_queued
+-		 *		je cancel
+-		 *		syscall
+-		 *	end_cancellable_syscall
+-		 *
+-		 * The mlibc::sys_before_cancellable_syscall sysdep should return 1 when the
+-		 * program counter is between the 'canellable_syscall' and 'end_cancellable_syscall' label.
+-		 */
+-		if (!(old_value & tcbCancelAsyncBit) &&
+-				mlibc::IsImplemented<BeforeCancellableSyscall> && !mlibc::sysdep_or_enosys<BeforeCancellableSyscall>(uctx))
++		// Banana OS: a thread that is not to be cancelled now looks again when it is.
++		// One that is only at a cancellation point: at the next, or in the one it is
++		// in, whose call is over at once and not made again (cancel.hpp)
++		if (!(old_value & tcbCancelEnableBit) || old_value & (tcbExitingBit | tcbCancelingBit))
++			return;
++		if (!(old_value & tcbCancelAsyncBit) && (!tcb->cancelPoint || __banana_cancel_cut(uctx)))
+ 			return;
+ 
+ 		int bitmask = tcbCancelTriggerBit | tcbCancelingBit;
+@@ -561,7 +559,8 @@ struct PthreadSignalInstaller {
+ 	PthreadSignalInstaller() {
+ 		struct sigaction sa{};
+ 		sa.sa_sigaction = sigcancel_handler;
+-		sa.sa_flags = SA_SIGINFO;
++		// (SA_RESTART: a call it cuts short that goes on is not the program's to hear of)
++		sa.sa_flags = SA_SIGINFO | SA_RESTART;
+ 		auto e = ENOSYS;
+ 		if constexpr (mlibc::IsImplemented<Sigaction>)
+ 			e = mlibc::sysdep_or_panic<Sigaction>(SIGCANCEL, &sa, nullptr);
+@@ -639,13 +638,6 @@ int pthread_setcancelstate(int state, int *oldstate) {
+ 
+ 			if (mlibc::tcb_async_cancelled(new_value))
+ 				__mlibc_do_cancel();
+-
+-			sigset_t set = {};
+-			sigaddset(&set, SIGCANCEL);
+-			if (mlibc::tcb_cancel_enabled(new_value))
+-				sigprocmask(SIG_UNBLOCK, &set, nullptr);
+-			else
+-				sigprocmask(SIG_BLOCK, &set, nullptr);
+ 			break;
+ 		}
+ 
+@@ -713,10 +705,50 @@ int pthread_cancel(pthread_t thread) {
+ 	return 0;
+ }
+ 
+-int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child) (void)) {
+-	auto self = mlibc::get_current_tcb();
++// Banana OS: one list for the process, whichever thread they came from. Handlers
++// are only ever added; the lock is for that, and held while the process forks
++namespace {
++	struct AtforkHandler {
++		void (*prepare)(void);
++		void (*parent)(void);
++		void (*child)(void);
+ 
+-	auto hand = frg::construct<Tcb::AtforkHandler>(getAllocator());
++		AtforkHandler *next;
++		AtforkHandler *prev;
++	};
++
++	constinit FutexLock atforkLock{};
++	AtforkHandler *atforkFirst, *atforkLast;
++} // namespace
++
++namespace mlibc {
++
++void *atfork_prepare() {
++	auto last = __atomic_load_n(&atforkLast, __ATOMIC_ACQUIRE);
++	for (auto hand = last; hand; hand = hand->prev)
++		if (hand->prepare)
++			hand->prepare();
++	atforkLock.lock();
++	return last;
++}
++
++void atfork_done(void *last, bool child) {
++	int e = errno;
++	if (child)
++		new (&atforkLock) FutexLock;    // (the child's thread has another number)
++	else
++		atforkLock.unlock();
++	// (those that were there before the fork: the ones that were prepared)
++	for (auto hand = last ? atforkFirst : nullptr; hand; hand = hand == last ? nullptr : hand->next)
++		if (auto fn = child ? hand->child : hand->parent; fn)
++			fn();
++	errno = e;
++}
++
++} // namespace mlibc
++
++int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child) (void)) {
++	auto hand = frg::construct<AtforkHandler>(getAllocator());
+ 	if (!hand)
+ 		return ENOMEM;
+ 
+@@ -724,15 +756,15 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
+ 	hand->parent = parent;
+ 	hand->child = child;
+ 	hand->next = nullptr;
+-	hand->prev = self->atforkEnd;
+-
+-	if (self->atforkEnd)
+-		self->atforkEnd->next = hand;
+ 
+-	self->atforkEnd = hand;
+-
+-	if (!self->atforkBegin)
+-		self->atforkBegin = self->atforkEnd;
++	atforkLock.lock();
++	hand->prev = atforkLast;
++	if (atforkLast)
++		__atomic_store_n(&atforkLast->next, hand, __ATOMIC_RELEASE);
++	else
++		atforkFirst = hand;
++	__atomic_store_n(&atforkLast, hand, __ATOMIC_RELEASE);
++	atforkLock.unlock();
+ 
+ 	return 0;
+ }
+@@ -744,7 +776,11 @@ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child)
  int pthread_key_create(pthread_key_t *out, void (*destructor)(void *)) {
  	SCOPE_TRACE();
  
@@ -10372,7 +11412,7 @@ index 7e586f2..ca7b1af 100644
  }
  
  int pthread_key_delete(pthread_key_t key) {
-@@ -782,16 +789,12 @@ int pthread_once(pthread_once_t *once, void (*function) (void)) {
+@@ -782,16 +818,12 @@ int pthread_once(pthread_once_t *once, void (*function) (void)) {
  // pthread_mutexattr functions
  int pthread_mutexattr_init(pthread_mutexattr_t *attr) {
  	SCOPE_TRACE();
@@ -10391,7 +11431,7 @@ index 7e586f2..ca7b1af 100644
  	return 0;
  }
  
-@@ -805,23 +808,15 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
+@@ -805,23 +837,15 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
  
  int pthread_mutexattr_getrobust(const pthread_mutexattr_t *__restrict attr,
  		int *__restrict robust) {
@@ -10421,7 +11461,31 @@ index 7e586f2..ca7b1af 100644
  }
  
  int pthread_mutexattr_getpshared(const pthread_mutexattr_t *attr, int *pshared) {
-@@ -911,9 +906,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+@@ -857,15 +881,17 @@ int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol) {
+ 
+ int pthread_mutexattr_getprioceiling(const pthread_mutexattr_t *__restrict attr,
+ 		int *__restrict prioceiling) {
+-	(void)attr;
+-	(void)prioceiling;
+-	return EINVAL;
++	// (kept and given back; the threads here have no such priorities to raise)
++	auto a = __mlibc_mutexattr::from(attr);
++	*prioceiling = a->__mlibc_prioceiling ? (int)a->__mlibc_prioceiling : sched_get_priority_min(SCHED_FIFO);
++	return 0;
+ }
+ 
+ int pthread_mutexattr_setprioceiling(pthread_mutexattr_t *attr, int prioceiling) {
+-	(void)attr;
+-	(void)prioceiling;
+-	return EINVAL;
++	if (prioceiling < sched_get_priority_min(SCHED_FIFO) || prioceiling > sched_get_priority_max(SCHED_FIFO))
++		return EINVAL;
++	__mlibc_mutexattr::from(attr)->__mlibc_prioceiling = (unsigned int)prioceiling;
++	return 0;
+ }
+ 
+ // pthread_mutex functions
+@@ -911,9 +937,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
  	return mlibc::thread_mutex_unlock(__mlibc_mutex::from(mutex));
  }
  
@@ -10433,7 +11497,7 @@ index 7e586f2..ca7b1af 100644
  }
  
  // ----------------------------------------------------------------------------
-@@ -921,15 +915,12 @@ int pthread_mutex_consistent(pthread_mutex_t *) {
+@@ -921,15 +946,12 @@ int pthread_mutex_consistent(pthread_mutex_t *) {
  // ----------------------------------------------------------------------------
  
  int pthread_condattr_init(pthread_condattr_t *attr) {
@@ -10451,7 +11515,7 @@ index 7e586f2..ca7b1af 100644
  	return 0;
  }
  
-@@ -1011,7 +1002,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond) {
+@@ -1011,7 +1033,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond) {
  // ----------------------------------------------------------------------------
  
  int pthread_barrierattr_init(pthread_barrierattr_t *attr) {
@@ -10460,7 +11524,7 @@ index 7e586f2..ca7b1af 100644
  	return 0;
  }
  
-@@ -1032,12 +1023,7 @@ int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared) {
+@@ -1032,12 +1054,7 @@ int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared) {
  }
  
  int pthread_barrierattr_destroy(pthread_barrierattr_t *attr) {
@@ -10474,7 +11538,98 @@ index 7e586f2..ca7b1af 100644
  	return 0;
  }
  
-@@ -1475,10 +1461,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
+@@ -1268,12 +1285,19 @@ int pthread_rwlock_init(pthread_rwlock_t *__restrict rw, const pthread_rwlockatt
+ }
+ 
+ int pthread_rwlock_destroy(pthread_rwlock_t *rw) {
+-	auto l = __mlibc_fair_rwlock::from(rw);
+-	__ensure(!l->__mlibc_m);
+-	__ensure(!l->__mlibc_rc);
++	// Banana OS: who has it may have ended without a word, as other systems allow (it
++	// stopped the program)
++	(void)rw;
+ 	return 0;
+ }
+ 
++namespace {
++	// Banana OS: whether this thread has it to write already: it would wait for itself
++	bool rwlock_mine(pthread_rwlock_t *rw) {
++		return __mlibc_fair_rwlock::from(rw)->__mlibc_writer.load(std::memory_order_relaxed) == mlibc::this_tid();
++	}
++} // namespace
++
+ int pthread_rwlock_trywrlock(pthread_rwlock_t *rw) {
+ 	SCOPE_TRACE();
+ 
+@@ -1290,6 +1314,7 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *rw) {
+ 		return EBUSY;
+ 	}
+ 
++	l->__mlibc_writer.store(mlibc::this_tid(), std::memory_order_relaxed);
+ 	return 0;
+ }
+ 
+@@ -1298,6 +1323,8 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *rw) {
+ 
+ 	// Take the __mlibc_m mutex.
+ 	// Will be released in pthread_rwlock_unlock().
++	if (rwlock_mine(rw))
++		return EDEADLK;
+ 	if (int e = rwlock_m_lock(rw, true); e)
+ 		return e;
+ 
+@@ -1328,6 +1355,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *rw) {
+ 		rc_expected = l->__mlibc_rc.load(std::memory_order_acquire);
+ 	}
+ 
++	l->__mlibc_writer.store(mlibc::this_tid(), std::memory_order_relaxed);
+ 	return 0;
+ }
+ 
+@@ -1341,6 +1369,8 @@ int pthread_rwlock_clockwrlock(pthread_rwlock_t *rw, clockid_t clock, const stru
+ 	// POSIX: we must not fail with ETIMEDOUT if the lock can be taken immediately.
+ 	if (int e = pthread_rwlock_trywrlock(rw); e != EBUSY)
+ 		return e;
++	if (rwlock_mine(rw))
++		return EDEADLK;
+ 
+ 	// Take the __mlibc_m mutex.
+ 	// Will be released in pthread_rwlock_unlock().
+@@ -1384,6 +1414,7 @@ int pthread_rwlock_clockwrlock(pthread_rwlock_t *rw, clockid_t clock, const stru
+ 	}
+ 
+ 	unlockOnError.release();
++	l->__mlibc_writer.store(mlibc::this_tid(), std::memory_order_relaxed);
+ 	return 0;
+ }
+ 
+@@ -1404,6 +1435,8 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *rw) {
+ 	SCOPE_TRACE();
+ 
+ 	// Increment the reader count while holding the __mlibc_m mutex.
++	if (rwlock_mine(rw))
++		return EDEADLK;
+ 	if (int e = rwlock_m_lock(rw, false); e)
+ 		return e;
+ 	auto l = __mlibc_fair_rwlock::from(rw);
+@@ -1423,6 +1456,8 @@ int pthread_rwlock_clockrdlock(pthread_rwlock_t *rw, clockid_t clock, const stru
+ 	// POSIX: we must not fail with ETIMEDOUT if the lock can be taken immediately.
+ 	if (int e = pthread_rwlock_tryrdlock(rw); e != EBUSY)
+ 		return e;
++	if (rwlock_mine(rw))
++		return EDEADLK;
+ 
+ 	// Increment the reader count while holding the __mlibc_m mutex.
+ 	if (int e = rwlock_m_lock(rw, false, clock, abstime); e)
+@@ -1442,6 +1477,7 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
+ 	unsigned int rc_expected = l->__mlibc_rc.load(std::memory_order_relaxed);
+ 	if(!rc_expected) {
+ 		// We are doing a write-unlock.
++		l->__mlibc_writer.store(0, std::memory_order_relaxed);
+ 		rwlock_m_unlock(rw);
+ 		return 0;
+ 	}else{
+@@ -1475,10 +1511,11 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rw) {
  	}
  }
  
@@ -10490,7 +11645,15 @@ index 7e586f2..ca7b1af 100644
  }
  
  int pthread_spin_init(pthread_spinlock_t *lock, int) {
-@@ -1534,12 +1521,14 @@ int pthread_spin_unlock(pthread_spinlock_t *lock) {
+@@ -1527,19 +1564,18 @@ int pthread_spin_trylock(pthread_spinlock_t *lock) {
+ 
+ int pthread_spin_unlock(pthread_spinlock_t *lock) {
+ 	auto l = __mlibc_spinlock::from(lock);
+-	auto val = l->__lock.load(std::memory_order_relaxed);
+-	if (val != mlibc::this_tid())
+-		return EPERM;
+-	l->__lock.store(0, std::memory_order_release);
++	l->__lock.store(0, std::memory_order_release);     // (Banana OS: whoever has it, as with other libcs)
  	return 0;
  }
  
@@ -10512,10 +11675,10 @@ index 7e586f2..ca7b1af 100644
 +	return 0;
  }
 diff --git a/options/posix/generic/semaphore.cpp b/options/posix/generic/semaphore.cpp
-index b206da5..5e0a981 100644
+index b206da5..34dc05c 100644
 --- a/options/posix/generic/semaphore.cpp
 +++ b/options/posix/generic/semaphore.cpp
-@@ -1,5 +1,14 @@
+@@ -1,20 +1,33 @@
  #include <semaphore.h>
  #include <errno.h>
 +#include <fcntl.h>
@@ -10530,7 +11693,10 @@ index b206da5..5e0a981 100644
  
  #include <bits/ensure.h>
  #include <mlibc/all-sysdeps.hpp>
-@@ -9,12 +18,15 @@
++#include <mlibc/cancel.hpp>
+ #include <mlibc/debug.hpp>
+ #include <mlibc/time-helpers.hpp>
+ 
  static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 31);
  static constexpr unsigned int semaphoreCountMask = static_cast<uint32_t>(1 << 31) - 1;
  
@@ -10551,9 +11717,11 @@ index b206da5..5e0a981 100644
  
  	if (initial_count > SEM_VALUE_MAX) {
  		errno = EINVAL;
-@@ -32,12 +44,16 @@ int sem_destroy(sem_t *) {
+@@ -31,13 +44,24 @@ int sem_destroy(sem_t *) {
+ }
  
  int sem_wait(sem_t *sem) {
++	mlibc::thread_testcancel();
  	unsigned int state = 0;
 +	unsigned int cuts = __banana_sig_cuts;     // (from here on: also a signal just before the wait)
  
@@ -10561,32 +11729,49 @@ index b206da5..5e0a981 100644
  		if (!(state & semaphoreCountMask)) {
  			if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, semaphoreHasWaiters,
  						false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
- 				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, nullptr);
+-				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, nullptr);
++				int e;
++				{
++					mlibc::CancelPoint point;
++					e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, nullptr);
++				}
++				if (!(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
++					mlibc::thread_testcancel();
 +				if (!e && __banana_sig_cuts != cuts
 +						&& !(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
 +					e = EINTR;
  				if (e == 0 || e == EAGAIN) {
  					continue;
  				} else if (e == EINTR) {
-@@ -62,6 +78,7 @@ int sem_timedwait(sem_t *sem, const struct timespec *abstime) {
+@@ -61,7 +85,9 @@ int sem_timedwait(sem_t *sem, const struct timespec *abstime) {
+ }
  
  int sem_clockwait(sem_t *sem, clockid_t clockid, const struct timespec *abstime) {
++	mlibc::thread_testcancel();
  	unsigned int state = 0;
 +	unsigned int mine = __banana_sig_mine;     // (from here on: also a signal just before the wait)
  
  	while (1) {
  		if (!(state & semaphoreCountMask)) {
-@@ -87,6 +104,9 @@ int sem_clockwait(sem_t *sem, clockid_t clockid, const struct timespec *abstime)
+@@ -86,7 +112,16 @@ int sem_clockwait(sem_t *sem, clockid_t clockid, const struct timespec *abstime)
+ 					return -1;
  				}
  
- 				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, &timeout);
+-				int e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, &timeout);
++				int e;
++				{
++					mlibc::CancelPoint point;
++					e = mlibc::sysdep<FutexWait>((int *)&sem->__mlibc_count, state, &timeout);
++				}
++				if (!(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
++					mlibc::thread_testcancel();
 +				if (!e && __banana_sig_mine != mine
 +						&& !(__atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask))
 +					e = EINTR;
  
  				if (e == 0 || e == EAGAIN) {
  					continue;
-@@ -132,14 +152,144 @@ int sem_post(sem_t *sem) {
+@@ -132,14 +167,147 @@ int sem_post(sem_t *sem) {
  	return 0;
  }
  
@@ -10609,12 +11794,12 @@ index b206da5..5e0a981 100644
 +	bool sem_path(const char *name, char (&buf)[NAME_MAX + 16]) {
 +		while (*name == '/')
 +			name++;
-+		if (!*name || strchr(name, '/')) {
-+			errno = *name ? EINVAL : ENOENT;
-+			return false;
-+		}
 +		if (strlen(name) > NAME_MAX - 4) {
 +			errno = ENAMETOOLONG;
++			return false;
++		}
++		if (!*name || strchr(name, '/')) {
++			errno = *name ? EINVAL : ENOENT;
 +			return false;
 +		}
 +		strcpy(buf, "/dev/shm/sem.");
@@ -10681,6 +11866,8 @@ index b206da5..5e0a981 100644
 +		return SEM_FAILED;
 +
 +	sem_t *found = SEM_FAILED;
++	int cancel;
++	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel);        // (open: with the lock held)
 +	pthread_mutex_lock(&openSemsLock);
 +	int fd = sem_file(path, flags, mode, value);
 +	struct stat st;
@@ -10711,8 +11898,9 @@ index b206da5..5e0a981 100644
 +	int e = errno;
 +	if (fd >= 0)
 +		close(fd);
-+	errno = e;
 +	pthread_mutex_unlock(&openSemsLock);
++	pthread_setcancelstate(cancel, nullptr);
++	errno = e;
 +	return found;
  }
  
@@ -10737,7 +11925,7 @@ index b206da5..5e0a981 100644
  }
  
  int sem_getvalue(sem_t *sem, int *sval) {
-@@ -148,16 +298,17 @@ int sem_getvalue(sem_t *sem, int *sval) {
+@@ -148,16 +316,17 @@ int sem_getvalue(sem_t *sem, int *sval) {
  	return 0;
  }
  
@@ -10905,10 +12093,76 @@ index 6b0f4a6..0414958 100644
 +	return posix_spawn_file_actions_addfchdir(file_actions, fildes);
 +}
 diff --git a/options/posix/generic/sys-mman.cpp b/options/posix/generic/sys-mman.cpp
-index 93b546f..1f997f2 100644
+index 93b546f..59357e3 100644
 --- a/options/posix/generic/sys-mman.cpp
 +++ b/options/posix/generic/sys-mman.cpp
-@@ -124,7 +124,11 @@ int shm_unlink(const char *name) {
+@@ -2,12 +2,15 @@
+ #include <errno.h>
+ #include <limits.h>
+ #include <pthread.h>
++#include <stdint.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #include <bits/ensure.h>
+ 
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/debug.hpp>
+ 
+ int mprotect(void *pointer, size_t size, int prot) {
+@@ -55,6 +58,7 @@ int posix_madvise(void *addr, size_t length, int advice) {
+ }
+ 
+ int msync(void *addr, size_t length, int flags) {
++	mlibc::thread_testcancel();
+ 	if(int e = mlibc::sysdep_or_enosys<Msync>(addr, length, flags); e) {
+ 		errno = e;
+ 		return -1;
+@@ -63,6 +67,18 @@ int msync(void *addr, size_t length, int flags) {
+ }
+ 
+ void *mmap(void *hint, size_t size, int prot, int flags, int fd, off_t offset) {
++	// Banana OS: what makes no sense is told, whatever the system makes of it
++	int type = flags & 0x0F;
++	bool fixed = flags & MAP_FIXED;
++#ifdef MAP_FIXED_NOREPLACE
++	fixed |= (flags & MAP_FIXED_NOREPLACE) != 0;
++#endif
++	if (!size || (offset & 4095) || (type != MAP_SHARED && type != MAP_PRIVATE && type != (MAP_SHARED | MAP_PRIVATE))
++			|| (fixed && (reinterpret_cast<uintptr_t>(hint) & 4095))) {
++		errno = EINVAL;
++		return (void *)-1;
++	}
++
+ 	void *window;
+ 	if(int e = mlibc::sysdep<VmMap>(hint, size, prot, flags, fd, offset, &window); e) {
+ 		errno = e;
+@@ -76,6 +92,10 @@ void *mmap(void *hint, size_t size, int prot, int flags, int fd, off_t offset) {
+ #endif /* !__MLIBC_LINUX_OPTION */
+ 
+ int munmap(void *pointer, size_t size) {
++	if (!size || (reinterpret_cast<uintptr_t>(pointer) & 4095)) {
++		errno = EINVAL;
++		return -1;
++	}
+ 	if(int e = mlibc::sysdep<VmUnmap>(pointer, size); e) {
+ 		errno = e;
+ 		return -1;
+@@ -89,6 +109,11 @@ namespace {
+ 		char *p;
+ 		while(*name == '/')
+ 			name++;
++		// (Banana OS: too long, whatever is in it)
++		if(strlen(name) > NAME_MAX) {
++			errno = ENAMETOOLONG;
++			return nullptr;
++		}
+ 		if(*(p = strchrnul(name, '/')) || p == name ||
+ 			(p - name <= 2 && name[0] == '.' && p[-1] == '.')) {
+ 			errno = EINVAL;
+@@ -124,7 +149,11 @@ int shm_unlink(const char *name) {
  
  #if __MLIBC_LINUX_OPTION
  void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
@@ -10921,7 +12175,7 @@ index 93b546f..1f997f2 100644
  
  	void *window;
  	if(int e = mlibc::sysdep_or_enosys<VmRemap>(pointer, size, new_size, &window); e) {
-@@ -135,8 +139,8 @@ void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
+@@ -135,8 +164,8 @@ void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
  }
  
  int remap_file_pages(void *, size_t, int, size_t, int) {
@@ -10959,6 +12213,36 @@ index 4ec13b1..e3adc95 100644
 +	}
 +	return 0;
  }
+diff --git a/options/posix/generic/sys-select.cpp b/options/posix/generic/sys-select.cpp
+index 7500bb6..d16914c 100644
+--- a/options/posix/generic/sys-select.cpp
++++ b/options/posix/generic/sys-select.cpp
+@@ -9,6 +9,7 @@
+ #include <bits/ensure.h>
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ 
+ using fd_mask_unsigned = std::make_unsigned_t<__fd_mask>;
+ 
+@@ -43,7 +44,7 @@ int select(int num_fds, fd_set *__restrict read_set, fd_set *__restrict write_se
+ 		timeout_ptr = &timeouts;
+ 	}
+ 
+-	if(int e = mlibc::sysdep_or_enosys<Pselect>(num_fds, read_set, write_set, except_set,
++	if(int e = mlibc::cancellable<Pselect>(num_fds, read_set, write_set, except_set,
+ 				timeout_ptr, nullptr, &num_events); e) {
+ 		errno = e;
+ 		return -1;
+@@ -54,7 +55,7 @@ int select(int num_fds, fd_set *__restrict read_set, fd_set *__restrict write_se
+ int pselect(int num_fds, fd_set *__restrict read_set, fd_set *__restrict write_set,
+ 		fd_set *__restrict except_set, const struct timespec *timeout, const sigset_t *sigmask) {
+ 	int num_events = 0;
+-	if(int e = mlibc::sysdep_or_enosys<Pselect>(num_fds, read_set, write_set, except_set,
++	if(int e = mlibc::cancellable<Pselect>(num_fds, read_set, write_set, except_set,
+ 				timeout, sigmask, &num_events); e) {
+ 		errno = e;
+ 		return -1;
 diff --git a/options/posix/generic/sys-sem.cpp b/options/posix/generic/sys-sem.cpp
 index 0c12883..18d07ba 100644
 --- a/options/posix/generic/sys-sem.cpp
@@ -10975,18 +12259,53 @@ index 0c12883..18d07ba 100644
  
  union semun {
 diff --git a/options/posix/generic/sys-socket.cpp b/options/posix/generic/sys-socket.cpp
-index 12c742c..681aa46 100644
+index 12c742c..488f4e3 100644
 --- a/options/posix/generic/sys-socket.cpp
 +++ b/options/posix/generic/sys-socket.cpp
-@@ -7,6 +7,7 @@
+@@ -6,13 +6,15 @@
+ 
  #include <bits/ensure.h>
  #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
  #include <mlibc/debug.hpp>
 +#include <time.h>
  
  static_assert(std::is_unsigned_v<sa_family_t>, "sa_family_t must be unsigned!");
  
-@@ -127,9 +128,28 @@ ssize_t recvmsg(int fd, struct msghdr *hdr, int flags) {
+ int accept(int fd, struct sockaddr *__restrict addr_ptr, socklen_t *__restrict addr_length) {
+ 	int newfd;
+-	if(int e = mlibc::sysdep_or_enosys<Accept>(fd, &newfd, addr_ptr, addr_length, 0); e) {
++	if(int e = mlibc::cancellable<Accept>(fd, &newfd, addr_ptr, addr_length, 0); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -21,7 +23,7 @@ int accept(int fd, struct sockaddr *__restrict addr_ptr, socklen_t *__restrict a
+ 
+ int accept4(int fd, struct sockaddr *__restrict addr_ptr, socklen_t *__restrict addr_length, int flags) {
+ 	int newfd;
+-	if(int e = mlibc::sysdep_or_enosys<Accept>(fd, &newfd, addr_ptr, addr_length, flags); e) {
++	if(int e = mlibc::cancellable<Accept>(fd, &newfd, addr_ptr, addr_length, flags); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -38,7 +40,7 @@ int bind(int fd, const struct sockaddr *addr_ptr, socklen_t addr_len) {
+ }
+ 
+ int connect(int fd, const struct sockaddr *addr_ptr, socklen_t addr_len) {
+-	if(int e = mlibc::sysdep_or_enosys<Connect>(fd, addr_ptr, addr_len); e) {
++	if(int e = mlibc::cancellable<Connect>(fd, addr_ptr, addr_len); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -120,16 +122,35 @@ ssize_t recvfrom(int sockfd, void *__restrict buf, size_t len, int flags,
+ 
+ ssize_t recvmsg(int fd, struct msghdr *hdr, int flags) {
+ 	ssize_t length;
+-	if(int e = mlibc::sysdep_or_enosys<MsgRecv>(fd, hdr, flags, &length); e) {
++	if(int e = mlibc::cancellable<MsgRecv>(fd, hdr, flags, &length); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
  	return length;
  }
  
@@ -11018,7 +12337,15 @@ index 12c742c..681aa46 100644
  }
  
  ssize_t send(int fd, const void *buffer, size_t size, int flags) {
-@@ -174,9 +194,15 @@ ssize_t sendmsg(int fd, const struct msghdr *hdr, int flags) {
+@@ -167,16 +188,22 @@ ssize_t sendmsg(int fd, const struct msghdr *hdr, int flags) {
+ 	}
+ 
+ 	ssize_t length;
+-	if(int e = mlibc::sysdep_or_enosys<MsgSend>(fd, hdr, flags, &length); e) {
++	if(int e = mlibc::cancellable<MsgSend>(fd, hdr, flags, &length); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
  	return length;
  }
  
@@ -11038,10 +12365,25 @@ index 12c742c..681aa46 100644
  
  int setsockopt(int fd, int layer, int number,
 diff --git a/options/posix/generic/sys-uio.cpp b/options/posix/generic/sys-uio.cpp
-index 6d11040..e342a31 100644
+index 6d11040..64015d2 100644
 --- a/options/posix/generic/sys-uio.cpp
 +++ b/options/posix/generic/sys-uio.cpp
-@@ -23,7 +23,8 @@ ssize_t readv(int fd, const struct iovec *iovs, int iovc) {
+@@ -9,12 +9,13 @@
+ #include <bits/ensure.h>
+ #include <frg/vector.hpp>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/debug.hpp>
+ 
+ ssize_t readv(int fd, const struct iovec *iovs, int iovc) {
+ 	ssize_t read_bytes = 0;
+-	if (int e = mlibc::sysdep_or_enosys<Readv>(fd, iovs, iovc, &read_bytes); e) {
++	if (int e = mlibc::cancellable<Readv>(fd, iovs, iovc, &read_bytes); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -23,12 +24,13 @@ ssize_t readv(int fd, const struct iovec *iovs, int iovc) {
  }
  
  ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
@@ -11051,7 +12393,13 @@ index 6d11040..e342a31 100644
  
  	ssize_t written = 0;
  
-@@ -65,12 +66,40 @@ ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
+ 	if constexpr (mlibc::IsImplemented<Writev>) {
+-		int e = mlibc::sysdep_or_panic<Writev>(fd, iovs, iovc, &written);
++		int e = mlibc::cancellable<Writev>(fd, iovs, iovc, &written);
+ 		if(e) {
+ 			errno = e;
+ 			return -1;
+@@ -65,12 +67,40 @@ ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
  	return written;
  }
  
@@ -11099,10 +12447,32 @@ index 6d11040..e342a31 100644
 +	return done;
  }
 diff --git a/options/posix/generic/sys-wait.cpp b/options/posix/generic/sys-wait.cpp
-index 092790a..7243100 100644
+index 092790a..ca764a2 100644
 --- a/options/posix/generic/sys-wait.cpp
 +++ b/options/posix/generic/sys-wait.cpp
-@@ -32,10 +32,7 @@ pid_t wait(int *status) {
+@@ -4,10 +4,11 @@
+ #include <bits/ensure.h>
+ 
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/debug.hpp>
+ 
+ int waitid(idtype_t idtype, id_t id, siginfo_t *info, int options) {
+-	if(int e = mlibc::sysdep_or_enosys<Waitid>(idtype, id, info, options); e) {
++	if(int e = mlibc::cancellable<Waitid>(idtype, id, info, options); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -17,7 +18,7 @@ int waitid(idtype_t idtype, id_t id, siginfo_t *info, int options) {
+ pid_t waitpid(pid_t pid, int *status, int flags) {
+ 	pid_t ret;
+ 	int tmp_status = 0;
+-	if(int e = mlibc::sysdep_or_enosys<Waitpid>(pid, &tmp_status, flags, nullptr, &ret); e) {
++	if(int e = mlibc::cancellable<Waitpid>(pid, &tmp_status, flags, nullptr, &ret); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -32,15 +33,12 @@ pid_t wait(int *status) {
  }
  
  pid_t wait3(int *status, int options, struct rusage *rusage) {
@@ -11114,6 +12484,12 @@ index 092790a..7243100 100644
  }
  
  pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
+ 	pid_t ret;
+-	if(int e = mlibc::sysdep_or_enosys<Waitpid>(pid, status, options, ru, &ret); e) {
++	if(int e = mlibc::cancellable<Waitpid>(pid, status, options, ru, &ret); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
 diff --git a/options/posix/generic/syslog.cpp b/options/posix/generic/syslog.cpp
 index 75071ad..6d627fc 100644
 --- a/options/posix/generic/syslog.cpp
@@ -11197,10 +12573,18 @@ index 75071ad..6d627fc 100644
  	l2 = vsnprintf(buf + l, sizeof buf - l, message, ap);
  	if(l2 >= 0) {
 diff --git a/options/posix/generic/termios.cpp b/options/posix/generic/termios.cpp
-index 8b77111..295b063 100644
+index 8b77111..a40ba42 100644
 --- a/options/posix/generic/termios.cpp
 +++ b/options/posix/generic/termios.cpp
-@@ -32,6 +32,11 @@ int cfsetospeed(struct termios *termios, speed_t speed) {
+@@ -7,6 +7,7 @@
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ 
+ speed_t cfgetispeed(const struct termios *tios) {
+ 	return tios->c_cflag & CBAUD;
+@@ -32,6 +33,11 @@ int cfsetospeed(struct termios *termios, speed_t speed) {
  	return 0;
  }
  
@@ -11212,8 +12596,16 @@ index 8b77111..295b063 100644
  void cfmakeraw(struct termios *t) {
  	t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
  	t->c_oflag &= ~OPOST;
+@@ -43,6 +49,7 @@ void cfmakeraw(struct termios *t) {
+ }
+ 
+ int tcdrain(int fd) {
++	mlibc::thread_testcancel();
+ 	if(int e = mlibc::sysdep_or_enosys<Tcdrain>(fd); e) {
+ 		errno = e;
+ 		return -1;
 diff --git a/options/posix/generic/time.cpp b/options/posix/generic/time.cpp
-index 5295349..992c4da 100644
+index 5295349..1a3a65b 100644
 --- a/options/posix/generic/time.cpp
 +++ b/options/posix/generic/time.cpp
 @@ -1,3 +1,5 @@
@@ -11222,7 +12614,7 @@ index 5295349..992c4da 100644
  #include <ctype.h>
  #include <errno.h>
  #include <langinfo.h>
-@@ -12,506 +14,278 @@
+@@ -12,506 +14,285 @@
  
  namespace {
  
@@ -11592,6 +12984,14 @@ index 5295349..992c4da 100644
 -				if (!mlibc::strncasecmp(&input[state->input_index], meridian_str, len)) {
 -					tm->tm_hour %= 12;
 -					state->input_index += len;
+-					break;
+-				}
+-				meridian_str = nl_langinfo(PM_STR);
+-				len = strlen(meridian_str);
+-				if (!mlibc::strncasecmp(&input[state->input_index], meridian_str, len)) {
+-					tm->tm_hour %= 12;
+-					tm->tm_hour += 12;
+-					state->input_index += len;
 +			case 'S': tm->tm_sec = v = number(2, 0, 61); break;
 +			case 'T': form = "%H:%M:%S"; break;
 +			case 'u':
@@ -11629,14 +13029,6 @@ index 5295349..992c4da 100644
 +					tm->tm_gmtoff = 0;
  					break;
  				}
--				meridian_str = nl_langinfo(PM_STR);
--				len = strlen(meridian_str);
--				if (!mlibc::strncasecmp(&input[state->input_index], meridian_str, len)) {
--					tm->tm_hour %= 12;
--					tm->tm_hour += 12;
--					state->input_index += len;
--					break;
--				}
 -				break;
 -			}
 -			case 'r': {  //equivalent to `%I:%M:%S %p`
@@ -11672,7 +13064,8 @@ index 5295349..992c4da 100644
 -
 -				char *result = strptime_internal(input, "%H:%M:%S", tm, state);
 -				if(result == nullptr)
--					return nullptr;
++				if (*s != '+' && *s != '-')
+ 					return nullptr;
 -
 -				state->format_index = pre_fi;
 -				break;
@@ -11707,8 +13100,7 @@ index 5295349..992c4da 100644
 -				int product = 0, n = 0;
 -				sscanf(&input[state->input_index], "%d%n", &product, &n);
 -				if(n == 0 || 2 < n)
-+				if (*s != '+' && *s != '-')
- 					return nullptr;
+-					return nullptr;
 -				if(product < 69)
 -					product += 100;
 -				state->input_index += n;
@@ -11770,7 +13162,12 @@ index 5295349..992c4da 100644
 -			case 'V':
 -				__ensure(!"strptime() %V directive unimplemented.");
 -				__builtin_unreachable();
--				break;
++			case 'Z':                                  // (read, and left out)
++				while (space(*s))
++					s++;
++				while (*s && !space(*s))
++					s++;
+ 				break;
 -			case 'z':
 -				__ensure(!"strptime() %z directive unimplemented.");
 -				__builtin_unreachable();
@@ -11782,12 +13179,7 @@ index 5295349..992c4da 100644
 -			case 's': //end of GNU extensions
 -				__ensure(!"strptime() %s directive unimplemented.");
 -				__builtin_unreachable();
-+			case 'Z':                                  // (read, and left out)
-+				while (space(*s))
-+					s++;
-+				while (*s && !space(*s))
-+					s++;
- 				break;
+-				break;
 -			case 'E': { //locale-dependent date & time representation
 -				__ensure(!"strptime() %E* directives unimplemented.");
 -				__builtin_unreachable();
@@ -11949,9 +13341,16 @@ index 5295349..992c4da 100644
 -	mlibc::infoLogger() << "mlibc: clock_getcpuclockid unconditionally returns ENOSYS" << frg::endlog;
 -	return ENOSYS;
 +int clock_getcpuclockid(pid_t pid, clockid_t *clock) {
-+	if (pid && pid != getpid())             // (another process's: the system has no such clock)
-+		return kill(pid, 0) == 0 || errno == EPERM ? EPERM : ESRCH;
-+	*clock = CLOCK_PROCESS_CPUTIME_ID;
++	if (!pid || pid == getpid()) {
++		*clock = CLOCK_PROCESS_CPUTIME_ID;
++		return 0;
++	}
++	int e = errno;
++	bool there = pid > 0 && (kill(pid, 0) == 0 || errno == EPERM);
++	errno = e;
++	if (!there)
++		return ESRCH;
++	*clock = (clockid_t)(~(unsigned int)pid << 3 | 2);      // (another process's: the number Linux gives it; ClockGet)
 +	return 0;
  }
 diff --git a/options/posix/generic/ucontext.cpp b/options/posix/generic/ucontext.cpp
@@ -12120,7 +13519,7 @@ index 9413a78..37924bb 100644
 +	va_end(ap);
  }
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415..241b1c1 100644
+index 1810415..3ed6fa3 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
 @@ -1,6 +1,9 @@
@@ -12133,7 +13532,15 @@ index 1810415..241b1c1 100644
  #include <limits.h>
  #include <optional>
  #include <pthread.h>
-@@ -73,9 +76,8 @@ size_t confstr(int name, char *buf, size_t len) {
+@@ -18,6 +21,7 @@
+ #include <bits/ensure.h>
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
++#include <mlibc/cancel.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/arch-defs.hpp>
+ #include <mlibc/debug.hpp>
+@@ -73,9 +77,8 @@ size_t confstr(int name, char *buf, size_t len) {
  		// We are not glibc, so we can return 0 here.
  		return 0;
  	} else {
@@ -12145,7 +13552,7 @@ index 1810415..241b1c1 100644
  	}
  
  	return snprintf(buf, len, "%s", str) + 1;
-@@ -166,6 +168,10 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
+@@ -166,6 +169,10 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
  
  	MLIBC_CHECK_OR_ENOSYS(mlibc::IsImplemented<Execve>, -1);
  
@@ -12156,7 +13563,15 @@ index 1810415..241b1c1 100644
  	if(strchr(file, '/')) {
  		int e = mlibc::sysdep_or_panic<Execve>(file, argv, envp);
  		__ensure(e && "sys_execve() is supposed to never return with success");
-@@ -259,18 +265,50 @@ int fexecve(int fd, char *const argv[], char *const envp[]) {
+@@ -244,6 +251,7 @@ int fchownat(int fd, const char *path, uid_t uid, gid_t gid, int flags) {
+ }
+ 
+ int fdatasync(int fd) {
++	mlibc::thread_testcancel();
+ 	if(int e = mlibc::sysdep_or_enosys<Fdatasync>(fd); e) {
+ 		errno = e;
+ 		return -1;
+@@ -259,20 +267,53 @@ int fexecve(int fd, char *const argv[], char *const envp[]) {
  	return 0;
  }
  
@@ -12212,8 +13627,11 @@ index 1810415..241b1c1 100644
 +}
  
  int fsync(int fd) {
++	mlibc::thread_testcancel();
  	if(auto e = mlibc::sysdep_or_enosys<Fsync>(fd); e) {
-@@ -450,8 +488,22 @@ int getgroups(int size, gid_t list[]) {
+ 		errno = e;
+ 		return -1;
+@@ -450,8 +491,22 @@ int getgroups(int size, gid_t list[]) {
  }
  
  long gethostid(void) {
@@ -12238,7 +13656,7 @@ index 1810415..241b1c1 100644
  }
  
  static_assert(HOST_NAME_MAX >= _POSIX_HOST_NAME_MAX);
-@@ -611,17 +663,13 @@ int nice(int nice) {
+@@ -611,21 +666,17 @@ int nice(int nice) {
  	return new_nice;
  }
  
@@ -12261,7 +13679,30 @@ index 1810415..241b1c1 100644
  }
  
  int pause(void) {
-@@ -886,7 +934,7 @@ constexpr auto staticSysconfValues = [] {
+-	if(int e = mlibc::sysdep_or_enosys<Pause>(); e) {
++	if(int e = mlibc::cancellable<Pause>(); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -652,7 +703,7 @@ int pipe2(int *fds, int flags) {
+ ssize_t pread(int fd, void *buf, size_t n, off_t off) {
+ 	ssize_t num_read;
+ 
+-	if(int e = mlibc::sysdep_or_enosys<Pread>(fd, buf, n, off, &num_read); e) {
++	if(int e = mlibc::cancellable<Pread>(fd, buf, n, off, &num_read); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -665,7 +716,7 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off) {
+ 
+ ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) {
+ 	ssize_t num_written;
+-	if(int e = mlibc::sysdep_or_enosys<Pwrite>(fd, buf, n, off, &num_written); e) {
++	if(int e = mlibc::cancellable<Pwrite>(fd, buf, n, off, &num_written); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -886,7 +937,7 @@ constexpr auto staticSysconfValues = [] {
  	    // {_SC_THREAD_PRIO_INHERIT, _POSIX_THREAD_PRIO_INHERIT},
  	    // {_SC_THREAD_PRIO_PROTECT, _POSIX_THREAD_PRIO_PROTECT},
  	    // {_SC_THREAD_PRIORITY_SCHEDULING, _POSIX_THREAD_PRIORITY_SCHEDULING},
@@ -12270,7 +13711,16 @@ index 1810415..241b1c1 100644
  	    // {_SC_THREAD_ROBUST_PRIO_INHERIT, _POSIX_THREAD_ROBUST_PRIO_INHERIT},
  	    // {_SC_THREAD_ROBUST_PRIO_PROTECT, _POSIX_THREAD_ROBUST_PRIO_PROTECT},
  	    {_SC_THREAD_SAFE_FUNCTIONS, _POSIX_THREAD_SAFE_FUNCTIONS},
-@@ -968,7 +1016,6 @@ long sysconf(int number) {
+@@ -914,7 +965,7 @@ constexpr auto staticSysconfValues = [] {
+ 	    {_SC_2_VERSION, _POSIX2_VERSION},
+ 	    // {_SC_XOPEN_CRYPT, _XOPEN_CRYPT},
+ 	    {_SC_XOPEN_CRYPT, -1},
+-	    // {_SC_XOPEN_ENH_I18N, _XOPEN_ENH_I18N},
++	    {_SC_XOPEN_ENH_I18N, _XOPEN_ENH_I18N},
+ 	    // {_SC_XOPEN_REALTIME, _XOPEN_REALTIME},
+ 	    // {_SC_XOPEN_REALTIME_THREADS, _XOPEN_REALTIME_THREADS},
+ 	    // {_SC_XOPEN_SHM, _XOPEN_SHM},
+@@ -968,7 +1019,6 @@ long sysconf(int number) {
  					return info.totalram * info.mem_unit / mlibc::page_size;
  			}
  #endif
@@ -12278,7 +13728,7 @@ index 1810415..241b1c1 100644
  			return 1024;
  		case _SC_AVPHYS_PAGES:
  #if __MLIBC_LINUX_OPTION
-@@ -978,17 +1025,14 @@ long sysconf(int number) {
+@@ -978,17 +1028,14 @@ long sysconf(int number) {
  					return info.freeram * info.mem_unit / mlibc::page_size;
  			}
  #endif
@@ -12296,7 +13746,7 @@ index 1810415..241b1c1 100644
  			// On linux, it is defined to 25 in most cases, so define it to be 25
  			return 25;
  		case _SC_CLK_TCK:
-@@ -997,10 +1041,8 @@ long sysconf(int number) {
+@@ -997,10 +1044,8 @@ long sysconf(int number) {
  			return 1000000;
  		case _SC_NPROCESSORS_CONF:
  			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
@@ -12307,9 +13757,62 @@ index 1810415..241b1c1 100644
  			return 8;
  		default:
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf() call is not implemented, number: " << number << "\e[39m" << frg::endlog;
-@@ -1292,7 +1334,12 @@ pid_t fork(void) {
- 		hand = hand->prev;
+@@ -1164,7 +1209,7 @@ int getentropy(void *buffer, size_t length) {
+ 
+ ssize_t write(int fd, const void *buf, size_t count) {
+ 	ssize_t bytes_written;
+-	if(int e = mlibc::sysdep<Write>(fd, buf, count, &bytes_written); e) {
++	if(int e = mlibc::cancellable<Write>(fd, buf, count, &bytes_written); e) {
+ 		errno = e;
+ 		return (ssize_t)-1;
  	}
+@@ -1173,7 +1218,7 @@ ssize_t write(int fd, const void *buf, size_t count) {
+ 
+ ssize_t read(int fd, void *buf, size_t count) {
+ 	ssize_t bytes_read;
+-	if(int e = mlibc::sysdep<Read>(fd, buf, count, &bytes_read); e) {
++	if(int e = mlibc::cancellable<Read>(fd, buf, count, &bytes_read); e) {
+ 		errno = e;
+ 		return (ssize_t)-1;
+ 	}
+@@ -1199,6 +1244,7 @@ off64_t lseek64(int fd, off64_t offset, int whence) {
+ }
+ 
+ int close(int fd) {
++	mlibc::thread_testcancel();
+ 	if(int e = mlibc::sysdep<Close>(fd); e) {
+ 		errno = e;
+ 		return -1;
+@@ -1213,7 +1259,7 @@ unsigned int sleep(unsigned int secs) {
+ 		MLIBC_MISSING_SYSDEP();
+ 		__ensure(!"Cannot continue without sys_sleep()");
+ 	}
+-	mlibc::sysdep_or_panic<Sleep>(&seconds, &nanos);
++	mlibc::cancellable<Sleep>(&seconds, &nanos);
+ 	return seconds;
+ }
+ 
+@@ -1227,7 +1273,7 @@ int usleep(useconds_t usecs) {
+ 		MLIBC_MISSING_SYSDEP();
+ 		__ensure(!"Cannot continue without sys_sleep()");
+ 	}
+-	if (int e = mlibc::sysdep_or_panic<Sleep>(&seconds, &nanos); e) {
++	if (int e = mlibc::cancellable<Sleep>(&seconds, &nanos); e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+@@ -1284,15 +1330,15 @@ pid_t fork(void) {
+ 
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::IsImplemented<Fork>, -1);
+ 
+-	auto hand = self->atforkEnd;
+-	while (hand) {
+-		if (hand->prepare)
+-			hand->prepare();
+-
+-		hand = hand->prev;
+-	}
++	auto handlers = mlibc::atfork_prepare();
  
 -	if(int e = mlibc::sysdep_or_panic<Fork>(&child); e) {
 +	// Banana OS: no other thread is in the allocator's middle when the memory is
@@ -12318,10 +13821,30 @@ index 1810415..241b1c1 100644
 +	int e = mlibc::sysdep_or_panic<Fork>(&child);
 +	getAllocator().unlock_all(locks);    // (the child's id here is its parent's still)
 +	if(e) {
++		mlibc::atfork_done(handlers, false);
  		errno = e;
  		return -1;
  	}
-@@ -1546,14 +1593,15 @@ int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
+@@ -1301,17 +1347,7 @@ pid_t fork(void) {
+ 	if (!child)
+ 		__atomic_store_n(&self->tid, mlibc::refetch_tid(), __ATOMIC_RELAXED);
+ 
+-	hand = self->atforkBegin;
+-	while (hand) {
+-		if (!child) {
+-			if (hand->child)
+-				hand->child();
+-		} else {
+-			if (hand->parent)
+-				hand->parent();
+-		}
+-		hand = hand->next;
+-	}
++	mlibc::atfork_done(handlers, !child);
+ 
+ 	return child;
+ }
+@@ -1546,14 +1582,15 @@ int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
  	return 0;
  }
  
@@ -12342,22 +13865,84 @@ index 1810415..241b1c1 100644
  }
  
  int getresuid(uid_t *ruid, uid_t *euid, uid_t *suid) {
+diff --git a/options/posix/include/aio.h b/options/posix/include/aio.h
+index 0e278ec..3c7fbc6 100644
+--- a/options/posix/include/aio.h
++++ b/options/posix/include/aio.h
+@@ -19,7 +19,11 @@ int aio_read(struct aiocb *__cb);
+ int aio_write(struct aiocb *__cb);
+ int aio_fsync(int __op, struct aiocb *__cb);
+ 
+-int lio_listio(int __mode, struct aiocb *__restrict const __list[], int __n, struct sigevent *__restrict __sevp);
++#ifdef __cplusplus
++int lio_listio(int __mode, struct aiocb *const __list[], int __n, struct sigevent *__sevp);
++#else
++int lio_listio(int __mode, struct aiocb *const __list[__restrict], int __n, struct sigevent *__restrict __sevp);
++#endif
+ 
+ ssize_t aio_return(struct aiocb *__cb);
+ int aio_suspend(const struct aiocb *const __list[], int __nent, const struct timespec *__timeout);
+diff --git a/options/posix/include/bits/posix/posix_signal.h b/options/posix/include/bits/posix/posix_signal.h
+index 51fb2f3..2549c97 100644
+--- a/options/posix/include/bits/posix/posix_signal.h
++++ b/options/posix/include/bits/posix/posix_signal.h
+@@ -63,6 +63,10 @@ typedef unsigned long int greg_t;
+ 
+ #define SIG2STR_MAX 16
+ 
++#if defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN
++#define SIG_HOLD ((__sighandler)2)
++#endif
++
+ #ifndef __MLIBC_ABI_ONLY
+ 
+ /* functions to block / wait for signals */
+@@ -82,6 +86,12 @@ int siginterrupt(int __sig, int __flag);
+ #endif /* defined(_DEFAULT_SOURCE) || (__MLIBC_POSIX1 && !__MLIBC_POSIX2024) */
+ 
+ #if defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN
++int sighold(int __sig);
++int sigignore(int __sig);
++int sigpause(int __sig);
++int sigrelse(int __sig);
++__sighandler sigset(int __sig, __sighandler __handler);
++
+ int sigaltstack(const stack_t *__restrict __ss, stack_t *__restrict __oss);
+ 
+ int killpg(pid_t __pgrp, int __sig);
 diff --git a/options/posix/include/bits/posix/posix_stdlib.h b/options/posix/include/bits/posix/posix_stdlib.h
-index 3bb01f3..886d082 100644
+index 3bb01f3..e42410d 100644
 --- a/options/posix/include/bits/posix/posix_stdlib.h
 +++ b/options/posix/include/bits/posix/posix_stdlib.h
-@@ -19,6 +19,11 @@ double erand48(unsigned short __s[3]);
+@@ -19,6 +19,12 @@ double erand48(unsigned short __s[3]);
  unsigned short *seed48(unsigned short __s[3]);
  void srand48(long int __seed);
  long int mrand48(void);
 +long int lrand48(void);
 +long nrand48(unsigned short __s[3]);
 +void lcong48(unsigned short __p[7]);
++void setkey(const char *__key);
 +long a64l(const char *__s);
 +char *l64a(long __n);
  long jrand48(unsigned short __s[3]);
  char *initstate(unsigned int __seed, char *__state, size_t __size);
  char *setstate(char *__state);
+diff --git a/options/posix/include/bits/posix/posix_time.h b/options/posix/include/bits/posix/posix_time.h
+index daff9ad..50104de 100644
+--- a/options/posix/include/bits/posix/posix_time.h
++++ b/options/posix/include/bits/posix/posix_time.h
+@@ -32,6 +32,11 @@ int timer_delete(timer_t __timerid);
+ 
+ size_t strftime_l(char *__restrict __s, size_t __maxsize, const char *__restrict __format, const struct tm *__restrict __timeptr, locale_t __locale);
+ 
++#if defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN
++extern int getdate_err;
++struct tm *getdate(const char *__string);
++#endif
++
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+ #ifdef __cplusplus
 diff --git a/options/posix/include/dlfcn.h b/options/posix/include/dlfcn.h
 index 063820b..2a06c0b 100644
 --- a/options/posix/include/dlfcn.h
@@ -12384,6 +13969,36 @@ index a64805a..665003f 100644
  };
  
  struct lookup_result {
+diff --git a/options/posix/include/mqueue.h b/options/posix/include/mqueue.h
+index 2605f66..ce80fc5 100644
+--- a/options/posix/include/mqueue.h
++++ b/options/posix/include/mqueue.h
+@@ -2,6 +2,8 @@
+ #define _MQUEUE_H
+ 
+ #include <abi-bits/mqueue.h>
++#include <abi-bits/signal.h>
++#include <bits/ansi/timespec.h>
+ #include <bits/size_t.h>
+ #include <bits/ssize_t.h>
+ 
+@@ -13,11 +15,16 @@ typedef int mqd_t;
+ 
+ #ifndef __MLIBC_ABI_ONLY
+ 
++int mq_close(mqd_t __mqdes);
+ int mq_getattr(mqd_t __mqdes, struct mq_attr *__attr);
+ int mq_setattr(mqd_t __mqdes, const struct mq_attr *__restrict__ __newattr, struct mq_attr *__restrict__ __oldattr);
++int mq_notify(mqd_t __mqdes, const struct sigevent *__event);
+ int mq_unlink(const char *__name);
+ mqd_t mq_open(const char *__name, int __flags, ...);
+ ssize_t mq_receive(mqd_t __mqdes, char *__msg_ptr, size_t __msg_len, unsigned int *__msg_prio);
++int mq_send(mqd_t __mqdes, const char *__msg_ptr, size_t __msg_len, unsigned int __msg_prio);
++ssize_t mq_timedreceive(mqd_t __mqdes, char *__restrict__ __msg_ptr, size_t __msg_len, unsigned int *__restrict__ __msg_prio, const struct timespec *__restrict__ __abstime);
++int mq_timedsend(mqd_t __mqdes, const char *__msg_ptr, size_t __msg_len, unsigned int __msg_prio, const struct timespec *__abstime);
+ 
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
 diff --git a/options/posix/include/netdb.h b/options/posix/include/netdb.h
 index c4cfded..8a23775 100644
 --- a/options/posix/include/netdb.h
@@ -12445,11 +14060,42 @@ index c4cfded..8a23775 100644
  
  /* Deprecated GNU extension */
  const char *hstrerror(int __err);
+diff --git a/options/posix/include/nl_types.h b/options/posix/include/nl_types.h
+index 8878629..612f2a0 100644
+--- a/options/posix/include/nl_types.h
++++ b/options/posix/include/nl_types.h
+@@ -1,6 +1,26 @@
+ #ifndef NL_TYPES_H
+ #define NL_TYPES_H
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
+ 
++typedef void *nl_catd;
++typedef int nl_item;
++
++#define NL_SETD 1
++#define NL_CAT_LOCALE 1
++
++#ifndef __MLIBC_ABI_ONLY
++
++nl_catd catopen(const char *__name, int __flag);
++char *catgets(nl_catd __catalog, int __set, int __msg, const char *__default);
++int catclose(nl_catd __catalog);
++
++#endif /* !__MLIBC_ABI_ONLY */
++
++#ifdef __cplusplus
++}
++#endif
+ 
+ #endif /* NL_TYPES_H */
 diff --git a/options/posix/include/pthread.h b/options/posix/include/pthread.h
-index 38bcb85..371be5b 100644
+index 38bcb85..9b60a87 100644
 --- a/options/posix/include/pthread.h
 +++ b/options/posix/include/pthread.h
-@@ -163,6 +163,10 @@ int pthread_attr_getstack(const pthread_attr_t *, void **__stackaddr, size_t *__
+@@ -163,8 +163,13 @@ int pthread_attr_getstack(const pthread_attr_t *, void **__stackaddr, size_t *__
  
  int pthread_getattr_np(pthread_t __thrd, pthread_attr_t *__attr);
  
@@ -12459,7 +14105,33 @@ index 38bcb85..371be5b 100644
 +
  int pthread_setschedparam(pthread_t __thrd, int __policy, const struct sched_param *__param);
  int pthread_getschedparam(pthread_t __thrd, int *__policy, struct sched_param *__param);
++int pthread_setschedprio(pthread_t __thrd, int __prio);
  
+ int pthread_setcanceltype(int __type, int *__oldtype);
+ int pthread_setcancelstate(int __state, int *__oldstate);
+@@ -211,6 +216,8 @@ int pthread_mutexattr_setprotocol(pthread_mutexattr_t *__attr, int __protocol);
+ 
+ int pthread_mutexattr_getprioceiling(const pthread_mutexattr_t *__attr, int *__prioceiling);
+ int pthread_mutexattr_setprioceiling(pthread_mutexattr_t *__attr, int __prioceiling);
++int pthread_mutex_getprioceiling(const pthread_mutex_t *__restrict __mutex, int *__restrict __prioceiling);
++int pthread_mutex_setprioceiling(pthread_mutex_t *__restrict __mutex, int __prioceiling, int *__restrict __old_ceiling);
+ 
+ /* pthread_mutex functions */
+ int pthread_mutex_init(pthread_mutex_t *__restrict __mtx, const pthread_mutexattr_t *__restrict __attr);
+diff --git a/options/posix/include/sched.h b/options/posix/include/sched.h
+index 976c18e..f2d5623 100644
+--- a/options/posix/include/sched.h
++++ b/options/posix/include/sched.h
+@@ -35,6 +35,9 @@ int sched_getscheduler(pid_t __pid);
+ int sched_getparam(pid_t __pid, struct sched_param *__param);
+ int sched_setparam(pid_t __pid, const struct sched_param *__param);
+ 
++struct timespec;
++int sched_rr_get_interval(pid_t __pid, struct timespec *__interval);
++
+ #endif /* !__MLIBC_ABI_ONLY */
+ 
+ #ifdef __cplusplus
 diff --git a/options/posix/include/spawn.h b/options/posix/include/spawn.h
 index 5085571..7643a11 100644
 --- a/options/posix/include/spawn.h
@@ -12476,6 +14148,21 @@ index 5085571..7643a11 100644
  int posix_spawn_file_actions_addchdir(
      posix_spawn_file_actions_t *__restrict __file_actions, const char *__restrict __path
  );
+diff --git a/options/posix/include/sys/sem.h b/options/posix/include/sys/sem.h
+index 1aa56ee..2009964 100644
+--- a/options/posix/include/sys/sem.h
++++ b/options/posix/include/sys/sem.h
+@@ -14,6 +14,10 @@ extern "C" {
+ 
+ int semget(key_t __key, int __nsems, int __semflg);
+ int semop(int __semid, struct sembuf *__sops, size_t __nsops);
++#if defined(_GNU_SOURCE)
++struct timespec;
++int semtimedop(int __semid, struct sembuf *__sops, size_t __nsops, const struct timespec *__timeout);
++#endif
+ int semctl(int __semid, int __semnum, int __op, ...);
+ 
+ #endif /* !__MLIBC_ABI_ONLY */
 diff --git a/options/posix/include/sys/time.h b/options/posix/include/sys/time.h
 index 45e0255..4650526 100644
 --- a/options/posix/include/sys/time.h
@@ -12531,18 +14218,39 @@ index 41381e8..5a84531 100644
  int tcflow(int __fd, int __action);
  int tcflush(int __fd, int __queue_selector);
 diff --git a/options/posix/include/unistd.h b/options/posix/include/unistd.h
-index d72ddf3..7396d8a 100644
+index d72ddf3..40df840 100644
 --- a/options/posix/include/unistd.h
 +++ b/options/posix/include/unistd.h
-@@ -46,6 +46,7 @@ extern "C" {
+@@ -32,6 +32,7 @@ extern "C" {
+ #define _POSIX_BARRIERS _POSIX_VERSION
+ #define _POSIX_CHOWN_RESTRICTED _POSIX_VERSION
+ #define _POSIX_CLOCK_SELECTION _POSIX_VERSION
++#define _POSIX_CPUTIME _POSIX_VERSION
+ #define _POSIX_FSYNC _POSIX_VERSION
+ #define _POSIX_IPV6 _POSIX_VERSION
+ #define _POSIX_JOB_CONTROL 1
+@@ -46,6 +47,8 @@ extern "C" {
  #define _POSIX_SHELL 1
  #define _POSIX_SPAWN _POSIX_VERSION
  #define _POSIX_THREADS _POSIX_VERSION
++#define _POSIX_THREAD_CPUTIME _POSIX_VERSION
 +#define _POSIX_THREAD_PROCESS_SHARED _POSIX_VERSION
  #define _POSIX_THREAD_SAFE_FUNCTIONS _POSIX_VERSION
  #define _POSIX_TIMEOUTS _POSIX_VERSION
  #define _POSIX_TIMERS _POSIX_VERSION
-@@ -129,8 +130,18 @@ extern "C" {
+@@ -68,7 +71,11 @@ extern "C" {
+ /* pthread_attr_setstacksize */
+ #define _POSIX_THREAD_ATTR_STACKSIZE _POSIX_VERSION
+ 
++#define _POSIX_MESSAGE_PASSING _POSIX_VERSION
++
+ #define _XOPEN_UNIX 1
++#define _XOPEN_ENH_I18N 1
++#define _XOPEN_SHM 1
+ 
+ /* MISSING: additional _POSIX and _XOPEN feature macros */
+ /* MISSING: _POSIX_TIMESTAMP_RESOLUTION and _POSIX2_SYMLINKS */
+@@ -129,8 +136,18 @@ extern "C" {
  #define _PC_NO_TRUNC		7
  #define _PC_VDISABLE		8
  
@@ -12561,7 +14269,19 @@ index d72ddf3..7396d8a 100644
  
  /* MISSING: remaining _SC_macros */
  #define _SC_ARG_MAX 0
-@@ -323,6 +334,12 @@ int execvpe(const char *__path, char *const __argv[], char *const __envp[]);
+@@ -296,6 +313,11 @@ typedef __mlibc_intptr intptr_t;
+ 
+ #ifndef __MLIBC_ABI_ONLY
+ 
++#if defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN
++char *crypt(const char *__key, const char *__salt);
++void encrypt(char __block[64], int __edflag);
++#endif /* defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN */
++
+ int access(const char *__path, int __mode);
+ unsigned int alarm(unsigned int __seconds);
+ int chdir(const char *__path);
+@@ -323,6 +345,12 @@ int execvpe(const char *__path, char *const __argv[], char *const __envp[]);
  #endif /* defined(_GNU_SOURCE) */
  
  int faccessat(int __fd, const char *__path, int __mode, int __flags);
@@ -12574,7 +14294,7 @@ index d72ddf3..7396d8a 100644
  int fchdir(int __fd);
  int fchown(int __fd, uid_t __uid, gid_t __gid);
  int fchownat(int __fd, const char *__path, uid_t __uid, gid_t __gid, int __flags);
-@@ -338,6 +355,7 @@ pid_t vfork(void);
+@@ -338,6 +366,7 @@ pid_t vfork(void);
  typedef __mlibc_uint32 useconds_t;
  
  int usleep(useconds_t __usec);
@@ -12582,6 +14302,35 @@ index d72ddf3..7396d8a 100644
  #endif /* defined(_DEFAULT_SOURCE) || (defined(__MLIBC_XOPEN) && __MLIBC_XOPEN < 700) */
  
  long fpathconf(int __fd, int __name);
+diff --git a/options/posix/meson.build b/options/posix/meson.build
+index 553ebf8..b47a717 100644
+--- a/options/posix/meson.build
++++ b/options/posix/meson.build
+@@ -36,7 +36,6 @@ libc_sources += files(
+ 	'generic/sys-mman.cpp',
+ 	'generic/sys-resource.cpp',
+ 	'generic/sys-select.cpp',
+-	'generic/sys-shm.cpp',
+ 	'generic/sys-socket.cpp',
+ 	'generic/sys-stat.cpp',
+ 	'generic/sys-statvfs.cpp',
+@@ -51,16 +50,12 @@ libc_sources += files(
+ 	'generic/ucontext.cpp',
+ 	'generic/semaphore.cpp',
+ 	'generic/search.cpp',
+-	'generic/sys-msg.cpp',
+-	'generic/sys-sem.cpp',
+ 	'generic/sys-ipc.cpp',
+ 	'generic/time.cpp',
+ 	'generic/wchar.cpp',
+ 	'generic/wordexp.cpp',
+-	'generic/mqueue.cpp',
+ 	'generic/utmpx.cpp',
+ 	'generic/monetary.cpp',
+-	'generic/aio.cpp',
+ )
+ 
+ if not headers_only
 diff --git a/options/posix/musl-generic-regex/glob.c b/options/posix/musl-generic-regex/glob.c
 index 411f6a8..309bfab 100644
 --- a/options/posix/musl-generic-regex/glob.c

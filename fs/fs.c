@@ -454,6 +454,8 @@ uint64_t fs_time_now(void) {
     if (!t) t = rtc_now_utc_ns_near();
     return FS_TIME(t / 1000000000u, t % 1000000000u);
 }
+/* (e's data changed: so did e) */
+#define CHANGED(e) do { uint64_t now_ = fs_time_now(); PUT((e).mtime, (e).mns, now_); PUT((e).ctime, (e).cns, now_); } while (0)
 #define PUT(s, ns, when) do { uint64_t when_ = (when); (s) = FS_TIME_S(when_); (ns) = FS_TIME_NS(when_); } while (0)
 
 static void links_sync(int i) {
@@ -473,6 +475,8 @@ static void links_sync(int i) {
         d->mns = s->mns;
         d->ans = s->ans;
         d->ctime = s->ctime;
+        d->cns = s->cns;
+        d->btime = s->btime;
         d->atime = s->atime;
         d->mode = s->mode;
         d->uid = s->uid;
@@ -714,14 +718,14 @@ static void init_dir_meta(int i, int parent) {
     D(i).gid = c ? ((parent >= 0 && (dmode(parent) & 02000u)) ? D(parent).gid : c->gid) : parent >= 0 ? D(parent).gid : FS_UID_ROOT;
     if (c && parent >= 0 && (dmode(parent) & 02000u)) D(i).mode |= 02000u;
     PUT(D(i).mtime, D(i).mns, fs_time_now());
-    D(i).ctime = D(i).atime = D(i).mtime;
-    D(i).ans = D(i).mns;
+    D(i).ctime = D(i).atime = D(i).btime = D(i).mtime;
+    D(i).ans = D(i).cns = D(i).mns;
 }
 
 static void made_now(fs_file_t* f) {
     PUT(f->mtime, f->mns, fs_time_now());
-    f->ctime = f->atime = f->mtime;
-    f->ans = f->mns;
+    f->ctime = f->atime = f->btime = f->mtime;
+    f->ans = f->cns = f->mns;
 }
 
 static void init_file_meta(int i, int parent) {
@@ -804,7 +808,7 @@ static int mkdir_in(int parent, const char* name_in) {
 
 /* the folder's contents changed: its modification date is now */
 static void dir_changed(int d) {
-    if (d >= 0 && d < g_dslots && D(d).used) PUT(D(d).mtime, D(d).mns, fs_time_now());
+    if (d >= 0 && d < g_dslots && D(d).used) CHANGED(D(d));
 }
 
 /* a folder is no more (its contents already gone) */
@@ -852,7 +856,7 @@ static void name_gone(int i, int last) {
     F(i).was_in = F(i).parent_dir;
     F(i).parent_dir = -1;
     F(i).gone = 1;
-    F(i).ctime = FS_TIME_S(fs_time_now());
+    PUT(F(i).ctime, F(i).cns, fs_time_now());
     links_sync(i);
     if (names(i)) return;
     int ram = m ? !m->ops->forget : g_disk_clean != NULL;     /* (no copy of it anywhere else) */
@@ -1056,7 +1060,7 @@ static int data_write(int idx, const void* data, uint32_t len) {
     if (alias) data = f->content + input_off;
     links_sync(idx);                    /* (the buffer may have moved: the other names too, before the disk lets others run) */
     f->data_gen = g_fs_gen;
-    PUT(f->mtime, f->mns, fs_time_now());
+    CHANGED(*f);
     mount_t* m = mount_of(f->mnt);
     if (m && m->ops->write(m->ctx, f->node, data, len) != 0) {
         g_io_err = 1;
@@ -1124,7 +1128,7 @@ static int data_append(int idx, const void* data, uint32_t len, int opened) {
     if (f->size > FS_MAX_FILE_SIZE || len > FS_MAX_FILE_SIZE - f->size) return -1;
     used_now(f);
     f->data_gen = g_fs_gen;
-    PUT(f->mtime, f->mns, fs_time_now());
+    CHANGED(*f);
     mount_t* m = mount_of(f->mnt);
     if (m && m->ops->write_at && f->loaded && f->size + (uint64_t)len > APPEND_STREAM_MIN) {
         settle(f);
@@ -1203,7 +1207,7 @@ static int data_write_at(int idx, uint32_t off, const void* data, uint32_t len, 
     settle(f);
     used_now(f);
     f->data_gen = g_fs_gen;
-    PUT(f->mtime, f->mns, fs_time_now());
+    CHANGED(*f);
     uint32_t input_off = 0;
     int alias = cached_input(f, data, len, &input_off);
     if (alias < 0) return -1;
@@ -1272,7 +1276,7 @@ static int data_truncate(int idx, uint32_t size, int opened) {
     settle(f);
     used_now(f);
     f->data_gen = g_fs_gen;
-    PUT(f->mtime, f->mns, fs_time_now());
+    CHANGED(*f);
     mount_t* m = mount_of(f->mnt);
     if (m && m->ops->truncate) {
         if (m->ops->truncate(m->ctx, f->node, size) != 0) { g_io_err = 1; return -1; }
@@ -1693,6 +1697,8 @@ int fs_create_new(const char* path, int* there) {
 
 /* a mode, owner or date change on the ext4 disk too (entries on no mount) */
 static void sys_setattr(int is_dir, int idx, uint32_t perms, uint32_t uid, uint32_t gid, uint64_t atime, uint64_t mtime) {
+    if (is_dir) PUT(D(idx).ctime, D(idx).cns, fs_time_now());
+    else PUT(F(idx).ctime, F(idx).cns, fs_time_now());
     if (!is_dir) links_sync(idx);                       /* (a file's other names: the same inode) */
     if (!g_sys.used || !g_sys.ops->setattr) return;
     if (is_dir ? D(idx).mnt : F(idx).mnt) return;
@@ -1702,19 +1708,21 @@ static void sys_setattr(int is_dir, int idx, uint32_t perms, uint32_t uid, uint3
 
 int fs_touch(const char* path) {
     int i = fs_create(path);
-    if (i >= 0) { touched(); PUT(F(i).mtime, F(i).mns, fs_time_now()); sys_setattr(0, i, ~0u, ~0u, ~0u, ~0u, FS_TIME(F(i).mtime, F(i).mns)); }
+    if (i >= 0) { touched(); CHANGED(F(i)); sys_setattr(0, i, ~0u, ~0u, ~0u, ~0u, FS_TIME(F(i).mtime, F(i).mns)); }
     return i;
 }
 
-void fs_set_times(int is_dir, int idx, uint64_t mtime, uint32_t ctime) {
+void fs_set_times(int is_dir, int idx, uint64_t mtime, uint64_t ctime, uint32_t made) {
     if (is_dir) {
         if (idx < 0 || idx >= g_dslots) return;
         PUT(D(idx).mtime, D(idx).mns, mtime);
-        D(idx).ctime = ctime;
+        PUT(D(idx).ctime, D(idx).cns, ctime);
+        D(idx).btime = made;
     } else {
         if (idx < 0 || idx >= g_fslots) return;
         PUT(F(idx).mtime, F(idx).mns, mtime);
-        F(idx).ctime = ctime;
+        PUT(F(idx).ctime, F(idx).cns, ctime);
+        F(idx).btime = made;
         links_sync(idx);
     }
 }
@@ -2579,7 +2587,7 @@ int fs_restore_file_lazy(int idx, const char* name, int parent, uint32_t size) {
     f->node = 0;
     f->loaded = 0;
     f->data_gen = g_fs_gen;
-    f->mtime = f->ctime = 0;
+    f->mtime = f->ctime = f->btime = 0;
     return 0;
 }
 
@@ -3006,6 +3014,7 @@ int fs_stat(const char* path, int follow, fs_stat_t* st) {
         st->uid = D(idx).uid; st->gid = D(idx).gid;
         st->size = 4096;
         st->atime = D(idx).atime; st->mtime = D(idx).mtime; st->ctime = D(idx).ctime; st->ans = D(idx).ans; st->mns = D(idx).mns;
+        st->cns = D(idx).cns; st->btime = D(idx).btime;
         st->mnt = D(idx).mnt;
     } else {
         st->mode = fmode(idx);
@@ -3013,6 +3022,7 @@ int fs_stat(const char* path, int follow, fs_stat_t* st) {
         st->uid = F(idx).uid; st->gid = F(idx).gid;
         st->size = F(idx).size;
         st->atime = F(idx).atime; st->mtime = F(idx).mtime; st->ctime = F(idx).ctime; st->ans = F(idx).ans; st->mns = F(idx).mns;
+        st->cns = F(idx).cns; st->btime = F(idx).btime;
         st->mnt = F(idx).mnt;
         st->nlink = fs_nlink(idx);
         st->ino = idx;
@@ -3191,7 +3201,7 @@ int fs_link(const char* oldpath, const char* newpath) {
     f->lnext = in_ring(src) ? F(src).lnext : src;
     F(src).lnext = i;
     tree_end();
-    F(src).ctime = FS_TIME_S(fs_time_now());
+    PUT(F(src).ctime, F(src).cns, fs_time_now());
     links_sync(src);                                     /* (the data and the rest: the file's) */
     link_file(i);
     dir_changed(parent);
@@ -3510,6 +3520,7 @@ int fs_fdstat_now(int idx, fs_stat_t* st) {
         st->uid = F(idx).uid; st->gid = F(idx).gid;
         st->size = F(idx).size;
         st->atime = F(idx).atime; st->mtime = F(idx).mtime; st->ctime = F(idx).ctime; st->ans = F(idx).ans; st->mns = F(idx).mns;
+        st->cns = F(idx).cns; st->btime = F(idx).btime;
         st->mnt = F(idx).mnt;
         __sync_synchronize();
         if (g_tree_seq == s0) return 1;

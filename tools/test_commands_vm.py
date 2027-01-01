@@ -271,6 +271,16 @@ CHECKS = [                                      # (command, text its output must
     ('(echo Banana | xxd -p; echo Banana | hd | head -1 | cut -c1-30; echo abc | rev; printf "a b\\nccc d\\n" | column -t | head -1) | tr "\\n" "+"', '42616e616e610a+00000000  42 61 6e 61 6e 61 0a+cba+a    b+'),
     ("(bash -c 'exec 9>/tmp/fl; flock 9; flock -n /tmp/fl true; echo $?'; flock /tmp/fl echo got; rm /tmp/fl; setsid -w echo own; getopt -o ab: -- -a -b x y) | tr \"\\n\" \"+\"", "1+got+own+ -a -b 'x' -- 'y'+"),
     ('for c in look col colrm hexdump namei mcookie gunzip zgrep zless; do command -v $c; done | wc -l', '9'),
+    ('(cd /tmp; printf "a\\none\ntwo\nthree\n.\n2s/two/2/\n1,2w ed.t\nq\nq\n" | ed -s; cat ed.t; rm ed.t) 2>&1 | tr "\\n" "+"', 'one+2+'),
+    ('(cd /tmp; rm -rf px py; mkdir -p px/d py; head -c 70000 /bin/bash > px/d/f; ln -s f px/d/l; chmod 640 px/d/f; pax -wf p.pax px; cd py; pax -rf ../p.pax; cmp px/d/f ../px/d/f && readlink px/d/l; stat -c %a px/d/f; cd ..; rm -rf py; mkdir py; find px | cpio -o 2> /dev/null > p.cpio; cd py; cpio -id < ../p.cpio 2> /dev/null; cmp px/d/f ../px/d/f && echo cpio; cd ..; tar tf p.pax | wc -l; rm -rf px py p.pax p.cpio) 2>&1 | tr "\\n" "+"', 'f+640+cpio+4+'),
+    # apps/unixtools, and util-linux's commands for System V's queues, semaphores and shared memory
+    ('(getconf PAGESIZE; getconf NAME_MAX /tmp; getconf _POSIX_VERSION; getconf NOSUCH; echo "rc $?") 2> /dev/null | tr "\\n" "+"', '4096+255+202405+rc 2+'),
+    ('(printf "h\\303\\251llo\\n" | iconv -t ISO-8859-1 | xxd -p; printf "h\\351\\n" | iconv -f ISO-8859-1 -t UTF-8 | xxd -p; echo abc | iconv -f nosuch 2> /dev/null; echo $?) | tr "\\n" "+"', '68e96c6c6f0a+68c3a90a+2+'),
+    ('(cd /tmp; printf "\\$set 2\\n1 one\\n4 four\\n" > m.msg; gencat m.cat m.msg && printf "\\$set 2\\n1\\n" | gencat m.cat - && tail -c 5 m.cat | tr "\\0" "."; stat -c %s m.cat; rm m.cat m.msg) | tr "\\n" "+"', 'four.49+'),
+    ('(locale charmap; locale -k decimal_point) | tr "\\n" "+"', 'UTF-8+decimal_point="."+'),
+    ('(cd /tmp; head -c 5000 /bin/bash > uu.a; for m in "" -m; do uuencode $m uu.a uu.b | uudecode && cmp uu.a uu.b && echo "same$m"; done; rm uu.a uu.b) | tr "\\n" "+"', 'same+same-m+'),
+    ('(q=$(ipcmk -Q | grep -o "[0-9]*$"); ipcs -q | grep -c " $q "; ipcrm -q $q; ipcs -q | grep -c " $q ") | tr "\\n" "+"', '1+0+'),
+    ('(m=$(ipcmk -M 8192 | grep -o "[0-9]*$"); ipcs -m | grep " $m " | grep -o 8192; ipcrm -m $m; s=$(ipcmk -S 3 | grep -o "[0-9]*$"); ipcs -s -i $s | grep nsems; ipcrm -s $s; ipcrm -s $s 2>&1 | wc -l) | tr "\\n" "+"', '8192+nsems = 3+1+'),
     # the other compressors, and tar with them; make, rsync, tmux, jq and the rest of the everyday programs
     ('cd /tmp; seq 5000 > cz; for c in xz bzip2 zstd; do $c -q -k cz; done; xzcat cz.xz | cmp - cz && bzcat cz.bz2 | cmp - cz && zstdcat cz.zst | cmp - cz && echo "same3 $(xzgrep -c 77 cz.xz)"; rm cz*', 'same3 95'),
     ('(cd /tmp; mkdir -p tz/d; echo hi > tz/d/f; for e in xz bz2 zst; do tar caf t.tar.$e tz && file -b t.tar.$e | cut -d" " -f1; rm -r tz; tar xf t.tar.$e; cat tz/d/f; done; rm -r tz t.tar.*) | tr "\\n" "+"', 'XZ+hi+bzip2+hi+Zstandard+hi+'),

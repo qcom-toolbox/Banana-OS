@@ -54,3 +54,17 @@ assert h.command_failure(fault+fault+passed,True)
 print("serialtest: expected isolated worker fault remains scoped and all other faults fail")
 
 assert not h.command_failure("\x1b[0;92m"+fault+passed+"\x1b[0m",True)
+
+# the kernel says how long something ran, in the middle of a check's line
+split = ("systest: it passed memory that is not its own to the system (system call 5) - it was stopped\n"
+         "  ok    reading the kernel's memory stops it\n  ok    handing the kernel's memory to a calsched: banana-sh (task 0) "
+         "ran 83 ms without letting others in\nl stops it\nselftest: 375 passed, 0 failed (1 ms)\n")
+assert not h.command_failure(split)
+assert h.command_failure(split + "app crashed: bash: segmentation fault\n")
+
+# ipctest lets one child die of SIGBUS
+bus = "app crashed: ipctest: bus error (past the end of a file it has mapped) at address 0x64adcfb96000 (ip 0x6455d18fd8cb, app+98cb, error 4)\n"
+assert not h.command_failure(bus + "ipctest: 143 passed, 0 failed\n")
+assert h.command_failure(bus + "ipctest: 142 passed, 1 failed\n")
+assert h.command_failure(bus + bus + "ipctest: 143 passed, 0 failed\n")
+assert h.command_failure(bus)

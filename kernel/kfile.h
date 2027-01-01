@@ -33,6 +33,7 @@
 #define KF_SCREEN 15       /* the screen, the desktop's program's (/dev/screen: kernel/screendev.c) */
 #define KF_UNIX 16         /* an AF_UNIX socket not connected yet (kernel/kunix.c); connected, it is a KF_PIPE */
 #define KF_WEB  17         /* what the web engine's program reads and writes (/dev/webhost, /dev/webhost/UID: kernel/webdev.c) - dev: which */
+#define KF_MQ   18         /* a message queue (mq_open: kernel/ipc.c) */
 #define KF_MEM  9          /* a text made when opened: a /proc file (kernel/procfs.c) - mem, mem_len, pos */
 
 #define KF_DEV_NULL   1
@@ -89,6 +90,7 @@ typedef struct kfile {
     uint32_t      mem_len;
     struct kshm*  shm;             /* KF_SHM */
     struct kunix* ux;              /* KF_UNIX */
+    struct kmq*   mq;              /* KF_MQ */
     kucred_t      peer;            /* a socket pair's end: who has the other (made it, connected, listened) */
     struct kuname* self_name, * peer_name;   /* ... and the two ends' addresses, NULL: none */
     struct kfifo* fifo;            /* KF_PIPE: the named pipe it was opened from, NULL: none */

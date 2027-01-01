@@ -48,10 +48,11 @@ typedef struct {
     uint16_t pins;       /* its data is being used (fs_pin): never evicted */
     uint16_t held;       /* ... and must not change or move meanwhile (fs_hold): who writes to it waits */
     uint16_t opens;      /* descriptors on it (fs_opened): its entry stays, its data may leave RAM */
-    uint32_t mtime;      /* last change of its data, ctime: made (UTC, seconds since 1970; 0 = not known) */
+    uint32_t mtime;      /* last change of its data, ctime: of anything of it (UTC, seconds since 1970; 0 = not known) */
     uint32_t ctime;
     uint32_t atime;      /* last read (relatime: at most once a day, or after a change) */
-    uint32_t mns, ans;   /* mtime's and atime's nanoseconds */
+    uint32_t mns, ans, cns;   /* mtime's, atime's and ctime's nanoseconds */
+    uint32_t btime;      /* made */
     uint32_t mode;       /* FS_S_IF* | permissions; 0 = not set yet (FS_MODE_FILE) */
     uint32_t uid, gid;
     int32_t  lnext;      /* hard links: the next name of the same file (a ring), -1 none */
@@ -75,10 +76,11 @@ typedef struct {
     uint8_t  unread;     /* its entries not read from the disk yet (fs/fsdisk.c reads them when used) */
     int32_t  reader;     /* the task reading them now + 1 (the others wait for it), 0 none */
     uint32_t last_use;   /* timer_ms() it was last looked in */
-    uint32_t mtime;      /* last time something in it was added, removed or renamed; ctime: made */
+    uint32_t mtime;      /* last time something in it was added, removed or renamed; ctime: that, or its mode or owner changed */
     uint32_t ctime;
     uint32_t atime;
-    uint32_t mns, ans;   /* their nanoseconds */
+    uint32_t mns, ans, cns;   /* their nanoseconds */
+    uint32_t btime;      /* made */
     uint32_t mode;       /* FS_S_IFDIR | permissions; 0 = not set yet (FS_MODE_DIR) */
     uint32_t uid, gid;
 } fs_dir_t;
@@ -359,7 +361,7 @@ const char* fs_mount_point(int mnt);
  * error (full, unplugged...) rather than a bad name or path */
 int  fs_io_error(void);
 /* the dates of file (is_dir 0) or folder idx: loading a saved tree, a volume */
-void fs_set_times(int is_dir, int idx, uint64_t mtime, uint32_t ctime);
+void fs_set_times(int is_dir, int idx, uint64_t mtime, uint64_t ctime, uint32_t made);
 /* touch: makes the file if needed, else its modification date becomes now */
 int  fs_touch(const char* path);
 /* 1 once the tree exists (fs_init() ran, or a disk was loaded) */
@@ -379,7 +381,8 @@ typedef struct {
     uint32_t mode, uid, gid;
     uint32_t size;
     uint32_t atime, mtime, ctime;
-    uint32_t ans, mns;       /* (atime's and mtime's nanoseconds) */
+    uint32_t ans, mns, cns;  /* (atime's, mtime's and ctime's nanoseconds) */
+    uint32_t btime;          /* made */
     uint16_t mnt;
     int      index;          /* fs_get_file / fs_get_dir index */
     uint32_t nlink;          /* a file's names (hard links) */

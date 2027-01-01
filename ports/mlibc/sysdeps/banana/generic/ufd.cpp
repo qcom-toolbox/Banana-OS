@@ -105,7 +105,7 @@ void changed() {
 void sleep_on(int kick0, int ms) {
 	__sync_fetch_and_add(&g_sleepers, 1);
 	if (g_kick == kick0)
-		__banana->wait(&g_kick, kick0, ms);
+		BCAN(wait)(&g_kick, kick0, ms);
 	__sync_fetch_and_sub(&g_sleepers, 1);
 }
 
@@ -301,12 +301,12 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, const int *once
 			nkr = -ENOSYS;
 			if (!g_no_word && BANANA_HAS(__banana, poll_word)) {
 				__sync_fetch_and_add(&g_sleepers, 1);
-				nkr = __banana->poll_word(kf, (int)n, ms, &g_kick, kick0);
+				nkr = BCAN(poll_word)(kf, (int)n, ms, &g_kick, kick0);
 				__sync_fetch_and_sub(&g_sleepers, 1);
 				g_no_word = nkr == -ENOSYS;
 			}
 			if (nkr == -ENOSYS)
-				nkr = __banana->poll(kf, (int)n, sooner(ms, SLICE_MS));
+				nkr = BCAN(poll)(kf, (int)n, sooner(ms, SLICE_MS));
 			if (nkr < 0) {
 				e = banana::err(nkr, EINVAL);
 				break;
@@ -316,6 +316,10 @@ int upoll(struct pollfd *fds, nfds_t n, int timeout, int *count, const int *once
 					fds[i].revents = kf[i].revents;
 		} else if (ms) {
 			sleep_on(kick0, ms);
+			if (__banana_cancelled()) {
+				e = EINTR;
+				break;
+			}
 		}
 		if (nu + nkr || !left || once) {
 			*count = nu + nkr;
@@ -388,6 +392,8 @@ int __banana_ufd_read(int fd, void *buf, size_t size, ssize_t *ret) {
 			ms = d < 1 ? 1 : d > 0x7fffffff ? 0x7fffffff : (int)d;
 		}
 		sleep_on(kick0, ms);
+		if (__banana_cancelled())
+			return EINTR;
 	}
 }
 
@@ -423,6 +429,8 @@ int __banana_ufd_write(int fd, const void *buf, size_t size, ssize_t *ret) {
 		if (nb)
 			return EAGAIN;
 		sleep_on(kick0, -1);
+		if (__banana_cancelled())
+			return EINTR;
 	}
 }
 
@@ -777,8 +785,11 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 		int got = 0, count = 0;
 		if (m)
 			e = upoll(pf, m, left, &count, &kick0, cap);
-		else if (left)
+		else if (left) {
 			sleep_on(kick0, left);
+			if (__banana_cancelled())
+				e = EINTR;
+		}
 		if (!e && count) {
 			lock();
 			if (Obj *s2 = get(epfd); s2 && s2->type == U_EPOLL) {

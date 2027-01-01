@@ -55,6 +55,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "uspace.h"
 #include "idt.h"
 #include "uvm.h"
+#include "fpu.h"
 
 #ifdef __x86_64__
 /* the SDK's heap tells kernel memory from mapped memory by this address */
@@ -73,6 +74,8 @@ _Static_assert(BANANA_VM_BASE == UVM_BASE, "BANANA_VM_BASE (banana_api.h) must b
 #include "fetchdev.h"
 #include "webdev.h"
 #include "kfile.h"
+#include "ipc.h"
+#include "sigq.h"
 #include "ubuf.h"
 #include "uaccess.h"
 #include "filelock.h"
@@ -183,6 +186,7 @@ typedef struct {
     int       kill_req;        /* Task Manager: End task */
     int       running;         /* between app_enter() and its return */
     char      crash_msg[192];  /* why it crashed (app_fault), printed by run() */
+    char      crash_place[150];     /* where in its memory that was, for the log */
     int       argc;
     char**    argv;
     uintptr_t code_lo, code_hi; /* where its code is: the timer may switch away from there */
@@ -196,6 +200,7 @@ typedef struct {
     uint8_t   sig_disp[65];    /* BANANA_SIG_* */
     uint64_t  sig_onstack;     /* bit sig - 1: on the alternate stack */
     uint64_t  sig_told, sig_again;   /* ... the C library said how a call it cuts short goes on; it is made again (SA_RESTART) */
+    uint8_t   chld_how;        /* SIGCHLD's: 8 not when a child stops or goes on, 16 a child that ends is not kept */
     uint64_t  sig_pending;     /* sent to the app: the first thread not blocking one takes it */
     uintptr_t sig_entry;       /* the SDK's entry(sig, info, uc) */
     uintptr_t sigret_stub;     /* ... returns there: sigreturn */
@@ -868,6 +873,9 @@ static int give(void* to, const void* k, size_t n) {
 
 static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len);
 static void proc_signal(app_proc_t* t, int sig);
+static int  proc_send(app_proc_t* t, int thread, const sigq_info_t* i);
+static app_proc_t* proc_by_pid(int pid);
+#define SIG_QUIET(sig) ((sig) == 17 || (sig) == 18 || (sig) == 23 || (sig) == 28)     /* CHLD CONT URG WINCH: nothing, by default */
 
 /* writing to the terminal (a KF_CONS descriptor) */
 static long cons_write(app_proc_t* p, const void* buf, unsigned long len) {
@@ -1069,6 +1077,7 @@ static void unhold(kfile_t** pf) {
 static void held_drop(void) {
 #ifdef __x86_64__
     callmem_drop();
+    ipc_wait_over(task_current_pid());
 #endif
     int pid = task_current_pid();
     if (pid < 0 || pid >= TASK_MAX) return;
@@ -1111,6 +1120,9 @@ static int64_t lock_file(const kfile_t* f) {
 /* one of p's descriptors for f is no more: p's fcntl() locks on the file go
  * with any of them, as POSIX has it */
 static void fd_let_go(app_proc_t* p, kfile_t* f) {
+#ifdef __x86_64__
+    if (f && f->type == KF_MQ) kmq_closed(f->mq, p->seq);
+#endif
     if (f && p->locks && (f->type == KF_FILE || f->type == KF_SHM)) flk_drop((void*)(uintptr_t)p->seq, lock_file(f));
     kfile_put(f);
 }
@@ -2096,7 +2108,7 @@ static int a_fd_info(int fd, void* out) {
     if (!f) return -9;
     banana_fdinfo_t* o = (banana_fdinfo_t*)out;
     memset(o, 0, sizeof(*o));
-    o->type = f->type == KF_MEM || f->type == KF_SHM ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN || f->type == KF_WEB ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
+    o->type = f->type == KF_MEM || f->type == KF_SHM || f->type == KF_MQ ? KF_FILE : f->type == KF_PHONE || f->type == KF_DHCP || f->type == KF_REPO || f->type == KF_FETCH || f->type == KF_SCREEN || f->type == KF_WEB ? KF_DEV : f->type;   /* (a /proc file: a file, as on Linux - apps of any SDK seek it; a memory file too) */
     o->flags = a_fd_fcntl(fd, 3, 0);
     if (f->type == KF_UNIX) o->type = KF_SOCK;
     o->is_sock = f->type == KF_PIPE && f->is_sock;
@@ -2409,8 +2421,8 @@ static long a_vm_map_fd(void* addr, unsigned long len, int prot, int flags, int 
     }
     int ro = !(f->flags & KF_WRITE);
     if (f->type == KF_FILE) return fshare_map(p->us, f->fidx, at, off, len, prot, ro);
-    uintptr_t a = kshm_map_at(f->shm, p->us, at, off, len, prot);
-    if (a && ro) kshm_readonly(p->us, a);
+    if (off & 4095) return -22;
+    uintptr_t a = kshm_map_past(f->shm, p->us, at, off, len, prot, ro);
     return a ? (long)a : -12;
 #else
     (void)addr; (void)len; (void)prot; (void)flags; (void)fd; (void)off;
@@ -2623,6 +2635,7 @@ static int poll_fds(void* fds, int n, int timeout_ms, volatile int* word, int va
             else if (f->type == KF_REPO) r = APOLLOUT | (repodev_news() ? APOLLIN : 0);
             else if (f->type == KF_FETCH) r = APOLLOUT | (fetchdev_news(f->dev) ? APOLLIN : 0);
             else if (f->type == KF_WEB) r = APOLLOUT | (webdev_news(f->dev) ? APOLLIN : 0);
+            else if (f->type == KF_MQ) { int k = kmq_ready(f->mq); r = (k & 1 ? APOLLIN : 0) | (k & 2 ? APOLLOUT : 0); }
 #endif
             else r = APOLLIN | APOLLOUT;                 /* (a file is always ready) */
             kfile_put(f);
@@ -2716,9 +2729,12 @@ static int fs_errno(const char* path) { return fs_perm_error() ? perm_errno() : 
  * with this in atime before the call: they are above the seconds' 32 bits
  * then (fs.h's FS_TIME; setting a date takes them always) */
 #define USTAT_NS 0x4E616E6F54696D65LL                    /* "NanoTime" */
+/* The same in ctime, for its nanoseconds; this in dev: when it was made, above
+ * dev's 32 bits */
+#define USTAT_BORN 0x426F726E54696D65ull                 /* "BornTime" */
 
 static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
-    int fine = u->atime == USTAT_NS;
+    int fine = u->atime == USTAT_NS, cfine = u->ctime == USTAT_NS, born = u->dev == USTAT_BORN;
     memset(u, 0, sizeof(*u));
     u->mode = st->mode;
     u->uid = st->uid;
@@ -2730,9 +2746,10 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     u->size = st->size;
     u->ino = st->is_dir ? (uint64_t)st->index * 2 + 1 : (uint64_t)st->ino * 2 + 2;
     u->dev = (uint64_t)st->mnt + 1;
+    if (born) u->dev |= (uint64_t)st->btime << 32;
     u->atime = fine ? (long long)FS_TIME(st->atime, st->ans) : st->atime;
     u->mtime = fine ? (long long)FS_TIME(st->mtime, st->mns) : st->mtime;
-    u->ctime = st->ctime;
+    u->ctime = cfine ? (long long)FS_TIME(st->ctime, st->cns) : st->ctime;
 }
 
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
@@ -2834,6 +2851,14 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     if (!h) return -9;
     if (h->type == KF_MEM) { proc_ustat(u, "mem", 1, h->mem_len); u->ino = kf_ino(h); return 0; }
 #ifdef __x86_64__
+    if (h->type == KF_MQ) {
+        fs_stat_t qs;
+        memset(&qs, 0, sizeof(qs));
+        kmq_stat(h->mq, &qs);
+        ustat_fill(u, &qs);
+        u->ino = kf_ino(h->mq);
+        return 0;
+    }
     if (h->type == KF_SHM) {                           /* (a memory file: a file of its own, the caller's) */
         shmname_t st;
         if (shmname_of(h->shm, &st)) { shm_stat(u, &st); return 0; }
@@ -2877,6 +2902,8 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
     st.ctime = ff->ctime;
     st.ans = ff->ans;
     st.mns = ff->mns;
+    st.cns = ff->cns;
+    st.btime = ff->btime;
     st.mnt = ff->mnt;
     ustat_fill(u, &st);
     return 0;
@@ -2956,27 +2983,42 @@ static void cpu_limit(app_proc_t* t) {
     proc_signal(t, 24);
 }
 
+#ifdef __x86_64__
+static uint64_t proc_cpu_ns(int pid) { app_proc_t* t = proc_by_pid(pid); return t ? proc_cpu_us(t) * 1000u : 0; }
+static void timer_fire(int pid, int thread, const sigq_info_t* i) {
+    app_proc_t* t = proc_by_pid(pid);
+    if (t && proc_send(t, thread, i) < 0) ktimer_taken(pid, i->status);
+}
+#endif
 static void alarm_entry(void) {
     for (;;) {
-        uint32_t now = timer_ms();
-        int armed = 0;
+        uint32_t now = timer_ms(), nap = 1000;
         for (int i = 0; i < APP_MAX; i++) {
             app_proc_t* t = &g_procs[i];
             if (!t->used || t->zombie) continue;
-            if (t->lim_set && t->lim[LIM_CPU][0] != LIM_NONE) cpu_limit(t);
+            if (t->lim_set && t->lim[LIM_CPU][0] != LIM_NONE) { cpu_limit(t); if (nap > 50) nap = 50; }
             if (!t->alarm_at) continue;
-            armed = 1;
-            if ((int32_t)(now - t->alarm_at) < 0) continue;
+            if ((int32_t)(now - t->alarm_at) < 0) { if (t->alarm_at - now < nap) nap = t->alarm_at - now; continue; }
             int sig = t->alarm_sig;
             if (t->alarm_every) {
                 t->alarm_at += t->alarm_every;
                 if ((int32_t)(now - t->alarm_at) >= 0) t->alarm_at = now + t->alarm_every;   /* (missed ones: not piled up) */
                 if (!t->alarm_at) t->alarm_at = 1;
+                if (t->alarm_at - now < nap) nap = t->alarm_at - now;
             } else t->alarm_at = 0;
             proc_signal(t, sig);
         }
-        task_sleep_ms(armed ? 2 : 50);
+#ifdef __x86_64__
+        uint64_t next = ktimer_run(timer_fire, proc_cpu_ns);
+        if (next / 1000000u < nap) nap = (uint32_t)((next + 999999u) / 1000000u);
+#endif
+        task_sleep_ms(nap ? nap : 1);
     }
+}
+/* one was set: the task looks again */
+static void alarms_changed(void) {
+    if (g_alarm_task < 0) g_alarm_task = task_create("alarms", alarm_entry);
+    else task_wake(g_alarm_task);
 }
 
 /* value_us: from now (0: disarm, -1: only tell), interval_us: then every (0: once); old: what
@@ -3001,7 +3043,7 @@ static int a_proc_alarm(int sig, long long value_us, long long interval_us, long
     p->alarm_every = (uint32_t)every;
     p->alarm_at = now + (uint32_t)ms;
     if (!p->alarm_at) p->alarm_at = 1;
-    if (g_alarm_task < 0) g_alarm_task = task_create("alarms", alarm_entry);
+    alarms_changed();
     return 0;
 }
 
@@ -4654,15 +4696,28 @@ static void sig_bit(uint64_t* w, int sig, int on) {
 }
 
 /* how: 1 on the alternate stack; 4 with 2 (SA_RESTART) or without it: what
- * becomes of a call its handler cut short (CUT_READ) */
+ * becomes of a call its handler cut short (CUT_READ); 8 and 16, SIGCHLD's:
+ * SA_NOCLDSTOP, SA_NOCLDWAIT */
 static int a_sig_action(int sig, int disp, int how) {
     app_proc_t* p = cur();
     if (!p || sig < 1 || sig > 64 || disp < 0 || disp > 2) return -1;
     if ((sig == 9 || sig == 19) && disp) return -1;             /* SIGKILL, SIGSTOP: never */
     p->sig_disp[sig] = (uint8_t)disp;
+#ifdef __x86_64__
+    if (disp == BANANA_SIG_IGNORE || (disp == BANANA_SIG_DEFAULT && SIG_QUIET(sig))) {     /* (POSIX: a pending one is dropped) */
+        uint64_t bit = 1ull << (sig - 1);
+        if ((sig_state(p)->pending | p->sig_pending) & bit) {
+            SIG_AND(p->sig_pending, ~bit);
+            SIG_AND(p->msig.pending, ~bit);
+            for (int t = 0; t < APP_THREADS; t++) if (p->threads[t].used) SIG_AND(p->threads[t].sig.pending, ~bit);
+            sigq_forget(p->seq, sig);
+        }
+    }
+#endif
     sig_bit(&p->sig_onstack, sig, how & 1);
     sig_bit(&p->sig_again, sig, how & 2);
     sig_bit(&p->sig_told, sig, how & 4);
+    if (sig == 17) p->chld_how = (uint8_t)(how & (8 | 16));
     return 0;
 }
 
@@ -4875,7 +4930,7 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         }
         t->lim[res][0] = want[0];
         t->lim[res][1] = want[1];
-        if (res == LIM_CPU && want[0] != LIM_NONE && g_alarm_task < 0) g_alarm_task = task_create("alarms", alarm_entry);
+        if (res == LIM_CPU && want[0] != LIM_NONE) alarms_changed();
         if (res == LIM_AS || res == LIM_DATA) lim_memory(t);
         return 0;
     }
@@ -5181,6 +5236,8 @@ static int a_sig_send(int thread, int sig) {
     if (thread > 0 && (!p->threads[thread - 1].used || p->threads[thread - 1].done)) return -1;
     if (!sig) return 0;                                          /* (only: does it exist?) */
 #ifdef __x86_64__
+    sigq_info_t i = { sig, SIGQ_TKILL, p->seq, p->ruid, 0, 0 };
+    if (sigq_add(p->seq, thread, &i) < 0 && sig >= 32) return -1;
     if (st) SIG_OR(st->pending, 1ull << (sig - 1));
     else SIG_OR(p->sig_pending, 1ull << (sig - 1));
     /* a thread sleeping in wait() looks at its signals (EINTR-like wake) */
@@ -5466,6 +5523,25 @@ static int a_wake(volatile int* addr, int count) {
 static void sig_preempt(app_proc_t* p, void* regs);
 #endif
 
+#ifdef __x86_64__
+/* It waited for a core (task_offload), and signals may have come meanwhile:
+ * they are taken before it goes on in app code. Interrupts are off, and stay so. */
+static void after_wait(app_proc_t* p, void* regs) {
+    int me = task_current_pid();
+    if (me < 0 || app_wants_home(me) < 2) return;
+    if (cpu_id() != 0) task_ap_go_home();
+    __asm__ volatile("sti");
+    if (p->exit_req || p->kill_req) leave(p, p->exit_req ? p->exit_req_code : 137);
+    sig_preempt(p, regs);
+    __asm__ volatile("cli");
+}
+void app_told(uintptr_t ip, void* regs) {
+    int me = task_current_pid();
+    if (me < 0 || !cur() || app_wants_home(me) < 2) return;
+    if (cpu_id() != 0) task_ap_go_home();               /* (it waited for this core: task_ipi looked before that) */
+    app_preempt(ip, 1, regs);
+}
+#endif
 void app_preempt(uintptr_t ip, int from_user, void* regs) {
     app_proc_t* p = cur();
 #ifdef __x86_64__
@@ -5495,6 +5571,9 @@ void app_preempt(uintptr_t ip, int from_user, void* regs) {
      * nothing of the kernel may run after this - it may be on that core now */
     task_offload();
     __asm__ volatile("cli");
+#ifdef __x86_64__
+    after_wait(p, regs);
+#endif
 }
 
 uintptr_t app_fault_stack(int pid) {
@@ -5582,7 +5661,7 @@ static void procinfo_fill(banana_procinfo_t* o, app_proc_t* t) {
         o->tty = t->ctty ? tty_num(t->ctty) : t->has_term ? -2 : -1;
         o->tpgid = t->ctty ? pty_fg(t->ctty) : 0;
         int sys = t->pid >= 0 && t->pid < TASK_MAX ? g_insys[t->pid] : 0;
-        o->state = t->zombie ? 'Z' : t->stopped ? 'T' : sys ? 'S' : 'R';
+        o->state = t->zombie ? 'Z' : t->stopped ? 'T' : sys || (t->pid >= 0 && task_parked(t->pid)) ? 'S' : 'R';
         int th = 1;
         for (int k = 0; k < APP_THREADS; k++) if (t->threads[k].used && !t->threads[k].done) th++;
         o->threads = (unsigned)th;
@@ -5592,7 +5671,7 @@ static void procinfo_fill(banana_procinfo_t* o, app_proc_t* t) {
         int ts = 0;
         uint32_t pct = 0;
         if (t->pid >= 0 && !task_query(t->pid, &ts, NULL, &pct)) {
-            o->sched = ts == TASK_RUNNING ? 'R' : ts == TASK_READY ? 'r' : ts == TASK_SLEEPING ? 'S' : ts == TASK_AWAY ? 'A' : '?';
+            o->sched = ts == TASK_RUNNING ? 'R' : ts == TASK_READY ? 'r' : ts == TASK_SLEEPING ? 'S' : ts == TASK_AWAY ? (task_parked(t->pid) ? 'S' : 'A') : '?';
             o->cpu_pct = pct;
         }
         for (int k = 0; k < APP_THREADS; k++)
@@ -5835,6 +5914,7 @@ static void spec_init(void) {
     SPEC(sock_ctl, "iii", 0);
     SPEC(poll, "iii", 0);                 /* fds: checked in it */
     SPEC(poll_word, "iiiWi", 0);
+    SPEC(ipc, "io", sizeof(banana_ipc_t));
     SPEC(resolve, "si", 0);               /* ip: checked in it */
     SPEC(sig_entry, "i", 0);              /* checked in it */
     SPEC(sig_action, "iii", 0);
@@ -5888,6 +5968,7 @@ static void spec_init(void) {
     LOCAL(seek, LOCAL_YES);               /* (call_here: a file's or a /proc text's place, under fd_lock) */
     LOCAL(fs_fdpath, LOCAL_YES);          /* (call_here: a folder descriptor's path, under fd_lock) */
     LOCAL(stat, LOCAL_YES);               /* (call_here: as fs_ustat - fs_stat_now) */
+    LOCAL(ipc, LOCAL_YES);                /* (call_here: the processor time of a program with one thread; else home) */
 }
 
 /* the pointers of a call, against the app's memory (NULL is left to the
@@ -5999,6 +6080,7 @@ typedef struct {
  * back from the frame (maybe changed by the handler). */
 
 #define SYS_SIGRETURN 0x7F01u
+#define SIG_WIDE 0x46505853u            /* (FP_XSTATE_MAGIC1) */
 #define STUB 16                         /* bytes per call stub in the app's table (make_uapi) */
 
 static void __attribute__((noreturn)) bad_call(app_proc_t* p, uint64_t slot, const char* why);
@@ -6018,25 +6100,37 @@ static sigstate_t* sigst(app_proc_t* p) {
 }
 
 /* sig for a handler now (the thread's registers in r): 1 if delivered */
-static int sig_deliver(app_proc_t* p, sysframe_t* r, int sig, int code, uintptr_t addr, uint32_t trapno) {
+static void sig_info_out(const sigq_info_t* i, banana_siginfo_t* o) {
+    memset(o, 0, sizeof(*o));
+    o->si_signo = i->sig;
+    o->si_code = i->code;
+    o->si_pid = i->pid;
+    o->si_uid = (int)i->uid;
+    o->si_value = (long)i->value;
+    o->__pad1[0] = i->status;
+}
+static int sig_deliver(app_proc_t* p, sysframe_t* r, const sigq_info_t* i, uintptr_t addr, uint32_t trapno) {
+    int sig = i->sig;
     sigstate_t* st = sigst(p);
     if (!p->sig_entry || p->sig_disp[sig] != BANANA_SIG_CATCH) return 0;
     uint64_t sp = r->rsp;
     int on_alt = st->alt_size && sp - st->alt_sp < st->alt_size;
     if (((p->sig_onstack >> (sig - 1)) & 1) && st->alt_size && !on_alt) sp = st->alt_sp + st->alt_size;
     else sp -= 128;                                      /* (past any red zone) */
-    uint64_t body_at = (sp - sizeof(sigbody_t)) & ~15ull;
+    /* the wide halves of its registers (kernel/fpu.h), above the rest: at the
+     * next multiple of 64 after it, sig_return finds them there */
+    uint32_t wide = fpu_wide();
+    if (sp == st->alt_sp + st->alt_size && st->alt_size < wide + sizeof(sigbody_t) + 1024) wide = 0;     /* (a stack too small for them) */
+    uint64_t wide_at = wide ? (sp - wide) & ~63ull : sp;
+    uint64_t body_at = (wide_at - sizeof(sigbody_t)) & ~15ull;
     uint64_t top = body_at - 8;                          /* the return address: as after a call */
     /* (made here, then put on its stack whole: that may have to come back
      * from the disk first - a program was ended by a signal it handles) */
     struct { uint8_t pad[8]; uint64_t ret; sigbody_t b; } __attribute__((aligned(16))) k;
     sigbody_t *b = &k.b, *ub = (sigbody_t*)(uintptr_t)body_at;
     memset(&k, 0, sizeof(k));
-    b->info.si_signo = sig;
-    b->info.si_code = code;
+    sig_info_out(i, &b->info);
     b->info.si_addr = (void*)addr;
-    b->info.si_pid = p->seq;
-    b->info.si_uid = 1000;
     long long* g = b->uc.uc_mcontext.gregs;
     g[G_R8] = (long long)r->r8;   g[G_R9] = (long long)r->r9;   g[G_R10] = (long long)r->r10; g[G_R11] = (long long)r->r11;
     g[G_R12] = (long long)r->r12; g[G_R13] = (long long)r->r13; g[G_R14] = (long long)r->r14; g[G_R15] = (long long)r->r15;
@@ -6050,6 +6144,17 @@ static int sig_deliver(app_proc_t* p, sysframe_t* r, int sig, int code, uintptr_
     b->uc.uc_stack.ss_size = st->alt_size;
     b->uc.uc_stack.ss_flags = st->alt_size ? (on_alt ? 1 : 0) : 2;     /* SS_ONSTACK / SS_DISABLE */
     __asm__ volatile("fxsave64 (%0)" :: "r"(b->uc.fpregs_mem) : "memory");   /* (the app's: the kernel has no FPU code) */
+    if (wide) {
+        uint8_t area[FPU_AREA] __attribute__((aligned(64)));
+        memset(area, 0, wide);
+        fpu_wide_save(area);
+        if (!user_put(p, (uintptr_t)wide_at, area, wide)) return 0;
+        /* (where Linux says so, for who reads a frame) */
+        *(uint32_t*)(b->uc.fpregs_mem + 464) = SIG_WIDE;
+        *(uint32_t*)(b->uc.fpregs_mem + 468) = wide;
+        *(uint64_t*)(b->uc.fpregs_mem + 472) = *(uint64_t*)(area + 512);
+        *(uint32_t*)(b->uc.fpregs_mem + 480) = wide;
+    } else memset(b->uc.fpregs_mem + 464, 0, 48);
     k.ret = p->sigret_stub;
     if (!user_put(p, (uintptr_t)top, &k.ret, sizeof(sigbody_t) + 8)) return 0;
     st->blocked |= 1ull << (sig - 1);                    /* (the SDK's entry sets sa_mask) */
@@ -6069,6 +6174,7 @@ static void sig_return(app_proc_t* p, sysframe_t* r) {
     sigbody_t k __attribute__((aligned(16))), *b = &k;   /* (the handler's ret popped the stub's address) */
     if (!own(p, (const void*)(uintptr_t)r->rsp, sizeof(k)) || !user_get(p, &k, (uintptr_t)r->rsp, sizeof(k)))
         bad_call(p, SYS_SIGRETURN, "a signal frame that is not its own");
+    const uint64_t body_sp = r->rsp;
     const long long* g = b->uc.uc_mcontext.gregs;
     /* (iretq to an address no program has faults in the kernel) */
     if ((uint64_t)g[G_RIP] >> 47) bad_call(p, SYS_SIGRETURN, "a signal frame that goes back to no address of its own");
@@ -6080,22 +6186,35 @@ static void sig_return(app_proc_t* p, sysframe_t* r) {
     /* only the arithmetic flags, DF, TF and AC are the app's to set */
     const uint64_t user = 0x40DD5ull;
     r->rflags = (r->rflags & ~user) | ((uint64_t)g[G_EFL] & user);
-    /* the FPU/SSE state: MXCSR's reserved bits would fault in fxrstor */
-    *(uint32_t*)(b->uc.fpregs_mem + 24) &= 0xFFBFu;
-    __asm__ volatile("fxrstor64 (%0)" :: "r"(b->uc.fpregs_mem) : "memory");
+    uint8_t area[FPU_AREA] __attribute__((aligned(64)));
+    uint32_t wide = *(uint32_t*)(b->uc.fpregs_mem + 464) == SIG_WIDE ? *(uint32_t*)(b->uc.fpregs_mem + 468) : 0;
+    uintptr_t wide_at = ((uintptr_t)body_sp + sizeof(sigbody_t) + 63) & ~(uintptr_t)63;
+    if (wide > FPU_AREA || (wide && (!own(p, (const void*)wide_at, wide) || !user_get(p, area, wide_at, wide)))) wide = 0;
+    fpu_signal_back(b->uc.fpregs_mem, wide ? area : NULL, wide);
     sigstate_t* st = sigst(p);
     st->blocked = b->uc.uc_sigmask[0] & ~((1ull << 8) | (1ull << 18));    /* (never SIGKILL, SIGSTOP) */
 }
 
-/* a pending signal the thread does not block, taken off the list: 0 if none */
-static int sig_take(app_proc_t* p, sigstate_t* st) {
-    uint64_t ready = (st->pending | p->sig_pending) & ~st->blocked;
-    if (!ready) return 0;
-    int sig = __builtin_ctzll(ready) + 1;
-    uint64_t bit = 1ull << (sig - 1);
-    if (st->pending & bit) SIG_AND(st->pending, ~bit);
-    else SIG_AND(p->sig_pending, ~bit);
-    return sig;
+/* a pending signal of set, taken off the list, and what came with it: 0 if
+ * none. Real-time ones (32 and up) come as often as they were sent */
+static int sig_take(app_proc_t* p, sigstate_t* st, uint64_t set, sigq_info_t* i) {
+    for (;;) {
+        uint64_t mine = st->pending & set, ready = mine | (p->sig_pending & set);
+        if (!ready) return 0;
+        int sig = __builtin_ctzll(ready) + 1;
+        uint64_t bit = 1ull << (sig - 1), *from = mine & bit ? &st->pending : &p->sig_pending;
+        if (!(__atomic_fetch_and(from, ~bit, __ATOMIC_SEQ_CST) & bit)) continue;      /* (another thread was faster) */
+        int thread = -1;
+        if (mine & bit) thread = st == &p->msig ? 0 : (int)((athread_t*)((uint8_t*)st - __builtin_offsetof(athread_t, sig)) - p->threads) + 1;
+        int left = sigq_take(p->seq, thread, sig, i);
+        if (left > 0) SIG_OR(*from, bit);
+        if (left < 0) {
+            if (sig >= 32) continue;                   /* (its note went with another) */
+            *i = (sigq_info_t){ sig, SIGQ_USER, p->seq, p->ruid, 0, 0 };     /* (the system's own: SIGPIPE...) */
+        }
+        if (i->code == SIGQ_TIMER) ktimer_taken(p->seq, i->status);
+        return sig;
+    }
 }
 
 /* the call in r once more: back at its instruction (syscall or int 0x80, two bytes) */
@@ -6107,7 +6226,8 @@ static void sig_check(app_proc_t* p, sysframe_t* r, int cut, uint64_t slot) {
     for (int guard = 0; guard < 64; guard++) {
         if (p->stopped) stop_wait(p);                  /* (stopped: not back to its code until SIGCONT) */
         sigstate_t* st = sigst(p);
-        int sig = sig_take(p, st);
+        sigq_info_t i;
+        int sig = sig_take(p, st, ~st->blocked, &i);
         if (!sig) {                                    /* (stopped and gone on, or another thread took it: no handler ran) */
             if (cut == 2 || (cut && guard)) call_again(r, slot);
             return;
@@ -6117,7 +6237,7 @@ static void sig_check(app_proc_t* p, sysframe_t* r, int cut, uint64_t slot) {
             call_again(r, slot);
             cut = 0;
         }
-        if (d == BANANA_SIG_CATCH && sig_deliver(p, r, sig, -6 /* SI_TKILL */, 0, 0)) return;
+        if (d == BANANA_SIG_CATCH && sig_deliver(p, r, &i, 0, 0)) return;
         if (d == BANANA_SIG_IGNORE) continue;
         /* the default: these are ignored, the rest end the app */
         if (sig == 17 || sig == 18 || sig == 23 || sig == 28) continue;   /* CHLD CONT URG WINCH */
@@ -6162,6 +6282,11 @@ int app_signal_fault(void* regs) {
     case 14:
         __asm__ volatile("mov %%cr2, %0" : "=r"(addr));
         sig = 11; code = (r->err_code & 1) ? 2 /* SEGV_ACCERR */ : 1 /* SEGV_MAPERR */;
+        {
+            int past = kshm_past(p->us, addr, (r->err_code & 2) != 0);             /* (a file mapped, past its end) */
+            if (past > 0) { sig = 7; code = 2 /* BUS_ADRERR */; }
+            else if (past < 0) code = 2;
+        }
         break;
     case 13: case 12: sig = 11; code = 128 /* SI_KERNEL */; break;
     case 0:  sig = 8; code = 1 /* FPE_INTDIV */; break;
@@ -6172,7 +6297,8 @@ int app_signal_fault(void* regs) {
     default: return 0;
     }
     if ((sigst(p)->blocked >> (sig - 1)) & 1) return 0;  /* a fault it blocks: it cannot go on */
-    return sig_deliver(p, r, sig, code, addr, v);
+    sigq_info_t i = { sig, code, p->seq, p->ruid, 0, 0 };
+    return sig_deliver(p, r, &i, addr, v);
 }
 
 /* the timer interrupted app code (kernel/idt.c via app_preempt) */
@@ -6391,6 +6517,7 @@ static int wait_here(app_proc_t* p, sysframe_t* r, uint64_t* a) {
 }
 
 static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a);
+static long ipc_call(app_proc_t* p, int op, banana_ipc_t* q);       /* (further down) */
 
 /* ── read / write of a pipe, on another core ──────────────────────────
  * Done here: a read with something waiting (or the end), a write with room
@@ -6614,6 +6741,15 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
         }
         fs_cred_swap(oc);
         return done;
+    }
+    if (slot == API_SLOT(ipc)) {
+        /* clock(): some programs read it in a loop. Threads that end move
+         * their time into the process's on the boot core: with some, there */
+        banana_ipc_t* q = (banana_ipc_t*)(uintptr_t)a[1];
+        if (!q || (int)a[0] != BANANA_IPC_CPUTIME) return 0;
+        for (int k = 0; k < APP_THREADS; k++) if (p->threads[k].used) return 0;
+        r->rax = (uint64_t)ipc_call(p, BANANA_IPC_CPUTIME, q);
+        return 1;
     }
     if (slot == API_SLOT(win_update)) {
         /* the frame copied into what the desktop shows, here (kernel/winsrv.c
@@ -7038,6 +7174,7 @@ static int cut_short(app_proc_t* p, uint64_t slot, sysframe_t* r, int fd) {
     else if (rc != -4 && r->rax != 0xFFFFFFFCull) return 0;     /* (a long, an int) */
     if (p->exit_req || p->kill_req) return 0;
     if (slot == API_SLOT(proc_wait) || slot == API_SLOT(fd_fcntl) || slot == API_SLOT(open)) return 1;
+    if (slot == API_SLOT(ipc)) return cut;             /* (a message queue's; the rest is not made again) */
     if (!cut && slot != API_SLOT(read) && slot != API_SLOT(write) && slot != API_SLOT(sock_accept) &&
         slot != API_SLOT(sock_send) && slot != API_SLOT(sock_recv) && slot != API_SLOT(fd_sendfds) &&
         slot != API_SLOT(fd_recvfds)) return 0;
@@ -7179,7 +7316,11 @@ void app_syscall(sysframe_t* r) {
         /* (a thread kept off this core - sched_setaffinity - always goes) */
         if (ran_user >= offload_at || anywhere || task_boot_barred()) {
             g_anyrun[me] = 0;
-            task_offload();
+            if (task_offload()) {
+                __asm__ volatile("cli");
+                after_wait(p, r);
+                __asm__ volatile("sti");
+            }
         }
         uint64_t unused;
         g_sysexit_at[me] = sys_stamp(&unused);
@@ -7451,32 +7592,58 @@ static app_proc_t* proc_by_pid(int pid) {
 }
 
 /* every task of p looks again (a wait, a sleep it is in) */
+static void wake_one(int pid) {
+    task_wake(pid);
+    if (app_wants_home(pid) >= 2) task_tell(pid);       /* (it computes on another core: it stops for it now) */
+}
 static void proc_wake(app_proc_t* p) {
-    if (p->pid >= 0) task_wake(p->pid);
+    if (p->pid >= 0) wake_one(p->pid);
     for (int t = 0; t < APP_THREADS; t++)
-        if (p->threads[t].used && !p->threads[t].done && p->threads[t].pid >= 0) task_wake(p->threads[t].pid);
+        if (p->threads[t].used && !p->threads[t].done && p->threads[t].pid >= 0) wake_one(p->threads[t].pid);
+}
+
+/* a child stopped, went on or ended: its parent's SIGCHLD says so (CLD_*) */
+static void tell_parent(app_proc_t* parent, const app_proc_t* c, int code, int status) {
+    if (!parent) return;
+    if ((code == 5 || code == 6) && (parent->chld_how & 8)) { proc_wake(parent); return; }     /* (a waitpid of its still sees it) */
+    sigq_info_t i = { 17, code, c->seq, c->ruid, status, 0 };
+    proc_send(parent, -1, &i);
 }
 
 static void proc_signal(app_proc_t* t, int sig) {
-    if (sig < 1 || sig > 64) return;
-    if (t->seq == 1 && t->sig_disp[sig] != BANANA_SIG_CATCH) return;     /* (init: only what it handles) */
+    sigq_info_t i = { sig, 0x80 /* SI_KERNEL */, 0, 0, 0, 0 };
+    proc_send(t, -1, &i);
+}
+
+/* a signal for t (thread: one of its threads, -1: any) with what it says of
+ * itself; -11: a real-time one, and too many wait already */
+static int proc_send(app_proc_t* t, int thread, const sigq_info_t* i) {
+    int sig = i->sig;
+    if (sig < 1 || sig > 64) return 0;
+    if (t->seq == 1 && t->sig_disp[sig] != BANANA_SIG_CATCH) return 0;   /* (init: only what it handles) */
     if (sig == 18) {                                    /* SIGCONT: it goes on, whatever it does with the signal */
         if (t->stopped) {
             t->stopped = 0;
             t->cont_report = 1;
-            app_proc_t* parent = t->ppid ? proc_by_pid(t->ppid) : NULL;
-            if (parent) { SIG_OR(parent->sig_pending, 1ull << 16); proc_wake(parent); }
+            tell_parent(t->ppid ? proc_by_pid(t->ppid) : NULL, t, 6 /* CLD_CONTINUED */, 18);
         }
         SIG_AND(t->sig_pending, ~(0xFull << 18));             /* (stops sent before: dropped) */
     } else if (sig >= 19 && sig <= 22) {
         SIG_AND(t->sig_pending, ~(1ull << 17));               /* (a SIGCONT not taken yet: dropped) */
     }
 #ifdef __x86_64__
-    SIG_OR(t->sig_pending, 1ull << (sig - 1));
+    if (sig == 18) for (int s = 19; s <= 22; s++) sigq_forget(t->seq, s);
+    else if (sig >= 19 && sig <= 22) sigq_forget(t->seq, 18);
+    if (sigq_add(t->seq, thread, i) < 0 && sig >= 32) return -11;
+    if (thread > 0) SIG_OR(t->threads[thread - 1].sig.pending, 1ull << (sig - 1));
+    else if (!thread) SIG_OR(t->msig.pending, 1ull << (sig - 1));
+    else SIG_OR(t->sig_pending, 1ull << (sig - 1));
 #else
+    (void)thread;
     if (sig == 9 || sig == 15 || sig == 2) t->kill_req = 1;   /* (no signals here: the ones that end it) */
 #endif
     proc_wake(t);
+    return 0;
 }
 
 /* the last processes that ended, with their exit codes (128 + a signal):
@@ -7527,11 +7694,10 @@ static void proc_finish(app_proc_t* p) {
      * threads or its files, and init is the one to hear of it) */
     app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
     if (parent && parent->sig_disp[17] != BANANA_SIG_IGNORE) {
-        p->zombie = 1;                                  /* (used stays: the slot is its status) */
-        proc_signal(parent, 17);                        /* SIGCHLD - and a waitpid wakes */
-    } else {
-        p->used = 0;
-    }
+        if (!(parent->chld_how & 16)) p->zombie = 1;    /* (used stays: the slot is its status) */
+        tell_parent(parent, p, sig ? 2 : 1, sig ? sig : p->exit_code & 0xFF);     /* SIGCHLD (CLD_KILLED, CLD_EXITED) - and a waitpid wakes */
+    } else if (parent) proc_wake(parent);               /* (a waitpid: ECHILD, if that was the last) */
+    if (!p->zombie) p->used = 0;
 }
 
 #ifdef __x86_64__
@@ -7565,6 +7731,7 @@ static void exec_switch(app_proc_t* p) {
     umem_destroy(p->old_mem);
     uspace_destroy(p->old_us);
     kshm_release(p->old_us);                /* (its memory files' mappings) */
+    sv_sweep();
     fshare_idle();
     p->old_mem = NULL;
     p->old_us = NULL;
@@ -7624,6 +7791,7 @@ static int a_proc_fork(void) {
     c->daemon = p->daemon;
     memcpy(c->sig_disp, p->sig_disp, sizeof(c->sig_disp));
     c->sig_onstack = p->sig_onstack; c->sig_told = p->sig_told; c->sig_again = p->sig_again;
+    c->chld_how = p->chld_how;
     c->sig_entry = p->sig_entry;
     sigstate_t* st = sig_state(p);
     c->msig.blocked = st->blocked;
@@ -7994,8 +8162,10 @@ static int a_proc_exec(const char* path, char* const* argv, char* const* envp) {
     p->mem = nmem;
     for (int i = 0; i < APP_FDS; i++) if (p->fdt[i] && p->cloexec[i]) fd_close(p, i);
     for (int s = 1; s <= 64; s++) if (p->sig_disp[s] == BANANA_SIG_CATCH) p->sig_disp[s] = BANANA_SIG_DEFAULT;
+    ktimer_drop(p->seq);
     p->sig_entry = 0;
     p->sig_onstack = p->sig_told = p->sig_again = 0;
+    p->chld_how = 0;
     p->msig.alt_sp = 0; p->msig.alt_size = 0; p->msig.alt_flags = 0;
     p->clip = NULL;
     name_of(p->name, sizeof(p->name), argc ? kargv[0] : file);
@@ -8098,23 +8268,27 @@ static int a_proc_setsid(void) {
     return p->seq;
 }
 
+/* another user's: only root - Unix's rule: the real or effective id is the target's real or saved one */
+static int may_signal(const app_proc_t* p, const app_proc_t* t) {
+    return p->cred.uid == 0 || p->ruid == t->ruid || p->ruid == t->suid || p->cred.uid == t->ruid || p->cred.uid == t->suid;
+}
 static int a_proc_kill(int pid, int sig) {
     app_proc_t* p = cur();
     if (!p || sig < 0 || sig > 64) return -22;
-    int n = 0, others = 0;
+    int n = 0, others = 0, full = 0;
+    sigq_info_t i0 = { sig, SIGQ_USER, p->seq, p->ruid, 0, 0 };
     for (int i = 0; i < APP_MAX; i++) {
         app_proc_t* t = &g_procs[i];
         if (!t->used || t->zombie || t->pid < 0) continue;
         if (!(pid > 0 ? t->seq == pid : pid == 0 ? t->pgid == p->pgid : pid == -1 ? t->seq != 1 : t->pgid == -pid)) continue;
-        /* (another user's: only root - Unix's rule: the real or effective id is the target's real or saved one) */
-        if (p->cred.uid != 0 && p->ruid != t->ruid && p->ruid != t->suid && p->cred.uid != t->ruid && p->cred.uid != t->suid) {
+        if (!may_signal(p, t) && !(sig == 18 && t->sid == p->sid)) {     /* (SIGCONT: to all of its session) */
             others = 1;
             continue;
         }
         n++;
-        if (sig) proc_signal(t, sig);
+        if (sig && proc_send(t, -1, &i0) < 0) full++;
     }
-    return n ? 0 : others ? -1 : -3;                    /* EPERM (all of them another user's), ESRCH */
+    return n && full == n ? -11 : n ? 0 : others ? -1 : -3;                    /* EPERM (all of them another user's), ESRCH */
 }
 
 /* ── terminals: /dev, ptys, the controlling terminal, job control (version 27)
@@ -8726,8 +8900,7 @@ static void proc_stop(app_proc_t* p, int sig) {
         p->stopped = sig;
         p->stop_reported = 0;
         p->cont_report = 0;
-        app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
-        if (parent) proc_signal(parent, 17);
+        tell_parent(p->ppid ? proc_by_pid(p->ppid) : NULL, p, 5 /* CLD_STOPPED */, sig);
     }
 }
 
@@ -8741,6 +8914,279 @@ static void stop_wait(app_proc_t* p) {
     if (!(fl & 0x200)) __asm__ volatile("cli");
 }
 #endif
+
+/* ── queues, semaphores and memory by name or by key, signals that carry a
+ * number, timers: one call for all of it (BANANA_IPC_*, sdk/include/banana_api.h;
+ * kernel/ipc.c, kernel/sigq.c) ─────────────────────────────────────────── */
+
+#ifdef __x86_64__
+/* the calling thread waits for something of theirs: until something changed
+ * (gen: from before it looked), 0 - or it is over: -EINTR; -ETIMEDOUT at until
+ * (timer_counter's ns; ~0: no end) */
+static int ipc_nap(app_proc_t* p, uint32_t gen, uint64_t until) {
+    if (p->exit_req || p->kill_req || sig_waiting(p)) return -4;
+    uint32_t nap = p->daemon ? 500 : 20;
+    if (until != ~0ull) {
+        uint64_t now = timer_counter();
+        if (now >= until) return -110;
+        uint64_t left = (until - now + 999999u) / 1000000u;
+        if (left < nap) nap = (uint32_t)left;
+    }
+    kpipe_sleep(gen, nap);
+    breathe(p, 1);
+    return 0;
+}
+
+/* ns from now, in timer_counter's (below 0: for ever) */
+static uint64_t ipc_until(long long ns) { uint64_t now = timer_counter(); return ns < 0 || now + (uint64_t)ns < now ? ~0ull : now + (uint64_t)ns; }
+
+static long mq_call(app_proc_t* p, int op, banana_ipc_t* q) {
+    int task = task_current_pid();
+    HOLD(f, (int)q->a[0]);
+    if (!f || f->type != KF_MQ) return -9;
+    long long most, size, now;
+    kmq_attr(f->mq, &most, &size, &now);
+    if (op == BANANA_IPC_MQ_ATTR) {
+        int was = f->flags & KF_NONBLOCK;
+        if (q->a[1]) f->flags = (f->flags & ~KF_NONBLOCK) | ((int)q->a[2] & KF_NONBLOCK);
+        q->a[2] = was; q->a[3] = most; q->a[4] = size; q->a[5] = now;
+        return 0;
+    }
+    if (op == BANANA_IPC_MQ_NOTIFY) return kmq_notify(f->mq, p->seq, (int)q->a[1], (int)q->a[2], (uint64_t)q->a[3]);
+    if (op == BANANA_IPC_MQ_NOTED) {
+        for (;;) {
+            uint32_t gen = kpipe_generation();
+            int r = kmq_note_state(f->mq, (int)q->a[1]);
+            if (r == -11) r = ipc_nap(p, gen, ~0ull) ? -4 : -11;
+            if (r != -11) return r;
+        }
+    }
+    int wr = op == BANANA_IPC_MQ_SEND;
+    unsigned long n = q->n;
+    if (!(f->flags & (wr ? KF_WRITE : KF_READ))) return -9;
+    if (wr ? n > (unsigned long)size : n < (unsigned long)size) return -90;      /* EMSGSIZE */
+    if (!wr) n = (unsigned long)size;
+    void* b = n ? call_copy(q->p, n) : (void*)"";
+    if (!b || (!wr && !call_writable(b))) return -14;
+    long long at = q->a[2];                                       /* (a time of day; -1: none; -2: no time at all) */
+    uint64_t until = at < 0 ? ~0ull : 0;
+    for (;;) {
+        uint32_t gen = kpipe_generation(), prio = 0;
+        kmq_note_t note = { 0, 0, 0, 0 };
+        long r = wr ? kmq_send(f->mq, task, b, n, (uint64_t)q->a[1] >= KMQ_PRIO_MAX ? KMQ_PRIO_MAX : (uint32_t)q->a[1], &note)
+                    : kmq_recv(f->mq, task, b, n, &prio);
+        if (r >= 0 && !wr) q->a[1] = prio;
+        if (note.pid && note.how == KMQ_NOTE_SIGNAL) {
+            app_proc_t* t = proc_by_pid(note.pid);
+            sigq_info_t i = { note.sig, SIGQ_MESGQ, p->seq, p->ruid, 0, note.value };
+            if (t) proc_send(t, -1, &i);
+        }
+        if (r != -11 || (f->flags & KF_NONBLOCK)) return r;
+        if (at == -2) return -22;
+        if (!until) {
+            uint64_t day = rtc_now_utc_ns();
+            until = ipc_until((uint64_t)at > day ? (long long)((uint64_t)at - day) : 0);
+        }
+        ipc_wait_on(task, f->mq, wr ? IPCW_SEND : IPCW_RECV, 0);
+        int over = ipc_nap(p, gen, until);
+        if (over) return over == -4 ? CUT_READ : over;     /* (made again after a handler with SA_RESTART) */
+    }
+}
+
+static long mq_open_call(app_proc_t* p, banana_ipc_t* q, const ipc_who_t* me) {
+    const char* name = call_str((const char*)q->p);
+    if (!name) return -14;
+    int flags = (int)q->a[0];
+    kmq_t* m;
+    int r = kmq_open(name, flags, (uint32_t)q->a[1] & ~(uint32_t)p->umask, q->a[2], q->a[3], me, &m);
+    if (r < 0) return r;
+    kfile_t* f = kfile_new(KF_MQ, ((flags & 3) != 1 ? KF_READ : 0) | ((flags & 3) ? KF_WRITE : 0) | (flags & KF_NONBLOCK));
+    if (!f) { kmq_put(m); return -12; }
+    f->mq = m;
+    return fd_install(p, f, 0, 1);                                /* (closed when another program is run) */
+}
+
+/* System V's messages: one sent, or one taken, waiting for it */
+static long sv_msg_call(app_proc_t* p, int op, banana_ipc_t* q, const ipc_who_t* me) {
+    int task = task_current_pid(), id = (int)q->a[0], flags = (int)q->a[2], wr = op == BANANA_IPC_MSGSND, waited = 0;
+    unsigned long n = q->n;
+    if ((long)n < 0 || (wr && n > 65536)) return -22;
+    if (n > 65536) n = 65536;
+    void* b = n ? call_copy(q->p, n) : (void*)"";
+    if (!b || (!wr && n && !call_writable(b))) return -14;
+    for (;; waited = 1) {
+        uint32_t gen = kpipe_generation();
+        long type = (long)q->a[1];
+        long r = wr ? sv_msgsnd(id, task, me, type, b, n) : sv_msgrcv(id, task, me, &type, b, n, flags);
+        if (r == -22 && waited && sv_stat(SV_MSG, id, NULL, (long long[SV_STAT_N]){ 0 }) < 0) return -43;    /* EIDRM */
+        if (r != -11 || (flags & SV_NOWAIT)) { if (r >= 0 && !wr) q->a[1] = type; return r; }
+        if (wr) ipc_wait_on(task, sv_place(SV_MSG, id), IPCW_SEND, 0);
+        if (ipc_nap(p, gen, ~0ull)) return -4;
+    }
+}
+
+static long sv_semop_call(app_proc_t* p, banana_ipc_t* q, const ipc_who_t* me) {
+    int task = task_current_pid(), id = (int)q->a[0], waited = 0;
+    if (!q->n) return -22;
+    if (q->n > 500) return -7;
+    const sv_op_t* ops = (const sv_op_t*)call_copy(q->p, q->n * sizeof(sv_op_t));
+    if (!ops) return -14;
+    uint64_t until = ipc_until(q->a[1]);
+    for (;; waited = 1) {
+        uint32_t gen = kpipe_generation();
+        int r = sv_semop(id, task, me, ops, (unsigned)q->n);
+        if (r == -22 && waited) return -43;                       /* (the set was removed) */
+        if (r == -1000) return -11;                               /* (IPC_NOWAIT) */
+        if (r != -11) return r;
+        r = ipc_nap(p, gen, until);
+        if (r) return r == -110 ? -11 : r;
+    }
+}
+
+static long sv_attach(app_proc_t* p, banana_ipc_t* q, const ipc_who_t* me) {
+    int flags = (int)q->a[2], rd = flags & 010000;                /* SHM_RDONLY */
+    uintptr_t at = (uintptr_t)q->a[1];
+    if (at && (flags & 020000)) at &= ~(uintptr_t)4095;           /* SHM_RND */
+    if ((at & 4095) || (at && !in_uvm(at)) || (!at && (flags & 040000))) return -22;
+    kshm_t* s;
+    int r = sv_shm((int)q->a[0], me, !rd, &s);
+    if (r < 0) return r;
+    uint64_t len = (kshm_size(s) + 4095) & ~4095ull;
+    if (at && (flags & 040000)) {                                 /* SHM_REMAP: over what is there */
+        if (kshm_unmap(p->us, at, len) < 0) { kshm_put(s); return -12; }
+        uvm_unmap(p->us, p->mem, at, len);
+    }
+    uintptr_t a = kshm_map_at(s, p->us, at, 0, len, UVM_READ | (rd ? 0 : UVM_WRITE));
+    if (a && rd) kshm_readonly(p->us, a);
+    if (a) sv_shm_used(s, p->seq, 1);
+    kshm_put(s);
+    return a ? (long)a : at ? -22 : -12;
+}
+
+static long sv_detach(app_proc_t* p, uintptr_t at) {
+    uint64_t off = 0;
+    kshm_t* s = at & 4095 ? NULL : kshm_at(p->us, at, 1, &off);
+    uint64_t len = s ? sv_shm_bytes(s) : 0;
+    long r = !len || off ? -22 : kshm_unmap(p->us, at, (len + 4095) & ~4095ull) < 0 ? -12 : 0;
+    if (!r) sv_shm_used(s, p->seq, 0);
+    kshm_put(s);
+    return r;
+}
+
+/* sigtimedwait: a signal of the set taken, blocked or not, without its handler */
+static long sig_wait_call(app_proc_t* p, banana_ipc_t* q) {
+    banana_siginfo_t* out = NULL;
+    if (q->p && !(out = (banana_siginfo_t*)call_copy(q->p, sizeof(*out)))) return -14;
+    uint64_t set = (uint64_t)q->a[0] & ~((1ull << 8) | (1ull << 18)), until = ipc_until(q->a[1]);
+    for (;;) {
+        uint32_t gen = kpipe_generation();
+        sigq_info_t i;
+        int sig = sig_take(p, sig_state(p), set, &i);
+        if (sig) {
+            if (out) sig_info_out(&i, out);
+            return sig;
+        }
+        int r = ipc_nap(p, gen, until);
+        if (r) return r == -110 ? -11 : r;
+    }
+}
+
+static long sig_send_call(app_proc_t* p, banana_ipc_t* q) {
+    int pid = (int)q->a[0], sig = (int)q->a[1], code = (int)q->a[3], thread = (int)q->a[4];
+    if (sig < 0 || sig > 64 || thread < -1 || thread > APP_THREADS) return -22;
+    app_proc_t* t = proc_by_pid(pid);
+    if (!t) return -3;
+    if (t != p && !may_signal(p, t)) return -1;
+    if (t != p && (code >= 0 || code == SIGQ_TKILL || thread != -1)) return -1;      /* (what only the system says of others) */
+    if (thread > 0 && (!p->threads[thread - 1].used || p->threads[thread - 1].done)) return -3;
+    sigq_info_t i = { sig, code, p->seq, p->ruid, 0, (uint64_t)q->a[2] };
+    return sig ? proc_send(t, thread, &i) : 0;
+}
+
+static long timer_call(app_proc_t* p, int op, banana_ipc_t* q) {
+    int id = (int)q->a[0], r;
+    uint64_t left = 0, every = 0;
+    switch (op) {
+    case BANANA_IPC_TIMER_NEW:
+        return ktimer_new(p->seq, (int)q->a[0], (int)q->a[1], (int)q->a[4], (int)q->a[2], (uint64_t)q->a[3]);
+    case BANANA_IPC_TIMER_SET:
+        if (q->a[2] < 0 || q->a[3] < 0) return -22;
+        r = ktimer_set(p->seq, id, q->a[1] != 0, (uint64_t)q->a[2], (uint64_t)q->a[3], &left, &every);
+        alarms_changed();
+        break;
+    case BANANA_IPC_TIMER_GET: r = ktimer_get(p->seq, id, &left, &every); break;
+    case BANANA_IPC_TIMER_OVER: return ktimer_overrun(p->seq, id);
+    case BANANA_IPC_TIMER_DEL:
+        r = ktimer_delete(p->seq, id);
+        kfile_changed();                                          /* (a thread waits for it: it is gone) */
+        return r;
+    default:
+        for (;;) {
+            uint32_t gen = kpipe_generation();
+            r = ktimer_wait(p->seq, id);
+            if (r != -11) return r;
+            if (ipc_nap(p, gen, ~0ull)) return -4;
+        }
+    }
+    q->a[2] = (long long)left;
+    q->a[3] = (long long)every;
+    return r;
+}
+
+static long ipc_call(app_proc_t* p, int op, banana_ipc_t* q) {
+    ipc_who_t me = { p->seq, &p->cred };
+    long long* st;
+    uint16_t* all = NULL;
+    switch (op) {
+    case BANANA_IPC_NONE: return 1;                               /* (is it there? its version) */
+    case BANANA_IPC_CPUTIME: {
+        uint64_t own = 0, kids = 0, thread = 0;
+        if (!app_cpu_times(p->seq, &own, &kids, &thread)) return -3;
+        q->a[0] = (long long)own;
+        q->a[1] = (long long)kids;
+        q->a[2] = (long long)thread;
+        return 0;
+    }
+    case BANANA_IPC_MQ_OPEN: return mq_open_call(p, q, &me);
+    case BANANA_IPC_MQ_UNLINK: { const char* name = call_str((const char*)q->p); return name ? kmq_unlink(name, &me) : -14; }
+    case BANANA_IPC_MQ_SEND: case BANANA_IPC_MQ_RECV: case BANANA_IPC_MQ_ATTR:
+    case BANANA_IPC_MQ_NOTIFY: case BANANA_IPC_MQ_NOTED: return mq_call(p, op, q);
+    case BANANA_IPC_SV_GET: return sv_get((int)q->a[0], (int)q->a[1], (uint64_t)q->a[2], (int)q->a[3], &me);
+    case BANANA_IPC_SV_RM: return sv_rm((int)q->a[0], (int)q->a[1], &me);
+    case BANANA_IPC_SV_STAT:
+        st = (long long*)call_copy(q->p, SV_STAT_N * sizeof(*st));
+        return st ? sv_stat((int)q->a[0], (int)q->a[1], &me, st) : -14;
+    case BANANA_IPC_SV_SET: return sv_set((int)q->a[0], (int)q->a[1], &me, (uint32_t)q->a[2], (uint32_t)q->a[3], (uint32_t)q->a[4], q->a[5]);
+    case BANANA_IPC_MSGSND: case BANANA_IPC_MSGRCV: return sv_msg_call(p, op, q, &me);
+    case BANANA_IPC_SEMOP: return sv_semop_call(p, q, &me);
+    case BANANA_IPC_SEMCTL: {
+        int cmd = (int)q->a[2], n = sv_sem_count((int)q->a[0]);
+        if (n < 0) return n;
+        if ((cmd == SV_GETALL || cmd == SV_SETALL) && !(all = (uint16_t*)call_copy(q->p, (size_t)n * sizeof(*all)))) return -14;
+        return sv_semctl((int)q->a[0], (int)q->a[1], cmd, &me, (int)q->a[3], all, (unsigned)n);
+    }
+    case BANANA_IPC_SHMAT: return sv_attach(p, q, &me);
+    case BANANA_IPC_SHMDT: return sv_detach(p, (uintptr_t)q->a[0]);
+    case BANANA_IPC_SIGSEND: return sig_send_call(p, q);
+    case BANANA_IPC_SIGWAIT: return sig_wait_call(p, q);
+    default: return op >= BANANA_IPC_TIMER_NEW && op <= BANANA_IPC_TIMER_WAIT ? timer_call(p, op, q) : -38;
+    }
+}
+#endif
+
+static long a_ipc(int op, void* arg) {
+#ifdef __x86_64__
+    app_proc_t* p = cur();
+    if (!p || !arg) return -14;
+    long r = ipc_call(p, op, (banana_ipc_t*)arg);
+    ipc_wait_over(task_current_pid());
+    if (ipc_changed()) kfile_changed();
+    return r;
+#else
+    (void)op; (void)arg;
+    return -38;
+#endif
+}
 
 /* (64-bit: every entry of the app's table is a system call stub instead -
  * app_syscall below; G stays for the 32-bit kernel's direct calls) */
@@ -8935,6 +9381,7 @@ static void api_init(void) {
     g_api.sock_ctl = G(a_sock_ctl);
     g_api.poll = G(a_poll);
     g_api.poll_word = G(a_poll_word);
+    g_api.ipc = G(a_ipc);
     g_api.resolve = G(a_resolve);
     g_api.sig_entry = G(a_sig_entry);
     g_api.sig_action = G(a_sig_action);
@@ -9312,6 +9759,9 @@ static void discard(app_proc_t* p) {
 static void teardown(app_proc_t* p) {
     stop_threads(p);
 #ifdef __x86_64__
+    ktimer_drop(p->seq);
+    ipc_proc_gone(p->seq);                  /* (what it did to semaphores with SEM_UNDO, who it wanted to hear from) */
+    if (ipc_changed()) kfile_changed();
     fetchdev_client_gone((uint32_t)p->seq); /* its web requests, and the process that did them */
     fetchdev_client_gone((uint32_t)p->seq | FETCH_RESTRICTED);
     if (p->web_restricted) webdev_worker_gone(p->id, (uint32_t)p->seq);
@@ -9340,6 +9790,8 @@ static void teardown(app_proc_t* p) {
     p->fork_frame = NULL;
     kfree(p->once);
     p->once = NULL;
+    sigq_forget(p->seq, 0);
+    sv_sweep();                             /* (shared memory that was removed: with its last user) */
 #endif
 }
 
@@ -9382,6 +9834,7 @@ static int run(app_proc_t* p) {
     p->running = 0;
     if (p->crash_msg[0]) {                              /* it crashed (app_fault) */
         klog("app crashed: %s\n", p->crash_msg);
+        if (p->crash_place[0]) klog("  %s\n", p->crash_place);
         if (p->has_term) {
             terminal_vt_set_active(p->vt);
             terminal_write_color(p->crash_msg, VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
@@ -9395,6 +9848,26 @@ static int run(app_proc_t* p) {
     fs_cred_swap(before);
     return p->exit_code;
 }
+
+#ifdef __x86_64__
+/* Which of its mappings a crash's code and address are in, or how far past one:
+ * they are at another place each time, so the addresses alone say nothing */
+static void crash_place(app_proc_t* p, uintptr_t ip, uintptr_t addr, char* out, int cap) {
+    uvm_range_t r[6], code = { 0 }, in = { 0 }, under = { 0 };
+    for (int i = 0, k; p->us && (k = uvm_ranges(p->us, i, r, 6)) > 0; i += k)
+        for (int j = 0; j < k; j++) {
+            if (ip >= r[j].start && ip < r[j].end) code = r[j];
+            if (addr >= r[j].start && addr < r[j].end) in = r[j];
+            if (r[j].end <= addr && r[j].end > under.end) under = r[j];
+        }
+    int n = code.end ? ksnprintf(out, (size_t)cap, "code: +%llx of a mapping of %llu KiB; ", (unsigned long long)(ip - code.start),
+                                 (unsigned long long)((code.end - code.start) >> 10)) : 0;
+    uvm_range_t* q = in.end ? &in : &under;
+    if (q->end) ksnprintf(out + n, (size_t)(cap - n), "address: +%llx %s a mapping of %llu KiB (%c%c%c)", (unsigned long long)(addr - (in.end ? q->start : q->end)),
+                          in.end ? "of" : "past the end of", (unsigned long long)((q->end - q->start) >> 10),
+                          q->prot & UVM_READ ? 'r' : '-', q->prot & UVM_WRITE ? 'w' : '-', q->prot & UVM_EXEC ? 'x' : '-');
+}
+#endif
 
 /* A CPU exception (kernel/idt.c) while an app runs - in its own code, or
  * in a system call it made with a bad pointer: the app is stopped, the
@@ -9421,6 +9894,10 @@ void app_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr) {
 #ifdef __x86_64__
     if (vector == 14 && (err & 0x10) && paging_nx())    /* an instruction fetch the page refused */
         w = "ran data as code (no-execute: not a code page)";
+    int past = vector == 14 && kshm_past(p->us, addr, (err & 2) != 0) > 0;
+    if (past) w = "bus error (past the end of a file it has mapped)";
+#else
+    int past = 0;
 #endif
     uintptr_t base = p->base;
     char line[160];
@@ -9441,7 +9918,11 @@ void app_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr) {
     /* reported by run(), back on the task's own stack: this may be the
      * dedicated fault stack, which must not be in use when we yield */
     kstrlcpy(p->crash_msg, line, sizeof(p->crash_msg));
-    p->term_sig = vector == 0 || vector == 16 || vector == 19 ? 8 : vector == 6 ? 4 : vector == 17 ? 7 : 11;
+    p->crash_place[0] = 0;
+#ifdef __x86_64__
+    if (vector == 14 && !overflow) crash_place(p, ip, addr, p->crash_place, sizeof(p->crash_place));
+#endif
+    p->term_sig = vector == 0 || vector == 16 || vector == 19 ? 8 : vector == 6 ? 4 : vector == 17 || past ? 7 : 11;
     athread_t* t = cur_thread(p);
     if (t) {                                /* a crash in a thread ends the whole app */
         if (!p->exit_req) { p->exit_req = 1; p->exit_req_code = 139; }

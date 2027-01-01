@@ -18,7 +18,7 @@ them is installed, read or loaded until they are asked for.
 |---|---|
 | `gcc` | `gcc`, `cc`, `g++`, `c++`, `cpp`, `gcov`: GCC 14.3 with libgcc and libstdc++ (`/usr/lib/gcc`) |
 | `binutils` | `as`, `ld`, `ar`, `nm`, `objcopy`, `objdump`, `readelf`, `strip`...: GNU Binutils 2.44 |
-| `libc-dev` | mlibc's headers and Linux's user-space ones (`/usr/include`), the static library and the start files (`/lib`), `getconf` |
+| `libc-dev` | mlibc's headers and Linux's user-space ones (`/usr/include`), the static library and the start files (`/lib`); `c99` and `c17`, GCC by its names in POSIX |
 | `nasm` | the assembler of the kernel's `.asm` files, and `ndisasm` |
 | `ninja`, `meson` | the build system of mlibc (`meson` needs `python`) |
 | `mtools`, `xorriso` | what makes the image: FAT file systems, ISO 9660 |

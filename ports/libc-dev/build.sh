@@ -3,7 +3,8 @@
 # What a C compiler needs of the C library (mlibc, ports/mlibc) and of the
 # system: the headers, unpacked into /usr/include (Linux's own for user space
 # too: linux/, asm/), and in /lib the start files, the static library and
-# banana.h's (libbanana.a). Its program is getconf. FlexLexer.h is flex's
+# banana.h's (libbanana.a). Its program is GCC's names in POSIX, c99 and c17
+# (and c89): gcc with that edition of C. FlexLexer.h is flex's
 # (ports/flex): what a scanner it made in C++ is compiled with.
 #     ports/libc-dev/build.sh <output.bpk>
 [ -n "$1" ] || { echo "usage: $0 <output.bpk>"; exit 1; }
@@ -14,7 +15,7 @@ S=$MLIBC/build/sysroot
 rm -rf "$B"
 mkdir -p "$B"
 cd "$B"
-"$PORT_CC" -dynamic -O2 -Wall -o getconf "$PORT_DIR/getconf.c"
+"$PORT_CC" -dynamic -O2 -Wall -o c99 "$PORT_DIR/c99.c"
 # (GCC's crtbegin.o has __dso_handle: these give way to it)
 for f in crt1.o Scrt1.o; do
     case $f in S*) cp "$S/lib/dynamic/$f" . ;; *) cp "$S/lib/$f" . ;; esac
@@ -53,7 +54,7 @@ L=$(for f in "$S"/lib/*.a; do printf '%s,' "$(basename "$f")"; done)
 SRC=$MLIBC/src/mlibc-7.0.0
 # shellcheck disable=SC2086
 port_package "$OUT" name=libc-dev "title=C library headers" version=7.0.0 type=console \
-    "description=The C library's headers and static library, for GCC (/usr/include), and getconf" \
+    "description=The C library's headers and static library, for GCC (/usr/include), and c99, c17" \
     "author=The mlibc and Banana OS authors" "category=Developer Tools" \
-    bin=getconf "lib=${L}crt1.o,Scrt1.o" unpack=include.zip:/usr/include \
-    -- getconf config.site include.zip crt1.o Scrt1.o $A
+    bin=c89,c99,c17 "lib=${L}crt1.o,Scrt1.o" unpack=include.zip:/usr/include \
+    -- c99 config.site include.zip crt1.o Scrt1.o $A

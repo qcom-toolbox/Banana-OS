@@ -223,7 +223,7 @@ int zip_extract(const char* zip, const char* dest, int flags, zip_cb_t cb, void*
         else if (e->encrypted) { st->skipped++; note = "skipped: encrypted"; }
         else if (e->is_dir) {
             if (fs_find_dir(path) < 0 && fs_mkdir_p(path) < 0) { st->failed++; note = "failed: cannot make the folder"; }
-            else { st->dirs++; int d = fs_find_dir(path); if (d >= 0 && e->mtime) fs_set_times(1, d, tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
+            else { st->dirs++; int d = fs_find_dir(path); if (d >= 0 && e->mtime) fs_set_times(1, d, tz_to_utc(e->mtime), tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
         } else if (e->method != 0 && e->method != 8) { st->skipped++; note = "skipped: unsupported compression"; }
         else if (e->size == 0xFFFFFFFFu || e->csize == 0xFFFFFFFFu) { st->skipped++; note = "skipped: ZIP64 entry"; }
         else if (fs_find_dir(path) >= 0 || (fs_find_file(path) >= 0 && !(flags & ZIP_OVERWRITE))) { st->skipped++; note = "skipped: already there"; }
@@ -236,7 +236,7 @@ int zip_extract(const char* zip, const char* dest, int flags, zip_cb_t cb, void*
                 kfree(data);
             }
             if (fi < 0) { st->failed++; note = why; }
-            else { st->files++; st->bytes += e->size; if (e->mtime) fs_set_times(0, fi, tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
+            else { st->files++; st->bytes += e->size; if (e->mtime) fs_set_times(0, fi, tz_to_utc(e->mtime), tz_to_utc(e->mtime), tz_to_utc(e->mtime)); }
         }
         if (note) { ksnprintf(msg, sizeof(msg), "%s: %s", e->name, note); seterr(err, cap, msg); }
         if (cb) cb(e, note, arg);

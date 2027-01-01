@@ -72,6 +72,11 @@ int       uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint3
 uintptr_t uvm_map_frames(uspace_t* us, const uint64_t* frames, uint32_t n, int prot, int wc);
 /* the same at `at` (0: anywhere), which must be free: a fork's, MAP_FIXED */
 uintptr_t uvm_map_frames_at(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, int prot, int wc);
+/* the same with `past` more pages after them that are addresses only (n may be
+ * 0): a mapping that goes past the end of what it maps. No access to those,
+ * until uvm_fill_frames gives n of them frames: 0, -1 (nothing done) */
+uintptr_t uvm_map_frames_past(uspace_t* us, uintptr_t at, const uint64_t* frames, uint32_t n, uint32_t past, int prot, int wc);
+int       uvm_fill_frames(uspace_t* us, uintptr_t addr, const uint64_t* frames, uint32_t n, int prot);
 /* new protection (UVM_READ, UVM_WRITE or none) for n such pages: 0, -1 */
 int       uvm_protect_frames(uspace_t* us, uintptr_t addr, uint32_t n, int prot);
 int       uvm_prot_at(uspace_t* us, uintptr_t addr);      /* the protection there (UVM_*), -1: not mapped */

@@ -42,7 +42,15 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `autoreconf -i`, `autoconf`, `automake`, `aclocal`, `libtoolize` | Make the `configure` of sources that come from a repository: GNU Autoconf 2.72, Automake 1.17, Libtool 2.5 (64-bit, `apt install libtool`: the other two and `perl` come with it) |
 | `pkg-config --cflags --libs <library>` | The options to compile and link with a library: pkgconf 2.3 (64-bit, `apt install pkgconf`) |
 | `mcopy`, `mdir`, `mformat`..., `xorriso` | FAT disk images without mounting them (GNU mtools); ISO 9660 images, made and changed (GNU xorriso). 64-bit: `apt install mtools`, `apt install xorriso` |
-| `getconf <name>` | A limit or setting of the system, as `getconf PAGESIZE` (64-bit, with `libc-dev`) |
+| `getconf <name>` | A limit or setting of the system, as `getconf PAGESIZE`; `getconf -a` lists them (64-bit) |
+| `c99`, `c17`, `c89` | GCC by its names in POSIX, held to that edition of C (64-bit, `apt install gcc`) |
+| `ed <file>` | The line editor, for scripts too (64-bit) |
+| `pax`, `cpio` | POSIX's archiver: `pax -wf <archive> <files...>` makes one, `pax -rf <archive>` takes it apart, `pax -rw <files...> <folder>` copies; `cpio` for its older archives (64-bit) |
+| `iconv -f <from> -t <to> <file>` | A text from one character set to another; `iconv -l` lists them (64-bit) |
+| `uuencode`, `uudecode` | A file as text, and back (`-m`: Base64; 64-bit) |
+| `locale`, `gencat` | The language settings in use; make a message catalogue for `catgets` (64-bit) |
+| `ipcs`, `ipcrm`, `ipcmk` | System V's message queues, semaphores and shared memory: list, remove, make (64-bit) |
+| `mesg [y\|n]` | May others write to this terminal (64-bit) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |
 | `go`, `gofmt` | The Go language 1.27 (64-bit, `apt install go`, downloaded): `go run hello.go`, `go build`, `go test` |

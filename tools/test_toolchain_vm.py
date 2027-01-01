@@ -220,6 +220,8 @@ t make make -j4
 ./prog; is make-run $? 10
 is libm "$(echo 'int main(){return 0;}' > z.c; gcc z.c -lm -lpthread -ldl -lrt -o z && ./z; echo $?)" 0
 is getconf "$(getconf PAGE_SIZE)" 4096
+printf '#include <stdio.h>\nint main(void) { printf("%%ld", (long)__STDC_VERSION__); return 0; }\n' > cv.c
+is c99 "$(c99 -O 1 cv.c -o cv && ./cv)+$(c17 cv.c -o cv && ./cv)" 199901+201710
 mkdir -p mp; cd mp
 printf "project('p', 'c', 'cpp', default_options: ['cpp_std=c++20'])\nl = static_library('l', 'l.c')\nexecutable('p', 'p.cpp', link_with: l, dependencies: dependency('threads'))\n" > meson.build
 echo 'int l(void) { return 5; }' > l.c

@@ -15,9 +15,11 @@
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 
 extern "C" const banana_api_t *__banana;
@@ -33,6 +35,7 @@ void put_ts(struct timespec *ts, long long t) {
 	ts->tv_nsec = t >> 32;
 }
 constexpr long long ustat_ns = 0x4E616E6F54696D65;       // (kernel/app.c)
+constexpr unsigned long long ustat_born = 0x426F726E54696D65;    // (in dev: when it was made, above its 32 bits)
 
 // a path's kind, for the errno of a call that said only -1
 int why_not(const char *path) {
@@ -82,17 +85,14 @@ mode_t __banana_umask();        // (files.cpp)
 
 namespace banana {
 
-bool cpu_times(CpuTimes *t) {
-	static CpuTimes last;                    // (for want of a descriptor: not another clock's time)
-	static bool known;
+// /proc/PID/cputime: "process N\nchildren N\nthread N\n"; 0, 1 (it could not be opened) or 2
+static int read_times(const char *path, CpuTimes *t) {
 	unsigned long long *f[3] = {&t->own, &t->kids, &t->thread};
 	*t = {};
-	int fd = __banana->open("/proc/self/cputime", BANANA_O_READ);
-	if (fd < 0) {
-		*t = last;
-		return known;
-	}
-	char b[128];                             // "process N\nchildren N\nthread N\n"
+	int fd = __banana->open(path, BANANA_O_READ);
+	if (fd < 0)
+		return 1;
+	char b[128];
 	long n = __banana->read(fd, b, sizeof(b));
 	__banana->close(fd);
 	int k = 0;
@@ -106,7 +106,31 @@ bool cpu_times(CpuTimes *t) {
 			k++;
 		}
 	}
-	if (k != 3)
+	return k == 3 ? 0 : 2;
+}
+
+// another process's (clock_getcpuclockid)
+static bool cpu_times_of(int pid, CpuTimes *t) {
+	char path[40];
+	snprintf(path, sizeof(path), "/proc/%d/cputime", pid);
+	return read_times(path, t) == 0;
+}
+
+bool cpu_times(CpuTimes *t) {
+	static CpuTimes last;                    // (for want of a descriptor: not another clock's time)
+	static bool known;
+	banana_ipc_t q = {};
+	if (ipc(BANANA_IPC_CPUTIME, &q) == 0) {
+		*t = {(unsigned long long)q.a[0], (unsigned long long)q.a[1], (unsigned long long)q.a[2]};
+		return true;
+	}
+	// (a system from before that, or a process that may not make the call)
+	int r = read_times("/proc/self/cputime", t);
+	if (r == 1) {
+		*t = last;
+		return known;
+	}
+	if (r)
 		return false;
 	last = *t;
 	return known = true;
@@ -164,7 +188,7 @@ int Sysdeps<Isatty>::operator()(int fd) {
 int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *ret) {
 	if (banana::is_ufd(fd))
 		return __banana_ufd_write(fd, buf, size, ret);
-	long r = __banana->write(fd, buf, size);
+	long r = BCAN(write)(fd, buf, size);
 	if (r < 0) {
 		banana::ran_dry(fd, POLLOUT, 0, 0, err_of(r) == EAGAIN);
 		return err_of(r);
@@ -177,7 +201,7 @@ int Sysdeps<Write>::operator()(int fd, const void *buf, size_t size, ssize_t *re
 int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
 	if (banana::is_ufd(fd))
 		return __banana_ufd_read(fd, buf, size, ret);
-	long r = __banana->read(fd, buf, size);
+	long r = BCAN(read)(fd, buf, size);
 	if (r < 0) {
 		banana::ran_dry(fd, POLLIN, 0, 0, err_of(r) == EAGAIN);
 		return err_of(r);
@@ -220,7 +244,7 @@ int Sysdeps<Open>::operator()(const char *name, int flags, mode_t mode, int *fd)
 		if (S_ISLNK(us.mode))
 			return flags & O_DIRECTORY ? ENOTDIR : ELOOP;
 	}
-	int r = __banana->open(path, f);
+	int r = BCAN(open)(path, f);
 	if (r < -1)
 		return -r;
 	if (r < 0)
@@ -378,11 +402,16 @@ int dev_stat(const char *path, struct stat *st) {
 }
 } // namespace
 
-int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *out) {
+namespace {
+// *born: when it was made, 0 not known
+int stat_of(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *out, uint32_t *born) {
 	if (!BANANA_HAS(__banana, fs_ustat))
 		return ENOSYS;
 	banana_ustat_t st;
-	st.atime = ustat_ns;
+	st.atime = st.ctime = ustat_ns;
+	st.dev = born ? ustat_born : 0;
+	if (born)
+		*born = 0;
 	int r;
 	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && (!path || !path[0]) && (flags & AT_EMPTY_PATH))) {
 		if (banana::is_ufd(fd))
@@ -404,7 +433,9 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	if (r < 0)
 		return -r;
 	memset(out, 0, sizeof(*out));
-	out->st_dev = st.dev;
+	if (born)
+		*born = (uint32_t)(st.dev >> 32);
+	out->st_dev = st.dev & 0xFFFFFFFF;
 	out->st_ino = st.ino;
 	out->st_nlink = st.nlink;
 	out->st_mode = st.mode;
@@ -416,6 +447,41 @@ int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int f
 	put_ts(&out->st_atim, st.atime);
 	put_ts(&out->st_mtim, st.mtime);
 	put_ts(&out->st_ctim, st.ctime);
+	return 0;
+}
+} // namespace
+
+int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *out) {
+	return stat_of(fsfdt, fd, path, flags, out, nullptr);
+}
+
+int Sysdeps<Statx>::operator()(int dirfd, const char *path, int flags, unsigned int, struct statx *out) {
+	struct stat st;
+	uint32_t born;
+	if (int e = stat_of(fsfd_target::fd_path, dirfd, path, flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH), &st, &born))
+		return e;
+	auto when = [](struct statx_timestamp *t, const struct timespec &ts) {
+		t->tv_sec = ts.tv_sec;
+		t->tv_nsec = (uint32_t)ts.tv_nsec;
+	};
+	memset(out, 0, sizeof(*out));
+	out->stx_mask = STATX_BASIC_STATS | (born ? STATX_BTIME : 0);
+	out->stx_blksize = (uint32_t)st.st_blksize;
+	out->stx_nlink = (uint32_t)st.st_nlink;
+	out->stx_uid = st.st_uid;
+	out->stx_gid = st.st_gid;
+	out->stx_mode = (uint16_t)st.st_mode;
+	out->stx_ino = st.st_ino;
+	out->stx_size = (uint64_t)st.st_size;
+	out->stx_blocks = (uint64_t)st.st_blocks;
+	when(&out->stx_atime, st.st_atim);
+	when(&out->stx_mtime, st.st_mtim);
+	when(&out->stx_ctime, st.st_ctim);
+	out->stx_btime.tv_sec = born;
+	out->stx_rdev_major = major(st.st_rdev);
+	out->stx_rdev_minor = minor(st.st_rdev);
+	out->stx_dev_major = major(st.st_dev);
+	out->stx_dev_minor = minor(st.st_dev);
 	return 0;
 }
 
@@ -465,6 +531,8 @@ int Sysdeps<VmRemap>::operator()(void *pointer, size_t size, size_t new_size, vo
 }
 
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
+	if (locks_new && lock_over(size))     // (after mlockall(MCL_FUTURE))
+		return EAGAIN;
 	int bf = (flags & MAP_FIXED) ? BANANA_MAP_FIXED : 0;
 	if (!(flags & MAP_ANONYMOUS)) {
 		if (fd < 0)
@@ -493,6 +561,9 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 			if (r != -19)
 				return r < 0 && r > -4096 ? (int)-r : ENOMEM;
 		}
+		struct stat st;
+		if (!stat_of(fsfd_target::fd, fd, nullptr, 0, &st, nullptr) && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) || S_ISDIR(st.st_mode)))
+			return ENODEV;
 		// any other file is read in (as the SDK's library does, sdk/lib/mman.c):
 		// writable until then, zeros past its end
 		int want = prot_of(prot), first = want | BANANA_PROT_READ | BANANA_PROT_WRITE;
@@ -576,7 +647,7 @@ int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct time
 	if (!time) {
 		if (__atomic_load_n(pointer, __ATOMIC_SEQ_CST) != expected)
 			return EAGAIN;
-		__banana->wait(pointer, expected, -1);
+		BCAN(wait)(pointer, expected, -1);
 		return 0;
 	}
 	long long end = (long long)uptime_ns() + (long long)time->tv_sec * 1000000000ll + time->tv_nsec;
@@ -588,7 +659,7 @@ int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct time
 		int ms = t > 0x7fffffff ? 0x7fffffff : (int)t;
 		if (__atomic_load_n(pointer, __ATOMIC_SEQ_CST) != expected)
 			return EAGAIN;
-		if (__banana->wait(pointer, expected, ms) != 1)
+		if (BCAN(wait)(pointer, expected, ms) != 1)
 			return 0;
 	}
 }
@@ -599,6 +670,16 @@ int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
+	if (clock < 0) {                         // another process's processor time, by Linux's number for it
+		banana::CpuTimes t;
+		if ((clock & 7) != 2 || !banana::cpu_times_of(~(clock >> 3), &t))
+			return EINVAL;
+		*secs = t.own / 1000000;
+		*nanos = t.own % 1000000 * 1000;
+		return 0;
+	}
+	if (clock > CLOCK_TAI)
+		return EINVAL;
 	if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID) {
 		banana::CpuTimes t;
 		if (banana::cpu_times(&t)) {
@@ -622,8 +703,8 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 			break;
 		long long ms = (left + 999999) / 1000000;
 		unsigned long h = __banana_sig_handled;
-		__banana->sleep_ms(ms > 0x7fffffff ? 0x7fffffffu : (unsigned int)ms);
-		if (__banana_sig_handled != h) {     // a signal handler ran: EINTR, what is left
+		BCAN(sleep_ms)(ms > 0x7fffffff ? 0x7fffffffu : (unsigned int)ms);
+		if (__banana_sig_handled != h || __banana_cancelled()) {     // a signal handler ran: EINTR, what is left
 			left = end - (long long)uptime_ns();
 			if (left <= 0)
 				break;

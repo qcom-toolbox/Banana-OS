@@ -22,6 +22,8 @@ endif
 
 libc_sources += files(
 	'generic/abi_table.c',
+	'generic/abi_cancel.c',
+	'generic/cancel.cpp',
 	'generic/abi_font.c',
 	'generic/entry.cpp',
 	'generic/sysdeps.cpp',
@@ -34,12 +36,17 @@ libc_sources += files(
 	'generic/resolve.cpp',
 	'generic/ufd.cpp',
 	# (build.sh: from extra/)
+	'generic/extra_aio.c',
+	'generic/extra_crypt.c',
 	'generic/extra_glibc.c',
 	'generic/extra_iconv.c',
+	'generic/extra_ipc.c',
 	'generic/extra_libintl.c',
 	'generic/extra_linuxcall.c',
+	'generic/extra_ndbm.c',
 	'generic/extra_syscall.c',
 	'generic/extra_uchar16.c',
+	'generic/extra_xsi.c',
 )
 
 if not no_headers

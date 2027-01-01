@@ -332,6 +332,12 @@ its upstream licence file(s) in /apps/<name>/, linked from
       Copyright (c) the Free Software Foundation, Inc. and the authors.
       License: GNU General Public License, version 3 or later (COPYING).
       nano's documentation: GNU Free Documentation License (COPYING.DOC).
+  ed (oed 7.4)      OpenBSD's. Copyright (c) Andrew Moore, Talke Studio;
+                    its regular expressions (c) Henry Spencer, The Regents of
+                    the University of California. License: BSD (COPYING).
+  paxmirabilis 20240817 (pax, cpio), with musl-fts 1.2.7
+                    Copyright (c) mirabilos, Keith Muller, The Regents of the
+                    University of California. License: BSD 3-Clause (COPYING).
   PCRE2 10.45 (in GNU grep)  Copyright (c) University of Cambridge, Zoltan
                     Herczeg. License: BSD (LICENCE.pcre2).
   XZ Utils 5.8.1    Copyright (c) The Tukaani Project and contributors.

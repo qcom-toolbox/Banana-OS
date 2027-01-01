@@ -894,12 +894,12 @@ static void scan_dir(xvol_t* v, uint32_t dnode, int fsdir, int depth) {
         if (n->is_dir) {
             int fd = fs_mount_add_dir(v->mnt, fsdir, name, (uint32_t)ni);
             if (fd < 0) { v->nodes[ni].used = 0; v->skipped++; continue; }
-            fs_set_times(1, fd, mt, ct);
+            fs_set_times(1, fd, mt, mt, ct);
             if (depth < MAX_DEPTH) scan_dir(v, (uint32_t)ni, fd, depth + 1);
         } else {
             int fi = n->size <= FS_MAX_FILE_SIZE ? fs_mount_add_file(v->mnt, fsdir, name, (uint32_t)ni, (uint32_t)n->size) : -1;
             if (fi < 0) { v->nodes[ni].used = 0; v->skipped++; continue; }
-            fs_set_times(0, fi, mt, ct);
+            fs_set_times(0, fi, mt, mt, ct);
         }
     }
     kfree(d);

@@ -4,7 +4,11 @@
 #include <sched.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
 #include <mlibc/threads.hpp>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -12,6 +16,7 @@
 #include <stdarg.h>
 #include <errno.h>
 #include <linux/prctl.h>
+#include <limits.h>
 #include <signal.h>
 #include <sys/time.h>
 #include <time.h>
@@ -64,7 +69,7 @@ int Sysdeps<Execve>::operator()(const char *path, char *const argv[], char *cons
 }
 
 int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret_pid) {
-	int r = __banana->proc_wait(pid, status, flags, ru);
+	int r = BCAN(proc_wait)(pid, status, flags, ru);
 	if (r < 0)
 		return err(r, ECHILD);
 	*ret_pid = r;
@@ -174,6 +179,9 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	case _SC_SEM_VALUE_MAX:
 		*ret = 0x7FFFFFFF;
 		return 0;
+	case _SC_SEM_NSEMS_MAX:                  // (no limit but memory; by name 256: options/posix/generic/semaphore.cpp)
+		*ret = -1;
+		return 0;
 	case _SC_TTY_NAME_MAX:
 		*ret = 32;
 		return 0;
@@ -191,26 +199,36 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 	case _SC_MONOTONIC_CLOCK:
 		*ret = _POSIX_VERSION;
 		return 0;
-	// names it knows, and has not or sets no limit to: -1, errno left alone
 	case _SC_AIO_LISTIO_MAX:
-	case _SC_AIO_MAX:
+		*ret = 1024;                     // (extra/aio.c)
+		return 0;
 	case _SC_AIO_PRIO_DELTA_MAX:
-	case _SC_ATEXIT_MAX:
-	case _SC_MESSAGE_PASSING:
-	case _SC_MQ_OPEN_MAX:
+		*ret = 20;
+		return 0;
 	case _SC_MQ_PRIO_MAX:
+		*ret = MQ_PRIO_MAX;
+		return 0;
+	case _SC_MESSAGE_PASSING:
+	case _SC_XOPEN_SHM:
+		*ret = !BANANA_HAS(__banana, ipc) ? -1 : num == _SC_XOPEN_SHM ? 1 : _POSIX_VERSION;
+		return 0;
+	case _SC_SIGQUEUE_MAX:                   // (kernel/sigq.h)
+	case _SC_TIMER_MAX:
+		*ret = BANANA_HAS(__banana, ipc) ? 256 : -1;
+		return 0;
+	// names it knows, and has not or sets no limit to: -1, errno left alone
+	case _SC_AIO_MAX:
+	case _SC_ATEXIT_MAX:
+	case _SC_MQ_OPEN_MAX:
 	case _SC_PRIORITIZED_IO:
 	case _SC_PRIORITY_SCHEDULING:
 	case _SC_RAW_SOCKETS:
-	case _SC_SEM_NSEMS_MAX:
-	case _SC_SIGQUEUE_MAX:
 	case _SC_SPORADIC_SERVER:
 	case _SC_STREAMS:
 	case _SC_THREAD_PRIORITY_SCHEDULING:
 	case _SC_THREAD_PRIO_INHERIT:
 	case _SC_THREAD_PRIO_PROTECT:
 	case _SC_THREAD_SPORADIC_SERVER:
-	case _SC_TIMER_MAX:
 	case _SC_TRACE:
 	case _SC_TRACE_EVENT_FILTER:
 	case _SC_TRACE_INHERIT:
@@ -320,6 +338,74 @@ int Sysdeps<Prctl>::operator()(int option, va_list va, int *out) {
 	}
 }
 
+// scheduling: everything is SCHED_OTHER here - shares by nice values - or
+// BATCH or IDLE, which are taken for the same. The real-time policies are an
+// option of POSIX this system does not have (sysconf says so): they have their
+// priorities, as programs ask for them without using them, and setting one is
+// refused as Linux refuses everybody but root
+static int sched_exists(pid_t pid) {
+	if (pid < 0)
+		return EINVAL;
+	int v[4];
+	return !pid || pid == __banana->app_id() || __banana->proc_ids(pid, v) >= 0 ? 0 : ESRCH;
+}
+// (to be changed: this user's, or root's to change)
+static int sched_mine(pid_t pid) {
+	int e = sched_exists(pid);
+	if (e || !pid || pid == __banana->app_id() || !cred(1))
+		return e;
+	// (whose it is: by the effective user alone, unlike a signal)
+	char p[24];
+	snprintf(p, sizeof(p), "/proc/%d", pid);
+	banana_ustat_t st;
+	return __banana->fs_ustat(p, 0, &st) < 0 ? ESRCH : st.uid == cred(1) ? 0 : EPERM;
+}
+static int sched_ok(int policy, const struct sched_param *param) {
+	policy &= ~SCHED_RESET_ON_FORK;
+	if (!param)
+		return EINVAL;
+	if (policy == SCHED_FIFO || policy == SCHED_RR)
+		return param->sched_priority < 1 || param->sched_priority > 99 ? EINVAL : EPERM;
+	if (policy != SCHED_OTHER && policy != SCHED_BATCH && policy != SCHED_IDLE)
+		return EINVAL;
+	return param->sched_priority ? EINVAL : 0;
+}
+static int sched_limit(int policy, int rt, int *out) {
+	if (policy == SCHED_FIFO || policy == SCHED_RR)
+		*out = rt;
+	else if (policy == SCHED_OTHER || policy == SCHED_BATCH || policy == SCHED_IDLE)
+		*out = 0;
+	else
+		return EINVAL;
+	return 0;
+}
+int Sysdeps<GetMaxPriority>::operator()(int policy, int *out) { return sched_limit(policy, 99, out); }
+int Sysdeps<GetMinPriority>::operator()(int policy, int *out) { return sched_limit(policy, 1, out); }
+int Sysdeps<SetScheduler>::operator()(pid_t pid, int policy, const struct sched_param *param) {
+	int e = sched_mine(pid);
+	return e ? e : sched_ok(policy, param);
+}
+int Sysdeps<GetScheduler>::operator()(pid_t pid, int *policy) {
+	*policy = SCHED_OTHER;
+	return sched_exists(pid);
+}
+int Sysdeps<SetParam>::operator()(pid_t pid, const struct sched_param *param) {
+	int e = sched_mine(pid);
+	return e ? e : sched_ok(SCHED_OTHER, param);
+}
+int Sysdeps<GetParam>::operator()(pid_t pid, struct sched_param *param) {
+	if (!param)
+		return EINVAL;
+	param->sched_priority = 0;
+	return sched_exists(pid);
+}
+int Sysdeps<SetSchedparam>::operator()(void *, int policy, const struct sched_param *param) { return sched_ok(policy, param); }
+int Sysdeps<GetSchedparam>::operator()(void *, int *policy, struct sched_param *param) {
+	*policy = SCHED_OTHER;
+	param->sched_priority = 0;
+	return 0;
+}
+
 // timers (alarm, setitimer, timer_create - Linux's real-time timer): the
 // process's one alarm of the system (proc_alarm), as the SDK's library has it
 static long long tv_us(const struct timeval &t) { return (long long)t.tv_sec * 1000000 + t.tv_usec; }
@@ -329,9 +415,40 @@ static void us_ts(long long us, struct timespec *t) { t->tv_sec = (time_t)(us / 
 static int timer_sig = SIGALRM;
 static bool timer_made;
 
+// ITIMER_VIRTUAL and ITIMER_PROF: timers of the system's own on the processor
+// time of the process (which it does not split into its own and the system's)
+static int cpu_itimer(int which, const struct itimerval *val, struct itimerval *old) {
+	static int ids[2], whose;
+	int k = which == ITIMER_PROF, pid = __banana->app_id();
+	if (whose != pid) {                      // (a child of fork has none)
+		whose = pid;
+		ids[0] = ids[1] = 0;
+	}
+	if (!ids[k]) {
+		banana_ipc_t q = {{2, 1, k ? SIGPROF : SIGVTALRM, 0, -1}, nullptr, 0};
+		long r = banana::ipc(BANANA_IPC_TIMER_NEW, &q);
+		if (r < 0)
+			return r == -ENOSYS && !val ? 0 : (int)-r;
+		ids[k] = (int)r;
+	}
+	banana_ipc_t q = {{ids[k], 0, val ? tv_us(val->it_value) * 1000 : 0, val ? tv_us(val->it_interval) * 1000 : 0}, nullptr, 0};
+	long r = banana::ipc(val ? BANANA_IPC_TIMER_SET : BANANA_IPC_TIMER_GET, &q);
+	if (r < 0)
+		return (int)-r;
+	if (old) {
+		us_tv((q.a[2] + 999) / 1000, &old->it_value);
+		us_tv(q.a[3] / 1000, &old->it_interval);
+	}
+	return 0;
+}
+
 int Sysdeps<GetItimer>::operator()(int which, struct itimerval *cur) {
 	memset(cur, 0, sizeof(*cur));
-	if (which != ITIMER_REAL || !BANANA_HAS(__banana, proc_alarm))
+	if (which == ITIMER_VIRTUAL || which == ITIMER_PROF)
+		return cpu_itimer(which, nullptr, cur);
+	if (which != ITIMER_REAL)
+		return EINVAL;
+	if (!BANANA_HAS(__banana, proc_alarm))
 		return 0;
 	long long old[2] = {0, 0};
 	__banana->proc_alarm(SIGALRM, -1, 0, old);
@@ -343,7 +460,11 @@ int Sysdeps<GetItimer>::operator()(int which, struct itimerval *cur) {
 int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *val, struct itimerval *old) {
 	if (old)
 		memset(old, 0, sizeof(*old));
-	if (which != ITIMER_REAL || !BANANA_HAS(__banana, proc_alarm))
+	if (which == ITIMER_VIRTUAL || which == ITIMER_PROF)
+		return cpu_itimer(which, val, old);
+	if (which != ITIMER_REAL)
+		return EINVAL;
+	if (!BANANA_HAS(__banana, proc_alarm))
 		return val && (val->it_value.tv_sec || val->it_value.tv_usec) ? ENOSYS : 0;
 	long long o[2] = {0, 0};
 	int r = __banana->proc_alarm(SIGALRM, val ? tv_us(val->it_value) : 0, val ? tv_us(val->it_interval) : 0, o);
@@ -356,7 +477,8 @@ int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *val, struc
 	return 0;
 }
 
-int Sysdeps<TimerCreate>::operator()(clockid_t, struct sigevent *__restrict ev, timer_t *__restrict id) {
+// a system from before `ipc` has one timer, the alarm's
+static int one_create(clockid_t, struct sigevent *__restrict ev, timer_t *__restrict id) {
 	if (!BANANA_HAS(__banana, proc_alarm) || timer_made)
 		return EAGAIN;
 	if (ev && ev->sigev_notify == SIGEV_THREAD)
@@ -367,7 +489,7 @@ int Sysdeps<TimerCreate>::operator()(clockid_t, struct sigevent *__restrict ev, 
 	return 0;
 }
 
-int Sysdeps<TimerSettime>::operator()(timer_t, int flags, const struct itimerspec *__restrict val,
+static int one_settime(timer_t, int flags, const struct itimerspec *__restrict val,
 		struct itimerspec *__restrict old) {
 	if (!timer_made || !val)
 		return EINVAL;
@@ -390,7 +512,7 @@ int Sysdeps<TimerSettime>::operator()(timer_t, int flags, const struct itimerspe
 	return 0;
 }
 
-int Sysdeps<TimerGettime>::operator()(timer_t, struct itimerspec *cur) {
+static int one_gettime(timer_t, struct itimerspec *cur) {
 	struct itimerval v;
 	sysdep<GetItimer>(ITIMER_REAL, &v);
 	us_ts(tv_us(v.it_value), &cur->it_value);
@@ -398,16 +520,141 @@ int Sysdeps<TimerGettime>::operator()(timer_t, struct itimerspec *cur) {
 	return 0;
 }
 
-int Sysdeps<TimerDelete>::operator()(timer_t) {
+static int one_delete(timer_t) {
 	if (timer_made && BANANA_HAS(__banana, proc_alarm))
 		__banana->proc_alarm(SIGALRM, 0, 0, nullptr);
 	timer_made = false;
 	return 0;
 }
 
-int Sysdeps<TimerGetoverrun>::operator()(timer_t, int *out) {
-	*out = 0;
+// SIGEV_THREAD: a thread that waits for the timer, and calls the function
+struct TimerThread {
+	int id;
+	void (*fn)(union sigval);
+	union sigval value;
+	sigset_t mask;
+};
+
+static void *timer_main(void *arg) {
+	TimerThread t = *static_cast<TimerThread *>(arg);
+	getAllocator().free(arg);
+	bool first = true;
+	for (;;) {
+		banana_ipc_t q = {{t.id}, nullptr, 0};
+		long n = banana::ipc(BANANA_IPC_TIMER_WAIT, &q);
+		if (n == -EINTR)
+			continue;
+		if (n <= 0)                      // (deleted)
+			return nullptr;
+		if (first)
+			pthread_sigmask(SIG_SETMASK, &t.mask, nullptr);
+		first = false;
+		t.fn(t.value);
+	}
+}
+
+int Sysdeps<TimerCreate>::operator()(clockid_t clock, struct sigevent *__restrict ev, timer_t *__restrict id) {
+	int c = clock == CLOCK_REALTIME ? 0 : clock == CLOCK_MONOTONIC || clock == CLOCK_BOOTTIME ? 1
+	      : clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID ? 2 : -1;
+	if (c < 0)
+		return EINVAL;
+	int how = !ev || ev->sigev_notify == SIGEV_SIGNAL || ev->sigev_notify == SIGEV_THREAD_ID ? 1
+	        : ev->sigev_notify == SIGEV_NONE ? 2 : ev->sigev_notify == SIGEV_THREAD ? 3 : 0;
+	if (!how || (ev && how == 1 && (ev->sigev_signo < 1 || ev->sigev_signo > 64)))
+		return EINVAL;
+	int thread = -1;
+	if (ev && ev->sigev_notify == SIGEV_THREAD_ID) {
+		pid_t main = __banana->app_id();
+		thread = ev->sigev_notify_thread_id == main ? 0 : ev->sigev_notify_thread_id & 511;
+	}
+	banana_ipc_t q = {{c, ev ? how : 0x101, ev ? ev->sigev_signo : SIGALRM,
+			ev ? (long long)reinterpret_cast<uintptr_t>(ev->sigev_value.sival_ptr) : 0, thread}, nullptr, 0};
+	long r = banana::ipc(BANANA_IPC_TIMER_NEW, &q);
+	if (r == -ENOSYS)
+		return one_create(clock, ev, id);
+	if (r < 0)
+		return (int)-r;
+	if (how == 3) {
+		auto t = static_cast<TimerThread *>(getAllocator().allocate(sizeof(TimerThread)));
+		int e = ENOMEM;
+		if (t) {
+			sigset_t all;
+			sigfillset(&all);
+			t->id = (int)r;
+			t->fn = ev->sigev_notify_function;
+			t->value = ev->sigev_value;
+			pthread_sigmask(SIG_SETMASK, &all, &t->mask);
+			sigset_t was = t->mask;
+			pthread_t th;
+			e = pthread_create(&th, ev->sigev_notify_attributes, timer_main, t);
+			pthread_sigmask(SIG_SETMASK, &was, nullptr);
+			int state = PTHREAD_CREATE_JOINABLE;
+			if (!e && ev->sigev_notify_attributes)
+				pthread_attr_getdetachstate(ev->sigev_notify_attributes, &state);
+			if (!e && state == PTHREAD_CREATE_JOINABLE)
+				pthread_detach(th);
+			if (e)
+				getAllocator().free(t);
+		}
+		if (e) {
+			q = {{r}, nullptr, 0};
+			banana::ipc(BANANA_IPC_TIMER_DEL, &q);
+			return EAGAIN;
+		}
+	}
+	*id = (timer_t)(uintptr_t)r;
 	return 0;
+}
+
+static bool good_ts(const struct timespec &t) { return t.tv_sec >= 0 && t.tv_nsec >= 0 && t.tv_nsec < 1000000000; }
+static long long ts_ns(const struct timespec &t) {
+	return t.tv_sec > INT64_MAX / 1000000000 - 1 ? INT64_MAX : t.tv_sec * 1000000000ll + t.tv_nsec;
+}
+static void ns_its(const banana_ipc_t &q, struct itimerspec *o) {
+	o->it_value.tv_sec = q.a[2] / 1000000000;
+	o->it_value.tv_nsec = q.a[2] % 1000000000;
+	o->it_interval.tv_sec = q.a[3] / 1000000000;
+	o->it_interval.tv_nsec = q.a[3] % 1000000000;
+}
+static long long id_of(timer_t t) { return (long long)(uintptr_t)t; }
+
+int Sysdeps<TimerSettime>::operator()(timer_t t, int flags, const struct itimerspec *__restrict val,
+		struct itimerspec *__restrict old) {
+	if (!val || !good_ts(val->it_value) || !good_ts(val->it_interval))
+		return EINVAL;
+	banana_ipc_t q = {{id_of(t), (flags & TIMER_ABSTIME) != 0, ts_ns(val->it_value), ts_ns(val->it_interval)}, nullptr, 0};
+	long r = banana::ipc(BANANA_IPC_TIMER_SET, &q);
+	if (r == -ENOSYS)
+		return one_settime(t, flags, val, old);
+	if (r < 0)
+		return (int)-r;
+	if (old)
+		ns_its(q, old);
+	return 0;
+}
+
+int Sysdeps<TimerGettime>::operator()(timer_t t, struct itimerspec *cur) {
+	banana_ipc_t q = {{id_of(t)}, nullptr, 0};
+	long r = banana::ipc(BANANA_IPC_TIMER_GET, &q);
+	if (r == -ENOSYS)
+		return one_gettime(t, cur);
+	if (r < 0)
+		return (int)-r;
+	ns_its(q, cur);
+	return 0;
+}
+
+int Sysdeps<TimerDelete>::operator()(timer_t t) {
+	banana_ipc_t q = {{id_of(t)}, nullptr, 0};
+	long r = banana::ipc(BANANA_IPC_TIMER_DEL, &q);
+	return r == -ENOSYS ? one_delete(t) : r < 0 ? (int)-r : 0;
+}
+
+int Sysdeps<TimerGetoverrun>::operator()(timer_t t, int *out) {
+	banana_ipc_t q = {{id_of(t)}, nullptr, 0};
+	long r = banana::ipc(BANANA_IPC_TIMER_OVER, &q);
+	*out = r > 0 ? (int)r : 0;
+	return r < 0 && r != -ENOSYS ? (int)-r : 0;
 }
 
 // resource limits (docs/ABI.md): the kernel's, proc_cred's operation 8. A system
@@ -449,6 +696,12 @@ int Sysdeps<GetRlimit>::operator()(int res, struct rlimit *r) {
 
 int Sysdeps<SetRlimit>::operator()(int res, const struct rlimit *r) {
 	return limit_of(0, res, r, nullptr);
+}
+
+// whether so much may not be locked in memory: RLIMIT_MEMLOCK, root has none
+bool lock_over(size_t size) {
+	struct rlimit r;
+	return limit_of(0, RLIMIT_MEMLOCK, nullptr, &r) == 0 && size > r.rlim_cur && geteuid() != 0;
 }
 
 int Sysdeps<Prlimit>::operator()(int pid, int res, const struct rlimit *now, struct rlimit *was) {

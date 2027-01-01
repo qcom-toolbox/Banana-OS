@@ -11,8 +11,9 @@
  * tables, so each sees at once what another writes there. What was written
  * reaches the file itself when somebody reads it (read, a program's start),
  * at msync / fsync / sync, and when the last mapping goes; what is written
- * to the file (write, ftruncate) shows in the mappings at once. The boot
- * core's, like the file tree.
+ * to the file (write, ftruncate) shows in the mappings at once. Past the
+ * file's last page there is nothing: SIGBUS (kshm_past). The boot core's,
+ * like the file tree.
  */
 
 /* len bytes of file idx (fs/fs.c) from off into us, at `at` (0: anywhere):

@@ -12,6 +12,8 @@
 #include <mlibc/kept-blocks.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
+#include <mlibc/threads.hpp>
+#include <signal.h>
 #include <stdint.h>
 #include <sys/auxv.h>
 #include <stdio.h>
@@ -32,10 +34,20 @@ struct StartWords {
 	void *tcb;
 	void *arg;
 	void *base;
+	unsigned long long mask;
 };
 
+// A new thread has no Tcb for a moment, and a signal's handler needs one: the
+// thread is started with every signal held back (it begins with the mask of
+// the one that starts it) and lets them in when it is ready. The mask before
+unsigned long long hold_signals() {
+	unsigned long long all = ~0ull, old = 0;
+	__banana->sig_mask(SIG_BLOCK, &all, &old);
+	return old;
+}
+
 int thread_main(void *p) {
-	auto w = static_cast<StartWords *>(p);
+	auto w = static_cast<StartWords *>(p);  // (a copy: Clone)
 	auto fn = reinterpret_cast<void *(*)(void *)>(w->entry);
 	auto tcb = static_cast<Tcb *>(w->tcb);
 	void *arg = w->arg;
@@ -45,6 +57,9 @@ int thread_main(void *p) {
 	// its id is filled in by the thread that made it (after Clone returns)
 	while (__atomic_load_n(&tcb->tid, __ATOMIC_RELAXED) == 0)
 		mlibc::sysdep<FutexWait>(&tcb->tid, 0, nullptr);
+	unsigned long long mask = w->mask;
+	getAllocator().free(w);                  // (its lock asks for the thread's id)
+	__banana->sig_mask(SIG_SETMASK, &mask, nullptr);
 	__atomic_fetch_or(&tcb->cancelBits, tcbCancelEnableBit, __ATOMIC_RELAXED);
 	tcb->invokeThreadFunc(reinterpret_cast<void *>(fn), arg);
 	mlibc::thread_exit(tcb->returnValue);
@@ -57,6 +72,7 @@ struct RawStart {
 	int (*fn)(void *);
 	void *arg;
 	Tcb *tcb;
+	unsigned long long mask;
 };
 
 int raw_main(void *p) {
@@ -65,8 +81,10 @@ int raw_main(void *p) {
 	if (mlibc::sysdep<TcbSet>(r.tcb))
 		__ensure(!"mlibc: the new thread's thread pointer was not set");
 	getAllocator().free(p);                  // (its lock asks for the thread's id)
+	__banana->sig_mask(SIG_SETMASK, &r.mask, nullptr);
 	int ret = r.fn(r.arg);
 	mlibc::run_thread_local_destructors();
+	mlibc::thread_leaves();
 	mlibc::give_kept_blocks();
 	return ret;
 }
@@ -83,9 +101,15 @@ extern "C" [[gnu::visibility("hidden")]] int __banana_thread_create(int (*fn)(vo
 	r->fn = fn;
 	r->arg = arg;
 	r->tcb = __rtld_allocateTcb();
+	__atomic_fetch_add(&mlibc::threads_there, 1, __ATOMIC_RELAXED);
+	unsigned long long mask = hold_signals();
+	r->mask = mask;
 	int id = __banana_thread_create_raw(raw_main, r);
-	if (id < 0)
+	__banana->sig_mask(SIG_SETMASK, &mask, nullptr);
+	if (id < 0) {
+		__atomic_fetch_sub(&mlibc::threads_there, 1, __ATOMIC_RELAXED);
 		getAllocator().free(r);
+	}
 	return id;
 }
 
@@ -97,8 +121,8 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void
 		*stack_size = default_stack;
 	if (!*stack) {
 		*stack_size = (*stack_size + page - 1) & ~(page - 1);
-		if (*stack_size < 5 * page)     // (the least the system takes, 16 KB, and the words below)
-			*stack_size = 5 * page;
+		if (*stack_size < 4 * page)     // (the least the system takes: PTHREAD_STACK_MIN)
+			*stack_size = 4 * page;
 		*guard_size = (*guard_size + page - 1) & ~(page - 1);
 		auto p = static_cast<char *>(__banana->vm_map(nullptr, *guard_size + *stack_size,
 				BANANA_PROT_READ | BANANA_PROT_WRITE, 0));
@@ -134,13 +158,23 @@ static pid_t tid_of(int id) {
 
 int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 	(void)tcb;
-	auto w = static_cast<StartWords *>(stack);
-	// the thread runs on the rest of the stack, under the words
-	uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
-	uintptr_t size = (reinterpret_cast<uintptr_t>(w) - base) & ~uintptr_t(15);
-	int id = __banana->thread_start(thread_main, w, w->base, size);
-	if (id < 0)
+	// the whole of the stack is the thread's, also where the words are: a stack
+	// the program gives may be as small as the system takes (16 KB)
+	auto at = static_cast<StartWords *>(stack);
+	auto w = static_cast<StartWords *>(getAllocator().allocate(sizeof(StartWords)));
+	if (!w)
 		return EAGAIN;
+	*w = *at;
+	uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
+	uintptr_t size = (reinterpret_cast<uintptr_t>(at + 1) - base) & ~uintptr_t(15);
+	unsigned long long mask = hold_signals();
+	w->mask = mask;
+	int id = __banana->thread_start(thread_main, w, w->base, size);
+	__banana->sig_mask(SIG_SETMASK, &mask, nullptr);
+	if (id < 0) {
+		getAllocator().free(w);
+		return EAGAIN;
+	}
 	*pid_out = tid_of(id);
 	return 0;
 }
@@ -155,7 +189,16 @@ int Sysdeps<ThreadGone>::operator()(pid_t tid, void *stack_base, size_t stack_si
 	return 0;
 }
 
+// (for the system the first thread's end is the program's: it waits for that instead,
+// which comes with exit() in the last of the others - thread_leaves(). Signals are
+// theirs from now on)
 void Sysdeps<ThreadExit>::operator()() {
+	if (!__banana->thread_id()) {
+		static int never;
+		hold_signals();
+		for (;;)
+			__banana->wait(&never, 0, -1);
+	}
 	__banana->thread_exit(0);
 	__builtin_trap();
 }

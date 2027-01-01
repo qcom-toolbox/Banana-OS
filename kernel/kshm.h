@@ -53,6 +53,17 @@ long     kshm_write(kshm_t* s, uint64_t pos, const void* buf, unsigned long n);
 uintptr_t kshm_map(kshm_t* s, uspace_t* us, uint64_t off, uint64_t len, int prot);
 /* the same at `at` (0: anywhere), which must be free (a fork's, MAP_FIXED) */
 uintptr_t kshm_map_at(kshm_t* s, uspace_t* us, uintptr_t at, uint64_t off, uint64_t len, int prot);
+/* the same, but it may go past the end, as mmap has it: a program that touches
+ * what is there gets SIGBUS (kshm_past: addr is such a place), until the file
+ * is longer. ro: may never be written (its descriptor was read-only) */
+uintptr_t kshm_map_past(kshm_t* s, uspace_t* us, uintptr_t at, uint64_t off, uint64_t len, int prot, int ro);
+/* 1: such a place; -1: one that it may not read (write: write) either, once
+ * something is there: SIGSEGV now too; 0: no */
+int      kshm_past(uspace_t* us, uintptr_t addr, int write);
+/* a file's (kshm_track), when it got longer: how many pages the mappings past
+ * its end would show (0: there are none), and those it has now, into them */
+uint32_t kshm_beyond(kshm_t* s);
+void     kshm_reach(kshm_t* s);
 /* the mapping at addr may never be written (its descriptor was read-only) */
 void     kshm_readonly(uspace_t* us, uintptr_t addr);
 /* mprotect of [addr, addr + len) in us, what is a memory file's there: 1, 0

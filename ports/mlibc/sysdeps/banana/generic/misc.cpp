@@ -257,15 +257,38 @@ int Sysdeps<Splice>::operator()(int in, off_t *in_off, int outfd, off_t *out_off
 	return 0;
 }
 
-// (memory is never paged out, and a mapping is written by munmap)
-int Sysdeps<Mlock>::operator()(const void *, size_t) { return 0; }
-int Sysdeps<Munlock>::operator()(const void *, size_t) { return 0; }
-int Sysdeps<Mlockall>::operator()(int) { return 0; }
-int Sysdeps<Munlockall>::operator()() { return 0; }
+static int lock_range(const void *addr, size_t len) {
+	uintptr_t a = (uintptr_t)addr, end = a + len;
+	return end < a || end > 0x800000000000ull ? ENOMEM : 0;      // (not a program's memory)
+}
+int Sysdeps<Mlock>::operator()(const void *addr, size_t len) {
+	if (int e = lock_range(addr, len))
+		return e;
+	return !lock_over(len) ? 0 : lock_over(1) ? EPERM : ENOMEM;
+}
+int Sysdeps<Munlock>::operator()(const void *addr, size_t len) { return lock_range(addr, len); }
+static int all_locked;
+int locks_new;
+int Sysdeps<Mlockall>::operator()(int flags) {
+	if (!flags || (flags & ~(MCL_CURRENT | MCL_FUTURE)))
+		return EINVAL;
+	if (lock_over(1))
+		return EPERM;
+	__atomic_store_n(&all_locked, 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&locks_new, (flags & MCL_FUTURE) != 0, __ATOMIC_RELAXED);
+	return 0;
+}
+int Sysdeps<Munlockall>::operator()() {
+	__atomic_store_n(&all_locked, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&locks_new, 0, __ATOMIC_RELAXED);
+	return 0;
+}
 // what was written to files mapped shared: into them, and onto the disk
 int Sysdeps<Msync>::operator()(void *addr, size_t, int flags) {
 	if ((uintptr_t)addr & 4095 || (flags & ~(MS_ASYNC | MS_SYNC | MS_INVALIDATE)) || (flags & (MS_ASYNC | MS_SYNC)) == (MS_ASYNC | MS_SYNC))
 		return EINVAL;
+	if ((flags & MS_INVALIDATE) && __atomic_load_n(&all_locked, __ATOMIC_RELAXED))
+		return EBUSY;
 	int fd;
 	if (!(flags & MS_SYNC) || sysdep<Open>("/", O_RDONLY | O_DIRECTORY, 0, &fd))
 		return 0;
@@ -321,7 +344,8 @@ int banana_poll_masked(struct pollfd *fds, nfds_t count, int ms, const sigset_t 
 	unsigned long long m;
 	memcpy(&m, mask, sizeof(m));
 	if (BANANA_HAS(__banana, poll_mask) && !(__banana_ufd_any && __banana_ufd_any(fds, count))) {
-		int r = __banana->poll_mask(fds, (int)count, ms, &m);
+		m &= ~(1ull << (SIGCANCEL - 1));
+		int r = BCAN(poll_mask)(fds, (int)count, ms, &m);
 		e = r < 0 ? err(r, EINVAL) : 0;
 		if (!e)
 			*num_events = r;
@@ -407,7 +431,9 @@ int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
 }
 
 int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
-	if (clock < 0 || clock > CLOCK_BOOTTIME)
+	time_t s;
+	long ns;
+	if (clock < 0 ? sysdep<ClockGet>(clock, &s, &ns) != 0 : clock > CLOCK_BOOTTIME)
 		return EINVAL;
 	*secs = 0;
 	*nanos = 1000;          // (the system's counter: well under a microsecond)

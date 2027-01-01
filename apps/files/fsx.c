@@ -53,13 +53,25 @@ int fx_list(const char* dir, fx_entry_t* out, int max) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (join(dir, e->d_name, full, sizeof(full)) < 0) continue;
         struct stat st;
+        time_t made;
+#ifdef STATX_BTIME
+        struct statx sx;
+        if (statx(AT_FDCWD, full, 0, STATX_BASIC_STATS | STATX_BTIME, &sx) != 0 &&
+            statx(AT_FDCWD, full, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &sx) != 0) continue;
+        st.st_mode = sx.stx_mode;
+        st.st_size = (off_t)sx.stx_size;
+        st.st_mtime = (time_t)sx.stx_mtime.tv_sec;
+        made = sx.stx_mask & STATX_BTIME ? (time_t)sx.stx_btime.tv_sec : 0;
+#else
         if (stat(full, &st) != 0 && lstat(full, &st) != 0) continue;
+        made = st.st_ctime;
+#endif
         fx_entry_t* it = &out[n++];
         it->is_dir = S_ISDIR(st.st_mode);
         snprintf(it->name, sizeof(it->name), "%s", e->d_name);
         it->size = it->is_dir ? 0 : (uint32_t)st.st_size;
         it->mtime = local(st.st_mtime);
-        it->ctime = local(st.st_ctime);
+        it->ctime = local(made);
     }
     closedir(d);
     return n;

@@ -14,6 +14,9 @@ served over HTTP to a live system (--iso), downloaded and run there:
     scanf, dates, letters beyond ASCII...), the same as glibc's on this
     machine;
   - test/ufdtest.c: eventfd, timerfd and epoll (with a pipe, a thread, TCP);
+  - test/ipctest.c: message queues, System V's IPC, signals with a value,
+    timers, asynchronous I/O, catalogues, crypt, <ndbm.h> (what needs the `ipc`
+    call is left out on a system that has not got it);
   - test/cxxtest.cpp: C++ (GNU libstdc++) with banana-mlibc-c++;
   - GNU sed, grep, diff and gawk built with banana-mlibc-cc.
   - ports/mlibc/either's library for both C libraries, loaded by a program
@@ -35,7 +38,7 @@ a = ap.parse_args()
 build = root / 'ports/mlibc/build'
 progs = {'hello': build / 'hello.elf', 'mltest': build / 'systest.elf',
          'mlibc-hello.bpk': build / 'mlibc-hello.bpk', 'cxxtest': build / 'cxxtest.elf',
-         'ufdtest': build / 'ufdtest.elf', 'same': build / 'same.elf',
+         'ufdtest': build / 'ufdtest.elf', 'ipctest': build / 'ipctest.elf', 'same': build / 'same.elf',
          # dynamically linked (docs/ABI.md, step 3): its interpreter is /tmp/mx/ld.so
          'hello-dyn': build / 'hello-dyn.elf', 'ld-banana.so': build / 'sysroot/lib/dynamic/ld-banana.so',
          'libc.so': build / 'sysroot/lib/dynamic/libc.so',
@@ -125,6 +128,7 @@ cmds = [
     f'if [ -e /lib/ld-banana.so ]; then {M}/ownmalloc-dyn; else echo ownmalloc: ok; fi ## ownmalloc: ok',
     f'{M}/cxxtest ## mlibc-cxx: 10 passed, 0 failed',
     f'{M}/ufdtest ## passed, 0 failed',
+    f'{M}/ipctest ## passed, 0 failed',
     *(f'TZ=UTC0 {M}/same {s} > {M}/same.out; {{ diff {M}/same.{s} {M}/same.out || grep -q "^old system" {M}/same.out; }} && echo same-""{s} ## same-{s}' for s in SAME),
     f"{M}/eithertest-sdk {M}/libeithertest.so ## either (the SDK's C library): 32 passed, 0 failed",
     f'{M}/eithertest-sdk {M}/fine-glibc.so ## the SDK',

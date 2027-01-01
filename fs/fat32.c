@@ -941,7 +941,7 @@ static void scan_dir(fvol_t* v, uint32_t dnode, int fsdir, int depth) {
             if (!valid_clus(v, n->first)) { n->used = 0; continue; }
             int fd = fs_mount_add_dir(v->mnt, fsdir, name, (uint32_t)ni);
             if (fd < 0) { v->nodes[ni].used = 0; v->skipped++; continue; }
-            fs_set_times(1, fd, fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 16), rd16(e + 14)));
+            fs_set_times(1, fd, fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 16), rd16(e + 14)));
             if (depth < MAX_DEPTH) scan_dir(v, (uint32_t)ni, fd, depth + 1);
         } else {
             int fi = fs_mount_add_file(v->mnt, fsdir, name, (uint32_t)ni, n->size);
@@ -949,7 +949,7 @@ static void scan_dir(fvol_t* v, uint32_t dnode, int fsdir, int depth) {
                 v->nodes[ni].used = 0;
                 v->skipped++;
             } else {
-                fs_set_times(0, fi, fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 16), rd16(e + 14)));
+                fs_set_times(0, fi, fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 24), rd16(e + 22)), fat_time(rd16(e + 16), rd16(e + 14)));
             }
         }
     }

@@ -60,7 +60,7 @@ sed -E -e 's/\b_libc_(fpxreg|xmmreg|fpstate)\b/banana_libc_\1/g' \
 # system's table has (font8x8_basic: public domain)
 mkdir -p "$B/tmp"
 GEN_SYSCALLS_TMP="$B/tmp" python3 "$ROOT/tools/gen_syscalls.py" --check \
-    --table "$SRC/sysdeps/banana/generic/abi_table.c" --header "$B/syscall.h"
+    --table "$SRC/sysdeps/banana/generic/abi_table.c" --cancel "$SRC/sysdeps/banana/generic/abi_cancel.c" --header "$B/syscall.h"
 {
     echo '/* font8x8_basic (Daniel Hepper, public domain), as gui/font8x8.c has it */'
     awk '/^const uint8_t font8x8_basic\[128\]\[8\] = \{/ { on = 1 } on { print } on && /^\};/ { exit }' "$ROOT/gui/font8x8.c" |
@@ -90,9 +90,12 @@ fi
 # (SYS_x for each of Linux's __NR_x: the calls ported code asks for by
 # number; extra/syscall.c, over extra/linuxcall.c, which a language's
 # runtime that makes them itself calls too, Go's), mbrtoc16 / c16rtomb (C11 <uchar.h>, over mlibc's 32-bit ones), and
-# names of glibc that code compiled with its headers calls (extra/glibc.c)
+# names of glibc that code compiled with its headers calls (extra/glibc.c);
+# and what POSIX has and mlibc has not: queues, semaphores and shared memory
+# (extra/ipc.c, over the system's `ipc`), asynchronous I/O (extra/aio.c),
+# message catalogues and other XSI functions (extra/xsi.c), <ndbm.h>, crypt()
 mkdir -p "$SRC/sysdeps/banana/include/sys"
-cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
+cp "$D"/extra/*.h "$SRC/sysdeps/banana/include/"
 {
     echo "/* made by ports/mlibc/build.sh from <asm/unistd_64.h> */"
     echo "#ifndef _SYS_SYSCALL_H"
@@ -108,7 +111,7 @@ cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SRC/sysdeps/banana/include/"
     echo "#endif"
     echo "#endif"
 } > "$SRC/sysdeps/banana/include/sys/syscall.h"
-for x in glibc iconv libintl linuxcall syscall uchar16; do
+for x in aio crypt glibc iconv ipc libintl linuxcall ndbm syscall uchar16 xsi; do
     cp "$D/extra/$x.c" "$SRC/sysdeps/banana/generic/extra_$x.c"
 done
 
@@ -134,7 +137,7 @@ cp "$B/syscall.h" "$SYSROOT/include/banana/syscall.h"
 
 # (extra/: iconv.h, libintl.h and <sys/syscall.h>, installed; mbrtoc16 / c16rtomb
 # declared in <uchar.h>)
-cp "$D/extra/iconv.h" "$D/extra/libintl.h" "$SYSROOT/include/"
+cp "$D"/extra/*.h "$SYSROOT/include/"
 cp "$SRC/sysdeps/banana/include/sys/syscall.h" "$SYSROOT/include/sys/syscall.h"
 # (<syscall.h>, glibc's and musl's name for it too - htop)
 printf '#include <sys/syscall.h>\n' > "$SYSROOT/include/syscall.h"

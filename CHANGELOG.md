@@ -4,6 +4,23 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **More of POSIX, the standard of Unix systems** (64-bit), so that more programs from elsewhere compile and
+  run as they are:
+  - Programs can use message queues, System V's queues, semaphores and shared memory, signals that carry a
+    value, timers, asynchronous reads and writes, message catalogues and small databases (`ndbm`)
+  - A thread can be cancelled while it waits, without leaving a lock behind. Mutexes, barriers, `fork` in a
+    program with threads and time limits answer as the standard says
+  - A file can be mapped past its end: a program that reads there gets a signal, until the file is longer.
+    One mapped without any access could make a program hang
+  - A file's dates: when it was made, when it was last changed, and when its mode or owner was. The last two
+    were one, and *Date created* in Files is the date it was made
+  - New commands: `ed`, `pax` and `cpio`, `iconv`, `gencat`, `locale`, `uuencode`, `uudecode`, `ipcs`, `ipcrm`,
+    `ipcmk`, `mesg`; `getconf` knows every name and comes with the system, and GCC answers to `c99` and `c17`
+- **Signals** (64-bit): one sent to a program with threads could be missed for good while another thread was
+  computing, and the program then waited forever. A handler that uses AVX no longer changes the
+  numbers the program was working on, and a program's processor time never goes back.
+- **One program can no longer use up every shared mapping** and leave the others without: each has a limit,
+  and the system has room for far more.
 - **Clicks and drags begin where you pressed**, on a touchscreen, a tablet, a mouse or in a virtual machine, also while the desktop is busy.
 - **Does it work on this computer?** The boot menu has a new entry, *Test this computer's hardware*
   (or type `hwtest`). In about a minute it tries the processors, the memory, the clock, the drives

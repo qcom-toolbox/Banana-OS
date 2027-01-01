@@ -16,6 +16,8 @@ enum { M_UNSET = 0, M_FNSAVE, M_FXSAVE, M_XSAVE };
 static int      g_mode;
 static uint64_t g_xcr0;                 /* M_XSAVE: what is saved */
 static uint32_t g_size;
+static int g_inuse;                     /* xgetbv says which registers are not as at the start */
+static uint32_t g_mxcsr_mask = 0xFFBF;  /* the bits of MXCSR there are */
 /* the registers a task starts with: x87 and SSE as after fninit / with
  * every SSE exception masked, everything else zero (the xsave header's
  * empty component bitmap makes xrstor reset AVX to zero too) */
@@ -89,6 +91,16 @@ void fpu_cpu_init(void) {
     }
     if (g_mode == M_UNSET) {
         decide(c1, d1);
+        if (g_mode == M_XSAVE) {
+            uint32_t xa, xb, xc, xd;
+            cpuid(0xD, 1, &xa, &xb, &xc, &xd);
+            g_inuse = (xa >> 2) & 1;
+        }
+        if (sse) {
+            static uint8_t img[512] __attribute__((aligned(16)));
+            __asm__ volatile("fxsave (%0)" :: "r"(img) : "memory");
+            if (*(uint32_t*)(img + 28)) g_mxcsr_mask = *(uint32_t*)(img + 28);
+        }
         /* the clean state (fxsave's layout, which xsave's begins with) */
         memset(g_clean, 0, sizeof(g_clean));
         *(uint16_t*)(g_clean + 0) = 0x037F;                 /* FCW: as fninit leaves it */
@@ -136,6 +148,40 @@ void fpu_reset(void) {
     if (g_mode == M_FNSAVE || g_mode == M_UNSET) { __asm__ volatile("fninit"); return; }
     fpu_restore(g_clean);
 }
+
+#ifdef __x86_64__
+#define XSAVE_AVX (512 + 64 + 256)      /* the legacy part, the header, the YMM halves */
+
+uint32_t fpu_wide(void) {
+    if (g_mode != M_XSAVE) return 0;
+    uint64_t in = g_xcr0;
+    if (g_inuse) {                      /* (which are not as at the start: XINUSE) */
+        uint32_t lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(1));
+        in &= lo | ((uint64_t)hi << 32);
+    }
+    return in & XF_AVX512 ? g_size : in & XF_AVX ? XSAVE_AVX : 0;
+}
+
+void fpu_wide_save(uint8_t* area) {
+    memset(area + 512, 0, 64);          /* (xsave leaves most of the header as it is) */
+    fpu_save(area);
+}
+
+void fpu_signal_back(const uint8_t* fx, const uint8_t* wide, uint32_t n) {
+    uint8_t area[FPU_AREA] __attribute__((aligned(64)));
+    memset(area, 0, sizeof(area));
+    uint64_t have = XF_X87 | XF_SSE;
+    if (wide && g_mode == M_XSAVE && n >= XSAVE_AVX && n <= g_size) {
+        memcpy(area + 576, wide + 576, n - 576);
+        have |= *(const uint64_t*)(wide + 512) & g_xcr0 & (n >= g_size ? ~0ull : (uint64_t)XF_AVX);
+    }
+    memcpy(area, fx, 512);
+    *(uint32_t*)(area + 24) &= g_mxcsr_mask;    /* (its reserved bits would fault) */
+    if (g_mode == M_XSAVE) *(uint64_t*)(area + 512) = have;     /* (what it does not name: as at the start) */
+    fpu_restore(area);
+}
+#endif
 
 int fpu_avx(void) { return g_mode == M_XSAVE && (g_xcr0 & XF_AVX); }
 

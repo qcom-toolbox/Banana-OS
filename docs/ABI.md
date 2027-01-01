@@ -203,6 +203,37 @@ system's own programs are linked with it (step 4). As follows:
   (`fork`; root is free), and the main thread's stack (the next program's:
   1 MB, or what `ulimit -s` says up to 64 MB). The others are kept and
   answered, no more.
+- **What programs tell each other, POSIX's way** (`kernel/ipc.c`,
+  `kernel/sigq.c`), all behind one call, `ipc` (188), with an operation's
+  number and a `banana_ipc_t`:
+  - message queues (`mq_open`...), which are descriptors `poll` knows;
+  - System V's queues, semaphores (with `SEM_UNDO`) and shared memory, with
+    their owners and modes; `ipcs` and `ipcrm` read `/proc/sysvipc`;
+  - signals that carry a value and are kept in order (`sigqueue`,
+    `sigwaitinfo`), and who sent each in `siginfo_t`;
+  - POSIX timers: as many as a process wants, on the clock or on its
+    processor time, by signal or by a function in a thread; and what processor
+    time a process, its children and a thread have had.
+
+  A web worker (`web_restricted`) may use none of it. A kernel without the
+  call answers `-ENOSYS`, and `sysconf` then says those options are not
+  there. mlibc's own files bring the rest: `extra/ipc.c`, `extra/aio.c`
+  (asynchronous I/O, in threads), `extra/ndbm.c`, `extra/crypt.c` (SHA-256
+  and SHA-512) and `extra/xsi.c` (catalogues, `getdate`, `fmtmsg`...).
+  Not there, on purpose: the real-time scheduling policies and typed memory,
+  which POSIX leaves optional. `test/ipctest.c` checks all of it, on Linux
+  too; the kernel's halves have host tests (`tools/test_ipc.py`,
+  `tools/test_sigq.py`).
+- **Files mapped, and their dates.** A mapping may go past the end of its file
+  or memory object (`kernel/kshm.c`, `kshm_map_past`): what is there is
+  `SIGBUS` until the file is longer, and then the file. `fs_ustat` gives
+  `ctime` as POSIX has it, the last change of anything of the file, and with
+  two markers in the structure (`kernel/app.c`, `USTAT_NS`, `USTAT_BORN`)
+  nanoseconds and the date it was made, which `statx` answers.
+- **Cancelling a thread** happens in the calls POSIX names and nowhere else
+  (`sysdeps/banana/generic/cancel.cpp`): their stubs are apart from the
+  others, and a request that comes when a thread is in one makes it answer
+  as if cut short. No lock is held then, so none is left behind.
 - **What libc.a had on the side** (iconv, `syscall()`, `mbrtoc16`) is now
   built into mlibc itself, so `libc.so` has it too.
 - **posixtest linked dynamically** passes every section (dlopen of

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "screendev.h"
 #include "kfile.h"
+#include "ipc.h"
 #include "filelock.h"
 #include "../usb/adbdev.h"
 #include "../net/dhcpdev.h"
@@ -272,6 +273,9 @@ void kfile_put(kfile_t* f) {
         break;
     case KF_WEB:
         webdev_close(f->dev);
+        break;
+    case KF_MQ:
+        kmq_put(f->mq);
         break;
 #endif
     case KF_MEM:

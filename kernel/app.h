@@ -119,6 +119,8 @@ int  app_vm_fault(uintptr_t addr, uint32_t err, int from_user, int ints_on);
 /* kernel/idt.c: a hardware interrupt came at ip, from ring 3 or not
  * (time-slices app code) */
 void app_preempt(uintptr_t ip, int from_user, void* regs);
+/* another core said to look (an IPI, app code interrupted): signals sent to it, its end */
+void app_told(uintptr_t ip, void* regs);
 /* kernel/idt.c, a CPU exception in app code (ring 3): 1 if it went to the
  * app's signal handler (the CPU resumes there), 0 if the app must stop */
 int  app_signal_fault(void* regs);

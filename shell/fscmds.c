@@ -200,7 +200,8 @@ static void cmd_stat(int argc, char** argv) {
         terminal_writeln(b);
         when(st.atime, t, sizeof(t)); ksnprintf(b, sizeof(b), "Access: %s", t); terminal_writeln(b);
         when(st.mtime, t, sizeof(t)); ksnprintf(b, sizeof(b), "Modify: %s", t); terminal_writeln(b);
-        when(st.ctime, t, sizeof(t)); ksnprintf(b, sizeof(b), " Birth: %s", t); terminal_writeln(b);
+        when(st.ctime, t, sizeof(t)); ksnprintf(b, sizeof(b), "Change: %s", t); terminal_writeln(b);
+        when(st.btime, t, sizeof(t)); ksnprintf(b, sizeof(b), " Birth: %s", t); terminal_writeln(b);
     }
 }
 

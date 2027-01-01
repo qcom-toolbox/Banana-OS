@@ -192,6 +192,9 @@ void task_pin(void);
 void task_ap_go_home(void);
 /* an IPI arrived (kernel/idt.c) */
 void task_ipi(void);
+/* a signal was sent to the task, or its end: the core it runs on, if it is
+ * another one, looks now and not at the next tick */
+void task_tell(int pid);
 /* a CPU exception on another core: the app is stopped on the boot core
  * (returns only if no task was running there - a kernel bug, then) */
 void task_ap_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr);

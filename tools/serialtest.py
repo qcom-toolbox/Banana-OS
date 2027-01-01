@@ -27,8 +27,12 @@ DEFAULT_CMDS = [
 BAD = re.compile(r"PANIC|crashed|was stopped|segmentation fault|stack overflow|general protection", re.I)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
+# a line of the kernel's that says only how long something ran: it comes at any
+# time, also in the middle of a line a command is printing
+SLOW = re.compile(r"sched: [^\n]*? \(task \d+\) ran \d+ ms without letting others in\r?\n")
+
 def command_failure(output, expected_worker_fault=False):
-    output = ANSI.sub("", output)
+    output = SLOW.sub("", ANSI.sub("", output))
     # Only the dedicated isolation command intentionally faults address 1.
     # Require its successful containment checks before accepting exactly one
     # matching worker diagnostic; kernel and unrelated app faults still fail.
@@ -55,6 +59,9 @@ def command_failure(output, expected_worker_fault=False):
         # (the kernel's line can land inside the shell's colour code: "pp crashed:")
         output = re.sub(r"(\w* ?crashed: )?systest: ran data as code \(no-execute: not a code page\) at address [^\n]+",
                         "", output, count=2 * len(passed))
+    # ipctest lets a child die of SIGBUS: once, when it says all passed
+    if re.search(r"ipctest: \d+ passed, 0 failed", output):
+        output = re.sub(r"app crashed: ipctest: bus error \(past the end of a file it has mapped\) at address [^\n]+", "", output, count=1)
     # Successful signal tests name the fault they intentionally recovered
     # from. Actual crash messages and failing checks must still fail the run.
     diagnostics = "\n".join(l for l in output.splitlines() if not re.match(r"\s*ok\s", l))
