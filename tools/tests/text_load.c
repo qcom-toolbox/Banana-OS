@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include "../../gui/textbuf.c"
 #include "../../apps/notepad/notepad.c"
+const char* tr(const char* en) { return en; }
 static fs_file_t file;
 static unsigned checks,live;
 static int fail_at=-1,allocations,evict,io,binary;

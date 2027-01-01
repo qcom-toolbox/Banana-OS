@@ -21,6 +21,7 @@ int keyboard_layout_count(void);
 const char* keyboard_layout_at(int i, const char** label);
 int keyboard_test_type(const char* name, const uint8_t* codes, int n, char* out, int cap);   /* (selftest) */
 int keyboard_caps_lock(void);    /* 1 while Caps Lock is on */
+uint32_t keyboard_caps_flip(uint32_t v);         /* the letter Caps Lock makes of it */
 
 /* One-shot: 1 exactly once per Ctrl+Alt+Delete press, then clears. */
 int keyboard_ctrl_alt_del_pending(void);

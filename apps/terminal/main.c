@@ -50,6 +50,8 @@ typedef struct {
     char   title[128];
     char*  out;                 /* typed / pasted, not yet taken by the pty */
     size_t out_len, out_cap;
+    char   part[4];             /* the bytes of a letter typed so far (é is two keys for the window) */
+    int    npart;
     int    status;              /* the program's wait status, once it ended */
     int    dead;                /* it ended badly: the tab stays, saying so, until a key */
 } tab_t;
@@ -708,10 +710,21 @@ static void key(term_t* t, int k) {
         if (k == BANANA_KEY_HOME && tab->view) { scroll_view(t, vt->sb_count); return; }
         if (k == BANANA_KEY_END && tab->view) { scroll_view(t, -tab->view); return; }
     }
-    char b[32];
+    char b[40];
     int n = 0;
+    /* a letter of several bytes goes to the program whole: with a moment in
+     * between, bash showed each half as a letter of its own */
+    if (k >= 0xC2 && k < 0xF5 && !tab->npart) { tab->part[tab->npart++] = (char)k; return; }
+    if (tab->npart) {
+        uint8_t lead = (uint8_t)tab->part[0];
+        int more = k >= 0x80 && k < 0xC0;
+        if (more && tab->npart + 1 < (lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2)) { tab->part[tab->npart++] = (char)k; return; }
+        memcpy(b, tab->part, (size_t)tab->npart);
+        n = tab->npart;
+        tab->npart = 0;
+    }
     if (k >= 0x100) {
-        n = vt_key_seq(vt, k, mods, b);
+        n += vt_key_seq(vt, k, mods, b + n);
     } else {
         uint8_t c = (uint8_t)k;
         if (c == '\n') c = vt->newline_mode ? '\n' : '\r';

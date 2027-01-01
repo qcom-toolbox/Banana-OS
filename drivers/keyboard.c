@@ -91,7 +91,7 @@ static int win_used = 0;     /* ... and another key went with it (no Start menu 
 static int alt_tab = 0;      /* Alt+Tab happened while Alt is down */
 
 /* Caps Lock: letters the other case (with Shift: back to small), é -> É too */
-static uint32_t caps_flip(uint32_t v) {
+uint32_t keyboard_caps_flip(uint32_t v) {
     if ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z')) return v ^ 0x20;
     if (v >= 0xE0 && v <= 0xFE && v != 0xF7) return v - 0x20;
     if (v >= 0xC0 && v <= 0xDE && v != 0xD7) return v + 0x20;
@@ -422,7 +422,7 @@ static int layout_key(uint8_t sc, char* out) {
     else v = shift_held ? k->s : k->n;
     if (!v) return 0;
 
-    if (caps_lock && !altgr && !IS_DEAD(v)) v = caps_flip(v);
+    if (caps_lock && !altgr && !IS_DEAD(v)) v = keyboard_caps_flip(v);
 
     /* Ctrl+letter: control codes, by the letter printed on the key */
     if (ctrl_held && !altgr && !IS_DEAD(v)) {
@@ -535,7 +535,7 @@ static int translate_scancode_set2(uint8_t sc, char* out) {
 
     char c = set2_map_char(sc, shift_held);
     if (!c) return 0;
-    if (caps_lock) c = (char)caps_flip((unsigned char)c);
+    if (caps_lock) c = (char)keyboard_caps_flip((unsigned char)c);
 
     if (ctrl_held) {
         char base = (c >= 'A' && c <= 'Z') ? c :
@@ -565,7 +565,7 @@ static int translate_scancode(uint8_t sc, char* out) {
     char c = shift_held ? sc_shift[sc] : sc_normal[sc];
     if (!c && !shift_held) c = sc_normal[sc];
     if (!c) return 0;
-    if (caps_lock) c = (char)caps_flip((unsigned char)c);
+    if (caps_lock) c = (char)keyboard_caps_flip((unsigned char)c);
 
     /* Ctrl+letter → codes 1-26 */
     if (ctrl_held) {

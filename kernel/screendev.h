@@ -48,6 +48,7 @@ typedef struct {
     uint32_t toast;              /* the notification shown, 0: none */
     uint32_t browser_seq;
     int32_t  messages;           /* waiting (SD_MESSAGE) */
+    int32_t  osk;                /* the on-screen keyboard: 1 shown, + 2 its button belongs on the taskbar */
     /* what happened since the last look */
     int32_t  dz;                 /* wheel notches, + = down */
     int32_t  nkeys, nfkeys;

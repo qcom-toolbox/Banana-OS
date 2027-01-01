@@ -8,6 +8,7 @@
  * Collections" (contacts, the hybrid mode that spreads them over reports).
  */
 #include "touchscreen.h"
+#include "../gui/osk.h"
 #include "kstring.h"
 #include "timer.h"
 #include "usb.h"
@@ -27,6 +28,9 @@ static int find(const hid_field_t* f, int nf, uint32_t usage, int finger, int ri
     return -1;
 }
 
+static int g_found;
+int tsc_found(void) { return g_found; }
+
 int tsc_setup(touchscreen_t* t, const hid_field_t* f, int nf) {
     memset(t, 0, sizeof(*t));
     /* (fingers in collections of their own, or a screen that knows one, without) */
@@ -45,6 +49,7 @@ int tsc_setup(touchscreen_t* t, const hid_field_t* f, int nf) {
         t->nfing = k + 1;
     }
     t->count = find(f, nf, HID_U(0x0D, 0x54), -1, t->rid);
+    g_found += t->nfing > 0;
     return t->nfing > 0;
 }
 
@@ -177,16 +182,26 @@ void tsc_report(touchscreen_t* t, const hid_field_t* f, int rid, const uint8_t* 
         int down = V(t->tip[k]) && (t->conf[k] < 0 || V(t->conf[k]));       /* (not a palm) */
         if (seen & (1u << id)) continue;
         if (!down && all <= 0 && !V(t->fx[k]) && !V(t->fy[k])) continue;    /* (an empty place, not the lifted finger 0) */
+        if (t->slot[id].key && !down) { osk_lift(t->slot[id].key); t->slot[id].key = 0; }
         if (down) {
             t->slot[id].x = across(&f[t->fx[k]], V(t->fx[k]));
             t->slot[id].y = across(&f[t->fy[k]], V(t->fy[k]));
             seen |= 1u << id;
+            if (!t->slot[id].down && !t->slot[id].key) t->slot[id].key = osk_touch(t->slot[id].x, t->slot[id].y);
         }
-        t->slot[id].down = down;
+        t->slot[id].down = down && !t->slot[id].key;
     }
 #undef V
     /* one report has them all: who is not in it is gone, said or not */
     if (t->count < 0 || (all > 0 && all <= t->nfing) || (!any && blank))
-        for (int i = 0; i < TSC_SLOTS; i++) if (!(seen & (1u << i))) t->slot[i].down = 0;
+        for (int i = 0; i < TSC_SLOTS; i++) {
+            if (seen & (1u << i)) continue;
+            if (t->slot[i].key) { osk_lift(t->slot[i].key); t->slot[i].key = 0; }
+            t->slot[i].down = 0;
+        }
     fingers(t);
+}
+
+void tsc_gone(touchscreen_t* t) {
+    for (int i = 0; i < TSC_SLOTS; i++) if (t->slot[i].key) { osk_lift(t->slot[i].key); t->slot[i].key = 0; }
 }

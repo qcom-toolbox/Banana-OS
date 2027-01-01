@@ -6,6 +6,7 @@
 #include "gfx.h"
 #include "i18n.h"
 #include "kstring.h"
+#include "osk.h"
 #include "theme.h"
 
 /* ── the administrator prompt (kernel/elevate.c) ──────────────────────
@@ -32,7 +33,7 @@ void eprompt_draw(const fb_info_t* fi) {
     if (gfx_text_width(what) + 28 > w) w = gfx_text_width(what) + 28;
     if (e->err[0] && gfx_text_width(_(e->err)) + 28 > w) w = gfx_text_width(_(e->err)) + 28;
     if (w > (int)fi->width) w = (int)fi->width;
-    int x = (int)fi->width - w - 14, y = (int)fi->height - APPWIN_BAR_H - h - 14;
+    int x = (int)fi->width - w - 14, y = (int)fi->height - APPWIN_BAR_H - osk_bottom_h() - h - 14;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     e->x = x; e->y = y; e->w = w; e->h = h;

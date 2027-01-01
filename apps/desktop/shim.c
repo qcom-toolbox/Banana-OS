@@ -209,12 +209,12 @@ void sysconf_request(int page, const char* status, const char* app) {
 }
 
 /* ── facts: looked at again after a second ── */
+static uint32_t g_facts_at;
 static const sd_facts_t* facts(void) {
     static sd_facts_t f;
-    static uint32_t at;
     uint32_t now = timer_ms();
-    if (!at || now - at >= 1000) {
-        if (shim_req(SD_FACTS, &f) == 0) at = now | 1;
+    if (!g_facts_at || now - g_facts_at >= 1000) {
+        if (shim_req(SD_FACTS, &f) == 0) g_facts_at = now | 1;
     }
     return &f;
 }
@@ -234,7 +234,11 @@ const user_t* session_user(void) {
     u.uid = u.gid = f->uid;
     return u.name[0] ? &u : NULL;
 }
-int  passwd_is_set(const char* user) { (void)user; return facts()->password; }     /* (asked of the session's user only) */
+int  passwd_is_set(const char* user) {           /* (asked of the session's user only, to lock: it may have been set just now) */
+    (void)user;
+    g_facts_at = 0;
+    return facts()->password;
+}
 const char* shell_terminal_path(void) { return facts()->terminal; }
 int  vcons_running(void) { return facts()->consoles; }
 
@@ -408,6 +412,14 @@ int  elevate_prompt_focused(void) { return 0; }
 void eprompt_draw(const fb_info_t* fi) { (void)fi; }
 int  eprompt_click(int mx, int my) { (void)mx; (void)my; return 0; }
 void eprompt_key(char c) { (void)c; }
+/* (the on-screen keyboard too: the program has its button) */
+int  osk_shown(void) { return L.osk & 1; }
+int  osk_button(void) { return L.osk >> 1 & 1; }
+void osk_show(int on) { if (!on != !osk_shown()) desk_order("osk"); }
+void osk_place(const fb_info_t* fi, int bar) { (void)fi; (void)bar; }
+void osk_draw(void) {}
+int  osk_mouse(int x, int y, int down) { (void)x; (void)y; (void)down; return 0; }
+int  osk_take_dirty(void) { return 0; }
 int  login_is_locked(void) { return 0; }
 int  tty_current(void) { return -1; }
 int  tty_vt(int t) { (void)t; return 0; }

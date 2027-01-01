@@ -22,6 +22,7 @@
 #include "vmtools.h"
 #include "cursor.h"
 #include "eprompt.h"
+#include "osk.h"
 #include "task.h"
 #include "fs.h"
 #include "kstring.h"
@@ -1246,9 +1247,18 @@ static int net_icon_at(const fb_info_t* fi, int mx, int my) {
 }
 static int g_net_hover;
 
+/* the on-screen keyboard's button, left of the network icon (there is a touchscreen, or Settings > Keyboard asks for it) */
+#define OSK_BTN_W 28
+static int g_osk_hover;
+static int osk_btn_w(void) { return osk_button() ? OSK_BTN_W : 0; }
+static int osk_btn_at(const fb_info_t* fi, int mx, int my) {
+    int x = net_icon_x(fi) - 6 - OSK_BTN_W;
+    return osk_button() && my >= (int)fi->height - BAR_H && mx >= x && mx < x + OSK_BTN_W;
+}
+
 static int tray_x(const fb_info_t* fi) {
     int badge = sysinfo_live_boot() ? 8 * 8 + 18 : 0;     /* "LIVE CD" */
-    return net_icon_x(fi) - 6 - badge;
+    return net_icon_x(fi) - 6 - osk_btn_w() - badge;
 }
 
 /* the virtual desktops' switcher, left of the tray: a box a desktop */
@@ -1404,9 +1414,24 @@ static void draw_taskbar_fb(const fb_info_t* fi) {
         draw_bevel_box(tx, bar_y - 26, tw, 22, TC(0x1D232C), TC(0x505E74), TC(0x10151D));
         gfx_draw_text(tx + 8, bar_y - 20, tip, TC(0xE8EEF6), TC(0x1D232C));
     }
+    if (osk_button()) {
+        int kx = net_x - 6 - OSK_BTN_W, ky = bar_y + (BAR_H - 14) / 2;
+        uint32_t ink = TC(0xC8D2E0), back = TC(0x192026);
+        if (g_osk_hover || osk_shown()) { back = osk_shown() ? TC(0x2F3A4A) : TC(0x303A4A); gfx_round_rect(kx + 1, bar_y + 3, OSK_BTN_W - 2, BAR_H - 6, 4, back); }
+        gfx_round_frame(kx + 4, ky + 1, 20, 12, 2, back, ink);
+        for (int i = 0; i < 5; i++) { gfx_fill_rect(kx + 7 + i * 3, ky + 4, 2, 1, ink); gfx_fill_rect(kx + 7 + i * 3, ky + 6, 2, 1, ink); }
+        gfx_fill_rect(kx + 9, ky + 9, 10, 1, ink);
+        if (g_osk_hover && !osk_shown()) {
+            const char* tip = _("On-screen keyboard");
+            int tw = gfx_text_width(tip) + 16, tx = kx + OSK_BTN_W - tw;
+            if (tx < 4) tx = 4;
+            draw_bevel_box(tx, bar_y - 26, tw, 22, TC(0x1D232C), TC(0x505E74), TC(0x10151D));
+            gfx_draw_text(tx + 8, bar_y - 20, tip, TC(0xE8EEF6), TC(0x1D232C));
+        }
+    }
     /* started from the CD: say so (nothing is kept unless installed) */
     if (sysinfo_live_boot()) {
-        int bx = net_x - 14 - 7 * 8 - 8;
+        int bx = net_x - 14 - osk_btn_w() - 7 * 8 - 8;
         gfx_round_rect(bx, bar_y + 5, 7 * 8 + 8, BAR_H - 10, 4, TC(0xD9822B));
         gfx_draw_text(bx + (7 * 8 + 8 - gfx_text_width(_("LIVE CD"))) / 2, bar_y + 9, _("LIVE CD"), TC(0xFFFFFF), TC(0xD9822B));
     }
@@ -2416,6 +2441,8 @@ static void render_overlays(const fb_info_t* fi, int mx, int my) {
     kb_draw_overlays(fi);
     ctxmenu_draw();
     ask_draw(fi);                                   /* a dialog (New shortcut...) over everything */
+    osk_place(fi, BAR_H);
+    osk_draw();                                     /* the on-screen keyboard (32-bit: the desktop draws it) */
     eprompt_draw(fi);                               /* an administrator's question: over that too */
 }
 
@@ -3130,6 +3157,11 @@ static void gui_poll_body(void) {
         int rclick = right && !prev_right;
         prev_right = right;
         if(captured) { click=rclick=0;left=0; }
+        if (!captured && !(click && elevate_prompt()->open)) {
+            osk_place(fi, BAR_H);
+            if (osk_mouse(mx, my, left || right)) { click = rclick = 0; left = 0; }
+            if (osk_take_dirty()) g_force_redraw = 1;
+        }
         if ((click || rclick) && g_np_open) { if (click) np_click(fi, mx, my); else g_np_open = 0; g_force_redraw = 1; click = rclick = 0; }
         if (click && eprompt_click(mx, my)) { click = 0; g_force_redraw = 1; }
         else if (click) g_force_redraw |= elevate_prompt()->open;
@@ -3146,6 +3178,8 @@ static void gui_poll_body(void) {
 
         ctxmenu_hover(mx, my);
         {
+            int kh = osk_btn_at(fi, mx, my) && !ctxmenu_is_open();
+            if (kh != g_osk_hover) { g_osk_hover = kh; g_force_redraw = 1; }
             int nh = net_icon_at(fi, mx, my) && !ctxmenu_is_open();
             if (nh != g_net_hover) { g_net_hover = nh; g_force_redraw = 1; }
             nettray_hover(mx, my);
@@ -3233,6 +3267,9 @@ static void gui_poll_body(void) {
                     cal_toggle((int)fi->width - 4, bar_y);
                     nettray_close();
                     g_menu_open = 0;
+                    g_force_redraw = 1;
+                } else if (osk_btn_at(fi, mx, my)) {
+                    osk_show(!osk_shown());
                     g_force_redraw = 1;
                 } else if (net_icon_at(fi, mx, my)) {
                     cal_close();

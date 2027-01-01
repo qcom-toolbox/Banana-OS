@@ -19,6 +19,7 @@ The desktop, its apps and the shell. Back to the [README](../README.md).
 - Copy and paste: drag over a terminal's text to select and copy it, right-click to paste it (into the shell, or whatever runs there); Notepad, the editor (Ctrl+C / Ctrl+V) and the browser share the same clipboard
 - PS/2 and USB mice, Synaptics PS/2 and I2C HID touchpads all work for pointing; on touchpads: tap to click, two-finger tap for a right click, two fingers to scroll
 - Touchscreens (USB, or a laptop's own): tap to click, twice for a double click; hold a finger still for a right click (or tap with two fingers); move one finger to drag, two to scroll
+- On-screen keyboard: with a touchscreen, its button is on the taskbar, left of the network icon, and in the corner of the login screen. It has the keys of your keyboard layout. Tap Shift, Ctrl, Alt or AltGr, then the key; tap one twice quickly to keep it on. *Settings > Keyboard* shows or hides the button on any computer, for a mouse too
 - Ctrl+Alt+Delete quits the GUI immediately, from anywhere
 
 ## The desktop: taskbar, Task Manager, right-click

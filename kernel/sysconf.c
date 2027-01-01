@@ -56,6 +56,7 @@
 #include "fsdisk.h"
 #include "login.h"
 #include "touchpad.h"
+#include "osk.h"
 #include "font.h"
 #include "fb.h"
 #include "gui.h"
@@ -704,6 +705,12 @@ static void cmd_sysconf(int argc, char** argv) {
             say("ok");
             return;
         }
+    } else if (!strcmp(w, "osk")) {                        /* the on-screen keyboard: shown or hidden now; its button on the taskbar */
+        if (argc == 3 && (!strcmp(x, "show") || !strcmp(x, "hide"))) { osk_show(x[0] == 's'); gui_request_redraw(); }
+        else if (argc == 4 && !strcmp(x, "button") && num(argv[3], &v)) { osk_set_button(v); gui_request_redraw(); }
+        else if (argc != 2) { say("usage: sysconf osk [show | hide | button 0|1]"); return; }
+        say("ok %s, button %d", osk_shown() ? "shown" : "hidden", osk_button());
+        return;
     } else if (!strcmp(w, "keyboard") && argc == 3) {
         if (keyboard_set_layout(x) == 0) { settings_set("keyboard", x); say("ok"); } else say("sysconf: no layout %s", x);
         return;

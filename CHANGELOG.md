@@ -4,6 +4,13 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **On-screen keyboard**, for a touchscreen, or a mouse when the keyboard is missing. Its button is on the taskbar when
+  there is a touchscreen, and in the corner of the login screen; *Settings > Keyboard* shows it on any computer. It has
+  the keys of the layout chosen, with dead accents, AltGr and Ctrl, answers as soon as a key is touched, and goes to the
+  top of the screen when it hides what you type in.
+- The login screen follows a touchscreen, and the mouse of virtual machines that tell where it is instead of how it moved.
+- **Terminal: accents typed in bash** no longer leave the line a place short (`é` then another letter could overwrite it).
+- The desktop can be locked as soon as a password is set; for up to a second it asked for a password first.
 - **The desktop is in its language** (French, German, Italian, Romansh) where it was still half in English: more than
   1,000 texts in Files, Settings, the App Store, the Task Manager, the network panel, the installer, the login screen,
   Notepad, Banana Code, Music, Amethyst, Photos, Camera, Media Player, the classic browser, the windows' titles and the

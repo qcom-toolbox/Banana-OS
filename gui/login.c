@@ -22,6 +22,7 @@
 #include "users.h"
 #include "powerctl.h"
 #include "vcons.h"
+#include "osk.h"
 
 /* The console's task is in here until somebody is in. What it does all the
  * time goes on: an order to turn off or restart (given over SSH), the serial
@@ -106,9 +107,18 @@ static void draw_arrow(int mx, int my) {
         }
 }
 
+/* the middle of what the on-screen keyboard leaves of the screen */
+static int middle(void) {
+    int x, y, w, h;
+    osk_rect(&x, &y, &w, &h);
+    if (!h) return g_h / 2;
+    int top = y ? 0 : h, bottom = y ? y : g_h;
+    return (top + bottom) / 2 + (bottom - top < 400 ? 45 : 0);       /* (little room: the clock and the panel in the middle of it) */
+}
+
 /* where the field and its button are (the panel is centred) */
 static void field_rects(int* fx, int* fy, int* fw, int* fh, int* bx) {
-    int pw = 340, px = g_w / 2 - pw / 2, py = g_h / 2 - 90;
+    int pw = 340, px = g_w / 2 - pw / 2, py = middle() - 90;
     *fx = px + 40; *fy = py + 116; *fh = 30;
     *fw = pw - 80 - 36;
     *bx = *fx + *fw + 6;
@@ -140,7 +150,12 @@ typedef struct {
     int caret;
     int mx, my;                 /* the mouse */
     int hover;                  /* over the button */
+    int okeys;                  /* over the on-screen keyboard's */
 } login_view_t;
+
+#define OKEY_W 44
+#define OKEY_H 34
+static void osk_corner(int* x, int* y) { *x = g_w - OKEY_W - 14; *y = g_h - OKEY_H - 14; }
 
 static void draw(const uint32_t* bg, const login_view_t* v) {
     memcpy(g_target, bg, (uint32_t)g_stride * (uint32_t)g_h * 4u);
@@ -154,12 +169,12 @@ static void draw(const uint32_t* bg, const login_view_t* v) {
                                              N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
         ksnprintf(clk, sizeof(clk), "%02u:%02u", t.hour, t.minute);
         ksnprintf(day, sizeof(day), "%u %s %u", t.day, (t.month >= 1 && t.month <= 12) ? MON[t.month - 1] : "", t.year);
-        text_center(FONT_SANS, 64, cx, g_h / 2 - 150, clk, 0x00FFFFFFu);
-        text_center(FONT_SANS, 18, cx, g_h / 2 - 120, day, 0x00DDE6F2u);
+        text_center(FONT_SANS, 64, cx, middle() - 150, clk, 0x00FFFFFFu);
+        text_center(FONT_SANS, 18, cx, middle() - 120, day, 0x00DDE6F2u);
     }
 
     /* the panel */
-    int pw = 340, ph = 200, px = cx - pw / 2, py = g_h / 2 - 90;
+    int pw = 340, ph = 200, px = cx - pw / 2, py = middle() - 90;
     dim_rect(px, py, pw, ph, 2, 5);
     const user_t* u = v->nwho ? v->who[v->sel] : NULL;
     char initial[2] = { u && u->name[0] ? (char)(u->name[0] >= 'a' && u->name[0] <= 'z' ? u->name[0] - 32 : u->name[0]) : 'B', 0 };
@@ -217,6 +232,17 @@ static void draw(const uint32_t* bg, const login_view_t* v) {
                      v->locked ? _("Locked - type your password to unlock") : _("Type your password and press Enter"), 0x00C8D2E0u);
 
     text_center(FONT_SANS, 13, cx, g_h - 24, "Banana OS", 0x00C8D2E0u);
+    /* the on-screen keyboard, and its button in the corner */
+    int kx, ky;
+    osk_corner(&kx, &ky);
+    if (!osk_shown()) {
+        dim_rect(kx, ky, OKEY_W, OKEY_H, v->okeys ? 1 : 2, v->okeys ? 2 : 5);
+        gfx_round_frame(kx + 9, ky + 9, 26, 16, 3, 0x00303A48u, 0x00FFFFFFu);
+        for (int i = 0; i < 6; i++) { gfx_fill_rect(kx + 13 + i * 3, ky + 13, 2, 2, 0x00FFFFFFu); gfx_fill_rect(kx + 13 + i * 3, ky + 16, 2, 2, 0x00FFFFFFu); }
+        gfx_fill_rect(kx + 16, ky + 20, 12, 2, 0x00FFFFFFu);
+    }
+    osk_place(fb_info(), 0);
+    osk_draw();
     draw_arrow(v->mx, v->my);
     fb_present();
 }
@@ -277,7 +303,7 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
     }
     keyboard_set_owner(task_current_pid());  /* no other task takes a key meanwhile */
     v.mx = mouse_x ? *mouse_x : g_w / 2;
-    v.my = mouse_y ? *mouse_y : g_h / 2 + 120;
+    v.my = mouse_y ? *mouse_y : middle() + 120;
     int prev_left = 1;                       /* (the click that chose "Lock screen") */
     while (keyboard_try_getchar()) {}        /* keys typed before it came up */
     int skip = 0, failures = 0, changed = 1;
@@ -299,6 +325,20 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
             if (v.my > g_h - 1) v.my = g_h - 1;
             changed = 1;
         }
+        if (ms.abs) {                            /* a touchscreen, a tablet: where it is */
+            int ax = (int)((int64_t)ms.ax * (g_w - 1) / 65535), ay = (int)((int64_t)ms.ay * (g_h - 1) / 65535);
+            if (ax != v.mx || ay != v.my) { v.mx = ax; v.my = ay; changed = 1; }
+        }
+        osk_place(fi, 0);
+        if (osk_mouse(v.mx, v.my, ms.btn_left || ms.btn_right)) { prev_left = 1; ms.btn_left = 0; }
+        if (osk_take_dirty()) changed = 1;
+        {
+            int kx, ky;
+            osk_corner(&kx, &ky);
+            int over = !osk_shown() && v.mx >= kx && v.mx < kx + OKEY_W && v.my >= ky && v.my < ky + OKEY_H;
+            if (over != v.okeys) { v.okeys = over; changed = 1; }
+            if (over && ms.btn_left && !prev_left) { osk_show(1); prev_left = 1; changed = 1; continue; }
+        }
         {
             int fx, fy, fw, fh, bx;
             field_rects(&fx, &fy, &fw, &fh, &bx);
@@ -306,7 +346,7 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
             if (hover != v.hover) { v.hover = hover; changed = 1; }
             if (ms.btn_left && !prev_left && hover) clicked = 1;
             if (ms.btn_left && !prev_left && v.nwho > 1) {      /* a user's tile */
-                int tw = 84, x0 = g_w / 2 - v.nwho * tw / 2, ty = g_h / 2 - 90 + 200 + 18;
+                int tw = 84, x0 = g_w / 2 - v.nwho * tw / 2, ty = middle() - 90 + 200 + 18;
                 if (v.my >= ty && v.my < ty + 58 && v.mx >= x0 && v.mx < x0 + v.nwho * tw) {
                     v.sel = (v.mx - x0) / tw;
                     memset(v.pw, 0, sizeof(v.pw));
@@ -341,6 +381,7 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
     if (mouse_x) *mouse_x = v.mx;
     if (mouse_y) *mouse_y = v.my;
     memset(&v, 0, sizeof(v));
+    osk_show(0);
     keyboard_set_owner(-1);
 
     fb_clear_backbuffer();

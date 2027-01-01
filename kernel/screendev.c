@@ -14,6 +14,8 @@
 #include "desktop.h"
 #include "../gui/cursor.h"
 #include "../gui/eprompt.h"
+#include "../gui/osk.h"
+#include "../gui/appwin.h"
 #include "../web/browser.h"
 #include "elevate.h"
 #include "fb.h"
@@ -117,6 +119,12 @@ static long do_show(const sd_show_t* s) {
     if (g_away || !g_px || s->screen != g_screen) return -11;
     g_showing = 1;
     int x, y, whole = s->whole;
+    if (osk_shown()) {                                       /* the on-screen keyboard: over the picture where it was drawn again */
+        int ox, oy, ow, oh;
+        osk_place(fb_info(), APPWIN_BAR_H);
+        osk_rect(&ox, &oy, &ow, &oh);
+        if (whole || (s->x < ox + ow && s->x + s->w > ox && s->y < oy + oh && s->y + s->h > oy)) osk_draw();
+    }
     if (elevate_prompt()->open) { eprompt_draw(fb_info()); whole = 1; }
     cursor_uncover();
     if (whole) fb_present_damage();
@@ -162,6 +170,24 @@ void screendev_cursor_tick(void) {
     if (g_opened && g_px && !g_away && !g_showing && !winsrv_capture_pending()) cursor_tick();
 }
 
+/* the on-screen keyboard looks different: a key only (it alone is drawn again), or it came, went or moved */
+static void osk_refresh(void) {
+    static int was_x, was_y, was_w;
+    int x, y, w, h, px, py;
+    if (!osk_take_dirty()) return;
+    osk_place(fb_info(), APPWIN_BAR_H);
+    osk_rect(&x, &y, &w, &h);
+    if (x != was_x || y != was_y || w != was_w || !w) { was_x = x; was_y = y; was_w = w; g_repaint++; return; }
+    if (g_away || !g_px || g_showing || elevate_prompt()->open) { g_repaint++; return; }
+    g_showing = 1;
+    cursor_uncover();
+    osk_draw();
+    fb_present_part(x, y, w, h);
+    cursor_pos(&px, &py);
+    cursor_draw(px, py, winsrv_capture_pending() ? -1 : g_shape);
+    g_showing = 0;
+}
+
 static void feed_mouse(sd_look_t* l) {
     const fb_info_t* fi = fb_info();
     int w = (int)fi->width, h = (int)fi->height;
@@ -183,11 +209,14 @@ static void feed_mouse(sd_look_t* l) {
         if (eprompt_click(x, y)) g_swallow = 1;
         g_repaint++;
     }
+    int keys = 0;                                            /* then the on-screen keyboard (a finger that rests on it: still a press) */
+    if (!captured && !g_swallow) keys = osk_mouse(x, y, left || m.btn_right);
+    osk_refresh();
     if (!captured) follow(x, y);
     l->x = x;
     l->y = y;
     l->dz += m.dz;
-    l->buttons = (left && !g_swallow ? 1 : 0) | (m.btn_right ? 2 : 0) | (m.btn_middle ? 4 : 0);
+    l->buttons = (left && !g_swallow && !keys ? 1 : 0) | (m.btn_right && !keys ? 2 : 0) | (m.btn_middle ? 4 : 0);
 }
 
 static void feed_keys(sd_look_t* l) {
@@ -236,6 +265,7 @@ static void state(sd_look_t* l) {
     l->toast = notify_get_active_toast(&n, NULL) ? n.id : 0;
     l->browser_seq = browser_request_seq();
     l->messages = g_nmsg;
+    l->osk = osk_shown() | osk_button() << 1;
 }
 
 int screendev_look(sd_look_t* l) {
@@ -278,6 +308,7 @@ static long do_order(sd_order_t* o) {
         desktop_quit(a[0] - '0');
         return 0;
     }
+    if (is(t, "osk", &a)) { osk_show(!osk_shown()); return 0; }
     if (is(t, "layout", &a)) { kstrlcpy(o->answer, keyboard_toggle_layout(), sizeof(o->answer)); return 0; }
     if (is(t, "log", &a)) { klog("desktop: %s\n", a); return 0; }
     if (is(t, "browser", &a)) { browser_request(a); return 0; }

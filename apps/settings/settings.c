@@ -26,6 +26,7 @@
 #include "config.h"
 #include "audio.h"
 #include "keyboard.h"
+#include "osk.h"
 #include "wallpaper.h"
 #include "wallpaper_gallery.h"
 #include "wallpaper_data.h"
@@ -143,7 +144,7 @@ static const struct { int page; const char* words; } SEARCH_WORDS[] = {
     { PG_SCREEN,   "screen display resolution monitor boot splash gpu video size" },
     { PG_TASKBAR,  "taskbar bar icons titles desktops virtual workspaces" },
     { PG_SOUND,    "sound volume audio speaker mute output test" },
-    { PG_KEYBOARD, "keyboard layout azerty qwerty qwertz keys typing" },
+    { PG_KEYBOARD, "keyboard layout azerty qwerty qwertz keys typing on-screen touch" },
     { PG_LANGUAGE, "language translation locale francais deutsch espanol" },
     { PG_MOUSE,    "mouse pointer cursor speed touchpad trackpad tap scroll natural" },
     { PG_NETWORK,  "network ethernet ip address dhcp dns gateway subnet mask static ipv6 internet" },
@@ -168,7 +169,7 @@ static int  users_key(char c);
 /* the one logged in (users.h) */
 static const char* me_name(void) { const user_t* u = session_user(); return u ? u->name : PASSWD_USER; }
 
-#define KB_ROW 20                           /* Keyboard: a row of the layout list (two columns) */
+#define KB_ROW 17                           /* Keyboard: a row of the layout list (two columns) */
 
 static int        g_open;
 static kbnav_t    g_nav;              /* keyboard focus: what the page drew */
@@ -647,12 +648,18 @@ static void draw_keyboard(void) {
         const char* what = NULL;
         const char* name = keyboard_layout_at(i, &what);
         int on = cur && strcmp(cur, name) == 0;
-        kbnav_add(&g_nav, rx, ry - 2, colw - 8, 18);
+        kbnav_add(&g_nav, rx, ry - 2, colw - 8, KB_ROW);
         radio_mark(rx, ry, on);
         gfx_draw_text_clip(rx + 22, ry + 3, _(what), colw - 30, on ? C_HEAD : C_TEXT, C_PANEL);
     }
     label(x, y + 50 + per * KB_ROW, _("AltGr: the right Alt key (or Ctrl+Alt)."), C_DIM);
     label(x, y + 66 + per * KB_ROW, _("Win+Space: English (US) and back to this layout."), C_DIM);
+    int oy = y + 88 + per * KB_ROW, on = osk_button();
+    label(x, oy, _("On-screen keyboard"), C_HEAD);
+    kbnav_add(&g_nav, x, oy + 16, 320, 18);
+    check_mark(x, oy + 18, on);
+    label(x + 24, oy + 21, _("Show its button on the taskbar"), on ? C_HEAD : C_TEXT);
+    button(x + 340, oy + 14, 180, osk_shown() ? _("Hide the keyboard") : _("Show the keyboard"), 0);
 }
 
 /* Screen, on any PC: the sizes the firmware offers, set by the boot loader
@@ -2883,7 +2890,9 @@ void settings_click(int mx, int my) {
     } else if (g_page == PG_LANGUAGE) {
         click_language(mx, my);
     } else if (g_page == PG_KEYBOARD) {
-        int per = kb_per_col(), colw = cw() / 2;
+        int per = kb_per_col(), colw = cw() / 2, oy = y + 88 + per * KB_ROW;
+        if (inside(mx, my, x, oy + 14, 320, 22)) { osk_set_button(!osk_button()); return; }
+        if (inside(mx, my, x + 340, oy + 14, 180, 20)) { osk_show(!osk_shown()); return; }
         for (int i = 0; i < keyboard_layout_count(); i++) {
             int rx = x + (i / per) * colw, ry = y + 44 + (i % per) * KB_ROW;
             if (inside(mx, my, rx, ry - 3, colw, KB_ROW)) {

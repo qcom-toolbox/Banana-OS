@@ -25,7 +25,7 @@ typedef struct {
     int rid, nfing;
     int tip[TSC_FINGERS], conf[TSC_FINGERS], cid[TSC_FINGERS], fx[TSC_FINGERS], fy[TSC_FINGERS];
     int count;                      /* how many fingers there are, in all its reports of this moment */
-    struct { int down, x, y; } slot[TSC_SLOTS];     /* 0..65535 across / down the screen */
+    struct { int down, x, y, key; } slot[TSC_SLOTS];     /* 0..65535 across / down the screen; key: it is on the on-screen keyboard (gui/osk.h), down is 0 then */
     /* the gesture */
     int      state, one, two;       /* the slots of the finger, or the two, it goes by */
     int      sx, sy, x, y;          /* where it began, and is */
@@ -38,8 +38,12 @@ typedef struct {
 
 /* 1: these fields are a touchscreen's (HID application 0D/04), and t is ready */
 int  tsc_setup(touchscreen_t* t, const hid_field_t* f, int nf);
+/* how many touchscreens were found since the start */
+int  tsc_found(void);
 /* one input report (the bytes after its ID) */
 void tsc_report(touchscreen_t* t, const hid_field_t* f, int rid, const uint8_t* r, int n);
+/* it was unplugged: no finger stays on the on-screen keyboard */
+void tsc_gone(touchscreen_t* t);
 /* called often: what goes by time (a resting finger, the end of a click) */
 void tsc_tick(touchscreen_t* t);
 

@@ -642,6 +642,22 @@ int  cfg_get(const char* path, const char* key, char* out, int cap) {
 
 /* Taskbar */
 int  gui_taskbar_style(void) { return g_tb_style; }
+/* the on-screen keyboard (gui/osk.h; the system has it) */
+static int g_osk, g_osk_btn;
+static uint32_t g_osk_at;
+static void osk_ask(const char* what) {
+    char m[64];
+    if (sx_cmd(m, sizeof(m), "sysconf osk%s", what) != 0) return;
+    const char* b = strstr(m, "button ");
+    g_osk = strstr(m, "shown") != NULL;
+    g_osk_btn = b && b[7] == '1';
+    g_osk_at = timer_ms();
+}
+static void osk_look(void) { if (!g_osk_at || timer_ms() - g_osk_at > 500) osk_ask(""); }
+int  osk_shown(void) { osk_look(); return g_osk; }
+int  osk_button(void) { osk_look(); return g_osk_btn; }
+void osk_show(int on) { osk_ask(on ? " show" : " hide"); }
+void osk_set_button(int on) { osk_ask(on ? " button 1" : " button 0"); }
 int  gui_taskbar_desks(void) { return g_tb_desks; }
 void gui_set_taskbar_style(int style) { sx_cmd(NULL, 0, "sysconf taskbar style %d", style); }
 void gui_set_taskbar_desks(int on) { sx_cmd(NULL, 0, "sysconf taskbar desks %d", on != 0); }

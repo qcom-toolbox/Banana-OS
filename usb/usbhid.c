@@ -500,6 +500,7 @@ static void hid_detach(usb_device_t* d) {
     /* release anything still held down */
     for (int i = 0; i < hid->count; i++) {
         if (hid->ifs[i].is_pad) gamepad_remove(hid->ifs[i].pad);
+        if (hid->ifs[i].is_ts) tsc_gone(&hid->ifs[i].ts);
         if (hid->ifs[i].fields) { kfree(hid->ifs[i].fields); hid->ifs[i].fields = NULL; }
         if (hid->ifs[i].src) { mouse_source_free(hid->ifs[i].src); hid->ifs[i].src = 0; }
         if (!hid->ifs[i].is_kbd) continue;

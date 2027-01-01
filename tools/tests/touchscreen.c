@@ -35,6 +35,10 @@ static void show(void) { fprintf(stderr, "events: %s\nlog:\n%s", g_ev, g_log); }
 static void ev(const char* f, ...) { va_list a; va_start(a, f); size_t n = strlen(g_ev); vsnprintf(g_ev + n, sizeof(g_ev) - n, f, a); va_end(a); }
 int mouse_source(void) { static int n; return ++n; }
 void mouse_inject_abs_src(int s, int x, int y, int b) { (void)s; ev("%d,%d:%d ", (x * 100 + 32767) / 65535, (y * 100 + 32767) / 65535, b); }
+/* the on-screen keyboard: shown or not, in the lower half */
+static int g_keys, g_finger;
+int osk_touch(int x, int y) { if (!g_keys || y < 30000) return 0; ev("key%d ", (x * 100 + 32767) / 65535); return ++g_finger; }
+void osk_lift(int f) { ev("lift%d ", f); }
 void mouse_inject_wheel(int z) { ev("w%d ", z); }
 void mouse_inject_src(int s, int x, int y, int b) { (void)s; ev("rel%d,%d:%d ", x, y, b); }
 static int g_frames, g_fingers;
@@ -164,6 +168,17 @@ int main(void) {
     /* the touchpad beside it still has its fingers */
     g_frames = 0;
     sends(&g_pad, R_PAD); CHECK(g_frames == 1 && g_fingers == 1);
+    /* fingers on the on-screen keyboard: its keys, at once, several, and nothing for the pointer */
+    g_ev[0] = 0;
+    g_keys = 1;
+    sends(&g_ts, R_DOWN);  CHECK(said("key25 "));
+    run(700);              CHECK(said(""));
+    sends(&g_ts, R_UP);    CHECK(said("lift1 ")); run(80);
+    sends(&g_ts, R_DOWN); sends(&g_ts, R_TWO); sends(&g_ts, R_ONE_LEFT); sends(&g_ts, R_NONE); run(80);
+    CHECK(said("key25 key50 lift3 lift2 "));
+    /* one that came from elsewhere stays what it was; one on a key does not hinder another's drag */
+    sends(&g_ts, R_FAR); sends(&g_ts, R_DOWN); run(8); sends(&g_ts, R_UP); CHECK(said("50,25:0 50,25:1 25,50:1 25,50:0 "));
+    sends(&g_ts, R_DOWN); tsc_gone(&g_dev[0]->ts); tsc_gone(&g_dev[1]->ts); CHECK(said("key25 lift4 ")); sends(&g_ts, R_NONE); run(80);
     /* any bytes at all: no crash, and buttons are not left down */
     srand(1);
     for (int i = 0; i < 20000; i++) {
@@ -174,7 +189,7 @@ int main(void) {
         g_ev[0] = 0;
         run(8);
     }
-    sends(&g_ts, R_NONE); run(16); g_ev[0] = 0; run(80); sends(&g_ts, R_NONE); CHECK(said(""));
+    sends(&g_ts, R_NONE); run(16); g_keys = 0; g_ev[0] = 0; run(80); sends(&g_ts, R_NONE); CHECK(said(""));
     sends(&g_ts, R_DOWN); sends(&g_ts, R_UP); run(80); CHECK(said("25,50:0 25,50:1 25,50:0 "));
     printf("touchscreen: %u checks passed\n", checks);
     return 0;

@@ -794,7 +794,7 @@ jobs:
         with:
           name: boot-iso-standard-${{ github.sha }}
       - name: The suites, two QEMUs at a time
-        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --timeout 900 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,curl,desktop_program,page_media,sound,sound_still,firewall,ping,hardening,sysfuzz,hwtest,touchscreen,settings,sheets,writer
+        run: python3 tools/test_all_vm.py --iso Banana_OS.iso --jobs 2 --timeout 900 --only init,console,commands,passwd,desktop_commands,power,hwtools,ipv6,phone,dhcp,latecore,repod,livecd,fetchd,curl,desktop_program,page_media,sound,sound_still,firewall,ping,hardening,sysfuzz,hwtest,touchscreen,osk,settings,sheets,writer
       - uses: actions/upload-artifact@v4
         if: always()
         with:

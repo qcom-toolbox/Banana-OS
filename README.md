@@ -42,7 +42,7 @@ Banana OS is an operating system written from scratch: its own 64-bit kernel, bo
 **Hardware**
 - Network cards: Intel e1000, AMD PCnet, virtio-net, Realtek RTL8139 and RTL8111/8168, USB adapters (RTL8152/8152B, CDC-ECM), some Wi-Fi cards ([status per device](docs/driver-status.md))
 - Disks and drives: IDE, SATA (AHCI), NVMe, USB sticks, CD and DVD
-- Keyboards, mice, touchpads (PS/2, USB, Synaptics PS/2, I2C HID precision touchpads) and touchscreens (USB, I2C HID) with taps, two-finger scrolling and gestures
+- Keyboards, mice, touchpads (PS/2, USB, Synaptics PS/2, I2C HID precision touchpads) and touchscreens (USB, I2C HID) with taps, two-finger scrolling, gestures and an on-screen keyboard
 - Sound and microphones (HD Audio, AC'97, Ensoniq AudioPCI, USB), USB webcams
 - A panic screen instead of silent reboots, and a serial console on COM1
 

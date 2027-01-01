@@ -65,6 +65,8 @@ void mouse_source_free(int s) { if (s < 1 || s > 6) fail("a pointer's source tha
 void mouse_inject_src(int s, int dx, int dy, int b) { (void)s; (void)dx; (void)dy; (void)b; moves++; }
 void mouse_inject_abs_src(int s, int x, int y, int b) { (void)s; (void)x; (void)y; (void)b; moves++; }
 void mouse_inject_wheel(int dz) { (void)dz; moves++; }
+int  osk_touch(int x, int y) { return x < 9000 ? (y & 7) + 1 : 0; }        /* (some fingers are on the on-screen keyboard) */
+void osk_lift(int f) { (void)f; moves++; }
 
 static uint8_t ring_out[65536], ring_in[65536];
 static const audio_card_t* card;
