@@ -9,6 +9,8 @@ static const char* const WORDS[][5] = {
     { "%s - Photos", "%s - Photos", "%s - Fotos", "%s - Foto", "%s - Fotos" },
     { "Photos", "Photos", "Fotos", "Foto", "Fotos" },
     { "Wallpaper set - Settings > Wallpaper lists it", "Fond d'écran changé ; il est aussi dans Paramètres > Fond d'écran", "Hintergrund gesetzt - er steht auch in Einstellungen > Hintergrund", "Sfondo impostato: è anche in Impostazioni > Sfondo", "Fund midà - el è era en Parameters > Fund" },
+    { "Print", "Imprimer", "Drucken", "Stampa", "Stampar" },
+    { "Could not print: %s", "Impossible d'imprimer : %s", "Drucken nicht möglich: %s", "Impossibile stampare: %s", "Betg pussaivel da stampar: %s" },
     { "Not set: %s", "Pas changé : %s", "Nicht gesetzt: %s", "Non impostato: %s", "Betg midà: %s" },
     { "%d of %d", "%d sur %d", "%d von %d", "%d di %d", "%d da %d" },
     { "Setting the wallpaper...", "Changement du fond d'écran...", "Hintergrund wird gesetzt...", "Imposto lo sfondo...", "Midar il fund..." },

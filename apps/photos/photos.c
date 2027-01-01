@@ -8,9 +8,11 @@
  *   0 / F                             fit to the window, 1: actual size
  *   R                                 rotate a quarter turn
  *   W, "Set as wallpaper"             the desktop's wallpaper (Settings lists it)
+ *   P, Ctrl+P, "Print"                the printing window
  */
 #include <banana.h>
 #include "words.h"
+#include "../kport/toprinter.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,12 +88,14 @@ static double cur_zoom(void) { return zoom > 0 ? zoom : fit_zoom(); }
 
 /* ── drawing ── */
 /* the buttons with words: where they are (their widths follow the words); returns where the text begins */
-static int word_buttons(int x[3], int w[3]) {
+static int word_buttons(int x[4], int w[4]) {
     w[0] = word_w(_("Fit"), 44); w[1] = word_w(_("Rotate"), 60); w[2] = word_w(_("Set as wallpaper"), 120);
+    w[3] = print_there() ? word_w(_("Print"), 60) : 0;
     x[0] = 152;
     x[1] = x[0] + w[0] + 4;
     x[2] = x[1] + w[1] + 4;
-    return x[2] + w[2] + 12;
+    x[3] = x[2] + w[2] + 4;
+    return x[3] + w[3] + (w[3] ? 12 : 8);
 }
 
 static void draw_bar(void) {
@@ -103,10 +107,11 @@ static void draw_bar(void) {
     word_button(&win, 42, by, 30, 24, ">");
     word_button(&win, 84, by, 30, 24, "-");
     word_button(&win, 118, by, 30, 24, "+");
-    int bx[3], bw[3], tx = word_buttons(bx, bw);
+    int bx[4], bw[4], tx = word_buttons(bx, bw);
     word_button(&win, bx[0], by, bw[0], 24, zoom > 0 ? _("Fit") : "1:1");
     word_button(&win, bx[1], by, bw[1], 24, _("Rotate"));
     word_button(&win, bx[2], by, bw[2], 24, _("Set as wallpaper"));
+    if (bw[3]) word_button(&win, bx[3], by, bw[3], 24, _("Print"));
     char line[160];
     if (status[0]) snprintf(line, sizeof(line), "%s", status);
     else if (img) {
@@ -223,6 +228,13 @@ static void wallpaper(void) {
     else snprintf(status, sizeof(status), _("Not set: %s"), e);
 }
 
+static void print_it(void) {
+    if (cur < 0 || !img || !print_there()) return;
+    char p[600], e[96];
+    full_path(cur, p, sizeof(p));
+    if (print_start(NULL, p, 0, e, sizeof(e))) snprintf(status, sizeof(status), _("Could not print: %s"), e);
+}
+
 static void clamp_centre(void) {
     if (cx < 0) cx = 0;
     if (cy < 0) cy = 0;
@@ -264,11 +276,12 @@ int main(int argc, char** argv) {
             else if (k == '1') set_zoom(1);
             else if (k == 'r' || k == 'R') rotate();
             else if (k == 'w' || k == 'W') wallpaper();
+            else if (k == 'p' || k == 'P' || k == 16) print_it();
             else if (k == 27) break;
             else redraw = 0;
         } else if (ev.type == BANANA_EV_MOUSE_DOWN && ev.button == 1) {
             if (ev.y >= win.h - BAR_H) {
-                int bx = ev.x, by = ev.y - (win.h - BAR_H), wx[3], ww[3];
+                int bx = ev.x, by = ev.y - (win.h - BAR_H), wx[4], ww[4];
                 word_buttons(wx, ww);
                 status[0] = 0;
                 if (by >= 10 && by < 34) {
@@ -279,6 +292,7 @@ int main(int argc, char** argv) {
                     else if (bx >= wx[0] && bx < wx[0] + ww[0]) { if (zoom > 0) zoom = 0; else set_zoom(1); }
                     else if (bx >= wx[1] && bx < wx[1] + ww[1]) rotate();
                     else if (bx >= wx[2] && bx < wx[2] + ww[2]) wallpaper();
+                    else if (ww[3] && bx >= wx[3] && bx < wx[3] + ww[3]) print_it();
                 }
             } else {
                 dragging = 1;

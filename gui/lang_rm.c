@@ -967,5 +967,7 @@ const i18n_pair_t I18N_RM[] = {
     { "No memory", "Betg avunda memoria" },
     { "The file has no table in it.", "La datoteca na cuntegna nagina tabella." },
     { "The file is damaged: its end is missing.", "La datoteca è donnegiada: la fin manca." },
+    { "Print...", "Stampar..." },
+    { "Could not print", "Betg pussaivel da stampar" },
 };
 const int I18N_RM_N = (int)(sizeof(I18N_RM) / sizeof(I18N_RM[0]));

@@ -967,5 +967,7 @@ const i18n_pair_t I18N_IT[] = {
     { "No memory", "Memoria insufficiente" },
     { "The file has no table in it.", "Il file non contiene tabelle." },
     { "The file is damaged: its end is missing.", "Il file è danneggiato: manca la fine." },
+    { "Print...", "Stampa..." },
+    { "Could not print", "Impossibile stampare" },
 };
 const int I18N_IT_N = (int)(sizeof(I18N_IT) / sizeof(I18N_IT[0]));

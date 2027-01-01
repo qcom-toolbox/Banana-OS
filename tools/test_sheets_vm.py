@@ -37,11 +37,11 @@ cmds = a.first + [
     f'(sheets ~/sh2.xlsx &); ' + TITLE('sh2.xlsx - Sheets'), 'sleep 2',
     r"guikeys '2\n3\n=A1*A2+1\n'", 'sleep 1', r"guikeys '\x13'", until('[ -s ~/sh2.xlsx ]'), 'sleep 1',
     'unzip -t ~/sh2.xlsx | tail -1', 'echo "xlsx: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
-    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh2.pdf ]'), 'sleep 1', 'echo; echo sh2-begin; base64 ~/sh2.pdf; echo sh2-end',
+    r"guikeys '\F10'", 'sleep 1', r"guikeys '\e[B\e[B\e[B\e[B\n'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh2.pdf ]'), 'sleep 1', 'echo; echo sh2-begin; base64 ~/sh2.pdf; echo sh2-end',
     # a chart of a table: on paper too, and gone again with Ctrl+Z
     'cut -d, -f1-3 ~/sh1.csv | head -3 > ~/sh3.csv; (sheets ~/sh3.csv &); ' + TITLE('sh3.csv - Sheets'), 'sleep 1',
     r"guikeys '\x07B2\n\x0b'", 'sleep 3', r"guikeys '\n'", TITLE(r'\*sh3.csv'),
-    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh3.pdf ]'), 'sleep 1', 'echo; echo sh3-begin; base64 ~/sh3.pdf; echo sh3-end',
+    r"guikeys '\F10'", 'sleep 1', r"guikeys '\e[B\e[B\e[B\e[B\n'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/sh3.pdf ]'), 'sleep 1', 'echo; echo sh3-begin; base64 ~/sh3.pdf; echo sh3-end',
     r"guikeys '\x1a'", 'sleep 2', f'echo "chart undone: $({W} | grep -c "sh3.csv") $({W} | grep -c "[*]sh3.csv")"', r"guikeys '\x17'", 'sleep 3',
     r"guikeys '\x07A1\n10\n\x13'", 'sleep 3', 'echo "changed: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',
     r"guikeys '\x1a\x13'", 'sleep 3', 'echo "undone: $(unzip -p ~/sh2.xlsx xl/worksheets/sheet1.xml | grep -o "<f>[^<]*</f><v>[^<]*</v>")"',

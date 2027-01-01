@@ -37,7 +37,7 @@ static int ata_bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) 
 }
 
 /* what a volume holds, from its first sectors */
-static void sniff(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
+static void sniff_volume(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
     p->fs[0] = 0;
     p->label[0] = 0;
     if (bd->read(bd, p->base, 1, b) != 0) return;
@@ -80,6 +80,11 @@ static void sniff(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
         return;
     }
     if (p->sectors > 8 && bd->read(bd, p->base + 7, 1, b) == 0 && !memcmp(b + 502, "SWAPSPACE2", 10)) kstrlcpy(p->fs, "swap", sizeof(p->fs));
+}
+
+static void sniff(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
+    sniff_volume(bd, p, b);
+    for (char* c = p->label; *c; c++) if ((unsigned char)*c < 32 || *c == 127) *c = '?';      /* (for a terminal: no orders in it) */
 }
 
 static void find_gaps(dp_disk_t* d) {

@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "i18n.h"
 #include "ui.h"
@@ -231,7 +232,12 @@ static void link_open(void) {
     if (!l.link) return;
     const char* to = D->link[l.link - 1];
     if (strncasecmp(to, "http://", 7) && strncasecmp(to, "https://", 8)) { say(_("Only web addresses can be opened"), 1); return; }
-    if (fork() == 0) { setsid(); execlp("browser", "browser", to, (char*)NULL); _exit(127); }
+    pid_t p = fork();                                                /* (twice: nobody here waits for the browser's end) */
+    if (p == 0) {
+        if (fork() == 0) { setsid(); execlp("browser", "browser", to, (char*)NULL); _exit(127); }
+        _exit(0);
+    }
+    if (p > 0) waitpid(p, NULL, 0);
 }
 static void link_done(void) {
     pos_t a, b;
@@ -376,7 +382,7 @@ void do_it(int cmd) {
 
 /* ── menus ── */
 const item_t ITEMS[] = {
-    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S" }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
+    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S" }, { CMD_PDF, "Export as PDF...", NULL }, { CMD_PRINT, "Print...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_TEXT, "Paste text only", "Ctrl+Shift+V" },
     { CMD_CLEAR, "Delete", "Del" }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_REPLACE, "Replace...", "Ctrl+Shift+F" },
     { CMD_BOLD, "Bold", "Ctrl+B" }, { CMD_ITALIC, "Italic", "Ctrl+I" }, { CMD_UNDERLINE, "Underline", "Ctrl+U" }, { CMD_STRIKE, "Strikethrough", NULL }, { CMD_MONO, "Fixed-width letters", NULL }, { CMD_SUPER, "Superscript", NULL }, { CMD_SUB, "Subscript", NULL },
@@ -393,7 +399,7 @@ const item_t ITEMS[] = {
     { CMD_ZOOM_IN, "Zoom in", "Ctrl++" }, { CMD_ZOOM_OUT, "Zoom out", "Ctrl+-" }, { CMD_ZOOM_100, "100%", NULL }, { CMD_ZOOM_WIDE, "As wide as the window", NULL }, { CMD_ABOUT_KEYS, "Keys", "F1" },
 };
 const int NITEMS = N(ITEMS);
-static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
+static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_PRINT, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_TEXT, CMD_CLEAR, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_REPLACE };
 static const int M_INSERT[] = { CMD_PICTURE, CMD_TABLE, CMD_LINK, CMD_DATE, 0, CMD_PAGE_BREAK, CMD_LINE_BREAK };
 static const int M_TEXT[] = { CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_MONO, CMD_SUPER, CMD_SUB, 0, CMD_COLOR, CMD_MARK, CMD_BIGGER, CMD_SMALLER, CMD_PLAIN };
@@ -671,7 +677,7 @@ static void key(int k) {
     case 14: do_it(CMD_NEW); return;
     case 15: do_it(CMD_OPEN); return;
     case 19: do_it(shift ? CMD_SAVE_AS : CMD_SAVE); return;
-    case 16: do_it(CMD_PDF); return;
+    case 16: do_it(CMD_PRINT); return;
     case 23: do_it(CMD_CLOSE); return;
     case 6:  do_it(shift ? CMD_REPLACE : CMD_FIND); return;
     case '+': case '=': do_it(CMD_ZOOM_IN); return;

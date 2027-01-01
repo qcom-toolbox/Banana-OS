@@ -50,6 +50,7 @@
 #include "ctxmenu.h"
 #include "timer.h"
 #include "nameorder.h"
+#include "../kport/toprinter.h"
 #include "fileicons.h"
 
 #define HOME      fs_home_path()
@@ -776,6 +777,14 @@ static void open_item(int i) {
     fx_cmd_path("notepad", path, NULL);          /* text: the desktop's Notepad */
 }
 
+/* what the printing window makes pages of: PDFs, pictures, texts */
+static const char* const PAPER_EXT[] = { "pdf", "txt", "text", "md", "log", "csv", "ini", "conf", NULL };
+static int printable(const item_t* it) { return !it->is_dir && (is_image_file(it) || ext_in(item_name(it), PAPER_EXT) || is_program(item_name(it))) && print_there(); }
+static void print_path(const char* path) {
+    char err[96], msg[240];
+    if (print_start(NULL, path, 0, err, sizeof(err))) { ksnprintf(msg, sizeof(msg), "%s: %s", _("Could not print"), err); set_status_c(msg, 1); }
+}
+
 static void terminal_at(const char* path) {
     fx_cmd_path("deskctl terminal", path, NULL);
 }
@@ -1167,7 +1176,7 @@ static void compress_selected(void) {
 enum { M_OPEN = 1, M_EDIT, M_INSTALL, M_PLAY, M_WALLPAPER, M_COPY, M_CUT, M_PASTE, M_RENAME, M_DELETE,
        M_NEWFOLDER, M_NEWFILE, M_TERMINAL, M_REFRESH, M_USB, M_EJECT, M_PROPS, M_CLOSE, M_VIEW_DETAILS, M_VIEW_ICONS,
        M_SELECT_NONE, M_BROWSER, M_FONT, M_CODE, M_RESTORE, M_EMPTY_TRASH, M_DELETE_FOREVER, M_SELECT_ALL, M_HIDDEN,
-       M_EXTRACT, M_EXTRACT_HERE, M_ZIP, M_SHORTCUT };
+       M_EXTRACT, M_EXTRACT_HERE, M_ZIP, M_SHORTCUT, M_PRINT };
 
 static void menu_cb(int id, void* arg) {
     (void)arg;
@@ -1185,6 +1194,7 @@ static void menu_cb(int id, void* arg) {
     case M_WALLPAPER: if (path[0]) set_wallpaper(path, item_name(&g_items[g_sel])); break;
     case M_FONT: if (path[0]) install_font(path); break;
     case M_CODE: if (path[0]) open_in_code(path); break;
+    case M_PRINT: if (path[0]) print_path(path); break;
     case M_EXTRACT: if (path[0]) extract_zip(path, item_name(&g_items[g_sel]), 0); break;
     case M_EXTRACT_HERE: if (path[0]) extract_zip(path, item_name(&g_items[g_sel]), 1); break;
     case M_ZIP: compress_selected(); break;
@@ -1295,6 +1305,7 @@ static void item_menu(int mx, int my, int row) {
             if (is_font_name(name)) items[n++] = (ctx_item_t){ _("Install font"), M_FONT, 0 };
             if (has_ext(name, ".html") || has_ext(name, ".htm") || has_ext(name, ".svg") || is_image_file(it))
                 items[n++] = (ctx_item_t){ _("Open in Browser"), M_BROWSER, 0 };
+            if (printable(it)) items[n++] = (ctx_item_t){ _("Print..."), M_PRINT, 0 };
             items[n++] = (ctx_item_t){ _("Edit in Notepad"), M_EDIT, 0 };
             if (has_code()) items[n++] = (ctx_item_t){ _("Open in Banana Code"), M_CODE, 0 };
         } else {

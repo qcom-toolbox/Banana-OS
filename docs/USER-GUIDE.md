@@ -11,8 +11,8 @@ The desktop, its apps and the shell. Back to the [README](../README.md).
 - Files - the file explorer (below)
 - Browser - the web browser (below)
 - Notepad - a text editor window: click to place the cursor, drag to select, double-click selects a word; Ctrl+A/C/X/V, Ctrl+S save, Ctrl+O open, Ctrl+N new, Ctrl+F find and Ctrl+G find next, right-click pastes; closing it with unsaved changes asks whether to save them
-- Sheets - a spreadsheet: formulas (about 170 functions, by their English, French, German or Italian names) that follow their cells as you edit, several sheets, colors, borders, merged cells and number formats, sorting, frozen rows and columns, undo. It opens and saves `.xlsx`, `.csv` and `.tsv` files: double-click one in Files. Type `=` and click cells to point at them, drag the corner of the selection to fill, F4 for `$A$1`, F2 to change a cell, F1 for the other keys. Charts (columns, bars, lines, areas, pies, points): click a cell of the table, then the chart button or Ctrl+K; drag a chart to move it, its corners to resize it, double-click it for a title, right-click it for the rest. What an `.xlsx` has that Sheets does not show (pictures, filters, a chart's trend lines...) is named when it opens, and it asks before saving over it. Ctrl+P makes a PDF of all its sheets
-- Writer - letters and documents: titles and headings, fonts' sizes and colors, lists, tables, pictures, links, page breaks, finding and replacing, undo, with the pages shown as they are. It opens and saves `.docx` files (double-click one in Files) and text. Type `* ` or `1. ` for a list, Ctrl+1 to Ctrl+4 for headings, drop a picture on the page to insert it, F1 for the other keys. What a `.docx` has that Writer does not show (headers, notes, comments...) is named when it opens, and it asks before saving over it. Ctrl+P makes a PDF, with the pages as they are on the screen
+- Sheets - a spreadsheet: formulas (about 170 functions, by their English, French, German or Italian names) that follow their cells as you edit, several sheets, colors, borders, merged cells and number formats, sorting, frozen rows and columns, undo. It opens and saves `.xlsx`, `.csv` and `.tsv` files: double-click one in Files. Type `=` and click cells to point at them, drag the corner of the selection to fill, F4 for `$A$1`, F2 to change a cell, F1 for the other keys. Charts (columns, bars, lines, areas, pies, points): click a cell of the table, then the chart button or Ctrl+K; drag a chart to move it, its corners to resize it, double-click it for a title, right-click it for the rest. What an `.xlsx` has that Sheets does not show (pictures, filters, a chart's trend lines...) is named when it opens, and it asks before saving over it. Ctrl+P [prints](#printing) all its sheets, *File > Export as PDF* keeps them in a file
+- Writer - letters and documents: titles and headings, fonts' sizes and colors, lists, tables, pictures, links, page breaks, finding and replacing, undo, with the pages shown as they are. It opens and saves `.docx` files (double-click one in Files) and text. Type `* ` or `1. ` for a list, Ctrl+1 to Ctrl+4 for headings, drop a picture on the page to insert it, F1 for the other keys. What a `.docx` has that Writer does not show (headers, notes, comments...) is named when it opens, and it asks before saving over it. Ctrl+P [prints](#printing), with the pages as they are on the screen; *File > Export as PDF* keeps them in a file
 - Settings > Wallpaper - one of the built-in presets, or any of your own pictures
 - Resizable Terminal windows with tabs, Bash by default and a shell selectable through chsh; all use the original Terminal icon
 - Every window resizes from its bottom-right corner; double-click a title bar to maximize it (and again to restore)
@@ -188,6 +188,27 @@ Banana OS has users the Unix way: `/etc/passwd`, `/etc/group`, `/etc/shadow` (ro
 - **Older apps and `/home/banana`**: apps made before users (API 34 and older) often write to `/home/banana` by name. For another user they are sent to that user's own home instead (`/home/banana/notes.txt` becomes `/home/alice/notes.txt`). Settings > Users > *Older apps: /home/banana is your own home*, or `homecompat on|off`, turns it on or off; `homecompat skip <app>` leaves one app alone (`unskip` undoes it). Apps made with SDK 35 are not redirected (set `BANANA_LEGACY=1` to test an app as an older one).
 - **SSH** starts once any user has a password (`passwd`) - not only banana - and logs in as that user.
 - **What it does not cover yet**: on the 32-bit kernel apps run in ring 0, so the rights are advisory there.
+
+## Printing
+
+On the 64-bit system, a printer on your network needs no driver: most of those sold in the last ten years understand
+the same language (IPP), the one phones print with ("AirPrint", "Mopria").
+
+**Print...** (Ctrl+P) in Writer, Sheets, Notepad and Photos, or a right-click on a PDF, a picture or a text in Files, opens
+the printing window. It lists the printers it finds; choose one, how many copies, which pages, both sides or not, then
+*Print*. The window follows the job until it is on paper, and says what is missing: paper, ink, an open cover.
+
+**Printers**, in the Start menu, is the same list without a document: a test page, which printer is the usual one, and what
+of yours is waiting. A printer that does not appear is added by its address, which is in its own menu.
+
+In a terminal, `lp letter.pdf` prints, `printers find` looks for printers, `lpstat` shows what waits and `cancel` takes it
+back. `doas printers add` adds a printer for everybody on this computer (`/etc/printers.conf`).
+
+Some of the cheapest printers take no PDF, only pictures of the pages. For those, install *MuPDF* from the App Store
+(`doas apt install mupdf`, no Internet needed): the printing window says so when it is the case.
+
+What does not work: a printer on a USB cable, and one that wants a password.
+So far printing has been tried on printers made of software (CUPS' test printer among them), not yet on a real one.
 
 ## Scheduled tasks
 

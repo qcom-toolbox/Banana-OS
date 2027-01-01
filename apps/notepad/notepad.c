@@ -18,6 +18,9 @@
 #include "kbnav.h"
 #include "ctxmenu.h"
 #include "rtc.h"
+#include "../kport/toprinter.h"
+#include <stdio.h>
+#include <unistd.h>
 #include "i18n.h"
 
 /*
@@ -99,7 +102,7 @@ static const char* const MENUS[M_COUNT] = { N_("File"), N_("Edit"), N_("View") }
 static int g_menu_open = -1;            /* the menu pulled down (-1 none) */
 
 /* the menus' commands (ids above any key) */
-enum { CMD_NEW = 256, CMD_OPEN, CMD_SAVE, CMD_SAVEAS, CMD_EXIT,
+enum { CMD_NEW = 256, CMD_OPEN, CMD_SAVE, CMD_SAVEAS, CMD_PRINT, CMD_EXIT,
        CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_DELETE,
        CMD_FIND, CMD_FINDNEXT, CMD_SELALL, CMD_TIMEDATE, CMD_STATUSBAR };
 
@@ -589,6 +592,21 @@ static void insert_time_date(void) {
     follow_cursor();
 }
 
+static void print_text(void) {
+    uint32_t n = 0;
+    char err[200] = "", msg[300];
+    if (!print_there()) return;
+    char* s = tb_text(&g_tb, &n);
+    const char* p = s ? print_temp() : NULL;
+    FILE* f = p ? fopen(p, "wb") : NULL;
+    int bad = !f || (n && fwrite(s, 1, n, f) != n);
+    if (f && fclose(f)) bad = 1;
+    kfree(s);
+    if (bad && p) unlink(p);
+    if (!bad) bad = print_start(g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : _("Untitled.txt"), p, 1, err, sizeof(err));
+    if (bad) { ksnprintf(msg, sizeof(msg), "%s: %s", _("Could not print"), err[0] ? err : "/tmp"); status(msg, 1); }
+}
+
 static void command(int id) {
     g_gen++;
     g_status[0] = 0;
@@ -597,6 +615,7 @@ static void command(int id) {
     case CMD_OPEN:      open_dialog(); break;
     case CMD_SAVE:      save(); break;
     case CMD_SAVEAS:    save_dialog(); break;
+    case CMD_PRINT:     print_text(); break;
     case CMD_EXIT:      request_close(); break;
     case CMD_UNDO:      undo_redo(0); break;
     case CMD_REDO:      undo_redo(1); break;
@@ -637,6 +656,7 @@ static void open_menu(int m) {
         ADD("Open...\tCtrl+O", CMD_OPEN, 0);
         ADD("Save\tCtrl+S", CMD_SAVE, 0);
         ADD("Save as...", CMD_SAVEAS, 0);
+        if (print_there()) ADD("Print...\tCtrl+P", CMD_PRINT, 0);
         ADD(CTX_SEP, 0, 0);
         ADD("Exit", CMD_EXIT, 0);
     } else if (m == M_EDIT) {
@@ -845,6 +865,7 @@ static void notepad_key_inner(char c) {
     case 22: notepad_paste(); return;                              /* Ctrl+V */
     case 19: save(); return;                                       /* Ctrl+S */
     case 15: open_dialog(); return;                                /* Ctrl+O */
+    case 16: print_text(); return;                                 /* Ctrl+P */
     case 14: cmd_new(); return;                                    /* Ctrl+N */
     case 6:  start_prompt(P_FIND, g_find); return;                 /* Ctrl+F */
     case 7:  find_next(); return;                                  /* Ctrl+G */

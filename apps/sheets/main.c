@@ -457,7 +457,7 @@ void do_it(int cmd) {
 
 /* ── menus ── */
 const item_t ITEMS[] = {
-    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", NULL }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
+    { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", NULL }, { CMD_PDF, "Export as PDF...", NULL }, { CMD_PRINT, "Print...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_VALUES, "Paste values only", "Ctrl+Shift+V" },
     { CMD_CLEAR, "Clear", "Del" }, { CMD_CLEAR_ALL, "Clear with formats", NULL }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_GOTO, "Go to...", "Ctrl+G" },
     { CMD_FILL_DOWN, "Fill down", "Ctrl+D" }, { CMD_FILL_RIGHT, "Fill right", "Ctrl+R" },
@@ -473,7 +473,7 @@ const item_t ITEMS[] = {
     { CMD_CHART, "Chart...", "Ctrl+K" }, { CMD_CH_COLUMN, "Columns", NULL }, { CMD_CH_BAR, "Bars", NULL }, { CMD_CH_LINE, "Lines", NULL }, { CMD_CH_AREA, "Areas", NULL }, { CMD_CH_PIE, "Pie", NULL }, { CMD_CH_POINTS, "Points (X and Y)", NULL },
     { CMD_CH_TITLE, "Title...", "F2" }, { CMD_CH_STACKED, "Stacked", NULL }, { CMD_CH_LEGEND, "Legend", NULL }, { CMD_CH_TURN, "Swap rows and columns", NULL }, { CMD_CH_DELETE, "Delete the chart", "Del" },
 };
-static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
+static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_PRINT, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_VALUES, 0, CMD_CLEAR, CMD_CLEAR_ALL, CMD_FILL_DOWN, CMD_FILL_RIGHT, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_GOTO };
 static const int M_INSERT[] = { CMD_ROW_ABOVE, CMD_ROW_BELOW, CMD_COL_LEFT, CMD_COL_RIGHT, 0, CMD_DEL_ROWS, CMD_DEL_COLS, 0, CMD_SUM, CMD_AVERAGE, CMD_COUNT, CMD_MIN, CMD_MAX, CMD_FUNCTIONS, CMD_TODAY, 0, CMD_CHART, CMD_SHEET_NEW };
 static const int M_FORMAT[] = { CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_BIGGER, CMD_SMALLER, 0, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_WRAP, CMD_MERGE, 0, CMD_COLOR, CMD_FILL, CMD_BORDERS, 0, CMD_FORMATS, CMD_MORE_DIGITS, CMD_LESS_DIGITS, CMD_F_CURRENCY, 0, CMD_AUTO_WIDTH, CMD_PLAIN };
@@ -674,7 +674,7 @@ static int ctrl_key(int k, int mods) {                               /* the same
     case 14: do_it(CMD_NEW); return 1;
     case 15: do_it(CMD_OPEN); return 1;
     case 19: do_it(shift ? CMD_SAVE_AS : CMD_SAVE); return 1;
-    case 16: do_it(CMD_PDF); return 1;
+    case 16: do_it(CMD_PRINT); return 1;
     case 23: do_it(CMD_CLOSE); return 1;
     case 6:  do_it(CMD_FIND); return 1;
     case 7:  do_it(CMD_GOTO); return 1;

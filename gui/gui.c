@@ -1775,6 +1775,7 @@ static void desk_sync_links(void) {
     for (int i = 0; i < n && i < DESK_MAX; i++) {
         if (!pkg_is_desktop(&g_pkgs[i]) || listed(DESK_APPS_FILE, g_pkgs[i].name)) continue;
         if (!strcmp(g_pkgs[i].name, "terminal")) continue;          /* (the Terminal program is it) */
+        if (!strcmp(g_pkgs[i].name, "printgui")) continue;          /* (Printers: in the Start menu and in Settings) */
         if (builtin_act(g_pkgs[i].name) >= 0) continue;              /* (a built-in program: its own shortcut) */
         const char* label = g_pkgs[i].title[0] ? g_pkgs[i].title : g_pkgs[i].name;
         char key[56], target[PKG_NAME_MAX + 8];

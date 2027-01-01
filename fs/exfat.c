@@ -853,7 +853,7 @@ static void scan_dir(xvol_t* v, uint32_t dnode, int fsdir, int depth) {
         if (dnode == 0 && e[0] == T_LABEL) {
             uint16_t u[11];
             int n = e[1] > 11 ? 11 : e[1];
-            for (int i = 0; i < n; i++) u[i] = rd16(e + 2 + i * 2);
+            for (int i = 0; i < n; i++) { u[i] = rd16(e + 2 + i * 2); if (u[i] < 32 || (u[i] >= 127 && u[i] < 160)) u[i] = '?'; }
             to_utf8(u, n, v->label, sizeof(v->label));
             continue;
         }

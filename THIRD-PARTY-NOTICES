@@ -359,6 +359,12 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     License: GPL version 2 or later (COPYING).
   jq 1.8.1          Copyright (c) Stephen Dolan and the jq developers; with
                     Oniguruma, (c) K. Kosako. License: MIT; BSD (COPYING).
+  MuPDF 1.28.7      Copyright (c) Artifex Software, Inc. License: GNU Affero
+                    GPL version 3 or later (COPYING); with FreeType (FTL),
+                    OpenJPEG (BSD), jbig2dec (AGPL), libjpeg (IJG), Little CMS
+                    (MIT), zlib, Brotli (MIT), the URW++ base fonts (AGPL with
+                    an exception for documents) and Droid Sans Fallback
+                    (Apache License 2.0).
   Lua 5.4.8         Copyright (c) Lua.org, PUC-Rio. License: MIT (COPYRIGHT).
   Python 3.13.7     Copyright (c) Python Software Foundation and others. License:
                     PSF License Agreement (LICENSE); with pip 25.2 (MIT), and

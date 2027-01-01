@@ -820,7 +820,7 @@ static const struct { const char* name; int (*run)(int, char**); } CMDS[] = {
     { "diskmgmt.msc", do_pass }, { "devmgmt.msc", do_pass },
     { "startx", do_startx }, { "stopx", do_startx }, { "start", do_startx }, { "stop", do_startx },
     { "store", do_app }, { "code", do_app }, { "mediaplayer", do_app }, { "music", do_app }, { "amethyst", do_app },
-    { "sheets", do_app }, { "writer", do_app },
+    { "sheets", do_app }, { "writer", do_app }, { "printgui", do_app },
 };
 
 int main(int argc, char** argv) {

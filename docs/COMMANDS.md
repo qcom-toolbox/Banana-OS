@@ -59,6 +59,10 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `mesg [y\|n]` | May others write to this terminal: not before `mesg y` (64-bit) |
 | `write <user>`, `talk <user>` | Send lines to the terminal of another user of this computer, or type to each other, each in half of the screen. They have said `mesg y` first (64-bit) |
 | `newgrp <group>`, `sg <group> <command>` | A shell, or one command, whose new files belong to another group you are in (64-bit) |
+| `lp [-d <printer>] [-n <copies>] [files...]` | Print texts, pictures and PDFs, or what a command writes: `man ls \| lp`. `-P 2-5` takes some pages, `-o landscape`, `-o sides=two-sided-long-edge`, `-o media=a5`... (64-bit; [more](USER-GUIDE.md#printing)) |
+| `lpstat [-p]`, `cancel <job>` | What waits at the printers, and how they are; take a job back (64-bit) |
+| `mutool` | Draws the pages of a PDF as pictures (`mutool draw -o p%d.png letter.pdf`), takes one apart, puts several together: MuPDF 1.28 (64-bit, `apt install mupdf`) |
+| `printers`, `printers find`, `printers add <name> <address>`, `printers usual <name>` | The printers of this computer: those of the network, one more by its address, the one used when none is named, `remove` (64-bit) |
 | `ctags <files...>` | Writes `tags`: where each function and type is, for `vim` (Ctrl+]) and `vi`. C, C++, Python, shell, Go, Fortran and Rust; `ctags -x` prints them (64-bit) |
 | `python3`, `pip` | Python 3.13 with its standard library, SQLite, SSL, `ctypes`, `pip` and `venv` (64-bit, `apt install python`). `pip install` puts a user's packages in `~/.local`; packages with their own C code are not to be had for Banana OS |
 | `java`, `javac`, `jar`, `jshell`, `javap`, `javadoc`, `keytool`... | Java: OpenJDK 17 with its compiler (64-bit, `apt install java`, downloaded). `java Hello.java` runs a program without compiling it first |

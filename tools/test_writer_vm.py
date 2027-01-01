@@ -43,7 +43,7 @@ cmds = a.first + [
     'unzip -t ~/wr1.docx | tail -1', f'echo "docx: {TEXT}"',
     f'echo "bold: $({XML} | grep -o "<w:b/>[^/]*/w:rPr><w:t[^<]*" | sed "s/.*>//")"', f'echo "list: $({XML} | grep -o "<w:numPr>" | wc -l)"',
     'echo "fonts: $(ls /proc/fonts | tr "\\n" " ") $(head -c 4 /proc/fonts/sans | od -An -tx1)"',
-    r"guikeys '\x10'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/wr1.pdf ]'), 'sleep 1', f'echo "title: $({W})"', 'echo; echo wr1-begin; base64 ~/wr1.pdf; echo wr1-end',
+    r"guikeys '\F10'", 'sleep 1', r"guikeys '\e[B\e[B\e[B\e[B\n'", 'sleep 2', r"guikeys '\n'", until('[ -s ~/wr1.pdf ]'), 'sleep 1', f'echo "title: $({W})"', 'echo; echo wr1-begin; base64 ~/wr1.pdf; echo wr1-end',
     r"guikeys '\x01\x18\x13'", 'sleep 3', f'echo "cut: {TEXT}"',
     r"guikeys '\x1a\x13'", 'sleep 3', f'echo "undone: {TEXT}"',
     r"guikeys 'x\x17'", 'sleep 2', f'echo "asking: $({W} | grep -c "[*]wr1.docx") $(grep -c "^app .* writer$" /proc/sysload)"',

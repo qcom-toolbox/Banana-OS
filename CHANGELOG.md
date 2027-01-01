@@ -4,6 +4,11 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Printing** (64-bit): *Print...* (Ctrl+P) in Writer, Sheets, Notepad and Photos, and in the menu of PDFs, pictures and texts
+  in Files. The printers of your network are found by themselves, without a driver; *Printers* in the Start menu lists them.
+  In a terminal: `lp`, `lpstat`, `cancel` and `printers`. Printers that take no PDF, only pictures of the pages, need `apt install mupdf`.
+  Not yet: printers on a USB cable.
+  See the [user guide](docs/USER-GUIDE.md#printing).
 - **Another user of the same computer can no longer reach your terminal** (64-bit). Any program could open somebody else's terminal by its name, `/dev/pts/0` or `/dev/tty1`: read what was typed, write on the screen, change its settings. A terminal now belongs to the one who opened it and is closed to the others. `mesg y` lets them send you text, without control codes.
 - **HTTPS requests of apps and of the built-in browser now check who answers.** Until now they were encrypted, but the server's certificate was not checked: someone on the same network could have answered in its place. It now has to come from a known authority, be of today and carry the site's name; otherwise nothing is sent and the error says why. Your own servers: put their certificate in `/etc/trusted-certificates.pem`. This covers `curl` and `wget` of the 32-bit system too (`curl -k` and `wget --no-check-certificate` skip it). Ladybird, and the `curl`, `git` and updates of the 64-bit system, already did this.
 - **Scheduled tasks** (64-bit): `crontab -e` runs commands at set times, every day, every ten minutes or when the

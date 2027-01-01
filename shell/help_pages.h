@@ -800,6 +800,43 @@ static const page_t PAGES[] = {
       "ipv6|IPv6 UDP / TCP on ::1, parsing, URLs; IPv6 is put back as it was\n"
       "ipv6 HOST [PORT]|also an AAAA lookup and a TCP connection (port 80)",
       "selftest\nselftest browser\nselftest browser swm\nselftest posix\nselftest ipv6 example.com", "fstest, crashtest, fsck, vmtools" },
+#ifdef __x86_64__
+    /* ── programs of their own (apps/print, apps/cron, apps/unixtools) ── */
+    { "lp", "hardware", "lp [-d printer] [-n copies] [-P pages] [-t title] [-o option]... [file...]", "print",
+      "Prints PDFs, pictures and texts on a printer of the network, or what a command writes when no file is named. "
+      "Without -d, on the usual printer (printers usual).",
+      "-d PRINTER|which one: a name of `printers`, or its address\n-n COPIES|how many\n-P 2-5,8|these pages only\n"
+      "-o landscape|lying\n-o sides=two-sided-long-edge|on both sides\n-o media=a5|the paper",
+      "lp letter.pdf\nman ls | lp\nlp -n 2 -P 1-3 report.pdf", "printers, lpstat, cancel" },
+    { "lpstat", "hardware", "lpstat [-p]", "what waits at the printers", "-p: how each printer is.", NULL, NULL, "lp, cancel" },
+    { "cancel", "hardware", "cancel <job>...", "take a job back from a printer", NULL, NULL, "cancel bureau-12", "lp, lpstat" },
+    { "printers", "hardware", "printers [find | add <name> <address> | usual <name> | remove <name>]", "the printers of this computer",
+      "Those of the network are found by themselves, without a driver (IPP: AirPrint, Mopria). add is for one that is not "
+      "found; with doas, for everybody on this computer (/etc/printers.conf).", NULL,
+      "printers\nprinters add bureau ipp://192.168.1.20/ipp/print\nprinters usual bureau", "lp, lpstat" },
+    { "crontab", "system", "crontab [-l | -e | -r] [-u user] [file]", "programs to run at set times",
+      "-l shows yours, -e edits it, -r removes it. A line: minute hour day month weekday command; what it writes comes by mail.", NULL,
+      "crontab -e\ncrontab -l", "at, mail" },
+    { "at", "system", "at [-f file] [-m] <time>", "run commands once, later", "The commands are read from the keyboard (Ctrl+D ends them) or from -f.", NULL,
+      "echo \"lp letter.pdf\" | at 18:30\nat now + 2 hours", "atq, atrm, batch, crontab" },
+    { "atq", "system", "atq", "what at is to run", NULL, NULL, NULL, "at, atrm" },
+    { "atrm", "system", "atrm <job>...", "take a job of at back", NULL, NULL, "atrm 3", "at, atq" },
+    { "batch", "system", "batch", "run commands once the computer has little to do", NULL, NULL, NULL, "at" },
+    { "mail", "users", "mail [-s subject] [user...]", "mail between the users of this computer", "Without a name: reads yours.", NULL,
+      "mail\necho done | mail -s backup root", "write, crontab" },
+    { "write", "users", "write <user> [terminal]", "send lines to the terminal of a user who is logged in", "Ctrl+D ends. Only to those who allow it (mesg y).", NULL,
+      "write bob", "talk, mesg, who" },
+    { "talk", "users", "talk <user> [terminal]", "a conversation with a user who is logged in", "Both type at once, each in their half of the screen. Ctrl+C ends.", NULL,
+      "talk bob", "write, mesg" },
+    { "mesg", "users", "mesg [y | n]", "whether others may write to this terminal", NULL, NULL, "mesg y", "write, talk" },
+    { "newgrp", "users", "newgrp [group]", "a shell with another of your groups", "New files belong to that group. exit goes back.", NULL, NULL, "sg, id" },
+    { "sg", "users", "sg <group> -c <command>", "one command with another of your groups", NULL, NULL, NULL, "newgrp" },
+    { "ctags", "text", "ctags [-a] [-x] [-f file] <file>...", "where each function is, for vi and vim", "Writes ./tags; then Ctrl+] in vim goes to what is under the cursor. "
+      "C, C++, Python, shell, Go, Rust, Fortran.", NULL, "ctags *.c", "vi, vim" },
+    { "iconv", "text", "iconv [-f from] [-t to] [file...]", "a text in another encoding", "-l lists the encodings.", NULL, "iconv -f latin1 -t utf-8 old.txt", NULL },
+    { "uuencode", "text", "uuencode [-m] [file] <name>", "a file as text, to send by mail", "-m: in base64.", NULL, NULL, "uudecode" },
+    { "uudecode", "text", "uudecode [-o file] [file]", "the file back from what uuencode made", NULL, NULL, NULL, "uuencode" },
+#endif
 };
 #define NPAGES ((int)(sizeof(PAGES) / sizeof(PAGES[0])))
 

@@ -92,8 +92,8 @@ void shell_power(int reboot);
 #define C_LINE   TC(0x2A313C)
 #define C_FIELD  TC(0x141920)
 
-enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_FIREWALL, PG_COUNT };
-static const char* const PAGE_NAMES[PG_COUNT] = { N_("Wallpaper"), N_("Themes"), N_("Fonts"), N_("Screen"), N_("Taskbar"), N_("Sound"), N_("Keyboard"), N_("Language"), N_("Mouse"), N_("Network"), N_("Date & time"), N_("Startup"), N_("Apps"), N_("About"), "Wi-Fi", N_("Power & USB-C"), N_("System update"), N_("Users"), N_("Firewall") };
+enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_FIREWALL, PG_PRINTERS, PG_COUNT };
+static const char* const PAGE_NAMES[PG_COUNT] = { N_("Wallpaper"), N_("Themes"), N_("Fonts"), N_("Screen"), N_("Taskbar"), N_("Sound"), N_("Keyboard"), N_("Language"), N_("Mouse"), N_("Network"), N_("Date & time"), N_("Startup"), N_("Apps"), N_("About"), "Wi-Fi", N_("Power & USB-C"), N_("System update"), N_("Users"), N_("Firewall"), N_("Printers") };
 /* what each page is for: the line under its title */
 static const char* const PAGE_DESC[PG_COUNT] = {
     N_("The picture behind your desktop - a preset, or one of your own"),
@@ -115,6 +115,7 @@ static const char* const PAGE_DESC[PG_COUNT] = {
     N_("Check for and install a new Banana OS"),
     N_("Accounts, administrators and passwords"),
     N_("Who may connect here, and which programs may go out"),
+    "",                                     /* (a window of its own: go_page) */
 };
 
 /* the sidebar: groups of pages (a group: -1 then its name's index) */
@@ -126,6 +127,9 @@ static const struct { int group; int page; } NAV[] = {
     { GR_SYSTEM, -1 }, { GR_SYSTEM, PG_SCREEN }, { GR_SYSTEM, PG_SOUND }, { GR_SYSTEM, PG_POWER }, { GR_SYSTEM, PG_STARTUP },
     { GR_SYSTEM, PG_TIME }, { GR_SYSTEM, PG_LANGUAGE },
     { GR_DEVICES, -1 }, { GR_DEVICES, PG_KEYBOARD }, { GR_DEVICES, PG_MOUSE },
+#ifdef __x86_64__
+    { GR_DEVICES, PG_PRINTERS },
+#endif
     { GR_NETWORK, -1 }, { GR_NETWORK, PG_NETWORK }, { GR_NETWORK, PG_WIFI }, { GR_NETWORK, PG_FIREWALL },
     { GR_ACCOUNTS, -1 }, { GR_ACCOUNTS, PG_USERS }, { GR_ACCOUNTS, PG_APPS },
     { GR_COMPUTER, -1 }, { GR_COMPUTER, PG_UPDATE }, { GR_COMPUTER, PG_ABOUT },
@@ -157,6 +161,9 @@ static const struct { int page; const char* words; } SEARCH_WORDS[] = {
     { PG_UPDATE,   "update upgrade new version release download system" },
     { PG_USERS,    "users accounts administrator admin password doas su" },
     { PG_FIREWALL, "firewall security port block allow ping connections rules" },
+#ifdef __x86_64__
+    { PG_PRINTERS, "printer printers print paper airprint ipp" },
+#endif
 };
 #define SEARCH_MAX 8
 static char g_q[32];                        /* what is being searched */
@@ -2544,6 +2551,13 @@ static void search_run(void) {
 
 static void go_page(int p) {
     if (p < 0 || p >= PG_COUNT) return;
+    if (p == PG_PRINTERS) {                      /* (a program: apps/printgui) */
+        char* av[1] = { (char*)"printgui" };
+        char err[120] = "";
+        if (pkg_run("printgui", 1, av, 1, err, sizeof(err)) < 0) ksnprintf(g_status, sizeof(g_status), "%s: %s", _("Printers"), err);
+        g_gen++;
+        return;
+    }
     wifi_clear_password();
     g_page = p;
     g_pc_focus = 0;

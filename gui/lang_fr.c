@@ -934,5 +934,7 @@ const i18n_pair_t I18N_FR[] = {
     { "No memory", "Mémoire insuffisante" },
     { "The file has no table in it.", "Le fichier ne contient aucun tableau." },
     { "The file is damaged: its end is missing.", "Le fichier est abîmé : il manque la fin." },
+    { "Print...", "Imprimer..." },
+    { "Could not print", "Impossible d'imprimer" },
 };
 const int I18N_FR_N = (int)(sizeof(I18N_FR) / sizeof(I18N_FR[0]));

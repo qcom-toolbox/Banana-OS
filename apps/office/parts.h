@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* What the windows of the office programs are made of: text, fields to type
- * in, questions, menus, buttons, colours (parts.c). The program has the tables
+ * in (draw.c), questions, menus, buttons, colours (parts.c). The program has the tables
  * and the few functions named here as its own */
 #ifndef OFFICE_PARTS_H
 #define OFFICE_PARTS_H
@@ -85,7 +85,7 @@ void keys_draw(const char* const (*keys)[2], int n);
 /* ── commands ── (those every program has; its own from CMD_OWN on) */
 enum {
     CMD_NONE, CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_SAVE_AS, CMD_CLOSE, CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_CLEAR, CMD_ALL, CMD_FIND, CMD_FIND_NEXT,
-    CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_COLOR, CMD_BIGGER, CMD_SMALLER, CMD_PLAIN, CMD_ABOUT_KEYS, CMD_PDF, CMD_OWN = 100,
+    CMD_BOLD, CMD_ITALIC, CMD_UNDERLINE, CMD_STRIKE, CMD_LEFT, CMD_CENTER, CMD_RIGHT, CMD_COLOR, CMD_BIGGER, CMD_SMALLER, CMD_PLAIN, CMD_ABOUT_KEYS, CMD_PDF, CMD_PRINT, CMD_OWN = 100,
 };
 typedef struct { int cmd; const char* name; const char* key; } item_t;
 typedef struct { const char* name; const int* m; int n; } menu_t;
@@ -143,7 +143,7 @@ extern char g_path[1024];                /* the file, "" none yet */
 extern int  g_quit;
 void file_taken(const char* path);       /* what is in the window is this one's now */
 int  file_ours(const char* name);
-int  file_do(int cmd);                   /* New, Open, Save, Save As, Export as PDF, Close: 1 */
+int  file_do(int cmd);                   /* New, Open, Save, Save As, Export as PDF, Print, Close: 1 */
 void file_open(const char* path);        /* dropped on the window: first, is the one in it saved? */
 void file_first(const char* arg);        /* the command line's */
 void file_title(int win, const char* program);

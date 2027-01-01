@@ -321,5 +321,6 @@ const i18n_row_t I18N_OWN[] = {
     { "Show its button on the taskbar", "Afficher son bouton dans la barre des tâches", "Schaltfläche in der Taskleiste zeigen", "Mostra il pulsante nella barra", "Mussar ses buttun en la trav da lavurs" },
     { "Show the keyboard", "Afficher le clavier", "Tastatur zeigen", "Mostra la tastiera", "Mussar la tastatura" },
     { "Hide the keyboard", "Masquer le clavier", "Tastatur ausblenden", "Nascondi la tastiera", "Zuppentar la tastatura" },
+    { "Printers", "Imprimantes", "Drucker", "Stampanti", "Stampadras" },
 };
 const int I18N_OWN_N = (int)(sizeof(I18N_OWN) / sizeof(I18N_OWN[0]));
