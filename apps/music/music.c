@@ -13,6 +13,7 @@
  * settings.
  */
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,8 +135,8 @@ static int probe(const char* path, song_t* s) {
         char* d = strrchr(s->title, '.');
         if (d) *d = 0;
     }
-    if (!s->artist[0]) snprintf(s->artist, sizeof(s->artist), "Unknown artist");
-    if (!s->album[0]) snprintf(s->album, sizeof(s->album), "Unknown album");
+    if (!s->artist[0]) snprintf(s->artist, sizeof(s->artist), _("Unknown artist"));
+    if (!s->album[0]) snprintf(s->album, sizeof(s->album), _("Unknown album"));
     avformat_close_input(&f);
     return 0;
 }
@@ -230,7 +231,7 @@ static void scan_dir(const char* dir, int depth) {
         song_t s;
         memset(&s, 0, sizeof(s));
         snprintf(s.path, sizeof(s.path), "%s", p);
-        snprintf(g_scan_status, sizeof(g_scan_status), "Reading %s", e.name);
+        snprintf(g_scan_status, sizeof(g_scan_status), _("Reading %s"), e.name);
         if (probe(p, &s) < 0) continue;
         s.size = e.size;
         s.seen = 1;
@@ -602,7 +603,7 @@ static unsigned int* cover_of(int song, int size) {
     if (song < 0 || song >= g_nsongs) return NULL;
     char key[132];
     snprintf(key, sizeof(key), "%s|%s", g_songs[song].album, g_songs[song].artist);
-    if (!strcmp(g_songs[song].album, "Unknown album")) snprintf(key, sizeof(key), "%s", g_songs[song].path);
+    if (!strcmp(g_songs[song].album, _("Unknown album"))) snprintf(key, sizeof(key), "%s", g_songs[song].path);
     int lru = 0;
     for (int i = 0; i < NCOVERS; i++) {
         if (g_covers[i].key[0] && g_covers[i].size == size && !strcmp(g_covers[i].key, key)) {
@@ -702,7 +703,7 @@ static void fmt_time(char* b, int cap, double t) {
 
 /* ── the views ────────────────────────────────────────────────────── */
 enum { V_SONGS = 0, V_ALBUMS, V_ARTISTS, V_LIKED, V_QUEUE, V_NOW, V_EQ, V_COUNT };
-static const char* const VIEW_NAME[V_COUNT] = { "Songs", "Albums", "Artists", "Liked songs", "Queue", "Now playing", "Equalizer" };
+static const char* const VIEW_NAME[V_COUNT] = { N_("Songs"), N_("Albums"), N_("Artists"), N_("Liked songs"), N_("Queue"), N_("Now playing"), N_("Equalizer") };
 static int  g_view = V_SONGS;
 static char g_filter_album[64], g_filter_artist[64];   /* an album / artist opened from its view */
 static char g_search[64];
@@ -1009,24 +1010,25 @@ static void draw_heart(int x, int y, int on) {
 }
 
 static void draw_sidebar(int playing_song) {
+    words_lang();
     bwin_fill_rect(&win, 0, 0, SIDE_W, win.h - BAR_H, C_SIDE);
     bwin_fill_circle(&win, 26, 28, 9, C_ACCENT);
     bwin_fill_circle(&win, 26, 28, 4, C_SIDE);
-    bwin_font(&win, 44, 17, F_BOLD, 20, "Music", C_TEXT);
+    bwin_font(&win, 44, 17, F_BOLD, 20, _("Music"), C_TEXT);
     int y = 64;
     for (int v = 0; v < V_COUNT; v++) {
         int on = g_view == v;
         if (on) { bwin_fill_rect(&win, 8, y, SIDE_W - 16, 32, C_SEL); bwin_fill_rect(&win, 8, y, 3, 32, C_ACCENT); }
         icon_nav(v, 22, y + 9, on ? C_ACCENT2 : C_DIM);
-        bwin_font(&win, 46, y + 8, on ? F_BOLD : F_SANS, 14, VIEW_NAME[v], on ? C_TEXT : C_DIM);
+        bwin_font(&win, 46, y + 8, on ? F_BOLD : F_SANS, 14, _(VIEW_NAME[v]), on ? C_TEXT : C_DIM);
         hit(8, y, SIDE_W - 16, 32, H_NAV + v);
         y += 36;
         if (v == V_QUEUE) { bwin_fill_rect(&win, 20, y + 2, SIDE_W - 40, 1, 0x262A34u); y += 8; }
     }
     char n[48];
-    snprintf(n, sizeof(n), "%d song%s", g_nsongs, g_nsongs == 1 ? "" : "s");
+    snprintf(n, sizeof(n), word_n(g_nsongs, "%d song", "%d songs"), g_nsongs);
     bwin_font(&win, 20, y + 8, F_SANS, 12, n, C_FAINT);
-    bwin_font(&win, 20, y + 26, F_SANS, 12, g_scanning ? "Scanning..." : "Rescan the folders", g_scanning ? C_ACCENT2 : C_DIM);
+    bwin_font(&win, 20, y + 26, F_SANS, 12, g_scanning ? _("Scanning...") : _("Rescan the folders"), g_scanning ? C_ACCENT2 : C_DIM);
     if (!g_scanning) hit(16, y + 22, 150, 20, H_RESCAN);
     /* the cover of what plays, at the bottom */
     int cs = SIDE_W - 32, cy = win.h - BAR_H - cs - 16;
@@ -1043,7 +1045,7 @@ static void draw_top(void) {
     int back = 0;
     if (g_view == V_ALBUMS && g_filter_album[0]) { snprintf(title, sizeof(title), "%s", g_filter_album); back = 1; }
     else if (g_view == V_ARTISTS && g_filter_artist[0]) { snprintf(title, sizeof(title), "%s", g_filter_artist); back = 1; }
-    else snprintf(title, sizeof(title), "%s", VIEW_NAME[g_view]);
+    else snprintf(title, sizeof(title), "%s", _(VIEW_NAME[g_view]));
     int tx = x + 24;
     if (back) {
         bwin_font(&win, tx, 15, F_BOLD, 18, "<", C_ACCENT2);
@@ -1058,18 +1060,41 @@ static void draw_top(void) {
     bwin_circle(&win, sx + 14, 24, 5, C_DIM);
     bwin_line(&win, sx + 18, 28, sx + 21, 31, C_DIM);
     if (g_search[0]) { char b[80]; snprintf(b, sizeof(b), "%s_", g_search); text_fit(sx + 28, 18, F_SANS, 13, b, sw - 36, C_TEXT); }
-    else bwin_font(&win, sx + 28, 18, F_SANS, 13, "Type to search", C_FAINT);
+    else bwin_font(&win, sx + 28, 18, F_SANS, 13, _("Type to search"), C_FAINT);
+}
+
+/* a text in the middle, on as many lines as it takes */
+static void text_lines(int x, int y, int w, const char* s) {
+    while (*s) {
+        char b[200];
+        int n = 0, best = 0;
+        for (;;) {
+            while (s[n] && s[n] != ' ' && n < (int)sizeof(b) - 1) n++;
+            memcpy(b, s, (size_t)n);
+            b[n] = 0;
+            if (best && banana_font_width(F_SANS, 14, b) > w - 48) break;
+            best = n;
+            if (!s[n] || n >= (int)sizeof(b) - 1) break;
+            n++;
+        }
+        b[best] = 0;
+        bwin_font(&win, x + (w - banana_font_width(F_SANS, 14, b)) / 2, y, F_SANS, 14, b, C_DIM);
+        y += 22;
+        s += best;
+        while (*s == ' ') s++;
+    }
 }
 
 static void draw_song_rows(int x, int y, int w, int h, int playing_song) {
     /* the column heads */
     int cw_title = w * 40 / 100, cw_artist = w * 24 / 100, cw_album = w * 24 / 100;
     int cx_title = x + 44, cx_artist = cx_title + cw_title, cx_album = cx_artist + cw_artist, cx_time = cx_album + cw_album;
-    static const char* const HEAD[4] = { "TITLE", "ARTIST", "ALBUM", "TIME" };
-    int hx[4] = { cx_title, cx_artist, cx_album, cx_time };
+    static const char* const HEAD[4] = { N_("TITLE"), N_("ARTIST"), N_("ALBUM"), N_("TIME") };
+    int over = cx_time + banana_font_width(F_BOLD, 11, _(HEAD[3])) - (x + w - 12);
+    int hx[4] = { cx_title, cx_artist, cx_album, over > 0 ? cx_time - over : cx_time };
     int sortable = g_view != V_QUEUE && !(g_view == V_ALBUMS);
     for (int c = 0; c < 4; c++) {
-        bwin_font(&win, hx[c], y + 4, F_BOLD, 11, HEAD[c], sortable && g_sort == c ? C_ACCENT2 : C_FAINT);
+        bwin_font(&win, hx[c], y + 4, F_BOLD, 11, _(HEAD[c]), sortable && g_sort == c ? C_ACCENT2 : C_FAINT);
         if (sortable) hit(hx[c], y, 90, 20, H_SORT + c);
     }
     bwin_fill_rect(&win, x + 16, y + 22, w - 32, 1, 0x262A34u);
@@ -1108,13 +1133,12 @@ static void draw_song_rows(int x, int y, int w, int h, int playing_song) {
         hit(x + 8, ry, w - 16, ROW_H - 2, H_ROW + i);
     }
     if (!g_nlist) {
-        const char* m = g_scanning ? "Looking for music..." :
-                        g_search[0] ? "Nothing matches the search" :
-                        g_view == V_LIKED ? "Click the heart of a song to add it here" :
-                        g_view == V_QUEUE ? "Nothing is queued - double-click a song" :
-                        "No music yet: put songs in the Music folder (or Downloads, or a USB stick)";
-        int mw = banana_font_width(F_SANS, 14, m);
-        bwin_font(&win, x + (w - mw) / 2, y + 60, F_SANS, 14, m, C_DIM);
+        const char* m = g_scanning ? _("Looking for music...") :
+                        g_search[0] ? _("Nothing matches the search") :
+                        g_view == V_LIKED ? _("Click the heart of a song to add it here") :
+                        g_view == V_QUEUE ? _("Nothing is queued - double-click a song") :
+                        _("No music yet: put songs in the Music folder (or Downloads, or a USB stick)");
+        text_lines(x, y + 60, w, m);
     }
 }
 
@@ -1154,7 +1178,7 @@ static void draw_groups(int x, int y, int w, int h) {
         int n = 0;
         for (int k = 0; k < g_nsongs; k++) if (!strcasecmp(g_songs[k].artist, g_songs[s].artist)) n++;
         char c[24];
-        snprintf(c, sizeof(c), "%d song%s", n, n == 1 ? "" : "s");
+        snprintf(c, sizeof(c), word_n(n, "%d song", "%d songs"), n);
         text_fit(x + 64, ry + 6, F_BOLD, 14, g_songs[s].artist, w - 200, C_TEXT);
         bwin_font(&win, x + 64, ry + 24, F_SANS, 12, c, C_DIM);
         hit(x + 8, ry, w - 16, 42, H_ROW + i);
@@ -1164,7 +1188,7 @@ static void draw_groups(int x, int y, int w, int h) {
 static void draw_now(int x, int y, int w, int h, int song, double pos) {
     (void)pos;
     if (song < 0) {
-        const char* m = "Nothing is playing";
+        const char* m = _("Nothing is playing");
         int mw = banana_font_width(F_SANS, 15, m);
         bwin_font(&win, x + (w - mw) / 2, y + h / 2 - 10, F_SANS, 15, m, C_DIM);
         return;
@@ -1182,7 +1206,7 @@ static void draw_now(int x, int y, int w, int h, int song, double pos) {
     draw_heart(tx, cy + 108, s->liked);
     hit(tx - 4, cy + 102, 24, 24, H_LIKE_NOW);
     /* what comes next */
-    bwin_font(&win, tx, cy + 140, F_BOLD, 12, "UP NEXT", C_FAINT);
+    bwin_font(&win, tx, cy + 140, F_BOLD, 12, _("UP NEXT"), C_FAINT);
     banana_lock(&g_q_lock);
     for (int k = 1; k <= 4; k++) {
         int p = g_qpos + k;
@@ -1197,7 +1221,7 @@ static void draw_now(int x, int y, int w, int h, int song, double pos) {
     draw_spectrum(x + 32, cy + cs + 20, w - 64, h - cs - 52);
 }
 
-static const char* const PRESET_NAME[] = { "Flat", "Bass boost", "Treble boost", "Vocal", "Loudness", "Rock", "Classical" };
+static const char* const PRESET_NAME[] = { N_("Flat"), N_("Bass boost"), N_("Treble boost"), N_("Vocal"), N_("Loudness"), N_("Rock"), N_("Classical") };
 static const signed char PRESET[][EQ_BANDS] = {
     { 0, 0, 0, 0, 0, 0 }, { 8, 6, 2, 0, 0, 0 }, { 0, 0, 0, 2, 6, 8 }, { -2, -1, 4, 5, 2, 0 },
     { 6, 3, 0, 0, 3, 6 }, { 5, 3, -2, 2, 4, 5 }, { 3, 2, 0, 0, 2, 3 },
@@ -1205,7 +1229,7 @@ static const signed char PRESET[][EQ_BANDS] = {
 #define NPRESETS 7
 
 static void draw_eq(int x, int y, int w, int h) {
-    bwin_font(&win, x + 32, y + 8, F_SANS, 13, "Shape the sound: drag the sliders, or pick a preset. (Applies to everything Music plays.)", C_DIM);
+    bwin_font(&win, x + 32, y + 8, F_SANS, 13, _("Shape the sound: drag the sliders, or pick a preset. (Applies to everything Music plays.)"), C_DIM);
     int sh = h - 140 > 260 ? 260 : h - 140, top = y + 50;
     int bw = (w - 64) / EQ_BANDS;
     for (int b = 0; b < EQ_BANDS; b++) {
@@ -1228,12 +1252,12 @@ static void draw_eq(int x, int y, int w, int h) {
     }
     int py = top + sh + 60, px = x + 32;
     for (int p = 0; p < NPRESETS; p++) {
-        int pw = banana_font_width(F_SANS, 13, PRESET_NAME[p]) + 24;
+        int pw = banana_font_width(F_SANS, 13, _(PRESET_NAME[p])) + 24;
         if (px + pw > x + w - 16) { px = x + 32; py += 34; }
         int on = 1;
         for (int b = 0; b < EQ_BANDS; b++) if (PRESET[p][b] != g_eq_db[b]) on = 0;
         bwin_fill_rect(&win, px, py, pw, 26, on ? C_ACCENT : C_ROW);
-        bwin_font(&win, px + 12, py + 5, on ? F_BOLD : F_SANS, 13, PRESET_NAME[p], C_TEXT);
+        bwin_font(&win, px + 12, py + 5, on ? F_BOLD : F_SANS, 13, _(PRESET_NAME[p]), C_TEXT);
         hit(px, py, pw, 26, H_PRESET + p);
         px += pw + 10;
     }
@@ -1258,7 +1282,7 @@ static void draw_bar(int song, double pos) {
         text_fit(86, y0 + 20, F_BOLD, 14, g_songs[song].title, infow - 90, C_TEXT);
         text_fit(86, y0 + 42, F_SANS, 12, g_songs[song].artist, infow - 90, C_DIM);
     } else {
-        bwin_font(&win, 20, y0 + 32, F_SANS, 13, g_scan_status[0] ? g_scan_status : "Pick a song", C_DIM);
+        bwin_font(&win, 20, y0 + 32, F_SANS, 13, g_scan_status[0] ? g_scan_status : _("Pick a song"), C_DIM);
     }
     /* the buttons */
     int cx = win.w / 2, by = y0 + 14;
@@ -1452,7 +1476,8 @@ static void key(int k) {
 /* ── main ─────────────────────────────────────────────────────────── */
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_QUIET);
-    if (bwin_open(&win, "Music", WIN_W, WIN_H) < 0) {
+    words_lang();
+    if (bwin_open(&win, _("Music"), WIN_W, WIN_H) < 0) {
         printf("music: the desktop is not running (startx)\n");
         return 1;
     }

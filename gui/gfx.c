@@ -272,7 +272,7 @@ static const struct { int sw, sh, px, cw, ch, sx, sy, label; const char* name; }
     {  8,  8, 13,  8,  8, 1, 1, 12, "Normal" },
     {  9, 16, 14,  8, 16, 1, 2, 13, "Large" },
     { 11, 20, 17, 16, 16, 2, 2, 14, "Larger" },
-    { 14, 26, 22, 16, 24, 2, 3, 15, "Largest" },
+    { 14, 26, 22, 16, 24, 2, 3, 15, "Huge" },
 };
 
 void gfx_set_text_size(int size) { g_tsize = size < 0 ? 0 : size >= GFX_TEXT_SIZES ? GFX_TEXT_SIZES - 1 : size; }
@@ -397,6 +397,16 @@ static int label_w(const char* s, uint32_t n, int px) {
     return font_available(FONT_SANS) ? font_text_width(FONT_SANS, px, s, n) : (int)n * 8;
 }
 
+/* a word too wide for its line: how much of it goes there (before a dot or a
+ * dash when there is one not far) */
+#define LABEL_SLACK 16                           /* (a little too wide is drawn whole: it is centred) */
+static uint32_t label_cut(const char* s, uint32_t n, int max_w, int px) {
+    uint32_t k = n;
+    while (k > 1 && (label_w(s, k, px) > max_w || ((uint8_t)s[k] & 0xC0) == 0x80)) k--;
+    for (uint32_t m = k; m > k / 2; m--) if (s[m] == '.' || s[m] == '-' || s[m] == '_') return m;
+    return k;
+}
+
 int gfx_draw_label(int cx, int y, int max_w, const char* s, uint32_t fg, uint32_t highlight) {
     if (!g_ok || !s) return 0;
     const int px = gfx_label_px();
@@ -418,6 +428,7 @@ int gfx_draw_label(int cx, int y, int max_w, const char* s, uint32_t fg, uint32_
             q++;
         }
         if (!best) break;
+        if (!lines && label_w(s + p, best, px) > max_w + LABEL_SLACK) best = label_cut(s + p, best, max_w, px);
         start[lines] = p;
         cnt[lines] = best;
         lines++;
@@ -425,9 +436,9 @@ int gfx_draw_label(int cx, int y, int max_w, const char* s, uint32_t fg, uint32_
     }
     char tail[64];
     const char* l2 = s + start[1];
-    if (lines == 2 && start[1] + cnt[1] < len) {          /* more than fits: ".." */
+    if (lines == 2 && (start[1] + cnt[1] < len || label_w(l2, cnt[1], px) > max_w + LABEL_SLACK)) {          /* more than fits: ".." */
         uint32_t n = cnt[1] < sizeof(tail) - 3 ? cnt[1] : sizeof(tail) - 3;
-        while (n && label_w(s + start[1], n, px) + label_w("..", 2, px) > max_w) n--;
+        while (n && (label_w(l2, n, px) + label_w("..", 2, px) > max_w || ((uint8_t)l2[n] & 0xC0) == 0x80)) n--;
         memcpy(tail, s + start[1], n);
         tail[n] = '.'; tail[n + 1] = '.'; tail[n + 2] = 0;
         l2 = tail;
@@ -589,6 +600,16 @@ void gfx_line_aa16(int x0, int y0, int x1, int y1, uint32_t c) {
             gfx_blend_px(xi, y, c, (16 - f) * 16);
             gfx_blend_px(xi + 1, y, c, f * 16);
         }
+    }
+}
+
+void gfx_chevron(int x, int y, int dx, int dy, int n, uint32_t c) {
+    int s = 16 * n / 2;
+    x = x * 16 + 8; y = y * 16 + 8;
+    for (int k = 0; k < 2; k++) {
+        int o = k * 8;
+        if (dy) { gfx_line_aa16(x - s, y - dy * s / 2 + o, x, y + dy * s / 2 + o, c); gfx_line_aa16(x, y + dy * s / 2 + o, x + s, y - dy * s / 2 + o, c); }
+        else { gfx_line_aa16(x - dx * s / 2 + o, y - s, x + dx * s / 2 + o, y, c); gfx_line_aa16(x + dx * s / 2 + o, y, x - dx * s / 2 + o, y + s, c); }
     }
 }
 

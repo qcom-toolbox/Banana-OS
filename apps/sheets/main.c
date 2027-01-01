@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "i18n.h"
 #include "ui.h"
 #include "kport.h"
 #include "filechooser.h"
@@ -61,7 +62,7 @@ static void take(book_t* b) {                                        /* the book
 static void open_file(const char* path) {
     char err[200] = "", t[300];
     book_t* b = NULL;
-    if (book_load(&b, path, err, sizeof(err))) { snprintf(t, sizeof(t), "%s: %s", base(path), err); say(t, 1); return; }
+    if (book_load(&b, path, err, sizeof(err))) { snprintf(t, sizeof(t), "%s: %s", base(path), _(err)); say(t, 1); return; }
     take(b);
     file_taken(path);
     if (B->unread) { snprintf(t, sizeof(t), _("%d formulas could not be read: their last results are shown"), B->unread); say(t, 1); }
@@ -458,7 +459,7 @@ void do_it(int cmd) {
 const item_t ITEMS[] = {
     { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", NULL }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_VALUES, "Paste values only", "Ctrl+Shift+V" },
-    { CMD_CLEAR, "Clear", "Delete" }, { CMD_CLEAR_ALL, "Clear with formats", NULL }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_GOTO, "Go to...", "Ctrl+G" },
+    { CMD_CLEAR, "Clear", "Del" }, { CMD_CLEAR_ALL, "Clear with formats", NULL }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_GOTO, "Go to...", "Ctrl+G" },
     { CMD_FILL_DOWN, "Fill down", "Ctrl+D" }, { CMD_FILL_RIGHT, "Fill right", "Ctrl+R" },
     { CMD_BOLD, "Bold", "Ctrl+B" }, { CMD_ITALIC, "Italic", "Ctrl+I" }, { CMD_UNDERLINE, "Underline", "Ctrl+U" }, { CMD_STRIKE, "Strikethrough", NULL }, { CMD_WRAP, "Wrap text", NULL },
     { CMD_LEFT, "Align left", NULL }, { CMD_CENTER, "Center", NULL }, { CMD_RIGHT, "Align right", NULL }, { CMD_COLOR, "Text color", NULL }, { CMD_FILL, "Cell color", NULL }, { CMD_BORDERS, "Borders", NULL },
@@ -470,7 +471,7 @@ const item_t ITEMS[] = {
     { CMD_MERGE, "Merge cells", NULL }, { CMD_SORT_UP, "Sort A to Z", NULL }, { CMD_SORT_DOWN, "Sort Z to A", NULL }, { CMD_FREEZE, "Freeze above and left of the cell", NULL }, { CMD_FREEZE_ROW, "Freeze the first row", NULL }, { CMD_FREEZE_COL, "Freeze the first column", NULL }, { CMD_UNFREEZE, "Unfreeze", NULL },
     { CMD_SHEET_NEW, "New sheet", NULL }, { CMD_SHEET_RENAME, "Rename", NULL }, { CMD_SHEET_REMOVE, "Delete", NULL }, { CMD_SHEET_LEFT, "Move left", NULL }, { CMD_SHEET_RIGHT, "Move right", NULL }, { CMD_ABOUT_KEYS, "Keys", "F1" },
     { CMD_CHART, "Chart...", "Ctrl+K" }, { CMD_CH_COLUMN, "Columns", NULL }, { CMD_CH_BAR, "Bars", NULL }, { CMD_CH_LINE, "Lines", NULL }, { CMD_CH_AREA, "Areas", NULL }, { CMD_CH_PIE, "Pie", NULL }, { CMD_CH_POINTS, "Points (X and Y)", NULL },
-    { CMD_CH_TITLE, "Title...", "F2" }, { CMD_CH_STACKED, "Stacked", NULL }, { CMD_CH_LEGEND, "Legend", NULL }, { CMD_CH_TURN, "Swap rows and columns", NULL }, { CMD_CH_DELETE, "Delete the chart", "Delete" },
+    { CMD_CH_TITLE, "Title...", "F2" }, { CMD_CH_STACKED, "Stacked", NULL }, { CMD_CH_LEGEND, "Legend", NULL }, { CMD_CH_TURN, "Swap rows and columns", NULL }, { CMD_CH_DELETE, "Delete the chart", "Del" },
 };
 static const int M_FILE[] = { CMD_NEW, CMD_OPEN, 0, CMD_SAVE, CMD_SAVE_AS, CMD_PDF, 0, CMD_ABOUT_KEYS, 0, CMD_CLOSE };
 static const int M_EDIT[] = { CMD_UNDO, CMD_REDO, 0, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_PASTE_VALUES, 0, CMD_CLEAR, CMD_CLEAR_ALL, CMD_FILL_DOWN, CMD_FILL_RIGHT, 0, CMD_ALL, CMD_FIND, CMD_FIND_NEXT, CMD_GOTO };
@@ -848,11 +849,11 @@ int main(int argc, char** argv) {
     paper_tall = letters;
     pdf_font = system_font;
     chart_word = translated;
-    g_win = __banana->win_open("Sheets", 900, 580);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Sheets"), 900, 580);
     if (g_win < 0) { fputs("sheets: Sheets needs the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 460, 300);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();
     B = book_new();
@@ -895,7 +896,7 @@ int main(int argc, char** argv) {
             if (kport_refresh()) { num_language(i18n_lang()); charts_stale(); g_gen++; }
             keep_decimal();
         }
-        file_title(g_win, "Sheets");
+        file_title(g_win, _("Sheets"));
         uint32_t sig = over_sig() ^ B->now;
         if (sig != shown) { draw(); __banana->win_update(g_win); shown = sig; }
         else if (!any) __banana->sleep_ms(20);

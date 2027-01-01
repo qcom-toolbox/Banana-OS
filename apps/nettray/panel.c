@@ -8,6 +8,7 @@
  * runs it against simulated adapters and radios. The connections and the
  * icon are gui/nettray.c's, shared with the taskbar.
  */
+#include "i18n.h"
 #include "../../gui/nettray.c"
 
 /* ── the panel ─────────────────────────────────────────────────────── */
@@ -54,26 +55,26 @@ static void scan_radio(void) {
     wifi_radio_t* r=current_radio();clear_selection();g_ap_page=0;
     if(!r) return;
     g_scanning=wifi_scan(r)>=0;
-    message(g_scanning?"Searching for nearby networks...":"Disconnect first, or wait for Wi-Fi.");
+    message(g_scanning?_("Searching for nearby networks..."):_("Disconnect first, or wait for Wi-Fi."));
 }
 static void connect_radio(void) {
     wifi_radio_t* r=current_radio();
-    if(!r || g_selected<0 || g_selected>=r->nap) { wipe_password();message("Select a network first.");return; }
+    if(!r || g_selected<0 || g_selected>=r->nap) { wipe_password();message(_("Select a network first."));return; }
     if(r->state!=WIFI_DOWN) {
-        wipe_password();message(r->state==WIFI_SCAN?"Wait for the scan to finish.":"Disconnect first, or wait for Wi-Fi.");return;
+        wipe_password();message(r->state==WIFI_SCAN?_("Wait for the scan to finish."):_("Disconnect first, or wait for Wi-Fi."));return;
     }
     wifi_ap_t* a=&r->aps[g_selected];
     if(a->ssid_len>sizeof(a->ssid) || a->ssid_len!=g_selected_ap.ssid_len || memcmp(a->ssid,g_selected_ap.ssid,a->ssid_len) ||
        memcmp(a->bssid,g_selected_ap.bssid,6) || a->privacy!=g_selected_ap.privacy || a->wpa2!=g_selected_ap.wpa2) {
-        clear_selection();message("Network list changed. Select it again.");return;
+        clear_selection();message(_("Network list changed. Select it again."));return;
     }
     if(!a->ssid_len || (a->privacy && !a->wpa2)) {
-        wipe_password();message("This network's security is unsupported.");return;
+        wipe_password();message(_("This network's security is unsupported."));return;
     }
     int rc=wifi_connect(r,a->ssid,a->ssid_len,g_password,!a->privacy);
     wipe_password();
     g_connecting=rc>=0;
-    message(rc<0?"Could not connect. Check password or scan.":"Connecting; waiting for authentication...");
+    message(rc<0?_("Could not connect. Check password or scan."):_("Connecting; waiting for authentication..."));
 }
 static int g_hover = -1;                      /* index of the hovered control */
 
@@ -82,10 +83,10 @@ static struct { int x,y,w,h,action,value;netdev_t* dev; } g_btn[32];
 static int g_nbtn;
 
 static void fmt_bytes(uint32_t b, char* out, int cap) {
-    if (b >= (10u << 20)) ksnprintf(out, (size_t)cap, "%u MB", b >> 20);
-    else if (b >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u MB", b >> 20, ((b >> 10) & 1023) * 10 / 1024);
-    else if (b >= 1024) ksnprintf(out, (size_t)cap, "%u KB", b >> 10);
-    else ksnprintf(out, (size_t)cap, "%u bytes", b);
+    if (b >= (10u << 20)) ksnprintf(out, (size_t)cap, "%u %s", b >> 20, _("MB"));
+    else if (b >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u %s", b >> 20, ((b >> 10) & 1023) * 10 / 1024, _("MB"));
+    else if (b >= 1024) ksnprintf(out, (size_t)cap, "%u %s", b >> 10, _("KB"));
+    else ksnprintf(out, (size_t)cap, _("%u bytes"), b);
 }
 
 /* the lines an adapter takes in the panel */
@@ -123,7 +124,7 @@ static void button(int i,int x,int y,const char* text,netdev_t* dev) {
 static void ap_name(const wifi_ap_t* a,char* text,unsigned max) {
     unsigned n=a->ssid_len;if(n>max) n=max;
     for(unsigned i=0;i<n;i++) text[i]=a->ssid[i]>=32 && a->ssid[i]<127?(char)a->ssid[i]:'?';
-    text[n]=0;if(!n) kstrlcpy(text,"(hidden)",max+1);
+    text[n]=0;if(!n) kstrlcpy(text,_("(hidden)"),max+1);
 }
 static void draw_wifi_panel(int x,int y) {
     char t[80];wifi_radio_t* r=current_radio();
@@ -134,12 +135,12 @@ static void draw_wifi_panel(int x,int y) {
         control(x,y+80,192,_("Wi-Fi settings..."),ACT_WIFI_SETTINGS,0,NULL);return;
     }
     if(g_scanning && r->state!=WIFI_SCAN) {
-        message(r->nap?"Select a network.":"No networks found. Try Scan.");g_scanning=0;
+        message(r->nap?_("Select a network."):_("No networks found. Try Scan."));g_scanning=0;
     }
     if(g_connecting && (r->state==WIFI_UP || r->state==WIFI_DOWN)) {
-        message(r->state==WIFI_UP?"Connected.":"Connection failed or disconnected.");g_connecting=0;
+        message(r->state==WIFI_UP?_("Connected."):_("Connection failed or disconnected."));g_connecting=0;
     }
-    ksnprintf(t,sizeof(t),"%s: %s",r->nd.ifname,wifi_state_name(r));
+    ksnprintf(t,sizeof(t),"%s: %s",r->nd.ifname,_(wifi_state_name(r)));
     gfx_draw_text(x,y+28,t,C_TEXT,C_BG);
     control(x,y+54,68,_("Scan"),ACT_SCAN,0,NULL);
     control(x+74,y+54,116,_("Next radio"),ACT_RADIO,0,NULL);
@@ -152,7 +153,7 @@ static void draw_wifi_panel(int x,int y) {
         uint32_t bg=index==g_selected?TC(0x405478):g_hover==g_nbtn?TC(0x303A4A):C_BG;
         int yy=y+98+i*28;gfx_fill_rect(x,yy-4,PW-2*PAD,26,bg);
         gfx_draw_text(x+4,yy,name,C_TEXT,bg);
-        ksnprintf(t,sizeof(t),"%s %d",ap->wpa2?"WPA2":ap->privacy?"Other":"Open",ap->rssi);
+        ksnprintf(t,sizeof(t),"%s %d",ap->wpa2?"WPA2":ap->privacy?_("Other"):_("Not secured"),ap->rssi);
         gfx_draw_text(x+192,yy,t,C_DIM,bg);
         hit(x,yy-4,PW-2*PAD,26,ACT_AP,index,NULL);
     }
@@ -161,7 +162,7 @@ static void draw_wifi_panel(int x,int y) {
     ksnprintf(t,sizeof(t),"%d / %d",g_ap_page+1,pages);gfx_draw_text(x+56,y+214,t,C_DIM,C_BG);
     control(x+136,y+214,40,">",ACT_NEXT,0,NULL);
     char name[33]="";if(g_selected>=0) ap_name(&g_selected_ap,name,32);
-    name[29]=0;ksnprintf(t,sizeof(t),"Selected: %s",name);gfx_draw_text(x,y+242,t,C_TEXT,C_BG);
+    name[29]=0;ksnprintf(t,sizeof(t),_("Selected: %s"),name);gfx_draw_text(x,y+242,t,C_TEXT,C_BG);
     gfx_draw_text(x,y+262,_("Password (WPA2)"),C_DIM,C_BG);
     gfx_fill_rect(x,y+276,PW-2*PAD,24,TC(0x10141C));
     unsigned n=(unsigned)strlen(g_password);if(n>38) n=38;
@@ -217,7 +218,7 @@ void nettray_draw(void) {
         uint32_t sc = k->state == ST_CONNECTED ? C_OK : k->state == ST_CONNECTING ? C_WAIT
                     : k->state == ST_NO_LINK ? C_BAD : C_DIM;
         wifi_radio_t* radio=wifi_from_device(d);
-        const char* st = radio?wifi_state_name(radio):state_name(k->state);
+        const char* st = radio?_(wifi_state_name(radio)):state_name(k->state);
         gfx_draw_text(g_x + PW - PAD - gfx_text_width(st), y + LH, st, sc, C_BG);
         y += LH;
         kstrlcpy(t, d->model ? d->model : d->name, sizeof(t));
@@ -226,22 +227,22 @@ void nettray_draw(void) {
         y += LH;
         if (k->active && k->state == ST_CONNECTED) {
             char a[16];
-            ip4_to_str(nif->ip, a);      row(x + 24, y, "IPv4 address", a); y += LH;
-            ip4_to_str(nif->netmask, a); row(x + 24, y, "Subnet mask", a);  y += LH;
-            ip4_to_str(nif->gateway, a); row(x + 24, y, "Gateway", nif->gateway ? a : "none"); y += LH;
-            ip4_to_str(nif->dns, a);     row(x + 24, y, "DNS server", nif->dns ? a : "none"); y += LH;
-            if (nif->dhcp) ksnprintf(v, sizeof(v), "DHCP (%u h lease)", nif->lease_s / 3600);
-            else kstrlcpy(v, "set by hand", sizeof(v));
-            row(x + 24, y, "Address from", v); y += LH;
+            ip4_to_str(nif->ip, a);      row(x + 24, y, _("IPv4 address"), a); y += LH;
+            ip4_to_str(nif->netmask, a); row(x + 24, y, _("Subnet mask"), a);  y += LH;
+            ip4_to_str(nif->gateway, a); row(x + 24, y, _("Gateway"), nif->gateway ? a : _("none")); y += LH;
+            ip4_to_str(nif->dns, a);     row(x + 24, y, _("DNS server"), nif->dns ? a : _("none")); y += LH;
+            if (nif->dhcp) ksnprintf(v, sizeof(v), _("DHCP (%u h lease)"), nif->lease_s / 3600);
+            else kstrlcpy(v, _("set by hand"), sizeof(v));
+            row(x + 24, y, _("Address from"), v); y += LH;
         }
         ksnprintf(v, sizeof(v), "%02x:%02x:%02x:%02x:%02x:%02x", d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5]);
         if (k->active) {
-            row(x + 24, y, "MAC address", v); y += LH;
+            row(x + 24, y, _("MAC address"), v); y += LH;
             char s1[16], s2[16];
             fmt_bytes(d->tx_bytes, s1, sizeof(s1));
             fmt_bytes(d->rx_bytes, s2, sizeof(s2));
             ksnprintf(v, sizeof(v), "%s / %s", s1, s2);
-            row(x + 24, y, "Sent / recvd", v); y += LH;
+            row(x + 24, y, _("Sent / recvd"), v); y += LH;
         } else {
             button(i, x + 24, y + 2, _("Use this one"), d);
             y += LH;
@@ -309,15 +310,15 @@ static int activate(int b) {
     case ACT_CARDS:g_adapter_page++;break;
     case ACT_SCAN:scan_radio();break;
     case ACT_RADIO:clear_selection();g_radio_index++;r=current_radio();if(r && r->state==WIFI_DOWN) scan_radio();break;
-    case ACT_DISCONNECT:clear_selection();if(r) wifi_disconnect(r);g_connecting=0;g_scanning=0;message("Disconnected.");break;
+    case ACT_DISCONNECT:clear_selection();if(r) wifi_disconnect(r);g_connecting=0;g_scanning=0;message(_("Disconnected."));break;
     case ACT_AP:
         clear_selection();
         if(r && value>=0 && value<r->nap) {
             g_selected=value;g_selected_ap=r->aps[value];
             g_password_focus=g_selected_ap.privacy && g_selected_ap.wpa2;
-            message(!g_selected_ap.ssid_len?"Hidden SSID is not supported.":
-                    g_selected_ap.privacy && !g_selected_ap.wpa2?"This network's security is unsupported.":
-                    g_selected_ap.privacy?"Enter the Wi-Fi password.":"Open network: no password required.");
+            message(!g_selected_ap.ssid_len?_("Hidden SSID is not supported."):
+                    g_selected_ap.privacy && !g_selected_ap.wpa2?_("This network's security is unsupported."):
+                    g_selected_ap.privacy?_("Enter the Wi-Fi password."):_("Open network: no password required."));
         }
         break;
     case ACT_PASSWORD:g_password_focus=r && g_selected>=0 && g_selected_ap.privacy && g_selected_ap.wpa2;break;

@@ -72,6 +72,8 @@ void gfx_round_frame(int x, int y, int w, int h, int r, uint32_t fill, uint32_t 
 void gfx_bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo);
 /* an anti-aliased line, its ends in 1/16 pixel */
 void gfx_line_aa16(int x0, int y0, int x1, int y1, uint32_t c);
+/* a chevron n pixels wide around (x, y), that points to (dx, dy): one of them 0, the other 1 or -1 */
+void gfx_chevron(int x, int y, int dx, int dy, int n, uint32_t c);
 /* a soft shadow around a rounded rectangle */
 void gfx_soft_shadow(int x, int y, int w, int h, int r, int spread, int dy, int alpha);
 

@@ -3,6 +3,7 @@
 #include <banana.h>
 #include <stdio.h>
 #include <string.h>
+#include "i18n.h"
 #include "kport.h"
 #include "taskmgr.h"
 #include "kbnav.h"
@@ -37,11 +38,11 @@ static int nav_code(int k) {
 }
 
 int main(int argc, char** argv) {
-    g_win = __banana->win_open("Task Manager", 760, 500);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Task Manager"), 760, 500);
     if (g_win < 0) { fputs("taskmgr: the Task Manager is part of the desktop (startx) - try `top` here\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 600, 380);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();                                   /* (gui/gfx.c: draws only once told there is a screen) */
     taskmgr_open();
@@ -80,7 +81,7 @@ int main(int argc, char** argv) {
         uint32_t now = __banana->ticks_ms();
         if (now - refreshed >= 1000) {               /* (taskmgr_signature samples once a second too) */
             refreshed = now;
-            if (kport_refresh()) shown = 0;
+            if (kport_refresh()) { shown = 0; __banana->win_set_title(g_win, _("Task Manager")); }
         }
         uint32_t sig = taskmgr_signature() ^ ctxmenu_signature();
         if (taskmgr_is_open() && (sig != shown || !shown)) {

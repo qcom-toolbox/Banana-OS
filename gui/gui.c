@@ -95,7 +95,7 @@ static int menu_has_sub(int slot) { int a = MENU_ACTS[menu_idx(slot)]; return a 
 /* The desktop: big icons with their names under them, like Windows - the
  * built-in programs, then every installed app; in columns from the top
  * left. One click selects, a double click opens. */
-#define CELL_W 80
+#define CELL_W 92
 #define CELL_H 74
 #define DESK_X 4
 #define DESK_Y 6
@@ -411,7 +411,9 @@ static void draw_terminal_window(const fb_info_t* fi, const term_win_t* win) {
     uint32_t title = win_title_bg(active);
     win_draw_frame_ex(w.x, w.y, w.w, w.h, title_h, active, w.maxed, 0x00000000u, title,
                       active ? TC(0x434D5E) : TC(0x343B47));
-    win_draw_title(w.x + 12, w.y + 8, _("Terminal"), w.w - 110, active, title);
+    int icon = w.w > 200;
+    if (icon) { int s = progicon_scale; progicon_scale = 1; progicon_terminal(w.x + 10, w.y + 5, title); progicon_scale = s; }
+    win_draw_title(w.x + (icon ? 32 : 12), w.y + 8, _("Terminal"), w.w - 110 - (icon ? 20 : 0), active, title);
 
     /* minimize, maximize / restore, close */
     win_draw_button_row(w.x + w.w, w.y + 4, 12, 1, w.maxed);
@@ -582,8 +584,8 @@ static void notification_action(int action, void* ctx) {
 }
 void gui_new_version(int build) {
     char title[40];
-    ksnprintf(title, sizeof(title), "Banana OS build %d", build);
-    notify_post("Update", title, _("A new version is available"), ACT_UPDATE);
+    ksnprintf(title, sizeof(title), _("Banana OS build %d"), build);
+    notify_post(_("Update"), title, _("A new version is available"), ACT_UPDATE);
 }
 
 void gui_init(void) {
@@ -1174,10 +1176,10 @@ static void open_window_menu(int h, int mx, int my) {
     items[n++] = (ctx_item_t){ "Snap to the left half", WM_LEFT, !resizable };
     items[n++] = (ctx_item_t){ "Snap to the right half", WM_RIGHT, !resizable };
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-    items[n++] = (ctx_item_t){ wm_top_of(h) ? "Always on top: on" : "Always on top: off", WM_TOP, 0 };
+    items[n++] = (ctx_item_t){ "Always on top", WM_TOP, wm_top_of(h) ? CTX_CHECK : 0 };
     for (int d = 0; d < NDESK && n < CTX_MAX_ITEMS - 2; d++) {
         if (d == wm_desk_of(h)) continue;
-        ksnprintf(g_wmenu_desk[d], sizeof(g_wmenu_desk[d]), "Move to desktop %d", d + 1);
+        ksnprintf(g_wmenu_desk[d], sizeof(g_wmenu_desk[d]), _("Move to desktop %d"), d + 1);
         items[n++] = (ctx_item_t){ g_wmenu_desk[d], WM_DESK0 + d, 0 };
     }
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
@@ -1297,6 +1299,13 @@ static int tb_button_at(const fb_info_t* fi, int mx, int my) {
 /* a little glyph per kind of window */
 static int  builtin_act(const char* name);
 static void desk_icon(int act, int x, int y, const char* app);
+void appwin_icon(const char* app, int x, int y, uint32_t bg) {
+    (void)bg;
+    int act = builtin_act(app), saved = progicon_scale;
+    progicon_scale = 1;
+    desk_icon(act >= 0 ? act : ACT_RUN_APP, x, y, app);
+    progicon_scale = saved;
+}
 static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
     int k = h >> 8, i = h & 0xFF;
     if (k == WK_TERM) { progicon_terminal(x, y, bg); return; }
@@ -1464,6 +1473,9 @@ static int        g_shown;                    /* the desktop was drawn once */
 static int start_menu_y(const fb_info_t* fi) { return (int)fi->height - BAR_H - START_MENU_H - 4; }
 
 /* ── the desktop's icons ─────────────────────────────────────────────── */
+
+/* as it is written under the icon: the system's own names in the language */
+static const char* desk_label(const desk_item_t* d) { return d->kind == DK_TRASH || d->link == SC_APP ? tr(d->label) : d->label; }
 
 static void desk_add(int act, const char* label, const char* app) {
     if (g_ndesk >= DESK_MAX) return;
@@ -1954,7 +1966,7 @@ static void draw_desktop_icons(const fb_info_t* fi) {
                            g_desk[i].kind == DK_DIR ? FI_FOLDER : fileicon_for_name(g_desk[i].label);
             fileicon_draw(k, x + (CELL_W - 32) / 2, y + 3, 32);
         }
-        gfx_draw_label(x + CELL_W / 2, y + 40, CELL_W - 6, g_desk[i].label, TC(0xFFFFFF), sel ? TC(0x315A9C) : 0);   /* (white on the wallpaper, whatever the theme) */
+        gfx_draw_label(x + CELL_W / 2, y + 40, CELL_W - 6, desk_label(&g_desk[i]), 0xFFFFFF, sel ? TC(0x315A9C) : 0);   /* (white on the wallpaper, whatever the theme) */
     }
     progicon_scale = 1;
 }
@@ -2164,9 +2176,7 @@ static void open_submenu(const fb_info_t* fi, int slot) {
         for (int i = 0; i < k && n < CTX_MAX_ITEMS - 2; i++) {
             if (!pkg_is_desktop(&g_pkgs[i]) || !strcmp(g_pkgs[i].name, "terminal")) continue;
             kstrlcpy(g_prog_names[n], g_pkgs[i].name, PKG_NAME_MAX);
-            items[n].label = g_pkgs[i].title[0] ? g_pkgs[i].title : g_pkgs[i].name;
-            items[n].id = n;
-            items[n].disabled = 0;
+            items[n] = (ctx_item_t){ g_pkgs[i].title[0] ? g_pkgs[i].title : g_pkgs[i].name, n, 0 };
             n++;
         }
         if (!n) items[n++] = (ctx_item_t){ "(no apps installed)", -1, 1 };
@@ -2309,8 +2319,8 @@ static void draw_volume_osd(const fb_info_t* fi) {
     int v = audio_get_volume();
     draw_bevel_box(x, y, w, h, TC(0x1D232C), TC(0x505E74), TC(0x10151D));
     char t[32];
-    if (v == 0) kstrlcpy(t, "Sound off", sizeof(t));
-    else ksnprintf(t, sizeof(t), "Volume %d%%", v);
+    if (v == 0) kstrlcpy(t, _("Sound off"), sizeof(t));
+    else ksnprintf(t, sizeof(t), _("Volume %d%%"), v);
     gfx_draw_text(x + 14, y + 10, t, TC(0xE8EEF6), TC(0x1D232C));
     gfx_fill_rect(x + 14, y + 30, w - 28, 10, TC(0x303A4A));
     gfx_fill_rect(x + 14, y + 30, (w - 28) * v / 100, 10, TC(0x68A8F0));
@@ -2389,7 +2399,7 @@ static void render_overlays(const fb_info_t* fi, int mx, int my) {
     if (g_desk_osd) {                               /* "Desktop 2", after switching */
         char t[40];
         if (g_osd_text[0]) kstrlcpy(t, g_osd_text, sizeof(t));
-        else ksnprintf(t, sizeof(t), "Desktop %d", g_cur_desk + 1);
+        else ksnprintf(t, sizeof(t), _("Desktop %d"), g_cur_desk + 1);
         int w = (int)strlen(t) * 16 + 40, h = 44;
         if (w < 180) w = 180;
         int x = ((int)fi->width - w) / 2, y = ((int)fi->height - BAR_H) / 2 - h / 2;
@@ -2517,12 +2527,12 @@ static void ask_click(int mx, int my) {
 /* New shortcut: what was typed, as a shortcut on the desktop */
 static int new_shortcut_done(const char* text, char* err, int ecap) {
     char target[FS_PATH_LEN], name[FS_NAME_LEN];
-    if (!text[0]) { kstrlcpy(err, "Type what the shortcut should open.", (size_t)ecap); return -1; }
+    if (!text[0]) { kstrlcpy(err, _("Type what the shortcut should open."), (size_t)ecap); return -1; }
     if (shortcut_resolve(text, target, sizeof(target), name, sizeof(name)) == SC_NONE) {
-        ksnprintf(err, (size_t)ecap, "Cannot find \"%s\".", text);
+        ksnprintf(err, (size_t)ecap, _("Cannot find \"%s\"."), text);
         return -1;
     }
-    if (gui_desktop_shortcut(name, target) != 0) { kstrlcpy(err, "The shortcut could not be made.", (size_t)ecap); return -1; }
+    if (gui_desktop_shortcut(name, target) != 0) { kstrlcpy(err, _("The shortcut could not be made."), (size_t)ecap); return -1; }
     return 0;
 }
 
@@ -2534,8 +2544,8 @@ static void desktop_menu_cb(int id, void* arg) {
     case DM_NEWFOLDER: desk_new(1); break;
     case DM_NEWFILE: desk_new(0); break;
     case DM_NEWLINK:
-        ask_open(_("Create shortcut"), "What should the shortcut open?",
-                 "e.g. Notepad, example.com or ~/Music", new_shortcut_done);
+        ask_open(_("Create shortcut"), _("What should the shortcut open?"),
+                 _("e.g. Notepad, example.com or ~/Music"), new_shortcut_done);
         break;
     case DM_PASTE: fileops_paste(DESKTOP_DIR, msg, sizeof(msg)); desk_refresh(1); break;
     case DM_OPENDIR: files_run(DESKTOP_DIR, NULL, 0, 0); break;
@@ -2616,7 +2626,7 @@ static void icon_menu_cb(int id, void* arg) {
 
 static void open_icon_menu(int i, int mx, int my) {
     char open[64];
-    ksnprintf(open, sizeof(open), "Open %s", g_desk[i].label);
+    ksnprintf(open, sizeof(open), _("Open %s"), desk_label(&g_desk[i]));
     ctx_item_t items[10];
     int n = 0;
     g_icon_menu_i = i;
@@ -2730,7 +2740,7 @@ static void open_taskbar_menu(const fb_info_t* fi, int mx, int my) {
         { _("Restore all windows"), TBM_RESTORE_ALL, g_ntb == 0 },
         { CTX_SEP, 0, 0 },
         { _("New terminal"), TBM_TERMINAL, 0 },
-        { g_tb_desks ? "Hide desktop buttons" : "Show desktop buttons", TBM_DESKS, 0 },
+        { _("Desktop buttons"), TBM_DESKS, g_tb_desks ? CTX_CHECK : 0 },
         { _("Taskbar settings"), TBM_SETTINGS, 0 },
         { _("Lock screen"), TBM_LOCK, 0 },
         { _("Exit to shell"), TBM_QUIT, 0 },
@@ -3443,7 +3453,7 @@ static void gui_poll_body(void) {
             g_screenshot_requested = 0;
             char path[FS_PATH_LEN];
             int rc = screenshot_take(NULL, path, sizeof(path));
-            kstrlcpy(g_osd_text, rc == 0 ? "Screenshot saved to Pictures" : "Screenshot failed", sizeof(g_osd_text));
+            kstrlcpy(g_osd_text, rc == 0 ? _("Screenshot saved to Pictures") : _("Screenshot failed"), sizeof(g_osd_text));
             g_desk_osd = 1;
             g_desk_osd_until = timer_ms() + 2000;
             g_force_redraw = 1;
@@ -3702,7 +3712,7 @@ static void do_action(int act) {
             g_lock_pending = 1;            /* gui_poll() shows it, outside any menu */
 #endif
         } else {
-            settings_run(SETTINGS_PAGE_STARTUP, "Set a password first to lock the screen", NULL);
+            settings_run(SETTINGS_PAGE_STARTUP, _("Set a password first to lock the screen"), NULL);
         }
         break;
     }
@@ -4378,9 +4388,9 @@ static void cb_draw(const fb_info_t* fi) {
     draw_bevel_box(px, py, pw, ph, CB_BG, TC(0x505E74), TC(0x0C0F14));
     gfx_draw_text(px + 14, py + 13, _("Clipboard"), TC(0xFFFFFF), CB_BG);
     int n = clipboard_hist_count();
-    int bw = 10 * 8, bx = px + pw - bw - 12;
+    int bw = gfx_text_width(_("Clear all")) + 16, bx = px + pw - bw - 12;
     draw_bevel_box(bx, py + 7, bw, 20, n ? TC(0x303740) : TC(0x262B33), TC(0x535D6E), TC(0x15191F));
-    gfx_draw_text(bx + (bw - 9 * 8) / 2, py + 13, _("Clear all"), n ? TC(0xE8EEF6) : TC(0x687384), n ? TC(0x303740) : TC(0x262B33));
+    gfx_draw_text(bx + 8, py + 13, _("Clear all"), n ? TC(0xE8EEF6) : TC(0x687384), n ? TC(0x303740) : TC(0x262B33));
     int y = py + CB_HEAD_H;
     if (!n) {
         gfx_draw_text(px + 14, y + 10, _("Nothing copied yet."), TC(0xE8EEF6), CB_BG);
@@ -4396,7 +4406,7 @@ static void cb_draw(const fb_info_t* fi) {
         draw_bevel_box(px + 8, y + 2, pw - 16, CB_ROW_H - 4, bg, sel ? TC(0x90B8F0) : TC(0x384252), TC(0x10151D));
         char lines[2][96];
         cb_preview(buf, (pw - 16 - 52) / 8, lines);
-        if (!lines[0][0]) kstrlcpy(lines[0], "(spaces only)", sizeof(lines[0]));
+        if (!lines[0][0]) kstrlcpy(lines[0], _("(spaces only)"), sizeof(lines[0]));
         gfx_draw_text(px + 16, y + 9, lines[0], TC(0xE8EEF6), bg);
         if (lines[1][0]) gfx_draw_text(px + 16, y + 23, lines[1], TC(0xC2CCD8), bg);
         cb_draw_pin(px + pw - 46, y + 12, pinned, bg);
@@ -4438,7 +4448,7 @@ static void cb_click(const fb_info_t* fi, int mx, int my) {
     int px, py, pw, ph, rows;
     cb_geom(fi, &px, &py, &pw, &ph, &rows);
     if (mx < px || mx >= px + pw || my < py || my >= py + ph) { g_cb_open = 0; return; }
-    int bw = 10 * 8, bx = px + pw - bw - 12;
+    int bw = gfx_text_width(_("Clear all")) + 16, bx = px + pw - bw - 12;
     if (my >= py + 7 && my < py + 27 && mx >= bx && mx < bx + bw) { clipboard_hist_clear(); g_cb_sel = g_cb_top = 0; return; }
     int r = (my - py - CB_HEAD_H) / CB_ROW_H;
     if (my < py + CB_HEAD_H || r < 0 || r >= rows) return;
@@ -4502,16 +4512,16 @@ static void np_draw(const fb_info_t* fi) {
     if (g_np_sel < 0) g_np_sel = 0;
 
     draw_bevel_box(px, py, pw, ph, NP_BG, TC(0x00505E74u), TC(0x0010151Du));
-    gfx_draw_text(px + 14, py + 13, "Notifications", TC(0x00FFFFFFu), NP_BG);
+    gfx_draw_text(px + 14, py + 13, _("Notifications"), TC(0x00FFFFFFu), NP_BG);
 
-    int bw = 10 * 8, bx = px + pw - bw - 12;
+    int bw = gfx_text_width(_("Clear all")) + 16, bx = px + pw - bw - 12;
     draw_bevel_box(bx, py + 7, bw, 20, n ? TC(0x00303740u) : TC(0x00262B33u), TC(0x00535D6Eu), TC(0x0015191Fu));
-    gfx_draw_text(bx + (bw - 9 * 8) / 2, py + 13, "Clear all", n ? TC(0x00E8EEF6u) : TC(0x00687384u), n ? TC(0x00303740u) : TC(0x00262B33u));
+    gfx_draw_text(bx + 8, py + 13, _("Clear all"), n ? TC(0x00E8EEF6u) : TC(0x00687384u), n ? TC(0x00303740u) : TC(0x00262B33u));
 
     int y = py + NP_HEAD_H;
     if (!n) {
-        gfx_draw_text(px + 14, y + 10, "No notifications.", TC(0x00E8EEF6u), NP_BG);
-        gfx_draw_text(px + 14, y + 28, "Recent alerts will appear here.", TC(0x009AA6B6u), NP_BG);
+        gfx_draw_text(px + 14, y + 10, _("No notifications."), TC(0x00E8EEF6u), NP_BG);
+        gfx_draw_text(px + 14, y + 28, _("Recent alerts will appear here."), TC(0x009AA6B6u), NP_BG);
     }
 
     int first = g_np_sel >= rows && rows > 0 ? g_np_sel - rows + 1 : 0;
@@ -4522,18 +4532,13 @@ static void np_draw(const fb_info_t* fi) {
         uint32_t bg = sel ? NP_ROW_SEL : NP_ROW;
         draw_bevel_box(px + 8, y + 2, pw - 16, NP_ROW_H - 4, bg, sel ? TC(0x0090B8F0u) : TC(0x00384252u), TC(0x0010151Du));
 
-        char hdr[48];
+        char hdr[sizeof(item.app) + sizeof(item.title) + 4];
         ksnprintf(hdr, sizeof(hdr), "%s: %s", item.app, item.title);
-        if (strlen(hdr) > 36) { hdr[33] = '.'; hdr[34] = '.'; hdr[35] = '.'; hdr[36] = 0; }
-        gfx_draw_text(px + 16, y + 8, hdr, TC(0x00FFFFFFu), bg);
-
-        char body[48];
-        kstrlcpy(body, item.body, sizeof(body));
-        if (strlen(body) > 36) { body[33] = '.'; body[34] = '.'; body[35] = '.'; body[36] = 0; }
-        gfx_draw_text(px + 16, y + 24, body, TC(0x00C2CCD8u), bg);
+        gfx_draw_text_clip(px + 16, y + 8, hdr, pw - 32, TC(0x00FFFFFFu), bg);
+        gfx_draw_text_clip(px + 16, y + 24, item.body, pw - 32, TC(0x00C2CCD8u), bg);
     }
 
-    gfx_draw_text(px + 14, py + ph - 15, "Enter: open  Esc: close", TC(0x009AA6B6u), NP_BG);
+    gfx_draw_text(px + 14, py + ph - 15, _("Enter: open  Esc: close"), TC(0x009AA6B6u), NP_BG);
 }
 
 static int np_key(int code) {
@@ -4562,7 +4567,7 @@ static void np_click(const fb_info_t* fi, int mx, int my) {
     int px, py, pw, ph, rows;
     np_geom(fi, &px, &py, &pw, &ph, &rows);
     if (mx < px || mx >= px + pw || my < py || my >= py + ph) { g_np_open = 0; return; }
-    int bw = 10 * 8, bx = px + pw - bw - 12;
+    int bw = gfx_text_width(_("Clear all")) + 16, bx = px + pw - bw - 12;
     if (my >= py + 7 && my < py + 27 && mx >= bx && mx < bx + bw) {
         notify_clear_history();
         g_np_sel = 0;
@@ -4704,10 +4709,11 @@ static void desk_clip_marked(int cut) {
 }
 
 static void desk_new(int folder) {
-    char p[FS_PATH_LEN];
+    char p[FS_PATH_LEN], name[64];
+    if (folder) kstrlcpy(name, _("New folder"), sizeof(name)); else ksnprintf(name, sizeof(name), "%s.txt", _("New text document"));
     fs_mkdir_p(DESKTOP_DIR);
-    if (fileops_unique(DESKTOP_DIR, folder ? "New folder" : "New text document.txt", p, sizeof(p)) < 0) {
-        notify_post("desktop", "Desktop", "Cannot create an item: no available name or path too long.", 0);
+    if (fileops_unique(DESKTOP_DIR, name, p, sizeof(p)) < 0) {
+        notify_post("desktop", _("Desktop"), _("Cannot create an item: no available name or path too long."), 0);
         return;
     }
     if (folder) fs_mkdir(p);
@@ -4983,11 +4989,11 @@ static void dnd_draw(const fb_info_t* fi, int mx, int my) {
     char t[64];
     int copy = (keyboard_mods() & 2) != 0;
     int dk = my < (int)fb_info()->height - BAR_H ? drop_kind(mx, my) : DROP_NONE;
-    if (g_ndnd && (g_desk_drop >= 0 && g_desk[g_desk_drop].kind == DK_TRASH)) ksnprintf(t, sizeof(t), "Delete %d", g_ndnd);
-    else if (dk == DROP_TYPE) ksnprintf(t, sizeof(t), "Type the path%s", g_ndnd > 1 ? "s" : "");
-    else if (dk == DROP_OPEN) ksnprintf(t, sizeof(t), "Open %s", fileops_base(g_dnd[0]));
-    else if (n == 1) ksnprintf(t, sizeof(t), "%s%s", copy ? "+ " : "", g_ndnd ? fileops_base(g_dnd[0]) : g_desk[g_dnd_icons[0]].label);
-    else ksnprintf(t, sizeof(t), "%s%d items", copy ? "+ " : "", n);
+    if (g_ndnd && (g_desk_drop >= 0 && g_desk[g_desk_drop].kind == DK_TRASH)) ksnprintf(t, sizeof(t), _("Delete %d"), g_ndnd);
+    else if (dk == DROP_TYPE) kstrlcpy(t, g_ndnd > 1 ? _("Type the paths") : _("Type the path"), sizeof(t));
+    else if (dk == DROP_OPEN) ksnprintf(t, sizeof(t), _("Open %s"), fileops_base(g_dnd[0]));
+    else if (n == 1) ksnprintf(t, sizeof(t), "%s%s", copy ? "+ " : "", g_ndnd ? fileops_base(g_dnd[0]) : desk_label(&g_desk[g_dnd_icons[0]]));
+    else { char c[32]; ksnprintf(c, sizeof(c), _("%d items"), n); ksnprintf(t, sizeof(t), "%s%s", copy ? "+ " : "", c); }
     if (strlen(t) > 22) { t[20] = '.'; t[21] = '.'; t[22] = 0; }
     int w = 44 + gfx_text_width(t);
     gfx_fill_rect(x, y, w, 38, TC(0x2A3A52));

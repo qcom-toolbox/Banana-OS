@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include "i18n.h"
 #include "kport.h"
 #include "sx.h"
 #include "timer.h"
@@ -158,7 +159,7 @@ int sx_cmd(char* msg, int cap, const char* fmt, ...) {
         const char* m = out;
         if (!strncmp(m, "sysconf: ", 9) || !strncmp(m, "sysadm: ", 8)) m = strchr(m, ' ') + 1;
         else if (ok) m = out[2] ? out + 3 : "";
-        kstrlcpy(msg, m[0] || ok ? m : "the system did not answer", (size_t)cap);
+        kstrlcpy(msg, m[0] || ok ? m : _("the system did not answer"), (size_t)cap);
     }
     if (banana_thread_id() == 0) { sx_refresh(); kport_refresh(); }
     else g_main_dirty = 1;
@@ -847,14 +848,14 @@ int  user_set_admin(const char* name, int admin, char* err, int ecap) { return s
 /* one's own password (the current one checked by the kernel), another user's (an administrator's) */
 int  sx_passwd_self(const char* current, const char* pw, char* msg, int cap) {
     char path[160];
-    if (sx_secret(path, sizeof(path), current, pw)) { kstrlcpy(msg, "Could not save the password", (size_t)cap); return -1; }
+    if (sx_secret(path, sizeof(path), current, pw)) { kstrlcpy(msg, _("Could not save the password"), (size_t)cap); return -1; }
     int rc = sx_cmd(msg, cap, "sysconf passwd %s", path);
     unlink(path);
     return rc;
 }
 int  sx_passwd_user(const char* user, const char* pw, char* msg, int cap) {
     char path[160];
-    if (sx_secret(path, sizeof(path), "", pw)) { kstrlcpy(msg, "Could not save the password", (size_t)cap); return -1; }
+    if (sx_secret(path, sizeof(path), "", pw)) { kstrlcpy(msg, _("Could not save the password"), (size_t)cap); return -1; }
     int rc = sx_cmd(msg, cap, "sysadm passwd %s %s", user, path);
     unlink(path);
     return rc;

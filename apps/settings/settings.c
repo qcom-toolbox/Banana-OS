@@ -92,33 +92,33 @@ void shell_power(int reboot);
 #define C_FIELD  TC(0x141920)
 
 enum { PG_DISPLAY = 0, PG_THEMES, PG_FONTS, PG_SCREEN, PG_TASKBAR, PG_SOUND, PG_KEYBOARD, PG_LANGUAGE, PG_MOUSE, PG_NETWORK, PG_TIME, PG_STARTUP, PG_APPS, PG_ABOUT, PG_WIFI, PG_POWER, PG_UPDATE, PG_USERS, PG_FIREWALL, PG_COUNT };
-static const char* const PAGE_NAMES[PG_COUNT] = { "Wallpaper", "Themes", "Fonts", "Screen", "Taskbar", "Sound", "Keyboard", "Language", "Mouse", "Network", "Date & time", "Startup", "Apps", "About", "Wi-Fi", "Power & USB-C", "System update", "Users", "Firewall" };
+static const char* const PAGE_NAMES[PG_COUNT] = { N_("Wallpaper"), N_("Themes"), N_("Fonts"), N_("Screen"), N_("Taskbar"), N_("Sound"), N_("Keyboard"), N_("Language"), N_("Mouse"), N_("Network"), N_("Date & time"), N_("Startup"), N_("Apps"), N_("About"), "Wi-Fi", N_("Power & USB-C"), N_("System update"), N_("Users"), N_("Firewall") };
 /* what each page is for: the line under its title */
 static const char* const PAGE_DESC[PG_COUNT] = {
-    "The picture behind your desktop - a preset, or one of your own",
-    "Colours for the whole desktop, light or dark",
-    "The interface's typeface, the documents' and the text size",
-    "Resolution, and how the screen starts",
-    "What the taskbar shows",
-    "Output device and volume",
-    "The layout your keys type in",
-    "The language of the desktop",
-    "Pointer speed and touchpad gestures",
-    "Wired network, address and IPv6",
-    "Clock, date and time zone",
-    "What starts with the system, servers and your password",
-    "Installed apps: open, stop, update, remove",
-    "This computer, its name and its hardware",
-    "Wireless networks",
-    "Battery, brightness, sleep and USB-C",
-    "Check for and install a new Banana OS",
-    "Accounts, administrators and passwords",
-    "Who may connect here, and which programs may go out",
+    N_("The picture behind your desktop - a preset, or one of your own"),
+    N_("Colours for the whole desktop, light or dark"),
+    N_("The interface's typeface, the documents' and the text size"),
+    N_("Resolution, and how the screen starts"),
+    N_("What the taskbar shows"),
+    N_("Output device and volume"),
+    N_("The layout your keys type in"),
+    N_("The language of the desktop"),
+    N_("Pointer speed and touchpad gestures"),
+    N_("Wired network, address and IPv6"),
+    N_("Clock, date and time zone"),
+    N_("What starts with the system, servers and your password"),
+    N_("Installed apps: open, stop, update, remove"),
+    N_("This computer, its name and its hardware"),
+    N_("Wireless networks"),
+    N_("Battery, brightness, sleep and USB-C"),
+    N_("Check for and install a new Banana OS"),
+    N_("Accounts, administrators and passwords"),
+    N_("Who may connect here, and which programs may go out"),
 };
 
 /* the sidebar: groups of pages (a group: -1 then its name's index) */
 enum { GR_PERSONAL = 0, GR_SYSTEM, GR_DEVICES, GR_NETWORK, GR_ACCOUNTS, GR_COMPUTER, GR_COUNT };
-static const char* const GROUP_NAMES[GR_COUNT] = { "Personalize", "System", "Devices", "Network", "Accounts & apps", "This computer" };
+static const char* const GROUP_NAMES[GR_COUNT] = { N_("Personalize"), N_("System"), N_("Devices"), N_("Network"), N_("Accounts & apps"), N_("This computer") };
 static const uint32_t GROUP_COLORS[GR_COUNT] = { 0x00E0679Bu, 0x004C8DF6u, 0x0045B87Au, 0x0030B8C8u, 0x00E8A23Au, 0x008E9AAEu };
 static const struct { int group; int page; } NAV[] = {
     { GR_PERSONAL, -1 }, { GR_PERSONAL, PG_DISPLAY }, { GR_PERSONAL, PG_THEMES }, { GR_PERSONAL, PG_FONTS }, { GR_PERSONAL, PG_TASKBAR },
@@ -175,17 +175,17 @@ static kbnav_t    g_nav;              /* keyboard focus: what the page drew */
 static win_geom_t g_win = { .x = 100, .y = 40, .w = 780, .h = 548, .min_w = 680, .min_h = 500 };
 static int        g_page;
 static uint32_t   g_gen;
-static char       g_status[96];
+static char       g_status[200];
 static int g_sleep_available;
 static char g_pc_name[HOSTNAME_MAX + 1];
 static int g_pc_focus, g_pc_dirty;
 static void pc_submit(void) {
     int rc = hostname_set(g_pc_name);
-    if (rc == -1) kstrlcpy(g_status, "Use 1-63 letters, digits or hyphens; no hyphen at either end", sizeof(g_status));
-    else if (rc) kstrlcpy(g_status, "Could not save the PC name", sizeof(g_status));
+    if (rc == -1) kstrlcpy(g_status, _("Use 1-63 letters, digits or hyphens; no hyphen at either end"), sizeof(g_status));
+    else if (rc) kstrlcpy(g_status, _("Could not save the PC name"), sizeof(g_status));
     else {
         kstrlcpy(g_pc_name, hostname_get(), sizeof(g_pc_name));
-        kstrlcpy(g_status, fsdisk_is_installed() ? "PC name saved. New terminals use it." : "PC name changed for this live session.", sizeof(g_status));
+        kstrlcpy(g_status, fsdisk_is_installed() ? _("PC name saved. New terminals use it.") : _("PC name changed for this live session."), sizeof(g_status));
         g_pc_focus = g_pc_dirty = 0;
     }
     g_gen++;
@@ -211,11 +211,14 @@ static void button(int x, int y, int w, const char* label, int on) {
     gfx_draw_text(x + (w - tw) / 2, y + 6, label, on ? 0x00FFFFFFu : C_TEXT, base);
 }
 
-static int cy0(void);
+/* a button's width: at least w, and wide enough for its words */
+static int bw(const char* label, int w) { int n = gfx_text_width(label) + 20; return n > w ? n : w; }
+
+static int cx0(void), cy0(void), cw(void);
 static void label(int x, int y, const char* s, uint32_t c) {
     if (y == cy0() && c == C_HEAD && (!strcmp(s, _(PAGE_NAMES[g_page])) || !strcmp(s, PAGE_NAMES[g_page])))
         return;                                  /* the page's own title: the header shows it */
-    gfx_draw_text(x, y, s, c, C_PANEL);
+    gfx_draw_text_clip(x, y, s, cx0() + cw() - x, c, C_PANEL);
 }
 static int  ipf_key(char c);
 static int  fw_key(char c);
@@ -272,7 +275,7 @@ static void blit(int x, int y, int w, int h, const uint32_t* px) {
     }
 }
 
-static const char* const MODE_NAMES[4] = { "Fill", "Fit", "Stretch", "Center" };
+static const char* const MODE_NAMES[4] = { N_("Fill"), N_("Fit"), N_("Stretch"), N_("Center") };
 static const image_mode_t MODES[4] = { IMAGE_FILL, IMAGE_FIT, IMAGE_STRETCH, IMAGE_CENTER };
 
 /* Sound: the volume slider */
@@ -366,7 +369,7 @@ static void draw_display(void) {
     /* Browse..., and how a picture covers the screen */
     int by=wp_buttons_y();
     if(!wp_visible(by,20))return;
-    button(x, by, 96, _("Browse..."), 0);
+    button(x, by, bw(_("Browse..."), 96), _("Browse..."), 0);
     int pic = file && *file;
     by+=24;
     if(!wp_visible(by,20))return;
@@ -407,8 +410,8 @@ static void radio(int x, int y, int on) {
 static void draw_fonts(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Text size"), C_HEAD);
-    label(x + 88, y, _("(terminal windows, Notepad, desktop icon names)"), C_DIM);
-    for (int s = 0; s < GFX_TEXT_SIZES; s++) button(x + s * 92, y + 18, 86, gfx_text_size_name(s), sx_text_size() == s);
+    label(x + gfx_text_width(_("Text size")) + 12, y, _("(terminal windows, Notepad, desktop icon names)"), C_DIM);
+    for (int s = 0; s < GFX_TEXT_SIZES; s++) button(x + s * 92, y + 18, 86, _(gfx_text_size_name(s)), sx_text_size() == s);
 
     label(x, y + 56, _("Fonts"), C_HEAD);
     label(ui_col() - 20, y + 56, _("Interface"), C_DIM);
@@ -422,14 +425,14 @@ static void draw_fonts(void) {
         int r = g_font_top + i, face = row_face(r);
         int ry = ly + i * FROW_H;
         gfx_fill_rect(x, ry, cw(), FROW_H - 2, (i & 1) ? TC(0x222932) : TC(0x1F252E));
-        const char* name = r == 0 ? "Classic (8x8 pixels)" : r == 1 ? "DejaVu Sans Mono" : r == 2 ? "DejaVu Sans" : font_user_name(face);
+        const char* name = r == 0 ? _("Classic (8x8 pixels)") : r == 1 ? "DejaVu Sans Mono" : r == 2 ? "DejaVu Sans" : font_user_name(face);
         char nm[40];
         kstrlcpy(nm, name, sizeof(nm));
         if ((int)strlen(nm) > (ui_col() - x - 30) / 8) nm[(ui_col() - x - 30) / 8] = 0;
         gfx_draw_text(x + 6, ry + 4, nm, C_TEXT, (i & 1) ? TC(0x222932) : TC(0x1F252E));
         /* a sample in the font itself */
         if (face >= 0 && t) font_draw(t, stride, x, ry, ui_col() - 30, ry + FROW_H - 2, face, 15, x + 6, ry + 28,
-                                      "The quick brown fox 0123", 24, TC(0xC8D4E4), 0);
+                                      _("The quick brown fox 0123"), 24, TC(0xC8D4E4), 0);
         else if (face == -2) gfx_draw_text(x + 6, ry + 18, _("The quick brown fox 0123"), TC(0xC8D4E4), (i & 1) ? TC(0x222932) : TC(0x1F252E));
         int ui_on = face == -2 ? !sx_smooth_text() : sx_smooth_text() && sx_font_ui() == face;
         radio(ui_col(), ry + 9, ui_on);
@@ -438,8 +441,9 @@ static void draw_fonts(void) {
     }
     if (n > rows) label(x + cw() - 120, ly + rows * FROW_H + 2, _("(wheel: more)"), C_DIM);
     int by = g_win.y + g_win.h - 50;
-    button(x, by, 120, _("Install font..."), 0);
-    label(x + 132, by + 6, _("a .ttf file (or right-click one in Files)"), C_DIM);
+    int iw = bw(_("Install font..."), 120);
+    button(x, by, iw, _("Install font..."), 0);
+    label(x + iw + 12, by + 6, _("a .ttf file (or right-click one in Files)"), C_DIM);
 }
 
 
@@ -460,8 +464,8 @@ static void picture_chosen(const char* path) {
     char err[80];
     if (wallpaper_set_file(path, IMAGE_FILL, err, sizeof(err)) == 0) {
         const char* b = strrchr(path, '/');
-        ksnprintf(g_status, sizeof(g_status), "Wallpaper: %s", b ? b + 1 : path);
-    } else ksnprintf(g_status, sizeof(g_status), "Not a usable picture: %s", err);
+        ksnprintf(g_status, sizeof(g_status), _("Wallpaper: %s"), b ? b + 1 : path);
+    } else ksnprintf(g_status, sizeof(g_status), _("Not a usable picture: %s"), err);
     g_gen++;
 }
 
@@ -475,12 +479,12 @@ static void click_fonts(int mx, int my) {
     for (int s = 0; s < GFX_TEXT_SIZES; s++)
         if (inside(mx, my, x + s * 92, y + 18, 86, 20)) {
             sx_cmd(NULL, 0, "sysconf font size %d", s);
-            ksnprintf(g_status, sizeof(g_status), "Text size: %s", gfx_text_size_name(s));
+            ksnprintf(g_status, sizeof(g_status), _("Text size: %s"), _(gfx_text_size_name(s)));
             apply_text_change();
             return;
         }
     int by = g_win.y + g_win.h - 50;
-    if (inside(mx, my, x, by, 120, 20)) {
+    if (inside(mx, my, x, by, bw(_("Install font..."), 120), 20)) {
         fc_open(_("Choose a font to install (.ttf)"), fs_home_join("/Downloads"), is_ttf, font_chosen);
         return;
     }
@@ -495,7 +499,7 @@ static void click_fonts(int mx, int my) {
             kstrlcpy(nm, font_user_name(face), sizeof(nm));
             (void)path;
             sx_cmd(NULL, 0, "sysconf font remove %d", face);
-            ksnprintf(g_status, sizeof(g_status), "Removed %s", nm);
+            ksnprintf(g_status, sizeof(g_status), _("Removed %s"), nm);
             apply_text_change();
             return;
         }
@@ -505,13 +509,13 @@ static void click_fonts(int mx, int my) {
             } else {
                 sx_cmd(NULL, 0, "sysconf font ui %d", face);
             }
-            ksnprintf(g_status, sizeof(g_status), "Interface font: %s", face == -2 ? "classic" : face == FONT_MONO ? "DejaVu Sans Mono" : face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
+            ksnprintf(g_status, sizeof(g_status), _("Interface font: %s"), face == -2 ? _("classic") : face == FONT_MONO ? "DejaVu Sans Mono" : face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
             apply_text_change();
             return;
         }
         if (mx >= doc_col() && mx < doc_col() + 70 && face != -2 && face != FONT_MONO) {
             sx_cmd(NULL, 0, "sysconf font doc %d", face);
-            ksnprintf(g_status, sizeof(g_status), "Documents font: %s", face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
+            ksnprintf(g_status, sizeof(g_status), _("Documents font: %s"), face == FONT_SANS ? "DejaVu Sans" : font_user_name(face));
             apply_text_change();
             return;
         }
@@ -537,10 +541,10 @@ static void draw_sound(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Sound"), C_HEAD);
     char line[96];
-    ksnprintf(line, sizeof(line), "Device: %s", audio_device_name());
+    ksnprintf(line, sizeof(line), _("Device: %s"), _(audio_device_name()));
     label(x, y + 18, line, C_DIM);
     int vol = audio_get_volume();
-    ksnprintf(line, sizeof(line), "Volume: %d%%%s", vol, g_muted ? " (muted)" : "");
+    ksnprintf(line, sizeof(line), g_muted ? _("Volume: %d%% (muted)") : _("Volume: %d%%"), vol);
     label(x, y + 44, line, C_TEXT);
     int sx, sy, sw;
     slider_rect(&sx, &sy, &sw);
@@ -551,7 +555,7 @@ static void draw_sound(void) {
     gfx_round_rect(kx - 3, sy + 2, 16, 16, 8, 0x00F2F5FAu);
     gfx_round_rect(kx + 1, sy + 6, 8, 8, 4, g_muted ? TC(0x606A78) : C_ACCENT);
     button(sx + sw + 12, sy, 40, _("Max"), 0);
-    button(x, sy + 36, 100, g_muted ? "Unmute" : "Mute", g_muted);
+    button(x, sy + 36, 100, g_muted ? _("Unmute") : _("Mute"), g_muted);
     button(x + 112, sy + 36, 120, _("Test sound"), 0);
 }
 
@@ -578,7 +582,7 @@ static void draw_mouse(void) {
     label(x, y + 18, _("How far the pointer moves when you move the mouse:"), C_DIM);
     int sp = mouse_get_speed();
     char line[64];
-    ksnprintf(line, sizeof(line), "Pointer speed: %d%s", sp, sp == 5 ? " (normal)" : sp < 5 ? " (slower)" : " (faster)");
+    ksnprintf(line, sizeof(line), sp == 5 ? _("Pointer speed: %d (normal)") : sp < 5 ? _("Pointer speed: %d (slower)") : _("Pointer speed: %d (faster)"), sp);
     label(x, y + 44, line, C_TEXT);
     int sx, sy, sw;
     speed_rect(&sx, &sy, &sw);
@@ -590,9 +594,9 @@ static void draw_mouse(void) {
     gfx_round_rect(kx + 1, sy + 6, 8, 8, 4, C_ACCENT);
     label(sx, sy + 32, _("Slow"), C_DIM);
     label(sx + sw - 32, sy + 32, _("Fast"), C_DIM);
-    button(x, sy + 56, 70, _("Slower"), 0);
-    button(x + 80, sy + 56, 70, _("Faster"), 0);
-    button(x + 160, sy + 56, 70, _("Normal"), sp == 5);
+    button(x, sy + 56, 84, _("Slower"), 0);
+    button(x + 92, sy + 56, 84, _("Faster"), 0);
+    button(x + 184, sy + 56, 84, _("Normal"), sp == 5);
 
     label(x, sy + 100, _("Touchpad"), C_HEAD);
     checkbox(x, sy + 124, tp_tap_to_click);
@@ -601,7 +605,7 @@ static void draw_mouse(void) {
     label(x + 24, sy + 153, _("Natural scrolling (the page follows the fingers)"), C_TEXT);
     char tdesc[96];
     touchpad_describe(tdesc, sizeof(tdesc));
-    label(x, sy + 182, tdesc + 3, C_DIM);       /* (without the " | ") */
+    label(x, sy + 182, _(tdesc + 3), C_DIM);       /* (without the " | ") */
 }
 
 static int kb_per_col(void) { return (keyboard_layout_count() + 1) / 2; }
@@ -645,11 +649,7 @@ static void draw_keyboard(void) {
         int on = cur && strcmp(cur, name) == 0;
         kbnav_add(&g_nav, rx, ry - 2, colw - 8, 18);
         radio_mark(rx, ry, on);
-        char lb[34];
-        kstrlcpy(lb, what, sizeof(lb));
-        int maxc = (colw - 34) / 8;
-        if (maxc > 0 && maxc < (int)sizeof(lb)) lb[maxc] = 0;
-        label(rx + 22, ry + 3, lb, on ? C_HEAD : C_TEXT);
+        gfx_draw_text_clip(rx + 22, ry + 3, _(what), colw - 30, on ? C_HEAD : C_TEXT, C_PANEL);
     }
     label(x, y + 50 + per * KB_ROW, _("AltGr: the right Alt key (or Ctrl+Alt)."), C_DIM);
     label(x, y + 66 + per * KB_ROW, _("Win+Space: English (US) and back to this layout."), C_DIM);
@@ -670,7 +670,7 @@ static void draw_screen_boot(void) {
     label(x, y, _("Screen resolution"), C_HEAD);
     const fb_info_t* fi = sx_screen();
     char line[112], saved[24] = "";
-    ksnprintf(line, sizeof(line), "Now: %u x %u", fi ? fi->width : 0, fi ? fi->height : 0);
+    ksnprintf(line, sizeof(line), _("Now: %u x %u"), fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, y + 18, line, C_DIM);
     display_mode_t modes[48];
     int n = display_boot_modes(modes, 48);
@@ -681,14 +681,14 @@ static void draw_screen_boot(void) {
     }
     cfg_get(CFG_SETTINGS, "boot_resolution", saved, sizeof(saved));
     int installed = fsdisk_is_installed();
-    label(x, y + 40, installed ? "Choose a size; it is used from the next start:"
-                               : "The sizes this computer offers:", C_TEXT);
+    label(x, y + 40, installed ? _("Choose a size; it is used from the next start:")
+                               : _("The sizes this computer offers:"), C_TEXT);
     for (int i = 0; i <= n; i++) {
         int bx, by;
         bm_rect(i, &bx, &by);
         if (by + 20 > g_win.y + g_win.h - 60) break;
         char nm[32], val[24];
-        if (i == 0) { kstrlcpy(nm, "Automatic", sizeof(nm)); kstrlcpy(val, "auto", sizeof(val)); }
+        if (i == 0) { kstrlcpy(nm, _("Automatic"), sizeof(nm)); kstrlcpy(val, "auto", sizeof(val)); }
         else {
             ksnprintf(val, sizeof(val), "%dx%d", modes[i - 1].w, modes[i - 1].h);
             int now = fi && modes[i - 1].w == (int)fi->width && modes[i - 1].h == (int)fi->height;
@@ -714,16 +714,16 @@ static void click_screen_boot(int mx, int my) {
         bm_rect(i, &bx, &by);
         if (!inside(mx, my, bx, by - 3, BM_COL_W - 4, 20)) continue;
         int w = i ? modes[i - 1].w : 0, h = i ? modes[i - 1].h : 0;
-        kstrlcpy(g_status, "Saving the boot settings...", sizeof(g_status));
+        kstrlcpy(g_status, _("Saving the boot settings..."), sizeof(g_status));
         int rc = display_set_boot_mode(w, h);
         if (rc == 0) {
-            if (i) ksnprintf(g_status, sizeof(g_status), "%d x %d from the next start", w, h);
-            else kstrlcpy(g_status, "Automatic size from the next start", sizeof(g_status));
+            if (i) ksnprintf(g_status, sizeof(g_status), _("%d x %d from the next start"), w, h);
+            else kstrlcpy(g_status, _("Automatic size from the next start"), sizeof(g_status));
             g_restart_pending = 1;
         } else if (rc == -2) {
-            kstrlcpy(g_status, "Live CD: choose the size in the Banana Boot menu (Left / Right)", sizeof(g_status));
+            kstrlcpy(g_status, _("Live CD: choose the size in the Banana Boot menu (Left / Right)"), sizeof(g_status));
         } else {
-            kstrlcpy(g_status, "Could not write the boot settings to the disk", sizeof(g_status));
+            kstrlcpy(g_status, _("Could not write the boot settings to the disk"), sizeof(g_status));
         }
         return;
     }
@@ -777,9 +777,10 @@ static void draw_themes(void) {
         label(tx + (TCARD_W - gfx_text_width(nm)) / 2, ty + TCARD_H - 12, nm, i == cur ? C_HEAD : C_TEXT);
     }
     int by = g_win.y + g_win.h - 50;
-    button(x, by, 128, _("Install theme..."), 0);
-    button(x + 136, by, 128, _("Save a copy"), 0);
-    label(x + 272, by + 6, _("make your own: sdk/themes"), C_DIM);
+    int iw = bw(_("Install theme..."), 128), sw = bw(_("Save a copy"), 128);
+    button(x, by, iw, _("Install theme..."), 0);
+    button(x + iw + 8, by, sw, _("Save a copy"), 0);
+    label(x + iw + sw + 20, by + 6, _("make your own: sdk/themes"), C_DIM);
 }
 
 static int is_theme_file(const char* n) {
@@ -790,9 +791,9 @@ static int is_theme_file(const char* n) {
 static void theme_chosen(const char* path) {
     char err[96];
     int i = theme_install(path, err, sizeof(err));
-    if (i < 0) { ksnprintf(g_status, sizeof(g_status), "Theme: %s", err); g_gen++; return; }
+    if (i < 0) { ksnprintf(g_status, sizeof(g_status), _("Theme: %s"), err); g_gen++; return; }
     theme_apply(i);
-    ksnprintf(g_status, sizeof(g_status), "Installed and applied: %s", theme_get(i)->name);
+    ksnprintf(g_status, sizeof(g_status), _("Installed and applied: %s"), theme_get(i)->name);
     g_gen++;
 }
 
@@ -803,28 +804,29 @@ static void click_themes(int mx, int my) {
         tcard_rect(i, &tx, &ty);
         if (inside(mx, my, tx, ty, TCARD_W, TCARD_H)) {
             theme_apply(i);
-            ksnprintf(g_status, sizeof(g_status), "Theme: %s", theme_get(i)->name);
+            ksnprintf(g_status, sizeof(g_status), _("Theme: %s"), theme_get(i)->name);
             return;
         }
     }
     int x = cx0(), by = g_win.y + g_win.h - 50;
-    if (inside(mx, my, x, by, 128, 20)) {
+    int iw = bw(_("Install theme..."), 128), sw = bw(_("Save a copy"), 128);
+    if (inside(mx, my, x, by, iw, 20)) {
         fc_open(_("Choose a theme to install (.theme, .btheme)"), fs_home_join("/Downloads"), is_theme_file, theme_chosen);
         return;
     }
-    if (inside(mx, my, x + 136, by, 128, 20)) {
+    if (inside(mx, my, x + iw + 8, by, sw, 20)) {
         char path[96];
         const theme_t* t = theme_get(theme_current());
         ksnprintf(path, sizeof(path), "%s/Documents/%s.theme", fs_home_path(), t ? t->name : "my");
         for (char* p = path + 23; *p; p++) if (*p == ' ') *p = '-';
         fs_mkdir_p(fs_home_join("/Documents"));
-        if (theme_export(theme_current(), NULL, path) == 0) ksnprintf(g_status, sizeof(g_status), "Saved %s - edit it, then Install", path);
-        else ksnprintf(g_status, sizeof(g_status), "Could not write %s", path);
+        if (theme_export(theme_current(), NULL, path) == 0) ksnprintf(g_status, sizeof(g_status), _("Saved %s - edit it, then Install"), path);
+        else ksnprintf(g_status, sizeof(g_status), _("Could not write %s"), path);
     }
 }
 
 /* Taskbar: how the windows' buttons look */
-static const char* const TB_STYLES[3] = { "Icons and titles", "Icons only", "Titles only" };
+static const char* const TB_STYLES[3] = { N_("Icons and titles"), N_("Icons only"), N_("Titles only") };
 static void draw_taskbar_page(void) {
     int x = cx0(), y = cy0();
     label(x, y, _("Taskbar buttons"), C_HEAD);
@@ -861,7 +863,7 @@ static void draw_screen(void) {
     label(x, y, _("Screen resolution"), C_HEAD);
     const fb_info_t* fi = sx_screen();
     char line[96];
-    ksnprintf(line, sizeof(line), "Now: %u x %u", fi ? fi->width : 0, fi ? fi->height : 0);
+    ksnprintf(line, sizeof(line), _("Now: %u x %u"), fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, y + 18, line, C_DIM);
     display_mode_t modes[16];
     int n = display_modes(modes, 16);
@@ -904,6 +906,7 @@ static void checkbox(int x, int y, int on) {
 }
 
 #define SU_ROWS 5
+#define SU_FX   96                               /* where the password fields begin */
 static void su_rows(int y, int* ry) { for (int i = 0; i < SU_ROWS; i++) ry[i] = y + 44 + i * SU_ROW_H; }
 static int  su_pw_y(int y) { return y + 44 + SU_ROWS * SU_ROW_H + 14; }
 
@@ -917,66 +920,66 @@ static void draw_startup(void) {
 
     /* auto-login: the login screen's switch, the other way round */
     checkbox(x, ry[4], !login_required());
-    label(x + 24, ry[4] + 3, passwd_is_set(me_name()) ? "Log in automatically (no password asked at boot)"
-                                                        : "Log in automatically (always: no password is set)", C_TEXT);
+    label(x + 24, ry[4] + 3, passwd_is_set(me_name()) ? _("Log in automatically (no password asked at boot)")
+                                                        : _("Log in automatically (always: no password is set)"), C_TEXT);
 
     checkbox(x, ry[0], rc_on("desktop"));
     label(x + 24, ry[0] + 3, _("Desktop (start the GUI instead of the text console)"), C_TEXT);
 
     checkbox(x, ry[1], rc_on("httpd"));
-    ksnprintf(line, sizeof(line), "Web server (httpd), port %u", rc_port("httpd", 80));
+    ksnprintf(line, sizeof(line), _("Web server (httpd), port %u"), rc_port("httpd", 80));
     label(x + 24, ry[1] + 3, line, C_TEXT);
-    label(x + w - 170, ry[1] + 3, httpd_running() ? "running" : "stopped", httpd_running() ? TC(0x80E080) : C_DIM);
-    button(x + w - 90, ry[1] - 3, 86, httpd_running() ? "Stop" : "Start now", 0);
+    label(x + w - 170, ry[1] + 3, httpd_running() ? _("running") : _("stopped"), httpd_running() ? TC(0x80E080) : C_DIM);
+    button(x + w - 90, ry[1] - 3, 86, httpd_running() ? _("Stop") : _("Start now"), 0);
 
     checkbox(x, ry[2], rc_on("sshd"));
-    ksnprintf(line, sizeof(line), "SSH server (sshd), port %u", rc_port("sshd", 22));
+    ksnprintf(line, sizeof(line), _("SSH server (sshd), port %u"), rc_port("sshd", 22));
     label(x + 24, ry[2] + 3, line, C_TEXT);
-    label(x + w - 170, ry[2] + 3, sshd_running() ? "running" : "stopped", sshd_running() ? TC(0x80E080) : C_DIM);
-    button(x + w - 90, ry[2] - 3, 86, sshd_running() ? "Stop" : "Start now", 0);
+    label(x + w - 170, ry[2] + 3, sshd_running() ? _("running") : _("stopped"), sshd_running() ? TC(0x80E080) : C_DIM);
+    button(x + w - 90, ry[2] - 3, 86, sshd_running() ? _("Stop") : _("Start now"), 0);
 
     checkbox(x, ry[3], rc_on("rdpd"));
-    ksnprintf(line, sizeof(line), "Remote Desktop (rdpd), port %u", rc_port("rdpd", 3389));
+    ksnprintf(line, sizeof(line), _("Remote Desktop (rdpd), port %u"), rc_port("rdpd", 3389));
     label(x + 24, ry[3] + 3, line, C_TEXT);
-    label(x + w - 170, ry[3] + 3, rdpd_running() ? "running" : "stopped", rdpd_running() ? TC(0x80E080) : C_DIM);
-    button(x + w - 90, ry[3] - 3, 86, rdpd_running() ? "Stop" : "Start now", 0);
+    label(x + w - 170, ry[3] + 3, rdpd_running() ? _("running") : _("stopped"), rdpd_running() ? TC(0x80E080) : C_DIM);
+    button(x + w - 90, ry[3] - 3, 86, rdpd_running() ? _("Stop") : _("Start now"), 0);
 
     /* the password */
     int py = su_pw_y(y);
     label(x, py, _("Your password (the login, administrator rights, SSH, RDP)"), C_HEAD);
     int set = passwd_is_set(me_name());
-    label(x, py + 18, set ? "A password is set." : "No password yet: the SSH server will not start without one.",
+    label(x, py + 18, set ? _("A password is set.") : _("No password yet: the SSH server will not start without one."),
           set ? C_DIM : TC(0xFFC060));
-    static const char* const NAMES[2] = { "New:", "Again:" };
+    static const char* const NAMES[2] = { N_("New:"), N_("Again:") };
     for (int f = 0; f < 2; f++) {
         int fy = py + 42 + f * 26;
         label(x, fy + 4, _(NAMES[f]), C_TEXT);
-        bevel(x + 60, fy, 200, 20, TC(0x141920), TC(0x10141C), g_pw_focus == f ? C_ACCENT : TC(0x404B5C));
+        bevel(x + SU_FX, fy, 200, 20, TC(0x141920), TC(0x10141C), g_pw_focus == f ? C_ACCENT : TC(0x404B5C));
         int n = u8_cols(g_pw[f], (int)strlen(g_pw[f]));
         char stars[40];
         int k = 0;
         for (; k < n && k < 24; k++) stars[k] = '*';
         stars[k] = 0;
-        gfx_draw_text(x + 66, fy + 6, stars, C_TEXT, TC(0x141920));
-        if (g_pw_focus == f && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(x + 66 + k * 8, fy + 4, 2, 12, C_TEXT);
+        gfx_draw_text(x + SU_FX + 6, fy + 6, stars, C_TEXT, TC(0x141920));
+        if (g_pw_focus == f && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(x + SU_FX + 6 + k * 8, fy + 4, 2, 12, C_TEXT);
     }
-    button(x + 272, py + 42, 120, set ? "Change" : "Set password", 0);
+    button(x + SU_FX + 212, py + 42, 120, set ? _("Change") : _("Set password"), 0);
 
     label(x, py + 106, fsdisk_is_installed()
-          ? "Kept on the installed disk (saved automatically)."
-          : "Live session: run `install` to keep these after a reboot.", C_DIM);
+          ? _("Kept on the installed disk (saved automatically).")
+          : _("Live session: run `install` to keep these after a reboot."), C_DIM);
 }
 
 static void su_submit_password(void) {
     if ((int)strlen(g_pw[0]) < PASSWD_MIN) {
-        ksnprintf(g_status, sizeof(g_status), "The password needs at least %d characters", PASSWD_MIN);
+        ksnprintf(g_status, sizeof(g_status), _("The password needs at least %d characters"), PASSWD_MIN);
     } else if (strcmp(g_pw[0], g_pw[1]) != 0) {
-        kstrlcpy(g_status, "The two passwords are not the same", sizeof(g_status));
+        kstrlcpy(g_status, _("The two passwords are not the same"), sizeof(g_status));
     } else if (passwd_is_set(me_name())) {
-        kstrlcpy(g_status, "Change it on the Users page (your current password is asked there)", sizeof(g_status));
+        kstrlcpy(g_status, _("Change it on the Users page (your current password is asked there)"), sizeof(g_status));
     } else if (sx_passwd_self("", g_pw[0], g_status, sizeof(g_status)) != 0) {
     } else {
-        kstrlcpy(g_status, fsdisk_is_installed() ? "Password saved" : "Password saved (until reboot: not installed)",
+        kstrlcpy(g_status, fsdisk_is_installed() ? _("Password saved") : _("Password saved (until reboot: not installed)"),
                  sizeof(g_status));
     }
     memset(g_pw, 0, sizeof(g_pw));
@@ -991,22 +994,22 @@ static void click_startup(int mx, int my) {
     err[0] = 0;
     /* Start / Stop now */
     if (inside(mx, my, x + w - 90, ry[1] - 3, 86, 20)) {
-        if (httpd_running()) { httpd_stop(); kstrlcpy(g_status, "Web server stopped", sizeof(g_status)); }
-        else if (httpd_start(rc_port("httpd", 80), err, sizeof(err)) == 0) kstrlcpy(g_status, "Web server started", sizeof(g_status));
+        if (httpd_running()) { httpd_stop(); kstrlcpy(g_status, _("Web server stopped"), sizeof(g_status)); }
+        else if (httpd_start(rc_port("httpd", 80), err, sizeof(err)) == 0) kstrlcpy(g_status, _("Web server started"), sizeof(g_status));
         else ksnprintf(g_status, sizeof(g_status), "httpd: %s", err);
         return;
     }
     if (inside(mx, my, x + w - 90, ry[2] - 3, 86, 20)) {
-        if (sshd_running()) { sshd_stop(); kstrlcpy(g_status, "SSH server stopped", sizeof(g_status)); }
-        else if (sshd_start(rc_port("sshd", 22), err, sizeof(err)) == 0) kstrlcpy(g_status, "SSH server started", sizeof(g_status));
+        if (sshd_running()) { sshd_stop(); kstrlcpy(g_status, _("SSH server stopped"), sizeof(g_status)); }
+        else if (sshd_start(rc_port("sshd", 22), err, sizeof(err)) == 0) kstrlcpy(g_status, _("SSH server started"), sizeof(g_status));
         else ksnprintf(g_status, sizeof(g_status), "sshd: %s", err);
         return;
     }
     if (inside(mx, my, x + w - 90, ry[3] - 3, 86, 20)) {
-        if (rdpd_running()) { rdpd_stop(); kstrlcpy(g_status, "Remote Desktop server stopped", sizeof(g_status)); }
+        if (rdpd_running()) { rdpd_stop(); kstrlcpy(g_status, _("Remote Desktop server stopped"), sizeof(g_status)); }
         else {
-            kstrlcpy(g_status, "Starting the Remote Desktop server (first start makes a key)...", sizeof(g_status));
-            if (rdpd_start(rc_port("rdpd", 3389), err, sizeof(err)) == 0) kstrlcpy(g_status, "Remote Desktop server started", sizeof(g_status));
+            kstrlcpy(g_status, _("Starting the Remote Desktop server (first start makes a key)..."), sizeof(g_status));
+            if (rdpd_start(rc_port("rdpd", 3389), err, sizeof(err)) == 0) kstrlcpy(g_status, _("Remote Desktop server started"), sizeof(g_status));
             else ksnprintf(g_status, sizeof(g_status), "rdpd: %s", err);
         }
         return;
@@ -1015,39 +1018,39 @@ static void click_startup(int mx, int my) {
     if (inside(mx, my, x, ry[0] - 4, w - 100, 24)) {
         int on = !rc_on("desktop");
         rc_set("desktop", on, 0);
-        kstrlcpy(g_status, on ? "The desktop starts at boot" : "Boots to the text console", sizeof(g_status));
+        kstrlcpy(g_status, on ? _("The desktop starts at boot") : _("Boots to the text console"), sizeof(g_status));
         return;
     }
     if (inside(mx, my, x, ry[1] - 4, w - 180, 24)) {
         int on = !rc_on("httpd");
         rc_set("httpd", on, rc_port("httpd", 80));
-        kstrlcpy(g_status, on ? "The web server starts at boot" : "The web server no longer starts at boot", sizeof(g_status));
+        kstrlcpy(g_status, on ? _("The web server starts at boot") : _("The web server no longer starts at boot"), sizeof(g_status));
         return;
     }
     if (inside(mx, my, x, ry[2] - 4, w - 180, 24)) {
         int on = !rc_on("sshd");
         rc_set("sshd", on, rc_port("sshd", 22));
-        kstrlcpy(g_status, !on ? "The SSH server no longer starts at boot"
-                 : users_any_password() ? "The SSH server starts at boot"
-                 : "The SSH server starts at boot (set a password below)", sizeof(g_status));
+        kstrlcpy(g_status, !on ? _("The SSH server no longer starts at boot")
+                 : users_any_password() ? _("The SSH server starts at boot")
+                 : _("The SSH server starts at boot (set a password below)"), sizeof(g_status));
         return;
     }
     if (inside(mx, my, x, ry[3] - 4, w - 180, 24)) {
         int on = !rc_on("rdpd");
         rc_set("rdpd", on, rc_port("rdpd", 3389));
-        kstrlcpy(g_status, !on ? "The Remote Desktop server no longer starts at boot"
-                 : passwd_is_set(me_name()) ? "The Remote Desktop server starts at boot"
-                 : "The Remote Desktop server starts at boot (set a password below)", sizeof(g_status));
+        kstrlcpy(g_status, !on ? _("The Remote Desktop server no longer starts at boot")
+                 : passwd_is_set(me_name()) ? _("The Remote Desktop server starts at boot")
+                 : _("The Remote Desktop server starts at boot (set a password below)"), sizeof(g_status));
         return;
     }
     if (inside(mx, my, x, ry[4] - 4, w - 100, 24)) {
         if (!passwd_is_set(me_name())) {
-            kstrlcpy(g_status, "No password is set: Banana OS always logs in by itself", sizeof(g_status));
+            kstrlcpy(g_status, _("No password is set: Banana OS always logs in by itself"), sizeof(g_status));
             return;
         }
         int ask = !login_enabled();
         login_set_enabled(ask);
-        kstrlcpy(g_status, ask ? "The password is asked at boot" : "Logs in automatically at boot (the lock screen still asks)",
+        kstrlcpy(g_status, ask ? _("The password is asked at boot") : _("Logs in automatically at boot (the lock screen still asks)"),
                  sizeof(g_status));
         return;
     }
@@ -1055,8 +1058,8 @@ static void click_startup(int mx, int my) {
     int py = su_pw_y(y);
     g_pw_focus = -1;
     for (int f = 0; f < 2; f++)
-        if (inside(mx, my, x + 60, py + 42 + f * 26, 200, 20)) { g_pw_focus = f; return; }
-    if (inside(mx, my, x + 272, py + 42, 120, 20)) su_submit_password();
+        if (inside(mx, my, x + SU_FX, py + 42 + f * 26, 200, 20)) { g_pw_focus = f; return; }
+    if (inside(mx, my, x + SU_FX + 212, py + 42, 120, 20)) su_submit_password();
 }
 
 /* typing into the password fields */
@@ -1065,8 +1068,8 @@ static void draw_power(void) {
     laptop_info_t p;laptop_get_info(&p);
     label(x,y,_("Power & USB-C"),C_HEAD);
     label(x,y+24,(p.runtime || p.battery_count || p.ac_present || p.brightness>=0 || p.lid>=0)?_("Firmware power services ready"):_("Firmware power information unavailable"),C_DIM);
-    ksnprintf(line,sizeof(line),"AC power: %s   Lid: %s",!p.ac_present?"not reported":p.ac_online?"connected":"disconnected",
-              p.lid<0?"not reported":p.lid?"open":"closed");
+    ksnprintf(line,sizeof(line),_("AC power: %s   Lid: %s"),!p.ac_present?_("not reported"):p.ac_online?_("connected"):_("disconnected"),
+              p.lid<0?_("not reported"):p.lid?_("open"):_("closed"));
     label(x,y+44,line,C_TEXT);
     label(x,y+72,_("Battery"),C_HEAD);
     if(p.battery_count>1) button(x+cw()-110,y+68,110,_("Next battery"),0);
@@ -1076,18 +1079,18 @@ static void draw_power(void) {
         if(!b->present) label(x,y+96,_("Battery absent"),C_DIM);
         else if(!b->valid) label(x,y+96,_("Battery telemetry unavailable"),C_DIM);
         else {
-            ksnprintf(line,sizeof(line),"%d%% - %s%s",b->percent,b->state&2?"Charging":b->state&1?"On battery":"Idle",b->state&4?" (critical)":"");
+            ksnprintf(line,sizeof(line),"%d%% - %s%s%s%s",b->percent,b->state&2?_("Charging"):b->state&1?_("On battery"):_("Idle"),b->state&4?" (":"",b->state&4?_("Critical"):"",b->state&4?")":"");
             label(x,y+96,line,C_TEXT);
             ksnprintf(line,sizeof(line),"%s  |  %u / %u %s",b->model,b->remaining,b->full,b->unit?"mAh":"mWh");
             label(x,y+116,line,C_DIM);
             if(b->minutes>=0) {
-                ksnprintf(line,sizeof(line),"Estimated time remaining: %d h %d min",b->minutes/60,b->minutes%60);
+                ksnprintf(line,sizeof(line),_("Estimated time remaining: %d h %d min"),b->minutes/60,b->minutes%60);
                 label(x,y+136,line,C_DIM);
             }
         }
     }
     int current=gpu_backlight(-1);
-    ksnprintf(line,sizeof(line),current>=0?"Screen brightness: %d%%":"Screen brightness: unavailable",current);
+    ksnprintf(line,sizeof(line),current>=0?_("Screen brightness: %d%%"):_("Screen brightness: unavailable"),current);
     label(x,y+172,line,C_HEAD);
     if(current>=0) {
         button(x,y+198,80,_("Dimmer"),0);button(x+90,y+198,80,_("Brighter"),0);
@@ -1098,22 +1101,22 @@ static void draw_power(void) {
     if(!u->ready) { label(x,y+272,_("No compatible USB-C firmware interface."),C_DIM);return; }
     if(u->num_ports>1) button(x+cw()-90,y+242,90,_("Next port"),0);
     unsigned port=g_power_port%u->num_ports;ucsi_port_t* c=&u->ports[port];
-    if(!c->valid || u->failed) ksnprintf(line,sizeof(line),"Port %u: status unavailable",port+1);
-    else if(!c->connected) ksnprintf(line,sizeof(line),"Port %u: disconnected",port+1);
-    else ksnprintf(line,sizeof(line),"Port %u: %s",port+1,c->source?"Supplying power":"Receiving power");
+    if(!c->valid || u->failed) ksnprintf(line,sizeof(line),_("Port %u: status unavailable"),port+1);
+    else if(!c->connected) ksnprintf(line,sizeof(line),_("Port %u: disconnected"),port+1);
+    else ksnprintf(line,sizeof(line),_("Port %u: %s"),port+1,c->source?_("Supplying power"):_("Receiving power"));
     label(x,y+272,line,C_TEXT);
     if(c->valid && c->connected && !u->failed) {
         label(x,y+294,c->mode==3?_("USB Power Delivery active"):c->mode==4?_("Type-C current: 1.5 A"):c->mode==5?_("Type-C current: 3 A"):_("USB / Battery Charging power"),C_TEXT);
         if(c->contract_valid) {
-            if(c->millivolts) ksnprintf(line,sizeof(line),"Contract: %u.%02u W (%u mV, %u mA)",c->milliwatts/1000,c->milliwatts%1000/10,c->millivolts,c->milliamps);
-            else ksnprintf(line,sizeof(line),"Contract: %u mW",c->milliwatts);
+            if(c->millivolts) ksnprintf(line,sizeof(line),_("Contract: %u.%02u W (%u mV, %u mA)"),c->milliwatts/1000,c->milliwatts%1000/10,c->millivolts,c->milliamps);
+            else ksnprintf(line,sizeof(line),_("Contract: %u mW"),c->milliwatts);
             label(x,y+316,line,C_TEXT);
         } else if(c->mode==3) label(x,y+316,_("Contract details not reported"),C_DIM);
         label(x,y+338,c->charging==1?_("Battery charging normally"):c->charging==2?_("Slow charging"):c->charging==3?_("Trickle charging"):_("Battery not charging"),C_DIM);
     }
     if(u->last_error) {
         const char* reason=sx_usbc_error();
-        ksnprintf(line,sizeof(line),"Last USB-C error: %s",reason);
+        ksnprintf(line,sizeof(line),_("Last USB-C error: %s"),reason);
         label(x,y+364,line,C_DIM);
     } else label(x,y+364,_("Power negotiation is managed by the controller."),C_DIM);
 }
@@ -1146,18 +1149,18 @@ static void wifi_display_name(const wifi_ap_t* ap,char name[33]) {
 static void settings_wifi_connect(void) {
     wifi_radio_t* r=settings_radio();
     if(!r || g_wifi_ap<0 || g_wifi_ap>=r->nap) {
-        kstrlcpy(g_status,"Select a scanned network first",sizeof(g_status));return;
+        kstrlcpy(g_status,_("Select a scanned network first"),sizeof(g_status));return;
     }
     wifi_ap_t ap=r->aps[g_wifi_ap];
     if(memcmp(ap.bssid,g_wifi_selected.bssid,6) || ap.ssid_len!=g_wifi_selected.ssid_len ||
        memcmp(ap.ssid,g_wifi_selected.ssid,ap.ssid_len)) {
         wifi_clear_password();g_wifi_ap=-1;
-        kstrlcpy(g_status,"Network changed; select it again",sizeof(g_status));return;
+        kstrlcpy(g_status,_("Network changed; select it again"),sizeof(g_status));return;
     }
     int rc=sx_wifi_connect(r,&ap,g_wifi_password);
     wifi_clear_password();
-    kstrlcpy(g_status,rc?"Cannot join: disconnect first, check password/security, or scan again":
-             "Joining the selected network...",sizeof(g_status));
+    kstrlcpy(g_status,rc?_("Cannot join: disconnect first, check password/security, or scan again"):
+             _("Joining the selected network..."),sizeof(g_status));
 }
 static int settings_wifi_key(char c) {
     if(g_page!=PG_WIFI || !g_wifi_focus) return 0;
@@ -1177,12 +1180,12 @@ static void draw_wifi(void) {
     wifi_radio_t* r=settings_radio();
     if(!r) {
         label(x,y+30,_("No supported Wi-Fi radio detected."),C_TEXT);
-        label(x,y+58,"Initial driver: MediaTek MT7601U (experimental)",C_DIM);
-        label(x,y+82,"Other requested radio drivers are still pending.",C_DIM);
-        label(x,y+110,"Use lsusb and dmesg to inspect a plugged-in card.",C_DIM);
+        label(x,y+58,_("Initial driver: MediaTek MT7601U (experimental)"),C_DIM);
+        label(x,y+82,_("Other requested radio drivers are still pending."),C_DIM);
+        label(x,y+110,_("Use lsusb and dmesg to inspect a plugged-in card."),C_DIM);
         return;
     }
-    ksnprintf(line,sizeof(line),"%s: %s",r->nd.ifname,wifi_state_name(r));label(x,y+26,line,C_TEXT);
+    ksnprintf(line,sizeof(line),"%s: %s",r->nd.ifname,_(wifi_state_name(r)));label(x,y+26,line,C_TEXT);
     button(x,y+50,90,_("Scan"),0);
     button(x+96,y+50,110,_("Next radio"),0);
     button(x+212,y+50,110,_("Disconnect"),0);
@@ -1196,7 +1199,7 @@ static void draw_wifi(void) {
         gfx_fill_rect(x,yy,cw()-4,22,bg);kbnav_add(&g_nav,x,yy,cw()-4,22);
         char name[33];wifi_display_name(ap,name);name[26]=0;
         gfx_draw_text(x+5,yy+7,name,C_TEXT,bg);
-        gfx_draw_text(x+226,yy+7,ap->wpa2?"WPA2":ap->privacy?"Unsupported":"Open",C_DIM,bg);
+        gfx_draw_text(x+226,yy+7,ap->wpa2?"WPA2":ap->privacy?_("Unsupported"):_("Not secured"),C_DIM,bg);
         ksnprintf(line,sizeof(line),"%d dBm",ap->rssi);gfx_draw_text(x+cw()-76,yy+7,line,C_DIM,bg);
     }
     label(x,y+300,_("Password:"),C_TEXT);
@@ -1207,15 +1210,15 @@ static void draw_wifi(void) {
     if(g_wifi_focus && (timer_ms()/500)%2==0) gfx_fill_rect(x+106+n*8,y+300,2,12,C_TEXT);
     int open=g_wifi_ap>=0 && g_wifi_ap<r->nap && !r->aps[g_wifi_ap].privacy;
     button(x,y+330,180,open?_("Connect (open)"):_("Connect (WPA2)"),0);
-    label(x,y+364,"2.4 GHz channels 1-11; WPA2-CCMP or explicit open.",C_DIM);
-    label(x,y+386,"Connection priority: Settings > Network.",C_DIM);
+    label(x,y+364,_("2.4 GHz channels 1-11; WPA2-CCMP or explicit open."),C_DIM);
+    label(x,y+386,_("Connection priority: Settings > Network."),C_DIM);
 }
 static void click_wifi(int mx,int my) {
     int x=cx0(),y=cy0();wifi_radio_t* r=settings_radio();if(!r) return;
     g_wifi_focus=0;
     if(inside(mx,my,x,y+50,90,20)) {
         wifi_clear_password();g_wifi_ap=-1;g_wifi_page=0;
-        kstrlcpy(g_status,wifi_scan(r)?"Disconnect before scanning, or wait for the current operation":"Scanning nearby networks...",sizeof(g_status));
+        kstrlcpy(g_status,wifi_scan(r)?_("Disconnect before scanning, or wait for the current operation"):_("Scanning nearby networks..."),sizeof(g_status));
     } else if(inside(mx,my,x+96,y+50,110,20)) {
         wifi_clear_password();g_wifi_ap=-1;g_wifi_page=0;g_wifi_index++;
         (void)settings_radio();
@@ -1279,8 +1282,9 @@ void settings_key(char c) {
 static int  g_net_manual = -1;                   /* the form shown: -1 as the card is set up, 0 auto, 1 manual */
 static int  g_ipf_focus = -1;                    /* the field being typed in */
 static char g_ipf[4][16];                        /* IP address, subnet mask, gateway, DNS server */
-static const char* const IPF_NAME[4] = { "IP address:", "Subnet mask:", "Gateway:", "DNS server:" };
+static const char* const IPF_NAME[4] = { N_("IP address:"), N_("Subnet mask:"), N_("Gateway:"), N_("DNS server:") };
 #define NET_FX   140                             /* where the fields begin */
+static void net_line(int y, int f, const char* v) { label(cx0(), y, _(IPF_NAME[f]), C_TEXT); label(cx0() + NET_FX, y, v, C_TEXT); }
 #define NET_LOW  (g_net_manual == 1 ? 250 : 220) /* IPv6's row */
 
 /* the fields, filled from what the card has now */
@@ -1308,28 +1312,28 @@ static void draw_network(void) {
         return;
     }
     if (g_net_manual < 0) { g_net_manual = !nf->dhcp; ipf_fill(nf); }
-    ksnprintf(line, sizeof(line), "Card: %s (%s)", nf->dev->ifname, nf->dev->model ? nf->dev->model : nf->dev->name);
+    ksnprintf(line, sizeof(line), _("Card: %s (%s)"), nf->dev->ifname, nf->dev->model ? nf->dev->model : nf->dev->name);
     label(x, y + 24, line, C_TEXT);
     /* A static address or an unexpired lease says nothing about the cable.
      * Drivers without a carrier callback cannot establish physical link. */
     int link = nf->dev->link_up ? nf->dev->link_up(nf->dev) != 0 : -1;
-    ksnprintf(line, sizeof(line), "Link: %s; IP: %s; cards: %d",
-              link < 0 ? "unknown" : link ? "up" : "down",
-              nf->configured ? "configured" : "not configured", net_device_count());
+    ksnprintf(line, sizeof(line), _("Link: %s; IP: %s; cards: %d"),
+              link < 0 ? _("unknown") : link ? _("up") : _("down"),
+              nf->configured ? _("configured") : _("not configured"), net_device_count());
     label(x, y + 42, line, link == 1 && nf->configured ? TC(0x80E080) : TC(0xE0A060));
-    if (nf->dhcp) ksnprintf(line, sizeof(line), "Mode: DHCP (%s)", dhcp_state_str());
-    else kstrlcpy(line, "Mode: manual (static address)", sizeof(line));
+    if (nf->dhcp) ksnprintf(line, sizeof(line), _("Mode: DHCP (%s)"), _(dhcp_state_str()));
+    else kstrlcpy(line, _("Mode: manual (static address)"), sizeof(line));
     label(x, y + 56, line, C_DIM);
     /* the address: automatic or manual */
-    label(x, y + 70, _("Get an address:"), C_TEXT);
-    button(x + NET_FX, y + 66, 150, _("Automatic (DHCP)"), g_net_manual == 0);
-    button(x + NET_FX + 156, y + 66, 90, _("Manual"), g_net_manual == 1);
+    label(x, y + 78, _("Get an address:"), C_TEXT);
+    button(x + NET_FX, y + 74, 150, _("Automatic (DHCP)"), g_net_manual == 0);
+    button(x + NET_FX + 156, y + 74, 90, _("Manual"), g_net_manual == 1);
     if (g_net_manual == 0) {
-        ip4_to_str(nf->ip, a);     ksnprintf(line, sizeof(line), "IP address:   %s", nf->configured ? a : "-"); label(x, y + 100, line, C_TEXT);
-        ip4_to_str(nf->netmask, a); ksnprintf(line, sizeof(line), "Subnet mask:  %s", nf->configured ? a : "-"); label(x, y + 116, line, C_TEXT);
-        ip4_to_str(nf->gateway, a); ksnprintf(line, sizeof(line), "Gateway:      %s", nf->configured ? a : "-"); label(x, y + 132, line, C_TEXT);
-        ip4_to_str(nf->dns, a);     ksnprintf(line, sizeof(line), "DNS server:   %s", nf->configured ? a : "-"); label(x, y + 148, line, C_TEXT);
-        button(x, y + 176, 200, nf->dhcp ? "Renew address (DHCP)" : "Use automatic (DHCP)", 0);
+        ip4_to_str(nf->ip, a);      net_line(y + 100, 0, nf->configured ? a : "-");
+        ip4_to_str(nf->netmask, a); net_line(y + 116, 1, nf->configured ? a : "-");
+        ip4_to_str(nf->gateway, a); net_line(y + 132, 2, nf->configured ? a : "-");
+        ip4_to_str(nf->dns, a);     net_line(y + 148, 3, nf->configured ? a : "-");
+        button(x, y + 176, 200, nf->dhcp ? _("Renew address (DHCP)") : _("Use automatic (DHCP)"), 0);
     } else {
         for (int f = 0; f < 4; f++) {
             int fy = y + 98 + f * 26;
@@ -1347,7 +1351,7 @@ static void draw_network(void) {
     /* IPv6: off unless turned on here */
     int ly = y + NET_LOW;
     label(x, ly + 4, _("IPv6"), C_TEXT);
-    button(x + 360, ly, 64, ipv6_enabled() ? "On" : "Off", ipv6_enabled());
+    button(x + 360, ly, 76, ipv6_enabled() ? _("On") : _("Off"), ipv6_enabled());
 }
 
 /* Apply: the manual address, at once and for the next boots */
@@ -1356,11 +1360,11 @@ static void ipf_apply(void) {
     ip4_t v[4] = { 0, 0, 0, 0 };
     for (int f = 0; f < 4; f++) {
         if (!g_ipf[f][0]) {
-            if (f < 2) { ksnprintf(g_status, sizeof(g_status), "Type the %s", f ? "subnet mask" : "IP address"); g_ipf_focus = f; return; }
+            if (f < 2) { ksnprintf(g_status, sizeof(g_status), "%s", f ? _("Type the subnet mask") : _("Type the IP address")); g_ipf_focus = f; return; }
             continue;
         }
         if (!str_to_ip4(g_ipf[f], &v[f])) {
-            ksnprintf(g_status, sizeof(g_status), "\"%s\" is not an address like 192.168.1.20", g_ipf[f]);
+            ksnprintf(g_status, sizeof(g_status), _("\"%s\" is not an address like 192.168.1.20"), g_ipf[f]);
             g_ipf_focus = f;
             return;
         }
@@ -1369,7 +1373,7 @@ static void ipf_apply(void) {
     int disk = sx_net_static(v[0], v[1], v[2], v[3], g_status, sizeof(g_status));
     if (disk < 0) return;
     g_ipf_focus = -1;
-    kstrlcpy(g_status, disk ? "Address set, and kept for the next boots" : "Address set (kept until the computer restarts)", sizeof(g_status));
+    kstrlcpy(g_status, disk ? _("Address set, and kept for the next boots") : _("Address set (kept until the computer restarts)"), sizeof(g_status));
 }
 
 /* Firewall: on or off, its rules in order (each with a button that takes it out), the usual
@@ -1377,7 +1381,7 @@ static void ipf_apply(void) {
 #define FW_ROW 20
 static char g_fw_text[120];
 static const struct { const char* name; const char* order; int w; } FW_USUAL[] = {
-    { "SSH", "limit in tcp 22", 50 }, { "Web server", "allow in tcp 80", 96 }, { "Remote desktop", "allow in tcp 3389", 128 },
+    { "SSH", "limit in tcp 22", 50 }, { N_("Web server"), "allow in tcp 80", 96 }, { N_("Remote desktop"), "allow in tcp 3389", 128 },
 };
 static int fw_list_y(void) { return cy0() + 92; }
 static int fw_rows(void) { int n = (g_win.y + g_win.h - FOOT_H - 170 - fw_list_y()) / FW_ROW; return n < 3 ? 3 : n; }
@@ -1390,9 +1394,9 @@ static void draw_firewall(void) {
     int x = cx0(), y = cy0(), w = cw();
     const sx_fw_t* f = sx_firewall();
     label(x, y + 4, _("Firewall: refuses connections from outside"), C_TEXT);
-    button(x + 360, y, 64, f->on ? "On" : "Off", f->on);
+    button(x + 360, y, 76, f->on ? _("On") : _("Off"), f->on);
     label(x, y + 32, _("Answer when others ping this computer"), C_TEXT);
-    button(x + 360, y + 28, 64, f->ping ? "On" : "Off", f->ping);
+    button(x + 360, y + 28, 76, f->ping ? _("On") : _("Off"), f->ping);
 
     int ly = fw_list_y(), rows = fw_rows();
     fw_clamp(f);
@@ -1401,25 +1405,25 @@ static void draw_firewall(void) {
     if (!f->nrules) gfx_draw_text(x + 10, ly + 6, _("None: nobody can connect, programs can"), C_DIM, TC(0x141920));
     for (int r = 0; r < rows && g_fw_top + r < f->nrules; r++) {
         const char* t = f->rule[g_fw_top + r];
-        gfx_draw_text_clip(x + 10, ly + r * FW_ROW + 6, t, w - 100, strncmp(t, "deny", 4) ? TC(0x80E080) : TC(0xE0A060), TC(0x141920));
-        button(x + w - 76, ly + r * FW_ROW + 1, 68, _("Remove"), 0);
+        gfx_draw_text_clip(x + 10, ly + r * FW_ROW + 6, t, w - 116, strncmp(t, "deny", 4) ? TC(0x80E080) : TC(0xE0A060), TC(0x141920));
+        button(x + w - 92, ly + r * FW_ROW + 1, 84, _("Remove"), 0);
     }
     if (f->nrules > rows) {
         int th = rows * FW_ROW, kh = th * rows / f->nrules;
         gfx_fill_rect(x + w - 4, ly + (th - kh) * g_fw_top / (f->nrules - rows), 3, kh < 8 ? 8 : kh, TC(0x505D72));
     }
 
-    int ay = ly + rows * FW_ROW + 14, bx = x + 64;
+    int ay = ly + rows * FW_ROW + 14, bx = x + gfx_text_width(_("Let in:")) + 12;
     label(x, ay + 4, _("Let in:"), C_TEXT);
-    for (int i = 0; i < (int)(sizeof(FW_USUAL) / sizeof(*FW_USUAL)); i++) { button(bx, ay, FW_USUAL[i].w, _(FW_USUAL[i].name), 0); bx += FW_USUAL[i].w + 8; }
-    kbnav_add(&g_nav, x, ay + 28, w - 84, 20);
-    bevel(x, ay + 28, w - 84, 20, TC(0x141920), TC(0x10141C), g_fw_focus ? C_ACCENT : TC(0x404B5C));
+    for (int i = 0; i < (int)(sizeof(FW_USUAL) / sizeof(*FW_USUAL)); i++) { int fw = bw(_(FW_USUAL[i].name), FW_USUAL[i].w); button(bx, ay, fw, _(FW_USUAL[i].name), 0); bx += fw + 8; }
+    kbnav_add(&g_nav, x, ay + 28, w - 96, 20);
+    bevel(x, ay + 28, w - 96, 20, TC(0x141920), TC(0x10141C), g_fw_focus ? C_ACCENT : TC(0x404B5C));
     const char* s = g_fw_text;
-    while (*s && gfx_text_width(s) > w - 104) s++;
+    while (*s && gfx_text_width(s) > w - 116) s++;
     if (g_fw_text[0] || g_fw_focus) gfx_draw_text(x + 6, ay + 34, s, C_TEXT, TC(0x141920));
-    else gfx_draw_text_clip(x + 6, ay + 34, "allow in tcp 5000-5010 from 192.168.1.0/24", w - 100, TC(0x6E7A8C), TC(0x141920));
+    else gfx_draw_text_clip(x + 6, ay + 34, "allow in tcp 5000-5010 from 192.168.1.0/24", w - 112, TC(0x6E7A8C), TC(0x141920));
     if (g_fw_focus && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(x + 6 + gfx_text_width(s), ay + 32, 2, 12, C_TEXT);
-    button(x + w - 76, ay + 28, 76, _("Add"), 1);
+    button(x + w - 88, ay + 28, 88, _("Add"), 1);
 
     label(x, ay + 60, f->nlog ? _("Refused last:") : _("Nothing was refused yet."), C_DIM);
     for (int i = 0; i < f->nlog && i < 4; i++) gfx_draw_text_clip(x, ay + 76 + i * 14, f->log[i], w, C_TEXT, C_PANEL);
@@ -1435,33 +1439,34 @@ static void fw_add(void) {
     if (!g_fw_text[0]) { g_fw_focus = 1; return; }
     char m[112];
     if (sx_fw_order(m, sizeof(m), g_fw_text)) { kstrlcpy(g_status, m, sizeof(g_status)); g_fw_focus = 1; return; }
-    kstrlcpy(g_status, "Rule added", sizeof(g_status));
+    kstrlcpy(g_status, _("Rule added"), sizeof(g_status));
     g_fw_text[0] = 0;
     g_fw_focus = 0;
 }
 
 static void click_firewall(int mx, int my) {
-    int x = cx0(), y = cy0(), w = cw(), ly = fw_list_y(), rows = fw_rows(), ay = ly + rows * FW_ROW + 14, bx = x + 64;
+    int x = cx0(), y = cy0(), w = cw(), ly = fw_list_y(), rows = fw_rows(), ay = ly + rows * FW_ROW + 14, bx = x + gfx_text_width(_("Let in:")) + 12;
     const sx_fw_t* f = sx_firewall();
     g_fw_focus = 0;
-    if (inside(mx, my, x + 360, y, 64, 20)) { fw_do(f->on ? "off" : "on", f->on ? "Firewall off" : "Firewall on"); return; }
-    if (inside(mx, my, x + 360, y + 28, 64, 20)) { fw_do(f->ping ? "ping off" : "ping on", f->ping ? "Pings are not answered" : "Pings are answered"); return; }
-    if (inside(mx, my, x + w - 76, ly, 68, rows * FW_ROW)) {
+    if (inside(mx, my, x + 360, y, 76, 20)) { fw_do(f->on ? "off" : "on", f->on ? _("Firewall off") : _("Firewall on")); return; }
+    if (inside(mx, my, x + 360, y + 28, 76, 20)) { fw_do(f->ping ? "ping off" : "ping on", f->ping ? _("Pings are not answered") : _("Pings are answered")); return; }
+    if (inside(mx, my, x + w - 92, ly, 84, rows * FW_ROW)) {
         int i = g_fw_top + (my - ly) / FW_ROW;
         if (i >= f->nrules) return;
         char o[176];                                  /* (by its words: the list may have changed meanwhile) */
         ksnprintf(o, sizeof(o), "delete %s", f->rule[i]);
         char* times = strstr(o, "  (");
         if (times) *times = 0;
-        fw_do(o, "Rule removed");
+        fw_do(o, _("Rule removed"));
         return;
     }
     for (int i = 0; i < (int)(sizeof(FW_USUAL) / sizeof(*FW_USUAL)); i++) {
-        if (inside(mx, my, bx, ay, FW_USUAL[i].w, 20)) { fw_do(FW_USUAL[i].order, "Rule added"); return; }
-        bx += FW_USUAL[i].w + 8;
+        int fw = bw(_(FW_USUAL[i].name), FW_USUAL[i].w);
+        if (inside(mx, my, bx, ay, fw, 20)) { fw_do(FW_USUAL[i].order, _("Rule added")); return; }
+        bx += fw + 8;
     }
-    if (inside(mx, my, x, ay + 28, w - 84, 20)) { g_fw_focus = 1; return; }
-    if (inside(mx, my, x + w - 76, ay + 28, 76, 20)) fw_add();
+    if (inside(mx, my, x, ay + 28, w - 96, 20)) { g_fw_focus = 1; return; }
+    if (inside(mx, my, x + w - 88, ay + 28, 88, 20)) fw_add();
 }
 
 static int fw_key(char c) {
@@ -1491,8 +1496,8 @@ static int ipf_key(char c) {
 
 /* Date & time: the clock set by hand (- / + on each part), what the
  * computer's clock keeps, and the time zone (a list that scrolls) */
-static const char* const MON[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                     "August", "September", "October", "November", "December" };
+static const char* const MON[12] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                     N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
 #define TZ_ROW 18
 static int g_tz_top = -1;                        /* the first zone shown (-1: the current one's page) */
 
@@ -1508,7 +1513,7 @@ static void draw_time(void) {
     uint32_t utc = rtc_now_utc();
     int ok = sx_read_datetime(&t) == 0 && t.month >= 1 && t.month <= 12;
     if (ok) {
-        static const char* const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+        static const char* const WD[7] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday") };
         ksnprintf(line, sizeof(line), "%02u:%02u:%02u", t.hour, t.minute, t.second);
         gfx_draw_text_scaled(x, y + 20, 2, line, C_HEAD, C_PANEL);   /* (the time, large) */
         ksnprintf(line, sizeof(line), "%s %u %s %u", _(WD[(rtc_now() / 86400u + 4u) % 7u]), t.day, _(MON[t.month - 1]), t.year);
@@ -1519,7 +1524,7 @@ static void draw_time(void) {
     const tz_zone_t* z = tz_get(tz_current());
     char off[16];
     kstrlcpy(off, sx_tz_offset(tz_current()), sizeof(off));
-    ksnprintf(line, sizeof(line), "%s - %s%s", z ? z->label : "UTC", off, tz_is_summer(tz_current(), utc) ? ", summer time" : "");
+    ksnprintf(line, sizeof(line), "%s - %s%s", z ? _(z->label) : "UTC", off, tz_is_summer(tz_current(), utc) ? _(", summer time") : "");
     label(x, y + 70, line, C_DIM);
 
     /* set by hand: each part - and + */
@@ -1559,10 +1564,7 @@ static void draw_time(void) {
         radio(x, ry, on);
         kstrlcpy(off, sx_tz_offset(i), sizeof(off));
         label(x + 22, ry + 3, off, on ? C_HEAD : C_DIM);
-        kstrlcpy(line, zz->label, sizeof(line));
-        int room = (cw() - 112) / 8;
-        if (room > 0 && (int)strlen(line) > room) line[room] = 0;
-        label(x + 112, ry + 3, line, on ? C_HEAD : C_TEXT);
+        label(x + 112, ry + 3, _(zz->label), on ? C_HEAD : C_TEXT);
     }
 }
 
@@ -1585,10 +1587,10 @@ static void time_step(int part, int d) {
         if (day > md) day = md;
         nt = rtc_make_time(y, m, day, t.hour, t.minute, t.second);
     }
-    if (rtc_set_time(nt) != 0) { kstrlcpy(g_status, "The clock holds 2000-2099 only", sizeof(g_status)); return; }
+    if (rtc_set_time(nt) != 0) { kstrlcpy(g_status, _("The clock holds 2000-2099 only"), sizeof(g_status)); return; }
     char s[40];
     rtc_format(nt, s, sizeof(s));
-    ksnprintf(g_status, sizeof(g_status), "Clock set: %s", s);
+    ksnprintf(g_status, sizeof(g_status), _("Clock set: %s"), s);
 }
 
 static void click_time(int mx, int my) {
@@ -1602,8 +1604,8 @@ static void click_time(int mx, int my) {
     if (inside(mx, my, x + 224, y + 154, 100, 20) || inside(mx, my, x + 330, y + 154, 60, 20)) {
         int utc = mx >= x + 330;
         if (utc != rtc_keeps_utc()) rtc_set_keeps_utc(utc);
-        kstrlcpy(g_status, utc ? "The computer's clock keeps UTC (as Linux does)"
-                               : "The computer's clock keeps the local time (as Windows does)", sizeof(g_status));
+        kstrlcpy(g_status, utc ? _("The computer's clock keeps UTC (as Linux does)")
+                               : _("The computer's clock keeps the local time (as Windows does)"), sizeof(g_status));
         return;
     }
     int rows = tz_rows();
@@ -1614,7 +1616,7 @@ static void click_time(int mx, int my) {
         if (inside(mx, my, x, ry - 2, cw(), TZ_ROW)) {
             int i = g_tz_top + r;
             tz_set(i);
-            ksnprintf(g_status, sizeof(g_status), "Time zone: %s", tz_get(i)->label);
+            ksnprintf(g_status, sizeof(g_status), _("Time zone: %s"), tz_get(i)->label);
             return;
         }
     }
@@ -1645,41 +1647,41 @@ static void draw_about(void) {
 #endif
     ly += 18;
     if (si) {
-        ksnprintf(line, sizeof(line), "Firmware: %s", si->uefi ? "UEFI" : "BIOS");
+        ksnprintf(line, sizeof(line), _("Firmware: %s"), si->uefi ? "UEFI" : "BIOS");
         label(x, ly, line, C_TEXT); ly += 18;
-        ksnprintf(line, sizeof(line), "Processor: %s", si->cpu_brand[0] ? si->cpu_brand : si->cpu_vendor);
+        ksnprintf(line, sizeof(line), _("Processor: %s"), si->cpu_brand[0] ? si->cpu_brand : si->cpu_vendor);
         if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
         label(x, ly, line, C_TEXT); ly += 18;
-        ksnprintf(line, sizeof(line), "Memory: %u MB", si->mem_kb / 1024);
+        ksnprintf(line, sizeof(line), _("Memory: %u MB"), si->mem_kb / 1024);
         label(x, ly, line, C_TEXT); ly += 18;
     }
     uint32_t cache = fs_evictable_bytes(), used = kheap_used_bytes();
-    ksnprintf(line, sizeof(line), "In use: %u of %u MB, and %u MB of files kept at hand", (used > cache ? used - cache : 0) >> 20,
+    ksnprintf(line, sizeof(line), _("In use: %u of %u MB, and %u MB of files kept at hand"), (used > cache ? used - cache : 0) >> 20,
               kheap_total_bytes() >> 20, cache >> 20);
     label(x, ly, line, C_TEXT); ly += 18;
-    ksnprintf(line, sizeof(line), "Files: %u of %u, folders %u of %u", fs_used_files(), fs_max_files(), fs_used_dirs(), fs_max_dirs());
+    ksnprintf(line, sizeof(line), _("Files: %u of %u, folders %u of %u"), fs_used_files(), fs_max_files(), fs_used_dirs(), fs_max_dirs());
     label(x, ly, line, C_TEXT); ly += 18;
-    char res[32];
+    char res[64];
     const fb_info_t* fi = sx_screen();
-    ksnprintf(res, sizeof(res), "Screen: %ux%u", fi ? fi->width : 0, fi ? fi->height : 0);
+    ksnprintf(res, sizeof(res), _("Screen: %ux%u"), fi ? fi->width : 0, fi ? fi->height : 0);
     label(x, ly, res, C_TEXT); ly += 18;
     gpu_t* gp = gpu_active();
     if (gp) {
-        ksnprintf(line, sizeof(line), "Graphics: %s (%s)", gp->name, strcmp(gp->driver, "firmware") ? gp->driver : "firmware screen");
+        ksnprintf(line, sizeof(line), _("Graphics: %s (%s)"), gp->name, strcmp(gp->driver, "firmware") ? gp->driver : _("firmware screen"));
         if (gfx_text_width(line) > cw()) line[cw() / 8] = 0;
         label(x, ly, line, C_TEXT);
     }
     ly += 26;
     if (sysinfo_live_boot())
         label(x, ly, fsdisk_find_install(NULL)
-              ? "Running: the live CD (Banana OS is also installed here: 'update' updates it)"
-              : "Running: the live CD - changes are lost at shutdown ('install' to keep them)", TC(0xFFB060));
+              ? _("Running: the live CD (Banana OS is also installed here: 'update' updates it)")
+              : _("Running: the live CD - changes are lost at shutdown ('install' to keep them)"), TC(0xFFB060));
     else if (fsdisk_is_installed()) {
         label(x, ly, _("Running: the installed system (changes are saved automatically)"), TC(0x80E080));
         uint64_t used, cap;
         fsdisk_space(&used, &cap);
         char d[96];
-        ksnprintf(d, sizeof(d), "Saved files: %u MB of %u MB", (uint32_t)((used + 1048575u) >> 20), (uint32_t)(cap >> 20));
+        ksnprintf(d, sizeof(d), _("Saved files: %u MB of %u MB"), (uint32_t)((used + 1048575u) >> 20), (uint32_t)(cap >> 20));
         label(x, ly + 18, d, C_TEXT);
     }
     else
@@ -1723,7 +1725,7 @@ static void iso_chosen(const char* path) {
     char qp[300];
     ksnprintf(qp, sizeof(qp), strchr(path, '"') ? "'%s'" : "\"%s\"", path);
     if (sx_cmd(NULL, 0, "sysconf update file %s", qp)) {
-        kstrlcpy(g_up_msg, "That file is not a Banana OS ISO (Banana_OS.iso).", sizeof(g_up_msg));
+        kstrlcpy(g_up_msg, _("That file is not a Banana OS ISO (Banana_OS.iso)."), sizeof(g_up_msg));
         g_up_msg_color = TC(0xFF8A80);
     } else g_up_msg[0] = 0;
     up_sync();
@@ -1743,22 +1745,22 @@ static const char* up_result_text(int rc, uint32_t* color) {
     *color = TC(0xFF8A80);
     switch (rc) {
     case FSDISK_OK: *color = TC(0x80E080);
-        return sysinfo_live_boot() ? "Done, checked. Remove the stick, then restart."
-                                   : "Done, checked. It starts at the next restart.";
-    case 2: *color = TC(0x80E080); return "Already this version - nothing to do.";
-    case FSDISK_ERR_NO_INSTALL:  return "Banana OS is not installed on a disk here.";
-    case FSDISK_ERR_NO_SOURCE:   return "The USB stick / ISO file is gone.";
-    case FSDISK_ERR_ISO_TOO_BIG: return "Too big for the disk's boot area: reinstall.";
-    case FSDISK_ERR_BAD_SOURCE:  return "It reads back damaged - nothing was written.";
-    case FSDISK_ERR_NEEDS_LIVE:  return "Old disk layout: update once from the live stick.";
+        return sysinfo_live_boot() ? _("Done, checked. Remove the stick, then restart.")
+                                   : _("Done, checked. It starts at the next restart.");
+    case 2: *color = TC(0x80E080); return _("Already this version - nothing to do.");
+    case FSDISK_ERR_NO_INSTALL:  return _("Banana OS is not installed on a disk here.");
+    case FSDISK_ERR_NO_SOURCE:   return _("The USB stick / ISO file is gone.");
+    case FSDISK_ERR_ISO_TOO_BIG: return _("Too big for the disk's boot area: reinstall.");
+    case FSDISK_ERR_BAD_SOURCE:  return _("It reads back damaged - nothing was written.");
+    case FSDISK_ERR_NEEDS_LIVE:  return _("Old disk layout: update once from the live stick.");
 #ifdef __x86_64__
-    case FSDISK_ERR_WRONG_ARCH:  return "That is the 32-bit image: use Banana_OS.iso.";
+    case FSDISK_ERR_WRONG_ARCH:  return _("That is the 32-bit image: use Banana_OS.iso.");
 #else
-    case FSDISK_ERR_WRONG_ARCH:  return "That is a 64-bit image: use Banana_OS-32.iso.";
+    case FSDISK_ERR_WRONG_ARCH:  return _("That is a 64-bit image: use Banana_OS-32.iso.");
 #endif
-    case FSDISK_ERR_SOURCE_READ: return "The stick stopped reading - nothing was written.";
-    case FSDISK_ERR_TOO_SMALL: case FSDISK_ERR_FULL: return "The disk is too small - nothing was changed.";
-    default:                     return "A disk error - your files are untouched; retry.";
+    case FSDISK_ERR_SOURCE_READ: return _("The stick stopped reading - nothing was written.");
+    case FSDISK_ERR_TOO_SMALL: case FSDISK_ERR_FULL: return _("The disk is too small - nothing was changed.");
+    default:                     return _("A disk error - your files are untouched; retry.");
     }
 }
 
@@ -1891,9 +1893,9 @@ static void draw_update(void) {
         int k = 0;
         for (; g_up_build[k] && g_up_build[k] != ' ' && k < (int)sizeof(num) - 1; k++) num[k] = g_up_build[k];
         num[k] = 0;
-        if (!g_up_build[0]) ksnprintf(line, sizeof(line), "Build: older (no number on it)");
-        else if (g_up_build[k] == ' ') ksnprintf(line, sizeof(line), "Build %s (commit %s)", num, g_up_build + k + 1);
-        else ksnprintf(line, sizeof(line), "Build %s", num);
+        if (!g_up_build[0]) ksnprintf(line, sizeof(line), "%s", _("Build: older (no number on it)"));
+        else if (g_up_build[k] == ' ') ksnprintf(line, sizeof(line), _("Build %s (commit %s)"), num, g_up_build + k + 1);
+        else ksnprintf(line, sizeof(line), _("Build %s"), num);
         label(x, y + 38, line, C_TEXT);
     } else {
         label(x, y + 20, _("No Banana OS USB stick, CD or ISO file found."), C_DIM);
@@ -1996,9 +1998,9 @@ static int apps_sel(void) {
 static int apps_running(const char* name, int* ids, int max) { return sx_app_running(name, ids, max); }
 
 static void fmt_size(uint32_t b, char* out, int cap) {
-    if (b < 1024) ksnprintf(out, (size_t)cap, "%u B", b);
-    else if (b < 1024u * 1024) ksnprintf(out, (size_t)cap, "%u KB", (b + 1023) / 1024);
-    else ksnprintf(out, (size_t)cap, "%u.%u MB", b >> 20, ((b & 0xFFFFF) * 10) >> 20);
+    if (b < 1024) ksnprintf(out, (size_t)cap, "%u %s", b, _("B"));
+    else if (b < 1024u * 1024) ksnprintf(out, (size_t)cap, "%u %s", (b + 1023) / 1024, _("KB"));
+    else ksnprintf(out, (size_t)cap, "%u.%u %s", b >> 20, ((b & 0xFFFFF) * 10) >> 20, _("MB"));
 }
 
 static int al_list_y(void) { return cy0() + 40; }
@@ -2016,7 +2018,7 @@ static void apps_wheel(int dz) { g_al_top += dz; al_clamp(); }
 static int apps_worker(void* arg) {
     (void)arg;
     char m[96], st[160];
-    if (sx_cmd(m, sizeof(m), "sysadm app update %s", g_al_job) == 0) ksnprintf(st, sizeof(st), "%s updated", g_al_job);
+    if (sx_cmd(m, sizeof(m), "sysadm app update %s", g_al_job) == 0) ksnprintf(st, sizeof(st), _("%s updated"), g_al_job);
     else ksnprintf(st, sizeof(st), "%s: %s", g_al_job, m);
     kstrlcpy(g_status, st, sizeof(g_status));
     g_al_job[0] = 0;
@@ -2036,9 +2038,9 @@ static void draw_apps(void) {
     for (int i = 0; i < g_nal; i++) { total += g_al[i].bytes; if (g_al_newer[i][0]) updates++; }
     char line[128], sz[24];
     fmt_size(total, sz, sizeof(sz));
-    if (updates) ksnprintf(line, sizeof(line), "%d installed, %s - %d update%s", g_nal, sz, updates, updates == 1 ? "" : "s");
-    else ksnprintf(line, sizeof(line), "%d installed, %s", g_nal, sz);
-    label(x, y + 18, g_nal ? line : "No apps are installed: get some in the App Store.", C_DIM);
+    if (updates) ksnprintf(line, sizeof(line), tr_n(updates, "%d installed, %s - %d update", "%d installed, %s - %d updates"), g_nal, sz, updates);
+    else ksnprintf(line, sizeof(line), _("%d installed, %s"), g_nal, sz);
+    label(x, y + 18, g_nal ? line : _("No apps are installed: get some in the App Store."), C_DIM);
     button(x + w - 110, y + 10, 110, _("App Store"), 0);
 
     int ly = al_list_y(), rows = al_rows(), sel = apps_sel();
@@ -2051,16 +2053,18 @@ static void draw_apps(void) {
         kbnav_add(&g_nav, x + 1, ry, w - 2, APP_ROW_H - 1);
         if (i == sel) gfx_fill_rect(x + 1, ry, 3, APP_ROW_H - 1, C_ACCENT);
         gfx_draw_text(x + 10, ry + 5, p->title[0] ? p->title : p->name, i == sel ? C_HEAD : C_TEXT, bg);
-        ksnprintf(line, sizeof(line), "%s %s%s%s%s", p->name, p->version, p->category[0] ? " - " : "", p->category,
-                  repo_is_auto(p->name) ? " - needed by another app" : "");
+        char about[160];
+        ksnprintf(about, sizeof(about), "%s %s%s%s", p->name, p->version, p->category[0] ? " - " : "", p->category);
+        ksnprintf(line, sizeof(line), repo_is_auto(p->name) ? _("%s - needed by another app") : "%s", about);
+
         int maxc = (w - 150) / 8;
         if (maxc > 0 && (int)strlen(line) > maxc) line[maxc] = 0;
         gfx_draw_text(x + 10, ry + 19, line, C_DIM, bg);
         fmt_size(p->bytes, sz, sizeof(sz));
         gfx_draw_text(x + w - 10 - gfx_text_width(sz), ry + 5, sz, C_DIM, bg);
-        const char* tag = g_al_busy && !strcmp(g_al_job, p->name) ? "updating..."
-                        : apps_running(p->name, NULL, 0) ? "running" : g_al_newer[i][0] ? "update" : "";
-        uint32_t tc = !strcmp(tag, "running") ? TC(0x80E080) : TC(0xFFC060);
+        const char* tag = g_al_busy && !strcmp(g_al_job, p->name) ? _("updating...")
+                        : apps_running(p->name, NULL, 0) ? _("running") : g_al_newer[i][0] ? _("update") : "";
+        uint32_t tc = tag[0] && !strcmp(tag, _("running")) ? TC(0x80E080) : TC(0xFFC060);
         if (tag[0]) gfx_draw_text(x + w - 10 - gfx_text_width(tag), ry + 19, tag, tc, bg);
     }
     if (g_nal > rows) {                          /* where the list is scrolled to */
@@ -2074,23 +2078,23 @@ static void draw_apps(void) {
     const pkg_info_t* p = &g_al[sel];
     ksnprintf(line, sizeof(line), "%s %s", p->title[0] ? p->title : p->name, p->version);
     label(x, iy, line, C_HEAD);
-    kstrlcpy(line, p->description[0] ? p->description : "No description.", sizeof(line));
+    kstrlcpy(line, p->description[0] ? p->description : _("No description."), sizeof(line));
     if (gfx_text_width(line) > w) line[w / 8] = 0;
     label(x, iy + 18, line, C_TEXT);
     fmt_size(p->bytes, sz, sizeof(sz));
-    ksnprintf(line, sizeof(line), "%s app, %u files, %s%s%s", !strcmp(p->type, "gui") ? "Desktop" : "Terminal", p->files, sz,
-              p->author[0] ? " - by " : "", p->author);
+    ksnprintf(line, sizeof(line), !strcmp(p->type, "gui") ? _("Desktop app, %u files, %s") : _("Terminal app, %u files, %s"), p->files, sz);
+    if (p->author[0]) ksnprintf(line + strlen(line), sizeof(line) - strlen(line), _(" - by %s"), p->author);
     if (gfx_text_width(line) > w) line[w / 8] = 0;
     label(x, iy + 34, line, C_DIM);
     int by = iy + 58, bx = x, running = apps_running(p->name, NULL, 0);
     button(bx, by, 80, _("Open"), 0); bx += 90;
     if (running) { button(bx, by, 80, _("Stop"), 0); bx += 90; }
     if (g_al_newer[sel][0] && !g_al_busy) {
-        ksnprintf(line, sizeof(line), "Update to %s", g_al_newer[sel]);
+        ksnprintf(line, sizeof(line), _("Update to %s"), g_al_newer[sel]);
         int bw = gfx_text_width(line) + 20;
         button(bx, by, bw, line, 1);
     }
-    button(x + w - 170, by, 170, g_al_confirm ? "Really uninstall?" : "Uninstall", g_al_confirm);
+    button(x + w - 170, by, 170, g_al_confirm ? _("Really uninstall?") : _("Uninstall"), g_al_confirm);
 }
 
 static void click_apps(int mx, int my) {
@@ -2099,8 +2103,8 @@ static void click_apps(int mx, int my) {
     g_al_confirm = 0;
     char err[96];
     if (inside(mx, my, x + w - 110, y + 10, 110, 20)) {
-        if (pkg_run("store", 0, NULL, 1, err, sizeof(err)) < 0) ksnprintf(g_status, sizeof(g_status), "App Store: %s", err);
-        else kstrlcpy(g_status, "Opening the App Store...", sizeof(g_status));
+        if (pkg_run("store", 0, NULL, 1, err, sizeof(err)) < 0) ksnprintf(g_status, sizeof(g_status), _("App Store: %s"), err);
+        else kstrlcpy(g_status, _("Opening the App Store..."), sizeof(g_status));
         return;
     }
     int ly = al_list_y(), rows = al_rows();
@@ -2118,38 +2122,39 @@ static void click_apps(int mx, int my) {
     int ids[8], running = apps_running(p->name, ids, 8);
     if (inside(mx, my, bx, by, 80, 20)) {
         if (pkg_run(p->name, 0, NULL, 1, err, sizeof(err)) < 0) ksnprintf(g_status, sizeof(g_status), "%s: %s", title, err);
-        else ksnprintf(g_status, sizeof(g_status), "Opening %s...", title);
+        else ksnprintf(g_status, sizeof(g_status), _("Opening %s..."), title);
         return;
     }
     bx += 90;
     if (running) {
         if (inside(mx, my, bx, by, 80, 20)) {
             for (int k = 0; k < running && k < 8; k++) app_kill(ids[k]);
-            ksnprintf(g_status, sizeof(g_status), "%s stopped", title);
+            ksnprintf(g_status, sizeof(g_status), _("%s stopped"), title);
             return;
         }
         bx += 90;
     }
     if (g_al_newer[sel][0] && !g_al_busy) {
-        char l[48];
-        ksnprintf(l, sizeof(l), "Update to %s", g_al_newer[sel]);
+        char l[96];
+        ksnprintf(l, sizeof(l), _("Update to %s"), g_al_newer[sel]);
         if (inside(mx, my, bx, by, gfx_text_width(l) + 20, 20)) {
-            ksnprintf(g_status, sizeof(g_status), "Updating %s to %s...", title, g_al_newer[sel]);
+            ksnprintf(g_status, sizeof(g_status), _("Updating %s to %s..."), title, g_al_newer[sel]);
             g_al_busy = 1;
             kstrlcpy(g_al_job, p->name, sizeof(g_al_job));
-            if (banana_thread(apps_worker, NULL) < 0) { g_al_busy = 0; g_al_job[0] = 0; kstrlcpy(g_status, "Could not start the update", sizeof(g_status)); }
+            if (banana_thread(apps_worker, NULL) < 0) { g_al_busy = 0; g_al_job[0] = 0; kstrlcpy(g_status, _("Could not start the update"), sizeof(g_status)); }
             return;
         }
     }
     if (inside(mx, my, x + w - 170, by, 170, 20)) {
-        if (g_al_busy) { kstrlcpy(g_status, "Wait for the update to finish", sizeof(g_status)); return; }
-        if (!confirm) { g_al_confirm = 1; ksnprintf(g_status, sizeof(g_status), "Click again to uninstall %s", title); return; }
+        if (g_al_busy) { kstrlcpy(g_status, _("Wait for the update to finish"), sizeof(g_status)); return; }
+        if (!confirm) { g_al_confirm = 1; ksnprintf(g_status, sizeof(g_status), _("Click again to uninstall %s"), title); return; }
         for (int k = 0; k < running && k < 8; k++) app_kill(ids[k]);
         char m[96], name[PKG_NAME_MAX];
         kstrlcpy(name, p->name, sizeof(name));
         if (repo_remove(name, m, sizeof(m)) == 0) {
-            ksnprintf(g_status, sizeof(g_status), "%s uninstalled%s", title,
-                      fsdisk_is_installed() ? "" : " (until reboot: live session)");
+            char gone[128];
+            ksnprintf(gone, sizeof(gone), _("%s uninstalled"), title);
+            ksnprintf(g_status, sizeof(g_status), fsdisk_is_installed() ? "%s" : _("%s (until reboot: live session)"), gone);
             g_al_sel[0] = 0;
         } else kstrlcpy(g_status, m, sizeof(g_status));
         apps_scan();
@@ -2259,7 +2264,7 @@ static int page_needs_admin(int page) {
 
 static void unlocked_cb(void* ctx, int allowed) {
     (void)ctx;
-    if (!allowed) { kstrlcpy(g_status, "Not allowed: an administrator's permission is needed", sizeof(g_status)); g_gen++; return; }
+    if (!allowed) { kstrlcpy(g_status, _("Not allowed: an administrator's permission is needed"), sizeof(g_status)); g_gen++; return; }
     if (g_replay_page != g_page) return;                  /* (another page meanwhile) */
     g_unlocked = g_page;
     int x = g_replay_x, y = g_replay_y;
@@ -2283,6 +2288,23 @@ static void field(int x, int y, int w, const char* text, int secret, int focus) 
     if (focus && (timer_ms() / 500) % 2 == 0) gfx_fill_rect(x + 6 + k * 8, y + 4, 2, 12, C_TEXT);
 }
 
+/* the password's fields, in a row before the Set button: where each begins (-1:
+ * not asked; an own password asks the current one), as wide as the labels leave */
+static const char* const U_PW[3] = { N_("Current:"), N_("New:"), N_("Again:") };
+static int u_pw_fields(int current, int* fx) {
+    int room = cw() - 88 - 8, n = current ? 3 : 2;
+    for (int k = current ? 0 : 1; k < 3; k++) room -= gfx_text_width(_(U_PW[k])) + 6 + 8;
+    int fw = room / n, x = cx0();
+    if (fw > 130) fw = 130;
+    for (int k = 0; k < 3; k++) {
+        fx[k] = -1;
+        if (!k && !current) continue;
+        fx[k] = x + gfx_text_width(_(U_PW[k])) + 6;
+        x = fx[k] + fw + 8;
+    }
+    return fw;
+}
+
 static void draw_users(void) {
     int x = cx0(), y = cy0(), w = cw();
     label(x, y, _("Users"), C_HEAD);
@@ -2292,59 +2314,63 @@ static void draw_users(void) {
     for (int i = 0; i < n && i < 6; i++) {
         int ry = y + 22 + i * U_ROW;
         if (i == g_u_sel) gfx_fill_rect(x, ry - 3, w, U_ROW - 2, C_SEL);
-        char line[120];
-        ksnprintf(line, sizeof(line), "%-14s %-14s %s%s", p[i]->name, user_is_admin(p[i]->uid) ? "Administrator" : "Standard",
-                  passwd_is_set(p[i]->name) ? "password" : "no password", p[i]->uid == session_uid() ? "  (you)" : "");
-        gfx_draw_text(x + 6, ry + 2, line, C_TEXT, i == g_u_sel ? C_SEL : C_PANEL);
+        uint32_t bg = i == g_u_sel ? C_SEL : C_PANEL;
+        gfx_draw_text_clip(x + 6, ry + 2, p[i]->name, 112, C_TEXT, bg);
+        gfx_draw_text(x + 124, ry + 2, user_is_admin(p[i]->uid) ? _("Administrator") : _("Standard"), C_TEXT, bg);
+        gfx_draw_text(x + 232, ry + 2, passwd_is_set(p[i]->name) ? _("password") : _("no password"), C_DIM, bg);
+        if (p[i]->uid == session_uid()) gfx_draw_text(x + 380, ry + 2, _("(you)"), C_DIM, bg);
     }
     int by = y + 22 + 6 * U_ROW + 4;
     const user_t* u = n ? p[g_u_sel] : NULL;
     int self = u && u->uid == session_uid();
     if (u) {
-        button(x, by, 150, user_is_admin(u->uid) ? "Make standard" : "Make administrator", 0);
-        if (!self) button(x + 158, by, 80, "Remove", 0);
+        button(x, by, 172, user_is_admin(u->uid) ? _("Make standard") : _("Make administrator"), 0);
+        if (!self) button(x + 180, by, 96, _("Remove"), 0);
         /* the password: one's own asks the current one */
         char t[80];
-        ksnprintf(t, sizeof(t), self ? "Your password" : "%s's password", u->name);
+        ksnprintf(t, sizeof(t), self ? _("Your password") : _("%s's password"), u->name);
         label(x, by + 32, t, C_HEAD);
-        int fy = by + 52, fx = x;
-        if (self && passwd_is_set(u->name)) { label(fx, fy + 6, "Current:", C_DIM); field(fx + 70, fy, 110, g_u_text[1], 1, g_u_focus == 1); fx += 190; }
-        label(fx, fy + 6, "New:", C_DIM); field(fx + 38, fy, 110, g_u_text[2], 1, g_u_focus == 2);
-        label(fx + 158, fy + 6, "Again:", C_DIM); field(fx + 208, fy, 110, g_u_text[3], 1, g_u_focus == 3);
-        button(x + w - 70, fy, 70, "Set", 0);
+        int fy = by + 52, fx[3], fw = u_pw_fields(self && passwd_is_set(u->name), fx);
+        for (int k = 0; k < 3; k++) {
+            if (fx[k] < 0) continue;
+            const char* l = _(U_PW[k]);
+            label(fx[k] - 6 - gfx_text_width(l), fy + 6, l, C_DIM);
+            field(fx[k], fy, fw, g_u_text[1 + k], 1, g_u_focus == 1 + k);
+        }
+        button(x + w - 88, fy, 88, _("Set"), 0);
     }
     /* a new user */
     int ay = by + 86;
     label(x, ay, _("Add a user"), C_HEAD);
-    label(x, ay + 26, "Name:", C_DIM);
+    label(x, ay + 26, _("Name:"), C_DIM);
     field(x + 50, ay + 20, 150, g_u_text[0], 0, g_u_focus == 0);
     checkbox(x + 212, ay + 23, g_u_admin);
-    label(x + 232, ay + 26, "Administrator", C_TEXT);
-    button(x + w - 70, ay + 20, 70, "Add", 0);
+    label(x + 232, ay + 26, _("Administrator"), C_TEXT);
+    button(x + w - 88, ay + 20, 88, _("Add"), 0);
     /* the administrator prompt */
     int py = ay + 58;
     label(x, py, _("Administrator prompt"), C_HEAD);
     checkbox(x, py + 22, elevate_gui_wants_password());
-    label(x + 20, py + 25, "Ask for the password (not only Yes / No) on the desktop", C_TEXT);
-    label(x, py + 50, "Remember it for:", C_DIM);
+    label(x + 20, py + 25, _("Ask for the password (not only Yes / No) on the desktop"), C_TEXT);
+    label(x, py + 50, _("Remember it for:"), C_DIM);
     static const int mins[5] = { 0, 1, 5, 15, 60 };
-    static const char* const names[5] = { "Every time", "1 min", "5 min", "15 min", "60 min" };
+    static const char* const names[5] = { N_("Every time"), "1 min", "5 min", "15 min", "60 min" };
     int m = elevate_remember_minutes(), bx = x + 130;
-    for (int i = 0; i < 5; i++) { int bw = i ? 62 : 90; button(bx, py + 46, bw, names[i], m == mins[i]); bx += bw + 6; }
-    label(x, py + 70, "With no password set, an administrator is never asked.", C_DIM);
+    for (int i = 0; i < 5; i++) { int bw = i ? 62 : 90; button(bx, py + 46, bw, _(names[i]), m == mins[i]); bx += bw + 6; }
+    label(x, py + 70, _("With no password set, an administrator is never asked."), C_DIM);
     checkbox(x, py + 88, home_redirect_enabled());
-    label(x + 20, py + 91, "Older apps: /home/banana is your own home", C_TEXT);
+    label(x + 20, py + 91, _("Older apps: /home/banana is your own home"), C_TEXT);
 }
 
 static void u_clear(void) { memset(g_u_text, 0, sizeof(g_u_text)); g_u_focus = -1; }
 
 static void u_set_password(const user_t* u) {
     int self = u->uid == session_uid();
-    if ((int)strlen(g_u_text[2]) < PASSWD_MIN) ksnprintf(g_status, sizeof(g_status), "The password needs at least %d characters", PASSWD_MIN);
-    else if (strcmp(g_u_text[2], g_u_text[3])) kstrlcpy(g_status, "The two passwords are not the same", sizeof(g_status));
+    if ((int)strlen(g_u_text[2]) < PASSWD_MIN) ksnprintf(g_status, sizeof(g_status), _("The password needs at least %d characters"), PASSWD_MIN);
+    else if (strcmp(g_u_text[2], g_u_text[3])) kstrlcpy(g_status, _("The two passwords are not the same"), sizeof(g_status));
     else if (self ? sx_passwd_self(g_u_text[1], g_u_text[2], g_status, sizeof(g_status))
                   : sx_passwd_user(u->name, g_u_text[2], g_status, sizeof(g_status))) { /* (g_status: why) */ }
-    else ksnprintf(g_status, sizeof(g_status), "The password of %s is set", u->name);
+    else ksnprintf(g_status, sizeof(g_status), _("The password of %s is set"), u->name);
     u_clear();
 }
 
@@ -2359,23 +2385,21 @@ static void click_users(int mx, int my) {
     int self = u && u->uid == session_uid();
     char err[96];
     if (u) {
-        int fy = by + 52, fx = x;
-        if (self && passwd_is_set(u->name)) { if (inside(mx, my, fx + 70, fy, 110, 20)) { g_u_focus = 1; return; } fx += 190; }
-        if (inside(mx, my, fx + 38, fy, 110, 20)) { g_u_focus = 2; return; }
-        if (inside(mx, my, fx + 208, fy, 110, 20)) { g_u_focus = 3; return; }
-        if (inside(mx, my, x + w - 70, fy, 70, 20)) { if (self || admin_ok(mx, my)) u_set_password(u); return; }
-        if (inside(mx, my, x, by, 150, 20)) {
+        int fy = by + 52, fx[3], fw = u_pw_fields(self && passwd_is_set(u->name), fx);
+        for (int k = 0; k < 3; k++) if (fx[k] >= 0 && inside(mx, my, fx[k], fy, fw, 20)) { g_u_focus = 1 + k; return; }
+        if (inside(mx, my, x + w - 88, fy, 88, 20)) { if (self || admin_ok(mx, my)) u_set_password(u); return; }
+        if (inside(mx, my, x, by, 172, 20)) {
             if (!admin_ok(mx, my)) return;
             if (user_set_admin(u->name, !user_is_admin(u->uid), err, sizeof(err)) == 0)
-                ksnprintf(g_status, sizeof(g_status), "%s is %s now", u->name, user_is_admin(u->uid) ? "an administrator" : "a standard user");
+                ksnprintf(g_status, sizeof(g_status), user_is_admin(u->uid) ? _("%s is an administrator now") : _("%s is a standard user now"), u->name);
             else kstrlcpy(g_status, err, sizeof(g_status));
             return;
         }
-        if (!self && inside(mx, my, x + 158, by, 80, 20)) {
+        if (!self && inside(mx, my, x + 180, by, 96, 20)) {
             if (!admin_ok(mx, my)) return;
             char name[USER_NAME_MAX];
             kstrlcpy(name, u->name, sizeof(name));
-            if (user_del(name, 0, err, sizeof(err)) == 0) { ksnprintf(g_status, sizeof(g_status), "%s removed (its home folder is kept)", name); g_u_sel = 0; }
+            if (user_del(name, 0, err, sizeof(err)) == 0) { ksnprintf(g_status, sizeof(g_status), _("%s removed (its home folder is kept)"), name); g_u_sel = 0; }
             else kstrlcpy(g_status, err, sizeof(g_status));
             return;
         }
@@ -2383,10 +2407,10 @@ static void click_users(int mx, int my) {
     int ay = by + 86;
     if (inside(mx, my, x + 50, ay + 20, 150, 20)) { g_u_focus = 0; return; }
     if (inside(mx, my, x + 208, ay + 18, 120, 22)) { g_u_admin = !g_u_admin; return; }
-    if (inside(mx, my, x + w - 70, ay + 20, 70, 20)) {
+    if (inside(mx, my, x + w - 88, ay + 20, 88, 20)) {
         if (!admin_ok(mx, my)) return;
         if (user_add(g_u_text[0], NULL, g_u_admin, err, sizeof(err)) == 0) {
-            ksnprintf(g_status, sizeof(g_status), "%s added - no password yet (choose it and set one)", g_u_text[0]);
+            ksnprintf(g_status, sizeof(g_status), _("%s added - no password yet (choose it and set one)"), g_u_text[0]);
             const user_t* q[USERS_MAX];
             int m = u_people(q);
             for (int i = 0; i < m; i++) if (!strcmp(q[i]->name, g_u_text[0])) g_u_sel = i;
@@ -2399,14 +2423,14 @@ static void click_users(int mx, int my) {
     if (inside(mx, my, x, py + 18, w, 22)) {
         if (!admin_ok(mx, my)) return;
         elevate_set_gui_password(!elevate_gui_wants_password());
-        kstrlcpy(g_status, elevate_gui_wants_password() ? "The desktop's prompt asks for the password" : "The desktop's prompt asks Yes / No", sizeof(g_status));
+        kstrlcpy(g_status, elevate_gui_wants_password() ? _("The desktop's prompt asks for the password") : _("The desktop's prompt asks Yes / No"), sizeof(g_status));
         return;
     }
     if (inside(mx, my, x, py + 84, w, 22)) {
         if (!admin_ok(mx, my)) return;
         home_redirect_set(!home_redirect_enabled());
-        kstrlcpy(g_status, home_redirect_enabled() ? "Older apps find the user's own home in /home/banana"
-                                                   : "Older apps get /home/banana as it is", sizeof(g_status));
+        kstrlcpy(g_status, home_redirect_enabled() ? _("Older apps find the user's own home in /home/banana")
+                                                   : _("Older apps get /home/banana as it is"), sizeof(g_status));
         return;
     }
     static const int mins[5] = { 0, 1, 5, 15, 60 };
@@ -2416,7 +2440,7 @@ static void click_users(int mx, int my) {
         if (inside(mx, my, bx, py + 46, bw, 20)) {
             if (!admin_ok(mx, my)) return;
             elevate_set_remember_minutes(mins[i]);
-            ksnprintf(g_status, sizeof(g_status), mins[i] ? "Remembered for %d minute%s" : "Asked every time", mins[i], mins[i] == 1 ? "" : "s");
+            ksnprintf(g_status, sizeof(g_status), mins[i] ? tr_n(mins[i], "Remembered for %d minute", "Remembered for %d minutes") : _("Asked every time"), mins[i]);
             return;
         }
         bx += bw + 6;
@@ -2434,7 +2458,7 @@ static int users_key(char c) {
         const user_t* p[USERS_MAX];
         int m = u_people(p);
         if (g_u_sel < m) u_set_password(p[g_u_sel]);
-        else kstrlcpy(g_status, "Click Set (an administrator's permission is asked)", sizeof(g_status));
+        else kstrlcpy(g_status, _("Click Set (an administrator's permission is asked)"), sizeof(g_status));
         return 1;
     }
     if (c == 27) { u_clear(); return 1; }
@@ -2605,7 +2629,7 @@ static void draw_sidebar(void) {
         gfx_draw_text(tx, sy + 10, _("Search"), TC(0x6E7A8C), C_FIELD);
         if (g_q_focus) { if ((timer_ms() / 500) % 2 == 0) gfx_fill_rect(tx, sy + 7, 1, 15, C_TEXT); }
         else {
-            const char* hint = "Ctrl+K";
+            const char* hint = _("Ctrl+K");
             int hw = gfx_text_width(hint);
             gfx_round_rect(sx + sw - hw - 14, sy + 6, hw + 8, sh - 12, 4, TC(0x232A35));
             gfx_draw_text(sx + sw - hw - 10, sy + 10, hint, TC(0x6E7A8C), TC(0x232A35));
@@ -2647,7 +2671,7 @@ static void draw_header(void) {
     } else {
         gfx_draw_text_scaled(x, y + 12, 2, title, C_HEAD, C_PANEL);
     }
-    gfx_draw_text_clip(x, y + 38, _(PAGE_DESC[g_page]), cw() - 150, C_DIM, C_PANEL);
+    gfx_draw_text_clip(x, y + 38, _(PAGE_DESC[g_page]), cw(), C_DIM, C_PANEL);
     /* where it is: its group, small, at the right */
     const char* gname = _(GROUP_NAMES[page_group(g_page)]);
     int gw = gfx_text_width(gname);
@@ -2658,7 +2682,7 @@ static void draw_header(void) {
 }
 
 /* the footer: the last message (or the keys), and the settings file */
-#define FOOT_LINK "Edit as text"
+#define FOOT_LINK _("Edit as text")
 static void footer_link_rect(int* lx, int* ly, int* lw) {
     *lw = gfx_text_width(FOOT_LINK) + 16;
     *lx = g_win.x + g_win.w - 22 - *lw;
@@ -2678,7 +2702,7 @@ static void draw_footer(void) {
     gfx_draw_text(lx + 8, y + 10, FOOT_LINK, TC(0x8FB4E8), TC(0x252C37));
     int room = lx - fw - 24 - (x + 12);
     if (g_status[0]) gfx_draw_text_clip(x + 12, y + 10, g_status, room, C_TEXT, TC(0x1A1F27));
-    else gfx_draw_text_clip(x + 12, y + 10, "Ctrl+K search   Tab move   Esc close", room, TC(0x6E7A8C), TC(0x1A1F27));
+    else gfx_draw_text_clip(x + 12, y + 10, _("Ctrl+K search   Tab move   Esc close"), room, TC(0x6E7A8C), TC(0x1A1F27));
 }
 
 static void draw_search_results(void) {
@@ -2723,7 +2747,7 @@ static int frame_click(int mx, int my) {
     int lx, ly, lw;
     footer_link_rect(&lx, &ly, &lw);
     if (inside(mx, my, lx, ly, lw, FOOT_H - 8)) {
-        if (!gui_open_notepad(CFG_SETTINGS)) kstrlcpy(g_status, "Notepad could not open the settings file", sizeof(g_status));
+        if (!gui_open_notepad(CFG_SETTINGS)) kstrlcpy(g_status, _("Notepad could not open the settings file"), sizeof(g_status));
         return 1;
     }
     return 0;
@@ -2791,7 +2815,7 @@ void settings_click(int mx, int my) {
             if (inside(mx, my, tx, ty, THUMB_W, THUMB_H + 18)) { picture_chosen(wallpaper_recent(i)); return; }
         }
         int by = wp_buttons_y();
-        if(wp_visible(by,20)&&inside(mx,my,x,by,96,20)) {
+        if(wp_visible(by,20)&&inside(mx,my,x,by,bw(_("Browse..."),96),20)) {
             fc_open(_("Choose a picture for the wallpaper"), WALLPAPER_DIR, is_picture, picture_chosen);
             return;
         }
@@ -2799,8 +2823,8 @@ void settings_click(int mx, int my) {
             if(wp_visible(by+24,20)&&inside(mx,my,x+80+m*((cw()-80)/4),by+24,64,20)) {
                 char err[80];
                 if (wallpaper_set_mode(MODES[m], err, sizeof(err)) == 0)
-                    ksnprintf(g_status, sizeof(g_status), "Position: %s", _(MODE_NAMES[m]));
-                else ksnprintf(g_status, sizeof(g_status), "Choose a picture first (Browse...)");
+                    ksnprintf(g_status, sizeof(g_status), _("Position: %s"), _(MODE_NAMES[m]));
+                else ksnprintf(g_status, sizeof(g_status), "%s", _("Choose a picture first (Browse...)"));
                 return;
             }
         for(int slot=gallery_first();slot<gallery_end();slot++) {
@@ -2809,7 +2833,7 @@ void settings_click(int mx, int my) {
             if(wp_visible(ty,THUMB_H+20)&&inside(mx,my,tx,ty,THUMB_W,THUMB_H+18)) {
                 wallpaper_set_preset(i);
                 const wallpaper_preset_t* p = wallpaper_preset(i);
-                ksnprintf(g_status, sizeof(g_status), "Wallpaper: %s", p ? p->name : "");
+                ksnprintf(g_status, sizeof(g_status), _("Wallpaper: %s"), p ? p->name : "");
                 return;
             }
         }
@@ -2837,9 +2861,9 @@ void settings_click(int mx, int my) {
                 ksnprintf(v, sizeof(v), "%dx%d", modes[i].w, modes[i].h);
                 if (display_set_mode(modes[i].w, modes[i].h) == 0) {
                     save_setting("resolution", v);
-                    ksnprintf(g_status, sizeof(g_status), "Resolution: %d x %d", modes[i].w, modes[i].h);
+                    ksnprintf(g_status, sizeof(g_status), _("Resolution: %d x %d"), modes[i].w, modes[i].h);
                 } else {
-                    ksnprintf(g_status, sizeof(g_status), "%d x %d: this display cannot show it", modes[i].w, modes[i].h);
+                    ksnprintf(g_status, sizeof(g_status), _("%d x %d: this display cannot show it"), modes[i].w, modes[i].h);
                 }
                 return;
             }
@@ -2848,12 +2872,12 @@ void settings_click(int mx, int my) {
         for (int i = 0; i < 3; i++)
             if (inside(mx, my, x, y + 44 + i * ITEM_H - 4, 280, ITEM_H - 2)) {
                 gui_set_taskbar_style(i);
-                ksnprintf(g_status, sizeof(g_status), "Taskbar: %s", _(TB_STYLES[i]));
+                ksnprintf(g_status, sizeof(g_status), _("Taskbar: %s"), _(TB_STYLES[i]));
                 return;
             }
         if (inside(mx, my, x, y + 44 + 3 * ITEM_H + 12, 320, ITEM_H)) {
             gui_set_taskbar_desks(!gui_taskbar_desks());
-            ksnprintf(g_status, sizeof(g_status), "Desktop buttons: %s", gui_taskbar_desks() ? "shown" : "hidden");
+            ksnprintf(g_status, sizeof(g_status), "%s", gui_taskbar_desks() ? _("Desktop buttons: shown") : _("Desktop buttons: hidden"));
             return;
         }
     } else if (g_page == PG_LANGUAGE) {
@@ -2867,7 +2891,7 @@ void settings_click(int mx, int my) {
                 const char* name = keyboard_layout_at(i, &what);
                 if (keyboard_set_layout(name) == 0) {
                     save_setting("keyboard", name);
-                    ksnprintf(g_status, sizeof(g_status), "Keyboard layout: %s", what);
+                    ksnprintf(g_status, sizeof(g_status), _("Keyboard layout: %s"), what);
                 }
                 return;
             }
@@ -2877,23 +2901,23 @@ void settings_click(int mx, int my) {
         speed_rect(&sx, &sy, &sw);
         int sp = mouse_get_speed();
         if (inside(mx, my, sx - 6, sy, sw + 12, 28)) { set_speed_at(mx); g_dragging_speed = 1; return; }
-        if (inside(mx, my, x, sy + 56, 70, 20)) mouse_set_speed(sp - 1);
-        else if (inside(mx, my, x + 80, sy + 56, 70, 20)) mouse_set_speed(sp + 1);
-        else if (inside(mx, my, x + 160, sy + 56, 70, 20)) mouse_set_speed(5);
+        if (inside(mx, my, x, sy + 56, 84, 20)) mouse_set_speed(sp - 1);
+        else if (inside(mx, my, x + 92, sy + 56, 84, 20)) mouse_set_speed(sp + 1);
+        else if (inside(mx, my, x + 184, sy + 56, 84, 20)) mouse_set_speed(5);
         else if (inside(mx, my, x, sy + 120, cw(), 22)) {
             tp_tap_to_click = !tp_tap_to_click;
             sx_cmd(NULL, 0, "sysconf mouse tap %d", tp_tap_to_click);
-            ksnprintf(g_status, sizeof(g_status), "Tap to click: %s", tp_tap_to_click ? "on" : "off");
+            ksnprintf(g_status, sizeof(g_status), "%s", tp_tap_to_click ? _("Tap to click: on") : _("Tap to click: off"));
             return;
         } else if (inside(mx, my, x, sy + 146, cw(), 22)) {
             tp_natural_scroll = !tp_natural_scroll;
             sx_cmd(NULL, 0, "sysconf mouse natural %d", tp_natural_scroll);
-            ksnprintf(g_status, sizeof(g_status), "Natural scrolling: %s", tp_natural_scroll ? "on" : "off");
+            ksnprintf(g_status, sizeof(g_status), "%s", tp_natural_scroll ? _("Natural scrolling: on") : _("Natural scrolling: off"));
             return;
         }
         else return;
         save_speed();
-        ksnprintf(g_status, sizeof(g_status), "Pointer speed: %d", mouse_get_speed());
+        ksnprintf(g_status, sizeof(g_status), _("Pointer speed: %d"), mouse_get_speed());
     } else if (g_page == PG_TIME) {
         click_time(mx, my);
     } else if (g_page == PG_APPS) {
@@ -2908,8 +2932,8 @@ void settings_click(int mx, int my) {
             if (inside(mx, my, x + bx[priority], y + 24, bw[priority], 20)) {
                 int disk = netconf_set_priority(priority);
                 g_net_manual = 0; g_ipf_focus = -1;
-                kstrlcpy(g_status, disk < 0 ? "Priority applied; settings could not be saved" :
-                         "Priority applied (DHCP); disconnected links use a fallback", sizeof(g_status));
+                kstrlcpy(g_status, disk < 0 ? _("Priority applied; settings could not be saved") :
+                         _("Priority applied (DHCP); disconnected links use a fallback"), sizeof(g_status));
                 return;
             }
         }
@@ -2917,8 +2941,8 @@ void settings_click(int mx, int my) {
         netif_t* nf = net_if();
         if (!nf || !nf->dev) return;
         g_ipf_focus = -1;
-        if (inside(mx, my, x + NET_FX, y + 66, 150, 20)) { g_net_manual = 0; return; }              /* Automatic */
-        if (inside(mx, my, x + NET_FX + 156, y + 66, 90, 20)) {                                    /* Manual */
+        if (inside(mx, my, x + NET_FX, y + 74, 150, 20)) { g_net_manual = 0; return; }              /* Automatic */
+        if (inside(mx, my, x + NET_FX + 156, y + 74, 90, 20)) {                                    /* Manual */
             if (g_net_manual != 1) { g_net_manual = 1; ipf_fill(nf); }
             g_ipf_focus = 0;
             return;
@@ -2929,12 +2953,12 @@ void settings_click(int mx, int my) {
             if (inside(mx, my, x + NET_FX, y + 204, 100, 20)) { ipf_apply(); return; }
         } else if (inside(mx, my, x, y + 176, 200, 20)) {                                         /* renew / back to DHCP */
             sx_cmd(NULL, 0, "sysadm net dhcp");
-            kstrlcpy(g_status, "Asking the network for an address...", sizeof(g_status));
+            kstrlcpy(g_status, _("Asking the network for an address..."), sizeof(g_status));
             return;
         }
-        if (inside(mx, my, x + 360, y + NET_LOW, 64, 20)) {
+        if (inside(mx, my, x + 360, y + NET_LOW, 76, 20)) {
             ipv6_enable(!ipv6_enabled());
-            kstrlcpy(g_status, ipv6_enabled() ? "IPv6 on" : "IPv6 off", sizeof(g_status));
+            kstrlcpy(g_status, ipv6_enabled() ? _("IPv6 on") : _("IPv6 off"), sizeof(g_status));
             return;
         }
     }
@@ -2952,7 +2976,7 @@ void settings_mouse(int mx, int my, int left) {
         else {
             g_dragging_speed = 0;
             save_speed();
-            ksnprintf(g_status, sizeof(g_status), "Pointer speed: %d", mouse_get_speed());
+            ksnprintf(g_status, sizeof(g_status), _("Pointer speed: %d"), mouse_get_speed());
             g_gen++;
         }
         return;

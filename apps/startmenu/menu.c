@@ -196,7 +196,7 @@ static void build(void) {
         add_head("Files");
         add_files(g_query, 8);
         if (g_ne == before + 1) g_ne = before;
-        if (!g_ne) { entry_t* e = add(E_NONE); if (e) kstrlcpy(e->label, "No items match your search.", sizeof(e->label)); }
+        if (!g_ne) { entry_t* e = add(E_NONE); if (e) kstrlcpy(e->label, _("No items match your search."), sizeof(e->label)); }
     } else if (g_mode == 1) {
         add_all_programs("");
     } else {

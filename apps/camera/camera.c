@@ -11,6 +11,7 @@
  * webcam still records.
  */
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,7 +136,7 @@ static int cam_grab(void) {
 }
 
 static void take_photo(void) {
-    if (!pic) { say("No picture to take: is a webcam plugged in?"); return; }
+    if (!pic) { say(_("No picture to take: is a webcam plugged in?")); return; }
     char path[400];
     out_path(path, sizeof(path), "Pictures", "Camera", "bmp");
     unsigned int img = (unsigned int)pw * ph * 4, size = 54 + img;
@@ -149,7 +150,7 @@ static void take_photo(void) {
     h[26] = 1; h[28] = 32;
     put32(h + 34, img);
     FILE* f = fopen(path, "wb");
-    if (!f) { say("The photo could not be saved"); return; }
+    if (!f) { say(_("The photo could not be saved")); return; }
     fwrite(h, 1, 54, f);
     for (int y = ph - 1; y >= 0; y--) {     /* (BMP rows: bottom up; as shown, mirrored or not) */
         unsigned int* row = pic + (long)y * pw;
@@ -161,7 +162,7 @@ static void take_photo(void) {
     }
     fclose(f);
     char m[440];
-    snprintf(m, sizeof(m), "Saved %s", path);
+    snprintf(m, sizeof(m), _("Saved %s"), path);
     say(m);
 }
 
@@ -204,18 +205,18 @@ static void stop_recording(void) {
         fwrite(memo, 2, memo_n, f);
         fclose(f);
         char m[460];
-        snprintf(m, sizeof(m), "Saved %s (%u s)", path, memo_n / 48000);
+        snprintf(m, sizeof(m), _("Saved %s (%u s)"), path, memo_n / 48000);
         say(m);
-    } else say("The recording could not be saved");
+    } else say(_("The recording could not be saved"));
     free(memo);
     memo = NULL;
 }
 
 static void toggle_recording(void) {
     if (recording) { stop_recording(); return; }
-    if (!mic_on) { say("No microphone"); return; }
+    if (!mic_on) { say(_("No microphone")); return; }
     memo = malloc((size_t)MEMO_MAX * 2);
-    if (!memo) { say("Not enough memory to record"); return; }
+    if (!memo) { say(_("Not enough memory to record")); return; }
     memo_n = 0;
     recording = 1;
     rec_start = now_ms();
@@ -224,7 +225,12 @@ static void toggle_recording(void) {
 /* ── drawing ── */
 #define BTN_Y(winh) ((winh) - BAR_H + 14)
 
+/* the two buttons are as wide as their words */
+static int photo_w(void) { return word_w(_("Take photo"), 100); }
+static int record_w(void) { return word_w(_("Record"), word_w(_("Stop"), 84)); }
+
 static void draw(void) {
+    words_lang();
     int vh = win.h - BAR_H;
     bwin_fill_rect(&win, 0, 0, win.w, vh, C_BG);
     if (pic && pw > 0 && ph > 0) {
@@ -241,8 +247,8 @@ static void draw(void) {
             }
         }
     } else {
-        const char* m = !has_api ? "This Banana OS is too old for the camera (it needs API version 34)."
-                                 : "No webcam - plug in a USB webcam.";
+        const char* m = !has_api ? _("This Banana OS is too old for the camera (it needs API version 34).")
+                                 : _("No webcam - plug in a USB webcam.");
         int tw = banana_font_width(BANANA_FONT_SANS, 15, m);
         bwin_font(&win, (win.w - tw) / 2, vh / 2 - 10, BANANA_FONT_SANS, 15, m, C_DIM);
     }
@@ -258,21 +264,23 @@ static void draw(void) {
     bwin_fill_rect(&win, 0, y, win.w, BAR_H, C_BAR);
     bwin_fill_rect(&win, 0, y, win.w, 1, 0x2C3440u);
     int by = BTN_Y(win.h);
-    bwin_button(&win, 10, by, 110, 28, "Take photo", 0);
-    bwin_button(&win, 126, by, 90, 28, recording ? "Stop" : "Record", 0);
-    int mx = 230, mw = 120;
+    int pw = photo_w(), rw = record_w();
+    word_button(&win, 10, by, pw, 28, _("Take photo"));
+    word_button(&win, 16 + pw, by, rw, 28, recording ? _("Stop") : _("Record"));
+    int mx = 30 + pw + rw, mw = 120;
     bwin_rect(&win, mx, by + 9, mw, 10, 0x3A4452u);
     int lv = mic_on ? level * (mw - 2) / 32768 : 0;
     bwin_fill_rect(&win, mx + 1, by + 10, lv, 8, level > 30000 ? C_REC : C_LEVEL);
     char line[200];
     if (status[0] && now_ms() < status_until) snprintf(line, sizeof(line), "%s", status);
-    else snprintf(line, sizeof(line), "%s%s%s", cam_on ? cam_name : "no webcam", "  |  mic: ", mic_on ? mic_name : "none");
+    else snprintf(line, sizeof(line), "%s  |  %s: %s", cam_on ? cam_name : _("no webcam"), _("microphone"), mic_on ? mic_name : _("none"));
     bwin_font(&win, mx + mw + 12, by + 6, BANANA_FONT_SANS, 13, line, C_DIM);
     bwin_update(&win);
 }
 
 int main(void) {
-    if (bwin_open(&win, "Camera", 680, 540) != 0) {
+    words_lang();
+    if (bwin_open(&win, _("Camera"), 680, 540) != 0) {
         printf("camera: the desktop is not running\n");
         return 1;
     }
@@ -295,8 +303,9 @@ int main(void) {
         if (got && ev.type == BANANA_EV_MOUSE_DOWN && ev.button == 1) {
             int by = BTN_Y(win.h);
             if (ev.y >= by && ev.y < by + 28) {
-                if (ev.x >= 10 && ev.x < 120) take_photo();
-                else if (ev.x >= 126 && ev.x < 216) toggle_recording();
+                int pw = photo_w();
+                if (ev.x >= 10 && ev.x < 10 + pw) take_photo();
+                else if (ev.x >= 16 + pw && ev.x < 16 + pw + record_w()) toggle_recording();
             }
         }
         if (now_ms() - last_try > 1000) {   /* a webcam / microphone plugged in later */

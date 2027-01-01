@@ -39,7 +39,7 @@ enum { M_INSTALL, M_UPDATE };
 static const char* const LAYOUTS[] = { "EN (Default)", "fr_CH", "FR", "DE", "de_CH", "BEPO", "IT" };
 #define NLAYOUTS 7
 static const char* const LANG_KB[] = { "EN (Default)", "FR", "DE", "IT", "de_CH" };
-static const char* const PROFILE_NAMES[PROFILE_COUNT] = { "Full", "Standard", "Minimal" };   /* (kernel/profiles.c) */
+static const char* const PROFILE_NAMES[PROFILE_COUNT] = { N_("Full"), N_("Standard"), N_("Minimal") };   /* (kernel/profiles.c) */
 static int g_kb_picked;
 
 static int      g_win, g_w = 580, g_h = 460, g_open = 1;
@@ -167,6 +167,7 @@ static void nav(int x, int y, int w, int h) { kbnav_add(&g_nav, x, y, w, h); }
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 static void bevel(int x, int y, int w, int h, uint32_t base, uint32_t hi, uint32_t lo) { gfx_bevel(x, y, w, h, base, hi, lo); }
 static void label(int x, int y, const char* s, uint32_t c) { gfx_draw_text(x, y, s, c, C_PANEL); }
+static int again_w(void) { int w = gfx_text_width(_("Look again")) + 20; return w > 110 ? w : 110; }
 static void button(int x, int y, int w, const char* text, int primary, int enabled) {
     if (enabled) nav(x, y, w, 22);
     uint32_t base = !enabled ? 0x00262B33u : primary ? C_ACCENT : 0x00303740u;
@@ -234,7 +235,7 @@ static void start_work(void) {
             int ok = fd >= 0 && write(fd, buf, (size_t)n) == n;
             memset(buf, 0, sizeof(buf));
             if (fd >= 0) close(fd);
-            if (!ok) { unlink(path); snprintf(g_status, sizeof(g_status), "Could not keep the password for the installer."); return; }
+            if (!ok) { unlink(path); snprintf(g_status, sizeof(g_status), "%s", _("Could not keep the password for the installer.")); return; }
         }
         int rc = cmd("sysinstall install %d \"%s\" %d %d %d %d %d%s%s", g_sel, LAYOUTS[g_layout], g_desktop, g_login && g_pw[0][0],
                      g_httpd, g_sshd, g_profile, path[0] ? " " : "", path);
@@ -256,7 +257,7 @@ static void draw_welcome(void) {
     gfx_draw_text_scaled(x, y, 2, _("Install Banana OS"), C_HEAD, C_PANEL);
     label(x, y + 30, _("Puts Banana OS on this computer's hard disk, so it starts"), C_DIM);
     label(x, y + 46, _("without the CD and keeps your files and settings."), C_DIM);
-    label(x, y + 78, g_nlist > 1 ? "Choose the disk to install on" : "Disk", C_HEAD);
+    label(x, y + 78, g_nlist > 1 ? _("Choose the disk to install on") : _("Disk"), C_HEAD);
     if (g_nlist == 0) {
         label(x, y + 100, _("No hard disk was found."), C_ERR);
         label(x, y + 118, _("Add a virtual hard disk (256 MB or more) to the VM, then look again."), C_DIM);
@@ -267,7 +268,7 @@ static void draw_welcome(void) {
             nav(x - 6, ly - 4, cw() + 12, ROW_H - 2);
             radio(x, ly, i == g_sel, g_list_desc[i]);
             uint32_t c = g_list_banana[i] ? C_WARN : !g_list_big[i] ? C_ERR : g_list_warn[i] ? C_WARN : C_DIM;
-            label(x + 24, ly + 18, g_list_note[i], c);
+            label(x + 24, ly + 18, _(g_list_note[i]), c);
         }
         ly += 6;
         if (g_sel < 0) {
@@ -278,14 +279,14 @@ static void draw_welcome(void) {
             label(x, ly, _("Update it with this CD and keep its files, settings and password,"), C_DIM);
             label(x, ly + 16, _("or erase the disk and install from scratch."), C_DIM);
         } else {
-            label(x, ly, g_list_warn[g_sel] ? "This disk will be ERASED - everything on it is lost."
-                                            : "The disk will be erased and Banana OS installed on it.",
+            label(x, ly, g_list_warn[g_sel] ? _("This disk will be ERASED - everything on it is lost.")
+                                            : _("The disk will be erased and Banana OS installed on it."),
                   g_list_warn[g_sel] ? C_WARN : C_DIM);
             if (g_nlist > 1) label(x, ly + 16, _("The other disks are left as they are."), C_DIM);
         }
     }
     int by = btn_y(), br = btn_r();
-    button(20, by, 110, _("Look again"), 0, 1);
+    button(20, by, again_w(), _("Look again"), 0, 1);
     if (g_disks == 1 && disk_big_enough() && g_has_install) {
         button(br - 170, by, 170, _("Update (keep files)"), 1, 1);
         button(br - 350, by, 170, _("Erase and reinstall"), 0, 1);
@@ -297,7 +298,7 @@ static void draw_welcome(void) {
 #define SETUP_KB 76
 static int setup_y_pw(void)   { return cy0() + 155 + SETUP_KB; }
 static int setup_y_boot(void) { return cy0() + 205 + SETUP_KB; }
-static const char* const PW_NAMES[2] = { "Password:", "Again:" };
+static const char* const PW_NAMES[2] = { N_("Password:"), N_("Again:") };
 static int pw_dx(void) {
     int w = 90;
     for (int f = 0; f < 2; f++) {
@@ -349,9 +350,9 @@ static void draw_setup(void) {
 
 #define APPS_ROW 66
 static const char* const PROFILE_LINES[PROFILE_COUNT][2] = {
-    { "Every app: App Store, Media Player, Music, Photos, Writer,", "Sheets, Amethyst Music, Banana Code and the example apps." },
-    { "The everyday apps: App Store, Media Player, Music, Photos, Writer,", "Sheets. Amethyst Music, Banana Code, the examples: in the App Store." },
-    { "The App Store only - the lightest system.", "Every other app can be installed from the App Store." },
+    { N_("Every app: App Store, Media Player, Music, Photos, Writer,"), N_("Sheets, Amethyst Music, Banana Code and the example apps.") },
+    { N_("The everyday apps: App Store, Media Player, Music, Photos, Writer,"), N_("Sheets. Amethyst Music, Banana Code, the examples: in the App Store.") },
+    { N_("The App Store only - the lightest system."), N_("Every other app can be installed from the App Store.") },
 };
 static int apps_y(void) { return cy0() + 56; }
 
@@ -363,10 +364,10 @@ static void draw_apps(void) {
         int ry = apps_y() + p * APPS_ROW;
         if (p == g_profile) bevel(x - 6, ry - 6, cw() + 12, APPS_ROW - 8, 0x0026303Eu, 0x00303B4Cu, 0x001A2029u);
         nav(x - 6, ry - 6, cw() + 12, APPS_ROW - 8);
-        radio(x, ry, p == g_profile, PROFILE_NAMES[p]);
+        radio(x, ry, p == g_profile, _(PROFILE_NAMES[p]));
         if (p == PROFILE_FULL) label(x + 24 + 9 * 8, ry + 3, _("(recommended)"), C_DIM);
-        label(x + 24, ry + 22, PROFILE_LINES[p][0], C_TEXT);
-        label(x + 24, ry + 38, PROFILE_LINES[p][1], C_DIM);
+        label(x + 24, ry + 22, _(PROFILE_LINES[p][0]), C_TEXT);
+        label(x + 24, ry + 38, _(PROFILE_LINES[p][1]), C_DIM);
     }
     label(x, apps_y() + PROFILE_COUNT * APPS_ROW + 4, _("What is left out stays installable: App Store > Discover."), C_DIM);
     button(20, btn_y(), 100, _("Back"), 0, 1);
@@ -384,30 +385,30 @@ static void draw_confirm(void) {
     } else {
         label(x, y, _("Ready to install"), C_HEAD);
         label(x, y + 24, g_disk_desc, C_TEXT);
-        snprintf(line, sizeof(line), "Keyboard: %s", LAYOUTS[g_layout]);
+        snprintf(line, sizeof(line), _("Keyboard: %s"), LAYOUTS[g_layout]);
         label(x, y + 56, line, C_TEXT);
-        label(x, y + 74, g_pw[0][0] ? "Password: set" : "Password: none", C_TEXT);
-        snprintf(line, sizeof(line), "At startup: %s%s%s%s", g_desktop ? "desktop" : "text console",
-                 (g_login && g_pw[0][0]) ? ", login screen" : "", g_httpd ? ", web server" : "", g_sshd ? ", SSH server" : "");
+        label(x, y + 74, g_pw[0][0] ? _("Password: set") : _("Password: none"), C_TEXT);
+        snprintf(line, sizeof(line), _("At startup: %s%s%s%s"), g_desktop ? _("desktop") : _("text console"),
+                 (g_login && g_pw[0][0]) ? _(", login screen") : "", g_httpd ? _(", web server") : "", g_sshd ? _(", SSH server") : "");
         label(x, y + 92, line, C_TEXT);
-        snprintf(line, sizeof(line), "Apps: %s", PROFILE_NAMES[g_profile]);
+        snprintf(line, sizeof(line), _("Apps: %s"), _(PROFILE_NAMES[g_profile]));
         label(x, y + 110, line, C_TEXT);
         label(x, y + 144, _("Everything on this disk will be erased."), C_ERR);
         if (g_sel >= 0 && g_list_warn[g_sel]) {
-            snprintf(line, sizeof(line), "On it now: %s", g_list_note[g_sel]);
+            snprintf(line, sizeof(line), _("On it now: %s"), _(g_list_note[g_sel]));
             label(x, y + 162, line, C_WARN);
         }
         if (g_nlist > 1) label(x, y + 184, _("The other disks are not touched."), C_DIM);
         if (g_profile != PROFILE_FULL) label(x, y + 206, _("The apps left out are removed from this live session too."), C_DIM);
     }
     button(20, btn_y(), 100, _("Back"), 0, 1);
-    button(btn_r() - 120, btn_y(), 120, g_mode == M_UPDATE ? "Update" : "Install", 1, 1);
+    button(btn_r() - 120, btn_y(), 120, g_mode == M_UPDATE ? _("Update") : _("Install"), 1, 1);
 }
 
 static void draw_working(void) {
     int x = cx0(), y = cy0();
-    label(x, y, g_mode == M_UPDATE ? "Updating Banana OS" : "Installing Banana OS", C_HEAD);
-    label(x, y + 24, g_phase, C_TEXT);
+    label(x, y, g_mode == M_UPDATE ? _("Updating Banana OS") : _("Installing Banana OS"), C_HEAD);
+    label(x, y + 24, _(g_phase), C_TEXT);
     int bw = cw();
     bevel(x, y + 56, bw, 18, C_FIELD, 0x0010141Cu, 0x00404B5Cu);
     int fill = g_total ? (int)((uint64_t)(bw - 2) * g_done / g_total) : 0;
@@ -422,14 +423,14 @@ static void draw_done(void) {
     int x = cx0(), y = cy0();
     const char* err = result_text(g_result);
     if (err) {
-        label(x, y, g_mode == M_UPDATE ? "The update failed" : "The installation failed", C_ERR);
+        label(x, y, g_mode == M_UPDATE ? _("The update failed") : _("The installation failed"), C_ERR);
         label(x, y + 24, err, C_TEXT);
         label(x, y + 48, _("Nothing else was changed; you can try again."), C_DIM);
         button(20, btn_y(), 100, _("Back"), 0, 1);
         button(btn_r() - 100, btn_y(), 100, _("Close"), 0, 1);
         return;
     }
-    label(x, y, g_mode == M_UPDATE ? "Banana OS is updated" : "Banana OS is installed", C_OK);
+    label(x, y, g_mode == M_UPDATE ? _("Banana OS is updated") : _("Banana OS is installed"), C_OK);
     label(x, y + 24, _("Remove the CD (or choose the hard disk in the boot menu)"), C_TEXT);
     label(x, y + 42, _("and restart the computer."), C_TEXT);
     button(btn_r() - 130, btn_y(), 130, _("Restart now"), 1, 1);
@@ -458,15 +459,15 @@ static void draw(void) {
 
 static int setup_ok(void) {
     if (g_pw[0][0] || g_pw[1][0]) {
-        if ((int)strlen(g_pw[0]) < PASSWD_MIN) { snprintf(g_status, sizeof(g_status), "The password needs at least %d characters.", PASSWD_MIN); return 0; }
-        if (strcmp(g_pw[0], g_pw[1]) != 0) { snprintf(g_status, sizeof(g_status), "The two passwords are not the same."); return 0; }
+        if ((int)strlen(g_pw[0]) < PASSWD_MIN) { snprintf(g_status, sizeof(g_status), _("The password needs at least %d characters."), PASSWD_MIN); return 0; }
+        if (strcmp(g_pw[0], g_pw[1]) != 0) { snprintf(g_status, sizeof(g_status), "%s", _("The two passwords are not the same.")); return 0; }
     }
-    if (g_sshd && !g_pw[0][0]) { snprintf(g_status, sizeof(g_status), "The SSH server needs a password."); return 0; }
+    if (g_sshd && !g_pw[0][0]) { snprintf(g_status, sizeof(g_status), "%s", _("The SSH server needs a password.")); return 0; }
     return 1;
 }
 
 static void close_window(void) {
-    if (g_running) { snprintf(g_status, sizeof(g_status), "Please wait until it is finished."); g_gen++; return; }
+    if (g_running) { snprintf(g_status, sizeof(g_status), "%s", _("Please wait until it is finished.")); g_gen++; return; }
     memset(g_pw, 0, sizeof(g_pw));
     g_open = 0;
 }
@@ -478,7 +479,7 @@ static void click(int mx, int my) {
     int x = cx0(), y = cy0(), by = btn_y(), br = btn_r(), bl = 20;
     switch (g_page) {
     case P_WELCOME:
-        if (inside(mx, my, bl, by, 110, 22)) { look_for_disk(); return; }
+        if (inside(mx, my, bl, by, again_w(), 22)) { look_for_disk(); return; }
         for (int i = 0; i < g_nlist; i++)
             if (inside(mx, my, x - 6, list_y() - 4 + i * ROW_H, cw() + 12, ROW_H - 2)) { choose(i); return; }
         if (g_disks == 1 && disk_big_enough() && g_has_install) {
@@ -507,7 +508,7 @@ static void click(int mx, int my) {
         int bt = setup_y_boot();
         if (inside(mx, my, x, bt + 18, cw(), 22)) { g_desktop = !g_desktop; return; }
         if (inside(mx, my, x, bt + 42, cw(), 22)) {
-            if (!g_pw[0][0]) snprintf(g_status, sizeof(g_status), "Type a password first.");
+            if (!g_pw[0][0]) snprintf(g_status, sizeof(g_status), "%s", _("Type a password first."));
             else g_login = !g_login;
             return;
         }
@@ -592,10 +593,10 @@ static void target(void) {
 }
 
 int main(void) {
-    g_win = __banana->win_open("Install Banana OS", 580, 460);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Install Banana OS"), 580, 460);
     if (g_win < 0) { fputs("installer: the installer's window is part of the desktop (startx) - or use `install`\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 540, 440);
-    kport_refresh();
     target();
     gfx_init();
     poll_state();
@@ -616,7 +617,7 @@ int main(void) {
             }
         }
         uint32_t now = __banana->ticks_ms();
-        if (now - refreshed >= 1000) { refreshed = now; if (kport_refresh()) shown = 0; }
+        if (now - refreshed >= 1000) { refreshed = now; if (kport_refresh()) { shown = 0; __banana->win_set_title(g_win, _("Install Banana OS")); } }
         if (now - polled >= (g_running ? 200u : 1000u)) {
             polled = now;
             if (poll_state() && !g_running && g_page == P_WELCOME) choose(g_pick < g_nlist ? g_pick : -1);

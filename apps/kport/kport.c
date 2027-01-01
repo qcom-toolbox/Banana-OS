@@ -211,7 +211,7 @@ static uint32_t lookup(uint32_t c, int light) {
     return map_color(c & 0xFFFFFFu, light);
 }
 uint32_t theme_color(uint32_t c) { return g_on ? lookup(c, 0) : c; }
-uint32_t theme_color_light(uint32_t c) { return g_on ? lookup(c, 1) : c; }
+uint32_t theme_color_light(uint32_t c) { return g_tgen ? lookup(c, 1) : c; }
 uint32_t theme_generation(void) { return g_tgen; }
 
 /* ── the language: gui/i18n.c (compiled in), its one call to the settings ── */

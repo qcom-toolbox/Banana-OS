@@ -10,6 +10,7 @@
 #include <banana.h>
 #include <stdio.h>
 #include <string.h>
+#include "i18n.h"
 #include "kport.h"
 #include "explorer.h"
 #include "fsx.h"
@@ -97,7 +98,7 @@ int main(int argc, char** argv) {
         if (!path) { fputs("files: --launch PATH\n", stderr); return 1; }
         if (!explorer_launch(path)) return 0;      /* (handed to its app) */
     }
-    g_win = __banana->win_open("Files", 760, 500);
+    g_win = __banana->win_open(_("Files"), 760, 500);
     if (g_win < 0) { fputs("files: the Files window is part of the desktop (startx) - `ls` lists files here\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 560, 330);
     __banana->win_wheel(g_win);

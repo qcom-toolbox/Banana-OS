@@ -47,6 +47,7 @@ uint32_t* fb_target(int* stride,int* w,int* h) { *stride=*w=1280;*h=720;return s
 void win_draw_frame(int x,int y,int w,int h,int title_h,int active,int maxed) { (void)x; (void)y; (void)w; (void)h; (void)title_h; (void)active; (void)maxed; }
 uint32_t win_title_bg(int active) { (void)active; return 0; }
 void win_draw_title(int x,int y,const char* title,int max_w,int active,uint32_t bg) { (void)x; (void)y; (void)title; (void)max_w; (void)active; (void)bg; }
+void appwin_icon(const char* app, int x, int y, uint32_t bg) { (void)app; (void)x; (void)y; (void)bg; }
 void win_draw_button_row(int right,int y,int h,int has_max,int maxed) { (void)right; (void)y; (void)h; (void)has_max; (void)maxed; }
 void gfx_fill_rect(int x,int y,int w,int h,uint32_t rgb) { (void)x; (void)y; (void)w; (void)h; (void)rgb; }
 void gfx_draw_grip(int right,int bottom) { (void)right; (void)bottom; }

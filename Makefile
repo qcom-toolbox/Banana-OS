@@ -344,7 +344,7 @@ apps/nettray/nettray-i686.bpk.z apps/nettray/nettray-x86_64.bpk.z: apps/kport/kp
 apps/calpanel/calpanel-i686.bpk.z apps/calpanel/calpanel-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h gui/calpanel.c gui/calpanel.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h $(wildcard gui/lang_*.c)
 apps/emojipick/emojipick-i686.bpk.z apps/emojipick/emojipick-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h gui/emojipick.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h $(wildcard gui/lang_*.c)
 apps/installer/installer-i686.bpk.z apps/installer/installer-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/kbnav.h gui/i18n.c gui/font8x8.c kernel/utf8.h sdk/include/banana_api.h $(wildcard gui/lang_*.c)
-apps/files/files-i686.bpk.z apps/files/files-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/files/explorer.h apps/files/fsx.c apps/files/fsx.h gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
+apps/files/files-i686.bpk.z apps/files/files-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/files/explorer.h apps/files/fsx.c apps/files/fsx.h apps/files/words.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/devmgr/devmgr.h \
     apps/devmgr/devdata.c drivers/devices.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c \
     gui/font8x8.c $(wildcard gui/lang_*.c)

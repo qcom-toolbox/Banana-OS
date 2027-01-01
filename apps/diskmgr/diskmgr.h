@@ -30,4 +30,5 @@ void diskmgr_resize(int w, int h);  /* the app window's client area (apps/diskmg
 /* dpcmd.c: changes when a drive or a USB device comes or goes */
 uint32_t dp_generation(void);
 
+const char* dp_unit(const char* u);
 #endif

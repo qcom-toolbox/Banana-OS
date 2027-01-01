@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "i18n.h"
 #include "ui.h"
 #include "files.h"
 #include "kport.h"
@@ -377,7 +378,7 @@ void do_it(int cmd) {
 const item_t ITEMS[] = {
     { CMD_NEW, "New", "Ctrl+N" }, { CMD_OPEN, "Open...", "Ctrl+O" }, { CMD_SAVE, "Save", "Ctrl+S" }, { CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S" }, { CMD_PDF, "Export as PDF...", "Ctrl+P" }, { CMD_CLOSE, "Close", "Ctrl+W" },
     { CMD_UNDO, "Undo", "Ctrl+Z" }, { CMD_REDO, "Redo", "Ctrl+Y" }, { CMD_CUT, "Cut", "Ctrl+X" }, { CMD_COPY, "Copy", "Ctrl+C" }, { CMD_PASTE, "Paste", "Ctrl+V" }, { CMD_PASTE_TEXT, "Paste text only", "Ctrl+Shift+V" },
-    { CMD_CLEAR, "Delete", "Delete" }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_REPLACE, "Replace...", "Ctrl+Shift+F" },
+    { CMD_CLEAR, "Delete", "Del" }, { CMD_ALL, "Select all", "Ctrl+A" }, { CMD_FIND, "Find...", "Ctrl+F" }, { CMD_FIND_NEXT, "Find next", "F3" }, { CMD_REPLACE, "Replace...", "Ctrl+Shift+F" },
     { CMD_BOLD, "Bold", "Ctrl+B" }, { CMD_ITALIC, "Italic", "Ctrl+I" }, { CMD_UNDERLINE, "Underline", "Ctrl+U" }, { CMD_STRIKE, "Strikethrough", NULL }, { CMD_MONO, "Fixed-width letters", NULL }, { CMD_SUPER, "Superscript", NULL }, { CMD_SUB, "Subscript", NULL },
     { CMD_COLOR, "Text color", NULL }, { CMD_MARK, "Highlight", NULL }, { CMD_BIGGER, "Bigger text", "Ctrl+Shift+>" }, { CMD_SMALLER, "Smaller text", "Ctrl+Shift+<" }, { CMD_PLAIN, "Remove formats", "Ctrl+Space" },
     { CMD_LEFT, "Align left", "Ctrl+L" }, { CMD_CENTER, "Center", "Ctrl+E" }, { CMD_RIGHT, "Align right", "Ctrl+R" }, { CMD_JUSTIFY, "Align on both sides", NULL },
@@ -829,11 +830,11 @@ static void moved(int x, int y) {
 }
 
 int main(int argc, char** argv) {
-    g_win = __banana->win_open("Writer", 900, 640);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Writer"), 900, 640);
     if (g_win < 0) { fputs("writer: Writer needs the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 460, 300);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();
     lay_width = width_of;
@@ -872,7 +873,7 @@ int main(int argc, char** argv) {
         uint32_t now = __banana->ticks_ms();
         if (g_left == 2 && (g_my < TOP + 4 || g_my >= VIEW_B - 4) && now - rolled > 40) { rolled = now; page_scroll(0, g_my < TOP + 4 ? -24 : 24); dragged(g_mx, g_my); }
         if (now - refreshed >= 1000) { refreshed = now; if (kport_refresh()) g_gen++; g_gen += g_words < 0; }
-        file_title(g_win, "Writer");
+        file_title(g_win, _("Writer"));
         uint32_t sig = over_sig() ^ D->now;
         if (sig != shown) { draw(); __banana->win_update(g_win); shown = sig; }
         else if (!any) __banana->sleep_ms(15);

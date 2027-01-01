@@ -57,14 +57,14 @@ static int overall(nt_conn_t* c, int n, int* kind) {
     return -1;
 }
 
-static __attribute__((unused)) const char* kind_name(int k)   /* (the panel's: apps/nettray) */ { return k == NT_WIFI ? "Wi-Fi" : k == NT_USB ? "USB Ethernet" : "Ethernet"; }
+static __attribute__((unused)) const char* kind_name(int k)   /* (the panel's: apps/nettray) */ { return k == NT_WIFI ? "Wi-Fi" : k == NT_USB ? _("USB Ethernet") : _("Ethernet"); }
 
 static const char* state_name(int s) {
     switch (s) {
-    case ST_CONNECTED:  return "Connected";
-    case ST_CONNECTING: return "Getting an address...";
-    case ST_NO_LINK:    return "Cable unplugged";
-    default:            return "Not in use";
+    case ST_CONNECTED:  return _("Connected");
+    case ST_CONNECTING: return _("Getting an address...");
+    case ST_NO_LINK:    return _("Cable unplugged");
+    default:            return _("Not in use");
     }
 }
 
@@ -112,14 +112,14 @@ void nettray_summary(char* out, int cap) {
     netif_t* nif = net_if();
     nt_conn_t c[NT_MAX];
     int n = collect(c, NT_MAX), kind, st = overall(c, n, &kind);
-    if (st < 0) { kstrlcpy(out, n ? "Not connected" : "No network adapter", (size_t)cap); return; }
+    if (st < 0) { kstrlcpy(out, n ? _("Not connected") : _("No network adapter"), (size_t)cap); return; }
     if (st == ST_CONNECTED) {
         char ip[16];
         ip4_to_str(nif->ip, ip);
-        ksnprintf(out, (size_t)cap, "%s - Connected, %s", nif->dev->ifname, ip);
+        ksnprintf(out, (size_t)cap, _("%s - Connected, %s"), nif->dev->ifname, ip);
     } else {
         wifi_radio_t* r=wifi_from_device(nif->dev);
-        ksnprintf(out,(size_t)cap,"%s - %s",nif->dev->ifname,r?wifi_state_name(r):state_name(st));
+        ksnprintf(out,(size_t)cap,"%s - %s",nif->dev->ifname,r?_(wifi_state_name(r)):state_name(st));
     }
 }
 

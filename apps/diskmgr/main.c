@@ -2,6 +2,7 @@
 /* diskmgr: Disk Management's window (diskmgr.c) - `diskmgr gui`, diskmgmt.msc */
 #include <banana.h>
 #include <stdio.h>
+#include "i18n.h"
 #include "kport.h"
 #include "diskmgr.h"
 #include "kbnav.h"
@@ -37,11 +38,11 @@ static int nav_code(int k) {
 }
 
 int main(void) {
-    g_win = __banana->win_open("Disk Management", 760, 530);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Disk Management"), 760, 530);
     if (g_win < 0) { fputs("diskmgr: the Disk Management window is part of the desktop (startx) - `diskmgr` lists the disks here\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 560, 380);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();
     diskmgr_open();
@@ -77,7 +78,7 @@ int main(void) {
         uint32_t now = __banana->ticks_ms();
         if (now - refreshed >= 1000) {                /* the theme, the language */
             refreshed = now;
-            if (kport_refresh()) shown = 0;
+            if (kport_refresh()) { shown = 0; __banana->win_set_title(g_win, _("Disk Management")); }
         }
         if (!diskmgr_is_open()) break;
         uint32_t sig = diskmgr_signature() ^ ctxmenu_signature();     /* (it looks for plugged devices once a second) */

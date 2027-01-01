@@ -54,6 +54,7 @@ void     appwin_focus(int focused);             /* the app windows went to front
 int      appwin_info(int id, char* title, int cap, int* minimized);   /* 0 if unused */
 int      appwin_owner_of(int id);                /* its app's id, -1 if unused */
 int      appwin_of_app(const char* name);        /* the first window of a running app named so, -1 */
+void appwin_icon(const char* app, int x, int y, uint32_t bg);   /* (gui/gui.c) a program's icon, 14 x 14 */
 const char* appwin_app(int id);                 /* the name of the program it belongs to, "" if none */
 int appwin_fullscreen(int id);
 void appwin_toggle_fullscreen(int id);

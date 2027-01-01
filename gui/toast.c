@@ -4,6 +4,7 @@
 #include "notification.h"
 #include "kstring.h"
 #include "gfx.h"
+#include "i18n.h"
 #include "theme.h"
 #include "winframe.h"
 
@@ -63,7 +64,7 @@ void notify_draw_toast(const fb_info_t* fi) {
 
     /* Action prompt if action_id >= 0 */
     if (toast.action_id >= 0) {
-        gfx_draw_text(tx + 10, ty + 44, "[Click to open]", TC(0x0068A8F0u), TC(0x00222A36u));
+        gfx_draw_text(tx + 10, ty + 44, _("[Click to open]"), TC(0x0068A8F0u), TC(0x00222A36u));
     }
 }
 

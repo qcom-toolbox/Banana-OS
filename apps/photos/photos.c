@@ -10,6 +10,7 @@
  *   W, "Set as wallpaper"             the desktop's wallpaper (Settings lists it)
  */
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,30 +85,44 @@ static double fit_zoom(void) {
 static double cur_zoom(void) { return zoom > 0 ? zoom : fit_zoom(); }
 
 /* ── drawing ── */
+/* the buttons with words: where they are (their widths follow the words); returns where the text begins */
+static int word_buttons(int x[3], int w[3]) {
+    w[0] = word_w(_("Fit"), 44); w[1] = word_w(_("Rotate"), 60); w[2] = word_w(_("Set as wallpaper"), 120);
+    x[0] = 152;
+    x[1] = x[0] + w[0] + 4;
+    x[2] = x[1] + w[1] + 4;
+    return x[2] + w[2] + 12;
+}
+
 static void draw_bar(void) {
     int y = win.h - BAR_H;
     bwin_fill_rect(&win, 0, y, win.w, BAR_H, C_BAR);
     bwin_fill_rect(&win, 0, y, win.w, 1, 0x2C3440u);
     int by = y + 10;
-    bwin_button(&win, 8, by, 30, 24, "<", 0);
-    bwin_button(&win, 42, by, 30, 24, ">", 0);
-    bwin_button(&win, 84, by, 30, 24, "-", 0);
-    bwin_button(&win, 118, by, 30, 24, "+", 0);
-    bwin_button(&win, 152, by, 44, 24, zoom > 0 ? "Fit" : "1:1", 0);
-    bwin_button(&win, 200, by, 60, 24, "Rotate", 0);
-    bwin_button(&win, 264, by, 140, 24, "Set as wallpaper", 0);
+    word_button(&win, 8, by, 30, 24, "<");
+    word_button(&win, 42, by, 30, 24, ">");
+    word_button(&win, 84, by, 30, 24, "-");
+    word_button(&win, 118, by, 30, 24, "+");
+    int bx[3], bw[3], tx = word_buttons(bx, bw);
+    word_button(&win, bx[0], by, bw[0], 24, zoom > 0 ? _("Fit") : "1:1");
+    word_button(&win, bx[1], by, bw[1], 24, _("Rotate"));
+    word_button(&win, bx[2], by, bw[2], 24, _("Set as wallpaper"));
     char line[160];
     if (status[0]) snprintf(line, sizeof(line), "%s", status);
-    else if (img) snprintf(line, sizeof(line), "%d of %d  %dx%d  %d%%", cur + 1, npics, iw, ih, (int)(cur_zoom() * 100 + 0.5));
+    else if (img) {
+        int n = snprintf(line, sizeof(line), _("%d of %d"), cur + 1, npics);
+        snprintf(line + n, sizeof(line) - (size_t)n, "  %dx%d  %d%%", iw, ih, (int)(cur_zoom() * 100 + 0.5));
+    }
     else line[0] = 0;
-    bwin_font(&win, 416, by + 4, BANANA_FONT_SANS, 13, line, status[0] ? 0xFFD27Au : C_DIM);
+    bwin_font(&win, tx, by + 4, BANANA_FONT_SANS, 13, line, status[0] ? 0xFFD27Au : C_DIM);
 }
 
 static void draw(void) {
+    words_lang();
     int vh = view_h();
     bwin_fill_rect(&win, 0, 0, win.w, vh, C_BG);
     if (!img) {
-        const char* m = err[0] ? err : "Open a picture: double-click it in Files.";
+        const char* m = err[0] ? err : _("Open a picture: double-click it in Files.");
         int tw = banana_font_width(BANANA_FONT_SANS, 15, m);
         bwin_font(&win, (win.w - tw) / 2, vh / 2 - 10, BANANA_FONT_SANS, 15, m, C_DIM);
     } else {
@@ -162,10 +177,10 @@ static void load(int i) {
     status[0] = 0;
     char p[600], title[100];
     full_path(i, p, sizeof(p));
-    snprintf(title, sizeof(title), "%s - Photos", names[i]);
+    snprintf(title, sizeof(title), _("%s - Photos"), names[i]);
     bwin_title(&win, title);
     /* a big photo takes a moment */
-    snprintf(status, sizeof(status), "Opening %s...", names[i]);
+    snprintf(status, sizeof(status), _("Opening %s..."), names[i]);
     draw_bar();
     bwin_update(&win);
     status[0] = 0;
@@ -201,11 +216,11 @@ static void wallpaper(void) {
     if (cur < 0 || !img) return;
     char p[600], e[96];
     full_path(cur, p, sizeof(p));
-    snprintf(status, sizeof(status), "Setting the wallpaper...");
+    snprintf(status, sizeof(status), _("Setting the wallpaper..."));
     draw_bar();
     bwin_update(&win);
-    if (banana_set_wallpaper(p, 0, e, sizeof(e)) == 0) snprintf(status, sizeof(status), "Wallpaper set - Settings > Wallpaper lists it");
-    else snprintf(status, sizeof(status), "Not set: %s", e);
+    if (banana_set_wallpaper(p, 0, e, sizeof(e)) == 0) snprintf(status, sizeof(status), _("Wallpaper set - Settings > Wallpaper lists it"));
+    else snprintf(status, sizeof(status), _("Not set: %s"), e);
 }
 
 static void clamp_centre(void) {
@@ -216,7 +231,8 @@ static void clamp_centre(void) {
 }
 
 int main(int argc, char** argv) {
-    if (bwin_open(&win, "Photos", 820, 600) != 0) {
+    words_lang();
+    if (bwin_open(&win, _("Photos"), 820, 600) != 0) {
         printf("photos: the desktop is not running\n");
         return 1;
     }
@@ -252,16 +268,17 @@ int main(int argc, char** argv) {
             else redraw = 0;
         } else if (ev.type == BANANA_EV_MOUSE_DOWN && ev.button == 1) {
             if (ev.y >= win.h - BAR_H) {
-                int bx = ev.x, by = ev.y - (win.h - BAR_H);
+                int bx = ev.x, by = ev.y - (win.h - BAR_H), wx[3], ww[3];
+                word_buttons(wx, ww);
                 status[0] = 0;
                 if (by >= 10 && by < 34) {
                     if (bx >= 8 && bx < 38) load(cur > 0 ? cur - 1 : npics - 1);
                     else if (bx >= 42 && bx < 72) load(cur + 1 < npics ? cur + 1 : 0);
                     else if (bx >= 84 && bx < 114) set_zoom(cur_zoom() / 1.25);
                     else if (bx >= 118 && bx < 148) set_zoom(cur_zoom() * 1.25);
-                    else if (bx >= 152 && bx < 196) { if (zoom > 0) zoom = 0; else set_zoom(1); }
-                    else if (bx >= 200 && bx < 260) rotate();
-                    else if (bx >= 264 && bx < 404) wallpaper();
+                    else if (bx >= wx[0] && bx < wx[0] + ww[0]) { if (zoom > 0) zoom = 0; else set_zoom(1); }
+                    else if (bx >= wx[1] && bx < wx[1] + ww[1]) rotate();
+                    else if (bx >= wx[2] && bx < wx[2] + ww[2]) wallpaper();
                 }
             } else {
                 dragging = 1;

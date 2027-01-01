@@ -16,8 +16,19 @@
 
 typedef struct { const char* en; const char* tr; } i18n_pair_t;
 
+/* A program's own words, beside the desktop's (built with -DI18N_WORDS, in
+ * its words.c): English, French, German, Italian, Romansh */
+typedef const char* i18n_row_t[5];
+extern const i18n_row_t I18N_OWN[];
+extern const int I18N_OWN_N;
+
 const char* tr(const char* en);
 #define _(s) tr(s)
+#define N_(s) s                                /* in a table: translated where it is used, _(NAMES[i]) */
+/* "%d file" or "%d files", as that language has it for n (French: none is singular) */
+const char* tr_n(int n, const char* one, const char* many);
+/* a shortcut with its keys named as on the keyboards of that language: "Ctrl+Shift+S" */
+void        tr_key(const char* key, char* out, int cap);
 
 void        i18n_boot(void);                   /* the language saved */
 int         i18n_set(const char* code);        /* "en", "fr", "de", "it", "rm": 0, or -1 (unknown); saves it */

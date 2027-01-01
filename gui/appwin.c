@@ -367,7 +367,9 @@ void appwin_draw(const fb_info_t* fi) {
         int active = g_focused && w == front();
         int W = outer_w(w), H = outer_h(w);
         win_draw_frame(w->x, w->y, W, H, TITLE_H - 2, active, w->maxed);
-        win_draw_title(w->x + 12, w->y + 8, w->title, W - (w->resizable ? 100 : 76), active, win_title_bg(active));
+        int icon = W > 200 && w->app_mem && w->app[0];      /* its program's icon before the title */
+        if (icon) appwin_icon(w->app, w->x + 10, w->y + 5, win_title_bg(active));
+        win_draw_title(w->x + (icon ? 32 : 12), w->y + 8, w->title, W - (w->resizable ? 100 : 76) - (icon ? 20 : 0), active, win_title_bg(active));
         win_draw_button_row(w->x + W, w->y + 5, 14, w->resizable, w->maxed);
         blit(w, w->x + BORDER, w->y + TITLE_H + BORDER);
         if (w->resizable) gfx_draw_grip(w->x + W, w->y + H);

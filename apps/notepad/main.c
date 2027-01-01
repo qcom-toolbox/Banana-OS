@@ -3,6 +3,7 @@
 #include <banana.h>
 #include <stdio.h>
 #include <string.h>
+#include "i18n.h"
 #include "kport.h"
 #include "notepad.h"
 #include "ctxmenu.h"
@@ -56,11 +57,11 @@ static void key(int k) {
 }
 
 int main(int argc, char** argv) {
-    g_win = __banana->win_open("Notepad", 640, 460);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Notepad"), 640, 460);
     if (g_win < 0) { fputs("notepad: Notepad is part of the desktop - run `startx` first (or use `edit`)\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 300, 180);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();
     notepad_open(argc > 1 ? argv[1] : NULL);

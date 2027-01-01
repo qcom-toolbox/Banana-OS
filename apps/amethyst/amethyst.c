@@ -14,6 +14,7 @@
  *     amethyst [server url]      (else the one given last, asked the first time)
  */
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -291,9 +292,9 @@ static char* api_post(const char* action, const char* fields, int with_account, 
 static int api_ok(const char* json, char* msg, int cap) {
     const char* p = json;
     js_obj_t o;
-    if (!json || js_object(&p, &o) < 0) { if (msg) snprintf(msg, cap, "no answer from the server"); return 0; }
+    if (!json || js_object(&p, &o) < 0) { if (msg) snprintf(msg, cap, "%s", _("no answer from the server")); return 0; }
     if (!strcmp(js_get(&o, "status"), "success")) return 1;
-    if (msg) snprintf(msg, cap, "%s", js_get(&o, "message")[0] ? js_get(&o, "message") : "refused by the server");
+    if (msg) snprintf(msg, cap, "%s", js_get(&o, "message")[0] ? js_get(&o, "message") : _("refused by the server"));
     return 0;
 }
 
@@ -301,7 +302,7 @@ static void parse_track(const js_obj_t* o, track_t* t) {
     memset(t, 0, sizeof(*t));
     t->id = js_int(o, "id");
     snprintf(t->title, sizeof(t->title), "%s", js_get(o, "title"));
-    snprintf(t->artist, sizeof(t->artist), "%s", js_get(o, "artist")[0] ? js_get(o, "artist") : "Unknown artist");
+    snprintf(t->artist, sizeof(t->artist), "%s", js_get(o, "artist")[0] ? js_get(o, "artist") : _("Unknown artist"));
     snprintf(t->album, sizeof(t->album), "%s", js_get(o, "album"));
     snprintf(t->genre, sizeof(t->genre), "%s", js_get(o, "genre"));
     t->album_id = js_int(o, "album_id");
@@ -324,7 +325,7 @@ static int parse_track_list(const char* json, int* out, int max) {
 static void load_catalogue(void) {
     char err[120];
     char* j = api_get("list", NULL, err, sizeof(err));
-    if (!j) { snprintf(g_status, sizeof(g_status), "Cannot reach %s: %s", g_server, err); return; }
+    if (!j) { snprintf(g_status, sizeof(g_status), _("Cannot reach %s: %s"), g_server, err); return; }
     if (!g_tracks) g_tracks = calloc(MAX_TRACKS, sizeof(track_t));
     const char* p = j;
     js_obj_t o;
@@ -580,7 +581,7 @@ static int download_thread(void* arg) {
             FILE* f = fopen(path, "w");
             ok = f && fwrite(data, 1, len, f) == len;
             if (f) fclose(f);
-            if (!ok) snprintf(err, sizeof(err), "the disk is full");
+            if (!ok) snprintf(err, sizeof(err), "%s", _("the disk is full"));
         }
         free(data);
         banana_lock(&g_dl_lock);
@@ -1067,8 +1068,8 @@ static int net_thread(void* arg) {
             if (j.kind == J_PL_DELETE) snprintf(f, sizeof(f), "playlist_id=%d&mode=delete", j.a);
             else snprintf(f, sizeof(f), "playlist_id=%d&mode=%s&track_id=%d", j.a, j.kind == J_PL_ADD ? "add" : "remove", j.b);
             r = api_post("playlist_mod", f, 1, err, sizeof(err));
-            if (!api_ok(r, err, sizeof(err))) snprintf(g_status, sizeof(g_status), "Playlist: %s", err);
-            else snprintf(g_status, sizeof(g_status), "%s", j.kind == J_PL_ADD ? "Added to the playlist" : j.kind == J_PL_REMOVE ? "Removed from the playlist" : "Playlist deleted");
+            if (!api_ok(r, err, sizeof(err))) snprintf(g_status, sizeof(g_status), _("Playlist: %s"), err);
+            else snprintf(g_status, sizeof(g_status), "%s", j.kind == J_PL_ADD ? _("Added to the playlist") : j.kind == J_PL_REMOVE ? _("Removed from the playlist") : _("Playlist deleted"));
             free(r);
             load_playlists();
             break;
@@ -1077,8 +1078,8 @@ static int net_thread(void* arg) {
             banana_url_encode(j.text, n, sizeof(n));
             snprintf(f, sizeof(f), "name=%s&is_public=%d", n, j.a);
             r = api_post("playlist_create", f, 1, err, sizeof(err));
-            if (!api_ok(r, err, sizeof(err))) snprintf(g_status, sizeof(g_status), "Playlist: %s", err);
-            else snprintf(g_status, sizeof(g_status), "Playlist \"%s\" created", j.text);
+            if (!api_ok(r, err, sizeof(err))) snprintf(g_status, sizeof(g_status), _("Playlist: %s"), err);
+            else snprintf(g_status, sizeof(g_status), _("Playlist \"%s\" created"), j.text);
             free(r);
             load_playlists();
             break;
@@ -1091,7 +1092,7 @@ static int net_thread(void* arg) {
 static int loader_thread(void* arg) {
     (void)arg;
     g_loading = 1;
-    snprintf(g_status, sizeof(g_status), "Loading the catalogue from %s...", g_server);
+    snprintf(g_status, sizeof(g_status), _("Loading the catalogue from %s..."), g_server);
     load_catalogue();
     if (g_ntracks) {
         g_status[0] = 0;
@@ -1119,6 +1120,13 @@ static void text_fit(int x, int y, int font, int size, const char* s, int maxw, 
         n--;
     }
     bwin_font(&win, x, y, font, size, b, color);
+}
+
+/* "12 songs" (the window's thread only) */
+static const char* songs_text(int n) {
+    static char b[48];
+    snprintf(b, sizeof(b), word_n(n, "%d song", "%d songs"), n);
+    return b;
 }
 
 static void fmt_time(char* b, int cap, double t) {
@@ -1160,7 +1168,7 @@ static void draw_album_cover(int a, int x, int y, int size) {
 
 /* ── the views ────────────────────────────────────────────────────── */
 enum { V_HOME = 0, V_SONGS, V_ALBUMS, V_ARTISTS, V_PLAYLISTS, V_QUEUE, V_NOW, V_EQ, V_COUNT };
-static const char* const VIEW_NAME[V_COUNT] = { "Home", "Songs", "Albums", "Artists", "Playlists", "Queue", "Now playing", "Equalizer" };
+static const char* const VIEW_NAME[V_COUNT] = { N_("Home"), N_("Songs"), N_("Albums"), N_("Artists"), N_("Playlists"), N_("Queue"), N_("Now playing"), N_("Equalizer") };
 static int  g_view = V_HOME;
 static int  g_open_album = -1;            /* an album / artist / playlist opened from its view */
 static char g_open_artist[64];
@@ -1321,7 +1329,7 @@ static void queue_insert(int t, int next) {
         if (g_qpos < 0) g_qpos = 0;
     }
     banana_unlock(&g_q_lock);
-    snprintf(g_status, sizeof(g_status), next ? "Plays next: %s" : "Added to the queue: %s", g_tracks[t].title);
+    snprintf(g_status, sizeof(g_status), next ? _("Plays next: %s") : _("Added to the queue: %s"), g_tracks[t].title);
 }
 
 /* ── settings ─────────────────────────────────────────────────────── */
@@ -1468,22 +1476,22 @@ static int g_nmenu, g_menu_x, g_menu_y, g_menu_open, g_menu_hover = -1;
 static void open_menu(int x, int y, int t) {
     g_nmenu = 0;
     mitem_t* m = g_menu;
-    snprintf(m[g_nmenu].label, 100, "Play"); m[g_nmenu].act = M_PLAY; m[g_nmenu++].a = t;
-    snprintf(m[g_nmenu].label, 100, "Play next"); m[g_nmenu].act = M_NEXT; m[g_nmenu++].a = t;
-    snprintf(m[g_nmenu].label, 100, "Add to the queue"); m[g_nmenu].act = M_QUEUE; m[g_nmenu++].a = t;
-    if (g_tracks[t].album_id) { snprintf(m[g_nmenu].label, 100, "Go to the album"); m[g_nmenu].act = M_ALBUM; m[g_nmenu++].a = t; }
-    snprintf(m[g_nmenu].label, 100, "Go to the artist"); m[g_nmenu].act = M_ARTIST; m[g_nmenu++].a = t;
+    snprintf(m[g_nmenu].label, 100, "%s", _("Play")); m[g_nmenu].act = M_PLAY; m[g_nmenu++].a = t;
+    snprintf(m[g_nmenu].label, 100, "%s", _("Play next")); m[g_nmenu].act = M_NEXT; m[g_nmenu++].a = t;
+    snprintf(m[g_nmenu].label, 100, "%s", _("Add to the queue")); m[g_nmenu].act = M_QUEUE; m[g_nmenu++].a = t;
+    if (g_tracks[t].album_id) { snprintf(m[g_nmenu].label, 100, "%s", _("Go to the album")); m[g_nmenu].act = M_ALBUM; m[g_nmenu++].a = t; }
+    snprintf(m[g_nmenu].label, 100, "%s", _("Go to the artist")); m[g_nmenu].act = M_ARTIST; m[g_nmenu++].a = t;
     playlist_t* cur = g_view == V_PLAYLISTS ? open_playlist() : NULL;
     if (cur && g_user[0] && (cur->creator_id == g_user_id || g_admin)) {
         m[g_nmenu].act = M_SEP; g_nmenu++;
-        snprintf(m[g_nmenu].label, 100, "Remove from \"%.60s\"", cur->name); m[g_nmenu].act = M_REMOVEPL; m[g_nmenu].a = cur->id; m[g_nmenu++].b = t;
+        snprintf(m[g_nmenu].label, 100, _("Remove from \"%.60s\""), cur->name); m[g_nmenu].act = M_REMOVEPL; m[g_nmenu].a = cur->id; m[g_nmenu++].b = t;
     }
     if (g_user[0]) {
         int any = 0;
         for (int i = 0; i < g_npls && g_nmenu < 38; i++) {
             if (g_pls[i].creator_id != g_user_id && !g_admin) continue;
             if (!any) { m[g_nmenu].act = M_SEP; g_nmenu++; any = 1; }
-            snprintf(m[g_nmenu].label, 100, "Add to \"%.60s\"", g_pls[i].name);
+            snprintf(m[g_nmenu].label, 100, _("Add to \"%.60s\""), g_pls[i].name);
             m[g_nmenu].act = M_ADDPL; m[g_nmenu].a = g_pls[i].id; m[g_nmenu++].b = t;
         }
     }
@@ -1580,27 +1588,29 @@ static void draw_dialog(void) {
     bwin_fill_rect(&win, x, y, w, h, C_PANEL);
     bwin_rect(&win, x, y, w, h, C_ACCENT);
     if (g_dlg == D_LOGIN) {
-        bwin_font(&win, x + 24, y + 16, F_BOLD, 18, g_user[0] ? "Your account" : g_server[0] ? "Log in" : "Connect to Amethyst", C_TEXT);
-        bwin_font(&win, x + 24, y + 40, F_SANS, 12, "The account is optional: leave it empty to just listen.", C_DIM);
-        draw_field(x + 24, y + 60, w - 48, "Server", g_f[0], g_focus == 0, 0, H_DLG + 0, "e.g. " EXAMPLE_SERVER);
-        draw_field(x + 24, y + 116, w - 48, "User name", g_f[1], g_focus == 1, 0, H_DLG + 1, NULL);
-        draw_field(x + 24, y + 172, w - 48 - 64, "Password", g_f[2], g_focus == 2, !g_show_pass, H_DLG + 7, NULL);
-        button(x + w - 24 - 56, y + 190, 56, g_show_pass ? "Hide" : "Show", 0, H_DLG + 8);
+        bwin_font(&win, x + 24, y + 16, F_BOLD, 18, g_user[0] ? _("Your account") : g_server[0] ? _("Log in") : _("Connect to Amethyst"), C_TEXT);
+        bwin_font(&win, x + 24, y + 40, F_SANS, 12, _("The account is optional: leave it empty to just listen."), C_DIM);
+        char eg[96];
+        snprintf(eg, sizeof(eg), _("e.g. %s"), EXAMPLE_SERVER);
+        draw_field(x + 24, y + 60, w - 48, _("Server"), g_f[0], g_focus == 0, 0, H_DLG + 0, eg);
+        draw_field(x + 24, y + 116, w - 48, _("User name"), g_f[1], g_focus == 1, 0, H_DLG + 1, NULL);
+        draw_field(x + 24, y + 172, w - 48 - 88, _("Password"), g_f[2], g_focus == 2, !g_show_pass, H_DLG + 7, NULL);
+        button(x + w - 24 - 80, y + 190, 80, g_show_pass ? _("Hide") : _("Show"), 0, H_DLG + 8);
         if (g_dlg_msg[0]) text_fit(x + 24, y + 228, F_SANS, 12, g_dlg_msg, w - 48, C_ERR);
-        if (g_dlg_busy) bwin_font(&win, x + 24, y + 228, F_SANS, 12, "Talking to the server...", C_ACCENT2);
-        button(x + 24, y + 254, 120, g_f[1][0] ? "Log in" : "Connect", 1, H_DLG + 2);
-        button(x + 152, y + 254, 140, "Create account", 0, H_DLG + 3);
-        button(x + 300, y + 254, 96, "Cancel", 0, H_DLG + 4);
-        if (g_user[0]) button(x + 24, y + 296, w - 48, "Log out", 0, H_DLG + 5);
+        if (g_dlg_busy) bwin_font(&win, x + 24, y + 228, F_SANS, 12, _("Talking to the server..."), C_ACCENT2);
+        button(x + 24, y + 254, 120, g_f[1][0] ? _("Log in") : _("Connect"), 1, H_DLG + 2);
+        button(x + 152, y + 254, 140, _("Create account"), 0, H_DLG + 3);
+        button(x + 300, y + 254, 96, _("Cancel"), 0, H_DLG + 4);
+        if (g_user[0]) button(x + 24, y + 296, w - 48, _("Log out"), 0, H_DLG + 5);
     } else {
-        bwin_font(&win, x + 24, y + 18, F_BOLD, 18, "New playlist", C_TEXT);
-        draw_field(x + 24, y + 56, w - 48, "Name", g_f[0], 1, 0, H_DLG + 0, NULL);
+        bwin_font(&win, x + 24, y + 18, F_BOLD, 18, _("New playlist"), C_TEXT);
+        draw_field(x + 24, y + 56, w - 48, _("Name"), g_f[0], 1, 0, H_DLG + 0, NULL);
         bwin_rect(&win, x + 24, y + 124, 16, 16, C_DIM);
         if (g_dlg_public) bwin_fill_rect(&win, x + 28, y + 128, 8, 8, C_ACCENT2);
-        bwin_font(&win, x + 48, y + 124, F_SANS, 13, "Public (everyone can see it)", C_TEXT);
+        bwin_font(&win, x + 48, y + 124, F_SANS, 13, _("Public (everyone can see it)"), C_TEXT);
         hit(x + 20, y + 120, 260, 24, H_DLG + 6);
-        button(x + 24, y + 176, 160, "Create", 1, H_DLG + 2);
-        button(x + 216, y + 176, 160, "Cancel", 0, H_DLG + 4);
+        button(x + 24, y + 176, 160, _("Create"), 1, H_DLG + 2);
+        button(x + 216, y + 176, 160, _("Cancel"), 0, H_DLG + 4);
     }
 }
 
@@ -1666,31 +1676,31 @@ static int login_thread(void* arg) {
     }
     if (!g_f[1][0]) {                              /* no account: listening only */
         g_dlg = D_NONE;
-        snprintf(g_status, sizeof(g_status), "Connected to %s", g_server);
+        snprintf(g_status, sizeof(g_status), _("Connected to %s"), g_server);
         g_dlg_busy = 0;
         return 0;
     }
     if (account_login(g_f[1], g_f[2], a->create, msg, sizeof(msg)) == 0) {
         account_save();
         g_dlg = D_NONE;
-        snprintf(g_status, sizeof(g_status), "Logged in as %s", g_user);
+        snprintf(g_status, sizeof(g_status), _("Logged in as %s"), g_user);
         job(J_PERSONAL, 0, 0, NULL);
         job(J_PLAYLISTS, 0, 0, NULL);
-    } else snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s: %s", a->create ? "Not created" : "Not logged in", msg);
+    } else snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s: %s", a->create ? _("Not created") : _("Not logged in"), msg);
     g_dlg_busy = 0;
     return 0;
 }
 
 static void dialog_submit(int create) {
     if (g_dlg == D_LOGIN) {
-        if (!g_f[0][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "Type the address of an Amethyst server"); g_focus = 0; return; }
-        if (g_f[1][0] && !g_f[2][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "Type your password (or clear the user name)"); g_focus = 2; return; }
-        if (create && !g_f[1][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "Choose a user name and a password"); g_focus = 1; return; }
+        if (!g_f[0][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s", _("Type the address of an Amethyst server")); g_focus = 0; return; }
+        if (g_f[1][0] && !g_f[2][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s", _("Type your password (or clear the user name)")); g_focus = 2; return; }
+        if (create && !g_f[1][0]) { snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s", _("Choose a user name and a password")); g_focus = 1; return; }
         if (g_dlg_busy) return;
         g_dlg_busy = 1;
         g_dlg_msg[0] = 0;
         g_login_arg.create = create;
-        if (banana_thread(login_thread, &g_login_arg) < 0) { g_dlg_busy = 0; snprintf(g_dlg_msg, sizeof(g_dlg_msg), "no thread"); }
+        if (banana_thread(login_thread, &g_login_arg) < 0) { g_dlg_busy = 0; snprintf(g_dlg_msg, sizeof(g_dlg_msg), "%s", _("Could not start")); }
     } else if (g_dlg == D_NEWPL) {
         if (!g_f[0][0]) return;
         job(J_PL_CREATE, g_dlg_public, 0, g_f[0]);
@@ -1704,7 +1714,7 @@ static void logout(void) {
     g_admin = 0;
     account_save();
     g_dlg = D_NONE;
-    snprintf(g_status, sizeof(g_status), "Logged out");
+    snprintf(g_status, sizeof(g_status), "%s", _("Logged out"));
     job(J_PERSONAL, 0, 0, NULL);
     job(J_PLAYLISTS, 0, 0, NULL);
 }
@@ -1736,7 +1746,7 @@ static void draw_sidebar(void) {
         int on = g_view == v && !g_search[0];
         if (on) { bwin_fill_rect(&win, 8, y, SIDE_W - 16, 30, C_SEL); bwin_fill_rect(&win, 8, y, 3, 30, C_ACCENT); }
         icon_nav(v, 22, y + 8, on ? C_ACCENT2 : C_DIM);
-        bwin_font(&win, 46, y + 7, on ? F_BOLD : F_SANS, 14, VIEW_NAME[v], on ? C_TEXT : C_DIM);
+        bwin_font(&win, 46, y + 7, on ? F_BOLD : F_SANS, 14, _(VIEW_NAME[v]), on ? C_TEXT : C_DIM);
         hit(8, y, SIDE_W - 16, 30, H_NAV + v);
         y += 33;
         if (v == V_QUEUE) { bwin_fill_rect(&win, 20, y + 1, SIDE_W - 40, 1, 0x262A34u); y += 6; }
@@ -1749,8 +1759,8 @@ static void draw_sidebar(void) {
     if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] -= 32;
     int iw = banana_font_width(F_BOLD, 14, ini);
     bwin_font(&win, 30 - iw / 2, ay + 15, F_BOLD, 14, ini, 0xFFFFFFu);
-    text_fit(52, ay + 8, F_BOLD, 13, g_user[0] ? g_user : "Not logged in", SIDE_W - 70, C_TEXT);
-    bwin_font(&win, 52, ay + 26, F_SANS, 11, g_user[0] ? "Account, log out" : "Log in / create one", C_ACCENT2);
+    text_fit(52, ay + 8, F_BOLD, 13, g_user[0] ? g_user : _("Not logged in"), SIDE_W - 70, C_TEXT);
+    bwin_font(&win, 52, ay + 26, F_SANS, 11, g_user[0] ? _("Account, log out") : _("Log in / create one"), C_ACCENT2);
     hit(8, ay, SIDE_W - 16, 48, H_ACCOUNT);
 }
 
@@ -1760,11 +1770,11 @@ static void draw_top(void) {
     char title[160];
     int back = 0;
     playlist_t* pl = open_playlist();
-    if (g_search[0]) snprintf(title, sizeof(title), "Search");
+    if (g_search[0]) snprintf(title, sizeof(title), "%s", _("Search"));
     else if (g_view == V_ALBUMS && g_open_album >= 0) { snprintf(title, sizeof(title), "%s", g_albums[g_open_album].name); back = 1; }
     else if (g_view == V_ARTISTS && g_open_artist[0]) { snprintf(title, sizeof(title), "%s", g_open_artist); back = 1; }
     else if (g_view == V_PLAYLISTS && pl) { snprintf(title, sizeof(title), "%s", pl->name); back = 1; }
-    else snprintf(title, sizeof(title), "%s", VIEW_NAME[g_view]);
+    else snprintf(title, sizeof(title), "%s", _(VIEW_NAME[g_view]));
     int tx = x + 24;
     if (back) { bwin_font(&win, tx, 15, F_BOLD, 18, "<", C_ACCENT2); hit(tx - 6, 8, 26, 36, H_BACK); tx += 24; }
     text_fit(tx, 14, F_BOLD, 20, title, w - 330, C_TEXT);
@@ -1774,29 +1784,30 @@ static void draw_top(void) {
     bwin_circle(&win, sx + 14, 24, 5, C_DIM);
     bwin_line(&win, sx + 18, 28, sx + 21, 31, C_DIM);
     if (g_search[0]) { char b[80]; snprintf(b, sizeof(b), "%s_", g_search); text_fit(sx + 28, 18, F_SANS, 13, b, sw - 36, C_TEXT); }
-    else bwin_font(&win, sx + 28, 18, F_SANS, 13, "Search songs, artists, albums", C_FAINT);
+    else bwin_font(&win, sx + 28, 18, F_SANS, 13, _("Search songs, artists, albums"), C_FAINT);
 }
 
 static void draw_rows(int x, int y, int w, int h) {
     int cw_t = w * 40 / 100, cw_a = w * 24 / 100, cw_al = w * 22 / 100;
     int cx_t = x + 82, cx_a = cx_t + cw_t - 44, cx_al = cx_a + cw_a, cx_time = cx_al + cw_al;
-    static const char* const HEAD[5] = { "TITLE", "ARTIST", "ALBUM", "TIME", "" };
+    static const char* const HEAD[5] = { N_("TITLE"), N_("ARTIST"), N_("ALBUM"), N_("TIME"), "" };
     int hx[4] = { cx_t, cx_a, cx_al, cx_time };
     static const int SORT_OF[4] = { 1, 2, 3, 4 };
     int sortable = g_view != V_QUEUE && !(g_view == V_PLAYLISTS && open_playlist());
     int top = y;
     playlist_t* pl = g_view == V_PLAYLISTS ? open_playlist() : NULL;
     if (pl && !g_search[0]) {                        /* the playlist's header */
-        char b[160];
-        snprintf(b, sizeof(b), "%d song%s - by %s - %s", pl->nsongs, pl->nsongs == 1 ? "" : "s", pl->creator, pl->is_public ? "public" : "private");
+        char b[200], by[96];
+        snprintf(by, sizeof(by), _("by %s"), pl->creator);
+        snprintf(b, sizeof(b), "%s - %s - %s", songs_text(pl->nsongs), by, pl->is_public ? _("public") : _("private"));
         bwin_font(&win, x + 24, y + 4, F_SANS, 13, b, C_DIM);
-        button(win.w - 300, y - 2, 120, "Play all", 1, H_PLAYALL);
-        if (g_user[0] && (pl->creator_id == g_user_id || g_admin)) button(win.w - 170, y - 2, 140, "Delete playlist", 0, H_DELPL);
+        button(win.w - 300, y - 2, 120, _("Play all"), 1, H_PLAYALL);
+        if (g_user[0] && (pl->creator_id == g_user_id || g_admin)) button(win.w - 170, y - 2, 140, _("Delete playlist"), 0, H_DELPL);
         y += 36;
         h -= 36;
     }
     for (int c = 0; c < 4; c++) {
-        bwin_font(&win, hx[c], y + 4, F_BOLD, 11, HEAD[c], sortable && g_sort == SORT_OF[c] ? C_ACCENT2 : C_FAINT);
+        bwin_font(&win, hx[c], y + 4, F_BOLD, 11, _(HEAD[c]), sortable && g_sort == SORT_OF[c] ? C_ACCENT2 : C_FAINT);
         if (sortable) hit(hx[c], y, 90, 20, H_SORT + SORT_OF[c]);
     }
     if (sortable) {
@@ -1834,9 +1845,9 @@ static void draw_rows(int x, int y, int w, int h) {
         hit(x + 8, ry, w - 16, ROW_H - 2, H_ROW + i);
     }
     if (!g_nlist) {
-        const char* m = g_loading ? "Loading..." : g_search[0] ? "Nothing matches the search" :
-                        g_view == V_QUEUE ? "Nothing is queued - double-click a song" :
-                        pl ? "This playlist is empty: right-click a song > Add to it" : "No songs";
+        const char* m = g_loading ? _("Loading...") : g_search[0] ? _("Nothing matches the search") :
+                        g_view == V_QUEUE ? _("Nothing is queued - double-click a song") :
+                        pl ? _("This playlist is empty: right-click a song > Add to it") : _("No songs");
         int mw = banana_font_width(F_SANS, 14, m);
         bwin_font(&win, x + (w - mw) / 2, y + 60, F_SANS, 14, m, C_DIM);
     }
@@ -1860,7 +1871,7 @@ static void draw_albums(int x, int y, int w, int h) {
             draw_album_cover(a, tx, ty, tile);
             text_fit(tx, ty + tile + 6, F_BOLD, 13, g_albums[a].name, tile, C_TEXT);
             char n[32];
-            snprintf(n, sizeof(n), "%d song%s", g_albums[a].count, g_albums[a].count == 1 ? "" : "s");
+            snprintf(n, sizeof(n), "%s", songs_text(g_albums[a].count));
             bwin_font(&win, tx, ty + tile + 24, F_SANS, 12, n, C_DIM);
             hit(tx - 6, ty - 6, tile + 12, th - 4, H_ROW + i);
         }
@@ -1886,7 +1897,7 @@ static void draw_heads(int x, int y, int w, int h, int playlists) {
             else draw_placeholder(x + 20, ry + 4, 36, p->name);
             text_fit(x + 68, ry + 6, F_BOLD, 14, p->name, w - 200, C_TEXT);
             char b[120];
-            snprintf(b, sizeof(b), "%d song%s - %s%s", p->nsongs, p->nsongs == 1 ? "" : "s", p->creator, p->is_public ? "" : " - private");
+            snprintf(b, sizeof(b), "%s - %s%s%s", songs_text(p->nsongs), p->creator, p->is_public ? "" : " - ", p->is_public ? "" : _("private"));
             text_fit(x + 68, ry + 25, F_SANS, 12, b, w - 200, C_DIM);
         } else {
             const char* name = g_tracks[k].artist;
@@ -1896,13 +1907,13 @@ static void draw_heads(int x, int y, int w, int h, int playlists) {
             int n = 0;
             for (int t = 0; t < g_ntracks; t++) if (!strcasecmp(g_tracks[t].artist, name)) n++;
             char c[32];
-            snprintf(c, sizeof(c), "%d song%s", n, n == 1 ? "" : "s");
+            snprintf(c, sizeof(c), "%s", songs_text(n));
             text_fit(x + 68, ry + 6, F_BOLD, 14, name, w - 200, C_TEXT);
             bwin_font(&win, x + 68, ry + 25, F_SANS, 12, c, C_DIM);
         }
         hit(x + 8, ry, w - 16, 44, H_ROW + i);
     }
-    if (!g_nlist && playlists) bwin_font(&win, x + 24, y + 20, F_SANS, 14, g_loading ? "Loading..." : "No playlists yet", C_DIM);
+    if (!g_nlist && playlists) bwin_font(&win, x + 24, y + 20, F_SANS, 14, g_loading ? _("Loading...") : _("No playlists yet"), C_DIM);
 }
 
 /* home: rows of cards - recommended, recently played, most played */
@@ -1919,9 +1930,9 @@ static void draw_home(int x, int y, int w, int h) {
         while (at > 0 && g_tracks[g_top[at]].plays > g_tracks[g_top[at - 1]].plays) { int t = g_top[at]; g_top[at] = g_top[at - 1]; g_top[at - 1] = t; at--; }
     }
     struct { const char* title; const int* list; int n; } S[3] = {
-        { g_user[0] ? "Made for you" : "Discover", g_rec, g_nrec },
-        { "Recently played", g_hist, g_nhist },
-        { "Most played", g_top, g_ntop },
+        { g_user[0] ? _("Made for you") : _("Discover"), g_rec, g_nrec },
+        { _("Recently played"), g_hist, g_nhist },
+        { _("Most played"), g_top, g_ntop },
     };
     int card = 132, gap = 16;
     int cy = y + 12 - g_home_scroll;
@@ -1944,9 +1955,9 @@ static void draw_home(int x, int y, int w, int h) {
         }
         cy += card + 62;
     }
-    if (!g_server[0]) bwin_font(&win, x + 24, y + 30, F_SANS, 14, "Not connected: click the account box (bottom left) to connect to a server", C_DIM);
-    else if (g_loading && !g_ntracks) bwin_font(&win, x + 24, y + 30, F_SANS, 14, "Loading the catalogue...", C_DIM);
-    else if (!g_ntracks) text_fit(x + 24, y + 30, F_SANS, 14, g_status[0] ? g_status : "The server sent no songs", w - 48, C_DIM);
+    if (!g_server[0]) text_fit(x + 24, y + 30, F_SANS, 14, _("Not connected: click the account box (bottom left) to connect to a server"), w - 48, C_DIM);
+    else if (g_loading && !g_ntracks) bwin_font(&win, x + 24, y + 30, F_SANS, 14, _("Loading the catalogue..."), C_DIM);
+    else if (!g_ntracks) text_fit(x + 24, y + 30, F_SANS, 14, g_status[0] ? g_status : _("The server sent no songs"), w - 48, C_DIM);
     if (g_home_scroll > 0 && cy + g_home_scroll < y + h) g_home_scroll = 0;
 }
 
@@ -1954,7 +1965,7 @@ static void draw_now(int x, int y, int w, int h) {
     int song = g_song_now;
     if (g_buffering >= 0) song = g_buffering;
     if (song < 0) {
-        const char* m = "Nothing is playing";
+        const char* m = _("Nothing is playing");
         int mw = banana_font_width(F_SANS, 15, m);
         bwin_font(&win, x + (w - mw) / 2, y + h / 2 - 10, F_SANS, 15, m, C_DIM);
         return;
@@ -1971,7 +1982,7 @@ static void draw_now(int x, int y, int w, int h) {
     char b[160];
     snprintf(b, sizeof(b), "%s%s%s", s->album, s->album[0] && s->genre[0] ? "  -  " : "", s->genre);
     text_fit(tx, cy + 76, F_SANS, 15, b, tw, C_DIM);
-    snprintf(b, sizeof(b), "%d plays", s->plays);
+    snprintf(b, sizeof(b), _("%d plays"), s->plays);
     bwin_font(&win, tx, cy + 100, F_SANS, 12, b, C_FAINT);
     bwin_font(&win, tx, cy + 136, F_BOLD, 12, "UP NEXT", C_FAINT);
     banana_lock(&g_q_lock);
@@ -1986,7 +1997,7 @@ static void draw_now(int x, int y, int w, int h) {
     draw_spectrum(x + 32, cy + cs + 20, w - 64, h - cs - 52);
 }
 
-static const char* const PRESET_NAME[] = { "Flat", "Bass boost", "Treble boost", "Vocal", "Loudness", "Rock", "Classical" };
+static const char* const PRESET_NAME[] = { N_("Flat"), N_("Bass boost"), N_("Treble boost"), N_("Vocal"), N_("Loudness"), N_("Rock"), N_("Classical") };
 static const signed char PRESET[][EQ_BANDS] = {
     { 0, 0, 0, 0, 0, 0 }, { 8, 6, 2, 0, 0, 0 }, { 0, 0, 0, 2, 6, 8 }, { -2, -1, 4, 5, 2, 0 },
     { 6, 3, 0, 0, 3, 6 }, { 5, 3, -2, 2, 4, 5 }, { 3, 2, 0, 0, 2, 3 },
@@ -1994,7 +2005,7 @@ static const signed char PRESET[][EQ_BANDS] = {
 #define NPRESETS 7
 
 static void draw_eq(int x, int y, int w, int h) {
-    bwin_font(&win, x + 32, y + 8, F_SANS, 13, "Shape the sound: drag the sliders, or pick a preset.", C_DIM);
+    bwin_font(&win, x + 32, y + 8, F_SANS, 13, _("Shape the sound: drag the sliders, or pick a preset."), C_DIM);
     int sh = h - 140 > 260 ? 260 : h - 140, top = y + 50;
     int bw = (w - 64) / EQ_BANDS;
     for (int b = 0; b < EQ_BANDS; b++) {
@@ -2017,12 +2028,12 @@ static void draw_eq(int x, int y, int w, int h) {
     }
     int py = top + sh + 60, px = x + 32;
     for (int p = 0; p < NPRESETS; p++) {
-        int pw = banana_font_width(F_SANS, 13, PRESET_NAME[p]) + 24;
+        int pw = banana_font_width(F_SANS, 13, _(PRESET_NAME[p])) + 24;
         if (px + pw > x + w - 16) { px = x + 32; py += 34; }
         int on = 1;
         for (int b = 0; b < EQ_BANDS; b++) if (PRESET[p][b] != g_eq_db[b]) on = 0;
         bwin_fill_rect(&win, px, py, pw, 26, on ? C_ACCENT : C_ROW);
-        bwin_font(&win, px + 12, py + 5, on ? F_BOLD : F_SANS, 13, PRESET_NAME[p], C_TEXT);
+        bwin_font(&win, px + 12, py + 5, on ? F_BOLD : F_SANS, 13, _(PRESET_NAME[p]), C_TEXT);
         hit(px, py, pw, 26, H_PRESET + p);
         px += pw + 10;
     }
@@ -2038,9 +2049,9 @@ static void draw_bar(void) {
         draw_track_cover(show, 14, y0 + 12, 60);
         hit(14, y0 + 12, 60, 60, H_COVER);
         text_fit(86, y0 + 20, F_BOLD, 14, g_tracks[show].title, infow - 90, C_TEXT);
-        text_fit(86, y0 + 42, F_SANS, 12, g_buffering >= 0 ? "Loading..." : g_tracks[show].artist, infow - 90, g_buffering >= 0 ? C_ACCENT2 : C_DIM);
+        text_fit(86, y0 + 42, F_SANS, 12, g_buffering >= 0 ? _("Loading...") : g_tracks[show].artist, infow - 90, g_buffering >= 0 ? C_ACCENT2 : C_DIM);
     } else {
-        text_fit(20, y0 + 32, F_SANS, 13, g_status[0] ? g_status : "Pick a song", infow, C_DIM);
+        text_fit(20, y0 + 32, F_SANS, 13, g_status[0] ? g_status : _("Pick a song"), infow, C_DIM);
     }
     int cx = win.w / 2, by = y0 + 14;
     int playing = g_playing && !g_paused;
@@ -2094,6 +2105,7 @@ static void draw_bar(void) {
 }
 
 static void draw_all(void) {
+    words_lang();
     g_nhits = 0;
     g_song_now = now_playing(&g_pos_now);
     banana_lock(&g_data_lock);
@@ -2307,6 +2319,7 @@ static void key(int k) {
 /* ── main ─────────────────────────────────────────────────────────── */
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_QUIET);
+    words_lang();
     if (bwin_open(&win, "Amethyst Music", WIN_W, WIN_H) < 0) {
         printf("amethyst: the desktop is not running (startx)\n");
         return 1;

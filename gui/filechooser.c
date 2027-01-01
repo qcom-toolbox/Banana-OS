@@ -329,8 +329,8 @@ static rect_t  r_list(void) { rect_t s = r_side(); int x = s.x + s.w + GAP; retu
 static int     rows(void) { return most(1, (r_list().h - HEAD_H - 4) / ROW_H); }
 static int     shown(void) { return g_n + g_naming; }                /* (the new folder's row is the first) */
 static rect_t  r_row(int i) { rect_t l = r_list(); return (rect_t){ l.x + 3, l.y + HEAD_H + 2 + (i + g_naming - g_top) * ROW_H, l.w - 16, ROW_H }; }
-static int     date_w(void) { return gfx_text_width("2028-08-28 08:58") + 16; }
-static int     size_w(void) { return most(gfx_text_width("888.8 MB"), gfx_text_width(_("Size")) + 12) + 16; }
+static int     date_w(void) { return gfx_text_width("28/08/2028 08:58") + 16; }
+static int     size_w(void) { return most(gfx_text_width("888.8 MB") + 4, gfx_text_width(_("Size")) + 12) + 16; }
 static int     cols(void) { int w = r_list().w; return w > 180 + date_w() + size_w() ? 2 : w > 180 + date_w() ? 1 : 0; }
 static int     date_x(void) { rect_t l = r_list(); return l.x + l.w - 14 - date_w() - (cols() > 1 ? size_w() : 0); }
 static int     size_x(void) { rect_t l = r_list(); return l.x + l.w - 14 - size_w(); }
@@ -379,15 +379,6 @@ static void button(rect_t r, const char* label, int kind, int id) {  /* kind: 0 
     gfx_round_rect(r.x, r.y, r.w, r.h, 6, c);
     if (label) gfx_draw_text(r.x + (r.w - gfx_text_width(label)) / 2, mid(r.y, r.h), label, t, c);
 }
-static void arrow(int x, int y, int dx, int dy, int n, uint32_t c) { /* a chevron n wide that points to dx, dy */
-    int s = 16 * n / 2;
-    x = x * 16 + 8; y = y * 16 + 8;
-    for (int k = 0; k < 2; k++) {
-        int o = k * 8;
-        if (dy) { gfx_line_aa16(x - s, y - dy * s / 2 + o, x, y + dy * s / 2 + o, c); gfx_line_aa16(x, y + dy * s / 2 + o, x + s, y - dy * s / 2 + o, c); }
-        else { gfx_line_aa16(x - dx * s / 2 + o, y - s, x + dx * s / 2 + o, y, c); gfx_line_aa16(x + dx * s / 2 + o, y, x - dx * s / 2 + o, y + s, c); }
-    }
-}
 static void path_draw(void) {
     rect_t r = r_path();
     const char* home = fs_home_path();
@@ -425,30 +416,30 @@ static void path_draw(void) {
         gfx_draw_text_clip(x + 6, mid(r.y, r.h), s, pw - 10, last ? C_HEAD : C_DIM, bg);
         g_crumb[g_ncrumb].x = x; g_crumb[g_ncrumb].w = pw; g_crumb[g_ncrumb++].len = ends_at[i];
         x += pw + 12;
-        if (!last) arrow(x - 7, r.y + r.h / 2, 1, 0, 6, C_DIM);
+        if (!last) gfx_chevron(x - 7, r.y + r.h / 2, 1, 0, 6, C_DIM);
     }
 }
 static void size_text(uint32_t n, char* out, int cap) {
     static const char* const U[] = { "KB", "MB", "GB" };
-    if (n < 1000) { ksnprintf(out, (uint32_t)cap, "%u B", n); return; }
+    if (n < 1000) { ksnprintf(out, (uint32_t)cap, "%u %s", n, _("B")); return; }
     int u = 0;
     while (n >= 1000u * 1024 && u < 2) { n /= 1024; u++; }
     uint32_t t = (n / 1024) * 10 + (n % 1024) * 10 / 1024;
-    if (t < 100) ksnprintf(out, (uint32_t)cap, "%u.%u %s", t / 10, t % 10, U[u]); else ksnprintf(out, (uint32_t)cap, "%u %s", (t + 5) / 10, U[u]);
+    if (t < 100) ksnprintf(out, (uint32_t)cap, "%u.%u %s", t / 10, t % 10, _(U[u])); else ksnprintf(out, (uint32_t)cap, "%u %s", (t + 5) / 10, _(U[u]));
 }
 static void date_text(uint32_t utc, char* out, int cap) {
     uint32_t t = here(utc), days = t / 86400, m = t % 86400 / 60;
     if (!utc) { *out = 0; return; }
     uint32_t z = days + 719468, era = z / 146097, doe = z % 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     uint32_t month = mp < 10 ? mp + 3 : mp - 9;
-    ksnprintf(out, (uint32_t)cap, "%u-%02u-%02u %02u:%02u", yoe + era * 400 + (month <= 2), month, doy - (153 * mp + 2) / 5 + 1, m / 60, m % 60);
+    ksnprintf(out, (uint32_t)cap, "%02u/%02u/%u %02u:%02u", doy - (153 * mp + 2) / 5 + 1, month, yoe + era * 400 + (month <= 2), m / 60, m % 60);   /* (as Files and the clock) */
 }
 static void column(int x, int w, const char* name, int by, int right) {
     rect_t l = r_list();
     int tw = gfx_text_width(name), tx = right ? x + w - tw - 14 : x;
     uint32_t c = g_over == H_BY_NAME + by || g_by == by ? C_TEXT : C_DIM;
     gfx_draw_text_clip(tx, mid(l.y, HEAD_H), name, w, c, C_LIST);
-    if (g_by == by) arrow(tx + tw + 9, l.y + HEAD_H / 2, 0, g_back == (by == 0) ? 1 : -1, 6, c);
+    if (g_by == by) gfx_chevron(tx + tw + 9, l.y + HEAD_H / 2, 0, g_back == (by == 0) ? 1 : -1, 6, c);
 }
 static void list_draw(void) {
     rect_t l = r_list();
@@ -491,7 +482,7 @@ void fc_draw(int x, int y, int w, int h) {
 
     rect_t r = r_up();
     button(r, NULL, 0, H_UP);
-    arrow(r.x + r.w / 2, r.y + r.h / 2, 0, -1, 10, strcmp(g_dir, "/") ? C_TEXT : C_DIM);
+    gfx_chevron(r.x + r.w / 2, r.y + r.h / 2, 0, -1, 10, strcmp(g_dir, "/") ? C_TEXT : C_DIM);
     path_draw();
     r = r_new();
     button(r, wide() ? _("New folder") : "+", g_naming ? 2 : 0, H_NEW);
@@ -519,7 +510,7 @@ void fc_draw(int x, int y, int w, int h) {
             if (g_type == 0) ksnprintf(s, sizeof(s), "%s (*%s)", _(g_kind), g_ext); else kstrlcpy(s, _("All files"), sizeof(s));
             gfx_round_frame(r.x, r.y, r.w, r.h, 6, bg, C_EDGE);
             gfx_draw_text_clip(r.x + 10, mid(r.y, r.h), s, r.w - 34, C_TEXT, bg);
-            arrow(r.x + r.w - 14, r.y + r.h / 2, 0, 1, 8, C_DIM);
+            gfx_chevron(r.x + r.w - 14, r.y + r.h / 2, 0, 1, 8, C_DIM);
         }
     } else if (g_sel >= 0 && g_sel < g_n && !g_ent[g_sel].is_dir) gfx_draw_text_clip(x, mid(r_no().y, BTN_H), g_ent[g_sel].name, r_no().x - x - GAP, C_DIM, C_BG);
     button(r_no(), _("Cancel"), 0, H_NO);

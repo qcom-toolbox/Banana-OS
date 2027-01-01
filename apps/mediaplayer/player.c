@@ -12,6 +12,7 @@
  *     mediaplayer [file]        (no file: a list to pick one from)
  */
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,7 +128,7 @@ static int open_media(const char* path, char* err, int ecap) {
     }
     if (g_vidx >= 0 && !(g_vdec = open_decoder(g_vidx))) g_vidx = g_pic_idx = -1;
     if (g_aidx >= 0 && !(g_adec = open_decoder(g_aidx))) g_aidx = -1;
-    if (g_vidx < 0 && g_aidx < 0) { snprintf(err, ecap, "no picture or sound this player can decode"); return -1; }
+    if (g_vidx < 0 && g_aidx < 0) { snprintf(err, ecap, "%s", _("no picture or sound this player can decode")); return -1; }
     if (g_adec) {
         AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
         if (swr_alloc_set_opts2(&g_swr, &stereo, AV_SAMPLE_FMT_S16, OUT_RATE,
@@ -388,7 +389,7 @@ static void draw_controls(void) {
     bwin_font(&win, sx, sy + 16, BANANA_FONT_SANS, 13, line, C_DIM);
     int vol = banana_volume(-1);
     char vl[32];
-    if (vol >= 0) snprintf(vl, sizeof(vl), "Volume %d%%", vol); else vl[0] = 0;
+    if (vol >= 0) snprintf(vl, sizeof(vl), _("Volume %d%%"), vol); else vl[0] = 0;
     int ww = banana_font_width(BANANA_FONT_SANS, 13, vl);
     bwin_font(&win, sx + sw - ww, sy + 16, BANANA_FONT_SANS, 13, vl, C_DIM);
     char nm[80];
@@ -505,8 +506,8 @@ static void pick_scan(void) {
 static void pick_draw(void) {
     bwin_fill_rect(&win, 0, 0, win.w, win.h, 0x14181Eu);
     bwin_fill_rect(&win, 0, 0, win.w, 44, C_BAR);
-    bwin_font(&win, 16, 12, BANANA_FONT_SANS_BOLD, 17, "Open a video or a song", C_TEXT);
-    bwin_font(&win, 16 + banana_font_width(BANANA_FONT_SANS_BOLD, 17, "Open a video or a song") + 16, 14,
+    bwin_font(&win, 16, 12, BANANA_FONT_SANS_BOLD, 17, _("Open a video or a song"), C_TEXT);
+    bwin_font(&win, 16 + banana_font_width(BANANA_FONT_SANS_BOLD, 17, _("Open a video or a song")) + 16, 14,
               BANANA_FONT_SANS, 14, g_dir, C_DIM);
     int rows = (win.h - 52) / 26;
     for (int i = 0; i < rows && g_pick_scroll + i < g_nents; i++) {
@@ -516,7 +517,7 @@ static void pick_draw(void) {
         bwin_font(&win, 40, y + 4, BANANA_FONT_SANS, 15, e->name, C_TEXT);
     }
     if (!g_nents || (g_nents == 1 && g_ents[0].name[0] == '.'))
-        bwin_font(&win, 40, 60 + 26, BANANA_FONT_SANS, 14, "(no videos or music here)", C_DIM);
+        bwin_font(&win, 40, 60 + 26, BANANA_FONT_SANS, 14, _("(no videos or music here)"), C_DIM);
 }
 
 /* 1 when a file was chosen (into path) */
@@ -565,7 +566,8 @@ static int pick_file(char* path, int cap) {
 /* ── main ─────────────────────────────────────────────────────────── */
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);       /* (no notices in the terminal) */
-    if (bwin_open(&win, "Media Player", WIN_W, WIN_H) < 0) {
+    words_lang();
+    if (bwin_open(&win, _("Media Player"), WIN_W, WIN_H) < 0) {
         printf("mediaplayer: the desktop is not running (startx)\n");
         return 1;
     }
@@ -577,11 +579,11 @@ int main(int argc, char** argv) {
 
     char err[128] = "";
     bwin_fill_rect(&win, 0, 0, win.w, win.h, C_BG);
-    bwin_font(&win, 20, 20, BANANA_FONT_SANS, 15, "Opening...", C_TEXT);
+    bwin_font(&win, 20, 20, BANANA_FONT_SANS, 15, _("Opening..."), C_TEXT);
     bwin_update(&win);
     if (open_media(path, err, sizeof(err)) < 0) {
         char m[300];
-        snprintf(m, sizeof(m), "Cannot play %s: %s", base_name(path), err);
+        snprintf(m, sizeof(m), _("Cannot play %s: %s"), base_name(path), err);
         printf("mediaplayer: %s\n", m);
         bwin_fill_rect(&win, 0, 0, win.w, win.h, C_BG);
         bwin_font(&win, 20, 20, BANANA_FONT_SANS, 15, m, C_TEXT);
@@ -593,7 +595,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     char wt[200];
-    snprintf(wt, sizeof(wt), "%s - Media Player", g_title);
+    snprintf(wt, sizeof(wt), _("%s - Media Player"), g_title);
     bwin_title(&win, wt);
 
     tell_size();

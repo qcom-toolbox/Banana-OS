@@ -4,6 +4,18 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **The desktop is in its language** (French, German, Italian, Romansh) where it was still half in English: more than
+  1,000 texts in Files, Settings, the App Store, the Task Manager, the network panel, the installer, the login screen,
+  Notepad, Banana Code, Music, Amethyst, Photos, Camera, Media Player, the classic browser, the windows' titles and the
+  names on the desktop. Sizes are in *Ko*, *Mo* and *Go* in French, and menus name the keys as the keyboard does
+  (*Strg+C*, *Ctrl+Maj+S*).
+- **Files, Device Manager and Disk Management follow the theme**: they were light in a dark desktop. Files has a real
+  scroll bar, and the names of the desktop's icons can be read in the light theme too; a long name without
+  spaces goes on two lines.
+- **A window shows its program's icon** at the left of its title. The icons of the desktop have a little more room, and
+  the App Store's categories no longer overlap in a small window.
+- **Menus show their keys** at the right of each line, and a check mark before what is turned on.
+- **Settings**: buttons are as wide as their words, and the lines of the Network page no longer touch each other.
 - **Fixed: a program could stop the whole system** by starting a thread on a stack it may not write to, or had just given
   back. Only the program is stopped now.
 - **Charts in Sheets**: columns, bars, lines, areas, pies and points. Click a cell of a table, then the chart button

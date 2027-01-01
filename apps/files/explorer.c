@@ -66,7 +66,7 @@
 #define ROW_H     20
 #define CELL_W    96                 /* Large icons */
 #define CELL_H    86
-#define MAX_ITEMS 320
+#define MAX_ITEMS 2048
 #define THUMB     52
 
 /* light and flat (it was Windows 7 blue gradients) */
@@ -82,12 +82,13 @@
 #define C_TEXT     TCL(0x1E1E1E)
 #define C_DIM      TCL(0x5B6B7F)
 #define C_NAVTEXT  TCL(0x1E1E1E)
-#define C_HOVER    TCL(0xEEF3F9)
-#define C_HOVER_B  TCL(0xEEF3F9)
-#define C_SEL      TCL(0xDDEAFB)
-#define C_SEL_B    TCL(0xC2DAF7)
+#define C_HOVER    gfx_mix(C_WHITE, C_TEXT, 14)
+#define C_HOVER_B  C_HOVER
+#define C_SEL      gfx_mix(C_WHITE, C_ACCENT, 70)
+#define C_SEL_B    gfx_mix(C_WHITE, C_ACCENT, 120)
 #define C_BOX_B    TCL(0xC9CED6)
-#define C_WARN     TCL(0xB5452F)
+#define C_ACCENT   TC(0x3A7BD5)
+#define C_WARN     gfx_mix(0xD9534F, C_TEXT, 70)
 #define C_DET      TCL(0xF6F7F9)
 
 typedef fx_entry_t item_t;            /* (its name, size and dates, read with the folder) */
@@ -112,11 +113,12 @@ static int      g_anchor = -1;          /* Shift+click selects from here */
 /* the mouse: pressed on an item (it may become a drag), or a selection box */
 static int      g_press = -1, g_press_x, g_press_y, g_press_collapse;
 static int      g_band, g_band_x0, g_band_y0, g_band_x1, g_band_y1;
+static int      g_sb_held;              /* the scroll bar's thumb, held there (1: its top) */
 static int      g_drop_row = -1, g_drop_place = -1;   /* where a drag would land (drawn) */
 static int      g_confirm_delete;
 static uint32_t g_last_click_ms;
 static int      g_last_click_row = -1;
-static char     g_status[112];
+static char     g_status[240];
 static int      g_status_warn;
 static uint32_t g_gen;                  /* bumped on every state change */
 
@@ -153,6 +155,7 @@ static int      g_renaming;             /* (defined further down) */
 static void select_name(const char* name);
 static void extract_zip(const char* path, const char* name, int here);
 static void ensure_visible(void);
+static int thumb(int* y, int* h);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -178,23 +181,13 @@ static void gradient(int x, int y, int w, int h, uint32_t top, uint32_t bot) {
     }
 }
 
-/* text clipped to `max` characters, "..." when cut */
-static void draw_clip(int x, int y, const char* s, int max, uint32_t fg, uint32_t bg) {
-    char buf[96];
-    if (max < 1) return;
-    int n = (int)strlen(s);
-    if (max > (int)sizeof(buf) - 1) max = (int)sizeof(buf) - 1;
-    if (n <= max) { gfx_draw_text(x, y, s, fg, bg); return; }
-    if (max <= 3) { memcpy(buf, s, (size_t)max); buf[max] = 0; gfx_draw_text(x, y, buf, fg, bg); return; }
-    memcpy(buf, s, (size_t)(max - 3));
-    memcpy(buf + max - 3, "...", 4);
-    gfx_draw_text(x, y, buf, fg, bg);
-}
+/* text in the width of `max` characters of 8 pixels, ".." when cut */
+static void draw_clip(int x, int y, const char* s, int max, uint32_t fg, uint32_t bg) { gfx_draw_text_clip(x, y, s, max * 8, fg, bg); }
 
 static void human_size(uint32_t n, char* out, int cap) {
-    if (n < 1024) ksnprintf(out, (size_t)cap, "%u bytes", n);
-    else if (n < 1024 * 1024) ksnprintf(out, (size_t)cap, "%u KB", (n + 1023) / 1024);
-    else ksnprintf(out, (size_t)cap, "%u.%u MB", n >> 20, ((n >> 10) & 1023) * 10 / 1024);
+    if (n < 1024) ksnprintf(out, (size_t)cap, "%u %s", n, tr_n((int)n, "byte", "bytes"));
+    else if (n < 1024 * 1024) ksnprintf(out, (size_t)cap, "%u %s", (n + 1023) / 1024, _("KB"));
+    else ksnprintf(out, (size_t)cap, "%u.%u %s", n >> 20, ((n >> 10) & 1023) * 10 / 1024, _("MB"));
 }
 
 static const char* item_name(const item_t* it) { return it->name; }
@@ -208,10 +201,22 @@ static void child_path(const char* name, char* out, int cap) {
 }
 
 static const char* base_name(const char* path) {
-    if (strcmp(path, "/") == 0) return "Local Disk (/)";
+    if (strcmp(path, "/") == 0) return _("Local Disk (/)");
     const char* s = strrchr(path, '/');
     return s && s[1] ? s + 1 : path;
 }
+
+/* "1 file", "12 files": in the language; four may be in use at once */
+static const char* count(int n, const char* one, const char* many) {
+    static char b[4][40];
+    static int k;
+    k = (k + 1) & 3;
+    ksnprintf(b[k], sizeof(b[k]), tr_n(n, one, many), n);
+    return b[k];
+}
+#define ITEMS(n)   count(n, "%d item", "%d items")
+#define FILES(n)   count(n, "%d file", "%d files")
+#define FOLDERS(n) count(n, "%d folder", "%d folders")
 
 static void set_status_c(const char* s, int warn) {
     kstrlcpy(g_status, s, sizeof(g_status));
@@ -244,8 +249,15 @@ static int matches(const char* name, const char* q) {
 }
 
 static void type_of(const item_t* it, char* buf, int cap) {
-    if (it->is_dir) kstrlcpy(buf, "File folder", (size_t)cap);
-    else fileicon_type_name(item_name(it), buf, cap);
+    if (it->is_dir) { kstrlcpy(buf, _("File folder"), (size_t)cap); return; }
+    char t[40];
+    fileicon_type_name(item_name(it), t, sizeof(t));
+    const char* s = _(t);
+    size_t n = strlen(t);
+    if (s == t && n > 5 && !strcmp(t + n - 5, " File")) {     /* "ABC File" */
+        t[n - 5] = 0;
+        ksnprintf(buf, (size_t)cap, _("%s File"), t);
+    } else kstrlcpy(buf, s, (size_t)cap);
 }
 
 static fileicon_t icon_of(const item_t* it) {
@@ -287,6 +299,8 @@ static void clamp_scroll(void) {
     if (g_scroll < 0) g_scroll = 0;
 }
 
+static int order(const void* a, const void* b) { return before((const item_t*)a, (const item_t*)b) ? -1 : before((const item_t*)b, (const item_t*)a) ? 1 : 0; }
+
 #define SCAN_MAX 2048
 static void scan(void) {
     static item_t all[SCAN_MAX];
@@ -308,12 +322,7 @@ static void scan(void) {
             if (item_name(it)[0] == '.' && !g_show_hidden) continue;
             if (matches(item_name(it), g_search)) g_items[g_count++] = *it;
         }
-    for (int i = 1; i < g_count; i++) {             /* insertion sort: a few hundred at most */
-        item_t t = g_items[i];
-        int j = i - 1;
-        while (j >= 0 && before(&t, &g_items[j])) { g_items[j + 1] = g_items[j]; j--; }
-        g_items[j + 1] = t;
-    }
+    qsort(g_items, (size_t)g_count, sizeof(g_items[0]), order);
     if (g_sel >= g_count) g_sel = -1;
     if (g_hover >= g_count) g_hover = -1;
     memset(g_mark, 0, sizeof(g_mark));
@@ -450,7 +459,7 @@ typedef struct { int kind, copy; char a[FS_PATH_LEN], b[FS_PATH_LEN]; } rt_step_
 #define RT_MAX 16
 static rt_step_t g_rt[RT_MAX];
 static int g_rt_n, g_rt_asking;
-static char g_rt_msg[160];                 /* the command's own words (fileop, an install's) */
+static char g_rt_msg[240];                 /* the command's own words (fileop, an install's) */
 /* the asking runs in a thread of its own (the desktop asks; this window
  * keeps drawing): its result, then explorer_poll() finishes */
 static volatile int g_rt_finished;
@@ -488,7 +497,7 @@ static int rt_thread(void* arg) {
 
 static void rt_done(void) {
     int n = g_rt_n, done = 0, total = 0;
-    char msg[112];
+    char msg[240];
     unlink(g_rt_list);
     g_rt_asking = 0;
     g_rt_n = 0;
@@ -498,17 +507,17 @@ static void rt_done(void) {
     if (n == 1 && g_rt[0].kind == RT_INSTALL) {           /* the package manager's own words */
         if (nl) *nl = 0;
         if (g_rt[0].copy) kstrlcpy(msg, g_rt_msg, sizeof(msg));
-        else ksnprintf(msg, sizeof(msg), "Not installed: %s", g_rt_msg);
+        else ksnprintf(msg, sizeof(msg), _("Not installed: %s"), g_rt_msg);
         set_status_c(msg, !g_rt[0].copy);
         return;
     }
     const char* d = strstr(g_rt_msg, "done ");
     if (!d || sscanf(d, "done %d of %d", &done, &total) != 2) {   /* (refused: no "done") */
-        set_status_c("Not allowed: an administrator's permission is needed", 1);
+        set_status_c(_("Not allowed: an administrator's permission is needed"), 1);
         return;
     }
-    if (done == total) ksnprintf(msg, sizeof(msg), "Done as administrator (%d item%s)", n, n == 1 ? "" : "s");
-    else ksnprintf(msg, sizeof(msg), "%d of %d could not be done, even as administrator", total - done, total);
+    if (done == total) ksnprintf(msg, sizeof(msg), _("Done as administrator (%s)"), ITEMS(n));
+    else ksnprintf(msg, sizeof(msg), _("%d of %d could not be done, even as administrator"), total - done, total);
     set_status_c(msg, done < total);
 }
 
@@ -539,7 +548,7 @@ static int rt_ask(const char* what) {
     if (!(g_rt_n == 1 && g_rt[0].kind == RT_INSTALL) &&
         fx_write_list(g_rt_list, sizeof(g_rt_list), "ops", ptrs, g_rt_n) < 0) {
         g_rt_n = 0;
-        set_status_c("Permission denied", 1);
+        set_status_c(_("Permission denied"), 1);
         return 1;
     }
     g_rt_asking = 1;
@@ -547,7 +556,7 @@ static int rt_ask(const char* what) {
     /* (an install was not refused: the system asks an administrator only if
      * the user is not one - no error to show before its answer) */
     if (g_rt_n == 1 && g_rt[0].kind == RT_INSTALL) set_status(_("Installing..."));
-    else set_status_c("Permission denied - asking an administrator...", 1);
+    else set_status_c(_("Permission denied - asking an administrator..."), 1);
     g_rt_thread = __banana->thread_create(rt_thread, NULL);
     if (g_rt_thread <= 0) rt_thread(NULL);              /* (no thread: here, the window waits) */
     return 1;
@@ -557,13 +566,13 @@ static void new_folder(void) {
     char name[FS_NAME_LEN], path[FS_PATH_LEN];
     g_search[0] = 0;
     for (int n = 1; n < 100; n++) {
-        if (n == 1) kstrlcpy(name, "New folder", sizeof(name));
-        else ksnprintf(name, sizeof(name), "New folder (%d)", n);
+        if (n == 1) kstrlcpy(name, _("New folder"), sizeof(name));
+        else ksnprintf(name, sizeof(name), "%s (%d)", _("New folder"), n);
         child_path(name, path, sizeof(path));
         if (fx_exists(path)) continue;
         if (fx_mkdir(path) < 0) {
             if (fx_perm_error()) { rt_add(RT_MKDIR, path, NULL, 0); rt_ask("create a folder here"); return; }
-            set_status_c("Could not create the folder", 1);
+            set_status_c(_("Could not create the folder"), 1);
             return;
         }
         scan();
@@ -584,7 +593,7 @@ static void delete_selected(void) {
     if (forever) { delete_for_good(); return; }
     static char paths[64][FS_PATH_LEN];
     int n = marked_paths(paths, 64), done = 0;
-    char msg[112];
+    char msg[240];
     for (int i = 0; i < n; i++) {
         if (trash_put(paths[i]) == 0) done++;
         else if (fx_perm_error() || fileops_failed_perm()) rt_add(RT_TRASH, paths[i], NULL, 0);
@@ -593,8 +602,8 @@ static void delete_selected(void) {
     g_sel = -1;
     scan();
     if (done < n && rt_ask("delete files that belong to the system")) return;
-    if (done == 1 && n == 1) ksnprintf(msg, sizeof(msg), "\"%s\" is in the Recycle Bin", fileops_base(paths[0]));
-    else ksnprintf(msg, sizeof(msg), "%d item%s moved to the Recycle Bin%s", done, done == 1 ? "" : "s", done < n ? " (some could not be)" : "");
+    if (done == 1 && n == 1) ksnprintf(msg, sizeof(msg), _("\"%s\" is in the Recycle Bin"), fileops_base(paths[0]));
+    else ksnprintf(msg, sizeof(msg), _("Moved to the Recycle Bin: %s%s"), ITEMS(done), done < n ? _(" (some could not be)") : "");
     set_status_c(msg, done < n);
 }
 
@@ -602,10 +611,10 @@ static void delete_for_good(void) {
     if (nmarked() > 1) {
         static char paths[64][FS_PATH_LEN];
         int n = marked_paths(paths, 64);
-        char msg[112];
+        char msg[240];
         if (!g_confirm_delete) {
             g_confirm_delete = 1;
-            ksnprintf(msg, sizeof(msg), "Delete these %d items for good? Press Delete again (Esc: no)", n);
+            ksnprintf(msg, sizeof(msg), _("Delete these %d items for good? Press Delete again (Esc: no)"), n);
             set_status_c(msg, 1);
             return;
         }
@@ -616,17 +625,17 @@ static void delete_for_good(void) {
         g_sel = -1;
         scan();
         if (rt_ask("delete files that belong to the system")) return;
-        ksnprintf(msg, sizeof(msg), "Deleted %d items", n);
+        ksnprintf(msg, sizeof(msg), _("Deleted %d items"), n);
         set_status(msg);
         return;
     }
-    char name[FS_NAME_LEN], path[FS_PATH_LEN], msg[112];
+    char name[FS_NAME_LEN], path[FS_PATH_LEN], msg[240];
     kstrlcpy(name, item_name(&g_items[g_sel]), sizeof(name));
     child_path(name, path, sizeof(path));
     if (!g_confirm_delete) {
         g_confirm_delete = 1;
-        ksnprintf(msg, sizeof(msg), "Delete \"%s\"%s for good? Press Delete again (Esc: no)", name,
-                  g_items[g_sel].is_dir ? " and all it contains" : "");
+        ksnprintf(msg, sizeof(msg), g_items[g_sel].is_dir ? _("Delete \"%s\" and all it contains for good? Press Delete again (Esc: no)")
+                                                       : _("Delete \"%s\" for good? Press Delete again (Esc: no)"), name);
         set_status_c(msg, 1);
         return;
     }
@@ -636,7 +645,7 @@ static void delete_for_good(void) {
     g_sel = -1;
     scan();
     if (rt_ask("delete a file that belongs to the system")) return;
-    ksnprintf(msg, sizeof(msg), "Deleted \"%s\"", name);
+    ksnprintf(msg, sizeof(msg), _("Deleted \"%s\""), name);
     set_status(msg);
 }
 
@@ -657,14 +666,14 @@ static const char* cmd_said(const char* cmd, const char* path, const char* after
 static void install_package(const char* path) {
     set_status(_("Installing..."));
     rt_add(RT_INSTALL, path, NULL, 0);
-    if (!rt_ask("install an app")) set_status_c("Not installed: busy", 1);
+    if (!rt_ask("install an app")) set_status_c(_("Not installed: busy"), 1);
 }
 
 static void play_sound(const char* path) {
-    char msg[112];
+    char msg[240];
     const char* e = cmd_said("play", path, NULL);
-    if (!e[0]) { ksnprintf(msg, sizeof(msg), "Playing %s", strrchr(path, '/') + 1); set_status(msg); }
-    else { ksnprintf(msg, sizeof(msg), "Cannot play it: %s", e); set_status_c(msg, 1); }
+    if (!e[0]) { ksnprintf(msg, sizeof(msg), _("Playing %s"), strrchr(path, '/') + 1); set_status(msg); }
+    else { ksnprintf(msg, sizeof(msg), _("Cannot play it: %s"), e); set_status_c(msg, 1); }
 }
 
 /* videos open in the Media Player, songs in Music (or the Media Player) */
@@ -688,25 +697,25 @@ static const char* media_app(const char* name) {
 static int open_media(const char* path, const char* name) {
     const char* app = media_app(name);
     if (!app) return 0;
-    char err[96], msg[112];
-    if (fx_app_run(app, path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), "Cannot play it: %s", err); set_status_c(msg, 1); }
-    else { ksnprintf(msg, sizeof(msg), "Playing %s", name); set_status(msg); }
+    char err[96], msg[240];
+    if (fx_app_run(app, path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), _("Cannot play it: %s"), err); set_status_c(msg, 1); }
+    else { ksnprintf(msg, sizeof(msg), _("Playing %s"), name); set_status(msg); }
     return 1;
 }
 
 static void set_wallpaper(const char* path, const char* name) {
-    char msg[112];
+    char msg[240];
     set_status(_("Setting the wallpaper..."));
     const char* e = cmd_said("wallpaper", path, "fill");
-    if (!e[0] || strstr(e, "allpaper:") == e + 1) { ksnprintf(msg, sizeof(msg), "Wallpaper: %s", name); set_status(msg); }
-    else { ksnprintf(msg, sizeof(msg), "Not a usable picture: %s", e); set_status_c(msg, 1); }
+    if (!e[0] || strstr(e, "allpaper:") == e + 1) { ksnprintf(msg, sizeof(msg), _("Wallpaper: %s"), name); set_status(msg); }
+    else { ksnprintf(msg, sizeof(msg), _("Not a usable picture: %s"), e); set_status_c(msg, 1); }
 }
 
 /* pictures open in Photos (else the Browser shows them) */
 static void open_picture(const char* path, const char* name) {
     if (fx_app_installed("photos")) {
-        char err[96], msg[112];
-        if (fx_app_run("photos", path, err, sizeof(err)) >= 0) { ksnprintf(msg, sizeof(msg), "Opened %s", name); set_status(msg); return; }
+        char err[96], msg[240];
+        if (fx_app_run("photos", path, err, sizeof(err)) >= 0) { ksnprintf(msg, sizeof(msg), _("Opened %s"), name); set_status(msg); return; }
     }
     fx_cmd_path("browser", path, NULL);
 }
@@ -717,7 +726,7 @@ static const char* const PROGRAM_EXT[] = { "c", "cc", "cpp", "cxx", "cs", "go", 
 static int is_program(const char* name) { return ext_in(name, PROGRAM_EXT); }
 static int has_code(void) { return fx_app_installed("code"); }
 static void open_in_code(const char* path) {
-    char err[96], msg[112];
+    char err[96], msg[240];
     if (fx_app_run("code", path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), "Banana Code: %s", err); set_status_c(msg, 1); }
 }
 
@@ -729,7 +738,7 @@ static const char* office_app(const char* name) {
     return app && fx_app_installed(app) ? app : NULL;
 }
 static void open_office(const char* app, const char* path) {
-    char err[96], msg[112];
+    char err[96], msg[240];
     if (fx_app_run(app, path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), "%s: %s", app, err); set_status_c(msg, 1); }
 }
 
@@ -748,14 +757,14 @@ static void open_item(int i) {
     if (it->is_dir) { go(path); return; }
     if (shortcut_is(item_name(it))) {                /* a shortcut: what it points to (the desktop opens it) */
         if (cmd_said("deskctl open", path, NULL)[0])
-            set_status_c("This shortcut points to something that is not there any more", 1);
+            set_status_c(_("This shortcut points to something that is not there any more"), 1);
         return;
     }
     if (has_ext(item_name(it), ".bpk")) { install_package(path); return; }
     if (zip_is_zip_name(item_name(it))) { extract_zip(path, item_name(it), 0); return; }
     if (open_media(path, item_name(it))) return;
     if (has_ext(item_name(it), ".wav")) { play_sound(path); return; }
-    if (is_video(item_name(it))) { set_status_c("Install the Media Player app to play videos", 1); return; }
+    if (is_video(item_name(it))) { set_status_c(_("Install the Media Player app to play videos"), 1); return; }
     if (has_ext(item_name(it), ".html") || has_ext(item_name(it), ".htm") || has_ext(item_name(it), ".svg")) {
         fx_cmd_path("browser", path, NULL);
         return;
@@ -786,15 +795,15 @@ static void clip_selected(int cut) {
     for (int i = 0; i < n; i++) ptrs[i] = paths[i];
     fileops_clip_set(ptrs, n, cut);
     g_clip[0] = 0;
-    char msg[112];
-    if (n == 1) ksnprintf(msg, sizeof(msg), "%s \"%s\" - paste it in another folder (Ctrl+V)", cut ? "Cut" : "Copied", fileops_base(paths[0]));
-    else ksnprintf(msg, sizeof(msg), "%s %d items - paste them in another folder (Ctrl+V)", cut ? "Cut" : "Copied", n);
+    char msg[240];
+    if (n == 1) ksnprintf(msg, sizeof(msg), cut ? _("Cut \"%s\" - paste it in another folder (Ctrl+V)") : _("Copied \"%s\" - paste it in another folder (Ctrl+V)"), fileops_base(paths[0]));
+    else ksnprintf(msg, sizeof(msg), cut ? _("Cut %d items - paste them in another folder (Ctrl+V)") : _("Copied %d items - paste them in another folder (Ctrl+V)"), n);
     set_status(msg);
 }
 
 static void paste_here(void) {
     if (fileops_clip_count()) {
-        char msg[112];
+        char msg[240];
         set_status(_("Copying..."));
         fileops_on_fail(rt_paste_failed);
         fileops_paste(g_path, msg, sizeof(msg));
@@ -807,7 +816,7 @@ static void paste_here(void) {
     if (!g_clip[0]) return;
     const char* base = strrchr(g_clip, '/');
     base = base ? base + 1 : g_clip;
-    char dst[FS_PATH_LEN], msg[112];
+    char dst[FS_PATH_LEN], msg[240];
     child_path(base, dst, sizeof(dst));
     for (int n = 2; (fx_exists(dst)) && n < 100; n++) {
         char nm[FS_NAME_LEN];
@@ -815,11 +824,11 @@ static void paste_here(void) {
         child_path(nm, dst, sizeof(dst));
     }
     char err[64];
-    set_status(g_clip_cut ? "Moving..." : "Copying...");
+    set_status(g_clip_cut ? _("Moving...") : _("Copying..."));
     int ok = fileops_transfer(g_clip, g_path, !g_clip_cut, dst, sizeof(dst), err, sizeof(err)) == 0;
-    if (ok) ksnprintf(msg, sizeof(msg), "%s \"%s\"", g_clip_cut ? "Moved" : "Pasted", base);
+    if (ok) ksnprintf(msg, sizeof(msg), g_clip_cut ? _("Moved \"%s\"") : _("Pasted \"%s\""), base);
     else {
-        ksnprintf(msg, sizeof(msg), "Could not %s \"%s\": %s", g_clip_cut ? "move" : "copy", base, err);
+        ksnprintf(msg, sizeof(msg), g_clip_cut ? _("Could not move \"%s\": %s") : _("Could not copy \"%s\": %s"), base, _(err));
         if (fileops_failed_perm()) rt_paste_failed(g_clip, g_path, !g_clip_cut, fileops_failed_stage(), 1);
     }
     if (ok && g_clip_cut) g_clip[0] = 0;
@@ -833,13 +842,13 @@ static void new_text_file(void) {
     char name[FS_NAME_LEN], path[FS_PATH_LEN];
     g_search[0] = 0;
     for (int n = 1; n < 100; n++) {
-        if (n == 1) kstrlcpy(name, "New Text Document.txt", sizeof(name));
-        else ksnprintf(name, sizeof(name), "New Text Document (%d).txt", n);
+        if (n == 1) ksnprintf(name, sizeof(name), "%s.txt", _("New Text Document"));
+        else ksnprintf(name, sizeof(name), "%s (%d).txt", _("New Text Document"), n);
         child_path(name, path, sizeof(path));
         if (fx_exists(path)) continue;
         if (fx_write_empty(path) < 0) {
             if (fx_perm_error()) { rt_add(RT_MKFILE, path, NULL, 0); rt_ask("create a file here"); return; }
-            set_status_c("Could not create the file", 1);
+            set_status_c(_("Could not create the file"), 1);
             return;
         }
         scan();
@@ -861,15 +870,15 @@ static void finish_rename(void) {
     int i = g_renaming;
     g_renaming = -1;
     if (i < 0 || i >= g_count || !g_rename[0] || strchr(g_rename, '/')) { set_status(_("Not renamed")); return; }
-    char from[FS_PATH_LEN], to[FS_PATH_LEN], msg[112];
+    char from[FS_PATH_LEN], to[FS_PATH_LEN], msg[240];
     child_path(item_name(&g_items[i]), from, sizeof(from));
     child_path(g_rename, to, sizeof(to));
     if (strcmp(from, to) == 0) { set_status(""); return; }
-    if (fx_exists(to)) { set_status_c("That name is taken", 1); return; }
+    if (fx_exists(to)) { set_status_c(_("That name is taken"), 1); return; }
     int bad = fx_rename(from, to) < 0;
     if (bad && fx_perm_error()) { rt_add(RT_RENAME, from, to, 0); rt_ask("rename a file that belongs to the system"); return; }
-    if (bad) ksnprintf(msg, sizeof(msg), "Could not rename it%s", fx_io_error() ? " (volume error)" : "");
-    else ksnprintf(msg, sizeof(msg), "Renamed to \"%s\"", g_rename);
+    if (bad) kstrlcpy(msg, fx_io_error() ? _("Could not rename it (volume error)") : _("Could not rename it"), sizeof(msg));
+    else ksnprintf(msg, sizeof(msg), _("Renamed to \"%s\""), g_rename);
     scan();
     select_name(g_rename);
     set_status_c(msg, bad);
@@ -887,26 +896,26 @@ static void eject_here(void) {
     int mnt = fx_path_mount(g_path);
     fx_vol_t v;
     if (!mnt || !vol_of(mnt, &v)) return;
-    char msg[112];
+    char msg[240];
     go(HOME);
     const char* e = cmd_said("umount", v.point, NULL);
-    if (e[0] && fx_path_mount(v.point) == mnt) { ksnprintf(msg, sizeof(msg), "Not ejected: %s", e); set_status_c(msg, 1); return; }
-    ksnprintf(msg, sizeof(msg), "%s ejected - the drive can be removed", v.point);
+    if (e[0] && fx_path_mount(v.point) == mnt) { ksnprintf(msg, sizeof(msg), _("Not ejected: %s"), e); set_status_c(msg, 1); return; }
+    ksnprintf(msg, sizeof(msg), _("%s ejected - the drive can be removed"), v.point);
     set_status(msg);
 }
 
 /* a drive's size: "62 MB", "1.5 GB", "931 GB" */
 static void drive_size(uint64_t b, char* out, int cap) {
-    static const char* const U[] = { "bytes", "KB", "MB", "GB", "TB" };
+    static const char* const U[] = { "B", "KB", "MB", "GB", "TB" };
     int u = 0;
     uint64_t frac = 0;
     while (b >= 1024 && u < 4) { frac = (b % 1024) * 10 / 1024; b /= 1024; u++; }
-    if (u && b < 10) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)b, (uint32_t)frac, U[u]);
-    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)b, U[u]);
+    if (u && b < 10) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)b, (uint32_t)frac, _(U[u]));
+    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)b, _(U[u]));
 }
 
 static void properties(void) {
-    char msg[112], size[24], type[40];
+    char msg[240], size[24], type[64];
     if (g_sel < 0) {
         int nd = 0, nf = 0;
         uint32_t bytes = 0;
@@ -919,9 +928,9 @@ static void properties(void) {
             char tot[24], fr[24];
             drive_size((uint64_t)v.total_kb << 10, tot, sizeof(tot));
             drive_size((uint64_t)v.free_kb << 10, fr, sizeof(fr));
-            ksnprintf(msg, sizeof(msg), "%s: %s, %s free of %s", v.label, v.fs, fr, tot);
+            ksnprintf(msg, sizeof(msg), _("%s: %s, %s free of %s"), v.label, v.fs, fr, tot);
         } else {
-            ksnprintf(msg, sizeof(msg), "%s: %d folders, %d files, %s", g_path, nd, nf, size);
+            ksnprintf(msg, sizeof(msg), "%s: %s, %s, %s", g_path, FOLDERS(nd), FILES(nf), size);
         }
     } else {
         const item_t* it = &g_items[g_sel];
@@ -931,13 +940,16 @@ static void properties(void) {
         if (it->is_dir) {
             int n = fx_count(path);
             if (n < 0) n = 0;
-            ksnprintf(msg, sizeof(msg), "%s: %s, %d item%s", item_name(it), type, n, n == 1 ? "" : "s");
+            ksnprintf(msg, sizeof(msg), "%s: %s, %s", item_name(it), type, ITEMS(n));
         } else {
             int mnt = fx_path_mount(path);
             fx_vol_t v;
             int on = mnt && vol_of(mnt, &v);
             human_size(it->size, size, sizeof(size));
-            ksnprintf(msg, sizeof(msg), "%s: %s, %s (%u bytes)%s%s", it->name, type, size, it->size, on ? ", on " : "", on ? v.point : "");
+            char b[32] = "", at[FS_PATH_LEN + 16] = "";
+            if (it->size >= 1024) ksnprintf(b, sizeof(b), " (%u %s)", it->size, _("bytes"));
+            if (on) ksnprintf(at, sizeof(at), _(", on %s"), v.point);
+            ksnprintf(msg, sizeof(msg), "%s: %s, %s%s%s", it->name, type, size, b, at);
         }
     }
     set_status(msg);
@@ -987,14 +999,14 @@ static void unzip_said(void* ctx, const char* s) {
     if (!strncmp(w, "inflating: ", 11) || !strncmp(w, "extracting: ", 12) || !strncmp(w, "linking: ", 9)) u->files++;
     else if (!strncmp(w, "creating: ", 10)) u->dirs++;
     else if (!strncmp(w, "skipping: ", 10)) u->bad++;
-    if (strstr(s, "End-of-central-directory") || strstr(s, "zipfile directory")) kstrlcpy(u->why, "not a ZIP file", sizeof(u->why));
-    else if (strstr(s, "unable to get password") || strstr(s, "incorrect password")) kstrlcpy(u->why, "it has a password", sizeof(u->why));
+    if (strstr(s, "End-of-central-directory") || strstr(s, "zipfile directory")) kstrlcpy(u->why, _("not a ZIP file"), sizeof(u->why));
+    else if (strstr(s, "unable to get password") || strstr(s, "incorrect password")) kstrlcpy(u->why, _("it has a password"), sizeof(u->why));
     else if (!u->why[0] && (strstr(s, "error:") || strstr(s, "cannot create") || strstr(s, "write error"))) kstrlcpy(u->why, w, sizeof(u->why));
 }
 static void unzip_name(void* ctx, const char* s) { if (*s && s[strlen(s) - 1] != '/') ++*(int*)ctx; }
 
 static void extract_zip(const char* path, const char* name, int here) {
-    char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[160];
+    char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[240];
     if (here) kstrlcpy(dest, g_path, sizeof(dest));
     else { stem_of(name, 0, stem, sizeof(stem)); free_name(stem, "", dest, sizeof(dest)); }
     set_status(_("Extracting..."));
@@ -1009,7 +1021,7 @@ static void extract_zip(const char* path, const char* name, int here) {
     if (st < 0 || (st > 1 && !u.files && !u.dirs)) {
         if (!here && fx_is_dir(dest) && fx_count(dest) == 0) fileops_delete(dest);
         scan();
-        ksnprintf(msg, sizeof(msg), "Could not extract \"%s\": %s", name, u.why[0] ? u.why : st < 0 ? "unzip did not start" : "unzip failed");
+        ksnprintf(msg, sizeof(msg), _("Could not extract \"%s\": %s"), name, u.why[0] ? u.why : st < 0 ? _("unzip did not start") : _("unzip failed"));
         set_status_c(msg, 1);
         return;
     }
@@ -1017,15 +1029,14 @@ static void extract_zip(const char* path, const char* name, int here) {
     else go(dest);
     int n = u.files, left = held > n ? held - n : 0;
     if (left)
-        ksnprintf(msg, sizeof(msg), "Extracted %d file%s, not %d other%s: %s", n, n == 1 ? "" : "s", left, left == 1 ? "" : "s",
-                  u.why[0] ? u.why : "already there");
+        ksnprintf(msg, sizeof(msg), _("Extracted: %s. Not extracted: %s (%s)"), FILES(n), FILES(left), u.why[0] ? u.why : _("already there"));
     else
-        ksnprintf(msg, sizeof(msg), "Extracted %d file%s and %d folder%s from \"%s\"", n, n == 1 ? "" : "s", u.dirs, u.dirs == 1 ? "" : "s", name);
+        ksnprintf(msg, sizeof(msg), _("Extracted from \"%s\": %s, %s"), name, FILES(n), FOLDERS(u.dirs));
     set_status_c(msg, st > 1);
 }
 #else
 static void extract_zip(const char* path, const char* name, int here) {
-    char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[160], qz[FS_PATH_LEN + 4], qd[FS_PATH_LEN + 4];
+    char dest[FS_PATH_LEN], stem[FS_NAME_LEN], msg[240], qz[FS_PATH_LEN + 4], qd[FS_PATH_LEN + 4];
     static char out[4096];
     if (here) kstrlcpy(dest, g_path, sizeof(dest));
     else { stem_of(name, 0, stem, sizeof(stem)); free_name(stem, "", dest, sizeof(dest)); }
@@ -1041,7 +1052,7 @@ static void extract_zip(const char* path, const char* name, int here) {
         scan();
         char e[100] = "";
         if (sum) { kstrlcpy(e, sum + 7, sizeof(e)); e[strcspn(e, "\n")] = 0; }
-        ksnprintf(msg, sizeof(msg), "Could not extract \"%s\": %s", name, e[0] ? e : "not a ZIP file");
+        ksnprintf(msg, sizeof(msg), _("Could not extract \"%s\": %s"), name, e[0] ? e : _("not a ZIP file"));
         set_status_c(msg, 1);
         return;
     }
@@ -1051,9 +1062,9 @@ static void extract_zip(const char* path, const char* name, int here) {
     else go(dest);
     int n = files;
     if (failed || skipped)
-        ksnprintf(msg, sizeof(msg), "Extracted %d file%s - %d skipped, %d failed", n, n == 1 ? "" : "s", skipped, failed);
+        ksnprintf(msg, sizeof(msg), _("Extracted: %s. Not extracted: %s (%s)"), FILES(n), FILES(skipped + failed), failed ? _("unzip failed") : _("already there"));
     else
-        ksnprintf(msg, sizeof(msg), "Extracted %d file%s and %d folder%s from \"%s\"", n, n == 1 ? "" : "s", dirs, dirs == 1 ? "" : "s", name);
+        ksnprintf(msg, sizeof(msg), _("Extracted from \"%s\": %s, %s"), name, FILES(n), FOLDERS(dirs));
     set_status_c(msg, failed != 0);
 }
 #endif
@@ -1073,7 +1084,7 @@ static void compress_selected(void) {
     char* argv[70];
     int n = marked_paths(names, 64);
     if (!n || g_sel < 0) return;
-    char stem[FS_NAME_LEN], zp[FS_PATH_LEN], msg[160], why[100] = "";
+    char stem[FS_NAME_LEN], zp[FS_PATH_LEN], msg[240], why[100] = "";
     stem_of(item_name(&g_items[g_sel]), g_items[g_sel].is_dir, stem, sizeof(stem));
     free_name(stem, ".zip", zp, sizeof(zp));
     int k = 0;
@@ -1092,7 +1103,7 @@ static void compress_selected(void) {
     char* const list[] = { "unzip", "-Z", "-t", zp, NULL };
     if (st == 0 || st == 18) kport_run(list, NULL, zip_totals, tot);      /* (18: a file could not be read, the others are in) */
     if (!tot[0]) {
-        ksnprintf(msg, sizeof(msg), "Could not make the ZIP file: %s", why[0] ? why : "the zip command failed");
+        ksnprintf(msg, sizeof(msg), _("Could not make the ZIP file: %s"), why[0] ? why : _("the zip command failed"));
         set_status_c(msg, 1);
         return;
     }
@@ -1101,7 +1112,7 @@ static void compress_selected(void) {
     char a[24], b[24];
     human_size(tot[1], a, sizeof(a));
     human_size(tot[2], b, sizeof(b));
-    ksnprintf(msg, sizeof(msg), "Made \"%s\": %llu item%s, %s -> %s%s", zn, tot[0], tot[0] == 1 ? "" : "s", a, b, st ? " - some could not be read" : "");
+    ksnprintf(msg, sizeof(msg), _("Made \"%s\": %s, %s -> %s%s"), zn, ITEMS((int)tot[0]), a, b, st ? _(" - some could not be read") : "");
     set_status_c(msg, st != 0);
 }
 #else
@@ -1109,7 +1120,7 @@ static void compress_selected(void) {
     static char paths[64][FS_PATH_LEN];
     int n = marked_paths(paths, 64);
     if (!n || g_sel < 0) return;
-    char stem[FS_NAME_LEN], zp[FS_PATH_LEN], msg[160];
+    char stem[FS_NAME_LEN], zp[FS_PATH_LEN], msg[240];
     stem_of(item_name(&g_items[g_sel]), g_items[g_sel].is_dir, stem, sizeof(stem));
     free_name(stem, ".zip", zp, sizeof(zp));
     /* zip ARCHIVE FILE...: up to 30 at once, on a line the shell takes (1 KiB) */
@@ -1121,7 +1132,7 @@ static void compress_selected(void) {
     for (int i = 0; i < n; i++) {
         quote(paths[i], q, sizeof(q));
         if (i >= 30 || o + 1 + (int)strlen(q) >= (int)sizeof(line) - 1) {
-            set_status_c("Too many items for one ZIP file - select fewer", 1);
+            set_status_c(_("Too many items for one ZIP file - select fewer"), 1);
             return;
         }
         o += ksnprintf(line + o, sizeof(line) - (size_t)o, " %s", q);
@@ -1137,7 +1148,7 @@ static void compress_selected(void) {
     if (!dash || sscanf(dash, " - %u file%*[^,], %u folder%*[^,], %u -> %u", &files, &dirs, &bytes, &zbytes) != 4) {
         char e[100] = "";
         if (sum) { kstrlcpy(e, sum + 5, sizeof(e)); e[strcspn(e, "\n")] = 0; }
-        ksnprintf(msg, sizeof(msg), "Could not make the ZIP file: %s", e[0] ? e : "the zip command failed");
+        ksnprintf(msg, sizeof(msg), _("Could not make the ZIP file: %s"), e[0] ? e : _("the zip command failed"));
         set_status_c(msg, 1);
         return;
     }
@@ -1146,7 +1157,7 @@ static void compress_selected(void) {
     char a[24], b[24];
     human_size(bytes, a, sizeof(a));
     human_size(zbytes, b, sizeof(b));
-    ksnprintf(msg, sizeof(msg), "Made \"%s\": %u file%s, %s -> %s", zn, files, files == 1 ? "" : "s", a, b);
+    ksnprintf(msg, sizeof(msg), _("Made \"%s\": %s, %s -> %s%s"), zn, FILES((int)files), a, b, "");
     set_status(msg);
 }
 #endif
@@ -1196,14 +1207,14 @@ static void menu_cb(int id, void* arg) {
             quote(path, qp, sizeof(qp));
             kport_cmd_out(out, sizeof(out), "deskctl shortcut %s %s", qn, qp);
             if (!out[0]) set_status(_("A shortcut is on the desktop"));
-            else set_status_c("No shortcut made", 1);
+            else set_status_c(_("No shortcut made"), 1);
         }
         break;
     case M_CLOSE: explorer_close(); break;
     case M_VIEW_DETAILS: g_view_icons = 0; g_scroll = 0; break;
     case M_VIEW_ICONS: g_view_icons = 1; g_scroll = 0; break;
     case M_SELECT_NONE: g_sel = -1; memset(g_mark, 0, sizeof(g_mark)); break;
-    case M_HIDDEN: g_show_hidden = !g_show_hidden; scan(); set_status(g_show_hidden ? "Hidden items are shown" : "Hidden items are hidden"); break;
+    case M_HIDDEN: g_show_hidden = !g_show_hidden; scan(); set_status(g_show_hidden ? _("Hidden items are shown") : _("Hidden items are hidden")); break;
     case M_SELECT_ALL: for (int i = 0; i < g_count; i++) g_mark[i] = 1; if (g_sel < 0 && g_count) g_sel = 0; break;
     case M_DELETE_FOREVER: g_confirm_delete = 1; delete_for_good(); break;
     case M_RESTORE: {
@@ -1212,19 +1223,19 @@ static void menu_cb(int id, void* arg) {
         for (int i = 0; i < n; i++) if (trash_restore(paths[i]) == 0) done++;
         g_sel = -1;
         scan();
-        char msg[112];
-        ksnprintf(msg, sizeof(msg), "Restored %d item%s to where %s came from", done, done == 1 ? "" : "s", done == 1 ? "it" : "they");
+        char msg[240];
+        ksnprintf(msg, sizeof(msg), _("Restored where it was: %s"), ITEMS(done));
         set_status(msg);
         break;
     }
     case M_EMPTY_TRASH: {
-        if (!g_confirm_delete) { g_confirm_delete = 2; set_status_c("Empty the Recycle Bin for good? Choose it again to confirm", 1); break; }
+        if (!g_confirm_delete) { g_confirm_delete = 2; set_status_c(_("Empty the Recycle Bin for good? Choose it again to confirm"), 1); break; }
         g_confirm_delete = 0;
         int n = trash_empty();
         g_sel = -1;
         scan();
-        char msg[112];
-        ksnprintf(msg, sizeof(msg), "Emptied the Recycle Bin (%d item%s)", n, n == 1 ? "" : "s");
+        char msg[240];
+        ksnprintf(msg, sizeof(msg), _("Emptied the Recycle Bin (%s)"), ITEMS(n));
         set_status(msg);
         break;
     }
@@ -1239,14 +1250,14 @@ static void item_menu(int mx, int my, int row) {
     if (trash_view) {
         if (row >= 0) {
             if (!is_marked(row)) mark_only(row); else g_sel = row;
-            items[n++] = (ctx_item_t){ "Restore", M_RESTORE, 0 };
+            items[n++] = (ctx_item_t){ _("Restore"), M_RESTORE, 0 };
             items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-            items[n++] = (ctx_item_t){ "Delete for good", M_DELETE_FOREVER, 0 };
-            items[n++] = (ctx_item_t){ "Properties", M_PROPS, 0 };
+            items[n++] = (ctx_item_t){ _("Delete for good"), M_DELETE_FOREVER, 0 };
+            items[n++] = (ctx_item_t){ _("Properties"), M_PROPS, 0 };
         } else {
-            items[n++] = (ctx_item_t){ "Empty Recycle Bin", M_EMPTY_TRASH, g_count == 0 };
-            items[n++] = (ctx_item_t){ "Select all", M_SELECT_ALL, g_count == 0 };
-            items[n++] = (ctx_item_t){ "Refresh", M_REFRESH, 0 };
+            items[n++] = (ctx_item_t){ _("Empty Recycle Bin"), M_EMPTY_TRASH, g_count == 0 };
+            items[n++] = (ctx_item_t){ "Select all\tCtrl+A", M_SELECT_ALL, g_count == 0 };
+            items[n++] = (ctx_item_t){ "Refresh\tF5", M_REFRESH, 0 };
         }
         g_gen++;
         ctxmenu_open(mx, my, items, n, menu_cb, NULL);
@@ -1255,14 +1266,14 @@ static void item_menu(int mx, int my, int row) {
     if (row >= 0 && nmarked() > 1 && is_marked(row)) {     /* several: what applies to them all */
         g_sel = row;
         char t[40];
-        ksnprintf(t, sizeof(t), "%d items selected", nmarked());
+        ksnprintf(t, sizeof(t), _("%d items selected"), nmarked());
         items[n++] = (ctx_item_t){ t, 0, 1 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Cut", M_CUT, 0 };
-        items[n++] = (ctx_item_t){ "Copy", M_COPY, 0 };
-        items[n++] = (ctx_item_t){ "Compress to ZIP file", M_ZIP, 0 };
+        items[n++] = (ctx_item_t){ "Cut\tCtrl+X", M_CUT, 0 };
+        items[n++] = (ctx_item_t){ "Copy\tCtrl+C", M_COPY, 0 };
+        items[n++] = (ctx_item_t){ _("Compress to ZIP file"), M_ZIP, 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Delete", M_DELETE, 0 };
+        items[n++] = (ctx_item_t){ "Delete\tDel", M_DELETE, 0 };
         g_gen++;
         ctxmenu_open(mx, my, items, n, menu_cb, NULL);
         return;
@@ -1272,48 +1283,48 @@ static void item_menu(int mx, int my, int row) {
         g_confirm_delete = 0;
         const item_t* it = &g_items[row];
         const char* name = item_name(it);
-        items[n++] = (ctx_item_t){ "Open", M_OPEN, 0 };
+        items[n++] = (ctx_item_t){ _("Open"), M_OPEN, 0 };
         if (!it->is_dir) {
-            if (has_ext(name, ".bpk")) items[n++] = (ctx_item_t){ "Install app", M_INSTALL, 0 };
+            if (has_ext(name, ".bpk")) items[n++] = (ctx_item_t){ _("Install app"), M_INSTALL, 0 };
             if (zip_is_zip_name(name)) {
-                items[n++] = (ctx_item_t){ "Extract to a folder", M_EXTRACT, 0 };
-                items[n++] = (ctx_item_t){ "Extract here", M_EXTRACT_HERE, 0 };
+                items[n++] = (ctx_item_t){ _("Extract to a folder"), M_EXTRACT, 0 };
+                items[n++] = (ctx_item_t){ _("Extract here"), M_EXTRACT_HERE, 0 };
             }
-            if (has_ext(name, ".wav") || media_app(name)) items[n++] = (ctx_item_t){ "Play", M_PLAY, 0 };
-            if (is_image_file(it)) items[n++] = (ctx_item_t){ "Set as desktop background", M_WALLPAPER, 0 };
-            if (is_font_name(name)) items[n++] = (ctx_item_t){ "Install font", M_FONT, 0 };
+            if (has_ext(name, ".wav") || media_app(name)) items[n++] = (ctx_item_t){ _("Play"), M_PLAY, 0 };
+            if (is_image_file(it)) items[n++] = (ctx_item_t){ _("Set as desktop background"), M_WALLPAPER, 0 };
+            if (is_font_name(name)) items[n++] = (ctx_item_t){ _("Install font"), M_FONT, 0 };
             if (has_ext(name, ".html") || has_ext(name, ".htm") || has_ext(name, ".svg") || is_image_file(it))
-                items[n++] = (ctx_item_t){ "Open in Browser", M_BROWSER, 0 };
-            items[n++] = (ctx_item_t){ "Edit in Notepad", M_EDIT, 0 };
-            if (has_code()) items[n++] = (ctx_item_t){ "Open in Banana Code", M_CODE, 0 };
+                items[n++] = (ctx_item_t){ _("Open in Browser"), M_BROWSER, 0 };
+            items[n++] = (ctx_item_t){ _("Edit in Notepad"), M_EDIT, 0 };
+            if (has_code()) items[n++] = (ctx_item_t){ _("Open in Banana Code"), M_CODE, 0 };
         } else {
-            items[n++] = (ctx_item_t){ "Open in a terminal", M_TERMINAL, 0 };
-            if (has_code()) items[n++] = (ctx_item_t){ "Open in Banana Code", M_CODE, 0 };
+            items[n++] = (ctx_item_t){ _("Open in a terminal"), M_TERMINAL, 0 };
+            if (has_code()) items[n++] = (ctx_item_t){ _("Open in Banana Code"), M_CODE, 0 };
         }
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Cut", M_CUT, 0 };
-        items[n++] = (ctx_item_t){ "Copy", M_COPY, 0 };
-        if (!(!it->is_dir && zip_is_zip_name(name))) items[n++] = (ctx_item_t){ "Compress to ZIP file", M_ZIP, 0 };
+        items[n++] = (ctx_item_t){ "Cut\tCtrl+X", M_CUT, 0 };
+        items[n++] = (ctx_item_t){ "Copy\tCtrl+C", M_COPY, 0 };
+        if (!(!it->is_dir && zip_is_zip_name(name))) items[n++] = (ctx_item_t){ _("Compress to ZIP file"), M_ZIP, 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Delete", M_DELETE, 0 };
-        items[n++] = (ctx_item_t){ "Rename", M_RENAME, 0 };
-        items[n++] = (ctx_item_t){ "Create shortcut on desktop", M_SHORTCUT, 0 };
+        items[n++] = (ctx_item_t){ "Delete\tDel", M_DELETE, 0 };
+        items[n++] = (ctx_item_t){ "Rename\tF2", M_RENAME, 0 };
+        items[n++] = (ctx_item_t){ _("Create shortcut on desktop"), M_SHORTCUT, 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Properties", M_PROPS, 0 };
+        items[n++] = (ctx_item_t){ _("Properties"), M_PROPS, 0 };
     } else {
         g_sel = -1;
-        items[n++] = (ctx_item_t){ g_view_icons ? "View: Details" : "View: Large icons", g_view_icons ? M_VIEW_DETAILS : M_VIEW_ICONS, 0 };
-        items[n++] = (ctx_item_t){ "Refresh", M_REFRESH, 0 };
+        items[n++] = (ctx_item_t){ _(g_view_icons ? "View: Details" : "View: Large icons"), g_view_icons ? M_VIEW_DETAILS : M_VIEW_ICONS, 0 };
+        items[n++] = (ctx_item_t){ "Refresh\tF5", M_REFRESH, 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "Paste", M_PASTE, g_clip[0] == 0 && fileops_clip_count() == 0 };
-        items[n++] = (ctx_item_t){ "Select all", M_SELECT_ALL, g_count == 0 };
+        items[n++] = (ctx_item_t){ "Paste\tCtrl+V", M_PASTE, g_clip[0] == 0 && fileops_clip_count() == 0 };
+        items[n++] = (ctx_item_t){ "Select all\tCtrl+A", M_SELECT_ALL, g_count == 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        items[n++] = (ctx_item_t){ "New folder", M_NEWFOLDER, 0 };
-        items[n++] = (ctx_item_t){ "New text document", M_NEWFILE, 0 };
-        items[n++] = (ctx_item_t){ "Open a terminal here", M_TERMINAL, 0 };
+        items[n++] = (ctx_item_t){ _("New folder"), M_NEWFOLDER, 0 };
+        items[n++] = (ctx_item_t){ _("New text document"), M_NEWFILE, 0 };
+        items[n++] = (ctx_item_t){ _("Open a terminal here"), M_TERMINAL, 0 };
         items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-        if (fx_path_mount(g_path)) items[n++] = (ctx_item_t){ "Eject this drive", M_EJECT, 0 };
-        items[n++] = (ctx_item_t){ "Properties", M_PROPS, 0 };
+        if (fx_path_mount(g_path)) items[n++] = (ctx_item_t){ _("Eject this drive"), M_EJECT, 0 };
+        items[n++] = (ctx_item_t){ _("Properties"), M_PROPS, 0 };
     }
     g_gen++;
     ctxmenu_open(mx, my, items, n, menu_cb, NULL);
@@ -1322,21 +1333,23 @@ static void item_menu(int mx, int my, int row) {
 static void organize_menu(int mx, int my) {
     ctx_item_t items[CTX_MAX_ITEMS];
     int n = 0, none = g_sel < 0;
-    items[n++] = (ctx_item_t){ "Cut", M_CUT, none };
-    items[n++] = (ctx_item_t){ "Copy", M_COPY, none };
-    items[n++] = (ctx_item_t){ "Paste", M_PASTE, g_clip[0] == 0 };
+    items[n++] = (ctx_item_t){ "Cut\tCtrl+X", M_CUT, none };
+    items[n++] = (ctx_item_t){ "Copy\tCtrl+C", M_COPY, none };
+    items[n++] = (ctx_item_t){ "Paste\tCtrl+V", M_PASTE, g_clip[0] == 0 };
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-    items[n++] = (ctx_item_t){ "Select none", M_SELECT_NONE, none };
+    items[n++] = (ctx_item_t){ "Select all\tCtrl+A", M_SELECT_ALL, g_count == 0 };
+    items[n++] = (ctx_item_t){ _("Select none"), M_SELECT_NONE, none };
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-    items[n++] = (ctx_item_t){ "Delete", M_DELETE, none };
-    items[n++] = (ctx_item_t){ "Rename", M_RENAME, none };
-    items[n++] = (ctx_item_t){ "New text document", M_NEWFILE, 0 };
+    items[n++] = (ctx_item_t){ "Delete\tDel", M_DELETE, none };
+    items[n++] = (ctx_item_t){ "Rename\tF2", M_RENAME, none };
+    items[n++] = (ctx_item_t){ _("New text document"), M_NEWFILE, 0 };
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-    items[n++] = (ctx_item_t){ "Properties", M_PROPS, 0 };
-    items[n++] = (ctx_item_t){ "Refresh", M_REFRESH, 0 };
+    items[n++] = (ctx_item_t){ _("Properties"), M_PROPS, 0 };
+    items[n++] = (ctx_item_t){ "Refresh\tF5", M_REFRESH, 0 };
     items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
-    items[n++] = (ctx_item_t){ "Close", M_CLOSE, 0 };
-    items[n++] = (ctx_item_t){ g_show_hidden ? "Hide hidden items" : "Show hidden items", M_HIDDEN, 0 };
+    items[n++] = (ctx_item_t){ "Hidden items", M_HIDDEN, g_show_hidden ? CTX_CHECK : 0 };
+    items[n++] = (ctx_item_t){ CTX_SEP, 0, 0 };
+    items[n++] = (ctx_item_t){ _("Close"), M_CLOSE, 0 };
     ctxmenu_open(mx, my, items, n, menu_cb, NULL);
 }
 
@@ -1360,10 +1373,11 @@ static int per_row(void) {
  * content's left); the date goes first when the window is narrow (-1) */
 static void columns(int* date_x, int* type_x, int* size_x) {
     int w = content_w() - SB_W;
+    int dw = gfx_text_width("28/08/2028 08:58"), hw = gfx_text_width(_("Date modified")) + 18;
     *size_x = w - 86;
     *type_x = *size_x - 150;
     if (*type_x < 160) *type_x = 160;
-    *date_x = *type_x - 144;
+    *date_x = *type_x - (dw > hw ? dw : hw) - 18;
     if (*date_x < 170) *date_x = -1;
 }
 
@@ -1422,6 +1436,7 @@ static void build_places(void) {
     int n = 0, nd = 0;
     for (int i = 0; i < NBASE; i++) {
         g_places[n++] = BASE_PLACES[i];
+        g_places[n - 1].label = _(BASE_PLACES[i].label);
         if (BASE_PLACES[i].path && BASE_PLACES[i].path[0] == '~') {
             ksnprintf(g_place_path[i], FS_PATH_LEN, "%s%s", fs_home_path(), BASE_PLACES[i].path + 1);
             g_places[n - 1].path = g_place_path[i];
@@ -1494,28 +1509,38 @@ static void open_place(int i) {
 }
 
 /* the toolbar's controls (relative x, y, w, h) */
-enum { T_BACK = 0, T_FWD, T_ADDR, T_SEARCH, T_ORGANIZE, T_NEWFOLDER, T_TERMINAL, T_UP, T_DETAILS, T_ICONS, T_COUNT };
+enum { T_BACK = 0, T_FWD, T_UP, T_ADDR, T_SEARCH, T_ORGANIZE, T_NEWFOLDER, T_TERMINAL, T_DETAILS, T_ICONS, T_COUNT,
+       T_CRUMB = 32 /* (under the pointer: a part of the path) */ };
 static void tool_rect(int t, int* x, int* y, int* w, int* h) {
     int sw = WIN_W < 640 ? 150 : 190;
+    *y = NAVBAR_Y + 4;
+    *h = 22;
     switch (t) {
-    case T_BACK:      *x = 8;  *y = NAVBAR_Y + 4; *w = 24; *h = 22; break;
-    case T_FWD:       *x = 34; *y = NAVBAR_Y + 4; *w = 24; *h = 22; break;
-    case T_ADDR:      *x = 64; *y = NAVBAR_Y + 4; *w = WIN_W - 64 - sw - 14; *h = 22; break;
-    case T_SEARCH:    *x = WIN_W - sw - 8; *y = NAVBAR_Y + 4; *w = sw; *h = 22; break;
-    case T_ORGANIZE:  *x = 8;   *y = CMD_Y + 2; *w = 84; *h = 22; break;
-    case T_NEWFOLDER: *x = 96;  *y = CMD_Y + 2; *w = 88; *h = 22; break;
-    case T_TERMINAL:  *x = 188; *y = CMD_Y + 2; *w = 136; *h = 22; break;
-    case T_UP:        *x = 328; *y = CMD_Y + 2; *w = 32; *h = 22; break;
-    case T_DETAILS:   *x = WIN_W - 132; *y = CMD_Y + 2; *w = 64; *h = 22; break;
-    case T_ICONS:     *x = WIN_W - 66;  *y = CMD_Y + 2; *w = 58; *h = 22; break;
+    case T_BACK:      *x = 8;  *w = 24; break;
+    case T_FWD:       *x = 34; *w = 24; break;
+    case T_UP:        *x = 60; *w = 24; break;
+    case T_ADDR:      *x = 90; *w = WIN_W - 90 - sw - 14; break;
+    case T_SEARCH:    *x = WIN_W - sw - 8; *w = sw; break;
+    default: {                                            /* the commands: as wide as their words */
+        int o = gfx_text_width(_("Organize")) + 32, n = gfx_text_width(_("New folder")) + 20, d = gfx_text_width(_("Details")) + 20, i = gfx_text_width(_("Icons")) + 20;
+        *y = CMD_Y + 2;
+        *w = t == T_ORGANIZE ? o : t == T_NEWFOLDER ? n : t == T_TERMINAL ? gfx_text_width(_("Open in terminal")) + 20 : t == T_DETAILS ? d : i;
+        *x = t == T_ORGANIZE ? 6 : t == T_NEWFOLDER ? 10 + o : t == T_TERMINAL ? 14 + o + n : t == T_DETAILS ? WIN_W - 12 - i - d : WIN_W - 8 - i;
     }
+    }
+}
+static int tool_shown(int t) {                            /* (the terminal's goes first when the window is narrow) */
+    int x, y, w, h, dx;
+    if (t != T_TERMINAL) return 1;
+    tool_rect(T_DETAILS, &dx, &y, &w, &h);
+    tool_rect(T_TERMINAL, &x, &y, &w, &h);
+    return x + w < dx - 8;
 }
 static int tool_at(int mx, int my) {
     for (int t = 0; t < T_COUNT; t++) {
         int x, y, w, h;
         tool_rect(t, &x, &y, &w, &h);
-        if (t == T_TERMINAL && WIN_W < 600) continue;
-        if (inside(mx, my, g_x + x, g_y + y, w, h)) return t;
+        if (tool_shown(t) && inside(mx, my, g_x + x, g_y + y, w, h)) return t;
     }
     return -1;
 }
@@ -1531,11 +1556,11 @@ static void build_crumbs(int x_start, int x_end) {
     char acc[FS_PATH_LEN] = "";
     const char* p = g_path;
     kstrlcpy(g_crumb[0].path, "/", FS_PATH_LEN);
-    kstrlcpy(g_crumb[0].label, "This PC", sizeof(g_crumb[0].label));
+    kstrlcpy(g_crumb[0].label, _("This PC"), sizeof(g_crumb[0].label));
     g_ncrumb = 1;
     if (!strcmp(g_path, TRASH_FILES)) {
         kstrlcpy(g_crumb[1].path, TRASH_FILES, FS_PATH_LEN);
-        kstrlcpy(g_crumb[1].label, "Recycle Bin", sizeof(g_crumb[0].label));
+        kstrlcpy(g_crumb[1].label, _("Recycle Bin"), sizeof(g_crumb[0].label));
         g_ncrumb = 2;
         p = "";
     }
@@ -1620,8 +1645,8 @@ void explorer_key(char c) {
             while (n > 1 && p[n - 1] == '/') p[--n] = 0;
             if (fx_is_dir(p) || strcmp(p, "/") == 0) go(p);
             else {
-                char msg[112];
-                ksnprintf(msg, sizeof(msg), "Cannot find \"%s\" - check the spelling", g_addr);
+                char msg[240];
+                ksnprintf(msg, sizeof(msg), _("Cannot find \"%s\" - check the spelling"), g_addr);
                 set_status_c(msg, 1);
             }
         } else if (c == 27) g_addr_edit = 0;
@@ -1786,13 +1811,12 @@ void explorer_click(int mx, int my) {
         return;
     }
 
-    /* scrollbar: arrows, then the track pages */
-    int sbx = cx + content_w() - SB_W;
-    int top = list_top(), bot = BODY_Y + body_h();
-    if (lx >= sbx && lx < sbx + SB_W && ly >= top && ly < bot) {
-        if (ly < top + SB_W) g_scroll--;
-        else if (ly >= bot - SB_W) g_scroll++;
-        else g_scroll += (ly < (top + bot) / 2) ? -(content_rows() - 1) : content_rows() - 1;
+    /* the scroll bar: its thumb is dragged, beside it a page */
+    int ty, th;
+    if (lx >= cx + content_w() - SB_W && ly >= list_top() && ly < BODY_Y + body_h()) {
+        if (!thumb(&ty, &th)) return;
+        if (ly >= ty && ly < ty + th) { g_sb_held = ly - ty + 1; return; }
+        g_scroll += ly < ty ? 1 - content_rows() : content_rows() - 1;
         clamp_scroll();
         return;
     }
@@ -1839,6 +1863,16 @@ void explorer_click(int mx, int my) {
     }
 }
 
+/* the scroll bar's thumb (y in the window, height); 0 if all is shown */
+static int thumb(int* y, int* h) {
+    int lines = g_view_icons ? (g_count + per_row() - 1) / per_row() : g_count, track = BODY_Y + body_h() - list_top() - 8, m = max_scroll();
+    if (!m || g_thispc) return 0;
+    *h = track * content_rows() / lines;
+    if (*h < 24) *h = 24;
+    *y = list_top() + 4 + (track - *h) * g_scroll / m;
+    return 1;
+}
+
 /* the item's rectangle on the screen; 0 if it is not shown */
 static int item_rect(int i, int* x, int* y, int* w, int* h) {
     if (g_view_icons) {
@@ -1855,6 +1889,15 @@ static int item_rect(int i, int* x, int* y, int* w, int* h) {
 
 void explorer_mouse(int mx, int my, int left) {
     if (!g_open) return;
+    if (g_sb_held) {
+        int ty, th;
+        if (!left || !thumb(&ty, &th)) { g_sb_held = 0; g_gen++; return; }
+        int room = BODY_Y + body_h() - list_top() - 8 - th, was = g_scroll;
+        if (room > 0) g_scroll = ((my - g_y - g_sb_held + 1 - list_top() - 4) * max_scroll() + room / 2) / room;
+        clamp_scroll();
+        if (g_scroll != was) g_gen++;
+        return;
+    }
     if (g_band) {
         if (!left) { g_band = 0; g_gen++; return; }
         g_band_x1 = mx; g_band_y1 = my;
@@ -1901,6 +1944,7 @@ void explorer_mouse(int mx, int my, int left) {
     int h = over ? item_at(mx, my) : -2;
     int hn = over ? place_at(mx, my) : -1;
     int ht = over ? tool_at(mx, my) : -1;
+    if (ht == T_ADDR && !g_addr_edit) for (int i = 0; i < g_ncrumb; i++) if (g_crumb[i].x0 >= 0 && mx - g_x >= g_crumb[i].x0 && mx - g_x < g_crumb[i].x1) ht = T_CRUMB + i;
     if (h < 0) h = -1;
     if (h != g_hover || hn != g_hover_nav || ht != g_hover_tool) {
         g_hover = h; g_hover_nav = hn; g_hover_tool = ht;
@@ -1948,54 +1992,39 @@ static void blit_thumb(int x, int y) {
     }
 }
 
-/* a little round button with an arrow (back / forward) */
-static void round_button(int x, int y, int w, int h, int enabled, int hover, int dir) {
-    uint32_t fill = !enabled ? TCL(0xDCE5F1) : hover ? TCL(0xB9D9FB) : TCL(0xE9F1FB);
-    uint32_t edge = enabled ? TCL(0x6E8DB5) : TCL(0xAFC1D7);
-    gfx_fill_rect(x + 2, y, w - 4, h, edge);
-    gfx_fill_rect(x, y + 2, w, h - 4, edge);
-    gfx_fill_rect(x + 1, y + 1, w - 2, h - 2, edge);
-    gfx_fill_rect(x + 2, y + 1, w - 4, h - 2, fill);
-    gfx_fill_rect(x + 1, y + 2, w - 2, h - 4, fill);
-    uint32_t a = enabled ? TCL(0x2A4E7E) : TCL(0x98AABF);
-    int cx = x + w / 2, cy = y + h / 2;
-    for (int i = 0; i < 5; i++) {                           /* an arrow head and shaft */
-        int ax = dir < 0 ? cx - 4 + i : cx + 4 - i;
-        gfx_fill_rect(ax, cy - i, 1, 2 * i + 1, a);
-    }
-    if (dir < 0) gfx_fill_rect(cx, cy - 1, 5, 3, a);
-    else gfx_fill_rect(cx - 4, cy - 1, 5, 3, a);
+/* back, forward, up: a chevron, lit under the pointer */
+static void nav_button(int t, int enabled, int dx, int dy) {
+    int x, y, w, h;
+    tool_rect(t, &x, &y, &w, &h);
+    x += g_x; y += g_y;
+    if (enabled && g_hover_tool == t) gfx_round_rect(x, y, w, h, 5, C_HOVER);
+    gfx_chevron(x + w / 2, y + h / 2, dx, dy, 10, enabled ? C_TEXT : gfx_mix(C_NAVBAR, C_TEXT, 70));
 }
 
 /* a flat command-bar button: highlighted under the pointer */
 static void cmd_button(int t, const char* label, int pressed) {
     int x, y, w, h;
+    if (!tool_shown(t)) return;
     tool_rect(t, &x, &y, &w, &h);
     x += g_x; y += g_y;
-    if (pressed) frame(x, y, w, h, TCL(0xC4DDF6), TCL(0x7DA2CE));
-    else if (g_hover_tool == t) frame(x, y, w, h, TCL(0xE3EFFC), TCL(0xA9C6EA));
-    /* a menu button: its label, then a small drop-down arrow */
-    int arrow = t == T_ORGANIZE;
-    int tw = gfx_text_width(label) + (arrow ? 10 : 0);
-    int tx = x + (w - tw) / 2;
-    gfx_draw_text(tx, y + 7, label, C_TEXT, pressed ? TCL(0xC4DDF6) : g_hover_tool == t ? TCL(0xE3EFFC) : C_CMD);
-    if (arrow) {
-        int ax = tx + gfx_text_width(label) + 4, ay = y + 10;
-        for (int r = 0; r < 3; r++) gfx_fill_rect(ax + r, ay + r, 5 - 2 * r, 1, C_TEXT);
-    }
+    uint32_t bg = pressed ? C_SEL : g_hover_tool == t ? C_HOVER : C_CMD;
+    if (bg != C_CMD) gfx_round_rect(x, y, w, h, 5, bg);
+    gfx_draw_text(x + 10, y + 7, label, C_TEXT, bg);
+    if (t == T_ORGANIZE) gfx_chevron(x + w - 13, y + h / 2, 0, 1, 6, C_DIM);      /* (a menu) */
 }
 
 static void draw_toolbars(void) {
     int x = g_x, y = g_y;
     gradient(x + 3, y + NAVBAR_Y, WIN_W - 6, NAVBAR_H, C_NAVBAR, C_NAVBAR2);
-    round_button(x + 8, y + NAVBAR_Y + 4, 24, 22, g_nback > 0, g_hover_tool == T_BACK, -1);
-    round_button(x + 34, y + NAVBAR_Y + 4, 24, 22, g_nfwd > 0, g_hover_tool == T_FWD, 1);
+    nav_button(T_BACK, g_nback > 0, -1, 0);
+    nav_button(T_FWD, g_nfwd > 0, 1, 0);
+    nav_button(T_UP, strcmp(g_path, "/") != 0 || !g_thispc, 0, -1);
 
     /* the address bar: a folder icon, then the breadcrumb (or the path being typed) */
     int ax, ay, aw, ah;
     tool_rect(T_ADDR, &ax, &ay, &aw, &ah);
     ax += x; ay += y;
-    frame(ax, ay, aw, ah, C_WHITE, g_addr_edit ? TCL(0x3C7FB1) : C_BOX_B);
+    frame(ax, ay, aw, ah, C_WHITE, g_addr_edit ? C_ACCENT : C_BOX_B);
     fileicon_draw(strcmp(g_path, "/") == 0 ? FI_COMPUTER : FI_FOLDER, ax + 4, ay + 3, 16);
     if (g_addr_edit) {
         int cols = (aw - 34) / 8;
@@ -2009,13 +2038,11 @@ static void draw_toolbars(void) {
         for (int i = 0; i < g_ncrumb; i++) {
             if (g_crumb[i].x0 < 0) continue;
             int cx0 = x + g_crumb[i].x0;
-            int hov = 0;
-            uint32_t bg = C_WHITE;
-            (void)hov;
-            gfx_draw_text(cx0 + 4, ay + 7, g_crumb[i].label, C_TEXT, bg);
+            uint32_t bg = g_hover_tool == T_CRUMB + i ? C_HOVER : C_WHITE;
+            if (bg != C_WHITE) gfx_round_rect(cx0, ay + 2, g_crumb[i].x1 - g_crumb[i].x0, ah - 4, 4, bg);
+            gfx_draw_text(cx0 + 4, ay + 7, g_crumb[i].label, i == g_ncrumb - 1 ? C_TEXT : C_DIM, bg);
             if (i < g_ncrumb - 1) {                       /* the little arrow between parts */
-                int sx = x + g_crumb[i].x1 + 3;
-                for (int k = 0; k < 4; k++) gfx_fill_rect(sx + k, ay + 7 + k, 1, 8 - 2 * k, C_DIM);
+                gfx_chevron(x + g_crumb[i].x1 + 6, ay + ah / 2, 1, 0, 6, C_DIM);
             }
         }
     }
@@ -2024,31 +2051,29 @@ static void draw_toolbars(void) {
     int sx, sy, sw, sh;
     tool_rect(T_SEARCH, &sx, &sy, &sw, &sh);
     sx += x; sy += y;
-    frame(sx, sy, sw, sh, C_WHITE, g_search_focus ? TCL(0x3C7FB1) : C_BOX_B);
+    frame(sx, sy, sw, sh, C_WHITE, g_search_focus ? C_ACCENT : C_BOX_B);
     fileicon_draw(FI_SEARCH, sx + sw - 20, sy + 3, 16);
     int cols = (sw - 30) / 8;
     if (g_search[0] || g_search_focus) {
         draw_clip(sx + 6, sy + 7, g_search, cols, C_TEXT, C_WHITE);
         if (g_search_focus && (timer_ms() / 500) % 2 == 0) {
-            int n = (int)strlen(g_search);
-            if (n > cols) n = cols;
-            gfx_fill_rect(sx + 6 + n * 8, sy + 4, 1, 14, C_TEXT);
+            int n = gfx_text_width(g_search);
+            gfx_fill_rect(sx + 6 + (n > cols * 8 ? cols * 8 : n), sy + 4, 1, 14, C_TEXT);
         }
     } else {
         char ph[64];
-        ksnprintf(ph, sizeof(ph), "Search %s", g_thispc ? "This PC" : strcmp(g_path, "/") == 0 ? "Local Disk" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
+        ksnprintf(ph, sizeof(ph), _("Search in %s"), g_thispc ? _("This PC") : !strcmp(g_path, TRASH_FILES) ? _("Recycle Bin") : base_name(g_path));
         draw_clip(sx + 6, sy + 7, ph, cols, TCL(0x8C99A8), C_WHITE);
     }
 
     /* the command bar */
     gradient(x + 3, y + CMD_Y, WIN_W - 6, CMD_H, C_CMD, C_CMD2);
     gfx_fill_rect(x + 3, y + CMD_Y + CMD_H - 1, WIN_W - 6, 1, C_LINE);
-    cmd_button(T_ORGANIZE, "Organize", 0);
-    cmd_button(T_NEWFOLDER, "New folder", 0);
-    if (WIN_W >= 600) cmd_button(T_TERMINAL, "Open in terminal", 0);
-    cmd_button(T_UP, "Up", 0);
-    cmd_button(T_DETAILS, "Details", !g_view_icons);
-    cmd_button(T_ICONS, "Icons", g_view_icons);
+    cmd_button(T_ORGANIZE, _("Organize"), 0);
+    cmd_button(T_NEWFOLDER, _("New folder"), 0);
+    cmd_button(T_TERMINAL, _("Open in terminal"), 0);
+    cmd_button(T_DETAILS, _("Details"), !g_view_icons);
+    cmd_button(T_ICONS, _("Icons"), g_view_icons);
 }
 
 static void draw_nav_pane(void) {
@@ -2080,7 +2105,7 @@ static void draw_nav_pane(void) {
 }
 
 static void draw_rename_box(int x, int y, int w) {
-    frame(x, y, w, 18, C_WHITE, TCL(0x3C7FB1));
+    frame(x, y, w, 18, C_WHITE, C_ACCENT);
     int cols = (w - 8) / 8;
     const char* s = g_rename;
     int n = (int)strlen(s);
@@ -2097,23 +2122,17 @@ static void draw_details_view(void) {
     /* headers */
     gfx_fill_rect(x, y, w, HDR_H, C_WHITE);
     gfx_fill_rect(x, y + HDR_H - 1, w, 1, TCL(0xE5E5E5));
-    const char* hdr[4] = { "Name", "Date modified", "Type", "Size" };
+    const char* hdr[4] = { _("Name"), _("Date modified"), _("Type"), _("Size") };
     int hx[4] = { 0, date_x, type_x, size_x };
     for (int c = 0; c < 4; c++) {
         if (hx[c] < 0) continue;
         gfx_draw_text(x + hx[c] + 8, y + 7, hdr[c], TCL(0x4C607A), C_WHITE);
         if (c) gfx_fill_rect(x + hx[c], y + 3, 1, HDR_H - 6, TCL(0xE5E5E5));
-        if (g_sort == c) {                                  /* the sort arrow */
-            int ax = x + hx[c] + 8 + gfx_text_width(hdr[c]) + 8;
-            for (int k = 0; k < 4; k++) {
-                int yy = g_sort_desc ? y + 9 + k : y + 12 - k;
-                gfx_fill_rect(ax + k, yy, 7 - 2 * k, 1, TCL(0x869BB4));
-            }
-        }
+        if (g_sort == c) gfx_chevron(x + hx[c] + 18 + gfx_text_width(hdr[c]), y + 11, 0, g_sort_desc ? 1 : -1, 6, C_DIM);
     }
     int top = g_y + list_top();
     if (!g_count) {
-        gfx_draw_text(x + 24, top + 10, g_search[0] ? "No items match your search." : "This folder is empty.", C_DIM, C_WHITE);
+        gfx_draw_text(x + 24, top + 10, g_search[0] ? _("No items match your search.") : _("This folder is empty."), C_DIM, C_WHITE);
         return;
     }
     for (int r = 0; r < content_rows() && g_scroll + r < g_count; r++) {
@@ -2131,7 +2150,7 @@ static void draw_details_view(void) {
             rtc_format(item_mtime(it), d, sizeof(d));
             gfx_draw_text(x + date_x + 8, ry + 6, d, TCL(0x6D6D6D), bg);
         }
-        char t[40];
+        char t[64];
         type_of(it, t, sizeof(t));
         draw_clip(x + type_x + 8, ry + 6, t, (size_x - type_x - 12) / 8, TCL(0x6D6D6D), bg);
         if (!it->is_dir) {
@@ -2146,7 +2165,7 @@ static void draw_details_view(void) {
 static void draw_icons_view(void) {
     int x = g_x + content_x(), top = g_y + list_top(), pr = per_row();
     if (!g_count) {
-        gfx_draw_text(x + 24, top + 10, g_search[0] ? "No items match your search." : "This folder is empty.", C_DIM, C_WHITE);
+        gfx_draw_text(x + 24, top + 10, g_search[0] ? _("No items match your search.") : _("This folder is empty."), C_DIM, C_WHITE);
         return;
     }
     for (int r = 0; r < content_rows(); r++) {
@@ -2160,39 +2179,15 @@ static void draw_icons_view(void) {
             else if (i == g_hover) { frame(cx + 2, cy, CELL_W - 4, CELL_H - 4, C_HOVER, C_HOVER_B); bg = C_HOVER; }
             fileicon_draw(icon_of(it), cx + (CELL_W - 48) / 2, cy + 6, 48);
             if (i == g_renaming) { draw_rename_box(cx + 2, cy + 58, CELL_W - 4); continue; }
-            /* the name: up to two centred lines (gfx_draw_label wraps at
-             * spaces; a long name without any is cut here) */
-            const char* nm = item_name(it);
-            int per = (CELL_W - 8) / 7, n = (int)strlen(nm);
-            if (n <= per || strchr(nm, ' ')) { gfx_draw_label(cx + CELL_W / 2, cy + 58, CELL_W - 8, nm, C_TEXT, bg); continue; }
-            char l1[24], l2[24];
-            int cut = per;
-            for (int k = per; k > per / 2; k--) if (nm[k] == '.' || nm[k] == '-' || nm[k] == '_') { cut = k; break; }
-            memcpy(l1, nm, (size_t)cut); l1[cut] = 0;
-            const char* rest = nm + cut;
-            if ((int)strlen(rest) > per) { memcpy(l2, rest, (size_t)(per - 2)); memcpy(l2 + per - 2, "..", 3); }
-            else kstrlcpy(l2, rest, sizeof(l2));
-            gfx_draw_label(cx + CELL_W / 2, cy + 58, CELL_W - 8, l1, C_TEXT, bg);
-            gfx_draw_label(cx + CELL_W / 2, cy + 72, CELL_W - 8, l2, C_TEXT, bg);
+            gfx_draw_label(cx + CELL_W / 2, cy + 58, CELL_W - 8, item_name(it), C_TEXT, bg);
         }
     }
 }
 
 static void draw_scrollbar(void) {
-    int x = g_x + content_x() + content_w() - SB_W, top = g_y + list_top(), h = body_h() - (list_top() - BODY_Y);
-    gfx_fill_rect(x, top, SB_W, h, TCL(0xF0F0F0));
-    int lines = g_view_icons ? (g_count + per_row() - 1) / per_row() : g_count;
-    /* arrows */
-    for (int k = 0; k < 4; k++) {
-        gfx_fill_rect(x + 7 - k, top + 5 + k, 2 * k + 1, 1, TCL(0x606060));
-        gfx_fill_rect(x + 7 - k, top + h - 6 - k, 2 * k + 1, 1, TCL(0x606060));
-    }
-    if (lines <= content_rows()) return;
-    int track = h - 2 * SB_W;
-    int th = track * content_rows() / lines;
-    if (th < 16) th = 16;
-    int ty = top + SB_W + (track - th) * g_scroll / (max_scroll() ? max_scroll() : 1);
-    frame(x + 2, ty, SB_W - 4, th, TCL(0xCDCDCD), TCL(0xA6A6A6));
+    int ty, th;
+    if (!thumb(&ty, &th)) return;
+    gfx_round_rect(g_x + content_x() + content_w() - 11, g_y + ty, 7, th, 3, gfx_mix(C_WHITE, C_TEXT, g_sb_held ? 130 : 80));
 }
 
 static void draw_details_pane(void) {
@@ -2202,13 +2197,13 @@ static void draw_details_pane(void) {
     int ix = x + 12, iy = y + 5;
     int tx = ix + THUMB + 14;
     int cols = (w - (tx - x) - 12) / 8;
-    char l1[112], l2[112], size[24], type[40];
+    char l1[112], l2[112], size[24], type[64];
     uint32_t bg = C_DET;
     if (g_thispc) {                                      /* This PC: how many drives */
         fileicon_draw(FI_COMPUTER, ix + 2, iy + 2, 48);
         char l[48];
-        ksnprintf(l, sizeof(l), "%d drive%s", g_npc, g_npc == 1 ? "" : "s");
-        gfx_draw_text(tx, y + 14, "This PC", C_TEXT, bg);
+        kstrlcpy(l, count(g_npc, "%d drive", "%d drives"), sizeof(l));
+        gfx_draw_text(tx, y + 14, _("This PC"), C_TEXT, bg);
         gfx_draw_text(tx, y + 30, l, TCL(0x5E6F86), bg);
         return;
     }
@@ -2228,18 +2223,18 @@ static void draw_details_pane(void) {
         if (it->is_dir) {
             int n = fx_count(path);
             if (n < 0) n = 0;
-            ksnprintf(l2, sizeof(l2), "%s    %d item%s", type, n, n == 1 ? "" : "s");
+            ksnprintf(l2, sizeof(l2), "%s    %s", type, ITEMS(n));
         } else {
             human_size(item_size(it), size, sizeof(size));
-            ksnprintf(l2, sizeof(l2), "%s    Size: %s", type, size);
+            ksnprintf(l2, sizeof(l2), "%s    %s", type, size);
         }
         char dm[24], dc[24];
         rtc_format(item_mtime(it), dm, sizeof(dm));
         rtc_format(item_ctime(it), dc, sizeof(dc));
         if (dm[0] && !g_status[0]) {
             char l3[112];
-            if (dc[0]) ksnprintf(l3, sizeof(l3), "Date modified: %s    Date created: %s", dm, dc);
-            else ksnprintf(l3, sizeof(l3), "Date modified: %s", dm);
+            if (dc[0]) ksnprintf(l3, sizeof(l3), _("Date modified: %s    Date created: %s"), dm, dc);
+            else ksnprintf(l3, sizeof(l3), _("Date modified: %s"), dm);
             draw_clip(tx, y + 46, l3, cols, TCL(0x5E6F86), C_DET);
         }
     } else {
@@ -2248,13 +2243,13 @@ static void draw_details_pane(void) {
         int nf = 0;
         for (int i = 0; i < g_count; i++) if (!g_items[i].is_dir) { nf++; bytes += item_size(&g_items[i]); }
         human_size(bytes, size, sizeof(size));
-        if (g_search[0]) ksnprintf(l1, sizeof(l1), "%d item%s match \"%s\"", g_count, g_count == 1 ? "" : "s", g_search);
-        else ksnprintf(l1, sizeof(l1), "%d item%s", g_count, g_count == 1 ? "" : "s");
-        ksnprintf(l2, sizeof(l2), "%s    %d file%s, %s", g_path, nf, nf == 1 ? "" : "s", size);
+        if (g_search[0]) ksnprintf(l1, sizeof(l1), _("Found \"%s\": %s"), g_search, ITEMS(g_count));
+        else kstrlcpy(l1, ITEMS(g_count), sizeof(l1));
+        ksnprintf(l2, sizeof(l2), "%s    %s, %s", g_path, FILES(nf), size);
     }
     draw_clip(tx, y + 14, l1, cols, C_TEXT, bg);
     draw_clip(tx, y + 30, l2, cols, TCL(0x5E6F86), C_DET);
-    if (g_status[0]) draw_clip(tx, y + 46, g_status, cols, g_status_warn ? C_WARN : TCL(0x2A6F2F), C_DET);
+    if (g_status[0]) draw_clip(tx, y + 46, g_status, cols, g_status_warn ? C_WARN : C_TEXT, C_DET);
 }
 
 /* ── This PC: every mounted volume, as Windows shows its drives ─────────
@@ -2282,7 +2277,7 @@ static void pc_scan(void) {
     for (int i = 0; i < g_nvols && n < PC_MAX; i++) {
         pcvol_t* v = &g_pc[n++];
         memset(v, 0, sizeof(*v));
-        kstrlcpy(v->name, g_vols[i].label, sizeof(v->name));
+        kstrlcpy(v->name, _(g_vols[i].label), sizeof(v->name));
         kstrlcpy(v->path, g_vols[i].point, sizeof(v->path));
         kstrlcpy(v->fs, g_vols[i].fs, sizeof(v->fs));
         v->size = (uint64_t)g_vols[i].total_kb << 10;
@@ -2298,8 +2293,8 @@ static void bytes64(uint64_t b, char* out, int cap) {
     int u = 0;
     uint64_t whole = b, frac = 0;
     while (whole >= 1024 && u < 4) { frac = (whole % 1024) * 10 / 1024; whole /= 1024; u++; }
-    if (u && whole < 100) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)whole, (uint32_t)frac, U[u]);
-    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)whole, U[u]);
+    if (u && whole < 100) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)whole, (uint32_t)frac, _(U[u]));
+    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)whole, _(U[u]));
 }
 
 static void thispc_enter(void) {
@@ -2363,11 +2358,11 @@ static void draw_thispc(void) {
         uint32_t pct = v->size ? (uint32_t)((v->size - v->avail) * 100u / v->size) : 0;
         gfx_round_rect(ix, ty + 28, iw, 12, 4, TCL(0xE3E6EA));
         int fw = (int)((uint64_t)iw * pct / 100u);
-        if (fw > 0) gfx_round_rect(ix, ty + 28, fw < 8 ? 8 : fw, 12, 4, pct >= 90 ? 0x00D9443Au : TCL(0x2B7DE0));
+        if (fw > 0) gfx_round_rect(ix, ty + 28, fw < 8 ? 8 : fw, 12, 4, pct >= 90 ? 0x00D9443Au : C_ACCENT);
         char a[24], b[24], line[96];
         bytes64(v->avail, a, sizeof(a));
         bytes64(v->size, b, sizeof(b));
-        if (v->size) ksnprintf(line, sizeof(line), "%s free of %s", a, b);
+        if (v->size) ksnprintf(line, sizeof(line), _("%s free of %s"), a, b);
         else ksnprintf(line, sizeof(line), "%s", v->fs[0] ? v->fs : "");
         gfx_draw_text_clip(ix, ty + 48, line, iw, C_DIM, bg);
     }
@@ -2393,7 +2388,7 @@ static void thispc_click(int mx, int my) {
 
 /* the window's title: the folder shown */
 void explorer_title(char* out, int cap) {
-    ksnprintf(out, (size_t)cap, "%s", g_thispc ? "This PC" : strcmp(g_path, "/") == 0 ? "Local Disk (/)" : !strcmp(g_path, TRASH_FILES) ? "Recycle Bin" : base_name(g_path));
+    ksnprintf(out, (size_t)cap, "%s", g_thispc ? _("This PC") : !strcmp(g_path, TRASH_FILES) ? _("Recycle Bin") : base_name(g_path));
 }
 
 void explorer_draw(const fb_info_t* fi) {
@@ -2423,14 +2418,14 @@ void explorer_draw(const fb_info_t* fi) {
         if (y1 > cy1) y1 = cy1;
         if (x1 > x0 && y1 > y0) {
             int stride, tw, th;
-            uint32_t* t = fb_target(&stride, &tw, &th);
+            uint32_t *t = fb_target(&stride, &tw, &th), tint = C_ACCENT;
             for (int yy = y0; t && yy < y1 && yy < th; yy++)
                 for (int xx = x0; xx < x1 && xx < tw; xx++) {
                     uint32_t p = t[yy * stride + xx];
-                    t[yy * stride + xx] = ((p & 0x00FEFEFEu) >> 1) + ((0x00CFE3F8u & 0x00FEFEFEu) >> 1);   /* half and half */
+                    t[yy * stride + xx] = gfx_mix(p, tint, 50);
                 }
-            gfx_fill_rect(x0, y0, x1 - x0, 1, TCL(0x3399FF)); gfx_fill_rect(x0, y1 - 1, x1 - x0, 1, TCL(0x3399FF));
-            gfx_fill_rect(x0, y0, 1, y1 - y0, TCL(0x3399FF)); gfx_fill_rect(x1 - 1, y0, 1, y1 - y0, TCL(0x3399FF));
+            gfx_fill_rect(x0, y0, x1 - x0, 1, C_ACCENT); gfx_fill_rect(x0, y1 - 1, x1 - x0, 1, C_ACCENT);
+            gfx_fill_rect(x0, y0, 1, y1 - y0, C_ACCENT); gfx_fill_rect(x1 - 1, y0, 1, y1 - y0, C_ACCENT);
         }
     }
 }
@@ -2475,7 +2470,7 @@ int explorer_drop(const char (*paths)[FS_PATH_LEN], int n, int mx, int my, int c
     drop_target(mx, my, dst, sizeof(dst), &r, &p);
     if (!dst[0]) return 0;
     int done = 0, trash = !strcmp(dst, TRASH_FILES);
-    char err[64] = "", msg[112];
+    char err[64] = "", msg[240];
     for (int i = 0; i < n; i++) {
         if (trash) {
             if (trash_put(paths[i]) == 0) done++;
@@ -2487,9 +2482,9 @@ int explorer_drop(const char (*paths)[FS_PATH_LEN], int n, int mx, int my, int c
     }
     g_ndragged = 0;
     scan();
-    if (trash) ksnprintf(msg, sizeof(msg), "%d item%s moved to the Recycle Bin", done, done == 1 ? "" : "s");
-    else if (done == n) ksnprintf(msg, sizeof(msg), "%s %d item%s to %s", copy ? "Copied" : "Moved", done, done == 1 ? "" : "s", fileops_base(dst));
-    else ksnprintf(msg, sizeof(msg), "%d of %d could not be %s: %s", n - done, n, copy ? "copied" : "moved", err);
+    if (trash) ksnprintf(msg, sizeof(msg), _("Moved to the Recycle Bin: %s%s"), ITEMS(done), "");
+    else if (done == n) ksnprintf(msg, sizeof(msg), copy ? _("Copied to \"%s\": %s") : _("Moved to \"%s\": %s"), fileops_base(dst), ITEMS(done));
+    else ksnprintf(msg, sizeof(msg), copy ? _("%d of %d could not be copied: %s") : _("%d of %d could not be moved: %s"), n - done, n, _(err));
     set_status_c(msg, done < n);
     rt_ask(trash ? "delete files that belong to the system" : "put files in a folder that belongs to the system");
     return 1;

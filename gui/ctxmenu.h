@@ -13,11 +13,13 @@
 
 #define CTX_MAX_ITEMS 24
 #define CTX_SEP       "-"            /* a label of "-" is a separator line */
+#define CTX_CHECK     2
 
 typedef struct {
-    const char* label;               /* copied: may be a temporary buffer */
+    const char* label;               /* copied: may be a temporary buffer; one the catalogs have is translated.
+                                      * "Copy\tCtrl+C": the key is at the right */
     int         id;
-    int         disabled;
+    int         disabled;            /* 1: grey, it cannot be chosen; CTX_CHECK: with a check mark */
 } ctx_item_t;
 
 typedef void (*ctx_cb_t)(int id, void* arg);

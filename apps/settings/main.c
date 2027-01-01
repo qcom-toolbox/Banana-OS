@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "i18n.h"
 #include "kport.h"
 #include "sx.h"
 #include "stapp.h"
@@ -68,11 +69,11 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--status")) status = argv[i + 1];
         else if (!strcmp(argv[i], "--app")) app = argv[i + 1];
     }
-    g_win = __banana->win_open("Settings", 780, 528);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Settings"), 780, 528);
     if (g_win < 0) { fputs("settings: Settings is part of the desktop - run `startx` first\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 680, 480);
     __banana->win_wheel(g_win);
-    kport_refresh();
     sx_refresh();
     gfx_init();
     settings_open();
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
         uint32_t now = __banana->ticks_ms();
         if (now - refreshed >= 1000) {                /* the system's settings, the theme, the language */
             refreshed = now;
-            kport_refresh();
+            if (kport_refresh()) __banana->win_set_title(g_win, _("Settings"));
             sx_refresh();
             int p;
             char s[96], a[64];

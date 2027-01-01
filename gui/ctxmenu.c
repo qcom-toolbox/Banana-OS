@@ -5,6 +5,7 @@
 #include "fb.h"
 #include "kstring.h"
 #include "kbnav.h"
+#include "i18n.h"
 
 #define ITEM_H 20
 #define SEP_H  7
@@ -13,8 +14,10 @@
 static int      g_open;
 static int      g_x, g_y, g_w, g_h;
 static int      g_n, g_hover = -1;
-static char     g_label[CTX_MAX_ITEMS][40];
-static int      g_id[CTX_MAX_ITEMS], g_dis[CTX_MAX_ITEMS];
+static char     g_label[CTX_MAX_ITEMS][64];
+static char     g_key[CTX_MAX_ITEMS][28];
+static int      g_id[CTX_MAX_ITEMS], g_dis[CTX_MAX_ITEMS], g_chk[CTX_MAX_ITEMS];
+static int      g_lx;                   /* the labels' left: after the check marks, when there are any */
 static ctx_cb_t g_cb;
 static void*    g_arg;
 static uint32_t g_gen;
@@ -29,16 +32,25 @@ static int item_y(int i) {
 
 void ctxmenu_open(int x, int y, const ctx_item_t* items, int n, ctx_cb_t cb, void* arg) {
     if (n > CTX_MAX_ITEMS) n = CTX_MAX_ITEMS;
-    int maxl = 0;
+    int maxl = 0, maxk = 0;
     g_n = n;
+    g_lx = 16;
     for (int i = 0; i < n; i++) {
-        kstrlcpy(g_label[i], items[i].label, sizeof(g_label[i]));
+        const char *l0 = items[i].label, *tab = strchr(l0, '\t');
+        char name[64];
+        kstrlcpy(name, l0, tab && (size_t)(tab - l0) < sizeof(name) ? (size_t)(tab - l0) + 1 : sizeof(name));
+        kstrlcpy(g_label[i], tr(name), sizeof(g_label[i]));
+        tr_key(tab ? tab + 1 : "", g_key[i], sizeof(g_key[i]));
+        g_chk[i] = items[i].disabled & CTX_CHECK;
+        if (g_chk[i]) g_lx = 30;
         g_id[i] = items[i].id;
-        g_dis[i] = items[i].disabled;
+        g_dis[i] = items[i].disabled & 1;
         int l = gfx_text_width(g_label[i]);
         if (l > maxl) maxl = l;
+        l = gfx_text_width(g_key[i]);
+        if (l > maxk) maxk = l;
     }
-    g_w = maxl + 40;
+    g_w = g_lx + maxl + 24 + (maxk ? maxk + 14 : 0);
     if (g_w < 140) g_w = 140;
     g_h = PAD * 2;
     for (int i = 0; i < n; i++) g_h += is_sep(i) ? SEP_H : ITEM_H;
@@ -106,7 +118,10 @@ void ctxmenu_draw(void) {
         }
         uint32_t bg = (i == g_hover) ? TC(0x34405A) : TC(0x232A35);
         if (i == g_hover) gfx_round_rect(g_x + 4, y, g_w - 8, ITEM_H, 5, bg);
-        gfx_draw_text(g_x + 16, y + 6, g_label[i], g_dis[i] ? TC(0x707A88) : TC(0xE8EEF6), bg);
+        uint32_t fg = g_dis[i] ? TC(0x707A88) : TC(0xE8EEF6);
+        if (g_chk[i]) { gfx_line_aa16((g_x + 14) * 16, (y + 10) * 16, (g_x + 17) * 16, (y + 13) * 16, fg); gfx_line_aa16((g_x + 17) * 16, (y + 13) * 16, (g_x + 23) * 16, (y + 6) * 16, fg); }
+        gfx_draw_text(g_x + g_lx, y + 6, g_label[i], fg, bg);
+        if (g_key[i][0]) gfx_draw_text(g_x + g_w - 16 - gfx_text_width(g_key[i]), y + 6, g_key[i], g_dis[i] ? fg : TC(0x98A4B5), bg);
     }
 }
 

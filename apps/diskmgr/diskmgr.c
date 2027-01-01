@@ -45,6 +45,8 @@
 /* the app's window (apps/diskmgr): its client area is the window below the
  * title bar the kernel's copy drew itself */
 #define TOP (TITLE_H + 2)
+const char* dp_unit(const char* u) { return _(u); }    /* (dpcmd.c) */
+
 static win_geom_t g_win = { .x = 0, .y = -TOP, .w = 760, .h = 530 + TOP, .min_w = 560, .min_h = 380, .maxed = 1 };
 static int        g_open;
 static uint32_t   g_gen = 1;

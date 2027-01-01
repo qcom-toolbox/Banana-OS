@@ -18,6 +18,7 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include "i18n.h"
 #include "kport.h"
 #include "gfx.h"
 #include "fb.h"
@@ -68,7 +69,7 @@ typedef struct {
     banana_webstate_t st;
     int  was_loading;
     int  follow;                        /* the download its status line follows (its id) */
-    char follow_msg[160];               /* what its status line last said of it */
+    char follow_msg[240];               /* what its status line last said of it */
 } tab_t;
 
 static int    g_win, W = 780, H = 560, g_focused = 1, g_quit;
@@ -138,6 +139,12 @@ static void refresh_state(tab_t* t) {
     ctl(t, BANANA_WEBCTL_STATE, NULL, 0, &t->st, sizeof(t->st));
 }
 
+/* a tab's title and address (the engine's titles have no accents: this window's own page is named here) */
+static void page_info(tab_t* t) {
+    __banana->web_info(t->v, t->title, sizeof(t->title), t->addr, sizeof(t->addr));
+    if (!strncmp(t->addr, "about:downloads", 15)) snprintf(t->title, sizeof(t->title), "%s", _("Downloads"));
+}
+
 /* ── tabs ─────────────────────────────────────────────────────────── */
 
 static void show(int i) {
@@ -151,10 +158,10 @@ static void show(int i) {
 }
 
 static void new_tab(const char* url) {
-    if (g_n == MAX_TABS) { status(cur(), "Too many tabs (8 at most)", 1); return; }
+    if (g_n == MAX_TABS) { status(cur(), _("Too many tabs (8 at most)"), 1); return; }
     int wh[2] = { view_w(), view_h() };
     int v = __banana->web_ctl(-1, BANANA_WEBCTL_OPEN, wh, sizeof(wh), NULL, 0);
-    if (v < 0) { status(cur(), "Cannot open a tab (the engine has no room)", 1); return; }
+    if (v < 0) { status(cur(), _("Cannot open a tab (the engine has no room)"), 1); return; }
     int at = g_n ? g_cur + 1 : 0;
     memmove(&g_t[at + 1], &g_t[at], sizeof(tab_t) * (size_t)(g_n - at));
     memset(&g_t[at], 0, sizeof(tab_t));
@@ -290,7 +297,7 @@ static void copy_selection(tab_t* t) {
     char* buf = malloc(65536);
     if (!buf) return;
     int n = ctl(t, BANANA_WEBCTL_COPY, NULL, 0, buf, 65536);
-    if (n > 0) { __banana->clipboard_set(buf, (unsigned long)n); status(t, "Copied", 0); }
+    if (n > 0) { __banana->clipboard_set(buf, (unsigned long)n); status(t, _("Copied"), 0); }
     free(buf);
 }
 
@@ -415,7 +422,7 @@ static void shortcut_name(const char* url, const char* title, char* out, int cap
     }
     for (char* c = out; *c; c++) if ((unsigned char)*c < 32 || strchr("/\\:*?\"<>|'", *c)) *c = '_';
     if (strlen(out) > 28) out[28] = 0;
-    if (!out[0]) snprintf(out, (size_t)cap, "Web page");
+    if (!out[0]) snprintf(out, (size_t)cap, "%s", _("Web page"));
 }
 
 static void bmenu_cb(int id, void* arg) {
@@ -428,7 +435,7 @@ static void bmenu_cb(int id, void* arg) {
     case BM_SAVELINK: if (t) ctl_str(t, BANANA_WEBCTL_DOWNLOAD, g_menu_link); break;
     case BM_COPYLINK:
         __banana->clipboard_set(g_menu_link, (unsigned long)strlen(g_menu_link));
-        status(t, "Link copied", 0);
+        status(t, _("Link copied"), 0);
         break;
     case BM_BACK: if (t) __banana->web_go(t->v, -1); break;
     case BM_FWD: if (t) __banana->web_go(t->v, 1); break;
@@ -447,7 +454,7 @@ static void bmenu_cb(int id, void* arg) {
         char name[40];
         if (!url[0] || strchr(url, '\'') || strlen(url) > 200) break;
         shortcut_name(url, id == BM_PAGEDESK && t ? t->title : NULL, name, sizeof(name));
-        if (kport_cmd("deskctl shortcut '%s' '%s'", name, url) == 0) status(t, "A shortcut to it is on the desktop", 0);
+        if (kport_cmd("deskctl shortcut '%s' '%s'", name, url) == 0) status(t, _("A shortcut to it is on the desktop"), 0);
         break;
     }
     }
@@ -583,7 +590,7 @@ static void dl_load(void) {
         d->when = (unsigned)strtoul(fld[3], NULL, 10);
         dl_set_path(d, fld[4]);
         snprintf(d->url, sizeof(d->url), "%s", fld[5]);
-        if (d->state == DL_FAILED) snprintf(d->err, sizeof(d->err), "Failed");
+        if (d->state == DL_FAILED) snprintf(d->err, sizeof(d->err), "%s", _("Failed"));
     }
     fclose(f);
 }
@@ -670,7 +677,7 @@ static void dl_finish(dl_t* d) {
         d->total = d->got;
     } else {
         d->state = d->prog.cancel ? DL_CANCELLED : DL_FAILED;
-        snprintf(d->err, sizeof(d->err), "%s", d->prog.err[0] ? d->prog.err : "Network error");
+        snprintf(d->err, sizeof(d->err), "%s", d->prog.err[0] ? d->prog.err : _("Network error"));
         __banana->remove(d->path);                       /* no half file left */
     }
     fprintf(stderr, "download: %s %s (%llu bytes)\n", d->name, d->state == DL_DONE ? "done" : d->state == DL_CANCELLED ? "cancelled" : d->err, d->got);
@@ -680,12 +687,12 @@ static void dl_finish(dl_t* d) {
     if (d->state == DL_CANCELLED) return;
     tab_t* where = cur();
     for (int k = 0; k < g_n; k++) if (g_t[k].follow == d->id) { where = &g_t[k]; where->follow = 0; where->follow_msg[0] = 0; }
-    char msg[200], sz[24];
+    char msg[240], sz[24];
     if (d->state == DL_DONE) {
         fmt_bytes(d->got, sz, sizeof(sz));
-        snprintf(msg, sizeof(msg), "Downloaded %s (%s) - the arrow (or Ctrl+J) shows your downloads", d->name, sz);
+        snprintf(msg, sizeof(msg), _("Downloaded %s (%s) - the arrow (or Ctrl+J) shows your downloads"), d->name, sz);
         g_dl_new = 1;
-    } else snprintf(msg, sizeof(msg), "Download failed: %s - %s", d->name, d->err);
+    } else snprintf(msg, sizeof(msg), _("Download failed: %s - %s"), d->name, d->err);
     status(where, msg, d->state != DL_DONE);
 }
 
@@ -708,7 +715,7 @@ static void dl_pump(void) {
         job->fd = __banana->open(job->path, BANANA_O_WRITE | BANANA_O_CREATE | BANANA_O_TRUNC);
         if (job->fd < 0) {
             job->state = DL_FAILED;
-            snprintf(job->err, sizeof(job->err), "Cannot create the file");
+            snprintf(job->err, sizeof(job->err), "%s", _("Cannot create the file"));
             dl_save();
             g_dl_gen++;
             continue;
@@ -719,7 +726,7 @@ static void dl_pump(void) {
             __banana->close(job->fd);
             __banana->remove(job->path);
             job->state = DL_FAILED;
-            snprintf(job->err, sizeof(job->err), "Cannot start its thread");
+            snprintf(job->err, sizeof(job->err), "%s", _("Cannot start its thread"));
             dl_save();
         } else running++;
         g_dl_gen++;
@@ -776,12 +783,14 @@ static void sb_esc(sbuf_t* b, const char* s) {
 }
 
 static void downloads_html(sbuf_t* b) {
-    char t[200], s1[24], s2[24], s3[24];
-    sb_str(b, "about:downloads\n<html><head><title>Downloads</title><style>");
+    char t[260], st[260], s1[24], s2[24], s3[24];
+    sb_str(b, "about:downloads\n<html><head><meta charset=\"utf-8\"><title>");
+    sb_str(b, _("Downloads"));
+    sb_str(b, "</title><style>");
     sb_str(b, DL_CSS);
-    sb_str(b, "</style></head><body><div class=bar><h1>Downloads</h1>"
-              "<a href=\"about:downloads?folder=1\">Open Downloads folder</a>&nbsp;&nbsp;&nbsp;"
-              "<a href=\"about:downloads?clear=1\">Clear all</a></div><div class=list>");
+    const char* const bar[] = { "</style></head><body><div class=bar><h1>", _("Downloads"), "</h1><a href=\"about:downloads?folder=1\">", _("Open Downloads folder"),
+                                "</a>&nbsp;&nbsp;&nbsp;<a href=\"about:downloads?clear=1\">", _("Clear all"), "</a></div><div class=list>" };
+    for (int i = 0; i < 7; i++) sb_str(b, bar[i]);
     int n = 0, running = 0;
     for (int id = g_dl_next - 1; id > 0; id--) {        /* the newest first */
         dl_t* d = dl_by_id(id);
@@ -823,36 +832,33 @@ static void downloads_html(sbuf_t* b) {
             if (total && rate) {
                 unsigned left = (unsigned)((total > got ? total - got : 0) / rate);
                 char eta[32];
-                if (left >= 3600) snprintf(eta, sizeof(eta), "%u h %u min left", left / 3600, left / 60 % 60);
-                else if (left >= 60) snprintf(eta, sizeof(eta), "%u min left", (left + 30) / 60);
-                else snprintf(eta, sizeof(eta), "%u s left", left);
-                snprintf(t, sizeof(t), "<div class=st>%s/s - %s of %s, %s</div>", s3, s1, s2, eta);
-            } else if (total) snprintf(t, sizeof(t), "<div class=st>%s of %s</div>", s1, s2);
-            else snprintf(t, sizeof(t), "<div class=st>%s%s%s</div>", s1, rate ? ", " : "", rate ? s3 : "");
-            sb_str(b, t);
-        } else if (d->state == DL_QUEUED) sb_str(b, "<div class=st>Waiting for another download to finish...</div>");
+                if (left >= 3600) snprintf(eta, sizeof(eta), _("%u h %u min left"), left / 3600, left / 60 % 60);
+                else if (left >= 60) snprintf(eta, sizeof(eta), _("%u min left"), (left + 30) / 60);
+                else snprintf(eta, sizeof(eta), _("%u s left"), left);
+                snprintf(st, sizeof(st), _("%s/s - %s of %s, %s"), s3, s1, s2, eta);
+            } else if (total) snprintf(st, sizeof(st), _("%s of %s"), s1, s2);
+            else snprintf(st, sizeof(st), rate ? "%s, %s/s" : "%s", s1, s3);
+        } else if (d->state == DL_QUEUED) snprintf(st, sizeof(st), "%s", _("Waiting for another download to finish..."));
         else if (d->state == DL_DONE) {
             fmt_bytes(got, s1, sizeof(s1));
-            snprintf(t, sizeof(t), "<div class=st>%s%s</div>", s1, gone ? " - Deleted" : "");
-            sb_str(b, t);
-        } else if (d->state == DL_FAILED) {
-            sb_str(b, "<div class=\"st err\">Failed - ");
-            sb_esc(b, d->err);
-            sb_str(b, "</div>");
-        } else sb_str(b, "<div class=st>Cancelled</div>");
-        sb_str(b, "<div class=acts>");
-        if (live) snprintf(t, sizeof(t), "<a href=\"about:downloads?cancel=%d\">Cancel</a>", d->id);
-        else if (d->state == DL_DONE && !gone) snprintf(t, sizeof(t), "<a href=\"about:downloads?show=%d\">Show in folder</a>", d->id);
-        else snprintf(t, sizeof(t), "<a href=\"about:downloads?retry=%d\">Retry</a>", d->id);
+            snprintf(st, sizeof(st), "%s%s%s", s1, gone ? " - " : "", gone ? _("Deleted") : "");
+        } else if (d->state == DL_FAILED) snprintf(st, sizeof(st), "%s - %s", _("Failed"), d->err);
+        else snprintf(st, sizeof(st), "%s", _("Cancelled"));
+        sb_str(b, d->state == DL_FAILED ? "<div class=\"st err\">" : "<div class=st>");
+        sb_esc(b, st);
+        sb_str(b, "</div><div class=acts>");
+        if (live) snprintf(t, sizeof(t), "<a href=\"about:downloads?cancel=%d\">%s</a>", d->id, _("Cancel"));
+        else if (d->state == DL_DONE && !gone) snprintf(t, sizeof(t), "<a href=\"about:downloads?show=%d\">%s</a>", d->id, _("Show in folder"));
+        else snprintf(t, sizeof(t), "<a href=\"about:downloads?retry=%d\">%s</a>", d->id, _("Retry"));
         sb_str(b, t);
         sb_str(b, "</div></div>");
         if (!live) {
-            snprintf(t, sizeof(t), "<a class=x href=\"about:downloads?remove=%d\" title=\"Remove from list\">X</a>", d->id);
+            snprintf(t, sizeof(t), "<a class=x href=\"about:downloads?remove=%d\" title=\"%s\">X</a>", d->id, _("Remove from list"));
             sb_str(b, t);
         }
         sb_str(b, "</div>");
     }
-    if (!n) sb_str(b, "<div class=empty>Files you download appear here</div>");
+    if (!n) { sb_str(b, "<div class=empty>"); sb_str(b, _("Files you download appear here")); sb_str(b, "</div>"); }
     sb_str(b, "</div>");
     if (running) sb_str(b, "<script>setTimeout(function(){location.reload()},1000)</script>");
     sb_str(b, "</body></html>");
@@ -899,10 +905,10 @@ static void watch_downloads(void) {
             if (url) {
                 *url++ = 0;
                 int id = dl_start(url, buf, t->v);
-                if (id < 0) status(t, "Cannot start the download (too many at once)", 1);
+                if (id < 0) status(t, _("Cannot start the download (too many at once)"), 1);
                 else {
-                    char msg[200];
-                    snprintf(msg, sizeof(msg), "Downloading %s - the arrow (or Ctrl+J) shows your downloads", dl_by_id(id)->name);
+                    char msg[240];
+                    snprintf(msg, sizeof(msg), _("Downloading %s - the arrow (or Ctrl+J) shows your downloads"), dl_by_id(id)->name);
                     status(t, msg, 0);
                     t->follow = id;
                     snprintf(t->follow_msg, sizeof(t->follow_msg), "%s", msg);
@@ -933,17 +939,17 @@ static void watch_downloads(void) {
         dl_t* f = ft->follow ? dl_by_id(ft->follow) : NULL;
         if (!f || (f->state != DL_QUEUED && f->state != DL_RUNNING)) continue;
         if (strcmp(ft->st.status, ft->follow_msg)) { ft->follow = 0; continue; }   /* (the line says something else now) */
-        char msg[160], got[24], tot[24], rate[24];
+        char msg[240], got[24], tot[24], rate[24];
         unsigned long long g = f->prog.got, tt = f->prog.total;
         fmt_bytes(g, got, sizeof(got));
-        if (f->state == DL_QUEUED) snprintf(msg, sizeof(msg), "Waiting to download %s (another one runs) - Ctrl+J shows your downloads", f->name);
+        if (f->state == DL_QUEUED) snprintf(msg, sizeof(msg), _("Waiting to download %s (another one runs) - Ctrl+J shows your downloads"), f->name);
         else if (tt) {
             fmt_bytes(tt, tot, sizeof(tot));
             fmt_bytes(f->prog.rate, rate, sizeof(rate));
             unsigned pct = (unsigned)(g * 100u / tt);
-            if (f->prog.rate) snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%), %s/s - Ctrl+J shows your downloads", f->name, got, tot, pct, rate);
-            else snprintf(msg, sizeof(msg), "Downloading %s - %s of %s (%u%%) - Ctrl+J shows your downloads", f->name, got, tot, pct);
-        } else snprintf(msg, sizeof(msg), "Downloading %s - %s so far - Ctrl+J shows your downloads", f->name, got);
+            if (f->prog.rate) snprintf(msg, sizeof(msg), _("Downloading %s - %s of %s (%u%%), %s/s - Ctrl+J shows your downloads"), f->name, got, tot, pct, rate);
+            else snprintf(msg, sizeof(msg), _("Downloading %s - %s of %s (%u%%) - Ctrl+J shows your downloads"), f->name, got, tot, pct);
+        } else snprintf(msg, sizeof(msg), _("Downloading %s - %s so far - Ctrl+J shows your downloads"), f->name, got);
         if (strcmp(msg, ft->follow_msg)) {
             status(ft, msg, 0);
             snprintf(ft->follow_msg, sizeof(ft->follow_msg), "%s", msg);
@@ -1168,7 +1174,7 @@ static void draw_addr_bar(tab_t* t, int x0, int ty, int aw) {
     }
     const char* a = t ? t->addr : "";
     int tx = x0 + ADDR_PAD, end = x0 + aw - ADDR_PAD;
-    if (!a[0]) { text_px(tx, y, "Type an address", 15, end - tx, C_DIM, abg); return; }
+    if (!a[0]) { text_px(tx, y, _("Type an address"), 15, end - tx, C_DIM, abg); return; }
     const char* host = a;
     const char* sep = strstr(a, "://");
     if (!strncasecmp(a, "https://", 8)) {
@@ -1246,7 +1252,7 @@ static void draw(void) {
         if (i == g_cur) { bg = C_BAR; gfx_round_rect_ex(tx, TABS_Y, w, TAB_H, 9, C_BAR, 256, 3); }
         else if (g_hover == HV_TAB + i || g_hover == HV_CLOSE + i) { bg = 0x00262D38u; gfx_round_rect(tx + 2, TABS_Y + 3, w - 4, TAB_H - 6, 8, bg); }
         else if (i + 1 < g_n && i + 1 != g_cur) gfx_fill_rect(tx + w, TABS_Y + 9, 1, TAB_H - 16, 0x00343B47u);
-        const char* label = g_t[i].st.loading ? "Loading..." : g_t[i].title[0] ? g_t[i].title : "New tab";
+        const char* label = g_t[i].st.loading ? _("Loading...") : g_t[i].title[0] ? g_t[i].title : _("New tab");
         int cy = TABS_Y + TAB_H / 2;
         gfx_draw_text_clip(tx + 12, cy - 4, label, w - 12 - 30, i == g_cur ? C_TEXT : C_DIM, bg);
         /* its close button: an x, in a circle under the mouse */
@@ -1286,7 +1292,11 @@ static void draw(void) {
     /* status line */
     int sy = H - STATUS_H;
     gfx_fill_rect(0, sy, W, STATUS_H, C_STRIP);
-    if (t) gfx_draw_text_clip(10, sy + STATUS_H / 2 - 4, t->st.status, W - 20, t->st.status_err ? C_ERR : C_DIM, C_STRIP);
+    char done[48];
+    unsigned ms;
+    const char* said = t ? _(t->st.status) : "";     /* (the engine's words are English) */
+    if (t && sscanf(t->st.status, "Done (%u ms)", &ms) == 1 && !strchr(t->st.status, '-')) { snprintf(done, sizeof(done), _("Done (%u ms)"), ms); said = done; }
+    if (t) gfx_draw_text_clip(10, sy + STATUS_H / 2 - 4, said, W - 20, t->st.status_err ? C_ERR : C_DIM, C_STRIP);
     draw_suggestions(ADDR_X, sug_y(), aw);
 
     /* "Choose a file to upload" */
@@ -1304,7 +1314,7 @@ static void draw(void) {
         int ax = (W - aw2) / 2, ay = 120;
         bevel(ax, ay, aw2, ah, 0x00262C36u, 0x00707C90u, 0x000C0F14u);
         gfx_fill_rect(ax + 3, ay + 3, aw2 - 6, 16, C_TITLE);
-        gfx_draw_text(ax + 8, ay + 7, "Message from the page", 0x00FFFFFFu, C_TITLE);
+        gfx_draw_text(ax + 8, ay + 7, _("Message from the page"), 0x00FFFFFFu, C_TITLE);
         const char* s = g_alert;
         for (int l = 0; l < lines && *s; l++) {
             char line[64];
@@ -1315,7 +1325,7 @@ static void draw(void) {
             if (*s == '\n') s++;
             gfx_draw_text(ax + 12, ay + 28 + l * 12, line, C_TEXT, 0x00262C36u);
         }
-        tool_button(ax + aw2 / 2 - 30, ay + ah - 26, 60, "OK", 1);
+        tool_button(ax + aw2 / 2 - 30, ay + ah - 26, 60, _("OK"), 1);
     }
     if (ctxmenu_is_open()) ctxmenu_draw();
 }
@@ -1465,7 +1475,7 @@ static void key(int k) {
     if (k == 23) { close_tab(g_cur); return; }                                      /* Ctrl+W */
     if (k == 22) { paste(t); return; }                                              /* Ctrl+V */
     if (k == 3) {                                                                   /* Ctrl+C */
-        if (g_addr_focus) { __banana->clipboard_set(g_edit, (unsigned long)strlen(g_edit)); status(t, "Address copied", 0); }
+        if (g_addr_focus) { __banana->clipboard_set(g_edit, (unsigned long)strlen(g_edit)); status(t, _("Address copied"), 0); }
         else copy_selection(t);
         return;
     }
@@ -1498,12 +1508,12 @@ static void poll_tabs(void) {
         int was = t->st.loading;
         refresh_state(t);
         if (f & BANANA_WEB_TITLE) {
-            __banana->web_info(t->v, t->title, sizeof(t->title), t->addr, sizeof(t->addr));
+            page_info(t);
             g_gen++;
         }
         if (i == g_cur && ((f & BANANA_WEB_DIRTY) || t->st.gen != gen)) g_gen++;
         if (was && !t->st.loading) {             /* a page shown: what the address bar suggests later */
-            __banana->web_info(t->v, t->title, sizeof(t->title), t->addr, sizeof(t->addr));
+            page_info(t);
             if (!t->st.status_err) bh_visit(t->addr, t->title);
             g_gen++;
         }
@@ -1521,7 +1531,7 @@ static void poll_tabs(void) {
             g_pick_on = 1;
             g_pick_tab = i;
             g_pick_done = 0;
-            fc_open("Choose a file to upload", home && home[0] ? home : "/home/banana", NULL, pick_done);
+            fc_open(_("Choose a file to upload"), home && home[0] ? home : "/home/banana", NULL, pick_done);
             g_gen++;
         }
     }
@@ -1575,14 +1585,14 @@ static const char* ladybird_cannot_run(void) {
     __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
     /* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT: x86-64-v2 */
     const unsigned v2 = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23;
-    if ((c & v2) != v2) return "this processor is older than Ladybird needs (x86-64-v2: SSE4.2, POPCNT)";
+    if ((c & v2) != v2) return N_("this processor is older than Ladybird needs (x86-64-v2: SSE4.2, POPCNT)");
     if (access(ladybird_path(), X_OK) != 0)
         return "Ladybird is not installed (no " LADYBIRD_APP " - an image without it, or the app was removed: update from an image that has it)";
     long pages = sysconf(_SC_PHYS_PAGES);
-    if (pages > 0 && (unsigned long long)pages * 4096ull < (900ull << 20)) return "Ladybird needs 1 GB of memory";
+    if (pages > 0 && (unsigned long long)pages * 4096ull < (900ull << 20)) return N_("Ladybird needs 1 GB of memory");
     return NULL;
 #else
-    return "Ladybird runs on the 64-bit system only";
+    return N_("Ladybird runs on the 64-bit system only");
 #endif
 }
 
@@ -1600,11 +1610,12 @@ int main(int argc, char** argv) {
             const char* lb = ladybird_path();
             char* av[] = { (char*)lb, "--disable-sandbox", (char*)url, NULL };
             execv(lb, av);
-            why = "Ladybird did not start";
+            why = N_("Ladybird did not start");
         }
         fprintf(stderr, "browser: %s - the classic browser instead\n", why);
 #if defined(__x86_64__)
-        kport_cmd("notify 'The classic browser, not Ladybird' '%s'", why);
+        kport_refresh();                 /* (the desktop's language) */
+        kport_cmd("notify \"%s\" \"%s\"", _("The classic browser, not Ladybird"), _(why));
 #endif
     }
     if (!BANANA_HAS(__banana, http_save)) { fputs("browser: this system's kernel has no browser tabs (web_ctl)\n", stderr); return 1; }
@@ -1661,7 +1672,7 @@ int main(int argc, char** argv) {
             if (kport_refresh()) g_gen++;
         }
         tab_t* t = cur();
-        snprintf(tt, sizeof(tt), "%s - Banana Browser", t && t->title[0] ? t->title : "New tab");
+        snprintf(tt, sizeof(tt), "%s - Banana Browser", t && t->title[0] ? t->title : _("New tab"));
         if (strcmp(tt, title)) { strcpy(title, tt); __banana->win_set_title(g_win, title); }
         uint32_t sig = g_gen * 2654435761u ^ ctxmenu_signature() ^ (g_pick_on ? fc_generation() * 977u : 0);
         if (sig != shown || !shown) {

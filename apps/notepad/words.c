@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Notepad's own words (gui/i18n.h): English, French, German, Italian, Romansh.
+ * tools/test_words.py looks for those missing. */
+#include "i18n.h"
+
+const i18n_row_t I18N_OWN[] = {
+    { "New", "Nouveau", "Neu", "Nuovo", "Nov" },
+    { "Open...", "Ouvrir...", "Öffnen...", "Apri...", "Avrir..." },
+    { "Save as...", "Enregistrer sous...", "Speichern unter...", "Salva con nome...", "Memorisar sco..." },
+    { "Exit", "Quitter", "Beenden", "Esci", "Terminar" },
+    { "Find...", "Rechercher...", "Suchen...", "Trova...", "Tschertgar..." },
+    { "Find next", "Rechercher le suivant", "Weitersuchen", "Trova successivo", "Tschertgar il proxim" },
+    { "Time/Date", "Heure/Date", "Uhrzeit/Datum", "Ora/Data", "Ura/Data" },
+    { "Status bar", "Barre d'état", "Statusleiste", "Barra di stato", "Trav da status" },
+    { "Find:", "Rechercher :", "Suchen:", "Trova:", "Tschertgar:" },
+    { "Open:", "Ouvrir :", "Öffnen:", "Apri:", "Avrir:" },
+    { "Save as:", "Enregistrer sous :", "Speichern unter:", "Salva con nome:", "Memorisar sco:" },
+    { "Unsaved changes: Save first, or New again to discard them", "Texte non enregistré : Enregistrer d'abord, ou encore Nouveau pour l'abandonner", "Nicht gespeichert: zuerst Speichern, oder noch einmal Neu zum Verwerfen", "Modifiche non salvate: prima Salva, o di nuovo Nuovo per scartarle", "Betg memorisà: l'emprim Memorisar, u anc ina giada Nov per las bandunar" },
+    { "Nothing to redo", "Rien à rétablir", "Nichts zu wiederholen", "Niente da ripetere", "Nagut da repeter" },
+    { "Nothing to undo", "Rien à annuler", "Nichts rückgängig zu machen", "Niente da annullare", "Nagut da revocar" },
+    { "Out of memory", "Mémoire insuffisante", "Zu wenig Speicher", "Memoria insufficiente", "Memia pauca memoria" },
+    { "Out of memory - text unchanged", "Mémoire insuffisante : texte inchangé", "Zu wenig Speicher - Text unverändert", "Memoria insufficiente: testo invariato", "Memia pauca memoria: text nunmidà" },
+    { "New text", "Nouveau texte", "Neuer Text", "Nuovo testo", "Nov text" },
+    { "That is a folder", "C'est un dossier", "Das ist ein Ordner", "È una cartella", "Quai è in ordinatur" },
+    { "New file (saved on Ctrl+S)", "Nouveau fichier (Ctrl+S l'enregistre)", "Neue Datei (Strg+S speichert sie)", "Nuovo file (Ctrl+S lo salva)", "Nova datoteca (Ctrl+S la memorisescha)" },
+    { "Could not read file - text unchanged", "Fichier illisible : texte inchangé", "Datei nicht lesbar - Text unverändert", "File non leggibile: testo invariato", "Datoteca betg legibla: text nunmidà" },
+    { "Not a text file (a picture or a download?)", "Ce n'est pas du texte (une image, un téléchargement ?)", "Keine Textdatei (ein Bild oder ein Download?)", "Non è un file di testo (un'immagine, un download?)", "Betg ina datoteca da text (in maletg, ina telechargiada?)" },
+    { "Out of memory or too many lines - text unchanged", "Mémoire insuffisante ou trop de lignes : texte inchangé", "Zu wenig Speicher oder zu viele Zeilen - Text unverändert", "Memoria insufficiente o troppe righe: testo invariato", "Memia pauca memoria u memia bleras lingias: text nunmidà" },
+    { "Opened %s (%u bytes)", "%s ouvert (%u octets)", "%s geöffnet (%u Bytes)", "%s aperto (%u byte)", "%s è avert (%u bytes)" },
+    { "Out of memory - not saved", "Mémoire insuffisante : non enregistré", "Zu wenig Speicher - nicht gespeichert", "Memoria insufficiente: non salvato", "Memia pauca memoria: betg memorisà" },
+    { "Could not save (bad name, missing folder, or out of space)", "Non enregistré (mauvais nom, dossier absent ou plus de place)", "Nicht gespeichert (falscher Name, Ordner fehlt oder kein Platz)", "Non salvato (nome errato, cartella assente o spazio esaurito)", "Betg memorisà (num fallà, ordinatur mancant u nagin plaz)" },
+    { "Saved %u bytes to %s", "%u octets enregistrés dans %s", "%u Bytes in %s gespeichert", "%u byte salvati in %s", "%u bytes memorisads en %s" },
+    { "Untitled.txt", "Sans titre.txt", "Unbenannt.txt", "Senza titolo.txt", "Senza titel.txt" },
+    { "Copied the line", "Ligne copiée", "Zeile kopiert", "Riga copiata", "La lingia è copiada" },
+    { "Copied", "Copié", "Kopiert", "Copiato", "Copià" },
+    { "\"%s\" not found", "« %s » introuvable", "\"%s\" nicht gefunden", "\"%s\" non trovato", "\"%s\" n'è betg chattà" },
+    { "Untitled", "Sans titre", "Unbenannt", "Senza titolo", "Senza titel" },
+    { "Do you want to save changes to %s?", "Enregistrer les changements de %s ?", "Änderungen an %s speichern?", "Salvare le modifiche a %s?", "Memorisar las midadas da %s?" },
+    { "Out of memory - cannot open editor", "Mémoire insuffisante : l'éditeur ne peut pas s'ouvrir", "Zu wenig Speicher - der Editor kann nicht geöffnet werden", "Memoria insufficiente: impossibile aprire l'editor", "Memia pauca memoria: l'editur na po betg vegnir avert" },
+    { "Save or close the current text first (Ctrl+S)", "Enregistrez ou fermez d'abord le texte ouvert (Ctrl+S)", "Zuerst den offenen Text speichern oder schließen (Strg+S)", "Prima salva o chiudi il testo aperto (Ctrl+S)", "L'emprim memorisar u serrar il text avert (Ctrl+S)" },
+    { "Ctrl+O open, Ctrl+S save, Ctrl+F find, Ctrl+A/C/X/V, right-click pastes", "Ctrl+O ouvrir, Ctrl+S enregistrer, Ctrl+F chercher, clic droit : coller", "Strg+O öffnen, Strg+S speichern, Strg+F suchen, Rechtsklick fügt ein", "Ctrl+O apri, Ctrl+S salva, Ctrl+F cerca, clic destro: incolla", "Ctrl+O avrir, Ctrl+S memorisar, Ctrl+F tschertgar, clic dretg: encollar" },
+    { "No clock", "Pas d'horloge", "Keine Uhr", "Nessun orologio", "Nagina ura" },
+    { "Ln %d, Col %d", "Lig. %d, col. %d", "Z. %d, Sp. %d", "Riga %d, col. %d", "Ling. %d, col. %d" },
+    { "%s%s - Notepad", "%s%s - Bloc-notes", "%s%s - Editor", "%s%s - Blocco note", "%s%s - Bloc da notizias" },
+};
+const int I18N_OWN_N = (int)(sizeof(I18N_OWN) / sizeof(I18N_OWN[0]));

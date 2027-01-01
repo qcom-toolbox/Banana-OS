@@ -101,7 +101,7 @@ static uint32_t lookup(uint32_t c, int light_design) {
 }
 
 uint32_t theme_color(uint32_t c) { return g_on ? lookup(c, 0) : c; }
-uint32_t theme_color_light(uint32_t c) { return g_on ? lookup(c, 1) : c; }
+uint32_t theme_color_light(uint32_t c) { return g_n ? lookup(c, 1) : c; }
 
 /* ── theme files ── */
 static int hexval(const char* s, uint32_t* out) {

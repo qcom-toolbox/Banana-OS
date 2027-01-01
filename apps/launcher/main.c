@@ -46,6 +46,10 @@ static int inside(int mx, int my, int x, int y, int w, int h) {
     return mx >= x && mx < x + w && my >= y && my < y + h;
 }
 
+/* the two buttons at the top: x and width */
+static int tool_w(int i) { return gfx_text_width(i ? _("Refresh") : _("Get apps...")) + 24; }
+static int tool_x(int i) { return i ? 8 + tool_w(0) + 6 : 8; }
+
 static void set_status(const char* s) { snprintf(g_status, sizeof(g_status), "%s", s); g_gen++; }
 
 /* the installed apps with a window of their own (kernel pkg_is_desktop):
@@ -95,8 +99,8 @@ static uint32_t name_color(const char* s) {
 static void run_app(int i) {
     char err[128] = "", msg[200];
     char* argv[1] = { g_apps[i].name };
-    if (__banana->app_run(g_apps[i].name, 1, argv, err, sizeof(err)) < 0) snprintf(msg, sizeof(msg), "%s: %s", g_apps[i].title, err);
-    else snprintf(msg, sizeof(msg), "Started %s", g_apps[i].title);
+    if (__banana->app_run(g_apps[i].name, 1, argv, err, sizeof(err)) < 0) snprintf(msg, sizeof(msg), "%s: %s", _(g_apps[i].title), err);
+    else snprintf(msg, sizeof(msg), _("Started %s"), _(g_apps[i].title));
     set_status(msg);
 }
 
@@ -131,13 +135,13 @@ static void click(int mx, int my) {
     g_gen++;
     kbnav_mouse(&g_nav);
     if (my >= TOOL_Y && my < TOOL_Y + 18) {
-        if (mx >= 8 && mx < 120) {
+        if (mx >= tool_x(0) && mx < tool_x(0) + tool_w(0)) {
             char err[96];
             char* argv[1] = { (char*)"store" };
             if (__banana->app_run("store", 1, argv, err, sizeof(err)) >= 0) set_status(_("Opening the App Store..."));
             else { kport_cmd("deskctl open %s", EXAMPLES_DIR); set_status(_("Double-click a .bpk to install it")); }
         }
-        else if (mx >= 126 && mx < 206) { rescan(); set_status(_("Refreshed")); }
+        else if (mx >= tool_x(1) && mx < tool_x(1) + tool_w(1)) { rescan(); set_status(_("Refreshed")); }
         return;
     }
     int i = tile_at(mx, my);
@@ -166,12 +170,11 @@ static void draw(void) {
     int W = g_w, H = g_h;
     gfx_fill_rect(0, 0, W, H, C_PANEL);
     kbnav_begin(&g_nav);
-    kbnav_add(&g_nav, 8, TOOL_Y, 112, 18);
-    kbnav_add(&g_nav, 126, TOOL_Y, 80, 18);
-    gfx_bevel(8, TOOL_Y, 112, 18, TC(0x303740), TC(0x535D6E), TC(0x15191F));
-    gfx_draw_text(16, TOOL_Y + 5, _("Get apps..."), C_TEXT, TC(0x303740));
-    gfx_bevel(126, TOOL_Y, 80, 18, TC(0x303740), TC(0x535D6E), TC(0x15191F));
-    gfx_draw_text(138, TOOL_Y + 5, _("Refresh"), C_TEXT, TC(0x303740));
+    for (int i = 0; i < 2; i++) {
+        kbnav_add(&g_nav, tool_x(i), TOOL_Y, tool_w(i), 18);
+        gfx_bevel(tool_x(i), TOOL_Y, tool_w(i), 18, TC(0x303740), TC(0x535D6E), TC(0x15191F));
+        gfx_draw_text(tool_x(i) + 12, TOOL_Y + 5, i ? _("Refresh") : _("Get apps..."), C_TEXT, TC(0x303740));
+    }
     if (g_napps == 0) {
         gfx_draw_text(16, GRID_Y + 10, _("No apps installed yet."), C_TEXT, C_PANEL);
         gfx_draw_text(16, GRID_Y + 30, _("Get apps... opens the App Store; or double-click a .bpk"), C_DIM, C_PANEL);
@@ -193,24 +196,24 @@ static void draw(void) {
         char letter[2] = { g_apps[i].title[0], 0 };
         if (letter[0] >= 'a' && letter[0] <= 'z') letter[0] -= 32;
         gfx_draw_text_cells(ix + 8, ty + 16, 2, letter, TC(0xFFFFFF), ic);
-        char t[15];
-        snprintf(t, sizeof(t), "%s", g_apps[i].title);
-        int tl = (int)strlen(t);
-        gfx_draw_text(tx + (TILE_W - tl * 8) / 2, ty + 48, t, C_TEXT, C_TILE);
-        const char* kind = strcmp(g_apps[i].type, "gui") == 0 ? "desktop" : "terminal";
+        const char* t = _(g_apps[i].title);
+        int tl = gfx_text_width(t);
+        gfx_draw_text_clip(tl < TILE_W - 8 ? tx + (TILE_W - tl) / 2 : tx + 4, ty + 48, t, TILE_W - 8, C_TEXT, C_TILE);
+        const char* kind = strcmp(g_apps[i].type, "gui") == 0 ? _("desktop") : _("terminal");
         gfx_draw_text(tx + (TILE_W - gfx_text_width(kind)) / 2, ty + 60, kind, C_DIM, C_TILE);
     }
     int total_rows = (g_napps + cols() - 1) / cols();
     if (total_rows > rows_visible()) {
         char more[64];
-        snprintf(more, sizeof(more), "rows %d-%d of %d (click above/below to scroll)", g_scroll + 1,
+        snprintf(more, sizeof(more), _("rows %d-%d of %d (click above/below to scroll)"), g_scroll + 1,
                  g_scroll + rows_visible(), total_rows);
-        gfx_draw_text(220, TOOL_Y + 5, more, C_DIM, C_PANEL);
+        int mx = tool_x(1) + tool_w(1) + 12;
+        gfx_draw_text_clip(mx, TOOL_Y + 5, more, W - mx - 8, C_DIM, C_PANEL);
     }
     gfx_fill_rect(0, H - 16, W, 16, TC(0x161B22));
     char st[120];
     if (g_status[0]) snprintf(st, sizeof(st), "%s", g_status);
-    else snprintf(st, sizeof(st), "%d app%s - click to open, right-click for more", g_napps, g_napps == 1 ? "" : "s");
+    else snprintf(st, sizeof(st), tr_n(g_napps, "%d app - click to open, right-click for more", "%d apps - click to open, right-click for more"), g_napps);
     int maxc = (W - 16) / 8;
     if (maxc < (int)sizeof(st) && maxc > 0) st[maxc] = 0;
     gfx_draw_text(8, H - 12, st, C_DIM, TC(0x161B22));
@@ -242,11 +245,11 @@ static int nav_code(int k) {
 }
 
 int main(void) {
-    g_win = __banana->win_open("Apps", 520, 360);
+    kport_refresh();                                 /* (the theme, and the language: the title is in it) */
+    g_win = __banana->win_open(_("Apps"), 520, 360);
     if (g_win < 0) { fputs("launcher: the Apps window is part of the desktop (startx) - `pkg list` lists the apps here\n", stderr); return 1; }
     __banana->win_set_resizable(g_win, 280, 180);
     __banana->win_wheel(g_win);
-    kport_refresh();
     target();
     gfx_init();
     rescan();
@@ -284,7 +287,7 @@ int main(void) {
         uint32_t now = __banana->ticks_ms();
         if (now - refreshed >= 1000) {
             refreshed = now;
-            if (kport_refresh()) shown = 0;
+            if (kport_refresh()) { shown = 0; __banana->win_set_title(g_win, _("Apps")); }
         }
         if (now - g_scan_ms > 1500) rescan();          /* apps installed meanwhile */
         if (!g_open) break;

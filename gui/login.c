@@ -2,6 +2,7 @@
 /* The login screen at boot: once a password is set (Settings > Startup or
  * `passwd`), Banana OS asks for it before the console or the desktop come
  * up. Drawn over the wallpaper on a framebuffer, a plain prompt otherwise. */
+#include "i18n.h"
 #include "login.h"
 #include "passwd.h"
 #include "config.h"
@@ -149,8 +150,8 @@ static void draw(const uint32_t* bg, const login_view_t* v) {
     rtc_datetime_t t;
     if (rtc_read_datetime(&t) == 0) {
         char clk[16], day[32];
-        static const char* const MON[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                             "August", "September", "October", "November", "December" };
+        static const char* const MON[12] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                             N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
         ksnprintf(clk, sizeof(clk), "%02u:%02u", t.hour, t.minute);
         ksnprintf(day, sizeof(day), "%u %s %u", t.day, (t.month >= 1 && t.month <= 12) ? MON[t.month - 1] : "", t.year);
         text_center(FONT_SANS, 64, cx, g_h / 2 - 150, clk, 0x00FFFFFFu);
@@ -185,7 +186,7 @@ static void draw(const uint32_t* bg, const login_view_t* v) {
         for (int xx = fx; xx < fx + fw; xx++) g_target[yy * g_stride + xx] = 0x00F4F6FAu;
     int n = u8_cols(v->pw, (int)strlen(v->pw));
     if (n == 0) {
-        text(FONT_SANS, 14, fx + 10, fy + 20, u && !passwd_is_set(u->name) ? "No password - press Enter" : "Password", 0x009098A8u);
+        text(FONT_SANS, 14, fx + 10, fy + 20, u && !passwd_is_set(u->name) ? _("No password - press Enter") : _("Password"), 0x009098A8u);
     } else {
         char dots[3 * 32 + 1];
         int k = 0;
@@ -211,9 +212,9 @@ static void draw(const uint32_t* bg, const login_view_t* v) {
     text_center(FONT_SANS_BOLD, 18, bx + 15, fy + 21, arrow, 0x00FFFFFFu);
 
     if (v->message) text_center(FONT_SANS, 14, cx, fy + fh + 24, v->message, v->message_color);
-    else if (keyboard_caps_lock()) text_center(FONT_SANS, 14, cx, fy + fh + 24, "Caps Lock is on", 0x00FFD070u);
+    else if (keyboard_caps_lock()) text_center(FONT_SANS, 14, cx, fy + fh + 24, _("Caps Lock is on"), 0x00FFD070u);
     else text_center(FONT_SANS, 13, cx, fy + fh + 24,
-                     v->locked ? "Locked - type your password to unlock" : "Type your password and press Enter", 0x00C8D2E0u);
+                     v->locked ? _("Locked - type your password to unlock") : _("Type your password and press Enter"), 0x00C8D2E0u);
 
     text_center(FONT_SANS, 13, cx, g_h - 24, "Banana OS", 0x00C8D2E0u);
     draw_arrow(v->mx, v->my);
@@ -319,13 +320,13 @@ static void login_graphical(int locked, int* mouse_x, int* mouse_y) {
         if (take_keys(&v, &skip, &changed) || (clicked && (v.pw[0] || (who && !passwd_is_set(who->name))))) {
             if (!who) break;
             if (!passwd_is_set(who->name)) { session_set(who->uid); break; }   /* (no password: in) */
-            v.message = "Checking...";
+            v.message = _("Checking...");
             v.message_color = 0x00C8D2E0u;
             draw(bg, &v);
             if (passwd_check(who->name, v.pw)) { if (locked != 1) session_set(who->uid); break; }
             failures++;
             memset(v.pw, 0, sizeof(v.pw));
-            v.message = "Wrong password - try again";
+            v.message = _("Wrong password - try again");
             v.message_color = 0x00FF8A80u;
             draw(bg, &v);
             /* a little longer after every miss (at most 5 s) */

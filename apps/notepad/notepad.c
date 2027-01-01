@@ -70,7 +70,7 @@ static int        g_click_x = -1, g_click_y = -1;
 static int        g_sb_drag, g_sb_dy;
 static int        g_esc;                     /* ESC sequence state */
 static char       g_esc_digit;
-static char       g_status[96];
+static char       g_status[200];
 static int        g_status_err;
 static int        g_prompt;
 static char       g_input[FS_PATH_LEN];
@@ -85,7 +85,7 @@ static void status(const char* s, int err);
 /* New: with unsaved changes, only the second press throws them away */
 static void cmd_new(void) {
     if (g_tb.dirty && !g_confirm_new) {
-        status("Unsaved changes: Save first, or New again to discard them", 1);
+        status(_("Unsaved changes: Save first, or New again to discard them"), 1);
         g_confirm_new = 1;
         return;
     }
@@ -95,7 +95,7 @@ static void cmd_new(void) {
 
 /* the menu bar's menus */
 enum { M_FILE = 0, M_EDIT, M_VIEW, M_COUNT };
-static const char* const MENUS[M_COUNT] = { "File", "Edit", "View" };
+static const char* const MENUS[M_COUNT] = { N_("File"), N_("Edit"), N_("View") };
 static int g_menu_open = -1;            /* the menu pulled down (-1 none) */
 
 /* the menus' commands (ids above any key) */
@@ -174,9 +174,9 @@ static void follow_cursor(void);
 static void undo_redo(int redo) {
     snap_t* from = redo ? g_redo : g_undo;
     int* nf = redo ? &g_nredo : &g_nundo;
-    if (!*nf) { status(redo ? "Nothing to redo" : "Nothing to undo", 0); return; }
+    if (!*nf) { status(redo ? _("Nothing to redo") : _("Nothing to undo"), 0); return; }
     snap_t cur;
-    if (snap_take(&cur) != 0) { status("Out of memory", 1); return; }
+    if (snap_take(&cur) != 0) { status(_("Out of memory"), 1); return; }
     snap_t s = from[--*nf];
     snap_restore(&s);
     snap_free(&s);
@@ -242,45 +242,45 @@ static void full_path(const char* in, char* out, int cap) {
 }
 
 static void new_text(void) {
-    if (tb_load(&g_tb, "", 0) != 0) { status("Out of memory - text unchanged", 1); return; }
+    if (tb_load(&g_tb, "", 0) != 0) { status(_("Out of memory - text unchanged"), 1); return; }
     undo_clear();
     g_tb_ready = 1;
     g_path[0] = 0;
     g_top = g_left = 0;
-    status("New text", 0);
+    status(_("New text"), 0);
 }
 
 static int load(const char* path) {
     int idx = fs_find_file(path);
-    char msg[96];
+    char msg[200];
     if (idx < 0) {
-        if (fs_find_dir(path) >= 0) { status("That is a folder", 1); return -1; }
+        if (fs_find_dir(path) >= 0) { status(_("That is a folder"), 1); return -1; }
         /* a new file: it is created by the first save */
-        if (tb_load(&g_tb, "", 0) != 0) { status("Out of memory - text unchanged", 1); return -1; }
+        if (tb_load(&g_tb, "", 0) != 0) { status(_("Out of memory - text unchanged"), 1); return -1; }
         g_tb_ready = 1;
         undo_clear();
         kstrlcpy(g_path, path, sizeof(g_path));
         g_top = g_left = 0;
-        status("New file (saved on Ctrl+S)", 0);
+        status(_("New file (saved on Ctrl+S)"), 0);
         return 0;
     }
     fs_pin(idx);
     fs_file_t* f = fs_get_file(idx);
     if (!f || !f->loaded || !f->content) {
         fs_unpin(idx);
-        status("Could not read file - text unchanged", 1);
+        status(_("Could not read file - text unchanged"), 1);
         return -1;
     }
-    if (fs_is_binary(idx)) { fs_unpin(idx); status("Not a text file (a picture or a download?)", 1); return -1; }
+    if (fs_is_binary(idx)) { fs_unpin(idx); status(_("Not a text file (a picture or a download?)"), 1); return -1; }
     uint32_t size = f->size;
     int rc = tb_load(&g_tb, f->content, size);
     fs_unpin(idx);
-    if (rc != 0) { status("Out of memory or too many lines - text unchanged", 1); return -1; }
+    if (rc != 0) { status(_("Out of memory or too many lines - text unchanged"), 1); return -1; }
     undo_clear();
     g_tb_ready = 1;
     kstrlcpy(g_path, path, sizeof(g_path));
     g_top = g_left = 0;
-    ksnprintf(msg, sizeof(msg), "Opened %s (%u bytes)", path, size);
+    ksnprintf(msg, sizeof(msg), _("Opened %s (%u bytes)"), path, size);
     status(msg, 0);
     return 0;
 }
@@ -288,16 +288,16 @@ static int load(const char* path) {
 static int save_to(const char* path) {
     uint32_t len;
     char* text = tb_text(&g_tb, &len);
-    if (!text) { status("Out of memory - not saved", 1); return -1; }
+    if (!text) { status(_("Out of memory - not saved"), 1); return -1; }
     int idx = fs_find_file(path);
     if (idx < 0) idx = fs_create(path);
     int rc = idx >= 0 ? fs_write(idx, text, len) : -1;
     kfree(text);
-    if (rc != 0) { status("Could not save (bad name, missing folder, or out of space)", 1); return -1; }
+    if (rc != 0) { status(_("Could not save (bad name, missing folder, or out of space)"), 1); return -1; }
     kstrlcpy(g_path, path, sizeof(g_path));
     g_tb.dirty = 0;
-    char msg[96];
-    ksnprintf(msg, sizeof(msg), "Saved %u bytes to %s", len, path);
+    char msg[200];
+    ksnprintf(msg, sizeof(msg), _("Saved %u bytes to %s"), len, path);
     status(msg, 0);
     return 0;
 }
@@ -343,7 +343,7 @@ static void open_dialog(void) {
 static void save_dialog(void) {
     char dir[FS_PATH_LEN];
     start_dir(dir, sizeof(dir));
-    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled.txt";
+    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : _("Untitled.txt");
     g_fc = 1;
     fc_save(_("Save As"), dir, name, np_save_done);
     g_gen++;
@@ -368,12 +368,12 @@ static void copy(void) {
     if (!s) {                                   /* nothing selected: the current line */
         tb_line_t* l = &g_tb.lines[g_tb.cy];
         clipboard_set(l->s, l->len);
-        status("Copied the line", 0);
+        status(_("Copied the line"), 0);
         return;
     }
     clipboard_set(s, n);
     kfree(s);
-    status("Copied", 0);
+    status(_("Copied"), 0);
 }
 
 static void cut(void) {
@@ -413,8 +413,8 @@ static void find_next(void) {
     if (!g_find[0]) { start_prompt(P_FIND, ""); return; }
     if (tb_find(&g_tb, g_find)) { follow_cursor(); status("", 0); }
     else {
-        char msg[96];
-        ksnprintf(msg, sizeof(msg), "\"%s\" not found", g_find);
+        char msg[200];
+        ksnprintf(msg, sizeof(msg), _("\"%s\" not found"), g_find);
         status(msg, 1);
     }
 }
@@ -462,10 +462,10 @@ static void draw_close_box(void) {
     gfx_round_frame(bx, by, bw, CB_H, 10, TC(0x262C36), TC(0x434D5E));
     gfx_draw_text(bx + 14, by + 10, _("Notepad"), TC(0x9AA6B6), TC(0x262C36));
     char line[96];
-    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled";
-    ksnprintf(line, sizeof(line), "Do you want to save changes to %s?", name);
+    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : _("Untitled");
+    ksnprintf(line, sizeof(line), _("Do you want to save changes to %s?"), name);
     gfx_draw_text_clip(bx + 14, by + 38, line, bw - 28, TC(0xE8EEF6), TC(0x262C36));
-    static const char* const B[3] = { "Cancel", "Don't Save", "Save" };
+    static const char* const B[3] = { N_("Cancel"), N_("Don't Save"), N_("Save") };
     for (int i = 0; i < 3; i++) {
         int x = bx + bw - 12 - (i + 1) * 100 + 8, y = by + CB_H - 32;
         uint32_t base = i == 2 ? TC(0x3A7BD5) : TC(0x303740);
@@ -502,20 +502,20 @@ static void prompt_done(int ok) {
 
 static void notepad_open_inner(const char* path) {
     if (!g_tb_ready) {
-        if (tb_load(&g_tb, "", 0) != 0) { status("Out of memory - cannot open editor", 1); return; }
+        if (tb_load(&g_tb, "", 0) != 0) { status(_("Out of memory - cannot open editor"), 1); return; }
         g_tb_ready = 1;
     }
     if (path && *path) {
         if (g_open && g_tb.dirty && strcmp(path, g_path) != 0) {
             /* keep the unsaved text: ask first */
-            status("Save or close the current text first (Ctrl+S)", 1);
+            status(_("Save or close the current text first (Ctrl+S)"), 1);
         } else {
             char full[FS_PATH_LEN];
             full_path(path, full, sizeof(full));
             load(full);
         }
     } else if (!g_open && !g_path[0] && !g_tb.dirty) {
-        status("Ctrl+O open, Ctrl+S save, Ctrl+F find, Ctrl+A/C/X/V, right-click pastes", 0);
+        status(_("Ctrl+O open, Ctrl+S save, Ctrl+F find, Ctrl+A/C/X/V, right-click pastes"), 0);
     }
     g_open = 1;
     g_gen++;
@@ -581,7 +581,7 @@ static int has_selection(void) { int a, b, c, d; return tb_sel_bounds(&g_tb, &a,
 
 static void insert_time_date(void) {
     rtc_datetime_t dt;
-    if (rtc_read_datetime(&dt) != 0) { status("No clock", 1); return; }
+    if (rtc_read_datetime(&dt) != 0) { status(_("No clock"), 1); return; }
     char s[32];
     ksnprintf(s, sizeof(s), "%02u:%02u %02u/%02u/%04u", dt.hour, dt.minute, dt.day, dt.month, dt.year);
     undo_mark(3);
@@ -631,30 +631,28 @@ static void open_menu(int m) {
     int has_sel = has_selection();
     ctx_item_t it[12];
     int n = 0;
-#define ADD(l, i, d) do { it[n].label = (l); it[n].id = (i); it[n].disabled = (d); n++; } while (0)
+#define ADD(l, i, d) it[n++] = (ctx_item_t){ (l), (i), (d) }
     if (m == M_FILE) {
-        ADD(_("New            Ctrl+N"), CMD_NEW, 0);
-        ADD(_("Open...        Ctrl+O"), CMD_OPEN, 0);
-        ADD(_("Save           Ctrl+S"), CMD_SAVE, 0);
-        ADD(_("Save as..."), CMD_SAVEAS, 0);
+        ADD("New\tCtrl+N", CMD_NEW, 0);
+        ADD("Open...\tCtrl+O", CMD_OPEN, 0);
+        ADD("Save\tCtrl+S", CMD_SAVE, 0);
+        ADD("Save as...", CMD_SAVEAS, 0);
         ADD(CTX_SEP, 0, 0);
-        ADD(_("Exit"), CMD_EXIT, 0);
+        ADD("Exit", CMD_EXIT, 0);
     } else if (m == M_EDIT) {
-        ADD(_("Undo           Ctrl+Z"), CMD_UNDO, !g_nundo);
-        ADD(_("Redo           Ctrl+Y"), CMD_REDO, !g_nredo);
+        ADD("Undo\tCtrl+Z", CMD_UNDO, !g_nundo);
+        ADD("Redo\tCtrl+Y", CMD_REDO, !g_nredo);
         ADD(CTX_SEP, 0, 0);
-        ADD(_("Cut            Ctrl+X"), CMD_CUT, !has_sel);
-        ADD(_("Copy           Ctrl+C"), CMD_COPY, !has_sel);
-        ADD(_("Paste          Ctrl+V"), CMD_PASTE, !clip_n);
-        ADD(_("Delete         Del"), CMD_DELETE, 0);
+        ADD("Cut\tCtrl+X", CMD_CUT, !has_sel);
+        ADD("Copy\tCtrl+C", CMD_COPY, !has_sel);
+        ADD("Paste\tCtrl+V", CMD_PASTE, !clip_n);
+        ADD("Delete\tDel", CMD_DELETE, 0);
         ADD(CTX_SEP, 0, 0);
-        ADD(_("Find...        Ctrl+F"), CMD_FIND, 0);
-        ADD(_("Find next      F3"), CMD_FINDNEXT, 0);
-        ADD(_("Select all     Ctrl+A"), CMD_SELALL, 0);
-        ADD(_("Time/Date      F5"), CMD_TIMEDATE, 0);
-    } else {
-        ADD(g_statusbar ? _("Status bar  (shown)") : _("Status bar  (hidden)"), CMD_STATUSBAR, 0);
-    }
+        ADD("Find...\tCtrl+F", CMD_FIND, 0);
+        ADD("Find next\tF3", CMD_FINDNEXT, 0);
+        ADD("Select all\tCtrl+A", CMD_SELALL, 0);
+        ADD("Time/Date\tF5", CMD_TIMEDATE, 0);
+    } else ADD("Status bar", CMD_STATUSBAR, g_statusbar ? CTX_CHECK : 0);
 #undef ADD
     g_menu_open = m;
     ctxmenu_open(g_win.x + menu_x(m), g_win.y + MENU_Y + MENU_H, it, n, menu_cb, NULL);
@@ -967,7 +965,7 @@ void notepad_draw(const fb_info_t* fi) {
         gfx_fill_rect(x + 1, sy, w - 2, 1, C_LINE);
         gfx_round_rect_ex(x + 1, sy + 1, w - 2, STATUS_H - 1, rr, C_BAR, 256, 4 | 8);
         char pos[48];
-        ksnprintf(pos, sizeof(pos), "Ln %d, Col %d", g_tb.cy + 1, tb_col(&g_tb, g_tb.cy, g_tb.cx) + 1);
+        ksnprintf(pos, sizeof(pos), _("Ln %d, Col %d"), g_tb.cy + 1, tb_col(&g_tb, g_tb.cy, g_tb.cx) + 1);
         const char* seg[3] = { pos, "Unix (LF)", "UTF-8" };
         int sx = x + w - 18;
         for (int i = 2; i >= 0; i--) {
@@ -1000,8 +998,8 @@ void notepad_resize(int w, int h) {
 
 /* its title, as the kernel's copy drew it: "*name - Notepad" */
 void notepad_title(char* out, int cap) {
-    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : "Untitled";
-    ksnprintf(out, (size_t)cap, "%s%s - Notepad", g_tb.dirty ? "*" : "", name);
+    const char* name = g_path[0] && strrchr(g_path, '/') ? strrchr(g_path, '/') + 1 : _("Untitled");
+    ksnprintf(out, (size_t)cap, _("%s%s - Notepad"), g_tb.dirty ? "*" : "", name);
 }
 
 /* the close button: asks first when there are unsaved changes */

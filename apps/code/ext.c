@@ -149,12 +149,12 @@ static int remove_tree(const char* dir, int depth) {
 
 int ext_uninstall(int i, char* msg, int cap) {
     if (i < 0 || i >= g_next) return -1;
-    if (g_ext[i].builtin) { snprintf(msg, (size_t)cap, "%s comes with Banana Code: disable it instead", g_ext[i].name); return -1; }
+    if (g_ext[i].builtin) { snprintf(msg, (size_t)cap, ui_tr("%s comes with Banana Code: disable it instead"), g_ext[i].name); return -1; }
     char name[64];
     snprintf(name, sizeof(name), "%s", g_ext[i].name);
     remove_tree(g_ext[i].dir, 0);
     ext_load_all();
-    snprintf(msg, (size_t)cap, "Uninstalled %s", name);
+    snprintf(msg, (size_t)cap, ui_tr("Uninstalled %s"), name);
     return 0;
 }
 
@@ -181,11 +181,11 @@ int ext_install_folder(const char* dir, char* msg, int cap) {
     json_t* j = t ? json_parse(t) : NULL;
     free(t);
     const char* id = j ? json_str(j, "id", "") : "";
-    if (!id[0]) { snprintf(msg, (size_t)cap, "%s has no extension.json with an \"id\"", dir); json_free(j); return -1; }
+    if (!id[0]) { snprintf(msg, (size_t)cap, ui_tr("%s has no extension.json with an \"id\""), dir); json_free(j); return -1; }
     char dst[PATH_MAX_];
     join_path(dst, sizeof(dst), USER_EXT_DIR, id);
     int rc = copy_tree(dir, dst, 0);
-    snprintf(msg, (size_t)cap, rc ? "Could not copy %s" : "Installed %s", json_str(j, "name", id));
+    snprintf(msg, (size_t)cap, rc ? ui_tr("Could not copy %s") : ui_tr("Installed %s"), json_str(j, "name", id));
     json_free(j);
     ext_load_all();
     return rc;

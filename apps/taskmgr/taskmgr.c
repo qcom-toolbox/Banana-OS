@@ -125,7 +125,7 @@ static const scr_info_t* scr_info(void) {
     const char* l = line_of("fb", 0);
     return l && sscanf(l, "%u %u %u %u", &s.width, &s.height, &s.bpp, &s.pitch) == 4 ? &s : NULL;
 }
-static const char* audio_device_name(void) { const char* l = line_of("sound", 0); return l ? l : "none"; }
+static const char* audio_device_name(void) { const char* l = line_of("sound", 0); return l ? l : _("none"); }
 static int sensors_cpu_temp(void) { int t; const char* l = line_of("temp", 0); return l && sscanf(l, "%d", &t) == 1 ? t : SENSOR_NONE; }
 static const char* cpu_brand(void) { const char* l = line_of("brand", 0); return l && strcmp(l, "-") ? l : "Processor"; }
 static uint32_t uptime_ms(void) { unsigned u = 0; const char* l = line_of("up", 0); if (l) sscanf(l, "%u", &u); return u; }
@@ -161,7 +161,7 @@ static void task_snapshot(task_info_t* t, int max) {
     }
 }
 static const char* task_state_str(task_state_t s) {
-    return s == TASK_RUNNING ? "running" : s == TASK_READY ? "ready" : s == TASK_SLEEPING ? "sleep" : s == TASK_AWAY ? "core" : "unused";
+    return s == TASK_RUNNING ? _("running") : s == TASK_READY ? _("ready") : s == TASK_SLEEPING ? _("sleep") : _("running");
 }
 /* what it does: the system's commands, as the user who runs it */
 static int app_kill(int id) { return kport_cmd("taskctl end %d", id); }
@@ -205,7 +205,7 @@ static int        g_page, g_dev;
 static int        g_sel = -1, g_scroll;
 static int        g_cores_view;          /* Overview > CPU: a graph per logical processor */
 static uint32_t   g_gen, g_sample_ms;
-static char       g_status[96];
+static char       g_status[200];
 static kbnav_t    g_nav;
 
 /* the history, one sample a second */
@@ -231,21 +231,21 @@ static int inside(int mx, int my, int x, int y, int w, int h) {
 
 /* (KiB: more than 4 GiB fits) */
 static void human_kb(uint32_t kb, char* out, int cap) {
-    if (kb >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u GB", kb >> 20, ((kb >> 10) & 1023) * 10 / 1024);
-    else if (kb >= 1024) ksnprintf(out, (size_t)cap, "%u.%u MB", kb >> 10, (kb & 1023) * 10 / 1024);
-    else ksnprintf(out, (size_t)cap, "%u KB", kb);
+    if (kb >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u %s", kb >> 20, ((kb >> 10) & 1023) * 10 / 1024, _("GB"));
+    else if (kb >= 1024) ksnprintf(out, (size_t)cap, "%u.%u %s", kb >> 10, (kb & 1023) * 10 / 1024, _("MB"));
+    else ksnprintf(out, (size_t)cap, "%u %s", kb, _("KB"));
 }
 
 static void human_bytes64(uint64_t b, char* out, int cap) {
-    if (b >= (1ull << 30)) ksnprintf(out, (size_t)cap, "%u.%u GB", (uint32_t)(b >> 30), (uint32_t)((b >> 20) & 1023) * 10 / 1024);
-    else if (b >= (1ull << 20)) ksnprintf(out, (size_t)cap, "%u.%u MB", (uint32_t)(b >> 20), (uint32_t)((b >> 10) & 1023) * 10 / 1024);
-    else ksnprintf(out, (size_t)cap, "%u KB", (uint32_t)(b >> 10));
+    if (b >= (1ull << 30)) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)(b >> 30), (uint32_t)((b >> 20) & 1023) * 10 / 1024, _("GB"));
+    else if (b >= (1ull << 20)) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)(b >> 20), (uint32_t)((b >> 10) & 1023) * 10 / 1024, _("MB"));
+    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)(b >> 10), _("KB"));
 }
 
 /* a rate: "1.5 MB/s" */
 static void rate(uint32_t bps, char* out, int cap) {
-    if (bps >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u MB/s", bps >> 20, ((bps >> 10) & 1023) * 10 / 1024);
-    else ksnprintf(out, (size_t)cap, "%u KB/s", bps >> 10);
+    if (bps >= (1u << 20)) ksnprintf(out, (size_t)cap, "%u.%u %s/s", bps >> 20, ((bps >> 10) & 1023) * 10 / 1024, _("MB"));
+    else ksnprintf(out, (size_t)cap, "%u %s/s", bps >> 10, _("KB"));
 }
 
 /* network: "120 Kbps" (bits, as Windows) */
@@ -376,7 +376,7 @@ static void end_task(int row) {
     if (r->kind == R_APP) app_kill(r->handle);
     else if (r->kind == R_WINDOW) gui_window_close(r->handle);
     else return;
-    ksnprintf(g_status, sizeof(g_status), "Ended %s", r->text);
+    ksnprintf(g_status, sizeof(g_status), _("Ended %s"), r->text);
     g_gen++;
 }
 
@@ -499,8 +499,8 @@ uint32_t taskmgr_signature(void) {
 #define ROW_H    26
 #define CARD_H   96
 
-static const char* const VIEW_NAMES[P_COUNT] = { "Overview", "Processes", "Tasks" };
-static const char* const DEV_NAMES[D_COUNT] = { "CPU", "Memory", "Disk", "Network", "GPU" };
+static const char* const VIEW_NAMES[P_COUNT] = { N_("Overview"), N_("Processes"), N_("Tasks") };
+static const char* const DEV_NAMES[D_COUNT] = { "CPU", N_("Memory"), N_("Disk"), N_("Network"), "GPU" };
 static uint32_t dev_color(int d) {
     switch (d) {
     case D_CPU:  return TC(0x4C8DF6);
@@ -607,7 +607,7 @@ static void dev_value(int d, char* big, int bcap, char* sub, int scap) {
     case D_CPU: {
         int cores = cpu_count() < 1 ? 1 : cpu_count();
         ksnprintf(big, (size_t)bcap, "%d%%", last(g_cpu_hist));
-        ksnprintf(sub, (size_t)scap, "%d core%s", cores, cores == 1 ? "" : "s");
+        ksnprintf(sub, (size_t)scap, tr_n(cores, "%d core", "%d cores"), cores);
         break; }
     case D_MEM:
         meminfo_get(&m);
@@ -621,7 +621,7 @@ static void dev_value(int d, char* big, int bcap, char* sub, int scap) {
         rate(g_rd_rate + g_wr_rate, sub, scap);
         break;
     case D_NET:
-        if (!net_dev()) { kstrlcpy(big, "-", (size_t)bcap); kstrlcpy(sub, "No adapter", (size_t)scap); break; }
+        if (!net_dev()) { kstrlcpy(big, "-", (size_t)bcap); kstrlcpy(sub, _("No adapter"), (size_t)scap); break; }
         bits(g_tx_rate + g_rx_rate, big, bcap);
         kstrlcpy(sub, net_dev()->ifname, (size_t)scap);
         break;
@@ -636,7 +636,7 @@ static void dev_value(int d, char* big, int bcap, char* sub, int scap) {
 
 /* the chosen device's details: label / value pairs */
 #define KV_MAX 16
-static char g_kk[KV_MAX][28], g_kv[KV_MAX][48];
+static char g_kk[KV_MAX][40], g_kv[KV_MAX][48];
 static int  g_nkv;
 static void kv(const char* k, const char* v) {
     if (g_nkv >= KV_MAX) return;
@@ -656,45 +656,45 @@ static void dev_details(int d, char* title_sub, int cap) {
         kstrlcpy(title_sub, cpu_brand(), (size_t)cap);
         snap_tasks();
         for (int i = 0; i < g_ntasks; i++) if (g_tasks[i].state != TASK_UNUSED) threads++;
-        ksnprintf(a, sizeof(a), "%d%%", last(g_cpu_hist)); kv("Utilization", a);
-        ksnprintf(a, sizeof(a), "%d", smp_phys_cores() > 0 ? smp_phys_cores() : cores); kv("Cores", a);
-        ksnprintf(a, sizeof(a), "%d", cores); kv("Logical processors", a);
-        ksnprintf(a, sizeof(a), "%d", app_count()); kv("Apps", a);
-        ksnprintf(a, sizeof(a), "%d", threads); kv("Tasks", a);
-        ksnprintf(a, sizeof(a), "%u:%02u:%02u:%02u", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60); kv("Up time", a);
+        ksnprintf(a, sizeof(a), "%d%%", last(g_cpu_hist)); kv(_("Utilization"), a);
+        ksnprintf(a, sizeof(a), "%d", smp_phys_cores() > 0 ? smp_phys_cores() : cores); kv(_("Cores"), a);
+        ksnprintf(a, sizeof(a), "%d", cores); kv(_("Logical processors"), a);
+        ksnprintf(a, sizeof(a), "%d", app_count()); kv(_("Apps"), a);
+        ksnprintf(a, sizeof(a), "%d", threads); kv(_("Tasks"), a);
+        ksnprintf(a, sizeof(a), "%u:%02u:%02u:%02u", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60); kv(_("Up time"), a);
         uint32_t l1, l2, l3;
         caches(&l1, &l2, &l3);
-        if (l1) { ksnprintf(a, sizeof(a), "%u KB", l1); kv("L1 cache", a); }
-        if (l2) { human_kb(l2, a, sizeof(a)); kv("L2 cache", a); }
-        if (l3) { human_kb(l3, a, sizeof(a)); kv("L3 cache", a); }
-        kv("Virtual machine", in_vm() ? "Yes" : "No");
+        if (l1) { ksnprintf(a, sizeof(a), "%u %s", l1, _("KB")); kv(_("L1 cache"), a); }
+        if (l2) { human_kb(l2, a, sizeof(a)); kv(_("L2 cache"), a); }
+        if (l3) { human_kb(l3, a, sizeof(a)); kv(_("L3 cache"), a); }
+        kv(_("Virtual machine"), in_vm() ? _("Yes") : _("No"));
         int temp = sensors_cpu_temp();
-        if (temp != SENSOR_NONE) { ksnprintf(a, sizeof(a), "%d C", temp); kv("Temperature", a); }
+        if (temp != SENSOR_NONE) { ksnprintf(a, sizeof(a), "%d C", temp); kv(_("Temperature"), a); }
     } else if (d == D_MEM) {
         human_kb(m.installed_kb ? m.installed_kb : m.total_kb, a, sizeof(a));
-        ksnprintf(title_sub, (size_t)cap, "%s installed", a);
+        ksnprintf(title_sub, (size_t)cap, _("%s installed"), a);
         zswap_stats_t zs;
         zswap_stats(&zs);
-        human_kb(m.used_kb - m.cached_kb, a, sizeof(a)); kv("In use", a);
-        human_kb(m.avail_kb, a, sizeof(a)); kv("Available", a);
-        human_kb(m.cached_kb, a, sizeof(a)); kv("Cached files", a);
-        human_kb(m.free_kb, a, sizeof(a)); kv("Free", a);
-        human_kb(m.kernel_kb, a, sizeof(a)); kv("Kernel", a);
-        human_kb(m.files_kb, a, sizeof(a)); kv("File data", a);
-        human_kb(m.largest_kb, a, sizeof(a)); kv("Largest block", a);
+        human_kb(m.used_kb - m.cached_kb, a, sizeof(a)); kv(_("In use"), a);
+        human_kb(m.avail_kb, a, sizeof(a)); kv(_("Available"), a);
+        human_kb(m.cached_kb, a, sizeof(a)); kv(_("Cached files"), a);
+        human_kb(m.free_kb, a, sizeof(a)); kv(_("Free"), a);
+        human_kb(m.kernel_kb, a, sizeof(a)); kv(_("Kernel"), a);
+        human_kb(m.files_kb, a, sizeof(a)); kv(_("File data"), a);
+        human_kb(m.largest_kb, a, sizeof(a)); kv(_("Largest block"), a);
         human_kb(zs.pages * 4u, a, sizeof(a));
         human_kb((uint32_t)(zs.bytes / 1024u), b, sizeof(b));
-        ksnprintf(line, sizeof(line), "%s in %s", a, b); kv("Compressed", line);
-        human_kb(zs.disk_pages * 4u, a, sizeof(a)); kv("Swapped out", zswap_disk_bytes() ? a : "no swap area");
+        ksnprintf(line, sizeof(line), _("%s in %s"), a, b); kv(_("Compressed"), line);
+        human_kb(zs.disk_pages * 4u, a, sizeof(a)); kv(_("Swapped out"), zswap_disk_bytes() ? a : _("no swap area"));
     } else if (d == D_DISK) {
-        kstrlcpy(title_sub, "All disks", (size_t)cap);
-        ksnprintf(a, sizeof(a), "%d%%", last(g_disk_hist)); kv("Active time", a);
-        rate(g_rd_rate, a, sizeof(a)); kv("Read speed", a);
-        rate(g_wr_rate, a, sizeof(a)); kv("Write speed", a);
+        kstrlcpy(title_sub, _("All disks"), (size_t)cap);
+        ksnprintf(a, sizeof(a), "%d%%", last(g_disk_hist)); kv(_("Active time"), a);
+        rate(g_rd_rate, a, sizeof(a)); kv(_("Read speed"), a);
+        rate(g_wr_rate, a, sizeof(a)); kv(_("Write speed"), a);
         uint64_t rd, wr;
         disk_io_stats(&rd, &wr, NULL);
-        human_bytes64(rd, a, sizeof(a)); kv("Read since start", a);
-        human_bytes64(wr, a, sizeof(a)); kv("Written", a);
+        human_bytes64(rd, a, sizeof(a)); kv(_("Read since start"), a);
+        human_bytes64(wr, a, sizeof(a)); kv(_("Written"), a);
         for (int i = 0; g_nkv < KV_MAX; i++) {
             const char* l = line_of("blk", i);
             if (!l) break;
@@ -702,40 +702,40 @@ static void dev_details(int d, char* title_sub, int cap) {
             int sys = 0;
             if (sscanf(l, "%llu %d", &bytes, &sys) != 2) continue;
             human_bytes64(bytes, a, sizeof(a));
-            ksnprintf(line, sizeof(line), "%s%s", a, sys ? ", system" : "");
+            ksnprintf(line, sizeof(line), sys ? _("%s, system") : "%s", a);
             kv(after_fields(l, 2), line);
         }
     } else if (d == D_NET) {
         netdev_t* nd = net_dev();
-        kstrlcpy(title_sub, nd ? nd->model : "No adapter", (size_t)cap);
-        bits(g_tx_rate, a, sizeof(a)); kv("Send", a);
-        bits(g_rx_rate, a, sizeof(a)); kv("Receive", a);
-        kv("Adapter", nd ? nd->ifname : "none");
-        kv("IPv4 address", nd && nd->configured ? nd->ip : "-");
+        kstrlcpy(title_sub, nd ? nd->model : _("No adapter"), (size_t)cap);
+        bits(g_tx_rate, a, sizeof(a)); kv(_("Send"), a);
+        bits(g_rx_rate, a, sizeof(a)); kv(_("Receive"), a);
+        kv(_("Adapter"), nd ? nd->ifname : _("none"));
+        kv(_("IPv4 address"), nd && nd->configured ? nd->ip : "-");
         if (nd) {
-            kv("MAC address", nd->mac);
-            human_kb(nd->tx_bytes / 1024, a, sizeof(a)); kv("Sent", a);
-            human_kb(nd->rx_bytes / 1024, a, sizeof(a)); kv("Received", a);
-            ksnprintf(a, sizeof(a), "%u errors, %u dropped", nd->errors, nd->rx_dropped); kv("Problems", a);
+            kv(_("MAC address"), nd->mac);
+            human_kb(nd->tx_bytes / 1024, a, sizeof(a)); kv(_("Sent"), a);
+            human_kb(nd->rx_bytes / 1024, a, sizeof(a)); kv(_("Received"), a);
+            ksnprintf(a, sizeof(a), _("%u errors, %u dropped"), nd->errors, nd->rx_dropped); kv(_("Problems"), a);
         }
     } else {
         gpu_t* g = gpu_active();
         const scr_info_t* fi = scr_info();
-        kstrlcpy(title_sub, g ? g->name : "VBE / UEFI framebuffer", (size_t)cap);
-        if (g_gpu_measured) { ksnprintf(a, sizeof(a), "%d%%", last(g_gpu_hist)); kv("Utilization", a); }
+        kstrlcpy(title_sub, g ? g->name : _("VBE / UEFI framebuffer"), (size_t)cap);
+        if (g_gpu_measured) { ksnprintf(a, sizeof(a), "%d%%", last(g_gpu_hist)); kv(_("Utilization"), a); }
         uint64_t vu = gpu_vram_used();
         if (vu || (g && g->vram)) {
             human_kb((uint32_t)(vu >> 10), a, sizeof(a));
             if (g && g->vram) { human_kb((uint32_t)(g->vram >> 10), b, sizeof(b)); ksnprintf(line, sizeof(line), "%s / %s", a, b); }
             else kstrlcpy(line, a, sizeof(line));
-            kv("Video memory", line);
+            kv(_("Video memory"), line);
         }
-        kv("Driver", g ? g->driver : "none (firmware's mode)");
+        kv(_("Driver"), g ? g->driver : _("none (firmware's mode)"));
         if (fi) {
-            ksnprintf(a, sizeof(a), "%u x %u, %u-bit", fi->width, fi->height, fi->bpp); kv("Screen", a);
-            human_kb(fi->pitch * fi->height / 1024, a, sizeof(a)); kv("Framebuffer", a);
+            ksnprintf(a, sizeof(a), "%u x %u, %u-bit", fi->width, fi->height, fi->bpp); kv(_("Screen"), a);
+            human_kb(fi->pitch * fi->height / 1024, a, sizeof(a)); kv(_("Framebuffer"), a);
         }
-        kv("Sound", audio_device_name());
+        kv(_("Sound"), audio_device_name());
     }
 }
 
@@ -903,7 +903,7 @@ static void draw_bar(void) {
         char s[64];
         meminfo_t m;
         meminfo_get(&m);
-        ksnprintf(s, sizeof(s), "%d apps   %d tasks", g_napps, g_nbg);
+        ksnprintf(s, sizeof(s), _("%d apps   %d tasks"), g_napps, g_nbg);
         txt_right(g_win.x + g_win.w - 18, y + 7, s, C_FAINT);
         return;
     }
@@ -958,8 +958,8 @@ static void draw_overview(void) {
         int half = sw / 2;
         gfx_round_rect(sx + (g_cores_view ? half : 0) + 2, sy + 2, half - 4, 20, 6, C_CARD2);
         kbnav_add(&g_nav, sx, sy, sw, 24);
-        txt(sx + (half - txt_w("Overall")) / 2, sy + 5, "Overall", g_cores_view ? C_DIM : C_TEXT);
-        txt(sx + half + (half - txt_w("Per core")) / 2, sy + 5, "Per core", g_cores_view ? C_TEXT : C_DIM);
+        txt(sx + (half - txt_w(_("Overall"))) / 2, sy + 5, _("Overall"), g_cores_view ? C_DIM : C_TEXT);
+        txt(sx + half + (half - txt_w(_("Per core"))) / 2, sy + 5, _("Per core"), g_cores_view ? C_TEXT : C_DIM);
     }
     gfx_round_rect(gx, gy, gw, gh, 10, TC(0x191E26));
     if (g_dev == D_CPU && g_cores_view && cores > 1) {
@@ -970,7 +970,7 @@ static void draw_overview(void) {
             gfx_round_rect(x0, y0, cw2, ch2, 6, C_CARD);
             area_graph(x0 + 2, y0 + 18, cw2 - 4, ch2 - 20, g_core_hist[i], NULL, 100, dev_color(D_CPU), 0);
             char cl[24];
-            ksnprintf(cl, sizeof(cl), "Core %d   %d%%", i, last(g_core_hist[i]));
+            ksnprintf(cl, sizeof(cl), _("Core %d   %d%%"), i, last(g_core_hist[i]));
             txt(x0 + 8, y0 + 4, cl, C_DIM);
         }
     } else if (g_dev == D_GPU && !g_gpu_measured) {
@@ -1061,7 +1061,7 @@ static void draw_tasks(void) {
         ksnprintf(a, sizeof(a), "%u", t->pid);
         txt(tcol(0), ry + 5, a, C_FAINT);
         txt_clip(tcol(1), ry + 5, t->name, tcol(2) - tcol(1) - 12, C_TEXT);
-        const char* st = t->state == TASK_AWAY ? "running" : task_state_str(t->state);
+        const char* st = task_state_str(t->state);
         txt(tcol(2), ry + 5, st, C_DIM);
         if (t->cpu >= 0) { ksnprintf(a, sizeof(a), "%d", t->cpu); txt(tcol(3), ry + 5, a, C_DIM); }
         else txt(tcol(3), ry + 5, "-", C_FAINT);
@@ -1084,8 +1084,8 @@ static void draw_actions(void) {
     gfx_fill_rect(g_win.x + 1, y, g_win.w - 2, 1, C_LINE);
     char s[96];
     if (g_status[0]) kstrlcpy(s, g_status, sizeof(s));
-    else if (g_page == P_TASKS) ksnprintf(s, sizeof(s), "%d tasks   right-click one: its priority", g_ntvis);
-    else ksnprintf(s, sizeof(s), "%d apps, %d system tasks", g_napps, g_nbg);
+    else if (g_page == P_TASKS) ksnprintf(s, sizeof(s), _("%d tasks   right-click one: its priority"), g_ntvis);
+    else ksnprintf(s, sizeof(s), _("%d apps, %d system tasks"), g_napps, g_nbg);
     txt_clip(g_win.x + 18, y + 14, s, g_win.w - 290, g_status[0] ? C_TEXT : C_FAINT);
     if (g_page != P_PROCS) return;
     int can = g_sel >= 0 && g_sel < g_nrows && g_rows[g_sel].kind != R_GROUP && g_rows[g_sel].kind != R_TASK;
@@ -1113,7 +1113,7 @@ void taskmgr_draw(void) {
 
 /* ── input ── */
 static const struct { const char* name; int nice; } PRIOS[] = {
-    { "High", -10 }, { "Above normal", -5 }, { "Normal", 0 }, { "Below normal", 5 }, { "Low", 10 },
+    { N_("High"), -10 }, { N_("Above normal"), -5 }, { N_("Normal"), 0 }, { N_("Below normal"), 5 }, { N_("Low"), 10 },
 };
 
 static void menu_cb(int id, void* arg) {
@@ -1124,7 +1124,7 @@ static void menu_cb(int id, void* arg) {
     else if (id >= 10 && id < 15 && g_menu_pid >= 0) {
         int k = id - 10;
         if (task_set_nice(g_menu_pid, PRIOS[k].nice) == 0)
-            ksnprintf(g_status, sizeof(g_status), "Task %d: priority %s (nice %d)", g_menu_pid, PRIOS[k].name, PRIOS[k].nice);
+            ksnprintf(g_status, sizeof(g_status), _("Task %d: priority %s (nice %d)"), g_menu_pid, _(PRIOS[k].name), PRIOS[k].nice);
     }
     g_gen++;
 }
@@ -1133,14 +1133,8 @@ static void prio_menu(int mx, int my, int pid) {
     g_menu_pid = pid;
     int cur = 0;
     for (int i = 0; i < g_ntasks; i++) if ((int)g_tasks[i].pid == pid) cur = g_tasks[i].nice;
-    static char labels[5][32];
     ctx_item_t items[5];
-    for (int k = 0; k < 5; k++) {
-        ksnprintf(labels[k], sizeof(labels[k]), "%s%s", cur == PRIOS[k].nice ? "* " : "  ", PRIOS[k].name);
-        items[k].label = labels[k];
-        items[k].id = 10 + k;
-        items[k].disabled = 0;
-    }
+    for (int k = 0; k < 5; k++) items[k] = (ctx_item_t){ PRIOS[k].name, 10 + k, cur == PRIOS[k].nice ? CTX_CHECK : 0 };
     ctxmenu_open(mx, my, items, 5, menu_cb, NULL);
 }
 

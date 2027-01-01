@@ -12,6 +12,7 @@
  * the middle or right button pastes; the wheel scrolls.
  */
 #include <banana.h>
+#include "words.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -489,9 +490,10 @@ static void draw(term_t* t) {
 static const uint32_t pref_colors[]={0x1D232C,0x101010,0x002B36,0xF8FAFC,0xE5E5E5,0x93A1A1,0xF4D35E,0x2563EB,0x2AA198,0xF38BA8};
 static void preferences_draw(void){
  bwin_t* w=&g_preferences;if(w->id<0)return;
+ words_lang();
  bwin_clear(w,0x171D27);
- bwin_font(w,20,15,BANANA_FONT_SANS_BOLD,18,"Terminal preferences",0xF1F5F9);
- const char* labels[]={"Theme","Text size","Background","Text color","Cursor style","Cursor color","Shell for new tabs"};
+ bwin_font(w,20,15,BANANA_FONT_SANS_BOLD,18,_("Terminal preferences"),0xF1F5F9);
+ const char* labels[]={_("Theme"),_("Text size"),_("Background"),_("Text color"),_("Cursor style"),_("Cursor color"),_("Shell for new tabs")};
  char values[7][48];
  snprintf(values[0],48,"%s",g_prefs.theme<0?"custom":term_themes[g_prefs.theme]);
  snprintf(values[1],48,"%d px",g_prefs.font);
@@ -510,22 +512,23 @@ static void preferences_draw(void){
  bwin_fill_rect(w,20,312,416,42,g_prefs.bg);
  bwin_font(w,30,321,BANANA_FONT_MONO,16,"banana@pc:~$ echo hello",g_prefs.fg);
  bwin_fill_rect(w,275,g_prefs.cursor==1?338:321,g_prefs.cursor==2?2:9,g_prefs.cursor==1?2:20,g_prefs.cursor_color);
- const char* note=g_pref_status[0]?g_pref_status:g_pref_edit>=0?"Six hex digits. Enter applies; Esc cancels.":"Saved automatically. Existing shells keep running.";
+ const char* note=g_pref_status[0]?g_pref_status:g_pref_edit>=0?_("Six hex digits. Enter applies; Esc cancels."):_("Saved automatically. Existing shells keep running.");
  bwin_font(w,20,368,BANANA_FONT_SANS,12,note,g_pref_status[0]?0xFDA4AF:0x94A3B8);
  bwin_update(w);
 }
 static void preferences_open(void){
  if(g_preferences.id>=0)return;
- if(bwin_open(&g_preferences,"Terminal preferences",456,400)<0)return;
+ words_lang();
+ if(bwin_open(&g_preferences,_("Terminal preferences"),456,400)<0)return;
  preferences_draw();
 }
 static void preferences_commit(term_prefs_t next){
  g_pref_status[0]=0;
- if(next.shell==2&&access("/bin/zsh",X_OK)<0){snprintf(g_pref_status,sizeof(g_pref_status),"Zsh is not installed");preferences_draw();return;}
+ if(next.shell==2&&access("/bin/zsh",X_OK)<0){snprintf(g_pref_status,sizeof(g_pref_status),"%s",_("Zsh is not installed"));preferences_draw();return;}
  int resized=next.font!=g_font;
  g_prefs=next;if(resized)set_font(g_prefs.font);
  for(int i=0;i<MAX_WINDOWS;i++)if(g_w[i].open){if(resized)resize_tabs(&g_w[i]);g_w[i].dirty=2;g_w[i].bar_dirty=1;}
- if(term_prefs_save(&g_prefs)<0)snprintf(g_pref_status,sizeof(g_pref_status),"Could not save preferences");
+ if(term_prefs_save(&g_prefs)<0)snprintf(g_pref_status,sizeof(g_pref_status),"%s",_("Could not save preferences"));
  preferences_draw();
 }
 static void preferences_event(const banana_event_t* ev){
@@ -533,7 +536,7 @@ static void preferences_event(const banana_event_t* ev){
   int k=ev->key;size_t n=strlen(g_pref_hex);
   if(k==27){g_pref_edit=-1;g_pref_status[0]=0;preferences_draw();return;}
   if(k=='\n'||k=='\r'){
-   if(n!=6){snprintf(g_pref_status,sizeof(g_pref_status),"Enter six hexadecimal digits");preferences_draw();return;}
+   if(n!=6){snprintf(g_pref_status,sizeof(g_pref_status),"%s",_("Enter six hexadecimal digits"));preferences_draw();return;}
    term_prefs_t next=g_prefs;
    term_prefs_set(&next,g_pref_edit==2?"background":g_pref_edit==3?"foreground":"cursor_color",g_pref_hex);
    g_pref_edit=-1;preferences_commit(next);return;
@@ -664,7 +667,7 @@ static void scroll_view(term_t* t, int lines) {
 
 static void set_zoom(int size) {
     set_font(size);g_prefs.font=g_font;
-    if(term_prefs_save(&g_prefs)<0)snprintf(g_pref_status,sizeof(g_pref_status),"Could not save preferences");
+    if(term_prefs_save(&g_prefs)<0)snprintf(g_pref_status,sizeof(g_pref_status),"%s",_("Could not save preferences"));
     if(g_preferences.id>=0)preferences_draw();
     for (int i = 0; i < MAX_WINDOWS; i++) if (g_w[i].open) { resize_tabs(&g_w[i]); g_w[i].dirty = 2; }
 }
@@ -979,9 +982,10 @@ int main(int argc, char** argv) {
                 int st = tab->status;
                 if (WIFEXITED(st) && WEXITSTATUS(st) == 0) { close_tab(t, k); continue; }
                 if (WIFSIGNALED(st) && WTERMSIG(st) == SIGHUP) { close_tab(t, k); continue; }
-                char m[96];
-                if (WIFSIGNALED(st)) snprintf(m, sizeof(m), "\r\n\x1b[0;7m[ended by signal %d - a key closes the tab]\x1b[0m", WTERMSIG(st));
-                else snprintf(m, sizeof(m), "\r\n\x1b[0;7m[exited with status %d - a key closes the tab]\x1b[0m", WEXITSTATUS(st));
+                char m[200], why[160];
+                snprintf(why, sizeof(why), WIFSIGNALED(st) ? _("ended by signal %d - a key closes the tab") : _("exited with status %d - a key closes the tab"),
+                         WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+                snprintf(m, sizeof(m), "\r\n\x1b[0;7m[%s]\x1b[0m", why);
                 vt_write(tab->vt, m, strlen(m));
                 tab->dead = 1;
             }

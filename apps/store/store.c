@@ -14,6 +14,7 @@
  */
 #include <banana_components.h>
 #include <banana.h>
+#include "words.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,8 +242,18 @@ static void job_finished(void) {
     int j = job;
     job = JOB_NONE;
     if (j == JOB_ICONS) return;
-    if (job_rc < 0) set_status(1, "%s", job_msg[0] ? job_msg : "it did not work");
-    else if (job_msg[0]) set_status(0, "%s", job_msg);
+    if (job_rc < 0) set_status(1, "%s", job_msg[0] ? job_msg : _("it did not work"));
+    else if (job_msg[0]) {
+        int apps, from, up = 0;                  /* ("139 packages from 2 sources - 3 can be upgraded (apt upgrade)") */
+        if (j == JOB_UPDATE && sscanf(job_msg, "%d package%*[^0-9]%d", &apps, &from) == 2) {
+            const char* more = strstr(job_msg, " - ");
+            char l[96];
+            snprintf(l, sizeof(l), from == 1 ? word_n(apps, "%d app from %d server", "%d apps from %d server") : _("%d apps from %d servers"), apps, from);
+            if (more && sscanf(more, " - %d", &up) == 1 && up) snprintf(job_msg, sizeof(job_msg), _("%s - updates: %d"), l, up);
+            else snprintf(job_msg, sizeof(job_msg), "%s", l);
+        }
+        set_status(0, "%s", job_msg);
+    }
     reload();
     start_job(JOB_ICONS, NULL);                 /* pictures of new packages */
 }
@@ -273,7 +284,9 @@ static void clamp_scroll(void) {
 }
 
 /* the sidebar's entries: 0 Discover, 1 Updates, 2 Installed, 3+ categories */
-static int side_y(int i) { return 64 + i * 30 + (i >= 3 ? 30 : 0); }
+/* the lines on the left; the categories closer together in a low window, so they end above Servers */
+static int side_step(void) { int s = ncats ? (win.h - 104 - 12 - 184) / ncats : 30; return s > 30 ? 30 : s < 17 ? 17 : s; }
+static int side_y(int i) { return i < 3 ? 64 + i * 30 : 184 + (i - 3) * side_step(); }
 
 /* ── drawing ── */
 static void draw_icon(int i, int x, int y, int size) {
@@ -320,11 +333,24 @@ static void draw_icon(int i, int x, int y, int size) {
 /* the action a package's button does, and its label */
 enum { ACT_NONE = 0, ACT_INSTALL, ACT_OPEN, ACT_UPDATE, ACT_REMOVE };
 static int main_action(const banana_pkg_t* p, const char** label) {
-    if (is_upgradable(p)) { *label = "Update"; return ACT_UPDATE; }
-    if (is_installed(p)) { *label = !strcmp(p->type, "gui") ? "Open" : "Run"; return ACT_OPEN; }
-    if (p->flags & BANANA_PKG_AVAILABLE) { *label = "Get"; return ACT_INSTALL; }
+    if (is_upgradable(p)) { *label = _("Update"); return ACT_UPDATE; }
+    if (is_installed(p)) { *label = !strcmp(p->type, "gui") ? _("Open") : _("Run"); return ACT_OPEN; }
+    if (p->flags & BANANA_PKG_AVAILABLE) { *label = _("Get"); return ACT_INSTALL; }
     *label = "";
     return ACT_NONE;
+}
+
+/* a button's width for its words, at least min */
+static int pill_w(const char* label, int min) {
+    int w = banana_font_width(BOLD, 13, label) + 20;
+    return w > min ? w : min;
+}
+
+/* a card's button: the same width on all of them, but where there is an update */
+static int card_bw(const char* label) {
+    int w = pill_w(_("Open"), 72);
+    w = pill_w(_("Run"), w); w = pill_w(_("Get"), w);
+    return label ? pill_w(label, w) : w;
 }
 
 static void pill(int x, int y, int w, int h, const char* label, unsigned int bg, unsigned int fg) {
@@ -348,14 +374,16 @@ static void draw_card(int k) {
     if (y + CARD_H < list_y() || y > list_y() + list_h()) return;
     bwin_fill_rect(&win, x, y, w, CARD_H, k == sel ? C_SEL : C_CARD);
     draw_icon(i, x + 14, y + (CARD_H - ICON) / 2, ICON);
-    int tx = x + 14 + ICON + 14, bw = 78, tw = w - (tx - x) - bw - 22;
+    int tx = x + 14 + ICON + 14, bw, tw;
+    const char* label = NULL;
+    int a = main_action(p, &label);
+    bw = card_bw(label);
+    tw = w - (tx - x) - bw - 22;
     text_fit(tx, y + 14, BOLD, 15, p->title, tw, C_TEXT);
     char sub[96];
-    snprintf(sub, sizeof(sub), "%s  -  %s", p->category[0] ? p->category : "Other", is_installed(p) ? p->installed : p->version);
+    snprintf(sub, sizeof(sub), "%s  -  %s", _(p->category[0] ? p->category : "Other"), is_installed(p) ? p->installed : p->version);
     text_fit(tx, y + 36, SANS, 12, sub, tw, C_DIM);
     text_fit(tx, y + 56, SANS, 13, p->description[0] ? p->description : p->name, tw, 0xC8D0DCu);
-    const char* label;
-    int a = main_action(p, &label);
     if (working_on(p)) pill(x + w - bw - 14, y + (CARD_H - 28) / 2, bw, 28, "...", C_LINE, C_DIM);
     else if (a) pill(x + w - bw - 14, y + (CARD_H - 28) / 2, bw, 28, label, a == ACT_INSTALL || a == ACT_UPDATE ? C_ACCENT : C_LINE, 0xFFFFFFu);
 }
@@ -363,50 +391,49 @@ static void draw_card(int k) {
 /* the app's page: buttons from x, y; returns how many */
 static int detail_buttons(const banana_pkg_t* p, int* acts, const char** labels) {
     int n = 0;
-    if (is_upgradable(p)) { acts[n] = ACT_UPDATE; labels[n++] = "Update"; }
+    if (is_upgradable(p)) { acts[n] = ACT_UPDATE; labels[n++] = _("Update"); }
     if (is_installed(p)) {
-        if (strcmp(p->type, "driver")) { acts[n] = ACT_OPEN; labels[n++] = !strcmp(p->type, "gui") ? "Open" : "Run"; }
-        acts[n] = ACT_REMOVE; labels[n++] = "Remove";
-    } else if (p->flags & BANANA_PKG_AVAILABLE) { acts[n] = ACT_INSTALL; labels[n++] = "Install"; }
+        if (strcmp(p->type, "driver")) { acts[n] = ACT_OPEN; labels[n++] = _(!strcmp(p->type, "gui") ? "Open" : "Run"); }
+        acts[n] = ACT_REMOVE; labels[n++] = _("Remove");
+    } else if (p->flags & BANANA_PKG_AVAILABLE) { acts[n] = ACT_INSTALL; labels[n++] = _("Install"); }
     return n;
 }
 
 static void draw_detail(void) {
     const banana_pkg_t* p = &pkgs[detail];
     int x = main_x() + 28, y = TOP_H + 16, w = main_w() - 56;
-    pill(main_x() + 16, 14, 70, 28, "< Back", C_LINE, C_TEXT);
+    pill(main_x() + 16, 14, pill_w(_("< Back"), 70), 28, _("< Back"), C_LINE, C_TEXT);
     draw_icon(detail, x, y, ICON * 2);
     int tx = x + ICON * 2 + 24;
     text_fit(tx, y + 6, BOLD, 24, p->title, w - (tx - x), C_TEXT);
     char line[200];
-    snprintf(line, sizeof(line), "%s%s%s", p->author[0] ? p->author : "", p->author[0] ? "  -  " : "", p->category[0] ? p->category : "Other");
+    snprintf(line, sizeof(line), "%s%s%s", p->author[0] ? p->author : "", p->author[0] ? "  -  " : "", _(p->category[0] ? p->category : "Other"));
     text_fit(tx, y + 40, SANS, 14, line, w - (tx - x), C_DIM);
     int acts[3];
     const char* labels[3];
     int nb = detail_buttons(p, acts, labels);
-    for (int b = 0; b < nb; b++) {
-        int bx = tx + b * 112;
-        if (working_on(p)) { pill(bx, y + 68, 100, 32, b == 0 ? "Working..." : "", C_LINE, C_DIM); break; }
-        pill(bx, y + 68, 100, 32, labels[b], acts[b] == ACT_REMOVE || acts[b] == ACT_OPEN ? C_LINE : C_ACCENT,
+    for (int b = 0, bx = tx; b < nb; bx += pill_w(labels[b], 100) + 12, b++) {
+        if (working_on(p)) { pill(bx, y + 68, pill_w(_("Working..."), 100), 32, _("Working..."), C_LINE, C_DIM); break; }
+        pill(bx, y + 68, pill_w(labels[b], 100), 32, labels[b], acts[b] == ACT_REMOVE || acts[b] == ACT_OPEN ? C_LINE : C_ACCENT,
              acts[b] == ACT_REMOVE ? 0xFF8A80u : 0xFFFFFFu);
     }
     y += ICON * 2 + 30;
     bwin_fill_rect(&win, x, y, w, 1, C_LINE);
     y += 16;
-    y = text_wrap(x, y, SANS, 15, p->description[0] ? p->description : "No description.", w, C_TEXT, 8) + 14;
+    y = text_wrap(x, y, SANS, 15, p->description[0] ? p->description : _("No description."), w, C_TEXT, 8) + 14;
     struct { const char* k; char v[160]; } rows[7];
     int nr = 0;
-    rows[nr].k = "Package"; snprintf(rows[nr++].v, 160, "%s", p->name);
-    if (p->flags & BANANA_PKG_AVAILABLE) { rows[nr].k = "Version"; snprintf(rows[nr++].v, 160, "%s", p->version); }
-    rows[nr].k = "Installed";
-    if (is_installed(p)) snprintf(rows[nr++].v, 160, "%s%s", p->installed, (p->flags & BANANA_PKG_AUTO) ? " (for another app)" : "");
-    else snprintf(rows[nr++].v, 160, "no");
-    rows[nr].k = "Kind"; snprintf(rows[nr++].v, 160, "%s", !strcmp(p->type, "gui") ? "desktop app" : !strcmp(p->type, "driver") ? "driver" : "terminal app");
-    if (p->size) { rows[nr].k = "Download"; snprintf(rows[nr++].v, 160, "%u KB", (p->size + 1023) / 1024); }
-    if (p->depends[0]) { rows[nr].k = "Needs"; snprintf(rows[nr++].v, 160, "%s", p->depends); }
+    rows[nr].k = _("Package"); snprintf(rows[nr++].v, 160, "%s", p->name);
+    if (p->flags & BANANA_PKG_AVAILABLE) { rows[nr].k = _("Version"); snprintf(rows[nr++].v, 160, "%s", p->version); }
+    rows[nr].k = _("Installed version");
+    if (is_installed(p)) snprintf(rows[nr++].v, 160, "%s %s", p->installed, (p->flags & BANANA_PKG_AUTO) ? _("(for another app)") : "");
+    else snprintf(rows[nr++].v, 160, "%s", _("none"));
+    rows[nr].k = _("Kind"); snprintf(rows[nr++].v, 160, "%s", !strcmp(p->type, "gui") ? _("desktop app") : !strcmp(p->type, "driver") ? _("driver") : _("terminal app"));
+    if (p->size) { rows[nr].k = _("Download"); snprintf(rows[nr++].v, 160, "%u %s", (p->size + 1023) / 1024, _("KB")); }
+    if (p->depends[0]) { rows[nr].k = _("Needs"); snprintf(rows[nr++].v, 160, "%s", p->depends); }
     for (int r = 0; r < nr; r++) {
-        bwin_font(&win, x, y, SANS, 13, rows[r].k, C_DIM);
-        text_fit(x + 110, y, SANS, 13, rows[r].v, w - 110, C_TEXT);
+        text_fit(x, y, SANS, 13, rows[r].k, 138, C_DIM);
+        text_fit(x + 144, y, SANS, 13, rows[r].v, w - 144, C_TEXT);
         y += 22;
     }
 }
@@ -450,52 +477,52 @@ static int official_there(void) {
 static void draw_servers(void) {
     int x = srv_x(), w = srv_w();
     if (nsrcs < 0) {
-        bwin_font(&win, x, TOP_H + 40, SANS, 15, "This version of Banana OS cannot change the servers here - use apt add-repo.", C_DIM);
+        bwin_font(&win, x, TOP_H + 40, SANS, 15, _("This version of Banana OS cannot change the servers here - use apt add-repo."), C_DIM);
         return;
     }
     int max = srv_form_y() + scroll + 230 - (win.h - 24);      /* scrolled to the end at most */
     if (scroll > max) scroll = max > 0 ? max : 0;
     int y = 20 - scroll;
-    bwin_font(&win, x, y, BOLD, 22, "Servers", C_TEXT);
-    text_fit(x, y + 36, SANS, 13, "The App Store gets its apps from these repositories. A new one's apps show up once it has been read.",
+    bwin_font(&win, x, y, BOLD, 22, _("Servers"), C_TEXT);
+    text_fit(x, y + 36, SANS, 13, _("The App Store gets its apps from these repositories. A new one's apps show up once it has been read."),
              w, C_DIM);
     y = srv_rows_y();
-    if (!nsrcs) bwin_font(&win, x + 12, y + 14, SANS, 14, "No server - add one below.", C_DIM);
+    if (!nsrcs) bwin_font(&win, x + 12, y + 14, SANS, 14, _("No server - add one below."), C_DIM);
     for (int i = 0; i < nsrcs; i++, y += SRC_ROW) {
         bwin_fill_rect(&win, x, y, w, SRC_ROW - 6, C_CARD);
         text_fit(x + 12, y + 6, BOLD, 14, srcs[i].url, w - 130, C_TEXT);
-        const char* how = srcs[i].has_key ? "signed - its apps are checked with its key" :
-                          !strncmp(srcs[i].url, "file://", 7) ? "a folder on this computer" :
-                          srcs[i].trusted ? "trusted without a key" : "no key - not used until it has one";
+        const char* how = srcs[i].has_key ? _("signed - its apps are checked with its key") :
+                          !strncmp(srcs[i].url, "file://", 7) ? _("a folder on this computer") :
+                          srcs[i].trusted ? _("trusted without a key") : _("no key - not used until it has one");
         bwin_font(&win, x + 12, y + 24, SANS, 11, how,
                   srcs[i].has_key ? C_GREEN : srcs[i].trusted || !strncmp(srcs[i].url, "file://", 7) ? C_WARN : 0xFF8A80u);
-        pill(x + w - 96, y + 6, 84, 28, "Remove", C_LINE, 0xFF8A80u);
+        pill(x + w - 96, y + 6, 84, 28, _("Remove"), C_LINE, 0xFF8A80u);
     }
     y = srv_form_y();
     bwin_fill_rect(&win, x, y, w, 1, C_LINE);
-    bwin_font(&win, x, y + 14, BOLD, 16, "Add a server", C_TEXT);
-    bwin_font(&win, x, y + 44, SANS, 12, "Address", C_DIM);
+    bwin_font(&win, x, y + 14, BOLD, 16, _("Add a server"), C_TEXT);
+    bwin_font(&win, x, y + 44, SANS, 12, _("Address"), C_DIM);
     field(x, y + 60, w, f_url, "https://apps.example.org/banana", f_focus == 1);
-    bwin_font(&win, x, y + 100, SANS, 12, "Key - 64 hex digits, from whoever runs the server (Ctrl+V pastes)", C_DIM);
-    field(x, y + 116, w, f_key, "the server's Ed25519 key", f_focus == 2);
+    bwin_font(&win, x, y + 100, SANS, 12, _("Key - 64 hex digits, from whoever runs the server (Ctrl+V pastes)"), C_DIM);
+    field(x, y + 116, w, f_key, _("the server's Ed25519 key"), f_focus == 2);
     bwin_fill_rect(&win, x, y + 158, 16, 16, f_trust ? C_ACCENT : 0x0F1217u);
     bwin_rect(&win, x, y + 158, 16, 16, f_trust ? C_ACCENT : C_DIM);
     if (f_trust) bwin_font(&win, x + 3, y + 158, BOLD, 12, "x", 0xFFFFFFu);
-    text_fit(x + 24, y + 158, SANS, 13, "No key: trust it anyway - anyone on the way to it could change its apps", w - 24,
+    text_fit(x + 24, y + 158, SANS, 13, _("No key: trust it anyway - anyone on the way to it could change its apps"), w - 24,
              f_trust ? C_WARN : C_TEXT);
-    pill(x, y + 188, 100, 32, "Add", C_ACCENT, 0xFFFFFFu);
-    if (!official_there()) pill(x + 112, y + 188, 190, 32, "Add the official server", C_LINE, C_TEXT);
+    pill(x, y + 188, 100, 32, _("Add"), C_ACCENT, 0xFFFFFFu);
+    if (!official_there()) pill(x + 112, y + 188, pill_w(_("Add the official server"), 190), 32, _("Add the official server"), C_LINE, C_TEXT);
 }
 
 static void add_server(void) {
     char m[200];
-    if (busy()) { set_status(1, "%s", "Wait for the current job to finish"); return; }
-    if (!f_url[0]) { set_status(1, "%s", "Type the server's address first"); f_focus = 1; return; }
+    if (busy()) { set_status(1, "%s", _("Wait for the current job to finish")); return; }
+    if (!f_url[0]) { set_status(1, "%s", _("Type the server's address first")); f_focus = 1; return; }
     if (banana_repo_add_source(f_url, f_key[0] ? f_key : NULL, f_trust, m, sizeof(m)) != 0) {
-        set_status(1, "%s", m[0] ? m : "it could not be added");
+        set_status(1, "%s", m[0] ? m : _("it could not be added"));
         return;
     }
-    set_status(0, "Added %s - getting its apps...", f_url);
+    set_status(0, _("Added %s - getting its apps..."), f_url);
     f_url[0] = f_key[0] = 0;
     f_trust = 0;
     f_focus = 0;
@@ -510,9 +537,9 @@ static void servers_click(int mx, int my) {
     for (int i = 0; i < nsrcs; i++, y += SRC_ROW) {
         if (mx >= x + w - 96 && mx < x + w - 12 && my >= y + 6 && my < y + 34) {
             char m[200];
-            if (busy()) { set_status(1, "%s", "Wait for the current job to finish"); return; }
+            if (busy()) { set_status(1, "%s", _("Wait for the current job to finish")); return; }
             if (banana_repo_remove_source(srcs[i].url, m, sizeof(m)) == 0) {
-                set_status(0, "Removed %s", srcs[i].url);
+                set_status(0, _("Removed %s"), srcs[i].url);
                 load_sources();
                 start_job(JOB_UPDATE, NULL);        /* its apps leave the lists */
             } else set_status(1, "%s", m);
@@ -526,7 +553,7 @@ static void servers_click(int mx, int my) {
     else if (my >= y + 116 && my < y + 146) f_focus = 2;
     else if (my >= y + 154 && my < y + 178) f_trust = !f_trust;
     else if (mx < x + 100 && my >= y + 188 && my < y + 220) add_server();
-    else if (!official_there() && mx >= x + 112 && mx < x + 302 && my >= y + 188 && my < y + 220) {
+    else if (!official_there() && mx >= x + 112 && mx < x + 112 + pill_w(_("Add the official server"), 190) && my >= y + 188 && my < y + 220) {
         strcpy(f_url, "official");
         f_key[0] = 0;
         add_server();
@@ -555,12 +582,13 @@ static void draw_sidebar(void) {
     bwin_fill_rect(&win, 0, 0, SIDE_W, win.h, C_SIDE);
     bwin_fill_rect(&win, SIDE_W - 1, 0, 1, win.h, C_LINE);
     bwin_font(&win, 18, 18, BOLD, 20, "App Store", C_TEXT);
-    const char* names[3] = { "Discover", "Updates", "Installed" };
+    const char* names[3] = { _("Discover"), _("Updates"), _("Installed") };
     int n_up = updates_count();
     for (int i = 0; i < 3 + ncats; i++) {
         int y = side_y(i);
         int active = (i < 3 && page == i && detail < 0) || (i >= 3 && page == PG_CATEGORY && cat == i - 3 && detail < 0);
-        if (active) bwin_fill_rect(&win, 8, y - 6, SIDE_W - 16, 28, C_SEL);
+        int top = i < 3 ? 6 : (side_step() - 18) / 2;
+        if (active) bwin_fill_rect(&win, 8, y - top, SIDE_W - 16, i < 3 ? 28 : 18 + 2 * top - 2, C_SEL);
         if (i < 3) {
             bwin_font(&win, 22, y, active ? BOLD : SANS, 14, names[i], C_TEXT);
             if (i == 1 && n_up) {
@@ -569,14 +597,14 @@ static void draw_sidebar(void) {
                 pill(SIDE_W - 48, y - 3, 30, 20, c, C_ACCENT, 0xFFFFFFu);
             }
         } else {
-            text_fit(22, y, active ? BOLD : SANS, 13, cats[i - 3], SIDE_W - 40, active ? C_TEXT : 0xC8D0DCu);
+            text_fit(22, y, active ? BOLD : SANS, 13, _(cats[i - 3]), SIDE_W - 40, active ? C_TEXT : 0xC8D0DCu);
         }
     }
-    if (ncats) bwin_font(&win, 22, side_y(3) - 26, BOLD, 11, "CATEGORIES", C_DIM);
+    if (ncats) bwin_font(&win, 22, side_y(3) - 26, BOLD, 11, _("CATEGORIES"), C_DIM);
     int sy = win.h - 104, sact = page == PG_SERVERS && detail < 0;
     if (sact) bwin_fill_rect(&win, 8, sy - 6, SIDE_W - 16, 28, C_SEL);
-    bwin_font(&win, 22, sy, sact ? BOLD : SANS, 14, "Servers", C_TEXT);
-    pill(16, win.h - 64, SIDE_W - 32, 30, busy() && job == JOB_UPDATE ? "Refreshing..." : "Refresh", C_LINE, C_TEXT);
+    bwin_font(&win, 22, sy, sact ? BOLD : SANS, 14, _("Servers"), C_TEXT);
+    pill(16, win.h - 64, SIDE_W - 32, 30, busy() && job == JOB_UPDATE ? _("Refreshing...") : _("Refresh"), C_LINE, C_TEXT);
 }
 
 static void draw_top(void) {
@@ -587,24 +615,24 @@ static void draw_top(void) {
     bwin_fill_rect(&win, x, 12, sw, 32, 0x0F1217u);
     bwin_rect(&win, x, 12, sw, 32, C_LINE);
     if (search[0]) text_fit(x + 12, 20, SANS, 14, search, sw - 24, C_TEXT);
-    else bwin_font(&win, x + 12, 20, SANS, 14, "Search apps", 0x6A7686u);
+    else bwin_font(&win, x + 12, 20, SANS, 14, _("Search apps"), 0x6A7686u);
     if (search[0]) {
         int cx = x + 12 + banana_font_width(SANS, 14, search) + 1;
         if (cx < x + sw - 8) bwin_fill_rect(&win, cx, 19, 1, 18, C_TEXT);
     }
     if (page == PG_UPDATES && updates_count() > 0)
-        pill(x + w - 120, 12, 120, 32, busy() && job == JOB_UPGRADE_ALL ? "Updating..." : "Update all", C_ACCENT, 0xFFFFFFu);
+        pill(x + w - pill_w(_("Update all"), 120), 12, pill_w(_("Update all"), 120), 32, busy() && job == JOB_UPGRADE_ALL ? _("Updating...") : _("Update all"), C_ACCENT, 0xFFFFFFu);
 }
 
 static void draw_list(void) {
     clamp_scroll();
     if (!nshown) {
         const char* m;
-        if (search[0]) m = "No app matches your search.";
-        else if (page == PG_UPDATES) m = "Everything is up to date.";
-        else if (page == PG_INSTALLED) m = "Nothing installed from a repository yet.";
-        else if (busy()) m = "Getting the list of apps...";
-        else m = "No apps yet - Refresh, or add a server (Servers, on the left)";
+        if (search[0]) m = _("No app matches your search.");
+        else if (page == PG_UPDATES) m = _("Everything is up to date.");
+        else if (page == PG_INSTALLED) m = _("Nothing installed from a repository yet.");
+        else if (busy()) m = _("Getting the list of apps...");
+        else m = _("No apps yet - Refresh, or add a server (Servers, on the left)");
         int tw = banana_font_width(SANS, 15, m);
         int x = main_x() + (main_w() - tw) / 2;
         if (x < main_x() + 16) x = main_x() + 16;
@@ -639,15 +667,15 @@ static void draw(void) {
         if (pct < 0) pct = 0;
         int y = win.h - 58, x = main_x() + 16, w = main_w() - 32;
         bwin_fill_rect(&win, SIDE_W, y - 6, win.w - SIDE_W, 40, C_SIDE);
-        text_fit(x, y, SANS, 12, m[0] ? m : "Working...", w, C_TEXT);
+        text_fit(x, y, SANS, 12, m[0] ? m : _("Working..."), w, C_TEXT);
         bwin_fill_rect(&win, x, y + 18, w, 6, C_LINE);
         bwin_fill_rect(&win, x, y + 18, w * pct / 100, 6, C_ACCENT);
     }
     bwin_fill_rect(&win, SIDE_W, by, win.w - SIDE_W, 24, C_SIDE);
     char st[220];
     if (status[0]) snprintf(st, sizeof(st), "%s", status);
-    else if (page == PG_SERVERS && detail < 0) snprintf(st, sizeof(st), "%d server%s", nsrcs > 0 ? nsrcs : 0, nsrcs == 1 ? "" : "s");
-    else snprintf(st, sizeof(st), "%d app%s", nshown, nshown == 1 ? "" : "s");
+    else if (page == PG_SERVERS && detail < 0) snprintf(st, sizeof(st), word_n(nsrcs, "%d server", "%d servers"), nsrcs > 0 ? nsrcs : 0);
+    else snprintf(st, sizeof(st), word_n(nshown, "%d app", "%d apps"), nshown);
     text_fit(main_x() + 12, by + 5, SANS, 12, st, main_w() - 24, status[0] && status_err ? 0xFF8A80u : status[0] ? C_GREEN : C_DIM);
     bwin_update(&win);
 }
@@ -656,12 +684,12 @@ static void draw(void) {
 static void do_action(int i, int a) {
     banana_pkg_t* p = &pkgs[i];
     char e[128];
-    if (busy()) { set_status(1, "%s", "Wait for the current install to finish"); return; }
+    if (busy()) { set_status(1, "%s", _("Wait for the current install to finish")); return; }
     status[0] = 0;
     if (a == ACT_INSTALL || a == ACT_UPDATE) start_job(JOB_INSTALL, p->name);
     else if (a == ACT_REMOVE) start_job(JOB_REMOVE, p->name);
     else if (a == ACT_OPEN) {
-        if (banana_app_run(p->name, 0, NULL, e, sizeof(e)) == 0) set_status(0, "Started %s", p->title);
+        if (banana_app_run(p->name, 0, NULL, e, sizeof(e)) == 0) set_status(0, _("Started %s"), p->title);
         else set_status(1, "%s", e);
     }
 }
@@ -683,25 +711,26 @@ static void click(int mx, int my) {
         if (my >= win.h - 110 && my < win.h - 78) { go_page(PG_SERVERS, -1); load_sources(); return; }
         for (int i = 0; i < 3 + ncats; i++) {
             int y = side_y(i);
-            if (my >= y - 6 && my < y + 22) { if (i < 3) go_page(i, -1); else go_page(PG_CATEGORY, i - 3); return; }
+            int top = i < 3 ? 6 : (side_step() - 18) / 2;
+            if (my >= y - top && my < y - top + (i < 3 ? 28 : side_step())) { if (i < 3) go_page(i, -1); else go_page(PG_CATEGORY, i - 3); return; }
         }
         return;
     }
     if (detail >= 0) {
-        if (mx >= main_x() + 16 && mx < main_x() + 86 && my >= 14 && my < 42) { detail = -1; filter(); return; }
+        if (mx >= main_x() + 16 && mx < main_x() + 16 + pill_w(_("< Back"), 70) && my >= 14 && my < 42) { detail = -1; filter(); return; }
         const banana_pkg_t* p = &pkgs[detail];
         int acts[3];
         const char* labels[3];
         int nb = detail_buttons(p, acts, labels);
         int tx = main_x() + 28 + ICON * 2 + 24, y = TOP_H + 16 + 68;
-        for (int b = 0; b < nb; b++)
-            if (mx >= tx + b * 112 && mx < tx + b * 112 + 100 && my >= y && my < y + 32) { do_action(detail, acts[b]); return; }
+        for (int b = 0, bx = tx; b < nb; bx += pill_w(labels[b], 100) + 12, b++)
+            if (mx >= bx && mx < bx + pill_w(labels[b], 100) && my >= y && my < y + 32) { do_action(detail, acts[b]); return; }
         return;
     }
     if (page == PG_SERVERS) { servers_click(mx, my); return; }
     if (my < TOP_H) {
         int x = main_x() + 16, w = main_w() - 32;
-        if (page == PG_UPDATES && updates_count() > 0 && mx >= x + w - 120 && mx < x + w && !busy()) { status[0] = 0; start_job(JOB_UPGRADE_ALL, NULL); }
+        if (page == PG_UPDATES && updates_count() > 0 && mx >= x + w - pill_w(_("Update all"), 120) && mx < x + w && !busy()) { status[0] = 0; start_job(JOB_UPGRADE_ALL, NULL); }
         return;
     }
     for (int k = 0; k < nshown; k++) {
@@ -711,7 +740,7 @@ static void click(int mx, int my) {
         if (mx < x || mx >= x + w || my < y || my >= y + CARD_H || my >= list_y() + list_h()) continue;
         const char* label;
         int a = main_action(&pkgs[shown[k]], &label);
-        if (a && mx >= x + w - 92 && mx < x + w - 14) do_action(shown[k], a);
+        if (a && mx >= x + w - 14 - card_bw(label) && mx < x + w - 14) do_action(shown[k], a);
         else { detail = shown[k]; sel = k; }
         return;
     }
@@ -767,6 +796,7 @@ static void key(int k) {
 
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
+    words_lang();
     if (bwin_open(&win, "App Store", 900, 600) != 0) {
         printf("store: the App Store is a desktop app - start the desktop (startx)\n");
         return 1;
@@ -775,7 +805,7 @@ int main(int argc, char** argv) {
     bwin_wheel(&win);
     reload();
     /* the lists come from the sources: fetched when opened */
-    set_status(0, "%s", "Checking the repositories...");
+    set_status(0, "%s", _("Checking the repositories..."));
     start_job(JOB_UPDATE, NULL);
     draw();
     banana_event_t ev;

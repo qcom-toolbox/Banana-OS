@@ -10,15 +10,19 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "i18n.h"
 #include "types.h"
 #include "kstring.h"
 #include "diskpart.h"
 
+/* a unit in the desktop's language (diskmgr.c); the command has it in English */
+__attribute__((weak)) const char* dp_unit(const char* u) { return u; }
+
 void dp_size_text(uint64_t b, char* out, int cap) {     /* (as fs/diskpart.c's) */
-    if (b >= ((uint64_t)1 << 40)) ksnprintf(out, (size_t)cap, "%u.%u TB", (uint32_t)(b >> 40), (uint32_t)(((b >> 30) & 1023) * 10 / 1024));
-    else if (b >= ((uint64_t)1 << 30)) ksnprintf(out, (size_t)cap, "%u.%u GB", (uint32_t)(b >> 30), (uint32_t)(((b >> 20) & 1023) * 10 / 1024));
-    else if (b >= ((uint64_t)1 << 20)) ksnprintf(out, (size_t)cap, "%u MB", (uint32_t)(b >> 20));
-    else ksnprintf(out, (size_t)cap, "%u KB", (uint32_t)(b >> 10));
+    if (b >= ((uint64_t)1 << 40)) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)(b >> 40), (uint32_t)(((b >> 30) & 1023) * 10 / 1024), dp_unit("TB"));
+    else if (b >= ((uint64_t)1 << 30)) ksnprintf(out, (size_t)cap, "%u.%u %s", (uint32_t)(b >> 30), (uint32_t)(((b >> 20) & 1023) * 10 / 1024), dp_unit("GB"));
+    else if (b >= ((uint64_t)1 << 20)) ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)(b >> 20), dp_unit("MB"));
+    else ksnprintf(out, (size_t)cap, "%u %s", (uint32_t)(b >> 10), dp_unit("KB"));
 }
 
 static char* read_all(const char* path) {
@@ -119,7 +123,7 @@ int dp_order(char* out, int cap, const char* fmt, ...) {
     int ok = fd >= 0 && write(fd, line, (size_t)n) == n, e = errno;
     if (fd >= 0) close(fd);
     if (!ok && (fd < 0 || e == EPERM || e == EINVAL)) {
-        kstrlcpy(out, e == EPERM ? "an administrator's rights are needed" : "that cannot be done", (size_t)cap);
+        kstrlcpy(out, e == EPERM ? _("an administrator's rights are needed") : _("that cannot be done"), (size_t)cap);
         return -1;
     }
     char* t = read_all("/proc/diskctl");
@@ -129,7 +133,7 @@ int dp_order(char* out, int cap, const char* fmt, ...) {
     if (!ok) {
         size_t k = strlen(out);
         if (k && out[k - 1] == '\n') out[k - 1] = 0;
-        if (!k) kstrlcpy(out, "it did not work", (size_t)cap);
+        if (!k) kstrlcpy(out, _("it did not work"), (size_t)cap);
     }
     return ok ? 0 : -1;
 }

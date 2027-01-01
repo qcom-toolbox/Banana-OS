@@ -124,7 +124,7 @@ doc_t* doc_new(const char* path) {
     doc_t* d = calloc(1, sizeof(doc_t));
     if (!d) return NULL;
     snprintf(d->path, sizeof(d->path), "%s", path ? path : "");
-    snprintf(d->name, sizeof(d->name), "%s", path && *path ? base_name(path) : "Untitled");
+    snprintf(d->name, sizeof(d->name), "%s", path && *path ? base_name(path) : ui_tr("Untitled"));
     d->lang = doc_lang_for(d->name);
     int len = 0;
     char* t = path && *path ? read_file(path, &len) : NULL;

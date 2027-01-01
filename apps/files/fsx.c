@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "i18n.h"
 #include "fsx.h"
 #include "kport.h"
 
@@ -324,8 +325,12 @@ int fileops_paste(const char* dir, char* status, int cap) {
     }
     if (g_clip_cut && !failed && g_nclip) kport_cmd("deskctl clip clear");    /* moved: nothing left to paste */
     if (status) {
-        if (failed) snprintf(status, (size_t)cap, "%d of %d could not be %s: %s", failed, done + failed, g_clip_cut ? "moved" : "copied", why);
-        else snprintf(status, (size_t)cap, "%s %d item%s", g_clip_cut ? "Moved" : "Pasted", done, done == 1 ? "" : "s");
+        if (failed) snprintf(status, (size_t)cap, g_clip_cut ? _("%d of %d could not be moved: %s") : _("%d of %d could not be copied: %s"), failed, done + failed, _(why));
+        else {
+            char n[40];
+            snprintf(n, sizeof(n), tr_n(done, "%d item", "%d items"), done);
+            snprintf(status, (size_t)cap, g_clip_cut ? _("Moved: %s") : _("Pasted: %s"), n);
+        }
     }
     return done;
 }

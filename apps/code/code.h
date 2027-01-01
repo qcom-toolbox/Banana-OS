@@ -182,7 +182,8 @@ int  ext_poll(void);                        /* messages, network results; 1 if i
 /* ── main.c: what the extensions and the build reach ────────────────── */
 doc_t* cur_doc(void);
 doc_t* open_file(const char* path);         /* in a tab (or the tab it has) */
-void   set_status(const char* fmt, ...);
+void   set_status(const char* fmt, ...);          /* (fmt in the desktop's language: words.h) */
+const char* ui_tr(const char* en);
 void   show_output(void);
 void   open_ext_panel(int i);               /* shows extension i's view on the right */
 void   run_builtin_command(const char* id);

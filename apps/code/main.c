@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Banana Code - the window. See code.h for the parts. */
 #include "code.h"
+#include "words.h"
 #include <unistd.h>
 #include <stdarg.h>
 
@@ -119,10 +120,12 @@ int mkdir_p(const char* path) {
     return is_dir(p) ? 0 : -1;
 }
 
+const char* ui_tr(const char* en) { return _(en); }
+
 void set_status(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(g_status, sizeof(g_status), fmt, ap);
+    vsnprintf(g_status, sizeof(g_status), _(fmt), ap);
     va_end(ap);
     g_status_ms = banana_ticks();
     g_ui_dirty = 1;
@@ -140,9 +143,29 @@ static int ui_text(int x, int y, const char* s, int px, unsigned col, int max_w)
         memcpy(t, s, (size_t)n);
         strcpy(t + n, "..");
         if (ui_w(t, px) <= max_w) break;
-        n--;
+        do n--; while (n && ((unsigned char)s[n] & 0xC0) == 0x80);      /* (a whole letter) */
     }
     return bwin_font(&win, x, y, BANANA_FONT_SANS, px, n ? t : "", col);
+}
+/* s on as many lines as it takes; returns the y under them */
+static int ui_wrap(int x, int y, const char* s, int px, unsigned col, int max_w) {
+    char l[256];
+    while (*s) {
+        int n = 0, best = 0;
+        while (s[n] && n < 255) {
+            while (s[n] && s[n] != ' ' && n < 255) n++;
+            memcpy(l, s, (size_t)n); l[n] = 0;
+            if (best && ui_w(l, px) > max_w) break;
+            best = n;
+            while (s[n] == ' ' && n < 255) n++;
+        }
+        memcpy(l, s, (size_t)best); l[best] = 0;
+        ui_text(x, y, l, px, col, max_w);
+        y += px + 4;
+        s += best;
+        while (*s == ' ') s++;
+    }
+    return y;
 }
 static void ui_bold(int x, int y, const char* s, int px, unsigned col) { bwin_font(&win, x, y, BANANA_FONT_SANS_BOLD, px, s, col); }
 
@@ -329,7 +352,7 @@ static void run_search(void) {
     g_nhits = 0;
     g_hits_top = 0;
     if (g_search[0] && g_folder[0]) search_dir(g_folder, 0);
-    set_status("%d result%s for \"%s\"", g_nhits, g_nhits == 1 ? "" : "s", g_search);
+    set_status(word_n(g_nhits, "%d result for \"%s\"", "%d results for \"%s\""), g_nhits, g_search);
 }
 
 /* ── the quick input (command palette and friends) ── */
@@ -350,37 +373,37 @@ static int g_nshown;
 
 typedef struct { const char* id; const char* title; const char* key; } cmd_t;
 static const cmd_t CMDS[] = {
-    { "file.openFolder", "File: Open Folder...", "Ctrl+K" },
-    { "file.newFile", "File: New File...", "Ctrl+N" },
-    { "file.newFolder", "File: New Folder...", "" },
-    { "file.save", "File: Save", "Ctrl+S" },
-    { "file.saveAll", "File: Save All", "" },
-    { "file.close", "View: Close Editor", "Ctrl+W" },
-    { "file.quickOpen", "Go to File...", "Ctrl+P" },
-    { "edit.undo", "Edit: Undo", "Ctrl+Z" },
-    { "edit.redo", "Edit: Redo", "Ctrl+Y" },
-    { "edit.find", "Edit: Find", "Ctrl+F" },
-    { "edit.replace", "Edit: Replace All...", "Ctrl+H" },
-    { "edit.goto", "Go to Line...", "Ctrl+G" },
-    { "edit.comment", "Edit: Toggle Line Comment", "Ctrl+/" },
-    { "edit.duplicate", "Edit: Duplicate Line", "Ctrl+D" },
-    { "edit.selectAll", "Edit: Select All", "Ctrl+A" },
-    { "view.explorer", "View: Show Explorer", "Ctrl+Shift+E" },
-    { "view.search", "View: Search in Files", "Ctrl+Shift+F" },
-    { "view.build", "View: Show Build and Run", "Ctrl+Shift+D" },
-    { "view.extensions", "View: Show Extensions", "Ctrl+Shift+X" },
-    { "view.sidebar", "View: Toggle Side Bar", "Ctrl+B" },
-    { "view.panel", "View: Toggle Panel", "Ctrl+J" },
-    { "view.problems", "View: Show Problems", "Ctrl+Shift+M" },
-    { "view.output", "View: Show Output", "Ctrl+Shift+U" },
-    { "build.build", "Build: Build the App", "F7" },
-    { "build.run", "Run: Compile and Run", "F5" },
-    { "build.runFile", "Run: This File in a Terminal", "Ctrl+F5" },
-    { "build.newApp", "New Program or App...", "" },
-    { "build.port", "Banana OS: Port a Program (make banana.json)", "" },
-    { "ext.install", "Extensions: Install from Folder...", "" },
-    { "ext.reload", "Developer: Reload Extensions", "" },
-    { "help.about", "Help: About Banana Code", "" },
+    { "file.openFolder", N_("File: Open Folder..."), "Ctrl+K" },
+    { "file.newFile", N_("File: New File..."), "Ctrl+N" },
+    { "file.newFolder", N_("File: New Folder..."), "" },
+    { "file.save", N_("File: Save"), "Ctrl+S" },
+    { "file.saveAll", N_("File: Save All"), "" },
+    { "file.close", N_("View: Close Editor"), "Ctrl+W" },
+    { "file.quickOpen", N_("Go to File..."), "Ctrl+P" },
+    { "edit.undo", N_("Edit: Undo"), "Ctrl+Z" },
+    { "edit.redo", N_("Edit: Redo"), "Ctrl+Y" },
+    { "edit.find", N_("Edit: Find"), "Ctrl+F" },
+    { "edit.replace", N_("Edit: Replace All..."), "Ctrl+H" },
+    { "edit.goto", N_("Go to Line..."), "Ctrl+G" },
+    { "edit.comment", N_("Edit: Toggle Line Comment"), "Ctrl+/" },
+    { "edit.duplicate", N_("Edit: Duplicate Line"), "Ctrl+D" },
+    { "edit.selectAll", N_("Edit: Select All"), "Ctrl+A" },
+    { "view.explorer", N_("View: Show Explorer"), "Ctrl+Shift+E" },
+    { "view.search", N_("View: Search in Files"), "Ctrl+Shift+F" },
+    { "view.build", N_("View: Show Build and Run"), "Ctrl+Shift+D" },
+    { "view.extensions", N_("View: Show Extensions"), "Ctrl+Shift+X" },
+    { "view.sidebar", N_("View: Toggle Side Bar"), "Ctrl+B" },
+    { "view.panel", N_("View: Toggle Panel"), "Ctrl+J" },
+    { "view.problems", N_("View: Show Problems"), "Ctrl+Shift+M" },
+    { "view.output", N_("View: Show Output"), "Ctrl+Shift+U" },
+    { "build.build", N_("Build: Build the App"), "F7" },
+    { "build.run", N_("Run: Compile and Run"), "F5" },
+    { "build.runFile", N_("Run: This File in a Terminal"), "Ctrl+F5" },
+    { "build.newApp", N_("New Program or App..."), "" },
+    { "build.port", N_("Banana OS: Port a Program (make banana.json)"), "" },
+    { "ext.install", N_("Extensions: Install from Folder..."), "" },
+    { "ext.reload", N_("Developer: Reload Extensions"), "" },
+    { "help.about", N_("Help: About Banana Code"), "" },
 };
 #define NCMDS ((int)(sizeof(CMDS) / sizeof(CMDS[0])))
 
@@ -412,7 +435,7 @@ static void q_filter(void) {
 
 static void add_item(const char* label, const char* act, const char* key) {
     if (g_nitems >= MAX_ITEMS) return;
-    snprintf(g_item_label[g_nitems], 128, "%s", label);
+    snprintf(g_item_label[g_nitems], 128, "%s", _(label));
     snprintf(g_items[g_nitems], PATH_MAX_, "%s", act);
     snprintf(g_item_key[g_nitems], 24, "%s", key ? key : "");
     g_nitems++;
@@ -432,7 +455,7 @@ static void list_files(const char* dir, int depth) {
 
 static void list_dirs(void) {
     g_nitems = 0;
-    add_item(g_q == Q_EXTFOLDER ? "[ Install the extension in this folder ]" : "[ Open this folder ]", ".", "");
+    add_item(g_q == Q_EXTFOLDER ? _("[ Install the extension in this folder ]") : _("[ Open this folder ]"), ".", "");
     if (strcmp(g_qdir, "/")) add_item(".. (up)", "..", "");
     banana_dirent_t de;
     ent_t* e = malloc(sizeof(ent_t) * 300);
@@ -465,7 +488,7 @@ static void add_lang(const char* label, const char* id, const char* cmd, const c
 
 static void q_open(int mode, const char* title, const char* initial) {
     g_q = mode;
-    snprintf(g_qtitle, sizeof(g_qtitle), "%s", title);
+    snprintf(g_qtitle, sizeof(g_qtitle), "%s", _(title));
     snprintf(g_qtext, sizeof(g_qtext), "%s", initial ? initial : "");
     g_nitems = 0;
     g_qsel = 0;
@@ -586,7 +609,7 @@ void run_builtin_command(const char* id) {
         int run = !strcmp(id, "build.run") || !strcmp(id, "run");
         int rc = run ? run_project() : build_project();
         if (g_nproblems) g_panel_tab = rc ? 0 : 1;
-        set_status(rc ? "Build failed - see Problems" : run ? "Built and started" : "Build succeeded");
+        set_status(rc ? _("Build failed - see Problems") : run ? _("Built and started") : _("Build succeeded"));
         refresh_tree();
     }
     else if (!strcmp(id, "build.newApp")) q_open(Q_NEWAPP, "Name of the new program (a-z, 0-9, - _)", "");
@@ -595,7 +618,7 @@ void run_builtin_command(const char* id) {
         else { port_project(); show_output(); refresh_tree(); char p[PATH_MAX_]; join_path(p, sizeof(p), g_folder, "banana.json"); open_file(p); }
     }
     else if (!strcmp(id, "ext.install")) q_open(Q_EXTFOLDER, "Install an extension: choose its folder", NULL);
-    else if (!strcmp(id, "ext.reload")) { ext_load_all(); set_status("%d extension%s", g_next, g_next == 1 ? "" : "s"); }
+    else if (!strcmp(id, "ext.reload")) { ext_load_all(); set_status(word_n(g_next, "%d extension", "%d extensions"), g_next); }
     else if (!strcmp(id, "help.about")) {
         show_output();
         out_clear();
@@ -666,7 +689,7 @@ static void q_accept(void) {
         if (kind[0] && strcmp(kind, "gui") && strcmp(kind, "console")) {
             char p[PATH_MAX_];
             int rc = new_program(in_home("/Projects"), g_qarg, kind, dir, sizeof(dir), p, sizeof(p));
-            if (rc != 0) { set_status(rc == -2 ? "Projects/%s is there already" : "Could not make %s (name: a-z, 0-9, - and _)", g_qarg); return; }
+            if (rc != 0) { set_status(rc == -2 ? _("Projects/%s is there already") : _("Could not make %s (name: a-z, 0-9, - and _)"), g_qarg); return; }
             open_folder(dir);
             open_file(p);
             set_status("New program in %s - F5 runs it", dir);
@@ -789,7 +812,7 @@ static void draw_top(void) {
     /* the banana */
     bwin_fill_circle(&win, 16, 15, 8, 0xF4D35Eu);
     bwin_fill_circle(&win, 19, 12, 7, C_TOP);
-    const char* btn[] = { "Open Folder", "New App", "Save", "Build", "Run" };
+    const char* btn[] = { _("Open Folder"), _("New App"), _("Save"), _("Build"), _("Run") };
     int x = 34;
     for (int i = 0; i < 5; i++) {
         int w = ui_w(btn[i], 13) + 18;
@@ -807,22 +830,25 @@ static void draw_top(void) {
         bwin_rect(&win, cx, 4, cw, 22, C_BORDER);
         const char* f = g_folder[0] ? strrchr(g_folder, '/') + 1 : "Banana Code";
         char t[160];
-        snprintf(t, sizeof(t), "%s  -  Search commands (Ctrl+Shift+P)", f && *f ? f : "/");
+        snprintf(t, sizeof(t), "%s  -  %s", f && *f ? f : "/", _("Search commands (Ctrl+Shift+P)"));
         ui_text(cx + 10, 8, t, 13, C_DIM, cw - 20);
     }
 }
+
+/* an extension's Enable / Disable button: as wide as the longer word */
+static int able_w(void) { int a = ui_w(_("Disable"), 12), b = ui_w(_("Enable"), 12); return (a > b ? a : b) + 16; }
 
 static void draw_side(void) {
     if (!g_side_on) return;
     rect_t r = R_side;
     fill(r.x, r.y, r.w, r.h, C_SIDE);
-    static const char* const TITLES[4] = { "EXPLORER", "SEARCH", "RUN AND BUILD", "EXTENSIONS" };
-    ui_text(r.x + 18, r.y + 9, TITLES[g_view], 11, C_TEXT, r.w - 30);
+    static const char* const TITLES[4] = { N_("EXPLORER"), N_("SEARCH"), N_("RUN AND BUILD"), N_("EXTENSIONS") };
+    ui_text(r.x + 18, r.y + 9, _(TITLES[g_view]), 11, C_TEXT, r.w - 30);
     int y = r.y + 34;
     if (g_view == 0) {
         if (!g_folder[0]) {
-            ui_text(r.x + 16, y, "You have not yet opened a folder.", 13, C_TEXT, r.w - 24);
-            const char* b[3] = { "Open Folder", "New Banana OS App", "Port a Program" };
+            ui_text(r.x + 16, y, _("You have not yet opened a folder."), 13, C_TEXT, r.w - 24);
+            const char* b[3] = { _("Open Folder"), _("New Banana OS App"), _("Port a Program") };
             for (int i = 0; i < 3; i++) {
                 fill(r.x + 16, y + 30 + i * 36, r.w - 32, 26, C_ACCENT);
                 int tw = ui_w(b[i], 13);
@@ -867,10 +893,10 @@ static void draw_side(void) {
     } else if (g_view == 1) {
         fill(r.x + 10, y, r.w - 20, 24, C_INPUT);
         if (g_focus == F_SEARCH) bwin_rect(&win, r.x + 10, y, r.w - 20, 24, 0x007FD4u);
-        int ex = ui_text(r.x + 16, y + 5, g_search[0] ? g_search : (g_focus == F_SEARCH ? "" : "Search"), 13, g_search[0] ? C_TEXT : C_DIM, r.w - 32);
+        int ex = ui_text(r.x + 16, y + 5, g_search[0] ? g_search : (g_focus == F_SEARCH ? "" : _("Search")), 13, g_search[0] ? C_TEXT : C_DIM, r.w - 32);
         if (g_focus == F_SEARCH && (banana_ticks() / 500) % 2 == 0) fill(g_search[0] ? ex + 1 : r.x + 16, y + 5, 1, 15, C_TEXT);
         y += 32;
-        if (!g_folder[0]) { ui_text(r.x + 12, y, "Open a folder to search in it.", 13, C_DIM, r.w - 20); return; }
+        if (!g_folder[0]) { ui_text(r.x + 12, y, _("Open a folder to search in it."), 13, C_DIM, r.w - 20); return; }
         int rows = (r.y + r.h - y) / 34;
         for (int i = 0; i < rows && g_hits_top + i < g_nhits; i++) {
             hit_t* h = &g_hits[g_hits_top + i];
@@ -882,7 +908,7 @@ static void draw_side(void) {
             ui_text(r.x + 20, ry + 15, h->text, 12, C_DIM, r.w - 28);
         }
     } else if (g_view == 2) {
-        const char* b[4] = { "Run (F5)", "New Program or App", "Build an App (F7)", "Port a Program" };
+        const char* b[4] = { _("Run (F5)"), _("New Program or App"), _("Build an App (F7)"), _("Port a Program") };
         for (int i = 0; i < 4; i++) {
             fill(r.x + 16, y + i * 34, r.w - 32, 26, i < 2 ? C_ACCENT : 0x3A3D41u);
             int tw = ui_w(b[i], 13);
@@ -896,31 +922,31 @@ static void draw_side(void) {
             json_t* j = t ? json_parse(t) : NULL;
             free(t);
             char line[160];
-            ui_bold(r.x + 16, y, "THIS APP", 11, C_TEXT); y += 20;
+            ui_bold(r.x + 16, y, _("THIS APP"), 11, C_TEXT); y += 20;
             snprintf(line, sizeof(line), "%s %s (%s)", json_str(j, "title", "?"), json_str(j, "version", ""), json_str(j, "type", "console"));
             ui_text(r.x + 16, y, line, 13, C_TEXT, r.w - 24); y += 20;
             json_t* s = json_get(j, "sources");
             int n = 0;
             for (json_t* c = s && s->type == J_ARR ? s->child : NULL; c; c = c->next) n++;
-            snprintf(line, sizeof(line), "%d source file%s - package: build/%s.bpk", n, n == 1 ? "" : "s", json_str(j, "name", "app"));
+            char pk[80];
+            snprintf(pk, sizeof(pk), "build/%s.bpk", json_str(j, "name", "app"));
+            snprintf(line, sizeof(line), word_n(n, "%d source file - package: %s", "%d source files - package: %s"), n, pk);
             ui_text(r.x + 16, y, line, 12, C_DIM, r.w - 24); y += 18;
             json_free(j);
         } else if (g_folder[0]) {
-            ui_text(r.x + 16, y, "No banana.json here: \"Port a Program\" makes one.", 12, C_DIM, r.w - 24); y += 18;
+            y = ui_wrap(r.x + 16, y, _("No banana.json here: \"Port a Program\" makes one."), 12, C_DIM, r.w - 24) + 2;
         }
         y += 10;
-        static const char* const T[] = {
 #ifdef __x86_64__
-            "F5 runs the open file: Python, Java, C, C++,", "Go, Rust, C#, Bash, Lua, Perl. A language that", "is not installed yet: it offers to install it.", "",
+        y = ui_wrap(r.x + 16, y, _("F5 runs the open file: Python, Java, C, C++, Go, Rust, C#, Bash, Lua, Perl. A language that is not installed yet: it offers to install it."), 12, C_DIM, r.w - 24) + 10;
 #endif
-            "Apps (banana.json) are built by TinyCC, inside", "Banana Code, with the SDK's banana.h." };
-        for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++, y += 16) ui_text(r.x + 16, y, T[i], 12, C_DIM, r.w - 24);
+        ui_wrap(r.x + 16, y, _("Apps (banana.json) are built by TinyCC, inside Banana Code, with the SDK's banana.h."), 12, C_DIM, r.w - 24);
     } else {
         fill(r.x + 16, y, r.w - 32, 26, 0x3A3D41u);
-        const char* lb = "Install from Folder...";
+        const char* lb = _("Install from Folder...");
         bwin_font(&win, r.x + 16 + (r.w - 32 - ui_w(lb, 13)) / 2, y + 5, BANANA_FONT_SANS, 13, lb, C_BRIGHT);
         y += 36;
-        ui_bold(r.x + 16, y, "INSTALLED", 11, C_TEXT);
+        ui_bold(r.x + 16, y, _("INSTALLED"), 11, C_TEXT);
         y += 20;
         for (int i = 0; i < g_next; i++) {
             ext_t* e = &g_ext[i];
@@ -933,16 +959,16 @@ static void draw_side(void) {
             snprintf(t, sizeof(t), "%s  %s", e->name, e->version);
             ui_bold(r.x + 54, cy + 4, t, 13, e->enabled ? C_BRIGHT : C_DIM);
             ui_text(r.x + 54, cy + 22, e->description, 12, C_DIM, r.w - 64);
-            snprintf(t, sizeof(t), "%s%s", e->publisher, e->builtin ? " - built in" : "");
+            snprintf(t, sizeof(t), e->builtin ? _("%s - built in") : "%s", e->publisher);
             ui_text(r.x + 54, cy + 38, t, 11, C_DIM, r.w - 64);
-            fill(r.x + 54, cy + 58, 76, 22, 0x3A3D41u);
-            bwin_font(&win, r.x + 62, cy + 61, BANANA_FONT_SANS, 12, e->enabled ? "Disable" : "Enable", C_BRIGHT);
+            fill(r.x + 54, cy + 58, able_w(), 22, 0x3A3D41u);
+            bwin_font(&win, r.x + 62, cy + 61, BANANA_FONT_SANS, 12, e->enabled ? _("Disable") : _("Enable"), C_BRIGHT);
             if (!e->builtin) {
-                fill(r.x + 136, cy + 58, 84, 22, 0x3A3D41u);
-                bwin_font(&win, r.x + 144, cy + 61, BANANA_FONT_SANS, 12, "Uninstall", C_BRIGHT);
+                fill(r.x + 60 + able_w(), cy + 58, ui_w(_("Uninstall"), 12) + 16, 22, 0x3A3D41u);
+                bwin_font(&win, r.x + 68 + able_w(), cy + 61, BANANA_FONT_SANS, 12, _("Uninstall"), C_BRIGHT);
             }
         }
-        if (!g_next) ui_text(r.x + 16, y, "No extensions yet.", 13, C_DIM, r.w - 24);
+        if (!g_next) ui_text(r.x + 16, y, _("No extensions yet."), 13, C_DIM, r.w - 24);
     }
 }
 
@@ -975,19 +1001,19 @@ static void draw_welcome(void) {
     int x = r.x + 50, y = r.y + TAB_H + 40;
     if (r.w < 300) return;
     bwin_font(&win, x, y, BANANA_FONT_SANS, 34, "Banana Code", 0xE8E8E8u);
-    bwin_font(&win, x, y + 44, BANANA_FONT_SANS, 16, "Write, build and port apps on Banana OS", C_DIM);
+    ui_text(x, y + 44, _("Write, build and port apps on Banana OS"), 16, C_DIM, r.x + r.w - x - 8);
     y += 90;
-    ui_bold(x, y, "Start", 15, C_TEXT);
-    const char* s[5] = { "New Banana OS App...", "Open Folder...", "Port a Program (C) to Banana OS...", "Go to File... (Ctrl+P)", "Show All Commands (Ctrl+Shift+P)" };
+    ui_bold(x, y, _("Start"), 15, C_TEXT);
+    const char* s[5] = { _("New Banana OS App..."), _("Open Folder..."), _("Port a Program (C) to Banana OS..."), _("Go to File... (Ctrl+P)"), _("Show All Commands (Ctrl+Shift+P)") };
     for (int i = 0; i < 5; i++) bwin_font(&win, x, y + 28 + i * 24, BANANA_FONT_SANS, 14, s[i], 0x3794FFu);
     y += 28 + 5 * 24 + 20;
-    ui_bold(x, y, "Extensions", 15, C_TEXT);
+    ui_bold(x, y, _("Extensions"), 15, C_TEXT);
     char t[160];
     for (int i = 0; i < g_next && i < 4; i++) {
         snprintf(t, sizeof(t), "%s - %s", g_ext[i].name, g_ext[i].description);
         ui_text(x, y + 28 + i * 22, t, 13, C_DIM, r.w - 100);
     }
-    if (!g_next) ui_text(x, y + 28, "None installed.", 13, C_DIM, 400);
+    if (!g_next) ui_text(x, y + 28, _("None installed."), 13, C_DIM, 400);
 }
 
 static void draw_editor(void) {
@@ -1079,10 +1105,10 @@ static void draw_editor(void) {
             fill(fx + 8, iy, 250, 24, C_INPUT);
             if (g_focus == F_FIND && g_find_field == f) bwin_rect(&win, fx + 8, iy, 250, 24, 0x007FD4u);
             const char* v = f ? g_repl : g_find;
-            int ex = ui_text(fx + 14, iy + 5, v[0] ? v : (f ? "Replace" : "Find"), 13, v[0] ? C_TEXT : C_DIM, 236);
+            int ex = ui_text(fx + 14, iy + 5, v[0] ? v : (f ? _("Replace") : _("Find")), 13, v[0] ? C_TEXT : C_DIM, 236);
             if (g_focus == F_FIND && g_find_field == f && (banana_ticks() / 500) % 2 == 0) fill(v[0] ? ex + 1 : fx + 14, iy + 5, 1, 15, C_TEXT);
         }
-        ui_text(fx + 268, fy + 11, g_replace_on ? "Enter: all" : "Enter / F3", 12, C_DIM, 100);
+        ui_text(fx + 268, fy + 11, g_replace_on ? _("Enter: all") : _("Enter / F3"), 12, C_DIM, 100);
     }
 }
 
@@ -1094,8 +1120,8 @@ static void draw_panel(void) {
     char t[48];
     int ne = 0, nw = 0;
     for (int k = 0; k < g_nproblems; k++) { if (g_problems[k].is_error) ne++; else nw++; }
-    snprintf(t, sizeof(t), "PROBLEMS  %d", g_nproblems);
-    const char* names[2] = { t, "OUTPUT" };
+    snprintf(t, sizeof(t), "%s  %d", _("PROBLEMS"), g_nproblems);
+    const char* names[2] = { t, _("OUTPUT") };
     int x = r.x + 16;
     for (int i = 0; i < 2; i++) {
         int on = g_panel_tab == i;
@@ -1107,7 +1133,7 @@ static void draw_panel(void) {
     int y = r.y + PANEL_TABS + 4;
     int rows = (r.y + r.h - y) / 18;
     if (g_panel_tab == 0) {
-        if (!g_nproblems) ui_text(r.x + 16, y, "No problems have been detected.", 13, C_DIM, r.w - 30);
+        if (!g_nproblems) ui_text(r.x + 16, y, _("No problems have been detected."), 13, C_DIM, r.w - 30);
         for (int k = 0; k < g_nproblems && k < rows; k++) {
             problem_t* p = &g_problems[k];
             int ry = y + k * 18;
@@ -1169,7 +1195,7 @@ static void draw_status(void) {
     if (g_status[0] && banana_ticks() - g_status_ms < 8000) ui_text(x, y + 4, g_status, 12, C_BRIGHT, win.w / 2 - x);
     doc_t* d = cur_doc();
     if (d) {
-        snprintf(t, sizeof(t), "Ln %d, Col %d    Spaces: 4    UTF-8    %s", d->cy + 1, doc_vcol(d, d->cy, d->cx) + 1, doc_lang_name(d->lang));
+        snprintf(t, sizeof(t), _("Ln %d, Col %d    Spaces: 4    UTF-8    %s"), d->cy + 1, doc_vcol(d, d->cy, d->cx) + 1, _(doc_lang_name(d->lang)));
         int w = ui_w(t, 12);
         bwin_font(&win, win.w - w - 14, y + 4, BANANA_FONT_SANS, 12, t, C_BRIGHT);
     }
@@ -1204,10 +1230,11 @@ static void draw_quick(void) {
             bwin_font(&win, x + w - kw - 14, ry + 5, BANANA_FONT_SANS, 12, g_item_key[it], C_DIM);
         }
     }
-    if (list && !g_nshown) ui_text(x + 14, y + 60, "No matching results", 13, C_DIM, w - 30);
+    if (list && !g_nshown) ui_text(x + 14, y + 60, _("No matching results"), 13, C_DIM, w - 30);
 }
 
 static void redraw(void) {
+    words_lang();
     layout();
     doc_t* d = cur_doc();
     if (d) ensure_visible(d);
@@ -1455,8 +1482,8 @@ static void click_side(int x, int y, int button) {
         int ly = top + 56;
         for (int i = 0; i < g_next; i++) {
             int cy = ly + i * 92;
-            if (inside(x, y, r.x + 54, cy + 58, 76, 22)) { ext_set_enabled(i, !g_ext[i].enabled); set_status("%s %s", g_ext[i].name, g_ext[i].enabled ? "enabled" : "disabled"); return; }
-            if (!g_ext[i].builtin && inside(x, y, r.x + 136, cy + 58, 84, 22)) { char m[128]; ext_uninstall(i, m, sizeof(m)); set_status("%s", m); return; }
+            if (inside(x, y, r.x + 54, cy + 58, able_w(), 22)) { ext_set_enabled(i, !g_ext[i].enabled); set_status(g_ext[i].enabled ? _("%s: on") : _("%s: off"), g_ext[i].name); return; }
+            if (!g_ext[i].builtin && inside(x, y, r.x + 60 + able_w(), cy + 58, ui_w(_("Uninstall"), 12) + 16, 22)) { char m[128]; ext_uninstall(i, m, sizeof(m)); set_status("%s", m); return; }
         }
     }
 }
@@ -1509,7 +1536,7 @@ static void on_mouse(const banana_event_t* ev) {
     }
     /* the top bar */
     if (y < TOP_H) {
-        const char* btn[] = { "Open Folder", "New App", "Save", "Build", "Run" };
+        const char* btn[] = { _("Open Folder"), _("New App"), _("Save"), _("Build"), _("Run") };
         const char* cmd[] = { "file.openFolder", "build.newApp", "file.save", "build.build", "build.run" };
         int bx = 34;
         for (int i = 0; i < 5; i++) {
@@ -1545,7 +1572,7 @@ static void on_mouse(const banana_event_t* ev) {
     if (R_panel.h && inside(x, y, R_panel.x, R_panel.y, R_panel.w, R_panel.h)) {
         if (y < R_panel.y + PANEL_TABS) {
             char t[48];
-            snprintf(t, sizeof(t), "PROBLEMS  %d", g_nproblems);
+            snprintf(t, sizeof(t), "%s  %d", _("PROBLEMS"), g_nproblems);
             int w0 = ui_w(t, 11);
             g_panel_tab = x < R_panel.x + 16 + w0 + 13 ? 0 : 1;
             return;
@@ -1631,6 +1658,7 @@ static void on_wheel(int dz) {
 }
 
 int main(int argc, char** argv) {
+    words_lang();
     if (bwin_open(&win, "Banana Code", 1100, 720) != 0) { printf("code: the desktop is not running (startx)\n"); return 1; }
     bwin_resizable(&win, 640, 420);
     bwin_wheel(&win);

@@ -166,8 +166,8 @@ void open_at(int x, int y, const int* cmds, int n) {
     for (int i = 0; i < n; i++) {
         const item_t* m = cmds[i] ? item(cmds[i]) : NULL;
         if (!m) { it[i] = (ctx_item_t){ CTX_SEP, 0, 0 }; continue; }
-        snprintf(t[i], sizeof(t[i]), "%s%s%s%s", on(m->cmd) ? "\xE2\x9C\x93 " : "", _(m->name), m->key ? "   " : "", m->key ? m->key : "");
-        it[i] = (ctx_item_t){ t[i], m->cmd, off(m->cmd) };
+        snprintf(t[i], sizeof(t[i]), "%s%s%s", m->name, m->key ? "\t" : "", m->key ? m->key : "");
+        it[i] = (ctx_item_t){ t[i], m->cmd, (off(m->cmd) ? 1 : 0) | (on(m->cmd) ? CTX_CHECK : 0) };
     }
     ctxmenu_open(x, y, it, n, do_command, NULL);
     g_gen++;
@@ -245,7 +245,9 @@ const char* tool_says(void) {
     static char t[200];
     const item_t* m = ctxmenu_is_open() || g_pop || fc_active() ? NULL : item(tool_at(g_mx, g_my));
     if (!m) return NULL;
-    snprintf(t, sizeof(t), "%s%s%s%s", _(m->name), m->key ? "  (" : "", m->key ? m->key : "", m->key ? ")" : "");
+    char key[40];
+    tr_key(m->key ? m->key : "", key, sizeof(key));
+    snprintf(t, sizeof(t), "%s%s%s%s", _(m->name), m->key ? "  (" : "", key, m->key ? ")" : "");
     return t;
 }
 /* ── finding ── */
@@ -368,7 +370,7 @@ void file_taken(const char* path) { snprintf(g_path, sizeof(g_path), "%s", path)
 static const char* named(void) { return *g_path ? base(g_path) : _(FILES.unnamed); }
 static int write_to(const char* path) {
     char err[200] = "", t[300];
-    if (FILES.save(path, err, sizeof(err))) { snprintf(t, sizeof(t), "%s: %s", base(path), err); say(t, 1); return 0; }
+    if (FILES.save(path, err, sizeof(err))) { snprintf(t, sizeof(t), "%s: %s", base(path), _(err)); say(t, 1); return 0; }
     if (path != g_path) snprintf(g_path, sizeof(g_path), "%s", path);
     snprintf(t, sizeof(t), _("Saved: %s"), base(path));
     say(t, 0);
