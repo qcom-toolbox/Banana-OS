@@ -54,6 +54,16 @@ void     pty_set_locked(pty_t* t, int locked);
 int      pty_hung_up(pty_t* t);
 int      pty_count(void);                       /* ptys in use (tests) */
 
+/* whose it is and who may open it (the mode's rw bits), as a file's: the
+ * program's that made it; and how long ago something was typed, and written */
+typedef struct { uint32_t uid, gid, mode, in_ms, out_ms; } pty_who_t;
+void     pty_who(pty_t* t, pty_who_t* out);
+void     pty_set_who(pty_t* t, uint32_t uid, uint32_t gid, uint32_t mode);   /* (~0u: as it is) */
+/* what another user's program writes, made fit for the terminal: text, no
+ * control codes (^X instead). out: room for 2 * n. *c2: 0 at first, kept
+ * between two calls. How many bytes came out */
+uint32_t pty_plain(const uint8_t* in, uint32_t n, uint8_t* out, int* c2);
+
 /* the controlling terminal side: the session it belongs to, its foreground group */
 int      pty_session(pty_t* t);
 void     pty_set_session(pty_t* t, int sid);

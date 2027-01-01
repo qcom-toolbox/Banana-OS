@@ -6,6 +6,8 @@
     arguments, from the system's folders - and not the program that asks (tools/tests/ask_root.c
     asks the system as doas does), nor with its LD_PRELOAD;
   - what only root may read or do is refused to another user;
+  - a terminal is its user's: what is typed there, its settings; another writes text there
+    once it is opened to others, and no control codes;
   - no hard link to another's file, no symbolic link of another's followed in /tmp."""
 import argparse, functools, http.server, os, re, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -130,6 +132,20 @@ try:
     t = bob('p=$(cat /tmp/pid); cat /proc/$p/maps /proc/$p/environ; ls /proc/$p/fd; kill $p; renice -n 5 -p $p; ls /home/banana; cat /etc/shadow')
     check("another user's process and home are closed", not re.search(r'^[0-9a-f]+-[0-9a-f]+ r|PATH=', t, re.M) and len(re.findall(r'(?i)permission denied|not permitted', t)) >= 6, t)
     check('... and it still runs', 'yes' in sh('kill -0 $(cat /tmp/pid) && echo yes'))
+    # (a second terminal of banana's)
+    sh('(/tmp/ask_root pty x > /tmp/typed 2>&1 &); for i in $(seq 100); do [ -s /tmp/typed ] && break; sleep 0.1; done; sed -n "s,^pty ,/dev/pts/,p" /tmp/typed > /tmp/tty2')
+    t = sh('cat /tmp/tty2; stat -c "%a %U %F" $(cat /tmp/tty2); echo hello > $(cat /tmp/tty2) && echo wrote; sleep 1; grep -c hello /tmp/typed')
+    check('a terminal of one\'s own is opened by its name', '/dev/pts/' in t and 'wrote' in t and re.search(r'^1$', t, re.M), t)
+    t = bob('T=$(cat /tmp/tty2); stat -c "%a %U %F" $T; timeout 3 head -c 1 $T; echo evil > $T; stty -F $T -a; stty -F $T echo; chmod 666 $T; chown bob $T; '
+            'for f in /dev/tty1 /dev/tty3 /dev/console; do timeout 3 head -c 1 $f; echo evil > $f; done')
+    check("another user's terminal is closed: what is typed, what it shows, its settings", len(re.findall(r'(?i)permission denied|not permitted', t)) == 12 and '600 banana character special file' in t, t)
+    sh('chmod 620 $(cat /tmp/tty2)')
+    t = bob(r'T=$(cat /tmp/tty2); printf "hi from bob \\303\\251\\033[2J\\302\\233c\\rX\\n" > $T && echo wrote; timeout 3 head -c 1 $T; stty echo < $T; exec 5> $T; stty echo <&5; echo end')
+    u = sh('sleep 1; grep -a "from bob" /tmp/typed | od -An -c')
+    check('opened to others: text, and no control codes', 'wrote' in t and len(re.findall(r'(?i)permission denied|not permitted', t)) >= 2 and '033' not in u and '^   [' in u and '303 251' in re.sub(' +', ' ', u) and '302' not in u, t + u)
+    t = bob('tty < /dev/tty; echo mine > /dev/tty; T=$(tty); echo again > $T')
+    check('the terminal one is on is open to one, whoever began there', 'mine' in t and 'again' in t and 'denied' not in t, t)
+
     t = bob('for f in clock net/interfaces net/firewall net/ipv6 hw/ctl; do (echo off > /proc/$f) 2>&1; done; hostname evil; date -s 10:00; reboot')
     check("the system's orders are root's", len(re.findall(r'(?i)permission denied|not permitted|administrator|authorization|refused', t)) >= 7, t)
     t = bob('for d in $(lsblk | grep -o "^[a-z]*[0-9]*"); do head -c 512 /dev/$d | wc -c; done; head -c 512 /dev/ide0')

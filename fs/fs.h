@@ -402,6 +402,8 @@ typedef struct {
 } fs_cred_t;
 const fs_cred_t* fs_cred_swap(const fs_cred_t* c);
 const fs_cred_t* fs_cred_current(void);
+/* c may (4 read, 2 write, 1 run) what is uid's and gid's with that mode */
+int  fs_cred_may(const fs_cred_t* c, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t want);
 /* the kernel's own stores (/etc/wallpaper...): written with the system's
  * rights whoever's command changed the setting */
 int  fs_write_path_sys(const char* path, const void* data, uint32_t size);

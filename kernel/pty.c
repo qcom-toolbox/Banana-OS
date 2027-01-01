@@ -5,6 +5,7 @@
 #include "kheap.h"
 #include "kstring.h"
 #include "spinlock.h"
+#include "timer.h"
 
 /* termios flags (Linux's values) */
 #define IGNCR   0000200
@@ -62,6 +63,8 @@ struct pty {
     uint32_t      column;          /* (of the output: tabs, ONOCR) */
     int           stopped;         /* ^S */
     int           events;
+    uint32_t      uid, gid, mode;  /* whose it is, who may open it */
+    uint32_t      in_at, out_at;   /* timer_ms() of the last typed and written bytes */
 };
 
 static spinlock_t g_lock;
@@ -119,6 +122,8 @@ pty_t* pty_new(void) {
     t->masters = 1;
     t->locked = 1;                                  /* (unlockpt opens it) */
     t->out = out;
+    t->mode = 0600;                                 /* (root's, until its maker says whose) */
+    t->in_at = t->out_at = timer_ms();
     defaults(t);
     g_ptys[slot] = t;
     spin_unlock_irq(&g_lock, fl);
@@ -189,6 +194,40 @@ int  pty_session(pty_t* t) { return t->sid; }
 void pty_set_session(pty_t* t, int sid) { t->sid = sid; }
 int  pty_fg(pty_t* t) { return t->fg; }
 void pty_set_fg(pty_t* t, int pgrp) { t->fg = pgrp; }
+
+void pty_who(pty_t* t, pty_who_t* out) {
+    uint32_t now = timer_ms();
+    uintptr_t fl = spin_lock_irq(&g_lock);
+    *out = (pty_who_t){ t->uid, t->gid, t->mode, now - t->in_at, now - t->out_at };
+    spin_unlock_irq(&g_lock, fl);
+}
+
+void pty_set_who(pty_t* t, uint32_t uid, uint32_t gid, uint32_t mode) {
+    uintptr_t fl = spin_lock_irq(&g_lock);
+    if (uid != ~0u) t->uid = uid;
+    if (gid != ~0u) t->gid = gid;
+    if (mode != ~0u) t->mode = mode & 0777u;
+    spin_unlock_irq(&g_lock, fl);
+}
+
+/* (a terminal takes U+0080..U+009F, C2 80..C2 9F, as control codes too; a
+ * lone byte of those is no text either way) */
+uint32_t pty_plain(const uint8_t* in, uint32_t n, uint8_t* out, int* c2) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t c = in[i];
+        if (*c2) {
+            *c2 = 0;
+            if (c >= 0x80 && c < 0xA0) { out[k++] = '?'; continue; }
+            out[k++] = 0xC2;
+        }
+        if (c == 0xC2) *c2 = 1;
+        else if (c == '\r') continue;                   /* (the line's start: over what is there) */
+        else if (c == '\n' || c == '\t' || c == 7 || (c >= 0x20 && c != 0x7F)) out[k++] = c;
+        else { out[k++] = '^'; out[k++] = (uint8_t)(c ^ 0x40); }
+    }
+    return k;
+}
 
 int pty_events(pty_t* t) {
     uintptr_t fl = spin_lock_irq(&g_lock);
@@ -393,6 +432,7 @@ long pty_master_write(pty_t* t, const uint8_t* buf, unsigned long n) {
         user_copy(k, buf + i, m);
         uintptr_t fl = spin_lock_irq(&g_lock);
         while (j < m && type_char(t, k[j])) j++;
+        t->in_at = timer_ms();
         spin_unlock_irq(&g_lock, fl);
         i += j;
         if (j < m) break;
@@ -477,6 +517,7 @@ long pty_slave_write(pty_t* t, const uint8_t* buf, unsigned long n) {
         uintptr_t fl = spin_lock_irq(&g_lock);
         int no = t->hung ? -5 : t->stopped ? -11 : 0;
         while (!no && j < m && out_char(t, k[j])) j++;
+        t->out_at = timer_ms();
         spin_unlock_irq(&g_lock, fl);
         if (no && !i) return no;
         i += j;
@@ -632,6 +673,18 @@ void pty_tests(void (*report)(const char*, int, const char*)) {
     pty_set_termios(t, &tio, 0);
     CHECK(pty_poll(t, 0, KF_POLLIN) & KF_POLLIN);
     CHECK(pty_slave_read(t, b, sizeof(b)) == 4 && !memcmp(b, "ls\n\x04", 4));
+    /* whose it is; what another user's program writes */
+    pty_who_t who;
+    pty_who(t, &who);
+    CHECK(who.uid == 0 && who.mode == 0600);
+    pty_set_who(t, 7, ~0u, 0622);
+    pty_who(t, &who);
+    CHECK(who.uid == 7 && who.gid == 0 && who.mode == 0622);
+    int c2 = 0;
+    uint32_t pn = pty_plain((const uint8_t*)"a\x1b[2J\r\xc3\xa9\n\x7f\xc2", 12, b, &c2);
+    CHECK(pn == 11 && c2 == 1 && !memcmp(b, "a^[[2J\xc3\xa9\n^?", 11));
+    pn = pty_plain((const uint8_t*)"\x9b" "1m\xc2\xa0", 5, b, &c2);
+    CHECK(pn == 5 && c2 == 0 && !memcmp(b, "?1m\xc2\xa0", 5));
     /* the window size: a SIGWINCH when it changes */
     pty_winsize_t ws = { 50, 132, 0, 0 };
     pty_set_winsize(t, &ws);

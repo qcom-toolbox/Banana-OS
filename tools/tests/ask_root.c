@@ -3,7 +3,8 @@
  * root as doas does - `ask_root COMMAND FILE [args...]`: for COMMAND, then
  * says who it is and starts FILE; `ask_root ? PASSWORD` tries that one for
  * its own user; `ask_root fd FILE`: opens it to read and asks for its mode, its
- * owner and its dates through the descriptor; `ask_root img FILE FOLDER`: has the
+ * owner and its dates through the descriptor; `ask_root pty HOW`: makes a terminal, says its
+ * number, then what is written there; `ask_root img FILE FOLDER`: has the
  * system decode a picture and asks whether a folder is there. No library: gcc -static -nostdlib. */
 #include <stdint.h>
 __asm__(".section .note.banana,\"a\",@note\n.balign 4\n.long 7\n.long 4\n.long 1\n.asciz \"Banana\"\n.balign 4\n.long 2\n.text\n"
@@ -49,6 +50,18 @@ __attribute__((used)) void start(long* sp) {
         say(" date "); num((int)call(153, f, 4, 5, 5));
         say(" touch "); num((int)call(153, f, 4, -1, -1)); say("\n");
         call(4, 0, 0, 0, 0);
+    }
+    if (argv[1][0] == 'p' && argv[1][1] == 't') {
+        static char b[512];
+        int n = 0, m = (int)call(16, (long)"/dev/ptmx", 3, 0, 0);
+        call(144, m, 0x40045431, (long)&n, 0);                            /* TIOCSPTLCK, TIOCGPTN */
+        call(144, m, 0x80045430, (long)&n, 0);
+        say("pty "); num(n); say("\n");
+        for (;;) {
+            long k = call(17, m, (long)b, sizeof(b), 0);
+            if (k > 0) call(5, 1, (long)b, k, 0);
+            else call(28, 100, 0, 0, 0);                                  /* (nobody has it open) */
+        }
     }
     if (argv[1][0] == 'i' && argv[1][1] == 'm' && argc > 3) {
         static int w, h;

@@ -506,6 +506,7 @@ static void con_child(const char* tty, int test) {
     setsid();
     child_signals();
     int fd = open(path, O_RDWR | O_NOCTTY);
+    if (pw && (chown(path, pw->pw_uid, pw->pw_gid) != 0 || chmod(path, 0600) != 0)) {}     /* (an older kernel: nobody's) */
     if (fd < 0 || ioctl(fd, TIOCSCTTY, 1) != 0) _exit(125);
     for (int i = 0; i < 3; i++) dup2(fd, i);
     if (fd > 2) close(fd);

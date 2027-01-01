@@ -1804,7 +1804,7 @@ static long fd_write(app_proc_t* p, int fd, const void* buf, unsigned long len) 
     case KF_SOCK: return usock_send(f->sock, buf, n32, 0, NULL, 0);
     case KF_PIPE: return (f->flags & KF_WRITE) ? pipe_io(p, f, (void*)buf, n32, 1) : -9;
     case KF_UNIX: return is_msgs(f) ? msgs_send(p, f, buf, n32, NULL, 0, 0, NULL, 0) : -107;
-    case KF_PTS:  return pts_write(p, f, buf, n32);
+    case KF_PTS:  return (f->flags & KF_WRITE) ? pts_write(p, f, buf, n32) : -9;
     case KF_PTM:  return ptm_write(p, f, buf, n32);
     case KF_DEV:  return dev_write(f, n32);
 #ifdef __x86_64__
@@ -2752,6 +2752,53 @@ static void ustat_fill(banana_ustat_t* u, const fs_stat_t* st) {
     u->ctime = cfine ? (long long)FS_TIME(st->ctime, st->cns) : st->ctime;
 }
 
+/* the terminal a path names (/dev/pts/N; the consoles: tty1..6, tty0, ttyS0), NULL: none */
+static pty_t* dev_pty(const char* path) {
+    if (!path || strncmp(path, "/dev/", 5)) return NULL;
+    const char* n = path + 5;
+    if (!strncmp(n, "pts/", 4) && n[4] >= '0' && n[4] <= '9') {
+        int idx = 0;
+        for (const char* c = n + 4; *c; c++) {
+            if (*c < '0' || *c > '9' || idx > 1000000) return NULL;
+            idx = idx * 10 + (*c - '0');
+        }
+        return pty_find(idx);
+    }
+#ifdef __x86_64__
+    if (!strncmp(n, "tty", 3) && n[3]) return vcons_tty(n);
+#endif
+    return NULL;
+}
+
+/* its stat: whose it is, when something was typed (atime) and written (mtime) */
+static void pty_ustat(banana_ustat_t* u, pty_t* t) {
+    pty_who_t w;
+    pty_who(t, &w);
+    int m = vcons_minor(t);
+    uint32_t now = rtc_now_utc();
+    fs_stat_t st;
+    memset(&st, 0, sizeof(st));
+    st.mode = 0020000u | w.mode;
+    st.uid = w.uid;
+    st.gid = w.gid;
+    st.nlink = 1;
+    st.atime = now - w.in_ms / 1000u;
+    st.mtime = st.ctime = now - w.out_ms / 1000u;
+    ustat_fill(u, &st);
+    u->ino = 1000u + (m ? (4u << 8) | (unsigned)m : (136u << 8) | (unsigned)pty_index(t));
+    u->dev = 5;
+}
+
+/* chmod and chown of one: 0, or -errno */
+static int pty_give(pty_t* t, uint32_t uid, uint32_t gid, uint32_t mode) {
+    app_proc_t* p = cur();
+    pty_who_t w;
+    pty_who(t, &w);
+    if (!p || (p->cred.uid != UID_ROOT && (p->cred.uid != w.uid || (uid != ~0u && uid != w.uid) || (gid != ~0u && gid != w.gid && gid != p->cred.gid)))) return -1;
+    pty_set_who(t, uid, gid, mode);
+    return 0;
+}
+
 /* a /proc entry's stat: kind 1 a file, 2 a folder, 3 a link */
 static void proc_ustat(banana_ustat_t* u, const char* pp, int kind, uint32_t size) {
     memset(u, 0, sizeof(*u));
@@ -2835,6 +2882,8 @@ static int a_fs_ustat(const char* path, int follow, banana_ustat_t* u) {
             return 0;
         }
     }
+    pty_t* tty = dev_pty(path);
+    if (tty) { pty_ustat(u, tty); return 0; }
     fs_stat_t st;
     if (fs_stat(path, follow, &st) != 0) return not_there(path, -2);
     if (!fs_access_entry(st.is_dir, st.index, 0)) return -13;     /* (a folder on the way not searchable) */
@@ -2911,6 +2960,8 @@ static int a_fs_fdstat(int fd, banana_ustat_t* u) {
 
 static int a_fs_chmod(const char* path, unsigned int mode) {
     if (!path) return -14;
+    pty_t* tty = dev_pty(path);
+    if (tty) return pty_give(tty, ~0u, ~0u, mode);
     if (fs_chmod(path, mode & 07777u) == 0) return 0;
     if (fs_perm_errno() == -30) return -30;
     fs_stat_t st;
@@ -2919,6 +2970,8 @@ static int a_fs_chmod(const char* path, unsigned int mode) {
 
 static int a_fs_chown(const char* path, int uid, int gid) {
     if (!path) return -14;
+    pty_t* tty = dev_pty(path);
+    if (tty) return pty_give(tty, (uint32_t)uid, (uint32_t)gid, ~0u);
     if (fs_chown(path, uid, gid) == 0) return 0;
     if (fs_perm_errno() == -30) return -30;
     fs_stat_t st;
@@ -3247,6 +3300,8 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
         return kshm_resize(h->shm, (uint64_t)a);
     }
 #endif
+    if (h && h->type == KF_PTS && (what == 1 || what == 2))
+        return what == 1 ? pty_give(h->pty, ~0u, ~0u, (uint32_t)a) : pty_give(h->pty, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b, ~0u);
     int fidx = h ? kf_fidx(h) : -1;
     if (fidx < 0) return -9;
     if (what == 1) return fs_file_setattr(fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
@@ -6737,7 +6792,7 @@ static int call_here(app_proc_t* p, uint64_t slot, sysframe_t* r, uint64_t* a) {
          * there, an older program's /home/banana - goes home first */
         const char* path = (const char*)(uintptr_t)a[0];
         char pp[FS_PATH_LEN];
-        if (!path || !p->modern || procfs_path(path, pp, sizeof(pp)) || shm_name(path)) return 0;
+        if (!path || !p->modern || procfs_path(path, pp, sizeof(pp)) || !strncmp(path, "/dev/", 5)) return 0;
         const fs_cred_t* oc = fs_cred_swap(&p->cred);
         int done = 0;
         if (slot == API_SLOT(fs_ustat)) {
@@ -8412,7 +8467,30 @@ static long pts_read(app_proc_t* p, kfile_t* f, void* buf, unsigned long len) {
     }
 }
 
+/* A terminal another user lets others write to (mesg y): they write text,
+ * nothing more - no control codes, none of its settings changed */
+#define PTS_GUEST    1
+#define PTS_GUEST_C2 2             /* (... pty_plain's, between two writes) */
+static long pts_put(app_proc_t* p, kfile_t* f, const void* buf, unsigned long len);
 static long pts_write(app_proc_t* p, kfile_t* f, const void* buf, unsigned long len) {
+    if (!f->dev) return pts_put(p, f, buf, len);
+    uint8_t in[64], out[2 * sizeof(in)];                 /* (another user's: text only) */
+    unsigned long done = 0;
+    while (done < len) {
+        uint32_t n = len - done < sizeof(in) ? (uint32_t)(len - done) : (uint32_t)sizeof(in);
+        user_copy(in, (const uint8_t*)buf + done, n);
+        int c2 = f->dev == PTS_GUEST_C2;
+        uint32_t m = pty_plain(in, n, out, &c2);
+        long r = m ? pts_put(p, f, out, m) : 0;
+        if (r < 0) return done ? (long)done : r;
+        f->dev = c2 ? PTS_GUEST_C2 : PTS_GUEST;
+        done += n;
+        if ((uint32_t)r < m) break;                      /* (no room, or a signal: what did not fit is lost) */
+    }
+    return (long)done;
+}
+
+static long pts_put(app_proc_t* p, kfile_t* f, const void* buf, unsigned long len) {
     pty_t* t = f->pty;
     pty_termios_t tio;
     pty_get_termios(t, &tio);
@@ -8533,12 +8611,23 @@ static long dev_write(kfile_t* f, unsigned long len) {
     return f->dev == KF_DEV_FULL ? -28 : (long)len;       /* (/dev/full: ENOSPC) */
 }
 
-/* a pty slave description for t; a session leader with no terminal (and
- * no O_NOCTTY) takes it as its controlling terminal */
+/* a pty slave description for t, if p may: its own user's, root, the program
+ * whose controlling terminal it is (that one can open /dev/tty); another as
+ * the mode says. A session leader with no terminal (and no O_NOCTTY) takes
+ * it as its controlling terminal */
 static int pts_open(app_proc_t* p, pty_t* t, int flags) {
-    kfile_t* f = kfile_new(KF_PTS, KF_READ | KF_WRITE);
+    pty_who_t w;
+    pty_who(t, &w);
+    uint32_t want = (flags & BANANA_O_READ ? 4u : 0) | (flags & BANANA_O_WRITE ? 2u : 0);
+    int own = p->cred.uid == UID_ROOT || p->ctty == t || p->cred.uid == w.uid;
+    /* (mesg y gives its group the w: where Linux has a group for it, and a
+     *  `write` that runs as that group, anybody is let write here - text) */
+    if (p->ctty != t && !(want == 2 && (w.mode & 0020u)) && !fs_cred_may(&p->cred, w.mode, w.uid, w.gid, want ? want : 4u)) return -13;
+    kfile_t* f = kfile_new(KF_PTS, own ? KF_READ | KF_WRITE : flags & (KF_READ | KF_WRITE));
     if (!f) return -12;
     f->pty = t;
+    f->dev = own ? 0 : PTS_GUEST;
+    if (!own) flags |= BANANA_O_NOCTTY;
     pty_slave_ref(t, 1);
     if (!(flags & BANANA_O_NOCTTY) && p->sid == p->seq && !p->ctty && !pty_session(t)) {
         ctty_set(p, t);
@@ -8568,15 +8657,11 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         kfile_t* f = kfile_new(KF_PTM, KF_READ | KF_WRITE);
         if (!f) { pty_master_ref(t, -1); return -12; }
         f->pty = t;
+        pty_set_who(t, p->cred.uid, p->cred.gid, 0600);
         return fd_install(p, f, 0, 0);
     }
     if (!strncmp(n, "pts/", 4) && n[4] >= '0' && n[4] <= '9') {
-        int idx = 0;
-        for (const char* c = n + 4; *c; c++) {
-            if (*c < '0' || *c > '9' || idx > 1000000) return -2;
-            idx = idx * 10 + (*c - '0');
-        }
-        pty_t* t = pty_find(idx);
+        pty_t* t = dev_pty(path);
         if (!t) return -2;
         if (pty_locked(t)) return -5;                    /* (unlockpt first) */
         return pts_open(p, t, flags | (p->ctty ? BANANA_O_NOCTTY : 0));
@@ -8673,6 +8758,9 @@ static int dev_open(app_proc_t* p, const char* path, int flags) {
         if (p->ctty) return pts_open(p, p->ctty, flags | BANANA_O_NOCTTY);
         if (!p->has_term) return -6;                     /* ENXIO: no controlling terminal */
     }
+#ifdef __x86_64__
+    if (!strcmp(n, "console") && p->cred.uid != UID_ROOT && !p->has_term) return -13;
+#endif
     if (!strcmp(n, "tty") || !strcmp(n, "console")) {
         kfile_t* f = kfile_new(KF_CONS, KF_READ | KF_WRITE);
         return f ? fd_install(p, f, 0, 0) : -12;
@@ -8817,6 +8905,8 @@ static int a_tty_ioctl(int fd, unsigned long req, void* arg) {
     if (f->type != KF_PTM && f->type != KF_PTS) return -25;              /* ENOTTY */
     pty_t* t = f->pty;
     int master = f->type == KF_PTM;
+    if (!master && f->dev && (req == L_TCSETS || req == L_TCSETSW || req == L_TCSETSF || req == L_TCFLSH || req == L_TCXONC || req == L_TIOCSWINSZ || req == L_TIOCSCTTY))
+        return -1;                                       /* (another user's: EPERM) */
     switch (req) {
     case L_TCGETS: {
         if (!(arg = call_copy(arg, sizeof(pty_termios_t)))) return -14;
@@ -11155,6 +11245,7 @@ static int spawn_tty(const char* path, int argc, char** argv, char** envp, pty_t
     ctty_set(p, t);
     pty_set_session(t, p->sid);
     pty_set_fg(t, p->pgid);
+    pty_set_who(t, p->cred.uid, p->cred.gid, 0600);
     pid_set(pid, p->id, -1);
     return p->seq;
 }

@@ -648,6 +648,8 @@ static int allowed(const fs_cred_t* c, uint32_t mode, uint32_t uid, uint32_t gid
     return (bits & want & 7u) == (want & 7u);
 }
 
+int fs_cred_may(const fs_cred_t* c, uint32_t mode, uint32_t uid, uint32_t gid, uint32_t want) { return allowed(c, mode, uid, gid, want); }
+
 /* every folder from d up to / searchable */
 static int searchable(const fs_cred_t* c, int d) {
     for (int n = 0; d >= 0 && n < FS_MAX_DIRS; n++) {
