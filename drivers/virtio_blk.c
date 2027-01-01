@@ -26,6 +26,7 @@
 
 #define F_RO    (1u << 5)
 #define F_FLUSH (1u << 9)
+#define F_BLK_SIZE (1u << 6)
 
 #define T_IN    0
 #define T_OUT   1
@@ -49,7 +50,8 @@ typedef struct {
     vreq_t*  req;
     volatile uint8_t* status;
     uint8_t* bounce;
-    uint32_t sectors;             /* (the 32-bit API: up to 2 TB) */
+    lba_t    sectors;             /* of 512 bytes: what the device counts in */
+    uint32_t bs;                  /* ... but it takes only whole ones of these */
     int      ro, flush;
     char     model[41];
     blockdev_t* bd;
@@ -82,7 +84,7 @@ static void vblk_irq(void) {
 }
 
 /* one request: type, sector, count sectors through the bounce buffer; 0 = ok */
-static int request(vblk_t* v, uint32_t type, uint32_t lba, uint32_t count) {
+static int request(vblk_t* v, uint32_t type, lba_t lba, uint32_t count) {
     v->req->type = type;
     v->req->reserved = 0;
     v->req->sector = lba;
@@ -116,7 +118,7 @@ static int request(vblk_t* v, uint32_t type, uint32_t lba, uint32_t count) {
     return *v->status == 0 ? 0 : -1;
 }
 
-int virtio_blk_read(int idx, uint32_t lba, uint32_t count, void* buf) {
+int virtio_blk_read(int idx, lba_t lba, uint32_t count, void* buf) {
     if (idx < 0 || idx >= g_count) return -1;
     vblk_t* v = &g_vb[idx];
     uint8_t* out = (uint8_t*)buf;
@@ -124,7 +126,7 @@ int virtio_blk_read(int idx, uint32_t lba, uint32_t count, void* buf) {
     io_lock(&v->w);
     while (count) {
         uint32_t c = count > CHUNK / 512 ? CHUNK / 512 : count;
-        if (request(v, T_IN, lba, c) != 0) { klog("virtio-blk: read error at %u\n", lba); rc = -1; break; }
+        if (request(v, T_IN, lba, c) != 0) { klog("virtio-blk: read error at %llu\n", (unsigned long long)lba); rc = -1; break; }
         memcpy(out, v->bounce, c * 512);
         out += c * 512;
         lba += c;
@@ -134,7 +136,7 @@ int virtio_blk_read(int idx, uint32_t lba, uint32_t count, void* buf) {
     return rc;
 }
 
-int virtio_blk_write(int idx, uint32_t lba, uint32_t count, const void* buf) {
+int virtio_blk_write(int idx, lba_t lba, uint32_t count, const void* buf) {
     if (idx < 0 || idx >= g_count) return -1;
     vblk_t* v = &g_vb[idx];
     if (v->ro) return -1;
@@ -144,7 +146,7 @@ int virtio_blk_write(int idx, uint32_t lba, uint32_t count, const void* buf) {
     while (count) {
         uint32_t c = count > CHUNK / 512 ? CHUNK / 512 : count;
         memcpy(v->bounce, in, c * 512);
-        if (request(v, T_OUT, lba, c) != 0) { klog("virtio-blk: write error at %u\n", lba); rc = -1; break; }
+        if (request(v, T_OUT, lba, c) != 0) { klog("virtio-blk: write error at %llu\n", (unsigned long long)lba); rc = -1; break; }
         in += c * 512;
         lba += c;
         count -= c;
@@ -171,18 +173,21 @@ int virtio_blk_probe(ata_disk_t* out, int max) {
         d->present = 1;
         d->ahci_port = -1;
         d->vblk = i + 1;
-        d->sectors = g_vb[i].sectors;
+        disk_set_size(d, g_vb[i].sectors >> sect_shift(g_vb[i].bs), g_vb[i].bs);
         kstrlcpy(d->model, g_vb[i].model, sizeof(d->model));
     }
     return n;
 }
 
-static int bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
-    return virtio_blk_read((int)(uintptr_t)bd->priv, lba, count, buf);
+/* (in its own sectors) */
+static int bd_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
+    uint32_t sh = sect_shift(bd->native);
+    return virtio_blk_read((int)(uintptr_t)bd->priv, lba << sh, count << sh, buf);
 }
-static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+static int bd_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
     int i = (int)(uintptr_t)bd->priv;
-    return virtio_blk_write(i, lba, count, buf) == 0 ? virtio_blk_flush(i) : -1;
+    uint32_t sh = sect_shift(bd->native);
+    return virtio_blk_write(i, lba << sh, count << sh, buf) == 0 ? virtio_blk_flush(i) : -1;
 }
 
 static int start(vblk_t* v, const pci_dev_t* pd) {
@@ -191,11 +196,13 @@ static int start(vblk_t* v, const pci_dev_t* pd) {
     int mirq = msi_install(pd, vblk_irq, "virtio-blk");
     if (mirq >= 0 && msi_is_msix(mirq) && vio_msix(&v->vio) != 0) klog("virtio-blk: no MSI-X vector for its configuration\n");
     uint32_t feat = vio_features(&v->vio);
-    if (vio_set_features(&v->vio, feat & (F_RO | F_FLUSH)) != 0) { vio_failed(&v->vio); return -1; }
+    if (vio_set_features(&v->vio, feat & (F_RO | F_FLUSH | F_BLK_SIZE)) != 0) { vio_failed(&v->vio); return -1; }
     v->ro = (feat & F_RO) != 0;
     v->flush = (feat & F_FLUSH) != 0;
     uint64_t cap = (uint64_t)vio_cfg32(&v->vio, 0) | (uint64_t)vio_cfg32(&v->vio, 4) << 32;
-    v->sectors = cap > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)cap;
+    v->sectors = cap;
+    v->bs = feat & F_BLK_SIZE ? vio_cfg32(&v->vio, 20) : 512;
+    if (v->bs < 512 || v->bs > 4096 || (v->bs & (v->bs - 1))) v->bs = 512;
     if(!v->ring)v->ring = (uint8_t*)page_alloc(VIO_QBYTES);
     if(!v->bounce)v->bounce = (uint8_t*)page_alloc(CHUNK);
     if(!v->req)v->req = (vreq_t*)page_alloc(64);
@@ -212,10 +219,10 @@ static int start(vblk_t* v, const pci_dev_t* pd) {
     v->avail[0] = v->irq ? 0 : 1;                     /* (1: VRING_AVAIL_F_NO_INTERRUPT) */
     if (v->irq && mirq < 0) irq_install(pd->irq_line, vblk_irq);
     vio_driver_ok(&v->vio);
-    uint32_t mb = v->sectors / 2048;
+    uint32_t mb = (uint32_t)(v->sectors / 2048);
     ksnprintf(v->model, sizeof(v->model), "virtio disk, %u %s%s", mb >= 10240 ? mb / 1024 : mb,
               mb >= 10240 ? "GiB" : "MiB", v->ro ? " (read-only)" : "");
-    klog("virtio-blk: %s, %u sectors, queue %u%s%s\n", v->vio.modern ? "modern" : "legacy", v->sectors, size,
+    klog("virtio-blk: %s, %llu sectors%s, queue %u%s%s\n", v->vio.modern ? "modern" : "legacy", (unsigned long long)v->sectors, v->bs == 4096 ? " (4096 bytes at a time)" : "", size,
          v->flush ? ", flush" : "", v->ro ? ", read-only" : "");
     return 0;
 }
@@ -227,7 +234,7 @@ static int scan_cb(const pci_dev_t* d, void* ctx) {
     memset(v, 0, sizeof(*v));
     v->w.pid = -1;
     if (start(v, d) == 0) {
-        v->bd = blockdev_register_kind("virtio", v->model, v->sectors, 512, bd_read, bd_write, (void*)(uintptr_t)g_count);
+        v->bd = blockdev_register_kind("virtio", v->model, v->sectors >> sect_shift(v->bs), v->bs, bd_read, bd_write, (void*)(uintptr_t)g_count);
         g_count++;
     }
     return 0;

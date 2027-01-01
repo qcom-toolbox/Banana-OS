@@ -381,7 +381,7 @@ static void scan_disks(scan_t* s) {
         const ata_disk_t* a = &all[i];
         char name[64], sz[16], where[48];
         disk_describe(a, where, sizeof(where));
-        size_text((uint64_t)a->sectors * 512u, sz, sizeof(sz));
+        size_text(a->size * 512u, sz, sizeof(sz));
         if (a->is_atapi) ksnprintf(name, sizeof(name), "%s", a->model[0] ? a->model : "CD drive");
         else ksnprintf(name, sizeof(name), "%s (%s)", a->model[0] ? a->model : "Disk", sz);
         device_t* d = add(s, a->is_atapi ? DC_CDROM : DC_DISK, a->is_atapi ? DK_CDROM : DK_DISK, name);
@@ -393,7 +393,7 @@ static void scan_disks(scan_t* s) {
         ksnprintf(d->maker, sizeof(d->maker), "%s", "(Standard disk drives)");
         if (!a->is_atapi) {
             char b[48];
-            ksnprintf(b, sizeof(b), "%u sectors of 512 bytes", a->sectors);
+            ksnprintf(b, sizeof(b), "%llu sectors of %u bytes", (unsigned long long)(a->size >> sect_shift(a->native)), a->native ? a->native : 512);
             res(d, "%s", b);
         }
         d->parent = find_pci_driver(s, drv, 0);

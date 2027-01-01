@@ -35,6 +35,7 @@ int    k_isspace(int c);
 int    k_tolower(int c);
 /* Parses an unsigned decimal; returns chars consumed (0 = no digits). */
 int    k_parse_u32(const char* s, uint32_t* out);
+int    k_parse_u64(const char* s, uint64_t* out);
 
 /* Minimal printf family: %d %i %u %x %X %o %s %c %p %% with optional
  * '-', '0', width, precision (%.3s, %.*s) and the h / l / ll / z / j

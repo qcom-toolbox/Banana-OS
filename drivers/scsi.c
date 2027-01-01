@@ -10,7 +10,7 @@
 
 /*
  * SCSI disks and CD drives: each target and LUN behind a controller is one.
- * Every one is asked (INQUIRY), and every disk found (512-byte sectors) is
+ * Every one is asked (INQUIRY), and every disk found (sectors of 512 to 4096 bytes) is
  * sized (READ CAPACITY) and read and written with READ(10) / WRITE(10), its
  * cache flushed with SYNCHRONIZE CACHE. One command at a time per controller,
  * through a 128 KiB buffer of the controller's. FAT32 partitions on these
@@ -21,8 +21,8 @@
 typedef struct {
     scsi_host_t* h;
     uint16_t target, lun;
-    uint32_t sectors;               /* (the 32-bit API: up to 2 TB) */
-    uint32_t bs;                    /* bytes in one */
+    lba_t    sectors;               /* its own, */
+    uint32_t bs;                    /* ... of so many bytes */
     char     model[40];
     blockdev_t* bd;
 } sdisk_t;
@@ -62,7 +62,7 @@ static int command_retry(scsi_host_t* h, uint16_t target, uint16_t lun, const ui
 static void be32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 static uint32_t rd_be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
-static int rw(sdisk_t* d, uint32_t lba, uint32_t count, uint8_t* buf, int write) {
+static int rw(sdisk_t* d, lba_t lba, uint32_t count, uint8_t* buf, int write) {
     if (lba >= d->sectors || count > d->sectors - lba) return -1;
     const uint32_t bs = d->bs;
     scsi_host_t* h = d->h;
@@ -70,13 +70,22 @@ static int rw(sdisk_t* d, uint32_t lba, uint32_t count, uint8_t* buf, int write)
     io_lock(&h->lock);
     while (count && rc == 0) {
         uint32_t n = count > SCSI_CHUNK / bs ? SCSI_CHUNK / bs : count;
-        uint8_t cdb[10] = { (uint8_t)(write ? 0x2A : 0x28) };
-        be32(cdb + 2, lba);
-        cdb[7] = (uint8_t)(n >> 8);
-        cdb[8] = (uint8_t)n;
+        uint8_t cdb[16] = { (uint8_t)(write ? 0x2A : 0x28) };
+        int len = 10;
+        if (lba + n <= 0xFFFFFFFFu) {                          /* READ(10), WRITE(10) */
+            be32(cdb + 2, (uint32_t)lba);
+            cdb[7] = (uint8_t)(n >> 8);
+            cdb[8] = (uint8_t)n;
+        } else {                                               /* past what those can say: the (16) ones */
+            cdb[0] = write ? 0x8A : 0x88;
+            be32(cdb + 2, (uint32_t)(lba >> 32));
+            be32(cdb + 6, (uint32_t)lba);
+            be32(cdb + 10, n);
+            len = 16;
+        }
         if (write) memcpy(h->data, buf, n * bs);
-        rc = command_retry(h, d->target, d->lun, cdb, 10, n * bs, write);
-        if (rc != 0) klog("%s: %s error at %u (target %u lun %u)\n", h->name, write ? "write" : "read", lba, d->target, d->lun);
+        rc = command_retry(h, d->target, d->lun, cdb, len, n * bs, write);
+        if (rc != 0) klog("%s: %s error at %llu (target %u lun %u)\n", h->name, write ? "write" : "read", (unsigned long long)lba, d->target, d->lun);
         else if (!write) memcpy(buf, h->data, n * bs);
         lba += n;
         count -= n;
@@ -86,12 +95,12 @@ static int rw(sdisk_t* d, uint32_t lba, uint32_t count, uint8_t* buf, int write)
     return rc;
 }
 
-int scsi_read(int idx, uint32_t lba, uint32_t count, void* buf) {
+int scsi_read(int idx, lba_t lba, uint32_t count, void* buf) {
     if (idx < 0 || idx >= g_count) return -1;
     return rw(&g_disk[idx], lba, count, (uint8_t*)buf, 0);
 }
 
-int scsi_write(int idx, uint32_t lba, uint32_t count, const void* buf) {
+int scsi_write(int idx, lba_t lba, uint32_t count, const void* buf) {
     if (idx < 0 || idx >= g_count) return -1;
     return rw(&g_disk[idx], lba, count, (uint8_t*)buf, 1);
 }
@@ -116,7 +125,7 @@ int scsi_probe(ata_disk_t* out, int max) {
         d->present = 1;
         d->ahci_port = -1;
         d->scsi = i + 1;
-        d->sectors = g_disk[i].sectors;
+        disk_set_size(d, g_disk[i].sectors, g_disk[i].bs);
         kstrlcpy(d->model, g_disk[i].model, sizeof(d->model));
     }
     return n;
@@ -125,10 +134,10 @@ int scsi_probe(ata_disk_t* out, int max) {
 blockdev_t* scsi_blockdev(int idx) { return idx >= 0 && idx < g_count ? g_disk[idx].bd : NULL; }
 const char* scsi_driver(int idx) { return idx >= 0 && idx < g_count ? g_disk[idx].h->name : ""; }
 
-static int bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
+static int bd_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
     return scsi_read((int)(uintptr_t)bd->priv, lba, count, buf);
 }
-static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+static int bd_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
     int i = (int)(uintptr_t)bd->priv;
     return scsi_write(i, lba, count, buf) == 0 ? scsi_flush(i) : -1;
 }
@@ -181,7 +190,7 @@ static int look_at(scsi_host_t* h, uint16_t target, uint16_t lun) {
         last = (uint64_t)rd_be32(b) << 32 | rd_be32(b + 4);
         bs = rd_be32(b + 8);
     }
-    if (bs != 512) {
+    if (bs < 512 || bs > 4096 || (bs & (bs - 1))) {
         klog("%s: target %u lun %u: %u-byte sectors - not handled\n", h->name, target, lun, (uint32_t)bs);
         return 0;
     }
@@ -191,13 +200,13 @@ static int look_at(scsi_host_t* h, uint16_t target, uint16_t lun) {
     d->h = h;
     d->target = target;
     d->lun = lun;
-    d->bs = 512;
-    d->sectors = last >= 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(last + 1);
-    uint32_t mb = d->sectors / 2048;
+    d->bs = (uint32_t)bs;
+    d->sectors = last + 1;
+    uint32_t mb = (uint32_t)((d->sectors << sect_shift(d->bs)) >> 11);
     ksnprintf(d->model, sizeof(d->model), "%s %s, %u %s", vendor, product,
               mb >= 10240 ? mb / 1024 : mb, mb >= 10240 ? "GiB" : "MiB");
-    klog("%s: target %u lun %u: %s %s, %u sectors\n", h->name, target, lun, vendor, product, d->sectors);
-    d->bd = blockdev_register_kind("scsi", d->model, d->sectors, 512, bd_read, bd_write, (void*)(uintptr_t)g_count);
+    klog("%s: target %u lun %u: %s %s, %llu sectors of %u bytes\n", h->name, target, lun, vendor, product, (unsigned long long)d->sectors, d->bs);
+    d->bd = blockdev_register_kind("scsi", d->model, d->sectors, d->bs, bd_read, bd_write, (void*)(uintptr_t)g_count);
     g_count++;
     return 0;
 }

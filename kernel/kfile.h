@@ -76,6 +76,7 @@ typedef struct kfile {
     volatile int  refs;
     int           flags;           /* KF_READ ... KF_NONBLOCK */
     uint32_t      pos;             /* KF_FILE */
+    uint64_t      sector;          /* KF_DEV, a whole drive: the one the next read starts at */
     int           pos_task;        /* ... the task that reads or writes there now + 1: the others who have it wait (kernel/app.c) */
     int           fidx;            /* KF_FILE: fs/fs.c's index, pinned while open */
     struct usock* sock;            /* KF_SOCK */

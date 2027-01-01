@@ -36,7 +36,6 @@ typedef struct {                /* one drive: a stick's only one, a slot of a re
     uint8_t  changed;           /* the drive said so, in the answer to some command */
     uint8_t  tried;             /* the medium in it is no use here: said once */
     uint32_t block_size;
-    uint32_t sectors;
     blockdev_t* bd;
     int      cd;                /* a CD/DVD drive instead (disk_cd_add) */
     char     model[40];
@@ -198,19 +197,26 @@ static int test_unit_ready(msc_t* m) {
     return -1;
 }
 
-/* READ(10) / WRITE(10) of up to MSC_CHUNK bytes, retried once */
-static int rw10(lun_t* l, int write, uint32_t lba, uint32_t count) {
+/* READ(10) / WRITE(10) of up to MSC_CHUNK bytes - past what those can say, READ(16) / WRITE(16) -,
+ * retried once */
+static int rw(lun_t* l, int write, lba_t lba, uint32_t count) {
     msc_t* m = l->m;
-    uint8_t cdb[10];
+    uint8_t cdb[16], len = 10;
     memset(cdb, 0, sizeof(cdb));
-    cdb[0] = write ? 0x2A : 0x28;
-    cdb[2] = (uint8_t)(lba >> 24); cdb[3] = (uint8_t)(lba >> 16);
-    cdb[4] = (uint8_t)(lba >> 8);  cdb[5] = (uint8_t)lba;
-    cdb[7] = (uint8_t)(count >> 8); cdb[8] = (uint8_t)count;
+    if (lba + count <= 0xFFFFFFFFu) {
+        cdb[0] = write ? 0x2A : 0x28;
+        for (int i = 0; i < 4; i++) cdb[2 + i] = (uint8_t)(lba >> (24 - 8 * i));
+        cdb[7] = (uint8_t)(count >> 8); cdb[8] = (uint8_t)count;
+    } else {
+        cdb[0] = write ? 0x8A : 0x88;
+        for (int i = 0; i < 8; i++) cdb[2 + i] = (uint8_t)(lba >> (56 - 8 * i));
+        cdb[12] = (uint8_t)(count >> 8); cdb[13] = (uint8_t)count;
+        len = 16;
+    }
     uint32_t bytes = count * l->block_size;
     m->at = l->lun;
     for (int tries = 0; tries < 3; tries++) {
-        int r = scsi(m, cdb, 10, m->data, bytes, !write);
+        int r = scsi(m, cdb, len, m->data, bytes, !write);
         if (r == (int)bytes) return 0;
         if (r == -2) request_sense(m);
         if (l->changed && l->slot) return -1;        /* (another card: not what is mounted) */
@@ -218,7 +224,7 @@ static int rw10(lun_t* l, int write, uint32_t lba, uint32_t count) {
     return -1;
 }
 
-static int msc_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
+static int msc_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
     lun_t* l = (lun_t*)bd->priv;
     msc_t* m = l->m;
     uint8_t* out = (uint8_t*)buf;
@@ -226,10 +232,10 @@ static int msc_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
     while (count) {
         uint32_t n = count < per ? count : per;
         io_lock(&m->lock);
-        int ok = bd->present && rw10(l, 0, lba, n) == 0;
+        int ok = bd->present && rw(l, 0, lba, n) == 0;
         if (ok) memcpy(out, m->data, n * l->block_size);
         io_unlock(&m->lock);
-        if (!ok) { if (bd->present) klog("usb-storage: read error at sector %u\n", lba); return -1; }
+        if (!ok) { if (bd->present) klog("usb-storage: read error at sector %llu\n", (unsigned long long)lba); return -1; }
         out += n * l->block_size;
         lba += n;
         count -= n;
@@ -237,7 +243,7 @@ static int msc_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
     return 0;
 }
 
-static int msc_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+static int msc_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
     lun_t* l = (lun_t*)bd->priv;
     msc_t* m = l->m;
     const uint8_t* in = (const uint8_t*)buf;
@@ -248,10 +254,10 @@ static int msc_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* b
         int ok = bd->present && !busy(m);            /* (what a late read still brings goes to m->data too) */
         if (ok) {
             memcpy(m->data, in, n * l->block_size);
-            ok = rw10(l, 1, lba, n) == 0;
+            ok = rw(l, 1, lba, n) == 0;
         }
         io_unlock(&m->lock);
-        if (!ok) { if (bd->present) klog("usb-storage: write error at sector %u\n", lba); return -1; }
+        if (!ok) { if (bd->present) klog("usb-storage: write error at sector %llu\n", (unsigned long long)lba); return -1; }
         in += n * l->block_size;
         lba += n;
         count -= n;
@@ -267,7 +273,7 @@ static int msc_cd_read(void* ctx, uint32_t lba, uint32_t count, void* buf) {
     for (uint32_t n; count; count -= n, lba += n, out += n * 2048u) {
         n = count < MSC_CHUNK / 2048u ? count : MSC_CHUNK / 2048u;
         io_lock(&m->lock);
-        int ok = m->dev->present && rw10(l, 0, lba, n) == 0;
+        int ok = m->dev->present && rw(l, 0, lba, n) == 0;
         if (ok) memcpy(out, m->data, n * 2048u);
         io_unlock(&m->lock);
         if (!ok) return -1;
@@ -279,13 +285,20 @@ static int msc_cd_read(void* ctx, uint32_t lba, uint32_t count, void* buf) {
 static void medium_in(lun_t* l) {
     static const uint8_t capacity[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     msc_t* m = l->m;
-    uint32_t last = 0, bs = 0;
+    static const uint8_t capacity16[16] = { 0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0 };
+    lba_t last = 0;
+    uint32_t bs = 0;
     for (int tries = 0; tries < 3 && !bs; tries++) {
         int r = scsi_in(m, capacity, 10, 8);
         if (r >= 8) {
             const uint8_t* c = m->buf + 64;
             last = ((uint32_t)c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3];
             bs = ((uint32_t)c[4] << 24) | (c[5] << 16) | (c[6] << 8) | c[7];
+            if (last == 0xFFFFFFFFu && scsi_in(m, capacity16, 16, 32) >= 12) {     /* more than that says: the long way */
+                last = 0;
+                for (int i = 0; i < 8; i++) last = last << 8 | c[i];
+                bs = ((uint32_t)c[8] << 24) | (c[9] << 16) | (c[10] << 8) | c[11];
+            }
         } else if (r == -1) {
             return;                      /* (no answer: no more waiting) */
         } else {
@@ -294,18 +307,16 @@ static void medium_in(lun_t* l) {
         }
     }
     l->tried = 1;
-    uint32_t mib = (uint32_t)((((uint64_t)last + 1) * bs) >> 20);
+    uint32_t mib = (uint32_t)(((last + 1) * bs) >> 20);
     if (m->nlun > 1) klog("usb-storage: %s, slot %d: %u MiB\n", l->model, l->lun + 1, mib);
     else klog("usb-storage: %s, %u MiB\n", l->model, mib);
-    if (bs != 512) {
-        /* FAT32 here assumes 512-byte sectors (4K-sector USB disks are rare) */
+    if (bs < 512 || bs > 4096 || (bs & (bs - 1)) || last >> 48) {
         klog("usb-storage: %u-byte sectors are not supported - not mounted\n", bs);
         return;
     }
     l->block_size = bs;
-    l->sectors = last == 0xFFFFFFFFu ? last : last + 1;          /* (2 TiB and more: that far) */
     l->changed = 0;
-    l->bd = blockdev_register(l->model, l->sectors, bs, msc_read, msc_write, l);
+    l->bd = blockdev_register(l->model, last + 1, bs, msc_read, msc_write, l);
 }
 
 /* the drives whose medium may come and go: has it? (usbd, between everything

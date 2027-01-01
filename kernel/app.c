@@ -3028,7 +3028,8 @@ static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!*target || !*linkpath) return -2;
     if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : not_there(linkpath, -2);
+    if (fs_io_error() == 2) return -1;                                    /* (that volume has none) */
+    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : fs_io_error() ? -5 : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -8773,7 +8774,7 @@ static int disk_dev_open(app_proc_t* p, const char* name, int flags) {
     kfile_t* f = kfile_new(KF_DEV, KF_READ);
     if (!f) return -12;
     f->dev = KF_DEV_DISK + n;
-    f->pos = 0;
+    f->sector = 0;
     return fd_install(p, f, 0, 0);
 }
 
@@ -8783,18 +8784,19 @@ static long disk_dev_read(kfile_t* f, void* buf, unsigned long len) {
     blockdev_t* bd = n < BLOCKDEV_MAX ? blockdev_get(n) : NULL;
     ata_disk_t sys;
     if (n < BLOCKDEV_MAX ? !bd || !bd->present : !disk_dev_system(&sys)) return -5;     /* (pulled out) */
-    uint32_t ss = bd ? bd->sector_size : 512, all = bd ? bd->sectors : sys.sectors;
-    if (!ss || ss > PIECE || len % ss) return -22;
+    const uint32_t ss = 512;
+    const lba_t all = bd ? bd->sectors : sys.size;
+    if (len % ss) return -22;
     uint8_t* b = (uint8_t*)kmalloc(PIECE);
     if (!b) return -12;
     unsigned long at = 0;
-    while (at < len && f->pos < all) {
+    while (at < len && f->sector < all) {
         uint32_t c = (uint32_t)((len - at < PIECE ? len - at : PIECE) / ss);
-        if (c > all - f->pos) c = all - f->pos;
+        if (c > all - f->sector) c = (uint32_t)(all - f->sector);
         if (bd && !bd->present) break;
-        if (bd ? bd->read(bd, f->pos, c, b) : disk_read(&sys, f->pos, c, b)) { if (!at) { kfree(b); return -5; } break; }
+        if (bd ? bd->read(bd, f->sector, c, b) : disk_read(&sys, f->sector, c, b)) { if (!at) { kfree(b); return -5; } break; }
         user_copy((uint8_t*)buf + at, b, c * ss);
-        f->pos += c;
+        f->sector += c;
         at += c * ss;
         breathe(cur(), 0);
     }

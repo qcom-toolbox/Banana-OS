@@ -82,8 +82,8 @@ void audio_in_plug(const audio_in_t* c, const char* n) { if (!n[0]) fail("a micr
 void audio_in_unplug(const audio_in_t* c) { if (mic == c) mic = NULL; }
 
 static blockdev_t disks[8];
-blockdev_t* blockdev_register(const char* model, uint32_t sectors, uint32_t ss, int (*rd)(blockdev_t*, uint32_t, uint32_t, void*),
-                              int (*wr)(blockdev_t*, uint32_t, uint32_t, const void*), void* priv) {
+blockdev_t* blockdev_register(const char* model, lba_t sectors, uint32_t ss, int (*rd)(blockdev_t*, lba_t, uint32_t, void*),
+                              int (*wr)(blockdev_t*, lba_t, uint32_t, const void*), void* priv) {
     (void)strlen(model);
     for (int i = 0; i < 8; i++)
         if (!disks[i].used) {

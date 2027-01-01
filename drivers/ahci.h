@@ -16,8 +16,8 @@
 int ahci_probe(ata_disk_t* out, int max);
 
 /* 512-byte sectors on a SATA disk; 0 = ok, -1 = error/timeout */
-int ahci_read(int port, uint32_t lba, uint32_t count, void* buf);
-int ahci_write(int port, uint32_t lba, uint32_t count, const void* buf);
+int ahci_read(int port, lba_t lba, uint32_t count, void* buf);
+int ahci_write(int port, lba_t lba, uint32_t count, const void* buf);
 int ahci_flush(int port);
 /* 1 if the port's HBA takes 64-bit addresses (CAP.S64A) */
 int ahci_addr64(int port);

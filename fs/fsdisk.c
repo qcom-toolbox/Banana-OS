@@ -2920,7 +2920,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     ata_disk_t target = *tp;
     memset(&g_tm, 0, sizeof(g_tm));
     uint32_t t_start = timer_ms();
-    if (target.is_atapi || !target.sectors) return FSDISK_ERR_NO_TARGET;
+    if (target.is_atapi || !target.sectors || target.native > 512) return FSDISK_ERR_NO_TARGET;     /* (the image's own tables count in 512s) */
     /* what was mounted from it goes, and it is never mounted again */
     blockdev_set_system(disk_blockdev(&target));
 

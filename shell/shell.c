@@ -1842,7 +1842,7 @@ static void print_disk_line(const ata_disk_t* d) {
     if (d->is_atapi && d->model[0]) { terminal_write(" "); terminal_write(d->model); }
     if (!d->is_atapi && d->sectors) {
         terminal_write("  ~");
-        terminal_write(u32_to_str(d->sectors / 2048u, b, sizeof(b))); /* 512B sectors -> MB */
+        terminal_write(u32_to_str((uint32_t)(d->size / 2048u), b, sizeof(b))); /* 512B sectors -> MB */
         terminal_write(" MB");
     }
     terminal_putchar('\n');

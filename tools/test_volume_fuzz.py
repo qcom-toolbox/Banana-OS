@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--rounds', type=int, default=1500)
 ap.add_argument('--seed', type=int, default=1)
-ap.add_argument('--only', default='', help='fat12,fat16,fat32,exfat,mbr,gpt')
+ap.add_argument('--only', default='', help='fat12,fat16,fat32,exfat,mbr,gpt; with sectors of 4096 bytes: fat16-4k,exfat-4k,gpt-4k')
 a = ap.parse_args()
 out = root / 'build/test/volume_fuzz'; out.mkdir(parents=True, exist_ok=True)
 cc = shlex.split(os.environ.get('CC', 'cc'))
@@ -39,23 +39,28 @@ for name, size in (('big.bin', 90000), ('SHORT.TXT', 20), ('dir/one', 5000), ('d
 for i in range(40): (tree / f'dir/file number {i}.txt').write_text(str(i) * 50)
 images = {}
 env = dict(os.environ, MTOOLS_SKIP_CHECK='1', LC_ALL='C.UTF-8')
-def fat(name, mb, bits, spc):
+def fat(name, mb, bits, spc, bps=512):
     p = out / f'{name}.img'
     p.unlink(missing_ok=True)
     with open(p, 'wb') as f: f.truncate(mb << 20)
-    run('mkfs.vfat', '-F', bits, '-s', spc, '-n', 'STICK', p, stderr=subprocess.DEVNULL)
+    run('mkfs.vfat', '-F', bits, '-S', bps, '-s', spc, '-n', 'STICK', p, stderr=subprocess.DEVNULL)
     run('mcopy', '-s', '-i', p, *sorted(tree.iterdir()), '::', env=env)
     images[name] = p
     return p
 fat('fat12', 2, 12, 1)
 fat('fat16', 9, 16, 1)
 fat('fat32', 36, 32, 1)
-p = out / 'exfat.img'; p.unlink(missing_ok=True)
-with open(p, 'wb') as f: f.truncate(8 << 20)
-run('mkfs.exfat', '-L', 'STICK', '-c', '4K', p)
-subprocess.run([str(exe), str(p), 'fill'], check=True, env=env)
-if shutil.which('fsck.exfat') or os.path.exists('/sbin/fsck.exfat'): run('fsck.exfat', '-n', p)
-images['exfat'] = p
+fat('fat16-4k', 20, 16, 1, 4096)
+for name, more in (('exfat', []), ('exfat-4k', ['-s', 4096])):
+    p = out / f'{name}.img'; p.unlink(missing_ok=True)
+    with open(p, 'wb') as f: f.truncate(8 << 20)
+    try: run('mkfs.exfat', '-L', 'STICK', '-c', '4K', *more, p, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        if not more: raise
+        print('(this mkfs.exfat knows sectors of 512 bytes only)'); continue
+    subprocess.run([str(exe), str(p), 'fill'], check=True, env=env)
+    if shutil.which('fsck.exfat') or os.path.exists('/sbin/fsck.exfat'): run('fsck.exfat', '-n', p)
+    images[name] = p
 part = images['fat16'].read_bytes()
 mbr = bytearray(512 * 63) ; mbr[510:512] = b'\x55\xAA'
 mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\0' * 3, 0x0E, b'\0' * 3, 63, len(part) // 512)
@@ -66,6 +71,13 @@ last = 64 + len(part) // 512
 gpt[512:512 + 92] = struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', 0x10000, 92, 0, 0, 1, last, 64, last - 1, b'\1' * 16, 2, 128, 128, 0)
 gpt[1024:1024 + 128] = struct.pack('<16s16sQQQ72s', bytes.fromhex('a2a0d0ebe5b9334487c068b6b72699c7'), b'\2' * 16, 64, last - 1, 0, 'Basic data'.encode('utf-16le'))
 images['gpt'] = out / 'gpt.img'; images['gpt'].write_bytes(gpt + part + bytes(512))
+part = images['fat16-4k'].read_bytes()                  # the same on a drive of 4096-byte sectors: everything counts in them
+gpt = bytearray(4096 * 16); gpt[510:512] = b'\x55\xAA'
+gpt[446:462] = struct.pack('<B3sB3sII', 0, b'\0' * 3, 0xEE, b'\0' * 3, 1, 0xFFFFFFFF)
+last = 16 + len(part) // 4096
+gpt[4096:4096 + 92] = struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', 0x10000, 92, 0, 0, 1, last, 16, last - 1, b'\1' * 16, 2, 128, 128, 0)
+gpt[8192:8192 + 128] = struct.pack('<16s16sQQQ72s', bytes.fromhex('a2a0d0ebe5b9334487c068b6b72699c7'), b'\2' * 16, 16, last - 1, 0, 'Basic data'.encode('utf-16le'))
+images['gpt-4k'] = out / 'gpt-4k.img'; images['gpt-4k'].write_bytes(gpt + part + bytes(4096))
 
 names = [n for n in images if not a.only or n in a.only.split(',')]
 renv = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:abort_on_error=0:handle_abort=1:malloc_context_size=12', UBSAN_OPTIONS='print_stacktrace=1')

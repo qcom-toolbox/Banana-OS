@@ -197,7 +197,7 @@ static void draw_list(void) {
 }
 
 /* the boxes of one disk's bar: parts and gaps in disk order; returns how many */
-typedef struct { int kind, idx; uint32_t base, sectors; int x, w; } box_t;   /* kind 0 part, 1 gap */
+typedef struct { int kind, idx; lba_t base, sectors; int x, w; } box_t;   /* kind 0 part, 1 gap */
 static int disk_boxes(const dp_disk_t* d, int bx, int bw, box_t* out, int max) {
     int n = 0;
     for (int i = 0; i < d->nparts && n < max; i++) out[n++] = (box_t){ 0, i, d->parts[i].base, d->parts[i].sectors, 0, 0 };
@@ -344,13 +344,13 @@ static void open_dialog(int which) {
     g_dlg_label[0] = 0;
     g_dlg_size[0] = 0;
     if (which == DLG_NEW && g_sg >= 0) {
-        uint32_t mb = d->gap_sectors[g_sg] / 2048;
+        uint32_t mb = (uint32_t)(d->gap_sectors[g_sg] / 2048);
         ksnprintf(g_dlg_size, sizeof(g_dlg_size), "%u", mb);
-        g_dlg_fs = mb >= 64 ? DP_FAT32 : DP_EXFAT;
+        g_dlg_fs = dp_default_fs(d->gap_sectors[g_sg]);
     }
     if (which == DLG_FORMAT) {
         dp_part_t* p = sel_part();
-        if (p) { kstrlcpy(g_dlg_label, p->label, sizeof(g_dlg_label)); g_dlg_fs = !strcmp(p->fs, "exFAT") || p->sectors < 33 * 2048 * 2 ? DP_EXFAT : DP_FAT32; }
+        if (p) { kstrlcpy(g_dlg_label, p->label, sizeof(g_dlg_label)); g_dlg_fs = !strcmp(p->fs, "exFAT") ? DP_EXFAT : dp_default_fs(p->sectors); }
     }
     if (which == DLG_INIT) g_dlg_scheme = d->sectors > 0xFFFFFFF0u ? DP_GPT : DP_MBR;
     g_gen++;
@@ -400,7 +400,7 @@ static void draw_dialog(void) {
         } else text_cut(px, py, _("Delete this volume?"), (w - 32) / 8, C_TEXT, C_CHROME);
     } else {
         if (g_dlg == DLG_NEW) {
-            uint32_t mb = g_sg >= 0 && g_sg < d->ngaps ? d->gap_sectors[g_sg] / 2048 : 0;
+            uint32_t mb = g_sg >= 0 && g_sg < d->ngaps ? (uint32_t)(d->gap_sectors[g_sg] / 2048) : 0;
             ksnprintf(b, sizeof(b), "%s (%s %u MB):", _("Size in MB"), _("at most"), mb);
             gfx_draw_text(px, py + 7, b, C_TEXT, C_CHROME);
             field(px + 240, py, 120, g_dlg_size, g_dlg_focus == 0);
@@ -437,7 +437,7 @@ static void dialog_ok(void) {
         uint32_t mb = 0;
         k_parse_u32(g_dlg_size, &mb);
         int num = 0;
-        r = dp_create(d, g_sg, mb * 2048u, g_dlg_fs, g_dlg_label, &num, err, sizeof(err));
+        r = dp_create(d, g_sg, (lba_t)mb * 2048u, g_dlg_fs, g_dlg_label, &num, err, sizeof(err));
         if (!r) { ksnprintf(g_status, sizeof(g_status), "%s %sp%d", _("Created"), d->name, num); g_sg = -1; g_sp = -1;
                   for (int i = 0; i < d->nparts; i++) if (d->parts[i].number == num) g_sp = i; }
     } else if (which == DLG_FORMAT && p) {

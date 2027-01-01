@@ -34,7 +34,7 @@
 #define ADD(...) do { if (n < cap) n += ksnprintf(out + n, (size_t)(cap - n), __VA_ARGS__); } while (0)
 
 /* the volume of bd that starts at base: its filesystem and mount point */
-static const char* vol_at(blockdev_t* bd, uint32_t base, const char** fs) {
+static const char* vol_at(blockdev_t* bd, lba_t base, const char** fs) {
     *fs = "";
     for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) { *fs = volume_fs_name(bd->vol_mnt[v]); return fs_mount_point(bd->vol_mnt[v]); }
     return "";
@@ -56,7 +56,7 @@ void hwproc_block(char* out, int cap) {
         char where[32];
         int sys = have_inst && disk_same(d, &inst);
         disk_describe(d, where, sizeof(where));
-        ADD("%s\t%llu\tdisk\t%s\t%s\t%s (%s)\n", sys ? "system" : "disk", (unsigned long long)d->sectors * 512u, sys ? "banana" : "",
+        ADD("%s\t%llu\tdisk\t%s\t%s\t%s (%s)\n", sys ? "system" : "disk", (unsigned long long)d->size * 512u, sys ? "banana" : "",
             sys ? "/" : "", d->model, where);
     }
     vol_part_t* parts = (vol_part_t*)kmalloc(sizeof(vol_part_t) * VOL_MAX_PARTS);

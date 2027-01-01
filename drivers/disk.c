@@ -98,7 +98,7 @@ static int needs_bounce(const ata_disk_t* d, const void* p, uint32_t bytes) {
 }
 
 /* IDE: by DMA where it can, by PIO where it cannot; the channel held */
-static int ide_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, uint8_t* b, int write) {
+static int ide_rw(const ata_disk_t* d, lba_t lba, uint32_t count, uint8_t* b, int write) {
     int rc = 0;
     ata_lock(d->bus);
     while (count && rc == 0) {
@@ -106,7 +106,7 @@ static int ide_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, uint8_t* b,
         if (n > max) n = max;
         int r = ata_dma_rw(d->bus, d->is_slave, lba, n, b, write);
         if (r == -1) {
-            klog("ide: a DMA %s failed at %u - PIO from now on\n", write ? "write" : "read", lba);
+            klog("ide: a DMA %s failed at %llu - PIO from now on\n", write ? "write" : "read", (unsigned long long)lba);
             ata_dma_disable();
         }
         if (r != 0) {
@@ -123,29 +123,30 @@ static int ide_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, uint8_t* b,
     return rc;
 }
 
-static int raw_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf, int write) {
+/* (here on, in the drive's own sectors, of bs bytes) */
+static int raw_rw(const ata_disk_t* d, lba_t lba, uint32_t count, void* buf, int write) {
     if (d->nvme) return write ? nvme_write(d->nvme - 1, lba, count, buf) : nvme_read(d->nvme - 1, lba, count, buf);
     if (d->vblk) return write ? virtio_blk_write(d->vblk - 1, lba, count, buf) : virtio_blk_read(d->vblk - 1, lba, count, buf);
     if (d->scsi) return write ? scsi_write(d->scsi - 1, lba, count, buf) : scsi_read(d->scsi - 1, lba, count, buf);
-    if (d->mmc) return write ? sdhci_write(d->mmc - 1, lba, count, buf) : sdhci_read(d->mmc - 1, lba, count, buf);
+    if (d->mmc) return write ? sdhci_write(d->mmc - 1, (uint32_t)lba, count, buf) : sdhci_read(d->mmc - 1, (uint32_t)lba, count, buf);
     if (d->ahci_port >= 0) return write ? ahci_write(d->ahci_port, lba, count, buf) : ahci_read(d->ahci_port, lba, count, buf);
     return ide_rw(d, lba, count, (uint8_t*)buf, write);
 }
 
-static int disk_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf, int write) {
-    if (!needs_bounce(d, buf, count * 512u)) return raw_rw(d, lba, count, buf, write);
+static int disk_rw(const ata_disk_t* d, lba_t lba, uint32_t count, uint32_t bs, void* buf, int write) {
+    if (!needs_bounce(d, buf, count * bs)) return raw_rw(d, lba, count, buf, write);
     uint8_t* b = (uint8_t*)buf;
     int rc = 0;
     while (count && rc == 0) {
-        uint32_t n = count > BOUNCE / 512u ? BOUNCE / 512u : count;
+        uint32_t n = count > BOUNCE / bs ? BOUNCE / bs : count;
         io_lock(&g_bounce_lock);
-        if (write) memcpy(g_bounce, b, n * 512u);
+        if (write) memcpy(g_bounce, b, n * bs);
         rc = raw_rw(d, lba, n, g_bounce, write);
-        if (!write && rc == 0) memcpy(b, g_bounce, n * 512u);
+        if (!write && rc == 0) memcpy(b, g_bounce, n * bs);
         io_unlock(&g_bounce_lock);
         lba += n;
         count -= n;
-        b += n * 512u;
+        b += n * bs;
     }
     return rc;
 }
@@ -155,12 +156,12 @@ static int disk_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf,
  * then only blurs a statistic) */
 static uint64_t g_io_rd, g_io_wr, g_io_busy_ns;
 
-static int counted_rw(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf, int write) {
+static int counted_rw(const ata_disk_t* d, lba_t lba, uint32_t count, uint32_t bs, void* buf, int write) {
     uint64_t t0 = timer_counter_near();
-    int rc = disk_rw(d, lba, count, buf, write);
+    int rc = disk_rw(d, lba, count, bs, buf, write);
     g_io_busy_ns += timer_counter_near() - t0;
-    if (write) g_io_wr += (uint64_t)count * 512u;
-    else g_io_rd += (uint64_t)count * 512u;
+    if (write) g_io_wr += (uint64_t)count * bs;
+    else g_io_rd += (uint64_t)count * bs;
     return rc;
 }
 
@@ -170,8 +171,17 @@ void disk_io_stats(uint64_t* rd, uint64_t* wr, uint64_t* busy_ns) {
     if (busy_ns) *busy_ns = g_io_busy_ns;
 }
 
-int disk_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf) { return counted_rw(d, lba, count, buf, 0); }
-int disk_write(const ata_disk_t* d, uint32_t lba, uint32_t count, const void* buf) { return counted_rw(d, lba, count, (void*)buf, 1); }
+/* (a drive with bigger sectors: its block device makes those of 512 bytes, once it has one) */
+int disk_read(const ata_disk_t* d, lba_t lba, uint32_t count, void* buf) {
+    blockdev_t* bd = d->native > 512 ? disk_blockdev(d) : NULL;
+    if (d->native > 512) return bd ? bd->read(bd, lba, count, buf) : -1;
+    return counted_rw(d, lba, count, 512, buf, 0);
+}
+int disk_write(const ata_disk_t* d, lba_t lba, uint32_t count, const void* buf) {
+    blockdev_t* bd = d->native > 512 ? disk_blockdev(d) : NULL;
+    if (d->native > 512) return bd && bd->write ? bd->write(bd, lba, count, buf) : -1;
+    return counted_rw(d, lba, count, 512, (void*)buf, 1);
+}
 
 int disk_flush(const ata_disk_t* d) {
     if (d->nvme) return nvme_flush(d->nvme - 1);
@@ -281,13 +291,13 @@ void disk_describe(const ata_disk_t* d, char* out, int cap) {
 static ata_disk_t g_extra[DISK_MAX];
 static int        g_nextra;
 
-static int extra_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
-    return disk_read((const ata_disk_t*)bd->priv, lba, count, buf);
+static int extra_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
+    return counted_rw((const ata_disk_t*)bd->priv, lba, count, bd->native, buf, 0);
 }
 
-static int extra_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+static int extra_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
     const ata_disk_t* d = (const ata_disk_t*)bd->priv;
-    if (disk_write(d, lba, count, buf) != 0) return -1;
+    if (counted_rw(d, lba, count, bd->native, (void*)buf, 1) != 0) return -1;
     return disk_flush(d);
 }
 
@@ -311,7 +321,7 @@ blockdev_t* disk_blockdev(const ata_disk_t* d) {
     else {
         for (int i = 0; i < BLOCKDEV_MAX; i++) {
             blockdev_t* bd = blockdev_get(i);
-            if (bd && (bd->read == extra_read) && disk_same((const ata_disk_t*)bd->priv, d)) return bd;
+            if (bd && bd->raw_read == extra_read && disk_same((const ata_disk_t*)bd->priv, d)) return bd;
         }
         return NULL;
     }
@@ -331,7 +341,7 @@ void disk_attach_extra(int (*holds_system)(const ata_disk_t* d)) {
         if (d->nvme || d->vblk || d->scsi || d->mmc || disk_blockdev(d)) continue;   /* (already block devices) */
         g_extra[g_nextra] = *d;
         const char* kind = d->ahci_port >= 0 ? "sata" : "ide";
-        blockdev_t* bd = blockdev_register_kind(kind, d->model[0] ? d->model : "hard disk", d->sectors, 512,
+        blockdev_t* bd = blockdev_register_kind(kind, d->model[0] ? d->model : "hard disk", d->size >> sect_shift(d->native), d->native,
                                                 extra_read, extra_write, &g_extra[g_nextra]);
         if (bd) g_nextra++;
     }

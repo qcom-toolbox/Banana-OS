@@ -12,8 +12,8 @@
 void virtio_blk_init(void);                  /* finds and starts the disks */
 int virtio_blk_s3_resume(void);              /* reuse the existing device/ring/buffers */
 int  virtio_blk_probe(ata_disk_t* out, int max);
-int  virtio_blk_read(int idx, uint32_t lba, uint32_t count, void* buf);
-int  virtio_blk_write(int idx, uint32_t lba, uint32_t count, const void* buf);
+int  virtio_blk_read(int idx, lba_t lba, uint32_t count, void* buf);
+int  virtio_blk_write(int idx, lba_t lba, uint32_t count, const void* buf);
 int  virtio_blk_flush(int idx);
 
 #endif

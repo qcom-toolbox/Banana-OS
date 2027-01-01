@@ -282,11 +282,11 @@ static int sd_rw(slot_t* s, uint32_t lba, uint32_t count, uint8_t* buf, int writ
     return count ? -1 : rc;
 }
 
-static int bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
-    return sd_rw((slot_t*)bd->priv, lba, count, (uint8_t*)buf, 0);
+static int bd_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
+    return sd_rw((slot_t*)bd->priv, (uint32_t)lba, count, (uint8_t*)buf, 0);
 }
-static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
-    return sd_rw((slot_t*)bd->priv, lba, count, (uint8_t*)buf, 1);
+static int bd_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
+    return sd_rw((slot_t*)bd->priv, (uint32_t)lba, count, (uint8_t*)buf, 1);
 }
 
 /* bits hi..lo of the CSD, from an R2 response (which lacks the CRC byte) */
@@ -572,7 +572,7 @@ int sdhci_probe(ata_disk_t* out, int max) {
         d->present = 1;
         d->ahci_port = -1;
         d->mmc = i + 1;
-        d->sectors = s->sectors;
+        disk_set_size(d, s->sectors, 512);
         kstrlcpy(d->model, s->model, sizeof(d->model));
     }
     return n;

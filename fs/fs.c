@@ -3150,7 +3150,7 @@ int fs_symlink(const char* target, const char* linkpath) {
     if (is_dots(leaf)) return -1;
     MAKE_NAME(parent, leaf);
     if (find_file_in(parent, leaf) >= 0 || find_dir_in(parent, leaf) >= 0) return -1;
-    if (D(parent).mnt) { g_io_err = 1; return -1; }    /* FAT / exFAT have no links */
+    if (D(parent).mnt) { g_io_err = 2; return -1; }    /* FAT / exFAT have no links: EPERM */
     if (!dir_writable(parent)) return -1;
     if (g_sys.used && g_sys.ops->symlink) {
         /* the ext4 disk: a link of its own there (a fast link in the inode) */

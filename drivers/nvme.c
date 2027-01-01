@@ -31,7 +31,8 @@ typedef struct {
     uint32_t io_sqe;              /* I/O submission entry size: 64, Apple's 128 */
     uint8_t* bounce;              /* CHUNK bytes */
     uint64_t* prps;               /* the PRP list for the bounce buffer */
-    uint32_t sectors;             /* namespace 1, 512-byte sectors (28-bit API) */
+    lba_t    sectors;             /* namespace 1, in its own sectors */
+    uint32_t shift;               /* ... of 1 << shift bytes */
     uint32_t max_sect;            /* sectors a command takes (MDTS; 2 MiB at most: one PRP list page) */
     uint8_t  irq;                 /* its INTx line or MSI IRQ (0: none - polled) */
     uint8_t  msix;                /* MSI-X: INTMS / INTMC not used (the table masks) */
@@ -167,7 +168,6 @@ static int start_controller(nvme_t* n, const pci_dev_t* pd) {
     /* the largest transfer (MDTS: 2^n pages, 0 none), 2 MiB at most - a PRP list page */
     uint32_t mdts = id[77], maxb = 2u << 20;
     if (mdts && mdts < 9 && (PAGE << mdts) < maxb) maxb = PAGE << mdts;
-    n->max_sect = maxb / 512;
     memcpy(n->model, id + 24, 40);
     n->model[40] = 0;
     for (int i = 39; i >= 0 && n->model[i] == ' '; i--) n->model[i] = 0;
@@ -179,19 +179,22 @@ static int start_controller(nvme_t* n, const pci_dev_t* pd) {
     uint32_t lbaf;
     memcpy(&lbaf, id + 128 + flbas * 4, 4);
     uint32_t lbads = (lbaf >> 16) & 0xFF;
-    if (lbads != 9) { klog("nvme: %u-byte sectors are not supported\n", 1u << lbads); return -1; }
-    n->sectors = nsze > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)nsze;
+    if (lbads < 9 || lbads > 12) { klog("nvme: sectors of 2^%u bytes are not supported\n", lbads); return -1; }
+    if ((id[26] & 0x10) && (lbaf & 0xFFFF)) { klog("nvme: its sectors have metadata in them: not supported\n"); return -1; }
+    n->shift = lbads;
+    n->max_sect = maxb >> lbads;
+    n->sectors = nsze;
 
     /* the I/O queue pair (id 1), polled */
     if (admin(n, 0x05, 0, n->iocq, ((uint32_t)(QDEPTH - 1) << 16) | 1, n->irq ? 3u : 1u) != 0) { klog("nvme: cannot create the I/O CQ\n"); return -1; }
     if (admin(n, 0x01, 0, n->iosq, ((uint32_t)(QDEPTH - 1) << 16) | 1, (1u << 16) | 1) != 0) { klog("nvme: cannot create the I/O SQ\n"); return -1; }
-    klog("nvme: %s, %u MiB\n", n->model, n->sectors / 2048);
+    klog("nvme: %s, %u MiB%s\n", n->model, (uint32_t)(n->sectors >> (20 - n->shift)), n->shift == 12 ? ", sectors of 4096 bytes" : "");
     return 0;
 }
 
 /* one read / write of count sectors at addr: PRP1 the first page (from addr's
  * offset in it), PRP2 the second page, or the PRP list of all the others */
-static int rw(nvme_t* n, int write, uint32_t lba, uint32_t count, uint8_t* addr) {
+static int rw(nvme_t* n, int write, lba_t lba, uint32_t count, uint8_t* addr) {
     uint32_t cmd[16];
     memset(cmd, 0, sizeof(cmd));
     cmd[0] = write ? 0x01 : 0x02;
@@ -199,7 +202,7 @@ static int rw(nvme_t* n, int write, uint32_t lba, uint32_t count, uint8_t* addr)
     uint64_t p1 = (uint64_t)(uintptr_t)addr;
     cmd[6] = (uint32_t)p1;
     cmd[7] = (uint32_t)(p1 >> 32);
-    uint32_t bytes = count * 512, first = PAGE - (uint32_t)(p1 & (PAGE - 1));
+    uint32_t bytes = count << n->shift, first = PAGE - (uint32_t)(p1 & (PAGE - 1));
     if (bytes > first) {
         uint64_t next = p1 + first, p2;
         if (bytes - first <= PAGE) p2 = next;                  /* two pages: the second one */
@@ -211,30 +214,30 @@ static int rw(nvme_t* n, int write, uint32_t lba, uint32_t count, uint8_t* addr)
         cmd[8] = (uint32_t)p2;
         cmd[9] = (uint32_t)(p2 >> 32);
     }
-    cmd[10] = lba;
-    cmd[11] = 0;
+    cmd[10] = (uint32_t)lba;
+    cmd[11] = (uint32_t)(lba >> 32);
     cmd[12] = count - 1;
     return submit(n, 1, cmd) == 0 ? 0 : -1;
 }
 
 /* straight into / out of the caller's buffer (drivers/disk.c sends only ones
  * the controller reaches) when it is 4-byte aligned; else through bounce */
-static int xfer(int idx, uint32_t lba, uint32_t count, uint8_t* b, int write) {
+static int xfer(int idx, lba_t lba, uint32_t count, uint8_t* b, int write) {
     if (idx < 0 || idx >= g_count) return -1;
     nvme_t* n = &g_nv[idx];
     io_lock(&n->w);
     int direct = !((uintptr_t)b & 3), rc = 0;
     while (count && rc == 0) {
         uint32_t c = direct ? (count > n->max_sect ? n->max_sect : count)
-                            : (count > CHUNK / 512 ? CHUNK / 512 : count);
+                            : (count > CHUNK >> n->shift ? CHUNK >> n->shift : count);
         if (direct) rc = rw(n, write, lba, c, b);
         else {
-            if (write) memcpy(n->bounce, b, c * 512);
+            if (write) memcpy(n->bounce, b, c << n->shift);
             rc = rw(n, write, lba, c, n->bounce);
-            if (!write && rc == 0) memcpy(b, n->bounce, c * 512);
+            if (!write && rc == 0) memcpy(b, n->bounce, c << n->shift);
         }
-        if (rc) klog("nvme: %s error at %u\n", write ? "write" : "read", lba);
-        b += c * 512;
+        if (rc) klog("nvme: %s error at %llu\n", write ? "write" : "read", (unsigned long long)lba);
+        b += c << n->shift;
         lba += c;
         count -= c;
     }
@@ -242,8 +245,8 @@ static int xfer(int idx, uint32_t lba, uint32_t count, uint8_t* b, int write) {
     return rc;
 }
 
-int nvme_read(int idx, uint32_t lba, uint32_t count, void* buf) { return xfer(idx, lba, count, (uint8_t*)buf, 0); }
-int nvme_write(int idx, uint32_t lba, uint32_t count, const void* buf) { return xfer(idx, lba, count, (uint8_t*)buf, 1); }
+int nvme_read(int idx, lba_t lba, uint32_t count, void* buf) { return xfer(idx, lba, count, (uint8_t*)buf, 0); }
+int nvme_write(int idx, lba_t lba, uint32_t count, const void* buf) { return xfer(idx, lba, count, (uint8_t*)buf, 1); }
 
 /* INTx (level-triggered, maybe shared): vector 0 masked at once - the
  * waiting command finds its completion, the next one unmasks it */
@@ -275,17 +278,17 @@ int nvme_probe(ata_disk_t* out, int max) {
         d->present = 1;
         d->ahci_port = -1;
         d->nvme = i + 1;
-        d->sectors = g_nv[i].sectors;
+        disk_set_size(d, g_nv[i].sectors, 1u << g_nv[i].shift);
         kstrlcpy(d->model, g_nv[i].model, sizeof(d->model));
     }
     return n;
 }
 
 /* blockdev glue: FAT32 partitions on the SSD get mounted at /mnt/nvme */
-static int bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
+static int bd_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
     return nvme_read((int)(uintptr_t)bd->priv, lba, count, buf);
 }
-static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+static int bd_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
     int i = (int)(uintptr_t)bd->priv;
     return nvme_write(i, lba, count, buf) == 0 ? nvme_flush(i) : -1;
 }
@@ -299,7 +302,7 @@ static int scan_cb(const pci_dev_t* d, void* ctx) {
     memset(n, 0, sizeof(*n));
     n->w.pid = -1;
     if (start_controller(n, d) == 0) {
-        n->bd = blockdev_register_kind("nvme", n->model, n->sectors, 512, bd_read, bd_write, (void*)(uintptr_t)g_count);
+        n->bd = blockdev_register_kind("nvme", n->model, n->sectors, 1u << n->shift, bd_read, bd_write, (void*)(uintptr_t)g_count);
         g_count++;
     }
     return 0;

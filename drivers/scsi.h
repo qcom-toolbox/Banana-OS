@@ -37,8 +37,8 @@ void* scsi_dma_alloc(uint32_t size);
 void  scsi_scan(scsi_host_t* h, uint32_t targets, uint32_t luns);
 
 int   scsi_probe(ata_disk_t* out, int max);
-int   scsi_read(int idx, uint32_t lba, uint32_t count, void* buf);
-int   scsi_write(int idx, uint32_t lba, uint32_t count, const void* buf);
+int   scsi_read(int idx, lba_t lba, uint32_t count, void* buf);
+int   scsi_write(int idx, lba_t lba, uint32_t count, const void* buf);
 int   scsi_flush(int idx);
 const char* scsi_driver(int idx);
 struct blockdev* scsi_blockdev(int idx);

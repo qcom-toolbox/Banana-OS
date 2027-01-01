@@ -21,7 +21,7 @@
 typedef struct {
     const char* name;                                       /* "FAT32" */
     const char* type;                                       /* "fat32": what df shows */
-    int (*mount)(blockdev_t* bd, uint32_t base, const char* where, char* err, int errcap);
+    int (*mount)(blockdev_t* bd, lba_t base, const char* where, char* err, int errcap);
     int (*describe)(int mnt, char* out, int cap);           /* 0 if mnt is not its */
     int (*space)(int mnt, uint64_t* total, uint64_t* free_bytes);
 } volfs_t;
@@ -30,7 +30,7 @@ typedef struct {
 #define VOL_MAX_PARTS 32
 typedef struct {
     int      number;             /* 1, 2... (MBR: 1-4 primary, 5... logical; GPT: its entry + 1); 0 = whole device */
-    uint32_t base, sectors;
+    lba_t    base, sectors;      /* in sectors of 512 bytes, whatever the drive's own are */
     uint8_t  mbr_type;           /* MBR type byte (0 for GPT) */
     char     type[24];           /* "FAT32 (LBA)", "Linux", "EFI System", "Microsoft basic data"... */
     char     label[40];          /* GPT partition name ("" if none) */
@@ -42,7 +42,7 @@ int  volume_partitions(blockdev_t* bd, vol_part_t* out, int max, int* is_gpt);
 int  volume_mount_all(blockdev_t* bd, char* err, int errcap);
 /* the volume at sector base of bd at path (NULL: the first free /mnt/<kind>[N]):
  * the mount id, or -1 with err */
-int  volume_mount_at(blockdev_t* bd, uint32_t base, const char* path, char* err, int errcap);
+int  volume_mount_at(blockdev_t* bd, lba_t base, const char* path, char* err, int errcap);
 /* `mount`: one line about mount mnt (0 if it is no volume's) */
 int  volume_describe(int mnt, char* out, int cap);
 /* `df`: its size and free space (0 if it is no volume's) */

@@ -75,9 +75,9 @@ static int partition(const char* what, char* s) {
         if (scheme) r = dp_init(d, scheme, err, sizeof(err));
     } else if (!strcmp(what, "create")) {
         int gap, made = 0, ok = number(word(&s), &gap);
-        uint32_t sectors = 0;
+        uint64_t sectors = 0;
         const char* w = word(&s);
-        int k = k_parse_u32(w, &sectors), fs = fs_kind(word(&s));
+        int k = k_parse_u64(w, &sectors), fs = fs_kind(word(&s));
         while (*s == ' ') s++;
         if (ok && k > 0 && !w[k] && fs) {
             r = dp_create(d, gap, sectors, fs, s, &made, err, sizeof(err));
@@ -97,13 +97,13 @@ static int partition(const char* what, char* s) {
 
 /* ── mounting ── */
 
-static const char* point_of(blockdev_t* bd, uint32_t base) {
+static const char* point_of(blockdev_t* bd, lba_t base) {
     for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) return fs_mount_point(bd->vol_mnt[v]);
     return "";
 }
 
 /* partition num of bd: its first sector, 1; 0 if there is none */
-static int part_base(blockdev_t* bd, int num, uint32_t* base) {
+static int part_base(blockdev_t* bd, int num, lba_t* base) {
     vol_part_t* parts = (vol_part_t*)kmalloc(sizeof(vol_part_t) * VOL_MAX_PARTS);
     int found = 0;
     if (!parts) return 0;
@@ -127,7 +127,7 @@ static int do_mount(char* s) {
         for (int v = 0; v < bd->nvol; v++) sayf("%s: mounted at %s", bd->name, fs_mount_point(bd->vol_mnt[v]));
         return 0;
     }
-    uint32_t base;
+    lba_t base;
     if (!part_base(bd, num, &base)) return no("no such partition");
     if (point_of(bd, base)[0]) { sayf("%sp%d: already mounted at %s", bd->name, num, point_of(bd, base)); return 0; }
     while (*s == ' ') s++;
@@ -156,7 +156,7 @@ static int do_unmount(char* s) {
         sayf("%s unmounted - the drive can be removed", bd->name);
         return 0;
     }
-    uint32_t base;
+    lba_t base;
     if (!part_base(bd, num, &base)) return no("no such partition");
     for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) return unmount_id(bd->vol_mnt[v]);
     return no("it is not mounted");

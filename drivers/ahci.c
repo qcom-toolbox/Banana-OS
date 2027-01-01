@@ -21,7 +21,7 @@
 #define MAX_PORTS    32
 #define MAX_DEV      16
 #define CMD_TIMEOUT  10000u          /* ms */
-#define MAX_SECTORS  2048u           /* per command (1 MiB) */
+#define MAX_BYTES    (1u << 20)      /* per command */
 
 /* HBA registers */
 #define HBA_CAP   0x00
@@ -96,6 +96,7 @@ typedef struct {
     hba_t*        hba;
     int           port;
     int           atapi;
+    uint32_t      bs;                 /* bytes in one of its sectors */
     cmd_header_t* clist;
     cmd_table_t*  table;
     void*         fis;
@@ -451,7 +452,14 @@ int ahci_probe(ata_disk_t* out, int max) {
             uint64_t s48 = (uint64_t)id[100] | (uint64_t)id[101] << 16 | (uint64_t)id[102] << 32 | (uint64_t)id[103] << 48;
             uint32_t s28 = (uint32_t)id[61] << 16 | id[60];
             uint64_t s = (id[83] & (1u << 10)) && s48 ? s48 : s28;
-            d->sectors = s > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)s;   /* 2 TiB is plenty here */
+            /* word 106: a sector is more than 256 words; 117-118 how many */
+            p->bs = (id[106] & 0xD000) == 0x5000 ? (id[117] | (uint32_t)id[118] << 16) * 2 : 512;
+            if (p->bs < 512 || p->bs > 4096 || (p->bs & (p->bs - 1))) {
+                klog("ahci: port %d: sectors of %u bytes are not supported\n", p->port, p->bs);
+                p->bs = 512;
+                s = 0;
+            }
+            disk_set_size(d, s, p->bs);
         }
         n++;
     }
@@ -464,22 +472,23 @@ static port_t* get(int port, int atapi) {
     return &g_ports[port];
 }
 
-static int rw(int port, uint32_t lba, uint32_t count, void* buf, int write) {
+static int rw(int port, lba_t lba, uint32_t count, void* buf, int write) {
     port_t* p = get(port, 0);
     if (!p) return -1;
+    const uint32_t bs = p->bs ? p->bs : 512;
     uint8_t* b = (uint8_t*)buf;
     while (count) {
-        uint32_t n = count > MAX_SECTORS ? MAX_SECTORS : count;
-        if (exec(p, write ? 0x35 : 0x25, lba, (uint16_t)n, NULL, b, n * 512, write) != 0) return -1;
+        uint32_t n = count > MAX_BYTES / bs ? MAX_BYTES / bs : count;
+        if (exec(p, write ? 0x35 : 0x25, lba, (uint16_t)n, NULL, b, n * bs, write) != 0) return -1;
         lba += n;
         count -= n;
-        b += n * 512;
+        b += n * bs;
     }
     return 0;
 }
 
-int ahci_read(int port, uint32_t lba, uint32_t count, void* buf) { return rw(port, lba, count, buf, 0); }
-int ahci_write(int port, uint32_t lba, uint32_t count, const void* buf) { return rw(port, lba, count, (void*)buf, 1); }
+int ahci_read(int port, lba_t lba, uint32_t count, void* buf) { return rw(port, lba, count, buf, 0); }
+int ahci_write(int port, lba_t lba, uint32_t count, const void* buf) { return rw(port, lba, count, (void*)buf, 1); }
 
 int ahci_flush(int port) {
     port_t* p = get(port, 0);
