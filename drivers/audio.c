@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "audio.h"
+#include "es137x.h"
 #include "audiomix.h"
 #include "../kernel/textbuf.h"
 #include "audioin.h"
@@ -858,9 +859,13 @@ void audio_init(void) {
     if (!p.have_hda && !p.have_ac97) { kstrlcpy(g_card_name, "none (PC speaker only)", sizeof(g_card_name)); return; }
     if (alloc_bufs() != 0) return;
     if (p.have_hda && hda_init(&p.hda) != 0) g_card = NULL;
-    if (!g_card && p.have_ac97 && ac97_init(&p.ac97) != 0) g_card = NULL;
+    const audio_in_t* mic = NULL;
+    if (!g_card && p.have_ac97 && es137x_is(&p.ac97)) {
+        if (es137x_init(&p.ac97, &g_card, &mic, g_card_name, sizeof(g_card_name)) != 0) g_card = NULL;
+    } else if (!g_card && p.have_ac97 && ac97_init(&p.ac97) != 0) g_card = NULL;
     if (!g_card) { kstrlcpy(g_card_name, "none (PC speaker only)", sizeof(g_card_name)); return; }
     if (g_card == &g_ac97 && g_ac_in_bdl) audio_in_register(&g_ac97_in, "Intel AC'97, mic");
+    if (mic) audio_in_register(mic, "Ensoniq AudioPCI, mic");
     flush(g_ring, RING);                    /* the silence it starts with, in RAM */
     g_card->start();
     g_last_hw = g_card->position();
@@ -1017,6 +1022,7 @@ int audio_play_wav(const char* path, char* err, int ecap) {
             dlen = clen > size - off - 8 ? size - off - 8 : clen;
             break;
         }
+        if (clen > size - off - 8) break;                  /* (past the end: off would wrap around, and this go on for ever) */
         off += 8 + clen + (clen & 1);
     }
     if (fmt != 1) { kstrlcpy(err, "only uncompressed PCM .wav files", (size_t)ecap); return -1; }

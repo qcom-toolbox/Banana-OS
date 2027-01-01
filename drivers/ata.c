@@ -113,6 +113,7 @@ static int identify_one(int bus, int is_slave, ata_disk_t* out) {
     out->vblk = 0;
     out->scsi = 0;
     out->mmc = 0;
+    out->cd = 0;
 
     uint16_t io = bus_io(bus);
 

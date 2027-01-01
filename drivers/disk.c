@@ -12,6 +12,47 @@
 #include "iowait.h"
 #include "serial.h"
 
+/* ── CD drives of other buses ── */
+#define CD_MAX 4
+static struct {
+    volatile int used;
+    char         model[41];
+    const char*  driver;
+    int        (*read)(void* ctx, uint32_t lba, uint32_t count, void* buf);
+    void*        ctx;
+    iowait_t     lock;
+} g_cd[CD_MAX];
+
+int disk_cd_add(const char* model, const char* driver, int (*read)(void*, uint32_t, uint32_t, void*), void* ctx) {
+    for (int i = 0; i < CD_MAX; i++) {
+        if (g_cd[i].used) continue;
+        kstrlcpy(g_cd[i].model, model, sizeof(g_cd[i].model));
+        g_cd[i].driver = driver;
+        g_cd[i].read = read;
+        g_cd[i].ctx = ctx;
+        __sync_synchronize();
+        g_cd[i].used = 1;
+        return i + 1;
+    }
+    return 0;
+}
+void disk_cd_remove(int cd) { if (cd > 0 && cd <= CD_MAX) g_cd[cd - 1].used = 0; }
+const char* disk_cd_driver(const ata_disk_t* d) { return d->cd ? g_cd[d->cd - 1].driver : ""; }
+
+int disk_cd_others(ata_disk_t* out, int max) {
+    int n = 0;
+    for (int i = 0; i < CD_MAX && n < max; i++) {
+        if (!g_cd[i].used) continue;
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].present = out[n].is_atapi = 1;
+        out[n].ahci_port = -1;
+        out[n].cd = i + 1;
+        kstrlcpy(out[n].model, g_cd[i].model, sizeof(out[n].model));
+        n++;
+    }
+    return n;
+}
+
 int disk_probe(ata_disk_t* out, int max) {
     ata_disk_t ide[4];
     ata_lock(ATA_BUS_PRIMARY);
@@ -27,6 +68,7 @@ int disk_probe(ata_disk_t* out, int max) {
     n += virtio_blk_probe(out + n, max - n);
     n += virtio_scsi_probe(out + n, max - n);
     n += sdhci_probe(out + n, max - n);
+    n += disk_cd_others(out + n, max - n);
     return n;
 }
 
@@ -135,7 +177,7 @@ int disk_flush(const ata_disk_t* d) {
     if (d->nvme) return nvme_flush(d->nvme - 1);
     if (d->vblk) return virtio_blk_flush(d->vblk - 1);
     if (d->scsi) return virtio_scsi_flush(d->scsi - 1);
-    if (d->mmc) return 0;                               /* (no write cache turned on) */
+    if (d->mmc || d->cd) return 0;                      /* (no write cache turned on) */
     if (d->ahci_port >= 0) return ahci_flush(d->ahci_port);
     if (d->is_atapi) return 0;
     ata_lock(d->bus);
@@ -156,6 +198,13 @@ int disk_cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf) {
 }
 
 static int cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf) {
+    if (d->cd) {
+        int i = d->cd - 1;
+        io_lock(&g_cd[i].lock);
+        int rc = g_cd[i].used ? g_cd[i].read(g_cd[i].ctx, lba, count, buf) : -1;
+        io_unlock(&g_cd[i].lock);
+        return rc;
+    }
     if (d->ahci_port >= 0) {
         if (!needs_bounce(d, buf, count * 2048u)) return ahci_atapi_read(d->ahci_port, lba, count, buf);
         uint8_t* b = (uint8_t*)buf;
@@ -198,14 +247,14 @@ static int cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf)
 }
 
 int disk_cd_iso_size(const ata_disk_t* d, uint32_t* out_bytes) {
-    if (d->ahci_port < 0) {
+    if (d->ahci_port < 0 && !d->cd) {
         ata_lock(d->bus);
         int rc = atapi_iso_size(d->bus, d->is_slave, out_bytes);
         ata_unlock(d->bus);
         return rc;
     }
     static uint8_t pvd[2048] __attribute__((aligned(16)));
-    if (ahci_atapi_read(d->ahci_port, 16, 1, pvd) != 0) return -1;
+    if (cd_read(d, 16, 1, pvd) != 0) return -1;
     if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0) return -1;
     uint32_t blocks = (uint32_t)pvd[80] | (uint32_t)pvd[81] << 8 | (uint32_t)pvd[82] << 16 | (uint32_t)pvd[83] << 24;
     *out_bytes = blocks * 2048u;
@@ -217,6 +266,7 @@ void disk_describe(const ata_disk_t* d, char* out, int cap) {
     else if (d->vblk) ksnprintf(out, (size_t)cap, "virtio #%d", d->vblk - 1);
     else if (d->scsi) ksnprintf(out, (size_t)cap, "SCSI #%d", d->scsi - 1);
     else if (d->mmc) ksnprintf(out, (size_t)cap, "%s #%d", sdhci_is_emmc(d->mmc - 1) ? "eMMC" : "SD card", d->mmc - 1);
+    else if (d->cd) ksnprintf(out, (size_t)cap, "%s", strcmp(g_cd[d->cd - 1].driver, "usb-storage") ? "SCSI" : "USB");
     else if (d->ahci_port >= 0) ksnprintf(out, (size_t)cap, "SATA #%d", d->ahci_port);
     else ksnprintf(out, (size_t)cap, "IDE %s %s", d->bus == ATA_BUS_PRIMARY ? "primary" : "secondary",
                    d->is_slave ? "slave" : "master");
@@ -246,6 +296,7 @@ int disk_same(const ata_disk_t* a, const ata_disk_t* b) {
     if (a->vblk || b->vblk) return a->vblk == b->vblk;
     if (a->scsi || b->scsi) return a->scsi == b->scsi;
     if (a->mmc || b->mmc) return a->mmc == b->mmc;
+    if (a->cd || b->cd) return a->cd == b->cd;
     if (a->ahci_port >= 0 || b->ahci_port >= 0) return a->ahci_port == b->ahci_port;
     return a->bus == b->bus && a->is_slave == b->is_slave;
 }
@@ -254,6 +305,7 @@ blockdev_t* disk_blockdev(const ata_disk_t* d) {
     char name[16];
     if (d->scsi) return virtio_scsi_blockdev(d->scsi - 1);
     if (d->mmc) return sdhci_blockdev(d->mmc - 1);
+    if (d->cd) return NULL;
     if (d->nvme) ksnprintf(name, sizeof(name), "nvme%d", d->nvme - 1);
     else if (d->vblk) ksnprintf(name, sizeof(name), "virtio%d", d->vblk - 1);
     else {

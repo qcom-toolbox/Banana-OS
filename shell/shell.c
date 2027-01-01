@@ -2569,6 +2569,10 @@ static void cmd_startx(void) {
         terminal_writeln("startx: the desktop is already running (this is one of its windows)");
         return;
     }
+    if (!fb_available()) {
+        terminal_writeln("startx: no desktop here: this screen shows text only (its firmware has no graphics mode with 32 bits a pixel)");
+        return;
+    }
     gui_set_enabled(1);
     terminal_writeln("startx: GUI enabled (Ctrl+T or click [Start]). Type 'stopx' to return to shell-only view.");
 }

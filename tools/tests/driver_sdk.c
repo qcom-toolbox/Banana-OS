@@ -120,7 +120,7 @@ static int hc_submit(usb_xfer_t* t) { CHECK(t->status==USB_XFER_PENDING);submits
 static void hc_poll(usb_hc_t* hc) {
     (void)hc;if(pending && usb_finish) { pending->status=USB_XFER_OK;pending->actual=pending->len;pending=NULL; }
 }
-static const usb_hc_ops_t hc_ops={hc_control,hc_mps,hc_open,hc_submit,hc_poll,NULL,NULL,NULL,NULL};
+static const usb_hc_ops_t hc_ops={hc_control,hc_mps,hc_open,hc_submit,hc_poll,NULL,NULL,NULL,NULL,NULL};
 static usb_hc_t hc={"model",&hc_ops,NULL,1,"USB SDK model",0};
 static bdrv_handle_t last_usb;
 static int module_probe(void* ctx,bdrv_handle_t h) {

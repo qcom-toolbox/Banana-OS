@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fonts that lie: the kernel's TrueType reader (gui/ttf.c, gui/font.c) on
+spoiled .ttf files (tools/tests/font_fuzz.c), on this PC, with AddressSanitizer
+and UBSan.
+
+usage: tools/test_font_fuzz.py [--seed N] [--runs N] [--rounds N]"""
+import argparse, os, shlex, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('--seed', type=int, default=1)
+ap.add_argument('--runs', type=int, default=2)
+ap.add_argument('--rounds', type=int, default=3000)
+a = ap.parse_args()
+out = root / 'build/test/font_fuzz'; out.mkdir(parents=True, exist_ok=True)
+exe = out / 'font_fuzz'
+subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Wno-unused-function', '-DFONT_HOST', '-include', 'web/test/shim/types.h', '-Ikernel', '-Idrivers', '-Igpu', '-Ifs', '-Igui',
+                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', 'tools/tests/font_fuzz.c', '-lm', '-o', str(exe)], cwd=root, check=True)
+fonts = [str(root / 'fonts' / f) for f in ('DejaVuSansMono.ttf', 'DejaVuSans-Bold.ttf')]
+jobs = [subprocess.Popen([str(exe), str(s), str(a.rounds), *fonts]) for s in range(a.seed, a.seed + a.runs)]
+bad = [j.args for j in jobs if j.wait()]
+for b in bad: print('FAILED; again:', ' '.join(b))
+sys.exit(1 if bad else 0)

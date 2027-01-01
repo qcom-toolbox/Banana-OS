@@ -91,6 +91,8 @@ int settings_install_font(const char* path, char* msg, int cap) {
     const char* b = strrchr(path, '/');
     b = b ? b + 1 : path;
     char dst[FS_PATH_LEN], err[96];
+    int from = fs_find_file(path);                       /* (who asks has to be allowed to read it: what follows has the system's rights) */
+    if (from < 0 || !fs_access_entry(0, from, 4)) { ksnprintf(msg, (uint32_t)cap, "cannot read %s", path); return -1; }
     ksnprintf(dst, sizeof(dst), "%s/%s", FONT_DIR, b);
     int copied = 0;
     if (strcmp(dst, path) != 0) {

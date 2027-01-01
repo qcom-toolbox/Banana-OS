@@ -15,10 +15,12 @@
 /* the kernel builds without SSE: the rasterizer counts in x87 long doubles */
 typedef long double real;
 
-static uint16_t u16(const ttf_t* f, uint32_t o) { return o + 2 <= f->len ? (uint16_t)(f->d[o] << 8 | f->d[o + 1]) : 0; }
+/* A font file can say anything (any user may install one): what is read of it is
+ * read with these, 0 beyond its end; its places wrap around, and are checked here */
+static uint16_t u16(const ttf_t* f, uint32_t o) { return f->len >= 2 && o <= f->len - 2 ? (uint16_t)(f->d[o] << 8 | f->d[o + 1]) : 0; }
 static int16_t  s16(const ttf_t* f, uint32_t o) { return (int16_t)u16(f, o); }
 static uint32_t u32(const ttf_t* f, uint32_t o) {
-    return o + 4 <= f->len ? (uint32_t)f->d[o] << 24 | (uint32_t)f->d[o + 1] << 16 | (uint32_t)f->d[o + 2] << 8 | f->d[o + 3] : 0;
+    return f->len >= 4 && o <= f->len - 4 ? (uint32_t)f->d[o] << 24 | (uint32_t)f->d[o + 1] << 16 | (uint32_t)f->d[o + 2] << 8 | f->d[o + 3] : 0;
 }
 
 static uint32_t table(const ttf_t* f, const char* tag) {
@@ -28,7 +30,7 @@ static uint32_t table(const ttf_t* f, const char* tag) {
         if (r + 16 > f->len) return 0;
         if (memcmp(f->d + r, tag, 4) == 0) {
             uint32_t off = u32(f, r + 8), len = u32(f, r + 12);
-            return off + len <= f->len ? off : 0;
+            return off <= f->len && len <= f->len - off ? off : 0;
         }
     }
     return 0;
@@ -74,7 +76,7 @@ int ttf_init(ttf_t* f, const uint8_t* data, uint32_t len) {
 int ttf_glyph(const ttf_t* f, uint32_t cp) {
     uint32_t s = f->cmap_sub;
     if (f->cmap_fmt == 12) {
-        uint32_t n = u32(f, s + 12), lo = 0, hi = n;
+        uint32_t n = u32(f, s + 12), lo = 0, hi = n < f->len / 12 ? n : f->len / 12;
         while (lo < hi) {                                /* groups are sorted */
             uint32_t mid = (lo + hi) / 2, g = s + 16 + mid * 12;
             uint32_t a = u32(f, g), b = u32(f, g + 4);
@@ -106,8 +108,9 @@ int ttf_glyph(const ttf_t* f, uint32_t cp) {
 }
 
 int ttf_advance(const ttf_t* f, int g) {
-    if (g >= f->nhmetrics) g = f->nhmetrics - 1;
-    return u16(f, f->hmtx + (uint32_t)g * 4);
+    if (g < 0 || g >= f->nhmetrics) g = f->nhmetrics - 1;
+    int w = u16(f, f->hmtx + (uint32_t)g * 4);
+    return w < f->upem * 8 ? w : f->upem * 8;
 }
 
 int ttf_kern(const ttf_t* f, int left, int right) {
@@ -137,11 +140,15 @@ typedef struct {
     seg_t* s;
     int    n, cap;
     real   scale;                                    /* font units to pixels */
+    int    parts;                                    /* outlines drawn: a glyph can be made of others */
     int    fail;
 } segs_t;
+#define LINES_MAX 65536                              /* (of one glyph: real ones have some hundreds) */
+#define PARTS_MAX 256
 
 static void add_line(segs_t* S, pt_t a, pt_t b) {
     if (S->fail) return;
+    if (S->n >= LINES_MAX) { S->fail = 1; return; }
     if (S->n == S->cap) {
         int nc = S->cap ? S->cap * 2 : 256;
         seg_t* ns = (seg_t*)kmalloc((uint32_t)nc * (uint32_t)sizeof(seg_t));
@@ -181,18 +188,20 @@ static pt_t apply(const segs_t* S, const xform_t* m, int x, int y) {
 }
 
 static uint32_t glyph_off(const ttf_t* f, int g, uint32_t* len) {
+    *len = 0;
     if (g < 0 || g >= f->nglyphs) return 0;
     uint32_t a, b;
     if (f->loca_long) { a = u32(f, f->loca + (uint32_t)g * 4); b = u32(f, f->loca + (uint32_t)g * 4 + 4); }
     else { a = (uint32_t)u16(f, f->loca + (uint32_t)g * 2) * 2; b = (uint32_t)u16(f, f->loca + (uint32_t)g * 2 + 2) * 2; }
-    if (b <= a || f->glyf + b > f->len) { *len = 0; return 0; }
+    if (b <= a || b > f->len - f->glyf) return 0;
     *len = b - a;
     return f->glyf + a;
 }
 
 static void outline(const ttf_t* f, int g, const xform_t* m, segs_t* S, int depth) {
     uint32_t len, o = glyph_off(f, g, &len);
-    if (!len || depth > 6) return;
+    if (!len || depth > 6 || S->fail) return;
+    if (++S->parts > PARTS_MAX) { S->fail = 1; return; }          /* (parts of parts, each many times: no end to it) */
     int nc = s16(f, o);
     if (nc < 0) {                                        /* composite: parts, each moved / scaled */
         uint32_t p = o + 10;
@@ -202,7 +211,7 @@ static void outline(const ttf_t* f, int g, const xform_t* m, segs_t* S, int dept
             p += 4;
             int dx, dy;
             if (flags & 1) { dx = s16(f, p); dy = s16(f, p + 2); p += 4; }
-            else { dx = (int8_t)f->d[p]; dy = (int8_t)f->d[p + 1]; p += 2; }
+            else { uint16_t v = u16(f, p); dx = (int8_t)(v >> 8); dy = (int8_t)v; p += 2; }
             real a = 1, b = 0, c = 0, d = 1;
             if (flags & 8) { a = d = (real)s16(f, p) / 16384; p += 2; }
             else if (flags & 0x40) { a = (real)s16(f, p) / 16384; d = (real)s16(f, p + 2) / 16384; p += 4; }
@@ -216,7 +225,7 @@ static void outline(const ttf_t* f, int g, const xform_t* m, segs_t* S, int dept
             if (flags & 2) { mm.e = m->a * dx + m->c * dy + m->e; mm.f = m->b * dx + m->d * dy + m->f; }
             else { mm.e = m->e; mm.f = m->f; }           /* (point matching: rare, not done) */
             outline(f, sub, &mm, S, depth + 1);
-            if (!(flags & 0x20)) return;
+            if (!(flags & 0x20) || S->fail) return;
         }
     }
     if (!nc) return;
@@ -297,8 +306,10 @@ done:
 
 /* ── rasterizer: signed area per pixel, then a running sum per row ── */
 
-static int ifloor(real v) { int i = (int)v; return (real)i > v ? i - 1 : i; }
-static int iceil(real v) { int i = (int)v; return (real)i < v ? i + 1 : i; }
+/* (beyond what an int holds: still in order, so that what is too large is seen to be) */
+static real held(real v) { return v > 1e9L ? 1e9L : v < -1e9L ? -1e9L : v; }
+static int ifloor(real v) { v = held(v); int i = (int)v; return (real)i > v ? i - 1 : i; }
+static int iceil(real v) { v = held(v); int i = (int)v; return (real)i < v ? i + 1 : i; }
 
 static void draw_line(real* acc, int w, int h, pt_t p0, pt_t p1) {
     if (p0.y == p1.y) return;
@@ -319,6 +330,7 @@ static void draw_line(real* acc, int w, int h, pt_t p0, pt_t p1) {
         real* row = acc + (uint32_t)y * (uint32_t)(w + 2);
         int x0i = ifloor(xa), x1i = iceil(xb);
         if (x0i < 0) x0i = 0;
+        if (x0i > w) x0i = w;
         if (x1i > w) x1i = w;
         if (x1i <= x0i + 1) {
             real xmf = (x + xnext) / 2 - x0i;

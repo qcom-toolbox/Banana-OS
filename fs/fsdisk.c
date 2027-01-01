@@ -13,6 +13,7 @@
 #include "timer.h"
 #include "task.h"
 #include "blockdev.h"
+#include "usbcore.h"
 #include "crc32c.h"
 #include "deflate.h"
 #include "meminfo.h"
@@ -104,7 +105,7 @@ typedef struct {
 static char g_src_path[256];
 static int  g_cmp_ok;                            /* (the last comparison, below) */
 
-static const char* src_kind(const img_src_t* s) { return s->file ? "ISO file" : s->usb ? "USB stick" : "CD"; }
+static const char* src_kind(const img_src_t* s) { return s->file ? "ISO file" : !s->usb ? "CD" : *s->usb->kind == 's' ? "SD card" : "USB stick"; }
 
 static int src_read(const img_src_t* s, uint32_t blk, uint32_t n, void* buf) {
     if (s->ram) {
@@ -175,12 +176,31 @@ static int src_is_banana(const img_src_t* s, uint32_t iso_bytes) {
     return found;
 }
 
+/* a USB stick (or an SD card) holding the image, but for the block devices in *not (bits):
+ * those that hold none are added to it */
+static int find_stick(img_src_t* out, uint32_t* not) {
+    uint32_t bytes;
+    for (int i = 0; i < BLOCKDEV_MAX; i++) {
+        blockdev_t* bd = blockdev_get(i);
+        if (!bd || !bd->present) { *not &= ~(1u << i); continue; }
+        if ((*not >> i & 1) || bd->system || bd->sector_size != 512 || (strcmp(bd->kind, "usb") != 0 && strcmp(bd->kind, "sd") != 0)) continue;
+        out->usb = bd;
+        if (src_iso_size(out, &bytes) == 0 && src_is_banana(out, bytes)) {
+            klog("fsdisk: the Banana OS image on %s (%s)\n", bd->name, bd->model);
+            return 1;
+        }
+        *not |= 1u << i;
+    }
+    out->usb = NULL;
+    return 0;
+}
+
 /* the CD/DVD drive holding the Banana OS boot image - or else a USB stick
  * holding it (never the system's own disk, installed on a USB drive). With
  * an ISO file chosen (fsdisk_set_update_file), that file and nothing else. */
 static int find_source_from(img_src_t* out, int allow_file) {
     ata_disk_t all[DISK_MAX];
-    uint32_t bytes;
+    uint32_t bytes, not = 0;
     memset(out, 0, sizeof(*out));
     if (allow_file && g_src_path[0]) {
         out->file = 1;
@@ -188,20 +208,17 @@ static int find_source_from(img_src_t* out, int allow_file) {
         out->file = 0;
         return 0;
     }
-    int n = disk_probe(all, DISK_MAX);
-    for (int i = 0; i < n; i++)
-        if (all[i].is_atapi && disk_cd_iso_size(&all[i], &bytes) == 0) { out->cd = all[i]; return 1; }
-    for (int i = 0; i < BLOCKDEV_MAX; i++) {
-        blockdev_t* bd = blockdev_get(i);
-        if (!bd || !bd->present || bd->system || bd->sector_size != 512 || strcmp(bd->kind, "usb") != 0) continue;
-        out->usb = bd;
-        if (src_iso_size(out, &bytes) == 0 && src_is_banana(out, bytes)) {
-            klog("fsdisk: the Banana OS image on the USB stick %s (%s)\n", bd->name, bd->model);
-            return 1;
-        }
+    int n = disk_probe(all, DISK_MAX), other = -1;
+    for (int i = 0; i < n; i++) {
+        if (!all[i].is_atapi || disk_cd_iso_size(&all[i], &bytes) != 0) continue;
+        out->cd = all[i];
+        if (src_is_banana(out, bytes)) return 1;
+        if (other < 0) other = i;                   /* (another disc, in the first of two drives) */
     }
-    out->usb = NULL;
-    return 0;
+    if (find_stick(out, &not)) return 1;
+    if (!allow_file || other < 0) return 0;
+    out->cd = all[other];                           /* (the installer says what is wrong with it) */
+    return 1;
 }
 static int find_source(img_src_t* out) { return find_source_from(out, 1); }
 
@@ -216,9 +233,29 @@ static char      g_medium_why[160];             /* what the last check of the CD
 const char* fsdisk_medium_why(void) { return g_medium_why; }
 static int       g_boot_src_ok = -1;           /* -1: not looked for yet */
 
+/* The system starts faster than a USB stick, or a CD drive on USB, is found (usb/usbcore.c: a task of its own, and
+ * a stick can take seconds to answer): with no image anywhere else, this waits for one. */
+#define USB_WAIT_MS 25000u
+
 static int boot_src(void) {
-    if (g_boot_src_ok < 0) g_boot_src_ok = find_source_from(&g_boot_src, 0);   /* (what was booted: never a file) */
-    return g_boot_src_ok;
+    if (g_boot_src_ok >= 0) return g_boot_src_ok;
+    int ok = find_source_from(&g_boot_src, 0);                                 /* (what was booted: never a file) */
+    uint32_t t0 = timer_ms(), t1 = t0, not = 0;
+    while (!ok && usb_hc_count() && timer_ms() - t0 < USB_WAIT_MS) {
+        task_sleep_ms(50);
+        if (timer_ms() - t1 > 2000) { not = 0; t1 = timer_ms(); }              /* (one that could not be read yet: again) */
+        memset(&g_boot_src, 0, sizeof(g_boot_src));
+        ok = find_stick(&g_boot_src, &not);
+        ata_disk_t cds[4];
+        uint32_t bytes;
+        int n = ok ? 0 : disk_cd_others(cds, 4);
+        for (int i = 0; i < n && !ok; i++) {
+            g_boot_src.cd = cds[i];
+            ok = disk_cd_iso_size(&cds[i], &bytes) == 0 && src_is_banana(&g_boot_src, bytes);
+        }
+    }
+    if (ok && timer_ms() - t0 >= 50) klog("fsdisk: waited %u ms for it\n", timer_ms() - t0);
+    return g_boot_src_ok = ok;
 }
 
 /* the record of name (ISO 9660 level-1 name, ";1" ignored, any case) in the
@@ -774,7 +811,7 @@ int fsdisk_source_info(char* where, int wcap, char* build, int bcap) {
     if (!find_source(&src)) return 0;
     if (where) {
         if (src.file) ksnprintf(where, (size_t)wcap, "ISO file %s", g_src_path);
-        else if (src.usb) ksnprintf(where, (size_t)wcap, "USB stick %s (%s)", src.usb->name, src.usb->model);
+        else if (src.usb) ksnprintf(where, (size_t)wcap, "%s %s (%s)", src_kind(&src), src.usb->name, src.usb->model);
         else ksnprintf(where, (size_t)wcap, src.cd.model[0] ? "CD / DVD (%s)" : "CD / DVD%s", src.cd.model);
     }
     uint64_t off;
@@ -2844,7 +2881,7 @@ int fsdisk_install_to(const ata_disk_t* tp) {
     uint32_t iso_bytes;
     if (src_iso_size(&source, &iso_bytes) != 0) { klog("install: the image's size could not be read\n"); return FSDISK_ERR_NO_SOURCE; }
     if (check_medium(&source, g_medium_why, sizeof(g_medium_why)) < 0) return FSDISK_ERR_BAD_SOURCE;
-    klog("install: from the %s (%u MB) to %s, %llu MB\n", source.usb ? "USB stick" : "CD", iso_bytes >> 20,
+    klog("install: from the %s (%u MB) to %s, %llu MB\n", src_kind(&source), iso_bytes >> 20,
          target.model, (unsigned long long)(target.sectors >> 11));
     uint32_t base = boot_base_on(target.sectors, iso_bytes);
     if (!base) return FSDISK_ERR_ISO_TOO_BIG;

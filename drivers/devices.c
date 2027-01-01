@@ -382,7 +382,7 @@ static void scan_disks(scan_t* s) {
         else ksnprintf(name, sizeof(name), "%s (%s)", a->model[0] ? a->model : "Disk", sz);
         device_t* d = add(s, a->is_atapi ? DC_CDROM : DC_DISK, a->is_atapi ? DK_CDROM : DK_DISK, name);
         if (!d) break;
-        const char* drv = a->nvme ? "nvme" : a->vblk ? "virtio_blk" : a->scsi ? "virtio_scsi" : a->mmc ? "sdhci" :
+        const char* drv = a->nvme ? "nvme" : a->vblk ? "virtio_blk" : a->scsi ? "virtio_scsi" : a->mmc ? "sdhci" : a->cd ? disk_cd_driver(a) :
                           a->ahci_port >= 0 ? "ahci" : "ata";
         set_driver(d, drv);
         ksnprintf(d->loc, sizeof(d->loc), "%s", where);

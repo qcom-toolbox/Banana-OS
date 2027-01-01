@@ -264,6 +264,9 @@ static int mount_(int argc, char** argv) {
         char cwd[512] = "";
         if (argv[2][0] != '/' && !getcwd(cwd, sizeof(cwd))) return fail(strerror(errno));
         snprintf(where, sizeof(where), "%s%s%s", cwd, *cwd && strcmp(cwd, "/") ? "/" : "", argv[2]);
+        if (num < 0) g_disks = dp_scan(g_disk, DP_MAX_DISKS);
+        dp_disk_t* d = num < 0 ? find_disk(argv[1], &num) : NULL;          /* (a drive with one volume: that one) */
+        if (d && d->nparts == 1) num = d->parts[0].number;
         if (num < 0) return fail("a folder is for one volume: which partition? (usb0p1)");
     }
     return told(order(say, sizeof(say), "mount %s %d %s", disk, num, where), say);

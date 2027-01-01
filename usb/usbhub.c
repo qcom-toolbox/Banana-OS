@@ -16,6 +16,11 @@
  * speed read, and the controller asked to address and enumerate the
  * device (ops->attach_child) - which may itself be a hub. A disconnection
  * removes the device (and everything behind it, if it was a hub).
+ *
+ * A USB 3 hub is two hubs in one box: one as above, and one for SuperSpeed
+ * alone, on the connector's other wires. That one has a descriptor and port
+ * bits of its own (USB 3.2, 10.15 and 10.16.2.6), and wants to know how many
+ * hubs are above it: it finds its port in the packets' routes.
  */
 
 #define HUB_MAX_PORTS 15
@@ -34,13 +39,25 @@
 #define ST_HIGH_SPEED (1u << 10)
 #define CH_CONNECTION (1u << 0)
 #define CH_RESET      (1u << 4)
+/* SuperSpeed hubs */
+#define SET_HUB_DEPTH       0x0C
+#define F_BH_PORT_RESET     28                           /* the harder ("warm") reset */
+#define F_C_PORT_LINK_STATE 25
+#define F_C_PORT_CONFIG_ERR 26
+#define F_C_BH_PORT_RESET   29
+#define ST_LINK(st)   ((st) >> 5 & 0xF)
+#define LINK_INACTIVE 6                                  /* only a warm reset gets a port out of these */
+#define LINK_COMPLIANCE 10
+#define CH_BH_RESET   (1u << 5)
 
 #define RT_PORT_OUT (USB_TYPE_CLASS | 0x03)              /* class, "other" (a port) */
 #define RT_PORT_IN  (USB_DIR_IN | USB_TYPE_CLASS | 0x03)
 
 typedef struct {
     int           nports;
+    int           super;
     usb_device_t* child[HUB_MAX_PORTS + 1];
+    uint8_t       woken[HUB_MAX_PORTS + 1];      /* warm resets of a port nothing came up on */
     uint32_t      next_ms;
 } hub_t;
 
@@ -70,11 +87,18 @@ static void port_feature(usb_device_t* d, int set, int feature, int port) {
 
 static int hub_attach(usb_device_t* d) {
     uint8_t desc[16];
+    int super = d->speed == USB_SPEED_SUPER, depth = 0;
+    for (usb_device_t* u = d->parent; u; u = u->parent) depth++;
+    if (super && usb_control(d, USB_TYPE_CLASS | USB_RECIP_DEVICE, SET_HUB_DEPTH, (uint16_t)depth, 0, NULL, 0) < 0) {
+        klog("usb-hub: it does not take its depth\n");
+        return -1;
+    }
     int n = usb_control(d, USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_DEVICE, USB_REQ_GET_DESCRIPTOR,
-                        0x2900, 0, desc, sizeof(desc));
+                        super ? 0x2A00 : 0x2900, 0, desc, super ? 12 : sizeof(desc));
     if (n < 7) { klog("usb-hub: no hub descriptor\n"); return -1; }
     hub_t* h = (hub_t*)kzalloc(sizeof(hub_t));
     if (!h) return -1;
+    h->super = super;
     h->nports = desc[2] > HUB_MAX_PORTS ? HUB_MAX_PORTS : desc[2];
     d->drvdata = h;
     if (!d->hc->ops->attach_child) {
@@ -82,9 +106,10 @@ static int hub_attach(usb_device_t* d) {
              h->nports, d->hc->name);
         return 0;
     }
+    if (d->hc->ops->hub && d->hc->ops->hub(d, h->nports, desc[3] >> 5 & 3) != 0) { kfree(h); d->drvdata = NULL; return -1; }
     for (int p = 1; p <= h->nports; p++) port_feature(d, 1, F_PORT_POWER, p);
     usb_delay_ms((uint32_t)desc[5] * 2u + 20u);      /* power-on to power-good */
-    klog("usb-hub: %d ports (%s)\n", h->nports, d->speed == USB_SPEED_HIGH ? "high-speed" : "full-speed");
+    klog("usb-hub: %d ports (%s)\n", h->nports, super ? "SuperSpeed" : d->speed == USB_SPEED_HIGH ? "high-speed" : "full-speed");
     h->next_ms = timer_ms();                         /* look at the ports right away */
     return 0;
 }
@@ -97,23 +122,35 @@ static void child_gone(usb_device_t* d, hub_t* h, int p) {
     if (d->hc->ops->detach_child) d->hc->ops->detach_child(c);
 }
 
+/* the port's reset, to its end; what it says then, or -1 */
+static int port_reset(usb_device_t* d, int p, int feature, uint32_t done, uint32_t* st) {
+    port_feature(d, 1, feature, p);
+    uint32_t start = timer_ms();
+    for (;;) {
+        usb_delay_ms(10);
+        if (port_status(d, p, st) != 0) return -1;
+        if (*st & (done << 16)) break;
+        if (timer_ms() - start > 500) return -1;
+    }
+    port_feature(d, 0, F_C_PORT_RESET, p);
+    if (feature != F_BH_PORT_RESET) return 0;
+    port_feature(d, 0, F_C_BH_PORT_RESET, p);
+    port_feature(d, 0, F_C_PORT_LINK_STATE, p);
+    return 0;
+}
+
 /* a device on port p: reset it, then let the controller take it */
 static void port_connect(usb_device_t* d, hub_t* h, int p) {
     usb_delay_ms(100);                               /* debounce */
     uint32_t st;
     if (port_status(d, p, &st) != 0 || !(st & ST_CONNECTION)) return;
-    port_feature(d, 1, F_PORT_RESET, p);
-    uint32_t start = timer_ms();
-    for (;;) {
-        usb_delay_ms(10);
-        if (port_status(d, p, &st) != 0) return;
-        if (st & (CH_RESET << 16)) break;
-        if (timer_ms() - start > 500) { klog("usb-hub: port %d does not finish its reset\n", p); return; }
-    }
-    port_feature(d, 0, F_C_PORT_RESET, p);
+    int r = port_reset(d, p, F_PORT_RESET, CH_RESET, &st);
+    if (h->super && d->present && (r != 0 || !(st & ST_ENABLE))) r = port_reset(d, p, F_BH_PORT_RESET, CH_BH_RESET, &st);
+    if (r != 0) { klog("usb-hub: port %d does not finish its reset\n", p); return; }
     usb_delay_ms(10);                                /* reset recovery */
     if (port_status(d, p, &st) != 0 || !(st & ST_ENABLE)) { klog("usb-hub: port %d not enabled\n", p); return; }
-    int speed = (st & ST_LOW_SPEED) ? USB_SPEED_LOW : (st & ST_HIGH_SPEED) ? USB_SPEED_HIGH : USB_SPEED_FULL;
+    /* (a SuperSpeed hub has nothing else behind it, and its bits there say other things) */
+    int speed = h->super ? USB_SPEED_SUPER : (st & ST_LOW_SPEED) ? USB_SPEED_LOW : (st & ST_HIGH_SPEED) ? USB_SPEED_HIGH : USB_SPEED_FULL;
     h->child[p] = d->hc->ops->attach_child(d->hc, d, p, speed);
     if (!h->child[p]) klog("usb-hub: the device on port %d could not be set up\n", p);
 }
@@ -128,10 +165,23 @@ static void hub_poll(usb_device_t* d) {
         if (port_status(d, p, &st) != 0) continue;
         uint32_t ch = st >> 16;
         if (ch & CH_CONNECTION) port_feature(d, 0, F_C_PORT_CONNECTION, p);
-        if (ch & (1u << 1)) port_feature(d, 0, F_C_PORT_ENABLE, p);
-        if (ch & (1u << 2)) port_feature(d, 0, F_C_PORT_SUSPEND, p);
         if (ch & (1u << 3)) port_feature(d, 0, F_C_PORT_OVERCURR, p);
         if (ch & CH_RESET) port_feature(d, 0, F_C_PORT_RESET, p);
+        if (h->super) {
+            if (ch & CH_BH_RESET) port_feature(d, 0, F_C_BH_PORT_RESET, p);
+            if (ch & (1u << 6)) port_feature(d, 0, F_C_PORT_LINK_STATE, p);
+            if (ch & (1u << 7)) port_feature(d, 0, F_C_PORT_CONFIG_ERR, p);
+            if (st & ST_ENABLE) h->woken[p] = 0;
+            /* a device whose link did not come up: three tries */
+            if (!(st & ST_ENABLE) && (ST_LINK(st) == LINK_INACTIVE || ST_LINK(st) == LINK_COMPLIANCE) && !h->child[p] && h->woken[p] < 3) {
+                h->woken[p]++;
+                if (port_reset(d, p, F_BH_PORT_RESET, CH_BH_RESET, &st) != 0) continue;
+                if (st & ST_CONNECTION) ch |= CH_CONNECTION;
+            }
+        } else {
+            if (ch & (1u << 1)) port_feature(d, 0, F_C_PORT_ENABLE, p);
+            if (ch & (1u << 2)) port_feature(d, 0, F_C_PORT_SUSPEND, p);
+        }
         int connected = (st & ST_CONNECTION) != 0;
         if (h->child[p] && (!connected || (ch & CH_CONNECTION) || !h->child[p]->present)) {
             klog("usb-hub: port %d: device %04x:%04x lost (status %08x: %s)\n", p, h->child[p]->desc.idVendor,

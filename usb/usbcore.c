@@ -37,7 +37,7 @@ static const usb_driver_t* const g_drivers[] = {
 };
 #define DRIVER_COUNT ((int)(sizeof(g_drivers) / sizeof(g_drivers[0])))
 
-#define MAX_HC 12                       /* (ICH9/10: 6 UHCI + 2 EHCI, plus an xHCI) */
+#define MAX_HC 20                       /* (ICH9/10: 6 UHCI + 2 EHCI; new AMD ones: 5 xHCI; and cards) */
 static usb_hc_t*    g_hcs[MAX_HC];
 static int          g_hc_count;
 static usb_device_t g_devs[USB_MAX_DEVICES];

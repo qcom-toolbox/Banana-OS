@@ -14,7 +14,9 @@
  * One command ring, one event ring (interrupter 0), a transfer ring per
  * endpoint. Transfers are queued as TRBs and completed by polling the
  * event ring; the controller interrupt only wakes sleeping tasks.
- * Devices on root ports only (no hubs). Section numbers: xHCI spec 1.2.
+ * A device behind hubs is found by its route: the port on each hub on the
+ * way, which the controller puts in the packets itself. Section numbers:
+ * xHCI spec 1.2.
  */
 
 void net_irq_notify(void);   /* net/net.c: wakes netd + blocked waiters */
@@ -81,7 +83,7 @@ void net_irq_notify(void);   /* net/net.c: wakes netd + blocked waiters */
 
 #define RING_TRBS 256
 #define EVT_TRBS  256
-#define MAX_XHCI  2
+#define MAX_XHCI  8                     /* (recent AMD processors have five) */
 
 typedef struct __attribute__((packed)) {
     uint32_t param_lo, param_hi;
@@ -97,12 +99,15 @@ typedef struct {
     uint32_t        deq;               /* isochronous: the oldest TRB not finished */
 } ring_t;
 
-typedef struct {
+typedef struct xdev {
     usb_device_t* udev;
-    uint8_t       slot, port, speed;
+    uint8_t       slot, port, speed;   /* port: the root port; speed: the controller's number for it */
+    uint8_t       tier;                /* hubs between it and the root port */
+    uint32_t      route;               /* the port on each of them, 4 bits each (8.9 of USB 3) */
     uint8_t*      out_ctx;
     uint8_t*      in_ctx;
     ring_t*       ep[32];              /* by DCI */
+    ring_t*       had[32];             /* (those of the device it was before) */
     volatile int  halted[32];          /* endpoint stalled: reset in poll */
     uint8_t       isoch[32];           /* isochronous endpoints */
     uint16_t      iso_mps[32];         /* ... their packet size and packets per (micro)frame */
@@ -111,6 +116,7 @@ typedef struct {
     volatile int      ctrl_done;
     volatile uint32_t ctrl_code, ctrl_residual;
     volatile int      ctrl_short;
+    struct xdev*      spare;           /* (unplugged: the next one to use again) */
 } xdev_t;
 
 typedef struct {
@@ -153,11 +159,10 @@ static int wait_reg(volatile uint8_t* b, uint32_t off, uint32_t mask, uint32_t w
 
 /* ── rings ──────────────────────────────────────────────────────── */
 
-static ring_t* ring_new(void) {
-    ring_t* r = (ring_t*)kzalloc(sizeof(ring_t));
-    if (!r) return NULL;
-    r->trbs = (volatile trb_t*)usb_dma_alloc(RING_TRBS * sizeof(trb_t));
-    if (!r->trbs) { kfree(r); return NULL; }
+static void ring_start(ring_t* r) {
+    memset((void*)r->trbs, 0, RING_TRBS * sizeof(trb_t));
+    memset(r->owner, 0, sizeof(r->owner));
+    r->enq = r->deq = 0;
     r->cycle = 1;
     /* the last TRB links back to the start and toggles the cycle bit */
     volatile trb_t* l = &r->trbs[RING_TRBS - 1];
@@ -165,6 +170,14 @@ static ring_t* ring_new(void) {
     l->param_hi = 0;
     l->status = 0;
     l->control = (TRB_LINK << 10) | TRB_TC;
+}
+
+static ring_t* ring_new(void) {
+    ring_t* r = (ring_t*)kzalloc(sizeof(ring_t));
+    if (!r) return NULL;
+    r->trbs = (volatile trb_t*)usb_dma_alloc(RING_TRBS * sizeof(trb_t));
+    if (!r->trbs) { kfree(r); return NULL; }
+    ring_start(r);
     return r;
 }
 
@@ -449,7 +462,10 @@ static int xhci_open_endpoint(usb_device_t* d, const usb_ep_desc_t* ep) {
         if (interval > 15) interval = 15;
     }
 
-    if (!xd->ep[dci]) xd->ep[dci] = ring_new();
+    if (!xd->ep[dci]) {
+        xd->ep[dci] = xd->had[dci] ? xd->had[dci] : ring_new();
+        xd->had[dci] = NULL;
+    }
     ring_t* r = xd->ep[dci];
     if (!r) return -1;
 
@@ -539,7 +555,7 @@ static int port_reset(xhci_t* x, int p) {
      * in its default state and the setup fails (a mouse that worked only
      * from a cold start, and not on the ports the firmware drove). A USB 3
      * link already enabled came up by itself and keeps its state. */
-    int super = ((v >> 10) & 0xF) == 4;
+    int super = ((v >> 10) & 0xF) >= USB_SPEED_SUPER;
     if (!(v & PORT_PED) || !super) {
         wr(x->op, OP_PORTSC(p), (v & PORT_PRESERVE) | PORT_PR);
         uint32_t start = timer_ms();
@@ -553,73 +569,156 @@ static int port_reset(xhci_t* x, int p) {
     return (portsc(x, p) & PORT_PED) ? 0 : -1;
 }
 
-static void attach_port(xhci_t* x, int p) {
-    if (port_reset(x, p) != 0) {
-        klog("xhci: port %d: reset failed (PORTSC %08x)\n", p, portsc(x, p));
-        return;
-    }
-    uint32_t speed = (portsc(x, p) >> 10) & 0xF;
-    if (speed < 1 || speed > 4) speed = USB_SPEED_HIGH;
+/* A device's state, with its DMA memory: 30 KiB that nothing else can have, so it is kept for
+ * the next device when this one is pulled out (a context is at most 64 bytes, on any controller) */
+static xdev_t* g_spare;
 
-    uint32_t cc = command(x, 0, 0, TRB_ENABLE_SLOT << 10);
-    uint32_t slot = x->cmd_slot;
-    if (cc != CC_SUCCESS || slot == 0 || slot > x->max_slots) {
-        klog("xhci: port %d: no slot (%u)\n", p, cc);
-        return;
+static xdev_t* xdev_new(void) {
+    xdev_t* xd = g_spare;
+    if (xd) {
+        g_spare = xd->spare;
+        xdev_t was = *xd;
+        memset(xd, 0, sizeof(*xd));
+        xd->out_ctx = was.out_ctx; xd->in_ctx = was.in_ctx; xd->ctrl_buf = was.ctrl_buf;
+        memset(xd->out_ctx, 0, 32 * 64);
+        for (int i = 0; i < 32; i++) {
+            xd->had[i] = was.ep[i] ? was.ep[i] : was.had[i];
+            if (xd->had[i]) ring_start(xd->had[i]);
+        }
+        xd->ep[1] = xd->had[1];
+        xd->had[1] = NULL;
+        return xd;
     }
-    xdev_t* xd = (xdev_t*)kzalloc(sizeof(xdev_t));
-    if (!xd) return;
-    xd->slot = (uint8_t)slot;
-    xd->port = (uint8_t)p;
-    xd->speed = (uint8_t)speed;
-    xd->out_ctx = (uint8_t*)usb_dma_alloc(32 * x->ctx_size);
-    xd->in_ctx = (uint8_t*)usb_dma_alloc(33 * x->ctx_size);
+    xd = (xdev_t*)kzalloc(sizeof(xdev_t));
+    if (!xd) return NULL;
+    xd->out_ctx = (uint8_t*)usb_dma_alloc(32 * 64);
+    xd->in_ctx = (uint8_t*)usb_dma_alloc(33 * 64);
     xd->ctrl_buf = (uint8_t*)usb_dma_alloc(4096);
     xd->ep[1] = ring_new();
-    if (!xd->out_ctx || !xd->in_ctx || !xd->ctrl_buf || !xd->ep[1]) return;
-    x->dcbaa[slot] = (uint32_t)(uintptr_t)xd->out_ctx;
-    x->slots[slot] = xd;
-
-    uint16_t mps0 = speed == USB_SPEED_SUPER ? 512 : speed == USB_SPEED_HIGH ? 64 : 8;
-    clear_input(x, xd);
-    in_ctx(x, xd, 0)[1] = 3;                                 /* add slot + EP0 */
-    uint32_t* sc = in_ctx(x, xd, 1);
-    sc[0] = (1u << 27) | (speed << 20);
-    sc[1] = (uint32_t)p << 16;
-    uint32_t* e0 = in_ctx(x, xd, 2);
-    e0[1] = (3u << 1) | (4u << 3) | ((uint32_t)mps0 << 16);   /* CErr 3, control */
-    e0[2] = (uint32_t)(uintptr_t)xd->ep[1]->trbs | 1u;
-    e0[4] = 8;
-    cc = command(x, (uint32_t)(uintptr_t)xd->in_ctx, 0, (TRB_ADDRESS_DEV << 10) | (slot << 24));
-    if (cc != CC_SUCCESS) {
-        klog("xhci: port %d: address device failed (%u)\n", p, cc);
-        command(x, 0, 0, (TRB_DISABLE_SLOT << 10) | (slot << 24));
-        x->slots[slot] = NULL;
-        return;
-    }
-    usb_delay_ms(10);                 /* SET_ADDRESS recovery */
-    x->port_dev[p] = xd;
-    xd->udev = usb_new_device(&x->hc, p, (int)speed, (uint8_t)slot, mps0, xd);
+    return xd->out_ctx && xd->in_ctx && xd->ctrl_buf && xd->ep[1] ? xd : NULL;
 }
 
-static void detach_port(xhci_t* x, int p) {
-    xdev_t* xd = x->port_dev[p];
-    if (!xd) return;
-    x->port_dev[p] = NULL;
+/* the device is gone: the controller forgets it, who waits for a transfer is told */
+static void xdev_free(xhci_t* x, xdev_t* xd) {
+    command(x, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)xd->slot << 24));
+    while (__sync_lock_test_and_set(&x->evt_busy, 1)) usb_wait();          /* (no event of it is being read) */
+    x->slots[xd->slot] = NULL;
+    x->dcbaa[xd->slot] = 0;
     for (int i = 0; i < 32; i++) {
         ring_t* r = xd->ep[i];
         if (!r) continue;
         for (int j = 0; j < RING_TRBS; j++)
             if (r->owner[j]) { r->owner[j]->status = USB_XFER_GONE; r->owner[j] = NULL; }
     }
+    __sync_lock_release(&x->evt_busy);
+    xd->spare = g_spare;
+    g_spare = xd;
+}
+
+/* A device that was just reset, on root port `port` or on port `hub_port` of a hub: it gets a
+ * slot and an address (4.3.3). `speed` is the controller's number for it: 1 to 4 are ours,
+ * those above are faster kinds of SuperSpeed. */
+static xdev_t* address_device(xhci_t* x, usb_device_t* hub, int port, uint32_t speed) {
+    uint8_t tt_slot = 0, tt_port = 0;
+    xdev_t* up = hub ? (xdev_t*)hub->hcpriv : NULL;
+    if (up && up->tier >= 5) { klog("xhci: a device behind more than five hubs\n"); return NULL; }
+    uint32_t cc = command(x, 0, 0, TRB_ENABLE_SLOT << 10);
+    uint32_t slot = x->cmd_slot;
+    if (cc != CC_SUCCESS || slot == 0 || slot > x->max_slots) {
+        klog("xhci: port %d: no slot (%u)\n", port, cc);
+        return NULL;
+    }
+    xdev_t* xd = xdev_new();
+    if (!xd) { command(x, 0, 0, (TRB_DISABLE_SLOT << 10) | (slot << 24)); return NULL; }
+    xd->slot = (uint8_t)slot;
+    xd->speed = (uint8_t)speed;
+    xd->port = (uint8_t)port;
+    if (up) {
+        xd->port = up->port;
+        xd->route = up->route | (uint32_t)(port > 15 ? 15 : port) << (4 * up->tier);
+        xd->tier = (uint8_t)(up->tier + 1);
+        /* low and full speed behind a high-speed hub: that hub translates (its address is its slot) */
+        usb_child_tt(hub, port, (int)speed, &tt_slot, &tt_port);
+    }
+    x->dcbaa[slot] = (uint32_t)(uintptr_t)xd->out_ctx;
+    x->slots[slot] = xd;
+
+    uint32_t mps0 = speed >= USB_SPEED_SUPER ? 512 : speed == USB_SPEED_HIGH ? 64 : 8;
+    clear_input(x, xd);
+    in_ctx(x, xd, 0)[1] = 3;                                  /* add slot + EP0 */
+    uint32_t* sc = in_ctx(x, xd, 1);
+    sc[0] = (1u << 27) | (speed << 20) | xd->route;
+    sc[1] = (uint32_t)xd->port << 16;
+    sc[2] = (uint32_t)tt_port << 8 | tt_slot;
+    uint32_t* e0 = in_ctx(x, xd, 2);
+    e0[1] = (3u << 1) | (4u << 3) | (mps0 << 16);             /* CErr 3, control */
+    e0[2] = (uint32_t)(uintptr_t)xd->ep[1]->trbs | 1u;
+    e0[4] = 8;
+    cc = command(x, (uint32_t)(uintptr_t)xd->in_ctx, 0, (TRB_ADDRESS_DEV << 10) | (slot << 24));
+    if (cc != CC_SUCCESS) {
+        klog("xhci: %sport %d: address device failed (%u)\n", hub ? "hub " : "", port, cc);
+        xdev_free(x, xd);
+        return NULL;
+    }
+    usb_delay_ms(10);                 /* SET_ADDRESS recovery */
+    return xd;
+}
+static int core_speed(uint32_t s) { return s > USB_SPEED_SUPER ? USB_SPEED_SUPER : (int)s; }
+static uint16_t first_mps(uint32_t s) { return s >= USB_SPEED_SUPER ? 512 : s == USB_SPEED_HIGH ? 64 : 8; }
+
+static void attach_port(xhci_t* x, int p) {
+    if (port_reset(x, p) != 0) {
+        klog("xhci: port %d: reset failed (PORTSC %08x)\n", p, portsc(x, p));
+        return;
+    }
+    uint32_t speed = (portsc(x, p) >> 10) & 0xF;
+    if (!speed) speed = USB_SPEED_HIGH;
+    xdev_t* xd = address_device(x, NULL, p, speed);
+    if (!xd) return;
+    x->port_dev[p] = xd;
+    xd->udev = usb_new_device(&x->hc, p, core_speed(speed), xd->slot, first_mps(speed), xd);
+}
+
+static void detach_port(xhci_t* x, int p) {
+    xdev_t* xd = x->port_dev[p];
+    if (!xd) return;
+    x->port_dev[p] = NULL;
     if (xd->udev) {
         klog("xhci: port %d: device %04x:%04x disconnected\n", p, xd->udev->desc.idVendor, xd->udev->desc.idProduct);
-        usb_device_gone(xd->udev);
+        usb_device_gone(xd->udev);               /* (a hub there takes its children with it) */
     }
-    command(x, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)xd->slot << 24));
-    x->slots[xd->slot] = NULL;
-    x->dcbaa[xd->slot] = 0;
+    xdev_free(x, xd);
 }
+
+/* ── hubs (usbhub.c) ── */
+
+/* the controller is told that d is a hub: it sends what is behind it there (6.2.2) */
+static int xhci_hub(usb_device_t* d, int ports, int think) {
+    xhci_t* x = (xhci_t*)d->hc->priv;
+    xdev_t* xd = (xdev_t*)d->hcpriv;
+    uint32_t version = rd(x->cap, 0) >> 16;
+    clear_input(x, xd);
+    in_ctx(x, xd, 0)[1] = 1;                                  /* the slot context alone */
+    memcpy(in_ctx(x, xd, 1), out_ctx(x, xd, 0), x->ctx_size);
+    uint32_t* sc = in_ctx(x, xd, 1);
+    sc[0] = (sc[0] & ~(1u << 25)) | 1u << 26;                 /* a hub; one translator for all its ports */
+    sc[1] = (sc[1] & 0x00FFFFFFu) | (uint32_t)ports << 24;
+    sc[2] = (sc[2] & ~(3u << 16)) | (d->speed == USB_SPEED_HIGH ? (uint32_t)(think & 3) << 16 : 0);
+    sc[3] = 0;
+    uint32_t cc = command(x, (uint32_t)(uintptr_t)xd->in_ctx, 0, ((version > 0x95 ? TRB_CONFIG_EP : TRB_EVAL_CTX) << 10) | (uint32_t)xd->slot << 24);
+    if (cc != CC_SUCCESS) klog("xhci: slot %u: not taken as a hub (%u)\n", xd->slot, cc);
+    return cc == CC_SUCCESS ? 0 : -1;
+}
+
+static usb_device_t* xhci_attach_child(usb_hc_t* hc, usb_device_t* hub, int port, int speed) {
+    xhci_t* x = (xhci_t*)hc->priv;
+    xdev_t* xd = address_device(x, hub, port, (uint32_t)speed);
+    if (!xd) return NULL;
+    xd->udev = usb_new_child(hc, hub, port, speed, xd->slot, first_mps((uint32_t)speed), xd);
+    if (!xd->udev) { xdev_free(x, xd); return NULL; }
+    return xd->udev;
+}
+static void xhci_detach_child(usb_device_t* d) { xdev_free((xhci_t*)d->hc->priv, (xdev_t*)d->hcpriv); }
 
 static void xhci_rescan(usb_hc_t* hc) {
     xhci_t* x = (xhci_t*)hc->priv;
@@ -647,8 +746,7 @@ static void xhci_events(usb_hc_t* hc) { process_events((xhci_t*)hc->priv); }
 
 static const usb_hc_ops_t g_ops = {
     xhci_control, xhci_set_ep0_mps, xhci_open_endpoint, xhci_submit, xhci_poll, xhci_rescan,
-    NULL, NULL,                       /* (hubs: not on xHCI yet) */
-    xhci_events,
+    xhci_attach_child, xhci_detach_child, xhci_events, xhci_hub,
 };
 
 /* ── bring-up ───────────────────────────────────────────────────── */

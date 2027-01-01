@@ -73,6 +73,7 @@ On a 64-bit image, a computer from 2009 or later (an x86-64-v2 processor) with a
 |---|---|
 | Intel HD Audio | ICH6 and newer chipsets, QEMU `-device intel-hda -device hda-output`, VirtualBox "Intel HD Audio"; any codec - Realtek ALC, IDT/SigmaTel, Conexant, VIA, Analog Devices |
 | Intel AC'97 | ICH - ICH7, QEMU `-device AC97`, VirtualBox "ICH AC97" (its default) |
+| Ensoniq AudioPCI | ES1370, ES1371 / ES1373, Creative CT5880: VMware's sound card, QEMU `-device ES1370` (the one that could be tested), Sound Blaster PCI 64 / 128 |
 | USB audio | class-compliant (UAC1) headsets, USB speakers and sound cards, QEMU `-device usb-audio` - they take over while plugged in, the computer's own card plays again when they are unplugged |
 | PC speaker | always: `beep` uses it when there is no sound card |
 

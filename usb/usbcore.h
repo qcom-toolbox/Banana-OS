@@ -11,7 +11,8 @@
  *   xhci.c      xHCI (USB 3.x) host controller driver
  *   ehci.c      EHCI (USB 2.0) host controller driver
  *   uhci.c      UHCI (USB 1.1) host controller driver (Intel, VIA)
- *   usbhub.c    hubs (EHCI and UHCI; the root hubs are the controllers')
+ *   ohci.c      OHCI (USB 1.1) host controller driver (the others)
+ *   usbhub.c    hubs, USB 1 to 3 (the root hubs are the controllers')
  *   usbhid.c    boot-protocol keyboard + mouse
  *   (net/r8152.c, net/cdc_ecm.c: USB Ethernet adapters)
  *
@@ -87,7 +88,7 @@ typedef struct __attribute__((packed)) {
 } usb_ep_desc_t;
 
 #define USB_MAX_CONFIGS 4
-#define USB_MAX_DEVICES 16
+#define USB_MAX_DEVICES 32            /* (a dock: two hubs of each speed, and what is on them) */
 
 struct usb_hc;
 struct usb_driver;
@@ -155,6 +156,9 @@ typedef struct usb_hc_ops {
      * interrupt - isochronous streams (USB audio) keep themselves fed from
      * the timer; NULL if the controller has no isochronous support */
     void (*events)(struct usb_hc* hc);
+    /* d is a hub, with so many ports (its think time as its descriptor says it);
+     * before anything behind it is addressed. NULL: the controller need not know */
+    int  (*hub)(usb_device_t* d, int ports, int think);
 } usb_hc_ops_t;
 
 typedef struct usb_hc {

@@ -23,6 +23,7 @@ typedef struct {
     int      vblk;       /* virtio-blk disk (drivers/virtio_blk.c) index + 1, or 0 */
     int      scsi;       /* SCSI disk (drivers/virtio_scsi.c) index + 1, or 0 */
     int      mmc;        /* eMMC chip or SD card (drivers/sdhci.c) slot index + 1, or 0 */
+    int      cd;         /* a CD/DVD drive of another bus - USB, SCSI (disk_cd_add): index + 1, or 0 */
 } ata_disk_t;
 
 /* Probes all 4 possible drives (primary/secondary x master/slave) into

@@ -5,6 +5,7 @@
 #include "timer.h"
 #include "serial.h"
 #include "blockdev.h"
+#include "disk.h"
 
 /*
  * USB mass storage (Bulk-Only Transport, SCSI): USB sticks and disks.
@@ -22,11 +23,13 @@ typedef struct {
     usb_device_t* dev;
     uint8_t  ep_in, ep_out;
     uint8_t  iface;
+    uint8_t  atapi;            /* its commands are 12 bytes long */
     uint8_t* buf;              /* CBW at 0, CSW at 512, small data at 64 */
     uint8_t* data;             /* MSC_CHUNK bytes, DMA-able */
     uint32_t tag;
     uint32_t block_size;
     blockdev_t* bd;
+    int      cd;               /* a CD/DVD drive instead (disk_cd_add) */
     char     info[64];
     /* here, not on the stack: one that timed out is still the controller's, which writes
      * its end into it whenever the drive answers, or is unplugged */
@@ -36,7 +39,7 @@ typedef struct {
 
 typedef struct {
     usb_ep_desc_t in, out;
-    int in_msc, have_in, have_out;
+    int in_msc, have_in, have_out, atapi;
     uint8_t iface, msc_iface;
 } msc_eps_t;
 
@@ -44,9 +47,11 @@ static int ep_cb(const uint8_t* d, void* ctx) {
     msc_eps_t* m = (msc_eps_t*)ctx;
     if (d[1] == USB_DT_INTERFACE) {
         const usb_iface_desc_t* id = (const usb_iface_desc_t*)d;
-        m->in_msc = id->bInterfaceClass == 0x08 && id->bInterfaceSubClass == 0x06 &&
+        /* SCSI commands (6); or ATAPI ones, of 12 bytes: many CD/DVD drives (2, 5) */
+        int sub = id->bInterfaceSubClass;
+        m->in_msc = id->bInterfaceClass == 0x08 && (sub == 6 || sub == 2 || sub == 5) &&
                     id->bInterfaceProtocol == 0x50 && id->bAlternateSetting == 0;
-        if (m->in_msc) m->msc_iface = id->bInterfaceNumber;
+        if (m->in_msc) { m->msc_iface = id->bInterfaceNumber; m->atapi = sub != 6; }
     } else if (d[1] == USB_DT_ENDPOINT && m->in_msc) {
         const usb_ep_desc_t* ep = (const usb_ep_desc_t*)d;
         if ((ep->bmAttributes & 3) != USB_EP_BULK) return 0;
@@ -109,7 +114,7 @@ static int scsi(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint8_t* data, ui
     v = ++m->tag;    memcpy(b + 4, &v, 4);
     memcpy(b + 8, &data_len, 4);
     b[12] = dir_in ? 0x80 : 0x00;
-    b[14] = cdb_len;
+    b[14] = m->atapi ? 12 : cdb_len;
     memcpy(b + 15, cdb, cdb_len);
     if (bulk(m, m->ep_out, b, 31) != 31) { reset_recovery(m); return -1; }
     int got = 0;
@@ -207,6 +212,18 @@ static int msc_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* b
     return 0;
 }
 
+/* a CD/DVD drive: 2048-byte blocks (drivers/disk.c: one read at a time) */
+static int msc_cd_read(void* ctx, uint32_t lba, uint32_t count, void* buf) {
+    msc_t* m = (msc_t*)ctx;
+    uint8_t* out = (uint8_t*)buf;
+    for (uint32_t n; count; count -= n, lba += n, out += n * 2048u) {
+        n = count < MSC_CHUNK / 2048u ? count : MSC_CHUNK / 2048u;
+        if (!m->dev->present || rw10(m, 0, lba, n) != 0) return -1;
+        memcpy(out, m->data, n * 2048u);
+    }
+    return 0;
+}
+
 static int msc_probe(usb_device_t* d) {
     msc_eps_t m;
     memset(&m, 0, sizeof(m));
@@ -226,6 +243,7 @@ static int msc_attach(usb_device_t* d) {
     m->ep_in = e.in.bEndpointAddress;
     m->ep_out = e.out.bEndpointAddress;
     m->iface = e.msc_iface;
+    m->atapi = (uint8_t)e.atapi;
     m->buf = (uint8_t*)usb_dma_alloc(4096);
     m->data = (uint8_t*)usb_dma_alloc(MSC_CHUNK);
     if (!m->buf || !m->data) return -1;
@@ -245,12 +263,24 @@ static int msc_attach(usb_device_t* d) {
         if (!busy(m)) kfree(m);
         return -1;
     }
+    int cd = r >= 1 && (m->buf[64] & 0x1F) == 5;
     if (r >= 36) {
         memcpy(vendor, m->buf + 64 + 8, 8);
         memcpy(product, m->buf + 64 + 16, 16);
     }
     for (int i = 7; i >= 0 && vendor[i] == ' '; i--) vendor[i] = 0;
     for (int i = 15; i >= 0 && product[i] == ' '; i--) product[i] = 0;
+    if (cd) {                            /* (with a disc in it or not: who reads finds out) */
+        char name[32];
+        ksnprintf(name, sizeof(name), "%s %s", vendor, product);
+        ksnprintf(m->info, sizeof(m->info), "%s, a CD/DVD drive", name);
+        klog("usb-storage: %s\n", m->info);
+        test_unit_ready(m);
+        m->block_size = 2048;
+        m->patience = 30000;
+        m->cd = disk_cd_add(name, "usb-storage", msc_cd_read, m);
+        return 0;
+    }
     test_unit_ready(m);
     uint32_t last = 0, bs = 0;
     for (int tries = 0; tries < 3 && !bs; tries++) {
@@ -286,6 +316,8 @@ static void msc_detach(usb_device_t* d) {
     if (!m) return;
     if (m->bd) blockdev_unregister(m->bd);
     m->bd = NULL;
+    disk_cd_remove(m->cd);
+    m->cd = 0;
     /* m and its DMA buffers stay allocated: a transfer may still be
      * referencing them inside the host controller driver */
 }

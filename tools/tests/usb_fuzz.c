@@ -91,6 +91,13 @@ blockdev_t* blockdev_register(const char* model, uint32_t sectors, uint32_t ss, 
     return NULL;
 }
 void blockdev_unregister(blockdev_t* b) { b->present = 0; b->used = 0; }
+static struct { int used; int (*read)(void*, uint32_t, uint32_t, void*); void* ctx; } cds[4];
+int disk_cd_add(const char* model, const char* driver, int (*rd)(void*, uint32_t, uint32_t, void*), void* ctx) {
+    (void)strlen(model); (void)strlen(driver);
+    for (int i = 0; i < 4; i++) if (!cds[i].used) { cds[i].used = 1; cds[i].read = rd; cds[i].ctx = ctx; return i + 1; }
+    return 0;
+}
+void disk_cd_remove(int cd) { if (cd < 0 || cd > 4) fail("a CD drive that is none"); if (cd) cds[cd - 1].used = 0; }
 
 static netdev_t* nets[16];
 void net_register_device(netdev_t* nd) {
@@ -195,6 +202,8 @@ static void make_models(void) {
 
     m = model("USB stick", "usb-storage", 0x0781, 0x5567, 0, USB_SPEED_HIGH, 1);
     PUT(&m->cfg, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0);
+    m = model("DVD drive", "usb-storage", 0x0e8d, 0x1887, 0, USB_SPEED_HIGH, 1);
+    PUT(&m->cfg, 9, 4, 0, 0, 2, 8, 2, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0);
     m = model("hub", "usb-hub", 0x05e3, 0x0608, 9, USB_SPEED_HIGH, 1);
     PUT(&m->cfg, 9, 4, 0, 0, 1, 9, 0, 0, 0, 7, 5, 0x81, 3, 1, 0, 12);
     m = model("phone", "adb", 0x18d1, 0x4ee7, 0, USB_SPEED_HIGH, 1);
@@ -379,9 +388,11 @@ static uint32_t says(toy_t* v, usb_xfer_t* x, int* status) {
             v->phase = 2;
             memset(b, 0, n);
             if (n > v->dlen) n = v->dlen;
+            uint32_t ss = !strcmp(v->m->name, "DVD drive") ? 2048 : 512;
+            if (v->cdb[0] == 0x12 && ss == 2048) { b[0] = 5; b[1] = 0x80; }
             if (v->cdb[0] == 0x12 && n >= 36) memcpy(b + 8, "Banana  Stick           ", 24);
             else if (v->cdb[0] == 0x25 && n >= 8) { b[2] = 0x10; b[6] = 2; }
-            else if (v->cdb[0] == 0x28) for (uint32_t i = 0; i < n; i++) b[i] = (uint8_t)(v->cdb[5] + i / 512);
+            else if (v->cdb[0] == 0x28) for (uint32_t i = 0; i < n; i++) b[i] = (uint8_t)(v->cdb[5] + i / ss);
         } else {
             v->phase = 0;
             if (n > 13) n = 13;
@@ -556,6 +567,12 @@ static void use(void) {
         break;
     }
     case 9: case 10:
+        for (int i = 0; i < 4; i++) if (cds[i].used && R(2)) {
+            uint32_t n = 1 + R(40);
+            uint8_t* b = malloc(n * 2048);
+            cds[i].read(cds[i].ctx, R(1u << 20), n, b);
+            free(b);
+        }
         for (int i = 0; i < 8; i++) if (disks[i].used && R(2)) {
             uint32_t n = 1 + R(140);
             uint8_t* b = malloc(n * 512);
@@ -621,6 +638,7 @@ static void all_out(void) {
     if (npend) fail("transfers of devices that are out");
     if (card || mic) fail("sound of a device that is out");
     for (int i = 0; i < 8; i++) if (disks[i].used) fail("the drive of a stick that is out");
+    for (int i = 0; i < 4; i++) if (cds[i].used) fail("the CD drive is out, and still read");
     for (int i = 0; i < 16; i++) if (nets[i]) fail("the network of an adapter that is out");
 }
 
@@ -635,7 +653,12 @@ static void good(const model_t* m) {
     if (!strcmp(m->name, "keyboard and mouse") && (keys == k || moves == mv)) fail("no keys, or no moves");
     if (!strcmp(m->name, "tablet") && moves == mv) fail("no moves");
     if (!strcmp(m->name, "touchscreen") && moves == mv) fail("no touches");
-    if (!strcmp(m->driver ? m->driver : "", "usb-storage")) {
+    if (!strcmp(m->name, "DVD drive")) {
+        uint8_t* b = malloc(200 * 2048);
+        if (disks[0].used || !cds[0].used || cds[0].read(cds[0].ctx, 16, 200, b)) fail("the DVD drive is not read");
+        if (b[0] != 16 || b[2047] != 16 || b[2048] != 17) fail("the DVD's sectors are wrong");
+        free(b);
+    } else if (!strcmp(m->driver ? m->driver : "", "usb-storage")) {
         uint8_t* b = malloc(200 * 512);
         if (!disks[0].used || disks[0].sectors != 0x1001 || disks[0].read(&disks[0], 3, 200, b)) fail("the stick is not read");
         /* (the model says the first sector's number + the place in the transfer) */

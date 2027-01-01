@@ -9,7 +9,7 @@
  * Sound. Drivers: Intel HD Audio (HDA: ICH6+ chipsets, QEMU
  * `-device intel-hda -device hda-output`, VirtualBox "Intel HD Audio"),
  * Intel AC'97 (ICH/ICH2-ICH7, QEMU `-device AC97`, VirtualBox's default
- * "ICH AC97"), USB audio devices (usb/uaudio.c: headsets, USB speakers and
+ * "ICH AC97"), Ensoniq AudioPCI (es137x.c: VMware's), USB audio devices (usb/uaudio.c: headsets, USB speakers and
  * DACs - they take over while plugged in), and the PC speaker for beeps.
  *
  * Whatever the source format, sound is converted to the card's 16-bit

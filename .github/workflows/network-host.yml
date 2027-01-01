@@ -12,6 +12,12 @@ on:
       - 'tools/test_net_fuzz.py'
       - 'tools/test_usb_fuzz.py'
       - 'tools/tests/usb_fuzz.c'
+      - 'tools/test_font_fuzz.py'
+      - 'tools/tests/font_fuzz.c'
+      - 'gui/ttf.c'
+      - 'gui/font.c'
+      - 'tools/test_xhci_sim.py'
+      - 'tools/tests/xhci_sim.c'
       - 'usb/**'
       - 'third_party/igc/**'
       - 'third_party/rge/**'
@@ -78,6 +84,10 @@ jobs:
         run: python3 tools/test_net_fuzz.py --runs 4 --frames 300000
       - name: The USB drivers against devices that lie, under sanitizers
         run: python3 tools/test_usb_fuzz.py --runs 4 --rounds 3000
+      - name: Fonts that lie, under sanitizers
+        run: python3 tools/test_font_fuzz.py --runs 4 --rounds 2000
+      - name: USB hubs on a model of the xHCI controller
+        run: python3 tools/test_xhci_sim.py
       - name: DHCP lifecycle regression
         run: python3 tools/test_dhcp_state.py --sanitize && python3 tools/test_dhcp_state.py --32
       - name: DNS cache and TCP fallback regression

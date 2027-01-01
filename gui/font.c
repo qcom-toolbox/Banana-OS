@@ -201,28 +201,11 @@ int font_draw(uint32_t* buf, int stride, int cx0, int cy0, int cx1, int cy1,
 }
 
 /* ── the user's fonts ── */
-#ifndef FONT_HOST
-#include "fs.h"
-
-static uint8_t* g_udata[MAX_FACES];          /* the file, kept (the face points into it) */
-static char     g_uname[MAX_FACES][48];
-static char     g_upath[MAX_FACES][FS_PATH_LEN];
-
-/* drops a face's glyphs from the cache */
-static void cache_drop(int face) {
-    for (int i = 0; i < CACHE; i++)
-        if (g_cache[i].key && (g_cache[i].key >> 28) == (uint32_t)face + 1) {
-            kfree(g_cache[i].alpha);
-            g_cache[i].alpha = NULL;
-            g_cache[i].key = 0;
-        }
-}
-
 static uint32_t be16(const uint8_t* p) { return (uint32_t)p[0] << 8 | p[1]; }
 static uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 /* the font's full name (name table, ID 4; else the family, ID 1), ASCII */
-static void font_name(const uint8_t* d, uint32_t len, char* out, int cap) {
+__attribute__((unused)) static void font_name(const uint8_t* d, uint32_t len, char* out, int cap) {
     out[0] = 0;
     if (len < 12) return;
     uint32_t nt = be16(d + 4), name = 0, nlen = 0;
@@ -230,7 +213,7 @@ static void font_name(const uint8_t* d, uint32_t len, char* out, int cap) {
         const uint8_t* r = d + 12 + i * 16;
         if (r[0] == 'n' && r[1] == 'a' && r[2] == 'm' && r[3] == 'e') { name = be32(r + 8); nlen = be32(r + 12); }
     }
-    if (!name || name + 6 > len || nlen > len - name) return;
+    if (!name || name > len || nlen > len - name || nlen < 6) return;
     uint32_t count = be16(d + name + 2), strs = name + be16(d + name + 4);
     int best = 0;
     for (uint32_t i = 0; i < count && name + 6 + i * 12 + 12 <= len; i++) {
@@ -248,6 +231,23 @@ static void font_name(const uint8_t* d, uint32_t len, char* out, int cap) {
         out[n] = 0;
         if (n) best = score;
     }
+}
+
+#ifndef FONT_HOST
+#include "fs.h"
+
+static uint8_t* g_udata[MAX_FACES];          /* the file, kept (the face points into it) */
+static char     g_uname[MAX_FACES][48];
+static char     g_upath[MAX_FACES][FS_PATH_LEN];
+
+/* drops a face's glyphs from the cache */
+static void cache_drop(int face) {
+    for (int i = 0; i < CACHE; i++)
+        if (g_cache[i].key && (g_cache[i].key >> 28) == (uint32_t)face + 1) {
+            kfree(g_cache[i].alpha);
+            g_cache[i].alpha = NULL;
+            g_cache[i].key = 0;
+        }
 }
 
 int font_user_find(const char* path) {

@@ -18,7 +18,7 @@ It ends with a report, `hardware-report.txt` in your home folder: the results, t
 
 ## USB
 
-Banana OS 0.6 has its own USB stack: **xHCI** (USB 3.x) and **EHCI** (USB 2.0) host controllers, device enumeration and hot-plug (`usb rescan`), and these drivers:
+Banana OS has its own USB stack: **xHCI** (USB 3.x), **EHCI** (USB 2.0), **UHCI** and **OHCI** (USB 1.1) host controllers, hubs, device enumeration and hot-plug (`usb rescan`), and these drivers:
 
 | Driver | Devices |
 |---|---|
@@ -29,7 +29,7 @@ Banana OS 0.6 has its own USB stack: **xHCI** (USB 3.x) and **EHCI** (USB 2.0) h
 | `xpad` | Xbox 360 controllers (and the pads that copy them), Xbox One / Series controllers |
 | `adb` | Android phones and tablets: their USB debugging (adb) and bootloader (fastboot) interfaces, any maker |
 | `uaudio` | USB Audio Class 1 headsets, speakers and DACs (48 kHz 16-bit stereo, on xHCI): sound goes to them while they are plugged in |
-| `usb-storage` | USB sticks and disks (Bulk-Only, SCSI): FAT32 volumes are mounted at `/mnt/usb` (whole-disk, MBR or GPT partitioned) |
+| `usb-storage` | USB sticks, disks and CD/DVD drives (Bulk-Only; SCSI and ATAPI commands): FAT32 and exFAT volumes are mounted at `/mnt/usb` (whole-disk, MBR or GPT partitioned) |
 
 A USB network adapter shows up as **`usb0`** next to the PCI card (`eth0`). When one is plugged in it becomes the active interface and gets an address by DHCP; `ifconfig eth0 up` / `ifconfig usb0 up` switch between them (Banana OS uses one interface at a time).
 
@@ -52,7 +52,9 @@ ifconfig usb0 up      # use the USB adapter
 
 > The project owner reports RTL8152 working and tested on physical hardware. Its existing driver remains unchanged; register/USB models also protect it against regressions.
 
+**Hubs** work on every controller, up to five in a row, those of USB 3 too (`usb/usbhub.c`). **CD and DVD drives** on USB are read like the others: the live system starts from one, and `install` and `update` read it.
 Limitations: no USB hubs (plug devices directly into a root port), no UHCI/OHCI controllers - on EHCI-only machines full/low-speed devices (most keyboards and mice) are handed to the companion controller and stay on PS/2 emulation; only FAT32 sticks with 512-byte sectors are mounted (not FAT12/16, exFAT or NTFS).
+Limitations: of sticks and disks, FAT32 and exFAT volumes with 512-byte sectors are mounted (not FAT12/16 or NTFS). Webcams and USB sound need an xHCI port.
 
 ### Webcams and USB audio
 

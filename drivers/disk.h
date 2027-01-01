@@ -25,6 +25,12 @@ void disk_io_stats(uint64_t* rd, uint64_t* wr, uint64_t* busy_ns);
 /* CD/DVD: 2048-byte blocks, and the size of the ISO9660 image on it */
 int disk_cd_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf);
 int disk_cd_iso_size(const ata_disk_t* d, uint32_t* out_bytes);
+/* a CD/DVD drive that is neither IDE nor SATA: its driver says how it is read (one
+ * read at a time) and who it is ("usb-storage"); what disk_cd_remove takes, or 0 */
+int  disk_cd_add(const char* model, const char* driver, int (*read)(void* ctx, uint32_t lba, uint32_t count, void* buf), void* ctx);
+void disk_cd_remove(int cd);
+const char* disk_cd_driver(const ata_disk_t* d);
+int  disk_cd_others(ata_disk_t* out, int max);          /* those drives alone (disk_probe has them too) */
 
 /* 1 if a and b are the same drive */
 int  disk_same(const ata_disk_t* a, const ata_disk_t* b);

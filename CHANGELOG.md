@@ -4,7 +4,22 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
-- **A security hole closed: please update.** In build-615 and before, a program could make itself the owner of any
+- **Starting from a USB stick works again.** Since build-586, a computer started from a stick came up without a single
+  program, only with the kernel's small emergency shell: the programs were looked for before the stick had been
+  found. Starting from a CD, and systems installed on a disk, were not affected. It can now also start from a
+  DVD drive on USB, and from a virtual machine's SCSI CD drive.
+- **USB hubs on USB 3 controllers** (xHCI, every computer since about 2013): nothing plugged into a hub was seen there.
+  Keyboards, mice, sticks, sound and network adapters behind hubs work, up to five hubs in a row, and so do
+  hubs of USB 3. Tested in QEMU and on a model of the controller, not with a real hub yet.
+- **More of the computer's USB ports**: up to eight xHCI and four EHCI controllers are used (it was two of each), and
+  devices of 10 Gbit/s are set up as what they are.
+- **Sound on Ensoniq AudioPCI cards** (ES1370, ES1371, CT5880), the sound card VMware gives many virtual machines.
+  Only the ES1370 could be tested so far.
+- **`mount DRIVE FOLDER`** works for a drive with a single volume, without naming the partition. `startx` says so
+  when a screen can only show text, where it claimed to start the desktop.
+- **Fonts** (Settings > Fonts): a made-up `.ttf` file could stop the whole system, or have the kernel write outside its
+  memory. A program could also have a file copied there that its user is not allowed to read, for a moment.
+- **A security hole closed: please update.** In build-616 and before, a program could make itself the owner of any
   file it was allowed to read, `/etc/passwd` for one, and so become root without a password. It took an
   account on the computer, or a program you run yourself. Found by our own new tests, which attack the
   system; they now run on every build. Also closed:

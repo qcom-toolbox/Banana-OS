@@ -8,6 +8,7 @@
 #include "task.h"
 #include "serial.h"
 #include "blockdev.h"
+#include "disk.h"
 #include "iowait.h"
 
 /*
@@ -21,7 +22,8 @@
  * its cache flushed with SYNCHRONIZE CACHE. One request at a time per
  * controller on its request queue, waited for while the others run, through
  * a 128 KiB buffer of the controller's. FAT32 partitions on these disks are
- * mounted under /mnt/scsi; Banana OS installs on them too.
+ * mounted under /mnt/scsi; Banana OS installs on them too. CD drives are read
+ * the same way (2048-byte blocks): the live CD starts from one.
  */
 
 #define Q_REQUEST 2                 /* (0: control, 1: events - left unused) */
@@ -65,6 +67,7 @@ typedef struct {
     vsc_t*   c;
     uint16_t target, lun;
     uint32_t sectors;               /* (the 32-bit API: up to 2 TB) */
+    uint32_t bs;                    /* bytes in one */
     char     model[40];
     blockdev_t* bd;
 } vsdisk_t;
@@ -169,22 +172,23 @@ static uint32_t rd_be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint3
 
 static int rw(vsdisk_t* d, uint32_t lba, uint32_t count, uint8_t* buf, int write) {
     if (lba >= d->sectors || count > d->sectors - lba) return -1;
+    const uint32_t bs = d->bs;
     vsc_t* c = d->c;
     int rc = 0;
     io_lock(&c->lock);
     while (count && rc == 0) {
-        uint32_t n = count > CHUNK / 512u ? CHUNK / 512u : count;
+        uint32_t n = count > CHUNK / bs ? CHUNK / bs : count;
         uint8_t cdb[10] = { (uint8_t)(write ? 0x2A : 0x28) };
         be32(cdb + 2, lba);
         cdb[7] = (uint8_t)(n >> 8);
         cdb[8] = (uint8_t)n;
-        if (write) memcpy(c->bounce, buf, n * 512u);
-        rc = command_retry(c, d->target, d->lun, cdb, 10, n * 512u, write);
+        if (write) memcpy(c->bounce, buf, n * bs);
+        rc = command_retry(c, d->target, d->lun, cdb, 10, n * bs, write);
         if (rc != 0) klog("virtio-scsi: %s error at %u (target %u lun %u)\n", write ? "write" : "read", lba, d->target, d->lun);
-        else if (!write) memcpy(buf, c->bounce, n * 512u);
+        else if (!write) memcpy(buf, c->bounce, n * bs);
         lba += n;
         count -= n;
-        buf += n * 512u;
+        buf += n * bs;
     }
     io_unlock(&c->lock);
     return rc;
@@ -240,6 +244,11 @@ static void trim(char* s) {
     while (n && s[n - 1] == ' ') s[--n] = 0;
 }
 
+/* CD drives: any disc may be in one, so nothing but the drive's own answer bounds a read */
+static vsdisk_t g_cdrom[4];
+static int      g_ncdrom;
+static int cd_read(void* ctx, uint32_t lba, uint32_t count, void* buf) { return rw((vsdisk_t*)ctx, lba, count, (uint8_t*)buf, 0); }
+
 /* target / lun: a disk? then it is added */
 static int look_at(vsc_t* c, uint16_t target, uint16_t lun) {
     uint8_t inq[6] = { 0x12, 0, 0, 0, 36, 0 };
@@ -252,7 +261,15 @@ static int look_at(vsc_t* c, uint16_t target, uint16_t lun) {
     char vendor[9], product[17];
     memcpy(vendor, b + 8, 8); vendor[8] = 0; trim(vendor);
     memcpy(product, b + 16, 16); product[16] = 0; trim(product);
-    if (type != 0x00 && type != 0x0E) {                        /* (only disks: no CD drives or tapes) */
+    if (type == 0x05 && g_ncdrom < 4) {
+        vsdisk_t* d = &g_cdrom[g_ncdrom++];
+        *d = (vsdisk_t){ .c = c, .target = target, .lun = lun, .sectors = 0xFFFFFFFFu, .bs = 2048 };
+        ksnprintf(d->model, sizeof(d->model), "%s %s", vendor, product);
+        klog("virtio-scsi: target %u lun %u: %s, a CD/DVD drive\n", target, lun, d->model);
+        disk_cd_add(d->model, "virtio_scsi", cd_read, d);
+        return 0;
+    }
+    if (type != 0x00 && type != 0x0E) {                        /* (only disks: no tapes) */
         klog("virtio-scsi: target %u lun %u: %s %s, type %u - not a disk, left alone\n", target, lun, vendor, product, type);
         return -1;
     }
@@ -278,6 +295,7 @@ static int look_at(vsc_t* c, uint16_t target, uint16_t lun) {
     d->c = c;
     d->target = target;
     d->lun = lun;
+    d->bs = 512;
     d->sectors = last >= 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(last + 1);
     uint32_t mb = d->sectors / 2048;
     ksnprintf(d->model, sizeof(d->model), "%s %s, %u %s", vendor, product,

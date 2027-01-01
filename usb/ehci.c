@@ -73,7 +73,7 @@ void net_irq_notify(void);
 #define LINK_T     1u
 #define LINK_QH    (1u << 1)
 
-#define MAX_EHCI  2
+#define MAX_EHCI  4                     /* (AMD SB7xx to SB9xx: three) */
 #define MAX_PEND  16
 #define POOL_BLOCK 64
 
