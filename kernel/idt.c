@@ -15,6 +15,8 @@
 #include "timer.h"
 #include "uspace.h"
 #include "uaccess.h"
+#include "spec.h"
+#include "kpti.h"
 #include "sysinfo.h"
 #include "uvm.h"
 #include "paging.h"
@@ -76,6 +78,10 @@ typedef struct {
 #define REG_IP(r) ((r)->eip)
 #endif
 
+#ifdef __x86_64__
+/* (a program's page tables have it even where they leave the kernel out: kernel/kpti.h) */
+ENTRY_BSS
+#endif
 static struct idt_entry idt[256];
 static struct idt_ptr   idtp;
 
@@ -249,6 +255,13 @@ void isr_handler(registers_t* regs) {
     crash_stop_secondary();
     uint32_t n = regs->int_no;
     if(crash_in_progress())crash_abort_nested();
+#ifdef __x86_64__
+    /* a processor register that is not there, asked for carefully (kernel/spec.h) */
+    if (n == 13 && !(regs->cs & 3)) {
+        uintptr_t on = spec_msr_fault((uintptr_t)REG_IP(regs));
+        if (on) { REG_IP(regs) = on; return; }
+    }
+#endif
 
     /* a page an app mapped, touched for the first time (by it, or by a system
      * call working for it): it gets its memory and the access goes on */
@@ -585,7 +598,7 @@ struct tss64 {
 /* One TSS per processor core (kernel/smp.c), each with its own fault
  * stack; core n's is at selector 0x10 + 16 * n, which is also how a core
  * knows which one it is (cpu_id(), kernel/smp.h). */
-static struct tss64 g_tss[SMP_MAX_CPUS];
+ENTRY_BSS static struct tss64 g_tss[SMP_MAX_CPUS];
 /* core 0's fault stack; the others' come from the heap when they start
  * (64 static ones were 1 MB, for cores most machines do not have) */
 #define FAULT_STACK 16384u
@@ -597,20 +610,21 @@ static uint8_t g_fault_stack0[FAULT_STACK] __attribute__((aligned(16)));
  * would refuse as a stack segment) */
 #define GDT_USER (2 + 2 * SMP_MAX_CPUS)
 #define GDT_KSYS (GDT_USER + 2)
-static uint64_t g_gdt[GDT_KSYS + 2];
+ENTRY_BSS static uint64_t g_gdt[GDT_KSYS + 2];
+uint16_t idt_data_selector(void) { return (GDT_KSYS + 1) * 8; }
 /* the selectors apps run with (kernel/appcall64.asm) */
 uint64_t g_user_ss = (GDT_USER * 8) | 3;
 uint64_t g_user_cs = ((GDT_USER + 1) * 8) | 3;
 
 /* each core's area for syscall_entry (kernel/isr64.asm), reached through
  * GS (swapgs): the kernel stack of the task running there - the TSS's
- * rsp0 - and a place to keep the app's stack pointer */
-typedef struct { uint64_t kstack; uint64_t ustack; uint64_t pad[6]; } percpu_t;
-static percpu_t g_percpu[SMP_MAX_CPUS] __attribute__((aligned(64)));
+ * rsp0 - and a place to keep the app's stack pointer; the rest: kpti.h */
+ENTRY_BSS percpu_t g_percpu[SMP_MAX_CPUS] __attribute__((aligned(64)));
+ENTRY_BSS kpti_core_t g_kpti_core[SMP_MAX_CPUS];
 
 void tss_set_rsp0(int cpu, uintptr_t rsp0) {
     if (cpu < 0 || cpu >= SMP_MAX_CPUS) return;
-    g_tss[cpu].rsp[0] = rsp0;
+    if (!kpti_on()) g_tss[cpu].rsp[0] = rsp0;            /* (else the entry stack, always) */
     g_percpu[cpu].kstack = rsp0;
 }
 
@@ -639,6 +653,8 @@ int idt_has_syscall(void) {
 }
 
 extern void syscall_entry(void);
+extern void kpti_syscall(void);
+extern uint8_t kpti_gates[];
 
 /* the syscall instruction on this core: where it goes, with which
  * selectors and flags cleared, and this core's area for swapgs */
@@ -648,7 +664,7 @@ static void syscall_cpu_init(int cpu) {
     /* STAR: syscall loads CS = GDT_KSYS, SS = the next one; sysret
      * CS = base + 16 (ring 3's 64-bit code), SS = base + 8 (its data) */
     wrmsr64(0xC0000081, ((uint64_t)((GDT_USER * 8 - 8) | 3) << 48) | ((uint64_t)(GDT_KSYS * 8) << 32));
-    wrmsr64(0xC0000082, (uint64_t)(uintptr_t)syscall_entry);           /* LSTAR */
+    wrmsr64(0xC0000082, (uint64_t)(uintptr_t)(kpti_on() ? kpti_syscall : syscall_entry));   /* LSTAR */
     wrmsr64(0xC0000084, 0x47700);                       /* FMASK: IF, TF, DF, IOPL, NT, AC off on entry */
     wrmsr64(0xC0000101, 0);                             /* GS base: the app's (none) */
     wrmsr64(0xC0000102, (uint64_t)(uintptr_t)&g_percpu[cpu]);          /* KERNEL_GS_BASE: swapgs's */
@@ -686,11 +702,29 @@ static void tss_init(void) {
     gdt_load_cpu(0);
 }
 
+/* core cpu's stack for the faults its own may be the reason of. Without the
+ * kernel in a program's page tables the processor starts on a small one
+ * they do have (kernel/kpti64.asm) */
+static void fault_stack(int cpu, uint64_t end) {
+    kpti_core_t* k = &g_kpti_core[cpu];
+    k->fault_stack = end;
+    g_percpu[cpu].estack = (uint64_t)(uintptr_t)(k->entry + sizeof(k->entry));
+    if (kpti_on()) g_tss[cpu].rsp[0] = g_percpu[cpu].estack;
+    g_tss[cpu].ist[0] = kpti_on() ? (uint64_t)(uintptr_t)(k->fault + sizeof(k->fault)) : end;
+}
+
+void idt_kpti(void) {
+    for (int i = 0; i < 256; i++) idt_set_gate((uint8_t)i, (uintptr_t)kpti_gates + 16u * (uint32_t)i, 0x08, i == SYSCALL_VECTOR ? 0xEE : 0x8E);
+    idt[2].ist = idt[8].ist = idt[18].ist = 1;      /* (NMI, double fault, machine check: from anywhere) */
+    fault_stack(0, (uint64_t)(uintptr_t)(g_fault_stack0 + FAULT_STACK));
+    syscall_cpu_init(0);
+}
+
 /* another core, starting (kernel/smp.c) */
 void idt_ap_init(int cpu) {
     if (cpu > 0 && cpu < SMP_MAX_CPUS && !g_tss[cpu].ist[0]) {
         uint8_t* s = (uint8_t*)kmalloc(FAULT_STACK);
-        if (s) g_tss[cpu].ist[0] = (uint64_t)(uintptr_t)(s + FAULT_STACK);
+        if (s) fault_stack(cpu, (uint64_t)(uintptr_t)(s + FAULT_STACK));
     }
     gdt_load_cpu(cpu);
     __asm__ volatile("lidt %0" : : "m"(idtp));

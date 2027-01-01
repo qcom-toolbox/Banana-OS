@@ -5,6 +5,7 @@
 #include "serial.h"
 #include "uspace.h"
 #include "tlb.h"
+#include "kpti.h"
 
 #ifdef __x86_64__
 
@@ -174,7 +175,7 @@ int paging_guard(uintptr_t addr, uint32_t size, int guard) {
     }
     /* (a global page: the other cores keep it across CR3 loads - they
      * forget it before their next task, as they used to) */
-    if (guard) tlb_kernel_changed(1);
+    if (guard) tlb_kernel_changed(!kpti_on());      /* (with PTI no page is global: this one too) */
     return 1;
 }
 

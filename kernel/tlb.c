@@ -6,6 +6,8 @@
 #include "kstring.h"
 #include "timer.h"
 #include "uvm.h"
+#include "spec.h"
+#include "kpti.h"
 
 #ifdef __x86_64__
 
@@ -20,7 +22,7 @@
 #define NSLOT       63                  /* PCIDs 1..63 on each core (0: the kernel's tables) */
 
 /* a PCID of one core: the address space it is for, at which generation */
-typedef struct { uint64_t id; uint32_t gen; } slot_t;
+typedef struct { uint64_t id; uint32_t gen; uint32_t ustale; } slot_t;   /* ustale: its program's view is out of date */
 
 typedef struct {
     slot_t   slot[NSLOT];
@@ -28,6 +30,8 @@ typedef struct {
     uint32_t kgen;                      /* the kernel tables' changes it forgot everything for */
     uint64_t id;                        /* without PCIDs: the space loaded, */
     uint32_t gen;                       /* ... at this generation */
+    int      cur;                       /* the slot of the space it is on, -1: the kernel's tables */
+    uint64_t owner;                     /* the last program's (tlb_tag_t) */
     int      dirty0;                    /* PCID 0 held tables that were not the kernel's */
     int      pcid;                      /* CR4.PCIDE is on (tlb_cpu_init): remembered, since KVM on an AMD
                                          * processor stops the guest at every read of CR4 */
@@ -56,13 +60,14 @@ void tlb_cpu_init(void) {
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
     uintptr_t cr4 = rd_cr4();
     if (d & (1u << 13)) {
-        cr4 |= CR4_PGE;
+        /* (not with PTI: a program could still read what the TLB has) */
+        cr4 = kpti_on() ? cr4 & ~CR4_PGE : cr4 | CR4_PGE;
         wr_cr4(cr4);
-        if (cpu_id() == 0) g_global = 1;
+        if (cpu_id() == 0) g_global = !kpti_on();
     }
     /* PCIDs only if every core has them (and CR3 names PCID 0 now, as it
      * must when they are turned on) */
-    int has = (c & (1u << 17)) && (cr4 & CR4_PGE);
+    int has = (c & (1u << 17)) && (d & (1u << 13));
     if (g_pcid < 0) g_pcid = has;
     else if (!has) g_pcid = 0;
     if (g_pcid && !(rd_cr3() & 0xFFF)) wr_cr4(cr4 | CR4_PCIDE);
@@ -75,6 +80,8 @@ void tlb_cpu_init(void) {
         k->dirty0 = 1;                  /* (and CR3 may be an app's, under PCID 0) */
         k->kgen = g_kgen;
         k->pcid = (rd_cr4() & CR4_PCIDE) != 0;
+        k->cur = -1;
+        g_percpu[cpu].keep = k->pcid ? KPTI_KEEP : 0;
     }
 }
 
@@ -87,6 +94,8 @@ int tlb_has_pcid(void) {
 void tlb_tag_init(tlb_tag_t* t) {
     t->id = __atomic_fetch_add(&g_next_id, 1, __ATOMIC_RELAXED);
     t->gen = 0;
+    t->ucr3 = 0;
+    t->owner = 1ull << 63 | t->id;      /* (until it is known: nobody else's) */
 }
 
 void tlb_space_changed(tlb_tag_t* t) {
@@ -99,6 +108,9 @@ void tlb_flush_all(void) {
     uintptr_t cr4 = rd_cr4();
     if (cr4 & CR4_PGE) {
         wr_cr4(cr4 & ~CR4_PGE);         /* (turning PGE off and on: every PCID, global pages too) */
+        wr_cr4(cr4);
+    } else if (cr4 & CR4_PCIDE) {
+        wr_cr4(cr4 | CR4_PGE);          /* (the change is what does it, whichever way) */
         wr_cr4(cr4);
     } else {
         wr_cr3(rd_cr3());
@@ -140,6 +152,13 @@ static void load_on(core_t* k, uintptr_t cr3, uintptr_t have, const tlb_tag_t* t
      * one on it and asks it to forget - or this one sees the change) */
     __asm__ volatile("mfence" ::: "memory");
     k->st.loads++;
+    /* with PTI: what the entry code loads (kernel/kpti64.asm) - here, the
+     * same space's two views; and what it still owed the one left now */
+    percpu_t* pc = kpti_on() ? &g_percpu[k - g_core] : NULL;
+    if (pc && k->cur >= 0) k->slot[k->cur].ustale = !(pc->ucr3 & KPTI_KEEP);
+    k->cur = -1;
+    if (pc) { pc->kcr3 = cr3 | pc->keep; pc->ucr3 = tag ? tag->ucr3 : cr3; }
+    if (tag && tag->owner != k->owner) { k->owner = tag->owner; spec_switch(); }
     uint32_t kg = g_kgen;
     if (k->kgen != kg) {
         k->kgen = kg;
@@ -175,6 +194,7 @@ static void load_on(core_t* k, uintptr_t cr3, uintptr_t have, const tlb_tag_t* t
     int i = 0;
     while (i < NSLOT && k->slot[i].id != tag->id) i++;
     int fresh = i < NSLOT && k->slot[i].gen == gen;
+    int ukeep = fresh && !k->slot[i].ustale;
     if (i == NSLOT) {                   /* new to this core: the oldest one's PCID */
         i = (int)k->next;
         k->next = (k->next + 1) % NSLOT;
@@ -182,6 +202,11 @@ static void load_on(core_t* k, uintptr_t cr3, uintptr_t have, const tlb_tag_t* t
     }
     k->slot[i].gen = gen;
     uintptr_t want = cr3 | (uintptr_t)(i + 1);
+    if (pc) {
+        pc->kcr3 = want | KPTI_KEEP;
+        pc->ucr3 = tag->ucr3 | (uint64_t)(i + 1) | KPTI_PCID | (ukeep ? KPTI_KEEP : 0);
+        k->cur = i;
+    }
     if (fresh) {
         if (have != want) wr_cr3(want | CR3_NOFLUSH);
         k->st.kept++;
@@ -281,6 +306,9 @@ int tlb_selftest(char* msg, int cap, uint32_t* old_ns, uint32_t* new_ns, int* ke
     f = irq_off();                      /* (no task switch while on these tables) */
     before = rd_cr3();
     on = 1;
+    percpu_t was = g_percpu[cpu];
+    int slot = g_core[cpu].cur;
+    uint64_t slot_id = slot >= 0 ? g_core[cpu].slot[slot].id : 0;
     tlb_load(mine, &tag);
     if (peek(test) != 0xA11CEu) FAIL("the test page does not read what its frame holds");
     tlb_load(kcr3, NULL);
@@ -353,6 +381,10 @@ out:
         wr_cr3(before & ~CR3_NOFLUSH);
         smp_cur_cr3[cpu] = before & CR3_ADDR;
         if (cpu >= 0 && cpu < SMP_MAX_CPUS) { g_core[cpu].id = (uint64_t)-1; g_core[cpu].dirty0 = 1; }
+        /* (and what the entry code loads with PTI; the PCID may have been given to another space) */
+        g_percpu[cpu].kcr3 = was.kcr3 & ~KPTI_KEEP;
+        g_percpu[cpu].ucr3 = was.ucr3 & ~KPTI_KEEP;
+        g_core[cpu].cur = slot >= 0 && g_core[cpu].slot[slot].id == slot_id ? slot : -1;
         irq_restore(f);
     }
 done:

@@ -29,7 +29,9 @@ LDFLAGS = -m elf_i386 -nostdlib -T boot/linker.ld
 # A function with an array or a variable whose address goes round checks at its
 # end that nothing was written past it (kernel/stackguard.c)
 CFLAGS64  = -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP \
-            -fstack-protector-strong -mstack-protector-guard=global
+            -fstack-protector-strong -mstack-protector-guard=global $(THUNKS64)
+# its indirect jumps and calls go through kernel/spec64.asm (kernel/spec.h: Spectre v2)
+THUNKS64  = -mindirect-branch=thunk-extern -mindirect-branch-register -fcf-protection=none
 LDFLAGS64 = -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T boot/linker64.ld
 AS      = nasm
 
@@ -45,7 +47,7 @@ C_SRCS   = $(wildcard kernel/*.c) $(wildcard drivers/*.c) $(wildcard gpu/*.c) $(
            third_party/stb/stb_image_impl.c $(wildcard third_party/igc/*.c) $(wildcard third_party/rge/*.c) $(wildcard third_party/uacpi/source/*.c) \
            third_party/radeon/atom.c third_party/radeon/evergreen_gfx.c third_party/radeon/r600_gfx.c third_party/radeon/ni_gfx.c third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c third_party/radeon/evergreen_wm.c third_party/amdgpu/dce_v11_0_wm.c
 ASM_SRCS   = boot/boot.asm kernel/isr.asm kernel/task_switch.asm kernel/appcall.asm kernel/exbin.asm kernel/frameworkbin.asm gui/fontzbin.asm kernel/appbin.asm kernel/s3_resume.asm build/licences.asm
-ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/exbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
+ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/spec64.asm kernel/kpti64.asm kernel/exbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
 gui/landscapebin.o gui/landscapebin.o64: $(wildcard assets/wallpapers/landscapes/*.jpg)
 
 kernel/frameworkbin.o: $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/*) $(wildcard web/test/cases/mutation_observer*.html)
@@ -95,6 +97,7 @@ all: Banana_OS.iso
 %.o64: %.c
 	$(CC) $(CFLAGS64) -MF $@.d -c $< -o $@
 
+kernel/isr64.o64 kernel/appcall64.o64: kernel/ret64.inc
 %.o64: %.asm
 	$(AS) -f elf64 $< -o $@
 

@@ -11,6 +11,8 @@
 
 bits 64
 
+%include "kernel/ret64.inc"
+
 %macro ISR_NOERR 1
 global isr%1
 isr%1:
@@ -135,6 +137,15 @@ extern g_smap
 %%no_smap:
 %endmacro
 
+; (the common parts: kernel/kpti64.asm enters there too, the frame already
+; where it belongs)
+global isr_common_stub
+global irq_common_stub
+global ipi_common_stub
+global msi_common_stub
+global syscall_common_stub
+global syscall_on_stack
+
 section .text
 isr_common_stub:
     PUSH_ALL
@@ -144,7 +155,7 @@ isr_common_stub:
     call isr_handler
     POP_ALL
     add rsp, 16                     ; int_no + error code
-    iretq
+    IRET
 
 irq_common_stub:
     PUSH_ALL
@@ -154,7 +165,7 @@ irq_common_stub:
     call irq_handler
     POP_ALL
     add rsp, 16
-    iretq
+    IRET
 
 ; ── local-APIC interrupts (kernel/smp.c) ──────────────────────────────
 ; ipi_stub: SMP_VEC_KICK, another core asking this one to look at its
@@ -193,7 +204,7 @@ ipi_common_stub:
     call ipi_handler
     POP_ALL
     add rsp, 16
-    iretq
+    IRET
 
 ; ── MSI (drivers/msi.c): vectors 0x50-0x6F, any core ───────────────────
 %macro MSI 1
@@ -246,7 +257,7 @@ msi_common_stub:
     call msi_irq_handler
     POP_ALL
     add rsp, 16
-    iretq
+    IRET
 
 ; ── system calls from apps (ring 3): int 0x80 ─────────────────────────
 ; The app's call table points at stubs "mov eax, slot; int 0x80; ret"
@@ -260,6 +271,7 @@ extern app_syscall
 syscall_stub:
     push qword 0
     push qword 0x80
+syscall_common_stub:
     PUSH_ALL
     cld
     USER_SHUT                       ; (syscall_entry: the processor did it, FMASK)
@@ -267,7 +279,7 @@ syscall_stub:
     call app_syscall
     POP_ALL
     add rsp, 16
-    iretq
+    IRET
 
 ; ── system calls from apps (ring 3): the syscall instruction ──────────
 ; The stubs are "mov r10, rcx; mov eax, slot; syscall; ret": syscall
@@ -281,6 +293,7 @@ syscall_stub:
 ; the return address is not in the app's (lower) half of the addresses -
 ; sysret to a non-canonical one faults in ring 0 on the app's stack.
 global syscall_entry
+extern exit_sysret
 extern g_user_ss
 extern g_user_cs
 
@@ -288,6 +301,7 @@ syscall_entry:
     swapgs
     mov [gs:8], rsp                 ; the app's stack
     mov rsp, [gs:0]                 ; this task's kernel stack (the TSS's rsp0)
+syscall_on_stack:
     push qword [rel g_user_ss]      ; the frame int 0x80 would have: ss, rsp, rflags, cs, rip
     push qword [gs:8]
     swapgs                          ; (GS as the app had it again: the kernel does not use it)
@@ -315,7 +329,9 @@ syscall_entry:
     jne .iret
     mov rcx, [rsp]                  ; rip
     mov r11, [rsp + 16]             ; rflags
+    cmp byte [rel g_exit_work], 0   ; (kernel/ret64.inc)
+    jne exit_sysret
     mov rsp, [rsp + 24]             ; the app's stack (interrupts are off)
     o64 sysret
 .iret:
-    iretq
+    IRET

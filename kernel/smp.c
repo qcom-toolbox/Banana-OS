@@ -3,6 +3,8 @@
 #include "vmtools.h"
 #include "fpu.h"
 #include "tlb.h"
+#include "spec.h"
+#include "kpti.h"
 #include "paging.h"
 #include "task.h"
 #include "timer.h"
@@ -424,6 +426,7 @@ static void smp_ap_entry(uint32_t cpu) {
     fpu_cpu_init();                         /* x87 / SSE / AVX as the boot core has them (kernel/fpu.c) */
     tlb_cpu_init();                         /* global pages, PCIDs (kernel/tlb.c) */
     paging_user_core();                     /* SMEP, SMAP */
+    spec_core();                            /* speculative execution (kernel/spec.h) */
     uint32_t lo, hi;
     rdmsr(0x1B, &lo, &hi);
     if (!(lo & (1u << 11))) { lo |= 1u << 11; wrmsr(0x1B, lo, hi); }           /* off -> xAPIC */
@@ -909,6 +912,7 @@ void smp_tlb_service(void) {
         if (smp_cur_cr3[c] == gone) tlb_load(paging_kernel_cr3(), NULL);
     }
     __asm__ volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
+    kpti_user_stale();
 #endif
     __atomic_store_n(&g_tlb_done[c], want, __ATOMIC_RELEASE);
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");

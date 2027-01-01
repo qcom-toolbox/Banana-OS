@@ -53,6 +53,7 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "gamepad.h"
 #include "umem.h"
 #include "uspace.h"
+#include "spec.h"
 #include "idt.h"
 #include "uvm.h"
 #include "fpu.h"
@@ -265,6 +266,7 @@ typedef struct {
     uint32_t  at_phnum;
     uint32_t  cam_seq;
 } app_proc_t;
+static void creds_tell(const app_proc_t* p);
 
 /* a resource limit of p as it is now (LIM_NONE: none) - docs/ABI.md */
 static uint64_t lim_default(int res, int most) {
@@ -1029,6 +1031,7 @@ static int a_interrupted(void) {
  * was a freed pipe's bytes). */
 static kfile_t* fd_ref(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS) return NULL;
+    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     kfile_t* f = kfile_ref(p->fdt[fd]);
     spin_unlock_irq(&p->fd_lock, fl);
@@ -1042,6 +1045,7 @@ static kfile_t* fd_ref(app_proc_t* p, int fd) {
 /* its type (KF_*), -1 if none: under fd_lock, nothing kept */
 static int fd_type(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS) return -1;
+    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     int t = p->fdt[fd] ? (int)p->fdt[fd]->type : -1;
     spin_unlock_irq(&p->fd_lock, fl);
@@ -4565,6 +4569,7 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     /* where fn returns to: a system call that ends the thread (at 8 mod 16,
      * as after a call) */
     uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 8;
+    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     /* (the stack may be one the app gave - only to be read, or unmapped by
      * another thread since: no fault here, there is nowhere to go back to yet) */
@@ -4622,6 +4627,7 @@ static int enter_user_sysv(app_proc_t* p, uint8_t* kstack, uintptr_t* saved_sp) 
     int bad = uvm_write(p->us, sp, w, len);
     kfree(w);
     if (bad) return 137;
+    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     /* (a dynamically linked program: its dynamic linker first - AT_ENTRY
      * says where the program starts) */
@@ -4644,6 +4650,7 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     }
     u[0] = (uint32_t)p->ret_stub;
     u[1] = (uint32_t)a0; u[2] = (uint32_t)a1; u[3] = (uint32_t)a2;
+    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     int rc = app_enter_user(fn, usp, saved_sp);
     task_set_user(0, NULL, 0);
@@ -5023,7 +5030,7 @@ static int a_confine(unsigned int keep, const char* rules, unsigned long len) {
         int err;
         confine_t* c = confine_new(up, keep, r, (uint32_t)len, &err);
         if (!c) return err;
-        if (p->cred.only == up) { p->cred.only = c; return 0; }
+        if (p->cred.only == up) { p->cred.only = c; creds_tell(p); return 0; }
         c->up = NULL;                                   /* (another thread gave up something while the disk was read: on top of that) */
         confine_put(c);
     }
@@ -5095,6 +5102,7 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
             if (ids[1] != 0xFFFFFFFFu && ids[1] != p->cred.uid) {
                 /* (another effective user: its rights - root keeps its groups as they were set) */
                 p->cred.uid = ids[1];
+                creds_tell(p);
             }
         } else {
             if (ids[0] != 0xFFFFFFFFu) p->rgid = ids[0];
@@ -5118,12 +5126,12 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         int u = op == BANANA_CRED_SETUID;
         uint32_t id = ids[0];
         if (root) {
-            if (u) { p->ruid = p->suid = p->cred.uid = id; }
+            if (u) { p->ruid = p->suid = p->cred.uid = id; creds_tell(p); }
             else { p->rgid = p->sgid = p->cred.gid = id; }
             return 0;
         }
         if (u ? (id != p->ruid && id != p->suid) : (id != p->rgid && id != p->sgid)) return -1;
-        if (u) p->cred.uid = id; else p->cred.gid = id;
+        if (u) { p->cred.uid = id; creds_tell(p); } else p->cred.gid = id;
         return 0;
     }
     case BANANA_CRED_SETGROUPS:
@@ -6837,6 +6845,7 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr, int sock, int now) {
     uintptr_t buf = (uintptr_t)r->rsi;
     uint64_t len = r->rdx;
     if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
+    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     kfile_t* f = NULL;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     f = p->fdt[fd];
@@ -6917,7 +6926,9 @@ out:
  * must go to the boot core (where everything is checked again) */
 static int syscall_here(sysframe_t* r) {
     uint64_t slot = r->rax;
-    if (slot >= API_SLOTS || !g_local[slot] || !g_spec[slot].args) return 0;
+    if (slot >= API_SLOTS) return 0;
+    slot = spec_index(slot, API_SLOTS);
+    if (!g_local[slot] || !g_spec[slot].args) return 0;
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
     if (p->cred.only && g_cf[slot] != CF_YES) return 0;  /* (confined: looked at there) */
@@ -7513,6 +7524,7 @@ void app_syscall(sysframe_t* r) {
         }
         bad_call(p, slot, "an unknown system call");
     }
+    slot = spec_index(slot, API_SLOTS);         /* (nor is one past the end tried ahead of the check) */
     int me = task_current_pid();
     int mine = me >= 0 && me < TASK_MAX;
     if (mine) g_sysframe[me] = r;                   /* (fork copies it) */
@@ -7990,6 +8002,7 @@ static int resume_user(app_proc_t* p) {
     memcpy(fr, p->fork_frame, sizeof(sysframe_t));
     kfree(p->fork_frame);
     p->fork_frame = NULL;
+    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(p->kstack));
     task_set_fs(p->fork_fs);
     int rc = app_resume_user(fr, &p->saved_sp);
@@ -11031,6 +11044,13 @@ static void env_for_session(void) {
     ksnprintf(g_env_logname, sizeof(g_env_logname), "LOGNAME=%s", u ? u->name : "banana");
 }
 
+/* (the processor forgets what one program taught it before another one's
+ * runs, unless they are the same user's and neither is confined: kernel/spec.h) */
+static void creds_tell(const app_proc_t* p) {
+    if (p->cred.only) uspace_owner_alone(p->us);
+    else uspace_owner(p->us, p->cred.uid + 1ull);
+}
+
 /* a process's ids: all of uid's (a login, the system starting it, su) */
 static void creds_become(app_proc_t* p, uint32_t uid) {
     const confine_t* only = p->cred.only;                /* (that stays, whoever it is) */
@@ -11038,6 +11058,7 @@ static void creds_become(app_proc_t* p, uint32_t uid) {
     p->cred.only = only;
     p->ruid = p->suid = uid;
     p->rgid = p->sgid = p->cred.gid;
+    creds_tell(p);
 }
 
 /* a new process's ids: its parent's (an app starting it), else the logged-in user's */
