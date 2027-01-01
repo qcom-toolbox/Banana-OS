@@ -74,7 +74,7 @@ int volume_partitions(blockdev_t* bd, vol_part_t* out, int max, int* is_gpt) {
     if (gpt && bd->read(bd, 1, 1, b) == 0 && memcmp(b, "EFI PART", 8) == 0) {
         if (is_gpt) *is_gpt = 1;
         uint32_t ent_lba = rd32(b + 72), nent = rd32(b + 80), esz = rd32(b + 84);
-        if (esz < 128 || esz > 512 || nent > 128) nent = 0;
+        if ((esz != 128 && esz != 256 && esz != 512) || nent > 128) nent = 0;      /* (128 x a power of two: none lies across two sectors) */
         for (uint32_t i = 0; i < nent && n < max; i++) {
             uint32_t off = i * esz;
             if (bd->read(bd, ent_lba + off / 512, 1, b) != 0) break;
@@ -83,7 +83,7 @@ int volume_partitions(blockdev_t* bd, vol_part_t* out, int max, int* is_gpt) {
             for (int k = 0; k < 16; k++) if (ge[k]) empty = 0;
             if (empty) continue;
             uint32_t first = rd32(ge + 32), last = rd32(ge + 40);
-            if (!first || first >= bd->sectors || last < first) continue;
+            if (!first || rd32(ge + 36) || first >= bd->sectors || last < first) continue;
             add_part(out, &n, max, (int)i + 1, first, last - first + 1, 0, gpt_type_name(ge));
             /* the name: UTF-16LE, kept as ASCII */
             char* l = out[n - 1].label;

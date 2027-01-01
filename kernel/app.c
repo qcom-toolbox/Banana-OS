@@ -2716,7 +2716,7 @@ static int a_stat(const char* path, banana_stat_t* st) {
     int f = fs_find_file(path);
     if (f >= 0 && !fs_access_entry(0, f, 0)) return -1;
     if (f >= 0) { st->size = fs_file_info(f)->size; st->is_dir = 0; return 0; }
-    if (fs_find_dir(path) >= 0) { st->size = 0; st->is_dir = 1; return 0; }
+    if ((f = fs_find_dir(path)) >= 0 && fs_access_entry(1, f, 0)) { st->size = 0; st->is_dir = 1; return 0; }
     return -1;
 }
 
@@ -2966,7 +2966,8 @@ static uint64_t utime_of(long long t) { return t == -2 ? ~0u : t < 0 ? fs_time_n
 
 static int a_fs_utime(const char* path, int follow, long long mtime) {
     if (!path) return -14;
-    return fs_utime(path, follow, ~0u, utime_of(mtime < 0 ? -1 : mtime)) == 0 ? 0 : fs_errno(path);
+    int rc = fs_utime(path, follow, ~0u, utime_of(mtime < 0 ? -1 : mtime), mtime < 0);
+    return rc == 0 ? 0 : rc == -2 ? -1 : fs_errno(path);
 }
 
 /* ── timers (version 30): a process's alarm, a kernel task sends the signal ── */
@@ -3049,7 +3050,8 @@ static int a_proc_alarm(int sig, long long value_us, long long interval_us, long
 
 static int a_fs_utimes(const char* path, int follow, long long atime, long long mtime) {
     if (!path) return -14;
-    return fs_utime(path, follow, utime_of(atime), utime_of(mtime)) == 0 ? 0 : fs_errno(path);
+    int rc = fs_utime(path, follow, utime_of(atime), utime_of(mtime), atime == -1 && mtime == -1);
+    return rc == 0 ? 0 : rc == -2 ? -1 : fs_errno(path);                  /* (EPERM: only its owner) */
 }
 
 static int a_fs_link(const char* oldpath, const char* newpath) {
@@ -3249,8 +3251,10 @@ static int a_fs_fdattr(int fd, int what, long long a, long long b) {
     if (fidx < 0) return -9;
     if (what == 1) return fs_file_setattr(fidx, (uint32_t)a & 07777u, ~0u, ~0u) == 0 ? 0 : -1;
     if (what == 2) return fs_file_setattr(fidx, ~0u, a < 0 ? ~0u : (uint32_t)a, b < 0 ? ~0u : (uint32_t)b) == 0 ? 0 : -1;
-    if (what == 3) { fs_file_utime(fidx, ~0u, utime_of(a < 0 ? -1 : a)); return 0; }
-    if (what == 4) { fs_file_utime(fidx, utime_of(a), utime_of(b)); return 0; }
+    if (what == 3 || what == 4) {
+        int rc = what == 3 ? fs_file_utime(fidx, ~0u, utime_of(a < 0 ? -1 : a), a < 0) : fs_file_utime(fidx, utime_of(a), utime_of(b), a == -1 && b == -1);
+        return rc == 0 ? 0 : rc == -2 ? -1 : -13;
+    }
     if (what == 5) {                                                      /* ftruncate: the length a */
         if (!(h->flags & KF_WRITE) || h->fifo) return -22;                /* EINVAL (Linux's) */
         if (a < 0 || a > 0xFFFFFFFFll) return a < 0 ? -22 : -27;          /* EFBIG */
@@ -3636,6 +3640,7 @@ static unsigned int* a_image_load(const char* path, int* w, int* h, char* err, i
     if (!err || ecap <= 0) { err = e; ecap = sizeof(e); }
     err[0] = 0;
     int idx = path ? fs_find_file(path) : -1;
+    if (idx >= 0 && !fs_access_entry(0, idx, 4)) { ksnprintf(err, (uint32_t)ecap, "no permission to read it"); return NULL; }
     fs_file_t* f = pin_program(idx);
     if (!f) { ksnprintf(err, (uint32_t)ecap, "no such file"); return NULL; }
     image_t img;
@@ -3663,6 +3668,7 @@ static int a_set_wallpaper(const char* path, int mode, char* err, int ecap) {
     char abs[FS_PATH_LEN];
     int idx = fs_find_file(path);
     if (idx < 0) { ksnprintf(err, (uint32_t)ecap, "no such file"); return -1; }
+    if (!fs_access_entry(0, idx, 4)) { ksnprintf(err, (uint32_t)ecap, "no permission to read it"); return -1; }
     fs_file_path(idx, abs, sizeof(abs));
     return wallpaper_set_file(abs, (image_mode_t)mode, err, (uint32_t)ecap);
 }

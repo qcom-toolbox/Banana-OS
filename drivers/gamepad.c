@@ -42,7 +42,7 @@ int gamepad_get(int i, gamepad_t* out) {
 
 int gamepad_axis(int32_t v, int32_t lmin, int32_t lmax) {
     if (lmax <= lmin) return 0;
-    int64_t r = ((int64_t)(v - lmin) * 65534) / (lmax - lmin) - 32767;
+    int64_t r = ((int64_t)v - lmin) * 65534 / ((int64_t)lmax - lmin) - 32767;
     if (r < -32767) r = -32767;
     if (r > 32767) r = 32767;
     if (r > -300 && r < 300) r = 0;          /* (a centred stick that reads 127 of 0..255) */

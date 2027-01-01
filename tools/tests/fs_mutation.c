@@ -150,11 +150,11 @@ int main(int argc,char** argv){
   CHECK(fs_stat("/home/banana",1,&d)==0&&d.mtime==b.mtime&&d.mns&&d.mns<=b.mns&&!*task_op_time());
   int f=fs_find_file("/home/banana/one");CHECK(fs_append(f,"x",1)==0&&fs_stat("/home/banana/one",1,&a)==0&&a.mns>b.mns);
   /* set, kept, copied, the same by every name */
-  CHECK(fs_utime("/home/banana/one",1,FS_TIME(11,12),FS_TIME(21,22))==0);CHECK(fs_link("/home/banana/one","/home/banana/link")>=0);
+  CHECK(fs_utime("/home/banana/one",1,FS_TIME(11,12),FS_TIME(21,22),0)==0);CHECK(fs_link("/home/banana/one","/home/banana/link")>=0);
   CHECK(fs_stat("/home/banana/link",1,&a)==0&&a.atime==11&&a.ans==12&&a.mtime==21&&a.mns==22);
-  CHECK(fs_utime("/home/banana/link",1,~0u,FS_TIME(31,32))==0&&fs_stat("/home/banana/one",1,&a)==0&&a.atime==11&&a.ans==12&&a.mtime==31&&a.mns==32);
+  CHECK(fs_utime("/home/banana/link",1,~0u,FS_TIME(31,32),0)==0&&fs_stat("/home/banana/one",1,&a)==0&&a.atime==11&&a.ans==12&&a.mtime==31&&a.mns==32);
   CHECK(fs_copy("/home/banana/one","/home/banana/copy")>=0&&fs_stat("/home/banana/copy",1,&a)==0&&a.mtime==31&&a.mns==32);
-  fs_file_utime(f,FS_TIME(41,0),~0u);CHECK(fs_stat("/home/banana/one",1,&a)==0&&a.atime==41&&a.ans==0&&a.mns==32);
+  fs_file_utime(f,FS_TIME(41,0),~0u,0);CHECK(fs_stat("/home/banana/one",1,&a)==0&&a.atime==41&&a.ans==0&&a.mns==32);
  }else if(!strcmp(argv[1],"deleted")){
   /* open, deleted: the same file to whoever has it, its number nobody else's */
   char b[16],p[FS_PATH_LEN];

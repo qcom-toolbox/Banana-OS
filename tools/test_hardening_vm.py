@@ -5,8 +5,9 @@
   - `permit nopass USER cmd NAME [args ...]` in /etc/doas.conf: only that command, with those
     arguments, from the system's folders - and not the program that asks (tools/tests/ask_root.c
     asks the system as doas does), nor with its LD_PRELOAD;
-  - what only root may read or do is refused to another user."""
-import argparse, functools, http.server, os, re, socket, subprocess, sys, tempfile, threading, time
+  - what only root may read or do is refused to another user;
+  - no hard link to another's file, no symbolic link of another's followed in /tmp."""
+import argparse, functools, http.server, os, re, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -31,6 +32,7 @@ tmp = tempfile.mkdtemp(prefix='hard', dir=out)
 subprocess.run(['gcc', '-O1', '-static-pie', '-fpie', '-nostdlib', '-ffreestanding', '-fno-stack-protector', '-fcf-protection=none', '-Wall', '-Wextra',
                 '-o', f'{tmp}/ask_root', str(root / 'tools/tests/ask_root.c')], check=True)
 with open(f'{tmp}/d.img', 'wb') as f: f.seek(512); f.write(b'hello drive'); f.truncate(64 << 20)
+with open(f'{tmp}/p.bmp', 'wb') as f: f.write(struct.pack('<2sIHHIIiiHHIIiiII', b'BM', 70, 0, 0, 54, 40, 2, 2, 1, 24, 0, 16, 2835, 2835, 0, 0) + bytes(16))
 web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(type('Q', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *x: None}), directory=tmp))
 threading.Thread(target=web.serve_forever, daemon=True).start()
 os.chdir(tmp)
@@ -134,6 +136,20 @@ try:
     check('whole drives are not read by just anybody', not re.search(r'^512$', t, re.M) and re.search('(?i)permission denied', t), t)
     t = sh('doas head -c 1024 /dev/ide0 | tail -c 512 | head -c 11; echo; echo x | doas dd of=/dev/ide0 bs=512 conv=sync 2>&1 | head -1')
     check('... by root, and not written', 'hello drive' in t and 'ead-only' in t, t)
+    sh('echo > /tmp/shared; chmod 666 /tmp/shared; curl -s -o /tmp/p.bmp http://10.0.2.2:%d/p.bmp' % web.server_port)
+    t = bob('cd /tmp; ln /etc/doas.conf kept; ln /bin/bash kept2; echo mine > b1; ln b1 b2 && cat b2; ln -s /etc/made trap; ln -s /etc trapdir; ln -s /etc/passwd pw; head -c 4 pw; echo')
+    check('no second name for what is not yours', len(re.findall('not permitted', t)) == 2 and 'mine' in t, t)
+    check('... one\'s own link works', re.search(r'^root$', t, re.M), t)
+    t = sh('echo a > /tmp/trap; doas sh -c "echo a > /tmp/trap"; doas cp /etc/hosts /tmp/trap; doas cat /tmp/pw; doas touch /tmp/trapdir/made; cat /tmp/pw; ls /etc/made; ls -l /tmp/pw')
+    check('another\'s link in /tmp leads nobody anywhere, root neither', len(re.findall(r'(?i)permission denied', t)) == 6 and 'No such file' in t and 'root:' not in t and 'pw -> /etc/passwd' in t, t)
+    t = bob('/tmp/ask_root fd /etc/passwd; (echo x >> /etc/passwd) 2>&1')
+    check('a file opened to read gives no right over it', 'fd open mode -1 owner -1 group -1 date -1 touch -13' in t and re.search('(?i)permission denied', t), t)
+    t = bob('echo > mine; /tmp/ask_root fd mine; stat -c "%a %u %g" mine; touch -h -d @5 /bin/true; touch -h /bin/true; touch -d @5 /tmp/shared; touch /tmp/shared; stat -c %Y-%n /bin/true /tmp/shared')
+    check('... over one\'s own, yes', 'fd open mode 0 owner 0 group -1 date 0 touch 0' in t and '666 1001 1001' in t, t)
+    check('another\'s file: its dates only to now, and only if one may write it; a link\'s not', len(re.findall(r'^touch: ', t, re.M)) == 3 and not re.search(r'^5-', t, re.M), t)
+    sh('mkdir -p /tmp/own/in; cp /tmp/p.bmp /tmp/own/; cp /tmp/p.bmp /tmp/shut.bmp; chmod 600 /tmp/shut.bmp; chmod 700 /tmp/own')
+    t = bob('/tmp/ask_root img /tmp/p.bmp /tmp; /tmp/ask_root img /tmp/own/p.bmp /tmp/own/in; /tmp/ask_root img /tmp/shut.bmp /tmp/own')
+    check('a picture one may not read is not decoded, a closed folder not looked into', 'image 2 folder 0' in t and 'image -1 folder -1' in t and 'image -1 folder 0 no permission' in t, t)
     t = sh('ls -l /etc /home/banana 2>/dev/null | grep -c "^-......rw"')
     check('nothing in /etc is for everybody to write', re.search(r'^0$', t, re.M), t)
     t = sh('dmesg | grep -ic "page fault\\|panic\\|overrun"')

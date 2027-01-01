@@ -114,6 +114,7 @@ int usb_submit(usb_xfer_t* x) {
 }
 
 int usb_open_endpoint(usb_device_t* d, const usb_ep_desc_t* ep) {
+    if (!(ep->bEndpointAddress & 0x0F)) return -1;      /* (number 0 is the one requests go through) */
     return d->hc->ops->open_endpoint(d, ep);
 }
 
@@ -147,7 +148,10 @@ int usb_walk_config(usb_device_t* d, int cfg, int (*cb)(const uint8_t* desc, voi
     for (uint32_t off = 0; off + 2 <= total;) {
         uint8_t l = p[off];
         if (l < 2 || off + l > total) break;
-        int r = cb(p + off, ctx);
+        /* (one shorter than its kind is - the drivers read its fields - is passed over) */
+        uint8_t t = p[off + 1];
+        int whole = t == USB_DT_INTERFACE ? l >= sizeof(usb_iface_desc_t) : t == USB_DT_ENDPOINT ? l >= sizeof(usb_ep_desc_t) : 1;
+        int r = whole ? cb(p + off, ctx) : 0;
         if (r) return r;
         off += l;
     }
@@ -171,7 +175,8 @@ static int enumerate(usb_device_t* d) {
     /* the first 8 bytes tell us EP0's real max packet size */
     int n = get_descriptor(d, USB_DT_DEVICE, 0, 0, buf, 8);
     if (n < 8) { klog("usb: port %d: no device descriptor (%d)\n", d->port, n); return -1; }
-    uint16_t mps = (d->speed == USB_SPEED_SUPER) ? (uint16_t)(1u << buf[7]) : buf[7];
+    uint16_t mps = d->speed == USB_SPEED_SUPER ? (buf[7] == 9 ? 512 : 0) :
+                   buf[7] == 8 || buf[7] == 16 || buf[7] == 32 || buf[7] == 64 ? buf[7] : 0;    /* (there are no others) */
     if (mps && mps != d->ep0_mps && d->hc->ops->set_ep0_mps) {
         d->hc->ops->set_ep0_mps(d, mps);
         d->ep0_mps = mps;
@@ -187,6 +192,8 @@ static int enumerate(usb_device_t* d) {
         uint8_t* full = (uint8_t*)kmalloc(total);
         if (!full) break;
         if (get_descriptor(d, USB_DT_CONFIG, (uint8_t)c, 0, full, total) < total) { kfree(full); break; }
+        /* its length is the one there is memory for, whatever it says this time */
+        ((usb_config_desc_t*)full)->wTotalLength = total;
         d->configs[c] = full;
     }
     usb_get_string(d, d->desc.iManufacturer, d->manufacturer, sizeof(d->manufacturer));

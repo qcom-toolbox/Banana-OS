@@ -86,7 +86,9 @@ typedef struct {
     uint8_t*      fb[3];
     uint32_t      fbcap;
     int           asm_i, ready_i, read_i;
-    uint32_t      asm_len, ready_len;
+    uint32_t      asm_len, ready_len, read_len;
+    uint32_t      read_seq;               /* the picture in read_i */
+    int           fresh;                  /* ready_i is newer than read_i */
     int           asm_bad, fid;
     volatile uint32_t seq;
     uint32_t      dropped, packets, errors;
@@ -276,6 +278,7 @@ static void finish(cam_t* c) {
         c->asm_i = c->ready_i;
         c->ready_i = t;
         c->ready_len = c->asm_len;
+        c->fresh = 1;
         c->seq++;
     } else if (c->asm_len) c->dropped++;
     c->asm_len = 0;
@@ -419,7 +422,8 @@ static int start(cam_t* c) {
     c->cur = fi;
     c->td_len = a->bw;
     c->asm_i = 0; c->ready_i = 1; c->read_i = 2;
-    c->asm_len = c->ready_len = 0;
+    c->asm_len = c->ready_len = c->read_len = 0;
+    c->fresh = 0;
     c->asm_bad = 0;
     c->fid = -1;
     c->head = 0;
@@ -471,13 +475,18 @@ int camera_frame(void* out, uint32_t cap, camera_frame_t* info, uint32_t* seq) {
     const vframe_t* f = &c->s.f[c->cur];
     uint32_t got_seq, len;
     uintptr_t fl = irq_off();
-    got_seq = c->seq;
-    if (!got_seq || (seq && *seq == got_seq)) { irq_on(fl); return 0; }
-    int t = c->read_i;                                      /* the ready picture is ours now */
-    c->read_i = c->ready_i;
-    c->ready_i = t;
-    len = c->ready_len;
+    if (c->fresh) {                                         /* the ready picture is the readers' now */
+        int t = c->read_i;
+        c->read_i = c->ready_i;
+        c->ready_i = t;
+        c->read_len = c->ready_len;
+        c->read_seq = c->seq;
+        c->fresh = 0;
+    }
+    got_seq = c->read_seq;
+    len = c->read_len;
     irq_on(fl);
+    if (!len || (seq && *seq == got_seq)) return 0;         /* (none since the camera started) */
     if (seq) *seq = got_seq;
     const uint8_t* p = c->fb[c->read_i];
     camera_frame_t fi = { f->w, f->h, CAMERA_XRGB, got_seq, 0 };

@@ -194,9 +194,24 @@ static void fill(ua_t* u, int k) {
     usb_submit(&u->x[k]);
 }
 
+/* packets still queued from before finish first (they are never queued twice): 1, or 0
+ * when the controller does not give them back */
+static int drained(usb_device_t* d, usb_xfer_t* x, int n) {
+    for (int t = 0;; t++) {
+        int still = 0;
+        for (int k = 0; k < n; k++) still |= x[k].status == USB_XFER_PENDING;
+        if (!still) return 1;
+        if (t == 100) return 0;
+        if (d->hc->ops->events) d->hc->ops->events(d->hc);
+        usb_delay_ms(1);
+    }
+}
+
 static int card_start(void) {
     ua_t* u = g_ua;
-    if (!u) return -1;
+    if (!u || !u->dev->present) return -1;
+    u->on = 0;
+    if (!drained(u->dev, u->x, NPKT)) return -1;
     u->played = u->sent = 0;
     u->head = 0;
     for (int k = 0; k < NPKT; k++) fill(u, k);
@@ -326,20 +341,12 @@ static int in_start(void) {
         if (usb_open_endpoint(u->dev, &u->ep) != 0) { klog("uaudio: the microphone's endpoint could not be opened\n"); return -1; }
         u->opened = 1;
     }
-    /* packets still queued from the last recording finish first (they
-     * are never queued twice) */
-    for (int t = 0; t < 100; t++) {
-        int busy = 0;
-        for (int k = 0; k < NIN; k++) busy |= u->x[k].status == USB_XFER_PENDING;
-        if (!busy) break;
-        if (u->dev->hc->ops->events) u->dev->hc->ops->events(u->dev->hc);
-        usb_delay_ms(1);
-    }
+    u->on = 0;
+    if (!drained(u->dev, u->x, NIN)) return -1;
     u->head = 0;
     u->phase = 0;
     u->prev_l = u->prev_r = 0;
     for (int k = 0; k < NIN; k++) {
-        if (u->x[k].status == USB_XFER_PENDING) return -1;   /* (the controller never gave it back) */
         u->x[k].len = u->len;
         u->x[k].actual = 0;
         usb_submit(&u->x[k]);
@@ -358,6 +365,7 @@ static int attach_in(usb_device_t* d, const scan_t* s) {
     if (g_uin) return -1;
     uint32_t mps = (uint32_t)(s->in_ep.wMaxPacketSize & 0x7FF) * (1u + ((s->in_ep.wMaxPacketSize >> 11) & 3));
     if (!mps || mps > SLOT_IN) { klog("uaudio: microphone packets of %u bytes: unusable\n", mps); return -1; }
+    if (s->in_rate < 1000 || s->in_rate > 192000) { klog("uaudio: a microphone at %u Hz: unusable\n", s->in_rate); return -1; }
     uain_t* u = (uain_t*)kzalloc(sizeof(uain_t));
     if (!u) return -1;
     u->bufs = (uint8_t*)usb_dma_alloc(NIN * SLOT_IN);
@@ -370,7 +378,6 @@ static int attach_in(usb_device_t* d, const scan_t* s) {
     u->ep = s->in_ep;
     u->rate = s->in_rate;
     u->freq_ctl = (uint8_t)s->in_freq_ctl;
-    if (u->rate < 1000 || u->rate > 192000) { kfree(u->bufs); kfree(u); return -1; }
     for (int k = 0; k < NIN; k++) {
         u->x[k].dev = d;
         u->x[k].ep = s->in_ep.bEndpointAddress;

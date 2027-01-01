@@ -28,6 +28,10 @@ typedef struct {
     uint32_t block_size;
     blockdev_t* bd;
     char     info[64];
+    /* here, not on the stack: one that timed out is still the controller's, which writes
+     * its end into it whenever the drive answers, or is unplugged */
+    usb_xfer_t in, out;
+    uint32_t patience;         /* ms for an answer: a disk that wakes up takes its time */
 } msc_t;
 
 typedef struct {
@@ -52,23 +56,33 @@ static int ep_cb(const uint8_t* d, void* ctx) {
     return 0;
 }
 
-static int bulk(usb_device_t* d, uint8_t ep, uint8_t* buf, uint32_t len) {
-    usb_xfer_t x;
-    memset(&x, 0, sizeof(x));
-    x.dev = d;
-    x.ep = ep;
-    x.buf = buf;
-    x.len = len;
-    if (usb_submit(&x) != 0) return -1;
+/* a transfer that timed out is still under way: nothing else until it ends */
+static int busy(msc_t* m) {
+    if (m->in.status != USB_XFER_PENDING && m->out.status != USB_XFER_PENDING) return 0;
+    if (m->dev->present) m->dev->hc->ops->poll(m->dev->hc);
+    return m->in.status == USB_XFER_PENDING || m->out.status == USB_XFER_PENDING;
+}
+
+static int bulk(msc_t* m, uint8_t ep, uint8_t* buf, uint32_t len) {
+    usb_device_t* d = m->dev;
+    usb_xfer_t* x = (ep & 0x80) ? &m->in : &m->out;
+    if (x->status == USB_XFER_PENDING) return -1;
+    memset(x, 0, sizeof(*x));
+    x->dev = d;
+    x->ep = ep;
+    x->buf = buf;
+    x->len = len;
+    if (usb_submit(x) != 0) { x->status = USB_XFER_ERROR; return -1; }
     uint32_t start = timer_ms();
-    while (x.status == USB_XFER_PENDING) {
-        if (timer_ms() - start > 5000 || !d->present) return -1;
+    while (x->status == USB_XFER_PENDING) {
+        if (!d->present) return -1;
+        if (timer_ms() - start > m->patience) { klog("usb-storage: no answer after %u s\n", m->patience / 1000); return -1; }
         /* the controller itself, not usb_poll(): this also runs from
          * inside usb_poll() (a stick plugged in), where that is a no-op */
         d->hc->ops->poll(d->hc);
         usb_wait();
     }
-    return x.status == USB_XFER_OK ? (int)x.actual : -1;
+    return x->status == USB_XFER_OK ? (int)x->actual : -1;
 }
 
 static void clear_halt(usb_device_t* d, uint8_t ep) {
@@ -88,6 +102,7 @@ static void reset_recovery(msc_t* m) {
 static int scsi(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint8_t* data, uint32_t data_len, int dir_in) {
     usb_device_t* d = m->dev;
     uint8_t* b = m->buf;
+    if (!d->present || busy(m)) return -1;
     memset(b, 0, 31);
     uint32_t v;
     v = BOT_CBW_SIG; memcpy(b, &v, 4);
@@ -96,24 +111,26 @@ static int scsi(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint8_t* data, ui
     b[12] = dir_in ? 0x80 : 0x00;
     b[14] = cdb_len;
     memcpy(b + 15, cdb, cdb_len);
-    if (bulk(d, m->ep_out, b, 31) != 31) { reset_recovery(m); return -1; }
+    if (bulk(m, m->ep_out, b, 31) != 31) { reset_recovery(m); return -1; }
     int got = 0;
     if (data_len) {
-        got = bulk(d, dir_in ? m->ep_in : m->ep_out, data, data_len);
+        got = bulk(m, dir_in ? m->ep_in : m->ep_out, data, data_len);
         if (got < 0) {
             /* a stalled data phase: clear it, then the CSW still follows */
             clear_halt(d, dir_in ? m->ep_in : m->ep_out);
             got = 0;
         }
     }
-    int n = bulk(d, m->ep_in, b + 512, 13);
-    if (n < 0) {                         /* stalled CSW: clear and retry once */
+    int n = bulk(m, m->ep_in, b + 512, 13);
+    if (n < 0 && !busy(m)) {                         /* stalled CSW: clear and retry once */
         clear_halt(d, m->ep_in);
-        n = bulk(d, m->ep_in, b + 512, 13);
+        n = bulk(m, m->ep_in, b + 512, 13);
     }
     if (n != 13) { reset_recovery(m); return -1; }
     memcpy(&v, b + 512, 4);
-    if (v != BOT_CSW_SIG) { reset_recovery(m); return -1; }
+    uint32_t whose;
+    memcpy(&whose, b + 516, 4);          /* (the answer to this command, not to one given up) */
+    if (v != BOT_CSW_SIG || whose != m->tag) { reset_recovery(m); return -1; }
     if (b[512 + 12] == 1) return -2;
     if (b[512 + 12] != 0) { reset_recovery(m); return -1; }
     return got;
@@ -179,7 +196,7 @@ static int msc_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* b
     const uint8_t* in = (const uint8_t*)buf;
     uint32_t per = MSC_CHUNK / m->block_size;
     while (count) {
-        if (!bd->present) return -1;
+        if (!bd->present || busy(m)) return -1;      /* (what a late read still brings goes to m->data too) */
         uint32_t n = count < per ? count : per;
         memcpy(m->data, in, n * m->block_size);
         if (rw10(m, 1, lba, n) != 0) { klog("usb-storage: write error at sector %u\n", lba); return -1; }
@@ -213,6 +230,7 @@ static int msc_attach(usb_device_t* d) {
     m->data = (uint8_t*)usb_dma_alloc(MSC_CHUNK);
     if (!m->buf || !m->data) return -1;
     m->tag = 0xBA7A0000u;
+    m->patience = 5000;                  /* (the other devices wait for this one meanwhile) */
     d->drvdata = m;
 
     static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
@@ -224,7 +242,7 @@ static int msc_attach(usb_device_t* d) {
          * wait its timeout too (minutes) - the drive is left alone */
         klog("usb-storage: the drive does not answer - not used\n");
         d->drvdata = NULL;
-        kfree(m);
+        if (!busy(m)) kfree(m);
         return -1;
     }
     if (r >= 36) {
@@ -247,7 +265,7 @@ static int msc_attach(usb_device_t* d) {
             request_sense(m);
         }
     }
-    uint32_t mib = (uint32_t)(((uint64_t)(last + 1) * bs) >> 20);
+    uint32_t mib = (uint32_t)((((uint64_t)last + 1) * bs) >> 20);
     ksnprintf(m->info, sizeof(m->info), "%s %s, %u MiB", vendor, product, mib);
     klog("usb-storage: %s\n", m->info);
     if (bs != 512) {
@@ -258,7 +276,8 @@ static int msc_attach(usb_device_t* d) {
     m->block_size = bs;
     char model[40];
     ksnprintf(model, sizeof(model), "%s %s", vendor, product);
-    m->bd = blockdev_register(model, last + 1, bs, msc_read, msc_write, m);
+    m->patience = 30000;
+    m->bd = blockdev_register(model, last == 0xFFFFFFFFu ? last : last + 1, bs, msc_read, msc_write, m);    /* (2 TiB and more: that far) */
     return 0;
 }
 

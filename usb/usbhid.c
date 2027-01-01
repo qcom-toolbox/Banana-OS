@@ -253,6 +253,9 @@ static int field_val(hid_iface_t* h, int i, const uint8_t* r, int len, uint8_t r
     return (int)hid_value(r, len, &h->fields[i]);
 }
 
+static int place(int64_t p) { return p < 0 ? 0 : p > 65535 ? 65535 : (int)p; }
+static int step(int v) { return v < -32767 ? -32767 : v > 32767 ? 32767 : v; }
+
 /* a report of a pointer read through its descriptor */
 static void pointer_report(hid_iface_t* h, const uint8_t* buf, int len) {
     uint8_t rid = 0;
@@ -277,13 +280,13 @@ static void pointer_report(hid_iface_t* h, const uint8_t* buf, int len) {
     if (h->absolute) {
         const hid_field_t* fx = &h->fields[h->fx];
         const hid_field_t* fy = &h->fields[h->fy];
-        int32_t wx = fx->lmax > fx->lmin ? fx->lmax - fx->lmin : 1, wy = fy->lmax > fy->lmin ? fy->lmax - fy->lmin : 1;
-        h->last_x = (int)((int64_t)(x - fx->lmin) * 65535 / wx);
-        h->last_y = (int)((int64_t)(y - fy->lmin) * 65535 / wy);
+        int64_t wx = fx->lmax > fx->lmin ? (int64_t)fx->lmax - fx->lmin : 1, wy = fy->lmax > fy->lmin ? (int64_t)fy->lmax - fy->lmin : 1;
+        h->last_x = place(((int64_t)x - fx->lmin) * 65535 / wx);
+        h->last_y = place(((int64_t)y - fy->lmin) * 65535 / wy);
         mouse_inject_abs_src(mouse_src(&h->src), h->last_x, h->last_y, b);
-    } else mouse_inject_src(mouse_src(&h->src), x, -y, b);
+    } else mouse_inject_src(mouse_src(&h->src), step(x), -step(y), b);
     int wheel = field_val(h, h->fwheel, buf, len, rid);
-    if (wheel) mouse_inject_wheel(-wheel);
+    if (wheel) mouse_inject_wheel(-step(wheel));
 }
 
 static int pad_axis(hid_iface_t* h, int k, const uint8_t* r, int len) {
@@ -298,7 +301,7 @@ static int pad_trigger(hid_iface_t* h, int k, const uint8_t* r, int len) {
     int32_t v = hid_value(r, len, f);
     if (f->lmax <= f->lmin || v <= f->lmin) return 0;
     if (v >= f->lmax) return 32767;
-    return (int)((int64_t)(v - f->lmin) * 32767 / (f->lmax - f->lmin));
+    return (int)(((int64_t)v - f->lmin) * 32767 / ((int64_t)f->lmax - f->lmin));
 }
 
 /* a report of a joystick / gamepad */
@@ -341,7 +344,7 @@ static void pad_report(hid_iface_t* h, const uint8_t* buf, int len) {
     if (h->fp[PF_HAT] >= 0) {
         const hid_field_t* f = &h->fields[h->fp[PF_HAT]];
         int32_t v = hid_value(buf, len, f);
-        int32_t span = f->lmax - f->lmin;
+        int64_t span = (int64_t)f->lmax - f->lmin;
         if (v >= f->lmin && v <= f->lmax && (span == 7 || span == 3))
             s.buttons |= HAT[(v - f->lmin) * (span == 3 ? 2 : 1)];
     }

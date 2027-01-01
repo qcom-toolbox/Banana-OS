@@ -26,8 +26,9 @@ static int32_t sext(uint32_t v, int bytes) {
 
 /* physical extent of a length in 1/10 mm, from the physical range, unit and exponent */
 static int32_t length_mm10(const glob_t* g) {
-    int32_t span = g->pmax - g->pmin;
-    if (span <= 0 || span > 1000000) return 0;
+    int64_t wide = (int64_t)g->pmax - g->pmin;
+    if (wide <= 0 || wide > 1000000) return 0;
+    int32_t span = (int32_t)wide;
     int32_t v;                                   /* in 1/10 mm, before the exponent */
     uint32_t sys = g->unit & 0xF, len = (g->unit >> 4) & 0xF;
     if (len != 1) return 0;

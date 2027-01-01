@@ -302,9 +302,12 @@ static void rtl_decap(usbnet_t* u, const uint8_t* buf, uint32_t len) {
             u->nd.rx_errors++;
             break;
         }
-        u->nd.rx_packets++;
-        u->nd.rx_bytes += pktlen - 4;
-        net_rx(&u->nd, buf + off + RX_HDR, pktlen - 4);
+        if (pktlen - 4 > ETH_FRAME_MAX) u->nd.rx_errors++;      /* (the stack takes none that long) */
+        else {
+            u->nd.rx_packets++;
+            u->nd.rx_bytes += pktlen - 4;
+            net_rx(&u->nd, buf + off + RX_HDR, pktlen - 4);
+        }
         off += RX_HDR + ((pktlen + RX_ALIGN - 1) & ~(uint32_t)(RX_ALIGN - 1));
     }
 }

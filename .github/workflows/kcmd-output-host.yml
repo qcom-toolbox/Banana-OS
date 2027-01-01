@@ -17,7 +17,7 @@ jobs:
       - run: |
           sudo python3 tools/ci_apt_mirrors.py
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-multilib g++ nasm python3-pil
+          sudo apt-get install -y gcc-multilib g++ nasm python3-pil dosfstools exfatprogs mtools
       - name: Run regressions
         run: |
           python3 tools/test_kcmd_output.py --sanitize
@@ -62,6 +62,7 @@ jobs:
           python3 tools/test_desktop_layout.py --32 --sanitize
           python3 tools/test_fs_mutation.py --sanitize
           python3 tools/test_fs_mutation.py --32 --sanitize
+          python3 tools/test_volume_fuzz.py --rounds 600
           python3 tools/test_fileops.py --sanitize
           python3 tools/test_fileops.py --32 --sanitize
           python3 tools/test_kcmd_output.py --32

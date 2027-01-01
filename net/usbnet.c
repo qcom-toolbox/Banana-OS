@@ -7,6 +7,7 @@
 static int usbnet_poll(netdev_t* nd) {
     usbnet_t* u = (usbnet_t*)nd;
     usb_poll();                        /* reap controller completions */
+    if (!nd->present) return 0;        /* (it was pulled out just now) */
     int n = 0;
     for (int i = 0; i < USBNET_RX_N; i++) {
         usb_xfer_t* x = &u->rx[i];

@@ -125,6 +125,11 @@ void ip_rx(const uint8_t* p, uint32_t len) {
                  dst == nif->ip || (dst >> 24) == 127 ||
                  (nif->netmask && dst == ((nif->ip & nif->netmask) | ~nif->netmask));
     if (!for_us) return;
+    /* (nobody sends from everybody's or a group's address, and only a datagram may be for everybody: a ping or a
+     * connection would have each computer of the network answer whoever is named as the sender) */
+    ip4_t hosts = nif->configured ? ~nif->netmask : 0, all = nif->ip | hosts;
+    int to_all = dst == IP4_BROADCAST || (hosts > 1 && dst == all);
+    if ((src >> 28) >= 0xE || (hosts > 1 && src == all) || ((to_all || !src) && p[9] != IP_PROTO_UDP)) { g_ip_rx_dropped++; return; }
 
     const uint8_t* payload = p + ihl;
     uint32_t plen = total - ihl;

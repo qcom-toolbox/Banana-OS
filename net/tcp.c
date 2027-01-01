@@ -110,6 +110,7 @@ struct tcp_conn {
     int      ack_pending;
     uint32_t unacked_segs;
     uint32_t last_adv_wnd;
+    uint32_t challenged_ms;              /* (RFC 5961: when a doubtful RST was last answered) */
 
     int      user_closed;
     int      fw2_timed;                  /* tw_deadline: when FIN_WAIT2 is given up */
@@ -759,7 +760,7 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
     if (!(flags & F_SYN)) wnd <<= c->snd_ws;     /* (a SYN's window is never scaled) */
 
     if (c->state == TCP_SYN_RCVD) {
-        if (flags & F_RST) { c->state = TCP_CLOSED; c->timer_on = 0; return; }
+        if (flags & F_RST) { if (seq == c->rcv_nxt) { c->state = TCP_CLOSED; c->timer_on = 0; } return; }
         if (flags & F_SYN) {                     /* our SYN-ACK got lost */
             send_seg(c, c->iss, F_SYN | F_ACK, NULL, 0);
             return;
@@ -820,11 +821,16 @@ static void tcp_input(ip4_t src, ip4_t dst, const ip6_t* src6, const ip6_t* dst6
     }
 
     if (flags & F_RST) {
-        /* only honour resets that land inside our receive window */
-        if (SEQ_GEQ(seq, c->rcv_nxt) && SEQ_LT(seq, c->rcv_nxt + adv_window(c) + 1)) {
+        /* only the one that comes next (RFC 5961): a stranger who guesses the ports
+         * would hit our window, half a megabyte wide, soon enough. Elsewhere in the
+         * window: where we are is said again, and who did end it answers that */
+        if (seq == c->rcv_nxt) {
             c->err = NET_ERR_RESET;
             c->state = TCP_CLOSED;
             c->timer_on = 0;
+        } else if (SEQ_GT(seq, c->rcv_nxt) && SEQ_LT(seq, c->rcv_nxt + adv_window(c) + 1) && timer_ms() - c->challenged_ms >= 200) {
+            c->challenged_ms = timer_ms();
+            send_seg(c, c->snd_nxt, F_ACK, NULL, 0);
         }
         return;
     }

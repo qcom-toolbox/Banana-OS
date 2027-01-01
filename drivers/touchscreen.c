@@ -158,7 +158,7 @@ void tsc_tick(touchscreen_t* t) {
 
 static int across(const hid_field_t* f, int v) {
     if (f->lmax <= f->lmin) return 0;
-    int64_t p = (int64_t)(v - f->lmin) * 65535 / (f->lmax - f->lmin);
+    int64_t p = ((int64_t)v - f->lmin) * 65535 / ((int64_t)f->lmax - f->lmin);
     return p < 0 ? 0 : p > 65535 ? 65535 : (int)p;
 }
 

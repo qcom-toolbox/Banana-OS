@@ -9,6 +9,10 @@ on:
       - 'tools/tests/iwx_*.c'
       - 'tools/test_loopback.py'
       - 'tools/tests/loopback.c'
+      - 'tools/test_net_fuzz.py'
+      - 'tools/test_usb_fuzz.py'
+      - 'tools/tests/usb_fuzz.c'
+      - 'usb/**'
       - 'third_party/igc/**'
       - 'third_party/rge/**'
       - 'third_party/rtwn/**'
@@ -45,7 +49,6 @@ on:
       - 'gui/gui.c'
       - 'tools/test_nettray.py'
       - 'tools/tests/nettray.c'
-      - 'usb/usbcore.c'
       - 'tools/tests/net_*.c'
       - 'tools/tests/usb_ethernet.c'
       - 'tools/test_network_drivers.py'
@@ -71,6 +74,10 @@ jobs:
         run: python3 tools/test_network_drivers.py --32
       - name: Offline TCP and UDP loopback, timeouts and physical spoof rejection
         run: python3 tools/test_loopback.py --sanitize && python3 tools/test_loopback.py --32
+      - name: The whole stack against frames that lie, under sanitizers
+        run: python3 tools/test_net_fuzz.py --runs 4 --frames 300000
+      - name: The USB drivers against devices that lie, under sanitizers
+        run: python3 tools/test_usb_fuzz.py --runs 4 --rounds 3000
       - name: DHCP lifecycle regression
         run: python3 tools/test_dhcp_state.py --sanitize && python3 tools/test_dhcp_state.py --32
       - name: DNS cache and TCP fallback regression

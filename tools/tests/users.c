@@ -4,7 +4,7 @@
  * disk: /etc/passwd only, the old "banana=pbkdf2..." /etc/shadow), adding,
  * removing and promoting users, the last administrator kept, Unix's file
  * rights under users' credentials (owner / group / others, the folders on
- * the way, /tmp's sticky bit, chmod / chown), doas.conf (last match wins,
+ * the way, /tmp's sticky bit, links in it and to others' files, chmod / chown), doas.conf (last match wins,
  * nopass, persist, as, cmd), the remembered password and its setting, the
  * commands that change the system. */
 #include <stdio.h>
@@ -184,6 +184,47 @@ static void rights(void) {
     fs_delete("/tmp/alice1", 0);
     CHECK(fs_find_file("/tmp/alice1") < 0);
     CHECK(fs_move("/tmp/banana1", "/tmp/stolen") < 0);
+    /* through an open file: no more than through its path */
+    int pw = fs_find_file("/etc/passwd"), own = fs_create("/tmp/alice2");
+    uint32_t m0 = F(pw).mode;
+    CHECK(fs_file_setattr(pw, 0666, ~0u, ~0u) != 0 && fs_file_setattr(pw, ~0u, 1001, ~0u) != 0 && fs_file_setattr(pw, ~0u, ~0u, 1001) != 0 && F(pw).mode == m0 && F(pw).uid == 0 && F(pw).gid == 0);
+    CHECK(fs_file_setattr(own, 0666, ~0u, ~0u) == 0 && fs_file_setattr(own, ~0u, 1001, 1001) == 0 && fs_file_setattr(own, ~0u, 0, ~0u) != 0 && fs_file_setattr(own, ~0u, ~0u, 10) != 0);
+    /* dates: its owner's; to now, who may write it */
+    CHECK(fs_file_utime(pw, 5, 5, 0) == -2 && fs_file_utime(pw, 5, 5, 1) == -1 && fs_utime("/etc/passwd", 1, 5, 5, 0) == -2 && fs_utime("/etc/passwd", 1, 5, 5, 1) == -1 && F(pw).mtime != 5);
+    CHECK(fs_file_utime(own, 5, 5, 0) == 0 && fs_utime("/tmp/alice2", 1, 6, 6, 0) == 0 && F(own).mtime == 6);
+    fs_cred_swap(&banana);
+    CHECK(fs_utime("/tmp/alice2", 1, 7, 7, 0) == -2 && fs_file_utime(own, 7, 7, 0) == -2 && F(own).mtime == 6 && fs_utime("/tmp/alice2", 1, 8, 8, 1) == 0 && F(own).mtime == 8);
+    fs_cred_swap(&root);
+    CHECK(fs_symlink("/etc/passwd", "/usr/pwlink") >= 0);
+    fs_cred_swap(&alice);
+    CHECK(fs_utime("/usr/pwlink", 0, 9, 9, 1) == -2 && fs_utime("/usr/pwlink", 0, 9, 9, 0) == -2);
+    /* another name only for a file one may read and write */
+    CHECK(fs_link("/etc/doas.conf", "/tmp/a1") == -1 && fs_link("/etc/shadow", "/tmp/a1") == -1 && fs_link("/tmp/banana1", "/tmp/a1") == -1);
+    fs_cred_swap(&banana);
+    CHECK(fs_link("/home/banana/mine", "/home/banana/mine2") >= 0 && fs_link("/tmp/banana1", "/tmp/b2") >= 0 && fs_chmod("/tmp/banana1", 0666) == 0);
+    fs_cred_swap(&alice);
+    CHECK(fs_link("/tmp/banana1", "/tmp/a1") >= 0);
+    F(t1).mode |= 04000u;
+    CHECK(fs_link("/tmp/banana1", "/tmp/a2") == -1);                            /* (it runs as its owner) */
+    F(t1).mode &= ~04000u;
+    /* another's links in /tmp are not followed, by nobody; in a home they are */
+    fs_stat_t st;
+    CHECK(fs_symlink("/etc/newfile", "/tmp/trap") >= 0 && fs_symlink("/etc", "/tmp/trapdir") >= 0 && fs_symlink("/etc/passwd", "/tmp/pw") >= 0);
+    CHECK(fs_symlink("/etc/passwd", "/home/alice/pw") >= 0 && fs_find_file("/tmp/pw") >= 0 && fs_find_dir("/tmp/trapdir") >= 0);
+    for (int who = 0; who < 2; who++) {
+        fs_cred_swap(who ? &root : &banana);
+        CHECK(fs_find_file("/tmp/pw") < 0 && fs_find_dir("/tmp/trapdir") < 0 && fs_find_file("/tmp/trapdir/passwd") < 0);
+        CHECK(fs_create("/tmp/trap") < 0 && fs_perm_error() && fs_create("/tmp/trapdir/newfile") < 0);
+        CHECK(fs_through_file("/tmp/pw") == -13 && fs_through_file("/tmp/trapdir/passwd") == -13 && fs_through_file("/tmp/none") == 0);
+        CHECK(fs_stat("/tmp/pw", 0, &st) == 0 && st.is_link && fs_stat("/tmp/pw", 1, &st) != 0);
+    }
+    fs_cred_swap(&root);
+    CHECK(fs_find_file("/etc/newfile") < 0 && fs_find_file("/home/alice/pw") >= 0);
+    CHECK(fs_symlink("/etc/passwd", "/tmp/rootpw") >= 0);                       /* (the folder's owner's) */
+    fs_cred_swap(&banana);
+    CHECK(fs_find_file("/tmp/rootpw") >= 0);
+    fs_cred_swap(NULL);
+    CHECK(fs_find_file("/tmp/pw") >= 0);                                        /* (the kernel's own work) */
     /* root: everything (but running what nobody may run) */
     fs_cred_swap(&root);
     CHECK(fs_access_entry(0, fs_find_file("/etc/shadow"), 6) && fs_access_entry(1, fs_find_dir("/home/alice"), 7));

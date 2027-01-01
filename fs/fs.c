@@ -694,6 +694,29 @@ static int may_unlink(int d, uint32_t uid) {
     return 1;
 }
 
+/* may the caller follow link i? Not one that somebody else left in a sticky
+ * folder everybody writes to (/tmp), root neither: a name there that root's
+ * command writes to must not lead it to /etc. The folder's owner's are
+ * followed. (Linux: fs.protected_symlinks) */
+static int may_follow(int i) {
+    const fs_cred_t* c = cred();
+    int d = F(i).parent_dir;
+    if (!c || d < 0 || (dmode(d) & 01002u) != 01002u || F(i).uid == c->uid || F(i).uid == D(d).uid) return 1;
+    g_perm_err = 1;
+    return 0;
+}
+
+/* may the caller give file i another name? Its owner and root; others a plain
+ * file they may read and write, that does not run as its owner: a name of
+ * their own keeps a file when the owner deletes or replaces it.
+ * (Linux: fs.protected_hardlinks) */
+static int may_link(int i) {
+    const fs_cred_t* c = cred();
+    uint32_t m = fmode(i);
+    if (!c || c->uid == 0 || c->uid == F(i).uid) return 1;
+    return ((m & FS_S_IFMT) == FS_S_IFREG || !(m & FS_S_IFMT)) && !(m & 04000u) && (m & 02010u) != 02010u && allowed(c, m, F(i).uid, F(i).gid, 6);
+}
+
 int fs_access_entry(int is_dir, int idx, uint32_t want) {
     const fs_cred_t* c = cred();
     if (!c) return 1;
@@ -1339,6 +1362,7 @@ static int apply_component(int* cur, const char* name, int depth) {
         if (l < 0 || !is_link(l) || depth >= FS_MAX_LINKS) return 0;
         char* t = link_target(l);
         if (!t) return 0;
+        if (!may_follow(l)) { kfree(t); return 0; }
         nxt = resolve_dir_at(t[0] == '/' ? 0 : *cur, t, depth + 1);
         kfree(t);
         if (nxt < 0) return 0;
@@ -1402,13 +1426,15 @@ static int resolve_parent_leaf(const char* path, char* leaf, int leaf_len) {
 /* the file *leaf (FS_NAME_LEN bytes) in folder *parent names, its links
  * followed: the file's index, -1 if nothing is there - *parent and leaf then
  * say where it would be (open() makes a dangling link's target) -, -2 if that
- * is nowhere, -3 for links that go round in circles */
+ * is nowhere, -3 for links that go round in circles, -4 for one the caller
+ * may not follow */
 static int follow_to(int* parent, char* leaf) {
     int i = find_file_in(*parent, leaf);
     for (int depth = 0; i >= 0 && is_link(i); depth++) {
         if (depth >= FS_MAX_LINKS) return -3;
         char* t = link_target(i);
         if (!t) return -2;
+        if (!may_follow(i)) { kfree(t); return -4; }
         int p = resolve_parent_leaf_at(t[0] == '/' ? 0 : *parent, t, leaf, FS_NAME_LEN, depth + 1);
         kfree(t);
         if (p < 0 || !leaf[0]) return -2;
@@ -3032,6 +3058,30 @@ int fs_stat(const char* path, int follow, fs_stat_t* st) {
     return 0;
 }
 
+/* may the caller change the mode (*perms, ~0u: kept), owner and group (~0u:
+ * kept) of entry idx, by a path or a file it opened - to read is enough to
+ * have it open, so the opening gives no right to this. Its owner may, root
+ * any; but not give it away, nor to a group it is not in */
+static int may_setattr(int is_dir, int idx, uint32_t* perms, uint32_t uid, uint32_t gid) {
+    const fs_cred_t* c = cred();
+    if (!c || c->uid == 0) return 1;
+    uint32_t owner = is_dir ? D(idx).uid : F(idx).uid, group = is_dir ? D(idx).gid : F(idx).gid;
+    if (owner != c->uid || (uid != ~0u && uid != owner) || (gid != ~0u && gid != group && !in_groups(c, gid))) { g_perm_err = 1; return 0; }
+    if (*perms != ~0u && !in_groups(c, group)) *perms &= ~02000u;              /* (set-group-id: only for one's groups) */
+    return 1;
+}
+
+/* and its dates: its owner; to the time it is now also who may write it. A
+ * link's own: its owner (everybody may "write" a link: lrwxrwxrwx) */
+static int may_settime(int is_dir, int idx, int to_now) {
+    const fs_cred_t* c = cred();
+    uint32_t uid = is_dir ? D(idx).uid : F(idx).uid, mnt = is_dir ? D(idx).mnt : F(idx).mnt;
+    if (!c || c->uid == 0 || uid == c->uid || (mnt && mnt != NOWHERE)) return 1;      /* (a FAT / exFAT stick: no owners - the user's) */
+    if ((is_dir || !is_link(idx)) && to_now && allowed(c, is_dir ? dmode(idx) : fmode(idx), uid, is_dir ? D(idx).gid : F(idx).gid, 2)) return 1;
+    g_perm_err = 1;
+    return 0;
+}
+
 int fs_chmod(const char* path, uint32_t perms) {
     g_io_err = g_perm_err = 0;
     int idx, k = lookup(path, 1, &idx);
@@ -3039,11 +3089,7 @@ int fs_chmod(const char* path, uint32_t perms) {
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }   /* FAT / exFAT keep no modes */
-    const fs_cred_t* c = cred();
-    if (c && c->uid != 0) {
-        if ((k ? D(idx).uid : F(idx).uid) != c->uid) { g_perm_err = 1; return -1; }   /* (EPERM: not its owner) */
-        if (!in_groups(c, k ? D(idx).gid : F(idx).gid)) perms &= ~02000u;          /* (set-group-id: only for one's groups) */
-    }
+    if (!may_setattr(k, idx, &perms, ~0u, ~0u)) return -1;
     touched();
     if (k) D(idx).mode = FS_S_IFDIR | (perms & 07777u);
     else F(idx).mode = (fmode(idx) & FS_S_IFMT) | (perms & 07777u);
@@ -3058,11 +3104,8 @@ int fs_chown(const char* path, int uid, int gid) {
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
     if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
     if (k ? D(idx).mnt : F(idx).mnt) { g_io_err = 1; return -1; }
-    const fs_cred_t* c = cred();
-    if (c && c->uid != 0) {
-        uint32_t owner = k ? D(idx).uid : F(idx).uid;
-        if ((uid >= 0 && (uint32_t)uid != owner) || owner != c->uid || (gid >= 0 && !in_groups(c, (uint32_t)gid))) { g_perm_err = 1; return -1; }
-    }
+    uint32_t keep = ~0u;
+    if (!may_setattr(k, idx, &keep, uid >= 0 ? (uint32_t)uid : ~0u, gid >= 0 ? (uint32_t)gid : ~0u)) return -1;
     touched();
     if (k) {
         if (uid >= 0) D(idx).uid = (uint32_t)uid;
@@ -3112,15 +3155,15 @@ int fs_symlink(const char* target, const char* linkpath) {
 }
 
 /* the times of its last access and change (touch; ~0u: kept); follow:
- * through a link; 0 or -1 */
-int fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime) {
+ * through a link; to_now: they are the time it is; 0, -1, or -2: not the
+ * caller's to set (EPERM) */
+int fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime, int to_now) {
     g_io_err = g_perm_err = 0;
     int idx, k = lookup(path, follow, &idx);
     if (k < 0) return -1;
     if (!fs_access_entry(k, idx, 0)) return -1;          /* (in a folder the caller may not look into) */
-    const fs_cred_t* c = cred();
-    if (c && c->uid != 0 && (k ? D(idx).uid : F(idx).uid) != c->uid && !fs_access_entry(k, idx, 2)) return -1;   /* (not its owner: who may write it) */
     if (read_only(k ? D(idx).mnt : F(idx).mnt)) return -1;
+    if (!may_settime(k, idx, to_now)) return to_now && (k || !is_link(idx)) ? -1 : -2;
     touched();
     if (k) {
         if (FS_TIME_S(atime) != ~0u) PUT(D(idx).atime, D(idx).ans, atime);
@@ -3133,19 +3176,22 @@ int fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime) {
     return 0;
 }
 
-/* the same, for an open file (by its index) */
-void fs_file_utime(int idx, uint64_t atime, uint64_t mtime) {
-    if (idx < 0 || idx >= g_fslots || !F(idx).used) return;
+/* the same, for an open file (by its index): 0, -1 or -2 */
+int fs_file_utime(int idx, uint64_t atime, uint64_t mtime, int to_now) {
+    if (idx < 0 || idx >= g_fslots || !F(idx).used) return -1;
+    if (!may_settime(0, idx, to_now)) return to_now ? -1 : -2;
     touched();
     if (FS_TIME_S(atime) != ~0u) PUT(F(idx).atime, F(idx).ans, atime);
     if (FS_TIME_S(mtime) != ~0u) PUT(F(idx).mtime, F(idx).mns, mtime);
     sys_setattr(0, idx, ~0u, ~0u, ~0u, atime, mtime);
+    return 0;
 }
 
 /* chmod / chown of an open file (by its index): 0 or -1 */
 int fs_file_setattr(int idx, uint32_t perms, uint32_t uid, uint32_t gid) {
     if (idx < 0 || idx >= g_fslots || !F(idx).used) return -1;
     if (F(idx).mnt && F(idx).mnt != NOWHERE) { g_io_err = 1; return -1; }
+    if (!may_setattr(0, idx, &perms, uid, gid)) return -1;
     touched();
     if (perms != ~0u) F(idx).mode = (fmode(idx) & FS_S_IFMT) | (perms & 07777u);
     if (uid != ~0u) F(idx).uid = uid;
@@ -3165,6 +3211,7 @@ int fs_link(const char* oldpath, const char* newpath) {
     if (k < 0) return -2;
     if (!fs_access_entry(k, src, 0)) return -13;         /* (no way out of a closed folder) */
     if (k) return -1;                                    /* (no links to folders) */
+    if (!F(src).mnt && !may_link(src)) return -1;
     char p[FS_PATH_LEN];
     expand_tilde(newpath, p, sizeof(p));
     char leaf[FS_NAME_LEN];
@@ -3418,7 +3465,7 @@ void fs_delete_sys(const char* path) {
 
 /* why nothing can be at path: -20 (ENOTDIR), a part of it before a slash is a
  * file; -40 (ELOOP), links on the way go round in circles; -13 (EACCES), the
- * caller may not look into a folder on the way; 0, none of these */
+ * caller may not look into a folder on the way, or follow a link; 0, none of these */
 int fs_through_file(const char* path) {
     char t[FS_PATH_LEN], p[FS_PATH_LEN], leaf[FS_NAME_LEN];
     k_strcpy(t, path, (int)sizeof(t));
@@ -3433,6 +3480,7 @@ int fs_through_file(const char* path) {
         if (c && !D(parent).mnt && !allowed(c, dmode(parent), D(parent).uid, D(parent).gid, 1)) return -13;
         int f = leaf[0] ? follow_to(&parent, leaf) : -1;
         if (f == -3) return -40;
+        if (f == -4) return -13;
         if (end) return 0;
         if (f >= 0) return -20;
         t[i] = '/';

@@ -4,6 +4,18 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A security hole closed: please update.** In build-615 and before, a program could make itself the owner of any
+  file it was allowed to read, `/etc/passwd` for one, and so become root without a password. It took an
+  account on the computer, or a program you run yourself. Found by our own new tests, which attack the
+  system; they now run on every build. Also closed:
+  - In folders everybody can write to, such as `/tmp`, another user's symbolic link is no longer followed, and
+    nobody can make a hard link to a file that is not theirs (as on Linux)
+  - The system showed a picture to a program that was not allowed to read its file
+  - A USB stick with a made-up partition table had the kernel read past its buffer
+  - A USB device made to attack could have the kernel read or write outside its memory, and so could an
+    ordinary stick that answers after more than five seconds. A disk that has to wake up now gets 30 seconds
+  - Somebody on the Internet who guessed a connection's ports could cut it; they now need its exact position
+    too. A ping sent to a whole network at once is no longer answered
 - **Writer, for letters and documents**: headings, lists, tables, pictures, links, colors, finding and replacing, with the
   pages shown as they are. It opens and saves `.docx` files; double-click one in Files. Headers, footers, notes and
   comments are not there yet: when a file has some, Writer says so, and asks before saving over it.

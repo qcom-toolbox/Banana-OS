@@ -439,10 +439,11 @@ void     fs_socket_mark(int idx, uint32_t id);
 /* a link's target into out: its length, or -1 (not a link) */
 int  fs_readlink(const char* path, char* out, int cap);
 /* its last access's and last change's times, ~0u: as it is (follow:
- * through a link); 0 or -1 */
-int  fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime);
+ * through a link); to_now: they are the time it is, which who may write it
+ * may set too, not only its owner; 0, -1, or -2 (EPERM) */
+int  fs_utime(const char* path, int follow, uint64_t atime, uint64_t mtime, int to_now);
 /* an open file's (index): its times; chmod / chown (~0u: kept); 0 or -1 */
-void fs_file_utime(int idx, uint64_t atime, uint64_t mtime);
+int  fs_file_utime(int idx, uint64_t atime, uint64_t mtime, int to_now);
 int  fs_file_setattr(int idx, uint32_t perms, uint32_t uid, uint32_t gid);
 int  fs_is_symlink(int idx);
 /* Hard links: a file may have several names (in any folders of the same
