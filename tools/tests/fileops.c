@@ -26,7 +26,7 @@ int fs_io_error(void) { return 0; }
 static int perm_refuse;
 int fs_perm_error(void) { return perm_refuse; }
 const fs_cred_t* fs_cred_swap(const fs_cred_t* c) { static const fs_cred_t* cur; const fs_cred_t* o=cur; cur=c; return o; }
-static fs_cred_t user_cred = { 1001, 1001, 0, {0} };
+static fs_cred_t user_cred = { 1001, 1001, 0, {0}, NULL };
 const fs_cred_t* session_cred(void) { return &user_cred; }
 void fs_delete(const char* p,int recursive) { deleted++;for(int i=0;i<nd;i++)if(!strcmp(p,dirs[i].path)||(recursive&&!strncmp(p,dirs[i].path,strlen(p))&&dirs[i].path[strlen(p)]=='/'))dirs[i].info.used=0;for(int i=0;i<nf;i++)if(!strcmp(p,files[i].path)||(recursive&&!strncmp(p,files[i].path,strlen(p))&&files[i].path[strlen(p)]=='/'))files[i].info.used=0; }
 static void setup(int children) {
