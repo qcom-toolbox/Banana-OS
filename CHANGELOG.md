@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A damaged system disk no longer takes the system with it.** When the disk's file system had wrong values in it (a bad sector, a cut in the middle of a write), its driver could follow them: read or write outside its own partition, overflow the kernel's stack, or search a folder that never ends. It now refuses what cannot be right, and the rest of the disk stays usable. Checked on thousands of file systems damaged on purpose.
 - **On-screen keyboard**, for a touchscreen, or a mouse when the keyboard is missing. Its button is on the taskbar when
   there is a touchscreen, and in the corner of the login screen; *Settings > Keyboard* shows it on any computer. It has
   the keys of the layout chosen, with dead accents, AltGr and Ctrl, answers as soon as a key is touched, and goes to the

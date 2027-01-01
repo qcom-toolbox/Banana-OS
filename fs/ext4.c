@@ -180,8 +180,10 @@ static void cdrop(cblk_t* c) {
     g_ncache--;
 }
 
-static int dev_read(uint32_t blk, uint32_t n, void* buf) { return g_dev.read(g_dev.ctx, blk * SPB, n * SPB, buf); }
-static int dev_write(uint32_t blk, uint32_t n, const void* buf) { return g_dev.write(g_dev.ctx, blk * SPB, n * SPB, buf); }
+/* (a damaged disk names blocks it does not have: never past the filesystem, where the rest of the disk is) */
+static int inside(uint32_t blk, uint32_t n) { return blk < g_nblocks && n <= g_nblocks - blk; }
+static int dev_read(uint32_t blk, uint32_t n, void* buf) { return inside(blk, n) ? g_dev.read(g_dev.ctx, blk * SPB, n * SPB, buf) : -1; }
+static int dev_write(uint32_t blk, uint32_t n, const void* buf) { return inside(blk, n) ? g_dev.write(g_dev.ctx, blk * SPB, n * SPB, buf) : -1; }
 
 static int write_back(cblk_t* c) {
     if (!c->dirty) return 0;
@@ -319,7 +321,7 @@ static uint32_t balloc(uint32_t goal, uint32_t want, uint32_t* got) {
         uint32_t g = (g0 + k) % g_groups;
         if (!g16(desc(g) + 0x0C)) continue;
         cblk_t* c = cmeta(bb_of(g), 0);
-        if (!c) return 0;
+        if (!c) continue;                                     /* (that group's bitmap does not read: the others) */
         uint32_t n = gblocks(g), start = (k == 0) ? goal % BPG : 0;
         for (int pass = 0; pass < 2; pass++) {
             uint32_t from = pass ? 0 : start, to = pass ? start : n;
@@ -411,13 +413,13 @@ static uint32_t ialloc(uint32_t near_ino, int is_dir) {
         if (g16(d + 0x12) & BG_INODE_UNINIT) {
             /* first use of this group's inodes: its bitmap starts empty (the
              * bits past the group's inodes set, as ext4 has them) */
-            c = cmeta(ib_of(g), 1);
-            if (!c) return 0;
+            c = inside(ib_of(g), 1) ? cmeta(ib_of(g), 1) : 0;
+            if (!c) continue;
             for (uint32_t j = g_ipg; j < BS * 8; j++) c->data[j >> 3] |= (uint8_t)(1u << (j & 7));
             p16(d + 0x12, g16(d + 0x12) & ~BG_INODE_UNINIT);
         } else {
             c = cmeta(ib_of(g), 0);
-            if (!c) return 0;
+            if (!c) continue;
         }
         for (uint32_t i = 0; i < g_ipg; i++) {
             if (c->data[i >> 3] & (1u << (i & 7))) continue;
@@ -537,6 +539,7 @@ typedef struct {
     uint32_t  n, cap;
     uint32_t* tree;                         /* the tree's own blocks */
     uint32_t  ntree, tcap;
+    uint64_t  read;                         /* blocks the tree on the disk gives the file (emap_load) */
 } emap_t;
 
 #define LEAF_MAX ((BS - 12u) / 12u)         /* 340 */
@@ -572,27 +575,35 @@ static int tree_push(emap_t* m, uint32_t blk) {
     return 0;
 }
 
-/* a node of the tree (12-byte header, then entries): its extents into m */
-static int load_node(emap_t* m, const uint8_t* h, uint32_t room, int depth_left) {
+/* a node of the tree (12-byte header, then entries): its extents into m.
+ * Everything in it lies in logical blocks [lo, hi), in order: a damaged tree
+ * cannot have a node twice (and then again in each copy, without an end) */
+#define DEPTH_MAX 5u                        /* ext4's own limit */
+static int load_node(emap_t* m, const uint8_t* h, uint32_t room, uint32_t depth_left, uint32_t lo, uint32_t hi) {
     if (g16(h) != EH_MAGIC) return -1;
     uint32_t n = g16(h + 2), depth = g16(h + 6);
-    if (n > room || (int)depth != depth_left) return -1;
+    if (n > room || depth != depth_left || depth > DEPTH_MAX) return -1;
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t* e = h + 12 + i * 12;
+        uint32_t at = g32(e);
+        if (at < lo || at >= hi) return -1;
         if (!depth) {
             uint32_t len = g16(e + 4), unw = len > EXT_MAX_LEN;
             if (unw) len -= EXT_MAX_LEN;
             uint32_t pblk = g32(e + 8);
-            if (g16(e + 6) || !len || pblk + len > g_nblocks) return -1;        /* (no 48-bit block numbers) */
-            if (emap_push(m, g32(e), pblk, len, (int)unw) != 0) return -1;
+            if (g16(e + 6) || !len || len > hi - at || !pblk || !inside(pblk, len)) return -1;     /* (no 48-bit block numbers) */
+            m->read += len;
+            if (m->read > g_nblocks || emap_push(m, at, pblk, len, (int)unw) != 0) return -1;
+            lo = at + len;
         } else {
-            uint32_t leaf = g32(e + 4);
-            if (g16(e + 8) || leaf >= g_nblocks || tree_push(m, leaf) != 0) return -1;
+            uint32_t leaf = g32(e + 4), next = i + 1 < n ? g32(e + 12) : hi;
+            if (g16(e + 8) || !leaf || !inside(leaf, 1) || next <= at || next > hi || tree_push(m, leaf) != 0) return -1;
             cblk_t* c = cmeta(leaf, 0);
             if (!c) return -1;
-            int rc = load_node(m, c->data, LEAF_MAX, (int)depth - 1);
+            int rc = load_node(m, c->data, LEAF_MAX, depth - 1, at, next);
             cput(c);
             if (rc) return -1;
+            lo = next;
         }
     }
     return 0;
@@ -600,10 +611,13 @@ static int load_node(emap_t* m, const uint8_t* h, uint32_t room, int depth_left)
 
 static int emap_load(const raw_inode_t* in, emap_t* m) {
     memset(m, 0, sizeof(*m));
-    if (!(g32(in->r + 0x20) & EXT4_EXTENTS_FL)) return 0;     /* (a fast link: no blocks) */
     const uint8_t* h = in->r + 0x28;
-    if (g16(h) != EH_MAGIC) return -1;
-    if (load_node(m, h, 4, g16(h + 6)) != 0) { emap_free(m); return -1; }
+    if (!(g32(in->r + 0x20) & EXT4_EXTENTS_FL)) {
+        /* a fast link, a pipe: no blocks. A file or a folder has blocks another way then (ext3's), or is damaged */
+        uint32_t t = i_mode(in) & EXT4_S_IFMT;
+        return t == EXT4_S_IFREG || t == EXT4_S_IFDIR ? -1 : 0;
+    }
+    if (load_node(m, h, 4, g16(h + 6), 0, 0xFFFFFFFFu) != 0) { emap_free(m); return -1; }
     return 0;
 }
 
@@ -783,8 +797,11 @@ static uint32_t ra_window(uint32_t ino, uint64_t off, uint32_t len) {
     return r->win;
 }
 
+#define SIZE_MAX4 (0xFFFFFFFFull * BS)          /* logical blocks have 32 bits */
+
 static long do_read(const raw_inode_t* in, const emap_t* m, uint64_t off, uint8_t* buf, uint32_t len, uint32_t window) {
-    uint64_t size = i_size(in);
+    uint64_t size = i_size(in), most = fast_link(in) ? 60u : SIZE_MAX4;       /* (a fast link: in the inode) */
+    if (size > most) size = most;
     if (off >= size) return 0;
     if (len > size - off) len = (uint32_t)(size - off);
     if (fast_link(in)) { memcpy(buf, in->r + 0x28 + off, len); return (long)len; }
@@ -840,6 +857,7 @@ static long do_read(const raw_inode_t* in, const emap_t* m, uint64_t off, uint8_
 static int do_write(raw_inode_t* in, emap_t* m, uint32_t ino, uint64_t off, const uint8_t* buf, uint32_t len, int* changed, int meta) {
     uint64_t old_size = i_size(in);
     uint32_t done = 0;
+    if (off > SIZE_MAX4 || len > SIZE_MAX4 - off) return -1;
     while (done < len) {
         uint64_t pos = off + done;
         uint32_t lblk = (uint32_t)(pos / BS), boff = (uint32_t)(pos % BS), run = 0;
@@ -937,6 +955,7 @@ static void zero_tail(const emap_t* m, uint64_t size) {
 
 static int do_truncate(raw_inode_t* in, emap_t* m, uint64_t size, int* changed) {
     uint64_t old = i_size(in);
+    if (size > SIZE_MAX4) return -1;
     if (size < old) {
         uint32_t keep = (uint32_t)((size + BS - 1) / BS);
         if (m->n) {
@@ -980,7 +999,8 @@ typedef struct {
 static int dir_open(uint32_t ino, dir_t* d) {
     if (iread(ino, &d->in) != 0 || !is_dir_i(&d->in)) return -1;
     if (emap_load(&d->in, &d->m) != 0) return -1;
-    d->nblk = (uint32_t)(i_size(&d->in) / BS);
+    uint64_t n = i_size(&d->in) / BS;
+    d->nblk = (uint32_t)(n < d->m.read ? n : d->m.read);      /* (a folder has no holes: not more than its blocks) */
     return 0;
 }
 
@@ -994,8 +1014,16 @@ static cblk_t* dir_block(dir_t* d, uint32_t k) {
 }
 
 static int de_ok(const uint8_t* b, uint32_t off) {
+    if (off + 12 > BS) return 0;
     uint32_t rl = g16(b + off + 4), nl = b[off + 6];
     return rl >= 12 && !(rl & 3) && off + rl <= BS && DE_LEN(nl) <= rl;
+}
+
+/* an entry in use, its name one that can be (as Linux's folders are read: no '/', no end inside it) */
+static int de_named(const uint8_t* e) {
+    if (!g32(e) || !e[6]) return 0;
+    for (uint32_t i = 0; i < e[6]; i++) if (e[8 + i] == '/' || !e[8 + i]) return 0;
+    return 1;
 }
 
 /* the entry name: 1 and where (block k, offset, the entry before it or ~0) */
@@ -1182,7 +1210,7 @@ static void orphans_drop(void) {
         raw_inode_t in;
         if (iread(ino, &in) == 0) {
             next = g32(in.r + 0x14);
-            if (i_mode(&in) && !i_links(&in) && !is_dir_i(&in)) { drop_inode(ino, &in); n++; }
+            if (ino >= EXT4_LPF_INO && i_mode(&in) && !i_links(&in) && !is_dir_i(&in)) { drop_inode(ino, &in); n++; }
         }
         p32(g_sb + SB_LAST_ORPHAN, next);
         g_sb_dirty = 1;
@@ -1245,7 +1273,7 @@ int ext4_readdir(uint32_t dir, int (*fn)(void*, const char*, uint32_t, uint32_t)
             if (!de_ok(c->data, off)) break;
             uint8_t* e = c->data + off;
             uint32_t nl = e[6];
-            if (g32(e) && !(nl == 1 && e[8] == '.') && !(nl == 2 && e[8] == '.' && e[9] == '.')) {
+            if (de_named(e) && !(nl == 1 && e[8] == '.') && !(nl == 2 && e[8] == '.' && e[9] == '.')) {
                 memcpy(name, e + 8, nl);
                 name[nl] = 0;
                 stop = fn(arg, name, g32(e), e[7]);
@@ -1554,7 +1582,7 @@ static uint32_t lookup_locked(uint32_t dir, const char* name) {
 }
 
 int ext4_fallocate(uint32_t ino, uint64_t size) {
-    if (!g_mounted) return -1;
+    if (!g_mounted || size > SIZE_MAX4) return -1;
     lock();
     raw_inode_t in;
     emap_t m;
@@ -2086,7 +2114,7 @@ static int journal_open(void) {
     g_jlen = gb32(g_jsb + 0x10);
     g_jfirst = gb32(g_jsb + 0x14);
     g_jseq = gb32(g_jsb + 0x18);
-    if (g_jfirst < 1 || g_jlen < g_jfirst + 16u) return -1;
+    if (g_jfirst < 1 || g_jlen < 17u || g_jfirst > g_jlen - 16u || g_jlen > g_jmap.read || !jblk(g_jlen - 1)) return -1;
     if (gb32(g_jsb + 4) == JBD2_SB_V2 && (gb32(g_jsb + 0x24) || gb32(g_jsb + 0x28) || gb32(g_jsb + 0x2C))) {
         /* checksums, 64-bit tags...: not written by this driver - the journal
          * is replayed only if it holds nothing, and not used after */
@@ -2234,10 +2262,10 @@ static int mount_sb(const ext4_dev_t* dev) {
     }
     if (sb32(0x150) || (g16(g_sb + 0xFE) && g16(g_sb + 0xFE) != DESC)) return -1;   /* (no 64bit) */
     g_nblocks = sb32(0x04);
-    if (g_nblocks > dev->sectors / SPB) return -1;
+    if (g_nblocks < 64u || g_nblocks > dev->sectors / SPB) return -1;
     g_groups = (g_nblocks + BPG - 1) / BPG;
     g_ipg = sb32(0x28);
-    if (!g_ipg || g_ipg > BS * 8 || g_ipg % (BS / ISZ)) return -1;
+    if (!g_ipg || g_ipg > BS * 8 || g_ipg % (BS / ISZ) || (uint64_t)g_groups * g_ipg > 0xFFFFFFFFu) return -1;
     g_itb = g_ipg * ISZ / BS;
     g_gdt_blocks = (g_groups * DESC + BS - 1) / BS;
     g_gdt = (uint8_t*)kmalloc(g_gdt_blocks * BS);
