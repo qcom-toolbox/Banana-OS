@@ -15,7 +15,7 @@ static void R(int x, int y, int w, int h, uint32_t c) { gfx_fill_rect(g_x + x * 
 static const struct { const char* ext; fileicon_t kind; const char* type; } EXT[] = {
     { "txt", FI_TEXT, "Text Document" }, { "md", FI_TEXT, "Markdown text" }, { "log", FI_TEXT, "Log file" },
     { "conf", FI_TEXT, "Settings file" }, { "cfg", FI_TEXT, "Settings file" }, { "ini", FI_TEXT, "Settings file" },
-    { "csv", FI_TEXT, "CSV table" }, { "json", FI_CODE, "JSON data" }, { "xml", FI_CODE, "XML document" },
+    { "csv", FI_SHEET, "CSV table" }, { "tsv", FI_SHEET, "Table with tabs" }, { "xlsx", FI_SHEET, "Excel workbook" }, { "xlsm", FI_SHEET, "Excel workbook with macros" }, { "docx", FI_LETTER, "Word document" }, { "docm", FI_LETTER, "Word document with macros" }, { "json", FI_CODE, "JSON data" }, { "xml", FI_CODE, "XML document" },
     { "png", FI_IMAGE, "PNG image" }, { "jpg", FI_IMAGE, "JPEG image" }, { "jpeg", FI_IMAGE, "JPEG image" },
     { "gif", FI_IMAGE, "GIF image" }, { "bmp", FI_IMAGE, "Bitmap image" }, { "webp", FI_IMAGE, "WebP image" },
     { "svg", FI_IMAGE, "SVG drawing" }, { "ico", FI_IMAGE, "Icon" },
@@ -143,6 +143,16 @@ void fileicon_draw(fileicon_t k, int x, int y, int size) {
     case FI_AUDIO: page(); note(0x00E07B20u, 5, 6); break;
     case FI_VIDEO: page(); film(5, 6, 7, 7); break;
     case FI_PDF: page(); R(4, 9, 9, 4, 0x00C8352Fu); R(5, 10, 2, 2, 0x00FFFFFFu); R(8, 10, 3, 1, 0x00FFFFFFu); break;
+    case FI_SHEET:
+        page();
+        R(4, 6, 8, 7, 0x0027AE60u);
+        for (int i = 0; i < 6; i++) R(5 + i % 2 * 4 - i % 2, 7 + i / 2 * 2, i % 2 ? 3 : 2, 1, 0x00FFFFFFu);
+        break;
+    case FI_LETTER:
+        page();
+        R(4, 6, 8, 7, 0x002E78DEu);
+        for (int i = 0; i < 3; i++) R(5, 7 + i * 2, i == 2 ? 4 : 6, 1, 0x00FFFFFFu);
+        break;
     case FI_CODE:
         page();
         R(5, 7, 1, 1, 0x002F6FBFu); R(4, 8, 1, 1, 0x002F6FBFu); R(5, 9, 1, 1, 0x002F6FBFu);

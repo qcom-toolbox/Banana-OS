@@ -231,7 +231,7 @@ static const page_t PAGES[] = {
       "Only on the live system. On the desktop, Install Banana OS is the graphical way.\n"
       "With files (install -m 755 prog ~/bin) it is GNU's install, which copies them and sets their mode.",
       "--full|every app and the examples (the default)\n"
-      "--standard|App Store, Media Player, Music, Photos\n"
+      "--standard|App Store, Media Player, Music, Photos, Writer, Sheets\n"
       "--minimal|the App Store only",
       "install\ninstall --full      # the same as install alone\ninstall 2 --standard\ninstall --minimal",
       "installer, update, lsblk, apt" },
@@ -534,6 +534,8 @@ static const page_t PAGES[] = {
       "Writes and runs programs in Python, Java, Go, Rust, C#, C++, C and Bash: New App makes one, F5 compiles and "
       "runs the open file in a terminal, and offers to install its language when it is not there.", NULL,
       "code\ncode ~/Projects/hello\ncode hello.py", "apt" },
+    { "writer", "apps", "writer [file]", "Writer, for letters and documents (.docx, text)", NULL, NULL, "writer\nwriter ~/letter.docx", "sheets, notepad" },
+    { "sheets", "apps", "sheets [file]", "Sheets, the spreadsheet (.xlsx, .csv)", NULL, NULL, "sheets\nsheets ~/budget.xlsx", "writer" },
     { "mediaplayer", "apps", "mediaplayer [file]", "the Media Player (video and music)", NULL, NULL, NULL, "music" },
     { "music", "apps", "music [file...]", "the Music app", NULL, NULL, NULL, "amethyst" },
     { "amethyst", "apps", "amethyst [server]", "Amethyst Music: stream from a server", NULL, NULL, NULL, "music" },

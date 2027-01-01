@@ -10,15 +10,15 @@
 
 static const char* const PROFILE_NAMES[PROFILE_COUNT] = { "Full", "Standard", "Minimal" };
 static const char* const PROFILE_APPS[PROFILE_COUNT] = {
-    "every app: App Store, Media Player, Music, Photos, Camera, Amethyst Music, Banana Code, and the examples",
-    "the everyday apps: App Store, Media Player, Music, Photos, Camera",
+    "every app: App Store, Media Player, Music, Photos, Camera, Amethyst Music, Banana Code, Writer, Sheets, and the examples",
+    "the everyday apps: App Store, Media Player, Music, Photos, Camera, Writer, Sheets",
     "the App Store only - the other apps can be installed from it",
 };
 /* what each profile leaves out (package names; "" ends the list) */
-static const char* const PROFILE_OUT[PROFILE_COUNT][7] = {
+static const char* const PROFILE_OUT[PROFILE_COUNT][9] = {
     { "" },
     { "amethyst", "code", "" },
-    { "mediaplayer", "music", "photos", "camera", "amethyst", "code", "" },
+    { "mediaplayer", "music", "photos", "camera", "amethyst", "code", "sheets", "writer", "" },
 };
 
 const char* builtin_profile_name(int p) { return p >= 0 && p < PROFILE_COUNT ? PROFILE_NAMES[p] : ""; }

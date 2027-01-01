@@ -26,7 +26,7 @@ NOT_THESE   = ls cd pwd mkdir rm touch cp mv find chmod chown chgrp ln readlink 
               play beep volume mic webcam pkg apt apt-get \
               deskctl taskctl guikeys sysconf sysadm fileop notify apps settings files browser notepad installer \
               taskmgr diskmgmt.msc devmgmt.msc theme language wallpaper resolution brightness keyboardctl loadctl \
-              elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst \
+              elevation homecompat clip screenshot chsh startx stopx start stop store code mediaplayer music amethyst sheets writer \
               shutdown poweroff reboot halt wifi doas su \
               laptop usbc gamepad irqaffinity drivers driver gpu gpu3d gpubench usb usbctl vmtools latency prof \
               install update repair checkmedium sysinstall adb fastboot cryptotest \

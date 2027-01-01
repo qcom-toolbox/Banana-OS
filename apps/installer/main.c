@@ -349,8 +349,8 @@ static void draw_setup(void) {
 
 #define APPS_ROW 66
 static const char* const PROFILE_LINES[PROFILE_COUNT][2] = {
-    { "Every app: App Store, Media Player, Music, Photos,", "Amethyst Music, Banana Code and the example apps." },
-    { "The everyday apps: App Store, Media Player, Music, Photos.", "Amethyst Music, Banana Code, the examples: in the App Store." },
+    { "Every app: App Store, Media Player, Music, Photos, Writer,", "Sheets, Amethyst Music, Banana Code and the example apps." },
+    { "The everyday apps: App Store, Media Player, Music, Photos, Writer,", "Sheets. Amethyst Music, Banana Code, the examples: in the App Store." },
     { "The App Store only - the lightest system.", "Every other app can be installed from the App Store." },
 };
 static int apps_y(void) { return cy0() + 56; }

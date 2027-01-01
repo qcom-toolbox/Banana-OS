@@ -31,6 +31,7 @@ static int         g_on;
  * that is taken asks first */
 static int         g_save;
 static char        g_fname[FS_NAME_LEN];
+static int         g_whole;                     /* the name is chosen: a letter typed takes its place */
 static int         g_type;                      /* 0: text documents (*.txt), 1: all files */
 static int         g_confirm;                   /* "already exists - replace it?" */
 static char        g_cpath[FS_PATH_LEN];
@@ -170,6 +171,7 @@ void fc_save(const char* title, const char* start_dir, const char* name, fc_done
     g_save = 1;
     g_confirm = 0;
     kstrlcpy(g_fname, name ? name : "", sizeof(g_fname));
+    g_whole = g_fname[0] != 0;
     size_t l = strlen(g_fname);
     g_type = l == 0 || (l >= 4 && !strcasecmp(g_fname + l - 4, ".txt")) ? 0 : 1;   /* (another kind of file: all files) */
     g_on = 1;
@@ -273,8 +275,10 @@ void fc_draw(int x, int y, int w, int h) {
         gfx_fill_rect(fx, fy + 21, x + w - fx, 1, C_ACCENT);
         int fmax = (x + w - fx - 12) / 8, fl = (int)strlen(g_fname);
         const char* fs = g_fname + (fl > fmax - 1 ? fl - (fmax - 1) : 0);
-        gfx_draw_text(fx + 4, fy + 7, fs, TC(0x101010), TC(0xFFFFFF));
-        if (!g_confirm) gfx_fill_rect(fx + 4 + gfx_text_width(fs), fy + 5, 1, 13, TC(0x202020));
+        int whole = g_whole && g_fname[0];
+        if (whole) gfx_fill_rect(fx + 3, fy + 3, gfx_text_width(fs) + 2, 16, TC(0xB4D2FA));
+        gfx_draw_text(fx + 4, fy + 7, fs, TC(0x101010), whole ? TC(0xB4D2FA) : TC(0xFFFFFF));
+        if (!g_confirm && !whole) gfx_fill_rect(fx + 4 + gfx_text_width(fs), fy + 5, 1, 13, TC(0x202020));
         gfx_draw_text(x + 4, fy + 34, _("Save as type:"), C_TEXT, C_BG);
         gfx_fill_rect(fx, fy + 28, TYPE_W, 22, C_LIST);
         gfx_draw_text(fx + 6, fy + 35, type_name(), C_TEXT, C_LIST);
@@ -344,7 +348,7 @@ int fc_click(int mx, int my) {
         g_sel = row;
         g_last_row = row;
         g_last_ms = now;
-        if (g_save && !g_ent[row].is_dir) kstrlcpy(g_fname, g_ent[row].name, sizeof(g_fname));   /* (its name to save over) */
+        if (g_save && !g_ent[row].is_dir) { kstrlcpy(g_fname, g_ent[row].name, sizeof(g_fname)); g_whole = 1; }   /* (its name to save over) */
         if (dbl) {
             g_last_row = -1;
             if (g_save && g_ent[row].is_dir) { char p[FS_PATH_LEN]; child(g_ent[row].name, p, sizeof(p)); load(p); }
@@ -352,6 +356,7 @@ int fc_click(int mx, int my) {
         }
         return 1;
     }
+    if (g_save && inside(mx, my, g_x + 112, field_y(), g_w - 112, 22)) { g_whole = 0; return 1; }
     if (g_save && inside(mx, my, g_x + 112, field_y() + 28, TYPE_W, 22)) {   /* the type: the other one */
         g_type ^= 1;
         load(g_dir);
@@ -380,7 +385,7 @@ int fc_nav(int code) {
         else if (code == KB_ESC) { g_confirm = 0; g_gen++; }
         return 1;
     }
-    if (g_save && (code == KB_LEFT || code == KB_RIGHT)) return 1;   /* (the name field has the caret) */
+    if (g_save && (code == KB_LEFT || code == KB_RIGHT)) { g_whole = 0; g_gen++; return 1; }   /* (the name field has the caret) */
     switch (code) {
     case KB_UP: if (g_sel > 0) g_sel--; else g_sel = 0; break;
     case KB_DOWN: if (g_sel < g_n - 1) g_sel++; break;
@@ -402,7 +407,7 @@ int fc_nav(int code) {
     if (g_sel < g_top) g_top = g_sel;
     if (g_sel >= g_top + r) g_top = g_sel - r + 1;
     if (g_top < 0) g_top = 0;
-    if (g_save && g_sel >= 0 && g_sel < g_n && !g_ent[g_sel].is_dir) kstrlcpy(g_fname, g_ent[g_sel].name, sizeof(g_fname));
+    if (g_save && g_sel >= 0 && g_sel < g_n && !g_ent[g_sel].is_dir) { kstrlcpy(g_fname, g_ent[g_sel].name, sizeof(g_fname)); g_whole = 1; }
     g_gen++;
     return 1;
 }
@@ -418,8 +423,11 @@ void fc_key(char c) {
         int n = (int)strlen(g_fname);
         if (c == 27) fc_close();
         else if (c == '\n') save_attempt();
+        else if (c == 127 && !g_whole) {}
+        else if (g_whole && (c == '\b' || c == 127)) g_fname[0] = 0;
         else if (c == '\b') { while (n > 0 && ((unsigned char)g_fname[n - 1] & 0xC0) == 0x80) n--; if (n > 0) n--; g_fname[n] = 0; }
-        else if ((unsigned char)c >= 32 && n < (int)sizeof(g_fname) - 1) { g_fname[n] = c; g_fname[n + 1] = 0; }
+        else if ((unsigned char)c >= 32 && n < (int)sizeof(g_fname) - 1) { if (g_whole) n = 0; g_fname[n] = c; g_fname[n + 1] = 0; }
+        if (c != '\n') g_whole = 0;
         g_gen++;
         return;
     }

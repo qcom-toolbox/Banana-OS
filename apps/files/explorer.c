@@ -720,6 +720,18 @@ static void open_in_code(const char* path) {
     if (fx_app_run("code", path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), "Banana Code: %s", err); set_status_c(msg, 1); }
 }
 
+/* tables open in Sheets, documents in Writer (else as text) */
+static const char* const TABLE_EXT[] = { "csv", "tsv", "xlsm", "xlsx", NULL };
+static const char* const LETTER_EXT[] = { "docm", "docx", NULL };
+static const char* office_app(const char* name) {
+    const char* app = ext_in(name, TABLE_EXT) ? "sheets" : ext_in(name, LETTER_EXT) ? "writer" : NULL;
+    return app && fx_app_installed(app) ? app : NULL;
+}
+static void open_office(const char* app, const char* path) {
+    char err[96], msg[112];
+    if (fx_app_run(app, path, err, sizeof(err)) < 0) { ksnprintf(msg, sizeof(msg), "%s: %s", app, err); set_status_c(msg, 1); }
+}
+
 static int is_font_name(const char* name) { return has_ext(name, ".ttf") || has_ext(name, ".TTF"); }
 
 static void install_font(const char* path) {
@@ -750,6 +762,7 @@ static void open_item(int i) {
     if (is_image_file(it)) { open_picture(path, item_name(it)); return; }
     if (is_font_name(item_name(it))) { install_font(path); return; }
     if (is_program(item_name(it)) && has_code()) { open_in_code(path); return; }
+    if (office_app(item_name(it))) { open_office(office_app(item_name(it)), path); return; }
     fx_cmd_path("notepad", path, NULL);          /* text: the desktop's Notepad */
 }
 

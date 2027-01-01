@@ -7,7 +7,7 @@
 # Needs gcc and e2fsprogs (e2fsck, dumpe2fs). Usage: sh run.sh [MB]
 set -e
 cd "$(dirname "$0")"
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/var/tmp}/ext4test.XXXXXX")      # (images of gigabytes: on the disk, /tmp is often memory)
 trap 'rm -rf "$T"' EXIT HUP INT TERM
 cp ../../fs/ext4.c ../../fs/ext4.h ../../fs/ext4move.c ../../fs/ext4move.h stub/*.h "$T"/
 gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Wall -Wno-unused -I "$T" -o "$T/host" host.c "$T/ext4.c"

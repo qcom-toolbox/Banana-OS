@@ -4,6 +4,14 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Writer, for letters and documents**: headings, lists, tables, pictures, links, colors, finding and replacing, with the
+  pages shown as they are. It opens and saves `.docx` files; double-click one in Files. Headers, footers, notes and
+  comments are not there yet: when a file has some, Writer says so, and asks before saving over it.
+- **Sheets, a spreadsheet**: formulas (about 170 functions, by their English, French, German or Italian names),
+  several sheets, number formats, colors, borders, merged cells, sorting and frozen rows. It opens and saves `.xlsx`, `.csv` and
+  `.tsv` files; double-click one in Files. Charts and pictures are not there yet: when a file has
+  some, Sheets says so, and asks before saving over it.
+- **Save As** (Notepad, Writer, Sheets): the name proposed is selected, so typing a new one replaces it.
 - **More of POSIX, the standard of Unix systems** (64-bit), so that more programs from elsewhere compile and
   run as they are:
   - Programs can use message queues, System V's queues, semaphores and shared memory, signals that carry a

@@ -320,7 +320,7 @@ kernel/exbin.o: $(EXAMPLE_BPKZ)
 # one's image installed (SYSAPPS64), in the 32-bit kernel compressed and
 # installed at boot (kernel/builtin_apps.c). FFmpeg, for some of them, is
 # built once by ports/ffmpeg/build.sh (the first build takes a while).
-APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick
+APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick sheets writer
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 APP_MLIBC  = apps/app.mk sdk/graphics.mk $(MLIBC_LIBS)
 define APP_RULE
@@ -349,6 +349,10 @@ apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.
     apps/devmgr/devdata.c drivers/devices.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c \
     gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/notepad/notepad-i686.bpk.z apps/notepad/notepad-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/notepad/notepad.h     gui/textbuf.c gui/filechooser.c gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
+OFFICE   = apps/office/pack.c apps/office/pack.h apps/office/parts.c apps/office/parts.h apps/repod/inflate.c kernel/deflate.c apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c \
+    gui/filechooser.c gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
+apps/sheets/sheets-i686.bpk.z apps/sheets/sheets-x86_64.bpk.z: $(wildcard apps/sheets/*.h) apps/sheets/icon.png $(OFFICE)
+apps/writer/writer-i686.bpk.z apps/writer/writer-x86_64.bpk.z: $(wildcard apps/writer/*.h) apps/writer/icon.png $(wildcard third_party/stb/*.h) $(OFFICE)
 kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-meta-i686.bin
 
 # Unix software (ports/<name>/build.sh, with ports/port.sh), 64-bit only (it

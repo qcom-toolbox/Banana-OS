@@ -123,6 +123,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `resolution [WxH\|auto]` | The screen's modes, or switch to one (without a graphics driver: the size from the next start) |
 | `brightness [0-100]` | A laptop panel's backlight (Intel graphics) |
 | `drivers` / `driver load <file>` | Drivers and driver modules (Driver Kit) / load one |
+| `writer [file]` / `sheets [file]` | Writer, for letters and documents (`.docx`, text), and Sheets, the spreadsheet (`.xlsx`, `.csv`) |
 | `mediaplayer [file]` / `music [file...]` | The Media Player and Music apps |
 | `amethyst [server]` | Amethyst Music: stream from an Amethyst server (asked the first time) |
 | `autologin [on\|off]` | Log in without the password at boot (also in Settings > Startup) |

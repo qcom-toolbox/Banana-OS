@@ -774,7 +774,7 @@ static int do_startx(int argc, char** argv) {
     return strstr(g_said, up ? "GUI enabled" : "GUI disabled") ? 0 : 1;
 }
 
-/* store, code [FILE], music [FILE...]: the app, on its own - the terminal is
+/* store, code [FILE], writer [FILE], music [FILE...]: the app, on its own - the terminal is
  * free again at once, and may be closed */
 static int do_app(int argc, char** argv) {
     char prog[64], e = 0;
@@ -820,6 +820,7 @@ static const struct { const char* name; int (*run)(int, char**); } CMDS[] = {
     { "diskmgmt.msc", do_pass }, { "devmgmt.msc", do_pass },
     { "startx", do_startx }, { "stopx", do_startx }, { "start", do_startx }, { "stop", do_startx },
     { "store", do_app }, { "code", do_app }, { "mediaplayer", do_app }, { "music", do_app }, { "amethyst", do_app },
+    { "sheets", do_app }, { "writer", do_app },
 };
 
 int main(int argc, char** argv) {

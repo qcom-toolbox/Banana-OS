@@ -23,7 +23,7 @@ Banana OS is an operating system written from scratch: its own 64-bit kernel, bo
 
 **The desktop**
 - Windows with the keyboard and the mouse (snapping, resizing, four virtual desktops), a taskbar with network status and a Start menu that searches programs and files; in English, French, German, Italian and Romansh
-- Files, Terminal (tabs), Notepad, Task Manager, Settings, App Store, Banana Code, music and video players, Photos, Camera; one clipboard with a history for all of them
+- Files, Terminal (tabs), Notepad, Task Manager, Settings, Writer (letters and documents), Sheets (a spreadsheet), App Store, Banana Code, music and video players, Photos, Camera; one clipboard with a history for all of them
 - **Ladybird**, each page in its own processes, on 64-bit computers with 2 GB of memory; a small classic browser below that
 - Remote desktop in both directions (RDP)
 

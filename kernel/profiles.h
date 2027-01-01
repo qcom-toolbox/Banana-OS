@@ -4,7 +4,7 @@
 
 /* ── install profiles (the installer, `install --minimal`) ──────────── */
 #define PROFILE_FULL     0     /* every app that comes with the system */
-#define PROFILE_STANDARD 1     /* the everyday apps: App Store, Media Player, Music, Photos */
+#define PROFILE_STANDARD 1     /* the everyday apps: App Store, Media Player, Music, Photos, Writer, Sheets */
 #define PROFILE_MINIMAL  2     /* the App Store only: the rest can be installed from it */
 #define PROFILE_COUNT    3
 const char* builtin_profile_name(int profile);        /* "Full", "Standard", "Minimal" */
