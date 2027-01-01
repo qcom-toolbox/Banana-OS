@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Fixed: a program could stop the whole system** by starting a thread on a stack it may not write to, or had just given
+  back. Only the program is stopped now.
 - **Charts in Sheets**: columns, bars, lines, areas, pies and points. Click a cell of a table, then the chart button
   or Ctrl+K: the chart follows its cells, can be dragged, resized and undone, and says its numbers under the
   mouse. Charts are kept in `.xlsx` files, also those other programs made, and are in the PDF.

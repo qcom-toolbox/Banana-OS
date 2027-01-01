@@ -4451,6 +4451,14 @@ static void kstack_free(uint8_t* m) {
 static uintptr_t kstack_top(const uint8_t* m) { return (uintptr_t)m + 4096 + APP_KSTACK; }
 
 #ifdef __x86_64__
+/* its stack cannot be written to: the app ends, as if it had done so itself */
+static int no_stack(app_proc_t* p, uintptr_t at) {
+    if (!p->exit_req) { p->exit_req = 1; p->exit_req_code = 139; }
+    p->term_sig = 11;
+    ksnprintf(p->crash_msg, sizeof(p->crash_msg), "%s: a thread's stack is not memory it can write to (%p)", p->name, (void*)at);
+    return 139;
+}
+
 /* runs fn(a0, a1, a2) in ring 3 on the stack [stack, stack + size) until
  * it returns or the app ends: its exit code */
 static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -4459,8 +4467,9 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
      * as after a call) */
     uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 8;
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
-    user_copy((void*)usp, &p->ret_stub, sizeof(uintptr_t));     /* (a stack it mapped: its tables are loaded now) */
-    int rc = app_enter_user(fn, a0, a1, a2, usp, saved_sp);
+    /* (the stack may be one the app gave - only to be read, or unmapped by
+     * another thread since: no fault here, there is nowhere to go back to yet) */
+    int rc = user_put(p, usp, &p->ret_stub, sizeof(uintptr_t)) ? app_enter_user(fn, a0, a1, a2, usp, saved_sp) : no_stack(p, usp);
     task_set_user(0, NULL, 0);              /* the kernel's tables: the app's may go now */
     task_set_fs(0);
     return rc;
@@ -4529,6 +4538,11 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
                       uint8_t* stack, size_t size, uint8_t* kstack, uintptr_t* saved_sp) {
     uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 20;    /* (esp + 4 at 16, as after a call) */
     uint32_t* u = (uint32_t*)usp;
+    if (!own(p, u, 20)) {                       /* (a stack the app gave, and freed since) */
+        if (!p->exit_req) { p->exit_req = 1; p->exit_req_code = 139; }
+        p->term_sig = 11;
+        return 139;
+    }
     u[0] = (uint32_t)p->ret_stub;
     u[1] = (uint32_t)a0; u[2] = (uint32_t)a1; u[3] = (uint32_t)a2;
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
@@ -9882,7 +9896,7 @@ void app_fault(uint32_t vector, uint32_t err, uintptr_t ip, uintptr_t addr) {
     app_proc_t* p = cur();
     if (!p) return;
     athread_t* ft = cur_thread(p);
-    if (ft ? !ft->running : !p->running) return;
+    if (ft ? !ft->running || !ft->saved_sp : !p->running || !p->saved_sp) return;     /* (not in its code yet: a fault of the kernel) */
     if (ft) ft->running = 0;
     else p->running = 0;
     /* We came in through an interrupt gate, so interrupts are off - and the

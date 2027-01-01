@@ -168,10 +168,35 @@ static void round_(long seed, long calls) {
     call(EXIT, 0, 0, 0, 0);
 }
 
+/* A thread on a stack the program cannot write to - only to be read, or gone
+ * before the thread starts: the program is stopped for it, as for its own
+ * write there, and the system goes on. */
+static void bad_stacks(void) {
+    short start = 0;
+    for (unsigned k = 0; k < COUNT(SPEC); k++) if (same(SPEC[k].name, "thread_start")) start = SPEC[k].n;
+    long stopped = 0, other = 0;
+    for (long i = 0; i < 40; i++) {
+        long p = call(FORK, 0, 0, 0, 0);
+        if (!p) {
+            long a[12] = { (long)worker, 3, call(MAP, 0, 65536, i % 4 ? 3 : 1, 0), 65536 };
+            long r = raw(start, a);
+            if (i % 4) call(UNMAP, a[2], 65536, 0, 0);
+            call(SLEEP, r > 0 ? 2000 : 1, 0, 0, 0);
+            call(EXIT, 0, 0, 0, 0);
+        }
+        int status = 0;
+        call(WAIT, p, (long)&status, 0, 0);
+        if ((status & 0x7F) == 11) stopped++; else other++;
+    }
+    say("sysfuzz: stacks: ", stopped, " stopped"); say(", ", other, " not\n");
+    call(EXIT, 0, 0, 0, 0);
+}
+
 #define MOST 8
 __attribute__((used)) void start(long* sp) {
     long argc = sp[0];
     char** argv = (char**)(sp + 1);
+    if (argc == 2 && same(argv[1], "stacks")) bad_stacks();
     if (argc < 5) { say("usage: sysfuzz SEED ROUNDS CALLS AT_ONCE ", 0, "\n"); call(EXIT, 2, 0, 0, 0); }
     long seed = number(argv[1]), rounds = number(argv[2]), calls = number(argv[3]), at_once = number(argv[4]), next = 0, left = rounds, ended = 0, stopped = 0, late = 0;
     struct { long pid, seed, since; int asked; } slot[MOST];
