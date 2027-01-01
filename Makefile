@@ -62,7 +62,7 @@ OBJS     = $(ASM_SRCS:.asm=.o) $(C_SRCS:.c=.o)
 # (64-bit: HTTP, TLS and their ciphers are apps/fetchd's and apps/repod's)
 # (and pages, their styles and scripts are apps/webworker's, what tabs and web views
 # are apps/webhost's; the desktop is apps/desktop)
-NOT64    = $(addprefix net/,http.c tls.c tls12.c ntlm.c credssp.c) $(addprefix crypto/,x25519.c p256.c rsa.c selftest.c) \
+NOT64    = $(addprefix net/,http.c tls.c tls12.c x509.c roots.c ntlm.c credssp.c) $(addprefix crypto/,x25519.c p256.c pkverify.c rsa.c selftest.c) \
            $(addprefix web/,arena.c html.c css.c layout.c page.c render.c svg.c script.c script_es.c script_lib.c script_bigint.c \
              script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c \
              browser.c webview.c media.c remote_page.c web_policy.c) \
@@ -450,12 +450,12 @@ apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard app
 endef
 $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
 apps/dhcpc/dhcpc-x86_64.bpk.z: net/dhcp.c net/net.h net/netdev.h
-apps/fetchd/fetchd-x86_64.bpk.z: $(wildcard apps/kport/k*.c) kernel/spinlock.h $(addprefix net/,http.c http.h url.c dns.c fetchdev.h tls.c tls.h tls12.c tls12.h ntlm.c ntlm.h tcp.h net.h) \
+apps/fetchd/fetchd-x86_64.bpk.z: $(wildcard apps/kport/k*.c) kernel/spinlock.h $(addprefix net/,http.c http.h url.c dns.c fetchdev.h tls.c tls.h tls12.c tls12.h x509.c x509.h roots.c ntlm.c ntlm.h tcp.h net.h) \
     $(wildcard crypto/*.c) $(wildcard crypto/*.h)
 apps/webhost/webhost-x86_64.bpk.z: $(wildcard apps/kport/k*.c) $(wildcard web/*.h) $(addprefix web/,browser.c webview.c media.c remote_page.c web_policy.c browser_test.c) \
     $(addprefix kernel/,webdev.h spinlock.h task.h image.c image.h) $(addprefix net/,url.c http.h fetchdev.h fetchcall.h)
 apps/repod/repod-x86_64.bpk.z: $(wildcard apps/kport/k*.c) $(addprefix kernel/,repo.c repo.h repodev.h bpk.c bpk.h pkg.h spinlock.h) \
-    $(addprefix net/,http.c http.h url.c tls.c tls.h tls12.c tls12.h tcp.h net.h) $(wildcard crypto/*.c) $(wildcard crypto/*.h)
+    $(addprefix net/,http.c http.h url.c tls.c tls.h tls12.c tls12.h x509.c x509.h roots.c tcp.h net.h) $(wildcard crypto/*.c) $(wildcard crypto/*.h)
 apps/desktop/desktop-x86_64.bpk.z: $(wildcard gui/*.c) $(wildcard gui/*.h) $(wildcard apps/kport/k*) $(wildcard apps/files/fsx.*) \
     $(wildcard apps/nettray/netshim.*) $(addprefix kernel/,screendev.h winsrv.h pkg.h deflate.c)
 # Re-enter kcmd when its help-derived command list changes.

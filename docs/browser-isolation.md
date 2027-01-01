@@ -68,8 +68,8 @@ generation, so reusing an application slot does not transfer a channel.
   fields and strings say.
 
 These controls reduce the damage from a compromised engine. They do not prove
-the kernel, webhost or the networking implementation free of vulnerabilities. Existing
-TLS certificate verification limitations are unchanged.
+the kernel, webhost or the networking implementation free of vulnerabilities.
+Who an HTTPS server is, is checked: see NETWORKING.md.
 
 ## Site compatibility and remaining work
 

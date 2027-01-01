@@ -53,6 +53,7 @@ typedef struct {
     const char* (*headers_for)(void* ctx, const char* url);
     int      address_family;   /* 0: IPv4 then IPv6 if enabled; 4 or 6: force it */
     int      tls_ciphers;      /* TLS_CIPHERS_* (tls.h), 0 = offer all */
+    int      insecure;         /* https: whoever answers is fine, its certificate is not checked */
 
     /* Optional broker policy: checked for each redirect and resolved endpoint.
      * Restricted requests do not share the unrestricted connection pool. */

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <banana.h>
 #include "types.h"
 #include "kstring.h"
@@ -60,3 +61,4 @@ void* krealloc(void* p, size_t n) { return realloc(p, n); }
 void  kfree(void* p) { free(p); }
 #endif
 uint32_t timer_ms(void) { return __banana->ticks_ms(); }
+__attribute__((weak)) uint32_t rtc_now_utc(void) { return (uint32_t)time(NULL); }

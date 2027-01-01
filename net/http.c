@@ -309,7 +309,7 @@ static stream_t* open_stream(const url_t* u, const http_request_t* req, http_res
 
     if (u->https) {
         char tmsg[128] = "";
-        s->tls = tls_connect(s->tcp, u->host, req->tls_ciphers, timeout, &rc, tmsg, sizeof(tmsg));
+        s->tls = tls_connect(s->tcp, u->host, req->tls_ciphers, req->insecure, timeout, &rc, tmsg, sizeof(tmsg));
         if (!s->tls) {
             ksnprintf(errmsg, errlen, "TLS handshake with %s failed: %s", u->host, tmsg);
             tcp_abort(s->tcp);
@@ -318,7 +318,7 @@ static stream_t* open_stream(const url_t* u, const http_request_t* req, http_res
             return NULL;
         }
         kstrlcpy(resp->tls_cipher, tls_cipher_name(s->tls), sizeof(resp->tls_cipher));
-        info(req, "TLS 1.3 connection using %s (certificate NOT verified)", resp->tls_cipher);
+        info(req, "TLS 1.3 connection using %s (certificate %s)", resp->tls_cipher, req->insecure ? "NOT verified" : "verified");
     }
     *rcp = NET_OK;
     return s;
@@ -527,7 +527,7 @@ done:
     kfree(raw);
     kfree(line);
     /* a complete answer whose end we know: the connection can be used again */
-    if (!req->restricted && rc == NET_OK && !*redirect && !conn_close && !s->eof && s->pos >= s->len &&
+    if (!req->restricted && !(u->https && req->insecure) && rc == NET_OK && !*redirect && !conn_close && !s->eof && s->pos >= s->len &&
         (chunked || resp->content_length >= 0 || is_head || resp->status == 204 || resp->status == 304)) {
         pool_put(u, s);
         return rc;

@@ -16,8 +16,8 @@
  * secure renegotiation's empty renegotiation_info (RFC 5746) are spoken;
  * renegotiation itself is refused.
  *
- * As a client the server's certificate is NOT validated (Banana OS has no
- * CA store) - like tls.c. Remote Desktop's NLA ties the login to the
+ * As a client the server's certificate is NOT validated (a remote desktop
+ * signs its own). Remote Desktop's NLA ties the login to the
  * server's public key (tls12_peer_pubkey), which is what it checks.
  * As a server the identity is an RSA-2048 key with a self-signed
  * certificate (tls12_make_cert).

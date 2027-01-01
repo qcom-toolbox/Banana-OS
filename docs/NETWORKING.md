@@ -87,10 +87,13 @@ What's implemented, all from scratch:
 | Network | IPv4 (routing via default gateway, DF, no fragmentation), ICMP echo request/reply |
 | Transport | UDP, TCP (client and server: 3-way handshake both ways with a listen backlog, sliding window, RTT-estimated retransmission timeout with backoff, fast retransmit, slow start/congestion avoidance, out-of-order reassembly, delayed ACKs, zero-window probing, orderly close) |
 | Services | DHCP client (with lease renewal), DNS resolver (with CNAMEs + cache) |
-| Security | TLS 1.3 client: X25519, TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256 |
+| Security | TLS 1.3 client: X25519, TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256; X.509 certificates: RSA 2048-4096 (PKCS #1, PSS), ECDSA P-256, P-384 and P-521 |
 | Application | HTTP/1.1 client: Content-Length, chunked encoding, redirects; HTTP server; SSH-2 server (Ed25519, curve25519, ChaCha20-Poly1305, AES-128-GCM) |
 
-> ⚠️ **HTTPS note:** TLS encrypts and authenticates the whole session (the handshake transcript and Finished MACs are verified), but Banana OS ships no certificate authority store, so it does **not** verify the server's certificate - like `curl --insecure`. That protects against eavesdropping, not against an active man-in-the-middle. Don't use it for anything sensitive.
+**Who an HTTPS server is** is checked: its certificates have to lead to an authority of Mozilla's list (`net/roots.c`), be of today, carry the server's name, and the server has to prove that it has their key. If one of these fails, nothing is sent, and the error says which. This is for the requests apps and the built-in browser make (`net/x509.c`); `curl`, `git`, Python and Ladybird check with OpenSSL and the same list. Whether a certificate was withdrawn since (CRL, OCSP) is not looked at.
+
+- **A server of your own**: put its certificate, or your own authority's, in `/etc/trusted-certificates.pem` (PEM, one after the other): apps and the built-in browser then accept it. For `curl`, use `--cacert FILE`.
+- **"today is ... to this computer: set its clock"**: a clock that is years behind makes every certificate look wrong; `ntp`, or `date -s`, sets it.
 
 ### QEMU
 

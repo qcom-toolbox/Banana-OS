@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "fetchdev.h"
+#include "tls.h"
 #include "selftest.h"
 
 #define NOBODY  65534
@@ -274,6 +275,7 @@ static void told(uint32_t kind, uint32_t id, uint32_t len) {
 static int client(void) {
     signal(SIGPIPE, SIG_IGN);
     if (geteuid() == 0) { fprintf(stderr, "fetchd: a client's process is not root's\n"); return 1; }
+    tls_own_roots();
     for (;;) {
         struct pollfd p = { 0, POLLIN, 0 };
         int r = poll(&p, 1, IDLE_MS);

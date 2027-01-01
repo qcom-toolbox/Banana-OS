@@ -30,9 +30,9 @@ fetch mbedtls 3.6.2 8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85c
     https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2
 fetch curl 8.11.1 c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56 \
     https://curl.se/download/curl-8.11.1.tar.xz
-CACERT=$PORT_DIR/src/cacert-2024-11-26.pem
-[ -f "$CACERT" ] || curl -fsSL --retry 4 -o "$CACERT" https://curl.se/ca/cacert-2024-11-26.pem
-echo "bb1782d281fe60d4a2dcf41bc229abe3e46c280212597d4abcc25bddf667739b  $CACERT" | sha256sum -c - >/dev/null
+CACERT=$PORT_DIR/src/cacert-2026-12-03.pem
+[ -f "$CACERT" ] || curl -fsSL --retry 4 -o "$CACERT" https://curl.se/ca/cacert-2026-12-03.pem
+echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $CACERT" | sha256sum -c - >/dev/null
 port_fetch git 2.47.1 f3d8f9bb23ae392374e91cd9d395970dabc5b9c5ee72f39884613cd84a6ed310 \
     https://www.kernel.org/pub/software/scm/git/git-2.47.1.tar.xz
 

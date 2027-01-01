@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **HTTPS requests of apps and of the built-in browser now check who answers.** Until now they were encrypted, but the server's certificate was not checked: someone on the same network could have answered in its place. It now has to come from a known authority, be of today and carry the site's name; otherwise nothing is sent and the error says why. Your own servers: put their certificate in `/etc/trusted-certificates.pem`. This covers `curl` and `wget` of the 32-bit system too (`curl -k` and `wget --no-check-certificate` skip it). Ladybird, and the `curl`, `git` and updates of the 64-bit system, already did this.
 - **Scheduled tasks** (64-bit): `crontab -e` runs commands at set times, every day, every ten minutes or when the
   computer starts; `at` and `batch` run them once. What they print arrives in `mail`, which also carries messages between
   the users of the computer. See the [user guide](docs/USER-GUIDE.md#scheduled-tasks).

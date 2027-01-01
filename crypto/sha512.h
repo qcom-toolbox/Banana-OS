@@ -17,6 +17,7 @@ typedef struct {
 } sha512_ctx_t;
 
 void sha512_init(sha512_ctx_t* c);
+void sha384_init(sha512_ctx_t* c);      /* (the same from there on: the first 48 bytes of its end) */
 void sha512_update(sha512_ctx_t* c, const void* data, uint32_t len);
 void sha512_final(sha512_ctx_t* c, uint8_t out[SHA512_LEN]);
 void sha512(const void* data, uint32_t len, uint8_t out[SHA512_LEN]);

@@ -76,6 +76,7 @@ int get_main(const char* url) {
     rq.user_agent = "BananaOS-apt/1.0";
     rq.on_body = body;
     rq.on_progress = progress;
+    rq.insecure = 1;                                    /* (what it brings is signed: kernel/repo.c) */
     if (http_fetch(url, &rq, r, e, sizeof(e)) != NET_OK) return why(e);
     if (r->status >= 300) { snprintf(b, sizeof(b), "HTTP %d %s", r->status, r->reason); return why(b); }
     return frame('k', 0, NULL) ? 1 : 0;

@@ -10,6 +10,9 @@ on:
       - 'tools/test_loopback.py'
       - 'tools/tests/loopback.c'
       - 'tools/test_net_fuzz.py'
+      - 'tools/test_x509.py'
+      - 'tools/tests/x509.c'
+      - 'tools/tests/tls.c'
       - 'tools/test_usb_fuzz.py'
       - 'tools/tests/usb_fuzz.c'
       - 'tools/test_font_fuzz.py'
@@ -87,6 +90,8 @@ jobs:
         run: python3 tools/test_loopback.py --sanitize && python3 tools/test_loopback.py --32
       - name: The whole stack against frames that lie, under sanitizers
         run: python3 tools/test_net_fuzz.py --runs 4 --frames 300000
+      - name: Certificates, and handshakes with openssl's server
+        run: python3 tools/test_x509.py
       - name: The USB drivers against devices that lie, under sanitizers
         run: python3 tools/test_usb_fuzz.py --runs 4 --rounds 3000
       - name: Fonts that lie, under sanitizers

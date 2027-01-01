@@ -163,9 +163,9 @@ for root, dirs, files in os.walk(top):
         z.write(p, os.path.relpath(p, top))
 z.close()
 PY
-CACERT=$PORT_DIR/src/cacert-2024-11-26.pem      # (as ports/git's)
-[ -f "$CACERT" ] || { curl -fsSL --retry 4 -o "$CACERT.part" https://curl.se/ca/cacert-2024-11-26.pem && mv "$CACERT.part" "$CACERT"; }
-echo "bb1782d281fe60d4a2dcf41bc229abe3e46c280212597d4abcc25bddf667739b  $CACERT" | sha256sum -c - > /dev/null
+CACERT=$PORT_DIR/src/cacert-2026-12-03.pem      # (as ports/git's)
+[ -f "$CACERT" ] || { curl -fsSL --retry 4 -o "$CACERT.part" https://curl.se/ca/cacert-2026-12-03.pem && mv "$CACERT.part" "$CACERT"; }
+echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $CACERT" | sha256sum -c - > /dev/null
 printf '#!/bin/sh\nexec python3 -m pydoc "$@"\n' > pydoc3
 printf '#!/bin/sh\nexec python3 -m pip "$@"\n' > pip3
 cp pip3 pip

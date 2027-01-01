@@ -626,7 +626,7 @@ static void cmd_curl(int argc, char** argv) {
     const char* url = NULL;
     const char* out_path = NULL;
     const char* ua = "curl/8.0 (BananaOS 0.5)";
-    int remote_name = 0, follow = 0, ciphers = TLS_CIPHERS_ALL, family = 0;
+    int remote_name = 0, follow = 0, ciphers = TLS_CIPHERS_ALL, family = 0, insecure = 0;
     const char* data = NULL;               /* -d: a POST body (a form) */
     const char* method = NULL;             /* -X */
 
@@ -643,7 +643,8 @@ static void cmd_curl(int argc, char** argv) {
                 else if (f == 'i') c.include = 1;
                 else if (f == 'v') c.verbose = 1;
                 else if (f == 's') c.silent = 1;
-                else if (f == 'S' || f == 'k' || f == 'f') {}          /* accepted, no-op */
+                else if (f == 'k') insecure = 1;
+                else if (f == 'S' || f == 'f') {}          /* accepted, no-op */
                 else if (f == 'O') remote_name = 1;
                 else if ((f == 'o' || f == 'A' || f == 'd' || f == 'X') && !a[j + 1] && i + 1 < argc) {
                     if (f == 'o') out_path = argv[++i];
@@ -652,7 +653,7 @@ static void cmd_curl(int argc, char** argv) {
                     else method = argv[++i];
                     break;
                 } else {
-                    terminal_writeln("usage: curl [-4|-6] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
+                    terminal_writeln("usage: curl [-4|-6] [-k] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
                     return;
                 }
             }
@@ -660,7 +661,8 @@ static void cmd_curl(int argc, char** argv) {
         else if (strcmp(a, "--ipv4") == 0) family = 4;
         else if (strcmp(a, "--location") == 0) follow = 1;
         else if (strcmp(a, "--head") == 0) c.head = 1;
-        else if (strcmp(a, "--insecure") == 0 || strcmp(a, "--silent") == 0) c.silent |= (a[2] == 's');
+        else if (strcmp(a, "--insecure") == 0) insecure = 1;
+        else if (strcmp(a, "--silent") == 0) c.silent = 1;
         else if (strcmp(a, "--output") == 0 && i + 1 < argc) out_path = argv[++i];
         else if (strcmp(a, "--remote-name") == 0) remote_name = 1;
         else if (strcmp(a, "--verbose") == 0) c.verbose = 1;
@@ -672,12 +674,12 @@ static void cmd_curl(int argc, char** argv) {
             ciphers = (aes && !cc) ? TLS_CIPHERS_AES : (cc && !aes) ? TLS_CIPHERS_CHACHA : TLS_CIPHERS_ALL;
         }
         else if (a[0] == '-') {
-            terminal_writeln("usage: curl [-4|-6] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
+            terminal_writeln("usage: curl [-4|-6] [-k] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
             return;
         } else url = a;
     }
     if (!url) {
-        terminal_writeln("usage: curl [-4|-6] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
+        terminal_writeln("usage: curl [-4|-6] [-k] [-L] [-o file | -O] [-I] [-i] [-v] [-s] [-A agent] [-d data] [-X method] <url>");
         terminal_writeln("       e.g. curl http://example.com    curl -L -o page.html https://example.com");
         return;
     }
@@ -707,6 +709,7 @@ static void cmd_curl(int argc, char** argv) {
     req.follow_redirects = follow;
     req.user_agent = ua;
     req.tls_ciphers = ciphers;
+    req.insecure = insecure;
     req.ctx = &c;
     req.on_info = curl_info;
     req.on_request = curl_request;
@@ -829,20 +832,21 @@ static void cmd_wget(int argc, char** argv) {
     memset(&w, 0, sizeof(w));
     w.file_idx = -1;
     const char* url = NULL;
-    int family = 0;
+    int family = 0, insecure = 0;
     for (int i = 1; i < argc; i++) {
         if ((strcmp(argv[i], "-O") == 0 || strcmp(argv[i], "--output-document") == 0) && i + 1 < argc)
             w.out_path = argv[++i];
         else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) w.quiet = 1;
+        else if (!strcmp(argv[i], "--no-check-certificate")) insecure = 1;
         else if (!strcmp(argv[i], "-6") || !strcmp(argv[i], "--inet6-only")) family = 6;
         else if (!strcmp(argv[i], "-4") || !strcmp(argv[i], "--inet4-only")) family = 4;
         else if (argv[i][0] == '-') {
-            terminal_writeln("usage: wget [-4|-6] [-q] [-O file] <url>");
+            terminal_writeln("usage: wget [-4|-6] [-q] [--no-check-certificate] [-O file] <url>");
             return;
         } else url = argv[i];
     }
     if (!url) {
-        terminal_writeln("usage: wget [-4|-6] [-q] [-O file] <url>");
+        terminal_writeln("usage: wget [-4|-6] [-q] [--no-check-certificate] [-O file] <url>");
         terminal_writeln("       e.g. wget -O ~/Pictures/wall.jpg https://example.com/wall.jpg");
         return;
     }
@@ -876,6 +880,7 @@ static void cmd_wget(int argc, char** argv) {
     req.method = "GET";
     req.follow_redirects = 1;
     req.max_redirects = 20;
+    req.insecure = insecure;
     req.user_agent = "Wget/1.21 (BananaOS 0.5)";
     req.ctx = &w;
     req.on_info = wget_info;

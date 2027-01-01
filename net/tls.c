@@ -9,9 +9,15 @@
 #include "random.h"
 #include "serial.h"
 #include "task.h"
+#include "rtc.h"
+#include "x509.h"
+#ifdef BANANA_USER_WORKER
+#include <stdio.h>
+#else
+#include "fs.h"
+#endif
 
-/* TLS 1.3 client - see tls.h for scope (notably: no certificate
- * validation). Section numbers refer to RFC 8446. */
+/* TLS 1.3 client - see tls.h for scope. Section numbers refer to RFC 8446. */
 
 #define TLS_AES_128_GCM_SHA256       0x1301
 #define TLS_CHACHA20_POLY1305_SHA256 0x1303
@@ -31,6 +37,7 @@
 #define HS_FINISHED       20
 #define HS_KEY_UPDATE     24
 
+#define OWN_ROOTS_MAX  (256u << 10)          /* of TLS_OWN_ROOTS */
 #define MAX_PLAINTEXT  16384u
 #define MAX_CIPHERTEXT (MAX_PLAINTEXT + 256u)
 
@@ -48,6 +55,8 @@ struct tls_conn {
     uint32_t    timeout_ms;
     uint16_t    suite;
     int         ciphers;                   /* TLS_CIPHERS_* offered */
+    int         insecure;
+    uint8_t*    certs;                     /* the Certificate message, while the handshake needs it */
     tls_dir_t   rx, tx;
     sha256_ctx_t transcript;
 
@@ -316,9 +325,9 @@ static uint32_t build_client_hello(uint8_t* m, const char* host, uint16_t group,
     m[o++] = 0x00; m[o++] = 0x0a; m[o++] = 0; m[o++] = 6; m[o++] = 0; m[o++] = 4;
     wr16(m + o, GROUP_X25519); o += 2;
     wr16(m + o, GROUP_SECP256R1); o += 2;
-    /* signature_algorithms (we don't verify, but must offer the usual ones) */
-    static const uint16_t sigs[] = { 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501,
-                                     0x0806, 0x0601, 0x0807, 0x0201, 0x0203 };
+    /* signature_algorithms: what crypto/pkverify.c can check (0x04xx to
+     * 0x06xx of RSA's first kind: in certificates only) */
+    static const uint16_t sigs[] = { 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0603, 0x0806, 0x0601 };
     uint32_t ns = sizeof(sigs) / sizeof(sigs[0]);
     m[o++] = 0x00; m[o++] = 0x0d;
     wr16(m + o, (uint16_t)(2 + ns * 2)); o += 2;
@@ -466,6 +475,94 @@ static int read_server_hello(tls_conn_t* t, uint8_t** msg, uint32_t* mlen, serve
     return parse_server_hello(t, *msg, *mlen, sh);
 }
 
+/* Certificate (section 4.4.2): the server's own first. They are checked at
+ * once; key is the server's then, inside t->certs */
+static int take_certificates(tls_conn_t* t, const uint8_t* m, uint32_t len, const char* host, pubkey_t* key) {
+    der_t c[X509_MAX_CHAIN];
+    int n = 0;
+    if (len < 8 || m[4] != 0) goto bad;              /* (the request's context: none) */
+    if (!(t->certs = (uint8_t*)kmalloc(len))) return NET_ERR_NOMEM;
+    memcpy(t->certs, m, len);
+    const uint8_t *p = t->certs + 8, *end = t->certs + len;
+    if (((uint32_t)m[5] << 16 | rd16(m + 6)) != len - 8) goto bad;
+    while (p < end) {
+        if (end - p < 3) goto bad;
+        uint32_t l = (uint32_t)p[0] << 16 | rd16(p + 1);
+        p += 3;
+        if (!l || l + 2 > (uint32_t)(end - p)) goto bad;
+        if (n < X509_MAX_CHAIN) { c[n].p = p; c[n++].end = p + l; }
+        p += l;
+        uint32_t x = rd16(p);                        /* (its extensions: nothing was asked for) */
+        p += 2;
+        if (x > (uint32_t)(end - p)) goto bad;
+        p += x;
+    }
+    if (t->insecure) return NET_OK;
+    char why[128];
+    tls_own_roots();
+    task_maybe_yield();
+    if (x509_check(c, n, host, (int64_t)rtc_now_utc(), key, why, sizeof(why))) return NET_OK;
+    fail(t, "%s", why);
+    return NET_ERR_PROTO;
+bad:
+    fail(t, "malformed Certificate message");
+    return NET_ERR_PROTO;
+}
+
+/* CertificateVerify (section 4.4.3): the handshake so far (th), signed with
+ * the certificate's key */
+static int check_possession(tls_conn_t* t, const uint8_t* m, uint32_t len, const pubkey_t* key, const uint8_t th[32]) {
+    static const struct { uint16_t id; uint8_t kind, hash; } ALG[] = {
+        { 0x0403, PK_P256, PK_SHA256 }, { 0x0503, PK_P384, PK_SHA384 }, { 0x0603, PK_P521, PK_SHA512 },
+        { 0x0804, PK_RSA, PK_SHA256 },  { 0x0805, PK_RSA, PK_SHA384 },  { 0x0806, PK_RSA, PK_SHA512 },
+    };
+    static const char WHAT[] = "TLS 1.3, server CertificateVerify";      /* (with its 0) */
+    uint8_t text[64 + sizeof(WHAT) + 32], h[64];
+    if (len < 8 || len != 8u + rd16(m + 6)) { fail(t, "malformed CertificateVerify message"); return NET_ERR_PROTO; }
+    if (t->insecure) return NET_OK;
+    memset(text, ' ', 64);
+    memcpy(text + 64, WHAT, sizeof(WHAT));
+    memcpy(text + 64 + sizeof(WHAT), th, 32);
+    for (unsigned i = 0; i < sizeof(ALG) / sizeof(ALG[0]); i++) {
+        if (ALG[i].id != rd16(m + 4) || ALG[i].kind != key->kind) continue;
+        pk_hash(ALG[i].hash, text, sizeof(text), h);
+        if (pk_verify(key, ALG[i].hash, key->kind == PK_RSA, h, m + 8, len - 8)) return NET_OK;
+        break;
+    }
+    fail(t, "the server does not have its certificate's key");
+    return NET_ERR_PROTO;
+}
+
+#ifdef BANANA_USER_WORKER
+static char* read_own_roots(uint32_t* n) {
+    FILE* f = fopen(TLS_OWN_ROOTS, "r");
+    char* b = f ? (char*)kmalloc(OWN_ROOTS_MAX) : NULL;
+    *n = b ? (uint32_t)fread(b, 1, OWN_ROOTS_MAX, f) : 0;
+    if (f) fclose(f);
+    return b;
+}
+#else
+static char* read_own_roots(uint32_t* n) {
+    int f = fs_find_file(TLS_OWN_ROOTS), k;
+    char* b = f >= 0 ? (char*)kmalloc(OWN_ROOTS_MAX) : NULL;
+    *n = b && (k = fs_read(f, 0, b, OWN_ROOTS_MAX)) > 0 ? (uint32_t)k : 0;
+    return b;
+}
+#endif
+
+void tls_own_roots(void) {
+    static volatile int state;                       /* 1: being read, 2: done */
+    while (state == 1) task_maybe_yield();
+    if (state) return;
+    state = 1;
+    uint32_t n;
+    char* b = read_own_roots(&n);
+    int k = b ? x509_trust(b, n) : 0;
+    if (k) klog("tls: %d certificate(s) of " TLS_OWN_ROOTS " trusted\n", k);
+    kfree(b);
+    state = 2;
+}
+
 static int handshake(tls_conn_t* t, const char* host) {
     uint8_t priv[32], pub[65], shared[32];
     uint16_t group = GROUP_X25519;
@@ -538,7 +635,9 @@ static int handshake(tls_conn_t* t, const char* host) {
 
     /* EncryptedExtensions, [CertificateRequest], Certificate,
      * CertificateVerify, Finished */
-    int cert_requested = 0;
+    int cert_requested = 0, step = 0;                /* 1: after the extensions, 2: the certificates, 3: the proof */
+    pubkey_t key;
+    memset(&key, 0, sizeof(key));
     for (;;) {
         r = next_hs_msg(t, &msg, &mlen);
         if (r != NET_OK) {
@@ -546,7 +645,13 @@ static int handshake(tls_conn_t* t, const char* host) {
             return r;
         }
         uint8_t type = msg[0];
-        if (type == HS_FINISHED) {
+        int is = type == HS_ENC_EXTENSIONS ? 1 : type == HS_CERTIFICATE ? 2 : type == HS_CERT_VERIFY ? 3 : type == HS_FINISHED ? 4 : 0;
+        if (is ? is != step + 1 : type != HS_CERT_REQUEST || step != 1) {
+            fail(t, "unexpected handshake message %u", type);
+            return NET_ERR_PROTO;
+        }
+        if (is) step = is;
+        if (is == 4) {
             uint8_t fkey[32], expect[32];
             hkdf_label(s_hs, "finished", NULL, 0, fkey, 32);
             transcript_hash(t, th);
@@ -559,12 +664,15 @@ static int handshake(tls_conn_t* t, const char* host) {
             hs_consume(t, mlen);
             break;
         }
-        if (type == HS_CERT_REQUEST) cert_requested = 1;
-        else if (type != HS_ENC_EXTENSIONS && type != HS_CERTIFICATE && type != HS_CERT_VERIFY) {
-            fail(t, "unexpected handshake message %u", type);
-            return NET_ERR_PROTO;
+        if (!is) cert_requested = 1;
+        if (is == 2 && (r = take_certificates(t, msg, mlen, host, &key)) != NET_OK) return r;
+        if (is == 3) {
+            transcript_hash(t, th);
+            if ((r = check_possession(t, msg, mlen, &key, th)) != NET_OK) return r;
+            kfree(t->certs);                         /* (the key was in them) */
+            t->certs = NULL;
+            memset(&key, 0, sizeof(key));
         }
-        /* Certificate / CertificateVerify are hashed but not validated */
         sha256_update(&t->transcript, msg, mlen);
         hs_consume(t, mlen);
     }
@@ -601,13 +709,14 @@ static int handshake(tls_conn_t* t, const char* host) {
     return NET_OK;
 }
 
-tls_conn_t* tls_connect(tcp_conn_t* tcp, const char* server_name, int ciphers, uint32_t timeout_ms,
+tls_conn_t* tls_connect(tcp_conn_t* tcp, const char* server_name, int ciphers, int insecure, uint32_t timeout_ms,
                         int* err, char* errmsg, uint32_t errmsg_len) {
     if (errmsg && errmsg_len) errmsg[0] = '\0';
     tls_conn_t* t = (tls_conn_t*)kzalloc(sizeof(tls_conn_t));
     if (!t) { *err = NET_ERR_NOMEM; return NULL; }
     t->tcp = tcp;
     t->ciphers = ciphers;
+    t->insecure = insecure;
     t->timeout_ms = timeout_ms;
     t->errmsg = errmsg;
     t->errmsg_len = errmsg_len;
@@ -617,6 +726,7 @@ tls_conn_t* tls_connect(tcp_conn_t* tcp, const char* server_name, int ciphers, u
     if (r != NET_OK) {
         *err = r;
         klog("tls: handshake with %s failed: %s\n", server_name, errmsg ? errmsg : "?");
+        kfree(t->certs);
         kfree(t->hs);
         kfree(t);
         return NULL;

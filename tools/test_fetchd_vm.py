@@ -33,7 +33,7 @@ TOOL = next((TMP / 'app').rglob('app-x86_64')).read_bytes()
 
 class Web(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
-    seen, cut, conns, now, most = [], [], set(), 0, 0
+    seen, cut, conns, now, most, certs = [], [], set(), 0, 0, b''
     lock = threading.Lock()
 
     def log_message(self, *_): pass
@@ -60,6 +60,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         elif p.startswith('/to/'): self.answer(b'', 302, Location='/' + p[4:])
         elif p == '/loop': self.answer(b'', 302, Location='/loop')
         elif p == '/none': self.answer(b'no such page\n', 404)
+        elif p == '/certs': self.answer(Web.certs)
         elif p == '/chunks':
             self.send_response(200)
             self.send_header('Transfer-Encoding', 'chunked')
@@ -99,14 +100,15 @@ class Web(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def serve(tls=None):
+def serve(tls=None, name='IP:10.0.2.2'):
     s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Web)
     s.daemon_threads = True
     if tls:
-        crt, key = TMP / f'c{tls}.pem', TMP / f'k{tls}.pem'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=test', '-keyout', key, '-out', crt], check=True, capture_output=True)
+        crt, key = TMP / f'c{tls}{name[:2]}.pem', TMP / f'k{tls}{name[:2]}.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', f'/CN={name[:2]}', '-addext', f'subjectAltName={name}', '-keyout', key, '-out', crt], check=True, capture_output=True)
         c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         c.minimum_version = c.maximum_version = tls
+        Web.certs += crt.read_bytes()
         c.load_cert_chain(crt, key)
         s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -168,6 +170,7 @@ def until(what, f, secs=10):
 CLIENTS = 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q -- "^fetchd --client" && echo client ${p#/proc/}; done'
 try:
     H, S, S12 = f'http://10.0.2.2:{serve()}', f'https://10.0.2.2:{serve(ssl.TLSVersion.TLSv1_3)}', f'https://10.0.2.2:{serve(ssl.TLSVersion.TLSv1_2)}'
+    OTHER = f'https://10.0.2.2:{serve(ssl.TLSVersion.TLSv1_3, "DNS:elsewhere.test")}'
     check('starts', m.wait(r'banana@[\w-]+:[^\n]*\$ ', 120, 0), m.text(0))
     m.cmd('cd')
     e('for i in $(seq 100); do ifconfig | grep -q "inet 10.0.2.15" && break; sleep 0.1; done; service fetchd status', r'fetchd +up +process \d+ \(starts at boot\)')
@@ -179,10 +182,13 @@ try:
 
     # an answer, its headers, what is said on the way
     e(f'curl {H}/hello', 'hello from the test', 'rc-0')
-    e(f'curl {S}/hello', 'hello from the test', 'rc-0')
+    # https: who the server is (net/x509.c). Nobody vouches for this one, until the owner does
+    e(f'curl {S}/hello', r'curl: \(35\) .*signed its certificate itself', 'rc-35', no=['hello from'])
+    e(f'curl -s {H}/certs | doas tee /etc/trusted-certificates.pem | grep -c BEGIN; curl {S}/hello', r'3\n', 'hello from the test', 'rc-0')
+    e(f'curl {OTHER}/hello', r'curl: \(35\) .*for another name than 10\.0\.2\.2', 'rc-35', no=['hello from'])
     e(f'curl {S12}/hello', r'curl: \(35\) .*protocol_version', 'rc-35')      # (net/tls.c speaks TLS 1.3 only: said as such)
     e(f'curl -I {H}/hello', r'HTTP/1\.1 200', '(?i)x-test: yes', 'rc-0')
-    e(f'curl -v {S}/hello', r'\* Connected to 10\.0\.2\.2', r'\* TLS 1\.3 connection using TLS_', '> GET /hello HTTP/1.1', '< HTTP/1.1 200', 'hello from the test')
+    e(f'curl -v {S}/hello', r'\* Connected to 10\.0\.2\.2', r'\* TLS 1\.3 connection using TLS_.*\(certificate verified\)', '> GET /hello HTTP/1.1', '< HTTP/1.1 200', 'hello from the test')
     e(f'curl -H "X-Mine: 7" -A me/1 {H}/hello', 'rc-0')
     check('   its headers arrived', any(h.get('X-Mine') == '7' and h.get('User-Agent') == 'me/1' for _, h in Web.seen), Web.seen[-2:])
     body = 'x' * 30000

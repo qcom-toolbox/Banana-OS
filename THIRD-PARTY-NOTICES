@@ -44,6 +44,11 @@ Daniel J. Bernstein, Wesley Janssen, Tanja Lange, Peter Schwabe,
 Matthew Dempsky, Sjaak Smetsers
 License: public domain - https://tweetnacl.cr.yp.to/
 
+Mozilla's list of certificate authorities (net/roots.c: the names and keys
+of those trusted for web servers, made by tools/mkroots.py)
+License: Mozilla Public License 2.0 (LICENSES/MPL-2.0.txt)
+Source: https://curl.se/docs/caextract.html, list of 2026-12-03
+
 Banana OS itself is licensed under the GNU General Public License,
 version 3 or (at your option) any later version (the file LICENSE); its
 SDK (sdk/) and its own files in ports/ under the BSD 2-Clause License
@@ -434,7 +439,7 @@ its upstream licence file(s) in /apps/<name>/, linked from
                     Mbed TLS 3.6.2 (dual-licensed Apache-2.0 or GPL-2.0-or-later:
                     used under the GPL-2.0-or-later, as Git is GPL-2.0),
                     curl 8.11.1 (curl licence, LICENSES/curl.txt), and
-                    Mozilla's CA certificate list of 2024-11-26
+                    Mozilla's CA certificate list of 2026-12-03
                     (/apps/git/cacert.pem, Mozilla Public License 2.0).
   tz 2026f          The IANA time zone database and zdump, by Arthur David
                     Olson, Paul Eggert and others: public domain (LICENSE).
