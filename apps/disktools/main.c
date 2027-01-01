@@ -17,6 +17,9 @@
 #include "diskpart.h"
 #include "disktools.h"
 
+/* (dpcmd.c asks for it: the commands speak English) */
+const char* tr(const char* s) { return s; }
+
 const char *YELLOW = "", *RED = "", *GREEN = "", *PLAIN = "";
 static const char* me;
 static int g_argc;

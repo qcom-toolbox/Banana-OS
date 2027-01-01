@@ -323,11 +323,13 @@ kernel/exbin.o: $(EXAMPLE_BPKZ)
 APPS     = mediaplayer music amethyst photos camera code store taskmgr notepad devmgr diskmgr files settings browser launcher installer startmenu nettray calpanel emojipick sheets writer
 APP_DEPS = $(SDK_DEPS) ports/ffmpeg/build.sh
 APP_MLIBC  = apps/app.mk sdk/graphics.mk $(MLIBC_LIBS)
+# the sources an app takes from elsewhere, as its Makefile names them (../diskmgr/dpcmd.c)
+APP_SHARED = $(wildcard $(patsubst ../%,apps/%,$(filter ../%.c,$(file < apps/$(1)/Makefile))))
 define APP_RULE
 # (&: one recipe makes both - two at once raced in its folder. The 32-bit one
 # with the SDK's library; the 64-bit one with mlibc, where the app's Makefile
 # includes apps/app.mk)
-apps/$(1)/$(1)-i686.bpk.z apps/$(1)/$(1)-x86_64.bpk.z &: $$(wildcard apps/$(1)/*.c) apps/$(1)/Makefile $$(APP_DEPS) $$(APP_MLIBC)
+apps/$(1)/$(1)-i686.bpk.z apps/$(1)/$(1)-x86_64.bpk.z &: $$(wildcard apps/$(1)/*.c) $$(call APP_SHARED,$(1)) apps/$(1)/Makefile $$(APP_DEPS) $$(APP_MLIBC)
 	$$(MAKE) -C apps/$(1) $(1)-i686.bpk.z
 	$$(MAKE) -C apps/$(1) $(1)-x86_64.bpk.z
 endef
@@ -443,7 +445,7 @@ endif
 APPS64      = procps kcmd init help nettools hwinfo hwtest netconf usertools timeconf srvtools disktools soundtools pkgtools unixtools cron desktools power hwtools doas setup phonetools dhcpc repod fetchd webhost desktop
 APPS64_BPKZ = $(foreach a,$(APPS64),apps/$(a)/$(a)-x86_64.bpk.z)
 define APP64_RULE
-apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(SDK_DEPS) $$(APP_MLIBC)
+apps/$(1)/$(1)-x86_64.bpk.z: $$(filter-out %.bpk %.bpk.z %/build,$$(wildcard apps/$(1)/*)) $$(call APP_SHARED,$(1)) $$(SDK_DEPS) $$(APP_MLIBC)
 	$$(MAKE) -s -C apps/$(1) $(1)-x86_64.bpk.z
 endef
 $(foreach a,$(APPS64),$(eval $(call APP64_RULE,$(a))))
