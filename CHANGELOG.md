@@ -4,6 +4,8 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Free memory is counted right.** (64-bit) After programs had ended, up to some tens of MB that were free still counted as used in the Task Manager, `free` and */proc/meminfo*: the system seemed to take more memory the longer it ran.
+- **`pgrep` and `pkill` choose by user, parent and terminal**: `-u NAME`, `-P PID`, `-t TERMINAL`, `-g GROUP`, `-i`, `--signal` and the other long names. `pkill -P PID` was taken for a signal. `ps -t` takes *ttyS0* and *tty1* too.
 - **Programs that had ended but never went away.** When a program with several threads was killed while it was starting others, some of those could stay in the list of processes for good (`<defunct>`), each taking up a place in it. They now go.
 - **`last` and `w`.** `last` lists who was logged in, from where and for how long - at the computer, on the desktop, over SSH - and each start of the system, back to when the system was installed; `w` who is logged in now and what runs in their terminal. `uptime` prints its line as on other Unix systems, with `-p` and `-s`.
 - **New icons, smooth at every size.** The programs, folders, files and drives on the desktop, in the Start menu, the taskbar and *Files* were drawings of 14 or 16 pixels, enlarged: now each is drawn at the size it is shown at, with soft edges. Photos, Media Player, Banana Code and other programs that had only a letter have a picture of their own, in the App Store too.

@@ -209,6 +209,8 @@ static int order(const void* pa, const void* pb) {
     return *(const int*)pa - *(const int*)pb;
 }
 
+static const char* g_cmd = "ps";                 /* (for its messages) */
+
 /* -u, -U: names or numbers */
 static int users_of(const char* s, unsigned* u, int n, int cap) {
     while (*s) {
@@ -218,7 +220,7 @@ static int users_of(const char* s, unsigned* u, int n, int cap) {
         struct passwd* pw = getpwnam(one);
         char* e;
         unsigned long v = strtoul(one, &e, 10);
-        if (!pw && (*e || !one[0])) { fprintf(stderr, "ps: no such user: %s\n", one); return -1; }
+        if (!pw && (*e || !one[0])) { fprintf(stderr, "%s: no such user: %s\n", g_cmd, one); return -1; }
         if (n < cap) u[n++] = pw ? (unsigned)pw->pw_uid : (unsigned)v;
         s += k;
         s += strspn(s, ", ");
@@ -226,11 +228,42 @@ static int users_of(const char* s, unsigned* u, int n, int cap) {
     return n;
 }
 
+/* a list of process numbers */
+static int nums_of(const char* s, int* to, int n, int cap) {
+    while (*s && n < cap) {
+        to[n++] = atoi(s);
+        s += strcspn(s, ", ");
+        s += strspn(s, ", ");
+    }
+    return n;
+}
+static int among(int v, const int* of, int n) {
+    for (int k = 0; k < n; k++) if (of[k] == v) return 1;
+    return 0;
+}
+
+/* -t: pts/0, ttyS0, tty1, with /dev/ or not; a number alone: pts/N; "-": those without one */
+static int on_tty(const banana_procinfo_t* p, const char* list) {
+    char name[24];
+    tty_name(p->tty, name, sizeof name);
+    for (const char* s = list; *s; ) {
+        char one[32];
+        size_t k = strcspn(s, ", ");
+        snprintf(one, sizeof one, "%.*s", (int)k, s);
+        const char* o = !strncmp(one, "/dev/", 5) ? one + 5 : one;
+        if (!strcmp(o, "-") || !strcmp(o, "?") ? p->tty < 0 : !strcmp(o, name) || (isdigit((unsigned char)*o) && !strncmp(name, "pts/", 4) && !strcmp(name + 4, o))) return 1;
+        s += k;
+        s += strspn(s, ", ");
+    }
+    return 0;
+}
+
 static int ps_main(int argc, char** argv) {
     int all = 0, notty_too = 0, headers = 1;
     const char* fmt = NULL;
     char fmtbuf[512] = "";
-    int pids[64], npid = 0, sel_tty = -100;
+    int pids[64], npid = 0;
+    const char* ttys = NULL;
     const char* names[16];
     int nname = 0;
     unsigned eu[16], ru[16];
@@ -251,7 +284,8 @@ static int ps_main(int argc, char** argv) {
             if (l == 0) { if (sort_by(v) < 0) return 1; continue; }
             if (l == 2) { for (const char* s = v; *s && npar < 16; ) { parents[npar++] = atoi(s); s += strcspn(s, ", "); s += strspn(s, ", "); } continue; }
             snprintf(as, sizeof as, "-%c%s", "?p?uUot"[l], v);        /* (as its short one) */
-            a = as;
+            a = strdup(as);                                          /* (-t keeps a piece of it) */
+            if (!a) return 1;
         }
         if (!strcmp(a, "--forest") || !strcmp(a, "--cumulative") || !strcmp(a, "--headers")) continue;
         if (!strcmp(a, "--no-headers") || !strcmp(a, "--no-heading")) { headers = 0; continue; }
@@ -288,7 +322,7 @@ static int ps_main(int argc, char** argv) {
                     for (char* s = (char*)val; *s && npid < 64; ) { pids[npid++] = atoi(s); s += strcspn(s, ", "); s += strspn(s, ", "); }
                     break;
                 case 'C': if (nname < 16) names[nname++] = val; break;
-                case 't': sel_tty = !strncmp(val, "pts/", 4) ? atoi(val + 4) : atoi(val); break;
+                case 't': ttys = val; break;
                 case 'u': if ((neu = users_of(val, eu, neu, 16)) < 0) return 1; break;
                 case 'U': if ((nru = users_of(val, ru, nru, 16)) < 0) return 1; break;
                 default: fprintf(stderr, "ps: unknown option -%c\n", *c); return 1;
@@ -332,7 +366,7 @@ static int ps_main(int argc, char** argv) {
     for (int i = 0; i < g_n; i++) {
         const banana_procinfo_t* p = &g_p[i];
         int ok;
-        if (npid || nname || neu || nru || npar || sel_tty != -100) {
+        if (npid || nname || neu || nru || npar || ttys) {
             ok = 0;
             for (int k = 0; k < npar; k++) if (p->ppid == parents[k]) ok = 1;
             for (int k = 0; k < neu; k++) if (owner_uid(p->pid, 0) == eu[k]) ok = 1;
@@ -341,7 +375,7 @@ static int ps_main(int argc, char** argv) {
             char cm[64];
             comm_of(p, cm, sizeof cm);
             for (int k = 0; k < nname; k++) if (!strcmp(cm, names[k])) ok = 1;
-            if (sel_tty != -100 && p->tty == sel_tty) ok = 1;
+            if (ttys && on_tty(p, ttys)) ok = 1;
         } else if (all && notty_too) ok = 1;
         else if (all) ok = p->tty != -1 || fmt == NULL;
         else if (notty_too) ok = 1;
@@ -394,17 +428,48 @@ static int sig_of(const char* s) {
 static int pgrep_main(int argc, char** argv, int kill_them) {
     int full = 0, exact = 0, list = 0, listfull = 0, newest = 0, oldest = 0, count = 0, inverse = 0, sig = SIGTERM;
     const char* delim = "\n";
-    const char* pat = NULL;
-    int parent = -1;
+    const char* pat = NULL, *ttys = NULL;
+    int parents[16], npar = 0, groups[16], ngr = 0, sessions[16], nses = 0, neu = 0, nru = 0, nocase = 0;
+    unsigned eu[16], ru[16];
+    g_cmd = kill_them ? "pkill" : "pgrep";
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
+        static const struct { const char* name; char c, val; } LONG[] = {
+            { "--full", 'f', 0 }, { "--exact", 'x', 0 }, { "--list-name", 'l', 0 }, { "--list-full", 'a', 0 }, { "--newest", 'n', 0 },
+            { "--oldest", 'o', 0 }, { "--count", 'c', 0 }, { "--inverse", 'v', 0 }, { "--ignore-case", 'i', 0 }, { "--delimiter", 'd', 1 },
+            { "--parent", 'P', 1 }, { "--euid", 'u', 1 }, { "--uid", 'U', 1 }, { "--pgroup", 'g', 1 }, { "--session", 's', 1 },
+            { "--terminal", 't', 1 }, { "--signal", 'S', 1 } };
+        char as[300];
+        for (int k = 0; k < (int)(sizeof LONG / sizeof *LONG); k++) {
+            size_t n = strlen(LONG[k].name);
+            if (strncmp(a, LONG[k].name, n) || (a[n] && a[n] != '=')) continue;
+            const char* v = !LONG[k].val ? "" : a[n] ? a + n + 1 : i + 1 < argc ? argv[++i] : "";
+            if (LONG[k].val && !*v) { fprintf(stderr, "%s: %s needs a value\n", g_cmd, LONG[k].name); return 2; }
+            if (LONG[k].c == 'S') {
+                if ((sig = sig_of(v)) < 0) { fprintf(stderr, "%s: unknown signal %s\n", g_cmd, v); return 2; }
+                a = NULL;
+                break;
+            }
+            if (LONG[k].c == 's') { nses = nums_of(v, sessions, nses, 16); a = NULL; break; }      /* (pkill's -s is a signal) */
+            snprintf(as, sizeof as, "-%c%s", LONG[k].c, v);
+            if (!(a = strdup(as))) return 3;
+            break;
+        }
+        if (!a) continue;
+        if (!strcmp(a, "--")) { if (i + 1 < argc) pat = argv[++i]; continue; }
         if (a[0] == '-' && a[1]) {
-            if (kill_them && (isdigit((unsigned char)a[1]) || isupper((unsigned char)a[1]))) {
+            if (kill_them && (isdigit((unsigned char)a[1]) || (isupper((unsigned char)a[1]) && a[1] != 'P' && a[1] != 'U') ||
+                              ((a[1] == 'P' || a[1] == 'U') && isupper((unsigned char)a[2])))) {       /* (-PIPE, -USR1; -P 12, -Uroot) */
                 sig = sig_of(a + 1);
                 if (sig < 0) { fprintf(stderr, "pkill: unknown signal %s\n", a + 1); return 2; }
                 continue;
             }
             for (const char* c = a + 1; *c; c++) {
+                const char* val = NULL;
+                if (strchr("PuUgtds", *c)) {
+                    val = c[1] ? c + 1 : (i + 1 < argc ? argv[++i] : NULL);
+                    if (!val) { fprintf(stderr, "%s: -%c needs a value\n", g_cmd, *c); return 2; }
+                }
                 switch (*c) {
                 case 'f': full = 1; break;
                 case 'x': exact = 1; break;
@@ -414,22 +479,32 @@ static int pgrep_main(int argc, char** argv, int kill_them) {
                 case 'o': oldest = 1; break;
                 case 'c': count = 1; break;
                 case 'v': inverse = 1; break;
-                case 'd': delim = c[1] ? c + 1 : (i + 1 < argc ? argv[++i] : "\n"); goto next;
-                case 'P': parent = atoi(c[1] ? c + 1 : (i + 1 < argc ? argv[++i] : "0")); goto next;
-                case 's': if (kill_them) { sig = sig_of(c[1] ? c + 1 : (i + 1 < argc ? argv[++i] : "TERM")); goto next; }
-                    /* fall through */
-                default: fprintf(stderr, "%s: unknown option -%c\n", kill_them ? "pkill" : "pgrep", *c); return 2;
+                case 'i': nocase = 1; break;
+                case 'd': delim = val; break;
+                case 'P': npar = nums_of(val, parents, npar, 16); break;
+                case 'g': ngr = nums_of(val, groups, ngr, 16); break;
+                case 't': ttys = val; break;
+                case 'u': if ((neu = users_of(val, eu, neu, 16)) < 0) return 2; break;
+                case 'U': if ((nru = users_of(val, ru, nru, 16)) < 0) return 2; break;
+                case 's':
+                    if (!kill_them) nses = nums_of(val, sessions, nses, 16);
+                    else if ((sig = sig_of(val)) < 0) { fprintf(stderr, "pkill: unknown signal %s\n", val); return 2; }
+                    break;
+                default: fprintf(stderr, "%s: unknown option -%c\n", g_cmd, *c); return 2;
                 }
+                if (val) break;
             }
-        next:
             continue;
         }
         pat = a;
     }
-    if (!pat && parent < 0) { fprintf(stderr, "usage: %s [-flaxnocv] PATTERN\n", kill_them ? "pkill [-SIGNAL]" : "pgrep"); return 2; }
+    if (!pat && !npar && !ngr && !nses && !neu && !nru && !ttys) {
+        fprintf(stderr, "usage: %s [-flaxnocvi] [-u USERS] [-P PARENTS] [-g GROUPS] [-t TERMINALS] [PATTERN]\n", kill_them ? "pkill [-SIGNAL]" : "pgrep");
+        return 2;
+    }
     if (load()) return 3;
     regex_t re;
-    if (pat && regcomp(&re, pat, REG_EXTENDED | REG_NOSUB)) { fprintf(stderr, "bad pattern: %s\n", pat); return 2; }
+    if (pat && regcomp(&re, pat, REG_EXTENDED | (exact ? 0 : REG_NOSUB) | (nocase ? REG_ICASE : 0))) { fprintf(stderr, "bad pattern: %s\n", pat); return 2; }
     int me = getpid(), found = 0, first = 1;
     const banana_procinfo_t* pick = NULL;
     for (int i = 0; i < g_n; i++) {
@@ -446,7 +521,12 @@ static int pgrep_main(int argc, char** argv, int kill_them) {
                 m = regexec(&re, subject, 1, &g, 0) == 0 && g.rm_so == 0 && subject[g.rm_eo] == 0;
             }
         }
-        if (parent >= 0 && p->ppid != parent) m = 0;
+        if ((npar && !among(p->ppid, parents, npar)) || (ngr && !among(p->pgid, groups, ngr)) || (nses && !among(p->sid, sessions, nses))) m = 0;
+        if (ttys && !on_tty(p, ttys)) m = 0;
+        int mine = !neu, really = !nru;
+        for (int k = 0; k < neu && !mine; k++) mine = owner_uid(p->pid, 0) == eu[k];
+        for (int k = 0; k < nru && !really; k++) really = owner_uid(p->pid, 1) == ru[k];
+        if (!mine || !really) m = 0;
         if (inverse) m = !m;
         if (!m) continue;
         if (newest || oldest) {

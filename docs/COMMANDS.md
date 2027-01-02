@@ -29,7 +29,7 @@ Every command of the shell. Inside Banana OS, `help <command>` shows the same wi
 | `xz`, `bzip2`, `zstd` and `unxz`, `xzcat`, `bzcat`, `zstdcat`, `xzgrep`... | The other compressors, which `tar xf` uses for `.tar.xz`, `.tar.bz2` and `.tar.zst` (64-bit: XZ Utils 5.8.1, bzip2 1.0.8, Zstandard 1.5.7) |
 | `rsync -a [--delete] <from>/ <to>/` | Copy a folder, only what changed; to another computer over SSH as `user@host:<folder>` (64-bit: rsync 3.4.1) |
 | `tree [-a] [folder]`, `file <file>...` | A folder and all below it, drawn; what kind of file each is, by its contents (64-bit: tree 2.2.1, file 5.46) |
-| `ps [aux \| -ef] [-o FIELDS] [-p PIDS] [-u USERS] [-C NAME] [--ppid PIDS] [--sort [-]FIELD]`, `pgrep [-l] [-f] [-u USER] <pattern>`, `pkill <pattern>`, `pidof <name>` | The processes: all, or those chosen; `ps aux --sort=-rss`: what takes the most memory first. Find or end some by a pattern (64-bit) |
+| `ps [aux \| -ef] [-o FIELDS] [-p PIDS] [-u USERS] [-C NAME] [--ppid PIDS] [--sort [-]FIELD]`, `pgrep [-l] [-f] [-u USERS] [-P PARENTS] [-t TERMINALS] [<pattern>]`, `pkill [-SIGNAL]` with the same, `pidof <name>` | The processes: all, or those chosen; `ps aux --sort=-rss`: what takes the most memory first. Find or end some by a pattern (64-bit) |
 | `killall <name>`, `pstree [-p]`, `fuser [-v] [-k] <file>` | End programs by name; the processes as a tree; who has a file open (64-bit: psmisc 23.7) |
 | `tmux` | Several terminals in one, which go on when it is closed: `tmux attach` comes back to them (64-bit: tmux 3.5a) |
 | `make`, `jq`, `bc`, `dc` | Build from a Makefile; read and change JSON; calculators of any precision (64-bit: GNU make 4.4.1, jq 1.8.1, GNU bc 1.08.2). `m4` and `lua`: `apt install m4`, `apt install lua` |
