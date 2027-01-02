@@ -188,9 +188,9 @@ class Machine:
                         f'doas umount /mnt/try && doas mount {m[1]} /mnt/try && md5sum < /mnt/try/p; md5sum < /tmp/p; head -c 512 /tmp/p | md5sum; doas umount /mnt/try', 200)
             sums = re.findall(r'^([0-9a-f]{32})', r, re.M)
             b = (self.d / f'{k}.img').read_bytes()[:60 << 20]
-            at = next((o for o in range(0, len(b), 512) if b[o] and hashlib.md5(b[o:o + 512]).hexdigest() == sums[-1]), None) if sums else None
+            at = next((o for o in range(0, len(b), 512) if any(b[o:o + 16]) and hashlib.md5(b[o:o + 512]).hexdigest() == sums[-1]), None) if sums else None
             there = at is not None and hashlib.md5(b[at:at + 5000000]).hexdigest() == sums[0]
-            self.check(f'drive {k} ({m[1]}): 5 MB written and read', len(sums) == 3 and sums[0] == sums[1] and there, f'{r}\nin the file: {there}')
+            self.check(f'drive {k} ({m[1]}): 5 MB written and read', len(sums) == 3 and sums[0] == sums[1] and there, f'{r}\nin the file: {there}, from {at}')
 
         if 'slot' in self.disks:                                      # (a card reader: its card out, and in again)
             self.qmp('eject', device='t', force=True)
