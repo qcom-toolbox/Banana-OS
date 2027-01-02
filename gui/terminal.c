@@ -271,8 +271,11 @@ void terminal_redirect_end(void) {
 
 int terminal_redirected(void) { return task_redir() != NULL; }
 
+static int capturing(void);
+static int g_cap_held;              /* (the 32-bit shell's `> file` too) */
 void* terminal_redirect_hold(void) {
     redir_t* r = task_redir();
+    g_cap_held = capturing();
     if (r) r->pid = -r->pid;
     return r;
 }
@@ -280,6 +283,7 @@ void* terminal_redirect_hold(void) {
 void terminal_redirect_unhold(void* h) {
     redir_t* r = (redir_t*)h;
     if (r) r->pid = -r->pid;
+    g_cap_held = 0;
 }
 
 void terminal_console_sink(void (*put)(void* ctx, const char* s, uint32_t n), void* ctx, int cols, int rows) {
@@ -451,7 +455,6 @@ void terminal_init(void) {
     terminal_clear();
 }
 
-static int capturing(void);
 static void putentry_cp(uint32_t cp, uint8_t fg, uint8_t bg, size_t row, size_t col);
 
 
@@ -584,7 +587,7 @@ char* terminal_capture_stop(uint32_t* len) {
 }
 
 static int capturing(void) {
-    return g_cap.active && g_cap.pid == task_current_pid();
+    return g_cap.active && !g_cap_held && g_cap.pid == task_current_pid();
 }
 
 static void capture_putc(char c) {
