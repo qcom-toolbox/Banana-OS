@@ -19,12 +19,17 @@ body = open(f'{H}/work/uw/tools/ci-boot.sh').read()
 cmds = [c.split(' ## ')[0] for c in re.findall(r"--cmd '([^']*)'", body[body.index('python3 tools/serialtest.py'):])][:-1]
 skip = ('NOTICES', 'laptop', 'usbc', 'wifi', 'selftest ram', 'selftest boot')
 cmds = [c for c in cmds if not any(s in c for s in skip)]
+HOG = {'same': '''head -c %s /dev/zero | tr "\\0" "q" | tail -c %s | wc -c; free -m''', 'random': '''head -c %s /dev/urandom | tail -c %s | wc -c; free -m'''}
+if os.environ.get('HOG'):
+    kind, much = os.environ['HOG'].split(':')
+    i = next(i for i, c in enumerate(cmds) if 'browser isolation' in c)
+    cmds.insert(i + 1, HOG[kind] % (much, much))
 class Vm:
     def __init__(s):
         subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', f'{D}/snap.qcow2', '1G'], check=True)
         for f in ('ser', 'mon'):
             if os.path.exists(f'{D}/{f}'): os.unlink(f'{D}/{f}')
-        s.p = subprocess.Popen(['qemu-system-x86_64', '-accel', 'tcg', '-cpu', 'Nehalem', '-cdrom', iso, '-boot', 'd', '-m', '512M', '-smp', '4', '-nic', 'none', '-display', 'none',
+        s.p = subprocess.Popen(['qemu-system-x86_64', '-accel', 'tcg', '-cpu', 'Nehalem', '-cdrom', iso, '-boot', 'd', '-m', os.environ.get('MEM', '512M'), '-smp', '4', '-nic', 'none', '-display', 'none',
                                 '-chardev', f'socket,id=s,path={D}/ser,server=on,wait=off,logfile={D}/serial.log', '-serial', 'chardev:s', '-monitor', f'unix:{D}/mon,server,nowait', '-drive', f'file={D}/snap.qcow2,if=none,format=qcow2,id=sn'])
         time.sleep(1); s.ser = socket.socket(socket.AF_UNIX); s.ser.connect(f'{D}/ser'); s.ser.settimeout(.5); s.raw = s.buf = ''
         s.m = socket.socket(socket.AF_UNIX); s.m.connect(f'{D}/mon'); s.m.settimeout(60); s.rd()
@@ -74,7 +79,7 @@ for b in range(boots):
     for c in cmds:
         if v.run(c, 400) is None: out.write(f'boot {b}: no end to: {c}\n{v.buf[-400:]}\n'); v.look(); ok = False; break
     if ok:
-        out.write(f'boot {b}: {time.time() - t0:.0f} s to the snapshot\n'); r = v.mon('savevm a')
+        low = re.findall(r'zswap: memory low[^\r\n]*', open(f'{D}/serial.log', errors='replace').read()); out.write(f'boot {b}: {time.time() - t0:.0f} s to the snapshot; {len(low)} x {low[-1:]}\n'); r = v.mon('savevm a')
         if 'rror' in r: out.write(r + '\n')
         for k in range(tries):
             if k: v.mon('loadvm a')

@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
-        snap: ["5 40", "30 1"]
+        mem: ["512M", "448M", "416M"]
+        hog: ["", "same:330000000", "random:300000000"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -24,6 +24,8 @@ jobs:
           nproc; qemu-system-x86_64 --version | head -1; grep -m1 "model name" /proc/cpuinfo
       - env:
           GH_TOKEN: ${{ github.token }}
+          MEM: ${{ matrix.mem }}
+          HOG: ${{ matrix.hog }}
         run: |
           mkdir -p ~/work/i55 ~/work/sccs ~/iso
           ln -s "$PWD" ~/work/uw
@@ -32,7 +34,7 @@ jobs:
           mv "$(find . -name Banana_OS.iso | head -1)" ~/work/i55/c.iso
           xorriso -osirrox on -indev ~/work/i55/c.iso -extract /boot/kernel64.bin ~/work/i55/c.kernel
           cd ~/work/sccs
-          timeout 2100 python3 ~/work/uw/tools/lv.py c ~/work/i55/c.iso ~/work/i55/c.kernel ${{ matrix.snap }} || echo "rc $?"
+          timeout 2100 python3 ~/work/uw/tools/lv.py c ~/work/i55/c.iso ~/work/i55/c.kernel 6 8 || echo "rc $?"
           tail -c 20000 lv-c.txt
       - if: always()
         run: pkill qemu-system || true; grep -c "^boot .* try" ~/work/sccs/lv-c.txt; grep -n "STALL\|no end" ~/work/sccs/lv-c.txt || true
