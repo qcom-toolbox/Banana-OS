@@ -238,6 +238,8 @@ void task_kick_idle(int max);
  * no kernel lock held - drivers/msi.c runs bottom halves then) */
 int task_ap_idle(int cpu);
 /* the core has no task: what runs on it next loads its tables first (any core) */
+/* what core cpu is at, for a message: its task's name, "at rest" or "in the kernel" */
+const char* task_core_name(int cpu);
 int task_core_waits(int cpu);
 
 #endif

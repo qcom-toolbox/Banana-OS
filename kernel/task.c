@@ -265,6 +265,10 @@ static uint64_t g_core_busy[SMP_MAX_CPUS];  /* per core: milliseconds it ran tas
  * efficient one. The boot core counts as busy (it runs the kernel). */
 static int core_busy(int c) { return c == 0 || !g_ap[c].idle; }
 int task_ap_idle(int cpu) { return cpu > 0 && cpu < SMP_MAX_CPUS && g_ap[cpu].idle; }
+const char* task_core_name(int cpu) {
+    task_t* t = cpu > 0 && cpu < SMP_MAX_CPUS ? g_ap[cpu].task : NULL;
+    return t ? t->name : task_ap_idle(cpu) ? "at rest" : "in the kernel";
+}
 int task_core_waits(int cpu) { return cpu ? task_ap_idle(cpu) : *(task_t* volatile*)&g_current == &g_idle; }
 
 /* may t run app code on core c (its affinity, sched_setaffinity)? */
@@ -272,12 +276,11 @@ static inline int aff_ok(const task_t* t, int c) { return !t->aff || ((t->aff >>
 /* t may run only on the boot core */
 static inline int aff_boot_only(const task_t* t) { return t->aff == 1; }
 
-/* (t NULL: for any task) */
 static int pick_idle_core_for(const task_t* t) {
     if(g_sleep_pause)return -1;
     int best = -1, best_score = -1, n = cpu_count();
     for (int c = 1; c < n; c++) {
-        if (!g_ap[c].idle || (t && !aff_ok(t, c))) continue;
+        if (!g_ap[c].idle || !aff_ok(t, c)) continue;
         const cpu_topo_t* tc = cpu_topo(c);
         int alone = 1;
         for (int s = 0; s < n; s++)
@@ -287,7 +290,6 @@ static int pick_idle_core_for(const task_t* t) {
     }
     return best;
 }
-static int pick_idle_core(void) { return pick_idle_core_for(NULL); }
 
 /* kernel work was shared out (kernel/kwork.c): up to max idle cores woken */
 void task_kick_idle(int max) {
