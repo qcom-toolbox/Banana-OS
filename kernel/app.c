@@ -7951,6 +7951,11 @@ int app_exit_code(int pid) {
     return -1;
 }
 
+/* whose child a process is, and who takes a zombie's status: one answer at a
+ * time. (A child that ended while its parent did was left to the parent, gone
+ * a moment later: a zombie nobody could wait for, its slot never free again) */
+static spinlock_t g_kin = SPINLOCK_INIT;
+
 /* the process ended: what it held goes back; with a parent that may wait
  * for it, it stays as a zombie (its status) and the parent gets SIGCHLD */
 static void proc_finish(app_proc_t* p) {
@@ -7972,6 +7977,10 @@ static void proc_finish(app_proc_t* p) {
     p->wstatus = sig ? (sig & 0x7F) : ((p->exit_code & 0xFF) << 8);
     g_ended[g_ended_at] = (ended_t){ p->seq, sig ? 128 + sig : p->exit_code & 0xFF };
     g_ended_at = (g_ended_at + 1) % 16;
+    teardown(p);
+    /* (now, not before: until its threads have stopped they can make children,
+     * and the parent may have ended while this waited for them or its files) */
+    uintptr_t fl = spin_lock_irq(&g_kin);
     app_proc_t* init = proc_by_pid(1);
     int orphans = 0;
     for (int i = 0; i < APP_MAX; i++) {                 /* its children: init's now (without one, nobody's) */
@@ -7982,16 +7991,16 @@ static void proc_finish(app_proc_t* p) {
         else if (c->zombie) { c->zombie = 0; c->used = 0; }
         else c->ppid = 0;
     }
-    if (orphans) proc_signal(init, 17);
-    teardown(p);
-    /* (now, not before: the parent may have ended while this waited for its
-     * threads or its files, and init is the one to hear of it) */
     app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
-    if (parent && parent->sig_disp[17] != BANANA_SIG_IGNORE) {
-        if (!(parent->chld_how & 16)) p->zombie = 1;    /* (used stays: the slot is its status) */
-        tell_parent(parent, p, sig ? 2 : 1, sig ? sig : p->exit_code & 0xFF);     /* SIGCHLD (CLD_KILLED, CLD_EXITED) - and a waitpid wakes */
-    } else if (parent) proc_wake(parent);               /* (a waitpid: ECHILD, if that was the last) */
-    if (!p->zombie) p->used = 0;
+    int tell = parent && parent->sig_disp[17] != BANANA_SIG_IGNORE, of = p->ppid;
+    sigq_info_t news = { 17, sig ? 2 : 1 /* CLD_KILLED, CLD_EXITED */, p->seq, p->ruid, sig ? sig : p->exit_code & 0xFF, 0 };
+    if (tell && !(parent->chld_how & 16)) p->zombie = 1;      /* (used stays: the slot is its status) */
+    else p->used = 0;
+    spin_unlock_irq(&g_kin, fl);                        /* (from here the slot may be another's) */
+    if (orphans) proc_signal(init, 17);
+    parent = parent ? proc_by_pid(of) : NULL;           /* (ended meanwhile: init was told, above, on its way) */
+    if (parent && tell) proc_send(parent, -1, &news);   /* SIGCHLD - and a waitpid wakes */
+    else if (parent) proc_wake(parent);                 /* (a waitpid: ECHILD, if that was the last) */
 }
 
 #ifdef __x86_64__
@@ -8505,6 +8514,9 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
                 return c->seq;
             }
             if (c->zombie) {
+                uintptr_t kfl = spin_lock_irq(&g_kin);   /* (one of its threads only) */
+                int mine = c->used && c->zombie && c->ppid == p->seq && c->pid != -1;
+                if (!mine) { spin_unlock_irq(&g_kin, kfl); continue; }
                 int st = c->wstatus, id = c->seq;
                 uint64_t us = c->cpu_done_us + c->cpu_kids_us;
                 if (!(options & WNOWAIT_F)) p->cpu_kids_us += us;
@@ -8515,6 +8527,7 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
                     c->zombie = 0;
                     c->used = 0;
                 }
+                spin_unlock_irq(&g_kin, kfl);
                 if (status) *status = st;
                 return id;
             }
