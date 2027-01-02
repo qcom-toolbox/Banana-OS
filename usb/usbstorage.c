@@ -54,7 +54,8 @@ typedef struct msc {
     uint8_t  at;               /* the drive the commands below are for */
     uint8_t  sense[3];         /* why the last one failed: key, code, more of it */
     iowait_t lock;             /* one command at a time, and what is in `data` with it */
-    uint32_t last;             /* when the last one was */
+    uint32_t looked;           /* when the drives were last asked for their medium */
+    uint8_t  look;             /* a command found it gone: they are asked at once */
     /* here, not on the stack: one that timed out is still the controller's, which writes
      * its end into it whenever the drive answers, or is unplugged */
     usb_xfer_t in, out;
@@ -139,7 +140,6 @@ static int scsi(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint8_t* data, ui
     memcpy(b + 8, &data_len, 4);
     b[12] = dir_in ? 0x80 : 0x00;
     b[13] = m->at;
-    m->last = timer_ms();
     b[14] = m->atapi ? 12 : cdb_len;
     memcpy(b + 15, cdb, cdb_len);
     if (bulk(m, m->ep_out, b, 31) != 31) { reset_recovery(m); return -1; }
@@ -218,8 +218,11 @@ static int rw(lun_t* l, int write, lba_t lba, uint32_t count) {
     for (int tries = 0; tries < 3; tries++) {
         int r = scsi(m, cdb, len, m->data, bytes, !write);
         if (r == (int)bytes) return 0;
-        if (r == -2) request_sense(m);
-        if (l->changed && l->slot) return -1;        /* (another card: not what is mounted) */
+        if (r != -2) continue;
+        request_sense(m);
+        if (!no_medium(m) && !(l->changed && l->slot)) continue;
+        m->look = 1;
+        return -1;                                   /* (no card, or another one: not what is mounted) */
     }
     return -1;
 }
@@ -320,12 +323,14 @@ static void medium_in(lun_t* l) {
 }
 
 /* the drives whose medium may come and go: has it? (usbd, between everything
- * else; a drive in use is left alone - its commands say what happened) */
+ * else. Also while it is read: whoever asked an empty slot again and again -
+ * a list of the drives does - kept it from being looked at, and the card that
+ * was gone stayed in that list) */
 static void msc_poll(usb_device_t* d) {
     msc_t* m = (msc_t*)d->drvdata;
-    if (!m || m->lock.busy || timer_ms() - m->last < LOOK_MS || busy(m)) return;
+    if (!m || m->lock.busy || (!m->look && timer_ms() - m->looked < LOOK_MS) || busy(m)) return;
     static const uint8_t ready[6] = { 0, 0, 0, 0, 0, 0 };
-    m->last = timer_ms();
+    m->look = 0;
     for (int i = 0; i < m->nlun && d->present; i++) {
         lun_t* l = &m->lun[i];
         if (!l->removable) continue;
@@ -356,6 +361,7 @@ static void msc_poll(usb_device_t* d) {
         }
         if (r == -1) break;              /* (no answer: not now) */
     }
+    m->looked = timer_ms();
 }
 
 static int msc_probe(usb_device_t* d) {

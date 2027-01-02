@@ -695,6 +695,9 @@ static void good(const model_t* m) {
         v->cards = 1;
         WAIT
         if (disks[0].used || !disks[1].used) fail("the card that was taken out is still there, or the other one is not");
+        v->cards = 0;                                       /* and one that somebody goes on reading */
+        for (int i = 0; i < 20 && disks[1].used; i++) { disks[1].read(&disks[1], 0, 1, b); for (int k = 0; k < 30; k++) { clock_ms += 10; usb_poll(); } }
+        if (disks[1].used) fail("a card that is read all the time is not seen to go");
         free(b);
     } else if (!strcmp(m->name, "DVD drive")) {
         uint8_t* b = malloc(200 * 2048);
