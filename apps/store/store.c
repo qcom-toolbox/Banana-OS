@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include "../../gui/iconpic.h"
 
 #define SIDE_W   188
 #define TOP_H    56
@@ -289,6 +291,33 @@ static int side_step(void) { int s = ncats ? (win.h - 104 - 12 - 184) / ncats : 
 static int side_y(int i) { return i < 3 ? 64 + i * 30 : 184 + (i - 3) * side_step(); }
 
 /* ── drawing ── */
+/* c with opacity a (0..255) on the window's pixel at (px, py) */
+static void blend(int px, int py, unsigned int c, unsigned int a) {
+    if (px < 0 || py < 0 || px >= win.w || py >= win.h || !a) return;
+    unsigned int *o = &win.px[py * win.w + px], r = 0;
+    for (int k = 0; k < 24; k += 8) r |= ((c >> k & 255) * a + (*o >> k & 255) * (255 - a)) / 255 << k;
+    *o = r;
+}
+
+/* the ground of an app that has no picture: round corners, a little lighter at the top */
+static void tile(int x, int y, int size, unsigned int c) {
+    int r = size / 5 * 8;                                                /* (in eighths of a pixel) */
+    for (int yy = 0; yy < size; yy++) {
+        unsigned int row = 0;
+        for (int k = 0; k < 24; k += 8) { int v = (int)(c >> k & 255) + 22 - yy * 34 / size; row |= (unsigned int)(v < 0 ? 0 : v > 255 ? 255 : v) << k; }
+        for (int xx = 0; xx < size; xx++) {
+            int in = 0;
+            for (int s = 0; s < 16; s++) {
+                int dx = xx * 8 + s % 4 * 2 + 1, dy = yy * 8 + s / 4 * 2 + 1;
+                if (dx > size * 4) dx = size * 8 - dx;
+                if (dy > size * 4) dy = size * 8 - dy;
+                in += dx >= r || dy >= r || (r - dx) * (r - dx) + (r - dy) * (r - dy) <= r * r;
+            }
+            blend(x + xx, y + yy, row, (unsigned int)in * 255 / 16);
+        }
+    }
+}
+
 static void draw_icon(int i, int x, int y, int size) {
     icon_t* ic = &icons[i];
     if (ic->state == 1) {                       /* load it now (once) */
@@ -297,32 +326,19 @@ static void draw_icon(int i, int x, int y, int size) {
         unsigned int* src = banana_image_load(ic->path, &w, &h, e, sizeof(e));
         ic->state = 2;
         if (src && w > 0 && h > 0) {
-            ic->px = malloc((size_t)ICON * 2 * ICON * 2 * 4);
-            if (ic->px) {
-                int S = ICON * 2;               /* kept at 104 px: enough for the app's page */
-                for (int yy = 0; yy < S; yy++)
-                    for (int xx = 0; xx < S; xx++) ic->px[yy * S + xx] = src[(long)(yy * h / S) * w + xx * w / S];
-                ic->state = 3;
-            }
+            const int S = ICON * 2;             /* kept at both sizes it is shown at */
+            ic->px = malloc(((size_t)S * S + (size_t)ICON * ICON) * 4);
+            if (ic->px) { iconpic_fit(src, w, h, ic->px, S); iconpic_fit(src, w, h, ic->px + S * S, ICON); ic->state = 3; }
         }
         free(src);
     }
     if (ic->state == 3 && ic->px) {
-        int S = ICON * 2;
-        for (int yy = 0; yy < size; yy++) {
-            int py = y + yy;
-            if (py < 0 || py >= win.h) continue;
-            for (int xx = 0; xx < size; xx++) {
-                int px = x + xx;
-                if (px < 0 || px >= win.w) continue;
-                win.px[py * win.w + px] = ic->px[(yy * S / size) * S + xx * S / size];
-            }
-        }
+        const unsigned int* p = size == ICON ? ic->px + ICON * 2 * ICON * 2 : ic->px;
+        for (int k = 0; k < size * size; k++) blend(x + k % size, y + k / size, p[k] & 0xFFFFFFu, p[k] >> 24);
         return;
     }
     unsigned int c = name_color(pkgs[i].name);
-    bwin_fill_rect(&win, x, y, size, size, c);
-    bwin_fill_rect(&win, x, y, size, 2, c + 0x202020u);
+    tile(x, y, size, c);
     char l[2] = { pkgs[i].title[0], 0 };
     if (l[0] >= 'a' && l[0] <= 'z') l[0] -= 32;
     int fs = size * 6 / 10;

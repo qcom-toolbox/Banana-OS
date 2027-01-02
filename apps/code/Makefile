@@ -5,6 +5,7 @@ VERSION     = 1.0
 TYPE        = gui
 DESCRIPTION = Write and run programs: Python, Java, C, C++, Go, Rust, C#... and Banana OS apps
 AUTHOR      = Banana OS
+ICON        = icon.png
 SRCS        = main.c editor.c build.c ext.c json.c tcclib.c
 
 # TinyCC (ports/tcc/build.sh): its source for libtcc, and the libraries

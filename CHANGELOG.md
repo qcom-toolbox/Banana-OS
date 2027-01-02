@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **New icons, smooth at every size.** The programs, folders, files and drives on the desktop, in the Start menu, the taskbar and *Files* were drawings of 14 or 16 pixels, enlarged: now each is drawn at the size it is shown at, with soft edges. Photos, Media Player, Banana Code and other programs that had only a letter have a picture of their own, in the App Store too.
 - **`ps` sorts and chooses by user**: `ps aux --sort=-rss` shows what takes the most memory first, `ps -u NAME` only that user's programs (it showed everybody's), `--ppid` the children of a program.
 - **Disks bigger than 2 TB can be used whole, and those with sectors of 4096 bytes work.** A hard disk of 3 TB or more ended at 2 TB, and its partitions past there did not show; some NVMe drives, hard disks and USB cases, whose sectors are longer than the usual 512 bytes, were not taken at all. Both are now read, partitioned (GPT) and formatted, with *Disk Management* as with `part`. A partition of more than 2 TB gets exFAT: FAT32 ends there. (Banana OS itself is installed on disks with sectors of 512 bytes only, in their first 2 TB.)
 - **USB card readers**: every slot works, not only the first, and a card put in after the reader was plugged in shows up within a few seconds. Until now only a card that was in the first slot from the start was seen. Taking a card out removes its drive.

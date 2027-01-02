@@ -4,6 +4,7 @@ TITLE       = Disk Management
 VERSION     = 1.0
 TYPE        = gui
 CATEGORY    = System
+ICON        = icon.png
 DESCRIPTION = Disk Management: volumes and partitions - new, format, delete, mount
 AUTHOR      = Banana OS
 K           = ../../gui

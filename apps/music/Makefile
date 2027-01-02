@@ -5,6 +5,7 @@ VERSION     = 1.0
 TYPE        = gui
 DESCRIPTION = Your music library: albums, artists, a queue, an equalizer and a visualizer (after Amethyst)
 AUTHOR      = Banana OS
+ICON        = icon.png
 SRCS        = music.c
 
 # FFmpeg's sound-only build, for both CPUs (ports/ffmpeg/build.sh ... audio)

@@ -5,6 +5,7 @@ VERSION     = 1.0
 TYPE        = gui
 DESCRIPTION = Amethyst Music (music.office-works.ch): stream the catalogue, playlists, recommendations
 AUTHOR      = Banana OS
+ICON        = icon.png
 SRCS        = amethyst.c
 
 # FFmpeg's sound-only build (with WebP for the covers), for both CPUs

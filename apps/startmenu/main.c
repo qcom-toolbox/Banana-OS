@@ -139,19 +139,20 @@ void host_open_path(const char* path) {
 void host_close(void) { done(); }
 
 void host_program_icon(int sm, const char* app, int x, int y, int big, uint32_t bg) {
+    (void)bg;
     progicon_scale = big ? 2 : 1;
     switch (sm) {
-    case SM_TERMINAL: progicon_terminal(x, y, bg); break;
-    case SM_FILES:    progicon_files(x, y, bg); break;
-    case SM_BROWSER:  progicon_browser(x, y, bg); break;
-    case SM_NOTEPAD:  progicon_notepad(x, y, bg); break;
-    case SM_APPS:     progicon_apps(x, y, bg); break;
-    case SM_TASKMGR:  progicon_taskmgr(x, y, bg); break;
-    case SM_DEVMGR:   progicon_devmgr(x, y, bg); break;
-    case SM_DISKMGR:  progicon_diskmgr(x, y, bg); break;
-    case SM_SETTINGS: progicon_settings(x, y, bg); break;
-    case SM_INSTALL:  progicon_install(x, y, bg); break;
-    default:          progicon_app(app ? app : "", x, y, bg); break;
+    case SM_TERMINAL: progicon_terminal(x, y); break;
+    case SM_FILES:    progicon_files(x, y); break;
+    case SM_BROWSER:  progicon_browser(x, y); break;
+    case SM_NOTEPAD:  progicon_notepad(x, y); break;
+    case SM_APPS:     progicon_apps(x, y); break;
+    case SM_TASKMGR:  progicon_taskmgr(x, y); break;
+    case SM_DEVMGR:   progicon_devmgr(x, y); break;
+    case SM_DISKMGR:  progicon_diskmgr(x, y); break;
+    case SM_SETTINGS: progicon_settings(x, y); break;
+    case SM_INSTALL:  progicon_install(x, y); break;
+    default:          progicon_app(app ? app : "", x, y); break;
     }
     progicon_scale = 1;
 }
