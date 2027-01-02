@@ -106,7 +106,7 @@ CHECKS = [                                      # (command, text its output must
     (r'''printf '\303\211cole\n' > /tmp/e.txt; echo g-$(grep -ic "$(printf '\303\251')cole" /tmp/e.txt)$(grep -c '^[[:upper:]]cole' /tmp/e.txt)$(grep -c '^\w*$' /tmp/e.txt)''', 'g-111'),
     (r'''echo s-$(sed 's/.*/\L&/' /tmp/e.txt | od -An -tx1 | tr -d ' ')-$(sed 's/[[:alpha:]]/x/g' /tmp/e.txt)-$(awk '{print length($0) "-" match($0, /^[[:alpha:]]+$/)}' /tmp/e.txt)''', 's-c3a9636f6c650a-xxxxx-5-1'),
     ('vim -es -u NONE -c "redir! > /tmp/enc.txt" -c "set encoding?" -c "redir END" -c q! < /dev/null; tr -d "\\n " < /tmp/enc.txt', 'encoding=utf-8'),
-    ('''w() { "$@" 2>&1 | sed "s,.*: ,,"; }; echo "$(w cat /etc/hostname/x)+$(w ls /etc/hostname/x/y)+$(w mkdir /etc/hostname/d)+$(w cat /etc/none/x)"''', "Not a directory+Not a directory+Not a directory+No such file or directory"),
+    ('''why() { "$@" 2>&1 | sed "s,.*: ,,"; }; echo "$(why cat /etc/hostname/x)+$(why ls /etc/hostname/x/y)+$(why mkdir /etc/hostname/d)+$(why cat /etc/none/x)"''', "Not a directory+Not a directory+Not a directory+No such file or directory"),
     # /proc/PID/fd
     ('[ "$(ls -l /proc/self/fd | grep -c "^l")" -ge 3 ] && echo fds-""ok', 'fds-ok'),
     ('exec 7< /etc/hostname; echo f-$(readlink /proc/$$/fd/7)-$(cat /proc/$$/fd/7 | wc -l)', 'f-/etc/hostname-1'),
@@ -266,7 +266,7 @@ CHECKS = [                                      # (command, text its output must
     ('ps -u nosuchuser; ps -e --sort=nosuchkey; echo "rc $?"', 'rc 1'),
     ('uptime | grep -qE "^ [0-9:]{8} up .*[0-9]+ users?,  load average: [0-9.]+, [0-9.]+, [0-9.]+$" && uptime -p | grep -qE "^up [0-9]+ minute" && uptime -s | grep -qE "^$(who -b | grep -o "20[0-9-]* [0-9]*"):[0-9][0-9]:[0-9][0-9]$" && echo so long', 'so long'),
     ('last -n 1 $(id -un) | head -1 | grep -qE "^$(id -un) .*still logged in$" && last reboot | head -1 | grep -qF "system boot  $(uname -r | cut -c1-16)" && last reboot | head -1 | grep -q "still running$" && last | tail -n 1 | grep -q "^wtmp begins " && echo history', 'history'),
-    ('w | sed -n 2p | tr -s " "; w -h | grep -cE "^$(id -un) +ttyS0 .* (w|grep) -"', 'USER TTY FROM LOGIN@ WHAT'),
+    ('w > wo; cat wo; [ "$(sed -n 2p wo | tr -s " ")" = "USER TTY FROM LOGIN@ WHAT" ] && grep -qE "^$(id -un) +$(tty | cut -c6-) .* w$" wo && rm wo && echo at work', 'at work'),
     (': > wt; last -f wt; echo "rc $? $(last -f /nonexistent 2>&1)"', 'rc 0 last: /nonexistent: No such file or directory'),
     ('cd /tmp; seq 5 > pa; seq 5 | sed s/3/three/ > pb; diff -u pa pb > pd; patch pa pd && cmp pa pb && patch -R pa < pd > /dev/null && sed -n 3p pa | tr 3 T; rm pa pb pd', 'T'),
     # processor time, not the time of day: a sleep has next to none, a loop some; the shell counts its children's
