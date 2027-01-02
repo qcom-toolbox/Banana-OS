@@ -131,7 +131,7 @@ def sh(cmd, secs=60):
 
 
 def memory():
-    t = sh('sync; echo 3 | doas tee /proc/sys/vm/drop_caches > /dev/null 2>&1; sleep 3; echo 3 | doas tee /proc/sys/vm/drop_caches > /dev/null 2>&1; cat /proc/meminfo; echo "tasks $(ls -d /proc/[0-9]* | wc -l)"; ps -eo rss,args | sort -rn | head -12')
+    t = sh('sync; doas drop_caches > /dev/null 2>&1; sleep 3; doas drop_caches > /dev/null 2>&1; cat /proc/meminfo; echo "tasks $(ls -d /proc/[0-9]* | wc -l)"; ps -eo rss,args | sort -rn | head -12')
     m = re.search(r'MemAvailable:\s+(\d+)', t)
     (OUT / f'memory-{len(seen)}.txt').write_text(t)
     return int(m[1]) >> 10 if m else -1

@@ -196,8 +196,11 @@ static int do_swap(char* s) {
 static int do_drop(void) {
     uint32_t files = fs_evict(0xFFFFFFFFu, 0), blocks = 0;
     if (ext4_mounted()) { ext4_flush(); blocks = ext4_cache_trim(ext4_cache_bytes()); }
-    uint32_t entries = fs_unload_idle(0);
-    sayf("drop_caches: %u KB of file data, %u KB of disk blocks, %u entries of folders not in use", files / 1024u, blocks / 1024u, entries);
+    uint32_t entries = fs_unload_idle(0), code = 0;
+#ifdef __x86_64__
+    code = app_code_trim(0);                        /* (programs that ended: their code is kept for a minute) */
+#endif
+    sayf("drop_caches: %u KB of file data, %u KB of disk blocks, %u KB of programs not running, %u entries of folders not in use", files / 1024u, blocks / 1024u, code / 1024u, entries);
     return 0;
 }
 

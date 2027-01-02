@@ -83,7 +83,7 @@ def sh(cmd, secs=60):
 
 
 def free_mb():
-    m = re.search(r'MemAvailable:\s+(\d+)', sh('sync; echo 3 | doas tee /proc/sys/vm/drop_caches > /dev/null 2>&1; sleep 1; cat /proc/meminfo'))
+    m = re.search(r'MemAvailable:\s+(\d+)', sh('sync; doas drop_caches > /dev/null; sleep 1; cat /proc/meminfo'))
     return int(m[1]) >> 10 if m else -1
 
 

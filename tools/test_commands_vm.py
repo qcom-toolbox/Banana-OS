@@ -201,7 +201,7 @@ CHECKS = [                                      # (command, text its output must
     ('swap', 'Compressed memory: on'),
     ('swap off | head -1; doas swap on | head -1', 'Compressed memory: off'),
     ('swap | head -1', 'Compressed memory: on'),
-    ('drop_caches', 'KB of file data'),
+    ('drop_caches', 'KB of programs not running'),
     ('fsck; echo rc-$?', 'Pass 2:'),
     ('fsck -q; echo rc-$?', 'rc-2'),
     ("doas su bob -c 'swap off; fsck; echo swap off > /proc/diskctl' > /dev/null 2>&1; swap | head -1", 'Compressed memory: on'),
