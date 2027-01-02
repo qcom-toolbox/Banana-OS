@@ -48,12 +48,12 @@ static int table_ok(const uint8_t* p, unsigned minimum) {
 static uint64_t hpet_read(void) {
     if(!g_hpet64)return g_hpet[0xf0/4];
 #ifdef __x86_64__
-    return *(volatile uint64_t*)(g_hpet+0xf0/4);
-#else
+    uint64_t v=*(volatile uint64_t*)(g_hpet+0xf0/4);
+    if(!timer_maybe_torn(v))return v;
+#endif
     uint32_t hi,lo,again;
     do { hi=g_hpet[0xf4/4];lo=g_hpet[0xf0/4];again=g_hpet[0xf4/4]; } while(hi!=again);
     return (uint64_t)hi<<32 | lo;
-#endif
 }
 static uint32_t narrow_read(void) { return g_hpet?(uint32_t)hpet_read():inl(g_pm_port); }
 static int counter_moves(void) {

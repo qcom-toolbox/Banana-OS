@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **A system that could stand still for 43 seconds in a virtual machine.** QEMU before version 9.1 (and what is built on it) reads the computer's clock in two halves. Very rarely the two did not belong together: the time was 43 seconds too late, and everything that waits stood still until the real time had caught up. Banana OS now notices such a reading and makes it again.
 - **Fonts that took memory twice.** When two programs needed the same font at the same moment, such as the Chinese one, each got its own copy and one of them stayed in memory for nothing, up to several megabytes a font. There is now only one.
 - **Free memory is counted right.** (64-bit) After programs had ended, up to some tens of MB that were free still counted as used in the Task Manager, `free` and */proc/meminfo*: the system seemed to take more memory the longer it ran.
 - **`pgrep` and `pkill` choose by user, parent and terminal**: `-u NAME`, `-P PID`, `-t TERMINAL`, `-g GROUP`, `-i`, `--signal` and the other long names. `pkill -P PID` was taken for a signal. `ps -t` takes *ttyS0* and *tty1* too.
