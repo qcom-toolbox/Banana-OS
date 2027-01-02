@@ -59,6 +59,11 @@ def command_failure(output, expected_worker_fault=False):
         # (the kernel's line can land inside the shell's colour code: "pp crashed:")
         output = re.sub(r"(\w* ?crashed: )?systest: ran data as code \(no-execute: not a code page\) at address [^\n]+",
                         "", output, count=2 * len(passed))
+    # and its two writes, into systest's code and into a constant of its
+    passed = [rx for rx in (r"ok\s+an app that writes its own code is stopped", r"ok\s+an app that writes its constants is stopped") if re.search(rx, output)]
+    if re.search(r"selftest: \d+ passed, 0 failed", output) and passed:
+        output = re.sub(r"(\w* ?crashed: )?systest: segmentation fault \(bad memory access\) at address 0x[0-9a-f]+ \(ip [^\n]+, error 7\)",
+                        "", output, count=2 * len(passed))
     # ipctest lets a child die of SIGBUS: once, when it says all passed
     if re.search(r"ipctest: \d+ passed, 0 failed", output):
         output = re.sub(r"app crashed: ipctest: bus error \(past the end of a file it has mapped\) at address [^\n]+", "", output, count=1)
