@@ -179,7 +179,11 @@ static void request_sense(msc_t* m) {
     m->sense[0] = m->buf[64 + 2] & 15;
     m->sense[1] = m->buf[64 + 12];
     m->sense[2] = m->buf[64 + 13];
-    if (m->sense[0] == 6 && m->sense[1] == 0x28) m->lun[m->at].changed = 1;
+    /* ("no such drive" from a slot that had a card: there is none now, or
+     * another one. QEMU's readers say so, whatever it was, for every slot
+     * but the first) */
+    lun_t* l = &m->lun[m->at];
+    if ((m->sense[0] == 6 && m->sense[1] == 0x28) || (m->sense[0] == 5 && m->sense[1] == 0x25 && l->removable)) l->changed = 1;
 }
 /* (the last command failed because there is no medium) */
 static int no_medium(const msc_t* m) { return m->sense[0] == 2 && m->sense[1] == 0x3A; }

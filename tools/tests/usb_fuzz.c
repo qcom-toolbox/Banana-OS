@@ -245,6 +245,7 @@ typedef struct {
     uint8_t cdb[16];                        /* stick */
     int phase, dir_in, lun, refused;
     int cards, sense[4];                    /* card reader: which slots have a card (bits), what each last said */
+    int blunt;                              /* ... asked why, every slot but the first says there is no such drive (QEMU's) */
     uint32_t dlen, tag;
     uint8_t* regs;                          /* (adapters: what was written is read back) */
     int port_on[16];
@@ -401,7 +402,7 @@ static uint32_t says(toy_t* v, usb_xfer_t* x, int* status) {
             uint32_t ss = !strcmp(v->m->name, "DVD drive") ? 2048 : 512;
             if (v->cdb[0] == 0x12 && ss == 2048) { b[0] = 5; b[1] = 0x80; }
             if (v->cdb[0] == 0x12 && reader) { b[0] = slot > 2 ? 0x7F : 0; b[1] = 0x80; }
-            if (v->cdb[0] == 0x03 && reader && n >= 14) { b[2] = (uint8_t)(v->sense[slot] >> 8); b[12] = (uint8_t)v->sense[slot]; v->sense[slot] = 0; }
+            if (v->cdb[0] == 0x03 && reader && n >= 14) { int say = v->blunt && slot ? 0x525 : v->sense[slot]; b[2] = (uint8_t)(say >> 8); b[12] = (uint8_t)say; v->sense[slot] = 0; }
             if (v->cdb[0] == 0x12 && n >= 36) memcpy(b + 8, "Banana  Stick           ", 24);
             else if (v->cdb[0] == 0x25 && n >= 8) { b[2] = 0x10; b[6] = 2; }
             else if (v->cdb[0] == 0x28) for (uint32_t i = 0; i < n; i++) b[i] = (uint8_t)(v->cdb[5] + i / ss + (uint32_t)slot * 100);
@@ -596,6 +597,7 @@ static void use(void) {
             int s = (int)R(3);
             devs[i]->cards ^= 1 << s;
             devs[i]->sense[s] = 0x628;
+            if (!R(4)) devs[i]->blunt ^= 1;
         }
         for (int i = 0; i < 8; i++) if (disks[i].used && R(2)) {
             uint32_t n = 1 + R(140);
@@ -680,6 +682,7 @@ static void good(const model_t* m) {
     if (!strcmp(m->name, "card reader")) {
         uint8_t* b = malloc(200 * 512);
         #define WAIT for (int i = 0; i < 500; i++) { clock_ms += 10; usb_poll(); }
+        for (v->blunt = 0; v->blunt < 2; v->blunt++) {
         if (disks[0].used) fail("an empty reader has a drive");
         v->cards = 2; v->sense[1] = 0x628;
         WAIT
@@ -698,6 +701,14 @@ static void good(const model_t* m) {
         v->cards = 0;                                       /* and one that somebody goes on reading */
         for (int i = 0; i < 20 && disks[1].used; i++) { disks[1].read(&disks[1], 0, 1, b); for (int k = 0; k < 30; k++) { clock_ms += 10; usb_poll(); } }
         if (disks[1].used) fail("a card that is read all the time is not seen to go");
+        v->cards = 2; v->sense[1] = 0x628;                  /* (the second slot's the same) */
+        WAIT
+        if (!disks[0].used) fail("the card put in again is not there");
+        v->cards = 0;
+        for (int i = 0; i < 20 && disks[0].used; i++) { disks[0].read(&disks[0], 0, 1, b); for (int k = 0; k < 30; k++) { clock_ms += 10; usb_poll(); } }
+        if (disks[0].used) fail("the second slot's card, read all the time, is not seen to go");
+        WAIT
+        }
         free(b);
     } else if (!strcmp(m->name, "DVD drive")) {
         uint8_t* b = malloc(200 * 2048);
