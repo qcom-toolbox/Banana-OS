@@ -4,6 +4,7 @@ What changed in Banana OS, newest first. New entries go at the top of **Latest b
 
 ## Latest builds
 
+- **Programs kept on one processor could freeze the whole system.** (64-bit, three processor cores or more) When two busy programs, or two threads of one, were allowed on the same single core only (`taskset -c 1`, or a program that chooses its cores itself), the idle cores turned in circles at full speed and no longer listened to the others: the next program started stopped everything for good. They rest now, and answer.
 - **A system that could stand still for 43 seconds in a virtual machine.** QEMU before version 9.1 (and what is built on it) reads the computer's clock in two halves. Very rarely the two did not belong together: the time was 43 seconds too late, and everything that waits stood still until the real time had caught up. Banana OS now notices such a reading and makes it again.
 - **Fonts that took memory twice.** When two programs needed the same font at the same moment, such as the Chinese one, each got its own copy and one of them stayed in memory for nothing, up to several megabytes a font. There is now only one.
 - **Free memory is counted right.** (64-bit) After programs had ended, up to some tens of MB that were free still counted as used in the Task Manager, `free` and */proc/meminfo*: the system seemed to take more memory the longer it ran.
