@@ -184,14 +184,16 @@ def main():
         return False
 
     def processors():
-        """where each processor is, some times over: into LOG.hang.txt (for a system that stopped answering)"""
+        """where each processor is, some times over, and what is on its stack: into LOG.hang.txt (for a system
+        that stopped answering, or a command that did not end)"""
         path = a.log + ".hang.txt"
         try:
             m = socket.create_connection(("127.0.0.1", mon_port), timeout=2)
-            m.settimeout(1)
-            with open(path, "w", encoding="utf-8") as f:
-                for _ in range(8):
-                    m.sendall(b"info registers -a\n")
+            m.settimeout(0.5)
+            with open(path, "a", encoding="utf-8") as f:
+                for q in ([b"info registers -a"] * 8 + [b"cpu 0", b"x/160gx $sp", b"cpu 1", b"x/160gx $sp", b"cpu 2", b"x/160gx $sp",
+                          b"cpu 3", b"x/160gx $sp", b"cpu 0", b"info lapic 0", b"info lapic 1"] + [b"info registers -a"] * 4):
+                    m.sendall(q + b"\n")
                     try:
                         while True:
                             d = m.recv(65536)
@@ -200,8 +202,8 @@ def main():
                     except socket.timeout:
                         pass
             m.close()
-            regs = open(path, encoding="utf-8").read()
-            print("    processors at " + " ".join(re.findall(r"[RE]IP=([0-9a-f]+)", regs)) + f" ({path})")
+            regs = re.findall(r"[RE]IP=([0-9a-f]+)", open(path, encoding="utf-8").read())
+            print("    processors at " + " ".join(regs[:32]) + f" ({path})")
         except OSError as e:
             print("    (no answer from QEMU's monitor: %s)" % e)
 
@@ -238,12 +240,13 @@ def main():
             status = "FAIL" if why or not ok else "ok"
             if not ok:
                 print("    (no prompt within %d s)" % a.timeout)
+                if proc.poll() is None:
+                    processors()
             results.append((c, status, why))
             if "PANIC" in failure.upper():
                 break
             if not ok and len(text) == mark and proc.poll() is None:
                 # not even the typed command came back: nothing after it would either
-                processors()
                 results.append(("(the system)", "FAIL", "it stopped answering"))
                 break
     except EOFError:

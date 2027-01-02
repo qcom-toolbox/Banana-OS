@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# a trial (never on main): the boot test's last command over and over, until it stalls
+# a trial (never on main): the whole boot test over and over, with a little less memory, until it stalls
 name: CD stall trial
 on:
   push:
@@ -12,29 +12,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mem: ["512M", "448M", "416M"]
-        hog: ["", "same:330000000", "random:300000000"]
+        mem: ["512M", "480M", "464M", "448M", "432M", "416M", "400M", "384M", "352M"]
+        copy: [1, 2]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q qemu-system-x86 qemu-utils xorriso
+          sudo apt-get install -y -q qemu-system-x86 qemu-utils
           nproc; qemu-system-x86_64 --version | head -1; grep -m1 "model name" /proc/cpuinfo
       - env:
           GH_TOKEN: ${{ github.token }}
           MEM: ${{ matrix.mem }}
-          HOG: ${{ matrix.hog }}
         run: |
-          mkdir -p ~/work/i55 ~/work/sccs ~/iso
-          ln -s "$PWD" ~/work/uw
-          cd ~/iso
+          mkdir ~/iso; cd ~/iso
           gh run download 53229949896 --repo "$GITHUB_REPOSITORY" -n boot-iso-standard-ca1d0c7d9975d8290fd4ad39fca61ae953affeff
-          mv "$(find . -name Banana_OS.iso | head -1)" ~/work/i55/c.iso
-          xorriso -osirrox on -indev ~/work/i55/c.iso -extract /boot/kernel64.bin ~/work/i55/c.kernel
-          cd ~/work/sccs
-          timeout 2100 python3 ~/work/uw/tools/lv.py c ~/work/i55/c.iso ~/work/i55/c.kernel 6 8 || echo "rc $?"
-          tail -c 20000 lv-c.txt
-      - if: always()
-        run: pkill qemu-system || true; grep -c "^boot .* try" ~/work/sccs/lv-c.txt; grep -n "STALL\|no end" ~/work/sccs/lv-c.txt || true
+          cd - ; mv "$(find ~/iso -name Banana_OS.iso | head -1)" Banana_OS.iso
+          sed -i "s/^memory=512M/memory=$MEM/" tools/ci-boot.sh
+          end=$((SECONDS + 2300)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1)); t=$SECONDS; rc=0
+            bash tools/ci-boot.sh bios > out.txt 2>&1 || rc=$?
+            s=build/logs/boot-bios/serial.log
+            echo "ROUND $n rc $rc $((SECONDS - t)) s; memory low $(tr -d '\r' < $s | grep -a -c 'zswap: memory low'); $(tr -d '\r' < $s | grep -a -o 'sched: .* ran [0-9]* ms' | awk '$(NF-1) > 1500' | tr '\n' ';')"
+            if [ $rc != 0 ]; then echo "=== FAILED ROUND $n"; tail -n 150 out.txt | cut -c1-400; echo "=== serial"; tr -d '\r' < $s | tail -n 60 | cut -c1-400; fi
+          done
