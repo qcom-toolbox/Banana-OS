@@ -21,7 +21,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y python3 qemu-system-x86 ovmf gcc-multilib e2fsprogs binutils nasm xorriso mtools sbsigntool efitools ncurses-bin zsh cmake git
       - name: Download current boot fixture (build 219)
         run: |
-          curl -fL --retry 3 -o Banana_OS.iso https://github.com/qcom-toolbox/Banana-OS/releases/download/build-219/Banana_OS.iso
+          curl -fL --retry 3 -o Banana_OS.iso https://github.com/ht-toolbox/Banana-OS/releases/download/build-219/Banana_OS.iso
           echo '3f8580847292a99f01a635e0baec9a537026162d4378f27ab2514888146cd4a7  Banana_OS.iso' | sha256sum -c -
       - name: Rebuild kernel and loaders from this checkout with release application payloads
         run: |
@@ -30,7 +30,7 @@ jobs:
           make -j2
       - name: Download previous installation fixture (build 218)
         run: |
-          curl -fL --retry 3 -o previous.iso https://github.com/qcom-toolbox/Banana-OS/releases/download/build-218/Banana_OS.iso
+          curl -fL --retry 3 -o previous.iso https://github.com/ht-toolbox/Banana-OS/releases/download/build-218/Banana_OS.iso
           echo '0adf9de2ae15764454634825c04515769bb1f0650e2c52d967f2c0927e788bde  previous.iso' | sha256sum -c -
       - name: Boot, install, update and verify persistence
         env:

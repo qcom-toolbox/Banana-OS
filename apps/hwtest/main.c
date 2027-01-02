@@ -27,8 +27,8 @@
 #include <unistd.h>
 #include "qr.h"
 
-#define ISSUES "https://github.com/qcom-toolbox/Banana-OS/issues/new"
-#define ONLINE "https://qcom-toolbox.github.io/Banana-Packages/Packages"
+#define ISSUES "https://github.com/ht-toolbox/Banana-OS/issues/new"
+#define ONLINE "https://ht-toolbox.github.io/Banana-Packages/Packages"
 enum { OK, WARN, BAD, NOTE };
 static const char* const WORD[] = { "ok", "look", "FAILED", "-" };
 static const char* const COLOUR[] = { "\033[1;32m", "\033[1;33m", "\033[1;31m", "\033[0;36m" };

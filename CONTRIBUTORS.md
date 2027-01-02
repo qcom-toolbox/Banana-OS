@@ -7,7 +7,7 @@ open an issue or a pull request.
 
 ## Maintainer
 
-- **qcom-toolbox** - creator and maintainer: the kernel, drivers, the desktop,
+- **ht-toolbox** - creator and maintainer: the kernel, drivers, the desktop,
   the apps, the ports, releases
 
 ## Contributors

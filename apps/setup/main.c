@@ -537,7 +537,7 @@ static int look(int how) {
     if (r.n <= mine) say(GREEN, "        This system is up to date.\n");
     else if (waiting_build() >= r.n) say(GREEN, "        It is on the disk already: it starts at the next restart.\n");
     else if (S.installed) puts("        update --online downloads and installs it.");
-    else puts("        Download it from https://github.com/qcom-toolbox/Banana-OS/releases");
+    else puts("        Download it from https://github.com/ht-toolbox/Banana-OS/releases");
     return 0;
 }
 

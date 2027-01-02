@@ -17,7 +17,7 @@ Banana OS is an operating system written from scratch: its own 64-bit kernel, bo
 | ![Ladybird showing a page of this repository on GitHub](assets/screenshots/browser.png) | ![Banana Code with a Python program and what it printed](assets/screenshots/code.png) |
 | **Ladybird**, a complete web browser | **Banana Code**: write a program, F5 runs it |
 | ![The App Store's developer tools](assets/screenshots/store.png) | ![Settings > System update with a newer build available](assets/screenshots/update.png) |
-| **App Store**: over 100 packages, also with `apt`; new versions from [Banana-Packages](https://github.com/qcom-toolbox/Banana-Packages) | **System update**: new builds from the Internet |
+| **App Store**: over 100 packages, also with `apt`; new versions from [Banana-Packages](https://github.com/ht-toolbox/Banana-Packages) | **System update**: new builds from the Internet |
 
 ## Highlights
 

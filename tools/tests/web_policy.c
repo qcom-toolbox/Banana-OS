@@ -7,7 +7,7 @@ extern void exit(int);
 static int checks;
 #define CHECK(x) do{checks++;if(!(x)){printf("FAIL %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 int main(void){
-    CHECK(web_network_url("https://github.com/qcom-toolbox/Banana-OS/releases"));
+    CHECK(web_network_url("https://github.com/ht-toolbox/Banana-OS/releases"));
     CHECK(!web_network_url("file:///etc/hostname"));
     CHECK(!web_network_url("javascript:alert(1)"));
     CHECK(!web_network_url("https://user@github.com/"));

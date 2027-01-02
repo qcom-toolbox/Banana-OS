@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Amethyst Music - the Banana OS app of Amethyst Music
- * (https://music.office-works.ch/, github.com/qcom-toolbox/Amethyst-Music):
+ * (https://music.office-works.ch/, github.com/ht-toolbox/Amethyst-Music):
  * the server's catalogue, albums, artists and playlists, recommendations
  * and listening history for an account, streamed songs (cached in
  * ~/.cache/amethyst, the next one fetched ahead: no gap between them),

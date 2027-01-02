@@ -74,7 +74,7 @@ memory).
 
 ```sh
 doas apt install gcc nasm python git
-git clone https://github.com/qcom-toolbox/Banana-OS && cd Banana-OS
+git clone https://github.com/ht-toolbox/Banana-OS && cd Banana-OS
 make -j4 kernel64.bin
 ```
 

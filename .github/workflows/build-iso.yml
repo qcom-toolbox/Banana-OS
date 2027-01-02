@@ -350,7 +350,7 @@ jobs:
         run: mv Banana_OS-mesa.iso Banana_OS.iso
       - name: Download previous installation fixture (build ${{ matrix.install_build }})
         run: |
-          curl -fL --retry 3 -o previous.iso https://github.com/qcom-toolbox/Banana-OS/releases/download/build-${{ matrix.install_build }}/Banana_OS.iso
+          curl -fL --retry 3 -o previous.iso https://github.com/ht-toolbox/Banana-OS/releases/download/build-${{ matrix.install_build }}/Banana_OS.iso
           case "${{ matrix.install_build }}" in
             212) expected=a71ee27998d0af3b9ca2d60d271cc8bc7f50dc8054a4e0f0c600df7b30333a23 ;;
             218) expected=0adf9de2ae15764454634825c04515769bb1f0650e2c52d967f2c0927e788bde ;;
@@ -1150,7 +1150,7 @@ jobs:
             - **Banana_OS-mesa.iso**: the 64-bit image with the Mesa runtime: Intel Crocus/Iris (Core 1st–10th generation), AMD r600 and radeonsi, VirGL and software fallback. Tested with 1 GiB RAM.
             - **Banana_OS-full.iso** (added when its build finishes - it does not hold the release up): everything in - the Mesa runtime, every Unix port (Neovim and Git too) and Java, installed from the image at the first start. 2 GiB RAM recommended.
             - **java.bpk**: Java (OpenJDK 17 with its compiler, LWJGL 3, OpenGL) for the 64-bit images: `apt install java` downloads it.
-            - **go-x86_64.bpk**, **rust-x86_64.bpk**, **mono-x86_64.bpk**: Go, Rust and C# for the 64-bit images. `apt install go`, `rust` or `mono` downloads them; Python, C and C++ are on the image itself ([languages](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/docs/LANGUAGES.md)).
+            - **go-x86_64.bpk**, **rust-x86_64.bpk**, **mono-x86_64.bpk**: Go, Rust and C# for the 64-bit images. `apt install go`, `rust` or `mono` downloads them; Python, C and C++ are on the image itself ([languages](https://github.com/ht-toolbox/Banana-OS/blob/${{ github.sha }}/docs/LANGUAGES.md)).
             - **Banana_OS-sources.tar**: the corresponding source of everything above (every upstream source archive as built, checked by SHA-256 in its SOURCES.txt, and the repository at this tag).
             - **banana-sdk.tar.gz**: application SDK. **banana-driver-sdk.tar.gz**: independent hardware Driver SDK.
 
@@ -1158,7 +1158,7 @@ jobs:
 
             Intel acceleration is experimental: crocus has run on a real Sandy Bridge (HD Graphics 2000); other generations are tested on models only. Radeon HD 5450 - 7450 (TeraScale 2) OpenGL through Mesa r600 and RX 400 / 500 (Polaris) OpenGL through radeonsi are experimental too, tested on models only (need `doas gpu experimental on`, and Polaris `doas gpu radeon 3d` too). A supported GPU is used by default; `gpu3d test` checks it, `glinfo` shows the renderer, and `gpu3d off` restores software rendering.
 
-            [Graphics setup and limits](https://github.com/qcom-toolbox/Banana-OS/blob/${{ github.sha }}/GPU.md#mesa-iso-in-prereleases)
+            [Graphics setup and limits](https://github.com/ht-toolbox/Banana-OS/blob/${{ github.sha }}/GPU.md#mesa-iso-in-prereleases)
       # GitHub at times answers a large upload with an error page: sent again
       - name: Send the files again
         if: steps.publish.outcome == 'failure'

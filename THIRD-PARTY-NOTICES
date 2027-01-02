@@ -532,7 +532,7 @@ programs can be rebuilt - with another FFmpeg too - the same way.
 
 Where the source code is
 ------------------------
-Each release (https://github.com/qcom-toolbox/Banana-OS/releases, build-N)
+Each release (https://github.com/ht-toolbox/Banana-OS/releases, build-N)
 has, next to its images and java.bpk, Banana_OS-sources.tar: the complete
 corresponding source of every program in them - the upstream source
 archives exactly as the build scripts fetched them (SOURCES.txt lists each

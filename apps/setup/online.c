@@ -19,7 +19,7 @@
 
 #define CURL     "/bin/curl"
 #define NOBODY   65534
-/* the releases of github.com/qcom-toolbox/Banana-OS, by GitHub's number for it:
+/* the releases of github.com/ht-toolbox/Banana-OS, by GitHub's number for it:
  * that stays when its owner's name or its own changes, and nobody else gets it */
 #define LIST_URL "https://api.github.com/repositories/1221196378/releases"
 #define LIST_MAX (8u << 20)

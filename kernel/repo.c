@@ -37,7 +37,7 @@ static const char* DEFAULT_SOURCES =
     "repo builtin: trusted\n"
 #ifdef BANANA_USER_WORKER
     "\n"
-    "# the official repository: github.com/qcom-toolbox/Banana-Packages\n"
+    "# the official repository: github.com/ht-toolbox/Banana-Packages\n"
     "repo " REPO_OFFICIAL " key=" REPO_OFFICIAL_KEYS "\n"
 #endif
     ;

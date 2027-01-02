@@ -57,11 +57,11 @@ b=${BANANA_BUILD:-dev}
     echo "Banana OS build $b - where the source code of everything on this image is"
     echo
     if [ "$b" = dev ]; then
-        echo "This image was built from a working copy of https://github.com/qcom-toolbox/Banana-OS;"
+        echo "This image was built from a working copy of https://github.com/ht-toolbox/Banana-OS;"
         echo "its ports/<name>/build.sh scripts fetch each program's upstream source."
     else
         echo "Banana_OS-sources.tar, next to this image in the release:"
-        echo "  https://github.com/qcom-toolbox/Banana-OS/releases/tag/build-$b"
+        echo "  https://github.com/ht-toolbox/Banana-OS/releases/tag/build-$b"
         echo "has the upstream source archives of every program on it (as the build"
         echo "scripts fetched them, with their SHA-256 in its SOURCES.txt) and the"
         echo "Banana OS repository at commit ${BANANA_COMMIT:-} (its scripts, patches and"

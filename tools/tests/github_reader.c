@@ -40,7 +40,7 @@ int main(int argc,char** argv){
         char* data=malloc(n+1);CHECK(fread(data,1,n,f)==(size_t)n);data[n]=0;fclose(f);
         /* A real captured release page is parsed without fetching from this fixture. */
         env.fetch=NULL;
-        result=worker_github_releases(&env,"https://github.com/qcom-toolbox/Banana-OS/releases",data,n,&length);
+        result=worker_github_releases(&env,"https://github.com/ht-toolbox/Banana-OS/releases",data,n,&length);
         CHECK(result&&strstr(result,"Banana OS"));
         free(data);free(result);
     }
