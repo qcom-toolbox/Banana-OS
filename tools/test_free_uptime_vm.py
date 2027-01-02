@@ -41,7 +41,7 @@ def has(rx): return re.search(rx, text) is not None
 fk = re.search(r'fk Mem:\s+(\d+)', text)
 fm = re.search(r'fm Mem:\s+(\d+)', text)
 mt = re.search(r'mt MemTotal:\s+(\d+) kB', text)
-up = re.search(r'Uptime: (\d+)h (\d+)m (\d+)s,  load average: \d+\.\d\d, \d+\.\d\d, \d+\.\d\d', text)
+up = re.search(r' \d\d:\d\d:\d\d up (?: ?(\d+):(\d\d)|(\d+) min),  \d+ users?,  load average: \d+\.\d\d, \d+\.\d\d, \d+\.\d\d', text)
 pu = re.search(r'pu (\d+)\n', text)
 checks = [
     ('/bin/free and /bin/uptime are procps\'s', has(r'bin .*/bin/free.*procps') and has(r'bin .*/bin/uptime.*procps')),
@@ -49,13 +49,13 @@ checks = [
         and has(r'\nSwap:\s+\S+ compressed in \S+ of RAM') and has(r'\nInstalled: \S+ - Banana OS runs in \S+ of it')),
     ('free -k and -m: MemTotal', bool(fk and fm and mt) and int(fk.group(1)) == int(mt.group(1)) and int(fm.group(1)) == int(mt.group(1)) >> 10),
     ('free: a bad option fails', has(r'badopt-rc 1\n')),
-    ('uptime: time and load', bool(up and pu) and abs(int(up.group(1)) * 3600 + int(up.group(2)) * 60 + int(up.group(3)) - int(pu.group(1))) <= 2),
+    ('uptime: time and load', bool(up and pu) and abs(int(up.group(1) or 0) * 60 + int(up.group(2) or up.group(3)) - int(pu.group(1)) // 60) <= 1),
 ]
 bad = 0
 for name, ok in checks:
     bad += not ok
     print(('PASS ' if ok else 'FAIL ') + name)
-for rx in [r'free20-us \d+', r'uptime20-us \d+', r'bin .*/bin/free.*', r'Mem:.*', r'Swap:.*', r'Uptime:.*']:
+for rx in [r'free20-us \d+', r'uptime20-us \d+', r'bin .*/bin/free.*', r'Mem:.*', r'Swap:.*', r'.* load average:.*']:
     mm = re.search(rx, text)
     if mm: print('  ' + mm.group(0))
 print(f'log: {log}')

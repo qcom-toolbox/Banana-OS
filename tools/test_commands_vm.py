@@ -264,6 +264,10 @@ CHECKS = [                                      # (command, text its output must
     ('ps -eo pid= --sort=-pid | sort -rnc && ps -eo rss --sort rss | tail -n +2 | sort -nc && ps -eo ppid,pid --sort=ppid,-pid | tail -n +2 | sort -k1n,1 -k2rn -c && echo in order', 'in order'),
     ('sleep 9 & p=$!; echo "$(ps -u root -o user= | sort -u) $(ps -u $(id -un) -o pid= | grep -cw $p) $(ps --ppid $$ -o pid= | grep -cw $p)"; kill $p', 'root 1 1'),
     ('ps -u nosuchuser; ps -e --sort=nosuchkey; echo "rc $?"', 'rc 1'),
+    ('uptime | grep -qE "^ [0-9:]{8} up .*[0-9]+ users?,  load average: [0-9.]+, [0-9.]+, [0-9.]+$" && uptime -p | grep -qE "^up [0-9]+ minute" && uptime -s | grep -qE "^$(who -b | grep -o "20[0-9-]* [0-9]*"):[0-9][0-9]:[0-9][0-9]$" && echo so long', 'so long'),
+    ('last -n 1 $(id -un) | head -1 | grep -qE "^$(id -un) .*still logged in$" && last reboot | head -1 | grep -qF "system boot  $(uname -r | cut -c1-16)" && last reboot | head -1 | grep -q "still running$" && last | tail -n 1 | grep -q "^wtmp begins " && echo history', 'history'),
+    ('w | sed -n 2p | tr -s " "; w -h | grep -cE "^$(id -un) +ttyS0 .* (w|grep) -"', 'USER TTY FROM LOGIN@ WHAT'),
+    (': > wt; last -f wt; echo "rc $? $(last -f /nonexistent 2>&1)"', 'rc 0 last: /nonexistent: No such file or directory'),
     ('cd /tmp; seq 5 > pa; seq 5 | sed s/3/three/ > pb; diff -u pa pb > pd; patch pa pd && cmp pa pb && patch -R pa < pd > /dev/null && sed -n 3p pa | tr 3 T; rm pa pb pd', 'T'),
     # processor time, not the time of day: a sleep has next to none, a loop some; the shell counts its children's
     ('TIMEFORMAT=%U; a=$({ time sleep 1; } 2>&1); b=$({ time bash -c "for((i=0;i<60000;i++)); do :; done"; } 2>&1); echo "$((10#${a/./} < 500)) $((10#${b/./} > 20)) cpu"', '1 1 cpu'),

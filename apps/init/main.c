@@ -37,6 +37,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -463,6 +464,7 @@ static void ended(svc_t* s, int st) {
 /* who is logged in, for `who` and the like: /var/run/utmp (sshd adds its own).
  * line: the console's name, or ":0", the desktop */
 #define UTMP "/var/run/utmp"
+#define WTMP "/var/log/wtmp"                 /* ... and was, for `last`: the C library adds each record (pututxline) */
 static void log_in(const char* line, int pid, uid_t uid, int in) {
     struct utmpx u;
     struct timeval tv;
@@ -482,25 +484,35 @@ static void log_in(const char* line, int pid, uid_t uid, int in) {
     endutxent();
 }
 
-/* the computer started: nobody is logged in */
-static void log_boot(void) {
+static void log_system(int type, const char* user, time_t t) {
     struct utmpx u;
-    struct timeval tv;
-    struct timespec up;
-    mkdirs("/var/run");
-    put_file(UTMP, "");
-    chmod(UTMP, 0644);
+    struct utsname un;
     memset(&u, 0, sizeof(u));
-    u.ut_type = BOOT_TIME;
+    u.ut_type = (short)type;
     strcpy(u.ut_line, "~");
     strcpy(u.ut_id, "~~");
-    strcpy(u.ut_user, "reboot");
-    gettimeofday(&tv, NULL);
-    clock_gettime(CLOCK_BOOTTIME, &up);
-    u.ut_tv.tv_sec = tv.tv_sec - up.tv_sec;
+    strcpy(u.ut_user, user);
+    if (uname(&un) == 0) snprintf(u.ut_host, sizeof(u.ut_host), "%s", un.release);
+    u.ut_tv.tv_sec = t;
     setutxent();
     pututxline(&u);
     endutxent();
+}
+
+/* the computer started: nobody is logged in */
+static void log_boot(void) {
+    struct timeval tv;
+    struct timespec up;
+    struct stat st;
+    mkdirs("/var/log");
+    if (stat(WTMP, &st) == 0 && st.st_size > 1 << 20) rename(WTMP, WTMP ".1");
+    if (stat(WTMP, &st) != 0) { put_file(WTMP, ""); chmod(WTMP, 0644); }
+    mkdirs("/var/run");
+    put_file(UTMP, "");
+    chmod(UTMP, 0644);
+    gettimeofday(&tv, NULL);
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    log_system(BOOT_TIME, "reboot", tv.tv_sec - up.tv_sec);
 }
 
 #define SHELL "/bin/bash"
@@ -846,6 +858,7 @@ static void init_main(void) {
         if (g_term && !g_off) {
             g_off = 1;
             logf_("init: the system goes down");
+            log_system(RUN_LVL, "shutdown", time(NULL));
             for (int i = 0; i < g_n; i++) asked(&g_svc[i], "off", 0, 0);
         }
         int soon = g_off ? 0 : con_run(), busy = 0;     /* ms to the next look; 0: until a signal */

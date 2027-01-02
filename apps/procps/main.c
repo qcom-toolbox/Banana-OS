@@ -17,6 +17,8 @@
 #include <unistd.h>
 #include <pwd.h>
 #include <sys/resource.h>
+#include <utmpx.h>
+#include "last.h"
 
 static banana_procinfo_t* g_p;
 static int g_n;
@@ -580,20 +582,102 @@ static int free_main(int argc, char** argv) {
     return 0;
 }
 
-static int uptime_main(int argc, char** argv) {
-    if (argc > 1 && strcmp(argv[1], "--help") == 0) {
-        printf("Usage: uptime   how long it has been running, the load average\n");
-        return 0;
-    }
-    char up[128], la[128];
+/* "10:12:03 up 2 days,  3:04,  2 users,  load average: 0.10, 0.05, 0.01" */
+static int up_line(void) {
+    char up[128], la[128], b[3][16] = { "0.00", "0.00", "0.00" };
     if (slurp("/proc/uptime", up, sizeof up) <= 0 || slurp("/proc/loadavg", la, sizeof la) <= 0) {
         fprintf(stderr, "uptime: cannot read /proc\n");
         return 1;
     }
-    unsigned long sec = strtoul(up, NULL, 10);
-    char a[16] = "0.00", b[16] = "0.00", c[16] = "0.00";
-    sscanf(la, "%15s %15s %15s", a, b, c);
-    printf("Uptime: %luh %lum %lus,  load average: %s, %s, %s\n", sec / 3600, sec % 3600 / 60, sec % 60, a, b, c);
+    unsigned long m = strtoul(up, NULL, 10) / 60, days = m / 1440;
+    time_t now = time(NULL);
+    struct tm tm;
+    int n = logged_in();
+    localtime_r(&now, &tm);
+    sscanf(la, "%15s %15s %15s", b[0], b[1], b[2]);
+    printf(" %02d:%02d:%02d up ", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (days) printf("%lu day%s, ", days, days > 1 ? "s" : "");
+    if (m % 1440 >= 60) printf("%2lu:%02lu,  ", m % 1440 / 60, m % 60);
+    else printf("%lu min,  ", m % 60);
+    printf("%d user%s,  load average: %s, %s, %s\n", n, n == 1 ? "" : "s", b[0], b[1], b[2]);
+    return 0;
+}
+
+static int uptime_main(int argc, char** argv) {
+    if (argc > 1) {
+        char up[128];
+        const char* a = argv[1];
+        if (!strcmp(a, "-p") || !strcmp(a, "--pretty") || !strcmp(a, "-s") || !strcmp(a, "--since")) {
+            if (slurp("/proc/uptime", up, sizeof up) <= 0) { fprintf(stderr, "uptime: cannot read /proc\n"); return 1; }
+            unsigned long s = strtoul(up, NULL, 10);
+            if (a[1] == 's' || !strcmp(a, "--since")) {
+                time_t t = time(NULL) - (time_t)s;
+                struct tm tm;
+                char b[40];
+                localtime_r(&t, &tm);
+                strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &tm);
+                puts(b);
+                return 0;
+            }
+            const struct { unsigned long n; const char* of; } P[] = { { s / 604800, "week" }, { s / 86400 % 7, "day" }, { s / 3600 % 24, "hour" }, { s / 60 % 60, "minute" } };
+            int any = 0;
+            printf("up");
+            for (int i = 0; i < 4; i++)
+                if (P[i].n || (i == 3 && !any)) printf("%s %lu %s%s", any++ ? "," : "", P[i].n, P[i].of, P[i].n == 1 ? "" : "s");
+            puts("");
+            return 0;
+        }
+        printf("Usage: uptime [-p | -s]   how long it has been running, who is logged in, the load average\n"
+               "  -p  in words   -s  since when\n");
+        return !strcmp(a, "-h") || !strcmp(a, "--help") ? 0 : 1;
+    }
+    return up_line();
+}
+
+/* since when: 10:12, or Fri10 within a week, or 01Jan27 */
+static void since(time_t t, char* out, size_t cap) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(out, cap, now - t < 43200 ? "%H:%M" : now - t < 6 * 86400 ? "%a%H" : "%d%b%y", &tm);
+}
+
+static int w_main(int argc, char** argv) {
+    int head = 1;
+    const char* only = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--no-header")) head = 0;
+        else if (argv[i][0] == '-' && argv[i][1] != 's' && argv[i][1] != 'f' && argv[i][1] != 'u') {
+            printf("Usage: w [-h] [USER]   who is logged in and what they run (-h: without the first lines)\n");
+            return strcmp(argv[i], "--help") ? 1 : 0;
+        } else if (argv[i][0] != '-') only = argv[i];
+    }
+    if (head) {
+        if (up_line()) return 1;
+        printf("%-8s %-8s %-16s %-7s %s\n", "USER", "TTY", "FROM", "LOGIN@", "WHAT");
+    }
+    if (load()) return 1;
+    struct utmpx* u;
+    setutxent();
+    while ((u = getutxent()) != NULL) {
+        char user[40], line[40], host[40], at[16], tt[40];
+        if (u->ut_type != USER_PROCESS) continue;
+        snprintf(user, sizeof user, "%.*s", (int)sizeof u->ut_user, u->ut_user);
+        snprintf(line, sizeof line, "%.*s", (int)sizeof u->ut_line, u->ut_line);
+        snprintf(host, sizeof host, "%.39s", u->ut_host);
+        if (only && strcmp(only, user)) continue;
+        since((time_t)u->ut_tv.tv_sec, at, sizeof at);
+        /* what its terminal has in front: the newest of the group that reads the keys */
+        const banana_procinfo_t* what = NULL;
+        for (int i = 0; i < g_n; i++) {
+            const banana_procinfo_t* p = &g_p[i];
+            if (p->tty < 0 || p->tpgid != p->pgid) continue;
+            tty_name(p->tty, tt, sizeof tt);
+            if (!strcmp(tt, line) && (!what || p->start_ms > what->start_ms || (p->start_ms == what->start_ms && p->pid > what->pid))) what = p;
+        }
+        printf("%-8.32s %-8.32s %-16.39s %-7s %.120s\n", user, line, host[0] ? host : "-", at, !strcmp(line, ":0") ? "desktop" : what ? what->cmdline[0] ? what->cmdline : what->name : "-");
+    }
+    endutxent();
     return 0;
 }
 
@@ -605,5 +689,7 @@ int main(int argc, char** argv) {
     if (!strcmp(me, "pidof")) return pidof_main(argc, argv);
     if (!strcmp(me, "free")) return free_main(argc, argv);
     if (!strcmp(me, "uptime")) return uptime_main(argc, argv);
+    if (!strcmp(me, "w")) return w_main(argc, argv);
+    if (!strcmp(me, "last")) return last_main(argc, argv);
     return ps_main(argc, argv);
 }
