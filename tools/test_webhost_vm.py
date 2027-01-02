@@ -181,8 +181,9 @@ try:
     e(f'{THEN(KILL)} ./webtool view html "<title>x</title>x" title x touch go eval "for(;;){{}}" title "Problem loading page" eval 3+3', r'eval -1 ', r'title Problem', r'eval 0 6 ', secs=60, what='killed while a script runs: the app\'s call comes back')
     e(f'{THEN(KILL)} ./webtool tab load {H}/slow sleep 1500 state touch go title "Web engine stopped" where load {H}/pics title pics',
       r'state 1 0 Loading', r'title Web engine stopped', f'where {H}/slow', r'title pics \d+ ms', what='killed while a page loads')
-    e(THEN(f'for i in 1 2 3 4; do {KILL}; for k in $(seq 50); do users | grep -q " 1000$" && break; sleep 0.1; done; sleep 0.3; done') +
-      f' ./webtool tab load {H}/pics title pics touch go sleep 12000 state load {H}/pics title pics state', r'state 0 1 The web engine stopped', r'title pics \d+ ms[^$]*title pics \d+ ms\nstate 0 0 Done', secs=60,
+    # (as long as the four deaths take: a new process is there after 1 s on a quick computer, 4 on a slow one)
+    e('rm -f gone; ' + THEN(f'for i in 1 2 3 4; do {KILL}; for k in $(seq 50); do users | grep -q " 1000$" && break; sleep 0.1; done; sleep 0.3; done; touch gone') +
+      f' ./webtool tab load {H}/pics title pics touch go until gone sleep 1000 state load {H}/pics title pics state', r'state 0 1 The web engine stopped', r'title pics \d+ ms[^$]*title pics \d+ ms\nstate 0 0 Done', secs=100,
       what='killed again and again: it stays stopped until a page is asked for')
 
     # the browser's window

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #define W 400
 #define H 300
 static unsigned int g_px[W * H];
@@ -73,6 +74,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(w, "where")) { g_url[0] = 0; b->web_info(v, NULL, 0, g_url, sizeof(g_url)); printf("where %s\n", g_url); }
         else if (!strcmp(w, "again")) b->web_go(v, 0);
         else if (!strcmp(w, "sleep")) { b->sleep_ms(atoi(a)); i++; }
+        else if (!strcmp(w, "until")) { while (access(a, F_OK) != 0 && b->ticks_ms() - t0 < 60000) b->sleep_ms(50); i++; }      /* (a file is there) */
         else if (!strcmp(w, "say")) { printf("%s\n", a); i++; }
         else if (!strcmp(w, "touch")) { FILE* f = fopen(a, "w"); if (f) fclose(f); i++; }
         else if (!strcmp(w, "close")) { b->web_close(v); v = -1; }
