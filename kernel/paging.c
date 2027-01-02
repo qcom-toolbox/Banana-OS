@@ -41,10 +41,8 @@ static void kernel_tables_changed(void) {
 /* a zeroed, 4 KiB-aligned page for a new table (heap memory is below
  * 4 GiB and identity-mapped, so its address is also its physical one) */
 static uint64_t* new_table(void) {
-    uint8_t* raw = (uint8_t*)kmalloc(8192);
-    if (!raw) return NULL;
-    uint64_t* t = (uint64_t*)(((uintptr_t)raw + 4095) & ~(uintptr_t)4095);
-    memset(t, 0, 4096);
+    uint64_t* t = (uint64_t*)kmalloc_aligned(4096, 4096);
+    if (t) memset(t, 0, 4096);
     return t;
 }
 
@@ -147,14 +145,24 @@ static uint64_t* small_pte(uintptr_t addr) {
     uint64_t* pdpt = (uint64_t*)(uintptr_t)(pml4[0] & ADDR_MASK);
     uint64_t* pd = (uint64_t*)(uintptr_t)(pdpt[(addr >> 30) & 3] & ADDR_MASK);
     uint64_t* e2 = &pd[(addr >> 21) & 511];
-    if (*e2 & P_LARGE) {
+    uint64_t was = __atomic_load_n(e2, __ATOMIC_ACQUIRE);
+    if (was & P_LARGE) {
         uint64_t* pt = new_table();
         if (!pt) return NULL;
-        uint64_t big = *e2 & ~0x1FFFFFull & ADDR_MASK;
-        uint64_t flags = *e2 & (P_WRITE | P_PWT | P_PCD | P_GLOBAL | P_NX);
-        for (int i = 0; i < 512; i++) pt[i] = (big + ((uint64_t)i << 12)) | P_PRESENT | flags;
-        *e2 = (uint64_t)(uintptr_t)pt | P_PRESENT | P_WRITE;
-        kernel_tables_changed();                        /* flush */
+        /* (another core may be splitting it too, for a stack of its own: the
+         * first one's table stays - with its guards - and the other's goes.
+         * Again when only the processor wrote the entry, to note its use) */
+        do {
+            uint64_t big = was & ~0x1FFFFFull & ADDR_MASK;
+            uint64_t flags = was & (P_WRITE | P_PWT | P_PCD | P_GLOBAL | P_NX);
+            for (int i = 0; i < 512; i++) pt[i] = (big + ((uint64_t)i << 12)) | P_PRESENT | flags;
+            if (__atomic_compare_exchange_n(e2, &was, (uint64_t)(uintptr_t)pt | P_PRESENT | P_WRITE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                kernel_tables_changed();                /* flush */
+                pt = NULL;
+                break;
+            }
+        } while (was & P_LARGE);
+        kfree(pt);
     }
     uint64_t* pt = (uint64_t*)(uintptr_t)(*e2 & ADDR_MASK);
     return &pt[(addr >> 12) & 511];
