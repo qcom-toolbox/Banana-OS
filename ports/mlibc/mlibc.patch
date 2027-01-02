@@ -13975,7 +13975,7 @@ index 1810415..3ed6fa3 100644
  
  int getresuid(uid_t *ruid, uid_t *euid, uid_t *suid) {
 diff --git a/options/posix/generic/utmpx.cpp b/options/posix/generic/utmpx.cpp
-index 049c036..57987d4 100644
+index 049c036..19c43d2 100644
 --- a/options/posix/generic/utmpx.cpp
 +++ b/options/posix/generic/utmpx.cpp
 @@ -47,14 +47,12 @@ struct utmpx *getutxline_r(const struct utmpx *ut, struct utmpx *buffer) {
@@ -14014,6 +14014,18 @@ index 049c036..57987d4 100644
  			utmpxFd = frg::null_opt;
  		} else {
  			utmpxFd = fd;
+@@ -131,6 +127,11 @@ struct utmpx *pututxline(const struct utmpx *ut) {
+ 		return nullptr;
+ 	}
+ 
++	// Banana OS: every login and logout also goes to the history that last(1)
++	// reads, whichever program notes it (if there is one: init makes it)
++	if(utmpxPath == defaultUtmpxPath)
++		updwtmpx("/var/log/wtmp", ut);
++
+ 	return (utmpx *) ut;
+ }
+ 
 diff --git a/options/posix/include/aio.h b/options/posix/include/aio.h
 index 0e278ec..3c7fbc6 100644
 --- a/options/posix/include/aio.h
