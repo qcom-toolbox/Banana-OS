@@ -261,6 +261,9 @@ CHECKS = [                                      # (command, text its output must
     ('[ $(grep -c "^[0-9a-f]*-[0-9a-f]* \\\\(r.xp.*/app-x86_64\\\\|rw-p.*\\\\[stack\\\\]\\\\)$" /proc/$$/maps) -ge 2 ] && echo maps-""ok', 'maps-ok'),
     ('r=/proc/sys/kernel/random; [ $(cat $r/uuid) != $(cat $r/uuid) ] && [ $(cat $r/boot_id) = $(cat $r/boot_id) ] && cat $r/uuid | tr -d "\\n" | wc -c; stat -c %a /proc/self/environ', '36'),
     ('sleep 9 & p=$!; ps -p $p > /dev/null; a=$?; kill $p; wait $p 2> /dev/null; ps -p $p > /dev/null; echo "$a$? there"', '01 there'),
+    ('ps -eo pid= --sort=-pid | sort -rnc && ps -eo rss --sort rss | tail -n +2 | sort -nc && ps -eo ppid,pid --sort=ppid,-pid | tail -n +2 | sort -k1n,1 -k2rn -c && echo in order', 'in order'),
+    ('sleep 9 & p=$!; echo "$(ps -u root -o user= | sort -u) $(ps -u $(id -un) -o pid= | grep -cw $p) $(ps --ppid $$ -o pid= | grep -cw $p)"; kill $p', 'root 1 1'),
+    ('ps -u nosuchuser; ps -e --sort=nosuchkey; echo "rc $?"', 'rc 1'),
     ('cd /tmp; seq 5 > pa; seq 5 | sed s/3/three/ > pb; diff -u pa pb > pd; patch pa pd && cmp pa pb && patch -R pa < pd > /dev/null && sed -n 3p pa | tr 3 T; rm pa pb pd', 'T'),
     # processor time, not the time of day: a sleep has next to none, a loop some; the shell counts its children's
     ('TIMEFORMAT=%U; a=$({ time sleep 1; } 2>&1); b=$({ time bash -c "for((i=0;i<60000;i++)); do :; done"; } 2>&1); echo "$((10#${a/./} < 500)) $((10#${b/./} > 20)) cpu"', '1 1 cpu'),

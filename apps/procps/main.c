@@ -2,7 +2,8 @@
 /* ps, pgrep, pkill, pidof - the processes, from the system's list
  * (banana_api_t's proc_list, API version 30): one program, its name says
  * which. ps takes the usual Unix and BSD forms: ps, ps -e / -A / ax,
- * -f, -l, -j, u / aux, -o FIELDS, -p PIDS, -C NAME, -t TTY, --no-headers.
+ * -f, -l, -j, u / aux, -o FIELDS, -p PIDS, -u USERS, -C NAME, -t TTY, --ppid,
+ * --sort, --no-headers.
  * TIME and %CPU: the main thread's. */
 #include <banana.h>
 #include <ctype.h>
@@ -165,6 +166,64 @@ static void field(const col_t* c, const banana_procinfo_t* p, char* out, size_t 
     else snprintf(out, cap, "?");
 }
 
+/* --sort=KEY,-KEY...: -: from the largest */
+static struct { char key[24]; int down; } g_sort[8];
+static int g_nsort;
+static int sort_by(const char* s) {
+    while (*s) {
+        size_t n = strcspn(s, ", ");
+        int down = *s == '-';
+        const char* k = s + (*s == '-' || *s == '+');
+        size_t kn = n - (size_t)(k - s);
+        if (g_nsort < 8 && kn && kn < sizeof g_sort[0].key) {
+            memcpy(g_sort[g_nsort].key, k, kn); g_sort[g_nsort].key[kn] = 0;
+            if (!col_find(g_sort[g_nsort].key)) { fprintf(stderr, "ps: unknown sort key: %s\n", g_sort[g_nsort].key); return -1; }
+            g_sort[g_nsort++].down = down;
+        }
+        s += n;
+        s += strspn(s, ", ");
+    }
+    return 0;
+}
+static int order(const void* pa, const void* pb) {
+    const banana_procinfo_t* a = &g_p[*(const int*)pa], *b = &g_p[*(const int*)pb];
+    for (int i = 0; i < g_nsort; i++) {
+        const char* k = g_sort[i].key;
+        long long d;
+        if (!strcmp(k, "time") || !strcmp(k, "cputime")) d = (long long)(a->cpu_ms - b->cpu_ms);
+        else if (!strcmp(k, "stime") || !strcmp(k, "start") || !strcmp(k, "lstart")) d = (long long)(a->start_ms - b->start_ms);
+        else if (!strcmp(k, "etime")) d = (long long)(b->start_ms - a->start_ms);
+        else if (!strcmp(k, "pmem") || !strcmp(k, "%mem")) d = (long long)(a->mem - b->mem);
+        else {
+            char x[200], y[200], *ex, *ey;
+            col_t c = { .key = k };
+            field(&c, a, x, sizeof x);
+            field(&c, b, y, sizeof y);
+            double nx = strtod(x, &ex), ny = strtod(y, &ey);
+            d = x[0] && y[0] && !*ex && !*ey ? (nx > ny) - (nx < ny) : strcmp(x, y);
+        }
+        if (d) return (d > 0) == !g_sort[i].down ? 1 : -1;
+    }
+    return *(const int*)pa - *(const int*)pb;
+}
+
+/* -u, -U: names or numbers */
+static int users_of(const char* s, unsigned* u, int n, int cap) {
+    while (*s) {
+        char one[64];
+        size_t k = strcspn(s, ", ");
+        snprintf(one, sizeof one, "%.*s", (int)k, s);
+        struct passwd* pw = getpwnam(one);
+        char* e;
+        unsigned long v = strtoul(one, &e, 10);
+        if (!pw && (*e || !one[0])) { fprintf(stderr, "ps: no such user: %s\n", one); return -1; }
+        if (n < cap) u[n++] = pw ? (unsigned)pw->pw_uid : (unsigned)v;
+        s += k;
+        s += strspn(s, ", ");
+    }
+    return n;
+}
+
 static int ps_main(int argc, char** argv) {
     int all = 0, notty_too = 0, headers = 1;
     const char* fmt = NULL;
@@ -172,11 +231,31 @@ static int ps_main(int argc, char** argv) {
     int pids[64], npid = 0, sel_tty = -100;
     const char* names[16];
     int nname = 0;
+    unsigned eu[16], ru[16];
+    int neu = 0, nru = 0, parents[16], npar = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
+        /* the long names: --sort=KEY or --sort KEY */
+        static const char* const LONG[] = { "--sort", "--pid", "--ppid", "--user", "--User", "--format", "--tty" };
+        int l = -1;
+        for (int k = 0; k < (int)(sizeof LONG / sizeof *LONG); k++) {
+            size_t n = strlen(LONG[k]);
+            if (!strncmp(a, LONG[k], n) && (!a[n] || a[n] == '=')) l = k;
+        }
+        char as[600] = "";
+        if (l >= 0) {
+            const char* v = strchr(a, '=') ? strchr(a, '=') + 1 : i + 1 < argc ? argv[++i] : NULL;
+            if (!v) { fprintf(stderr, "ps: %s needs a value\n", a); return 1; }
+            if (l == 0) { if (sort_by(v) < 0) return 1; continue; }
+            if (l == 2) { for (const char* s = v; *s && npar < 16; ) { parents[npar++] = atoi(s); s += strcspn(s, ", "); s += strspn(s, ", "); } continue; }
+            snprintf(as, sizeof as, "-%c%s", "?p?uUot"[l], v);        /* (as its short one) */
+            a = as;
+        }
+        if (!strcmp(a, "--forest") || !strcmp(a, "--cumulative") || !strcmp(a, "--headers")) continue;
         if (!strcmp(a, "--no-headers") || !strcmp(a, "--no-heading")) { headers = 0; continue; }
         if (!strcmp(a, "--help")) {
-            printf("usage: ps [-e|-A] [-f] [-l] [-j] [-o FIELDS] [-p PIDS] [-C NAME] [-t TTY] [--no-headers]\n"
+            printf("usage: ps [-e|-A] [-f] [-l] [-j] [-o FIELDS] [-p PIDS] [-u USERS] [-C NAME] [-t TTY]\n"
+                   "          [--ppid PIDS] [--sort [-]FIELD,...] [--no-headers]\n"
                    "       ps [a][x][u]   (BSD: aux, ax, u)\n");
             return 0;
         }
@@ -208,7 +287,8 @@ static int ps_main(int argc, char** argv) {
                     break;
                 case 'C': if (nname < 16) names[nname++] = val; break;
                 case 't': sel_tty = !strncmp(val, "pts/", 4) ? atoi(val + 4) : atoi(val); break;
-                case 'U': case 'u': all = 1; break;
+                case 'u': if ((neu = users_of(val, eu, neu, 16)) < 0) return 1; break;
+                case 'U': if ((nru = users_of(val, ru, nru, 16)) < 0) return 1; break;
                 default: fprintf(stderr, "ps: unknown option -%c\n", *c); return 1;
                 }
                 if (val) break;
@@ -250,8 +330,11 @@ static int ps_main(int argc, char** argv) {
     for (int i = 0; i < g_n; i++) {
         const banana_procinfo_t* p = &g_p[i];
         int ok;
-        if (npid || nname || sel_tty != -100) {
+        if (npid || nname || neu || nru || npar || sel_tty != -100) {
             ok = 0;
+            for (int k = 0; k < npar; k++) if (p->ppid == parents[k]) ok = 1;
+            for (int k = 0; k < neu; k++) if (owner_uid(p->pid, 0) == eu[k]) ok = 1;
+            for (int k = 0; k < nru; k++) if (owner_uid(p->pid, 1) == ru[k]) ok = 1;
             for (int k = 0; k < npid; k++) if (p->pid == pids[k]) ok = 1;
             char cm[64];
             comm_of(p, cm, sizeof cm);
@@ -264,6 +347,7 @@ static int ps_main(int argc, char** argv) {
         if (ok) show[ns++] = i;
     }
     /* -e / -A: everything (as all && x) */
+    if (g_nsort) qsort(show, (size_t)ns, sizeof *show, order);
     /* widths: the header's at least */
     int w[32];
     for (int c = 0; c < nc; c++) {
