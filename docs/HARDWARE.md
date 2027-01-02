@@ -29,7 +29,7 @@ Banana OS has its own USB stack: **xHCI** (USB 3.x), **EHCI** (USB 2.0), **UHCI*
 | `xpad` | Xbox 360 controllers (and the pads that copy them), Xbox One / Series controllers |
 | `adb` | Android phones and tablets: their USB debugging (adb) and bootloader (fastboot) interfaces, any maker |
 | `uaudio` | USB Audio Class 1 headsets, speakers and DACs (48 kHz 16-bit stereo, on xHCI): sound goes to them while they are plugged in |
-| `usb-storage` | USB sticks, disks, card readers (each slot a drive; cards put in and taken out later too) and CD/DVD drives (Bulk-Only; SCSI and ATAPI commands): FAT32 and exFAT volumes are mounted at `/mnt/usb` (whole-disk, MBR or GPT partitioned) |
+| `usb-storage` | USB sticks, disks and CD/DVD drives (Bulk-Only; SCSI and ATAPI commands): FAT32 and exFAT volumes are mounted at `/mnt/usb` (whole-disk, MBR or GPT partitioned) |
 
 A USB network adapter shows up as **`usb0`** next to the PCI card (`eth0`). When one is plugged in it becomes the active interface and gets an address by DHCP; `ifconfig eth0 up` / `ifconfig usb0 up` switch between them (Banana OS uses one interface at a time).
 
@@ -53,7 +53,8 @@ ifconfig usb0 up      # use the USB adapter
 > The project owner reports RTL8152 working and tested on physical hardware. Its existing driver remains unchanged; register/USB models also protect it against regressions.
 
 **Hubs** work on every controller, up to five in a row, those of USB 3 too (`usb/usbhub.c`). **CD and DVD drives** on USB are read like the others: the live system starts from one, and `install` and `update` read it.
-Limitations: of sticks and disks, FAT and exFAT volumes are mounted (not NTFS). Webcams and USB sound need an xHCI port.
+Limitations: no USB hubs (plug devices directly into a root port), no UHCI/OHCI controllers - on EHCI-only machines full/low-speed devices (most keyboards and mice) are handed to the companion controller and stay on PS/2 emulation; only FAT32 sticks with 512-byte sectors are mounted (not FAT12/16, exFAT or NTFS).
+Limitations: of sticks and disks, FAT32 and exFAT volumes with 512-byte sectors are mounted (not FAT12/16 or NTFS). Webcams and USB sound need an xHCI port.
 
 ### Webcams and USB audio
 
@@ -71,8 +72,6 @@ mount -a              # mount unmounted sticks again
 ```
 
 NVMe drives are disks like the IDE and SATA ones: `disks` lists them and `install` can put Banana OS on one (it boots from it on UEFI).
-
-**Big drives**: sector numbers have 64 bits, so a drive of more than 2 TB is used whole (with a GPT; exFAT for a partition of more than 2 TB). Drives whose own sectors are 1024, 2048 or 4096 bytes ("4Kn": some NVMe drives, hard disks and USB cases) are read, partitioned and formatted as well (`fs/blockdev.c`; on IDE only in AHCI mode); Banana OS can be installed only on one with sectors of 512 bytes. `python3 tools/test_bigdisk.py` tries both on files with holes, and has Linux's `sfdisk`, `fsck.fat` and `fsck.exfat` look at the result.
 
 QEMU:
 

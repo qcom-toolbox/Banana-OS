@@ -57,7 +57,7 @@ static char          g_pw[72];
 static int           g_desktop, g_login, g_httpd, g_sshd, g_profile;
 
 static uint32_t g_need_mb = 160;                    /* the smallest disk for this image (scan) */
-static int big_enough(const ata_disk_t* d) { return d->sectors / 2048u >= g_need_mb && d->native <= 512; }
+static int big_enough(const ata_disk_t* d) { return d->sectors / 2048u >= g_need_mb; }
 
 /* what is on a disk now, for its note: "2 partitions: FAT32 (LBA), Linux" */
 static void disk_note(int i) {
@@ -70,7 +70,6 @@ static void disk_note(int i) {
         g_list_warn[i] = 1;
         return;
     }
-    if (d->native > 512) { ksnprintf(g_list_note[i], sizeof(g_list_note[i]), "its sectors are %u bytes: only for files, not for Banana OS", d->native); return; }
     if (!big_enough(d)) { ksnprintf(g_list_note[i], sizeof(g_list_note[i]), "too small (Banana OS needs %u MB)", g_need_mb); return; }
     blockdev_t* bd = disk_blockdev(d);
     vol_part_t parts[8];
@@ -96,7 +95,7 @@ static void scan(void) {
         char where[48];
         disk_describe(d, where, sizeof(where));
         ksnprintf(g_list_desc[i], sizeof(g_list_desc[i]), "%s - %s (%u MB)", where,
-                  d->model[0] ? d->model : "hard disk", (uint32_t)(d->size / 2048u));
+                  d->model[0] ? d->model : "hard disk", (uint32_t)(d->sectors / 2048u));
         g_list_banana[i] = fsdisk_holds_banana(d);
         disk_note(i);
         /* the default: an install to update, else an empty disk, else any big enough */

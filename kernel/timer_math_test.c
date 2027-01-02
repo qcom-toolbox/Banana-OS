@@ -14,8 +14,5 @@ void timer_math_tests(void (*report)(const char*, int, const char*)) {
     CHECK("timer rollover masks unused high bits", timer_wrap_delta(0xff000010,0xfffff0,0xffffff)==32);
     CHECK("unchanged counters do not advance time", !timer_wrap_delta(123,123,0xffffff));
     CHECK("elapsed time composes across repeated rollovers", (uint64_t)timer_wrap_delta(3,0xfffffa,0xffffff)+timer_wrap_delta(0xfffffc,3,0xffffff)+timer_wrap_delta(4,0xfffffc,0xffffff)==16777226ull);
-    /* (a 64-bit read at 0x1fffffffe made by halves, the rollover between them) */
-    CHECK("a 64-bit read torn at the rollover is noticed", timer_maybe_torn(0x2ull<<32 | 0xfffffffeu));
-    CHECK("the reads after a rollover are taken as they are", !timer_maybe_torn(0x200000000ull) && !timer_maybe_torn(0x280000000ull));
 #undef CHECK
 }

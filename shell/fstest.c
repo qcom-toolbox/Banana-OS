@@ -75,7 +75,7 @@ static int same(const char* path, const void* data, uint32_t len, char* why, int
 /* unmounts the volume behind mount mnt and mounts it again at the same
  * place (its drive's other volumes stay): the new mount id, or 0 */
 static int remount(int mnt, char* err, int errcap) {
-    lba_t base = 0;
+    uint32_t base = 0;
     blockdev_t* bd = blockdev_of_mount(mnt, &base);
     char point[FS_PATH_LEN];
     kstrlcpy(point, fs_mount_point(mnt), sizeof(point));

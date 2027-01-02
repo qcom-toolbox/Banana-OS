@@ -6,17 +6,12 @@
 #include "serial.h"
 #include "blockdev.h"
 #include "disk.h"
-#include "iowait.h"
 
 /*
  * USB mass storage (Bulk-Only Transport, SCSI): USB sticks and disks.
  * Each drive becomes a block device (fs/blockdev.h) with sector
  * reads and writes (SCSI READ(10) / WRITE(10)); fs/fat32.c mounts
  * the FAT32 volume on it under /mnt/usb.
- *
- * A card reader is one device with a "logical unit" for each slot, each a
- * drive of its own here, and a slot may be empty: a drive that can lose its
- * medium is asked every two seconds whether it has one (msc_poll).
  */
 
 #define BOT_CBW_SIG 0x43425355u
@@ -24,24 +19,7 @@
 /* bytes per SCSI command: EHCI takes at most 16 KiB per transfer here */
 #define MSC_CHUNK   16384u
 
-#define MSC_LUNS    8
-#define LOOK_MS     2000u
-
-struct msc;
-typedef struct {                /* one drive: a stick's only one, a slot of a reader */
-    struct msc* m;
-    uint8_t  lun;
-    uint8_t  removable;         /* its medium may come and go */
-    uint8_t  slot;              /* it was seen empty, or is one of several: a change is another card */
-    uint8_t  changed;           /* the drive said so, in the answer to some command */
-    uint8_t  tried;             /* the medium in it is no use here: said once */
-    uint32_t block_size;
-    blockdev_t* bd;
-    int      cd;                /* a CD/DVD drive instead (disk_cd_add) */
-    char     model[40];
-} lun_t;
-
-typedef struct msc {
+typedef struct {
     usb_device_t* dev;
     uint8_t  ep_in, ep_out;
     uint8_t  iface;
@@ -49,13 +27,10 @@ typedef struct msc {
     uint8_t* buf;              /* CBW at 0, CSW at 512, small data at 64 */
     uint8_t* data;             /* MSC_CHUNK bytes, DMA-able */
     uint32_t tag;
-    lun_t    lun[MSC_LUNS];
-    int      nlun;
-    uint8_t  at;               /* the drive the commands below are for */
-    uint8_t  sense[3];         /* why the last one failed: key, code, more of it */
-    iowait_t lock;             /* one command at a time, and what is in `data` with it */
-    uint32_t looked;           /* when the drives were last asked for their medium */
-    uint8_t  look;             /* a command found it gone: they are asked at once */
+    uint32_t block_size;
+    blockdev_t* bd;
+    int      cd;               /* a CD/DVD drive instead (disk_cd_add) */
+    char     info[64];
     /* here, not on the stack: one that timed out is still the controller's, which writes
      * its end into it whenever the drive answers, or is unplugged */
     usb_xfer_t in, out;
@@ -139,7 +114,6 @@ static int scsi(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint8_t* data, ui
     v = ++m->tag;    memcpy(b + 4, &v, 4);
     memcpy(b + 8, &data_len, 4);
     b[12] = dir_in ? 0x80 : 0x00;
-    b[13] = m->at;
     b[14] = m->atapi ? 12 : cdb_len;
     memcpy(b + 15, cdb, cdb_len);
     if (bulk(m, m->ep_out, b, 31) != 31) { reset_recovery(m); return -1; }
@@ -174,19 +148,8 @@ static int scsi_in(msc_t* m, const uint8_t* cdb, uint8_t cdb_len, uint32_t data_
 /* the drive's sense data after a failed command (clears a unit attention) */
 static void request_sense(msc_t* m) {
     static const uint8_t cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
-    memset(m->sense, 0, sizeof(m->sense));
-    if (scsi_in(m, cdb, 6, 18) < 14) return;
-    m->sense[0] = m->buf[64 + 2] & 15;
-    m->sense[1] = m->buf[64 + 12];
-    m->sense[2] = m->buf[64 + 13];
-    /* ("no such drive" from a slot that had a card: there is none now, or
-     * another one. QEMU's readers say so, whatever it was, for every slot
-     * but the first) */
-    lun_t* l = &m->lun[m->at];
-    if ((m->sense[0] == 6 && m->sense[1] == 0x28) || (m->sense[0] == 5 && m->sense[1] == 0x25 && l->removable)) l->changed = 1;
+    scsi_in(m, cdb, 6, 18);
 }
-/* (the last command failed because there is no medium) */
-static int no_medium(const msc_t* m) { return m->sense[0] == 2 && m->sense[1] == 0x3A; }
 
 static int test_unit_ready(msc_t* m) {
     static const uint8_t cdb[6] = { 0, 0, 0, 0, 0, 0 };
@@ -195,77 +158,54 @@ static int test_unit_ready(msc_t* m) {
         if (r >= 0) return 0;
         if (r == -1) return -1;          /* no answer at all: waiting longer will not help */
         request_sense(m);
-        if (no_medium(m)) return -1;
         usb_delay_ms(100);
     }
     return -1;
 }
 
-/* READ(10) / WRITE(10) of up to MSC_CHUNK bytes - past what those can say, READ(16) / WRITE(16) -,
- * retried once */
-static int rw(lun_t* l, int write, lba_t lba, uint32_t count) {
-    msc_t* m = l->m;
-    uint8_t cdb[16], len = 10;
+/* READ(10) / WRITE(10) of up to MSC_CHUNK bytes, retried once */
+static int rw10(msc_t* m, int write, uint32_t lba, uint32_t count) {
+    uint8_t cdb[10];
     memset(cdb, 0, sizeof(cdb));
-    if (lba + count <= 0xFFFFFFFFu) {
-        cdb[0] = write ? 0x2A : 0x28;
-        for (int i = 0; i < 4; i++) cdb[2 + i] = (uint8_t)(lba >> (24 - 8 * i));
-        cdb[7] = (uint8_t)(count >> 8); cdb[8] = (uint8_t)count;
-    } else {
-        cdb[0] = write ? 0x8A : 0x88;
-        for (int i = 0; i < 8; i++) cdb[2 + i] = (uint8_t)(lba >> (56 - 8 * i));
-        cdb[12] = (uint8_t)(count >> 8); cdb[13] = (uint8_t)count;
-        len = 16;
-    }
-    uint32_t bytes = count * l->block_size;
-    m->at = l->lun;
+    cdb[0] = write ? 0x2A : 0x28;
+    cdb[2] = (uint8_t)(lba >> 24); cdb[3] = (uint8_t)(lba >> 16);
+    cdb[4] = (uint8_t)(lba >> 8);  cdb[5] = (uint8_t)lba;
+    cdb[7] = (uint8_t)(count >> 8); cdb[8] = (uint8_t)count;
+    uint32_t bytes = count * m->block_size;
     for (int tries = 0; tries < 3; tries++) {
-        int r = scsi(m, cdb, len, m->data, bytes, !write);
+        int r = scsi(m, cdb, 10, m->data, bytes, !write);
         if (r == (int)bytes) return 0;
-        if (r != -2) continue;
-        request_sense(m);
-        if (!no_medium(m) && !(l->changed && l->slot)) continue;
-        m->look = 1;
-        return -1;                                   /* (no card, or another one: not what is mounted) */
+        if (r == -2) request_sense(m);
     }
     return -1;
 }
 
-static int msc_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
-    lun_t* l = (lun_t*)bd->priv;
-    msc_t* m = l->m;
+static int msc_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
+    msc_t* m = (msc_t*)bd->priv;
     uint8_t* out = (uint8_t*)buf;
-    uint32_t per = MSC_CHUNK / l->block_size;
+    uint32_t per = MSC_CHUNK / m->block_size;
     while (count) {
+        if (!bd->present) return -1;
         uint32_t n = count < per ? count : per;
-        io_lock(&m->lock);
-        int ok = bd->present && rw(l, 0, lba, n) == 0;
-        if (ok) memcpy(out, m->data, n * l->block_size);
-        io_unlock(&m->lock);
-        if (!ok) { if (bd->present) klog("usb-storage: read error at sector %llu\n", (unsigned long long)lba); return -1; }
-        out += n * l->block_size;
+        if (rw10(m, 0, lba, n) != 0) { klog("usb-storage: read error at sector %u\n", lba); return -1; }
+        memcpy(out, m->data, n * m->block_size);
+        out += n * m->block_size;
         lba += n;
         count -= n;
     }
     return 0;
 }
 
-static int msc_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) {
-    lun_t* l = (lun_t*)bd->priv;
-    msc_t* m = l->m;
+static int msc_write(blockdev_t* bd, uint32_t lba, uint32_t count, const void* buf) {
+    msc_t* m = (msc_t*)bd->priv;
     const uint8_t* in = (const uint8_t*)buf;
-    uint32_t per = MSC_CHUNK / l->block_size;
+    uint32_t per = MSC_CHUNK / m->block_size;
     while (count) {
+        if (!bd->present || busy(m)) return -1;      /* (what a late read still brings goes to m->data too) */
         uint32_t n = count < per ? count : per;
-        io_lock(&m->lock);
-        int ok = bd->present && !busy(m);            /* (what a late read still brings goes to m->data too) */
-        if (ok) {
-            memcpy(m->data, in, n * l->block_size);
-            ok = rw(l, 1, lba, n) == 0;
-        }
-        io_unlock(&m->lock);
-        if (!ok) { if (bd->present) klog("usb-storage: write error at sector %llu\n", (unsigned long long)lba); return -1; }
-        in += n * l->block_size;
+        memcpy(m->data, in, n * m->block_size);
+        if (rw10(m, 1, lba, n) != 0) { klog("usb-storage: write error at sector %u\n", lba); return -1; }
+        in += n * m->block_size;
         lba += n;
         count -= n;
     }
@@ -274,98 +214,14 @@ static int msc_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf)
 
 /* a CD/DVD drive: 2048-byte blocks (drivers/disk.c: one read at a time) */
 static int msc_cd_read(void* ctx, uint32_t lba, uint32_t count, void* buf) {
-    lun_t* l = (lun_t*)ctx;
-    msc_t* m = l->m;
+    msc_t* m = (msc_t*)ctx;
     uint8_t* out = (uint8_t*)buf;
     for (uint32_t n; count; count -= n, lba += n, out += n * 2048u) {
         n = count < MSC_CHUNK / 2048u ? count : MSC_CHUNK / 2048u;
-        io_lock(&m->lock);
-        int ok = m->dev->present && rw(l, 0, lba, n) == 0;
-        if (ok) memcpy(out, m->data, n * 2048u);
-        io_unlock(&m->lock);
-        if (!ok) return -1;
+        if (!m->dev->present || rw10(m, 0, lba, n) != 0) return -1;
+        memcpy(out, m->data, n * 2048u);
     }
     return 0;
-}
-
-/* the medium that is in l now: a block device (m->at is l's; locked) */
-static void medium_in(lun_t* l) {
-    static const uint8_t capacity[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    msc_t* m = l->m;
-    static const uint8_t capacity16[16] = { 0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0 };
-    lba_t last = 0;
-    uint32_t bs = 0;
-    for (int tries = 0; tries < 3 && !bs; tries++) {
-        int r = scsi_in(m, capacity, 10, 8);
-        if (r >= 8) {
-            const uint8_t* c = m->buf + 64;
-            last = ((uint32_t)c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3];
-            bs = ((uint32_t)c[4] << 24) | (c[5] << 16) | (c[6] << 8) | c[7];
-            if (last == 0xFFFFFFFFu && scsi_in(m, capacity16, 16, 32) >= 12) {     /* more than that says: the long way */
-                last = 0;
-                for (int i = 0; i < 8; i++) last = last << 8 | c[i];
-                bs = ((uint32_t)c[8] << 24) | (c[9] << 16) | (c[10] << 8) | c[11];
-            }
-        } else if (r == -1) {
-            return;                      /* (no answer: no more waiting) */
-        } else {
-            request_sense(m);
-            if (no_medium(m)) { l->slot = 1; return; }
-        }
-    }
-    l->tried = 1;
-    uint32_t mib = (uint32_t)(((last + 1) * bs) >> 20);
-    if (m->nlun > 1) klog("usb-storage: %s, slot %d: %u MiB\n", l->model, l->lun + 1, mib);
-    else klog("usb-storage: %s, %u MiB\n", l->model, mib);
-    if (bs < 512 || bs > 4096 || (bs & (bs - 1)) || last >> 48) {
-        klog("usb-storage: %u-byte sectors are not supported - not mounted\n", bs);
-        return;
-    }
-    l->block_size = bs;
-    l->changed = 0;
-    l->bd = blockdev_register(l->model, last + 1, bs, msc_read, msc_write, l);
-}
-
-/* the drives whose medium may come and go: has it? (usbd, between everything
- * else. Also while it is read: whoever asked an empty slot again and again -
- * a list of the drives does - kept it from being looked at, and the card that
- * was gone stayed in that list) */
-static void msc_poll(usb_device_t* d) {
-    msc_t* m = (msc_t*)d->drvdata;
-    if (!m || m->lock.busy || (!m->look && timer_ms() - m->looked < LOOK_MS) || busy(m)) return;
-    static const uint8_t ready[6] = { 0, 0, 0, 0, 0, 0 };
-    m->look = 0;
-    for (int i = 0; i < m->nlun && d->present; i++) {
-        lun_t* l = &m->lun[i];
-        if (!l->removable) continue;
-        blockdev_t* gone = NULL;
-        io_lock(&m->lock);
-        uint32_t patience = m->patience;
-        m->patience = 5000;
-        m->at = l->lun;
-        memset(m->sense, 0, sizeof(m->sense));
-        int r = scsi(m, ready, 6, NULL, 0, 0);
-        if (r == -2) request_sense(m);
-        if (no_medium(m)) {
-            l->slot = 1;
-            l->tried = 0;
-            gone = l->bd;
-        } else if (l->changed && l->bd && l->slot) {
-            l->tried = 0;
-            gone = l->bd;                /* (and what is in it now: the next time round) */
-        } else if (r >= 0 && !l->bd && !l->tried) medium_in(l);
-        if (!l->slot) l->changed = 0;    /* (a stick that says so and never was empty: itself) */
-        m->patience = patience;
-        if (gone) { l->bd = NULL; gone->present = 0; }
-        io_unlock(&m->lock);
-        if (gone) {
-            klog("usb-storage: %s: the card was taken out\n", l->model);
-            l->changed = 0;
-            blockdev_unregister(gone);
-        }
-        if (r == -1) break;              /* (no answer: not now) */
-    }
-    m->looked = timer_ms();
 }
 
 static int msc_probe(usb_device_t* d) {
@@ -373,47 +229,6 @@ static int msc_probe(usb_device_t* d) {
     memset(&m, 0, sizeof(m));
     usb_walk_config(d, 0, ep_cb, &m);
     return (m.have_in && m.have_out) ? 0 : -1;
-}
-
-/* what is drive l? 1: a drive of use here; 0: not one (or nothing there);
- * -1: no answer - every retry would wait its timeout too (minutes), so the
- * device is left alone */
-static int drive_attach(lun_t* l) {
-    static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
-    msc_t* m = l->m;
-    char vendor[9] = "", product[17] = "";
-    m->at = l->lun;
-    int r = scsi_in(m, inquiry, 6, 36);
-    if (r == -1) return -1;
-    int type = r >= 1 ? m->buf[64] : 0;
-    if (l->lun && type >> 5) return 0;   /* (no drive has this number) */
-    l->removable = r >= 2 && (m->buf[65] & 0x80);
-    l->slot = m->nlun > 1;
-    if (r >= 36) {
-        memcpy(vendor, m->buf + 64 + 8, 8);
-        memcpy(product, m->buf + 64 + 16, 16);
-    }
-    for (int i = 7; i >= 0 && vendor[i] == ' '; i--) vendor[i] = 0;
-    for (int i = 15; i >= 0 && product[i] == ' '; i--) product[i] = 0;
-    ksnprintf(l->model, sizeof(l->model), "%s %s", vendor, product);
-    if ((type & 0x1F) == 5) {            /* (with a disc in it or not: who reads finds out) */
-        klog("usb-storage: %s, a CD/DVD drive\n", l->model);
-        test_unit_ready(m);
-        l->block_size = 2048;
-        l->removable = 0;                /* (drivers/disk.c looks for itself) */
-        l->cd = disk_cd_add(l->model, "usb-storage", msc_cd_read, l);
-        return 1;
-    }
-    if ((type & 0x1F) != 0 && (type & 0x1F) != 0x0E) return l->lun ? 0 : 1;      /* (an enclosure's lights...) */
-    memset(m->sense, 0, sizeof(m->sense));
-    test_unit_ready(m);
-    if (no_medium(m)) {
-        l->slot = 1;
-        klog("usb-storage: %s, no card in it\n", l->model);
-        return 1;
-    }
-    medium_in(l);
-    return 1;
 }
 
 static int msc_attach(usb_device_t* d) {
@@ -436,44 +251,77 @@ static int msc_attach(usb_device_t* d) {
     m->patience = 5000;                  /* (the other devices wait for this one meanwhile) */
     d->drvdata = m;
 
-    /* how many drives it is (BOT 3.2): a device with one may refuse to say */
-    m->nlun = 1;
-    if (!m->atapi && usb_control(d, 0x80 | USB_TYPE_CLASS | USB_RECIP_IFACE, 0xFE, 0, m->iface, m->buf, 1) == 1 && m->buf[0] < 16)
-        m->nlun = m->buf[0] + 1 < MSC_LUNS ? m->buf[0] + 1 : MSC_LUNS;
-    io_lock(&m->lock);
-    int found = 0;
-    for (int i = 0; i < m->nlun; i++) {
-        m->lun[i].m = m;
-        m->lun[i].lun = (uint8_t)i;
-        int r = drive_attach(&m->lun[i]);
-        if (r == -1) break;
-        found += r;
-    }
-    io_unlock(&m->lock);
-    if (!found && m->dev->present) klog("usb-storage: the drive does not answer - not used\n");
-    if (!found) {
+    static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    static const uint8_t capacity[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    char vendor[9] = "", product[17] = "";
+    int r = scsi_in(m, inquiry, 6, 36);
+    if (r == -1) {
+        /* not even the first command went through: every retry below would
+         * wait its timeout too (minutes) - the drive is left alone */
+        klog("usb-storage: the drive does not answer - not used\n");
         d->drvdata = NULL;
         if (!busy(m)) kfree(m);
         return -1;
     }
+    int cd = r >= 1 && (m->buf[64] & 0x1F) == 5;
+    if (r >= 36) {
+        memcpy(vendor, m->buf + 64 + 8, 8);
+        memcpy(product, m->buf + 64 + 16, 16);
+    }
+    for (int i = 7; i >= 0 && vendor[i] == ' '; i--) vendor[i] = 0;
+    for (int i = 15; i >= 0 && product[i] == ' '; i--) product[i] = 0;
+    if (cd) {                            /* (with a disc in it or not: who reads finds out) */
+        char name[32];
+        ksnprintf(name, sizeof(name), "%s %s", vendor, product);
+        ksnprintf(m->info, sizeof(m->info), "%s, a CD/DVD drive", name);
+        klog("usb-storage: %s\n", m->info);
+        test_unit_ready(m);
+        m->block_size = 2048;
+        m->patience = 30000;
+        m->cd = disk_cd_add(name, "usb-storage", msc_cd_read, m);
+        return 0;
+    }
+    test_unit_ready(m);
+    uint32_t last = 0, bs = 0;
+    for (int tries = 0; tries < 3 && !bs; tries++) {
+        r = scsi_in(m, capacity, 10, 8);
+        if (r >= 8) {
+            const uint8_t* c = m->buf + 64;
+            last = ((uint32_t)c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3];
+            bs = ((uint32_t)c[4] << 24) | (c[5] << 16) | (c[6] << 8) | c[7];
+        } else if (r == -1) {
+            break;                       /* (no answer: no more waiting) */
+        } else {
+            request_sense(m);
+        }
+    }
+    uint32_t mib = (uint32_t)((((uint64_t)last + 1) * bs) >> 20);
+    ksnprintf(m->info, sizeof(m->info), "%s %s, %u MiB", vendor, product, mib);
+    klog("usb-storage: %s\n", m->info);
+    if (bs != 512) {
+        /* FAT32 here assumes 512-byte sectors (4K-sector USB disks are rare) */
+        klog("usb-storage: %u-byte sectors are not supported - not mounted\n", bs);
+        return 0;
+    }
+    m->block_size = bs;
+    char model[40];
+    ksnprintf(model, sizeof(model), "%s %s", vendor, product);
     m->patience = 30000;
+    m->bd = blockdev_register(model, last == 0xFFFFFFFFu ? last : last + 1, bs, msc_read, msc_write, m);    /* (2 TiB and more: that far) */
     return 0;
 }
 
 static void msc_detach(usb_device_t* d) {
     msc_t* m = (msc_t*)d->drvdata;
     if (!m) return;
-    for (int i = 0; i < m->nlun; i++) {
-        lun_t* l = &m->lun[i];
-        if (l->bd) blockdev_unregister(l->bd);
-        l->bd = NULL;
-        disk_cd_remove(l->cd);
-        l->cd = 0;
-    }
+    if (m->bd) blockdev_unregister(m->bd);
+    m->bd = NULL;
+    disk_cd_remove(m->cd);
+    m->cd = 0;
     /* m and its DMA buffers stay allocated: a transfer may still be
      * referencing them inside the host controller driver */
 }
 
 const usb_driver_t usb_storage_driver = {
-    "usb-storage", msc_probe, msc_attach, msc_poll, msc_detach,
+    "usb-storage", msc_probe, msc_attach, NULL, msc_detach,
 };

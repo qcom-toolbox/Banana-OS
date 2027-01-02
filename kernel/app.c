@@ -53,7 +53,6 @@ static long a_drv_call(int op, long a, long b, long c, long d, long e);
 #include "gamepad.h"
 #include "umem.h"
 #include "uspace.h"
-#include "spec.h"
 #include "idt.h"
 #include "uvm.h"
 #include "fpu.h"
@@ -266,7 +265,6 @@ typedef struct {
     uint32_t  at_phnum;
     uint32_t  cam_seq;
 } app_proc_t;
-static void creds_tell(const app_proc_t* p);
 
 /* a resource limit of p as it is now (LIM_NONE: none) - docs/ABI.md */
 static uint64_t lim_default(int res, int most) {
@@ -1031,7 +1029,6 @@ static int a_interrupted(void) {
  * was a freed pipe's bytes). */
 static kfile_t* fd_ref(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS) return NULL;
-    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     kfile_t* f = kfile_ref(p->fdt[fd]);
     spin_unlock_irq(&p->fd_lock, fl);
@@ -1045,7 +1042,6 @@ static kfile_t* fd_ref(app_proc_t* p, int fd) {
 /* its type (KF_*), -1 if none: under fd_lock, nothing kept */
 static int fd_type(app_proc_t* p, int fd) {
     if (!p || fd < 0 || fd >= APP_FDS) return -1;
-    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     int t = p->fdt[fd] ? (int)p->fdt[fd]->type : -1;
     spin_unlock_irq(&p->fd_lock, fl);
@@ -3028,8 +3024,7 @@ static int a_fs_symlink(const char* target, const char* linkpath) {
     if (!*target || !*linkpath) return -2;
     if (fs_name_used(linkpath)) return -17;                               /* EEXIST */
     if (fs_symlink(target, linkpath) >= 0) return 0;
-    if (fs_io_error() == 2) return -1;                                    /* (that volume has none) */
-    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : fs_io_error() ? -5 : not_there(linkpath, -2);
+    return fs_perm_error() ? perm_errno() : fs_name_used(linkpath) ? -17 : not_there(linkpath, -2);
 }
 
 static int a_fs_readlink(const char* path, char* buf, int cap) {
@@ -4570,7 +4565,6 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     /* where fn returns to: a system call that ends the thread (at 8 mod 16,
      * as after a call) */
     uintptr_t usp = (((uintptr_t)stack + size) & ~(uintptr_t)15) - 8;
-    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     /* (the stack may be one the app gave - only to be read, or unmapped by
      * another thread since: no fault here, there is nowhere to go back to yet) */
@@ -4628,7 +4622,6 @@ static int enter_user_sysv(app_proc_t* p, uint8_t* kstack, uintptr_t* saved_sp) 
     int bad = uvm_write(p->us, sp, w, len);
     kfree(w);
     if (bad) return 137;
-    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     /* (a dynamically linked program: its dynamic linker first - AT_ENTRY
      * says where the program starts) */
@@ -4651,7 +4644,6 @@ static int enter_user(app_proc_t* p, uintptr_t fn, uintptr_t a0, uintptr_t a1, u
     }
     u[0] = (uint32_t)p->ret_stub;
     u[1] = (uint32_t)a0; u[2] = (uint32_t)a1; u[3] = (uint32_t)a2;
-    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(kstack));
     int rc = app_enter_user(fn, usp, saved_sp);
     task_set_user(0, NULL, 0);
@@ -5031,7 +5023,7 @@ static int a_confine(unsigned int keep, const char* rules, unsigned long len) {
         int err;
         confine_t* c = confine_new(up, keep, r, (uint32_t)len, &err);
         if (!c) return err;
-        if (p->cred.only == up) { p->cred.only = c; creds_tell(p); return 0; }
+        if (p->cred.only == up) { p->cred.only = c; return 0; }
         c->up = NULL;                                   /* (another thread gave up something while the disk was read: on top of that) */
         confine_put(c);
     }
@@ -5103,7 +5095,6 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
             if (ids[1] != 0xFFFFFFFFu && ids[1] != p->cred.uid) {
                 /* (another effective user: its rights - root keeps its groups as they were set) */
                 p->cred.uid = ids[1];
-                creds_tell(p);
             }
         } else {
             if (ids[0] != 0xFFFFFFFFu) p->rgid = ids[0];
@@ -5127,12 +5118,12 @@ static int a_proc_cred(int op, unsigned int* ids, unsigned long bytes) {
         int u = op == BANANA_CRED_SETUID;
         uint32_t id = ids[0];
         if (root) {
-            if (u) { p->ruid = p->suid = p->cred.uid = id; creds_tell(p); }
+            if (u) { p->ruid = p->suid = p->cred.uid = id; }
             else { p->rgid = p->sgid = p->cred.gid = id; }
             return 0;
         }
         if (u ? (id != p->ruid && id != p->suid) : (id != p->rgid && id != p->sgid)) return -1;
-        if (u) { p->cred.uid = id; creds_tell(p); } else p->cred.gid = id;
+        if (u) p->cred.uid = id; else p->cred.gid = id;
         return 0;
     }
     case BANANA_CRED_SETGROUPS:
@@ -6846,7 +6837,6 @@ static int pipe_here(app_proc_t* p, sysframe_t* r, int wr, int sock, int now) {
     uintptr_t buf = (uintptr_t)r->rsi;
     uint64_t len = r->rdx;
     if (fd < 0 || fd >= APP_FDS || !buf || !len || len > PIPE_HERE) return 0;
-    fd = (int)spec_index((uint32_t)fd, APP_FDS);
     kfile_t* f = NULL;
     uintptr_t fl = spin_lock_irq(&p->fd_lock);
     f = p->fdt[fd];
@@ -6927,9 +6917,7 @@ out:
  * must go to the boot core (where everything is checked again) */
 static int syscall_here(sysframe_t* r) {
     uint64_t slot = r->rax;
-    if (slot >= API_SLOTS) return 0;
-    slot = spec_index(slot, API_SLOTS);
-    if (!g_local[slot] || !g_spec[slot].args) return 0;
+    if (slot >= API_SLOTS || !g_local[slot] || !g_spec[slot].args) return 0;
     app_proc_t* p = cur();
     if (!p || p->web_restricted || p->exit_req || p->kill_req) return 0;     /* (the boot core ends it) */
     if (p->cred.only && g_cf[slot] != CF_YES) return 0;  /* (confined: looked at there) */
@@ -7525,7 +7513,6 @@ void app_syscall(sysframe_t* r) {
         }
         bad_call(p, slot, "an unknown system call");
     }
-    slot = spec_index(slot, API_SLOTS);         /* (nor is one past the end tried ahead of the check) */
     int me = task_current_pid();
     int mine = me >= 0 && me < TASK_MAX;
     if (mine) g_sysframe[me] = r;                   /* (fork copies it) */
@@ -7951,11 +7938,6 @@ int app_exit_code(int pid) {
     return -1;
 }
 
-/* whose child a process is, and who takes a zombie's status: one answer at a
- * time. (A child that ended while its parent did was left to the parent, gone
- * a moment later: a zombie nobody could wait for, its slot never free again) */
-static spinlock_t g_kin = SPINLOCK_INIT;
-
 /* the process ended: what it held goes back; with a parent that may wait
  * for it, it stays as a zombie (its status) and the parent gets SIGCHLD */
 static void proc_finish(app_proc_t* p) {
@@ -7977,10 +7959,6 @@ static void proc_finish(app_proc_t* p) {
     p->wstatus = sig ? (sig & 0x7F) : ((p->exit_code & 0xFF) << 8);
     g_ended[g_ended_at] = (ended_t){ p->seq, sig ? 128 + sig : p->exit_code & 0xFF };
     g_ended_at = (g_ended_at + 1) % 16;
-    teardown(p);
-    /* (now, not before: until its threads have stopped they can make children,
-     * and the parent may have ended while this waited for them or its files) */
-    uintptr_t fl = spin_lock_irq(&g_kin);
     app_proc_t* init = proc_by_pid(1);
     int orphans = 0;
     for (int i = 0; i < APP_MAX; i++) {                 /* its children: init's now (without one, nobody's) */
@@ -7991,16 +7969,16 @@ static void proc_finish(app_proc_t* p) {
         else if (c->zombie) { c->zombie = 0; c->used = 0; }
         else c->ppid = 0;
     }
-    app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
-    int tell = parent && parent->sig_disp[17] != BANANA_SIG_IGNORE, of = p->ppid;
-    sigq_info_t news = { 17, sig ? 2 : 1 /* CLD_KILLED, CLD_EXITED */, p->seq, p->ruid, sig ? sig : p->exit_code & 0xFF, 0 };
-    if (tell && !(parent->chld_how & 16)) p->zombie = 1;      /* (used stays: the slot is its status) */
-    else p->used = 0;
-    spin_unlock_irq(&g_kin, fl);                        /* (from here the slot may be another's) */
     if (orphans) proc_signal(init, 17);
-    parent = parent ? proc_by_pid(of) : NULL;           /* (ended meanwhile: init was told, above, on its way) */
-    if (parent && tell) proc_send(parent, -1, &news);   /* SIGCHLD - and a waitpid wakes */
-    else if (parent) proc_wake(parent);                 /* (a waitpid: ECHILD, if that was the last) */
+    teardown(p);
+    /* (now, not before: the parent may have ended while this waited for its
+     * threads or its files, and init is the one to hear of it) */
+    app_proc_t* parent = p->ppid ? proc_by_pid(p->ppid) : NULL;
+    if (parent && parent->sig_disp[17] != BANANA_SIG_IGNORE) {
+        if (!(parent->chld_how & 16)) p->zombie = 1;    /* (used stays: the slot is its status) */
+        tell_parent(parent, p, sig ? 2 : 1, sig ? sig : p->exit_code & 0xFF);     /* SIGCHLD (CLD_KILLED, CLD_EXITED) - and a waitpid wakes */
+    } else if (parent) proc_wake(parent);               /* (a waitpid: ECHILD, if that was the last) */
+    if (!p->zombie) p->used = 0;
 }
 
 #ifdef __x86_64__
@@ -8012,7 +7990,6 @@ static int resume_user(app_proc_t* p) {
     memcpy(fr, p->fork_frame, sizeof(sysframe_t));
     kfree(p->fork_frame);
     p->fork_frame = NULL;
-    creds_tell(p);
     task_set_user(uspace_cr3(p->us), uspace_tag(p->us), kstack_top(p->kstack));
     task_set_fs(p->fork_fs);
     int rc = app_resume_user(fr, &p->saved_sp);
@@ -8514,9 +8491,6 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
                 return c->seq;
             }
             if (c->zombie) {
-                uintptr_t kfl = spin_lock_irq(&g_kin);   /* (one of its threads only) */
-                int mine = c->used && c->zombie && c->ppid == p->seq && c->pid != -1;
-                if (!mine) { spin_unlock_irq(&g_kin, kfl); continue; }
                 int st = c->wstatus, id = c->seq;
                 uint64_t us = c->cpu_done_us + c->cpu_kids_us;
                 if (!(options & WNOWAIT_F)) p->cpu_kids_us += us;
@@ -8527,7 +8501,6 @@ static int a_proc_wait(int pid, int* status, int options, void* ru) {
                     c->zombie = 0;
                     c->used = 0;
                 }
-                spin_unlock_irq(&g_kin, kfl);
                 if (status) *status = st;
                 return id;
             }
@@ -8787,7 +8760,7 @@ static int disk_dev_open(app_proc_t* p, const char* name, int flags) {
     kfile_t* f = kfile_new(KF_DEV, KF_READ);
     if (!f) return -12;
     f->dev = KF_DEV_DISK + n;
-    f->sector = 0;
+    f->pos = 0;
     return fd_install(p, f, 0, 0);
 }
 
@@ -8797,19 +8770,18 @@ static long disk_dev_read(kfile_t* f, void* buf, unsigned long len) {
     blockdev_t* bd = n < BLOCKDEV_MAX ? blockdev_get(n) : NULL;
     ata_disk_t sys;
     if (n < BLOCKDEV_MAX ? !bd || !bd->present : !disk_dev_system(&sys)) return -5;     /* (pulled out) */
-    const uint32_t ss = 512;
-    const lba_t all = bd ? bd->sectors : sys.size;
-    if (len % ss) return -22;
+    uint32_t ss = bd ? bd->sector_size : 512, all = bd ? bd->sectors : sys.sectors;
+    if (!ss || ss > PIECE || len % ss) return -22;
     uint8_t* b = (uint8_t*)kmalloc(PIECE);
     if (!b) return -12;
     unsigned long at = 0;
-    while (at < len && f->sector < all) {
+    while (at < len && f->pos < all) {
         uint32_t c = (uint32_t)((len - at < PIECE ? len - at : PIECE) / ss);
-        if (c > all - f->sector) c = (uint32_t)(all - f->sector);
+        if (c > all - f->pos) c = all - f->pos;
         if (bd && !bd->present) break;
-        if (bd ? bd->read(bd, f->sector, c, b) : disk_read(&sys, f->sector, c, b)) { if (!at) { kfree(b); return -5; } break; }
+        if (bd ? bd->read(bd, f->pos, c, b) : disk_read(&sys, f->pos, c, b)) { if (!at) { kfree(b); return -5; } break; }
         user_copy((uint8_t*)buf + at, b, c * ss);
-        f->sector += c;
+        f->pos += c;
         at += c * ss;
         breathe(cur(), 0);
     }
@@ -11059,13 +11031,6 @@ static void env_for_session(void) {
     ksnprintf(g_env_logname, sizeof(g_env_logname), "LOGNAME=%s", u ? u->name : "banana");
 }
 
-/* (the processor forgets what one program taught it before another one's
- * runs, unless they are the same user's and neither is confined: kernel/spec.h) */
-static void creds_tell(const app_proc_t* p) {
-    if (p->cred.only) uspace_owner_alone(p->us);
-    else uspace_owner(p->us, p->cred.uid + 1ull);
-}
-
 /* a process's ids: all of uid's (a login, the system starting it, su) */
 static void creds_become(app_proc_t* p, uint32_t uid) {
     const confine_t* only = p->cred.only;                /* (that stays, whoever it is) */
@@ -11073,7 +11038,6 @@ static void creds_become(app_proc_t* p, uint32_t uid) {
     p->cred.only = only;
     p->ruid = p->suid = uid;
     p->rgid = p->sgid = p->cred.gid;
-    creds_tell(p);
 }
 
 /* a new process's ids: its parent's (an app starting it), else the logged-in user's */

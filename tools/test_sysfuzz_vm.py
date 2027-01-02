@@ -6,7 +6,7 @@ without rights, in QEMU (64-bit). Whatever a program asks, the system goes on:
   - every process can be ended, and what they had is given back;
   - init runs, programs start, files are as they were.
 --seed N --rounds 1 --at-once 1 does one round again, the one that a failure names."""
-import argparse, functools, http.server, os, re, shutil, socket, subprocess, sys, threading, time
+import argparse, functools, http.server, os, re, socket, subprocess, sys, threading, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -40,13 +40,6 @@ assert len(spec) > 150 and all(n in number for n, _ in spec), 'kernel/app.c: its
 (out / 'sysfuzz_spec.h').write_text('static const struct { short n; const char* args; const char* name; } SPEC[] = {\n' + ''.join(f'    {{ {number[n]}, "{args}", "{n}" }},\n' for n, args in spec) + '};\n')
 subprocess.run(['gcc', '-O1', '-static-pie', '-fpie', '-nostdlib', '-ffreestanding', '-fno-stack-protector', '-fcf-protection=none', '-fno-tree-loop-distribute-patterns', '-Wall', '-Wextra',
                 '-I', str(out), '-o', str(out / 'sysfuzz'), str(root / 'tools/tests/sysfuzz.c')], check=True)
-app = out / 'forkkill-app'                          # (with the SDK's own small libc: CI has no mlibc here)
-shutil.rmtree(app, ignore_errors=True)
-app.mkdir()
-shutil.copy(root / 'tools/tests/forkkill.c', app)
-(app / 'Makefile').write_text(f'APP = forkkill\nTITLE = forkkill\nVERSION = 1.0\nTYPE = console\nDESCRIPTION = test\nAUTHOR = test\nSRCS = forkkill.c\nBANANA_LIBC = sdk\ninclude {root}/sdk/banana.mk\n')
-subprocess.run(['make', '-s', '-C', str(app), 'forkkill-x86_64.bpk'], check=True, stdout=subprocess.DEVNULL)
-shutil.copy(next(app.rglob('app-x86_64')), out / 'forkkill')
 web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(type('Q', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *x: None}), directory=str(out)))
 threading.Thread(target=web.serve_forever, daemon=True).start()
 os.chdir(out)
@@ -83,7 +76,7 @@ def sh(cmd, secs=60):
 
 
 def free_mb():
-    m = re.search(r'MemAvailable:\s+(\d+)', sh('sync; doas drop_caches > /dev/null; sleep 1; cat /proc/meminfo'))
+    m = re.search(r'MemAvailable:\s+(\d+)', sh('sync; echo 3 | doas tee /proc/sys/vm/drop_caches > /dev/null 2>&1; sleep 1; cat /proc/meminfo'))
     return int(m[1]) >> 10 if m else -1
 
 
@@ -98,8 +91,6 @@ try:
     m = re.search(r'stacks: (\d+) stopped, (\d+) not', t)
     check('a thread on a stack that is not there: only its program stops', m and int(m[1]) >= 10, t)
     if re.search(DEAD, t): wait(r'halted|Rebooting|\Z(?!)', 15); print(buf[:2500]); sys.exit(1)
-    t = sh('curl -s -o /tmp/w/forkkill http://10.0.2.2:%d/forkkill; chmod 755 /tmp/w/forkkill; /tmp/w/forkkill 100' % web.server_port, 120)
-    check('programs killed while their threads make children: none of those is left', re.search(r'forkkill: 100 rounds, 0 left', t), t)
     before = free_mb()
     t0 = time.time()
     t = sh(f'doas su - fuzz -c "bash /tmp/w/go.sh {a.seed} {a.rounds} {a.calls} {a.at_once}"', a.secs)

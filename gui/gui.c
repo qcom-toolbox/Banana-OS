@@ -57,7 +57,6 @@ static int g_screenshot_requested;
 #include "../shell/shell.h"
 #include "startmenu.h"
 #include "progicons.h"
-#include "vecicon.h"
 #ifdef BANANA_DESKTOP
 #include "desk.h"                /* (this file as the desktop's program: apps/desktop) */
 #endif
@@ -414,7 +413,7 @@ static void draw_terminal_window(const fb_info_t* fi, const term_win_t* win) {
     win_draw_frame_ex(w.x, w.y, w.w, w.h, title_h, active, w.maxed, 0x00000000u, title,
                       active ? TC(0x434D5E) : TC(0x343B47));
     int icon = w.w > 200;
-    if (icon) { int s = progicon_scale; progicon_scale = 1; progicon_terminal(w.x + 10, w.y + 5); progicon_scale = s; }
+    if (icon) { int s = progicon_scale; progicon_scale = 1; progicon_terminal(w.x + 10, w.y + 5, title); progicon_scale = s; }
     win_draw_title(w.x + (icon ? 32 : 12), w.y + 8, _("Terminal"), w.w - 110 - (icon ? 20 : 0), active, title);
 
     /* minimize, maximize / restore, close */
@@ -1318,19 +1317,18 @@ void appwin_icon(const char* app, int x, int y, uint32_t bg) {
     progicon_scale = saved;
 }
 static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
-    (void)bg;
     int k = h >> 8, i = h & 0xFF;
-    if (k == WK_TERM) { progicon_terminal(x, y); return; }
+    if (k == WK_TERM) { progicon_terminal(x, y, bg); return; }
     if (k == WK_APP) {
-        if (i == APP_FILES) progicon_files(x, y);
-        else if (i == APP_BROWSER) progicon_browser(x, y);
-        else if (i == APP_NOTEPAD) progicon_notepad(x, y);
-        else if (i == APP_LAUNCHER) progicon_apps(x, y);
-        else if (i == APP_SETTINGS) progicon_settings(x, y);
-        else if (i == APP_INSTALLER) progicon_install(x, y);
-        else if (i == APP_DEVMGR) progicon_devmgr(x, y);
-        else if (i == APP_DISKMGR) progicon_diskmgr(x, y);
-        else progicon_taskmgr(x, y);
+        if (i == APP_FILES) progicon_files(x, y, bg);
+        else if (i == APP_BROWSER) progicon_browser(x, y, bg);
+        else if (i == APP_NOTEPAD) progicon_notepad(x, y, bg);
+        else if (i == APP_LAUNCHER) progicon_apps(x, y, bg);
+        else if (i == APP_SETTINGS) progicon_settings(x, y, bg);
+        else if (i == APP_INSTALLER) progicon_install(x, y, bg);
+        else if (i == APP_DEVMGR) progicon_devmgr(x, y, bg);
+        else if (i == APP_DISKMGR) progicon_diskmgr(x, y, bg);
+        else progicon_taskmgr(x, y, bg);
         return;
     }
     const char* app = k == WK_APPWIN ? appwin_app(i) : "";
@@ -1339,7 +1337,7 @@ static void draw_win_glyph(int h, int x, int y, uint32_t bg) {
         desk_icon(act >= 0 ? act : ACT_RUN_APP, x, y, app);
         return;
     }
-    progicon_window(x, y);
+    progicon_bevel_box(x, y, 14, 12, 0x00D0A030u, 0x00F0D070u, 0x00604010u);
 }
 
 static void draw_taskbar_fb(const fb_info_t* fi) {
@@ -1928,19 +1926,19 @@ static void desk_cell(const fb_info_t* fi, int i, int* x, int* y) {
 
 static void desk_icon(int act, int x, int y, const char* app) {
     switch (act) {
-    case ACT_TERMINAL: progicon_terminal(x, y); break;
-    case ACT_FILES:    progicon_files(x, y); break;
-    case ACT_BROWSER:  progicon_browser(x, y); break;
-    case ACT_NOTEPAD:  progicon_notepad(x, y); break;
-    case ACT_APPS:     progicon_apps(x, y); break;
-    case ACT_TASKMGR:  progicon_taskmgr(x, y); break;
-    case ACT_SETTINGS: progicon_settings(x, y); break;
-    case ACT_INSTALL:  progicon_install(x, y); break;
+    case ACT_TERMINAL: progicon_terminal(x, y, 0); break;
+    case ACT_FILES:    progicon_files(x, y, 0); break;
+    case ACT_BROWSER:  progicon_browser(x, y, 0); break;
+    case ACT_NOTEPAD:  progicon_notepad(x, y, 0); break;
+    case ACT_APPS:     progicon_apps(x, y, 0); break;
+    case ACT_TASKMGR:  progicon_taskmgr(x, y, 0); break;
+    case ACT_SETTINGS: progicon_settings(x, y, 0x00303A48u); break;
+    case ACT_INSTALL:  progicon_install(x, y, 0); break;
     /* (programs drawn by their packages' icons: a shortcut to one by its
      * name has no app - progicon_app(NULL) stopped the kernel) */
-    case ACT_DEVMGR:   progicon_devmgr(x, y); break;
-    case ACT_DISKMGR:  progicon_diskmgr(x, y); break;
-    default:           progicon_app(app ? app : "", x, y); break;
+    case ACT_DEVMGR:   progicon_app("devmgr", x, y, 0); break;
+    case ACT_DISKMGR:  progicon_app("diskmgr", x, y, 0); break;
+    default:           progicon_app(app ? app : "", x, y, 0); break;
     }
 }
 
@@ -1970,7 +1968,13 @@ static void desk_link_icon(const desk_item_t* d, int x, int y) {
         const char* b = strrchr(d->target, '/');
         fileicon_draw(d->link == SC_DIR ? FI_FOLDER : fileicon_for_name(b ? b + 1 : d->target), ix, iy, 32);
     }
-    vecicon_draw(VI_LINK, ix - 1, iy + 19, 14);
+    int ax = ix, ay = iy + 20;                       /* the arrow: white box, a blue arrow up and right */
+    gfx_fill_rect(ax, ay, 12, 12, TC(0xFFFFFF));
+    gfx_fill_rect(ax, ay, 12, 1, TC(0x808080)); gfx_fill_rect(ax, ay + 11, 12, 1, TC(0x808080));
+    gfx_fill_rect(ax, ay, 1, 12, TC(0x808080)); gfx_fill_rect(ax + 11, ay, 1, 12, TC(0x808080));
+    for (int i = 0; i < 6; i++) gfx_fill_rect(ax + 3 + i, ay + 8 - i, 2, 2, TC(0x1A5FC8));   /* the shaft */
+    gfx_fill_rect(ax + 5, ay + 2, 5, 2, TC(0x1A5FC8));                                    /* the head */
+    gfx_fill_rect(ax + 8, ay + 2, 2, 5, TC(0x1A5FC8));
 }
 
 static void draw_desktop_icons(const fb_info_t* fi) {
@@ -1980,7 +1984,7 @@ static void draw_desktop_icons(const fb_info_t* fi) {
         desk_cell(fi, i, &x, &y);
         if (x + CELL_W > (int)fi->width) continue;
         int sel = desk_marked(i) || i == g_desk_drop;
-        if (sel) gfx_round_rect_ex(x + (CELL_W - 42) / 2, y, 42, 38, 6, TC(0x3A6CB8), 190, 15);   /* selected: tinted */
+        if (sel) gfx_fill_rect(x + (CELL_W - 36) / 2, y + 2, 36, 34, TC(0x315A9C));   /* selected: tinted */
         if (g_desk[i].link) desk_link_icon(&g_desk[i], x, y);
         else if (g_desk[i].kind == DK_APP) desk_icon(g_desk[i].act, x + (CELL_W - 28) / 2, y + 5, g_desk[i].app);
         else {

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 APP         = procps
-TITLE       = ps, pgrep, pkill, pidof, which, free, uptime, w, last
+TITLE       = ps, pgrep, pkill, pidof, which, free, uptime
 VERSION     = 1.0
 TYPE        = console
-DESCRIPTION = The processes: ps (Unix and BSD options), pgrep, pkill, pidof; which; free and uptime; w and last: who is and was logged in
+DESCRIPTION = The processes: ps (Unix and BSD options), pgrep, pkill, pidof; which; free and uptime
 AUTHOR      = Banana OS
 CATEGORY    = System
-SRCS        = main.c last.c
+SRCS        = main.c
 DATA        = which
-BIN         = ps,pgrep,pkill,pidof,which,free,uptime,w,last
+BIN         = ps,pgrep,pkill,pidof,which,free,uptime
 
 include ../app.mk

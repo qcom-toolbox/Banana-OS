@@ -40,7 +40,7 @@ int setupctl_running(void) { return g_running; }
 static void disk_line(textbuf_t* tb, const char* kind, const char* n, int holds, const ata_disk_t* d) {
     char where[48];
     disk_describe(d, where, sizeof(where));
-    line(tb, "%s %s %d %u\t%s\t%s", kind, n, holds, (uint32_t)(d->size / 2048u), where, d->model[0] ? d->model : "(unknown model)");
+    line(tb, "%s %s %d %u\t%s\t%s", kind, n, holds, (uint32_t)(d->sectors / 2048u), where, d->model[0] ? d->model : "(unknown model)");
 }
 
 void setupctl_text(textbuf_t* tb) {

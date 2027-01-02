@@ -15,13 +15,6 @@ SECTIONS {
         third_party/stb/stb_image_impl.o64(.text .text.*)
         __kpreempt_end = .;
         *(.text .text.*)
-        /* the code in and out of a program whose page tables do not have
-         * the kernel (kernel/kpti.h): they have these pages, whole */
-        . = ALIGN(4K);
-        __entry_text = .;
-        *(.entry.text)
-        . = ALIGN(4K);
-        __entry_text_end = .;
         __ktext_end = .;   /* (kernel/paging.c: what follows is not runnable) */
     }
 
@@ -37,10 +30,6 @@ SECTIONS {
     }
 
     .bss BLOCK(4K) : ALIGN(4K) {
-        __entry_bss = .;       /* (and these: the IDT, the TSSs, each core's entry stack) */
-        *(.bss.entry)
-        . = ALIGN(4K);
-        __entry_bss_end = .;
         *(COMMON)
         *(.bss .bss.*)
     }

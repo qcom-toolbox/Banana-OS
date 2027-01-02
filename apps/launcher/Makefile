@@ -4,7 +4,6 @@ TITLE       = Apps
 VERSION     = 1.0
 TYPE        = gui
 CATEGORY    = System
-ICON        = icon.png
 DESCRIPTION = Apps: the installed desktop apps, to start, look up or uninstall
 AUTHOR      = Banana OS
 K           = ../../gui

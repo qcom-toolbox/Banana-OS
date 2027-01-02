@@ -40,8 +40,6 @@ jobs:
           python3 tools/test_sigq.py --sanitize
           python3 tools/test_sheets.py
           python3 tools/test_builtin_apps.py
-          python3 tools/mk_icons.py --check
-          python3 tools/test_last.py
           python3 tools/test_words.py
           python3 tools/test_writer.py
           python3 tools/test_mouse_input.py --sanitize
@@ -67,7 +65,6 @@ jobs:
           python3 tools/test_fs_mutation.py --sanitize
           python3 tools/test_fs_mutation.py --32 --sanitize
           python3 tools/test_volume_fuzz.py --rounds 600
-          python3 tools/test_bigdisk.py
           python3 tools/test_ext4_fuzz.py --rounds 1000
           python3 tools/test_cron.py
           python3 tools/test_ctags.py

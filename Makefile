@@ -29,9 +29,7 @@ LDFLAGS = -m elf_i386 -nostdlib -T boot/linker.ld
 # A function with an array or a variable whose address goes round checks at its
 # end that nothing was written past it (kernel/stackguard.c)
 CFLAGS64  = -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pie $(COMMON) -MMD -MP \
-            -fstack-protector-strong -mstack-protector-guard=global $(THUNKS64)
-# its indirect jumps and calls go through kernel/spec64.asm (kernel/spec.h: Spectre v2)
-THUNKS64  = -mindirect-branch=thunk-extern -mindirect-branch-register -fcf-protection=none
+            -fstack-protector-strong -mstack-protector-guard=global
 LDFLAGS64 = -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T boot/linker64.ld
 AS      = nasm
 
@@ -47,7 +45,7 @@ C_SRCS   = $(wildcard kernel/*.c) $(wildcard drivers/*.c) $(wildcard gpu/*.c) $(
            third_party/stb/stb_image_impl.c $(wildcard third_party/igc/*.c) $(wildcard third_party/rge/*.c) $(wildcard third_party/uacpi/source/*.c) \
            third_party/radeon/atom.c third_party/radeon/evergreen_gfx.c third_party/radeon/r600_gfx.c third_party/radeon/ni_gfx.c third_party/radeon/evergreen_golden.c third_party/radeon/radeon_cs_check.c third_party/radeon/evergreen_wm.c third_party/amdgpu/dce_v11_0_wm.c
 ASM_SRCS   = boot/boot.asm kernel/isr.asm kernel/task_switch.asm kernel/appcall.asm kernel/exbin.asm kernel/frameworkbin.asm gui/fontzbin.asm kernel/appbin.asm kernel/s3_resume.asm build/licences.asm
-ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/spec64.asm kernel/kpti64.asm kernel/exbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
+ASM_SRCS64 = boot/boot64.asm kernel/isr64.asm kernel/task_switch64.asm kernel/appcall64.asm kernel/exbin.asm gui/fontzbin.asm gui/landscapebin.asm kernel/appbin.asm kernel/smp_tramp.asm kernel/s3_resume.asm build/licences.asm
 gui/landscapebin.o gui/landscapebin.o64: $(wildcard assets/wallpapers/landscapes/*.jpg)
 
 kernel/frameworkbin.o: $(wildcard web/fixtures/* web/fixtures/astro/* web/fixtures/astro/_astro/*) $(wildcard web/test/cases/mutation_observer*.html)
@@ -69,7 +67,7 @@ NOT64    = $(addprefix net/,http.c tls.c tls12.c x509.c roots.c ntlm.c credssp.c
              script_typed.c jsdom.c canvas.c webgl.c regex.c framework_fixtures.c framework_test.c site_test.c image_decode.c \
              browser.c webview.c media.c remote_page.c web_policy.c) \
            $(addprefix gui/,gui.c appwin.c toast.c nettray.c calpanel.c emojipick.c startmenu.c popuphost.c ctxmenu.c \
-             filechooser.c fileicons.c kbnav.c progicons.c vecicon.c textbuf.c winframe.c) \
+             filechooser.c fileicons.c kbnav.c progicons.c textbuf.c winframe.c) \
            kernel/builtin_apps.c kernel/examples.c
 # (the apps are files of its image, /system: tools/mk_sysapps.py)
 OBJS64   = $(patsubst %.asm,%.o64,$(filter-out kernel/appbin.asm kernel/exbin.asm,$(ASM_SRCS64))) $(patsubst %.c,%.o64,$(filter-out $(NOT64),$(C_SRCS)))
@@ -97,7 +95,6 @@ all: Banana_OS.iso
 %.o64: %.c
 	$(CC) $(CFLAGS64) -MF $@.d -c $< -o $@
 
-kernel/isr64.o64 kernel/appcall64.o64: kernel/ret64.inc
 %.o64: %.asm
 	$(AS) -f elf64 $< -o $@
 
@@ -341,21 +338,21 @@ $(foreach a,$(APPS),$(eval $(call APP_RULE,$(a))))
 apps/taskmgr/taskmgr-i686.bpk.z apps/taskmgr/taskmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/taskmgr/taskmgr.h \
     gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/diskmgr/diskmgr-i686.bpk.z apps/diskmgr/diskmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/diskmgr/diskmgr.h     apps/diskmgr/dpcmd.c fs/diskpart.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
-apps/settings/settings-i686.bpk.z apps/settings/settings-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/settings/sx.h apps/settings/stapp.h gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
-apps/browser/browser-i686.bpk.z apps/browser/browser-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/browser/bhist.h gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c kernel/utf8.h sdk/include/banana_api.h $(wildcard gui/lang_*.c)
+apps/settings/settings-i686.bpk.z apps/settings/settings-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/settings/sx.h apps/settings/stapp.h gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
+apps/browser/browser-i686.bpk.z apps/browser/browser-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/browser/bhist.h gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c kernel/utf8.h sdk/include/banana_api.h $(wildcard gui/lang_*.c)
 apps/launcher/launcher-i686.bpk.z apps/launcher/launcher-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/launcher/catalog.c apps/launcher/catalog.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard gui/lang_*.c)
-apps/startmenu/startmenu-i686.bpk.z apps/startmenu/startmenu-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/startmenu/menu.h apps/launcher/catalog.c apps/launcher/catalog.h gui/progicons.c gui/progicons.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard gui/lang_*.c)
+apps/startmenu/startmenu-i686.bpk.z apps/startmenu/startmenu-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/startmenu/menu.h apps/launcher/catalog.c apps/launcher/catalog.h gui/progicons.c gui/progicons.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard gui/lang_*.c)
 apps/nettray/nettray-i686.bpk.z apps/nettray/nettray-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/nettray/netshim.h gui/nettray.c gui/nettray.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/i18n.c gui/font8x8.c net/net.h net/wifi.h net/netdev.h sdk/include/banana_api.h sdk/include/banana_components.h $(wildcard gui/lang_*.c)
 apps/calpanel/calpanel-i686.bpk.z apps/calpanel/calpanel-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h gui/calpanel.c gui/calpanel.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h $(wildcard gui/lang_*.c)
 apps/emojipick/emojipick-i686.bpk.z apps/emojipick/emojipick-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/popupapp.h gui/emojipick.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/i18n.c gui/font8x8.c sdk/include/banana_api.h $(wildcard gui/lang_*.c)
 apps/installer/installer-i686.bpk.z apps/installer/installer-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/kbnav.h gui/i18n.c gui/font8x8.c kernel/utf8.h sdk/include/banana_api.h $(wildcard gui/lang_*.c)
-apps/files/files-i686.bpk.z apps/files/files-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/files/explorer.h apps/files/fsx.c apps/files/fsx.h apps/files/words.c gui/nameorder.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
+apps/files/files-i686.bpk.z apps/files/files-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/files/explorer.h apps/files/fsx.c apps/files/fsx.h apps/files/words.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/devmgr/devmgr-i686.bpk.z apps/devmgr/devmgr-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/devmgr/devmgr.h \
-    apps/devmgr/devdata.c drivers/devices.h gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c \
+    apps/devmgr/devdata.c drivers/devices.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c \
     gui/font8x8.c $(wildcard gui/lang_*.c)
-apps/notepad/notepad-i686.bpk.z apps/notepad/notepad-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/notepad/notepad.h     gui/textbuf.c gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
+apps/notepad/notepad-i686.bpk.z apps/notepad/notepad-x86_64.bpk.z: apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c apps/notepad/notepad.h     gui/textbuf.c gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c     gui/font8x8.c $(wildcard gui/lang_*.c)
 OFFICE   = $(wildcard apps/office/*.c apps/office/*.h) gui/ttf.c gui/ttf.h apps/repod/inflate.c kernel/deflate.c apps/kport/kport.c apps/kport/kport.h apps/kport/kfs.c \
-    gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/vecicon.c gui/vecicon.h gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
+    gui/filechooser.c gui/nameorder.h gui/fileicons.c gui/gfx.c gui/gfx.h gui/kbnav.c gui/ctxmenu.c gui/i18n.c gui/font8x8.c $(wildcard gui/lang_*.c)
 apps/sheets/sheets-i686.bpk.z apps/sheets/sheets-x86_64.bpk.z: $(wildcard apps/sheets/*.h) apps/sheets/icon.png $(OFFICE)
 apps/writer/writer-i686.bpk.z apps/writer/writer-x86_64.bpk.z: $(wildcard apps/writer/*.h) apps/writer/icon.png $(wildcard third_party/stb/*.h) $(OFFICE)
 kernel/appbin.o: $(foreach a,$(APPS),apps/$(a)/$(a)-i686.bpk.z) build/builtin-meta-i686.bin

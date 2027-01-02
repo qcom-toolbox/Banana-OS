@@ -15,9 +15,9 @@ struct blockdev;
 /* every present drive (hard disks and CD/DVD drives); returns the count */
 int disk_probe(ata_disk_t* out, int max);
 
-/* sectors of 512 bytes, whatever the drive's own are; 0 = ok */
-int disk_read(const ata_disk_t* d, lba_t lba, uint32_t count, void* buf);
-int disk_write(const ata_disk_t* d, lba_t lba, uint32_t count, const void* buf);
+/* 512-byte sectors; 0 = ok */
+int disk_read(const ata_disk_t* d, uint32_t lba, uint32_t count, void* buf);
+int disk_write(const ata_disk_t* d, uint32_t lba, uint32_t count, const void* buf);
 int disk_flush(const ata_disk_t* d);
 /* bytes read and written by every disk since boot, and the nanoseconds spent on them (Task Manager) */
 void disk_io_stats(uint64_t* rd, uint64_t* wr, uint64_t* busy_ns);

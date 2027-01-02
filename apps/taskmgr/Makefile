@@ -4,7 +4,6 @@ TITLE       = Task Manager
 VERSION     = 1.0
 TYPE        = gui
 CATEGORY    = System
-ICON        = icon.png
 DESCRIPTION = Task Manager: what the computer is doing - its devices, apps and tasks
 AUTHOR      = Banana OS
 K           = ../../gui

@@ -12,7 +12,6 @@ static const volfs_t* const g_fs[] = { &fat32_volfs, &exfat_volfs };
 #define NFS ((int)(sizeof(g_fs) / sizeof(g_fs[0])))
 
 static uint32_t rd32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-static uint64_t rd64(const uint8_t* p) { return rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 
 static const char* mbr_type_name(uint8_t t) {
     switch (t) {
@@ -50,7 +49,7 @@ static const char* gpt_type_name(const uint8_t* g) {
     return "other";
 }
 
-static void add_part(vol_part_t* out, int* n, int max, int number, lba_t base, lba_t sectors,
+static void add_part(vol_part_t* out, int* n, int max, int number, uint32_t base, uint32_t sectors,
                      uint8_t mbr, const char* type) {
     if (*n >= max) return;
     vol_part_t* p = &out[(*n)++];
@@ -70,27 +69,22 @@ int volume_partitions(blockdev_t* bd, vol_part_t* out, int max, int* is_gpt) {
     if (!bd->present || bd->read(bd, 0, 1, b) != 0 || b[510] != 0x55 || b[511] != 0xAA) { kfree(b); return 0; }
     uint8_t mbr[64];
     memcpy(mbr, b + 446, 64);
-    const uint32_t sh = sect_shift(bd->native);               /* (the tables count in the drive's own sectors) */
-    const lba_t all = bd->sectors >> sh;
     int gpt = 0;
     for (int i = 0; i < 4; i++) if (mbr[i * 16 + 4] == 0xEE) gpt = 1;
-    if (gpt && bd->read(bd, (lba_t)1 << sh, 1, b) == 0 && memcmp(b, "EFI PART", 8) == 0) {
+    if (gpt && bd->read(bd, 1, 1, b) == 0 && memcmp(b, "EFI PART", 8) == 0) {
         if (is_gpt) *is_gpt = 1;
-        lba_t ent_lba = rd64(b + 72);
-        uint32_t nent = rd32(b + 80), esz = rd32(b + 84);
-        if (ent_lba >= all) nent = 0;
+        uint32_t ent_lba = rd32(b + 72), nent = rd32(b + 80), esz = rd32(b + 84);
         if ((esz != 128 && esz != 256 && esz != 512) || nent > 128) nent = 0;      /* (128 x a power of two: none lies across two sectors) */
         for (uint32_t i = 0; i < nent && n < max; i++) {
             uint32_t off = i * esz;
-            if (bd->read(bd, (ent_lba << sh) + off / 512, 1, b) != 0) break;
+            if (bd->read(bd, ent_lba + off / 512, 1, b) != 0) break;
             const uint8_t* ge = b + off % 512;
             int empty = 1;
             for (int k = 0; k < 16; k++) if (ge[k]) empty = 0;
             if (empty) continue;
-            lba_t first = rd64(ge + 32), last = rd64(ge + 40);
-            if (!first || first >= all || last < first) continue;
-            if (last >= all) last = all - 1;                        /* (a copy of a bigger drive) */
-            add_part(out, &n, max, (int)i + 1, first << sh, (last - first + 1) << sh, 0, gpt_type_name(ge));
+            uint32_t first = rd32(ge + 32), last = rd32(ge + 40);
+            if (!first || rd32(ge + 36) || first >= bd->sectors || last < first) continue;
+            add_part(out, &n, max, (int)i + 1, first, last - first + 1, 0, gpt_type_name(ge));
             /* the name: UTF-16LE, kept as ASCII */
             char* l = out[n - 1].label;
             int k = 0;
@@ -105,23 +99,23 @@ int volume_partitions(blockdev_t* bd, vol_part_t* out, int max, int* is_gpt) {
         return n;
     }
     /* MBR: the four primary entries, then the logical ones in the extended chain */
-    lba_t ext_base = 0;
+    uint32_t ext_base = 0;
     for (int i = 0; i < 4; i++) {
         const uint8_t* pe = mbr + i * 16;
         uint8_t type = pe[4];
         uint32_t lba = rd32(pe + 8), cnt = rd32(pe + 12);
-        if (!type || !lba || lba >= all) continue;
+        if (!type || !lba || lba >= bd->sectors) continue;
         if (type == 0x05 || type == 0x0F || type == 0x85) { if (!ext_base) ext_base = lba; continue; }
-        add_part(out, &n, max, i + 1, (lba_t)lba << sh, (lba_t)cnt << sh, type, mbr_type_name(type));
+        add_part(out, &n, max, i + 1, lba, cnt, type, mbr_type_name(type));
     }
-    lba_t ebr = ext_base;
+    uint32_t ebr = ext_base;
     for (int number = 5, guard = 0; ebr && guard < 64 && n < max; guard++) {
-        if (ebr >= all || bd->read(bd, ebr << sh, 1, b) != 0 || b[510] != 0x55 || b[511] != 0xAA) break;
+        if (ebr >= bd->sectors || bd->read(bd, ebr, 1, b) != 0 || b[510] != 0x55 || b[511] != 0xAA) break;
         const uint8_t* e0 = b + 446;
         const uint8_t* e1 = b + 462;
         if (e0[4] && rd32(e0 + 8)) {
-            lba_t lba = ebr + rd32(e0 + 8);
-            if (lba < all) add_part(out, &n, max, number++, lba << sh, (lba_t)rd32(e0 + 12) << sh, e0[4], mbr_type_name(e0[4]));
+            uint32_t lba = ebr + rd32(e0 + 8);
+            if (lba < bd->sectors) add_part(out, &n, max, number++, lba, rd32(e0 + 12), e0[4], mbr_type_name(e0[4]));
         }
         uint32_t next = rd32(e1 + 8);
         ebr = (e1[4] && next) ? ext_base + next : 0;
@@ -144,7 +138,7 @@ static void free_point(blockdev_t* bd, char* where, int cap) {
     }
 }
 
-int volume_mount_at(blockdev_t* bd, lba_t base, const char* path, char* err, int errcap) {
+int volume_mount_at(blockdev_t* bd, uint32_t base, const char* path, char* err, int errcap) {
     char where[FS_PATH_LEN];
     if (path) kstrlcpy(where, path, sizeof(where));
     else free_point(bd, where, sizeof(where));

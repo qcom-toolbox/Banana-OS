@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "diskpart.h"
-#include "task.h"
 #include "disk.h"
 #include "ata.h"
 #include "fsdisk.h"
@@ -15,13 +14,12 @@
 #define GPT_ENTS   128u
 #define GPT_ESZ    128u
 #define GPT_SECS   (GPT_ENTS * GPT_ESZ / SEC)   /* 32 */
-#define CHUNK      1024u              /* sectors of zeros written at a time (a drive may flush its cache after each) */
+#define CHUNK      64u                /* sectors written at a time */
 
 static uint32_t rd32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | p[1] << 8); }
 static void wr16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void wr32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
-static uint64_t rd64(const uint8_t* p) { return rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static void wr64(uint8_t* p, uint64_t v) { wr32(p, (uint32_t)v); wr32(p + 4, (uint32_t)(v >> 32)); }
 
 static void fail(char* err, int ecap, const char* m) { if (err) kstrlcpy(err, m, (size_t)ecap); }
@@ -34,7 +32,7 @@ void dp_size_text(uint64_t b, char* out, int cap) {
 }
 
 /* ── reading the disks that are no blockdev (the system's IDE disk): a stand-in ── */
-static int ata_bd_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) {
+static int ata_bd_read(blockdev_t* bd, uint32_t lba, uint32_t count, void* buf) {
     return disk_read((const ata_disk_t*)bd->priv, lba, count, buf);
 }
 
@@ -46,8 +44,8 @@ static void sniff_volume(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
     if (!memcmp(b + 3, "EXFAT   ", 8)) {
         kstrlcpy(p->fs, "exFAT", sizeof(p->fs));
         /* the label: an entry of the root folder's first sector */
-        uint32_t heap = rd32(b + 88), root = rd32(b + 96), shift = b[109], sh = (uint32_t)b[108] - 9;
-        if (sh > 3 || shift > 16 || root < 2 || bd->read(bd, p->base + ((heap + ((lba_t)(root - 2) << shift)) << sh), 1, b) != 0) return;
+        uint32_t heap = rd32(b + 88), root = rd32(b + 96), shift = b[109];
+        if (shift > 16 || root < 2 || bd->read(bd, p->base + heap + ((root - 2) << shift), 1, b) != 0) return;
         for (int e = 0; e < 16; e++) {
             const uint8_t* d = b + e * 32;
             if (!d[0]) break;
@@ -89,29 +87,27 @@ static void sniff(blockdev_t* bd, dp_part_t* p, uint8_t* b) {
     for (char* c = p->label; *c; c++) if ((unsigned char)*c < 32 || *c == 127) *c = '?';      /* (for a terminal: no orders in it) */
 }
 
-/* sh: the drive's own sectors are 512 bytes << sh */
-static void find_gaps(dp_disk_t* d, uint32_t sh) {
+static void find_gaps(dp_disk_t* d) {
     d->ngaps = 0;
     if (d->scheme == DP_NONE && d->nparts) return;              /* a superfloppy: no room */
+    uint32_t lo = ALIGN, hi = d->scheme == DP_GPT ? d->sectors - 1 - GPT_SECS : d->sectors;
     if (d->sectors < 2 * ALIGN) return;
-    lba_t lo = ALIGN, hi = d->scheme == DP_GPT ? d->sectors - ((lba_t)1 << sh) - GPT_SECS : d->sectors;
-    if (d->scheme == DP_MBR && hi >> sh > 0xFFFFFFFFu) hi = (lba_t)0xFFFFFFFFu << sh;      /* (what an MBR can say) */
     /* the partitions in order of where they start */
     int order[DP_MAX_PARTS];
     for (int i = 0; i < d->nparts; i++) order[i] = i;
     for (int i = 1; i < d->nparts; i++)
         for (int j = i; j > 0 && d->parts[order[j]].base < d->parts[order[j - 1]].base; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
-    lba_t at = lo;
+    uint32_t at = lo;
     for (int k = 0; k <= d->nparts && d->ngaps < DP_MAX_GAPS; k++) {
-        lba_t end = k < d->nparts ? d->parts[order[k]].base : hi;
-        lba_t start = (at + ALIGN - 1) & ~(lba_t)(ALIGN - 1);
+        uint32_t end = k < d->nparts ? d->parts[order[k]].base : hi;
+        uint32_t start = (at + ALIGN - 1) / ALIGN * ALIGN;
         if (end > start && end - start >= ALIGN) {
             d->gap_base[d->ngaps] = start;
             d->gap_sectors[d->ngaps] = end - start;
             d->ngaps++;
         }
         if (k < d->nparts) {
-            lba_t pe = d->parts[order[k]].base + d->parts[order[k]].sectors;
+            uint32_t pe = d->parts[order[k]].base + d->parts[order[k]].sectors;
             if (pe > at) at = pe;
         }
     }
@@ -169,7 +165,7 @@ static void fill(dp_disk_t* d, blockdev_t* bd) {
                 volume_space(p->mnt, &p->total, &p->free_bytes);
             }
     }
-    find_gaps(d, sect_shift(bd->native));
+    find_gaps(d);
     kfree(b);
     kfree(vp);
 }
@@ -196,7 +192,7 @@ int dp_scan(dp_disk_t* out, int max) {
         if (bd && nseen < DISK_MAX) seen[nseen++] = bd;
         d->cdrom = a->is_atapi;
         d->system = !a->is_atapi && ((have_inst && disk_same(a, &inst)) || (bd && bd->system));
-        d->sectors = a->size;
+        d->sectors = a->sectors;
         kstrlcpy(d->model, a->model[0] ? a->model : (a->is_atapi ? "CD drive" : "Disk"), sizeof(d->model));
         if (a->is_atapi) { ksnprintf(d->name, sizeof(d->name), "cd%d", ncd++); kstrlcpy(d->kind, "CD-ROM", sizeof(d->kind)); continue; }
         if (bd) kstrlcpy(d->name, bd->name, sizeof(d->name));
@@ -210,7 +206,7 @@ int dp_scan(dp_disk_t* out, int max) {
             blockdev_t tmp;
             memset(&tmp, 0, sizeof(tmp));
             tmp.present = 1;
-            tmp.sectors = a->size;
+            tmp.sectors = a->sectors;
             tmp.read = ata_bd_read;
             tmp.priv = a;
             fill(d, &tmp);
@@ -261,23 +257,19 @@ dp_disk_t* dp_find(dp_disk_t* disks, int n, const char* name, int* number) {
 
 /* ── writing ── */
 
-static int wr(blockdev_t* bd, lba_t lba, uint32_t n, const void* buf) { return bd->write(bd, lba, n, buf); }
+static int wr(blockdev_t* bd, uint32_t lba, uint32_t n, const void* buf) { return bd->write(bd, lba, n, buf); }
 
 /* count sectors of zeros from lba */
-static int zero(blockdev_t* bd, lba_t lba, lba_t count) {
-    if (!count) return 0;
-    uint32_t most = count < CHUNK ? (uint32_t)count : CHUNK;
-    uint8_t* z = (uint8_t*)kmalloc(most * SEC);
-    if (!z) z = (uint8_t*)kmalloc((most = most < 64 ? most : 64) * SEC);
+static int zero(blockdev_t* bd, uint32_t lba, uint32_t count) {
+    uint8_t* z = (uint8_t*)kmalloc(CHUNK * SEC);
     if (!z) return -1;
-    memset(z, 0, most * SEC);
+    memset(z, 0, CHUNK * SEC);
     int r = 0;
     while (count && !r) {
-        uint32_t k = count > most ? most : (uint32_t)count;
+        uint32_t k = count > CHUNK ? CHUNK : count;
         r = wr(bd, lba, k, z);
         lba += k;
         count -= k;
-        if (count) task_yield();             /* (a big drive: tens of MB) */
     }
     kfree(z);
     return r;
@@ -308,8 +300,8 @@ static void guid(uint8_t* g) {
 
 static const uint8_t GUID_BASIC_DATA[16] = { 0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7 };
 
-/* the protective MBR of a GPT disk (of so many sectors of its own), or an empty MBR */
-static void mbr_blank(uint8_t* b, lba_t sectors, int gpt) {
+/* the protective MBR of a GPT disk, or an empty MBR */
+static void mbr_blank(uint8_t* b, uint32_t sectors, int gpt) {
     memset(b, 0, SEC);
     if (gpt) {
         uint8_t* e = b + 446;
@@ -317,7 +309,7 @@ static void mbr_blank(uint8_t* b, lba_t sectors, int gpt) {
         e[4] = 0xEE;
         e[5] = 0xFF; e[6] = 0xFF; e[7] = 0xFF;
         wr32(e + 8, 1);
-        wr32(e + 12, sectors - 1 > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)(sectors - 1));
+        wr32(e + 12, sectors - 1);
     } else {
         uint32_t id = random_u32();
         wr32(b + 440, id ? id : 0x42414E41u);
@@ -326,30 +318,27 @@ static void mbr_blank(uint8_t* b, lba_t sectors, int gpt) {
     b[511] = 0xAA;
 }
 
-/* writes a GPT's headers and entries (ents: GPT_SECS sectors of 512 bytes). It
- * counts in the drive's own sectors, a header fills one */
-static int gpt_write(blockdev_t* bd, lba_t sectors, uint8_t* ents, const uint8_t* disk_guid) {
-    const uint32_t sh = sect_shift(bd->native), own = SEC << sh, esecs = GPT_SECS >> sh;
-    uint8_t* h = (uint8_t*)kmalloc(own);
+/* writes a GPT's headers and entries (ents: GPT_SECS sectors) */
+static int gpt_write(blockdev_t* bd, uint32_t sectors, uint8_t* ents, const uint8_t* disk_guid) {
+    uint8_t* h = (uint8_t*)kmalloc(SEC);
     if (!h) return -1;
-    lba_t last = (sectors >> sh) - 1;
-    uint32_t ecrc = crc32_update(0, ents, GPT_SECS * SEC);
+    uint32_t last = sectors - 1, ecrc = crc32_update(0, ents, GPT_SECS * SEC);
     for (int backup = 0; backup < 2; backup++) {
-        memset(h, 0, own);
+        memset(h, 0, SEC);
         memcpy(h, "EFI PART", 8);
         wr32(h + 8, 0x00010000);
         wr32(h + 12, 92);
         wr64(h + 24, backup ? last : 1);
         wr64(h + 32, backup ? 1 : last);
-        wr64(h + 40, 2 + esecs);
-        wr64(h + 48, last - 1 - esecs);
+        wr64(h + 40, 2 + GPT_SECS);
+        wr64(h + 48, last - 1 - GPT_SECS);
         memcpy(h + 56, disk_guid, 16);
-        wr64(h + 72, backup ? last - esecs : 2);
+        wr64(h + 72, backup ? last - GPT_SECS : 2);
         wr32(h + 80, GPT_ENTS);
         wr32(h + 84, GPT_ESZ);
         wr32(h + 88, ecrc);
         wr32(h + 16, crc32_update(0, h, 92));
-        if (wr(bd, (backup ? last - esecs : 2) << sh, GPT_SECS, ents) || wr(bd, (backup ? last : 1) << sh, 1u << sh, h)) { kfree(h); return -1; }
+        if (wr(bd, backup ? last - GPT_SECS : 2, GPT_SECS, ents) || wr(bd, backup ? last : 1, 1, h)) { kfree(h); return -1; }
     }
     kfree(h);
     return 0;
@@ -357,14 +346,14 @@ static int gpt_write(blockdev_t* bd, lba_t sectors, uint8_t* ents, const uint8_t
 
 int dp_init(dp_disk_t* d, int scheme, char* err, int ecap) {
     if (check_writable(d, err, ecap)) return -1;
-    if (scheme == DP_MBR && d->sectors >> sect_shift(d->bd->native) > 0xFFFFFFFEu) { fail(err, ecap, "too big for MBR: use GPT"); return -1; }
+    if (scheme == DP_MBR && d->sectors > 0xFFFFFFFEu) { fail(err, ecap, "too big for MBR: use GPT"); return -1; }
     if (d->sectors < 4 * ALIGN) { fail(err, ecap, "the disk is too small"); return -1; }
     release(d);
     uint8_t* b = (uint8_t*)kmalloc(SEC * (GPT_SECS + 2));
     if (!b) { fail(err, ecap, "out of memory"); return -1; }
     int r = zero(d->bd, 0, ALIGN);                       /* the old table and the first volume's start */
     if (!r) r = zero(d->bd, d->sectors - ALIGN, ALIGN);  /* (an old backup GPT) */
-    mbr_blank(b, d->sectors >> sect_shift(d->bd->native), scheme == DP_GPT);
+    mbr_blank(b, d->sectors, scheme == DP_GPT);
     if (!r) r = wr(d->bd, 0, 1, b);
     if (!r && scheme == DP_GPT) {
         uint8_t g[16];
@@ -378,20 +367,19 @@ int dp_init(dp_disk_t* d, int scheme, char* err, int ecap) {
     return 0;
 }
 
-/* ── FAT32 ──
- * Both filesystems count in the drive's own sectors (bps bytes, k of 512): the
- * numbers they hold are those, what is read and written here is in 512s. */
+/* ── FAT32 ── */
 
-static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* label, char* err, int ecap) {
-    const uint32_t sh = sect_shift(bd->native), bps = SEC << sh, k = 1u << sh;
-    uint64_t bytes = secs512 * SEC;
+static int mkfs_fat32(blockdev_t* bd, uint32_t base, uint32_t sectors, const char* label, char* err, int ecap) {
+    uint32_t spc;
+    uint64_t bytes = (uint64_t)sectors * SEC;
     if (bytes < (uint64_t)33 * 1024 * 1024) { fail(err, ecap, "FAT32 needs 33 MB at least: use exFAT"); return -1; }
-    if (secs512 > 0xFFFFFFFFu) { fail(err, ecap, "FAT32 ends at 2 TB: use exFAT"); return -1; }
-    uint32_t cluster = bytes <= (uint64_t)260 << 20 ? 512 : bytes <= (uint64_t)8 << 30 ? 4096 : bytes <= (uint64_t)16 << 30 ? 8192
-                     : bytes <= (uint64_t)32 << 30 ? 16384 : 32768;
-    if (cluster < bps) cluster = bps;
-    const uint32_t spc = cluster / bps, rsvd = 32, nfats = 2, sectors = (uint32_t)(secs512 >> sh);
-    uint32_t t1 = sectors - rsvd, t2 = bps / 4 * spc + nfats / 2;
+    if (bytes <= (uint64_t)260 << 20) spc = 1;
+    else if (bytes <= (uint64_t)8 << 30) spc = 8;
+    else if (bytes <= (uint64_t)16 << 30) spc = 16;
+    else if (bytes <= (uint64_t)32 << 30) spc = 32;
+    else spc = 64;
+    const uint32_t rsvd = 32, nfats = 2;
+    uint32_t t1 = sectors - rsvd, t2 = (256 * spc + nfats) / 2;
     uint32_t fatsz = (t1 + t2 - 1) / t2;
     uint32_t clusters = (sectors - rsvd - nfats * fatsz) / spc;
     if (clusters < 65525) { fail(err, ecap, "too small for FAT32 clusters: use exFAT"); return -1; }
@@ -401,14 +389,14 @@ static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     memset(b, 0, SEC);
     b[0] = 0xEB; b[1] = 0x58; b[2] = 0x90;
     memcpy(b + 3, "BANANAOS", 8);
-    wr16(b + 11, (uint16_t)bps);
+    wr16(b + 11, SEC);
     b[13] = (uint8_t)spc;
     wr16(b + 14, (uint16_t)rsvd);
     b[16] = (uint8_t)nfats;
     b[21] = 0xF8;
     wr16(b + 24, 63);
     wr16(b + 26, 255);
-    wr32(b + 28, base >> sh > 0xFFFFFFFFu ? 0 : (uint32_t)(base >> sh));
+    wr32(b + 28, base);
     wr32(b + 32, sectors);
     wr32(b + 36, fatsz);
     wr32(b + 44, 2);
@@ -424,8 +412,8 @@ static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     memcpy(b + 71, vl, 11);
     memcpy(b + 82, "FAT32   ", 8);
     b[510] = 0x55; b[511] = 0xAA;
-    int r = zero(bd, base, rsvd * k);
-    if (!r) r = wr(bd, base, 1, b) || wr(bd, base + 6 * k, 1, b);
+    int r = zero(bd, base, rsvd);
+    if (!r) r = wr(bd, base, 1, b) || wr(bd, base + 6, 1, b);
     /* FSInfo (and its copy at 7) */
     memset(b, 0, SEC);
     wr32(b, 0x41615252u);
@@ -433,11 +421,11 @@ static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     wr32(b + 488, clusters - 1);
     wr32(b + 492, 3);
     wr32(b + 508, 0xAA550000u);
-    if (!r) r = wr(bd, base + k, 1, b) || wr(bd, base + 7 * k, 1, b);
+    if (!r) r = wr(bd, base + 1, 1, b) || wr(bd, base + 7, 1, b);
     /* the FATs: clusters 0, 1 and the root's (2) taken */
     for (uint32_t f = 0; f < nfats && !r; f++) {
-        lba_t at = base + (rsvd + (lba_t)f * fatsz) * k;
-        r = zero(bd, at, (lba_t)fatsz * k);
+        uint32_t at = base + rsvd + f * fatsz;
+        r = zero(bd, at, fatsz);
         memset(b, 0, SEC);
         wr32(b, 0x0FFFFFF8u);
         wr32(b + 4, 0x0FFFFFFFu);
@@ -445,8 +433,8 @@ static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
         if (!r) r = wr(bd, at, 1, b);
     }
     /* the root folder: empty, but for the volume's name */
-    lba_t root = base + (rsvd + (lba_t)nfats * fatsz) * k;
-    if (!r) r = zero(bd, root, spc * k);
+    uint32_t root = base + rsvd + nfats * fatsz;
+    if (!r) r = zero(bd, root, spc);
     if (!r && label && label[0]) {
         memset(b, 0, SEC);
         memcpy(b, vl, 11);
@@ -458,7 +446,7 @@ static int mkfs_fat32(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     return r ? -1 : 0;
 }
 
-int dp_mkfs_fat32(blockdev_t* bd, lba_t base, lba_t sectors, const char* label, char* err, int ecap) {
+int dp_mkfs_fat32(blockdev_t* bd, uint32_t base, uint32_t sectors, const char* label, char* err, int ecap) {
     return mkfs_fat32(bd, base, sectors, label, err, ecap);
 }
 
@@ -472,21 +460,17 @@ static uint32_t boot_sum(uint32_t s, const uint8_t* p, uint32_t n, int first) {
     return s;
 }
 
-static int mkfs_exfat(blockdev_t* bd, lba_t base, lba_t secs512, const char* label, char* err, int ecap) {
-    const uint32_t sh = sect_shift(bd->native), bps = SEC << sh, k = 1u << sh;
-    uint64_t bytes = secs512 * SEC;
+static int mkfs_exfat(blockdev_t* bd, uint32_t base, uint32_t sectors, const char* label, char* err, int ecap) {
+    uint64_t bytes = (uint64_t)sectors * SEC;
     if (bytes < (uint64_t)2 << 20) { fail(err, ecap, "exFAT needs 2 MB at least"); return -1; }
-    if (bytes >> 48) { fail(err, ecap, "too big"); return -1; }
-    uint32_t cshift = bytes <= ((uint64_t)256 << 20) ? 12 : bytes <= ((uint64_t)32 << 30) ? 15 : 17;   /* 4 KB, 32 KB, 128 KB clusters, */
-    while (bytes >> cshift > 0xFFFFFFF0u) cshift++;                                                     /* ... more where that is too many */
-    uint32_t spc_shift = cshift - 9 - sh, spc = 1u << spc_shift;
-    const lba_t sectors = secs512 >> sh;
+    uint32_t spc_shift = bytes <= ((uint64_t)256 << 20) ? 3 : bytes <= ((uint64_t)32 << 30) ? 6 : 8;   /* 4 KB, 32 KB, 128 KB clusters */
+    uint32_t spc = 1u << spc_shift;
     uint32_t fat_off = 128;
-    uint32_t clusters = (uint32_t)((sectors - fat_off) >> spc_shift), fat_len = 0, heap = 0;
+    uint32_t clusters = (sectors - fat_off) / spc, fat_len = 0, heap = 0;
     for (int it = 0; it < 4; it++) {
-        fat_len = (uint32_t)((((uint64_t)clusters + 2) * 4 + bps - 1) >> (9 + sh));
+        fat_len = ((clusters + 2) * 4 + SEC - 1) / SEC;
         heap = (fat_off + fat_len + spc - 1) / spc * spc;
-        clusters = (uint32_t)((sectors - heap) >> spc_shift);
+        clusters = (sectors - heap) / spc;
     }
     if (clusters < 16) { fail(err, ecap, "too small"); return -1; }
     /* the up-case table, compressed: a..z as A..Z, everything else itself */
@@ -500,17 +484,17 @@ static int mkfs_exfat(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     for (int i = 0; i < nu; i++) wr16(upb + i * 2, up[i]);
     uint32_t up_sum = 0;
     for (uint32_t i = 0; i < up_bytes; i++) up_sum = ((up_sum & 1) ? 0x80000000u : 0) + (up_sum >> 1) + upb[i];
-    uint32_t cbytes = 1u << cshift;
-    uint32_t bmp_bytes = clusters / 8 + (clusters % 8 != 0);
+    uint32_t cbytes = spc * SEC;
+    uint32_t bmp_bytes = (clusters + 7) / 8;
     uint32_t bmp_cl = (bmp_bytes + cbytes - 1) / cbytes, up_cl = 1, root_cl = 1;
     uint32_t c_bmp = 2, c_up = c_bmp + bmp_cl, c_root = c_up + up_cl, used = bmp_cl + up_cl + root_cl;
-    uint8_t* b = (uint8_t*)kmalloc(bps * 12);
+    uint8_t* b = (uint8_t*)kmalloc(SEC * 12);
     if (!b) { fail(err, ecap, "out of memory"); return -1; }
     /* the boot region: boot sector, 8 extended ones, OEM, reserved, checksum */
-    memset(b, 0, bps * 12);
+    memset(b, 0, SEC * 12);
     b[0] = 0xEB; b[1] = 0x76; b[2] = 0x90;
     memcpy(b + 3, "EXFAT   ", 8);
-    wr64(b + 64, base >> sh);
+    wr64(b + 64, base);
     wr64(b + 72, sectors);
     wr32(b + 80, fat_off);
     wr32(b + 84, fat_len);
@@ -519,23 +503,25 @@ static int mkfs_exfat(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     wr32(b + 96, c_root);
     wr32(b + 100, random_u32());
     wr16(b + 104, 0x0100);
-    b[108] = (uint8_t)(9 + sh);
+    b[108] = 9;
     b[109] = (uint8_t)spc_shift;
     b[110] = 1;
     b[111] = 0x80;
     b[112] = 0;
     b[510] = 0x55; b[511] = 0xAA;
-    for (uint32_t s = 1; s <= 8; s++) { b[s * bps + bps - 2] = 0x55; b[s * bps + bps - 1] = 0xAA; }
+    for (int s = 1; s <= 8; s++) { b[s * SEC + 510] = 0x55; b[s * SEC + 511] = 0xAA; }
     uint32_t sum = 0;
-    for (uint32_t s = 0; s < 11; s++) sum = boot_sum(sum, b + s * bps, bps, s == 0);
-    for (uint32_t i = 0; i < bps / 4; i++) wr32(b + 11 * bps + i * 4, sum);
-    int r = zero(bd, base, (lba_t)heap * k);             /* the boot regions and the FAT */
-    if (!r) r = wr(bd, base, 12 * k, b) || wr(bd, base + 12 * k, 12 * k, b);
+    for (int s = 0; s < 11; s++) sum = boot_sum(sum, b + s * SEC, SEC, s == 0);
+    uint8_t* cs = (uint8_t*)kmalloc(SEC);
+    if (!cs) { kfree(b); fail(err, ecap, "out of memory"); return -1; }
+    for (int i = 0; i < 128; i++) wr32(cs + i * 4, sum);
+    int r = zero(bd, base, heap);                        /* the boot regions and the FAT */
+    if (!r) r = wr(bd, base, 11, b) || wr(bd, base + 11, 1, cs) || wr(bd, base + 12, 11, b) || wr(bd, base + 23, 1, cs);
+    kfree(cs);
     /* the FAT: 0, 1, then the chains of the bitmap, the up-case table and the root */
     uint8_t* s = b;
     memset(s, 0, SEC);
-    lba_t fat_sec = base + (lba_t)fat_off * k;
-    uint32_t cur = 0xFFFFFFFFu;
+    uint32_t fat_sec = base + fat_off, cur = 0xFFFFFFFFu;
     for (uint32_t c = 0; c < 2 + used && !r; c++) {
         uint32_t v;
         if (c == 0) v = 0xFFFFFFF8u;
@@ -552,18 +538,20 @@ static int mkfs_exfat(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
     }
     if (!r && cur != 0xFFFFFFFFu) r = wr(bd, fat_sec + cur, 1, s);
     /* the clusters: the bitmap (the first `used` bits set), the up-case table, the root */
-    lba_t heap_lba = base + (lba_t)heap * k;
-    const uint32_t csecs = cbytes / SEC;
-    if (!r) r = zero(bd, heap_lba, (lba_t)used * csecs);
-    for (uint32_t n = 0; n * SEC * 8 < used && !r; n++) {
-        memset(s, 0, SEC);
-        for (uint32_t bit = n * SEC * 8; bit < used && bit < (n + 1) * SEC * 8; bit++) s[(bit / 8) % SEC] |= (uint8_t)(1u << (bit % 8));
-        r = wr(bd, heap_lba + n, 1, s);
+    uint32_t heap_lba = base + heap;
+    if (!r) r = zero(bd, heap_lba, used * spc);
+    if (!r) {
+        for (uint32_t k = 0; k < bmp_cl * spc && !r; k++) {
+            memset(s, 0, SEC);
+            for (uint32_t bit = k * SEC * 8; bit < used && bit < (k + 1) * SEC * 8; bit++) s[(bit / 8) % SEC] |= (uint8_t)(1u << (bit % 8));
+            if (k * SEC * 8 >= used) break;
+            r = wr(bd, heap_lba + k, 1, s);
+        }
     }
     if (!r) {
         memset(s, 0, SEC);
         memcpy(s, upb, up_bytes);
-        r = wr(bd, heap_lba + (lba_t)(c_up - 2) * csecs, 1, s);
+        r = wr(bd, heap_lba + (c_up - 2) * spc, 1, s);
     }
     if (!r) {
         memset(s, 0, SEC);
@@ -584,14 +572,14 @@ static int mkfs_exfat(blockdev_t* bd, lba_t base, lba_t secs512, const char* lab
         wr32(e + 4, up_sum);
         wr32(e + 20, c_up);
         wr64(e + 24, up_bytes);
-        r = wr(bd, heap_lba + (lba_t)(c_root - 2) * csecs, 1, s);
+        r = wr(bd, heap_lba + (c_root - 2) * spc, 1, s);
     }
     kfree(b);
     if (r) fail(err, ecap, "the disk refused the write");
     return r ? -1 : 0;
 }
 
-static int mkfs(blockdev_t* bd, lba_t base, lba_t sectors, int fs, const char* label, char* err, int ecap) {
+static int mkfs(blockdev_t* bd, uint32_t base, uint32_t sectors, int fs, const char* label, char* err, int ecap) {
     if (fs == DP_FAT32) return mkfs_fat32(bd, base, sectors, label, err, ecap);
     if (fs == DP_EXFAT) return mkfs_exfat(bd, base, sectors, label, err, ecap);
     fail(err, ecap, "FAT32 or exFAT");
@@ -600,8 +588,7 @@ static int mkfs(blockdev_t* bd, lba_t base, lba_t sectors, int fs, const char* l
 
 /* ── the partition tables ── */
 
-static int mbr_set(dp_disk_t* d, int slot, uint8_t type, lba_t base, lba_t sectors) {
-    const uint32_t sh = sect_shift(d->bd->native);
+static int mbr_set(dp_disk_t* d, int slot, uint8_t type, uint32_t base, uint32_t sectors) {
     uint8_t* b = (uint8_t*)kmalloc(SEC);
     if (!b) return -1;
     int r = d->bd->read(d->bd, 0, 1, b);
@@ -612,8 +599,8 @@ static int mbr_set(dp_disk_t* d, int slot, uint8_t type, lba_t base, lba_t secto
             e[1] = 0xFE; e[2] = 0xFF; e[3] = 0xFF;        /* CHS: past what CHS can say */
             e[4] = type;
             e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;
-            wr32(e + 8, (uint32_t)(base >> sh));
-            wr32(e + 12, (uint32_t)(sectors >> sh));
+            wr32(e + 8, base);
+            wr32(e + 12, sectors);
         }
         b[510] = 0x55; b[511] = 0xAA;
         r = wr(d->bd, 0, 1, b);
@@ -623,23 +610,21 @@ static int mbr_set(dp_disk_t* d, int slot, uint8_t type, lba_t base, lba_t secto
 }
 
 static int gpt_load(dp_disk_t* d, uint8_t* ents, uint8_t* disk_guid) {
-    const uint32_t sh = sect_shift(d->bd->native);
     uint8_t* h = (uint8_t*)kmalloc(SEC);
     if (!h) return -1;
-    int r = d->bd->read(d->bd, (lba_t)1 << sh, 1, h);
+    int r = d->bd->read(d->bd, 1, 1, h);
     if (!r && memcmp(h, "EFI PART", 8)) r = -1;
     if (!r) {
         memcpy(disk_guid, h + 56, 16);
-        lba_t lba = rd64(h + 72);
-        uint32_t n = rd32(h + 80), esz = rd32(h + 84);
-        if (esz != GPT_ESZ || n > GPT_ENTS || lba >= d->sectors >> sh) r = -1;
-        else r = d->bd->read(d->bd, lba << sh, GPT_SECS, ents);
+        uint32_t lba = rd32(h + 72), n = rd32(h + 80), esz = rd32(h + 84);
+        if (esz != GPT_ESZ || n > GPT_ENTS) r = -1;
+        else r = d->bd->read(d->bd, lba, GPT_SECS, ents);
     }
     kfree(h);
     return r;
 }
 
-int dp_create(dp_disk_t* d, int gap, lba_t sectors, int fs, const char* label, int* number, char* err, int ecap) {
+int dp_create(dp_disk_t* d, int gap, uint32_t sectors, int fs, const char* label, int* number, char* err, int ecap) {
     if (check_writable(d, err, ecap)) return -1;
     if (d->scheme == DP_NONE) {
         if (d->nparts) { fail(err, ecap, "the whole disk is one volume: delete it or make a new table first"); return -1; }
@@ -647,10 +632,9 @@ int dp_create(dp_disk_t* d, int gap, lba_t sectors, int fs, const char* label, i
         gap = 0;
     }
     if (gap < 0 || gap >= d->ngaps) { fail(err, ecap, "there is no free space there"); return -1; }
-    lba_t base = d->gap_base[gap], room = d->gap_sectors[gap];
+    uint32_t base = d->gap_base[gap], room = d->gap_sectors[gap];
     if (!sectors || sectors > room) sectors = room;
-    sectors = sectors >= ALIGN ? sectors & ~(lba_t)(ALIGN - 1) : ALIGN;     /* (whole MiBs) */
-    if (fs == DP_FAT32 && sectors > 0xFFFFFFFFu) { fail(err, ecap, "FAT32 ends at 2 TB: use exFAT"); return -1; }
+    if (sectors >= ALIGN) sectors = sectors / ALIGN * ALIGN;     /* (whole MiBs) */
     release(d);
     int r, num = 0;
     if (d->scheme == DP_MBR) {
@@ -677,9 +661,8 @@ int dp_create(dp_disk_t* d, int gap, lba_t sectors, int fs, const char* label, i
         memset(e, 0, GPT_ESZ);
         memcpy(e, GUID_BASIC_DATA, 16);
         guid(e + 16);
-        const uint32_t sh = sect_shift(d->bd->native);
-        wr64(e + 32, base >> sh);
-        wr64(e + 40, ((base + sectors) >> sh) - 1);
+        wr64(e + 32, base);
+        wr64(e + 40, (uint64_t)base + sectors - 1);
         const char* nm = label && label[0] ? label : "Basic data partition";
         for (int i = 0; nm[i] && i < 36; i++) wr16(e + 56 + i * 2, (uint8_t)nm[i]);
         r = gpt_write(d->bd, d->sectors, ents, dg);
@@ -719,7 +702,7 @@ int dp_delete(dp_disk_t* d, int number, char* err, int ecap) {
 
 int dp_format(dp_disk_t* d, int number, int fs, const char* label, char* err, int ecap) {
     if (check_writable(d, err, ecap)) return -1;
-    lba_t base = 0, sectors = d->sectors;
+    uint32_t base = 0, sectors = d->sectors;
     if (number > 0) {
         dp_part_t* p = dp_part(d, number);
         if (!p) { fail(err, ecap, "no such partition"); return -1; }
@@ -777,12 +760,12 @@ uint32_t dp_print(char* out, uint32_t cap) {
 #define DPP(...) do { if (o < cap) { int _k = ksnprintf(out + o, cap - o, __VA_ARGS__); if (_k > 0) o += (uint32_t)_k; if (o >= cap) o = cap - 1; } } while (0)
     for (int i = 0; i < n; i++) {
         const dp_disk_t* k = &d[i];
-        DPP("disk %llu %d %d %d %d %d\t%s\t%s\t%s\n", (unsigned long long)k->sectors, k->system, k->cdrom, k->removable, k->writable, k->scheme,
+        DPP("disk %u %d %d %d %d %d\t%s\t%s\t%s\n", k->sectors, k->system, k->cdrom, k->removable, k->writable, k->scheme,
             k->name, k->model, k->kind);
-        for (int g = 0; g < k->ngaps && g < DP_MAX_GAPS; g++) DPP("gap %llu %llu\n", (unsigned long long)k->gap_base[g], (unsigned long long)k->gap_sectors[g]);
+        for (int g = 0; g < k->ngaps && g < DP_MAX_GAPS; g++) DPP("gap %u %u\n", k->gap_base[g], k->gap_sectors[g]);
         for (int p = 0; p < k->nparts && p < DP_MAX_PARTS; p++) {
             const dp_part_t* q = &k->parts[p];
-            DPP("part %d %llu %llu %d %d %llu %llu\t%s\t%s\t%s\t%s\n", q->number, (unsigned long long)q->base, (unsigned long long)q->sectors, q->mnt, q->system,
+            DPP("part %d %u %u %d %d %llu %llu\t%s\t%s\t%s\t%s\n", q->number, q->base, q->sectors, q->mnt, q->system,
                 (unsigned long long)q->total, (unsigned long long)q->free_bytes, q->type, q->fs, q->label, q->where);
         }
     }

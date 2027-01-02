@@ -12,12 +12,6 @@
 ; stack the app was.
 
 bits 64
-
-%include "kernel/ret64.inc"
-
-extern __x86_indirect_thunk_rax
-extern __x86_indirect_thunk_rdx
-
 global app_enter
 global app_leave
 
@@ -34,7 +28,7 @@ app_enter:
     mov rsp, rdx            ; the app's stack (16-byte aligned)
     mov rax, rdi
     mov rdi, rsi
-    call __x86_indirect_thunk_rax
+    call rax
     push rax                ; its code returned: the kernel goes on on the boot core
     call smp_app_gate
     pop rax
@@ -89,7 +83,7 @@ app_enter_user:
     xor r13d, r13d
     xor r14d, r14d
     xor r15d, r15d
-    IRET
+    iretq
 
 
 ; int app_resume_user(void* frame, uintptr_t* saved_sp);
@@ -128,7 +122,7 @@ app_resume_user:
     pop rbx
     pop rax
     add rsp, 16                     ; int_no, err_code
-    IRET
+    iretq
 extern g_smap
 app_leave:
     cmp byte [rel g_smap], 0        ; (out of the middle of a call: its window on the program's memory shut)
@@ -214,5 +208,4 @@ kjmp_jump:
     mov r14, [rdi + 32]
     mov r15, [rdi + 40]
     mov rsp, [rdi + 48]
-    mov rdx, [rdi + 56]
-    jmp __x86_indirect_thunk_rdx    ; (kernel/spec64.asm)
+    jmp [rdi + 56]

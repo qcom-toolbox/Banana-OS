@@ -4,8 +4,6 @@
 #include "fs.h"
 #include "task.h"
 #include "kstring.h"
-#include "kheap.h"
-#include "iowait.h"
 #include "serial.h"
 
 static blockdev_t g_bd[BLOCKDEV_MAX];
@@ -13,93 +11,32 @@ static volatile int g_go;           /* the disks were looked at (the system disk
 
 void blockdev_start_mounting(void) { g_go = 1; }
 
-/* ── drives with bigger sectors ──
- * One of the drive's own at a time is kept here: a piece of it is read from
- * it, or changed in it and the whole written back (kept after the device is
- * gone - somebody may be reading still - for the next one in its place). */
-typedef struct {
-    iowait_t lock;
-    uint8_t* buf;
-    lba_t    at;                    /* which one is in buf; ~0: none */
-} big_t;
-static big_t g_big[BLOCKDEV_MAX];
-
-static int big_rw(blockdev_t* bd, lba_t lba, uint32_t count, uint8_t* b, int write) {
-    big_t* g = &g_big[bd - g_bd];
-    const uint32_t sh = sect_shift(bd->native), per = 1u << sh;
-    int rc = 0;
-    io_lock(&g->lock);
-    while (count && !rc) {
-        uint32_t in = (uint32_t)lba & (per - 1), n;
-        lba_t own = lba >> sh;
-        if (!in && count >= per) {                       /* whole ones: straight to / from the caller's */
-            n = count & ~(per - 1);
-            if (write && g->at >= own && g->at < own + (n >> sh)) g->at = ~(lba_t)0;
-            rc = write ? bd->raw_write(bd, own, n >> sh, b) : bd->raw_read(bd, own, n >> sh, b);
-        } else {
-            n = per - in < count ? per - in : count;
-            if (g->at != own) {
-                g->at = ~(lba_t)0;
-                rc = bd->raw_read(bd, own, 1, g->buf);
-                if (!rc) g->at = own;
-            }
-            if (!rc && write) {
-                memcpy(g->buf + in * 512u, b, n * 512u);
-                rc = bd->raw_write(bd, own, 1, g->buf);
-                if (rc) g->at = ~(lba_t)0;
-            } else if (!rc) memcpy(b, g->buf + in * 512u, n * 512u);
-        }
-        lba += n;
-        count -= n;
-        b += n * 512u;
-    }
-    io_unlock(&g->lock);
-    return rc ? -1 : 0;
-}
-static int big_read(blockdev_t* bd, lba_t lba, uint32_t count, void* buf) { return big_rw(bd, lba, count, (uint8_t*)buf, 0); }
-static int big_write(blockdev_t* bd, lba_t lba, uint32_t count, const void* buf) { return big_rw(bd, lba, count, (uint8_t*)buf, 1); }
-
-blockdev_t* blockdev_register(const char* model, lba_t sectors, uint32_t sector_size,
-                              int (*read)(blockdev_t*, lba_t, uint32_t, void*),
-                              int (*write)(blockdev_t*, lba_t, uint32_t, const void*),
+blockdev_t* blockdev_register(const char* model, uint32_t sectors, uint32_t sector_size,
+                              int (*read)(blockdev_t*, uint32_t, uint32_t, void*),
+                              int (*write)(blockdev_t*, uint32_t, uint32_t, const void*),
                               void* priv) {
     return blockdev_register_kind("usb", model, sectors, sector_size, read, write, priv);
 }
 
-blockdev_t* blockdev_register_kind(const char* kind, const char* model, lba_t sectors, uint32_t sector_size,
-                                   int (*read)(blockdev_t*, lba_t, uint32_t, void*),
-                                   int (*write)(blockdev_t*, lba_t, uint32_t, const void*),
+blockdev_t* blockdev_register_kind(const char* kind, const char* model, uint32_t sectors, uint32_t sector_size,
+                                   int (*read)(blockdev_t*, uint32_t, uint32_t, void*),
+                                   int (*write)(blockdev_t*, uint32_t, uint32_t, const void*),
                                    void* priv) {
-    if (sector_size < 512 || sector_size > 4096 || (sector_size & (sector_size - 1))) {
-        klog("blockdev: %s: sectors of %u bytes are not supported\n", model, sector_size);
-        return NULL;
-    }
-    /* the first number no other has (not how many there are: usb0 may be gone, and usb1 still there) */
-    char name[16];
-    int k = 0;
-    do ksnprintf(name, sizeof(name), "%s%d", kind, k++); while (blockdev_find(name));
+    int same = 0;
+    for (int i = 0; i < BLOCKDEV_MAX; i++) if (g_bd[i].used && strcmp(g_bd[i].kind, kind) == 0) same++;
     for (int i = 0; i < BLOCKDEV_MAX; i++) {
         blockdev_t* bd = &g_bd[i];
         if (bd->used) continue;
-        if (sector_size > 512) {
-            big_t* g = &g_big[i];
-            if (!g->buf) { g->lock.pid = -1; g->buf = (uint8_t*)kmalloc(4096); }
-            if (!g->buf) return NULL;
-            g->at = ~(lba_t)0;
-        }
         memset(bd, 0, sizeof(*bd));
         bd->used = 1;
         bd->present = 1;
         kstrlcpy(bd->kind, kind, sizeof(bd->kind));
-        kstrlcpy(bd->name, name, sizeof(bd->name));
+        ksnprintf(bd->name, sizeof(bd->name), "%s%d", kind, same);
         kstrlcpy(bd->model, model, sizeof(bd->model));
-        bd->sectors = sectors << sect_shift(sector_size);
-        bd->sector_size = 512;
-        bd->native = sector_size;
-        bd->raw_read = read;
-        bd->raw_write = write;
-        bd->read = sector_size > 512 ? big_read : read;
-        bd->write = !write ? NULL : sector_size > 512 ? big_write : write;
+        bd->sectors = sectors;
+        bd->sector_size = sector_size;
+        bd->read = read;
+        bd->write = write;
         bd->priv = priv;
         return bd;
     }
@@ -131,7 +68,7 @@ blockdev_t* blockdev_find(const char* name) {
     return NULL;
 }
 
-void blockdev_add_volume(blockdev_t* bd, int mnt, lba_t base) {
+void blockdev_add_volume(blockdev_t* bd, int mnt, uint32_t base) {
     if (bd->nvol >= BD_MAX_VOLS) return;
     bd->vol_mnt[bd->nvol] = mnt;
     bd->vol_base[bd->nvol] = base;
@@ -140,7 +77,7 @@ void blockdev_add_volume(blockdev_t* bd, int mnt, lba_t base) {
     bd->mount_state = 1;
 }
 
-blockdev_t* blockdev_of_mount(int mnt, lba_t* base) {
+blockdev_t* blockdev_of_mount(int mnt, uint32_t* base) {
     for (int i = 0; i < BLOCKDEV_MAX; i++) {
         blockdev_t* bd = &g_bd[i];
         if (!bd->used) continue;

@@ -164,14 +164,6 @@ int k_parse_u32(const char* s, uint32_t* out) {
     return i;
 }
 
-int k_parse_u64(const char* s, uint64_t* out) {
-    int i = 0;
-    uint64_t v = 0;
-    for (; k_isdigit((unsigned char)s[i]); i++) v = v * 10u + (uint32_t)(s[i] - '0');
-    if (out) *out = v;
-    return i;
-}
-
 /* ── ksnprintf ──────────────────────────────────────────────────── */
 
 typedef struct {

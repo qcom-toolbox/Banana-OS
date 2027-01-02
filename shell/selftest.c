@@ -18,9 +18,6 @@
 #include "../kernel/sysinfo.h"
 #include "../kernel/kheap.h"
 #include "../kernel/tlb.h"
-#include "../kernel/spec.h"
-#include "../kernel/kpti.h"
-#include "../kernel/spinlock.h"
 #include "../kernel/boottime.h"
 #include "../gui/font.h"
 #include "../kernel/utf8.h"
@@ -221,28 +218,6 @@ static void t_user_guard(void) {
 }
 #endif
 
-#ifdef __x86_64__
-/* what was done about speculative execution (kernel/spec.h), and that
- * programs' page tables do not have the kernel where they must not */
-static void t_spec(void) {
-    section("speculative execution (Meltdown, Spectre)");
-    const char *name, *text;
-    char note[160];
-    for (int i = 0; spec_report(i, &name, &text); i++) {
-        ksnprintf(note, sizeof(note), "%s: %s", name, text);
-        report("decided", text[0] != 0, note);
-    }
-    int right = 1;
-    for (uint64_t i = 0; i < 300; i++) if (spec_index(i, 256) != (i < 256 ? i : 0)) right = 0;
-    if (spec_index(~0ull, 256) || spec_index(1ull << 63, 256) || spec_index(0, 0)) right = 0;
-    report("a number out of range is masked to 0, one in range is itself", right, "");
-    if (!kpti_on()) { skip("programs' page tables without the kernel", "not needed on this processor, or turned off"); return; }
-    int spaces, more = uspace_view_leaks(&spaces);
-    ksnprintf(note, sizeof(note), "%d address spaces, %d pages for the way in and out%s", spaces, kpti_pages(), more ? " - and others!" : "");
-    report("programs' page tables have no other page of the kernel's", more == 0 && spaces > 0, note);
-}
-#endif
-
 static void t_memory(void) {
     section("memory above 4 GiB (build 142)");
     uint64_t total = hmem_total_bytes();
@@ -380,7 +355,6 @@ static void t_syscall(void) {
     char note[96];
     ksnprintf(note, sizeof(note), "%d.%dx as fast as int 0x80 (times above)", (rc - 100) / 10, (rc - 100) % 10);
     if (!idt_has_syscall()) skip("faster than int 0x80", "this processor has no syscall instruction: the stubs use int 0x80");
-    else if (kpti_on()) skip("faster than int 0x80", "page table isolation: both change the page tables twice, which costs more than either");
     else report("faster than int 0x80", rc - 100 >= 11, note);
 #else
     skip("the syscall entry", "the 32-bit kernel calls the system directly (ring 0)");
@@ -559,7 +533,7 @@ static void t_tlb(void) {
     uint32_t old_ns, new_ns;
     int kept;
     int rc = tlb_selftest(msg, sizeof(msg), &old_ns, &new_ns, &kept);
-    ksnprintf(note, sizeof(note), "%s, %s", tlb_has_global() ? "global kernel pages" : kpti_on() ? "no global pages (PTI)" : "no global pages (no PGE)",
+    ksnprintf(note, sizeof(note), "%s, %s", tlb_has_global() ? "global kernel pages" : "no global pages (no PGE)",
               tlb_has_pcid() ? "PCIDs" : "no PCIDs");
     report("a changed address space is never seen as it was", rc == 0, rc ? msg : note);
     if (rc) return;
@@ -597,12 +571,9 @@ static void t_utf8(void) {
         skip("terminal cells hold any character", "no free virtual terminal to write to");
     } else {
         void* r = terminal_redirect_hold();      /* (run for a program: its output goes to the program) */
-        static spinlock_t still = SPINLOCK_INIT;  /* (no task switch in between: it would put this task's own terminal back) */
-        uintptr_t fl = spin_lock_irq(&still);
         terminal_vt_set_active(vt);
         terminal_write(text);
         terminal_vt_set_active(was);
-        spin_unlock_irq(&still, fl);
         terminal_redirect_unhold(r);
         const uint32_t* ch;
         const uint8_t* co;
@@ -1349,7 +1320,7 @@ static void t_clip(void) {
 
 int selftest_cmd(int argc, char** argv) {
     const char* only = argc > 1 ? argv[1] : NULL;
-    if (only && strcmp(only, "llvmpipe") && strcmp(only, "spec") && strcmp(only, "virgl") && strcmp(only, "gpu") && strcmp(only, "ring3") && strcmp(only, "memory") && strcmp(only, "ram") && strcmp(only, "sleep") && strcmp(only, "limits") && strcmp(only, "cores") && strcmp(only, "clock") && strcmp(only, "malloc") && strcmp(only, "avx") && strcmp(only, "syscall") && strcmp(only, "disk") && strcmp(only, "heap") && strcmp(only, "tlb") && strcmp(only, "net") && strcmp(only, "boottime") && strcmp(only, "utf8") && strcmp(only, "ipv6") && strcmp(only, "opencl") && strcmp(only, "posix") && strcmp(only, "browser") && strcmp(only, "mouse") && strcmp(only, "boot") && strcmp(only, "zip") && strcmp(only, "pipes") && strcmp(only, "clipboard") && strcmp(only, "swap") && strcmp(only, "time") && strcmp(only, "keyboard")) {
+    if (only && strcmp(only, "llvmpipe") && strcmp(only, "virgl") && strcmp(only, "gpu") && strcmp(only, "ring3") && strcmp(only, "memory") && strcmp(only, "ram") && strcmp(only, "sleep") && strcmp(only, "limits") && strcmp(only, "cores") && strcmp(only, "clock") && strcmp(only, "malloc") && strcmp(only, "avx") && strcmp(only, "syscall") && strcmp(only, "disk") && strcmp(only, "heap") && strcmp(only, "tlb") && strcmp(only, "net") && strcmp(only, "boottime") && strcmp(only, "utf8") && strcmp(only, "ipv6") && strcmp(only, "opencl") && strcmp(only, "posix") && strcmp(only, "browser") && strcmp(only, "mouse") && strcmp(only, "boot") && strcmp(only, "zip") && strcmp(only, "pipes") && strcmp(only, "clipboard") && strcmp(only, "swap") && strcmp(only, "time") && strcmp(only, "keyboard")) {
         terminal_writeln("usage: selftest [llvmpipe | virgl | gpu | ring3 | memory | ram | sleep [cycle] | limits | cores | clock | malloc | avx | syscall | disk | heap | tlb | net | boottime | utf8 | opencl | browser [swm] | mouse [demo] | boot | posix [part] | pipes | zip | clipboard | swap | time | keyboard | ipv6 [host [port]]]   (filesystems: fstest <mount point>)");
         return 1;
     }
@@ -1490,9 +1461,6 @@ int selftest_cmd(int argc, char** argv) {
         if (!only || !strcmp(only, "disk")) t_disk();
         if (!only || !strcmp(only, "heap")) { t_heap(); t_heap_cores(); }
         if (!only || !strcmp(only, "tlb")) t_tlb();
-#ifdef __x86_64__
-        if (!only || !strcmp(only, "spec")) t_spec();
-#endif
         if (!only) t_net();
         if (!only) t_boottime();
         if (!only) t_utf8();

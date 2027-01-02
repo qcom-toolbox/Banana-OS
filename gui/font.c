@@ -373,9 +373,6 @@ static void inflate(int face) {
     if (g_later[face].again && (int32_t)(timer_ms() - g_later[face].again) < 0) return;
     int len = 0;
     uint8_t* data = (uint8_t*)stbi_zlib_decode_malloc((const char*)g_later[face].z, (int)(g_later[face].end - g_later[face].z), &len);
-    /* (inflating may give way to another task: kernel/task.c task_kpreempt.
-     * One that wanted the same font may have put it there meanwhile) */
-    if (g_ok[face]) { kfree(data); return; }
     if (data && len > 0) font_register(face, data, (uint32_t)len);
     if (g_ok[face]) return;
     kfree(data);                                          /* (no memory: drawn with the next face for a while) */

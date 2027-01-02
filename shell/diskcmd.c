@@ -72,7 +72,7 @@ static void show(const dp_disk_t* d) {
     for (int g = 0; g < d->ngaps; g++) {
         char sz[16], b[96];
         dp_size_text((uint64_t)d->gap_sectors[g] * 512u, sz, sizeof(sz));
-        ksnprintf(b, sizeof(b), "  free%-5d %8s  unallocated (sectors %llu-%llu)", g + 1, sz, (unsigned long long)d->gap_base[g], (unsigned long long)(d->gap_base[g] + d->gap_sectors[g] - 1));
+        ksnprintf(b, sizeof(b), "  free%-5d %8s  unallocated (sectors %u-%u)", g + 1, sz, d->gap_base[g], d->gap_base[g] + d->gap_sectors[g] - 1);
         say(b);
     }
     if (!d->nparts && !d->ngaps) say(d->scheme == DP_NONE ? "  (no partition table: diskmgr init)" : "  (empty)");
@@ -179,7 +179,7 @@ int diskcmd_dispatch(int argc, char** argv) {
         else report(dp_init(d, sc, err, sizeof(err)), err, "new partition table written", d);
     } else if (!strcmp(sub, "create")) {
         int64_t size = 0;
-        int fs = 0, gap = -1;
+        int fs = DP_FAT32, gap = -1;
         const char* label = "";
         for (int i = 3; i < argc; i++) {
             if (!strcmp(argv[i], "-y") || !strcmp(argv[i], "--yes")) continue;
@@ -189,13 +189,13 @@ int diskcmd_dispatch(int argc, char** argv) {
             else label = argv[i];
         }
         if (gap < 0) {                                   /* the biggest free space */
-            lba_t best = 0;
+            uint32_t best = 0;
             for (int g = 0; g < d->ngaps; g++) if (d->gap_sectors[g] > best) { best = d->gap_sectors[g]; gap = g; }
             if (gap < 0) gap = 0;
         }
-        if (!fs) fs = gap < d->ngaps && (!size || (lba_t)size > d->gap_sectors[gap]) ? dp_default_fs(d->gap_sectors[gap]) : size ? dp_default_fs((lba_t)size) : DP_FAT32;
+        /* FAT32 needs 33 MB: smaller volumes get exFAT unless asked */
         int pn = 0;
-        int r = dp_create(d, gap, (lba_t)size, fs, label, &pn, err, sizeof(err));
+        int r = dp_create(d, gap, (uint32_t)size, fs, label, &pn, err, sizeof(err));
         char ok[64];
         ksnprintf(ok, sizeof(ok), "created %sp%d", d->name, pn);
         report(r, err, ok, d);

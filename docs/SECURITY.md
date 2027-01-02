@@ -76,34 +76,6 @@ another program is a process of nobody's, with the network and no file but
 - With SMEP and SMAP the processor itself keeps the kernel out of programs'
   memory, except in the copies that are meant.
 
-## The processor's own leaks
-
-What a processor runs ahead of time leaves traces a program can read (Meltdown,
-Spectre, MDS...). At each start the 64-bit kernel looks at the processor and does
-what it needs; `cat /sys/devices/system/cpu/vulnerabilities/*` says what that is.
-
-- **Meltdown** (Intel's up to about 2018): the kernel is not in a program's page
-  tables while it runs. This costs time at every system call; newer processors
-  and AMD's do not need it.
-- **Spectre v2**: the kernel's indirect jumps do not use what programs taught the
-  processor, and it forgets that between programs of different users, and around
-  a program that gave up rights (`confine`, the browsers' pages).
-- **Spectre v1**: the numbers of system calls and files cannot be used ahead of
-  the check, nor can a program's memory be read before it.
-- **MDS, TAA, RFDS, TSA**: the processor's buffers are emptied on the way back to
-  a program, if the processor can do that (on Intel's from before 2019 it takes
-  microcode from a BIOS update: the system brings none).
-- **L1TF**: no page table entry names memory it does not mean.
-
-Two threads of one core (Hyper-Threading) share more than this covers: turn it
-off in the BIOS if people who do not trust each other use the computer. Programs
-are not protected from themselves: a browser's page from another page of the same
-process, for example. All of this was tested in QEMU and not with attacks on real
-processors.
-
-It can be turned off: `mitigations=off` on the kernel's command line, as the boot
-menu's entry for computers that do not start does.
-
 ## The network
 
 - The firewall (`firewall on`, or Settings) refuses connections nobody asked
@@ -119,6 +91,8 @@ menu's entry for computers that do not start does.
 - **The disk is not encrypted.** Who has the computer in their hands has the files.
 - **Limits are a process's own** (`ulimit`): a user who starts many can still
   slow the others down.
+- **Speculative execution** (Spectre, Meltdown, MDS...): no mitigations. Programs
+  of different users on one computer should trust each other that far.
 - Programs are not confined unless they, or you, ask for it: an app from the
   App Store has the rights of who started it.
 - Nobody outside the project has audited it.

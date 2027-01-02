@@ -15,7 +15,6 @@
 #include "task.h"
 #include "timer.h"
 #include "tlb.h"
-#include "kpti.h"
 #include "io.h"
 
 #ifdef __x86_64__
@@ -42,15 +41,12 @@ typedef struct { uint64_t start, end; int prot; } uvma_t;
  * kernel's entries copied) and which of its 2 MiB blocks are the app's */
 typedef struct {
     uint64_t* pd;
-    uint64_t* upd;                      /* with PTI: the same, without the kernel's (kernel/kpti.h) */
     uint8_t   own[64];
 } uslot_t;
 
 struct uspace {
     uint64_t*      pml4;
     uint64_t*      pdpt;
-    uint64_t*      upml4;               /* with PTI: the program's own view (kernel/kpti.h) */
-    uint64_t*      updpt;
     uslot_t*       slot[GIBS];          /* NULL: the kernel's directory, shared */
     struct uspace* next;
     /* the mmap region (uvm_*): its page directory pointer tables, the
@@ -94,15 +90,9 @@ static int is_current(const uspace_t* us) {
     return (cr3 & ADDR_MASK) == (uintptr_t)us->pml4;
 }
 
-/* (each also for the program's view, where it has one) */
 static void reload_cr3(void) {
     uintptr_t cr3;
     __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
-    kpti_user_stale();
-}
-static void invlpg(uint64_t a) {
-    __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)a) : "memory");
-    kpti_user_stale();
 }
 
 static const uint64_t* kernel_pdpt(void) {
@@ -147,12 +137,6 @@ static uslot_t* slot_for(uspace_t* us, uint32_t k) {
     if (!sl) return NULL;
     sl->pd = new_table();
     if (!sl->pd) { kfree(sl); return NULL; }
-    if (us->upml4) {
-        sl->upd = new_table();
-        if (!sl->upd) { kfree(sl->pd); kfree(sl); return NULL; }
-        for (uint32_t i = 0; i < 512; i++) sl->upd[i] = kpti_entry((uint64_t)k << 9 | i);
-        us->updpt[k] = (uint64_t)(uintptr_t)sl->upd | P_PRESENT | P_WRITE | P_USER;
-    }
     copy_slot(sl, kernel_pdpt()[k]);
     us->slot[k] = sl;
     us->pdpt[k] = (uint64_t)(uintptr_t)sl->pd | P_PRESENT | P_WRITE | P_USER;
@@ -164,20 +148,11 @@ uspace_t* uspace_create(void) {
     if (!us) return NULL;
     us->pml4 = new_table();
     us->pdpt = new_table();
-    if (kpti_on()) {
-        us->upml4 = new_table();
-        us->updpt = new_table();
-    }
-    if (!us->pml4 || !us->pdpt || (kpti_on() && (!us->upml4 || !us->updpt))) {
-        kfree(us->pml4); kfree(us->pdpt); kfree(us->upml4); kfree(us->updpt); kfree(us);
+    if (!us->pml4 || !us->pdpt) {
+        kfree(us->pml4); kfree(us->pdpt); kfree(us);
         return NULL;
     }
     tlb_tag_init(&us->tag);
-    if (us->upml4) {
-        us->upml4[0] = (uint64_t)(uintptr_t)us->updpt | P_PRESENT | P_WRITE | P_USER;
-        us->updpt[0] = kpti_entry_pd();         /* (the entry code's gigabyte: until it has memory there too) */
-        us->tag.ucr3 = (uintptr_t)us->upml4;
-    }
     uintptr_t f = spin_lock_irq(&g_lock);
     copy_kernel(us);
     us->next = g_all;
@@ -185,13 +160,6 @@ uspace_t* uspace_create(void) {
     spin_unlock_irq(&g_lock, f);
     return us;
 }
-
-/* a page that was compressed away: its number in the address bits, every one
- * of them turned round. The processor may run ahead with the address of an
- * entry that is not present (L1TF), and as they are they would name low
- * memory: like this, no memory any computer has */
-static uint64_t zsw_pte(uint32_t idx) { return (~((uint64_t)idx << 12) & ADDR_MASK) | P_ZSW; }
-static uint32_t zsw_idx(uint64_t pte) { return (uint32_t)((~pte & ADDR_MASK) >> 12); }
 
 void uspace_destroy(uspace_t* us) {
     if (!us) return;
@@ -209,7 +177,6 @@ void uspace_destroy(uspace_t* us) {
         for (uint32_t i = 0; i < 512; i++)
             if (owned(sl, i)) kfree((void*)(uintptr_t)(sl->pd[i] & ADDR_MASK));
         kfree(sl->pd);
-        kfree(sl->upd);
         kfree(sl);
     }
     /* the mmap region: its pages (back to the pool: kernel/upage.c), what was
@@ -228,7 +195,7 @@ void uspace_destroy(uspace_t* us) {
                     if (pt[k] & P_DEV) continue;                 /* (a GPU buffer's: gpu/gpu_gem.c frees it) */
                     if (pt[k] & (P_PRESENT | P_KEPT)) upage_free((void*)(uintptr_t)(pt[k] & ADDR_MASK));
                     else if (pt[k] & P_ZSW) {
-                        uint32_t idx = zsw_idx(pt[k]);
+                        uint32_t idx = (uint32_t)((pt[k] & ADDR_MASK) >> 12);
                         zent_t* z = zswap_ent(idx);
                         if (z && z->state != ZS_PENDING && z->state != ZS_FREE) zswap_release(idx);
                     }
@@ -243,43 +210,11 @@ void uspace_destroy(uspace_t* us) {
     kfree(us->vma);
     kfree(us->pml4);
     kfree(us->pdpt);
-    kfree(us->upml4);
-    kfree(us->updpt);
     kfree(us);
 }
 
 uintptr_t uspace_cr3(uspace_t* us) { return us ? (uintptr_t)us->pml4 : 0; }
 struct tlb_tag* uspace_tag(uspace_t* us) { return us ? &us->tag : NULL; }
-
-void uspace_owner(uspace_t* us, uint64_t who) { if (us) us->tag.owner = who; }
-void uspace_owner_alone(uspace_t* us) { if (us) us->tag.owner = 1ull << 63 | us->tag.id; }
-
-/* the pages in the tables under t (of `level`: 4 is a PML4) that user mode may not touch */
-static int not_theirs(const uint64_t* t, int level) {
-    int n = 0;
-    for (int i = 0; i < 512; i++) {
-        if (!(t[i] & P_PRESENT)) continue;
-        if (level == 1) { if (!(t[i] & P_USER)) n++; continue; }
-        if (t[i] & P_LARGE) { n += 512; continue; }
-        n += not_theirs((const uint64_t*)(uintptr_t)(t[i] & ADDR_MASK), level - 1);
-    }
-    return n;
-}
-
-int uspace_view_leaks(int* spaces) {
-    int worst = 0;
-    *spaces = 0;
-    uintptr_t f = spin_lock_irq(&g_lock);
-    for (const uspace_t* us = g_all; us; us = us->next) {
-        if (!us->upml4) continue;
-        int n = not_theirs(us->upml4, 4) - kpti_pages();
-        if (n < 0) n = -n;
-        if (n > worst) worst = n;
-        (*spaces)++;
-    }
-    spin_unlock_irq(&g_lock, f);
-    return worst;
-}
 
 int uspace_map(uspace_t* us, uintptr_t addr, uint32_t size) {
     if (!us || (addr & 0x1FFFFF) || (size & 0x1FFFFF) || (uint64_t)addr + size > ((uint64_t)GIBS << 30)) return -1;
@@ -296,7 +231,6 @@ int uspace_map(uspace_t* us, uintptr_t addr, uint32_t size) {
         for (int j = 0; j < 512; j++) pt[j] = ((uint64_t)a + ((uint64_t)j << 12)) | P_PRESENT | P_WRITE | P_USER | paging_nx();
         sl->own[i >> 3] |= (uint8_t)(1u << (i & 7));
         sl->pd[i] = (uint64_t)(uintptr_t)pt | P_PRESENT | P_WRITE | P_USER;
-        if (sl->upd) sl->upd[i] = sl->pd[i];
     }
     if (is_current(us)) reload_cr3();
     spin_unlock_irq(&g_lock, f);
@@ -316,7 +250,7 @@ void uspace_guard(uspace_t* us, uintptr_t addr, uint32_t size, int guard) {
         uint64_t* e = &pt[(a >> 12) & 511];
         if (guard) *e &= ~P_PRESENT;
         else *e |= P_PRESENT;
-        if (cur) invlpg(a);
+        if (cur) __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
     }
     spin_unlock_irq(&g_lock, f);
     if (guard) tlb_space_changed(&us->tag);             /* (a core that ran it before forgets the page) */
@@ -336,7 +270,7 @@ int uspace_exec(uspace_t* us, uintptr_t addr, uint64_t size, int exec) {
         uint64_t* e = &pt[(a >> 12) & 511];
         if (exec) *e &= ~P_NX;
         else *e |= P_NX;
-        if (cur) invlpg(a);
+        if (cur) __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
     }
     spin_unlock_irq(&g_lock, f);
     tlb_space_changed(&us->tag);                        /* (the other cores running it forget the old rights) */
@@ -364,7 +298,7 @@ int uspace_fault_is_stale(uintptr_t addr, uint32_t err) {
         if (shift == 12 || (shift < 39 && (e & P_LARGE))) break;
         t = (const uint64_t*)(uintptr_t)(e & ADDR_MASK);
     }
-    invlpg(addr);
+    __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
     g_stale++;
     return 1;
 }
@@ -378,6 +312,8 @@ uint32_t uspace_stale_faults(void) { return g_stale; }
  * translation of a page unmapped here until its time slice ends (its
  * tables are loaded again then): the page stays the app's memory, so at
  * worst the app scribbles on its own memory, as it asked for. */
+
+static void invlpg(uint64_t a) { __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)a) : "memory"); }
 
 static int in_region(uint64_t a, uint64_t n) {
     return a >= UVM_BASE && n <= UVM_SIZE && a - UVM_BASE <= UVM_SIZE - n;
@@ -416,7 +352,6 @@ static uint64_t* vm_pte(uspace_t* us, uint64_t va, int make, uint64_t* skip) {
         uintptr_t f = spin_lock_irq(&g_lock);           /* (copy_kernel writes the PML4 too) */
         us->vm_pdpt[s] = t;
         us->pml4[UVM_PML4 + s] = (uint64_t)(uintptr_t)t | P_PRESENT | P_WRITE | P_USER;
-        if (us->upml4) us->upml4[UVM_PML4 + s] = us->pml4[UVM_PML4 + s];
         spin_unlock_irq(&g_lock, f);
     }
     uint64_t* pd = vm_next(&us->vm_pdpt[s][(va >> 30) & 511], make);
@@ -608,7 +543,7 @@ static void vm_release(uspace_t* us, uint64_t s, uint64_t e) {
                 *pte = 0;
                 if (cur) invlpg(a);
             } else if (pte && (*pte & P_ZSW)) {
-                uint32_t idx = zsw_idx(*pte);
+                uint32_t idx = (uint32_t)((*pte & ADDR_MASK) >> 12);
                 zent_t* z = zswap_ent(idx);
                 if (z && z->state == ZS_PENDING) {
                     pg[n++] = (void*)z->frame;               /* (the compressor lets it go) */
@@ -818,7 +753,7 @@ int uvm_fault(uspace_t* us, umem_t* m, uintptr_t addr, uint32_t err, uint32_t* o
             ok = 1;
         } else if (pte && (*pte & P_ZSW)) {
             /* compressed (kernel/zswap.c): back in - or, still being compressed, simply put back */
-            uint32_t idx = zsw_idx(*pte);
+            uint32_t idx = (uint32_t)((*pte & ADDR_MASK) >> 12);
             zent_t* z = zswap_ent(idx);
             if (z && z->state == ZS_PENDING) {
                 *pte = (uint64_t)z->frame | prot_bits(prot);
@@ -1156,7 +1091,7 @@ int uvm_fork(uspace_t* from, uspace_t* to) {
                  * was brought back in for this, a page each time, and the
                  * fork begun again: minutes for a big program, short of
                  * memory as the system was) */
-                uint32_t idx = zsw_idx(*pte);
+                uint32_t idx = (uint32_t)((*pte & ADDR_MASK) >> 12);
                 zent_t* z = zswap_ent(idx);
                 if (z && z->state == ZS_PENDING) {
                     *pte = (uint64_t)z->frame | prot_bits(v.prot);
@@ -1212,7 +1147,7 @@ int uvm_write(uspace_t* us, uintptr_t va, const void* src, uint64_t n) {
         if (pte && (*pte & P_ZSW)) {
             /* taken away meanwhile (page_out, page_move: a program is loaded a
              * piece at a time, and others run in between): back, as uvm_fault */
-            uint32_t idx = zsw_idx(*pte);
+            uint32_t idx = (uint32_t)((*pte & ADDR_MASK) >> 12);
             zent_t* z = zswap_ent(idx);
             if (z && z->state == ZS_PENDING) {
                 *pte = (uint64_t)z->frame | prot_bits(us->vma[i].prot);
@@ -1331,7 +1266,7 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
                         uint32_t idx = zswap_new(frame);
                         if (!idx) { full = 1; break; }
                         b[n++] = (outpg_t){ a, idx, frame };
-                        *pte = zsw_pte(idx);
+                        *pte = ((uint64_t)idx << 12) | P_ZSW;
                         us->vm_pages--;
                     }
                 }
@@ -1380,7 +1315,7 @@ static uint32_t page_out(uspace_t* us, int force, uint32_t max, uint8_t* buf, ui
                 uint64_t nx;
                 uint64_t* pte = vm_pte(us, b[k].va, 0, &nx);
                 zent_t* z = zswap_ent(b[k].idx);
-                if (z && z->state == ZS_PENDING && pte && *pte == zsw_pte(b[k].idx)) {
+                if (z && z->state == ZS_PENDING && pte && *pte == (((uint64_t)b[k].idx << 12) | P_ZSW)) {
                     if (keep) {
                         zswap_store(b[k].idx, data, len);
                         data = NULL;
@@ -1448,7 +1383,7 @@ static uint32_t page_move(uspace_t* us) {
                         uint32_t idx = zswap_new(frame);
                         if (!idx) { full = 1; break; }
                         b[n++] = (outpg_t){ a, idx, frame };
-                        *pte = zsw_pte(idx);
+                        *pte = ((uint64_t)idx << 12) | P_ZSW;
                         us->vm_pages--;
                     }
                 } else if (pte && (*pte & (P_PRESENT | P_KEPT | P_DEV)) == P_KEPT) {
@@ -1475,7 +1410,7 @@ static uint32_t page_move(uspace_t* us) {
                 uint64_t nx;
                 uint64_t* pte = vm_pte(us, b[k].va, 0, &nx);
                 zent_t* z = zswap_ent(b[k].idx);
-                if (z && z->state == ZS_PENDING && pte && *pte == zsw_pte(b[k].idx)) {
+                if (z && z->state == ZS_PENDING && pte && *pte == (((uint64_t)b[k].idx << 12) | P_ZSW)) {
                     int i = vma_at(us, b[k].va);
                     *pte = (to ? (uint64_t)(uintptr_t)to : (uint64_t)b[k].frame) | prot_bits(i >= 0 ? us->vma[i].prot : UVM_READ | UVM_WRITE);
                     us->vm_pages++;

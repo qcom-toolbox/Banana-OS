@@ -29,9 +29,6 @@
 typedef struct tlb_tag {
     uint64_t          id;               /* never used twice */
     volatile uint32_t gen;              /* changes that took rights away */
-    uintptr_t         ucr3;             /* with PTI: the program's own view of it (kernel/kpti.h) */
-    uint64_t          owner;            /* who its program is: between spaces of the same the processor
-                                         * keeps what it learned of their jumps (kernel/spec.h) */
 } tlb_tag_t;
 
 /* on every core (and after a wake from sleep): global pages, PCIDs */

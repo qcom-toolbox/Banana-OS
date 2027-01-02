@@ -265,10 +265,6 @@ static uint64_t g_core_busy[SMP_MAX_CPUS];  /* per core: milliseconds it ran tas
  * efficient one. The boot core counts as busy (it runs the kernel). */
 static int core_busy(int c) { return c == 0 || !g_ap[c].idle; }
 int task_ap_idle(int cpu) { return cpu > 0 && cpu < SMP_MAX_CPUS && g_ap[cpu].idle; }
-const char* task_core_name(int cpu) {
-    task_t* t = cpu > 0 && cpu < SMP_MAX_CPUS ? g_ap[cpu].task : NULL;
-    return t ? t->name : task_ap_idle(cpu) ? "at rest" : "in the kernel";
-}
 int task_core_waits(int cpu) { return cpu ? task_ap_idle(cpu) : *(task_t* volatile*)&g_current == &g_idle; }
 
 /* may t run app code on core c (its affinity, sched_setaffinity)? */
@@ -276,11 +272,12 @@ static inline int aff_ok(const task_t* t, int c) { return !t->aff || ((t->aff >>
 /* t may run only on the boot core */
 static inline int aff_boot_only(const task_t* t) { return t->aff == 1; }
 
+/* (t NULL: for any task) */
 static int pick_idle_core_for(const task_t* t) {
     if(g_sleep_pause)return -1;
     int best = -1, best_score = -1, n = cpu_count();
     for (int c = 1; c < n; c++) {
-        if (!g_ap[c].idle || !aff_ok(t, c)) continue;
+        if (!g_ap[c].idle || (t && !aff_ok(t, c))) continue;
         const cpu_topo_t* tc = cpu_topo(c);
         int alone = 1;
         for (int s = 0; s < n; s++)
@@ -290,6 +287,7 @@ static int pick_idle_core_for(const task_t* t) {
     }
     return best;
 }
+static int pick_idle_core(void) { return pick_idle_core_for(NULL); }
 
 /* kernel work was shared out (kernel/kwork.c): up to max idle cores woken */
 void task_kick_idle(int max) {
@@ -459,14 +457,14 @@ static int wake_preempt(const ap_t* a, const task_t* t, uint32_t ran) {
     return q_any_less(cur - AP_WAKE_GRAN_MS * 1000u);
 }
 
-/* queued threads core cpu may run (affinity: not every one) */
-static int q_waiting_for(int cpu) {
+/* queued threads the boot core may run (affinity: not every one) */
+static int q_waiting_boot(void) {
     int n = 0, nc = cpu_count();
     for (int c = 1; c < nc; c++) {
         rq_t* r = &g_rq[c];
         for (int k = 0; k < r->len; k++) {        /* (a snapshot, unlocked: a hint) */
             task_t* x = r->q[(r->head + k) % TASK_MAX];
-            if (x && aff_ok(x, cpu)) n++;
+            if (x && aff_ok(x, 0)) n++;
         }
     }
     return n;
@@ -988,7 +986,7 @@ void task_yield(void) {
         nxt = pick_next(cur);
         if (nxt) break;
         /* every core busy and app code waiting for one: run it here meanwhile */
-        if (q_waiting_for(0) && !idle_cores()) {
+        if (q_waiting_boot() && !idle_cores()) {
             task_t* s = q_pop(0);
             if (s) { s->cpu = 0; s->came_home = 1; s->state = TASK_READY; continue; }
         }
@@ -1000,7 +998,7 @@ void task_yield(void) {
         __asm__ volatile("cli" ::: "memory");
         g_boot_idle = 1;
         __sync_synchronize();
-        if (q_waiting_for(0) && !idle_cores()) { g_boot_idle = 0; __asm__ volatile("sti" ::: "memory"); continue; }
+        if (q_waiting_boot() && !idle_cores()) { g_boot_idle = 0; __asm__ volatile("sti" ::: "memory"); continue; }
         timer_idle();                       /* (sti; hlt: a kick after the check still wakes us) */
         g_boot_idle = 0;
     }
@@ -1449,11 +1447,8 @@ void task_ap_loop(int cpu) {
             }
             a->idle = 1;
             __sync_synchronize();
-            /* "sti; hlt" is atomic: a kick sent after the queue check still wakes us.
-             * (Only what this core may run keeps it awake: with a thread queued
-             * that may not run here, it went round and round with interrupts off,
-             * deaf to the others - and a fork waiting for its TLB waited for ever) */
-            if (!q_waiting_for(cpu) && !kwork_pending()) __asm__ volatile("sti; hlt; cli" ::: "memory");
+            /* "sti; hlt" is atomic: a kick sent after the queue check still wakes us */
+            if (!q_waiting() && !kwork_pending()) __asm__ volatile("sti; hlt; cli" ::: "memory");
             continue;
         }
         a->idle = 0;
@@ -1517,7 +1512,7 @@ void task_ap_loop(int cpu) {
  * gave the core away (it runs again later, maybe elsewhere) */
 int task_ap_yield(void) {
     int c = cpu_id();
-    if (c <= 0 || c >= SMP_MAX_CPUS || !g_ap[c].task || g_sleep_pause || !q_waiting_for(c)) return 0;
+    if (c <= 0 || c >= SMP_MAX_CPUS || !g_ap[c].task || g_sleep_pause || !q_waiting()) return 0;
     ap_switch_out(&g_ap[c], g_ap[c].task, AP_REQUEUE);
     return 1;
 }
@@ -1538,7 +1533,7 @@ void task_ipi(void) {
     uint32_t ran = timer_ms() - a->since;
     if (ap_due_home(t, ran)) { __sync_fetch_and_add(&g_ap_home_n, 1); ap_switch_out(a, t, AP_HOME); }
     else if (!aff_ok(t, c)) ap_switch_out(a, t, AP_REQUEUE);   /* (its affinity changed: q_push finds it a core) */
-    else if (q_waiting_for(c) && (ran >= ap_slice(t) || wake_preempt(a, t, ran))) ap_switch_out(a, t, AP_REQUEUE);
+    else if (q_waiting() && (ran >= ap_slice(t) || wake_preempt(a, t, ran))) ap_switch_out(a, t, AP_REQUEUE);
 }
 
 void task_tell(int pid) {
@@ -1556,16 +1551,17 @@ void task_smp_tick(void) {
     park_tick();
     if (++n % 5) return;
     uint32_t now = timer_ms();
-    if (q_waiting())                        /* (an idle core that may run one of them: woken again) */
-        for (int c = 1; c < cpu_count(); c++)
-            if (g_ap[c].idle && q_waiting_for(c)) { smp_send_ipi(c, SMP_VEC_KICK); break; }
+    if (q_waiting()) {
+        int c = pick_idle_core();
+        if (c > 0) smp_send_ipi(c, SMP_VEC_KICK);
+    }
     for (int c = 1; c < cpu_count(); c++) {
         ap_t* a = &g_ap[c];
         if (!a->task) continue;
         uint32_t ran = now - a->since;
         task_t* t = a->task;
         if (!t) continue;
-        if (ap_due_home(t, ran) || !aff_ok(t, c) || (q_waiting_for(c) && (ran >= ap_slice(t) || wake_preempt(a, t, ran)))) smp_send_ipi(c, SMP_VEC_KICK);
+        if (ap_due_home(t, ran) || !aff_ok(t, c) || (q_waiting() && (ran >= ap_slice(t) || wake_preempt(a, t, ran)))) smp_send_ipi(c, SMP_VEC_KICK);
     }
 }
 

@@ -63,8 +63,8 @@ int dp_scan(dp_disk_t* out, int max) {
         if (!strncmp(l, "disk ", 5) && n < max) {
             d = &out[n];
             memset(d, 0, sizeof(*d));
-            unsigned long long sec;
-            if (sscanf(l + 5, "%llu %d %d %d %d %d%n", &sec, &d->system, &d->cdrom, &d->removable, &d->writable, &d->scheme, &used) == 6) {
+            unsigned sec;
+            if (sscanf(l + 5, "%u %d %d %d %d %d%n", &sec, &d->system, &d->cdrom, &d->removable, &d->writable, &d->scheme, &used) == 6) {
                 d->sectors = sec;
                 char* s = l + 5 + used;
                 if (*s == '\t') s++;
@@ -74,13 +74,14 @@ int dp_scan(dp_disk_t* out, int max) {
                 n++;
             } else d = NULL;
         } else if (!strncmp(l, "gap ", 4) && d && d->ngaps < DP_MAX_GAPS) {
-            unsigned long long b, s;
-            if (sscanf(l + 4, "%llu %llu", &b, &s) == 2) { d->gap_base[d->ngaps] = b; d->gap_sectors[d->ngaps] = s; d->ngaps++; }
+            unsigned b, s;
+            if (sscanf(l + 4, "%u %u", &b, &s) == 2) { d->gap_base[d->ngaps] = b; d->gap_sectors[d->ngaps] = s; d->ngaps++; }
         } else if (!strncmp(l, "part ", 5) && d && d->nparts < DP_MAX_PARTS) {
             dp_part_t* p = &d->parts[d->nparts];
             memset(p, 0, sizeof(*p));
-            unsigned long long b, s, tot, fr;
-            if (sscanf(l + 5, "%d %llu %llu %d %d %llu %llu%n", &p->number, &b, &s, &p->mnt, &p->system, &tot, &fr, &used) == 7) {
+            unsigned b, s;
+            unsigned long long tot, fr;
+            if (sscanf(l + 5, "%d %u %u %d %d %llu %llu%n", &p->number, &b, &s, &p->mnt, &p->system, &tot, &fr, &used) == 7) {
                 p->base = b; p->sectors = s; p->total = tot; p->free_bytes = fr;
                 char* q = l + 5 + used;
                 if (*q == '\t') q++;
@@ -148,9 +149,9 @@ static const char* fs_word(int fs) { return fs == DP_EXFAT ? "exfat" : "fat32"; 
 
 int dp_init(dp_disk_t* d, int scheme, char* err, int ecap) { ORDER("init %s %s", d->name, scheme == DP_GPT ? "gpt" : "mbr"); }
 
-int dp_create(dp_disk_t* d, int gap, lba_t sectors, int fs, const char* label, int* number, char* err, int ecap) {
+int dp_create(dp_disk_t* d, int gap, uint32_t sectors, int fs, const char* label, int* number, char* err, int ecap) {
     char o[1024];
-    int r = dp_order(o, sizeof(o), "create %s %d %llu %s %s", d->name, gap, (unsigned long long)sectors, fs_word(fs), label ? label : "");
+    int r = dp_order(o, sizeof(o), "create %s %d %u %s %s", d->name, gap, (unsigned)sectors, fs_word(fs), label ? label : "");
     if (!r && number) {                              /* "created usb0p2" */
         const char* p = strrchr(o, 'p');
         *number = p ? atoi(p + 1) : 0;

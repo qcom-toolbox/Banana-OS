@@ -16,35 +16,97 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "volume_world.h"
+extern char* u32_to_str(uint32_t, char*, int);
+#include "../../kernel/smp.h"
+#define cpu_id() 0
+#include "../../fs/fs.c"
+#include "../../fs/volume.h"
+#include "../../kernel/iowait.h"
+#include "../../drivers/rtc.h"
+#include "rtc_time.inc"                         /* (drivers/rtc.c's dates) */
+
+/* ── the kernel's world, as much as these files need ── */
+static uint32_t now = 1000;
+static long live, used, fail_alloc = -1;
+typedef struct { size_t n, pad; } hdr_t;
+void* kmalloc(size_t n) {
+    if (fail_alloc >= 0 && fail_alloc-- == 0) return NULL;
+    if (n > 128u << 20 || (size_t)used + n > 512u << 20) return NULL;      /* (a small machine's) */
+    hdr_t* h = malloc(sizeof(hdr_t) + (n ? n : 1));
+    h->n = n; used += (long)n; live++;
+    memset(h + 1, 0xA5, n);
+    return h + 1;
+}
+void* kzalloc(size_t n) { void* p = kmalloc(n); if (p) memset(p, 0, n); return p; }
+void kfree(void* p) { if (!p) return; hdr_t* h = (hdr_t*)p - 1; used -= (long)h->n; live--; free(h); }
+void* krealloc(void* p, size_t n) {
+    if (!p) return kmalloc(n);
+    void* q = kmalloc(n);
+    if (!q) return NULL;
+    size_t o = ((hdr_t*)p - 1)->n;
+    memcpy(q, p, o < n ? o : n);
+    kfree(p);
+    return q;
+}
+uint32_t kheap_largest_free(void) { return 128u << 20; }
+uint32_t timer_ms(void) { return now; }
+uint32_t rtc_now(void) { return 1795000000; }
+uint64_t rtc_now_utc_ns(void) { return 1795000000ull * 1000000000u; }
+uint64_t rtc_now_utc_ns_near(void) { return rtc_now_utc_ns(); }
+int rtc_read_datetime(rtc_datetime_t* o) { rtc_split_time(rtc_now(), o); return 0; }
+uint32_t tz_to_local(uint32_t t) { return t; }
+uint32_t tz_to_utc(uint32_t t) { return t; }
+uint64_t* task_op_time(void) { static uint64_t t; return &t; }
+static int cwd_slot;
+int* task_cwd_slot(void) { return &cwd_slot; }
+int task_in_folder(int d) { return cwd_slot == d; }
+void task_folder_gone(int d, int up) { if (cwd_slot == d || cwd_slot == -2 - d) cwd_slot = up < 0 ? -1 : -2 - up; }
+static const void* cred_slot;
+const void** task_cred_slot(void) { return &cred_slot; }
+int task_current_pid(void) { return 3; }
+void task_sleep_ms(uint32_t n) { now += n; }
+void task_maybe_yield(void) { }
+void io_lock(iowait_t* l) { (void)l; }
+void io_unlock(iowait_t* l) { (void)l; }
+void klog(const char* fmt, ...) { (void)fmt; }
+void terminal_write(const char* s) { (void)s; }
+void terminal_writeln(const char* s) { (void)s; }
+void terminal_write_color(const char* s, uint8_t a, uint8_t b) { (void)s; (void)a; (void)b; }
+void terminal_putchar(char c) { (void)c; }
+int cfg_persist(void) { return 0; }
+int sysinfo_live_boot(void) { return 1; }
+int gui_is_enabled(void) { return 0; }
+void gui_request_redraw(void) { }
+int settings_get(const char* key, char* out, int cap) { (void)key; (void)out; (void)cap; return 0; }
+char* u32_to_str(uint32_t v, char* b, int n) { snprintf(b, (size_t)n, "%u", v); return b; }
 
 /* ── the stick ── */
 static uint8_t* img;
-static uint32_t secs, native = 512;                            /* (the drive's own sectors: 4096 when the file's name says 4k) */
+static uint32_t secs;
 static long fail_read = -1, fail_write = -1, pulled = -1;      /* after so many */
 static blockdev_t bd;
 static uint8_t* hot;                                           /* sectors the mount read: 1 + how often */
-static int dev_ok(lba_t lba, uint32_t n) {
+static int dev_ok(uint32_t lba, uint32_t n) {
     if (pulled >= 0 && pulled-- == 0) bd.present = 0;
     return bd.present && n && lba < secs && n <= secs - lba;
 }
-static int dread(blockdev_t* b, lba_t lba, uint32_t n, void* p) {
+static int dread(blockdev_t* b, uint32_t lba, uint32_t n, void* p) {
     (void)b;
     if (!dev_ok(lba, n) || (fail_read >= 0 && fail_read-- == 0)) return -1;
     memcpy(p, img + (size_t)lba * 512, (size_t)n * 512);
     if (hot) for (uint32_t i = 0; i < n; i++) hot[lba + i] = 1;
     return 0;
 }
-static int dwrite(blockdev_t* b, lba_t lba, uint32_t n, const void* p) {
+static int dwrite(blockdev_t* b, uint32_t lba, uint32_t n, const void* p) {
     (void)b;
     if (!dev_ok(lba, n) || (fail_write >= 0 && fail_write-- == 0)) return -1;
     memcpy(img + (size_t)lba * 512, p, (size_t)n * 512);
     return 0;
 }
-void blockdev_add_volume(blockdev_t* b, int mnt, lba_t base) {
+void blockdev_add_volume(blockdev_t* b, int mnt, uint32_t base) {
     if (b->nvol < BD_MAX_VOLS) { b->vol_mnt[b->nvol] = mnt; b->vol_base[b->nvol++] = base; }
 }
-blockdev_t* blockdev_of_mount(int mnt, lba_t* base) { (void)mnt; if (base) *base = 0; return &bd; }
+blockdev_t* blockdev_of_mount(int mnt, uint32_t* base) { (void)mnt; if (base) *base = 0; return &bd; }
 
 /* ── rounds ── */
 static uint64_t rs;
@@ -156,7 +218,7 @@ static int plug(void) {
     char err[120] = "";
     memset(&bd, 0, sizeof(bd));
     strcpy(bd.name, "usb0"); strcpy(bd.kind, "usb"); strcpy(bd.model, "FUZZ");
-    bd.used = bd.present = 1; bd.sectors = secs; bd.sector_size = 512; bd.native = native; bd.read = dread; bd.write = dwrite;
+    bd.used = bd.present = 1; bd.sectors = secs; bd.sector_size = 512; bd.read = dread; bd.write = dwrite;
     int n = volume_mount_all(&bd, err, sizeof(err));
     if (n < 1 && !quiet) printf("it does not mount: %s\n", err);
     return n;
@@ -183,7 +245,6 @@ static void gone(int s) { (void)s; static const char m[] = "it hangs\n"; if (wri
 
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
-    if (strstr(argv[1], "4k")) native = 4096;
     FILE* f = fopen(argv[1], "rb");
     fseek(f, 0, SEEK_END);
     secs = (uint32_t)(ftell(f) / 512);

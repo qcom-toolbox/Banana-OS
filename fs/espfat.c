@@ -47,8 +47,8 @@ static const ata_disk_t* g_d;
 static int               g_ro;
 static blockdev_t        g_bd;
 
-static int bd_read(blockdev_t* bd, lba_t lba, uint32_t n, void* buf) { (void)bd; return disk_read(g_d, lba, n, buf); }
-static int bd_write(blockdev_t* bd, lba_t lba, uint32_t n, const void* buf) {
+static int bd_read(blockdev_t* bd, uint32_t lba, uint32_t n, void* buf) { (void)bd; return disk_read(g_d, lba, n, buf); }
+static int bd_write(blockdev_t* bd, uint32_t lba, uint32_t n, const void* buf) {
     (void)bd;
     return g_ro ? -1 : disk_write(g_d, lba, n, buf);   /* (the image's ESP is never written) */
 }
@@ -229,7 +229,7 @@ int esp_build(const ata_disk_t* d, uint32_t src_lba, uint32_t dst_lba, uint32_t 
     kstrlcpy(g_bd.name, "esp", sizeof(g_bd.name));
     kstrlcpy(g_bd.kind, "esp", sizeof(g_bd.kind));
     g_bd.sectors = d->sectors;
-    g_bd.sector_size = g_bd.native = 512;
+    g_bd.sector_size = 512;
     g_bd.read = bd_read;
     g_bd.write = bd_write;
     err[0] = 0;

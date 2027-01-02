@@ -58,9 +58,4 @@ int idt_has_syscall(void);
  * With interrupts off and the tables loaded that have it. 1: refused */
 int user_probe(uintptr_t addr, int how);
 
-/* kernel/kpti.c, at boot: the gates and the syscall instruction lead through
- * the entry code of kernel/kpti64.asm, the TSSs to its stacks */
-void idt_kpti(void);
-uint16_t idt_data_selector(void);        /* a data segment of the kernel's (64-bit) */
-
 #endif

@@ -5,7 +5,6 @@ VERSION     = 1.0
 TYPE        = gui
 DESCRIPTION = Videos and music: MP4, MKV, WebM, AVI, MOV, MP3, FLAC, OGG... (FFmpeg)
 AUTHOR      = Banana OS
-ICON        = icon.png
 SRCS        = player.c
 
 # FFmpeg, built for both CPUs by ports/ffmpeg/build.sh

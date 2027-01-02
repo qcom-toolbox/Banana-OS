@@ -12,7 +12,7 @@ K           = ../../gui
 # window, and the desktop's drawing code compiled as it is (../kport)
 SRCS        = main.c page.c print.c picture.c doc.c layout.c docx.c files.c ../office/pack.c ../office/parts.c ../office/draw.c ../kport/toprinter.c ../office/pdf.c ../office/pdffont.c $(K)/ttf.c \
               ../repod/inflate.c ../../kernel/deflate.c ../kport/kport.c ../kport/kfs.c \
-              $(K)/filechooser.c $(K)/fileicons.c $(K)/vecicon.c $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c $(K)/font8x8.c $(K)/i18n.c \
+              $(K)/filechooser.c $(K)/fileicons.c $(K)/gfx.c $(K)/kbnav.c $(K)/ctxmenu.c $(K)/font8x8.c $(K)/i18n.c \
               $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c
 CFLAGS      = -DBANANA_USER_WORKER -I. -I../kport -I$(K) -I../../kernel -I../../drivers -I../../gpu -I../../fs -Wno-unused-function
 LDLIBS      = -lm

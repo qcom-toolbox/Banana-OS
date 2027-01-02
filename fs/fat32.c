@@ -56,16 +56,14 @@ typedef struct {
 typedef struct {
     blockdev_t* bd;
     int      bits;                 /* 12, 16 or 32 */
-    lba_t    root_lba;             /* FAT12/16: the fixed root folder */
-    uint32_t root_secs;
-    lba_t    base;                 /* first sector of the volume */
+    uint32_t root_lba, root_secs;  /* FAT12/16: the fixed root folder */
+    uint32_t base;                 /* first sector of the volume */
     uint32_t spc, clus_bytes;
-    lba_t    fat_lba;
-    uint32_t fat_sectors, nfats;
-    lba_t    data_lba;             /* cluster 2 */
+    uint32_t fat_lba, fat_sectors, nfats;
+    uint32_t data_lba;             /* cluster 2 */
     uint32_t nclusters;            /* data clusters: valid numbers are 2 .. nclusters+1 */
     uint32_t root;
-    lba_t    fsinfo;               /* absolute sector of FSInfo, 0 = none */
+    uint32_t fsinfo;               /* absolute sector of FSInfo, 0 = none */
     int      fsinfo_done;
     uint32_t hint;                 /* where the next free-cluster search starts */
     uint32_t nfree;                /* free clusters, once known (FSInfo, or counted for df) */
@@ -96,18 +94,18 @@ static void wr32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 
 /* ── sectors and clusters ──────────────────────────────────────────── */
 
-static int dev_read(fvol_t* v, lba_t lba, uint32_t n, void* buf) {
+static int dev_read(fvol_t* v, uint32_t lba, uint32_t n, void* buf) {
     if (!v->bd->present || v->bd->read(v->bd, lba, n, buf) != 0) { v->io_err = 1; return -1; }
     return 0;
 }
 
-static int dev_write(fvol_t* v, lba_t lba, uint32_t n, const void* buf) {
+static int dev_write(fvol_t* v, uint32_t lba, uint32_t n, const void* buf) {
     if (!v->bd->present || v->bd->write(v->bd, lba, n, buf) != 0) { v->io_err = 1; return -1; }
     return 0;
 }
 
-static lba_t clus_lba(fvol_t* v, uint32_t c) {
-    return v->data_lba + (lba_t)(c - 2) * v->spc;
+static uint32_t clus_lba(fvol_t* v, uint32_t c) {
+    return v->data_lba + (c - 2) * v->spc;
 }
 
 static int valid_clus(fvol_t* v, uint32_t c) {
@@ -119,7 +117,7 @@ static int valid_clus(fvol_t* v, uint32_t c) {
 static int cache_flush_slot(fvol_t* v, int s) {
     if (!v->cache_ok[s] || !v->cache_dirty[s]) return 0;
     for (uint32_t k = 0; k < v->nfats; k++)
-        if (dev_write(v, v->fat_lba + (lba_t)k * v->fat_sectors + v->cache_idx[s], 1, v->cache[s]) != 0) return -1;
+        if (dev_write(v, v->fat_lba + k * v->fat_sectors + v->cache_idx[s], 1, v->cache[s]) != 0) return -1;
     v->cache_dirty[s] = 0;
     return 0;
 }
@@ -362,7 +360,7 @@ static uint32_t node_first(fvol_t* v, uint32_t node) {
 static int dir_entry(fvol_t* v, uint32_t dirc, uint32_t pos, uint8_t* ent, int write) {
     if (dirc == ROOT_FIXED && v->bits != 32) {
         if (pos / SEC >= v->root_secs) return -1;
-        lba_t lba = v->root_lba + pos / SEC;
+        uint32_t lba = v->root_lba + pos / SEC;
         if (dev_read(v, lba, 1, v->sec) != 0) return -1;
         if (!write) { memcpy(ent, v->sec + pos % SEC, 32); return 0; }
         memcpy(v->sec + pos % SEC, ent, 32);
@@ -375,7 +373,7 @@ static int dir_entry(fvol_t* v, uint32_t dirc, uint32_t pos, uint8_t* ent, int w
     }
     if (!valid_clus(v, c)) return -1;
     uint32_t off = pos % v->clus_bytes;
-    lba_t lba = clus_lba(v, c) + off / SEC;
+    uint32_t lba = clus_lba(v, c) + off / SEC;
     if (dev_read(v, lba, 1, v->sec) != 0) return -1;
     if (!write) { memcpy(ent, v->sec + off % SEC, 32); return 0; }
     memcpy(v->sec + off % SEC, ent, 32);
@@ -958,14 +956,11 @@ static void scan_dir(fvol_t* v, uint32_t dnode, int fsdir, int depth) {
     kfree(dir);
 }
 
-/* the bytes in a sector a volume counts in: 512, or what its drive's own have */
-static int good_bps(uint32_t n) { return n >= SEC && n <= 4096 && !(n & (n - 1)); }
-
 /* a FAT32 boot sector? */
 static int is_fat32_vbr(const uint8_t* b) {
     if (rd16(b + 510) != 0xAA55) return 0;
     if (b[0] != 0xEB && b[0] != 0xE9) return 0;
-    if (!good_bps(rd16(b + 11))) return 0;
+    if (rd16(b + 11) != SEC) return 0;
     uint8_t spc = b[13];
     if (!spc || (spc & (spc - 1))) return 0;
     if (rd16(b + 14) == 0 || b[16] == 0) return 0;
@@ -973,11 +968,11 @@ static int is_fat32_vbr(const uint8_t* b) {
 }
 
 static int is_fat1x_vbr(const uint8_t* b) {
-    return rd16(b + 510) == 0xAA55 && good_bps(rd16(b + 11)) && rd16(b + 22) != 0;
+    return rd16(b + 510) == 0xAA55 && rd16(b + 11) == SEC && rd16(b + 22) != 0;
 }
 
 /* fs/volume.c: the volume starting at sector base, if it is FAT32 */
-static int mount_at(blockdev_t* bd, lba_t base, const char* where, char* err, int errcap) {
+static int mount_at(blockdev_t* bd, uint32_t base, const char* where, char* err, int errcap) {
     fvol_t* v = (fvol_t*)kzalloc(sizeof(fvol_t));
     if (v) v->ra_node = ~0u;                    /* (no read_at yet) */
     if (!v) { kstrlcpy(err, "out of memory", (size_t)errcap); return -1; }
@@ -987,36 +982,33 @@ static int mount_at(blockdev_t* bd, lba_t base, const char* where, char* err, in
     int fat32 = is_fat32_vbr(v->sec);
     if (!fat32 && !(is_fat1x_vbr(v->sec) && (v->sec[0] == 0xEB || v->sec[0] == 0xE9))) { kfree(v); return -2; }
     const uint8_t* b = v->sec;
-    /* it counts in sectors of bps bytes; v in those of 512, k in each */
-    uint32_t bps = rd16(b + 11), k = bps / SEC;
-    uint32_t reserved = rd16(b + 14), fatsz = fat32 ? rd32(b + 36) : rd16(b + 22);
+    uint32_t reserved = rd16(b + 14);
     uint32_t total = rd16(b + 19) ? rd16(b + 19) : rd32(b + 32);
-    uint32_t rootsz = fat32 ? 0 : (rd16(b + 17) * 32u + bps - 1) / bps;
     v->base = base;
-    v->spc = b[13] * k;
+    v->spc = b[13];
     v->clus_bytes = v->spc * SEC;
     v->nfats = b[16];
-    v->fat_sectors = fatsz <= 0xFFFFFFFFu / k ? fatsz * k : 0;      /* (0: no clusters, refused below) */
-    v->fat_lba = base + reserved * k;
-    v->root_secs = rootsz * k;
-    v->root_lba = v->fat_lba + (lba_t)v->nfats * v->fat_sectors;
+    v->fat_sectors = fat32 ? rd32(b + 36) : rd16(b + 22);
+    v->fat_lba = base + reserved;
+    v->root_secs = fat32 ? 0 : (rd16(b + 17) * 32u + SEC - 1) / SEC;
+    v->root_lba = v->fat_lba + v->nfats * v->fat_sectors;
     v->data_lba = v->root_lba + v->root_secs;
-    uint64_t meta = (uint64_t)v->nfats * fatsz + reserved + rootsz;
-    v->nclusters = total > meta && b[13] ? (total - (uint32_t)meta) / b[13] : 0;
+    uint32_t meta = reserved + v->nfats * v->fat_sectors + v->root_secs;
+    v->nclusters = total > meta && v->spc ? (total - meta) / v->spc : 0;
     /* the type comes from the cluster count (Microsoft's rule), not the label */
     v->bits = fat32 ? 32 : v->nclusters < 4085 ? 12 : 16;
     if (!fat32 && v->nclusters >= 65525) v->nclusters = 0;          /* (no sense: refused below) */
     uint32_t entries = (uint32_t)((uint64_t)v->fat_sectors * SEC * 8 / (uint32_t)v->bits);
-    if (entries < 2 || v->nclusters > entries - 2) v->nclusters = entries > 2 ? entries - 2 : 0;
+    if (v->nclusters > entries - 2) v->nclusters = entries > 2 ? entries - 2 : 0;
     v->root = fat32 ? rd32(b + 44) : ROOT_FIXED;
-    v->fsinfo = fat32 && rd16(b + 48) ? base + rd16(b + 48) * k : 0;
+    v->fsinfo = fat32 && rd16(b + 48) ? base + rd16(b + 48) : 0;
     v->hint = 2;
     memcpy(v->label, b + (fat32 ? 71 : 43), 11);
     v->label[11] = 0;
     for (int i = 10; i >= 0 && v->label[i] == ' '; i--) v->label[i] = 0;
     if (strcmp(v->label, "NO NAME") == 0) v->label[0] = 0;
     if (!v->nclusters || (fat32 && !valid_clus(v, v->root)) || (!fat32 && !v->root_secs) || v->clus_bytes > 65536 ||
-        !v->nfats || base + (lba_t)total * k > bd->sectors + k) {
+        !v->nfats || base + total > bd->sectors + 1) {
         ksnprintf(err, (size_t)errcap, "the FAT%d boot sector does not make sense", v->bits);
         kfree(v);
         return -1;

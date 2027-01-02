@@ -4,7 +4,6 @@ TITLE       = Install Banana OS
 VERSION     = 1.0
 TYPE        = gui
 CATEGORY    = System
-ICON        = icon.png
 DESCRIPTION = The live CD's installer: Banana OS onto this computer's hard disk
 AUTHOR      = Banana OS
 K           = ../../gui

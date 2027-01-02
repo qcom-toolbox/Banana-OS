@@ -12,7 +12,7 @@ K           = ../../gui
 # ../kport (drawing, fonts, the theme, files), ../files/fsx.c (moving files,
 # the Recycle Bin), ../nettray/netshim.c (the network)
 SRCS        = main.c shim.c $(K)/gui.c $(K)/appwin.c $(K)/toast.c $(K)/nettray.c $(K)/calpanel.c $(K)/emojipick.c \
-              $(K)/startmenu.c $(K)/popuphost.c $(K)/ctxmenu.c $(K)/fileicons.c $(K)/vecicon.c $(K)/kbnav.c $(K)/progicons.c \
+              $(K)/startmenu.c $(K)/popuphost.c $(K)/ctxmenu.c $(K)/fileicons.c $(K)/kbnav.c $(K)/progicons.c \
               $(K)/winframe.c $(K)/shortcut.c $(K)/screenshot.c $(K)/gfx.c $(K)/font8x8.c $(K)/i18n.c \
               $(K)/lang_fr.c $(K)/lang_de.c $(K)/lang_it.c $(K)/lang_rm.c ../../kernel/deflate.c \
               ../kport/kport.c ../kport/kfs.c ../files/fsx.c ../nettray/netshim.c

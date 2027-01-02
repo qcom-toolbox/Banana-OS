@@ -26,9 +26,7 @@
  * (kernel/task_switch64.asm): a copy may wait for a page from the disk.
  * What system calls do about it: kernel/app.c, "the pointers of a call".
  *
- * Opening it also waits for the checks before it: the processor does not run
- * ahead of them into memory they are about to refuse (kernel/spec.h). Without
- * SMAP that is all it does; on the 32-bit kernel, nothing.
+ * Without SMAP, and on the 32-bit kernel, both do nothing.
  */
 
 #if defined(__x86_64__) && !__STDC_HOSTED__    /* (the host tests compile it too) */
@@ -38,9 +36,9 @@ extern uint8_t g_smap;                  /* 1: on (kernel/paging.c) - the assembl
 #define EFLAGS_AC 0x40000ull
 
 static inline uintptr_t user_open(void) {
-    if (!g_smap) { __asm__ volatile("lfence" ::: "memory"); return 0; }
+    if (!g_smap) return 0;
     uintptr_t f;
-    __asm__ volatile("pushfq; pop %0; stac; lfence" : "=r"(f) :: "memory", "cc");
+    __asm__ volatile("pushfq; pop %0; stac" : "=r"(f) :: "memory", "cc");
     return f & EFLAGS_AC;
 }
 /* w: what user_open gave (one inside another leaves it open) */

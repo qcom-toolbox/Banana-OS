@@ -6,8 +6,9 @@
 
 /*
  * Icons of the kinds of things Files and the Start menu show - folders,
- * kinds of files, disks, the libraries: a manila folder, a page with a folded
- * corner and a picture of what is in it (gui/vecicon.c).
+ * kinds of files, disks, the libraries - drawn on a 16 x 16 grid at 16,
+ * 32 or 48 pixels (Windows 7 style: a manila folder, a page with a folded
+ * corner and a picture of what is in it).
  */
 typedef enum {
     FI_FOLDER = 0, FI_FOLDER_OPEN,

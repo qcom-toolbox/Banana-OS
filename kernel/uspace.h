@@ -32,16 +32,6 @@ uintptr_t uspace_cr3(uspace_t* us);
 struct tlb_tag* uspace_tag(uspace_t* us);
 /* opens [addr, addr + size) to the app: 2 MiB-aligned, whole 2 MiB blocks; 0 or -1 */
 int       uspace_map(uspace_t* us, uintptr_t addr, uint32_t size);
-#ifdef __x86_64__
-/* who its program is (kernel/spec.h): a user, or somebody nobody else is */
-void      uspace_owner(uspace_t* us, uint64_t who);
-void      uspace_owner_alone(uspace_t* us);
-/* selftest: what programs' own views have that is not theirs, in pages (with PTI) */
-int       uspace_view_leaks(int* spaces);
-#else
-static inline void uspace_owner(uspace_t* us, uint64_t who) { (void)us; (void)who; }
-static inline void uspace_owner_alone(uspace_t* us) { (void)us; }
-#endif
 /* makes 4 KiB pages of its memory fault (guard = 1) or usable again (0) */
 void      uspace_guard(uspace_t* us, uintptr_t addr, uint32_t size, int guard);
 /* no-execute (paging_nx()): the app's ordinary memory [addr, addr + size)

@@ -3,8 +3,6 @@
 #include "vmtools.h"
 #include "fpu.h"
 #include "tlb.h"
-#include "spec.h"
-#include "kpti.h"
 #include "paging.h"
 #include "task.h"
 #include "timer.h"
@@ -426,7 +424,6 @@ static void smp_ap_entry(uint32_t cpu) {
     fpu_cpu_init();                         /* x87 / SSE / AVX as the boot core has them (kernel/fpu.c) */
     tlb_cpu_init();                         /* global pages, PCIDs (kernel/tlb.c) */
     paging_user_core();                     /* SMEP, SMAP */
-    spec_core();                            /* speculative execution (kernel/spec.h) */
     uint32_t lo, hi;
     rdmsr(0x1B, &lo, &hi);
     if (!(lo & (1u << 11))) { lo |= 1u << 11; wrmsr(0x1B, lo, hi); }           /* off -> xAPIC */
@@ -912,7 +909,6 @@ void smp_tlb_service(void) {
         if (smp_cur_cr3[c] == gone) tlb_load(paging_kernel_cr3(), NULL);
     }
     __asm__ volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
-    kpti_user_stale();
 #endif
     __atomic_store_n(&g_tlb_done[c], want, __ATOMIC_RELEASE);
     if (f & 0x200) __asm__ volatile("sti" ::: "memory");
@@ -983,19 +979,6 @@ int smp_space_running(uintptr_t cr3) {
     return 0;
 }
 
-/* A core that does not answer: who asked asks again, for as long as it takes
- * (the pages must not be used again before), and the system seems to have
- * stopped. Which core, and what it was doing, is said after two seconds and
- * every ten from then on - by the boot core, whose log this is. */
-static uint32_t g_deaf_at[SMP_MAX_CPUS], g_deaf_said[SMP_MAX_CPUS];
-static void no_answer(int c, uint32_t waited) {
-    uint32_t now = timer_ms();
-    if (!g_deaf_at[c]) { g_deaf_at[c] = now - waited ? now - waited : 1; g_deaf_said[c] = now - 8000u; }
-    if (cpu_id() != 0 || now - g_deaf_at[c] < 2000u || now - g_deaf_said[c] < 10000u) return;
-    g_deaf_said[c] = now;
-    klog("smp: core %d has not answered for %u ms (%s), task %d waits for it\n", c, now - g_deaf_at[c], task_core_name(c), task_current_pid());
-}
-
 int smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms) {
     int self = cpu_id(), n = cpu_count(), rc = 0;
     uint32_t want[SMP_MAX_CPUS];
@@ -1012,11 +995,10 @@ int smp_tlb_shootdown(uintptr_t cr3, uint32_t timeout_ms) {
     for (int c = 0; c < n && c < SMP_MAX_CPUS; c++) {
         if (!asked[c]) continue;
         while ((int32_t)(__atomic_load_n(&g_tlb_done[c], __ATOMIC_ACQUIRE) - want[c]) < 0) {
-            if (timer_ms() - t0 > timeout_ms) { rc = -1; asked[c] = 0; no_answer(c, timeout_ms); break; }
+            if (timer_ms() - t0 > timeout_ms) { rc = -1; break; }
             smp_tlb_service();                    /* (two cores asking each other: both go on) */
             __asm__ volatile("pause");
         }
-        if (asked[c]) g_deaf_at[c] = 0;
     }
     if (wait_left(cr3, timeout_ms) != 0) rc = -1;
     return rc;

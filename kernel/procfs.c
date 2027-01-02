@@ -10,7 +10,6 @@
  * the disk. /sys/devices/system/cpu is real files, written at the start
  * (what it says does not change while the system runs). */
 #include "procfs.h"
-#include "spec.h"
 #include "random.h"
 #include "app.h"
 #include "fs.h"
@@ -1482,13 +1481,6 @@ void procfs_boot(void) {
     put("/sys/devices/system/cpu/online", line);
     put("/sys/devices/system/cpu/possible", line);
     put("/sys/devices/system/cpu/present", line);
-    const char *vn, *vt;
-    if (spec_report(0, &vn, &vt)) fs_mkdir_p_sys("/sys/devices/system/cpu/vulnerabilities");
-    for (int i = 0; spec_report(i, &vn, &vt); i++) {
-        ksnprintf(path, sizeof(path), "/sys/devices/system/cpu/vulnerabilities/%s", vn);
-        ksnprintf(line, sizeof(line), "%s\n", vt);
-        put(path, line);
-    }
     for (int i = 0; i < n; i++) {
         const cpu_topo_t* t = cpu_topo(i);
         ksnprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology", i);

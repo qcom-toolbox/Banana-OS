@@ -89,7 +89,7 @@ static void show(const dp_disk_t* d) {
     }
     for (int g = 0; g < d->ngaps; g++) {
         dp_size_text((uint64_t)d->gap_sectors[g] * 512u, sz, sizeof(sz));
-        printf("  free%-5d %8s  unallocated (sectors %llu-%llu)\n", g + 1, sz, (unsigned long long)d->gap_base[g], (unsigned long long)(d->gap_base[g] + d->gap_sectors[g] - 1));
+        printf("  free%-5d %8s  unallocated (sectors %u-%u)\n", g + 1, sz, d->gap_base[g], d->gap_base[g] + d->gap_sectors[g] - 1);
     }
     if (!d->nparts && !d->ngaps) puts(d->scheme == DP_NONE ? "  (no partition table: diskmgr init)" : "  (empty)");
 }
@@ -134,11 +134,11 @@ static long long parse_size(const char* s) {
     unsigned long long mb = strtoull(s, &e, 10);
     int u = *e;
     if (u && e[1] && strcasecmp(e + 1, "B") && strcasecmp(e + 1, "iB")) return -1;
-    if (mb > 1u << 30) return -1;
+    if (mb > 1u << 22) return -1;
     if (u == 'G' || u == 'g') mb <<= 10;
     else if (u == 'T' || u == 't') mb <<= 20;
     else if (u && u != 'M' && u != 'm') return -1;
-    return mb && mb <= 1ull << 34 ? (long long)(mb * 2048) : -1;
+    return mb && mb * 2048 <= 0xFFFFFFFFull ? (long long)(mb * 2048) : -1;
 }
 
 static int mkfs(int argc, char** argv, int fs) {
@@ -198,7 +198,7 @@ static int diskmgr(int argc, char** argv) {
     }
     if (create) {
         long long size = 0;
-        int fs = 0, gap = -1, pn = 0, sized = 0;
+        int fs = DP_FAT32, gap = -1, pn = 0, sized = 0;
         const char* label = "";
         for (int i = 3; i < argc; i++) {
             if (!strcmp(argv[i], "-y") || !strcmp(argv[i], "--yes")) continue;
@@ -208,14 +208,12 @@ static int diskmgr(int argc, char** argv) {
             else label = argv[i];
         }
         if (gap < 0) {                                   /* the biggest free space */
-            lba_t best = 0;
+            uint32_t best = 0;
             for (int g = 0; g < d->ngaps; g++) if (d->gap_sectors[g] > best) { best = d->gap_sectors[g]; gap = g; }
             if (gap < 0) gap = 0;
         }
-        /* (who does not say gets FAT32, which every system knows; where it does not go, exFAT) */
-        if (!fs) fs = gap < d->ngaps && (!size || (lba_t)size > d->gap_sectors[gap]) ? dp_default_fs(d->gap_sectors[gap]) : size ? dp_default_fs((lba_t)size) : DP_FAT32;
         if (as_root()) return 1;
-        r = dp_create(d, gap, (lba_t)size, fs, label, &pn, err, sizeof(err));
+        r = dp_create(d, gap, (uint32_t)size, fs, label, &pn, err, sizeof(err));
         char ok[64];
         snprintf(ok, sizeof(ok), "created %sp%d", d->name, pn);
         return report(r, err, ok, d);

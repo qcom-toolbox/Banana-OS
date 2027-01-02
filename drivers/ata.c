@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ata.h"
-#include "serial.h"
 #include "iowait.h"
 #include "timer.h"
 
@@ -150,21 +149,17 @@ static int identify_one(int bus, int is_slave, ata_disk_t* out) {
 
     out->present  = 1;
     out->is_atapi = 0;
-    disk_set_size(out, ((uint32_t)ident[61] << 16) | ident[60], 512); /* LBA28 total sectors */
-    /* 48-bit addressing (word 83 bit 10): disks past 128 GB */
+    out->sectors  = ((uint32_t)ident[61] << 16) | ident[60]; /* LBA28 total sectors */
+    /* 48-bit addressing (word 83 bit 10): disks past 128 GB, whole (up to 2 TB here) */
     g_lba48[bus & 1][is_slave & 1] = 0;
     g_has48[bus & 1][is_slave & 1] = 0;
     if ((ident[83] & (1u << 10)) && (ident[83] & 0xC000) == 0x4000) {
         g_has48[bus & 1][is_slave & 1] = 1;
         uint64_t s48 = (uint64_t)ident[100] | (uint64_t)ident[101] << 16 | (uint64_t)ident[102] << 32 | (uint64_t)ident[103] << 48;
-        if (s48 > out->size) {
-            disk_set_size(out, s48, 512);
+        if (s48 > out->sectors) {
+            out->sectors = s48 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)s48;
             g_lba48[bus & 1][is_slave & 1] = 1;
         }
-    }
-    if ((ident[106] & 0xD000) == 0x5000) {          /* (sectors longer than 512 bytes: a SATA disk's, which AHCI reads) */
-        klog("ide: a disk with sectors of %u bytes: only in AHCI mode\n", (ident[117] | (uint32_t)ident[118] << 16) * 2);
-        disk_set_size(out, 0, 512);
     }
 
     for (int i = 0; i < 20; i++) {
@@ -195,7 +190,7 @@ int ata_probe_disks(ata_disk_t* out) {
     return found;
 }
 
-static void setup_lba28(int bus, int is_slave, lba_t lba, uint8_t count) {
+static void setup_lba28(int bus, int is_slave, uint32_t lba, uint8_t count) {
     uint16_t io = bus_io(bus);
     select_drive(bus, is_slave);
     outb(io + ATA_REG_HDDEVSEL, (uint8_t)(0xE0 | (is_slave ? 0x10 : 0x00) | ((lba >> 24) & 0x0F)));
@@ -207,14 +202,14 @@ static void setup_lba28(int bus, int is_slave, lba_t lba, uint8_t count) {
 }
 
 /* LBA48: the high bytes go first into the same registers (they are FIFOs) */
-static void setup_lba48(int bus, int is_slave, lba_t lba, uint8_t count) {
+static void setup_lba48(int bus, int is_slave, uint32_t lba, uint8_t count) {
     uint16_t io = bus_io(bus);
     select_drive(bus, is_slave);
     outb(io + ATA_REG_HDDEVSEL, (uint8_t)(0x40 | (is_slave ? 0x10 : 0x00)));
     outb(io + ATA_REG_SECCOUNT0, 0);                         /* count bits 8-15 */
     outb(io + ATA_REG_LBA0, (uint8_t)(lba >> 24));
-    outb(io + ATA_REG_LBA1, (uint8_t)(lba >> 32));             /* LBA bits 32-47 */
-    outb(io + ATA_REG_LBA2, (uint8_t)(lba >> 40));
+    outb(io + ATA_REG_LBA1, 0);                              /* LBA bits 32-47 */
+    outb(io + ATA_REG_LBA2, 0);
     outb(io + ATA_REG_SECCOUNT0, count);
     outb(io + ATA_REG_LBA0, (uint8_t)(lba & 0xFF));
     outb(io + ATA_REG_LBA1, (uint8_t)((lba >> 8) & 0xFF));
@@ -222,11 +217,11 @@ static void setup_lba48(int bus, int is_slave, lba_t lba, uint8_t count) {
 }
 
 /* past the 28-bit range (128 GB) with a drive that has 48-bit commands */
-static int use48(int bus, int is_slave, lba_t lba, uint8_t count) {
-    return g_lba48[bus & 1][is_slave & 1] && lba + count > 0x0FFFFFFFu;
+static int use48(int bus, int is_slave, uint32_t lba, uint8_t count) {
+    return g_lba48[bus & 1][is_slave & 1] && (uint64_t)lba + count > 0x0FFFFFFFu;
 }
 
-int ata_read_sectors(int bus, int is_slave, lba_t lba, uint8_t count, void* buf) {
+int ata_read_sectors(int bus, int is_slave, uint32_t lba, uint8_t count, void* buf) {
     if (count == 0 || !buf) return -1;
     uint16_t io = bus_io(bus);
     if (use48(bus, is_slave, lba, count)) {
@@ -245,7 +240,7 @@ int ata_read_sectors(int bus, int is_slave, lba_t lba, uint8_t count, void* buf)
     return 0;
 }
 
-int ata_write_sectors(int bus, int is_slave, lba_t lba, uint8_t count, const void* buf) {
+int ata_write_sectors(int bus, int is_slave, uint32_t lba, uint8_t count, const void* buf) {
     if (count == 0 || !buf) return -1;
     uint16_t io = bus_io(bus);
     int ext = use48(bus, is_slave, lba, count);
@@ -417,7 +412,7 @@ int ata_bm_run(int bus, int write, uint32_t ms) {
 
 /* count sectors at lba by DMA: 0, -1 (the drive failed), -2 (no DMA: the
  * caller uses PIO). buf: below 4 GiB, an even address, identity-mapped */
-int ata_dma_rw(int bus, int is_slave, lba_t lba, uint32_t count, void* buf, int write) {
+int ata_dma_rw(int bus, int is_slave, uint32_t lba, uint32_t count, void* buf, int write) {
     if (!ata_dma_available() || !count || ((uintptr_t)buf & 1)) return -2;
     int ext = g_has48[bus & 1][is_slave & 1];
     if (count > (ext ? 65535u : 256u)) return -2;
@@ -430,8 +425,8 @@ int ata_dma_rw(int bus, int is_slave, lba_t lba, uint32_t count, void* buf, int 
             setup_lba48(bus, is_slave, lba, 0);
             outb(io + ATA_REG_SECCOUNT0, (uint8_t)(count >> 8)); /* (the count's high byte first) */
             outb(io + ATA_REG_LBA0, (uint8_t)(lba >> 24));
-            outb(io + ATA_REG_LBA1, (uint8_t)(lba >> 32));
-            outb(io + ATA_REG_LBA2, (uint8_t)(lba >> 40));
+            outb(io + ATA_REG_LBA1, 0);
+            outb(io + ATA_REG_LBA2, 0);
             outb(io + ATA_REG_SECCOUNT0, cnt);
             outb(io + ATA_REG_LBA0, (uint8_t)lba);
             outb(io + ATA_REG_LBA1, (uint8_t)(lba >> 8));

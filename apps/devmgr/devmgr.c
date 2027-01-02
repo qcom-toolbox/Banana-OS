@@ -4,7 +4,6 @@
 #include "i18n.h"
 #include "theme.h"
 #include "gfx.h"
-#include "vecicon.h"
 #include "kstring.h"
 #include "kheap.h"
 #include "timer.h"
@@ -41,6 +40,7 @@
 #define C_SEL_B  TCL(0x99D1FF)
 #define C_HEAD   TCL(0x1E395B)
 #define C_ACCENT TCL(0x0067C0)
+#define C_WARN   0x00F2C230u
 
 /* the app's window (apps/devmgr): its client area is the window below the
  * title bar the kernel's copy drew itself */
@@ -201,30 +201,66 @@ static void keep_visible(void) {
     if (g_scroll < 0) g_scroll = 0;
 }
 
-/* a picture for each kind of device */
+/* small pictures, 16 x 16, one per kind of device */
 static void icon(int cat, int x, int y) {
-    vecicon_t k = VI_DV_OTHER;
+    uint32_t dk = TCL(0x3B4A5E), md = TCL(0x8FA3BC), lt = TCL(0xDCE6F2), ac = TCL(0x2F7FD0);
     switch (cat) {
-    case DC_COMPUTER: case DC_MONITOR: k = VI_COMPUTER; break;
-    case DC_DISK:      k = VI_DISK; break;
-    case DC_DISPLAY:   k = VI_DV_DISPLAY; break;
-    case DC_CDROM:     k = VI_DV_CDROM; break;
-    case DC_KEYBOARD:  k = VI_DV_KEYBOARD; break;
-    case DC_MICE:      k = VI_DV_MOUSE; break;
-    case DC_NETWORK:   k = VI_DV_NETWORK; break;
-    case DC_PROCESSOR: k = VI_DV_PROCESSOR; break;
-    case DC_SOUND:     k = VI_DV_SOUND; break;
-    case DC_USB: case DC_USBDEV: k = VI_DV_USB; break;
-    case DC_IDE: case DC_STORAGE: k = VI_DV_CONTROLLER; break;
-    case DC_PORTS:     k = VI_DV_PORTS; break;
-    case DC_HID:       k = VI_DV_INPUT; break;
-    case DC_SYSTEM:    k = VI_DV_SYSTEM; break;
+    case DC_COMPUTER:
+        frame(x + 1, y + 1, 14, 10, lt, dk); gfx_fill_rect(x + 3, y + 3, 10, 6, ac);
+        gfx_fill_rect(x + 6, y + 11, 4, 2, dk); gfx_fill_rect(x + 3, y + 13, 10, 2, dk); break;
+    case DC_MONITOR:
+        frame(x + 1, y + 2, 14, 10, lt, dk); gfx_fill_rect(x + 3, y + 4, 10, 6, TCL(0x7FB5E8));
+        gfx_fill_rect(x + 7, y + 12, 2, 2, dk); gfx_fill_rect(x + 4, y + 14, 8, 1, dk); break;
+    case DC_DISPLAY:
+        frame(x, y + 4, 16, 8, TCL(0x3E8E4E), dk); gfx_fill_rect(x + 3, y + 6, 6, 4, dk);
+        gfx_fill_rect(x + 11, y + 6, 3, 4, md); gfx_fill_rect(x + 2, y + 12, 10, 2, TCL(0xD4A72C)); break;
+    case DC_DISK:
+        frame(x + 1, y + 3, 14, 10, md, dk); gfx_fill_rect(x + 3, y + 10, 3, 1, TCL(0x3CC35A));
+        gfx_fill_rect(x + 3, y + 5, 10, 3, lt); break;
+    case DC_CDROM:
+        frame(x + 1, y + 4, 14, 8, md, dk); gfx_fill_rect(x + 3, y + 6, 10, 1, dk); gfx_fill_rect(x + 11, y + 9, 2, 1, TCL(0x3CC35A)); break;
+    case DC_KEYBOARD:
+        frame(x, y + 4, 16, 9, lt, dk);
+        for (int i = 0; i < 6; i++) { gfx_fill_rect(x + 2 + i * 2, y + 6, 1, 1, dk); gfx_fill_rect(x + 2 + i * 2, y + 8, 1, 1, dk); }
+        gfx_fill_rect(x + 4, y + 10, 8, 1, dk); break;
+    case DC_MICE:
+        frame(x + 4, y + 2, 8, 12, lt, dk); gfx_fill_rect(x + 8, y + 2, 1, 5, dk); gfx_fill_rect(x + 4, y + 7, 8, 1, dk); break;
+    case DC_NETWORK:
+        frame(x + 1, y + 1, 9, 7, TCL(0x7FB5E8), dk); frame(x + 6, y + 7, 9, 7, TCL(0x7FB5E8), dk);
+        gfx_fill_rect(x + 4, y + 8, 1, 4, dk); gfx_fill_rect(x + 4, y + 11, 3, 1, dk); break;
+    case DC_PROCESSOR:
+        frame(x + 3, y + 3, 10, 10, md, dk); gfx_fill_rect(x + 5, y + 5, 6, 6, dk);
+        for (int i = 0; i < 4; i++) { gfx_fill_rect(x + 4 + i * 2 + 1, y + 1, 1, 2, dk); gfx_fill_rect(x + 4 + i * 2 + 1, y + 13, 1, 2, dk);
+                                      gfx_fill_rect(x + 1, y + 4 + i * 2 + 1, 2, 1, dk); gfx_fill_rect(x + 13, y + 4 + i * 2 + 1, 2, 1, dk); } break;
+    case DC_SOUND:
+        gfx_fill_rect(x + 2, y + 6, 4, 4, dk); for (int i = 0; i < 5; i++) gfx_fill_rect(x + 6 + i, y + 6 - i, 1, 4 + i * 2, dk);
+        gfx_fill_rect(x + 13, y + 4, 1, 8, md); break;
+    case DC_USB: case DC_USBDEV:
+        gfx_fill_rect(x + 7, y + 1, 2, 13, dk); gfx_fill_rect(x + 3, y + 5, 2, 4, dk); gfx_fill_rect(x + 3, y + 8, 5, 1, dk);
+        gfx_fill_rect(x + 11, y + 4, 2, 3, dk); gfx_fill_rect(x + 9, y + 6, 4, 1, dk); frame(x + 6, y + 13, 4, 3, dk, dk); break;
+    case DC_IDE: case DC_STORAGE:
+        frame(x + 1, y + 2, 14, 12, TCL(0x3E8E4E), dk);
+        for (int i = 0; i < 5; i++) gfx_fill_rect(x + 3 + i * 2, y + 12, 1, 2, TCL(0xD4A72C));
+        gfx_fill_rect(x + 4, y + 4, 8, 5, dk); break;
+    case DC_PORTS:
+        frame(x + 1, y + 4, 14, 8, md, dk); for (int i = 0; i < 5; i++) gfx_fill_rect(x + 3 + i * 2, y + 7, 1, 2, dk); break;
+    case DC_HID:
+        frame(x + 1, y + 4, 14, 8, lt, dk); gfx_fill_rect(x + 3, y + 7, 4, 1, dk); gfx_fill_rect(x + 4, y + 6, 1, 3, dk);
+        gfx_fill_rect(x + 10, y + 6, 2, 2, ac); gfx_fill_rect(x + 12, y + 8, 2, 2, TCL(0xD04040)); break;
+    case DC_SYSTEM:
+        frame(x + 1, y + 1, 14, 14, lt, dk); gfx_fill_rect(x + 4, y + 4, 8, 8, md); gfx_fill_rect(x + 6, y + 6, 4, 4, dk); break;
+    default:                                                     /* other devices: a question */
+        frame(x + 1, y + 1, 14, 14, lt, dk);
+        gfx_draw_char(x + 4, y + 4, '?', dk, lt); break;
     }
-    vecicon_draw(k, x, y, 16);
 }
 
 /* the yellow triangle of a device without a driver */
-static void warn_mark(int x, int y) { vecicon_draw(VI_WARNING, x - 1, y - 2, 10); }
+static void warn_mark(int x, int y) {
+    for (int i = 0; i < 7; i++) gfx_fill_rect(x + 4 - i / 2 - (i & 1), y + i, (i / 2) * 2 + 1 + (i & 1) * 2, 1, C_WARN);
+    gfx_fill_rect(x + 4, y + 2, 1, 3, 0x00202020u);
+    gfx_fill_rect(x + 4, y + 6, 1, 1, 0x00202020u);
+}
 
 static void arrow(int x, int y, int open) {
     uint32_t c = TCL(0x5A5A5A);

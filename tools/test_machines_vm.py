@@ -33,12 +33,11 @@ M = {
                      '-drive file={d}/ide.img,format=raw,if=ide -cdrom {iso} '
                      '-device pvscsi,id=h -drive file={d}/pv.img,format=raw,if=none,id=l -device scsi-hd,bus=h.0,scsi-id=5,drive=l',
                      {'ide': 300, 'pv': 200}, [r'ok +sound', r'ok +eth0 +.*(PCnet|79C97)']),
-    'uefi-nvme': ('a computer of today: UEFI, a DVD drive and a card reader with two slots on USB, NVMe, HD Audio, xHCI with everything on it',
+    'uefi-nvme': ('a computer of today: UEFI, a DVD drive on USB, NVMe, HD Audio, xHCI with everything on it',
                   '-M q35 {uefi} -cpu {max} -smp 4 -m 1G -vga std ' + AUDIO + '-device ich9-intel-hda -device hda-duplex,audiodev=a ' + NET + 'e1000e,netdev=n -device qemu-xhci,id=x,p2=8,p3=8 -device usb-kbd,bus=x.0 '
-                  '-device usb-tablet,bus=x.0 -drive file={d}/stick.img,format=raw,if=none,id=s -drive file={d}/slot.img,format=raw,if=none,id=t -device usb-bot,bus=x.0,id=r '
-                  '-device scsi-hd,bus=r.0,lun=0,drive=s,removable=on -device scsi-hd,bus=r.0,lun=1,drive=t,removable=on -drive file={d}/nvme.img,format=raw,if=none,id=d '
+                  '-device usb-tablet,bus=x.0 -drive file={d}/stick.img,format=raw,if=none,id=s -device usb-storage,bus=x.0,drive=s -drive file={d}/nvme.img,format=raw,if=none,id=d '
                   '-device nvme,drive=d,serial=1 -drive file={iso},format=raw,if=none,id=b,media=cdrom,readonly=on -device usb-storage,bus=x.0,drive=b,bootindex=0',
-                  {'nvme': 300, 'stick': 200, 'slot': 150}, [r'ok +sound', r'ok +eth0 +.*8257']),
+                  {'nvme': 300, 'stick': 200}, [r'ok +sound', r'ok +eth0 +.*8257']),
     'sata': ('from a USB stick on EHCI (BIOS); SATA, eight processors in two sockets, memory above 4 GB',
              '-M q35,max-ram-below-4g=512M -cpu Nehalem -smp 8,sockets=2,cores=2,threads=2 -m 1280M -vga vmware ' + AUDIO + '-device intel-hda -device hda-output,audiodev=a ' + NET + 'e1000,netdev=n '
              '-device usb-ehci,id=e -device usb-tablet,bus=e.0 -drive file={d}/stick.img,format=raw,if=none,id=s -device usb-storage,bus=e.0,drive=s '
@@ -188,26 +187,9 @@ class Machine:
                         f'doas umount /mnt/try && doas mount {m[1]} /mnt/try && md5sum < /mnt/try/p; md5sum < /tmp/p; head -c 512 /tmp/p | md5sum; doas umount /mnt/try', 200)
             sums = re.findall(r'^([0-9a-f]{32})', r, re.M)
             b = (self.d / f'{k}.img').read_bytes()[:60 << 20]
-            at = next((o for o in range(0, len(b), 512) if any(b[o:o + 16]) and hashlib.md5(b[o:o + 512]).hexdigest() == sums[-1]), None) if sums else None
+            at = next((o for o in range(0, len(b), 512) if b[o] and hashlib.md5(b[o:o + 512]).hexdigest() == sums[-1]), None) if sums else None
             there = at is not None and hashlib.md5(b[at:at + 5000000]).hexdigest() == sums[0]
-            self.check(f'drive {k} ({m[1]}): 5 MB written and read', len(sums) == 3 and sums[0] == sums[1] and there, f'{r}\nin the file: {there}, from {at}')
-
-        if 'slot' in self.disks:                                      # (a card reader: its card out, and in again)
-            self.qmp('eject', device='t', force=True)
-            for _ in range(40):
-                t = self.sh('cat /proc/block')
-                if not drive(self.disks['slot']): break
-                time.sleep(0.5)
-            self.check('the card taken out is gone, the other slot stays', not drive(self.disks['slot']) and drive(self.disks['stick']), t)
-            self.qmp('blockdev-change-medium', device='t', filename=f'{self.d}/slot.img', format='raw')
-            for _ in range(40):
-                t = self.sh('cat /proc/block')
-                if drive(self.disks['slot']): break
-                time.sleep(0.5)
-            m = drive(self.disks['slot'])
-            r = self.sh(f'doas umount {m[1]} 2>/dev/null; doas mount {m[1]} /mnt/try && md5sum < /mnt/try/p; md5sum < /tmp/p; doas umount /mnt/try', 100) if m else t
-            sums = re.findall(r'^([0-9a-f]{32})', r, re.M)
-            self.check('put in again, it is there with its file', len(sums) == 2 and sums[0] == sums[1], r)
+            self.check(f'drive {k} ({m[1]}): 5 MB written and read', len(sums) == 3 and sums[0] == sums[1] and there, f'{r}\nin the file: {there}')
 
         if 'netdev' in M[self.name][1]:
             self.sh('for i in $(seq 200); do ifconfig | grep -q "inet 10.0.2.15" && break; sleep 0.1; done', 90)

@@ -54,7 +54,7 @@ typedef struct {
 
 typedef struct {
     blockdev_t* bd;
-    lba_t    base;                      /* first device sector of the volume */
+    uint32_t base;                      /* first device sector of the volume */
     uint32_t bps, ratio;                /* bytes per (exFAT) sector, device sectors in one */
     uint32_t spc, clus_bytes;
     uint32_t fat_lba, fat_len;          /* in exFAT sectors, from base */
@@ -96,10 +96,9 @@ static void wr64(uint8_t* p, uint64_t v) { wr32(p, (uint32_t)v); wr32(p + 4, (ui
 /* ── sectors ───────────────────────────────────────────────────────── */
 
 /* n exFAT sectors at volume sector s (in pieces the device takes) */
-static int vread(xvol_t* v, lba_t s, uint32_t n, void* buf) {
+static int vread(xvol_t* v, uint32_t s, uint32_t n, void* buf) {
     uint8_t* b = (uint8_t*)buf;
-    lba_t lba = v->base + s * v->ratio;
-    uint32_t cnt = n * v->ratio;
+    uint32_t lba = v->base + s * v->ratio, cnt = n * v->ratio;
     while (cnt) {
         uint32_t k = cnt < IO_MAX ? cnt : IO_MAX;
         if (!v->bd->present || v->bd->read(v->bd, lba, k, b) != 0) { v->io_err = 1; return -1; }
@@ -108,11 +107,10 @@ static int vread(xvol_t* v, lba_t s, uint32_t n, void* buf) {
     return 0;
 }
 
-static int vwrite(xvol_t* v, lba_t s, uint32_t n, const void* buf) {
+static int vwrite(xvol_t* v, uint32_t s, uint32_t n, const void* buf) {
     if (v->readonly) { v->io_err = 1; return -1; }
     const uint8_t* b = (const uint8_t*)buf;
-    lba_t lba = v->base + s * v->ratio;
-    uint32_t cnt = n * v->ratio;
+    uint32_t lba = v->base + s * v->ratio, cnt = n * v->ratio;
     while (cnt) {
         uint32_t k = cnt < IO_MAX ? cnt : IO_MAX;
         if (!v->bd->present || v->bd->write(v->bd, lba, k, b) != 0) { v->io_err = 1; return -1; }
@@ -122,13 +120,13 @@ static int vwrite(xvol_t* v, lba_t s, uint32_t n, const void* buf) {
 }
 
 static int valid_clus(const xvol_t* v, uint32_t c) { return c >= 2 && c <= v->nclusters + 1; }
-static lba_t clus_sec(const xvol_t* v, uint32_t c) { return v->heap_lba + (lba_t)(c - 2) * v->spc; }
+static uint32_t clus_sec(const xvol_t* v, uint32_t c) { return v->heap_lba + (c - 2) * v->spc; }
 
 /* ── the FAT ───────────────────────────────────────────────────────── */
 
 static int fc_flush_slot(xvol_t* v, int s) {
     if (!v->fc_ok[s] || !v->fc_dirty[s]) return 0;
-    if (vwrite(v, (lba_t)v->fat_lba + v->fc_idx[s], 1, v->fc + (size_t)s * v->bps) != 0) return -1;
+    if (vwrite(v, v->fat_lba + v->fc_idx[s], 1, v->fc + (size_t)s * v->bps) != 0) return -1;
     v->fc_dirty[s] = 0;
     return 0;
 }
@@ -139,7 +137,7 @@ static uint8_t* fat_sector(xvol_t* v, uint32_t idx, int* slot) {
     int s = (int)(idx % FATC);
     if (fc_flush_slot(v, s) != 0) return NULL;
     v->fc_ok[s] = 0;
-    if (vread(v, (lba_t)v->fat_lba + idx, 1, v->fc + (size_t)s * v->bps) != 0) return NULL;
+    if (vread(v, v->fat_lba + idx, 1, v->fc + (size_t)s * v->bps) != 0) return NULL;
     v->fc_ok[s] = 1;
     v->fc_idx[s] = idx;
     *slot = s;
@@ -309,7 +307,7 @@ static int write_data(xvol_t* v, uint32_t c, int nofat, uint64_t off, const uint
     }
     while (len) {
         if (!valid_clus(v, c)) return -1;
-        lba_t s = clus_sec(v, c) + (uint32_t)(off / v->bps);
+        uint32_t s = clus_sec(v, c) + (uint32_t)(off / v->bps);
         uint32_t in = (uint32_t)(off % v->bps);
         uint64_t room = v->clus_bytes - off;
         uint64_t take = len < room ? len : room;
@@ -454,16 +452,16 @@ static int64_t dir_sector(xvol_t* v, uint32_t dnode, uint32_t pos) {
         if (!valid_clus(v, c)) return -1;
     }
     if (!valid_clus(v, c)) return -1;
-    return (int64_t)(clus_sec(v, c) + (pos % v->clus_bytes) / v->bps);
+    return clus_sec(v, c) + (pos % v->clus_bytes) / v->bps;
 }
 
 static int dir_rw(xvol_t* v, uint32_t dnode, uint32_t pos, uint8_t* ent, int write) {
     int64_t s = dir_sector(v, dnode, pos);
-    if (s < 0 || vread(v, (lba_t)s, 1, v->sec) != 0) return -1;
+    if (s < 0 || vread(v, (uint32_t)s, 1, v->sec) != 0) return -1;
     uint32_t in = pos % v->bps;
     if (!write) { memcpy(ent, v->sec + in, 32); return 0; }
     memcpy(v->sec + in, ent, 32);
-    return vwrite(v, (lba_t)s, 1, v->sec);
+    return vwrite(v, (uint32_t)s, 1, v->sec);
 }
 
 /* a folder's data in RAM (the root's: its whole chain) */
@@ -955,7 +953,7 @@ static void discard(xvol_t* v) {
     kfree(v);
 }
 
-static int mount_at(blockdev_t* bd, lba_t base, const char* where, char* err, int errcap) {
+static int mount_at(blockdev_t* bd, uint32_t base, const char* where, char* err, int errcap) {
     uint8_t* b = (uint8_t*)kmalloc(512);
     if (!b) { kstrlcpy(err, "out of memory", (size_t)errcap); return -1; }
     if (!bd->present || bd->read(bd, base, 1, b) != 0 || memcmp(b + 3, "EXFAT   ", 8) != 0 || b[510] != 0x55 || b[511] != 0xAA) {
@@ -986,7 +984,7 @@ static int mount_at(blockdev_t* bd, lba_t base, const char* where, char* err, in
     v->ratio = v->bps / 512u;
     v->spc = 1u << spc_shift;
     v->clus_bytes = v->bps * v->spc;
-    if (base >= bd->sectors || vol_len > (bd->sectors - base) / v->ratio + 1) {
+    if (base + vol_len * v->ratio > (uint64_t)bd->sectors + 1) {
         kfree(v);
         kstrlcpy(err, "the volume is bigger than the drive", (size_t)errcap);
         return -1;

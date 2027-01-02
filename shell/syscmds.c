@@ -88,7 +88,7 @@ static blockdev_t* parse_dev(const char* s, int* part) {
 }
 
 /* the mount point of bd's volume at base ("" if not mounted) */
-static const char* point_of(blockdev_t* bd, lba_t base) {
+static const char* point_of(blockdev_t* bd, uint32_t base) {
     for (int v = 0; v < bd->nvol; v++) if (bd->vol_base[v] == base) return fs_mount_point(bd->vol_mnt[v]);
     return "";
 }
@@ -144,7 +144,7 @@ static void cmd_lsblk(void) {
         if (d->is_atapi) {
             ksnprintf(b, sizeof(b), "%-10s %7s  rom   %-6s %-16s %s", "cd", "-", "iso9660", "", d->model);
         } else {
-            size_str(d->size * 512u, sz, sizeof(sz));
+            size_str((uint64_t)d->sectors * 512u, sz, sizeof(sz));
             int sys = have_inst && disk_same(d, &inst);
             ksnprintf(b, sizeof(b), "%-10s %7s  disk  %-6s %-16s %s (%s)", sys ? "system" : "disk", sz,
                       sys ? "banana" : "", sys ? "/" : "", d->model, where);
@@ -182,7 +182,7 @@ static void cmd_mount(int argc, char** argv) {
         int np = volume_partitions(bd, parts, VOL_MAX_PARTS, NULL), found = -1;
         for (int i = 0; i < np; i++) if (parts[i].number == part) found = i;
         if (found < 0) { kfree(parts); fail(argv[0], "no such partition"); return; }
-        lba_t base = parts[found].base;
+        uint32_t base = parts[found].base;
         kfree(parts);
         if (point_of(bd, base)[0]) { say("%sp%d: already mounted at %s\n", bd->name, part, point_of(bd, base)); return; }
         int m = volume_mount_at(bd, base, argc >= 3 ? argv[2] : NULL, err, sizeof(err));

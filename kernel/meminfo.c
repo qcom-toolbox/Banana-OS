@@ -7,18 +7,8 @@
 #include "timer.h"
 #ifndef __x86_64__
 #include "builtin_apps.h"
-#define pages_spare() 0u
 #else
-#include "upage.h"
 #define builtin_released_bytes() 0u     /* (the 64-bit kernel has no packages in it) */
-/* programs' pages come from blocks of 2 MiB (kernel/upage.c): what is free in
- * those is free - the next program's pages come from there first, and they are
- * moved together when something else needs the room. (It was counted as used:
- * after a few programs, tens of MB seemed never to have come back.) */
-static uint32_t pages_spare(void) {
-    uint64_t used = upage_used_bytes(), held = upage_held_bytes();
-    return held > used ? (uint32_t)((held - used) >> 10) : 0;
-}
 #endif
 
 extern char _kernel_end[];   /* boot/linker.ld: the image starts at 1 MB */
@@ -31,10 +21,6 @@ void meminfo_get(meminfo_t* m) {
     m->total_kb = m->kernel_kb + (heap_total >> 10) + high_kb;
     m->used_kb = m->kernel_kb + ((heap_used + 1023u) >> 10) + high_used_kb;
     m->free_kb = ((heap_total - heap_used) >> 10) + (high_kb - high_used_kb);
-    uint32_t spare = pages_spare();
-    if (spare > m->used_kb - m->kernel_kb) spare = m->used_kb - m->kernel_kb;     /* (read a moment apart) */
-    m->used_kb -= spare;
-    m->free_kb += spare;
     /* (these two look at every file: programs ask for the memory each time
      * they start, and the answer of a moment ago will do) */
     static uint32_t when, evictable, files;
