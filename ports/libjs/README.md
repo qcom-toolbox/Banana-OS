@@ -329,7 +329,7 @@ same authenticated kernel IPC broker and quotas.
 
 On 64-bit Banana OS, select the included renderer directly with:
 
-    browser --libjs https://github.com/ht-toolbox/Banana-OS/releases
+    browser --libjs https://github.com/qcom-toolbox/Banana-OS/releases
 
 The desktop must be running. LibJS is selected at boot for desktop browsing;
 SDK webviews keep their original worker. Switch subsequent browser loads to
@@ -365,7 +365,7 @@ To test a separate package build in a disposable VM, download the CI artifact,
 unzip it and install its raw BPK explicitly:
 
     pkg install /home/banana/Downloads/libjsworker-x86_64.bpk
-    browser --libjs https://github.com/ht-toolbox/Banana-OS/releases
+    browser --libjs https://github.com/qcom-toolbox/Banana-OS/releases
 
 The optional probe installs with `pkg install` in the same way. A manual LibJS
 workflow builds these artifacts by default; disable its `sdk` input for native

@@ -352,7 +352,7 @@ APIs are C functions (`banana.h`): call them through `extern "C"`.
 ### Drivers
 
 Hardware drivers are not apps: they run inside the kernel. The Driver Kit
-in the separate [Banana OS Driver SDK](https://github.com/ht-toolbox/Banana-OS/tree/main/driver-sdk)
+in the separate [Banana OS Driver SDK](https://github.com/qcom-toolbox/Banana-OS/tree/main/driver-sdk)
 builds them into `.bpk` packages of type `driver`. Get `banana-driver-sdk.tar.gz`
 or run `make driver-sdk` in the source repository. Driver headers, examples and
 build rules are not part of the application SDK archive.

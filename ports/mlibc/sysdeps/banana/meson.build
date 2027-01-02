@@ -1,4 +1,4 @@
-# Banana OS (https://github.com/ht-toolbox/Banana-OS, ports/mlibc): the
+# Banana OS (https://github.com/qcom-toolbox/Banana-OS, ports/mlibc): the
 # program calls the system through the table it is started with (banana_api.h)
 sysdep_supported_options = {
 	'posix': true,

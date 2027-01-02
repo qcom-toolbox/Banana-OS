@@ -53,7 +53,7 @@ static void worker(void) {
             char* data=NULL;uint32_t len=0;char final[8192];
             const char* target=live_site==7?"https://www.google.com/search?q=Banana%20OS":
                                live_site==3?"https://www.google.com/search?gbv=1&q=Banana%20OS":
-                               (live_site==4||live_site==8)?"https://github.com/ht-toolbox/Banana-OS/releases":BROWSER_SITE_TEST_URL;
+                               (live_site==4||live_site==8)?"https://github.com/qcom-toolbox/Banana-OS/releases":BROWSER_SITE_TEST_URL;
             int rc=browser_fetch_document(target,NULL,0,&data,&len,final,sizeof(final));
             collect("live site fetched",!rc,final);
             page_t* p=data?(live_site>=7?remote_page_new_libjs(browser_env(),0):remote_page_new(browser_env(),0)):NULL;

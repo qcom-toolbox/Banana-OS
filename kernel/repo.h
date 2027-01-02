@@ -50,10 +50,10 @@
 #define REPO_SOURCES "/etc/pkg/sources.list"
 #define REPO_LISTS   "/var/lib/pkg/lists"
 #define REPO_ICONS   "/var/cache/pkg/icons"
-/* the official repository, https://github.com/ht-toolbox/Banana-Packages: a
+/* the official repository, https://github.com/qcom-toolbox/Banana-Packages: a
  * source of every 64-bit system, once (one that the user removes stays out).
  * Its CI signs with the first key; the second is kept offline */
-#define REPO_OFFICIAL      "https://ht-toolbox.github.io/Banana-Packages"
+#define REPO_OFFICIAL      "https://qcom-toolbox.github.io/Banana-Packages"
 /* ... wherever it is by then: GitHub's number for it, which stays when its
  * owner's name or its own changes (the address above does not) */
 #define REPO_OFFICIAL_NOW  "https://api.github.com/repositories/1519482853"

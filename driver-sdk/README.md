@@ -149,4 +149,4 @@ and a frozen v1 binary, and exchanges USB bytes with QEMU's emulated device.
 
 These API/model/VM tests do not establish physical Wi-Fi RF calibration,
 antenna behaviour or chipset interoperability. For actual radio/ethernet driver
-status see [network status](https://github.com/ht-toolbox/Banana-OS/blob/main/docs/network-priority.md).
+status see [network status](https://github.com/qcom-toolbox/Banana-OS/blob/main/docs/network-priority.md).
